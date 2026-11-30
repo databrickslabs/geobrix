@@ -1,6 +1,7 @@
 """Offline tests for GraceDaDownloader (injected earthaccess)."""
 
 import os
+import re
 from datetime import date
 
 import pytest
@@ -177,3 +178,13 @@ def test_real_week_date_matches_the_file_time(spark, tmp_path):
             p,
             str(first),
         )
+
+
+def test_download_prints_each_file_with_its_size(spark, tmp_path, capsys):
+    ea = _EA({G.SHORT: [_G([URL])]}, _writer)
+    GraceDaDownloader(_earthaccess=ea).download(
+        BBOX, str(tmp_path / "g"), temporal=WINDOW, spark=spark
+    )
+    out = capsys.readouterr().out
+    assert "... GRACE-DA: file 1 of 1 (" in out
+    assert re.search(r"file 1 of 1 \(.*\): done in \d+ s, [\d.]+ MB", out)

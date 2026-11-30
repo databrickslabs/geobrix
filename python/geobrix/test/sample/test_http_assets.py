@@ -117,25 +117,37 @@ def test_truncated_netcdf_is_invalid_and_refetched(tmp_path, spark):
     assert [c[0] for c in good.calls] == ["https://h/a.nc", "https://h/b.nc"]
 
 
-def test_fetch_all_prints_file_i_of_n_and_a_summary(tmp_path, spark, capsys):
+def test_fetch_all_prints_the_file_at_its_start_and_its_size_at_the_end(
+    tmp_path, spark, capsys
+):
     src = write_nc(str(tmp_path / "src.nc"))
     assets = [
         ("a", "vs", "https://h/a.nc", "a.nc"),
         ("b", "vs", "https://h/b.nc", "b.nc"),
     ]
+    seen = []
+
+    class Spy(Fetch):
+        def __call__(self, url, outpath, **kw):
+            seen.append(capsys.readouterr().out)  # what was printed before this fetch
+            return super().__call__(url, outpath, **kw)
+
     H.fetch_all(
         assets,
         str(tmp_path / "o"),
         H.netcdf_valid("wind_speed"),
         ("h",),
-        fetch=Fetch(src),
+        fetch=Spy(src),
         spark=spark,
         label="Stage IV",
     )
+    assert seen[0].splitlines() == ["... Stage IV: file 1 of 2 (a.nc)"]
+    assert seen[1].splitlines()[-1] == "... Stage IV: file 2 of 2 (b.nc)"
     out = capsys.readouterr().out.splitlines()
-    assert re.search(r"^\.\.\. Stage IV: file 1 of 2 \(a\.nc, [\d.]+ MB\)$", out[0])
-    assert re.search(r"^\.\.\. Stage IV: file 2 of 2 \(b\.nc, ", out[1])
-    assert re.search(r"^\.\.\. Stage IV: 2 file\(s\) done in \d+ s$", out[-1])
+    assert re.fullmatch(
+        r"\.\.\. Stage IV: file 2 of 2 \(b\.nc\): done in \d+ s, [\d.]+ MB", out[0]
+    )
+    assert re.fullmatch(r"\.\.\. Stage IV: 2 file\(s\) done in \d+ s", out[-1])
 
 
 def test_refused_host_gives_an_invalid_row(tmp_path, spark):

@@ -39,6 +39,8 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
+from databricks.labs.gbx import progress
+
 RESULT_SCHEMA = StructType(
     [
         StructField("item_id", StringType(), False),
@@ -291,10 +293,12 @@ class EarthdataClient:
         validate_fn: Callable[[str, str], bool],
         force: bool = False,
         spark=None,
+        label: str = "Earthdata",
     ):
         """Fetch each (item_id, asset_name, href) row to out_dir, validate, and
         return the 6-column result frame. ``rows`` is a DataFrame (with those
-        columns) or a list of tuples."""
+        columns) or a list of tuples. Prints ``... <label>: file i of n (<name>)``
+        for each file it downloads, with a heartbeat and the size at the end."""
         from pyspark.sql import SparkSession
 
         spark = spark or SparkSession.getActiveSession()
@@ -312,7 +316,8 @@ class EarthdataClient:
             ]
         os.makedirs(out_dir, exist_ok=True)
         results = []
-        for item_id, asset, href in rows:
+        rows = list(rows)
+        for i, (item_id, asset, href) in enumerate(rows, start=1):
             dest = os.path.join(out_dir, os.path.basename(href))
             if not force and os.path.exists(dest) and validate_fn(dest, asset):
                 results.append(
@@ -324,17 +329,25 @@ class EarthdataClient:
             # DataGranule objects — a custom adapter raises DispatchError. Honor the
             # returned path; fall back to the basename in out_dir.
             got = None
-            try:
-                ret = ea.download([href], **dl_kwargs)
-                if ret:
-                    got = str(ret[0])
-            except Exception as exc:
-                if _is_eula_failure(exc):
-                    raise EarthdataAuthorizationError(
-                        f"Earthdata download refused for {href}: the user has not "
-                        f"accepted the data provider's EULA ({exc}). {EULA_FIX}"
-                    ) from exc
-                got = None
+            name = os.path.basename(href)
+            with progress.step(f"{label}: file {i} of {len(rows)} ({name})") as st:
+                try:
+                    ret = ea.download([href], **dl_kwargs)
+                    if ret:
+                        got = str(ret[0])
+                except Exception as exc:
+                    if _is_eula_failure(exc):
+                        raise EarthdataAuthorizationError(
+                            f"Earthdata download refused for {href}: the user has not "
+                            f"accepted the data provider's EULA ({exc}). {EULA_FIX}"
+                        ) from exc
+                    got = None
+                got_path = got if (got and os.path.exists(got)) else dest
+                st.note(
+                    f"{os.path.getsize(got_path) / 1e6:.1f} MB"
+                    if os.path.exists(got_path)
+                    else "not fetched"
+                )
             cand = got if (got and os.path.exists(got)) else dest
             if os.path.exists(cand) and validate_fn(cand, asset):
                 results.append(

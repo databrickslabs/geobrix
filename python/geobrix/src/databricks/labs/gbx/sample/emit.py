@@ -92,7 +92,12 @@ class EmitDownloader:
         self.client.login()
         rows_df = self.discover(bbox, temporal, spark)
         return self.client.download(
-            rows_df, out_dir, _emit_validate, force=force, spark=spark
+            rows_df,
+            out_dir,
+            _emit_validate,
+            force=force,
+            spark=spark,
+            label="EMIT",
         )
 
     def repair(

@@ -78,6 +78,7 @@ class HlsDownloader:
             _validate,
             force=force,
             spark=spark,
+            label="HLS",
         )
 
     def repair(

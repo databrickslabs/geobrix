@@ -1,6 +1,7 @@
 """Offline tests for HlsDownloader (injected earthaccess; no network)."""
 
 import os
+import re
 from datetime import date
 
 import numpy as np
@@ -203,3 +204,13 @@ def test_real_band_names_per_sensor(spark):
     assert (
         not bad
     ), f"granules without the expected red/NIR/Fmask bands: {sorted(bad)[:5]}"
+
+
+def test_download_prints_each_file_with_its_size(spark, tmp_path, capsys):
+    ea = _EA({"HLSL30": [_G([L + ".B04.tif"])]}, _writer)
+    HlsDownloader(_earthaccess=ea).download(
+        BBOX, str(tmp_path / "h"), temporal=("2023-08-01", "2023-08-31"), spark=spark
+    )
+    out = capsys.readouterr().out
+    assert "... HLS: file 1 of 1 (" in out
+    assert re.search(r"file 1 of 1 \(.*\): done in \d+ s, [\d.]+ MB", out)

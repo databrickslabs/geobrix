@@ -56,6 +56,7 @@ class GraceDaDownloader:
             _validate,
             force=force,
             spark=spark,
+            label="GRACE-DA",
         )
 
     def repair(

@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime
 from typing import Callable, Iterable, Optional, Sequence, Tuple
 
+from databricks.labs.gbx import progress
 from databricks.labs.gbx.core import _http
 from databricks.labs.gbx.ds._listing import to_local_path
 from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
@@ -121,7 +122,8 @@ def fetch_all(
     label: str = "download",
 ):
     """Fetch every asset into ``out_dir`` and return one result row each. Prints ``... <label>: file i of n
-    (<name>, <size>)`` as each file is done, and a summary at the end."""
+    (<name>)`` when a file starts, a heartbeat while it downloads, and ``done in ..., <size>`` at its end.
+    """
     out_dir = to_local_path(out_dir)
     rows = []
     assets = list(assets)
@@ -130,13 +132,15 @@ def fetch_all(
         assets, start=1
     ):  # driver-side, sequential Volume I/O
         dest = os.path.join(out_dir, name)
-        ok = fetch_asset(href, dest, validate, allowed_hosts, force=force, fetch=fetch)
-        size = (
-            f"{os.path.getsize(dest) / 1e6:.1f} MB"
-            if os.path.isfile(dest)
-            else "not fetched"
-        )
-        print(f"... {label}: file {i} of {len(assets)} ({name}, {size})", flush=True)
+        with progress.step(f"{label}: file {i} of {len(assets)} ({name})") as st:
+            ok = fetch_asset(
+                href, dest, validate, allowed_hosts, force=force, fetch=fetch
+            )
+            st.note(
+                f"{os.path.getsize(dest) / 1e6:.1f} MB"
+                if os.path.isfile(dest)
+                else "not fetched"
+            )
         rows.append(asset_row(item_id, asset_name, dest, ok))
     if assets:
         print(

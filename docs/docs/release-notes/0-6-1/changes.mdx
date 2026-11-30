@@ -74,15 +74,17 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **`gbx_rst_h3_rastertogrid*` with `covering` builds the cells of a large raster in blocks of pixels.**
   - Before, a full 3660 x 3660 HLS scene at resolution 12 listed about 39 million candidate cells at once.
   - A raster whose valid pixels fit one block of about a million cells is gridded as before.
-  - The cells and their values are the same. Only the order of the rows can differ.
-- **`gbx_rst_<grid>_rastertogrid_partial` holds the cells as columns.**
-  - Before, each cell was a Python dict, about 430 bytes against 56 raw.
-  - On a 2048 x 2048 HLS-like tile at resolution 12 the worker's peak memory fell from 6.4 GB to 2.8 GB with `complete`.
-  - It fell from 3.1 GB to 1.1 GB with `sparse`. The return type and the values are the same.
-- **A large tile in a curved frame, such as NWS HRAP, is gridded up to twice as fast.** A 1024 x 1024 tile with `complete` took 56 s instead of 121 s.
-- **A weight under 1e-14 of a pixel is dropped in the per-pixel loops, as in the vectorised pass.**
-  - GEOS gave about 1e-20 for a cell that only touches a pixel. It was kept as a weight.
-  - A cell state moves by at most that weight for each pixel.
+  - The cells are the same. The values are the same, to rounding on curved frames such as NWS HRAP. Only the order of the rows can differ.
+- **`gbx_rst_<grid>_rastertogrid_partial` hands the cells to Spark as columns where it runs as an Arrow UDF.**
+  - That is Spark 4.1 and later, including Serverless. Before, each cell was a Python dict, about 430 bytes against 56 raw.
+  - In a local run on a 2048 x 2048 HLS-like tile at resolution 12, peak memory fell from 6.4 GB to 2.8 GB with `complete`.
+  - With `sparse` it fell from 3.1 GB to 1.1 GB in the same run.
+  - Elsewhere the rows are built as Python dicts once, not several times. In the same run that took `complete` from 5.6 GB to 3.7 GB.
+  - The return type and the values are the same.
+- **A large tile in a curved frame, such as NWS HRAP, is gridded up to twice as fast.** In a local run a 1024 x 1024 tile with `complete` took 56 s instead of 121 s.
+- **A cell that only touches a pixel no longer appears with a count near 0.**
+  - Such a cell had a weight of about 1e-20.
+  - Any other state moves by at most 1e-14 for each pixel.
 
 ## CRS and PROJ grids {#crs}
 

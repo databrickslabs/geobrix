@@ -208,3 +208,74 @@ def test_the_arrow_form_of_null_rows_and_of_no_rows():
     nulls = _transport._list_of_structs([None, None], atype)
     assert nulls.type == atype and nulls.to_pylist() == [None, None]
     assert len(_transport._list_of_structs([], atype)) == 0
+
+
+def _arrow_columns(tile, res, coverage, assignment):
+    conv = _transport._output_converter(_serde.V2_TILE_SCHEMA)
+    return (
+        conv([tile]),
+        pa.array([res], type=pa.int32()),
+        pa.array([coverage]),
+        pa.array([assignment]),
+    )
+
+
+@pytest.mark.parametrize("coverage", ["sparse", "complete"])
+def test_the_arrow_form_of_the_udf_gets_the_function_that_returns_columns(
+    coverage, monkeypatch
+):
+    # a stand-in for arrow_udf (pyspark 4.1+): it hands back the batch function it is given
+    import pyspark.sql.functions as spark_functions
+
+    monkeypatch.setattr(
+        spark_functions, "arrow_udf", lambda fn, returnType: fn, raising=False
+    )
+    built = []
+    real = _transport._list_of_structs
+    monkeypatch.setattr(
+        _transport, "_list_of_structs", lambda r, t: built.append(r) or real(r, t)
+    )
+    udf = functions._build_h3_rastertogrid_partial_udf(None)
+    tile = _serde.build_tile(_tif(), "GTiff")
+    out = udf.form("arrow")(*_arrow_columns(tile, 12, coverage, "covering"))
+    assert built and isinstance(built[0][0], _transport.StructColumns)
+    assert isinstance(out, pa.ListArray)
+    # the same rows as the pickled form's function
+    assert out.to_pylist() == [udf.func(tile, 12, coverage, "covering")]
+
+
+def test_the_arrow_form_of_bng_complete_has_string_ids_and_null_empty_cells(
+    monkeypatch,
+):
+    import pyspark.sql.functions as spark_functions
+
+    monkeypatch.setattr(
+        spark_functions, "arrow_udf", lambda fn, returnType: fn, raising=False
+    )
+    udf = functions._build_bng_rastertogrid_partial_udf(None)
+    # valid pixels only in one corner: the cells of the rest are covered and empty
+    with MemoryFile() as mf:
+        with mf.open(
+            driver="GTiff",
+            width=64,
+            height=64,
+            count=1,
+            dtype="float32",
+            crs="EPSG:27700",
+            transform=from_origin(530000.0, 180000.0, 10.0, 10.0),
+            nodata=-9999.0,
+        ) as dst:
+            data = np.full((64, 64), -9999.0, dtype="float32")
+            data[:8, :8] = 5.0
+            dst.write(data, 1)
+        b = mf.read()
+    tile = _serde.build_tile(b, "GTiff")
+    out = udf.form("arrow")(*_arrow_columns(tile, 4, "complete", "covering"))
+    rows = out.to_pylist()[0]
+    want = udf.func(tile, 4, "complete", "covering")
+    assert out.type == _transport._output_converter(
+        functions._GRID_PARTIAL_STRING_SCHEMA
+    ).atype
+    assert rows == want and len(rows) > 10
+    assert isinstance(rows[0]["cellid"], str)
+    assert any(r["sum"] is None and r["count"] == 0.0 for r in rows)

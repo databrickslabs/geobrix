@@ -55,8 +55,27 @@ def _antimeridian(n=64):
     return _tif(_scene(n), "EPSG:4326", from_origin(179.99, 10.0, 0.0003, 0.0003))
 
 
+def _zero360(n=64):
+    # a 0..360 raster: longitudes past 180, so the native frame wraps them a turn back
+    return _tif(_scene(n), "EPSG:4326", from_origin(359.99, 10.0, 0.0003, 0.0003))
+
+
+def _high_north(n=64):
+    # lon/lat at 89.2 N: a cell near the pole is long in longitude, and the native frame takes it
+    return _tif(_scene(n), "EPSG:4326", from_origin(10.0, 89.3, 0.002, 0.0003))
+
+
 def _run(b, coverage, block_cells, monkeypatch, res=12):
+    """The partial states of band 1; ``_run.blocks`` the number of blocks each candidate pass of this run was cut into."""
     monkeypatch.setattr(gridagg, "_H3_BLOCK_CELLS", block_cells)
+    real = gridagg._blocked_cells
+    _run.blocks = []
+
+    def spy(boxes, cells_of, resolution, *a, **k):
+        _run.blocks.append(len(boxes))
+        return real(boxes, cells_of, resolution, *a, **k)
+
+    monkeypatch.setattr(gridagg, "_blocked_cells", spy)
     with MemoryFile(b) as mf, mf.open() as ds:
         return gridagg.raster_to_grid_partial(
             ds, res, "h3", coverage=coverage, assignment="covering"
@@ -84,14 +103,25 @@ ONE_BLOCK = 10**12
 
 
 @pytest.mark.parametrize("coverage", ["sparse", "complete"])
-@pytest.mark.parametrize("make", [_utm, _lonlat, _antimeridian])
+@pytest.mark.parametrize(
+    "make,res",
+    [
+        (_utm, 12),
+        (_lonlat, 12),
+        (_antimeridian, 12),
+        (_zero360, 12),
+        (_high_north, 13),
+    ],
+    ids=["utm", "lonlat", "antimeridian", "zero360", "high_north"],
+)
 def test_blocked_candidates_give_the_single_pass_states_bit_for_bit(
-    make, coverage, monkeypatch
+    make, res, coverage, monkeypatch
 ):
     b = make()
-    whole = _run(b, coverage, ONE_BLOCK, monkeypatch)
-    blocked = _run(b, coverage, 6000, monkeypatch)  # about 25 pixels a side
-    assert len(whole) > 5000  # the case is not vacuous
+    whole = _run(b, coverage, ONE_BLOCK, monkeypatch, res=res)
+    blocked = _run(b, coverage, 6000, monkeypatch, res=res)  # about 25 pixels a side
+    assert max(_run.blocks) > 1  # it was cut
+    assert len(whole) > 3000  # the case is not vacuous
     assert len({c["cellID"] for c in blocked}) == len(blocked)  # each cell once
     _assert_same(_arrays(whole), _arrays(blocked))
 
@@ -169,21 +199,33 @@ def test_blocked_cells_a_cell_across_the_antimeridian_is_yielded_once():
 HRAP = "+proj=stere +lat_0=90 +lat_ts=60 +lon_0=-105 +x_0=0 +y_0=0 +R=6371200 +units=m +no_defs"
 
 
+def _hrap(n=96):
+    return _tif(_scene(n), HRAP, from_origin(-1900000.0, -1000000.0, 4762.5, 4762.5))
+
+
+def _pole(n=80):
+    # EPSG:3413 (NSIDC polar stereographic): the tile holds the North Pole, which every longitude meets
+    return _tif(_scene(n), "EPSG:3413", from_origin(-4000.0, 4000.0, 100.0, 100.0))
+
+
 @pytest.mark.parametrize("coverage", ["sparse", "complete"])
-def test_blocks_on_a_curved_frame_give_the_states_to_rounding(coverage, monkeypatch):
+@pytest.mark.parametrize(
+    "make,res", [(_hrap, 7), (_pole, 11)], ids=["hrap", "holds_the_pole"]
+)
+def test_blocks_on_a_curved_frame_give_the_states_to_rounding(
+    make, res, coverage, monkeypatch
+):
     # In a polar stereographic frame the moved edges bend, so rings differ in vertex count from chunk to chunk and
     # the rows of a chunk are padded to the longest: the sum of a ring's area then associates differently. That
     # is true of any change of chunk (the single pass with another _H3_VEC_CHUNK_CELLS differs the same way), so
     # blocks are held to the rounding of a pixel's weight, not to the bit.
-    b = _tif(
-        _scene(96),
-        HRAP,
-        from_origin(-1900000.0, -1000000.0, 4762.5, 4762.5),
-    )
-    whole = _arrays(_run(b, coverage, ONE_BLOCK, monkeypatch, res=7))
-    blocked = _arrays(_run(b, coverage, 6000, monkeypatch, res=7))
-    assert whole["ids"].size > 5000
+    b = make()
+    whole = _arrays(_run(b, coverage, ONE_BLOCK, monkeypatch, res=res))
+    blocked = _arrays(_run(b, coverage, 6000, monkeypatch, res=res))
+    assert max(_run.blocks) > 1  # it was cut
+    assert whole["ids"].size > 3000
     assert np.array_equal(whole["ids"], blocked["ids"])
+    assert len(set(blocked["ids"].tolist())) == blocked["ids"].size
     for f, atol in (("count", 1e-12), ("sum", 1e-9), ("m2", 1e-6)):
         assert np.allclose(
             whole[f], blocked[f], rtol=1e-12, atol=atol, equal_nan=True

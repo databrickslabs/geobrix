@@ -21,11 +21,12 @@ def test_the_loop_drops_a_pair_whose_overlap_is_below_the_floor(monkeypatch):
     monkeypatch.setattr(gridagg, "_H3_COVERING_VECTORISED", False)
     monkeypatch.setattr(tessellate, "_polyfill_cells", lambda *a, **k: [7])
     monkeypatch.setattr(tessellate, "_cell_geom", lambda *a, **k: strip)
+    monkeypatch.setattr(tessellate, "_encode_cellid", lambda c, *a, **k: c)
     monkeypatch.setattr(gridagg, "_missed_cells", lambda *a, **k: [])
     band, mask = np.array([[5.0]]), np.array([[True]])
     gt = (0.0, 1.0, 0.0, 1.0, 0.0, -1.0)
     out = gridagg._covering_band(None, 1, band, mask, 7, "h3", "avg", gt)
-    assert out == []
+    assert out == []  # without the floor the sliver's cell is kept, with a weight of 1e-20
 
 
 def test_the_loop_keeps_a_pair_above_the_floor(monkeypatch):

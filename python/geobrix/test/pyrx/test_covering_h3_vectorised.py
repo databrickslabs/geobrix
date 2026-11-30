@@ -199,7 +199,7 @@ def _spy(monkeypatch, name):
 
 
 def test_no_valid_pixel_builds_no_candidate(monkeypatch):
-    built = _spy(monkeypatch, "_h3_candidate_cells")
+    built = _spy(monkeypatch, "_h3_fill_box")
     hexes = _spy(monkeypatch, "_h3_hexagons")
     b = _bytes(np.full((5, 5), -9999.0), "EPSG:4326", (-93.70, 42.05), 0.001)
     kw = dict(coverage="sparse", assignment="covering")

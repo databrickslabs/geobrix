@@ -65,6 +65,7 @@ value into a cell's min / max (both weight-agnostic). The floor sits 10x above t
 overlaps seen on HLS tiles (2.8e-13 of a pixel); GEOS on lon/lat cannot resolve slivers below ~1e-11 of a pixel.
 """
 
+import itertools
 import math
 from functools import partial
 
@@ -96,6 +97,16 @@ _H3_VEC_CHUNK_CELLS = 20000
 # The noise bound holds where the pass runs (cells no larger than the pixel, the _use_h3_vectorised gate): the noise
 # grows with the cell / pixel size ratio, so a caller with pixels much finer than the cell must not reuse this floor.
 _COVER_WEIGHT_FLOOR = 1e-14
+# The H3 covering passes build their candidate cells a block of pixels at a time: a block holds about this many cells
+# (a list of Python ints, ~100 B a cell while it is built), so the pass's candidate memory is the block's, not the
+# tile's. A tile whose window of valid pixels fits one block takes the single pass.
+_H3_BLOCK_CELLS = 1_000_000
+# The least side of a block, in pixels: a smaller block would build mostly the cells its neighbours share.
+_H3_BLOCK_MIN_SIDE = 16
+# Two blocks are near when their boxes, each grown by this many average cell edges, meet: a cell can then be a
+# candidate of both (the candidates are the cells that overlap a box grown by two edges at most; see ``_box_cells``).
+_H3_BLOCK_NEAR_EDGES = 8
+_METRES_PER_DEGREE = 111_319.49
 
 _AGGS = ("avg", "count", "min", "max", "median", "sum", "variance", "stddev")
 # The statistics that split: each is a plain function of one cell's partial state (see ``measure_of``), so ONE pass over the
@@ -108,6 +119,23 @@ PARTIAL_FIELDS = ("count", "sum", "m2", "min", "max")
 _EMPTY_STATE = (0.0, None, None, None, None)  # a covered cell that holds no valid pixel
 _COVERAGES = ("sparse", "complete")
 _ASSIGNMENTS = ("centroid", "covering")
+
+
+class _Collect:
+    """The ``{"cellID", "measure"}`` dicts of the chunks of one covering pass, in the order the chunks give them."""
+
+    def __init__(self, agg: str):
+        self.agg, self.parts = agg, []
+
+    def add(self, ids, pick, out):
+        """One chunk: the cells ``ids[pick]`` and the measures ``_grouped_measures`` gave for them."""
+        self.parts.extend(
+            {"cellID": ids[c], "measure": m}
+            for c, m in zip(pick.tolist(), out)  # vectorscan: ok (per-cell)
+        )
+
+    def result(self):
+        return self.parts
 
 
 def _validate_resolution(resolution: int, grid: str) -> None:
@@ -535,20 +563,149 @@ def _use_h3_vectorised(work_ds, resolution, gt, area=None) -> bool:
     return H3_AVG_CELL_AREA_M2[resolution] < area
 
 
-def _h3_candidate_cells(gt: tuple, rows: tuple, cols: tuple, resolution: int) -> list:
-    """Every H3 cell (int id) that may overlap a pixel of the window ``rows`` x ``cols`` (``(first, last)``,
-    inclusive) of a north-up grid -- the window that holds the valid pixels: one overlap polyfill of the window's bbox,
-    padded by one pixel so a cell whose overlap test sits on the bbox edge is still a candidate (a superset; empty
-    overlaps drop).
+def _h3_window_box(gt: tuple, rows: tuple, cols: tuple) -> tuple:
+    """``(south, west, north, east)`` of the window ``rows`` x ``cols`` (``(first, last)``, inclusive) of a north-up grid,
+    padded by one pixel so a cell whose overlap test sits on the box edge is still a candidate.
     """
-    from h3.api import basic_int as h3i
-
     xa, xb = gt[0] + cols[0] * gt[1], gt[0] + (cols[1] + 1) * gt[1]
     ya, yb = gt[3] + rows[0] * gt[5], gt[3] + (rows[1] + 1) * gt[5]
     west, east = min(xa, xb) - abs(gt[1]), max(xa, xb) + abs(gt[1])
     south, north = min(ya, yb) - abs(gt[5]), max(ya, yb) + abs(gt[5])
-    box = h3i.LatLngPoly([(south, west), (north, west), (north, east), (south, east)])
-    return list(h3i.polygon_to_cells_experimental(box, resolution, contain="overlap"))
+    return south, west, north, east
+
+
+def _h3_fill_box(box: tuple, resolution: int) -> list:
+    """Every H3 cell (int id) that may overlap ``box`` (``_h3_window_box``'s ``(south, west, north, east)``): one overlap
+    polyfill (a superset; empty overlaps drop)."""
+    from h3.api import basic_int as h3i
+
+    south, west, north, east = box
+    poly = h3i.LatLngPoly([(south, west), (north, west), (north, east), (south, east)])
+    return list(h3i.polygon_to_cells_experimental(poly, resolution, contain="overlap"))
+
+
+def _block_side(cells_per_pixel: float) -> int:
+    """The side, in pixels, of a block of about ``_H3_BLOCK_CELLS`` cells (at least ``_H3_BLOCK_MIN_SIDE``); with no
+    estimate of the cells a pixel holds, a side no tile reaches (one block)."""
+    if not (math.isfinite(cells_per_pixel) and cells_per_pixel > 0.0):
+        return 1 << 40
+    return max(_H3_BLOCK_MIN_SIDE, int(math.sqrt(_H3_BLOCK_CELLS / cells_per_pixel)))
+
+
+def _blocks_of(first_row: int, last_row: int, first_col: int, last_col: int, side: int):
+    """The ``side`` x ``side`` blocks of the pixel window as ``(rows, cols)``, ``(first, last)`` inclusive, row by row."""
+    for a in range(first_row, last_row + 1, side):
+        for b in range(first_col, last_col + 1, side):
+            yield (a, min(a + side, last_row + 1) - 1), (
+                b,
+                min(b + side, last_col + 1) - 1,
+            )
+
+
+def _valid_blocks(mask: np.ndarray, side: int) -> list:
+    """The windows of the valid pixels of ``mask`` a ``side`` x ``side`` block at a time, each cut to the rows and
+    columns that hold a valid pixel (a block with none is left out): ``[(rows, cols)]``, ``(first, last)`` inclusive.
+    A mask whose valid pixels fit one block gives that one window, as the whole-tile pass took it.
+    """
+    valid_rows = np.flatnonzero(mask.any(axis=1))
+    if valid_rows.size == 0:
+        return []
+    valid_cols = np.flatnonzero(mask.any(axis=0))
+    r0, r1 = int(valid_rows[0]), int(valid_rows[-1])
+    c0, c1 = int(valid_cols[0]), int(valid_cols[-1])
+    if r1 - r0 < side and c1 - c0 < side:
+        return [((r0, r1), (c0, c1))]
+    out = []
+    for (a, b), (c, d) in _blocks_of(r0, r1, c0, c1, side):  # vectorscan: ok (blocks)
+        sub = mask[a : b + 1, c : d + 1]
+        rows = np.flatnonzero(sub.any(axis=1))
+        if rows.size == 0:
+            continue
+        cols = np.flatnonzero(sub.any(axis=0))
+        out.append(
+            (
+                (a + int(rows[0]), a + int(rows[-1])),
+                (c + int(cols[0]), c + int(cols[-1])),
+            )
+        )
+    return out
+
+
+def _blocked_cells(boxes: list, cells_of, resolution: int):
+    """Yield the candidate cells of each block, ``cells_of(boxes[k])`` (``boxes[k]``: the block's lon/lat boxes
+    ``(west, south, east, north)``), without a cell an earlier block yielded: the cells in the order the blocks and
+    ``cells_of`` give them, each once. One block gives its cells as they are.
+
+    Two blocks share cells only when their boxes are near (within ``_H3_BLOCK_NEAR_EDGES`` average cell edges, in
+    lon/lat, across the antimeridian too), so a block is checked against, and its cells kept for, the near blocks
+    only: a block's ids (8 bytes a cell, sorted) are dropped once no later block is near it. The memory held is the
+    ids of the blocks a strip wide, not the tile's.
+    """
+    n = len(boxes)
+    if n == 1:
+        yield cells_of(boxes[0])
+        return
+    from h3.api import basic_int as h3i
+
+    union = np.array(
+        [
+            [
+                min(b[0] for b in bs),
+                min(b[1] for b in bs),
+                max(b[2] for b in bs),
+                max(b[3] for b in bs),
+            ]
+            for bs in boxes
+        ],
+        dtype="float64",
+    )
+    pad_lat = (
+        _H3_BLOCK_NEAR_EDGES
+        * h3i.average_hexagon_edge_length(resolution, "m")
+        / _METRES_PER_DEGREE
+    )
+    lat = min(90.0, float(np.abs(union[:, [1, 3]]).max()) + pad_lat)
+    cos_lat = math.cos(math.radians(lat))
+    pad_lon = 360.0 if cos_lat < 1e-6 else min(360.0, pad_lat / cos_lat)
+
+    def near(k):
+        w, s, e, nn = union.T
+        hit = (s <= union[k, 3] + 2 * pad_lat) & (nn >= union[k, 1] - 2 * pad_lat)
+        lon = np.zeros(n, dtype=bool)
+        for turn in (
+            -360.0,
+            0.0,
+            360.0,
+        ):  # a cell across the antimeridian meets both sides
+            lon |= (w + turn <= union[k, 2] + 2 * pad_lon) & (
+                e + turn >= union[k, 0] - 2 * pad_lon
+            )
+        hit &= lon
+        hit[k:] = False  # the earlier blocks only
+        return np.flatnonzero(hit)
+
+    earlier = [near(k) for k in range(n)]
+    last = np.arange(n)  # the last block near each: its ids are kept until then
+    for k in range(n):  # vectorscan: ok (blocks)
+        last[earlier[k]] = k
+    kept: dict = {}
+    for k in range(n):  # vectorscan: ok (blocks)
+        cells = cells_of(boxes[k])
+        ids = np.fromiter(cells, dtype=np.int64, count=len(cells))
+        if len(ids) and len(earlier[k]):
+            fresh = np.ones(len(ids), dtype=bool)
+            for j in earlier[k]:  # vectorscan: ok (the near blocks)
+                prev = kept[int(j)]
+                if len(prev):
+                    pos = np.minimum(np.searchsorted(prev, ids), len(prev) - 1)
+                    fresh &= prev[pos] != ids
+            if not fresh.all():
+                cells = list(itertools.compress(cells, fresh))
+        if last[k] > k:
+            kept[k] = np.sort(ids)
+        for j in [j for j in kept if last[j] <= k]:  # vectorscan: ok (blocks)
+            del kept[j]
+        yield cells
 
 
 def _h3_hexagons(cells: list) -> tuple:
@@ -684,39 +841,55 @@ def _covering_band_h3_vectorised(
     cells and states as the per-pixel loop (weight = intersection area / pixel area, kept when > 0). Each pixel is an
     axis-aligned box in (lon, lat), so the areas come from ``_box_overlap_area`` over every (cell, pixel) pair of a
     chunk at once -- the planar overlap GEOS computes, without a geometry per pair.
+
+    The candidate cells are built a block of pixels at a time (``_H3_BLOCK_CELLS``, ``_blocked_cells``), so the memory
+    of a pass is a block's, not the tile's; a tile that fits one block takes one pass.
     """
-    valid_rows = np.flatnonzero(mask.any(axis=1))
-    if valid_rows.size == 0:
-        return []  # no valid pixel: no cell, and no candidate built
-    valid_cols = np.flatnonzero(mask.any(axis=0))
     px_area = abs(gt[1] * gt[5])
-    window = (
-        (int(valid_rows[0]), int(valid_rows[-1])),
-        (int(valid_cols[0]), int(valid_cols[-1])),
+    height = mask.shape[0]
+    lat = gt[3] + 0.5 * height * gt[5]
+    metres2 = (
+        px_area * _METRES_PER_DEGREE**2 * math.cos(math.radians(min(abs(lat), 89.0)))
     )
-    cells = _h3_candidate_cells(gt, *window, resolution)
-    out = []
+    from databricks.labs.gbx.pyrx.core.h3fit import H3_AVG_CELL_AREA_M2
+
+    side = _block_side(metres2 / H3_AVG_CELL_AREA_M2[resolution])
+    windows = _valid_blocks(mask, side)
+    if not windows:
+        return []  # no valid pixel: no cell, and no candidate built
+    boxes = []
+    for rows, cols in windows:  # vectorscan: ok (blocks)
+        south, west, north, east = _h3_window_box(gt, rows, cols)
+        boxes.append([(west, south, east, north)])
+    out = _Collect(agg)
     step = _H3_VEC_CHUNK_CELLS
-    for start in range(0, len(cells), step):  # vectorscan: ok (chunks bound pairs)
-        chunk = cells[start : start + step]
-        vx, vy = _h3_hexagons(chunk)
-        out.extend(_box_pairs_reduce(vx, vy, chunk, band, mask, gt, px_area, agg))
-    return out
+    for cells in _blocked_cells(
+        boxes,
+        lambda b: _h3_fill_box((b[0][1], b[0][0], b[0][3], b[0][2]), resolution),
+        resolution,
+    ):
+        for start in range(0, len(cells), step):  # vectorscan: ok (chunks bound pairs)
+            chunk = cells[start : start + step]
+            vx, vy = _h3_hexagons(chunk)
+            _box_pairs_reduce(vx, vy, chunk, band, mask, gt, px_area, agg, out)
+    return out.result()
 
 
-def _box_pairs_reduce(vx, vy, ids, band, mask, gt, px_area, agg) -> list:
-    """``{"cellID", "measure"}`` of the cells ``ids`` (rings ``vx``, ``vy``: cells x M, in the frame of the north-up
+def _box_pairs_reduce(vx, vy, ids, band, mask, gt, px_area, agg, out) -> None:
+    """Add to ``out`` (a ``_Collect``) the cells ``ids`` (rings ``vx``, ``vy``: cells x M, in the frame of the north-up
     geotransform ``gt``) over the valid pixels of ``band``: the pairs of ``_box_pairs``, grouped by cell. An H3 id is
     below 2**63, so an int id is already the signed Long ``tessellate._encode_cellid`` gives.
     """
     cell, w, vals = _box_pairs(vx, vy, band, mask, gt, px_area)
     if cell.size == 0:
-        return []
-    uniq, measures = _grouped_measures(cell, vals, agg, weights=w)
-    return [
-        {"cellID": ids[c], "measure": m}
-        for c, m in zip(uniq.tolist(), measures)  # vectorscan: ok (per-cell)
-    ]
+        return
+    _add_groups(out, ids, cell, vals, agg, w)
+
+
+def _add_groups(out, ids, cell, vals, agg: str, weights) -> None:
+    """Group the pairs ``(cell, vals, weights)`` by cell and add the cells ``ids[cell]`` to ``out`` (a ``_Collect``)."""
+    uniq, measures = _grouped_measures(cell, vals, agg, weights=weights)
+    out.add(ids, uniq, measures)
 
 
 def _box_pairs(vx, vy, band, mask, gt, px_area) -> tuple:
@@ -1898,54 +2071,61 @@ def _corner_cells(gx, gy, resolution, grid: str) -> np.ndarray:
 
 
 def _covering_band_h3_native(
-    frame: _Frame, band, mask, resolution: int, agg: str
+    frame: _Frame, band, mask, resolution: int, agg: str, cells_per_pixel=None
 ) -> list:
     """``_covering_band_h3_vectorised`` for a north-up raster in another CRS: the candidate cells come from the moved
-    outline of the window of valid pixels (padded by one pixel), and each ring is moved into the raster's CRS
-    (``_native_rings``), where its pixels are axis-aligned boxes. The pairs of a chunk are grouped by cell, so the two
-    pieces of a cell across the seam give one state."""
-    valid_rows = np.flatnonzero(mask.any(axis=1))
-    if valid_rows.size == 0:
+    outline of the window of valid pixels (padded by one pixel), a block of pixels at a time (``_H3_BLOCK_CELLS``,
+    ``_blocked_cells``), and each ring is moved into the raster's CRS (``_native_rings``), where its pixels are
+    axis-aligned boxes. The pairs of a chunk are grouped by cell, so the two pieces of a cell across the seam give one
+    state. ``cells_per_pixel``: the cells the centre pixel holds, for the size of a block (None: the frame's).
+    """
+    if cells_per_pixel is None:
+        cells_per_pixel = _cells_per_pixel(frame, resolution)
+    windows = _valid_blocks(mask, _block_side(cells_per_pixel))
+    if not windows:
         return []
-    valid_cols = np.flatnonzero(mask.any(axis=0))
-    boxes = frame.window_boxes(
-        (int(valid_rows[0]), int(valid_rows[-1])),
-        (int(valid_cols[0]), int(valid_cols[-1])),
-    )
-    cells = _box_cells(boxes, resolution, "h3")
-    out = []
+    boxes = [frame.window_boxes(rows, cols) for rows, cols in windows]
+    out = _Collect(agg)
     step = _H3_VEC_CHUNK_CELLS
-    for start in range(0, len(cells), step):  # vectorscan: ok (chunks bound pairs)
-        chunk = cells[start : start + step]
-        vx, vy, owner = _native_rings(frame, chunk)
-        sub = max(1, _NATIVE_RING_BUDGET // vx.shape[1] ** 2)
-        parts = []
-        for s0 in range(
-            0, len(owner), sub
-        ):  # vectorscan: ok (sub-chunks bound the rings)
-            ring, w, vals = _box_pairs(
-                vx[s0 : s0 + sub],
-                vy[s0 : s0 + sub],
-                band,
-                mask,
-                frame.gt,
-                frame.px_area,
+    for cells in _blocked_cells(
+        boxes, lambda b: _box_cells(b, resolution, "h3"), resolution
+    ):
+        for start in range(0, len(cells), step):  # vectorscan: ok (chunks bound pairs)
+            chunk = cells[start : start + step]
+            vx, vy, owner = _native_rings(frame, chunk)
+            sub = max(1, _NATIVE_RING_BUDGET // vx.shape[1] ** 2)
+            parts = []
+            for s0 in range(
+                0, len(owner), sub
+            ):  # vectorscan: ok (sub-chunks bound the rings)
+                ring, w, vals = _box_pairs(
+                    vx[s0 : s0 + sub],
+                    vy[s0 : s0 + sub],
+                    band,
+                    mask,
+                    frame.gt,
+                    frame.px_area,
+                )
+                parts.append((owner[ring + s0], w, vals))
+            cell = np.concatenate([p[0] for p in parts])
+            if cell.size == 0:
+                continue
+            _add_groups(
+                out,
+                chunk,
+                cell,
+                np.concatenate([p[2] for p in parts]),
+                agg,
+                np.concatenate([p[1] for p in parts]),
             )
-            parts.append((owner[ring + s0], w, vals))
-        cell = np.concatenate([p[0] for p in parts])
-        if cell.size == 0:
-            continue
-        uniq, measures = _grouped_measures(
-            cell,
-            np.concatenate([p[2] for p in parts]),
-            agg,
-            weights=np.concatenate([p[1] for p in parts]),
-        )
-        out.extend(
-            {"cellID": chunk[c], "measure": m}
-            for c, m in zip(uniq.tolist(), measures)  # vectorscan: ok (per-cell)
-        )
-    return out
+    return out.result()
+
+
+def _cells_per_pixel(frame: _Frame, resolution: int) -> float:
+    """The H3 cells an average centre pixel of the frame holds (its geodesic area over the resolution's average cell)."""
+    from databricks.labs.gbx.pyrx.core.h3fit import H3_AVG_CELL_AREA_M2
+
+    return frame.pixel_area_m2() / H3_AVG_CELL_AREA_M2[resolution]
 
 
 def _native_polygons(frame: _Frame, cells, ox: float, oy: float):
@@ -2087,10 +2267,19 @@ def _covering_band_native_loop(
 def _covering_band_native(frame: _Frame, band, mask, resolution, grid: str, agg: str):
     """Covering in the raster's own CRS: the vectorised H3 pass where ``_use_h3_vectorised`` holds, else the
     per-pixel pass."""
-    if grid == "h3" and _use_h3_vectorised(
-        frame.ds, resolution, frame.gt, area=frame.pixel_area_m2()
-    ):
-        return _covering_band_h3_native(frame, band, mask, int(resolution), agg)
+    if grid == "h3":
+        area = frame.pixel_area_m2()
+        if _use_h3_vectorised(frame.ds, resolution, frame.gt, area=area):
+            from databricks.labs.gbx.pyrx.core.h3fit import H3_AVG_CELL_AREA_M2
+
+            return _covering_band_h3_native(
+                frame,
+                band,
+                mask,
+                int(resolution),
+                agg,
+                area / H3_AVG_CELL_AREA_M2[int(resolution)],
+            )
     return _covering_band_native_loop(frame, band, mask, resolution, grid, agg)
 
 
@@ -2131,7 +2320,9 @@ def _complete_coverage_native(
 ):
     """``_complete_coverage_pass`` in the raster's own CRS: a candidate cell (from the moved outline of the raster,
     padded by one pixel) that is valid and not in ``band_result`` is added, empty, when the cell moved into the
-    raster's CRS has a positive-area overlap with the raster's outline there (in chunks of cells).
+    raster's CRS has a positive-area overlap with the raster's outline there (in chunks of cells). For H3 the
+    candidates come a block of pixels at a time (``_blocked_cells``), so the pass holds a block's cells, not the
+    raster's; the known cells are a sorted array of ids, not a set.
     """
     import shapely
     from shapely.geometry import Polygon
@@ -2139,16 +2330,14 @@ def _complete_coverage_native(
     from databricks.labs.gbx.pyrx.core.tessellate import _cell_is_valid
 
     ds = frame.ds
-    existing = {r["cellID"] for r in band_result}
-    todo = [
-        c
-        for c in _box_cells(
-            frame.window_boxes((0, ds.height - 1), (0, ds.width - 1)), resolution, grid
-        )
-        if _cell_is_valid(c, grid) and _native_id(c, grid) not in existing
-    ]  # vectorscan: ok (per cell)
-    if not todo:
-        return band_result
+    known = _KnownIds(band_result)
+    side = (
+        _block_side(_cells_per_pixel(frame, int(resolution)))
+        if grid == "h3"
+        else 1 << 40
+    )
+    windows = list(_blocks_of(0, ds.height - 1, 0, ds.width - 1, side))
+    boxes = [frame.window_boxes(rows, cols) for rows, cols in windows]
     ox, oy = frame.gt[0], frame.gt[3]
     cx, cy = frame.native_xy(
         np.array([0, ds.width, ds.width, 0], dtype="float64"),
@@ -2158,17 +2347,57 @@ def _complete_coverage_native(
     empty_value = _EMPTY_STATE if agg == _PARTIAL else (0.0 if agg == "count" else None)
     extra = []
     step = _H3_VEC_CHUNK_CELLS
-    for start in range(0, len(todo), step):  # vectorscan: ok (chunks bound the rings)
-        chunk = todo[start : start + step]
-        polys = _native_polygons(frame, chunk, ox, oy)
-        hit = shapely.intersects(polys, outline)
-        hit[hit] = shapely.area(shapely.intersection(polys[hit], outline)) > 0.0
-        extra.extend(
-            {"cellID": _native_id(c, grid), "measure": empty_value}
-            for c, h in zip(chunk, hit)  # vectorscan: ok (per cell)
-            if h
-        )
+    for cells in _blocked_cells(
+        boxes, lambda b: _box_cells(b, resolution, grid), resolution
+    ):
+        if grid == "bng":
+            todo = [
+                c
+                for c in cells  # vectorscan: ok (per cell)
+                if _cell_is_valid(c, grid) and _native_id(c, grid) not in known
+            ]
+        else:  # an h3 / quadbin cell is always valid, and its output id is its int
+            todo = cells
+            if todo:
+                ids = np.fromiter((int(c) for c in todo), np.int64, count=len(todo))
+                todo = list(itertools.compress(todo, ~known.contains(ids)))
+        for start in range(
+            0, len(todo), step
+        ):  # vectorscan: ok (chunks bound the rings)
+            chunk = todo[start : start + step]
+            polys = _native_polygons(frame, chunk, ox, oy)
+            hit = shapely.intersects(polys, outline)
+            hit[hit] = shapely.area(shapely.intersection(polys[hit], outline)) > 0.0
+            found = [c for c, h in zip(chunk, hit) if h]  # vectorscan: ok (per cell)
+            if not found:
+                continue
+            extra.extend(
+                {"cellID": _native_id(c, grid), "measure": empty_value}
+                for c in found  # vectorscan: ok (per cell)
+            )
     return band_result + extra
+
+
+class _KnownIds:
+    """The cell ids already in a band's result: a sorted int64 array (``contains`` of an id array) for the integer ids
+    of H3 and quadbin, a set (``in``) for the BNG strings."""
+
+    def __init__(self, rows):
+        ids = [r["cellID"] for r in rows]
+        if len(ids) and isinstance(ids[0], str):
+            self.strings, self.sorted = set(ids), None
+        else:
+            self.strings = None
+            self.sorted = np.sort(np.asarray(ids, dtype=np.int64))
+
+    def __contains__(self, cid) -> bool:
+        return self.strings is not None and cid in self.strings
+
+    def contains(self, ids: np.ndarray) -> np.ndarray:
+        prev = self.sorted
+        if prev is None or not len(prev):
+            return np.zeros(len(ids), dtype=bool)
+        return prev[np.minimum(np.searchsorted(prev, ids), len(prev) - 1)] == ids
 
 
 def _grid_native(

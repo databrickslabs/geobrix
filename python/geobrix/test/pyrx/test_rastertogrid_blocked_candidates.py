@@ -1,0 +1,166 @@
+"""The H3 covering passes build their candidate cells a block of pixels at a time, never the whole tile's at once.
+
+A tile whose cells fit one block takes the old single pass (same cells, same order). A larger one is cut into
+blocks of pixels; a cell that more than one block's box reaches is built by each, and kept by the first only, so every
+cell is gridded once and its state is the one the single pass gives, bit for bit (only the order of the cells differs).
+"""
+
+import numpy as np
+import pytest
+from rasterio.io import MemoryFile
+from rasterio.transform import from_origin
+
+from databricks.labs.gbx.pyrx.core import gridagg
+
+FIELDS = gridagg.PARTIAL_FIELDS
+
+
+def _tif(data, crs, transform, nodata=-9999.0):
+    h, w = data.shape
+    with MemoryFile() as mf:
+        with mf.open(
+            driver="GTiff",
+            width=w,
+            height=h,
+            count=1,
+            dtype="float32",
+            crs=crs,
+            transform=transform,
+            nodata=nodata,
+        ) as dst:
+            dst.write(data.astype("float32"), 1)
+        return mf.read()
+
+
+def _scene(n, seed=3, valid=0.5):
+    """An n x n tile of 64-pixel-ish valid blocks and holes (a cloud-masked scene)."""
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:n, 0:n]
+    data = (1000 + (x * 13 + y * 7) % 400 + rng.random((n, n))).astype("float64")
+    blocks = np.kron(rng.random((-(-n // 8), -(-n // 8))) < valid, np.ones((8, 8)))
+    data[~blocks[:n, :n].astype(bool)] = -9999.0
+    return data
+
+
+def _utm(n=96):
+    return _tif(_scene(n), "EPSG:32615", from_origin(446000.0, 4650000.0, 30.0, 30.0))
+
+
+def _lonlat(n=96):
+    return _tif(_scene(n), "EPSG:4326", from_origin(-93.70, 42.05, 0.0003, 0.0003))
+
+
+def _antimeridian(n=64):
+    # a lon/lat raster across 180: its cells are built by the native frame, which repeats them by turns
+    return _tif(_scene(n), "EPSG:4326", from_origin(179.99, 10.0, 0.0003, 0.0003))
+
+
+def _run(b, coverage, block_cells, monkeypatch, res=12):
+    monkeypatch.setattr(gridagg, "_H3_BLOCK_CELLS", block_cells)
+    with MemoryFile(b) as mf, mf.open() as ds:
+        return gridagg.raster_to_grid_partial(
+            ds, res, "h3", coverage=coverage, assignment="covering"
+        )[0]
+
+
+def _arrays(cells):
+    ids = np.array([c["cellID"] for c in cells], dtype=np.int64)
+    o = np.argsort(ids, kind="stable")
+    out = {"ids": ids[o]}
+    for f in FIELDS:
+        out[f] = np.array(
+            [np.nan if c[f] is None else c[f] for c in cells], dtype="float64"
+        )[o]
+    return out
+
+
+def _assert_same(a, b):
+    assert a["ids"].size == b["ids"].size
+    for k in a:
+        assert np.array_equal(a[k], b[k], equal_nan=True), k
+
+
+ONE_BLOCK = 10**12
+
+
+@pytest.mark.parametrize("coverage", ["sparse", "complete"])
+@pytest.mark.parametrize("make", [_utm, _lonlat, _antimeridian])
+def test_blocked_candidates_give_the_single_pass_states_bit_for_bit(
+    make, coverage, monkeypatch
+):
+    b = make()
+    whole = _run(b, coverage, ONE_BLOCK, monkeypatch)
+    blocked = _run(b, coverage, 6000, monkeypatch)  # about 25 pixels a side
+    assert len(whole) > 5000  # the case is not vacuous
+    assert len({c["cellID"] for c in blocked}) == len(blocked)  # each cell once
+    _assert_same(_arrays(whole), _arrays(blocked))
+
+
+def test_a_tile_inside_one_block_keeps_the_single_pass_order(monkeypatch):
+    b = _utm(48)
+    a = _run(b, "sparse", ONE_BLOCK, monkeypatch)
+    c = _run(b, "sparse", 10**9, monkeypatch)
+    assert [x["cellID"] for x in a] == [x["cellID"] for x in c]
+
+
+def test_the_candidates_of_a_pass_are_bounded_by_the_block(monkeypatch):
+    # the biggest candidate list a block builds is a fraction of the tile's cells
+    built = []
+    real = gridagg._box_cells
+
+    def spy(boxes, resolution, grid):
+        out = real(boxes, resolution, grid)
+        built.append(len(out))
+        return out
+
+    monkeypatch.setattr(gridagg, "_box_cells", spy)
+    b = _utm()
+    whole = _run(b, "sparse", ONE_BLOCK, monkeypatch)
+    n_whole = built[0]
+    built.clear()
+    _run(b, "sparse", 6000, monkeypatch)
+    assert len(built) > 4 and max(built) * 4 < n_whole
+    assert len(whole) > 0
+
+
+def test_a_block_without_a_valid_pixel_builds_no_candidate(monkeypatch):
+    data = np.full((96, 96), -9999.0)
+    data[2:6, 2:6] = 5.0  # two far corners hold the only valid pixels
+    data[90:94, 90:94] = 7.0
+    b = _tif(data, "EPSG:32615", from_origin(446000.0, 4650000.0, 30.0, 30.0))
+    built = []
+    real = gridagg._box_cells
+    monkeypatch.setattr(
+        gridagg,
+        "_box_cells",
+        lambda boxes, r, g: built.append(1) or real(boxes, r, g),
+    )
+    out = _run(b, "sparse", 6000, monkeypatch)
+    assert (
+        0 < len(built) < 9 and len(out) > 0
+    )  # of the 3 x 3 blocks, the empty ones build nothing
+
+
+def test_blocked_cells_yields_every_cell_once_and_drops_what_is_no_longer_near(
+    monkeypatch,
+):
+    # three boxes in a row: 0 and 1 share cells, 1 and 2 share cells, 0 and 2 are far apart
+    sets = {
+        0: [1, 2, 3, 4],
+        1: [3, 4, 5, 6],
+        2: [6, 7, 8],
+    }
+    boxes = [[(0.0, 0.0, 1.0, 1.0)], [(0.9, 0.0, 2.0, 1.0)], [(1.9, 0.0, 3.0, 1.0)]]
+    order = iter(range(3))
+    got = list(gridagg._blocked_cells(boxes, lambda b: sets[next(order)], 12))
+    assert got == [[1, 2, 3, 4], [5, 6], [7, 8]]
+    flat = [c for part in got for c in part]
+    assert len(flat) == len(set(flat))
+
+
+def test_blocked_cells_a_cell_across_the_antimeridian_is_yielded_once():
+    boxes = [[(170.0, 0.0, 180.0, 1.0)], [(-180.0, 0.0, -170.0, 1.0)]]
+    sets = [[1, 2, 3], [3, 4]]
+    it = iter(sets)
+    got = list(gridagg._blocked_cells(boxes, lambda b: next(it), 12))
+    assert got == [[1, 2, 3], [4]]

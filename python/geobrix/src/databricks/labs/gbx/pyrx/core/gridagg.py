@@ -110,12 +110,6 @@ _H3_BLOCK_MIN_SIDE = 16
 # candidate of both (the candidates are the cells that overlap a box grown by two edges at most; see ``_box_cells``).
 _H3_BLOCK_NEAR_EDGES = 8
 _METRES_PER_DEGREE = 111_319.49
-# A ring strictly inside the box of its one pixel takes the shorter way to its overlap (``_inside_areas``): read at call
-# time, so a test can set it False to take the full routine for every pair.
-_H3_INSIDE_PIXEL_FAST = True
-# "Strictly inside" keeps this fraction of the pixel's side from every edge: a vertex nearer the edge (or on it) takes the
-# full routine, which clamps it.
-_INSIDE_PIXEL_MARGIN = 1e-9
 
 _AGGS = ("avg", "count", "min", "max", "median", "sum", "variance", "stddev")
 # The statistics that split: each is a plain function of one cell's partial state (see ``measure_of``), so ONE pass over the
@@ -1031,36 +1025,6 @@ def _add_groups(out, ids, cell, vals, agg: str, weights) -> None:
         out.add(ids, uniq, measures)
 
 
-def _inside_pixel(vx, vy, cell, xl, yb, xr, yt) -> np.ndarray:
-    """Whether the ring ``cell[i]`` (vertex rows ``vx``, ``vy``) lies strictly inside the box ``[xl, xr] x [yb, yt]`` of
-    the same pair, ``_INSIDE_PIXEL_MARGIN`` of the box's side clear of every edge (coordinates relative to the box's
-    south-west corner, as ``_box_overlap_area`` takes them)."""
-    x = vx[cell] - xl[:, None]
-    y = vy[cell] - yb[:, None]
-    w, h = xr - xl, yt - yb
-    mx, my = _INSIDE_PIXEL_MARGIN * w, _INSIDE_PIXEL_MARGIN * h
-    return (
-        (x.min(axis=1) > mx)
-        & (x.max(axis=1) < w - mx)
-        & (y.min(axis=1) > my)
-        & (y.max(axis=1) < h - my)
-    )
-
-
-def _inside_areas(vx, vy, cell, xl, yb, xr, yt) -> np.ndarray:
-    """``_box_overlap_area`` of the rings ``cell[i]`` that lie strictly inside their box (``_inside_pixel``), without the
-    clamps and the separating-axis tests, which change nothing there. Inside, every edge's parameter interval is the
-    whole of [0, 1] and its midpoint is the clamped x itself, so the full routine's integral is, operation for
-    operation, ``x + dx * 0.5`` summed with ``dy``: the same bits, in far fewer array operations.
-    """
-    x = vx[cell] - xl[:, None]
-    y = vy[cell] - yb[:, None]
-    nxt = np.roll(np.arange(vx.shape[1]), -1)
-    dx = x[:, nxt] - x
-    dy = y[:, nxt] - y
-    return np.abs(np.einsum("ij,ij->i", dy, x + dx * 0.5))
-
-
 def _box_pairs(vx, vy, band, mask, gt, px_area) -> tuple:
     """``(ring, weight, value)`` of every (ring, valid pixel) pair of the rings' bounding windows (rings ``vx``, ``vy``:
     rings x M, in the frame of the north-up geotransform ``gt``), weighted by ``_box_overlap_area`` / ``px_area`` and
@@ -1068,32 +1032,21 @@ def _box_pairs(vx, vy, band, mask, gt, px_area) -> tuple:
     height, width = mask.shape
     bounds = np.stack([vx.min(1), vy.min(1), vx.max(1), vy.max(1)], axis=1)
     cell, rows, cols = _cell_pixel_pairs(bounds, gt, height, width)
-    # a cell of one pair: its ring's bounding window is one pixel (the only ring that can lie inside a pixel)
-    single = np.bincount(cell, minlength=vx.shape[0])[cell] == 1
     ok = mask[rows, cols]
-    cell, rows, cols, single = cell[ok], rows[ok], cols[ok], single[ok]
+    cell, rows, cols = cell[ok], rows[ok], cols[ok]
     if cell.size == 0:
         return cell, np.empty(0), np.empty(0)
     xl, xr = gt[0] + cols * gt[1], gt[0] + (cols + 1) * gt[1]
     yt, yb = gt[3] + rows * gt[5], gt[3] + (rows + 1) * gt[5]
-    box = (
+    area = _box_overlap_area(
+        vx,
+        vy,
+        cell,
         np.minimum(xl, xr),
         np.minimum(yt, yb),
         np.maximum(xl, xr),
         np.maximum(yt, yb),
     )
-    inside = np.zeros(cell.size, dtype=bool)
-    if _H3_INSIDE_PIXEL_FAST and single.any():
-        near = np.flatnonzero(single)
-        inside[near] = _inside_pixel(vx, vy, cell[near], *(b[near] for b in box))
-    if inside.any():
-        area = np.empty(cell.size)
-        short, full = np.flatnonzero(inside), np.flatnonzero(~inside)
-        area[short] = _inside_areas(vx, vy, cell[short], *(b[short] for b in box))
-        if full.size:
-            area[full] = _box_overlap_area(vx, vy, cell[full], *(b[full] for b in box))
-    else:
-        area = _box_overlap_area(vx, vy, cell, *box)
     w = area / px_area
     keep = w > _COVER_WEIGHT_FLOOR
     return (

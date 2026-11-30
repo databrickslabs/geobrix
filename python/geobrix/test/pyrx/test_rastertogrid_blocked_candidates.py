@@ -164,3 +164,29 @@ def test_blocked_cells_a_cell_across_the_antimeridian_is_yielded_once():
     it = iter(sets)
     got = list(gridagg._blocked_cells(boxes, lambda b: next(it), 12))
     assert got == [[1, 2, 3], [4]]
+
+
+HRAP = "+proj=stere +lat_0=90 +lat_ts=60 +lon_0=-105 +x_0=0 +y_0=0 +R=6371200 +units=m +no_defs"
+
+
+@pytest.mark.parametrize("coverage", ["sparse", "complete"])
+def test_blocks_on_a_curved_frame_give_the_states_to_rounding(coverage, monkeypatch):
+    # In a polar stereographic frame the moved edges bend, so rings differ in vertex count from chunk to chunk and
+    # the rows of a chunk are padded to the longest: the sum of a ring's area then associates differently. That
+    # is true of any change of chunk (the single pass with another _H3_VEC_CHUNK_CELLS differs the same way), so
+    # blocks are held to the rounding of a pixel's weight, not to the bit.
+    b = _tif(
+        _scene(96),
+        HRAP,
+        from_origin(-1900000.0, -1000000.0, 4762.5, 4762.5),
+    )
+    whole = _arrays(_run(b, coverage, ONE_BLOCK, monkeypatch, res=7))
+    blocked = _arrays(_run(b, coverage, 6000, monkeypatch, res=7))
+    assert whole["ids"].size > 5000
+    assert np.array_equal(whole["ids"], blocked["ids"])
+    for f, atol in (("count", 1e-12), ("sum", 1e-9), ("m2", 1e-6)):
+        assert np.allclose(
+            whole[f], blocked[f], rtol=1e-12, atol=atol, equal_nan=True
+        ), f
+    for f in ("min", "max"):
+        assert np.array_equal(whole[f], blocked[f], equal_nan=True), f

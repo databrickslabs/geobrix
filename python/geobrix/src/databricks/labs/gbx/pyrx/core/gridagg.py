@@ -238,13 +238,6 @@ class _Collect:
         return CellStates.concat(self.parts) if self.parts else []
 
 
-def _existing_ids(rows):
-    """The cell ids of ``rows`` (a band's result so far), as a set."""
-    if isinstance(rows, CellStates):
-        return set(rows.ids.tolist())
-    return {r["cellID"] for r in rows}
-
-
 def _validate_resolution(resolution: int, grid: str) -> None:
     if grid == "h3":
         if resolution < 0 or resolution > H3_MAX_RES:
@@ -1086,12 +1079,87 @@ def _complete_coverage_pass(
 
     Mirrors ``RasterToGridGeneric.applyCompleteCoverage`` exactly.
 
+    The H3 candidates come a block of the raster's bounding box at a time (``_blocked_cells``) and are tested as arrays
+    of polygons; the partial state's empty cells are columns (``CellStates.empties``), never one dict a cell. The known
+    cells are a sorted array of ids (``_KnownIds``), not a set of Python ints.
+
     ``work_ds`` MUST be in the grid's native CRS (same requirement as
     ``_covering_band``).  ``conf`` is a ``CustomGridConf`` instance when
     ``grid="custom"``.
     """
     from shapely.geometry import box as _box
 
+    # Raster bbox in the work CRS (already native for BNG/custom; WGS84 for h3/quadbin).
+    west, south, east, north = work_ds.bounds
+    bbox_poly = _box(west, south, east, north)
+    known = _KnownIds(band_result)
+    if grid == "h3":
+        found = _planar_h3_extra(bbox_poly, resolution, known)
+    else:
+        found = _planar_extra(bbox_poly, resolution, grid, conf, known)
+    if not len(found):
+        return band_result
+    if agg == _PARTIAL:
+        return CellStates.concat(
+            [CellStates.from_rows(band_result), CellStates.empties(found)]
+        )
+    empty_value = 0.0 if agg == "count" else None
+    return band_result + [
+        {"cellID": c, "measure": empty_value}
+        for c in found.tolist()  # vectorscan: ok (per-cell)
+    ]
+
+
+def _planar_h3_extra(bbox_poly, resolution: int, known) -> np.ndarray:
+    """The ids (int64) of the H3 cells that overlap ``bbox_poly`` (EPSG:4326) with a positive area and are not in
+    ``known``: the box is cut into blocks of about ``_BLOCK_CELLS`` cells, each block's overlapping cells are filled
+    once (``_blocked_cells`` drops a cell an earlier block gave), and a chunk of cells is tested as one array of
+    polygons (``_has_positive_area_overlap`` for each, the same two GEOS steps)."""
+    import shapely
+
+    from databricks.labs.gbx.pyrx.core.h3fit import H3_AVG_CELL_AREA_M2
+
+    west, south, east, north = bbox_poly.bounds
+    cos_lat = math.cos(math.radians(min(abs(0.5 * (south + north)), 89.0)))
+    cell_deg2 = H3_AVG_CELL_AREA_M2[resolution] / (_METRES_PER_DEGREE**2 * cos_lat)
+    side = max(math.sqrt(_BLOCK_CELLS * cell_deg2), 1e-9)
+    xs = np.append(np.arange(west, east, side), east) if east > west else [west, east]
+    ys = (
+        np.append(np.arange(south, north, side), north)
+        if north > south
+        else [south, north]
+    )
+    boxes = [
+        [(float(x0), float(y0), float(x1), float(y1))]
+        for y0, y1 in zip(ys[:-1], ys[1:])  # vectorscan: ok (blocks)
+        for x0, x1 in zip(xs[:-1], xs[1:])
+    ]
+    found = []
+    step = _H3_VEC_CHUNK_CELLS
+    for cells in _blocked_cells(
+        boxes,
+        lambda b: _h3_fill_box((b[0][1], b[0][0], b[0][3], b[0][2]), resolution),
+        resolution,
+    ):
+        if cells:
+            ids = np.fromiter(cells, np.int64, count=len(cells))
+            cells = list(itertools.compress(cells, ~known.contains(ids)))
+        for start in range(0, len(cells), step):  # vectorscan: ok (chunks)
+            chunk = cells[start : start + step]
+            vx, vy = _h3_hexagons(chunk)
+            polys = shapely.polygons(np.stack([vx, vy], axis=-1))
+            hit = shapely.intersects(polys, bbox_poly)
+            hit[hit] = shapely.area(shapely.intersection(polys[hit], bbox_poly)) > 0.0
+            if hit.any():
+                found.append(np.fromiter(itertools.compress(chunk, hit), np.int64))
+    return np.concatenate(found) if found else np.empty(0, dtype=np.int64)
+
+
+def _planar_extra(bbox_poly, resolution, grid: str, conf, known) -> np.ndarray:
+    """The ids of the cells of ``grid`` (not H3) that overlap ``bbox_poly`` with a positive area and are not in
+    ``known``: an int64 array, or an object array of the BNG references. The candidates are polyfilled whole (these grids
+    are far coarser than a pixel) and taken a chunk at a time, so the known cells are looked up as an array.
+    """
     from databricks.labs.gbx.pyrx.core.tessellate import (
         _cell_geom,
         _cell_is_valid,
@@ -1100,25 +1168,30 @@ def _complete_coverage_pass(
         _polyfill_cells,
     )
 
-    # Raster bbox in the work CRS (already native for BNG/custom; WGS84 for h3/quadbin).
-    west, south, east, north = work_ds.bounds
-    bbox_poly = _box(west, south, east, north)
-
-    empty_value = _EMPTY_STATE if agg == _PARTIAL else (0.0 if agg == "count" else None)
-    existing_ids = _existing_ids(band_result)
-
-    extra = []
-    for cell in _polyfill_cells(bbox_poly, resolution, grid, conf=conf):
-        if not _cell_is_valid(cell, grid, conf=conf):
-            continue
-        encoded = _encode_cellid(cell, grid, conf=conf)
-        if encoded in existing_ids:
-            continue
-        cell_poly = _cell_geom(cell, grid, conf=conf)
-        if _has_positive_area_overlap(cell_poly, bbox_poly):
-            extra.append({"cellID": encoded, "measure": empty_value})
-
-    return band_result + extra
+    out = []
+    cells = iter(_polyfill_cells(bbox_poly, resolution, grid, conf=conf))
+    while True:
+        chunk = list(itertools.islice(cells, _H3_VEC_CHUNK_CELLS))
+        if not chunk:
+            break
+        chunk = [c for c in chunk if _cell_is_valid(c, grid, conf=conf)]
+        ids = [_encode_cellid(c, grid, conf=conf) for c in chunk]
+        if grid == "bng":
+            fresh = [i not in known for i in ids]
+        else:
+            fresh = ~known.contains(np.asarray(ids, dtype=np.int64)) if ids else []
+        for cell, cid, f in zip(
+            chunk, ids, fresh
+        ):  # vectorscan: ok (per cell, a shapely test)
+            if f and _has_positive_area_overlap(
+                _cell_geom(cell, grid, conf=conf), bbox_poly
+            ):
+                out.append(cid)
+    if grid == "bng":
+        ids = np.empty(len(out), dtype=object)
+        ids[:] = out
+        return ids
+    return np.asarray(out, dtype=np.int64)
 
 
 # ---------------------------------------------------------------------------

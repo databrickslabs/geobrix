@@ -227,7 +227,10 @@ def test_mostly_nodata_tile_equals_the_loop_and_builds_few_cells(coverage, monke
             [[{"cellID": c["cellID"], "measure": c[field]} for c in bd] for bd in new],
             [[{"cellID": c["cellID"], "measure": c[field]} for c in bd] for bd in old],
         )
-    assert 0 < n_sparse * 20 < n_full
+    if coverage == "sparse":
+        assert 0 < n_sparse * 20 < n_full
+    else:  # complete: the empty cells of the whole box are built too, so only the covering part differs
+        assert 0 < n_sparse < n_full
 
 
 @pytest.mark.parametrize("stat", ["partial", "median"])

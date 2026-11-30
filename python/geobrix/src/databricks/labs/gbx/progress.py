@@ -71,13 +71,15 @@ class _Step:
         """Show ``text`` after the row count on the end line."""
         self._note = str(text)
 
-    def _tail(self) -> str:
+    def _tail(self, named: bool = False) -> str:
         parts = []
         if self._rows is not None:
             parts.append(f"{self._rows:,} rows")
         if self._note:
             parts.append(self._note)
-        return (": " + ", ".join(parts)) if parts else ""
+        if not parts:
+            return ""
+        return (", " if named else ": ") + ", ".join(parts)
 
 
 @contextmanager
@@ -102,11 +104,16 @@ def step(
     handle = _Step()
     stop = threading.Event()
     thread = None
+    short = (
+        name if len(name) <= 40 else name[:37] + "..."
+    )  # names the step in a heartbeat
     if beat:
 
         def _beat() -> None:
             while not stop.wait(beat):
-                _say(f"...     still running: {format_elapsed(_clock() - t0)}")
+                _say(
+                    f"...     still running ({short}): {format_elapsed(_clock() - t0)}"
+                )
 
         thread = threading.Thread(target=_beat, name="gbx-progress", daemon=True)
         thread.start()
@@ -117,7 +124,9 @@ def step(
         _say(f"... {ender}failed after {format_elapsed(_clock() - t0)}")
         raise
     _finish(stop, thread)
-    _say(f"... {ender}done in {format_elapsed(_clock() - t0)}{handle._tail()}")
+    _say(
+        f"... {ender}done in {format_elapsed(_clock() - t0)}{handle._tail(named=not tag)}"
+    )
 
 
 def _finish(stop: threading.Event, thread: Optional[threading.Thread]) -> None:

@@ -100,7 +100,7 @@ def test_heartbeat_prints_while_running_and_stops_after_exit(capsys):
     out = lines(capsys)
     beats = [x for x in out if "still running" in x]
     assert len(beats) >= 2
-    assert re.fullmatch(r"\.\.\.     still running: \d+ s", beats[0])
+    assert re.fullmatch(r"\.\.\.     still running \(Slow\): \d+ s", beats[0])
     assert out[0] == "... Slow" and out[-1].startswith("... Slow: done in")
     time.sleep(0.1)
     assert capsys.readouterr().out == ""  # nothing after the block ended
@@ -146,3 +146,17 @@ def test_each_without_len(clock, capsys):
 def test_each_empty_prints_summary_only(clock, capsys):
     assert list(P.each([], "file")) == []
     assert lines(capsys) == ["... 0 files done in 0 s"]
+
+
+def test_named_end_line_separates_the_note_with_a_comma(clock, capsys):
+    with P.step("File 1 of 2", beat=None) as s:
+        clock.tick(3)
+        s.note("12.3 MB")
+    assert lines(capsys)[-1] == "... File 1 of 2: done in 3 s, 12.3 MB"
+
+
+def test_heartbeat_shortens_a_long_step_name(capsys):
+    with P.step("A" * 60, beat=0.02):
+        time.sleep(0.1)
+    beat = next(x for x in lines(capsys) if "still running" in x)
+    assert beat.startswith("...     still running (" + "A" * 37 + "...): ")

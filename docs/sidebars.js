@@ -171,6 +171,7 @@ const sidebars = {
         'api/jar-functions',
         'api/coordinate-reference-systems',
         'api/error-handling',
+        'api/progress',
         'api/language-bindings',
         'api/availability',
         'api/uc-functions',

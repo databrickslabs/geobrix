@@ -22,6 +22,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 - **Faster H3 covering for fine cells.** `gbx_rst_h3_rastertogrid*` with `assignment => 'covering'` is vectorised when the cells are smaller than the pixels.
 - **[Crop-data downloaders](./sample-data/overview.mdx#bring-your-own-aoi-downloaders)** for Stage IV, the precipitation normals, nClimGrid, gridMET, GRACE-DA, HLS and USDA Crop Sequence Boundaries.
 - **[H3 Pixels (Crop Yield)](./notebooks/h3-pixels-crop-yield.mdx)**, an example series that scores field polys on H3 against six datasets.
+- **[Progress lines for long cells](./api/progress.mdx).** `databricks.labs.gbx.progress` prints a start line, a heartbeat and an end line. The downloaders and the SfM and dense orthomosaic runs use it.
 
 ### Changes {#v061-changes}
 

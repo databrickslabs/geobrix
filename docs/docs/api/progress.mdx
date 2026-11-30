@@ -1,0 +1,109 @@
+---
+sidebar_position: 8
+title: Progress in Long Notebook Cells
+sidebar_label: Progress
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import progressExamples from '!!raw-loader!../../tests/python/api/progress_examples.py';
+
+# Progress in long notebook cells
+
+A cell that runs for ten minutes with no output looks stuck. The `databricks.labs.gbx.progress` module prints status lines while a cell works. Every line starts with `...` and goes to the cell output.
+
+The module has two helpers. `step` wraps one slow block. `each` wraps a loop over parts.
+
+It runs on Serverless and on classic compute. The heartbeat runs on a thread and makes no Spark calls.
+
+## `step`
+
+```python
+step(name, expected=None, of=None, beat=60)
+```
+
+| Argument | Meaning |
+|---|---|
+| `name` | What the step does. |
+| `expected` | Free text shown as given, for example `"about 5 min"`. |
+| `of` | A pair such as `(3, 9)`. The lines then start with `[3/9]`. |
+| `beat` | Seconds between `still running` lines. `None` turns them off. |
+
+`step` is a context manager. It prints a start line, then a `still running` line every `beat` seconds, then an end line.
+
+Call `.rows(n)` on the yielded object to show a row count on the end line. Pass a number you already have, because `step` never counts rows. Call `.note(text)` to add a short note.
+
+<CodeFromTest
+  code={progressExamples}
+  language="python"
+  title="A slow step with a row count"
+  source="docs/tests/python/api/progress_examples.py"
+  testFile="docs/tests/python/api/test_progress_examples.py"
+  functionName="step_example"
+/>
+
+The cell prints these lines:
+
+```text
+... [3/9] Tessellating B02 to H3 res 7 (expect about 5 min)
+...     still running: 1 min 0 s
+...     still running: 2 min 0 s
+... [3/9] done in 4 min 52 s: 50,565 rows
+```
+
+The heartbeat stops when the block ends. It also stops when the block raises an error.
+
+### When the block fails
+
+The end line reads `failed after` with the time spent. The error then goes on up as usual.
+
+<CodeFromTest
+  code={progressExamples}
+  language="python"
+  title="A step that fails"
+  source="docs/tests/python/api/progress_examples.py"
+  testFile="docs/tests/python/api/test_progress_examples.py"
+  functionName="step_failure_example"
+/>
+
+```text
+... [1/2] Reading the scene
+... [1/2] failed after 3 s
+```
+
+Without `of`, the end line starts with the step name, for example `... Writing: done in 12 s`.
+
+## `each`
+
+```python
+each(items, label, expected_each=None)
+```
+
+`each` is a generator over `items`. It prints `... <label> i of n` before each item.
+
+`expected_each` is free text such as `"25-85 s each"`. From the third item on, each line also shows the time left. The estimate is the mean time of the items done so far.
+
+After the last item, `each` prints a summary. When `items` has no length, the lines show no total and no estimate.
+
+<CodeFromTest
+  code={progressExamples}
+  language="python"
+  title="A loop over scenes"
+  source="docs/tests/python/api/progress_examples.py"
+  testFile="docs/tests/python/api/test_progress_examples.py"
+  functionName="each_example"
+/>
+
+```text
+... HLS scene 1 of 18 (expect 25-85 s each)
+... HLS scene 2 of 18 (expect 25-85 s each)
+... HLS scene 3 of 18 (expect 25-85 s each, about 7 min left)
+...
+... 18 HLS scenes done in 21 min 4 s
+```
+
+## Where GeoBrix uses it
+
+- The sample-data downloaders print `file i of n` with the file name and size, then a summary.
+- The CSB downloader tells you it is fetching the national zip, which takes several minutes.
+- `run_sfm` prints the image count and takes `cluster_of=(k, n)` to print `SfM cluster k of n`.
+- `dense_orthomosaic` prints the cluster count, then a line for each cluster when it starts and ends.

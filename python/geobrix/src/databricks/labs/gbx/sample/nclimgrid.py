@@ -47,6 +47,7 @@ class NclimgridDownloader:
             force=force,
             fetch=self._fetch,
             spark=spark,
+            label="nClimGrid normals",
         )
 
     def monthly(self, out_dir: str, force: bool = False, spark=None):
@@ -58,6 +59,7 @@ class NclimgridDownloader:
             force=force,
             fetch=self._fetch,
             spark=spark,
+            label="nClimGrid monthly",
         )
 
     def repair(

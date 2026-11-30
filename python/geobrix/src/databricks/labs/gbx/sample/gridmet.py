@@ -41,6 +41,7 @@ class GridmetDownloader:
             force=force,
             fetch=self._fetch,
             spark=spark,
+            label="gridMET",
         )
 
     def repair(

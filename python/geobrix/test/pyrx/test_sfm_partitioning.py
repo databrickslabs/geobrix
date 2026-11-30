@@ -107,3 +107,26 @@ def test_run_sfm_sets_no_spark_conf_and_fans_out_by_image_count(
         )
     assert sets == []
     assert fanned == [4]
+
+
+def test_run_sfm_prints_the_image_count_and_the_cluster_line(spark, tmp_path, capsys):
+    df = spark.createDataFrame(
+        [(str(tmp_path / f"m{i}.jpg"),) for i in range(3)], ["source"]
+    )
+    with pytest.raises(RuntimeError):
+        sfm.run_sfm(
+            spark,
+            df,
+            str(tmp_path),
+            str(tmp_path / "out"),
+            group_key="g1",
+            feature_table="sfm_prog_feat",
+            match_table="sfm_prog_match",
+            max_pair_dist_m=50.0,
+            force_features=True,
+            cluster_of=(2, 4),
+        )
+    out = capsys.readouterr().out
+    assert "... SfM cluster 2 of 4" in out
+    assert "... SfM: 3 images in group g1" in out
+    assert "... SfM cluster 2 of 4: failed after" in out

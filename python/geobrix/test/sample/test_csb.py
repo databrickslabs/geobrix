@@ -94,6 +94,20 @@ def _probe(src, last_modified=LAST_MODIFIED):
     )
 
 
+def test_download_says_it_is_fetching_the_national_zip(spark, tmp_path, capsys):
+    z = _tiny_national(tmp_path)
+    dl = CsbDownloader(
+        href="https://www.nass.usda.gov/x/NationalCSB_tiny.zip",
+        _fetch=_Fetch(z),
+        _probe=_probe(z),
+    )
+    dl.download(str(tmp_path / "csb"), state_fips="19", spark=spark)
+    assert (
+        "... CSB: downloading the national zip (about 3.8 GB; several minutes), "
+        "then clipping to state 19" in capsys.readouterr().out
+    )
+
+
 def test_download_clips_one_state_and_reuses_everything(spark, tmp_path):
     z = _tiny_national(tmp_path)
     f = _Fetch(z)

@@ -113,6 +113,7 @@ class StageIvDownloader:
             force=force,
             fetch=self._fetch_day,
             spark=spark,
+            label="Stage IV",
         )
 
     def repair(

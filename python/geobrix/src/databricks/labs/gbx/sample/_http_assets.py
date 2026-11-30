@@ -8,6 +8,7 @@ and valid is kept unless ``force``. The result is the six-column contract of ``E
 
 import os
 import re
+import time
 import uuid
 from datetime import datetime
 from typing import Callable, Iterable, Optional, Sequence, Tuple
@@ -15,6 +16,7 @@ from typing import Callable, Iterable, Optional, Sequence, Tuple
 from databricks.labs.gbx.core import _http
 from databricks.labs.gbx.ds._listing import to_local_path
 from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
+from databricks.labs.gbx.progress import format_elapsed
 
 RESULT_DDL = (
     "item_id string, asset_name string, out_file_path string, out_file_sz long, "
@@ -116,13 +118,31 @@ def fetch_all(
     force: bool = False,
     fetch=None,
     spark=None,
+    label: str = "download",
 ):
+    """Fetch every asset into ``out_dir`` and return one result row each. Prints ``... <label>: file i of n
+    (<name>, <size>)`` as each file is done, and a summary at the end."""
     out_dir = to_local_path(out_dir)
     rows = []
-    for item_id, asset_name, href, name in assets:  # driver-side, sequential Volume I/O
+    assets = list(assets)
+    t0 = time.monotonic()
+    for i, (item_id, asset_name, href, name) in enumerate(
+        assets, start=1
+    ):  # driver-side, sequential Volume I/O
         dest = os.path.join(out_dir, name)
         ok = fetch_asset(href, dest, validate, allowed_hosts, force=force, fetch=fetch)
+        size = (
+            f"{os.path.getsize(dest) / 1e6:.1f} MB"
+            if os.path.isfile(dest)
+            else "not fetched"
+        )
+        print(f"... {label}: file {i} of {len(assets)} ({name}, {size})", flush=True)
         rows.append(asset_row(item_id, asset_name, dest, ok))
+    if assets:
+        print(
+            f"... {label}: {len(assets)} file(s) done in {format_elapsed(time.monotonic() - t0)}",
+            flush=True,
+        )
     return _spark(spark).createDataFrame(rows, RESULT_DDL)
 
 
@@ -166,7 +186,14 @@ def repair_rows(
     }
     todo = [a for a in assets if (a[0], a[1]) in want]
     fixed = fetch_all(
-        todo, out_dir, validate, allowed_hosts, force=True, fetch=fetch, spark=spark
+        todo,
+        out_dir,
+        validate,
+        allowed_hosts,
+        force=True,
+        fetch=fetch,
+        spark=spark,
+        label="repair",
     )
     if isinstance(target, str) and todo:
         view = f"_gbx_repaired_{uuid.uuid4().hex}"  # one per call: two repairs in a session never share a view

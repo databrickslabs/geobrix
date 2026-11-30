@@ -182,6 +182,11 @@ class CsbDownloader:
                 _check_local_disk(
                     local
                 )  # before the 3.76 GB fetch, not only before the extract
+                print(
+                    "... CSB: downloading the national zip (about 3.8 GB; several minutes), "
+                    f"then clipping to state {state_fips}",
+                    flush=True,
+                )
                 zip_path = self._zip(out_dir)
                 scratch = new_scratch_dir(out_dir)
                 os.makedirs(scratch, exist_ok=True)

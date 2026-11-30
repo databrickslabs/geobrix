@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 from pyspark.sql import functions as F
 
+from databricks.labs.gbx import progress
 from databricks.labs.gbx.rasterx._native_log import (
     quiet_native_log,
     quiet_native_log_for_process,
@@ -702,7 +703,7 @@ def _fan_out_pairs(df, num_partitions):
     return df.repartition(num_partitions, "src1", "src2")
 
 
-def run_sfm(  # noqa: C901
+def run_sfm(
     spark,
     df_qc,
     image_dir,
@@ -719,6 +720,7 @@ def run_sfm(  # noqa: C901
     serialize_extract=False,
     prior_sigma_m=DEFAULT_PRIOR_SIGMA_M,
     verbose=False,
+    cluster_of=None,
 ):
     """Distributed sparse Structure-from-Motion pipeline for one group of drone images.
 
@@ -766,16 +768,64 @@ def run_sfm(  # noqa: C901
         Default False limits it to warnings and errors, on the driver, the matching
         workers and the extraction children; ``GBX_PYCOLMAP_VERBOSE=1`` does the same.
 
+    cluster_of:
+        Optional ``(k, n)``: this call is GPS cluster ``k`` of ``n``. The status lines then read
+        ``cluster k of n`` and show when it starts and how long it took.
+
     Returns
     -------
     dict
         `{"sparse_dir", "gps_json", "models", "registered"}`, plus `"reused": True`
         when short-circuited via the `persist_dir` durable-reuse path.
     """
+    label = f"SfM cluster {cluster_of[0]} of {cluster_of[1]}" if cluster_of else "SfM"
+    with progress.step(label):
+        return _run_sfm(
+            spark,
+            df_qc,
+            image_dir,
+            output_dir,
+            group_key=group_key,
+            feature_table=feature_table,
+            match_table=match_table,
+            max_pair_dist_m=max_pair_dist_m,
+            force_features=force_features,
+            force_matches=force_matches,
+            force_master=force_master,
+            persist_dir=persist_dir,
+            serialize_extract=serialize_extract,
+            prior_sigma_m=prior_sigma_m,
+            verbose=verbose,
+        )
+
+
+def _run_sfm(  # noqa: C901
+    spark,
+    df_qc,
+    image_dir,
+    output_dir,
+    *,
+    group_key=None,
+    feature_table,
+    match_table,
+    max_pair_dist_m,
+    force_features=False,
+    force_matches=False,
+    force_master=False,
+    persist_dir=None,
+    serialize_extract=False,
+    prior_sigma_m=DEFAULT_PRIOR_SIGMA_M,
+    verbose=False,
+):
+    """The body of :func:`run_sfm`, without the status lines around it."""
     _sfx = f"_{group_key}" if group_key else ""
     _prior_sigma_pair(prior_sigma_m)  # refuse a bad value before the extraction runs
 
     num_partitions = df_qc.count()
+    print(
+        f"... SfM: {num_partitions:,} images"
+        + (f" in group {group_key}" if group_key else "")
+    )
     t0 = time.perf_counter()
 
     # ── Stage 1: Distributed feature extraction ───────────────────────────

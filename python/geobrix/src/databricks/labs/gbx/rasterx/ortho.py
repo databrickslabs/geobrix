@@ -1025,6 +1025,7 @@ def dense_orthomosaic(
     ``(used_cids, path_to_dense_merged_laz)`` — the same shape as
     ``dense_clusters_to_products``.
     """
+    print(f"... Dense orthomosaic: {len(cluster_models)} cluster(s)", flush=True)
     plys = dense_reconstruct_clusters(
         cluster_models,
         image_dir,

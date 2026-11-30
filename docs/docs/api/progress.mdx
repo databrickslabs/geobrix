@@ -103,7 +103,7 @@ After the last item, `each` prints a summary. When `items` has no length, the li
 
 ## Where GeoBrix uses it
 
-- The sample-data and Earthdata downloaders (Stage IV, nClimGrid, gridMET, GRACE-DA, HLS, EMIT) print `file i of n` with the file name when it starts, a heartbeat while it downloads, and its size when it ends.
+- The downloaders for Stage IV, nClimGrid, gridMET, GRACE-DA, HLS and EMIT print `file i of n` and the file name at the start of each file. They add a heartbeat while it downloads and its size at the end.
 - The CSB downloader tells you it is fetching the national zip, which takes several minutes.
 - `run_sfm` prints the image count and takes `cluster_of=(k, n)` to print `SfM cluster k of n`.
 - `dense_orthomosaic` prints the cluster count, then a line for each cluster when it starts and ends.

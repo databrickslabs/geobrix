@@ -33,6 +33,7 @@ MAVEN_SHA512_BY_VERSION = {
     "3.9.9": "a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab404556bfaf78dcfe03ba76fa2508649dca8531c74bca4d5846513522404d48e8c4ac8b",
     "3.9.16": "831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6",
     "3.10.1": "8af2fcc48ee6b8f8fc0b21054226e14404b88500df6483cdeb3ae603408f6de27b1397ac591a9fb0d98fee64f4f624fee1383efd25b8998786cda1598fb9ea39",
+    "3.10.2": "57d2db6b37e7582119137ade544557bba741b29e62109ef81539a2bdfd6d0e641fdd5d8edb014af1816d0510deac6fac8f347433b3a1aa36316ba85aa77b8119",
 }
 
 
@@ -510,16 +511,16 @@ MUTATIONS = {
         "the base image builds or installs GDAL",
     ),
     "Maven version bumped without the hash": (
-        mutate("ARG MAVEN_VERSION=3.10.1", "ARG MAVEN_VERSION=3.10.2"),
-        "MAVEN_VERSION 3.10.2 has no recorded official SHA-512",
+        mutate("ARG MAVEN_VERSION=3.10.2", "ARG MAVEN_VERSION=3.10.3"),
+        "MAVEN_VERSION 3.10.3 has no recorded official SHA-512",
     ),
     "Maven version moved back without the hash": (
-        mutate("ARG MAVEN_VERSION=3.10.1", "ARG MAVEN_VERSION=3.9.16"),
+        mutate("ARG MAVEN_VERSION=3.10.2", "ARG MAVEN_VERSION=3.9.16"),
         "MAVEN_SHA512 does not match the recorded official hash for Maven 3.9.16",
     ),
     "Maven hash changed without the version": (
-        mutate("ARG MAVEN_SHA512=8af2fcc4", "ARG MAVEN_SHA512=831a8591"),
-        "MAVEN_SHA512 does not match the recorded official hash for Maven 3.10.1",
+        mutate("ARG MAVEN_SHA512=57d2db6b", "ARG MAVEN_SHA512=831a8591"),
+        "MAVEN_SHA512 does not match the recorded official hash for Maven 3.10.2",
     ),
     "Maven hash dropped": (
         re.sub(r"ARG MAVEN_SHA512=[0-9a-f]{128}", "ARG MAVEN_SHA512=", REAL),

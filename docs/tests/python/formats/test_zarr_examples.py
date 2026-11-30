@@ -528,12 +528,13 @@ def test_zarr_page_sections_come_in_the_planned_order():
         "Performance",
         "Limits",
     ]
-    positions = []
+    # Walk forward: each planned section must come after the one before it. A summary section that
+    # repeats a later title at the top of a page (for example "Store kinds at a glance") is allowed.
+    start = 0
     for want in wanted:
-        hits = [i for i, t in enumerate(titles) if t.startswith(want)]
-        assert hits, f"no '## {want}...' section; the page has {titles}"
-        positions.append(hits[0])
-    assert positions == sorted(positions), f"sections out of order: {titles}"
+        hits = [i for i, t in enumerate(titles) if i >= start and t.startswith(want)]
+        assert hits, f"no '## {want}...' section after '{titles[start - 1] if start else ''}'; the pages have {titles}"
+        start = hits[0] + 1
 
 
 @pytest.mark.structure

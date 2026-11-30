@@ -36,8 +36,18 @@ const sidebars = {
       items: [
         {
           type: 'category',
-          label: '0.6.0',
+          label: '0.6.1',
           collapsed: false,
+          items: [
+            'release-notes/0-6-1/new',
+            'release-notes/0-6-1/changes',
+            'release-notes/0-6-1/breaking',
+          ],
+        },
+        {
+          type: 'category',
+          label: '0.6.0',
+          collapsed: true,
           items: [
             'release-notes/0-6/new',
             'release-notes/0-6/changes',

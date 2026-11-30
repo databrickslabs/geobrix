@@ -8,7 +8,7 @@ title: Release Notes
 :::info Current version: 0.6.1
 :::
 
-This page lists the key items of each release, in three groups: new, changed and breaking. The detail for 0.6.0 is on three pages: [New](./release-notes/0-6/new.mdx), [Changes](./release-notes/0-6/changes.mdx) and [Breaking](./release-notes/0-6/breaking.mdx). [Release Notes: 0.5.x and earlier](./release-notes-0-5-and-earlier.mdx) holds the detail for every earlier release.
+This page lists the key items of each release, in three groups: new, changed and breaking. The detail for 0.6.1 is on three pages: [New](./release-notes/0-6-1/new.mdx), [Changes](./release-notes/0-6-1/changes.mdx) and [Breaking](./release-notes/0-6-1/breaking.mdx). The detail for 0.6.0 is on three more: [New](./release-notes/0-6/new.mdx), [Changes](./release-notes/0-6/changes.mdx) and [Breaking](./release-notes/0-6/breaking.mdx). [Release Notes: 0.5.x and earlier](./release-notes-0-5-and-earlier.mdx) holds the detail for every earlier release.
 
 To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0.2 and 0.3 renames, search for the baseline name in the [rename tables](./release-notes-0-5-and-earlier.mdx#general).
 
@@ -18,32 +18,23 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 
 ### New {#v061-new}
 
-- **[`gbx_rst_h3_fitresolution`](./api/raster-functions.mdx#rst_h3_fitresolution)** returns the H3 resolution that fits a raster's pixel size. See [Choosing a resolution](./api/grid-raster-tessellation.mdx#choosing-a-resolution).
-- **Faster H3 covering for fine cells.** `gbx_rst_h3_rastertogrid*` with `assignment => 'covering'` is vectorised when the cells are smaller than the pixels.
-- **[Crop-data downloaders](./sample-data/overview.mdx#bring-your-own-aoi-downloaders)** for Stage IV, the precipitation normals, nClimGrid, gridMET, GRACE-DA, HLS and USDA Crop Sequence Boundaries.
-- **[H3 Pixels (Crop Yield)](./notebooks/h3-pixels-crop-yield.mdx)**, an example series that scores field polys on H3 against six datasets.
-- **[Progress lines for long cells](./api/progress.mdx).** `databricks.labs.gbx.progress` prints a start line, a heartbeat and an end line. The downloaders and the SfM and dense orthomosaic runs use it.
+- **[Fit an H3 resolution to a raster](./release-notes/0-6-1/new.mdx#raster-to-grid).** `gbx_rst_h3_fitresolution` returns the resolution for a raster's pixel size.
+- **[Crop-data downloaders](./release-notes/0-6-1/new.mdx#downloaders)** for Stage IV, nClimGrid, gridMET, GRACE-DA, HLS and USDA Crop Sequence Boundaries.
+- **[H3 Pixels (Crop Yield)](./release-notes/0-6-1/new.mdx#examples),** an example series that scores field polygons on H3.
+- **[Progress lines for long cells](./release-notes/0-6-1/new.mdx#progress)** from `databricks.labs.gbx.progress`.
 
 ### Changes {#v061-changes}
 
-- **Fixed: [`netcdf_gbx` raster mode](./readers/netcdf.mdx#bbox).** Its tile is the standard tile, so the `gbx_rst_*` functions take it directly, and `bbox` cuts the grid on read. A table written from an earlier read keeps the three-field tile: rewrite it, or append with `mergeSchema`.
-- **Fixed: [`netcdf_gbx` CRS](./readers/netcdf.mdx).** A grid with a CF `grid_mapping` (polar stereographic, Lambert conformal and others) now gets its CRS from it. For any projected CRS, `x` / `y` in kilometres are scaled to the units of the CRS.
-- **Fixed: [`netcdf_gbx`](./readers/netcdf.mdx) edge cases.** A grid one pixel wide takes its pixel size from the CF `bounds` variable, and is refused with a `Fix:` when there is none. Before, it raised `IndexError`. Projected axes in `ft` or `US_survey_foot` are scaled to the units of the CRS. Any other unknown unit is still refused, and the message lists the known ones. Vector mode of a file with 2-D `lat` / `lon` logs a warning when a leading extra dimension is longer than one. It names the variable and the slice taken (index 0), and the rows are unchanged. An extra dimension after another, such as `y, time, x`, is now refused with a `Fix:`, since its values did not line up with the points.
-- **[`netcdf_gbx` vector mode](./readers/netcdf.mdx) reads a projected grid** from its 2-D `lat` / `lon`, one point per cell.
-- **Fixed: [raster-to-grid of a raster in another CRS](./api/coordinate-reference-systems.mdx#grid-aggregation-works-in-the-rasters-own-crs).** `gbx_rst_<grid>_rastertogrid*` grids it on its own pixels, with no nearest-neighbour warp first. This applies to H3 and quadbin outside EPSG:4326, and to BNG outside EPSG:27700. Cell values change: they are the exact area-weighted values, and `count` is in source pixels. A raster across the antimeridian or around a pole now grids too. A source with no NoData now counts all its values (for example 65535). A source's mask band decides validity over a declared NoData, as for a raster already in the grid's CRS.
-- **Fixed: [raster-to-grid where longitudes wrap or the grid ends](./api/coordinate-reference-systems.mdx#grid-aggregation-works-in-the-rasters-own-crs).** `gbx_rst_<grid>_rastertogrid*` now gives every pixel to its cells in four cases. They are a global lon/lat raster, a lon/lat raster across 180°, a raster with longitudes 0–360, and an EPSG:3857 raster past 180°. Before, these lost pixels, counted some twice, or raised a GEOS error. Pixels beyond quadbin's ±85.05° are dropped, not added to the first and last rows of cells. Pixels west or south of the BNG origin are dropped too. A pixel no longer loses part of its weight to a cell the lookup missed. This covered an H3 pixel smaller than its cell, and a BNG pixel larger than its cells. A BNG pixel across the grid's west or south edge no longer counts whole. `gbx_rst_bng_tessellate` and `gbx_rst_quadbin_tessellate` with `centroid` drop the same out-of-grid pixels. A raster with no pixel inside its CRS's valid area raises an error with a `Fix:`.
-- **Faster: `gbx_st_transformcrs` to a WKT or PROJ-string CRS.** It resolves each pair of CRSes once per worker thread, not once per row. A row to the NWS HRAP WKT took 5 ms on a laptop and now takes 0.06 ms. The results are unchanged.
-- **Fixed: registered PROJ grids are found on every worker.** This now holds for `gbx_rst_h3_fitresolution`, `gbx_rst_<grid>_rastertogrid*`, `gbx_rst_<grid>_tessellate`, `gbx_rst_<grid>_rasterize_agg` and the clip polygons of the raster readers. Call `register_proj_grids` first, as for the other CRS functions.
-- **Fixed: `gbx_rst_h3_tessellate` and `gbx_rst_quadbin_tessellate` move cells and pixels the same way.** In a few CRSs, PROJ moves points to EPSG:4326 and back by two operations metres apart (ED50 / UTM 31N: up to 3 m). A covering chip then missed pixels of its own cell; both directions now use one operation.
-- **Fixed: the GRACE-DA, HLS and EMIT downloaders retry a server error from NASA's search.** A 5xx or a dropped connection is tried again, up to four times. A 4xx still fails at once.
-- **Fixed: the CSB downloader checks local disk before it fetches the national zip.** Before, a driver with too little disk fetched 3.76 GB, then failed.
-- **Fixed: two `repair` calls in one session no longer share a temporary view.** Each downloader's `repair` of a table now uses its own view.
-- **Security: the bundled zlib is 1.4.** It fixes CVE-2026-85091 and some inflate and deflate edge cases.
+- **[Raster-to-grid works in the raster's own CRS](./release-notes/0-6-1/changes.mdx#raster-to-grid),** and handles longitudes that wrap and the ends of the grid.
+- **[`netcdf_gbx` returns the standard tile](./release-notes/0-6-1/changes.mdx#netcdf),** reads CF grid mappings and projected grids, and refuses more edge cases with a `Fix:`.
+- **[Registered PROJ grids are found on every worker,](./release-notes/0-6-1/changes.mdx#crs)** and `gbx_st_transformcrs` is faster.
+- **[The downloaders retry server errors](./release-notes/0-6-1/changes.mdx#downloaders)** and check disk first.
+- **[The bundled zlib is 1.4](./release-notes/0-6-1/changes.mdx#security),** which fixes CVE-2026-85091.
 
 ### Breaking {#v061-breaking}
 
-- **[`netcdf_gbx` vector mode refuses a projected grid with more than one slice.](./readers/netcdf.mdx)** A variable on 1-D CF `x` / `y` axes with 2-D `lat` / `lon` and a leading dimension longer than 1 (for example `time`) is now refused. It used to read, using only the first slice, depending on the order of the variables. The refusal says to read it in raster mode, the default.
-- **[`netcdf_gbx` no longer labels a grid EPSG:4326 by guess](./readers/netcdf.mdx).** A grid with no CRS whose axes are not 1-D latitude / longitude is refused. Add a CF grid mapping variable, or read it in vector mode when it has 2-D `lat` / `lon`. Vector mode refuses a projected grid with no 2-D `lat` / `lon`, which used to give no rows.
+- **[`netcdf_gbx` vector mode refuses a projected grid with more than one slice.](./release-notes/0-6-1/breaking.mdx#netcdf-slices)** Read it in raster mode.
+- **[`netcdf_gbx` no longer labels a grid EPSG:4326 by guess.](./release-notes/0-6-1/breaking.mdx#netcdf-no-guess)** Add a CF grid mapping variable.
 
 ---
 

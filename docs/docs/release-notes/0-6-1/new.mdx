@@ -1,0 +1,38 @@
+---
+title: New in 0.6.1
+sidebar_label: New
+description: What GeoBrix 0.6.1 adds — an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series and progress lines for long cells.
+---
+
+# New in 0.6.1
+
+GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate data and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
+
+## Raster-to-grid {#raster-to-grid}
+
+- **[`gbx_rst_h3_fitresolution`](../../api/raster-functions.mdx#rst_h3_fitresolution) returns the H3 resolution that fits a raster's pixel size.**
+  - See [Choosing a resolution](../../api/grid-raster-tessellation.mdx#choosing-a-resolution).
+- **H3 covering is faster for fine cells.**
+  - `gbx_rst_h3_rastertogrid*` with `assignment => 'covering'` is vectorised when the cells are smaller than the pixels.
+
+## Sample-data downloaders {#downloaders}
+
+- **[Crop-data downloaders](../../sample-data/overview.mdx#bring-your-own-aoi-downloaders) fetch these datasets:**
+  - Stage IV precipitation.
+  - The precipitation normals.
+  - nClimGrid.
+  - gridMET.
+  - GRACE-DA.
+  - HLS.
+  - USDA Crop Sequence Boundaries.
+
+## Progress lines for long cells {#progress}
+
+- **`databricks.labs.gbx.progress` prints a start line, a heartbeat and an end line.**
+  - The downloaders and the SfM and dense orthomosaic runs use it.
+  - See [Progress lines](../../api/progress.mdx).
+
+## Examples {#examples}
+
+- **[H3 Pixels (Crop Yield)](../../notebooks/h3-pixels-crop-yield.mdx) is an example series.**
+  - It scores field polygons on H3 against six datasets.

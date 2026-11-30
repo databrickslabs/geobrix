@@ -65,9 +65,11 @@ def _high_north(n=64):
     return _tif(_scene(n), "EPSG:4326", from_origin(10.0, 89.3, 0.002, 0.0003))
 
 
-def _run(b, coverage, block_cells, monkeypatch, res=12):
+def _run(
+    b, coverage, block_cells, monkeypatch, res=12, grid="h3", assignment="covering"
+):
     """The partial states of band 1; ``_run.blocks`` the number of blocks each candidate pass of this run was cut into."""
-    monkeypatch.setattr(gridagg, "_H3_BLOCK_CELLS", block_cells)
+    monkeypatch.setattr(gridagg, "_BLOCK_CELLS", block_cells)
     real = gridagg._blocked_cells
     _run.blocks = []
 
@@ -78,12 +80,12 @@ def _run(b, coverage, block_cells, monkeypatch, res=12):
     monkeypatch.setattr(gridagg, "_blocked_cells", spy)
     with MemoryFile(b) as mf, mf.open() as ds:
         return gridagg.raster_to_grid_partial(
-            ds, res, "h3", coverage=coverage, assignment="covering"
+            ds, res, grid, coverage=coverage, assignment=assignment
         )[0]
 
 
 def _arrays(cells):
-    ids = np.array([c["cellID"] for c in cells], dtype=np.int64)
+    ids = np.array([c["cellID"] for c in cells])  # int64, or the strings of BNG
     o = np.argsort(ids, kind="stable")
     out = {"ids": ids[o]}
     for f in FIELDS:
@@ -96,7 +98,7 @@ def _arrays(cells):
 def _assert_same(a, b):
     assert a["ids"].size == b["ids"].size
     for k in a:
-        assert np.array_equal(a[k], b[k], equal_nan=True), k
+        assert np.array_equal(a[k], b[k], equal_nan=k != "ids"), k
 
 
 ONE_BLOCK = 10**12
@@ -232,3 +234,33 @@ def test_blocks_on_a_curved_frame_give_the_states_to_rounding(
         ), f
     for f in ("min", "max"):
         assert np.array_equal(whole[f], blocked[f], equal_nan=True), f
+
+
+def _gb(n=96):
+    # UTM 30N, 30 m, over Wiltshire: inside the BNG grid, a frame foreign to it
+    return _tif(_scene(n), "EPSG:32630", from_origin(600000.0, 5700000.0, 30.0, 30.0))
+
+
+@pytest.mark.parametrize("coverage", ["sparse", "complete"])
+@pytest.mark.parametrize(
+    "grid,res,make,assignment",
+    [
+        ("quadbin", 18, _utm, "covering"),
+        ("quadbin", 18, _utm, "centroid"),
+        ("bng", 4, _gb, "covering"),
+        ("bng", 4, _gb, "centroid"),
+    ],
+    ids=["quadbin-covering", "quadbin-centroid", "bng-covering", "bng-centroid"],
+)
+def test_blocks_of_quadbin_and_bng_in_a_native_frame_give_the_single_pass_states(
+    grid, res, make, assignment, coverage, monkeypatch
+):
+    b = make()
+    kw = dict(res=res, grid=grid, assignment=assignment)
+    whole = _run(b, coverage, ONE_BLOCK, monkeypatch, **kw)
+    blocked = _run(b, coverage, 100, monkeypatch, **kw)
+    if coverage == "complete":
+        assert max(_run.blocks) > 1  # the complete pass was cut
+    assert len(whole) > 300
+    assert len({c["cellID"] for c in blocked}) == len(blocked)  # each cell once
+    _assert_same(_arrays(whole), _arrays(blocked))

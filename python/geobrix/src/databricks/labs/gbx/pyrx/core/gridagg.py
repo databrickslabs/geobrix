@@ -100,15 +100,17 @@ _H3_VEC_CHUNK_CELLS = 20000
 # noise grows with the cell / pixel size ratio, so a caller with pixels much finer than the cell must not rely on the
 # floor to remove ALL noise there.
 _COVER_WEIGHT_FLOOR = 1e-14
-# The H3 covering passes build their candidate cells a block of pixels at a time: a block holds about this many cells
-# (a list of Python ints, ~100 B a cell while it is built), so the pass's candidate memory is the block's, not the
-# tile's. A tile whose window of valid pixels fits one block takes the single pass.
-_H3_BLOCK_CELLS = 1_000_000
+# The covering passes and the complete-coverage passes build their candidate cells a block of pixels at a time: a block
+# holds about this many cells (a list of Python ints, ~100 B a cell while it is built), so the pass's candidate memory
+# is the block's, not the tile's. A tile whose window of valid pixels fits one block takes the single pass.
+_BLOCK_CELLS = 1_000_000
 # The least side of a block, in pixels: a smaller block would build mostly the cells its neighbours share.
-_H3_BLOCK_MIN_SIDE = 16
-# Two blocks are near when their boxes, each grown by this many average cell edges, meet: a cell can then be a
-# candidate of both (the candidates are the cells that overlap a box grown by two edges at most; see ``_box_cells``).
-_H3_BLOCK_NEAR_EDGES = 8
+_BLOCK_MIN_SIDE = 16
+# Two blocks are near when their boxes, each grown by this many average cell edges, meet: a cell can then be a candidate
+# of both. The candidates of a box are the cells that overlap it grown by two edges at most (``_h3_true_cell_boxes``);
+# within three edges of the antimeridian ``_h3_box_cells`` adds the neighbours of the cells it samples, one more cell
+# diameter. The widest gap across which two blocks share a candidate is about 12 edges, under 2 x 8.
+_BLOCK_NEAR_EDGES = 8
 _METRES_PER_DEGREE = 111_319.49
 
 _AGGS = ("avg", "count", "min", "max", "median", "sum", "variance", "stddev")
@@ -714,11 +716,11 @@ def _h3_fill_box(box: tuple, resolution: int) -> list:
 
 
 def _block_side(cells_per_pixel: float) -> int:
-    """The side, in pixels, of a block of about ``_H3_BLOCK_CELLS`` cells (at least ``_H3_BLOCK_MIN_SIDE``); with no
+    """The side, in pixels, of a block of about ``_BLOCK_CELLS`` cells (at least ``_BLOCK_MIN_SIDE``); with no
     estimate of the cells a pixel holds, a side no tile reaches (one block)."""
     if not (math.isfinite(cells_per_pixel) and cells_per_pixel > 0.0):
         return 1 << 40
-    return max(_H3_BLOCK_MIN_SIDE, int(math.sqrt(_H3_BLOCK_CELLS / cells_per_pixel)))
+    return max(_BLOCK_MIN_SIDE, int(math.sqrt(_BLOCK_CELLS / cells_per_pixel)))
 
 
 def _blocks_of(first_row: int, last_row: int, first_col: int, last_col: int, side: int):
@@ -760,22 +762,46 @@ def _valid_blocks(mask: np.ndarray, side: int) -> list:
     return out
 
 
-def _blocked_cells(boxes: list, cells_of, resolution: int):
-    """Yield the candidate cells of each block, ``cells_of(boxes[k])`` (``boxes[k]``: the block's lon/lat boxes
-    ``(west, south, east, north)``), without a cell an earlier block yielded: the cells in the order the blocks and
-    ``cells_of`` give them, each once. One block gives its cells as they are.
+def _near_margin(grid: str, resolution: int, union: np.ndarray) -> tuple:
+    """``(pad_lon, pad_lat, turns)`` of the blocks whose boxes are ``union`` (blocks x ``(west, south, east, north)``):
+    how far a cell candidate of one block can lie from its box, in the boxes' units, and the longitude shifts a cell
+    across the antimeridian is met at (lon/lat grids; BNG has none). H3: ``_BLOCK_NEAR_EDGES`` average edges, a
+    longitude wider by the secant of the highest latitude. Quadbin: four cells of the resolution. BNG: four edges.
+    """
+    if grid == "bng":
+        edge = float(_bng.get_edge_size(resolution))
+        return 4.0 * edge, 4.0 * edge, (0.0,)
+    if grid == "quadbin":
+        pad = 4.0 * 360.0 / 2.0**resolution
+        return min(pad, 360.0), min(pad, 180.0), (-360.0, 0.0, 360.0)
+    from h3.api import basic_int as h3i
 
-    Two blocks share cells only when their boxes are near (within ``_H3_BLOCK_NEAR_EDGES`` average cell edges, in
-    lon/lat, across the antimeridian too), so a block is checked against, and its cells kept for, the near blocks
-    only: a block's ids (8 bytes a cell, sorted) are dropped once no later block is near it. The memory held is the
-    ids of the blocks a strip wide, not the tile's.
+    pad_lat = (
+        _BLOCK_NEAR_EDGES
+        * h3i.average_hexagon_edge_length(resolution, "m")
+        / _METRES_PER_DEGREE
+    )
+    lat = min(90.0, float(np.abs(union[:, [1, 3]]).max()) + pad_lat)
+    cos_lat = math.cos(math.radians(lat))
+    pad_lon = 360.0 if cos_lat < 1e-6 else min(360.0, pad_lat / cos_lat)
+    return pad_lon, pad_lat, (-360.0, 0.0, 360.0)
+
+
+def _blocked_cells(boxes: list, cells_of, resolution: int, grid: str = "h3"):
+    """Yield the candidate cells of each block, ``cells_of(boxes[k])`` (``boxes[k]``: the block's boxes
+    ``(west, south, east, north)`` in the grid's CRS: lon/lat for h3 and quadbin, metres for BNG), without a cell an
+    earlier block yielded: the cells in the order the blocks and ``cells_of`` give them, each once. One block gives its
+    cells as they are.
+
+    Two blocks share cells only when their boxes are near (``_near_margin``, across the antimeridian too for
+    lon/lat), so a block is checked against, and its cells kept for, the near blocks only: a block's ids (8 bytes a
+    cell, sorted) are dropped once no later block is near it. The memory held is the ids of the blocks a strip wide,
+    not the tile's.
     """
     n = len(boxes)
     if n == 1:
         yield cells_of(boxes[0])
         return
-    from h3.api import basic_int as h3i
-
     union = np.array(
         [
             [
@@ -788,24 +814,13 @@ def _blocked_cells(boxes: list, cells_of, resolution: int):
         ],
         dtype="float64",
     )
-    pad_lat = (
-        _H3_BLOCK_NEAR_EDGES
-        * h3i.average_hexagon_edge_length(resolution, "m")
-        / _METRES_PER_DEGREE
-    )
-    lat = min(90.0, float(np.abs(union[:, [1, 3]]).max()) + pad_lat)
-    cos_lat = math.cos(math.radians(lat))
-    pad_lon = 360.0 if cos_lat < 1e-6 else min(360.0, pad_lat / cos_lat)
+    pad_lon, pad_lat, turns = _near_margin(grid, resolution, union)
 
     def near(k):
         w, s, e, nn = union.T
         hit = (s <= union[k, 3] + 2 * pad_lat) & (nn >= union[k, 1] - 2 * pad_lat)
         lon = np.zeros(n, dtype=bool)
-        for turn in (
-            -360.0,
-            0.0,
-            360.0,
-        ):  # a cell across the antimeridian meets both sides
+        for turn in turns:  # a cell across the antimeridian meets both sides
             lon |= (w + turn <= union[k, 2] + 2 * pad_lon) & (
                 e + turn >= union[k, 0] - 2 * pad_lon
             )
@@ -971,7 +986,7 @@ def _covering_band_h3_vectorised(
     axis-aligned box in (lon, lat), so the areas come from ``_box_overlap_area`` over every (cell, pixel) pair of a
     chunk at once -- the planar overlap GEOS computes, without a geometry per pair.
 
-    The candidate cells are built a block of pixels at a time (``_H3_BLOCK_CELLS``, ``_blocked_cells``), so the memory
+    The candidate cells are built a block of pixels at a time (``_BLOCK_CELLS``, ``_blocked_cells``), so the memory
     of a pass is a block's, not the tile's; a tile that fits one block takes one pass.
     """
     px_area = abs(gt[1] * gt[5])
@@ -2207,7 +2222,7 @@ def _covering_band_h3_native(
     frame: _Frame, band, mask, resolution: int, agg: str, cells_per_pixel=None
 ) -> list:
     """``_covering_band_h3_vectorised`` for a north-up raster in another CRS: the candidate cells come from the moved
-    outline of the window of valid pixels (padded by one pixel), a block of pixels at a time (``_H3_BLOCK_CELLS``,
+    outline of the window of valid pixels (padded by one pixel), a block of pixels at a time (``_BLOCK_CELLS``,
     ``_blocked_cells``), and each ring is moved into the raster's CRS (``_native_rings``), where its pixels are
     axis-aligned boxes. The pairs of a chunk are grouped by cell, so the two pieces of a cell across the seam give one
     state. ``cells_per_pixel``: the cells the centre pixel holds, for the size of a block (None: the frame's).
@@ -2254,11 +2269,43 @@ def _covering_band_h3_native(
     return out.result()
 
 
-def _cells_per_pixel(frame: _Frame, resolution: int) -> float:
-    """The H3 cells an average centre pixel of the frame holds (its geodesic area over the resolution's average cell)."""
+def _cells_per_pixel(frame: _Frame, resolution: int, grid: str = "h3") -> float:
+    """The cells of ``grid`` an average centre pixel of the frame holds, for the size of a block: its area over the
+    resolution's average cell (H3, the geodesic area; quadbin, the ground area of a Web Mercator tile at the pixel's
+    latitude; BNG, the pixel's area in EPSG:27700 over the edge squared). NaN where the pixel does not move.
+    """
+    if grid == "bng":
+        col, row = frame.ds.width // 2, frame.ds.height // 2
+        xs, ys = frame.native_xy(
+            np.array([col, col + 1, col + 1, col], dtype="float64"),
+            np.array([row, row, row + 1, row + 1], dtype="float64"),
+        )
+        try:
+            gx, gy = _move(frame.to_grid, xs, ys)
+        except _NeedsWarp:
+            return math.nan
+        area = 0.5 * abs(np.dot(gx, np.roll(gy, -1)) - np.dot(gy, np.roll(gx, -1)))
+        return float(area) / float(_bng.get_edge_size(resolution)) ** 2
+    pixel = frame.pixel_area_m2()
+    if grid == "quadbin":
+        col, row = frame.ds.width // 2, frame.ds.height // 2
+        try:
+            _, lat = _move(
+                frame.to_grid,
+                *frame.native_xy(np.array([col + 0.5]), np.array([row + 0.5])),
+            )
+        except _NeedsWarp:
+            return math.nan
+        ground = (
+            2.0
+            * math.pi
+            * _EARTH_RADIUS_M
+            * math.cos(math.radians(min(abs(float(lat[0])), 85.0)))
+        )
+        return pixel / (ground / 2.0**resolution) ** 2
     from databricks.labs.gbx.pyrx.core.h3fit import H3_AVG_CELL_AREA_M2
 
-    return frame.pixel_area_m2() / H3_AVG_CELL_AREA_M2[resolution]
+    return pixel / H3_AVG_CELL_AREA_M2[resolution]
 
 
 def _native_polygons(frame: _Frame, cells, ox: float, oy: float):
@@ -2468,9 +2515,9 @@ def _complete_coverage_native(
 ):
     """``_complete_coverage_pass`` in the raster's own CRS: a candidate cell (from the moved outline of the raster,
     padded by one pixel) that is valid and not in ``band_result`` is added, empty, when the cell moved into the
-    raster's CRS has a positive-area overlap with the raster's outline there (in chunks of cells). For H3 the
-    candidates come a block of pixels at a time (``_blocked_cells``), so the pass holds a block's cells, not the
-    raster's; the known cells are a sorted array of ids, not a set.
+    raster's CRS has a positive-area overlap with the raster's outline there (in chunks of cells). The candidates
+    come a block of pixels at a time (``_blocked_cells``), so the pass holds a block's cells, not the raster's; the
+    known cells are a sorted array of ids (BNG: a set of its references), not a set of Python ints.
     """
     import shapely
     from shapely.geometry import Polygon
@@ -2480,11 +2527,7 @@ def _complete_coverage_native(
     ds = frame.ds
     partial = agg == _PARTIAL
     known = _KnownIds(band_result)
-    side = (
-        _block_side(_cells_per_pixel(frame, int(resolution)))
-        if grid == "h3"
-        else 1 << 40
-    )
+    side = _block_side(_cells_per_pixel(frame, int(resolution), grid))
     windows = list(_blocks_of(0, ds.height - 1, 0, ds.width - 1, side))
     boxes = [frame.window_boxes(rows, cols) for rows, cols in windows]
     ox, oy = frame.gt[0], frame.gt[3]
@@ -2497,7 +2540,7 @@ def _complete_coverage_native(
     extra = []
     step = _H3_VEC_CHUNK_CELLS
     for cells in _blocked_cells(
-        boxes, lambda b: _box_cells(b, resolution, grid), resolution
+        boxes, lambda b: _box_cells(b, resolution, grid), resolution, grid
     ):
         if grid == "bng":
             todo = [

@@ -38,6 +38,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 - **Fixed: the GRACE-DA, HLS and EMIT downloaders retry a server error from NASA's search.** A 5xx or a dropped connection is tried again, up to four times. A 4xx still fails at once.
 - **Fixed: the CSB downloader checks local disk before it fetches the national zip.** Before, a driver with too little disk fetched 3.76 GB, then failed.
 - **Fixed: two `repair` calls in one session no longer share a temporary view.** Each downloader's `repair` of a table now uses its own view.
+- **Security: the bundled zlib is 1.4.** It fixes CVE-2026-85091 and some inflate and deflate edge cases.
 
 ### Breaking {#v061-breaking}
 

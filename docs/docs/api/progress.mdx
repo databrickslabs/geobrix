@@ -101,6 +101,10 @@ After the last item, `each` prints a summary. When `items` has no length, the li
 ... 18 HLS scenes done in 21 min 4 s
 ```
 
+## `format_elapsed`
+
+`format_elapsed(seconds)` returns a duration in the same words the lines use: `12 s`, `4 min 52 s` or `1 h 3 min`. It rounds to the nearest second. Use it for a line of your own, such as a total at the end of a notebook.
+
 ## Where GeoBrix uses it
 
 - The downloaders for Stage IV, nClimGrid, gridMET, GRACE-DA, HLS and EMIT print `file i of n` and the file name at the start of each file. They add a heartbeat while it downloads and its size at the end.

@@ -73,7 +73,7 @@ def test_step_start_and_end_lines(clock, capsys):
 def test_step_plain_without_of_or_expected(clock, capsys):
     with P.step("Writing", beat=None):
         clock.tick(12)
-    assert lines(capsys) == ["... Writing", "... done in 12 s"]
+    assert lines(capsys) == ["... Writing", "... Writing: done in 12 s"]
 
 
 def test_step_rows_and_note_on_end_line(clock, capsys):
@@ -101,7 +101,7 @@ def test_heartbeat_prints_while_running_and_stops_after_exit(capsys):
     beats = [x for x in out if "still running" in x]
     assert len(beats) >= 2
     assert re.fullmatch(r"\.\.\.     still running: \d+ s", beats[0])
-    assert out[0] == "... Slow" and out[-1].startswith("... done in")
+    assert out[0] == "... Slow" and out[-1].startswith("... Slow: done in")
     time.sleep(0.1)
     assert capsys.readouterr().out == ""  # nothing after the block ended
 

@@ -95,6 +95,7 @@ def step(
     raises, the end line says ``failed after ...`` and the error goes on up.
     """
     tag = f"[{of[0]}/{of[1]}] " if of else ""
+    ender = tag or f"{name}: "  # an end line names its step when no [k/n] does
     hint = f" (expect {expected})" if expected else ""
     _say(f"... {tag}{name}{hint}")
     t0 = _clock()
@@ -113,10 +114,10 @@ def step(
         yield handle
     except BaseException:
         _finish(stop, thread)
-        _say(f"... {tag}failed after {format_elapsed(_clock() - t0)}")
+        _say(f"... {ender}failed after {format_elapsed(_clock() - t0)}")
         raise
     _finish(stop, thread)
-    _say(f"... {tag}done in {format_elapsed(_clock() - t0)}{handle._tail()}")
+    _say(f"... {ender}done in {format_elapsed(_clock() - t0)}{handle._tail()}")
 
 
 def _finish(stop: threading.Event, thread: Optional[threading.Thread]) -> None:

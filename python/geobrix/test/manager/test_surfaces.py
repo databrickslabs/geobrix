@@ -146,7 +146,7 @@ def test_first_python_call_registers_through_the_manager_on_connect(
     _api.ensure(spark, "gbx_bng_eastnorthasbng")
     _api.ensure(spark, "gbx_bng_eastnorthasbng")
     assert seen == [("gbx_bng_eastnorthasbng",)]
-    assert capsys.readouterr().out.count("geobrix 0.6.0") == 1
+    assert capsys.readouterr().out.count("geobrix 0.6: ") == 1
 
 
 # --- the generator's less-travelled paths ---------------------------------------------------------------

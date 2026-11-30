@@ -130,21 +130,123 @@ _COVERAGES = ("sparse", "complete")
 _ASSIGNMENTS = ("centroid", "covering")
 
 
+class CellStates:
+    """The partial states of one band's cells, as columns: ``ids`` (int64; an object array of strings for BNG), ``state``
+    (cells x 5 float64, the order of ``PARTIAL_FIELDS``) and ``empty`` (a covered cell that holds no valid pixel, whose
+    sum, M2, minimum and maximum are NULL; None when no cell is). Eight bytes a field, against the ~430 B a cell takes as
+    Python dicts. Read as a sequence it gives the ``{"cellID", "measure"}`` dicts of the rows paths (``measure`` the state
+    tuple, ``_EMPTY_STATE`` for an empty cell), a slice of cells at a time, so a caller that loops is unchanged.
+    """
+
+    _SLICE = 65536
+
+    def __init__(self, ids, state, empty=None):
+        self.ids, self.state, self.empty = ids, state, empty
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __iter__(self):
+        step = self._SLICE
+        for a in range(0, len(self), step):
+            ids = self.ids[a : a + step].tolist()
+            states = self.state[a : a + step].tolist()
+            if self.empty is None:
+                for cid, st in zip(ids, states):  # vectorscan: ok (a slice, per cell)
+                    yield {"cellID": cid, "measure": tuple(st)}
+            else:
+                gone = self.empty[a : a + step].tolist()
+                for cid, st, e in zip(ids, states, gone):  # vectorscan: ok (a slice)
+                    yield {"cellID": cid, "measure": _EMPTY_STATE if e else tuple(st)}
+
+    def __eq__(self, other):
+        if isinstance(other, (list, CellStates)):
+            return list(self) == list(other)
+        return NotImplemented
+
+    __hash__ = None
+
+    def __add__(self, other):
+        return CellStates.concat([self, CellStates.from_rows(other)])
+
+    @classmethod
+    def from_rows(cls, rows):
+        """The columns of ``rows`` (a list of ``{"cellID", "measure"}``, ``measure`` a state tuple), or ``rows`` itself
+        when it already is columns."""
+        if isinstance(rows, CellStates):
+            return rows
+        n = len(rows)
+        strings = n and isinstance(rows[0]["cellID"], str)
+        ids = np.empty(n, dtype=object if strings else np.int64)
+        state = np.full((n, 5), np.nan)
+        empty = np.zeros(n, dtype=bool)
+        for i, r in enumerate(rows):  # vectorscan: ok (a legacy path's rows, once)
+            ids[i] = r["cellID"]
+            m = r["measure"]
+            if m[1] is None:
+                empty[i], state[i, 0] = True, m[0]
+            else:
+                state[i] = m
+        return cls(ids, state, empty if empty.any() else None)
+
+    @classmethod
+    def empties(cls, ids):
+        """Covered cells that hold no valid pixel: count 0.0, the rest NULL."""
+        state = np.full((len(ids), 5), np.nan)
+        state[:, 0] = 0.0
+        return cls(ids, state, np.ones(len(ids), dtype=bool))
+
+    @classmethod
+    def concat(cls, parts):
+        parts = [p for p in parts if len(p)]
+        if len(parts) == 1:
+            return parts[0]
+        if not parts:
+            return cls(np.empty(0, dtype=np.int64), np.empty((0, 5)))
+        empty = None
+        if any(p.empty is not None for p in parts):
+            empty = np.concatenate(
+                [
+                    np.zeros(len(p), dtype=bool) if p.empty is None else p.empty
+                    for p in parts
+                ]
+            )
+        return cls(
+            np.concatenate([p.ids for p in parts]),
+            np.concatenate([p.state for p in parts]),
+            empty,
+        )
+
+
 class _Collect:
-    """The ``{"cellID", "measure"}`` dicts of the chunks of one covering pass, in the order the chunks give them."""
+    """The results of the chunks of one covering or centroid pass: for the partial state the columns of the chunks
+    (``CellStates``), for any other statistic the ``{"cellID", "measure"}`` dicts."""
 
     def __init__(self, agg: str):
         self.agg, self.parts = agg, []
 
     def add(self, ids, pick, out):
-        """One chunk: the cells ``ids[pick]`` and the measures ``_grouped_measures`` gave for them."""
-        self.parts.extend(
-            {"cellID": ids[c], "measure": m}
-            for c, m in zip(pick.tolist(), out)  # vectorscan: ok (per-cell)
-        )
+        """One chunk: the cell ids (a list, or an array) ``ids[pick]`` and what ``_grouped_measures`` (or, for the
+        partial state, ``_grouped_states``) gave for them."""
+        if self.agg == _PARTIAL:
+            self.parts.append(CellStates(np.asarray(ids, dtype=np.int64)[pick], out))
+        else:
+            self.parts.extend(
+                {"cellID": ids[c], "measure": m}
+                for c, m in zip(pick.tolist(), out)  # vectorscan: ok (per-cell)
+            )
 
     def result(self):
-        return self.parts
+        if self.agg != _PARTIAL:
+            return self.parts
+        return CellStates.concat(self.parts) if self.parts else []
+
+
+def _existing_ids(rows):
+    """The cell ids of ``rows`` (a band's result so far), as a set."""
+    if isinstance(rows, CellStates):
+        return set(rows.ids.tolist())
+    return {r["cellID"] for r in rows}
 
 
 def _validate_resolution(resolution: int, grid: str) -> None:
@@ -204,6 +306,41 @@ def _bng_inside(e, n, cids, resolution) -> np.ndarray:
     return _bng.is_valid_vec(cids, resolution) & (e >= 0.0) & (n >= 0.0)
 
 
+def _grouped_states(cids: np.ndarray, vals: np.ndarray, weights: np.ndarray = None):
+    """``_grouped_measures``'s partial state, as columns: ``(unique_cids, states)``, ``states`` cells x 5 float64 in the
+    order of ``PARTIAL_FIELDS`` (the count Sigma w with ``weights``, the sum Sigma v*w, M2 the weighted squared
+    deviations from the cell's mean, the minimum and the maximum)."""
+    uniq, inv = np.unique(cids, return_inverse=True)
+    inv = inv.astype(np.intp)
+    n = uniq.size
+    w = None if weights is None else np.asarray(weights, dtype="float64")
+    if w is None:
+        counts = np.bincount(inv, minlength=n)
+    else:
+        counts = np.bincount(inv, weights=w, minlength=n)
+
+    def _gsum(x):
+        return np.bincount(inv, weights=x if w is None else x * w, minlength=n)
+
+    vals = np.asarray(vals, dtype="float64")
+    sums = _gsum(vals)
+    # the two-pass M2 of the variance: the mean first, then the squared deviations from it
+    m2 = _gsum((vals - (sums / counts)[inv]) ** 2)
+    lo = np.full(n, np.inf)
+    np.minimum.at(lo, inv, vals)
+    hi = np.full(n, -np.inf)
+    np.maximum.at(hi, inv, vals)
+    states = np.empty((n, 5))
+    states[:, 0], states[:, 1], states[:, 2], states[:, 3], states[:, 4] = (
+        counts,
+        sums,
+        m2,
+        lo,
+        hi,
+    )
+    return uniq, states
+
+
 def _grouped_measures(
     cids: np.ndarray, vals: np.ndarray, agg: str, weights: np.ndarray = None
 ):
@@ -219,6 +356,9 @@ def _grouped_measures(
     of ``_weighted_reduce`` -- ``_weighted_reduce``'s formulas with numpy group sums. None means every weight is 1
     (the centroid path), and takes the same operations as before the argument existed.
     """
+    if agg == _PARTIAL:
+        uniq, states = _grouped_states(cids, vals, weights)
+        return uniq, [tuple(r) for r in states.tolist()]  # vectorscan: ok (per-cell)
     uniq, inv = np.unique(cids, return_inverse=True)
     inv = inv.astype(np.intp)
     n = uniq.size
@@ -231,21 +371,6 @@ def _grouped_measures(
     def _gsum(x):
         """Per-cell sum of ``x``, each term times its weight when there are weights."""
         return np.bincount(inv, weights=x if w is None else x * w, minlength=n)
-
-    if agg == _PARTIAL:
-        vals = np.asarray(vals, dtype="float64")
-        sums = _gsum(vals)
-        # the two-pass M2 of the variance below: the mean first, then the squared deviations from it
-        m2 = _gsum((vals - (sums / counts)[inv]) ** 2)
-        lo = np.full(n, np.inf)
-        np.minimum.at(lo, inv, vals)
-        hi = np.full(n, -np.inf)
-        np.maximum.at(hi, inv, vals)
-        cols = (counts, sums, m2, lo, hi)
-        return uniq, [
-            (float(c), float(s), float(m), float(a), float(b))
-            for c, s, m, a, b in zip(*cols)  # vectorscan: ok (per-cell)
-        ]
 
     if agg == "count":
         measures = [float(c) for c in counts]  # float for heavy-tier parity
@@ -898,8 +1023,12 @@ def _box_pairs_reduce(vx, vy, ids, band, mask, gt, px_area, agg, out) -> None:
 
 def _add_groups(out, ids, cell, vals, agg: str, weights) -> None:
     """Group the pairs ``(cell, vals, weights)`` by cell and add the cells ``ids[cell]`` to ``out`` (a ``_Collect``)."""
-    uniq, measures = _grouped_measures(cell, vals, agg, weights=weights)
-    out.add(ids, uniq, measures)
+    if agg == _PARTIAL:
+        uniq, states = _grouped_states(cell, vals, weights)
+        out.add(ids, uniq, states)
+    else:
+        uniq, measures = _grouped_measures(cell, vals, agg, weights=weights)
+        out.add(ids, uniq, measures)
 
 
 def _inside_pixel(vx, vy, cell, xl, yb, xr, yt) -> np.ndarray:
@@ -1008,7 +1137,7 @@ def _complete_coverage_pass(
     bbox_poly = _box(west, south, east, north)
 
     empty_value = _EMPTY_STATE if agg == _PARTIAL else (0.0 if agg == "count" else None)
-    existing_ids = {r["cellID"] for r in band_result}
+    existing_ids = _existing_ids(band_result)
 
     extra = []
     for cell in _polyfill_cells(bbox_poly, resolution, grid, conf=conf):
@@ -2359,11 +2488,26 @@ def _centroid_band_native(frame: _Frame, band, mask, resolution, grid: str, agg:
         cids, vals = cids[keep], vals[keep]
         if cids.size == 0:
             return []
+    if agg == _PARTIAL:
+        uniq, states = _grouped_states(cids, vals)
+        return _centroid_states(uniq, states, grid)
     uniq, measures = _grouped_measures(cids, vals, agg)
     return [
         {"cellID": _native_id(c, grid), "measure": m}
         for c, m in zip(uniq.tolist(), measures)  # vectorscan: ok (per-cell)
     ]
+
+
+def _centroid_states(uniq, states, grid: str) -> "CellStates":
+    """The columns of the cells ``uniq`` (raw ids) of a centroid pass: the int ids of H3 and quadbin, the formatted
+    BNG references otherwise."""
+    if grid == "bng":
+        ids = np.empty(len(uniq), dtype=object)
+        ids[:] = [
+            _native_id(c, grid) for c in uniq.tolist()
+        ]  # vectorscan: ok (per-cell)
+        return CellStates(ids, states)
+    return CellStates(np.asarray(uniq, dtype=np.int64), states)
 
 
 def _complete_coverage_native(
@@ -2381,6 +2525,7 @@ def _complete_coverage_native(
     from databricks.labs.gbx.pyrx.core.tessellate import _cell_is_valid
 
     ds = frame.ds
+    partial = agg == _PARTIAL
     known = _KnownIds(band_result)
     side = (
         _block_side(_cells_per_pixel(frame, int(resolution)))
@@ -2395,7 +2540,7 @@ def _complete_coverage_native(
         np.array([0, 0, ds.height, ds.height], dtype="float64"),
     )
     outline = Polygon(zip(cx - ox, cy - oy))
-    empty_value = _EMPTY_STATE if agg == _PARTIAL else (0.0 if agg == "count" else None)
+    empty_value = _EMPTY_STATE if partial else (0.0 if agg == "count" else None)
     extra = []
     step = _H3_VEC_CHUNK_CELLS
     for cells in _blocked_cells(
@@ -2422,10 +2567,24 @@ def _complete_coverage_native(
             found = [c for c, h in zip(chunk, hit) if h]  # vectorscan: ok (per cell)
             if not found:
                 continue
-            extra.extend(
-                {"cellID": _native_id(c, grid), "measure": empty_value}
-                for c in found  # vectorscan: ok (per cell)
-            )
+            if partial:
+                if grid == "bng":
+                    ids = np.empty(len(found), dtype=object)
+                    ids[:] = [_native_id(c, grid) for c in found]
+                else:
+                    ids = np.fromiter(
+                        (int(c) for c in found), dtype=np.int64, count=len(found)
+                    )
+                extra.append(CellStates.empties(ids))
+            else:
+                extra.extend(
+                    {"cellID": _native_id(c, grid), "measure": empty_value}
+                    for c in found  # vectorscan: ok (per cell)
+                )
+    if partial:
+        if not extra:
+            return band_result
+        return CellStates.concat([CellStates.from_rows(band_result)] + extra)
     return band_result + extra
 
 
@@ -2434,7 +2593,10 @@ class _KnownIds:
     of H3 and quadbin, a set (``in``) for the BNG strings."""
 
     def __init__(self, rows):
-        ids = [r["cellID"] for r in rows]
+        if isinstance(rows, CellStates):
+            ids = rows.ids
+        else:
+            ids = [r["cellID"] for r in rows]
         if len(ids) and isinstance(ids[0], str):
             self.strings, self.sorted = set(ids), None
         else:
@@ -2648,8 +2810,11 @@ def raster_to_grid(
             ds, resolution, grid, agg, coverage, assignment, crs, grid_conf
         )
     return [
-        [{"cellID": c["cellID"], "measure": measure_of(agg, c["state"])} for c in band]
-        for band in _partial_states(
+        [
+            {"cellID": c["cellID"], "measure": measure_of(agg, c["measure"])}
+            for c in band
+        ]
+        for band in raster_to_grid_partial_columns(
             ds, resolution, grid, coverage, assignment, crs, grid_conf
         )
     ]
@@ -2676,10 +2841,21 @@ def raster_to_grid_single(
     )
 
 
-def _partial_states(ds, resolution, grid, coverage, assignment, crs, grid_conf):
-    """One list per band of ``{"cellID", "state"}`` (the state is the tuple of :data:`PARTIAL_FIELDS`)."""
+def raster_to_grid_partial_columns(
+    ds,
+    resolution: int,
+    grid: str,
+    coverage: str = "complete",
+    assignment: str = "centroid",
+    crs=None,
+    grid_conf=None,
+) -> list:
+    """:func:`raster_to_grid_partial` as columns: one :class:`CellStates` per band (the cell ids and the five fields of
+    :data:`PARTIAL_FIELDS` as numpy arrays), for a caller that hands the cells on in bulk (an Arrow array). It loops
+    over the cells as the ``{"cellID", "measure"}`` dicts of the rows paths, ``measure`` the state tuple.
+    """
     return [
-        [{"cellID": c["cellID"], "state": c["measure"]} for c in band]
+        CellStates.from_rows(band)
         for band in _raster_to_grid(
             ds, resolution, grid, _PARTIAL, coverage, assignment, crs, grid_conf
         )
@@ -2703,8 +2879,11 @@ def raster_to_grid_partial(
     """
     check_arguments(resolution, grid, "count", coverage, assignment, grid_conf)
     return [
-        [{"cellID": c["cellID"], **dict(zip(PARTIAL_FIELDS, c["state"]))} for c in band]
-        for band in _partial_states(
+        [
+            {"cellID": c["cellID"], **dict(zip(PARTIAL_FIELDS, c["measure"]))}
+            for c in band
+        ]
+        for band in raster_to_grid_partial_columns(
             ds, resolution, grid, coverage, assignment, crs, grid_conf
         )
     ]
@@ -2817,12 +2996,18 @@ def _raster_to_grid(
                         band_result = []
                     else:
                         cids = encode(lon, lat, resolution)
-                        uniq, measures = _grouped_measures(cids, vals, agg)
-                        band_result = [
-                            # vectorscan: ok (per-cell)
-                            {"cellID": int(cid), "measure": m}
-                            for cid, m in zip(uniq.tolist(), measures)
-                        ]
+                        if agg == _PARTIAL:
+                            uniq, states = _grouped_states(cids, vals)
+                            band_result = CellStates(
+                                np.asarray(uniq, dtype=np.int64), states
+                            )
+                        else:
+                            uniq, measures = _grouped_measures(cids, vals, agg)
+                            band_result = [
+                                # vectorscan: ok (per-cell)
+                                {"cellID": int(cid), "measure": m}
+                                for cid, m in zip(uniq.tolist(), measures)
+                            ]
             else:  # covering
                 band_result = _covering_band(
                     work_ds, bi, band, mask, resolution, grid, agg, gt

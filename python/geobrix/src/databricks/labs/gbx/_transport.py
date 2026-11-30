@@ -184,7 +184,105 @@ def _output_converter(return_type):
             # a safe cast: a value that does not fit the declared type raises, never truncates
             return pa.array(vals).cast(target_type=atype, safe=True)
 
+    out.atype = atype
     return out
+
+
+class StructColumns:
+    """The value of one row of an ``ARRAY<STRUCT>`` column, held as columns: ``columns`` maps each field name to its
+    values (a numpy array, or an object array of strings) and ``nulls`` a field name to the boolean array of its NULL
+    entries (a field absent from ``nulls`` has none).
+
+    A row function that returns a long array (a raster's cells) builds the columns with numpy and hands them over as
+    they are: the ``arrow`` form builds one Arrow array from the columns of all the rows of a batch
+    (:func:`_list_of_structs`), ~8 bytes a field; every other form takes :meth:`rows`, the plain Python value (a list
+    of dicts). The same values either way.
+    """
+
+    _SLICE = 65536
+
+    def __init__(self, columns: dict, nulls: Optional[dict] = None):
+        self.columns, self.nulls = columns, nulls or {}
+        sizes = {len(v) for v in columns.values()}
+        if len(sizes) > 1:
+            raise ValueError(f"the columns differ in length: {sorted(sizes)}")
+        self._n = sizes.pop() if sizes else 0
+
+    def __len__(self):
+        return self._n
+
+    def rows(self) -> list:
+        """The Python value of the row: a list of dicts, a slice of the columns at a time."""
+        names = list(self.columns)
+        out = []
+        for a in range(0, self._n, self._SLICE):
+            cols = []
+            for k in names:
+                v = self.columns[k][a : a + self._SLICE].tolist()
+                gone = self.nulls.get(k)
+                if gone is not None:
+                    for i in gone[a : a + self._SLICE].nonzero()[0].tolist():
+                        v[i] = None
+                cols.append(v)
+            out.extend(dict(zip(names, vals)) for vals in zip(*cols))
+        return out
+
+    def to_arrow(self, struct_type):
+        """The rows as a ``pyarrow.StructArray`` of ``struct_type`` (fields by name; a safe cast of each column)."""
+        import pyarrow as pa
+
+        arrays = []
+        for field in struct_type:
+            values = self.columns[field.name]
+            mask = self.nulls.get(field.name)
+            if values.dtype == object:
+                arr = pa.array(
+                    [
+                        None if (mask is not None and mask[i]) else v
+                        for i, v in enumerate(values.tolist())
+                    ],
+                    type=field.type,
+                )
+            else:
+                arr = pa.array(values, type=field.type, mask=mask)
+            arrays.append(arr)
+        return pa.StructArray.from_arrays(arrays, fields=list(struct_type))
+
+
+def _plain(func):
+    """*func* with a :class:`StructColumns` result turned into its Python value, for the forms that pickle (or pass
+    Python values): the function the UDF of a plain form runs."""
+
+    @functools.wraps(func)
+    def plain(*args):
+        out = func(*args)
+        return out.rows() if isinstance(out, StructColumns) else out
+
+    return plain
+
+
+def _list_of_structs(results, atype):
+    """One Arrow ``ARRAY<STRUCT>`` array (type *atype*) of the batch's row results, each a :class:`StructColumns` or None
+    (a NULL row): the columns of the rows joined once, never a Python object a cell."""
+    import numpy as np
+    import pyarrow as pa
+
+    lengths = np.array([0 if r is None else len(r) for r in results], dtype=np.int64)
+    offsets = np.concatenate([[0], np.cumsum(lengths)])
+    if offsets[-1] > np.iinfo(np.int32).max:
+        raise ValueError(
+            "the batch's arrays hold more cells than one Arrow array of this type takes (2**31 - 1)"
+        )
+    parts = [r.to_arrow(atype.value_type) for r in results if r is not None and len(r)]
+    values = (
+        pa.concat_arrays(parts)
+        if len(parts) > 1
+        else parts[0] if parts else pa.array([], type=atype.value_type)
+    )
+    mask = pa.array([r is None for r in results], type=pa.bool_())
+    return pa.ListArray.from_arrays(
+        pa.array(offsets.astype(np.int32)), values, type=atype, mask=mask
+    )
 
 
 # The most bytes of a batch's arguments turned into Python values at once (the Serverless decoded budget of
@@ -225,8 +323,12 @@ def _arrow_batch(func, return_type):
                 _column_values(c if (off, k) == (0, len(c)) else c.slice(off, k))
                 for c in cols
             ]
-            parts.append(out([func(*row) for row in zip(*args)]))
-            del args
+            results = [func(*row) for row in zip(*args)]
+            if any(isinstance(r, StructColumns) for r in results):
+                parts.append(_list_of_structs(results, out.atype))
+            else:
+                parts.append(out(results))
+            del args, results
         return parts[0] if len(parts) == 1 else pa.concat_arrays(parts)
 
     # the name and doc only: no annotations, which pyspark would read as the UDF's type hints
@@ -305,7 +407,9 @@ class SessionTileUdf:
         self._tile_arrays = tuple(tile_arrays)
         self._on_lossy = on_lossy
         self._fallback = fallback
-        self._forms = {"pickle": f.udf(func, return_type, useArrow=False)}
+        # a row function may return StructColumns (the arrow form hands them over as columns); the others run it plain
+        self._plain = _plain(func)
+        self._forms = {"pickle": f.udf(self._plain, return_type, useArrow=False)}
         self._lock = threading.Lock()
         functools.update_wrapper(self, func)
 
@@ -337,7 +441,7 @@ class SessionTileUdf:
     def _guarded(self):
         """The row function behind ``arrow_row``: the tile arguments' integers restored, a lossy cell id refused."""
         func, tiles, arrays, on_lossy = (
-            self._func,
+            self._plain,
             self._tiles,
             self._tile_arrays,
             self._on_lossy,

@@ -4047,12 +4047,14 @@ _GRID_PARTIAL_SCHEMA = _grid_partial_schema(LongType())
 _GRID_PARTIAL_STRING_SCHEMA = _grid_partial_schema(StringType())
 
 
-def _rastertogrid_partial_cells(
+def _rastertogrid_partial_columns(
     tile, resolution, grid, coverage, assignment, grid_struct=None, grid_dirs=None
 ):
-    """The cells of one raster->grid call as partial-state rows (a list of dicts), or None: for a NULL tile or resolution,
-    an error tile and a tile that cannot be read. The arguments are checked first, as :func:`_rastertogrid_rows` checks
-    them, so a wrong word raises also for a tile that has nothing to read. *grid_dirs*: as in :func:`_rastertogrid_rows`.
+    """The cells of one raster->grid call as partial-state rows held as columns (a ``StructColumns``), or None: for a NULL
+    tile or resolution, an error tile and a tile that cannot be read. The arguments are checked first, as
+    :func:`_rastertogrid_rows` checks them, so a wrong word raises also for a tile that has nothing to read.
+    *grid_dirs*: as in :func:`_rastertogrid_rows`. The Arrow form of the UDF hands the columns over as one Arrow array;
+    every other form takes :func:`_rastertogrid_partial_cells`, the same rows as Python dicts.
     """
     if tile is None or resolution is None or (grid == "custom" and grid_struct is None):
         return None
@@ -4072,7 +4074,7 @@ def _rastertogrid_partial_cells(
     with _open_or_none(tile) as ds:
         if ds is None:
             return None
-        bands = gridagg.raster_to_grid_partial(
+        bands = gridagg.raster_to_grid_partial_columns(
             ds,
             resolution,
             grid,
@@ -4080,15 +4082,50 @@ def _rastertogrid_partial_cells(
             assignment=assignment,
             grid_conf=grid_struct,
         )
-    return [
-        {
-            "band": band,
-            "cellid": c["cellID"] if grid == "bng" else int(c["cellID"]),
-            **{k: c[k] for k in gridagg.PARTIAL_FIELDS},
-        }
-        for band, cells in enumerate(bands, start=1)
-        for c in cells
-    ]
+    return _partial_struct_columns(bands)
+
+
+def _partial_struct_columns(bands):
+    """One ``StructColumns`` of the ``(band, cellid, count, sum, m2, min, max)`` rows of the bands' ``CellStates`` (band
+    numbers from 1): a covered cell that holds no valid pixel has NULL sum, m2, min and max.
+    """
+    import numpy as np
+
+    from databricks.labs.gbx._transport import StructColumns
+
+    held = [(i, b) for i, b in enumerate(bands, start=1) if len(b)]
+    if not held:
+        none = np.empty(0)
+        return StructColumns(
+            {
+                "band": np.empty(0, np.int32),
+                "cellid": np.empty(0, np.int64),
+                **{k: none for k in gridagg.PARTIAL_FIELDS},
+            }
+        )
+    state = np.concatenate([b.state for _, b in held])
+    empty = np.concatenate(
+        [np.zeros(len(b), bool) if b.empty is None else b.empty for _, b in held]
+    )
+    columns = {
+        "band": np.concatenate([np.full(len(b), i, np.int32) for i, b in held]),
+        "cellid": np.concatenate([b.ids for _, b in held]),
+        **{k: state[:, j] for j, k in enumerate(gridagg.PARTIAL_FIELDS)},
+    }
+    nulls = {k: empty for k in ("sum", "m2", "min", "max")} if empty.any() else {}
+    return StructColumns(columns, nulls)
+
+
+def _rastertogrid_partial_cells(
+    tile, resolution, grid, coverage, assignment, grid_struct=None, grid_dirs=None
+):
+    """The cells of one raster->grid call as partial-state rows (a list of dicts), or None: for a NULL tile or resolution,
+    an error tile and a tile that cannot be read (see :func:`_rastertogrid_partial_columns`, whose rows these are).
+    """
+    cols = _rastertogrid_partial_columns(
+        tile, resolution, grid, coverage, assignment, grid_struct, grid_dirs
+    )
+    return None if cols is None else cols.rows()
 
 
 def _build_rastertogrid_partial_udf(grid, grid_dirs):
@@ -4100,7 +4137,7 @@ def _build_rastertogrid_partial_udf(grid, grid_dirs):
         def _udf(
             tile, grid_struct, resolution, coverage="complete", assignment="centroid"
         ):
-            return _rastertogrid_partial_cells(
+            return _rastertogrid_partial_columns(
                 tile,
                 resolution,
                 grid,
@@ -4116,7 +4153,7 @@ def _build_rastertogrid_partial_udf(grid, grid_dirs):
 
     @_tile_udf(returns=schema)
     def _udf(tile, resolution, coverage="complete", assignment="centroid"):
-        return _rastertogrid_partial_cells(
+        return _rastertogrid_partial_columns(
             tile, resolution, grid, coverage, assignment, grid_dirs=grid_dirs
         )
 

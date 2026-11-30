@@ -234,6 +234,103 @@ def test_build_stops_its_own_servers_only(docs):
     assert _wait(lambda: not _listening(own)), "build left its own checkout's server up"
 
 
+FAKE_DOCUSAURUS = """#!{python}
+# Stands in for `docusaurus start --port N`: listens on N, working directory is wherever it was started.
+import http.server, sys
+port = int(sys.argv[sys.argv.index("--port") + 1])
+http.server.ThreadingHTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler).serve_forever()
+"""
+
+# A stand-in `npm run build` that records whether the server's port was still listening while it ran.
+FAKE_NPM = """#!/bin/bash
+python3 - "$GBX_TEST_PORT" > "$GBX_TEST_MARK" <<'PY'
+import socket, sys
+with socket.socket() as s:
+    s.settimeout(0.3)
+    print("up" if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else "down")
+PY
+exit 0
+"""
+
+
+def _hand_started_server(docs: "DocsSandbox", tmp_path: Path):
+    """A `docusaurus start` from this checkout's docs/ that no gbx command started (no pid file)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "docusaurus"
+    fake.write_text(FAKE_DOCUSAURUS.format(python=sys.executable))
+    fake.chmod(0o755)
+    npm = bin_dir / "npm"
+    npm.write_text(FAKE_NPM)
+    npm.chmod(0o755)
+    cwd = docs.root / "docs"
+    cwd.mkdir(parents=True, exist_ok=True)
+    port = _free_port()
+    proc = subprocess.Popen(
+        [str(fake), "start", "--port", str(port)],
+        cwd=cwd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    docs.servers.append(proc)
+    docs.ports.append(port)
+    assert _wait(lambda: _listening(port)), "listener did not start"
+    return port, proc, bin_dir
+
+
+def _listener_pids(port: int) -> list:
+    out = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True, text=True
+    ).stdout
+    return [int(p) for p in out.split()]
+
+
+def _build(docs: "DocsSandbox", bin_dir: Path, port: int, mark: Path, *args):
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GBX_TEST_PORT=str(port), GBX_TEST_MARK=str(mark))
+    return subprocess.run(
+        ["bash", str(docs.root / "scripts" / "commands" / "gbx-docs-build.sh"), *args],
+        cwd=docs.root,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        env=env,
+    )
+
+
+@_NEEDS_LSOF
+def test_build_stops_and_relaunches_a_hand_started_server(docs, tmp_path):
+    # A server the user started in a terminal has no /tmp/docusaurus-<port>.pid; the build must still
+    # keep it from running during the build, and bring it back with the same command and directory.
+    port, proc, bin_dir = _hand_started_server(docs, tmp_path)
+    mark = tmp_path / "mark"
+    try:
+        res = _build(docs, bin_dir, port, mark)
+        out = res.stdout + res.stderr
+        assert res.returncode == 0, out
+        assert mark.read_text().strip() == "down", "the build ran under a live dev server"
+        assert _wait(lambda: proc.poll() is not None), "the original server was not stopped"
+        assert _wait(lambda: _listening(port)), "the server was not relaunched on its port\n" + out
+        new = _listener_pids(port)
+        assert new and proc.pid not in new
+        cwd = subprocess.run(
+            ["lsof", "-a", "-p", str(new[0]), "-d", "cwd", "-Fn"], capture_output=True, text=True
+        ).stdout
+        assert f"n{docs.root / 'docs'}" in cwd, "the relaunched server lost its working directory"
+    finally:
+        for pid in _listener_pids(port):
+            os.kill(pid, 9)
+
+
+@_NEEDS_LSOF
+def test_build_no_restart_refuses_to_stop_a_hand_started_server(docs, tmp_path):
+    port, proc, bin_dir = _hand_started_server(docs, tmp_path)
+    mark = tmp_path / "mark"
+    res = _build(docs, bin_dir, port, mark, "--no-restart")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert proc.poll() is None and _listening(port), "the server was stopped with nothing to bring it back"
+    assert not mark.exists(), "the build ran anyway"
+
+
 @pytest.mark.parametrize(
     "script",
     [

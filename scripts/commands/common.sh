@@ -286,6 +286,30 @@ gbx_docs_pid_checkout() {
     fi
 }
 
+# Docs dev servers that were NOT started by the gbx commands (no /tmp/docusaurus-<port>.pid), e.g. a
+# `docusaurus start --port 3000` the user runs in a terminal. A listener counts when its working directory
+# is ROOT/docs (or below it) and its command line is `docusaurus ... start`. Prints one line per port:
+#   <port><TAB><pid><TAB><cwd><TAB><command line>
+# Needs lsof (the macOS host has it); prints nothing without it.
+# Usage: gbx_docs_external_servers ROOT
+gbx_docs_external_servers() {
+    local docs="$1/docs" pid port cwd cmd seen=" "
+    command -v lsof > /dev/null 2>&1 || return 0
+    while IFS=$'\t' read -r pid port; do
+        [ -n "$pid" ] && [ -n "$port" ] || continue
+        [[ "$seen" == *" $port "* ]] && continue
+        cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
+        [ -n "$cwd" ] || continue
+        [[ "$cwd" == "$docs" || "$cwd" == "$docs"/* ]] || continue
+        cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+        [[ "$cmd" =~ docusaurus.*\ start ]] || continue
+        seen="$seen$port "
+        printf '%s\t%s\t%s\t%s\n' "$port" "$pid" "$cwd" "$cmd"
+    done < <(lsof -nP -iTCP -sTCP:LISTEN -Fpn 2>/dev/null | awk '
+        /^p/ { pid = substr($0, 2) }
+        /^n/ { n = $0; sub(/.*:/, "", n); if (n ~ /^[0-9]+$/) print pid "\t" n }')
+}
+
 # True when every server listening on PORT runs from checkout ROOT (a physical path). A directory
 # under ROOT counts only when it is not a git checkout of its own (a nested worktree is foreign).
 # A server whose checkout cannot be read counts as foreign.

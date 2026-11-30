@@ -91,11 +91,14 @@ _COVERING_FAST_PATH_EXACT = frozenset({"custom", "quadbin", "bng"})
 _H3_COVERING_VECTORISED = True
 # Cells per vectorised chunk: bounds the (cell, pixel) pair arrays to a few hundred thousand entries.
 _H3_VEC_CHUNK_CELLS = 20000
-# The vectorised H3 covering pass keeps a (cell, pixel) pair only when its weight (overlap / pixel area) is above this:
-# beyond a reflex part of a distorted cell a pair with no overlap integrates to rounding noise up to ~1e-15 of a pixel
-# (see _box_overlap_area and the module docstring). A real overlap this small carries no measurable mass.
-# The noise bound holds where the pass runs (cells no larger than the pixel, the _use_h3_vectorised gate): the noise
-# grows with the cell / pixel size ratio, so a caller with pixels much finer than the cell must not reuse this floor.
+# A covering pass keeps a (cell, pixel) pair only when its weight (overlap / pixel area) is above this. The vectorised H3
+# pass: beyond a reflex part of a distorted cell a pair with no overlap integrates to rounding noise up to ~1e-15 of a
+# pixel (see _box_overlap_area and the module docstring). The per-pixel loops: GEOS gives ~1e-20 of a pixel for a cell
+# that only touches it, so the same floor applies (their own rounding above it stays, as before). A real overlap this
+# small carries no measurable mass: a state changes by at most the floor a pixel.
+# The vectorised noise bound holds where that pass runs (cells no larger than the pixel, the _use_h3_vectorised gate): the
+# noise grows with the cell / pixel size ratio, so a caller with pixels much finer than the cell must not rely on the
+# floor to remove ALL noise there.
 _COVER_WEIGHT_FLOOR = 1e-14
 # The H3 covering passes build their candidate cells a block of pixels at a time: a block holds about this many cells
 # (a list of Python ints, ~100 B a cell while it is built), so the pass's candidate memory is the block's, not the
@@ -456,8 +459,9 @@ def _covering_band(
             if cell_poly is None:
                 cell_poly = geoms[cell] = _cell_geom(cell, grid, conf=conf)
             inter = cell_poly.intersection(pixel_poly)
-            if inter is not None and inter.area > 0:
-                w = inter.area / px_area
+            # GEOS reports ~1e-20 of a pixel for a cell that only touches it: a weight is kept above the floor
+            w = 0.0 if inter is None else inter.area / px_area
+            if w > _COVER_WEIGHT_FLOOR:
                 acc.setdefault(cell, []).append((val, w))
                 total += w
         return total
@@ -2224,7 +2228,7 @@ def _covering_band_native_loop(
             w = _native_pair_weights(
                 frame, raw, np.asarray(pair_cell), np.asarray(pair_pix), qx, qy, ox, oy
             )
-            keep = w > 0.0
+            keep = w > _COVER_WEIGHT_FLOOR
             to_out = np.fromiter(
                 (index.setdefault(c, len(index)) for c in raw),
                 dtype=np.intp,

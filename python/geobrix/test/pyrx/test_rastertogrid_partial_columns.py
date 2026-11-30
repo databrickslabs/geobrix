@@ -201,3 +201,10 @@ def test_columns_hold_a_fraction_of_the_memory_of_the_dict_rows():
     assert held_cols / n < 80  # ~56 B raw
     assert held_rows / n > 300  # the dicts: ~430 B
     assert len(rows[0]) == len(cols[0])
+
+
+def test_the_arrow_form_of_null_rows_and_of_no_rows():
+    atype = _transport._output_converter(functions._GRID_PARTIAL_SCHEMA).atype
+    nulls = _transport._list_of_structs([None, None], atype)
+    assert nulls.type == atype and nulls.to_pylist() == [None, None]
+    assert len(_transport._list_of_structs([], atype)) == 0

@@ -307,6 +307,21 @@ def block_cache_bytes(
     return block_cache_for(decoded_budget_bytes(s), ceiling=ceiling)
 
 
+# A call that streams its output (a warp, a band calculation) still holds its inputs' bytes and its output tile: the
+# bytes it may hold are this share of the task's memory, the rest being the Python process, Spark's buffers and GDAL.
+_STREAMED_HOLD_SHARE = 2
+
+
+def streamed_hold_ceiling() -> int:
+    """Worker side: the most bytes a streamed call may hold of its inputs (their encoded bytes, copied into GDAL's
+    memory) and its output tile: ``1 / _STREAMED_HOLD_SHARE`` of the task's memory. That is the task's cgroup limit
+    (:func:`_cgroup_task_limit_bytes`) where it is readable, else the classic decoded budget, the largest one this module
+    holds. Never RAM-probed (a worker's ``/proc/meminfo`` reports the node).
+    """
+    limit = _cgroup_task_limit_bytes() or _BUDGETS["classic"]
+    return limit // _STREAMED_HOLD_SHARE
+
+
 def streaming_cache_bytes(budget_bytes: int, held_bytes: int) -> int:
     """Size in bytes for GDAL's block cache in a GDAL spec engine call that streams its raster (a file read by its path,
     or a reprojection over its decoded budget): what the call's budget leaves after what it holds (``held_bytes``),

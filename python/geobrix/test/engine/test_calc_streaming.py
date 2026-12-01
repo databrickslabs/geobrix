@@ -86,25 +86,59 @@ MASKED = (
 BANDED = '{"calc": "(A - B) / (A + B)", "A_index": 0, "B_index": 0, "A_band": 3, "B_band": 2}'
 
 
+NDVI_FN, THRESHOLD_FN = M["gbx_rst_ndvi"], M["gbx_rst_threshold"]
+
+
 def _cases():
-    # (id, inputs, expression): 2 and 3 inputs, a band count over 1, and Float32 out of integer in
+    # (id, function, inputs, values): 2 and 3 inputs, a band count over 1 in and out, Float32 out of integer in, and the
+    # single-input functions on the same route
     return [
         (
             "two_float",
+            CALC,
             [_tile(96, 80, "float32", seed=1), _tile(96, 80, "float32", seed=2)],
-            NDVI,
+            {"expression": NDVI},
         ),
         (
             "three_mixed_int",
+            CALC,
             [
                 _tile(96, 80, "int16", seed=3),
                 _tile(96, 80, "int16", seed=4),
                 _tile(96, 80, "uint8", seed=5),
             ],
-            MASKED,
+            {"expression": MASKED},
         ),
-        ("one_four_band", [_tile(96, 80, "uint16", bands=4, seed=6)], BANDED),
-        ("no_nodata", [_tile(96, 80, "uint8", seed=7, nodata=None)], "A * 2.5"),
+        (
+            "one_four_band",
+            CALC,
+            [_tile(96, 80, "uint16", bands=4, seed=6)],
+            {"expression": BANDED},
+        ),
+        (
+            "four_band_out",
+            CALC,
+            [_tile(96, 80, "uint16", bands=4, seed=8)],
+            {"expression": "A * 2"},
+        ),
+        (
+            "no_nodata",
+            CALC,
+            [_tile(96, 80, "uint8", seed=7, nodata=None)],
+            {"expression": "A * 2.5"},
+        ),
+        (
+            "ndvi",
+            NDVI_FN,
+            [_tile(96, 80, "uint16", bands=2, seed=9)],
+            {"red_idx": 1, "nir_idx": 2},
+        ),
+        (
+            "threshold",
+            THRESHOLD_FN,
+            [_tile(96, 80, "int16", bands=2, seed=10)],
+            {"op": ">", "value": 100.0},
+        ),
     ]
 
 
@@ -112,17 +146,33 @@ def _cases():
 def test_a_calc_over_the_decoded_budget_streams_to_the_in_memory_tile(
     engine, monkeypatch, case
 ):
-    _id, rasters, expression = case
-    whole = engine.run(CALC, rasters, {"expression": expression})
-    assert whole.error is None, whole.error
+    _id, fn, rasters, values = case
     made = _spy_scratch(monkeypatch)
+    whole = engine.run(fn, rasters, values)
+    assert whole.error is None, whole.error
     assert made == []  # the call that fits the budget writes nothing on local disk
     monkeypatch.setattr(run, "decoded_budget", lambda: 1)
-    streamed = engine.run(CALC, rasters, {"expression": expression})
+    streamed = engine.run(fn, rasters, values)
     assert streamed.error is None, streamed.error
     assert len(made) == 1 and not os.path.exists(made[0])  # its folder is removed
     _same(_decoded(streamed.raster), _decoded(whole.raster))
     assert streamed.command == whole.command
+
+
+def test_the_scratch_folder_of_a_streamed_calc_that_fails_is_removed(
+    engine, monkeypatch
+):
+    made = _spy_scratch(monkeypatch)
+    monkeypatch.setattr(run, "decoded_budget", lambda: 1)
+    rasters = [_tile(64, 48, "float32", seed=1), _tile(64, 48, "float32", seed=2)]
+
+    def failing(*args, **kwargs):  # GDAL has written its output; reading it back fails
+        raise run.DataError("gbx_rst_mapalgebra: GDAL failed")
+
+    monkeypatch.setattr(run, "_read", failing)
+    res = engine.run(CALC, rasters, {"expression": NDVI})
+    assert res.raster is None and "GDAL failed" in res.error
+    assert len(made) == 1 and not os.path.exists(made[0])
 
 
 def test_a_streamed_calc_holds_gdals_block_cache_to_the_budget(engine, monkeypatch):
@@ -147,14 +197,60 @@ def test_a_calc_whose_output_is_over_the_read_cap_is_refused_with_a_fix(
 ):
     from databricks.labs.gbx.pyrx.core import budget
 
-    rasters = [_tile(64, 48, "float32", seed=1), _tile(64, 48, "float32", seed=2)]
+    # Byte inputs (3072 B decoded each) and a Float32 output (12288 B): a cap between them admits the inputs and
+    # refuses the output tile, in the budget's own words (an input over the cap is refused earlier, as a read).
+    rasters = [_tile(64, 48, "uint8", seed=1), _tile(64, 48, "uint8", seed=2)]
     tile = 64 * 48 * 4
     monkeypatch.setattr(run, "decoded_budget", lambda: 1)
     monkeypatch.setattr(budget, "tile_read_cap", lambda: tile - 1)
     res = engine.run(CALC, rasters, {"expression": NDVI})
-    assert res.raster is None and res.over_cap and "Fix:" in res.error
-    monkeypatch.setattr(budget, "tile_read_cap", lambda: tile + (1 << 20))
+    assert res.raster is None and res.over_cap
+    assert "decoded (input and output)" in res.error and "Fix:" in res.error
+    assert "read cap" not in res.error  # the inputs were not the refusal
+    monkeypatch.setattr(budget, "tile_read_cap", lambda: tile)
     assert engine.run(CALC, rasters, {"expression": NDVI}).error is None
+
+
+def test_the_output_tile_of_a_calc_is_sized_by_its_largest_input(engine, monkeypatch):
+    from databricks.labs.gbx.pyrx.core import budget
+
+    # The first input is the small one: the output (the larger grid, 128 x 96 Float32 = 49152 B) is judged by every input
+    rasters = [_tile(64, 48, "uint8", seed=1), _tile(128, 96, "uint8", seed=2)]
+    monkeypatch.setattr(run, "decoded_budget", lambda: 1)
+    monkeypatch.setattr(budget, "tile_read_cap", lambda: 128 * 96 * 4 - 1)
+    res = engine.run(CALC, rasters, {"expression": NDVI})
+    assert res.raster is None and res.over_cap
+    assert "decoded (input and output)" in res.error
+    monkeypatch.setattr(budget, "tile_read_cap", lambda: 128 * 96 * 4)
+    assert engine.run(CALC, rasters, {"expression": NDVI}).error is None
+
+
+def test_a_streamed_calc_that_would_hold_more_than_the_ceiling_is_refused_with_a_fix(
+    engine, monkeypatch
+):
+    from databricks.labs.gbx.pyrx.core import budget
+
+    rasters = [_tile(64, 48, "uint8", seed=k) for k in range(6)]
+    expression = "A + B + C + D + E + F"
+    held = (
+        sum(len(r) for r in rasters) + 64 * 48 * 4
+    )  # the inputs' bytes and the output tile
+    monkeypatch.setattr(run, "decoded_budget", lambda: 1)
+    monkeypatch.setattr(budget, "streamed_hold_ceiling", lambda: held - 1)
+    res = engine.run(CALC, rasters, {"expression": expression})
+    assert res.raster is None and res.over_cap
+    assert "Fix: retile the inputs (gbx_rst_retile) or use fewer inputs" in res.error
+    monkeypatch.setattr(budget, "streamed_hold_ceiling", lambda: held)
+    assert engine.run(CALC, rasters, {"expression": expression}).error is None
+
+
+def test_the_streamed_hold_ceiling_is_half_the_tasks_memory(monkeypatch):
+    from databricks.labs.gbx.pyrx.core import budget
+
+    monkeypatch.setattr(budget, "_cgroup_task_limit_bytes", lambda: 1 << 30)
+    assert budget.streamed_hold_ceiling() == 512 << 20
+    monkeypatch.setattr(budget, "_cgroup_task_limit_bytes", lambda: None)
+    assert budget.streamed_hold_ceiling() == 768 << 20  # the classic decoded budget
 
 
 def test_inputs_on_other_grids_give_the_result_they_give_in_memory(engine, monkeypatch):

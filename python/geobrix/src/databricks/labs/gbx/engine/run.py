@@ -1719,15 +1719,26 @@ _STREAMED_ALGS = ("raster reproject", "raster calc")
 
 
 def _judge_budget(
-    gdal, fn, tokens, props, names, sources, drivers, decoded, budget, read_cap
+    gdal,
+    fn,
+    tokens,
+    props,
+    names,
+    sources,
+    drivers,
+    decoded,
+    budget,
+    read_cap,
+    encoded: int = 0,
 ) -> tuple:
     """``(held, streamed)``: the decoded bytes the call holds (its inputs and its estimated output), and whether it runs
     streamed. OverCap (with a Fix) unless they fit the decoded budget at once (spec 4.1), or the call is a warp or a
     band calculation (``_STREAMED_ALGS``), or a command with a reproject step, that can run streamed
-    (``_streamed_hold``): it then holds no whole raster (``run``), only what its mask bands, GDAL's warp chunks and any step GDAL holds in memory take
-    (``_STREAMED_STEP_SHARE``). A reprojection's output
-    grid is the one GDAL picks (``_warp_grid``), read from the header. A command is judged by the largest state any of
-    its steps leaves (``argv.pipeline_peak``): each step is sized from the one before it.
+    (``_streamed_hold``): it then holds no whole raster (``run``), only what its mask bands, GDAL's warp chunks and any
+    step GDAL holds in memory take (``_STREAMED_STEP_SHARE``). A streamed warp or band calculation also holds its
+    inputs' `encoded` bytes and its output tile, which must stay under ``budget.streamed_hold_ceiling``. A
+    reprojection's output grid is the one GDAL picks (``_warp_grid``), read from the header. A command is judged by the
+    largest state any of its steps leaves (``argv.pipeline_peak``): each step is sized from the one before it.
     """
     if fn.gdal.alg == command_mod.PIPELINE_ALG:
         if not budget:
@@ -1777,6 +1788,16 @@ def _judge_budget(
             )
             streamed = _streamed_hold(budget, 0, tile, read_cap)
             if streamed is not None:
+                from databricks.labs.gbx.pyrx.core.budget import streamed_hold_ceiling
+
+                ceiling = streamed_hold_ceiling()
+                if encoded + tile > ceiling:
+                    raise OverCap(
+                        f"{fn.sql_name}: the call needs {need // 2**20} MiB decoded (input and output), over this "
+                        f"compute's {budget // 2**20} MiB, and streamed it would still hold {encoded >> 20} MiB of "
+                        f"input bytes and a {tile >> 20} MiB output, over the {ceiling >> 20} MiB a call may hold. "
+                        "Fix: retile the inputs (gbx_rst_retile) or use fewer inputs"
+                    )
                 return streamed, True
     if budget and need > budget:
         raise OverCap(
@@ -1936,6 +1957,7 @@ def run(
                 decoded,
                 budget,
                 read_cap,
+                sum(len(r) for r in rasters if not isinstance(r, PathSource)),
             )
             work = prefix
             if streamed:

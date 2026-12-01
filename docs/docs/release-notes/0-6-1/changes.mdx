@@ -101,6 +101,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The same holds for the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`.
   - In a local run the peak memory of that call fell from 167 MiB to 36 MiB.
   - A call whose output tile is over the read cap is still refused, with a `Fix:`.
+  - A streamed call that would hold more than half the task's memory in input bytes and output is refused, with a `Fix:` to retile or use fewer inputs.
 
 ## CRS and PROJ grids {#crs}
 

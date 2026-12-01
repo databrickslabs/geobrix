@@ -11,6 +11,7 @@ same pixels written whole; (c) the cache is held to one row of blocks while a ti
 """
 
 import contextlib
+import os
 import subprocess
 import sys
 import textwrap
@@ -26,6 +27,16 @@ from rasterio.transform import from_origin
 
 from databricks.labs.gbx.pyrx.core import budget, compression, edit, tiling
 from databricks.labs.gbx.pyrx.core.clip_read import read_clip
+
+
+@pytest.fixture(autouse=True)
+def _cache_share_of_a_serverless_task(monkeypatch):
+    """GDAL's cache share is 4 MiB, as on Serverless: ``SPARK_*_MEMORY`` or a large cgroup on the machine that runs the
+    tests would make it 96 MiB or more, and the writes below 24 MiB would never reach the cap.
+    """
+    monkeypatch.setattr(
+        budget, "block_cache_bytes", lambda strategy="auto", *, ceiling=None: 4 << 20
+    )
 
 
 def _bytes(data, count=1, dtype="int16", nodata=-9999, size=96, block=32):
@@ -209,7 +220,7 @@ def _whole_write():
         yield
 
 
-def _big_scene(interleave):
+def _big_scene(interleave, tiled=True):
     """3 bands of uint16, 2048 px (24 MiB decoded): its output is larger than the 4 MiB cache the writes keep."""
     rng = np.random.default_rng(7)
     data = rng.integers(1, 2000, size=(3, 2048, 2048)).astype("uint16")
@@ -223,12 +234,13 @@ def _big_scene(interleave):
         nodata=0,
         crs="EPSG:32615",
         transform=from_origin(400000.0, 4600000.0, 30.0, 30.0),
-        tiled=True,
-        blockxsize=256,
-        blockysize=256,
         compress="zstd",
         interleave=interleave,
     )
+    if tiled:
+        profile.update(tiled=True, blockxsize=256, blockysize=256)
+    else:
+        profile.update(tiled=False)  # strips of rows
     with MemoryFile() as mf:
         with mf.open(**profile) as dst:
             dst.write(data)
@@ -240,24 +252,26 @@ _LARGE_POLY = shapely.Polygon(
 )
 
 
+@pytest.mark.parametrize("tiled", [True, False], ids=["tiled", "striped"])
 @pytest.mark.parametrize("interleave", ["band", "pixel"])
 @pytest.mark.parametrize("crop", [True, False])
 @pytest.mark.parametrize("all_touched", [False, True])
 def test_a_multiband_clip_larger_than_the_cache_gives_the_whole_write_bytes(
-    interleave, crop, all_touched
+    interleave, crop, all_touched, tiled
 ):
-    with MemoryFile(_big_scene(interleave)) as mf, mf.open() as ds:
+    with MemoryFile(_big_scene(interleave, tiled)) as mf, mf.open() as ds:
         with _whole_write():
             expected = _reference_clip(ds, _LARGE_POLY, all_touched, crop)
         got = edit.clip_masked(ds, _LARGE_POLY, all_touched=all_touched, crop=crop)
     assert got == expected
 
 
+@pytest.mark.parametrize("tiled", [True, False], ids=["tiled", "striped"])
 @pytest.mark.parametrize("interleave", ["band", "pixel"])
 def test_a_multiband_window_read_larger_than_the_cache_gives_the_whole_write_bytes(
-    interleave,
+    interleave, tiled
 ):
-    with MemoryFile(_big_scene(interleave)) as mf, mf.open() as ds:
+    with MemoryFile(_big_scene(interleave, tiled)) as mf, mf.open() as ds:
         with _whole_write():
             expected = compression.write_gtiff(
                 {**ds.profile, "width": ds.width, "height": ds.height},
@@ -402,6 +416,10 @@ _GROWTH = textwrap.dedent("""
 def test_a_full_scene_does_not_grow_the_process_by_copies_of_itself(which, bound_mb):
     out = subprocess.run(
         [sys.executable, "-I", "-c", _GROWTH, which],
+        env={
+            **{k: v for k, v in os.environ.items() if not k.startswith("SPARK_")},
+            "IS_SERVERLESS": "true",
+        },
         capture_output=True,
         text=True,
         timeout=600,

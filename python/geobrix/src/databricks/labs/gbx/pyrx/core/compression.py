@@ -4,6 +4,7 @@ Every light-tier write site routes profile-building through creation_opts so the
 materialize story is consistent. Mirrors heavy OperatorOptions.appendOptions.
 """
 
+import contextlib
 import os
 import warnings
 from typing import Optional
@@ -551,8 +552,6 @@ def write_gtiff(
     dtype = prof.get("dtype", str(strips.dtype if strips else np.asarray(data).dtype))
     decoded = data.nbytes if hasattr(data, "nbytes") else None
     prof.update(creation_opts(dtype, decoded_bytes=decoded, compress="auto"))
-    import contextlib
-
     from databricks.labs.gbx.pyrx._env import capped_block_cache
     from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
 

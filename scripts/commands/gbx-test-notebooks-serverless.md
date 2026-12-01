@@ -16,7 +16,13 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--dir DIR` – Directory of `.ipynb` files to run (all `*.ipynb`, sorted).
 - `--dep-notebook PATH` – Local `.ipynb` to import into `--ws-dir` but NOT submit (e.g. a shared `config_nb.ipynb` referenced via `%run ./config_nb`). Repeatable.
 - `--pip-wheel VOLPATH` – In the classic modes (`%pip` kept), repoint the geobrix `%pip` lines of the uploaded copy at this wheel. It covers both `@ file:///Volumes/....whl` and `@ https://....whl` (GitHub release) lines. Example: the env6 wheel of an isolated staging folder. The committed notebook is unchanged.
-- `--set-var NAME=VALUE` – Inject a Python assignment into the **uploaded** notebook copy, right after the last cell that assigns that name (so it also wins over a series notebook's own parameter cell), else after the `%run`/config cell, so a validation run forces compute steps the committed notebook would skip. Example series notebooks gate expensive reader/`rst_*` rebuilds on `do_overwrite=FORCE_REBUILD` with `FORCE_REBUILD=False` committed — so if the output tables already exist, a default run skips the very logic under test. `--set-var FORCE_REBUILD=True` overrides that in the run only; the committed notebook keeps its safe default. `VALUE` is inlined as a Python literal. Repeatable; applies to every submitted notebook.
+- `--set-var NAME=VALUE` – Inject a Python assignment into the **uploaded** copies, so a validation run forces compute steps the committed notebook would skip. The committed notebooks never change.
+  - A submitted notebook gets it right after the last cell that assigns that name, or after the `%run`/config cell if a later one follows. That way it wins over the series notebook's own parameter cell.
+  - A `--dep-notebook` copy gets it right after the last cell that assigns that name. A dep notebook that does not assign the name stays unchanged. So a value that a `%run ./config_nb` assigns, such as `schema_name`, is overridden there too.
+  - The run log prints one line per notebook saying where the override went.
+  - The launch fails before any upload when a name is assigned in none of the submitted or dep notebooks. Its `Fix:` says to correct the name or pass the config with `--dep-notebook`.
+  - Example: series notebooks gate rebuilds on `do_overwrite=FORCE_REBUILD` with `FORCE_REBUILD=False` committed. `--set-var FORCE_REBUILD=True` overrides that in the run only.
+  - `VALUE` is inlined as a Python literal. Repeatable; applies to every submitted notebook.
 - `--ws-dir WSPATH` – Workspace folder to import notebooks into (default: `/Users/<current-user>/jobs/geobrix/serverless-run`).
 - `--keep-notebooks` – Do not record the imports for `gbx:workspace:sweep`.
   - By default each import stays 60 min after its run ends, or 24 h after a failure. Then the sweep removes it.

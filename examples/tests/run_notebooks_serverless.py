@@ -398,7 +398,24 @@ def _repoint_pip_wheel(nb_bytes: bytes, wheel: str) -> bytes:
     return json.dumps(nb).encode()
 
 
-def _inject_override_cell(nb_bytes: bytes, assignments: list[str]) -> bytes:
+def _cell_source(cell) -> str:
+    src = cell.get("source", "")
+    return src if isinstance(src, str) else "".join(src)
+
+
+def _assign_pattern(names) -> "re.Pattern":
+    """Top-level ``NAME = ...`` (not ``==``) for any of `names`."""
+    return re.compile(rf"^(?:{'|'.join(re.escape(n) for n in names)})\s*=(?!=)", re.M)
+
+
+def _assigned_names(nb_bytes: bytes, names) -> set:
+    """The `names` that some code cell of the notebook assigns at top level."""
+    cells = json.loads(nb_bytes).get("cells", [])
+    code = [_cell_source(c) for c in cells if c.get("cell_type") == "code"]
+    return {n for n in names if any(_assign_pattern([n]).search(src) for src in code)}
+
+
+def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned: bool = False) -> bytes:
     """Inject a code cell of Python assignments so validation runs force compute.
 
     Example series notebooks skip the expensive compute steps when their output
@@ -412,26 +429,35 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str]) -> bytes:
     one of the target names at top level (``NAME = ...``) and (b) the last ``%run``
     cell (the shared config include), so neither can re-assign the name after the
     override. With neither present, after the first code cell, else prepended.
+
+    ``only_assigned`` is for a ``--dep-notebook`` copy (a config a series ``%run``s): it takes only the
+    assignments whose name the notebook assigns, goes right after the last cell that assigns one, and leaves
+    the notebook unchanged when it assigns none.
     """
     if not assignments:
         return nb_bytes
     nb = json.loads(nb_bytes)
     cells = nb.get("cells", [])
+    _src = _cell_source
 
-    def _src(cell):
-        s = cell.get("source", "")
-        return s if isinstance(s, str) else "".join(s)
-
-    names = "|".join(re.escape(a.split("=", 1)[0].strip()) for a in assignments)
-    assigns = re.compile(rf"^(?:{names})\s*=(?!=)", re.M)
+    if only_assigned:
+        mine = _assigned_names(nb_bytes, [a.split("=", 1)[0].strip() for a in assignments])
+        assignments = [a for a in assignments if a.split("=", 1)[0].strip() in mine]
+        if not assignments:
+            return nb_bytes
+    names = [a.split("=", 1)[0].strip() for a in assignments]
+    assigns = _assign_pattern(names)
     code = [i for i, c in enumerate(cells) if c.get("cell_type") == "code"]
     last_assign = max((i for i in code if assigns.search(_src(cells[i]))), default=-1)
-    last_run = max((i for i in code if re.search(r"^\s*%run", _src(cells[i]), re.M)), default=-1)
-    # After whichever comes last, so neither the notebook's own assignment nor a later
-    # %run config include can re-assign the name after the override.
-    insert_after = max(last_assign, last_run)
-    if insert_after < 0:
-        insert_after = code[0] if code else -1
+    if only_assigned:
+        insert_after = last_assign
+    else:
+        last_run = max((i for i in code if re.search(r"^\s*%run", _src(cells[i]), re.M)), default=-1)
+        # After whichever comes last, so neither the notebook's own assignment nor a later
+        # %run config include can re-assign the name after the override.
+        insert_after = max(last_assign, last_run)
+        if insert_after < 0:
+            insert_after = code[0] if code else -1
 
     body = ["# --- validation override (injected by runner; NOT in the committed notebook) ---\n"]
     body += [f"{a}\n" for a in assignments]
@@ -574,7 +600,8 @@ def _import_notebook(
     prelude: Optional[str] = None,
 ) -> str:
     """Import a local .ipynb to the workspace; return the workspace path (`guard=False` for a %run dependency).
-    `cells` uploads only that piece (``A:B``) and its prelude."""
+    `cells` uploads only that piece (``A:B``) and its prelude. A dependency takes `set_vars` only where it assigns
+    the name; the submitted notebook takes all of them."""
     from databricks.sdk.service.workspace import ImportFormat
 
     nb_bytes = local_path.read_bytes()
@@ -598,7 +625,11 @@ def _import_notebook(
         report_only = WHEEL_GUARD["report_only_without_pip"] and not strip_pip and not _notebook_wheel(nb_bytes)
         nb_bytes = _inject_guard_cell(nb_bytes, None if report_only else guard_wheel)
     if set_vars:
-        nb_bytes = _inject_override_cell(nb_bytes, set_vars)
+        injected = _inject_override_cell(nb_bytes, set_vars, only_assigned=not guard)
+        if not guard and injected == nb_bytes:
+            print(f"    override not injected: {local_path.name} assigns none of "
+                  f"{', '.join(v.split('=', 1)[0].strip() for v in set_vars)}", flush=True)
+        nb_bytes = injected
 
     stem = local_path.stem  # filename without .ipynb
     ws_path = f"{ws_dir.rstrip('/')}/{stem}"
@@ -1342,7 +1373,9 @@ def main() -> int:
             "notebook would skip. Example: --set-var FORCE_REBUILD=True forces the "
             "reader/rst_* rebuild steps that are gated on do_overwrite=FORCE_REBUILD, "
             "without changing the committed default. VALUE is inlined as a Python "
-            "literal. Repeatable. Applies to every submitted notebook."
+            "literal. Repeatable. Applies to every submitted notebook and to each --dep-notebook copy "
+            "that assigns NAME (right after its last assigning cell). Fails before any upload when no "
+            "notebook assigns NAME."
         ),
     )
     parser.add_argument(
@@ -1577,6 +1610,12 @@ def main() -> int:
     notebooks = [snap.get(nb, nb) for nb in notebooks]
     args.dep_notebooks = [str(snap.get(d, d)) for d in dep_nbs]
 
+    if args.set_vars and args.harvest_run_id is None:
+        problem = _set_var_problem(args.set_vars, notebooks, [pathlib.Path(d) for d in args.dep_notebooks])
+        if problem:
+            print(f"ERROR: {problem}", file=sys.stderr)
+            return 2
+
     extras = [e.strip() for e in args.extras.split(",") if e.strip()] if args.wheel else []
     extra_deps = _split_deps(args.extra_deps)
     # A new cluster's runtime fixes the wheel environment (--env-version is the Serverless one).
@@ -1691,7 +1730,7 @@ def main() -> int:
             print(f"ERROR: dep-notebook not found: {dep_path}", file=sys.stderr)
             return 2
         print(f"=== DEP-IMPORT: {dep_path.name} ===", flush=True)
-        _import_notebook(w, dep_path, ws_dir, strip_pip=args.strip_pip, guard=False)
+        _import_notebook(w, dep_path, ws_dir, strip_pip=args.strip_pip, set_vars=args.set_vars, guard=False)
 
     ctx = _run_context(args, w, new_runtime if job_cluster else None)
     for nb_path in notebooks:
@@ -1725,6 +1764,32 @@ def main() -> int:
         print(f"=== OUTPUT HARVEST FAILED for: {', '.join(HARVEST_FAILURES)} (exit 1) ===", flush=True)
         return 1
     return 0
+
+
+def _set_var_problem(set_vars: list[str], notebooks, dep_notebooks) -> Optional[str]:
+    """Why a --set-var cannot land (None when each name is assigned by a submitted or a dependency notebook).
+
+    Checked before anything is uploaded: an override that lands nowhere would run the series on its defaults,
+    for example the demo schema, with a green result."""
+    paths = [*notebooks, *dep_notebooks]
+    missing = [p for p in dep_notebooks if not p.exists()]
+    if missing:
+        return f"dep-notebook not found: {missing[0]}"
+    assigned: set = set()
+    for path in paths:
+        try:
+            assigned |= _assigned_names(path.read_bytes(), [v.split("=", 1)[0].strip() for v in set_vars])
+        except (ValueError, OSError):
+            continue  # not a notebook: the run reports it
+    names = [v.split("=", 1)[0].strip() for v in set_vars]
+    nowhere = [n for n in names if n not in assigned]
+    if not nowhere:
+        return None
+    return (
+        f"--set-var {', '.join(nowhere)} is assigned in none of the notebooks "
+        f"({', '.join(p.name for p in paths)}), so the override would land nowhere. "
+        "Fix: correct the name, or pass the notebook that assigns it (a config the series %run's) with --dep-notebook."
+    )
 
 
 def _run_context(args, w, new_runtime: Optional[str]) -> dict:

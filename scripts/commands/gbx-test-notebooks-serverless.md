@@ -20,7 +20,8 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
   - A submitted notebook gets it right after the last cell that assigns that name, or after the `%run`/config cell if a later one follows. That way it wins over the series notebook's own parameter cell.
   - A `--dep-notebook` copy gets it right after the last cell that assigns that name. A dep notebook that does not assign the name stays unchanged. So a value that a `%run ./config_nb` assigns, such as `schema_name`, is overridden there too.
   - The run log prints one line per notebook saying where the override went.
-  - The launch fails before any upload when a name is assigned in none of the submitted or dep notebooks. Its `Fix:` says to correct the name or pass the config with `--dep-notebook`.
+  - A name that no notebook assigns but one mentions, such as `FORCE_SERIALIZE` read through `globals().get`, goes into the submitted copy after the `%run` cell. The log prints a `WARNING:` that says so.
+  - The launch fails before any upload when a notebook cannot be read, or when no submitted or dep notebook mentions the name in code. The `Fix:` says to correct the name or pass the config with `--dep-notebook`.
   - Example: series notebooks gate rebuilds on `do_overwrite=FORCE_REBUILD` with `FORCE_REBUILD=False` committed. `--set-var FORCE_REBUILD=True` overrides that in the run only.
   - `VALUE` is inlined as a Python literal. Repeatable; applies to every submitted notebook.
 - `--ws-dir WSPATH` – Workspace folder to import notebooks into (default: `/Users/<current-user>/jobs/geobrix/serverless-run`).

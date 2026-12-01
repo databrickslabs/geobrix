@@ -589,6 +589,29 @@ def test_a_set_var_name_assigned_nowhere_fails_before_anything_is_uploaded(monke
     assert "schema_nam" in err and "Fix:" in err
 
 
+@pytest.mark.parametrize("read", ['globals().get("FORCE_SERIALIZE", False)', 'int(globals().get("DEV_MAX_IMAGES", 0))'])
+def test_a_set_var_name_that_is_only_read_is_injected_after_the_run_cell_with_a_warning(monkeypatch, tmp_path, capsys, read):
+    name = read.split('"')[1]
+    code, up = _run_main_with_fake_workspace(
+        monkeypatch, tmp_path, ["%run ./config_nb", f"flag = {read}", "use(flag)"], ["a = 1"], ["--set-var", f"{name}=1"])
+    assert code == 0
+    assert up["01_main"][1].endswith(f"{name}=1\n") and up["01_main"][2].startswith("flag")  # as before: after %run
+    assert up["config_nb"] == ["a = 1"]  # the dep assigns none of it
+    out = capsys.readouterr().out
+    assert f"WARNING: {name} is not assigned in any notebook passed to the runner" in out
+    assert "--dep-notebook" in out and "01_main.ipynb" in out
+
+
+def test_a_notebook_that_cannot_be_read_fails_with_its_own_error(monkeypatch, tmp_path, capsys):
+    nb = tmp_path / "01_main.ipynb"
+    nb.write_text("not json")
+    monkeypatch.setattr(sys, "argv", ["run_notebooks_serverless.py", "--notebook", str(nb), "--profile", "p",
+                                      "--set-var", "X=1"])  # fmt: skip
+    assert rns.main() == 2
+    err = capsys.readouterr().err
+    assert "cannot read notebook 01_main.ipynb" in err and "appears in none" not in err
+
+
 def test_the_runner_submits_the_notebooks_as_they_were_at_launch_and_harvests_into_the_original(tmp_path, monkeypatch):
     """A notebook edited while the launch is live must not change what is submitted; outputs go back to the original."""
     nb = tmp_path / "main.ipynb"

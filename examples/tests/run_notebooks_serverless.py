@@ -1373,9 +1373,10 @@ def main() -> int:
             "notebook would skip. Example: --set-var FORCE_REBUILD=True forces the "
             "reader/rst_* rebuild steps that are gated on do_overwrite=FORCE_REBUILD, "
             "without changing the committed default. VALUE is inlined as a Python "
-            "literal. Repeatable. Applies to every submitted notebook and to each --dep-notebook copy "
-            "that assigns NAME (right after its last assigning cell). Fails before any upload when no "
-            "notebook assigns NAME."
+            "literal. Repeatable. Applies to every submitted notebook. A --dep-notebook copy gets it right "
+            "after its last cell that assigns NAME, and stays unchanged if it assigns none. A name that no "
+            "notebook assigns but one reads (globals().get) is injected after the %%run cell, with a warning. "
+            "A name that no notebook mentions fails before any upload."
         ),
     )
     parser.add_argument(
@@ -1611,7 +1612,9 @@ def main() -> int:
     args.dep_notebooks = [str(snap.get(d, d)) for d in dep_nbs]
 
     if args.set_vars and args.harvest_run_id is None:
-        problem = _set_var_problem(args.set_vars, notebooks, [pathlib.Path(d) for d in args.dep_notebooks])
+        problem, warnings = _set_var_problem(args.set_vars, notebooks, [pathlib.Path(d) for d in args.dep_notebooks])
+        for warning in warnings:
+            print(warning, flush=True)
         if problem:
             print(f"ERROR: {problem}", file=sys.stderr)
             return 2
@@ -1766,30 +1769,43 @@ def main() -> int:
     return 0
 
 
-def _set_var_problem(set_vars: list[str], notebooks, dep_notebooks) -> Optional[str]:
-    """Why a --set-var cannot land (None when each name is assigned by a submitted or a dependency notebook).
+def _set_var_problem(set_vars: list[str], notebooks, dep_notebooks) -> tuple:
+    """Check each --set-var name against the submitted and dependency notebooks: ``(error, warnings)``.
 
-    Checked before anything is uploaded: an override that lands nowhere would run the series on its defaults,
-    for example the demo schema, with a green result."""
+    Checked before anything is uploaded. A name that no notebook mentions in code (as an identifier or a string)
+    is an error: it is almost surely a typo, and the run would go on its defaults, for example the demo schema,
+    with a green result. A name that is mentioned but assigned nowhere (read through ``globals().get("X")``, or
+    assigned in a config that was not passed) still goes into the submitted copy after the ``%run`` cell, with a
+    warning."""
     paths = [*notebooks, *dep_notebooks]
     missing = [p for p in dep_notebooks if not p.exists()]
     if missing:
-        return f"dep-notebook not found: {missing[0]}"
+        return f"dep-notebook not found: {missing[0]}", []
+    names = [v.split("=", 1)[0].strip() for v in set_vars]
     assigned: set = set()
+    code = []
     for path in paths:
         try:
-            assigned |= _assigned_names(path.read_bytes(), [v.split("=", 1)[0].strip() for v in set_vars])
-        except (ValueError, OSError):
-            continue  # not a notebook: the run reports it
-    names = [v.split("=", 1)[0].strip() for v in set_vars]
-    nowhere = [n for n in names if n not in assigned]
-    if not nowhere:
-        return None
-    return (
-        f"--set-var {', '.join(nowhere)} is assigned in none of the notebooks "
-        f"({', '.join(p.name for p in paths)}), so the override would land nowhere. "
-        "Fix: correct the name, or pass the notebook that assigns it (a config the series %run's) with --dep-notebook."
-    )
+            raw = path.read_bytes()
+            assigned |= _assigned_names(raw, names)
+            code += [_cell_source(c) for c in json.loads(raw).get("cells", []) if c.get("cell_type") == "code"]
+        except (ValueError, OSError, AttributeError) as exc:
+            return f"cannot read notebook {path.name}: {type(exc).__name__}: {str(exc)[:200]}", []
+    nowhere = [n for n in names if not any(re.search(rf"\b{re.escape(n)}\b", src) for src in code)]
+    if nowhere:
+        return (
+            f"--set-var {', '.join(nowhere)} appears in none of the notebooks "
+            f"({', '.join(p.name for p in paths)}), so the override would land nowhere. "
+            "Fix: correct the name, or pass the notebook that uses it (a config the series %run's) with --dep-notebook."
+        ), []
+    submitted = ", ".join(p.name for p in notebooks)
+    warnings = [
+        f"WARNING: {n} is not assigned in any notebook passed to the runner; injecting it after the %run cell "
+        f"of {submitted}. If a config assigns it, pass that config with --dep-notebook."
+        for n in names
+        if n not in assigned
+    ]
+    return None, warnings
 
 
 def _run_context(args, w, new_runtime: Optional[str]) -> dict:

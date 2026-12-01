@@ -42,6 +42,15 @@ Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 mo
 - A re-run keeps valid files and fetches only missing or broken ones.
 - The national CSB zip is fetched once and clipped to Iowa.
 
+The notebook ends with three figures from the HLS scenes already on the Volume. Nothing is downloaded again.
+The series downloads only red, NIR and Fmask, so the figures show NDVI and the cloud mask, not true colour.
+
+![NDVI of one Sentinel-2 scene over Story and Boone counties. The cloud pixels that the series masks are grey.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-ndvi.png)
+
+![The Fmask of the same scene, in four classes: fill, clear, cloud and shadow.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-fmask.png)
+
+![Footprints of the 33 downloaded HLS scenes, orange for Landsat and blue for Sentinel-2.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-footprints.png)
+
 ### 02 — Fit a resolution
 
 ![Notebook 02: one tile per dataset, the centre pixel, the dataset_resolutions table](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-02.png)
@@ -93,6 +102,12 @@ It takes any table of field polys and writes one table, `h3_field_scores_otf`, w
 - The band is filled with res-13 cells and linked to dataset cells with the builder notebook 05 uses. A band cell weighs `min(1, d / 30 m)`.
 - The band holds about a fifth of a field's cells, so the band tables are a fifth the size of notebook 05's field tables.
 - A field too narrow for the setback gets NULL scores. A field with no interior is scored from its band alone.
+
+**One field, explained.** The notebook draws one mid-size field and the cells that score it.
+Interior chips count fully, with edge weight 1. Band cells count partly, by their distance to the field edge.
+The 10 m strip inside the edge is left out. Its pixels mix the field with the road, the ditch or the next crop.
+
+![One corn field with its setback line, interior, band cells and interior chips over HLS NDVI pixels.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb07-one-field.png)
 
 **Same scores as notebook 05.** On the 3,500 demo fields the two tables are joined on field, season, dataset, date and attribute.
 
@@ -172,6 +187,13 @@ Notebook 07 built its tables in the stages below. The first run took 36 minutes 
 - 269,806 fields have scores. 227 get only NULL rows: 71 are too narrow for the 10 m setback, and the others have no cell left.
 - 12,905 fields have no interior and are scored from the band alone. 27,010 have an interior in more than one part.
 - The weight check passed on all 269,962 fields that have a setback polygon. The largest band gap was 48.4 cells, and the interior was within 0.9 of a cell.
+
+**Field-scores map.** Notebook 07 ends with a map of every field, coloured by its edge-weighted August NDVI score.
+The cell cuts the 269,806 scored fields into vector tiles for zoom levels 6 to 12 and writes one PMTiles archive with the `pmtiles_gbx` writer.
+The write took 4 minutes 8 seconds, and the archive is 87.0 MB.
+The map decodes zoom level 10 of that archive.
+
+![The edge-weighted August NDVI score of 269,806 Iowa corn fields in 2023, drawn from the PMTiles archive of notebook 07.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb07-state-map.png)
 
 ## Tables {#tables}
 

@@ -1610,8 +1610,9 @@ SPEC_SE: Tuple[Case, ...] = (
     Case(
         "se_ma_null", MALG, (None, "(A - B) / (A + B)"), "null", None, ("session", "uc")
     ),
-    # Unity Catalog runs the session's engine call: an array of members over the UC cap, or with a virtual member, is
-    # refused with a Fix
+    # Unity Catalog runs the session's engine call. An array with a virtual member is refused with a Fix. An array of
+    # members whose inputs and result are over the UC cap runs streamed, as it does in a session: GDAL evaluates the
+    # expression block by block, so the tile is the in-memory answer.
     Case("uc_ma_null_expression", MALG, (Build("se_one"), None), "null", None, ("uc",)),
     Case(
         "uc_ma_virtual_refused",
@@ -1630,11 +1631,11 @@ SPEC_SE: Tuple[Case, ...] = (
         ("uc",),
     ),
     Case(
-        "uc_ma_over_cap_sum_refused",
+        "uc_ma_over_cap_sum_streams",
         MALG,
         (Build("aa_over_cap_sum"), "A + B"),
-        "uc_refused",
-        None,
+        "ref",
+        "sum_ab",
         ("uc",),
     ),
     Case(
@@ -3029,6 +3030,11 @@ def _ref_norm_diff(args, pairs=((0, 1), (1, 1))):
     return (a - b) / (a + b), mask
 
 
+def _ref_sum_ab(args):
+    (a, b), mask = _ref_bands(args, ((0, 1), (1, 1)))
+    return a + b, mask
+
+
 def _ref_times2(args):
     (a,), mask = _ref_bands(args, ((0, 1),))
     return a * 2, mask
@@ -3877,6 +3883,7 @@ _REFS = {
     "chm": _ref_chm,
     "norm_diff": _ref_norm_diff,
     "times2": _ref_times2,
+    "sum_ab": _ref_sum_ab,
     "nd_bands_4_3": lambda args: _ref_norm_diff(args, ((0, 4), (0, 3))),
     "aspect": _ref_terrain("aspect"),
     "hillshade": _ref_terrain("hillshade"),

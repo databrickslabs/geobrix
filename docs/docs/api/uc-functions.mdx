@@ -237,7 +237,7 @@ The raster functions take the arguments of their session functions and give the 
 
 **The GDAL functions run the session's GDAL call.** These are the terrain functions, the spectral indices, `gbx_rst_index`, `gbx_rst_threshold`, `gbx_rst_mapalgebra`, the warp and resample functions, `gbx_rst_fillnodata`, `gbx_rst_viewshed`, `gbx_rst_color_relief`, `gbx_rst_summary`, `gbx_rst_contour` and `gbx_rst_polygonize`. Each gives the tile, lines or JSON its session function gives. These rules apply on top:
 
-- The input and the result of one call together must fit 64 MiB decoded. Over that, the call is refused with the session's `Fix:`, before GDAL runs.
+- The input and the result of one call together must fit 64 MiB decoded. Over that, the call is refused with the session's `Fix:`, before GDAL runs. The warp and resample functions and the band-math functions (`gbx_rst_mapalgebra`, the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`) are the exception: they stream a call over it, as in a session, and are refused only when one tile or the result is over 64 MiB.
 - A tile with no CRS, given to a function that reprojects, gives `NULL`, as a corrupt tile does. A session gives an error tile for both.
 - The `gbx_rst_viewshed` observer is a `GEOMETRY`. Its SRID wins over `crs`.
 - `gbx_rst_polygonize` is a table function. A result over 64 MiB is refused with a `Fix:`.

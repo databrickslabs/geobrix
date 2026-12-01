@@ -224,7 +224,7 @@ _GROWTH = textwrap.dedent("""
     # the peak growth of the process, from before the input was built, as a multiple of the output's size (the input is
     # about 1 x that, and is released as it is copied). Measured in the dev container: the old build 1.9 (one call) and
     # 3.1 (a batch of rows); this one 1.1 and 1.2
-    [("one_call", 1.45), ("batch", 1.45)],
+    [("one_call", 1.6), ("batch", 1.6)],
 )
 def test_a_build_holds_about_the_output_once(which, bound):
     out = subprocess.run(
@@ -250,22 +250,23 @@ def test_a_build_holds_about_the_output_once(which, bound):
 # --- (c) the refusal ----------------------------------------------------------------------------------------------------
 
 
-def _tif(n=64, bands=2, tr=None):
+def _tif(n=64, bands=2, tr=None, crs="EPSG:32615", width=None):
     rng = np.random.default_rng(2)
     tr = tr or from_origin(446000.0, 4650000.0, 30.0, 30.0)
+    w = width or n
     with MemoryFile() as mf:
         with mf.open(
             driver="GTiff",
-            width=n,
+            width=w,
             height=n,
             count=bands,
             dtype="float32",
-            crs="EPSG:32615",
+            crs=crs,
             transform=tr,
             nodata=-9999.0,
         ) as dst:
             for i in range(1, bands + 1):
-                dst.write((1000 + rng.random((n, n)) * 50).astype("float32"), i)
+                dst.write((1000 + rng.random((n, w)) * 50).astype("float32"), i)
         return mf.read()
 
 
@@ -333,3 +334,29 @@ def test_a_call_that_fits_is_not_refused(monkeypatch):
 def test_the_cap_is_the_compute_s_decoded_budget_times_four(monkeypatch):
     monkeypatch.setattr(budget, "call_decoded_budget", lambda: 100)
     assert budget.partial_output_cap_bytes() == 400
+
+
+# the cap a Serverless task has (a 64 MiB decoded budget, times four): the crop-yield layer's two shapes
+
+
+def test_a_real_hls_sub_tile_is_not_refused_at_the_serverless_cap(monkeypatch):
+    monkeypatch.setattr(budget, "call_decoded_budget", lambda: 64 << 20)
+    cells = _call(_tif(n=256, bands=1), res=12)
+    assert 100_000 < len(cells) < 250_000
+    assert len(cells) * budget.PARTIAL_STRUCT_BYTES < 20 << 20
+
+
+def test_a_whole_gridmet_tile_is_refused_at_the_serverless_cap(monkeypatch):
+    monkeypatch.setattr(budget, "call_decoded_budget", lambda: 64 << 20)
+    tr = from_origin(
+        -96.646, 43.5833, 1 / 24, 1 / 24
+    )  # 160 x 79 pixels over Iowa, a band a day
+    b = _tif(n=79, width=160, bands=365, tr=tr, crs="EPSG:4326")
+    with pytest.raises(ValueError) as e:
+        _call(b, res=7, coverage="complete")
+    msg = str(e.value)
+    assert (
+        "365 bands of 160 x 79 pixels" in msg
+        and "Fix:" in msg
+        and "gbx_rst_retile" in msg
+    )

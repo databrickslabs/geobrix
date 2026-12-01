@@ -4133,7 +4133,11 @@ def _partial_struct_columns(bands):
     """
     import numpy as np
 
-    from databricks.labs.gbx._transport import StructColumns, trim_heap
+    from databricks.labs.gbx._transport import (
+        TRIM_EVERY_BYTES,
+        StructColumns,
+        trim_heap,
+    )
 
     held = [i for i, b in enumerate(bands) if len(b)]
     n = sum(len(bands[i]) for i in held)
@@ -4164,7 +4168,7 @@ def _partial_struct_columns(bands):
         bands[i] = None
         at += m
         since += m * 48
-        if since >= 16 * 1024 * 1024:
+        if since >= TRIM_EVERY_BYTES:
             trim_heap()
             since = 0
     columns = {"band": band, "cellid": cellid, **fields}

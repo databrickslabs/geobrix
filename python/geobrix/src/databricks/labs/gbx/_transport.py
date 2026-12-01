@@ -286,7 +286,7 @@ def _list_of_structs(results, atype):
     )
 
 
-_TRIM_EVERY_BYTES = 16 * 1024 * 1024
+TRIM_EVERY_BYTES = 16 * 1024 * 1024
 
 
 def trim_heap() -> None:
@@ -338,7 +338,7 @@ def _struct_array_of_rows(results, rows, struct_type):
         results[i] = None
         at += n
         since += n * len(names) * 8
-        if since >= _TRIM_EVERY_BYTES:
+        if since >= TRIM_EVERY_BYTES:
             trim_heap()
             since = 0
     arrays = [

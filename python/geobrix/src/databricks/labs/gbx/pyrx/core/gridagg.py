@@ -2918,8 +2918,8 @@ def partial_structs_estimate(ds, resolution: int, grid: str, assignment: str):
     """About how many ``(band, cell)`` rows a partial call over ``ds`` gives, from the header alone, or None where no
     estimate is made (a grid but H3). Covering shares a pixel over the cells it overlaps: the pixel's area over an H3
     cell's average area at ``resolution`` cells a pixel (fewer where cells are larger than pixels). Centroid gives a cell
-    to a pixel at most. Times the bands and the pixels, an upper bound where pixels are NoData (``sparse``), and near the
-    count where every pixel is valid.
+    to a pixel at most. Times the bands and the pixels. It counts every pixel, valid or not, so for a tile that is mostly
+    masked (``sparse``) it is an upper bound: the tile is judged by its full size.
     """
     if grid != "h3":
         return None

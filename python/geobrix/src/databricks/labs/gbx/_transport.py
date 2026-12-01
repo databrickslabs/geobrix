@@ -304,10 +304,52 @@ def _slices(cols):
     return [(off, min(step, n - off)) for off in range(0, n, step)]
 
 
+# The most bytes of a batch's row results held as Python values before they move into Arrow (``_arrow_batch``).
+RESULT_CHUNK_BYTES = 16 * 1024 * 1024
+
+
+def _return_freed_memory():
+    """Give the allocator's free pages back to the OS (glibc ``malloc_trim``; nothing elsewhere). A row of full-size
+    tiles frees tens of MB of Python buffers that the allocator keeps in its arenas, which a sandbox that bounds the
+    worker's resident memory counts as the worker's. Called between the slices of a batch, never per small row.
+    """
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):  # not glibc
+        pass
+
+
+def _result_nbytes(r, depth: int = 0) -> int:
+    """About how many bytes the Python value *r* of a row function holds: the bytes and strings in it (a tile's raster),
+    a :class:`StructColumns`'s columns; a number or a long list of them is counted as a few bytes each, never walked.
+    """
+    if r is None:
+        return 0
+    if isinstance(r, (bytes, bytearray, memoryview)):
+        return len(r)
+    if isinstance(r, str):
+        return len(r)
+    if isinstance(r, StructColumns):
+        return sum(getattr(v, "nbytes", 0) for v in r.columns.values())
+    if depth < 3:
+        if isinstance(r, dict):
+            return sum(_result_nbytes(v, depth + 1) for v in r.values())
+        if isinstance(r, (tuple, list)) and len(r) <= 64:  # a Row is a tuple
+            return sum(_result_nbytes(v, depth + 1) for v in r)
+    return 16 * len(r) if isinstance(r, (tuple, list)) else 16
+
+
 def _arrow_batch(func, return_type):
     """*func* (a row function) as the body of a SCALAR ``arrow_udf``: the batch's columns as Python values, one call per
-    row, the results as one Arrow array. No pandas: the legacy pandas conversion conf does not apply to it. A large
-    batch runs in row slices (``_slices``): only one slice's arguments and results are Python values at a time.
+    row, the results as one Arrow array. No pandas: the legacy pandas conversion conf does not apply to it.
+
+    A large batch holds only a bounded amount as Python values at a time, on both sides. Its arguments run in row slices
+    (``_slices``). Its results are moved into Arrow ``RESULT_CHUNK_BYTES`` of results at a time (``_result_nbytes``): the
+    rows of a batch of full-size tiles would otherwise all stay Python bytes until the whole batch is built, and the
+    builder holds a second copy of them, so the batch held about three times its output at its peak (the Arrow array it
+    returns is the one copy it has to keep).
     """
     state = {}
 
@@ -318,17 +360,34 @@ def _arrow_batch(func, return_type):
         if out is None:
             out = state["out"] = _output_converter(return_type)
         parts = []
+        results, held = [], 0
+
+        def flush():
+            nonlocal results, held
+            if results:
+                if any(isinstance(r, StructColumns) for r in results):
+                    parts.append(_list_of_structs(results, out.atype))
+                else:
+                    parts.append(out(results))
+                results, held = [], 0
+                _return_freed_memory()
+
         for off, k in _slices(cols):
             args = [
                 _column_values(c if (off, k) == (0, len(c)) else c.slice(off, k))
                 for c in cols
             ]
-            results = [func(*row) for row in zip(*args)]
-            if any(isinstance(r, StructColumns) for r in results):
-                parts.append(_list_of_structs(results, out.atype))
-            else:
-                parts.append(out(results))
-            del args, results
+            for row in zip(*args):
+                r = func(*row)
+                results.append(r)
+                held += _result_nbytes(r)
+                if held >= RESULT_CHUNK_BYTES:
+                    flush()
+            del args
+            _return_freed_memory()
+        flush()
+        if not parts:
+            return out([])
         return parts[0] if len(parts) == 1 else pa.concat_arrays(parts)
 
     # the name and doc only: no annotations, which pyspark would read as the UDF's type hints

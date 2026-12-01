@@ -81,15 +81,15 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - With `sparse` it fell from 3.1 GB to 1.1 GB in the same run.
   - Elsewhere the rows are built as Python dicts once. In the same run that took `complete` from 5.6 GB to 4.0 GB.
   - The return type and the values are the same.
-- **`gbx_rst_h3_rastertogrid_partial` builds the cells of a call once, and refuses a call that cannot fit.**
+- **`gbx_rst_h3_rastertogrid_partial` builds the cells of a call once, and refuses a call that would take more than four times the decoded budget.**
   - The columns of each band, and of each row of an Arrow batch, are copied into the result and released as they go.
   - In a local run the peak fell from 1.9 to 1.1 times the output for one call.
   - For a batch of rows it fell from 3.1 to 1.2 times.
   - A tile whose estimated output (bands times cells, 52 bytes each) would pass four times the call's decoded budget is refused before it runs.
   - The `Fix:` names the tile size to cut to with `gbx_rst_retile`. The cap is 256 MiB on Serverless.
   - The check covers H3 grids. The others get the leaner build only.
-  - One call over a year of daily gridMET bands in Iowa gave 14.5 million cells, 720 MiB.
-  - A local run peaked 2 GB above an idle process, and the call completed on Serverless in 460 s.
+  - One call over a whole year of daily gridMET bands (365 bands) in Iowa is 14.5 million cells, 720 MiB. That is over the 256 MiB Serverless cap, so it is now refused with a `Fix:` that names a retile size.
+  - The series cuts the tile smaller and is unaffected. Before, that call completed on Serverless in 460 s.
   - The values are the same.
 - **The `complete` pass that adds the empty cells works in blocks of pixels.**
   - This holds for H3, and for quadbin and BNG on a raster in another CRS. Before, it listed the cells of the whole raster at once.
@@ -120,7 +120,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 - **A full scene takes much less memory through `gbx_rst_fromfile` with a clip geometry, `gbx_rst_clip` and the tessellate chips.**
   - The clip reads, masks and writes a band of rows at a time, not the whole window.
-  - A write larger than GDAL's block cache holds the cache to a few blocks.
+  - A write larger than the tile share of GDAL's block cache holds the cache to a few blocks.
   - On a 3660 x 3660 scene, a local clip peaked at 59 MiB, down from 170 MiB.
 - **`gbx_rst_retile`, `gbx_rst_tooverlappingtiles` and `gbx_rst_maketiles` hold the cache to one row of blocks.**
   - A local retile of that scene peaked at 23 MiB, down from 74 MiB.
@@ -152,7 +152,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 - **The H3 Pixels notebook 03 writes `h3_dataset_measures` one dataset at a time, each with its own status line.**
   - A partial table is rewritten on the next run.
-  - HLS fans out at about 4 sub-tiles per call, so all of Iowa takes 28 minutes.
+  - HLS fans out at about 4 sub-tiles per call, and all of Iowa took 28 minutes.
   - See [Measured at state scale](../../notebooks/h3-pixels-crop-yield.mdx#measured-state).
 
 ## Security {#security}

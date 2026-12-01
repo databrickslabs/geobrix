@@ -1,7 +1,7 @@
 ---
 title: Breaking changes in 0.6.1
 sidebar_label: Breaking
-description: The netcdf_gbx reads that 0.6.1 now refuses, each with what to do instead.
+description: The netcdf_gbx reads and the raster calls that 0.6.1 now refuses, each with what to do instead.
 ---
 
 # Breaking changes in 0.6.1
@@ -23,3 +23,19 @@ Each entry says what is different in 0.6.1 and what to do. A refusal carries a m
   - A grid with no CRS whose axes are not 1-D latitude / longitude is refused.
   - To migrate, add a CF grid mapping variable. Or read the file in vector mode when it has 2-D `lat` / `lon`.
 - **Vector mode refuses a projected grid with no 2-D `lat` / `lon`.** It used to give no rows.
+
+## Raster functions {#raster}
+
+### A partial H3 call over the output cap {#partial-cap}
+
+- **[`gbx_rst_h3_rastertogrid_partial`](../../api/raster-functions.mdx#rst_h3_rastertogrid_partial) refuses a call whose estimated output passes the cap.**
+  - The estimate is bands times cells times 52 bytes. The cap is four times the compute's decoded budget: 256 MiB on Serverless and 6 GiB on classic.
+  - It used to run, and could take all of a worker's memory. A tile of a whole year of daily gridMET bands over Iowa, 365 bands and 720 MiB, is now refused.
+  - To migrate, cut the tile smaller first with `gbx_rst_retile`. The refusal names the size to cut to.
+
+### A streamed band calculation that would hold too much {#calc-hold}
+
+- **`gbx_rst_mapalgebra`, the spectral indices, `gbx_rst_index` and `gbx_rst_threshold` refuse a streamed call over a held-bytes bound.**
+  - A call over the decoded budget now streams, where before it gave an error tile. It still holds its inputs' bytes and its output tile.
+  - It is refused when together they pass half the task's memory limit. Where the worker cannot read that limit, the bound is 768 MiB.
+  - To migrate, retile the inputs with `gbx_rst_retile` or use fewer inputs. The `Fix:` says so.

@@ -35,6 +35,8 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 
 - **[`netcdf_gbx` vector mode refuses a projected grid with more than one slice.](./release-notes/0-6-1/breaking.mdx#netcdf-slices)** Read it in raster mode.
 - **[`netcdf_gbx` no longer labels a grid EPSG:4326 by guess.](./release-notes/0-6-1/breaking.mdx#netcdf-no-guess)** Add a CF grid mapping variable.
+- **[`gbx_rst_h3_rastertogrid_partial` refuses a call whose estimated output passes four times the decoded budget.](./release-notes/0-6-1/breaking.mdx#partial-cap)** Retile first with `gbx_rst_retile`.
+- **[A streamed band calculation is refused past a held-bytes bound.](./release-notes/0-6-1/breaking.mdx#calc-hold)** Retile the inputs or use fewer.
 
 ---
 

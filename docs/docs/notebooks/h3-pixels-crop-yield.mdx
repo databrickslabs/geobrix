@@ -86,7 +86,7 @@ Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 mo
 
 Notebook 05 scores a field from its res-13 cells, which takes a table of every field cell and a table of their links.
 Notebook 07 gets the same scores without those tables.
-It takes any table of field polys and writes one table, `h3_field_scores_otf`, with the columns of the blended table.
+It takes any table of field polys and writes one table, `h3_field_scores_otf`, with the blended columns plus `n_interior_cells`, `n_band_cells` and `method`.
 
 - Each field is cut in EPSG:5070. The 10 m setback is pulled in, then the 30 m edge weight. The inner polygon is the interior, and the ring between the two is the band.
 - The interior is tessellated at each dataset resolution with `h3_tessellateaswkb`. A chip weighs its area in res-13 cells, with edge weight 1.
@@ -98,8 +98,8 @@ It takes any table of field polys and writes one table, `h3_field_scores_otf`, w
 
 | Score | 99th percentile of the relative gap |
 |---|---|
-| Coarse attributes (Stage IV, normals, anomaly, gridMET, GRACE-DA) | 3e-4 or less |
-| `ndvi_aug_mean` | 8.5e-4 |
+| Stage IV, normals, gridMET, GRACE-DA | 3e-4 or less |
+| Precipitation anomaly and `ndvi_aug_mean` | 8.5e-4 |
 | NDVI of a single scene | 2.9e-3 or less |
 
 Every field notebook 05 scored is scored here, with the same scene counts.
@@ -119,6 +119,7 @@ At a cloud edge, notebook 05 counts a boundary cell whole, and notebook 07 weigh
 
 **When to use which.** Use notebooks 04 and 05 on the demo area, or when you want the field-cell and link tables for other work.
 Use notebook 07 for a whole state or for your own polygons.
+For a whole state, run notebook 04 only through its `field_polys` cell (cells 0 to 3) and skip the res-13 fill.
 A first run on the demo fields takes about 10 to 15 minutes, and a re-run skips every table that exists.
 
 ## Measured on the demo area {#measured}
@@ -167,7 +168,7 @@ Notebook 07 built its tables in the stages below. The first run took 36 minutes 
 | Scores at res 12 (HLS) | 2,301,557 | 9 min 55 s |
 | Combined `h3_field_scores_otf` | 10,413,216 | 15 s |
 
-- `h3_field_scores_otf` is 0.249 GB. The links table is the largest, at 12.3 GB.
+- `h3_field_scores_otf` is 0.249 GB. The link tables are the largest, at 12.3 and 12.5 GB.
 - 269,806 fields have scores. 227 get only NULL rows: 71 are too narrow for the 10 m setback, and the others have no cell left.
 - 12,905 fields have no interior and are scored from the band alone. 27,010 have an interior in more than one part.
 - The weight check passed on all 269,962 fields that have a setback polygon. The largest band gap was 48.4 cells, and the interior was within 0.9 of a cell.
@@ -210,7 +211,8 @@ Notebook 07 built its tables in the stages below. The first run took 36 minutes 
 
 1. Open `config_nb.ipynb`. Set `catalog_name` and `schema_name`, and check that the Volume exists.
 2. Run the notebooks in order: 01, 02, 03, 04, 05, 06. Each starts with `%run ./config_nb`.
-3. Notebook 07 needs only 03 and 04. Run it after them, in place of 05 for a whole state.
+3. Notebook 07 needs only the layer of notebook 03 and the `field_polys` table of notebook 04. Run it after them, in place of 05 for a whole state.
+4. When you score a whole state with 07, run notebook 04 only through its `field_polys` cell, which is cells 0 to 3. The later cells build `h3_field_cells`, about 1.2 B rows at state scale.
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs.
 
@@ -250,7 +252,7 @@ field_polys + h3_dataset_measures  ──>  h3_field_scores_otf  (notebook 07)
 
 - **No HLS before 2013.** Landsat HLS starts in April 2013, and Sentinel-2 HLS has full seasons from 2016. CSB windows start earlier.
 - **HLS tiles overlap.** A pixel seen in two neighbouring tiles enters a cell twice. The mean barely moves, but `pixel_weight` doubles there.
-- **`FULL_AOI` field tables are huge.** All Iowa corn at res 13 is about 1.2 B cells. Use `FULL_AOI` for downloads and the dataset layer, and score a whole state with notebook 07.
+- **`FULL_AOI` field tables are huge.** All Iowa corn at res 13 is about 1.2 B cells. Use `FULL_AOI` for downloads and the dataset layer, and score a whole state with notebook 07. For that, run notebook 04 only through its `field_polys` cell.
 - **The Stage IV 12Z day.** A file dated D is the 24 hours ending 12Z on D. The series counts it for D − 1.
 - **A missing Stage IV day.** If the NWS archive lacks a day, the downloader raises. The error names NCAR GDEX d507005, where the archive keeps the day.
 - **The normals overlap model years.** The 2006-2020 normals include seasons you may train on. Keep that in mind before a model uses the anomaly.

@@ -68,8 +68,8 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 ![Notebook 07 — inset each field → interior chips and band cells → h3_field_scores_otf](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-07.png)
 
 - **No field-cell tables.** Each field is cut in EPSG:5070 into an interior and a 20 m band, inside the 10 m setback. The interior is tessellated at each dataset resolution with `h3_tessellateaswkb`, and a chip weighs its area in res-13 cells. The band is filled with res-13 cells and linked with the builder notebook 05 uses.
-- **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for the coarse attributes and 8.5e-4 for `ndvi_aug_mean`. Per-scene NDVI stays within 2.9e-3.
-- **Your own fields.** Set `FIELDS_TABLE` to a table with `field_id`, `season` and `field_poly`. The output is `h3_field_scores_otf`, with the columns of the blended table.
+- **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA. It is 8.5e-4 for the precipitation anomaly and `ndvi_aug_mean`. Per-scene NDVI stays within 2.9e-3.
+- **Your own fields.** Set `FIELDS_TABLE` to a table with `field_id`, `season` and `field_poly`. The output is `h3_field_scores_otf`, with the blended columns plus `n_interior_cells`, `n_band_cells` and `method`.
 - **Weight check.** The interior is checked exactly. The band is checked against a bound that grows with its boundary.
 - **Stale guard.** It compares `(field_id, season)` keys only. If you edit polygons and keep their ids, set `FORCE_REBUILD = True`.
 - **Measured.** All Iowa corn for 2023, 270,033 fields, scored in 36 minutes on Serverless environment 6, into 10,413,216 rows (0.249 GB). The notebook 03 write of 4.7 billion rows took 28 minutes.
@@ -104,7 +104,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 ## Run order
 
 1. Open `config_nb.ipynb`. Set `catalog_name` and `schema_name`, and check that the Volume exists.
-2. Run the notebooks in order: **01 → 02 → 03 → 04 → 05 → 06**. Each starts with `%run ./config_nb`. Notebook 07 needs only 03 and 04, and replaces 05 for a whole state.
+2. Run the notebooks in order: **01 → 02 → 03 → 04 → 05 → 06**. Each starts with `%run ./config_nb`. Notebook 07 needs only the layer of 03 and the `field_polys` table of 04, and replaces 05 for a whole state. For a whole state, run notebook 04 only through its `field_polys` cell (cells 0 to 3). The later cells build `h3_field_cells`, about 1.2 B rows at state scale.
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs. The notebooks ship with `INTERACTIVE_PLOTS = False`, so GitHub shows static maps.
 
@@ -151,7 +151,7 @@ field_polys + h3_dataset_measures ──> h3_field_scores_otf   (notebook 07)
 
 - **No HLS before 2013.** Landsat HLS starts in April 2013, and Sentinel-2 HLS has full seasons from 2016. CSB windows start earlier.
 - **HLS tiles overlap.** A pixel seen in two neighbouring tiles enters a cell twice. The mean barely moves, but `pixel_weight` doubles there.
-- **`FULL_AOI` field tables are huge.** All Iowa corn at res 13 is about 1.2 B cells. Use `FULL_AOI` for downloads and the dataset layer, and score a whole state with notebook 07. Keep the field tables on the demo AOI.
+- **`FULL_AOI` field tables are huge.** All Iowa corn at res 13 is about 1.2 B cells. Use `FULL_AOI` for downloads and the dataset layer, and score a whole state with notebook 07, running notebook 04 only through its `field_polys` cell. Keep the field tables on the demo AOI.
 - **The Stage IV 12Z day.** A file dated D is the 24 hours ending 12Z on D. The series counts it for D − 1.
 - **A missing Stage IV day.** If the NWS archive lacks a day, the downloader raises. The error names NCAR GDEX d507005, where the archive keeps the day.
 - **The normals overlap model years.** The 2006-2020 normals include seasons you may train on. Keep that in mind before a model uses the anomaly.

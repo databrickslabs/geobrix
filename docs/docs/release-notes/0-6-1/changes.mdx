@@ -103,12 +103,6 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A call whose output tile is over the read cap is still refused, with a `Fix:`.
   - A streamed band calculation or warp that would hold more than half the task's memory in input bytes and output is refused, with a `Fix:` to retile or use fewer inputs.
 
-### Memory of a batch of full-size tiles {#raster-batch-memory}
-
-- **A tile function over a batch of full-size rasters holds less.**
-  - A batch (on Serverless, every row that lands on one partition) moves its results into Arrow 16 MiB at a time, so the rows of a batch no longer all stay in memory as Python values until the last one is done.
-  - The rows are the same; only the memory differs. The batch's inputs are held by Spark, so keep a few full scenes to a partition: the crop-yield notebooks give each HLS scene its own partition.
-
 ## CRS and PROJ grids {#crs}
 
 - **`gbx_st_transformcrs` to a WKT or PROJ-string CRS is faster.**

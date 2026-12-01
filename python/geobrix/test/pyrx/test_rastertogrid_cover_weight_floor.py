@@ -26,7 +26,9 @@ def test_the_loop_drops_a_pair_whose_overlap_is_below_the_floor(monkeypatch):
     band, mask = np.array([[5.0]]), np.array([[True]])
     gt = (0.0, 1.0, 0.0, 1.0, 0.0, -1.0)
     out = gridagg._covering_band(None, 1, band, mask, 7, "h3", "avg", gt)
-    assert out == []  # without the floor the sliver's cell is kept, with a weight of 1e-20
+    assert (
+        out == []
+    )  # without the floor the sliver's cell is kept, with a weight of 1e-20
 
 
 def test_the_loop_keeps_a_pair_above_the_floor(monkeypatch):

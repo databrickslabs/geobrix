@@ -273,9 +273,10 @@ def test_the_arrow_form_of_bng_complete_has_string_ids_and_null_empty_cells(
     out = udf.form("arrow")(*_arrow_columns(tile, 4, "complete", "covering"))
     rows = out.to_pylist()[0]
     want = udf.func(tile, 4, "complete", "covering")
-    assert out.type == _transport._output_converter(
-        functions._GRID_PARTIAL_STRING_SCHEMA
-    ).atype
+    assert (
+        out.type
+        == _transport._output_converter(functions._GRID_PARTIAL_STRING_SCHEMA).atype
+    )
     assert rows == want and len(rows) > 10
     assert isinstance(rows[0]["cellid"], str)
     assert any(r["sum"] is None and r["count"] == 0.0 for r in rows)

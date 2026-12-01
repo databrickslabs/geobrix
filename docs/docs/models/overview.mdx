@@ -51,7 +51,7 @@ raw `ImportError` at package-import time.
 `segment_raster(tile_or_path, ...)` is the single call a notebook makes. It chips the
 input into an overlapping grid and runs the segmenter across one or many GPUs. It then vectorizes
 each chip's label mask into georeferenced polygons, with NoData masked out. It merges the
-fragments of an object that a tile seam cut into one polygon per real-world object. See [GeoSAM](./geosam) for the full
+fragments of an object that a tile seam cut into one polygon per real-world object. A `segmenter` you pass in receives each chip's bands as read (for example `H x W x 8` float32 for an 8-band stack), and each label it returns becomes one polygon per chip. See [GeoSAM](./geosam) for the full
 parameter reference.
 
 ### Serve

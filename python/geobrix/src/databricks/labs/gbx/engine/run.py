@@ -1713,17 +1713,18 @@ def _judge_read_cap(fn, sizes, cap: Optional[int] = None) -> int:
     return cap
 
 
-# The algorithm whose call over the decoded budget runs streamed (``_judge_budget``): GDAL warps a block at a time.
-_STREAMED_ALG = "raster reproject"
+# The algorithms whose call over the decoded budget runs streamed (``_judge_budget``): GDAL warps a block at a time, and
+# its ``raster calc`` evaluates the expression a block at a time, each writing its output on local disk.
+_STREAMED_ALGS = ("raster reproject", "raster calc")
 
 
 def _judge_budget(
     gdal, fn, tokens, props, names, sources, drivers, decoded, budget, read_cap
 ) -> tuple:
     """``(held, streamed)``: the decoded bytes the call holds (its inputs and its estimated output), and whether it runs
-    streamed. OverCap (with a Fix) unless they fit the decoded budget at once (spec 4.1), or the call is a warp
-    (``_STREAMED_ALG``), or a command with a reproject step, that can run streamed (``_streamed_hold``): it then holds no
-    whole raster (``run``), only what its mask bands, GDAL's warp chunks and any step GDAL holds in memory take
+    streamed. OverCap (with a Fix) unless they fit the decoded budget at once (spec 4.1), or the call is a warp or a
+    band calculation (``_STREAMED_ALGS``), or a command with a reproject step, that can run streamed
+    (``_streamed_hold``): it then holds no whole raster (``run``), only what its mask bands, GDAL's warp chunks and any step GDAL holds in memory take
     (``_STREAMED_STEP_SHARE``). A reprojection's output
     grid is the one GDAL picks (``_warp_grid``), read from the header. A command is judged by the largest state any of
     its steps leaves (``argv.pipeline_peak``): each step is sized from the one before it.
@@ -1766,10 +1767,13 @@ def _judge_budget(
                 else _warp_grid(gdal, fn.sql_name, names[0], tokens)
             )
         need = decoded + argv_mod.estimate_output(fn, tokens, props, grid)
-        if budget and need > budget and fn.gdal.alg == _STREAMED_ALG:
+        if budget and need > budget and fn.gdal.alg in _STREAMED_ALGS:
             # the output is a tile: decoded, it must fit the read cap of the functions that read it
             tile = argv_mod.estimate_output(
-                fn, tokens, [dataclasses.replace(props[0], mask=False)], grid
+                fn,
+                tokens,
+                [dataclasses.replace(props[0], mask=False), *props[1:]],
+                grid,
             )
             streamed = _streamed_hold(budget, 0, tile, read_cap)
             if streamed is not None:

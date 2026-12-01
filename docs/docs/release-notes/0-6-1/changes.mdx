@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.1
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.1 that differs from 0.6.0 — the netcdf_gbx reader, raster-to-grid in another CRS, PROJ grids on workers, the downloaders and the bundled zlib.
+description: Behavior in GeoBrix 0.6.1 that differs from 0.6.0 — the netcdf_gbx reader, raster-to-grid in another CRS, band math over the memory budget, PROJ grids on workers, the downloaders and the bundled zlib.
 ---
 
 # Changes in 0.6.1
@@ -90,6 +90,17 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **A cell that only touches a pixel no longer appears with a count near 0.**
   - Such a cell had a weight of about 1e-20.
   - Any other state moves by at most 1e-14 for each pixel.
+
+## Raster functions {#raster}
+
+### Band math over the memory budget {#raster-band-math}
+
+- **`gbx_rst_mapalgebra` streams a call over the compute's decoded budget.**
+  - Before, three full 3660 x 3660 HLS inputs needed 114 MiB against 64 MiB on Serverless. The tile came back NULL with a `Fix:`.
+  - GDAL now evaluates the expression block by block and writes the output on local disk. The tile is the same.
+  - The same holds for the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`.
+  - In a local run the peak memory of that call fell from 167 MiB to 36 MiB.
+  - A call whose output tile is over the read cap is still refused, with a `Fix:`.
 
 ## CRS and PROJ grids {#crs}
 

@@ -87,7 +87,7 @@ The terrain functions, `gbx_rst_color_relief`, the band-math functions, the warp
 - The band-math functions stream the same way: `gbx_rst_mapalgebra`, the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`. GDAL evaluates the expression block by block and writes the output on local disk. The result is the same tile.
 - A `gbx_rst_gdal` command with a `reproject` step streams the same way. A step that GDAL holds in memory (`fill-nodata`, `sieve`, `proximity`, `viewshed`, `neighbors`) must still fit three quarters of the budget.
 - A streamed warp or band calculation is refused only when its output tile is over the read cap. The `Fix:` says to retile first or ask for a smaller output.
-- A streamed call still holds its inputs' bytes and its output tile. It is refused with a `Fix:` when together they pass half the task's memory.
+- A streamed band calculation or warp still holds its inputs' bytes and its output tile. It is refused with a `Fix:` when together they pass half the task's memory.
 - A tile that is already in the target CRS comes back from `gbx_rst_transform` unchanged, before the budget is judged.
 - `gbx_rst_viewshed` and `gbx_rst_gdal` read a virtual tile that is a whole file by its path, block by block. The read cap does not apply to that read, and the budget judges the output.
 - Such a file on a Volume is first copied to local disk in one sequential pass, and so is each Volume source of a VRT. Each worker copies a file once and reuses the copy. A file over `GBX_STAGE_MAX_BYTES` (4 GiB by default) is read in place.

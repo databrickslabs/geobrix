@@ -315,8 +315,8 @@ _STREAMED_HOLD_SHARE = 2
 def streamed_hold_ceiling() -> int:
     """Worker side: the most bytes a streamed call may hold of its inputs (their encoded bytes, copied into GDAL's
     memory) and its output tile: ``1 / _STREAMED_HOLD_SHARE`` of the task's memory. That is the task's cgroup limit
-    (:func:`_cgroup_task_limit_bytes`) where it is readable, else the classic decoded budget, the largest one this module
-    holds. Never RAM-probed (a worker's ``/proc/meminfo`` reports the node).
+    (:func:`_cgroup_task_limit_bytes`) where it is readable, else the classic decoded budget, the largest one this
+    module holds. Never RAM-probed (a worker's ``/proc/meminfo`` reports the node).
     """
     limit = _cgroup_task_limit_bytes() or _BUDGETS["classic"]
     return limit // _STREAMED_HOLD_SHARE

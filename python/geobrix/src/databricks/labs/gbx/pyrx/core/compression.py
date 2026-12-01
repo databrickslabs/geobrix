@@ -501,6 +501,27 @@ def internal_mask_env(mask):
     )
 
 
+class RowStrips:
+    """A ``(bands, rows, cols)`` raster that :func:`write_gtiff` takes a band of rows at a time, so the whole of it is
+    never in memory with the file it writes. ``parts`` is a callable returning the ``(first_row, array)`` pairs, top to
+    bottom, each array ``(bands, rows, cols)`` of *dtype*. The bytes written are those of the same pixels given whole:
+    ``nbytes`` is the decoded size, which picks the codec level."""
+
+    def __init__(self, shape, dtype, parts):
+        import numpy as np
+
+        self.shape = tuple(int(v) for v in shape)
+        self.dtype = np.dtype(dtype)
+        self.parts = parts
+
+    @property
+    def nbytes(self) -> int:
+        n = self.dtype.itemsize
+        for v in self.shape:
+            n *= v
+        return n
+
+
 def write_gtiff(
     profile: dict, data, alpha_like=None, mask=None, all_labels: bool = False
 ) -> bytes:
@@ -509,7 +530,7 @@ def write_gtiff(
     The single light-tier GTiff writer: every derived raster goes through here so its
     encoding never inherits the source file's codec (a YCbCr photometric, which only
     JPEG can carry, is dropped with it). *profile* is not modified.
-    *data* is a ``(bands, rows, cols)`` array matching ``profile['count']``.
+    *data* is a ``(bands, rows, cols)`` array matching ``profile['count']``, or a :class:`RowStrips` of one.
     *alpha_like*, the ``colorinterp`` of the dataset *data* derives from, makes the output
     label a band alpha exactly where that dataset does (see :func:`match_alpha`);
     ``all_labels`` also copies the source's other labels band by band.
@@ -521,17 +542,30 @@ def write_gtiff(
     # importable where rasterio is absent (the heavy-tier build); numpy likewise above.
     import numpy as np
     from rasterio.io import MemoryFile
+    from rasterio.windows import Window
 
     prof = source_profile(profile)
     prof["driver"] = "GTiff"
-    dtype = prof.get("dtype", str(np.asarray(data).dtype))
+    strips = data if isinstance(data, RowStrips) else None
+    dtype = prof.get("dtype", str(strips.dtype if strips else np.asarray(data).dtype))
     decoded = data.nbytes if hasattr(data, "nbytes") else None
     prof.update(creation_opts(dtype, decoded_bytes=decoded, compress="auto"))
-    with internal_mask_env(mask):
+    from databricks.labs.gbx.pyrx._env import capped_block_cache
+    from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
+
+    # a write is held to the tile share of GDAL's block cache: the blocks it has finished are compressed into the file
+    # at once, and not kept as dirty blocks (the whole raster, at the cache size GDAL takes from the machine's RAM)
+    with internal_mask_env(mask), capped_block_cache(block_cache_bytes("auto")):
         with MemoryFile() as mf:
             with mf.open(**prof) as dst:
                 match_alpha(dst, alpha_like, all_labels=all_labels)
-                dst.write(data)
+                if strips is None:
+                    dst.write(data)
+                else:
+                    for row, part in strips.parts():
+                        dst.write(
+                            part, window=Window(0, row, part.shape[2], part.shape[1])
+                        )
                 if mask is not None:
                     dst.write_mask(mask)
             return mf.read()

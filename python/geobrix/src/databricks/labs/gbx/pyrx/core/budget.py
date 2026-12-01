@@ -349,6 +349,37 @@ def block_cache_for(budget_bytes: int, *, ceiling: int = _BLOCK_CACHE_MAX) -> in
     return min(int(ceiling), share)
 
 
+# A pass that masks, copies or writes a raster a band of rows at a time (a clip, a window read written as a GeoTIFF)
+# holds one band of this many decoded bytes, and the raster only as the compressed file it writes. Reading a window
+# whole and then copying it through a mask held it three or four times over: a 27 MiB scene band took about 100 MiB.
+STRIP_BYTES = 4 * _MIB
+
+
+def strip_rows(width: int, bands: int, itemsize: int, block_rows: int = 1) -> int:
+    """Rows in one band of a strip pass (:data:`STRIP_BYTES` decoded, at least one block row): a whole number of the
+    source's block rows, so no block is decoded twice by neighbouring bands."""
+    row_bytes = max(1, int(width) * int(bands) * int(itemsize))
+    block_rows = max(1, int(block_rows))
+    rows = max(1, STRIP_BYTES // row_bytes)
+    return max(block_rows, rows // block_rows * block_rows)
+
+
+def row_cache_bytes(ds) -> int:
+    """Size in bytes for GDAL's block cache while windows of *ds* are read left to right, row of windows by row of
+    windows (a retile): one row of its blocks, so a block is decoded once for the windows it spans, never the whole
+    raster. At least :func:`block_cache_bytes`, at most the ceiling the other readers take (``_BLOCK_CACHE_MAX``).
+    """
+    import numpy as np
+
+    block_w, block_h = (int(v) for v in ds.block_shapes[0][::-1])
+    itemsize = max(
+        (_COMPLEX_INT_SIZES.get(n) or np.dtype(n).itemsize) for n in ds.dtypes
+    )
+    across = -(-int(ds.width) // max(1, block_w))
+    row = across * block_w * block_h * itemsize * int(ds.count)
+    return max(block_cache_bytes(), min(_BLOCK_CACHE_MAX, row))
+
+
 @dataclass(frozen=True)
 class LayoutPlan:
     tiles: List[Tuple[int, int, int, int]]  # (col_off, row_off, w, h)

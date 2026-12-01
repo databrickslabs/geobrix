@@ -48,8 +48,10 @@ def read_clip(
 
     from databricks.labs.gbx._gdal_policy import open_bytes
     from databricks.labs.gbx.ds._window import window_for_geom
+    from databricks.labs.gbx.pyrx._env import capped_block_cache
     from databricks.labs.gbx.pyrx.core import _nodata
-    from databricks.labs.gbx.pyrx.core.compression import write_gtiff
+    from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes, strip_rows
+    from databricks.labs.gbx.pyrx.core.compression import RowStrips, write_gtiff
     from databricks.labs.gbx.pyrx.core.edit import clip_to_geom
 
     if geom is not None:
@@ -68,7 +70,6 @@ def read_clip(
     if win is None:
         return None
     check_window_cap(ds, win.width, win.height, cap_bytes)
-    data = ds.read(window=win)
     profile = {
         **ds.profile,
         "width": int(win.width),
@@ -82,9 +83,25 @@ def read_clip(
         if geom is None and _nodata.has_own_mask(ds)
         else None
     )
-    window_bytes = write_gtiff(
-        profile, data, alpha_like=ds.colorinterp, all_labels=True, mask=mask
+    # the window is read and written a band of rows at a time, so it is never in memory whole beside the file written
+    col0, row0, width, height = (
+        int(v) for v in (win.col_off, win.row_off, win.width, win.height)
     )
+    dtype = ds.dtypes[0]
+    rows = strip_rows(width, ds.count, np.dtype(dtype).itemsize, ds.block_shapes[0][0])
+
+    def parts():
+        for top in range(0, height, rows):
+            n = min(rows, height - top)
+            yield top, ds.read(window=Window(col0, row0 + top, width, n))
+
+    data = RowStrips((ds.count, height, width), dtype, parts)
+    with capped_block_cache(
+        block_cache_bytes("auto")
+    ):  # the window is read a band of rows at a time
+        window_bytes = write_gtiff(
+            profile, data, alpha_like=ds.colorinterp, all_labels=True, mask=mask
+        )
     if geom is None:
         return window_bytes
     with open_bytes(window_bytes) as wds:

@@ -103,6 +103,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A call whose output tile is over the read cap is still refused, with a `Fix:`.
   - A streamed band calculation or warp that would hold more than half the task's memory in input bytes and output is refused, with a `Fix:` to retile or use fewer inputs.
 
+### Memory of a full scene {#raster-scene-memory}
+
+- **`gbx_rst_fromfile` with a clip geometry and `gbx_rst_retile` hold much less memory on a full scene.**
+  - A clip reads, masks and writes a band of rows at a time, and GDAL's block cache is held to a few blocks.
+  - On a 3660 x 3660 scene, a local run of the clip fell from 170 MB to 59 MB and the retile from 74 MB to 23 MB.
+  - The tiles are byte for byte the same.
+
 ## CRS and PROJ grids {#crs}
 
 - **`gbx_st_transformcrs` to a WKT or PROJ-string CRS is faster.**

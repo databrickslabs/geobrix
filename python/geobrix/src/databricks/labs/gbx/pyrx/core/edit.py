@@ -6,10 +6,14 @@ import numpy as np
 import shapely
 import shapely.geometry
 import shapely.wkb
-from rasterio.mask import mask as _rio_mask
+from rasterio.mask import raster_geometry_mask as _rio_geometry_mask
+from rasterio.windows import Window
 
+from databricks.labs.gbx.pyrx._env import capped_block_cache
 from databricks.labs.gbx.pyrx.core import _nodata as _nd
 from databricks.labs.gbx.pyrx.core import compression as _comp
+from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
+from databricks.labs.gbx.pyrx.core.budget import strip_rows as _strip_rows
 
 # GDAL data-type name -> numpy dtype string.
 _GDAL_TO_NP = {
@@ -188,8 +192,8 @@ def clip_masked(
     if nodata is None:
         nodata = clip_fill(ds)
     try:
-        out_image, out_transform = _rio_mask(
-            ds, [mask_shape], crop=crop, all_touched=bool(all_touched), nodata=nodata
+        shape_mask, out_transform, window = _rio_geometry_mask(
+            ds, [mask_shape], crop=crop, all_touched=bool(all_touched), invert=False
         )
     except ValueError as exc:
         # rasterio.mask raises ValueError("Input shapes do not overlap raster.")
@@ -198,20 +202,42 @@ def clip_masked(
         if "do not overlap" in str(exc).lower():
             return None
         raise
+    height, width = shape_mask.shape
     profile = ds.profile.copy()
     profile.update(
         driver="GTiff",
-        height=out_image.shape[1],
-        width=out_image.shape[2],
+        height=height,
+        width=width,
         transform=out_transform if transform is None else transform,
     )
     if nodata is not None:
         profile.update(nodata=nodata)
+    # The pixels are read, masked and written a band of rows at a time (what ``rasterio.mask.mask`` does on the whole
+    # window, which held the window as data, as a mask and as the filled copy at once)
+    fill = nodata if nodata is not None else (0 if ds.nodata is None else ds.nodata)
+    col0, row0 = (
+        (0, 0) if window is None else (int(window.col_off), int(window.row_off))
+    )
+    block_rows = int(getattr(ds, "block_shapes", [(1, 1)])[0][0])
+    dtype = ds.dtypes[0]
+    rows = _strip_rows(width, ds.count, np.dtype(dtype).itemsize, block_rows)
+
+    def parts():
+        for top in range(0, height, rows):
+            n = min(rows, height - top)
+            part = ds.read(window=Window(col0, row0 + top, width, n), masked=True)
+            part.mask = part.mask | shape_mask[top : top + n]
+            yield top, part.filled(fill)
+
     # The clip is a chip of the raster (tessellation covering chips): it keeps the colour
     # interpretation of every band, not only the alpha band.
-    return _comp.write_gtiff(
-        profile, out_image, alpha_like=ds.colorinterp, all_labels=True
-    )
+    with capped_block_cache(block_cache_bytes("auto")):
+        return _comp.write_gtiff(
+            profile,
+            _comp.RowStrips((ds.count, height, width), dtype, parts),
+            alpha_like=ds.colorinterp,
+            all_labels=True,
+        )
 
 
 def gdal_type(new_type) -> str:

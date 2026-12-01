@@ -3460,7 +3460,10 @@ class _RstRetileUDTF:
         _env.configure_gdal_env()
         # NOTE: mid-iteration failure yields already-emitted good rows + one error row.
         try:
-            with ot.open_tile_windows(tile, file_ref=file_ref) as ds:
+            with (
+                ot.open_tile_windows(tile, file_ref=file_ref) as ds,
+                tiling.windows_block_cache(ds),
+            ):
                 cellid = _tile_cellid(
                     tile
                 )  # parent cellid (null -> 0), as heavy stamps
@@ -3490,7 +3493,10 @@ class _RstToOverlappingTilesUDTF:
         _env.configure_gdal_env()
         # NOTE: mid-iteration failure yields already-emitted good rows + one error row.
         try:
-            with ot.open_tile_windows(tile, file_ref=file_ref) as ds:
+            with (
+                ot.open_tile_windows(tile, file_ref=file_ref) as ds,
+                tiling.windows_block_cache(ds),
+            ):
                 cellid = _tile_cellid(
                     tile
                 )  # parent cellid (null -> 0), as heavy stamps
@@ -3533,7 +3539,10 @@ class _RstMakeTilesUDTF:
             # this divergence is inherent to streaming and expected.
             raster_bytes = tile.raster
             size_bytes = len(raster_bytes) if raster_bytes is not None else None
-            with ot.open_tile_windows(tile, file_ref=file_ref) as ds:
+            with (
+                ot.open_tile_windows(tile, file_ref=file_ref) as ds,
+                tiling.windows_block_cache(ds),
+            ):
                 cellid = _tile_cellid(
                     tile
                 )  # parent cellid (null -> 0), as heavy stamps

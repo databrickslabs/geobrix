@@ -230,6 +230,8 @@ def test_a_streamed_calc_that_would_hold_more_than_the_ceiling_is_refused_with_a
 ):
     from databricks.labs.gbx.pyrx.core import budget
 
+    # the budget values are pinned: a 1 byte decoded budget (every call streams), a read cap the output tile fits
+    monkeypatch.setattr(budget, "tile_read_cap", lambda: 256 << 20)
     rasters = [_tile(64, 48, "uint8", seed=k) for k in range(6)]
     expression = "A + B + C + D + E + F"
     held = (
@@ -250,7 +252,9 @@ def test_the_streamed_hold_ceiling_is_half_the_tasks_memory(monkeypatch):
     monkeypatch.setattr(budget, "_cgroup_task_limit_bytes", lambda: 1 << 30)
     assert budget.streamed_hold_ceiling() == 512 << 20
     monkeypatch.setattr(budget, "_cgroup_task_limit_bytes", lambda: None)
-    assert budget.streamed_hold_ceiling() == 768 << 20  # the classic decoded budget
+    assert (
+        budget.streamed_hold_ceiling() == 768 << 20
+    )  # half the classic decoded budget, 1536 MiB
 
 
 def test_inputs_on_other_grids_give_the_result_they_give_in_memory(engine, monkeypatch):

@@ -1716,6 +1716,9 @@ def _judge_read_cap(fn, sizes, cap: Optional[int] = None) -> int:
 # The algorithms whose call over the decoded budget runs streamed (``_judge_budget``): GDAL warps a block at a time, and
 # its ``raster calc`` evaluates the expression a block at a time, each writing its output on local disk.
 _STREAMED_ALGS = ("raster reproject", "raster calc")
+# The one of them whose streamed call is also bound by what it holds (``budget.streamed_hold_ceiling``): the band math
+# that streams since 0.6.1. A streamed warp keeps its earlier rule, refused only when its output tile passes the read cap.
+_HOLD_BOUND_ALGS = ("raster calc",)
 
 
 def _judge_budget(
@@ -1735,8 +1738,8 @@ def _judge_budget(
     streamed. OverCap (with a Fix) unless they fit the decoded budget at once (spec 4.1), or the call is a warp or a
     band calculation (``_STREAMED_ALGS``), or a command with a reproject step, that can run streamed
     (``_streamed_hold``): it then holds no whole raster (``run``), only what its mask bands, GDAL's warp chunks and any
-    step GDAL holds in memory take (``_STREAMED_STEP_SHARE``). A streamed warp or band calculation also holds its
-    inputs' `encoded` bytes and its output tile, which must stay under ``budget.streamed_hold_ceiling``. A
+    step GDAL holds in memory take (``_STREAMED_STEP_SHARE``). A streamed band calculation (not a warp) also holds
+    its inputs' `encoded` bytes and its output tile, which must stay under ``budget.streamed_hold_ceiling``. A
     reprojection's output grid is the one GDAL picks (``_warp_grid``), read from the header. A command is judged by the
     largest state any of its steps leaves (``argv.pipeline_peak``): each step is sized from the one before it.
     """
@@ -1787,7 +1790,7 @@ def _judge_budget(
                 grid,
             )
             streamed = _streamed_hold(budget, 0, tile, read_cap)
-            if streamed is not None:
+            if streamed is not None and fn.gdal.alg in _HOLD_BOUND_ALGS:
                 from databricks.labs.gbx.pyrx.core.budget import streamed_hold_ceiling
 
                 ceiling = streamed_hold_ceiling()
@@ -1798,6 +1801,7 @@ def _judge_budget(
                         f"input bytes and a {tile >> 20} MiB output, over the {ceiling >> 20} MiB a call may hold. "
                         "Fix: retile the inputs (gbx_rst_retile) or use fewer inputs"
                     )
+            if streamed is not None:
                 return streamed, True
     if budget and need > budget:
         raise OverCap(

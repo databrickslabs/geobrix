@@ -111,7 +111,9 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The same holds for the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`.
   - In a local run the peak memory of that call fell from 167 MiB to 36 MiB.
   - A call whose output tile is over the read cap is still refused, with a `Fix:`.
-  - A streamed band calculation or warp is refused when its input bytes and output would hold over half the task's memory.
+  - A streamed band calculation is refused when its input bytes and output would hold over half the task's memory limit.
+  - Where the worker cannot read that limit, the bound is 768 MiB, half the classic budget.
+  - A streamed warp keeps its earlier rule: it is refused only when its output tile is over the read cap.
   - The `Fix:` says to retile or use fewer inputs.
 
 ### Memory of a full scene {#raster-scene-memory}

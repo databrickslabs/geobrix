@@ -321,16 +321,18 @@ def block_cache_bytes(
     return block_cache_for(decoded_budget_bytes(s), ceiling=ceiling)
 
 
-# A call that streams its output (a warp, a band calculation) still holds its inputs' bytes and its output tile: the
-# bytes it may hold are this share of the task's memory, the rest being the Python process, Spark's buffers and GDAL.
+# A call that streams its output (a band calculation is bound by this; a warp is not) still holds its inputs' bytes and
+# its output tile: the bytes it may hold are this share of the task's memory, the rest being the Python process, Spark's
+# buffers and GDAL.
 _STREAMED_HOLD_SHARE = 2
 
 
 def streamed_hold_ceiling() -> int:
     """Worker side: the most bytes a streamed call may hold of its inputs (their encoded bytes, copied into GDAL's
-    memory) and its output tile: ``1 / _STREAMED_HOLD_SHARE`` of the task's memory. That is the task's cgroup limit
-    (:func:`_cgroup_task_limit_bytes`) where it is readable, else the classic decoded budget, the largest one this
-    module holds. Never RAM-probed (a worker's ``/proc/meminfo`` reports the node).
+    memory) and its output tile: ``1 / _STREAMED_HOLD_SHARE`` of the task's memory: half the task's cgroup limit
+    (:func:`_cgroup_task_limit_bytes`) where it is readable, else half the classic decoded budget, the largest one this
+    module holds (768 MiB). Only the band math that streams (``raster calc``) is bound by it; a streamed warp is not.
+    Never RAM-probed (a worker's ``/proc/meminfo`` reports the node).
     """
     limit = _cgroup_task_limit_bytes() or _BUDGETS["classic"]
     return limit // _STREAMED_HOLD_SHARE

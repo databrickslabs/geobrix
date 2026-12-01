@@ -1110,6 +1110,15 @@ def _complete_coverage_pass(
     ]
 
 
+def _block_edges(lo: float, hi: float, side: float) -> np.ndarray:
+    """The edges of the blocks that cut ``[lo, hi]`` into pieces of at most ``side``: ``lo`` first, ``hi`` last, each
+    block of positive width (``np.linspace``, not ``np.arange``, whose last point can pass ``hi`` by rounding). A
+    zero-width range gives the one box ``[lo, hi]``."""
+    if not hi > lo:
+        return np.array([lo, hi], dtype="float64")
+    return np.linspace(lo, hi, max(2, math.ceil((hi - lo) / side * (1 - 1e-12)) + 1))
+
+
 def _planar_h3_extra(bbox_poly, resolution: int, known) -> np.ndarray:
     """The ids (int64) of the H3 cells that overlap ``bbox_poly`` (EPSG:4326) with a positive area and are not in
     ``known``: the box is cut into blocks of about ``_BLOCK_CELLS`` cells, each block's overlapping cells are filled
@@ -1123,12 +1132,7 @@ def _planar_h3_extra(bbox_poly, resolution: int, known) -> np.ndarray:
     cos_lat = math.cos(math.radians(min(abs(0.5 * (south + north)), 89.0)))
     cell_deg2 = H3_AVG_CELL_AREA_M2[resolution] / (_METRES_PER_DEGREE**2 * cos_lat)
     side = max(math.sqrt(_BLOCK_CELLS * cell_deg2), 1e-9)
-    xs = np.append(np.arange(west, east, side), east) if east > west else [west, east]
-    ys = (
-        np.append(np.arange(south, north, side), north)
-        if north > south
-        else [south, north]
-    )
+    xs, ys = _block_edges(west, east, side), _block_edges(south, north, side)
     boxes = [
         [(float(x0), float(y0), float(x1), float(y1))]
         for y0, y1 in zip(ys[:-1], ys[1:])  # vectorscan: ok (blocks)

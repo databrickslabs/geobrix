@@ -20,7 +20,15 @@ from databricks.labs.gbx.pyrx.core.tessellate import (
 )
 
 
-def _tif(n=96, seed=3, valid=0.2, origin=(-93.70, 42.05), px=0.0003, nodata=-9999.0):
+def _tif(
+    n=96,
+    seed=3,
+    valid=0.2,
+    origin=(-93.70, 42.05),
+    px=0.0003,
+    nodata=-9999.0,
+    crs="EPSG:4326",
+):
     rng = np.random.default_rng(seed)
     data = (1000 + rng.random((n, n)) * 100).astype("float32")
     blocks = np.kron(rng.random((-(-n // 8), -(-n // 8))) < valid, np.ones((8, 8)))
@@ -32,7 +40,7 @@ def _tif(n=96, seed=3, valid=0.2, origin=(-93.70, 42.05), px=0.0003, nodata=-999
             height=n,
             count=1,
             dtype="float32",
-            crs="EPSG:4326",
+            crs=crs,
             transform=from_origin(origin[0], origin[1], px, px),
             nodata=nodata,
         ) as dst:
@@ -146,3 +154,53 @@ def test_the_other_lonlat_grids_add_the_cells_the_reference_adds(grid, res):
         want = _reference_extra([r["cellID"] for r in band], ds, res, grid)
     got = [r["cellID"] for r in full][len(band) :]
     assert set(got) == set(want) and len(got) == len(set(got))
+
+
+@pytest.mark.parametrize(
+    "lo,hi,side",
+    [
+        (
+            0.0,
+            0.3,
+            0.1,
+        ),  # 0.3 / 0.1 is 2.9999999999999996: arange gives a point past hi
+        (-93.7, -93.67, 0.01),
+        (42.0, 42.3, 0.1),
+        (10.0, 10.0, 0.5),  # a zero-width box
+        (0.0, 0.05, 1.0),  # narrower than a block
+        (-180.0, 180.0, 90.0),
+    ],
+)
+def test_block_edges_never_leave_an_empty_or_reversed_block(lo, hi, side):
+    edges = gridagg._block_edges(lo, hi, side)
+    assert edges[0] == lo and edges[-1] == hi and len(edges) >= 2
+    widths = np.diff(edges)
+    if hi > lo:
+        assert (widths > 0).all()
+        assert (widths <= side * (1 + 1e-9)).all()
+    else:
+        assert len(edges) == 2
+
+
+def test_the_old_edges_could_leave_a_reversed_block():
+    # the case the helper exists for: arange reaches the end by rounding, so the appended end gives a block of width 0
+    old = np.append(np.arange(0.0, 0.07, 0.01), 0.07)
+    assert (np.diff(old) <= 0).any()
+
+
+@pytest.mark.parametrize("res", [4, 5], ids=["100m", "10m"])
+@pytest.mark.parametrize("assignment", ["covering", "centroid"])
+def test_the_bng_complete_pass_adds_the_cells_the_reference_adds(res, assignment):
+    # a raster in EPSG:27700 is gridded planar: the reference is the loop as it was, over the BNG references (strings)
+    b = _tif(crs="EPSG:27700", origin=(530000.0, 180000.0), px=10.0, valid=0.15)
+    with MemoryFile(b) as mf, mf.open() as ds:
+        band = _sparse(ds, res, "bng", assignment)
+        full = gridagg.raster_to_grid_partial(
+            ds, res, "bng", coverage="complete", assignment=assignment
+        )[0]
+        want = _reference_extra([r["cellID"] for r in band], ds, res, "bng")
+    got = [r["cellID"] for r in full][len(band) :]
+    assert len(want) > 50  # the case is not vacuous
+    assert isinstance(got[0], str)
+    assert set(got) == set(want) and len(got) == len(set(got))
+    assert [r["cellID"] for r in full][: len(band)] == [r["cellID"] for r in band]

@@ -148,8 +148,15 @@ def _run(
                 lower=_LOWER,
             )
         if partial:
-            bands = gridagg.raster_to_grid_partial(
+            # the columns, so the bytes cap is judged on the number of cells before a row is built
+            bands = gridagg.raster_to_grid_partial_columns(
                 ds, resolution, grid, coverage, assignment, grid_conf=grid_struct
+            )
+            handlers._check_bytes(
+                fn,
+                sum(len(b) for b in bands) * per_row,
+                "the cells of the tile",
+                lower=_LOWER,
             )
         else:
             bands = gridagg.raster_to_grid_single(
@@ -164,7 +171,7 @@ def _run(
                         {
                             "band": band,
                             "cellid": cell,
-                            **{k: c[k] for k in gridagg.PARTIAL_FIELDS},
+                            **dict(zip(gridagg.PARTIAL_FIELDS, c["measure"])),
                         }
                     )
                 else:

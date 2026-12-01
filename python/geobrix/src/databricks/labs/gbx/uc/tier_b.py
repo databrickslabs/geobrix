@@ -1852,22 +1852,25 @@ def rst_h3_rastertogrid_partial(tile, resolution, coverage, assignment):
                 "the cells of the tile (an upper estimate)",
                 lower="use a coarser resolution, or retile the raster first (gbx_rst_retile) so each tile covers fewer cells",
             )
-        rows = [
-            {"band": band, "cellid": int(c["cellID"]), **{k: c[k] for k in _FIELDS}}
-            for band, cells in enumerate(
-                gridagg.raster_to_grid_partial(
-                    ds, int(resolution), "h3", coverage, assignment
-                ),
-                start=1,
-            )
-            for c in cells
-        ]
+        bands = gridagg.raster_to_grid_partial_columns(
+            ds, int(resolution), "h3", coverage, assignment
+        )
+        # judged on the number of cells, before a row is built
         _check_bytes(
             fn,
-            len(rows) * _PARTIAL_ROW_BYTES,
+            sum(len(b) for b in bands) * _PARTIAL_ROW_BYTES,
             "the cells of the tile",
             lower="use a coarser resolution, or retile the raster first (gbx_rst_retile) so each tile covers fewer cells",
         )
+        rows = [
+            {
+                "band": band,
+                "cellid": int(c["cellID"]),
+                **dict(zip(_FIELDS, c["measure"])),
+            }
+            for band, cells in enumerate(bands, start=1)
+            for c in cells
+        ]
         return rows
 
     return with_dataset(fn, tile, kernel)

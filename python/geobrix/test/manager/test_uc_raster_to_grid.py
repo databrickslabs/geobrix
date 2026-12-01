@@ -378,3 +378,55 @@ def test_a_tile_across_the_antimeridian_has_a_positive_estimate_not_under_the_ce
                     {h3.latlng_to_cell(la, lo, res) for lo, la in zip(lons, lats)}
                 )
                 assert bound > 0 and bound >= made, (res, bound, made)
+
+
+# --- the Unity Catalog rows are built from the columns, with the values of the dict path ------------------------------
+
+
+@pytest.mark.parametrize(
+    "coverage,assignment",
+    list(itertools.product(("complete", "sparse"), ("centroid", "covering"))),
+)
+def test_the_h3_partial_rows_are_the_dict_paths_rows_field_for_field(
+    ll, tmp_path, coverage, assignment
+):
+    ds, tile = ll
+    want = [
+        {"band": band, "cellid": int(c["cellID"]), **{k: c[k] for k in tier_b._FIELDS}}
+        for band, cells in enumerate(
+            gridagg.raster_to_grid_partial(ds, 5, "h3", coverage, assignment), start=1
+        )
+        for c in cells
+    ]
+    got = tier_b.rst_h3_rastertogrid_partial(tile, 5, coverage, assignment)
+    assert (
+        got == want
+        and got
+        and list(got[0])
+        == [
+            "band",
+            "cellid",
+            "count",
+            "sum",
+            "m2",
+            "min",
+            "max",
+        ]
+    )
+
+
+@pytest.mark.parametrize("grid", ["h3", "quadbin"])
+def test_the_partial_handlers_do_not_call_the_dict_api(ll, grid, monkeypatch):
+    # they ask for the columns once, and the bytes cap is judged on the number of cells before a row is built
+    from databricks.labs.gbx.uc import rastertogrid
+
+    _, tile = ll
+    monkeypatch.setattr(
+        gridagg,
+        "raster_to_grid_partial",
+        lambda *a, **k: pytest.fail("the dict API was called"),
+    )
+    if grid == "h3":
+        assert tier_b.rst_h3_rastertogrid_partial(tile, 5, "complete", "centroid")
+    else:
+        assert rastertogrid._partial(grid, tile, 9, "complete", "centroid")

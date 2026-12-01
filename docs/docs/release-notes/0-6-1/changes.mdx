@@ -81,6 +81,11 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - With `sparse` it fell from 3.1 GB to 1.1 GB in the same run.
   - Elsewhere the rows are built as Python dicts once, not several times. In the same run that took `complete` from 5.6 GB to 3.7 GB.
   - The return type and the values are the same.
+- **The `complete` pass that adds the empty cells works in blocks of pixels.**
+  - This holds for H3, and for quadbin and BNG on a raster in another CRS. Before, it listed the cells of the whole raster at once.
+  - It also keeps the known cells as an array of ids, not a Python set.
+  - On a lon/lat raster it is also faster. In a local run a 1024 x 1024 tile at resolution 12 took 24 s instead of 63 s.
+  - The cells are the same. Only the order of the rows can differ.
 - **A large tile in a curved frame, such as NWS HRAP, is gridded up to twice as fast.** In a local run a 1024 x 1024 tile with `complete` took 56 s instead of 121 s.
 - **A cell that only touches a pixel no longer appears with a count near 0.**
   - Such a cell had a weight of about 1e-20.

@@ -263,7 +263,11 @@ def _plain(func):
 
 def _list_of_structs(results, atype):
     """One Arrow ``ARRAY<STRUCT>`` array (type *atype*) of the batch's row results, each a :class:`StructColumns` or None
-    (a NULL row): the columns of the rows joined once, never a Python object a cell."""
+    (a NULL row): the columns of the rows joined once, never a Python object a cell.
+
+    *results* is consumed: a row's entry is set to None once its columns are copied into the array, so the rows and the
+    array are not both held whole (see :func:`_struct_array_of_rows`).
+    """
     import numpy as np
     import pyarrow as pa
 
@@ -273,16 +277,75 @@ def _list_of_structs(results, atype):
         raise ValueError(
             "the batch's arrays hold more cells than one Arrow array of this type takes (2**31 - 1)"
         )
-    parts = [r.to_arrow(atype.value_type) for r in results if r is not None and len(r)]
-    values = (
-        pa.concat_arrays(parts)
-        if len(parts) > 1
-        else parts[0] if parts else pa.array([], type=atype.value_type)
-    )
     mask = pa.array([r is None for r in results], type=pa.bool_())
+    values = _struct_array_of_rows(
+        results, [i for i, n in enumerate(lengths) if n], atype.value_type
+    )
     return pa.ListArray.from_arrays(
         pa.array(offsets.astype(np.int32)), values, type=atype, mask=mask
     )
+
+
+_TRIM_EVERY_BYTES = 16 * 1024 * 1024
+
+
+def trim_heap() -> None:
+    """Give the allocator's free pages back to the OS (glibc ``malloc_trim``; nothing elsewhere). Memory a build frees
+    stays in the process (counted against a task's limit) until it is trimmed, so a build that copies and releases
+    pieces calls it every few MiB, not only at its end."""
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
+def _struct_array_of_rows(results, rows, struct_type):
+    """The ``StructArray`` of the rows ``results[i]`` for ``i`` in *rows* (all :class:`StructColumns` with cells), end to
+    end. Each field's values are allocated once at their total size, each row is copied in and released
+    (``results[i] = None``): the rows shrink as the array grows, so the peak is about the array once. Building an Arrow
+    array of each row and concatenating them held the columns, the row arrays and the result at once (about 3 x). A row
+    of strings (an object column) takes the per-row arrays and their concatenation.
+    """
+    import numpy as np
+    import pyarrow as pa
+
+    if not rows:
+        return pa.array([], type=struct_type)
+    names = [field.name for field in struct_type]
+    first = results[rows[0]]
+    if len(rows) == 1 or any(first.columns[nm].dtype == object for nm in names):
+        parts = []
+        for i in rows:
+            parts.append(results[i].to_arrow(struct_type))
+            results[i] = None
+        return parts[0] if len(parts) == 1 else pa.concat_arrays(parts)
+    total = sum(len(results[i]) for i in rows)
+    columns = {nm: np.empty(total, first.columns[nm].dtype) for nm in names}
+    nulls = {}
+    at = since = 0
+    for i in rows:
+        row = results[i]
+        n = len(row)
+        for nm in names:
+            columns[nm][at : at + n] = row.columns[nm]
+            gone = row.nulls.get(nm)
+            if gone is not None:
+                if nm not in nulls:
+                    nulls[nm] = np.zeros(total, dtype=bool)
+                nulls[nm][at : at + n] = gone
+        results[i] = None
+        at += n
+        since += n * len(names) * 8
+        if since >= _TRIM_EVERY_BYTES:
+            trim_heap()
+            since = 0
+    arrays = [
+        pa.array(columns[field.name], type=field.type, mask=nulls.get(field.name))
+        for field in struct_type
+    ]
+    return pa.StructArray.from_arrays(arrays, fields=list(struct_type))
 
 
 # The most bytes of a batch's arguments turned into Python values at once (the Serverless decoded budget of

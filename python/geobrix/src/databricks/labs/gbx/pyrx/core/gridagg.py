@@ -2914,6 +2914,24 @@ def raster_to_grid_single(
     )
 
 
+def partial_structs_estimate(ds, resolution: int, grid: str, assignment: str):
+    """About how many ``(band, cell)`` rows a partial call over ``ds`` gives, from the header alone, or None where no
+    estimate is made (a grid but H3). Covering shares a pixel over the cells it overlaps: the pixel's area over an H3
+    cell's average area at ``resolution`` cells a pixel (fewer where cells are larger than pixels). Centroid gives a cell
+    to a pixel at most. Times the bands and the pixels, an upper bound where pixels are NoData (``sparse``), and near the
+    count where every pixel is valid.
+    """
+    if grid != "h3":
+        return None
+    pixels = ds.count * ds.width * ds.height
+    if assignment == "centroid":
+        return pixels
+    from databricks.labs.gbx.pyrx.core import h3fit
+
+    per_pixel = h3fit.pixel_area_m2(ds) / h3fit.H3_AVG_CELL_AREA_M2[int(resolution)]
+    return int(pixels * per_pixel)
+
+
 def raster_to_grid_partial_columns(
     ds,
     resolution: int,

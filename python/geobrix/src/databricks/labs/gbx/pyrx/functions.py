@@ -4083,6 +4083,7 @@ def _rastertogrid_partial_columns(
     with _open_or_none(tile) as ds:
         if ds is None:
             return None
+        _refuse_cells_over_budget(ds, resolution, grid, assignment)
         bands = gridagg.raster_to_grid_partial_columns(
             ds,
             resolution,
@@ -4094,15 +4095,48 @@ def _rastertogrid_partial_columns(
     return _partial_struct_columns(bands)
 
 
+def _refuse_cells_over_budget(ds, resolution, grid, assignment):
+    """Raise, before the call runs, when its cells (``gridagg.partial_structs_estimate``, from the header) would take more
+    than one call may on this compute (``budget.partial_output_cap_bytes``): a many-band tile (a year of daily bands) gives
+    a struct per band and cell, bands x cells of them, and the task is killed with no word of which call or why. The Fix
+    names the size of tile that fits.
+    """
+    import math
+
+    from databricks.labs.gbx.pyrx.core import budget
+
+    est = gridagg.partial_structs_estimate(ds, resolution, grid, assignment)
+    if est is None:
+        return
+    cap = budget.partial_output_cap_bytes()
+    need = est * budget.PARTIAL_STRUCT_BYTES
+    if need <= cap:
+        return
+    per_pixel = est / max(
+        1, ds.width * ds.height
+    )  # cells a pixel position gives, all bands
+    px = max(1, int(0.8 * math.sqrt(cap / budget.PARTIAL_STRUCT_BYTES / per_pixel)))
+    raise ValueError(
+        f"gbx_rst_{grid}_rastertogrid_partial: this tile has {ds.count} bands of {ds.width} x {ds.height} pixels and "
+        f"would give about {est:,} cells ({budget.size_text(need)}), over the {budget.size_text(cap)} one call may take "
+        f"on this compute. Fix: cut the tile first with gbx_rst_retile into tiles of {px} x {px} pixels (the states of "
+        "a cell on a tile edge merge by summing count and sum), or use a compute with more memory"
+    )
+
+
 def _partial_struct_columns(bands):
     """One ``StructColumns`` of the ``(band, cellid, count, sum, m2, min, max)`` rows of the bands' ``CellStates`` (band
     numbers from 1): a covered cell that holds no valid pixel has NULL sum, m2, min and max.
+
+    The columns are allocated once and each band is copied in and then released (its entry of *bands* is set to None), so
+    the build holds about the output plus one band, not the bands and a joined copy of them as well.
     """
     import numpy as np
 
-    from databricks.labs.gbx._transport import StructColumns
+    from databricks.labs.gbx._transport import StructColumns, trim_heap
 
-    held = [(i, b) for i, b in enumerate(bands, start=1) if len(b)]
+    held = [i for i, b in enumerate(bands) if len(b)]
+    n = sum(len(bands[i]) for i in held)
     if not held:
         none = np.empty(0)
         return StructColumns(
@@ -4112,16 +4146,33 @@ def _partial_struct_columns(bands):
                 **{k: none for k in gridagg.PARTIAL_FIELDS},
             }
         )
-    state = np.concatenate([b.state for _, b in held])
-    empty = np.concatenate(
-        [np.zeros(len(b), bool) if b.empty is None else b.empty for _, b in held]
+    band = np.empty(n, np.int32)
+    cellid = np.empty(n, bands[held[0]].ids.dtype)
+    fields = {k: np.empty(n) for k in gridagg.PARTIAL_FIELDS}
+    empty = None
+    at = since = 0
+    for i in held:
+        b, m = bands[i], len(bands[i])
+        band[at : at + m] = i + 1
+        cellid[at : at + m] = b.ids
+        for j, k in enumerate(gridagg.PARTIAL_FIELDS):
+            fields[k][at : at + m] = b.state[:, j]
+        if b.empty is not None:
+            if empty is None:
+                empty = np.zeros(n, bool)
+            empty[at : at + m] = b.empty
+        bands[i] = None
+        at += m
+        since += m * 48
+        if since >= 16 * 1024 * 1024:
+            trim_heap()
+            since = 0
+    columns = {"band": band, "cellid": cellid, **fields}
+    nulls = (
+        {k: empty for k in ("sum", "m2", "min", "max")}
+        if empty is not None and empty.any()
+        else {}
     )
-    columns = {
-        "band": np.concatenate([np.full(len(b), i, np.int32) for i, b in held]),
-        "cellid": np.concatenate([b.ids for _, b in held]),
-        **{k: state[:, j] for j, k in enumerate(gridagg.PARTIAL_FIELDS)},
-    }
-    nulls = {k: empty for k in ("sum", "m2", "min", "max")} if empty.any() else {}
     return StructColumns(columns, nulls)
 
 

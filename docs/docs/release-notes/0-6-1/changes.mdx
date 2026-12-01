@@ -81,6 +81,14 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - With `sparse` it fell from 3.1 GB to 1.1 GB in the same run.
   - Elsewhere the rows are built as Python dicts once. In the same run that took `complete` from 5.6 GB to 4.0 GB.
   - The return type and the values are the same.
+- **`gbx_rst_h3_rastertogrid_partial` builds the cells of a call once, and refuses a call that cannot fit.**
+  - The columns of each band, and of each row of an Arrow batch, are copied into the result and released as they go.
+  - In a local run the peak fell from 1.9 to 1.1 times the output for one call.
+  - For a batch of rows it fell from 3.1 to 1.2 times.
+  - A tile whose cells (bands times cells, 52 bytes each) would pass four times the call's decoded budget is refused before it runs.
+  - The `Fix:` names the tile size to cut to with `gbx_rst_retile`. The cap is 256 MiB on Serverless.
+  - Before, a year of daily gridMET bands over Iowa gave 14.5 million cells, 720 MiB, in one call, and the task was killed.
+  - The values are the same.
 - **The `complete` pass that adds the empty cells works in blocks of pixels.**
   - This holds for H3, and for quadbin and BNG on a raster in another CRS. Before, it listed the cells of the whole raster at once.
   - It also keeps the known cells as an array of ids, not a Python set.

@@ -231,6 +231,20 @@ def call_decoded_budget() -> int:
     return carried
 
 
+# One cell of a raster->grid partial call, as the Arrow struct (band INT, cellid BIGINT, count, sum, m2, min, max DOUBLE).
+PARTIAL_STRUCT_BYTES = 4 + 8 + 5 * 8
+# The cells of one call are held as columns and then as the Arrow array handed back, about the output's size once (see
+# ``_transport._list_of_structs``), on a task that already holds a few hundred MB: the cells of a call may be this many
+# times the decoded bytes a call may hold. 256 MiB on Serverless (about 5 M cells); six GiB on a classic cluster.
+PARTIAL_OUTPUT_FACTOR = 4
+
+
+def partial_output_cap_bytes() -> int:
+    """Worker side: the most bytes the cells of ONE raster->grid partial call may take (``PARTIAL_OUTPUT_FACTOR`` times
+    ``call_decoded_budget``)."""
+    return PARTIAL_OUTPUT_FACTOR * call_decoded_budget()
+
+
 def carried_or(cap: Optional[int]) -> Optional[int]:
     """Worker side: the cap the registration carried (:func:`session_read_cap`) when one is carried, else *cap* (a cap the
     function was built with on the driver). A virtual tile's window is judged by the same read cap as a tile's bytes.

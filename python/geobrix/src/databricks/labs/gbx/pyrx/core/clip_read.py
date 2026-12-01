@@ -48,9 +48,8 @@ def read_clip(
 
     from databricks.labs.gbx._gdal_policy import open_bytes
     from databricks.labs.gbx.ds._window import window_for_geom
-    from databricks.labs.gbx.pyrx._env import capped_block_cache
     from databricks.labs.gbx.pyrx.core import _nodata
-    from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes, strip_rows
+    from databricks.labs.gbx.pyrx.core.budget import strip_rows
     from databricks.labs.gbx.pyrx.core.compression import RowStrips, write_gtiff
     from databricks.labs.gbx.pyrx.core.edit import clip_to_geom
 
@@ -90,18 +89,18 @@ def read_clip(
     dtype = ds.dtypes[0]
     rows = strip_rows(width, ds.count, np.dtype(dtype).itemsize, ds.block_shapes[0][0])
 
-    def parts():
+    def parts(band=None):
         for top in range(0, height, rows):
-            n = min(rows, height - top)
-            yield top, ds.read(window=Window(col0, row0 + top, width, n))
+            window = Window(col0, row0 + top, width, min(rows, height - top))
+            if band is None:
+                yield top, ds.read(window=window)
+            else:
+                yield top, ds.read(band, window=window)[None]
 
     data = RowStrips((ds.count, height, width), dtype, parts)
-    with capped_block_cache(
-        block_cache_bytes("auto")
-    ):  # the window is read a band of rows at a time
-        window_bytes = write_gtiff(
-            profile, data, alpha_like=ds.colorinterp, all_labels=True, mask=mask
-        )
+    window_bytes = write_gtiff(
+        profile, data, alpha_like=ds.colorinterp, all_labels=True, mask=mask
+    )
     if geom is None:
         return window_bytes
     with open_bytes(window_bytes) as wds:

@@ -10,9 +10,11 @@ same pixels written whole; (c) the cache is held to one row of blocks while a ti
 (d) a full-size scene's clip and retile grow the process by a bound that the whole-window code passed by a wide margin.
 """
 
+import contextlib
 import subprocess
 import sys
 import textwrap
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -195,6 +197,129 @@ def test_a_tile_is_cut_with_the_cache_at_one_row_of_blocks_and_it_is_put_back():
                 budget.block_cache_bytes(), row
             )
     assert get_gdal_config("GDAL_CACHEMAX") == before
+
+
+@contextlib.contextmanager
+def _whole_write():
+    """``write_gtiff`` as it was before the cap: GDAL's cache at the size the machine gave it."""
+    with mock.patch(
+        "databricks.labs.gbx.pyrx._env.capped_block_cache",
+        lambda n: contextlib.nullcontext(),
+    ):
+        yield
+
+
+def _big_scene(interleave):
+    """3 bands of uint16, 2048 px (24 MiB decoded): its output is larger than the 4 MiB cache the writes keep."""
+    rng = np.random.default_rng(7)
+    data = rng.integers(1, 2000, size=(3, 2048, 2048)).astype("uint16")
+    data[:, 100:300, 50:400] = 0
+    profile = dict(
+        driver="GTiff",
+        width=2048,
+        height=2048,
+        count=3,
+        dtype="uint16",
+        nodata=0,
+        crs="EPSG:32615",
+        transform=from_origin(400000.0, 4600000.0, 30.0, 30.0),
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+        compress="zstd",
+        interleave=interleave,
+    )
+    with MemoryFile() as mf:
+        with mf.open(**profile) as dst:
+            dst.write(data)
+        return mf.read()
+
+
+_LARGE_POLY = shapely.Polygon(
+    [(400500, 4540000), (450000, 4560000), (430000, 4599000), (401000, 4590000)]
+)
+
+
+@pytest.mark.parametrize("interleave", ["band", "pixel"])
+@pytest.mark.parametrize("crop", [True, False])
+@pytest.mark.parametrize("all_touched", [False, True])
+def test_a_multiband_clip_larger_than_the_cache_gives_the_whole_write_bytes(
+    interleave, crop, all_touched
+):
+    with MemoryFile(_big_scene(interleave)) as mf, mf.open() as ds:
+        with _whole_write():
+            expected = _reference_clip(ds, _LARGE_POLY, all_touched, crop)
+        got = edit.clip_masked(ds, _LARGE_POLY, all_touched=all_touched, crop=crop)
+    assert got == expected
+
+
+@pytest.mark.parametrize("interleave", ["band", "pixel"])
+def test_a_multiband_window_read_larger_than_the_cache_gives_the_whole_write_bytes(
+    interleave,
+):
+    with MemoryFile(_big_scene(interleave)) as mf, mf.open() as ds:
+        with _whole_write():
+            expected = compression.write_gtiff(
+                {**ds.profile, "width": ds.width, "height": ds.height},
+                ds.read(),
+                alpha_like=ds.colorinterp,
+                all_labels=True,
+            )
+        got = read_clip(ds, None, None, False, None)
+    assert got == expected
+
+
+def _strips(shape, parts):
+    return compression.RowStrips(shape, "uint16", parts)
+
+
+def test_a_write_over_the_cache_holds_it_and_a_small_one_leaves_it_alone():
+    from rasterio.env import get_gdal_config
+
+    seen = {}
+
+    def parts_of(label, rows, cols):
+        def parts(band=None):
+            seen[label] = get_gdal_config("GDAL_CACHEMAX")
+            yield 0, np.ones((1, rows, cols), "uint16")
+
+        return parts
+
+    profile = dict(driver="GTiff", width=64, height=64, count=1, dtype="uint16")
+    before = get_gdal_config("GDAL_CACHEMAX")
+    compression.write_gtiff(profile, _strips((1, 64, 64), parts_of("small", 64, 64)))
+    big = dict(profile, width=2048, height=2048)
+    compression.write_gtiff(big, _strips((1, 2048, 2048), parts_of("big", 2048, 2048)))
+    assert seen["small"] == before
+    assert seen["big"] == min(before, budget.block_cache_bytes("auto"))
+    assert get_gdal_config("GDAL_CACHEMAX") == before
+
+
+def test_the_cache_is_put_back_when_a_write_over_the_cache_fails():
+    from rasterio.env import get_gdal_config
+
+    def parts(band=None):
+        yield 0, np.ones((1, 8, 2048), "uint16")
+        raise RuntimeError("a band failed")
+
+    before = get_gdal_config("GDAL_CACHEMAX")
+    with pytest.raises(RuntimeError, match="a band failed"):
+        compression.write_gtiff(
+            dict(driver="GTiff", width=2048, height=2048, count=1, dtype="uint16"),
+            _strips((1, 2048, 2048), parts),
+        )
+    assert get_gdal_config("GDAL_CACHEMAX") == before
+
+
+def test_a_window_smaller_than_one_band_is_one_strip_and_the_same_bytes():
+    raw = _scene(2, "int16", -9999)  # 96 px: the default 4 MiB band holds it whole
+    tiny = shapely.box(400100, 4597700, 400400, 4598000)  # a few pixels
+    with MemoryFile(raw) as mf, mf.open() as ds:
+        expected = _reference_clip(ds, tiny, False, True)
+        got = edit.clip_masked(ds, tiny, all_touched=False, crop=True)
+        with MemoryFile(got) as g, g.open() as out:
+            assert out.width < 20 and out.height < 20
+    assert got == expected
 
 
 _GROWTH = textwrap.dedent("""

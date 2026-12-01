@@ -503,9 +503,10 @@ def internal_mask_env(mask):
 
 class RowStrips:
     """A ``(bands, rows, cols)`` raster that :func:`write_gtiff` takes a band of rows at a time, so the whole of it is
-    never in memory with the file it writes. ``parts`` is a callable returning the ``(first_row, array)`` pairs, top to
-    bottom, each array ``(bands, rows, cols)`` of *dtype*. The bytes written are those of the same pixels given whole:
-    ``nbytes`` is the decoded size, which picks the codec level."""
+    never in memory with the file it writes. ``parts(band=None)`` is a callable returning the ``(first_row, array)``
+    pairs, top to bottom, each array ``(bands, rows, cols)`` of *dtype*; given a band number (from 1) it returns only
+    that band, as ``(1, rows, cols)``. A band-interleaved file is written one band after another, as a whole write lays
+    it out. ``nbytes`` is the decoded size, which picks the codec level."""
 
     def __init__(self, shape, dtype, parts):
         import numpy as np
@@ -550,17 +551,40 @@ def write_gtiff(
     dtype = prof.get("dtype", str(strips.dtype if strips else np.asarray(data).dtype))
     decoded = data.nbytes if hasattr(data, "nbytes") else None
     prof.update(creation_opts(dtype, decoded_bytes=decoded, compress="auto"))
+    import contextlib
+
     from databricks.labs.gbx.pyrx._env import capped_block_cache
     from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
 
-    # a write is held to the tile share of GDAL's block cache: the blocks it has finished are compressed into the file
-    # at once, and not kept as dirty blocks (the whole raster, at the cache size GDAL takes from the machine's RAM)
-    with internal_mask_env(mask), capped_block_cache(block_cache_bytes("auto")):
+    # A write bigger than the tile share of GDAL's block cache is held to that share: the blocks it has finished are
+    # compressed into the file at once, and not kept as dirty blocks (the whole raster, at the cache size GDAL takes
+    # from the machine's RAM). A smaller one leaves the cache alone: it also holds the clean blocks of the dataset a
+    # caller clips many chips from, and flushing them made each chip decode its blocks again.
+    share = block_cache_bytes("auto")
+    cap = (
+        capped_block_cache(share)
+        if decoded is not None and decoded > share
+        else contextlib.nullcontext()
+    )
+    band_major = (
+        strips is not None
+        and strips.shape[0] > 1
+        and str(prof.get("interleave", "")).lower() == "band"
+    )
+    with internal_mask_env(mask), cap:
         with MemoryFile() as mf:
             with mf.open(**prof) as dst:
                 match_alpha(dst, alpha_like, all_labels=all_labels)
                 if strips is None:
                     dst.write(data)
+                elif band_major:
+                    for band in range(1, strips.shape[0] + 1):
+                        for row, part in strips.parts(band):
+                            dst.write(
+                                part[0],
+                                indexes=band,
+                                window=Window(0, row, part.shape[2], part.shape[1]),
+                            )
                 else:
                     for row, part in strips.parts():
                         dst.write(

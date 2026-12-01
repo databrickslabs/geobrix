@@ -105,10 +105,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ### Memory of a full scene {#raster-scene-memory}
 
-- **`gbx_rst_fromfile` with a clip geometry and `gbx_rst_retile` hold much less memory on a full scene.**
-  - A clip reads, masks and writes a band of rows at a time, and GDAL's block cache is held to a few blocks.
-  - On a 3660 x 3660 scene, a local run of the clip fell from 170 MB to 59 MB and the retile from 74 MB to 23 MB.
-  - The tiles are byte for byte the same.
+- **A full scene takes much less memory through `gbx_rst_fromfile` with a clip geometry, `gbx_rst_clip` and the tessellate chips.**
+  - The clip reads, masks and writes a band of rows at a time, not the whole window.
+  - A write larger than GDAL's block cache holds the cache to a few blocks.
+  - On a 3660 x 3660 scene, a local clip peaked at 59 MiB, down from 170 MiB.
+- **`gbx_rst_retile`, `gbx_rst_tooverlappingtiles` and `gbx_rst_maketiles` hold the cache to one row of blocks.**
+  - A local retile of that scene peaked at 23 MiB, down from 74 MiB.
+- **The tiles are byte for byte the same,** for tiled and striped sources, and for band and pixel interleave.
 
 ## CRS and PROJ grids {#crs}
 

@@ -9,10 +9,8 @@ import shapely.wkb
 from rasterio.mask import raster_geometry_mask as _rio_geometry_mask
 from rasterio.windows import Window
 
-from databricks.labs.gbx.pyrx._env import capped_block_cache
 from databricks.labs.gbx.pyrx.core import _nodata as _nd
 from databricks.labs.gbx.pyrx.core import compression as _comp
-from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
 from databricks.labs.gbx.pyrx.core.budget import strip_rows as _strip_rows
 
 # GDAL data-type name -> numpy dtype string.
@@ -222,22 +220,26 @@ def clip_masked(
     dtype = ds.dtypes[0]
     rows = _strip_rows(width, ds.count, np.dtype(dtype).itemsize, block_rows)
 
-    def parts():
+    def parts(band=None):
+        indexes = None if band is None else [band]
         for top in range(0, height, rows):
             n = min(rows, height - top)
-            part = ds.read(window=Window(col0, row0 + top, width, n), masked=True)
+            part = ds.read(
+                indexes=indexes,
+                window=Window(col0, row0 + top, width, n),
+                masked=True,
+            )
             part.mask = part.mask | shape_mask[top : top + n]
             yield top, part.filled(fill)
 
     # The clip is a chip of the raster (tessellation covering chips): it keeps the colour
     # interpretation of every band, not only the alpha band.
-    with capped_block_cache(block_cache_bytes("auto")):
-        return _comp.write_gtiff(
-            profile,
-            _comp.RowStrips((ds.count, height, width), dtype, parts),
-            alpha_like=ds.colorinterp,
-            all_labels=True,
-        )
+    return _comp.write_gtiff(
+        profile,
+        _comp.RowStrips((ds.count, height, width), dtype, parts),
+        alpha_like=ds.colorinterp,
+        all_labels=True,
+    )
 
 
 def gdal_type(new_type) -> str:

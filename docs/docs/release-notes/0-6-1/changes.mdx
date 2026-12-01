@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.1
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.1 that differs from 0.6.0 — the netcdf_gbx reader, raster-to-grid in another CRS, band math over the memory budget, PROJ grids on workers, the downloaders and the bundled zlib.
+description: Behavior in GeoBrix 0.6.1 that differs from 0.6.0 — the netcdf_gbx reader, raster-to-grid in another CRS, band math over the memory budget, PROJ grids on workers, the downloaders, the example series and the bundled zlib.
 ---
 
 # Changes in 0.6.1
@@ -85,7 +85,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The columns of each band, and of each row of an Arrow batch, are copied into the result and released as they go.
   - In a local run the peak fell from 1.9 to 1.1 times the output for one call.
   - For a batch of rows it fell from 3.1 to 1.2 times.
-  - A tile whose cells (bands times cells, 52 bytes each) would pass four times the call's decoded budget is refused before it runs.
+  - A tile whose estimated output (bands times cells, 52 bytes each) would pass four times the call's decoded budget is refused before it runs.
   - The `Fix:` names the tile size to cut to with `gbx_rst_retile`. The cap is 256 MiB on Serverless.
   - The check covers H3 grids. The others get the leaner build only.
   - One call over a year of daily gridMET bands in Iowa gave 14.5 million cells, 720 MiB.
@@ -111,7 +111,8 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The same holds for the spectral indices, `gbx_rst_index` and `gbx_rst_threshold`.
   - In a local run the peak memory of that call fell from 167 MiB to 36 MiB.
   - A call whose output tile is over the read cap is still refused, with a `Fix:`.
-  - A streamed band calculation or warp that would hold more than half the task's memory in input bytes and output is refused, with a `Fix:` to retile or use fewer inputs.
+  - A streamed band calculation or warp is refused when its input bytes and output would hold over half the task's memory.
+  - The `Fix:` says to retile or use fewer inputs.
 
 ### Memory of a full scene {#raster-scene-memory}
 
@@ -144,6 +145,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A 4xx still fails at once.
 - **The CSB downloader checks local disk before it fetches the national zip.** Before, a driver with too little disk fetched 3.76 GB, then failed.
 - **Two `repair` calls in one session no longer share a temporary view.** Each downloader's `repair` of a table now uses its own view.
+
+## Examples {#examples}
+
+- **The H3 Pixels notebook 03 writes `h3_dataset_measures` one dataset at a time, each with its own status line.**
+  - A partial table is rewritten on the next run.
+  - HLS fans out at about 4 sub-tiles per call, so all of Iowa takes 28 minutes.
+  - See [Measured at state scale](../../notebooks/h3-pixels-crop-yield.mdx#measured-state).
 
 ## Security {#security}
 

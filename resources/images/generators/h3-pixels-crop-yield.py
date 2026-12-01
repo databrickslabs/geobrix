@@ -4,7 +4,7 @@ Reuses vapor-eyes.py's layout (render_diagram, THEMES) and the eo-series / helio
 Chrome and a whitespace crop, as in vapor-eyes.py's docstring:
 
     python3 resources/images/generators/h3-pixels-crop-yield.py
-    for n in 01 02 03 04 05 06; do
+    for n in 01 02 03 04 05 06 07; do
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --hide-scrollbars \
         --force-device-scale-factor=2 --window-size=1500,820 \
         --screenshot=resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-$n.png \
@@ -35,12 +35,13 @@ def _load(name, file):
 ve = _load("vapor_eyes", "vapor-eyes.py")
 eo, hel = ve.eo, ve.hel
 Stage = ve.Stage
-N = 6
+N = 7
 SERIES = "h3-pixels-crop-yield"
 
-# vapor-eyes defines five accents; the sixth notebook gets a green one.
+# vapor-eyes defines five accents; the sixth notebook gets a green one and the seventh a teal one.
 THEMES = dict(ve.THEMES)
 THEMES[6] = {"accent": "#2E7D4F", "tint": "#DDEEE3"}
+THEMES[7] = {"accent": "#1F7A8C", "tint": "#D9EEF2"}
 
 
 def g_table(cx, cy, color, tint, *, label):
@@ -120,6 +121,12 @@ NOTEBOOKS = {
                     Stage(title="Compare with H3", subtitle="Gaps per attribute, interior fields apart", chip_text="h3_field_measures_centroid", glyph=_table("h3_field_measures_centroid"))],
             chips=["gbx_rst_sample", "gbx_rst_clip", "gbx_rst_avg", "gbx_rst_fromfile"],
             note="databrickslabs/geobrix  ·  current method baseline  ·  Python level"),
+    7: dict(title="Score on the fly", subtitle="Field scores without the field-cell tables: interior chips plus band cells",
+            stages=[Stage(title="Inset each field", subtitle="Setback and 30 m inset in EPSG:5070 give the interior and the band", chip_text="st_buffer · st_difference", glyph=eo.g_clip_with_buffer),
+                    Stage(title="Interior and band", subtitle="Interior chips at each dataset resolution; band cells at res 13, linked once", chip_text="h3_tessellateaswkb · h3_polyfillash3", glyph=eo.g_dense_hex_grid),
+                    Stage(title="Score and combine", subtitle="Plain and edge-weighted scores, checked against notebook 05", chip_text="h3_field_scores_otf", glyph=_table("h3_field_scores_otf"))],
+            chips=["h3_tessellateaswkb", "h3_polyfillash3", "st_makevalid", "st_buffer", "st_difference"],
+            note="databrickslabs/geobrix  ·  built-in H3 and ST"),
 }
 
 

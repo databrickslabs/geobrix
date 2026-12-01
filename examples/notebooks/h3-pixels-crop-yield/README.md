@@ -1,8 +1,8 @@
 # H3 Pixels (Crop Yield)
 
-A six-notebook series that predicts corn yield in Iowa as a data engineering pattern. It uses [GeoBrix](https://databrickslabs.github.io/geobrix/) and the Databricks built-in H3 and ST functions.
+A seven-notebook series that predicts corn yield in Iowa as a data engineering pattern. It uses [GeoBrix](https://databrickslabs.github.io/geobrix/) and the Databricks built-in H3 and ST functions.
 
-Each weather, soil and vegetation dataset goes onto H3 once, at the resolution that fits its pixel. Field polys from USDA become res-13 H3 cells. Field cells then join to the dataset cells on integer keys. The result is a score per field, per attribute and per date, ready for a model. The last notebook runs the centroid baseline, the pixel under the field centroid, and compares it with the H3 scores.
+Each weather, soil and vegetation dataset goes onto H3 once, at the resolution that fits its pixel. Field polys from USDA become res-13 H3 cells. Field cells then join to the dataset cells on integer keys. The result is a score per field, per attribute and per date, ready for a model. The last notebook runs the centroid baseline, the pixel under the field centroid, and compares it with the H3 scores. Notebook 07 gets the same scores for any table of field polys without the field-cell tables, so it reaches all of Iowa.
 
 > **Requires GeoBrix 0.6.1 or newer.** The series uses the recommender `gbx_rst_h3_fitresolution` and the six new downloaders. `netcdf_gbx` now honours `bbox`, and the series relies on it.
 
@@ -63,6 +63,17 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - **NDVI the same way.** `gbx_rst_clip` with an all-touched cutline cuts each August scene to the field poly. `gbx_rst_avg` takes the mean, then the scene means are averaged.
 - **Comparison.** The notebook sets `h3_field_measures_centroid` beside the blended scores. It shows the gaps per attribute and keeps interior fields apart from edge fields.
 
+### 07 — Score on the fly
+
+![Notebook 07 — inset each field → interior chips and band cells → h3_field_scores_otf](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-07.png)
+
+- **No field-cell tables.** Each field is cut in EPSG:5070 into an interior and a 20 m band, inside the 10 m setback. The interior is tessellated at each dataset resolution with `h3_tessellateaswkb`, and a chip weighs its area in res-13 cells. The band is filled with res-13 cells and linked with the builder notebook 05 uses.
+- **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for the coarse attributes and 8.5e-4 for `ndvi_aug_mean`. Per-scene NDVI stays within 2.9e-3.
+- **Your own fields.** Set `FIELDS_TABLE` to a table with `field_id`, `season` and `field_poly`. The output is `h3_field_scores_otf`, with the columns of the blended table.
+- **Weight check.** The interior is checked exactly. The band is checked against a bound that grows with its boundary.
+- **Stale guard.** It compares `(field_id, season)` keys only. If you edit polygons and keep their ids, set `FORCE_REBUILD = True`.
+- **Measured.** All Iowa corn for 2023, 270,033 fields, scored in 36 minutes on Serverless environment 6, into 10,413,216 rows (0.249 GB). The notebook 03 write of 4.7 billion rows took 28 minutes.
+
 ---
 
 ## Files
@@ -76,6 +87,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 | `04_field_polys.ipynb` | Loads CSB corn polys and fills them with res-13 cells. | `field_polys`, `h3_field_cells` |
 | `05_field_measures.ipynb` | Links field cells to dataset cells, then scores them. | `h3_field_cell_links`, `h3_field_measures_perc`, `h3_field_measures_weighted`, `h3_field_measures_blended` |
 | `06_centroid.ipynb` | The centroid baseline and the comparison. | `h3_field_measures_centroid` |
+| `07_score_on_the_fly.ipynb` | Scores any table of field polys without the field-cell tables, and checks them against notebook 05. | `h3_field_scores_otf` |
 
 ---
 
@@ -92,7 +104,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 ## Run order
 
 1. Open `config_nb.ipynb`. Set `catalog_name` and `schema_name`, and check that the Volume exists.
-2. Run the notebooks in order: **01 → 02 → 03 → 04 → 05 → 06**. Each starts with `%run ./config_nb`.
+2. Run the notebooks in order: **01 → 02 → 03 → 04 → 05 → 06**. Each starts with `%run ./config_nb`. Notebook 07 needs only 03 and 04, and replaces 05 for a whole state.
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs. The notebooks ship with `INTERACTIVE_PLOTS = False`, so GitHub shows static maps.
 
@@ -120,6 +132,8 @@ CSB ──> field_polys ──> h3_field_cells ─────────┤
                                         h3_field_measures_blended
 
 source rasters + field_polys ──> h3_field_measures_centroid
+
+field_polys + h3_dataset_measures ──> h3_field_scores_otf   (notebook 07)
 ```
 
 ---
@@ -137,7 +151,7 @@ source rasters + field_polys ──> h3_field_measures_centroid
 
 - **No HLS before 2013.** Landsat HLS starts in April 2013, and Sentinel-2 HLS has full seasons from 2016. CSB windows start earlier.
 - **HLS tiles overlap.** A pixel seen in two neighbouring tiles enters a cell twice. The mean barely moves, but `pixel_weight` doubles there.
-- **`FULL_AOI` field tables are huge.** All Iowa corn at res 13 is about 1.2 B cells. Use `FULL_AOI` for downloads and the dataset layer. Keep the field tables on the demo AOI.
+- **`FULL_AOI` field tables are huge.** All Iowa corn at res 13 is about 1.2 B cells. Use `FULL_AOI` for downloads and the dataset layer, and score a whole state with notebook 07. Keep the field tables on the demo AOI.
 - **The Stage IV 12Z day.** A file dated D is the 24 hours ending 12Z on D. The series counts it for D − 1.
 - **A missing Stage IV day.** If the NWS archive lacks a day, the downloader raises. The error names NCAR GDEX d507005, where the archive keeps the day.
 - **The normals overlap model years.** The 2006-2020 normals include seasons you may train on. Keep that in mind before a model uses the anomaly.
@@ -154,5 +168,5 @@ source rasters + field_polys ──> h3_field_measures_centroid
 
 **Databricks built-ins**
 
-- H3: `h3_pointash3`, `h3_polyfillash3`, `h3_toparent`, `h3_kring`, `h3_boundaryaswkb`, `h3_centeraswkb`, `h3_h3tostring`
-- ST: `st_transform`, `st_area`, `st_distance`, `st_boundary`, `st_centroid`, `st_contains`, `st_intersects`, `st_intersection`, `st_geomfromwkb`
+- H3: `h3_pointash3`, `h3_polyfillash3`, `h3_tessellateaswkb`, `h3_toparent`, `h3_kring`, `h3_boundaryaswkb`, `h3_centeraswkb`, `h3_h3tostring`
+- ST: `st_transform`, `st_buffer`, `st_difference`, `st_makevalid`, `st_area`, `st_distance`, `st_boundary`, `st_centroid`, `st_contains`, `st_intersects`, `st_intersection`, `st_geomfromwkb`

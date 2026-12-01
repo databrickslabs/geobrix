@@ -2980,8 +2980,9 @@ On Unity Catalog a virtual tile is refused, and so is a result over the size lim
 
 A call returns a row, 52 bytes, for each band and cell, and an Arrow batch holds the rows of every tile in it.
 Retile first with `gbx_rst_retile`, and cut a tile of many bands smaller, so a call's output stays small.
-A tile whose estimated cells pass four times the compute's decoded budget is refused before it runs, with the tile size to cut to.
-The estimate counts every pixel of every band, so a mostly masked tile is judged by its full size.
+A tile whose estimated output passes four times the compute's decoded budget is refused before it runs, with the tile size to cut to.
+The estimate is the cells times 52 bytes, and it counts every pixel of every band.
+A mostly masked tile is judged by its full size.
 It is made for H3 only. The other grids are not checked.
 
 <FunctionExamples

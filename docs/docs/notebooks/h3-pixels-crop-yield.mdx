@@ -9,7 +9,7 @@ import TabItem from '@theme/TabItem';
 
 # H3 Pixels — Crop Yield Features
 
-Turn a corn-yield model's raster inputs into H3 features per field. The series puts six public datasets for Iowa on H3, each at a resolution fitted to its pixels. It then scores every field poly on res-13 cells and compares the result with the pixel under the field centroid.
+Turn a corn-yield model's raster inputs into H3 features per field. The series puts six public datasets for Iowa on H3, each at a resolution fitted to its pixels. It then scores every field poly on res-13 cells and compares the result with the pixel under the field centroid. A seventh notebook gets the same scores without the field-cell tables, so it reaches all of Iowa.
 
 :::note Minimum GeoBrix version
 GeoBrix 0.6.1 or newer. The series uses `gbx_rst_h3_fitresolution` and the crop-data downloaders. `netcdf_gbx` must honour `bbox`, which it does from 0.6.1.
@@ -80,6 +80,47 @@ Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 mo
 - The baseline samples each source raster at the field centroid and takes an all-touched NDVI mean per field.
 - The notebook compares the baseline with the H3 scores, interior fields apart from edge fields.
 
+### 07 — Score on the fly {#score-on-the-fly}
+
+![Notebook 07: inset each field, interior chips and band cells, the h3_field_scores_otf table](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-07.png)
+
+Notebook 05 scores a field from its res-13 cells, which takes a table of every field cell and a table of their links.
+Notebook 07 gets the same scores without those tables.
+It takes any table of field polys and writes one table, `h3_field_scores_otf`, with the columns of the blended table.
+
+- Each field is cut in EPSG:5070. The 10 m setback is pulled in, then the 30 m edge weight. The inner polygon is the interior, and the ring between the two is the band.
+- The interior is tessellated at each dataset resolution with `h3_tessellateaswkb`. A chip weighs its area in res-13 cells, with edge weight 1.
+- The band is filled with res-13 cells and linked to dataset cells with the builder notebook 05 uses. A band cell weighs `min(1, d / 30 m)`.
+- The band holds about a fifth of a field's cells, so the band tables are a fifth the size of notebook 05's field tables.
+- A field too narrow for the setback gets NULL scores. A field with no interior is scored from its band alone.
+
+**Same scores as notebook 05.** On the 3,500 demo fields the two tables are joined on field, season, dataset, date and attribute.
+
+| Score | 99th percentile of the relative gap |
+|---|---|
+| Coarse attributes (Stage IV, normals, anomaly, gridMET, GRACE-DA) | 3e-4 or less |
+| `ndvi_aug_mean` | 8.5e-4 |
+| NDVI of a single scene | 2.9e-3 or less |
+
+Every field notebook 05 scored is scored here, with the same scene counts.
+The gap has two sources. Notebook 05 averages res-13 cells as equals, and notebook 07 weighs the interior by area.
+At a cloud edge, notebook 05 counts a boundary cell whole, and notebook 07 weighs an interior chip by its clear area.
+
+**Weight check.** Each field's weights are checked in two parts, each on its own scale.
+
+- The interior is exact. The chips partition it, so per field their summed area must equal the interior's area within 0.1% or half a res-13 cell, whichever is larger. The totals agree within 1e-6.
+- The band is filled by cell centres, so its cell count differs from its area by noise that grows with the boundary. A field may differ by 2.1 × `sqrt(L / w)`, with `L` the band's perimeter and `w` the width of a res-13 cell.
+- Over all Iowa corn fields of 2023, the largest band gap is 1.35 times `sqrt(L / w)`. On the demo fields it is 0.81.
+
+**Limits.**
+
+- The stale guard compares `(field_id, season)` keys only. If you edit polygons and keep their ids, set `FORCE_REBUILD = True`.
+- A polygon with no SRID is refused, and one in another CRS is transformed. A row with no polygon is skipped and counted. Two rows for one field and season are refused.
+
+**When to use which.** Use notebooks 04 and 05 on the demo area, or when you want the field-cell and link tables for other work.
+Use notebook 07 for a whole state or for your own polygons.
+A first run on the demo fields takes about 10 to 15 minutes, and a re-run skips every table that exists.
+
 ## Measured on the demo area {#measured}
 
 Measured on Serverless environment 6 for the 2023 season in Story and Boone counties.
@@ -90,6 +131,46 @@ Measured on Serverless environment 6 for the 2023 season in Story and Boone coun
 | Res-13 field cells / after the 10 m setback | 18,557,719 / 16,865,043 |
 | Raw rows (`h3_field_measures_perc`), size and write time | 782,383,772 rows, 5.3 GB, 1 min |
 | H3 covering time per HLS scene at res 12 | 24 s for 3.1 million cells with a valid pixel; 85 s for 15.5 million cells with every covered cell |
+
+## Measured at state scale {#measured-state}
+
+Measured on Serverless environment 6 for the 2023 season, with `FULL_AOI = True`: all of Iowa, 99 counties, 270,033 corn field polys.
+Notebook 07 scored every field. The field-cell tables of notebook 05 were not built.
+
+Notebook 03 writes `h3_dataset_measures` one dataset at a time, each with its own status line.
+A partial table is rewritten on the next run.
+HLS fans out at about 4 sub-tiles per call.
+
+| Dataset | Rows | Write time |
+|---|---|---|
+| Stage IV (res 7) | 281,570 | 2 min 1 s |
+| Normals | 198,845 | 14 s |
+| gridMET | 198,840 | 39 s |
+| GRACE-DA | 54,117 | 32 s |
+| Precipitation anomaly | 198,840 | 4 s |
+| HLS Landsat, 303 scenes (res 12) | 1,770,460,300 | 9 min 6 s |
+| HLS Sentinel-2, 387 scenes (res 12) | 2,975,982,678 | 8 min 49 s |
+
+Notebook 03 as a whole took 28 minutes and wrote 4,747,375,190 rows, 101.9 GB.
+Notebook 04 selected the 270,033 polys in about 3 minutes.
+
+Notebook 07 built its tables in the stages below. The first run took 36 minutes with its checks, and a re-run that skips the tables took 11 minutes.
+
+| Stage | Rows | Time |
+|---|---|---|
+| Field geometry, inset | 270,033 | 2 min 6 s |
+| Band cells at res 13 | 216,499,268 | 2 min 23 s |
+| Band links, cut against the dataset cells | 836,871,009 | 14 min 2 s |
+| Band links, rescaled | 836,871,009 | 22 s |
+| Scores at res 6 (GRACE-DA) | 2,428,254 | 1 min 15 s |
+| Scores at res 7 (Stage IV, normals, anomaly, gridMET) | 5,396,120 | 1 min 32 s |
+| Scores at res 12 (HLS) | 2,301,557 | 9 min 55 s |
+| Combined `h3_field_scores_otf` | 10,413,216 | 15 s |
+
+- `h3_field_scores_otf` is 0.249 GB. The links table is the largest, at 12.3 GB.
+- 269,806 fields have scores. 227 get only NULL rows: 71 are too narrow for the 10 m setback, and the others have no cell left.
+- 12,905 fields have no interior and are scored from the band alone. 27,010 have an interior in more than one part.
+- The weight check passed on all 269,962 fields that have a setback polygon. The largest band gap was 48.4 cells, and the interior was within 0.9 of a cell.
 
 ## Tables {#tables}
 
@@ -102,6 +183,7 @@ Measured on Serverless environment 6 for the 2023 season in Story and Boone coun
 | 05 | `h3_field_cell_links` | field cell and overlapping dataset cell |
 | 05 | `h3_field_measures_perc`, `_weighted`, `_blended` | raw overlap row; field cell; field |
 | 06 | `h3_field_measures_centroid` | field, attribute and date |
+| 07 | `h3_field_scores_otf` | field, season, dataset, date and attribute |
 
 ## Files {#files}
 
@@ -114,6 +196,7 @@ Measured on Serverless environment 6 for the 2023 season in Story and Boone coun
 | `04_field_polys.ipynb` | Loads CSB corn polys and fills them with res-13 cells. |
 | `05_field_measures.ipynb` | Links field cells to dataset cells, then scores them. |
 | `06_centroid.ipynb` | Runs the centroid baseline and the comparison. |
+| `07_score_on_the_fly.ipynb` | Scores any table of field polys without the field-cell tables, and checks the scores against notebook 05. |
 
 ## Prerequisites {#prerequisites}
 
@@ -127,6 +210,7 @@ Measured on Serverless environment 6 for the 2023 season in Story and Boone coun
 
 1. Open `config_nb.ipynb`. Set `catalog_name` and `schema_name`, and check that the Volume exists.
 2. Run the notebooks in order: 01, 02, 03, 04, 05, 06. Each starts with `%run ./config_nb`.
+3. Notebook 07 needs only 03 and 04. Run it after them, in place of 05 for a whole state.
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs.
 
@@ -152,19 +236,21 @@ CSB ──> field_polys ──> h3_field_cells ───────────
                                           h3_field_measures_blended
 
 source rasters + field_polys  ──>  h3_field_measures_centroid
+
+field_polys + h3_dataset_measures  ──>  h3_field_scores_otf  (notebook 07)
 ```
 
 ## Key functions {#functions}
 
 - GeoBrix: [`gbx_rst_h3_fitresolution`](../api/raster-functions.mdx#rst_h3_fitresolution), `gbx_rst_h3_rastertogrid_partial`, `gbx_rst_retile`, `gbx_rst_mapalgebra`, `gbx_rst_sample`, `gbx_rst_clip`, `gbx_rst_avg`, `gbx_rst_fromfile`, `gbx_rst_fromcontent`, `gbx_rst_getsubdataset`, and the `netcdf_gbx` (with `bbox` and `bandDim`) and `gpkg_gbx` readers.
-- Databricks built-ins: `h3_polyfillash3`, `h3_toparent`, `h3_kring`, `h3_boundaryaswkb`, `h3_centeraswkb`, `h3_pointash3`, `st_transform`, `st_distance`, `st_boundary`, `st_centroid`, `st_contains`, `st_intersects`, `st_intersection`, `st_area`.
+- Databricks built-ins: `h3_polyfillash3`, `h3_toparent`, `h3_kring`, `h3_boundaryaswkb`, `h3_centeraswkb`, `h3_pointash3`, `st_transform`, `st_distance`, `st_boundary`, `st_centroid`, `st_contains`, `st_intersects`, `st_intersection`, `st_area`, and for notebook 07 `h3_tessellateaswkb`, `st_makevalid`, `st_buffer`, `st_difference`.
 - See [Choosing a resolution](../api/grid-raster-tessellation.mdx#choosing-a-resolution) and the [crop-data downloaders](../sample-data/overview.mdx#bring-your-own-aoi-downloaders).
 
 ## Gotchas {#gotchas}
 
 - **No HLS before 2013.** Landsat HLS starts in April 2013, and Sentinel-2 HLS has full seasons from 2016. CSB windows start earlier.
 - **HLS tiles overlap.** A pixel seen in two neighbouring tiles enters a cell twice. The mean barely moves, but `pixel_weight` doubles there.
-- **`FULL_AOI` field tables are huge.** All Iowa corn at res 13 is about 1.2 B cells. Use `FULL_AOI` for downloads and the dataset layer only.
+- **`FULL_AOI` field tables are huge.** All Iowa corn at res 13 is about 1.2 B cells. Use `FULL_AOI` for downloads and the dataset layer, and score a whole state with notebook 07.
 - **The Stage IV 12Z day.** A file dated D is the 24 hours ending 12Z on D. The series counts it for D − 1.
 - **A missing Stage IV day.** If the NWS archive lacks a day, the downloader raises. The error names NCAR GDEX d507005, where the archive keeps the day.
 - **The normals overlap model years.** The 2006-2020 normals include seasons you may train on. Keep that in mind before a model uses the anomaly.

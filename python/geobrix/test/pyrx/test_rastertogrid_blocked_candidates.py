@@ -205,27 +205,41 @@ def _hrap(n=96):
     return _tif(_scene(n), HRAP, from_origin(-1900000.0, -1000000.0, 4762.5, 4762.5))
 
 
-def _pole(n=80):
-    # EPSG:3413 (NSIDC polar stereographic): the tile holds the North Pole, which every longitude meets
-    return _tif(_scene(n), "EPSG:3413", from_origin(-4000.0, 4000.0, 100.0, 100.0))
+def _pole(n=48):
+    # EPSG:3413 (NSIDC polar stereographic), 1 km pixels: the tile holds the North Pole, which every longitude meets.
+    # Small on purpose: a cell that holds the pole is moved with thousands of points, and the rings of its chunk are
+    # padded to that length (the 100 m / res 11 / 80 px tile of the first version peaked at 5.2 GB; this one at 0.3 GB).
+    return _tif(
+        _scene(n),
+        "EPSG:3413",
+        from_origin(-n / 2 * 1000.0, n / 2 * 1000.0, 1000.0, 1000.0),
+    )
 
 
 @pytest.mark.parametrize("coverage", ["sparse", "complete"])
 @pytest.mark.parametrize(
-    "make,res", [(_hrap, 7), (_pole, 11)], ids=["hrap", "holds_the_pole"]
+    "make,res,block,least",
+    [(_hrap, 7, 6000, 3000), (_pole, 8, 3000, 1000)],
+    ids=["hrap", "holds_the_pole"],
 )
 def test_blocks_on_a_curved_frame_give_the_states_to_rounding(
-    make, res, coverage, monkeypatch
+    make, res, block, least, coverage, monkeypatch
 ):
     # In a polar stereographic frame the moved edges bend, so rings differ in vertex count from chunk to chunk and
     # the rows of a chunk are padded to the longest: the sum of a ring's area then associates differently. That
     # is true of any change of chunk (the single pass with another _H3_VEC_CHUNK_CELLS differs the same way), so
     # blocks are held to the rounding of a pixel's weight, not to the bit.
     b = make()
+    if make is _pole:
+        with MemoryFile(b) as mf, mf.open() as ds:
+            left, bottom, right, top = ds.bounds
+        assert (
+            left < 0.0 < right and bottom < 0.0 < top
+        )  # the tile holds the pole (0, 0)
     whole = _arrays(_run(b, coverage, ONE_BLOCK, monkeypatch, res=res))
-    blocked = _arrays(_run(b, coverage, 6000, monkeypatch, res=res))
+    blocked = _arrays(_run(b, coverage, block, monkeypatch, res=res))
     assert max(_run.blocks) > 1  # it was cut
-    assert whole["ids"].size > 3000
+    assert whole["ids"].size > least
     assert np.array_equal(whole["ids"], blocked["ids"])
     assert len(set(blocked["ids"].tolist())) == blocked["ids"].size
     for f, atol in (("count", 1e-12), ("sum", 1e-9), ("m2", 1e-6)):

@@ -53,6 +53,8 @@ def _evaluations(spark, sql):
 def test_the_three_forms_return_the_same_rows(spark, rasters_view):
     plain = _rows(spark, ex.run_once_plain_sql_example())
     assert plain  # the case is not vacuous
+    assert _rows(spark, ex.run_once_cte_sql_example()) == plain
+    assert _rows(spark, ex.run_once_direct_sql_example()) == plain
     assert _rows(spark, ex.run_once_outer_sql_example()) == plain
     assert _rows(spark, ex.run_once_struct_sql_example()) == plain
 
@@ -67,3 +69,22 @@ def test_the_outer_form_evaluates_the_function_once(spark, rasters_view):
 
 def test_the_struct_form_evaluates_the_function_once(spark, rasters_view):
     assert _evaluations(spark, ex.run_once_struct_sql_example()) == 1
+
+
+def test_a_cte_holding_the_call_evaluates_it_twice(spark, rasters_view):
+    assert _evaluations(spark, ex.run_once_cte_sql_example()) == 2
+
+
+def test_a_call_written_directly_inside_inline_evaluates_once(spark, rasters_view):
+    # Spark 4.0: no filter is inferred on the call itself, so nothing is pushed below the shuffle
+    assert _evaluations(spark, ex.run_once_direct_sql_example()) == 1
+
+
+def test_a_view_holding_the_call_evaluates_it_twice(spark, rasters_view):
+    spark.sql(
+        "CREATE OR REPLACE TEMP VIEW cells_view AS "
+        "SELECT gbx_rst_h3_rastertogrid_partial(tile, 7) AS cells "
+        "FROM (SELECT /*+ REPARTITION(64, path) */ path, tile FROM rasters)"
+    )
+    sql = "SELECT c.band, c.cellid, c.count FROM cells_view LATERAL VIEW inline(cells) c"
+    assert _evaluations(spark, sql) == 2

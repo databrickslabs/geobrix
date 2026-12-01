@@ -2961,9 +2961,9 @@ SELECT t.band, t.cellid, t.sum / t.count AS avg, t.max - t.min AS spread
 FROM rasters r LATERAL VIEW inline(gbx_rst_h3_rastertogrid_partial(r.tile, 7)) t
 ```
 
-After a `repartition`, write `LATERAL VIEW OUTER inline(...)` and filter with `WHERE c.cellid IS NOT NULL`.
-Plain `LATERAL VIEW inline(...)` lets Spark infer a `size(...) > 0` filter and push it below the shuffle.
-The GeoBrix function then runs twice, once before the shuffle in one task per input. `OUTER` stops that.
+A call held in a subquery, CTE or view after a `repartition` can run twice when `LATERAL VIEW inline(...)` reads its column.
+Spark infers a `size(...) > 0` filter and pushes it below the shuffle. Write `LATERAL VIEW OUTER inline(...)` and filter with `WHERE c.cellid IS NOT NULL` to run it once.
+A call written directly inside `inline(...)`, as below, runs once either way.
 See [Run a function once after a shuffle](./grid-raster-tessellation.mdx#run-once-after-a-shuffle).
 
 ```sql

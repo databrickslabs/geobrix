@@ -233,7 +233,10 @@ def test_the_arrow_form_of_the_udf_gets_the_function_that_returns_columns(
     built = []
     real = _transport._list_of_structs
     monkeypatch.setattr(
-        _transport, "_list_of_structs", lambda r, t: built.append(r) or real(r, t)
+        _transport,
+        "_list_of_structs",
+        lambda r, t: built.append(list(r))
+        or real(r, t),  # a copy: the build consumes the list
     )
     udf = functions._build_h3_rastertogrid_partial_udf(None)
     tile = _serde.build_tile(_tif(), "GTiff")

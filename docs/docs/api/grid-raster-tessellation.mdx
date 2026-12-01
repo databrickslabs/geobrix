@@ -5,6 +5,8 @@ title: Grid Raster Tessellation
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import runOnceCode from '!!raw-loader!../../tests/python/api/grid_run_once_sql.py';
 
 # Grid Raster Tessellation
 
@@ -73,16 +75,33 @@ One tie-break rule applies uniformly across H3, quadbin, BNG, and custom grids: 
 
 ### Run a function once after a shuffle {#run-once-after-a-shuffle}
 
-Plain `LATERAL VIEW inline(<table function>) c` after a `repartition` lets Spark infer a `size(...) > 0` filter. Spark pushes that filter below the shuffle.
-The GeoBrix function then runs twice, once before the shuffle in one task per input.
+A subquery, CTE or view can hold the call of a GeoBrix function after a `repartition`, with `LATERAL VIEW inline(...)` reading its column. Spark then infers a `size(...) > 0` filter and pushes it below the shuffle.
+The function runs twice, once before the shuffle in one task per input.
+Two forms run it once. Both return the same rows.
+
 Write `LATERAL VIEW OUTER inline(...) c` and add `WHERE c.cellid IS NOT NULL`:
 
-```sql
-SELECT c.band, c.cellid, c.count
-FROM (SELECT /*+ REPARTITION(64, path) */ path, tile FROM rasters) r
-LATERAL VIEW OUTER inline(gbx_rst_h3_rastertogrid_partial(r.tile, 7)) c
-WHERE c.cellid IS NOT NULL
-```
+<CodeFromTest
+  language="sql"
+  title="OUTER and a NULL filter"
+  source="docs/tests/python/api/grid_run_once_sql.py"
+  testFile="docs/tests/python/api/test_grid_run_once_sql.py"
+  functionName="run_once_outer_sql_example"
+  outputConstant="run_once_outer_sql_example_output"
+  code={runOnceCode}
+/>
+
+Or wrap the call in a struct, and inline the struct's field. It needs no `OUTER` and no filter:
+
+<CodeFromTest
+  language="sql"
+  title="A struct around the call"
+  source="docs/tests/python/api/grid_run_once_sql.py"
+  testFile="docs/tests/python/api/test_grid_run_once_sql.py"
+  functionName="run_once_struct_sql_example"
+  outputConstant="run_once_struct_sql_example_output"
+  code={runOnceCode}
+/>
 
 See also [`rst_h3_rastertogrid_partial`](./raster-functions.mdx#rst_h3_rastertogrid_partial).
 

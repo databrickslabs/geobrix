@@ -19,6 +19,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - **Six sources, one Volume.** `StageIvDownloader`, `GridmetDownloader`, `NclimgridDownloader`, `GraceDaDownloader`, `HlsDownloader` and `CsbDownloader` stage the files for the AOI and `SEASONS`.
 - **Idempotent.** Each file is read-checked. Valid files stay on a re-run, and `repair()` re-fetches only the broken ones.
 - **One CSB download.** The national CSB zip (2018-2025) is fetched once and clipped to Iowa. The Iowa file holds 628,672 polys.
+- **Imagery up front.** Three figures from the HLS scenes on the Volume: NDVI and the Fmask cloud mask of one scene, and the footprint of every scene over the AOI.
 
 ### 02 — Fit a resolution
 
@@ -70,7 +71,9 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - **No field-cell tables.** Each field is cut in EPSG:5070 into an interior and a 20 m band, inside the 10 m setback. The interior is tessellated at each dataset resolution with `h3_tessellateaswkb`, and a chip weighs its area in res-13 cells. The band is filled with res-13 cells and linked with the builder notebook 05 uses.
 - **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA. It is 8.5e-4 for the precipitation anomaly and `ndvi_aug_mean`. Per-scene NDVI stays within 2.9e-3.
 - **Your own fields.** Set `FIELDS_TABLE` to a table with `field_id`, `season` and `field_poly`. The output is `h3_field_scores_otf`, with the blended columns plus `n_interior_cells`, `n_band_cells` and `method`.
+- **One field, explained.** A map of one field shows its setback line, interior chips and band cells with their edge weights, over one August NDVI scene.
 - **Weight check.** The interior is checked exactly. The band is checked against a bound that grows with its boundary.
+- **A field-scores map.** The last cell writes the August NDVI scores to a PMTiles archive with `gbx_st_asmvt_pyramid` and the `pmtiles_gbx` writer, and draws them as a choropleth.
 - **Stale guard.** It compares `(field_id, season)` keys only. If you edit polygons and keep their ids, set `FORCE_REBUILD = True`.
 - **Measured.** All Iowa corn for 2023, 270,033 fields, scored in 36 minutes on Serverless environment 6, into 10,413,216 rows (0.249 GB). The notebook 03 write of 4.7 billion rows took 28 minutes.
 

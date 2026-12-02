@@ -24,6 +24,12 @@ Each entry says what is different in 0.6.1 and what to do. A refusal carries a m
   - To migrate, add a CF grid mapping variable. Or read the file in vector mode when it has 2-D `lat` / `lon`.
 - **Vector mode refuses a projected grid with no 2-D `lat` / `lon`.** It used to give no rows.
 
+## Visualization {#vizx}
+
+- **[`plot_pmtiles`](../../api/vizx-pmtiles.mdx) and `pmtiles_layer` refuse `style=`.**
+  - It never changed the map, and it now raises a `ValueError`.
+  - To migrate, drop it. To colour a vector archive by a tile property, pass `column`, `cmap`, `vmin` and `vmax`.
+
 ## Raster functions {#raster}
 
 ### A partial H3 call over the output cap {#partial-cap}

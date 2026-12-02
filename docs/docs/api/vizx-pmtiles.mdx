@@ -44,7 +44,8 @@ Parse a `.pmtiles` archive header and count tiles. `path` is a filesystem path (
 
 ```python
 plot_pmtiles(
-    path_or_bytes, *, max_embed_mb=None, fallback=True, style=None, **map_kwargs
+    path_or_bytes, *, max_embed_mb=None, fallback=True, interactive_fit="downzoom",
+    column=None, cmap="viridis", vmin=None, vmax=None, label=None, **map_kwargs
 )
 ```
 
@@ -52,7 +53,7 @@ Render a `.pmtiles` archive inline in a Databricks or Jupyter notebook.
 
 **Interactive path (default):** when the archive fits within `max_embed_mb` (base64-inflated size), builds a self-contained MapLibre GL JS + pmtiles.js page. The archive is embedded inline as an in-browser `FileSource`. No tile server, no remote range requests. Vector (MVT) archives render as a vector layer; raster archives (PNG/JPEG/WebP/AVIF) render as a raster layer — auto-detected from the archive header.
 
-**Static fallback:** when the embedded archive would exceed `max_embed_mb` and `fallback=True` (the default), decodes tiles on the driver instead. Raster archives go to `plot_raster`. Vector archives decode MVT to geometries and go to `plot_static` over a contextily basemap. Pass `max_embed_mb=0` to always take the static path (useful for GitHub-renderable notebooks where interactive HTML renders blank).
+**Static fallback:** when the embedded archive would exceed `max_embed_mb` and `fallback=True` (the default), decodes tiles on the driver instead. Raster archives are mosaicked from the finest zoom that fits a tile budget. Vector archives decode MVT to geometries at one zoom and go to `plot_static` over a contextily basemap. Pass `max_embed_mb=0` to always take the static path (useful for GitHub-renderable notebooks where interactive HTML renders blank).
 
 **Parameters:**
 
@@ -61,8 +62,14 @@ Render a `.pmtiles` archive inline in a Databricks or Jupyter notebook.
 | `path_or_bytes` | `str` or `bytes` | — | Path to a `.pmtiles` file (Volume/DBFS scheme stripped) or the archive bytes. |
 | `max_embed_mb` | `float \| None` | `None` | Embed budget in MB. `None` (default) resolves to ~3 MB, or ~6 MB when `vizx` raises the notebook cell-output cap to its max. Exceeding it triggers the static fallback; `0` forces the static path. See the note below on the notebook ceiling. |
 | `fallback` | `bool` | `True` | When `False`, raise instead of falling back to the static render. |
-| `style` | `dict` or `None` | `None` | Override the auto-generated MapLibre style on the interactive path. |
-| `**map_kwargs` | | | On the static fallback, forwarded to the matching static plotter: `plot_raster` for raster archives (PNG/JPEG/WebP/AVIF) or `plot_static` for vector archives (MVT). Must be keyword arguments valid for that plotter — e.g. `basemap`, `column`, `cmap`, `title`, `fig_w`/`fig_h` for `plot_static`; an unrecognised keyword raises `TypeError`. Ignored on the interactive path. |
+| `interactive_fit` | `str` or `None` | `"downzoom"` | How to fit a large archive to the embed budget: drop the densest zooms (`"downzoom"`), or none (`None`). |
+| `column` | `str` or `None` | `None` | A numeric tile property of a vector archive. The fill follows it through `cmap`, on the interactive map and in the static fallback. `None` draws one colour per source-layer. |
+| `cmap` | `str` | `"viridis"` | The matplotlib colormap of `column`. |
+| `vmin` / `vmax` | `float` or `None` | `None` | The range of the colour ramp. Default: the 2nd to 98th percentile of `column`, read from the archive at one zoom. A remote `https://` archive needs both. |
+| `label` | `str` or `None` | `None` | The legend title of the ramp. Default: `column`. |
+| `**map_kwargs` | | | Map options forwarded to `plot_interactive`: `basemap`, `center`, `zoom`, `emphasis`, `debug_mode`. |
+
+`style` is no longer accepted. It never changed the map. Passing it raises a `ValueError` with a `Fix:` that names `column`, `cmap`, `vmin` and `vmax`.
 
 The interactive page pins CDN versions for reproducibility: MapLibre GL JS 4.7.1 and pmtiles.js 3.2.1.
 
@@ -93,6 +100,23 @@ plot_pmtiles("/Volumes/main/my_schema/my_vol/big.pmtiles", interactive_fit="down
 # Or stream full detail from an https:// URL — zero embed cost, always interactive
 plot_interactive([pmtiles_layer("https://example.com/big.pmtiles")])
 ```
+
+### Colour a vector archive by a property
+
+`column` makes a choropleth on the interactive map and in the static fallback. The static fallback reads the finest zoom of the archive with at most 256 tiles. It draws each feature that has the property, and skips the rest.
+
+<CodeFromTest
+  code={vizxViewers}
+  language="python"
+  title="Colour a vector archive by a tile property"
+  source="docs/tests/python/api/vizx_viewers.py"
+  testFile="docs/tests/python/api/test_vizx_viewers.py"
+  functionName="plot_pmtiles_choropleth_example"
+/>
+
+- **A property that is not in the archive** raises a `ValueError` that lists the properties it has.
+- **A raster archive** refuses `column`.
+- **`column` and `color`** cannot be combined.
 
 ## `plot_cog`
 

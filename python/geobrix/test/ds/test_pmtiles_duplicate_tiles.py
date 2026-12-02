@@ -83,7 +83,7 @@ def test_stream_sorted_merges_gzipped_mvt_and_keeps_gzip(tmp_path):
             (3, 2, 4, gzip.compress(_mvt_tile([2], x0=300))),
         ],
     )
-    (_tid, blob), = list(_shard.stream_sorted(entries))
+    ((_tid, blob),) = list(_shard.stream_sorted(entries))
     assert blob[:2] == b"\x1f\x8b"
     assert _ids(_decode(gzip.decompress(blob))) == [1, 2]
 
@@ -121,6 +121,7 @@ def test_writer_merges_duplicate_mvt_tiles(spark, tmp_path, shard_zoom):
     df.write.format("pmtiles_gbx").mode("overwrite").option(
         "shardZoom", shard_zoom
     ).save(out)
+
     def shard(x):
         if shard_zoom == "0":
             return out if os.path.isfile(out) else out + ".pmtiles"
@@ -151,5 +152,9 @@ def test_merge_keeps_each_layers_extent():
     merged = _decode(merge_mvt_blobs([small(1), small(2)]))
     assert merged["bldg"]["extent"] == 512
     assert _ids(merged) == [1, 2]
-    xs = [c[0] for f in merged["bldg"]["features"] for c in f["geometry"]["coordinates"][0]]
+    xs = [
+        c[0]
+        for f in merged["bldg"]["features"]
+        for c in f["geometry"]["coordinates"][0]
+    ]
     assert max(xs) == 60  # not rescaled to the 4096 default

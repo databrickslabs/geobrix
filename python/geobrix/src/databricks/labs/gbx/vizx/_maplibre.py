@@ -22,6 +22,7 @@ Dispatch by ``layer.kind``:
 from __future__ import annotations
 
 import base64
+import dataclasses
 import io
 import json
 import warnings as _warnings
@@ -556,7 +557,7 @@ def _simplify_layer(layer, spec: dict, max_embed_mb: float):
         from databricks.labs.gbx.vizx._pmtiles_autofit import autofit_archive
 
         reduced, _report = autofit_archive(raw, max_embed_mb=max_embed_mb)
-        return _pmtiles_layer(reduced, label=layer.label)
+        return dataclasses.replace(layer, data=reduced)
     else:
         # vector/grid/raster layer carrying SOURCE data.
         # For vector/grid, extract the GeoDataFrame; for raster, pass layer.data directly.
@@ -606,7 +607,7 @@ def _decode_pmtiles_for_static(layer) -> "Layer":
     """
     from databricks.labs.gbx.pmtiles import pmtiles_info
     from databricks.labs.gbx.pmtiles._directory import iter_tiles
-    from databricks.labs.gbx.vizx._layers import raster_layer, vector_layer
+    from databricks.labs.gbx.vizx._layers import Layer, raster_layer, vector_layer
     from databricks.labs.gbx.vizx._pmtiles import (
         _decode_mvt_to_geoms,
         _is_raster_type,
@@ -625,6 +626,33 @@ def _decode_pmtiles_for_static(layer) -> "Layer":
         )
 
     info = pmtiles_info(raw)
+    if _is_raster_type(info["tile_type"]) and layer.column is not None:
+        raise ValueError(
+            f"plot_pmtiles: column={layer.column!r} colours a vector archive, and this "
+            "one holds raster tiles. Fix: drop column=, or pass a vector (MVT) archive."
+        )
+    if layer.column is not None:
+        # A choropleth: the finest zoom within the tile budget, one value per feature,
+        # drawn through the layer's cmap over [vmin, vmax] (default: 2nd-98th percentile).
+        import geopandas as gpd
+
+        from databricks.labs.gbx.vizx._pmtiles import _column_range, _decode_column
+
+        geoms, values, _zoom = _decode_column(raw, layer.column)
+        lo, hi = _column_range(values, layer.vmin, layer.vmax)
+        gdf = gpd.GeoDataFrame({layer.column: values}, geometry=geoms, crs=4326)
+        # Built as a Layer: the static renderer reads vmin / vmax, vector_layer takes none
+        # (the interactive vector renderer does not honour them).
+        return Layer(
+            "vector",
+            gdf,
+            column=layer.column,
+            cmap=layer.cmap,
+            vmin=lo,
+            vmax=hi,
+            opacity=layer.opacity,
+            label=layer.label,
+        )
     if _is_raster_type(info["tile_type"]):
         # Build an overview image from the FINEST zoom that fits a tile budget: web-map
         # tiles are images (PNG/JPEG/WEBP, possibly gzip-wrapped), NOT georeferenced
@@ -988,7 +1016,6 @@ def _autofit_pmtiles_layer(layer, per_pmtiles_mb: float):
     raw = _pmtiles_raw_bytes(layer)
     if raw is None or len(raw) * _BASE64_INFLATION <= per_pmtiles_mb * 1_048_576:
         return layer, False
-    from databricks.labs.gbx.vizx._layers import pmtiles_layer as _pml
     from databricks.labs.gbx.vizx._pmtiles_autofit import autofit_archive
 
     try:
@@ -997,7 +1024,7 @@ def _autofit_pmtiles_layer(layer, per_pmtiles_mb: float):
         return layer, False
     if not report["dropped_zooms"]:
         return layer, False
-    return _pml(reduced, label=getattr(layer, "label", None)), True
+    return dataclasses.replace(layer, data=reduced), True
 
 
 def _warn_static_fallback(max_embed_mb, text, warn_msgs) -> None:
@@ -1915,6 +1942,59 @@ def _raster_tile_px(info: dict) -> int:
     return 256
 
 
+def _property_ramp(column, cmap, vmin, vmax, n=9):
+    """A MapLibre colour expression over a numeric tile property, plus its legend.
+
+    ``n`` stops of ``cmap`` evenly spaced from ``vmin`` to ``vmax`` (MapLibre clamps
+    beyond them); a feature whose property is not a number takes a neutral grey.
+    """
+    import matplotlib
+    import matplotlib.colors as mcolors
+
+    cm = matplotlib.colormaps[cmap]
+    colors = [mcolors.to_hex(cm(i / (n - 1))) for i in range(n)]
+    stops: list = []
+    for i, c in enumerate(colors):
+        stops += [vmin + (vmax - vmin) * i / (n - 1), c]
+    expr = [
+        "case",
+        ["==", ["typeof", ["get", column]], "number"],
+        ["interpolate", ["linear"], ["number", ["get", column]], *stops],
+        "#cccccc",
+    ]
+    return expr, colors
+
+
+def _pmtiles_ramp(layer, info):
+    """The colour expression + legend of a vector PMTiles layer coloured by ``layer.column``.
+
+    The range comes from ``layer.vmin`` / ``layer.vmax``, the missing bound from the
+    archive's tiles (one zoom). A remote archive has no bytes to read, so it needs both.
+    """
+    from databricks.labs.gbx.vizx._pmtiles import _column_range, _decode_column
+
+    raw = info.get("bytes")
+    if raw is None:
+        if layer.vmin is None or layer.vmax is None:
+            raise ValueError(
+                f"plot_pmtiles: column={layer.column!r} on a remote archive needs "
+                "both vmin and vmax, as there are no tile bytes to read the range from. "
+                "Fix: pass vmin= and vmax=, or open the archive from a path or bytes."
+            )
+        lo, hi = float(layer.vmin), float(layer.vmax)
+    else:
+        _, values, _ = _decode_column(raw, layer.column)
+        lo, hi = _column_range(values, layer.vmin, layer.vmax)
+    expr, colors = _property_ramp(layer.column, layer.cmap, lo, hi)
+    legend = {
+        "label": str(layer.label or layer.column),
+        "vmin": lo,
+        "vmax": hi,
+        "stops": colors,
+    }
+    return expr, legend
+
+
 def _pmtiles(layer, idx: int) -> tuple[dict, list[dict], int]:
     sid = f"gbx{idx}"
     info = _resolve_pmtiles_bytes_or_url(layer)
@@ -1948,6 +2028,15 @@ def _pmtiles(layer, idx: int) -> tuple[dict, list[dict], int]:
         src[sid]["maxzoom"] = int(info["max_zoom"])
     # Sidecar consumed (and popped) by the HTML builder.
     src[sid]["_gbx_pmtiles"] = info
+
+    if is_raster and layer.column is not None:
+        raise ValueError(
+            f"plot_pmtiles: column={layer.column!r} colours a vector archive, and this "
+            "one holds raster tiles. Fix: drop column=, or pass a vector (MVT) archive."
+        )
+    ramp = ramp_legend = None
+    if not is_raster and layer.column is not None:
+        ramp, ramp_legend = _pmtiles_ramp(layer, info)
 
     if is_raster:
         user_opacity = layer.opacity is not None
@@ -1983,8 +2072,9 @@ def _pmtiles(layer, idx: int) -> tuple[dict, list[dict], int]:
         layers = []
         legend_items: list[dict] = []
         for li, sl in enumerate(vector_names):
-            col = layer.color or _VECTOR_PALETTE[li % len(_VECTOR_PALETTE)]
-            legend_items.append({"label": sl, "color": col})
+            col = ramp or layer.color or _VECTOR_PALETTE[li % len(_VECTOR_PALETTE)]
+            if ramp is None:
+                legend_items.append({"label": sl, "color": col})
             fill_pending = ([] if user_opacity else ["fill-opacity"]) + [
                 "fill-outline-color"
             ]
@@ -2026,8 +2116,8 @@ def _pmtiles(layer, idx: int) -> tuple[dict, list[dict], int]:
                         False,
                         True,
                     ],
-                    "paint": {"line-color": col, "line-width": 1.4},
-                    _GBX_EMPHASIS: ["line-width"],
+                    "paint": {"line-color": col, "line-width": 0.5 if ramp else 1.4},
+                    _GBX_EMPHASIS: [] if ramp else ["line-width"],
                 }
             )
             layers.append(
@@ -2054,7 +2144,9 @@ def _pmtiles(layer, idx: int) -> tuple[dict, list[dict], int]:
             )
         # Categorical legend (color swatch -> source-layer name) so a multi-layer
         # archive is legible without guessing which color is which layer.
-        if legend_items:
+        if ramp is not None:
+            src[sid]["_gbx_legend"] = ramp_legend
+        elif legend_items:
             src[sid]["_gbx_legend"] = {"label": layer.label, "items": legend_items}
 
     embed_bytes = len(info["bytes"]) if info["mode"] == "embed" else 0

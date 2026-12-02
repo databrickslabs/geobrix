@@ -336,6 +336,18 @@ def _draw_point_cloud(lyr, ax, legend):
             )
 
 
+def _ramp_kwargs(lyr, legend):
+    """The geopandas ``vmin`` / ``vmax`` / colorbar title of a layer with a colour range."""
+    out = {}
+    if lyr.vmin is not None:
+        out["vmin"] = lyr.vmin
+    if lyr.vmax is not None:
+        out["vmax"] = lyr.vmax
+    if legend and lyr.label and lyr.vmin is not None:  # a numeric ramp: title its bar
+        out["legend_kwds"] = {"label": lyr.label, "shrink": 0.7}
+    return out
+
+
 def _draw_one_layer(
     lyr,
     ax,
@@ -390,6 +402,7 @@ def _draw_one_layer(
         if lyr.column is not None:
             kwargs["column"] = lyr.column
             kwargs["legend"] = legend
+            kwargs.update(_ramp_kwargs(lyr, legend))
         # Line width: explicit lyr.width wins; else the emphasis bump (bolder for
         # lines, a thin outline for polygons in data mode).
         if lyr.width is not None:

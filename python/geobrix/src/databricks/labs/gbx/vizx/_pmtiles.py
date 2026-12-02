@@ -67,32 +67,99 @@ def _decode_mvt_to_geoms(payload: bytes, z: int, x: int, y: int):
     """Decode one MVT tile to (shapely_geom, props) pairs in WGS-84 (EPSG:4326).
 
     MVT features are tile-local pixel coords [0, extent] with the NW origin
-    (y down), matching what pyvx writes; invert that transform back to lon/lat
-    using the same tile-bounds math.
+    (y down), matching what pyvx writes. Decode y-down (``mvt.decode`` defaults to
+    y-up, which mirrors every tile) and invert the tile transform: x is linear in
+    longitude, y follows Web Mercator, as in ``pyvx._mvt._to_tile_local``.
     """
     import mapbox_vector_tile as mvt
+    import numpy as np
+    import shapely
     from shapely.geometry import shape
-    from shapely.ops import transform
 
-    from databricks.labs.gbx.pyvx._mvt import _tile_bounds
-
-    decoded = mvt.decode(_maybe_gunzip(payload))
+    decoded = mvt.decode(_maybe_gunzip(payload), default_options={"y_coord_down": True})
+    n = 2.0**z
     out = []
     for layer in decoded.values():
+        feats = layer.get("features", [])
+        if not feats:
+            continue
         extent = layer.get("extent", 4096)
-        minx, miny, maxx, maxy = _tile_bounds(z, x, y)
-        sx = (maxx - minx) / extent
-        sy = (maxy - miny) / extent
 
-        def _to_lonlat(px, py, zc=None, _minx=minx, _maxy=maxy, _sx=sx, _sy=sy):
-            return (_minx + px * _sx, _maxy - py * _sy)
+        def _to_lonlat(c, extent=extent):
+            fx = (x + c[:, 0] / extent) / n
+            fy = (y + c[:, 1] / extent) / n
+            lat = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * fy))))
+            return np.column_stack((fx * 360.0 - 180.0, lat))
 
-        for feat in layer.get("features", []):
-            geom = shape(feat["geometry"])
-            if geom.is_empty:
-                continue
-            out.append((transform(_to_lonlat, geom), feat.get("properties", {})))
+        geoms = shapely.transform(
+            np.array([shape(f["geometry"]) for f in feats], dtype=object), _to_lonlat
+        )
+        for g, f in zip(geoms, feats):
+            if not g.is_empty:
+                out.append((g, f.get("properties", {})))
     return out
+
+
+# A choropleth reads one zoom: the finest one whose tile count stays within this budget.
+_COLUMN_MAX_TILES = 256
+
+
+def _decode_column(raw: bytes, column: str, max_tiles: int = _COLUMN_MAX_TILES):
+    """The features of one vector archive zoom that carry ``column``.
+
+    Returns ``(geoms, values, zoom)``: the finest zoom with at most ``max_tiles``
+    tiles (the coarsest when every zoom is over), the lon/lat geometries and the
+    float values of ``column``. A feature without the property is left out. Raises
+    ``ValueError`` with a ``Fix:`` when no feature carries it, naming the properties
+    the archive does have.
+    """
+    from collections import Counter
+
+    from databricks.labs.gbx.pmtiles._directory import iter_tiles
+
+    counts = Counter(z for (z, _x, _y), _p in iter_tiles(raw))
+    if not counts:
+        raise ValueError("plot_pmtiles: the archive holds no tiles.")
+    zoom = max([z for z, n in counts.items() if n <= max_tiles] or [min(counts)])
+    geoms, values, seen = [], [], set()
+    for (z, x, y), payload in iter_tiles(raw):
+        if z != zoom:
+            continue
+        for geom, props in _decode_mvt_to_geoms(payload, z, x, y):
+            seen.update(props)
+            v = props.get(column)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                geoms.append(geom)
+                values.append(float(v))
+    if not values:
+        have = ", ".join(sorted(seen)[:20]) or "none"
+        raise ValueError(
+            f"plot_pmtiles: no numeric tile property {column!r} at zoom {zoom}. "
+            f"Fix: pass column= one of the archive's properties ({have})."
+        )
+    return geoms, values, zoom
+
+
+def _column_range(values, vmin=None, vmax=None):
+    """``(vmin, vmax)`` of a colour ramp: the given bounds, else the 2nd / 98th percentile."""
+    import numpy as np
+
+    lo, hi = np.percentile(values, [2, 98])
+    lo = float(vmin) if vmin is not None else float(lo)
+    hi = float(vmax) if vmax is not None else float(hi)
+    if not lo < hi:
+        # A constant column, or a bound beyond the percentile: fall back to the data range.
+        lo = float(vmin) if vmin is not None else float(min(values))
+        hi = float(vmax) if vmax is not None else float(max(values))
+    if not lo < hi:
+        if vmin is None and vmax is None:  # one value: centre it on the ramp
+            lo, hi = lo - 0.5, hi + 0.5
+        else:
+            raise ValueError(
+                f"plot_pmtiles: vmin={vmin!r}, vmax={vmax!r} leave an empty colour range "
+                f"over values {min(values)} to {max(values)}. Fix: pass vmin below vmax."
+            )
+    return lo, hi
 
 
 def plot_pmtiles(
@@ -102,6 +169,11 @@ def plot_pmtiles(
     set_cell_max_output=True,
     fallback=True,
     interactive_fit="downzoom",
+    column=None,
+    cmap="viridis",
+    vmin=None,
+    vmax=None,
+    label=None,
     style=None,
     debug_mode=1,
     emphasis="blend",
@@ -111,9 +183,15 @@ def plot_pmtiles(
 
     Thin delegator to :func:`~databricks.labs.gbx.vizx._interactive.plot_interactive`
     with a single :func:`~databricks.labs.gbx.vizx._layers.pmtiles_layer` wrapping
-    the archive. The ``style`` kwarg is forwarded to ``pmtiles_layer``; remaining
-    ``**kw`` (``basemap``, ``center``, ``zoom``, etc.) are forwarded to
-    ``plot_interactive``.
+    the archive; remaining ``**kw`` (``basemap``, ``center``, ``zoom``, etc.) are
+    forwarded to ``plot_interactive``.
+
+    A vector archive is one colour per source-layer unless ``column`` names a numeric
+    tile property: the fill then follows it through ``cmap`` between ``vmin`` and
+    ``vmax`` (default: the 2nd to 98th percentile of the property, read at one zoom),
+    in the MapLibre layer and in the static fallback alike. ``label`` titles the legend.
+    ``style`` is refused (it never had an effect); see
+    :func:`~databricks.labs.gbx.vizx._layers.pmtiles_layer`.
 
     Interactive path (default, when the archive fits within ``max_embed_mb``):
     a MapLibre GL JS page with the archive base64-embedded — no tile server, no
@@ -163,9 +241,23 @@ def plot_pmtiles(
             "URL for full detail at zero embed cost, or pre-shard your data."
         )
 
+    import dataclasses
+
     from databricks.labs.gbx.vizx._interactive import plot_interactive
     from databricks.labs.gbx.vizx._layers import pmtiles_layer
     from databricks.labs.gbx.vizx._maplibre import _emit, _resolve_embed_budget
+
+    # Build (and so validate) the layer before any work: a refused style / column / range
+    # must not cost an autofit pass.
+    layer = pmtiles_layer(
+        path_or_bytes,
+        column=column,
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
+        label=label,
+        style=style,
+    )
 
     # Resolve the embed budget up front so the downzoom autofit + the audit all use
     # the same value (6 MB when set_cell_max_output raises the cap, else 3 MB).
@@ -194,7 +286,7 @@ def plot_pmtiles(
         archive = reduced
 
     return plot_interactive(
-        [pmtiles_layer(archive, style=style)],
+        [dataclasses.replace(layer, data=archive)],
         max_embed_mb=max_embed_mb,
         set_cell_max_output=set_cell_max_output,
         fallback=fallback,

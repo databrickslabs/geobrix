@@ -32,7 +32,9 @@ def test_the_input_is_valid_and_plain_simplify_breaks_it():
 
 
 def test_kernel_result_is_valid_and_keeps_the_shell():
-    out = shapely.from_wkb(_cleaning.st_simplifypreservetopology(_wkb(HOLED), TOLERANCE))
+    out = shapely.from_wkb(
+        _cleaning.st_simplifypreservetopology(_wkb(HOLED), TOLERANCE)
+    )
     assert out.is_valid, shapely.is_valid_reason(out)
     assert shapely.normalize(out).equals_exact(
         shapely.normalize(shapely.from_wkt(SHELL_TRIANGLE)), 1e-9
@@ -93,7 +95,10 @@ def test_noisy_polygons_with_holes_stay_valid_at_every_tolerance():
         ang = np.sort(rng.uniform(0, 2 * np.pi, n))
         rr = r * (1 + jit * rng.uniform(-1, 1, n))
         return [
-            (round((cx + a * np.cos(t)) / snap) * snap, round((cy + a * np.sin(t)) / snap) * snap)
+            (
+                round((cx + a * np.cos(t)) / snap) * snap,
+                round((cy + a * np.sin(t)) / snap) * snap,
+            )
             for a, t in zip(rr, ang)
         ]
 
@@ -102,9 +107,17 @@ def test_noisy_polygons_with_holes_stay_valid_at_every_tolerance():
         for _h in range(int(rng.integers(1, 6))):
             a, d = rng.uniform(0, 2 * np.pi), rng.uniform(0.2, 0.95) * 10
             holes.append(
-                blob(d * np.cos(a), d * np.sin(a), rng.uniform(0.5, 3), int(rng.integers(6, 30)), 0.5)
+                blob(
+                    d * np.cos(a),
+                    d * np.sin(a),
+                    rng.uniform(0.5, 3),
+                    int(rng.integers(6, 30)),
+                    0.5,
+                )
             )
         poly = shapely.Polygon(blob(0, 0, 10, int(rng.integers(20, 100)), 0.3), holes)
         for tol in (0.3, 3.0, 30.0):
-            out = shapely.from_wkb(_cleaning.st_simplifypreservetopology(shapely.to_wkb(poly), tol))
+            out = shapely.from_wkb(
+                _cleaning.st_simplifypreservetopology(shapely.to_wkb(poly), tol)
+            )
             assert out.is_valid, (poly.wkt, tol, shapely.is_valid_reason(out))

@@ -24,6 +24,8 @@ class Layer:
     fill: bool = True
     band: Optional[int] = None
     style: Optional[dict] = None
+    vmin: Optional[float] = None
+    vmax: Optional[float] = None
     simplify: Optional[dict] = None
     label: Optional[str] = None
     max_points: Optional[int] = None
@@ -159,7 +161,17 @@ def grid_layer(
 
 
 def pmtiles_layer(
-    data, *, style=None, simplify=None, label=None, opacity=None, color=None
+    data,
+    *,
+    column=None,
+    cmap="viridis",
+    vmin=None,
+    vmax=None,
+    style=None,
+    simplify=None,
+    label=None,
+    opacity=None,
+    color=None,
 ):
     """A PMTiles layer (raster or vector, auto-detected from the archive tile type).
 
@@ -167,11 +179,44 @@ def pmtiles_layer(
     ``color`` sets the fill-color for vector tiles. Both default to None → the tier's
     standard defaults (raster-opacity 1.0; vector fill from ``emphasis``). Use a low
     ``opacity`` to make a PMTiles layer a muted underlay/context in a multi-layer overlay.
+
+    A vector archive can be a choropleth: ``column`` names a numeric tile property and
+    ``cmap`` the colormap that colours it between ``vmin`` and ``vmax`` (default: the 2nd
+    to 98th percentile of the property, read from the archive at one zoom). ``label``
+    titles the legend. ``column`` cannot combine with ``color``. A remote ``https://``
+    archive has no bytes to read, so it needs both ``vmin`` and ``vmax``.
+
+    ``style`` is refused: it never had an effect. Use ``column`` / ``cmap`` / ``vmin`` /
+    ``vmax`` / ``color`` / ``opacity``.
     """
+    if style is not None:
+        raise ValueError(
+            "pmtiles_layer: style= is not supported. Fix: colour a vector archive by a "
+            "tile property with column=, cmap=, vmin= and vmax=, or set color= / "
+            "opacity=."
+        )
+    if column is None:
+        if vmin is not None or vmax is not None:
+            raise ValueError(
+                "pmtiles_layer: vmin= / vmax= set the range of a property colour ramp. "
+                "Fix: pass column= (the tile property to colour by), or drop them."
+            )
+    else:
+        if color is not None:
+            raise ValueError(
+                "pmtiles_layer: column= and color= both set the fill. Fix: pass one."
+            )
+        if vmin is not None and vmax is not None and not vmin < vmax:
+            raise ValueError(
+                f"pmtiles_layer: vmin must be below vmax; got vmin={vmin!r}, vmax={vmax!r}."
+            )
     return Layer(
         "pmtiles",
         data,
-        style=style,
+        column=column,
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
         simplify=simplify,
         label=label,
         opacity=opacity,

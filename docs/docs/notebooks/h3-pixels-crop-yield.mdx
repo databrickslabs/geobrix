@@ -41,15 +41,21 @@ Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 mo
 - Download Stage IV, the 2006-2020 precipitation normals, gridMET wind, GRACE-DA, HLS and CSB for the area and seasons.
 - A re-run keeps valid files and fetches only missing or broken ones.
 - The national CSB zip is fetched once and clipped to Iowa.
+- For field detection it also stages Sentinel-2 L2A scenes from Earth Search, which needs no login.
+  Each MGRS tile gets its least cloudy scene near planting and near harvest, with the next scene as a fallback. The `sentinel2_scenes` table records each scene and its `dn_offset`.
+- It also stages the published Fields of The World (FTW) second-edition GeoParquet for the UTM zones of the area. The clip to the area happens when the file is read.
 
-The notebook ends with three figures from the HLS scenes already on the Volume. Nothing is downloaded again.
-The series downloads only red, NIR and Fmask, so the figures show NDVI and the cloud mask, not true colour.
+The notebook ends with four figures. Three come from the HLS scenes already on the Volume, so nothing is downloaded again.
+The series downloads only red, NIR and Fmask from HLS, so those figures show NDVI and the cloud mask.
+The fourth figure is true colour from one Sentinel-2 scene.
 
 ![NDVI of one Sentinel-2 scene over Story and Boone counties. The cloud pixels that the series masks are grey.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-ndvi.png)
 
 ![The Fmask of the same scene, in four classes: fill, clear, cloud and shadow.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-fmask.png)
 
 ![Footprints of the 33 downloaded HLS scenes, orange for Landsat and blue for Sentinel-2.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-footprints.png)
+
+![Sentinel-2 true colour over Story and Boone counties, from the red, green and blue bands with a percentile stretch.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-truecolour.png)
 
 ### 02 — Fit a resolution
 

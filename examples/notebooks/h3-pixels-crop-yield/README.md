@@ -84,7 +84,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 | File | Purpose | Output tables |
 |---|---|---|
 | `config_nb.ipynb` | Shared setup. Installs the wheel, registers GeoBrix, holds the USER SETTINGS, the Volume tree, the downloaders and the helpers. Run through `%run ./config_nb`. | none |
-| `01_download.ipynb` | Stages every dataset for the AOI and `SEASONS`. | `downloads` |
+| `01_download.ipynb` | Stages every dataset for the AOI and `SEASONS`, plus the Sentinel-2 scene pairs and the published FTW fields for field detection. | `downloads`, `sentinel2_scenes` |
 | `02_fit_resolution.ipynb` | Fits an H3 resolution per dataset. | `dataset_resolutions` |
 | `03_datasets_to_h3.ipynb` | Puts each dataset on H3 at its fitted resolution. | `h3_dataset_measures` |
 | `04_field_polys.ipynb` | Loads CSB corn polys and fills them with res-13 cells. | `field_polys`, `h3_field_cells` |

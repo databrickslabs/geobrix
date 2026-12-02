@@ -185,7 +185,7 @@ The 4-argument form omits the metadata JSON (defaults to `'{}'`):
 
 When multiple rows share the same tile coordinates `(z, x, y)`:
 
-- **Vector (MVT) tiles** — features from all matching rows are combined into one multi-feature tile. Features from different layers are kept in their respective layers; attributes are preserved per feature.
+- **Vector (MVT) tiles** — features from all matching rows are combined into one multi-feature tile. Features from different layers are kept in their respective layers; attributes are preserved per feature. Gzipped MVT tiles merge too, and the merged tile is gzipped. A layer takes the extent of the first tile that holds it.
 - **Raster tiles (PNG, JPEG, WebP)** — the first non-null tile is used; subsequent tiles for the same coordinates are ignored (raster images cannot be meaningfully combined).
 
 Tile type is detected automatically from the content of the first non-null payload (see [Tile-type detection](#tile-type-detection) above).

@@ -145,8 +145,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **The [`pmtiles_gbx` writer](../../writers/pmtiles.mdx#duplicate-tiles) merges the vector rows of one tile.**
   - `gbx_st_asmvt_pyramid` emits one row per feature and tile.
   - Before, the writer kept one row per tile and dropped the rest without a message.
+  - Each partition merges its own rows of a tile, then the driver merges what is left. The merge works on the tile's protobuf, so a feature keeps its geometry bytes.
   - A row that is not a valid MVT is now refused with a `Fix:`.
-  - Raster rows keep the first, as before.
+  - Raster rows keep the first, as before. This holds for gzipped raster rows too.
+- **[`gbx_pmtiles_agg`](../../api/pmtiles-functions.mdx#duplicate-tile-coordinates) merges gzipped MVT tiles of one tile id.**
+  - Before, it skipped a gzipped tile it could not decode.
+  - The merged tile is gzipped. Unique tiles are unchanged.
+  - A layer keeps the extent of the first tile that holds it.
 
 ## Vector functions {#vector}
 
@@ -154,6 +159,9 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - At a coarse tolerance GEOS can move a shell across one of its holes, leaving a polygon with "Hole lies outside shell".
   - The function now rebuilds that polygon as its shell minus its holes.
   - A result that was valid is unchanged.
+  - **An invalid input is now repaired too.** Before, an invalid polygon in gave an invalid polygon out.
+  - The result is the area the rings define. A bowtie gives its two triangles. A hole that crosses the shell is cut out of it.
+  - A repaired polygon can become a `MultiPolygon`, or empty when the shell collapses.
 
 ## Visualization {#vizx}
 

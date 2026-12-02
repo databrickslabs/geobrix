@@ -49,12 +49,53 @@ class ScratchWriter:
 
     def close(self) -> Tuple[str, str]:
         self._f.close()
+        self._compact()
         with open(self.idx_path, "w") as fh:
             json.dump(
                 {"bin": os.path.basename(self.bin_path), "entries": self._entries},
                 fh,
             )
         return self.bin_path, self.idx_path
+
+    def _compact(self) -> None:
+        """Merge the rows of one tile id this partition holds, so the driver indexes tiles.
+
+        A vector pyramid (``gbx_st_asmvt_pyramid``) has one row per feature and tile. Left as
+        rows, the driver would hold an index entry for each of them (about 300 bytes a row)
+        and merge every tile there. Each partition folds its own rows of a tile first: the
+        driver then sees at most one entry per tile and partition. The merged tiles go to a
+        new bin (no rename, as a FUSE Volume does not rename reliably) and the old one goes.
+        """
+        by_id: Dict[int, List[int]] = defaultdict(list)
+        for k, e in enumerate(self._entries):
+            by_id[e[3]].append(k)
+        if len(by_id) == len(self._entries):
+            return  # one row per tile id: nothing to fold
+        from databricks.labs.gbx.ds.tiles.merge import is_mvt, merge_mvt_blobs
+
+        old_path = self.bin_path
+        self.bin_path = old_path[: -len(".bin")] + "-c.bin"
+        entries: List[Tuple[int, int, int, int, int, int]] = []
+        offset = 0
+        with open(old_path, "rb") as src, open(self.bin_path, "wb") as dst:
+
+            def read(k: int) -> bytes:
+                _z, _x, _y, _t, off, length = self._entries[k]
+                src.seek(off)
+                return src.read(length)
+
+            for tileid, rows in sorted(by_id.items()):
+                data = read(rows[0])
+                if len(rows) > 1:
+                    payloads = [data] + [read(k) for k in rows[1:]]
+                    if all(is_mvt(b) for b in payloads):
+                        data = merge_mvt_blobs(payloads, strict=True)
+                z, x, y = self._entries[rows[0]][:3]
+                dst.write(data)
+                entries.append((z, x, y, tileid, offset, len(data)))
+                offset += len(data)
+        os.remove(old_path)
+        self._entries = entries
 
 
 def read_entries(idx_path: str, scratch_dir: str) -> List[Entry]:
@@ -129,8 +170,7 @@ def stream_sorted(entries: List[Entry]) -> Iterator[Tuple[int, bytes]]:
     tile); raster payloads cannot be combined, so the first one is kept, as in
     ``gbx_pmtiles_agg``.
     """
-    from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
-    from databricks.labs.gbx.ds.tiles.merge import merge_mvt_blobs
+    from databricks.labs.gbx.ds.tiles.merge import is_mvt, merge_mvt_blobs
 
     ordered = sorted(entries, key=lambda e: e.tileid)
     handles: Dict[str, object] = {}
@@ -149,9 +189,13 @@ def stream_sorted(entries: List[Entry]) -> Iterator[Tuple[int, bytes]]:
             while j < len(ordered) and ordered[j].tileid == ordered[i].tileid:
                 j += 1
             first = read(ordered[i])
-            if j - i > 1 and sniff_tile_type(first).name == "MVT":
+            if j - i > 1:
                 payloads = [first] + [read(e) for e in ordered[i + 1 : j]]
-                yield ordered[i].tileid, merge_mvt_blobs(payloads, strict=True)
+                # every payload is sniffed: images (also gzip-wrapped) keep the first
+                if all(is_mvt(b) for b in payloads):
+                    yield ordered[i].tileid, merge_mvt_blobs(payloads, strict=True)
+                else:
+                    yield ordered[i].tileid, first
             else:
                 yield ordered[i].tileid, first
             i = j

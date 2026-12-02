@@ -47,16 +47,25 @@ def _read_tile(path, z, x, y):
         return Reader(MmapSource(f)).get(z, x, y)
 
 
-def _scratch_entries(tmp_path, rows):
-    """Write (z, x, y, bytes) rows into one scratch partition; return its entries."""
+def _scratch_entries(tmp_path, rows, one_partition=False):
+    """Write (z, x, y, bytes) rows into scratch and return the entries the driver reads.
+
+    By default every row is its own partition, so rows of one tile id reach the driver
+    separately (the cross-partition merge); ``one_partition=True`` is one partition, which
+    folds its own duplicates when it closes.
+    """
     from pmtiles.tile import zxy_to_tileid
 
     scratch = str(tmp_path / "scratch")
-    w = _shard.ScratchWriter(scratch)
-    for z, x, y, data in rows:
-        w.add(z, x, y, zxy_to_tileid(z, x, y), data)
-    _bin, idx = w.close()
-    return _shard.read_entries(idx, scratch)
+    groups = [rows] if one_partition else [[r] for r in rows]
+    entries = []
+    for group in groups:
+        w = _shard.ScratchWriter(scratch)
+        for z, x, y, data in group:
+            w.add(z, x, y, zxy_to_tileid(z, x, y), data)
+        _bin, idx = w.close()
+        entries += _shard.read_entries(idx, scratch)
+    return entries
 
 
 def test_stream_sorted_merges_mvt_rows_of_one_tile(tmp_path):
@@ -97,13 +106,29 @@ def test_stream_sorted_raster_duplicates_keep_one_tile(tmp_path):
     assert len(out) == 2  # one per tile id; rasters cannot be combined
 
 
-def test_stream_sorted_unmergeable_mvt_refuses_with_fix(tmp_path):
+def test_stream_sorted_gzipped_raster_duplicates_keep_the_first(tmp_path):
+    png_a, png_b = gzip.compress(_PNG + b"a"), gzip.compress(_PNG + b"b")
+    entries = _scratch_entries(tmp_path, [(3, 2, 4, png_a), (3, 2, 4, png_b)])
+    ((_tid, blob),) = list(_shard.stream_sorted(entries))
+    assert blob == png_a
+
+
+def test_stream_sorted_a_mixed_group_keeps_the_first_not_a_merge(tmp_path):
     entries = _scratch_entries(
-        tmp_path,
-        [(3, 2, 4, b"\x00not-a-tile\xff"), (3, 2, 4, _mvt_tile([1]))],
+        tmp_path, [(3, 2, 4, _PNG + b"a"), (3, 2, 4, _mvt_tile([1]))]
     )
+    ((_tid, blob),) = list(_shard.stream_sorted(entries))
+    assert blob == _PNG + b"a"
+
+
+def test_an_unmergeable_mvt_row_refuses_with_a_fix_where_the_partition_closes(tmp_path):
+    # The partition folds its own duplicates, so the refusal comes from the executor, before the driver.
     with pytest.raises(ValueError, match=r"Fix:"):
-        list(_shard.stream_sorted(entries))
+        _scratch_entries(
+            tmp_path,
+            [(3, 2, 4, b"\x00not-a-tile\xff"), (3, 2, 4, _mvt_tile([1]))],
+            one_partition=True,
+        )
 
 
 @pytest.mark.parametrize("shard_zoom", ["0", "6"])
@@ -158,3 +183,97 @@ def test_merge_keeps_each_layers_extent():
         for c in f["geometry"]["coordinates"][0]
     ]
     assert max(xs) == 60  # not rescaled to the 4096 default
+
+
+def test_merge_keeps_each_features_geometry_properties_and_id():
+    from databricks.labs.gbx.ds.tiles.merge import merge_mvt_blobs
+
+    def one(i, props):
+        return mvt.encode(
+            {
+                "name": "fields",
+                "features": [
+                    {
+                        "id": 100 + i,
+                        "geometry": Polygon(
+                            [(10 * i, 10), (10 * i + 5, 10), (10 * i + 5, 15)]
+                        ),
+                        "properties": props,
+                    }
+                ],
+            },
+            default_options={"extents": 4096, "y_coord_down": True},
+        )
+
+    props = [
+        {"s": "a", "n": 1, "f": 0.5, "b": True},
+        {
+            "s": "b",
+            "n": 1,
+            "f": 0.5,
+            "extra": 7,
+        },  # shares values and keys with the first
+        {"s": "a", "n": 2},
+    ]
+    blobs = [one(i, p) for i, p in enumerate(props)]
+    merged = _decode(merge_mvt_blobs(blobs))["fields"]["features"]
+    want = [_decode(b)["fields"]["features"][0] for b in blobs]
+    assert len(merged) == 3
+    for got, src in zip(merged, want):
+        assert got["properties"] == src["properties"]
+        assert got["id"] == src["id"]
+        assert got["geometry"] == src["geometry"]
+
+
+def test_a_partition_folds_its_own_rows_of_a_tile_before_the_driver_sees_them(tmp_path):
+    import json
+
+    from pmtiles.tile import zxy_to_tileid
+
+    scratch = str(tmp_path / "scratch")
+    w = _shard.ScratchWriter(scratch)
+    rows = [
+        (3, 2, 4, _mvt_tile([1])),
+        (3, 2, 5, _mvt_tile([9])),
+        (3, 2, 4, _mvt_tile([2], x0=300)),
+        (3, 2, 4, _mvt_tile([3], x0=500)),
+        (3, 2, 6, _PNG + b"a"),
+        (3, 2, 6, _PNG + b"b"),
+    ]
+    for z, x, y, data in rows:
+        w.add(z, x, y, zxy_to_tileid(z, x, y), data)
+    bin_path, idx_path = w.close()
+    doc = json.load(open(idx_path))
+    assert len(doc["entries"]) == 3  # three tiles, six rows
+    assert os.path.basename(bin_path) == doc["bin"] and os.path.exists(bin_path)
+    assert sorted(os.listdir(scratch)) == sorted(
+        [os.path.basename(bin_path), os.path.basename(idx_path)]
+    )
+    out = {
+        tid: blob
+        for tid, blob in _shard.stream_sorted(_shard.read_entries(idx_path, scratch))
+    }
+    assert _ids(_decode(out[zxy_to_tileid(3, 2, 4)])) == [1, 2, 3]
+    assert _ids(_decode(out[zxy_to_tileid(3, 2, 5)])) == [9]
+    assert out[zxy_to_tileid(3, 2, 6)] == _PNG + b"a"
+
+
+def test_a_partition_with_one_row_per_tile_is_left_as_written(tmp_path):
+    from pmtiles.tile import zxy_to_tileid
+
+    scratch = str(tmp_path / "scratch")
+    w = _shard.ScratchWriter(scratch)
+    w.add(3, 2, 4, zxy_to_tileid(3, 2, 4), _PNG + b"a")
+    first_bin = w.bin_path
+    bin_path, _idx = w.close()
+    assert bin_path == first_bin
+
+
+def test_the_driver_refuses_an_unmergeable_row_that_reached_it_from_another_partition(
+    tmp_path,
+):
+    entries = _scratch_entries(
+        tmp_path, [(3, 2, 4, b"\x00not-a-tile\xff"), (3, 2, 4, _mvt_tile([1]))]
+    )
+    with pytest.raises(ValueError, match=r"Fix:"):
+        list(_shard.stream_sorted(entries))

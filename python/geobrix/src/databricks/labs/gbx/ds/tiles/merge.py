@@ -19,33 +19,50 @@ def is_gzip(blob: bytes) -> bool:
     return blob[:2] == _GZIP_MAGIC
 
 
+def is_mvt(blob: bytes) -> bool:
+    """True when ``blob`` (gzip-wrapped or not) is not a PNG / JPEG / WebP / AVIF image."""
+    from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
+
+    try:
+        raw = gzip.decompress(blob) if is_gzip(blob) else blob
+    except (OSError, EOFError):  # a corrupt gzip is not an image: the merge names it
+        return True
+    return sniff_tile_type(raw).name == "MVT"
+
+
 def merge_mvt_blobs(
     blobs: List[bytes], extent: int = _DEFAULT_EXTENT, strict: bool = False
 ) -> bytes:
     """Merge MVT payloads of one tile into one multi-feature payload.
 
-    Geometry stays in tile-local ``[0, extent]`` integer space, so nothing is
-    reprojected; attributes stay per feature, and features of equal layer names are
-    unioned. Decode and encode both use ``y_coord_down=True`` (MVT origin top-left):
-    ``mvt.decode`` defaults to y-up, so decoding without it and re-encoding with it
-    would mirror every merged tile in latitude. Gzip-wrapped payloads are inflated
-    for the merge and the result is gzipped again when the first payload was.
+    The merge works on the protobuf, not on decoded geometry: each feature keeps its
+    geometry bytes, and its tags are re-pointed into one key table and one value table
+    per layer. Nothing is decoded to shapely and re-encoded, so a merge costs about the
+    size of the tile, not several KiB for each feature, and a feature's geometry is the
+    one that was written. Features of equal layer names are unioned. A layer takes the
+    extent of the FIRST blob that holds it; a later blob of the same layer with another
+    extent is not rescaled. Gzip-wrapped payloads are inflated for the merge, and the
+    result is gzipped again when the first payload was.
 
     A single payload is returned untouched. With ``strict=False`` a payload that
     does not decode is skipped (the aggregate's behaviour); with ``strict=True`` it
-    raises a ``ValueError`` naming the fix.
+    raises a ``ValueError`` naming the fix. ``extent`` is unused: it stays in the
+    signature for callers that pass it.
     """
     if len(blobs) == 1:
         return blobs[0]
-    import mapbox_vector_tile as mvt
+    from mapbox_vector_tile.Mapbox import vector_tile_pb2 as vt
 
     gzipped = is_gzip(blobs[0])
-    layers: dict = {}
-    extents: dict = {}
+    out = vt.tile()
+    layers: dict = (
+        {}
+    )  # layer name -> (target layer, key -> index, value bytes -> index)
     for i, blob in enumerate(blobs):
         try:
             raw = gzip.decompress(blob) if is_gzip(blob) else blob
-            decoded = mvt.decode(raw, default_options={"y_coord_down": True})
+            tile = vt.tile()
+            tile.ParseFromString(raw)
         except Exception as exc:  # noqa: BLE001 - protobuf/gzip errors vary
             if strict:
                 raise ValueError(
@@ -56,18 +73,44 @@ def merge_mvt_blobs(
                     "gbx_pmtiles_agg."
                 ) from exc
             continue
-        for name, layer in decoded.items():
-            layers.setdefault(name, []).extend(layer.get("features", []))
-            extents.setdefault(name, layer.get("extent", extent))
-    if not layers:
-        return blobs[0]  # nothing decoded cleanly; fall back to the first
-    spec = [{"name": name, "features": feats} for name, feats in layers.items()]
-    merged = mvt.encode(
-        spec,
-        per_layer_options={
-            name: {"extents": ext, "y_coord_down": True}
-            for name, ext in extents.items()
-        },
-        default_options={"extents": extent, "y_coord_down": True},
-    )
+        for layer in tile.layers:
+            if layer.name not in layers:
+                target = out.layers.add()
+                target.version = layer.version
+                target.name = layer.name
+                target.extent = layer.extent
+                layers[layer.name] = (target, {}, {})
+            target, key_index, value_index = layers[layer.name]
+            key_map = [_index(key_index, k, target.keys) for k in layer.keys]
+            value_map = []
+            for v in layer.values:
+                v_key = v.SerializeToString()
+                j = value_index.get(v_key)
+                if j is None:
+                    j = value_index[v_key] = len(target.values)
+                    target.values.add().CopyFrom(v)
+                value_map.append(j)
+            for f in layer.features:
+                nf = target.features.add()
+                if f.HasField("id"):
+                    nf.id = f.id
+                nf.type = f.type
+                tags = f.tags
+                nf.tags.extend(
+                    key_map[t] if n % 2 == 0 else value_map[t]
+                    for n, t in enumerate(tags)
+                )
+                nf.geometry.extend(f.geometry)
+    if not out.layers:
+        return blobs[0]  # nothing decoded; fall back to the first
+    merged = out.SerializeToString()
     return gzip.compress(merged) if gzipped else merged
+
+
+def _index(table: dict, key: str, keys) -> int:
+    """The index of ``key`` in a layer's key list, appended on first use."""
+    j = table.get(key)
+    if j is None:
+        j = table[key] = len(keys)
+        keys.append(key)
+    return j

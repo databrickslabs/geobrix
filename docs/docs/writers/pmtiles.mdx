@@ -78,6 +78,7 @@ tiles.write.format("pmtiles_gbx").mode("overwrite").save("/Volumes/cat/sch/vol/o
 
 - **Vector (MVT) rows** are merged: the features of each layer are combined, and every feature keeps its attributes. Gzipped tiles are merged too, and written gzipped.
 - **A row that is not a valid MVT** stops the write with a `Fix:`. It names `gbx_pmtiles_agg` as the way to merge first.
+- **Each Spark partition folds its own rows of a tile first,** so the driver indexes tiles, not rows. To leave nothing to merge on the driver, repartition by tile before the write: `tiles.repartition(n, "z", "x", "y")`.
 - **Raster rows** cannot be combined. The writer keeps the first row of a tile and ignores the others.
 
 **Output:** by default, spatially-sharded `.pmtiles` archives plus a catalog under the target directory; with `shardZoom=0`, a single `.pmtiles` archive file.

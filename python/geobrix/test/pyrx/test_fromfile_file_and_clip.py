@@ -730,7 +730,9 @@ def test_a_volume_slice_that_is_no_raster_fails_fast_without_retries(
     t0 = time.monotonic()
     assert _fromfile_impl(bad, "GTiff", True) is None
     assert _fromfile_impl(bad, "GTiff", True, geom=BOX.wkb) is None
-    assert time.monotonic() - t0 < 2.0
+    # The open count below is the real check (no retry). The wall clock only guards against a full retry ladder
+    # (up to 22.5 s of backoff); a shared CI runner took 2.06 s for the two calls, so the bound has headroom.
+    assert time.monotonic() - t0 < 10.0
     assert [k for k, _ in seen].count(
         "subfile"
     ) == 2  # one in-place open per call, no retry

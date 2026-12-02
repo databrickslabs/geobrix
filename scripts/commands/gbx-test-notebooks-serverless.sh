@@ -33,7 +33,7 @@ show_help() {
     echo -e "  ${GREEN}--set-var NAME=VALUE${NC}  Inject a Python assignment into the uploaded copy so a validation run"
     echo -e "                        forces compute the committed notebook skips (e.g. --set-var FORCE_REBUILD=True);"
     echo -e "                        the committed notebook keeps its defaults. It goes right after the last cell"
-    echo -e "                        that assigns NAME (or the %%run cell, if later), but BEFORE a cell that reads"
+    echo -e "                        that assigns NAME (or the %%run cell, if later), but BEFORE the first cell that reads"
     echo -e "                        NAME = globals().get(\"NAME\", ...), because that cell takes an outside value and"
     echo -e "                        derives other names from it. Also applied to each --dep-notebook copy that"
     echo -e "                        assigns NAME, by the same rule. A name only read (not assigned) is injected"

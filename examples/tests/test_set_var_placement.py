@@ -104,3 +104,57 @@ def test_a_dep_notebook_copy_follows_the_same_rule():
 def test_a_dep_notebook_that_assigns_none_is_unchanged():
     dep = _nb(("code", "other = 1"))
     assert rns._inject_override_cell(dep, ["schema_name='x'"], only_assigned=True) == dep
+
+
+def test_a_read_followed_by_a_plain_assignment_goes_before_the_read():
+    nb = _nb(("code", "%run ./config_nb"), ("code", "X = globals().get(\"X\", 'a')\nD = X + '_d'"), ("code", "X = 'z'"))
+    out, idx = _run(nb, ["X='o'"])
+    assert idx == [1], "before the first cell that reads the name from outside"
+    assert _exec(out[1:])["D"] == "o_d", "the name derived in the read cell sees the override"
+
+
+def test_a_plain_assignment_followed_by_a_read_goes_before_the_read():
+    nb = _nb(("code", "X = 'z'"), ("code", "X = globals().get(\"X\", 'a')\nD = X + '_d'"))
+    out, idx = _run(nb, ["X='o'"])
+    assert idx == [1]
+    assert _exec(out)["D"] == "o_d"
+
+
+def test_a_commented_or_indented_read_is_not_the_pattern():
+    nb = _nb(("code", "%run ./config_nb"), ("code", "# X = globals().get(\"X\", 1)\nX = 2"), ("code", "if True:\n    X = globals().get(\"X\", 3)"))
+    _, idx = _run(nb, ["X=9"])
+    assert idx == [2], "the plain rule: right after the last column-0 assignment"
+
+
+def test_a_name_that_is_a_prefix_of_the_read_name_is_not_the_pattern():
+    nb = _nb(("code", "%run ./config_nb"), ("code", "FIELDS = 1"), ("code", "FIELDS_TABLE = globals().get(\"FIELDS_TABLE\", 'a')"))
+    _, idx = _run(nb, ["FIELDS=5"])
+    assert idx == [2], "FIELDS is assigned plainly in cell 1, so the override follows that cell"
+    _, idx = _run(nb, ["FIELDS_TABLE='b'"])
+    assert idx == [2], "FIELDS_TABLE is read from outside in cell 2, so the override goes before it"
+
+
+def test_a_name_that_is_read_but_never_assigned_goes_after_the_run_cell():
+    nb = _nb(("code", "import os"), ("code", "%run ./config_nb"), ("code", "print(globals().get(\"FORCE_SERIALIZE\"))"))
+    _, idx = _run(nb, ["FORCE_SERIALIZE=True"])
+    assert idx == [2]
+    nb = _nb(("code", "x = 1"), ("code", "print(globals().get(\"FORCE_SERIALIZE\"))"))
+    _, idx = _run(nb, ["FORCE_SERIALIZE=True"])
+    assert idx == [1], "with no %run cell: after the first code cell"
+
+
+def _write(tmp_path, name, nb_bytes):
+    p = tmp_path / name
+    p.write_bytes(nb_bytes)
+    return p
+
+
+def test_a_set_var_name_that_is_read_but_not_assigned_warns_and_one_no_notebook_mentions_fails(tmp_path):
+    nb = _write(tmp_path, "nb.ipynb", _nb(("code", "%run ./config_nb"), ("code", "print(globals().get(\"FORCE_SERIALIZE\"))")))
+    error, warnings = rns._set_var_problem(["FORCE_SERIALIZE=True"], [nb], [])
+    assert error is None and len(warnings) == 1 and "FORCE_SERIALIZE" in warnings[0]
+    error, _ = rns._set_var_problem(["NO_SUCH_NAME=1"], [nb], [])
+    assert error and "NO_SUCH_NAME" in error
+    read = _write(tmp_path, "read.ipynb", _nb(("code", "T = globals().get(\"T\", 'a')")))
+    error, warnings = rns._set_var_problem(["T='b'"], [read], [])
+    assert error is None and warnings == [], "a name the notebook assigns as T = globals().get(...) is an assignment: no warning"

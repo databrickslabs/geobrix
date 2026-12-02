@@ -434,9 +434,10 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned
 
     Placement, name by name:
 
-    * A name whose last assigning cell reads ``NAME = globals().get("NAME", <default>)`` takes an outside value
-      by design, and the same cell often derives other names from it. Its override goes BEFORE that cell, so
-      the cell and everything after it see the value.
+    * A name that some cell reads as ``NAME = globals().get("NAME", <default>)`` takes an outside value by
+      design, and the same cell often derives other names from it. Its override goes BEFORE the FIRST such cell,
+      so the cell and everything after it see the value. This holds even when a plain assignment of the name
+      comes later: that assignment then replaces the override, as it would replace any value.
     * Any other name goes immediately AFTER the later of (a) the last code cell that assigns it at top level
       (``NAME = ...``) and (b) the last ``%run`` cell (the shared config include), so neither can re-assign the
       name after the override. With neither present, after the first code cell, else prepended.
@@ -460,11 +461,15 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned
     code = [i for i, c in enumerate(cells) if c.get("cell_type") == "code"]
     last_run = max((i for i in code if re.search(r"^\s*%run", _src(cells[i]), re.M)), default=-1)
 
-    before, after = [], []  # (assignment, last assigning cell)
+    before, after = [], []  # (assignment, the cell to place it by)
     for a in assignments:
         name = a.split("=", 1)[0].strip()
-        last = max((i for i in code if _assign_pattern([name]).search(_src(cells[i]))), default=-1)
-        (before if last >= 0 and _reads_outside_value(name, _src(cells[last])) else after).append((a, last))
+        assigning = [i for i in code if _assign_pattern([name]).search(_src(cells[i]))]
+        reads = [i for i in assigning if _reads_outside_value(name, _src(cells[i]))]
+        if reads:  # the first such cell: it takes the outside value, and names derived from it need the override first
+            before.append((a, reads[0]))
+        else:
+            after.append((a, max(assigning, default=-1)))
 
     placed = []  # (index to insert at, assignments, label)
     if before:

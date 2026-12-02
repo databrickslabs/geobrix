@@ -39,9 +39,18 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
 
 - **[H3 Pixels (Crop Yield)](../../notebooks/h3-pixels-crop-yield.mdx) is an example series.**
   - It scores field polygons on H3 against six datasets.
+  - The notebooks draw their data. Figures show NDVI, the cloud mask, scene footprints and true colour.
+  - Later figures show the H3 layer, one scored field and the August NDVI of every field.
 - **Notebook 07 of the series scores field polygons on the fly.**
   - It gives the scores of notebook 05 without the field-cell tables, so a whole state fits.
   - On the demo fields the gap to notebook 05 is small.
   - Its 99th percentile is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA, and 8.7e-4 for the precipitation anomaly and the NDVI mean.
   - All 270,033 Iowa corn fields of 2023 scored in 36 minutes on Serverless.
   - See [Score on the fly](../../notebooks/h3-pixels-crop-yield.mdx#score-on-the-fly).
+- **Notebook 08 of the series detects field outlines from Sentinel-2.**
+  - It runs the Fields of The World (FTW) model `prue_efnetb5_ccby`, in ONNX form, on Serverless CPU.
+  - It compares ours with CSB and with FTW's published fields by intersection over union, and scores each set with notebook 07.
+  - On the demo area it detects 15,502 fields in about 5 minutes. All of Iowa gives 1,100,483 fields.
+  - The numbers show agreement between sets, not accuracy: FTW trained on fields outside the United States.
+  - FTW's weights are CC-BY-4.0: Fields of The World, Taylor Geospatial Engine; contains modified Copernicus Sentinel data [2023].
+  - See [Detect fields](../../notebooks/h3-pixels-crop-yield.mdx#detect-fields).

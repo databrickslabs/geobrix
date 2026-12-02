@@ -4,7 +4,7 @@ Reuses vapor-eyes.py's layout (render_diagram, THEMES) and the eo-series / helio
 Chrome and a whitespace crop, as in vapor-eyes.py's docstring:
 
     python3 resources/images/generators/h3-pixels-crop-yield.py
-    for n in 01 02 03 04 05 06 07; do
+    for n in 01 02 03 04 05 06 07 08; do
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --hide-scrollbars \
         --force-device-scale-factor=2 --window-size=1500,820 \
         --screenshot=resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-$n.png \
@@ -35,13 +35,14 @@ def _load(name, file):
 ve = _load("vapor_eyes", "vapor-eyes.py")
 eo, hel = ve.eo, ve.hel
 Stage = ve.Stage
-N = 7
+N = 8
 SERIES = "h3-pixels-crop-yield"
 
-# vapor-eyes defines five accents; the sixth notebook gets a green one and the seventh a teal one.
+# vapor-eyes defines five accents; the sixth notebook gets a green one, the seventh a teal one and the eighth an amber one.
 THEMES = dict(ve.THEMES)
 THEMES[6] = {"accent": "#2E7D4F", "tint": "#DDEEE3"}
 THEMES[7] = {"accent": "#1F7A8C", "tint": "#D9EEF2"}
+THEMES[8] = {"accent": "#B26A00", "tint": "#FBEBD0"}
 
 
 def g_table(cx, cy, color, tint, *, label):
@@ -85,8 +86,8 @@ def _folder(label, exts):
 
 
 NOTEBOOKS = {
-    1: dict(title="Download", subtitle="Six public sources for the AOI and seasons, staged once to a Volume",
-            stages=[Stage(title="Public sources", subtitle="Stage IV, normals, gridMET, GRACE-DA, HLS, CSB", chip_text="Downloader.download()", glyph=_folder("HTTPS files", (".nc", ".tif", ".zip"))),
+    1: dict(title="Download", subtitle="Eight public sources for the AOI and seasons, staged once to a Volume",
+            stages=[Stage(title="Public sources", subtitle="Stage IV, normals, gridMET, GRACE-DA, HLS, CSB, Sentinel-2, FTW", chip_text="Downloader.download()", glyph=_folder("HTTPS files", (".nc", ".tif", ".zip"))),
                     Stage(title="Validate files", subtitle="Each file is read-checked; valid files are kept on a re-run", chip_text="Downloader.repair()", glyph=eo.g_clip_with_buffer),
                     Stage(title="Record the files", subtitle="One row per file with its path, size and validity", chip_text="downloads", glyph=_table("downloads"))],
             chips=["StageIvDownloader", "GridmetDownloader", "NclimgridDownloader", "GraceDaDownloader", "HlsDownloader", "CsbDownloader"],
@@ -127,6 +128,12 @@ NOTEBOOKS = {
                     Stage(title="Score and combine", subtitle="Plain and edge-weighted scores, checked against notebook 05", chip_text="h3_field_scores_otf", glyph=_table("h3_field_scores_otf"))],
             chips=["h3_tessellateaswkb", "h3_polyfillash3", "st_makevalid", "st_buffer", "st_difference"],
             note="databrickslabs/geobrix  ·  built-in H3 and ST"),
+    8: dict(title="Detect fields", subtitle="Field outlines from two Sentinel-2 dates with the FTW model, compared with CSB",
+            stages=[Stage(title="Two dates per tile", subtitle="A planting and a harvest scene, cut to windows; clouds masked with the SCL", chip_text="sentinel2_scenes", glyph=eo.g_raster_scene),
+                    Stage(title="Segment", subtitle="Eight bands per chip through the ONNX model; field pixels become polygons", chip_text="gbx.models.segment_raster", glyph=eo.g_multiband_tile),
+                    Stage(title="Dedupe and compare", subtitle="One polygon per field; IoU match against CSB and FTW's published fields", chip_text="field_polys_ftw · field_match", glyph=eo.g_polygon_ak)],
+            chips=["segment_raster", "h3_coverash3", "st_makevalid", "st_intersection", "st_area"],
+            note="databrickslabs/geobrix  ·  Fields of The World (CC-BY-4.0)  ·  Python level"),
 }
 
 

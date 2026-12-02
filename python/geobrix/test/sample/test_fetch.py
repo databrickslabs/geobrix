@@ -55,6 +55,46 @@ def test_parquet_valid_needs_a_footer_the_columns_and_a_row(tmp_path):
     assert not sample.parquet_valid()(empty)
 
 
+def write_nc(path, var="wind_speed"):
+    import netCDF4
+    import numpy as np
+
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("day", 40)
+        ds.createDimension("lat", 8)
+        ds.createDimension("lon", 8)
+        v = ds.createVariable(var, "f4", ("day", "lat", "lon"))
+        v[:] = np.arange(40 * 64, dtype="f4").reshape(40, 8, 8)
+    return path
+
+
+def test_netcdf_valid_opens_the_file_and_holds_the_variable(tmp_path):
+    pytest.importorskip("netCDF4")
+    ok = write_nc(str(tmp_path / "ok.nc"))
+    assert (
+        os.path.getsize(ok) > H.FLOOR_BYTES
+    )  # past the size floor, so only the open is under test
+    assert sample.netcdf_valid()(ok)  # no variable asked for: opening is enough
+    assert sample.netcdf_valid("wind_speed")(ok)
+    assert not sample.netcdf_valid("temperature")(ok)  # a variable it lacks
+    data = open(ok, "rb").read()
+    cut = str(tmp_path / "cut.nc")
+    open(cut, "wb").write(data[: len(data) // 2])  # past the size floor, cut short
+    assert os.path.getsize(cut) > H.FLOOR_BYTES
+    assert not sample.netcdf_valid("wind_speed")(cut)
+    tiny = str(tmp_path / "tiny.nc")
+    open(tiny, "wb").write(data[:100])  # under the size floor
+    assert not sample.netcdf_valid()(tiny)
+    empty = str(tmp_path / "empty.nc")
+    open(empty, "wb").close()
+    assert not sample.netcdf_valid()(empty)
+    junk = str(tmp_path / "junk.nc")
+    open(junk, "wb").write(b"not a netcdf file " * 200)  # over the floor, not NetCDF
+    assert os.path.getsize(junk) > H.FLOOR_BYTES
+    assert not sample.netcdf_valid()(junk)
+    assert not sample.netcdf_valid()(str(tmp_path / "missing.nc"))
+
+
 def test_raster_valid_is_the_downloaders_check(tmp_path):
     rasterio = pytest.importorskip("rasterio")
     import numpy as np

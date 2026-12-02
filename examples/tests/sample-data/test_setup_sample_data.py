@@ -37,8 +37,13 @@ def test_setup_sample_data_notebook_structure(setup_sample_data_notebook_path: P
     assert len(nb.cells) > 0, "Notebook has no cells"
     code_cells = [c for c in nb.cells if c.cell_type == "code"]
     assert len(code_cells) > 0, "Notebook has no code cells"
-    # The config cell is the first non-magic code cell (a leading %pip cell installs deps).
-    python_cells = [c for c in code_cells if not "".join(c.source).lstrip().startswith("%")]
+    # The config cell is the first non-magic code cell. The install cell is a magic cell: a `#` comment line may
+    # come before its `%pip` line, so look at the first line that is not a comment.
+    def _is_magic(cell) -> bool:
+        code = [ln.strip() for ln in "".join(cell.source).splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        return bool(code) and code[0].startswith("%")
+
+    python_cells = [c for c in code_cells if not _is_magic(c)]
     assert len(python_cells) > 0, "Notebook has no non-magic code cells"
     first_code = "".join(python_cells[0].source)
     assert "databricks.labs.gbx.sample" in first_code, (

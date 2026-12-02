@@ -330,10 +330,27 @@ def _run_pip_install(args_str: str) -> tuple[bool, str]:
     return r.returncode == 0, out
 
 
+def _first_code_line(source: str) -> str:
+    """The first line that is not blank and not a ``#`` comment (a magic may follow a leading comment, as in the
+    example notebooks' install cell), or "" for a cell of only comments."""
+    for ln in (source or "").splitlines():
+        ln = ln.strip()
+        if ln and not ln.startswith("#"):
+            return ln
+    return ""
+
+
+def _is_geobrix_pip(line: str) -> bool:
+    """True for a ``%pip install`` line that installs geobrix (the env wheel from a release URL or a Volume). The
+    package under test is already installed editable in the run's environment, so installing the wheel would replace
+    the code under test (and need network access)."""
+    return line.startswith("%pip") and "geobrix" in line.split("@")[0]
+
+
 def _get_cell_magic_type(source: str) -> str:
     """Return 'pip' | 'bash' | 'python' | 'python_with_shell' for cell handling."""
     lines = [ln.strip() for ln in (source or "").splitlines()]
-    first = (lines[0] or "").strip()
+    first = _first_code_line(source)
     if first.startswith("%%bash") or first.startswith("%%sh"):
         return "bash"
     if first.startswith("%pip") or first.startswith("%conda"):
@@ -422,7 +439,7 @@ def _transform_shell_lines(source: str, run_shell_name: str = "__run_shell__") -
 
 def _is_magic_only(source: str) -> bool:
     """True if cell is only Jupyter magics (e.g. %pip, %%bash); not valid for exec()."""
-    line = (source.split("\n")[0] or "").strip()
+    line = _first_code_line(source)
     return line.startswith("%") and not line.startswith("%%python")
 
 
@@ -546,13 +563,17 @@ def _run_notebook_cells(
             magic_type = _get_cell_magic_type(source) if isolated else "python"
             if magic_type == "pip" and isolated and isolated_venv:
                 # %pip install ... -> run in current (venv) interpreter
-                first_line = (source.split("\n")[0] or "").strip()
+                first_line = _first_code_line(source)
                 if first_line.startswith("%pip"):
                     rest = first_line[4:].strip()
                 else:
                     rest = first_line[10:].strip() if first_line.startswith("%conda") else first_line
-                ok, out = _run_pip_install(rest)
-                result_msg = "OK" if ok else out
+                if _is_geobrix_pip(first_line):
+                    ok, out = True, ""  # the package under test is installed editable; do not replace it
+                    result_msg = "OK (skipped: geobrix is installed editable)"
+                else:
+                    ok, out = _run_pip_install(rest)
+                    result_msg = "OK" if ok else out
                 if not ok:
                     if verbosity == "quiet":
                         return False, result_msg

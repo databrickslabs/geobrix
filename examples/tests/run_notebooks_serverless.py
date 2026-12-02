@@ -417,6 +417,11 @@ def _assigned_names(nb_bytes: bytes, names) -> set:
     return {n for n in names if any(_assign_pattern([n]).search(src) for src in code)}
 
 
+def _reads_outside_value(name: str, src: str) -> bool:
+    """True when `src` assigns `name` as ``NAME = globals().get("NAME", <default>)``: a name the notebook takes from outside."""
+    return bool(re.search(rf"^{re.escape(name)}\s*=\s*globals\(\)\s*\.get\(\s*[\"']{re.escape(name)}[\"']", src, re.M))
+
+
 def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned: bool = False) -> bytes:
     """Inject a code cell of Python assignments so validation runs force compute.
 
@@ -427,14 +432,19 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned
     cell (e.g. ``FORCE_REBUILD=True``) into the UPLOADED copy only — the
     committed notebook keeps its safe defaults.
 
-    Placement: immediately AFTER the later of (a) the last code cell that assigns
-    one of the target names at top level (``NAME = ...``) and (b) the last ``%run``
-    cell (the shared config include), so neither can re-assign the name after the
-    override. With neither present, after the first code cell, else prepended.
+    Placement, name by name:
+
+    * A name whose last assigning cell reads ``NAME = globals().get("NAME", <default>)`` takes an outside value
+      by design, and the same cell often derives other names from it. Its override goes BEFORE that cell, so
+      the cell and everything after it see the value.
+    * Any other name goes immediately AFTER the later of (a) the last code cell that assigns it at top level
+      (``NAME = ...``) and (b) the last ``%run`` cell (the shared config include), so neither can re-assign the
+      name after the override. With neither present, after the first code cell, else prepended.
 
     ``only_assigned`` is for a ``--dep-notebook`` copy (a config a series ``%run``s): it takes only the
-    assignments whose name the notebook assigns, goes right after the last cell that assigns one, and leaves
-    the notebook unchanged when it assigns none.
+    assignments whose name the notebook assigns, puts a plain one right after the last cell that assigns it
+    (the ``globals().get`` form goes before its cell, as above), and leaves the notebook unchanged when it
+    assigns none.
     """
     if not assignments:
         return nb_bytes
@@ -447,35 +457,36 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned
         assignments = [a for a in assignments if a.split("=", 1)[0].strip() in mine]
         if not assignments:
             return nb_bytes
-    names = [a.split("=", 1)[0].strip() for a in assignments]
-    assigns = _assign_pattern(names)
     code = [i for i, c in enumerate(cells) if c.get("cell_type") == "code"]
-    last_assign = max((i for i in code if assigns.search(_src(cells[i]))), default=-1)
-    if only_assigned:
-        insert_after = last_assign
-    else:
-        last_run = max((i for i in code if re.search(r"^\s*%run", _src(cells[i]), re.M)), default=-1)
-        # After whichever comes last, so neither the notebook's own assignment nor a later
-        # %run config include can re-assign the name after the override.
-        insert_after = max(last_assign, last_run)
-        if insert_after < 0:
-            insert_after = code[0] if code else -1
+    last_run = max((i for i in code if re.search(r"^\s*%run", _src(cells[i]), re.M)), default=-1)
 
-    body = ["# --- validation override (injected by runner; NOT in the committed notebook) ---\n"]
-    body += [f"{a}\n" for a in assignments]
-    override = {
-        "cell_type": "code",
-        "execution_count": 0,
-        "metadata": {},
-        "outputs": [],
-        "source": body,
-    }
-    cells.insert(insert_after + 1, override)
+    before, after = [], []  # (assignment, last assigning cell)
+    for a in assignments:
+        name = a.split("=", 1)[0].strip()
+        last = max((i for i in code if _assign_pattern([name]).search(_src(cells[i]))), default=-1)
+        (before if last >= 0 and _reads_outside_value(name, _src(cells[last])) else after).append((a, last))
+
+    placed = []  # (index to insert at, assignments, label)
+    if before:
+        at = min(last for _, last in before)
+        placed.append((at, [a for a, _ in before], f"before cell {at}"))
+    if after:
+        last_assign = max(last for _, last in after)
+        if only_assigned:
+            insert_after = last_assign
+        else:
+            # After whichever comes last, so neither the notebook's own assignment nor a later
+            # %run config include can re-assign the name after the override.
+            insert_after = max(last_assign, last_run)
+            if insert_after < 0:
+                insert_after = code[0] if code else -1
+        placed.append((insert_after + 1, [a for a, _ in after], f"after cell {insert_after}"))
+    for at, group, label in sorted(placed, key=lambda t: -t[0]):  # the later position first, so the earlier one stays valid
+        body = ["# --- validation override (injected by runner; NOT in the committed notebook) ---\n"]
+        body += [f"{a}\n" for a in group]
+        cells.insert(at, {"cell_type": "code", "execution_count": 0, "metadata": {}, "outputs": [], "source": body})
+        print(f"    injected override cell {label}: {', '.join(group)}", flush=True)
     nb["cells"] = cells
-    print(
-        f"    injected override cell after cell {insert_after}: {', '.join(assignments)}",
-        flush=True,
-    )
     return json.dumps(nb).encode()
 
 
@@ -1384,12 +1395,13 @@ def main() -> int:
         dest="set_vars",
         help=(
             "Inject a Python assignment into the UPLOADED notebook copy (after the "
-            "%%run/config cell) so a validation run forces compute the committed "
+            "last cell that assigns it, or before a cell that reads it as NAME = globals().get(\"NAME\", ...)) "
+            "so a validation run forces compute the committed "
             "notebook would skip. Example: --set-var FORCE_REBUILD=True forces the "
             "reader/rst_* rebuild steps that are gated on do_overwrite=FORCE_REBUILD, "
             "without changing the committed default. VALUE is inlined as a Python "
-            "literal. Repeatable. Applies to every submitted notebook. A --dep-notebook copy gets it right "
-            "after its last cell that assigns NAME, and stays unchanged if it assigns none. A name that no "
+            "literal. Repeatable. Applies to every submitted notebook. A --dep-notebook copy follows the same rule "
+            "and stays unchanged if it assigns none. A name that no "
             "notebook assigns but one reads (globals().get) is injected after the %%run cell, with a warning. "
             "A name that no notebook mentions fails before any upload."
         ),

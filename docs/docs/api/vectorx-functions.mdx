@@ -950,7 +950,7 @@ Distributed shapely helpers — shapely/GEOS operations running as Python UDFs �
 | `tolerance` | `DOUBLE` | `DOUBLE` |  | The distance below which a vertex is dropped. |
 {/* END GENERATED gbx_st_simplifypreservetopology */}
 
-Simplifies a geometry using the Douglas-Peucker algorithm with topology preservation (`preserve_topology=True`). Vertices that deviate less than `tolerance` from the simplified line are dropped. The output keeps the topological class of the input and stays valid. Use this instead of the product's `st_simplify` when ring connectivity must be maintained.
+Simplifies a geometry using the Douglas-Peucker algorithm with topology preservation (`preserve_topology=True`). Vertices that deviate less than `tolerance` from the simplified line are dropped. The output is valid. At a coarse tolerance a shell can cross a hole, and the function then rebuilds the polygon as shell minus holes. Use this instead of the product's `st_simplify` when ring connectivity must be maintained.
 
 **Returns:** `BINARY` — WKB (or EWKB if input carried a SRID). The original CRS is preserved. Returns `NULL` for null or unparseable input.
 

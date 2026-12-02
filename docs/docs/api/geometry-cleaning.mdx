@@ -35,7 +35,7 @@ GeoBrix provides five cleaning functions:
 
 The product's built-in `st_simplify` applies the Douglas-Peucker algorithm with `preserve_topology=False`. This is a vertex-dropping algorithm. It aggressively removes vertices to meet a tolerance. In doing so it **can split a polygon into multiple pieces or collapse a small polygon to nothing**. For most use cases, such as rendering at small scale or reducing transfer size, this is fine. It is not suitable for overlay, union, or intersection workflows where ring connectivity must be maintained.
 
-`gbx_st_simplifypreservetopology` uses `preserve_topology=True`. The same Douglas-Peucker algorithm runs, but GEOS guarantees that the output geometry has the same topological class as the input. A polygon stays a polygon (not a multipolygon or an empty result), a ring stays closed, and holes stay inside their outer ring. **Use `gbx_st_simplifypreservetopology` when you need to reduce vertex count without breaking spatial relationships.** Use the product's `st_simplify` when maximum compression matters more than topology.
+`gbx_st_simplifypreservetopology` uses `preserve_topology=True`. The same Douglas-Peucker algorithm runs, but GEOS guarantees that the output geometry has the same topological class as the input. A polygon stays a polygon (not a multipolygon or an empty result), a ring stays closed, and the result is valid. At a coarse tolerance the simplified shell can cross one of its holes. The function then rebuilds the polygon as its shell minus its holes: a hole outside the shell is dropped, and a crossing hole is cut out. **Use `gbx_st_simplifypreservetopology` when you need to reduce vertex count without breaking spatial relationships.** Use the product's `st_simplify` when maximum compression matters more than topology.
 
 ## gbx_st_simplifypreservetopology
 
@@ -47,7 +47,7 @@ Simplify a geometry using the Douglas-Peucker algorithm with topology preservati
 - `geom` — Geometry to simplify. Accepts WKB/EWKB/WKT/EWKT.
 - `tolerance` — Simplification tolerance in the geometry's coordinate units. Vertices within this distance of the simplified line are removed.
 
-**Returns:** `BINARY` — WKB (or EWKB if input carried a SRID). The original CRS is preserved without reprojection. Returns `NULL` for null or unparseable input.
+**Returns:** `BINARY` — WKB (or EWKB if input carried a SRID). The geometry is valid, also when the input is not: an invalid result is repaired. A repaired polygon can become a `MultiPolygon`. The original CRS is preserved without reprojection. Returns `NULL` for null or unparseable input.
 
 <CodeFromTest
   code={vectorxSqlCode}

@@ -615,8 +615,9 @@ def st_simplifypreservetopology(
 
     Returns:
         The geometry as WKB (EWKB when the input carried an SRID), or NULL when the
-        geometry or the tolerance is NULL. A negative or non-finite tolerance is an
-        error.
+        geometry or the tolerance is NULL. The result is valid: at a coarse tolerance a
+        shell that would cross a hole is rebuilt as shell minus holes. A negative or
+        non-finite tolerance is an error.
 
     SQL: ``gbx_st_simplifypreservetopology(geom, tolerance)``
     """

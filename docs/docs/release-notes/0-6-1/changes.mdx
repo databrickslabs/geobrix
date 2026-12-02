@@ -148,6 +148,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A row that is not a valid MVT is now refused with a `Fix:`.
   - Raster rows keep the first, as before.
 
+## Vector functions {#vector}
+
+- **[`gbx_st_simplifypreservetopology`](../../api/geometry-cleaning.mdx) always returns a valid geometry.**
+  - At a coarse tolerance GEOS can move a shell across one of its holes, leaving a polygon with "Hole lies outside shell".
+  - The function now rebuilds that polygon as its shell minus its holes.
+  - A result that was valid is unchanged.
+
 ## Sample-data downloaders {#downloaders}
 
 - **The GRACE-DA, HLS and EMIT downloaders retry a server error from NASA's search.**

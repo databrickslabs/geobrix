@@ -119,7 +119,10 @@ def _decode_column(raw: bytes, column: str, max_tiles: int = _COLUMN_MAX_TILES):
 
     counts = Counter(z for (z, _x, _y), _p in iter_tiles(raw))
     if not counts:
-        raise ValueError("plot_pmtiles: the archive holds no tiles.")
+        raise ValueError(
+            "plot_pmtiles: the archive holds no tiles. Fix: pass an archive that has "
+            "vector tiles, or drop column=."
+        )
     zoom = max([z for z, n in counts.items() if n <= max_tiles] or [min(counts)])
     geoms, values, seen = [], [], set()
     for (z, x, y), payload in iter_tiles(raw):

@@ -130,7 +130,7 @@ def test_style_is_refused_not_ignored():
         ({"vmin": 0.0}, "column"),
         ({"cmap": "magma", "vmax": 1.0}, "column"),
         ({"column": "score", "color": "#ff0000"}, "color"),
-        ({"column": "score", "vmin": 5.0, "vmax": 5.0}, "vmin"),
+        ({"column": "score", "vmin": 5.0, "vmax": 5.0}, "Fix:.*vmin"),
     ],
 )
 def test_a_colour_range_without_a_column_or_with_a_clash_is_refused(kw, msg):
@@ -293,3 +293,11 @@ def test_the_static_fallback_reads_the_finest_zoom_within_the_tile_budget(return
         ax = p.plot_pmtiles(_archive(tiles), max_embed_mb=0, column="score")
     coll = next(c for c in ax.collections if c.get_array() is not None)
     assert sorted(np.asarray(coll.get_array()).tolist()) == [10.0, 11.0, 12.0, 13.0]
+
+
+def test_an_archive_with_no_tiles_is_refused_with_a_fix(monkeypatch):
+    import databricks.labs.gbx.pmtiles._directory as directory
+
+    monkeypatch.setattr(directory, "iter_tiles", lambda raw: iter(()))
+    with pytest.raises(ValueError, match="Fix:"):
+        p._decode_column(b"PMTiles", "score")

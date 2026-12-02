@@ -5,6 +5,7 @@ holes (GEOS "Hole lies outside shell"). Both levels (the Python kernel and the U
 Catalog handler over it) must return a valid geometry with the shell-minus-holes area.
 """
 
+import pytest
 import shapely
 
 from databricks.labs.gbx.pyvx import _cleaning
@@ -76,14 +77,17 @@ def test_unity_catalog_handler_returns_the_same_valid_geometry(monkeypatch):
     )
 
 
-def test_an_invalid_input_comes_back_valid():
-    bowtie = "POLYGON((0 0, 1 1, 1 0, 0 1, 0 0))"
-    hole_across_shell = (
-        "POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (8 4, 14 4, 14 6, 8 6, 8 4))"
-    )
-    for wkt in (bowtie, hole_across_shell):
+def test_an_invalid_input_comes_back_valid_with_the_area_its_rings_define():
+    # (wkt, area): a bowtie is two triangles of 0.25; a hole across the shell edge is cut out
+    # where it overlaps the shell (the 2 x 2 part inside), so 100 - 4.
+    cases = [
+        ("POLYGON((0 0, 1 1, 1 0, 0 1, 0 0))", 0.5),
+        ("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (8 4, 14 4, 14 6, 8 6, 8 4))", 96.0),
+    ]
+    for wkt, area in cases:
         out = shapely.from_wkb(_cleaning.st_simplifypreservetopology(_wkb(wkt), 0.5))
         assert out.is_valid, (wkt, shapely.is_valid_reason(out))
+        assert out.area == pytest.approx(area), (wkt, out.area)
 
 
 def test_noisy_polygons_with_holes_stay_valid_at_every_tolerance():

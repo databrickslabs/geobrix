@@ -208,7 +208,8 @@ def pmtiles_layer(
             )
         if vmin is not None and vmax is not None and not vmin < vmax:
             raise ValueError(
-                f"pmtiles_layer: vmin must be below vmax; got vmin={vmin!r}, vmax={vmax!r}."
+                f"pmtiles_layer: vmin must be below vmax; got vmin={vmin!r}, vmax={vmax!r}. "
+                "Fix: pass a vmin that is lower than vmax."
             )
     return Layer(
         "pmtiles",

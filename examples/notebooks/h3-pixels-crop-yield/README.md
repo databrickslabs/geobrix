@@ -79,7 +79,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - **Weight check.** The interior is checked exactly. The band is checked against a bound that grows with its boundary.
 - **A field-scores map.** The last cell writes the August NDVI scores to a PMTiles archive with `gbx_st_asmvt_pyramid` and the `pmtiles_gbx` writer, and draws them as a choropleth.
 - **Stale guard.** It compares `(field_id, season)` keys only. If you edit polygons and keep their ids, set `FORCE_REBUILD = True`.
-- **Measured.** All Iowa corn for 2023, 270,033 fields, scored in 46 minutes on Serverless environment 6, into 10,411,461 rows (0.234 GB). The notebook 03 write of 4.7 billion rows took 29 minutes.
+- **Measured.** All Iowa corn for 2023, 270,033 fields, scored in 36 minutes on Serverless environment 6, into 10,411,461 rows (0.234 GB). The notebook 03 write of 4.7 billion rows took 29 minutes.
 
 ### 08 — Detect fields
 
@@ -89,10 +89,10 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - **Two dates, eight bands.** B04, B03, B02 and B08 of the planting scene and of the harvest scene go in. Each 10 m pixel comes out as background, field interior or field boundary.
 - **Windows, chips and seams.** Each tile is cut into 768 pixel windows, one task each, with a 64 pixel margin. `gbx.models.segment_raster` cuts a window into chips and merges the pieces at the seams. Cloud and shadow are masked with the scene classification.
 - **One polygon per field.** The notebook fills holes under 100 m², drops polygons under 900 m², and keeps the larger of two polygons that overlap by half of the smaller one.
-- **Three sets, compared.** CSB, ours (`field_polys_ftw`) and FTW's published fields are matched by IoU in EPSG:5070. On the demo area, 22.2% of the CSB fields match ours at IoU 0.5 and 45.0% match the published set. The median field is 3.5 ha in ours, 5.2 ha in the published set and 13.6 ha in CSB.
-- **Scored with notebook 07.** Each detected set is scored by notebook 07. To score a set, add a cell after `%run ./config_nb` and before notebook 07's inputs cell: `FIELDS_TABLE = "field_polys_ftw"`. The scores land in `h3_field_scores_otf_field_polys_ftw`.
+- **Three sets, compared.** CSB, ours (`field_polys_ftw`) and FTW's published fields are matched by IoU in EPSG:5070. On the demo area, 22.2% of the CSB fields match ours at IoU 0.5 and 45.0% match the published set. The median field is 3.6 ha in ours, 5.2 ha in the published set and 13.6 ha in CSB.
+- **Scored with notebook 07.** Each detected set is scored by notebook 07. To score a set, add a cell after `%run ./config_nb` and before notebook 07's inputs cell: `FIELDS_TABLE = "field_polys_ftw"`. Change the value for the next set. The scores land in `h3_field_scores_otf_field_polys_ftw`.
 - **Read it as agreement, not accuracy.** FTW trained on fields outside the United States. Both scene dates are close to bare soil, and the notebook applies no cropland filter, so ours agrees less with CSB than the published set does.
-- **Measured.** Demo area: detection about 5 minutes. All Iowa: 41 tiles, 82 scenes, 1,100,483 fields detected in 59.6 minutes of tile time, then scored by notebook 07 in 95.7 minutes.
+- **Measured.** Demo area: detection about 5 minutes. All Iowa: 41 tiles, 82 scenes, 1,100,483 fields detected in 59.6 minutes of tile time, then scored by notebook 07 in 68 minutes, plus 17 to 21 minutes of checks.
 
 > **Attribution.** Fields of The World (CC-BY-4.0), Taylor Geospatial Engine; contains modified Copernicus Sentinel data [2023].
 
@@ -128,7 +128,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 ## Run order
 
 1. Open `config_nb.ipynb`. Set `catalog_name` and `schema_name`, and check that the Volume exists.
-2. Run the notebooks in order: **01 → 02 → 03 → 04 → 05 → 06**. Each starts with `%run ./config_nb`. Notebook 07 needs only the layer of 03 and the `field_polys` table of 04, and replaces 05 for a whole state. For a whole state, run notebook 04 only through its `field_polys` cell (cells 0 to 3). The later cells build `h3_field_cells`, about 1.2 B rows at state scale. Notebook 08 needs the Sentinel-2 tables of 01 and the `field_polys` table of 04. Run it after 07, which scores each detected set.
+2. Run the notebooks in order: **01 → 02 → 03 → 04 → 05 → 06**. Each starts with `%run ./config_nb`. Notebook 07 needs only the layer of 03 and the `field_polys` table of 04, and replaces 05 for a whole state. For a whole state, run notebook 04 only through its `field_polys` cell (cells 0 to 3). The later cells build `h3_field_cells`, about 1.2 B rows at state scale. Notebook 08 needs the `sentinel2` and `ftw_published` cells of 01 and the `field_polys` table of 04. Run 08 through its match cells, then notebook 07 once for each detected set, then the last cells of 08.
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs. The notebooks ship with `INTERACTIVE_PLOTS = False`, so GitHub shows static maps.
 
@@ -196,5 +196,5 @@ field_polys ──────────────────────�
 
 **Databricks built-ins**
 
-- H3: `h3_pointash3`, `h3_polyfillash3`, `h3_tessellateaswkb`, `h3_toparent`, `h3_kring`, `h3_boundaryaswkb`, `h3_centeraswkb`, `h3_h3tostring`
-- ST: `st_transform`, `st_buffer`, `st_difference`, `st_makevalid`, `st_area`, `st_distance`, `st_boundary`, `st_centroid`, `st_contains`, `st_intersects`, `st_intersection`, `st_geomfromwkb`, `h3_coverash3`
+- H3: `h3_pointash3`, `h3_polyfillash3`, `h3_coverash3`, `h3_tessellateaswkb`, `h3_toparent`, `h3_kring`, `h3_boundaryaswkb`, `h3_centeraswkb`, `h3_h3tostring`
+- ST: `st_transform`, `st_buffer`, `st_difference`, `st_makevalid`, `st_area`, `st_distance`, `st_boundary`, `st_centroid`, `st_contains`, `st_intersects`, `st_intersection`, `st_geomfromwkb`

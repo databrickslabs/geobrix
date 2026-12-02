@@ -157,7 +157,8 @@ At a cloud edge, notebook 05 counts a boundary cell whole, and notebook 07 weigh
 **When to use which.** Use notebooks 04 and 05 on the demo area, or when you want the field-cell and link tables for other work.
 Use notebook 07 for a whole state or for your own polygons.
 For a whole state, run notebook 04 only through its `field_polys` cell (cells 0 to 3) and skip the res-13 fill.
-A first run on the demo fields takes about 10 to 15 minutes, and a re-run skips every table that exists.
+A first run on the demo fields takes about 15 to 20 minutes, and a re-run skips every table that exists.
+The map's PMTiles write is 3 minutes 44 seconds of that.
 
 ### 08 — Detect fields {#detect-fields}
 
@@ -186,12 +187,12 @@ Fields of The World (CC-BY-4.0), Taylor Geospatial Engine; contains modified Cop
 5. Windows and neighbouring tiles overlap, so a field can be seen twice. Two polygons that overlap by half of the smaller one are one field, and the larger one is kept.
 6. The notebook matches ours, CSB and the published FTW fields by intersection over union (IoU) in EPSG:5070. A match is an IoU of 0.5 or more.
 
-**Demo area.** Detection took about 5 minutes. The dedupe dropped 1,426 of 17,398 detections, and the kept fields cover 0.992 of the area of all detections.
+**Demo area.** Detection took about 5 minutes. The dedupe dropped 1,426 of 16,928 candidates, and the kept fields cover 0.992 of the area of all detections.
 
 | Set | Fields | Median size (ha) |
 |---|---|---|
 | CSB, corn | 3,500 | 13.6 |
-| Ours | 15,502 | 3.5 |
+| Ours | 15,502 | 3.6 |
 | Published | 22,133 | 5.2 |
 
 | Fields matched at IoU 0.5 or more | Demo area | All of Iowa |
@@ -214,7 +215,7 @@ Three things lower the match with CSB:
 
 - Both scene dates fall close to bare soil, in late March to early April and in early to mid November. FTW's crop calendar places them there for this area.
 - The notebook applies no cropland filter, and FTW's published set does. Woodland and farmstead polygons stay in ours.
-- CSB holds corn fields only, and they are larger. Their median is 13.6 ha against 3.5 ha for ours, so an IoU against them is low by construction.
+- CSB holds corn fields only, and they are larger. Their median is 13.6 ha against 3.6 ha for ours, so an IoU against them is low by construction.
 
 Ours and the published set agree with each other more than either agrees with CSB.
 
@@ -227,8 +228,9 @@ FIELDS_TABLE = "field_polys_ftw"
 
 Run the rest of notebook 07. The scores land in `h3_field_scores_otf_field_polys_ftw`.
 A value set after the inputs cell writes into the CSB score tables, whose names carry no suffix.
-Run it once for each set you want to compare, then run the last cells of notebook 08.
-A first run of notebook 08 takes about 10 to 20 minutes, plus about 15 minutes for each notebook 07 run.
+Run it once for each set you want to compare. Change `FIELDS_TABLE` for the next run, and the score table names follow it.
+Then run the last cells of notebook 08.
+A first run of notebook 08 takes about 10 to 20 minutes, plus about 15 to 20 minutes for each notebook 07 run.
 
 ## Measured on the demo area {#measured}
 
@@ -320,7 +322,7 @@ Every check passes at state scale, on the detected fields and on the CSB fields.
 
 **Field-scores map.** Notebook 07 ends with a map of every field, coloured by its edge-weighted August NDVI score.
 The cell cuts the 269,806 scored fields into vector tiles for zoom levels 6 to 12 and writes one PMTiles archive with the `pmtiles_gbx` writer.
-The write took 2 minutes 47 seconds, and the archive is 87.0 MB.
+The write took 4 minutes 59 seconds, and the archive is 84.6 MB.
 The map decodes zoom level 10 of that archive.
 
 ![The edge-weighted August NDVI score of 269,806 Iowa corn fields in 2023, drawn from the PMTiles archive of notebook 07.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb07-state-map.png)
@@ -372,7 +374,7 @@ The map decodes zoom level 10 of that archive.
 1. Open `config_nb.ipynb`. Set `catalog_name` and `schema_name`, and check that the Volume exists.
 2. Run the notebooks in order: 01, 02, 03, 04, 05, 06. Each starts with `%run ./config_nb`.
 3. Notebook 07 needs only the layer of notebook 03 and the `field_polys` table of notebook 04. Run it after them, in place of 05 for a whole state.
-4. Notebook 08 needs the Sentinel-2 tables of notebook 01 and the `field_polys` table of notebook 04. Run it after 07, which scores each detected set. See [Detect fields](#detect-fields).
+4. Notebook 08 needs the `sentinel2` and `ftw_published` cells of notebook 01 and the `field_polys` table of notebook 04. Run notebook 08 through its match cells, then notebook 07 once for each detected set, then the last cells of notebook 08. See [Detect fields](#detect-fields).
 5. When you score a whole state with 07, run notebook 04 only through its `field_polys` cell, which is cells 0 to 3. The later cells build `h3_field_cells`, about 1.2 B rows at state scale.
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs.

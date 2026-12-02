@@ -24,7 +24,9 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
   - The launch fails before any upload when a notebook cannot be read, or when no submitted or dep notebook mentions the name in code. The `Fix:` says to correct the name or pass the config with `--dep-notebook`.
   - Example: series notebooks gate rebuilds on `do_overwrite=FORCE_REBUILD` with `FORCE_REBUILD=False` committed. `--set-var FORCE_REBUILD=True` overrides that in the run only.
   - `VALUE` is inlined as a Python literal. Repeatable; applies to every submitted notebook.
-- `--ws-dir WSPATH` – Workspace folder to import notebooks into (default: `/Users/<current-user>/jobs/geobrix/serverless-run`).
+- `--ws-dir WSPATH` – Workspace folder to import notebooks into.
+  - Default: `/Users/<current-user>/jobs/geobrix/serverless-run/<launch id>`, a new folder for each launch.
+  - Launches that share a folder overwrite each other's same-named notebooks. A run reads its notebook when it starts, so it can run the other launch's copy.
 - `--keep-notebooks` – Do not record the imports for `gbx:workspace:sweep`.
   - By default each import stays 60 min after its run ends, or 24 h after a failure. Then the sweep removes it.
   - Each launch sweeps its own old imports first. Items in `--ws-dir` that the runner did not import stay.

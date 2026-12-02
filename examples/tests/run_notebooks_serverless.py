@@ -37,6 +37,7 @@ import re
 import sys
 import time
 import tomllib
+import uuid
 from dataclasses import dataclass
 from typing import Optional
 
@@ -587,6 +588,18 @@ def _select_piece(nb_bytes: bytes, cells: str, prelude: Optional[str],
     print(f"    piece: cells {_cell_range.range_label(rng)}; prelude cells "
           f"{', '.join(str(i + 1) for i in pre) or 'none'}", flush=True)
     return json.dumps(out).encode()
+
+
+def default_ws_dir(me: str, launch_id: str | None = None) -> str:
+    """The workspace folder one launch imports its notebooks into: ``serverless-run/<launch id>``.
+
+    A task reads its notebook from the workspace path when it STARTS, and an import overwrites a path. Launches that
+    shared one folder replaced each other's same-named notebooks (and ``--dep-notebook`` copies, with their own
+    ``--set-var`` values) before the earlier run began, so that run executed, and its export showed, the later
+    launch's notebook. A folder per launch keeps the notebook and its ``%run`` dependency together and apart from
+    every other launch. A ``--ws-dir`` the caller passes is used as given."""
+    launch_id = launch_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    return f"{jobs_root(me)}/serverless-run/{launch_id}"
 
 
 def _import_notebook(
@@ -1160,7 +1173,8 @@ def main() -> int:
         default=None,
         help=(
             "Workspace folder to import notebooks into. "
-            "Default: /Users/<current-user>/jobs/geobrix/serverless-run"
+            "Default: /Users/<current-user>/jobs/geobrix/serverless-run/<launch id>, a new folder for each launch. "
+            "Launches that share a folder overwrite each other's same-named notebooks"
         ),
     )
     parser.add_argument(
@@ -1694,7 +1708,7 @@ def main() -> int:
     ws_dir = args.ws_dir
     if not ws_dir:
         me = w.current_user.me().user_name or "unknown"
-        ws_dir = f"{jobs_root(me)}/serverless-run"
+        ws_dir = default_ws_dir(me)
     # Earlier runs' imports stay for their window; remove those past it (bounded, never fails the launch).
     _workspace_sweep.sweep_at_launch(w, ("notebooks",))
 

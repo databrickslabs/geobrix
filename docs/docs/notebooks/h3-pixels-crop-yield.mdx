@@ -49,7 +49,7 @@ The notebook ends with four figures. Three come from the HLS scenes already on t
 The series downloads only red, NIR and Fmask from HLS, so those figures show NDVI and the cloud mask.
 The fourth figure is true colour from one Sentinel-2 scene.
 
-![NDVI of one Sentinel-2 scene over Story and Boone counties. The cloud pixels that the series masks are grey.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-ndvi.png)
+![NDVI of one Sentinel-2 scene over Story and Boone counties. The cloud and negative-reflectance pixels that the series masks are grey.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-ndvi.png)
 
 ![The Fmask of the same scene, in four classes: fill, clear, cloud and shadow.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb01-fmask.png)
 
@@ -71,7 +71,8 @@ The fourth figure is true colour from one Sentinel-2 scene.
 
 - Covering assignment shares each pixel over the cells it overlaps, so a cell holds the area-weighted mean.
 - `pixel_weight` is the sum of the pixel-area shares in a cell, not a pixel count.
-- Daily totals and weeks become months. HLS scenes become NDVI with the cloud bit masked.
+- Daily totals and weeks become months. HLS scenes become NDVI with the cloud bit and negative reflectance masked.
+- Negative reflectance is an atmospheric-correction artefact under cloud shadow, and its NDVI falls outside -1 to 1. Notebook 03 asserts that no HLS NDVI cell does.
 
 ### 04 — Field polys to cells
 

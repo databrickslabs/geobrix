@@ -35,7 +35,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 
 - **One covering pass per dataset.** `gbx_rst_h3_rastertogrid_partial` with `assignment='covering'` shares each pixel over the cells it overlaps, by area. `attr_measure` is the area-weighted mean. `pixel_weight` is the sum of the pixel-area shares.
 - **Months from days.** Stage IV daily totals sum to a month, and gridMET wind averages to a month. The normals and GRACE-DA go to months too. The precipitation anomaly is the Stage IV month minus the normal.
-- **NDVI per August scene.** `gbx_rst_mapalgebra` masks Fmask bit 1 (cloud) and computes NDVI. Each scene goes to H3 at res 12.
+- **NDVI per August scene.** `gbx_rst_mapalgebra` masks Fmask bit 1 (cloud) and negative reflectance, and computes NDVI. A check asserts that no HLS NDVI cell falls outside -1 to 1. Each scene goes to H3 at res 12.
 - **Measured.** Covering one HLS scene at res 12 takes 24 s for 3.1 million cells with a valid pixel, and 85 s for 15.5 million cells when every covered cell is kept (Serverless environment 6).
 
 ### 04 — Field polys to cells

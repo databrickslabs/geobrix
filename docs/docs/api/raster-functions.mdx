@@ -5801,7 +5801,7 @@ Terrain Ruggedness Index (Riley): the square root of the summed squared differen
 
 ## Spectral Indices
 
-Multi-band satellite math. Band arguments are 1-based GDAL band indices; the output is always a single-band Float32 GeoTIFF tile. `gbx_rst_ndvi` is documented under [Operations](#rst_ndvi).
+Multi-band satellite math. Band arguments are 1-based GDAL band indices; the output is always a single-band Float32 GeoTIFF tile. `gbx_rst_ndvi` is documented under [Operations](#rst_ndvi). A negative surface-reflectance band, such as under cloud shadow, gives an NDVI with absolute value above 1, so mask negative bands first.
 
 ### rst_evi
 

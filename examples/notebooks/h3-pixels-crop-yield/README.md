@@ -36,6 +36,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - **One covering pass per dataset.** `gbx_rst_h3_rastertogrid_partial` with `assignment='covering'` shares each pixel over the cells it overlaps, by area. `attr_measure` is the area-weighted mean. `pixel_weight` is the sum of the pixel-area shares.
 - **Months from days.** Stage IV daily totals sum to a month, and gridMET wind averages to a month. The normals and GRACE-DA go to months too. The precipitation anomaly is the Stage IV month minus the normal.
 - **NDVI per August scene.** `gbx_rst_mapalgebra` masks Fmask bit 1 (cloud) and negative reflectance, and computes NDVI. A check asserts that no HLS NDVI cell falls outside -1 to 1. Each scene goes to H3 at res 12.
+- **The layer in one month.** The last cell draws the August precipitation anomaly, NDVI and soil moisture as H3 cells, with a picker for the attribute when `INTERACTIVE_PLOTS = True`.
 - **Measured.** Covering one HLS scene at res 12 takes 24 s for 3.1 million cells with a valid pixel, and 85 s for 15.5 million cells when every covered cell is kept (Serverless environment 6).
 
 ### 04 — Field polys to cells
@@ -72,6 +73,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA. It is 8.7e-4 for the precipitation anomaly and `ndvi_aug_mean`. Per-scene NDVI stays within 2.8e-3.
 - **Your own fields.** Set `FIELDS_TABLE` to a table with `field_id`, `season` and `field_poly`. The output is `h3_field_scores_otf`, with the blended columns plus `n_interior_cells`, `n_band_cells` and `method`.
 - **One field, explained.** A map of one field shows its setback line, interior chips and band cells with their edge weights, over one August NDVI scene.
+- **August NDVI through the month.** One panel per August scene date shows each field's NDVI score on one colour scale, with fields that have no clear pixels in grey.
 - **Weight check.** The interior is checked exactly. The band is checked against a bound that grows with its boundary.
 - **A field-scores map.** The last cell writes the August NDVI scores to a PMTiles archive with `gbx_st_asmvt_pyramid` and the `pmtiles_gbx` writer, and draws them as a choropleth.
 - **Stale guard.** It compares `(field_id, season)` keys only. If you edit polygons and keep their ids, set `FORCE_REBUILD = True`.

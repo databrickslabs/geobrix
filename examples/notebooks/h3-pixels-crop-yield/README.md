@@ -53,7 +53,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 
 - **Link once.** `h3_field_cell_links` maps each field cell to dataset cells. A cell inside one parent gets `h3_toparent` and 100 percent. A straddle cell, one that crosses a parent edge, gets the exact overlap share from `st_intersection`. `h3_kring` finds the neighbouring parents to test.
 - **Raw, then weighted.** `h3_field_measures_perc` is a key join of the links to `h3_dataset_measures`. `h3_field_measures_weighted` is the overlap-weighted mean per field cell.
-- **Size.** `h3_field_measures_perc` holds 782,383,772 rows (5.3 GB) and takes about 1 minute to write on Serverless environment 6.
+- **Size.** `h3_field_measures_perc` holds 782,262,451 rows (5.2 GB) and takes about 1 minute to write on Serverless environment 6.
 - **Blended per field.** `h3_field_measures_blended` holds a plain score and an edge-weighted score (`w = min(1, d / 30)`). It also holds the August NDVI mean.
 
 ### 06 — Centroid baseline
@@ -69,13 +69,13 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 ![Notebook 07 — inset each field → interior chips and band cells → h3_field_scores_otf](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-07.png)
 
 - **No field-cell tables.** Each field is cut in EPSG:5070 into an interior and a 20 m band, inside the 10 m setback. The interior is tessellated at each dataset resolution with `h3_tessellateaswkb`, and a chip weighs its area in res-13 cells. The band is filled with res-13 cells and linked with the builder notebook 05 uses.
-- **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA. It is 8.5e-4 for the precipitation anomaly and `ndvi_aug_mean`. Per-scene NDVI stays within 2.9e-3.
+- **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA. It is 8.7e-4 for the precipitation anomaly and `ndvi_aug_mean`. Per-scene NDVI stays within 2.8e-3.
 - **Your own fields.** Set `FIELDS_TABLE` to a table with `field_id`, `season` and `field_poly`. The output is `h3_field_scores_otf`, with the blended columns plus `n_interior_cells`, `n_band_cells` and `method`.
 - **One field, explained.** A map of one field shows its setback line, interior chips and band cells with their edge weights, over one August NDVI scene.
 - **Weight check.** The interior is checked exactly. The band is checked against a bound that grows with its boundary.
 - **A field-scores map.** The last cell writes the August NDVI scores to a PMTiles archive with `gbx_st_asmvt_pyramid` and the `pmtiles_gbx` writer, and draws them as a choropleth.
 - **Stale guard.** It compares `(field_id, season)` keys only. If you edit polygons and keep their ids, set `FORCE_REBUILD = True`.
-- **Measured.** All Iowa corn for 2023, 270,033 fields, scored in 36 minutes on Serverless environment 6, into 10,413,216 rows (0.249 GB). The notebook 03 write of 4.7 billion rows took 28 minutes.
+- **Measured.** All Iowa corn for 2023, 270,033 fields, scored in 46 minutes on Serverless environment 6, into 10,411,461 rows (0.234 GB). The notebook 03 write of 4.7 billion rows took 29 minutes.
 
 ---
 

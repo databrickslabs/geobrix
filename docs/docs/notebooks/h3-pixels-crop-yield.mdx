@@ -121,8 +121,8 @@ The 10 m strip inside the edge is left out. Its pixels mix the field with the ro
 | Score | 99th percentile of the relative gap |
 |---|---|
 | Stage IV, normals, gridMET, GRACE-DA | 3e-4 or less |
-| Precipitation anomaly and `ndvi_aug_mean` | 8.5e-4 |
-| NDVI of a single scene | 2.9e-3 or less |
+| Precipitation anomaly and `ndvi_aug_mean` | 8.7e-4 or less |
+| NDVI of a single scene | 2.8e-3 or less |
 
 Every field notebook 05 scored is scored here, with the same scene counts.
 The gap has two sources. Notebook 05 averages res-13 cells as equals, and notebook 07 weighs the interior by area.
@@ -152,7 +152,7 @@ Measured on Serverless environment 6 for the 2023 season in Story and Boone coun
 |---|---|
 | Corn field polys | 3,500 (of 5,250 in the two counties) |
 | Res-13 field cells / after the 10 m setback | 18,557,719 / 16,865,043 |
-| Raw rows (`h3_field_measures_perc`), size and write time | 782,383,772 rows, 5.3 GB, 1 min |
+| Raw rows (`h3_field_measures_perc`), size and write time | 782,262,451 rows, 5.2 GB, 1 min |
 | H3 covering time per HLS scene at res 12 | 24 s for 3.1 million cells with a valid pixel; 85 s for 15.5 million cells with every covered cell |
 
 ## Measured at state scale {#measured-state}
@@ -166,18 +166,19 @@ HLS fans out at about 4 sub-tiles per call.
 
 | Dataset | Rows | Write time |
 |---|---|---|
-| Stage IV (res 7) | 281,570 | 2 min 1 s |
-| Normals | 198,845 | 14 s |
+| Stage IV (res 7) | 281,570 | 1 min 39 s |
+| Normals | 198,845 | 15 s |
 | gridMET | 198,840 | 39 s |
-| GRACE-DA | 54,117 | 32 s |
+| GRACE-DA | 54,117 | 23 s |
 | Precipitation anomaly | 198,840 | 4 s |
-| HLS Landsat, 303 scenes (res 12) | 1,770,460,300 | 9 min 6 s |
-| HLS Sentinel-2, 387 scenes (res 12) | 2,975,982,678 | 8 min 49 s |
+| HLS Landsat, 303 scenes (res 12) | 1,769,512,649 | 10 min 34 s |
+| HLS Sentinel-2, 387 scenes (res 12) | 2,971,547,825 | 8 min 43 s |
 
-Notebook 03 as a whole took 28 minutes and wrote 4,747,375,190 rows, 101.9 GB.
+Notebook 03 as a whole took 29 minutes and wrote 4,741,992,686 rows, 102.5 GB.
+The HLS rows follow the NDVI fix: pixels with a negative red or NIR value no longer reach the layer.
 Notebook 04 selected the 270,033 polys in about 3 minutes.
 
-Notebook 07 built its tables in the stages below. The first run took 36 minutes with its checks, and a re-run that skips the tables took 11 minutes.
+Notebook 07 built its tables in the stages below. The stages below add up to 46 minutes. The geometry and link stages come from the first run, and the score stages from the rebuild after the NDVI fix. A re-run that skips the tables took 11 minutes.
 
 | Stage | Rows | Time |
 |---|---|---|
@@ -185,19 +186,19 @@ Notebook 07 built its tables in the stages below. The first run took 36 minutes 
 | Band cells at res 13 | 216,499,268 | 2 min 23 s |
 | Band links, cut against the dataset cells | 836,871,009 | 14 min 2 s |
 | Band links, rescaled | 836,871,009 | 22 s |
-| Scores at res 6 (GRACE-DA) | 2,428,254 | 1 min 15 s |
-| Scores at res 7 (Stage IV, normals, anomaly, gridMET) | 5,396,120 | 1 min 32 s |
-| Scores at res 12 (HLS) | 2,301,557 | 9 min 55 s |
-| Combined `h3_field_scores_otf` | 10,413,216 | 15 s |
+| Scores at res 6 (GRACE-DA) | 2,428,254 | 7 min 39 s |
+| Scores at res 7 (Stage IV, normals, anomaly, gridMET) | 5,396,120 | 5 min 37 s |
+| Scores at res 12 (HLS) | 2,299,802 | 13 min 9 s |
+| Combined `h3_field_scores_otf` | 10,411,461 | 18 s |
 
-- `h3_field_scores_otf` is 0.249 GB. The link tables are the largest, at 12.3 and 12.5 GB.
+- `h3_field_scores_otf` is 0.234 GB. The link tables are the largest, at 12.3 and 12.5 GB.
 - 269,806 fields have scores. 227 get only NULL rows: 71 are too narrow for the 10 m setback, and the others have no cell left.
 - 12,905 fields have no interior and are scored from the band alone. 27,010 have an interior in more than one part.
 - The weight check passed on all 269,962 fields that have a setback polygon. The largest band gap was 48.4 cells, and the interior was within 0.9 of a cell.
 
 **Field-scores map.** Notebook 07 ends with a map of every field, coloured by its edge-weighted August NDVI score.
 The cell cuts the 269,806 scored fields into vector tiles for zoom levels 6 to 12 and writes one PMTiles archive with the `pmtiles_gbx` writer.
-The write took 4 minutes 8 seconds, and the archive is 87.0 MB.
+The write took 2 minutes 47 seconds, and the archive is 87.0 MB.
 The map decodes zoom level 10 of that archive.
 
 ![The edge-weighted August NDVI score of 269,806 Iowa corn fields in 2023, drawn from the PMTiles archive of notebook 07.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb07-state-map.png)

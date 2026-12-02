@@ -311,10 +311,12 @@ Notebook 01 staged the scenes and the published fields in about 8 minutes.
 The 41 tiles overlap by about 10 km, so the dedupe dropped 29% of the candidates here, against 8% on the demo area.
 The median field is 2.14 ha in ours, 2.85 ha in the published set and 9.51 ha in CSB, which has 270,033 corn fields.
 
-Notebook 07 scored all 1,100,483 detected fields in 95.7 minutes, into 44,061,898 rows.
+Notebook 07 built the scores of all 1,100,483 detected fields in 68 minutes, into 44,061,898 rows. Its checks take another 17 to 21 minutes.
 No NDVI score falls outside -1 to 1.
 On the 73,189 CSB fields that match a field of ours, the median gap of `ndvi_aug_mean` is 0.0047, with a 95th percentile of 0.0270.
-<!-- res12-check -->
+Notebook 07 repairs each inset in lon/lat before it tessellates, and a check confirms that every interior and band is a valid polygon.
+Two detected Iowa fields needed a repair, because an inset crossed itself after the reprojection to lon/lat.
+Every check passes at state scale, on the detected fields and on the CSB fields.
 
 **Field-scores map.** Notebook 07 ends with a map of every field, coloured by its edge-weighted August NDVI score.
 The cell cuts the 269,806 scored fields into vector tiles for zoom levels 6 to 12 and writes one PMTiles archive with the `pmtiles_gbx` writer.

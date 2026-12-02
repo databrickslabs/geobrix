@@ -74,6 +74,13 @@ The fourth figure is true colour from one Sentinel-2 scene.
 - Daily totals and weeks become months. HLS scenes become NDVI with the cloud bit and negative reflectance masked.
 - Negative reflectance is an atmospheric-correction artefact under cloud shadow, and its NDVI falls outside -1 to 1. Notebook 03 asserts that no HLS NDVI cell does.
 
+The last cell draws the layer for one month, the August of the first season.
+It shows the precipitation anomaly, the NDVI and the soil moisture as H3 cells, each on its own colour scale.
+The NDVI is the mean of the August scenes, taken from res 12 up to res 8.
+Set `INTERACTIVE_PLOTS = True` for an interactive map with a picker for the attribute.
+
+![The H3 layer in August 2023: the precipitation anomaly, the NDVI and the surface soil moisture over Story and Boone counties.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb03-layers.png)
+
 ### 04 — Field polys to cells
 
 ![Notebook 04: CSB corn polys, res-13 fill, the h3_field_cells table](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-04.png)
@@ -115,6 +122,13 @@ Interior chips count fully, with edge weight 1. Band cells count partly, by thei
 The 10 m strip inside the edge is left out. Its pixels mix the field with the road, the ditch or the next crop.
 
 ![One corn field with its setback line, interior, band cells and interior chips over HLS NDVI pixels.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb07-one-field.png)
+
+**August NDVI through the month.** The notebook draws one panel for each August scene date.
+Each field takes the colour of its edge-weighted NDVI score on one shared scale, and a field with no clear pixels is grey, under cloud or outside the scene.
+The panels show the cloud gaps and the crop growth at a glance.
+This is why `ndvi_aug_mean` averages only the clear scenes of each field.
+
+![The edge-weighted NDVI score of each demo field in August 2023, one panel per scene date, with fields that have no clear pixels in grey.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb07-ndvi-august.png)
 
 **Same scores as notebook 05.** On the 3,500 demo fields the two tables are joined on field, season, dataset, date and attribute.
 

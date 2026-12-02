@@ -66,6 +66,26 @@ def netcdf_valid(variable: Optional[str] = None) -> Callable[[str], bool]:
     return check
 
 
+def parquet_valid(columns: Sequence[str] = ()) -> Callable[[str], bool]:
+    """A validator: the file opens from its Parquet footer, holds a row and (when given) every column in ``columns``.
+
+    A cut-short file has no footer, so it is invalid and fetched again."""
+    required = set(columns)
+
+    def check(path: str) -> bool:
+        if not os.path.exists(path) or os.path.getsize(path) <= FLOOR_BYTES:
+            return False
+        try:
+            import pyarrow.parquet as pq
+
+            pf = pq.ParquetFile(path)
+            return required <= set(pf.schema_arrow.names) and pf.metadata.num_rows > 0
+        except Exception:  # noqa: BLE001 - an unreadable file is invalid
+            return False
+
+    return check
+
+
 def raster_valid(path: str) -> bool:
     """A raster (a GeoTIFF or COG) that opens and decodes a window."""
     if not os.path.exists(path) or os.path.getsize(path) <= FLOOR_BYTES:

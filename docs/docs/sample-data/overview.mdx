@@ -161,3 +161,7 @@ Beyond the curated NYC/London bundles, GeoBrix ships downloader clients. They fe
 | [GRACE-DA](./grace-da-downloader) | NASA GES DISC | Weekly groundwater and soil-moisture percentiles at 0.125° (NetCDF-4). |
 | [HLS](./hls-downloader) | NASA LP DAAC | Harmonized Landsat and Sentinel-2 red, NIR and Fmask COGs at 30 m. |
 | [Crop Sequence Boundaries](./csb-downloader) | USDA NASS (HTTPS zip) | Field polys with a crop code per year (2018-2025), clipped to one state. |
+
+For a file that no downloader covers, `databricks.labs.gbx.sample.fetch_files` fetches plain HTTPS files to a Volume the same way.
+A valid file stays, and a re-run fetches only what is missing or broken.
+The validators `raster_valid`, `parquet_valid` and `netcdf_valid` say what valid means for each file type.

@@ -69,8 +69,12 @@ def test_sample_package_all():
         "download_tropomi_aoi",
         "download_wells_aoi",
         "download_worldpop_aoi",
+        "fetch_files",
         "get_temp_dir",
         "get_volumes_path",
+        "netcdf_valid",
+        "parquet_valid",
+        "raster_valid",
         "run_complete_bundle",
         "run_essential_bundle",
     }

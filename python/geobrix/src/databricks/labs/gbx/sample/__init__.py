@@ -17,6 +17,12 @@ from databricks.labs.gbx.sample._bundle import (
 from databricks.labs.gbx.sample.csb import CsbDownloader, download_csb_state
 from databricks.labs.gbx.sample.dem import DemDownloader, download_dem_aoi
 from databricks.labs.gbx.sample.emit import EmitDownloader, download_emit_aoi
+from databricks.labs.gbx.sample.fetch import (
+    fetch_files,
+    netcdf_valid,
+    parquet_valid,
+    raster_valid,
+)
 from databricks.labs.gbx.sample.fire import (
     FirePerimeterDownloader,
     download_fire_perimeter_aoi,
@@ -70,8 +76,12 @@ __all__ = [
     "download_tropomi_aoi",
     "download_wells_aoi",
     "download_worldpop_aoi",
+    "fetch_files",
     "get_temp_dir",
     "get_volumes_path",
+    "netcdf_valid",
+    "parquet_valid",
+    "raster_valid",
     "run_complete_bundle",
     "run_essential_bundle",
 ]

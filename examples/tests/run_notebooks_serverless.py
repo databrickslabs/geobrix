@@ -399,7 +399,8 @@ def _repoint_pip_wheel(nb_bytes: bytes, wheel: str) -> bytes:
     return json.dumps(nb).encode()
 
 
-def _cell_source(cell) -> str:
+def _cell_text(cell) -> str:
+    """A cell's source as one string (``_cell_source`` returns its lines)."""
     src = cell.get("source", "")
     return src if isinstance(src, str) else "".join(src)
 
@@ -412,7 +413,7 @@ def _assign_pattern(names) -> "re.Pattern":
 def _assigned_names(nb_bytes: bytes, names) -> set:
     """The `names` that some code cell of the notebook assigns at top level."""
     cells = json.loads(nb_bytes).get("cells", [])
-    code = [_cell_source(c) for c in cells if c.get("cell_type") == "code"]
+    code = [_cell_text(c) for c in cells if c.get("cell_type") == "code"]
     return {n for n in names if any(_assign_pattern([n]).search(src) for src in code)}
 
 
@@ -439,7 +440,7 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned
         return nb_bytes
     nb = json.loads(nb_bytes)
     cells = nb.get("cells", [])
-    _src = _cell_source
+    _src = _cell_text
 
     if only_assigned:
         mine = _assigned_names(nb_bytes, [a.split("=", 1)[0].strip() for a in assignments])
@@ -1802,7 +1803,7 @@ def _set_var_problem(set_vars: list[str], notebooks, dep_notebooks) -> tuple:
         try:
             raw = path.read_bytes()
             assigned |= _assigned_names(raw, names)
-            code += [_cell_source(c) for c in json.loads(raw).get("cells", []) if c.get("cell_type") == "code"]
+            code += [_cell_text(c) for c in json.loads(raw).get("cells", []) if c.get("cell_type") == "code"]
         except (ValueError, OSError, AttributeError) as exc:
             return f"cannot read notebook {path.name}: {type(exc).__name__}: {str(exc)[:200]}", []
     nowhere = [n for n in names if not any(re.search(rf"\b{re.escape(n)}\b", src) for src in code)]

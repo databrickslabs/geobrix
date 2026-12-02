@@ -320,6 +320,8 @@ FROM features, LATERAL gbx_st_asmvt_pyramid(geom_wkb, attrs, 0, 12, 'layer', 409
 -- Output columns: t.z, t.x, t.y, t.mvt_bytes
 ```
 
+A tile that holds several features comes back as several rows. Both `gbx_pmtiles_agg` and the [`pmtiles_gbx` writer](../writers/pmtiles#duplicate-tiles) merge the rows of one `(z, x, y)` into a single tile.
+
 The function runs at the Python level.
 
 **Full pipeline — vector pyramid to PMTiles:**

@@ -72,6 +72,14 @@ tiles = (
 tiles.write.format("pmtiles_gbx").mode("overwrite").save("/Volumes/cat/sch/vol/out")
 ```
 
+### Rows that share a tile {#duplicate-tiles}
+
+[`gbx_st_asmvt_pyramid`](../api/vectorx-functions#st_asmvt_pyramid) emits one row per feature and tile, so a vector pyramid has many rows per `(z, x, y)`. Write them as they are. The writer merges them into one tile.
+
+- **Vector (MVT) rows** are merged: the features of each layer are combined, and every feature keeps its attributes. Gzipped tiles are merged too, and written gzipped.
+- **A row that is not a valid MVT** stops the write with a `Fix:`. It names `gbx_pmtiles_agg` as the way to merge first.
+- **Raster rows** cannot be combined. The writer keeps the first row of a tile and ignores the others.
+
 **Output:** by default, spatially-sharded `.pmtiles` archives plus a catalog under the target directory; with `shardZoom=0`, a single `.pmtiles` archive file.
 
 ## Options

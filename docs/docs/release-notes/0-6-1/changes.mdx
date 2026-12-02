@@ -140,6 +140,14 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A covering chip then missed pixels of its own cell.
   - Both directions now use one operation.
 
+## PMTiles {#pmtiles}
+
+- **The [`pmtiles_gbx` writer](../../writers/pmtiles.mdx#duplicate-tiles) merges the vector rows of one tile.**
+  - `gbx_st_asmvt_pyramid` emits one row per feature and tile.
+  - Before, the writer kept one row per tile and dropped the rest without a message.
+  - A row that is not a valid MVT is now refused with a `Fix:`.
+  - Raster rows keep the first, as before.
+
 ## Sample-data downloaders {#downloaders}
 
 - **The GRACE-DA, HLS and EMIT downloaders retry a server error from NASA's search.**

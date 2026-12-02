@@ -123,20 +123,38 @@ def _adaptive(
 
 def stream_sorted(entries: List[Entry]) -> Iterator[Tuple[int, bytes]]:
     """Yield (tileid, bytes) in ascending tileid order, reading from scratch bins.
-    Duplicate tileids (should not occur in non-overlapping shards) are dropped."""
+
+    Rows sharing a tile id are one tile: vector (MVT) payloads are merged into a
+    single multi-feature tile (``gbx_st_asmvt_pyramid`` emits one row per feature and
+    tile); raster payloads cannot be combined, so the first one is kept, as in
+    ``gbx_pmtiles_agg``.
+    """
+    from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
+    from databricks.labs.gbx.ds.tiles.merge import merge_mvt_blobs
+
     ordered = sorted(entries, key=lambda e: e.tileid)
     handles: Dict[str, object] = {}
-    seen = set()
+
+    def read(e: Entry) -> bytes:
+        fh = handles.get(e.bin_path)
+        if fh is None:
+            fh = handles[e.bin_path] = open(e.bin_path, "rb")
+        fh.seek(e.offset)
+        return fh.read(e.length)
+
     try:
-        for e in ordered:
-            if e.tileid in seen:
-                continue
-            seen.add(e.tileid)
-            fh = handles.get(e.bin_path)
-            if fh is None:
-                fh = handles[e.bin_path] = open(e.bin_path, "rb")
-            fh.seek(e.offset)
-            yield e.tileid, fh.read(e.length)
+        i = 0
+        while i < len(ordered):
+            j = i + 1
+            while j < len(ordered) and ordered[j].tileid == ordered[i].tileid:
+                j += 1
+            first = read(ordered[i])
+            if j - i > 1 and sniff_tile_type(first).name == "MVT":
+                payloads = [first] + [read(e) for e in ordered[i + 1 : j]]
+                yield ordered[i].tileid, merge_mvt_blobs(payloads, strict=True)
+            else:
+                yield ordered[i].tileid, first
+            i = j
     finally:
         for fh in handles.values():
             fh.close()

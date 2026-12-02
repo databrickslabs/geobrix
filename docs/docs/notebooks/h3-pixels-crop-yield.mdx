@@ -178,7 +178,7 @@ Notebook 03 as a whole took 29 minutes and wrote 4,741,992,686 rows, 102.5 GB.
 The HLS rows follow the NDVI fix: pixels with a negative red or NIR value no longer reach the layer.
 Notebook 04 selected the 270,033 polys in about 3 minutes.
 
-Notebook 07 built its tables in the stages below. The stages below add up to 46 minutes. The geometry and link stages come from the first run, and the score stages from the rebuild after the NDVI fix. A re-run that skips the tables took 11 minutes.
+The first full run of notebook 07 built its tables in the stages below. The stages add up to 36 minutes. A re-run that skips the tables took 11 minutes.
 
 | Stage | Rows | Time |
 |---|---|---|
@@ -186,6 +186,16 @@ Notebook 07 built its tables in the stages below. The stages below add up to 46 
 | Band cells at res 13 | 216,499,268 | 2 min 23 s |
 | Band links, cut against the dataset cells | 836,871,009 | 14 min 2 s |
 | Band links, rescaled | 836,871,009 | 22 s |
+| Scores at res 6 (GRACE-DA) | 2,428,254 | 1 min 15 s |
+| Scores at res 7 (Stage IV, normals, anomaly, gridMET) | 5,396,120 | 1 min 32 s |
+| Scores at res 12 (HLS) | 2,301,557 | 9 min 55 s |
+| Combined `h3_field_scores_otf` | 10,413,216 | 15 s |
+
+The NDVI mask changed the HLS layer, so notebook 03 and the score stages of notebook 07 ran again. The geometry, band-cell and link tables stayed.
+The score stages took the times below. They are not part of the first run's 36 minutes.
+
+| Score stage after the NDVI mask | Rows | Time |
+|---|---|---|
 | Scores at res 6 (GRACE-DA) | 2,428,254 | 7 min 39 s |
 | Scores at res 7 (Stage IV, normals, anomaly, gridMET) | 5,396,120 | 5 min 37 s |
 | Scores at res 12 (HLS) | 2,299,802 | 13 min 9 s |
@@ -232,7 +242,7 @@ The map decodes zoom level 10 of that archive.
 ## Prerequisites {#prerequisites}
 
 - **Serverless environment 6.** The series runs at the Python level, with no JAR.
-- **The `+env6` wheel.** `config_nb` installs it from the v0.6.1 GitHub release, with the `vizx` extra (other installs: [Installation](../installation)).
+- **The `+env6` wheel.** `config_nb` installs it from the v0.6.1 GitHub release, with the `vizx` and `stac` extras (other installs: [Installation](../installation)).
 - **Unity Catalog.** Set `catalog_name` and `schema_name` in `config_nb`. A Volume named `data` must already exist under the schema.
 - **An Earthdata Login token.** GRACE-DA and HLS need it. `config_nb` reads it from the Unity Catalog secret named by `EARTHDATA_UC_SECRET`. Without it, the other datasets still run.
 - **Network access.** All downloaders fetch over HTTPS.

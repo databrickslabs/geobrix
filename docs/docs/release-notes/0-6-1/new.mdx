@@ -1,7 +1,7 @@
 ---
 title: New in 0.6.1
 sidebar_label: New
-description: What GeoBrix 0.6.1 adds — an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series and progress lines for long cells.
+description: What GeoBrix 0.6.1 adds — an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
 ---
 
 # New in 0.6.1
@@ -45,7 +45,7 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
   - It gives the scores of notebook 05 without the field-cell tables, so a whole state fits.
   - On the demo fields the gap to notebook 05 is small.
   - Its 99th percentile is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA, and 8.7e-4 for the precipitation anomaly and the NDVI mean.
-  - All 270,033 Iowa corn fields of 2023 scored in 36 minutes on Serverless.
+  - All 270,033 Iowa corn fields of 2023 scored in about 46 minutes on Serverless.
   - See [Score on the fly](../../notebooks/h3-pixels-crop-yield.mdx#score-on-the-fly).
 - **Notebook 08 of the series detects field outlines from Sentinel-2.**
   - It runs the Fields of The World (FTW) model `prue_efnetb5_ccby`, in ONNX form, on Serverless CPU.
@@ -54,3 +54,15 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
   - The numbers show agreement between sets, not accuracy: FTW trained on fields outside the United States.
   - FTW's weights are CC-BY-4.0: Fields of The World, Taylor Geospatial Engine; contains modified Copernicus Sentinel data [2023].
   - See [Detect fields](../../notebooks/h3-pixels-crop-yield.mdx#detect-fields).
+- **Notebook 09 of the series trains a county corn-yield model.**
+  - The label is the USDA NASS county yield for 2023. The seven features come from the H3 layer.
+  - Validation leaves out one NASS district at a time. The RMSE is 10.29 bu/acre, against 12.73 for the training-county mean.
+  - The best model is registered in Unity Catalog as `crop_yield_model@champion`, with MLflow runs in your home folder.
+  - One season is a demonstration, not a forecaster.
+  - See [Yield model](../../notebooks/h3-pixels-crop-yield.mdx#yield-model).
+- **Notebook 10 of the series scores every Iowa field with that model.**
+  - It predicts 269,806 of the 270,033 fields, and draws county maps and a PMTiles map of every field.
+  - The county mean of the field predictions is 7.83 bu/acre from NASS, in-sample. Field values have no labels to check them.
+  - See [Score every field](../../notebooks/h3-pixels-crop-yield.mdx#score-every-field).
+- **Notebook 01 also stages gridMET heat, NASS county yields and Census county shapes.**
+  - The series now draws on ten public sources.

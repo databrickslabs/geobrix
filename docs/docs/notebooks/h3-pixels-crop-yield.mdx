@@ -41,7 +41,7 @@ Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 mo
 - Download Stage IV, the 2006-2020 precipitation normals, gridMET wind, GRACE-DA, HLS and CSB for the area and seasons.
 - Download gridMET maximum temperature (`tmmx`) and vapour pressure deficit (`vpd`), and check the unit and range of one July day.
 - Stage the NASS Quick Stats bulk file and stream it on the driver. The `nass_county_yield` table keeps the Iowa corn-for-grain county yields of every year, in bushels per acre, with the NASS agricultural district.
-  NASS pools the counties it cannot publish alone as `OTHER COUNTIES`, so 87 of the 99 Iowa counties have a 2023 yield.
+  NASS pools the counties it cannot publish alone as `OTHER (COMBINED) COUNTIES`, so 87 of the 99 Iowa counties have a 2023 yield.
 - A re-run keeps valid files and fetches only missing or broken ones.
 - The national CSB zip is fetched once and clipped to Iowa.
 - For field detection it also stages Sentinel-2 L2A scenes from Earth Search, which needs no login.
@@ -266,15 +266,18 @@ HLS fans out at about 4 sub-tiles per call.
 | HLS Landsat, 303 scenes (res 12) | 1,769,512,649 | 10 min 34 s |
 | HLS Sentinel-2, 387 scenes (res 12) | 2,971,547,825 | 8 min 43 s |
 
-Notebook 03 as a whole took 29 minutes and wrote 4,741,992,686 rows, 102.5 GB.
+Notebook 03 wrote 4,742,151,758 rows, 102.5 GB. The datasets other than the heat took 29 minutes in the first run.
 The HLS rows follow the NDVI fix: pixels with a negative red or NIR value no longer reach the layer.
+The heat rows were added to the table later, with the HLS parts kept, and the whole notebook took 12 minutes.
 Notebook 04 selected the 270,033 polys in about 3 minutes.
-The heat row was added to the table that held the other datasets. The HLS parts stayed, and the run took 12 minutes.
 
 **NASS county yields.** Notebook 01 stages the NASS bulk file, 1.14 GB, in about 2 minutes and reads it in under a minute.
 The `nass_county_yield` table holds 9,796 county-year yields. The 2023 yield exists for 87 counties, with a mean of 200.5 bu/acre, from 165.4 to 226.5.
 
-The first full run of notebook 07 built its tables in the stages below. The stages add up to 36 minutes. A re-run that skips the tables took 11 minutes.
+Notebook 07 built its tables in the stages below.
+The geometry, band-cell and link stages come from the first run, which took 19 minutes for those four.
+The score stages come from the last rebuild of the scores table, after the heat attributes, and took 27 minutes.
+A re-run that skips every table takes about 11 minutes.
 
 | Stage | Rows | Time |
 |---|---|---|
@@ -282,26 +285,6 @@ The first full run of notebook 07 built its tables in the stages below. The stag
 | Band cells at res 13 | 216,499,268 | 2 min 23 s |
 | Band links, cut against the dataset cells | 836,871,009 | 14 min 2 s |
 | Band links, rescaled | 836,871,009 | 22 s |
-| Scores at res 6 (GRACE-DA) | 2,428,254 | 1 min 15 s |
-| Scores at res 7 (Stage IV, normals, anomaly, gridMET) | 5,396,120 | 1 min 32 s |
-| Scores at res 12 (HLS) | 2,301,557 | 9 min 55 s |
-| Combined `h3_field_scores_otf` | 10,413,216 | 15 s |
-
-The NDVI mask changed the HLS layer, so notebook 03 and the score stages of notebook 07 ran again. The geometry, band-cell and link tables stayed.
-The score stages took the times below. They are not part of the first run's 36 minutes.
-
-| Score stage after the NDVI mask | Rows | Time |
-|---|---|---|
-| Scores at res 6 (GRACE-DA) | 2,428,254 | 7 min 39 s |
-| Scores at res 7 (Stage IV, normals, anomaly, gridMET) | 5,396,120 | 5 min 37 s |
-| Scores at res 12 (HLS) | 2,299,802 | 13 min 9 s |
-| Combined `h3_field_scores_otf` | 10,411,461 | 18 s |
-
-The heat attributes added four score rows per field. Notebook 07 rebuilt only the scores table, and the geometry, band-cell and link tables stayed.
-The score stages took the times below.
-
-| Score stage with the heat attributes | Rows | Time |
-|---|---|---|
 | Scores at res 6 (GRACE-DA) | 2,428,254 | 9 min 9 s |
 | Scores at res 7 (Stage IV, normals, anomaly, gridMET wind and heat) | 6,475,344 | 5 min 2 s |
 | Scores at res 12 (HLS) | 2,299,802 | 12 min 44 s |
@@ -331,7 +314,9 @@ Notebook 01 staged the scenes and the published fields in about 8 minutes.
 The 41 tiles overlap by about 10 km, so the dedupe dropped 29% of the candidates here, against 8% on the demo area.
 The median field is 2.14 ha in ours, 2.85 ha in the published set and 9.51 ha in CSB, which has 270,033 corn fields.
 
-Notebook 07 built the scores of all 1,100,483 detected fields in 68 minutes, into 44,061,898 rows. Its checks take another 17 to 21 minutes.
+Notebook 07 scored all 1,100,483 detected fields, with the heat attributes, into 48,463,830 rows. The score stages took 53 minutes, and the geometry, band-cell and link tables were kept.
+Its checks take about 20 minutes more.
+The map of the scores draws one point at each field centroid, because 1.1 million polygons do not fit the driver.
 No NDVI score falls outside -1 to 1.
 On the 73,189 CSB fields that match a field of ours, the median gap of `ndvi_aug_mean` is 0.0047, with a 95th percentile of 0.0270.
 Notebook 07 repairs each inset in lon/lat before it tessellates, and a check confirms that every interior and band is a valid polygon.

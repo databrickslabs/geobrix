@@ -1,7 +1,9 @@
 """NB01's NASS and Census helpers, on tiny synthetic files and a fake Spark (no workspace, no network).
 
 The notebook's cells run the helpers' own source: cell 11 holds `iowa_corn_yields` (the stream filter over the NASS
-Quick Stats gz) and `kept_nass_file` (the skip check against the table's recorded name and size); cell 13 holds
+Quick Stats gz), `kept_nass_file` (the skip check against the table's recorded name and size), `nass_file_url` (the
+link parser for the dated file name) and `stage_nass_file` (the size-checked fetch with three tries, on a stub `requests`
+and a fake `fetch_files`); cell 13 holds
 `shapefile_zip_valid` (the Census county zip check). Only the function definitions and the constant they read are
 extracted with `ast`, because the cells' top level calls Spark and `dbutils`. Run:
   gbx:test:notebooks --path test_h3px_nb01_helpers.py
@@ -198,3 +200,90 @@ def test_a_file_that_is_not_a_zip_or_is_empty_or_absent_is_not_valid(tmp_path):
     junk.write_bytes(b"<html>403 Forbidden</html>")
     empty.write_bytes(b"")
     assert [_valid()(str(p)) for p in (junk, empty, tmp_path / "absent.zip")] == [False, False, False]
+
+
+# ---- nass_file_url and stage_nass_file ---------------------------------------------------------------------------
+
+DATASETS_URL = "https://www.nass.usda.gov/datasets/"
+LINK = "/sites/default/files/datasets/qs.crops_20261201.txt.gz"
+URL = "https://www.nass.usda.gov" + LINK
+
+
+class _Requests:
+    """A stub `requests`: the datasets page, and the Content-Length of the file's HEAD."""
+
+    def __init__(self, page="", length="1000"):
+        self.page, self.length, self.calls, self.checked = page, length, [], False
+
+    def get(self, url, timeout):
+        self.calls.append(("get", url))
+        stub = self
+        return type("Page", (), {"text": self.page, "raise_for_status": lambda self: setattr(stub, "checked", True)})()
+
+    def head(self, url, allow_redirects, timeout):
+        self.calls.append(("head", url))
+        return type("Head", (), {"headers": {"Content-Length": self.length}})()
+
+
+def _fetch_ns(requests, valid=(True,), tmp_path=None, force=False, funcs=("nass_file_url", "stage_nass_file")):
+    """The cell's fetch helpers on a stub `requests` and a fake `fetch_files` that answers `valid`, one per try."""
+    calls, answers = [], iter(valid)
+
+    def fetch_files(rows, out_dir, whole, hosts, force, spark, label):
+        calls.append({"rows": rows, "dir": out_dir, "whole": whole, "hosts": hosts, "force": force, "label": label})
+        ok = next(answers)
+        return type("Got", (), {"first": lambda self: {"is_out_file_valid": ok}})()
+
+    ns = _namespace("def nass_file_url", funcs, requests=requests, NASS_DATASETS_URL=DATASETS_URL, NASS_DIR=str(tmp_path),
+                    NASS_FILE=f"{tmp_path}/qs_crops.txt.gz", FORCE_REBUILD=force, fetch_files=fetch_files, spark=None)
+    return ns, calls
+
+
+def test_the_dated_crops_link_on_the_datasets_page_becomes_an_absolute_url(tmp_path):
+    page = f'<a href="/sites/default/files/datasets/qs.animals_20261201.txt.gz">a</a> <a href="{LINK}">crops</a> <a href="/x.zip">z</a>'
+    req = _Requests(page)
+    ns, _ = _fetch_ns(req, tmp_path=tmp_path)
+    assert ns["nass_file_url"]() == URL
+    assert req.calls == [("get", DATASETS_URL)] and req.checked
+
+
+@pytest.mark.parametrize("page", ["<html>nothing here</html>", '<a href="/sites/default/files/datasets/qs.crops_2026.txt.gz">short date</a>'])
+def test_a_page_without_a_dated_crops_link_fails_with_the_fix_named(tmp_path, page):
+    ns, _ = _fetch_ns(_Requests(page), tmp_path=tmp_path)
+    with pytest.raises(AssertionError, match=r"no qs\.crops_<date>\.txt\.gz link on"):
+        ns["nass_file_url"]()
+
+
+def test_the_staged_file_is_whole_only_at_the_size_the_server_gave(tmp_path):
+    ns, calls = _fetch_ns(_Requests(f'<a href="{LINK}">c</a>', length="10"), tmp_path=tmp_path)
+    ns["stage_nass_file"]()
+    assert len(calls) == 1 and calls[0]["rows"] == [("qs.crops_20261201.txt.gz", "crops", URL, "qs_crops.txt.gz")]
+    assert calls[0]["dir"] == str(tmp_path) and calls[0]["hosts"] == ("www.nass.usda.gov",) and calls[0]["label"] == "NASS"
+    whole = calls[0]["whole"]
+    target = tmp_path / "qs_crops.txt.gz"
+    assert whole(str(target)) is False  # not there yet
+    target.write_bytes(b"x" * 9)
+    assert whole(str(target)) is False  # a cut-short transfer
+    target.write_bytes(b"x" * 10)
+    assert whole(str(target)) is True
+
+
+def test_a_short_body_is_fetched_again_and_only_the_first_try_may_force(tmp_path):
+    ns, calls = _fetch_ns(_Requests(f'<a href="{LINK}">c</a>'), valid=(False, True), tmp_path=tmp_path, force=True)
+    assert ns["stage_nass_file"]().first()["is_out_file_valid"] is True
+    assert [c["force"] for c in calls] == [True, False]
+
+
+def test_three_short_bodies_fail_the_cell(tmp_path):
+    ns, calls = _fetch_ns(_Requests(f'<a href="{LINK}">c</a>'), valid=(False, False, False), tmp_path=tmp_path)
+    with pytest.raises(RuntimeError, match="did not download whole in 3 tries"):
+        ns["stage_nass_file"]()
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("length", ["", "chunked"])
+def test_a_missing_or_odd_content_length_stops_before_any_fetch(tmp_path, length):
+    ns, calls = _fetch_ns(_Requests(f'<a href="{LINK}">c</a>', length=length), tmp_path=tmp_path)
+    with pytest.raises(AssertionError, match="no Content-Length"):
+        ns["stage_nass_file"]()
+    assert calls == []

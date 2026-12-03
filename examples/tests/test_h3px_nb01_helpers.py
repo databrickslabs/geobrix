@@ -120,18 +120,30 @@ class _Catalog:
         return self._exists
 
 
+class _Years:
+    def __init__(self, years):
+        self._years = years
+
+    def collect(self):
+        return [{"year": y} for y in self._years]
+
+
 class _Spark:
-    def __init__(self, exists=True, props=None):
+    def __init__(self, exists=True, props=None, years=(2023,)):
         self.catalog = _Catalog(exists)
         self._props = props or {}
+        self._years = years
 
     def sql(self, stmt):
+        if stmt == "SELECT DISTINCT year FROM nass_county_yield":
+            return _Years(self._years)
         assert stmt == "SHOW TBLPROPERTIES nass_county_yield"
         return _Rows(self._props)
 
 
-def _kept(nass_file, spark, force=False):
-    ns = _namespace("def kept_nass_file", ("kept_nass_file",), NASS_FILE=str(nass_file), FORCE_REBUILD=force, spark=spark)
+def _kept(nass_file, spark, force=False, seasons=(2023,)):
+    ns = _namespace("def kept_nass_file", ("kept_nass_file",), NASS_FILE=str(nass_file), FORCE_REBUILD=force, spark=spark,
+                    SEASONS=list(seasons))
     return ns["kept_nass_file"]()
 
 
@@ -161,6 +173,35 @@ def test_the_staged_file_is_not_kept_unless_everything_agrees(tmp_path, why):
     if why == "size differs":
         props["gbx.source_bytes"] = "11"  # the table was built from a larger file, so this one was cut short
     assert _kept(f, _Spark(exists, props), force) is None
+
+
+def test_a_table_that_lacks_a_season_year_is_not_kept(tmp_path, capsys):
+    f = _staged(tmp_path, 10)
+    props = {"gbx.source_name": "qs.crops_20261101.txt.gz", "gbx.source_bytes": "10"}
+    assert _kept(f, _Spark(props=props, years=(2022, 2023)), seasons=(2022, 2023)) == ("qs.crops_20261101.txt.gz", 10)
+    assert _kept(f, _Spark(props=props, years=(2023,)), seasons=(2022, 2023)) is None  # 2022 is new: fetch the file again
+    assert "[2022]" in capsys.readouterr().out
+    assert _kept(f, _Spark(props=props, years=(2018, 2022, 2023)), seasons=(2023,)) is not None  # extra years are fine
+
+
+# ---- nass_year_looks_right ---------------------------------------------------------------------------------------
+
+
+def _looks_right():
+    return _namespace("def nass_year_looks_right", ("nass_year_looks_right",))["nass_year_looks_right"]
+
+
+@pytest.mark.parametrize("counties, lo, hi, ok", [
+    (99, 150.0, 240.0, True),   # a full year
+    (93, 105.0, 211.0, True),   # a year with a few counties unpublished
+    (50, 60.0, 300.0, True),    # the edges are inside
+    (49, 150.0, 240.0, False),  # too few counties
+    (100, 150.0, 240.0, False),  # Iowa has 99
+    (99, 49.9, 240.0, False),   # a yield below 50
+    (99, 150.0, 300.1, False),  # a yield above 300
+])
+def test_a_year_of_county_yields_must_look_like_iowa_corn(counties, lo, hi, ok):
+    assert _looks_right()(counties, lo, hi) is ok
 
 
 # ---- shapefile_zip_valid -----------------------------------------------------------------------------------------

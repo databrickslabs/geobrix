@@ -4,7 +4,7 @@ Reuses vapor-eyes.py's layout (render_diagram, THEMES) and the eo-series / helio
 Chrome and a whitespace crop, as in vapor-eyes.py's docstring:
 
     python3 resources/images/generators/h3-pixels-crop-yield.py
-    for n in 01 02 03 04 05 06 07 08; do
+    for n in 01 02 03 04 05 06 07 08 09 10; do
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --hide-scrollbars \
         --force-device-scale-factor=2 --window-size=1500,820 \
         --screenshot=resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-$n.png \
@@ -35,14 +35,16 @@ def _load(name, file):
 ve = _load("vapor_eyes", "vapor-eyes.py")
 eo, hel = ve.eo, ve.hel
 Stage = ve.Stage
-N = 8
+N = 10
 SERIES = "h3-pixels-crop-yield"
 
-# vapor-eyes defines five accents; the sixth notebook gets a green one, the seventh a teal one and the eighth an amber one.
+# vapor-eyes defines five accents; notebooks 6 to 10 get a green, a teal, an amber, an olive and a plum accent.
 THEMES = dict(ve.THEMES)
 THEMES[6] = {"accent": "#2E7D4F", "tint": "#DDEEE3"}
 THEMES[7] = {"accent": "#1F7A8C", "tint": "#D9EEF2"}
 THEMES[8] = {"accent": "#B26A00", "tint": "#FBEBD0"}
+THEMES[9] = {"accent": "#5B7A1E", "tint": "#E8F0D2"}
+THEMES[10] = {"accent": "#8A3F8F", "tint": "#F2E0F3"}
 
 
 def g_table(cx, cy, color, tint, *, label):
@@ -86,11 +88,11 @@ def _folder(label, exts):
 
 
 NOTEBOOKS = {
-    1: dict(title="Download", subtitle="Eight public sources for the AOI and seasons, staged once to a Volume",
-            stages=[Stage(title="Public sources", subtitle="Stage IV, normals, gridMET, GRACE-DA, HLS, CSB, Sentinel-2, FTW", chip_text="Downloader.download()", glyph=_folder("HTTPS files", (".nc", ".tif", ".zip"))),
+    1: dict(title="Download", subtitle="Ten public sources for the AOI and seasons, staged once to a Volume",
+            stages=[Stage(title="Public sources", subtitle="Stage IV, normals, gridMET, GRACE-DA, HLS, CSB, Sentinel-2, FTW, NASS, Census", chip_text="Downloader.download()", glyph=_folder("HTTPS files", (".nc", ".tif", ".zip"))),
                     Stage(title="Validate files", subtitle="Each file is read-checked; valid files are kept on a re-run", chip_text="Downloader.repair()", glyph=eo.g_clip_with_buffer),
                     Stage(title="Record the files", subtitle="One row per file with its path, size and validity", chip_text="downloads", glyph=_table("downloads"))],
-            chips=["StageIvDownloader", "GridmetDownloader", "NclimgridDownloader", "GraceDaDownloader", "HlsDownloader", "CsbDownloader"],
+            chips=["StageIvDownloader", "GridmetDownloader", "NclimgridDownloader", "GraceDaDownloader", "HlsDownloader", "CsbDownloader", "fetch_files"],
             note="databrickslabs/geobrix  ·  public datasets  ·  Python level"),
     2: dict(title="Fit a resolution", subtitle="Each dataset's pixel at the AOI → the coarsest H3 cell no larger than it",
             stages=[Stage(title="One tile per dataset", subtitle="Clipped to the AOI so the centre is at the AOI latitude", chip_text="gbx_rst_clip", glyph=eo.g_clip_with_buffer),
@@ -134,6 +136,18 @@ NOTEBOOKS = {
                     Stage(title="Dedupe and compare", subtitle="One polygon per field; IoU match against CSB and FTW's published fields", chip_text="field_polys_ftw · field_match", glyph=eo.g_polygon_ak)],
             chips=["segment_raster", "h3_coverash3", "st_makevalid", "st_intersection", "st_area"],
             note="databrickslabs/geobrix  ·  Fields of The World (CC-BY-4.0)  ·  Python level"),
+    9: dict(title="Train the yield model", subtitle="County features and NASS yields to a registered Unity Catalog model, checked against a constant-mean baseline",
+            stages=[Stage(title="Features and label", subtitle="Seven field scores averaged per county by area; the NASS 2023 corn yield is the label", chip_text="county_features", glyph=_table("county_features")),
+                    Stage(title="Leave one district out", subtitle="Nine NASS districts; baseline, Ridge and HistGradientBoosting compared by RMSE", chip_text="LeaveOneGroupOut", glyph=ve.g_layers),
+                    Stage(title="Log and register", subtitle="One MLflow run per model; the chosen one is refit and gets the alias champion", chip_text="mlflow.sklearn.log_model", glyph=_table("crop_yield_model"))],
+            chips=["LeaveOneGroupOut", "HistGradientBoostingRegressor", "mlflow.sklearn.log_model", "set_registered_model_alias"],
+            note="databrickslabs/geobrix  ·  MLflow  ·  Unity Catalog"),
+    10: dict(title="Score every field", subtitle="The champion model applied to every field, then county and field maps",
+             stages=[Stage(title="Load the champion", subtitle="The version the alias names, with its seven features read from the signature", chip_text="mlflow.pyfunc.load_model", glyph=_table("crop_yield_model")),
+                     Stage(title="Score the fields", subtitle="Predicted yield per field; fields with no feature get none; the county mean is checked against NASS", chip_text="field_yield_pred", glyph=_table("field_yield_pred")),
+                     Stage(title="Map the yield", subtitle="County choropleths and one PMTiles archive of every field", chip_text="write_field_archive", glyph=eo.g_polygon_ak)],
+             chips=["mlflow.pyfunc.load_model", "get_model_version_by_alias", "write_field_archive", "show_pmtiles_choropleth"],
+             note="databrickslabs/geobrix  ·  MLflow  ·  Python level"),
 }
 
 

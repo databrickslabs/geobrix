@@ -1,0 +1,200 @@
+"""NB01's NASS and Census helpers, on tiny synthetic files and a fake Spark (no workspace, no network).
+
+The notebook's cells run the helpers' own source: cell 11 holds `iowa_corn_yields` (the stream filter over the NASS
+Quick Stats gz) and `kept_nass_file` (the skip check against the table's recorded name and size); cell 13 holds
+`shapefile_zip_valid` (the Census county zip check). Only the function definitions and the constant they read are
+extracted with `ast`, because the cells' top level calls Spark and `dbutils`. Run:
+  gbx:test:notebooks --path test_h3px_nb01_helpers.py
+"""
+
+import ast
+import gzip
+import json
+import os
+import pathlib
+import re
+import zipfile
+
+import pytest
+
+NOTEBOOK = pathlib.Path(__file__).resolve().parents[1] / "notebooks" / "h3-pixels-crop-yield" / "01_download.ipynb"
+YIELD = "CORN, GRAIN - YIELD, MEASURED IN BU / ACRE"
+
+
+def _cell_with(marker):
+    cells = json.loads(NOTEBOOK.read_text())["cells"]
+    return next("".join(c["source"]) for c in cells if c["cell_type"] == "code" and marker in "".join(c["source"]))
+
+
+def _namespace(marker, funcs, consts=(), **extra):
+    """Exec only the named functions (and constants) of the cell holding `marker`, with `extra` as the cell's globals."""
+    tree = ast.parse(_cell_with(marker))
+    keep = [n for n in tree.body
+            if (isinstance(n, ast.FunctionDef) and n.name in funcs)
+            or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in consts for t in n.targets))]
+    assert len(keep) == len(funcs) + len(consts), "a helper or constant moved out of its cell"
+    ns = {"os": os, "re": re, "gzip": gzip, "zipfile": zipfile, **extra}
+    exec(compile(ast.Module(keep, []), str(NOTEBOOK), "exec"), ns)  # noqa: S102 - the notebook's own definitions
+    return ns
+
+
+# ---- iowa_corn_yields --------------------------------------------------------------------------------------------
+
+COLS = ["SOURCE_DESC", "SECTOR_DESC", "SHORT_DESC", "AGG_LEVEL_DESC", "STATE_ALPHA", "STATE_ANSI", "ASD_CODE", "ASD_DESC",
+        "COUNTY_ANSI", "REFERENCE_PERIOD_DESC", "YEAR", "VALUE"]
+
+
+def _row(short=YIELD, agg="COUNTY", source="SURVEY", state="IA", state_ansi="19", asd="10", asd_desc="NORTHWEST",
+         county="001", period="YEAR", year="2023", value="198.5"):
+    vals = {"SOURCE_DESC": source, "SECTOR_DESC": "CROPS", "SHORT_DESC": short, "AGG_LEVEL_DESC": agg,
+            "STATE_ALPHA": state, "STATE_ANSI": state_ansi, "ASD_CODE": asd, "ASD_DESC": asd_desc,
+            "COUNTY_ANSI": county, "REFERENCE_PERIOD_DESC": period, "YEAR": year, "VALUE": value}
+    return "\t".join(vals[c] for c in COLS)
+
+
+def _gz(tmp_path, rows):
+    path = tmp_path / "qs.txt.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        fh.write("\n".join(["\t".join(COLS), *rows]) + "\n")
+    return str(path)
+
+
+def _yields():
+    return _namespace("def iowa_corn_yields", ("iowa_corn_yields",), ("NASS_YIELD",))["iowa_corn_yields"]
+
+
+def test_a_county_yield_is_kept_with_its_fips_year_value_and_district(tmp_path):
+    path = _gz(tmp_path, [_row(county="153", year="2022", value="1,234.5", asd="30", asd_desc="NORTH CENTRAL"),
+                          _row(county="5", year="2023", value="201", state_ansi="9", asd="90", asd_desc="SOUTHEAST")])
+    assert _yields()(path) == [("19153", 2022, 1234.5, 30, "North Central"), ("09005", 2023, 201.0, 90, "Southeast")]
+
+
+def test_rows_that_are_not_an_iowa_county_annual_survey_yield_are_dropped(tmp_path):
+    keep = _row(county="001", value="180.0")
+    drops = [
+        _row(state="NE", state_ansi="31"),                                # another state
+        _row(short="SOYBEANS - YIELD, MEASURED IN BU / ACRE"),            # another commodity
+        _row(short="CORN, GRAIN - PRODUCTION, MEASURED IN BU"),           # another statistic
+        _row(agg="STATE", county=""),                                     # state level
+        _row(agg="AGRICULTURAL DISTRICT", county=""),                     # district level
+        _row(period="YEAR - AUG FORECAST"),                               # not the annual figure
+        _row(source="CENSUS"),                                            # not the survey
+        _row(value="(D)"),                                                # suppressed
+        _row(value="(NA)"),                                               # no value
+        _row(value=" "),                                                  # blank value
+        _row(county="", value="170.0"),                                   # OTHER (COMBINED) COUNTIES has no code
+        _row(value="-5"),                                                # not a plain number
+    ]
+    assert [r[0] for r in _yields()(_gz(tmp_path, [*drops, keep]))] == ["19001"]
+
+
+def test_the_state_argument_picks_the_state(tmp_path):
+    path = _gz(tmp_path, [_row(), _row(state="NE", state_ansi="31", county="003", value="150.0")])
+    assert [r[0] for r in _yields()(path, state="NE")] == ["31003"]
+    assert [r[0] for r in _yields()(path)] == ["19001"]
+
+
+def test_a_file_with_no_yield_rows_gives_nothing(tmp_path):
+    assert _yields()(_gz(tmp_path, [_row(short="OATS - YIELD, MEASURED IN BU / ACRE")])) == []
+
+
+# ---- kept_nass_file ----------------------------------------------------------------------------------------------
+
+
+class _Rows:
+    def __init__(self, props):
+        self._props = props
+
+    def collect(self):
+        return [{"key": k, "value": v} for k, v in self._props.items()]
+
+
+class _Catalog:
+    def __init__(self, exists):
+        self._exists = exists
+
+    def tableExists(self, name):
+        assert name == "nass_county_yield"
+        return self._exists
+
+
+class _Spark:
+    def __init__(self, exists=True, props=None):
+        self.catalog = _Catalog(exists)
+        self._props = props or {}
+
+    def sql(self, stmt):
+        assert stmt == "SHOW TBLPROPERTIES nass_county_yield"
+        return _Rows(self._props)
+
+
+def _kept(nass_file, spark, force=False):
+    ns = _namespace("def kept_nass_file", ("kept_nass_file",), NASS_FILE=str(nass_file), FORCE_REBUILD=force, spark=spark)
+    return ns["kept_nass_file"]()
+
+
+def _staged(tmp_path, nbytes=10):
+    f = tmp_path / "qs_crops.txt.gz"
+    f.write_bytes(b"x" * nbytes)
+    return f
+
+
+def test_a_whole_staged_file_that_built_the_table_is_kept(tmp_path):
+    f = _staged(tmp_path, 10)
+    spark = _Spark(props={"gbx.source_name": "qs.crops_20261101.txt.gz", "gbx.source_bytes": "10"})
+    assert _kept(f, spark) == ("qs.crops_20261101.txt.gz", 10)
+
+
+@pytest.mark.parametrize("why", ["force", "no table", "no file", "no name", "no size", "size differs"])
+def test_the_staged_file_is_not_kept_unless_everything_agrees(tmp_path, why):
+    f = _staged(tmp_path, 10)
+    props = {"gbx.source_name": "qs.crops_20261101.txt.gz", "gbx.source_bytes": "10"}
+    force, exists = why == "force", why != "no table"
+    if why == "no file":
+        f.unlink()
+    if why == "no name":
+        del props["gbx.source_name"]
+    if why == "no size":
+        del props["gbx.source_bytes"]
+    if why == "size differs":
+        props["gbx.source_bytes"] = "11"  # the table was built from a larger file, so this one was cut short
+    assert _kept(f, _Spark(exists, props), force) is None
+
+
+# ---- shapefile_zip_valid -----------------------------------------------------------------------------------------
+
+MEMBERS = ("county.shp", "county.shx", "county.dbf", "county.prj")
+
+
+def _zip(path, members=MEMBERS):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+        for m in members:
+            z.writestr(m, b"dummy-bytes-" + m.encode())
+    return str(path)
+
+
+def _valid():
+    return _namespace("def shapefile_zip_valid", ("shapefile_zip_valid",))["shapefile_zip_valid"]
+
+
+def test_a_zip_with_the_four_shapefile_members_is_valid(tmp_path):
+    assert _valid()(_zip(tmp_path / "ok.zip")) is True
+
+
+@pytest.mark.parametrize("missing", [".shp", ".shx", ".dbf", ".prj"])
+def test_a_zip_missing_a_member_is_not_valid(tmp_path, missing):
+    path = _zip(tmp_path / "short.zip", [m for m in MEMBERS if not m.endswith(missing)])
+    assert _valid()(path) is False
+
+
+def test_a_zip_with_a_corrupt_member_is_not_valid(tmp_path):
+    path = pathlib.Path(_zip(tmp_path / "bad.zip"))
+    path.write_bytes(path.read_bytes().replace(b"dummy-bytes-county.dbf", b"DUMMY-bytes-county.dbf"))  # the CRC no longer matches
+    assert _valid()(str(path)) is False
+
+
+def test_a_file_that_is_not_a_zip_or_is_empty_or_absent_is_not_valid(tmp_path):
+    junk, empty = tmp_path / "junk.zip", tmp_path / "empty.zip"
+    junk.write_bytes(b"<html>403 Forbidden</html>")
+    empty.write_bytes(b"")
+    assert [_valid()(str(p)) for p in (junk, empty, tmp_path / "absent.zip")] == [False, False, False]

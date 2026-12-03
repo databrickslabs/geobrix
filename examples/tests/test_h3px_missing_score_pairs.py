@@ -1,6 +1,7 @@
 """Host-level test of `missing_score_pairs` in the h3-pixels-crop-yield `config_nb`, on plain rows.
 
-NB07 scores again when the layer holds a (dataset, attribute) pair that its score table lacks. The function is read from
+NB07 scores again when the layer holds a (dataset, attribute) pair that its score table was not built from. The table
+records those pairs in a property; a table from before the property is judged by the pairs its rows have. The function is read from
 the notebook's own cell, so the test follows the notebook. A row is a dict, as a Spark Row is indexed by name.
 """
 
@@ -13,13 +14,22 @@ import pytest
 CONFIG_NB = Path(__file__).resolve().parents[1] / "notebooks" / "h3-pixels-crop-yield" / "config_nb.ipynb"
 
 
-@pytest.fixture(scope="module")
-def missing_score_pairs():
+def _namespace():
     nb = json.loads(CONFIG_NB.read_text())
     cell = next("".join(c["source"]) for c in nb["cells"] if "def missing_score_pairs" in "".join(c["source"]))
     ns = {}
-    exec(cell[cell.index("def missing_score_pairs") :], ns)
-    return ns["missing_score_pairs"]
+    exec(cell[cell.index("SCORED_PAIRS_KEY") :], ns)
+    return ns
+
+
+@pytest.fixture(scope="module")
+def missing_score_pairs():
+    return _namespace()["missing_score_pairs"]
+
+
+@pytest.fixture(scope="module")
+def ns():
+    return _namespace()
 
 
 def row(dataset, attr, year=2023, month=7):
@@ -60,3 +70,35 @@ def test_dates_outside_the_seasons_do_not_count(missing_score_pairs):
 
 def test_an_empty_score_table_misses_every_pair(missing_score_pairs):
     assert len(missing_score_pairs(UNIVERSE, [2023], [])) == 4
+
+
+def test_a_recorded_property_decides_not_the_rows(missing_score_pairs, ns):
+    recorded = ns["parse_score_pairs"](ns["score_pairs_property"](ns["layer_score_pairs"](UNIVERSE, [2023])))
+    # The rows lack two pairs, but the build covered them: nothing to score again.
+    assert missing_score_pairs(UNIVERSE, [2023], [("stage4", "precip_mm")], recorded) == []
+
+
+def test_a_pair_with_no_rows_does_not_trigger_a_new_scoring(missing_score_pairs, ns):
+    recorded = ns["parse_score_pairs"](ns["score_pairs_property"](ns["layer_score_pairs"](UNIVERSE, [2023])))
+    rows = [p for p in ns["layer_score_pairs"](UNIVERSE, [2023]) if p != ("grace", "gws_inst")]  # grace never yields a row
+    assert missing_score_pairs(UNIVERSE, [2023], rows, recorded) == []
+    # Without the property the same table looks stale, which is the fallback for tables from before it.
+    assert missing_score_pairs(UNIVERSE, [2023], rows, None) == [("grace", "gws_inst")]
+
+
+def test_a_recorded_property_still_names_a_gained_pair(missing_score_pairs, ns):
+    recorded = ns["parse_score_pairs"](ns["score_pairs_property"]([("stage4", "precip_mm"), ("hls", "ndvi")]))
+    assert missing_score_pairs(UNIVERSE, [2023], [], recorded) == [("grace", "gws_inst"), ("gridmet_heat", "tmax_k")]
+
+
+def test_no_property_falls_back_to_the_rows(missing_score_pairs, ns):
+    assert ns["parse_score_pairs"](None) is None and ns["parse_score_pairs"]("") is None
+    scored = [("stage4", "precip_mm"), ("hls", "ndvi"), ("grace", "gws_inst"), ("gridmet_heat", "tmax_k")]
+    assert missing_score_pairs(UNIVERSE, [2023], scored, None) == []  # nothing missing: NB07 records the property, no scoring
+
+
+def test_the_property_text_is_stable_and_round_trips(ns):
+    a = ns["score_pairs_property"]([("hls", "ndvi"), ("grace", "gws_inst")])
+    b = ns["score_pairs_property"]([("grace", "gws_inst"), ("hls", "ndvi")])
+    assert a == b == '[["grace", "gws_inst"], ["hls", "ndvi"]]'
+    assert ns["parse_score_pairs"](a) == {("grace", "gws_inst"), ("hls", "ndvi")}

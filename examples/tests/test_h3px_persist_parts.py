@@ -124,10 +124,10 @@ class _Progress:
 SPARK = FakeSpark()
 
 
-def persist_parts():
+def persist_parts(force=False):
     nb = json.loads(CONFIG_NB.read_text())
     cell = next("".join(c["source"]) for c in nb["cells"] if "def _persist_parts" in "".join(c["source"]))
-    ns = {"spark": SPARK, "progress": _Progress(), "FORCE_REBUILD": False, "_with_twins": lambda df: df}
+    ns = {"spark": SPARK, "progress": _Progress(), "FORCE_REBUILD": force, "_with_twins": lambda df: df}
     exec(cell[cell.index("_PARTS_KEY ="):], ns)
     return ns["_persist_parts"]
 
@@ -462,3 +462,45 @@ def test_changed_columns_rewrite_the_table_only_when_every_season_is_built():
         ns["_persist_seasons"](wider, "g", [2022, 2023], todo=[2023])  # the other season cannot be rebuilt from this run
     ns["_persist_seasons"](wider, "g", [2022, 2023])  # the default todo trusts make() for every season: a whole rewrite
     assert sorted(SPARK.tables["g"]["rows"]) == sorted((f"w{i}", s, 1) for s in (2022, 2023) for i in range(2))
+
+
+def test_a_rewrite_that_would_drop_a_held_season_raises_in_season_mode():
+    p = persist_parts()
+    run(p, (2022, 2023))
+    before, props = srows(), dict(SPARK.tables["t"]["props"])
+    # The columns changed, so the table would be written again from the planned parts, which hold 2023 only.
+    changed = [(lab, FakeDF(df.rows, columns=("dataset", "value", "collect_date", "extra")), t) for lab, df, t in sparts((2023,))]
+    with pytest.raises(ValueError, match="FORCE_REBUILD"):
+        p(changed, "t", part_col="dataset", derived=DERIVED, season_col="collect_date")
+    assert srows() == before and SPARK.tables["t"]["props"] == props  # nothing was touched
+
+
+def test_the_season_rewrite_guard_names_the_dropped_parts():
+    p = persist_parts()
+    run(p, (2022, 2023))
+    SPARK.tables["t"]["columns"] = ["dataset", "value", "collect_date", "old"]
+    with pytest.raises(ValueError) as err:
+        run(p, (2023,))
+    assert "precip_anomaly@2022" in str(err.value) and "FORCE_REBUILD" in str(err.value)
+
+
+def test_force_rebuild_rewrites_in_season_mode_and_drops_what_is_not_planned():
+    run(persist_parts(), (2022, 2023))
+    run(persist_parts(force=True), (2023,))
+    assert {r[2] for r in srows()} == {2023} and all(x.endswith("@2023") for x in held())
+
+
+def test_a_season_rewrite_with_every_held_season_planned_is_allowed():
+    p = persist_parts()
+    run(p, (2022, 2023))
+    SPARK.tables["t"]["columns"] = ["dataset", "value", "collect_date", "old"]
+    run(p, (2022, 2023))  # nothing is dropped, so the table is written again from the plan
+    assert len(srows()) == 10
+
+
+def test_dataset_only_mode_still_drops_unplanned_parts_on_a_rewrite():
+    p = persist_parts()
+    p(parts(), "t", part_col="dataset", derived=DERIVED)
+    SPARK.tables["t"]["props"][KEY] = "stage4,normals,precip_anomaly,hls,extra_part"  # gridmet_heat missing
+    p(parts(), "t")  # no part_col, no season mode: the old rewrite
+    assert "extra_part" not in held()

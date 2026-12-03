@@ -131,6 +131,23 @@ def test_building_a_season_again_forgets_only_its_triples(ns):
     assert ns["kept_score_pairs"](None, [2022]) == set()
 
 
+def test_with_no_record_the_held_seasons_keep_the_triples_their_rows_and_the_layer_have(ns):
+    scored = [("hls", "ndvi", 2022), ("hls", "ndvi", 2023)]
+    layer = [("hls", "ndvi", 2022), ("hls", "ndvi", 2023), ("grace", "gws_inst", 2023)]  # grace yields no rows
+    kept = ns["kept_score_pairs"](None, [2022], scored, layer)
+    assert kept == {("hls", "ndvi", 2023), ("grace", "gws_inst", 2023)}  # 2023 stays covered, so it is not scored again
+    assert ns["kept_score_pairs"](set(), [2022], scored, layer) == set()  # a record, even an empty one, wins
+
+
+def test_a_leftover_stage_is_reused_only_for_the_same_seasons_and_layer(ns):
+    layer = [("hls", "ndvi", 2022), ("stage4", "precip_mm", 2022), ("hls", "ndvi", 2023)]
+    sig = ns["stage_signature"](layer, [2022])
+    assert sig == ns["stage_signature"](list(reversed(layer)), [2022])
+    assert sig != ns["stage_signature"](layer, [2022, 2023])
+    assert sig != ns["stage_signature"](layer + [("grace", "gws_inst", 2022)], [2022])  # the layer gained a dataset
+    assert sig == ns["stage_signature"](layer + [("grace", "gws_inst", 2024)], [2022])  # another season's change does not matter
+
+
 # ---- the seasons properties and the status of a season -------------------------------------------------------------------
 
 

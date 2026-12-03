@@ -6,7 +6,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 
 > **Requires GeoBrix 0.6.1 or newer.** The series uses the recommender `gbx_rst_h3_fitresolution` and the six new downloaders. `netcdf_gbx` now honours `bbox`, and the series relies on it.
 
-> **Data sources.** Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 monthly normals beside it. NOAA nClimGrid monthly precipitation is an optional cross-check. Wind is gridMET (CC0). Groundwater and soil moisture are NASA GRACE-DA, and vegetation is NASA HLS (Landsat and Sentinel-2 at 30 m). GRACE-DA and HLS need an Earthdata Login token. Field polys are the USDA NASS Crop Sequence Boundaries (CSB, public domain). Field detection reads Sentinel-2 L2A scenes from Earth Search, which needs no login, and compares with FTW's published second-edition fields (CC-BY-4.0). Every downloader lives in `databricks.labs.gbx.sample` and stages to a Volume. A re-run skips valid files.
+> **Data sources.** Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 monthly normals beside it. NOAA nClimGrid monthly precipitation is an optional cross-check. Wind, maximum temperature and vapour pressure deficit are gridMET (CC0). County corn yields are USDA NASS Quick Stats survey data (public domain). Groundwater and soil moisture are NASA GRACE-DA, and vegetation is NASA HLS (Landsat and Sentinel-2 at 30 m). GRACE-DA and HLS need an Earthdata Login token. Field polys are the USDA NASS Crop Sequence Boundaries (CSB, public domain). Field detection reads Sentinel-2 L2A scenes from Earth Search, which needs no login, and compares with FTW's published second-edition fields (CC-BY-4.0). Every downloader lives in `databricks.labs.gbx.sample` and stages to a Volume. A re-run skips valid files.
 
 ---
 
@@ -16,7 +16,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 
 ![Notebook 01 — eight public sources → validated files → downloads](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-01.png)
 
-- **Eight sources, one Volume.** `StageIvDownloader`, `GridmetDownloader`, `NclimgridDownloader`, `GraceDaDownloader`, `HlsDownloader` and `CsbDownloader` stage the files for the AOI and `SEASONS`. Two more cells stage Sentinel-2 and FTW's published fields.
+- **Eight sources, one Volume.** `StageIvDownloader`, `GridmetDownloader`, `NclimgridDownloader`, `GraceDaDownloader`, `HlsDownloader` and `CsbDownloader` stage the files for the AOI and `SEASONS`. Two more cells stage Sentinel-2 and FTW's published fields. Two more stage the gridMET heat files and the NASS county corn yields, the public yield labels.
 - **Sentinel-2 pairs.** For each MGRS tile the notebook keeps the least cloudy scene near planting and near harvest, from Earth Search. The `sentinel2_scenes` table records each scene and its `dn_offset`.
 - **FTW's published fields.** The second-edition GeoParquet of each UTM zone of the AOI goes to the Volume whole. The clip to the AOI happens when the file is read.
 - **Idempotent.** Each file is read-checked. Valid files stay on a re-run, and `repair()` re-fetches only the broken ones.
@@ -36,7 +36,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 ![Notebook 03 — source rasters → covering → months and NDVI](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-03.png)
 
 - **One covering pass per dataset.** `gbx_rst_h3_rastertogrid_partial` with `assignment='covering'` shares each pixel over the cells it overlaps, by area. `attr_measure` is the area-weighted mean. `pixel_weight` is the sum of the pixel-area shares.
-- **Months from days.** Stage IV daily totals sum to a month, and gridMET wind averages to a month. The normals and GRACE-DA go to months too. The precipitation anomaly is the Stage IV month minus the normal.
+- **Months from days.** Stage IV daily totals sum to a month, and gridMET wind, maximum temperature and vapour pressure deficit average to a month. The two heat variables cover July and August. The normals and GRACE-DA go to months too. The precipitation anomaly is the Stage IV month minus the normal.
 - **NDVI per August scene.** `gbx_rst_mapalgebra` masks Fmask bit 1 (cloud) and negative reflectance, and computes NDVI. A check asserts that no HLS NDVI cell falls outside -1 to 1. Each scene goes to H3 at res 12.
 - **The layer in one month.** The last cell draws the August precipitation anomaly, NDVI and soil moisture as H3 cells, with a picker for the attribute when `INTERACTIVE_PLOTS = True`.
 - **Measured.** Covering one HLS scene at res 12 takes 24 s for 3.1 million cells with a valid pixel, and 85 s for 15.5 million cells when every covered cell is kept (Serverless environment 6).
@@ -103,7 +103,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 | File | Purpose | Output tables |
 |---|---|---|
 | `config_nb.ipynb` | Shared setup. Installs the wheel, registers GeoBrix, holds the USER SETTINGS, the Volume tree, the downloaders and the helpers. Run through `%run ./config_nb`. | none |
-| `01_download.ipynb` | Stages every dataset for the AOI and `SEASONS`, plus the Sentinel-2 scene pairs and the published FTW fields for field detection. | `downloads`, `sentinel2_scenes` |
+| `01_download.ipynb` | Stages every dataset for the AOI and `SEASONS`, plus the Sentinel-2 scene pairs and the published FTW fields for field detection, the gridMET heat files and the NASS county yields. | `downloads`, `sentinel2_scenes`, `nass_county_yield` |
 | `02_fit_resolution.ipynb` | Fits an H3 resolution per dataset. | `dataset_resolutions` |
 | `03_datasets_to_h3.ipynb` | Puts each dataset on H3 at its fitted resolution. | `h3_dataset_measures` |
 | `04_field_polys.ipynb` | Loads CSB corn polys and fills them with res-13 cells. | `field_polys`, `h3_field_cells` |
@@ -139,7 +139,7 @@ The AOI is Story and Boone counties. `SEASONS` defaults to `[2023]`, and any sea
 ## Data flow
 
 ```
-Stage IV, normals, gridMET, GRACE-DA, HLS, Sentinel-2, FTW ──> downloads
+Stage IV, normals, gridMET, GRACE-DA, HLS, Sentinel-2, FTW, NASS ──> downloads
                                                 │
                               dataset_resolutions (fit a resolution per dataset)
                                                 │

@@ -31,7 +31,7 @@ The series runs on Serverless environment 6 with the `+env6` env wheel, at the P
 :::
 
 :::note Data sources
-Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 monthly normals beside it. Wind is gridMET. Groundwater and soil moisture are NASA GRACE-DA. Vegetation is NASA HLS (Landsat and Sentinel-2 at 30 m). Field polys are the USDA NASS Crop Sequence Boundaries (CSB). NOAA nClimGrid monthly precipitation is an optional cross-check. Field detection reads Sentinel-2 L2A scenes from Earth Search and compares with the published Fields of The World (FTW) fields.
+Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 monthly normals beside it. Wind, maximum temperature and vapour pressure deficit are gridMET. County corn yields are USDA NASS Quick Stats survey data, in the public domain. Groundwater and soil moisture are NASA GRACE-DA. Vegetation is NASA HLS (Landsat and Sentinel-2 at 30 m). Field polys are the USDA NASS Crop Sequence Boundaries (CSB). NOAA nClimGrid monthly precipitation is an optional cross-check. Field detection reads Sentinel-2 L2A scenes from Earth Search and compares with the published Fields of The World (FTW) fields.
 :::
 
 ### 01 — Download
@@ -39,6 +39,9 @@ Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 mo
 ![Notebook 01: eight public sources, validated files, the downloads table](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-01.png)
 
 - Download Stage IV, the 2006-2020 precipitation normals, gridMET wind, GRACE-DA, HLS and CSB for the area and seasons.
+- Download gridMET maximum temperature (`tmmx`) and vapour pressure deficit (`vpd`), and check the unit and range of one July day.
+- Stage the NASS Quick Stats bulk file and stream it on the driver. The `nass_county_yield` table keeps the Iowa corn-for-grain county yields of every year, in bushels per acre, with the NASS agricultural district.
+  NASS pools the counties it cannot publish alone as `OTHER COUNTIES`, so 87 of the 99 Iowa counties have a 2023 yield.
 - A re-run keeps valid files and fetches only missing or broken ones.
 - The national CSB zip is fetched once and clipped to Iowa.
 - For field detection it also stages Sentinel-2 L2A scenes from Earth Search, which needs no login.
@@ -71,7 +74,7 @@ The fourth figure is true colour from one Sentinel-2 scene.
 
 - Covering assignment shares each pixel over the cells it overlaps, so a cell holds the area-weighted mean.
 - `pixel_weight` is the sum of the pixel-area shares in a cell, not a pixel count.
-- Daily totals and weeks become months. HLS scenes become NDVI with the cloud bit and negative reflectance masked.
+- Daily totals and weeks become months. The two gridMET heat variables are the monthly mean of the daily values for July and August, in kelvin and kPa. HLS scenes become NDVI with the cloud bit and negative reflectance masked.
 - Negative reflectance is an atmospheric-correction artefact under cloud shadow, and its NDVI falls outside -1 to 1. Notebook 03 asserts that no HLS NDVI cell does.
 
 The last cell draws the layer for one month, the August of the first season.
@@ -240,7 +243,7 @@ Measured on Serverless environment 6 for the 2023 season in Story and Boone coun
 |---|---|
 | Corn field polys | 3,500 (of 5,250 in the two counties) |
 | Res-13 field cells / after the 10 m setback | 18,557,719 / 16,865,043 |
-| Raw rows (`h3_field_measures_perc`), size and write time | 782,262,451 rows, 5.2 GB, 1 min |
+| Raw rows (`h3_field_measures_perc`), size and write time | 850,109,911 rows, 5.7 GB, 1 min |
 | H3 covering time per HLS scene at res 12 | 24 s for 3.1 million cells with a valid pixel; 85 s for 15.5 million cells with every covered cell |
 
 ## Measured at state scale {#measured-state}
@@ -249,7 +252,7 @@ Measured on Serverless environment 6 for the 2023 season, with `FULL_AOI = True`
 Notebook 07 scored every field. The field-cell tables of notebook 05 were not built.
 
 Notebook 03 writes `h3_dataset_measures` one dataset at a time, each with its own status line.
-A partial table is rewritten on the next run.
+A partial table is rewritten on the next run. A table that lacks a dataset gets just that dataset added.
 HLS fans out at about 4 sub-tiles per call.
 
 | Dataset | Rows | Write time |
@@ -258,6 +261,7 @@ HLS fans out at about 4 sub-tiles per call.
 | Normals | 198,845 | 15 s |
 | gridMET | 198,840 | 39 s |
 | GRACE-DA | 54,117 | 23 s |
+| gridMET heat, July and August (res 7) | 159,072 | 1 min 32 s |
 | Precipitation anomaly | 198,840 | 4 s |
 | HLS Landsat, 303 scenes (res 12) | 1,769,512,649 | 10 min 34 s |
 | HLS Sentinel-2, 387 scenes (res 12) | 2,971,547,825 | 8 min 43 s |
@@ -265,6 +269,10 @@ HLS fans out at about 4 sub-tiles per call.
 Notebook 03 as a whole took 29 minutes and wrote 4,741,992,686 rows, 102.5 GB.
 The HLS rows follow the NDVI fix: pixels with a negative red or NIR value no longer reach the layer.
 Notebook 04 selected the 270,033 polys in about 3 minutes.
+The heat row was added to the table that held the other datasets. The HLS parts stayed, and the run took 12 minutes.
+
+**NASS county yields.** Notebook 01 stages the NASS bulk file, 1.14 GB, in about 2 minutes and reads it in under a minute.
+The `nass_county_yield` table holds 9,796 county-year yields. The 2023 yield exists for 87 counties, with a mean of 200.5 bu/acre, from 165.4 to 226.5.
 
 The first full run of notebook 07 built its tables in the stages below. The stages add up to 36 minutes. A re-run that skips the tables took 11 minutes.
 
@@ -289,7 +297,17 @@ The score stages took the times below. They are not part of the first run's 36 m
 | Scores at res 12 (HLS) | 2,299,802 | 13 min 9 s |
 | Combined `h3_field_scores_otf` | 10,411,461 | 18 s |
 
-- `h3_field_scores_otf` is 0.234 GB. The link tables are the largest, at 12.3 and 12.5 GB.
+The heat attributes added four score rows per field. Notebook 07 rebuilt only the scores table, and the geometry, band-cell and link tables stayed.
+The score stages took the times below.
+
+| Score stage with the heat attributes | Rows | Time |
+|---|---|---|
+| Scores at res 6 (GRACE-DA) | 2,428,254 | 9 min 9 s |
+| Scores at res 7 (Stage IV, normals, anomaly, gridMET wind and heat) | 6,475,344 | 5 min 2 s |
+| Scores at res 12 (HLS) | 2,299,802 | 12 min 44 s |
+| Combined `h3_field_scores_otf` | 11,491,593 | 16 s |
+
+- `h3_field_scores_otf` is 0.274 GB. The link tables are the largest, at 12.3 and 12.5 GB.
 - 269,806 fields have scores. 227 get only NULL rows: 71 are too narrow for the 10 m setback, and the others have no cell left.
 - 12,905 fields have no interior and are scored from the band alone. 27,010 have an interior in more than one part.
 - The weight check passed on all 269,962 fields that have a setback polygon. The largest band gap was 48.4 cells, and the interior was within 0.9 of a cell.
@@ -333,6 +351,7 @@ The map decodes zoom level 10 of that archive.
 |---|---|---|
 | 01 | `downloads` | staged file |
 | 01 | `sentinel2_scenes` | tile, season and date window |
+| 01 | `nass_county_yield` | county and year |
 | 02 | `dataset_resolutions` | dataset |
 | 03 | `h3_dataset_measures` | dataset, date, attribute, cell |
 | 04 | `field_polys`, `h3_field_cells` | field poly per season; res-13 cell of a field |
@@ -351,7 +370,7 @@ The map decodes zoom level 10 of that archive.
 | File | Purpose |
 |---|---|
 | `config_nb.ipynb` | Shared setup, run with `%run ./config_nb`. Installs the wheel, registers GeoBrix, and holds the settings, the Volume tree, the downloaders and the helpers. |
-| `01_download.ipynb` | Stages every dataset for the area and seasons, plus the Sentinel-2 scene pairs and the published FTW fields. |
+| `01_download.ipynb` | Stages every dataset for the area and seasons, plus the Sentinel-2 scene pairs, the published FTW fields, the gridMET heat files and the NASS county yields. |
 | `02_fit_resolution.ipynb` | Fits an H3 resolution per dataset. |
 | `03_datasets_to_h3.ipynb` | Puts each dataset on H3 at its fitted resolution. |
 | `04_field_polys.ipynb` | Loads CSB corn polys and fills them with res-13 cells. |

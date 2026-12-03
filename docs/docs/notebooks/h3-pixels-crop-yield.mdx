@@ -162,7 +162,7 @@ At a cloud edge, notebook 05 counts a boundary cell whole, and notebook 07 weigh
 **When to use which.** Use notebooks 04 and 05 on the demo area, or when you want the field-cell and link tables for other work.
 Use notebook 07 for a whole state or for your own polygons.
 For a whole state, run notebook 04 only through its `field_polys` cell (cells 0 to 3) and skip the res-13 fill.
-A first run on the demo fields takes about 18 minutes, and a re-run skips every table that exists.
+A first run on the demo fields takes about 18 minutes. A re-run skips every table that exists, and scores again only when the layer gained a dataset.
 The map's PMTiles write is 3 minutes 44 seconds of that.
 
 ### 08 — Detect fields {#detect-fields}
@@ -441,7 +441,7 @@ The map decodes zoom level 10 of that archive.
 **Yield model (notebooks 09 and 10).** Notebook 09 ran over all of Iowa for 2023 in about 3 minutes.
 It built `county_features` for 99 counties and validated on 87 of them. See [Yield model](#yield-model) for the errors.
 Notebook 10 scored the fields in 564 seconds, with `crop_yield_model` version 1.
-The archive write took 5 minutes 14 seconds, and the PMTiles archive is 79.0 MB.
+The archive write took 4 minutes 50 seconds, and the PMTiles archive is 79.0 MB.
 
 ## Tables {#tables}
 
@@ -470,7 +470,8 @@ The archive write took 5 minutes 14 seconds, and the PMTiles archive is 79.0 MB.
 | 10 | `field_yield_pred` | field and season |
 | 10 | `county_yield_pred` | county and season |
 
-Notebook 09 also registers the model `crop_yield_model`. Notebook 10 writes the archive `field_yield_pred_v<version>_<season>.pmtiles` to the `tiles` folder of the series Volume.
+Notebook 09 also registers the model `crop_yield_model`. Notebook 10 writes the archive `field_yield_pred_v<version>_<run id>_<season>.pmtiles` to the `tiles` folder of the series Volume.
+The run id is the first 8 characters of the model's run, and notebook 10 removes its own older archives after a good write.
 
 ## Files {#files}
 

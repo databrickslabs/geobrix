@@ -505,3 +505,98 @@ def test_the_registered_forecaster_loads_in_a_fresh_process_that_has_not_run_the
         """)
     done = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True)
     assert done.returncode == 0 and "ok" in done.stdout, done.stderr
+
+
+# ---------------------------------------------------------------- fix round 1
+
+
+@pytest.mark.parametrize("recency", [False, True])
+def test_a_weighted_fit_also_ignores_the_target_labels_and_later_seasons(rows, recency):
+    test = rows[rows["season"] == 2023]
+    clean = NS["fit_window"](rows, [2021, 2022], 2023, FEATURES, HGB, recency=recency, alphas=ALPHAS).predict(test)
+    dirty = NS["fit_window"](corrupt(rows, 2023), [2021, 2022], 2023, FEATURES, HGB, recency=recency, alphas=ALPHAS).predict(test)
+    assert np.allclose(clean.to_numpy(), dirty.to_numpy())
+
+
+def test_the_skill_table_does_not_move_when_later_seasons_are_replaced_by_a_sentinel(rows):
+    use = rows[rows["season"].isin([2022, 2023, 2024, 2025])]
+    splits = [sp for sp in NS["walk_forward_splits"](sorted(use["season"].unique())) if sp["target"] <= 2024]
+    clean = NS["skill_rows"](use, splits, FEATURES, HGB, alphas=ALPHAS)
+    later = use["season"] > 2024
+    dirty_rows = use.copy()
+    dirty_rows.loc[later, FEATURES + ["yield_bu_ac"]] = 1e6
+    dirty = NS["skill_rows"](dirty_rows, splits, FEATURES, HGB, alphas=ALPHAS)
+    pd.testing.assert_frame_equal(clean, dirty)
+    assert not clean.empty and clean["target"].max() == 2024
+
+
+def test_the_nass_reader_picks_the_latest_month_whatever_the_file_order(tmp_path):
+    f = nass_file(
+        tmp_path,
+        [
+            f"{DESC}\tSTATE\tSURVEY\tIA\t2026\tYEAR - NOV FORECAST\t219",
+            f"{DESC}\tSTATE\tSURVEY\tIA\t2026\tYEAR - AUG FORECAST\t216",
+            f"{DESC}\tSTATE\tSURVEY\tIA\t2026\tYEAR - SEP FORECAST\t218",
+        ],
+    )
+    assert NS["nass_state_forecasts"](f, "IA", 2026) == [("AUG", 216.0), ("SEP", 218.0), ("NOV", 219.0)]
+    assert NS["latest_nass_forecast"](f, "IA", 2026) == ("NOV", 219.0)
+    assert NS["latest_nass_forecast"](f, "IA", 2031) is None
+
+
+def test_history_lengths_run_from_one_to_the_consecutive_labelled_seasons_ending_at_the_last():
+    assert NS["history_lengths"]([2023, 2024, 2025], 2025) == [1, 2, 3]
+    assert NS["history_lengths"]([2021, 2023, 2024, 2025], 2025) == [1, 2, 3], "the gap at 2022 ends the run"
+    assert NS["history_lengths"]([2025], 2025) == [1]
+
+
+def test_history_scores_compare_lengths_on_the_targets_they_share():
+    rows = []
+    for t, h, r in [(2024, 1, 9.0), (2025, 1, 13.0), (2025, 2, 11.0)]:
+        rows.append({"variant": "full", "model": "hgb", "weighting": "none", "target": t, "h": h, "rmse": r})
+    out = NS["history_scores"](pd.DataFrame(rows), "hgb", [1, 2, 3]).set_index("h")
+    assert out.loc[1, "shared_rmse"] == 13.0, "h=1 is scored on 2025 only, the target h=2 has"
+    assert out.loc[2, "shared_rmse"] == 11.0
+    assert np.isnan(out.loc[3, "shared_rmse"]) and out.loc[3, "targets"] == []
+    assert out.loc[1, "targets"] == [2024, 2025] and out.loc[1, "shared"] == [2025]
+
+
+def test_the_stopping_rule_says_when_one_season_decides():
+    r = rule({2024: {1: 9.0}, 2025: {1: 13.0, 2: 12.0}})
+    assert "Only one target year (2025) can compare these, so one season decides." in r["message"]
+    r = rule({2024: {1: 12.0, 2: 11.0}, 2025: {1: 13.0, 2: 12.0}})
+    assert "one season decides" not in r["message"]
+
+
+def test_no_older_season_is_named_before_csb_starts():
+    r = rule({2025: {1: 13.0, 2: 12.0}}, oldest=2018)
+    assert "stage 2017" not in r["message"] and "2018" in r["message"]
+    assert "stage 2022" in rule({2025: {1: 13.0, 2: 12.0}}, oldest=2023)["message"]
+
+
+def test_the_in_season_variant_uses_the_weighting_chosen_for_the_full_forecast():
+    rows = []
+    for variant, none, rec in (("full", 10.0, 9.0), ("through_july", 5.0, 8.0)):  # July alone would pick no weights
+        for w, r in (("none", none), ("recency", rec)):
+            rows.append({"variant": variant, "model": "hgb", "weighting": w, "target": 2025, "h": 2, "rmse": r})
+    c = NS["counted"](pd.DataFrame(rows))
+    assert set(c["weighting"]) == {"recency"} and set(c["variant"]) == {"full", "through_july"}
+
+
+def test_with_no_skill_the_champion_is_ridge_and_says_so():
+    rows = []
+    for m, r in (("history_mean", 10.0), ("persistence", 8.0), ("county_mean", 7.0), ("ridge", 7.5), ("hgb", 7.2), ("hgb_quantile", 7.4)):
+        rows.append({"variant": "full", "model": m, "weighting": "none", "target": 2025, "h": 1, "rmse": r})
+    c = NS["pick_champion"](pd.DataFrame(rows), 1)
+    assert not c["has_skill"] and c["model"] == "ridge" and c["lowest"] == "hgb" and c["rmse"] == 7.5
+    rows[4]["rmse"] = 6.0
+    c = NS["pick_champion"](pd.DataFrame(rows), 1)
+    assert c["has_skill"] and c["model"] == "hgb"
+
+
+def test_the_delivered_interval_is_scored_as_clamped_by_the_point_forecast():
+    pred = pd.DataFrame({"ridge": [100.0, 100.0], "hgb": [0.0, 0.0], "hgb_p10": [105.0, 90.0], "hgb_p50": [0.0, 0.0], "hgb_p90": [110.0, 95.0]})
+    band = NS["interval_frame"](pred, "ridge")
+    stats = NS["interval_stats"](band.assign(yield_bu_ac=[100.0, 120.0]))
+    assert list(band["p10"]) == [100.0, 90.0] and list(band["p90"]) == [110.0, 100.0]
+    assert stats["coverage"] == 0.5 and stats["width"] == pytest.approx((10 + 10) / 2)

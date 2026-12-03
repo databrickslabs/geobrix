@@ -7,7 +7,7 @@ title: gridMET Downloader
 
 `GridmetDownloader` fetches **gridMET** daily climate grids from the University of Idaho for whole seasons. It stages one NetCDF file per variable and year in a Unity Catalog Volume.
 
-gridMET covers the contiguous US at 1/24° in EPSG:4326 and is released under CC0. Each file `<var>_<YYYY>.nc` has one slice per day, on the dimension `day`. The default variable is `vs`, the daily mean wind speed at 10 m (NetCDF variable `wind_speed`).
+gridMET covers the contiguous US at 1/24° in EPSG:4326 and is released under CC0. Each file `<var>_<YYYY>.nc` has one slice per day, on the dimension `day`. The default variable is `vs`, the daily mean wind speed at 10 m (NetCDF variable `wind_speed`). `tmmx` (daily maximum air temperature, NetCDF variable `air_temperature`) and `vpd` (daily mean vapour pressure deficit, NetCDF variable `mean_vapor_pressure_deficit`) are mapped too.
 
 :::note Prerequisites
 - GeoBrix installed (the env wheel for the runtime). See [Installation](../installation#env-wheel).
@@ -22,7 +22,7 @@ gridMET covers the contiguous US at 1/24° in EPSG:4326 and is released under CC
 1. **`discover(seasons)`** lists one file per season, with no download.
 2. **`download(seasons, out_dir, ...)`** fetches each file on the driver. It keeps a file only when it opens as NetCDF and holds its variable.
 3. **`repair(target, seasons, out_dir, ...)`** fetches again only the rows of `target` that match `where`.
-4. **`read(spark, out_dir, bbox, season=None)`** cuts each file to `bbox` on read ([`bbox`](../readers/netcdf.mdx#bbox)) and stacks the days as bands. Band `i` of a season's tile is day `i` of that year. The values are in m/s: the file stores counts of 0.1 m/s, and the reader applies the scale.
+4. **`read(spark, out_dir, bbox, season=None)`** cuts each file to `bbox` on read ([`bbox`](../readers/netcdf.mdx#bbox)) and stacks the days as bands. Band `i` of a season's tile is day `i` of that year. The reader unpacks the values: `vs` in m/s (the file stores counts of 0.1 m/s), `tmmx` in kelvin and `vpd` in kPa.
 
 **Safe re-runs.** Each file is written to a scratch folder, checked, then moved to its final name. A failed fetch leaves no partial file, and a re-run keeps every valid file. Every request goes through the GeoBrix HTTP allow-list.
 
@@ -42,7 +42,7 @@ downloader = GridmetDownloader()  # variable="vs" (wind speed)
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `variable` | `str` | gridMET file prefix. Default `"vs"` (NetCDF variable `wind_speed`). For another prefix, the NetCDF variable must have the same name. |
+| `variable` | `str` | gridMET file prefix. Default `"vs"` (NetCDF variable `wind_speed`). `"tmmx"` reads `air_temperature` and `"vpd"` reads `mean_vapor_pressure_deficit`. For another prefix, the NetCDF variable must have the same name. |
 | `base` | `str` | URL folder of the `<var>_<YYYY>.nc` files. Default: `https://www.northwestknowledge.net/metdata/data`. |
 | `_fetch` | injectable | Stand-in for the HTTP fetch, for offline unit tests. |
 

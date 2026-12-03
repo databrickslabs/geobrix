@@ -49,6 +49,51 @@ def test_assets_name_one_file_per_season():
     ]
 
 
+@pytest.mark.parametrize(
+    "prefix, nc_variable",
+    [
+        ("vs", "wind_speed"),
+        ("tmmx", "air_temperature"),
+        ("vpd", "mean_vapor_pressure_deficit"),
+    ],
+)
+def test_the_file_prefix_maps_to_its_netcdf_variable(prefix, nc_variable):
+    d = GridmetDownloader(variable=prefix)
+    assert d.nc_variable == nc_variable
+    assert d.assets([2023]) == [
+        (f"{prefix}_2023", prefix, f"{G.BASE}/{prefix}_2023.nc", f"{prefix}_2023.nc")
+    ]
+
+
+def test_an_unmapped_prefix_keeps_its_own_name():
+    assert GridmetDownloader(variable="pr").nc_variable == "pr"
+
+
+@pytest.mark.parametrize(
+    "prefix, nc_variable",
+    [("tmmx", "air_temperature"), ("vpd", "mean_vapor_pressure_deficit")],
+)
+def test_download_and_read_pass_the_mapped_variable(
+    spark, tmp_path, prefix, nc_variable
+):
+    src = write_nc(str(tmp_path / "src.nc"), var=nc_variable, days=4)
+    out = str(tmp_path / "gridmet")
+    d = GridmetDownloader(variable=prefix, _fetch=Fetch(src))
+    res = d.download([2023], out, spark=spark).collect()
+    assert res[0]["is_out_file_valid"]  # the validator looked for the mapped variable
+    wrong = write_nc(str(tmp_path / "wrong.nc"), var="wind_speed", days=4)
+    bad = GridmetDownloader(variable=prefix, _fetch=Fetch(wrong)).download(
+        [2022], out, spark=spark
+    )
+    assert not bad.collect()[0]["is_out_file_valid"]  # a file without it is refused
+    row = d.read(spark, out, (-94.0, 41.9, -93.6, 42.2), season=2023).selectExpr(
+        "gbx_rst_numbands(tile) AS n"
+    )
+    assert [r["n"] for r in row.collect()] == [
+        4
+    ]  # the reader opened that variable, one band per day
+
+
 def test_base_url_host_is_in_the_allow_list_and_reaches_the_fetch(spark, tmp_path):
     host = G.BASE.split("/")[2].lower()
     assert _http._allowed(host, G._ALLOWED_HOSTS)

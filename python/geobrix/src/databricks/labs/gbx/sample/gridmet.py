@@ -2,8 +2,9 @@
 
 The files cover CONUS at 1/24 degree in EPSG:4326 with one slice per day (dimension ``day``). ``read`` cuts the AOI
 on read (``netcdf_gbx`` ``bbox``) and stacks the days as bands (``bandDim="day"``), so band ``i`` of a season's tile
-is day ``i`` (1 = January 1). The values come back scaled: ``wind_speed`` is stored as uint16 counts with
-``scale_factor`` 0.1, and the reader returns m/s.
+is day ``i`` (1 = January 1). The values come back unpacked: ``wind_speed`` is stored as uint16 counts with
+``scale_factor`` 0.1, and the reader returns m/s. ``tmmx`` (daily maximum air temperature, ``air_temperature``, K) and
+``vpd`` (daily mean vapour pressure deficit, ``mean_vapor_pressure_deficit``, kPa) come back in their units too.
 """
 
 from typing import Optional, Sequence
@@ -12,7 +13,11 @@ from databricks.labs.gbx.sample import _http_assets as H
 
 BASE = "https://www.northwestknowledge.net/metdata/data"
 _ALLOWED_HOSTS = (".northwestknowledge.net",)
-VARIABLE_NAMES = {"vs": "wind_speed"}  # file prefix -> NetCDF variable
+VARIABLE_NAMES = {  # file prefix -> NetCDF variable
+    "vs": "wind_speed",
+    "tmmx": "air_temperature",
+    "vpd": "mean_vapor_pressure_deficit",
+}
 TIME_DIM = "day"  # the files' time dimension: one slice per day of the season
 
 

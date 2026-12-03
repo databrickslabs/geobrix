@@ -62,7 +62,7 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
   - See [Yield model](../../notebooks/h3-pixels-crop-yield.mdx#yield-model).
 - **Notebook 10 of the series scores every Iowa field with that model.**
   - It predicts 269,806 of the 270,033 fields, and draws county maps and a PMTiles map of every field.
-  - The county mean of the field predictions is 7.83 bu/acre from NASS, in-sample. Field values have no labels to check them.
+  - The county mean of the field predictions has an RMSE of 7.83 bu/acre against NASS, in-sample. Field values have no labels to check them.
   - See [Score every field](../../notebooks/h3-pixels-crop-yield.mdx#score-every-field).
-- **Notebook 01 also stages gridMET heat, NASS county yields and Census county shapes.**
+- **Notebook 01 also stages gridMET heat, and with `FULL_AOI` the NASS county yields and Census county shapes.**
   - The series now draws on ten public sources.

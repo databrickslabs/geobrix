@@ -40,9 +40,10 @@ Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 mo
 
 - Download Stage IV, the 2006-2020 precipitation normals, gridMET wind, GRACE-DA, HLS and CSB for the area and seasons.
 - Download gridMET maximum temperature (`tmmx`) and vapour pressure deficit (`vpd`), and check the unit and range of one July day.
-- Stage the NASS Quick Stats bulk file and stream it on the driver. The `nass_county_yield` table keeps the Iowa corn-for-grain county yields of every year, in bushels per acre, with the NASS agricultural district.
+- With `FULL_AOI = True`, stage the NASS Quick Stats bulk file and stream it on the driver. The `nass_county_yield` table keeps the Iowa corn-for-grain county yields of every year, in bushels per acre, with the NASS agricultural district.
   NASS pools the counties it cannot publish alone as `OTHER (COMBINED) COUNTIES`, so 87 of the 99 Iowa counties have a 2023 yield.
-- Fetch the Census cartographic-boundary counties (`cb_2023_us_county_500k`) and read them with `shapefile_gbx`. The `iowa_counties` table keeps the 99 Iowa county shapes for the yield maps.
+- With `FULL_AOI = True`, fetch the Census cartographic-boundary counties (`cb_2023_us_county_500k`) and read them with `shapefile_gbx`. The `iowa_counties` table keeps the 99 Iowa county shapes for the yield maps.
+- Only notebooks 09 and 10 use the NASS and Census tables. A demo run skips both and says so.
 - A re-run keeps valid files and fetches only missing or broken ones.
 - The national CSB zip is fetched once and clipped to Iowa.
 - For field detection it also stages Sentinel-2 L2A scenes from Earth Search, which needs no login.
@@ -245,6 +246,7 @@ It averages the scores of each county's fields, joins the NASS yields as labels,
 It then registers the chosen model in Unity Catalog. See [Yield model](#yield-model).
 
 - The notebook needs `FULL_AOI = True`. Two demo counties cannot train or validate a county model, so a demo run says so and exits.
+- It also needs the Earthdata token. Three of the seven features come from HLS and GRACE-DA, and the notebook stops without them.
 - It writes `field_features`, `county_features` and `yield_cv_results`.
 - A first run takes about 3 minutes.
 
@@ -257,7 +259,7 @@ It then registers the chosen model in Unity Catalog. See [Yield model](#yield-mo
 Notebook 10 loads `crop_yield_model@champion` and predicts a yield for every Iowa field.
 It also compares the county means of those predictions with NASS and draws two maps.
 
-- Like notebook 09, it needs `FULL_AOI = True`.
+- Like notebook 09, it needs `FULL_AOI = True` and the Earthdata token.
 - It scores 269,806 of the 270,033 fields. The other 227 have none of the seven features, so they get no prediction.
 - It writes `field_yield_pred` and `county_yield_pred`. A full run takes about 9 minutes, most of it the archive.
 - The county maps show the NASS yield, the mean of the field predictions and their difference. Counties with no NASS yield are grey and hatched.
@@ -310,12 +312,13 @@ A re-run keeps the champion when its tags match the new run, and says which vers
 **What the field values show.** The model learned from counties, and no public field labels exist.
 Nothing validates a field's value, and nothing validates the order of fields inside a county.
 Notebook 10 checks only the county means against NASS.
+A field's feature values can also fall outside the range of the county features the model saw. A prediction there is an extrapolation.
 
 - The county model fits its own 87 counties to 1.65 bu/acre RMSE. That is memorisation, not skill.
-- The area-weighted mean of the field predictions is 7.83 bu/acre from NASS, on the same counties. Read both as in-sample.
-- The honest error for a county the model has not seen is the 10.29 of notebook 09.
+- The area-weighted mean of the field predictions has an RMSE of 7.83 bu/acre against NASS, on the same counties. Read both as in-sample.
+- The honest error for an unseen county in 2023 is the 10.29 of notebook 09. The model was picked on those same folds, so the 10.29 is slightly optimistic.
 - Inside a county, the prediction correlates 0.70 with August NDVI. The next feature, `stage4_may_sep_mm`, gives 0.23.
-- The median spread inside a county is 12.2 bu/acre, against 5.7 for the county means. Most of that spread is NDVI.
+- The median standard deviation inside a county is 12.2 bu/acre, against a standard deviation of 5.7 for the county means. NDVI moves it most (r = 0.70).
 
 Read a field value as a summary of the field's features through a county model.
 To validate at field level, set `FIELD_LABELS_TABLE` in notebook 09 to a table of your own field yields.
@@ -328,9 +331,16 @@ Use the series to learn the workflow, not to predict a harvest. A forecaster nee
 
 ## Data licences {#licences}
 
-- USDA NASS Quick Stats county yields and the Crop Sequence Boundaries are in the public domain.
+The series reads ten sources. Each keeps its own terms.
+
+- NWS Stage IV precipitation: see the provider's terms. The [Stage IV downloader](../sample-data/stage4-downloader) page names the files.
+- NCEI 2006-2020 precipitation normals: see the provider's terms. The [nClimGrid and normals](../sample-data/nclimgrid-downloader) page names the files.
+- gridMET (wind, maximum temperature, vapour pressure deficit) is CC0.
+- NASA GRACE-DA: see the provider's terms. It needs an Earthdata Login.
+- NASA HLS: see the provider's terms. It needs an Earthdata Login.
+- USDA NASS Crop Sequence Boundaries and Quick Stats county yields are in the public domain.
 - The Census cartographic-boundary county shapes are in the public domain.
-- gridMET is CC0.
+- Sentinel-2 L2A scenes from Earth Search: see the provider's terms. Results carry the attribution "contains modified Copernicus Sentinel data [2023]".
 - Fields of The World weights and published fields are CC-BY-4.0. See the attribution in [Detect fields](#detect-fields).
 
 ## Measured on the demo area {#measured}
@@ -467,7 +477,7 @@ Notebook 09 also registers the model `crop_yield_model`. Notebook 10 writes the 
 | File | Purpose |
 |---|---|
 | `config_nb.ipynb` | Shared setup, run with `%run ./config_nb`. Installs the wheel, registers GeoBrix, and holds the settings, the Volume tree, the downloaders and the helpers. |
-| `01_download.ipynb` | Stages every dataset for the area and seasons, plus the Sentinel-2 scene pairs, the published FTW fields, the gridMET heat files, the NASS county yields and the Census county shapes. |
+| `01_download.ipynb` | Stages every dataset, the Sentinel-2 pairs, FTW fields and gridMET heat files, and with `FULL_AOI` the NASS yields and Census shapes. |
 | `02_fit_resolution.ipynb` | Fits an H3 resolution per dataset. |
 | `03_datasets_to_h3.ipynb` | Puts each dataset on H3 at its fitted resolution. |
 | `04_field_polys.ipynb` | Loads CSB corn polys and fills them with res-13 cells. |
@@ -483,10 +493,10 @@ Notebook 09 also registers the model `crop_yield_model`. Notebook 10 writes the 
 - **Serverless environment 6.** The series runs at the Python level, with no JAR.
 - **The `+env6` wheel.** `config_nb` installs it from the v0.6.1 GitHub release, with the `vizx` and `stac` extras (other installs: [Installation](../installation)).
 - **Unity Catalog.** Set `catalog_name` and `schema_name` in `config_nb`. A Volume named `data` must already exist under the schema.
-- **An Earthdata Login token.** GRACE-DA and HLS need it. `config_nb` reads it from the Unity Catalog secret named by `EARTHDATA_UC_SECRET`. Without it, the other datasets still run.
+- **An Earthdata Login token.** GRACE-DA and HLS need it. `config_nb` reads it from the Unity Catalog secret named by `EARTHDATA_UC_SECRET`. Without it, the other datasets still run. Notebooks 09 and 10 need it, since three of their seven features come from HLS and GRACE-DA.
 - **Network access.** All downloaders fetch over HTTPS.
 - **`onnxruntime`.** Only notebook 08 needs it. The notebook installs a pinned version itself.
-- **MLflow and scikit-learn.** Notebooks 09 and 10 use both. Serverless environment 6 includes them, so the notebooks install nothing.
+- **MLflow and scikit-learn.** Notebooks 09 and 10 use both. Serverless environment 6 includes them, so the notebooks need no extra packages beyond the geobrix wheel.
 
 ## Run order {#run-order}
 
@@ -494,7 +504,7 @@ Notebook 09 also registers the model `crop_yield_model`. Notebook 10 writes the 
 2. Run the notebooks in order: 01, 02, 03, 04, 05, 06. Each starts with `%run ./config_nb`.
 3. Notebook 07 needs only the layer of notebook 03 and the `field_polys` table of notebook 04. Run it after them, in place of 05 for a whole state.
 4. Notebook 08 needs the `sentinel2` and `ftw_published` cells of notebook 01 and the `field_polys` table of notebook 04. Run notebook 08 through its match cells, then notebook 07 once for each detected set, then the last cells of notebook 08. See [Detect fields](#detect-fields).
-5. Notebook 09 needs `FULL_AOI = True`, notebook 07's `h3_field_scores_otf` and the `nass_county_yield` table of notebook 01. Run it after 07 on the whole state. Notebook 10 needs notebook 09's model and the `iowa_counties` table of notebook 01.
+5. Notebook 09 needs `FULL_AOI = True`, the Earthdata token, notebook 07's `h3_field_scores_otf` and the `nass_county_yield` table of notebook 01. Run it after 07 on the whole state. Notebook 10 needs notebook 09's model and the `iowa_counties` table of notebook 01.
 6. When you score a whole state with 07, run notebook 04 only through its `field_polys` cell, which is cells 0 to 3. The later cells build `h3_field_cells`, about 1.2 B rows at state scale.
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs.

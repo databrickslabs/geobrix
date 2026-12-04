@@ -125,3 +125,44 @@ def test_no_connect_incompatible_calls_in_pipeline_code(path):
 def test_inventory_stores_no_file_content():
     src = (LAKEFLOW / "transformations" / "bronze_inventory.py").read_text()
     assert '"content"' not in src and "'content'" not in src
+
+
+# ---- the H3 dataset layer (silver_layer.py) ---------------------------------------------------------------------------------
+
+def _silver_tree():
+    return ast.parse((LAKEFLOW / "transformations" / "silver_layer.py").read_text())
+
+
+def _constant(tree, name):
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == name for t in n.targets))
+
+
+def test_the_layer_table_refuses_a_reset_and_is_clustered_like_the_notebooks():
+    """Review Focus 2: a full refresh must not wipe the layer. The notebook table is liquid-clustered, with no partition."""
+    tree = _silver_tree()
+    calls = [n.value for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+             and ast.dump(n.value.func) == ast.dump(ast.parse("dp.create_streaming_table").body[0].value)]
+    assert len(calls) == 1
+    call = calls[0]
+    assert _constant(tree, call.args[0].id) == "h3_dataset_measures"
+    kw = {k.arg: ast.literal_eval(k.value) for k in call.keywords if k.arg != "comment"}
+    assert kw["table_properties"] == {"pipelines.reset.allowed": "false"}
+    assert kw["cluster_by"] == ["dataset", "attr_h3_cellid"]
+    assert "partition_cols" not in kw
+
+
+def test_every_layer_flow_appends_once_to_the_layer_table():
+    tree = _silver_tree()
+    decos = [d for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list
+             if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == "append_flow"]
+    assert len(decos) == 1  # one declaration, made once per dataset and season
+    kw = {k.arg: k.value for k in decos[0].keywords}
+    assert kw["target"].id == "TABLE" and _constant(tree, "TABLE") == "h3_dataset_measures"
+    assert ast.literal_eval(kw["once"]) is True
+
+
+def test_the_layer_registers_gbx_inside_the_flow_only():
+    tree = _silver_tree()
+    assert not [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and "register_gbx" in ast.dump(n)]
+    build = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_part")
+    assert "register_gbx" in ast.dump(build)

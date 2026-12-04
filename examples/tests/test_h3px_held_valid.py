@@ -47,6 +47,7 @@ def ns():
     nb = json.loads(CONFIG_NB.read_text())
     cell = next("".join(c["source"]) for c in nb["cells"] if "def held_valid" in "".join(c["source"]))
     env = {"os": os}
+    exec(next(ln for ln in cell.splitlines() if ln.startswith("DOWNLOAD_SCOPE_COLS =")), env)  # the scope column names
     exec(cell[cell.index("def recorded_downloads"): cell.index("def utm_zones")], env)  # noqa: S102 - the notebook's own code
     return env
 
@@ -109,7 +110,8 @@ def test_recorded_downloads_reads_only_the_named_datasets(ns):
     ns["spark"] = FakeSpark({"downloads": FakeTable([{**r, "item_id": "x"} for r in ROWS], cols)})
     got = ns["recorded_downloads"](["hls"])
     assert sorted(r["out_file_path"].rsplit("/", 1)[-1] for r in got) == ["a.tif", "b.tif", "c.tif"]
-    assert set(got[0]) == {"dataset", "season", "out_file_path", "is_out_file_valid"}
+    assert set(got[0]) == {"dataset", "season", "out_file_path", "is_out_file_valid", "aoi", "months"}
+    assert got[0]["aoi"] is None and got[0]["months"] is None  # a table from before the columns
 
 
 def test_no_table_or_no_season_column_means_nothing_is_held(ns):
@@ -117,3 +119,45 @@ def test_no_table_or_no_season_column_means_nothing_is_held(ns):
     assert ns["recorded_downloads"](["hls"]) == []
     ns["spark"] = FakeSpark({"downloads": FakeTable([], ["dataset", "out_file_path"])})
     assert ns["recorded_downloads"](["hls"]) == []
+
+
+# ---- the area and months of a run ---------------------------------------------------------------------------------------------
+
+AOI, OTHER_AOI = "-96.6,40.3,-90.0,43.5", "-94.2,41.7,-93.1,42.2"
+
+
+def scoped(dataset, season, name, aoi=None, months=None):
+    return {**rec(dataset, season, name), "aoi": aoi, "months": months}
+
+
+def test_a_row_for_the_same_area_is_held(ns):
+    rows = [scoped("hls", 2023, "a.tif", aoi=AOI), scoped("hls", 2023, "b.tif", aoi=AOI)]
+    assert ns["held_valid"](rows, "hls", 2023, exists=present, scope=(AOI, None)) == (True, 2)
+
+
+def test_a_row_for_another_area_is_fetched_again(ns):
+    rows = [scoped("hls", 2023, "a.tif", aoi=OTHER_AOI), scoped("hls", 2023, "b.tif", aoi=AOI)]
+    assert ns["held_valid"](rows, "hls", 2023, exists=present, scope=(AOI, None)) == (False, 2)
+
+
+def test_a_row_for_other_months_is_fetched_again(ns):
+    rows = [scoped("stage4", 2023, "a.nc", months="5,6,7,8,9")]
+    assert ns["held_valid"](rows, "stage4", 2023, exists=present, scope=(None, "5,6,7,8,9")) == (True, 1)
+    assert ns["held_valid"](rows, "stage4", 2023, exists=present, scope=(None, "6,7,8")) == (False, 1)
+
+
+def test_a_legacy_row_with_no_scope_never_matches_a_scope_the_dataset_uses(ns):
+    legacy_rows = [rec("hls", 2023, "a.tif")]  # no aoi key at all: a table from before the column
+    assert ns["held_valid"](legacy_rows, "hls", 2023, exists=present, scope=(AOI, None)) == (False, 1)
+    assert ns["held_valid"]([scoped("hls", 2023, "a.tif")], "hls", 2023, exists=present, scope=(AOI, None)) == (False, 1)
+
+
+def test_a_dataset_that_ignores_the_area_is_held_whatever_its_rows_record(ns):
+    assert ns["held_valid"]([rec("gridmet", 2023, "g.nc")], "gridmet", 2023, exists=present, scope=(None, None)) == (True, 1)
+    assert ns["held_valid"]([scoped("gridmet", 2023, "g.nc", aoi=OTHER_AOI)], "gridmet", 2023, exists=present) == (True, 1)
+
+
+def test_the_scope_never_overrides_force_or_a_missing_file(ns):
+    rows = [scoped("hls", 2023, "a.tif", aoi=AOI)]
+    assert ns["held_valid"](rows, "hls", 2023, exists=present, scope=(AOI, None), force=True) == (False, 1)
+    assert ns["held_valid"](rows, "hls", 2023, exists=lambda p: False, scope=(AOI, None)) == (False, 1)

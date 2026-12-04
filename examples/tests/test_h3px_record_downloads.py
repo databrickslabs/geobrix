@@ -36,18 +36,34 @@ class FakeRows:
             t["columns"].append("season")
 
 
+class FakeTable:
+    def __init__(self, t):
+        self.t = t
+        self.columns = t["columns"]
+
+    def where(self, cond):
+        if not isinstance(cond, str):  # a Column condition: the dataset's own rows
+            return self
+        m = re.fullmatch(r"dataset = '(\w+)' AND (\w+) IS NULL", cond)
+        return FakeTable({"columns": self.columns, "rows": [r for r in self.t["rows"] if r["dataset"] == m.group(1) and r.get(m.group(2)) is None]})
+
+    def count(self):
+        return len(self.t["rows"])
+
+
 class FakeSpark:
     def __init__(self):
         self.tables = {}
         self.catalog = self
         self.year_re = None
+        self.updates = []
 
     def tableExists(self, name):
         return name in self.tables
 
     def table(self, name):
         t = self.tables[name]
-        return type("T", (), {"columns": t["columns"]})()
+        return FakeTable(t)
 
     def sql(self, q):
         t = self.tables["downloads"]
@@ -55,6 +71,19 @@ class FakeSpark:
             t["columns"].append("season")
             for r in t["rows"]:
                 r["season"] = None
+            return
+        m = re.match(r"ALTER TABLE downloads ADD COLUMNS \((aoi|months) STRING\)$", q)
+        if m:
+            t["columns"].append(m.group(1))
+            for r in t["rows"]:
+                r[m.group(1)] = None
+            return
+        m = re.match(r"UPDATE downloads SET (aoi|months) = '([^']*)' WHERE dataset = '(\w+)' AND \1 IS NULL$", q)
+        if m:
+            self.updates.append(q)
+            for r in t["rows"]:
+                if r["dataset"] == m.group(3) and r.get(m.group(1)) is None:
+                    r[m.group(1)] = m.group(2)
             return
         m = re.match(r"UPDATE downloads SET season = CAST\(regexp_extract\(regexp_extract\(out_file_path, '\[\^/\]\+\$', 0\), '(.*)', 1\) "
                      r"AS INT\) WHERE dataset = '(\w+)' AND season IS NULL AND .* <> ''$", q)
@@ -90,11 +119,27 @@ class FakeSpark:
 
 
 SPARK = FakeSpark()
+BBOX = (-96.646, 40.3287, -90.0372, 43.5833)
+MONTHS = {"stage4": (5, 6, 7, 8, 9), "hls": (8,)}
+
+
+class Lit:
+    def __init__(self, v):
+        self.v = v
+
+    def cast(self, t):
+        return self
+
+
+class FStub:
+    lit = staticmethod(Lit)
+    col = staticmethod(lambda name: type("Col", (), {"__eq__": lambda self, other: True})())
 
 
 @pytest.fixture(autouse=True)
 def fresh():
     SPARK.tables.clear()
+    SPARK.updates.clear()
     yield
 
 
@@ -102,8 +147,8 @@ def fresh():
 def ns():
     nb = json.loads(CONFIG_NB.read_text())
     cell = next("".join(c["source"]) for c in nb["cells"] if "def record_downloads" in "".join(c["source"]))
-    env = {"spark": SPARK}
-    exec(cell[cell.index("SEASONAL_DOWNLOADS ="): cell.index("def record_downloads")], env)
+    env = {"spark": SPARK, "get_aoi_bbox": lambda: BBOX, "MONTHS": MONTHS, "F": FStub}
+    exec(cell[cell.index("DOWNLOAD_COLS ="): cell.index("def recorded_downloads")], env)
     return env
 
 
@@ -208,3 +253,81 @@ def test_the_delete_names_only_what_the_run_replaces(ns):
     assert d("x", True, [2023], True).endswith("AND (season IN (2023) OR season IS NULL)")
     assert d("x", True, [], False).endswith("AND false")
     assert ns["download_season_backfill_sql"]("csb") is None and ns["download_season_backfill_sql"]("normals") is None
+
+
+# ---- the area and months of a run -----------------------------------------------------------------------------------------
+
+BBOX_TEXT = "-96.646,40.3287,-90.0372,43.5833"
+
+
+def test_the_scope_is_the_area_and_months_a_dataset_depends_on(ns):
+    scope = ns["download_scope"]
+    assert scope("hls") == (BBOX_TEXT, None) and scope("grace") == (BBOX_TEXT, None)
+    assert scope("stage4") == (None, "5,6,7,8,9")
+    assert scope("gridmet") == (None, None) and scope("csb") == (None, None) and scope("gridmet_heat") == (None, None)
+
+
+def table_with_scope(rows):
+    SPARK.tables["downloads"] = {"columns": ["dataset", "item_id", "out_file_path", "season", "aoi", "months"], "rows": rows}
+
+
+def test_an_older_table_gets_the_columns_and_this_runs_scope_once(ns, capsys):
+    legacy([("hls", "HLS.S30.T15TVG.2023216T165851.v2.0.B04.tif"), ("stage4", "nws_precip_1day_20230502_conus.nc"), ("csb", "NationalCSB.zip")])
+    for r in SPARK.tables["downloads"]["rows"]:
+        r["season"] = 2023
+    ns["stamp_download_scope"](["hls", "stage4", "csb"])
+    rows = {r["dataset"]: r for r in SPARK.tables["downloads"]["rows"]}
+    assert rows["hls"]["aoi"] == BBOX_TEXT and rows["hls"]["months"] is None
+    assert rows["stage4"]["months"] == "5,6,7,8,9" and rows["stage4"]["aoi"] is None
+    assert rows["csb"]["aoi"] is None and rows["csb"]["months"] is None  # it depends on neither
+    assert "rows of hls recorded no aoi" in capsys.readouterr().out and len(SPARK.updates) == 2
+    ns["stamp_download_scope"](["hls", "stage4", "csb"])  # a second call finds nothing to set
+    assert len(SPARK.updates) == 2
+
+
+def test_stamping_keeps_a_scope_a_row_already_records(ns):
+    table_with_scope([{"dataset": "hls", "item_id": "a", "out_file_path": "/a", "season": 2023, "aoi": "-94.2,41.7,-93.1,42.2", "months": None}])
+    ns["stamp_download_scope"](["hls"])
+    assert SPARK.tables["downloads"]["rows"][0]["aoi"] == "-94.2,41.7,-93.1,42.2" and not SPARK.updates
+
+
+def test_no_table_means_nothing_to_stamp(ns):
+    ns["stamp_download_scope"](["hls"])
+    assert not SPARK.tables
+
+
+def test_a_write_stamps_the_other_seasons_rows_of_its_dataset(ns):
+    legacy([("hls", "HLS.S30.T15TVG.2022216T165851.v2.0.B04.tif")])
+    upsert(ns, [row("hls", "HLS.S30.T15TVG.2023216T165851.v2.0.B04.tif", 2023)], "hls")
+    old = next(r for r in SPARK.tables["downloads"]["rows"] if r["season"] == 2022)
+    assert old["aoi"] == BBOX_TEXT
+
+
+class RowsDF:
+    """What record_downloads calls on a DataFrame: columns, withColumn, select, distinct, collect."""
+
+    def __init__(self, cols, values=None):
+        self.columns, self.values = list(cols), values or {}
+
+    def withColumn(self, name, lit):
+        return RowsDF(self.columns + [name], {**self.values, name: lit.v if isinstance(lit, Lit) else None})
+
+    def select(self, *cols):
+        cols = cols[0] if cols and isinstance(cols[0], list) else list(cols)
+        return RowsDF(cols, self.values)
+
+    def distinct(self):
+        return self
+
+    def collect(self):
+        return [{"season": 2023}]
+
+
+def test_the_rows_a_run_writes_record_its_area_and_months(ns):
+    got = {}
+    ns["_upsert_downloads"] = lambda rows, dataset, seasonal, seasons, has_null: got.update(rows=rows)
+    SPARK.tables["downloads"] = {"columns": ["dataset"], "rows": []}
+    ns["record_downloads"](RowsDF(["item_id", "out_file_path", "out_file_sz", "is_out_file_valid", "last_update", "season"]), "hls")
+    assert got["rows"].columns[-2:] == ["aoi", "months"] and got["rows"].values["aoi"] == BBOX_TEXT and got["rows"].values["months"] is None
+    ns["record_downloads"](RowsDF(["item_id", "out_file_path", "out_file_sz", "is_out_file_valid", "last_update", "season"]), "stage4")
+    assert got["rows"].values["aoi"] is None and got["rows"].values["months"] == "5,6,7,8,9"

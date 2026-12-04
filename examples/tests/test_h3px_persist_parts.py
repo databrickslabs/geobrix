@@ -475,13 +475,35 @@ def test_a_rewrite_that_would_drop_a_held_season_raises_in_season_mode():
     assert srows() == before and SPARK.tables["t"]["props"] == props  # nothing was touched
 
 
-def test_the_season_rewrite_guard_names_the_dropped_parts():
+def test_the_season_rewrite_guard_names_the_dropped_seasons():
     p = persist_parts()
-    run(p, (2022, 2023))
+    run(p, (2022, 2023, 2024))
     SPARK.tables["t"]["columns"] = ["dataset", "value", "collect_date", "old"]
     with pytest.raises(ValueError) as err:
+        run(p, (2024,))
+    assert "held seasons 2022, 2023," in str(err.value) and "FORCE_REBUILD" in str(err.value)
+    assert "parts" not in str(err.value) and "2024" not in str(err.value).split("which")[0]  # 2024 is planned: not named
+
+
+def test_a_season_table_with_no_parts_record_raises_unless_force_rebuild():
+    p = persist_parts()
+    run(p, (2022, 2023))
+    del SPARK.tables["t"]["props"][KEY]  # a table from before the record: the seasons it holds are unknown
+    before = srows()
+    with pytest.raises(ValueError, match="FORCE_REBUILD") as err:
         run(p, (2023,))
-    assert "precip_anomaly@2022" in str(err.value) and "FORCE_REBUILD" in str(err.value)
+    assert KEY in str(err.value) and "unknown" in str(err.value)
+    assert srows() == before and KEY not in SPARK.tables["t"]["props"]  # nothing was touched
+    run(persist_parts(force=True), (2023,))
+    assert {r[2] for r in srows()} == {2023} and all(x.endswith("@2023") for x in held())
+
+
+def test_a_dataset_only_table_with_no_parts_record_is_still_written_again():
+    p = persist_parts()
+    p(parts(), "t", part_col="dataset", derived=DERIVED)
+    del SPARK.tables["t"]["props"][KEY]
+    p(parts(), "t", part_col="dataset", derived=DERIVED)  # no season mode: the old behaviour
+    assert held() == ["stage4", "normals", "precip_anomaly", "gridmet_heat", "hls"]
 
 
 def test_force_rebuild_rewrites_in_season_mode_and_drops_what_is_not_planned():

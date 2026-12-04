@@ -392,3 +392,38 @@ def test_a_missing_or_odd_content_length_stops_before_any_fetch(tmp_path, length
     with pytest.raises(AssertionError, match="no Content-Length"):
         ns["stage_nass_file"]()
     assert calls == []
+
+
+# ---- STAGE_FIELD_DETECTION ----------------------------------------------------------------------------------------------------
+
+
+def _settings_cell():
+    cells = json.loads(CONFIG_NB.read_text())["cells"]
+    return next("".join(c["source"]) for c in cells if "USER SETTINGS" in "".join(c["source"]))
+
+
+def test_field_detection_inputs_are_staged_by_default_and_a_preset_value_wins():
+    cell = _settings_cell()
+    start = cell.index("STAGE_FIELD_DETECTION =")
+    line = cell[start:cell.index("\n", start)]
+    ns = {}
+    exec(line, ns)
+    assert ns["STAGE_FIELD_DETECTION"] is True
+    ns = {"STAGE_FIELD_DETECTION": False}  # set before `%run ./config_nb`
+    exec(line, ns)
+    assert ns["STAGE_FIELD_DETECTION"] is False
+
+
+@pytest.mark.parametrize("marker", ["StacClient(catalog=S2_STAC_URL", "ftw_published_assets(bbox, season)", "# True colour:"])
+def test_the_sentinel2_ftw_and_true_colour_cells_run_only_when_the_setting_is_on(marker):
+    src = _cell_with(marker)
+    gate = src.index("if STAGE_FIELD_DETECTION:")
+    assert gate < src.index(marker)  # the work sits inside the gate
+    tail = src[gate:]
+    assert "\nelse:\n    print(" in tail and "STAGE_FIELD_DETECTION is False" in tail.split("\nelse:\n")[1]
+    ast.parse(src)  # the indentation is still one valid cell
+
+
+def test_the_expected_datasets_follow_the_setting():
+    src = _cell_with("expected = {")
+    assert 'expected |= {"sentinel2", "ftw_published"} if STAGE_FIELD_DETECTION else set()' in src

@@ -110,6 +110,11 @@ def key_params(tiles, key, scenes=None, rule="not_larger", check=cell_check):
         check(tiles, key, res)
     px = L.RETILE_PX if is_hls else retile_px(tiles)  # an NDVI tile has one band; reading it runs its scene
     out = {"h3_res": res, "retile_px": px, "band_date_rule": tiles.select("band_date_rule").first()["band_date_rule"]}
+    if key == "normals":  # one band per calendar month, as nClimGrid's reader gives them; fewer means a wrong band dimension
+        n_bands = tiles.selectExpr("gbx_rst_numbands(tile) AS n").first()["n"]
+        if n_bands != 12:
+            raise ValueError(f"normals: the file reads as {n_bands} band(s), not 12 monthly normals. Fix: read it with "
+                             "nClimGrid's time dimension (databricks.labs.gbx.sample.nclimgrid.TIME_DIM).")
     if is_hls:
         n = scenes.count()
         out.update(n_scenes=n, n_partitions=L.call_partitions(n, px))

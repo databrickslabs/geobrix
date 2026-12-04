@@ -386,13 +386,15 @@ def part_tiles(spark, key, season, inv, bbox, wkt, mask_bits=(1,), schema_file=N
     `bbox` is the AOI box and `wkt` its polygon; `schema_file` is a file of a NetCDF key's dataset (`schema_file_for`); `stage4_dir` is the folder of the Stage IV files."""
     from databricks.labs.gbx.sample.gridmet import TIME_DIM, VARIABLE_NAMES
     from databricks.labs.gbx.sample.nclimgrid import NORMALS_VARIABLE
+    from databricks.labs.gbx.sample.nclimgrid import TIME_DIM as NORMALS_TIME_DIM
 
     box = ",".join(str(x) for x in bbox)
     jan1 = F.make_date(F.lit(season), F.lit(1), F.lit(1))
     if key == "stage4":
         return stage4_tiles(spark, inv("stage4").where(F.year("collect_date") == season), wkt, stage4_dir, season)
     if key == "normals":  # the normals are dated in each season, so they join like the season's data
-        opts = {"variable": NORMALS_VARIABLE, "bbox": box, "bandDim": TIME_DIM}
+        # The normals file's time dimension is the calendar month ("time"), not gridMET's day: the reader's own option.
+        opts = {"variable": NORMALS_VARIABLE, "bbox": box, "bandDim": NORMALS_TIME_DIM}
         return file_tiles(inv("normals"), opts, schema_file, "normals", "month_offset", jan1)
     if key == "gridmet" or key.startswith("gridmet_"):
         var = "vs" if key == "gridmet" else key[len("gridmet_"):]

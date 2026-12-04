@@ -492,3 +492,34 @@ def test_the_stage4_read_is_the_notebooks(spark, settings, monkeypatch):
     assert reads == ["/Volumes/c/s/v/stage4"] * 2 and got.columns == want.columns
     assert rows_of(got) == rows_of(want.where("collect_date BETWEEN '2023-05-01' AND '2023-05-31'"))  # the notebook also reads Dec 31 (a month no score takes) and no inventory
     assert {r[1] for r in rows_of(got)} == {dt.date(2023, 5, 1), dt.date(2023, 5, 2)}
+
+
+def test_netcdf_read_options_are_the_library_readers():
+    """The normals and gridMET reads pass each library reader's own band dimension (normals: the month; gridMET: the day)."""
+    import _layer as LY
+    from databricks.labs.gbx.sample import gridmet, nclimgrid
+
+    seen = {}
+
+    def inv(name):
+        return name
+
+    def fake_file_tiles(rows, opts, schema_file, dataset, rule, date_col):
+        seen[dataset] = opts
+        return None
+
+    real = LY.file_tiles
+    LY.file_tiles = fake_file_tiles
+    try:
+        F = LY.F
+        orig_make_date, orig_lit, orig_col = F.make_date, F.lit, F.col
+        F.make_date = lambda *a: None
+        F.lit = lambda x: x
+        try:
+            LY.part_tiles(None, "normals", 2023, inv, (0, 0, 1, 1), "POLYGON EMPTY", (1,), "s.nc")
+        finally:
+            F.make_date, F.lit, F.col = orig_make_date, orig_lit, orig_col
+    finally:
+        LY.file_tiles = real
+    assert seen["normals"]["bandDim"] == nclimgrid.TIME_DIM
+    assert seen["normals"]["bandDim"] != gridmet.TIME_DIM

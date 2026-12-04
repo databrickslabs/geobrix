@@ -365,4 +365,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # A Serverless Python task treats any SystemExit, even 0, as a failure: raise only on a failure code.
+    _rc = main()
+    if _rc:
+        raise SystemExit(_rc)

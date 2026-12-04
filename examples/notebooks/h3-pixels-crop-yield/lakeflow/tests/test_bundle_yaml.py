@@ -1,0 +1,124 @@
+"""Static checks of databricks.yml and of the pipeline files (no workspace)."""
+import ast
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+LAKEFLOW = Path(__file__).resolve().parents[1]
+TEXT = (LAKEFLOW / "databricks.yml").read_text()
+B = yaml.safe_load(TEXT)
+JOB = B["resources"]["jobs"]["h3_pixels_crop_yield_lf_job"]
+PIPE = B["resources"]["pipelines"]["h3_pixels_crop_yield_lf_pipeline"]
+INFRA_VARS = {"pipeline_channel", "gbx_wheel", "earthdata_secret", "warehouse_id"}  # not read through cfg
+
+
+def test_the_job_tasks_run_in_dependency_order():
+    keys = [t["task_key"] for t in JOB["tasks"]]
+    assert keys == ["land", "pipeline", "train", "score", "tiles", "validate"]
+    for prev, task in zip(JOB["tasks"], JOB["tasks"][1:]):
+        assert [d["task_key"] for d in task["depends_on"]] == [prev["task_key"]]
+    assert "depends_on" not in JOB["tasks"][0]
+    assert "pipeline_task" in JOB["tasks"][1] and "notebook_task" in JOB["tasks"][-1]
+
+
+def test_the_pipeline_is_serverless_on_the_channel_variable_with_one_environment_entry():
+    assert B["variables"]["pipeline_channel"]["default"] == "PREVIEW"
+    assert PIPE["serverless"] is True and PIPE["channel"] == "${var.pipeline_channel}"
+    assert PIPE["environment"]["dependencies"] == ["${var.gbx_wheel}[vizx,stac]"]
+
+
+def test_the_pipeline_configuration_holds_the_four_required_keys():
+    conf = PIPE["configuration"]
+    assert conf["pipelines.numUpdateRetryAttempts"] == "1" and conf["pipelines.maxFlowRetryAttempts"] == "0"
+    assert "InferFiltersFromGenerate" in conf["spark.sql.optimizer.excludedRules"]
+    assert conf["spark.sql.adaptive.coalescePartitions.enabled"] == "false"
+
+
+def test_one_h3px_key_per_series_variable():
+    want = {k for k in B["variables"]} - INFRA_VARS
+    got = {k[len("h3px."):]: v for k, v in PIPE["configuration"].items() if k.startswith("h3px.")}
+    assert set(got) == want
+    assert all(v == "${var.%s}" % k for k, v in got.items())
+
+
+def test_the_variables_match_the_plan_defaults():
+    d = {k: v["default"] for k, v in B["variables"].items()}
+    assert (d["schema"], d["volume"], d["raw_dir"], d["full_aoi"]) == ("h3_pixels_crop_yield_lf", "data", "", "true")
+    assert (d["seasons"], d["forecast_season"], d["min_gain"], d["retrain"]) == ("2022,2023,2024,2025,2026", "2026", "0.5", "false")
+    assert (d["field_h3_res"], d["setback_m"], d["edge_weight_d_m"], d["hls_mask_bits"]) == ("13", "10", "30", "1")
+    assert d["catalog"] == "geospatial_docs" and d["gbx_wheel"].endswith("/env6/0.6.1/geobrix-0.6.1+env6-py3-none-any.whl")
+    assert "warehouse_id" in d and "earthdata_secret" in d
+
+
+def test_the_job_environment_is_env6_with_the_wheel_and_the_download_pins():
+    env = JOB["environments"][0]["spec"]
+    assert env["environment_version"] == "6"
+    assert "${var.gbx_wheel}[vizx,stac]" in env["dependencies"]
+    assert "earthaccess>=0.11,<1" in env["dependencies"] and "botocore<1.44.0" in env["dependencies"]
+    assert all(t.get("environment_key") == JOB["environments"][0]["environment_key"] for t in JOB["tasks"] if "spark_python_task" in t)
+
+
+def test_the_schedule_is_paused_and_no_target_is_in_development_mode():
+    assert JOB["schedule"]["pause_status"] == "PAUSED"
+    assert all("mode" not in t for t in B["targets"].values()) and not re.search(r"^\s*mode:", TEXT, re.M)
+
+
+def test_land_gets_the_parameters_the_notebook_series_takes():
+    params = JOB["tasks"][0]["spark_python_task"]["parameters"]
+    for flag in ("--catalog", "--schema", "--volume", "--raw-dir", "--full-aoi", "--seasons", "--earthdata-secret"):
+        assert flag in params
+    assert params[params.index("--seasons") + 1] == "${var.seasons}"
+
+
+def test_every_task_file_exists():
+    for t in JOB["tasks"]:
+        for kind, key in (("spark_python_task", "python_file"), ("notebook_task", "notebook_path")):
+            if kind in t:
+                assert (LAKEFLOW / t[kind][key]).is_file(), t[kind][key]
+
+
+def test_the_override_example_is_committed_with_a_profile_placeholder():
+    assert "profile: YOUR_CLI_PROFILE" in (LAKEFLOW / "databricks.override.yml.example").read_text()
+
+
+def _decorated(path):
+    tree = ast.parse((LAKEFLOW / "transformations" / path).read_text())
+    out = {}
+    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef)):
+        for d in fn.decorator_list:
+            if (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name)
+                    and d.func.value.id == "dp" and d.func.attr in ("table", "materialized_view")):
+                name = next((k.value.value for k in d.keywords if k.arg == "name"), fn.name)
+                out[name] = (d.func.attr, fn)
+    return out
+
+
+def test_bronze_declares_the_inventories_and_the_three_reference_views():
+    got = _decorated("bronze_inventory.py")
+    for s in ("stage4", "gridmet", "grace", "hls", "normals"):
+        assert got[f"inv_{s}"][0] == "table"
+    for v in ("csb_fields_raw", "nass_county_yield", "iowa_counties"):
+        assert got[v][0] == "materialized_view"
+
+
+def test_register_runs_inside_each_dataset_function_and_never_at_import():
+    tree = ast.parse((LAKEFLOW / "transformations" / "bronze_inventory.py").read_text())
+    assert not [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and "register_gbx" in ast.dump(n)]
+    for name in ("csb_fields_raw", "iowa_counties"):
+        assert "register_gbx" in ast.dump(_decorated("bronze_inventory.py")[name][1])
+
+
+@pytest.mark.parametrize("path", sorted(p.name for p in (LAKEFLOW / "transformations").glob("*.py")) + ["../land/land.py"])
+def test_no_connect_incompatible_calls_in_pipeline_code(path):
+    src = (LAKEFLOW / "transformations" / path).read_text()
+    for banned in ("spark.conf.set", "sparkContext", ".rdd", "_jvm"):
+        assert banned not in src, (path, banned)
+    if path not in ("_downloads.py", "../land/land.py"):  # the ledger helpers of _downloads run in the land task, never in the pipeline
+        assert "tableExists" not in src, path
+
+
+def test_inventory_stores_no_file_content():
+    src = (LAKEFLOW / "transformations" / "bronze_inventory.py").read_text()
+    assert '"content"' not in src and "'content'" not in src

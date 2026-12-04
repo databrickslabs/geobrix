@@ -1,0 +1,120 @@
+"""Shared config for the H3 Pixels (Crop Yield) Lakeflow bundle.
+
+`cfg(spark)` reads the pipeline `configuration` block (`h3px.<key>` in spark.conf); `cfg_from_args(ns)` gives the same
+dict from the argparse namespace of a job task (`add_cfg_args` declares the flags), so the pipeline and the tasks agree.
+`register_gbx(spark)` installs the GeoBrix SQL functions and readers: call it INSIDE a dataset function, never at import.
+The area-of-interest boxes and the settings mirror config_nb of the notebook series.
+"""
+
+IOWA_BBOX = (-96.646, 40.3287, -90.0372, 43.5833)  # all of Iowa, from the corners of the CSB polys' EPSG:5070 bbox
+DEMO_BBOX = (-94.2434, 41.7965, -93.154, 42.2734)  # Story + Boone counties + 5 km
+LAST_CSB_SEASON = 2025  # the CSB crop codes run 2018-2025
+
+# key -> default, as text (a bundle variable reaches spark.conf and the CLI as text)
+DEFAULTS = {
+    "catalog": "geospatial_docs",
+    "schema": "h3_pixels_crop_yield_lf",
+    "volume": "data",
+    "raw_dir": "",  # empty: <volume>/h3-pixels-crop-yield
+    "full_aoi": "true",
+    "seasons": "2022,2023,2024,2025,2026",
+    "forecast_season": "2026",
+    "field_h3_res": "13",
+    "setback_m": "10",
+    "edge_weight_d_m": "30",
+    "hls_mask_bits": "1",
+    "min_gain": "0.5",
+    "retrain": "false",
+}
+
+
+def parse_seasons(s):
+    """`"2026, 2022,2024,2022"` -> [2022, 2024, 2026]: sorted, unique, each from 2000 to 2100. ValueError otherwise."""
+    try:
+        years = {int(x) for x in str(s).split(",") if x.strip()}
+    except ValueError:
+        raise ValueError(f"seasons {s!r}: a comma-separated list of years. Fix: for example 2022,2023,2024") from None
+    if not years or not all(2000 <= y <= 2100 for y in years):
+        raise ValueError(f"seasons {s!r}: need at least one year, each from 2000 to 2100. Fix: for example 2022,2023,2024")
+    return sorted(years)
+
+
+def parse_bits(s):
+    """`"1,3"` -> [1, 3]: the Fmask bits set to NoData."""
+    return sorted({int(x) for x in str(s).split(",") if x.strip()})
+
+
+def _flag(v):
+    return str(v).strip().lower() == "true"
+
+
+def proxy_season(season, last_csb=LAST_CSB_SEASON):
+    """The season whose corn fields stand in for `season`: itself while the CSB holds it, else the latest CSB season of its
+    rotation parity (2026 -> 2024, 2027 -> 2025)."""
+    return season if season <= last_csb else last_csb - (last_csb - season) % 2
+
+
+def aoi_text(bbox):
+    """The box as a `downloads` row records it (`aoi`)."""
+    return ",".join(str(x) for x in bbox)
+
+
+def aoi_wkt(bbox):
+    w, s, e, n = bbox
+    return f"POLYGON (({w} {s}, {e} {s}, {e} {n}, {w} {n}, {w} {s}))"
+
+
+def _build(get):
+    full = _flag(get("full_aoi"))
+    bbox = IOWA_BBOX if full else DEMO_BBOX
+    return {
+        "catalog": get("catalog"),
+        "schema": get("schema"),
+        "volume": get("volume"),
+        "raw_dir": get("raw_dir"),
+        "full_aoi": full,
+        "bbox": bbox,
+        "aoi_wkt": aoi_wkt(bbox),
+        "seasons": parse_seasons(get("seasons")),
+        "forecast_season": int(get("forecast_season")),
+        "field_h3_res": int(get("field_h3_res")),
+        "setback_m": int(get("setback_m")),
+        "edge_weight_d_m": int(get("edge_weight_d_m")),
+        "hls_mask_bits": parse_bits(get("hls_mask_bits")),
+        "min_gain": float(get("min_gain")),
+        "retrain": _flag(get("retrain")),
+    }
+
+
+def cfg(spark):
+    """The settings of a pipeline update, from `h3px.<key>` in spark.conf (the defaults above where unset)."""
+    return _build(lambda k: spark.conf.get(f"h3px.{k}", DEFAULTS[k]))
+
+
+def cfg_from_args(ns):
+    """The same dict from an argparse namespace of `add_cfg_args` (a job task)."""
+    return _build(lambda k: getattr(ns, k))
+
+
+def add_cfg_args(parser):
+    """The flags of every settings key, as the job passes them (`--raw-dir`, `--full-aoi`, ...)."""
+    for key, default in DEFAULTS.items():
+        parser.add_argument("--" + key.replace("_", "-"), dest=key, default=default)
+    return parser
+
+
+def raw_dir(c):
+    """Where land stages the raw files and the pipeline lists them: `raw_dir`, else under the bundle's volume."""
+    return c["raw_dir"] or f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}/h3-pixels-crop-yield"
+
+
+def schema_loc(c):
+    """Where Auto Loader keeps its state: in the bundle's own volume, never in a (possibly shared) raw dir."""
+    return f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}/_h3px_lf/_schema"
+
+
+def register_gbx(spark):
+    """Install the gbx_* SQL functions and the *_gbx readers (call inside a dataset function)."""
+    from databricks.labs import gbx
+
+    gbx.register(spark)

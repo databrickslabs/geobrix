@@ -1,0 +1,314 @@
+"""Task 1 of the h3_pixels_crop_yield_lf job: stage the inputs of the notebook series, for the listed seasons and the AOI.
+
+Ports notebook 01 (`01_download`) without its Sentinel-2 and field-detection inputs: Stage IV precipitation, the 2006-2020
+normals, gridMET (wind, maximum temperature, vapour pressure deficit), GRACE-DA and HLS (Earthdata token), the CSB field
+polys, the NASS county yields (full AOI) and the Census county shapes (full AOI). It writes no Delta table but the
+`downloads` ledger (in the bundle schema); the pipeline's Auto Loader inventories list the staged files.
+
+The skip logic is config_nb's: `recorded_downloads` / `held_valid` decide, per dataset and season, from a stat of each
+recorded file, so a run over held seasons takes minutes. A season NASS has not published is logged as pending: it is
+forecast-only and never fails the run. A run for another area than the one the ledger records under the same raw dir
+stops before it writes (`check_aoi`), unless `--force-aoi`.
+
+    python land/land.py --catalog geospatial_docs --schema h3_pixels_crop_yield_lf --volume data \\
+        --raw-dir "" --full-aoi true --seasons 2022,2023,2024,2025,2026 --earthdata-secret <catalog.schema.key>
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import functools
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def transformations_dir(here=None):
+    """The folder of the shared modules (`_config.py`, `_downloads.py`): next to the land folder. A job task runs this file
+    with its own folder on sys.path and maybe no `__file__`, so the sys.path entries and the working directory are tried too."""
+    spots = [Path(here).parent / "transformations"] if here else []
+    for p in [*sys.path, os.getcwd()]:
+        if p:
+            spots += [Path(p) / "transformations", Path(p).parent / "transformations"]
+    for spot in spots:
+        if (spot / "_downloads.py").is_file():
+            return str(spot.resolve())
+    raise ImportError("transformations/_downloads.py not found next to the land folder. Fix: deploy the whole bundle folder.")
+
+
+_here = globals().get("__file__")
+_shared = transformations_dir(os.path.dirname(os.path.abspath(_here)) if _here else (sys.path[0] if sys.path else None))
+if _shared not in sys.path:
+    sys.path.insert(0, _shared)
+
+import _config as C  # noqa: E402
+import _downloads as D  # noqa: E402
+
+SEASONAL = ("stage4", "gridmet", "grace", "hls", "gridmet_heat")  # one downloader call per season, in notebook 01's order
+UNSEASONED = ("normals", "csb")  # one call, no season
+EARTHDATA_DATASETS = ("grace", "hls")  # need the Earthdata token
+LABELS = {"stage4": "Stage IV", "gridmet": "gridMET", "grace": "GRACE-DA", "hls": "HLS (August)", "gridmet_heat": "gridMET heat"}
+
+
+class AoiMismatch(RuntimeError):
+    """The ledger holds files staged for another area under this run's raw dir."""
+
+
+def dirs(raw):
+    return {"root": raw, **{k: f"{raw}/{k}" for k in ("csb", "stage4", "normals", "nass", "grace", "gridmet", "hls")},
+            "census": D.counties_paths(raw)[0]}
+
+
+def log_line(dataset, season, outcome, n=0):
+    """One line per (dataset, season): `held (n files)`, `downloaded n`, or `pending (NASS not published)`."""
+    tag = dataset if season is None else f"{dataset} {season}"
+    text = {"held": f"held ({n} files)", "downloaded": f"downloaded {n}", "pending": "pending (NASS not published)"}.get(outcome, outcome)
+    return f"... {tag}: {text}"
+
+
+# ---- what to download and what to refuse (pure) ------------------------------------------------------------------------------
+
+
+def classify(rows, seasons, bbox, exists=os.path.exists, force=False, months=D.MONTHS):
+    """{(dataset, season): (skip, n)}: for each call a run would make, whether the ledger holds it and how many files it records."""
+    out = {}
+    for season in seasons:
+        for ds in SEASONAL:
+            out[(ds, season)] = D.held_valid(rows, ds, season, exists=exists, force=force, scope=D.download_scope(ds, bbox, months))
+    for ds in UNSEASONED:
+        out[(ds, None)] = D.held_valid(rows, ds, None, exists=exists, force=force, scope=D.download_scope(ds, bbox, months))
+    return out
+
+
+def plan_downloads(rows, seasons, bbox, exists=os.path.exists, force=False, months=D.MONTHS):
+    """The (dataset, season) downloader calls the ledger does not hold, in notebook 01's order (season None: no season)."""
+    return [k for k, (skip, _) in classify(rows, seasons, bbox, exists, force, months).items() if not skip]
+
+
+def aoi_label(aoi):
+    return {C.aoi_text(C.IOWA_BBOX): "full Iowa", C.aoi_text(C.DEMO_BBOX): "demo (Story + Boone)"}.get(aoi, "custom")
+
+
+def check_aoi(rows, aoi, force, raw_dir=None):
+    """Raise AoiMismatch when `rows` (the ledger) record another area than `aoi` (text of the run's bbox), for files under
+    `raw_dir`. A small-area run would otherwise take the held seasons of a full-Iowa raw dir for its own, and replace them."""
+    under = (raw_dir.rstrip("/") + "/") if raw_dir else None
+    other = sorted({r["aoi"] for r in rows if r.get("aoi") and r["aoi"] != aoi
+                    and (under is None or str(r.get("out_file_path") or "").startswith(under))})
+    if other and not force:
+        held = "; ".join(f"{a} ({aoi_label(a)})" for a in other)
+        raise AoiMismatch(f"the downloads ledger records files staged for AOI {held}{' under ' + raw_dir if raw_dir else ''}; "
+                          f"this run is for AOI {aoi} ({aoi_label(aoi)}). Fix: point schema and raw_dir at this run's own folder, "
+                          "or pass --force-aoi to stage for this area there.")
+
+
+def nass_report(seasons, years, counts=None):
+    """(log lines, pending seasons) of NASS county yields for `seasons`, given the years the filtered table holds.
+    A season after the latest year is pending, not an error; a gap below it raises ValueError."""
+    published, pending = D.nass_published(seasons, years)
+    lines = [f"... nass_yields {y}: held" + (f" ({counts[y]} counties)" if counts and y in counts else "") for y in published]
+    return lines + [log_line("nass_yields", y, "pending") for y in pending], pending
+
+
+def final_check(rows, seasons, expected):
+    """The problems with the ledger after a run: an invalid row of this run's seasons, or an expected dataset with no row."""
+    bad = [r for r in rows if not r["is_out_file_valid"] and (r["season"] is None or r["season"] in seasons)]
+    problems = [f"{len(bad)} invalid files, for example {[r['out_file_path'] for r in bad[:3]]}"] if bad else []
+    missing = sorted(set(expected) - {r["dataset"] for r in rows})
+    return problems + ([f"no downloads rows for {missing}"] if missing else [])
+
+
+# ---- secrets -----------------------------------------------------------------------------------------------------------------
+
+
+def read_secret(spark, ref):
+    """Read a UC secret `catalog.schema.key` with the 3-argument `dbutils.secrets.get`; None (never raises) when it is unreadable.
+    The value is never printed."""
+    parts = ref.split(".")
+    if len(parts) != 3:
+        print(f"... unexpected secret ref '{ref}' (want catalog.schema.key)")
+        return None
+    try:
+        try:
+            from pyspark.dbutils import DBUtils
+
+            dbutils = DBUtils(spark)
+        except Exception:  # pragma: no cover - depends on the runtime
+            from databricks.sdk.dbutils import RemoteDbUtils
+
+            dbutils = RemoteDbUtils()
+        return dbutils.secrets.get(*parts)
+    except Exception as e:
+        print(f"... secret read failed for '{ref}': {type(e).__name__}")
+        return None
+
+
+# ---- the downloads -----------------------------------------------------------------------------------------------------------
+
+
+def _call(dataset, season, dl, spark, d, bbox):
+    """The downloader result of one planned call: the notebook's own call (notebook 01 cells 3 and 9)."""
+    from pyspark.sql import functions as F
+
+    if dataset == "stage4":
+        df = dl["stage4"].download([season], D.MONTHS["stage4"], d["stage4"], force=False, spark=spark)
+    elif dataset == "gridmet":
+        df = dl["gridmet"].download([season], d["gridmet"], force=False, spark=spark)
+    elif dataset == "grace":
+        df = dl["grace"].download(bbox, d["grace"], temporal=(f"{season}-05-01", f"{season}-09-30"), force=False, spark=spark)
+    elif dataset == "hls":
+        df = dl["hls"].download(bbox, d["hls"], temporal=(f"{season}-08-01", f"{season}-08-31"), force=False, spark=spark)
+    elif dataset == "gridmet_heat":
+        df = functools.reduce(_union, [dl["gridmet_heat"][v].download([season], d["gridmet"], force=False, spark=spark)
+                                       for v in D.GRIDMET_HEAT_VARS])
+    elif dataset == "normals":
+        df = dl["nclim"].normals(d["normals"], force=False, spark=spark)
+    elif dataset == "csb":
+        df = dl["csb"].download(d["csb"], state_fips="19", force=False, spark=spark)
+    else:
+        raise ValueError(dataset)
+    return df.withColumn("season", F.lit(season).cast("int"))
+
+
+def _union(a, b):
+    return a.unionByName(b)
+
+
+def stage_nass(spark, raw, seasons, bbox):
+    """The NASS Quick Stats file and its filtered county yields (a parquet next to it, which the pipeline's nass_county_yield reads)."""
+    from databricks.labs.gbx import progress
+
+    nass_dir = dirs(raw)["nass"]
+    nass_file, parquet, record = D.nass_paths(nass_dir)
+    recorded = json.loads(Path(record).read_text()) if os.path.isfile(record) else None
+    years = {r["year"] for r in spark.read.parquet(parquet).select("year").distinct().collect()} if os.path.isdir(parquet) else set()
+    kept = D.kept_nass_file(seasons, nass_file, recorded, years) if os.path.isdir(parquet) else None
+    if kept:
+        print(f"... nass_yields: held (1 files; {kept[0]}, {kept[1] / 1e6:.1f} MB, whole)")
+        staged = spark.createDataFrame([(kept[0], "crops", nass_file, kept[1], True, dt.datetime.now(), None)], D.DOWNLOAD_DDL)
+    else:
+        staged = D.stage_nass_file(spark, nass_dir)
+        with progress.step("Reading the NASS crops file", expected="1-3 min") as st:
+            rows = D.iowa_corn_yields(nass_file)
+            st.rows(len(rows))
+        spark.createDataFrame(rows, D.NASS_DDL).coalesce(1).write.mode("overwrite").parquet(parquet)
+        got = staged.first()
+        Path(record).write_text(json.dumps({"name": got["item_id"], "size": int(got["out_file_sz"])}))
+        print("... nass_yields: downloaded 1")
+    D.record_downloads(spark, staged, "nass_yields", bbox)
+
+    from pyspark.sql import functions as F
+
+    yields = spark.read.parquet(parquet)
+    assert yields.groupBy("county_fips", "year").count().where("count > 1").count() == 0, "two NASS yields for one county and year"
+    assert yields.where("NOT county_fips RLIKE '^19[0-9]{3}$'").count() == 0, "a NASS county code outside Iowa"
+    assert yields.select("ag_district").distinct().count() == 9, "Iowa has nine NASS agricultural districts"
+    held_years = {r["year"] for r in yields.select("year").distinct().collect()}
+    by_year = (yields.where(F.col("year").isin(sorted(set(seasons) & held_years))).groupBy("year")
+               .agg(F.count("*").alias("counties"), F.round(F.avg("yield_bu_ac"), 1).alias("mean_bu_ac"),
+                    F.min("yield_bu_ac").alias("min_bu_ac"), F.max("yield_bu_ac").alias("max_bu_ac")).orderBy("year").collect())
+    counts = {r["year"]: r["counties"] for r in by_year}
+    lines, pending = nass_report(seasons, held_years, counts)
+    print("\n".join(lines))
+    for r in by_year:
+        print(f"... {r['year']}: {r['counties']} counties with a yield, mean {r['mean_bu_ac']} bu/acre ({r['min_bu_ac']} to {r['max_bu_ac']})")
+        assert D.nass_year_looks_right(r["counties"], r["min_bu_ac"], r["max_bu_ac"]), f"{r['year']}: NASS yields look wrong"
+    return pending
+
+
+def stage_counties(spark, raw, bbox):
+    """The Census county shapes (a zipped shapefile; the pipeline's iowa_counties reads it)."""
+    from databricks.labs.gbx.sample import fetch_files
+
+    folder, file = D.counties_paths(raw)
+    os.makedirs(folder, exist_ok=True)
+    was_valid = D.shapefile_zip_valid(file)
+    got = fetch_files([("cb_2023_us_county_500k", "counties", D.COUNTIES_URL, os.path.basename(file))], folder, D.shapefile_zip_valid,
+                      ("www2.census.gov",), force=False, spark=spark, label="Census counties")
+    assert got.first()["is_out_file_valid"], f"{D.COUNTIES_URL} did not download whole. Fix: run land again."
+    D.record_downloads(spark, got, "census_counties", bbox)
+    print(log_line("census_counties", None, "held" if was_valid else "downloaded", 1))
+
+
+def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists, secret_reader=None, downloaders=None):
+    """Stage the inputs of `c` (a `_config` dict). Raises AoiMismatch before it writes anything for a run of another area."""
+    spark.sql(f"USE CATALOG {c['catalog']}")
+    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {c['schema']}")
+    spark.sql(f"USE SCHEMA {c['schema']}")
+    raw, bbox, seasons = C.raw_dir(c), c["bbox"], c["seasons"]
+    aoi = C.aoi_text(bbox)
+    print(f"... land: AOI {aoi} ({aoi_label(aoi)}), seasons {seasons}, raw dir {raw}")
+
+    ledger = D.recorded_downloads(spark, list(SEASONAL + UNSEASONED))
+    check_aoi(ledger, aoi, force_aoi, raw_dir=raw)  # before anything is written
+
+    for folder in dirs(raw).values():
+        os.makedirs(folder, exist_ok=True)
+    D.stamp_download_scope(spark, ["stage4", "gridmet", "grace", "hls"], bbox)  # a table from before the area and months columns
+    rows = D.recorded_downloads(spark, list(SEASONAL + UNSEASONED))
+    held = classify(rows, seasons, bbox, exists)
+    calls = [k for k, (skip, _) in held.items() if not skip]
+    for (ds, season), (skip, n) in held.items():
+        if skip:
+            print(log_line(ds, season, "held", n))
+
+    skipped = []
+    if any(ds in EARTHDATA_DATASETS for ds, _ in calls):  # the token is read only when a download needs it
+        token = (secret_reader or read_secret)(spark, earthdata_secret)
+        if token:
+            os.environ["EARTHDATA_TOKEN"] = token
+            print(f"... EARTHDATA_TOKEN loaded from {earthdata_secret}")
+        else:
+            skipped = [k for k in calls if k[0] in EARTHDATA_DATASETS]
+            calls = [k for k in calls if k not in skipped]
+            for ds, season in skipped:
+                print(log_line(ds, season, f"skipped (no Earthdata token; HLS and GRACE-DA need the UC secret {earthdata_secret})"))
+
+    dl = downloaders if downloaders is not None else D.make_downloaders()
+    d = dirs(raw)
+    frames = {}
+    for ds, season in calls:
+        print(f"... {ds if season is None else f'season {season}'}: {LABELS.get(ds, ds)}")
+        frames.setdefault(ds, []).append(_call(ds, season, dl, spark, d, bbox))
+    for ds, parts in frames.items():
+        D.record_downloads(spark, functools.reduce(_union, parts), ds, bbox)
+    if frames:
+        after = D.recorded_downloads(spark, list(frames))
+        for ds, season in calls:
+            print(log_line(ds, season, "downloaded", sum(1 for r in after if r["dataset"] == ds and r["season"] == season)))
+
+    if c["full_aoi"]:
+        stage_nass(spark, raw, seasons, bbox)
+        stage_counties(spark, raw, bbox)
+    else:
+        print("... NASS county yields and the Census county shapes are not staged: the model reads them, and it needs full_aoi=true")
+
+    expected = set(SEASONAL + UNSEASONED) - ({"grace", "hls"} if skipped else set())
+    expected |= {"nass_yields", "census_counties"} if c["full_aoi"] else set()
+    problems = final_check(D.recorded_downloads(spark, sorted(expected)), seasons, expected)
+    if problems:
+        raise RuntimeError("land: " + "; ".join(problems) + ". Fix: run land again (valid files are kept).")
+    print(f"... land done: {len(held) - len(calls) - len(skipped)} calls held, {len(calls)} downloaded, {len(skipped)} skipped")
+    return 0
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="Stage the H3 Pixels (Crop Yield) inputs")
+    C.add_cfg_args(p)
+    p.add_argument("--earthdata-secret", default="geospatial_docs.vapor_eyes.earthdata_token",
+                   help="catalog.schema.key of a UC secret holding an Earthdata Login token (HLS and GRACE-DA)")
+    p.add_argument("--force-aoi", action="store_true", help="stage for this area even where the ledger records another one")
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    from pyspark.sql import SparkSession
+
+    a = parse_args(argv)
+    spark = SparkSession.builder.getOrCreate()
+    return run_land(spark, C.cfg_from_args(a), a.earthdata_secret, force_aoi=a.force_aoi)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

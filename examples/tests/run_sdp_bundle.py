@@ -40,6 +40,7 @@ PROJECT_ROOT = (_SCRIPT_DIR / ".." / "..").resolve()
 BUNDLES = {
     "vapor_eyes_lf": PROJECT_ROOT / "examples" / "notebooks" / "vapor-eyes" / "lakeflow",
     "wireless_coverage_lf": PROJECT_ROOT / "examples" / "notebooks" / "wireless-coverage" / "lakeflow",
+    "h3_pixels_crop_yield_lf": PROJECT_ROOT / "examples" / "notebooks" / "h3-pixels-crop-yield" / "lakeflow",
 }
 DEFAULT_TIMEOUT_MIN = 30
 DEFAULT_POLL_SECS = 30

@@ -1,0 +1,232 @@
+bundle:
+  name: h3_pixels_crop_yield_lf
+
+# Layer in a git-ignored databricks.override.yml (workspace profile, warehouse id, any local
+# variable overrides) when present. The glob tolerates its absence, so a fresh clone
+# validates/deploys with the committed defaults below.
+# See databricks.override.yml.example.
+include:
+  - "*.override.yml"
+
+variables:
+  catalog: {default: geospatial_docs}
+  schema: {default: h3_pixels_crop_yield_lf}
+  volume: {default: data}
+  # empty -> <volume>/h3-pixels-crop-yield under the bundle's own schema. Set it to share the files
+  # an earlier run (or the notebook series) already staged and skip the downloads. A small-area
+  # (full_aoi=false) run must NOT point at a full-Iowa raw dir: the land task refuses it.
+  raw_dir: {default: ""}
+  # "true" = all of Iowa; "false" = Story + Boone counties (the demo).
+  full_aoi: {default: "true"}
+  # The seasons to stage, grid, score and train on. A season NASS has not published (2026) is
+  # forecast-only: it is never a training target. Add a year and only that season's files are fetched.
+  seasons: {default: "2022,2023,2024,2025,2026"}
+  forecast_season: {default: "2026"}
+  # The pipeline runs on the PREVIEW Lakeflow channel (DBR 19) with the +env6 wheel; the job tasks
+  # below are Serverless environment 6, the same family. To fall back to the CURRENT channel
+  # (DBR 18) set pipeline_channel=CURRENT, gbx_wheel to the +env5 wheel and the job
+  # environment_version to "5": the wheel must follow the channel.
+  pipeline_channel: {default: "PREVIEW"}
+  # A bundle installs the wheel from a Volume: bundle dependency paths cannot hold a URL with extras.
+  # Stage the wheel with the steps on the installation page: https://databrickslabs.github.io/geobrix/docs/installation
+  gbx_wheel: {default: "/Volumes/geospatial_docs/geobrix/sample-data/env6/0.6.1/geobrix-0.6.1+env6-py3-none-any.whl"}
+  # catalog.schema.key of a Unity Catalog secret that holds an Earthdata Login token (HLS and GRACE-DA).
+  # The land task reads it only when a download needs it, and never prints it.
+  earthdata_secret: {default: "geospatial_docs.vapor_eyes.earthdata_token"}
+  # A SQL warehouse for the validate task's queries.
+  warehouse_id: {default: ""}
+  # The series settings (notebook config_nb).
+  field_h3_res: {default: "13"}
+  setback_m: {default: "10"}
+  edge_weight_d_m: {default: "30"}
+  hls_mask_bits: {default: "1"}
+  # The yield forecaster: a longer history must beat a shorter one by this many bu/acre, on the mean and on every shared
+  # target; retrain=true fits the champion again even where a matching one exists.
+  min_gain: {default: "0.5"}
+  retrain: {default: "false"}
+
+resources:
+  pipelines:
+    h3_pixels_crop_yield_lf_pipeline:
+      name: h3_pixels_crop_yield_lf_pipeline
+      # Serverless runs the whole medallion.
+      serverless: true
+      channel: ${var.pipeline_channel}
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      root_path: ./transformations
+      libraries:
+        - glob:
+            include: transformations/**
+      environment:
+        dependencies:
+          # The Lakeflow SDP pipeline runs on the runtime channel in `pipeline_channel`: PREVIEW is
+          # DBR 19, so gbx_wheel is the +env6 wheel. The CURRENT channel is DBR 18 -> the +env5 wheel.
+          # >>> Before you deploy, check the Lakeflow runtime channels at
+          # https://docs.databricks.com/aws/en/release-notes/dlt/#current-databricks-runtime-channel-versions
+          # and switch to the matching GeoBrix wheel if they have moved.
+          # Installed WITH its extras in ONE pip resolution: Lakeflow runs one `%pip install`
+          # per dependency entry, so splitting the extras defeats pip's resolver.
+          # The `wheel[extras]` path form keeps it a single pass + DAB-path-safe.
+          # The download pins (earthaccess, botocore) belong to the job environment, not the pipeline.
+          - ${var.gbx_wheel}[vizx,stac]
+      configuration:
+        h3px.catalog: ${var.catalog}
+        h3px.schema: ${var.schema}
+        h3px.volume: ${var.volume}
+        h3px.raw_dir: ${var.raw_dir}
+        h3px.full_aoi: ${var.full_aoi}
+        h3px.seasons: ${var.seasons}
+        h3px.forecast_season: ${var.forecast_season}
+        h3px.field_h3_res: ${var.field_h3_res}
+        h3px.setback_m: ${var.setback_m}
+        h3px.edge_weight_d_m: ${var.edge_weight_d_m}
+        h3px.hls_mask_bits: ${var.hls_mask_bits}
+        h3px.min_gain: ${var.min_gain}
+        h3px.retrain: ${var.retrain}
+        # Keep the raster-to-H3 per-tile fan-out effective (the same settings as the wireless-coverage pipeline):
+        #  - excludedRules drops InferFiltersFromGenerate. Otherwise the optimizer pushes the expensive
+        #    LATERAL-UDTF generate down into the SCAN task, BEFORE the repartition, so every tile's work
+        #    piles into the scan stage and the fan-out never isolates it.
+        #  - coalescePartitions off keeps AQE from merging the fanned-out shuffle partitions back
+        #    together (a few hundred rows of inlined multi-MB rasters look tiny by row count).
+        spark.sql.optimizer.excludedRules: "org.apache.spark.sql.catalyst.optimizer.InferFiltersFromGenerate"
+        spark.sql.adaptive.coalescePartitions.enabled: "false"
+        # Fail fast: cap retries so a failed flow/update does not silently burn repeated retry passes.
+        pipelines.numUpdateRetryAttempts: "1"
+        pipelines.maxFlowRetryAttempts: "0"
+
+  jobs:
+    h3_pixels_crop_yield_lf_job:
+      name: h3_pixels_crop_yield_lf_job
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: land
+          spark_python_task:
+            python_file: ./land/land.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--raw-dir"
+              - ${var.raw_dir}
+              - "--full-aoi"
+              - ${var.full_aoi}
+              - "--seasons"
+              - ${var.seasons}
+              - "--earthdata-secret"
+              - ${var.earthdata_secret}
+          environment_key: h3px_env
+        - task_key: pipeline
+          depends_on:
+            - task_key: land
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.h3_pixels_crop_yield_lf_pipeline.id}
+        - task_key: train
+          depends_on:
+            - task_key: pipeline
+          spark_python_task:
+            python_file: ./train/train.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--raw-dir"
+              - ${var.raw_dir}
+              - "--full-aoi"
+              - ${var.full_aoi}
+              - "--seasons"
+              - ${var.seasons}
+              - "--forecast-season"
+              - ${var.forecast_season}
+              - "--min-gain"
+              - ${var.min_gain}
+              - "--retrain"
+              - ${var.retrain}
+          environment_key: h3px_env
+        - task_key: score
+          depends_on:
+            - task_key: train
+          spark_python_task:
+            python_file: ./score/score.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--raw-dir"
+              - ${var.raw_dir}
+              - "--full-aoi"
+              - ${var.full_aoi}
+              - "--seasons"
+              - ${var.seasons}
+              - "--forecast-season"
+              - ${var.forecast_season}
+          environment_key: h3px_env
+        - task_key: tiles
+          depends_on:
+            - task_key: score
+          spark_python_task:
+            python_file: ./tiles/tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--raw-dir"
+              - ${var.raw_dir}
+              - "--full-aoi"
+              - ${var.full_aoi}
+              - "--seasons"
+              - ${var.seasons}
+          environment_key: h3px_env
+        - task_key: validate
+          depends_on:
+            - task_key: tiles
+          notebook_task:
+            notebook_path: ./validate/validate_h3px_lf.ipynb
+            # The notebook's widgets default to geospatial_docs; pass the bundle's own so an
+            # override that repoints the catalog validates its tables.
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              warehouse_id: ${var.warehouse_id}
+          environment_key: h3px_env
+      environments:
+        - environment_key: h3px_env
+          spec:
+            # Serverless job tasks use Environment-language versioning: Env 6 is the family of
+            # DBR 19 and of the +env6 wheel. Keep the env version and the wheel in lockstep
+            # (Env 5 pairs with the +env5 wheel and the CURRENT channel): the other family's wheel
+            # refuses to import.
+            environment_version: "6"
+            dependencies:
+              # Single-pass wheel+extras install, same rationale as the pipeline environment above.
+              - ${var.gbx_wheel}[vizx,stac]
+              # The downloaders' Earthdata client, with the botocore ceiling that keeps its S3 reads working.
+              - earthaccess>=0.11,<1
+              - botocore<1.44.0
+              # The train and score tasks fit scikit-learn models and log them with MLflow: confirm the
+              # environment ships both before those tasks are filled in, and add pins here if it does not.
+      schedule:
+        quartz_cron_expression: "0 0 7 * * ?"
+        timezone_id: "America/Chicago"
+        pause_status: PAUSED
+
+targets:
+  # No `mode: development` on purpose: dev mode force-prefixes every resource with
+  # "[dev <user>]", which we don't want for a demo/showcase. Omitting mode deploys with clean,
+  # unprefixed resource names. The pipeline's catalog/schema are fully explicit via vars, so
+  # published tables are unaffected regardless of target.
+  dev:
+    default: true

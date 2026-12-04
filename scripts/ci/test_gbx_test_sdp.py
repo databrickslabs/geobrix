@@ -40,6 +40,21 @@ def test_the_known_bundles_resolve_to_their_databricks_yml(sdp):
         sdp.resolve_bundle(str(REPO_ROOT / "docs"))
 
 
+def test_the_crop_yield_bundle_resolves_to_its_lakeflow_folder(sdp):
+    path = sdp.resolve_bundle("h3_pixels_crop_yield_lf")
+    assert path == REPO_ROOT / "examples" / "notebooks" / "h3-pixels-crop-yield" / "lakeflow"
+    assert sdp.bundle_name(sdp.bundle_text(path)) == "h3_pixels_crop_yield_lf"
+
+
+def test_a_wheel_at_a_versioned_folder_is_accepted_and_paired_with_env6(sdp):
+    wheel = "/Volumes/c/s/v/env6/0.6.1/geobrix-0.6.1+env6-py3-none-any.whl"
+    env6_text = 'environments:\n  - spec:\n      environment_version: "6"\n'
+    assert sdp.wheel_env(wheel) == 6
+    assert sdp.wheel_problem(wheel, env6_text) is None
+    assert sdp.wheel_problem(wheel, sdp.bundle_text(sdp.resolve_bundle("h3_pixels_crop_yield_lf"))) is None
+    assert "refuses to import" in sdp.wheel_problem(wheel.replace("env6", "env5"), env6_text)
+
+
 def test_the_default_wheel_is_the_versioned_staged_env6_wheel(sdp):
     w = sdp.default_wheel(sdp.DEFAULT_WHEEL_ENV)
     assert "/sample-data/geobrix/" in w and w.endswith("/env6/geobrix-%s+env6-py3-none-any.whl" % w.split("/")[-3])

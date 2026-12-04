@@ -279,7 +279,7 @@ It compares the county means of those predictions with NASS, draws the maps and 
 - The field map is one PMTiles archive of 82.7 MB, written by `write_field_archive` and drawn with `show_pmtiles_choropleth`. It shows the latest season with a NASS yield.
 - The 2026 forecast refits the model on each history length that ends in 2025. See [The 2026 forecast](#forecast-2026).
 
-![Three county maps of Iowa for 2025: the NASS yield, the mean of the field predictions, and predicted minus NASS. Counties with no NASS yield are hatched.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-maps.png)
+![Three county maps of Iowa for 2025: the NASS yield, the mean of the field predictions, and predicted minus NASS. Counties with no NASS yield are hatched. 2025 is in-sample: it is in the model's history.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-maps.png)
 
 ![County maps for 2022 to 2025. The rows are the NASS yield, the forecast p50 and the width of the p10 to p90 interval.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-small-multiples.png)
 
@@ -289,7 +289,8 @@ It compares the county means of those predictions with NASS, draws the maps and 
 
 The layer and the scores hold the seasons 2022 to 2026. The series adds them one at a time.
 Add a year to `SEASONS` and run notebooks 01, 03, 04 and 07 again. Each builds only the new season and leaves the held ones as they are.
-`FORCE_REBUILD = True` still rebuilds everything.
+`FORCE_REBUILD = True` writes each table again for the seasons in `SEASONS` only.
+List every held season, or the others are dropped. The notebook prints the seasons it drops before it writes.
 
 - Notebook 01 skips a season whose files are recorded valid, for this area and these months. A changed `FULL_AOI` or `MONTHS` fetches the affected seasons again.
 - Notebook 03 writes each dataset and season as its own part of `h3_dataset_measures`, and the precipitation anomaly follows its season.
@@ -297,9 +298,14 @@ Add a year to `SEASONS` and run notebooks 01, 03, 04 and 07 again. Each builds o
 - Notebook 07 builds the geometry, band cells, links and scores season by season.
 
 2026 is forecast-only. Its features are staged like any season, but NASS publishes county yields in the following February.
-CSB ends at 2025, and the 2026 crop map is not out yet. So the 2026 fields are the CSB polys that were corn in 2024, a rotation proxy.
+CSB ends at 2025, and the 2026 crop map is not out yet. So the 2026 fields are the CSB polys of the latest season with the same parity, which is 2024. That is a rotation proxy.
+A later season follows the same rule: 2027 takes 2025 and 2028 takes 2024.
 Notebook 04 says so when it runs. The 2026 field count therefore equals the 2024 count.
-The Sentinel-2 scenes and FTW fields of notebooks 01 and 08 are staged for 2023 and 2025 only.
+Once NASS publishes 2026, notebook 09 trains on those proxy fields and prints a line that says so.
+Swapping in the real 2026 crop map is planned for when it is released.
+Notebook 01 stages Sentinel-2 scenes for one season, the latest in `SEASONS` that FTW covers. Notebook 08 detects that season.
+It stages FTW's fields for each covered season. FTW's second edition ends at 2025, so 2026 gets none, and the notebook says so.
+The state holds both for 2023 and 2025.
 
 | Season | Layer rows | Fields | Score rows | Notebook 03, min | Notebook 07, min |
 |---|---|---|---|---|---|
@@ -314,8 +320,8 @@ The 2023 notebook 07 time adds its geometry, band and link stages to its score s
 
 **Cost of one more season.** Each added season took about 3 hours on Serverless. For 2022, notebook 01 took 109 minutes, notebook 03 33 minutes and notebook 07 47 minutes.
 Each season adds about 100 GB of Delta to `h3_dataset_measures`. The HLS files total 140 GB over the five seasons.
-Skip the field-detection inputs with `STAGE_FIELD_DETECTION = False` in `config_nb` when you do not run notebook 08. It defaults to `True`.
-The notebook then skips the Sentinel-2 and FTW downloads and says why.
+For a multi-season run that skips notebook 08, set `STAGE_FIELD_DETECTION = False` in `config_nb`. It defaults to `True`.
+Notebook 01 then skips the Sentinel-2 and FTW downloads and says why.
 
 ## Yield model {#yield-model}
 
@@ -391,7 +397,7 @@ Treat it as a rough range, not an 80% interval.
 
 **What August adds.** The in-season forecast uses only the scores through July. Its RMSE is 16.40 bu/acre, against 12.99 for the full forecast.
 Through July the forecast is worse than the full one on both targets, and the series claims no in-season skill.
-Shuffling the vegetation features raises the RMSE most, by 2.47 bu/acre. The water features raise it by 1.05, and the heat features by nothing.
+Shuffling the vegetation features raises the RMSE most, by 2.47 bu/acre. The water features raise it by 1.05, and the heat features not at all (-0.12).
 
 **Validation by district.** Each fold holds out one of the nine NASS agricultural districts, so a district never trains the model that forecasts it.
 Over the 152 county-seasons of 2024 and 2025, Ridge has an RMSE of 12.38 bu/acre. The training mean has 14.85. Ridge has an R² of 0.24.
@@ -425,7 +431,8 @@ The notebook then validates with folds grouped by county and writes `yield_cv_re
 ### The 2026 forecast {#forecast-2026}
 
 Notebook 10 refits the model on each history length that ends in 2025 and forecasts 2026.
-The table gives the mean of the county forecasts for Iowa, with the p10 and p90 of that mean.
+The table gives the area-weighted mean of the county forecasts for Iowa, with the area-weighted mean of the county p10 and p90.
+That assumes the counties miss together, so the range is wide.
 
 | History | Seasons of history | p10 | p50 | p90 | Against NASS | Forecast RMSE |
 |---|---|---|---|---|---|---|
@@ -436,7 +443,8 @@ The table gives the mean of the county forecasts for Iowa, with the p10 and p90 
 
 The 2026 forecast is unscored. NASS publishes county yields for 2026 in February 2027, and the notebook says so.
 NASS's own November 2026 forecast for Iowa is 219.0 bu/acre. The notebook reads it from the Quick Stats file when it runs.
-That figure is inside the champion's range, whose p90 is 221.8. It is above the p90 of the other three histories.
+The champion's p50 is 12.3 bu/acre below that figure, which sits inside its range only because the range is wide (p90 221.8).
+It is above the p90 of the other three histories.
 The forecast RMSE is each length's walk-forward RMSE on the targets that every scored length shares. It is 2025 alone for the three scored lengths.
 A county's p50 differs by 10.6 bu/acre at the median, and by 20.6 at most, between the histories. The histories do not agree on where a county falls.
 
@@ -558,7 +566,7 @@ The map decodes zoom level 10 of that archive.
 
 **Yield model (notebooks 09 and 10).** Notebook 09 ran over all of Iowa for 2022 to 2026 in about 4 minutes.
 It built `county_features` for 99 counties in each of five seasons, 495 rows, and ran six walk-forward forecasts. See [Yield model](#yield-model) for the errors.
-Notebook 10 scored 1,365,349 field-seasons in about 12 minutes, with `crop_yield_model` version 3.
+Notebook 10 predicted 1,364,070 of 1,365,349 field-seasons in about 12 minutes, with `crop_yield_model` version 3.
 The archive write took 5 minutes 12 seconds, and the PMTiles archive is 82.7 MB.
 Each season added to the layer costs about 3 hours. See [Seasons](#seasons).
 
@@ -633,7 +641,7 @@ The run id is the first 8 characters of the model's run, and notebook 10 removes
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs.
 
-The area is Story and Boone counties. `SEASONS` defaults to `[2023]`, and any season from 2018 to 2025 works without a new CSB download. A later season takes the polys that were corn in 2024. `FULL_AOI = True` switches downloads and the dataset layer to all of Iowa.
+The area is Story and Boone counties. `SEASONS` defaults to `[2023]`, and any season from 2018 to 2025 works without a new CSB download. A later season takes the polys of the latest CSB season of the same parity: 2024 for 2026. `FULL_AOI = True` switches downloads and the dataset layer to all of Iowa.
 
 ## Data flow {#data-flow}
 

@@ -600,3 +600,63 @@ def test_the_delivered_interval_is_scored_as_clamped_by_the_point_forecast():
     stats = NS["interval_stats"](band.assign(yield_bu_ac=[100.0, 120.0]))
     assert list(band["p10"]) == [100.0, 90.0] and list(band["p90"]) == [110.0, 100.0]
     assert stats["coverage"] == 0.5 and stats["width"] == pytest.approx((10 + 10) / 2)
+
+
+# ---------------------------------------------------------------- the same data gives the same fit
+
+
+NB09 = FORECAST_NB.with_name("09_train_yield_model.ipynb")
+
+
+def _tied_rows(seasons=range(2022, 2027)):
+    """Counties 2k and 2k+1 share a grid cell: the same feature values in every season."""
+    r = synthetic(seasons=seasons)
+    for _, g in r.groupby("season"):
+        idx = g.index.to_numpy()
+        for k in range(0, len(idx) - 1, 2):
+            for f in FEATURES:
+                r.loc[idx[k + 1], f] = r.loc[idx[k], f]
+    return r
+
+
+def _rebuilt(rows, seed, decimals=None):
+    """The county features as another Spark run would sum them: each value moved by about 1e-13."""
+    out, rng = rows.copy(), np.random.default_rng(seed)
+    for f in FEATURES:
+        out[f] = out[f] + rng.normal(0, 1e-13, len(out))
+        if decimals is not None:
+            out[f] = out[f].round(decimals)
+    return out
+
+
+def _forecast(rows, history=(2024, 2025), target=2026):
+    labelled = rows[rows["season"] <= max(history)]
+    return NS["fit_window"](labelled, list(history), target, FEATURES, HGB, alphas=ALPHAS).predict(rows)
+
+
+def test_a_later_unlabelled_season_changes_no_prediction():
+    """A model trained on 2024-2025 predicts every row the same whether or not an unlabelled 2026 is in the frame."""
+    full = synthetic(seasons=range(2022, 2027))
+    unlabelled = full.assign(**{"yield_bu_ac": np.where(full["season"] == 2026, np.nan, full["yield_bu_ac"])})
+    without = full[full["season"] <= 2025]
+    a = _forecast(unlabelled).iloc[: len(without)]
+    b = _forecast(without)
+    gap = np.abs(a.to_numpy() - b.to_numpy()).max()
+    assert gap < 1e-9, f"an unlabelled later season moved a prediction by {gap:.3g}"  # not bit-equal: BLAS rounds by frame size
+
+
+def test_float_noise_on_tied_county_features_moves_a_fit_and_rounding_removes_it():
+    """Two Spark runs sum the same fields in another order: ties between counties on one cell move by 1e-13, and a tree splits on that."""
+    rows = _tied_rows()
+    raw = np.abs(_forecast(_rebuilt(rows, 1)).to_numpy() - _forecast(_rebuilt(rows, 2)).to_numpy()).max()
+    rounded = np.abs(_forecast(_rebuilt(rows, 1, 6)).to_numpy() - _forecast(_rebuilt(rows, 2, 6)).to_numpy()).max()
+    assert raw > 1.0, f"the noise should move a fit, it moved {raw:.3g}"
+    assert rounded == 0.0, f"rounded features should fit identically, the gap is {rounded:.3g}"
+
+
+def test_nb09_rounds_every_county_feature_it_writes():
+    nb = json.loads(NB09.read_text())
+    code = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")
+    assert "FEATURE_DECIMALS = 6" in code
+    weighted_mean = "sum(CASE WHEN x.{n} IS NOT NULL THEN f.area_m2 * x.{n} END) / sum(CASE WHEN x.{n} IS NOT NULL THEN f.area_m2 END)"
+    assert f"round({weighted_mean}, {{FEATURE_DECIMALS}}) AS {{n}}" in code

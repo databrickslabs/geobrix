@@ -71,9 +71,11 @@ def load(monkeypatch, raw, module="silver_fields_scores", seasons=ALL):
     return fake, mod, session
 
 
-def mark(root, *parts):
+def mark(root, *parts, res=None):
+    """Marks parts staged, with the resolution land would record: 12 for HLS, 7 for the rest, or `res[part]`."""
     for p in parts:
-        C.write_staged_marker(str(root), p, 1, 1)
+        r = (res or {}).get(p, 12 if p.startswith("hls") else 7)
+        C.write_staged_marker(str(root), p, 1, 1, {"h3_res": r})
 
 
 def names(fake):
@@ -165,13 +167,15 @@ def test_a_flow_scores_its_pair_in_its_season_under_names_of_its_own(tmp_path, m
     mark(tmp_path, "stage4@2023", "hls_l30@2023", "hls_s30@2023")
     fake, mod, _ = load(monkeypatch, tmp_path)
     seen = []
-    monkeypatch.setattr(mod, "season_scores", lambda spark, c, pairs, season, tag, **kw: seen.append((pairs, season, tag, kw)) or "df")
+    monkeypatch.setattr(mod, "season_scores", lambda spark, c, pairs, season, tag, res, **kw: seen.append((pairs, season, tag, {**kw, "res": res})) or "df")
     for f in fake.flows:
         assert f["fn"]() == "df"
     by_tag = {tag: (pairs, season, kw) for pairs, season, tag, kw in seen}
     assert len(by_tag) == len(fake.flows)  # no two flows share a view stem
     assert by_tag["stage4_precip_mm_2023"][:2] == ([("stage4", "precip_mm")], 2023)
     assert by_tag["hls_ndvi_aug_mean_2023"][0] == [("hls_l30", "ndvi"), ("hls_s30", "ndvi")]
+    assert by_tag["stage4_precip_mm_2023"][2]["res"] == 7 and by_tag["hls_l30_ndvi_2023"][2]["res"] == 12
+    assert by_tag["hls_ndvi_aug_mean_2023"][2]["res"] == 12
     assert by_tag["hls_ndvi_aug_mean_2023"][2]["mean_rows"] == "only" and by_tag["hls_l30_ndvi_2023"][2]["mean_rows"] == "exclude"
 
 
@@ -190,21 +194,12 @@ class RecFrame:
     def repartition(self, *a):
         return self
 
-    def select(self, *a):
-        return self
-
-    def distinct(self):
-        return self
-
-    def collect(self):
-        return self.spark.resolutions
-
 
 class RecSpark:
     """Records the temp views a flow makes and the tables it reads. It has no `readStream`: a stream read would raise."""
 
-    def __init__(self, resolutions=({"attr_h3_res": 7},)):
-        self.views, self.tables, self.sqls, self.resolutions = [], [], [], list(resolutions)
+    def __init__(self):
+        self.views, self.tables, self.sqls = [], [], []
         self.read = types.SimpleNamespace(table=self._table)
 
     def _table(self, name):
@@ -221,13 +216,13 @@ def score_views(monkeypatch, tmp_path, pairs, season, tag, **kw):
     import _scores as S
 
     spark = RecSpark()
-    S.season_scores(spark, {"setback_m": 10, "edge_weight_d_m": 30, "field_h3_res": 13}, pairs, season, tag, **kw)
+    S.season_scores(spark, {"setback_m": 10, "edge_weight_d_m": 30, "field_h3_res": 13}, pairs, season, tag, kw.pop("res", 7), **kw)
     return spark
 
 
 def test_a_flow_reads_the_fields_and_the_layer_as_batch_tables_for_its_season(monkeypatch, tmp_path):
     spark = score_views(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, "stage4_precip_mm_2023", mean_rows="exclude")
-    assert set(spark.tables) == {"field_polys", "h3_dataset_measures"}
+    assert spark.tables == ["field_polys", "h3_dataset_measures"]
     texts = dict(spark.views)
     assert "season = 2023" in texts["_otf_fields_stage4_precip_mm_2023"]
     measures = texts["_otf_measures_stage4_precip_mm_2023"]
@@ -244,21 +239,32 @@ def test_two_flows_never_share_a_view_name(monkeypatch, tmp_path):
                for n, _ in s.views)
 
 
-def test_the_flow_scores_at_the_resolution_the_layer_holds_for_the_pair(monkeypatch, tmp_path):
-    spark = score_views(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, "t", mean_rows="exclude")
+def test_the_flow_scores_at_the_resolution_it_is_given(monkeypatch, tmp_path):
+    spark = score_views(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, "t", mean_rows="exclude", res=7)
     scores = next(q for n, q in spark.views if n == "_otf_scores_t")
     assert "h3_tessellateaswkb(g.interior_4326, 7)" in scores and "m.attr_h3_res = 7" in scores
 
 
-def test_a_pair_the_layer_does_not_hold_yet_stops_with_a_fix(monkeypatch, tmp_path):
-    _, _, _ = load(monkeypatch, tmp_path)
+def test_a_pair_takes_its_resolution_from_the_marker_of_its_part(monkeypatch, tmp_path):
+    mark(tmp_path, "stage4@2023", "hls_l30@2023", "hls_s30@2023", res={"stage4@2023": 6, "hls_l30@2023": 12, "hls_s30@2023": 12})
+    import _config as Cfg
     import _scores as S
 
-    with pytest.raises(ValueError, match=r"stage4 precip_mm.*2023.*no rows.*Fix:"):
-        S.pair_resolution(RecSpark(resolutions=()), [("stage4", "precip_mm")], 2023)
-    with pytest.raises(ValueError, match=r"more than one H3 resolution.*Fix:"):
-        S.pair_resolution(RecSpark(resolutions=({"attr_h3_res": 6}, {"attr_h3_res": 7})), [("stage4", "precip_mm")], 2023)
-    assert S.pair_resolution(RecSpark(), [("stage4", "precip_mm")], 2023) == 7
+    info = Cfg.staged_part_info(str(tmp_path))
+    assert S.pair_resolution(info, ["stage4"], 2023) == 6
+    assert S.pair_resolution(info, ["hls_l30", "hls_s30"], 2023) == 12
+
+
+def test_parts_of_one_flow_that_disagree_on_resolution_stop_at_import(monkeypatch, tmp_path):
+    mark(tmp_path, "hls_l30@2023", "hls_s30@2023", res={"hls_l30@2023": 12, "hls_s30@2023": 11})
+    with pytest.raises(ValueError, match=r"different H3 resolutions.*Fix:"):
+        load(monkeypatch, tmp_path)
+
+
+def test_a_marker_with_no_fitted_resolution_stops_at_import_with_a_fix(monkeypatch, tmp_path):
+    C.write_staged_marker(str(tmp_path), "stage4@2023", 1, 1)
+    with pytest.raises(ValueError, match=r"stage4@2023.*no fitted resolution.*Fix:"):
+        load(monkeypatch, tmp_path)
 
 
 def test_the_august_mean_is_kept_out_of_the_sensor_flows_and_alone_in_its_own(monkeypatch, tmp_path):
@@ -317,3 +323,24 @@ def test_the_feature_views_cover_the_built_seasons_and_read_the_score_table(tmp_
         assert "season IN (2023, 2025)" in sqls[v["name"]]
     assert "FROM h3_field_scores_otf" in sqls["field_features"]
     assert "FROM field_polys f LEFT JOIN field_features x" in sqls["county_features"] and ", 6) AS ndvi_aug" in sqls["county_features"]
+
+
+# ---- no flow body, dataset function or view function acts on data -------------------------------------------------------------
+
+BANNED_ACTIONS = (".first(", ".count(", ".collect(", ".toPandas(", "read_scenes(", ".take(")
+PIPELINE_FILES = ["silver_fields_scores.py", "_scores.py", "gold_features.py", "_features.py", "_fields.py", "bronze_inventory.py"]
+
+
+@pytest.mark.parametrize("path", PIPELINE_FILES)
+def test_no_pipeline_function_acts_on_data(path):
+    """A run-once flow that acts on a table its own pipeline produces sees it empty on the first update and never runs again; a
+    dataset or view function that acts runs against empty upstreams at analysis. Every number comes from the markers."""
+    import ast
+
+    tree = ast.parse((TRANSFORMATIONS / path).read_text())
+    found = []
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+        name = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+        if f".{name}(" in BANNED_ACTIONS or f"{name}(" in BANNED_ACTIONS:
+            found.append((name, call.lineno))
+    assert found == []

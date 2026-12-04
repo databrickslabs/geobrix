@@ -22,9 +22,9 @@ update fails when a season is off by more than NB07's tolerance. `register_gbx` 
 from pyspark import pipelines as dp
 from pyspark.sql import SparkSession
 
-from _config import cfg, raw_dir, register_gbx, staged_parts
+from _config import cfg, raw_dir, register_gbx, staged_part_info
 from _fields import built_seasons, field_polys_df
-from _scores import (SCORES_TABLE, band_check_df, mean_pairs, scored_pairs, score_tag, season_scores)
+from _scores import SCORES_TABLE, band_check_df, mean_pairs, pair_resolution, scored_pairs, score_tag, season_scores
 
 
 @dp.materialized_view(
@@ -47,36 +47,37 @@ dp.create_streaming_table(
 )
 
 
-def _declare(dataset, attr, season):
+def _declare(dataset, attr, season, res):
     @dp.append_flow(target=SCORES_TABLE, name=f"score_{score_tag(dataset, attr, season)}", once=True)
     def pair():
         spark = SparkSession.getActiveSession()
         register_gbx(spark)
-        return season_scores(spark, cfg(spark), [(dataset, attr)], season, score_tag(dataset, attr, season), mean_rows="exclude")
+        return season_scores(spark, cfg(spark), [(dataset, attr)], season, score_tag(dataset, attr, season), res, mean_rows="exclude")
 
     return pair
 
 
-def _declare_mean(season, pairs):
+def _declare_mean(season, pairs, res):
     tag = f"hls_ndvi_aug_mean_{season}"
 
     @dp.append_flow(target=SCORES_TABLE, name=f"score_{tag}", once=True)
     def mean():
         spark = SparkSession.getActiveSession()
         register_gbx(spark)
-        return season_scores(spark, cfg(spark), pairs, season, tag, mean_rows="only")
+        return season_scores(spark, cfg(spark), pairs, season, tag, res, mean_rows="only")
 
     return mean
 
 
 def _declare_all():
-    """One flow for every pair of every part land marked staged, and one August NDVI mean for each season with an HLS part."""
+    """One flow for every pair of every part land marked staged, and one August NDVI mean for each season with an HLS part. The
+    markers are read here, at import: plain JSON, with the resolution land fitted for each part (no flow reads the layer's table)."""
     spark = SparkSession.getActiveSession()
-    parts = staged_parts(raw_dir(cfg(spark)))
-    for dataset, attr, season in scored_pairs(parts):
-        _declare(dataset, attr, season)
-    for season, pairs in sorted(mean_pairs(parts).items()):
-        _declare_mean(season, pairs)
+    info = staged_part_info(raw_dir(cfg(spark)))
+    for dataset, attr, season in scored_pairs(info):
+        _declare(dataset, attr, season, pair_resolution(info, [dataset], season))
+    for season, pairs in sorted(mean_pairs(info).items()):
+        _declare_mean(season, pairs, pair_resolution(info, [d for d, _ in pairs], season))
 
 
 @dp.materialized_view(

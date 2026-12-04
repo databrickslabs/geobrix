@@ -9,7 +9,8 @@ What differs by design: the notebook keeps its geometry, band-cell and link tabl
 tables and writes one score table. A pipeline score flow is a run-once batch append of ONE scored pair, `(dataset, attribute,
 season)`, so the same builders feed private temp views named for the pair (`_otf_<kind>_<pair>`), and the flow is the notebook's
 `final_sql` of that pair. A flow reads `field_polys` of its season and the `h3_dataset_measures` rows of its pair, both as batch.
-The pair's resolution is the one the layer holds for it (`pair_resolution`), the only value read from data when a flow is built.
+The pair's resolution is the one land fitted and recorded in the marker of its part (`pair_resolution`): a flow body runs no action,
+because a run-once flow that acts on a table of its own pipeline sees it empty on the first update and never runs again.
 
 NDVI is two pairs, one for each HLS sensor, and the mean of their August scenes (`ndvi_aug_mean`) is the notebook's `final_sql` over
 both: it has a flow of its own, `mean_rows="only"`, and the sensor flows leave those rows out (`mean_rows="exclude"`).
@@ -307,29 +308,30 @@ def pairs_filter(pairs):
     return " OR ".join(f"(dataset = '{d}' AND attr_name = '{a}')" for d, a in pairs)
 
 
-def pair_resolution(spark, pairs, season):
-    """The one H3 resolution the layer holds for `pairs` in `season`. A pair is scored at the resolution its dataset was gridded at;
-    the layer's check keeps one resolution for each dataset."""
-    rows = (spark.read.table(MEASURES_TABLE).where(f"({pairs_filter(pairs)}) AND year(collect_date) = {int(season)}")
-            .select("attr_h3_res").distinct().collect())
-    res = sorted({int(r["attr_h3_res"]) for r in rows})
-    what = ", ".join(f"{d} {a}" for d, a in pairs)
-    if not res:
-        raise ValueError(f"{what} in {season}: {MEASURES_TABLE} has no rows for it, so there is no resolution to score at. "
-                         "Fix: update the pipeline once the layer's flow for this part has written its rows.")
-    if len(res) > 1:
-        raise ValueError(f"{what} in {season}: {MEASURES_TABLE} holds more than one H3 resolution for it ({res}), so one score cannot "
-                         "cover them. Fix: regrid the part at one resolution.")
-    return res[0]
+def pair_resolution(info, datasets, season):
+    """The one H3 resolution the layer holds for `datasets` in `season`, read from the markers of their parts (`staged_part_info`),
+    where land recorded the resolution it fitted. Nothing is read from the layer's table: a run-once flow that acts on a table
+    the pipeline itself produces sees it empty on its first update. Parts that feed one flow must agree (land checks it)."""
+    res = {}
+    for dataset in datasets:
+        part = f"{dataset}@{int(season)}"
+        if "h3_res" not in info.get(part, {}):
+            raise ValueError(f"{part}: its marker holds no fitted resolution, so its pair cannot be scored. Fix: run the land task again")
+        res[part] = int(info[part]["h3_res"])
+    if len(set(res.values())) > 1:
+        raise ValueError(f"the parts of one score flow fit different H3 resolutions {res}, and one score cannot cover them. "
+                         "Fix: check the staged files of these parts, then run the land task again")
+    return next(iter(res.values()))
 
 
-def season_scores(spark, c, pairs, season, tag, mean_rows="all", resolution=None):
+def season_scores(spark, c, pairs, season, tag, resolution, mean_rows="all"):
     """The score rows of `pairs` (a list of `(dataset, attribute)`) in `season`, in the columns of `h3_field_scores_otf`.
-    `c` holds `setback_m`, `edge_weight_d_m` and `field_h3_res`; `tag` names this flow's temp views. `mean_rows` keeps the
+    `c` holds `setback_m`, `edge_weight_d_m` and `field_h3_res`; `tag` names this flow's temp views; `resolution` is the pair's H3
+    resolution (`pair_resolution`). The body builds a plan and runs no action. `mean_rows` keeps the
     `ndvi_aug_mean` rows of NB07's `final_sql` ('all'), leaves them out ('exclude') or keeps only them ('only')."""
     ids = [int(season)]
     kw = {"setback_m": c["setback_m"], "edge_weight_d_m": c["edge_weight_d_m"], "field_h3_res": c["field_h3_res"], "fanout": FANOUT}
-    res = resolution if resolution is not None else pair_resolution(spark, pairs, season)
+    res = int(resolution)
 
     def view(kind):
         return f"_otf_{kind}_{tag}"

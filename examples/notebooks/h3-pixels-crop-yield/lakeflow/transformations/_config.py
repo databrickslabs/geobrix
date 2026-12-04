@@ -111,6 +111,11 @@ def add_cfg_args(parser):
     return parser
 
 
+def qualified(c, name):
+    """`<catalog>.<schema>.<name>`: a table (or the model `crop_yield_model`) of the bundle's schema."""
+    return f"{c['catalog']}.{c['schema']}.{name}"
+
+
 def raw_dir(c):
     """Where land stages the raw files and the pipeline lists them: `raw_dir`, else under the bundle's volume."""
     return c["raw_dir"] or f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}/h3-pixels-crop-yield"

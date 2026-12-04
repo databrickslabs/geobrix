@@ -4,7 +4,12 @@
 dict from the argparse namespace of a job task (`add_cfg_args` declares the flags), so the pipeline and the tasks agree.
 `register_gbx(spark)` installs the GeoBrix SQL functions and readers: call it INSIDE a dataset function, never at import.
 The area-of-interest boxes and the settings mirror config_nb of the notebook series.
+
+`<raw_dir>/_aoi.json` (`aoi_marker_path`) records the area the files under a raw dir were staged for, so land can refuse a run
+for another area before it writes (`read_aoi_marker`, `write_aoi_marker`).
 """
+import json
+import os
 
 IOWA_BBOX = (-96.646, 40.3287, -90.0372, 43.5833)  # all of Iowa, from the corners of the CSB polys' EPSG:5070 bbox
 DEMO_BBOX = (-94.2434, 41.7965, -93.154, 42.2734)  # Story + Boone counties + 5 km
@@ -44,7 +49,7 @@ def parse_bits(s):
     return sorted({int(x) for x in str(s).split(",") if x.strip()})
 
 
-def _flag(v):
+def flag(v):
     return str(v).strip().lower() == "true"
 
 
@@ -65,7 +70,7 @@ def aoi_wkt(bbox):
 
 
 def _build(get):
-    full = _flag(get("full_aoi"))
+    full = flag(get("full_aoi"))
     bbox = IOWA_BBOX if full else DEMO_BBOX
     return {
         "catalog": get("catalog"),
@@ -82,7 +87,7 @@ def _build(get):
         "edge_weight_d_m": int(get("edge_weight_d_m")),
         "hls_mask_bits": parse_bits(get("hls_mask_bits")),
         "min_gain": float(get("min_gain")),
-        "retrain": _flag(get("retrain")),
+        "retrain": flag(get("retrain")),
     }
 
 
@@ -111,6 +116,26 @@ def raw_dir(c):
 def schema_loc(c):
     """Where Auto Loader keeps its state: in the bundle's own volume, never in a (possibly shared) raw dir."""
     return f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}/_h3px_lf/_schema"
+
+
+def aoi_marker_path(raw):
+    return f"{raw}/_aoi.json"
+
+
+def read_aoi_marker(raw):
+    """The area (`aoi_text`) a raw dir was staged for, or None where it has no marker."""
+    path = aoi_marker_path(raw)
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh).get("aoi")
+
+
+def write_aoi_marker(raw, aoi):
+    """Record `{"aoi": <aoi_text>}` in the raw dir, which is made if it is not there."""
+    os.makedirs(raw, exist_ok=True)
+    with open(aoi_marker_path(raw), "w", encoding="utf-8") as fh:
+        json.dump({"aoi": aoi}, fh)
 
 
 def register_gbx(spark):

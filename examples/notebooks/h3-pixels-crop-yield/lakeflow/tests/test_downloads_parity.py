@@ -91,21 +91,76 @@ def spark():
     return rec_fixtures.SPARK
 
 
-def test_upsert_downloads_keeps_the_other_seasons_like_the_notebook(spark, nb):
-    def run(upsert):
+def _snapshot(spark):
+    """The ledger as the fake holds it (every row with its season, aoi and months), and the UPDATE statements it was sent."""
+    rows = sorted(((r["dataset"], r["out_file_path"].rsplit("/", 1)[-1], r.get("season"), r.get("aoi"), r.get("months"))
+                   for r in spark.tables.get("downloads", {"rows": []})["rows"]), key=str)
+    return rows, list(spark.updates)
+
+
+def _legacy_stage4():
+    rec_fixtures.legacy([("stage4", "nws_precip_1day_20230502_conus.nc"), ("hls", "HLS.S30.T15TVG.2023216T165851.v2.0.B04.tif"),
+                         ("normals", "prcp-2006_2020-monthly-normals-v1.0.nc")])
+
+
+# (name, set-up, [(rows, dataset, seasonal)]): each run of `upsert` mirrors what record_downloads hands to _upsert_downloads
+SCENARIOS = [
+    ("a first run", lambda: None, [([("stage4", "nws_20230502.nc", 2023), ("stage4", "nws_20220502.nc", 2022)], "stage4", True)]),
+    ("a subset run keeps the other seasons", lambda: None,
+     [([("stage4", "nws_20230502.nc", 2023), ("stage4", "nws_20220502.nc", 2022)], "stage4", True), ([("stage4", "nws_20230503.nc", 2023)], "stage4", True)]),
+    ("a legacy table", _legacy_stage4, [([("hls", "HLS.S30.T15TVG.2024216T165851.v2.0.B04.tif", 2024)], "hls", True)]),
+    ("a legacy table, a dataset with no season", _legacy_stage4, [([("normals", "prcp-2006_2020-monthly-normals-v1.0.nc", None)], "normals", True)]),
+    ("a run without a season column", lambda: None,
+     [([("nass_yields", "a.gz", None)], "nass_yields", False), ([("nass_yields", "b.gz", None)], "nass_yields", False)]),
+]
+
+
+@pytest.mark.parametrize("name,setup,runs", SCENARIOS, ids=[s[0] for s in SCENARIOS])
+def test_upsert_downloads_equals_the_notebooks(spark, nb, name, setup, runs):
+    def play(upsert):
         spark.tables.clear()
-        for rows in ([rec_fixtures.row("stage4", "nws_20230502.nc", 2023), rec_fixtures.row("stage4", "nws_20220502.nc", 2022)],
-                     [rec_fixtures.row("stage4", "nws_20230503.nc", 2023)]):
-            upsert(rows)
-        return rec_fixtures.table()
+        spark.updates.clear()
+        setup()
+        for rows, dataset, seasonal in runs:
+            rows = [rec_fixtures.row(d, f, s) for d, f, s in rows]
+            found = sorted({r["season"] for r in rows if r["season"] is not None})
+            upsert(rec_fixtures.FakeRows(rows), dataset, seasonal, found, any(r["season"] is None for r in rows))
+        return _snapshot(spark)
 
-    def mine(rows):
-        D._upsert_downloads(spark, rec_fixtures.FakeRows(rows), "stage4", True, [2023], False, BBOX, MONTHS)
+    mine = play(lambda rows, ds, seasonal, seasons, has_null: D._upsert_downloads(spark, rows, ds, seasonal, seasons, has_null, BBOX, MONTHS))
+    theirs = play(lambda rows, ds, seasonal, seasons, has_null: nb["_upsert_downloads"](rows, ds, seasonal, seasons, has_null))
+    assert mine == theirs and mine[0], name
 
-    def theirs(rows):
-        nb["_upsert_downloads"](rec_fixtures.FakeRows(rows), "stage4", True, [2023], False)
 
-    assert run(mine) == run(theirs) == [("stage4", "nws_20220502.nc", 2022), ("stage4", "nws_20230503.nc", 2023)]
+@pytest.mark.parametrize("dataset,cols", [
+    ("hls", ["item_id", "out_file_path", "out_file_sz", "is_out_file_valid", "last_update", "season"]),
+    ("stage4", ["item_id", "out_file_path", "out_file_sz", "is_out_file_valid", "last_update", "note", "season"]),
+    ("csb", ["item_id", "out_file_path", "out_file_sz", "is_out_file_valid", "last_update"]),  # no season column: the whole dataset is replaced
+])
+def test_record_downloads_equals_the_notebooks(spark, nb, monkeypatch, capsys, dataset, cols):
+    import pyspark.sql.functions as F
+
+    monkeypatch.setattr(F, "lit", rec_fixtures.Lit)
+    monkeypatch.setattr(F, "col", rec_fixtures.FStub.col)
+    spark.tables["downloads"] = {"columns": ["dataset"], "rows": []}
+
+    def play(call):
+        got = {}
+        call(lambda *a: got.update(args=a[1:] if a[0] is spark else a))
+        return got["args"], capsys.readouterr().out
+
+    def capture_mine(sink):
+        monkeypatch.setattr(D, "_upsert_downloads", lambda spark_, rows, ds, seasonal, seasons, has_null, bbox, months=MONTHS:
+                            sink(rows.columns, rows.values, ds, seasonal, seasons, has_null))
+        D.record_downloads(spark, rec_fixtures.RowsDF(cols), dataset, BBOX)
+
+    def capture_theirs(sink):
+        monkeypatch.setitem(nb, "_upsert_downloads", lambda rows, ds, seasonal, seasons, has_null:
+                            sink(rows.columns, rows.values, ds, seasonal, seasons, has_null))
+        nb["record_downloads"](rec_fixtures.RowsDF(cols), dataset)
+
+    mine, theirs = play(capture_mine), play(capture_theirs)
+    assert mine == theirs and mine[0][0][-2:] == ["aoi", "months"]
 
 
 def test_stamp_download_scope_equals_the_notebooks(spark, nb):

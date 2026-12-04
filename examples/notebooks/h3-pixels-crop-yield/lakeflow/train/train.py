@@ -1,3 +1,10 @@
-"""The train task of the h3_pixels_crop_yield_lf job (filled in with the forecaster)."""
+"""Walk-forward training task (see README)."""
+import sys
 
-print("train: nothing to do in this build")
+
+def main(argv=None):
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -74,3 +74,15 @@ def test_cfg_from_args_has_the_same_keys_as_cfg():
 
 def test_the_aoi_text_is_the_one_a_downloads_row_records():
     assert C.aoi_text(C.IOWA_BBOX) == "-96.646,40.3287,-90.0372,43.5833"
+
+
+def test_the_aoi_marker_round_trips_in_the_raw_dir(tmp_path):
+    raw = str(tmp_path / "raw")
+    assert C.aoi_marker_path(raw) == raw + "/_aoi.json" and C.read_aoi_marker(raw) is None
+    C.write_aoi_marker(raw, C.aoi_text(C.DEMO_BBOX))
+    assert C.read_aoi_marker(raw) == "-94.2434,41.7965,-93.154,42.2734"
+    import json
+
+    assert json.loads(open(C.aoi_marker_path(raw)).read()) == {"aoi": "-94.2434,41.7965,-93.154,42.2734"}
+    C.write_aoi_marker(raw, C.aoi_text(C.IOWA_BBOX))
+    assert C.read_aoi_marker(raw) == "-96.646,40.3287,-90.0372,43.5833"

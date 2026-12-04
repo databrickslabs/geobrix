@@ -88,8 +88,10 @@ def iowa_counties():
     register_gbx(spark)
     _, shapes = counties_paths(raw_dir(cfg(spark)))
     if not os.path.isfile(shapes):  # land stages it for a full-Iowa run only
+        # The empty view's geom must be the type the populated branch gives: GEOMETRY(4326) from st_transform of a set SRID.
+        # The Census shapes are NAD83 (4269), so the empty branch transforms from it too.
         return spark.range(0).selectExpr("CAST(NULL AS STRING) AS county_fips", "CAST(NULL AS STRING) AS county_name",
-                                         "st_setsrid(st_geomfromwkb(CAST(NULL AS BINARY)), 4326) AS geom")
+                                         "st_transform(st_setsrid(st_geomfromwkb(CAST(NULL AS BINARY)), 4269), 4326) AS geom")
     return (spark.read.format("shapefile_gbx").load(shapes).where("STATEFP = '19'")
             .selectExpr("GEOID AS county_fips", "NAME AS county_name",
                         "st_transform(st_setsrid(st_geomfromwkb(geom_0), geom_0_srid), 4326) AS geom")

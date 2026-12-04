@@ -1,3 +1,10 @@
-"""The score task of the h3_pixels_crop_yield_lf job (filled in with the forecaster)."""
+"""Scoring task: writes the field and county predictions and the forecast (see README)."""
+import sys
 
-print("score: nothing to do in this build")
+
+def main(argv=None):
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

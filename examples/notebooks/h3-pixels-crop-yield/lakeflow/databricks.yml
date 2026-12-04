@@ -13,8 +13,10 @@ variables:
   schema: {default: h3_pixels_crop_yield_lf}
   volume: {default: data}
   # empty -> <volume>/h3-pixels-crop-yield under the bundle's own schema. Set it to share the files
-  # an earlier run (or the notebook series) already staged and skip the downloads. A small-area
-  # (full_aoi=false) run must NOT point at a full-Iowa raw dir: the land task refuses it.
+  # an earlier run (or the notebook series) already staged and skip the downloads. The land task writes
+  # <raw_dir>/_aoi.json with the area of the first run that staged there, and refuses a run for another
+  # area (a marker for another area, or a downloads ledger that records one) before it writes anything,
+  # unless force_aoi is "true".
   raw_dir: {default: ""}
   # "true" = all of Iowa; "false" = Story + Boone counties (the demo).
   full_aoi: {default: "true"}
@@ -22,6 +24,10 @@ variables:
   # forecast-only: it is never a training target. Add a year and only that season's files are fetched.
   seasons: {default: "2022,2023,2024,2025,2026"}
   forecast_season: {default: "2026"}
+  force_aoi: {default: "false"}
+  # "true": leave HLS and GRACE-DA out when the Earthdata secret cannot be read. "false": the land task fails
+  # naming the secret.
+  skip_earthdata: {default: "false"}
   # The pipeline runs on the PREVIEW Lakeflow channel (DBR 19) with the +env6 wheel; the job tasks
   # below are Serverless environment 6, the same family. To fall back to the CURRENT channel
   # (DBR 18) set pipeline_channel=CURRENT, gbx_wheel to the +env5 wheel and the job
@@ -119,6 +125,10 @@ resources:
               - ${var.seasons}
               - "--earthdata-secret"
               - ${var.earthdata_secret}
+              - "--force-aoi"
+              - ${var.force_aoi}
+              - "--skip-earthdata"
+              - ${var.skip_earthdata}
           environment_key: h3px_env
         - task_key: pipeline
           depends_on:
@@ -216,8 +226,6 @@ resources:
               # The downloaders' Earthdata client, with the botocore ceiling that keeps its S3 reads working.
               - earthaccess>=0.11,<1
               - botocore<1.44.0
-              # The train and score tasks fit scikit-learn models and log them with MLflow: confirm the
-              # environment ships both before those tasks are filled in, and add pins here if it does not.
       schedule:
         quartz_cron_expression: "0 0 7 * * ?"
         timezone_id: "America/Chicago"

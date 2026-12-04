@@ -15,6 +15,7 @@ The notebook's globals are explicit parameters here:
 `kept_nass_file` reads the name and size of the staged file from a sidecar record instead of a table property, because land
 writes the filtered NASS yields as a file (the pipeline owns the `nass_county_yield` table).
 
+The ledger helpers that take `spark` (the `tableExists` users) run only in the land task, never in the pipeline.
 Nothing here touches Spark, a disk or the network at import time.
 """
 import datetime as dt
@@ -180,7 +181,7 @@ def nass_published(seasons, years_in_table):
     gaps = sorted(s for s in wanted if s < latest and s not in have)
     if gaps:
         raise ValueError(f"nass_county_yield has no yield for {gaps}, though it holds later years. "
-                         "Fix: remove the NASS source record in the nass folder and run land again, or drop the season from `seasons`.")
+                         "NASS has no yield for those years; drop them from `seasons`.")
     return sorted(wanted & have), sorted(s for s in wanted if s > latest)
 
 
@@ -254,6 +255,8 @@ def nass_release_due(year, staged_on, today):
     return staged_on < dt.date(year + 1, 2, 1) <= today
 
 
+# No notebook twin to pin this to: the notebook's `kept_nass_file` reads a table property through Spark, this one takes the
+# record as an argument, so tests/test_downloads_parity.py checks it against its specification.
 def kept_nass_file(seasons, nass_file, recorded, years, force=False, today=None, staged_on=None):
     """The staged file as (name, size), or None. It is kept when the filtered yields were built from it and the file is still whole.
     `recorded` is {"name", "size"} of the file the yields came from (None when there is no record), `years` the years the

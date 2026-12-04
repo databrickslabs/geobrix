@@ -24,9 +24,12 @@ targets:
       # earthdata_secret: my_catalog.my_schema.earthdata_token
 
       # Reuse files already staged (the notebook series' folder, or an earlier run's) instead of
-      # downloading them again. Point a full_aoi=true run at a full-Iowa folder only; the land task
-      # refuses a small-area run on a raw dir whose ledger records another area.
+      # downloading them again. A raw dir is marked (_aoi.json) with the area of the run that first staged
+      # there, and the land task refuses a run for another area; force_aoi: "true" overrides and re-marks it.
       # raw_dir: /Volumes/my_catalog/my_schema/vol/h3-pixels-crop-yield
+
+      # force_aoi: "false"
+      # skip_earthdata: "true"  # leave HLS and GRACE-DA out where the Earthdata secret cannot be read
 
       # A small first run: the demo counties and one season.
       # full_aoi: "false"

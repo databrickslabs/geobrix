@@ -11,7 +11,7 @@ TEXT = (LAKEFLOW / "databricks.yml").read_text()
 B = yaml.safe_load(TEXT)
 JOB = B["resources"]["jobs"]["h3_pixels_crop_yield_lf_job"]
 PIPE = B["resources"]["pipelines"]["h3_pixels_crop_yield_lf_pipeline"]
-INFRA_VARS = {"pipeline_channel", "gbx_wheel", "earthdata_secret", "warehouse_id"}  # not read through cfg
+INFRA_VARS = {"pipeline_channel", "gbx_wheel", "earthdata_secret", "warehouse_id", "force_aoi", "skip_earthdata"}  # not read through cfg
 
 
 def test_the_job_tasks_run_in_dependency_order():
@@ -70,6 +70,9 @@ def test_land_gets_the_parameters_the_notebook_series_takes():
     for flag in ("--catalog", "--schema", "--volume", "--raw-dir", "--full-aoi", "--seasons", "--earthdata-secret"):
         assert flag in params
     assert params[params.index("--seasons") + 1] == "${var.seasons}"
+    assert params[params.index("--force-aoi") + 1] == "${var.force_aoi}"
+    assert params[params.index("--skip-earthdata") + 1] == "${var.skip_earthdata}"
+    assert B["variables"]["force_aoi"]["default"] == "false" and B["variables"]["skip_earthdata"]["default"] == "false"
 
 
 def test_every_task_file_exists():

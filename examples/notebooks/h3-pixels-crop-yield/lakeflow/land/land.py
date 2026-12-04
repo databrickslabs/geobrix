@@ -7,8 +7,8 @@ polys, the NASS county yields (full AOI) and the Census county shapes (full AOI)
 
 The skip logic is config_nb's: `recorded_downloads` / `held_valid` decide, per dataset and season, from a stat of each
 recorded file, so a run over held seasons takes minutes. A season NASS has not published is logged as pending: it is
-forecast-only and never fails the run. A run for another area than the one the ledger records under the same raw dir
-stops before it writes (`check_aoi`), unless `--force-aoi`.
+forecast-only and never fails the run. A run for another area than the one the raw dir was staged for (its `_aoi.json`
+marker, or the area the ledger records under it) stops before it writes (`check_aoi`), unless `--force-aoi true`.
 
     python land/land.py --catalog geospatial_docs --schema h3_pixels_crop_yield_lf --volume data \\
         --raw-dir "" --full-aoi true --seasons 2022,2023,2024,2025,2026 --earthdata-secret <catalog.schema.key>
@@ -82,7 +82,8 @@ def classify(rows, seasons, bbox, exists=os.path.exists, force=False, months=D.M
 
 
 def plan_downloads(rows, seasons, bbox, exists=os.path.exists, force=False, months=D.MONTHS):
-    """The (dataset, season) downloader calls the ledger does not hold, in notebook 01's order (season None: no season)."""
+    """The (dataset, season) downloader calls the ledger does not hold. Per season: Stage IV, gridMET, GRACE-DA, HLS, then gridMET
+    heat; after the last season, the normals and the CSB (season None: no season)."""
     return [k for k, (skip, _) in classify(rows, seasons, bbox, exists, force, months).items() if not skip]
 
 
@@ -90,9 +91,14 @@ def aoi_label(aoi):
     return {C.aoi_text(C.IOWA_BBOX): "full Iowa", C.aoi_text(C.DEMO_BBOX): "demo (Story + Boone)"}.get(aoi, "custom")
 
 
-def check_aoi(rows, aoi, force, raw_dir=None):
-    """Raise AoiMismatch when `rows` (the ledger) record another area than `aoi` (text of the run's bbox), for files under
-    `raw_dir`. A small-area run would otherwise take the held seasons of a full-Iowa raw dir for its own, and replace them."""
+def check_aoi(rows, aoi, force, raw_dir=None, marker=None):
+    """Raise AoiMismatch when the raw dir was staged for another area than `aoi` (text of the run's bbox): its marker
+    (`<raw_dir>/_aoi.json`, checked first) names another area, or `rows` (the ledger) record one for files under `raw_dir`.
+    A small-area run would otherwise take the held seasons of a full-Iowa raw dir for its own, and replace them."""
+    if marker and marker != aoi and not force:
+        raise AoiMismatch(f"the raw dir {raw_dir or ''} is marked (_aoi.json) as staged for AOI {marker} ({aoi_label(marker)}); "
+                          f"this run is for AOI {aoi} ({aoi_label(aoi)}). Fix: point schema and raw_dir at this run's own folder, "
+                          "or set force_aoi=true (--force-aoi) to stage for this area there and re-mark it.")
     under = (raw_dir.rstrip("/") + "/") if raw_dir else None
     other = sorted({r["aoi"] for r in rows if r.get("aoi") and r["aoi"] != aoi
                     and (under is None or str(r.get("out_file_path") or "").startswith(under))})
@@ -117,6 +123,15 @@ def final_check(rows, seasons, expected):
     problems = [f"{len(bad)} invalid files, for example {[r['out_file_path'] for r in bad[:3]]}"] if bad else []
     missing = sorted(set(expected) - {r["dataset"] for r in rows})
     return problems + ([f"no downloads rows for {missing}"] if missing else [])
+
+
+def claim_aoi(raw, rows, aoi, force):
+    """Refuse a run for another area than the raw dir was staged for (`check_aoi`: the marker, then the ledger), before any
+    write. Then mark the raw dir with this run's area, where it has no marker or `force` replaces another."""
+    marker = C.read_aoi_marker(raw)
+    check_aoi(rows, aoi, force, raw_dir=raw, marker=marker)
+    if marker != aoi:
+        C.write_aoi_marker(raw, aoi)
 
 
 # ---- secrets -----------------------------------------------------------------------------------------------------------------
@@ -231,8 +246,10 @@ def stage_counties(spark, raw, bbox):
     print(log_line("census_counties", None, "held" if was_valid else "downloaded", 1))
 
 
-def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists, secret_reader=None, downloaders=None):
-    """Stage the inputs of `c` (a `_config` dict). Raises AoiMismatch before it writes anything for a run of another area."""
+def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists, secret_reader=None, downloaders=None,
+             skip_earthdata=False):
+    """Stage the inputs of `c` (a `_config` dict). Raises AoiMismatch before it writes anything for a run of another area.
+    A download that needs the Earthdata token fails where the secret cannot be read, unless `skip_earthdata`."""
     spark.sql(f"USE CATALOG {c['catalog']}")
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {c['schema']}")
     spark.sql(f"USE SCHEMA {c['schema']}")
@@ -241,7 +258,7 @@ def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists,
     print(f"... land: AOI {aoi} ({aoi_label(aoi)}), seasons {seasons}, raw dir {raw}")
 
     ledger = D.recorded_downloads(spark, list(SEASONAL + UNSEASONED))
-    check_aoi(ledger, aoi, force_aoi, raw_dir=raw)  # before anything is written
+    claim_aoi(raw, ledger, aoi, force_aoi)  # before anything else is written
 
     for folder in dirs(raw).values():
         os.makedirs(folder, exist_ok=True)
@@ -259,6 +276,10 @@ def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists,
         if token:
             os.environ["EARTHDATA_TOKEN"] = token
             print(f"... EARTHDATA_TOKEN loaded from {earthdata_secret}")
+        elif not skip_earthdata:
+            raise RuntimeError(f"land: {len([k for k in calls if k[0] in EARTHDATA_DATASETS])} HLS or GRACE-DA downloads need an Earthdata "
+                               f"token, and the UC secret {earthdata_secret} could not be read. Fix: create the secret and grant "
+                               "this job read access, or set skip_earthdata=true (--skip-earthdata) to leave those datasets out.")
         else:
             skipped = [k for k in calls if k[0] in EARTHDATA_DATASETS]
             calls = [k for k in calls if k not in skipped]
@@ -298,7 +319,10 @@ def parse_args(argv=None):
     C.add_cfg_args(p)
     p.add_argument("--earthdata-secret", default="geospatial_docs.vapor_eyes.earthdata_token",
                    help="catalog.schema.key of a UC secret holding an Earthdata Login token (HLS and GRACE-DA)")
-    p.add_argument("--force-aoi", action="store_true", help="stage for this area even where the ledger records another one")
+    p.add_argument("--force-aoi", nargs="?", const="true", default=False, type=C.flag,
+                   help="true: stage for this area even where the raw dir is marked or recorded for another one")
+    p.add_argument("--skip-earthdata", nargs="?", const="true", default=False, type=C.flag,
+                   help="true: leave HLS and GRACE-DA out when the Earthdata secret cannot be read, instead of failing")
     return p.parse_args(argv)
 
 
@@ -307,7 +331,7 @@ def main(argv=None):
 
     a = parse_args(argv)
     spark = SparkSession.builder.getOrCreate()
-    return run_land(spark, C.cfg_from_args(a), a.earthdata_secret, force_aoi=a.force_aoi)
+    return run_land(spark, C.cfg_from_args(a), a.earthdata_secret, force_aoi=a.force_aoi, skip_earthdata=a.skip_earthdata)
 
 
 if __name__ == "__main__":

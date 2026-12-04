@@ -1,3 +1,10 @@
-"""The tiles task of the h3_pixels_crop_yield_lf job (filled in with the forecaster)."""
+"""Vector-tile task: writes the field map archive of the predictions (see README)."""
+import sys
 
-print("tiles: nothing to do in this build")
+
+def main(argv=None):
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

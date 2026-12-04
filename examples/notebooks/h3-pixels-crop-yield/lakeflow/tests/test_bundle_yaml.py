@@ -138,7 +138,7 @@ def _constant(tree, name):
 
 
 def test_the_layer_table_refuses_a_reset_and_is_clustered_like_the_notebooks():
-    """Review Focus 2: a full refresh must not wipe the layer. The notebook table is liquid-clustered, with no partition."""
+    """A full refresh must not wipe the layer. The notebook table is liquid-clustered, with no partition."""
     tree = _silver_tree()
     calls = [n.value for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
              and ast.dump(n.value.func) == ast.dump(ast.parse("dp.create_streaming_table").body[0].value)]
@@ -166,3 +166,13 @@ def test_the_layer_registers_gbx_inside_the_flow_only():
     assert not [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and "register_gbx" in ast.dump(n)]
     build = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_part")
     assert "register_gbx" in ast.dump(build)
+
+
+def test_the_resolution_check_is_a_view_that_fails_on_a_second_resolution():
+    tree = _silver_tree()
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "layer_resolution_check")
+    decos = {d.func.attr: d for d in fn.decorator_list if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)}
+    assert [ast.literal_eval(k.value) for k in decos["materialized_view"].keywords if k.arg == "name"] == ["layer_resolution_check"]
+    assert [ast.literal_eval(a) for a in decos["expect_or_fail"].args] == ["one_resolution_per_dataset", "n_res = 1"]
+    src = ast.unparse(fn)
+    assert "countDistinct('attr_h3_res')" in src and "groupBy('dataset')" in src

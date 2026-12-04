@@ -1,9 +1,10 @@
 """Silver: `h3_dataset_measures`, the H3 layer of the datasets (notebook `03_datasets_to_h3`).
 
-One streaming table with the notebook table's columns, written by one append flow per dataset and season, the notebook's
-parts (`<dataset>@<season>`): `stage4`, `normals`, `gridmet`, `gridmet_heat`, `grace`, `precip_anomaly`, `hls_l30` and
-`hls_s30`. A flow is declared for each season of `seasons` whose files `land` staged, so a season added later adds only its
-flows, and a season dropped from `seasons` leaves its rows where they are.
+One streaming table with the notebook table's columns, written by one append flow per part (`<dataset>@<season>`), the
+notebook's parts: `stage4`, `normals`, `gridmet`, `gridmet_heat`, `grace`, `precip_anomaly`, `hls_l30` and `hls_s30`.
+A part is built once, after land stages it whole (it writes `<raw dir>/_staged/<part>.json`); files that arrive later for a held
+part are not re-gridded. A flow is declared for every marked part, whatever `seasons` lists: narrowing `seasons` never takes a flow
+out of the graph, so adding a season back cannot run a flow twice and repeat rows. A part marked later adds only its flow.
 
 Each flow is a batch append that runs once (`once=True`), not a stream over the inventory: a month's rows are an aggregate of
 its days, and a streaming aggregate cannot be appended. The bronze inventories (`inv_<source>`) name the files each flow
@@ -16,39 +17,14 @@ from pyspark import pipelines as dp
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-from _config import cfg, raw_dir, register_gbx
+from _config import cfg, raw_dir, register_gbx, staged_parts
 from _layer import (ATTRIBUTES, FANOUT, GRID_COVERAGE, HLS_DATASETS, RETILE_PX, call_partitions, daily_states, file_tiles,
-                    first_file, fitted_resolution, hls_measures, hls_scenes, hls_tiles, monthly, part_names, precip_anomaly,
-                    season_frames, stage4_tiles, stop_on_failed_tiles, with_h3_string)
+                    first_file, fitted_resolution, hls_measures, hls_scenes, hls_tiles, monthly, part_names,
+                    precip_anomaly, require_same_resolution, season_frames, stage4_tiles, stop_on_failed_tiles, view_name,
+                    with_h3_string)
 
 TABLE = "h3_dataset_measures"
 GRIDMET_HEAT = "gridmet_heat"
-
-# Where each key's files are, and the name of a staged file of a season (the same names the inventories read).
-_FOLDERS = {"stage4": "stage4", "normals": "normals", "gridmet": "gridmet", "gridmet_tmmx": "gridmet", "gridmet_vpd": "gridmet",
-            "gws_inst": "grace", "sfsm_inst": "grace", "hls_l30": "hls", "hls_s30": "hls"}
-
-
-def _staged_names(key, season):
-    """The regex of a staged file name of `key` for `season`."""
-    return {"stage4": rf"^nws_precip_1day_{season}\d{{4}}_conus\.nc$", "normals": r"^prcp-.*\.nc$",
-            "gridmet": rf"^vs_{season}\.nc$", "gridmet_tmmx": rf"^tmmx_{season}\.nc$", "gridmet_vpd": rf"^vpd_{season}\.nc$",
-            "gws_inst": rf"\.A{season}\d{{4}}\.", "sfsm_inst": rf"\.A{season}\d{{4}}\.",
-            "hls_l30": rf"^HLS\.L30\..*\.{season}\d{{3}}T\d{{6}}\.", "hls_s30": rf"^HLS\.S30\..*\.{season}\d{{3}}T\d{{6}}\."}[key]
-
-
-def _is_staged(raw, key, season):
-    return first_file(f"{raw}/{_FOLDERS[key]}", _staged_names(key, season)) is not None
-
-
-def _keys_of(dataset):
-    """The inventory keys a dataset is gridded from (`ATTRIBUTES`: its tile keys; the anomaly takes Stage IV and normals)."""
-    if dataset == "precip_anomaly":
-        return ["stage4", "normals"]
-    if dataset in HLS_DATASETS:
-        return [dataset]
-    return [key for key, ds, *_ in ATTRIBUTES if ds == dataset]
-
 
 def _tiles(spark, c, key, season):
     """The tiles of one key in one season, from the rows of its inventory (the notebook's `dataset_tiles`)."""
@@ -93,11 +69,13 @@ def _hls_states(spark, c, dataset, season):
                 .where((F.col("sensor") == sensor) & (F.year("collect_date") == season)).count())
     n_part = call_partitions(n_scenes, RETILE_PX)
     return daily_states(spark, tiles, dataset, res, GRID_COVERAGE.get(dataset, "complete"), is_hls=True, n_part=n_part,
-                        view=f"{dataset}_{season}")
+                        view=view_name(dataset, dataset, season))
 
 
-def season_rows(spark, c, dataset, season):
-    """The monthly rows of one dataset in one season: each of its attributes, gridded from that season's tiles only."""
+def season_rows(spark, c, dataset, season, part=None, resolutions=None):
+    """The monthly rows of one dataset in one season: each of its attributes, gridded from that season's tiles only (NB03
+    `season_rows`). `part` is the flow it runs for (it names the temp views); `resolutions` collects each key's fitted res."""
+    part = part or dataset
     frames = []
     for key, ds, attr, how, months, scale in ATTRIBUTES:
         if ds != dataset:
@@ -106,7 +84,10 @@ def season_rows(spark, c, dataset, season):
         res = fitted_resolution(tiles)
         if res is None:
             raise ValueError(f"{key}: no tile to grid in {season}. Fix: run the land task for this season, then update again")
-        states = daily_states(spark, tiles, key, res, GRID_COVERAGE.get(key, "complete"), n_part=FANOUT, view=f"{key}_{season}")
+        if resolutions is not None:
+            resolutions[key] = res
+        states = daily_states(spark, tiles, key, res, GRID_COVERAGE.get(key, "complete"), n_part=FANOUT,
+                              view=view_name(part, key, season))
         frames.append(monthly(states, ds, attr, how, months, scale, [season]))
     return season_frames(frames)
 
@@ -117,7 +98,10 @@ def build_part(spark, c, dataset, season):
     if dataset == "precip_anomaly":
         # The notebook reads the Stage IV and normals rows the table already holds; a flow cannot read its own target, so
         # the two datasets are gridded for the season again (the same calls, the same rows).
-        rows = season_rows(spark, c, "stage4", season).unionByName(season_rows(spark, c, "normals", season))
+        res = {}
+        rows = (season_rows(spark, c, "stage4", season, part=dataset, resolutions=res)
+                .unionByName(season_rows(spark, c, "normals", season, part=dataset, resolutions=res)))
+        require_same_resolution(res["stage4"], res["normals"])
         out = precip_anomaly(rows)
     elif dataset in HLS_DATASETS:
         out = hls_measures(_hls_states(spark, c, dataset, season), dataset)
@@ -144,13 +128,23 @@ def _declare(dataset, season):
 
 
 def _declare_all():
+    """One flow for every part land marked staged (`_staged/<dataset>@<season>.json`), not filtered by `seasons`."""
     spark = SparkSession.getActiveSession()
-    c = cfg(spark)
-    raw = raw_dir(c)
-    for season in c["seasons"]:
-        for dataset in part_names():
-            if all(_is_staged(raw, key, season) for key in _keys_of(dataset)):
-                _declare(dataset, season)
+    known = set(part_names())
+    for part in sorted(staged_parts(raw_dir(cfg(spark)))):
+        dataset, _, season = part.rpartition("@")
+        if dataset in known and season.isdigit():
+            _declare(dataset, int(season))
+
+
+@dp.materialized_view(
+    name="layer_resolution_check",
+    comment="Distinct H3 resolutions per dataset in h3_dataset_measures: one each, or the update fails",
+)
+@dp.expect_or_fail("one_resolution_per_dataset", "n_res = 1")
+def layer_resolution_check():
+    spark = SparkSession.getActiveSession()
+    return spark.read.table(TABLE).groupBy("dataset").agg(F.countDistinct("attr_h3_res").alias("n_res"))
 
 
 _declare_all()

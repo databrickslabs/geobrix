@@ -99,7 +99,7 @@ def ndvi_sql(red, nir, fmask, mask_bits=(1,), engine=None):
 # ---- tiles (config_nb cell 10) ----------------------------------------------------------------------------------------
 
 def clip_tiles(df, wkt):
-    """`_clip`: the tiles of `df` clipped to the AOI polygon `wkt` (EPSG:4326)."""
+    """Port of config_nb `_clip`: the tiles of `df` clipped to the AOI polygon `wkt` (EPSG:4326)."""
     return df.withColumn("tile", F.expr(f"gbx_rst_clip(tile, '{wkt}', true, 'EPSG:4326')"))
 
 
@@ -236,7 +236,7 @@ def hls_measures(states, ds_name):
 
 
 def with_h3_string(df):
-    """`df` with `attr_h3`, the string twin of `attr_h3_cellid`, right after it (the notebook's `_with_twins`); the columns
+    """Port of the notebook's `_with_twins` (config_nb cell 8), for `attr_h3` only. `df` with `attr_h3`, the string twin of `attr_h3_cellid`, right after it (the notebook's `_with_twins`); the columns
     of `LAYER_COLUMNS`."""
     cols = []
     for c in df.columns:
@@ -273,7 +273,7 @@ def spread(spark, df, order_col, n=FANOUT):
 
 
 def stage4_tiles(spark, inv, wkt, n=FANOUT):
-    """The Stage IV daily tiles of the inventory rows `inv` (path, collect_date): the daily total's subdataset of each
+    """Replaces `StageIvDownloader.read` (binaryFile + gbx_rst_fromcontent) and NB03's `dataset_tiles("stage4")`. The Stage IV daily tiles of the inventory rows `inv` (path, collect_date): the daily total's subdataset of each
     file, clipped to the AOI. The notebook reads the bytes (binaryFile + gbx_rst_fromcontent); here the file is opened by path."""
     files = spread(spark, inv.select(local_path(F.col("path")).alias("path"), "collect_date"), "path", n)
     df = files.select("collect_date", F.expr(
@@ -283,13 +283,14 @@ def stage4_tiles(spark, inv, wkt, n=FANOUT):
 
 
 def file_tiles(inv, options, schema_file, dataset, rule, date_col):
-    """The tiles of the NetCDF files of the inventory rows `inv` (path, collect_date), read by the same `netcdf_gbx` reader the
+    """Replaces the `.read(...)` of the notebook's `GridmetDownloader`, `NclimgridDownloader.read_normals` and `GraceDaDownloader`
+    in `dataset_tiles` (a folder read with `filterRegex`). The tiles of the NetCDF files of the inventory rows `inv` (path, collect_date), read by the same `netcdf_gbx` reader the
     notebook's downloaders use (`options`: variable, bbox, bandDim). `date_col` is a Column for the date of the rows, over the
     inventory's date as `inv_date` (`F.col("inv_date")`, or `F.make_date(...)` for a season's file); `rule` says how a band
     becomes a date. `schema_file` is a file of that dataset, which the output schema is read from."""
     from databricks.labs.gbx.ds.paths import read_paths
 
-    rows = read_paths(inv.select("path"), "netcdf_gbx", options, schema_path=schema_file, mtime_col=None, on_error="skip")
+    rows = read_paths(inv.select("path"), "netcdf_gbx", options, schema_path=schema_file, mtime_col=None, on_error="fail")  # a bad file fails the read, as the notebook's batch read does
     files = inv.select(local_path(F.col("path")).alias("_source_path"), F.col("collect_date").alias("inv_date"))
     return (rows.join(files, "_source_path")
             .select(F.lit(dataset).alias("dataset"), date_col.alias("collect_date"), F.lit(rule).alias("band_date_rule"), "tile"))
@@ -327,10 +328,32 @@ def hls_tiles(spark, scenes, dataset, wkt, mask_bits=(1,), n=FANOUT, with_scene=
 
 
 def fitted_resolution(tiles, rule="not_larger"):
-    """The H3 resolution of a dataset (02_fit_resolution): `gbx_rst_h3_fitresolution` of the first tile, or None where there
+    """Replaces 02_fit_resolution's `fit` (a collect of `gbx_rst_h3_fitresolution` over one sample tile per dataset). The H3 resolution of a dataset (02_fit_resolution): `gbx_rst_h3_fitresolution` of the first tile, or None where there
     is no tile."""
     row = tiles.limit(1).selectExpr(f"gbx_rst_h3_fitresolution(tile, '{rule}') AS r").first()
     return None if row is None else int(row["r"])
+
+
+def part_keys(part):
+    """The tile keys a part of the layer is gridded from (`ATTRIBUTES`' keys; the anomaly takes Stage IV and normals)."""
+    if part == "precip_anomaly":
+        return ["stage4", "normals"]
+    if part in HLS_DATASETS:
+        return [part]
+    return [key for key, ds, *_ in ATTRIBUTES if ds == part]
+
+
+def view_name(part, key, season):
+    """The temp-view stem of one part's gridding of one key in one season: unique over parts, keys and seasons, so two flows
+    that run side by side never replace each other's views."""
+    return f"{part}_{key}_{season}"
+
+
+def require_same_resolution(stage4_res, normals_res):
+    """The anomaly joins Stage IV to the normals on one resolution (02_fit_resolution asserts the same)."""
+    if stage4_res != normals_res:
+        raise ValueError(f"precip_anomaly: Stage IV is gridded at H3 res {stage4_res} and the normals at res {normals_res}, so their "
+                         "cells do not join. Fix: the two must fit one resolution; check the files land staged.")
 
 
 def season_frames(parts):

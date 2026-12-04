@@ -10,6 +10,11 @@ recorded file, so a run over held seasons takes minutes. A season NASS has not p
 forecast-only and never fails the run. A run for another area than the one the raw dir was staged for (its `_aoi.json`
 marker, or the area the ledger records under it) stops before it writes (`check_aoi`), unless `--force-aoi true`.
 
+When a part of the dataset layer (`<dataset>@<season>`) is staged whole, land marks it in `<raw dir>/_staged/<part>.json`
+(`{"files": n, "bytes": b}`): every `downloads` row of the dataset and season is valid and its file is there; HLS also holds a
+complete scene (red, NIR, Fmask) of the part's sensor; gridMET heat holds both variables. The pipeline grids a part once, after
+its marker appears.
+
     python land/land.py --catalog geospatial_docs --schema h3_pixels_crop_yield_lf --volume data \\
         --raw-dir "" --full-aoi true --seasons 2022,2023,2024,2025,2026 --earthdata-secret <catalog.schema.key>
 """
@@ -107,6 +112,67 @@ def check_aoi(rows, aoi, force, raw_dir=None, marker=None):
         raise AoiMismatch(f"the downloads ledger records files staged for AOI {held}{' under ' + raw_dir if raw_dir else ''}; "
                           f"this run is for AOI {aoi} ({aoi_label(aoi)}). Fix: point schema and raw_dir at this run's own folder, "
                           "or pass --force-aoi to stage for this area there.")
+
+
+def _name(row):
+    return os.path.basename(str(row.get("out_file_path") or ""))
+
+
+def staged_plan(rows, seasons, exists=os.path.exists, size=None):
+    """{part: (files, bytes)} of the parts of the dataset layer that `rows` (the `downloads` ledger) hold whole for `seasons`.
+    `<dataset>@<season>` for stage4, normals, gridmet, gridmet_heat, grace, hls_l30 and hls_s30: every row of the dataset (and
+    season) is valid and its file exists, there is at least one row, gridmet_heat holds tmmx and vpd, and an HLS sensor holds a
+    complete scene. `precip_anomaly@<season>` follows where stage4 and normals are both held. `size(path)` gives a file's
+    bytes where a row records none."""
+    from databricks.labs.gbx.sample.hls import parse_name
+
+    def sized(r):
+        if r.get("out_file_sz") is not None:
+            return int(r["out_file_sz"])
+        try:
+            return int((size or os.path.getsize)(r["out_file_path"]))
+        except OSError:
+            return 0
+
+    def whole(ds, season):
+        mine = [r for r in rows if r["dataset"] == ds and r["season"] == season]
+        ok = bool(mine) and all(r["is_out_file_valid"] and r["out_file_path"] and exists(r["out_file_path"]) for r in mine)
+        return mine if ok else []
+
+    out = {}
+    for season in seasons:
+        for ds in ("stage4", "gridmet", "grace"):
+            if mine := whole(ds, season):
+                out[f"{ds}@{season}"] = (len(mine), sum(sized(r) for r in mine))
+        if mine := whole("gridmet_heat", season):
+            if all(any(_name(r).startswith(f"{v}_") for r in mine) for v in D.GRIDMET_HEAT_VARS):
+                out[f"gridmet_heat@{season}"] = (len(mine), sum(sized(r) for r in mine))
+        if mine := whole("normals", None):
+            out[f"normals@{season}"] = (len(mine), sum(sized(r) for r in mine))
+        if mine := whole("hls", season):
+            scenes = {}
+            for r in mine:
+                info = parse_name(str(r["out_file_path"]))
+                if info:
+                    scenes.setdefault(info["scene_id"], {"sensor": info["sensor"], "assets": set()})["assets"].add(info["asset_name"])
+            for sensor in ("L30", "S30"):
+                if any(s["sensor"] == sensor and s["assets"] >= {"red", "nir", "fmask"} for s in scenes.values()):
+                    pick = [r for r in mine if (parse_name(str(r["out_file_path"])) or {}).get("sensor") == sensor]
+                    out[f"hls_{sensor.lower()}@{season}"] = (len(pick), sum(sized(r) for r in pick))
+        if f"stage4@{season}" in out and f"normals@{season}" in out:
+            out[f"precip_anomaly@{season}"] = tuple(a + b for a, b in zip(out[f"stage4@{season}"], out[f"normals@{season}"]))
+    return out
+
+
+def mark_staged(raw, rows, seasons, exists=os.path.exists, size=None):
+    """Write the marker of each part `staged_plan` finds whole (see `_config.write_staged_marker`; a marker already there stays).
+    `precip_anomaly@<season>` also follows a stage4 and a normals marker from an earlier run. Returns the parts written."""
+    plan = staged_plan(rows, seasons, exists, size)
+    held = C.staged_parts(raw)
+    for season in seasons:
+        if all(f"{d}@{season}" in held or f"{d}@{season}" in plan for d in ("stage4", "normals")):
+            plan.setdefault(f"precip_anomaly@{season}", (0, 0))
+    return sorted(p for p, (n, b) in plan.items() if C.write_staged_marker(raw, p, n, b))
 
 
 def nass_report(seasons, years, counts=None):
@@ -310,6 +376,8 @@ def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists,
     problems = final_check(D.recorded_downloads(spark, sorted(expected)), seasons, expected)
     if problems:
         raise RuntimeError("land: " + "; ".join(problems) + ". Fix: run land again (valid files are kept).")
+    for part in mark_staged(raw, D.recorded_downloads(spark, list(SEASONAL + UNSEASONED)), seasons, exists):
+        print(f"... staged {part}")
     print(f"... land done: {len(held) - len(calls) - len(skipped)} calls held, {len(calls)} downloaded, {len(skipped)} skipped")
     return 0
 

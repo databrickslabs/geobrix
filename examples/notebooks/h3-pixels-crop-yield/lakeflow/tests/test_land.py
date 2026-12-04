@@ -302,6 +302,15 @@ def test_a_readable_secret_is_never_printed(tmp_path, capsys):
     os.environ.pop("EARTHDATA_TOKEN", None)
 
 
+def test_a_run_marks_the_parts_it_holds_whole(tmp_path, capsys):
+    spark, c = held_env(tmp_path)
+    assert L.run_land(spark, c, "a.b.c") == 0
+    parts = C.staged_parts(C.raw_dir(c))
+    assert {f"{ds}@{s}" for ds in ("stage4", "gridmet", "grace", "normals", "precip_anomaly") for s in SEASONS} <= parts
+    assert not [p for p in parts if p.startswith(("hls", "gridmet_heat"))]  # the stub's files are no HLS scene and no tmmx/vpd pair
+    assert "... staged stage4@2022" in capsys.readouterr().out
+
+
 def test_a_fully_held_run_does_not_need_the_secret(tmp_path):
     spark, c = held_env(tmp_path)
     assert L.run_land(spark, c, "a.b.c", secret_reader=lambda *a: pytest.fail("read the secret")) == 0

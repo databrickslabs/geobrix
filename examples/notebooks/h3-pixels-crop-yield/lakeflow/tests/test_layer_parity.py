@@ -327,3 +327,108 @@ def test_scenes_of_the_inventory_are_the_librarys_scenes(spark, tmp_path):
     cols = ["scene_id", "sensor", "mgrs_tile", "red_path", "nir_path", "fmask_path"]
     assert rows_of(got.select(*cols)) == rows_of(want.select(*cols)) and got.count() == 2
     assert {r[0] for r in got.select("sensor").collect()} == {"L30", "S30"}
+
+
+# ---- the fix round: file reads, the Stage IV date, temp views, and the parts ---------------------------------------------------
+
+def test_file_tiles_fail_on_a_bad_file_like_the_notebooks_batch_read(spark, monkeypatch):
+    import databricks.labs.gbx.ds.paths as paths
+
+    seen = {}
+
+    def fake_read_paths(df, fmt, options=None, **kw):
+        seen.update(kw, fmt=fmt)
+        return MagicMock()
+
+    monkeypatch.setattr(paths, "read_paths", fake_read_paths)
+    inv = spark.createDataFrame([("dbfs:/Volumes/c/s/v/grace/a.nc4", dt.date(2023, 5, 1))], "path string, collect_date date")
+    L.file_tiles(inv, {"variable": "gws_inst"}, "/x/a.nc4", "gws_inst", "tile_date", F.col("inv_date"))
+    assert seen["on_error"] == "fail" and seen["fmt"] == "netcdf_gbx"
+
+
+def test_the_inventorys_stage4_date_is_the_notebooks_date_shift(spark):
+    import _downloads as D
+
+    nb = functions_namespace(CFG, 9, ("STAGE4_DATE_SQL",))
+    paths = [f"dbfs:/Volumes/c/s/v/stage4/nws_precip_1day_{d}_conus.nc" for d in ("20230502", "20230101", "20231231", "20240301")]
+    df = spark.createDataFrame([(p,) for p in paths], "path string")
+    mine = df.select("path", D.collect_date_column("stage4").alias("d"))
+    theirs = df.select("path", F.expr(nb["STAGE4_DATE_SQL"].replace("source", "path")).alias("d"))
+    assert rows_of(mine) == rows_of(theirs)
+    assert dict(rows_of(mine))[paths[1]] == dt.date(2022, 12, 31)  # the 12Z total of Jan 1 counts for the day before
+
+
+def test_no_two_parts_name_the_same_temp_view():
+    seasons = (2022, 2023, 2025)
+    names = [L.view_name(part, key, s) for part in L.part_names() for key in L.part_keys(part) for s in seasons]
+    assert len(names) == len(set(names))
+    # the anomaly grids Stage IV and the normals again, under its own names, not the stage4 and normals flows' views
+    assert L.view_name("precip_anomaly", "stage4", 2023) != L.view_name("stage4", "stage4", 2023)
+    assert L.part_keys("gridmet_heat") == ["gridmet_tmmx", "gridmet_vpd"] and L.part_keys("hls_s30") == ["hls_s30"]
+
+
+def test_the_anomaly_guard_names_both_resolutions():
+    L.require_same_resolution(7, 7)
+    with pytest.raises(ValueError, match="res 7 and the normals at res 8"):
+        L.require_same_resolution(7, 8)
+
+
+def silver_module(monkeypatch, tmp_path):
+    from tests.test_layer_flows import load
+
+    return load(monkeypatch, tmp_path)[1]
+
+
+@pytest.mark.parametrize("dataset", ["stage4", "normals", "gridmet", "gridmet_heat", "grace"])
+def test_season_rows_grids_each_attribute_as_the_notebooks_season_rows(spark, settings, monkeypatch, tmp_path, dataset):
+    """NB03 `season_rows`: for each ATTRIBUTES row of the dataset, `monthly(daily_states(key, [season]), ...)`, unioned."""
+    calls = {"nb": [], "mine": []}
+    nbc = nb_config(spark, settings)
+    marker = MagicMock()
+    marker.unionByName = lambda other: marker
+    nb = functions_namespace(NB03, 5, ("season_rows",), {
+        "ATTRIBUTES": nbc["ATTRIBUTES"], "functools": functools, "DataFrame": types.SimpleNamespace(unionByName=lambda a, b: a),
+        "daily_states": lambda key, seasons: calls["nb"].append(("daily", key, seasons)) or key,
+        "monthly": lambda states, ds, attr, how, months, scale, seasons: calls["nb"].append(
+            ("monthly", states, ds, attr, how, months, scale, seasons)) or states})
+    nb["season_rows"](dataset, 2023)
+    mod = silver_module(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "_tiles", lambda spark_, c, key, season: key)
+    monkeypatch.setattr(mod, "fitted_resolution", lambda tiles: 7)
+    monkeypatch.setattr(mod, "daily_states", lambda spark_, tiles, key, res, coverage, **kw: calls["mine"].append(
+        ("daily", tiles, [2023])) or tiles)
+    monkeypatch.setattr(mod, "monthly", lambda states, ds, attr, how, months, scale, seasons: calls["mine"].append(
+        ("monthly", states, ds, attr, how, months, scale, seasons)) or states)
+    monkeypatch.setattr(mod, "season_frames", lambda parts: parts[0])
+    mod.season_rows(MagicMock(), {}, dataset, 2023)
+    assert calls["mine"] == calls["nb"] and len(calls["nb"]) >= 2
+
+
+@pytest.mark.parametrize("name", ["stage4", "normals", "gridmet", "gridmet_heat", "grace", "precip_anomaly", "hls_l30", "hls_s30"])
+def test_build_part_dispatches_as_the_notebooks_build_part(spark, settings, monkeypatch, tmp_path, name):
+    """NB03 `build_part`: the anomaly, an HLS dataset, or `season_rows`. The bundle grids the anomaly's two inputs itself, where the
+    notebook reads the rows the table holds."""
+    got = {"nb": [], "mine": []}
+    nb = functions_namespace(NB03, 11, ("build_part", "hls_measures"), {
+        "F": F, "precip_anomaly": lambda season: got["nb"].append(("anomaly", season)),
+        "daily_states": lambda ds, seasons: got["nb"].append(("hls_states", ds, seasons)),
+        "season_rows": lambda ds, season: got["nb"].append(("rows", ds, season))})
+    nb["hls_measures"] = lambda ds, season: got["nb"].append(("hls", ds, season))
+    nb["build_part"].__globals__["hls_measures"] = nb["hls_measures"]
+    nb["build_part"](name, 2023)
+    mod = silver_module(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "register_gbx", lambda spark_: None)
+    monkeypatch.setattr(mod, "with_h3_string", lambda df: df)
+    monkeypatch.setattr(mod, "season_rows", lambda spark_, c, ds, season, part=None, resolutions=None: (
+        got["mine"].append(("rows", ds, season)), resolutions is None or resolutions.update({ds: 7}), MagicMock())[-1])
+    monkeypatch.setattr(mod, "_hls_states", lambda spark_, c, ds, season: got["mine"].append(("hls_states", ds, season)))
+    monkeypatch.setattr(mod, "hls_measures", lambda states, ds: got["mine"].append(("hls", ds, 2023)))
+    monkeypatch.setattr(mod, "precip_anomaly", lambda rows: got["mine"].append(("anomaly", 2023)))
+    mod.build_part(MagicMock(), {}, name, 2023)
+    if name == "precip_anomaly":  # the notebook reads Stage IV and normals rows; the bundle grids those two datasets
+        assert got["nb"] == [("anomaly", 2023)]
+        assert got["mine"] == [("rows", "stage4", 2023), ("rows", "normals", 2023), ("anomaly", 2023)]
+    elif name.startswith("hls_"):
+        assert got["nb"] == [("hls", name, 2023)] and got["mine"] == [("hls_states", name, 2023), ("hls", name, 2023)]
+    else:
+        assert got["mine"] == got["nb"] == [("rows", name, 2023)]

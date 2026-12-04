@@ -5,6 +5,9 @@ dict from the argparse namespace of a job task (`add_cfg_args` declares the flag
 `register_gbx(spark)` installs the GeoBrix SQL functions and readers: call it INSIDE a dataset function, never at import.
 The area-of-interest boxes and the settings mirror config_nb of the notebook series.
 
+`<raw_dir>/_staged/<dataset>@<season>.json` (`staged_marker_path`) marks a part of the dataset layer as staged whole: land writes it
+(`write_staged_marker`) and the pipeline declares one flow for each marker it lists (`staged_parts`).
+
 `<raw_dir>/_aoi.json` (`aoi_marker_path`) records the area the files under a raw dir were staged for, so land can refuse a run
 for another area before it writes (`read_aoi_marker`, `write_aoi_marker`).
 """
@@ -136,6 +139,34 @@ def write_aoi_marker(raw, aoi):
     os.makedirs(raw, exist_ok=True)
     with open(aoi_marker_path(raw), "w", encoding="utf-8") as fh:
         json.dump({"aoi": aoi}, fh)
+
+
+STAGED_DIR = "_staged"
+
+
+def staged_marker_path(raw, part):
+    """`<raw>/_staged/<part>.json` for a part `<dataset>@<season>` of the dataset layer (`stage4@2023`, `hls_l30@2024`)."""
+    return f"{raw}/{STAGED_DIR}/{part}.json"
+
+
+def write_staged_marker(raw, part, files, nbytes):
+    """Mark `part` staged whole: `{"files": n, "bytes": b}` at `staged_marker_path`. A marker that exists is kept, so a part
+    keeps the counts it was marked with (files that arrive later for a held part are not gridded again)."""
+    path = staged_marker_path(raw, part)
+    if os.path.isfile(path):
+        return False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"files": int(files), "bytes": int(nbytes)}, fh)
+    return True
+
+
+def staged_parts(raw):
+    """The parts (`<dataset>@<season>`) land marked staged whole under `raw`: a set, empty where there is no marker."""
+    folder = f"{raw}/{STAGED_DIR}"
+    if not os.path.isdir(folder):
+        return set()
+    return {n[: -len(".json")] for n in os.listdir(folder) if n.endswith(".json")}
 
 
 def register_gbx(spark):

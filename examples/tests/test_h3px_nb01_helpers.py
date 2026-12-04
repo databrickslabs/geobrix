@@ -10,6 +10,7 @@ extracted with `ast`, because the cells' top level calls Spark and `dbutils`. Ru
 """
 
 import ast
+import datetime as dt
 import gzip
 import json
 import os
@@ -20,6 +21,7 @@ import zipfile
 import pytest
 
 NOTEBOOK = pathlib.Path(__file__).resolve().parents[1] / "notebooks" / "h3-pixels-crop-yield" / "01_download.ipynb"
+CONFIG_NB = NOTEBOOK.with_name("config_nb.ipynb")
 YIELD = "CORN, GRAIN - YIELD, MEASURED IN BU / ACRE"
 
 
@@ -141,9 +143,19 @@ class _Spark:
         return _Rows(self._props)
 
 
+def _nass_published():
+    """`nass_published`, read from the config notebook's own cell."""
+    cells = json.loads(CONFIG_NB.read_text())["cells"]
+    src = next("".join(c["source"]) for c in cells if c["cell_type"] == "code" and "def nass_published" in "".join(c["source"]))
+    node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "nass_published")
+    ns = {}
+    exec(compile(ast.Module([node], []), str(CONFIG_NB), "exec"), ns)  # noqa: S102 - the notebook's own definition
+    return ns["nass_published"]
+
+
 def _kept(nass_file, spark, force=False, seasons=(2023,)):
-    ns = _namespace("def kept_nass_file", ("kept_nass_file",), NASS_FILE=str(nass_file), FORCE_REBUILD=force, spark=spark,
-                    SEASONS=list(seasons))
+    ns = _namespace("def kept_nass_file", ("kept_nass_file", "nass_release_due"), NASS_FILE=str(nass_file), FORCE_REBUILD=force,
+                    spark=spark, SEASONS=list(seasons), dt=dt, nass_published=_nass_published())
     return ns["kept_nass_file"]()
 
 
@@ -182,6 +194,58 @@ def test_a_table_that_lacks_a_season_year_is_not_kept(tmp_path, capsys):
     assert _kept(f, _Spark(props=props, years=(2023,)), seasons=(2022, 2023)) is None  # 2022 is new: fetch the file again
     assert "[2022]" in capsys.readouterr().out
     assert _kept(f, _Spark(props=props, years=(2018, 2022, 2023)), seasons=(2023,)) is not None  # extra years are fine
+
+
+def test_a_season_that_is_not_published_yet_does_not_refetch_the_file(tmp_path, capsys):
+    f = _staged(tmp_path, 10)
+    props = {"gbx.source_name": "qs.crops_20261101.txt.gz", "gbx.source_bytes": "10"}
+    # 2099 yields come out in February 2100, so the file staged today cannot hold them
+    assert _kept(f, _Spark(props=props, years=(2023, 2024)), seasons=(2024, 2099)) == ("qs.crops_20261101.txt.gz", 10)
+    assert capsys.readouterr().out == ""
+
+
+def test_a_pending_season_that_was_published_after_the_file_was_staged_refetches_it(tmp_path, capsys):
+    f = _staged(tmp_path, 10)
+    stamp = dt.datetime(2020, 6, 1).timestamp()
+    os.utime(f, (stamp, stamp))  # staged in June 2020; the 2020 county yields came out in February 2021
+    props = {"gbx.source_name": "qs.crops_20200601.txt.gz", "gbx.source_bytes": "10"}
+    assert _kept(f, _Spark(props=props, years=(2019,)), seasons=(2019, 2020)) is None
+    assert "[2020]" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("year, staged, today, due", [
+    (2025, dt.date(2025, 12, 1), dt.date(2026, 3, 1), True),    # staged before the release, checked after it
+    (2025, dt.date(2026, 2, 1), dt.date(2026, 3, 1), False),    # staged on the release day: the file has it
+    (2025, dt.date(2025, 12, 1), dt.date(2026, 1, 31), False),  # not released yet
+    (2025, dt.date(2026, 2, 1), dt.date(2026, 2, 1), False),
+    (2025, dt.date(2025, 12, 1), dt.date(2026, 2, 1), True),    # the release day itself
+])
+def test_a_season_is_due_once_its_release_day_has_passed_since_the_file_was_staged(year, staged, today, due):
+    release_due = _namespace("def nass_release_due", ("nass_release_due",), dt=dt)["nass_release_due"]
+    assert release_due(year, staged, today) is due
+
+
+# ---- nass_published (config_nb) ----------------------------------------------------------------------------------
+
+
+def test_every_season_with_yields_is_published():
+    assert _nass_published()([2023, 2024, 2025], {2018, 2023, 2024, 2025}) == ([2023, 2024, 2025], [])
+
+
+def test_a_trailing_season_with_no_yields_is_pending():
+    assert _nass_published()([2023, 2024, 2025, 2026], {2023, 2024, 2025}) == ([2023, 2024, 2025], [2026])
+    assert _nass_published()([2026], {2023, 2024, 2025}) == ([], [2026])
+
+
+def test_a_season_missing_before_the_latest_year_is_an_error():
+    with pytest.raises(ValueError, match=r"\[2024\]"):
+        _nass_published()([2023, 2024, 2025], {2023, 2025})
+    with pytest.raises(ValueError, match=r"\[2024\]"):
+        _nass_published()([2024, 2026], {2023, 2025})  # a gap, even with a pending year after it
+
+
+def test_an_empty_table_publishes_nothing():
+    assert _nass_published()([2023, 2024], set()) == ([], [2023, 2024])
 
 
 # ---- nass_year_looks_right ---------------------------------------------------------------------------------------

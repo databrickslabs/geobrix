@@ -1,0 +1,364 @@
+"""The on-the-fly field scores: the SQL builders of `07_score_on_the_fly` (cells 5, 7, 11, 13 and 18) and `config_nb` (cell 11) as
+pure functions, and the assembly of one score flow.
+
+Each builder keeps the name and the arguments of the notebook function it ports; what the notebook reads from a global
+(`SETBACK_M`, `EDGE_WEIGHT_D_M`, `FIELD_H3_RES`, `FANOUT`, `GRID_COVERAGE`) is a keyword argument here, defaulting to the
+notebook's value. `tests/test_fields_scores_parity.py` runs the notebook's own cells and compares the SQL.
+
+What differs by design: the notebook keeps its geometry, band-cell and link tables, scores a resolution at a time into staged
+tables and writes one score table. A pipeline score flow is a run-once batch append of ONE scored pair, `(dataset, attribute,
+season)`, so the same builders feed private temp views named for the pair (`_otf_<kind>_<pair>`), and the flow is the notebook's
+`final_sql` of that pair. A flow reads `field_polys` of its season and the `h3_dataset_measures` rows of its pair, both as batch.
+The pair's resolution is the one the layer holds for it (`pair_resolution`), the only value read from data when a flow is built.
+
+NDVI is two pairs, one for each HLS sensor, and the mean of their August scenes (`ndvi_aug_mean`) is the notebook's `final_sql` over
+both: it has a flow of its own, `mean_rows="only"`, and the sensor flows leave those rows out (`mean_rows="exclude"`).
+`mean_rows="all"` is the notebook's result.
+"""
+from _layer import ATTRIBUTES, FANOUT, GRID_COVERAGE, HLS_DATASETS
+
+# config_nb cell 3 settings the scores read; a run's own values arrive as keyword arguments.
+SETBACK_M = 10
+EDGE_WEIGHT_D_M = 30
+FIELD_H3_RES = 13
+LINK_K = 1  # k-ring of candidate dataset cells for a field cell that straddles (k = 1 holds every one)
+# NB07 cell 18: the band is filled by cell centres, so a season's band total may differ by this much, or by four standard errors.
+BAND_K, BAND_TOTAL_REL = 2.1, 1e-4
+
+SCORES_TABLE = "h3_field_scores_otf"
+FIELDS_TABLE = "field_polys"
+MEASURES_TABLE = "h3_dataset_measures"
+NDVI_ATTR = "ndvi"  # what the layer writes for an HLS dataset (`hls_measures`)
+ANOMALY_ATTR = "precip_anom_mm"  # what the layer writes for the precipitation anomaly (`precip_anomaly`)
+NDVI_MEAN_ATTR = "ndvi_aug_mean"  # NB07 `final_sql`: the mean of a field's August scenes
+NDVI_MEAN_DATASET = "hls"
+
+
+# ---- NB07 cell 5: the inset of each field polygon ------------------------------------------------------------------------
+
+def polygons(x):
+    """SQL for the polygon parts of the geometry column x (a collection loses its points and lines)."""
+    return (f"CASE WHEN st_isempty({x}) OR st_geometrytype({x}) <> 'ST_GeometryCollection' THEN {x} "
+            f"ELSE st_collect(filter(st_dump({x}), g -> st_dimension(g) = 2)) END")
+
+
+def in_seasons(seasons, lead=" AND", alias=""):
+    """The SQL `<lead> <alias>season IN (...)` for a list of seasons, or nothing for None (every season)."""
+    if seasons is None:
+        return ""
+    ids = ", ".join(str(int(s)) for s in seasons)
+    return f"{lead} {alias}season IN ({ids})" if ids else f"{lead} false"
+
+
+def geom_sql(fields, seasons=None, *, setback_m=SETBACK_M, edge_weight_d_m=EDGE_WEIGHT_D_M, field_h3_res=FIELD_H3_RES, fanout=FANOUT):
+    """One row per field and season of `seasons` (default every one).
+    The columns are the polygon (EPSG:5070), a13, the setback area, and the interior and band as valid lon/lat WKB."""
+    return f"""
+  WITH s AS (SELECT /*+ REPARTITION({fanout}, field_id) */ field_id, season, st_transform(st_makevalid(field_poly), 5070) AS p
+             FROM {fields} WHERE field_poly IS NOT NULL{in_seasons(seasons)}),
+  b AS (SELECT field_id, season, p, st_buffer(p, -{setback_m}) AS setback0, st_buffer(p, -{edge_weight_d_m}) AS interior0,
+               st_transform(st_centroid(p), 4326) AS c FROM s),
+  d AS (SELECT field_id, season, p, c, {polygons('setback0')} AS setback, {polygons('interior0')} AS interior FROM b),
+  e AS (SELECT *, st_difference(setback, interior) AS band0 FROM d),
+  f AS (SELECT *, {polygons('band0')} AS band FROM e),
+  -- The transform can make a valid inset cross itself, so repair it in lon/lat and keep the polygon parts.
+  g AS (SELECT *, st_makevalid(st_transform(interior, 4326)) AS interior_ll0, st_makevalid(st_transform(band, 4326)) AS band_ll0 FROM f),
+  h AS (SELECT *, {polygons('interior_ll0')} AS interior_ll, {polygons('band_ll0')} AS band_ll FROM g)
+  SELECT field_id, season, p,
+         st_area(st_transform(st_setsrid(st_geomfromwkb(h3_boundaryaswkb(h3_longlatash3(st_x(c), st_y(c), {field_h3_res}))), 4326), 5070)) AS a13,
+         st_area(setback) AS setback_m2, st_isempty(setback) AS setback_empty, st_isempty(interior) AS interior_empty,
+         st_numgeometries(interior) AS interior_parts,
+         st_asbinary(interior_ll) AS interior_4326, st_asbinary(band_ll) AS band_4326
+  FROM h"""
+
+
+# ---- NB07 cell 7: the band's res-13 cells ----------------------------------------------------------------------------------
+
+def band_cells_sql(geom_table, seasons=None, *, edge_weight_d_m=EDGE_WEIGHT_D_M, field_h3_res=FIELD_H3_RES, fanout=FANOUT):
+    """The band's res-13 cells with their edge weight (one row per field, season and cell), for `seasons` (default every one)."""
+    return f"""
+  SELECT g.field_id, g.season, {field_h3_res} AS field_h3_res, c.cell AS field_h3_cellid,
+         least(1.0D, st_distance(st_transform(st_setsrid(st_geomfromwkb(h3_centeraswkb(c.cell)), 4326), 5070),
+                                 st_boundary(g.p)) / {float(edge_weight_d_m)}) AS w
+  FROM (SELECT /*+ REPARTITION({fanout}, field_id) */ * FROM {geom_table} WHERE NOT setback_empty{in_seasons(seasons)}) g
+  LATERAL VIEW OUTER explode(h3_polyfillash3(g.band_4326, {field_h3_res})) c AS cell
+  WHERE c.cell IS NOT NULL"""
+
+
+def band_cells_for_links(bands, resolutions="SELECT DISTINCT attr_h3_res FROM dataset_resolutions", seasons=None):
+    """The distinct band cells of `seasons` (default every one), once per dataset resolution: the input of links_sql and linked_cells."""
+    return f"""SELECT fc.*, r.attr_h3_res FROM (SELECT DISTINCT field_h3_cellid, field_h3_res FROM {bands}{in_seasons(seasons, " WHERE")}) fc
+               CROSS JOIN ({resolutions}) r"""
+
+
+# ---- config_nb cell 11: the links of a field cell to the dataset cells that hold it --------------------------------------
+
+def links_sql(cells_sql, k):
+    """Links of the field cells in cells_sql (field_h3_cellid, field_h3_res, attr_h3_res): one 100% link where the
+    logical parent holds the cell, else an exact overlap with each cell of the parent's k-ring."""
+    return f"""
+  WITH p AS (SELECT c.*, h3_toparent(c.field_h3_cellid, c.attr_h3_res) AS parent,
+                    st_setsrid(st_geomfromwkb(h3_boundaryaswkb(c.field_h3_cellid)), 4326) AS hc
+             FROM ({cells_sql}) c),
+  s AS (SELECT p.*, st_contains(st_setsrid(st_geomfromwkb(h3_boundaryaswkb(parent)), 4326), hc) AS simple FROM p),
+  x AS (SELECT s.field_h3_cellid, s.field_h3_res, s.attr_h3_res, k AS attr_h3_cellid, st_transform(s.hc, 5070) AS hc_m,
+               st_transform(st_setsrid(st_geomfromwkb(h3_boundaryaswkb(k)), 4326), 5070) AS hs_m
+        FROM s LATERAL VIEW explode(h3_kring(s.parent, {k})) e AS k WHERE NOT s.simple),
+  -- The overlap is cut in EPSG:5070, so the pieces of a field cell tile it there and their areas sum to its area.
+  -- An OUTER generator output is computed once per pair (a WHERE on the expression, or the filter Spark infers for
+  -- a plain generator, would compute it again).
+  o AS (SELECT x.field_h3_cellid, x.field_h3_res, x.attr_h3_res, x.attr_h3_cellid, perc
+        FROM x LATERAL VIEW OUTER explode(array(100.0D * st_area(st_intersection(hs_m, hc_m)) / st_area(hc_m))) v AS perc
+        WHERE st_intersects(hs_m, hc_m))
+  SELECT field_h3_cellid, field_h3_res, attr_h3_res, parent AS attr_h3_cellid, 100.0D AS field_attr_perc,
+         false AS is_straddle FROM s WHERE simple
+  UNION ALL
+  SELECT field_h3_cellid, field_h3_res, attr_h3_res, attr_h3_cellid, perc AS field_attr_perc, true AS is_straddle
+  FROM o WHERE perc > 0"""
+
+
+def linked_sql(cells_sql, k, links=links_sql):
+    """The SQL of config_nb `linked_cells`, as one lazy query. `linked_cells` runs its steps eagerly (it collects the cells that miss
+    100 and the cells that a wider ring repairs) and prints its checks; a flow cannot run an action when it is built, so the same steps
+    are CTEs: the k-ring cut (`k`), the field cells whose shares do not sum to 100, those cut again against the ring one step wider,
+    the true misses (a share gained there) replaced by the wider rows, and each straddler's shares rescaled to 100."""
+    base = "field_h3_cellid, field_h3_res, attr_h3_res, attr_h3_cellid, field_attr_perc, is_straddle"
+    return f"""
+  WITH lk_raw AS ({links(cells_sql, k)}),
+  lk_raw_sum AS (SELECT field_h3_cellid, attr_h3_res, sum(field_attr_perc) AS raw_sum FROM lk_raw GROUP BY 1, 2),
+  -- Field cells whose shares do not sum to 100 (or that got no link), cut again against the ring one step wider: a
+  -- share gained there is a true miss, and the wider rows replace that cell's rows.
+  lk_off AS (SELECT c.field_h3_cellid, c.field_h3_res, c.attr_h3_res, coalesce(l.raw_sum, 0.0D) AS raw_sum FROM ({cells_sql}) c
+             LEFT JOIN lk_raw_sum l ON l.field_h3_cellid = c.field_h3_cellid AND l.attr_h3_res = c.attr_h3_res
+             WHERE abs(coalesce(l.raw_sum, 0.0D) - 100) > 1e-6),
+  lk_wide AS ({links("SELECT field_h3_cellid, field_h3_res, attr_h3_res FROM lk_off", k + 1)}),
+  lk_wide_sum AS (SELECT field_h3_cellid, attr_h3_res, sum(field_attr_perc) AS wide_sum FROM lk_wide GROUP BY 1, 2),
+  lk_miss AS (SELECT o.field_h3_cellid, o.attr_h3_res FROM lk_off o
+              LEFT JOIN lk_wide_sum w ON w.field_h3_cellid = o.field_h3_cellid AND w.attr_h3_res = o.attr_h3_res
+              WHERE coalesce(w.wide_sum, 0.0D) - o.raw_sum > 1e-9),
+  lk_fixed AS (
+    SELECT {base} FROM lk_raw LEFT ANTI JOIN lk_miss USING (field_h3_cellid, attr_h3_res)
+    UNION ALL
+    SELECT {base} FROM lk_wide LEFT SEMI JOIN lk_miss USING (field_h3_cellid, attr_h3_res))
+  -- The remaining gap is H3's: rescale each straddler's shares to sum to 100.
+  SELECT field_h3_cellid, field_h3_res, attr_h3_res, attr_h3_cellid,
+         CASE WHEN is_straddle
+              THEN field_attr_perc * 100.0D / sum(field_attr_perc) OVER (PARTITION BY field_h3_cellid, attr_h3_res)
+              ELSE field_attr_perc END AS field_attr_perc,
+         is_straddle
+  FROM lk_fixed"""
+
+
+# ---- NB07 cell 11: the score of each dataset resolution ------------------------------------------------------------------
+
+def interior_sql(geom_table, r, planar=False, seasons=None, *, fanout=FANOUT):
+    """The interior's chips at resolution r: one row per field, season and dataset cell, with area weight a and w = 1.
+    With planar=True each row also has a_deg, the chip's area in lon/lat degrees (the checks use it). `seasons` limits it
+    to those seasons (default every one)."""
+    a_deg = ", st_area(st_geomfromwkb(CASE WHEN t.core THEN h3_boundaryaswkb(t.cellid) ELSE t.chip END)) AS a_deg" if planar else ""
+    return f"""
+  SELECT g.field_id, g.season, t.cellid AS attr_h3_cellid,
+         CASE WHEN t.core THEN st_area(st_transform(st_setsrid(st_geomfromwkb(h3_boundaryaswkb(t.cellid)), 4326), 5070))
+              ELSE st_area(st_transform(st_setsrid(st_geomfromwkb(t.chip), 4326), 5070)) END / g.a13 AS a,
+         1.0D AS w{a_deg}
+  FROM (SELECT /*+ REPARTITION({fanout}, field_id) */ * FROM {geom_table} WHERE NOT interior_empty{in_seasons(seasons)}) g
+  LATERAL VIEW OUTER inline(h3_tessellateaswkb(g.interior_4326, {r})) t
+  WHERE t.cellid IS NOT NULL"""
+
+
+def score_res_sql(r, geom_table, bands_table, links_table, measures, universe_view, sparse=None, seasons=None, *, fanout=FANOUT,
+                  grid_coverage=None):
+    """The scores of every dataset at resolution r, per field, season, dataset, attribute and date. A sparse dataset
+    (GRID_COVERAGE, as HLS) keeps no row for a field and date with no value, as NB05. `seasons` limits it to those seasons."""
+    coverage = GRID_COVERAGE if grid_coverage is None else grid_coverage
+    sparse = [d for d, c in coverage.items() if c == "sparse"] if sparse is None else list(sparse)
+    sparse_sql = ", ".join(f"'{d}'" for d in sparse) or "''"
+    return f"""
+  WITH u AS (SELECT dataset, attr_name, collect_date FROM {universe_view} WHERE attr_h3_res = {r}),
+  ji AS (SELECT /*+ BROADCAST(u) */ i.field_id, i.season, u.dataset, u.attr_name, u.collect_date, 'interior' AS part, i.a, i.w,
+                m.attr_measure AS v, m.attr_h3_cellid IS NOT NULL AS has_m
+         FROM ({interior_sql(geom_table, r, seasons=seasons, fanout=fanout)}) i JOIN u ON year(u.collect_date) = i.season
+         LEFT JOIN {measures} m ON m.attr_h3_res = {r} AND m.attr_h3_cellid = i.attr_h3_cellid AND m.dataset = u.dataset
+                               AND m.attr_name = u.attr_name AND m.collect_date = u.collect_date),
+  jb AS (SELECT b.field_id, b.season, m.dataset, m.attr_name, m.collect_date, 'band' AS part, 1.0D AS a, b.w,
+                try_divide(sum(l.field_attr_perc * m.attr_measure), sum(l.field_attr_perc)) AS v, true AS has_m
+         FROM {bands_table} b
+         JOIN {links_table} l ON l.field_h3_cellid = b.field_h3_cellid AND l.attr_h3_res = {r}
+         JOIN {measures} m ON m.attr_h3_res = {r} AND m.attr_h3_cellid = l.attr_h3_cellid AND year(m.collect_date) = b.season
+         WHERE m.attr_measure IS NOT NULL{in_seasons(seasons, alias='b.')}
+         GROUP BY b.field_id, b.season, b.field_h3_cellid, b.w, m.dataset, m.attr_name, m.collect_date),
+  n AS (SELECT field_id, season, count(*) AS n_band FROM {bands_table}{in_seasons(seasons, ' WHERE')} GROUP BY 1, 2),
+  j AS (SELECT * FROM ji UNION ALL SELECT * FROM jb)
+  SELECT j.field_id, j.season, j.dataset, j.collect_date, j.attr_name,
+         try_divide(sum(CASE WHEN v IS NOT NULL THEN a * v END), sum(CASE WHEN v IS NOT NULL THEN a END)) AS score_unweighted,
+         try_divide(sum(CASE WHEN v IS NOT NULL THEN w * a * v END), sum(CASE WHEN v IS NOT NULL THEN w * a END)) AS score_edge_weighted,
+         coalesce(CAST(round(sum(CASE WHEN v IS NOT NULL THEN a END)) AS BIGINT), 0) AS n_cells,
+         coalesce(sum(CASE WHEN v IS NOT NULL THEN a END), 0.0D)
+           / (coalesce(sum(CASE WHEN part = 'interior' THEN a END), 0.0D) + coalesce(max(n.n_band), 0)) AS valid_cell_frac,
+         coalesce(CAST(round(sum(CASE WHEN v IS NOT NULL AND part = 'interior' THEN a END)) AS BIGINT), 0) AS n_interior_cells,
+         coalesce(CAST(round(sum(CASE WHEN v IS NOT NULL AND part = 'band' THEN a END)) AS BIGINT), 0) AS n_band_cells
+  FROM j LEFT JOIN n ON n.field_id = j.field_id AND n.season = j.season
+  GROUP BY j.field_id, j.season, j.dataset, j.collect_date, j.attr_name
+  HAVING count(v) > 0 OR (j.dataset NOT IN ({sparse_sql}) AND max(CAST(has_m AS INT)) = 1)"""
+
+
+# ---- NB07 cell 13: the blended columns ----------------------------------------------------------------------------------
+
+def final_sql(parts, geom_table, bands_table, universe_view, seasons=None):
+    """NB05's blended columns: the staged scores, the NDVI August mean, and NULL rows for fields with nothing left.
+    `seasons` limits the NULL rows to those seasons; the staged scores hold only the seasons they were built for."""
+    stacked = " UNION ALL ".join(f"SELECT * FROM {p}" for p in parts)
+    return f"""
+  WITH s AS ({stacked}),
+  ndvi AS (
+    SELECT field_id, season, 'hls' AS dataset, make_date(season, 8, 1) AS collect_date, 'ndvi_aug_mean' AS attr_name,
+           avg(score_unweighted) AS score_unweighted, avg(score_edge_weighted) AS score_edge_weighted,
+           count(score_unweighted) AS n_cells,
+           avg(CASE WHEN score_unweighted IS NOT NULL THEN valid_cell_frac END) AS valid_cell_frac,
+           CAST(round(avg(n_interior_cells)) AS BIGINT) AS n_interior_cells, CAST(round(avg(n_band_cells)) AS BIGINT) AS n_band_cells
+    FROM s WHERE attr_name = 'ndvi' GROUP BY field_id, season),
+  gone AS (SELECT g.field_id, g.season FROM {geom_table} g
+           LEFT ANTI JOIN (SELECT DISTINCT field_id, season FROM {bands_table}) b ON b.field_id = g.field_id AND b.season = g.season
+           WHERE g.interior_empty{in_seasons(seasons, alias='g.')}),
+  u AS (SELECT DISTINCT dataset, attr_name, collect_date FROM {universe_view}),
+  empty AS (
+    SELECT gone.field_id, gone.season, u.dataset, u.collect_date, u.attr_name FROM gone JOIN u ON year(u.collect_date) = gone.season
+    UNION ALL
+    SELECT DISTINCT gone.field_id, gone.season, 'hls', make_date(gone.season, 8, 1), 'ndvi_aug_mean'
+    FROM gone JOIN u ON year(u.collect_date) = gone.season WHERE u.attr_name = 'ndvi'),
+  nulls AS (SELECT field_id, season, dataset, collect_date, attr_name, CAST(NULL AS DOUBLE) AS score_unweighted,
+                   CAST(NULL AS DOUBLE) AS score_edge_weighted, CAST(0 AS BIGINT) AS n_cells, 0.0D AS valid_cell_frac,
+                   CAST(0 AS BIGINT) AS n_interior_cells, CAST(0 AS BIGINT) AS n_band_cells FROM empty)
+  SELECT *, 'otf' AS method FROM (SELECT * FROM s UNION ALL SELECT * FROM ndvi UNION ALL SELECT * FROM nulls)"""
+
+
+# ---- NB07 cell 18: the band total of a season --------------------------------------------------------------------------
+
+def area_5070(wkb_sql):
+    return f"st_area(st_transform(st_setsrid(st_geomfromwkb({wkb_sql}), 4326), 5070))"
+
+
+def band_totals_sql(geom_table, bands_table, seasons):
+    """Per field of `seasons`: the band cells it has (`total`) and `area(band) / a13` (`expected`), and the band's perimeter over
+    the cell width, for the fields that have a band (the notebook's `band_w`)."""
+    return f"""
+  SELECT g.field_id, g.season, coalesce(b.nb, 0) AS total, {area_5070('g.band_4326')} / g.a13 AS expected,
+         st_perimeter(st_transform(st_setsrid(st_geomfromwkb(g.band_4326), 4326), 5070)) / sqrt(g.a13) AS l_over_w
+  FROM {geom_table} g LEFT JOIN (SELECT field_id, season, count(*) AS nb FROM {bands_table}{in_seasons(seasons, " WHERE")} GROUP BY 1, 2) b
+    ON b.field_id = g.field_id AND b.season = g.season
+  WHERE NOT g.setback_empty AND g.band_4326 IS NOT NULL{in_seasons(seasons, alias="g.")}"""
+
+
+def band_check_sql(totals_sql, floor=BAND_TOTAL_REL):
+    """One row per season of `totals_sql` (`season`, `total`, `expected`): the band cells total against area(band) / a13, and
+    `ok` when they agree within `floor` or within four standard errors of the season's field count, whichever is larger (the
+    notebook's `tol = max(BAND_TOTAL_REL, 4 * sd / sqrt(n) / mean)`; a season of one field has no sd and takes the floor)."""
+    return f"""
+  WITH t AS ({totals_sql}),
+  a AS (SELECT season, count(*) AS n_fields, abs(try_divide(sum(total), sum(expected)) - 1) AS off,
+               greatest({float(floor)}D, try_divide(try_divide(4 * stddev_samp(total - expected), sqrt(count(*))), avg(expected))) AS tol
+        FROM t GROUP BY season)
+  SELECT season, n_fields, off, tol, off <= tol AS ok FROM a"""
+
+
+# ---- the scored pairs and one flow -----------------------------------------------------------------------------------------
+
+def part_attributes(part):
+    """The `(dataset, attribute)` pairs a part of the layer holds, as `h3_dataset_measures` names them: the layer's `ATTRIBUTES` for
+    a part with tiles of its own, the anomaly and NDVI for the two parts the layer builds from other rows or from HLS scenes."""
+    if part == "precip_anomaly":
+        return [(part, ANOMALY_ATTR)]
+    if part in HLS_DATASETS:
+        return [(part, NDVI_ATTR)]
+    return list(dict.fromkeys((ds, attr) for _, ds, attr, *_ in ATTRIBUTES if ds == part))
+
+
+def parts_by_season(parts):
+    """`{season: [dataset, ...]}` of the marked parts `<dataset>@<season>` (sorted); a marker that is not a part of the layer is left out."""
+    from _fields import season_of_part
+
+    out = {}
+    for part in sorted(parts):
+        season = season_of_part(part)
+        if season is not None:
+            out.setdefault(season, []).append(part.rpartition("@")[0])
+    return out
+
+
+def scored_pairs(parts):
+    """The `(dataset, attribute, season)` triples the marked parts hold, sorted: the unit of a score flow (NB07's
+    `gbx.scored_pairs`)."""
+    return sorted((ds, attr, season) for season, datasets in parts_by_season(parts).items() for part in datasets
+                  for ds, attr in part_attributes(part))
+
+
+def mean_pairs(parts):
+    """`{season: [(hls dataset, 'ndvi'), ...]}` for each season with an HLS part: what the August mean of that season averages."""
+    return {season: [(d, NDVI_ATTR) for d in datasets if d in HLS_DATASETS]
+            for season, datasets in parts_by_season(parts).items() if any(d in HLS_DATASETS for d in datasets)}
+
+
+def score_tag(dataset, attr, season):
+    """The stem of one pair: its flow is `score_<tag>`, its temp views `_otf_<kind>_<tag>`."""
+    return f"{dataset}_{attr}_{season}"
+
+
+def pairs_filter(pairs):
+    return " OR ".join(f"(dataset = '{d}' AND attr_name = '{a}')" for d, a in pairs)
+
+
+def pair_resolution(spark, pairs, season):
+    """The one H3 resolution the layer holds for `pairs` in `season`. A pair is scored at the resolution its dataset was gridded at;
+    the layer's check keeps one resolution for each dataset."""
+    rows = (spark.read.table(MEASURES_TABLE).where(f"({pairs_filter(pairs)}) AND year(collect_date) = {int(season)}")
+            .select("attr_h3_res").distinct().collect())
+    res = sorted({int(r["attr_h3_res"]) for r in rows})
+    what = ", ".join(f"{d} {a}" for d, a in pairs)
+    if not res:
+        raise ValueError(f"{what} in {season}: {MEASURES_TABLE} has no rows for it, so there is no resolution to score at. "
+                         "Fix: update the pipeline once the layer's flow for this part has written its rows.")
+    if len(res) > 1:
+        raise ValueError(f"{what} in {season}: {MEASURES_TABLE} holds more than one H3 resolution for it ({res}), so one score cannot "
+                         "cover them. Fix: regrid the part at one resolution.")
+    return res[0]
+
+
+def season_scores(spark, c, pairs, season, tag, mean_rows="all", resolution=None):
+    """The score rows of `pairs` (a list of `(dataset, attribute)`) in `season`, in the columns of `h3_field_scores_otf`.
+    `c` holds `setback_m`, `edge_weight_d_m` and `field_h3_res`; `tag` names this flow's temp views. `mean_rows` keeps the
+    `ndvi_aug_mean` rows of NB07's `final_sql` ('all'), leaves them out ('exclude') or keeps only them ('only')."""
+    ids = [int(season)]
+    kw = {"setback_m": c["setback_m"], "edge_weight_d_m": c["edge_weight_d_m"], "field_h3_res": c["field_h3_res"], "fanout": FANOUT}
+    res = resolution if resolution is not None else pair_resolution(spark, pairs, season)
+
+    def view(kind):
+        return f"_otf_{kind}_{tag}"
+
+    spark.read.table(FIELDS_TABLE).where(f"season = {ids[0]}").createOrReplaceTempView(view("fields"))
+    spark.read.table(MEASURES_TABLE).where(f"({pairs_filter(pairs)}) AND year(collect_date) = {ids[0]}").createOrReplaceTempView(view("measures"))
+    spark.sql(f"SELECT DISTINCT dataset, attr_name, collect_date, attr_h3_res FROM {view('measures')}").createOrReplaceTempView(view("universe"))
+    spark.sql(geom_sql(view("fields"), ids, **kw)).createOrReplaceTempView(view("geom"))
+    spark.sql(band_cells_sql(view("geom"), ids, **{k: v for k, v in kw.items() if k != "setback_m"})).createOrReplaceTempView(view("bands"))
+    cells = band_cells_for_links(view("bands"), f"SELECT DISTINCT attr_h3_res FROM {view('universe')}", seasons=ids)
+    (spark.sql(linked_sql(cells, LINK_K)).repartition(FANOUT, "attr_h3_res", "field_h3_cellid").createOrReplaceTempView(view("links")))
+    (spark.sql(score_res_sql(res, view("geom"), view("bands"), view("links"), view("measures"), view("universe"), seasons=ids, fanout=FANOUT))
+     .repartition(FANOUT, "field_id").createOrReplaceTempView(view("scores")))
+    final = final_sql([view("scores")], view("geom"), view("bands"), view("universe"), ids)
+    if mean_rows != "all":
+        op = "=" if mean_rows == "only" else "<>"
+        final = f"SELECT * FROM ({final}) WHERE attr_name {op} '{NDVI_MEAN_ATTR}'"
+    return spark.sql(final).repartition(FANOUT, "field_id")
+
+
+def band_check_df(spark, c, seasons):
+    """The `scores_band_check` frame: the band total of each of `seasons`, against `area(band) / a13`, over the geometry of
+    the fields and their band cells (the same builders as a score flow, for every field of the season)."""
+    from _fields import or_placeholder
+
+    ids, empty = or_placeholder(seasons)
+    kw = {"setback_m": c["setback_m"], "edge_weight_d_m": c["edge_weight_d_m"], "field_h3_res": c["field_h3_res"], "fanout": FANOUT}
+    spark.read.table(FIELDS_TABLE).where(f"season IN ({', '.join(str(int(s)) for s in ids)})").createOrReplaceTempView("_otf_fields_check")
+    spark.sql(geom_sql("_otf_fields_check", ids, **kw)).createOrReplaceTempView("_otf_geom_check")
+    spark.sql(band_cells_sql("_otf_geom_check", ids, **{k: v for k, v in kw.items() if k != "setback_m"})).createOrReplaceTempView("_otf_bands_check")
+    out = spark.sql(band_check_sql(band_totals_sql("_otf_geom_check", "_otf_bands_check", ids)))
+    return out.limit(0) if empty else out

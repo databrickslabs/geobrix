@@ -206,10 +206,14 @@ resources:
           notebook_task:
             notebook_path: ./validate/validate_h3px_lf.ipynb
             # The notebook's widgets default to geospatial_docs; pass the bundle's own so an
-            # override that repoints the catalog validates its tables.
+            # override that repoints the catalog validates its tables. raw_dir lets it find the
+            # staged markers of a run that shares another raw folder.
             base_parameters:
               catalog: ${var.catalog}
               schema: ${var.schema}
+              forecast_season: ${var.forecast_season}
+              volume: ${var.volume}
+              raw_dir: ${var.raw_dir}
               warehouse_id: ${var.warehouse_id}
           environment_key: h3px_env
       environments:

@@ -31,6 +31,7 @@ from _scores import SCORES_TABLE, band_check_df, mean_pairs, pair_resolution, sc
     name="field_polys",
     comment="The corn polys of each built season, one row per field and season (a season past the CSB takes its rotation proxy's polys)",
     cluster_by=["field_id"],
+    table_properties={"pipelines.reset.allowed": "false"},  # upstream of the scores table, which cannot be reset
 )
 def field_polys():
     spark = SparkSession.getActiveSession()

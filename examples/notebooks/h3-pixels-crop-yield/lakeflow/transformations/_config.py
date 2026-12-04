@@ -198,8 +198,39 @@ def staged_part_info(raw):
     return out
 
 
-def register_gbx(spark):
-    """Install the gbx_* SQL functions and the *_gbx readers (call inside a dataset function)."""
+# What a pipeline plan can reach. Registering the whole library takes about 10 s a call on Serverless (about 19 s the first), and every
+# dataset function registers (a name resolves only in the flow that registered it), so a pipeline registers only these.
+# The raster functions of the pipeline's own SQL (`_layer`: retile, rastertogrid_partial, fromfile, mapalgebra, derivedband,
+# frombands, clip; `_fit`, run by land: h3_fitresolution, numbands), and those of the library calls it makes:
+# StageIvDownloader.read selects getsubdataset(fromcontent(content)). No name is built at run time.
+PIPELINE_FUNCTIONS = (
+    "gbx_rst_clip",
+    "gbx_rst_derivedband",
+    "gbx_rst_frombands",
+    "gbx_rst_fromcontent",
+    "gbx_rst_fromfile",
+    "gbx_rst_getsubdataset",
+    "gbx_rst_h3_fitresolution",
+    "gbx_rst_h3_rastertogrid_partial",
+    "gbx_rst_mapalgebra",
+    "gbx_rst_numbands",
+    "gbx_rst_retile",
+)
+# The readers the pipeline uses: netcdf_gbx (read_paths over the inventories), gpkg_gbx (CsbDownloader.read), shapefile_gbx (the
+# Census counties).
+PIPELINE_SOURCES = ("netcdf_gbx", "gpkg_gbx", "shapefile_gbx")
+
+
+def register_gbx(spark, only=None, full=False):
+    """Install the gbx_* SQL functions and the *_gbx readers a pipeline plan uses (call inside a dataset function): `only` names
+    others to register instead of `PIPELINE_FUNCTIONS`. `full=True` registers everything, for the tasks that run once (land,
+    tiles), which may reach any function."""
     from databricks.labs import gbx
 
-    gbx.register(spark)
+    if full:
+        gbx.register(spark)
+        return
+    gbx.register(spark, only=PIPELINE_FUNCTIONS if only is None else only)
+    from databricks.labs.gbx import manager
+
+    manager.register_sources(spark, only=PIPELINE_SOURCES)

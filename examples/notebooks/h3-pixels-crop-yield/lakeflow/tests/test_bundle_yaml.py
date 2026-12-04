@@ -205,3 +205,27 @@ def test_the_eager_measuring_is_in_fit_and_no_pipeline_file_imports_it():
 def test_no_job_task_retries_on_its_own():
     """A failed task stops the run: Serverless would otherwise run a failed task again."""
     assert [t["task_key"] for t in JOB["tasks"] if t.get("max_retries") != 0] == []
+
+
+# ---- tables upstream of a table that cannot be reset cannot be reset either --------------------------------------------------
+
+def _table_properties(tree, name):
+    """The `table_properties` of the dataset `name` (a decorator keyword: a dict, or a module-level name of one)."""
+    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef)):
+        for d in fn.decorator_list:
+            if isinstance(d, ast.Call) and any(k.arg == "name" and ast.literal_eval(k.value) == name for k in d.keywords):
+                kw = next((k.value for k in d.keywords if k.arg == "table_properties"), None)
+                if isinstance(kw, ast.Name):
+                    return _constant(tree, kw.id)
+                return None if kw is None else ast.literal_eval(kw)
+    raise AssertionError(f"{name} is not declared")
+
+
+@pytest.mark.parametrize("path,names", [
+    ("bronze_inventory.py", ["inv_stage4", "inv_gridmet", "inv_grace", "inv_hls", "inv_normals", "csb_fields_raw"]),
+    ("silver_fields_scores.py", ["field_polys"]),
+])
+def test_what_the_non_resettable_tables_read_cannot_be_reset(path, names):
+    tree = ast.parse((LAKEFLOW / "transformations" / path).read_text())
+    for name in names:
+        assert _table_properties(tree, name) == {"pipelines.reset.allowed": "false"}, name

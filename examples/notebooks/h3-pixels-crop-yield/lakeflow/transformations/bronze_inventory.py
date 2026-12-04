@@ -15,6 +15,10 @@ from pyspark.sql import functions as F
 from _config import cfg, raw_dir, register_gbx, schema_loc
 from _downloads import (CSB_ZIP_URL, INVENTORY_SOURCES, NASS_DDL, collect_date_column, counties_paths, nass_paths, season_column)
 
+# `h3_dataset_measures` and `h3_field_scores_otf` cannot be reset (their flows run once), so what they read cannot be either:
+# a reset of an upstream table would leave them without their sources. The inventories and the CSB polys are such tables.
+NO_RESET = {"pipelines.reset.allowed": "false"}
+
 
 def _inventory(source):
     spark = SparkSession.getActiveSession()
@@ -36,32 +40,32 @@ def _inventory(source):
     )
 
 
-@dp.table(name="inv_stage4", comment="Staged Stage IV daily precipitation files (one row per file, no content)")
+@dp.table(table_properties=NO_RESET, name="inv_stage4", comment="Staged Stage IV daily precipitation files (one row per file, no content)")
 def inv_stage4():
     return _inventory("stage4")
 
 
-@dp.table(name="inv_gridmet", comment="Staged gridMET files: wind, maximum temperature, vapour pressure deficit (one row per file)")
+@dp.table(table_properties=NO_RESET, name="inv_gridmet", comment="Staged gridMET files: wind, maximum temperature, vapour pressure deficit (one row per file)")
 def inv_gridmet():
     return _inventory("gridmet")
 
 
-@dp.table(name="inv_grace", comment="Staged GRACE-DA weekly files (one row per file, no content)")
+@dp.table(table_properties=NO_RESET, name="inv_grace", comment="Staged GRACE-DA weekly files (one row per file, no content)")
 def inv_grace():
     return _inventory("grace")
 
 
-@dp.table(name="inv_hls", comment="Staged HLS red, NIR and Fmask files (one row per file, no content)")
+@dp.table(table_properties=NO_RESET, name="inv_hls", comment="Staged HLS red, NIR and Fmask files (one row per file, no content)")
 def inv_hls():
     return _inventory("hls")
 
 
-@dp.table(name="inv_normals", comment="Staged 2006-2020 precipitation normals (one row per file, no content)")
+@dp.table(table_properties=NO_RESET, name="inv_normals", comment="Staged 2006-2020 precipitation normals (one row per file, no content)")
 def inv_normals():
     return _inventory("normals")
 
 
-@dp.materialized_view(name="csb_fields_raw", comment="The Crop Sequence Boundaries polys of Iowa, as land staged them")
+@dp.materialized_view(table_properties=NO_RESET, name="csb_fields_raw", comment="The Crop Sequence Boundaries polys of Iowa, as land staged them")
 def csb_fields_raw():
     from databricks.labs.gbx.sample import CsbDownloader
 

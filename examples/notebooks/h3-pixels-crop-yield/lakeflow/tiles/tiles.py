@@ -145,7 +145,7 @@ def run_tiles(spark, c, client=None):
       SELECT p.field_id, st_transform(p.field_poly, 4326) AS g, round(y.pred_bu_ac, 1) AS pred_bu_ac
       FROM {preds} y JOIN {C.qualified(c, 'field_polys')} p USING (field_id, season)
       WHERE y.season = {map_season} AND y.pred_bu_ac IS NOT NULL""")
-    C.register_gbx(spark)
+    C.register_gbx(spark, full=True)
     write_field_archive(spark, map_fields, "pred_bu_ac", path, MIN_Z, MAX_Z, TILE_FEATURES)
     folder = os.path.dirname(path)
     for old in older_archives(os.listdir(folder), os.path.basename(path)):

@@ -480,7 +480,7 @@ def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists,
         import _fit
         import _layer as LY
 
-        C.register_gbx(spark)
+        C.register_gbx(spark, full=True)
         _fit.check_spread_key(spark, LY.FANOUT)
         describe = functools.partial(describe_part, spark, c, raw)
     for part in mark_staged(raw, D.recorded_downloads(spark, list(SEASONAL + UNSEASONED)), seasons, exists, describe=describe,

@@ -9,7 +9,7 @@ import TabItem from '@theme/TabItem';
 
 # H3 Pixels — Crop Yield Features
 
-Turn a corn-yield model's raster inputs into H3 features per field. The series puts six public datasets for Iowa on H3, each at a resolution fitted to its pixels. It then scores every field poly on res-13 cells and compares the result with the pixel under the field centroid. A seventh notebook gets the same scores without the field-cell tables, so it reaches all of Iowa. An eighth detects the field outlines from Sentinel-2 imagery and compares them with CSB. A ninth trains a county corn-yield model on USDA NASS yields and registers it in Unity Catalog. A tenth scores every Iowa field with that model and maps the result.
+Turn a corn-yield model's raster inputs into H3 features per field. The series puts six public datasets for Iowa on H3, each at a resolution fitted to its pixels. It then scores every field poly on res-13 cells and compares the result with the pixel under the field centroid. A seventh notebook gets the same scores without the field-cell tables, so it reaches all of Iowa. An eighth detects the field outlines from Sentinel-2 imagery and compares them with CSB. A ninth trains a walk-forward county corn-yield forecaster on USDA NASS yields and registers it in Unity Catalog. A tenth scores every Iowa field with that model, maps the result and forecasts 2026. The layer and the scores hold the seasons 2022 to 2026, added one at a time. See [Seasons](#seasons).
 
 :::note Minimum GeoBrix version
 GeoBrix 0.6.1 or newer. The series uses `gbx_rst_h3_fitresolution` and the crop-data downloaders. `netcdf_gbx` must honour `bbox`, which it does from 0.6.1.
@@ -44,9 +44,12 @@ Precipitation is the NWS Stage IV daily CONUS NetCDF, with the NCEI 2006-2020 mo
   NASS pools the counties it cannot publish alone as `OTHER (COMBINED) COUNTIES`, so 87 of the 99 Iowa counties have a 2023 yield.
 - With `FULL_AOI = True`, fetch the Census cartographic-boundary counties (`cb_2023_us_county_500k`) and read them with `shapefile_gbx`. The `iowa_counties` table keeps the 99 Iowa county shapes for the yield maps.
 - Only notebooks 09 and 10 use the NASS and Census tables. A demo run skips both and says so.
-- A re-run keeps valid files and fetches only missing or broken ones.
+- A re-run keeps valid files and fetches only missing or broken ones. A season whose files are all recorded valid, for this area and these months, is skipped without a check.
+- The `downloads` table keeps its rows for each dataset and season, with the area and months of each run. A run never erases another season's rows.
+- Add a year to `SEASONS` and only that season is fetched. A changed `FULL_AOI` or `MONTHS` fetches the affected seasons again.
+- NASS publishes a year's county yields in the following February. For a season it has not published yet, notebook 01 skips the NASS checks and says so.
 - The national CSB zip is fetched once and clipped to Iowa.
-- For field detection it also stages Sentinel-2 L2A scenes from Earth Search, which needs no login.
+- For field detection it also stages Sentinel-2 L2A scenes from Earth Search, which needs no login. Set `STAGE_FIELD_DETECTION = False` in `config_nb` to skip these and the FTW fields. Only notebook 08 reads them.
   Each MGRS tile gets its least cloudy scene near planting and near harvest, with the next scene as a fallback. The `sentinel2_scenes` table records each scene and its `dn_offset`.
 - It also stages the published Fields of The World (FTW) second-edition GeoParquet for the UTM zones of the area. The clip to the area happens when the file is read.
 
@@ -161,7 +164,8 @@ At a cloud edge, notebook 05 counts a boundary cell whole, and notebook 07 weigh
 
 **When to use which.** Use notebooks 04 and 05 on the demo area, or when you want the field-cell and link tables for other work.
 Use notebook 07 for a whole state or for your own polygons.
-For a whole state, run notebook 04 only through its `field_polys` cell (cells 0 to 3) and skip the res-13 fill.
+Notebook 07 builds every table one season at a time. A season added to the field table is built and appended, and the held seasons stay.
+For a whole state, run notebook 04 only through its `field_polys` cell (cells 1 to 5, counting every cell from 1) and skip the res-13 fill.
 A first run on the demo fields takes about 18 minutes. A re-run skips every table that exists, and scores again only when the layer gained a dataset.
 The map's PMTiles write is 3 minutes 44 seconds of that.
 
@@ -237,45 +241,91 @@ Run it once for each set you want to compare. Change `FIELDS_TABLE` for the next
 Then run the last cells of notebook 08.
 A first run of notebook 08 takes about 11 minutes, plus about 22 to 24 minutes for each notebook 07 run.
 
-### 09 — Train the yield model {#train-yield-model}
+### 09 — Train the yield forecaster {#train-yield-model}
 
-![Notebook 09: county features and NASS yields, leave one district out, log and register the model](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-09.png)
+![Notebook 09: county features and NASS yields, walk-forward forecasts, the history length, register the model](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-09.png)
 
-Notebook 09 turns the field scores into a county corn-yield model.
-It averages the scores of each county's fields, joins the NASS yields as labels, and compares a baseline, Ridge and HistGradientBoosting.
-It then registers the chosen model in Unity Catalog. See [Yield model](#yield-model).
+Notebook 09 turns the field scores into a forecast of each county's corn yield.
+It averages the scores of each county's fields and joins the NASS yields as labels.
+It then forecasts every staged season from the seasons before it, with four baselines and three models.
+Last, it registers the chosen model in Unity Catalog, with an interval. See [Yield model](#yield-model).
 
 - The notebook needs `FULL_AOI = True`. Two demo counties cannot train or validate a county model, so a demo run says so and exits.
 - It also needs the Earthdata token. Three of the seven features come from HLS and GRACE-DA, and the notebook stops without them.
-- It writes `field_features`, `county_features` and `yield_cv_results`.
-- A first run takes about 3 minutes.
+- It writes `field_features`, `county_features`, `yield_forecast_skill` and `yield_cv_results`.
+- Run it with the same `SEASONS` as notebook 10, so that `county_features` holds every season that notebook 10 scores.
+- A run over 2022 to 2026 takes about 4 minutes.
 
-![Out-of-fold predicted yield against the NASS county yield for the baseline, Ridge and HistGradientBoosting, with the 1:1 line.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb09-predicted-vs-nass.png)
+![Forecast RMSE for each target season and history length: four baselines in grey, three models in colour.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb09-forecast-skill.png)
+
+![The RMSE of the quantile model by seasons of history, one line per target season. The dashed line marks the chosen history.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb09-learning-curve.png)
+
+![The forecast minus the NASS yield for 2024 and 2025, on one diverging scale. Counties with no NASS yield are hatched.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb09-forecast-misses.png)
+
+![Out-of-fold predicted yield against the NASS county yield for the baseline, Ridge and HistGradientBoosting on held-out districts, with the 1:1 line.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb09-predicted-vs-nass.png)
 
 ### 10 — Score every field {#score-every-field}
 
-![Notebook 10: load the champion model, score the fields, map the yield](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-10.png)
+![Notebook 10: load the champion model, score the fields, map the yield and forecast 2026](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-10.png)
 
-Notebook 10 loads `crop_yield_model@champion` and predicts a yield for every Iowa field.
-It also compares the county means of those predictions with NASS and draws two maps.
+Notebook 10 loads `crop_yield_model@champion` and predicts a yield, with a p10 to p90 interval, for every Iowa field in every season.
+It compares the county means of those predictions with NASS, draws the maps and forecasts 2026.
 
 - Like notebook 09, it needs `FULL_AOI = True` and the Earthdata token.
-- It scores 269,806 of the 270,033 fields. The other 227 have none of the seven features, so they get no prediction.
-- It writes `field_yield_pred` and `county_yield_pred`. A full run takes about 9 minutes, most of it the archive.
+- It scores 1,364,070 of the 1,365,349 field-seasons. The other 1,279 have none of the seven features, so they get no prediction.
+- It writes `field_yield_pred`, `county_yield_pred` and `yield_forecast`. A full run takes about 12 minutes, 5 minutes of it the archive.
 - The county maps show the NASS yield, the mean of the field predictions and their difference. Counties with no NASS yield are grey and hatched.
-- The field map is one PMTiles archive of 79.0 MB, written by `write_field_archive` and drawn with `show_pmtiles_choropleth`.
+- A grid of county maps shows every season: the NASS yield, the forecast p50 and the width of the p10 to p90 interval.
+- The field map is one PMTiles archive of 82.7 MB, written by `write_field_archive` and drawn with `show_pmtiles_choropleth`. It shows the latest season with a NASS yield.
+- The 2026 forecast refits the model on each history length that ends in 2025. See [The 2026 forecast](#forecast-2026).
 
-![Three county maps of Iowa for 2023: the NASS yield, the mean of the field predictions, and predicted minus NASS. Counties with no NASS yield are hatched.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-maps.png)
+![Three county maps of Iowa for 2025: the NASS yield, the mean of the field predictions, and predicted minus NASS. Counties with no NASS yield are hatched.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-maps.png)
 
-![The predicted corn yield of 269,806 Iowa fields in 2023, drawn from the PMTiles archive of notebook 10.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-field-map.png)
+![County maps for 2022 to 2025. The rows are the NASS yield, the forecast p50 and the width of the p10 to p90 interval.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-small-multiples.png)
+
+![The predicted corn yield of 286,953 Iowa fields in 2025, drawn from the PMTiles archive of notebook 10.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-field-map.png)
+
+## Seasons {#seasons}
+
+The layer and the scores hold the seasons 2022 to 2026. The series adds them one at a time.
+Add a year to `SEASONS` and run notebooks 01, 03, 04 and 07 again. Each builds only the new season and leaves the held ones as they are.
+`FORCE_REBUILD = True` still rebuilds everything.
+
+- Notebook 01 skips a season whose files are recorded valid, for this area and these months. A changed `FULL_AOI` or `MONTHS` fetches the affected seasons again.
+- Notebook 03 writes each dataset and season as its own part of `h3_dataset_measures`, and the precipitation anomaly follows its season.
+- Notebook 04 appends the polys of the missing seasons.
+- Notebook 07 builds the geometry, band cells, links and scores season by season.
+
+2026 is forecast-only. Its features are staged like any season, but NASS publishes county yields in the following February.
+CSB ends at 2025, and the 2026 crop map is not out yet. So the 2026 fields are the CSB polys that were corn in 2024, a rotation proxy.
+Notebook 04 says so when it runs. The 2026 field count therefore equals the 2024 count.
+The Sentinel-2 scenes and FTW fields of notebooks 01 and 08 are staged for 2023 and 2025 only.
+
+| Season | Layer rows | Fields | Score rows | Notebook 03, min | Notebook 07, min |
+|---|---|---|---|---|---|
+| 2022 | 5,101,715,183 | 264,735 | 11,387,921 | 33 | 47 |
+| 2023 | 4,742,151,758 | 270,033 | 11,491,593 | 29 + 12 | 46 |
+| 2024 | 4,824,346,209 | 271,698 | 11,568,899 | 32 | 55 |
+| 2025 | 5,459,419,422 | 287,185 | 12,649,345 | 35 | 54 |
+| 2026 | 5,342,774,123 | 271,698 | 11,860,310 | 35 | 51 |
+
+The 2023 notebook 03 time is 29 minutes for the datasets other than the heat, plus 12 minutes when the heat was added later.
+The 2023 notebook 07 time adds its geometry, band and link stages to its score stages.
+
+**Cost of one more season.** Each added season took about 3 hours on Serverless. For 2022, notebook 01 took 109 minutes, notebook 03 33 minutes and notebook 07 47 minutes.
+Each season adds about 100 GB of Delta to `h3_dataset_measures`. The HLS files total 140 GB over the five seasons.
+Skip the field-detection inputs with `STAGE_FIELD_DETECTION = False` in `config_nb` when you do not run notebook 08. It defaults to `True`.
+The notebook then skips the Sentinel-2 and FTW downloads and says why.
 
 ## Yield model {#yield-model}
 
-The model predicts the USDA NASS county yield of corn for grain, in bushels per acre.
-It is a demonstration of the workflow, not a forecaster.
+The model forecasts the USDA NASS county yield of corn for grain, in bushels per acre, one season ahead.
+It trains on earlier seasons only and never sees the season it forecasts.
+It is a demonstration of the workflow, not a harvest planner.
 
-**The label.** NASS publishes one yield per county and year. The 2023 yield exists for 87 of the 99 Iowa counties.
-NASS pools the other 12 as `OTHER (COMBINED) COUNTIES`. Those counties keep their features but do not train the model.
+**The label.** NASS publishes one yield per county and year. It pools the counties it cannot publish as `OTHER (COMBINED) COUNTIES`.
+Those counties keep their features but do not train the model. The labelled counties are 97 in 2022, 87 in 2023, 73 in 2024 and 79 in 2025.
+2026 has no NASS yield yet, so its counties are forecast and never trained on.
 
 **The features.** Each feature is a score of the layer, averaged over a field's months and then over a county's fields, weighted by field area.
 
@@ -289,24 +339,72 @@ NASS pools the other 12 as `OTHER (COMBINED) COUNTIES`. Those counties keep thei
 | `tmax_jul_aug_k` | July and August maximum temperature, in kelvin |
 | `vpd_jul_aug_kpa` | July and August vapour pressure deficit, in kPa |
 
-A field has a feature only when every month of it is scored. The notebook fills a missing county value with the training median and prints how many it filled. No value was missing in the run shown.
+A field has a feature only when every month of it is scored. The notebook fills a missing county value with the median of the history and prints how many it filled. No value was missing in the run shown.
+The forecast also uses each feature as an anomaly against the county's mean over its history, and the county's mean yield over that history.
 
-**Validation.** Each fold leaves out one of the nine NASS agricultural districts, so a district never trains the model that predicts it.
-The table gives the out-of-fold error over the 87 labelled counties, in bushels per acre.
+**Walk-forward forecasts.** A forecast of season `T` trains on the `h` seasons right before `T`.
+With 2022 to 2025 staged, the notebook runs six forecasts. They are 2023 from 1 season, 2024 from 1 and 2, and 2025 from 1, 2 and 3.
+Each runs four baselines and three models, and `yield_forecast_skill` holds every score.
 
-| Model | RMSE | MAE | R² |
+- **History mean:** the mean yield of the history, for every county.
+- **Persistence:** the county's yield in `T - 1`.
+- **County mean:** the county's own mean yield over the history.
+- **County trend:** the county mean plus a linear trend, from two seasons of history.
+- **Ridge, HistGradientBoosting and a HistGradientBoosting quantile model.** The quantile model returns p10, p50 and p90.
+
+The RMSE of each forecast, in bushels per acre:
+
+| Target | History | History mean | Persistence | County mean | County trend | Ridge | HGB | HGB quantile |
+|---|---|---|---|---|---|---|---|---|
+| 2023 | 1 | 13.14 | 23.12 | 23.12 | none | 23.42 | 17.02 | 14.39 |
+| 2024 | 1 | 19.21 | 22.04 | 22.04 | none | 18.76 | 15.79 | 16.07 |
+| 2024 | 2 | 20.82 | 22.09 | 20.49 | 37.78 | 13.63 | 14.64 | 13.50 |
+| 2025 | 1 | 12.75 | 15.62 | 15.62 | none | 28.06 | 14.66 | 13.53 |
+| 2025 | 2 | 13.03 | 15.35 | 14.16 | 29.93 | 12.78 | 12.54 | 12.48 |
+| 2025 | 3 | 14.52 | 15.42 | 13.16 | 34.99 | 13.67 | 11.36 | 12.23 |
+
+A model is useful only when it beats the best baseline of its forecast. With one season of history, no model beats the history mean for 2023 or 2025.
+Ridge is far off at one season. Use it only with more history.
+
+**How many seasons of history.** An older season costs hours of compute, and recent weather may matter more than old weather. So the notebook asks for proof.
+Going from `h` to `h + 1` seasons is clear when two things hold. The mean RMSE over the targets that have both improves by 0.5 bu/acre or more. The RMSE also improves for every one of them.
+The search starts at one season and stops at the first step that is not clear.
+
+- From 1 to 2 seasons the gain is clear: +1.81 bu/acre on average, with +2.57 for 2024 and +1.06 for 2025.
+- From 2 to 3 seasons the gain is +0.25 bu/acre on 2025, which is not clear. The search stops, and 2021 is not staged.
+- Plain HistGradientBoosting would call the step clear, with +1.18 on 2025 (12.54 to 11.36). That call rests on one target year, so the stricter rule decides.
+- A forecast with weights that favour recent seasons did not beat the unweighted one at 2 seasons, 12.99 against 13.13.
+
+**The chosen forecaster.** It is the quantile model, with 2 seasons of history, no weighting, trained on 2024 and 2025. It is version 3 of `crop_yield_model@champion`.
+Its walk-forward RMSE is 12.99 bu/acre, against 16.92 for the history mean.
+
+| Target | Champion RMSE | Best baseline on the same forecast | R² |
 |---|---|---|---|
-| Baseline: mean of the training counties | 12.73 | 9.98 | -0.095 |
-| Ridge | 10.86 | 8.79 | 0.203 |
-| HistGradientBoosting | 10.29 | 8.12 | 0.285 |
+| 2024 | 13.50 | 20.49 (county mean) | 0.27 |
+| 2025 | 12.48 | 13.03 (history mean) | 0.01 |
 
-HistGradientBoosting beats the baseline in 8 of the 9 districts. In district 90 it does worse, with an RMSE of 14.50 against 10.81.
-Beating a constant mean is a low bar. An R² of 0.285 is modest, and the model has skill only on average.
+R² is near 0 except for 2024. The forecast mostly corrects the level of the year, and it separates counties within a year only a little.
+The labelled counties of 2024 averaged 211.4 bu/acre, against 200.5 in 2023. The weather features corrected a level that the baselines missed.
 
-**MLflow and Unity Catalog.** The notebook logs one MLflow run for each model, with its parameters, metrics and out-of-fold predictions.
+**The interval.** The p10 to p90 interval aims at 80% of the counties. The delivered interval holds 61% of the target counties, with a mean width of 21.5 bu/acre.
+Treat it as a rough range, not an 80% interval.
+
+**What August adds.** The in-season forecast uses only the scores through July. Its RMSE is 16.40 bu/acre, against 12.99 for the full forecast.
+Through July the forecast is worse than the full one on both targets, and the series claims no in-season skill.
+Shuffling the vegetation features raises the RMSE most, by 2.47 bu/acre. The water features raise it by 1.05, and the heat features by nothing.
+
+**Validation by district.** Each fold holds out one of the nine NASS agricultural districts, so a district never trains the model that forecasts it.
+Over the 152 county-seasons of 2024 and 2025, Ridge has an RMSE of 12.38 bu/acre. The training mean has 14.85. Ridge has an R² of 0.24.
+HistGradientBoosting gets 13.84 and an R² of 0.05. Ridge beats the mean in 4 of the 9 districts.
+
+**Read the numbers with one caution.** The model, the weighting and the history length are all chosen by RMSE, on the same two or three forecasts.
+So the 12.99 is the best of the options tried, and it is somewhat optimistic. The notebooks say so where they print it.
+
+**MLflow and Unity Catalog.** The notebook logs one MLflow run for each model, with its parameters and walk-forward scores.
 The experiment sits in your workspace home folder, under `geobrix/h3-pixels-crop-yield/yield-model`.
-It refits the best model on all labelled counties and registers it as `crop_yield_model` in the schema, with the alias `champion`.
-The signature carries the seven feature columns, and the version tags hold the same list, the cross-validated RMSE and `skill=yes`.
+It refits the chosen model on the chosen history and registers it as `crop_yield_model` in the schema, with the alias `champion`.
+The model returns p10, p50 and p90. Its signature carries the county, the year and the seven feature columns.
+The version tags hold the model, the seasons, `h`, the weighting, the forecast RMSE and `skill=yes`.
 A re-run keeps the champion when its tags match the new run, and says which version it kept. Set `RETRAIN = True` to register a new version.
 
 **What the field values show.** The model learned from counties, and no public field labels exist.
@@ -314,19 +412,39 @@ Nothing validates a field's value, and nothing validates the order of fields ins
 Notebook 10 checks only the county means against NASS.
 A field's feature values can also fall outside the range of the county features the model saw. A prediction there is an extrapolation.
 
-- The county model fits its own 87 counties to 1.65 bu/acre RMSE. That is memorisation, not skill.
-- The area-weighted mean of the field predictions has an RMSE of 7.83 bu/acre against NASS, on the same counties. Read both as in-sample.
-- The honest error for an unseen county in 2023 is the 10.29 of notebook 09. The model was picked on those same folds, so the 10.29 is slightly optimistic.
-- Inside a county, the prediction correlates 0.70 with August NDVI. The next feature, `stage4_may_sep_mm`, gives 0.23.
-- The median standard deviation inside a county is 12.2 bu/acre, against a standard deviation of 5.7 for the county means. NDVI moves it most (r = 0.70).
+- For 2024 and 2025, the model's own history, the county RMSE against NASS is 8.47 and 6.54 bu/acre. Read both as in-sample.
+- For 2022 and 2023, which come before the history, it is 18.00 and 12.04 bu/acre. The model never trained on those seasons.
+- The area-weighted mean of the field predictions differs from the county model by -0.69 bu/acre on average, and by 10.9 at most.
+- Inside a county, the prediction correlates 0.48 with August NDVI. The next feature, the July precipitation anomaly, gives 0.19.
+- The median standard deviation inside a county is 5.0 bu/acre, against 6.4 for the county means.
 
 Read a field value as a summary of the field's features through a county model.
 To validate at field level, set `FIELD_LABELS_TABLE` in notebook 09 to a table of your own field yields.
 The notebook then validates with folds grouped by county and writes `yield_cv_results_fields`.
 
-:::warning One season is a demonstration
-The model trains on one season, 2023, and 87 counties. It has seen one weather year and cannot learn how yield responds to a drought or a wet summer.
-Use the series to learn the workflow, not to predict a harvest. A forecaster needs many seasons and a check on seasons it has not seen.
+### The 2026 forecast {#forecast-2026}
+
+Notebook 10 refits the model on each history length that ends in 2025 and forecasts 2026.
+The table gives the mean of the county forecasts for Iowa, with the p10 and p90 of that mean.
+
+| History | Seasons of history | p10 | p50 | p90 | Against NASS | Forecast RMSE |
+|---|---|---|---|---|---|---|
+| 2025 | 1 | 194.2 | 202.2 | 209.7 | -16.8 | 13.53 |
+| 2024 to 2025 (champion) | 2 | 198.1 | 206.7 | 221.8 | -12.3 | 12.48 |
+| 2023 to 2025 | 3 | 198.1 | 209.2 | 218.4 | -9.8 | 12.23 |
+| 2022 to 2025 | 4 | 192.8 | 209.3 | 215.7 | -9.7 | not scored |
+
+The 2026 forecast is unscored. NASS publishes county yields for 2026 in February 2027, and the notebook says so.
+NASS's own November 2026 forecast for Iowa is 219.0 bu/acre. The notebook reads it from the Quick Stats file when it runs.
+That figure is inside the champion's range, whose p90 is 221.8. It is above the p90 of the other three histories.
+The forecast RMSE is each length's walk-forward RMSE on the targets that every scored length shares. It is 2025 alone for the three scored lengths.
+A county's p50 differs by 10.6 bu/acre at the median, and by 20.6 at most, between the histories. The histories do not agree on where a county falls.
+
+![The 2026 forecast of the state mean yield for each history length, with p10 to p90, against NASS's November forecast.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-forecast-2026.png)
+
+:::warning Few seasons, one state
+The champion trains on 2 seasons and 152 county-seasons of one state. It cannot learn how yield responds to a drought or a wet summer.
+It was chosen on the same forecasts that score it. Use the series to learn the workflow, not to predict a harvest.
 :::
 
 ## Data licences {#licences}
@@ -356,7 +474,7 @@ Measured on Serverless environment 6 for the 2023 season in Story and Boone coun
 
 ## Measured at state scale {#measured-state}
 
-Measured on Serverless environment 6 for the 2023 season, with `FULL_AOI = True`: all of Iowa, 99 counties, 270,033 corn field polys.
+Measured on Serverless environment 6 for the 2023 season, with `FULL_AOI = True`: all of Iowa, 99 counties, 270,033 corn field polys. The other seasons took a similar time. See [Seasons](#seasons).
 Notebook 07 scored every field. The field-cell tables of notebook 05 were not built.
 
 Notebook 03 writes `h3_dataset_measures` one dataset at a time, each with its own status line.
@@ -438,10 +556,11 @@ The map decodes zoom level 10 of that archive.
 
 ![The edge-weighted August NDVI score of 269,806 Iowa corn fields in 2023, drawn from the PMTiles archive of notebook 07.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-nb07-state-map.png)
 
-**Yield model (notebooks 09 and 10).** Notebook 09 ran over all of Iowa for 2023 in about 3 minutes.
-It built `county_features` for 99 counties and validated on 87 of them. See [Yield model](#yield-model) for the errors.
-Notebook 10 scored the fields in 564 seconds, with `crop_yield_model` version 1.
-The archive write took 4 minutes 50 seconds, and the PMTiles archive is 79.0 MB.
+**Yield model (notebooks 09 and 10).** Notebook 09 ran over all of Iowa for 2022 to 2026 in about 4 minutes.
+It built `county_features` for 99 counties in each of five seasons, 495 rows, and ran six walk-forward forecasts. See [Yield model](#yield-model) for the errors.
+Notebook 10 scored 1,365,349 field-seasons in about 12 minutes, with `crop_yield_model` version 3.
+The archive write took 5 minutes 12 seconds, and the PMTiles archive is 82.7 MB.
+Each season added to the layer costs about 3 hours. See [Seasons](#seasons).
 
 ## Tables {#tables}
 
@@ -465,12 +584,14 @@ The archive write took 4 minutes 50 seconds, and the PMTiles archive is 79.0 MB.
 | 07 | `h3_field_scores_otf_field_polys_ftw`, `..._published` | field, season, dataset, date and attribute, for a detected set |
 | 09 | `field_features` | field and season, with the seven features |
 | 09 | `county_features` | county and season, with the seven features |
+| 09 | `yield_forecast_skill` | variant, model, weighting, target season and seasons of history |
 | 09 | `yield_cv_results` | model and fold |
 | 09 | `yield_cv_results_fields` (only with your field labels) | model and fold, grouped by county |
-| 10 | `field_yield_pred` | field and season |
-| 10 | `county_yield_pred` | county and season |
+| 10 | `field_yield_pred` | field and season, with p10, p50 and p90 |
+| 10 | `county_yield_pred` | county and season, with p10, p50 and p90 |
+| 10 | `yield_forecast` | county and seasons of history, for 2026 |
 
-Notebook 09 also registers the model `crop_yield_model`. Notebook 10 writes the archive `field_yield_pred_v<version>_<run id>_<season>.pmtiles` to the `tiles` folder of the series Volume.
+Notebook 09 also registers the model `crop_yield_model`, which returns p10, p50 and p90. Notebook 10 writes the archive `field_yield_pred_v<version>_<run id>_<season>.pmtiles` to the `tiles` folder of the series Volume.
 The run id is the first 8 characters of the model's run, and notebook 10 removes its own older archives after a good write.
 
 ## Files {#files}
@@ -478,7 +599,8 @@ The run id is the first 8 characters of the model's run, and notebook 10 removes
 | File | Purpose |
 |---|---|
 | `config_nb.ipynb` | Shared setup, run with `%run ./config_nb`. Installs the wheel, registers GeoBrix, and holds the settings, the Volume tree, the downloaders and the helpers. |
-| `01_download.ipynb` | Stages every dataset, the Sentinel-2 pairs, FTW fields and gridMET heat files, and with `FULL_AOI` the NASS yields and Census shapes. |
+| `forecast_nb.ipynb` | A dependency notebook for 09 and 10, run with `%run ./forecast_nb`. Holds the walk-forward splits, the baselines, the models, the skill table, the history rule and the NASS state forecast reader. |
+| `01_download.ipynb` | Stages every dataset, the Sentinel-2 pairs and FTW fields (unless `STAGE_FIELD_DETECTION` is `False`), the gridMET heat files, and with `FULL_AOI` the NASS yields and Census shapes. |
 | `02_fit_resolution.ipynb` | Fits an H3 resolution per dataset. |
 | `03_datasets_to_h3.ipynb` | Puts each dataset on H3 at its fitted resolution. |
 | `04_field_polys.ipynb` | Loads CSB corn polys and fills them with res-13 cells. |
@@ -486,8 +608,8 @@ The run id is the first 8 characters of the model's run, and notebook 10 removes
 | `06_centroid.ipynb` | Runs the centroid baseline and the comparison. |
 | `07_score_on_the_fly.ipynb` | Scores any table of field polys without the field-cell tables, and checks the scores against notebook 05. |
 | `08_detect_fields.ipynb` | Detects field outlines from Sentinel-2 with the FTW model, matches them with CSB and the published fields, and compares their scores. |
-| `09_train_yield_model.ipynb` | Builds county features, validates a baseline, Ridge and HistGradientBoosting, and registers the best as `crop_yield_model@champion`. |
-| `10_score_fields.ipynb` | Scores every field with the champion, checks the county means against NASS, and draws the county and field maps. |
+| `09_train_yield_model.ipynb` | Builds county features, forecasts each season from the seasons before it with four baselines and three models, picks the history length, and registers the best as `crop_yield_model@champion`. |
+| `10_score_fields.ipynb` | Scores every field in every season with the champion, with an interval, checks the county means against NASS, draws the maps and forecasts 2026. |
 
 ## Prerequisites {#prerequisites}
 
@@ -505,12 +627,13 @@ The run id is the first 8 characters of the model's run, and notebook 10 removes
 2. Run the notebooks in order: 01, 02, 03, 04, 05, 06. Each starts with `%run ./config_nb`.
 3. Notebook 07 needs only the layer of notebook 03 and the `field_polys` table of notebook 04. Run it after them, in place of 05 for a whole state.
 4. Notebook 08 needs the `sentinel2` and `ftw_published` cells of notebook 01 and the `field_polys` table of notebook 04. Run notebook 08 through its match cells, then notebook 07 once for each detected set, then the last cells of notebook 08. See [Detect fields](#detect-fields).
-5. Notebook 09 needs `FULL_AOI = True`, the Earthdata token, notebook 07's `h3_field_scores_otf` and the `nass_county_yield` table of notebook 01. Run it after 07 on the whole state. Notebook 10 needs notebook 09's model and the `iowa_counties` table of notebook 01.
-6. When you score a whole state with 07, run notebook 04 only through its `field_polys` cell, which is cells 0 to 3. The later cells build `h3_field_cells`, about 1.2 B rows at state scale.
+5. Notebook 09 needs `FULL_AOI = True`, the Earthdata token, notebook 07's `h3_field_scores_otf` and the `nass_county_yield` table of notebook 01. Run it after 07 on the whole state. Notebook 10 needs notebook 09's model and the `iowa_counties` table of notebook 01. Notebooks 09 and 10 also run `%run ./forecast_nb`. Give them the same `SEASONS`.
+6. To add a season, add it to `SEASONS` and run 01, 03, 04 and 07 again, then 09 and 10. Each builds only the new season. See [Seasons](#seasons).
+7. When you score a whole state with 07, run notebook 04 only through its `field_polys` cell. That is cells 1 to 5, counting every cell from 1. The later cells build `h3_field_cells`, about 1.2 B rows at state scale.
 
 Each notebook is safe to re-run. Set `FORCE_REBUILD = True` after `%run ./config_nb` to rebuild its outputs.
 
-The area is Story and Boone counties. `SEASONS` defaults to `[2023]`, and any season from 2018 to 2025 works without a new CSB download. `FULL_AOI = True` switches downloads and the dataset layer to all of Iowa.
+The area is Story and Boone counties. `SEASONS` defaults to `[2023]`, and any season from 2018 to 2025 works without a new CSB download. A later season takes the polys that were corn in 2024. `FULL_AOI = True` switches downloads and the dataset layer to all of Iowa.
 
 ## Data flow {#data-flow}
 
@@ -539,17 +662,19 @@ sentinel2_scenes  ──>  ftw_detections  ──>  field_polys_ftw  ──┐
 FTW published fields  ──>  field_polys_ftw_published  ────────┼──>  field_match  (notebook 08)
 field_polys  ──────────────────────────────────────────────────┘
 
-h3_field_scores_otf + nass_county_yield  ──>  field_features, county_features  ──>  yield_cv_results
-                                                              │                    (notebook 09)
+h3_field_scores_otf + nass_county_yield  ──>  field_features, county_features  ──>  yield_forecast_skill
+                                                              │                    yield_cv_results  (notebook 09)
                                           crop_yield_model@champion (Unity Catalog)
                                                               │
-field_features + county_features  ──>  field_yield_pred, county_yield_pred  ──>  PMTiles archive  (notebook 10)
+field_features + county_features  ──>  field_yield_pred, county_yield_pred  ──>  PMTiles archive
+                                                              │                  (notebook 10)
+                                                    yield_forecast (2026, one row per county and history)
 ```
 
 ## Key functions {#functions}
 
 - GeoBrix: [`gbx_rst_h3_fitresolution`](../api/raster-functions.mdx#rst_h3_fitresolution), `gbx_rst_h3_rastertogrid_partial`, `gbx_rst_retile`, `gbx_rst_mapalgebra`, `gbx_rst_sample`, `gbx_rst_clip`, `gbx_rst_avg`, `gbx_rst_fromfile`, `gbx_rst_fromcontent`, `gbx_rst_getsubdataset`, and the `netcdf_gbx` (with `bbox` and `bandDim`), `gpkg_gbx` and `shapefile_gbx` readers.
-- Databricks built-ins: `h3_polyfillash3`, `h3_toparent`, `h3_kring`, `h3_boundaryaswkb`, `h3_centeraswkb`, `h3_pointash3`, `st_transform`, `st_distance`, `st_boundary`, `st_centroid`, `st_contains`, `st_intersects`, `st_intersection`, `st_area`, and for notebook 07 `h3_tessellateaswkb`, `st_makevalid`, `st_buffer`, `st_difference`. Notebook 08 adds `h3_coverash3` and the `gbx.models.segment_raster` helper. Notebooks 09 and 10 use scikit-learn and MLflow.
+- Databricks built-ins: `h3_polyfillash3`, `h3_toparent`, `h3_kring`, `h3_boundaryaswkb`, `h3_centeraswkb`, `h3_pointash3`, `st_transform`, `st_distance`, `st_boundary`, `st_centroid`, `st_contains`, `st_intersects`, `st_intersection`, `st_area`, and for notebook 07 `h3_tessellateaswkb`, `st_makevalid`, `st_buffer`, `st_difference`. Notebook 08 adds `h3_coverash3` and the `gbx.models.segment_raster` helper. Notebooks 09 and 10 use scikit-learn and MLflow, and share the helpers of `forecast_nb`.
 - See [Choosing a resolution](../api/grid-raster-tessellation.mdx#choosing-a-resolution) and the [crop-data downloaders](../sample-data/overview.mdx#bring-your-own-aoi-downloaders).
 
 ## Gotchas {#gotchas}
@@ -560,6 +685,8 @@ field_features + county_features  ──>  field_yield_pred, county_yield_pred  
 - **The Stage IV 12Z day.** A file dated D is the 24 hours ending 12Z on D. The series counts it for D − 1.
 - **A missing Stage IV day.** If the NWS archive lacks a day, the downloader raises. The error names NCAR GDEX d507005, where the archive keeps the day.
 - **Set `FIELDS_TABLE` before notebook 07's inputs cell.** A value set after it rewrites the CSB score tables with your fields.
+- **An older `downloads` table.** A table from before the area and months columns takes the area and months of the first run that reads it. If you changed `FULL_AOI` before then, set `FORCE_REBUILD = True` once.
+- **A season with no NASS yield.** NASS publishes a year's county yields in the following February. Notebooks 09 and 10 forecast such a season and never train on it.
 - **The normals overlap model years.** The 2006-2020 normals include seasons you may train on. Keep that in mind before a model uses the anomaly.
 
 ## Related {#related}

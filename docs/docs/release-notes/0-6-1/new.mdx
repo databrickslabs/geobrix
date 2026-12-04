@@ -54,15 +54,24 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
   - The numbers show agreement between sets, not accuracy: FTW trained on fields outside the United States.
   - FTW's weights are CC-BY-4.0: Fields of The World, Taylor Geospatial Engine; contains modified Copernicus Sentinel data [2023].
   - See [Detect fields](../../notebooks/h3-pixels-crop-yield.mdx#detect-fields).
-- **Notebook 09 of the series trains a county corn-yield model.**
-  - The label is the USDA NASS county yield for 2023. The seven features come from the H3 layer.
-  - Validation leaves out one NASS district at a time. The RMSE is 10.29 bu/acre, against 12.73 for the training-county mean.
+- **Notebook 09 of the series trains a walk-forward county corn-yield forecaster.**
+  - Each season is forecast from the seasons before it. The label is the USDA NASS county yield, for 2022 to 2025.
+  - Four baselines and three models run on the same forecasts. An older season stays only when it clearly improves the RMSE.
+  - The champion is a quantile model on 2 seasons of history. Its walk-forward RMSE is 12.99 bu/acre, against 16.92 for the history mean.
+  - It returns p10, p50 and p90. The interval holds 61% of the counties, against 80% intended.
+  - The model, the weighting and the history length were chosen on the same forecasts, so the RMSE is somewhat optimistic.
   - The best model is registered in Unity Catalog as `crop_yield_model@champion`, with MLflow runs in your home folder.
-  - One season is a demonstration, not a forecaster.
   - See [Yield model](../../notebooks/h3-pixels-crop-yield.mdx#yield-model).
-- **Notebook 10 of the series scores every Iowa field with that model.**
-  - It predicts 269,806 of the 270,033 fields, and draws county maps and a PMTiles map of every field.
-  - The county mean of the field predictions has an RMSE of 7.83 bu/acre against NASS, in-sample. Field values have no labels to check them.
-  - See [Score every field](../../notebooks/h3-pixels-crop-yield.mdx#score-every-field).
+- **Notebook 10 of the series scores every Iowa field in every season, and forecasts 2026.**
+  - It predicts 1,364,070 of the 1,365,349 field-seasons, with an interval, and draws county maps and a PMTiles map of the fields.
+  - The 2026 state forecast is 206.7 bu/acre for the champion, with p10 198.1 and p90 221.8. It is unscored until NASS publishes county yields in February 2027.
+  - NASS's own November 2026 forecast for Iowa is 219.0, which is inside that range.
+  - Field values have no labels to check them.
+  - See [The 2026 forecast](../../notebooks/h3-pixels-crop-yield.mdx#forecast-2026).
+- **The series adds a season without redoing the others.**
+  - The layer and the scores hold 2022 to 2026. Add a year to `SEASONS` and only that season is fetched, gridded and scored.
+  - Each added season took about 3 hours on Serverless and about 100 GB of Delta. 2026 is forecast-only, on the 2024 corn fields.
+  - `STAGE_FIELD_DETECTION = False` skips the Sentinel-2 and FTW downloads that only notebook 08 reads.
+  - See [Seasons](../../notebooks/h3-pixels-crop-yield.mdx#seasons).
 - **Notebook 01 also stages gridMET heat, and with `FULL_AOI` the NASS county yields and Census county shapes.**
   - The series now draws on ten public sources.

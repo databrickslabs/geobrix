@@ -103,18 +103,21 @@ def clip_tiles(df, wkt):
     return df.withColumn("tile", F.expr(f"gbx_rst_clip(tile, '{wkt}', true, 'EPSG:4326')"))
 
 
+def spread_keys(spark, n=FANOUT):
+    """The smallest `fan_key` that hashes to each of `n` partitions (one row a bucket)."""
+    return (spark.range(64 * n).select(F.col("id").alias("fan_key"), F.expr(f"pmod(hash(id), {n})").alias("bucket"))
+            .groupBy("bucket").agg(F.min("fan_key").alias("fan_key")))
+
+
 def spread_key(spark, df, order_col, n=FANOUT):
     """`df` with a `fan_key` column: df.repartition(n, "fan_key") holds one or two scenes a partition
     (two past n rows).
     A hash of the scene id leaves some partitions with several full scenes, and a scene is decoded in full.
     The row's rank in `order_col`, modulo n, names its partition; its key is the smallest number that hashes there.
-    The caller must pass the same n to repartition."""
-    keys = (spark.range(64 * n).select(F.col("id").alias("fan_key"), F.expr(f"pmod(hash(id), {n})").alias("bucket"))
-            .groupBy("bucket").agg(F.min("fan_key").alias("fan_key")))
-    assert keys.count() == n, (f"spread_key: no key hashes to some of the {n} partitions, so scenes would drop out. "
-                               "Fix: lower FANOUT or raise the key range in spread_key.")
+    The caller must pass the same n to repartition. The notebook asserts that every partition gets a key; here that check
+    is `_fit.check_spread_key`, which land runs (it counts, and a flow body does not)."""
     return (df.withColumn("bucket", F.expr(f"(row_number() OVER (ORDER BY {order_col}) - 1) % {n}"))
-            .join(F.broadcast(keys), "bucket").drop("bucket"))
+            .join(F.broadcast(spread_keys(spark, n)), "bucket").drop("bucket"))
 
 
 def call_partitions(n_scenes, px, fanout=FANOUT, call_rows=CALL_ROWS, scene_px=HLS_SCENE_PX):
@@ -126,22 +129,6 @@ def call_partitions(n_scenes, px, fanout=FANOUT, call_rows=CALL_ROWS, scene_px=H
 
 class FailedTilesError(RuntimeError):
     """Tiles of a dataset with no raster and a `last_error` (see check_tiles)."""
-
-
-def check_tiles(df, dataset):
-    """`df`, the tiles of `dataset`, or a FailedTilesError. A tile with no raster and a `last_error` is a call that failed (a
-    memory cap, a missing file), not an empty tile; carried on, it would drop out of the layer without a word. Counts such
-    tiles and names one of the errors."""
-    err = F.col("tile.metadata").getItem("last_error")
-    failed = F.col("tile.raster").isNull() & err.isNotNull()
-    r = df.agg(F.count(F.lit(1)).alias("n"), F.sum(F.when(failed, 1).otherwise(0)).alias("bad"),
-               F.min(F.when(failed, err)).alias("first_error")).first()
-    if r["bad"]:
-        raise FailedTilesError(
-            f"{dataset}: {r['bad']:,} of {r['n']:,} tiles have no raster. An error: {r['first_error']}. "
-            "Fix: resolve that error (over a memory cap, retile the inputs with gbx_rst_retile or use a compute with more "
-            "memory; for a missing file, run the land task again), then re-run.")
-    return df
 
 
 def stop_on_failed_tiles(df, dataset):
@@ -179,22 +166,14 @@ def monthly_reduce(df, value_col, how, months, scale, keys, extra=(), seasons=No
 
 # ---- gridding (03_datasets_to_h3 cells 3, 5, 9, 11) ---------------------------------------------------------------------
 
-def retile_px(tiles, retile=RETILE_PX):
-    """The sub-tile side in pixels: `retile`, less for a tile with many bands. A call returns a row for each band and
-    cell, so a sub-tile holds retile x retile pixels at most, summed over its bands."""
-    first = tiles.where("tile.raster IS NOT NULL").select(F.expr("gbx_rst_numbands(tile)")).limit(1).first()  # not an error tile
-    bands = (first[0] if first else None) or 1
-    return max(1, min(retile, int((retile ** 2 / bands) ** 0.5)))
-
-
-def daily_states(spark, tiles, dataset, res, coverage="complete", *, is_hls=False, n_part=FANOUT, retile=RETILE_PX, view=None):
+def daily_states(spark, tiles, dataset, res, coverage="complete", *, rule, px, is_hls=False, n_part=FANOUT, view=None):
     """Per (date, cell): the merged covering state of one dataset's `tiles` at its fitted resolution `res`.
-    `view` names the temp views of this call (one per flow: a DataFrame from spark.sql resolves its views when it runs)."""
+    The notebook reads `px` (the sub-tile side, `_fit.retile_px`) and `rule` (how a band becomes a date) from the first tile; here
+    they are arguments, which land measured once. `view` names the temp views of this call (one per flow: a DataFrame from
+    spark.sql resolves its views when it runs)."""
     view = view or dataset
-    px = retile if is_hls else retile_px(tiles, retile)  # an NDVI tile has one band; reading it runs its scene
     if is_hls:  # the NDVI tile of each scene is a call that can fail: stop before a scene drops out
         tiles = stop_on_failed_tiles(tiles, dataset)
-    rule = tiles.select("band_date_rule").first()["band_date_rule"]
     tiles.createOrReplaceTempView(f"_tiles_{view}")
     sub = spark.sql(f"""SELECT s.collect_date, s.{'scene_id' if is_hls else 'collect_date'} AS part_id, struct(t.*) AS tile
                         FROM _tiles_{view} s, LATERAL gbx_rst_retile(s.tile, {px}, {px}) t""")
@@ -327,13 +306,6 @@ def hls_tiles(spark, scenes, dataset, wkt, mask_bits=(1,), n=FANOUT, with_scene=
                      F.lit("tile_date").alias("band_date_rule"), "tile")
 
 
-def fitted_resolution(tiles, rule="not_larger"):
-    """Replaces 02_fit_resolution's `fit` (a collect of `gbx_rst_h3_fitresolution` over one sample tile per dataset). The H3 resolution of a dataset (02_fit_resolution): `gbx_rst_h3_fitresolution` of the first tile, or None where there
-    is no tile."""
-    row = tiles.limit(1).selectExpr(f"gbx_rst_h3_fitresolution(tile, '{rule}') AS r").first()
-    return None if row is None else int(row["r"])
-
-
 def part_keys(part):
     """The tile keys a part of the layer is gridded from (`ATTRIBUTES`' keys; the anomaly takes Stage IV and normals)."""
     if part == "precip_anomaly":
@@ -359,3 +331,62 @@ def require_same_resolution(stage4_res, normals_res):
 def season_frames(parts):
     """The union of the monthly frames of one dataset in one season (NB03 `season_rows`)."""
     return functools.reduce(DataFrame.unionByName, parts)
+
+
+# ---- the tiles of a part, from inventory rows (a table in a flow, a file listing in land) --------------------------------------
+
+def listing_inventory(spark, folder, source):
+    """What the bronze inventory of `source` would hold for the files of `folder` (path, season, collect_date), from a file
+    listing: land has no inventory table, and measures the same tiles the flows will read."""
+    import fnmatch
+
+    from _downloads import INVENTORY_SOURCES, collect_date_column, season_column
+
+    glob = INVENTORY_SOURCES[source][1]
+    paths = sorted(os.path.join(folder, n) for n in os.listdir(folder) if fnmatch.fnmatch(n, glob)) if os.path.isdir(folder) else []
+    df = spark.createDataFrame([(p,) for p in paths], "path string")
+    return df.select("path", season_column(source).alias("season"), collect_date_column(source).alias("collect_date"))
+
+
+SCHEMA_FILES = {"normals": r"^prcp-.*\.nc$", "gws_inst": r"\.nc4$", "sfsm_inst": r"\.nc4$"}
+
+
+def schema_file_for(raw, key):
+    """A file of the key's NetCDF dataset, which `read_paths` takes its output schema from (None for Stage IV and HLS)."""
+    if key == "gridmet" or key.startswith("gridmet_"):
+        var = "vs" if key == "gridmet" else key[len("gridmet_"):]
+        return first_file(f"{raw}/gridmet", rf"^{var}_\d{{4}}\.nc$")
+    folder = "normals" if key == "normals" else "grace"
+    return first_file(f"{raw}/{folder}", SCHEMA_FILES[key]) if key in SCHEMA_FILES else None
+
+
+def hls_scene_rows(inv, dataset, season):
+    """The scenes of one HLS dataset (`hls_l30`, `hls_s30`) in one season, from the inventory rows `inv("hls")`."""
+    sensor = dataset[-3:].upper()
+    return hls_scenes(inv("hls").where(F.year("collect_date") == season)).where(F.col("sensor") == sensor)
+
+
+def part_tiles(spark, key, season, inv, bbox, wkt, mask_bits=(1,), schema_file=None):
+    """The tiles of one key in one season, from the inventory rows `inv(name)` returns (the notebook's `dataset_tiles`).
+    `bbox` is the AOI box and `wkt` its polygon; `schema_file` is a file of a NetCDF key's dataset (`schema_file_for`)."""
+    from databricks.labs.gbx.sample.gridmet import TIME_DIM, VARIABLE_NAMES
+    from databricks.labs.gbx.sample.nclimgrid import NORMALS_VARIABLE
+
+    box = ",".join(str(x) for x in bbox)
+    jan1 = F.make_date(F.lit(season), F.lit(1), F.lit(1))
+    if key == "stage4":
+        return stage4_tiles(spark, inv("stage4").where(F.year("collect_date") == season), wkt)
+    if key == "normals":  # the normals are dated in each season, so they join like the season's data
+        opts = {"variable": NORMALS_VARIABLE, "bbox": box, "bandDim": TIME_DIM}
+        return file_tiles(inv("normals"), opts, schema_file, "normals", "month_offset", jan1)
+    if key == "gridmet" or key.startswith("gridmet_"):
+        var = "vs" if key == "gridmet" else key[len("gridmet_"):]
+        rows = inv("gridmet").where((F.col("season") == season) & F.col("path").rlike(rf"/{var}_\d{{4}}\.nc$"))
+        opts = {"variable": VARIABLE_NAMES[var], "bbox": box, "bandDim": TIME_DIM}
+        return file_tiles(rows, opts, schema_file, key, "day_of_year", jan1)
+    if key in ("gws_inst", "sfsm_inst"):
+        rows = inv("grace").where(F.year("collect_date") == season)
+        return file_tiles(rows, {"variable": key, "bbox": box}, schema_file, key, "tile_date", F.col("inv_date"))
+    if key in HLS_DATASETS:
+        return hls_tiles(spark, hls_scene_rows(inv, key, season), key, wkt, mask_bits, FANOUT, with_scene=True)
+    raise ValueError(f"unknown key {key!r}")

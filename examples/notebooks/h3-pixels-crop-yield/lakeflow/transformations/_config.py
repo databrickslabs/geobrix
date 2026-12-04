@@ -154,15 +154,17 @@ def staged_marker_path(raw, part):
     return f"{raw}/{STAGED_DIR}/{part}.json"
 
 
-def write_staged_marker(raw, part, files, nbytes):
-    """Mark `part` staged whole: `{"files": n, "bytes": b}` at `staged_marker_path`. A marker that exists is kept, so a part
-    keeps the counts it was marked with (files that arrive later for a held part are not gridded again)."""
+def write_staged_marker(raw, part, files, nbytes, params=None):
+    """Mark `part` staged whole: `{"files": n, "bytes": b, **params}` at `staged_marker_path`. `params` are what land measured
+    for the part (`h3_res`, `keys`: see `_fit.key_params`). A marker that already holds `h3_res` is kept, so a part keeps the
+    values it was marked with (files that arrive later for a held part are not gridded again); one without it (an older land)
+    is written again. Returns whether it wrote."""
     path = staged_marker_path(raw, part)
-    if os.path.isfile(path):
+    if os.path.isfile(path) and "h3_res" in staged_part_info(raw).get(part, {}):
         return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"files": int(files), "bytes": int(nbytes)}, fh)
+        json.dump({"files": int(files), "bytes": int(nbytes), **(params or {})}, fh)
     return True
 
 
@@ -172,6 +174,16 @@ def staged_parts(raw):
     if not os.path.isdir(folder):
         return set()
     return {n[: -len(".json")] for n in os.listdir(folder) if n.endswith(".json")}
+
+
+def staged_part_info(raw):
+    """{part: marker dict} of every part land marked under `raw`: `files`, `bytes`, and the measured `h3_res` (one resolution
+    for the part) and `keys` ({key: {h3_res, retile_px, band_date_rule, schema_file, [n_scenes, n_partitions]}})."""
+    out = {}
+    for part in sorted(staged_parts(raw)):
+        with open(staged_marker_path(raw, part), encoding="utf-8") as fh:
+            out[part] = json.load(fh)
+    return out
 
 
 def register_gbx(spark):

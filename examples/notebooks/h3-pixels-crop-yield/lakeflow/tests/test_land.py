@@ -29,6 +29,11 @@ def ledger(bbox=IOWA, seasons=SEASONS, skip=()):
     return rows
 
 
+def fake_describe(part):
+    """What `describe_part` measures, fixed: these run_land tests have no Spark to fit a resolution on."""
+    return {"h3_res": 7, "keys": {}}
+
+
 def plan(rows, **kw):
     return L.plan_downloads(rows, SEASONS, IOWA, exists=lambda p: True, **kw)
 
@@ -202,7 +207,7 @@ def test_a_run_over_a_fully_held_ledger_downloads_nothing_and_never_reads_the_se
 
     rows_noscope = [{**r, "aoi": D.download_scope(r["dataset"], DEMO)[0]} for r in rows]  # the ledger of a demo run
     spark = StubSpark(rows_noscope)
-    assert L.run_land(spark, c, "a.b.c", secret_reader=boom, downloaders=Downloaders()) == 0
+    assert L.run_land(spark, c, "a.b.c", secret_reader=boom, downloaders=Downloaders(), describe=fake_describe) == 0
     out = capsys.readouterr().out
     assert "hls 2024: held (2 files)" in out and "downloaded" not in out.replace("0 downloaded", "")
     assert "0 downloaded, 0 skipped" in out
@@ -283,7 +288,7 @@ def test_an_unreadable_secret_fails_naming_the_ref_when_a_download_needs_it(tmp_
 
 def test_skip_earthdata_logs_the_skip_and_goes_on(tmp_path, capsys):
     spark, c = held_env(tmp_path, skip={("hls", 2024)})
-    assert L.run_land(spark, c, "cat.sch.my_token", secret_reader=lambda s, ref: None, skip_earthdata=True) == 0
+    assert L.run_land(spark, c, "cat.sch.my_token", secret_reader=lambda s, ref: None, skip_earthdata=True, describe=fake_describe) == 0
     out = capsys.readouterr().out
     assert "hls 2024: skipped" in out and "1 skipped" in out
 
@@ -304,7 +309,7 @@ def test_a_readable_secret_is_never_printed(tmp_path, capsys):
 
 def test_a_run_marks_the_parts_it_holds_whole(tmp_path, capsys):
     spark, c = held_env(tmp_path)
-    assert L.run_land(spark, c, "a.b.c") == 0
+    assert L.run_land(spark, c, "a.b.c", describe=fake_describe) == 0
     parts = C.staged_parts(C.raw_dir(c))
     assert {f"{ds}@{s}" for ds in ("stage4", "gridmet", "grace", "normals", "precip_anomaly") for s in SEASONS} <= parts
     assert not [p for p in parts if p.startswith(("hls", "gridmet_heat"))]  # the stub's files are no HLS scene and no tmmx/vpd pair
@@ -313,7 +318,7 @@ def test_a_run_marks_the_parts_it_holds_whole(tmp_path, capsys):
 
 def test_a_fully_held_run_does_not_need_the_secret(tmp_path):
     spark, c = held_env(tmp_path)
-    assert L.run_land(spark, c, "a.b.c", secret_reader=lambda *a: pytest.fail("read the secret")) == 0
+    assert L.run_land(spark, c, "a.b.c", secret_reader=lambda *a: pytest.fail("read the secret"), describe=fake_describe) == 0
 
 
 def test_the_bundle_passes_the_flags_as_true_or_false():

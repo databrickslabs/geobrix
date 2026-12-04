@@ -45,9 +45,9 @@ class FakePipelines(types.ModuleType):
         return deco
 
 
-def mark(root, *parts):
+def mark(root, *parts, res=7):
     for p in parts:
-        C.write_staged_marker(str(root), p, 1, 1)
+        C.write_staged_marker(str(root), p, 1, 1, {"h3_res": res, "keys": {}})
 
 
 def load(monkeypatch, raw, seasons="2022,2023,2024,2025,2026"):
@@ -103,6 +103,12 @@ def test_a_marker_added_later_adds_one_flow_and_renames_none(tmp_path, monkeypat
     assert before == {"stage4_2024"} and after == before | {"stage4_2025"}
 
 
+def test_a_marker_without_measured_values_stops_the_pipeline_naming_the_fix(tmp_path, monkeypatch):
+    C.write_staged_marker(str(tmp_path), "stage4@2024", 1, 1)  # from a land that measured nothing
+    with pytest.raises(ValueError, match="stage4@2024: its marker holds no measured parameters. Fix: run the land task again"):
+        load(monkeypatch, tmp_path)
+
+
 def test_an_unknown_marker_is_ignored(tmp_path, monkeypatch):
     mark(tmp_path, "csb@2024", "stage4@x", "stage4@2024")
     assert names(load(monkeypatch, tmp_path)[0]) == {"stage4_2024"}
@@ -127,16 +133,10 @@ def test_the_resolution_check_view_fails_the_update_on_a_second_resolution(tmp_p
 
 # ---- the anomaly's resolution guard -----------------------------------------------------------------------------------------
 
-def anomaly_with(monkeypatch, tmp_path, stage4_res, normals_res):
+def anomaly_with(monkeypatch, tmp_path):
     fake, mod = load(monkeypatch, tmp_path)
     seen = []
-
-    def season_rows(spark, c, dataset, season, part=None, resolutions=None):
-        seen.append((dataset, part))
-        resolutions[dataset] = {"stage4": stage4_res, "normals": normals_res}[dataset]
-        return MagicMock(name=dataset)
-
-    monkeypatch.setattr(mod, "season_rows", season_rows)
+    monkeypatch.setattr(mod, "season_rows", lambda spark, c, dataset, season, info, part=None: seen.append((dataset, part)) or MagicMock())
     monkeypatch.setattr(mod, "register_gbx", lambda spark: None)
     monkeypatch.setattr(mod, "precip_anomaly", lambda rows: MagicMock())
     monkeypatch.setattr(mod, "with_h3_string", lambda df: df)
@@ -144,12 +144,23 @@ def anomaly_with(monkeypatch, tmp_path, stage4_res, normals_res):
 
 
 def test_the_anomaly_stops_on_two_resolutions_with_a_message(tmp_path, monkeypatch):
-    mod, _ = anomaly_with(monkeypatch, tmp_path, 7, 8)
+    """The pure guard of the flow: both resolutions come from the markers. Land refuses to write such markers; this is the second line."""
+    mod, seen = anomaly_with(monkeypatch, tmp_path)
+    info = {"stage4@2023": {"h3_res": 7}, "normals@2023": {"h3_res": 8}}
     with pytest.raises(ValueError, match=r"Stage IV is gridded at H3 res 7 and the normals at res 8.*Fix:"):
-        mod.build_part(MagicMock(), {}, "precip_anomaly", 2023)
+        mod.build_part(MagicMock(), {}, "precip_anomaly", 2023, info)
+    assert seen == []  # stopped before any gridding
 
 
 def test_the_anomaly_runs_on_one_resolution_under_its_own_view_names(tmp_path, monkeypatch):
-    mod, seen = anomaly_with(monkeypatch, tmp_path, 7, 7)
-    mod.build_part(MagicMock(), {}, "precip_anomaly", 2023)
+    mod, seen = anomaly_with(monkeypatch, tmp_path)
+    mod.build_part(MagicMock(), {}, "precip_anomaly", 2023, {"stage4@2023": {"h3_res": 7}, "normals@2023": {"h3_res": 7}})
     assert seen == [("stage4", "precip_anomaly"), ("normals", "precip_anomaly")]
+
+
+def test_a_flow_body_reads_the_markers_taken_at_import(tmp_path, monkeypatch):
+    C.write_staged_marker(str(tmp_path), "stage4@2023", 1, 1, {"h3_res": 9, "keys": {"stage4": {"h3_res": 9}}})
+    fake, mod = load(monkeypatch, tmp_path)
+    seen = {}
+    monkeypatch.setattr(mod, "build_part", lambda spark, c, dataset, season, info: seen.update(info=info) or "PLAN")
+    assert fake.flows[0]["fn"]() == "PLAN" and seen["info"]["stage4@2023"]["h3_res"] == 9

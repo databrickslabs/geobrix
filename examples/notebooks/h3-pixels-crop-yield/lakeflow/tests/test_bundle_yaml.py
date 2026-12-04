@@ -176,3 +176,26 @@ def test_the_resolution_check_is_a_view_that_fails_on_a_second_resolution():
     assert [ast.literal_eval(a) for a in decos["expect_or_fail"].args] == ["one_resolution_per_dataset", "n_res = 1"]
     src = ast.unparse(fn)
     assert "countDistinct('attr_h3_res')" in src and "groupBy('dataset')" in src
+
+
+BANNED_ACTIONS = (".first(", ".count(", ".collect(", ".toPandas(", "read_scenes(", ".take(")
+
+
+@pytest.mark.parametrize("path", ["silver_layer.py", "_layer.py"])
+def test_no_flow_body_or_layer_builder_acts_on_data(path):
+    """A run-once flow that acts on a table the pipeline produces sees it empty on the first update and never runs again. The
+    measuring lives in `_fit`, which land runs."""
+    tree = ast.parse((LAKEFLOW / "transformations" / path).read_text())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    found = []
+    for call in calls:
+        name = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+        if f".{name}(" in BANNED_ACTIONS or f"{name}(" in BANNED_ACTIONS:
+            found.append((name, call.lineno))
+    assert found == []
+
+
+def test_the_eager_measuring_is_in_fit_and_no_pipeline_file_imports_it():
+    for path in (LAKEFLOW / "transformations").glob("*.py"):
+        if path.name != "_fit.py":
+            assert "import _fit" not in path.read_text() and "from _fit" not in path.read_text(), path.name

@@ -19,6 +19,7 @@ TRANSFORMATIONS = Path(__file__).resolve().parents[1] / "transformations"
 if str(TRANSFORMATIONS) not in sys.path:
     sys.path.insert(0, str(TRANSFORMATIONS))
 
+import _fit as FIT  # noqa: E402
 import _layer as L  # noqa: E402
 from pyspark.sql import DataFrame  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
@@ -207,10 +208,10 @@ def test_check_tiles_is_the_notebooks(spark, settings):
     nb = nb_config(spark, settings)
     bad, good = failed_tiles(spark)
     with pytest.raises(L.FailedTilesError, match="1 of 3 tiles have no raster. An error: over the memory cap"):
-        L.check_tiles(bad, "hls_l30")
+        FIT.check_tiles(bad, "hls_l30")
     with pytest.raises(nb["FailedTilesError"], match="1 of 3 tiles have no raster. An error: over the memory cap"):
         nb["check_tiles"](bad, "hls_l30")
-    assert L.check_tiles(good, "hls_l30") is good and nb["check_tiles"](good, "hls_l30") is good
+    assert FIT.check_tiles(good, "hls_l30") is good and nb["check_tiles"](good, "hls_l30") is good
 
 
 @pytest.mark.parametrize("bands", [None, 1, 365, 4096])
@@ -218,8 +219,8 @@ def test_retile_px_is_the_notebooks(settings, bands):
     nb = functions_namespace(NB03, 3, ("retile_px",), {"F": F, "RETILE_PX": settings["RETILE_PX"]})
     tiles = MagicMock()
     tiles.where.return_value.select.return_value.limit.return_value.first.return_value = None if bands is None else (bands,)
-    assert L.retile_px(tiles) == nb["retile_px"](tiles)
-    assert L.retile_px(tiles, 128) <= 128
+    assert FIT.retile_px(tiles) == nb["retile_px"](tiles)
+    assert FIT.retile_px(tiles, 128) <= 128
 
 
 # ---- the gridding calls, by the SQL they send ---------------------------------------------------------------------------------
@@ -254,7 +255,8 @@ def test_daily_states_sends_the_notebooks_sql(spark, settings, dataset, rule):
               hls=MagicMock(), HLS_DIR="/x", CALL_ROWS=4, call_partitions=nbc["call_partitions"])
     nb["daily_states"](dataset, [2023])
     s2, t2, r2 = recording(rule)
-    L.daily_states(s2, t2, dataset, 7, "complete")
+    px = FIT.retile_px(t2)  # land measures these two once; the notebook reads them from the first tile on every call
+    L.daily_states(s2, t2, dataset, 7, "complete", rule=rule, px=px)
     assert recorded(s2, t2, r2) == recorded(s1, t1, r1)
     assert len(recorded(s2, t2, r2)["sql"]) == 2 and "gbx_rst_h3_rastertogrid_partial" in str(recorded(s2, t2, r2)["select"])
 
@@ -271,7 +273,7 @@ def test_hls_daily_states_sends_the_notebooks_sql(spark, settings, dataset):
               hls=hls, HLS_DIR="/x", CALL_ROWS=4, call_partitions=nbc["call_partitions"])
     nb["daily_states"](dataset, [2023])
     s2, t2, r2 = recording("tile_date")
-    L.daily_states(s2, t2, dataset, 12, L.GRID_COVERAGE[dataset], is_hls=True, n_part=L.call_partitions(40, 256))
+    L.daily_states(s2, t2, dataset, 12, L.GRID_COVERAGE[dataset], rule="tile_date", px=256, is_hls=True, n_part=L.call_partitions(40, 256))
     got, want = recorded(s2, t2, r2), recorded(s1, t1, r1)
     assert got == want
     assert "'sparse'" in str(got["select"]) and "s.scene_id AS part_id" in got["sql"][0] and got["repartition"].args[0] == 40 * 225 // 4
@@ -279,7 +281,7 @@ def test_hls_daily_states_sends_the_notebooks_sql(spark, settings, dataset):
 
 def test_a_dataset_view_name_keeps_flows_apart():
     s, t, r = recording("tile_date")
-    L.daily_states(s, t, "stage4", 7, view="stage4_2023")
+    L.daily_states(s, t, "stage4", 7, rule="tile_date", px=256, view="stage4_2023")
     assert "_tiles_stage4_2023" in s.sql.call_args_list[0].args[0] and "_parts_stage4_2023" in s.sql.call_args_list[1].args[0]
 
 
@@ -379,13 +381,21 @@ def silver_module(monkeypatch, tmp_path):
     return load(monkeypatch, tmp_path)[1]
 
 
+def all_markers(res=7, season=2023):
+    """The markers of every part, with the values land measured (fixed here)."""
+    out = {}
+    for part in L.part_names():
+        out[f"{part}@{season}"] = {"h3_res": res, "keys": {k: {"h3_res": res, "retile_px": 256, "band_date_rule": "tile_date",
+                                                              "schema_file": None, "n_scenes": 4, "n_partitions": 512}
+                                                          for k in L.part_keys(part)}}
+    return out
+
+
 @pytest.mark.parametrize("dataset", ["stage4", "normals", "gridmet", "gridmet_heat", "grace"])
 def test_season_rows_grids_each_attribute_as_the_notebooks_season_rows(spark, settings, monkeypatch, tmp_path, dataset):
     """NB03 `season_rows`: for each ATTRIBUTES row of the dataset, `monthly(daily_states(key, [season]), ...)`, unioned."""
     calls = {"nb": [], "mine": []}
     nbc = nb_config(spark, settings)
-    marker = MagicMock()
-    marker.unionByName = lambda other: marker
     nb = functions_namespace(NB03, 5, ("season_rows",), {
         "ATTRIBUTES": nbc["ATTRIBUTES"], "functools": functools, "DataFrame": types.SimpleNamespace(unionByName=lambda a, b: a),
         "daily_states": lambda key, seasons: calls["nb"].append(("daily", key, seasons)) or key,
@@ -393,14 +403,12 @@ def test_season_rows_grids_each_attribute_as_the_notebooks_season_rows(spark, se
             ("monthly", states, ds, attr, how, months, scale, seasons)) or states})
     nb["season_rows"](dataset, 2023)
     mod = silver_module(monkeypatch, tmp_path)
-    monkeypatch.setattr(mod, "_tiles", lambda spark_, c, key, season: key)
-    monkeypatch.setattr(mod, "fitted_resolution", lambda tiles: 7)
-    monkeypatch.setattr(mod, "daily_states", lambda spark_, tiles, key, res, coverage, **kw: calls["mine"].append(
-        ("daily", tiles, [2023])) or tiles)
+    monkeypatch.setattr(mod, "_season_states", lambda spark_, c, key, season, view, params: calls["mine"].append(
+        ("daily", key, [season])) or key)
     monkeypatch.setattr(mod, "monthly", lambda states, ds, attr, how, months, scale, seasons: calls["mine"].append(
         ("monthly", states, ds, attr, how, months, scale, seasons)) or states)
     monkeypatch.setattr(mod, "season_frames", lambda parts: parts[0])
-    mod.season_rows(MagicMock(), {}, dataset, 2023)
+    mod.season_rows(MagicMock(), {}, dataset, 2023, all_markers())
     assert calls["mine"] == calls["nb"] and len(calls["nb"]) >= 2
 
 
@@ -419,12 +427,13 @@ def test_build_part_dispatches_as_the_notebooks_build_part(spark, settings, monk
     mod = silver_module(monkeypatch, tmp_path)
     monkeypatch.setattr(mod, "register_gbx", lambda spark_: None)
     monkeypatch.setattr(mod, "with_h3_string", lambda df: df)
-    monkeypatch.setattr(mod, "season_rows", lambda spark_, c, ds, season, part=None, resolutions=None: (
-        got["mine"].append(("rows", ds, season)), resolutions is None or resolutions.update({ds: 7}), MagicMock())[-1])
-    monkeypatch.setattr(mod, "_hls_states", lambda spark_, c, ds, season: got["mine"].append(("hls_states", ds, season)))
+    monkeypatch.setattr(mod, "season_rows", lambda spark_, c, ds, season, info, part=None: (
+        got["mine"].append(("rows", ds, season)), MagicMock())[-1])
+    monkeypatch.setattr(mod, "_season_states", lambda spark_, c, key, season, view, params: got["mine"].append(
+        ("hls_states", key, season)))
     monkeypatch.setattr(mod, "hls_measures", lambda states, ds: got["mine"].append(("hls", ds, 2023)))
     monkeypatch.setattr(mod, "precip_anomaly", lambda rows: got["mine"].append(("anomaly", 2023)))
-    mod.build_part(MagicMock(), {}, name, 2023)
+    mod.build_part(MagicMock(), {}, name, 2023, all_markers())
     if name == "precip_anomaly":  # the notebook reads Stage IV and normals rows; the bundle grids those two datasets
         assert got["nb"] == [("anomaly", 2023)]
         assert got["mine"] == [("rows", "stage4", 2023), ("rows", "normals", 2023), ("anomaly", 2023)]
@@ -432,3 +441,18 @@ def test_build_part_dispatches_as_the_notebooks_build_part(spark, settings, monk
         assert got["nb"] == [("hls", name, 2023)] and got["mine"] == [("hls_states", name, 2023), ("hls", name, 2023)]
     else:
         assert got["mine"] == got["nb"] == [("rows", name, 2023)]
+
+
+def test_the_gridding_of_a_key_uses_the_markers_values_and_no_action(spark, monkeypatch, tmp_path):
+    """`_season_states` hands `daily_states` exactly what land measured: no tile is read to find them."""
+    mod = silver_module(monkeypatch, tmp_path)
+    seen = {}
+    monkeypatch.setattr(mod, "part_tiles", lambda *a, **k: "TILES")
+    monkeypatch.setattr(mod, "daily_states", lambda spark_, tiles, key, res, cov, **kw: seen.update(res=res, cov=cov, **kw) or "STATES")
+    c = {"bbox": (0, 0, 1, 1), "aoi_wkt": "W", "hls_mask_bits": [1]}
+    p = all_markers(res=12)["hls_s30@2023"]["keys"]["hls_s30"]
+    p = {**p, "n_partitions": 9001, "retile_px": 256}
+    assert mod._season_states(MagicMock(), c, "hls_s30", 2023, "v", p) == "STATES"
+    assert seen == {"res": 12, "cov": "sparse", "rule": "tile_date", "px": 256, "is_hls": True, "n_part": 9001, "view": "v"}
+    mod._season_states(MagicMock(), c, "stage4", 2023, "v", {**p, "retile_px": 147, "band_date_rule": "tile_date"})
+    assert seen["n_part"] == L.FANOUT and seen["px"] == 147 and seen["cov"] == "complete" and seen["is_hls"] is False

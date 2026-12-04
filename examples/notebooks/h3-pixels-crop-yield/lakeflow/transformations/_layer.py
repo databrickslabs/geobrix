@@ -13,6 +13,7 @@ import math
 import os
 import re
 
+from databricks.labs.gbx.sample import stage4 as _stage4_source
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
@@ -33,8 +34,6 @@ MONTHS = {"stage4": (5, 6, 7, 8, 9), "normals": (5, 6, 7, 8, 9), "nclimgrid": (5
           "gws_inst": (5, 6, 7, 8), "sfsm_inst": (5, 6, 7, 8, 9), "gridmet": (5, 6, 7, 8, 9),
           "gridmet_heat": (7, 8), "hls": (8,)}
 
-from databricks.labs.gbx.sample import stage4 as _stage4_source
-
 STAGE4_TO_MM = _stage4_source.TO_MM  # mm per unit of the Stage IV daily total (the file's units attribute)
 
 LAYER_COLUMNS = ["dataset", "collect_date", "attr_name", "attr_h3_res", "attr_h3_cellid", "attr_h3", "attr_measure", "pixel_weight"]
@@ -52,6 +51,7 @@ ATTRIBUTES = [
 ]
 DATASETS = list(dict.fromkeys(dataset for _, dataset, *_ in ATTRIBUTES))  # NB03 cell 5
 HLS_DATASETS = ("hls_l30", "hls_s30")
+FILE_READ_KEYS = ("normals", "gridmet", "gridmet_tmmx", "gridmet_vpd", "gws_inst", "sfsm_inst")  # read by `read_paths`: need a schema file
 
 
 def part_names():
@@ -215,8 +215,8 @@ def hls_measures(states, ds_name):
 
 
 def with_h3_string(df):
-    """Port of the notebook's `_with_twins` (config_nb cell 8), for `attr_h3` only. `df` with `attr_h3`, the string twin of `attr_h3_cellid`, right after it (the notebook's `_with_twins`); the columns
-    of `LAYER_COLUMNS`."""
+    """Port of the notebook's `_with_twins` (config_nb cell 8), for `attr_h3` only: `df` with `attr_h3`, the string twin of
+    `attr_h3_cellid`, right after it (the columns of `LAYER_COLUMNS`)."""
     cols = []
     for c in df.columns:
         cols.append(F.col(c))
@@ -252,8 +252,9 @@ def spread(spark, df, order_col, n=FANOUT):
 
 
 def stage4_tiles(spark, inv, wkt, n=FANOUT):
-    """Replaces `StageIvDownloader.read` (binaryFile + gbx_rst_fromcontent) and NB03's `dataset_tiles("stage4")`. The Stage IV daily tiles of the inventory rows `inv` (path, collect_date): the daily total's subdataset of each
-    file, clipped to the AOI. The notebook reads the bytes (binaryFile + gbx_rst_fromcontent); here the file is opened by path."""
+    """The Stage IV daily tiles of the inventory rows `inv` (path, collect_date): the daily total's subdataset of each file,
+    clipped to the AOI. Replaces `StageIvDownloader.read` (binaryFile + gbx_rst_fromcontent) in NB03's `dataset_tiles("stage4")`:
+    the notebook reads the file's bytes, here the file is opened by path."""
     files = spread(spark, inv.select(local_path(F.col("path")).alias("path"), "collect_date"), "path", n)
     df = files.select("collect_date", F.expr(
         f"gbx_rst_getsubdataset(gbx_rst_fromfile(path, 'netCDF'), '{STAGE4_VARIABLE}')").alias("tile"))
@@ -262,14 +263,16 @@ def stage4_tiles(spark, inv, wkt, n=FANOUT):
 
 
 def file_tiles(inv, options, schema_file, dataset, rule, date_col):
-    """Replaces the `.read(...)` of the notebook's `GridmetDownloader`, `NclimgridDownloader.read_normals` and `GraceDaDownloader`
-    in `dataset_tiles` (a folder read with `filterRegex`). The tiles of the NetCDF files of the inventory rows `inv` (path, collect_date), read by the same `netcdf_gbx` reader the
-    notebook's downloaders use (`options`: variable, bbox, bandDim). `date_col` is a Column for the date of the rows, over the
-    inventory's date as `inv_date` (`F.col("inv_date")`, or `F.make_date(...)` for a season's file); `rule` says how a band
-    becomes a date. `schema_file` is a file of that dataset, which the output schema is read from."""
+    """The tiles of the NetCDF files of the inventory rows `inv` (path, collect_date), read by the same `netcdf_gbx` reader the
+    notebook's downloaders use (`options`: variable, bbox, bandDim). Replaces the `.read(...)` of `GridmetDownloader`,
+    `NclimgridDownloader.read_normals` and `GraceDaDownloader` in `dataset_tiles` (a folder read with `filterRegex`).
+    `date_col` is a Column for the date of the rows, over the inventory's date as `inv_date` (`F.col("inv_date")`, or
+    `F.make_date(...)` for a season's file); `rule` says how a band becomes a date. `schema_file` is a file of that dataset,
+    which the output schema is read from (it is required: without it `read_paths` would open a file of the table to find it)."""
     from databricks.labs.gbx.ds.paths import read_paths
 
-    rows = read_paths(inv.select("path"), "netcdf_gbx", options, schema_path=schema_file, mtime_col=None, on_error="fail")  # a bad file fails the read, as the notebook's batch read does
+    # A bad file fails the read, as the notebook's batch read does.
+    rows = read_paths(inv.select("path"), "netcdf_gbx", options, schema_path=schema_file, mtime_col=None, on_error="fail")
     files = inv.select(local_path(F.col("path")).alias("_source_path"), F.col("collect_date").alias("inv_date"))
     return (rows.join(files, "_source_path")
             .select(F.lit(dataset).alias("dataset"), date_col.alias("collect_date"), F.lit(rule).alias("band_date_rule"), "tile"))

@@ -178,7 +178,8 @@ def test_the_resolution_check_is_a_view_that_fails_on_a_second_resolution():
     assert "countDistinct('attr_h3_res')" in src and "groupBy('dataset')" in src
 
 
-BANNED_ACTIONS = (".first(", ".count(", ".collect(", ".toPandas(", "read_scenes(", ".take(")
+BANNED_ACTIONS = (".first(", ".count(", ".collect(", ".toPandas(", "read_scenes(", ".take(", ".head(", ".isEmpty(", ".show(",
+                  ".toLocalIterator(", ".foreach(", ".foreachPartition(", ".cache(", ".persist(")
 
 
 @pytest.mark.parametrize("path", ["silver_layer.py", "_layer.py"])

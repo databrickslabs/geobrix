@@ -23,8 +23,8 @@ from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
 from _config import cfg, raw_dir, register_gbx, staged_part_info
-from _layer import (ATTRIBUTES, FANOUT, GRID_COVERAGE, HLS_DATASETS, daily_states, hls_measures, monthly, part_names, part_tiles,
-                    precip_anomaly, require_same_resolution, season_frames, view_name, with_h3_string)
+from _layer import (ATTRIBUTES, FANOUT, FILE_READ_KEYS, GRID_COVERAGE, HLS_DATASETS, daily_states, hls_measures, monthly, part_keys, part_names,
+                    part_tiles, precip_anomaly, require_same_resolution, season_frames, view_name, with_h3_string)
 
 TABLE = "h3_dataset_measures"
 
@@ -37,9 +37,13 @@ def _inventory(spark):
 def _key_params(info, part, key):
     """What land measured for one key of a part (its marker): `h3_res`, `retile_px`, `band_date_rule`, `schema_file`, ..."""
     try:
-        return info[part]["keys"][key]
+        params = info[part]["keys"][key]
     except KeyError:
         raise ValueError(f"{part}: its marker holds no parameters for {key}. Fix: run the land task again (it measures them)") from None
+    if key in FILE_READ_KEYS and not params.get("schema_file"):
+        raise ValueError(f"{part}: its marker names no schema_file for {key}, so the read would open a file of the table to find the "
+                         "schema, which a flow cannot do. Fix: run the land task again (it records the file)")
+    return params
 
 
 def _season_states(spark, c, key, season, view, params):
@@ -109,8 +113,11 @@ def _declare_all():
     for part in sorted(info):
         dataset, _, season = part.rpartition("@")
         if dataset in known and season.isdigit():
-            if "h3_res" not in info[part]:
-                raise ValueError(f"{part}: its marker holds no measured parameters. Fix: run the land task again")
+            need = [] if dataset == "precip_anomaly" else part_keys(dataset)  # the anomaly's flow reads the markers of its two inputs
+            missing = [k for k in need if k not in (info[part].get("keys") or {})]
+            if "h3_res" not in info[part] or missing:
+                raise ValueError(f"{part}: its marker holds no measured parameters{' for ' + ', '.join(missing) if missing else ''}. "
+                                 "Fix: run the land task again")
             _declare(dataset, int(season), info)
 
 

@@ -335,12 +335,14 @@ def test_the_band_floor_and_bound_are_the_notebooks(capsys):
     ns = cell_namespace(NB07, 18, {"spark": _NbSpark(band_frame(2024, [100], [100.0]).iloc[0:0]), "in_seasons": functions_namespace(NB07, 5, ("in_seasons",))["in_seasons"],
                                    "GEOM_TABLE": "g", "BANDS_TABLE": "b", "check_seasons": [2024], "res": [], "progress": _Progress,
                                    "area_5070": functions_namespace(NB07, 17, ("area_5070",))["area_5070"]})
-    assert (S.BAND_K, S.BAND_TOTAL_REL) == (ns["BAND_K"], ns["BAND_TOTAL_REL"])
+    assert S.BAND_TOTAL_REL == ns["BAND_TOTAL_REL"] and not hasattr(S, "BAND_K")
 
 
 def test_the_band_totals_query_is_the_notebooks(capsys):
     _, query, _ = run_notebook_band_check(band_frame(2024, [100] * 3, [100.0] * 3), capsys)
-    assert S.band_totals_sql("g", "b", [2024]) == query
+    perimeter = ",\n         st_perimeter(st_transform(st_setsrid(st_geomfromwkb(g.band_4326), 4326), 5070)) / sqrt(g.a13) AS l_over_w"
+    assert perimeter in query  # the notebook also reports the band's perimeter over its width; the bundle does not use it
+    assert S.band_totals_sql("g", "b", [2024]) == query.replace(perimeter, "")
 
 
 # ---- features: NB09 -----------------------------------------------------------------------------------------------------
@@ -399,7 +401,7 @@ def test_a_county_feature_is_rounded_to_six_decimals_and_a_field_feature_is_not(
     assert "round(" not in Fe.field_features_sql("h3_field_scores_otf", [2024])
 
 
-# ---- Review Focus 4: every builder filters on the seasons it is given; the streaming module deletes nothing ----------------
+# ---- every builder filters on the seasons it is given; the streaming modules delete nothing ---------------------------------
 
 @pytest.mark.parametrize("sql", [
     lambda s: Fd.polys_sql(s),
@@ -415,7 +417,7 @@ def test_every_builder_takes_seasons_and_emits_a_season_filter(sql):
     assert "2025" not in text
 
 
-@pytest.mark.parametrize("name", ["silver_fields_scores.py", "_scores.py"])
+@pytest.mark.parametrize("name", ["silver_fields_scores.py", "_scores.py", "_fields.py", "gold_features.py"])
 def test_no_streaming_source_deletes_or_merges(name):
     import ast
     import re

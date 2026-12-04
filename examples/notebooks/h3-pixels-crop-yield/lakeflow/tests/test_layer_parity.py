@@ -386,7 +386,8 @@ def all_markers(res=7, season=2023):
     out = {}
     for part in L.part_names():
         out[f"{part}@{season}"] = {"h3_res": res, "keys": {k: {"h3_res": res, "retile_px": 256, "band_date_rule": "tile_date",
-                                                              "schema_file": None, "n_scenes": 4, "n_partitions": 512}
+                                                              "schema_file": "/raw/f.nc" if k in L.FILE_READ_KEYS else None,
+                                                              "n_scenes": 4, "n_partitions": 512}
                                                           for k in L.part_keys(part)}}
     return out
 

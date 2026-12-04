@@ -45,9 +45,19 @@ class FakePipelines(types.ModuleType):
         return deco
 
 
+def measured(part, res=7):
+    """The parameters land records for a part: every key of it, with a schema file where a NetCDF read needs one."""
+    from transformations import _layer as LY
+
+    keys = {} if part == "precip_anomaly" else {k: {"h3_res": res, "retile_px": 256, "band_date_rule": "tile_date",
+                                                   "schema_file": f"/raw/{k}.nc" if k in LY.FILE_READ_KEYS else None}
+                                               for k in LY.part_keys(part)}
+    return {"h3_res": res, **({"keys": keys} if keys else {})}
+
+
 def mark(root, *parts, res=7):
     for p in parts:
-        C.write_staged_marker(str(root), p, 1, 1, {"h3_res": res, "keys": {}})
+        C.write_staged_marker(str(root), p, 1, 1, measured(p.rpartition("@")[0], res))
 
 
 def load(monkeypatch, raw, seasons="2022,2023,2024,2025,2026"):
@@ -105,8 +115,28 @@ def test_a_marker_added_later_adds_one_flow_and_renames_none(tmp_path, monkeypat
 
 def test_a_marker_without_measured_values_stops_the_pipeline_naming_the_fix(tmp_path, monkeypatch):
     C.write_staged_marker(str(tmp_path), "stage4@2024", 1, 1)  # from a land that measured nothing
-    with pytest.raises(ValueError, match="stage4@2024: its marker holds no measured parameters. Fix: run the land task again"):
+    with pytest.raises(ValueError, match="stage4@2024: its marker holds no measured parameters for stage4. Fix: run the land task again"):
         load(monkeypatch, tmp_path)
+
+
+def test_a_marker_missing_a_key_or_a_resolution_stops_the_pipeline(tmp_path, monkeypatch):
+    C.write_staged_marker(str(tmp_path), "grace@2023", 1, 1, {"h3_res": 6, "keys": {"gws_inst": {"h3_res": 6}}})
+    with pytest.raises(ValueError, match="grace@2023: its marker holds no measured parameters for sfsm_inst. Fix: run the land task again"):
+        load(monkeypatch, tmp_path)
+    C.write_staged_marker(str(tmp_path), "grace@2023", 1, 1, {"keys": {}})  # a measured marker is kept; this one has no h3_res
+    with pytest.raises(ValueError, match="grace@2023: its marker holds no measured parameters"):
+        load(monkeypatch, tmp_path)
+
+
+def test_a_file_read_without_a_schema_file_stops_with_a_fix(tmp_path, monkeypatch):
+    mod = load(monkeypatch, tmp_path)[1]
+    info = {"normals@2023": {"h3_res": 7, "keys": {"normals": {"h3_res": 7, "schema_file": None}}}}
+    with pytest.raises(ValueError, match=r"normals@2023: its marker names no schema_file for normals.*Fix: run the land task again"):
+        mod._key_params(info, "normals@2023", "normals")
+    info["normals@2023"]["keys"]["normals"]["schema_file"] = "/raw/normals/p.nc"
+    assert mod._key_params(info, "normals@2023", "normals")["h3_res"] == 7
+    stage4 = {"stage4@2023": {"h3_res": 7, "keys": {"stage4": {"h3_res": 7, "schema_file": None}}}}
+    assert mod._key_params(stage4, "stage4@2023", "stage4")["h3_res"] == 7  # Stage IV is read by path: no schema file
 
 
 def test_an_unknown_marker_is_ignored(tmp_path, monkeypatch):
@@ -159,7 +189,7 @@ def test_the_anomaly_runs_on_one_resolution_under_its_own_view_names(tmp_path, m
 
 
 def test_a_flow_body_reads_the_markers_taken_at_import(tmp_path, monkeypatch):
-    C.write_staged_marker(str(tmp_path), "stage4@2023", 1, 1, {"h3_res": 9, "keys": {"stage4": {"h3_res": 9}}})
+    C.write_staged_marker(str(tmp_path), "stage4@2023", 1, 1, measured("stage4", 9))
     fake, mod = load(monkeypatch, tmp_path)
     seen = {}
     monkeypatch.setattr(mod, "build_part", lambda spark, c, dataset, season, info: seen.update(info=info) or "PLAN")

@@ -1,6 +1,6 @@
-"""Task 1 of the h3_pixels_crop_yield_lf job: stage the inputs of the notebook series, for the listed seasons and the AOI.
+"""Stage the inputs of the notebook series for the listed seasons and the AOI: the first task of the h3_pixels_crop_yield_lf job.
 
-Ports notebook 01 (`01_download`) without its Sentinel-2 and field-detection inputs: Stage IV precipitation, the 2006-2020
+It ports notebook 01 (`01_download`) without its Sentinel-2 and field-detection inputs: Stage IV precipitation, the 2006-2020
 normals, gridMET (wind, maximum temperature, vapour pressure deficit), GRACE-DA and HLS (Earthdata token), the CSB field
 polys, the NASS county yields (full AOI) and the Census county shapes (full AOI). It writes no Delta table but the
 `downloads` ledger (in the bundle schema); the pipeline's Auto Loader inventories list the staged files.
@@ -58,8 +58,7 @@ EARTHDATA_DATASETS = ("grace", "hls")  # need the Earthdata token
 LABELS = {"stage4": "Stage IV", "gridmet": "gridMET", "grace": "GRACE-DA", "hls": "HLS (August)", "gridmet_heat": "gridMET heat"}
 
 
-class ResolutionMismatch(RuntimeError):
-    """A part fits another H3 resolution than the layer needs: Stage IV and the normals must join, and a dataset has one."""
+ResolutionMismatch = C.ResolutionMismatch  # raised here, defined in _config so the measuring code can raise it too
 
 
 class AoiMismatch(RuntimeError):
@@ -156,13 +155,17 @@ def staged_plan(rows, seasons, exists=os.path.exists, size=None):
         if mine := whole("normals", None):
             out[f"normals@{season}"] = (len(mine), sum(sized(r) for r in mine))
         if mine := whole("hls", season):
+            # The sensors of a season are marked together: every sensor with a file in the ledger, each with a complete scene, or
+            # none, so the layer and the scores (the August NDVI mean takes both) never hold one sensor and a later other.
             scenes = {}
             for r in mine:
                 info = parse_name(str(r["out_file_path"]))
                 if info:
                     scenes.setdefault(info["scene_id"], {"sensor": info["sensor"], "assets": set()})["assets"].add(info["asset_name"])
-            for sensor in ("L30", "S30"):
-                if any(s["sensor"] == sensor and s["assets"] >= {"red", "nir", "fmask"} for s in scenes.values()):
+            present = {sc["sensor"] for sc in scenes.values()}
+            complete = {sc["sensor"] for sc in scenes.values() if sc["assets"] >= {"red", "nir", "fmask"}}
+            if present and present == complete:
+                for sensor in sorted(present):
                     pick = [r for r in mine if (parse_name(str(r["out_file_path"])) or {}).get("sensor") == sensor]
                     out[f"hls_{sensor.lower()}@{season}"] = (len(pick), sum(sized(r) for r in pick))
         if f"stage4@{season}" in out and f"normals@{season}" in out:
@@ -170,10 +173,14 @@ def staged_plan(rows, seasons, exists=os.path.exists, size=None):
     return out
 
 
-def check_resolutions(new, held):
+def check_resolutions(new, held, raw=None):
     """Raise ResolutionMismatch when `new` ({part: {"h3_res": r, "keys": {...}}}, measured now) and `held` (the markers already
     written) disagree: the keys of one part, Stage IV and the normals of a season (the anomaly joins them), or one dataset in two
-    seasons. The check runs before any marker is written."""
+    seasons, or the HLS sensors of one season. The check runs before any marker is written; `raw` names the marker files to delete
+    where a held marker is the one to redo (land keeps a measured marker)."""
+    def files(parts):
+        return ", ".join(C.staged_marker_path(raw, p) if raw else f"_staged/{p}.json" for p in sorted(parts))
+
     got = {p: m["h3_res"] for p, m in held.items() if "h3_res" in m}
     got.update({p: m["h3_res"] for p, m in new.items()})
     for part, m in new.items():
@@ -186,20 +193,36 @@ def check_resolutions(new, held):
         if dataset == "stage4" and f"normals@{season}" in got and got[part] != got[f"normals@{season}"]:
             raise ResolutionMismatch(f"Stage IV fits H3 res {got[part]} and the normals res {got[f'normals@{season}']} in {season}, so "
                                      "the precipitation anomaly cannot join them. Fix: check the staged Stage IV and normals files.")
+    for part in sorted(got):
+        season = part.rpartition("@")[2]
+        sensors = {p: r for p, r in got.items() if p.startswith("hls_") and p.rpartition("@")[2] == season}
+        if part == min(sensors, default=None) and len(set(sensors.values())) > 1:
+            raise ResolutionMismatch(f"the HLS sensors of {season} fit different H3 resolutions {sensors}, and the layer scores one "
+                                     f"August NDVI mean. Fix: delete the marker files {files(sensors)}, check the staged HLS files, "
+                                     "then run the land task again.")
     for part in sorted(new):
         dataset = part.rpartition("@")[0]
         other = {p: r for p, r in got.items() if p.rpartition("@")[0] == dataset and r != got[part]}
         if other:
             raise ResolutionMismatch(f"{part} fits H3 res {got[part]}, but {dataset} is held at res {sorted(set(other.values()))} "
                                      f"({', '.join(sorted(other))}), and the layer holds one resolution a dataset. "
-                                     "Fix: stage this season with the same files as the held ones, or write the layer again.")
+                                     f"Fix: stage this season with the same files as the held ones; to measure {part} again, delete {files([part])}.")
 
 
-def mark_staged(raw, rows, seasons, exists=os.path.exists, size=None, describe=None):
+def check_field_resolution(field_h3_res, got):
+    """NB02 cell 5: the field cells must be at least as fine as every dataset's fitted cells (`got`: {part: res})."""
+    if got and field_h3_res is not None and field_h3_res < max(got.values()):
+        worst = sorted(p for p, r in got.items() if r == max(got.values()))
+        raise ResolutionMismatch(f"the field resolution (field_h3_res) is {field_h3_res}, finer datasets need more: {', '.join(worst)} "
+                                 f"fit H3 res {max(got.values())}. Fix: set field_h3_res to at least {max(got.values())}.")
+
+
+def mark_staged(raw, rows, seasons, exists=os.path.exists, size=None, describe=None, field_h3_res=None):
     """Write the marker of each part `staged_plan` finds whole (see `_config.write_staged_marker`). `describe(part)` measures
     one part on its first tile (`describe_part`) and returns {"h3_res", "keys"}; it runs only for a part with no measured marker.
     The resolution guards (`check_resolutions`) run before any marker is written. `precip_anomaly@<season>` follows where its
-    Stage IV and normals parts are both measured, and takes their resolution. Returns the parts written."""
+    Stage IV and normals parts are both measured, and takes their resolution. `field_h3_res` (the run's setting) must be at least
+    as fine as every part's resolution (NB02). Returns the parts written."""
     plan = staged_plan(rows, seasons, exists, size)
     held = C.staged_part_info(raw)
     measured = {p for p, m in held.items() if "h3_res" in m}
@@ -209,7 +232,9 @@ def mark_staged(raw, rows, seasons, exists=os.path.exists, size=None, describe=N
         s4, nr, an = f"stage4@{season}", f"normals@{season}", f"precip_anomaly@{season}"
         if s4 in known and nr in known and an not in measured:
             new[an] = {"h3_res": known[s4]["h3_res"]}
-    check_resolutions({p: m for p, m in new.items() if not p.startswith("precip_anomaly")}, held)
+    check_resolutions({p: m for p, m in new.items() if not p.startswith("precip_anomaly")}, held, raw)
+    check_field_resolution(field_h3_res, {**{p: m["h3_res"] for p, m in held.items() if "h3_res" in m},
+                                          **{p: m["h3_res"] for p, m in new.items()}})
     out = []
     for part, params in sorted(new.items()):
         n, b = plan.get(part, (0, 0))
@@ -237,6 +262,9 @@ def describe_part(spark, c, raw, part):
     keys = {}
     for key in LY.part_keys(dataset):
         sf = LY.schema_file_for(raw, key)
+        if key in LY.FILE_READ_KEYS and not sf:
+            raise ValueError(f"{part}: no staged file of {key} to take the read schema from (a flow would have to open a file of "
+                             "the table to find it). Fix: run the land task for this season so the files are staged, then again.")
         tiles = LY.part_tiles(spark, key, season, inv, c["bbox"], c["aoi_wkt"], c["hls_mask_bits"], sf)
         scenes = LY.hls_scene_rows(inv, key, season) if key in LY.HLS_DATASETS else None
         keys[key] = {**_fit.key_params(tiles, key, scenes), "schema_file": sf}
@@ -455,7 +483,8 @@ def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists,
         C.register_gbx(spark)
         _fit.check_spread_key(spark, LY.FANOUT)
         describe = functools.partial(describe_part, spark, c, raw)
-    for part in mark_staged(raw, D.recorded_downloads(spark, list(SEASONAL + UNSEASONED)), seasons, exists, describe=describe):
+    for part in mark_staged(raw, D.recorded_downloads(spark, list(SEASONAL + UNSEASONED)), seasons, exists, describe=describe,
+                            field_h3_res=c["field_h3_res"]):
         print(f"... staged {part}")
     print(f"... land done: {len(held) - len(calls) - len(skipped)} calls held, {len(calls)} downloaded, {len(skipped)} skipped")
     return 0

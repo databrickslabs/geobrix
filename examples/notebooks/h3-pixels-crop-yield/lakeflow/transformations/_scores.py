@@ -24,7 +24,7 @@ EDGE_WEIGHT_D_M = 30
 FIELD_H3_RES = 13
 LINK_K = 1  # k-ring of candidate dataset cells for a field cell that straddles (k = 1 holds every one)
 # NB07 cell 18: the band is filled by cell centres, so a season's band total may differ by this much, or by four standard errors.
-BAND_K, BAND_TOTAL_REL = 2.1, 1e-4
+BAND_TOTAL_REL = 1e-4
 
 SCORES_TABLE = "h3_field_scores_otf"
 FIELDS_TABLE = "field_polys"
@@ -240,11 +240,10 @@ def area_5070(wkb_sql):
 
 
 def band_totals_sql(geom_table, bands_table, seasons):
-    """Per field of `seasons`: the band cells it has (`total`) and `area(band) / a13` (`expected`), and the band's perimeter over
-    the cell width, for the fields that have a band (the notebook's `band_w`)."""
+    """Per field of `seasons`: the band cells it has (`total`) and `area(band) / a13` (`expected`), for the fields that have a band. The notebook's per-field gap bound (`BAND_K`, the band's perimeter over its cell
+    width) is a report there and is not ported; the season check is the total's tolerance."""
     return f"""
-  SELECT g.field_id, g.season, coalesce(b.nb, 0) AS total, {area_5070('g.band_4326')} / g.a13 AS expected,
-         st_perimeter(st_transform(st_setsrid(st_geomfromwkb(g.band_4326), 4326), 5070)) / sqrt(g.a13) AS l_over_w
+  SELECT g.field_id, g.season, coalesce(b.nb, 0) AS total, {area_5070('g.band_4326')} / g.a13 AS expected
   FROM {geom_table} g LEFT JOIN (SELECT field_id, season, count(*) AS nb FROM {bands_table}{in_seasons(seasons, " WHERE")} GROUP BY 1, 2) b
     ON b.field_id = g.field_id AND b.season = g.season
   WHERE NOT g.setback_empty AND g.band_4326 IS NOT NULL{in_seasons(seasons, alias="g.")}"""
@@ -319,8 +318,10 @@ def pair_resolution(info, datasets, season):
             raise ValueError(f"{part}: its marker holds no fitted resolution, so its pair cannot be scored. Fix: run the land task again")
         res[part] = int(info[part]["h3_res"])
     if len(set(res.values())) > 1:
+        files = ", ".join(f"_staged/{p}.json" for p in sorted(res))
         raise ValueError(f"the parts of one score flow fit different H3 resolutions {res}, and one score cannot cover them. "
-                         "Fix: check the staged files of these parts, then run the land task again")
+                         f"Fix: check the staged files of these parts, remove their marker files ({files}) in the raw dir, then run "
+                         "the land task again (land keeps a marker it has measured, so it would not measure them again)")
     return next(iter(res.values()))
 
 

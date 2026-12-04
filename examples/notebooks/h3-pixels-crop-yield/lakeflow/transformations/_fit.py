@@ -9,6 +9,7 @@ bands, and for HLS the scene count and the partitions of a gridding call. Nothin
 from pyspark.sql import functions as F
 
 import _layer as L
+from _config import ResolutionMismatch
 from _layer import FailedTilesError, stop_on_failed_tiles
 
 
@@ -50,7 +51,47 @@ def check_spread_key(spark, n=L.FANOUT):
         "Fix: lower FANOUT or raise the key range in spread_keys.")
 
 
-def key_params(tiles, key, scenes=None, rule="not_larger"):
+def centre_pixel(src):
+    """(area m2, lon, lat) of the centre pixel of a tile's bytes or a raster path (config_nb `centre_pixel`). The area is the
+    library's own measure (h3fit.pixel_area_m2, the geodesic area on WGS84 that gbx_rst_h3_fitresolution uses)."""
+    import rasterio
+    from rasterio.io import MemoryFile
+    from rasterio.warp import transform as warp_points
+
+    from databricks.labs.gbx.pyrx.core.h3fit import pixel_area_m2
+
+    if src is None:
+        raise ValueError("centre_pixel: the tile has no raster. Fix: read the tiles through stop_on_failed_tiles(df, dataset), "
+                         "which names the call that failed")
+
+    def measure(ds):
+        x, y = ds.transform * (ds.width // 2 + 0.5, ds.height // 2 + 0.5)
+        if ds.crs is not None:
+            (x,), (y,) = warp_points(ds.crs, "EPSG:4326", [x], [y])
+        return pixel_area_m2(ds), x, y
+
+    if isinstance(src, str):
+        with rasterio.open(src) as ds:
+            return measure(ds)
+    with MemoryFile(bytes(src)) as mf, mf.open() as ds:
+        return measure(ds)
+
+
+def cell_check(tiles, key, res):
+    """NB02 cell 5: a fitted cell is no larger than its pixel (5% tolerance, the rule compares with the average cell). Measures the
+    centre pixel of the first tile and the local cell at `res`, and raises ResolutionMismatch when the cell is more than 5% larger."""
+    row = tiles.limit(1).select("tile.raster").first()
+    area, lon, lat = centre_pixel(row[0])
+    cell = tiles.sparkSession.sql(
+        f"""SELECT st_area(st_transform(st_setsrid(st_geomfromwkb(h3_boundaryaswkb(
+              h3_pointash3(concat('POINT (', {lon}, ' ', {lat}, ')'), {int(res)}))), 4326), 5070)) AS a""").first()["a"]
+    if area < 0.95 * cell:
+        raise ResolutionMismatch(f"{key}: the fitted H3 res {res} has a cell of {cell:,.0f} m2, larger than its pixel of {area:,.0f} m2. "
+                                 "Fix: check the staged files of this part (the fit expects the pixel at the AOI).")
+    return area / cell
+
+
+def key_params(tiles, key, scenes=None, rule="not_larger", check=cell_check):
     """The parameters of one key's gridding, measured on its `tiles` (the key's rows of one season): `h3_res`, `retile_px`,
     `band_date_rule`; for an HLS key (`scenes` given) also `n_scenes` and `n_partitions` (`call_partitions`' inputs, as NB03
     counts them). A key with no tile raises: land stages a part whole, so none is a fault."""
@@ -58,6 +99,8 @@ def key_params(tiles, key, scenes=None, rule="not_larger"):
     res = fitted_resolution(stop_on_failed_tiles(tiles.limit(1), key), rule)
     if res is None:
         raise ValueError(f"{key}: no tile to fit a resolution on. Fix: run the land task for this season, then update again")
+    if check is not None:
+        check(tiles, key, res)
     px = L.RETILE_PX if is_hls else retile_px(tiles)  # an NDVI tile has one band; reading it runs its scene
     out = {"h3_res": res, "retile_px": px, "band_date_rule": tiles.select("band_date_rule").first()["band_date_rule"]}
     if is_hls:

@@ -257,7 +257,7 @@ def test_a_pair_takes_its_resolution_from_the_marker_of_its_part(monkeypatch, tm
 
 def test_parts_of_one_flow_that_disagree_on_resolution_stop_at_import(monkeypatch, tmp_path):
     mark(tmp_path, "hls_l30@2023", "hls_s30@2023", res={"hls_l30@2023": 12, "hls_s30@2023": 11})
-    with pytest.raises(ValueError, match=r"different H3 resolutions.*Fix:"):
+    with pytest.raises(ValueError, match=r"different H3 resolutions.*Fix:.*remove their marker files \(_staged/hls_l30@2023.json, _staged/hls_s30@2023.json\)"):
         load(monkeypatch, tmp_path)
 
 
@@ -327,7 +327,8 @@ def test_the_feature_views_cover_the_built_seasons_and_read_the_score_table(tmp_
 
 # ---- no flow body, dataset function or view function acts on data -------------------------------------------------------------
 
-BANNED_ACTIONS = (".first(", ".count(", ".collect(", ".toPandas(", "read_scenes(", ".take(")
+BANNED_ACTIONS = (".first(", ".count(", ".collect(", ".toPandas(", "read_scenes(", ".take(", ".head(", ".isEmpty(", ".show(",
+                  ".toLocalIterator(", ".foreach(", ".foreachPartition(", ".cache(", ".persist(")
 PIPELINE_FILES = ["silver_fields_scores.py", "_scores.py", "gold_features.py", "_features.py", "_fields.py", "bronze_inventory.py"]
 
 

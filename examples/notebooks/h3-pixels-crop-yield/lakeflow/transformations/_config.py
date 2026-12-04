@@ -149,6 +149,11 @@ def write_aoi_marker(raw, aoi):
 STAGED_DIR = "_staged"
 
 
+class ResolutionMismatch(RuntimeError):
+    """A part fits another H3 resolution than the layer needs: Stage IV and the normals must join, a dataset holds one resolution,
+    the HLS sensors of a season agree, and the field resolution is at least as fine as every dataset's."""
+
+
 def staged_marker_path(raw, part):
     """`<raw>/_staged/<part>.json` for a part `<dataset>@<season>` of the dataset layer (`stage4@2023`, `hls_l30@2024`)."""
     return f"{raw}/{STAGED_DIR}/{part}.json"
@@ -163,8 +168,10 @@ def write_staged_marker(raw, part, files, nbytes, params=None):
     if os.path.isfile(path) and "h3_res" in staged_part_info(raw).get(part, {}):
         return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
+    tmp = f"{path}.tmp"  # written whole beside the marker, then renamed: a pipeline never reads half a marker
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump({"files": int(files), "bytes": int(nbytes), **(params or {})}, fh)
+    os.replace(tmp, path)
     return True
 
 
@@ -173,7 +180,7 @@ def staged_parts(raw):
     folder = f"{raw}/{STAGED_DIR}"
     if not os.path.isdir(folder):
         return set()
-    return {n[: -len(".json")] for n in os.listdir(folder) if n.endswith(".json")}
+    return {n[: -len(".json")] for n in os.listdir(folder) if n.endswith(".json") and not n.endswith(".tmp")}
 
 
 def staged_part_info(raw):
@@ -181,8 +188,13 @@ def staged_part_info(raw):
     for the part) and `keys` ({key: {h3_res, retile_px, band_date_rule, schema_file, [n_scenes, n_partitions]}})."""
     out = {}
     for part in sorted(staged_parts(raw)):
-        with open(staged_marker_path(raw, part), encoding="utf-8") as fh:
-            out[part] = json.load(fh)
+        path = staged_marker_path(raw, part)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                out[part] = json.load(fh)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"the staged marker {path} is not valid JSON ({e}). Fix: delete that file and run the land task again, "
+                             "which measures and writes it") from None
     return out
 
 

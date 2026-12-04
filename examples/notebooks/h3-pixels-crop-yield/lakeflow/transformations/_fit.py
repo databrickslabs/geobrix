@@ -21,11 +21,18 @@ def retile_px(tiles, retile=L.RETILE_PX):
     return max(1, min(retile, int((retile ** 2 / bands) ** 0.5)))
 
 
-def fitted_resolution(tiles, rule="not_larger"):
+def fitted_resolution(tiles, rule="not_larger", key=None):
     """Replaces 02_fit_resolution's `fit` (a collect of `gbx_rst_h3_fitresolution` over one sample tile per dataset). The H3
-    resolution of the first tile of `tiles`, or None where there is no tile."""
+    resolution of the first tile of `tiles`, or None where there is no tile. A tile that could not be opened fits to NULL: that is
+    an error naming the key, not a resolution."""
     row = tiles.limit(1).selectExpr(f"gbx_rst_h3_fitresolution(tile, '{rule}') AS r").first()
-    return None if row is None else int(row["r"])
+    if row is None:
+        return None
+    if row["r"] is None:
+        raise ValueError(f"{key or 'the dataset'}: the first tile could not be opened, so no resolution fits it (the fit returned NULL). "
+                         "Fix: check that the staged files of this part open (gdalinfo), and that the read of this key returns a "
+                         "tile, then run the land task again")
+    return int(row["r"])
 
 
 def check_tiles(df, dataset):
@@ -96,7 +103,7 @@ def key_params(tiles, key, scenes=None, rule="not_larger", check=cell_check):
     `band_date_rule`; for an HLS key (`scenes` given) also `n_scenes` and `n_partitions` (`call_partitions`' inputs, as NB03
     counts them). A key with no tile raises: land stages a part whole, so none is a fault."""
     is_hls = key in L.HLS_DATASETS
-    res = fitted_resolution(stop_on_failed_tiles(tiles.limit(1), key), rule)
+    res = fitted_resolution(stop_on_failed_tiles(tiles.limit(1), key), rule, key)
     if res is None:
         raise ValueError(f"{key}: no tile to fit a resolution on. Fix: run the land task for this season, then update again")
     if check is not None:

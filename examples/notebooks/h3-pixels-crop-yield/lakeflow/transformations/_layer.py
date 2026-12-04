@@ -3,7 +3,7 @@
 Each builder keeps the name and the arguments of the notebook function it ports; what the notebook reads from a global
 (`SEASONS`, `FANOUT`, `RES`, `spark`) is an argument here. `tests/test_layer_parity.py` runs the notebook's own cells and
 compares. What differs by design is where the tiles come from: the notebook lists a folder; the pipeline reads the rows of the
-bronze inventories (`stage4_tiles`, `file_tiles`, `hls_tiles`).
+bronze inventories (`file_tiles`, `hls_tiles`); Stage IV is read from its folder as the notebook does (`stage4_tiles`).
 
 `LAYER_COLUMNS` is the column order of `h3_dataset_measures`, as the notebook's `_persist_parts` writes it (`attr_h3` is
 the string twin of `attr_h3_cellid`).
@@ -251,13 +251,25 @@ def spread(spark, df, order_col, n=FANOUT):
     return spread_key(spark, df, order_col, n).repartition(n, "fan_key").drop("fan_key")
 
 
-def stage4_tiles(spark, inv, wkt, n=FANOUT):
-    """The Stage IV daily tiles of the inventory rows `inv` (path, collect_date): the daily total's subdataset of each file,
-    clipped to the AOI. Replaces `StageIvDownloader.read` (binaryFile + gbx_rst_fromcontent) in NB03's `dataset_tiles("stage4")`:
-    the notebook reads the file's bytes, here the file is opened by path."""
-    files = spread(spark, inv.select(local_path(F.col("path")).alias("path"), "collect_date"), "path", n)
-    df = files.select("collect_date", F.expr(
-        f"gbx_rst_getsubdataset(gbx_rst_fromfile(path, 'netCDF'), '{STAGE4_VARIABLE}')").alias("tile"))
+# A Stage IV 24 h total ends 12Z on its file date and counts for the day before (config_nb cell 9).
+STAGE4_DATE_SQL = "date_sub(to_date(regexp_extract(source, 'nws_precip_1day_(\\\\d{8})', 1), 'yyyyMMdd'), 1)"
+
+
+def stage4_tiles(spark, inv, wkt, stage4_dir, season, n=FANOUT):
+    """The Stage IV daily tiles of `season`, read as the notebook reads them: `StageIvDownloader().read` (binaryFile, then
+    `gbx_rst_fromcontent(content, 'netCDF')` and the daily total's subdataset: columns `source`, `tile`), dated by
+    `STAGE4_DATE_SQL`, clipped to the AOI (NB03 `dataset_tiles("stage4")`). A path-opened tile (`gbx_rst_fromfile`) came back NULL on
+    Serverless, so the bytes are read. `inv` (path, collect_date) names the files of the season; its small rows are spread over `n`
+    partitions with `spread_key` and joined (broadcast) to the files, which are then `repartition(n, 'fan_key')`. The read is a lazy
+    read of the Volume files: no action on a table."""
+    from databricks.labs.gbx.sample.stage4 import StageIvDownloader
+
+    df = (StageIvDownloader().read(spark, stage4_dir)
+          .where(F.col("source").contains(f"nws_precip_1day_{season}"))  # this season's files: a file dated Jan 1 of the next season holds Dec 31
+          .withColumn("collect_date", F.expr(STAGE4_DATE_SQL)).where(F.year("collect_date") == season)
+          .withColumn("_p", local_path(F.col("source"))))
+    keys = spread_key(spark, inv.select(local_path(F.col("path")).alias("_p")), "_p", n).select("_p", "fan_key")
+    df = df.join(F.broadcast(keys), "_p").repartition(n, "fan_key").drop("_p", "fan_key", "source")
     df = df.withColumn("band_date_rule", F.lit("tile_date"))
     return clip_tiles(df, wkt).select(F.lit("stage4").alias("dataset"), "collect_date", "band_date_rule", "tile")
 
@@ -369,16 +381,16 @@ def hls_scene_rows(inv, dataset, season):
     return hls_scenes(inv("hls").where(F.year("collect_date") == season)).where(F.col("sensor") == sensor)
 
 
-def part_tiles(spark, key, season, inv, bbox, wkt, mask_bits=(1,), schema_file=None):
+def part_tiles(spark, key, season, inv, bbox, wkt, mask_bits=(1,), schema_file=None, stage4_dir=None):
     """The tiles of one key in one season, from the inventory rows `inv(name)` returns (the notebook's `dataset_tiles`).
-    `bbox` is the AOI box and `wkt` its polygon; `schema_file` is a file of a NetCDF key's dataset (`schema_file_for`)."""
+    `bbox` is the AOI box and `wkt` its polygon; `schema_file` is a file of a NetCDF key's dataset (`schema_file_for`); `stage4_dir` is the folder of the Stage IV files."""
     from databricks.labs.gbx.sample.gridmet import TIME_DIM, VARIABLE_NAMES
     from databricks.labs.gbx.sample.nclimgrid import NORMALS_VARIABLE
 
     box = ",".join(str(x) for x in bbox)
     jan1 = F.make_date(F.lit(season), F.lit(1), F.lit(1))
     if key == "stage4":
-        return stage4_tiles(spark, inv("stage4").where(F.year("collect_date") == season), wkt)
+        return stage4_tiles(spark, inv("stage4").where(F.year("collect_date") == season), wkt, stage4_dir, season)
     if key == "normals":  # the normals are dated in each season, so they join like the season's data
         opts = {"variable": NORMALS_VARIABLE, "bbox": box, "bandDim": TIME_DIM}
         return file_tiles(inv("normals"), opts, schema_file, "normals", "month_offset", jan1)

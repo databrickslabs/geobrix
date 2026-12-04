@@ -450,10 +450,45 @@ def test_the_gridding_of_a_key_uses_the_markers_values_and_no_action(spark, monk
     seen = {}
     monkeypatch.setattr(mod, "part_tiles", lambda *a, **k: "TILES")
     monkeypatch.setattr(mod, "daily_states", lambda spark_, tiles, key, res, cov, **kw: seen.update(res=res, cov=cov, **kw) or "STATES")
-    c = {"bbox": (0, 0, 1, 1), "aoi_wkt": "W", "hls_mask_bits": [1]}
+    c = {"bbox": (0, 0, 1, 1), "aoi_wkt": "W", "hls_mask_bits": [1], "raw_dir": "/raw"}
     p = all_markers(res=12)["hls_s30@2023"]["keys"]["hls_s30"]
     p = {**p, "n_partitions": 9001, "retile_px": 256}
     assert mod._season_states(MagicMock(), c, "hls_s30", 2023, "v", p) == "STATES"
     assert seen == {"res": 12, "cov": "sparse", "rule": "tile_date", "px": 256, "is_hls": True, "n_part": 9001, "view": "v"}
     mod._season_states(MagicMock(), c, "stage4", 2023, "v", {**p, "retile_px": 147, "band_date_rule": "tile_date"})
     assert seen["n_part"] == L.FANOUT and seen["px"] == 147 and seen["cov"] == "complete" and seen["is_hls"] is False
+
+
+def test_the_stage4_read_is_the_notebooks(spark, settings, monkeypatch):
+    """The notebook's `dataset_tiles("stage4")`: `StageIvDownloader.read(spark, STAGE4_DIR)` (source, tile), dated by STAGE4_DATE_SQL,
+    this season's days, `band_date_rule` tile_date, clipped. The bundle's read is the same call, the same date, the same filter."""
+    import databricks.labs.gbx.sample.stage4 as lib
+
+    names = [f"nws_precip_1day_{d}_conus.nc" for d in ("20230101", "20230502", "20230503", "20240101", "20240502")]
+    files = spark.createDataFrame([(f"file:/Volumes/c/s/v/stage4/{n}", f"tile:{n}") for n in names], "source string, tile string")
+    reads = []
+
+    class FakeDownloader:
+        def __init__(self, *a, **k):
+            pass
+
+        def read(self, spark_, out_dir):
+            reads.append(out_dir)
+            return files
+
+    nbc = nb_config(spark, settings)
+    cell9 = functions_namespace(CFG, 9, ("STAGE4_DATE_SQL",))
+    nb = dict(nbc, stage4=FakeDownloader(), STAGE4_DIR="/Volumes/c/s/v/stage4", STAGE4_DATE_SQL=cell9["STAGE4_DATE_SQL"],
+              _clip=lambda df: df, SEASONS=[2023], get_aoi_bbox=lambda: (0, 0, 1, 1))
+    theirs = nbc["dataset_tiles"].__globals__  # the notebook function reads these globals
+    theirs.update({k: nb[k] for k in ("stage4", "STAGE4_DIR", "STAGE4_DATE_SQL", "_clip")})
+    want = nbc["dataset_tiles"]("stage4", seasons=[2023])
+    assert L.STAGE4_DATE_SQL == cell9["STAGE4_DATE_SQL"]
+    monkeypatch.setattr(lib, "StageIvDownloader", FakeDownloader)
+    monkeypatch.setattr(L, "clip_tiles", lambda df, wkt: df)
+    inv = spark.createDataFrame([(f"dbfs:/Volumes/c/s/v/stage4/{n}", dt.date(2023, 5, 1)) for n in names[1:3]],
+                                "path string, collect_date date")
+    got = L.stage4_tiles(spark, inv, "W", "/Volumes/c/s/v/stage4", 2023, n=4)
+    assert reads == ["/Volumes/c/s/v/stage4"] * 2 and got.columns == want.columns
+    assert rows_of(got) == rows_of(want.where("collect_date BETWEEN '2023-05-01' AND '2023-05-31'"))  # the notebook also reads Dec 31 (a month no score takes) and no inventory
+    assert {r[1] for r in rows_of(got)} == {dt.date(2023, 5, 1), dt.date(2023, 5, 2)}

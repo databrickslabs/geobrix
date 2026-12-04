@@ -265,7 +265,7 @@ def describe_part(spark, c, raw, part):
         if key in LY.FILE_READ_KEYS and not sf:
             raise ValueError(f"{part}: no staged file of {key} to take the read schema from (a flow would have to open a file of "
                              "the table to find it). Fix: run the land task for this season so the files are staged, then again.")
-        tiles = LY.part_tiles(spark, key, season, inv, c["bbox"], c["aoi_wkt"], c["hls_mask_bits"], sf)
+        tiles = LY.part_tiles(spark, key, season, inv, c["bbox"], c["aoi_wkt"], c["hls_mask_bits"], sf, stage4_dir=dirs(raw)["stage4"])
         scenes = LY.hls_scene_rows(inv, key, season) if key in LY.HLS_DATASETS else None
         keys[key] = {**_fit.key_params(tiles, key, scenes), "schema_file": sf}
     res = {k["h3_res"] for k in keys.values()}

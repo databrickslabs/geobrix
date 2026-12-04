@@ -198,7 +198,7 @@ def test_describe_part_records_each_keys_measurements(monkeypatch):
     seen = []
     monkeypatch.setattr(LY, "listing_inventory", lambda spark, folder, source: ("inv", source))
     monkeypatch.setattr(LY, "schema_file_for", lambda raw, key: f"{raw}/{key}.nc" if key != "stage4" else None)
-    monkeypatch.setattr(LY, "part_tiles", lambda spark, key, season, inv, bbox, wkt, bits, sf: seen.append((key, season, sf)) or key)
+    monkeypatch.setattr(LY, "part_tiles", lambda spark, key, season, inv, bbox, wkt, bits, sf, stage4_dir=None: seen.append((key, season, sf)) or key)
     monkeypatch.setattr(LY, "hls_scene_rows", lambda inv, key, season: ("scenes", key))
     monkeypatch.setattr(_fit, "key_params", lambda tiles, key, scenes=None: {"h3_res": {"gridmet_tmmx": 7, "gridmet_vpd": 7}.get(key, 12),
                                                                               "retile_px": 100, "band_date_rule": "day_of_year"})
@@ -217,7 +217,7 @@ def test_key_params_measure_resolution_sub_tile_rule_and_hls_partitions(monkeypa
     import _fit
     import _layer as LY
 
-    monkeypatch.setattr(_fit, "fitted_resolution", lambda tiles, rule="not_larger": 12)
+    monkeypatch.setattr(_fit, "fitted_resolution", lambda tiles, rule="not_larger", key=None: 12)
     monkeypatch.setattr(_fit, "stop_on_failed_tiles", lambda tiles, key: tiles)
     tiles = MagicMock()
     tiles.select.return_value.first.return_value = {"band_date_rule": "tile_date"}
@@ -226,7 +226,7 @@ def test_key_params_measure_resolution_sub_tile_rule_and_hls_partitions(monkeypa
     got = _fit.key_params(tiles, "hls_l30", scenes, check=None)
     assert got == {"h3_res": 12, "retile_px": 256, "band_date_rule": "tile_date", "n_scenes": 40,
                    "n_partitions": LY.call_partitions(40, 256)}
-    monkeypatch.setattr(_fit, "fitted_resolution", lambda tiles, rule="not_larger": None)
+    monkeypatch.setattr(_fit, "fitted_resolution", lambda tiles, rule="not_larger", key=None: None)
     with pytest.raises(ValueError, match="no tile to fit a resolution on"):
         _fit.key_params(tiles, "stage4", check=None)
 
@@ -236,7 +236,7 @@ def test_key_params_check_the_fitted_cell_against_the_pixel(monkeypatch):
 
     import _fit
 
-    monkeypatch.setattr(_fit, "fitted_resolution", lambda tiles, rule="not_larger": 7)
+    monkeypatch.setattr(_fit, "fitted_resolution", lambda tiles, rule="not_larger", key=None: 7)
     monkeypatch.setattr(_fit, "stop_on_failed_tiles", lambda tiles, key: tiles)
     monkeypatch.setattr(_fit, "retile_px", lambda tiles: 256)
     tiles = MagicMock()
@@ -326,3 +326,18 @@ def test_describe_part_stops_on_a_file_read_with_no_schema_file(monkeypatch):
     for part in ("normals@2023", "gridmet@2023", "grace@2023"):
         with pytest.raises(ValueError, match=rf"{part}: no staged file of .* to take the read schema from.*Fix: run the land task"):
             L.describe_part(MagicMock(), c, "/raw", part)
+
+
+def test_a_tile_that_fits_to_null_is_an_error_naming_the_key():
+    from unittest.mock import MagicMock
+
+    import _fit
+
+    tiles = MagicMock()
+    tiles.limit.return_value.selectExpr.return_value.first.return_value = {"r": None}
+    with pytest.raises(ValueError, match=r"stage4: the first tile could not be opened.*Fix: check that the staged files"):
+        _fit.fitted_resolution(tiles, key="stage4")
+    tiles.limit.return_value.selectExpr.return_value.first.return_value = {"r": 7}
+    assert _fit.fitted_resolution(tiles) == 7
+    tiles.limit.return_value.selectExpr.return_value.first.return_value = None
+    assert _fit.fitted_resolution(tiles) is None

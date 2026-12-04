@@ -200,3 +200,8 @@ def test_the_eager_measuring_is_in_fit_and_no_pipeline_file_imports_it():
     for path in (LAKEFLOW / "transformations").glob("*.py"):
         if path.name != "_fit.py":
             assert "import _fit" not in path.read_text() and "from _fit" not in path.read_text(), path.name
+
+
+def test_no_job_task_retries_on_its_own():
+    """A failed task stops the run: Serverless would otherwise run a failed task again."""
+    assert [t["task_key"] for t in JOB["tasks"] if t.get("max_retries") != 0] == []

@@ -48,7 +48,8 @@ def _key_params(info, part, key):
 
 def _season_states(spark, c, key, season, view, params):
     """The daily states of one key in one season, gridded with the values land measured (no action in a flow body)."""
-    tiles = part_tiles(spark, key, season, _inventory(spark), c["bbox"], c["aoi_wkt"], c["hls_mask_bits"], params.get("schema_file"))
+    tiles = part_tiles(spark, key, season, _inventory(spark), c["bbox"], c["aoi_wkt"], c["hls_mask_bits"], params.get("schema_file"),
+                       stage4_dir=f"{raw_dir(c)}/stage4")
     is_hls = key in HLS_DATASETS
     return daily_states(spark, tiles, key, params["h3_res"], GRID_COVERAGE.get(key, "complete"), rule=params["band_date_rule"],
                         px=params["retile_px"], is_hls=is_hls, n_part=params["n_partitions"] if is_hls else FANOUT, view=view)

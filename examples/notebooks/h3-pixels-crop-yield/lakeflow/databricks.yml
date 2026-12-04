@@ -108,6 +108,7 @@ resources:
       max_concurrent_runs: 1
       tasks:
         - task_key: land
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
           spark_python_task:
             python_file: ./land/land.py
             parameters:
@@ -131,11 +132,13 @@ resources:
               - ${var.skip_earthdata}
           environment_key: h3px_env
         - task_key: pipeline
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
           depends_on:
             - task_key: land
           pipeline_task:
             pipeline_id: ${resources.pipelines.h3_pixels_crop_yield_lf_pipeline.id}
         - task_key: train
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
           depends_on:
             - task_key: pipeline
           spark_python_task:
@@ -161,6 +164,7 @@ resources:
               - ${var.retrain}
           environment_key: h3px_env
         - task_key: score
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
           depends_on:
             - task_key: train
           spark_python_task:
@@ -182,6 +186,7 @@ resources:
               - ${var.forecast_season}
           environment_key: h3px_env
         - task_key: tiles
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
           depends_on:
             - task_key: score
           spark_python_task:
@@ -201,6 +206,7 @@ resources:
               - ${var.seasons}
           environment_key: h3px_env
         - task_key: validate
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
           depends_on:
             - task_key: tiles
           notebook_task:

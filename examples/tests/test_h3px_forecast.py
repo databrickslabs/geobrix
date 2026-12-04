@@ -561,6 +561,20 @@ def test_history_scores_compare_lengths_on_the_targets_they_share():
     assert out.loc[1, "targets"] == [2024, 2025] and out.loc[1, "shared"] == [2025]
 
 
+def test_history_scores_at_the_weighting_of_the_refit_ignore_the_one_that_counts():
+    rows = []
+    # h = 1 is unweighted only. At h = 2 recency counts (9 < 10), at h = 3 no weights count (8 < 12).
+    for h, w, r in [(1, "none", 13.0), (2, "none", 10.0), (2, "recency", 9.0), (3, "none", 8.0), (3, "recency", 12.0)]:
+        rows.append({"variant": "full", "model": "hgb", "weighting": w, "target": 2025, "h": h, "rmse": r})
+    skill = pd.DataFrame(rows)
+    counts = NS["history_scores"](skill, "hgb", [1, 2, 3]).set_index("h")["shared_rmse"]
+    assert counts.to_dict() == {1: 13.0, 2: 9.0, 3: 8.0}
+    none = NS["history_scores"](skill, "hgb", [1, 2, 3], weighting="none").set_index("h")["shared_rmse"]
+    assert none.to_dict() == {1: 13.0, 2: 10.0, 3: 8.0}
+    recency = NS["history_scores"](skill, "hgb", [1, 2, 3], weighting="recency").set_index("h")["shared_rmse"]
+    assert recency.to_dict() == {1: 13.0, 2: 9.0, 3: 12.0}, "h = 1 keeps its unweighted row; the others take recency"
+
+
 def test_the_stopping_rule_says_when_one_season_decides():
     r = rule({2024: {1: 9.0}, 2025: {1: 13.0, 2: 12.0}})
     assert "Only one target year (2025) can compare these, so one season decides." in r["message"]

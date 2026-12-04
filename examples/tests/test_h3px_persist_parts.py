@@ -526,3 +526,28 @@ def test_dataset_only_mode_still_drops_unplanned_parts_on_a_rewrite():
     SPARK.tables["t"]["props"][KEY] = "stage4,normals,precip_anomaly,hls,extra_part"  # gridmet_heat missing
     p(parts(), "t")  # no part_col, no season mode: the old rewrite
     assert "extra_part" not in held()
+
+
+def test_force_rebuild_names_the_held_seasons_a_parts_rewrite_drops(capsys):
+    run(persist_parts(), (2022, 2023))
+    capsys.readouterr()
+    run(persist_parts(force=True), (2023,))
+    out = capsys.readouterr().out
+    assert "written again for the seasons in SEASONS only" in out and "held seasons 2022 are dropped" in out
+
+
+def test_force_rebuild_names_the_held_seasons_a_season_table_rewrite_drops(capsys):
+    ns = helpers()
+    ns["_persist_seasons"](lambda ss: fields(ss, "a"), "g", [2022, 2023, 2024])
+    capsys.readouterr()
+    helpers(force=True)["_persist_seasons"](lambda ss: fields(ss, "b"), "g", [2024])
+    out = capsys.readouterr().out
+    assert "held seasons [2022, 2023] are dropped" in out
+    assert {r[1] for r in SPARK.tables["g"]["rows"]} == {2024}
+
+
+def test_a_rewrite_that_drops_nothing_prints_no_drop_line(capsys):
+    helpers()["_persist_seasons"](lambda ss: fields(ss, "a"), "g", [2022, 2023])
+    capsys.readouterr()
+    helpers(force=True)["_persist_seasons"](lambda ss: fields(ss, "b"), "g", [2022, 2023])
+    assert "dropped" not in capsys.readouterr().out

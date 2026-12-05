@@ -49,10 +49,10 @@ INK, MUTED, FAINT, STAGE, LINE = "#f9f7f4", "#a7b6ba", "#86999f", "#0f1e24", "#2
 # --- The function groups: read by name pattern, listed by what each one does -------------------------------
 
 FUNCTION_GROUPS = [
-    ("read", {"fromfile", "clip", "merge"}),
+    ("read", {"fromfile", "clip", "merge", "align_to", "combineavg"}),
     ("inspect", {"width", "height", "pixelwidth", "pixelheight", "srid", "boundingbox", "numbands", "metadata"}),
     ("stats", {"avg", "min", "max", "median", "summary", "pixelcount", "histogram", "stats_partial"}),
-    ("indices", {"ndvi", "nbr", "savi", "ndwi", "evi", "index"}),
+    ("indices", {"ndvi", "nbr", "savi", "ndwi", "evi", "index", "land_cover"}),
     ("map algebra", {"mapalgebra"}),
     ("terrain", {"slope", "aspect", "hillshade", "tpi", "tri", "roughness"}),
 ]
@@ -88,9 +88,11 @@ def load(path: Path, name: str):
 
 
 def attached_functions() -> list[str]:
-    """The short rst names (no catalog, schema or gbx_rst_ prefix) attached to the agent, in order."""
+    """The short rst names (no catalog, schema or gbx_rst_ prefix) attached to the agent, in order. The generated
+    surface functions (raster_*) are not GeoBrix functions and get no pill."""
     fns = load(AGENT_SPEC, "raster_genie_agent_spec").FUNCTIONS
-    return [f.rsplit(".", 1)[-1] for f in fns]
+    names = [f.rsplit(".", 1)[-1] for f in fns]
+    return [n for n in names if n.startswith("gbx_rst_")]
 
 
 def questions() -> list[tuple[str, str, str, bool]]:

@@ -41,7 +41,13 @@ def text(html) -> str:
 
 
 def test_every_attached_function_is_a_pill(html):
-    fns = _load(AGENT_SPEC, "agent_spec_t").FUNCTIONS
+    fns = [
+        f
+        for f in _load(AGENT_SPEC, "agent_spec_t").FUNCTIONS
+        if f.rsplit(".", 1)[-1].startswith(
+            "gbx_rst_"
+        )  # the raster_* surface has no pill
+    ]
     pills = re.findall(r'data-fn="(gbx_rst_[a-z0-9_]+)"', html)
     assert sorted(pills) == sorted(f.rsplit(".", 1)[-1] for f in fns)
 
@@ -115,6 +121,8 @@ def test_chain_and_table_come_from_the_agent_spec(html):
         "nbr",
         "mapalgebra",
         "merge",
+        "align_to",
+        "combineavg",
         "histogram",
         extra,
     ]  # live chain, then the table

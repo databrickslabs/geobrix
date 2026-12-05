@@ -22,14 +22,32 @@ def l4_names():
     return {r["sql_name"] for r in rows if "L4" in r.get("levels", {})}
 
 
+SURFACE = [
+    "raster_metadata",
+    "raster_stats",
+    "raster_index_stats",
+    "raster_terrain_stats",
+    "raster_histogram",
+    "raster_change",
+    "raster_zonal",
+]
+
+
+def _gbx(functions):
+    return [f for f in functions if f.split(".")[-1].startswith("gbx_rst_")]
+
+
 def test_every_function_is_qualified_and_an_l4_function(l4_names):
     assert spec.FUNCTIONS and len(set(spec.FUNCTIONS)) == len(spec.FUNCTIONS)
-    for fq in spec.FUNCTIONS:
+    for fq in _gbx(spec.FUNCTIONS):
         catalog, schema, name = fq.split(".")
         assert (catalog, schema) == ("geospatial_catalog", "geobrix_uc"), fq
         assert (
             name in l4_names
         ), f"{name} has no L4 (Unity Catalog) level in the manifest"
+    # the generated surface lives in the data schema, beside the tables
+    surface = [f for f in spec.FUNCTIONS if f not in _gbx(spec.FUNCTIONS)]
+    assert surface == [f"geospatial_catalog.raster_genie.{n}" for n in SURFACE]
 
 
 def test_instruction_count_is_within_the_genie_limit():
@@ -84,6 +102,9 @@ def test_example_functions_and_tables_are_qualified_and_attached(question, sql):
         "aois",
         "s2_scene_assets",
         "coverage",
+        "wells",
+        "population_bg",
+        "index_summary",
         "burn_severity_summary",
     ):
         for m in re.finditer(rf"(?i)\b(from|join)\s+((?:[\w]+\.)*{t})\b", sql):
@@ -224,7 +245,12 @@ def test_no_example_answers_the_composition_question():
     # the novel question (average burn severity of a county and its acres) is left to the agent
     for q, sql in (*spec.EXAMPLES, *spec.EXAMPLES_PRECOMPUTED):
         assert "Hutchinson" not in q and "Hutchinson" not in sql
-        assert "county" not in q.lower() or "Carson" in q or "Gray" in q
+        assert (
+            "county" not in q.lower()
+            or "Carson" in q
+            or "Gray" in q
+            or "Lubbock" in q
+        )
 
 
 class _FakeApi:
@@ -306,7 +332,12 @@ def test_an_override_reaches_every_qualified_name():
         c, s, _ = name.split(".")
         assert c == catalog and s in (schema, uc_schema), name
     assert all(t.startswith(f"{catalog}.{schema}.") for t in built.TABLES_PRECOMPUTED)
-    assert all(f.startswith(f"{catalog}.{uc_schema}.gbx_rst_") for f in built.FUNCTIONS)
+    assert all(
+        f.startswith(f"{catalog}.{uc_schema}.gbx_rst_") for f in _gbx(built.FUNCTIONS)
+    )
+    assert [f for f in built.FUNCTIONS if f not in _gbx(built.FUNCTIONS)] == [
+        f"{catalog}.{schema}.{n}" for n in SURFACE
+    ]
     for variant in ("live", "precomputed"):
         tables, functions, text, examples = built.VARIANTS[variant]
         assert tables[0].startswith(f"{catalog}.{schema}.")
@@ -331,3 +362,192 @@ def test_no_default_name_leaks_when_overridden():
 def test_a_name_that_is_not_plain_is_refused(bad):
     with pytest.raises(ValueError, match="Fix:"):
         spec.spec(catalog=bad)
+
+
+# --- terrain, land cover, wells and the generated surface ---------------------------------------------------------------
+
+
+def test_instruction_budget_under_cap():
+    s = spec.spec("c", "s", "u")
+    for v in spec.VARIANTS:
+        tables, functions, text, examples = s.VARIANTS[v]
+        n = len(functions) + len(examples) + 1  # each function, each example, one text block
+        assert n <= 100, (v, n)
+
+
+def test_terrain_tables_functions_and_questions():
+    s = spec.spec("c", "s", "u")
+    assert {"wells", "population_bg", "index_summary"} <= {
+        t.split(".")[-1] for t in s.TABLES
+    }
+    names = {f.split(".")[-1] for f in s.FUNCTIONS}
+    assert {
+        "gbx_rst_slope",
+        "gbx_rst_aspect",
+        "gbx_rst_tpi",
+        "gbx_rst_tri",
+        "gbx_rst_hillshade",
+        "gbx_rst_land_cover",
+        "gbx_rst_ndwi",
+        *SURFACE,
+    } <= names
+    for variant in ("live", "precomputed"):
+        qs = " ".join(q for q, _ in s.VARIANTS[variant][3])
+        for word in ("Lubbock", "Permian", "Austin", "Hill Country", "Rank"):
+            assert word in qs, (variant, word)
+
+
+def test_every_function_an_example_or_the_text_uses_is_attached():
+    blob = "\n".join([spec.TEXT, *(sql for _, sql in spec.EXAMPLES)])
+    used = set(re.findall(r"geospatial_catalog\.raster_genie\.(raster_\w+)", blob))
+    assert used == set(SURFACE)  # the text names all seven; the examples call two
+    for name in used:
+        assert f"geospatial_catalog.raster_genie.{name}" in spec.FUNCTIONS
+
+
+# own arguments of each surface function, after the six shared ones; resolution comes last
+_SURFACE_ARGS = {
+    "raster_metadata": 0,
+    "raster_stats": 2,
+    "raster_index_stats": 2,
+    "raster_terrain_stats": 2,
+    "raster_histogram": 4,
+    "raster_change": 4,
+    "raster_zonal": 2,
+}
+
+
+def _call_args(sql: str, name: str):
+    """The top-level arguments of each call of `name` in `sql`."""
+    out = []
+    for m in re.finditer(rf"raster_genie\.{name}\(", sql):
+        depth, args, cur, i, quoted = 1, [], "", m.end(), False
+        while depth:
+            ch = sql[i]
+            if ch == "'":
+                quoted = not quoted
+            if not quoted:
+                depth += ch == "("
+                depth -= ch == ")"
+            if ch == "," and depth == 1 and not quoted:
+                args.append(cur.strip())
+                cur = ""
+            elif depth:
+                cur += ch
+            i += 1
+        args.append(cur.strip())
+        out.append(args)
+    return out
+
+
+def test_surface_calls_pass_every_argument_and_never_null():
+    calls = 0
+    for _, sql in spec.EXAMPLES:
+        for name, own in _SURFACE_ARGS.items():
+            for args in _call_args(sql, name):
+                calls += 1
+                assert len(args) == 6 + own + 1, (name, args)
+                assert all(a.upper() != "NULL" for a in args), (name, args)
+                assert args[1] != "NULL"
+    assert calls >= 2
+
+
+def test_surface_area_arguments_use_a_string_never_a_geometry_column():
+    for _, sql in spec.EXAMPLES:
+        for name in _SURFACE_ARGS:
+            for args in _call_args(sql, name):
+                area = args[1]
+                assert (
+                    area.startswith("'")
+                    or area.startswith("(SELECT st_astext(")
+                    or re.fullmatch(r"\w+\.wkt", area)
+                ), area
+        # a LATERAL call reads a STRING wkt built in a CTE
+        for m in re.finditer(r"(?i)LATERAL\s+geospatial_catalog\.raster_genie", sql):
+            assert re.search(r"st_astext\(geom\) AS wkt", sql)
+    assert "Never use LATERAL over a GEOMETRY column" in spec.TEXT
+
+
+_LAST_WINS = re.compile(r"(?i)last[- ](tile[- ])?(in[a-z ]*order )?wins?")
+
+
+@pytest.mark.parametrize(
+    "name,blob",
+    [
+        ("text", spec.TEXT),
+        ("text_pre", spec.TEXT_PRECOMPUTED),
+        *[(q[:40], sql) for q, sql in ALL_EXAMPLES],
+    ],
+)
+def test_no_overlap_is_left_to_a_plain_merge(name, blob):
+    # a mosaic made of gbx_rst_merge(collect_list(...)) alone keeps one tile's value where assets overlap
+    assert not _LAST_WINS.search(blob), name
+    if "gbx_rst_merge(collect_list(" in blob:
+        assert "gbx_rst_align_to" in blob and "gbx_rst_combineavg" in blob, name
+
+
+def test_the_text_teaches_the_overlap_mean_and_the_savi_scale():
+    for t in (spec.TEXT, spec.TEXT_PRECOMPUTED):
+        assert "gbx_rst_combineavg(collect_list(aligned))" in t
+        assert "LATERAL VIEW explode" in t and "never inside transform" in t
+        assert "gbx_rst_savi(tile, red, nir, 5000.0)" in t and "1.5 / 5001" in t
+    # the raw chains of the examples use the same pattern
+    sev = _example("How much land burned")
+    for fn in ("merge", "align_to", "combineavg"):
+        assert f"gbx_rst_{fn}" in sev
+    assert "LATERAL VIEW explode(g.ts)" in sev
+
+
+def test_the_text_says_surface_first_and_wells_are_not_all_wells():
+    t = spec.TEXT
+    assert "call a surface function first" in t
+    assert "28,835 wells, not every well in Texas" in t
+    assert "at most 6 assets" in t and "never NULL" in t
+
+
+@pytest.fixture(scope="module")
+def sql_parser():
+    pytest.importorskip("pyspark")
+    from pyspark.sql import SparkSession
+
+    try:
+        session = (
+            SparkSession.builder.master("local[1]")
+            .appName("agent-spec-parse")
+            .config("spark.ui.enabled", "false")
+            .getOrCreate()
+        )
+    except Exception as e:  # no JVM on this host
+        pytest.skip(f"no local Spark: {e}")
+    yield session._jsparkSession.sessionState().sqlParser()
+    session.stop()
+
+
+@pytest.mark.parametrize("question,sql", ALL_EXAMPLES)
+def test_example_sql_parses_with_spark(sql_parser, question, sql):
+    filled = spec.spec("main", "data", "fns")
+    for q, text in (*filled.EXAMPLES, *filled.EXAMPLES_PRECOMPUTED):
+        if q == question:
+            # the open-source parser refuses a qualified table function name, which Unity Catalog accepts
+            text = re.sub(r"\b\w+\.\w+\.(raster_\w+)\(", r"\1(", text)
+            sql_parser.parsePlan(text)  # raises ParseException on bad SQL
+            return
+    pytest.fail(f"{question} is in no variant")
+
+
+def test_the_title_is_the_variants_unless_one_is_given(monkeypatch):
+    import seed_agent
+
+    seen = []
+
+    def fake_apply(title, warehouse_id, parent_path, serialized, space_id=None, client=None):
+        seen.append(title)
+        return "sp1"
+
+    monkeypatch.setattr(seed_agent, "apply_space", fake_apply)
+    monkeypatch.setattr(seed_agent, "find_space", lambda *a, **k: None)
+    base = ["--warehouse-id", "w", "--parent-path", "/Users/me/x"]
+    seed_agent.main(base + ["--variant", "precomputed"], client=object())
+    seed_agent.main(base + ["--title", "Texas raster (live)"], client=object())
+    assert seen == [seed_agent.TITLES["precomputed"], "Texas raster (live)"]
+    assert "Smokehouse Creek (live)" in seed_agent.TITLES["live"]

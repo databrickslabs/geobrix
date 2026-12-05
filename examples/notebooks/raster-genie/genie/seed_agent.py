@@ -1,11 +1,13 @@
 """Create or update a raster-genie slice Genie Agent from `agent_spec` and print its space id.
 
     python seed_agent.py --profile <name> --warehouse-id <id> [--variant live|precomputed]
-                         [--catalog <c>] [--schema <s>] [--uc-schema <s>] [--space-id <id>] [--dry-run]
+                         [--title <t>] [--catalog <c>] [--schema <s>] [--uc-schema <s>] [--space-id <id>]
+                         [--dry-run]
 
 Without `--space-id` the space with the variant's title under the parent folder is updated in place, or a new
 one is created when there is none; with it that space is updated (its serialized space and title are replaced
-by the ones built from `agent_spec`). `--variant live` (the default)
+by the ones built from `agent_spec`). `--title` names the space; without it the title of the variant is
+used. `--variant live` (the default)
 builds the space that computes every answer from the COGs; `--variant precomputed` builds the one
 that also holds the saved severity table. `--dry-run` prints the instruction counts and touches
 nothing. `--catalog`, `--schema` and `--uc-schema` name where the tables and the GeoBrix

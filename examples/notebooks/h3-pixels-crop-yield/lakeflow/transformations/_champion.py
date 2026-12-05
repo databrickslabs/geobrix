@@ -4,23 +4,40 @@ No MLflow import here (the pipeline loads every file of `transformations/`): a t
 """
 
 ALIAS = "champion"
-MISSING_CODES = ("RESOURCE_DOES_NOT_EXIST", "NOT_FOUND")
+MISSING_CODE = "RESOURCE_DOES_NOT_EXIST"
 
 
-def is_missing(exc):
-    """True where `exc` says the model or its alias is not there (any other error, a refused read for one, is a real failure)."""
-    text = str(exc).lower()
-    return str(getattr(exc, "error_code", "") or "") in MISSING_CODES or "not found" in text or "does not exist" in text
+def _is_missing_model(exc):
+    """True where the registry says the model is not there: an HTTP 404 or the RESOURCE_DOES_NOT_EXIST code, never the wording."""
+    status = getattr(exc, "get_http_status_code", None)
+    try:
+        if callable(status) and status() == 404:
+            return True
+    except Exception:  # noqa: BLE001 - an exception that cannot say its status is not a 404
+        pass
+    return str(getattr(exc, "error_code", "") or "") == MISSING_CODE
+
+
+def _alias_version(registered_model, alias):
+    """The version a registered model's `alias` names, or None. MLflow gives `aliases` as a dict (alias to version) or as a list of
+    objects with `alias` and `version`."""
+    aliases = getattr(registered_model, "aliases", None) or {}
+    if isinstance(aliases, dict):
+        return aliases.get(alias)
+    return next((a.version for a in aliases if getattr(a, "alias", None) == alias), None)
 
 
 def get_champion(client, model_name):
-    """The model version `<model_name>@champion` names, or None where there is no model or no alias yet."""
+    """The model version `<model_name>@champion` names, or None where there is no model or it has no such alias. The alias is read
+    from the registered model, so the answer never depends on how an error is worded; any other error is raised."""
     try:
-        return client.get_model_version_by_alias(model_name, ALIAS)
-    except Exception as exc:  # noqa: BLE001 - only a missing model or alias means "none"
-        if is_missing(exc):
+        registered = client.get_registered_model(model_name)
+    except Exception as exc:  # noqa: BLE001 - only a missing model means "none"
+        if _is_missing_model(exc):
             return None
         raise
+    version = _alias_version(registered, ALIAS)
+    return None if version is None else client.get_model_version(model_name, str(version))
 
 
 def matches_champion(tags, this_run):

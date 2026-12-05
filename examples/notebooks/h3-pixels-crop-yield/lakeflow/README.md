@@ -25,6 +25,10 @@ The job `h3_pixels_crop_yield_lf_job` runs six tasks in order: `land`, `pipeline
 | `field_h3_res`, `setback_m`, `edge_weight_d_m`, `hls_mask_bits` | `13`, `10`, `30`, `1` | The series settings |
 | `min_gain`, `retrain` | `0.5`, `false` | The forecaster's stop rule and a forced refit |
 
+## Seasons
+
+`seasons` lists the seasons the job builds on and trains on, and the layer and score tables hold what earlier runs built. Narrowing it (`seasons=2025` after all five) never deletes a layer or score row: the held rows stay, and only what is built next narrows. `train` and `score` use the listed seasons only, so a narrowed run rewrites `field_yield_pred` and `county_yield_pred` for the listed seasons only: both tables are overwritten and then hold those seasons alone. A run with fewer than two consecutive labelled seasons does not train; `train` says so and exits 0, and the job's later checks skip what needs a model.
+
 ## The land task
 
 `land/land.py` stages Stage IV precipitation, the 2006-2020 normals, gridMET, GRACE-DA, HLS, the CSB field polys and, for a full-Iowa run, the NASS county yields and the Census county shapes. It records every file in the `downloads` table of the bundle schema and skips what the table already holds: per dataset and season, every recorded file is valid and still on the Volume, for this area and these months. A run over held seasons takes minutes and prints one line per dataset and season: `held (n files)`, `downloaded n` or `pending (NASS not published)`.

@@ -67,3 +67,15 @@ def test_the_job_passes_the_widgets_to_the_validate_task():
     assert params["catalog"] == "${var.catalog}" and params["schema"] == "${var.schema}"
     assert params["forecast_season"] == "${var.forecast_season}" and params["volume"] == "${var.volume}"
     assert params["raw_dir"] == "${var.raw_dir}"
+
+
+def test_a_full_run_with_fewer_than_two_consecutive_labelled_seasons_skips_the_training_checks():
+    gate = CODE[CODE.index("def training_gate"):CODE.index("def skill_table")]
+    assert "walk_forward_splits(labelled)" in gate and "fewer than two consecutive labelled seasons built" in gate
+    assert gate.index("fewer than two consecutive labelled seasons built") < gate.index("Fix: run the train and score tasks")
+
+
+def test_the_forecast_check_needs_every_county_ordered_and_a_season_after_the_champions():
+    block = CODE[CODE.index("def forecast_rows"):CODE.index('run_check("yield_forecast holds')]
+    for needle in ('T("iowa_counties")', "or 99", "isNull()", "unordered", "if FORECAST_SEASON <= last", "return None"):
+        assert needle in block, needle

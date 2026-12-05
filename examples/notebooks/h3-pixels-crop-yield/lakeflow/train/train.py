@@ -52,18 +52,33 @@ MIN_LABELLED = 50           # any season with labels must have at least this man
 
 
 class NotEnoughToTrain(Exception):
-    """Too few labelled counties or consecutive seasons to run a walk-forward."""
+    """Too few labelled counties or consecutive seasons to run a walk-forward. `kind` is "seasons" (fewer than two consecutive
+    labelled seasons), "counties" or "empty" (no county features); `numbers` says what was found."""
+
+    def __init__(self, line, kind, numbers):
+        super().__init__(line)
+        self.kind, self.numbers = kind, numbers
+
+
+def _numbers(counts, min_labelled):
+    seasons = sorted(int(s) for s in counts)
+    most = max(counts.values(), default=0)
+    return f"{most} labelled counties in the largest season (need {min_labelled}), labelled seasons {seasons} (need two consecutive)"
+
+
+def shortfall_kind(counts, min_labelled=MIN_LABELLED):
+    """None where there is enough to train; "seasons" where no two labelled seasons are consecutive; else "counties"."""
+    if not Fc.walk_forward_splits(sorted(int(s) for s in counts)):
+        return "seasons"
+    return None if max(counts.values(), default=0) >= min_labelled else "counties"
 
 
 def shortfall(counts, min_labelled=MIN_LABELLED):
     """The one line that says why there is too little to train on, or None. `counts` is the labelled counties of each season: the
     walk-forward needs a season with at least `min_labelled` counties and two consecutive labelled seasons."""
-    seasons = sorted(int(s) for s in counts)
-    most = max(counts.values(), default=0)
-    if most >= min_labelled and Fc.walk_forward_splits(seasons):
+    if shortfall_kind(counts, min_labelled) is None:
         return None
-    return (f"... not enough counties/seasons to train: {most} labelled counties in the largest season (need {min_labelled}), "
-            f"labelled seasons {seasons} (need two consecutive); training skipped")
+    return f"... not enough counties/seasons to train: {_numbers(counts, min_labelled)}; training skipped"
 
 
 def labelled_seasons(df):
@@ -78,6 +93,8 @@ def analyse(cf, labels, *, seasons, min_gain, features=FEATURES, hgb_params=Fc.H
     (`county_fips`, `year`, `yield_bu_ac`, `ag_district`), both pandas and both of the listed `seasons` only.
     Raises `NotEnoughToTrain` before anything else is checked where there is too little to train on."""
     feature_cols = list(features)
+    if cf.empty:
+        raise NotEnoughToTrain("... not enough counties/seasons to train: no county features; training skipped", "empty", "no county features rows")
     built = set(int(s) for s in cf["season"].unique())
     for s in (s for s in seasons if s not in built):
         print(f"... {s}: no county features yet (its layer is not built); it is left out")
@@ -87,9 +104,10 @@ def analyse(cf, labels, *, seasons, min_gain, features=FEATURES, hgb_params=Fc.H
               [["county_fips", "season", Fc.LABEL, "ag_district", "ag_district_name"]].astype({"season": "int64"}))
     df = cf.merge(labels, on=["county_fips", "season"], how="left")
     train = df[df[Fc.LABEL].notna()].reset_index(drop=True)
-    msg = shortfall(train.groupby("season")["county_fips"].nunique().to_dict(), min_labelled)
-    if msg:
-        raise NotEnoughToTrain(msg)
+    counts = train.groupby("season")["county_fips"].nunique().to_dict()
+    kind = shortfall_kind(counts, min_labelled)
+    if kind:
+        raise NotEnoughToTrain(shortfall(counts, min_labelled), kind, _numbers(counts, min_labelled))
 
     lost = labels.merge(cf[["county_fips", "season"]], on=["county_fips", "season"], how="left", indicator=True).query("_merge == 'left_only'")
     assert lost.empty, f"{len(lost)} labelled counties have no feature row: {sorted(lost['county_fips'])}. Fix: check county_fips in field_polys."
@@ -325,8 +343,13 @@ def run_train(spark, c, client=None):
     try:
         an = analyse(cf, labels, seasons=c["seasons"], min_gain=c["min_gain"])
     except NotEnoughToTrain as skip:
-        print(skip)
-        return 0
+        # The demo area cannot train, and a run of fewer than two consecutive labelled seasons (seasons=2025) is a deliberate one-season
+        # run: both print the line and exit 0. A full run that has the seasons but too few counties, or no features, is a failure.
+        if not c["full_aoi"] or skip.kind == "seasons":
+            print(skip)
+            return 0
+        raise RuntimeError(f"not enough counties/seasons to train: {skip.numbers}. Fix: run land and the pipeline for all of Iowa "
+                           "(full_aoi=true) so that NASS yields and county features exist for at least two consecutive seasons, then run train again.") from skip
     skill_name = C.qualified(c, "yield_forecast_skill")
     write_table(spark.createDataFrame(an.skill), skill_name)  # a few hundred rows: always written
     print(f"... {skill_name}: {len(an.skill)} rows, one per variant, model, weighting, target and h")

@@ -242,14 +242,45 @@ class NoSpark:
         raise AssertionError(f"spark.{name} used")
 
 
-def test_train_exits_zero_with_one_line_where_there_is_not_enough(monkeypatch, capsys):
-    panel = FX.synthetic(seasons=range(2022, 2027), n_counties=2)
+def inputs(n_counties, seasons, labelled):
+    panel = FX.synthetic(seasons=seasons, n_counties=n_counties)
     cf = panel.drop(columns=["ag_district", "yield_bu_ac"]).assign(n_fields=1, n_scored=1, area_km2=1.0)
-    labels = pd.DataFrame({"county_fips": [], "year": [], "yield_bu_ac": [], "ag_district": [], "ag_district_name": []})
+    lab = panel[panel["season"].isin(labelled)]
+    labels = lab[["county_fips", "season", "yield_bu_ac", "ag_district"]].rename(columns={"season": "year"}).assign(ag_district_name="d")
+    return cf, labels
+
+
+def run_with(monkeypatch, cf, labels, *argv):
     monkeypatch.setattr(T, "read_inputs", lambda spark, c: (cf, labels))
-    assert T.run_train(NoSpark(), C.cfg_from_args(T.parse_args([]))) == 0
+    return T.run_train(NoSpark(), C.cfg_from_args(T.parse_args(list(argv))))
+
+
+def test_the_demo_skips_with_one_line_and_exits_zero(monkeypatch, capsys):
+    cf, labels = inputs(2, range(2022, 2027), [2024, 2025])
+    assert run_with(monkeypatch, cf, labels, "--full-aoi", "false") == 0
     out = capsys.readouterr().out
     assert out.count("not enough counties/seasons to train") == 1 and "training skipped" in out
+
+
+def test_a_full_run_with_too_few_counties_fails_with_the_numbers_and_a_fix(monkeypatch):
+    cf, labels = inputs(2, range(2022, 2027), [2024, 2025])
+    with pytest.raises(RuntimeError) as err:
+        run_with(monkeypatch, cf, labels)
+    msg = str(err.value)
+    assert "not enough counties/seasons to train" in msg and "2 labelled counties" in msg and "[2024, 2025]" in msg and "Fix:" in msg
+
+
+def test_a_full_run_of_one_labelled_season_is_a_deliberate_skip(monkeypatch, capsys):
+    cf, labels = inputs(60, [2025], [2025])
+    assert run_with(monkeypatch, cf, labels, "--seasons", "2025") == 0
+    out = capsys.readouterr().out
+    assert out.count("not enough counties/seasons to train") == 1 and "training skipped" in out
+
+
+def test_a_full_run_with_no_county_features_fails(monkeypatch):
+    cf, labels = inputs(60, [2025], [2025])
+    with pytest.raises(RuntimeError, match="no county features"):
+        run_with(monkeypatch, cf.iloc[0:0], labels.iloc[0:0])
 
 
 # ---- the champion: keep a matching one, register the rest ----------------------------------------------------------------------
@@ -259,20 +290,45 @@ class FakeVersion:
         self.version, self.tags = version, tags
 
 
-class MissingAlias(Exception):
+class ModelGone(Exception):
+    """A registry error for a model that is not there, with wording no code should rely on."""
+
+    def get_http_status_code(self):
+        return 404
+
+
+class CodeGone(Exception):
     error_code = "RESOURCE_DOES_NOT_EXIST"
 
 
-class FakeClient:
-    def __init__(self, champion=None, error=None):
-        self.champion, self.error, self.calls = champion, error, []
+class FakeAlias:
+    def __init__(self, alias, version):
+        self.alias, self.version = alias, version
 
-    def get_model_version_by_alias(self, name, alias):
-        assert alias == "champion"
+
+class FakeRegisteredModel:
+    def __init__(self, aliases):
+        self.aliases = aliases
+
+
+class FakeClient:
+    """The registry calls the tasks make. `champion` is a FakeVersion; `aliases` is "dict" or "list", the two shapes MLflow can give."""
+
+    def __init__(self, champion=None, error=None, model_exists=False, aliases="dict"):
+        self.champion, self.error, self.model_exists, self.shape, self.calls = champion, error, model_exists, aliases, []
+
+    def get_registered_model(self, name):
         if self.error:
             raise self.error
+        if self.champion is None and not self.model_exists:
+            raise ModelGone(f"something odd happened to {name}")
         if self.champion is None:
-            raise MissingAlias(f"Registered model alias champion not found for {name}")
+            return FakeRegisteredModel({} if self.shape == "dict" else [FakeAlias("challenger", "9")])
+        version = str(self.champion.version)
+        return FakeRegisteredModel({"champion": version} if self.shape == "dict" else [FakeAlias("challenger", "9"), FakeAlias("champion", version)])
+
+    def get_model_version(self, name, version):
+        assert str(version) == str(self.champion.version)
         return self.champion
 
     def set_model_version_tag(self, name, version, key, value):
@@ -292,12 +348,25 @@ def test_a_champion_with_equal_tags_matches_and_a_changed_tag_does_not():
     assert not Ch.matches_champion({k: v for k, v in THIS_RUN.items() if k != "h"}, THIS_RUN)
 
 
-def test_a_missing_alias_is_no_champion_and_any_other_error_is_raised():
-    assert Ch.get_champion(FakeClient(), "c.s.m") is None
+def test_a_missing_model_is_no_champion_whatever_the_error_says():
+    assert Ch.get_champion(FakeClient(), "c.s.m") is None  # an HTTP 404 with odd wording
+    assert Ch.get_champion(FakeClient(error=CodeGone("anything")), "c.s.m") is None  # the error code alone
+
+
+def test_a_model_with_no_champion_alias_is_no_champion():
+    assert Ch.get_champion(FakeClient(model_exists=True), "c.s.m") is None
+    assert Ch.get_champion(FakeClient(model_exists=True, aliases="list"), "c.s.m") is None
+
+
+@pytest.mark.parametrize("shape", ["dict", "list"])
+def test_the_champion_alias_gives_its_version_in_either_shape(shape):
+    got = FakeVersion(3, {})
+    assert Ch.get_champion(FakeClient(champion=got, aliases=shape), "c.s.m") is got
+
+
+def test_any_other_registry_error_is_raised():
     with pytest.raises(PermissionError):
         Ch.get_champion(FakeClient(error=PermissionError("denied")), "c.s.m")
-    got = FakeVersion(3, {})
-    assert Ch.get_champion(FakeClient(champion=got), "c.s.m") is got
 
 
 def ensure(client, retrain=False):
@@ -403,3 +472,66 @@ def test_tiles_without_predictions_skips_with_one_line_and_exits_zero(capsys):
     assert Ti.run_tiles(NoTables(), C.cfg_from_args(Ti.parse_args([])), client=FakeClient()) == 0
     out = capsys.readouterr().out
     assert out.count("\n") == 1 and "no field predictions" in out and "tiles skipped" in out
+
+
+class FakeRows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def collect(self):
+        return self.rows
+
+
+class TilesSpark:
+    """Just enough Spark for run_tiles up to the archive: the prediction table holds season 2025 and the model version `scored`."""
+
+    class catalog:
+        @staticmethod
+        def tableExists(name):
+            return True
+
+    def __init__(self, scored):
+        self.scored, self.queries = scored, []
+
+    def sql(self, q):
+        self.queries.append(q)
+        if "SELECT DISTINCT year" in q:
+            return FakeRows([{"year": 2025}])
+        if "SELECT DISTINCT season" in q:
+            return FakeRows([{"season": 2025}])
+        if "SELECT DISTINCT model_version" in q:
+            return FakeRows([{"model_version": v} for v in self.scored])
+        return FakeRows([])
+
+
+def tiles_client():
+    return FakeClient(champion=FakeVersion(4, {"run_id": "0123456789abcdef"}))
+
+
+def test_tiles_refuses_predictions_made_by_another_model_version(monkeypatch):
+    wrote = []
+    monkeypatch.setattr(Ti, "write_field_archive", lambda *a, **k: wrote.append(a))
+    with pytest.raises(AssertionError, match="run score first"):
+        Ti.run_tiles(TilesSpark(["3"]), C.cfg_from_args(Ti.parse_args([])), client=tiles_client())
+    with pytest.raises(AssertionError, match="run score first"):
+        Ti.run_tiles(TilesSpark(["3", "4"]), C.cfg_from_args(Ti.parse_args([])), client=tiles_client())
+    assert not wrote
+
+
+def test_tiles_writes_where_the_predictions_are_the_champions(monkeypatch):
+    wrote = []
+    monkeypatch.setattr(Ti, "write_field_archive", lambda spark, df, col, path, *a, **k: wrote.append(path))
+    monkeypatch.setattr(Ti.C, "register_gbx", lambda spark, **k: None)
+    monkeypatch.setattr(Ti.os, "listdir", lambda p: [])
+    assert Ti.run_tiles(TilesSpark(["4"]), C.cfg_from_args(Ti.parse_args([])), client=tiles_client()) == 0
+    assert wrote and wrote[0].endswith("field_yield_pred_v4_01234567_2025.pmtiles")
+
+
+# ---- a mean gain that clears min_gain does not outweigh a target that gets worse -----------------------------------------------
+
+def test_a_clear_mean_gain_stops_when_one_shared_target_gets_worse(nb):
+    curve = curve_of({2024: {1: 20.0, 2: 21.0}, 2025: {1: 20.0, 2: 12.0}})
+    got = Fc.stopping_rule(curve, min_gain=0.5)
+    assert got["steps"][0]["gain"] == pytest.approx(3.5) and got["steps"][0]["per_target"][2024] < 0
+    assert got["h"] == 1 and not got["steps"][0]["clear"]
+    assert got == nb["stopping_rule"](curve, min_gain=0.5)

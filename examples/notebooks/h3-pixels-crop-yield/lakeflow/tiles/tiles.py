@@ -139,6 +139,10 @@ def run_tiles(spark, c, client=None):
     if champion is None:
         print(f"... no @champion of {model_name}, so the archive has no name to carry; tiles skipped")
         return 0
+    scored_by = sorted(str(r["model_version"]) for r in spark.sql(
+        f"SELECT DISTINCT model_version FROM {preds} WHERE season = {map_season} AND pred_bu_ac IS NOT NULL").collect())
+    assert scored_by == [str(champion.version)], (f"field_yield_pred for {map_season} was made by model version {scored_by}, not by @champion "
+                                                  f"version {champion.version}. Fix: run score first, so the archive shows the champion's predictions.")
     path = archive_path(c, champion.version, champion.tags["run_id"], map_season)
 
     map_fields = spark.sql(f"""

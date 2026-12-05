@@ -191,10 +191,11 @@ def run_score(spark, c, client=None, load_model=None):
     # yield_forecast: forecast_season from one, two and more seasons of history
     fs = c["forecast_season"]
     if fs <= last:
-        print(f"... {fs}: NASS has published it (the latest NASS season is {last}), so there is no forecast to make")
+        print(f"... {fs}: NASS has published it (the latest NASS season is {last}), so there is no forecast to make; yield_forecast is left as it was")
         return 0
     if fs not in seasons:
-        print(f"... {fs}: no county features yet; add it to seasons and run the pipeline to forecast it")
+        print(f"... {fs}: no county features yet (not built), so there is no forecast to make; yield_forecast is left as it was. "
+              "Add it to seasons and run the pipeline to forecast it")
         return 0
     labels_all = spark.table(tbl("nass_county_yield")).select("county_fips", F.col("year").alias("season"), "yield_bu_ac", "ag_district").toPandas()
     district_of = labels_all.drop_duplicates("county_fips").set_index("county_fips")["ag_district"]

@@ -446,6 +446,43 @@ def test_the_forecast_has_one_row_per_county_and_history_length(rows):
     assert np.allclose(fc[fc["h"] == 1]["p50"].to_numpy(), Fc.interval_frame(one.predict(ahead), "hgb")["p50"].to_numpy())
 
 
+class BandModel:
+    """A registered-model stand-in: p10/p50/p90 = the NDVI feature scaled, with an optional shift of p50."""
+
+    def __init__(self, p50_shift=0.0):
+        self.p50_shift, self.seen = p50_shift, None
+
+    def predict(self, x):
+        self.seen = x
+        base = 200.0 + 10.0 * x["ndvi_aug"].fillna(0.0).to_numpy()
+        return pd.DataFrame({"p10": base - 20.0, "p50": base + self.p50_shift, "p90": base + 20.0})
+
+
+def _fields():
+    return pd.DataFrame({
+        "county_fips": ["19001", "19001", "19003", "19003"],
+        "season": [2025, 2025, 2026, 2024],
+        "ndvi_aug": [0.8, np.nan, 0.6, 0.7],
+        "precip_mm": [1.0, np.nan, 2.0, 3.0],
+    })
+
+
+def test_score_fields_scores_listed_seasons_with_any_feature_and_leaves_the_rest_empty():
+    model = BandModel()
+    band, scorable = S.score_fields(model, _fields(), ["ndvi_aug", "precip_mm"], [2025, 2026])
+    # Row 1 has no feature; row 3 is a season that is not scored.
+    assert scorable.tolist() == [True, False, True, False]
+    assert np.isnan(band[~scorable]).all() and np.allclose(band[0], [188.0, 208.0, 228.0])
+    assert model.seen["year"].tolist() == [2025, 2026] and list(model.seen.columns) == ["county_fips", "year", "ndvi_aug", "precip_mm"]
+
+
+def test_score_fields_refuses_an_implausible_or_disordered_band():
+    with pytest.raises(AssertionError, match="outside 50 to 350"):
+        S.score_fields(BandModel(p50_shift=500.0), _fields(), ["ndvi_aug", "precip_mm"], [2025, 2026])
+    with pytest.raises(AssertionError, match="out of order"):
+        S.score_fields(BandModel(p50_shift=30.0), _fields(), ["ndvi_aug", "precip_mm"], [2025, 2026])
+
+
 def test_a_feature_missing_for_the_forecast_season_is_left_out_of_its_fits(capsys):
     panel = FX.synthetic(seasons=range(2022, 2027), n_counties=40)
     panel.loc[panel["season"] == 2026, "yield_bu_ac"] = np.nan

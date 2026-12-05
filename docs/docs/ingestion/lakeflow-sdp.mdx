@@ -119,8 +119,8 @@ Each example bundle registers in every dataset function that uses GeoBrix.
 ### Register only what the pipeline uses
 
 `gbx.register(spark)` registers every GeoBrix function and data source each time, unless you pass `only=`. A pipeline
-pays that once per dataset or flow function, and more than once per update, because it builds its graph in more than
-one phase. The cost shows up as long INITIALIZING and SETTING_UP_TABLES phases.
+pays that once per dataset or flow function. It pays it more than once per update, because it builds its graph in
+more than one phase. The cost shows up as long INITIALIZING and SETTING_UP_TABLES phases.
 
 In a pipeline with 27 dataset functions, a full registration in each took about 29 minutes of setup per update.
 Registering only the 11 functions and 3 readers the flows use cut that to about 5 minutes.

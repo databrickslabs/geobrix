@@ -201,7 +201,8 @@ def test_nb05_seeds_both_variants_through_seed_agent_and_keeps_ids_out_of_the_ou
     # a space id is printed only by its last four characters
     assert "[-4:]" in cell
     for ids in re.findall(r"print\([^\n]*", src):
-        for name in ("LIVE_ID", "PRECOMPUTED_ID", "space_id", "warehouse_id"):
+        assert "{warehouse_id" not in ids, ids  # the warehouse is named, not numbered
+        for name in ("LIVE_ID", "PRECOMPUTED_ID", "space_id"):
             for m in re.finditer(r"\{" + name + r"([^}]*)\}", ids):
                 assert m.group(1) == "[-4:]", ids
     assert "parent_path" not in " ".join(re.findall(r"print\([^\n]*", src))  # it holds the user's home
@@ -235,15 +236,49 @@ def test_nb05_warms_the_live_agent_and_asks_the_four_headline_questions_only_wit
         assert key in run_questions.QUESTIONS
 
 
-def test_nb05_removes_citation_links_from_the_printed_answer():
-    cell = _cell(NB05, "def plain(")
-    tree = ast.parse(cell)
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "plain")
-    ns = {"re": re}
-    exec(ast.get_source_segment(cell, fn), ns)
-    text = "Acres [[1](https://example.invalid/x)] see https://example.invalid/y now"
-    out = ns["plain"](text)
+def test_nb05_prints_answers_through_run_questions_clean_text():
+    src = "\n".join(_code(NB05))
+    assert "def plain(" not in src
+    assert "run_questions.clean_text(text)" in src
+    import run_questions
+
+    out = run_questions.clean_text("Acres [[1](https://example.invalid/x)] see https://example.invalid/y now")
     assert "http" not in out and "[1]" in out
+
+
+def _pick_warehouse(warehouse_id_knob):
+    cell = _cell(NB05, "def pick_warehouse(")
+    fn = next(n for n in ast.parse(cell).body if isinstance(n, ast.FunctionDef) and n.name == "pick_warehouse")
+    ns = {"WAREHOUSE_ID": warehouse_id_knob}
+    exec(ast.get_source_segment(cell, fn), ns)
+    return ns["pick_warehouse"]
+
+
+def _wh(name, creator, state="RUNNING", ident=None):
+    w = mock.MagicMock()
+    w.name, w.creator_name, w.id = name, creator, ident or f"id-{name}"
+    w.state = mock.MagicMock(value=state)
+    return w
+
+
+def test_nb05_uses_only_the_warehouse_you_own_and_says_its_name():
+    client = mock.MagicMock()
+    client.current_user.me.return_value.user_name = "me@example.invalid"
+    client.warehouses.list.return_value = [
+        _wh("theirs", "other@example.invalid"),
+        _wh("mine-stopped", "me@example.invalid", "STOPPED"),
+        _wh("mine-running", "me@example.invalid"),
+    ]
+    assert _pick_warehouse("")(client) == ("id-mine-running", "mine-running")
+    # a given id is used, and named
+    client.warehouses.get.return_value.name = "given"
+    assert _pick_warehouse("abc")(client) == ("abc", "given")
+    # none of yours: stop with a Fix, never fall back to another team's
+    client.warehouses.list.return_value = [_wh("theirs", "other@example.invalid")]
+    with pytest.raises(RuntimeError, match="Fix: set WAREHOUSE_ID to your SQL warehouse"):
+        _pick_warehouse("")(client)
+    assert re.search(r'^WAREHOUSE_ID = ""', _code(NB05)[1], re.M)
+    assert "serverless" not in "\n".join(_code(NB05))
 
 
 # ---- 06: the extras --------------------------------------------------------------------------------------------------
@@ -274,6 +309,72 @@ def test_nb06_functions_are_language_sql_table_functions_in_the_data_schema():
     for sql in (burn, cov):
         assert "LANGUAGE PYTHON" not in sql
         assert ";" not in sql  # a UC function body is one statement
+        assert "--" not in sql  # no comment in a function body
+
+
+def _blocks(sql):
+    """The SELECT blocks of `sql` as `(name, text)`: each CTE (it starts at the start of a line) and the final query."""
+    marks = [
+        (m.start(), m.group(1) or "final")
+        for m in re.finditer(r"(?m)^(?:WITH )?(\w+) AS \(|^(?=SELECT)", sql)
+    ]
+    ends = [pos for pos, _ in marks[1:]] + [len(sql)]
+    return [(name, sql[pos:end]) for (pos, name), end in zip(marks, ends)]
+
+
+def _unity_catalog_shape_problems(sql):
+    """What Unity Catalog refuses in a LANGUAGE SQL function that calls GeoBrix: a `gbx_rst_*` call in the block of a
+    LATERAL VIEW posexplode (compute it in a step before), and a `gbx_rst_*(collect_list(` nesting (collect in a step
+    before). `gbx_rst_align_to` over an exploded column is the raster_zonal pattern, proven on a warehouse."""
+    problems = []
+    for name, text in _blocks(sql):
+        calls = re.findall(r"gbx_rst_\w+\(", text)
+        if "LATERAL VIEW posexplode" in text and calls:
+            problems.append(f"{name}: {calls[0]} in the block of a posexplode")
+        if "LATERAL VIEW explode" in text:
+            extra = [c for c in calls if not c.endswith("gbx_rst_align_to(")]
+            if extra:
+                problems.append(f"{name}: {extra[0]} in the block of an explode")
+    for m in re.finditer(r"gbx_rst_\w+\(\s*(?:CASE WHEN [^)]*?)?collect_list\(", sql):
+        problems.append(f"nested collect_list: {m.group(0)}")
+    return problems
+
+
+def test_nb06_functions_keep_to_the_shape_unity_catalog_runs():
+    ns = _sql06()
+    for fn in ("BURN_SEVERITY_SQL", "COVERAGE_FOR_SQL"):
+        assert _unity_catalog_shape_problems(ns[fn]) == [], fn
+    burn = ns["BURN_SEVERITY_SQL"]
+    names = [n for n, _ in _blocks(burn)]
+    assert names[0] == "perimeter" and "px" in names and names[-1] == "final", names  # the rule reads every block
+    # the shape of raster_zonal and the histogram of genie_surface
+    assert "SELECT collect_list(a) AS als FROM dnbr_aligned" in burn
+    assert "gbx_rst_combineavg(als)" in burn and "combineavg(collect_list" not in burn
+    assert "FROM px LATERAL VIEW posexplode(px.counts) h AS pos, n" in burn
+    assert "try_element_at(main.fns.gbx_rst_histogram(tile, 5, 0.5, 5.5, false), 'band_1')" in burn
+    # the rule itself rejects the old shape
+    assert _unity_catalog_shape_problems(
+        "WITH a AS (SELECT gbx_rst_combineavg(collect_list(x)) AS m FROM t)\nSELECT 1"
+    )
+    assert _unity_catalog_shape_problems(
+        "WITH a AS (SELECT 1 AS t)\nSELECT gbx_rst_pixelwidth(t) FROM a LATERAL VIEW posexplode(c) h AS pos, n"
+    )
+
+
+def test_the_shape_rule_holds_for_the_functions_genie_surface_writes():
+    from databricks.labs.gbx.uc import genie_surface as gs
+
+    for sql in gs.genie_surface(source="c.s.rasters", schema="c.s", uc_schema="c.u", dry_run=True):
+        assert _unity_catalog_shape_problems(sql) == [], sql[:80]
+
+
+def test_nb06_stops_with_a_count_and_a_fix_when_there_are_too_many_tiles():
+    burn = _sql06()["BURN_SEVERITY_SQL"]
+    assert "WHEN n > 6" in burn and "raise_error(concat('The perimeter meets ', CAST(n AS STRING)" in burn
+    assert "Fix: split the fire area" in burn
+    # the count gates the merge: the raise sits inside its argument, so it runs before any mosaic
+    assert re.search(r"gbx_rst_merge\(CASE WHEN n > 6\s+THEN raise_error", burn)
+    assert "count(*) AS n FROM dnbr" in burn
 
 
 def test_nb06_every_geobrix_call_and_table_carries_its_full_name():
@@ -291,7 +392,7 @@ def test_nb06_every_geobrix_call_and_table_carries_its_full_name():
             assert "." in name or name in {
                 "perimeter", "ring", "meta", "scenes", "pairs", "reads", "parts", "dnbr_raw", "ring_pairs",
                 "ring_reads", "ring_dnbr", "offsets", "dnbr", "dnbr_union", "dnbr_aligned", "dnbr_mean",
-                "severity", "g", "dnbr_raw", "pairs",
+                "severity", "g", "dnbr_all", "dnbr_agg", "px",
             }, name
     for table in ("aois", "s2_scene_assets", "rasters"):
         assert f"main.data.{table}" in burn
@@ -362,6 +463,7 @@ def test_nb06_calls_the_functions_with_a_resolution_that_fits_the_64_mib_limit()
     for needle in ("LEVELS_M = [NATIVE_M * f for f in (1, 2, 4, 8, 16)]", "len(S2_BANDS) * 2"):
         assert needle in nb01
     assert "N_BANDS = 7" in cell and "N_BANDS * 2" in cell and "(1, 2, 4, 8, 16)" in cell
+    assert "+ 2 * RING_OUTER_M" in cell  # the ring reads 5 km beyond the perimeter
 
 
 def test_nb06_read_resolution_steps_up_until_the_window_fits():
@@ -376,10 +478,11 @@ def test_nb06_read_resolution_steps_up_until_the_window_fits():
     from pyproj import Transformer
     from shapely import wkt
 
-    ns.update({"Transformer": Transformer, "wkt": wkt, "RASTERS": "r", "AOIS": "a"})
+    ns.update({"Transformer": Transformer, "wkt": wkt, "RASTERS": "r", "AOIS": "a", "RING_OUTER_M": 5000})
     exec(ast.unparse(ast.Module(wanted, [])), ns)
     spark = mock.MagicMock()
     spark.table.return_value.filter.return_value.select.return_value.first.return_value = {"crs": "EPSG:32614"}
+    assert "aoi_id = '{aoi_id}'" in cell  # the zone comes from the fire's own scenes, not any row of rasters
     spark.sql.return_value.first.return_value = {
         "wkt": "POLYGON((-101.5 35.5, -101.2 35.5, -101.2 35.7, -101.5 35.7, -101.5 35.5))"
     }
@@ -387,6 +490,14 @@ def test_nb06_read_resolution_steps_up_until_the_window_fits():
     exec(ast.get_source_segment(cell, fn), ns)
     # a small window fits at 20 m; a very large one steps up
     assert ns["read_resolution"]("x", 20.0) == 20.0
+    # a perimeter that fits at 20 m on its own steps up once the 5 km ring around it is counted
+    spark.sql.return_value.first.return_value = {
+        "wkt": "POLYGON((-101.5 35.5, -101.05 35.5, -101.05 35.87, -101.5 35.87, -101.5 35.5))"
+    }
+    assert ns["read_resolution"]("x", 20.0) == 40.0
+    spark.sql.return_value.first.return_value = {
+        "wkt": "POLYGON((-101.5 35.5, -101.2 35.5, -101.2 35.7, -101.5 35.7, -101.5 35.5))"
+    }
     spark.sql.return_value.first.return_value = {
         "wkt": "POLYGON((-102 34, -100 34, -100 36, -102 36, -102 34))"
     }

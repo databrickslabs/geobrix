@@ -59,6 +59,7 @@ from land.fanout import one_task_per_row  # noqa: E402
 from land.scenes import (  # noqa: E402
     S2_BANDS,
     check_master,
+    check_stack_threads,
     choose_scene_pairs,
     clear_items,
     enhanced_asset_id,
@@ -68,10 +69,12 @@ from land.scenes import (  # noqa: E402
     items_from_rows,
     least_cloud_per_tile,
     quarter_periods,
+    stack_on_driver,
     stage_scene,
     standard_asset_id,
 )
 
+STACK_THREADS = scenes_module.DEFAULT_STACK_THREADS  # scenes the Enhanced tier stacks at once on the driver
 BATCH = 25  # scenes staged between two ledger checkpoints: a stop loses at most one batch
 LAND_BATCH = 100  # rows landed between two merges
 CHECK_THREADS = 8
@@ -371,15 +374,18 @@ def search_items(X, bbox, step, start, end, area):
     return items_from_rows(rows, len(names), lambda b: area.intersects(box(*b)))
 
 
-def stage_batches(X, groups, stage_udf, step_of, label):
-    """Download and stack the scenes of `groups` ((band folder, download bbox or None, scenes)) in batches of `BATCH`. Each scene
-    stacks on its own worker; the ledger records a batch when it is done. Returns the ids of the scenes written; a scene that
-    failed goes to `FAILS`."""
+def stage_batches(X, groups, stage_udf, step_of, label, driver_threads=None):
+    """Download and stack the scenes of `groups` ((band folder, download bbox or None, scenes)) in batches of `BATCH`. The
+    workers download. With `driver_threads` None each scene then stacks on its own worker (`stage_udf`: the 20 m Standard
+    tier and the fire); with a number the driver stacks that many scenes at once (`stack_on_driver`: the 10 m Enhanced
+    tier, whose full tiles are too big for a worker task). The ledger records a batch when it is done. Returns the ids of
+    the scenes written; a scene that failed goes to `FAILS`."""
     from databricks.labs.gbx import progress
 
     spark = X.spark
     n_all = sum(len(s) for _, _, s in groups)
     staged, done_n, t0 = set(), 0, time.time()
+    announced = False
     with progress.step(f"Staging the {label} scenes", expected="about 1-4 min per 25 scenes", of=step_of) as st:
         for band_dir, bbox, scenes in groups:
             for b in range(0, len(scenes), BATCH):
@@ -402,7 +408,20 @@ def stage_batches(X, groups, stage_udf, step_of, label):
                         )
                     else:
                         FAILS.append((s["asset_id"], "a band download failed"))
-                if ready:
+                if ready and driver_threads is not None:
+                    jobs = [
+                        dict(asset_id=a, files=json.loads(fj), out=out, baseline=bl) for _i, a, fj, out, bl in ready
+                    ]
+                    done, failed, where = stack_on_driver(jobs, driver_threads)
+                    if not announced:
+                        print(
+                            f"... stacking on the driver, {driver_threads} at a time, scratch {', '.join(sorted(where)) or 'unknown'}"
+                        )
+                        announced = True
+                    FAILS.extend(failed)
+                    ledger.record(spark, X.downloads, done)
+                    staged.update(d["asset_id"] for d in done)
+                elif ready:
                     ready_df = spark.createDataFrame(
                         ready, "idx int, asset_id string, band_files string, out string, baseline string"
                     )
@@ -894,12 +913,9 @@ def _num(v):
 def stage_enhanced(X):
     """Notebook 03: the Enhanced tier of the focus areas."""
     from databricks.labs.gbx import progress
-    from pyspark import cloudpickle
-    from pyspark.sql import functions as F
     from shapely.geometry import box
 
     c, d = X.c, X.d
-    cloudpickle.register_pickle_by_value(scenes_module)
     focus = C.FOCUS_AREAS
     n_focus = len(focus)
     n_steps = 3 + n_focus
@@ -945,9 +961,10 @@ def stage_enhanced(X):
     print(
         f"... {len(scenes)} Enhanced scenes chosen: {len(held)} held ({adopted} adopted from the Volume), {len(to_fetch)} to fetch"
     )
-    udf = F.udf(functools.partial(stage_scene, mask_scl=True, ref="B04"), STAGE_SCHEMA)
     groups = [(f"{d['enh_s2_raw']}/{k}", dl_bbox[k], [s for s in to_fetch if s["focus"] == k]) for k in focus]
-    staged = stage_batches(X, groups, udf, (n_focus + 1, n_steps), "Enhanced")
+    staged = stage_batches(
+        X, groups, None, (n_focus + 1, n_steps), "Enhanced", driver_threads=check_stack_threads(STACK_THREADS)
+    )
 
     dem = []
     with progress.step("10 m elevation (3DEP)", expected="3-10 min per focus area", of=(n_focus + 2, n_steps)) as st:

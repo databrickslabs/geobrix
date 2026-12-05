@@ -106,18 +106,41 @@ def test_it_picks_scenes_with_the_tested_helpers_and_the_config_knobs():
         assert needle in src, needle
 
 
-def test_it_stages_masked_scenes_and_fans_out_one_task_per_scene():
-    stage = _cell("stage_udf = ")
-    assert "stage_udf = F.udf(stage_scene, STAGE_SCHEMA)" in stage
-    assert "mask_scl" not in "\n".join(_code())  # the default is the cloud mask on
-    assert "one_task_per_row(ready_df, len(ready))" in stage
-    assert "ready.append((len(ready), s[" in stage  # the idx column, 0..n-1
+def test_it_downloads_on_workers_and_stacks_on_the_driver():
+    stage = _cell("stack_on_driver(")
+    # the workers download; no UDF stacks anything
+    assert "stac_client.download(" in stage and "band_files_by_item(dl)" in stage
+    for banned in (
+        "F.udf",
+        "stage_udf",
+        "one_task_per_row",
+        "STAGE_SCHEMA",
+        "stage_scene(",
+    ):
+        assert banned not in stage, banned
+    assert "cloudpickle" not in "\n".join(_code())
+    # the driver stacks STACK_THREADS at once, with the cloud mask on (the default)
+    assert "stack_on_driver(jobs, STACK_THREADS)" in stage
+    assert "mask_scl" not in "\n".join(_code())
+    assert "STACK_THREADS = check_stack_threads(STACK_THREADS)" in _cell(
+        "check_stack_threads("
+    )
+    assert "stacking on the driver, {STACK_THREADS} at a time, scratch" in stage
     assert "BATCH = 25" in stage
-    assert "cloudpickle.register_pickle_by_value(scenes_module)" in _cell(
-        "register_pickle_by_value"
+    # the ledger is written from what passed the check, after the batch is stacked
+    assert stage.index("stack_on_driver(") < stage.index(
+        "ledger.record(spark, DOWNLOADS, done)"
     )
     # the raw band files of two focus areas never share a folder
     assert 'f"{S2_RAW_ENH_DIR}/{key}"' in stage
+
+
+def test_the_stack_threads_knob_lives_in_config():
+    config = "".join(
+        "".join(c["source"])
+        for c in json.loads((NB_DIR / "config_nb.ipynb").read_text())["cells"]
+    )
+    assert re.search(r"^STACK_THREADS = 3\s+#.*driver", config, re.M)
 
 
 def test_landing_selection_comes_from_the_tested_helper_and_the_scratch_table_is_always_dropped():
@@ -426,9 +449,3 @@ def test_the_rasters_product_comment_matches_notebook_02s():
     assert product_comment(NB03) == product_comment(
         NB_DIR / "02_statewide_standard.ipynb"
     )
-
-
-def test_the_stage_cell_prints_where_each_batch_worked():
-    stage = _cell("stage_udf = ")
-    assert 'StructField("scratch", StringType())' in stage
-    assert "working storage:" in stage and "['r']['scratch']" in stage

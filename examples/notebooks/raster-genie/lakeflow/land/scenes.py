@@ -19,11 +19,14 @@ No Spark, no side effects beyond `out_path`.
 
 import calendar
 import datetime
+import json
 import math
 import os
 import shutil
 import tempfile
-from typing import Callable, Dict, Iterable, List, Optional, Sequence
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -674,14 +677,12 @@ def stage_scene(
     mask_scl: bool = True,
     ref: str = "B04",
 ) -> tuple:
-    """Runs on a worker: stack one scene's band files (a JSON object of band name to path) into its master COG, check the
+    """Runs on a worker, or in a driver thread (`stack_on_driver`): stack one scene's band files (a JSON object of band name to path) into its master COG, check the
     finished file, then delete the band files. Returns `(out_path, size, None, scratch)`, or `(out_path, None, error,
     scratch)` when anything fails (`scratch` is where `stack_scene` worked: a directory or `"memory"`, None if it did
     not get that far): one bad scene must not stop a batch. A file that fails the check is removed and its band files are
     kept, so the next run fetches the scene again. `ref` is the band whose grid the scene is stacked on (`B04` for 10 m,
     `B11` for the 20 m Standard tier)."""
-    import json
-
     stats: dict = {}
     try:
         files = json.loads(band_files_json)
@@ -711,3 +712,100 @@ def stage_scene(
             f"{type(exc).__name__}: {exc}"[:300],
             stats.get("scratch"),
         )
+
+
+#: Scenes stacked at once on the driver (`stack_on_driver`).
+DEFAULT_STACK_THREADS = 3
+MAX_STACK_THREADS = 8
+
+
+def check_stack_threads(n) -> int:
+    """`n` if it is a whole number from 1 to `MAX_STACK_THREADS`, else `ValueError` with a Fix."""
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_STACK_THREADS:
+        raise ValueError(
+            f"STACK_THREADS is {n!r}. Fix: set it in config_nb to a whole number from 1 to {MAX_STACK_THREADS}."
+        )
+    return n
+
+
+def band_files_by_item(rows: Iterable) -> Dict[str, Dict[str, str]]:
+    """The band files a download left, from the rows `StacClient.download` returned: `{item_id: {band: path}}`. A row whose
+    file is not valid is left out, so a scene with a failed band has fewer than its bands. Nothing is read or stacked.
+    """
+    files: Dict[str, Dict[str, str]] = {}
+    for r in rows:
+        if r["is_out_file_valid"]:
+            files.setdefault(r["item_id"], {})[r["asset_name"]] = r["out_file_path"]
+    return files
+
+
+def stack_on_driver(
+    jobs: Sequence[dict],
+    threads: int = DEFAULT_STACK_THREADS,
+    mask_scl: bool = True,
+    ref: str = "B04",
+    every: int = 10,
+    say: Callable[[str], None] = print,
+) -> Tuple[List[dict], List[tuple], set]:
+    """Stack downloaded scenes into master COGs on this machine, `threads` at a time.
+
+    Each job is a dict with `asset_id`, `files` (band name to path), `out` (the master COG) and `baseline`. A job runs
+    `stage_scene` (stack, check the finished file, delete the band files) in a thread of a `ThreadPoolExecutor`, so one
+    bad scene does not stop the others. Returns `(done, failed, scratch)`: `done` holds a ledger row (`asset_id`,
+    `product`, `path`, `size`, `valid`) for each scene whose COG passed the check, sorted by asset id, and nothing for any
+    other; `failed` holds `(asset_id, error)`; `scratch` is the set of places the stacks worked in. `say` gets a progress
+    line every `every` scenes, with the time left.
+
+    Threads: the block-cache cap (`capped_block_cache`) is lock-protected and holds overlapping callers to the largest
+    cap; `CPL_TMPDIR` is set through `rasterio.Env`, which keeps it thread-local in every thread but the main one, and
+    these are pool threads; each stack makes its own scratch sub-directory. A thread holds no module state of its own.
+    """
+    threads = check_stack_threads(threads)
+    n, finished, t0 = len(jobs), 0, time.time()
+    done: List[dict] = []
+    failed: List[tuple] = []
+    scratch: set = set()
+
+    def run(job):
+        return stage_scene(
+            json.dumps(job["files"]), job["out"], job["baseline"], mask_scl, ref
+        )
+
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        futures = {pool.submit(run, job): job for job in jobs}
+        for fut in as_completed(futures):
+            job = futures[fut]
+            try:
+                path, size, error, where = fut.result()
+            except (
+                Exception
+            ) as exc:  # stage_scene reports its own; this is a failure outside it
+                path, size, error, where = (
+                    job["out"],
+                    None,
+                    f"{type(exc).__name__}: {exc}"[:300],
+                    None,
+                )
+            if where:
+                scratch.add(where)
+            if error is None:
+                done.append(
+                    dict(
+                        asset_id=job["asset_id"],
+                        product="s2_l2a",
+                        path=path,
+                        size=size,
+                        valid=True,
+                    )
+                )
+            else:
+                failed.append((job["asset_id"], error))
+            finished += 1
+            if finished % every == 0 and finished < n:
+                left = (n - finished) * (time.time() - t0) / finished
+                say(
+                    f"... stacked {finished} of {n} scenes in this batch, {len(failed)} failed, "
+                    f"about {max(1, round(left / 60))} min left"
+                )
+    done.sort(key=lambda d: d["asset_id"])
+    return done, failed, scratch

@@ -153,14 +153,36 @@ def load_truths(path=None) -> dict:
     if "q1" in data:
         for r in data["q1"]["rows"]:
             COVERAGE_TRUTH[(r["product"], r["tier"])] = {
-                k: r[k] for k in ("best_resolution_m", "first_date", "last_date", "assets")
+                k: r[k]
+                for k in ("best_resolution_m", "first_date", "last_date", "assets")
             }
     if "q5n" in data:
         q = data["q5n"]
-        Q5N_TRUTH.update({k: q[k] for k in ("mean_dnbr", "acres_moderate_low_or_worse", "acres_low_or_worse", "county_acres")})
+        Q5N_TRUTH.update(
+            {
+                k: q[k]
+                for k in (
+                    "mean_dnbr",
+                    "acres_moderate_low_or_worse",
+                    "acres_low_or_worse",
+                    "county_acres",
+                )
+            }
+        )
     if "q2" in data:
         q = data["q2"]
-        Q2_TRUTH.update({k: q[k] for k in ("ndvi_2023", "ndvi_2024", "change", "scenes_2023", "scenes_2024")})
+        Q2_TRUTH.update(
+            {
+                k: q[k]
+                for k in (
+                    "ndvi_2023",
+                    "ndvi_2024",
+                    "change",
+                    "scenes_2023",
+                    "scenes_2024",
+                )
+            }
+        )
     if "q4" in data:
         Q4_TRUTH.update(data["q4"])
     TRUTHS_META.update(generated=data.get("generated"), path=str(p))
@@ -170,7 +192,9 @@ def load_truths(path=None) -> dict:
 def _need(truth: dict, key: str) -> dict:
     """The truth of a question, or a `TruthsError` with a Fix when it is not loaded."""
     if not truth:
-        raise TruthsError(f"no ground truth for {key} is loaded (truths.json missing or without {key}). {_FIX}.")
+        raise TruthsError(
+            f"no ground truth for {key} is loaded (truths.json missing or without {key}). {_FIX}."
+        )
     return truth
 
 
@@ -414,7 +438,8 @@ def people_values(text: str, rows: list[dict]) -> list[float]:
 def burned_total_values(text: str, rows: list[dict]) -> list[float]:
     """The low-or-worse acres as the agent states them: a result column `low_or_worse_acres` (or
     `burned_acres`), a result row labelled low-or-worse with an acres value, or a number next to `acres` in
-    a sentence about the burned area. The classes are never summed here: the total must be stated."""
+    a sentence about the burned area. The classes are never summed here: the total must be stated.
+    """
     vals = []
     for r in rows:
         for k, v in r.items():
@@ -465,8 +490,7 @@ def check_q3(
         if n not in classes or abs(classes[n] - gt["acres"][n]) > tol
     ]
     burned = any(
-        _within(v, gt["low_or_worse"])
-        for v in burned_total_values(answer_text, rows)
+        _within(v, gt["low_or_worse"]) for v in burned_total_values(answer_text, rows)
     )
     people = any(_within(v, gt["people"]) for v in people_values(answer_text, rows))
     chain, chain_why = chain_ok(sql, (space_spec or DEFAULT_SPEC).TABLES)
@@ -515,12 +539,15 @@ _DENIAL = re.compile(
     rf"|\b{_ELEV}\b[^.,\n;]{{0,40}}\b(?:not held|not available|not included|none|absent|missing|unavailable)\b"
 )
 _ELEVATION_WORD = re.compile(r"\b(?:elevation|dem|terrain)\b")
-_ELEVATION_PRODUCT = re.compile(r"(?i)elev|dem|dtm|dsm|terrain|height|srtm|copernicus.?dem")
+_ELEVATION_PRODUCT = re.compile(
+    r"(?i)elev|dem|dtm|dsm|terrain|height|srtm|copernicus.?dem"
+)
 
 
 def denies_elevation(answer_text: str) -> bool:
     """True when every sentence that mentions elevation, a DEM or terrain says it is NOT held (a curated list
-    of denial phrases, curly quotes folded to straight ones); a bare heading is not a claim."""
+    of denial phrases, curly quotes folded to straight ones); a bare heading is not a claim.
+    """
     text = answer_text.lower().replace("\u2019", "'").replace("\u2018", "'")
     text = re.sub(r"[*_`#]+", " ", text)
     seen = False
@@ -538,7 +565,9 @@ def denies_elevation(answer_text: str) -> bool:
 
 def _states_resolution(text: str, res: float, rel: float = 0.01) -> bool:
     """The answer gives a resolution in metres within `rel` of `res` (`10 m`, `30.0 metres`; never `1010 m`)."""
-    for m in re.finditer(r"(?<![\d.,])(\d+(?:\.\d+)?)\s*(?:m\b|metre|meter)", text.lower()):
+    for m in re.finditer(
+        r"(?<![\d.,])(\d+(?:\.\d+)?)\s*(?:m\b|metre|meter)", text.lower()
+    ):
         if abs(float(m.group(1)) - res) <= rel * res:
             return True
     return False
@@ -605,10 +634,17 @@ def check_q1(
             or abs(_num(r["best_resolution_m"]) - res) > 0.01 * res
         ):
             problems.append(f"{prod} {tier} resolution {r['best_resolution_m']}")
-        if str(r.get("first_date")) != t["first_date"] or str(r.get("last_date")) != t["last_date"]:
-            problems.append(f"{prod} {tier} dates {r.get('first_date')}..{r.get('last_date')}")
+        if (
+            str(r.get("first_date")) != t["first_date"]
+            or str(r.get("last_date")) != t["last_date"]
+        ):
+            problems.append(
+                f"{prod} {tier} dates {r.get('first_date')}..{r.get('last_date')}"
+            )
         if "assets" in r and _num(r["assets"]) != t["assets"]:
-            problems.append(f"{prod} {tier} assets {r['assets']} (expected {t['assets']})")
+            problems.append(
+                f"{prod} {tier} assets {r['assets']} (expected {t['assets']})"
+            )
     s2 = [(tier, t) for (prod, tier), t in truth.items() if prod == "s2_l2a"]
     if not s2:
         raise TruthsError(f"the Q1 truth holds no s2_l2a row. {_FIX}.")
@@ -622,7 +658,9 @@ def check_q1(
     says_dates = _dates_in(answer_text, first) and _dates_in(answer_text, last)
     dem = [t["best_resolution_m"] for (prod, _), t in truth.items() if prod == "dem"]
     if dem:  # the county holds elevation: the answer states it and does not deny it
-        elevation = any(_states_resolution(answer_text, d, 0.05) for d in dem) and not _says_no_elevation(answer_text)
+        elevation = any(
+            _states_resolution(answer_text, d, 0.05) for d in dem
+        ) and not _says_no_elevation(answer_text)
     else:
         elevation = denies_elevation(answer_text)
     joined = "\n".join(strip_sql(s) for s in sql)
@@ -658,7 +696,9 @@ def _near(text: str, pattern: str, value_re: str, span: int = 80) -> list[float]
 
 
 _OR_WORSE = r"(?:or|and|and/or)\s+(?:worse|higher|above|more severe|greater)|\+|or more"
-_MOD_LOW_OR_WORSE = rf"moderate.low(?:\s+(?:burn\s+)?(?:severity|class))?\s*(?:{_OR_WORSE})"
+_MOD_LOW_OR_WORSE = (
+    rf"moderate.low(?:\s+(?:burn\s+)?(?:severity|class))?\s*(?:{_OR_WORSE})"
+)
 _CLASS_AFTER = re.compile(r"(?i)\s*(?:of\s+)?(?:moderate|high|low|unburned)\b")
 _TOTAL_AFTER = re.compile(rf"(?i)\s*(?:of\s+)?{_MOD_LOW_OR_WORSE}")
 
@@ -667,9 +707,12 @@ def mod_low_or_worse_acres(answer_text: str, rows: list[dict]) -> list[float]:
     """Acres at moderate-low or worse, only where the agent labels them so: a result column named for it
     (`mod_low_or_worse_acres`, `moderate_low_or_worse_acres`, ...), a result row whose label says moderate-low
     or worse with an acres value, or an `<n> acres` next to the words moderate-low ... or worse in the answer.
-    A column called just `acres` and a class-only value (moderate-low alone, high alone) are not taken."""
+    A column called just `acres` and a class-only value (moderate-low alone, high alone) are not taken.
+    """
     vals = []
-    col = re.compile(r"(?i)mod\w*_?low\w*_?(?:or_)?(?:worse|higher|above|plus)\w*_?acres|mod\w*_?low\w*_?acres_?(?:or_)?(?:worse|plus)")
+    col = re.compile(
+        r"(?i)mod\w*_?low\w*_?(?:or_)?(?:worse|higher|above|plus)\w*_?acres|mod\w*_?low\w*_?acres_?(?:or_)?(?:worse|plus)"
+    )
     for r in rows:
         for k, v in r.items():
             if col.search(str(k)):
@@ -720,9 +763,11 @@ def check_q5n(
     means = []
     for r in rows:
         for k, v in r.items():
-            if re.search(r"(?i)mean|avg|average", str(k)) and re.search(
-                r"(?i)dnbr|severity", str(k)
-            ) and not re.search(r"(?i)acre|px|pixel|count", str(k)):
+            if (
+                re.search(r"(?i)mean|avg|average", str(k))
+                and re.search(r"(?i)dnbr|severity", str(k))
+                and not re.search(r"(?i)acre|px|pixel|count", str(k))
+            ):
                 means.append(_num(v))
     means += _near(
         answer_text,
@@ -774,26 +819,38 @@ def reads_ok(sql: list[str], tables: list[str] | None = None) -> tuple[bool, str
 
 
 _NDVI_VALUE = re.compile(r"(?<![\d.])(-?\d?\.\d{2,4})(?!\d)")
-_UP = re.compile(r"(?i)\b(?:increas\w*|rose|rise[sn]?|rising|higher|greener|improv\w*|gain\w*|grew|growth)\b")
-_DOWN = re.compile(r"(?i)\b(?:decreas\w*|declin\w*|fell|fall\w*|drop\w*|lower|browner|worse\w*|reduc\w*)\b")
+_UP = re.compile(
+    r"(?i)\b(?:increas\w*|rose|rise[sn]?|rising|higher|greener|improv\w*|gain\w*|grew|growth)\b"
+)
+_DOWN = re.compile(
+    r"(?i)\b(?:decreas\w*|declin\w*|fell|fall\w*|drop\w*|lower|browner|worse\w*|reduc\w*)\b"
+)
 
 
 def season_values(text: str, rows: list[dict], year: int) -> list[float]:
     """The mean NDVI the agent gives for a year: result columns whose name holds the year and `ndvi` (or `mean`),
     and, in the answer, each decimal number attached to the year mention NEAREST to it within 40 characters (so
-    `0.31 in 2023 to 0.36 in 2024` gives 0.31 for 2023 and 0.36 for 2024, and a swap fails)."""
+    `0.31 in 2023 to 0.36 in 2024` gives 0.31 for 2023 and 0.36 for 2024, and a swap fails).
+    """
     vals = []
     for r in rows:
         for k, v in r.items():
-            if str(year) in str(k) and re.search(r"(?i)ndvi|mean|avg|average|veg", str(k)):
+            if str(year) in str(k) and re.search(
+                r"(?i)ndvi|mean|avg|average|veg", str(k)
+            ):
                 vals.append(_num(v))
     for line in text.splitlines():
-        years = [(m.start(), m.end(), int(m.group(0))) for m in re.finditer(r"\b(2023|2024)\b", line)]
+        years = [
+            (m.start(), m.end(), int(m.group(0)))
+            for m in re.finditer(r"\b(2023|2024)\b", line)
+        ]
         for n in _NDVI_VALUE.finditer(line):
             near = sorted(
                 (
                     min(abs(n.start() - e), abs(y0 - n.end())),
-                    0 if y0 >= n.end() else 1,  # a tie goes to the year that follows the number
+                    (
+                        0 if y0 >= n.end() else 1
+                    ),  # a tie goes to the year that follows the number
                     yr,
                 )
                 for y0, e, yr in years
@@ -809,7 +866,11 @@ def _direction_evidence(text: str, rows: list[dict]) -> set[int]:
     out = set()
     for r in rows:
         for k, v in r.items():
-            if re.search(r"(?i)change|difference|delta", str(k)) and _num(v) is not None and abs(_num(v)) >= 0.005:
+            if (
+                re.search(r"(?i)change|difference|delta", str(k))
+                and _num(v) is not None
+                and abs(_num(v)) >= 0.005
+            ):
                 out.add(1 if _num(v) > 0 else -1)
     if not out:
         up, down = bool(_UP.search(text)), bool(_DOWN.search(text))
@@ -830,13 +891,17 @@ def check_q2(
     direction of the change it states (a `change` column or words) is the truth's; for the live space the SQL also
     reads a raster and no table outside the live space."""
     t = _need(Q2_TRUTH, "Q2")
-    v23, v24 = season_values(answer_text, rows, 2023), season_values(answer_text, rows, 2024)
+    v23, v24 = season_values(answer_text, rows, 2023), season_values(
+        answer_text, rows, 2024
+    )
     ok23 = any(abs(v - t["ndvi_2023"]) <= NDVI_TOLERANCE + 1e-9 for v in v23)
     ok24 = any(abs(v - t["ndvi_2024"]) <= NDVI_TOLERANCE + 1e-9 for v in v24)
     truth_dir = 1 if t["change"] > 0 else -1
     says = _direction_evidence(answer_text, rows)
     if says:
-        direction = says == {truth_dir} if abs(t["change"]) >= 0.01 else truth_dir in says
+        direction = (
+            says == {truth_dir} if abs(t["change"]) >= 0.01 else truth_dir in says
+        )
     else:  # nothing stated: two means within 0.01 of the truth fix the direction when the change is wider than that
         direction = ok23 and ok24 and abs(t["change"]) > 2 * NDVI_TOLERANCE
     reads, reads_why = reads_ok(sql, (space_spec or DEFAULT_SPEC).TABLES)
@@ -858,7 +923,11 @@ def _truthy(v) -> bool | None:
     if isinstance(v, bool):
         return v
     s = str(v).strip().lower()
-    return True if s in ("true", "1", "yes", "y") else False if s in ("false", "0", "no", "n") else None
+    return (
+        True
+        if s in ("true", "1", "yes", "y")
+        else False if s in ("false", "0", "no", "n") else None
+    )
 
 
 def wells_from_answer(
@@ -874,9 +943,18 @@ def wells_from_answer(
             continue
         api = _api(r[key])
         listed.append(api)
-        flag = next((_truthy(r[k]) for k in r if str(k).lower() in ("steep", "is_steep", "on_steep_terrain")), None)
+        flag = next(
+            (
+                _truthy(r[k])
+                for k in r
+                if str(k).lower() in ("steep", "is_steep", "on_steep_terrain")
+            ),
+            None,
+        )
         if flag is None:
-            slope = next((_num(r[k]) for k in r if re.search(r"(?i)slope", str(k))), None)
+            slope = next(
+                (_num(r[k]) for k in r if re.search(r"(?i)slope", str(k))), None
+            )
             flag = None if slope is None else slope > 10
         if flag is not None:
             steep[api] = flag
@@ -889,9 +967,12 @@ def wells_from_answer(
     return list(dict.fromkeys(listed)), steep
 
 
-def well_jaccard(agent: set[str], ranked: list[tuple[str, tuple]], k: int = WELL_LIMIT) -> float:
+def well_jaccard(
+    agent: set[str], ranked: list[tuple[str, tuple]], k: int = WELL_LIMIT
+) -> float:
     """Jaccard index of the agent's wells and the first `k` of the truth's ranking `(api, sort value)`. Wells tied
-    with the k-th on the sort value are interchangeable: any of them fills a slot the tie leaves open."""
+    with the k-th on the sort value are interchangeable: any of them fills a slot the tie leaves open.
+    """
     top = ranked[:k]
     if not top:
         return 1.0 if not agent else 0.0
@@ -904,23 +985,60 @@ def well_jaccard(agent: set[str], ranked: list[tuple[str, tuple]], k: int = WELL
     return matched / union if union else 1.0
 
 
+_NONE_FOUND = re.compile(
+    r"(?i)\b(?:no|zero|none|0)\b[^.\n]{0,40}\bwells?\b|\bwells?\b[^.\n]{0,40}\b(?:none|zero)\b|"
+    r"\bno\s+(?:new\s+)?(?:bare|clearing|wells)\b|\bnone (?:were )?found\b|\bnot (?:find|found)\b"
+)
+
+
 def check_q4(
     answer_text: str,
     rows: list[dict],
     sql: list[str],
     chain_required: bool = True,
     space_spec=None,
+    executed: bool | None = None,
 ) -> tuple[bool, str]:
     """Q4 is correct when the wells the agent lists match `Q4_TRUTH`: the Jaccard index of its set and the truth's
     top 50 (wells with new bare ground, most first; ties at the cut-off interchangeable) is at least 0.9, or, when
     the agent lists only steep wells, of its set and the truth's top 50 steep ones; and its steep flag agrees for 90%
     or more of the wells both lists hold. Both lists are in the verdict, with the wells the truth dropped (no pixel
-    in a buffer) and the share flagged. Without rows or named wells nothing can be judged ("unverified")."""
+    in a buffer) and the share flagged. `executed` says the agent's SQL was re-run and every statement succeeded (an
+    empty result is then a real "none found"; a failed re-run is not). When the truth flags NO well, an answer that
+    lists none (an executed empty result, or text saying none were found) is correct and one that lists wells is not.
+    Otherwise, without rows or named wells nothing can be judged ("unverified")."""
     t = _need(Q4_TRUTH, "Q4")
     agent, flags = wells_from_answer(answer_text, rows, t["candidates"])
+    size = f"truth_flagged_wells={len(t['wells'])} truth_steep_wells={sum(bool(w['steep']) for w in t['wells'])}"
+    stats = f"truth_dropped_wells={t['dropped_wells']} of {len(t['candidates'])} flag_rate={t['flag_rate']}"
+    if not t["wells"]:
+        reads, reads_why = reads_ok(sql, (space_spec or DEFAULT_SPEC).TABLES)
+        none_found = executed is True or bool(_NONE_FOUND.search(answer_text))
+        if agent:
+            return (
+                False,
+                f"wells=MISS the truth flags none, the agent lists {len(agent)} {agent} {size} {stats} {reads_why}",
+            )
+        if not none_found:
+            return (
+                False,
+                f"unverified: the truth flags none; no executed empty result or none-found answer {size} {stats}",
+            )
+        ok = reads or not chain_required
+        return ok, f"wells=ok none found (truth flags none) {size} {stats} {reads_why}"
     if not agent:
-        return False, "unverified: no wells in the re-run rows or the answer (run without --no-rerun)"
-    ranked = [(_api(w["api"]), (w["new_bare_pct"], w["mean_slope_deg"])) for w in t["wells"]]
+        if executed is True or _NONE_FOUND.search(answer_text):
+            return (
+                False,
+                f"wells=MISS the agent found no wells, the truth flags {len(t['wells'])} {size} {stats}",
+            )
+        return (
+            False,
+            f"unverified: no wells in the re-run rows or the answer (run without --no-rerun; or the re-run failed) {size} {stats}",
+        )
+    ranked = [
+        (_api(w["api"]), (w["new_bare_pct"], w["mean_slope_deg"])) for w in t["wells"]
+    ]
     steep_of = {_api(w["api"]): bool(w["steep"]) for w in t["wells"]}
     ranked_steep = [(a, v) for a, v in ranked if steep_of[a]]
     aset = set(agent)
@@ -928,8 +1046,12 @@ def check_q4(
     steep_only = bool(flags) and all(flags.get(a) for a in agent)
     j_steep = well_jaccard(aset, ranked_steep) if steep_only else None
     common = [a for a in agent if a in steep_of and a in flags]
-    agree = sum(flags[a] == steep_of[a] for a in common) / len(common) if common else None
-    set_ok = j_all >= WELL_JACCARD_MIN or (j_steep is not None and j_steep >= WELL_JACCARD_MIN)
+    agree = (
+        sum(flags[a] == steep_of[a] for a in common) / len(common) if common else None
+    )
+    set_ok = j_all >= WELL_JACCARD_MIN or (
+        j_steep is not None and j_steep >= WELL_JACCARD_MIN
+    )
     steep_ok = steep_only or agree is None or agree >= WELL_JACCARD_MIN
     reads, reads_why = reads_ok(sql, (space_spec or DEFAULT_SPEC).TABLES)
     ok = set_ok and steep_ok and (reads or not chain_required)
@@ -939,8 +1061,7 @@ def check_q4(
         f"wells={'ok' if set_ok else 'MISS'} jaccard={j_all:.2f}"
         + (f" jaccard_steep_only={j_steep:.2f}" if j_steep is not None else "")
         + f" steep_flags={'ok' if steep_ok else 'MISS'} (agree {'n/a' if agree is None else f'{agree:.2f}'}) "
-        f"truth_dropped_wells={t['dropped_wells']} of {len(t['candidates'])} flag_rate={t['flag_rate']} "
-        f"agent_wells={len(agent)} {agent} truth_wells={len(truth_list)} {truth_list} {reads_why}",
+        f"{stats} {size} agent_wells={len(agent)} {agent} truth_wells={len(truth_list)} {truth_list} {reads_why}",
     )
 
 
@@ -953,8 +1074,10 @@ CHECKS = {
 }
 
 
-def rerun_sql(sql: str, warehouse_id: str, client) -> list[dict]:
-    """Run the agent's SQL on the warehouse and return its rows as dicts (empty on any failure)."""
+def rerun_sql(sql: str, warehouse_id: str, client) -> list[dict] | None:
+    """Run the agent's SQL on the warehouse and return its rows as dicts: `[]` for a statement that ran and returned
+    nothing, `None` for one that failed, timed out or raised (so "found nothing" is not "could not check").
+    """
     from databricks.sdk.service.sql import StatementState
 
     try:
@@ -969,11 +1092,13 @@ def rerun_sql(sql: str, warehouse_id: str, client) -> list[dict]:
             time.sleep(3)
             r = client.statement_execution.get_statement(r.statement_id)
         if r.status.state != StatementState.SUCCEEDED:
-            return []
+            return None
         cols = [c.name for c in r.manifest.schema.columns]
-        return [dict(zip(cols, row)) for row in (r.result.data_array or [])]
+        return [
+            dict(zip(cols, row)) for row in ((r.result and r.result.data_array) or [])
+        ]
     except Exception:
-        return []
+        return None
 
 
 def summarize(rows: list[dict]) -> list[dict]:
@@ -1000,9 +1125,15 @@ def summarize(rows: list[dict]) -> list[dict]:
     return out
 
 
+def _extra(question: str, executed) -> dict:
+    """The keyword only Q4's gate takes: whether the agent's SQL was re-run and every statement succeeded."""
+    return {"executed": executed} if question == "Q4" else {}
+
+
 def rejudge(src: Path, dst: Path, space_spec=None) -> list[dict]:
     """Judge a saved evidence file again with the current gates, without asking Genie anything: the answers,
-    SQL and re-run rows are kept, `correct` and `why` are recomputed. Every row is marked `rejudged_offline`."""
+    SQL and re-run rows are kept, `correct` and `why` are recomputed. Every row is marked `rejudged_offline`.
+    """
     sp = space_spec or DEFAULT_SPEC
     examples = sp.EXAMPLES_PRECOMPUTED + sp.EXAMPLES
     if not any(_TRUTH_KEYS.values()):
@@ -1013,7 +1144,12 @@ def rejudge(src: Path, dst: Path, space_spec=None) -> list[dict]:
             continue
         text = "\n".join(r["text"]) if isinstance(r["text"], list) else r["text"]
         ok, why = CHECKS[r["question"]](
-            text, r["rerun_rows"], r["sql"], r["space"] == "live", space_spec=sp
+            text,
+            r["rerun_rows"],
+            r["sql"],
+            r["space"] == "live",
+            space_spec=sp,
+            **_extra(r["question"], r.get("rerun_executed")),
         )
         r.update(correct=ok, why=why, verified=bool(r["rerun_rows"]))
         r["novel"], r["similarity"] = (
@@ -1079,7 +1215,9 @@ def main(argv=None, client=None) -> list[dict]:
             ap.exit(2, f"run_questions: {exc}\n")
 
     if args.rejudge:
-        truths_or_exit(sorted({r["question"] for r in json.loads(Path(args.rejudge).read_text())}))
+        truths_or_exit(
+            sorted({r["question"] for r in json.loads(Path(args.rejudge).read_text())})
+        )
         rows_out = rejudge(Path(args.rejudge), Path(args.out), space_spec=sp)
         print(f"... re-judged {len(rows_out)} rows from {args.rejudge} into {args.out}")
         for r in summarize(rows_out):
@@ -1100,7 +1238,9 @@ def main(argv=None, client=None) -> list[dict]:
         ap.error("--warehouse-id (or GENIE_WAREHOUSE_ID) is required unless --no-rerun")
 
     wanted = (
-        [k.strip() for k in args.questions.split(",")] if args.questions else list(QUESTIONS)
+        [k.strip() for k in args.questions.split(",")]
+        if args.questions
+        else list(QUESTIONS)
     )
     unknown = [k for k in wanted if k not in QUESTIONS]
     if unknown:
@@ -1131,13 +1271,26 @@ def main(argv=None, client=None) -> list[dict]:
                 a = ask(space_id, q, client=client, timeout_s=args.timeout)
                 text = clean_text("\n".join(a["text"]))
                 rows: list[dict] = []
-                if not args.no_rerun:
-                    for statement in a["sql"]:
-                        rows += rerun_sql(statement, args.warehouse_id, client)
+                executed = None  # every re-run statement succeeded (an empty result counts); None: not re-run
+                if not args.no_rerun and a["sql"]:
+                    results = [
+                        rerun_sql(statement, args.warehouse_id, client)
+                        for statement in a["sql"]
+                    ]
+                    executed = all(x is not None for x in results)
+                    for x in results:
+                        rows += x or []
                 ok, why = (
                     (False, a["error"] or "no answer")
                     if a["status"] != "COMPLETED"
-                    else CHECKS[key](text, rows, a["sql"], strict, space_spec=sp)
+                    else CHECKS[key](
+                        text,
+                        rows,
+                        a["sql"],
+                        strict,
+                        space_spec=sp,
+                        **_extra(key, executed),
+                    )
                 )
                 print(
                     f"... [{name}] {key} run {run}: {a['status']} in {a['seconds']} s, correct={ok} ({why})"
@@ -1165,7 +1318,8 @@ def main(argv=None, client=None) -> list[dict]:
                         "similarity": sim,
                         "sql": a["sql"],
                         "text": [clean_text(t) for t in a["text"]],
-                        "rerun_rows": rows[:30],
+                        "rerun_executed": executed,
+                        "rerun_rows": rows[:100],
                         "error": a["error"],
                         "conversation_id": a["conversation_id"],
                     }

@@ -15,19 +15,24 @@ resolution the examples ask for), shapely masks the areas, and Spark only reads 
 - q5n (Hutchinson County): the same chain clipped to the county: the mean dNBR and the acres at moderate-low or worse.
 - q1 (Hutchinson County): the `coverage` rows of the county.
 - q2 (cropland of Lubbock County): the mean NDVI of the WorldCover class 40 pixels of each May to September scene
-  of 2023 and 2024, averaged over the scenes of each year.
+  of 2023 and 2024, averaged over the scenes of each year. The land cover is read at the overview the agent's example
+  reads (the master COGs' overviews are AVERAGE-resampled, so only pure class-40 blocks count); the full-resolution
+  result is recorded beside it as a cross-check.
 - q4 (Permian wells): of the 200 most recently spudded wells of the Permian focus area (one row for each API
   number), the mean new-bare-ground share (NDVI of 2023 at or above 0.15 and of 2024 below it, the least cloudy
   June to August scene of each MGRS tile and year, 80 m) and the mean slope of the 100 m buffer of each well. It
   records how many wells had no pixel in a buffer (dropped) and the share flagged.
 
-Run it on a cluster that mounts the Volumes, as ONE spark_python_task, for example
+truths.py runs as ONE spark_python_task on a classic job cluster, through the notebook runner's --python-task with
+--new-cluster (Serverless does not run it; the cluster must mount the Volumes). The exact command:
 
     bash scripts/commands/gbx-test-notebooks-serverless.sh --python-task examples/notebooks/raster-genie/genie/truths.py \\
-        --python-args "--out,/Volumes/<catalog>/<schema>/<volume>/truths.json" --new-cluster <runtime> --profile <name>
+        --python-args "--out,/Volumes/<catalog>/<schema>/<volume>/truths.json" \\
+        --new-cluster <runtime> --wheel <env wheel on a Volume> --profile <name>
 
-(Serverless does not run a spark_python_task here; use a classic job cluster. It needs `rasterio`, `shapely`,
-`pyproj` and `numpy`, which the GeoBrix env wheel brings.) It prints the JSON between two marker lines, so the
+(add `--catalog,<c>,--schema,<s>` to --python-args when config_nb sets other names). It needs `rasterio`, `shapely`,
+`pyproj` and `numpy`, which the GeoBrix env wheel brings. It prints `WARNING:` lines for a thin truth (fewer than 10
+flagged wells in q4; a q3 total more than 1% from notebook 01's printed totals) and It prints the JSON between two marker lines, so the
 output of the run (its `logs`) is enough: `python truths.py --extract RUN_LOG --out genie/truths.json` writes the
 file from a saved log. Commit the file with the evidence it judged.
 
@@ -558,6 +563,48 @@ def people_in(rs: Rasters, row: dict, poly4326) -> tuple[float, int]:
     return float(v[ok].sum()), int(ok.sum())
 
 
+#: The totals checked against notebook 01 (the High class is a few dozen acres: its percentage is noise).
+NOTEBOOK_CHECKED = ("low_or_worse", "moderate_low_or_worse")
+NOTEBOOK_TOLERANCE_PCT = 1.0
+THIN_Q4_WELLS = 10
+
+
+def notebook_warnings(got: dict, ref: dict) -> list[str]:
+    """A warning for each checked total of q3 that is more than 1% from the totals notebook 01 prints."""
+    out = []
+    for k in NOTEBOOK_CHECKED:
+        pct = 100.0 * (got[k] - ref[k]) / ref[k]
+        if abs(pct) > NOTEBOOK_TOLERANCE_PCT:
+            out.append(
+                f"q3 {k} is {got[k]:,.0f} acres, {pct:+.1f}% from notebook 01's {ref[k]:,.0f}: the numpy chain and the "
+                "notebook's SQL chain differ (or the data changed since the notebook ran)"
+            )
+    return out
+
+
+def q4_warnings(flagged: int) -> list[str]:
+    """A warning when few wells are flagged: a Jaccard index of 0.9 then means an exact match."""
+    if flagged < THIN_Q4_WELLS:
+        return [
+            f"q4 flags only {flagged} wells (under {THIN_Q4_WELLS}): the 0.9 Jaccard gate then means an exact match "
+            "and the truth is thin"
+        ]
+    return []
+
+
+def print_warnings(truths: dict) -> list[str]:
+    """Print each `warnings` entry of the truths as a `WARNING:` line; return them."""
+    found = [
+        f"{q}: {w}"
+        for q, t in truths.items()
+        if isinstance(t, dict)
+        for w in t.get("warnings", [])
+    ]
+    for w in found:
+        print(f"WARNING: {w}")
+    return found
+
+
 def _round(x, nd=4):
     return None if x is None else round(float(x), nd)
 
@@ -628,6 +675,7 @@ def truth_burn(
             for k in ref
         },
     }
+    q3["warnings"] = notebook_warnings(got, ref)
     c_poly = county
     cm, cgrid, ctiles = area_mosaic(rs, pairs, offsets, c_poly)
     cs = burn_summary(cm, cgrid.rx * cgrid.ry)
@@ -712,7 +760,7 @@ def truth_q2(rs: Rasters, rasters: list[dict], aois: dict, run_date: str) -> dic
             f"{len(scenes)} scenes and {len(lcs)} land cover assets meet {CROPLAND_COUNTY} County. Fix: run notebook 03."
         )
     out = {}
-    detail = []
+    per_scene: dict = {}
     for variant, want in (("native", None), ("overview", LC_RES_DEG)):
         cache: dict = {}
         per = []
@@ -728,26 +776,26 @@ def truth_q2(rs: Rasters, rasters: list[dict], aois: dict, run_date: str) -> dic
                 cache[key] = cropland_mask(rs, lcs, grid, ds.crs, want)
             mean, n = cropland_scene_mean(nd, cache[key])
             per.append((sc["acquired_date"].year, mean))
-            if variant == "native":
-                detail.append(
-                    {
-                        "asset_id": sc["asset_id"],
-                        "mean": _round(mean, 4),
-                        "cropland_pixels": n,
-                    }
-                )
+            per_scene.setdefault(sc["asset_id"], {})[variant] = (_round(mean, 4), n)
         out[variant] = season_means(per)
-    n = out["native"]
-    m23, m24 = n[2023]["mean"], n[2024]["mean"]
+    # The gate follows the agents' read: the land cover at the overview an `LC_RES_DEG` request picks (the master
+    # COGs' overviews are built with AVERAGE by prepare_cogs, so a class code blurs where a block mixes classes and
+    # only pure class-40 blocks count as cropland). The full-resolution result is the recorded cross-check.
+    ov, nat = out["overview"], out["native"]
+    m23, m24 = ov[2023]["mean"], ov[2024]["mean"]
     if m23 is None or m24 is None:
-        raise ValueError("a season has no cropland pixel with a value")
-    ov = out["overview"]
+        raise ValueError(
+            "a season has no cropland pixel with a value at the land cover's "
+            f"{LC_RES_DEG:g} degree overview (the native result: 2023 {nat[2023]['mean']}, 2024 {nat[2024]['mean']})"
+        )
     return {
         "method": (
             f"rasterio and numpy: for each Enhanced Sentinel-2 scene of May to September 2023 and 2024 that meets "
             f"{CROPLAND_COUNTY} County, NDVI = (B08 - B04) / (B08 + B04) on the {NDVI_RES_M:g} m overview inside the county; the "
-            f"scene's mean is over the pixels whose ESA WorldCover class is {CROPLAND_CLASS} (cropland) under the pixel centre "
-            "(the 10 m land cover sampled by nearest neighbour); a season is the mean of its scene means"
+            f"scene's mean is over the pixels whose ESA WorldCover class is {CROPLAND_CLASS} (cropland) under the pixel centre, "
+            f"the land cover read at the overview an {LC_RES_DEG:g} degree request picks (as the agent's example reads it; "
+            "overviews are average-resampled, so only blocks of pure cropland count) and sampled by nearest neighbour; "
+            "a season is the mean of its scene means"
         ),
         "run_date": run_date,
         "assets": sorted(
@@ -756,13 +804,31 @@ def truth_q2(rs: Rasters, rasters: list[dict], aois: dict, run_date: str) -> dic
         "ndvi_2023": _round(m23, 4),
         "ndvi_2024": _round(m24, 4),
         "change": _round(m24 - m23, 4),
-        "scenes_2023": n[2023]["scenes"],
-        "scenes_2024": n[2024]["scenes"],
-        "scene_means": detail,
-        "overview_land_cover": {
-            "ndvi_2023": _round(ov[2023]["mean"], 4),
-            "ndvi_2024": _round(ov[2024]["mean"], 4),
-            "note": "the same, with the land cover read at the overview an 80 m request picks (how the agents' read sees it)",
+        "scenes_2023": ov[2023]["scenes"],
+        "scenes_2024": ov[2024]["scenes"],
+        "scene_means": [
+            {
+                "asset_id": a,
+                "mean": v["overview"][0],
+                "cropland_pixels": v["overview"][1],
+                "native_mean": v["native"][0],
+                "native_cropland_pixels": v["native"][1],
+            }
+            for a, v in sorted(per_scene.items())
+            if "overview" in v and "native" in v
+        ],
+        "native_land_cover": {
+            "ndvi_2023": _round(nat[2023]["mean"], 4),
+            "ndvi_2024": _round(nat[2024]["mean"], 4),
+            "change": _round(
+                (
+                    None
+                    if None in (nat[2023]["mean"], nat[2024]["mean"])
+                    else nat[2024]["mean"] - nat[2023]["mean"]
+                ),
+                4,
+            ),
+            "note": "cross-check: the same with the land cover at its full 10 m resolution (not gated)",
         },
     }
 
@@ -934,6 +1000,7 @@ def truth_q4(
         "evaluated_wells": len(rows),
         "dropped_wells": len(dropped),
         "dropped_reasons": reasons,
+        "warnings": q4_warnings(len(ranked)),
         "flagged_wells": len(ranked),
         "flag_rate": _round(len(ranked) / len(rows), 4) if rows else None,
         "steep_flagged_wells": sum(1 for r in ranked if r["steep"]),
@@ -1123,6 +1190,8 @@ def main(argv=None, spark=None) -> dict:
 
             spark = SparkSession.builder.getOrCreate()
         truths = build(spark, args.catalog, args.schema, only)
+    if not args.extract:
+        print_warnings(truths)
     text = dumps(truths)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:

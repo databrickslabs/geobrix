@@ -500,7 +500,18 @@ def test_two_scenes_of_one_tile_in_a_window_are_refused(tmp_path):
         tr.burn_pairs([*rows, twin], aois[tr.FIRE_ID]["poly"])
 
 
-def lc_raster(path, x0, y0, size, crs, res, cropland_from_x=None, all_class=None):
+def lc_raster(
+    path,
+    x0,
+    y0,
+    size,
+    crs,
+    res,
+    cropland_from_x=None,
+    all_class=None,
+    overviews=(2, 4),
+    resampling=Resampling.nearest,
+):
     """WorldCover-like uint8: class 10, with 40 from `cropland_from_x` eastwards (or one class everywhere)."""
     arr = np.full(
         (1, size, size), 10 if all_class is None else all_class, dtype=np.uint8
@@ -520,10 +531,10 @@ def lc_raster(path, x0, y0, size, crs, res, cropland_from_x=None, all_class=None
         nodata=0,
     ) as dst:
         dst.write(arr)
-        dst.build_overviews([2, 4], Resampling.nearest)
+        dst.build_overviews(list(overviews), resampling)
 
 
-def q2_fixture(tmp_path, lc_crs=UTM):
+def q2_fixture(tmp_path, lc_crs=UTM, lc_from=503200.0, lc_kw=None, strip=False):
     x0, y0 = 500000.0, 3700000.0
     county = lonlat_box(x0, y0 - 6400, x0 + 6400, y0)
     rows = []
@@ -560,13 +571,18 @@ def q2_fixture(tmp_path, lc_crs=UTM):
             x0,
             y0,
             640,
-            [(x0, y0 - 6400, 503200, y0, {"B08": nir_l, "B04": red_l})],
+            [(x0, y0 - 6400, 503200, y0, {"B08": nir_l, "B04": red_l})]
+            + (
+                [(503200, y0 - 6400, 503280, y0, {"B08": 5000, "B04": 1000})]
+                if strip
+                else []
+            ),
             {"B08": nir, "B04": red, "B12": 800, "SCL": 4},
         )
         rows.append(row(aid, "s2_l2a", path, fp, day=day, aoi="high_plains"))
     lcp = tmp_path / "lc.tif"
     if lc_crs == UTM:
-        lc_raster(lcp, x0, y0, 640, UTM, 10.0, cropland_from_x=503200.0)
+        lc_raster(lcp, x0, y0, 640, UTM, 10.0, cropland_from_x=lc_from, **(lc_kw or {}))
         lcfp = lonlat_box(x0, y0 - 6400, x0 + 6400, y0)
     else:
         raise AssertionError
@@ -599,7 +615,37 @@ def test_cropland_ndvi_is_the_mean_over_class_40_pixels_of_each_scene_and_season
     assert (q2["scenes_2023"], q2["scenes_2024"]) == (2, 1)
     assert "s2_14SCC_20241005" not in q2["assets"] and "wc_x" in q2["assets"]
     assert q2["method"] and q2["run_date"] == "2000-01-04"
-    assert q2["overview_land_cover"]["ndvi_2023"] == pytest.approx(0.4, abs=1e-6)
+    # land cover is read at the full resolution here (a 0.0008 request on a metre grid), so the cross-check agrees
+    assert q2["native_land_cover"]["ndvi_2023"] == pytest.approx(0.4, abs=1e-6)
+    assert all(m["cropland_pixels"] > 0 for m in q2["scene_means"])
+
+
+def test_q2_gates_on_the_land_cover_overview_the_agent_reads_not_the_native_one(
+    tmp_path, rs, monkeypatch
+):
+    """prepare_cogs builds overviews with AVERAGE: a block that mixes class 10 and 40 reads as 25, not cropland."""
+    # the cropland starts at x = 503240, mid-block of the 8x overview; one 80 m pixel column (503200..503280) is
+    # cropland at 10 m but a mixed (class 25) block at 80 m; its NDVI (0.667) differs from the field's
+    monkeypatch.setattr(
+        tr, "LC_RES_DEG", 80.0
+    )  # the metre grid's stand-in for the 0.0008 degree request
+    rows, aois = q2_fixture(
+        tmp_path,
+        lc_from=503240.0,
+        strip=True,
+        lc_kw={"overviews": (2, 4, 8), "resampling": Resampling.average},
+    )
+    q2 = tr.truth_q2(rs, rows, aois, "2000-01-04")
+    assert q2["ndvi_2023"] == pytest.approx(
+        0.4, abs=1e-6
+    )  # the overview: the strip is not cropland
+    assert q2["ndvi_2024"] == pytest.approx(0.6, abs=1e-6)
+    nat = q2["native_land_cover"]
+    assert (
+        nat["ndvi_2023"] > 0.4 + 0.001 and nat["ndvi_2024"] > 0.6 + 0.001
+    )  # full resolution counts the strip
+    assert "AVERAGE" not in q2["method"] and "average-resampled" in q2["method"]
+    assert "not gated" in nat["note"]
 
 
 def test_a_county_without_cropland_has_no_season_mean(tmp_path, rs):
@@ -868,3 +914,65 @@ def test_the_table_loaders_refuse_odd_names_and_read_the_coverage_rows():
         tr.build(sp, catalog="a;b")
     with pytest.raises(SystemExit):
         tr.main(["--only", "q9"], spark=sp)
+
+
+def test_q3_warns_when_a_total_is_over_one_percent_from_notebook_01():
+    ref = tr.NOTEBOOK_01_MEAN_ACRES
+    near = {k: v * 1.005 for k, v in ref.items()}
+    assert tr.notebook_warnings(near, ref) == []
+    off = {
+        **near,
+        "low_or_worse": ref["low_or_worse"] * 1.02,
+        "High": 1,
+    }  # High is never checked
+    got = tr.notebook_warnings(off, ref)
+    assert len(got) == 1 and "low_or_worse" in got[0] and "+2.0%" in got[0]
+    both = {
+        **near,
+        "low_or_worse": ref["low_or_worse"] * 0.97,
+        "moderate_low_or_worse": ref["moderate_low_or_worse"] * 1.5,
+    }
+    assert len(tr.notebook_warnings(both, ref)) == 2
+
+
+def test_q4_warns_on_a_thin_truth_and_the_warnings_print(capsys):
+    assert tr.q4_warnings(10) == [] and tr.q4_warnings(60) == []
+    assert (
+        "exact match" in tr.q4_warnings(9)[0] and "only 0 wells" in tr.q4_warnings(0)[0]
+    )
+    found = tr.print_warnings(
+        {
+            "q4": {"warnings": tr.q4_warnings(3)},
+            "q3": {"warnings": []},
+            "generated": "x",
+        }
+    )
+    assert len(found) == 1 and found[0].startswith("q4: ")
+    assert capsys.readouterr().out.startswith("WARNING: q4: q4 flags only 3 wells")
+
+
+def test_the_synthetic_q4_truth_is_thin_and_says_so(tmp_path, rs):
+    rows, aois, wells, _ = q4_fixture(tmp_path)
+    q4 = tr.truth_q4(rs, rows, aois, wells, {}, "2000-01-05")
+    assert q4["flagged_wells"] == 2 and "only 2 wells" in q4["warnings"][0]
+
+
+def test_the_burn_truth_carries_its_warnings(tmp_path, rs, monkeypatch):
+    monkeypatch.setattr(tr, "RING_INNER_M", 200)
+    monkeypatch.setattr(tr, "RING_OUTER_M", 600)
+    monkeypatch.setattr(tr, "MIN_RING_PX", 10)
+    rows, aois = burn_fixture(tmp_path)
+    q3, _ = tr.truth_burn(rs, rows, aois, "2000-01-03")
+    # the synthetic fire is nothing like notebook 01's: both checked totals are far off
+    assert len(q3["warnings"]) == 2
+
+
+def test_the_docstring_names_the_command_and_says_serverless_does_not_run_it():
+    doc = tr.__doc__
+    assert (
+        "spark_python_task on a classic job cluster" in doc and "--new-cluster" in doc
+    )
+    assert (
+        "Serverless does not run it" in doc
+        and "--python-task examples/notebooks/raster-genie/genie/truths.py" in doc
+    )

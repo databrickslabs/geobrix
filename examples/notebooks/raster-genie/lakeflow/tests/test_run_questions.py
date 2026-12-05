@@ -809,3 +809,109 @@ def test_the_prewarm_has_a_call_for_terrain_and_for_the_surface():
     assert any("slope" in q for q in low)
     assert any("each enhanced" in q for q in low)  # one scene at a time: the surface functions
     assert len(rq.PREWARM) == 6
+
+
+# -- Q4 when the truth flags no well; failed re-runs are not empty results --------------------------------------------------
+
+
+class _Status:
+    def __init__(self, state):
+        self.state = state
+
+
+class _Result:
+    def __init__(self, data):
+        self.data_array = data
+
+
+class _Resp:
+    def __init__(self, state, data=None):
+        self.status = _Status(_Resp.state_of(state))
+        self.statement_id = "s"
+        self.manifest = type("M", (), {"schema": type("S", (), {"columns": [type("C", (), {"name": "api"})()]})()})()
+        self.result = _Result(data)
+
+
+class _Client:
+    def __init__(self, resp=None, raises=False):
+        self.statement_execution = self
+        self._resp, self._raises = resp, raises
+
+    def execute_statement(self, **kw):
+        if self._raises:
+            raise RuntimeError("boom")
+        return self._resp
+
+
+@pytest.fixture
+def fake_sdk(monkeypatch):
+    """A stand-in for `databricks.sdk.service.sql.StatementState` (the SDK is not needed to test the runner)."""
+    import enum
+    import types
+
+    class StatementState(enum.Enum):
+        PENDING = "PENDING"
+        RUNNING = "RUNNING"
+        SUCCEEDED = "SUCCEEDED"
+        FAILED = "FAILED"
+
+    mod = types.ModuleType("databricks.sdk.service.sql")
+    mod.StatementState = StatementState
+    for name in ("databricks.sdk", "databricks.sdk.service"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "databricks.sdk.service.sql", mod)
+    return StatementState
+
+
+def test_rerun_sql_tells_a_failed_statement_from_an_empty_result(fake_sdk):
+    _Resp.state_of = staticmethod(lambda name: getattr(fake_sdk, name))
+    assert rq.rerun_sql("select 1", "w", _Client(_Resp("SUCCEEDED", []))) == []
+    assert rq.rerun_sql("select 1", "w", _Client(_Resp("SUCCEEDED", None))) == []
+    assert rq.rerun_sql("select 1", "w", _Client(_Resp("SUCCEEDED", [["42"]]))) == [{"api": "42"}]
+    assert rq.rerun_sql("select 1", "w", _Client(_Resp("FAILED"))) is None
+    assert rq.rerun_sql("select 1", "w", _Client(raises=True)) is None
+
+
+def _empty_q4_truth(tmp_path):
+    f = tmp_path / "empty.json"
+    f.write_text(json.dumps({**FIXTURE_TRUTHS, "q4": {**FIXTURE_TRUTHS["q4"], "wells": [], "flag_rate": 0.0}}))
+    rq.load_truths(f)
+
+
+def test_q4_with_no_flagged_truth_passes_an_executed_empty_result_and_fails_listed_wells(tmp_path):
+    _empty_q4_truth(tmp_path)
+    ok, why = rq.check_q4("done", [], [Q4_SQL], executed=True)
+    assert ok and "truth_flagged_wells=0" in why and "none found" in why
+    assert rq.check_q4("I found no wells with new bare ground.", [], [Q4_SQL])[0]  # none-found text
+    ok, why = rq.check_q4("done", _rows4(range(1, 4)), [Q4_SQL], executed=True)
+    assert not ok and "the truth flags none, the agent lists 3" in why
+    # a failed or skipped re-run proves nothing: not an empty result
+    ok, why = rq.check_q4("done", [], [Q4_SQL], executed=False)
+    assert not ok and why.startswith("unverified")
+    assert not rq.check_q4("done", [], [Q4_SQL])[0]
+    # the live gate still wants a raster read
+    assert not rq.check_q4("done", [], [f"SELECT api FROM {T}wells"], executed=True)[0]
+
+
+def test_q4_with_flagged_truth_fails_an_executed_empty_result_and_says_so():
+    ok, why = rq.check_q4("done", [], [Q4_SQL], executed=True)
+    assert not ok and "the agent found no wells, the truth flags 60" in why
+    ok, why = rq.check_q4("done", [], [Q4_SQL], executed=False)
+    assert not ok and why.startswith("unverified") and "re-run failed" in why
+    ok, why = rq.check_q4("done", _rows4(range(1, 51)), [Q4_SQL], executed=True)
+    assert ok and "truth_flagged_wells=60 truth_steep_wells=20" in why  # the truth set size is in the verdict
+
+
+def test_rejudge_passes_the_executed_flag_to_q4_only(tmp_path):
+    _empty_q4_truth(tmp_path)
+    base = {"space": "live", "space_id": "x", "run": 1, "status": "COMPLETED", "seconds": 5.0, "correct": False, "why": "", "sql": [Q4_SQL], "text": ["none"], "rerun_rows": []}
+    rows = [
+        {**base, "question": "Q4", "text": ["done"], "rerun_executed": True},
+        {**base, "question": "Q4", "text": ["done"], "rerun_executed": False},
+        {**base, "question": "Q2", "sql": [Q2_SQL], "text": ["NDVI 0.31 in 2023 and 0.36 in 2024, up."], "rerun_executed": True},
+    ]
+    src = tmp_path / "in.json"
+    src.write_text(json.dumps(rows))
+    out = rq.rejudge(src, tmp_path / "out.json")
+    assert [r["correct"] for r in out] == [True, False, True]
+    assert rq._extra("Q4", True) == {"executed": True} and rq._extra("Q3", True) == {}

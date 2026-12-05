@@ -10,7 +10,11 @@ import re
 from typing import Iterable, List, Optional
 
 from databricks.labs.gbx import __version__, manifest
-from databricks.labs.gbx.uc import ddl, sqlbody
+from databricks.labs.gbx.uc import (  # noqa: F401 - genie_surface is public API
+    ddl,
+    genie_surface,
+    sqlbody,
+)
 
 ENV = "6"  # the UC functions run on Serverless env 6 (their wheel is the env 6 wheel)
 DEPS_MODES = ("per-function", "shared", "volume")

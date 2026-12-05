@@ -15,6 +15,11 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
 - **H3 covering is faster for fine cells.**
   - `gbx_rst_h3_rastertogrid*` with `assignment => 'covering'` is vectorised when the cells are smaller than the pixels.
 
+## Unity Catalog {#unity-catalog}
+
+- **`gbx.uc.genie_surface` writes Genie-ready table functions over a FILE raster table.**
+  - See [Generate a Genie surface](../../api/uc-functions.mdx#genie-surface).
+
 ## Sample-data downloaders {#downloaders}
 
 - **[Crop-data downloaders](../../sample-data/overview.mdx#bring-your-own-aoi-downloaders) fetch these datasets:**

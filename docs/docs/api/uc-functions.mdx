@@ -635,6 +635,50 @@ A merged or combined tile over 64 MiB is refused, because a UC function returns 
 
 The vector tile procedure writes tiles to a table. A `.pmtiles` archive is built outside Unity Catalog.
 
+## Generate a Genie surface {#genie-surface}
+
+`gbx.uc.genie_surface` writes seven table functions over one table of rasters. A Genie Agent calls them to answer raster questions. Run it after `gbx.uc.install`, from an env 6 notebook or job.
+
+```python
+from databricks.labs.gbx.uc import genie_surface
+
+genie_surface.genie_surface(
+    spark,
+    source="main.rasters.scenes",
+    schema="main.rasters",
+    uc_schema="main.geobrix_uc",
+)
+```
+
+`source` is the [table of raster files](#prepare-a-table-of-raster-files), and it needs these columns, each renamable with a `*_col` argument:
+
+- `file`, the FILE column.
+- `footprint`, the bounding box.
+- `asset_id`, a unique key.
+- `acquired_date`.
+- `bands`, a list of band names such as `B04`.
+- `product` and `tier`.
+
+`schema` receives the functions. `uc_schema` is where `gbx.uc.install` created the `gbx_rst_*` functions. The call returns the seven `CREATE OR REPLACE FUNCTION` statements and runs them. Pass `dry_run=True` to get the statements without running them.
+
+| Function | Returns |
+|---|---|
+| `raster_metadata` | One row per asset: product, tier, date, bands, `srid`, band count and pixel size. |
+| `raster_stats` | A statistic of one band, for each asset. |
+| `raster_index_stats` | A statistic of `ndvi`, `nbr`, `savi` or `ndwi`, for each asset. |
+| `raster_terrain_stats` | A statistic of the elevation, `slope`, `aspect`, `tpi`, `tri` or `hillshade`, for each asset. |
+| `raster_histogram` | The pixel count of each bucket of one band, for each asset. |
+| `raster_change` | The mean of an index in two date windows, and the change between them. |
+| `raster_zonal` | A statistic of an index over the mean of all the selected assets as one mosaic. |
+
+Every function takes the same filters first: `asset_filter`, `area_wkt`, `date_from`, `date_to`, `product` and `tier`. Its own parameters follow, and `resolution` comes last. The read takes the coarsest overview at least that fine. A statistic is `avg`, `min`, `max`, `median`, `count` or `stddev`, or a comma list of them.
+
+Every parameter is a STRING, an INT or a DOUBLE. An attached function with a STRUCT, MAP, BINARY or GEOMETRY parameter empties every standard-mode answer of a Genie Agent. So `area_wkt` is a WKT string in EPSG:4326.
+
+Pass `'all'` for a filter you do not need. Genie sends the string `'NULL'` for a missing value, so `'all'` is the explicit all-value. A value outside a closed list, such as a statistic, fails before any file opens. The error names the allowed values.
+
+A call to a UC Python function has a floor of about 13 seconds. Filter first, with `asset_filter`, `area_wkt` and the dates, and ask for a coarser `resolution` on a large area. A read over 64 MiB is refused.
+
 ## Names and the path
 
 A three-level name always runs the UC function. An unqualified `gbx_` name runs the session function when one is registered. On a warehouse there is no session function, so an unqualified name needs `USE` or `SET PATH`.

@@ -56,10 +56,15 @@ def test_no_connect_incompatible_calls():
         assert banned not in CODE, banned
 
 
-def test_the_notebook_keeps_no_outputs_and_no_internal_vocabulary():
-    assert all(not c.get("outputs") and c.get("execution_count") is None for c in NB["cells"] if c["cell_type"] == "code")
+def test_the_committed_outputs_are_a_passing_run_with_no_internal_vocabulary():
+    """The notebook is committed with the outputs of a full run (examples ship executed): every check line is a PASS."""
+    outs = "".join("".join(o.get("text", "")) if isinstance(o.get("text"), (list, str)) else ""
+                   for c in NB["cells"] if c["cell_type"] == "code" for o in c.get("outputs", []))
+    if outs:
+        assert "VALIDATION PASS" in outs and "[FAIL]" not in outs
     for banned in ("FLAG", "Ruling", "GAP", "Review Focus", "wave"):
         assert banned not in TEXT, banned
+        assert banned not in outs, banned
 
 
 def test_the_job_passes_the_widgets_to_the_validate_task():

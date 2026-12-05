@@ -76,13 +76,29 @@ def test_the_hls_sensors_of_a_season_are_marked_together_or_not_at_all():
 
 def test_the_hls_sensors_of_a_season_must_share_a_resolution(tmp_path):
     raw = str(tmp_path)
-    with pytest.raises(L.ResolutionMismatch, match=r"HLS sensors of 2023 fit different H3 resolutions.*Fix: delete the marker files .*hls_l30@2023.json"):
+    with pytest.raises(L.ResolutionMismatch, match=r"HLS sensors of 2023 fit different H3 resolutions.*Fix: check the staged HLS files") as e:
         mark(raw, ledger(), describe=fake_fit({"hls_l30": 12, "hls_s30": 11}))
+    assert "Deleting" not in str(e.value) and ".json" not in str(e.value), "no marker exists yet, so none is named"
     assert not [p for p in C.staged_parts(raw) if p.startswith("hls")]
     held = {"hls_l30@2023": {"h3_res": 12, "keys": {}}}  # a held marker counts too
     with pytest.raises(L.ResolutionMismatch, match="HLS sensors of 2023"):
         L.check_resolutions({"hls_s30@2023": {"h3_res": 11, "keys": {}}}, held, raw="/r")
     L.check_resolutions({"hls_s30@2024": {"h3_res": 11, "keys": {}}}, {"hls_l30@2023": {"h3_res": 12, "keys": {}}})  # other season
+
+
+def test_the_fix_names_only_the_held_markers_and_says_the_pipeline_does_not_rebuild(tmp_path):
+    raw = str(tmp_path)
+    held = {"hls_l30@2023": {"h3_res": 12, "keys": {}}}
+    with pytest.raises(L.ResolutionMismatch) as e:
+        L.check_resolutions({"hls_s30@2023": {"h3_res": 11, "keys": {}}}, held, raw=raw)
+    msg = str(e.value)
+    assert f"{raw}/_staged/hls_l30@2023.json" in msg and "hls_s30@2023.json" not in msg
+    assert "does not rebuild a part it already gridded" in msg and "use a fresh schema or drop the pipeline tables" in msg
+    held = {"stage4@2023": {"h3_res": 7, "keys": {}}}
+    with pytest.raises(L.ResolutionMismatch) as e:
+        L.check_resolutions({"stage4@2024": {"h3_res": 6, "keys": {}}}, held, raw=raw)
+    msg = str(e.value)
+    assert f"{raw}/_staged/stage4@2023.json" in msg and "stage4@2024.json" not in msg
 
 
 def test_gridmet_heat_needs_both_variables():

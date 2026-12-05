@@ -289,13 +289,14 @@ takes under a second. The Python API also registers a function on its first call
 `databricks.labs.gbx.manager.register_sources(spark, only=["netcdf_gbx", "gpkg_gbx"])`. A full `register(spark)`
 calls it for you.
 
-```python
-from databricks.labs import gbx
-from databricks.labs.gbx import manager
-
-gbx.register(spark, only=["rst_avg", "bng_cellarea"])
-manager.register_sources(spark, only=["netcdf_gbx", "gpkg_gbx"])
-```
+<CodeFromTest
+  code={verifyInstallation}
+  language="python"
+  functionName="REGISTER_ONLY_PYTHON"
+  title="Register only some functions"
+  source="docs/tests/python/installation/verify_installation.py"
+  testFile="docs/tests/python/installation/test_verify_installation.py"
+/>
 
 Pass `only=` where registration repeats: a [Lakeflow pipeline](./ingestion/lakeflow-sdp#register-geobrix-in-each-dataset-function)
 registers once per dataset function, and many short jobs register once each.

@@ -31,7 +31,7 @@ This is the production counterpart to the notebook series (see the other tab). I
 :::
 
 :::info Runs on Serverless
-Lakeflow pipelines run DBR 19 on the `PREVIEW` channel, and the bundle uses the `+env6` wheel. The pipeline and the job tasks each take the staged wheel as one pip dependency entry, with the `vizx` and `stac` extras. The `land` task adds the Earthdata client. To fall back to the `CURRENT` channel (DBR 18), set `pipeline_channel=CURRENT`, point `gbx_wheel` at the `+env5` wheel and set the job `environment_version` to 5. Stage the wheel with the steps on the [installation page](../installation). See [Surfaces & Levels](../api/execution-tiers).
+Lakeflow pipelines run DBR 19 on the `PREVIEW` channel, and the bundle uses the `+env6` wheel. The pipeline and the job tasks each take the staged wheel as one pip dependency entry, with the `vizx` and `stac` extras. The job tasks share one environment, which adds the Earthdata client and a `botocore` pin to the wheel. To fall back to the `CURRENT` channel (DBR 18), set `pipeline_channel=CURRENT`, point `gbx_wheel` at the `+env5` wheel and set the job `environment_version` to 5. Stage the wheel with the steps on the [installation page](../installation). See [Surfaces & Levels](../api/execution-tiers).
 :::
 
 ### How it works: from staged files to a validated forecast {#lf-how}
@@ -134,8 +134,8 @@ The pipeline registers only the GeoBrix functions its flows use, not the whole l
 
 1. Stage the `+env6` wheel on a Unity Catalog Volume. See the [installation page](../installation).
 2. Copy `databricks.override.yml.example` to `databricks.override.yml`, which is git-ignored.
-3. In it, set your CLI profile, the catalog, the `gbx_wheel` path and the `warehouse_id` of a SQL warehouse for validation. Set `earthdata_secret` to your own secret.
-4. Deploy and run:
+3. In it, set your CLI profile, the catalog and the `gbx_wheel` path. Set `earthdata_secret` to your own secret.
+4. Deploy and run. Land creates the schema and the Volume if they do not exist.
 
 ```bash
 databricks bundle deploy
@@ -152,17 +152,16 @@ Set them in `databricks.yml`, or override them per workspace in `databricks.over
 |---|---|---|
 | `catalog` | `geospatial_docs` | The Unity Catalog catalog. |
 | `schema` | `h3_pixels_crop_yield_lf` | The schema that holds every table and the model. |
-| `volume` | `data` | The Volume for the staged files and the map archive. It must exist. |
+| `volume` | `data` | The Volume for the staged files and the map archive. Land creates it if it does not exist. |
 | `raw_dir` | empty | The staged files. Empty means `<volume>/h3-pixels-crop-yield`. Land writes `_aoi.json` there and refuses a run for another area. |
 | `full_aoi` | `true` | All of Iowa. `false` is the demo counties, Story and Boone. |
 | `seasons` | `2022,2023,2024,2025,2026` | The seasons to stage, grid, score and train on. A season NASS has not published is forecast-only. |
 | `forecast_season` | `2026` | The season to forecast. |
-| `force_aoi` | `false` | Stage into a raw dir that another area marked. |
-| `skip_earthdata` | `false` | Leave HLS and GRACE-DA out when the Earthdata secret cannot be read. Otherwise land fails and names the secret. |
+| `force_aoi` | `false` | Stage into a raw dir that another area marked. Land refuses while the raw dir holds `_staged/` markers: those parts have run at the other area, and the pipeline does not rebuild them. Use a fresh schema and `raw_dir` instead. |
+| `skip_earthdata` | `false` | Leave HLS and GRACE-DA out when the Earthdata secret cannot be read. Otherwise land fails and names the secret. Use it for a partial rerun or a demo: a full model needs those inputs, and a full run that lacks them stops in train. |
 | `pipeline_channel` | `PREVIEW` | The Lakeflow runtime channel. The wheel must match it. |
 | `gbx_wheel` | the `+env6` wheel on a Volume | The staged wheel. Bundle dependency paths cannot hold a URL with extras. |
 | `earthdata_secret` | `geospatial_docs.vapor_eyes.earthdata_token` | A Unity Catalog secret with an Earthdata Login token. Land reads it only when a download needs it, and never prints it. |
-| `warehouse_id` | empty | A SQL warehouse for the queries of the `validate` task. |
 | `field_h3_res` | `13` | The H3 resolution of the field cells. |
 | `setback_m` | `10` | The setback from a field edge, in metres. |
 | `edge_weight_d_m` | `30` | The width of the edge band, in metres. |
@@ -213,9 +212,9 @@ The `validate` notebook prints one line per check: `[PASS]`, `[FAIL]` or `[SKIP]
 
 ### The demo target {#lf-demo}
 
-A small target is a good first run. Set `full_aoi` to `false` and `seasons` to `2023`, and give it its own schema and `raw_dir`. Never point it at the full-Iowa schema or its raw dir. Land refuses a run for another area before it writes.
+A small target is a good first run. Add a separate `demo` target to `databricks.override.yml`, not a change to `dev`. Set `full_aoi` to `false` and `seasons` to `2023`, and give it its own schema and `raw_dir`. Never point it at the full-Iowa schema or its raw dir. Land refuses a run for another area before it writes.
 
-The demo covers two counties and one season. It ran end to end in 18 minutes. Train, score and tiles report a clear skip, because two counties do not train a model. The checks that need a model report `skipped (demo)`.
+The demo covers two counties and one season. It ran end to end in 18 minutes with the inputs already staged. A fresh demo first downloads about 11 GB. Train, score and tiles report a clear skip, because two counties do not train a model. The checks that need a model report `skipped (demo)`.
 
 </TabItem>
 <TabItem value="notebooks" label="Notebook Series">

@@ -235,6 +235,16 @@ def test_two_counties_do_not_train(capsys):
     assert "not enough counties/seasons to train" in str(err.value)
 
 
+def test_a_full_run_with_a_feature_missing_everywhere_says_to_set_the_earthdata_secret():
+    panel = FX.synthetic(seasons=range(2022, 2026), n_counties=40).assign(ndvi_aug=np.nan)
+    with pytest.raises(RuntimeError) as err:
+        analysis(panel, [2022, 2023, 2024, 2025], full_aoi=True)
+    msg = str(err.value)
+    assert "ndvi_aug" in msg and "Fix:" in msg and "earthdata_secret" in msg and "demo target" in msg
+    with pytest.raises(AssertionError, match="more than 20%"):  # a run that is not a full one keeps the share check
+        analysis(panel, [2022, 2023, 2024, 2025])
+
+
 class NoSpark:
     """A Spark stand-in that fails on any use: a skipped task must not read or write a table."""
 

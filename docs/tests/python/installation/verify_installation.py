@@ -31,6 +31,12 @@ UC_INSTALL_PYTHON = """from databricks.labs import gbx
 # The folder holds the env 6 wheel of the same version.
 gbx.uc.install("<catalog>", "<schema>", "/Volumes/<catalog>/<schema>/<volume>/geobrix/0.6.0/env6")"""
 
+REGISTER_ONLY_PYTHON = """from databricks.labs import gbx
+from databricks.labs.gbx import manager
+
+gbx.register(spark, only=["rst_avg", "bng_cellarea"])
+manager.register_sources(spark, only=["netcdf_gbx", "gpkg_gbx"])"""
+
 VERIFY_PYTHON_INSTALLATION = """from databricks.labs import gbx
 
 # Register the functions and the lightweight readers

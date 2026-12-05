@@ -24,6 +24,7 @@ PAGE = "lakeflow-sdp"
 EXAMPLE_BUNDLES = {
     "wireless-coverage": REPO / "examples/notebooks/wireless-coverage/lakeflow/databricks.yml",
     "vapor-eyes": REPO / "examples/notebooks/vapor-eyes/lakeflow/databricks.yml",
+    "h3-pixels-crop-yield": REPO / "examples/notebooks/h3-pixels-crop-yield/lakeflow/databricks.yml",
 }
 
 

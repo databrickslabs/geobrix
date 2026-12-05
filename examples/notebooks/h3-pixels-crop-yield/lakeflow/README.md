@@ -23,16 +23,15 @@ The logic is ported from the notebook series, not copied from it. The host tests
 
 ## Prerequisites
 
-- **Unity Catalog.** A catalog and schema (defaults `geospatial_docs.h3_pixels_crop_yield_lf`) and a Volume named `data` under the schema. The tasks create folders in the Volume, not the Volume itself.
+- **Unity Catalog.** A catalog (default `geospatial_docs`). The `land` task creates the schema (default `h3_pixels_crop_yield_lf`) and a Volume named `data` in it, if they do not exist, and the folders in the Volume.
 - **The wheel on a Volume.** Stage the `+env6` wheel with the steps on the [installation page](https://databrickslabs.github.io/geobrix/docs/installation), and set `gbx_wheel` to its path.
-- **An Earthdata Login token in a Unity Catalog secret.** HLS and GRACE-DA need it. Set `earthdata_secret` to `<catalog>.<schema>.<key>`. The `land` task reads it only when a download needs it, and never prints it. Without a readable secret, set `skip_earthdata` to `true` to leave both datasets out. The model then lacks three of its seven features.
-- **A SQL warehouse** for the queries of the `validate` task. Set `warehouse_id`.
+- **An Earthdata Login token in a Unity Catalog secret.** HLS and GRACE-DA need it. Set `earthdata_secret` to `<catalog>.<schema>.<key>`. The `land` task reads it only when a download needs it, and never prints it. `skip_earthdata` is for partial reruns and demos: it leaves both datasets out where the secret cannot be read. A full model needs those inputs, because three of its seven features come from them, and `train` stops a full run that lacks them.
 - **Network access.** The `land` task fetches every dataset over HTTPS. Serverless has outbound access by default.
 
 ## Deploy and run
 
 1. Stage the env6 wheel on a Unity Catalog Volume and set `gbx_wheel`.
-2. Copy `databricks.override.yml.example` to `databricks.override.yml` (git-ignored). Fill in your CLI profile, the warehouse and any variable.
+2. Copy `databricks.override.yml.example` to `databricks.override.yml` (git-ignored). Fill in your CLI profile and any variable.
 3. Validate and deploy, then run the job. The schedule is paused.
 
 ```bash
@@ -41,7 +40,7 @@ databricks bundle deploy
 databricks bundle run h3_pixels_crop_yield_lf_job
 ```
 
-A fresh clone with no override file validates with the committed defaults. To reuse files that the notebook series or an earlier run staged, set `raw_dir`. Land then skips those downloads. Only one deploy at a time may target a schema.
+A full-Iowa run takes hours. The `gbx:test:sdp` runner cancels a run after 30 minutes by default, so pass `--timeout-min` (for example 600). A fresh clone with no override file validates with the committed defaults. To reuse files that the notebook series or an earlier run staged, set `raw_dir`. Land then skips those downloads. Only one deploy at a time may target a schema.
 
 ## Variables
 
@@ -52,10 +51,9 @@ A fresh clone with no override file validates with the committed defaults. To re
 | `full_aoi` | `true` | All of Iowa; `false` is Story and Boone counties |
 | `seasons` | `2022,2023,2024,2025,2026` | The seasons to stage and build; 2026 is forecast-only |
 | `forecast_season` | `2026` | The season the forecast is for |
-| `force_aoi`, `skip_earthdata` | `false`, `false` | Stage over another area's raw dir; leave HLS and GRACE-DA out |
+| `force_aoi`, `skip_earthdata` | `false`, `false` | Stage over another area's raw dir, only while it holds no `_staged/` markers (see [The land task](#the-land-task)); leave HLS and GRACE-DA out, for a partial rerun or a demo |
 | `earthdata_secret` | `geospatial_docs.vapor_eyes.earthdata_token` | A UC secret with an Earthdata Login token (HLS and GRACE-DA) |
 | `pipeline_channel`, `gbx_wheel` | `PREVIEW`, the env6 wheel | The Lakeflow channel and the wheel that matches it |
-| `warehouse_id` | empty | A SQL warehouse for the `validate` task |
 | `field_h3_res`, `setback_m`, `edge_weight_d_m`, `hls_mask_bits` | `13`, `10`, `30`, `1` | The series settings |
 | `min_gain`, `retrain` | `0.5`, `false` | The forecaster's stop rule and a forced refit |
 
@@ -77,10 +75,9 @@ targets:
       seasons: "2023"
       gbx_wheel: /Volumes/<catalog>/<schema>/<volume>/geobrix-0.6.1+env6-py3-none-any.whl
       earthdata_secret: <catalog>.<schema>.<key>
-      warehouse_id: YOUR_SQL_WAREHOUSE_ID
 ```
 
-Then run `databricks bundle deploy -t demo` and `databricks bundle run -t demo h3_pixels_crop_yield_lf_job`. Never point a demo at the full-Iowa schema or its raw dir: `land` refuses a run for another area before it writes. The demo runs end to end in about 18 minutes. `train`, `score` and `tiles` print a clear skip and exit 0, because two counties do not train a model. The checks that need a model report `skipped (demo)`.
+Then run `databricks bundle deploy -t demo` and `databricks bundle run -t demo h3_pixels_crop_yield_lf_job`. Never point a demo at the full-Iowa schema or its raw dir: `land` refuses a run for another area before it writes. The demo runs end to end in about 18 minutes with the inputs already staged. A fresh demo first downloads about 11 GB. `train`, `score` and `tiles` print a clear skip and exit 0, because two counties do not train a model. The checks that need a model report `skipped (demo)`.
 
 ## Tables
 
@@ -148,5 +145,5 @@ Sentinel-2 and FTW field detection (`08_detect_fields`) are not part of the bund
 `land/land.py` stages Stage IV precipitation, the 2006-2020 normals, gridMET, GRACE-DA, HLS, the CSB field polys and, for a full-Iowa run, the NASS county yields and the Census county shapes. It records every file in the `downloads` table of the bundle schema and skips what the table already holds: per dataset and season, every recorded file is valid and still on the Volume, for this area and these months. A run over held seasons takes minutes and prints one line per dataset and season: `held (n files)`, `downloaded n` or `pending (NASS not published)`.
 
 - A season NASS has not published yet is logged as pending. It is forecast-only and never fails the run.
-- `land` writes `<raw_dir>/_aoi.json` (`{"aoi": "<west,south,east,north>"}`) with the area of the run that first staged there. A run for another area, whether the marker or the `downloads` table records it under the same `raw_dir`, stops before it writes anything and names both areas. Set `force_aoi` to `true` to stage there anyway; the marker is then rewritten.
+- `land` writes `<raw_dir>/_aoi.json` (`{"aoi": "<west,south,east,north>"}`) with the area of the run that first staged there. A run for another area, whether the marker or the `downloads` table records it under the same `raw_dir`, stops before it writes anything and names both areas. Set `force_aoi` to `true` to stage there anyway; the marker is then rewritten. `land` refuses that while `<raw_dir>/_staged/` holds markers: those parts' run-once flows have run at the other area and will not be rebuilt. Use a fresh schema and `raw_dir`, or drop the bundle's pipeline tables and delete `_staged/` and `_aoi.json` first.
 - The Earthdata token is read from the UC secret only when a download needs it, and is never printed. If it cannot be read, `land` fails naming the secret; set `skip_earthdata` to `true` to leave HLS and GRACE-DA out instead.

@@ -176,10 +176,15 @@ def staged_plan(rows, seasons, exists=os.path.exists, size=None):
 def check_resolutions(new, held, raw=None):
     """Raise ResolutionMismatch when `new` ({part: {"h3_res": r, "keys": {...}}}, measured now) and `held` (the markers already
     written) disagree: the keys of one part, Stage IV and the normals of a season (the anomaly joins them), or one dataset in two
-    seasons, or the HLS sensors of one season. The check runs before any marker is written; `raw` names the marker files to delete
-    where a held marker is the one to redo (land keeps a measured marker)."""
-    def files(parts):
-        return ", ".join(C.staged_marker_path(raw, p) if raw else f"_staged/{p}.json" for p in sorted(parts))
+    seasons, or the HLS sensors of one season. The check runs before any marker is written; `raw` gives the path of each held marker
+    the message names (land keeps a measured marker, and the pipeline does not rebuild a part it already gridded)."""
+    def redo(parts):
+        """The way back for parts already marked (only a held part has a marker file to name), or "" where none is held."""
+        files = [C.staged_marker_path(raw, p) if raw else f"_staged/{p}.json" for p in sorted(parts) if p in held]
+        if not files:
+            return ""
+        return (f" Deleting the marker of a held part ({', '.join(files)}) makes land measure it again, but the pipeline does not "
+                "rebuild a part it already gridded. To change a held part, use a fresh schema or drop the pipeline tables.")
 
     got = {p: m["h3_res"] for p, m in held.items() if "h3_res" in m}
     got.update({p: m["h3_res"] for p, m in new.items()})
@@ -198,15 +203,14 @@ def check_resolutions(new, held, raw=None):
         sensors = {p: r for p, r in got.items() if p.startswith("hls_") and p.rpartition("@")[2] == season}
         if part == min(sensors, default=None) and len(set(sensors.values())) > 1:
             raise ResolutionMismatch(f"the HLS sensors of {season} fit different H3 resolutions {sensors}, and the layer scores one "
-                                     f"August NDVI mean. Fix: delete the marker files {files(sensors)}, check the staged HLS files, "
-                                     "then run the land task again.")
+                                     "August NDVI mean. Fix: check the staged HLS files, then run the land task again." + redo(sensors))
     for part in sorted(new):
         dataset = part.rpartition("@")[0]
         other = {p: r for p, r in got.items() if p.rpartition("@")[0] == dataset and r != got[part]}
         if other:
             raise ResolutionMismatch(f"{part} fits H3 res {got[part]}, but {dataset} is held at res {sorted(set(other.values()))} "
                                      f"({', '.join(sorted(other))}), and the layer holds one resolution a dataset. "
-                                     f"Fix: stage this season with the same files as the held ones; to measure {part} again, delete {files([part])}.")
+                                     "Fix: stage this season with the same files as the held ones." + redo(set(other) | {part}))
 
 
 def check_field_resolution(field_h3_res, got):
@@ -293,9 +297,20 @@ def final_check(rows, seasons, expected):
 
 def claim_aoi(raw, rows, aoi, force):
     """Refuse a run for another area than the raw dir was staged for (`check_aoi`: the marker, then the ledger), before any
-    write. Then mark the raw dir with this run's area, where it has no marker or `force` replaces another."""
+    write. `force` replaces another area only where the raw dir holds no staged markers: those parts' run-once flows have run at
+    the other area and are not rebuilt. Then mark the raw dir with this run's area, where it has no marker or `force` replaces another."""
     marker = C.read_aoi_marker(raw)
-    check_aoi(rows, aoi, force, raw_dir=raw, marker=marker)
+    try:
+        check_aoi(rows, aoi, False, raw_dir=raw, marker=marker)
+    except AoiMismatch:
+        if not force:
+            raise
+        held = sorted(C.staged_parts(raw))
+        if held:
+            raise AoiMismatch(f"force_aoi=true cannot stage AOI {aoi} ({aoi_label(aoi)}) in {raw}: {C.STAGED_DIR}/ holds the markers of "
+                              f"{len(held)} staged parts ({', '.join(held[:4])}{', ...' if len(held) > 4 else ''}), whose run-once flows have run "
+                              "at the other area and will not be rebuilt. Fix: use a fresh schema and raw_dir, or drop the bundle's pipeline "
+                              f"tables and delete {raw}/{C.STAGED_DIR}/ and {raw}/_aoi.json first.") from None
     if marker != aoi:
         C.write_aoi_marker(raw, aoi)
 
@@ -418,6 +433,7 @@ def run_land(spark, c, earthdata_secret, force_aoi=False, exists=os.path.exists,
     A download that needs the Earthdata token fails where the secret cannot be read, unless `skip_earthdata`."""
     spark.sql(f"USE CATALOG {c['catalog']}")
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {c['schema']}")
+    spark.sql(f"CREATE VOLUME IF NOT EXISTS {c['schema']}.{c['volume']}")
     spark.sql(f"USE SCHEMA {c['schema']}")
     raw, bbox, seasons = C.raw_dir(c), c["bbox"], c["seasons"]
     aoi = C.aoi_text(bbox)

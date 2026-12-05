@@ -11,7 +11,7 @@ TEXT = (LAKEFLOW / "databricks.yml").read_text()
 B = yaml.safe_load(TEXT)
 JOB = B["resources"]["jobs"]["h3_pixels_crop_yield_lf_job"]
 PIPE = B["resources"]["pipelines"]["h3_pixels_crop_yield_lf_pipeline"]
-INFRA_VARS = {"pipeline_channel", "gbx_wheel", "earthdata_secret", "warehouse_id", "force_aoi", "skip_earthdata"}  # not read through cfg
+INFRA_VARS = {"pipeline_channel", "gbx_wheel", "earthdata_secret", "force_aoi", "skip_earthdata"}  # not read through cfg
 
 
 def test_the_job_tasks_run_in_dependency_order():
@@ -48,8 +48,8 @@ def test_the_variables_match_the_plan_defaults():
     assert (d["schema"], d["volume"], d["raw_dir"], d["full_aoi"]) == ("h3_pixels_crop_yield_lf", "data", "", "true")
     assert (d["seasons"], d["forecast_season"], d["min_gain"], d["retrain"]) == ("2022,2023,2024,2025,2026", "2026", "0.5", "false")
     assert (d["field_h3_res"], d["setback_m"], d["edge_weight_d_m"], d["hls_mask_bits"]) == ("13", "10", "30", "1")
-    assert d["catalog"] == "geospatial_docs" and d["gbx_wheel"].endswith("/env6/0.6.1/geobrix-0.6.1+env6-py3-none-any.whl")
-    assert "warehouse_id" in d and "earthdata_secret" in d
+    assert d["catalog"] == "geospatial_docs" and d["gbx_wheel"].endswith("/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl")
+    assert "warehouse_id" not in d and "earthdata_secret" in d  # nothing reads a warehouse: validate runs on the job's own compute
 
 
 def test_the_job_environment_is_env6_with_the_wheel_and_the_download_pins():

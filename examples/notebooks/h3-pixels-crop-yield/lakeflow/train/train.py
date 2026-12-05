@@ -87,11 +87,12 @@ def labelled_seasons(df):
 
 
 def analyse(cf, labels, *, seasons, min_gain, features=FEATURES, hgb_params=Fc.HGB_PARAMS, alphas=Fc.RIDGE_ALPHAS,
-            min_labelled=MIN_LABELLED, expected=EXPECTED_LABELLED, ranges=RANGES, last_csb=C.LAST_CSB_SEASON):
+            min_labelled=MIN_LABELLED, expected=EXPECTED_LABELLED, ranges=RANGES, last_csb=C.LAST_CSB_SEASON, full_aoi=False):
     """Notebook 09, from the labels to the refit: checks the inputs, forecasts every labelled season from the seasons before it,
     applies the stop rule and refits the chosen model. `cf` is `county_features` and `labels` is `nass_county_yield`
     (`county_fips`, `year`, `yield_bu_ac`, `ag_district`), both pandas and both of the listed `seasons` only.
-    Raises `NotEnoughToTrain` before anything else is checked where there is too little to train on."""
+    Raises `NotEnoughToTrain` before anything else is checked where there is too little to train on. On a `full_aoi` run, a
+    feature that is NULL for every county raises with the fix (a run without the Earthdata inputs leaves three features empty)."""
     feature_cols = list(features)
     if cf.empty:
         raise NotEnoughToTrain("... not enough counties/seasons to train: no county features; training skipped", "empty", "no county features rows")
@@ -135,6 +136,10 @@ def analyse(cf, labels, *, seasons, min_gain, features=FEATURES, hgb_params=Fc.H
                             "imputed_all_counties": lab[feature_cols].isna().sum(), "of_all": len(lab)})
     print(imputed.to_string())
     share = imputed["imputed_all_counties"] / imputed["of_all"]
+    empty = list(share[share >= 1].index)
+    if full_aoi and empty:
+        raise RuntimeError(f"every county lacks {', '.join(empty)}. Fix: a full run needs the Earthdata secret (HLS and GRACE-DA give three of the "
+                           "seven features); set earthdata_secret, or run the demo target.")
     assert (share <= MAX_IMPUTED).all(), f"features missing for more than {MAX_IMPUTED:.0%} of the counties: {list(share[share > MAX_IMPUTED].index)}"
     for n, (lo, hi) in ((n, r) for n, r in ranges.items() if n in feature_cols):
         v = df[n].dropna()
@@ -341,7 +346,7 @@ def write_table(df, name):
 def run_train(spark, c, client=None):
     cf, labels = read_inputs(spark, c)
     try:
-        an = analyse(cf, labels, seasons=c["seasons"], min_gain=c["min_gain"])
+        an = analyse(cf, labels, seasons=c["seasons"], min_gain=c["min_gain"], full_aoi=c["full_aoi"])
     except NotEnoughToTrain as skip:
         # The demo area cannot train, and a run of fewer than two consecutive labelled seasons (seasons=2025) is a deliberate one-season
         # run: both print the line and exit 0. A full run that has the seasons but too few counties, or no features, is a failure.

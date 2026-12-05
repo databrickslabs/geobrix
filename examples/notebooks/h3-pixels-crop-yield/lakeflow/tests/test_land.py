@@ -248,6 +248,33 @@ def test_a_ledger_for_another_area_still_raises_where_no_marker_exists(tmp_path)
     assert C.read_aoi_marker(str(tmp_path)) is None
 
 
+def test_force_refuses_while_the_raw_dir_holds_staged_markers(tmp_path):
+    raw = str(tmp_path)
+    C.write_aoi_marker(raw, C.aoi_text(IOWA))
+    C.write_staged_marker(raw, "stage4@2023", 1, 1, {"h3_res": 7, "keys": {}})
+    with pytest.raises(L.AoiMismatch) as e:
+        L.claim_aoi(raw, [], C.aoi_text(DEMO), True)
+    msg = str(e.value)
+    assert "stage4@2023" in msg and "will not be rebuilt" in msg
+    assert "Fix: use a fresh schema and raw_dir, or drop the bundle's pipeline tables" in msg
+    assert f"delete {raw}/_staged/ and {raw}/_aoi.json first" in msg
+    assert C.read_aoi_marker(raw) == C.aoi_text(IOWA)  # refused: the marker is untouched
+
+
+def test_force_for_the_area_the_raw_dir_already_holds_is_not_refused(tmp_path):
+    raw = str(tmp_path)
+    C.write_aoi_marker(raw, C.aoi_text(IOWA))
+    C.write_staged_marker(raw, "stage4@2023", 1, 1, {"h3_res": 7, "keys": {}})
+    L.claim_aoi(raw, [], C.aoi_text(IOWA), True)
+
+
+def test_land_creates_the_schema_and_the_volume(tmp_path):
+    spark, c = held_env(tmp_path)
+    L.run_land(spark, c, "a.b.c", describe=fake_describe)
+    assert "CREATE SCHEMA IF NOT EXISTS s" in spark.calls and "CREATE VOLUME IF NOT EXISTS s.data" in spark.calls
+    assert spark.calls.index("CREATE SCHEMA IF NOT EXISTS s") < spark.calls.index("CREATE VOLUME IF NOT EXISTS s.data")
+
+
 def test_a_marker_for_the_same_area_passes(tmp_path):
     C.write_aoi_marker(str(tmp_path), C.aoi_text(IOWA))
     L.claim_aoi(str(tmp_path), [], C.aoi_text(IOWA), False)

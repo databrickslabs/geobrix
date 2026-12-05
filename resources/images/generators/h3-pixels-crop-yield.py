@@ -172,15 +172,20 @@ LAKEFLOW = dict(
 def main():
     out_dir = os.path.join(_HERE, "..", "diagrams", SERIES)
     os.makedirs(out_dir, exist_ok=True)
-    ve.ARROW_W = 32  # the Lakeflow diagram has six cards; the notebooks' three keep 56
     lf = LAKEFLOW
-    svg = ve.render_diagram(lf["badge"], lf["title"], lf["subtitle"], lf["series"], lf["accent"], lf["tint"],
-                            lf["stages"], lf["chips"], lf["note"])
+    footer, arrow_w = ve.render_footer_generic, ve.ARROW_W
+    # The Lakeflow diagram has six cards (the notebooks' three keep 56), and its footer chips are tables, not functions.
+    ve.ARROW_W = 32
+    ve.render_footer_generic = lambda chips, accent, tint, note: footer(chips, accent, tint, note, label="KEY TABLES")
+    try:
+        svg = ve.render_diagram(lf["badge"], lf["title"], lf["subtitle"], lf["series"], lf["accent"], lf["tint"],
+                                lf["stages"], lf["chips"], lf["note"])
+    finally:
+        ve.ARROW_W, ve.render_footer_generic = arrow_w, footer
     path = os.path.join(out_dir, f"{SERIES}-lakeflow-flow.svg")
     with open(path, "w", encoding="utf-8") as f:
         f.write(svg)
     print(f"wrote {path}")
-    ve.ARROW_W = eo.ARROW_W
     for num, nb in NOTEBOOKS.items():
         theme = THEMES[num]
         svg = ve.render_diagram(f"{num:02d}", nb["title"], nb["subtitle"], f"{SERIES}  ·  Notebook {num} of {N}",

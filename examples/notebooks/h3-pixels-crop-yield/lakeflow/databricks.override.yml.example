@@ -2,12 +2,12 @@
 # Copy this file to `databricks.override.yml` (git-ignored) and fill in the
 # actual values for YOUR workspace. The committed `databricks.yml` is a
 # portable template with defaults; this override supplies the workspace-specific
-# bits (CLI profile, SQL warehouse, and any variable you want to change) and is
-# layered in automatically via the `include: ["*.override.yml"]` glob.
+# bits (CLI profile and any variable you want to change) and is layered in
+# automatically via the `include: ["*.override.yml"]` glob.
 #
 # A fresh clone with NO databricks.override.yml still validates/deploys using
 # the committed defaults; create this file only to point the bundle at your
-# own profile/warehouse.
+# own profile.
 # -------------------------------------------------------------------------
 targets:
   dev:
@@ -15,8 +15,6 @@ targets:
       # Databricks CLI profile authorized for your workspace (see ~/.databrickscfg).
       profile: YOUR_CLI_PROFILE
     variables:
-      # SQL warehouse id for the validate task's queries.
-      warehouse_id: YOUR_SQL_WAREHOUSE_ID
       # Override any other databricks.yml variable here, e.g.:
       # catalog: my_catalog
       # schema: my_h3_pixels_crop_yield_lf
@@ -25,12 +23,26 @@ targets:
 
       # Reuse files already staged (the notebook series' folder, or an earlier run's) instead of
       # downloading them again. A raw dir is marked (_aoi.json) with the area of the run that first staged
-      # there, and the land task refuses a run for another area; force_aoi: "true" overrides and re-marks it.
+      # there, and the land task refuses a run for another area.
       # raw_dir: /Volumes/my_catalog/my_schema/vol/h3-pixels-crop-yield
 
-      # force_aoi: "false"
-      # skip_earthdata: "true"  # leave HLS and GRACE-DA out where the Earthdata secret cannot be read
+      # skip_earthdata: "true"  # a partial rerun or a demo only: HLS and GRACE-DA give three of the seven features, so a full model needs them
 
-      # A small first run: the demo counties and one season.
-      # full_aoi: "false"
-      # seasons: "2025"
+      # force_aoi: "true" stages over another area's raw dir only while its _staged/ folder holds no markers.
+      # Once land has staged there, the pipeline will not rebuild those parts: use a fresh schema and raw_dir instead.
+      # force_aoi: "false"
+
+  # A small first run is its own target, never the dev one: two counties, one season, its own schema and its own raw dir.
+  # Deploy it with `databricks bundle deploy -t demo`. Never point it at the full-Iowa schema or its raw dir.
+  # demo:
+  #   presets:
+  #     name_prefix: "demo_"
+  #   workspace:
+  #     profile: YOUR_CLI_PROFILE
+  #   variables:
+  #     schema: h3_pixels_crop_yield_lf_demo
+  #     full_aoi: "false"
+  #     raw_dir: /Volumes/my_catalog/my_schema/data/h3-pixels-crop-yield-demo
+  #     seasons: "2023"
+  #     gbx_wheel: /Volumes/my_catalog/my_schema/vol/geobrix-0.6.1+env6-py3-none-any.whl
+  #     earthdata_secret: my_catalog.my_schema.earthdata_token

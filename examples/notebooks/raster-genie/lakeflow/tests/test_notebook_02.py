@@ -144,7 +144,7 @@ def test_every_column_of_the_table_it_creates_has_a_comment():
         r"\n    COMMENT '", _cell("CREATE TABLE IF NOT EXISTS")
     )  # the table too
     # the scratch table is dropped; rasters keeps notebook 01's column comments and gains the new product values
-    assert "dem (30 m elevation" in _cell("comment_table(RASTERS")
+    assert "dem (elevation in metres" in _cell("comment_table(RASTERS")
 
 
 def test_notebook_text_is_user_facing():

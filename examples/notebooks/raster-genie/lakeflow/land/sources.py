@@ -199,3 +199,48 @@ def texas_wells(out_dir: str, spark=None) -> str:
         return dest  # a re-run reads the file it has; the service is not paged again
     WellsDownloader().download(TX_BBOX, out_dir, spark=spark)
     return dest
+
+
+def _epoch_ms_to_date(ms):
+    """An ArcGIS date (milliseconds since 1970-01-01, negative before it) as a `datetime.date`; None when missing."""
+    import datetime
+
+    if ms is None:
+        return None
+    return (
+        datetime.datetime(1970, 1, 1) + datetime.timedelta(milliseconds=int(ms))
+    ).date()
+
+
+def read_wells(path: str) -> List[dict]:
+    """The wells of the RRC WellSHL GeoJSON at `path` (see `texas_wells`) as dicts, one per well with a point.
+
+    Keys: `api` (the 10-digit API number as text), `operator` (`CompanyName`), `status` (`ZoneStatus`), `type`
+    (`HoleDirection`: V vertical, H horizontal), `spud_date` (a date, or None), `county`, `lon` and `lat`. A feature
+    with no point geometry is left out.
+    """
+    import json
+
+    with open(path) as fh:
+        features = json.load(fh)["features"]
+    out = []
+    for f in features:
+        geom = f.get("geometry") or {}
+        coords = geom.get("coordinates")
+        if geom.get("type") != "Point" or not coords or len(coords) < 2:
+            continue
+        p = f.get("properties") or {}
+        api = p.get("API")
+        out.append(
+            {
+                "api": None if api is None else str(int(api)).zfill(10),
+                "operator": p.get("CompanyName"),
+                "status": p.get("ZoneStatus"),
+                "type": p.get("HoleDirection"),
+                "spud_date": _epoch_ms_to_date(p.get("SpudDate")),
+                "county": p.get("County"),
+                "lon": float(coords[0]),
+                "lat": float(coords[1]),
+            }
+        )
+    return out

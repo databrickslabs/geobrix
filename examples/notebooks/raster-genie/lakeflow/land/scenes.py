@@ -17,13 +17,15 @@ resolution) does not plan.
 No Spark, no side effects beyond `out_path`.
 """
 
+import calendar
 import datetime
 import math
 import os
 import shutil
-from typing import Dict, List, Optional, Sequence
+from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
+
 from databricks.labs.gbx.pyrx.core.compression import creation_opts
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 
@@ -439,3 +441,138 @@ def check_master(path: str, band_count: int = len(S2_BANDS)) -> None:
             f"check_master: {path} is not a valid master COG ({problem}). "
             "Fix: delete the file and run the notebook again."
         )
+
+
+def month_periods(years: Sequence[int]) -> Dict[str, tuple]:
+    """Every calendar month of `years` as `{"2023-01": ("2023-01-01", "2023-01-31"), ...}` (ISO dates, both ends
+    inclusive), in date order. February has its real length, leap years included."""
+    out: Dict[str, tuple] = {}
+    for year in sorted(set(years)):
+        for month in range(1, 13):
+            last = calendar.monthrange(year, month)[1]
+            out[f"{year}-{month:02d}"] = (
+                f"{year}-{month:02d}-01",
+                f"{year}-{month:02d}-{last:02d}",
+            )
+    return out
+
+
+def enhanced_asset_id(focus: str, mgrs_tile: str, acquired: str) -> str:
+    """The `asset_id` of an Enhanced Sentinel-2 master COG: `s2enh_<focus>_<mgrs_tile>_<yyyymmdd>`. `acquired` is an ISO
+    date or datetime (only its first 10 characters are read)."""
+    return f"s2enh_{focus}_{mgrs_tile}_{str(acquired)[:10].replace('-', '')}"
+
+
+def items_from_rows(
+    rows: Iterable[dict], n_bands: int, intersects: Callable[[Sequence[float]], bool]
+) -> List[dict]:
+    """STAC items, as `choose`-ready dicts, from collected search rows: one row per scene with `item_id`, `bbox`, `tile`,
+    `cloud`, `nodata`, `datetime`, `baseline` and `hrefs` (a dict of band name to href).
+
+    A row is dropped when it has no footprint, no tile or fewer than `n_bands` band files, or when
+    `intersects(bbox)` is false (the scene's footprint misses the area). The result holds `id`, `properties`
+    (`s2:mgrs_tile`, `eo:cloud_cover`, `s2:nodata_pixel_percentage`, `datetime`), `baseline` and `hrefs`.
+    """
+    items = []
+    for r in rows:
+        if not r["bbox"] or not r["tile"] or len(r["hrefs"]) < n_bands:
+            continue
+        if not intersects(r["bbox"]):
+            continue
+        items.append(
+            {
+                "id": r["item_id"],
+                "properties": {
+                    "s2:mgrs_tile": r["tile"],
+                    "eo:cloud_cover": r["cloud"],
+                    "s2:nodata_pixel_percentage": r["nodata"],
+                    "datetime": r["datetime"],
+                },
+                "baseline": r["baseline"],
+                "hrefs": dict(r["hrefs"]),
+            }
+        )
+    return items
+
+
+def enhanced_selection(
+    items: List[dict],
+    cadence: str,
+    years: Sequence[int],
+    max_cloud: float,
+    max_nodata: float,
+) -> List[dict]:
+    """The scenes of one focus area to land, sorted by tile then date.
+
+    Scenes over the cloud or no-data limit are dropped first (`clear_items`). Then:
+
+    - `"monthly"`: the clearest scene of each MGRS tile in each calendar month of `years` (`least_cloud_per_tile`
+      over `month_periods`).
+    - `"all"`: every clear scene dated in `years`, one per tile and day (the clearest, then the least no data, then
+      the item id, if two items of a tile share a day).
+    """
+    clear = clear_items(items, max_cloud, max_nodata)
+    if cadence == "monthly":
+        picked = list(least_cloud_per_tile(clear, month_periods(years)).values())
+    elif cadence == "all":
+        wanted = {str(y) for y in years}
+        best: Dict[tuple, tuple] = {}
+        for it in clear:
+            p = it["properties"]
+            day = str(p["datetime"])[:10]
+            if day[:4] not in wanted:
+                continue
+            rank = (
+                _number(p.get("eo:cloud_cover"), float("inf")),
+                _number(p.get("s2:nodata_pixel_percentage"), float("inf")),
+                str(it["id"]),
+            )
+            key = (p["s2:mgrs_tile"], day)
+            if key not in best or rank < best[key][0]:
+                best[key] = (rank, it)
+        picked = [v[1] for v in best.values()]
+    else:
+        raise ValueError(
+            f"enhanced_selection: unknown cadence {cadence!r}. "
+            'Fix: set ENHANCED_CADENCE in config_nb to "monthly" or "all".'
+        )
+    return sorted(
+        picked,
+        key=lambda it: (
+            it["properties"]["s2:mgrs_tile"],
+            str(it["properties"]["datetime"]),
+        ),
+    )
+
+
+def stage_scene(
+    band_files_json: str, out_path: str, baseline, mask_scl: bool = True
+) -> tuple:
+    """Runs on a worker: stack one scene's band files (a JSON object of band name to path) into its master COG, check the
+    finished file, then delete the band files. Returns `(out_path, size, None)`, or `(out_path, None, error)` when
+    anything fails: one bad scene must not stop a batch. A file that fails the check is removed and its band files are
+    kept, so the next run fetches the scene again."""
+    import json
+
+    try:
+        files = json.loads(band_files_json)
+        stack_scene(
+            files,
+            out_path,
+            bands=S2_BANDS,
+            ref="B04",
+            boa_offset=boa_offset_for(baseline),
+            mask_scl=mask_scl,
+        )
+        try:
+            check_master(out_path)  # a short or corrupt file is not valid
+        except ValueError:
+            os.remove(out_path)
+            raise
+        size = os.path.getsize(out_path)
+        for p in files.values():
+            if os.path.exists(p):
+                os.remove(p)
+        return (out_path, size, None)
+    except Exception as exc:
+        return (out_path, None, f"{type(exc).__name__}: {exc}"[:300])

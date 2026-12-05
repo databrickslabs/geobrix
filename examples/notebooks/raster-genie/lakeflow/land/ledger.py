@@ -119,3 +119,42 @@ def merge_rasters(spark, rasters_table: str, df) -> None:
     `df` is deduplicated by `asset_id` (`dropDuplicates`) before the MERGE, which would raise on a repeated key.
     """
     _merge(spark, rasters_table, df, "_rasters_rows")
+
+
+def create_table_sql(table: str) -> str:
+    """`CREATE TABLE IF NOT EXISTS` for the `downloads` ledger, with a COMMENT on the table and on every column."""
+    return f"""
+    CREATE TABLE IF NOT EXISTS {_quoted(table)} (
+      asset_id STRING COMMENT 'Unique id of the master COG, the same as rasters.asset_id',
+      product STRING COMMENT 'What the file holds: s2_l2a (Sentinel-2 L2A), dem (elevation) or land_cover (WorldCover)',
+      path STRING COMMENT 'Volume path of the master COG',
+      size BIGINT COMMENT 'Size of the file in bytes when it was written; a file of any other size is not held',
+      valid BOOLEAN COMMENT 'True when the file was written and checked; only a valid file is skipped on a re-run'
+    )
+    COMMENT 'Ledger of the master COGs the notebooks have written. A re-run skips each file listed here that still exists at the recorded size.'
+    """
+
+
+def merge_by_key_sql(
+    table: str,
+    src_view: str,
+    keys: Iterable[str],
+    update_when: str | None = None,
+) -> str:
+    """`MERGE INTO <table> USING <src_view>` on the columns `keys`: insert an unmatched row, and update a matched one.
+
+    `update_when` is a SQL condition on the source (alias `s`) or the target (alias `t`): when given, a matched row is
+    updated only if it holds, otherwise a matched row is left as it is. Without it every matched row is updated.
+    """
+    on = " AND ".join(
+        f"t.{quote_ident('column', k)} = s.{quote_ident('column', k)}" for k in keys
+    )
+    update = (
+        "WHEN MATCHED THEN UPDATE SET * "
+        if update_when is None
+        else f"WHEN MATCHED AND {update_when} THEN UPDATE SET * "
+    )
+    return (
+        f"MERGE INTO {_quoted(table)} t USING {src_view} s ON {on} "
+        f"{update}WHEN NOT MATCHED THEN INSERT *"
+    )

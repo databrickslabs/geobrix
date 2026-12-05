@@ -6,6 +6,7 @@ No network: a fake WorkspaceClient records the calls.
 import hashlib
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace as NS
@@ -34,8 +35,20 @@ def _old_build(current_ss, instr_text, examples):
     return ss
 
 
+_needs_launcher = pytest.mark.skipif(
+    not (REPO_ROOT / ".venv-pyrx" / "bin" / "python").exists() and shutil.which("uv") is None,
+    reason="gbx_python_with_sdk needs the repo venv or uv",
+)
+
+
 @pytest.fixture
 def seed(monkeypatch):
+    # The seeder requires databricks.labs.gbx like any caller; make this checkout's package importable for the test.
+    import databricks
+
+    monkeypatch.setattr(
+        databricks, "__path__", [*databricks.__path__, str(REPO_ROOT / "python" / "geobrix" / "src" / "databricks")]
+    )
     spec = importlib.util.spec_from_file_location("seed_genie_space", SEED)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -116,22 +129,85 @@ def test_apply_merges_into_the_existing_space_and_verifies(seed, monkeypatch, tm
     assert [c[0] for c in client.calls].count("GET") == 3
 
 
-def test_verification_failure_exits(seed, monkeypatch):
-    client = FakeClient(EXISTING)
+def _lossy(client):
     orig = client._do
 
-    def lossy(method, path, body=None, query=None):
+    def do(method, path, body=None, query=None):
         if method == "PATCH":
             client.calls.append((method, path, body, query))
             return {}  # the update is silently dropped
         return orig(method, path, body, query)
 
-    client.api_client = NS(do=lossy)
+    client.api_client = NS(do=do)
+    return client
+
+
+def test_a_dropped_patch_fails_verification_even_with_stale_blocks_of_the_same_count(seed, monkeypatch, parsed):
+    text, examples = parsed
+    stale = {
+        "version": 2,
+        "data_sources": {"tables": [{"identifier": "c.s.wells"}]},
+        "instructions": {
+            "text_instructions": [{"id": "0" * 32, "content": ["stale"]}],
+            "example_question_sqls": [
+                {"id": format(i, "032x"), "question": ["q"], "sql": ["s"]} for i in range(1, len(examples) + 1)
+            ],
+        },
+    }
+    client = _lossy(FakeClient(stale))
     import databricks.sdk
 
     monkeypatch.setattr(databricks.sdk, "WorkspaceClient", lambda **kw: client)
-    with pytest.raises(SystemExit, match="Verification failed"):
+    with pytest.raises(SystemExit) as e:
         _run(seed, monkeypatch, ["--space-id", "sp1", "--warehouse-id", "wh1", "--profile", "p"])
+    msg = str(e.value)
+    assert "Verification failed" in msg and "text instructions missing" in msg and "examples unexpected" in msg
+
+
+def test_dry_run_with_profile_and_space_id_reads_once_and_prints_the_id_diff(seed, monkeypatch, capsys, parsed):
+    import databricks.sdk
+
+    client = FakeClient(EXISTING)
+    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", lambda **kw: client)
+    assert _run(seed, monkeypatch, ["--dry-run", "--profile", "p", "--space-id", "sp1"]) == 0
+    assert [c[0] for c in client.calls] == ["GET"]  # one read-only GET, no PATCH
+    out = capsys.readouterr().out
+    text, examples = parsed
+    assert "+1 added, -1 removed" in out and f"+{len(examples)} added, -0 removed" in out
+    assert "+ " + _old_hid("text", text) in out and "- " + "0" * 32 in out
+    assert "merge keeps the space's tables and version" in out
+
+
+def test_missing_gbx_exits_with_a_fix(monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def deny(name, *a, **k):
+        if name.startswith("databricks.labs"):
+            raise ImportError("No module named 'databricks.labs'")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", deny)
+    spec = importlib.util.spec_from_file_location("seed_no_gbx", SEED)
+    mod = importlib.util.module_from_spec(spec)
+    with pytest.raises(SystemExit, match="Fix:"):
+        spec.loader.exec_module(mod)
+
+
+def test_missing_sdk_exits_with_a_fix(seed, monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def deny(name, *a, **k):
+        if name == "databricks.sdk":
+            raise ImportError("No module named 'databricks.sdk'")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", deny)
+    with pytest.raises(SystemExit, match="Fix:"):
+        seed.workspace_client("p")
 
 
 def test_dry_run_prints_the_payload_and_makes_no_call(seed, monkeypatch, capsys, parsed):
@@ -154,6 +230,7 @@ def test_live_run_requires_its_ids(seed, monkeypatch):
         _run(seed, monkeypatch, ["--profile", "p"])
 
 
+@_needs_launcher
 def test_command_dry_run_needs_no_profile_and_no_workspace():
     r = subprocess.run(["bash", str(SH), "--dry-run"], capture_output=True, text=True, cwd=REPO_ROOT, timeout=60)
     assert r.returncode == 0, r.stderr

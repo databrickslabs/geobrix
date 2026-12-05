@@ -24,7 +24,17 @@ that module's `_hid`, so they are unchanged for unchanged text.
 
 Auth: the Databricks SDK `WorkspaceClient(profile=...)`, the same OAuth profile
 as the rest of the gbx palette. Requires the profile to be valid
-(`databricks auth profiles`). `--dry-run` prints the payload and makes no call.
+(`databricks auth profiles`). `--profile`, `--space-id` and `--warehouse-id` are
+required unless `--dry-run`.
+
+`--dry-run` prints the payload and makes no write. Given `--profile` and
+`--space-id` as well, it does one read-only GET and prints the text/example ids
+that would be added and removed.
+
+Environment: needs `databricks-sdk` and the geobrix package (`databricks.labs.gbx`).
+`gbx:app:seed-genie` runs it with the interpreter the other launchers use
+(`gbx_python_with_sdk`); to run it by hand use the repo venv with the SDK, or
+install the geobrix wheel and `databricks-sdk`.
 """
 from __future__ import annotations
 
@@ -36,14 +46,12 @@ from pathlib import Path
 
 try:
     from databricks.labs.gbx.genie.space import apply_space, build_serialized_space
-except ImportError:  # run from a checkout without the wheel installed
-    _src = Path(__file__).resolve().parents[4] / "python" / "geobrix" / "src"
-    sys.path.insert(0, str(_src))
-    import databricks
-
-    if hasattr(databricks, "__path__"):  # `databricks` may already be a regular package (SDK)
-        databricks.__path__.append(str(_src / "databricks"))
-    from databricks.labs.gbx.genie.space import apply_space, build_serialized_space
+except ImportError as _e:  # pragma: no cover - exercised by test_missing_gbx_exits_with_a_fix
+    raise SystemExit(
+        f"Cannot import databricks.labs.gbx.genie.space ({_e}).\n"
+        "Fix: run it through `bash scripts/commands/gbx-app-seed-genie.sh`, or with the repo venv "
+        "(.venv-pyrx/bin/python ...) plus databricks-sdk, or pip install the geobrix wheel and databricks-sdk."
+    )
 
 _SPACES_PATH = "/api/2.0/genie/spaces"
 
@@ -98,6 +106,37 @@ def get_space(client, space_id: str) -> dict:
     )
 
 
+def workspace_client(profile: str):
+    try:
+        from databricks.sdk import WorkspaceClient
+    except ImportError as e:
+        raise SystemExit(
+            f"Cannot import databricks.sdk ({e}).\n"
+            "Fix: run it through `bash scripts/commands/gbx-app-seed-genie.sh`, or pip install databricks-sdk "
+            "(Python 3.11+), or use a venv that has it."
+        )
+    return WorkspaceClient(profile=profile)
+
+
+def _ids(serialized: dict) -> dict[str, set[str]]:
+    ins = serialized.get("instructions") or {}
+    return {
+        "text instructions": {t["id"] for t in ins.get("text_instructions") or []},
+        "examples": {e["id"] for e in ins.get("example_question_sqls") or []},
+    }
+
+
+def id_diff(sent: dict, found: dict) -> list[str]:
+    """Human lines for the text/example ids in `sent` but not in `found` (missing) and the reverse (extra)."""
+    out = []
+    want, have = _ids(sent), _ids(found)
+    for kind in want:
+        for label, ids in (("missing", want[kind] - have[kind]), ("unexpected", have[kind] - want[kind])):
+            if ids:
+                out.append(f"  {kind} {label}: {', '.join(sorted(ids))}")
+    return out
+
+
 def build_payload(instr_text: str, examples: list[tuple[str, str]]) -> dict:
     """The serialized_space fragment to apply: instructions only (the DAB resource owns the tables)."""
     return build_serialized_space([], [], instr_text, examples)
@@ -128,14 +167,24 @@ def main() -> int:
         print(f"  - {e['question'][0]}")
 
     if args.dry_run:
-        print("\n[dry-run] payload merged into the space's existing tables/version (no call made):")
+        print("\n[dry-run] payload (when applied, merge keeps the space's tables and version):")
         print(json.dumps(new_ss, indent=2))
+        if args.profile and args.space_id:
+            client = workspace_client(args.profile)
+            current = json.loads(get_space(client, args.space_id).get("serialized_space") or "{}")
+            would = _ids(new_ss)
+            have = _ids(current)
+            print(f"\n[dry-run] against space {args.space_id} (read-only GET):")
+            for kind in would:
+                print(f"  {kind}: +{len(would[kind] - have[kind])} added, -{len(have[kind] - would[kind])} removed")
+                for i in sorted(would[kind] - have[kind]):
+                    print(f"    + {i}")
+                for i in sorted(have[kind] - would[kind]):
+                    print(f"    - {i}")
         print("\n[dry-run] not writing.")
         return 0
 
-    from databricks.sdk import WorkspaceClient
-
-    client = WorkspaceClient(profile=args.profile)
+    client = workspace_client(args.profile)
     title = get_space(client, args.space_id).get("title", "")
     apply_space(
         title,
@@ -146,14 +195,12 @@ def main() -> int:
         client=client,
         merge=True,
     )
-    # Verify round-trip.
-    verify = json.loads(get_space(client, args.space_id).get("serialized_space") or "{}").get("instructions", {})
-    n_text = len(verify.get("text_instructions", []))
-    n_ex = len(verify.get("example_question_sqls", []))
-    if n_text < 1 or n_ex != len(ex_objs):
-        raise SystemExit(
-            f"Verification failed: space now has {n_text} text blocks, {n_ex} examples (expected 1, {len(ex_objs)})"
-        )
+    # Verify the round trip: the ids the space now holds are exactly the ids sent.
+    found = json.loads(get_space(client, args.space_id).get("serialized_space") or "{}")
+    diff = id_diff(new_ss, found)
+    if diff:
+        raise SystemExit("Verification failed: the space does not hold what was sent:\n" + "\n".join(diff))
+    n_text, n_ex = len(_ids(found)["text instructions"]), len(_ids(found)["examples"])
     print(f"\nSeeded OK: {n_text} instruction block, {n_ex} example SQLs written to space {args.space_id}.")
     return 0
 

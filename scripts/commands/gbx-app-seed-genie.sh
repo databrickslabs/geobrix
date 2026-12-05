@@ -15,8 +15,8 @@ APP_DIR="$PROJECT_ROOT/examples/apps/genie_map"
 # bundle summary` (the space the bundle actually deployed), so this works for
 # WHATEVER workspace you deploy to — no hardcoded ids and no profile assumptions
 # --profile is
-# still required (which workspace to talk to); --space-id / --warehouse override
-# the bundle-resolved values if ever needed.
+# required unless --dry-run (which workspace to talk to); --space-id / --warehouse
+# override the bundle-resolved values if ever needed.
 PROFILE=""
 SPACE_ID=""
 WAREHOUSE_ID=""
@@ -37,11 +37,12 @@ USAGE:
     bash scripts/commands/gbx-app-seed-genie.sh --profile <p> [OPTIONS]
 
 OPTIONS:
-    --profile <p>       CLI profile of the workspace you deployed to (REQUIRED)
+    --profile <p>       CLI profile of the workspace you deployed to (required unless --dry-run)
     --space-id <id>     Genie Space id (default: resolved from 'bundle summary')
     --warehouse <id>    SQL warehouse id (default: resolved from 'bundle summary')
-    --dry-run           Parse + print the payload that would be written; no workspace call
-                        (--profile, --space-id and --warehouse are not needed)
+    --dry-run           Parse + print the payload that would be written; never writes.
+                        Alone it makes no workspace call; with --profile AND --space-id it
+                        does one read-only GET and prints the ids that would change.
     --log <path>        Tee output to a log file (filename -> test-logs/<name>)
     --help, -h          Show this help
 
@@ -70,7 +71,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ -z "$PROFILE" ] && [ -z "$DRY_RUN" ]; then
-  echo "❌ --profile is required (the CLI profile of the workspace you deployed to)."
+  echo "❌ --profile is required unless --dry-run (the CLI profile of the workspace you deployed to)."
   echo "   Use --help for usage information."
   exit 1
 fi
@@ -78,10 +79,16 @@ fi
 LOG_PATH="$(resolve_log_path "$LOG_ARG")"
 [ -n "$LOG_PATH" ] && setup_log_file "$LOG_PATH"
 
-# --dry-run makes no workspace call: it prints the payload only, so there is
-# nothing to resolve (and no profile is needed).
+# The script needs databricks-sdk and the geobrix package: the interpreter the other
+# launchers use (see gbx_python_with_sdk in common.sh).
+gbx_python_with_sdk || exit 1
+
+# --dry-run never writes. Alone it prints the payload (nothing to resolve, no profile);
+# with --profile and --space-id it also does one read-only GET to show the ids that change.
 if [ -n "$DRY_RUN" ]; then
-  python3 "$APP_DIR/scripts/seed_genie_space.py" --dry-run --docs "$APP_DIR/docs/GENIE-SPACE.md"
+  DRY_ARGS=(--dry-run --docs "$APP_DIR/docs/GENIE-SPACE.md")
+  [ -n "$PROFILE" ] && [ -n "$SPACE_ID" ] && DRY_ARGS+=(--profile "$PROFILE" --space-id "$SPACE_ID")
+  "${GBX_SDK_PYTHON[@]}" "$APP_DIR/scripts/seed_genie_space.py" "${DRY_ARGS[@]}"
   exit $?
 fi
 
@@ -113,7 +120,7 @@ fi
 
 echo "Seeding Genie Space $SPACE_ID (warehouse $WAREHOUSE_ID) on profile $PROFILE"
 
-python3 "$APP_DIR/scripts/seed_genie_space.py" \
+"${GBX_SDK_PYTHON[@]}" "$APP_DIR/scripts/seed_genie_space.py" \
   --space-id "$SPACE_ID" \
   --warehouse-id "$WAREHOUSE_ID" \
   --profile "$PROFILE" \

@@ -19,12 +19,20 @@ requirement).
 bash scripts/commands/gbx-app-seed-genie.sh --profile <p> [OPTIONS]
 ```
 
+## Prerequisites
+
+The script needs `databricks-sdk` and the geobrix package (`databricks.labs.gbx`). The command picks the
+interpreter the other workspace launchers use (`gbx_python_with_sdk`: the repo `.venv-pyrx` when it has the SDK,
+else `uv run --with databricks-sdk` over it). To run the script by hand, use that venv with the SDK, or install
+the geobrix wheel and `databricks-sdk`; without them it exits with a message saying so. After writing, it checks
+that the text-instruction and example ids the space returns are exactly the ids it sent.
+
 ## Options
 
-- `--profile <p>` — CLI profile of the workspace you deployed to (**required**)
+- `--profile <p>` — CLI profile of the workspace you deployed to (**required** unless `--dry-run`)
 - `--space-id <id>` — Genie Space id (default: resolved from `databricks bundle summary`)
 - `--warehouse <id>` — SQL warehouse id (default: resolved from `databricks bundle summary`)
-- `--dry-run` — parse and print the payload that would be written; makes no workspace call (no `--profile` needed)
+- `--dry-run` — parse and print the payload that would be written (when applied, the merge keeps the space's tables and version); never writes. Alone it makes no workspace call. With `--profile` and `--space-id` it does one read-only GET and prints the text/example ids that would be added and removed.
 - `--log <path>` — tee output to `test-logs/<path>`
 - `--help`, `-h` — show help
 
@@ -40,4 +48,7 @@ bash scripts/commands/gbx-app-seed-genie.sh --profile <profile>
 
 # Preview the payload (no workspace call, no profile needed)
 bash scripts/commands/gbx-app-seed-genie.sh --dry-run
+
+# Preview against the live space: one read-only GET, prints ids added/removed
+bash scripts/commands/gbx-app-seed-genie.sh --profile <profile> --space-id <id> --dry-run
 ```

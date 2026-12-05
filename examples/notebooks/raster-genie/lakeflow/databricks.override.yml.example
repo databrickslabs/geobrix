@@ -21,7 +21,7 @@ targets:
       # Reuse the files the notebook series staged: the land task adopts every master COG that is already there and
       # downloads nothing for it. Leave this out to stage into the bundle's own Volume.
       raw_dir: /Volumes/geospatial_catalog/raster_genie/data/raster-genie
-      # The SQL warehouse the Genie agents run on (empty picks a serverless one).
+      # The SQL warehouse the Genie agents run on (empty picks one of your own warehouses).
       warehouse_id: <your warehouse id>
 
       # Any other databricks.yml variable can be set here too, for example one quarter first:

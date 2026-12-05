@@ -22,7 +22,7 @@ The agents carry the schema in their titles, `Texas raster (live) - <schema>` an
 - **Unity Catalog.** A catalog (default `geospatial_docs`). The `land` task creates the schema (default `raster_genie_lf`) and, when `raw_dir` is empty, a Volume named `data` in it.
 - **The GeoBrix functions in Unity Catalog.** Install them in the `uc_schema` of the catalog (default `geobrix_uc`) with `gbx.uc.install`. The Genie Agents call them.
 - **The wheel on a Volume.** Stage the `+env6` wheel with the steps on the [installation page](https://databrickslabs.github.io/geobrix/docs/installation), and set `gbx_wheel` to its path.
-- **A SQL warehouse** for the Genie Agents: set `warehouse_id`, or leave it empty to take a serverless one.
+- **A SQL warehouse** for the Genie Agents: set `warehouse_id`, or leave it empty to take one of your own warehouses (a running one first). The task never takes another team's.
 - **Network access.** The `land` task fetches Sentinel-2, elevation, land cover, population, wells and census files over HTTPS. Serverless has outbound access by default.
 
 ## Deploy and run
@@ -56,7 +56,7 @@ A first run that stages from nothing takes hours: about 360 Standard scenes and 
 | `standard_res_m` | `20` | The pixel size of a Standard scene: 20, or 10 for full resolution |
 | `enhanced_years`, `enhanced_cadence` | `2023,2024`, `monthly` | The years of the Enhanced tier; `monthly` takes the clearest scene of each tile in each month, `all` takes every clear scene |
 | `pipeline_channel`, `gbx_wheel` | `PREVIEW`, the env6 wheel | The Lakeflow channel and the wheel that matches it |
-| `warehouse_id` | empty | The SQL warehouse of the Genie Agents; empty picks a serverless one |
+| `warehouse_id` | empty | The SQL warehouse of the Genie Agents; empty picks one of your own warehouses |
 
 ## Tables
 

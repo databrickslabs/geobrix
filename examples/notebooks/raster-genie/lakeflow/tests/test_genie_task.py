@@ -60,17 +60,43 @@ def test_the_agent_titles_name_the_schema_and_differ_from_the_notebooks():
     assert live not in seed_agent.TITLES.values() and live != "Texas raster (live)"
 
 
-def test_the_warehouse_is_the_given_one_else_a_serverless_one():
+def _wh(id, name, creator, state="RUNNING"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=id, name=name, creator_name=creator, state=state)
+
+
+def _client(me, warehouses):
+    from types import SimpleNamespace
+
     client = MagicMock()
-    assert G.pick_warehouse(client, "abc") == "abc"
-    w1 = MagicMock(enable_serverless_compute=True, state="STOPPED", name="b", id="1")
-    w2 = MagicMock(enable_serverless_compute=True, state="RUNNING", name="a", id="2")
-    w3 = MagicMock(enable_serverless_compute=False, state="RUNNING", name="c", id="3")
-    client.warehouses.list.return_value = [w1, w3, w2]
-    assert G.pick_warehouse(client) == "2"
-    client.warehouses.list.return_value = [w3]
-    with pytest.raises(RuntimeError, match="Fix"):
+    client.current_user.me.return_value = SimpleNamespace(user_name=me)
+    client.warehouses.list.return_value = warehouses
+    client.warehouses.get.side_effect = lambda i: next(w for w in warehouses if w.id == i)
+    return client
+
+
+def test_the_given_warehouse_is_used_and_named():
+    client = _client("me@x.com", [_wh("9", "Given", "other@x.com")])
+    assert G.pick_warehouse(client, "9") == ("9", "Given")
+
+
+def test_only_your_own_warehouse_is_taken_a_running_one_first():
+    mine_stopped, mine_running = _wh("1", "b", "me@x.com", "STOPPED"), _wh("2", "z", "me@x.com", "RUNNING")
+    other = _wh("3", "a", "other@x.com", "RUNNING")
+    assert G.pick_warehouse(_client("me@x.com", [other, mine_stopped, mine_running])) == ("2", "z")
+    assert G.pick_warehouse(_client("me@x.com", [other, mine_stopped])) == ("1", "b")
+
+
+def test_another_teams_warehouse_is_never_taken():
+    client = _client("me@x.com", [_wh("3", "a", "other@x.com"), _wh("4", "b", "third@x.com")])
+    with pytest.raises(RuntimeError, match="Fix: set warehouse_id to your SQL warehouse"):
         G.pick_warehouse(client)
+
+
+def test_the_task_prints_the_warehouse_name_not_its_id():
+    text = (LAKEFLOW / "genie" / "genie_task.py").read_text()
+    assert 'print(f"... SQL warehouse: {warehouse_name}")' in text and "id ends {warehouse_id" not in text
 
 
 def test_the_summary_is_built_from_the_function_when_it_is_missing(monkeypatch):

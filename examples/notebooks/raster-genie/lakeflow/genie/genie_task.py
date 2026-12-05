@@ -55,21 +55,23 @@ def parse_args(argv=None):
         "--warehouse-id",
         dest="warehouse_id",
         default="",
-        help="the SQL warehouse the agents run on; empty picks a serverless one",
+        help="the SQL warehouse the agents run on; empty picks one of your own warehouses",
     )
     ap.add_argument("--reflectance-scale", dest="reflectance_scale", type=float, default=10000.0)
     return ap.parse_args(argv)
 
 
 def pick_warehouse(client, warehouse_id=""):
-    """The warehouse the agents run on: `warehouse_id`, else a serverless one (a running one first)."""
+    """The warehouse the agents run on, as (id, name): `warehouse_id`, else one that you created (a running one first). Another
+    team's warehouse is never taken."""
     if warehouse_id:
-        return warehouse_id
-    found = [w for w in client.warehouses.list() if w.enable_serverless_compute]
-    found.sort(key=lambda w: (getattr(w.state, "value", w.state) != "RUNNING", w.name or ""))
-    if not found:
-        raise RuntimeError("No serverless SQL warehouse found. Fix: set warehouse_id to the id of a SQL warehouse.")
-    return found[0].id
+        return warehouse_id, client.warehouses.get(warehouse_id).name
+    me = client.current_user.me().user_name
+    mine = [w for w in client.warehouses.list() if w.creator_name == me]
+    mine.sort(key=lambda w: (getattr(w.state, "value", w.state) != "RUNNING", w.name or ""))
+    if not mine:
+        raise RuntimeError("No SQL warehouse of yours was found. Fix: set warehouse_id to your SQL warehouse.")
+    return mine[0].id, mine[0].name
 
 
 def surface_names(statements):
@@ -174,8 +176,8 @@ def main(argv=None):
     with progress.step("Seed the agents", expected="about 1 min", of=(3, 4)) as st:
         comment_columns(spark, ns.catalog, ns.schema)
         client = WorkspaceClient()
-        warehouse_id = pick_warehouse(client, ns.warehouse_id)
-        print(f"... SQL warehouse: id ends {warehouse_id[-4:]}")
+        warehouse_id, warehouse_name = pick_warehouse(client, ns.warehouse_id)
+        print(f"... SQL warehouse: {warehouse_name}")
         parent_path = seed_agent.default_parent_path(client)
         built = agent_spec.spec(ns.catalog, ns.schema, ns.uc_schema)
         ids = {}

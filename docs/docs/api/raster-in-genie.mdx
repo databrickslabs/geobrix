@@ -43,7 +43,7 @@ FROM rasters r JOIN aois a ON st_intersects(r.footprint, a.geom)
 | `clip_crs` | The CRS of a `geom` that has no SRID. An SRID in the geometry wins. |
 | `resolution` | A pixel size in the raster's CRS units. The read takes the coarsest overview at least that fine. |
 
-A UC function returns at most 64 MiB. A window over that is refused with a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`. Size the window before the query: the bounding box in the raster's CRS, divided into pixels at the read resolution, times the bands and bytes per pixel. Step `resolution` up to the next overview until it fits.
+A UC function returns at most 64 MiB. A window over that is refused with a `Fix:` that says to pass a coarser `resolution` or a smaller `geom`. Size the window before the query. Divide the bounding box in the raster's CRS into pixels at the read resolution, then multiply by the bands and bytes per pixel. Step `resolution` up to the next overview until it fits.
 
 See [Read a window of a raster file](./uc-functions#read-a-window-of-a-raster-file) and [`rst_fromfile`](./raster-functions#rst_fromfile) for every argument and refusal.
 
@@ -62,14 +62,9 @@ Each attached function, each example and the text block count against Genie's li
 
 ## The generated surface {#surface}
 
-`gbx.uc.genie_surface` writes seven table functions over one table of rasters. Each takes only STRING, INT and DOUBLE parameters, so they work in both modes. [Generate a Genie surface](./uc-functions#genie-surface) has the call, the table columns and the function list.
+`gbx.uc.genie_surface` writes seven table functions over one table of rasters: metadata, statistics, index statistics, terrain statistics, a histogram, a change between two date windows and a zonal statistic. Each takes only STRING, INT and DOUBLE parameters, so they work in both modes.
 
-The seven functions are `raster_metadata`, `raster_stats`, `raster_index_stats`, `raster_terrain_stats`, `raster_histogram`, `raster_change` and `raster_zonal`.
-
-- **Filters.** Every function takes `asset_filter`, `area_wkt`, `date_from`, `date_to`, `product` and `tier` first. Pass `'all'` for a filter you do not need. Genie sends the string `'NULL'` for a missing value, so `'all'` is the explicit all-value.
-- **Statistics.** A statistic is `avg`, `min`, `max`, `median`, `count` or `stddev`. Pass a comma list, such as `'avg,max,median'`, to get several in one call.
-- **Resolution.** `resolution` comes last. The read takes the coarsest overview at least that fine.
-- **Scaled imagery.** SAVI expects reflectance from 0 to 1. For Sentinel-2 L2A, which stores reflectance times 10000, pass `reflectance_scale=10000` to `genie_surface`.
+[Generate a Genie surface](./uc-functions#genie-surface) has the call, the table columns, the filters, `'all'`, the comma lists of statistics and `reflectance_scale` for scaled imagery such as Sentinel-2 L2A at 10000.
 
 ## Pass an area {#area}
 

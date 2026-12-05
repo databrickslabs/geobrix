@@ -82,7 +82,7 @@ A master COG passes when it is a whole file, has the current stack version, and 
 - A Unity Catalog catalog, `geospatial_docs` by default. Land creates the schema and, when `raw_dir` is empty, a Volume named `data`.
 - The GeoBrix functions in the `uc_schema` of the catalog, `geobrix_uc` by default. Install them with `gbx.uc.install`. The agents call them.
 - The `+env6` wheel on a Volume, set as `gbx_wheel`.
-- A SQL warehouse for the agents. Set `warehouse_id`, or leave it empty to take a Serverless one.
+- A SQL warehouse for the agents. Set `warehouse_id`, or leave it empty to take one of your own warehouses, a running one first. The task never takes another team's warehouse. With none, it stops with a `Fix:`.
 - Network access. Land fetches Sentinel-2, elevation, land cover, population, wells and census files over HTTPS.
 
 **Steps**
@@ -117,7 +117,7 @@ Only one deploy at a time may target a schema. The pipeline needs its schema to 
 | `standard_res_m` | `20` | The pixel size of a Standard scene: 20, or 10 for full resolution |
 | `enhanced_years`, `enhanced_cadence` | `2023,2024`, `monthly` | The years of the Enhanced tier. `monthly` takes the clearest scene of each tile in each month. `all` takes every clear scene. |
 | `pipeline_channel`, `gbx_wheel` | `PREVIEW`, the env6 wheel | The Lakeflow channel and the wheel that matches it |
-| `warehouse_id` | empty | The SQL warehouse of the Genie Agents. Empty picks a Serverless one. |
+| `warehouse_id` | empty | The SQL warehouse of the Genie Agents. Empty picks one of your own warehouses, a running one first. |
 
 ### Tables {#lf-tables}
 
@@ -220,7 +220,7 @@ The headline questions are:
 
 - **Q3.** How much of the fire burned, how severe was it, and how many people live inside the perimeter?
 - **Q1.** What data does the series hold for Hutchinson County?
-- **Q2.** How did cropland vegetation in Lubbock County change from 2023 to 2024?
+- **Q2.** How did vegetation health on cropland in Lubbock County change through the 2024 growing season compared with 2023?
 - **Q4.** Which Permian wells lie near new bare ground on steep terrain?
 - **Q5n.** What is Hutchinson County's mean burn severity, and its area at moderate-low or worse? No example answers this question. The agent applies the method its instructions teach to a new area and statistic.
 
@@ -297,7 +297,7 @@ The series writes these tables to `geospatial_catalog.raster_genie`:
 - **The GeoBrix Unity Catalog functions**, installed in `geobrix_uc`, to query `rasters` from a SQL warehouse or Genie, and for notebooks 05 and 06. See [Unity Catalog functions](../api/uc-functions) and the [Unity Catalog SQL examples](../examples/uc-functions).
 - **Unity Catalog permissions.** `config_nb` creates the schema and a Volume named `data` if they are missing. You need `CREATE SCHEMA` and `CREATE VOLUME` on the catalog.
 - **The whole folder.** Notebook 01 imports `stack_scene` from `lakeflow/land/scenes.py`, and notebook 05 imports from `genie/`. Open the series from a Git folder, or copy both folders next to the notebooks.
-- **A SQL warehouse** for the Genie Agents. Set `WAREHOUSE_ID` in notebook 05, or leave it empty to use one you created.
+- **A SQL warehouse** for the Genie Agents. Set `WAREHOUSE_ID` in notebook 05, or leave it empty to use one of your own warehouses.
 - **Network access** to Planetary Computer, NIFC, WorldPop, Census and the other sources.
 
 ---

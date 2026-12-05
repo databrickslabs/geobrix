@@ -51,6 +51,28 @@ def merge_sql(table: str, src_view: str) -> str:
     )
 
 
+def to_land(
+    asset_ids: Iterable[str],
+    existing: Iterable[str],
+    written: Iterable[str],
+    held: Iterable[str],
+) -> List[str]:
+    """The `asset_id`s of `asset_ids` whose `rasters` row must be written now, in the order given.
+
+    An asset is landed when its file was written in this run (`written`: the row is new, or the file behind an
+    existing row changed), or when its file is held and no row exists yet (`held` but not in `existing`: an
+    earlier run stopped after the ledger and before the merge). An asset that is neither (a scene that failed to
+    stage) is never landed, and an asset that is held with its row present is left alone, so a full re-run
+    lands nothing.
+    """
+    existing, written, held = set(existing), set(written), set(held)
+    out: List[str] = []
+    for a in asset_ids:
+        if a not in out and (a in written or (a in held and a not in existing)):
+            out.append(a)
+    return out
+
+
 def held(spark, table: str, product: str, keys: Iterable[str]) -> Set[str]:
     """The `asset_id`s among `keys` that the ledger `table` holds for `product` (see `held_rows`)."""
     from pyspark.sql import functions as F

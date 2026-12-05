@@ -75,11 +75,16 @@ def test_it_skips_held_scenes_and_records_what_it_writes():
     assert 'to_fetch = [s for s in scenes if s["asset_id"] not in held_ids]' in src
 
 
-def test_it_stages_raw_bands_and_fans_out_by_column():
+def test_it_stages_raw_bands_and_fans_out_one_task_per_scene():
     stage = _cell("def stage_scene")
     assert "mask_scl=False" in stage and "mask_scl=True" not in stage
-    assert re.search(r'\.repartition\(.*"asset_id"\)', stage)
+    assert "one_task_per_row(ready_df, len(ready))" in stage
+    assert "ready.append((len(ready), s[" in stage  # the idx column, 0..n-1
+    assert (
+        ".repartition(min(" not in stage
+    )  # no hash partitioning of asset_id, no dead cap
     assert "BATCH = 25" in stage  # one status line per 25 scenes
+    assert "check_master(out_path)" in stage
     assert "cloudpickle.register_pickle_by_value(scenes_module)" in _cell(
         "register_pickle_by_value"
     )
@@ -165,16 +170,24 @@ def test_no_workspace_values_ship():
     assert not findings(raw), findings(raw)[:5]
 
 
-def test_stage_scene_stacks_the_raw_bands_and_deletes_the_band_files(tmp_path):
-    rasterio = pytest.importorskip("rasterio")
-    from land.scenes import S2_BANDS, boa_offset_for, stack_scene
-    from test_scenes import _scene_with_scl
+def _stage_ns(**over):
+    from land.scenes import S2_BANDS, boa_offset_for, check_master, stack_scene
 
     ns = {
         "S2_BANDS": S2_BANDS,
         "boa_offset_for": boa_offset_for,
         "stack_scene": stack_scene,
+        "check_master": check_master,
     }
+    ns.update(over)
+    return ns
+
+
+def test_stage_scene_stacks_the_raw_bands_and_deletes_the_band_files(tmp_path):
+    rasterio = pytest.importorskip("rasterio")
+    from test_scenes import _scene_with_scl
+
+    ns = _stage_ns()
     exec(_defs(_cell("def stage_scene"), "stage_scene"), ns)
     paths = _scene_with_scl(tmp_path, {(100, 100): 9})  # a cloud pixel
     out = tmp_path / "Q1" / "s2std_14SLE_20240312.tif"
@@ -191,14 +204,9 @@ def test_stage_scene_stacks_the_raw_bands_and_deletes_the_band_files(tmp_path):
 
 def test_stage_scene_returns_the_error_and_keeps_the_band_files(tmp_path):
     pytest.importorskip("rasterio")
-    from land.scenes import S2_BANDS, boa_offset_for, stack_scene
     from test_scenes import _scene_with_scl
 
-    ns = {
-        "S2_BANDS": S2_BANDS,
-        "boa_offset_for": boa_offset_for,
-        "stack_scene": stack_scene,
-    }
+    ns = _stage_ns()
     exec(_defs(_cell("def stage_scene"), "stage_scene"), ns)
     paths = _scene_with_scl(tmp_path, {})
     del paths["B08"]  # a band is missing
@@ -245,3 +253,101 @@ def test_master_cogs_names_assets_and_refuses_an_unknown_source(tmp_path):
     }
     with pytest.raises(RuntimeError, match="elevation COG"):
         ns["master_cogs"](files, "/v/out", "dem30", "elevation", verbose=False)
+
+
+def test_a_truncated_master_is_not_valid_and_not_left_behind(tmp_path):
+    """The ledger must never learn of a short file: stage_scene reports the error, removes the file and keeps the bands."""
+    pytest.importorskip("rasterio")
+    from land.scenes import stack_scene
+    from test_scenes import _scene_with_scl
+
+    def short_stack(files, out_path, **kw):
+        stack_scene(files, out_path, **kw)
+        blob = Path(out_path).read_bytes()
+        Path(out_path).write_bytes(blob[: len(blob) // 2])  # a copy cut short
+        return out_path
+
+    ns = _stage_ns(stack_scene=short_stack)
+    exec(_defs(_cell("def stage_scene"), "stage_scene"), ns)
+    paths = _scene_with_scl(tmp_path, {})
+    out = tmp_path / "Q1" / "s2std_x.tif"
+    path, size, error = ns["stage_scene"](json.dumps(paths), str(out), "05.10")
+    assert (
+        size is None
+        and error.startswith("ValueError")
+        and "not a valid master" in error
+    )
+    assert not out.exists()
+    assert all(Path(p).exists() for p in paths.values())
+
+
+def _select_columns(sql):
+    """The output column names of the SELECT list that ends at `FROM landing`, in order."""
+    body = sql[sql.index("SELECT") + 6 : sql.index("FROM landing")]
+    parts, depth, cur = [], 0, ""
+    for ch in body:
+        depth += ch in "(["
+        depth -= ch in ")]"
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    names = []
+    for p in (x.strip() for x in parts if x.strip()):
+        m = re.search(r"\bAS\s+(\w+)\s*$", p, re.I)
+        names.append(m.group(1) if m else p.split()[-1])
+    return names
+
+
+def test_nb02_lands_the_same_columns_in_the_same_order_as_nb01():
+    nb01 = next(
+        "".join(c["source"])
+        for c in json.loads((NB_DIR / "01_smokehouse_creek.ipynb").read_text())["cells"]
+        if c["cell_type"] == "code" and "rasters_df = spark.sql" in "".join(c["source"])
+    )
+    cols01 = _select_columns(nb01[nb01.index("rasters_df = spark.sql") :])
+    cols02 = _select_columns(
+        _cell("rasters_df = spark.sql")[
+            _cell("rasters_df = spark.sql").index("rasters_df = spark.sql") :
+        ]
+    )
+    assert cols02 == cols01, (cols01, cols02)
+    assert cols01[:3] == ["asset_id", "product", "tier"] and cols01[-1] == "path"
+    # the FILE column is appended by gbx_file_write, as in nb01, under the same name
+    assert 'file_col="file"' in nb01 and 'file_col="file"' in _cell(
+        "rasters_df = spark.sql"
+    )
+
+
+def test_landing_selection_comes_from_the_tested_helper_and_the_scratch_table_is_always_dropped():
+    land = _cell("rasters_df = spark.sql")
+    assert land.count("ledger.to_land(") == 3  # scenes, elevation, land cover
+    assert (
+        "staged_ok or" not in land and "not in existing" not in land
+    )  # no inline copy of the rule
+    tree = ast.parse(land)
+    tries = [n for n in ast.walk(tree) if isinstance(n, ast.Try)]
+    write = next(t for t in tries if t.finalbody)
+    body = [ast.get_source_segment(land, n) for n in write.body]
+    assert body[0].startswith("gbx_file_write(") and body[1].startswith(
+        "ledger.merge_rasters("
+    )  # write, then merge
+    assert "DROP TABLE IF EXISTS {RASTERS_NEW}" in ast.get_source_segment(
+        land, write.finalbody[0]
+    )
+
+
+def test_the_ledger_is_recorded_per_batch_before_anything_is_landed():
+    cells = _code()
+    stage = next(i for i, c in enumerate(cells) if "def stage_scene" in c)
+    land = next(i for i, c in enumerate(cells) if "rasters_df = spark.sql" in c)
+    assert stage < land
+    src = cells[stage]
+    assert src.index("ledger.record(spark, DOWNLOADS, done)") > src.index(
+        "stage_udf("
+    )  # after the batch is stacked
+    assert "ledger.record(spark, DOWNLOADS" in "\n".join(
+        cells[stage + 1 : land]
+    )  # elevation and land cover too

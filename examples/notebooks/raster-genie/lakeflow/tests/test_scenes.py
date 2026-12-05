@@ -7,6 +7,7 @@ rasterio = pytest.importorskip("rasterio")
 from land.scenes import (  # noqa: E402
     S2_BANDS,
     STACK_VERSION,
+    check_master,
     choose_scene_pairs,
     is_current,
     stack_scene,
@@ -213,6 +214,30 @@ def test_unmasked_scene_keeps_every_scl_flagged_pixel_in_every_reflectance_band(
             assert diff[flagged].all() and diff.sum() == 4, (idx, cls)
         assert (r.read(7)[flagged] == cls).all()
         assert (r.read(7) == m.read(7)).all()
+
+
+def test_check_master_accepts_a_good_master_and_refuses_a_short_or_wrong_one(
+    band_paths, tmp_path
+):
+    good = stack_scene(band_paths, str(tmp_path / "good.tif"))
+    check_master(good)  # no error
+    blob = open(good, "rb").read()
+    short = tmp_path / "short.tif"
+    short.write_bytes(blob[: len(blob) // 2])
+    with pytest.raises(ValueError, match="not a valid master COG"):
+        check_master(str(short))
+    with pytest.raises(ValueError, match="not a valid master COG"):
+        check_master(str(tmp_path / "missing.tif"))
+    with pytest.raises(ValueError, match="7 bands, expected 6"):
+        check_master(good, band_count=6)
+    one_band = tmp_path / "one.tif"
+    with rasterio.open(band_paths["B04"]) as src:
+        profile = src.profile
+        profile.update(count=1)
+        with rasterio.open(one_band, "w", **profile) as dst:
+            dst.write(src.read(1), 1)
+    with pytest.raises(ValueError, match="1 bands, expected 7"):
+        check_master(str(one_band))
 
 
 def test_unmasked_scene_is_still_a_versioned_cog(tmp_path):

@@ -411,3 +411,31 @@ def grid_boxes(bbox: Sequence[float], step: float = 2.0) -> List[tuple]:
         for j in range(ny)
         for i in range(nx)
     ]
+
+
+def check_master(path: str, band_count: int = len(S2_BANDS)) -> None:
+    """Raise `ValueError` unless the master COG at `path` opens, has `band_count` bands and overviews, and its last
+    block (where a short copy ends) decodes. A file that fails is not a valid master: do not ledger it.
+    """
+    import rasterio
+    from rasterio.windows import Window
+
+    problem = None
+    try:
+        with rasterio.open(path) as ds:
+            if ds.count != band_count:
+                problem = f"{ds.count} bands, expected {band_count}"
+            elif not ds.overviews(1):
+                problem = "no overviews"
+            else:
+                row = max(0, ds.height - 1)
+                col = max(0, ds.width - 1)
+                for i in (1, ds.count):
+                    ds.read(i, window=Window(col, row, 1, 1))
+    except Exception as exc:  # a truncated file raises while opening or decoding
+        problem = f"{type(exc).__name__}: {exc}"
+    if problem:
+        raise ValueError(
+            f"check_master: {path} is not a valid master COG ({problem}). "
+            "Fix: delete the file and run the notebook again."
+        )

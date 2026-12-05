@@ -88,6 +88,20 @@ def boa_offset_for(processing_baseline) -> int:
         return 0
 
 
+def _resampling(categorical: bool, source_res: float, target_res: float):
+    """How a band is resampled onto the output grid: nearest for a class band; average for a reflectance band whose own
+    pixel is finer than the grid (a 10 m band onto a 20 m grid: each output pixel is the mean of the pixels it covers,
+    where a bilinear read of that ratio would sample 2 of every 4); bilinear for a band as fine as the grid or coarser.
+    """
+    from rasterio.enums import Resampling
+
+    if categorical:
+        return Resampling.nearest
+    if source_res < target_res * 0.999:
+        return Resampling.average
+    return Resampling.bilinear
+
+
 def stack_scene(
     band_paths: Dict[str, str],
     out_path: str,
@@ -100,8 +114,10 @@ def stack_scene(
     """Write one multi-band master COG from per-band files and return `out_path`.
 
     `band_paths` maps a band name to its file. The grid of `ref` (a 10 m band) is the output grid:
-    the other bands are resampled onto it, bilinear for reflectance and nearest for the bands in
-    `CATEGORICAL`. Band descriptions are the band names, in `bands` order.
+    the other bands are resampled onto it: nearest for the bands in `CATEGORICAL`, the mean of the covered
+    pixels (average) for a reflectance band finer than the grid, bilinear for any other. `ref` is `B04` for a 10 m
+    grid and `B11` (a native 20 m band) for a 20 m grid, which holds a quarter of the pixels and needs a quarter of
+    the memory below. Band descriptions are the band names, in `bands` order.
 
     With `mask_scl` (the default) and an SCL band among `bands`, the reflectance bands are set to nodata
     wherever SCL is in `SCL_MASKED`, at the native 10 m, before the file is written. SCL itself is
@@ -126,13 +142,13 @@ def stack_scene(
     (5490 x 5490, a 93 MB COG of smooth synthetic data): a peak of 678 MB with a 128 MB cache cap, 1045 MB
     uncapped, against 203 MB for an uncompressed intermediate on disk. A full tile has four times the pixels, so
     expect a per-task floor of very roughly 2.5 GB (an estimate, not a measurement; real imagery compresses
-    worse than the synthetic data). The result is pixel for pixel what an uncompressed intermediate gives: the
+    worse than the synthetic data). On the 20 m grid (`ref="B11"`) a full 10980 px tile is the same 5490 x 5490
+    grid: measured 626 MB peak, with the 10 m bands averaged in. The result is pixel for pixel what an uncompressed intermediate gives: the
     compression is lossless.
     """
     import contextlib
 
     import rasterio
-    from rasterio.enums import Resampling
     from rasterio.io import MemoryFile
     from rasterio.shutil import copy as rio_copy
     from rasterio.vrt import WarpedVRT
@@ -193,10 +209,10 @@ def stack_scene(
                             transform=profile["transform"],
                             width=width,
                             height=height,
-                            resampling=(
-                                Resampling.nearest
-                                if name in CATEGORICAL
-                                else Resampling.bilinear
+                            resampling=_resampling(
+                                name in CATEGORICAL,
+                                abs(src.transform.a),
+                                abs(profile["transform"].a),
                             ),
                             nodata=NODATA,
                             dtype=_DTYPE,

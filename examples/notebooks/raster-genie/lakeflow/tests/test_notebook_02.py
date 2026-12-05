@@ -177,6 +177,7 @@ def _stage_ns(**over):
         "S2_BANDS": S2_BANDS,
         "boa_offset_for": boa_offset_for,
         "stack_scene": stack_scene,
+        "STANDARD_REF": "B04",  # the notebook derives it from STANDARD_RES_M; B04 keeps these fixtures on a 10 m grid
         "check_master": check_master,
     }
     ns.update(over)
@@ -374,3 +375,41 @@ def test_the_standard_tier_stages_raw_bands_whichever_stage_function_it_uses():
         assert isinstance(flag, ast.Constant) and flag.value is False, ast.dump(node)[
             :200
         ]
+
+
+def test_the_reference_band_derives_from_standard_res_m_and_other_values_are_refused():
+    setup = _cell("STANDARD_REF = _REF_BANDS")
+    assert '_REF_BANDS = {10: "B04", 20: "B11"}' in setup
+    assert "STANDARD_REF = _REF_BANDS[STANDARD_RES_M]" in setup
+    assert "ref=STANDARD_REF" in _cell(
+        "def stage_scene"
+    ) and 'ref="B04"' not in "\n".join(_code())
+    for value, ref in ((20, "B11"), (10, "B04")):
+        ns = {"STANDARD_RES_M": value}
+        lines = [
+            ln
+            for ln in setup.splitlines()
+            if ln.startswith(("_REF_BANDS", "STANDARD_REF"))
+        ]
+        exec("\n".join(lines), ns)
+        assert ns["STANDARD_REF"] == ref
+    guard = setup[
+        setup.index("if STANDARD_RES_M not in") : setup.index("STANDARD_REF =")
+    ]
+    ns = {"STANDARD_RES_M": 15, "_REF_BANDS": {10: "B04", 20: "B11"}}
+    with pytest.raises(ValueError, match="Fix: set STANDARD_RES_M"):
+        exec(guard, ns)
+    cfg = "\n".join(
+        "".join(c["source"])
+        for c in json.loads((NB_DIR / "config_nb.ipynb").read_text())["cells"]
+        if c["cell_type"] == "code"
+    )
+    assert re.search(r"^STANDARD_RES_M = 20 +# ", cfg, re.M)
+
+
+def test_the_batch_prints_its_task_count_before_it_runs_and_checks_it_after():
+    stage = _cell("def stage_scene")
+    before = stage.index('scenes in {len(ready)} tasks")')
+    assert before < stage.index("one_task_per_row(ready_df, len(ready))")
+    assert "batch {b // BATCH + 1}/" in stage
+    assert "F.spark_partition_id()" in stage and "shared a task" in stage

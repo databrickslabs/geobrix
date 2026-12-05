@@ -215,7 +215,7 @@ def test_the_ledger_rows_are_only_for_cogs_that_passed_the_check(
 
 
 def test_progress_lines_come_every_ten_scenes_with_the_time_left(monkeypatch):
-    def quick(files_json, out, baseline, mask_scl=True, ref="B04"):
+    def quick(files_json, out, baseline, mask_scl=True, ref="B04", block_cache=None):
         return (out, 1, None, "/scratch")
 
     monkeypatch.setattr(scenes, "stage_scene", quick)
@@ -236,7 +236,7 @@ def test_progress_lines_come_every_ten_scenes_with_the_time_left(monkeypatch):
 
 
 def test_a_failure_outside_stage_scene_is_still_reported_per_scene(monkeypatch):
-    def boom(files_json, out, baseline, mask_scl=True, ref="B04"):
+    def boom(files_json, out, baseline, mask_scl=True, ref="B04", block_cache=None):
         if "bad" in out:
             raise RuntimeError("the worker thread broke")
         return (out, 1, None, None)
@@ -294,3 +294,134 @@ def test_the_bundle_stacks_the_enhanced_tier_on_the_driver_and_keeps_the_worker_
         fn = _function(src, name)
         assert "functools.partial(stage_scene" in fn and "driver_threads" not in fn
     assert "STACK_THREADS = scenes_module.DEFAULT_STACK_THREADS" in src
+
+
+# ---- stacking from local copies, with a driver-sized cache ----------------------------------------------------------------
+
+
+def _record_stack_scene(monkeypatch, tmp_path, fail=None):
+    """Wrap `scenes.stack_scene` to record the band paths and cache it was given, and whether the files existed."""
+    calls = []
+    real = scenes.stack_scene
+
+    def wrapper(files, out_path, **kw):
+        calls.append(
+            dict(
+                files=dict(files),
+                cache=kw.get("block_cache"),
+                existed=all(Path(p).exists() for p in files.values()),
+            )
+        )
+        if fail:
+            raise RuntimeError(fail)
+        return real(files, out_path, **kw)
+
+    monkeypatch.setattr(scenes, "stack_scene", wrapper)
+    return calls
+
+
+def test_the_driver_stacks_from_local_copies_and_removes_them(
+    tmp_path, roomy, monkeypatch
+):
+    local = tmp_path / "local_temp"
+    local.mkdir()
+    monkeypatch.setenv("GBX_LOCAL_TEMP_DIR", str(local))
+    calls = _record_stack_scene(monkeypatch, tmp_path)
+    jobs = [_job(tmp_path, "a", {(100, 100): 9}), _job(tmp_path, "b")]
+    volume_paths = {p for j in jobs for p in j["files"].values()}
+    done, failed, _ = stack_on_driver(jobs, 2)
+    assert failed == [] and len(done) == 2 and len(calls) == 2
+    for call in calls:
+        assert call["existed"]
+        for path in call["files"].values():
+            assert path not in volume_paths  # not the Volume paths ...
+            assert Path(path).parent == local  # ... local copies, under the local temp
+    assert list(local.iterdir()) == []  # the copies are gone
+    assert not any(
+        Path(p).exists() for p in volume_paths
+    )  # and so are the originals, after a good stack
+
+
+def test_the_local_copies_are_removed_when_the_stack_fails_and_the_originals_stay(
+    tmp_path, roomy, monkeypatch
+):
+    local = tmp_path / "local_temp"
+    local.mkdir()
+    monkeypatch.setenv("GBX_LOCAL_TEMP_DIR", str(local))
+    calls = _record_stack_scene(monkeypatch, tmp_path, fail="the warp broke")
+    job = _job(tmp_path, "x")
+    done, failed, _ = stack_on_driver([job], 1)
+    assert (
+        done == []
+        and failed[0][0] == job["asset_id"]
+        and "the warp broke" in failed[0][1]
+    )
+    assert calls and calls[0]["existed"]
+    assert list(local.iterdir()) == []
+    assert all(
+        Path(p).exists() for p in job["files"].values()
+    )  # the next run need not download again
+
+
+def test_a_copy_that_fails_leaves_no_local_file_and_the_other_scenes_go_on(
+    tmp_path, roomy, monkeypatch
+):
+    local = tmp_path / "local_temp"
+    local.mkdir()
+    monkeypatch.setenv("GBX_LOCAL_TEMP_DIR", str(local))
+    bad, good = _job(tmp_path, "bad"), _job(tmp_path, "good")
+    real_copy = scenes.copy_source_with_sidecars
+
+    def copy(src, dst, *a, **k):
+        if "bad" in src and src.endswith("B08.tif"):
+            raise OSError("the Volume read failed")
+        return real_copy(src, dst, *a, **k)
+
+    monkeypatch.setattr(scenes, "copy_source_with_sidecars", copy)
+    done, failed, _ = stack_on_driver([bad, good], 2)
+    assert [d["asset_id"] for d in done] == [good["asset_id"]]
+    assert failed == [(bad["asset_id"], "OSError: the Volume read failed")]
+    assert list(local.iterdir()) == []
+    assert all(Path(p).exists() for p in bad["files"].values())
+
+
+def test_the_driver_passes_the_larger_block_cache_and_the_worker_keeps_its_own(
+    tmp_path, roomy, monkeypatch
+):
+    from databricks.labs.gbx.pyrx.core.budget import (
+        block_cache_bytes,
+        streaming_cache_bytes,
+    )
+
+    calls = _record_stack_scene(monkeypatch, tmp_path)
+    stack_on_driver([_job(tmp_path, "a")], 1)
+    assert calls[0]["cache"] == streaming_cache_bytes(0, 0) == 128 * 1024 * 1024
+    assert calls[0]["cache"] > block_cache_bytes("auto")  # the worker's 4 MiB
+    # stage_scene on a worker passes no cache: stack_scene falls back to block_cache_bytes("auto")
+    worker = _job(tmp_path, "w")
+    stage_scene(json.dumps(worker["files"]), worker["out"], worker["baseline"])
+    assert calls[1]["cache"] is None
+
+
+def test_stack_scene_caps_the_block_cache_at_the_size_it_is_given(
+    tmp_path, roomy, monkeypatch
+):
+    from databricks.labs.gbx.pyrx import _env
+    from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
+
+    seen = []
+    real_cap = _env.capped_block_cache
+
+    def cap(max_bytes):
+        seen.append(max_bytes)
+        return real_cap(max_bytes)
+
+    monkeypatch.setattr(_env, "capped_block_cache", cap)
+    a, b = _job(tmp_path, "a"), _job(tmp_path, "b")
+    scenes.stack_scene(a["files"], a["out"], block_cache=77 * 1024 * 1024)
+    scenes.stack_scene(b["files"], b["out"])
+    assert seen == [77 * 1024 * 1024, block_cache_bytes("auto")]
+
+
+def test_the_default_is_four_threads_for_the_four_cpus_of_the_driver():
+    assert scenes.DEFAULT_STACK_THREADS == 4

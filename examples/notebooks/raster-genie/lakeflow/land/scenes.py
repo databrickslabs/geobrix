@@ -31,6 +31,11 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from databricks.labs.gbx.pyrx.core.compression import creation_opts
+from databricks.labs.gbx.pyrx.core.local_temp import (
+    copy_source_with_sidecars,
+    new_staged_local_file,
+    remove_staged,
+)
 
 #: Band order of every Sentinel-2 master COG: NIR (B08) is band 4, SWIR2 (B12) band 6 (1-based).
 S2_BANDS = ("B02", "B03", "B04", "B08", "B11", "B12", "SCL")
@@ -149,6 +154,7 @@ def stack_scene(
     boa_offset: int = 0,
     mask_scl: bool = True,
     stats: Optional[dict] = None,
+    block_cache: Optional[int] = None,
 ) -> str:
     """Write one multi-band master COG from per-band files and return `out_path`.
 
@@ -182,8 +188,10 @@ def stack_scene(
       about 2.5 GB for a full 10 m tile (an estimate); a Serverless worker crashes on that, so use it only for scenes
       that fit, such as the 20 m grid.
 
-    The block cache is capped for the whole call (`capped_block_cache(block_cache_bytes("auto"))`, at most 128 MiB); left
-    alone it is a share of the node's RAM, for every task on the worker. Both paths write the same pixels: the
+    The block cache is capped for the whole call (`capped_block_cache`) at `block_cache` bytes, by default
+    `block_cache_bytes("auto")`: 4 MiB on a Serverless worker, whose task may hold 1 GB. Left alone the cache is a share of
+    the node's RAM, for every task on the worker. The driver passes more (`stack_on_driver`): seven warped bands of a
+    512-row block row do not fit in 4 MiB, and the blocks are decoded again and again. Both paths write the same pixels: the
     compression is lossless. A dict passed as `stats` also gets `scratch`: the directory the disk path used, or
     `"memory"`.
     """
@@ -213,7 +221,9 @@ def stack_scene(
 
     # GDAL's block cache is one size for the process, by default a share of the node's RAM, and a Serverless task
     # may hold far less: cap it for the whole stack (the block-row reads and the COG copy), as the downloads do.
-    with capped_block_cache(block_cache_bytes("auto")):
+    with capped_block_cache(
+        block_cache_bytes("auto") if block_cache is None else int(block_cache)
+    ):
         part = out_path + ".part"
         work = None  # the scratch sub-directory of the disk path
         staged = cog = None  # the in-memory files of the memory path
@@ -676,13 +686,15 @@ def stage_scene(
     baseline,
     mask_scl: bool = True,
     ref: str = "B04",
+    block_cache: Optional[int] = None,
 ) -> tuple:
     """Runs on a worker, or in a driver thread (`stack_on_driver`): stack one scene's band files (a JSON object of band name to path) into its master COG, check the
     finished file, then delete the band files. Returns `(out_path, size, None, scratch)`, or `(out_path, None, error,
     scratch)` when anything fails (`scratch` is where `stack_scene` worked: a directory or `"memory"`, None if it did
     not get that far): one bad scene must not stop a batch. A file that fails the check is removed and its band files are
     kept, so the next run fetches the scene again. `ref` is the band whose grid the scene is stacked on (`B04` for 10 m,
-    `B11` for the 20 m Standard tier)."""
+    `B11` for the 20 m Standard tier). `block_cache` is `stack_scene`'s: None for a worker's default.
+    """
     stats: dict = {}
     try:
         files = json.loads(band_files_json)
@@ -694,6 +706,7 @@ def stage_scene(
             boa_offset=boa_offset_for(baseline),
             mask_scl=mask_scl,
             stats=stats,
+            block_cache=block_cache,
         )
         try:
             check_master(out_path)  # a short or corrupt file is not valid
@@ -715,7 +728,7 @@ def stage_scene(
 
 
 #: Scenes stacked at once on the driver (`stack_on_driver`).
-DEFAULT_STACK_THREADS = 3
+DEFAULT_STACK_THREADS = 4
 MAX_STACK_THREADS = 8
 
 
@@ -739,6 +752,16 @@ def band_files_by_item(rows: Iterable) -> Dict[str, Dict[str, str]]:
     return files
 
 
+def driver_block_cache_bytes() -> int:
+    """GDAL's block cache for a stack on the driver: the ceiling (128 MiB), which holds the seven warped bands of a block
+    row. `block_cache_bytes("none")` would not give it: it sizes for the runtime, and a Serverless driver is `serverless`
+    (4 MiB). The driver has gigabytes; the cap is process-wide, so the stacks in their threads share it.
+    """
+    from databricks.labs.gbx.pyrx.core.budget import streaming_cache_bytes
+
+    return streaming_cache_bytes(0, 0)
+
+
 def stack_on_driver(
     jobs: Sequence[dict],
     threads: int = DEFAULT_STACK_THREADS,
@@ -759,6 +782,10 @@ def stack_on_driver(
     Threads: the block-cache cap (`capped_block_cache`) is lock-protected and holds overlapping callers to the largest
     cap; `CPL_TMPDIR` is set through `rasterio.Env`, which keeps it thread-local in every thread but the main one, and
     these are pool threads; each stack makes its own scratch sub-directory. A thread holds no module state of its own.
+
+    Each thread first copies the scene's band files from the Volume to local disk (`copy_source_with_sidecars`, one
+    sequential pass each), stacks from the copies with a block cache of `driver_block_cache_bytes()`, and removes the copies
+    in a `finally`. The downloaded originals are deleted only when the COG passed its check.
     """
     threads = check_stack_threads(threads)
     n, finished, t0 = len(jobs), 0, time.time()
@@ -766,10 +793,34 @@ def stack_on_driver(
     failed: List[tuple] = []
     scratch: set = set()
 
+    cache = driver_block_cache_bytes()
+
     def run(job):
-        return stage_scene(
-            json.dumps(job["files"]), job["out"], job["baseline"], mask_scl, ref
-        )
+        # Copy the band files to this machine's disk first, in one sequential pass each: GDAL reading a cold Volume file a
+        # block at a time makes a round trip per read, and a warp reads every band many times over.
+        local: Dict[str, str] = {}
+        try:
+            for band, path in job["files"].items():
+                local[band] = new_staged_local_file(os.path.basename(path))
+                copy_source_with_sidecars(path, local[band])
+            result = stage_scene(
+                json.dumps(local),
+                job["out"],
+                job["baseline"],
+                mask_scl,
+                ref,
+                block_cache=cache,
+            )
+            if (
+                result[2] is None
+            ):  # stacked and checked: the downloaded originals are not needed
+                for path in job["files"].values():
+                    if os.path.exists(path):
+                        os.remove(path)
+            return result
+        finally:  # the local copies go, on success and on failure
+            for path in local.values():
+                remove_staged(path)
 
     with ThreadPoolExecutor(max_workers=threads) as pool:
         futures = {pool.submit(run, job): job for job in jobs}

@@ -140,7 +140,7 @@ def test_the_stack_threads_knob_lives_in_config():
         "".join(c["source"])
         for c in json.loads((NB_DIR / "config_nb.ipynb").read_text())["cells"]
     )
-    assert re.search(r"^STACK_THREADS = 3\s+#.*driver", config, re.M)
+    assert re.search(r"^STACK_THREADS = 4\s+#.*driver", config, re.M)
 
 
 def test_landing_selection_comes_from_the_tested_helper_and_the_scratch_table_is_always_dropped():

@@ -180,7 +180,7 @@ def test_stage_scene_takes_the_grid_band_of_the_standard_tier(monkeypatch):
 
     seen = {}
 
-    def fake_stack(files, out, bands, ref, boa_offset, mask_scl, stats):
+    def fake_stack(files, out, bands, ref, boa_offset, mask_scl, stats, block_cache=None):
         seen.update(ref=ref, mask=mask_scl)
         raise RuntimeError("stop")
 

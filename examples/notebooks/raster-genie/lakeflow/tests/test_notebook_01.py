@@ -96,3 +96,62 @@ def test_no_genie_space_id_in_any_output():
     for i, cell in enumerate(nb["cells"], 1):
         for out in cell.get("outputs", []):
             assert not ids.search(json.dumps(out)), f"cell {i} output holds a Genie space id"
+
+
+def _nb01_markdown():
+    nb = json.loads((NB_DIR / "01_smokehouse_creek.ipynb").read_text())
+    return ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "markdown"]
+
+
+def test_the_burn_mosaic_takes_the_mean_in_overlaps_through_a_lateral_view():
+    burn = _nb01("BURN_SEVERITY = ")
+    mosaic = burn[burn.index('BURN_SEVERITY = """') : burn.index("BURN_CTES = ")]
+    assert "gbx_rst_merge(collect_list(__TILE__))" in mosaic  # the union grid
+    assert "gbx_rst_align_to(x, g.u)" in mosaic
+    assert "LATERAL VIEW explode(g.ts) e AS x" in mosaic
+    assert "gbx_rst_combineavg(collect_list(a))" in mosaic
+    # UC and SQL rule: no gbx_ function is called on a lambda variable inside transform(...)
+    assert not re.search(r"\btransform\([^;]*gbx_", burn)
+    # the severity classes come from the mean, so the classify step reads the mean tile
+    assert "gbx_rst_mapalgebra(array(m)" in mosaic
+
+
+def test_the_last_wins_rule_is_kept_only_for_the_comparison():
+    burn = _nb01("BURN_SEVERITY = ")
+    last = burn[burn.index('BURN_LAST = """') : burn.index("_BURN_AREA = ")]
+    assert "severity_last" in last and "gbx_rst_merge(collect_list(" in last
+    assert "BURN_LAST" not in burn[: burn.index('BURN_LAST = """')]
+    # the saved table and the map read the mean result, never the last-wins CTE
+    assert 'BURN_CTES = BURN_HEAD + BURN_SEVERITY.replace("__TILE__", "tile")' in burn
+    assert "BURN_LAST" not in burn[burn.index("burn_params = dict(") :]
+    assert "finalize_delta(\n        spark.sql(BURN_CTES.format(" in burn
+    assert "BURN_CTES" in _nb01(
+        "severity_row = spark.sql("
+    ) and "BURN_LAST" not in _nb01("severity_row = spark.sql(")
+
+
+def test_a_cell_prints_both_rules_and_their_difference():
+    cell = _nb01("last_wins = spark.sql(")
+    assert "BURN_LAST" in cell and "BURN_AREA_LAST" in cell
+    assert "difference_acres" in cell and "difference_pct" in cell
+    assert "acres_mean" in cell and "acres_last_wins" in cell
+    assert "print(" in cell and "overlap_rule.display()" in cell
+    assert not re.search(
+        r"\d,\d{3} acres", cell
+    )  # the measured numbers come from the run, not the cell
+
+
+def test_the_notebook_and_readme_no_longer_say_the_overlap_effect_is_unmeasured():
+    text = "\n".join(
+        _nb01_markdown()
+        + _cells("01_smokehouse_creek.ipynb")
+        + [(NB_DIR / "README.md").read_text()]
+    )
+    assert "not been measured" not in text
+    assert "Averaging overlapping tiles is planned" not in text
+    narrative = "\n".join(_nb01_markdown())
+    assert "takes the mean of the tiles' offset dNBR" in narrative
+    assert "prints how far the totals move" in narrative
+    readme = (NB_DIR / "README.md").read_text()
+    assert "takes the mean of their dNBR" in readme and "last-tile-wins" in readme
+    assert not re.search(r"\b(phase|ruling|wave|FLAG|GAP|TODO)\b", narrative)

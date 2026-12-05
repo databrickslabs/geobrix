@@ -59,7 +59,8 @@ One SQL statement turns a pre-fire and a post-fire scene of each tile into dNBR 
 - **Pair** each tile's pre and post scene, on the same relative orbit where possible.
 - **Index** each read with `gbx_rst_nbr`, then **difference** the pair with `gbx_rst_mapalgebra`.
 - **Offset** each tile's dNBR by the mean dNBR of its unburned reference ring, the band 1 to 5 km outside the perimeter.
-- **Classify** into five classes, **merge** the tiles with `gbx_rst_merge`, and **count** the pixels per class with `gbx_rst_histogram`.
+- **Mosaic** the tiles: `gbx_rst_merge` gives the union grid, `gbx_rst_align_to` puts each tile on it, and `gbx_rst_combineavg` takes the mean where tiles overlap.
+- **Classify** the mean into five classes, and **count** the pixels per class with `gbx_rst_histogram`.
 
 The answer is saved as `burn_severity_summary`. WorldPop gives the people inside the perimeter, as the pixel mean times the count of valid pixels.
 
@@ -96,7 +97,7 @@ These numbers come from one run. Read them with these points in mind:
 
 - **Winter grass and brush.** The classes follow a table written for forest burns. A grass fire changes NBR far less than a forest fire, so most of this fire falls in the lower classes. The classes say more about relative severity than about absolute fuel loss.
 - **The offset.** The ring offset removes the background difference between scene pairs. It cannot say which pair is nearer the truth, and it is only as good as the ring is unburned.
-- **Overlapping tiles.** Where Sentinel-2 tiles overlap, a result depends on which tile's pixels win the merge. `gbx_rst_merge` applies a fixed order, and the last tile in that order wins. For Hutchinson County, an independent check of the area at moderate-low or worse gives two results. It finds 3,841 acres with the tile that wins the merge, and 3,010 acres with the other tile. The effect on the perimeter totals has not been measured.
+- **Overlapping tiles.** Where Sentinel-2 tiles overlap, the notebook's mosaic takes the mean of their dNBR. It prints the difference against the last-tile-wins rule. `gbx_rst_merge` alone applies a fixed order, and the last tile in that order wins. For Hutchinson County, an independent check of the area at moderate-low or worse gives two results with that rule. It finds 3,841 acres with the tile that wins the merge, and 3,010 acres with the other tile.
 - **Population coverage.** The population row of `coverage` shows a valid percent below 1%. WorldPop's constrained grid is nodata wherever nobody lives, so most pixels of a rural window hold no value.
 
 ---
@@ -158,7 +159,7 @@ Planetary Computer Sentinel-2 L2A (StacClient)         →  s2_scene_assets, ban
         ▼  FILE EXTERNAL column, nothing copied
 rasters  ──▶  coverage (view)
         │
-        ▼  gbx_rst_fromfile → gbx_rst_nbr → gbx_rst_mapalgebra → gbx_rst_merge → gbx_rst_histogram
+        ▼  gbx_rst_fromfile → gbx_rst_nbr → gbx_rst_mapalgebra → gbx_rst_merge / align_to / combineavg → gbx_rst_histogram
 burn_severity_summary  +  people inside the perimeter
         │
         ├─▶ severity map (vizx.plot_tile)
@@ -170,7 +171,7 @@ burn_severity_summary  +  people inside the perimeter
 ## Key GeoBrix functions shown
 
 - **[`gbx_rst_fromfile`](../api/uc-functions#read-a-window-of-a-raster-file)** reads a window of a COG in a FILE column, clipped to a geometry and read at a chosen resolution.
-- **`gbx_rst_nbr`, `gbx_rst_mapalgebra`, `gbx_rst_merge`, `gbx_rst_histogram`, `gbx_rst_avg` and `gbx_rst_pixelcount`** are [RasterX functions](../api/raster-functions). They build and count the severity classes and the population.
+- **`gbx_rst_nbr`, `gbx_rst_mapalgebra`, `gbx_rst_merge`, `gbx_rst_align_to`, `gbx_rst_combineavg`, `gbx_rst_histogram`, `gbx_rst_avg` and `gbx_rst_pixelcount`** are [RasterX functions](../api/raster-functions). They build and count the severity classes and the population.
 - **[`StacClient`](../api/stac)** searches Planetary Computer and downloads windowed band files.
 - **[`FirePerimeterDownloader`](../sample-data/fire-perimeter-downloader)** and **[`WorldPopDownloader`](../sample-data/worldpop-downloader)** fetch the perimeter and the population grid.
 - **[`databricks.labs.gbx.genie`](../api/genie)** builds a Genie space from tables, functions, instructions and example SQL, and asks it a question.

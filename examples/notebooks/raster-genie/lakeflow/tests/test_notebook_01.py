@@ -36,14 +36,14 @@ def test_comment_table_escapes_single_quotes_and_backslashes():
 
 
 def test_a_rebuilt_master_rebuilds_what_is_derived_from_it():
-    stack = _nb01('step("stack the master COGs")')
+    stack = _nb01('step("Stacking the master COGs"')
     assert "rebuilt.append(asset_id)" in stack
     assert "rasters_stale = bool(rebuilt)" in stack
     assert "DROP TABLE IF EXISTS burn_severity_summary" in stack
     assert (
         "are rebuilt from the new files" in stack
     )  # the cascade is printed, with its reason
-    land = _nb01('step("land the COGs as a FILE table")')
+    land = _nb01('step("Landing the COGs as a FILE table"')
     assert re.search(
         r"if FORCE_REBUILD or rasters_stale or not spark.catalog.tableExists\(RASTERS\):",
         land,
@@ -66,7 +66,7 @@ def test_config_ships_no_space_ids_and_no_host():
 
 
 def test_the_agent_cell_prints_titles_and_strips_links():
-    cell = _nb01('step("Genie Agent")')
+    cell = _nb01('step("Asking the Genie Agent"')
     assert "space_title" in cell and "plain(" in cell
     assert "how many people live inside the fire perimeter" in cell
     cells = json.loads((NB_DIR / "01_smokehouse_creek.ipynb").read_text())["cells"]
@@ -83,7 +83,7 @@ def test_the_agent_cell_prints_titles_and_strips_links():
 
 
 def test_the_stack_version_check_is_the_tested_helper():
-    stack = _nb01('step("stack the master COGs")')
+    stack = _nb01('step("Stacking the master COGs"')
     assert "table_stack_version(spark, RASTERS)" in stack
     assert "def table_stack_version" not in stack  # one copy, in lakeflow/land/scenes.py
     assert "table_stack_version" in _nb01("from land.scenes import")

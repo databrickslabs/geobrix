@@ -121,9 +121,13 @@ def stack_scene(
     of the overview levels (uncompressed, a third of the scene's size); `OVERVIEW_TMPDIR` puts it in `/vsimem` too.
     The price is memory: a task holds the compressed intermediate, the COG and that overview file at once (about
     twice the COG's size plus a third of the uncompressed scene), plus the block-row buffers and GDAL's block cache.
-    Measured on a quarter-size tile (5490 x 5490, 93 MB COG): 475 MB more peak memory than an uncompressed
-    intermediate on disk, with GDAL's cache capped. The result is pixel for pixel what an uncompressed
-    intermediate gives: the compression is lossless.
+    The cache is capped for the whole call (`capped_block_cache(block_cache_bytes("auto"))`, at most 128 MiB); left
+    alone it is a share of the node's RAM, for every task on the worker. Measured on a quarter-size tile
+    (5490 x 5490, a 93 MB COG of smooth synthetic data): a peak of 678 MB with a 128 MB cache cap, 1045 MB
+    uncapped, against 203 MB for an uncompressed intermediate on disk. A full tile has four times the pixels, so
+    expect a per-task floor of very roughly 2.5 GB (an estimate, not a measurement; real imagery compresses
+    worse than the synthetic data). The result is pixel for pixel what an uncompressed intermediate gives: the
+    compression is lossless.
     """
     import contextlib
 
@@ -133,6 +137,9 @@ def stack_scene(
     from rasterio.shutil import copy as rio_copy
     from rasterio.vrt import WarpedVRT
     from rasterio.windows import Window
+
+    from databricks.labs.gbx.pyrx._env import capped_block_cache
+    from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
 
     bands = tuple(bands)
     missing = [b for b in bands if b not in band_paths]
@@ -147,110 +154,115 @@ def stack_scene(
             "Fix: pass a reference band that is in bands."
         )
 
-    staged = MemoryFile()  # the lossless intermediate, in memory
-    cog = MemoryFile()  # the finished COG, in memory
-    part = out_path + ".part"
-    try:
-        with rasterio.open(band_paths[ref]) as r:
-            profile = dict(
-                driver="GTiff",
-                width=r.width,
-                height=r.height,
-                count=len(bands),
-                dtype=_DTYPE,
-                crs=r.crs,
-                transform=r.transform,
-                nodata=NODATA,
-                tiled=True,
-                blockxsize=BLOCKSIZE,
-                blockysize=BLOCKSIZE,
-                BIGTIFF="IF_SAFER",
-                **creation_opts(_DTYPE, compress="auto", driver="GTiff"),
-            )
-            height, width = r.height, r.width
-
-        masking = mask_scl and "SCL" in bands
-        data_px = masked_px = 0
-        with contextlib.ExitStack() as stack:
-            dst = stack.enter_context(staged.open(**profile))
-            vrts = {}
-            for name in bands:
-                src = stack.enter_context(rasterio.open(band_paths[name]))
-                vrts[name] = stack.enter_context(
-                    WarpedVRT(
-                        src,
-                        crs=profile["crs"],
-                        transform=profile["transform"],
-                        width=width,
-                        height=height,
-                        resampling=(
-                            Resampling.nearest
-                            if name in CATEGORICAL
-                            else Resampling.bilinear
-                        ),
-                        nodata=NODATA,
-                        dtype=_DTYPE,
-                    )
-                )
-            # One block row at a time: memory stays bounded for a full scene.
-            for row in range(0, height, BLOCKSIZE):
-                win = Window(0, row, width, min(BLOCKSIZE, height - row))
-                bad = None
-                if masking:
-                    scl = vrts["SCL"].read(1, window=win)
-                    bad = np.isin(scl, SCL_MASKED)
-                    data_px += int((scl != NODATA).sum())
-                    masked_px += int((bad & (scl != NODATA)).sum())
-                for i, name in enumerate(bands, start=1):
-                    categorical = name in CATEGORICAL
-                    data = vrts[name].read(1, window=win)
-                    offset = 0 if categorical else int(boa_offset)
-                    if offset:
-                        valid = data != NODATA
-                        shifted = np.maximum(data.astype("int32") - offset, 1)
-                        data = np.where(valid, shifted, NODATA).astype(_DTYPE)
-                    if bad is not None and not categorical:
-                        data = np.where(bad, NODATA, data).astype(_DTYPE)
-                    dst.write(data, i, window=win)
-            for i, name in enumerate(bands, start=1):
-                dst.set_band_description(i, name)
-            dst.update_tags(**{STACK_VERSION_TAG: str(STACK_VERSION)})
-        if stats is not None:
-            stats.update(
-                data_px=data_px,
-                masked_px=masked_px,
-                masked_pct=round(100.0 * masked_px / data_px, 2) if data_px else 0.0,
-            )
-
-        opts = creation_opts(_DTYPE, compress="auto", driver="COG")
+    # GDAL's block cache is one size for the process, by default a share of the node's RAM, and a Serverless task
+    # may hold far less: cap it for the whole stack (the block-row reads and the COG copy), as the downloads do.
+    with capped_block_cache(block_cache_bytes("auto")):
+        staged = MemoryFile()  # the lossless intermediate, in memory
+        cog = MemoryFile()  # the finished COG, in memory
+        part = out_path + ".part"
         try:
-            # The COG driver writes its overviews to a temporary file of its own in CPL_TMPDIR (see OVERVIEW_TMPDIR).
-            with rasterio.Env(CPL_TMPDIR=OVERVIEW_TMPDIR):
-                rio_copy(
-                    staged.name,
-                    cog.name,
-                    driver="COG",
-                    blocksize=BLOCKSIZE,
-                    overview_resampling="AVERAGE",
-                    overview_count=len(OVERVIEW_LEVELS),
-                    bigtiff="IF_SAFER",
-                    **opts,
+            with rasterio.open(band_paths[ref]) as r:
+                profile = dict(
+                    driver="GTiff",
+                    width=r.width,
+                    height=r.height,
+                    count=len(bands),
+                    dtype=_DTYPE,
+                    crs=r.crs,
+                    transform=r.transform,
+                    nodata=NODATA,
+                    tiled=True,
+                    blockxsize=BLOCKSIZE,
+                    blockysize=BLOCKSIZE,
+                    BIGTIFF="IF_SAFER",
+                    **creation_opts(_DTYPE, compress="auto", driver="GTiff"),
                 )
+                height, width = r.height, r.width
+
+            masking = mask_scl and "SCL" in bands
+            data_px = masked_px = 0
+            with contextlib.ExitStack() as stack:
+                dst = stack.enter_context(staged.open(**profile))
+                vrts = {}
+                for name in bands:
+                    src = stack.enter_context(rasterio.open(band_paths[name]))
+                    vrts[name] = stack.enter_context(
+                        WarpedVRT(
+                            src,
+                            crs=profile["crs"],
+                            transform=profile["transform"],
+                            width=width,
+                            height=height,
+                            resampling=(
+                                Resampling.nearest
+                                if name in CATEGORICAL
+                                else Resampling.bilinear
+                            ),
+                            nodata=NODATA,
+                            dtype=_DTYPE,
+                        )
+                    )
+                # One block row at a time: memory stays bounded for a full scene.
+                for row in range(0, height, BLOCKSIZE):
+                    win = Window(0, row, width, min(BLOCKSIZE, height - row))
+                    bad = None
+                    if masking:
+                        scl = vrts["SCL"].read(1, window=win)
+                        bad = np.isin(scl, SCL_MASKED)
+                        data_px += int((scl != NODATA).sum())
+                        masked_px += int((bad & (scl != NODATA)).sum())
+                    for i, name in enumerate(bands, start=1):
+                        categorical = name in CATEGORICAL
+                        data = vrts[name].read(1, window=win)
+                        offset = 0 if categorical else int(boa_offset)
+                        if offset:
+                            valid = data != NODATA
+                            shifted = np.maximum(data.astype("int32") - offset, 1)
+                            data = np.where(valid, shifted, NODATA).astype(_DTYPE)
+                        if bad is not None and not categorical:
+                            data = np.where(bad, NODATA, data).astype(_DTYPE)
+                        dst.write(data, i, window=win)
+                for i, name in enumerate(bands, start=1):
+                    dst.set_band_description(i, name)
+                dst.update_tags(**{STACK_VERSION_TAG: str(STACK_VERSION)})
+            if stats is not None:
+                stats.update(
+                    data_px=data_px,
+                    masked_px=masked_px,
+                    masked_pct=(
+                        round(100.0 * masked_px / data_px, 2) if data_px else 0.0
+                    ),
+                )
+
+            opts = creation_opts(_DTYPE, compress="auto", driver="COG")
+            try:
+                # The COG driver writes its overviews to a temporary file of its own in CPL_TMPDIR (see OVERVIEW_TMPDIR).
+                with rasterio.Env(CPL_TMPDIR=OVERVIEW_TMPDIR):
+                    rio_copy(
+                        staged.name,
+                        cog.name,
+                        driver="COG",
+                        blocksize=BLOCKSIZE,
+                        overview_resampling="AVERAGE",
+                        overview_count=len(OVERVIEW_LEVELS),
+                        bigtiff="IF_SAFER",
+                        **opts,
+                    )
+            finally:
+                staged.close()  # the intermediate is not needed once the COG exists
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            # A Volume is FUSE: write whole and sequentially, then publish by rename.
+            buf = cog.getbuffer()  # a view of the in-memory file: no second copy
+            with open(part, "wb") as fh:
+                for off in range(0, len(buf), _WRITE_CHUNK):
+                    fh.write(buf[off : off + _WRITE_CHUNK])
+            del buf
+            os.replace(part, out_path)
         finally:
-            staged.close()  # the intermediate is not needed once the COG exists
-        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-        # A Volume is FUSE: write whole and sequentially, then publish by rename.
-        buf = cog.getbuffer()  # a view of the in-memory file: no second copy
-        with open(part, "wb") as fh:
-            for off in range(0, len(buf), _WRITE_CHUNK):
-                fh.write(buf[off : off + _WRITE_CHUNK])
-        del buf
-        os.replace(part, out_path)
-    finally:
-        staged.close()
-        cog.close()
-        if os.path.exists(part):
-            os.remove(part)  # a write that failed half way leaves nothing behind
+            staged.close()
+            cog.close()
+            if os.path.exists(part):
+                os.remove(part)  # a write that failed half way leaves nothing behind
     return out_path
 
 

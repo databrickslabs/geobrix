@@ -301,3 +301,47 @@ def test_a_failed_run_leaves_no_part_file_and_no_scratch(
     monkeypatch.setattr(scenes.os, "replace", real_replace)
     assert not out.exists() and not os.path.exists(str(out) + ".part")
     assert list(scratch.rglob("*")) == []
+
+
+def test_stack_scene_runs_inside_the_capped_block_cache(tmp_path, monkeypatch):
+    """The whole stack, the block-row reads and the COG copy, runs with GDAL's block cache capped at
+    `block_cache_bytes("auto")`, and the size in force before is back afterwards."""
+    import rasterio.shutil
+    from rasterio.env import get_gdal_config
+
+    from databricks.labs.gbx.pyrx import _env
+    from databricks.labs.gbx.pyrx.core.budget import block_cache_bytes
+
+    events = []
+    real_cap = _env.capped_block_cache
+
+    def recording_cap(max_bytes):
+        class _Ctx:
+            def __enter__(self):
+                events.append(("enter", max_bytes))
+                self._inner = real_cap(max_bytes)
+                self._inner.__enter__()
+
+            def __exit__(self, *exc):
+                self._inner.__exit__(*exc)
+                events.append(("exit", None))
+
+        return _Ctx()
+
+    real_copy = rasterio.shutil.copy
+
+    def copy_in_cache(*args, **kw):
+        events.append(("copy", get_gdal_config("GDAL_CACHEMAX")))
+        return real_copy(*args, **kw)
+
+    monkeypatch.setattr(_env, "capped_block_cache", recording_cap)
+    monkeypatch.setattr(rasterio.shutil, "copy", copy_in_cache)
+    before = get_gdal_config("GDAL_CACHEMAX")
+    paths = _scene_with_scl(tmp_path, {(100, 100): 9})
+    stack_scene(paths, str(tmp_path / "out.tif"))
+    cap = block_cache_bytes("auto")
+    assert [e[0] for e in events] == ["enter", "copy", "exit"]
+    assert events[0][1] == cap
+    assert events[1][1] == min(before, cap)  # the copy ran under the cap
+    assert get_gdal_config("GDAL_CACHEMAX") == before  # and the size found is put back
+    assert cap <= 128 * 1024 * 1024

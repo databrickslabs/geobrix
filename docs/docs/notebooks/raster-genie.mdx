@@ -4,51 +4,190 @@ title: Raster Genie — Smokehouse Creek Fire
 sidebar_label: Raster Genie
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Raster Genie — Raster in FILE Columns, Queried in SQL and Asked in Plain English
 
 An end-to-end example that lands Cloud Optimized GeoTIFFs (COGs) in **FILE** columns and queries them with the `gbx_rst_*` functions in plain SQL. It then asks a **Genie Agent** the same questions in plain English.
 
-The notebook works one event: the **2024 Smokehouse Creek fire** in the Texas Panhandle. It answers three questions from Sentinel-2 and WorldPop rasters: how much land burned, how severe it was, and how many people live there.
+The series starts with one event: the **2024 Smokehouse Creek fire** in the Texas Panhandle. It answers three questions from Sentinel-2 and WorldPop rasters: how much land burned, how severe it was, and how many people live there. It then grows to all of Texas. A **Standard** tier covers the state, and an **Enhanced** tier covers three focus areas. The agents answer questions across both.
 
-It takes the data through five steps:
-
-1. **Land** the incident perimeter, the counties it touches, Sentinel-2 scenes from before and after the fire, and WorldPop population.
-2. **Stack** each Sentinel-2 scene into one seven-band master COG, and register every COG in a `rasters` table through a `FILE EXTERNAL` column. Nothing is copied.
-3. **Query** burn severity in SQL. `gbx_rst_fromfile` reads only the COG blocks the perimeter needs. `gbx_rst_nbr` and `gbx_rst_mapalgebra` build the burn index. `gbx_rst_histogram` counts the severity classes.
-4. **Map** the severity classes over an Esri basemap.
-5. **Ask** two Genie Agents the same question and compare the SQL each one wrote and the time each one took.
+The example comes in two flavors. One is a **Lakeflow bundle** that runs the whole flow as a job and seeds both agents. The other is the **notebook series**, which walks through each step and the GeoBrix functions behind it. For the Genie and FILE-column concepts see [Raster in Genie and SQL warehouses](../api/raster-in-genie).
 
 ![Raster is ready for Genie and SQL warehouses: sources, master COGs, the FILE table, GeoBrix Unity Catalog functions and the Genie Agent](../../../resources/images/diagrams/raster-genie/raster-genie-architecture-light.png)
 
-:::tip View on GitHub
-**[examples/notebooks/raster-genie](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/raster-genie)** — open the series from a Git folder, or download the whole folder, and import `config_nb.ipynb` and `01_smokehouse_creek.ipynb` into your Databricks workspace to run.
-:::
-
-`genie/seed_agent.py` creates two Genie Agents for the example. The live agent, below, answers from the four tables and composes the GeoBrix Unity Catalog raster functions itself, starting from `gbx_rst_fromfile` on the `rasters` FILE table.
-
-![The live Raster Genie Agent in a Databricks workspace. Its 28 sources are the aois, coverage, rasters and s2_scene_assets tables and the GeoBrix Unity Catalog raster functions. They include gbx_rst_fromfile, gbx_rst_avg, gbx_rst_nbr and gbx_rst_histogram. Below the question box, it suggests questions about the raster assets, the coverage table and the named areas.](../../../resources/images/screenshots/raster-genie/genie-agent-live.png)
-
-:::info Runs on Serverless by default
-`config_nb` installs the `geobrix[stac,vizx,databricks]` env6 wheel, so the notebook runs on **Serverless environment 6** with no JAR. The `gbx_rst_*` functions run in the session at the Python level. The same calls run in Unity Catalog once the GeoBrix Unity Catalog functions are installed. See [Query FILE columns from Unity Catalog](../readers/file#query-file-columns-from-unity-catalog), [Choose an install path](../installation#choose-an-install-path) and [Surfaces & Levels](../api/execution-tiers).
+:::note Minimum GeoBrix version
+Notebook 05 and the bundle use `gbx.uc.genie_surface`, which is new in GeoBrix 0.6.1. Notebooks 01 to 04 run on 0.6.0.
 :::
 
 :::note Data sources
-Sentinel-2 L2A comes from Microsoft Planetary Computer through [`StacClient`](../api/stac). The incident perimeter comes from NIFC WFIGS through [`FirePerimeterDownloader`](../sample-data/fire-perimeter-downloader). Population comes from WorldPop through [`WorldPopDownloader`](../sample-data/worldpop-downloader). County and state boundaries come from the US Census TIGER cartographic files. The notebook fetches all of them over HTTPS, so it runs online only.
+Sentinel-2 L2A comes from Microsoft Planetary Computer through [`StacClient`](../api/stac). The incident perimeter comes from NIFC WFIGS through [`FirePerimeterDownloader`](../sample-data/fire-perimeter-downloader). Population comes from WorldPop through [`WorldPopDownloader`](../sample-data/worldpop-downloader). County and state boundaries come from the US Census TIGER cartographic files. The notebooks fetch all of them over HTTPS, so they run online only.
+:::
+
+<Tabs groupId="raster-genie-flavor" queryString="flavor">
+<TabItem value="lakeflow" label="Lakeflow SDP" default>
+
+## Lakeflow bundle {#lakeflow}
+
+A [Databricks Asset Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/) that runs the series as one [Lakeflow job](https://docs.databricks.com/aws/en/jobs/). The job holds a [Lakeflow Declarative Pipeline](https://docs.databricks.com/aws/en/dlt/) (SDP) for the catalog tables. Serverless tasks stage the data and seed the agents. It runs at the Python level, with no JAR.
+
+This is the scheduled counterpart to the notebook series (see the other tab). It stages the same Sentinel-2, elevation, land-cover and population data for Texas. It lands every master COG in a `rasters` table with a FILE column, builds the catalog tables over it, and seeds two Genie Agents.
+
+:::tip View on GitHub
+**[examples/notebooks/raster-genie/lakeflow](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/raster-genie/lakeflow)**: the bundle, the pipeline transformations, the task scripts and the validation notebook. See its [README](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/raster-genie/lakeflow/README.md) for the prerequisites and the notebook cells each module mirrors.
+:::
+
+:::info Runs on Serverless
+Lakeflow pipelines run DBR 19 on the `PREVIEW` channel, and the bundle uses the `+env6` wheel. The wheel must hold `gbx.uc.genie_surface`, so use GeoBrix 0.6.1 or newer. To fall back to the `CURRENT` channel (DBR 18), set `pipeline_channel=CURRENT`, point `gbx_wheel` at the `+env5` wheel and set the job `environment_version` to 5. The wheel and the runtime must agree: the other family's wheel refuses to import. Stage the wheel with the steps on the [installation page](../installation). See [Surfaces & Levels](../api/execution-tiers).
+:::
+
+### How it works {#lf-how}
+
+The job `raster_genie_lf_job` runs four tasks in order: `land`, `pipeline`, `genie`, `validate`.
+
+1. **Land** stages the inputs to a Volume and records every master COG in the `downloads` table.
+   - It writes the reference files the pipeline reads: counties, the state outline, the fire perimeter, wells and block groups.
+   - It lands each master COG as a row of `rasters`, with `gbx_file_write`, merged by `asset_id`.
+   - It writes `s2_scene_assets`, the scenes chosen for the fire.
+2. **Pipeline** runs the SDP, which has five materialized views.
+   - `aois`, `wells` and `population_bg` read the files that land staged.
+   - `coverage` joins the `rasters` footprints to `aois`.
+   - `index_summary` reads each Enhanced scene's FILE. It keeps the mean and the 10th and 90th percentiles of NDVI, SAVI and NBR over each focus area.
+   - No view stores the FILE column.
+3. **Genie** writes the seven surface functions over `rasters`.
+   - When `burn_severity_summary` is missing, it creates the `burn_severity` function and saves its answer as that table.
+   - It seeds the live and the precomputed Genie Agent.
+   - It asks the live agent one cheap question of each function family, so the first timed answer is not a cold start. A failed warm-up question prints a warning. The task fails only when every warm-up fails.
+4. **Validate** checks the run. It prints one table of PASS and FAIL lines.
+   - Every table has rows, and `coverage` holds both tiers.
+   - The index means are in range.
+   - The seven functions and both agents exist, and the tables of the precomputed agent have rows.
+   - One surface call returns rows.
+
+The agents carry the schema in their titles, `Texas raster (live) - <schema>` and `Texas raster (precomputed) - <schema>`. The bundle never replaces the agents of the notebook series.
+
+### Stage once, reuse the notebook Volume {#lf-staging}
+
+A first run that stages from nothing takes hours. It fetches about 360 Standard scenes and several hundred Enhanced scenes.
+
+To reuse the files the notebook series staged, set `raw_dir` to its folder. Land then adopts every master COG that is already on the Volume and passes its checks. It downloads nothing for them. It records them in the `downloads` table and lands them.
+
+A master COG passes when it is a whole file, has the current stack version, and has the pixel size of its tier. That size is `standard_res_m` for Standard and 10 m for Enhanced and the fire. A file that fails a check is stacked again. A scene that fails is listed and left out of the ledger. The task raises after every stage has landed what it could, and a second run fetches only the failed scenes.
+
+### Deploy and run {#lf-deploy}
+
+**Prerequisites**
+
+- A Unity Catalog catalog, `geospatial_docs` by default. Land creates the schema and, when `raw_dir` is empty, a Volume named `data`.
+- The GeoBrix functions in the `uc_schema` of the catalog, `geobrix_uc` by default. Install them with `gbx.uc.install`. The agents call them.
+- The `+env6` wheel on a Volume, set as `gbx_wheel`.
+- A SQL warehouse for the agents. Set `warehouse_id`, or leave it empty to take a Serverless one.
+- Network access. Land fetches Sentinel-2, elevation, land cover, population, wells and census files over HTTPS.
+
+**Steps**
+
+1. Stage the env6 wheel on a Volume and set `gbx_wheel`.
+2. Copy `databricks.override.yml.example` to `databricks.override.yml`. The file is git-ignored.
+3. Fill in your CLI profile, catalog, wheel, `raw_dir` and `warehouse_id`.
+4. Validate and deploy, then run the job. The schedule is paused.
+
+```bash
+databricks bundle validate
+databricks bundle deploy
+databricks bundle run raster_genie_lf_job
+```
+
+Or use the runner. It validates, plans, deploys, runs and checks the pipeline's tables:
+
+```bash
+gbx:test:sdp --bundle raster_genie_lf --profile <profile> --wheel <path to the env6 wheel> --warehouse-id <id> --timeout-min 600
+```
+
+Only one deploy at a time may target a schema. The pipeline needs its schema to exist. Land creates it, so on a fresh workspace where the pipeline deploys first, run `CREATE SCHEMA <catalog>.<schema>` once.
+
+### Variables {#lf-variables}
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `catalog`, `schema`, `volume` | `geospatial_docs`, `raster_genie_lf`, `data` | Where the tables and the staged files go |
+| `raw_dir` | empty | The staged files. Empty is `<volume>/raster-genie`. |
+| `uc_schema` | `geobrix_uc` | The schema of the GeoBrix Unity Catalog functions |
+| `standard_year`, `quarters` | `2024`, `Q1,Q2,Q3,Q4` | The year and the quarters of the Standard tier |
+| `standard_res_m` | `20` | The pixel size of a Standard scene: 20, or 10 for full resolution |
+| `enhanced_years`, `enhanced_cadence` | `2023,2024`, `monthly` | The years of the Enhanced tier. `monthly` takes the clearest scene of each tile in each month. `all` takes every clear scene. |
+| `pipeline_channel`, `gbx_wheel` | `PREVIEW`, the env6 wheel | The Lakeflow channel and the wheel that matches it |
+| `warehouse_id` | empty | The SQL warehouse of the Genie Agents. Empty picks a Serverless one. |
+
+### Tables {#lf-tables}
+
+All tables live in the bundle schema.
+
+| Written by | Table | Holds |
+|---|---|---|
+| land | `downloads` | The ledger: one row per master COG, with its path, size and validity |
+| land | `rasters` | One row per master COG, with the FILE column `file` |
+| land | `s2_scene_assets` | The band files of the scenes chosen for the fire |
+| pipeline | `aois` | The fire, the focus areas, every Texas county and the Texas outline |
+| pipeline | `wells` | The RRC WellSHL layer: well locations |
+| pipeline | `population_bg` | Census block-group population for the counties that meet a focus area |
+| pipeline | `coverage` | Per product, tier and area: the best resolution, the dates and the number of files |
+| pipeline | `index_summary` | Per Enhanced scene, focus area and index: the mean and the 10th and 90th percentiles |
+| genie | `burn_severity_summary` | The saved burn severity of the fire, with `overlap_rule` = `mean` |
+| genie | `raster_metadata`, `raster_stats`, `raster_index_stats`, `raster_terrain_stats`, `raster_histogram`, `raster_change`, `raster_zonal` | The Genie surface functions |
+
+</TabItem>
+<TabItem value="notebooks" label="Notebook Series">
+
+## Notebook series {#notebooks}
+
+Six notebooks and a shared `config_nb` walk through the flow. Notebook 01 is the fire. Notebooks 02 and 03 add the state. Notebooks 04 to 06 map the catalog and set up the agents.
+
+| Notebook | What it does |
+|---|---|
+| `01_smokehouse_creek` | The fire: master COGs, the `rasters` FILE table, burn severity and people in SQL, a map and the Genie Agents. |
+| `02_statewide_standard` | The **Standard** tier for all of Texas, one quarter at a time. |
+| `03_focus_enhanced` | The **Enhanced** tier for three focus areas, plus wells, block-group population and an index summary. |
+| `04_catalog_and_coverage_map` | What the series holds and where, as the `coverage` table and a map. |
+| `05_genie_agent` | The surface functions, both agents and the headline questions. |
+| `06_extras` | Two SQL functions built from GeoBrix, and the precomputed agent's speed-up. |
+
+:::tip View on GitHub
+**[examples/notebooks/raster-genie](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/raster-genie)** — open the series from a Git folder, or download the whole folder, and import `config_nb.ipynb` and the notebooks into your Databricks workspace to run.
+:::
+
+:::info Runs on Serverless by default
+`config_nb` installs the `geobrix[stac,vizx,databricks]` env6 wheel, so the notebooks run on **Serverless environment 6** with no JAR. The `gbx_rst_*` functions run in the session at the Python level. The same calls run in Unity Catalog once the GeoBrix Unity Catalog functions are installed. See [Query FILE columns from Unity Catalog](../readers/file#query-file-columns-from-unity-catalog), [Choose an install path](../installation#choose-an-install-path) and [Surfaces & Levels](../api/execution-tiers).
 :::
 
 ---
 
-## What the notebook shows
+## What the notebooks show
 
-### FILE columns and master COGs
+### FILE columns and master COGs {#master-cogs}
 
 Each Sentinel-2 scene becomes one seven-band master COG. The bands are B02, B03, B04, B08, B11, B12 and the scene classification layer (SCL). The COG has 512-pixel blocks, average overviews at 2, 4, 8 and 16, and nodata 0.
 
-The scene is cloud-masked once, when the COG is written. SCL classes 0, 1, 3, 8, 9, 10 and 11 become nodata in the reflectance bands at 10 m. No query needs an SCL mask afterwards. SCL stays as band 7, valid at full resolution only.
+The Enhanced tier masks clouds once, when the COG is written. SCL classes 0, 1, 3, 8, 9, 10 and 11 become nodata in the reflectance bands at 10 m. No query needs an SCL mask afterwards. SCL stays as band 7, valid at full resolution only. The Standard tier keeps the raw bands, with no mask.
 
-The `rasters` table has one row per COG. Its `FILE EXTERNAL` column points at the COG on the Volume. The table is the catalog, and Unity Catalog opens the file under the caller's grants. The committed run holds 9 assets: 8 Sentinel-2 scenes (3.43 GB over about 32,885 km²) and 1 population COG.
+The `rasters` table has one row per COG. Its `FILE EXTERNAL` column points at the COG on the Volume. The table is the catalog, and Unity Catalog opens the file under the caller's grants. The landing step of notebook 01 reports 8 Sentinel-2 scenes (3.43 GB over about 32,885 km²) and 1 population COG.
 
-### Windowed reads and burn severity in SQL
+### Two tiers {#tiers}
+
+The `tier` column of `rasters` says how a scene was chosen.
+
+- **Standard** covers all of Texas. Notebook 02 takes the clearest Sentinel-2 scene of each MGRS tile in each quarter of 2024, as a raw-band master COG. It adds 30 m 3DEP elevation and ESA WorldCover land cover. A Standard scene is stored at 20 m (`STANDARD_RES_M = 20`). Set the value to 10 for full resolution, which needs about 2.5 GB of memory for each scene. Set `QUARTERS` to land one quarter first.
+- **Enhanced** covers three focus areas: the Permian Basin, the Texas High Plains and the Texas Hill Country. Notebook 03 takes the clearest scene of each tile in each month of 2023 and 2024. It cloud-masks each scene at 10 m and windows it to the area. Set `ENHANCED_CADENCE = "all"` to take every clear scene. It adds 10 m 3DEP elevation.
+
+The Enhanced run of notebook 03 also writes three tables:
+
+- `wells`: the RRC WellSHL layer, which holds 28,835 wells and not every well in Texas.
+- `population_bg`: 2020 census block groups of the counties that meet a focus area.
+- `index_summary`: per scene, the mean and the 10th and 90th percentiles of NDVI, SAVI and NBR over the focus area. Percentiles are exact to 0.01.
+
+A re-run skips every file already held and adds no second row.
+
+### Windowed reads and burn severity in SQL {#burn-severity}
 
 `gbx_rst_fromfile(file, 'GTiff', <perimeter>, 'EPSG:4326', <resolution>)` reads only the COG blocks the perimeter needs, at a suitable overview. See [Read a window of a raster file](../api/uc-functions#read-a-window-of-a-raster-file).
 
@@ -59,45 +198,65 @@ One SQL statement turns a pre-fire and a post-fire scene of each tile into dNBR 
 - **Pair** each tile's pre and post scene, on the same relative orbit where possible.
 - **Index** each read with `gbx_rst_nbr`, then **difference** the pair with `gbx_rst_mapalgebra`.
 - **Offset** each tile's dNBR by the mean dNBR of its unburned reference ring, the band 1 to 5 km outside the perimeter.
-- **Mosaic** the tiles: `gbx_rst_merge` gives the union grid, `gbx_rst_align_to` puts each tile on it, and `gbx_rst_combineavg` takes the mean where tiles overlap.
+- **Mosaic** the tiles. `gbx_rst_merge` gives the union grid, `gbx_rst_align_to` puts each tile on it, and `gbx_rst_combineavg` takes the mean where tiles overlap.
 - **Classify** the mean into five classes, and **count** the pixels per class with `gbx_rst_histogram`.
 
 The answer is saved as `burn_severity_summary`. WorldPop gives the people inside the perimeter, as the pixel mean times the count of valid pixels.
 
-### The Genie Agents
+### The Genie Agents {#agents}
 
-A Genie Agent is given the same tables, the `gbx_rst_*` functions and a short set of instructions. It writes the query itself from a plain-English question, in Agent mode. [`databricks.labs.gbx.genie`](../api/genie) builds the spaces and asks the question.
+A Genie Agent is given the same tables, the `gbx_rst_*` functions and a set of instructions. It writes the query itself from a plain-English question, in Agent mode. [`databricks.labs.gbx.genie`](../api/genie) builds the spaces and asks the question.
 
 There are two agents over the same data and the same attached functions:
 
-- The **live** agent computes the whole answer from the COGs, following the method its instructions teach.
-- The **precomputed** agent reads the saved `burn_severity_summary` table for severity. It uses the functions for everything else, such as another area, resolution or statistic.
+- The **live** agent computes the whole answer from the COGs, following the method its instructions teach. It has 54 instructions.
+- The **precomputed** agent reads the saved `burn_severity_summary` table for severity. It uses the functions for everything else, such as another area, resolution or statistic. It has 55 instructions.
 
-Both spaces hold `rasters`, `aois`, `s2_scene_assets` and `coverage`. The precomputed space also holds `burn_severity_summary`. Both attach 24 GeoBrix `gbx_rst_*` functions from `geobrix_uc`. The notebook prints each agent's SQL, answer and time.
+Both spaces hold `rasters`, `aois`, `s2_scene_assets`, `coverage`, `wells`, `population_bg` and `index_summary`. The precomputed space also holds `burn_severity_summary`. Both attach 33 GeoBrix `gbx_rst_*` functions from `geobrix_uc` and the seven surface functions.
+
+Notebook 05 generates the surface with `gbx.uc.genie_surface`, with `reflectance_scale=10000.0` for Sentinel-2 L2A. A surface call answers a single statistic. A raw `gbx_rst_*` chain answers the rest: a land-cover mask, wells, people or a mix of layers. See [Generate a Genie surface](../api/uc-functions#genie-surface) and [Raster in Genie and SQL warehouses](../api/raster-in-genie).
+
+The headline questions are:
+
+- **Q3.** How much of the fire burned, how severe was it, and how many people live inside the perimeter?
+- **Q1.** What data does the series hold for Hutchinson County?
+- **Q2.** How did cropland vegetation in Lubbock County change from 2023 to 2024?
+- **Q4.** Which Permian wells lie near new bare ground on steep terrain?
+- **Q5n.** What is Hutchinson County's mean burn severity, and its area at moderate-low or worse? No example answers this question. The agent applies the method its instructions teach to a new area and statistic.
+
+`genie/run_questions.py` asks each question several times. It re-runs the agent's SQL on the warehouse, judges the rows against truth values from `genie/truths.json` and writes one row per run to `evidence.json`. Notebook 05 prints each answer, the first SQL statement and the time.
+
+### Extras {#extras}
+
+Notebook 06 builds two `LANGUAGE SQL` table functions from GeoBrix in the data schema:
+
+- `burn_severity(fire_aoi, resolution)` is the notebook 01 severity chain as one function. The notebook compares it with the saved `burn_severity_summary`.
+- `coverage_for(aoi)` returns the rows of the `coverage` view for one area.
+
+It then times the same severity question on the live and the precomputed agent.
 
 ---
 
-## Results in the committed run
+## Results in the committed run of notebook 01
 
-The perimeter holds data over 1,053,900 acres. The burned total is the low, moderate-low, moderate-high and high classes together.
+The perimeter is 1,054,160 acres. Pixels that hold data cover 1,053,188 of them (99.9%). The burned total is the low, moderate-low, moderate-high and high classes together. The mosaic takes the mean of the tiles where they overlap.
 
 | Class | Severity | Acres | Share of valid pixels |
 |---|---|---|---|
-| 1 | Unburned | 421,906 | 40.0% |
-| 2 | Low | 582,790 | 55.3% |
-| 3 | Moderate-low | 46,779 | 4.4% |
-| 4 | Moderate-high | 2,377 | 0.2% |
-| 5 | High | 48 | 0.0% |
+| 1 | Unburned | 420,417 | 39.9% |
+| 2 | Low | 583,553 | 55.4% |
+| 3 | Moderate-low | 46,792 | 4.4% |
+| 4 | Moderate-high | 2,380 | 0.2% |
+| 5 | High | 46 | 0.0% |
 
-- **Burned land:** 631,994 acres at low severity or worse.
+- **Burned land:** 632,771 acres at low severity or worse.
 - **People:** about 3,849 inside the perimeter (WorldPop 2020). The count covers the whole perimeter, burned or not.
-- **Agents:** the live agent answered in 151.8 s and the precomputed agent in 29.01 s. Both gave the same class table. They differ by one acre in the burned total, 631,993 against 631,994, from rounding.
 
 These numbers come from one run. Read them with these points in mind:
 
 - **Winter grass and brush.** The classes follow a table written for forest burns. A grass fire changes NBR far less than a forest fire, so most of this fire falls in the lower classes. The classes say more about relative severity than about absolute fuel loss.
 - **The offset.** The ring offset removes the background difference between scene pairs. It cannot say which pair is nearer the truth, and it is only as good as the ring is unburned.
-- **Overlapping tiles.** Where Sentinel-2 tiles overlap, the notebook's mosaic takes the mean of their dNBR. It prints the difference against the last-tile-wins rule. `gbx_rst_merge` alone applies a fixed order, and the last tile in that order wins. For Hutchinson County, an independent check of the area at moderate-low or worse gives two results with that rule. It finds 3,841 acres with the tile that wins the merge, and 3,010 acres with the other tile.
+- **Overlapping tiles.** Where Sentinel-2 tiles overlap, the mosaic takes the mean of their dNBR. `gbx_rst_merge` alone applies a fixed order, and the last tile in that order wins. The notebook reads the perimeter once more with that rule and prints the difference. The low-or-worse total moves by +777 acres (+0.1%) under the mean. The unburned class moves by -1,489 acres (-0.4%).
 - **Population coverage.** The population row of `coverage` shows a valid percent below 1%. WorldPop's constrained grid is nodata wherever nobody lives, so most pixels of a rural window hold no value.
 
 ---
@@ -106,18 +265,26 @@ These numbers come from one run. Read them with these points in mind:
 
 | File | Purpose |
 |---|---|
-| `config_nb.ipynb` | Shared setup, run with `%run ./config_nb`. It installs the env6 wheel, registers the functions with `gbx.register(spark)` and holds the user settings: `catalog_name`, `schema_name`, the fire, the pre and post windows, `MAX_CLOUD`, `MAX_NODATA`, `BURN_RES_M`, `GENIE_SPACE_ID` and `GENIE_SPACE_ID_PRECOMPUTED`. It creates the schema and a `data` Volume. |
-| `01_smokehouse_creek.ipynb` | The walk-through: `aois`, Sentinel-2 master COGs, WorldPop, the `rasters` FILE table, the `coverage` view, the burn severity query, a map and the Genie Agents. |
+| `config_nb.ipynb` | Shared setup, run with `%run ./config_nb`. It installs the env6 wheel, registers the functions with `gbx.register(spark)` and holds the user settings. Among them are `catalog_name`, `schema_name`, the fire, the pre and post windows, `QUARTERS`, `STANDARD_RES_M`, `ENHANCED_YEARS`, `ENHANCED_CADENCE`, `FOCUS_AREAS`, `BURN_RES_M`, `GENIE_SPACE_ID` and `GENIE_SPACE_ID_PRECOMPUTED`. It creates the schema and a `data` Volume. |
+| `01_smokehouse_creek.ipynb` | The fire: `aois`, Sentinel-2 master COGs, WorldPop, the `rasters` FILE table, the `coverage` view, the burn severity query, a map and the Genie Agents. |
+| `02_statewide_standard.ipynb` | The Standard tier for Texas, one quarter at a time, with the `downloads` ledger table. |
+| `03_focus_enhanced.ipynb` | The Enhanced tier for the focus areas, with `wells`, `population_bg` and `index_summary`. |
+| `04_catalog_and_coverage_map.ipynb` | The `coverage` view per product, tier and area, and a static map of the footprints. It writes nothing. |
+| `05_genie_agent.ipynb` | The seven surface functions, both agents, a warm-up and the headline questions. |
+| `06_extras.ipynb` | The `burn_severity` and `coverage_for` functions and the speed-up of the precomputed agent. |
 | `genie/agent_spec.py` | The two Genie Agents: their tables, attached GeoBrix functions, instruction text and example SQL. |
 | `genie/seed_agent.py` | Creates or updates a Genie space from `agent_spec` and prints its id. Use `--variant live` or `--variant precomputed`. |
-| `genie/run_questions.py` | Asks one or both agents plain-language questions in Agent mode, several times each. It re-runs the agent's SQL on the warehouse, judges the rows and writes one row per run to `evidence.json`. |
+| `genie/run_questions.py` | Asks one or both agents plain-language questions in Agent mode, several times each, and writes `evidence.json`. |
+| `genie/truths.py` | Computes the truth values the evidence is judged against from the master COGs, and writes `genie/truths.json`. |
 | `lakeflow/land/scenes.py` | `stack_scene`: per-band Sentinel-2 files in, one master COG out. It has unit tests in `lakeflow/tests/`. |
 
-The notebook writes these tables to `geospatial_catalog.raster_genie`:
+The series writes these tables to `geospatial_catalog.raster_genie`:
 
-- `aois`: the perimeter, the counties it touches and the Texas outline.
-- `s2_scene_assets`: the Sentinel-2 scenes chosen.
+- `aois`: the perimeter, the counties it touches, the Texas counties, the focus areas and the Texas outline.
+- `s2_scene_assets`: the Sentinel-2 scenes chosen for the fire.
 - `rasters`: one row per master COG, with a `FILE EXTERNAL` column.
+- `downloads`: the ledger of the master COGs that notebook 02 holds.
+- `wells`, `population_bg` and `index_summary`: the Enhanced context tables of notebook 03.
 - `coverage` (view): what the series holds per product, tier and area.
 - `burn_severity_summary`: the saved severity answer.
 
@@ -126,24 +293,28 @@ The notebook writes these tables to `geospatial_catalog.raster_genie`:
 ## Prerequisites
 
 - **Serverless environment 6, or Databricks Runtime 19** (Python 3.12). The series needs no JAR.
-- **GeoBrix** (version 0.6.0). `config_nb` installs the env6 wheel from the v0.6.0 GitHub release. For other installs, see [Installation](https://databrickslabs.github.io/geobrix/docs/installation).
-- **The GeoBrix Unity Catalog functions**, installed in your catalog, if you want to query `rasters` from a SQL warehouse or Genie. The notebook itself calls the session functions. See [Unity Catalog functions](../api/uc-functions) and the [Unity Catalog SQL examples](../examples/uc-functions).
+- **GeoBrix.** `config_nb` installs the env6 wheel from the GitHub release. Notebook 05 needs GeoBrix 0.6.1 or newer. For other installs, see [Installation](https://databrickslabs.github.io/geobrix/docs/installation).
+- **The GeoBrix Unity Catalog functions**, installed in `geobrix_uc`, to query `rasters` from a SQL warehouse or Genie, and for notebooks 05 and 06. See [Unity Catalog functions](../api/uc-functions) and the [Unity Catalog SQL examples](../examples/uc-functions).
 - **Unity Catalog permissions.** `config_nb` creates the schema and a Volume named `data` if they are missing. You need `CREATE SCHEMA` and `CREATE VOLUME` on the catalog.
-- **The whole folder.** Notebook 01 imports `stack_scene` from `lakeflow/land/scenes.py`. Open the series from a Git folder, or copy `lakeflow/` next to the notebooks.
-- **Genie spaces, for the last step only.** The spaces need a SQL warehouse and the GeoBrix Unity Catalog functions in `geospatial_catalog.geobrix_uc`. Until `GENIE_SPACE_ID` is set, the Genie step prints a message and skips. The precomputed agent is skipped while its id is empty.
-- **Network access** to Planetary Computer, NIFC, WorldPop and Census.
+- **The whole folder.** Notebook 01 imports `stack_scene` from `lakeflow/land/scenes.py`, and notebook 05 imports from `genie/`. Open the series from a Git folder, or copy both folders next to the notebooks.
+- **A SQL warehouse** for the Genie Agents. Set `WAREHOUSE_ID` in notebook 05, or leave it empty to use one you created.
+- **Network access** to Planetary Computer, NIFC, WorldPop, Census and the other sources.
 
 ---
 
 ## Run order
 
-1. Open `config_nb.ipynb`. Check `catalog_name` and `schema_name`. Optionally set `GENIE_SPACE_ID` and `GENIE_SPACE_ID_PRECOMPUTED`.
+1. Open `config_nb.ipynb`. Check `catalog_name` and `schema_name`.
 2. Run `01_smokehouse_creek.ipynb` top to bottom. It starts with `%run ./config_nb`.
-3. To ask the agents, create the two spaces with `genie/seed_agent.py` (once per variant). Paste the ids it prints into `config_nb`. Then run `genie/run_questions.py` with `--space both`.
+3. Run `02_statewide_standard.ipynb` for the Standard tier. Set `QUARTERS` in `config_nb` to land one quarter first.
+4. Run `03_focus_enhanced.ipynb` for the Enhanced tier. `ENHANCED_YEARS` and `ENHANCED_CADENCE` set which scenes.
+5. Run `04_catalog_and_coverage_map.ipynb` for the coverage table and the map. It only reads.
+6. Run `05_genie_agent.ipynb` to generate the surface functions, seed the two agents and ask the headline questions.
+7. Run `06_extras.ipynb` to create `burn_severity` and `coverage_for` and to time the two agents.
 
-The first run downloads the national WorldPop file once, about 0.5 GB, and the Sentinel-2 windows, a few GB. Every step is guarded: files already on the Volume are not downloaded again, and existing tables are not rewritten. A master COG written by an older `stack_scene` is rebuilt. Set `FORCE_REBUILD = True` in the cell right after `%run ./config_nb` to rebuild everything.
+The first run downloads the national WorldPop file once, about 0.5 GB, and the Sentinel-2 windows. Every step is guarded: files already on the Volume are not downloaded again, and existing tables are not rewritten. A master COG written by an older `stack_scene` is rebuilt. If notebook 01 rebuilds `rasters`, run notebook 02 again. Set `FORCE_REBUILD = True` in the cell right after `%run ./config_nb` to rebuild everything.
 
-Run `run_questions.py` after the notebook, not during it. The notebook rewrites the tables the agents read. The script judges two of the questions against truth values recorded from one maintainer run. A different perimeter or scene pick needs refreshed truth values.
+To ask the agents from a script, seed the two spaces once with `genie/seed_agent.py`. Then run `genie/run_questions.py` with `--space both`. Run it after the notebooks, not during them. The notebooks rewrite the tables the agents read. A different perimeter or scene pick needs refreshed truth values: run `genie/truths.py` again.
 
 ---
 
@@ -152,18 +323,18 @@ Run `run_questions.py` after the notebook, not during it. The notebook rewrites 
 ```text
 NIFC WFIGS perimeter, Census TIGER counties            →  aois
 Planetary Computer Sentinel-2 L2A (StacClient)         →  s2_scene_assets, band files
+3DEP elevation, WorldCover, WorldPop, RRC wells, census →  band files, wells, population_bg
         │
-        ▼  stack_scene: 7 bands, 512-px blocks, overviews, cloud-masked once
-8 master COGs  +  1 WorldPop COG  (Volume)
+        ▼  stack_scene: 7 bands, 512-px blocks, overviews (cloud-masked once at the Enhanced tier)
+master COGs  (Volume)
         │
         ▼  FILE EXTERNAL column, nothing copied
-rasters  ──▶  coverage (view)
+rasters  ──▶  coverage (view), index_summary
         │
-        ▼  gbx_rst_fromfile → gbx_rst_nbr → gbx_rst_mapalgebra → gbx_rst_merge / align_to / combineavg → gbx_rst_histogram
-burn_severity_summary  +  people inside the perimeter
+        ├─▶ gbx_rst_fromfile → gbx_rst_nbr → gbx_rst_mapalgebra → gbx_rst_merge / align_to / combineavg → gbx_rst_histogram
+        │        burn_severity_summary  +  people inside the perimeter  ──▶ severity map (vizx.plot_tile)
         │
-        ├─▶ severity map (vizx.plot_tile)
-        └─▶ Genie Agents: live (from the COGs) and precomputed (from burn_severity_summary)
+        └─▶ gbx.uc.genie_surface (seven functions)  ──▶  Genie Agents: live (from the COGs) and precomputed (from burn_severity_summary)
 ```
 
 ---
@@ -172,9 +343,13 @@ burn_severity_summary  +  people inside the perimeter
 
 - **[`gbx_rst_fromfile`](../api/uc-functions#read-a-window-of-a-raster-file)** reads a window of a COG in a FILE column, clipped to a geometry and read at a chosen resolution.
 - **`gbx_rst_nbr`, `gbx_rst_mapalgebra`, `gbx_rst_merge`, `gbx_rst_align_to`, `gbx_rst_combineavg`, `gbx_rst_histogram`, `gbx_rst_avg` and `gbx_rst_pixelcount`** are [RasterX functions](../api/raster-functions). They build and count the severity classes and the population.
+- **[`gbx.uc.genie_surface`](../api/uc-functions#genie-surface)** writes seven table functions over `rasters` for a Genie Agent.
 - **[`StacClient`](../api/stac)** searches Planetary Computer and downloads windowed band files.
 - **[`FirePerimeterDownloader`](../sample-data/fire-perimeter-downloader)** and **[`WorldPopDownloader`](../sample-data/worldpop-downloader)** fetch the perimeter and the population grid.
 - **[`databricks.labs.gbx.genie`](../api/genie)** builds a Genie space from tables, functions, instructions and example SQL, and asks it a question.
 - **[`vizx.plot_tile`](../api/vizx)** draws the severity classes over a basemap.
 
-For FILE columns see the [File reader](../readers/file). For preparing master COGs see the [COG writer](../writers/cog) and [Large Rasters](../api/large-rasters).
+For FILE columns see the [File reader](../readers/file) and [Raster in Genie and SQL warehouses](../api/raster-in-genie). For preparing master COGs see the [COG writer](../writers/cog) and [Large Rasters](../api/large-rasters).
+
+</TabItem>
+</Tabs>

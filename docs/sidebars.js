@@ -245,6 +245,7 @@ const sidebars = {
         },
         { type: 'doc', id: 'api/stac', label: 'STAC' },
         { type: 'doc', id: 'api/genie', label: 'Genie' },
+        { type: 'doc', id: 'api/raster-in-genie', label: 'Raster in Genie' },
         {
           type: 'category',
           label: 'Performance & Benchmarking',

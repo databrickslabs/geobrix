@@ -217,8 +217,20 @@ The table then holds a FILE EXTERNAL column that points at each COG. The query a
 
 Pass the FILE column directly. `CAST(<col> AS FILE)` fails with `CAST_TO_FILE_TYPE.FROM_FILE`. A `GEOMETRY(4326)` column also passes directly as `geom`. The function reads only the COG blocks it needs. See [`rst_fromfile`](../api/raster-functions#rst_fromfile) for the refusals and their fixes.
 
+## Read a window from a FILE column
+
+`gbx_rst_fromfile` reads a window of a COG in a FILE column, clipped to a geometry and read at a chosen resolution:
+
+```sql
+SELECT gbx_rst_fromfile(r.file, 'GTiff', a.geom, 'EPSG:4326', 80.0) AS tile
+FROM rasters r JOIN aois a ON st_intersects(r.footprint, a.geom)
+```
+
+It reads only the blocks the geometry needs, at the coarsest overview at least that fine. See [Raster in Genie and SQL warehouses](../api/raster-in-genie#fromfile) for the 64 MiB window limit and for asking a Genie Agent about these tables.
+
 ## Next steps
 
+- [Raster in Genie and SQL warehouses](../api/raster-in-genie) — FILE tables, windowed reads and Genie
 - [COG Reader](./cog) — windowed read from prepared COGs
 - [COG Writer](../writers/cog) — convert source files to master COGs
 - [Raster Reader](./raster) — decode rasters into the `(source, tile)` schema

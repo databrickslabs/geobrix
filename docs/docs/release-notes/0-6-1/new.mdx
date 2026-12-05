@@ -93,3 +93,10 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
   - A run adds only the seasons that are new. A full run over 2022 to 2026 passed all 12 validation checks.
   - Its layer, scores, fields and features match the tables of the notebook series. The model and the forecasts are identical.
   - See [Lakeflow bundle](../../notebooks/h3-pixels-crop-yield?flavor=lakeflow#lakeflow).
+- **Raster Genie grows from one fire to all of Texas.**
+  - A Standard tier covers the state, and an Enhanced tier covers three focus areas monthly, with wells, block-group population and an NDVI, SAVI and NBR index summary.
+  - Notebooks 02 to 06 add the statewide and focus tiers, the coverage map, the Genie surface and agents, and two SQL functions built from GeoBrix.
+  - The burn mosaic takes the mean where Sentinel-2 tiles overlap.
+  - A Lakeflow bundle runs the flow as a job and seeds both agents.
+  - An evidence check asks each agent the headline questions and judges the answers against truth values computed from the COGs.
+  - See [Raster in Genie and SQL warehouses](../../api/raster-in-genie.mdx) and [Raster Genie](../../notebooks/raster-genie?flavor=lakeflow).

@@ -1,5 +1,6 @@
 """least_cloud_per_tile and quarter_periods: pure, no Spark."""
 
+import pytest
 from land import scenes
 
 
@@ -89,3 +90,40 @@ def test_each_focus_area_holds_its_anchor_city():
         w, s, e, n = ns["FOCUS_AREAS"][key]["bbox"]
         for name, lat, lon in cities:
             assert w <= lon <= e and s <= lat <= n, f"{name} is outside {key}"
+
+
+def test_clear_items_keep_the_ones_under_the_cloud_cap_and_within_the_nodata_cap():
+    items = [
+        item("A", 29.9, 0, "2024-01-10"),
+        item("B", 30, 0, "2024-01-10"),  # at the cap: out (the cap is a "less than")
+        item("C", 5, 6, "2024-01-10"),  # cut by the orbit edge: out
+        item("D", 5, 5, "2024-01-10"),  # at the no-data cap: in
+        item("E", 5, None, "2024-01-10"),  # no figure: kept
+        item("F", "x", 0, "2024-01-10"),  # no cloud figure: out
+    ]
+    items[4]["properties"].pop("s2:nodata_pixel_percentage")
+    got = scenes.clear_items(items, max_cloud=30, max_nodata=5)
+    assert [i["id"][0] for i in got] == ["A", "D", "E"]
+
+
+def test_standard_asset_id_is_tile_and_compact_date():
+    assert (
+        scenes.standard_asset_id("14SLE", "2024-03-12T17:00:00Z")
+        == "s2std_14SLE_20240312"
+    )
+    assert scenes.standard_asset_id("14SLE", "2024-03-12") == "s2std_14SLE_20240312"
+
+
+def test_grid_boxes_tile_the_bbox_exactly():
+    from land.sources import TX_BBOX
+
+    boxes = scenes.grid_boxes(TX_BBOX, step=2.0)
+    assert (min(b[0] for b in boxes), min(b[1] for b in boxes)) == TX_BBOX[:2]
+    assert (max(b[2] for b in boxes), max(b[3] for b in boxes)) == TX_BBOX[2:]
+    assert all(
+        0 < b[2] - b[0] <= 2.0 + 1e-9 and 0 < b[3] - b[1] <= 2.0 + 1e-9 for b in boxes
+    )
+    assert sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes) == pytest.approx(
+        (TX_BBOX[2] - TX_BBOX[0]) * (TX_BBOX[3] - TX_BBOX[1])
+    )
+    assert scenes.grid_boxes((0, 0, 1, 1), step=2.0) == [(0, 0, 1, 1)]

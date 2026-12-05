@@ -18,6 +18,7 @@ No Spark, no side effects beyond `out_path`.
 """
 
 import datetime
+import math
 import os
 import shutil
 from typing import Dict, List, Optional, Sequence
@@ -370,3 +371,43 @@ def least_cloud_per_tile(
         if key not in chosen or rank < chosen[key][0]:
             chosen[key] = (rank, it)
     return {k: v[1] for k, v in chosen.items()}
+
+
+def clear_items(items: List[dict], max_cloud: float, max_nodata: float) -> List[dict]:
+    """The STAC items under the cloud limit (`eo:cloud_cover` below `max_cloud`) and at or under the no-data limit
+    (`s2:nodata_pixel_percentage` at most `max_nodata`; an item with no such figure is kept, as in `choose_scene_pairs`).
+    An item with no cloud figure is left out."""
+    out = []
+    for it in items:
+        p = it.get("properties") or {}
+        cloud = _number(p.get("eo:cloud_cover"), float("nan"))
+        if cloud != cloud or cloud >= max_cloud:
+            continue
+        if _number(p.get("s2:nodata_pixel_percentage"), 0.0) > max_nodata:
+            continue
+        out.append(it)
+    return out
+
+
+def standard_asset_id(mgrs_tile: str, acquired: str) -> str:
+    """The `asset_id` of a Standard Sentinel-2 master COG: `s2std_<mgrs_tile>_<yyyymmdd>`. `acquired` is an ISO date or
+    datetime (only its first 10 characters are read)."""
+    return f"s2std_{mgrs_tile}_{str(acquired)[:10].replace('-', '')}"
+
+
+def grid_boxes(bbox: Sequence[float], step: float = 2.0) -> List[tuple]:
+    """`bbox` (west, south, east, north) cut into boxes of at most `step` degrees a side, as (west, south, east, north)
+    tuples, west to east then south to north. The boxes tile the bbox exactly: a STAC search per box returns a page of
+    items a worker can hold, where one search over a state would return thousands."""
+    w, s, e, n = bbox
+    nx, ny = math.ceil((e - w) / step - 1e-9), math.ceil((n - s) / step - 1e-9)
+    return [
+        (
+            w + i * step,
+            s + j * step,
+            min(w + (i + 1) * step, e),
+            min(s + (j + 1) * step, n),
+        )
+        for j in range(ny)
+        for i in range(nx)
+    ]

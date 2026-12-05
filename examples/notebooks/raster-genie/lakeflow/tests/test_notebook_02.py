@@ -1,0 +1,247 @@
+"""Notebook 02 (statewide Standard): the notebook is wired to the ledger, the fan-out and the FILE write the plan
+names, the per-scene worker and the COG helper run on real files, and nothing personal ships."""
+
+import ast
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+NB_DIR = Path(__file__).resolve().parents[2]
+NB02 = NB_DIR / "02_statewide_standard.ipynb"
+
+
+def _nb():
+    return json.loads(NB02.read_text())
+
+
+def _code():
+    return ["".join(c["source"]) for c in _nb()["cells"] if c["cell_type"] == "code"]
+
+
+def _markdown():
+    return [
+        "".join(c["source"]) for c in _nb()["cells"] if c["cell_type"] == "markdown"
+    ]
+
+
+def _cell(containing):
+    return next(c for c in _code() if containing in c)
+
+
+def _defs(cell_source, *names):
+    """The function definitions `names` of a cell, as source (the cell's other statements need a cluster)."""
+    tree = ast.parse(cell_source)
+    return "\n\n".join(
+        ast.get_source_segment(cell_source, n)
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name in names
+    )
+
+
+def test_the_notebook_is_valid_unexecuted_and_every_cell_parses():
+    nbformat = pytest.importorskip("nbformat")
+    nb = nbformat.read(str(NB02), as_version=4)
+    nbformat.validate(nb)
+    for c in _nb()["cells"]:
+        if c["cell_type"] == "code":
+            assert c["outputs"] == [] and c["execution_count"] is None
+    for src in _code():
+        if not src.startswith("%"):
+            ast.parse(src)
+
+
+def test_title_then_config_run_and_the_install_lives_in_config():
+    cells = _nb()["cells"]
+    assert cells[0]["cell_type"] == "markdown"
+    assert "".join(cells[0]["source"]).startswith("# raster-genie 02")
+    assert "".join(cells[1]["source"]).strip() == "%run ./config_nb"
+    config = json.loads((NB_DIR / "config_nb.ipynb").read_text())
+    first = "".join(config["cells"][0]["source"])
+    assert re.search(
+        r'^%pip install --quiet "geobrix\[.*\] @ https://github\.com/databrickslabs/geobrix/releases/download/',
+        first,
+        re.M,
+    )
+
+
+def test_it_skips_held_scenes_and_records_what_it_writes():
+    src = "\n".join(_code())
+    assert 'ledger.held(spark, DOWNLOADS, "s2_l2a"' in src
+    assert 'DOWNLOADS = f"{catalog_name}.{schema_name}.downloads"' in src
+    assert "ledger.record(spark, DOWNLOADS, done)" in src  # after each batch
+    assert "ledger.merge_rasters(spark, RASTERS, spark.table(RASTERS_NEW))" in src
+    assert 'to_fetch = [s for s in scenes if s["asset_id"] not in held_ids]' in src
+
+
+def test_it_stages_raw_bands_and_fans_out_by_column():
+    stage = _cell("def stage_scene")
+    assert "mask_scl=False" in stage and "mask_scl=True" not in stage
+    assert re.search(r'\.repartition\(.*"asset_id"\)', stage)
+    assert "BATCH = 25" in stage  # one status line per 25 scenes
+    assert "cloudpickle.register_pickle_by_value(scenes_module)" in _cell(
+        "register_pickle_by_value"
+    )
+
+
+def test_it_lands_new_rows_in_a_file_table_in_the_phase_one_pattern():
+    land = _cell("gbx_file_write")
+    assert 'file_mode="external", file_col="file"' in land
+    for product in ('"s2_l2a"', '"dem"', '"land_cover"'):
+        assert product in land
+    assert '"standard"' in land
+    assert "DROP TABLE IF EXISTS {RASTERS_NEW}" in land
+    assert "DemDownloader().download(TX_BBOX, DEM_RAW_DIR, resolution=30" in _cell(
+        "DemDownloader()."
+    )
+    assert "prepare_cogs(" in _cell("def master_cogs")
+
+
+def test_search_uses_the_planned_helpers_and_the_config_knobs():
+    src = "\n".join(_code())
+    for needle in (
+        "least_cloud_per_tile(",
+        "clear_items(_items, STANDARD_MAX_CLOUD, MAX_NODATA)",
+        "quarter_periods(STANDARD_YEAR)",
+        "stac_client.search(",
+        'geojson_col="geojson"',
+        "grid_boxes(TX_BBOX",
+        "standard_asset_id(",
+    ):
+        assert needle in src, needle
+
+
+def test_it_uses_nothing_a_serverless_session_refuses():
+    src = "\n".join(_code())
+    for banned in (
+        "sparkContext",
+        ".rdd",
+        "_jvm",
+        "spark.conf.set",
+        ".cache(",
+        ".persist(",
+    ):
+        assert banned not in src, banned
+
+
+def test_every_column_of_the_table_it_creates_has_a_comment():
+    create = re.search(
+        r"CREATE TABLE IF NOT EXISTS \{DOWNLOADS\} \((.*?)\n    \)\n",
+        _cell("CREATE TABLE IF NOT EXISTS"),
+        re.S,
+    )
+    assert create
+    columns = [ln.strip() for ln in create.group(1).strip().splitlines() if ln.strip()]
+    assert len(columns) == 5
+    assert all(" COMMENT '" in ln for ln in columns), columns
+    assert re.search(
+        r"\n    COMMENT '", _cell("CREATE TABLE IF NOT EXISTS")
+    )  # the table too
+    # the scratch table is dropped; rasters keeps notebook 01's column comments and gains the new product values
+    assert "dem (30 m elevation" in _cell("comment_table(RASTERS")
+
+
+def test_notebook_text_is_user_facing():
+    banned = re.compile(r"\b(phase|ruling|wave|FLAG|GAP|TODO)\b", re.I)
+    for text in _markdown() + _code():
+        assert not banned.search(text), banned.search(text).group(0)
+    for text in _markdown():
+        prose = re.sub(r"`[^`]*`", "X", re.sub(r"```.*?```", "", text, flags=re.S))
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", prose):
+            assert len(sentence.split()) <= 25, sentence
+
+
+def test_the_closing_markdown_holds_no_measured_number():
+    closing = _markdown()[-1]
+    assert closing.startswith("## What this shows")
+    assert not re.search(r"\d[\d,.]*\s*(TB|GB|%|min|assets|scenes|tiles)", closing)
+
+
+def test_no_workspace_values_ship():
+    from _workspace_literals import findings
+
+    raw = NB02.read_text()
+    assert not findings(raw), findings(raw)[:5]
+
+
+def test_stage_scene_stacks_the_raw_bands_and_deletes_the_band_files(tmp_path):
+    rasterio = pytest.importorskip("rasterio")
+    from land.scenes import S2_BANDS, boa_offset_for, stack_scene
+    from test_scenes import _scene_with_scl
+
+    ns = {
+        "S2_BANDS": S2_BANDS,
+        "boa_offset_for": boa_offset_for,
+        "stack_scene": stack_scene,
+    }
+    exec(_defs(_cell("def stage_scene"), "stage_scene"), ns)
+    paths = _scene_with_scl(tmp_path, {(100, 100): 9})  # a cloud pixel
+    out = tmp_path / "Q1" / "s2std_14SLE_20240312.tif"
+    got = ns["stage_scene"](json.dumps(paths), str(out), "05.10")
+    assert got == (str(out), out.stat().st_size, None)
+    with rasterio.open(out) as ds:
+        assert ds.count == 7
+        assert (
+            ds.read(3)[200:202, 200:202] > 0
+        ).all()  # the cloud pixel stays: no mask
+        assert (ds.read(7)[200:202, 200:202] == 9).all()
+    assert not any(Path(p).exists() for p in paths.values())  # the band files are gone
+
+
+def test_stage_scene_returns_the_error_and_keeps_the_band_files(tmp_path):
+    pytest.importorskip("rasterio")
+    from land.scenes import S2_BANDS, boa_offset_for, stack_scene
+    from test_scenes import _scene_with_scl
+
+    ns = {
+        "S2_BANDS": S2_BANDS,
+        "boa_offset_for": boa_offset_for,
+        "stack_scene": stack_scene,
+    }
+    exec(_defs(_cell("def stage_scene"), "stage_scene"), ns)
+    paths = _scene_with_scl(tmp_path, {})
+    del paths["B08"]  # a band is missing
+    path, size, error = ns["stage_scene"](
+        json.dumps(paths), str(tmp_path / "x.tif"), "05.10"
+    )
+    assert size is None and "B08" in error and error.startswith("ValueError")
+    assert all(Path(p).exists() for p in paths.values())
+
+
+def test_master_cogs_names_assets_and_refuses_an_unknown_source(tmp_path):
+    import os
+    import re as _re
+
+    ns = {"os": os, "re": _re}
+
+    def fake_prepare(sources, out_dir, **kw):
+        results = [
+            {
+                "source": s,
+                "output_path": f"{out_dir}/{os.path.basename(s)}.cog",
+                "status": "ok" if "new" in s else "skipped",
+            }
+            for s in sources
+        ]
+        return {"results": results, "ok": 1, "skipped": 1}
+
+    ns["prepare_cogs"] = fake_prepare
+    exec(_defs(_cell("def master_cogs"), "_safe", "_wc_tile", "master_cogs"), ns)
+    assert ns["_wc_tile"]("ESA_WorldCover_10m_2021_v200_N30W099_Map") == "N30W099"
+    assert ns["_wc_tile"]("odd id!") == "odd_id"
+    files = {"/v/raw/new_a.tif": "n30w099", "/v/raw/old_b.tif": "n31w099"}
+    got = ns["master_cogs"](files, "/v/out", "dem30", "elevation", verbose=False)
+    assert [(a["asset_id"], a["written"]) for a in got] == [
+        ("dem30_n30w099", True),
+        ("dem30_n31w099", False),
+    ]
+    ns["prepare_cogs"] = lambda sources, out_dir, **kw: {
+        "results": [
+            {"source": "/v/raw/stranger.tif", "output_path": "/x", "status": "ok"}
+        ],
+        "ok": 1,
+        "skipped": 0,
+    }
+    with pytest.raises(RuntimeError, match="elevation COG"):
+        ns["master_cogs"](files, "/v/out", "dem30", "elevation", verbose=False)

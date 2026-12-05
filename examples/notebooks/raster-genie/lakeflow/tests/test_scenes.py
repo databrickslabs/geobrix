@@ -195,6 +195,80 @@ def test_mask_scl_false_leaves_the_reflectance_alone(tmp_path):
         assert (ds.read(3)[200:202, 200:202] > 0).all()
 
 
+@pytest.mark.parametrize("cls", [1, 3, 8, 9, 10, 11])
+def test_unmasked_scene_keeps_every_scl_flagged_pixel_in_every_reflectance_band(
+    tmp_path, cls
+):
+    """The Standard tier: raw bands. The pixels SCL flags stay in B02..B12 and SCL itself is written as it is;
+    the masked scene of the same inputs differs from it only at those pixels."""
+    paths = _scene_with_scl(tmp_path, {(100, 100): cls})
+    raw = stack_scene(paths, str(tmp_path / "raw.tif"), mask_scl=False)
+    masked = stack_scene(paths, str(tmp_path / "masked.tif"))
+    with rasterio.open(raw) as r, rasterio.open(masked) as m:
+        flagged = (slice(200, 202), slice(200, 202))
+        for idx in (1, 2, 3, 4, 5, 6):
+            assert (r.read(idx)[flagged] > 0).all(), (idx, cls)
+            assert (m.read(idx)[flagged] == 0).all(), (idx, cls)
+            diff = r.read(idx) != m.read(idx)
+            assert diff[flagged].all() and diff.sum() == 4, (idx, cls)
+        assert (r.read(7)[flagged] == cls).all()
+        assert (r.read(7) == m.read(7)).all()
+
+
+def test_unmasked_scene_is_still_a_versioned_cog(tmp_path):
+    paths = _scene_with_scl(tmp_path, {(100, 100): 9})
+    out = stack_scene(paths, str(tmp_path / "raw.tif"), mask_scl=False)
+    with rasterio.open(out) as ds:
+        assert ds.tags()["GBX_STACK_VERSION"] == str(STACK_VERSION)
+        assert ds.tags(ns="IMAGE_STRUCTURE").get("LAYOUT") == "COG"
+        assert ds.nodata == 0 and ds.count == 7
+
+
+def test_stack_scene_pickles_by_value_and_runs_where_land_is_not_importable(tmp_path):
+    """A Serverless worker cannot import `land`: the notebook registers `land.scenes` for pickling by value
+    (`pyspark.cloudpickle`, which a Spark UDF uses), so the function that crosses the wire carries its code. Load such a pickle in a
+    fresh interpreter whose path holds no `land` and run it."""
+    import subprocess
+    import sys
+    import textwrap
+
+    from land import scenes
+    from pyspark import cloudpickle
+
+    paths = _scene_with_scl(tmp_path, {(100, 100): 9})
+    cloudpickle.register_pickle_by_value(scenes)
+    try:
+        blob = cloudpickle.dumps(scenes.stack_scene)
+    finally:
+        cloudpickle.unregister_pickle_by_value(scenes)
+    (tmp_path / "fn.pkl").write_bytes(blob)
+    out = tmp_path / "worker.tif"
+    code = textwrap.dedent(
+        f"""
+        import pickle, sys
+        sys.path = [p for p in sys.path if "lakeflow" not in p]
+        try:
+            import land
+            raise SystemExit("land is importable: the test proves nothing")
+        except ImportError:
+            pass
+        fn = pickle.loads(open({str(tmp_path / "fn.pkl")!r}, "rb").read())
+        fn({paths!r}, {str(out)!r}, mask_scl=False)
+        """
+    )
+    # an empty cwd, so that nothing next to the test is importable either
+    run = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={"PATH": "", "PYTHONPATH": ""},
+    )
+    assert run.returncode == 0, run.stderr[-800:]
+    with rasterio.open(out) as ds:
+        assert (ds.read(3)[200:202, 200:202] > 0).all()
+
+
 def test_reflectance_overview_is_the_mean_of_its_valid_pixels(tmp_path):
     # one 20 m pixel (2 x 2 at 10 m) masked inside a 4 x 4 block of the 4x overview: 12 valid, 4 nodata
     paths = _scene_with_scl(tmp_path, {(100, 100): 8})

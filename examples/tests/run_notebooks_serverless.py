@@ -1138,6 +1138,57 @@ def _build_dep_list(
     return deps
 
 
+def _collect_dep_dirs(dep_dirs: list[str], base: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+    """The files of each ``--dep-dir`` as ``(path relative to base, local file)``, sorted; raises ValueError (with a Fix).
+
+    ``base`` is the directory of the first submitted notebook: a dependency keeps its place relative to the
+    notebooks (a notebook that adds ``<cwd>/lakeflow`` to ``sys.path`` finds ``lakeflow/land/x.py`` beside it), so a
+    folder outside ``base`` has no place in the workspace folder. Skipped: hidden files and folders, ``__pycache__``,
+    ``*.pyc`` and ``tests`` folders."""
+    base = base.resolve()
+    found: dict[str, pathlib.Path] = {}
+    for raw in dep_dirs:
+        d = pathlib.Path(raw).resolve()
+        if not d.is_dir():
+            raise ValueError(f"--dep-dir {raw}: not a directory.\nFix: pass an existing folder under {base}.")
+        if not d.is_relative_to(base):
+            raise ValueError(
+                f"--dep-dir {raw}: lies outside the notebooks' directory {base}, so its place in the workspace "
+                f"folder is undefined.\nFix: pass a folder under {base}, or move the module folder there."
+            )
+        for f in sorted(d.rglob("*")):
+            parts = f.relative_to(d).parts
+            if not f.is_file() or f.suffix == ".pyc":
+                continue
+            if any(x.startswith(".") or x in ("__pycache__", "tests") for x in parts):
+                continue
+            if f.suffix == ".py" and f.read_bytes().lstrip().startswith(b"# Databricks notebook source"):
+                raise ValueError(
+                    f"--dep-dir {raw}: {f.name} is a Databricks source notebook; the import would make it a "
+                    f"notebook, not a file.\nFix: pass it with --dep-notebook as an .ipynb, or drop the header line."
+                )
+            found[f.relative_to(base).as_posix()] = f
+    return sorted(found.items())
+
+
+def _import_dep_files(w, files: list[tuple[str, pathlib.Path]], ws_dir: str) -> None:
+    """Import each ``--dep-dir`` file as a workspace FILE (as --python-task does) at ``<ws_dir>/<relative path>``."""
+    from databricks.sdk.service.workspace import ImportFormat
+
+    root = ws_dir.rstrip("/")
+    for rel, local in files:
+        ws_path = f"{root}/{rel}"
+        w.workspace.mkdirs(ws_path.rsplit("/", 1)[0])
+        w.workspace.import_(
+            ws_path,
+            format=ImportFormat.AUTO,
+            content=base64.b64encode(local.read_bytes()).decode(),
+            overwrite=True,
+        )
+        print(f"    imported file -> {ws_path}", flush=True)
+        _record_import(w, ws_path)
+
+
 def _collect_notebooks(
     notebooks: Optional[list[str]],
     dirs: Optional[list[str]],
@@ -1373,6 +1424,17 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--dep-dir",
+        metavar="PATH",
+        action="append",
+        dest="dep_dirs",
+        help=(
+            "Local folder whose files are imported into ws-dir as workspace files, at the same relative path as "
+            "PATH has to the notebooks' directory (e.g. lakeflow/land, for modules a notebook imports). Skips "
+            "__pycache__, *.pyc, hidden files and tests folders. Must lie under the first --notebook's directory. Repeatable."
+        ),
+    )
+    parser.add_argument(
         "--dep-notebook",
         metavar="PATH",
         action="append",
@@ -1522,6 +1584,8 @@ def main() -> int:
         if not sep or not name.strip().isidentifier():
             parser.error(f"--set-var must be NAME=VALUE with NAME a valid identifier; got {sv!r}")
 
+    if args.dep_dirs and (args.jar_task or args.python_task):
+        parser.error("--dep-dir goes with notebooks (--notebook/--dir), not --jar-task or --python-task")
     if args.jar_task and args.extra_jars:
         parser.error("--extra-jar goes with --python-task (--jar-task runs the one --jar)")
     if args.pip_wheel and not args.pip_wheel.startswith("/Volumes/"):
@@ -1620,6 +1684,13 @@ def main() -> int:
         parser.error(
             "Provide at least one notebook via --notebook or --dir."
         )
+    dep_files: list[tuple[str, pathlib.Path]] = []
+    if args.dep_dirs:
+        nb_base = pathlib.Path(args.notebooks[0] if args.notebooks else notebooks[0]).resolve().parent
+        try:
+            dep_files = _collect_dep_dirs(args.dep_dirs, nb_base)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.harvest_run_id is not None and len(notebooks) != 1:
         parser.error("--harvest-run-id harvests ONE --notebook")
     for nb_path in notebooks if args.cells else []:  # every piece must fit, and need no skipped cell, before any run
@@ -1766,6 +1837,10 @@ def main() -> int:
             return 2
         print(f"=== DEP-IMPORT: {dep_path.name} ===", flush=True)
         _import_notebook(w, dep_path, ws_dir, strip_pip=args.strip_pip, set_vars=args.set_vars, guard=False)
+
+    if dep_files:
+        print(f"=== DEP-DIR: {len(dep_files)} file(s) from {', '.join(args.dep_dirs)} ===", flush=True)
+        _import_dep_files(w, dep_files, ws_dir)
 
     ctx = _run_context(args, w, new_runtime if job_cluster else None)
     for nb_path in notebooks:

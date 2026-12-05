@@ -15,6 +15,7 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--notebook PATH` – Local `.ipynb` file to run (repeatable).
 - `--dir DIR` – Directory of `.ipynb` files to run (all `*.ipynb`, sorted).
 - `--dep-notebook PATH` – Local `.ipynb` to import into `--ws-dir` but NOT submit (e.g. a shared `config_nb.ipynb` referenced via `%run ./config_nb`). Repeatable.
+- `--dep-dir PATH` – Local folder whose files are imported into `--ws-dir` as workspace files, at the same relative path as `PATH` has to the notebooks' directory (e.g. `lakeflow/land`, modules a notebook imports). Skips `__pycache__`, `*.pyc`, hidden files and `tests` folders. `PATH` must lie under the first `--notebook`'s directory. Repeatable.
 - `--pip-wheel VOLPATH` – In the classic modes (`%pip` kept), repoint the geobrix `%pip` lines of the uploaded copy at this wheel. It covers both `@ file:///Volumes/....whl` and `@ https://....whl` (GitHub release) lines. Example: the env6 wheel of an isolated staging folder. The committed notebook is unchanged.
 - `--set-var NAME=VALUE` – Inject a Python assignment into the **uploaded** copies, so a validation run forces compute steps the committed notebook would skip. The committed notebooks never change.
   - A submitted notebook gets it right after the last cell that assigns that name, or after the `%run`/config cell if a later one follows. That way it wins over the series notebook's own parameter cell.
@@ -147,6 +148,12 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \
 # A long notebook in two pieces, both harvested into the same .ipynb
 bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \
   --notebook 'examples/notebooks/eo-series/03. Gridded EO Data.ipynb' --harvest-outputs --cells 1:20 --cells 21:
+
+# A series whose notebook imports modules beside it (lakeflow/land/*.py go to <ws folder>/lakeflow/land/)
+bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \
+  --notebook examples/notebooks/raster-genie/02_statewide_standard.ipynb \
+  --dep-notebook examples/notebooks/raster-genie/config_nb.ipynb \
+  --dep-dir examples/notebooks/raster-genie/lakeflow/land
 
 # Harvest an earlier run again (no new run)
 bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \

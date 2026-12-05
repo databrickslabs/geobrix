@@ -5,6 +5,7 @@ conftest.py's ContainerSandbox): nothing reaches a daemon, and the work a comman
 into the container (pytest, Maven) is recorded instead of run.
 """
 
+import base64
 import json
 import os
 import re
@@ -2512,6 +2513,119 @@ def test_the_serverless_runner_submits_one_python_task_on_a_new_cluster_with_the
     assert [(lib.whl, lib.jar) for lib in task.libraries] == [
         ("/Volumes/c/s/v/g+env5.whl", None), (None, "/Volumes/c/s/v/g.jar"), (None, "/Volumes/c/s/v/t.jar"),
     ]  # fmt: skip
+
+
+def _series_tree(tmp_path):
+    """A series folder: a notebook, and lakeflow/land with modules, a data file, a cache, a hidden file and tests."""
+    series = tmp_path / "series"
+    land = series / "lakeflow" / "land"
+    (land / "__pycache__").mkdir(parents=True)
+    (land / "tests").mkdir()
+    (land / "sub").mkdir()
+    (series / "02_nb.ipynb").write_text('{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}')
+    (land / "scenes.py").write_text("X = 1\n")
+    (land / "ledger.py").write_text("Y = 2\n")
+    (land / "sub" / "deep.py").write_text("Z = 3\n")
+    (land / "schema.json").write_text("{}")
+    (land / "__pycache__" / "scenes.cpython-312.pyc").write_bytes(b"\0")
+    (land / "tests" / "test_scenes.py").write_text("def test(): pass\n")
+    (land / ".hidden.py").write_text("H = 1\n")
+    return series
+
+
+def _fake_workspace(monkeypatch):
+    """A workspace client that records mkdirs/import_, with the SDK's ImportFormat stubbed (no SDK needed)."""
+    from enum import Enum
+    from types import SimpleNamespace
+
+    class ImportFormat(Enum):
+        AUTO = "AUTO"
+        JUPYTER = "JUPYTER"
+
+    for name in ("databricks.sdk", "databricks.sdk.service"):
+        monkeypatch.setitem(sys.modules, name, type(sys)(name))
+    ws_mod = type(sys)("databricks.sdk.service.workspace")
+    ws_mod.ImportFormat = ImportFormat
+    monkeypatch.setitem(sys.modules, "databricks.sdk.service.workspace", ws_mod)
+    calls = SimpleNamespace(dirs=[], imports={})
+    w = SimpleNamespace(workspace=SimpleNamespace(
+        mkdirs=lambda d: calls.dirs.append(d),
+        import_=lambda path, **kw: calls.imports.__setitem__(path, kw),
+    ))  # fmt: skip
+    return w, calls, ImportFormat
+
+
+def test_dep_dir_files_land_at_their_relative_path_as_files_and_skip_cache_hidden_and_tests(monkeypatch, tmp_path):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    w, calls, fmt = _fake_workspace(monkeypatch)
+    recorded = []
+    monkeypatch.setattr(runner._workspace_sweep, "record", lambda w_, paths, scope: recorded.extend(paths))
+
+    files = runner._collect_dep_dirs([str(series / "lakeflow" / "land")], series)
+    runner._import_dep_files(w, files, "/Users/me@x.com/jobs/geobrix/serverless-run/L1/")
+
+    root = "/Users/me@x.com/jobs/geobrix/serverless-run/L1/lakeflow/land"
+    assert sorted(calls.imports) == [f"{root}/ledger.py", f"{root}/scenes.py", f"{root}/schema.json",
+                                     f"{root}/sub/deep.py"]  # fmt: skip
+    assert all(kw["format"] == fmt.AUTO and kw["overwrite"] for kw in calls.imports.values())  # files, not notebooks
+    assert base64.b64decode(calls.imports[f"{root}/scenes.py"]["content"]) == b"X = 1\n"
+    assert {root, f"{root}/sub"} <= set(calls.dirs)  # the parent folders are made
+    assert sorted(recorded) == sorted(calls.imports)  # recorded for gbx:workspace:sweep
+
+
+def test_dep_dir_files_are_not_recorded_with_keep_notebooks(monkeypatch, tmp_path):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    w, calls, _ = _fake_workspace(monkeypatch)
+    recorded, forgotten = [], []
+    monkeypatch.setattr(runner._workspace_sweep, "record", lambda w_, paths, scope: recorded.extend(paths))
+    monkeypatch.setattr(runner._workspace_sweep, "forget", lambda w_, paths: forgotten.extend(paths))
+    monkeypatch.setattr(runner, "KEEP_NOTEBOOKS", True)
+
+    runner._import_dep_files(w, runner._collect_dep_dirs([str(series / "lakeflow" / "land")], series), "/ws")
+
+    assert recorded == [] and sorted(forgotten) == sorted(calls.imports) and calls.imports
+
+
+def test_a_dep_dir_outside_the_notebook_directory_is_refused_with_a_fix(monkeypatch, tmp_path):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / "m.py").write_text("A = 1\n")
+
+    with pytest.raises(ValueError, match=r"outside the notebooks' directory[\s\S]*Fix:"):
+        runner._collect_dep_dirs([str(other)], series)
+    with pytest.raises(ValueError, match=r"not a directory[\s\S]*Fix:"):
+        runner._collect_dep_dirs([str(series / "missing")], series)
+
+
+def test_a_dep_dir_python_source_notebook_is_refused_with_a_fix(monkeypatch, tmp_path):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    (series / "lakeflow" / "land" / "nb.py").write_text("# Databricks notebook source\nprint(1)\n")
+
+    with pytest.raises(ValueError, match=r"source notebook[\s\S]*Fix:"):
+        runner._collect_dep_dirs([str(series / "lakeflow" / "land")], series)
+
+
+def test_the_launcher_refuses_a_dep_dir_outside_the_notebooks_before_any_workspace_call(
+    monkeypatch, tmp_path, capsys
+):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    series = _series_tree(tmp_path)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    argv = ["--notebook", str(series / "02_nb.ipynb"), "--no-wheel", "--dep-dir", str(other)]
+
+    with pytest.raises(SystemExit) as exc:
+        _run_main_to_the_workspace_client(runner, monkeypatch, argv)
+    assert exc.value.code == 2
+    assert "Fix:" in capsys.readouterr().err
+    # inside the notebook directory the same launch gets as far as the workspace client
+    argv[-1] = str(series / "lakeflow" / "land")
+    assert _run_main_to_the_workspace_client(runner, monkeypatch, argv)
 
 
 def _run_main_to_the_workspace_client(runner, monkeypatch, argv):

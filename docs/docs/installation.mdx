@@ -277,9 +277,28 @@ channel, not on a Serverless environment version. Use `+env5` on the `CURRENT` c
 
 ### Register only some functions
 
-Registering every function takes about 45 seconds on Serverless. To register only the functions you call, pass
-their names: `gbx.register(spark, only=["rst_avg", "bng_cellarea"])`. Names may be SQL names or short names. The
-Python API also registers a function on its first call.
+A full `gbx.register(spark)` registers every SQL function and every data source. It takes about 12 seconds on the
+first call of a Serverless session and about 9 seconds on each later call. Every call repeats the whole
+registration.
+
+To register only the functions you call, pass their names: `gbx.register(spark, only=["rst_avg", "bng_cellarea"])`.
+Names may be SQL names or short names. The first call still pays the imports, about 9 seconds. Each later call
+takes under a second. The Python API also registers a function on its first call.
+
+`register(spark, only=...)` registers SQL functions only. To register readers and writers alone, call
+`databricks.labs.gbx.manager.register_sources(spark, only=["netcdf_gbx", "gpkg_gbx"])`. A full `register(spark)`
+calls it for you.
+
+```python
+from databricks.labs import gbx
+from databricks.labs.gbx import manager
+
+gbx.register(spark, only=["rst_avg", "bng_cellarea"])
+manager.register_sources(spark, only=["netcdf_gbx", "gpkg_gbx"])
+```
+
+Pass `only=` where registration repeats: a [Lakeflow pipeline](./ingestion/lakeflow-sdp#register-geobrix-in-each-dataset-function)
+registers once per dataset function, and many short jobs register once each.
 
 ### Reinstall the same version on Serverless
 

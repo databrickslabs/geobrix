@@ -110,6 +110,27 @@ resolves only in the flow that registered it.
 
 Both example bundles register in every dataset function that uses GeoBrix.
 
+### Register only what the pipeline uses
+
+`gbx.register(spark)` registers every GeoBrix function and data source each time, unless you pass `only=`. A pipeline
+pays that once per dataset or flow function, and more than once per update, because it builds its graph in more than
+one phase. The cost shows up as long INITIALIZING and SETTING_UP_TABLES phases.
+
+In a pipeline with 27 dataset functions, a full registration in each took about 29 minutes of setup per update.
+Registering only the 11 functions and 3 readers the flows use cut that to about 5 minutes.
+
+Write one helper that registers only the pipeline's functions and readers, and call it first in each dataset function.
+Use `register(spark, only=[...])` for the functions and `manager.register_sources(spark, only=[...])` for the readers.
+After the first call, each call takes under a second.
+
+<CodeFromTest
+  code={sdpExamples}
+  language="python"
+  functionName="REGISTER_ONLY_HELPER"
+  source="docs/tests/python/ingestion/lakeflow_sdp_examples.py"
+  testFile="docs/tests/python/ingestion/test_lakeflow_sdp_examples.py"
+/>
+
 ## Serverless pipelines
 
 - **Python level only.** A Serverless pipeline can't load a JAR, so it

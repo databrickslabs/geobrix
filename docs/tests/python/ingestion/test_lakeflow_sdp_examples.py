@@ -209,6 +209,36 @@ def test_dataset_function_snippet_registers_in_its_body_and_runs(spark, monkeypa
     assert [r.well_id for r in rows] == [1] and rows[0].bng_cell, rows
 
 
+def test_register_only_helper_registers_what_it_names_and_runs(spark, monkeypatch):
+    """The displayed helper passes only= to both calls, runs first in the dataset function, and the flow returns real cells."""
+    import ast
+    import types
+
+    tree = ast.parse(ex.REGISTER_ONLY_HELPER)
+    (helper,) = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "register_gbx"]
+    calls = [c for c in ast.walk(helper) if isinstance(c, ast.Call)]
+    assert len(calls) == 2 and all(any(k.arg == "only" for k in c.keywords) for c in calls), ast.unparse(helper)
+    (fn,) = _dataset_functions(ex.REGISTER_ONLY_HELPER)
+    assert ast.unparse(fn.body[1]) == "register_gbx(spark)", ast.unparse(fn)
+
+    dp = types.ModuleType("pyspark.pipelines")
+    dp.materialized_view = lambda f: f
+    monkeypatch.setitem(sys.modules, "pyspark.pipelines", dp)
+    import pyspark
+
+    monkeypatch.setattr(pyspark, "pipelines", dp, raising=False)
+    spark.createDataFrame([(1, "POINT (530000 180000)")], "well_id INT, geom_wkt STRING").createOrReplaceTempView(
+        "wells"
+    )
+    try:
+        scope = {}
+        exec(ex.REGISTER_ONLY_HELPER, scope)  # noqa: S102 - the displayed snippet
+        rows = scope["wells_bng"]().collect()
+    finally:
+        spark.catalog.dropTempView("wells")
+    assert [r.well_id for r in rows] == [1] and rows[0].bng_cell, rows
+
+
 @pytest.mark.parametrize("name", sorted(EXAMPLE_BUNDLES))
 def test_example_dataset_functions_that_use_geobrix_register_in_their_body(name):
     """The production bundles follow the page: each dataset function that uses GeoBrix registers it itself."""

@@ -181,10 +181,12 @@ from databricks.labs.gbx import register
 register(spark)
 ```
 
-To register only the formats this session uses, pass `only=` (by format name, with or without the `_gbx` suffix):
+To register only the formats this session uses, call `register_sources` with `only=` (by format name, with or without
+the `_gbx` suffix). It registers no SQL functions:
 
 ```python
-register(spark, only=["raster_gbx", "geojson_gbx"])
+from databricks.labs.gbx.manager import register_sources
+register_sources(spark, only=["raster_gbx", "geojson_gbx"])
 ```
 
 An unrecognized format raises `ValueError`.

@@ -193,7 +193,8 @@ def test_stage_scene_stacks_the_raw_bands_and_deletes_the_band_files(tmp_path):
     paths = _scene_with_scl(tmp_path, {(100, 100): 9})  # a cloud pixel
     out = tmp_path / "Q1" / "s2std_14SLE_20240312.tif"
     got = ns["stage_scene"](json.dumps(paths), str(out), "05.10")
-    assert got == (str(out), out.stat().st_size, None)
+    assert got[:3] == (str(out), out.stat().st_size, None)
+    assert got[3]  # where the stack worked: a directory or "memory"
     with rasterio.open(out) as ds:
         assert ds.count == 7
         assert (
@@ -211,7 +212,7 @@ def test_stage_scene_returns_the_error_and_keeps_the_band_files(tmp_path):
     exec(_defs(_cell("def stage_scene"), "stage_scene"), ns)
     paths = _scene_with_scl(tmp_path, {})
     del paths["B08"]  # a band is missing
-    path, size, error = ns["stage_scene"](
+    path, size, error, scratch = ns["stage_scene"](
         json.dumps(paths), str(tmp_path / "x.tif"), "05.10"
     )
     assert size is None and "B08" in error and error.startswith("ValueError")
@@ -272,7 +273,7 @@ def test_a_truncated_master_is_not_valid_and_not_left_behind(tmp_path):
     exec(_defs(_cell("def stage_scene"), "stage_scene"), ns)
     paths = _scene_with_scl(tmp_path, {})
     out = tmp_path / "Q1" / "s2std_x.tif"
-    path, size, error = ns["stage_scene"](json.dumps(paths), str(out), "05.10")
+    path, size, error, scratch = ns["stage_scene"](json.dumps(paths), str(out), "05.10")
     assert (
         size is None
         and error.startswith("ValueError")
@@ -413,3 +414,10 @@ def test_the_batch_prints_its_task_count_before_it_runs_and_checks_it_after():
     assert before < stage.index("one_task_per_row(ready_df, len(ready))")
     assert "batch {b // BATCH + 1}/" in stage
     assert "F.spark_partition_id()" in stage and "shared a task" in stage
+
+
+def test_the_stage_cell_prints_where_each_batch_worked():
+    stage = _cell("def stage_scene")
+    assert 'StructField("scratch", StringType())' in stage
+    assert "stats=stats" in stage and 'stats.get("scratch")' in stage
+    assert "working storage:" in stage

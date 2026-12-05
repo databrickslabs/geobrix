@@ -21,9 +21,12 @@ import calendar
 import datetime
 import math
 import os
+import shutil
+import tempfile
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
+
 from databricks.labs.gbx.pyrx.core.compression import creation_opts
 
 #: Band order of every Sentinel-2 master COG: NIR (B08) is band 4, SWIR2 (B12) band 6 (1-based).
@@ -48,6 +51,39 @@ STACK_VERSION_TAG = "GBX_STACK_VERSION"
 OVERVIEW_TMPDIR = "/vsimem"
 #: The chunk (bytes) in which a finished COG is streamed to the Volume.
 _WRITE_CHUNK = 8 * 1024 * 1024
+#: A tmpfs a Serverless task can write to when its local disk is small: `/dev/shm`.
+SHM_DIR = "/dev/shm"
+#: A scratch directory needs this many times the scene's uncompressed size free: the lossless intermediate, the COG and
+#: the COG driver's overview file, each of which is at most about one scene.
+SCRATCH_FACTOR = 3
+LOCAL_TEMP_ENV = "GBX_LOCAL_TEMP_DIR"
+
+
+def scratch_dir(need_bytes: int) -> Optional[str]:
+    """A local directory with at least `need_bytes` free to stack a scene in, or None when there is none.
+
+    With `GBX_LOCAL_TEMP_DIR` set, that directory (`local_temp_root`, which also decides whether it is usable) is the only
+    candidate. Otherwise the candidates are `tempfile.gettempdir()` and `/dev/shm`, when it exists and is writable, and
+    the one with the most free space wins. A Serverless task has about 1 GB of `/tmp` and a much larger `/dev/shm`. The
+    answer is a directory, not a promise: the caller makes its own sub-directory in it and removes it.
+    """
+    from databricks.labs.gbx.pyrx.core.local_temp import local_temp_root
+
+    if os.environ.get(LOCAL_TEMP_ENV):
+        candidates = [local_temp_root()]
+    else:
+        candidates = [tempfile.gettempdir(), SHM_DIR]
+    best, best_free = None, -1
+    for d in dict.fromkeys(candidates):
+        if not os.path.isdir(d) or not os.access(d, os.W_OK | os.X_OK):
+            continue
+        try:
+            free = shutil.disk_usage(d).free
+        except OSError:
+            continue
+        if free > best_free:
+            best, best_free = d, free
+    return best if best is not None and best_free >= need_bytes else None
 
 
 def stack_version(path: str) -> int:
@@ -130,21 +166,23 @@ def stack_scene(
     reflectance. Overviews are averages that skip nodata, so a reflectance overview is the mean of its
     valid pixels; SCL is valid at full resolution only.
 
-    **No full-scene file touches local disk.** A full 10980 x 10980 tile is 1.78 GB uncompressed, and a Serverless
-    worker has about 1 GB of local disk free, shared by its tasks. The intermediate stack is therefore a lossless
-    compressed tiled GTiff (`creation_opts`) in `/vsimem`, the COG is built from it into a second `/vsimem` file,
-    and the COG bytes are streamed to `out_path + ".part"` and renamed. The COG driver also writes a temporary file
-    of the overview levels (uncompressed, a third of the scene's size); `OVERVIEW_TMPDIR` puts it in `/vsimem` too.
-    The price is memory: a task holds the compressed intermediate, the COG and that overview file at once (about
-    twice the COG's size plus a third of the uncompressed scene), plus the block-row buffers and GDAL's block cache.
-    The cache is capped for the whole call (`capped_block_cache(block_cache_bytes("auto"))`, at most 128 MiB); left
-    alone it is a share of the node's RAM, for every task on the worker. Measured on a quarter-size tile
-    (5490 x 5490, a 93 MB COG of smooth synthetic data): a peak of 678 MB with a 128 MB cache cap, 1045 MB
-    uncapped, against 203 MB for an uncompressed intermediate on disk. A full tile has four times the pixels, so
-    expect a per-task floor of very roughly 2.5 GB (an estimate, not a measurement; real imagery compresses
-    worse than the synthetic data). On the 20 m grid (`ref="B11"`) a full 10980 px tile is the same 5490 x 5490
-    grid: measured 626 MB peak, with the 10 m bands averaged in. The result is pixel for pixel what an uncompressed intermediate gives: the
-    compression is lossless.
+    **Where it works.** A full 10980 x 10980 tile is 1.78 GB uncompressed, so the intermediate stack is a lossless
+    compressed tiled GTiff (`creation_opts`), the COG is built from it, and the COG bytes are streamed to
+    `out_path + ".part"` and renamed. `scratch_dir(3 x the uncompressed size)` decides where the first two live:
+
+    - **Disk path** (a directory with room: `GBX_LOCAL_TEMP_DIR`, else the roomier of `/tmp` and `/dev/shm`): a fresh
+      sub-directory there holds the intermediate and the COG, and `CPL_TMPDIR` points at it for the copy, so the COG
+      driver's overview file lands there too. It is removed in a `finally`. Memory stays at the block-row buffers and
+      GDAL's block cache.
+    - **Memory path** (no directory has room): both files are `MemoryFile`s and the overview file is in `/vsimem`. A
+      task then holds the compressed intermediate, the COG and the overview file (a third of the scene) at once,
+      about 2.5 GB for a full 10 m tile (an estimate); a Serverless worker crashes on that, so use it only for scenes
+      that fit, such as the 20 m grid.
+
+    The block cache is capped for the whole call (`capped_block_cache(block_cache_bytes("auto"))`, at most 128 MiB); left
+    alone it is a share of the node's RAM, for every task on the worker. Both paths write the same pixels: the
+    compression is lossless. A dict passed as `stats` also gets `scratch`: the directory the disk path used, or
+    `"memory"`.
     """
     import contextlib
 
@@ -173,9 +211,9 @@ def stack_scene(
     # GDAL's block cache is one size for the process, by default a share of the node's RAM, and a Serverless task
     # may hold far less: cap it for the whole stack (the block-row reads and the COG copy), as the downloads do.
     with capped_block_cache(block_cache_bytes("auto")):
-        staged = MemoryFile()  # the lossless intermediate, in memory
-        cog = MemoryFile()  # the finished COG, in memory
         part = out_path + ".part"
+        work = None  # the scratch sub-directory of the disk path
+        staged = cog = None  # the in-memory files of the memory path
         try:
             with rasterio.open(band_paths[ref]) as r:
                 profile = dict(
@@ -195,10 +233,29 @@ def stack_scene(
                 )
                 height, width = r.height, r.width
 
+            # Where the intermediate and the COG are built: a roomy local directory, else memory.
+            need = SCRATCH_FACTOR * width * height * len(bands) * 2
+            root = scratch_dir(need)
+            if stats is not None:
+                stats["scratch"] = root or "memory"
+            if root is not None:
+                work = tempfile.mkdtemp(prefix="gbx_stack_", dir=root)
+                staged_ref = os.path.join(work, "stage.tif")
+                cog_ref = os.path.join(work, "scene.tif")
+                overview_tmp = work
+            else:
+                staged, cog = MemoryFile(), MemoryFile()
+                staged_ref, cog_ref = staged.name, cog.name
+                overview_tmp = OVERVIEW_TMPDIR
+
             masking = mask_scl and "SCL" in bands
             data_px = masked_px = 0
             with contextlib.ExitStack() as stack:
-                dst = stack.enter_context(staged.open(**profile))
+                dst = stack.enter_context(
+                    rasterio.open(staged_ref, "w", **profile)
+                    if work is not None
+                    else staged.open(**profile)
+                )
                 vrts = {}
                 for name in bands:
                     src = stack.enter_context(rasterio.open(band_paths[name]))
@@ -252,11 +309,12 @@ def stack_scene(
 
             opts = creation_opts(_DTYPE, compress="auto", driver="COG")
             try:
-                # The COG driver writes its overviews to a temporary file of its own in CPL_TMPDIR (see OVERVIEW_TMPDIR).
-                with rasterio.Env(CPL_TMPDIR=OVERVIEW_TMPDIR):
+                # The COG driver writes its overviews to a temporary file of its own in CPL_TMPDIR (see OVERVIEW_TMPDIR):
+                # in the scratch sub-directory on the disk path, in /vsimem on the memory path.
+                with rasterio.Env(CPL_TMPDIR=overview_tmp):
                     rio_copy(
-                        staged.name,
-                        cog.name,
+                        staged_ref,
+                        cog_ref,
                         driver="COG",
                         blocksize=BLOCKSIZE,
                         overview_resampling="AVERAGE",
@@ -265,18 +323,28 @@ def stack_scene(
                         **opts,
                     )
             finally:
-                staged.close()  # the intermediate is not needed once the COG exists
+                if staged is not None:
+                    staged.close()  # the intermediate is not needed once the COG exists
+                elif os.path.exists(staged_ref):
+                    os.remove(staged_ref)
             os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
             # A Volume is FUSE: write whole and sequentially, then publish by rename.
-            buf = cog.getbuffer()  # a view of the in-memory file: no second copy
-            with open(part, "wb") as fh:
-                for off in range(0, len(buf), _WRITE_CHUNK):
-                    fh.write(buf[off : off + _WRITE_CHUNK])
-            del buf
+            if work is not None:
+                with open(cog_ref, "rb") as src_fh, open(part, "wb") as fh:
+                    shutil.copyfileobj(src_fh, fh, _WRITE_CHUNK)
+            else:
+                buf = cog.getbuffer()  # a view of the in-memory file: no second copy
+                with open(part, "wb") as fh:
+                    for off in range(0, len(buf), _WRITE_CHUNK):
+                        fh.write(buf[off : off + _WRITE_CHUNK])
+                del buf
             os.replace(part, out_path)
         finally:
-            staged.close()
-            cog.close()
+            for mem in (staged, cog):
+                if mem is not None:
+                    mem.close()
+            if work is not None:
+                shutil.rmtree(work, ignore_errors=True)
             if os.path.exists(part):
                 os.remove(part)  # a write that failed half way leaves nothing behind
     return out_path
@@ -603,11 +671,13 @@ def stage_scene(
     band_files_json: str, out_path: str, baseline, mask_scl: bool = True
 ) -> tuple:
     """Runs on a worker: stack one scene's band files (a JSON object of band name to path) into its master COG, check the
-    finished file, then delete the band files. Returns `(out_path, size, None)`, or `(out_path, None, error)` when
-    anything fails: one bad scene must not stop a batch. A file that fails the check is removed and its band files are
+    finished file, then delete the band files. Returns `(out_path, size, None, scratch)`, or `(out_path, None, error,
+    scratch)` when anything fails (`scratch` is where `stack_scene` worked: a directory or `"memory"`, None if it did
+    not get that far): one bad scene must not stop a batch. A file that fails the check is removed and its band files are
     kept, so the next run fetches the scene again."""
     import json
 
+    stats: dict = {}
     try:
         files = json.loads(band_files_json)
         stack_scene(
@@ -617,6 +687,7 @@ def stage_scene(
             ref="B04",
             boa_offset=boa_offset_for(baseline),
             mask_scl=mask_scl,
+            stats=stats,
         )
         try:
             check_master(out_path)  # a short or corrupt file is not valid
@@ -627,6 +698,11 @@ def stage_scene(
         for p in files.values():
             if os.path.exists(p):
                 os.remove(p)
-        return (out_path, size, None)
+        return (out_path, size, None, stats.get("scratch"))
     except Exception as exc:
-        return (out_path, None, f"{type(exc).__name__}: {exc}"[:300])
+        return (
+            out_path,
+            None,
+            f"{type(exc).__name__}: {exc}"[:300],
+            stats.get("scratch"),
+        )

@@ -167,7 +167,8 @@ def test_stage_scene_masks_cloud_by_default_and_deletes_the_band_files(tmp_path)
     paths = _scene_with_scl(tmp_path, {(100, 100): 9})  # a cloud pixel at 20 m
     out = tmp_path / "permian" / "s2enh_permian_13SGR_20230118.tif"
     got = stage_scene(json.dumps(paths), str(out), "05.10")
-    assert got == (str(out), out.stat().st_size, None)
+    assert got[:3] == (str(out), out.stat().st_size, None)
+    assert got[3]  # where the stack worked: a directory or "memory"
     with rasterio.open(out) as ds:
         assert ds.count == 7
         assert (ds.read(3)[200:202, 200:202] == 0).all()  # masked to nodata
@@ -193,7 +194,9 @@ def test_stage_scene_reports_the_error_and_keeps_the_band_files(tmp_path):
 
     paths = _scene_with_scl(tmp_path, {})
     del paths["B08"]
-    path, size, error = stage_scene(json.dumps(paths), str(tmp_path / "x.tif"), "05.10")
+    path, size, error, scratch = stage_scene(
+        json.dumps(paths), str(tmp_path / "x.tif"), "05.10"
+    )
     assert size is None and "B08" in error and error.startswith("ValueError")
     assert all(Path(p).exists() for p in paths.values())
 
@@ -529,7 +532,7 @@ def test_stage_scene_survives_a_by_value_pickle_in_a_fresh_interpreter(tmp_path)
         cwd=str(tmp_path),
     )
     assert done.returncode == 0, done.stderr[-800:]
-    path, size, error = json.loads(done.stdout.strip().splitlines()[-1])
+    path, size, error, scratch = json.loads(done.stdout.strip().splitlines()[-1])
     assert error is None and path == str(out) and size == out.stat().st_size
     assert not any(
         Path(p).exists() for p in paths.values()

@@ -426,3 +426,9 @@ def test_the_rasters_product_comment_matches_notebook_02s():
     assert product_comment(NB03) == product_comment(
         NB_DIR / "02_statewide_standard.ipynb"
     )
+
+
+def test_the_stage_cell_prints_where_each_batch_worked():
+    stage = _cell("stage_udf = ")
+    assert 'StructField("scratch", StringType())' in stage
+    assert "working storage:" in stage and "['r']['scratch']" in stage

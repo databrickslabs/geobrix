@@ -1,6 +1,7 @@
 """Patterns of workspace-specific values that no shipped file of the series may hold. The tests that guard the
 files match these patterns, so the guards hold no real id, host or user name themselves."""
 
+import json
 import re
 
 PATTERNS = {
@@ -16,3 +17,20 @@ PATTERNS = {
 def findings(text: str) -> list[str]:
     """`<what>: <match>` for each workspace-specific value in `text`."""
     return [f"{what}: {m.group(0)}" for what, rx in PATTERNS.items() for m in rx.finditer(text)]
+
+
+def output_problems(nb: dict) -> list[str]:
+    """What a committed notebook's outputs must not hold, as `cell <n>: <what>`: an error output, a traceback, or a
+    workspace-specific value (see PATTERNS). A notebook with no outputs has none."""
+    problems = []
+    for i, cell in enumerate(nb["cells"], 1):
+        if cell["cell_type"] != "code":
+            continue
+        for out in cell.get("outputs", []):
+            blob = json.dumps(out)
+            if out.get("output_type") == "error":
+                problems.append(f"cell {i}: an error output ({out.get('ename')})")
+            if "Traceback (most recent call last)" in blob:
+                problems.append(f"cell {i}: a traceback")
+            problems += [f"cell {i}: {f}" for f in findings(blob)]
+    return problems

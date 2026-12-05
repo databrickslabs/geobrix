@@ -57,13 +57,14 @@ def _calls(source, name):
 
 
 @pytest.mark.parametrize("path", ALL, ids=lambda p: p.name)
-def test_the_notebook_is_valid_unexecuted_and_every_cell_parses(path):
+def test_the_notebook_is_valid_and_every_cell_parses_and_its_outputs_are_clean(path):
+    """Notebooks are committed executed or not: either way valid, parseable, and with no error, traceback or workspace id."""
+    from _workspace_literals import output_problems
+
     nbformat = pytest.importorskip("nbformat")
     nb = nbformat.read(str(path), as_version=4)
     nbformat.validate(nb)
-    for c in _nb(path)["cells"]:
-        if c["cell_type"] == "code":
-            assert c["outputs"] == [] and c["execution_count"] is None
+    assert not output_problems(_nb(path))
     for src in _code(path):
         if not src.startswith("%"):
             ast.parse(src)

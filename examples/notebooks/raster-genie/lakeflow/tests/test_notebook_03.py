@@ -57,13 +57,14 @@ def _calls(source, name):
     ]
 
 
-def test_the_notebook_is_valid_unexecuted_and_every_cell_parses():
+def test_the_notebook_is_valid_and_every_cell_parses_and_its_outputs_are_clean():
+    """Notebooks are committed executed or not: either way valid, parseable, and with no error, traceback or workspace id."""
+    from _workspace_literals import output_problems
+
     nbformat = pytest.importorskip("nbformat")
     nb = nbformat.read(str(NB03), as_version=4)
     nbformat.validate(nb)
-    for c in _nb()["cells"]:
-        if c["cell_type"] == "code":
-            assert c["outputs"] == [] and c["execution_count"] is None
+    assert not output_problems(_nb())
     for src in _code():
         if not src.startswith("%"):
             ast.parse(src)
@@ -449,3 +450,24 @@ def test_the_rasters_product_comment_matches_notebook_02s():
     assert product_comment(NB03) == product_comment(
         NB_DIR / "02_statewide_standard.ipynb"
     )
+
+
+def test_the_output_guard_flags_errors_tracebacks_and_workspace_values():
+    from _workspace_literals import output_problems
+
+    def nb(*outputs):
+        return {"cells": [{"cell_type": "code", "outputs": list(outputs)}]}
+
+    clean = {"output_type": "stream", "name": "stdout", "text": ["... 12 scenes\n"]}
+    assert output_problems(nb(clean)) == [] and output_problems(nb()) == []
+    err = {
+        "output_type": "error",
+        "ename": "ValueError",
+        "evalue": "x",
+        "traceback": [],
+    }
+    assert output_problems(nb(err)) == ["cell 1: an error output (ValueError)"]
+    tb = dict(clean, text=["Traceback (most recent call last):\n"])
+    assert output_problems(nb(tb)) == ["cell 1: a traceback"]
+    host = dict(clean, text=["https://x" + ".cloud.databricks.com/jobs\n"])
+    assert any("a workspace host" in p for p in output_problems(nb(host)))

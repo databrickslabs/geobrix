@@ -10,6 +10,7 @@ Chrome and a whitespace crop, as in vapor-eyes.py's docstring:
         --screenshot=resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-$n.png \
         resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-$n.svg
     done
+    # The Lakeflow bundle diagram (h3-pixels-crop-yield-lakeflow-flow.svg) renders the same way.
     python3 -c "
     from PIL import Image, ImageChops
     import glob
@@ -151,9 +152,35 @@ NOTEBOOKS = {
 }
 
 
+# The Lakeflow bundle: one job of six tasks. Six cards need a narrower arrow than the notebooks' three.
+LAKEFLOW = dict(
+    badge="LF", title="Lakeflow bundle",
+    subtitle="One job of six tasks: land, a pipeline for the layer, fields and scores, then train, score, tiles and validate",
+    series=f"{SERIES}  ·  Lakeflow SDP",
+    accent="#2B5FA8", tint="#DCE8F7",
+    stages=[Stage(title="Land", subtitle="Stages the inputs to a Volume; a held season is skipped", chip_text="land", glyph=_folder("Volume", (".nc", ".tif", ".zip"))),
+            Stage(title="Pipeline", subtitle="Inventories, the H3 layer, field polys, scores and features", chip_text="Lakeflow SDP", glyph=eo.g_hex_grid),
+            Stage(title="Train", subtitle="Walk-forward forecaster; UC model with the alias champion", chip_text="train", glyph=_table("crop_yield_model")),
+            Stage(title="Score", subtitle="Field and county predictions with p10 and p90; the 2026 forecast", chip_text="score", glyph=_table("field_yield_pred")),
+            Stage(title="Tiles", subtitle="The predicted yield of every field as a PMTiles map", chip_text="tiles", glyph=eo.g_polygon_ak),
+            Stage(title="Validate", subtitle="Checks the tables, the model and the map against the run", chip_text="validate", glyph=_table("12 checks"))],
+    chips=["field_polys", "h3_dataset_measures", "h3_field_scores_otf", "field_features", "crop_yield_model", "field_yield_pred"],
+    note="databrickslabs/geobrix  ·  Python level  ·  Serverless",
+)
+
+
 def main():
     out_dir = os.path.join(_HERE, "..", "diagrams", SERIES)
     os.makedirs(out_dir, exist_ok=True)
+    ve.ARROW_W = 32  # the Lakeflow diagram has six cards; the notebooks' three keep 56
+    lf = LAKEFLOW
+    svg = ve.render_diagram(lf["badge"], lf["title"], lf["subtitle"], lf["series"], lf["accent"], lf["tint"],
+                            lf["stages"], lf["chips"], lf["note"])
+    path = os.path.join(out_dir, f"{SERIES}-lakeflow-flow.svg")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(svg)
+    print(f"wrote {path}")
+    ve.ARROW_W = eo.ARROW_W
     for num, nb in NOTEBOOKS.items():
         theme = THEMES[num]
         svg = ve.render_diagram(f"{num:02d}", nb["title"], nb["subtitle"], f"{SERIES}  ·  Notebook {num} of {N}",

@@ -19,7 +19,7 @@ deploying a pipeline as code.
 ![Lakeflow SDP pattern. Files land in a Volume folder. A bronze streaming table over an Auto Loader cloudFiles binaryFile stream lists each new file by path and modification time, without loading its bytes. Silver reads the listed files with read_paths and a \*\_gbx reader, giving rows plus lineage. Gold materialized views build aggregates, H3 grids and map-ready tables. In Wireless Coverage, the bronze laz_inventory streaming table lists staged USGS 3DEP .laz files. The silver wc_lidar_pts streaming table reads only newly inventoried tiles with read_paths. Materialized views build DSM, DTM and CHM surfaces and H3 grids from them. A job task after the pipeline adds tower viewsheds. In Vapor-Eyes, each of five raw sources gets one Auto Loader streaming-table inventory. Silver materialized views read the inventoried satellite files with read_paths for detection and attribution. Gold holds map-ready tables, PMTiles and an AI/BI dashboard. A streaming table reads only new files at each update. A materialized view that calls GeoBrix Python UDFs is recomputed in full](../../../resources/images/diagrams/ingestion/ingestion-lakeflow-sdp.png)
 
 :::tip Production examples
-Two GeoBrix examples ship as complete Lakeflow SDP bundles. Each opens on its Lakeflow tab:
+Three GeoBrix examples ship as complete Lakeflow SDP bundles. Each opens on its Lakeflow tab:
 - **[Wireless Coverage](../notebooks/wireless-coverage?flavor=lakeflow)**: a production SDP
   bundle. An Auto Loader `laz_inventory` streaming table inventories staged USGS 3DEP LiDAR.
   [`read_paths`](./read-paths) reads the inventoried files. Materialized views build DSM, DTM
@@ -34,6 +34,12 @@ Two GeoBrix examples ship as complete Lakeflow SDP bundles. Each opens on its La
   read the inventoried satellite files with `read_paths`, do the silver detection and attribution
   and produce gold map-ready tables and PMTiles. Shows streaming tables over Auto Loader,
   `read_paths` joined back to its inventory, and an Asset Bundle with a dashboard.
+- **[H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield?flavor=lakeflow)**: a job of six
+  tasks around one pipeline. Auto Loader inventories list the staged files. Run-once flows put each
+  dataset and season on H3 once, and a later run adds only the new seasons. The pipeline scores
+  every Iowa field on the fly. Job tasks then train a yield forecaster, score every field and write
+  a PMTiles map. Shows run-once flows into streaming tables that refuse a reset, per-season
+  helper tables, and an Asset Bundle with a model and a validation notebook.
 :::
 
 ## Environment
@@ -54,7 +60,7 @@ when you create or update a pipeline, and change the wheel when the runtime chan
 runtime takes the `+env6` wheel, whichever channel it is on (the other family's wheel refuses to
 import). See [Installation](../installation) for the wheels and their extras.
 
-The [Vapor-Eyes](../notebooks/vapor-eyes) and [Wireless coverage](../notebooks/wireless-coverage) examples run on the `PREVIEW` channel with the env6 wheel. Their bundles take the channel from the `pipeline_channel` variable.
+The [Vapor-Eyes](../notebooks/vapor-eyes), [Wireless coverage](../notebooks/wireless-coverage) and [H3 Pixels (Crop Yield)](../notebooks/h3-pixels-crop-yield?flavor=lakeflow) examples run on the `PREVIEW` channel with the env6 wheel. Their bundles take the channel from the `pipeline_channel` variable.
 
 ### Dependency lines
 
@@ -108,7 +114,7 @@ resolves only in the flow that registered it.
   testFile="docs/tests/python/ingestion/test_lakeflow_sdp_examples.py"
 />
 
-Both example bundles register in every dataset function that uses GeoBrix.
+Each example bundle registers in every dataset function that uses GeoBrix.
 
 ### Register only what the pipeline uses
 

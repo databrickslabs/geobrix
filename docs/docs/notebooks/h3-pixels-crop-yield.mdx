@@ -9,14 +9,216 @@ import TabItem from '@theme/TabItem';
 
 # H3 Pixels — Crop Yield Features
 
-Turn a corn-yield model's raster inputs into H3 features per field. The series puts six public datasets for Iowa on H3, each at a resolution fitted to its pixels. It then scores every field poly on res-13 cells and compares the result with the pixel under the field centroid. A seventh notebook gets the same scores without the field-cell tables, so it reaches all of Iowa. An eighth detects the field outlines from Sentinel-2 imagery and compares them with CSB. A ninth trains a walk-forward county corn-yield forecaster on USDA NASS yields and registers it in Unity Catalog. A tenth scores every Iowa field with that model, maps the result and forecasts 2026. The layer and the scores hold the seasons 2022 to 2026, added one at a time. See [Seasons](#seasons).
+Turn a corn-yield model's raster inputs into H3 features per field. The series puts six public datasets for Iowa on H3, each at a resolution fitted to its pixels. It then scores every field poly on res-13 cells and compares the result with the pixel under the field centroid. A seventh notebook gets the same scores without the field-cell tables, so it reaches all of Iowa. An eighth detects the field outlines from Sentinel-2 imagery and compares them with CSB. A ninth trains a walk-forward county corn-yield forecaster on USDA NASS yields and registers it in Unity Catalog. A tenth scores every Iowa field with that model, maps the result and forecasts 2026. The layer and the scores hold the seasons 2022 to 2026, added one at a time. See [Seasons](?flavor=notebooks#seasons).
+
+The series comes in two flavors. One is a **Lakeflow bundle** that runs the whole flow as a job and adds only the seasons that are new. The other is the **notebook series**, which walks through each step and the GeoBrix functions behind it.
 
 :::note Minimum GeoBrix version
 GeoBrix 0.6.1 or newer. The series uses `gbx_rst_h3_fitresolution` and the crop-data downloaders. `netcdf_gbx` must honour `bbox`, which it does from 0.6.1.
 :::
 
 <Tabs groupId="h3-pixels-flavor" queryString="flavor">
-<TabItem value="notebooks" label="Notebook Series" default>
+<TabItem value="lakeflow" label="Lakeflow SDP" default>
+
+## Lakeflow bundle {#lakeflow}
+
+A [Databricks Asset Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/) that runs the whole series as one [Lakeflow job](https://docs.databricks.com/aws/en/jobs/). The job holds a [Lakeflow Declarative Pipeline](https://docs.databricks.com/aws/en/dlt/) (SDP) for the H3 layer, the fields, the scores and the features. Four Serverless tasks run the rest: land, train, score and tiles. A `validate` notebook checks the result. It runs at the Python level, with no JAR.
+
+This is the production counterpart to the notebook series (see the other tab). It covers the same Iowa datasets and the same seasons, 2022 to 2026. Each run adds only what is new.
+
+:::tip View on GitHub
+**[examples/notebooks/h3-pixels-crop-yield/lakeflow](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/h3-pixels-crop-yield/lakeflow)**: the bundle, the pipeline transformations, the task scripts and the validation notebook. See its [README](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/h3-pixels-crop-yield/lakeflow/README.md) for the prerequisites and the notebook cells each module mirrors.
+:::
+
+:::info Runs on Serverless
+Lakeflow pipelines run DBR 19 on the `PREVIEW` channel, and the bundle uses the `+env6` wheel. The pipeline and the job tasks each take the staged wheel as one pip dependency entry, with the `vizx` and `stac` extras. The `land` task adds the Earthdata client. To fall back to the `CURRENT` channel (DBR 18), set `pipeline_channel=CURRENT`, point `gbx_wheel` at the `+env5` wheel and set the job `environment_version` to 5. Stage the wheel with the steps on the [installation page](../installation). See [Surfaces & Levels](../api/execution-tiers).
+:::
+
+### How it works: from staged files to a validated forecast {#lf-how}
+
+![The Lakeflow bundle of the crop-yield series: six tasks in a row. Land stages the inputs to a Volume. The pipeline builds the H3 layer, the fields, the scores and the features. Train fits the forecaster. Score writes the predictions. Tiles writes a PMTiles map. Validate checks the run.](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-lakeflow-flow.png)
+
+The bundle deploys one job, `h3_pixels_crop_yield_lf_job`, with six tasks in a chain:
+
+1. **Land** stages the inputs to a Volume and records every file in the `downloads` table. A season that is already held is skipped.
+2. **Pipeline** runs in this order:
+   - Auto Loader inventories list the staged files.
+   - The H3 dataset layer grids each dataset and season once.
+   - The field polys follow. 2026 takes the 2024 corn fields.
+   - Per-season score helper tables feed the field scores.
+   - The field and county features come last.
+3. **Train** runs a walk-forward forecaster and registers the champion in Unity Catalog as `crop_yield_model@champion`.
+4. **Score** writes the field and county predictions with p10 and p90. It also writes the 2026 forecast for each history length.
+5. **Tiles** writes the field map as a PMTiles archive.
+6. **Validate** checks the tables, the model and the archive.
+
+Each task reads only the one before it. The pipeline declares the table-to-table dependencies, so Lakeflow orders the flows and builds the lineage graph.
+
+### Seasons are incremental {#lf-seasons}
+
+The layer and the scores hold the seasons that earlier runs built. A new run builds only the difference.
+
+- **Add a season.** Add a year to `seasons` and deploy. Land stages that season, and the pipeline adds its rows. The held seasons are not computed again.
+- **Build once.** Land stages each dataset and season whole, and writes a marker for it. The pipeline builds that part once, after the marker appears. Files that arrive later for a held part are not gridded again.
+- **Narrow the list.** Run with `seasons=2025` after all five. No layer or score row is deleted, and the held rows stay. Training and scoring use the listed seasons only. `field_yield_pred` and `county_yield_pred` are overwritten, so they then hold the listed seasons alone.
+- **Refuse a reset.** The layer and score tables set `pipelines.reset.allowed` to `false`. A full refresh of the pipeline cannot erase them. The materialized views rebuild from them.
+- **Forecast-only 2026.** NASS publishes county yields in the following February. Land logs 2026 as pending and never fails on it. Train never uses it as a target. The 2026 fields are the CSB polys of 2024, the latest season of the same parity. Score forecasts 2026 for each history length.
+
+A run with fewer than two consecutive labelled seasons does not train. `train` says so and exits 0, and the later checks skip what needs a model.
+
+### Tables {#lf-tables}
+
+Every table lives in the bundle schema, `h3_pixels_crop_yield_lf` by default. Counts are from the full run: all of Iowa, seasons 2022 to 2026.
+
+**Ledger and inventories**
+
+| Table | Rows | Holds |
+|---|---|---|
+| `downloads` | | One row per staged file, with its path, size, validity, area and months. Land writes it. |
+| `inv_stage4` | 765 | One row per Stage IV file. |
+| `inv_normals` | 1 | The 2006-2020 precipitation normals file. |
+| `inv_gridmet` | 15 | One row per gridMET file: wind, maximum temperature and vapour pressure deficit. |
+| `inv_grace` | 114 | One row per GRACE-DA file. |
+| `inv_hls` | 11,376 | One row per HLS file: red, NIR and Fmask. |
+
+The inventories are streaming tables. They list each file by path, season and date, and never read it.
+
+**Reference**
+
+| Table | Rows | Holds |
+|---|---|---|
+| `csb_fields_raw` | 628,672 | The CSB polys of Iowa, as land staged them. |
+| `nass_county_yield` | 9,796 | The NASS county corn yields, in bushels per acre, of every year. |
+| `iowa_counties` | 99 | The Census county shapes of Iowa. |
+
+**H3 layer**
+
+| Table | Rows | Holds |
+|---|---|---|
+| `h3_dataset_measures` | 25,470,406,695 | One row per dataset, date, attribute and cell. Stage IV, normals and gridMET are at res 7, GRACE-DA at res 6 and HLS at res 12. |
+| `layer_resolution_check` | 8 | One row per dataset. The check fails the update if a dataset holds more than one resolution. |
+
+**Fields and scores**
+
+| Table | Rows | Holds |
+|---|---|---|
+| `field_polys` | 1,365,349 | One row per corn field and season: 264,735 / 270,033 / 271,698 / 287,185 / 271,698 for 2022 to 2026. |
+| `h3_field_scores_otf` | 58,958,068 | One row per field, season, dataset, date and attribute. |
+| `h3_field_scores_otf_geom` | 1,365,349 | The per-season geometry helper that every score reads. |
+| `h3_field_scores_otf_band_cells` | 1,086,877,131 | The res-13 cells of each field's edge band. |
+| `h3_field_scores_otf_band_links_raw` | 4,201,328,724 | The links from band cells to dataset cells, before the overlap shares. |
+| `h3_field_scores_otf_band_links` | 4,201,328,724 | The same links with the overlap shares. |
+| `scores_band_check` | 5 | One row per season. The check fails the update if the band cells are off by more than the tolerance of notebook 07. |
+
+The four helper tables hold each season's geometry, cells and links once. Every score flow of the season reads them.
+
+**Features, model and predictions**
+
+| Table | Rows | Holds |
+|---|---|---|
+| `field_features` | 1,365,349 | One row per field and season, with the seven features. |
+| `county_features` | 495 | One row per county and season: the area-weighted mean of the fields. |
+| `yield_forecast_skill` | 96 | The walk-forward forecasts: variant, model, weighting, target season and seasons of history. |
+| `crop_yield_model` | | The Unity Catalog model, with the alias `champion`. It returns p10, p50 and p90. |
+| `field_yield_pred` | 1,364,070 | One row per field and season, with p10, p50 and p90. |
+| `county_yield_pred` | 495 | One row per county and season, with p10, p50 and p90. |
+| `yield_forecast` | 396 | One row per county and history length, for 2026. |
+
+The tiles task also writes `field_yield_pred_v<version>_<run id>_<season>.pmtiles` to the `tiles` folder of the bundle Volume. The run id is the first 8 characters of the champion's run, so a new champion never shows an old map.
+
+### Setup cost {#lf-setup}
+
+The pipeline registers only the GeoBrix functions its flows use, not the whole library. See [Register only what the pipeline uses](../ingestion/lakeflow-sdp.mdx#register-only-what-the-pipeline-uses).
+
+### Deploy and run {#lf-deploy}
+
+1. Stage the `+env6` wheel on a Unity Catalog Volume. See the [installation page](../installation).
+2. Copy `databricks.override.yml.example` to `databricks.override.yml`, which is git-ignored.
+3. In it, set your CLI profile, the catalog, the `gbx_wheel` path and the `warehouse_id` of a SQL warehouse for validation. Set `earthdata_secret` to your own secret.
+4. Deploy and run:
+
+```bash
+databricks bundle deploy
+databricks bundle run h3_pixels_crop_yield_lf_job
+```
+
+A fresh clone with no override file still validates with the committed defaults. The job schedule ships paused. To share files that the notebook series or an earlier run staged, set `raw_dir`. Land then skips those downloads.
+
+### Variables {#lf-variables}
+
+Set them in `databricks.yml`, or override them per workspace in `databricks.override.yml`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `catalog` | `geospatial_docs` | The Unity Catalog catalog. |
+| `schema` | `h3_pixels_crop_yield_lf` | The schema that holds every table and the model. |
+| `volume` | `data` | The Volume for the staged files and the map archive. It must exist. |
+| `raw_dir` | empty | The staged files. Empty means `<volume>/h3-pixels-crop-yield`. Land writes `_aoi.json` there and refuses a run for another area. |
+| `full_aoi` | `true` | All of Iowa. `false` is the demo counties, Story and Boone. |
+| `seasons` | `2022,2023,2024,2025,2026` | The seasons to stage, grid, score and train on. A season NASS has not published is forecast-only. |
+| `forecast_season` | `2026` | The season to forecast. |
+| `force_aoi` | `false` | Stage into a raw dir that another area marked. |
+| `skip_earthdata` | `false` | Leave HLS and GRACE-DA out when the Earthdata secret cannot be read. Otherwise land fails and names the secret. |
+| `pipeline_channel` | `PREVIEW` | The Lakeflow runtime channel. The wheel must match it. |
+| `gbx_wheel` | the `+env6` wheel on a Volume | The staged wheel. Bundle dependency paths cannot hold a URL with extras. |
+| `earthdata_secret` | `geospatial_docs.vapor_eyes.earthdata_token` | A Unity Catalog secret with an Earthdata Login token. Land reads it only when a download needs it, and never prints it. |
+| `warehouse_id` | empty | A SQL warehouse for the queries of the `validate` task. |
+| `field_h3_res` | `13` | The H3 resolution of the field cells. |
+| `setback_m` | `10` | The setback from a field edge, in metres. |
+| `edge_weight_d_m` | `30` | The width of the edge band, in metres. |
+| `hls_mask_bits` | `1` | The Fmask bit that masks an HLS pixel. Bit 1 is cloud. |
+| `min_gain` | `0.5` | A longer history stays only if it beats a shorter one by this many bu/acre, on the mean and on every shared target. |
+| `retrain` | `false` | Fit the champion again even where a matching one exists. |
+
+### What a full run produced {#lf-results}
+
+The full run used seasons 2022 to 2026 over all of Iowa, on Serverless compute. All six tasks passed.
+
+- **Land.** 27 download calls, all held. 40 staged parts. The H3 resolution is 7 for Stage IV, the normals and gridMET, 6 for GRACE-DA and 12 for HLS.
+- **Pipeline.** The update that added four seasons took about 14 minutes of setup and about 3 hours of work.
+- **Train.** The walk-forward picked two seasons of history. The step from 1 to 2 seasons gained 1.81 bu/acre. The step from 2 to 3 gained 0.25, under the 0.5 bar.
+- **Champion.** `hgb_quantile` on 2024 and 2025. Its forecast RMSE is 12.99 bu/acre, against 16.92 for the history-mean baseline. The p10-p90 range holds 61% of the target counties. The model is `crop_yield_model` version 1 with the alias `champion`. Loading it again reproduces the refit exactly.
+- **Score.** 1,364,070 field predictions, and a map of 82.7 MB.
+- **Parity with the notebooks.** On the same seasons, the layer, the scores, the fields and the features match the tables of the notebook series. The model and the forecasts are identical.
+
+The 2026 state forecast, by seasons of history:
+
+| History | p50 | p10-p90 |
+|---|---|---|
+| 1 | 202.2 | 194.2-209.7 |
+| 2 (champion) | 206.7 | 198.1-221.8 |
+| 3 | 209.2 | 198.1-218.4 |
+| 4 | 209.3 | 192.8-215.7 |
+
+This forecast is unscored. NASS publishes county yields in February 2027.
+
+### Validation {#lf-validate}
+
+The `validate` notebook prints one line per check: `[PASS]`, `[FAIL]` or `[SKIP]`. A failed check does not stop the others. The last cell raises one `AssertionError` that lists every failure. The full run passed 12 of 12 checks:
+
+| Check | What it proves |
+|---|---|
+| Layer rows per dataset and season | Every staged part reached `h3_dataset_measures`: 40 parts. |
+| One resolution per dataset | Each dataset is gridded at a single H3 resolution. |
+| No duplicate keys | No flow appended the same rows twice, in the layer or in the scores. |
+| Scores per season | `h3_field_scores_otf` holds rows for every built season. |
+| NDVI scores in range | Every NDVI score lies between -1 and 1. |
+| No missing keys | No field has a NULL `field_id` or `season`. |
+| The forecast season | 2026 has 271,698 fields, from the polys of 2024, and no NASS label. |
+| NASS coverage | 336 of 336 labelled county-seasons have features. |
+| `yield_forecast_skill` | The table holds rows: 96. |
+| The champion reload | `crop_yield_model@champion`, loaded again, reproduces `county_yield_pred` to within 1e-9 bu/acre. |
+| The forecast rows | Every history length holds the 99 counties, with `p10 <= p50 <= p90`. |
+| The map archive | `field_yield_pred_v1_a85feb36_2025.pmtiles` exists and is not empty. |
+
+### The demo target {#lf-demo}
+
+A small target is a good first run. Set `full_aoi` to `false` and `seasons` to `2023`, and give it its own schema and `raw_dir`. Never point it at the full-Iowa schema or its raw dir. Land refuses a run for another area before it writes.
+
+The demo covers two counties and one season. It ran end to end in 18 minutes. Train, score and tiles report a clear skip, because two counties do not train a model. The checks that need a model report `skipped (demo)`.
+
+</TabItem>
+<TabItem value="notebooks" label="Notebook Series">
 
 ## Notebook series {#notebook-series}
 

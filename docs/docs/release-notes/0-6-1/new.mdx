@@ -44,7 +44,7 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
 
 ## Examples {#examples}
 
-- **[H3 Pixels (Crop Yield)](../../notebooks/h3-pixels-crop-yield.mdx) is an example series.**
+- **[H3 Pixels (Crop Yield)](../../notebooks/h3-pixels-crop-yield?flavor=notebooks) is an example series.**
   - It scores field polygons on H3 against six datasets.
   - The notebooks draw their data. Figures show NDVI, the cloud mask, scene footprints and true colour.
   - Later figures show the H3 layer, one scored field and the August NDVI of every field.
@@ -53,14 +53,14 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
   - On the demo fields the gap to notebook 05 is small.
   - Its 99th percentile is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA, and 8.7e-4 for the precipitation anomaly and the NDVI mean.
   - All 270,033 Iowa corn fields of 2023 scored in about 46 minutes on Serverless.
-  - See [Score on the fly](../../notebooks/h3-pixels-crop-yield.mdx#score-on-the-fly).
+  - See [Score on the fly](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#score-on-the-fly).
 - **Notebook 08 of the series detects field outlines from Sentinel-2.**
   - It runs the Fields of The World (FTW) model `prue_efnetb5_ccby`, in ONNX form, on Serverless CPU.
   - It compares ours with CSB and with FTW's published fields by intersection over union, and scores each set with notebook 07.
   - On the demo area it detects 15,502 fields in about 5 minutes. All of Iowa gives 1,100,483 fields.
   - The numbers show agreement between sets, not accuracy: FTW trained on fields outside the United States.
   - FTW's weights are CC-BY-4.0: Fields of The World, Taylor Geospatial Engine; contains modified Copernicus Sentinel data [2023].
-  - See [Detect fields](../../notebooks/h3-pixels-crop-yield.mdx#detect-fields).
+  - See [Detect fields](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#detect-fields).
 - **Notebook 09 of the series trains a walk-forward county corn-yield forecaster.**
   - Each season is forecast from the seasons before it. The label is the USDA NASS county yield, for 2022 to 2025.
   - Four baselines and three models run on the same forecasts. An older season stays only when it clearly improves the RMSE.
@@ -69,17 +69,22 @@ GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate da
   - R² is near zero except for 2024, and the 2 to 3 season step rests on one target year.
   - The model, the weighting and the history length were chosen on the same forecasts, so the RMSE is somewhat optimistic.
   - The best model is registered in Unity Catalog as `crop_yield_model@champion`, with MLflow runs in your home folder.
-  - See [Yield model](../../notebooks/h3-pixels-crop-yield.mdx#yield-model).
+  - See [Yield model](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#yield-model).
 - **Notebook 10 of the series scores every Iowa field in every season, and forecasts 2026.**
   - It predicts 1,364,070 of the 1,365,349 field-seasons, with an interval, and draws county maps and a PMTiles map of the fields.
   - The 2026 state forecast is 206.7 bu/acre for the champion, with p10 198.1 and p90 221.8. It is unscored until NASS publishes county yields in February 2027.
   - NASS's own November 2026 forecast for Iowa is 219.0. The champion's p50 is 12.3 below it, and the range assumes the counties miss together.
   - Field values have no labels to check them.
-  - See [The 2026 forecast](../../notebooks/h3-pixels-crop-yield.mdx#forecast-2026).
+  - See [The 2026 forecast](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#forecast-2026).
 - **The series adds a season without redoing the others.**
   - The layer and the scores hold 2022 to 2026. Add a year to `SEASONS` and only that season is fetched, gridded and scored.
   - Each added season took about 3 hours on Serverless and about 100 GB of Delta. 2026 is forecast-only, on the 2024 corn fields.
   - `STAGE_FIELD_DETECTION = False` skips the Sentinel-2 and FTW downloads that only notebook 08 reads. Set it for a multi-season run that skips notebook 08.
-  - See [Seasons](../../notebooks/h3-pixels-crop-yield.mdx#seasons).
+  - See [Seasons](../../notebooks/h3-pixels-crop-yield?flavor=notebooks#seasons).
 - **Notebook 01 also stages gridMET heat, and with `FULL_AOI` the NASS county yields and Census county shapes.**
   - The series now draws on ten public sources.
+- **The crop-yield series ships as a Lakeflow bundle.**
+  - One job lands the inputs. A pipeline builds the H3 layer, the fields, the scores and the features. Then it trains the forecaster, scores every field and writes the PMTiles map.
+  - A run adds only the seasons that are new. A full run over 2022 to 2026 passed all 12 validation checks.
+  - Its layer, scores, fields and features match the tables of the notebook series. The model and the forecasts are identical.
+  - See [Lakeflow bundle](../../notebooks/h3-pixels-crop-yield?flavor=lakeflow#lakeflow).

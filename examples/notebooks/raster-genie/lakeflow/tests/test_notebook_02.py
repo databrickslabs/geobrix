@@ -351,3 +351,26 @@ def test_the_ledger_is_recorded_per_batch_before_anything_is_landed():
     assert "ledger.record(spark, DOWNLOADS" in "\n".join(
         cells[stage + 1 : land]
     )  # elevation and land cover too
+
+
+def test_the_standard_tier_stages_raw_bands_whichever_stage_function_it_uses():
+    """Standard keeps the raw bands. Whether this notebook stacks in its own cell function or calls the shared
+    `scenes.stage_scene`, the call that does the stacking must pass `mask_scl=False`, and none may pass True.
+    """
+    stackers = ("stack_scene", "stage_scene")
+    calls = []
+    for src in _code():
+        if src.startswith("%"):
+            continue
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
+                if name in stackers:
+                    calls.append(node)
+    assert calls, "the notebook never calls stack_scene or stage_scene"
+    for node in calls:
+        flag = next((k.value for k in node.keywords if k.arg == "mask_scl"), None)
+        assert isinstance(flag, ast.Constant) and flag.value is False, ast.dump(node)[
+            :200
+        ]

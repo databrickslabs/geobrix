@@ -251,14 +251,74 @@ def test_every_table_it_creates_has_a_table_and_column_comments():
     assert "DROP TABLE IF EXISTS {RASTERS_NEW}" in "\n".join(_code())
 
 
-def test_the_index_summary_comment_names_the_percentile_resolution():
+def test_the_index_summary_comment_names_the_percentile_resolution_and_savi_basis():
     ddl = _cell("CREATE TABLE IF NOT EXISTS {INDEX_SUMMARY}")
     assert ddl.count("accurate to 0.01") == 2  # p10 and p90
-    assert "200-bucket histogram over -1 to 1" in ddl
-    assert "Percentiles count only values between -1 and 1" in ddl
+    assert "200 over -1 to 1 for ndvi and nbr, 300 over -1.5 to 1.5 for savi" in ddl
+    assert "soil factor 0.5" in ddl and "SAVI is taken on reflectance" in ddl
+    assert "Percentiles count only values in the index range" in ddl
+
+
+def _savi_namespace():
+    from land import stats
+
+    l_scaled, k = stats.savi_scale(0.5, 10000.0)
+    cell = _cell("SUMMARY_SQL = ")
+    hist = _assigned(cell, "HIST", SAVI_L=0.5, SAVI_K=k)
+    return cell, l_scaled, k, hist
+
+
+def test_savi_is_taken_on_reflectance_and_every_bucket_is_001_wide():
+    cell, l_scaled, k, hist = _savi_namespace()
+    assert "SAVI_L, REFLECTANCE_SCALE = 0.5, 10000.0" in cell
+    assert "stats.savi_scale(SAVI_L, REFLECTANCE_SCALE)" in cell
+    assert "scale=HIST[r[" in cell  # the mean and percentiles are multiplied back by k
+    assert l_scaled == 5000.0
+    for name, (buckets, lo, hi, factor) in hist.items():
+        assert (hi - lo) / buckets * factor == pytest.approx(0.01), name
+    assert hist["savi"][1] == pytest.approx(-5001.0) and hist["savi"][3] == k
+    assert hist["ndvi"] == (200, -1.0, 1.0, 1.0) == hist["nbr"]
+
+
+def test_the_index_query_reads_the_focus_area_and_bins_the_histogram():
+    cell, l_scaled, k, hist = _savi_namespace()
+    sql = _assigned(
+        cell, "SUMMARY_SQL", MAP_RES_M=80.0, HIST=hist, SAVI_L_SCALED=l_scaled
+    )
+    assert "gbx_rst_fromfile(w.file, 'GTiff', w.focus_wkb, 'EPSG:4326', 80.0)" in sql
+    assert "gbx_rst_histogram(ndvi, 200, -1.0, 1.0, false)['band_1']" in sql
+    assert "gbx_rst_histogram(savi, 300, -5001.0" in sql
+    for fn in (
+        "gbx_rst_ndvi(tile, red, nir)",
+        "gbx_rst_savi(tile, red, nir, 5000.0)",
+        "gbx_rst_nbr(tile, nir, swir)",
+    ):
+        assert fn in sql
+    assert "gbx_rst_avg(" in sql and "gbx_rst_pixelcount(" in sql
+    # band numbers come from the bands column, not from a fixed position
     assert (
-        "HIST_BUCKETS, HIST_LO, HIST_HI = 200, -1.0, 1.0" in ddl
-    )  # the comment and the query agree
+        "array_position(w.bands, 'B04')" in sql
+        and "array_position(w.bands, 'B08')" in sql
+    )
+    assert "array_position(w.bands, 'B12')" in sql
+    _parse(sql)
+
+
+def test_no_join_follows_the_one_task_per_scene_fan_out():
+    cell, l_scaled, k, hist = _savi_namespace()
+    sql = _assigned(
+        cell, "SUMMARY_SQL", MAP_RES_M=80.0, HIST=hist, SAVI_L_SCALED=l_scaled
+    )
+    assert not re.search(
+        r"\bJOIN\b", sql, re.I
+    )  # the focus polygon rides in the work rows
+    assert "focus_wkb" in cell and "box(*FOCUS_AREAS[" in cell
+    loop = cell[cell.index("for b in range(0, len(summary_todo)") :]
+    fan = loop.index("one_task_per_row(work")
+    assert ".join(" in loop[:fan]  # the rasters columns are joined before the fan-out
+    assert ".join(" not in loop[fan:] and "JOIN" not in loop[fan:]
+    # and the fan-out is applied to the view the query reads
+    assert 'createOrReplaceTempView("summary_work")' in loop[fan : fan + 120]
 
 
 def test_the_wells_comment_names_the_rrc_layer():
@@ -279,35 +339,6 @@ def _parse(sql):
         .getOrCreate()
     )
     return session._jsparkSession.sessionState().sqlParser().parsePlan(sql)
-
-
-def test_the_index_query_reads_the_focus_area_and_bins_the_histogram():
-    cell = _cell("SUMMARY_SQL = ")
-    sql = _assigned(
-        cell,
-        "SUMMARY_SQL",
-        AOIS="c.s.aois",
-        MAP_RES_M=80.0,
-        HIST_BUCKETS=200,
-        HIST_LO=-1.0,
-        HIST_HI=1.0,
-    )
-    assert "gbx_rst_fromfile(w.file, 'GTiff', a.geom, 'EPSG:4326', 80.0)" in sql
-    assert "gbx_rst_histogram(ndvi, 200, -1.0, 1.0, false)['band_1']" in sql
-    for fn in (
-        "gbx_rst_ndvi(tile, red, nir)",
-        "gbx_rst_savi(tile, red, nir)",
-        "gbx_rst_nbr(tile, nir, swir)",
-    ):
-        assert fn in sql
-    assert "gbx_rst_avg(" in sql and "gbx_rst_pixelcount(" in sql
-    # band numbers come from the bands column, not from a fixed position
-    assert (
-        "array_position(w.bands, 'B04')" in sql
-        and "array_position(w.bands, 'B08')" in sql
-    )
-    assert "array_position(w.bands, 'B12')" in sql
-    _parse(sql)
 
 
 def test_the_merge_and_ddl_statements_parse():

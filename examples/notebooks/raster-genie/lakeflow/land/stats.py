@@ -2,7 +2,7 @@
 row of the `index_summary` table. Pure Python (shapely for the footprint); no Spark."""
 
 import math
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Tuple
 
 
 def percentile_from_buckets(
@@ -28,6 +28,20 @@ def percentile_from_buckets(
             return lo + (i + (target - seen) / c) * width
         seen += c
     return hi  # unreachable: the last populated bucket always reaches the target
+
+
+def savi_scale(soil: float = 0.5, scale: float = 10000.0) -> Tuple[float, float]:
+    """`(l_scaled, k)` for taking SAVI on reflectance from a tile that holds reflectance times `scale`.
+
+    `gbx_rst_savi` computes `(N - R) / (N + R + L) * (1 + L)` on the pixel values as they are. On values scaled by
+    `scale` the soil factor `L` is lost against `N + R`, so pass `l_scaled = soil * scale` instead. Then
+    `(N - R) / (N + R + soil*s) * (1 + soil*s)` equals the reflectance SAVI divided by `k = (1 + soil) / (1 + soil*s)`.
+    Every statistic of that tile except a count (mean, minimum, maximum, a percentile) is the reflectance statistic
+    divided by `k`: multiply by `k` to get it back. The reflectance SAVI runs from `-(1 + soil)` to `1 + soil`, so the
+    tile's values run from `-(1 + soil) / k` to `(1 + soil) / k`, which is `+-(1 + soil*s)`.
+    """
+    l_scaled = soil * scale
+    return l_scaled, (1.0 + soil) / (1.0 + l_scaled)
 
 
 def focus_cover_pct(footprint_wkt: str, bbox: Sequence[float]) -> float:
@@ -60,14 +74,22 @@ def index_summary_row(
     cover_pct: float,
     lo: float = -1.0,
     hi: float = 1.0,
+    scale: float = 1.0,
 ) -> dict:
     """One `index_summary` row: the mean, the 10th and 90th percentiles (from the histogram `counts` over `[lo, hi]`), the
     valid-pixel percent (`valid_px` of `total_px`) and the percent of the focus area the scene covers.
+
+    `scale` multiplies the mean and the percentiles: 1 for NDVI and NBR, `k` of `savi_scale` for SAVI, whose tile and
+    histogram are in the units of the scaled reflectance.
     """
     p10 = percentile_from_buckets(counts or [], lo, hi, 0.10)
     p90 = percentile_from_buckets(counts or [], lo, hi, 0.90)
     valid, total = _clean(valid_px), _clean(total_px)
     m = _clean(mean)
+    if m is not None:
+        m *= scale
+    p10 = None if p10 is None else p10 * scale
+    p90 = None if p90 is None else p90 * scale
     return {
         "asset_id": asset_id,
         "aoi_id": aoi_id,

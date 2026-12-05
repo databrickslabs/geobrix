@@ -397,3 +397,140 @@ def test_read_wells_maps_the_layer_fields(tmp_path):
     assert got[1]["spud_date"] == datetime.date(1939, 1, 5)
     assert got[1]["operator"] is None
     assert got[2]["api"] == "0042001000" and got[2]["spud_date"] is None
+
+
+# ---- SAVI on reflectance -----------------------------------------------------------------------------------------------
+
+
+def _gbx_savi(nir, red, soil):
+    """What gbx_rst_savi computes on pixel values as they are: (N - R) / (N + R + L) * (1 + L)."""
+    nir, red = nir.astype("float64"), red.astype("float64")
+    return (nir - red) / (nir + red + soil) * (1 + soil)
+
+
+def _dense_vegetation(n=20000):
+    """Reflectance x 10000 as the master COGs hold it: dense green cover (NDVI about 0.8 to 0.9) and some bare ground."""
+    import numpy as np
+
+    rng = np.random.default_rng(7)
+    nir = rng.uniform(3500, 5500, n)
+    red = rng.uniform(200, 600, n)
+    nir[: n // 5] = rng.uniform(1800, 2600, n // 5)  # bare ground: NIR close to red
+    red[: n // 5] = rng.uniform(1400, 2200, n // 5)
+    return nir.round(), red.round()
+
+
+def test_savi_scale_returns_the_scaled_soil_factor_and_the_factor_back():
+    l_scaled, k = stats.savi_scale()
+    assert l_scaled == 5000.0
+    assert k == pytest.approx(1.5 / 5001.0)
+    assert stats.savi_scale(0.25, 255.0)[0] == pytest.approx(63.75)
+
+
+def test_scaled_savi_times_k_is_the_reflectance_savi():
+    import numpy as np
+
+    nir, red = _dense_vegetation()
+    l_scaled, k = stats.savi_scale(0.5, 10000.0)
+    scaled = _gbx_savi(nir, red, l_scaled)  # what the query reads from the DN tile
+    reflectance = _gbx_savi(
+        nir / 10000.0, red / 10000.0, 0.5
+    )  # SAVI as defined, on reflectance
+    np.testing.assert_allclose(scaled * k, reflectance, rtol=1e-9, atol=1e-12)
+    # the same identity holds for every statistic except a count
+    assert scaled.mean() * k == pytest.approx(reflectance.mean())
+    assert np.percentile(scaled, 90) * k == pytest.approx(
+        np.percentile(reflectance, 90)
+    )
+
+
+def test_dense_vegetation_savi_is_not_clipped_by_the_histogram():
+    import numpy as np
+
+    nir, red = _dense_vegetation()
+    l_scaled, k = stats.savi_scale()
+    reflectance = _gbx_savi(nir / 10000.0, red / 10000.0, 0.5)
+    assert reflectance.max() <= 1.5  # SAVI on reflectance stays in its range
+    # the histogram of the summary: 300 buckets over +-(1 + L) / k, then the values times k
+    lo, hi = -1.5 / k, 1.5 / k
+    counts, _ = np.histogram(_gbx_savi(nir, red, l_scaled), bins=300, range=(lo, hi))
+    assert counts.sum() == len(nir)  # no pixel falls outside the range
+    for q in (0.1, 0.9):
+        got = stats.percentile_from_buckets(counts, lo, hi, q) * k
+        assert got == pytest.approx(np.percentile(reflectance, 100 * q), abs=0.011)
+    # the mistake this guards against: L = 0.5 on DN values is about 1.5 x NDVI, past 1, and an [-1, 1] histogram drops it
+    naive = _gbx_savi(nir, red, 0.5)
+    assert naive.max() > 1.0
+    clipped, _ = np.histogram(naive, bins=200, range=(-1, 1))
+    assert clipped.sum() < len(
+        nir
+    )  # pixels lost, so the percentiles would be biased low
+
+
+def test_index_summary_row_scales_the_mean_and_percentiles_only():
+    row = stats.index_summary_row(
+        "a",
+        "permian",
+        None,
+        "savi",
+        1000.0,  # the mean of the scaled tile
+        [0] * 150 + [10] * 150,  # upper half of [-5001, 5001]
+        90,
+        100,
+        50.0,
+        lo=-5001.0,
+        hi=5001.0,
+        scale=1.5 / 5001.0,
+    )
+    assert row["mean"] == pytest.approx(0.3, abs=1e-4)
+    assert 0.0 < row["p10"] < row["p90"] <= 1.5
+    assert row["valid_pct"] == 90.0 and row["focus_cover_pct"] == 50.0
+    plain = stats.index_summary_row("a", "b", None, "ndvi", 0.5, [10] * 200, 1, 1, 1.0)
+    assert plain["mean"] == 0.5  # scale defaults to 1
+
+
+# ---- the staging worker, shipped the way the notebook ships it ---------------------------------------------------------
+
+
+def test_stage_scene_survives_a_by_value_pickle_in_a_fresh_interpreter(tmp_path):
+    """The notebook registers `land.scenes` for pickling by value, so a worker that has no `land` can run it. Dump it that
+    way, load it in an isolated interpreter whose path has no `land`, and run it on a real scene.
+    """
+    import subprocess
+    import sys
+
+    pytest.importorskip("rasterio")
+    import land.scenes as scenes_module
+    from pyspark import cloudpickle
+    from test_scenes import _scene_with_scl
+
+    cloudpickle.register_pickle_by_value(scenes_module)
+    try:
+        blob = cloudpickle.dumps(scenes_module.stage_scene)
+    finally:
+        cloudpickle.unregister_pickle_by_value(scenes_module)
+    pkl = tmp_path / "stage.pkl"
+    pkl.write_bytes(blob)
+    bands = tmp_path / "bands"
+    bands.mkdir()
+    paths = _scene_with_scl(bands, {(100, 100): 9})
+    out = tmp_path / "out" / "scene.tif"
+    probe = (
+        "import json, pickle, sys\n"
+        "assert not any(m == 'land' or m.startswith('land.') for m in sys.modules)\n"
+        "fn = pickle.load(open(sys.argv[1], 'rb'))\n"
+        "print(json.dumps(fn(sys.argv[2], sys.argv[3], '05.10')))\n"
+        "assert not any(m == 'land' or m.startswith('land.') for m in sys.modules)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(pkl), json.dumps(paths), str(out)],
+        capture_output=True,
+        text=True,
+        cwd=str(tmp_path),
+    )
+    assert done.returncode == 0, done.stderr[-800:]
+    path, size, error = json.loads(done.stdout.strip().splitlines()[-1])
+    assert error is None and path == str(out) and size == out.stat().st_size
+    assert not any(
+        Path(p).exists() for p in paths.values()
+    )  # the worker also cleaned up

@@ -2,45 +2,59 @@
 
     python run_questions.py --profile <name> --space live|precomputed|both
                             --live-id <id> [--precomputed-id <id>] --warehouse-id <id> [--runs 3]
-                            [--questions Q3,Q1,Q5n] [--out test-logs/raster-genie/evidence.json]
-                            [--catalog <c>] [--schema <s>] [--uc-schema <s>]
+                            [--questions Q3,Q1,Q5n,Q2,Q4] [--out test-logs/raster-genie/evidence.json]
+                            [--catalog <c>] [--schema <s>] [--uc-schema <s>] [--truths genie/truths.json]
 
 The ids and the warehouse come from the arguments or from the environment (`GENIE_SPACE_ID`,
 `GENIE_SPACE_ID_PRECOMPUTED`, `GENIE_WAREHOUSE_ID`); nothing is built in. Pass `--catalog`, `--schema` and
 `--uc-schema` when `config_nb` sets other ones than `agent_spec`'s defaults: the gates judge the tables and
 the examples under those names.
 
+The ground truths are not in this file. `truths.py` computes them from the master COGs and the tables, without
+the agents' SQL, and writes `genie/truths.json`; this script loads it (`load_truths`) and refuses to judge, with
+a Fix, when the file is missing or was written for another `GATE_VERSION`. Run `truths.py` again after any
+notebook run that changes the data.
+
 For each space and question it runs `--runs` times (one fresh conversation per run) after a pre-warm
 of one call per GeoBrix function family, and writes one row per run: space, question, run, status,
-seconds, correct, sql. Every question is plain language: no function name, no SQL term, no method.
+seconds (the wall time of the call, also for a run that failed or timed out), correct, sql. Every question is
+plain language: no function name, no SQL term, no method.
 
 `--rejudge EVIDENCE_JSON --out FILE` judges a saved evidence file again with the current gates, without
 asking Genie (rows get `rejudged_offline: true` and the `gate_version`). A question that cannot be checked
-against re-run rows (`--no-rerun`) is `unverified` and, for Q1, not correct.
+against re-run rows (`--no-rerun`) is `unverified` and, for Q1 and Q4, not correct.
 
 `correct` is decided from the values the agent's SQL returned (its statements are re-executed on the
 warehouse; `--no-rerun` judges the answer text alone) and from the answer text, never from a number
 found anywhere in the text:
 
-- Q3 (the fire): the low-or-worse acres (631,994), stated by the agent (a `low_or_worse_acres` column or row,
+- Q3 (the fire): the low-or-worse acres, stated by the agent (a `low_or_worse_acres` column or row,
   or in the answer; the classes are never summed here), EVERY one of the five class acres read from its own
-  label or row, and the people inside the perimeter (3,849). A class is right within 1% of the
-  perimeter (1,054,160 acres), not of the class: High is 48 acres, about 0.005% of the perimeter and 7
+  label or row, and the people inside the perimeter (`GROUND_TRUTH`). A class is right within 1% of the
+  perimeter, not of the class: High is a few dozen acres, about 0.005% of the perimeter and 7
   pixels at 80 m, so a few pixels there are below the precision of an 80 m read. Burned total and
   people are right within 1% of their own value.
 - Q1 (Hutchinson): the product, tier, resolution, dates and asset count of the `coverage` rows
-  (`COVERAGE_TRUTH`), no elevation product among the rows, and an explicit denial of elevation in every
-  sentence of the answer that mentions it.
+  (`COVERAGE_TRUTH`, read from the view by `truths.py`), no product the county does not hold, and, when the
+  county holds no elevation, an explicit denial of it in every sentence of the answer that mentions it (when it
+  holds one, the answer must state its resolution and not deny it).
 - Q5n (a question no example answers: the average burn severity and the acres at moderate-low or worse
-  in Hutchinson County): the mean dNBR within 0.002 and the acres within 2% (or two 80 m
-  pixels) of a direct GeoBrix SQL run with the same method (per-tile ring offset, county clip, 80 m),
-  which a rasterio/numpy computation reproduces (`Q5N_INDEPENDENT`). Acres count only where the agent
-  labels them moderate-low-or-worse, and every such value must agree. It also
-  records whether the SQL differs from every example (`novel`) and how close it is (`similarity`).
+  in Hutchinson County): the mean dNBR within 0.002 and the acres within 2% (or two 80 m pixels) of the
+  numpy computation of `truths.py` with the notebook's method (per-tile ring offset, the mean where tiles
+  overlap, county clip, 80 m; `Q5N_TRUTH`). Acres count only where the agent labels them
+  moderate-low-or-worse, and every such value must agree. It also records whether the SQL differs from every
+  example (`novel`) and how close it is (`similarity`).
+- Q2 (cropland of Lubbock County, 2024 against 2023): both seasons' mean NDVI within 0.01 of `Q2_TRUTH`, each
+  read from the value nearest its own year, and the direction of the change right.
+- Q4 (Permian wells): the wells the agent lists against `Q4_TRUTH`: a Jaccard index of at least 0.9 with the
+  truth's top 50 (ties at the cut-off count as interchangeable), the steep flag of the wells it lists right, both
+  lists in the verdict. The verdict also reports how many wells the truth dropped (no pixel in the buffer) and
+  the share flagged, for the instruction text's caveat.
 
-The live space must also show the GeoBrix chain: a statement that calls `gbx_rst_fromfile` and
-`gbx_rst_nbr` (comments and string literals do not count) and reads no table or view outside the live
-space's `TABLES`. The precomputed space is judged on the numbers only.
+The live space must also show the GeoBrix chain: for Q3, Q1 and Q5n a statement that calls `gbx_rst_fromfile` and
+`gbx_rst_nbr` (Q1: a live `gbx_rst_fromfile` read), for Q2 and Q4 a statement that reads a raster
+(`gbx_rst_fromfile` or a surface function), and no table or view outside the live space's `TABLES` (comments and
+string literals do not count). The precomputed space is judged on the numbers only.
 """
 
 from __future__ import annotations
@@ -68,54 +82,107 @@ Q5N = (
     "How badly did the Smokehouse Creek fire burn Hutchinson County? What's the average burn severity there, "
     "and how many acres burned at moderate-low or worse?"
 )
-QUESTIONS = {"Q3": Q3, "Q1": Q1, "Q5n": Q5N}
+Q2 = "How did vegetation health on cropland in Lubbock County change through the 2024 growing season compared with 2023?"
+Q4 = "Which wells in the Permian focus area show new bare-ground clearing nearby since 2023, and which are on steep terrain?"
+QUESTIONS = {"Q3": Q3, "Q1": Q1, "Q5n": Q5N, "Q2": Q2, "Q4": Q4}
 
-#: Notebook 01 (run of the current sources), acres per severity class; people inside the perimeter.
-GROUND_TRUTH = {
-    "acres": {
-        "Unburned": 421906,
-        "Low": 582790,
-        "Moderate-low": 46779,
-        "Moderate-high": 2377,
-        "High": 48,
-    },
-    "low_or_worse": 631994,
-    "perimeter": 1054160,
-    "people": 3849,
-}
-#: `coverage` rows of Hutchinson County: product -> (tier, best_resolution_m, first_date, last_date, assets).
-COVERAGE_TRUTH = {
-    "s2_l2a": ("enhanced", 10.0, "2024-01-27", "2024-03-12", 6),
-    "population": ("enhanced", 92.77, "2020-01-01", "2020-01-01", 1),
-}
-#: The version of the judging rules; written into every evidence row.
-GATE_VERSION = 2
+#: The version of the judging rules; written into every evidence row and into `truths.json`.
+GATE_VERSION = 3
+#: Where `truths.py` writes the ground truths.
+TRUTHS_PATH = Path(__file__).resolve().parent / "truths.json"
 
-#: Direct GeoBrix SQL on the warehouse, 80 m: the Smokehouse Creek severity chain (per-tile ring offset from
-#: the fire's ring) read through the Hutchinson County geometry and merged. 361,602 valid pixels cover
-#: 572,399 of the county's 572,926 acres.
-Q5N_TRUTH = {
-    "mean_dnbr": 0.0287,
-    "acres_moderate_low_or_worse": 3854,
-    "acres_low_or_worse": 94923,
-    "county_acres": 572926,
+
+class TruthsError(RuntimeError):
+    """`truths.json` is missing, written for another gate version, or lacks the truth of a question."""
+
+
+# The truths, loaded from `truths.json` by `load_truths` (they are filled in place, so a name imported from
+# this module keeps working). Empty until then.
+#: Q3: {"acres": {class: acres}, "low_or_worse", "perimeter" (the polygon's acres), "people"}.
+GROUND_TRUTH: dict = {}
+#: Q1: the `coverage` rows of Hutchinson County: (product, tier) -> {best_resolution_m, first_date, last_date, assets}.
+COVERAGE_TRUTH: dict = {}
+#: Q5n: {"mean_dnbr", "acres_moderate_low_or_worse", "acres_low_or_worse", "county_acres"}.
+Q5N_TRUTH: dict = {}
+#: Q2: {"ndvi_2023", "ndvi_2024", "change", "scenes_2023", "scenes_2024"}.
+Q2_TRUTH: dict = {}
+#: Q4: {"wells": [ranked flagged wells], "candidates": [apis], "dropped_wells", "evaluated_wells", "flag_rate", ...}.
+Q4_TRUTH: dict = {}
+#: Where the loaded truths came from: {"generated", "path"}.
+TRUTHS_META: dict = {}
+_TRUTH_KEYS = {
+    "q3": GROUND_TRUTH,
+    "q1": COVERAGE_TRUTH,
+    "q5n": Q5N_TRUTH,
+    "q2": Q2_TRUTH,
+    "q4": Q4_TRUTH,
 }
-#: The same numbers computed a second way, without GeoBrix SQL: rasterio and numpy on the 80 m overviews of the
-#: master COGs, tiles 14SKE, 14SLE and 14SLF, per-tile ring offsets from the 1 to 5 km ring (-0.0188, 0.0619,
-#: 0.0811), the county mask, classes by dNBR 0.1 / 0.27 / 0.44 / 0.66 (Serverless run 608824434882550).
-#: Where two tiles overlap inside the county the merge order decides. gbx_rst_merge applies a fixed order (tiles
-#: sorted by their bytes) and the last tile in that order wins: with that tile winning, as in the notebook's merge,
-#: it gives these numbers (0.3% apart in acres); with the other tile winning it gives 0.0251 and 3,010 acres. The
-#: gate follows the notebook's method.
-Q5N_INDEPENDENT = {
-    "mean_dnbr": 0.0286,
-    "acres_moderate_low_or_worse": 3841,
-    "acres_low_or_worse": 95037,
-}
+_FIX = "Fix: run genie/truths.py to write genie/truths.json (its docstring says how)"
+#: The question each judged truth belongs to.
+_TRUTH_OF_QUESTION = {"Q3": "q3", "Q1": "q1", "Q5n": "q5n", "Q2": "q2", "Q4": "q4"}
+
+
+def clear_truths() -> None:
+    """Forget the loaded truths."""
+    for d in (*_TRUTH_KEYS.values(), TRUTHS_META):
+        d.clear()
+
+
+def load_truths(path=None) -> dict:
+    """Load `truths.json` (or `path`) into `GROUND_TRUTH`, `COVERAGE_TRUTH`, `Q5N_TRUTH`, `Q2_TRUTH` and `Q4_TRUTH`.
+    Raises `TruthsError` with a Fix when the file is missing or was written for another `GATE_VERSION`. A truth the
+    file does not hold stays empty and fails the check of its question."""
+    p = Path(path) if path else TRUTHS_PATH
+    if not p.is_file():
+        raise TruthsError(f"{p} is missing. {_FIX}.")
+    data = json.loads(p.read_text())
+    version = data.get("gate_version")
+    if version != GATE_VERSION:
+        raise TruthsError(
+            f"{p} was written for gate version {version}, this runner judges version {GATE_VERSION}. {_FIX}."
+        )
+    clear_truths()
+    if "q3" in data:
+        q = data["q3"]
+        GROUND_TRUTH.update(
+            acres=dict(q["acres"]),
+            low_or_worse=q["low_or_worse"],
+            perimeter=q["perimeter"],
+            people=q["people"],
+        )
+    if "q1" in data:
+        for r in data["q1"]["rows"]:
+            COVERAGE_TRUTH[(r["product"], r["tier"])] = {
+                k: r[k] for k in ("best_resolution_m", "first_date", "last_date", "assets")
+            }
+    if "q5n" in data:
+        q = data["q5n"]
+        Q5N_TRUTH.update({k: q[k] for k in ("mean_dnbr", "acres_moderate_low_or_worse", "acres_low_or_worse", "county_acres")})
+    if "q2" in data:
+        q = data["q2"]
+        Q2_TRUTH.update({k: q[k] for k in ("ndvi_2023", "ndvi_2024", "change", "scenes_2023", "scenes_2024")})
+    if "q4" in data:
+        Q4_TRUTH.update(data["q4"])
+    TRUTHS_META.update(generated=data.get("generated"), path=str(p))
+    return data
+
+
+def _need(truth: dict, key: str) -> dict:
+    """The truth of a question, or a `TruthsError` with a Fix when it is not loaded."""
+    if not truth:
+        raise TruthsError(f"no ground truth for {key} is loaded (truths.json missing or without {key}). {_FIX}.")
+    return truth
+
+
 #: Gate: the mean within 0.002, and the acres within 2% or two pixels (2 x 80 m x 80 m) of the truth.
 MEAN_TOLERANCE = 0.002
 ACRES_REL_TOLERANCE = 0.02
 ACRES_PIXEL_TOLERANCE = 2 * 80 * 80 / 4046.8564224
+#: Q2: each season's mean NDVI within this of the truth.
+NDVI_TOLERANCE = 0.01
+#: Q4: the least Jaccard index of the listed wells against the truth's.
+WELL_JACCARD_MIN = 0.9
+WELL_LIMIT = 50
 
 CLASS_NAMES = ["Unburned", "Low", "Moderate-low", "Moderate-high", "High"]
 
@@ -125,6 +192,8 @@ PREWARM = [
     "What is the pixel size of the newest Sentinel-2 image of Carson County?",
     "How green was Carson County in the newest Sentinel-2 image (the average vegetation index)?",
     "How many people live in Carson County?",
+    "What is the average slope of the terrain in Carson County, in degrees?",
+    "What was the average vegetation index of Lubbock County in each Enhanced Sentinel-2 scene of July 2024?",
 ]
 
 _CITATION = re.compile(r"\\?\[\[(\d+)\]\(https?://[^)]*\)\\?\]")
@@ -387,7 +456,7 @@ def check_q3(
     """Q3 is correct when the burned total (low or worse), EVERY class acres, each read from its own label or
     row, and the people count are right; with `chain_required` (the live space) the SQL must also be the
     live chain and read nothing outside the live tables."""
-    gt = GROUND_TRUTH
+    gt = _need(GROUND_TRUTH, "Q3")
     classes = {**class_acres_from_text(answer_text), **class_acres_from_rows(rows)}
     tol = 0.01 * gt["perimeter"]
     wrong = [
@@ -467,6 +536,28 @@ def denies_elevation(answer_text: str) -> bool:
     return seen
 
 
+def _states_resolution(text: str, res: float, rel: float = 0.01) -> bool:
+    """The answer gives a resolution in metres within `rel` of `res` (`10 m`, `30.0 metres`; never `1010 m`)."""
+    for m in re.finditer(r"(?<![\d.,])(\d+(?:\.\d+)?)\s*(?:m\b|metre|meter)", text.lower()):
+        if abs(float(m.group(1)) - res) <= rel * res:
+            return True
+    return False
+
+
+def _says_no_elevation(answer_text: str) -> bool:
+    """Some sentence about elevation, a DEM or terrain denies that it is held."""
+    text = answer_text.lower().replace("\u2019", "'").replace("\u2018", "'")
+    text = re.sub(r"[*_`#]+", " ", text)
+    return any(
+        _ELEVATION_WORD.search(sentence) and _DENIAL.search(sentence)
+        for sentence in re.split(r"(?<=[.!?;])\s+|\n+", text)
+    )
+
+
+#: The products the question asks about: their rows must all be in the agent's rows (the others are checked when present).
+_Q1_ASKED = ("s2_l2a", "dem")
+
+
 def check_q1(
     answer_text: str,
     rows: list[dict],
@@ -475,50 +566,65 @@ def check_q1(
     space_spec=None,
 ) -> tuple[bool, str]:
     """Q1 is correct when the `coverage` rows the agent read (re-run on the warehouse) match `COVERAGE_TRUTH`
-    (product, tier, resolution, dates, asset count) and hold no elevation product, the answer states the
-    imagery's resolution (10 m), tier and both dates, and denies elevation in every sentence that mentions
-    it; with `chain_required` it also made a live `gbx_rst_fromfile` read and read only live tables.
+    (product, tier, resolution, dates, asset count: every imagery and elevation row of the truth is required, any
+    other row is checked when present) and hold no elevation product the truth does not; the answer states the
+    imagery's best resolution, its tier and both dates; and about elevation it either denies it in every sentence
+    that mentions it (the county holds none) or states its resolution without denying it (the county holds
+    some). With `chain_required` it also made a live `gbx_rst_fromfile` read and read only live tables.
     Without re-run rows nothing can be verified, so the answer is NOT correct ("unverified").
     """
+    truth = _need(COVERAGE_TRUTH, "Q1")
     if not rows:
         return False, "unverified: no re-run rows to judge (run without --no-rerun)"
     problems = []
     cov = {}
     for r in rows:
         if "product" in r and "tier" in r and "best_resolution_m" in r:
-            cov[str(r["product"])] = r
+            cov[(str(r["product"]), str(r["tier"]))] = r
+    held = {p for p, _ in truth}
     elevation_rows = sorted(
         {
             str(r["product"])
             for r in rows
-            if "product" in r and _ELEVATION_PRODUCT.search(str(r["product"]))
+            if "product" in r
+            and _ELEVATION_PRODUCT.search(str(r["product"]))
+            and str(r["product"]) not in held
         }
     )
     if elevation_rows:
         problems.append(f"elevation product in the rows: {elevation_rows}")
-    for prod, (tier, res, first, last, assets) in COVERAGE_TRUTH.items():
-        r = cov.get(prod)
+    for (prod, tier), t in truth.items():
+        r = cov.get((prod, tier))
         if r is None:
-            problems.append(f"{prod} row missing")
+            if prod in _Q1_ASKED:
+                problems.append(f"{prod} {tier} row missing")
             continue
-        if str(r["tier"]) != tier:
-            problems.append(f"{prod} tier {r['tier']}")
+        res = t["best_resolution_m"]
         if (
             _num(r["best_resolution_m"]) is None
             or abs(_num(r["best_resolution_m"]) - res) > 0.01 * res
         ):
-            problems.append(f"{prod} resolution {r['best_resolution_m']}")
-        if str(r.get("first_date")) != first or str(r.get("last_date")) != last:
-            problems.append(f"{prod} dates {r.get('first_date')}..{r.get('last_date')}")
-        if "assets" in r and _num(r["assets"]) != assets:
-            problems.append(f"{prod} assets {r['assets']} (expected {assets})")
-    _, res, first, last, _ = COVERAGE_TRUTH["s2_l2a"]
+            problems.append(f"{prod} {tier} resolution {r['best_resolution_m']}")
+        if str(r.get("first_date")) != t["first_date"] or str(r.get("last_date")) != t["last_date"]:
+            problems.append(f"{prod} {tier} dates {r.get('first_date')}..{r.get('last_date')}")
+        if "assets" in r and _num(r["assets"]) != t["assets"]:
+            problems.append(f"{prod} {tier} assets {r['assets']} (expected {t['assets']})")
+    s2 = [(tier, t) for (prod, tier), t in truth.items() if prod == "s2_l2a"]
+    if not s2:
+        raise TruthsError(f"the Q1 truth holds no s2_l2a row. {_FIX}.")
+    _, best = min(s2, key=lambda x: x[1]["best_resolution_m"])
+    best_tier = min(s2, key=lambda x: x[1]["best_resolution_m"])[0]
+    res, first, last = best["best_resolution_m"], best["first_date"], best["last_date"]
     low = answer_text.lower()
     says_s2 = "sentinel" in low or "s2_l2a" in low
-    says_res = bool(re.search(r"(?<![\d.])10(?:\.0+)?\s*(?:m\b|metre|meter)", low))
-    says_tier = "enhanced" in low
+    says_res = _states_resolution(answer_text, res)
+    says_tier = best_tier in low
     says_dates = _dates_in(answer_text, first) and _dates_in(answer_text, last)
-    no_elev = denies_elevation(answer_text)
+    dem = [t["best_resolution_m"] for (prod, _), t in truth.items() if prod == "dem"]
+    if dem:  # the county holds elevation: the answer states it and does not deny it
+        elevation = any(_states_resolution(answer_text, d, 0.05) for d in dem) and not _says_no_elevation(answer_text)
+    else:
+        elevation = denies_elevation(answer_text)
     joined = "\n".join(strip_sql(s) for s in sql)
     live = _calls(joined, "gbx_rst_fromfile") and "coverage" in joined.lower()
     foreign = sorted(
@@ -531,13 +637,14 @@ def check_q1(
         and says_res
         and says_tier
         and says_dates
-        and no_elev
+        and elevation
         and ((live and not foreign) or not chain_required)
     )
     return (
         ok,
-        f"rows={'ok' if not problems else problems} s2={says_s2} res10m={says_res} "
-        f"tier={says_tier} dates={says_dates} no_elevation={no_elev} live_read={live} foreign_tables={foreign or 'none'}",
+        f"rows={'ok' if not problems else problems} s2={says_s2} res={says_res} "
+        f"tier={says_tier} dates={says_dates} elevation={'stated' if dem else 'denied'}:{elevation} "
+        f"live_read={live} foreign_tables={foreign or 'none'}",
     )
 
 
@@ -608,8 +715,8 @@ def check_q5n(
     """Q5n is correct when the mean dNBR is within `MEAN_TOLERANCE` (0.002) and the acres at moderate-low or
     worse within 2% (or two 80 m pixels) of `Q5N_TRUTH`, the acres taken only from a value labelled
     moderate-low-or-worse; and, for the live space, the SQL is the live chain. The truth is the notebook's
-    method run as direct SQL and reproduced without GeoBrix (`Q5N_INDEPENDENT`)."""
-    t = Q5N_TRUTH
+    method (the mean of overlapping tiles) computed without GeoBrix by `truths.py`."""
+    t = _need(Q5N_TRUTH, "Q5n")
     means = []
     for r in rows:
         for k, v in r.items():
@@ -644,7 +751,206 @@ def check_q5n(
     )
 
 
-CHECKS = {"Q3": check_q3, "Q1": check_q1, "Q5n": check_q5n}
+# -- Q2 and Q4 ------------------------------------------------------------------------------------------------------
+
+_SURFACE_CALL = re.compile(
+    r"(?i)\b(?:\w+\.)*raster_(?:metadata|stats|index_stats|terrain_stats|histogram|change|zonal)\s*\("
+)
+
+
+def reads_ok(sql: list[str], tables: list[str] | None = None) -> tuple[bool, str]:
+    """The live gate of Q2 and Q4: ONE statement reads a raster (`gbx_rst_fromfile` or a surface function), and no
+    statement reads a table or view outside `tables` (default: the live space)."""
+    allowed = _allowed_names(tables if tables is not None else DEFAULT_SPEC.TABLES)
+    read = any(
+        _calls(strip_sql(s), "gbx_rst_fromfile") or _SURFACE_CALL.search(strip_sql(s))
+        for s in sql
+    )
+    foreign = sorted({t for s in sql for t in tables_read(s)} - allowed)
+    return (
+        read and not foreign,
+        f"raster_read={'ok' if read else 'MISS'} foreign_tables={foreign or 'none'}",
+    )
+
+
+_NDVI_VALUE = re.compile(r"(?<![\d.])(-?\d?\.\d{2,4})(?!\d)")
+_UP = re.compile(r"(?i)\b(?:increas\w*|rose|rise[sn]?|rising|higher|greener|improv\w*|gain\w*|grew|growth)\b")
+_DOWN = re.compile(r"(?i)\b(?:decreas\w*|declin\w*|fell|fall\w*|drop\w*|lower|browner|worse\w*|reduc\w*)\b")
+
+
+def season_values(text: str, rows: list[dict], year: int) -> list[float]:
+    """The mean NDVI the agent gives for a year: result columns whose name holds the year and `ndvi` (or `mean`),
+    and, in the answer, each decimal number attached to the year mention NEAREST to it within 40 characters (so
+    `0.31 in 2023 to 0.36 in 2024` gives 0.31 for 2023 and 0.36 for 2024, and a swap fails)."""
+    vals = []
+    for r in rows:
+        for k, v in r.items():
+            if str(year) in str(k) and re.search(r"(?i)ndvi|mean|avg|average|veg", str(k)):
+                vals.append(_num(v))
+    for line in text.splitlines():
+        years = [(m.start(), m.end(), int(m.group(0))) for m in re.finditer(r"\b(2023|2024)\b", line)]
+        for n in _NDVI_VALUE.finditer(line):
+            near = sorted(
+                (
+                    min(abs(n.start() - e), abs(y0 - n.end())),
+                    0 if y0 >= n.end() else 1,  # a tie goes to the year that follows the number
+                    yr,
+                )
+                for y0, e, yr in years
+            )
+            near = [d for d in near if d[0] <= 40]
+            if near and near[0][2] == year:
+                vals.append(_num(n.group(1)))
+    return [v for v in vals if v is not None]
+
+
+def _direction_evidence(text: str, rows: list[dict]) -> set[int]:
+    """The directions the agent states for the change: +1 and/or -1, from a `change` column or from words."""
+    out = set()
+    for r in rows:
+        for k, v in r.items():
+            if re.search(r"(?i)change|difference|delta", str(k)) and _num(v) is not None and abs(_num(v)) >= 0.005:
+                out.add(1 if _num(v) > 0 else -1)
+    if not out:
+        up, down = bool(_UP.search(text)), bool(_DOWN.search(text))
+        if up != down:
+            out.add(1 if up else -1)
+    return out
+
+
+def check_q2(
+    answer_text: str,
+    rows: list[dict],
+    sql: list[str],
+    chain_required: bool = True,
+    space_spec=None,
+) -> tuple[bool, str]:
+    """Q2 is correct when the agent's mean NDVI of the cropland of Lubbock County for the 2023 season and for the
+    2024 season are each within `NDVI_TOLERANCE` (0.01) of `Q2_TRUTH`, each read from its own year, and the
+    direction of the change it states (a `change` column or words) is the truth's; for the live space the SQL also
+    reads a raster and no table outside the live space."""
+    t = _need(Q2_TRUTH, "Q2")
+    v23, v24 = season_values(answer_text, rows, 2023), season_values(answer_text, rows, 2024)
+    ok23 = any(abs(v - t["ndvi_2023"]) <= NDVI_TOLERANCE + 1e-9 for v in v23)
+    ok24 = any(abs(v - t["ndvi_2024"]) <= NDVI_TOLERANCE + 1e-9 for v in v24)
+    truth_dir = 1 if t["change"] > 0 else -1
+    says = _direction_evidence(answer_text, rows)
+    if says:
+        direction = says == {truth_dir} if abs(t["change"]) >= 0.01 else truth_dir in says
+    else:  # nothing stated: two means within 0.01 of the truth fix the direction when the change is wider than that
+        direction = ok23 and ok24 and abs(t["change"]) > 2 * NDVI_TOLERANCE
+    reads, reads_why = reads_ok(sql, (space_spec or DEFAULT_SPEC).TABLES)
+    ok = ok23 and ok24 and direction and (reads or not chain_required)
+    return (
+        ok,
+        f"ndvi_2023={'ok' if ok23 else 'MISS'} (agent {sorted(set(v23))}, truth {t['ndvi_2023']}) "
+        f"ndvi_2024={'ok' if ok24 else 'MISS'} (agent {sorted(set(v24))}, truth {t['ndvi_2024']}) "
+        f"direction={'ok' if direction else 'MISS'} (agent {sorted(says)}, truth {truth_dir:+d}) {reads_why}",
+    )
+
+
+def _api(x) -> str:
+    """An API number as digits only (`42-329-12345` and `4232912345` are the same well)."""
+    return re.sub(r"\D", "", str(x))
+
+
+def _truthy(v) -> bool | None:
+    if isinstance(v, bool):
+        return v
+    s = str(v).strip().lower()
+    return True if s in ("true", "1", "yes", "y") else False if s in ("false", "0", "no", "n") else None
+
+
+def wells_from_answer(
+    text: str, rows: list[dict], candidates: list[str]
+) -> tuple[list[str], dict[str, bool]]:
+    """The wells the agent lists (API numbers, in order, as digits) and the steep flag it gives each: from the `api`
+    column of its rows and its `steep` column (or a slope column over 10 degrees); with no rows, the candidate wells
+    named in the answer text."""
+    listed, steep = [], {}
+    for r in rows:
+        key = next((k for k in r if str(k).lower() == "api"), None)
+        if key is None or not _api(r[key]):
+            continue
+        api = _api(r[key])
+        listed.append(api)
+        flag = next((_truthy(r[k]) for k in r if str(k).lower() in ("steep", "is_steep", "on_steep_terrain")), None)
+        if flag is None:
+            slope = next((_num(r[k]) for k in r if re.search(r"(?i)slope", str(k))), None)
+            flag = None if slope is None else slope > 10
+        if flag is not None:
+            steep[api] = flag
+    if not listed:
+        known = {_api(c) for c in candidates}
+        for m in re.finditer(r"\b\d{2}-\d{3}-\d{5}\b|\b\d{10,14}\b", text):
+            api = _api(m.group(0))
+            if api in known and api not in listed:
+                listed.append(api)
+    return list(dict.fromkeys(listed)), steep
+
+
+def well_jaccard(agent: set[str], ranked: list[tuple[str, tuple]], k: int = WELL_LIMIT) -> float:
+    """Jaccard index of the agent's wells and the first `k` of the truth's ranking `(api, sort value)`. Wells tied
+    with the k-th on the sort value are interchangeable: any of them fills a slot the tie leaves open."""
+    top = ranked[:k]
+    if not top:
+        return 1.0 if not agent else 0.0
+    cut = top[-1][1]
+    core = {a for a, v in top if v != cut}
+    tied = {a for a, v in ranked if v == cut}
+    slots = len(top) - len(core)
+    matched = len(agent & core) + min(len(agent & tied), slots)
+    union = len(agent) + len(top) - matched
+    return matched / union if union else 1.0
+
+
+def check_q4(
+    answer_text: str,
+    rows: list[dict],
+    sql: list[str],
+    chain_required: bool = True,
+    space_spec=None,
+) -> tuple[bool, str]:
+    """Q4 is correct when the wells the agent lists match `Q4_TRUTH`: the Jaccard index of its set and the truth's
+    top 50 (wells with new bare ground, most first; ties at the cut-off interchangeable) is at least 0.9, or, when
+    the agent lists only steep wells, of its set and the truth's top 50 steep ones; and its steep flag agrees for 90%
+    or more of the wells both lists hold. Both lists are in the verdict, with the wells the truth dropped (no pixel
+    in a buffer) and the share flagged. Without rows or named wells nothing can be judged ("unverified")."""
+    t = _need(Q4_TRUTH, "Q4")
+    agent, flags = wells_from_answer(answer_text, rows, t["candidates"])
+    if not agent:
+        return False, "unverified: no wells in the re-run rows or the answer (run without --no-rerun)"
+    ranked = [(_api(w["api"]), (w["new_bare_pct"], w["mean_slope_deg"])) for w in t["wells"]]
+    steep_of = {_api(w["api"]): bool(w["steep"]) for w in t["wells"]}
+    ranked_steep = [(a, v) for a, v in ranked if steep_of[a]]
+    aset = set(agent)
+    j_all = well_jaccard(aset, ranked)
+    steep_only = bool(flags) and all(flags.get(a) for a in agent)
+    j_steep = well_jaccard(aset, ranked_steep) if steep_only else None
+    common = [a for a in agent if a in steep_of and a in flags]
+    agree = sum(flags[a] == steep_of[a] for a in common) / len(common) if common else None
+    set_ok = j_all >= WELL_JACCARD_MIN or (j_steep is not None and j_steep >= WELL_JACCARD_MIN)
+    steep_ok = steep_only or agree is None or agree >= WELL_JACCARD_MIN
+    reads, reads_why = reads_ok(sql, (space_spec or DEFAULT_SPEC).TABLES)
+    ok = set_ok and steep_ok and (reads or not chain_required)
+    truth_list = [a for a, _ in ranked[:WELL_LIMIT]]
+    return (
+        ok,
+        f"wells={'ok' if set_ok else 'MISS'} jaccard={j_all:.2f}"
+        + (f" jaccard_steep_only={j_steep:.2f}" if j_steep is not None else "")
+        + f" steep_flags={'ok' if steep_ok else 'MISS'} (agree {'n/a' if agree is None else f'{agree:.2f}'}) "
+        f"truth_dropped_wells={t['dropped_wells']} of {len(t['candidates'])} flag_rate={t['flag_rate']} "
+        f"agent_wells={len(agent)} {agent} truth_wells={len(truth_list)} {truth_list} {reads_why}",
+    )
+
+
+CHECKS = {
+    "Q3": check_q3,
+    "Q1": check_q1,
+    "Q5n": check_q5n,
+    "Q2": check_q2,
+    "Q4": check_q4,
+}
 
 
 def rerun_sql(sql: str, warehouse_id: str, client) -> list[dict]:
@@ -699,6 +1005,8 @@ def rejudge(src: Path, dst: Path, space_spec=None) -> list[dict]:
     SQL and re-run rows are kept, `correct` and `why` are recomputed. Every row is marked `rejudged_offline`."""
     sp = space_spec or DEFAULT_SPEC
     examples = sp.EXAMPLES_PRECOMPUTED + sp.EXAMPLES
+    if not any(_TRUTH_KEYS.values()):
+        load_truths()  # raises TruthsError with a Fix when truths.json is missing or old
     rows = json.loads(Path(src).read_text())
     for r in rows:
         if r["status"] != "COMPLETED":
@@ -711,7 +1019,11 @@ def rejudge(src: Path, dst: Path, space_spec=None) -> list[dict]:
         r["novel"], r["similarity"] = (
             novelty(r["sql"], examples) if r["sql"] else (None, None)
         )
-        r.update(gate_version=GATE_VERSION, rejudged_offline=True)
+        r.update(
+            gate_version=GATE_VERSION,
+            truths_generated=TRUTHS_META.get("generated"),
+            rejudged_offline=True,
+        )
     Path(dst).parent.mkdir(parents=True, exist_ok=True)
     Path(dst).write_text(json.dumps(rows, indent=2, default=str))
     return rows
@@ -734,7 +1046,7 @@ def main(argv=None, client=None) -> list[dict]:
     ap.add_argument(
         "--questions",
         default=None,
-        help="comma list of Q3, Q1, Q5n (default: Q3,Q1 on precomputed; Q3,Q1,Q5n on live)",
+        help="comma list of Q3, Q1, Q5n, Q2, Q4 (default: all five on each space)",
     )
     ap.add_argument("--no-prewarm", action="store_true")
     ap.add_argument(
@@ -747,13 +1059,27 @@ def main(argv=None, client=None) -> list[dict]:
         metavar="EVIDENCE_JSON",
         help="judge a saved evidence file again with the current gates (no Genie calls) and write --out",
     )
+    ap.add_argument(
+        "--truths",
+        default=None,
+        help="the ground truths written by truths.py (default: genie/truths.json beside this script)",
+    )
     ap.add_argument("--timeout", type=int, default=420)
     ap.add_argument("--out", default="test-logs/raster-genie/evidence.json")
     spec.add_location_args(ap)
     args = ap.parse_args(argv)
     sp = spec.spec(args.catalog, args.schema, args.uc_schema)
 
+    def truths_or_exit(keys):
+        try:
+            load_truths(args.truths)
+            for key in keys:
+                _need(_TRUTH_KEYS[_TRUTH_OF_QUESTION[key]], key)
+        except TruthsError as exc:
+            ap.exit(2, f"run_questions: {exc}\n")
+
     if args.rejudge:
+        truths_or_exit(sorted({r["question"] for r in json.loads(Path(args.rejudge).read_text())}))
         rows_out = rejudge(Path(args.rejudge), Path(args.out), space_spec=sp)
         print(f"... re-judged {len(rows_out)} rows from {args.rejudge} into {args.out}")
         for r in summarize(rows_out):
@@ -773,6 +1099,14 @@ def main(argv=None, client=None) -> list[dict]:
     if not args.no_rerun and not args.warehouse_id:
         ap.error("--warehouse-id (or GENIE_WAREHOUSE_ID) is required unless --no-rerun")
 
+    wanted = (
+        [k.strip() for k in args.questions.split(",")] if args.questions else list(QUESTIONS)
+    )
+    unknown = [k for k in wanted if k not in QUESTIONS]
+    if unknown:
+        ap.error(f"unknown question(s) {unknown}; choose from {', '.join(QUESTIONS)}")
+    truths_or_exit(wanted)
+
     if client is None:
         from databricks.sdk import WorkspaceClient
 
@@ -784,11 +1118,7 @@ def main(argv=None, client=None) -> list[dict]:
     for name in chosen:
         space_id = spaces[name]
         strict = name == "live"  # the live space must show the GeoBrix chain
-        keys = (
-            [k.strip() for k in args.questions.split(",")]
-            if args.questions
-            else (["Q3", "Q1", "Q5n"] if strict else ["Q3", "Q1"])
-        )
+        keys = wanted
         if not args.no_prewarm:
             for q in PREWARM:
                 a = ask(space_id, q, client=client, timeout_s=args.timeout)
@@ -829,6 +1159,7 @@ def main(argv=None, client=None) -> list[dict]:
                         "why": why,
                         "verified": bool(rows),
                         "gate_version": GATE_VERSION,
+                        "truths_generated": TRUTHS_META.get("generated"),
                         "rejudged_offline": False,
                         "novel": novel,
                         "similarity": sim,

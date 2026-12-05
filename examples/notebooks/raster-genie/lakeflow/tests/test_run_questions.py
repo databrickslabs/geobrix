@@ -1,5 +1,6 @@
 """run_questions: the gates judge each number from its own label or row, and the live chain as real calls."""
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -10,6 +11,60 @@ _HERE = Path(__file__).resolve()
 sys.path.insert(0, str(_HERE.parents[2] / "genie"))
 import agent_spec as spec  # noqa: E402
 import run_questions as rq  # noqa: E402
+
+#: A SYNTHETIC truths file for the gate tests: round numbers, not a measurement. The real one is written by
+#: genie/truths.py from a run on the workspace data.
+FIXTURE_TRUTHS = {
+    "gate_version": 3,
+    "generated": "2000-01-01",
+    "q3": {
+        "acres": {
+            "Unburned": 421906,
+            "Low": 582790,
+            "Moderate-low": 46779,
+            "Moderate-high": 2377,
+            "High": 48,
+        },
+        "low_or_worse": 631994,
+        "perimeter": 1054160,
+        "people": 3849,
+    },
+    "q1": {
+        "rows": [
+            {"product": "s2_l2a", "tier": "enhanced", "best_resolution_m": 10.0, "first_date": "2024-01-27", "last_date": "2024-03-12", "assets": 6},
+            {"product": "population", "tier": "enhanced", "best_resolution_m": 92.77, "first_date": "2020-01-01", "last_date": "2020-01-01", "assets": 1},
+        ]
+    },
+    "q5n": {
+        "mean_dnbr": 0.0287,
+        "acres_moderate_low_or_worse": 3854,
+        "acres_low_or_worse": 94923,
+        "county_acres": 572926,
+    },
+    "q2": {"ndvi_2023": 0.31, "ndvi_2024": 0.36, "change": 0.05, "scenes_2023": 8, "scenes_2024": 9},
+    "q4": {
+        "candidates": [f"42-000-{n:05d}" for n in range(1, 201)],
+        # 60 flagged wells: 1..60 with a falling bare-ground share; wells 1..20 steep
+        "wells": [
+            {"api": f"42-000-{n:05d}", "new_bare_pct": round(100 - n, 1), "mean_slope_deg": 12.0 if n <= 20 else 4.0, "steep": n <= 20}
+            for n in range(1, 61)
+        ],
+        "dropped_wells": 17,
+        "evaluated_wells": 183,
+        "flag_rate": 0.33,
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def truths(tmp_path):
+    """Load the synthetic truths for each test and forget them after."""
+    f = tmp_path / "truths.json"
+    f.write_text(json.dumps(FIXTURE_TRUTHS))
+    rq.load_truths(f)
+    yield f
+    rq.clear_truths()
+
 
 G = "geospatial_catalog.geobrix_uc."
 T = "geospatial_catalog.raster_genie."
@@ -291,13 +346,6 @@ def test_q5n_reads_result_columns_too():
     )[0]
 
 
-def test_the_independent_truth_agrees_with_the_gate_truth():
-    t, i = rq.Q5N_TRUTH, rq.Q5N_INDEPENDENT
-    assert abs(t["mean_dnbr"] - i["mean_dnbr"]) <= rq.MEAN_TOLERANCE
-    acres = abs(t["acres_moderate_low_or_worse"] - i["acres_moderate_low_or_worse"])
-    assert acres <= 0.02 * t["acres_moderate_low_or_worse"]
-
-
 def test_novelty_flags_a_copied_example_and_scores_a_new_chain():
     copied = [spec.EXAMPLES[0][1]]
     novel, sim = rq.novelty(copied)
@@ -320,7 +368,7 @@ def test_the_runner_has_no_workspace_specific_literals():
     from _workspace_literals import findings
 
     genie = Path(rq.__file__).parent
-    for name in ("run_questions.py", "seed_agent.py", "agent_spec.py"):
+    for name in ("run_questions.py", "seed_agent.py", "agent_spec.py", "truths.py"):
         assert not findings((genie / name).read_text()), name
 
 
@@ -493,3 +541,271 @@ def test_the_location_flags_reach_the_gates_and_the_seed(monkeypatch, capsys):
     tables, functions, text, examples = seen["args"]
     assert tables == other.TABLES and functions == other.FUNCTIONS
     assert text == other.TEXT and examples == other.EXAMPLES
+
+
+# -- the truths file ------------------------------------------------------------------------------------------------
+
+
+def test_the_gates_refuse_without_a_truths_file(tmp_path):
+    rq.clear_truths()
+    missing = tmp_path / "nope.json"
+    with pytest.raises(rq.TruthsError, match="Fix: run genie/truths.py to write genie/truths.json"):
+        rq.load_truths(missing)
+    with pytest.raises(rq.TruthsError, match="Fix: run genie/truths.py"):
+        rq.check_q3(HEAD + TABLE, [], LIVE_SQL)
+    with pytest.raises(rq.TruthsError):
+        rq.check_q2("0.31 in 2023 and 0.36 in 2024", [], LIVE_SQL)
+
+
+def test_a_truths_file_of_another_gate_version_is_refused(tmp_path):
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({**FIXTURE_TRUTHS, "gate_version": 2}))
+    with pytest.raises(rq.TruthsError, match="gate version 2.*Fix: run genie/truths.py"):
+        rq.load_truths(old)
+    nover = tmp_path / "nover.json"
+    nover.write_text(json.dumps({k: v for k, v in FIXTURE_TRUTHS.items() if k != "gate_version"}))
+    with pytest.raises(rq.TruthsError, match="gate version None"):
+        rq.load_truths(nover)
+    assert rq.GATE_VERSION == 3
+
+
+def test_a_partial_truths_file_fails_only_the_questions_it_lacks(tmp_path):
+    part = tmp_path / "part.json"
+    part.write_text(json.dumps({"gate_version": 3, "q3": FIXTURE_TRUTHS["q3"]}))
+    rq.load_truths(part)
+    assert rq.check_q3(HEAD + TABLE, [], LIVE_SQL)[0]
+    with pytest.raises(rq.TruthsError, match="Q4"):
+        rq.check_q4("", [], LIVE_SQL)
+
+
+def test_the_loaded_names_keep_working_and_follow_a_reload(tmp_path):
+    assert rq.GROUND_TRUTH["acres"]["High"] == 48
+    assert rq.COVERAGE_TRUTH[("s2_l2a", "enhanced")]["assets"] == 6
+    assert rq.Q5N_TRUTH["acres_moderate_low_or_worse"] == 3854
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({**FIXTURE_TRUTHS, "q5n": {**FIXTURE_TRUTHS["q5n"], "mean_dnbr": 0.1}}))
+    rq.load_truths(other)
+    assert rq.Q5N_TRUTH["mean_dnbr"] == 0.1  # the same dict object, refilled
+
+
+def test_main_refuses_to_run_without_current_truths(tmp_path, capsys, monkeypatch):
+    for var in ("GENIE_SPACE_ID", "GENIE_SPACE_ID_PRECOMPUTED", "GENIE_WAREHOUSE_ID"):
+        monkeypatch.delenv(var, raising=False)
+    rq.clear_truths()
+    with pytest.raises(SystemExit) as exc:
+        rq.main(["--space", "live", "--live-id", "a", "--warehouse-id", "w", "--truths", str(tmp_path / "x.json")], client=object())
+    assert exc.value.code == 2
+    assert "Fix: run genie/truths.py to write genie/truths.json" in capsys.readouterr().err
+    src = tmp_path / "ev.json"
+    src.write_text("[]")
+    with pytest.raises(SystemExit):
+        rq.main(["--rejudge", str(src), "--out", str(tmp_path / "o.json"), "--truths", str(tmp_path / "x.json")])
+    assert "Fix: run genie/truths.py" in capsys.readouterr().err
+
+
+def test_rejudge_refuses_without_truths_and_judges_q2_and_q4_rows(tmp_path):
+    base = {"space": "live", "space_id": "x", "run": 1, "status": "COMPLETED", "seconds": 5.0, "correct": False, "why": "old gate"}
+    q2 = {**base, "question": "Q2", "sql": [Q2_SQL], "text": ["NDVI 0.31 in 2023 and 0.36 in 2024, up."], "rerun_rows": []}
+    q4 = {**base, "question": "Q4", "sql": [Q4_SQL], "text": ["done"], "rerun_rows": [{"api": "42-000-00001", "steep": "true"}]}
+    failed = {**base, "question": "Q2", "status": "FAILED", "seconds": 421.5, "sql": [], "text": [], "rerun_rows": []}
+    src, dst = tmp_path / "in.json", tmp_path / "out.json"
+    src.write_text(json.dumps([q2, q4, failed]))
+    out = rq.rejudge(src, dst)
+    assert out[0]["correct"] and out[0]["truths_generated"] == "2000-01-01"
+    assert out[1]["rejudged_offline"] and "jaccard" in out[1]["why"]
+    assert out[2]["seconds"] == 421.5 and out[2]["correct"] is False  # a failed run keeps its honest latency
+    rq.clear_truths()
+    with pytest.raises(rq.TruthsError):
+        rq.rejudge(src, tmp_path / "again.json")
+
+
+# -- Q1 when the county holds elevation --------------------------------------------------------------------------------
+
+
+def _truths_with(tmp_path, **changes):
+    f = tmp_path / "t2.json"
+    f.write_text(json.dumps({**FIXTURE_TRUTHS, **changes}))
+    rq.load_truths(f)
+
+
+def test_q1_with_elevation_held_states_it_and_does_not_deny_it(tmp_path):
+    rows = FIXTURE_TRUTHS["q1"]["rows"] + [
+        {"product": "dem", "tier": "standard", "best_resolution_m": 29.9, "first_date": "None", "last_date": "None", "assets": 2},
+        {"product": "s2_l2a", "tier": "standard", "best_resolution_m": 20.0, "first_date": "2024-01-03", "last_date": "2024-10-20", "assets": 4},
+    ]
+    _truths_with(tmp_path, q1={"rows": rows})
+    agent = COV_ROWS + [
+        {"product": "dem", "tier": "standard", "best_resolution_m": "29.9", "first_date": "None", "last_date": "None", "assets": "2"},
+        {"product": "s2_l2a", "tier": "standard", "best_resolution_m": "20.0", "first_date": "2024-01-03", "last_date": "2024-10-20", "assets": "4"},
+    ]
+    held = "Sentinel-2 L2A, enhanced tier, 10 m, from 27 Jan to 12 Mar 2024. Elevation: 3DEP at 30 m."
+    ok, why = rq.check_q1(held, agent, Q1_SQL)
+    assert ok, why
+    # denying what is held, or leaving elevation out, fails; so does a dem row the agent got wrong
+    assert not rq.check_q1(held.replace("Elevation: 3DEP at 30 m.", "We hold no elevation data."), agent, Q1_SQL)[0]
+    assert not rq.check_q1(held.replace(" Elevation: 3DEP at 30 m.", ""), agent, Q1_SQL)[0]
+    bad = [dict(r) for r in agent]
+    bad[2]["best_resolution_m"] = "10.0"
+    assert not rq.check_q1(held, bad, Q1_SQL)[0]
+    # an elevation row is required when the county holds one, a missing population row is not
+    no_dem = [r for r in agent if r["product"] != "dem"]
+    assert not rq.check_q1(held, no_dem, Q1_SQL)[0]
+    assert rq.check_q1(held, [r for r in agent if r["product"] != "population"], Q1_SQL)[0]
+    # the old denial text fails the new truth, and the new text fails an old county without elevation
+    rq.load_truths(tmp_path / "t2.json")
+    assert not rq.check_q1(Q1_TEXT, agent, Q1_SQL)[0]
+
+
+# -- Q2 --------------------------------------------------------------------------------------------------------------
+
+
+Q2_SQL = (
+    f"SELECT avg(x) AS cropland_ndvi_2023 FROM (SELECT {G}gbx_rst_avg({G}gbx_rst_fromfile(r.file, 'GTiff', a.geom, 'EPSG:4326', 80.0))[0] AS x "
+    f"FROM {T}rasters r JOIN {T}aois a ON st_intersects(r.footprint, a.geom))"
+)
+Q2_ROWS = [{"scenes_2023": "8", "scenes_2024": "9", "cropland_ndvi_2023": "0.312", "cropland_ndvi_2024": "0.358", "change": "0.046"}]
+
+
+def test_q2_passes_from_rows_and_from_text():
+    ok, why = rq.check_q2("done", Q2_ROWS, [Q2_SQL])
+    assert ok, why
+    text = "Cropland NDVI rose from 0.31 in 2023 to 0.36 in 2024, so it was greener."
+    ok, why = rq.check_q2(text, [], [Q2_SQL])
+    assert ok, why
+    table = "| season | mean NDVI |\n| --- | --- |\n| 2023 | 0.305 |\n| 2024 | 0.365 |\nIt increased."
+    assert rq.check_q2(table, [], [Q2_SQL])[0]
+
+
+def test_q2_fails_on_a_wrong_mean_a_swap_or_a_wrong_direction():
+    assert not rq.check_q2("done", [{**Q2_ROWS[0], "cropland_ndvi_2024": "0.40"}], [Q2_SQL])[0]  # 0.04 off
+    assert rq.check_q2("done", [{**Q2_ROWS[0], "cropland_ndvi_2023": "0.30"}], [Q2_SQL])[0]  # 0.01 is the limit
+    assert not rq.check_q2("done", [{**Q2_ROWS[0], "cropland_ndvi_2023": "0.29"}], [Q2_SQL])[0]
+    swapped = "Cropland NDVI was 0.36 in 2023 and 0.31 in 2024, a decline."
+    ok, why = rq.check_q2(swapped, [], [Q2_SQL])
+    assert not ok and "ndvi_2023=MISS" in why
+    wrong_way = "Cropland NDVI went from 0.31 in 2023 to 0.36 in 2024, a decline in vegetation health."
+    ok, why = rq.check_q2(wrong_way, [], [Q2_SQL])
+    assert not ok and "direction=MISS" in why
+    assert not rq.check_q2("done", [{**Q2_ROWS[0], "change": "-0.046"}], [Q2_SQL])[0]
+
+
+def test_q2_direction_is_implied_by_two_right_means_only_for_a_wide_change():
+    both = "Cropland NDVI: 0.31 in 2023 and 0.36 in 2024."
+    assert rq.check_q2(both, [], [Q2_SQL])[0]  # a 0.05 change, wider than 0.02
+    narrow = {"q2": {**FIXTURE_TRUTHS["q2"], "ndvi_2024": 0.315, "change": 0.005}}
+    f = Path(rq.TRUTHS_META["path"]).parent / "narrow.json"
+    f.write_text(json.dumps({**FIXTURE_TRUTHS, **narrow}))
+    rq.load_truths(f)
+    assert not rq.check_q2("NDVI: 0.31 in 2023 and 0.315 in 2024.", [], [Q2_SQL])[0]
+    assert rq.check_q2("NDVI: 0.31 in 2023 and 0.315 in 2024, about the same, slightly higher.", [], [Q2_SQL])[0]
+
+
+def test_q2_live_gate_needs_a_raster_read_and_only_live_tables():
+    table_only = [f"SELECT cropland_ndvi_2023 FROM {T}index_summary"]
+    assert not rq.check_q2("done", Q2_ROWS, table_only)[0]
+    assert rq.check_q2("done", Q2_ROWS, table_only, chain_required=False)[0]
+    foreign = [Q2_SQL + f" JOIN {T}burn_severity_summary b ON 1 = 1"]
+    assert not rq.check_q2("done", Q2_ROWS, foreign)[0]
+    surface = [f"SELECT value FROM {T}raster_index_stats('all', 'wkt', '2024-05-01', '2024-09-30', 's2_l2a', 'enhanced', 'ndvi', 'avg', 80.0)"]
+    assert rq.reads_ok(surface)[0]
+    assert not rq.reads_ok(["-- gbx_rst_fromfile(\nSELECT 'gbx_rst_fromfile(' FROM " + f"{T}rasters"])[0]
+
+
+# -- Q4 --------------------------------------------------------------------------------------------------------------
+
+Q4_SQL = (
+    f"SELECT w.api FROM {T}wells w JOIN {T}rasters r ON st_intersects(r.footprint, w.geom) "
+    f"WHERE {G}gbx_rst_avg({G}gbx_rst_fromfile(r.file, 'GTiff', w.geom, 'EPSG:4326', 80.0))[0] > 0"
+)
+
+
+def _rows4(ns, steep_upto=20, steep_col=True):
+    out = []
+    for n in ns:
+        r = {"api": f"42-000-{n:05d}", "new_bare_pct": str(100 - n), "mean_slope_deg": "12.0" if n <= steep_upto else "4.0"}
+        if steep_col:
+            r["steep"] = "true" if n <= steep_upto else "false"
+        out.append(r)
+    return out
+
+
+def test_q4_passes_when_the_listed_wells_are_the_truths_top_50():
+    ok, why = rq.check_q4("done", _rows4(range(1, 51)), [Q4_SQL])
+    assert ok, why
+    assert "jaccard=1.00" in why and "truth_dropped_wells=17 of 200" in why and "flag_rate=0.33" in why
+    assert "agent_wells=50" in why and "truth_wells=50" in why  # both lists are in the verdict
+    # 5 wells missing and 5 others in their place: 45 / 55 = 0.82 fails; 2 and 2 is 48 / 52 = 0.92 passes
+    assert not rq.check_q4("done", _rows4([*range(1, 46), *range(61, 66)]), [Q4_SQL])[0]
+    assert rq.check_q4("done", _rows4([*range(1, 49), 51, 52]), [Q4_SQL])[0]
+
+
+def test_q4_fails_on_other_wells_and_when_a_steep_flag_is_wrong():
+    ok, why = rq.check_q4("done", _rows4(range(101, 151)), [Q4_SQL])
+    assert not ok and "wells=MISS" in why
+    wrong = _rows4(range(1, 51))
+    for r in wrong[:8]:
+        r["steep"] = "false"  # 8 of the 20 steep wells called flat: 42 of 50 agree
+    ok, why = rq.check_q4("done", wrong, [Q4_SQL])
+    assert not ok and "steep_flags=MISS" in why
+    assert not rq.check_q4("done", [], [Q4_SQL])[0]
+
+
+def test_q4_reads_api_numbers_in_any_punctuation_and_from_text():
+    cands = FIXTURE_TRUTHS["q4"]["candidates"]
+    agent, flags = rq.wells_from_answer("", [{"api": "4200000001"}, {"API": "42-000-00002"}], cands)
+    assert agent == ["4200000001", "4200000002"] and flags == {}
+    text = "Wells 42-000-00001, 42-000-00002 and 42-999-00001 (not a candidate)."
+    agent, _ = rq.wells_from_answer(text, [], cands)
+    assert agent == ["4200000001", "4200000002"]
+    # the digits-only form is the same well as the dashed one
+    digits = [{"api": f"42000{n:05d}", "steep": "true" if n <= 20 else "false"} for n in range(1, 51)]
+    assert rq.check_q4("", digits, [Q4_SQL])[0]
+
+
+def test_q4_accepts_a_list_of_only_the_steep_wells():
+    only_steep = _rows4(range(1, 21))
+    ok, why = rq.check_q4("done", only_steep, [Q4_SQL])
+    assert ok and "jaccard_steep_only=1.00" in why
+    # a steep-only list of other wells is wrong in both readings
+    assert not rq.check_q4("done", [{**r, "api": r["api"].replace("42-000-000", "42-000-001")} for r in only_steep], [Q4_SQL])[0]
+
+
+def test_q4_ties_at_the_cutoff_are_interchangeable():
+    # wells 49..60 all have the same share as the 50th: any 2 of them fill the last 2 slots
+    tied = [{"api": f"42-000-{n:05d}", "new_bare_pct": 50.0 if n >= 49 else 100.0 - n, "mean_slope_deg": 4.0, "steep": False} for n in range(1, 61)]
+    f = Path(rq.TRUTHS_META["path"]).parent / "ties.json"
+    f.write_text(json.dumps({**FIXTURE_TRUTHS, "q4": {**FIXTURE_TRUTHS["q4"], "wells": tied}}))
+    rq.load_truths(f)
+    others = [*range(1, 49), 59, 60]  # not the truth's own 49 and 50, but tied with them
+    assert rq.check_q4("done", _rows4(others, steep_upto=0), [Q4_SQL])[0]
+    assert not rq.check_q4("done", _rows4([*range(1, 45), 58, 59, 60, 61, 62, 63], steep_upto=0), [Q4_SQL])[0]
+
+
+def test_well_jaccard_is_a_plain_jaccard_without_ties():
+    ranked = [(f"w{n}", (100 - n, 0.0)) for n in range(1, 11)]
+    assert rq.well_jaccard({f"w{n}" for n in range(1, 11)}, ranked, 10) == 1.0
+    assert rq.well_jaccard({f"w{n}" for n in range(1, 6)}, ranked, 10) == 0.5
+    assert rq.well_jaccard(set(), [], 10) == 1.0 and rq.well_jaccard({"a"}, [], 10) == 0.0
+
+
+def test_q4_live_gate_needs_a_raster_read():
+    no_read = [f"SELECT api FROM {T}wells"]
+    assert not rq.check_q4("done", _rows4(range(1, 51)), no_read)[0]
+    assert rq.check_q4("done", _rows4(range(1, 51)), no_read, chain_required=False)[0]
+
+
+# -- the questions, the pre-warm ---------------------------------------------------------------------------------------
+
+
+def test_q2_and_q4_are_headline_questions_with_examples_in_the_agent():
+    assert list(rq.QUESTIONS) == ["Q3", "Q1", "Q5n", "Q2", "Q4"]
+    questions = {q for q, _ in spec.EXAMPLES}
+    assert rq.Q2 in questions and rq.Q4 in questions
+    assert rq.CHECKS.keys() == rq.QUESTIONS.keys()
+
+
+def test_the_prewarm_has_a_call_for_terrain_and_for_the_surface():
+    low = [q.lower() for q in rq.PREWARM]
+    assert any("slope" in q for q in low)
+    assert any("each enhanced" in q for q in low)  # one scene at a time: the surface functions
+    assert len(rq.PREWARM) == 6

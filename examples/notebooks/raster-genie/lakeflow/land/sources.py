@@ -1,0 +1,187 @@
+"""Loaders for the statewide land step: TIGER counties and block groups, the RRC wells, the WorldCover collection.
+
+Downloads go to `<out_dir>/_source/` (scratch file, size check, `os.replace`), so a re-run reads the file it
+already has. Nothing here needs Spark except `texas_wells`, which the library downloader drives. The
+aggregation (`sum_blocks_to_groups`) is pure.
+"""
+
+import os
+from typing import Dict, Iterable, List, Sequence
+
+from databricks.labs.gbx.sample.wells import WellsDownloader
+
+#: Texas, lon/lat (west, south, east, north).
+TX_BBOX = (-106.65, 25.84, -93.51, 36.50)
+#: ESA WorldCover on the Planetary Computer: the STAC collection, the asset that holds the land-cover class
+#: raster, and the product year.
+WORLDCOVER = {"collection": "esa-worldcover", "asset": "map", "year": 2021}
+
+TIGER_COUNTIES_URL = (
+    "https://www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_county_500k.zip"
+)
+#: TIGER2020 block groups (geometry) and blocks (the 2020 census count, `POP20`, per block).
+TIGER_BG_URL = "https://www2.census.gov/geo/tiger/TIGER2020/BG/tl_2020_{fips}_bg.zip"
+TIGER_BLOCKS_URL = "https://www2.census.gov/geo/tiger/TIGER2020/TABBLOCK20/tl_2020_{fips}_tabblock20.zip"
+_CHUNK = 1 << 20
+
+
+def download_file(url: str, dest: str, get=None) -> str:
+    """Download `url` to `dest` once: skip an existing file, else write `<dest>.part`, check its size against the
+    server's Content-Length and publish it with `os.replace`. Returns `dest`.
+
+    `get` is `requests.get` by default (a seam for tests).
+    """
+    if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+        return dest
+    if get is None:
+        import requests
+
+        get = requests.get
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    part = dest + ".part"
+    resp = get(url, timeout=300, stream=True)
+    resp.raise_for_status()
+    expected = resp.headers.get("Content-Length")
+    written = 0
+    try:
+        with open(part, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=_CHUNK):
+                fh.write(chunk)
+                written += len(chunk)
+        if expected is not None and written != int(expected):
+            raise RuntimeError(
+                f"Downloaded {written} bytes from {url} but the server announced {expected}. "
+                "Fix: rerun; the transfer was cut short."
+            )
+        if written == 0:
+            raise RuntimeError(
+                f"Downloaded no bytes from {url}. Fix: rerun; check the URL is still served."
+            )
+        os.replace(part, dest)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+    return dest
+
+
+def sum_blocks_to_groups(
+    rows: Iterable[dict], county_fips: Sequence[str]
+) -> Dict[str, int]:
+    """Sum 2020 block populations to block groups: `{geoid12: total}`.
+
+    Each row has `GEOID20` (the 15-digit block id: state 2, county 3, tract 6, block 4, whose first digit is
+    its block group) and `POP20`. The block group is `GEOID20[:12]`; only blocks in the counties of
+    `county_fips` (`GEOID20[2:5]`) are kept. A block with no `POP20` counts as 0.
+    """
+    counties = set(county_fips)
+    out: Dict[str, int] = {}
+    for r in rows:
+        gid = str(r["GEOID20"])
+        if gid[2:5] not in counties:
+            continue
+        pop = r["POP20"]
+        out[gid[:12]] = out.get(gid[:12], 0) + (0 if pop is None else int(pop))
+    return out
+
+
+def _write_geoparquet(table, path: str) -> str:
+    """Write a pyarrow table with a WKB column `geom_wkb` as GeoParquet (scratch file, then rename)."""
+    import json
+
+    import pyarrow.parquet as pq
+
+    geo = {
+        "version": "1.0.0",
+        "primary_column": "geom_wkb",
+        "columns": {"geom_wkb": {"encoding": "WKB", "geometry_types": []}},
+    }
+    table = table.replace_schema_metadata({b"geo": json.dumps(geo).encode()})
+    part = path + ".part"
+    pq.write_table(table, part)
+    os.replace(part, path)
+    return path
+
+
+def _read_zip(path: str, **kw):
+    import pyogrio
+
+    return pyogrio.read_dataframe(path, **kw)
+
+
+def tiger_counties(state_fips: str, out_dir: str, get=None) -> str:
+    """The counties of one state as GeoParquet `counties_<state_fips>.parquet` (`geoid, name, geom_wkb`), from the
+    2024 TIGER cartographic boundary file. Returns the path."""
+    import pyarrow as pa
+    import shapely
+
+    dest = os.path.join(out_dir, f"counties_{state_fips}.parquet")
+    if os.path.isfile(dest):
+        return dest
+    src = download_file(
+        TIGER_COUNTIES_URL,
+        os.path.join(out_dir, "_source", os.path.basename(TIGER_COUNTIES_URL)),
+        get,
+    )
+    df = _read_zip(src)
+    df = df[df["STATEFP"] == state_fips]
+    table = pa.table(
+        {
+            "geoid": pa.array(df["GEOID"].astype(str).tolist(), pa.string()),
+            "name": pa.array(df["NAME"].astype(str).tolist(), pa.string()),
+            "geom_wkb": pa.array(shapely.to_wkb(df.geometry.values), pa.binary()),
+        }
+    )
+    return _write_geoparquet(table, dest)
+
+
+def block_groups(
+    state_fips: str, county_fips: List[str], out_dir: str, get=None
+) -> str:
+    """Block groups of the listed counties with their 2020 population, as GeoParquet `block_groups_<state_fips>.parquet`
+    (`geoid, population, geom_wkb`). Returns the path.
+
+    Geometry is the TIGER2020 block-group file; population is `POP20` of the TIGER2020 block file summed to
+    block groups (`sum_blocks_to_groups`). Both are fetched once into `<out_dir>/_source/` (the block file
+    for Texas is about 750 MB). Coordinates are NAD83 lon/lat, which this treats as WGS 84.
+    """
+    import pyarrow as pa
+    import shapely
+
+    dest = os.path.join(out_dir, f"block_groups_{state_fips}.parquet")
+    if os.path.isfile(dest):
+        return dest
+    src = os.path.join(out_dir, "_source")
+    blocks_zip = download_file(
+        TIGER_BLOCKS_URL.format(fips=state_fips),
+        os.path.join(src, f"tl_2020_{state_fips}_tabblock20.zip"),
+        get,
+    )
+    bg_zip = download_file(
+        TIGER_BG_URL.format(fips=state_fips),
+        os.path.join(src, f"tl_2020_{state_fips}_bg.zip"),
+        get,
+    )
+    blocks = _read_zip(blocks_zip, columns=["GEOID20", "POP20"], read_geometry=False)
+    pops = sum_blocks_to_groups(blocks.to_dict("records"), county_fips)
+    bg = _read_zip(bg_zip, columns=["GEOID"])
+    bg = bg[bg["GEOID"].isin(pops.keys())]
+    geoids = bg["GEOID"].astype(str).tolist()
+    table = pa.table(
+        {
+            "geoid": pa.array(geoids, pa.string()),
+            "population": pa.array([pops[g] for g in geoids], pa.int64()),
+            "geom_wkb": pa.array(shapely.to_wkb(bg.geometry.values), pa.binary()),
+        }
+    )
+    return _write_geoparquet(table, dest)
+
+
+def texas_wells(out_dir: str, spark=None) -> str:
+    """Download the Railroad Commission's WellSHL layer for Texas to `<out_dir>/wells.geojson`; returns that path.
+
+    This is the RRC "WellSHL" feature layer (28,835 wells statewide when measured), not every Texas well
+    (about a million are on record). The library `WellsDownloader` pages the service and checks the paged
+    total against the server's `returnCountOnly`, so a short download raises.
+    """
+    WellsDownloader().download(TX_BBOX, out_dir, spark=spark)
+    return os.path.join(out_dir, "wells.geojson")

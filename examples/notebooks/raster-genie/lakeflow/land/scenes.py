@@ -320,3 +320,53 @@ def choose_scene_pairs(
         "dropped": dropped,
         "orbit_mismatch": mismatch,
     }
+
+
+def quarter_periods(year: int) -> Dict[str, tuple]:
+    """The four calendar quarters of `year` as `{"Q1": ("YYYY-01-01", "YYYY-03-31"), ...}` (ISO dates, both ends inclusive)."""
+    return {
+        "Q1": (f"{year}-01-01", f"{year}-03-31"),
+        "Q2": (f"{year}-04-01", f"{year}-06-30"),
+        "Q3": (f"{year}-07-01", f"{year}-09-30"),
+        "Q4": (f"{year}-10-01", f"{year}-12-31"),
+    }
+
+
+def _number(value, default: float) -> float:
+    """`value` as a float (STAC properties come back as strings or numbers); `default` when it is missing or not a number."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def least_cloud_per_tile(
+    items: List[dict], periods: Dict[str, tuple]
+) -> Dict[tuple, dict]:
+    """The clearest scene of each MGRS tile in each period: `{(mgrs_tile, period): item}`.
+
+    `items` are STAC item dicts whose `properties` hold `s2:mgrs_tile`, `eo:cloud_cover` (string or number),
+    `s2:nodata_pixel_percentage` and `datetime`. An item belongs to the period whose (start, end) dates
+    hold `datetime[:10]`; an item outside every period, or with no tile or no cloud figure, is left out. The
+    chosen item has the least cloud cover; ties go to the least no-data share (an unknown share sorts last),
+    then to the earliest `datetime`. A tile with no item in a period has no key for it.
+    """
+    chosen: Dict[tuple, tuple] = {}
+    for it in items:
+        p = it.get("properties") or {}
+        tile, day = p.get("s2:mgrs_tile"), str(p.get("datetime") or "")[:10]
+        cloud = _number(p.get("eo:cloud_cover"), float("nan"))
+        if not tile or not day or cloud != cloud:
+            continue
+        period = next((k for k, (a, b) in periods.items() if a <= day <= b), None)
+        if period is None:
+            continue
+        rank = (
+            cloud,
+            _number(p.get("s2:nodata_pixel_percentage"), float("inf")),
+            str(p["datetime"]),
+        )
+        key = (tile, period)
+        if key not in chosen or rank < chosen[key][0]:
+            chosen[key] = (rank, it)
+    return {k: v[1] for k, v in chosen.items()}

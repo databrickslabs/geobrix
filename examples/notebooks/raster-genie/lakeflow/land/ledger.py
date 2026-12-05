@@ -1,0 +1,94 @@
+"""The asset ledger: which files the land step already holds, and the idempotent MERGE that records them.
+
+A file counts as held only when it exists on the Volume at the size the ledger recorded and the ledger marks
+it valid, so a re-run downloads and stacks only what is missing or short. The `rasters` table is keyed by
+`asset_id`: a re-run updates its row, never adds a second one. `held_rows` and `merge_sql` are pure; `held`,
+`record` and `merge_rasters` are thin Spark wrappers over them.
+"""
+
+import os
+from typing import Iterable, List, Set
+
+from databricks.labs.gbx.uc.ddl import quote_ident
+
+_LEDGER_COLUMNS = (
+    "asset_id string, product string, path string, size long, valid boolean"
+)
+
+
+def held_rows(rows: Iterable[dict]) -> Set[str]:
+    """The `asset_id`s whose row is `valid` and whose `path` exists on disk with exactly the recorded `size`."""
+    out = set()
+    for r in rows:
+        path = r.get("path")
+        if (
+            r.get("valid")
+            and path
+            and os.path.isfile(path)
+            and os.path.getsize(path) == r.get("size")
+        ):
+            out.add(r["asset_id"])
+    return out
+
+
+def _quoted(table: str) -> str:
+    parts = table.split(".")
+    if len(parts) != 3:
+        raise ValueError(
+            f"ledger: {table!r} is not a three-part table name. "
+            "Fix: pass catalog.schema.table."
+        )
+    return ".".join(
+        quote_ident(kind, p) for kind, p in zip(("catalog", "schema", "table"), parts)
+    )
+
+
+def merge_sql(table: str, src_view: str) -> str:
+    """`MERGE INTO <table> USING <src_view>` by `asset_id`: update a matched row, insert an unmatched one."""
+    return (
+        f"MERGE INTO {_quoted(table)} t USING {src_view} s ON t.asset_id = s.asset_id "
+        "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
+    )
+
+
+def held(spark, table: str, product: str, keys: Iterable[str]) -> Set[str]:
+    """The `asset_id`s among `keys` that the ledger `table` holds for `product` (see `held_rows`)."""
+    from pyspark.sql import functions as F
+
+    wanted = list(keys)
+    if not wanted or not spark.catalog.tableExists(table):
+        return set()
+    rows = (
+        spark.table(table)
+        .where((F.col("product") == product) & F.col("asset_id").isin(wanted))
+        .select("asset_id", "path", "size", "valid")
+        .collect()
+    )
+    return held_rows(r.asDict() for r in rows)
+
+
+def _merge(spark, table: str, df, view: str) -> None:
+    df.createOrReplaceTempView(view)
+    spark.sql(merge_sql(table, view))
+
+
+def record(spark, table: str, rows: List[dict]) -> None:
+    """MERGE ledger `rows` (`asset_id, product, path, size, valid`) into `table` by `asset_id`."""
+    if rows:
+        _merge(
+            spark,
+            table,
+            spark.createDataFrame(
+                [
+                    (r["asset_id"], r["product"], r["path"], r["size"], r["valid"])
+                    for r in rows
+                ],
+                _LEDGER_COLUMNS,
+            ),
+            "_ledger_rows",
+        )
+
+
+def merge_rasters(spark, rasters_table: str, df) -> None:
+    """MERGE the DataFrame `df` of raster rows into `rasters_table` by `asset_id`; a re-run never adds a second row."""
+    _merge(spark, rasters_table, df, "_rasters_rows")

@@ -67,7 +67,7 @@ Options:
   --drop-parts SHA12      Drop the schema and the folders kept by an unfinished parted run of commit SHA12
   --keep                  Keep the schema and the Volume folder (gated run)
   --install-into SCHEMA   Install into SCHEMA and keep it, for demos: stage the dist/env6 wheel (any clean build)
-                          and its JAR into <volroot>/uc-install/SCHEMA/, install with procedures, probe the build.
+                          and its JAR into <volroot>/uc-install/SCHEMA/<wheel version>/, install with procedures, probe the build.
                           No warehouse step, no cleanup, no evidence. Then run gbx:examples:uc-sql on SCHEMA
   --install-timeout-min N Time limit of the install job (default 90)
   --dry-run               Print the plan and counts; no build, no workspace call

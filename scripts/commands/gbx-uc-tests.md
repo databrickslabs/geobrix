@@ -72,7 +72,8 @@ Run the Unity Catalog tests on Databricks: the UC oracle slice and the example f
 
 ## Install that stays
 
-- `--install-into SCHEMA` stages the `dist/env6` wheel and its JAR into `<volroot>/uc-install/SCHEMA/`.
+- `--install-into SCHEMA` stages the `dist/env6` wheel and its JAR into `<volroot>/uc-install/SCHEMA/<wheel version>/`.
+  - Each wheel version gets its own folder, such as `0.6.1-env6`. The installed functions read their wheel from it at every call, so a new version never shares the folder of the install it replaces.
 - Any clean build serves: an install is not evidence, so the wheel need not fit HEAD. `--rebuild` builds one.
 - It installs with `procedures=True` from a Serverless environment 6 job, then calls `gbx_probe_build()`.
 - The schema and the folder stay: each function reads the wheel from that folder.

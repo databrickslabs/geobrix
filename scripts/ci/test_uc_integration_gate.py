@@ -1003,14 +1003,22 @@ def test_install_into_stages_installs_and_keeps_without_a_warehouse_or_evidence(
     monkeypatch.setattr(driver, "warehouse_problem", lambda *a, **k: pytest.fail("an install looks up no warehouse"))
     seen = {}
     monkeypatch.setattr(driver.Gate, "step_wheel", lambda self: Path("w.whl"))
-    monkeypatch.setattr(driver, "wheel_info", lambda w: {"name": "w.whl", "sha256": "ab" * 32, "git_sha": "c" * 40})
+    monkeypatch.setattr(
+        driver, "wheel_info", lambda w: {"name": "geobrix-0.6.1+env6-py3-none-any.whl", "sha256": "ab" * 32, "git_sha": "c" * 40}
+    )
     monkeypatch.setattr(driver.Gate, "step_stage", lambda self, w, i: seen.setdefault("folder", self.folder) + "/w.whl")
     monkeypatch.setattr(driver.Gate, "step_install", lambda self, w: seen.update(schema=self.schema, wheel=w))
     for step in ("step_warehouse", "cleanup"):
         monkeypatch.setattr(driver.Gate, step, lambda self, *a: pytest.fail("an install runs no warehouse step and keeps everything"))
     assert driver.main(["--profile", "p", "--catalog", "c", "--volroot", "/Volumes/c/s/v", "--install-into", "demo"]) == 0
-    assert seen == {"folder": "/Volumes/c/s/v/uc-install/demo", "schema": "demo", "wheel": "/Volumes/c/s/v/uc-install/demo/w.whl"}
+    # one folder per wheel version: a new version never shares the folder a running install reads its wheel from
+    folder = "/Volumes/c/s/v/uc-install/demo/0.6.1-env6"
+    assert seen == {"folder": folder, "schema": "demo", "wheel": f"{folder}/w.whl"}
     assert not (tmp_path / "evidence.json").exists() and not (tmp_path / "evidence-adhoc.json").exists()
+
+
+def test_wheel_folder_is_the_version_and_env_tag(driver):
+    assert driver.wheel_folder("geobrix-0.6.1+env6-py3-none-any.whl") == "0.6.1-env6"
 
 
 def test_install_into_takes_no_against(driver, capsys):

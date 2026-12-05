@@ -215,6 +215,12 @@ def decide(slice_: dict, examples: dict) -> str:
     )
 
 
+def wheel_folder(name: str) -> str:
+    """The folder name of a kept install's wheel: its version and env tag (`geobrix-0.6.1+env6-...whl` -> `0.6.1-env6`)."""
+    m = re.match(r"geobrix-([^-]+)-py3", name)
+    return (m.group(1) if m else Path(name).stem).replace("+", "-")
+
+
 def wheel_info(wheel: Path) -> dict:
     """{name, size, sha256, git_sha, dirty, jar_size, jar_sha256} read from an env wheel."""
     info = {"name": wheel.name, "size": wheel.stat().st_size, "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()}
@@ -577,7 +583,7 @@ def parse_args(argv=None):
     p.add_argument("--judge-uc", metavar="FILE", default=None, help=argparse.SUPPRESS)  # internal: judge these results (run in the dev container, where osgeo exists)
     p.add_argument("--judge-out", metavar="FILE", default=None, help=argparse.SUPPRESS)
     p.add_argument("--emit-slice", metavar="FILE", default=None, help=argparse.SUPPRESS)  # internal: write the slice statements as JSON and exit (run in the dev container, where osgeo exists)
-    p.add_argument("--install-into", metavar="SCHEMA", default=None, help="install the functions and procedures into SCHEMA and keep them: stage into <volroot>/uc-install/SCHEMA/, install, probe; no warehouse step, no evidence")
+    p.add_argument("--install-into", metavar="SCHEMA", default=None, help="install the functions and procedures into SCHEMA and keep them: stage into <volroot>/uc-install/SCHEMA/<wheel version>/, install, probe; no warehouse step, no evidence")
     p.add_argument("--dry-run", action="store_true", help="print the plan (the slice and example counts); no workspace call, no build")
     a = p.parse_args(argv)
     try:
@@ -1123,7 +1129,7 @@ def install_into(g: "Gate", a) -> int:
         return 2
     say(f"install into {a.catalog}.{g.schema} from the Volume folder {g.folder}; the schema and the folder stay")
     if a.dry_run:
-        print(f"dry run: install into {a.catalog}.{g.schema}, staging folder {g.folder}; no workspace call")
+        print(f"dry run: install into {a.catalog}.{g.schema}, staging folder {g.folder}/<wheel version>; no workspace call")
         return 0
     problem = catalog_problem(g.client(), a.catalog, CONFIG, a.profile)
     if problem:
@@ -1132,6 +1138,10 @@ def install_into(g: "Gate", a) -> int:
     try:
         wheel = g.step_wheel()
         info = wheel_info(wheel)
+        # One folder per wheel version under the schema's folder: the installed functions read their wheel from it at
+        # every call, so a new version must not share (or empty) the folder the running install still reads.
+        g.folder = f"{g.folder}/{wheel_folder(info['name'])}"
+        g.vol = g.folder
         g.step_install(g.step_stage(wheel, info))
     except StepFailed as exc:
         print(f"FAILED: {exc}", file=sys.stderr)

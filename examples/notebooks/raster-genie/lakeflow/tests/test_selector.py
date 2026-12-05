@@ -64,3 +64,28 @@ def test_config_knobs_are_plain_settings():
     for a in ns["FOCUS_AREAS"].values():
         w, s, e, n = a["bbox"]
         assert set(a) == {"name", "bbox", "description"} and w < e and s < n
+
+
+def test_each_focus_area_holds_its_anchor_city():
+    import json
+    from pathlib import Path
+
+    nb = json.loads(
+        (Path(__file__).resolve().parents[2] / "config_nb.ipynb").read_text()
+    )
+    cell = next(
+        "".join(c["source"])
+        for c in nb["cells"]
+        if c["cell_type"] == "code" and "USER SETTINGS" in "".join(c["source"])
+    )
+    ns: dict = {}
+    exec(cell, ns)
+    anchors = {  # (lat, lon)
+        "permian": [("Midland", 31.997, -102.078)],
+        "high_plains": [("Lubbock", 33.577, -101.855)],
+        "hill_country": [("Austin", 30.267, -97.743), ("Kerrville", 30.047, -99.140)],
+    }
+    for key, cities in anchors.items():
+        w, s, e, n = ns["FOCUS_AREAS"][key]["bbox"]
+        for name, lat, lon in cities:
+            assert w <= lon <= e and s <= lat <= n, f"{name} is outside {key}"

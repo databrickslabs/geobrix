@@ -23,6 +23,8 @@ TIGER_COUNTIES_URL = (
 TIGER_BG_URL = "https://www2.census.gov/geo/tiger/TIGER2020/BG/tl_2020_{fips}_bg.zip"
 TIGER_BLOCKS_URL = "https://www2.census.gov/geo/tiger/TIGER2020/TABBLOCK20/tl_2020_{fips}_tabblock20.zip"
 _CHUNK = 1 << 20
+#: A wells.geojson at or under this many bytes is an empty or failed download (the library downloader's own floor).
+_WELLS_FLOOR = 1024
 
 
 def download_file(url: str, dest: str, get=None) -> str:
@@ -82,6 +84,12 @@ def sum_blocks_to_groups(
         pop = r["POP20"]
         out[gid[:12]] = out.get(gid[:12], 0) + (0 if pop is None else int(pop))
     return out
+
+
+def blocks_in_counties(blocks, county_fips: Sequence[str]):
+    """The rows of a blocks frame (`GEOID20`, `POP20`) in the listed counties, filtered in pandas so that only
+    those rows are turned into dicts (Texas has about 900,000 blocks)."""
+    return blocks[blocks["GEOID20"].astype(str).str[2:5].isin(list(county_fips))]
 
 
 def _write_geoparquet(table, path: str) -> str:
@@ -162,7 +170,9 @@ def block_groups(
         get,
     )
     blocks = _read_zip(blocks_zip, columns=["GEOID20", "POP20"], read_geometry=False)
-    pops = sum_blocks_to_groups(blocks.to_dict("records"), county_fips)
+    pops = sum_blocks_to_groups(
+        blocks_in_counties(blocks, county_fips).to_dict("records"), county_fips
+    )
     bg = _read_zip(bg_zip, columns=["GEOID"])
     bg = bg[bg["GEOID"].isin(pops.keys())]
     geoids = bg["GEOID"].astype(str).tolist()
@@ -181,7 +191,11 @@ def texas_wells(out_dir: str, spark=None) -> str:
 
     This is the RRC "WellSHL" feature layer (28,835 wells statewide when measured), not every Texas well
     (about a million are on record). The library `WellsDownloader` pages the service and checks the paged
-    total against the server's `returnCountOnly`, so a short download raises.
+    total against the server's `returnCountOnly`, so a short download raises. An existing, non-trivial
+    `wells.geojson` is kept: a re-run does not page the service again.
     """
+    dest = os.path.join(out_dir, "wells.geojson")
+    if os.path.isfile(dest) and os.path.getsize(dest) > _WELLS_FLOOR:
+        return dest  # a re-run reads the file it has; the service is not paged again
     WellsDownloader().download(TX_BBOX, out_dir, spark=spark)
-    return os.path.join(out_dir, "wells.geojson")
+    return dest

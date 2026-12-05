@@ -34,3 +34,30 @@ def test_merge_rasters_sql_is_a_merge_by_asset_id():
 def test_merge_sql_rejects_a_table_name_that_is_not_three_parts():
     with pytest.raises(ValueError, match="Fix:"):
         ledger.merge_sql("raster_genie.rasters", "src")
+
+
+class _Df:
+    def __init__(self):
+        self.steps = []
+
+    def dropDuplicates(self, cols):
+        self.steps.append(("dedup", cols))
+        return self
+
+    def createOrReplaceTempView(self, name):
+        self.steps.append(("view", name))
+
+
+class _Spark:
+    def __init__(self, log):
+        self.log = log
+
+    def sql(self, text):
+        self.log.append(("sql", text))
+
+
+def test_merge_rasters_deduplicates_the_source_by_asset_id_before_the_merge():
+    df, log = _Df(), []
+    ledger.merge_rasters(_Spark(log), "c.s.rasters", df)
+    assert df.steps == [("dedup", ["asset_id"]), ("view", "_rasters_rows")]
+    assert log[0][1].startswith("MERGE INTO `c`.`s`.`rasters` t USING _rasters_rows")

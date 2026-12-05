@@ -68,12 +68,15 @@ def held(spark, table: str, product: str, keys: Iterable[str]) -> Set[str]:
 
 
 def _merge(spark, table: str, df, view: str) -> None:
-    df.createOrReplaceTempView(view)
+    """MERGE `df` into `table` by `asset_id`. A MERGE raises when its source holds one `asset_id` twice, so the
+    source is deduplicated by `asset_id` first (one row per asset survives)."""
+    df.dropDuplicates(["asset_id"]).createOrReplaceTempView(view)
     spark.sql(merge_sql(table, view))
 
 
 def record(spark, table: str, rows: List[dict]) -> None:
-    """MERGE ledger `rows` (`asset_id, product, path, size, valid`) into `table` by `asset_id`."""
+    """MERGE ledger `rows` (`asset_id, product, path, size, valid`) into `table` by `asset_id`; a duplicate `asset_id` among
+    `rows` is collapsed to one row first."""
     if rows:
         _merge(
             spark,
@@ -90,5 +93,7 @@ def record(spark, table: str, rows: List[dict]) -> None:
 
 
 def merge_rasters(spark, rasters_table: str, df) -> None:
-    """MERGE the DataFrame `df` of raster rows into `rasters_table` by `asset_id`; a re-run never adds a second row."""
+    """MERGE the DataFrame `df` of raster rows into `rasters_table` by `asset_id`; a re-run never adds a second row.
+    `df` is deduplicated by `asset_id` (`dropDuplicates`) before the MERGE, which would raise on a repeated key.
+    """
     _merge(spark, rasters_table, df, "_rasters_rows")

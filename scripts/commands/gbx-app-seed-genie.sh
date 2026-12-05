@@ -40,7 +40,8 @@ OPTIONS:
     --profile <p>       CLI profile of the workspace you deployed to (REQUIRED)
     --space-id <id>     Genie Space id (default: resolved from 'bundle summary')
     --warehouse <id>    SQL warehouse id (default: resolved from 'bundle summary')
-    --dry-run           Parse + print what would be written; do not PATCH
+    --dry-run           Parse + print the payload that would be written; no workspace call
+                        (--profile, --space-id and --warehouse are not needed)
     --log <path>        Tee output to a log file (filename -> test-logs/<name>)
     --help, -h          Show this help
 
@@ -68,7 +69,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [ -z "$PROFILE" ]; then
+if [ -z "$PROFILE" ] && [ -z "$DRY_RUN" ]; then
   echo "❌ --profile is required (the CLI profile of the workspace you deployed to)."
   echo "   Use --help for usage information."
   exit 1
@@ -76,6 +77,13 @@ fi
 
 LOG_PATH="$(resolve_log_path "$LOG_ARG")"
 [ -n "$LOG_PATH" ] && setup_log_file "$LOG_PATH"
+
+# --dry-run makes no workspace call: it prints the payload only, so there is
+# nothing to resolve (and no profile is needed).
+if [ -n "$DRY_RUN" ]; then
+  python3 "$APP_DIR/scripts/seed_genie_space.py" --dry-run --docs "$APP_DIR/docs/GENIE-SPACE.md"
+  exit $?
+fi
 
 # Resolve the Genie Space id + warehouse from the deployed bundle unless the
 # caller pinned them. `bundle summary` reflects the space THIS bundle deployed
@@ -109,5 +117,4 @@ python3 "$APP_DIR/scripts/seed_genie_space.py" \
   --space-id "$SPACE_ID" \
   --warehouse-id "$WAREHOUSE_ID" \
   --profile "$PROFILE" \
-  --docs "$APP_DIR/docs/GENIE-SPACE.md" \
-  $DRY_RUN
+  --docs "$APP_DIR/docs/GENIE-SPACE.md"

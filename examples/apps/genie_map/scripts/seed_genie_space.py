@@ -16,25 +16,36 @@ loosely and only surfaces one error at a time):
 We derive each id deterministically from an md5 of its content, so re-runs are
 idempotent (same content -> same id) and the sort is stable.
 
-Auth: shells out to the `databricks` CLI (`databricks api get/patch`) so it uses
-the same OAuth profile as the rest of the gbx palette. Requires the profile to
-be valid (`databricks auth profiles`).
+The payload is built and applied by `databricks.labs.gbx.genie.space`
+(`build_serialized_space` + `apply_space(..., merge=True)`): the DAB resource
+owns the table set, so the update keeps the space's existing tables and version
+and replaces only the text instructions and example SQLs. The md5 ids come from
+that module's `_hid`, so they are unchanged for unchanged text.
+
+Auth: the Databricks SDK `WorkspaceClient(profile=...)`, the same OAuth profile
+as the rest of the gbx palette. Requires the profile to be valid
+(`databricks auth profiles`). `--dry-run` prints the payload and makes no call.
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
+try:
+    from databricks.labs.gbx.genie.space import apply_space, build_serialized_space
+except ImportError:  # run from a checkout without the wheel installed
+    _src = Path(__file__).resolve().parents[4] / "python" / "geobrix" / "src"
+    sys.path.insert(0, str(_src))
+    import databricks
 
-def _hid(*parts: str) -> str:
-    """Deterministic 32-char lowercase hex id from content (md5 hexdigest)."""
-    h = hashlib.md5("\x1e".join(parts).encode("utf-8")).hexdigest()
-    return h  # md5 hexdigest is exactly 32 lowercase hex chars
+    if hasattr(databricks, "__path__"):  # `databricks` may already be a regular package (SDK)
+        databricks.__path__.append(str(_src / "databricks"))
+    from databricks.labs.gbx.genie.space import apply_space, build_serialized_space
+
+_SPACES_PATH = "/api/2.0/genie/spaces"
 
 
 def parse_block_a(md: str) -> str:
@@ -76,79 +87,73 @@ def parse_block_b(md: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def _cli(args: list[str], profile: str) -> str:
-    out = subprocess.run(
-        ["databricks", *args, "--profile", profile],
-        capture_output=True,
-        text=True,
+def get_space(client, space_id: str) -> dict:
+    return (
+        client.api_client.do(
+            "GET",
+            f"{_SPACES_PATH}/{space_id}",
+            query={"include_serialized_space": "true"},
+        )
+        or {}
     )
-    if out.returncode != 0:
-        raise SystemExit(f"databricks {' '.join(args)} failed:\n{out.stderr.strip()}")
-    return out.stdout
 
 
-def get_space(space_id: str, profile: str) -> dict:
-    raw = _cli(["api", "get", f"/api/2.0/genie/spaces/{space_id}?include_serialized_space=true"], profile)
-    return json.loads(raw)
-
-
-def build_serialized_space(current_ss: dict, instr_text: str, examples: list[tuple[str, str]]) -> dict:
-    """Return an updated serialized_space dict: keep data_sources, replace instructions."""
-    ss = dict(current_ss)  # keep version + data_sources (the table set)
-    text_instructions = [{"id": _hid("text", instr_text), "content": [instr_text]}]
-    example_objs = [
-        {"id": _hid("ex", q, sql), "question": [q], "sql": [sql]}
-        for (q, sql) in examples
-    ]
-    example_objs.sort(key=lambda e: e["id"])  # API requires sorted-by-id
-    ss["instructions"] = {
-        "text_instructions": text_instructions,
-        "example_question_sqls": example_objs,
-    }
-    return ss
+def build_payload(instr_text: str, examples: list[tuple[str, str]]) -> dict:
+    """The serialized_space fragment to apply: instructions only (the DAB resource owns the tables)."""
+    return build_serialized_space([], [], instr_text, examples)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Seed Genie Space instructions + examples from GENIE-SPACE.md")
-    ap.add_argument("--space-id", required=True)
-    ap.add_argument("--warehouse-id", required=True)
-    ap.add_argument("--profile", required=True)
+    ap.add_argument("--space-id")
+    ap.add_argument("--warehouse-id")
+    ap.add_argument("--profile")
     ap.add_argument("--docs", default=str(Path(__file__).resolve().parents[1] / "docs" / "GENIE-SPACE.md"))
-    ap.add_argument("--dry-run", action="store_true", help="Print what would be written; do not PATCH")
+    ap.add_argument("--dry-run", action="store_true", help="Print the payload that would be written; make no call")
     args = ap.parse_args()
+    if not args.dry_run:
+        for opt in ("space_id", "warehouse_id", "profile"):
+            if not getattr(args, opt):
+                ap.error(f"--{opt.replace('_', '-')} is required unless --dry-run")
 
     md = Path(args.docs).read_text(encoding="utf-8")
     instr_text = parse_block_a(md)
     examples = parse_block_b(md)
 
-    space = get_space(args.space_id, args.profile)
-    current_ss = json.loads(space["serialized_space"])
-    title = space.get("title", "")
+    new_ss = build_payload(instr_text, examples)
+    ex_objs = new_ss["instructions"]["example_question_sqls"]
 
-    new_ss = build_serialized_space(current_ss, instr_text, examples)
-
-    print(f"Parsed: 1 text-instruction block ({len(instr_text)} chars), {len(examples)} example SQLs:")
-    for e in new_ss["instructions"]["example_question_sqls"]:
+    print(f"Parsed: 1 text-instruction block ({len(instr_text)} chars), {len(ex_objs)} example SQLs:")
+    for e in ex_objs:
         print(f"  - {e['question'][0]}")
 
     if args.dry_run:
+        print("\n[dry-run] payload merged into the space's existing tables/version (no call made):")
+        print(json.dumps(new_ss, indent=2))
         print("\n[dry-run] not writing.")
         return 0
 
-    body = {
-        "serialized_space": json.dumps(new_ss),
-        "warehouse_id": args.warehouse_id,
-        "title": title,
-    }
-    tmp = Path("/tmp/gbx_seed_genie_req.json")
-    tmp.write_text(json.dumps(body), encoding="utf-8")
-    _cli(["api", "patch", f"/api/2.0/genie/spaces/{args.space_id}", "--json", f"@{tmp}"], args.profile)
+    from databricks.sdk import WorkspaceClient
+
+    client = WorkspaceClient(profile=args.profile)
+    title = get_space(client, args.space_id).get("title", "")
+    apply_space(
+        title,
+        args.warehouse_id,
+        "",
+        new_ss,
+        space_id=args.space_id,
+        client=client,
+        merge=True,
+    )
     # Verify round-trip.
-    verify = json.loads(get_space(args.space_id, args.profile)["serialized_space"]).get("instructions", {})
+    verify = json.loads(get_space(client, args.space_id).get("serialized_space") or "{}").get("instructions", {})
     n_text = len(verify.get("text_instructions", []))
     n_ex = len(verify.get("example_question_sqls", []))
-    if n_text < 1 or n_ex != len(examples):
-        raise SystemExit(f"Verification failed: space now has {n_text} text blocks, {n_ex} examples (expected 1, {len(examples)})")
+    if n_text < 1 or n_ex != len(ex_objs):
+        raise SystemExit(
+            f"Verification failed: space now has {n_text} text blocks, {n_ex} examples (expected 1, {len(ex_objs)})"
+        )
     print(f"\nSeeded OK: {n_text} instruction block, {n_ex} example SQLs written to space {args.space_id}.")
     return 0
 

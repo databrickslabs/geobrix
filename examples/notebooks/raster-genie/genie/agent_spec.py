@@ -92,7 +92,7 @@ _SURFACE_NAMES = (
     "raster_zonal",
 )
 
-_TEXT_DATA = """- rasters: one row per master COG. product is s2_l2a (Sentinel-2 L2A imagery, 10 m, 7 bands in this order: B02, B03, B04, B08, B11, B12, SCL; reflectance times 10000), dem (elevation in metres, band elevation), land_cover (ESA WorldCover 2021, 10 m, band map) or population (WorldPop 2020, people per pixel). tier is standard (all of Texas: the clearest scene of each tile in each quarter, raw bands with no cloud mask, 30 m elevation, land cover) or enhanced (the focus areas and the fire: monthly least-cloud scenes of 2023 and 2024, cloud-masked, and 10 m elevation). aoi_id is the area an asset was landed for; for an Enhanced asset it is the focus area. footprint is a GEOMETRY. file is a FILE column. bands lists the band names; a band number is its 1-based position, so use CAST(array_position(bands, 'B08') AS INT), never a guessed number. resolution_m is the native pixel size.
+_TEXT_DATA = """- rasters: one row per master COG. product is s2_l2a (Sentinel-2 L2A imagery, 10 m Enhanced and 20 m Standard, 7 bands in this order: B02, B03, B04, B08, B11, B12, SCL; reflectance times 10000), dem (elevation in metres, band elevation), land_cover (ESA WorldCover 2021, 10 m, band map) or population (WorldPop 2020, people per pixel). tier is standard (all of Texas: the clearest scene of each tile in each quarter, raw bands with no cloud mask, 30 m elevation, land cover) or enhanced (the focus areas and the fire: monthly least-cloud scenes of 2023 and 2024, cloud-masked, and 10 m elevation). aoi_id is the area an asset was landed for; for an Enhanced asset it is the focus area. footprint is a GEOMETRY. file is a FILE column. bands lists the band names; a band number is its 1-based position, so use CAST(array_position(bands, 'B08') AS INT), never a guessed number. resolution_m is the native pixel size.
 - aois: named areas with a GEOMETRY geom. kind is fire, focus, county or state. The focus areas are permian (Permian Basin, Midland and Odessa), high_plains (Texas High Plains, Lubbock and the cropland around it) and hill_country (Texas Hill Country, to the Austin edge). Every Texas county is a row with kind = 'county': match it by name.
 - coverage: what we hold per product, tier and area (best_resolution_m, first_date, last_date, assets, mean_valid_pct). Use it for what data exists, at what resolution and how recent. It holds imagery, elevation, land cover and population; it holds no wells.
 - s2_scene_assets: the Sentinel-2 scenes behind the fire imagery: tile, date, relative orbit, cloud cover. The relative orbit is the digits after _R in item_id.
@@ -105,11 +105,12 @@ _TEXT_DATA_PRECOMPUTED = """- burn_severity_summary: the saved result of the bur
 _TEXT_READ = """HOW TO READ RASTERS
 1. Pick rasters rows first: join aois with st_intersects(rasters.footprint, aois.geom) and filter on product, tier, aoi_id and acquired_date.
 2. Read with {G}gbx_rst_fromfile(file, 'GTiff', <geom>, <clip_crs>, <resolution>). Pass the rasters.file column and the aois.geom column directly. NEVER wrap them in CAST(... AS FILE), and never convert it to WKB or WKT. The read fetches only the COG blocks the geometry needs. Never pass the string 'NULL'; use NULL.
-3. resolution is the pixel size in the raster's units. Sentinel-2 is in metres: use 80 or coarser for the whole fire perimeter, 40 or coarser for a county and 160 or coarser for a focus area. Elevation and land cover are in degrees: 0.0003 is about 30 m and 0.0001 about 10 m. A read larger than 64 MiB is refused with an error that carries a Fix, so follow the Fix. For population, omit the resolution.
+3. resolution is the pixel size in the raster's units; the read takes the coarsest overview at least that fine (a 10 m COG has 20, 40, 80 and 160 m overviews). Sentinel-2 is in metres: use 80 or coarser for the whole fire perimeter or one MGRS tile, 40 or coarser for a county and 160 or coarser for a whole focus area. Elevation and land cover are in degrees: 0.0003 is about 30 m and 0.0001 about 10 m. A read larger than 64 MiB is refused with an error that carries a Fix, so follow the Fix. For population, omit the resolution.
 4. The Enhanced Sentinel-2 reflectance is already cloud-masked when the COG is written. Do not read or use the SCL band to mask. Nodata is 0 and the statistics skip it. Standard scenes are not masked: use Enhanced for vegetation and change, and say so when you answer from Standard.
 5. Then apply an index ({G}gbx_rst_ndvi, gbx_rst_nbr, gbx_rst_ndwi or gbx_rst_savi) or {G}gbx_rst_mapalgebra, then a statistic ({G}gbx_rst_avg, gbx_rst_pixelcount, gbx_rst_histogram). NDVI, NBR and NDWI need no scaling. The COGs hold reflectance times 10000, so a SAVI in a raw chain is {G}gbx_rst_savi(tile, red, nir, 5000.0) and its statistic is multiplied by 1.5 / 5001. People inside an area = the population pixel mean times its valid pixel count.
-6. Where several assets meet an area, take the mean where they overlap. Make the grid u = {G}gbx_rst_merge(collect_list(tile)). Put each tile on it with {G}gbx_rst_align_to(tile, u), one tile per row (LATERAL VIEW explode of the collected tiles, never inside transform). Then take {G}gbx_rst_combineavg(collect_list(aligned)). Never use gbx_rst_merge alone to combine tiles that overlap: it keeps the value of one tile.
-7. Return geometry as ST_ASGEOJSON(...) when the answer is a map."""
+6. Where several assets meet an area, take the mean where they overlap. Make the grid u = {G}gbx_rst_merge(collect_list(tile)). Put each tile on it with {G}gbx_rst_align_to(tile, u), one tile per row (LATERAL VIEW explode of the collected tiles, never inside transform). Then take {G}gbx_rst_combineavg(collect_list(aligned)). Never use gbx_rst_merge alone to combine tiles that overlap: it keeps the value of one tile. One call takes at most 8 tiles in gbx_rst_merge and 6 in gbx_rst_combineavg: take the least cloudy scene of each MGRS tile, or work one year or one month at a time, and say how many tiles entered each call.
+7. Read each raster once for the whole area, then cut that tile for each well or block group with {G}gbx_rst_clip(tile, geom, false). Never call gbx_rst_fromfile once for each row of wells or population_bg.
+8. Return geometry as ST_ASGEOJSON(...) when the answer is a map."""
 
 _TEXT_SURFACE = """SURFACE FUNCTIONS
 - For a single statistic, call a surface function first: {T}raster_metadata, {T}raster_stats, {T}raster_index_stats, {T}raster_terrain_stats, {T}raster_histogram, {T}raster_change and {T}raster_zonal. They read the rasters table for you. Use a raw chain for anything else: a land cover mask, wells, people or a mix of layers.
@@ -124,10 +125,10 @@ _TEXT_TERRAIN = """TERRAIN AND LAND COVER
 - Wells near a place: st_contains(area geom, well geom) for wells in an area, and a 100 m buffer as st_transform(st_buffer(st_transform(geom, 5070), 100), 4326). Imagery cannot tell a built surface from bare soil: call it bare or built, and say so."""
 
 _TEXT_EXAMPLES = """COMMON QUESTIONS
-- Vegetation on one land class through a season, against the year before ("How did vegetation health on cropland in Lubbock County ..."): Enhanced scenes of May to September, NDVI masked by WorldCover class 40. For all land, use {T}raster_change.
-- Wells near new bare ground on steep ground ("Which wells in the Permian focus area ..."): a 100 m buffer of each well, NDVI of the summer of two years, slope of the 10 m elevation.
-- Land turned to a built surface and the people near it ("Where on the Austin edge ..."): the summer mean of NDVI and NBR per year, then the block groups.
-- Low-lying populated terrain ("Where in the Hill Country do people live in low-lying terrain?"): TPI of the 10 m elevation per block group.
+- Vegetation on one land class through a season, against the year before ("How did vegetation health on cropland in Lubbock County ..."): Enhanced scenes of May to September, NDVI masked by WorldCover class 40. It takes about 2 to 4 minutes. For all land, use {T}raster_change.
+- Wells near new bare ground on steep ground ("Which wells in the Permian focus area ..."): the example reads each MGRS tile of 2023 and 2024 once at 80 m, flags new bare ground, then cuts the flag and the slope to a 100 m buffer of each well. At 80 m a buffer holds a few pixels. It keeps the 200 most recently spudded wells of the area and lists the 50 with the most new bare ground: say so, and for other wells filter by county or operator instead. It takes about 3 to 5 minutes.
+- Land turned to a built surface and the people near it ("Where on the Austin edge ..."): the least cloudy summer scene of each MGRS tile and year (at most 4 tiles), the mean where tiles overlap, then the 100 most populated block groups of the county: say so. It takes about 2 to 4 minutes.
+- Low-lying populated terrain ("Where in the Hill Country do people live in low-lying terrain?"): TPI of the elevation read once per file at about 80 m, cut to the 200 most populated block groups of the Hill Country: say so. It takes about 2 to 3 minutes.
 - A ranking of the focus areas ("Rank the focus areas ..."): index_summary, wells, population_bg and the coverage view. Adapt the example to the area and years asked about."""
 
 _TEXT_SEVERITY_LIVE = """BURN SEVERITY
@@ -139,7 +140,7 @@ _TEXT_SEVERITY_LIVE = """BURN SEVERITY
 - The people inside an area come from the WorldPop raster (example "How many people live inside the Smokehouse Creek fire perimeter?"): the population pixel mean times its valid pixel count, for the geometry asked about. They are counted on the whole area, burned or not. Say so. For a question about both land and people, run both statements."""
 
 _TEXT_SEVERITY_PRECOMPUTED = """BURN SEVERITY
-- For how much burned, how severe and the area per class of the Smokehouse Creek fire, read burn_severity_summary: it is the saved answer of the full chain and it takes seconds. Its column low_or_worse_acres is the burned total. Burn severity is the dNBR (NBR before minus NBR after, gbx_rst_nbr) of a pre-fire and a post-fire scene of each MGRS tile, relative to that tile's unburned ring (1 to 5 km outside the perimeter, the tile's mean ring dNBR subtracted), in the USGS classes (Key and Benson 2006): 1 Unburned below 0.1, 2 Low, 3 Moderate-low from 0.27, 4 Moderate-high from 0.44, 5 High from 0.66. Burned area is low severity or worse (classes 2 to 5).
+- For how much burned, how severe and the area per class of the Smokehouse Creek fire, read burn_severity_summary: it is the saved answer of the full chain and it takes seconds. The table holds one row per class; the example query adds the column low_or_worse_acres, the burned total of classes 2 to 5. Burn severity is the dNBR (NBR before minus NBR after, gbx_rst_nbr) of a pre-fire and a post-fire scene of each MGRS tile, relative to that tile's unburned ring (1 to 5 km outside the perimeter, the tile's mean ring dNBR subtracted), in the USGS classes (Key and Benson 2006): 1 Unburned below 0.1, 2 Low, 3 Moderate-low from 0.27, 4 Moderate-high from 0.44, 5 High from 0.66. Burned area is low severity or worse (classes 2 to 5).
 - Use the GeoBrix functions for anything the table does not hold: another area, window, resolution or statistic, or when the user asks to recompute. Clip to any area with gbx_rst_fromfile(file, 'GTiff', <aois.geom>, 'EPSG:4326', 80.0) (a county is a row of aois with kind = 'county'), then apply the chain. The example "Recompute the burn severity of the Smokehouse Creek fire from the Sentinel-2 imagery" is the whole chain for the perimeter at 80 m: adapt its chain to the area asked about. It takes about 1.3 to 2.5 minutes.
 - The people inside an area come from the WorldPop raster (example "How many people live inside the Smokehouse Creek fire perimeter?"): the population pixel mean times its valid pixel count. They are counted on the whole area, burned or not. Say so. For a question about both land and people, run both statements."""
 
@@ -360,11 +361,13 @@ cropland AS (
   FROM ndvi n CROSS JOIN cover v
   WHERE n.t IS NOT NULL
 ),
-per_scene AS (
-  SELECT asset_id, yr,
-         try_divide(sum({G}gbx_rst_avg(m)[0] * {G}gbx_rst_pixelcount(m)[0]),
-                    sum({G}gbx_rst_pixelcount(m)[0])) AS ndvi
+pieces AS (  -- the mean and the valid pixel count of each piece, each computed once
+  SELECT asset_id, yr, {G}gbx_rst_avg(m)[0] AS piece_mean, {G}gbx_rst_pixelcount(m)[0] AS px
   FROM cropland
+),
+per_scene AS (
+  SELECT asset_id, yr, try_divide(sum(piece_mean * px), sum(px)) AS ndvi
+  FROM pieces
   GROUP BY asset_id, yr
 )
 SELECT count(DISTINCT CASE WHEN yr = 2023 THEN asset_id END) AS scenes_2023,
@@ -374,84 +377,116 @@ SELECT count(DISTINCT CASE WHEN yr = 2023 THEN asset_id END) AS scenes_2023,
        round(avg(CASE WHEN yr = 2024 THEN ndvi END) - avg(CASE WHEN yr = 2023 THEN ndvi END), 3) AS change
 FROM per_scene"""
 
-_SQL_WELLS_CLEARING = """WITH area AS (  -- wells of the Permian focus area; each 100 m buffer is read at 10 m in the summer (June to August) of 2023 and 2024
+_SQL_WELLS_CLEARING = """WITH area AS (  -- Permian focus area: each raster is read once for the area (80 m); a well only clips the result with a 100 m buffer
   SELECT geom FROM {T}aois WHERE aoi_id = 'permian'
 ),
-wells_in AS (
-  SELECT w.api, w.operator, w.status,
-         st_transform(st_buffer(st_transform(w.geom, 5070), 100), 4326) AS buf
-  FROM {T}wells w JOIN area a ON st_contains(a.geom, w.geom)
+summer AS (  -- June to August scenes; the MGRS tile is in the asset id
+  SELECT regexp_extract(r.asset_id, '_([0-9]{2}[A-Z]{3})_', 1) AS mgrs, year(r.acquired_date) AS yr,
+         r.acquired_date, r.cloud_pct, r.file, r.bands, r.footprint
+  FROM {T}rasters r JOIN area a ON st_intersects(r.footprint, a.geom)
+  WHERE r.product = 's2_l2a' AND r.tier = 'enhanced' AND r.aoi_id = 'permian'
+    AND month(r.acquired_date) BETWEEN 6 AND 8 AND year(r.acquired_date) IN (2023, 2024)
 ),
-picks AS (
-  SELECT api, operator, status, buf, yr, file, bands
-  FROM (
-    SELECT w.api, w.operator, w.status, w.buf, year(r.acquired_date) AS yr, r.file, r.bands,
-           row_number() OVER (PARTITION BY w.api, year(r.acquired_date) ORDER BY r.cloud_pct, r.acquired_date) AS rn
-    FROM wells_in w JOIN {T}rasters r ON st_intersects(r.footprint, w.buf)
-    WHERE r.product = 's2_l2a' AND r.tier = 'enhanced' AND r.aoi_id = 'permian'
-      AND month(r.acquired_date) BETWEEN 6 AND 8 AND year(r.acquired_date) IN (2023, 2024)
-  )
+scenes AS (  -- the least cloudy scene of each tile and year
+  SELECT mgrs, yr, file, bands, footprint
+  FROM (SELECT *, row_number() OVER (PARTITION BY mgrs, yr ORDER BY cloud_pct, acquired_date) AS rn FROM summer)
   WHERE rn = 1
 ),
-pairs AS (
-  SELECT a.api, a.operator, a.status, a.buf, a.file AS file_a, b.file AS file_b,
-         CAST(array_position(a.bands, 'B04') AS INT) AS red_a, CAST(array_position(a.bands, 'B08') AS INT) AS nir_a,
-         CAST(array_position(b.bands, 'B04') AS INT) AS red_b, CAST(array_position(b.bands, 'B08') AS INT) AS nir_b
-  FROM picks a JOIN picks b ON a.api = b.api AND a.yr = 2023 AND b.yr = 2024
+ndvi AS (
+  SELECT s.mgrs, s.yr, s.footprint,
+         {G}gbx_rst_ndvi({G}gbx_rst_fromfile(s.file, 'GTiff', a.geom, 'EPSG:4326', 80.0),
+                         CAST(array_position(s.bands, 'B04') AS INT), CAST(array_position(s.bands, 'B08') AS INT)) AS t
+  FROM scenes s CROSS JOIN area a
 ),
-reads AS (
-  SELECT p.api, p.operator, p.status,
-         {G}gbx_rst_ndvi({G}gbx_rst_fromfile(p.file_a, 'GTiff', p.buf, 'EPSG:4326', 10.0), p.red_a, p.nir_a) AS ndvi_a,
-         {G}gbx_rst_ndvi({G}gbx_rst_fromfile(p.file_b, 'GTiff', p.buf, 'EPSG:4326', 10.0), p.red_b, p.nir_b) AS ndvi_b,
-         {G}gbx_rst_slope({G}gbx_rst_fromfile(d.file, 'GTiff', p.buf, 'EPSG:4326'), 'degrees') AS slope
-  FROM pairs p
-  JOIN {T}rasters d ON d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'permian'
-                   AND st_intersects(d.footprint, p.buf)
+flags AS (  -- new bare ground: NDVI of 2023 at or above 0.15 and of 2024 below it, one tile for each MGRS tile
+  SELECT x.mgrs, x.footprint,
+         {G}gbx_rst_mapalgebra(array(x.t, {G}gbx_rst_align_to(y.t, x.t)), 'A >= 0.15 && B < 0.15 ? 1 : 0') AS flag
+  FROM ndvi x JOIN ndvi y ON x.mgrs = y.mgrs AND x.yr = 2023 AND y.yr = 2024
+  WHERE x.t IS NOT NULL AND y.t IS NOT NULL
 ),
-flags AS (
-  SELECT api, operator, status,
-         {G}gbx_rst_mapalgebra(array(ndvi_a, {G}gbx_rst_align_to(ndvi_b, ndvi_a)), 'A >= 0.15 && B < 0.15 ? 1 : 0') AS bare,
-         {G}gbx_rst_align_to(slope, ndvi_a) AS slope_a
-  FROM reads
-  WHERE ndvi_a IS NOT NULL AND ndvi_b IS NOT NULL AND slope IS NOT NULL
+slopes AS (  -- the slope of each 10 m elevation file, read at about 80 m
+  SELECT d.asset_id, d.footprint,
+         {G}gbx_rst_slope({G}gbx_rst_fromfile(d.file, 'GTiff', a.geom, 'EPSG:4326', 0.0007), 'degrees') AS slope
+  FROM {T}rasters d JOIN area a ON st_intersects(d.footprint, a.geom)
+  WHERE d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'permian'
+),
+wells_in AS (  -- the 200 most recently spudded wells of the area, one row for each API number
+  SELECT api, operator, status, geom, st_transform(st_buffer(st_transform(geom, 5070), 100), 4326) AS buf
+  FROM (
+    SELECT w.api, w.operator, w.status, w.spud_date, w.geom,
+           row_number() OVER (PARTITION BY w.api ORDER BY w.spud_date DESC NULLS LAST) AS dup
+    FROM {T}wells w JOIN area a ON st_contains(a.geom, w.geom)
+  )
+  WHERE dup = 1
+  ORDER BY spud_date DESC NULLS LAST
+  LIMIT 200
+),
+flag_pick AS (  -- one flag tile for each well
+  SELECT api, mgrs
+  FROM (SELECT w.api, f.mgrs, row_number() OVER (PARTITION BY w.api ORDER BY f.mgrs) AS rn
+        FROM wells_in w JOIN flags f ON st_intersects(f.footprint, w.geom))
+  WHERE rn = 1
+),
+slope_pick AS (  -- one elevation file for each well
+  SELECT api, asset_id
+  FROM (SELECT w.api, s.asset_id, row_number() OVER (PARTITION BY w.api ORDER BY s.asset_id) AS rn
+        FROM wells_in w JOIN slopes s ON st_intersects(s.footprint, w.geom))
+  WHERE rn = 1
+),
+clips AS (
+  SELECT w.api, w.operator, w.status,
+         {G}gbx_rst_clip(f.flag, w.buf, false) AS bare_part,
+         {G}gbx_rst_clip(s.slope, w.buf, false) AS slope_part
+  FROM wells_in w
+  JOIN flag_pick fp ON fp.api = w.api JOIN flags f ON f.mgrs = fp.mgrs
+  JOIN slope_pick sp ON sp.api = w.api JOIN slopes s ON s.asset_id = sp.asset_id
 ),
 per_well AS (
   SELECT api, operator, status,
-         round(100 * {G}gbx_rst_avg(bare)[0], 1) AS new_bare_pct,
-         round({G}gbx_rst_avg(slope_a)[0], 1) AS mean_slope_deg
-  FROM flags
+         round(100 * {G}gbx_rst_avg(bare_part)[0], 1) AS new_bare_pct,
+         round({G}gbx_rst_avg(slope_part)[0], 1) AS mean_slope_deg
+  FROM clips
+  WHERE bare_part IS NOT NULL AND slope_part IS NOT NULL
 )
 SELECT api, operator, status, new_bare_pct, mean_slope_deg, mean_slope_deg > 10 AS steep
 FROM per_well
-WHERE new_bare_pct >= 10
-ORDER BY new_bare_pct DESC"""
+WHERE new_bare_pct > 0
+ORDER BY new_bare_pct DESC, mean_slope_deg DESC
+LIMIT 50"""
 
-_SQL_BUILT_EDGE = """WITH county AS (  -- Travis County, the Austin edge: the summer mean of NDVI and NBR (B08 with B11) of each year, on one grid
+_SQL_BUILT_EDGE = """WITH county AS (  -- Travis County, the Austin edge: one June to August scene of each MGRS tile and year, NDVI and NBR (B08 with B11)
   SELECT geom FROM {T}aois WHERE kind = 'county' AND name = 'Travis'
 ),
-reads AS (
-  SELECT year(acquired_date) AS yr,
-         {G}gbx_rst_ndvi(t, red, nir) AS ndvi,
-         {G}gbx_rst_nbr(t, nir, swir) AS nbr
+tiles AS (  -- the least cloudy scene of each tile and year: at most 4 tiles a year meet the county
+  SELECT yr, file, bands, geom
   FROM (
-    SELECT r.acquired_date,
-           {G}gbx_rst_fromfile(r.file, 'GTiff', k.geom, 'EPSG:4326', 80.0) AS t,
-           CAST(array_position(r.bands, 'B04') AS INT) AS red, CAST(array_position(r.bands, 'B08') AS INT) AS nir,
-           CAST(array_position(r.bands, 'B11') AS INT) AS swir
+    SELECT year(r.acquired_date) AS yr, r.file, r.bands, k.geom,
+           row_number() OVER (PARTITION BY regexp_extract(r.asset_id, '_([0-9]{2}[A-Z]{3})_', 1), year(r.acquired_date)
+                              ORDER BY r.cloud_pct, r.acquired_date) AS rn
     FROM {T}rasters r JOIN county k ON st_intersects(r.footprint, k.geom)
     WHERE r.product = 's2_l2a' AND r.tier = 'enhanced' AND r.aoi_id = 'hill_country'
       AND month(r.acquired_date) BETWEEN 6 AND 8 AND year(r.acquired_date) IN (2023, 2024)
   )
+  WHERE rn = 1
+),
+reads AS (
+  SELECT yr, {G}gbx_rst_ndvi(t, red, nir) AS ndvi, {G}gbx_rst_nbr(t, nir, swir) AS nbr
+  FROM (
+    SELECT yr, {G}gbx_rst_fromfile(file, 'GTiff', geom, 'EPSG:4326', 80.0) AS t,
+           CAST(array_position(bands, 'B04') AS INT) AS red, CAST(array_position(bands, 'B08') AS INT) AS nir,
+           CAST(array_position(bands, 'B11') AS INT) AS swir
+    FROM tiles
+  )
   WHERE t IS NOT NULL
 ),
-grid AS (
-  SELECT {G}gbx_rst_merge(collect_list(ndvi)) AS u FROM reads
+grid AS (  -- the grid of the tiles of 2023: at most 4 tiles in the merge
+  SELECT {G}gbx_rst_merge(collect_list(ndvi)) AS u FROM reads WHERE yr = 2023
 ),
 aligned AS (
   SELECT r.yr, {G}gbx_rst_align_to(r.ndvi, g.u) AS ndvi, {G}gbx_rst_align_to(r.nbr, g.u) AS nbr
   FROM reads r CROSS JOIN grid g
 ),
-season AS (
+season AS (  -- one mosaic for each year, the mean where tiles overlap: at most 4 tiles in each combineavg
   SELECT yr, {G}gbx_rst_combineavg(collect_list(ndvi)) AS ndvi, {G}gbx_rst_combineavg(collect_list(nbr)) AS nbr
   FROM aligned
   GROUP BY yr
@@ -460,53 +495,68 @@ built AS (
   SELECT {G}gbx_rst_mapalgebra(array(a.ndvi, b.ndvi, b.nbr), 'A >= 0.4 && B < 0.2 && C < 0 ? 1 : 0') AS flag
   FROM season a JOIN season b ON a.yr = 2023 AND b.yr = 2024
 ),
+pixel AS (  -- the pixel area, once
+  SELECT abs({G}gbx_rst_pixelwidth(flag) * {G}gbx_rst_pixelheight(flag)) AS m2 FROM built
+),
+bgs AS (  -- the 100 most populated block groups of the county
+  SELECT g.geoid, g.population, g.geom
+  FROM {T}population_bg g JOIN county k ON st_intersects(g.geom, k.geom)
+  ORDER BY g.population DESC
+  LIMIT 100
+),
 by_group AS (
   SELECT g.geoid, g.population, {G}gbx_rst_clip(f.flag, g.geom, false) AS c
-  FROM {T}population_bg g JOIN county k ON st_intersects(g.geom, k.geom) CROSS JOIN built f
+  FROM bgs g CROSS JOIN built f
 ),
-changed AS (
-  SELECT geoid, population,
-         round({G}gbx_rst_avg(c)[0] * {G}gbx_rst_pixelcount(c)[0]
-               * abs({G}gbx_rst_pixelwidth(c) * {G}gbx_rst_pixelheight(c)) / 10000.0, 1) AS changed_ha
+pieces AS (
+  SELECT geoid, population, {G}gbx_rst_avg(c)[0] AS share, {G}gbx_rst_pixelcount(c)[0] AS px
   FROM by_group
   WHERE c IS NOT NULL
+),
+changed AS (
+  SELECT p.geoid, p.population, round(p.share * p.px * x.m2 / 10000.0, 1) AS changed_ha
+  FROM pieces p CROSS JOIN pixel x
 )
-SELECT geoid, population, changed_ha,
-       sum(population) OVER () AS people_in_all_changed_block_groups
+SELECT geoid, population, changed_ha, sum(population) OVER () AS people_in_these_block_groups
 FROM changed
 WHERE changed_ha >= 1
-ORDER BY changed_ha DESC
-LIMIT 20"""
+ORDER BY changed_ha DESC"""
 
-_SQL_LOW_LYING = """WITH focus AS (  -- the 200 most populated block groups of the Hill Country; each is read with a margin so the edges of its TPI are valid
+_SQL_LOW_LYING = """WITH focus AS (  -- Hill Country: the TPI of each elevation file is made once (about 80 m); a block group only clips it
   SELECT geom FROM {T}aois WHERE aoi_id = 'hill_country'
 ),
-bgs AS (
-  SELECT g.geoid, g.population, g.geom, st_buffer(g.geom, 0.003) AS pad
+elevation AS (
+  SELECT d.asset_id,
+         {G}gbx_rst_tpi({G}gbx_rst_fromfile(d.file, 'GTiff', f.geom, 'EPSG:4326', 0.0007)) AS tpi
+  FROM {T}rasters d JOIN focus f ON st_intersects(d.footprint, f.geom)
+  WHERE d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'hill_country'
+),
+bgs AS (  -- the 200 most populated block groups of the Hill Country
+  SELECT g.geoid, g.population, g.geom
   FROM {T}population_bg g JOIN focus f ON st_intersects(g.geom, f.geom)
   WHERE g.population >= 1000
   ORDER BY g.population DESC
   LIMIT 200
 ),
-terrain AS (
-  SELECT g.geoid, g.population, g.geom,
-         {G}gbx_rst_tpi({G}gbx_rst_fromfile(d.file, 'GTiff', g.pad, 'EPSG:4326', 0.0003)) AS tpi
-  FROM bgs g
-  JOIN {T}rasters d ON d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'hill_country'
-                   AND st_intersects(d.footprint, st_centroid(g.geom))
+chosen AS (  -- one elevation file for each block group: the one under its centre
+  SELECT geoid, asset_id
+  FROM (SELECT g.geoid, d.asset_id, row_number() OVER (PARTITION BY g.geoid ORDER BY d.asset_id) AS rn
+        FROM bgs g
+        JOIN {T}rasters d ON d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'hill_country'
+                         AND st_intersects(d.footprint, st_centroid(g.geom)))
+  WHERE rn = 1
 ),
 inside AS (
-  SELECT geoid, population, {G}gbx_rst_clip(tpi, geom, false) AS t
-  FROM terrain
-  WHERE tpi IS NOT NULL
+  SELECT g.geoid, g.population, {G}gbx_rst_clip(e.tpi, g.geom, false) AS t
+  FROM bgs g JOIN chosen c ON c.geoid = g.geoid JOIN elevation e ON e.asset_id = c.asset_id
 ),
 per_group AS (
-  SELECT geoid, population, round(avg({G}gbx_rst_avg(t)[0]), 1) AS mean_tpi_m
+  SELECT geoid, population, round({G}gbx_rst_avg(t)[0], 1) AS mean_tpi_m
   FROM inside
-  GROUP BY geoid, population
+  WHERE t IS NOT NULL
 )
 SELECT geoid, population, mean_tpi_m,
-       sum(population) OVER () AS people_in_low_lying_block_groups
+       sum(population) OVER () AS people_in_low_lying_top200
 FROM per_group
 WHERE mean_tpi_m < 0
 ORDER BY mean_tpi_m"""
@@ -542,7 +592,7 @@ cov AS (
   WHERE aoi_kind = 'focus'
   GROUP BY aoi_id
 )
-SELECT rank() OVER (ORDER BY v.ndvi_2024 - v.ndvi_2023) AS rank_by_ndvi_decline,
+SELECT rank() OVER (ORDER BY v.ndvi_2024 - v.ndvi_2023 NULLS LAST) AS rank_by_ndvi_decline,
        f.name, v.ndvi_2023, v.ndvi_2024, round(v.ndvi_2024 - v.ndvi_2023, 3) AS ndvi_change,
        w.wells, p.people_in_block_groups,
        c.enhanced_scenes, c.standard_scenes, c.enhanced_elevation_m, c.standard_elevation_m

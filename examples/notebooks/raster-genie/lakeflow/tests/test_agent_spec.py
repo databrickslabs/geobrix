@@ -246,10 +246,7 @@ def test_no_example_answers_the_composition_question():
     for q, sql in (*spec.EXAMPLES, *spec.EXAMPLES_PRECOMPUTED):
         assert "Hutchinson" not in q and "Hutchinson" not in sql
         assert (
-            "county" not in q.lower()
-            or "Carson" in q
-            or "Gray" in q
-            or "Lubbock" in q
+            "county" not in q.lower() or "Carson" in q or "Gray" in q or "Lubbock" in q
         )
 
 
@@ -266,7 +263,9 @@ class _FakeApi:
             return {}
         if path.endswith("/spaces"):
             return {
-                "spaces": [{"space_id": i, "title": t} for i, (t, _) in self.spaces.items()]
+                "spaces": [
+                    {"space_id": i, "title": t} for i, (t, _) in self.spaces.items()
+                ]
             }
         sid = path.rsplit("/", 1)[1]
         return {"space_id": sid, "parent_path": self.spaces[sid][1]}
@@ -292,10 +291,14 @@ class _FakeClient:
         "/Users/me@x.com/geobrix/raster-genie",
     ],
 )
-def test_find_space_matches_the_folder_with_or_without_the_workspace_prefix(stored, asked):
+def test_find_space_matches_the_folder_with_or_without_the_workspace_prefix(
+    stored, asked
+):
     import seed_agent
 
-    client = _FakeClient({"s1": ("T", stored), "s2": ("Other", stored), "s3": ("T", "/Users/x/else")})
+    client = _FakeClient(
+        {"s1": ("T", stored), "s2": ("Other", stored), "s3": ("T", "/Users/x/else")}
+    )
     assert seed_agent.find_space(client, "T", asked) == "s1"
     assert seed_agent.find_space(client, "Missing", asked) is None
     assert client.api_client.writes == []
@@ -350,7 +353,12 @@ def test_an_override_reaches_every_qualified_name():
 def test_no_default_name_leaks_when_overridden():
     built = spec.spec(*_OTHER)
     blob = "\n".join(
-        [built.TEXT, built.TEXT_PRECOMPUTED, *built.TABLES_PRECOMPUTED, *built.FUNCTIONS]
+        [
+            built.TEXT,
+            built.TEXT_PRECOMPUTED,
+            *built.TABLES_PRECOMPUTED,
+            *built.FUNCTIONS,
+        ]
         + [sql for _, sql in built.EXAMPLES + built.EXAMPLES_PRECOMPUTED]
     )
     for default in (spec.CATALOG, spec.DATA_SCHEMA, spec.UC_SCHEMA):
@@ -371,7 +379,9 @@ def test_instruction_budget_under_cap():
     s = spec.spec("c", "s", "u")
     for v in spec.VARIANTS:
         tables, functions, text, examples = s.VARIANTS[v]
-        n = len(functions) + len(examples) + 1  # each function, each example, one text block
+        n = (
+            len(functions) + len(examples) + 1
+        )  # each function, each example, one text block
         assert n <= 100, (v, n)
 
 
@@ -540,7 +550,9 @@ def test_the_title_is_the_variants_unless_one_is_given(monkeypatch):
 
     seen = []
 
-    def fake_apply(title, warehouse_id, parent_path, serialized, space_id=None, client=None):
+    def fake_apply(
+        title, warehouse_id, parent_path, serialized, space_id=None, client=None
+    ):
         seen.append(title)
         return "sp1"
 
@@ -551,3 +563,157 @@ def test_the_title_is_the_variants_unless_one_is_given(monkeypatch):
     seed_agent.main(base + ["--title", "Texas raster (live)"], client=object())
     assert seen == [seed_agent.TITLES["precomputed"], "Texas raster (live)"]
     assert "Smokehouse Creek (live)" in seed_agent.TITLES["live"]
+
+
+# --- cost: one read for an area, a clip for each well or block group ----------------------------------------------------
+
+
+def _ctes(sql: str) -> dict:
+    """{name: body} of the top-level CTEs; each starts a line as `name AS (` or `WITH name AS (`."""
+    marks = list(re.finditer(r"(?m)^(?:WITH )?(\w+) AS \(", sql))
+    return {
+        m.group(1): sql[
+            m.end() : (marks[i + 1].start() if i + 1 < len(marks) else len(sql))
+        ]
+        for i, m in enumerate(marks)
+    }
+
+
+def _per_row_sets(ctes: dict) -> set:
+    """The CTEs that hold one row for each well or block group: they read wells or population_bg, or such a CTE."""
+    rows = {
+        n
+        for n, b in ctes.items()
+        if re.search(r"(?i)\b(from|join)\s+(\w+\.)*(wells|population_bg)\b", b)
+    }
+    grew = True
+    while grew:
+        grew = False
+        for n, b in ctes.items():
+            if n not in rows and any(
+                re.search(rf"(?i)\b(from|join)\s+{r}\b", b) for r in rows
+            ):
+                rows.add(n)
+                grew = True
+    return rows
+
+
+_PER_ROW_QUESTIONS = (
+    "Which wells",
+    "Where on the Austin edge",
+    "Where in the Hill Country",
+)
+
+
+def test_no_read_runs_once_for_each_well_or_block_group():
+    checked = 0
+    for q, sql in spec.EXAMPLES:
+        ctes = _ctes(sql)
+        rows = _per_row_sets(ctes)
+        if q.startswith(_PER_ROW_QUESTIONS):
+            assert rows, q  # the detector finds the per-row sets
+            checked += 1
+        for name in rows:
+            assert "gbx_rst_fromfile" not in ctes[name], (q, name)
+    assert checked == 3
+
+
+def test_a_per_row_set_only_clips_and_measures():
+    # per well or block group: gbx_rst_clip, then avg and pixelcount; the pixel area comes from a one-row CTE
+    for q, sql in spec.EXAMPLES:
+        if not q.startswith(_PER_ROW_QUESTIONS):
+            continue
+        ctes = _ctes(sql)
+        calls = 0
+        for name in _per_row_sets(ctes):
+            body = ctes[name]
+            assert not re.search(
+                r"gbx_rst_(ndvi|nbr|slope|tpi|mapalgebra|align_to)\(", body
+            ), (q, name)
+            calls += len(re.findall(r"gbx_rst_\w+\(", body))
+        assert calls <= 6, (q, calls)  # a handful of calls for each row, not a chain
+    built = _example("Where on the Austin edge")
+    assert built.count("gbx_rst_pixelwidth") == 1  # the pixel area is made once
+
+
+def test_the_per_row_examples_are_capped_and_say_so():
+    wells = _example("Which wells")
+    assert re.search(
+        r"(?s)FROM \(\s*SELECT w\.api.*?LIMIT 200", wells
+    ) and wells.rstrip().endswith("LIMIT 50")
+    assert re.search(
+        r"ORDER BY g\.population DESC\s+LIMIT 100", _example("Where on the Austin edge")
+    )
+    assert re.search(
+        r"ORDER BY g\.population DESC\s+LIMIT 200",
+        _example("Where in the Hill Country"),
+    )
+    low = _example("Where in the Hill Country")
+    assert (
+        "people_in_low_lying_top200" in low
+        and "people_in_low_lying_block_groups" not in low
+    )
+    for t in (spec.TEXT, spec.TEXT_PRECOMPUTED):
+        for phrase in (
+            "200 most recently spudded wells",
+            "50 with the most new bare ground",
+            "100 most populated block groups",
+            "200 most populated block groups",
+        ):
+            assert phrase in t, phrase
+        assert (
+            "Never call gbx_rst_fromfile once for each row of wells or population_bg"
+            in t
+        )
+
+
+def test_the_text_gives_the_merge_and_combine_limits_and_runtimes():
+    for t in (spec.TEXT, spec.TEXT_PRECOMPUTED):
+        assert "at most 8 tiles in gbx_rst_merge and 6 in gbx_rst_combineavg" in t
+        for minutes in (
+            "about 2 to 4 minutes",
+            "about 3 to 5 minutes",
+            "about 2 to 3 minutes",
+        ):
+            assert minutes in t, minutes
+    # the question notes name the resolution of the read (about 80 m), not the native 10 m of the elevation
+    assert "10 m elevation" not in spec._TEXT_EXAMPLES
+    assert "about 80 m" in spec._TEXT_EXAMPLES
+
+
+def test_the_overlap_mosaics_stay_inside_the_merge_and_combine_limits():
+    built = _example("Where on the Austin edge")
+    assert "WHERE yr = 2023" in built  # the grid comes from one year's tiles
+    assert "at most 4 tiles" in built
+    assert (
+        "row_number() OVER (PARTITION BY regexp_extract(r.asset_id" in built
+    )  # one scene for each tile and year
+    wells = _example("Which wells")
+    assert (
+        "PARTITION BY mgrs, yr" in wells and "merge(" not in wells
+    )  # no mosaic: one flag tile for each MGRS tile
+
+
+def test_each_example_makes_each_measure_once_and_ranks_nulls_last():
+    crop = _example("How did vegetation health on cropland")
+    assert crop.count("gbx_rst_pixelcount") == 1 and crop.count("gbx_rst_avg") == 1
+    assert "NULLS LAST) AS rank_by_ndvi_decline" in _example(
+        "Rank the three focus areas"
+    )
+    wells = _example("Which wells")
+    assert (
+        "PARTITION BY w.api ORDER BY w.spud_date DESC" in wells
+    )  # one row for each API number
+    assert (
+        "slope_pick" in wells
+        and "row_number() OVER (PARTITION BY w.api ORDER BY s.asset_id)" in wells
+    )
+
+
+def test_the_precomputed_text_names_the_summary_column_as_computed():
+    t = spec.TEXT_PRECOMPUTED
+    assert (
+        "The table holds one row per class; the example query adds the column low_or_worse_acres"
+        in t
+    )
+    assert "Its column low_or_worse_acres" not in t

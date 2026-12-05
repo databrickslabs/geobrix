@@ -1,0 +1,172 @@
+bundle:
+  name: raster_genie_lf
+
+# Layer in a git-ignored databricks.override.yml (workspace profile, any local
+# variable overrides) when present. The glob tolerates its absence, so a fresh clone
+# validates/deploys with the committed defaults below.
+# See databricks.override.yml.example.
+include:
+  - "*.override.yml"
+
+# The genie task reuses the series' agent_spec, seed_agent and run_questions from ../genie, so that folder syncs with the bundle.
+sync:
+  paths:
+    - .
+    - ../genie
+
+variables:
+  catalog: {default: geospatial_docs}
+  schema: {default: raster_genie_lf}
+  volume: {default: data}
+  # empty -> <volume>/raster-genie under the bundle's own schema. Set it to share the files the notebook series (or an earlier
+  # run) already staged: the land task adopts every master COG that is on the Volume and passes its checks, so it downloads
+  # nothing for them and only records and lands them.
+  raw_dir: {default: ""}
+  # The schema of the GeoBrix Unity Catalog functions (installed with gbx.uc.install): the Genie agents call them.
+  uc_schema: {default: geobrix_uc}
+  # The Standard tier: the clearest scene of each MGRS tile in each quarter of this year, stacked at standard_res_m (10 or 20).
+  standard_year: {default: "2024"}
+  quarters: {default: "Q1,Q2,Q3,Q4"}
+  standard_res_m: {default: "20"}
+  # The Enhanced tier: scenes of the focus areas in these years; "monthly" takes the clearest scene of each tile in each month,
+  # "all" takes every clear scene.
+  enhanced_years: {default: "2023,2024"}
+  enhanced_cadence: {default: monthly}
+  # The pipeline runs on the PREVIEW Lakeflow channel (DBR 19) with the +env6 wheel; the job tasks
+  # below are Serverless environment 6, the same family. To fall back to the CURRENT channel
+  # (DBR 18) set pipeline_channel=CURRENT, gbx_wheel to the +env5 wheel and the job
+  # environment_version to "5": the wheel must follow the channel.
+  pipeline_channel: {default: "PREVIEW"}
+  # A bundle installs the wheel from a Volume: bundle dependency paths cannot hold a URL with extras.
+  # Stage the wheel with the steps on the installation page: https://databrickslabs.github.io/geobrix/docs/installation
+  gbx_wheel: {default: "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl"}
+  # The SQL warehouse the Genie agents run on. Empty picks a serverless one. Set it in the override file.
+  warehouse_id: {default: ""}
+
+resources:
+  pipelines:
+    raster_genie_lf_pipeline:
+      name: raster_genie_lf_pipeline
+      # Serverless runs the whole pipeline.
+      serverless: true
+      channel: ${var.pipeline_channel}
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      root_path: ./transformations
+      libraries:
+        - glob:
+            include: transformations/**
+      environment:
+        dependencies:
+          # The Lakeflow SDP pipeline runs on the runtime channel in `pipeline_channel`: PREVIEW is
+          # DBR 19, so gbx_wheel is the +env6 wheel. The CURRENT channel is DBR 18 -> the +env5 wheel.
+          # >>> Before you deploy, check the Lakeflow runtime channels at
+          # https://docs.databricks.com/aws/en/release-notes/dlt/#current-databricks-runtime-channel-versions
+          # and switch to the matching GeoBrix wheel if they have moved.
+          # Installed WITH its extras in ONE pip resolution: Lakeflow runs one `%pip install`
+          # per dependency entry, so splitting the extras defeats pip's resolver.
+          # The `wheel[extras]` path form keeps it a single pass + DAB-path-safe.
+          - ${var.gbx_wheel}[vizx,stac]
+      configuration:
+        rg.catalog: ${var.catalog}
+        rg.schema: ${var.schema}
+        rg.volume: ${var.volume}
+        rg.raw_dir: ${var.raw_dir}
+        # Keep the per-scene fan-out of index_summary effective:
+        #  - coalescePartitions off keeps AQE from merging the repartitioned scenes back into one task (a few dozen rows
+        #    that each read a COG look tiny by row count).
+        spark.sql.adaptive.coalescePartitions.enabled: "false"
+        # Fail fast: cap retries so a failed flow/update does not silently burn repeated retry passes.
+        pipelines.numUpdateRetryAttempts: "1"
+        pipelines.maxFlowRetryAttempts: "0"
+
+  jobs:
+    raster_genie_lf_job:
+      name: raster_genie_lf_job
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: land
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
+          spark_python_task:
+            python_file: ./land/land.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--raw-dir"
+              - ${var.raw_dir}
+              - "--uc-schema"
+              - ${var.uc_schema}
+              - "--standard-year"
+              - ${var.standard_year}
+              - "--quarters"
+              - ${var.quarters}
+              - "--standard-res-m"
+              - ${var.standard_res_m}
+              - "--enhanced-years"
+              - ${var.enhanced_years}
+              - "--enhanced-cadence"
+              - ${var.enhanced_cadence}
+          environment_key: rg_env
+        - task_key: pipeline
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
+          depends_on:
+            - task_key: land
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.raster_genie_lf_pipeline.id}
+        - task_key: genie
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
+          depends_on:
+            - task_key: pipeline
+          spark_python_task:
+            python_file: ./genie/genie_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--uc-schema"
+              - ${var.uc_schema}
+              - "--warehouse-id"
+              - ${var.warehouse_id}
+          environment_key: rg_env
+        - task_key: validate
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
+          depends_on:
+            - task_key: genie
+          notebook_task:
+            notebook_path: ./validate/validate_rg_lf.ipynb
+            # The notebook's widgets default to geospatial_docs; pass the bundle's own so an
+            # override that repoints the catalog validates its tables.
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              uc_schema: ${var.uc_schema}
+          environment_key: rg_env
+      environments:
+        - environment_key: rg_env
+          spec:
+            # Serverless job tasks use Environment-language versioning: Env 6 is the family of
+            # DBR 19 and of the +env6 wheel. Keep the env version and the wheel in lockstep
+            # (Env 5 pairs with the +env5 wheel and the CURRENT channel): the other family's wheel
+            # refuses to import.
+            environment_version: "6"
+            dependencies:
+              # Single-pass wheel+extras install, same rationale as the pipeline environment above.
+              # `databricks` is the SDK the genie task and the validate notebook call the Genie API with.
+              - ${var.gbx_wheel}[vizx,stac,databricks]
+      schedule:
+        quartz_cron_expression: "0 0 7 * * ?"
+        timezone_id: "America/Chicago"
+        pause_status: PAUSED
+
+targets:
+  # No `mode: development` on purpose: dev mode force-prefixes every resource with
+  # "[dev <user>]", which we don't want for a demo/showcase. Omitting mode deploys with clean,
+  # unprefixed resource names. The pipeline's catalog/schema are fully explicit via vars, so
+  # published tables are unaffected regardless of target.
+  dev:
+    default: true

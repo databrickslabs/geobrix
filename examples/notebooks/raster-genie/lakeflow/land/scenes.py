@@ -668,13 +668,18 @@ def enhanced_selection(
 
 
 def stage_scene(
-    band_files_json: str, out_path: str, baseline, mask_scl: bool = True
+    band_files_json: str,
+    out_path: str,
+    baseline,
+    mask_scl: bool = True,
+    ref: str = "B04",
 ) -> tuple:
     """Runs on a worker: stack one scene's band files (a JSON object of band name to path) into its master COG, check the
     finished file, then delete the band files. Returns `(out_path, size, None, scratch)`, or `(out_path, None, error,
     scratch)` when anything fails (`scratch` is where `stack_scene` worked: a directory or `"memory"`, None if it did
     not get that far): one bad scene must not stop a batch. A file that fails the check is removed and its band files are
-    kept, so the next run fetches the scene again."""
+    kept, so the next run fetches the scene again. `ref` is the band whose grid the scene is stacked on (`B04` for 10 m,
+    `B11` for the 20 m Standard tier)."""
     import json
 
     stats: dict = {}
@@ -684,7 +689,7 @@ def stage_scene(
             files,
             out_path,
             bands=S2_BANDS,
-            ref="B04",
+            ref=ref,
             boa_offset=boa_offset_for(baseline),
             mask_scl=mask_scl,
             stats=stats,

@@ -18,7 +18,7 @@ deletes or recreates a resource stops the command, and a failure that needs a DR
 Usage: bash scripts/commands/gbx-test-sdp.sh --bundle <name|dir> --profile <name> [options]
 
 Options:
-  --bundle <name|dir>    vapor_eyes_lf, wireless_coverage_lf, h3_pixels_crop_yield_lf, or a folder with a databricks.yml (required)
+  --bundle <name|dir>    vapor_eyes_lf, wireless_coverage_lf, h3_pixels_crop_yield_lf, raster_genie_lf, or a folder with a databricks.yml (required)
   --profile <name>       Databricks config profile (required; never chosen for you)
   --target <t>           Bundle target (default: the bundle's default target)
   --wheel <volpath>      The env wheel passed as --var gbx_wheel (default: the versioned staged env6

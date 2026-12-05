@@ -46,6 +46,13 @@ def test_the_crop_yield_bundle_resolves_to_its_lakeflow_folder(sdp):
     assert sdp.bundle_name(sdp.bundle_text(path)) == "h3_pixels_crop_yield_lf"
 
 
+def test_the_raster_genie_bundle_resolves_to_its_lakeflow_folder(sdp):
+    path = sdp.resolve_bundle("raster_genie_lf")
+    assert path == REPO_ROOT / "examples" / "notebooks" / "raster-genie" / "lakeflow"
+    assert sdp.bundle_name(sdp.bundle_text(path)) == "raster_genie_lf"
+    assert sdp.wheel_problem(sdp.default_wheel(sdp.DEFAULT_WHEEL_ENV), sdp.bundle_text(path)) is None
+
+
 def test_a_wheel_at_a_versioned_folder_is_accepted_and_paired_with_env6(sdp):
     wheel = "/Volumes/c/s/v/env6/0.6.1/geobrix-0.6.1+env6-py3-none-any.whl"
     env6_text = 'environments:\n  - spec:\n      environment_version: "6"\n'

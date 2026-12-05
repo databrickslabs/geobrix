@@ -109,6 +109,13 @@ def _guard(name: str, allowed: Sequence[str], as_list: bool = False) -> str:
     return f"CASE WHEN {bad} THEN raise_error(concat('{said}', coalesce({name}, 'NULL'))) END"
 
 
+def _band_guard(name: str = "band") -> str:
+    return (
+        f"CASE WHEN {name} IS NULL OR {name} < 1 "
+        f"THEN raise_error(concat('{name} must be a whole number from 1. Got ', coalesce(CAST({name} AS STRING), 'NULL'))) END"
+    )
+
+
 def _is_all(expr: str) -> str:
     """True for the explicit all-value in any case and with spaces around it (``' ALL '``)."""
     return f"lower(trim({expr})) = 'all'"
@@ -145,6 +152,7 @@ class _Fn:
 
     def chk(self, guards: Sequence[str]) -> Tuple[str, int]:
         """The one-row CTE of vocabulary checks; ``sel`` joins it, so a bad value fails before a read."""
+        self.n_guards = len(guards)
         body = ",\n    ".join(f"{g} AS g{i}" for i, g in enumerate(guards))
         return f"chk AS (\n  SELECT {body}\n)", len(guards)
 
@@ -311,6 +319,20 @@ def _with(*ctes: str, final: str) -> str:
     return "WITH " + ",\n".join(ctes) + "\n" + final
 
 
+def _guard_branch(returns: str, n_guards: int) -> str:
+    """A last UNION ALL branch that reads every guard column of ``chk``, a one-row relation with no source.
+
+    ``sel`` also joins ``chk``, which stops a bad value before a file opens, but a filter that leaves no row (an
+    index with no band, say) never evaluates it. This branch evaluates every guard whatever ``sel`` returns, and adds
+    no row when the input is valid.
+    """
+    nulls = ", ".join(
+        f"CAST(NULL AS {col.split(' ', 1)[1]})" for col in returns.split(", ")
+    )
+    bad = " OR ".join(f"chk.g{i} IS NOT NULL" for i in range(n_guards))
+    return f"\nUNION ALL SELECT {nulls} FROM chk WHERE {bad}"
+
+
 def _vocab_index(index_bands: Mapping[str, Tuple[str, ...]]) -> str:
     reads = ", ".join(f"{i} reads {b1} and {b2}" for i, (b1, b2) in index_bands.items())
     return f"index is one of {', '.join(INDICES)} ({reads}), and an asset without those bands is skipped."
@@ -351,6 +373,7 @@ def _fn_metadata(f: _Fn):
 def _fn_stats(f: _Fn):
     chk, n = f.chk(
         [
+            _band_guard(),
             _guard("stat", STATS, as_list=True),
             _guard("tier", TIERS),
             _date_guard("date_from"),
@@ -450,7 +473,12 @@ def _fn_terrain_stats(f: _Fn):
 
 def _fn_histogram(f: _Fn):
     chk, n = f.chk(
-        [_guard("tier", TIERS), _date_guard("date_from"), _date_guard("date_to")]
+        [
+            _band_guard(),
+            _guard("tier", TIERS),
+            _date_guard("date_from"),
+            _date_guard("date_to"),
+        ]
     )
     # gbx_rst_histogram returns a map keyed band_<i>; a function inside a generator is refused on UC, so the
     # histogram is computed in its own CTE and only then exploded.
@@ -669,9 +697,9 @@ def genie_surface(
     stmts: List[str] = []
     for fn in FUNCTIONS:
         name = prefix + fn
-        own, returns, comment, body = _BUILDERS[fn](
-            _Fn(name, q_uc, q_src, cols, dict(index_bands))
-        )
+        f = _Fn(name, q_uc, q_src, cols, dict(index_bands))
+        own, returns, comment, body = _BUILDERS[fn](f)
+        body += _guard_branch(returns, f.n_guards)
         stmts.append(_create(q_schema, name, own, returns, comment, body))
     if not dry_run:
         if spark is None:

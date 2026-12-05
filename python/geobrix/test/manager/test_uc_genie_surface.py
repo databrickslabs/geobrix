@@ -1,8 +1,15 @@
+import datetime
+import os
 import re
+import sys
 
 import pytest
 
 from databricks.labs.gbx.uc import genie_surface as gs
+
+os.environ.setdefault(
+    "PYSPARK_PYTHON", sys.executable
+)  # local Python workers match the driver
 
 SRC, SCH, UC = (
     "geospatial_catalog.raster_genie.rasters",
@@ -178,14 +185,172 @@ def test_zonal_comment_names_the_asset_limit_and_the_three_area_forms():
     )
 
 
-def test_every_statement_parses_in_spark():
-    pyspark_sql = pytest.importorskip("pyspark.sql")
-    spark = (
-        pyspark_sql.SparkSession.builder.master("local[1]")
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
+def test_every_statement_parses_in_spark(spark):
     parser = spark._jsparkSession.sessionState().sqlParser()
     for s in ddl():
         parser.parsePlan(s)
         parser.parsePlan(s.split("\nRETURN ", 1)[1])
+
+
+def test_the_guard_branch_reads_every_guard_column():
+    for fn, s in by_name(ddl()).items():
+        n = len(re.findall(r" AS g(\d+)\b", s.split("sel AS (")[0]))
+        tail = s.rsplit("\nUNION ALL SELECT ", 1)[1]
+        assert "FROM chk WHERE" in tail, fn
+        for i in range(n):
+            assert f"chk.g{i} IS NOT NULL" in tail, (fn, i)
+        assert n >= 3, fn
+
+
+# --- run the generated bodies on an empty table in local Spark ------------------------------------------------------
+_VALID = {
+    "asset_filter": "'all'",
+    "area_wkt": "'all'",
+    "date_from": "'all'",
+    "date_to": "'all'",
+    "product": "'all'",
+    "tier": "'all'",
+    "resolution": "80.0",
+    "band": "1",
+    "stat": "'avg'",
+    "index": "'ndvi'",
+    "operation": "'slope'",
+    "n_buckets": "10",
+    "min_val": "0.0",
+    "max_val": "1.0",
+    "date_from_b": "'all'",
+    "date_to_b": "'all'",
+}
+
+
+@pytest.fixture(scope="module")
+def empty_surface(spark):
+    """The seven bodies, runnable in local Spark: the UC functions are Python stubs and the source is an empty view."""
+    from pyspark.sql.types import (
+        ArrayType,
+        BooleanType,
+        DateType,
+        DoubleType,
+        IntegerType,
+        LongType,
+        MapType,
+        StringType,
+        StructField,
+        StructType,
+    )
+
+    spark.createDataFrame(
+        [],
+        "asset_id string, product string, tier string, acquired_date date, bands array<string>, file string, footprint string",
+    ).createOrReplaceTempView("rasters_empty")
+    tile = StringType()
+    partial = ArrayType(
+        StructType(
+            [StructField(k, DoubleType()) for k in ("sum", "count", "m2", "min", "max")]
+        )
+    )
+    stubs = {
+        "gbx_rst_fromfile": tile,
+        "gbx_rst_srid": IntegerType(),
+        "gbx_rst_numbands": IntegerType(),
+        "gbx_rst_pixelwidth": DoubleType(),
+        "gbx_rst_stats_partial": partial,
+        "gbx_rst_median": ArrayType(DoubleType()),
+        "gbx_rst_histogram": MapType(StringType(), ArrayType(LongType())),
+        "gbx_rst_merge": tile,
+        "gbx_rst_align_to": tile,
+        "gbx_rst_combineavg": tile,
+        "st_geomfromwkt": tile,
+        "st_intersects": BooleanType(),
+    }
+    for i in gs.INDICES + tuple(o for o in gs.TERRAIN if o != "none"):
+        stubs["gbx_rst_" + i] = tile
+    for name, rt in stubs.items():
+        spark.udf.register(name, lambda *a: None, rt)
+
+    def try_to_date(x):
+        try:
+            return datetime.date.fromisoformat(x.strip())
+        except (ValueError, AttributeError):
+            return None
+
+    spark.udf.register(
+        "try_to_date", try_to_date, DateType()
+    )  # not in open-source Spark 4.0
+
+    def run(fn, **override):
+        stmt = by_name(ddl())[fn]
+        sig = stmt[stmt.index("(") + 1 : stmt.index("\nRETURNS TABLE")]
+        body = stmt.split("\nRETURN ", 1)[1]
+        body = body.replace(f"{fn}.", "session.").replace(
+            "`geospatial_catalog`.`geobrix_uc`.", ""
+        )
+        body = body.replace(
+            "`geospatial_catalog`.`raster_genie`.`rasters`", "rasters_empty"
+        )
+        for name, typ in re.findall(
+            r"^\s*(\w+) (STRING|INT|DOUBLE) COMMENT", sig, re.M
+        ):
+            spark.sql(
+                f"DECLARE OR REPLACE VARIABLE {name} {typ} DEFAULT {override.get(name, _VALID[name])}"
+            )
+        return spark.sql(body).collect()
+
+    return run
+
+
+@pytest.mark.parametrize("fn", ["raster_" + f for f in gs.FUNCTIONS])
+def test_a_valid_call_over_no_rows_returns_no_data(empty_surface, fn):
+    rows = empty_surface(fn)
+    if fn in (
+        "raster_change",
+        "raster_zonal",
+    ):  # one summary row per period or statistic: no asset, no value
+        assert rows and all(r["assets"] == 0 and r["value"] is None for r in rows)
+    else:
+        assert rows == []
+
+
+@pytest.mark.parametrize(
+    "fn,bad,msg",
+    [
+        (
+            "raster_index_stats",
+            {"index": "''"},
+            "index must be one of ndvi, nbr, savi, ndwi",
+        ),
+        ("raster_index_stats", {"index": "'NULL'"}, "index must be one of"),
+        ("raster_index_stats", {"stat": "'avg,bogus'"}, "stat must be one of"),
+        (
+            "raster_stats",
+            {"tier": "'gold'"},
+            "tier must be one of all, standard, enhanced",
+        ),
+        (
+            "raster_stats",
+            {"date_from": "'last week'"},
+            "date_from must be all or a date",
+        ),
+        ("raster_stats", {"band": "0"}, "band must be a whole number from 1"),
+        ("raster_histogram", {"band": "-2"}, "band must be a whole number from 1"),
+        ("raster_terrain_stats", {"operation": "'sobel'"}, "operation must be one of"),
+        ("raster_change", {"date_to_b": "'soon'"}, "date_to_b must be all or a date"),
+        ("raster_zonal", {"index": "''"}, "index must be one of"),
+    ],
+)
+def test_a_bad_value_raises_even_when_no_row_is_selected(empty_surface, fn, bad, msg):
+    with pytest.raises(Exception, match=msg):
+        empty_surface(fn, **bad)
+
+
+def test_case_and_spaces_in_vocabulary_and_all_are_accepted(empty_surface):
+    assert (
+        empty_surface(
+            "raster_index_stats",
+            index="' NDVI '",
+            stat="' AVG , Max '",
+            tier="' ALL '",
+            date_from="' ALL '",
+        )
+        == []
+    )

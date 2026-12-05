@@ -673,9 +673,17 @@ genie_surface.genie_surface(
 
 Every function takes the same filters first: `asset_filter`, `area_wkt`, `date_from`, `date_to`, `product` and `tier`. Its own parameters follow, and `resolution` comes last. The read takes the coarsest overview at least that fine. A statistic is `avg`, `min`, `max`, `median`, `count` or `stddev`, or a comma list of them.
 
-Every parameter is a STRING, an INT or a DOUBLE. An attached function with a STRUCT, MAP, BINARY or GEOMETRY parameter empties every standard-mode answer of a Genie Agent. So `area_wkt` is a WKT string in EPSG:4326.
+Every parameter is a STRING, an INT or a DOUBLE. An attached function with a STRUCT, MAP, BINARY or GEOMETRY parameter empties every standard-mode answer of a Genie Agent. So `area_wkt` is a WKT string in EPSG:4326. It takes three forms:
+
+- **A literal.** Pass the WKT text, such as `'POLYGON((-0.2 51.4, 0.1 51.4, 0.1 51.6, -0.2 51.6, -0.2 51.4))'`.
+- **A scalar subquery.** Pass `(SELECT st_astext(geom) FROM zones WHERE name = 'x')` as the argument.
+- **A STRING column in a CTE.** Build `st_astext(geom) AS wkt` in a CTE `a`, then call the function with `FROM a, LATERAL raster_stats(..., a.wkt, ...)` to run one call for each row.
+
+Never use `LATERAL` over a `GEOMETRY` column: UC refuses a correlated geometry reference.
 
 Pass `'all'` for a filter you do not need. Genie sends the string `'NULL'` for a missing value, so `'all'` is the explicit all-value. A value outside a closed list, such as a statistic, fails before any file opens. The error names the allowed values.
+
+`raster_zonal` merges the index tiles and averages them, and a UC call merges at most eight tiles and combines at most six. Select at most six assets for it.
 
 A call to a UC Python function has a floor of about 13 seconds. Filter first, with `asset_filter`, `area_wkt` and the dates, and ask for a coarser `resolution` on a large area. A read over 64 MiB is refused.
 

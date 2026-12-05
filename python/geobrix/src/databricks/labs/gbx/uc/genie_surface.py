@@ -45,6 +45,8 @@ FUNCTIONS = (
 
 # `resolution` of raster_metadata when the caller gives none: a coarse read, since metadata needs no detail.
 _METADATA_RESOLUTION = "1000.0"
+# raster_zonal merges the index tiles (UC allows eight) and averages them (UC allows six).
+_ZONAL_MAX_ASSETS = 6
 _EXAMPLE_AREA = "POLYGON((-0.2 51.4, 0.1 51.4, 0.1 51.6, -0.2 51.6, -0.2 51.4))"
 
 # (name, type, comment): the six filters every function takes first, in this order.
@@ -107,9 +109,14 @@ def _guard(name: str, allowed: Sequence[str], as_list: bool = False) -> str:
     return f"CASE WHEN {bad} THEN raise_error(concat('{said}', coalesce({name}, 'NULL'))) END"
 
 
+def _is_all(expr: str) -> str:
+    """True for the explicit all-value in any case and with spaces around it (``' ALL '``)."""
+    return f"lower(trim({expr})) = 'all'"
+
+
 def _date_guard(name: str) -> str:
     return (
-        f"CASE WHEN coalesce({name}, '') <> 'all' AND try_to_date({name}) IS NULL "
+        f"CASE WHEN NOT coalesce({_is_all(name)}, false) AND try_to_date(trim({name})) IS NULL "
         f"THEN raise_error(concat('{name} must be all or a date as YYYY-MM-DD. Got ', coalesce({name}, 'NULL'))) END"
     )
 
@@ -154,15 +161,16 @@ class _Fn:
         c = {k: ddl.quote_ident("column", v) for k, v in self.cols.items()}
         p = self.p
         area, res = p("area_wkt"), resolution or p("resolution")
-        geom = f"st_geomfromwkt(CASE WHEN {area} = 'all' THEN 'POINT(0 0)' ELSE {area} END, 4326)"
+        all_area = _is_all(area)
+        geom = f"st_geomfromwkt(CASE WHEN {all_area} THEN 'POINT(0 0)' ELSE {area} END, 4326)"
         where = [f"chk.g{i} IS NULL" for i in range(n_guards)]
         where += [
-            f"({p('asset_filter')} = 'all' OR array_contains(transform(split({p('asset_filter')}, ','), x -> trim(x)), r.{c['key']}))",
-            f"({area} = 'all' OR st_intersects(r.{c['footprint']}, {geom}))",
-            f"({p(date_from)} = 'all' OR r.{c['date']} >= try_to_date({p(date_from)}))",
-            f"({p(date_to)} = 'all' OR r.{c['date']} <= try_to_date({p(date_to)}))",
-            f"({p('product')} = 'all' OR r.{c['product']} = lower(trim({p('product')})))",
-            f"({p('tier')} = 'all' OR r.{c['tier']} = lower(trim({p('tier')})))",
+            f"({_is_all(p('asset_filter'))} OR array_contains(transform(split({p('asset_filter')}, ','), x -> trim(x)), r.{c['key']}))",
+            f"({all_area} OR st_intersects(r.{c['footprint']}, {geom}))",
+            f"({_is_all(p(date_from))} OR r.{c['date']} >= try_to_date(trim({p(date_from)})))",
+            f"({_is_all(p(date_to))} OR r.{c['date']} <= try_to_date(trim({p(date_to)})))",
+            f"({_is_all(p('product'))} OR r.{c['product']} = lower(trim({p('product')})))",
+            f"({_is_all(p('tier'))} OR r.{c['tier']} = lower(trim({p('tier')})))",
         ]
         if by_index:
             whens = "\n          ".join(
@@ -177,8 +185,8 @@ class _Fn:
             f"  SELECT r.{c['key']} AS asset_id, r.{c['product']} AS product, r.{c['tier']} AS tier, "
             f"r.{c['date']} AS acquired_date, r.{c['bands']} AS bands,\n"
             f"         {self.q}gbx_rst_fromfile(r.{c['file']}, 'GTiff',\n"
-            f"             CASE WHEN {area} = 'all' THEN NULL ELSE {geom} END,\n"
-            f"             CASE WHEN {area} = 'all' THEN NULL ELSE 'EPSG:4326' END,\n"
+            f"             CASE WHEN {all_area} THEN NULL ELSE {geom} END,\n"
+            f"             CASE WHEN {all_area} THEN NULL ELSE 'EPSG:4326' END,\n"
             f"             {res}) AS t\n"
             f"  FROM chk CROSS JOIN {self.src} r\n"
             f"  WHERE " + "\n    AND ".join(where) + "\n)"
@@ -203,7 +211,9 @@ class _Fn:
 
     @staticmethod
     def stat_list() -> str:
-        return "transform(split(lower(stat), ','), x -> trim(x))"
+        # no lambda: a higher-order function is not foldable, so a median guard built on it would run the median
+        # UDF on every row. Spaces are stripped (the guard accepts "avg, max").
+        return "split(replace(lower(stat), ' ', ''), ',')"
 
     def stats_tail(
         self,
@@ -264,6 +274,12 @@ def _comment(
         + vocab
         + [
             "Pass 'all' for a filter you do not need.",
+            "area_wkt is a WKT string in EPSG:4326.",
+            "Pass a literal, or a scalar subquery such as "
+            "(SELECT st_astext(geom) FROM zones WHERE name = 'x').",
+            f"To call once for each row of a table, build a STRING column in a CTE a, as in WITH a AS "
+            f"(SELECT id, st_astext(geom) AS wkt FROM zones) SELECT * FROM a, LATERAL {name}(..., a.wkt, ...).",
+            "Never use LATERAL over a GEOMETRY column.",
             "Use a coarser resolution for large areas, because a read over 64 MiB is refused.",
             tail,
             f"Example: SELECT * FROM {name}({call})",
@@ -556,16 +572,16 @@ def _fn_zonal(f: _Fn):
     # tiles average per pixel (combineavg, NoData aware). A function on a lambda variable is refused on UC, so the
     # alignment runs over an exploded column instead of inside transform.
     ix = f"ix AS (\n  SELECT {f.index_tile('s')} AS ti FROM sel s\n)"
-    g = "g AS (SELECT collect_list(ti) AS ts, count(ti) AS assets FROM ix)"
-    m = f"m AS (\n  SELECT ts, assets, {f.q}gbx_rst_merge(ts) AS u FROM g\n)"
+    g = "g AS (SELECT collect_list(ti) AS ts FROM ix)"
+    m = f"m AS (\n  SELECT ts, {f.q}gbx_rst_merge(ts) AS u FROM g\n)"
     al = (
         "al AS (\n"
         f"  SELECT {f.q}gbx_rst_align_to(e.tl, m.u) AS a FROM m LATERAL VIEW explode(m.ts) e AS tl\n)"
     )
-    ag = "ag AS (SELECT collect_list(a) AS als FROM al)"
+    ag = "ag AS (SELECT collect_list(a) AS als, count(a) AS assets FROM al)"
     z = (
         "z AS (\n"
-        f"  SELECT g.assets, {f.q}gbx_rst_combineavg(ag.als) AS ti FROM g CROSS JOIN ag\n)"
+        f"  SELECT ag.assets, {f.q}gbx_rst_combineavg(ag.als) AS ti FROM ag\n)"
     )
     st, final = f.stats_tail("z", "ti", ("assets",), ["lower(trim(index)) AS index"])
     return (
@@ -583,7 +599,7 @@ def _fn_zonal(f: _Fn):
             ],
             ["'ndvi'", "'avg'"],
             f.name,
-            "Pass area_wkt to limit the mosaic, and keep the selection to a few assets.",
+            f"Use at most {_ZONAL_MAX_ASSETS} assets, because a call merges at most eight tiles and combines at most six.",
         ),
         _with(chk, f.sel(n, by_index=True), ix, g, m, al, ag, z, st, final=final),
     )

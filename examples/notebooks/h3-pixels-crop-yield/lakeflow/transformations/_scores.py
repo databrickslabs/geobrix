@@ -333,8 +333,9 @@ def pair_resolution(info, datasets, season):
     if len(set(res.values())) > 1:
         files = ", ".join(f"_staged/{p}.json" for p in sorted(res))
         raise ValueError(f"the parts of one score flow fit different H3 resolutions {res}, and one score cannot cover them. "
-                         f"Fix: check the staged files of these parts, remove their marker files ({files}) in the raw dir, then run "
-                         "the land task again (land keeps a marker it has measured, so it would not measure them again)")
+                         f"Fix: check the staged files of these parts ({files} in the raw dir). Removing a marker makes land "
+                         "measure that part again, but the pipeline does not rebuild a part it has already gridded: to change a "
+                         "held part, use a fresh schema and raw_dir, or drop the bundle's pipeline tables first")
     return next(iter(res.values()))
 
 

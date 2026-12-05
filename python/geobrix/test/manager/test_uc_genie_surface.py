@@ -18,8 +18,8 @@ SRC, SCH, UC = (
 )
 
 
-def ddl():
-    return gs.genie_surface(source=SRC, schema=SCH, uc_schema=UC, dry_run=True)
+def ddl(**kw):
+    return gs.genie_surface(source=SRC, schema=SCH, uc_schema=UC, dry_run=True, **kw)
 
 
 def by_name(stmts):
@@ -243,6 +243,14 @@ def empty_surface(spark):
         [],
         "asset_id string, product string, tier string, acquired_date date, bands array<string>, file string, footprint string",
     ).createOrReplaceTempView("rasters_empty")
+    for view, pixels in (
+        ("rasters_refl", "0.1,0.4"),
+        ("rasters_scaled", "1000,4000"),
+    ):  # one asset: red,nir
+        spark.sql(
+            f"SELECT 'a1' asset_id, 'p' product, 'standard' tier, DATE'2024-05-01' acquired_date, "
+            f"array('B04', 'B08', 'B03', 'B12') bands, '{pixels}' file, 'x' footprint"
+        ).createOrReplaceTempView(view)
     tile = StringType()
     partial = ArrayType(
         StructType(
@@ -263,10 +271,49 @@ def empty_surface(spark):
         "st_geomfromwkt": tile,
         "st_intersects": BooleanType(),
     }
-    for i in gs.INDICES + tuple(o for o in gs.TERRAIN if o != "none"):
+    for i in tuple(o for o in gs.TERRAIN if o != "none"):
         stubs["gbx_rst_" + i] = tile
     for name, rt in stubs.items():
         spark.udf.register(name, lambda *a: None, rt)
+
+    # Real arithmetic over a tile stand-in: the string "red,nir" of the one pixel (the file column holds it).
+    def px(t):
+        red, nir = (float(v) for v in t.split(","))
+        return red, nir
+
+    spark.udf.register("gbx_rst_fromfile", lambda path, *a: path, tile)
+    spark.udf.register(
+        "gbx_rst_ndvi",
+        lambda t, ri, ni: (lambda r, n: str((n - r) / (n + r)))(*px(t)),
+        tile,
+    )
+    spark.udf.register(
+        "gbx_rst_nbr",
+        lambda t, ri, ni: (lambda r, n: str((r - n) / (n + r)))(*px(t)),
+        tile,
+    )
+    spark.udf.register(
+        "gbx_rst_ndwi",
+        lambda t, ri, ni: (lambda r, n: str((r - n) / (n + r)))(*px(t)),
+        tile,
+    )
+    spark.udf.register(
+        "gbx_rst_savi",
+        lambda t, ri, ni, soil=0.5: (
+            lambda r, n: str((n - r) / (n + r + float(soil)) * (1 + float(soil)))
+        )(*px(t)),
+        tile,
+    )
+    spark.udf.register(
+        "gbx_rst_stats_partial",
+        lambda t: None if t is None else [(float(t), 1.0, 0.0, float(t), float(t))],
+        partial,
+    )
+    spark.udf.register(
+        "gbx_rst_median",
+        lambda t: None if t is None else [float(t)],
+        ArrayType(DoubleType()),
+    )
 
     def try_to_date(x):
         try:
@@ -278,16 +325,14 @@ def empty_surface(spark):
         "try_to_date", try_to_date, DateType()
     )  # not in open-source Spark 4.0
 
-    def run(fn, **override):
-        stmt = by_name(ddl())[fn]
+    def run(fn, scale=1.0, view="rasters_empty", **override):
+        stmt = by_name(ddl(reflectance_scale=scale))[fn]
         sig = stmt[stmt.index("(") + 1 : stmt.index("\nRETURNS TABLE")]
         body = stmt.split("\nRETURN ", 1)[1]
         body = body.replace(f"{fn}.", "session.").replace(
             "`geospatial_catalog`.`geobrix_uc`.", ""
         )
-        body = body.replace(
-            "`geospatial_catalog`.`raster_genie`.`rasters`", "rasters_empty"
-        )
+        body = body.replace("`geospatial_catalog`.`raster_genie`.`rasters`", view)
         for name, typ in re.findall(
             r"^\s*(\w+) (STRING|INT|DOUBLE) COMMENT", sig, re.M
         ):
@@ -353,4 +398,109 @@ def test_case_and_spaces_in_vocabulary_and_all_are_accepted(empty_surface):
             date_from="' ALL '",
         )
         == []
+    )
+
+
+# --- reflectance_scale: SAVI on scaled imagery ---------------------------------------------------------------------
+SAVI_RE = (
+    r"gbx_rst_savi\(\w+\.t, CAST\(array_position\(\w+\.bands, 'B04'\) AS INT\), "
+    r"CAST\(array_position\(\w+\.bands, 'B08'\) AS INT\)"
+)
+UCQ = "`geospatial_catalog`.`geobrix_uc`."
+
+
+def test_a_scaled_surface_calls_savi_with_the_scaled_soil_factor_and_rescales_the_value():
+    scaled = by_name(ddl(reflectance_scale=10000.0))
+    base = by_name(ddl())
+    for fn in ("raster_index_stats", "raster_change", "raster_zonal"):
+        s = scaled[fn]
+        assert re.search(SAVI_RE + r", 5000\.0\)", s.replace(UCQ, "")), fn
+        assert ", 5000.0)" in s
+        assert (
+            "lower(trim(index)) = 'savi' AND" in s
+            and "THEN (1.5D / 5001.0D) ELSE 1.0 END" in s
+        ), fn
+        assert "<> 'count'" in s, fn
+        # the ndvi, nbr and ndwi branches are the same text with and without the scale
+        for i in ("ndvi", "nbr", "ndwi"):
+            branch = re.search(
+                rf"WHEN '{i}' THEN [^\n]*gbx_rst_{i}\([^\n]*", base[fn]
+            ).group(0)
+            assert branch in s
+    assert ddl(reflectance_scale=10000) == ddl(
+        reflectance_scale=10000.0
+    )  # an int scale is accepted
+
+
+def test_the_default_scale_adds_no_arithmetic():
+    assert ddl() == ddl(reflectance_scale=1.0)
+    for s in ddl():
+        assert "1.5D /" not in s and "5000.0" not in s and "ELSE 1.0 END" not in s
+    for fn in ("raster_index_stats", "raster_change", "raster_zonal"):
+        assert re.search(SAVI_RE + r"\)", by_name(ddl())[fn].replace(UCQ, "")), fn
+
+
+def test_a_reflectance_scale_is_checked():
+    for bad in (0, -1.0, float("inf"), float("nan"), True, "10000", None):
+        with pytest.raises(ValueError, match="Fix:"):
+            ddl(reflectance_scale=bad)
+
+
+def test_the_savi_factor_is_exact_for_any_scale():
+    def savi(red, nir, soil):
+        return (nir - red) / (nir + red + soil) * (1 + soil)
+
+    for scale in (1.0, 255.0, 10000.0):
+        red, nir = 0.1 * scale, 0.4 * scale
+        k = 1.5 / (1 + 0.5 * scale)
+        assert savi(red, nir, 0.5 * scale) * k == pytest.approx(savi(0.1, 0.4, 0.5))
+
+
+def test_savi_over_scaled_imagery_equals_savi_over_reflectance_in_spark(empty_surface):
+    expected = (0.4 - 0.1) / (0.4 + 0.1 + 0.5) * 1.5
+    stats = "'avg,min,max,median,count'"
+    refl = empty_surface(
+        "raster_index_stats", view="rasters_refl", index="'savi'", stat=stats
+    )
+    scaled = empty_surface(
+        "raster_index_stats",
+        scale=10000.0,
+        view="rasters_scaled",
+        index="'savi'",
+        stat=stats,
+    )
+    for rows in (refl, scaled):
+        got = {r["stat"]: r["value"] for r in rows}
+        assert got["count"] == 1.0
+        for st in ("avg", "min", "max", "median"):
+            assert got[st] == pytest.approx(expected), (st, got)
+    # without the scale the soil term vanishes: SAVI comes out as 1.5 x NDVI (0.9, not 0.45)
+    wrong = empty_surface(
+        "raster_index_stats", view="rasters_scaled", index="'savi'", stat="'avg'"
+    )
+    assert wrong[0]["value"] == pytest.approx(0.9, rel=1e-3)
+    # NDVI is a ratio: unchanged by the scale
+    ndvi = empty_surface(
+        "raster_index_stats",
+        scale=10000.0,
+        view="rasters_scaled",
+        index="'ndvi'",
+        stat="'avg'",
+    )
+    assert ndvi[0]["value"] == pytest.approx(0.6)
+
+
+def test_the_scaled_change_agrees_with_reflectance_in_spark(empty_surface):
+    rows = empty_surface(
+        "raster_change",
+        scale=10000.0,
+        view="rasters_scaled",
+        index="'savi'",
+        stat="'avg'",
+    )
+    got = {r["period"]: r["value"] for r in rows}
+    assert (
+        got["a"] == pytest.approx(0.45)
+        and got["b"] == pytest.approx(0.45)
+        and got["change"] == pytest.approx(0)
     )

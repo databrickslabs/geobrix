@@ -659,6 +659,8 @@ genie_surface.genie_surface(
 - `bands`, a list of band names such as `B04`.
 - `product` and `tier`.
 
+SAVI expects reflectance from 0 to 1. For scaled imagery, such as Sentinel-2 L2A at 10000, pass `reflectance_scale=10000` and the statistics are exact.
+
 `schema` receives the functions. `uc_schema` is where `gbx.uc.install` created the `gbx_rst_*` functions. The call returns the seven `CREATE OR REPLACE FUNCTION` statements and runs them. Pass `dry_run=True` to get the statements without running them.
 
 | Function | Returns |

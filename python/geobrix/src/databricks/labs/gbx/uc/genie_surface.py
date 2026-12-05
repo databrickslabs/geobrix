@@ -47,6 +47,7 @@ FUNCTIONS = (
 _METADATA_RESOLUTION = "1000.0"
 # raster_zonal merges the index tiles (UC allows eight) and averages them (UC allows six).
 _ZONAL_MAX_ASSETS = 6
+_SAVI_L = 0.5  # the soil factor of gbx_rst_savi's default
 _EXAMPLE_AREA = "POLYGON((-0.2 51.4, 0.1 51.4, 0.1 51.6, -0.2 51.6, -0.2 51.4))"
 
 # (name, type, comment): the six filters every function takes first, in this order.
@@ -138,8 +139,10 @@ class _Fn:
         src: str,
         cols: Mapping[str, str],
         index_bands: Mapping[str, Tuple[str, ...]],
+        reflectance_scale: float = 1.0,
     ):
         self.name = name
+        self.scale = reflectance_scale
         self.q = q + "."  # the qualifier of every GeoBrix function call
         self.src = src
         self.cols = cols
@@ -201,13 +204,41 @@ class _Fn:
         )
 
     def index_tile(self, alias: str) -> str:
-        """The index tile of ``alias``'s row: only the branch of the literal ``index`` runs."""
+        """The index tile of ``alias``'s row: only the branch of the literal ``index`` runs.
+
+        SAVI takes its soil factor L in the units of the pixel values. For imagery scaled by ``reflectance_scale``
+        the call passes ``0.5 * reflectance_scale``, and :meth:`scaled` brings the statistic back to reflectance.
+        """
+
+        def args(i: str, b1: str, b2: str) -> str:
+            a = (
+                f"{alias}.t, CAST(array_position({alias}.bands, '{b1}') AS INT), "
+                f"CAST(array_position({alias}.bands, '{b2}') AS INT)"
+            )
+            return a + (
+                f", {_SAVI_L * self.scale!r}"
+                if i == "savi" and self.scale != 1.0
+                else ""
+            )
+
         whens = "\n      ".join(
-            f"WHEN '{i}' THEN {self.q}gbx_rst_{i}({alias}.t, CAST(array_position({alias}.bands, '{b1}') AS INT), "
-            f"CAST(array_position({alias}.bands, '{b2}') AS INT))"
+            f"WHEN '{i}' THEN {self.q}gbx_rst_{i}({args(i, b1, b2)})"
             for i, (b1, b2) in self.index_bands.items()
         )
         return f"CASE lower(trim(index))\n      {whens} END"
+
+    def scaled(self, value: str, stat: str) -> str:
+        """``value`` of a statistic over an index tile, brought back to reflectance for SAVI on scaled imagery.
+
+        SAVI = (N - R) / (N + R + L) * (1 + L) read at L * s equals SAVI at L times (1 + L) / (1 + L * s), so every
+        statistic but the count is multiplied by that factor. The factor multiplies the value, outside the UDF call,
+        and a reflectance_scale of 1.0 adds nothing.
+        """
+        if self.scale == 1.0:
+            return value
+        # DOUBLE literals: a DECIMAL quotient would keep only a few digits of 1.5 / 5001
+        k = f"({1 + _SAVI_L!r}D / {1 + _SAVI_L * self.scale!r}D)"
+        return f"{value} * CASE WHEN lower(trim(index)) = 'savi' AND {stat} <> 'count' THEN {k} ELSE 1.0 END"
 
     def terrain_tile(self, alias: str) -> str:
         whens = "\n      ".join(
@@ -230,10 +261,15 @@ class _Fn:
         carry: Sequence[str],
         extra: Sequence[str],
         bandpos: str = "1",
+        index_stat: bool = False,
     ) -> Tuple[str, str]:
         """The ``st`` CTE and the final SELECT of a statistic list, from ONE partial per row; the median runs only when
-        asked (the condition is on the literal ``stat``, so it folds)."""
+        asked (the condition is on the literal ``stat``, so it folds). ``index_stat`` marks a statistic of an index tile.
+        """
         stats = self.stat_list()
+        value = f"CAST({_value('k')} AS DOUBLE)"
+        if index_stat:
+            value = self.scaled(value, "k")
         st = (
             "st AS (\n"
             f"  SELECT {', '.join('s.' + c for c in carry)},\n"
@@ -245,7 +281,7 @@ class _Fn:
         final = (
             f"SELECT {', '.join('st.' + c for c in carry)}"
             + "".join(f", {e}" for e in extra)
-            + f", k AS stat, CAST({_value('k')} AS DOUBLE) AS value\n"
+            + f", k AS stat, {value} AS value\n"
             f"FROM st LATERAL VIEW explode({stats}) e AS k"
         )
         return st, final
@@ -333,9 +369,18 @@ def _guard_branch(returns: str, n_guards: int) -> str:
     return f"\nUNION ALL SELECT {nulls} FROM chk WHERE {bad}"
 
 
-def _vocab_index(index_bands: Mapping[str, Tuple[str, ...]]) -> str:
+def _vocab_index(index_bands: Mapping[str, Tuple[str, ...]], scale: float = 1.0) -> str:
     reads = ", ".join(f"{i} reads {b1} and {b2}" for i, (b1, b2) in index_bands.items())
-    return f"index is one of {', '.join(INDICES)} ({reads}), and an asset without those bands is skipped."
+    used = (
+        f" This surface was written with reflectance_scale {scale!r}."
+        if scale != 1.0
+        else ""
+    )
+    return (
+        f"index is one of {', '.join(INDICES)} ({reads}), and an asset without those bands is skipped. "
+        "savi expects reflectance from 0 to 1. For scaled imagery, such as Sentinel-2 L2A at 10000, "
+        f"the generator's reflectance_scale makes it exact.{used}"
+    )
 
 
 def _fn_metadata(f: _Fn):
@@ -413,7 +458,11 @@ def _fn_index_stats(f: _Fn):
     )
     ix = f"ix AS (\n  SELECT s.asset_id, s.acquired_date, {f.index_tile('s')} AS ti\n  FROM sel s\n)"
     st, final = f.stats_tail(
-        "ix", "ti", ("asset_id", "acquired_date"), ["lower(trim(index)) AS index"]
+        "ix",
+        "ti",
+        ("asset_id", "acquired_date"),
+        ["lower(trim(index)) AS index"],
+        index_stat=True,
     )
     return (
         (
@@ -424,7 +473,7 @@ def _fn_index_stats(f: _Fn):
         _comment(
             "Returns one row per selected asset and statistic: the statistic of a spectral index over the pixels read.",
             [
-                _vocab_index(f.index_bands),
+                _vocab_index(f.index_bands, f.scale),
                 f"stat is one of {', '.join(STATS)}, or a comma list of them.",
             ],
             ["'ndvi'", "'avg'"],
@@ -545,7 +594,7 @@ def _fn_change(f: _Fn):
             f"              THEN try_element_at({f.q}gbx_rst_median(s.ti), 1) END AS med\n"
             f"  FROM (SELECT t.asset_id, {f.index_tile('t')} AS ti FROM sel_{w} t) s\n),\n"
             f"v{w} AS (\n"
-            f"  SELECT {_value('lower(trim(stat))')} AS v FROM p{w}\n),\n"
+            f"  SELECT {f.scaled(_value('lower(trim(stat))'), 'lower(trim(stat))')} AS v FROM p{w}\n),\n"
             f"g{w} AS (SELECT count(v) AS assets, avg(v) AS value FROM v{w})"
         )
 
@@ -576,7 +625,7 @@ def _fn_change(f: _Fn):
             [
                 "Each row of a and b is the mean over the assets of the window of one statistic of the index, "
                 "and assets counts them. The change row counts the assets of both windows.",
-                _vocab_index(f.index_bands),
+                _vocab_index(f.index_bands, f.scale),
                 f"stat is one of {', '.join(STATS)}.",
             ],
             ["'2024-04-01'", "'2024-06-30'", "'ndvi'", "'avg'"],
@@ -611,7 +660,9 @@ def _fn_zonal(f: _Fn):
         "z AS (\n"
         f"  SELECT ag.assets, {f.q}gbx_rst_combineavg(ag.als) AS ti FROM ag\n)"
     )
-    st, final = f.stats_tail("z", "ti", ("assets",), ["lower(trim(index)) AS index"])
+    st, final = f.stats_tail(
+        "z", "ti", ("assets",), ["lower(trim(index)) AS index"], index_stat=True
+    )
     return (
         (
             ("index", "STRING", "one of " + ", ".join(INDICES)),
@@ -622,7 +673,7 @@ def _fn_zonal(f: _Fn):
             "Returns one row per statistic for the whole selection: the statistic of a spectral index over the "
             "mean of the overlapping assets, as one mosaic.",
             [
-                _vocab_index(f.index_bands),
+                _vocab_index(f.index_bands, f.scale),
                 f"stat is one of {', '.join(STATS)}, or a comma list of them.",
             ],
             ["'ndvi'", "'avg'"],
@@ -659,6 +710,7 @@ def genie_surface(
     tier_col: str = "tier",
     index_bands: Mapping[str, Tuple[str, ...]] = INDEX_BANDS,
     prefix: str = "raster_",
+    reflectance_scale: float = 1.0,
     dry_run: bool = False,
 ) -> List[str]:
     """Create seven table functions in ``schema`` over the raster table ``source``; return their statements.
@@ -669,9 +721,21 @@ def genie_surface(
     ``zonal``. ``uc_schema`` (``catalog.schema``) is where :func:`gbx.uc.install` put the ``gbx_rst_*`` functions.
 
     ``index_bands`` maps each index of ``INDICES`` to the two band names it reads, as ``bands_col`` lists them.
+    ``reflectance_scale`` is the factor of the pixel values over reflectance (10000 for Sentinel-2 L2A COGs): SAVI
+    is then computed exactly. The default 1.0 is for reflectance from 0 to 1 and adds nothing to the SQL.
     ``dry_run`` only returns the statements, and then ``spark`` may be None.
     """
     q_src, q_schema, q_uc = _names(source, schema, uc_schema)
+    if (
+        isinstance(reflectance_scale, bool)
+        or not isinstance(reflectance_scale, (int, float))
+        or not 0 < reflectance_scale < float("inf")
+    ):
+        raise ValueError(
+            f"reflectance_scale {reflectance_scale!r} must be a number above 0. "
+            "Fix: pass the factor of the pixel values over reflectance, such as 10000 for Sentinel-2 L2A, or leave it at 1.0."
+        )
+    reflectance_scale = float(reflectance_scale)
     if not isinstance(prefix, str) or not all(
         c.islower() or c.isdigit() or c == "_" for c in prefix
     ):
@@ -697,7 +761,7 @@ def genie_surface(
     stmts: List[str] = []
     for fn in FUNCTIONS:
         name = prefix + fn
-        f = _Fn(name, q_uc, q_src, cols, dict(index_bands))
+        f = _Fn(name, q_uc, q_src, cols, dict(index_bands), reflectance_scale)
         own, returns, comment, body = _BUILDERS[fn](f)
         body += _guard_branch(returns, f.n_guards)
         stmts.append(_create(q_schema, name, own, returns, comment, body))

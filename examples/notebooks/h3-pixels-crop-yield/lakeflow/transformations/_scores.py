@@ -5,10 +5,14 @@ Each builder keeps the name and the arguments of the notebook function it ports;
 (`SETBACK_M`, `EDGE_WEIGHT_D_M`, `FIELD_H3_RES`, `FANOUT`, `GRID_COVERAGE`) is a keyword argument here, defaulting to the
 notebook's value. `tests/test_fields_scores_parity.py` runs the notebook's own cells and compares the SQL.
 
-What differs by design: the notebook keeps its geometry, band-cell and link tables, scores a resolution at a time into staged
-tables and writes one score table. A pipeline score flow is a run-once batch append of ONE scored pair, `(dataset, attribute,
-season)`, so the same builders feed private temp views named for the pair (`_otf_<kind>_<pair>`), and the flow is the notebook's
-`final_sql` of that pair. A flow reads `field_polys` of its season and the `h3_dataset_measures` rows of its pair, both as batch.
+What differs by design: a pipeline score flow is a run-once batch append of ONE scored pair, `(dataset, attribute, season)`. The
+notebook persists the helpers every score reads, once for a season, as tables (`h3_field_scores_otf_geom`, `_band_cells`,
+`_band_links_raw`, `_band_links`), and so does the pipeline: a streaming table for each, with one run-once flow per built season
+(and, for the links, per dataset resolution), built from the same SQL builders (`geom_helper_sql` and the others). Each season
+computes them once, and a pair flow reads them for its season: it is the notebook's `final_sql` of that pair over them and the layer's
+rows of the pair, with no temp view. Without them, each of a season's pair flows built the season's geometry, band cells and links
+again, about 6 minutes a flow on full Iowa. The links carry a `season` column: the notebook skips the cells another season linked
+by reading its own table, which a once-flow cannot do.
 The pair's resolution is the one land fitted and recorded in the marker of its part (`pair_resolution`): a flow body runs no action,
 because a run-once flow that acts on a table of its own pipeline sees it empty on the first update and never runs again.
 
@@ -27,6 +31,13 @@ LINK_K = 1  # k-ring of candidate dataset cells for a field cell that straddles 
 BAND_TOTAL_REL = 1e-4
 
 SCORES_TABLE = "h3_field_scores_otf"
+# NB07 cell 3: the helper tables the notebook persists, once for a season, and every score reads (`<scores table>_geom`, ...).
+GEOM_TABLE, BANDS_TABLE = f"{SCORES_TABLE}_geom", f"{SCORES_TABLE}_band_cells"
+RAW_LINKS_TABLE, LINKS_TABLE = f"{SCORES_TABLE}_band_links_raw", f"{SCORES_TABLE}_band_links"
+# NB07 cells 5 and 7: how the notebook clusters them.
+HELPER_CLUSTER = {GEOM_TABLE: ["field_id"], BANDS_TABLE: ["field_id", "field_h3_cellid"],
+                  RAW_LINKS_TABLE: ["attr_h3_res", "field_h3_cellid"], LINKS_TABLE: ["attr_h3_res", "field_h3_cellid"]}
+LINK_COLUMNS = "field_h3_cellid, field_h3_res, attr_h3_res, attr_h3_cellid, field_attr_perc, is_straddle"
 FIELDS_TABLE = "field_polys"
 MEASURES_TABLE = "h3_dataset_measures"
 NDVI_ATTR = "ndvi"  # what the layer writes for an HLS dataset (`hls_measures`)
@@ -118,14 +129,16 @@ def links_sql(cells_sql, k):
   FROM o WHERE perc > 0"""
 
 
-def linked_sql(cells_sql, k, links=links_sql):
+def linked_sql(cells_sql, k, links=links_sql, raw=None):
     """The SQL of config_nb `linked_cells`, as one lazy query. `linked_cells` runs its steps eagerly (it collects the cells that miss
     100 and the cells that a wider ring repairs) and prints its checks; a flow cannot run an action when it is built, so the same steps
     are CTEs: the k-ring cut (`k`), the field cells whose shares do not sum to 100, those cut again against the ring one step wider,
-    the true misses (a share gained there) replaced by the wider rows, and each straddler's shares rescaled to 100."""
+    the true misses (a share gained there) replaced by the wider rows, and each straddler's shares rescaled to 100.
+    `raw` is an already computed k-ring cut (a query with the columns of `links`), as `linked_cells(raw_df=...)` takes it: the cut is
+    the costly step, so it is stored once and the repair starts from it; only the wider ring of the cells that miss is cut again."""
     base = "field_h3_cellid, field_h3_res, attr_h3_res, attr_h3_cellid, field_attr_perc, is_straddle"
     return f"""
-  WITH lk_raw AS ({links(cells_sql, k)}),
+  WITH lk_raw AS ({links(cells_sql, k) if raw is None else raw}),
   lk_raw_sum AS (SELECT field_h3_cellid, attr_h3_res, sum(field_attr_perc) AS raw_sum FROM lk_raw GROUP BY 1, 2),
   -- Field cells whose shares do not sum to 100 (or that got no link), cut again against the ring one step wider: a
   -- share gained there is a true miss, and the wider rows replace that cell's rows.
@@ -299,7 +312,7 @@ def mean_pairs(parts):
 
 
 def score_tag(dataset, attr, season):
-    """The stem of one pair: its flow is `score_<tag>`, its temp views `_otf_<kind>_<tag>`."""
+    """The stem of one pair: its flow is `score_<tag>`."""
     return f"{dataset}_{attr}_{season}"
 
 
@@ -325,28 +338,70 @@ def pair_resolution(info, datasets, season):
     return next(iter(res.values()))
 
 
-def season_scores(spark, c, pairs, season, tag, resolution, mean_rows="all"):
+def season_resolutions(info):
+    """`{season: [res, ...]}`: the H3 resolutions of the marked parts of each season, sorted. The links of a season are cut once for
+    each (config_nb `dataset_resolutions`)."""
+    from _fields import season_of_part
+
+    out = {}
+    for part in sorted(info):
+        season = season_of_part(part)
+        if season is not None and "h3_res" in info[part]:
+            out.setdefault(season, set()).add(int(info[part]["h3_res"]))
+    return {s: sorted(r) for s, r in out.items()}
+
+
+# ---- the helpers: one query for each flow that writes a season of a helper table (NB07 cells 5 and 7) -----------------------
+
+def _band_kw(c):
+    return {"edge_weight_d_m": c["edge_weight_d_m"], "field_h3_res": c["field_h3_res"], "fanout": FANOUT}
+
+
+def geom_helper_sql(c, season):
+    """The rows of `h3_field_scores_otf_geom` for a season: NB07's `geom_sql` over the fields of the season."""
+    return geom_sql(FIELDS_TABLE, [int(season)], setback_m=c["setback_m"], edge_weight_d_m=c["edge_weight_d_m"],
+                    field_h3_res=c["field_h3_res"], fanout=FANOUT)
+
+
+def band_cells_helper_sql(c, season):
+    """The rows of `h3_field_scores_otf_band_cells` for a season: NB07's `band_cells_sql` over the season's geometry."""
+    return band_cells_sql(GEOM_TABLE, [int(season)], **_band_kw(c))
+
+
+def _link_cells(season, res):
+    return band_cells_for_links(BANDS_TABLE, f"SELECT {int(res)} AS attr_h3_res", seasons=[int(season)])
+
+
+def raw_links_helper_sql(season, res):
+    """The rows of `h3_field_scores_otf_band_links_raw` for a season and one dataset resolution: the k-ring cut of the season's band
+    cells (NB07 cell 7: spread the cells over the cluster, then `links_sql`), with the season in a column of its own."""
+    spread = f"SELECT /*+ REPARTITION({FANOUT}, field_h3_cellid) */ * FROM ({_link_cells(season, res)})"
+    return (f"SELECT /*+ REPARTITION({FANOUT}, attr_h3_res, field_h3_cellid) */ l.*, {int(season)} AS season "
+            f"FROM ({links_sql(spread, LINK_K)}) l")
+
+
+def links_helper_sql(season, res):
+    """The rows of `h3_field_scores_otf_band_links` for a season and one dataset resolution: `linked_cells` over the stored raw cut
+    of that season and resolution. The season is a column, since a once-flow cannot read its own table to skip the cells that another
+    season linked (the notebook does), so each season carries its own links."""
+    raw = f"SELECT {LINK_COLUMNS} FROM {RAW_LINKS_TABLE} WHERE season = {int(season)} AND attr_h3_res = {int(res)}"
+    return (f"SELECT /*+ REPARTITION({FANOUT}, attr_h3_res, field_h3_cellid) */ l.*, {int(season)} AS season "
+            f"FROM ({linked_sql(_link_cells(season, res), LINK_K, raw=raw)}) l")
+
+
+def season_scores(spark, pairs, season, resolution, mean_rows="all"):
     """The score rows of `pairs` (a list of `(dataset, attribute)`) in `season`, in the columns of `h3_field_scores_otf`.
-    `c` holds `setback_m`, `edge_weight_d_m` and `field_h3_res`; `tag` names this flow's temp views; `resolution` is the pair's H3
-    resolution (`pair_resolution`). The body builds a plan and runs no action. `mean_rows` keeps the
-    `ndvi_aug_mean` rows of NB07's `final_sql` ('all'), leaves them out ('exclude') or keeps only them ('only')."""
-    ids = [int(season)]
-    kw = {"setback_m": c["setback_m"], "edge_weight_d_m": c["edge_weight_d_m"], "field_h3_res": c["field_h3_res"], "fanout": FANOUT}
-    res = int(resolution)
-
-    def view(kind):
-        return f"_otf_{kind}_{tag}"
-
-    spark.read.table(FIELDS_TABLE).where(f"season = {ids[0]}").createOrReplaceTempView(view("fields"))
-    spark.read.table(MEASURES_TABLE).where(f"({pairs_filter(pairs)}) AND year(collect_date) = {ids[0]}").createOrReplaceTempView(view("measures"))
-    spark.sql(f"SELECT DISTINCT dataset, attr_name, collect_date, attr_h3_res FROM {view('measures')}").createOrReplaceTempView(view("universe"))
-    spark.sql(geom_sql(view("fields"), ids, **kw)).createOrReplaceTempView(view("geom"))
-    spark.sql(band_cells_sql(view("geom"), ids, **{k: v for k, v in kw.items() if k != "setback_m"})).createOrReplaceTempView(view("bands"))
-    cells = band_cells_for_links(view("bands"), f"SELECT DISTINCT attr_h3_res FROM {view('universe')}", seasons=ids)
-    (spark.sql(linked_sql(cells, LINK_K)).repartition(FANOUT, "attr_h3_res", "field_h3_cellid").createOrReplaceTempView(view("links")))
-    (spark.sql(score_res_sql(res, view("geom"), view("bands"), view("links"), view("measures"), view("universe"), seasons=ids, fanout=FANOUT))
-     .repartition(FANOUT, "field_id").createOrReplaceTempView(view("scores")))
-    final = final_sql([view("scores")], view("geom"), view("bands"), view("universe"), ids)
+    `resolution` is the pair's H3 resolution (`pair_resolution`). The
+    body builds one plan and runs no action: it reads the helper tables of the season (geometry, band cells, links), persisted once
+    for the season, and the layer's rows of the pair, with NB07's `score_res_sql` and `final_sql`. `mean_rows` keeps the
+    `ndvi_aug_mean` rows of `final_sql` ('all'), leaves them out ('exclude') or keeps only them ('only')."""
+    ids, res = [int(season)], int(resolution)
+    measures = f"(SELECT * FROM {MEASURES_TABLE} WHERE ({pairs_filter(pairs)}) AND year(collect_date) = {ids[0]})"
+    universe = f"(SELECT DISTINCT dataset, attr_name, collect_date, attr_h3_res FROM {measures})"
+    links = f"(SELECT {LINK_COLUMNS} FROM {LINKS_TABLE} WHERE season = {ids[0]} AND attr_h3_res = {res})"
+    scores = (f"(SELECT /*+ REPARTITION({FANOUT}, field_id) */ * FROM "
+              f"({score_res_sql(res, GEOM_TABLE, BANDS_TABLE, links, measures, universe, seasons=ids, fanout=FANOUT)}))")
+    final = final_sql([scores], GEOM_TABLE, BANDS_TABLE, universe, ids)
     if mean_rows != "all":
         op = "=" if mean_rows == "only" else "<>"
         final = f"SELECT * FROM ({final}) WHERE attr_name {op} '{NDVI_MEAN_ATTR}'"
@@ -354,14 +409,10 @@ def season_scores(spark, c, pairs, season, tag, resolution, mean_rows="all"):
 
 
 def band_check_df(spark, c, seasons):
-    """The `scores_band_check` frame: the band total of each of `seasons`, against `area(band) / a13`, over the geometry of
-    the fields and their band cells (the same builders as a score flow, for every field of the season)."""
+    """The `scores_band_check` frame: the band total of each of `seasons`, against `area(band) / a13`, over the persisted geometry and
+    band cells of the season (nothing is gridded again)."""
     from _fields import or_placeholder
 
     ids, empty = or_placeholder(seasons)
-    kw = {"setback_m": c["setback_m"], "edge_weight_d_m": c["edge_weight_d_m"], "field_h3_res": c["field_h3_res"], "fanout": FANOUT}
-    spark.read.table(FIELDS_TABLE).where(f"season IN ({', '.join(str(int(s)) for s in ids)})").createOrReplaceTempView("_otf_fields_check")
-    spark.sql(geom_sql("_otf_fields_check", ids, **kw)).createOrReplaceTempView("_otf_geom_check")
-    spark.sql(band_cells_sql("_otf_geom_check", ids, **{k: v for k, v in kw.items() if k != "setback_m"})).createOrReplaceTempView("_otf_bands_check")
-    out = spark.sql(band_check_sql(band_totals_sql("_otf_geom_check", "_otf_bands_check", ids)))
+    out = spark.sql(band_check_sql(band_totals_sql(GEOM_TABLE, BANDS_TABLE, ids)))
     return out.limit(0) if empty else out

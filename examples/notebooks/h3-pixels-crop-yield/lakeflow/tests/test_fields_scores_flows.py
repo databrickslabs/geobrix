@@ -79,15 +79,15 @@ def mark(root, *parts, res=None):
 
 
 def names(fake):
-    return {f["name"] for f in fake.flows}
+    """The score flows (the helper flows are `geom_*`, `band_cells_*` and `band_links*_*`)."""
+    return {f["name"] for f in fake.flows if f["name"].startswith("score_")}
 
 
 # ---- the score table and its flows --------------------------------------------------------------------------------------
 
 def test_the_score_table_refuses_a_reset_and_is_clustered_by_field(tmp_path, monkeypatch):
     fake, _, _ = load(monkeypatch, tmp_path)
-    (name, kw), = fake.tables
-    assert name == "h3_field_scores_otf"
+    (name, kw), = [t for t in fake.tables if t[0] == "h3_field_scores_otf"]
     assert kw["table_properties"] == {"pipelines.reset.allowed": "false"} and kw["cluster_by"] == ["field_id"]
 
 
@@ -97,8 +97,9 @@ def test_one_once_flow_is_declared_for_each_scored_pair(tmp_path, monkeypatch):
     assert names(fake) == {"score_stage4_precip_mm_2023", "score_normals_precip_normal_mm_2023", "score_gridmet_wind_speed_ms_2023",
                            "score_gridmet_heat_tmax_k_2024", "score_gridmet_heat_vpd_kpa_2024", "score_grace_gws_inst_2023",
                            "score_grace_sfsm_inst_2023", "score_precip_anomaly_precip_anom_mm_2023"}
-    assert len(fake.flows) == len(names(fake))
-    assert all(f["target"] == "h3_field_scores_otf" and f["once"] is True for f in fake.flows)
+    scores = [f for f in fake.flows if f["name"].startswith("score_")]
+    assert len(scores) == len(names(fake))
+    assert all(f["target"] == "h3_field_scores_otf" and f["once"] is True for f in scores)
 
 
 def test_each_hls_sensor_is_a_pair_and_the_august_mean_has_a_flow_of_its_own(tmp_path, monkeypatch):
@@ -166,83 +167,157 @@ def test_a_marker_added_later_adds_its_flows_and_renames_none(tmp_path, monkeypa
 def test_a_flow_scores_its_pair_in_its_season_under_names_of_its_own(tmp_path, monkeypatch):
     mark(tmp_path, "stage4@2023", "hls_l30@2023", "hls_s30@2023")
     fake, mod, _ = load(monkeypatch, tmp_path)
-    seen = []
-    monkeypatch.setattr(mod, "season_scores", lambda spark, c, pairs, season, tag, res, **kw: seen.append((pairs, season, tag, {**kw, "res": res})) or "df")
+    seen = {}
+    monkeypatch.setattr(mod, "season_scores", lambda spark, pairs, season, res, **kw: seen.__setitem__(
+        current[0], (pairs, season, kw | {"res": res})) or "df")
+    current = [None]
     for f in fake.flows:
-        assert f["fn"]() == "df"
-    by_tag = {tag: (pairs, season, kw) for pairs, season, tag, kw in seen}
-    assert len(by_tag) == len(fake.flows)  # no two flows share a view stem
-    assert by_tag["stage4_precip_mm_2023"][:2] == ([("stage4", "precip_mm")], 2023)
-    assert by_tag["hls_ndvi_aug_mean_2023"][0] == [("hls_l30", "ndvi"), ("hls_s30", "ndvi")]
-    assert by_tag["stage4_precip_mm_2023"][2]["res"] == 7 and by_tag["hls_l30_ndvi_2023"][2]["res"] == 12
-    assert by_tag["hls_ndvi_aug_mean_2023"][2]["res"] == 12
-    assert by_tag["hls_ndvi_aug_mean_2023"][2]["mean_rows"] == "only" and by_tag["hls_l30_ndvi_2023"][2]["mean_rows"] == "exclude"
+        if f["name"].startswith("score_"):
+            current[0] = f["name"]
+            assert f["fn"]() == "df"
+    assert len(seen) == len([f for f in fake.flows if f["name"].startswith("score_")])
+    assert seen["score_stage4_precip_mm_2023"][:2] == ([("stage4", "precip_mm")], 2023)
+    assert seen["score_hls_ndvi_aug_mean_2023"][0] == [("hls_l30", "ndvi"), ("hls_s30", "ndvi")]
+    assert seen["score_stage4_precip_mm_2023"][2]["res"] == 7 and seen["score_hls_l30_ndvi_2023"][2]["res"] == 12
+    assert seen["score_hls_ndvi_aug_mean_2023"][2]["res"] == 12
+    assert seen["score_hls_ndvi_aug_mean_2023"][2]["mean_rows"] == "only" and seen["score_hls_l30_ndvi_2023"][2]["mean_rows"] == "exclude"
 
 
-# ---- the flow's own views ----------------------------------------------------------------------------------------------
+# ---- the helpers, persisted per season; a score flow reads them ---------------------------------------------------------------
 
 class RecFrame:
-    def __init__(self, spark, text):
-        self.spark, self.text = spark, text
-
-    def createOrReplaceTempView(self, name):
-        self.spark.views.append((name, self.text))
-
-    def where(self, cond):
-        return RecFrame(self.spark, f"{self.text} WHERE {cond}")
+    def __init__(self, text):
+        self.text = text
 
     def repartition(self, *a):
         return self
 
+    def limit(self, n):
+        return self
+
 
 class RecSpark:
-    """Records the temp views a flow makes and the tables it reads. It has no `readStream`: a stream read would raise."""
+    """Records the queries a flow sends. It has no `read` and no `readStream`: a flow that reads a table by any other way raises."""
 
     def __init__(self):
-        self.views, self.tables, self.sqls = [], [], []
-        self.read = types.SimpleNamespace(table=self._table)
-
-    def _table(self, name):
-        self.tables.append(name)
-        return RecFrame(self, f"TABLE {name}")
+        self.sqls = []
 
     def sql(self, q):
         self.sqls.append(q)
-        return RecFrame(self, q)
+        return RecFrame(q)
 
 
-def score_views(monkeypatch, tmp_path, pairs, season, tag, **kw):
-    _, mod, _ = load(monkeypatch, tmp_path)
+def score_sql(monkeypatch, tmp_path, pairs, season, **kw):
+    load(monkeypatch, tmp_path)
     import _scores as S
 
     spark = RecSpark()
-    S.season_scores(spark, {"setback_m": 10, "edge_weight_d_m": 30, "field_h3_res": 13}, pairs, season, tag, kw.pop("res", 7), **kw)
-    return spark
+    S.season_scores(spark, pairs, season, kw.pop("res", 7), **kw)
+    assert len(spark.sqls) == 1
+    return spark.sqls[0]
 
 
-def test_a_flow_reads_the_fields_and_the_layer_as_batch_tables_for_its_season(monkeypatch, tmp_path):
-    spark = score_views(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, "stage4_precip_mm_2023", mean_rows="exclude")
-    assert spark.tables == ["field_polys", "h3_dataset_measures"]
-    texts = dict(spark.views)
-    assert "season = 2023" in texts["_otf_fields_stage4_precip_mm_2023"]
-    measures = texts["_otf_measures_stage4_precip_mm_2023"]
-    assert "dataset = 'stage4' AND attr_name = 'precip_mm'" in measures and "year(collect_date) = 2023" in measures
+def notebook_helper_tables():
+    """The four helper tables of NB07 cell 3 and their cluster columns (cells 5 and 7), read from the notebook source."""
+    import ast
+    import json
+    import re
+
+    nb = json.loads((C_SERIES / NB07).read_text())
+    src = lambda i: "".join(nb["cells"][i]["source"])  # noqa: E731
+    names = []
+    for node in ast.parse(src(3)).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple) and isinstance(node.value, ast.Tuple):
+            targets = [t.id for t in node.targets[0].elts]
+            if targets in (["GEOM_TABLE", "BANDS_TABLE"], ["RAW_LINKS_TABLE", "LINKS_TABLE"]):
+                values = eval(compile(ast.Expression(node.value), "nb", "eval"), {"SCORES_TABLE": "h3_field_scores_otf"})
+                names += list(zip(targets, values))
+    names = dict(names)
+    cluster = lambda text: [eval("[" + m + "]") for m in re.findall(r"cluster_by=\[([^\]]*)\]", text)]  # noqa: E731
+    geom, rest = cluster(src(5)), cluster(src(7))
+    return {names["GEOM_TABLE"]: geom[0], names["BANDS_TABLE"]: rest[0], names["RAW_LINKS_TABLE"]: rest[1], names["LINKS_TABLE"]: rest[2]}
 
 
-def test_two_flows_never_share_a_view_name(monkeypatch, tmp_path):
-    a = score_views(monkeypatch, tmp_path, [("grace", "gws_inst")], 2023, "grace_gws_inst_2023", mean_rows="exclude")
-    b = score_views(monkeypatch, tmp_path, [("grace", "sfsm_inst")], 2023, "grace_sfsm_inst_2023", mean_rows="exclude")
-    c = score_views(monkeypatch, tmp_path, [("grace", "gws_inst")], 2024, "grace_gws_inst_2024", mean_rows="exclude")
-    stems = [{n for n, _ in s.views} for s in (a, b, c)]
-    assert not (stems[0] & stems[1]) and not (stems[0] & stems[2]) and not (stems[1] & stems[2])
-    assert all(n.startswith("_otf_") and n.endswith(t) for s, t in zip((a, b, c), ("grace_gws_inst_2023", "grace_sfsm_inst_2023", "grace_gws_inst_2024"))
-               for n, _ in s.views)
+C_SERIES = Path(__file__).resolve().parents[2]
+NB07 = "07_score_on_the_fly.ipynb"
+
+
+def test_the_helper_tables_are_the_notebooks_with_its_clustering_and_refuse_a_reset(tmp_path, monkeypatch):
+    fake, _, _ = load(monkeypatch, tmp_path)
+    want = notebook_helper_tables()
+    got = {name: kw for name, kw in fake.tables if name != "h3_field_scores_otf"}
+    assert set(got) == set(want) and len(want) == 4
+    for name, cluster in want.items():
+        assert got[name]["cluster_by"] == cluster and got[name]["table_properties"] == {"pipelines.reset.allowed": "false"}
+    import _scores as S
+
+    assert (S.GEOM_TABLE, S.BANDS_TABLE, S.RAW_LINKS_TABLE, S.LINKS_TABLE) == tuple(want)
+
+
+def helper_flows(fake):
+    return {f["name"]: f["target"] for f in fake.flows if not f["name"].startswith("score_")}
+
+
+def test_the_helper_flows_are_declared_per_built_season_and_resolution_under_stable_names(tmp_path, monkeypatch):
+    mark(tmp_path, "stage4@2023", "hls_l30@2023", "stage4@2024")
+    fake, _, _ = load(monkeypatch, tmp_path)
+    geom, bands, raw, links = (n for n, _ in fake.tables if n != "h3_field_scores_otf")
+    assert helper_flows(fake) == {
+        "geom_2023": geom, "band_cells_2023": bands, "band_links_raw_2023_r7": raw, "band_links_raw_2023_r12": raw,
+        "band_links_2023_r7": links, "band_links_2023_r12": links, "geom_2024": geom, "band_cells_2024": bands,
+        "band_links_raw_2024_r7": raw, "band_links_2024_r7": links}
+    assert all(f["once"] is True for f in fake.flows)
+
+
+def test_narrowing_seasons_keeps_the_helper_flows_and_a_late_part_adds_only_its_own(tmp_path, monkeypatch):
+    mark(tmp_path, "stage4@2024", "stage4@2025")
+    wide = helper_flows(load(monkeypatch, tmp_path, seasons="2024,2025")[0])
+    assert helper_flows(load(monkeypatch, tmp_path, seasons="2025")[0]) == wide
+    mark(tmp_path, "grace@2025", res={"grace@2025": 5})
+    later = helper_flows(load(monkeypatch, tmp_path)[0])
+    assert set(later) - set(wide) == {"band_links_raw_2025_r5", "band_links_2025_r5"}
+
+
+def test_a_helper_flow_builds_its_season_with_the_notebooks_builders(tmp_path, monkeypatch):
+    mark(tmp_path, "stage4@2023")
+    fake, _, session = load(monkeypatch, tmp_path)
+    import _scores as S
+
+    sent = {}
+    for name in ("geom_2023", "band_cells_2023", "band_links_raw_2023_r7", "band_links_2023_r7"):
+        session.sql.reset_mock()
+        next(f for f in fake.flows if f["name"] == name)["fn"]()
+        sent[name] = " ".join(session.sql.call_args[0][0].split())
+    norm = lambda q: " ".join(q.split())  # noqa: E731
+    assert norm(S.geom_sql("field_polys", [2023])) in sent["geom_2023"]
+    assert norm(S.band_cells_sql(S.GEOM_TABLE, [2023])) in sent["band_cells_2023"]
+    cells = S.band_cells_for_links(S.BANDS_TABLE, "SELECT 7 AS attr_h3_res", seasons=[2023])
+    assert norm(S.links_sql(f"SELECT /*+ REPARTITION(512, field_h3_cellid) */ * FROM ({cells})", S.LINK_K)) in sent["band_links_raw_2023_r7"]
+    assert "2023 AS season" in sent["band_links_raw_2023_r7"] and "2023 AS season" in sent["band_links_2023_r7"]
+    # the repair reads the persisted raw cut of its season and resolution; only the wider ring is cut again
+    assert f"FROM {S.RAW_LINKS_TABLE} WHERE season = 2023 AND attr_h3_res = 7" in sent["band_links_2023_r7"]
+    assert norm(S.links_sql("SELECT field_h3_cellid, field_h3_res, attr_h3_res FROM lk_off", S.LINK_K + 1)) in sent["band_links_2023_r7"]
+    assert norm(S.links_sql(cells, S.LINK_K)) not in sent["band_links_2023_r7"]
+
+
+def test_a_score_flow_reads_the_helper_tables_of_its_season_and_makes_no_temp_view(monkeypatch, tmp_path):
+    sql = " ".join(score_sql(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, mean_rows="exclude").split())
+    import _scores as S
+
+    assert f"FROM {S.GEOM_TABLE} g" in sql and f"FROM {S.BANDS_TABLE}" in sql
+    assert f"FROM {S.LINKS_TABLE} WHERE season = 2023 AND attr_h3_res = 7" in sql
+    assert "FROM h3_dataset_measures WHERE ((dataset = 'stage4' AND attr_name = 'precip_mm')) AND year(collect_date) = 2023" in sql
+    assert "FROM _otf" not in sql and "field_polys" not in sql  # the geometry comes from the persisted helper, not from the fields
+
+
+@pytest.mark.parametrize("path", ["silver_fields_scores.py", "_scores.py"])
+def test_no_score_or_helper_code_makes_a_temp_view(path):
+    assert "createOrReplaceTempView" not in (TRANSFORMATIONS / path).read_text()
 
 
 def test_the_flow_scores_at_the_resolution_it_is_given(monkeypatch, tmp_path):
-    spark = score_views(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, "t", mean_rows="exclude", res=7)
-    scores = next(q for n, q in spark.views if n == "_otf_scores_t")
-    assert "h3_tessellateaswkb(g.interior_4326, 7)" in scores and "m.attr_h3_res = 7" in scores
+    sql = score_sql(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, mean_rows="exclude", res=7)
+    assert "h3_tessellateaswkb(g.interior_4326, 7)" in sql and "m.attr_h3_res = 7" in sql
 
 
 def test_a_pair_takes_its_resolution_from_the_marker_of_its_part(monkeypatch, tmp_path):
@@ -268,12 +343,11 @@ def test_a_marker_with_no_fitted_resolution_stops_at_import_with_a_fix(monkeypat
 
 
 def test_the_august_mean_is_kept_out_of_the_sensor_flows_and_alone_in_its_own(monkeypatch, tmp_path):
-    mean = score_views(monkeypatch, tmp_path, [("hls_l30", "ndvi"), ("hls_s30", "ndvi")], 2023, "m", mean_rows="only")
-    out = mean.sqls[-1]
+    out = score_sql(monkeypatch, tmp_path, [("hls_l30", "ndvi"), ("hls_s30", "ndvi")], 2023, mean_rows="only", res=12)
     assert out.rstrip().endswith("WHERE attr_name = 'ndvi_aug_mean'")
-    own = score_views(monkeypatch, tmp_path, [("hls_l30", "ndvi")], 2023, "o", mean_rows="exclude").sqls[-1]
+    own = score_sql(monkeypatch, tmp_path, [("hls_l30", "ndvi")], 2023, mean_rows="exclude", res=12)
     assert own.rstrip().endswith("WHERE attr_name <> 'ndvi_aug_mean'")
-    other = score_views(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, "p", mean_rows="exclude").sqls[-1]
+    other = score_sql(monkeypatch, tmp_path, [("stage4", "precip_mm")], 2023, mean_rows="exclude")
     assert "ndvi_aug_mean'" in other  # the notebook's SQL is unchanged; the filter drops those rows
 
 
@@ -295,7 +369,10 @@ def test_the_band_check_view_fails_the_update_when_a_season_is_off(tmp_path, mon
     view = fake.view("scores_band_check")
     assert [(e["name"], e["cond"]) for e in fake.expects if e["fn"] is view["fn"]] == [("band_total_within_tol", "ok")]
     view["fn"]()
-    assert any("season IN (2024)" in " ".join(c[0][0].split()) for c in session.sql.call_args_list)
+    (call,) = session.sql.call_args_list  # one query, over the persisted helpers: no season is gridded again
+    sql = " ".join(call[0][0].split())
+    assert "FROM h3_field_scores_otf_geom g" in sql and "FROM h3_field_scores_otf_band_cells WHERE season IN (2024)" in sql
+    assert "st_buffer" not in sql and "h3_polyfillash3" not in sql  # neither the geometry nor the band cells are built again
 
 
 def test_a_view_of_no_built_season_is_empty_not_a_syntax_error(tmp_path, monkeypatch):

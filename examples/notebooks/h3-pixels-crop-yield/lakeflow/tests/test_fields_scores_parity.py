@@ -247,6 +247,23 @@ def test_the_lazy_link_repair_gives_the_rows_of_the_notebooks_linked_cells(spark
     assert {r["attr_h3_cellid"] for r in got.collect() if r["field_h3_cellid"] == 3} == {30, 31}  # ring 2 replaced the short cell
 
 
+def test_the_link_repair_over_a_persisted_raw_cut_gives_the_same_rows(spark):
+    """`linked_cells(raw_df=...)`: the repair starts from the stored k-ring cut, and only the wider ring is cut again."""
+    link_fixture(spark)
+    ns = functions_namespace(CFG, 11, ("links_sql", "linked_cells"), {"spark": spark, "LINK_K": 1, "FANOUT": 4})
+    ns["links_sql"] = stub_links
+    want = ns["linked_cells"]("SELECT * FROM fx_cells", name="r", raw_df=spark.table("fx_links_k1"))
+    calls = []
+
+    def counting(cells_sql, k):
+        calls.append(k)
+        return stub_links(cells_sql, k)
+
+    got = spark.sql(S.linked_sql("SELECT * FROM fx_cells", 1, links=counting, raw="SELECT * FROM fx_links_k1"))
+    key = lambda df: sorted((r["field_h3_cellid"], r["attr_h3_cellid"], round(r["field_attr_perc"], 9)) for r in df.collect())
+    assert key(got) == key(want) and calls == [2]
+
+
 def test_the_link_repair_uses_the_notebooks_thresholds_and_rescale():
     sql = norm(S.linked_sql("SELECT 1", 1))
     nb = norm(S.links_sql("SELECT 1", 1))

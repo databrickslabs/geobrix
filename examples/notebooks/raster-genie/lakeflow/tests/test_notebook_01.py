@@ -135,10 +135,56 @@ def test_a_cell_prints_both_rules_and_their_difference():
     assert "BURN_LAST" in cell and "BURN_AREA_LAST" in cell
     assert "difference_acres" in cell and "difference_pct" in cell
     assert "acres_mean" in cell and "acres_last_wins" in cell
-    assert "print(" in cell and "overlap_rule.display()" in cell
-    assert not re.search(
-        r"\d,\d{3} acres", cell
-    )  # the measured numbers come from the run, not the cell
+    assert "print(" in cell and "rule_compare.display()" in cell
+    assert not re.search(r"\d,\d{3} acres", cell)  # the numbers come from the run
+    assert 'progress.step("Overlap rule comparison", expected=' in cell
+
+
+def test_the_comparison_reads_the_cogs_once():
+    cell = _nb01("last_wins = spark.sql(")
+    # the lazy last-wins query is collected once; the comparison frame is built from collected rows
+    assert cell.count("spark.sql(") == 1
+    assert cell.count("last_wins.select(") == 1 and ".collect()" in cell
+    assert "spark.createDataFrame(" in cell
+    assert "last_wins.display()" not in cell and "last_wins.count()" not in cell
+
+
+def test_the_saved_table_names_its_overlap_rule_and_a_stale_one_is_refused():
+    burn = _nb01("BURN_SEVERITY = ")
+    assert "'__RULE__' AS overlap_rule" in burn
+    assert '.replace("__RULE__", "mean")' in burn
+    assert '.replace("__RULE__", "last_tile_wins")' in burn
+    assert '"overlap_rule":' in burn  # the column carries a comment
+    cell = _nb01("last_wins = spark.sql(")
+    assert (
+        "overlap_rule <> 'mean'" in cell
+        and "Fix: drop burn_severity_summary or set FORCE_REBUILD=True" in cell
+    )
+    # a table written before the column existed has another schema, so finalize_delta rewrites it
+    assert "schema changed" in "\n".join(_cells("config_nb.ipynb"))
+
+
+def test_the_mean_refuses_more_than_six_tiles_before_reading_any_cog():
+    burn = _nb01("BURN_SEVERITY = ")
+    assert "MAX_OVERLAP_TILES = 6" in burn
+    guard = burn[burn.index("n_dnbr_tiles = spark.sql(") :]
+    assert "SELECT count(*) FROM pairs" in guard[:200]  # the pairs CTE reads no COG
+    assert (
+        "n_dnbr_tiles > MAX_OVERLAP_TILES" in guard
+        and "Fix: combine at most six tiles" in guard
+    )
+    assert guard.index("raise RuntimeError") < guard.index("finalize_delta(")
+
+
+def test_the_closing_cell_lists_the_mosaic_functions():
+    nb = json.loads((NB_DIR / "01_smokehouse_creek.ipynb").read_text())
+    text = "\n".join(
+        "".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "markdown"
+    )
+    assert (
+        "`gbx_rst_align_to`, `gbx_rst_combineavg`"
+        in text.split("GeoBrix: `StacClient`")[1]
+    )
 
 
 def test_the_notebook_and_readme_no_longer_say_the_overlap_effect_is_unmeasured():

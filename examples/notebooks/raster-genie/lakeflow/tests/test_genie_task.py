@@ -73,6 +73,39 @@ def test_the_warehouse_is_the_given_one_else_a_serverless_one():
         G.pick_warehouse(client)
 
 
+def test_the_summary_is_built_from_the_function_when_it_is_missing(monkeypatch):
+    spark = MagicMock()
+    spark.catalog.tableExists.return_value = False
+    spark.table.return_value.where.return_value.select.return_value.first.return_value = {"crs": "EPSG:32614"}
+    spark.table.return_value.count.return_value = 5
+    spark.sql.return_value.first.return_value = {
+        "wkt": "POLYGON((-101 35, -100.99 35, -100.99 35.01, -101 35.01, -101 35))"
+    }
+    assert G.ensure_burn_summary(spark, "c", "s", "u") == 5
+    sqls = [c.args[0] for c in spark.sql.call_args_list]
+    assert sqls[0].startswith("CREATE OR REPLACE FUNCTION c.s.burn_severity(")
+    assert any(
+        q.startswith("CREATE OR REPLACE TABLE c.s.burn_severity_summary AS") and "'mean' AS overlap_rule" in q
+        for q in sqls
+    )
+    assert any(q.startswith("COMMENT ON TABLE c.s.burn_severity_summary") for q in sqls)
+    assert sum(q.startswith("ALTER TABLE c.s.burn_severity_summary ALTER COLUMN") for q in sqls) == 7
+
+
+def test_a_summary_that_has_rows_is_kept(monkeypatch):
+    spark = MagicMock()
+    spark.catalog.tableExists.return_value = True
+    spark.table.return_value.count.return_value = 3
+    assert G.ensure_burn_summary(spark, "c", "s", "u") == 0
+    spark.sql.assert_not_called()
+
+
+def test_the_agents_are_seeded_only_with_tables_that_exist_and_the_warm_up_fails_only_when_all_fail():
+    text = (LAKEFLOW / "genie" / "genie_task.py").read_text()
+    assert "does not exist." in text and "run the land task and the pipeline first" in text and "left out" not in text
+    assert "if failed == n_warm:" in text and "warm-up questions failed; the live agent is seeded" in text
+
+
 def test_the_task_calls_the_surface_with_the_reflectance_scale_and_warms_with_the_series_questions():
     text = (LAKEFLOW / "genie" / "genie_task.py").read_text()
     assert "genie_surface.genie_surface(" in text and "reflectance_scale=ns.reflectance_scale" in text

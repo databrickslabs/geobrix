@@ -38,6 +38,8 @@ STATE_FIPS = "48"
 STATE_AOI_ID = "tx"
 STATE_NAME = "texas"
 S2_BAND_NAMES = ("B02", "B03", "B04", "B08", "B11", "B12", "SCL")
+# The finest pixel size (m) the burn severity read asks for (it steps up until the window fits).
+BURN_RES_M = 20.0
 # Where the focus areas are read for the index summary: the finest pixel size (m) of the read.
 MAP_RES_M = 80.0
 

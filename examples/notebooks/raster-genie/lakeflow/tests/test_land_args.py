@@ -158,12 +158,12 @@ def test_a_master_that_is_on_the_volume_and_valid_is_adopted_not_fetched(tmp_pat
     good, bad, gone = tmp_path / "good.tif", tmp_path / "bad.tif", tmp_path / "gone.tif"
     good.write_bytes(b"x" * 10)
     bad.write_bytes(b"y" * 5)
-    monkeypatch.setattr(L, "valid_master", lambda p, current=False: p.endswith("good.tif"))
+    monkeypatch.setattr(L, "valid_master", lambda p, current=True, res_m=None: p.endswith("good.tif") and res_m == 20)
     recorded = []
     monkeypatch.setattr(L.ledger, "held", lambda spark, table, product, keys: {"in_ledger"})
     monkeypatch.setattr(L.ledger, "record", lambda spark, table, rows: recorded.extend(rows))
     pairs = [("in_ledger", str(tmp_path / "x.tif")), ("good", str(good)), ("bad", str(bad)), ("gone", str(gone))]
-    held, adopted = L.held_or_adopt(_x(tmp_path), "s2_l2a", pairs)
+    held, adopted = L.held_or_adopt(_x(tmp_path), "s2_l2a", pairs, res_m=20)
     assert held == {"in_ledger", "good"} and adopted == 1
     assert recorded == [dict(asset_id="good", product="s2_l2a", path=str(good), size=10, valid=True)]
 
@@ -195,3 +195,53 @@ def test_land_writes_no_table_the_pipeline_owns():
     """The pipeline owns aois, wells, population_bg, coverage and index_summary: land saves only s2_scene_assets as a table."""
     src = (LAKEFLOW / "land" / "land.py").read_text()
     assert src.count("saveAsTable(") == 1 and "saveAsTable(X.scene_assets)" in src
+
+
+def _cog(path, res=20.0, version=None):
+    """A small seven-band GeoTIFF with overviews, the pixel size `res`, and the stack-version tag `version` (None: no tag)."""
+    import numpy as np
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.transform import from_origin
+
+    data = np.ones((7, 64, 64), dtype="uint16")
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=64,
+        height=64,
+        count=7,
+        dtype="uint16",
+        crs="EPSG:32614",
+        transform=from_origin(500000, 3600000, res, res),
+    ) as dst:
+        dst.write(data)
+        dst.build_overviews([2, 4], Resampling.average)
+        if version is not None:
+            dst.update_tags(GBX_STACK_VERSION=str(version))
+    return str(path)
+
+
+def test_a_current_master_at_the_asked_pixel_size_is_valid(tmp_path):
+    from land.scenes import STACK_VERSION
+
+    f = _cog(tmp_path / "a.tif", 20.0, STACK_VERSION)
+    assert L.valid_master(f, res_m=20) is True and L.valid_master(f) is True
+
+
+def test_a_stale_master_is_not_adopted(tmp_path):
+    """An old stack version, no version tag (an unmasked scene from before the mask), or the wrong pixel size."""
+    from land.scenes import STACK_VERSION
+
+    assert L.valid_master(_cog(tmp_path / "old.tif", 20.0, STACK_VERSION - 1)) is False
+    assert L.valid_master(_cog(tmp_path / "untagged.tif", 20.0, None)) is False
+    ten = _cog(tmp_path / "ten.tif", 10.0, STACK_VERSION)
+    assert L.valid_master(ten, res_m=20) is False and L.valid_master(ten, res_m=10) is True
+
+
+def test_every_stage_asks_for_the_pixel_size_of_its_tier():
+    src = (LAKEFLOW / "land" / "land.py").read_text()
+    assert src.count('held_or_adopt(X, "s2_l2a"') == 3
+    assert src.count('res_m=c["standard_res_m"])') == 1 and src.count("res_m=10)") == 2
+    assert "current=False" not in src

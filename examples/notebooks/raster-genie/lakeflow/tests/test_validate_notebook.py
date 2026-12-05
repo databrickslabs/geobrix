@@ -16,6 +16,7 @@ CHECKS = (
     "No view stores the FILE column",
     "The seven surface functions exist",
     "Both Genie Agents exist",
+    "The precomputed agent's tables have rows",
     "One surface call returns rows",
 )
 

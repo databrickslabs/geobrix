@@ -126,3 +126,8 @@ def test_the_reference_views_read_the_files_land_stages(monkeypatch, spark, tmp_
     assert views["aois"]().columns == ["aoi_id", "name", "kind", "geom", "description"]
     assert views["wells"]().columns == ["api", "operator", "status", "type", "spud_date", "county", "geom"]
     assert views["population_bg"]().columns == ["geoid", "population", "geom"]
+
+
+def test_the_state_row_says_it_is_the_union_of_the_county_polygons():
+    text = (TRANSFORMATIONS / "reference.py").read_text()
+    assert "the union of its county polygons" in text and 'TIGER cartographic boundary")' not in text

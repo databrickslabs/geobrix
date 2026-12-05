@@ -19,7 +19,8 @@ HIST = {
     "savi": (300, -(1.0 + SAVI_L) / SAVI_K, (1.0 + SAVI_L) / SAVI_K, SAVI_K),
     "nbr": (200, -1.0, 1.0, 1.0),
 }
-# One scene to a task, as far as the count allows: a hash repartition by the scene id (the only fan-out Serverless keeps).
+# One scene to a task, as far as the count allows: a range partitioning by the scene id (land/fanout.py's rule: a hash of a few dozen
+# ids lands two scenes in one task, and Serverless keeps a repartition by a column).
 INDEX_TASKS = 64
 
 
@@ -46,17 +47,26 @@ def summary_sql(rasters, aois="aois", map_res_m=80.0, tasks=INDEX_TASKS):
     n_savi, lo_savi, hi_savi, k_savi = HIST["savi"]
     n_nbr, lo_nbr, hi_nbr, k_nbr = HIST["nbr"]
 
-    def entry(name, n, lo, hi, k):
+    def measures(name, n, lo, hi):
+        """The four raster values of one index, one plain column each."""
         return (
-            f"'{name}', gbx_rst_avg({name})[0], gbx_rst_histogram({name}, {n}, {lo!r}, {hi!r}, false)['band_1'], "
-            f"gbx_rst_pixelcount({name})[0], CAST(gbx_rst_width({name}) AS BIGINT) * gbx_rst_height({name}), "
+            f"gbx_rst_avg({name})[0] AS {name}_avg, "
+            f"gbx_rst_histogram({name}, {n}, {lo!r}, {hi!r}, false)['band_1'] AS {name}_hist, "
+            f"gbx_rst_pixelcount({name})[0] AS {name}_px, "
+            f"CAST(gbx_rst_width({name}) AS BIGINT) * gbx_rst_height({name}) AS {name}_total"
+        )
+
+    def unpivot(name, lo, hi, k):
+        """One row of the stack: the index name, its plain columns, and its scale and bounds as literals."""
+        return (
+            f"'{name}', {name}_avg, {name}_hist, {name}_px, {name}_total, "
             f"CAST({k!r} AS DOUBLE), CAST({lo!r} AS DOUBLE), CAST({hi!r} AS DOUBLE)"
         )
 
     counts = "counts_d"
     return f"""
 WITH work AS (
-  SELECT /*+ REPARTITION({tasks}, asset_id) */
+  SELECT /*+ REPARTITION_BY_RANGE({tasks}, asset_id) */
          r.asset_id, r.aoi_id, r.acquired_date, r.bands, r.file, st_asbinary(a.geom) AS focus_wkb,
          100.0 * st_area(st_intersection(r.footprint, a.geom)) / st_area(a.geom) AS focus_cover
   FROM {rasters} r JOIN {aois} a ON a.aoi_id = r.aoi_id AND a.kind = 'focus'
@@ -75,16 +85,24 @@ indexed AS (
   FROM reads
 ),
 measured AS (
+  -- every raster value is computed here, one plain column each: Spark refuses a SQL function inside the stack() generator
   SELECT asset_id, aoi_id, acquired_date, focus_cover,
-         stack(3,
-           {entry("ndvi", n_ndvi, lo_ndvi, hi_ndvi, k_ndvi)},
-           {entry("savi", n_savi, lo_savi, hi_savi, k_savi)},
-           {entry("nbr", n_nbr, lo_nbr, hi_nbr, k_nbr)}
-         ) AS (index_name, mean, counts, valid_px, total_px, k, lo, hi)
+         {measures("ndvi", n_ndvi, lo_ndvi, hi_ndvi)},
+         {measures("savi", n_savi, lo_savi, hi_savi)},
+         {measures("nbr", n_nbr, lo_nbr, hi_nbr)}
   FROM indexed
 ),
+unpivoted AS (
+  SELECT asset_id, aoi_id, acquired_date, focus_cover,
+         stack(3,
+           {unpivot("ndvi", lo_ndvi, hi_ndvi, k_ndvi)},
+           {unpivot("savi", lo_savi, hi_savi, k_savi)},
+           {unpivot("nbr", lo_nbr, hi_nbr, k_nbr)}
+         ) AS (index_name, mean, counts, valid_px, total_px, k, lo, hi)
+  FROM measured
+),
 bucketed AS (
-  SELECT *, transform(counts, x -> CAST(x AS DOUBLE)) AS {counts} FROM measured
+  SELECT *, transform(counts, x -> CAST(x AS DOUBLE)) AS {counts} FROM unpivoted
 )
 SELECT asset_id, aoi_id, CAST(acquired_date AS DATE) AS date, index_name AS `index`,
        round(if(isnan(mean), CAST(NULL AS DOUBLE), mean) * k, 4) AS mean,

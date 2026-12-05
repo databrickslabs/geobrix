@@ -237,30 +237,47 @@ def comment_table(spark, tbl, table_comment, columns):
         spark.sql(f"ALTER TABLE {tbl} ALTER COLUMN {col} COMMENT {_lit(text)}")
 
 
-def valid_master(path, current=False):
-    """True when `path` is a whole master COG (`check_master`); with `current`, also one stacked by this version of the stacker."""
+def pixel_size(path):
+    """The pixel size (x) of the master COG at `path`, in the units of its CRS (metres for a Sentinel-2 scene)."""
+    import rasterio
+
+    with rasterio.open(path) as ds:
+        return abs(ds.res[0])
+
+
+def valid_master(path, current=True, res_m=None):
+    """True when `path` is a whole master COG (`check_master`) that this version of the stacker wrote (`current`: its
+    `GBX_STACK_VERSION` tag is not older) and, when `res_m` is given, whose pixel size is `res_m` to 1 percent. A stale file (an
+    old stack version, a scene from before the 20 m Standard grid) is not valid: it is stacked again, never adopted."""
     try:
         check_master(path)
-    except ValueError:
+        if current and not is_current(path):
+            return False
+        return res_m is None or abs(pixel_size(path) - res_m) <= 0.01 * res_m
+    except (
+        Exception
+    ):  # noqa: BLE001 - check_master says ValueError; rasterio raises its own errors for a file it cannot open
         return False
-    return is_current(path) if current else True
 
 
-def held_or_adopt(X, product, pairs, current=False):
+def held_or_adopt(X, product, pairs, res_m=None, current=True):
     """The asset ids the run holds among `pairs` (asset_id, path): the ledger's, plus every file that is on the Volume, passes
-    `valid_master` and is not in the ledger yet. Those are recorded now, so they count as held from here on. Returns
-    (held ids, number adopted)."""
+    `valid_master` (the current stack version, and the pixel size `res_m`) and is not in the ledger yet. Those are recorded
+    now, so they count as held from here on. Returns (held ids, number adopted)."""
     held = ledger.held(X.spark, X.downloads, product, [a for a, _ in pairs])
     rest = [(a, p) for a, p in pairs if a not in held and os.path.isfile(p)]
     adopted = []
     if rest:
         with ThreadPoolExecutor(CHECK_THREADS) as ex:
-            oks = list(ex.map(lambda ap: valid_master(ap[1], current), rest))
+            oks = list(ex.map(lambda ap: valid_master(ap[1], current, res_m), rest))
         adopted = [
             dict(asset_id=a, product=product, path=p, size=os.path.getsize(p), valid=True)
             for (a, p), ok in zip(rest, oks)
             if ok
         ]
+        stale = len(rest) - len(adopted)
+        if stale:
+            print(f"... {stale} file(s) on the Volume are not current or not at {res_m} m: they are stacked again")
         ledger.record(X.spark, X.downloads, adopted)
     return held | {r["asset_id"] for r in adopted}, len(adopted)
 
@@ -520,7 +537,7 @@ def stage_standard(X):
         )
     for q in quarters:
         os.makedirs(f"{d['std_s2']}/{q}", exist_ok=True)
-    held, adopted = held_or_adopt(X, "s2_l2a", [(s["asset_id"], s["out"]) for s in scenes])
+    held, adopted = held_or_adopt(X, "s2_l2a", [(s["asset_id"], s["out"]) for s in scenes], res_m=c["standard_res_m"])
     to_fetch = [s for s in scenes if s["asset_id"] not in held]
     print(
         f"... {len(scenes)} scenes chosen: {len(held)} held ({adopted} adopted from the Volume), {len(to_fetch)} to fetch"
@@ -793,7 +810,7 @@ def stage_fire(X):
             s["asset_id"] = f"s2_{s['tile']}_{s['day'].replace('-', '')}"
             s["out"] = f"{d['s2_master']}/{s['asset_id']}.tif"
         st.note(f"{len(scenes)} scenes")
-    held, adopted = held_or_adopt(X, "s2_l2a", [(s["asset_id"], s["out"]) for s in scenes], current=True)
+    held, adopted = held_or_adopt(X, "s2_l2a", [(s["asset_id"], s["out"]) for s in scenes], res_m=10)
     to_fetch = [s for s in scenes if s["asset_id"] not in held]
     print(
         f"... {len(scenes)} fire scenes: {len(held)} held ({adopted} adopted from the Volume), {len(to_fetch)} to fetch"
@@ -923,7 +940,7 @@ def stage_enhanced(X):
                     out=f"{d['enh_s2']}/{key}/{asset_id}.tif",
                 )
             )
-    held, adopted = held_or_adopt(X, "s2_l2a", [(s["asset_id"], s["out"]) for s in scenes])
+    held, adopted = held_or_adopt(X, "s2_l2a", [(s["asset_id"], s["out"]) for s in scenes], res_m=10)
     to_fetch = [s for s in scenes if s["asset_id"] not in held]
     print(
         f"... {len(scenes)} Enhanced scenes chosen: {len(held)} held ({adopted} adopted from the Volume), {len(to_fetch)} to fetch"

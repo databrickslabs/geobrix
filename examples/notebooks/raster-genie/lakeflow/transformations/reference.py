@@ -55,7 +55,9 @@ def aois():
         F.lit("Texas").alias("name"),
         F.lit("state").alias("kind"),
         F.col("geom_wkb"),
-        F.lit("State of Texas, TIGER cartographic boundary").alias("description"),
+        F.lit("State of Texas: the union of its county polygons (TIGER cartographic boundary files)").alias(
+            "description"
+        ),
     )
     fire = spark.read.parquet(fire_path(raw)).select(
         F.lit(FIRE_AOI_ID).alias("aoi_id"),

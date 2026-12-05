@@ -30,7 +30,7 @@ def test_the_query_calls_exactly_the_registered_functions_and_names_no_file_outp
 
     sql = IX.summary_sql("c.s.rasters")
     assert set(re.findall(r"\bgbx_[a-z0-9_]*[a-z0-9]", sql)) == set(C.PIPELINE_FUNCTIONS)
-    assert "REPARTITION(64, asset_id)" in sql and "c.s.rasters" in sql
+    assert "REPARTITION_BY_RANGE(64, asset_id)" in sql and "c.s.rasters" in sql
     final = sql.rsplit("SELECT asset_id, aoi_id", 1)[1]
     assert "file" not in final and "tile" not in final
     assert "'EPSG:4326', 80.0" in sql
@@ -94,3 +94,21 @@ def test_the_summary_rounds_like_index_summary_row(spark):
         and row["p10"] == round(stats.percentile_from_buckets(counts, -1, 1, 0.1), 4)
     )
     assert not math.isnan(row["p90"])
+
+
+def test_no_gbx_function_is_called_in_a_generator_of_the_bundle():
+    """The rule of test_sql_generators, over the SQL the transformations build: the stack() takes plain columns only."""
+    from test_sql_generators import _strings, findings
+
+    assert findings(IX.summary_sql("c.s.rasters"), "_index.py") == []
+    for path in sorted((LAKEFLOW / "transformations").glob("*.py")):
+        for text in _strings(path.read_text()):
+            assert findings(text, path.name) == [], path.name
+    sql = IX.summary_sql("c.s.rasters")
+    stack = sql[sql.index("stack(3,") :].split(") AS (index_name", 1)[0]
+    assert "gbx_rst_" not in stack and "ndvi_avg" in stack
+
+
+def test_the_scenes_are_partitioned_by_range_not_by_hash():
+    sql = IX.summary_sql("c.s.rasters")
+    assert "REPARTITION_BY_RANGE(64, asset_id)" in sql and "REPARTITION(" not in sql

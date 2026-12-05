@@ -54,6 +54,19 @@ The bundle deploys one job, `h3_pixels_crop_yield_lf_job`, with six tasks in a c
 
 Each task reads only the one before it. The pipeline declares the table-to-table dependencies, so Lakeflow orders the flows and builds the lineage graph.
 
+The full Iowa run, with all five seasons, shows the six tasks in the job run graph:
+
+![The h3_pixels_crop_yield_lf_job run graph in Databricks: land, pipeline, train, score, tiles and validate chained left to right, each succeeded with its duration.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-lf-job-run.png)
+
+The pipeline graph of the same run has 19 tables:
+
+- The Auto Loader inventories (`inv_*`) feed `h3_dataset_measures` in the middle.
+- `csb_fields_raw` feeds `field_polys` on the left.
+- The score helper tables run along the bottom into `h3_field_scores_otf`, then `field_features` and `county_features`.
+- The two check views, `layer_resolution_check` and `scores_band_check`, carry the expectations.
+
+![A completed h3_pixels_crop_yield_lf_pipeline run: the reference views and field polys on the left, the Auto Loader inventories feeding h3_dataset_measures in the middle, the score helper tables along the bottom into h3_field_scores_otf, field_features and county_features, and the two check views with their expectations. Each node shows its type, duration and output record count.](../../../resources/images/screenshots/h3-pixels-crop-yield/crop-lf-pipeline-run.png)
+
 ### Seasons are incremental {#lf-seasons}
 
 The layer and the scores hold the seasons that earlier runs built. A new run builds only the difference.

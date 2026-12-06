@@ -21,7 +21,7 @@ refuses alone: a PROJJSON, WKT2, `projjson:<key>` or empty CRS.
 | [`gbx_geoparquet_evaluate`](../api/geoparquet-functions#gbx_geoparquet_evaluate) | A report on a folder before you load it |
 
 All three run at the Python level, so there is no JAR to install. Serverless environment 6 is the recommended
-compute. DBR 18 and DBR 19 work too. DBR 17.3 and Serverless environment 5 are measured for reads only; see
+compute. DBR 18 and DBR 19 work too. DBR 17.3 and Serverless environment 5 pass a smoke test of reads and one write; see
 [Databricks spatial types and Parquet](../formats/spatial-types-and-parquet#per-runtime).
 
 The examples use one name that stands for yours:
@@ -51,6 +51,10 @@ version, edges, CRS, orientation and encoding.
 | GeoParquet 1.x WKB with a `geo` CRS | as the rows above, from the `geo` CRS | as the rows above |
 
 A runtime that refuses an SRID gives `GEOMETRY(0)` too. The reader asks the runtime which SRIDs it takes.
+
+GeoParquet 1.x stores ISO WKB. The reader does not convert EWKB, which is WKB with an embedded SRID. The read plans
+as usual, and the first row read fails with `WKB_PARSE_ERROR` on DBR 18, DBR 19 and Serverless environment 6. Run
+`gbx_geoparquet_evaluate(spark, path, validate=True)` to find the column. It reports an error finding that names it.
 
 ## Transform on load
 
@@ -115,9 +119,12 @@ SRIDs, with a Fix.
 - `source_crs` cannot merge two CRSs. Split the folder, or pass `filter_regex` to read one CRS at a time.
 - A path is a file or a folder on a Volume or on a local disk.
 - `stream=True` returns an [Auto Loader](../ingestion/auto-loader#geoparquet-folders) stream with the same columns.
-  It plans the columns from the files present at start, so start it after the first file lands.
-- A stream does not check the CRS of files that land later. A later file in another CRS gets the planned SRID with no
-  error. Run `gbx_geoparquet_evaluate(spark, path, sample_files=-1)` on the landing folder to find such a file. It
+  The example passes `drop_crs_col=True`, so the table has no `<g>_srid_proj` column. The SRID stays in the column
+  type, and the CRS text stays in the field metadata.
+- The call plans the columns from the files present when you make it, so call it after the first file lands. A
+  folder that already holds two CRSs is refused, as in a batch read.
+- A stream does not check the CRS of files that land after the plan. Such a file in another CRS gets the planned SRID
+  with no error. Run `gbx_geoparquet_evaluate(spark, path, sample_files=-1)` on the landing folder to find it. It
   reads every footer.
 
 <CodeFromTest code={readExamples} language="python" functionName="stream_folder"

@@ -17,9 +17,8 @@ A geometry column turns on the Delta `geospatial` table feature (reader version 
 without the feature cannot read the table. To hand data to such a reader, export it with
 [`gbx_geoparquet_write`](../writers/geoparquet).
 
-Delta keeps the minimum and maximum point of a `GEOMETRY` column in each file's statistics. A `GEOGRAPHY` column gets
-a null count only. Whether Databricks skips files with those points for a spatial predicate is not tested. Cluster
-by a grid cell, as below.
+Delta keeps the minimum and maximum point of a `GEOMETRY` column in each file's statistics, on DBR 18, DBR 19 and
+Serverless environment 6. A `GEOGRAPHY` column gets a null count only. Cluster by a grid cell, as below.
 
 ## Cluster by a grid cell {#cluster-by-a-cell}
 
@@ -41,6 +40,9 @@ SQL function. `table` below is the name of the serving table, such as `main.geo.
 <CodeFromTest code={examples} language="python" functionName="create_serving_table"
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
   testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+`DESCRIBE DETAIL` lists `cell` under `clusteringColumns` on DBR 18, DBR 19 and Serverless environment 6. `id` and
+`cell` stay `NOT NULL`, and `geometry` can be null.
 
 The cell comes from one point of each feature. `st_pointonsurface` needs DBR 18 or later; use `st_centroid` on
 DBR 17.3. The bbox columns hold the feature's exact extent.

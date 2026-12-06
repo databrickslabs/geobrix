@@ -31,6 +31,10 @@ Spark reads the Parquet `GEOMETRY` logical type when its crs is a code Databrick
 | `srid:<n>`, `SRID:<n>` | `GEOMETRY(<n>)` on DBR 19 and Serverless environments 5 and 6; DBR 18 and DBR 17.3 fail with `ST_INVALID_CRS_VALUE` |
 | PROJJSON, WKT2, `projjson:<key>`, an empty crs, a code such as `IGNF:LAMB93` | fails with `ST_INVALID_CRS_VALUE` (`INVALID_CRS_VALUE` on DBR 17.3) |
 
+A file that Spark wrote for a `GEOMETRY(0)` column opens as `GEOMETRY(0)`. So does a `gbx_geoparquet_write` file
+for an SRID-0 column with a CRS text, although its crs is PROJJSON. Spark drops that CRS on DBR 18, DBR 19 and
+Serverless environment 6. [`gbx_geoparquet_read`](../api/geoparquet-functions#gbx_geoparquet_read) restores it.
+
 <CodeFromTest code={examples} language="python" functionName="read_authority_code"
   source="docs/tests-dbr/python/formats/spatial_types_examples.py"
   testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
@@ -72,8 +76,9 @@ footer.
 | `GEOMETRY(0)` | `SRID:0` |
 | `GEOGRAPHY(4326)` | `OGC:CRS84`, spherical edges |
 
-- Spark writes geospatial statistics (a bounding box and the geometry types) for `GEOMETRY`, not for `GEOGRAPHY`. It
-  also writes plain min / max statistics on the geometry bytes.
+- Spark writes geospatial statistics (a bounding box and the geometry types) for `GEOMETRY`, not for `GEOGRAPHY`.
+  Serverless environment 6 writes the bounding box without the types.
+- DBR 18 and DBR 19 also write plain min / max statistics on the geometry bytes. Serverless environment 6 does not.
 - Spark writes no GeoParquet `geo` key, so the files are Parquet with spatial types, not GeoParquet. Use
   [`gbx_geoparquet_write`](../api/geoparquet-functions#gbx_geoparquet_write) for GeoParquet.
 - The geometry bytes are ISO WKB, little endian.
@@ -126,15 +131,15 @@ GeoParquet facts of a column there.
 ## Per runtime {#per-runtime}
 
 Serverless environment 6 is the recommended compute for GeoParquet. Serverless environment 6, DBR 18 and DBR 19
-are measured for reads and writes. DBR 17.3 and Serverless environment 5 are measured for reads only.
+run the full test suite. DBR 17.3 and Serverless environment 5 run a smoke test of reads and one write.
 
 | Runtime | Spark alone | `GEOGRAPHY(n)` takes | `gbx_geoparquet_read` | `gbx_geoparquet_write` |
 |---|---|---|---|---|
 | Serverless environment 6 | codes and `srid:<n>` | 4326, 4269, 4267 | Yes | Yes |
 | DBR 19 | codes and `srid:<n>` | 4326, 4269, 4267 | Yes | Yes |
 | DBR 18 | codes | 4326 | Yes | Yes |
-| DBR 17.3 | codes; a file with no crs fails | 4326 | Yes, read only | Not measured |
-| Serverless environment 5 | codes and `srid:<n>`; `spark.read.parquet` rejects a `GEOGRAPHY(4269)` file, `read_files` reads it | 4326, 4269, 4267 | Yes, read only | Not measured |
+| DBR 17.3 | codes; a file with no crs fails | 4326 | Yes | Yes |
+| Serverless environment 5 | codes and `srid:<n>`; `spark.read.parquet` rejects a `GEOGRAPHY(4269)` file, `read_files` reads it | 4326, 4269, 4267 | Yes | Yes |
 
-The tests on this page do not run on DBR 17.3 or Serverless environment 5. Their Spark-alone cells come from earlier
-measurements.
+The tests on this page run on DBR 18, DBR 19 and Serverless environment 6. A smoke run measured the DBR 17.3 and
+Serverless environment 5 cells.

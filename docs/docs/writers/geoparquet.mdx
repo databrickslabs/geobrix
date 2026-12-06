@@ -15,12 +15,12 @@ The default is version 2.0. `version="1.1"` writes GeoParquet 1.1 with WKB, for 
 
 Spark reads the 2.0 files alone, with three exceptions:
 
-- an SRID-0 column with a CRS text (see the table below);
+- an SRID-0 column with a CRS text: Spark opens it as `GEOMETRY(0)` and drops the CRS (see the table below);
 - a `GEOGRAPHY` column that the runtime refuses, such as SRID 4269 on DBR 18;
 - non-spherical edges, which Spark reads as spherical.
 
 The writer runs at the Python level, so there is no JAR to install. Serverless environment 6, DBR 18 and DBR 19
-are measured. See [Databricks spatial types and Parquet](../formats/spatial-types-and-parquet#per-runtime).
+run the full test suite. DBR 17.3 and Serverless environment 5 run a smoke test that writes a table. See [Databricks spatial types and Parquet](../formats/spatial-types-and-parquet#per-runtime).
 
 <CodeFromTest code={writeExamples} language="python" functionName="write_table"
   source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
@@ -56,7 +56,8 @@ Version 2.0:
 | `GEOGRAPHY(4326)` | `GEOGRAPHY`, `OGC:CRS84` | PROJJSON of OGC:CRS84 |
 
 - In version 2.0 the `geo` key takes each column's geometry types and bbox from the file's own statistics. A
-  `GEOGRAPHY` column has no types and no bbox.
+  `GEOGRAPHY` column has no types and no bbox. Serverless environment 6 writes the bbox without types, so
+  `geometry_types` is an empty list there, which means any type.
 - In version 1.1 the bbox comes from the covering column, so `bbox=False` leaves it out.
 - A column that `gbx_geoparquet_read` loaded writes its original edges back, `VINCENTY` included. A function drops
   that metadata, so a derived column writes planar `GEOMETRY` edges.
@@ -64,8 +65,8 @@ Version 2.0:
   columns, with a Fix.
 - The CRS text of an SRID-0 column comes from `g_srid_proj`, `crs_cols` or the field metadata. The file holds it as
   PROJJSON, so other GeoParquet readers see the CRS.
-- Databricks alone cannot read such a file: Spark fails with `ST_INVALID_CRS_VALUE`. `gbx_geoparquet_read` reads it
-  and restores `g_srid_proj`.
+- Databricks alone opens such a file as `GEOMETRY(0)` and drops the CRS, on DBR 18, DBR 19 and Serverless
+  environment 6. `gbx_geoparquet_read` restores the CRS and `g_srid_proj`.
 - A CRS text with no PROJJSON form writes `SRID:0` and a `null` `geo` CRS. The text stays in the field metadata, and
   the result's `notes` say so.
 - The writer adds a bbox struct column for each planar geometry column: `bbox` for the first, `<g>_bbox` for the
@@ -127,5 +128,6 @@ This example needs `st_pointonsurface`, which DBR 18 and later have. The quadbin
 - The default `mode="errorifexists"` refuses a folder that holds files. Hidden leftovers such as `_SUCCESS` do not
   count.
 - `mode="overwrite"` replaces the `.parquet` files of the folder and keeps other files. The result's `notes` list what
-  it kept.
+  it kept. Spark's reader opens every file of a folder, so read it with `pathGlobFilter="*.parquet"` when other files
+  stay.
 - The folder holds part files only. The writer publishes nothing when a part file fails its check.

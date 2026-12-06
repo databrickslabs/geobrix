@@ -20,4 +20,5 @@ So most of [Delta Lake](./delta-lake) applies: the geospatial feature, no geomet
 - Creating a version 2 table with a geometry column fails. Set `'format-version' = '3'`, or leave the property out.
 - Read a managed Iceberg table by its name.
 - [`gbx_geoparquet_write`](../writers/geoparquet) exports an Iceberg table as GeoParquet, as it does a Delta table.
-- Cluster by a grid cell, as in [Delta Lake](./delta-lake#cluster-by-a-cell).
+- Cluster by a grid cell, as in [Delta Lake](./delta-lake#cluster-by-a-cell). `USING ICEBERG CLUSTER BY (cell)`
+  works on DBR 18, DBR 19 and Serverless environment 6.

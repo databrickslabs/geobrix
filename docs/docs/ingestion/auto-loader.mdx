@@ -308,15 +308,17 @@ always reads this way.
 
 `gbx_geoparquet_read(spark, path, stream=True)` returns an Auto Loader stream of a GeoParquet folder, with the same
 `GEOMETRY` columns as a batch read. It runs in a job. A Lakeflow pipeline table that returns the stream is not tested.
+The example passes `drop_crs_col=True`. The table then keeps the SRID in the column type and the CRS in the field
+metadata.
 
 <CodeFromTest code={geoparquetRead} language="python" functionName="stream_folder"
   source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
   testFile="docs/tests-dbr/python/formats/test_geoparquet_read_examples.py" />
 
-- GeoBrix plans the schema from the files in the folder when the stream starts. Start the stream after the first
-  file lands.
-- Spark checks nothing for the files that land later. A later file in another CRS gets the first files' SRID, with no
-  error. Run [`gbx_geoparquet_evaluate`](../api/geoparquet-functions#gbx_geoparquet_evaluate) on the landing
+- GeoBrix plans the schema from the files in the folder when you call the function. Call it after the first file
+  lands. A folder that already holds two CRSs is refused, as in a batch read.
+- Spark checks nothing for the files that land after the plan. Such a file in another CRS gets the first files' SRID,
+  with no error. Run [`gbx_geoparquet_evaluate`](../api/geoparquet-functions#gbx_geoparquet_evaluate) on the landing
   folder with `sample_files=-1` to find such files. That reads every footer.
 
 ## See also

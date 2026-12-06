@@ -1,6 +1,7 @@
 """The Thrift compact codec of the Parquet footer: byte-exact round trip and the edits the writer makes."""
 
 import struct
+import time
 
 import pytest
 
@@ -69,3 +70,41 @@ def test_footer_length_refuses(tail, match):
 def test_decode_footer_refuses_garbage():
     with pytest.raises(F.FooterError, match="not a Parquet footer"):
         F.decode_footer(b"\x19\xff\xff", "x.parquet")
+
+
+def test_varint_longer_than_ten_bytes_refuses_fast():
+    # a 64-bit varint has at most 10 bytes; an endless run of continuation bytes must not grow a big int
+    start = time.perf_counter()
+    with pytest.raises(F.FooterError, match=r"x\.parquet.*not a Parquet footer"):
+        F.decode_footer(b"\x15" + b"\xff" * 200_000, "x.parquet")
+    assert time.perf_counter() - start < 0.5
+
+
+def test_decode_footer_refuses_every_truncation(fixtures_dir):
+    data = (fixtures_dir / "b_geom_epsg_27700.parquet").read_bytes()
+    n = F.footer_length(data[-8:])
+    footer = data[-8 - n : -8]
+    for cut in range(len(footer)):
+        with pytest.raises(F.FooterError, match="x.parquet"):
+            F.decode_footer(footer[:cut], "x.parquet")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"\x1c" * 100_000, id="deep-nesting"),
+        pytest.param(b"\x19\xf9\xff\xff\xff\x0f", id="huge-list-count"),
+        pytest.param(b"\x18\xff\xff\xff\xff\x0f", id="huge-binary-length"),
+        pytest.param(b"\x1b\xff\xff\xff\xff\x0f\x88", id="huge-map-count"),
+    ],
+)
+def test_decode_footer_refuses_hostile_counts(data):
+    with pytest.raises(F.FooterError, match="x.parquet"):
+        F.decode_footer(data, "x.parquet")
+
+
+def test_decode_footer_refuses_trailing_bytes(fixtures_dir):
+    data = (fixtures_dir / "b_geom_epsg_27700.parquet").read_bytes()
+    n = F.footer_length(data[-8:])
+    with pytest.raises(F.FooterError, match="no FileMetaData"):
+        F.decode_footer(data[-8 - n : -8] + b"\x00", "x.parquet")

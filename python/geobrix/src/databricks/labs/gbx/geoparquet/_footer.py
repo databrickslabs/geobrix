@@ -96,6 +96,10 @@ def _varint(b, i):
         if not x & 0x80:
             return r, i
         s += 7
+        if (
+            s > 63
+        ):  # a 64-bit varint has at most 10 bytes; a longer run is no footer, and would grow r without bound
+            raise ValueError("a varint longer than 10 bytes")
 
 
 def _zz(n):
@@ -103,6 +107,8 @@ def _zz(n):
 
 
 def _read_val(b, i, t):
+    # Exact round trip for the FileMetaData shapes (no bool lists, in-range integers). A bool list element is read as
+    # b == 1 and written as 1 or 2, so a 0 byte for false (some Thrift writers) re-encodes as 2; the decoded value is right.
     if t in (1, 2):  # bool as a container element: one byte, 1 = true
         return b[i] == 1, i + 1
     if t == 3:

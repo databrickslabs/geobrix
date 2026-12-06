@@ -283,6 +283,35 @@ def test_q1_accepts_a_plain_denial_of_elevation():
     )[0]
 
 
+def test_q3_a_wrong_burned_total_fails_even_when_the_truth_is_a_class_figure():
+    # the right figure appears in passing, labelled as a class: it is not the headline
+    wrong = HEAD.replace("632,000", "700,000") + TABLE
+    assert not rq.check_q3(wrong, [], LIVE_SQL)[0]
+    passing = wrong + "- Low severity burned across 632,771 acres in places.\n"
+    ok, why = rq.check_q3(passing, [], LIVE_SQL)
+    assert not ok and "burned=MISS" in why
+    # the perimeter's own area is no headline either
+    perim = "The perimeter is 632,771 acres, of which about 700,000 acres burned.\n"
+    assert not rq.check_q3(perim + "About 3,850 people live inside.\n" + TABLE, [], LIVE_SQL)[0]
+
+
+def test_q3_the_headline_is_the_first_burned_total_not_a_class_or_perimeter_figure():
+    right = HEAD.replace("632,000", "632,771") + TABLE
+    assert rq.check_q3(right, [], LIVE_SQL)[0]
+    # a class's acres or the perimeter's area before the total are not read as the total
+    lead = "Unburned land is 421,906 acres. The perimeter is 1,054,160 acres.\n"
+    assert rq.check_q3(lead + right, [], LIVE_SQL)[0]
+    # result rows carrying the gate column decide alone: a wrong stated total cannot pass them
+    rows = [
+        {"severity": n, "acres": a, "low_or_worse_acres": 700000}
+        for n, a in rq.GROUND_TRUTH["acres"].items()
+    ] + [{"people": 3849}]
+    assert not rq.check_q3(right, rows, LIVE_SQL)[0]
+    rows_ok = [{**r, "low_or_worse_acres": 631994} if "severity" in r else r for r in rows]
+    wrong_text = HEAD.replace("632,000", "700,000") + TABLE
+    assert rq.check_q3(wrong_text, rows_ok, LIVE_SQL)[0]
+
+
 def test_q1_needs_the_live_read_in_the_live_space_only():
     assert not rq.check_q1(Q1_TEXT, COV_ROWS, [f"SELECT * FROM {T}coverage"])[0]
     assert rq.check_q1(
@@ -388,6 +417,47 @@ def test_q5n_reads_result_columns_too():
     assert not rq.check_q5n(
         "done", [{"mean_dnbr": "0.2", "mod_low_or_worse_acres": "3841"}], Q5_SQL
     )[0]
+
+
+def test_q5n_a_wrong_headline_mean_fails_when_the_right_one_is_a_per_tile_mean():
+    wrong = (
+        "The average burn severity (dNBR) in Hutchinson County is 0.080. "
+        "The per-tile mean of one tile was 0.029. 3,854 acres at moderate-low or worse."
+    )
+    assert not rq.check_q5n(wrong, [], Q5_SQL)[0]
+    # a per-tile or ring mean that comes first is skipped; the overall mean is the headline
+    lead = (
+        "The per-tile mean was 0.029, the unburned ring mean 0.004, and the overall average dNBR is {m}. "
+        "3,854 acres at moderate-low or worse."
+    )
+    assert rq.check_q5n(lead.format(m="0.029"), [], Q5_SQL)[0]
+    assert not rq.check_q5n(lead.format(m="0.080"), [], Q5_SQL)[0]
+    # a right headline with other figures near "mean" still passes
+    ok = (
+        "The average burn severity is 0.029; the per-tile mean of another tile was 0.1436. "
+        "3,854 acres burned at moderate-low or worse."
+    )
+    assert rq.check_q5n(ok, [], Q5_SQL)[0]
+
+
+def test_q5n_rows_with_the_mean_column_decide_the_mean_alone():
+    acres = {"mod_low_or_worse_acres": "3854"}
+    text = "The average is 0.029. 3,854 acres at moderate-low or worse."
+    # the re-run says 0.2: the right figure in the text does not rescue it
+    assert not rq.check_q5n(text, [{"mean_dnbr": "0.2", **acres}], Q5_SQL)[0]
+    # the re-run says 0.0291: a wrong figure in the text does not sink it
+    bad_text = text.replace("0.029", "0.080")
+    assert rq.check_q5n(bad_text, [{"mean_dnbr": "0.0291", **acres}], Q5_SQL)[0]
+
+
+def test_q5n_a_per_tile_mean_column_or_row_in_the_rows_is_not_the_headline():
+    acres = {"mod_low_or_worse_acres": "3854"}
+    rows = [
+        {"tile": "14SKE", "raw_mean_dnbr": "0.0042"},
+        {"tile": "14SLE", "mean_dnbr": "0.1436"},
+        {"mean_dnbr": "0.0291", **acres},
+    ]
+    assert rq.check_q5n("The average is 0.029.", rows, Q5_SQL)[0]
 
 
 def test_novelty_flags_a_copied_example_and_scores_a_new_chain():

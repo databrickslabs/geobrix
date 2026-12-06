@@ -437,11 +437,18 @@ def people_values(text: str, rows: list[dict]) -> list[float]:
     return [v for v in vals if v is not None]
 
 
-def burned_total_values(text: str, rows: list[dict]) -> list[float]:
-    """The low-or-worse acres as the agent states them: a result column `low_or_worse_acres` (or
-    `burned_acres`), a result row labelled low-or-worse with an acres value, or a number next to `acres` in
-    a sentence about the burned area. The classes are never summed here: the total must be stated.
-    """
+#: A figure whose own sentence names a class, the perimeter's or the county's area is not the burned total.
+_NOT_TOTAL = re.compile(
+    r"(?i)(?<![-\w])(?:unburned|low|moderate(?:-(?:low|high))?|high)"
+    r"(?!(?:\s+(?:burn\s+)?severity)?\s*(?:or|and|and/or)\s+(?:worse|higher|above|more))(?![-\w])"
+    r"|perimeter(?:'s)?\s+(?:is|covers|area|has|measures|spans)|(?:area|size) of the (?:fire |whole )?perimeter"
+    r"|county(?:'s)?\s+(?:is|area|covers)|total area|valid pixels"
+)
+
+
+def burned_rows_values(rows: list[dict]) -> list[float]:
+    """The low-or-worse acres in the re-run rows: a column `low_or_worse_acres` (or `burned_acres`), or a row
+    labelled low-or-worse with an acres value."""
     vals = []
     for r in rows:
         for k, v in r.items():
@@ -460,17 +467,36 @@ def burned_total_values(text: str, rows: list[dict]) -> list[float]:
         if re.search(r"(?i)low.{0,3}or.{0,3}worse", label):
             acres = next((r[k] for k in r if str(k).lower() == "acres"), None)
             vals.append(_num(acres))
-    for m in re.finditer(
-        rf"(?i)(?:burn\w*|low severity or worse|low or worse)[^\n|]{{0,80}}?{_NUM}\s*(?:acres|ac\b)",
-        text,
-    ):
-        vals.append(_num(m.group(1)))
-    for m in re.finditer(
-        rf"(?i){_NUM}\s*(?:acres|ac\b)[^\n|]{{0,60}}?(?:burn\w*|low severity or worse|low or worse)",
-        text,
-    ):
-        vals.append(_num(m.group(1)))
     return [v for v in vals if v is not None]
+
+
+def burned_text_values(text: str) -> list[float]:
+    """The acres the answer text states about the burned area, in the order stated: a number next to `acres`
+    in a sentence about the burned area. A figure whose sentence names a class, the perimeter's or the
+    county's area (`_NOT_TOTAL`) is left out. The classes are never summed here: the total must be stated.
+    """
+    found: dict[int, float] = {}
+    for pat in (
+        rf"(?i)(?:burn\w*|low severity or worse|low or worse)[^\n|]{{0,80}}?{_NUM}\s*(?:acres|ac\b)",
+        rf"(?i){_NUM}\s*(?:acres|ac\b)[^\n|]{{0,60}}?(?:burn\w*|low severity or worse|low or worse)",
+    ):
+        for m in re.finditer(pat, text):
+            line_start = text.rfind("\n", 0, m.start(1)) + 1
+            before = text[max(line_start, m.start(1) - 60) : m.start(1)]
+            before = before[max((b.end() for b in _SENTENCE_END.finditer(before)), default=0) :]
+            span = text[m.start() : m.start(1)]
+            if _num(m.group(1)) is not None and not _NOT_TOTAL.search(before + span):
+                found.setdefault(m.start(1), _num(m.group(1)))
+    return [found[k] for k in sorted(found)]
+
+
+def burned_total_values(text: str, rows: list[dict]) -> list[float]:
+    """The burned (low-or-worse) acres to judge. The re-run rows decide alone when they hold the figure;
+    otherwise the HEADLINE, the first total the answer text states."""
+    from_rows = burned_rows_values(rows)
+    if from_rows:
+        return from_rows
+    return burned_text_values(text)[:1]
 
 
 def check_q3(
@@ -492,9 +518,9 @@ def check_q3(
         or abs(classes[n] - gt["acres"][n])
         > max(CLASS_REL_TOLERANCE * gt["acres"][n], 2 * ACRES_PIXEL_TOLERANCE)
     ]
-    burned = any(
-        _within(v, gt["low_or_worse"]) for v in burned_total_values(answer_text, rows)
-    )
+    # the headline total (the re-run rows, else the first stated), not any figure that happens to be right
+    totals = burned_total_values(answer_text, rows)
+    burned = bool(totals) and all(_within(v, gt["low_or_worse"]) for v in totals)
     people = any(_within(v, gt["people"]) for v in people_values(answer_text, rows))
     chain, chain_why = chain_ok(sql, (space_spec or DEFAULT_SPEC).TABLES)
     ok = burned and not wrong and people and (chain or not chain_required)
@@ -735,15 +761,6 @@ def check_q1(
     )
 
 
-def _near(text: str, pattern: str, value_re: str, span: int = 80) -> list[float]:
-    out = []
-    for m in re.finditer(rf"(?i)(?:{pattern})[^\n|]{{0,{span}}}?{value_re}", text):
-        v = _num(m.group(m.lastindex))
-        if v is not None:
-            out.append(v)
-    return out
-
-
 _OR_WORSE = r"(?:or|and|and/or)\s+(?:worse|higher|above|more severe|greater)|\+|or more"
 _MOD_LOW_OR_WORSE = (
     rf"moderate.low(?:\s+(?:burn\s+)?(?:severity|class))?\s*(?:{_OR_WORSE})"
@@ -811,6 +828,32 @@ def mod_low_or_worse_acres(answer_text: str, rows: list[dict]) -> list[float]:
     return [v for v in vals if v is not None]
 
 
+#: A mean the answer labels as one tile's, one class's, the ring's or a buffer's is not the headline mean.
+_NOT_HEADLINE_MEAN = re.compile(
+    r"(?i)per[- ]?(?:tile|scene|class|pixel|date)|each (?:tile|scene)|\bring\b|buffer|individual"
+)
+
+
+_PER_TILE_KEYS = {"tile", "mgrs_tile", "asset_id", "item_id"}
+
+
+def first_stated_mean(text: str) -> float | None:
+    """The headline mean dNBR in the answer text: the first decimal stated beside `mean`/`average` that the
+    answer does not label per-tile, per-class, ring or buffer (the label is looked for just before the word and
+    in the few words after it, so a method note further on, such as `against the unburned ring`, is not a label).
+    """
+    for m in re.finditer(
+        r"(?i)(?:mean|average)[^\n|]{0,80}?(-?\d+\.\d{2,4})(?!\d)", text
+    ):
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        window = text[
+            max(line_start, m.start() - 30) : min(m.start(1), m.start() + 45)
+        ]
+        if not _NOT_HEADLINE_MEAN.search(window) and _num(m.group(1)) is not None:
+            return _num(m.group(1))
+    return None
+
+
 def check_q5n(
     answer_text: str,
     rows: list[dict],
@@ -825,24 +868,28 @@ def check_q5n(
     t = _need(Q5N_TRUTH, "Q5n")
     means = []
     for r in rows:
+        if any(str(k).lower() in _PER_TILE_KEYS for k in r):
+            continue  # a per-tile row: its mean is one tile's, not the headline
         for k, v in r.items():
             if (
                 re.search(r"(?i)mean|avg|average", str(k))
+                and not re.search(r"(?i)raw|tile|ring|scene|buffer|per_", str(k))
                 and re.search(r"(?i)dnbr|severity", str(k))
                 and not re.search(r"(?i)acre|px|pixel|count", str(k))
             ):
                 means.append(_num(v))
-    means += _near(
-        answer_text,
-        r"mean|average",
-        r"(-?\d+\.\d{2,4})(?!\d)",
-    )
-    acres = mod_low_or_worse_acres(answer_text, rows)
     means = [v for v in means if v is not None]
+    if not means:  # no re-run mean column: the headline is the first mean the answer states
+        first = first_stated_mean(answer_text)
+        means = [] if first is None else [first]
+    acres = mod_low_or_worse_acres(answer_text, rows)
     tol = max(
         ACRES_REL_TOLERANCE * t["acres_moderate_low_or_worse"], ACRES_PIXEL_TOLERANCE
     )
-    mean_ok = any(abs(v - t["mean_dnbr"]) <= MEAN_TOLERANCE for v in means)
+    # the headline alone (the re-run rows, else the first stated), not any figure that happens to be right
+    mean_ok = bool(means) and all(
+        abs(v - t["mean_dnbr"]) <= MEAN_TOLERANCE for v in means
+    )
     # every value the agent labels moderate-low-or-worse must agree: a right number beside a wrong one fails
     acres_ok = bool(acres) and all(
         abs(v - t["acres_moderate_low_or_worse"]) <= tol for v in acres

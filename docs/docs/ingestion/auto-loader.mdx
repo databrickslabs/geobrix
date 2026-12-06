@@ -5,6 +5,7 @@ title: Auto Loader ingestion
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import autoLoaderExamples from '!!raw-loader!../../tests/python/ingestion/auto_loader_examples.py';
+import geoparquetRead from '!!raw-loader!../../tests-dbr/python/formats/geoparquet_read_examples.py';
 
 # Auto Loader ingestion
 
@@ -302,6 +303,21 @@ always reads this way.
   exception. Under `replace`, a file deleted in the instant between that check and the read is
   still part of the micro-batch's `replaceWhere`. Its earlier rows are therefore removed, and no new rows
   are written for it.
+
+## GeoParquet folders {#geoparquet-folders}
+
+`gbx_geoparquet_read(spark, path, stream=True)` returns an Auto Loader stream of a GeoParquet folder, with the same
+`GEOMETRY` columns as a batch read. It runs in a job. A Lakeflow pipeline table that returns the stream is not tested.
+
+<CodeFromTest code={geoparquetRead} language="python" functionName="stream_folder"
+  source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_read_examples.py" />
+
+- GeoBrix plans the schema from the files in the folder when the stream starts. Start the stream after the first
+  file lands.
+- Spark checks nothing for the files that land later. A later file in another CRS gets the first files' SRID, with no
+  error. Run [`gbx_geoparquet_evaluate`](../api/geoparquet-functions#gbx_geoparquet_evaluate) on the landing folder
+  to find such files.
 
 ## See also
 

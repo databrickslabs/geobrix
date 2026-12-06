@@ -18,7 +18,7 @@ Examples on this page are validated under `docs/tests-dbr/` and require **Databr
 
 **References** (cloud-specific Databricks docs):
 - **GEOMETRY type** — Euclidean X,Y (and Z); SRID or ANY · [AWS](https://docs.databricks.com/aws/en/sql/language-manual/data-types/geometry-type) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/data-types/geometry-type) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/data-types/geometry-type)
-- **GEOGRAPHY type** — Lat/lon; SRID 4326 only · [AWS](https://docs.databricks.com/aws/en/sql/language-manual/data-types/geography-type) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/data-types/geography-type) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/data-types/geography-type)
+- **GEOGRAPHY type** — Lat/lon; SRID 4326 (DBR 19 and Serverless environments 5 and 6 also take 4269 and 4267) · [AWS](https://docs.databricks.com/aws/en/sql/language-manual/data-types/geography-type) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/data-types/geography-type) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/data-types/geography-type)
 - **ST geospatial functions** — Import, export, measurements, predicates, overlay · [AWS](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/sql-ref-st-geospatial-functions) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/sql-ref-st-geospatial-functions)
 - **H3 geospatial functions** — Grid indexing with hexagons · [AWS](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/sql-ref-h3-geospatial-functions) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/sql-ref-h3-geospatial-functions)
 
@@ -68,7 +68,8 @@ About 11000 SRID values are supported.
 
 **Databricks reference:** [AWS](https://docs.databricks.com/aws/en/sql/language-manual/data-types/geography-type) | [Azure](https://learn.microsoft.com/en-us/azure/databricks/sql/language-manual/data-types/geography-type) | [GCP](https://docs.databricks.com/gcp/en/sql/language-manual/data-types/geography-type)
 
-Represents a **geographic** object; coordinates are longitude ([-180, 180]) and latitude ([-90, 90]). Only **SRID 4326** (WGS 84) is allowed.
+Represents a **geographic** object; coordinates are longitude ([-180, 180]) and latitude ([-90, 90]). **SRID 4326** (WGS 84) works on every runtime. DBR 19 and Serverless environments 5 and 6 also take 4269 (NAD83)
+and 4267 (NAD27). See [Databricks spatial types and Parquet](./formats/spatial-types-and-parquet#geography).
 
 **Create and export:**
 

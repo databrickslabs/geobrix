@@ -61,6 +61,7 @@ longitude together.
 | Format | Good for | Tiers | Read | Write | Functions |
 |---|---|---|---|---|---|
 | **Delta or Parquet with `GEOMETRY` / `GEOGRAPHY`** | Analytics at scale. The natural home for vector data in Databricks. | Built in | Spark, `spark.read.table` | Spark | Databricks [`ST_*` and H3 functions](./databricks-spatial); GeoBrix adds [`gbx_st_*`](./api/vectorx-functions) |
+| **GeoParquet** | Exchange of large vector data with tools outside Databricks, as a folder of Parquet part files. | Python (no JAR) | [`gbx_geoparquet_read`](./readers/geoparquet) | [`gbx_geoparquet_write`](./writers/geoparquet) | Databricks [`ST_*` functions](./databricks-spatial) on the `GEOMETRY` columns it returns |
 | **GeoPackage** | Exchange of one or more layers in a single file. | Both | [`gpkg_gbx`](./readers/geopackage) | [`gpkg_gbx`](./writers/geopackage) | [`gbx_st_*`](./api/vectorx-functions) |
 | **Shapefile** | Exchange with older tools. | Both | [`shapefile_gbx`](./readers/shapefile) | [`shapefile_gbx`](./writers/shapefile) | [`gbx_st_*`](./api/vectorx-functions) |
 | **File Geodatabase** | Esri data. | Both | [`file_gdb_gbx`](./readers/filegdb) | [`file_gdb_gbx`](./writers/filegdb) | [`gbx_st_*`](./api/vectorx-functions) |

@@ -11,7 +11,7 @@ Volume and passes the checks, but is not in the ledger yet (a raw dir that the n
 recorded and landed, never fetched again. So a first run over the notebook series' Volume downloads nothing, and a run for
 a new quarter or year fetches only what is missing.
 
-    python land/land.py --catalog geospatial_docs --schema raster_genie_lf --volume data --raw-dir "" \\
+    python land/land_task.py --catalog geospatial_docs --schema raster_genie_lf --volume data --raw-dir "" \\
         --standard-year 2024 --quarters Q1,Q2,Q3,Q4 --standard-res-m 20 --enhanced-years 2023,2024 --enhanced-cadence monthly
 """
 
@@ -45,11 +45,12 @@ def lakeflow_dir(here=None):
 
 _here = globals().get("__file__")
 _root = lakeflow_dir(os.path.dirname(os.path.abspath(_here)) if _here else None)
-# This file is named `land`, like the package beside it: with its own folder first on sys.path, `import land` would find this file.
-sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != os.path.join(_root, "land")]
-for _p in (os.path.join(_root, "transformations"), _root):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+# A task runs this file as a script, so its own folder (land/) leads sys.path. The entry script is not named `land`, so `import land`
+# finds the package in the bundle folder, which goes first. The bundle folder and transformations/ lead, whatever sys.path held.
+for _p in (_root, os.path.join(_root, "transformations")):
+    while _p in sys.path:
+        sys.path.remove(_p)
+sys.path[:0] = [_root, os.path.join(_root, "transformations")]
 
 import _config as C  # noqa: E402
 

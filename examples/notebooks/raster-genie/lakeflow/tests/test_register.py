@@ -75,7 +75,7 @@ def test_the_pipeline_registers_with_only_and_the_land_task_registers_everything
 
 
 def test_the_land_task_registers_the_full_set():
-    text = (TRANSFORMATIONS.parent / "land" / "land.py").read_text()
+    text = (TRANSFORMATIONS.parent / "land" / "land_task.py").read_text()
     assert "C.register_gbx(spark, full=True)" in text and "C.register_gbx(spark)" not in text
 
 

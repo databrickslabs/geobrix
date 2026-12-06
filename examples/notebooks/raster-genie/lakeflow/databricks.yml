@@ -87,8 +87,10 @@ resources:
       tasks:
         - task_key: land
           max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
+          # max_retries alone does not stop Serverless auto-optimization, which can run a failed task again: turn it off
+          disable_auto_optimization: true
           spark_python_task:
-            python_file: ./land/land.py
+            python_file: ./land/land_task.py
             parameters:
               - "--catalog"
               - ${var.catalog}
@@ -119,6 +121,8 @@ resources:
             pipeline_id: ${resources.pipelines.raster_genie_lf_pipeline.id}
         - task_key: genie
           max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
+          # max_retries alone does not stop Serverless auto-optimization, which can run a failed task again: turn it off
+          disable_auto_optimization: true
           depends_on:
             - task_key: pipeline
           spark_python_task:
@@ -135,6 +139,8 @@ resources:
           environment_key: rg_env
         - task_key: validate
           max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
+          # max_retries alone does not stop Serverless auto-optimization, which can run a failed task again: turn it off
+          disable_auto_optimization: true
           depends_on:
             - task_key: genie
           notebook_task:

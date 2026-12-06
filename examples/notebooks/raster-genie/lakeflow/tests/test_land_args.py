@@ -15,7 +15,7 @@ pytest.importorskip("pyspark")
 import _config as C  # noqa: E402
 import yaml  # noqa: E402
 
-from land import land as L  # noqa: E402
+from land import land_task as L  # noqa: E402
 
 B = yaml.safe_load((LAKEFLOW / "databricks.yml").read_text())
 PARAMS = B["resources"]["jobs"]["raster_genie_lf_job"]["tasks"][0]["spark_python_task"]["parameters"]
@@ -67,7 +67,7 @@ def test_a_bad_setting_is_refused_with_a_fix(flag, value):
 
 
 def test_land_finds_the_bundle_folder_from_its_own_file_and_from_the_path():
-    assert Path(L.lakeflow_dir(str(LAKEFLOW / "land" / "land.py"))) == LAKEFLOW
+    assert Path(L.lakeflow_dir(str(LAKEFLOW / "land" / "land_task.py"))) == LAKEFLOW
     assert Path(L.lakeflow_dir(None)).name in ("lakeflow",)
 
 
@@ -193,7 +193,7 @@ def test_stage_scene_takes_the_grid_band_of_the_standard_tier(monkeypatch):
 
 def test_land_writes_no_table_the_pipeline_owns():
     """The pipeline owns aois, wells, population_bg, coverage and index_summary: land saves only s2_scene_assets as a table."""
-    src = (LAKEFLOW / "land" / "land.py").read_text()
+    src = (LAKEFLOW / "land" / "land_task.py").read_text()
     assert src.count("saveAsTable(") == 1 and "saveAsTable(X.scene_assets)" in src
 
 
@@ -241,7 +241,7 @@ def test_a_stale_master_is_not_adopted(tmp_path):
 
 
 def test_every_stage_asks_for_the_pixel_size_of_its_tier():
-    src = (LAKEFLOW / "land" / "land.py").read_text()
+    src = (LAKEFLOW / "land" / "land_task.py").read_text()
     assert src.count('held_or_adopt(X, "s2_l2a"') == 3
     assert src.count('res_m=c["standard_res_m"])') == 1 and src.count("res_m=10)") == 2
     assert "current=False" not in src

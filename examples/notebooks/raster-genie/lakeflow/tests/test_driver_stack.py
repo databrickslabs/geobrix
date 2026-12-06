@@ -265,7 +265,7 @@ def test_the_block_cache_cap_survives_overlapping_stacks(tmp_path, roomy):
 
 
 def _land_source():
-    return (Path(__file__).resolve().parents[1] / "land" / "land.py").read_text()
+    return (Path(__file__).resolve().parents[1] / "land" / "land_task.py").read_text()
 
 
 def _function(src, name):

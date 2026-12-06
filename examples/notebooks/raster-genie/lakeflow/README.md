@@ -79,7 +79,7 @@ All tables live in the bundle schema.
 
 | Module | Mirrors |
 |---|---|
-| `land/land.py` | Notebooks 01 to 03: the staging, the held-skip ledger and the landing of `rasters`; it uses `land/scenes.py`, `sources.py`, `ledger.py`, `cogs.py` and `fanout.py` |
+| `land/land_task.py` | Notebooks 01 to 03: the staging, the held-skip ledger and the landing of `rasters`; it uses `land/scenes.py`, `sources.py`, `ledger.py`, `cogs.py` and `fanout.py` |
 | `transformations/_config.py` | `config_nb`: the focus areas, the fire, the search limits and the folder tree |
 | `transformations/reference.py` | Notebook 01 (`aois`) and notebook 03 (`aois`, `wells`, `population_bg`) |
 | `transformations/catalog.py` | Notebook 01 (`coverage`) and notebook 03 (`index_summary`) |
@@ -90,4 +90,4 @@ All tables live in the bundle schema.
 
 ## The land task
 
-`land/land.py` prints one progress line per step and per batch of 25 scenes. A file is held when the `downloads` table lists it and it is still on the Volume at the recorded size. A master COG that is on the Volume, is not in the table yet, and passes the checks is adopted: it is recorded and landed, never fetched again. The checks are a whole file, the current stack version, and the pixel size of its tier (`standard_res_m` for Standard, 10 m for Enhanced and the fire). A file that fails them is stacked again. A scene that fails is listed and left out of the ledger, and the task raises after every stage has landed what it could. Run the job again and only the failed scenes are fetched.
+`land/land_task.py` prints one progress line per step and per batch of 25 scenes. A file is held when the `downloads` table lists it and it is still on the Volume at the recorded size. A master COG that is on the Volume, is not in the table yet, and passes the checks is adopted: it is recorded and landed, never fetched again. The checks are a whole file, the current stack version, and the pixel size of its tier (`standard_res_m` for Standard, 10 m for Enhanced and the fire). A file that fails them is stacked again. A scene that fails is listed and left out of the ledger, and the task raises after every stage has landed what it could. Run the job again and only the failed scenes are fetched.

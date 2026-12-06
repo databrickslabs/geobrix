@@ -146,6 +146,14 @@ def test_the_override_example_is_committed_with_the_fevm_values_and_a_warehouse_
     assert v["warehouse_id"] == "<your warehouse id>"
 
 
+def test_serverless_auto_optimization_cannot_run_a_failed_task_again():
+    """max_retries: 0 does not stop Serverless auto-optimization retries (a failed land task ran twice): every task that runs on the
+    job's Serverless environment turns it off."""
+    on_serverless = [t["task_key"] for t in JOB["tasks"] if "environment_key" in t]
+    assert on_serverless == ["land", "genie", "validate"]
+    assert [t["task_key"] for t in JOB["tasks"] if t.get("disable_auto_optimization") is not True and "environment_key" in t] == []
+
+
 def test_no_job_task_retries_on_its_own():
     """A failed task stops the run: Serverless would otherwise run a failed task again."""
     assert [t["task_key"] for t in JOB["tasks"] if t.get("max_retries") != 0] == []
@@ -190,13 +198,13 @@ def test_register_runs_inside_the_dataset_function_that_calls_gbx_and_never_at_i
 
 
 @pytest.mark.parametrize(
-    "path", sorted(p.name for p in (LAKEFLOW / "transformations").glob("*.py")) + ["../land/land.py"]
+    "path", sorted(p.name for p in (LAKEFLOW / "transformations").glob("*.py")) + ["../land/land_task.py"]
 )
 def test_no_connect_incompatible_calls_in_pipeline_code(path):
     src = (LAKEFLOW / "transformations" / path).read_text()
     for banned in ("spark.conf.set", "sparkContext", ".rdd", "_jvm"):
         assert banned not in src, (path, banned)
-    if path != "../land/land.py":  # land checks the tables it writes; a pipeline file never does
+    if path != "../land/land_task.py":  # land checks the tables it writes; a pipeline file never does
         assert "tableExists" not in src, path
 
 

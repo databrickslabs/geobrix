@@ -353,3 +353,44 @@ def test_a_reported_part_that_was_never_listed_is_refused(
         W.write(
             spark, frame, str(tmp_path / "out"), W.WriteOptions(), caps=StaticCaps()
         )
+
+
+def test_a_failed_copy_fallback_leaves_no_partial_part_in_dest(
+    spark, frame, fixtures_dir, tmp_path, monkeypatch
+):
+    """A refused rename falls back to a copy; a copy that dies part way must not leave its partial part behind."""
+    _stand_in_spark(monkeypatch, fixtures_dir, parts=2)
+    dest = _old_folder(tmp_path)
+    before = _snapshot(dest)
+    real_copy, calls = shutil.copyfile, []
+
+    def refuse(src, dst):
+        raise OSError("rename refused")
+
+    def copy_then_die(src, dst):
+        real_copy(src, dst)
+        # only the publish copies land directly in dest; the patch copies stay in scratch
+        if os.path.dirname(dst) == str(dest):
+            calls.append(dst)
+            if len(calls) == 2:
+                raise KeyboardInterrupt()
+
+    monkeypatch.setattr(W.os, "replace", refuse)
+    monkeypatch.setattr(W.shutil, "copyfile", copy_then_die)
+    with pytest.raises(KeyboardInterrupt):
+        W.write(
+            spark, frame, str(dest), W.WriteOptions(mode="overwrite"), caps=StaticCaps()
+        )
+    assert len(calls) == 2 and _snapshot(dest) == before
+
+
+def test_overwrite_notes_how_many_parts_it_replaced(
+    spark, frame, fixtures_dir, tmp_path, monkeypatch
+):
+    _stand_in_spark(monkeypatch, fixtures_dir, parts=2)
+    dest = _old_folder(tmp_path)
+    old = len([p for p in os.listdir(dest) if p.endswith(".parquet")])
+    out = W.write(
+        spark, frame, str(dest), W.WriteOptions(mode="overwrite"), caps=StaticCaps()
+    )
+    assert any(f"replaced {old} " in n for n in out["notes"]), out["notes"]

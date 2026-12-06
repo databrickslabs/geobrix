@@ -682,11 +682,18 @@ def _publish_parts(patched_dir: str, results: Sequence[dict], dest: str) -> List
     try:
         for r in results:
             target = os.path.join(dest, r["name"])
-            _move(os.path.join(patched_dir, r["name"]), target)
+            # recorded before the move: a copy fallback that dies part way leaves a partial file to roll back
             moved.append(target)
-    except BaseException:
+            _move(os.path.join(patched_dir, r["name"]), target)
+    except BaseException as e:
         for target in moved:
             remove_quietly(target)
+        left = [t for t in moved if os.path.exists(t)]
+        if left:
+            e.add_note(
+                f"{len(left)} new part{'s' if len(left) != 1 else ''} could not be removed from {dest}, "
+                f"for example {os.path.basename(left[0])}. Fix: remove them before you read the folder"
+            )
         raise
     return moved
 
@@ -769,6 +776,10 @@ def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None
             f"could not remove {len(failed)} replaced file{'s' if len(failed) != 1 else ''}, for example "
             f"{', '.join(os.path.basename(p) for p in failed[:3])}; {path} now holds the new parts and these old ones, "
             "which would read back as duplicate rows. Fix: remove them and read the folder again"
+        )
+    if replace and options.mode == "overwrite":
+        notes.append(
+            f"replaced {len(replace)} Parquet file{'s' if len(replace) != 1 else ''} of the old folder"
         )
     if kept and options.mode == "overwrite":
         notes.append(

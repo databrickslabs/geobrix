@@ -114,7 +114,10 @@ def test_write_side(gpq, rec):
     rec("write_side_geo_types", list(g4326.geo_types))
     assert g4326.geo_bbox is not None and set(g4326.geo_types) <= {1}
     assert facts.chunks_of("geog")[0].geo_bbox is None and not facts.chunks_of("geog")[0].geo_types
-    assert facts.chunks_of("g4326")[0].stats_min is not None and "geo" not in facts.kv
+    # The plain min/max column statistics of a geometry column: written on DBR 18 and DBR 19, absent on Serverless
+    # environment 6 (measured). GeoBrix reads only the geospatial statistics, so this is recorded, not required.
+    rec("write_side_geometry_min_max", facts.chunks_of("g4326")[0].stats_min is not None)
+    assert "geo" not in facts.kv
 
 
 def test_write_side_crs_per_srid_and_iso_wkb(gpq):

@@ -65,3 +65,42 @@ def int64_ranges(path: str, column: str) -> list:
         hi = max(struct.unpack("<q", c.stats_max)[0] for c in chunks)
         out.append((lo, hi))
     return sorted(out)
+
+
+def row_groups(path: str, column: str) -> int:
+    """The number of row groups of the first part file under ``path`` (one column chunk per group)."""
+    return len(footer_facts(path).chunks_of(column))
+
+
+def wkb_rows(df, column: str = "g", order: str = "id") -> list:
+    """The ISO WKB bytes of ``column`` in ``order`` (None for NULL), through the product's ``st_asbinary``."""
+    return [None if r[0] is None else bytes(r[0]) for r in df.orderBy(order).selectExpr(f"st_asbinary(`{column}`)").collect()]
+
+
+def simple(df, column: str = "g") -> str:
+    return df.schema[column].dataType.simpleString()
+
+
+def first_line(e) -> str:
+    """The first non-empty line of an exception's text (a Py4J error opens with a banner line)."""
+    for line in str(e).splitlines():
+        if line.strip() and not line.strip().startswith("An error occurred while calling"):
+            return line.strip()[:300]
+    return type(e).__name__
+
+
+def condition_of(e):
+    """The error condition of a Spark exception (``getCondition()``; ``getErrorClass()`` on an older client), or None."""
+    for name in ("getCondition", "getErrorClass"):
+        try:
+            got = getattr(e, name)()
+        except Exception:  # not a Spark error, or no error info to ask
+            continue
+        if got:
+            return str(got)
+    return None
+
+
+def is_connect(spark) -> bool:
+    """True for a Spark Connect session (Serverless, and standard access mode): the class tells, never the version."""
+    return type(spark).__module__.startswith("pyspark.sql.connect")

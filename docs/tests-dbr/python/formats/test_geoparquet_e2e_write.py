@@ -25,14 +25,21 @@ TWO_ROWS = ("SELECT id, st_geomfromwkt(w, 27700) AS geometry FROM VALUES (1, 'PO
 
 
 @pytest.fixture(scope="module")
-def sources(gpq):
-    """The same two rows as a managed Delta table, a managed Iceberg v3 table and a path-based Delta table."""
+def sources(gpq, rec):
+    """The same two rows as a managed Delta table, a managed Iceberg v3 table and a path-based Delta table. A runtime
+    that cannot create the Iceberg v3 table (DBR 17.3) records why and leaves the Iceberg source out."""
     base = f"{gpq.catalog}.{gpq.schema}"
     gpq.spark.sql(f"CREATE OR REPLACE TABLE {base}.src_delta AS {TWO_ROWS}")
-    gpq.spark.sql(f"CREATE OR REPLACE TABLE {base}.src_ice USING ICEBERG TBLPROPERTIES ('format-version' = '3') AS {TWO_ROWS}")
     path = gpq.volume + "/delta/src"
     gpq.spark.sql(TWO_ROWS).write.format("delta").mode("overwrite").save(path)
-    return {"delta": f"{base}.src_delta", "iceberg": f"{base}.src_ice", "path": path}
+    out = {"delta": f"{base}.src_delta", "path": path}
+    try:
+        gpq.spark.sql(f"CREATE OR REPLACE TABLE {base}.src_ice USING ICEBERG TBLPROPERTIES ('format-version' = '3') AS {TWO_ROWS}")
+        out["iceberg"] = f"{base}.src_ice"
+        rec("iceberg_v3_source", "created", ok=True)
+    except Exception as e:  # recorded, not asserted: the runtime's own answer
+        rec("iceberg_v3_source", f"{type(e).__name__}: {str(e).splitlines()[0][:200]}", ok=False)
+    return out
 
 
 def _geo(out):

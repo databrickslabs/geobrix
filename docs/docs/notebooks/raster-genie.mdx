@@ -18,7 +18,7 @@ The example comes in two flavors. One is a **Lakeflow bundle** that runs the who
 ![Raster is ready for Genie and SQL warehouses: sources, master COGs, the FILE table, GeoBrix Unity Catalog functions and the Genie Agent](../../../resources/images/diagrams/raster-genie/raster-genie-architecture-light.png)
 
 :::note Minimum GeoBrix version
-Notebook 05 and the bundle use `gbx.uc.genie_surface`, which is new in GeoBrix 0.6.1. Notebooks 01 to 04 run on 0.6.0.
+Notebooks 04 to 06 and the bundle need GeoBrix 0.6.1 or newer. Notebook 05 and the bundle use `gbx.uc.genie_surface`, which is new in 0.6.1. Notebooks 01 to 03 run on 0.6.0.
 :::
 
 :::note Data sources
@@ -69,7 +69,7 @@ The agents carry the schema in their titles, `Texas raster (live) - <schema>` an
 
 ### Stage once, reuse the notebook Volume {#lf-staging}
 
-A first run that stages from nothing takes hours. It fetches about 360 Standard scenes and several hundred Enhanced scenes.
+A first run that stages from nothing takes hours. It fetches 364 Standard scenes and 392 Enhanced scenes. The first staging run of the notebook series took 6 h 31 min.
 
 To reuse the files the notebook series staged, set `raw_dir` to its folder. Land then adopts every master COG that is already on the Volume and passes its checks. It downloads nothing for them. It records them in the `downloads` table and lands them.
 
@@ -105,6 +105,27 @@ gbx:test:sdp --bundle raster_genie_lf --profile <profile> --wheel <path to the e
 ```
 
 Only one deploy at a time may target a schema. The pipeline needs its schema to exist. Land creates it, so on a fresh workspace where the pipeline deploys first, run `CREATE SCHEMA <catalog>.<schema>` once.
+
+### Results of a run {#lf-results}
+
+The run below adopted every master COG from the notebook Volume. It fetched none.
+
+| Task | Time | What it did |
+|---|---|---|
+| `land` | 60.6 min | Landed 953 rows in `rasters`: 536 Standard, 9 fire and 408 Enhanced |
+| `pipeline` | 7.1 min | Built the five materialized views |
+| `genie` | 6.2 min | Wrote the seven surface functions and seeded both agents |
+| `validate` | 0.9 min | Passed 8 of 8 checks |
+
+The tables hold these rows:
+
+- `aois`: 259
+- `wells`: 28,835, all in the Permian Basin box
+- `population_bg`: 3,495
+- `coverage`: 901
+- `index_summary`: 1,176
+
+See [Measured answers](../api/raster-in-genie#evidence) for the answer times and the judged results.
 
 ### Variables {#lf-variables}
 
@@ -181,11 +202,35 @@ The `tier` column of `rasters` says how a scene was chosen.
 
 The Enhanced run of notebook 03 also writes three tables:
 
-- `wells`: the RRC WellSHL layer, which holds 28,835 wells and not every well in Texas.
+- `wells`: the RRC WellSHL layer, which holds 28,835 wells, all in the Permian Basin box, and not every well in Texas.
 - `population_bg`: 2020 census block groups of the counties that meet a focus area.
 - `index_summary`: per scene, the mean and the 10th and 90th percentiles of NDVI, SAVI and NBR over the focus area. Percentiles are exact to 0.01.
 
 A re-run skips every file already held and adds no second row.
+
+### What staging holds {#staging}
+
+Notebooks 02 and 03 stage the tiers from Sentinel-2 L2A, 3DEP elevation and WorldCover land cover.
+
+| Tier | Scenes | Assets | Size of the assets |
+|---|---|---|---|
+| Standard, 2024, 20 m | 364 | 536, with elevation and land cover | 0.130 TB |
+| Enhanced, 2023 and 2024, 10 m | 392, none failed | 408 | 0.196 TB |
+
+- **Standard.** The scenes are the clearest of each MGRS tile in each quarter. The reference band is B11, with average downsampling. The scenes alone hold 0.125 TB, and the mean valid share is 99.8%.
+- **Enhanced.** The scenes are the clearest of each month in three focus areas: the High Plains, the Permian Basin and the Hill Country. The reference band is B04, and each scene is cloud-masked.
+- **Stacking on the driver.** Notebook 03 stacks the Enhanced scenes on the driver, with 4 threads and local copies of the band files. It stacks on the driver because a Serverless Python UDF is capped at 1 GB of memory and 1 GB of `/tmp`.
+- **Time.** The first staging run took 6 h 31 min. Every later run adopts the COGs already on the Volume.
+
+Notebook 03 also writes three context tables:
+
+- `wells` has 28,835 rows, all in the Permian Basin box.
+- `index_summary` has 1,176 rows.
+- `population_bg` has 256 block groups for the High Plains, which hold 343,797 people. The Permian Basin has 301 block groups and 419,385 people. The Hill Country has 1,444 block groups and 2,547,814 people. The bundle table has 3,495 rows.
+
+Notebook 04 prints the `coverage` table, with 901 rows, and draws the map below. The Standard footprints cover 86% of the Texas outline. The map shows 91 distinct footprints. Colour marks the Enhanced focus areas and the fire.
+
+![Raster coverage of Texas. Grey boxes are the Standard Sentinel-2 footprints. The High Plains, Hill Country and Permian Basin focus areas and the Smokehouse Creek fire are in colour. Dashed lines outline the focus areas, and the fire perimeter is red.](../../../resources/images/screenshots/raster-genie/rg-nb04-coverage-map.png)
 
 ### Windowed reads and burn severity in SQL {#burn-severity}
 
@@ -226,6 +271,31 @@ The headline questions are:
 
 `genie/run_questions.py` asks each question several times. It re-runs the agent's SQL on the warehouse, judges the rows against truth values from `genie/truths.json` and writes one row per run to `evidence.json`. Notebook 05 prints each answer, the first SQL statement and the time.
 
+### Evidence from the agents {#evidence}
+
+`gbx.uc.genie_surface` creates seven table functions. The live agent uses 54 of the 100 instructions Genie allows, and the precomputed agent uses 55. The first answer of each question in notebook 05, from the live agent, took 42 s (Q1), 57 s (Q2), 84 s (Q3) and 66 s (Q4).
+
+`genie/run_questions.py` asked each question of each agent three times in Agent mode. It re-ran the agent's SQL on the warehouse and judged the rows against `genie/truths.json`. All 30 runs were correct. The table shows the median time.
+
+| Question | Live agent | Precomputed agent |
+|---|---|---|
+| Q3: fire acres by severity class | 3 of 3 correct, 81.65 s | 3 of 3 correct, 27.58 s |
+| Q1: coverage of Hutchinson County | 3 of 3 correct, 40.5 s | 3 of 3 correct, 40.4 s |
+| Q5n: severity of Hutchinson County, a new area | 3 of 3 correct, 64.1 s | 3 of 3 correct, 109.7 s |
+| Q2: Lubbock cropland NDVI, 2024 against 2023 | 3 of 3 correct, 51.0 s | 3 of 3 correct, 54.2 s |
+| Q4: Permian wells near new bare ground on steep terrain | 3 of 3 correct, 62.2 s | 3 of 3 correct, 60.5 s |
+
+The saved table makes the precomputed agent about three times faster on Q3. It does not help Q5n. The saved table holds only the fire perimeter, so for a new area the precomputed agent computes the whole chain. Its three Q5n runs took 72 to 132 s.
+
+The values the answers are judged against:
+
+- **Q3.** 632,933 acres at low severity or worse. Notebook 01 gives 632,771 acres, within 0.03%.
+- **Q5n.** A mean offset dNBR of 0.027, and 3,391 acres at moderate-low severity or worse.
+- **Q2.** A change in mean NDVI of +0.0216.
+- **Q4.** 17 wells flagged. Of the 200 sampled wells, 50 are dropped because their 100 m buffer holds no valid pixel in one of the years. The other 150 are evaluated.
+
+See [Latency](../api/raster-in-genie#latency) for what one call costs.
+
 ### Extras {#extras}
 
 Notebook 06 builds two `LANGUAGE SQL` table functions from GeoBrix in the data schema:
@@ -233,7 +303,7 @@ Notebook 06 builds two `LANGUAGE SQL` table functions from GeoBrix in the data s
 - `burn_severity(fire_aoi, resolution)` is the notebook 01 severity chain as one function. The notebook compares it with the saved `burn_severity_summary`.
 - `coverage_for(aoi)` returns the rows of the `coverage` view for one area.
 
-It then times the same severity question on the live and the precomputed agent.
+It then times the same severity question on the live and the precomputed agent. The `burn_severity` function gives the same area per class as notebook 01. The precomputed answer took 24.75 s and the live answer 83.71 s, which is 3.4 times faster.
 
 ---
 
@@ -256,7 +326,7 @@ These numbers come from one run. Read them with these points in mind:
 
 - **Winter grass and brush.** The classes follow a table written for forest burns. A grass fire changes NBR far less than a forest fire, so most of this fire falls in the lower classes. The classes say more about relative severity than about absolute fuel loss.
 - **The offset.** The ring offset removes the background difference between scene pairs. It cannot say which pair is nearer the truth, and it is only as good as the ring is unburned.
-- **Overlapping tiles.** Where Sentinel-2 tiles overlap, the mosaic takes the mean of their dNBR. `gbx_rst_merge` alone applies a fixed order, and the last tile in that order wins. The notebook reads the perimeter once more with that rule and prints the difference. The low-or-worse total moves by +777 acres (+0.1%) under the mean. The unburned class moves by -1,489 acres (-0.4%).
+- **Overlapping tiles.** Where Sentinel-2 tiles overlap, the mosaic takes the mean of their dNBR. `gbx_rst_merge` alone applies a fixed order, and the last tile in that order wins. The notebook reads the perimeter once more with that rule and prints the difference. The low-or-worse total moves by +777 acres (+0.1%) under the mean, from 631,994 to 632,771 acres. The unburned class moves by -1,489 acres (-0.4%).
 - **Population coverage.** The population row of `coverage` shows a valid percent below 1%. WorldPop's constrained grid is nodata wherever nobody lives, so most pixels of a rural window hold no value.
 
 ---

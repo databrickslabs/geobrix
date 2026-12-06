@@ -102,6 +102,31 @@ The cold figure is one `raster_index_stats` call for the NDVI mean, maximum and 
 
 An agent answer takes longer than one call, because the agent runs several statements. The [Raster Genie example](../notebooks/raster-genie) prints the SQL and the time of each answer.
 
+## Measured answers {#evidence}
+
+The example asks each question of each agent three times in Agent mode. It re-runs the agent's SQL on the warehouse and judges the rows against values computed straight from the COGs. All 30 runs gave a correct answer. The table shows the median time of each question.
+
+| Question | Live agent | Precomputed agent |
+|---|---|---|
+| Q3: fire acres by severity class | 3 of 3 correct, 81.65 s | 3 of 3 correct, 27.58 s |
+| Q1: coverage of Hutchinson County | 3 of 3 correct, 40.5 s | 3 of 3 correct, 40.4 s |
+| Q5n: severity of Hutchinson County, a new area | 3 of 3 correct, 64.1 s | 3 of 3 correct, 109.7 s |
+| Q2: Lubbock cropland NDVI, 2024 against 2023 | 3 of 3 correct, 51.0 s | 3 of 3 correct, 54.2 s |
+| Q4: Permian wells near new bare ground on steep terrain | 3 of 3 correct, 62.2 s | 3 of 3 correct, 60.5 s |
+
+The precomputed agent reads a saved table for the fire, so it answers Q3 about three times faster. Notebook 06 times the same question once: 24.75 s against 83.71 s (3.4 times).
+
+The precomputed agent is slower on Q5n. The saved table holds only the fire perimeter, so for a new area the agent computes the whole severity chain, as the live agent does. Its three runs took 72 to 132 s. A saved table speeds up only the questions it holds.
+
+The first answer of each question in notebook 05, from the live agent, took 42 s (Q1), 57 s (Q2), 84 s (Q3) and 66 s (Q4).
+
+The values the answers are judged against:
+
+- **Q3.** 632,933 acres at low severity or worse. Notebook 01 gives 632,771 acres, within 0.03%.
+- **Q5n.** A mean offset dNBR of 0.027, and 3,391 acres at moderate-low severity or worse.
+- **Q2.** A change in mean NDVI of +0.0216.
+- **Q4.** 17 wells flagged. Of the 200 sampled wells, 50 are dropped because their 100 m buffer holds no valid pixel in one of the years. The other 150 are evaluated.
+
 ## Register only what a pipeline uses {#registration}
 
 `gbx.register(spark)` registers every function each time it runs. A pipeline that calls a few functions saves setup time with `register(spark, only=[...])`. See [Register only what the pipeline uses](../ingestion/lakeflow-sdp#register-only-what-the-pipeline-uses).

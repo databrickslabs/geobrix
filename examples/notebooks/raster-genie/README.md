@@ -26,7 +26,7 @@ The first notebook is a vertical slice on one event: the **2024 Smokehouse Creek
 - **Map and Genie** — the severity classes over an Esri basemap, then the same question asked of two Genie Agents in Agent mode, with the SQL each wrote and the time each took: the **live** agent writes the whole GeoBrix chain from the COGs, following the method its instructions teach; the **precomputed** agent reads the saved `burn_severity_summary` table for severity and writes the rest the same way.
 
 
-### 04 to 06 — Map, agent and extras
+### 04 to 06 — Map, agent and extras (GeoBrix 0.6.1 or newer)
 
 - **Coverage map** (04) — the `coverage` view per product, tier and area, and a static map of the Standard and Enhanced footprints over an Esri basemap.
 - **Genie Agent** (05) — `gbx.uc.genie_surface` writes seven table functions over `rasters`; the notebook seeds the live and the precomputed agent and asks the live agent the headline questions with the SQL and time of each answer.
@@ -58,7 +58,7 @@ Tables in `geospatial_catalog.raster_genie`: `aois` (the perimeter, the counties
 ## Prerequisites
 
 - **Serverless environment 6** (or Databricks Runtime 19), Python 3.12. The series needs no JAR.
-- **GeoBrix 0.6.0.** `config_nb` installs the env6 wheel from the v0.6.0 GitHub release: `https://github.com/databrickslabs/geobrix/releases/download/v0.6.0/geobrix-0.6.0+env6-py3-none-any.whl`. For other installs, see [Installation](https://databrickslabs.github.io/geobrix/docs/installation).
+- **GeoBrix.** Notebooks 01 to 03 run on GeoBrix 0.6.0. Notebooks 04 to 06 and the Lakeflow bundle need GeoBrix 0.6.1 or newer: notebook 05 and the bundle use `gbx.uc.genie_surface`, which is new in 0.6.1. `config_nb` installs the env6 wheel from a GitHub release. For other installs, see [Installation](https://databrickslabs.github.io/geobrix/docs/installation).
 - **The GeoBrix UC functions installed** in your catalog, if you want to query the `rasters` table from a SQL warehouse or Genie. The notebook itself calls the session functions.
 - **Unity Catalog.** `config_nb` creates the schema and a Volume named `data` under it (`CREATE ... IF NOT EXISTS`), so you need `CREATE SCHEMA` and `CREATE VOLUME` on the catalog. Edit `catalog_name` and `schema_name` to change them.
 - **The whole folder.** Open the series from a Git folder, or copy the `lakeflow/` folder next to the notebooks, so that `lakeflow/land/scenes.py` sits beside notebook 01: it imports `stack_scene` from `./lakeflow` and stops with a Fix if the file is missing.
@@ -69,6 +69,8 @@ Tables in `geospatial_catalog.raster_genie`: `aois` (the perimeter, the counties
 
 ## Run order
 
+Run notebooks 01 to 06 in order, then the bundle if you want it.
+
 1. Open `config_nb.ipynb`, check `catalog_name` / `schema_name`, and (optionally) set `GENIE_SPACE_ID` and `GENIE_SPACE_ID_PRECOMPUTED`.
 2. Run `01_smokehouse_creek.ipynb` top to bottom. It starts with `%run ./config_nb`.
 3. Run `02_statewide_standard.ipynb` to add the Standard tier for Texas. Set `QUARTERS` in `config_nb` (for example `("Q1",)`) to land one quarter first. A re-run skips the scenes listed in the `downloads` table and never repeats an `asset_id` in `rasters`. If you re-run notebook 01 and it rebuilds `rasters`, run notebook 02 again: it lands the Standard rows again from the files it already holds.
@@ -76,6 +78,7 @@ Tables in `geospatial_catalog.raster_genie`: `aois` (the perimeter, the counties
 5. Run `04_catalog_and_coverage_map.ipynb` for the coverage table and the map. It only reads.
 6. Run `05_genie_agent.ipynb` to generate the surface functions, seed the two agents and ask the headline questions. It needs the GeoBrix UC functions in the `geobrix_uc` schema and a SQL warehouse. Set `WAREHOUSE_ID` in its first cell to the id of your SQL warehouse, or leave it empty to use one you created. The notebook prints the warehouse name. Open the series from a Git folder so that `genie/` sits beside it.
 7. Run `06_extras.ipynb` to create `burn_severity` and `coverage_for` and to time the two agents.
+8. Optional: deploy the Lakeflow bundle in `lakeflow/` to run the whole flow as one job. Set `raw_dir` to the notebook Volume folder so that land adopts the master COGs the notebooks staged. It needs GeoBrix 0.6.1 or newer. See `lakeflow/README.md`.
 
 The first run downloads the national WorldPop file once (about 0.5 GB) and the Sentinel-2 windows (a few GB). Every step is guarded: files already on the Volume are not downloaded again and existing tables are not rewritten. A master COG without the current `GBX_STACK_VERSION` tag (written by an older `stack_scene`) is rebuilt, so master COGs written before the tag existed are rebuilt on the next full run. Set `FORCE_REBUILD = True` in the cell right after `%run ./config_nb` to rebuild everything.
 

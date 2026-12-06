@@ -89,6 +89,19 @@ def test_arcgis_counts_non_empty_geometry_collections_in_the_aggregate():
     assert "% 1000 = 7" in request and "st_xmin(`g`) IS NOT NULL" in request
 
 
+def test_arcgis_aggregate_takes_the_bound_of_a_geography_column_as_geometry():
+    """st_xmin takes GEOMETRY only (DATATYPE_MISMATCH on GEOGRAPHY, measured on DBR 18, DBR 19 and env6): the
+    non-empty-collection count casts a GEOGRAPHY column to GEOMETRY(srid) first, as the profile's own SQL does.
+    """
+    fields = [fi("g", "geography(4326)")]
+    request = aggregate_requests(fields, WriteOptions(profile="arcgis"), "1.1.0")
+    assert "st_xmin(CAST(`g` AS GEOMETRY(4326))) IS NOT NULL" in request["gc:g"]
+    assert "st_xmin(`g`)" not in request["gc:g"]
+    assert (
+        "st_asbinary(`g`)" in request["types:g"]
+    )  # the type code reads the bytes: valid on GEOGRAPHY as it is
+
+
 def test_arcgis_profile_plan():
     fields = [fi("id", "int"), fi("g", "geometry(27700)")]
     assert "types:g" in aggregate_requests(

@@ -228,7 +228,8 @@ def test_srid0_text_is_inlined_as_projjson():
         p.select[0][2]["geoparquet"]["crs"] == PJ_LCC
     )  # the text as given stays in the field metadata
     assert any(
-        "ST_INVALID_CRS_VALUE" in n and n.startswith("column g: ") for n in p.notes
+        "opens it as GEOMETRY(0), without the CRS" in n and n.startswith("column g: ")
+        for n in p.notes
     )
     with pytest.raises(GeoParquetError, match="holds 2 CRS texts"):
         plan(fields, {"crs_n:g": 2, "crs_v:g": PJ_LCC})
@@ -264,7 +265,7 @@ def test_srid0_policy():
     geo, logical, note = srid0_crs_policy(PJ_LCC)
     assert geo["type"] == "ProjectedCRS" and json.loads(logical) == geo
     assert note == ("SRID 0; the file holds the inline PROJJSON of its CRS text. Databricks' own Parquet reader "
-                    "refuses such a file (ST_INVALID_CRS_VALUE); gbx_geoparquet_read reads it")  # fmt: skip
+                    "opens it as GEOMETRY(0), without the CRS; gbx_geoparquet_read restores the CRS")  # fmt: skip
     geo, logical, note = srid0_crs_policy(PJ_LCC, "1.1.0")
     assert geo["type"] == "ProjectedCRS" and logical is None
     assert note == "SRID 0; the geo crs is the inline PROJJSON of its CRS text"

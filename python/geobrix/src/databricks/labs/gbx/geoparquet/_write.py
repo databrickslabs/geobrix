@@ -142,8 +142,10 @@ def srid0_crs_policy(
 
     - No CRS text: ``SRID:0`` and a null ``geo`` crs, no note.
     - A text with a PROJJSON form (``core.crs.crs_to_projjson``): the inline PROJJSON in the ``geo`` crs and, for 2.0,
-      in the logical crs too (GeoParquet 2.0: the two must agree). Databricks' own reader refuses such a file
-      (``ST_INVALID_CRS_VALUE``, measured); gbx_geoparquet_read reads it. A 1.1 file has no logical type.
+      in the logical crs too (GeoParquet 2.0: the two must agree). Databricks' own reader opens such a file as
+      GEOMETRY(0) and drops the CRS (measured on DBR 18, DBR 19 and Serverless environment 6; a file with this logical
+      crs and no Spark row metadata is refused with ``ST_INVALID_CRS_VALUE``); gbx_geoparquet_read restores the CRS.
+      A 1.1 file has no logical type.
     - A text with no PROJJSON form: ``SRID:0`` and a null ``geo`` crs, with a note.
 
     The caller keeps the text as given in the field metadata (Spark's row metadata) in every case; the reader uses
@@ -167,8 +169,8 @@ def srid0_crs_policy(
     if version != VERSION_20:
         return pj, None, "SRID 0; the geo crs is the inline PROJJSON of its CRS text"
     note = (
-        "SRID 0; the file holds the inline PROJJSON of its CRS text. Databricks' own Parquet reader refuses such a "
-        "file (ST_INVALID_CRS_VALUE); gbx_geoparquet_read reads it"
+        "SRID 0; the file holds the inline PROJJSON of its CRS text. Databricks' own Parquet reader opens it as "
+        "GEOMETRY(0), without the CRS; gbx_geoparquet_read restores the CRS"
     )
     return pj, json.dumps(pj, separators=(",", ":")), note
 
@@ -253,11 +255,21 @@ def _types_request(source: str) -> str:
     return f"collect_set({_sql.wkb_type_code(_sql.as_binary(source))})"
 
 
-def _non_empty_collections_request(source: str) -> str:
+def _bound_source(g) -> str:
+    """The SQL of ``g`` that a bound function (``st_xmin``) accepts: those take GEOMETRY only, so a GEOGRAPHY column
+    is cast to GEOMETRY(srid) first (the cast the arcgis profile writes the column with).
+    """
+    if g.kind == "GEOGRAPHY":
+        return _sql.cast(g.source, f"GEOMETRY({g.srid})")
+    return g.source
+
+
+def _non_empty_collections_request(source: str, bounded: Optional[str] = None) -> str:
     """Rows holding a non-empty GeometryCollection (ISO codes 7, 1007, 2007, 3007); an empty one is ignored like a
-    NULL (``st_xmin`` is NULL for an empty or NULL geometry)."""
+    NULL (``st_xmin`` is NULL for an empty or NULL geometry). ``bounded`` is ``source`` as a GEOMETRY for ``st_xmin``
+    (a GEOGRAPHY column cast); the type code reads the bytes of ``source`` itself."""
     code = _sql.wkb_type_code(_sql.as_binary(source))
-    return f"count_if(({code}) % 1000 = 7 AND {_sql.ST_BBOX[0]}({source}) IS NOT NULL)"
+    return f"count_if(({code}) % 1000 = 7 AND {_sql.ST_BBOX[0]}({bounded or source}) IS NOT NULL)"
 
 
 def aggregate_requests(fields, options, version) -> Dict[str, str]:
@@ -267,28 +279,23 @@ def aggregate_requests(fields, options, version) -> Dict[str, str]:
     req: Dict[str, str] = {}
     geos, _ = geo_fields(fields, options, {})
     if geos:
-        targets = [(g.name, g.carrier, g.source) for g in geos]
+        targets = [(g.name, g.carrier, g.source, _bound_source(g)) for g in geos]
     else:
         base = _wkb_base(fields, by_name)
         if base is None:
             return {}
         req[f"wkb_n:{base}"] = f"count(DISTINCT {quote(base + '_srid')})"
         req[f"wkb_v:{base}"] = f"first({quote(base + '_srid')}, true)"
-        targets = [
-            (
-                base,
-                _carrier(base, by_name, options),
-                f"{_sql.ST_GEOMFROMWKB}({quote(base)})",
-            )
-        ]
-    for name, carrier, source in targets:
+        source = f"{_sql.ST_GEOMFROMWKB}({quote(base)})"
+        targets = [(base, _carrier(base, by_name, options), source, source)]
+    for name, carrier, source, bounded in targets:
         if carrier:
             req[f"crs_n:{name}"] = f"count(DISTINCT {quote(carrier)})"
             req[f"crs_v:{name}"] = f"first({quote(carrier)}, true)"
         if needs_types:
             req[f"types:{name}"] = _types_request(source)
         if options.profile == "arcgis":
-            req[f"gc:{name}"] = _non_empty_collections_request(source)
+            req[f"gc:{name}"] = _non_empty_collections_request(source, bounded)
     return req
 
 

@@ -292,7 +292,9 @@ def test_q3_a_wrong_burned_total_fails_even_when_the_truth_is_a_class_figure():
     assert not ok and "burned=MISS" in why
     # the perimeter's own area is no headline either
     perim = "The perimeter is 632,771 acres, of which about 700,000 acres burned.\n"
-    assert not rq.check_q3(perim + "About 3,850 people live inside.\n" + TABLE, [], LIVE_SQL)[0]
+    assert not rq.check_q3(
+        perim + "About 3,850 people live inside.\n" + TABLE, [], LIVE_SQL
+    )[0]
 
 
 def test_q3_the_headline_is_the_first_burned_total_not_a_class_or_perimeter_figure():
@@ -307,7 +309,9 @@ def test_q3_the_headline_is_the_first_burned_total_not_a_class_or_perimeter_figu
         for n, a in rq.GROUND_TRUTH["acres"].items()
     ] + [{"people": 3849}]
     assert not rq.check_q3(right, rows, LIVE_SQL)[0]
-    rows_ok = [{**r, "low_or_worse_acres": 631994} if "severity" in r else r for r in rows]
+    rows_ok = [
+        {**r, "low_or_worse_acres": 631994} if "severity" in r else r for r in rows
+    ]
     wrong_text = HEAD.replace("632,000", "700,000") + TABLE
     assert rq.check_q3(wrong_text, rows_ok, LIVE_SQL)[0]
 
@@ -1057,15 +1061,11 @@ def test_q4_judges_the_steep_half_when_the_truth_has_no_steep_well(tmp_path):
     ok, why = rq.check_q4("done", plain, [Q4_SQL])
     assert not ok and "steep_flags=MISS" in why
     # the right answer passes: every flag false, or the text says none is steep
-    assert rq.check_q4(
-        "done", [{**r, "steep": "false"} for r in plain], [Q4_SQL]
-    )[0]
-    assert rq.check_q4(
-        "None of these wells is on steep terrain.", plain, [Q4_SQL]
-    )[0]
-    assert not rq.check_q4(
-        "All of these wells are on steep terrain.", plain, [Q4_SQL]
-    )[0]
+    assert rq.check_q4("done", [{**r, "steep": "false"} for r in plain], [Q4_SQL])[0]
+    assert rq.check_q4("None of these wells is on steep terrain.", plain, [Q4_SQL])[0]
+    assert not rq.check_q4("All of these wells are on steep terrain.", plain, [Q4_SQL])[
+        0
+    ]
 
 
 def test_q4_without_flags_needs_the_steep_count_in_the_text(tmp_path):

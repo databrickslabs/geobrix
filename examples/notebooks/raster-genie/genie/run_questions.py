@@ -483,7 +483,9 @@ def burned_text_values(text: str) -> list[float]:
         for m in re.finditer(pat, text):
             line_start = text.rfind("\n", 0, m.start(1)) + 1
             before = text[max(line_start, m.start(1) - 60) : m.start(1)]
-            before = before[max((b.end() for b in _SENTENCE_END.finditer(before)), default=0) :]
+            before = before[
+                max((b.end() for b in _SENTENCE_END.finditer(before)), default=0) :
+            ]
             span = text[m.start() : m.start(1)]
             if _num(m.group(1)) is not None and not _NOT_TOTAL.search(before + span):
                 found.setdefault(m.start(1), _num(m.group(1)))
@@ -846,9 +848,7 @@ def first_stated_mean(text: str) -> float | None:
         r"(?i)(?:mean|average)[^\n|]{0,80}?(-?\d+\.\d{2,4})(?!\d)", text
     ):
         line_start = text.rfind("\n", 0, m.start()) + 1
-        window = text[
-            max(line_start, m.start() - 30) : min(m.start(1), m.start() + 45)
-        ]
+        window = text[max(line_start, m.start() - 30) : min(m.start(1), m.start() + 45)]
         if not _NOT_HEADLINE_MEAN.search(window) and _num(m.group(1)) is not None:
             return _num(m.group(1))
     return None
@@ -879,7 +879,9 @@ def check_q5n(
             ):
                 means.append(_num(v))
     means = [v for v in means if v is not None]
-    if not means:  # no re-run mean column: the headline is the first mean the answer states
+    if (
+        not means
+    ):  # no re-run mean column: the headline is the first mean the answer states
         first = first_stated_mean(answer_text)
         means = [] if first is None else [first]
     acres = mod_low_or_worse_acres(answer_text, rows)

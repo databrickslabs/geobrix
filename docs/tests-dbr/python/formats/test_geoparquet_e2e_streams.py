@@ -196,12 +196,19 @@ def test_a_pipeline_table_can_return_the_stream_read(gpq, rec):
             time.sleep(20)
         events = w.api_client.do("GET", f"/api/2.0/pipelines/{pipeline_id}/events", query={"max_results": 25}).get("events", [])
         errors = [e.get("message", "") for e in events if e.get("level") == "ERROR"][:3]
+        # the cause sits in each error event's exceptions: keep the class and the first lines of each message
+        causes = [
+            f"{x.get('class_name', '')}: {(x.get('message') or '')[:600]}"
+            for e in events
+            if e.get("level") == "ERROR"
+            for x in (e.get("error") or {}).get("exceptions", [])
+        ][:6]
         table = f"{gpq.catalog}.{gpq.schema}.roads_stream"
         ok = state == "COMPLETED"
         rows = gpq.spark.table(table).count() if ok else None
-        rec("h24_pipeline", {"state": state, "rows": rows, "errors": errors,
+        rec("h24_pipeline", {"state": state, "rows": rows, "errors": errors, "causes": causes,
                              "type": simple(gpq.spark.table(table)) if ok else None}, ok=ok and rows == 12)  # fmt: skip
-        assert state == "COMPLETED", (state, errors)
+        assert state == "COMPLETED", (state, errors, causes)
         assert rows == 12 and simple(gpq.spark.table(table)) == "geometry(27700)"
     finally:
         w.api_client.do("DELETE", f"/api/2.0/pipelines/{pipeline_id}")

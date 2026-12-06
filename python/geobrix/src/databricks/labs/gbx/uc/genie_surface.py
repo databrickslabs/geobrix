@@ -17,6 +17,7 @@ Importing this module pulls in no pyspark.
 
 from __future__ import annotations
 
+import re
 from typing import List, Mapping, Optional, Sequence, Tuple
 
 from databricks.labs.gbx.uc import ddl
@@ -594,14 +595,21 @@ def _fn_change(f: _Fn):
             f"              THEN try_element_at({f.q}gbx_rst_median(s.ti), 1) END AS med\n"
             f"  FROM (SELECT t.asset_id, {f.index_tile('t')} AS ti FROM sel_{w} t) s\n),\n"
             f"v{w} AS (\n"
-            f"  SELECT {f.scaled(_value('lower(trim(stat))'), 'lower(trim(stat))')} AS v FROM p{w}\n),\n"
+            f"  SELECT asset_id, {f.scaled(_value('lower(trim(stat))'), 'lower(trim(stat))')} AS v FROM p{w}\n),\n"
             f"g{w} AS (SELECT count(v) AS assets, avg(v) AS value FROM v{w})"
         )
+
+    # the assets of both windows, each counted once: a window inside the other shares its assets
+    distinct = (
+        "u AS (SELECT count(DISTINCT asset_id) AS assets FROM (\n"
+        "  SELECT asset_id FROM va WHERE v IS NOT NULL\n"
+        "  UNION ALL SELECT asset_id FROM vb WHERE v IS NOT NULL))"
+    )
 
     final = (
         "SELECT 'a' AS period, assets, value FROM ga\n"
         "UNION ALL SELECT 'b', assets, value FROM gb\n"
-        "UNION ALL SELECT 'change', ga.assets + gb.assets, gb.value - ga.value FROM ga CROSS JOIN gb"
+        "UNION ALL SELECT 'change', u.assets, gb.value - ga.value FROM ga CROSS JOIN gb CROSS JOIN u"
     )
     return (
         (
@@ -624,14 +632,14 @@ def _fn_change(f: _Fn):
             "b for the window date_from_b to date_to_b, and change for b minus a.",
             [
                 "Each row of a and b is the mean over the assets of the window of one statistic of the index, "
-                "and assets counts them. The change row counts the assets of both windows.",
+                "and assets counts them. The change row counts the distinct assets of both windows.",
                 _vocab_index(f.index_bands, f.scale),
                 f"stat is one of {', '.join(STATS)}.",
             ],
             ["'2024-04-01'", "'2024-06-30'", "'ndvi'", "'avg'"],
             f.name,
         ),
-        _with(chk, sa, sb, window("a"), window("b"), final=final),
+        _with(chk, sa, sb, window("a"), window("b"), distinct, final=final),
     )
 
 
@@ -749,6 +757,13 @@ def genie_surface(
             f"index_bands must map each of {', '.join(INDICES)} to two band names (got {dict(index_bands)!r}). "
             "Fix: pass one (band, band) pair for each index."
         )
+    for pair in index_bands.values():
+        for b in pair:
+            if not isinstance(b, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", b):
+                raise ValueError(
+                    f"band name {b!r} in index_bands may hold only letters, digits, underscores, dots and hyphens. "
+                    "Fix: pass the band names as the source table lists them, such as B04 or nir08."
+                )
     cols = {
         "file": file_col,
         "footprint": footprint_col,

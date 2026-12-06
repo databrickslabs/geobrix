@@ -1,15 +1,9 @@
 import datetime
-import os
 import re
-import sys
 
 import pytest
 
 from databricks.labs.gbx.uc import genie_surface as gs
-
-os.environ.setdefault(
-    "PYSPARK_PYTHON", sys.executable
-)  # local Python workers match the driver
 
 SRC, SCH, UC = (
     "geospatial_catalog.raster_genie.rasters",
@@ -225,7 +219,12 @@ _VALID = {
 
 @pytest.fixture(scope="module")
 def empty_surface(spark):
-    """The seven bodies, runnable in local Spark: the UC functions are Python stubs and the source is an empty view."""
+    """The seven bodies, runnable in local Spark: the UC functions are Python stubs and the source is an empty view.
+
+    They run in a session of their own (`newSession`), so the stubs, the views and the session variables the bodies need
+    are gone with it and never reach the other modules that share the `spark` fixture.
+    """
+    spark = spark.newSession()
     from pyspark.sql.types import (
         ArrayType,
         BooleanType,
@@ -342,6 +341,38 @@ def empty_surface(spark):
         return spark.sql(body).collect()
 
     return run
+
+
+@pytest.mark.parametrize(
+    "band", ["B04') OR true OR ('", "B 04", "B04'", "", "a;b", "B04\n"]
+)
+def test_a_band_name_that_is_not_a_plain_name_is_refused(band):
+    pairs = {
+        "ndvi": (band, "B08"),
+        "nbr": ("B08", "B12"),
+        "savi": ("B04", "B08"),
+        "ndwi": ("B03", "B08"),
+    }
+    with pytest.raises(ValueError, match="band name.*Fix:"):
+        ddl(index_bands=pairs)
+    pairs["ndvi"] = ("B04", band)
+    with pytest.raises(ValueError, match="band name.*Fix:"):
+        ddl(index_bands=pairs)
+
+
+def test_plain_band_names_are_accepted():
+    pairs = {i: ("nir08", "swir16") for i in gs.INDICES}
+    assert "array_position(r.`bands`, 'nir08')" in " ".join(ddl(index_bands=pairs))
+
+
+def test_the_runnable_surface_leaves_the_shared_session_clean(spark, empty_surface):
+    empty_surface(
+        "raster_stats"
+    )  # declares the parameters as session variables, registers the stubs
+    assert not spark.catalog.tableExists("rasters_empty")
+    for name in ("tier", "gbx_rst_ndvi(1, 2, 3)", "try_to_date('2024-01-01')"):
+        with pytest.raises(Exception):
+            spark.sql(f"SELECT {name}").collect()
 
 
 @pytest.mark.parametrize("fn", ["raster_" + f for f in gs.FUNCTIONS])
@@ -504,3 +535,6 @@ def test_the_scaled_change_agrees_with_reflectance_in_spark(empty_surface):
         and got["b"] == pytest.approx(0.45)
         and got["change"] == pytest.approx(0)
     )
+    # both windows hold the same one asset: the change row counts it once
+    assets = {r["period"]: r["assets"] for r in rows}
+    assert assets == {"a": 1, "b": 1, "change": 1}

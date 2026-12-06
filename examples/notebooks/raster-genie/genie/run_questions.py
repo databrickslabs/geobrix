@@ -30,10 +30,10 @@ found anywhere in the text:
 
 - Q3 (the fire): the low-or-worse acres, stated by the agent (a `low_or_worse_acres` column or row,
   or in the answer; the classes are never summed here), EVERY one of the five class acres read from its own
-  label or row, and the people inside the perimeter (`GROUND_TRUTH`). A class is right within 1% of the
-  perimeter, not of the class: High is a few dozen acres, about 0.005% of the perimeter and 7
-  pixels at 80 m, so a few pixels there are below the precision of an 80 m read. Burned total and
-  people are right within 1% of their own value.
+  label or row, and the people inside the perimeter (`GROUND_TRUTH`). A class is right within 5% of its own
+  acres or four 80 m pixels, whichever is larger: High is a few dozen acres, about 7 pixels at 80 m, so a
+  few pixels there are below the precision of an 80 m read. Burned total and people are right within 1% of
+  their own value.
 - Q1 (Hutchinson): the product, tier, resolution, dates and asset count of the `coverage` rows
   (`COVERAGE_TRUTH`, read from the view by `truths.py`), no product the county does not hold, and, when the
   county holds no elevation, an explicit denial of it in every sentence of the answer that mentions it (when it
@@ -202,6 +202,8 @@ def _need(truth: dict, key: str) -> dict:
 MEAN_TOLERANCE = 0.002
 ACRES_REL_TOLERANCE = 0.02
 ACRES_PIXEL_TOLERANCE = 2 * 80 * 80 / 4046.8564224
+#: Q3: each class's acres within this share of its own value (or four 80 m pixels, whichever is larger).
+CLASS_REL_TOLERANCE = 0.05
 #: Q2: each season's mean NDVI within this of the truth.
 NDVI_TOLERANCE = 0.01
 #: Q4: the least Jaccard index of the listed wells against the truth's.
@@ -478,16 +480,17 @@ def check_q3(
     chain_required: bool = True,
     space_spec=None,
 ) -> tuple[bool, str]:
-    """Q3 is correct when the burned total (low or worse), EVERY class acres, each read from its own label or
-    row, and the people count are right; with `chain_required` (the live space) the SQL must also be the
+    """Q3 is correct when the burned total (low or worse), EVERY class acres (each within 5% of its own value or four
+    80 m pixels), each read from its own label or row, and the people count are right; with `chain_required` (the live space) the SQL must also be the
     live chain and read nothing outside the live tables."""
     gt = _need(GROUND_TRUTH, "Q3")
     classes = {**class_acres_from_text(answer_text), **class_acres_from_rows(rows)}
-    tol = 0.01 * gt["perimeter"]
     wrong = [
         n
         for n in CLASS_NAMES
-        if n not in classes or abs(classes[n] - gt["acres"][n]) > tol
+        if n not in classes
+        or abs(classes[n] - gt["acres"][n])
+        > max(CLASS_REL_TOLERANCE * gt["acres"][n], 2 * ACRES_PIXEL_TOLERANCE)
     ]
     burned = any(
         _within(v, gt["low_or_worse"]) for v in burned_total_values(answer_text, rows)
@@ -538,6 +541,13 @@ _DENIAL = re.compile(
     rf"|\b{_ELEV}\b(?:\s+(?:data|product|layer|coverage))?\s+(?:is|are)\s+(?:not|n't)\b"
     rf"|\b{_ELEV}\b[^.,\n;]{{0,40}}\b(?:not held|not available|not included|none|absent|missing|unavailable)\b"
 )
+#: A denial about a missing date (`no acquisition date`), not about the elevation itself.
+_DATE_OBJECT = re.compile(
+    r"\b(?:no|without|lacks?|lacking|missing)\s+(?:an?\s+)?(?:acquisition\s+)?(?:dates?|time ?stamps?)\b"
+    r"|(?<!any )(?<!every )(?<!each )(?<!a given )\b(?:dates?|time ?stamps?)\s+(?:is|are)\s+(?:not|missing|unavailable)\b"
+)
+#: A denial of a comparison (`nothing finer than 30 m`), not of the elevation held.
+_FINER_THAN = re.compile(r"\b(?:finer|higher[- ]resolution|better resolution)\s+than\b")
 _ELEVATION_WORD = re.compile(r"\b(?:elevation|dem|terrain)\b")
 _ELEVATION_PRODUCT = re.compile(
     r"(?i)elev|dem|dtm|dsm|terrain|height|srtm|copernicus.?dem"
@@ -607,10 +617,8 @@ def _says_no_elevation(answer_text: str, held_res: list[float] | None = None) ->
                             abs(f - h) <= 0.05 * h for f in figures for h in held_res
                         )
                     )
-                    or re.search(
-                        r"\b(?:finer|higher[- ]resolution|better resolution)\b", span
-                    )
-                    or re.search(r"\b(?:dates?|acquisition|time ?stamps?)\b", span)
+                    or _FINER_THAN.search(span)
+                    or _DATE_OBJECT.search(span)
                 ):
                     continue
             return True
@@ -1072,6 +1080,23 @@ _NONE_FOUND = re.compile(
 )
 
 
+_NONE_STEEP = re.compile(
+    r"(?i)\b(?:no|none|zero|0)\b[^.\n]{0,60}\bsteep\b|\bsteep\b[^.\n]{0,40}\b(?:none|zero|0)\b"
+    r"|\b(?:is|are|was|were) not (?:on |in )?(?:a |any )?steep\b|\bnot (?:on )?steep\b"
+)
+
+
+def _states_steep_count(text: str, n: int) -> bool:
+    """The answer states how many wells are steep: `n` as a whole number within 40 characters of `steep`, or for
+    `n` = 0 a sentence saying none is steep."""
+    if n == 0:
+        return bool(_NONE_STEEP.search(text))
+    num = rf"(?<![\d.,]){n}(?![\d.,%])"
+    return bool(
+        re.search(rf"{num}[^.\n]{{0,40}}\bsteep|\bsteep[^.\n]{{0,40}}{num}", text, re.I)
+    )
+
+
 def check_q4(
     answer_text: str,
     rows: list[dict],
@@ -1083,7 +1108,8 @@ def check_q4(
     """Q4 is correct when the wells the agent lists match `Q4_TRUTH`: the Jaccard index of its set and the truth's
     top 50 (wells with new bare ground, most first; ties at the cut-off interchangeable) is at least 0.9, or, when
     the agent lists only steep wells, of its set and the truth's top 50 steep ones; and its steep flag agrees for 90%
-    or more of the wells both lists hold. Both lists are in the verdict, with the wells the truth dropped (no pixel
+    or more of the wells both lists hold; an answer with no steep flag must state the truth's steep count (none, when the
+    truth has no steep well). Both lists are in the verdict, with the wells the truth dropped (no pixel
     in a buffer) and the share flagged. `executed` says the agent's SQL was re-run and every statement succeeded (an
     empty result is then a real "none found"; a failed re-run is not). When the truth flags NO well, an answer that
     lists none (an executed empty result, or text saying none were found) is correct and one that lists wells is not.
@@ -1133,7 +1159,13 @@ def check_q4(
     set_ok = j_all >= WELL_JACCARD_MIN or (
         j_steep is not None and j_steep >= WELL_JACCARD_MIN
     )
-    steep_ok = steep_only or agree is None or agree >= WELL_JACCARD_MIN
+    if flags:
+        # the agent flags its wells: the flags must agree with the truth's (a flag set that shares no well with the
+        # truth proves nothing)
+        steep_ok = agree is not None and agree >= WELL_JACCARD_MIN
+    else:
+        # no steep flag: the text must state the truth's steep count (the question asks which wells are steep)
+        steep_ok = _states_steep_count(answer_text, sum(steep_of.values()))
     reads, reads_why = reads_ok(sql, (space_spec or DEFAULT_SPEC).TABLES)
     ok = set_ok and steep_ok and (reads or not chain_required)
     truth_list = [a for a, _ in ranked[:WELL_LIMIT]]

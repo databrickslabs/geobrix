@@ -159,9 +159,15 @@ def test_people_must_be_near_the_word_people():
     assert not rq.check_q3(answer, [], LIVE_SQL)[0]
 
 
-def test_a_miss_on_high_alone_is_accepted_within_one_percent_of_the_perimeter():
-    assert rq.check_q3(HEAD + TABLE.replace("48.0", "90.0"), [], LIVE_SQL)[0]
-    assert not rq.check_q3(HEAD + TABLE.replace("48.0", "20000.0"), [], LIVE_SQL)[0]
+def test_every_class_is_judged_against_its_own_acres():
+    # High is 48 acres: a few pixels off passes, 90 or 10,000 does not (it was lost inside 1% of the perimeter)
+    assert rq.check_q3(HEAD + TABLE.replace("48.0", "52.0"), [], LIVE_SQL)[0]
+    for far in ("90.0", "10000.0", "0.0"):
+        ok, why = rq.check_q3(HEAD + TABLE.replace("48.0", far), [], LIVE_SQL)
+        assert not ok and "classes=MISS High" in why, far
+    # Moderate-high is 2,377: 4% off passes, 20% off does not
+    assert rq.check_q3(HEAD + TABLE.replace("2377.0", "2470.0"), [], LIVE_SQL)[0]
+    assert not rq.check_q3(HEAD + TABLE.replace("2377.0", "2850.0"), [], LIVE_SQL)[0]
 
 
 def test_a_table_lookup_fails_the_live_gate_and_passes_the_numbers_only_gate():
@@ -956,6 +962,50 @@ def test_q4_reads_api_numbers_in_any_punctuation_and_from_text():
     assert rq.check_q4("", digits, [Q4_SQL])[0]
 
 
+def _steep_truth(tmp_path, steep_wells):
+    """Truths whose flagged wells 1..60 are steep only for the ns in `steep_wells`."""
+    wells = [
+        {**w, "steep": int(w["api"][-5:]) in steep_wells}
+        for w in FIXTURE_TRUTHS["q4"]["wells"]
+    ]
+    f = tmp_path / "steep.json"
+    f.write_text(
+        json.dumps({**FIXTURE_TRUTHS, "q4": {**FIXTURE_TRUTHS["q4"], "wells": wells}})
+    )
+    rq.load_truths(f)
+
+
+def test_q4_judges_the_steep_half_when_the_truth_has_no_steep_well(tmp_path):
+    _steep_truth(tmp_path, set())
+    plain = [{"api": f"42-000-{n:05d}"} for n in range(1, 51)]
+    # calling every well steep when none is fails, whether by flag or by slope
+    all_steep = [{**r, "steep": "true"} for r in plain]
+    ok, why = rq.check_q4("done", all_steep, [Q4_SQL])
+    assert not ok and "steep_flags=MISS" in why
+    assert not rq.check_q4("done", _rows4(range(1, 51), steep_upto=50), [Q4_SQL])[0]
+    # no steep statement at all fails: the question asks which wells are steep
+    ok, why = rq.check_q4("done", plain, [Q4_SQL])
+    assert not ok and "steep_flags=MISS" in why
+    # the right answer passes: every flag false, or the text says none is steep
+    assert rq.check_q4(
+        "done", [{**r, "steep": "false"} for r in plain], [Q4_SQL]
+    )[0]
+    assert rq.check_q4(
+        "None of these wells is on steep terrain.", plain, [Q4_SQL]
+    )[0]
+    assert not rq.check_q4(
+        "All of these wells are on steep terrain.", plain, [Q4_SQL]
+    )[0]
+
+
+def test_q4_without_flags_needs_the_steep_count_in_the_text(tmp_path):
+    _steep_truth(tmp_path, set(range(1, 21)))
+    plain = [{"api": f"42-000-{n:05d}"} for n in range(1, 51)]
+    assert not rq.check_q4("done", plain, [Q4_SQL])[0]
+    assert not rq.check_q4("None of them is steep.", plain, [Q4_SQL])[0]
+    assert rq.check_q4("20 of the wells are on steep terrain.", plain, [Q4_SQL])[0]
+
+
 def test_q4_accepts_a_list_of_only_the_steep_wells():
     only_steep = _rows4(range(1, 21))
     ok, why = rq.check_q4("done", only_steep, [Q4_SQL])
@@ -1259,6 +1309,8 @@ def test_q1_denying_another_resolution_or_a_date_is_not_denying_the_elevation_he
         "Its only elevation is 30 m Standard, with no 10 m elevation held.",
         "Elevation: 30 m, 2 assets. The table holds no acquisition date for elevation.",
         "Standard tier: 2 assets at about 30.9 m. Enhanced 10 m elevation is not listed for this county.",
+        "Elevation is 30 m. Elevation finer than 30 m is not held.",
+        "Elevation is 30 m. No date is recorded for elevation.",
     ):
         ok, why = rq.check_q1(_Q1_HELD + fine, rows, Q1_SQL)
         assert ok, (fine, why)
@@ -1268,6 +1320,9 @@ def test_q1_denying_another_resolution_or_a_date_is_not_denying_the_elevation_he
         "We hold no elevation at 30 m.",
         "Elevation at about 30 m. We do not hold any elevation data for this county.",
         "Elevation is 30 m. Elevation is not held, unlike the 10 m imagery.",
+        "Elevation at 30 m for any date is not held.",
+        "Elevation at 30 m or finer is not held.",
+        "The 30 m DEM is held. Elevation at any date is not held.",
     ):
         assert not rq.check_q1(_Q1_HELD + bad, rows, Q1_SQL)[0], bad
 

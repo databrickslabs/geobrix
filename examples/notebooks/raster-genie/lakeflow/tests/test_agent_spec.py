@@ -562,7 +562,17 @@ def test_the_title_is_the_variants_unless_one_is_given(monkeypatch):
     seed_agent.main(base + ["--variant", "precomputed"], client=object())
     seed_agent.main(base + ["--title", "Texas raster (live)"], client=object())
     assert seen == [seed_agent.TITLES["precomputed"], "Texas raster (live)"]
-    assert "Smokehouse Creek (live)" in seed_agent.TITLES["live"]
+    # the defaults are the titles notebooks 05 and 06 seed, so the script updates the series' agents
+    for nb in ("05_genie_agent", "06_extras"):
+        cells = json.loads((Path(__file__).resolve().parents[2] / f"{nb}.ipynb").read_text())["cells"]
+        line = next(
+            ln
+            for c in cells
+            if c["cell_type"] == "code"
+            for ln in "".join(c["source"]).splitlines()
+            if ln.startswith("TITLES = ")
+        )
+        assert line == f"TITLES = {seed_agent.TITLES!r}".replace("'", '"'), nb
 
 
 # --- cost: one read for an area, a clip for each well or block group ----------------------------------------------------

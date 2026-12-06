@@ -7,7 +7,7 @@
 Without `--space-id` the space with the variant's title under the parent folder is updated in place, or a new
 one is created when there is none; with it that space is updated (its serialized space and title are replaced
 by the ones built from `agent_spec`). `--title` names the space; without it the title of the variant is
-used. `--variant live` (the default)
+used (`Texas raster (live)` or `Texas raster (precomputed)`, the titles notebooks 05 and 06 seed). `--variant live` (the default)
 builds the space that computes every answer from the COGs; `--variant precomputed` builds the one
 that also holds the saved severity table. `--dry-run` prints the instruction counts and touches
 nothing. `--catalog`, `--schema` and `--uc-schema` name where the tables and the GeoBrix
@@ -31,8 +31,8 @@ from databricks.labs.gbx.genie.space import (  # noqa: E402
 )
 
 TITLES = {
-    "live": "raster-genie — Smokehouse Creek (live)",
-    "precomputed": "raster-genie — Smokehouse Creek (precomputed)",
+    "live": "Texas raster (live)",
+    "precomputed": "Texas raster (precomputed)",
 }
 SPACES_PATH = "/api/2.0/genie/spaces"
 

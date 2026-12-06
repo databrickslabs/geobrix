@@ -70,3 +70,7 @@ def wkb_type_code(wkb: str) -> str:
     ``st_asbinary`` writes it: its bytes 2-3 read little-endian. NULL for a NULL geometry.
     """
     return f"CAST(conv(concat(hex(substring({wkb}, 3, 1)), hex(substring({wkb}, 2, 1))), 16, 10) AS INT)"
+
+
+# The evaluator's Fix for invalid rows. st_makevalid is absent on DBR 18 and 17.3, so the Fix names the GeoBrix function.
+MAKEVALID_FIX = "Run gbx_st_makevalid after load"

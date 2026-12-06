@@ -1,12 +1,42 @@
 ---
 title: New in 0.6.1
 sidebar_label: New
-description: What GeoBrix 0.6.1 adds — an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
+description: What GeoBrix 0.6.1 adds — a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
 ---
 
 # New in 0.6.1
 
-GeoBrix 0.6.1 adds grid helpers for rasters, downloaders for crop and climate data and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
+GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions, grid helpers for rasters, downloaders for crop and climate data and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
+
+## GeoParquet {#geoparquet}
+
+- **[`gbx_geoparquet_read`](../../readers/geoparquet.mdx) reads GeoParquet 1.0, 1.1 and 2.0 into `GEOMETRY` columns.**
+  - It also reads Parquet files with the `GEOMETRY` or `GEOGRAPHY` type, so the `st_*` functions work at once.
+  - It opens files that Spark refuses alone: a PROJJSON, WKT2 or empty CRS.
+  - `to_crs` [transforms on load](../../readers/geoparquet.mdx#transform-on-load). `source_crs` sets the CRS of a file whose own is empty or wrong.
+  - `stream=True` returns an Auto Loader stream. See [GeoParquet folders](../../ingestion/auto-loader.mdx#geoparquet-folders).
+- **[`gbx_geoparquet_evaluate`](../../api/geoparquet-functions.mdx#gbx_geoparquet_evaluate) reports on a folder before you load it.**
+  - It reads footers only. Each finding names a fix, and the last row is a verdict: `NATIVE`, `GEOBRIX` or `FAIL`.
+  - `target="arcgis"` adds the checks for opening the files in ArcGIS.
+  - See [Evaluate before you load](../../readers/geoparquet.mdx#evaluate-before-you-load).
+- **[`gbx_geoparquet_write`](../../writers/geoparquet.mdx) writes a table or a DataFrame as GeoParquet part files.**
+  - The default is GeoParquet 2.0, with the `geo` key and a bbox covering column. `version="1.1"` writes WKB for tools that read only 1.x.
+  - `profile="arcgis"` writes [ArcGIS-compatible files](../../writers/geoparquet.mdx#arcgis-compatible-files).
+  - `version_as_of` and `timestamp_as_of` write an earlier version of a Delta table.
+  - `sort_col` writes [files sorted by a grid cell](../../writers/geoparquet.mdx#files-sorted-by-a-grid-cell), so readers skip more files.
+  - The output path is a Volume or a local folder.
+- **The three functions are in the Python API, with no SQL binding.**
+  - They run at the Python level, so there is no JAR to install.
+  - Serverless environment 6 is the recommended compute. DBR 18 and DBR 19 work too. DBR 17.3 and Serverless environment 5 read only.
+  - See [GeoParquet Function Reference](../../api/geoparquet-functions.mdx).
+
+## Big Data Formats {#big-data-formats}
+
+- **[Big Data Formats](../../formats/overview.mdx) is a new documentation section.**
+  - [Parquet and GeoParquet](../../formats/parquet.mdx) covers files for exchange with tools outside Databricks.
+  - [Delta Lake](../../formats/delta-lake.mdx) and [Iceberg](../../formats/iceberg.mdx) cover tables for serving, joins and time travel.
+- **[Databricks spatial types and Parquet](../../formats/spatial-types-and-parquet.mdx) lists what each runtime reads and writes without GeoBrix.**
+  - It shows where GeoBrix fills the gaps.
 
 ## Raster-to-grid {#raster-to-grid}
 

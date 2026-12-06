@@ -18,6 +18,9 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 
 ### New {#v061-new}
 
+- **[GeoParquet reader and evaluator](./release-notes/0-6-1/new.mdx#geoparquet).** `gbx_geoparquet_read` loads GeoParquet 1.0, 1.1 and 2.0 into `GEOMETRY` columns, and streams with Auto Loader. `gbx_geoparquet_evaluate` reports on a folder first.
+- **[GeoParquet writer](./release-notes/0-6-1/new.mdx#geoparquet).** `gbx_geoparquet_write` writes GeoParquet 2.0 or 1.1 part files, with an ArcGIS-compatible mode.
+- **[Big Data Formats](./release-notes/0-6-1/new.mdx#big-data-formats)** documents Parquet, Delta Lake and Iceberg, and what each runtime reads and writes without GeoBrix.
 - **[Fit an H3 resolution to a raster](./release-notes/0-6-1/new.mdx#raster-to-grid).** `gbx_rst_h3_fitresolution` returns the resolution for a raster's pixel size.
 - **[Genie-ready raster functions](./release-notes/0-6-1/new.mdx#unity-catalog)** from `gbx.uc.genie_surface`, written over a table of raster files.
 - **[Crop-data downloaders](./release-notes/0-6-1/new.mdx#downloaders)** for Stage IV, nClimGrid, gridMET, GRACE-DA, HLS and USDA Crop Sequence Boundaries.

@@ -1,0 +1,69 @@
+---
+sidebar_position: 4
+title: Delta Lake
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import examples from '!!raw-loader!../../tests-dbr/python/formats/lakehouse_examples.py';
+
+# Delta Lake
+
+A Delta table holds `GEOMETRY` and `GEOGRAPHY` columns. Serve geospatial data from a table. It keeps history,
+statistics and governance, and Databricks compute reads it directly.
+
+## The geospatial table feature
+
+A geometry column turns on the Delta `geospatial` table feature (reader version 3, writer version 7). A reader
+without the feature cannot read the table. To hand data to such a reader, export it with
+[`gbx_geoparquet_write`](../writers/geoparquet).
+
+Delta keeps the minimum and maximum point of a `GEOMETRY` column in each file's statistics. A `GEOGRAPHY` column gets
+a null count only. Whether Databricks skips files with those points for a spatial predicate is not tested. Cluster
+by a grid cell, as below.
+
+## Cluster by a grid cell {#cluster-by-a-cell}
+
+A geometry column cannot be a `CLUSTER BY`, Z-order or partition column. Store a grid cell beside it and cluster by
+that cell.
+
+- Quadbin is the default key. `gbx_quadbin_pointascell(longitude, latitude, resolution)` takes EPSG:4326 degrees
+  and a resolution from 0 to 26.
+- Use the product `h3_longlatash3` function when your joins use H3.
+- For British National Grid data, `gbx_bng_pointascell` takes a point in EPSG:27700 and returns a `STRING` cell id.
+  Make `cell` a `STRING` column then.
+
+<CodeFromTest code={examples} language="python" functionName="create_serving_table"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+The cell comes from one point of each feature. `st_pointonsurface` needs DBR 18 or later; use `st_centroid` on
+DBR 17.3. The bbox columns hold the feature's exact extent.
+
+<CodeFromTest code={examples} language="python" functionName="load_serving_table"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+Query by cells first, then test the exact geometry. Fill and query at the same resolution. `gbx_quadbin_polyfill`
+takes resolutions 0 to 20.
+
+<CodeFromTest code={examples} language="python" functionName="query_box"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+A feature that crosses the search box, but whose cell point lies outside the box's cells, is not found. For large
+features, widen the cells with `gbx_quadbin_kring(cell, k)`. Or skip the cell join and compare the numeric bbox
+columns with the box. Delta keeps file statistics for numeric columns.
+
+## Time travel and export
+
+Delta time travel works with `GEOMETRY` columns. `version_as_of` and `timestamp_as_of` pick the version that
+[`gbx_geoparquet_write`](../writers/geoparquet#input) exports.
+
+<CodeFromTest code={examples} language="python" functionName="time_travel_export"
+  source="docs/tests-dbr/python/formats/lakehouse_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
+
+## Lakebase
+
+A Lakebase synced table needs a primary key: use `id`, or `(cell, id)`. Both are `NOT NULL` in the serving table
+above. GeoBrix has not tested a `GEOMETRY` column in a synced table.

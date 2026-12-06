@@ -178,6 +178,8 @@ const sidebars = {
       link: { type: 'doc', id: 'formats/overview' },
       items: [
         'formats/parquet',
+        'formats/delta-lake',
+        'formats/iceberg',
         'formats/spatial-types-and-parquet',
       ],
     },

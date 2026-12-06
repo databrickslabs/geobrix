@@ -584,7 +584,8 @@ def _metres_in(sentence: str) -> list[float]:
 
 def _says_no_elevation(answer_text: str, held_res: list[float] | None = None) -> bool:
     """Some sentence about elevation, a DEM or terrain denies that it is held. With `held_res` (the resolutions of the
-    elevation the county holds), a denial that names ANOTHER resolution (`no 10 m elevation is held`), a finer one, or
+    elevation the county holds), a denial that names ANOTHER resolution (`no 10 m elevation is held`, `10 m elevation is
+    not listed`), a finer one, or
     a missing date (`no acquisition date for elevation`) is not a denial of what is held.
     """
     text = answer_text.lower().replace("\u2019", "'").replace("\u2018", "'")
@@ -595,7 +596,10 @@ def _says_no_elevation(answer_text: str, held_res: list[float] | None = None) ->
         for m in _DENIAL.finditer(sentence):
             if held_res:
                 span = m.group(0)
-                figures = _metres_in(span)
+                # a resolution just before the span qualifies it too: "enhanced 10 m elevation is not listed"
+                figures = _metres_in(span) or _metres_in(
+                    sentence[max(0, m.start() - 12) : m.start()]
+                )
                 if (
                     (
                         figures

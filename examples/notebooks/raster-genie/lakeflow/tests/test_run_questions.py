@@ -1258,6 +1258,7 @@ def test_q1_denying_another_resolution_or_a_date_is_not_denying_the_elevation_he
         "Elevation is 2 assets at about 30.9 m. No 10 m elevation is held for this county.",
         "Its only elevation is 30 m Standard, with no 10 m elevation held.",
         "Elevation: 30 m, 2 assets. The table holds no acquisition date for elevation.",
+        "Standard tier: 2 assets at about 30.9 m. Enhanced 10 m elevation is not listed for this county.",
     ):
         ok, why = rq.check_q1(_Q1_HELD + fine, rows, Q1_SQL)
         assert ok, (fine, why)
@@ -1266,6 +1267,7 @@ def test_q1_denying_another_resolution_or_a_date_is_not_denying_the_elevation_he
         "Elevation at 30 m is not held. We hold no elevation data.",
         "We hold no elevation at 30 m.",
         "Elevation at about 30 m. We do not hold any elevation data for this county.",
+        "Elevation is 30 m. Elevation is not held, unlike the 10 m imagery.",
     ):
         assert not rq.check_q1(_Q1_HELD + bad, rows, Q1_SQL)[0], bad
 

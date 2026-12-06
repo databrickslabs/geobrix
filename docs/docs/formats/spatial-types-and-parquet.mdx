@@ -39,7 +39,7 @@ Spark reads the Parquet `GEOMETRY` logical type when its crs is a code Databrick
   testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
 
 A user schema opens every form and returns the geometry bytes unchanged. Spark checks nothing against the file, so
-a wrong SRID in the schema gives wrong data with no error. `gbx_geoparquet_read` builds that schema from the file's
+a wrong SRID in the schema gives wrong data with no error. [`gbx_geoparquet_read`](../api/geoparquet-functions#gbx_geoparquet_read) builds that schema from the file's
 footer.
 
 <CodeFromTest code={examples} language="python" functionName="read_with_user_schema"
@@ -73,7 +73,7 @@ footer.
 - Spark writes geospatial statistics (a bounding box and the geometry types) for `GEOMETRY`, not for `GEOGRAPHY`. It
   also writes plain min / max statistics on the geometry bytes.
 - Spark writes no GeoParquet `geo` key, so the files are Parquet with spatial types, not GeoParquet. Use
-  `gbx_geoparquet_write` for GeoParquet.
+  [`gbx_geoparquet_write`](../api/geoparquet-functions#gbx_geoparquet_write) for GeoParquet.
 - The geometry bytes are ISO WKB, little endian.
 
 <CodeFromTest code={examples} language="python" functionName="write_side"

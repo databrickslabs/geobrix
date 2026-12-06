@@ -1,0 +1,168 @@
+---
+sidebar_position: 11
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import readExamples from '!!raw-loader!../../tests-dbr/python/formats/geoparquet_read_examples.py';
+import writeExamples from '!!raw-loader!../../tests-dbr/python/formats/geoparquet_write_examples.py';
+
+# GeoParquet Function Reference
+
+_Since:_ **v0.6.1** · _(Python level only; no JAR)_
+
+The GeoParquet functions are Python functions in `databricks.labs.gbx.geoparquet`. They have no SQL binding. In SQL,
+read a GeoParquet file whose CRS is a code with `read_files`. Importing the package imports no large library.
+
+```python
+from databricks.labs.gbx.geoparquet import (
+    gbx_geoparquet_read, reader, gbx_geoparquet_evaluate, gbx_geoparquet_write,
+)
+```
+
+Serverless environment 6 is the recommended compute. DBR 18 and DBR 19 work too. DBR 17.3 and Serverless
+environment 5 are measured for reads only. See
+[Databricks spatial types and Parquet](../formats/spatial-types-and-parquet#per-runtime). The pages for the
+[reader](../readers/geoparquet) and the [writer](../writers/geoparquet) show each option at work.
+
+Every wrong argument raises `GeoParquetError` before Spark does any work. Each message ends with a `Fix:` sentence.
+
+## gbx_geoparquet_read {#gbx_geoparquet_read}
+
+```python
+gbx_geoparquet_read(spark, path, *, drop_crs_col=False, to_crs=None, drop_bbox=False, source_crs=None,
+                    as_geography=False, geometry_cols=None, filter_regex=".*", sample_files=64,
+                    stream=False, schema_location=None) -> DataFrame
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `path` | | A file, or a folder of part files, on a Volume or at a cloud URI (`s3://`, `abfss://`, `gs://`) |
+| `drop_crs_col` | `False` | Leave out `<g>_srid_proj`. The field metadata keeps the CRS text |
+| `to_crs` | none | Transform on load: an SRID, `EPSG:<n>`, `ESRI:<n>`, `OGC:CRS84`, `OGC:CRS83` or `OGC:CRS27` |
+| `drop_bbox` | `False` | Leave out the bbox covering columns |
+| `source_crs` | none | The CRS to use instead of the file's: an SRID, a code or the full text, or a dict of column to CRS |
+| `as_geography` | `False` | `GEOGRAPHY` for `GEOGRAPHY` columns and columns with non-planar edges |
+| `geometry_cols` | all | The geometry columns to convert: a name, or a list of names |
+| `filter_regex` | `.*` | Read only the files whose full path matches; hidden files are always skipped |
+| `sample_files` | `64` | Footers read to plan a folder; `-1` reads all |
+| `stream` | `False` | Return an Auto Loader stream |
+| `schema_location` | none | With `stream=True`: Auto Loader's `cloudFiles.schemaLocation` |
+
+Returns a DataFrame with one literal SRID per geometry column. It never returns `GEOMETRY(ANY)`. A geometry column
+left out of `geometry_cols` keeps the type Spark reads, or `BINARY` (WKB) when Spark refuses it.
+
+`GeoParquetError` covers these cases:
+
+- a folder whose footers disagree on a geometry column's type, CRS or edges;
+- a file that is not Parquet, a `geo` key that is not valid, or a `projjson:<key>` CRS that names no key;
+- `to_crs` with a WKT or PROJJSON target, with `as_geography`, or on a column of unknown CRS (pass `source_crs`);
+- `as_geography` on an SRID that `GEOGRAPHY` does not take on this runtime;
+- `stream=True` with a `filter_regex`, or `schema_location` without `stream=True`;
+- a path with no Parquet file, or a footer over the memory limit.
+
+A column that loads with SRID 0, or a `GEOGRAPHY` column with non-spherical edges that loads as spherical, gives a
+`GeoParquetWarning`. The warning points at the line that called the function.
+
+<CodeFromTest code={readExamples} language="python" functionName="read_to_4326"
+  source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_read_examples.py" />
+
+## reader {#reader}
+
+`reader(spark)` returns a builder. `.option(key, value)` takes the keyword's camelCase name and a string value, such as
+`'true'`, `'4326'` or `'EPSG:4326'`. `.options(**kv)` sets several. `.load(path)` runs `gbx_geoparquet_read`.
+
+| Key | Keyword |
+|---|---|
+| `dropCrsCol` | `drop_crs_col` |
+| `toCrs` | `to_crs` |
+| `dropBbox` | `drop_bbox` |
+| `sourceCrs` | `source_crs`: one CRS, or a JSON object of column to CRS |
+| `asGeography` | `as_geography` |
+| `geometryCols` | `geometry_cols`: a comma list |
+| `filterRegex` | `filter_regex` |
+| `sampleFiles` | `sample_files` |
+| `stream` | `stream` |
+| `schemaLocation` | `schema_location` |
+
+A key is not case sensitive. An unknown key, or a value that does not convert, raises `GeoParquetError`.
+
+<CodeFromTest code={readExamples} language="python" functionName="read_with_options"
+  source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_read_examples.py" />
+
+## gbx_geoparquet_evaluate {#gbx_geoparquet_evaluate}
+
+```python
+gbx_geoparquet_evaluate(spark, path, *, target=None, validate=False, validate_rows=10000,
+                        sample_files=64, filter_regex=".*") -> DataFrame
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `path` | | A file, or a folder of part files, on a Volume or at a cloud URI |
+| `target` | none | `"arcgis"` adds the checks for opening the files in ArcGIS |
+| `validate` | `False` | Count invalid rows of each column that has an EPSG or ESRI code |
+| `validate_rows` | `10000` | Rows to sample per column with `validate` |
+| `sample_files` | `64` | Footers read; `-1` reads all |
+| `filter_regex` | `.*` | Look only at the files whose full path matches |
+
+Returns one row per finding, with the columns `severity` (`error`, `warn` or `info`), `check`, `message` and `fix`.
+The `check` names the topic, such as `format`, `spec_version`, `encoding`, `crs`, `geography`, `bbox`, `consistency`,
+`native`, `validity` or `arcgis_codec`. The last row has `check = 'verdict'`:
+
+| Verdict | Meaning |
+|---|---|
+| `NATIVE` | Spark alone reads the files with the right types |
+| `GEOBRIX` | Only `gbx_geoparquet_read` reads them with the right types |
+| `FAIL` | Neither reads them; the row's `fix` says what to change |
+
+A problem in the data is a finding, not an error. A file that is not Parquet is a `format` error row, and the
+evaluator still checks the good files. The function reads footers only, unless `validate=True`. The `validity` fix names
+`gbx_st_makevalid`, because `st_makevalid` is missing on DBR 18 and DBR 17.3.
+
+<CodeFromTest code={readExamples} language="python" functionName="evaluate_first"
+  source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_read_examples.py" />
+
+## gbx_geoparquet_write {#gbx_geoparquet_write}
+
+```python
+gbx_geoparquet_write(spark, source, path, *, version=None, profile=None, mode="errorifexists", bbox=True,
+                     bbox_type="double", compression="snappy", geometry_cols=None, crs_cols=None,
+                     sort_col=None, max_records_per_file=None, row_group_bytes=None, version_as_of=None,
+                     timestamp_as_of=None) -> dict
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `source` | | A DataFrame, a table name or a Delta path |
+| `path` | | The output folder, on a Volume or a local path |
+| `version` | `"2.0"` | `"2.0"` or `"1.1"`; the default is `"1.1"` when `profile="arcgis"` |
+| `profile` | none | `"arcgis"` for ArcGIS-compatible files |
+| `mode` | `"errorifexists"` | Or `"overwrite"` |
+| `bbox` | `True` | Add a bbox covering column per planar geometry column |
+| `bbox_type` | `"double"` | `"double"`, or `"float"` rounded outward |
+| `compression` | `"snappy"` | `"snappy"`, `"zstd"`, `"gzip"` or `"none"` |
+| `geometry_cols` | all | The geometry columns to write as GeoParquet |
+| `crs_cols` | `<g>_srid_proj` | A dict of geometry column to the column that holds its CRS text |
+| `sort_col` | none | A grid-cell column to sort the rows by |
+| `max_records_per_file` | Spark's | Rows after which a part file ends |
+| `row_group_bytes` | Spark's | The row-group size in bytes |
+| `version_as_of`, `timestamp_as_of` | none | Delta time travel for a table name or a Delta path |
+
+Returns `{"path", "version", "files", "rows", "bytes", "notes"}`. The `version` is the `geo` version, `"2.0.0"` or
+`"1.1.0"`. The notes list what the writer chose for you, such as a transform to EPSG:4326 for ArcGIS. For an SRID-0
+column with a CRS text, a note says the file holds its PROJJSON, which Databricks alone cannot read.
+
+`GeoParquetError` covers these cases:
+
+- a `GEOMETRY(ANY)` column;
+- an input column named `bbox` that GeoBrix did not write;
+- a folder that already holds files in `mode="errorifexists"`;
+- a cloud URI as `path`, or a folder that holds `_delta_log`;
+- the ArcGIS limits, and a column with edges that `version="1.1"` cannot hold.
+
+<CodeFromTest code={writeExamples} language="python" functionName="write_table"
+  source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />

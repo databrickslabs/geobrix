@@ -9,6 +9,7 @@ import pytest
 import shapely
 
 from databricks.labs.gbx.geoparquet import _footer as F
+from databricks.labs.gbx.geoparquet import _write as W
 from databricks.labs.gbx.geoparquet._arcgis import esri_class
 from databricks.labs.gbx.geoparquet._caps import StaticCaps
 from databricks.labs.gbx.geoparquet._evaluate import evaluate
@@ -19,6 +20,7 @@ from databricks.labs.gbx.geoparquet._write import (
     arcgis_refuse,
     plan_write,
     resolve_version,
+    write,
 )
 from databricks.labs.gbx.geoparquet.errors import GeoParquetError
 
@@ -46,7 +48,12 @@ def plan(fields, agg, **opts):
     [
         ([fi("g", "geometry(4326)")], {"types:g": [1]}, {"compression": "zstd"}, "not zstd"),
         ([fi("g", "geometry(4326)")], {"types:g": [1, 3]}, {}, "2 ArcGIS geometry types"),
-        ([fi("g", "geometry(4326)"), fi("d", "date", is_date=True)], {"types:g": [1]}, {}, r"CAST\(d AS TIMESTAMP\)"),
+        ([fi("g", "geometry(4326)"), fi("d", "date", is_date=True)], {"types:g": [1]}, {}, r"CAST\(`d` AS TIMESTAMP\)"),
+        ([fi("g", "geometry(4326)"), fi("my col", "date", is_date=True)], {"types:g": [1]}, {},
+         r"CAST\(`my col` AS TIMESTAMP\)"),
+        # a non-empty GeometryCollection has no ArcGIS layer type; an empty one is ignored like a NULL
+        ([fi("g", "geometry(4326)")], {"types:g": [7], "gc:g": 2}, {}, "geometry collection"),
+        ([fi("g", "geometry(4326)")], {"types:g": [3, 7], "gc:g": 1}, {}, "geometry collection"),
         ([fi("g", "geometry(4326)"), fi("s", "struct<a:int>", nested=True)], {"types:g": [1]}, {}, "flatten or drop"),
         ([fi("g", "geometry(4326)"), fi("h", "geometry(4326)")], {"types:g": [1], "types:h": [1]}, {},
          "an ArcGIS layer has one"),
@@ -65,6 +72,21 @@ def test_arcgis_one_class_is_one_type():
     # Polygon (3) and MultiPolygon (6) are one Esri class: no refusal
     p = plan([fi("g", "geometry(4326)")], {"types:g": [3, 6]})
     assert p.columns[0].geometry_types == ()
+
+
+def test_arcgis_ignores_empty_geometry_collections_and_dimensions():
+    for codes in ([7], [3, 7], [3, 1003, 6]):
+        assert plan([fi("g", "geometry(4326)")], {"types:g": codes, "gc:g": 0}).columns
+
+
+def test_arcgis_counts_non_empty_geometry_collections_in_the_aggregate():
+    fields = [fi("g", "geometry(4326)")]
+    assert "gc:g" in aggregate_requests(fields, WriteOptions(profile="arcgis"), "1.1.0")
+    assert "gc:g" not in aggregate_requests(fields, WriteOptions(), "1.1.0")
+    request = aggregate_requests(fields, WriteOptions(profile="arcgis"), "1.1.0")[
+        "gc:g"
+    ]
+    assert "% 1000 = 7" in request and "st_xmin(`g`) IS NOT NULL" in request
 
 
 def test_arcgis_profile_plan():
@@ -121,6 +143,52 @@ def test_resolve_version_by_profile():
     assert resolve_version("2.0", "arcgis") == "2.0.0"
 
 
+class _Reached(Exception):
+    """The run reached the aggregate."""
+
+
+def _stop_at_the_aggregate(monkeypatch):
+    def stop(*a, **k):
+        raise _Reached
+
+    monkeypatch.setattr(W, "aggregate_requests", stop)
+
+
+@pytest.mark.parametrize("profile", [None, "arcgis"])
+def test_a_wkb_frame_with_geometry_cols_reaches_the_aggregate(
+    spark, tmp_path, monkeypatch, profile
+):
+    # the X / X_srid frame of a *_gbx reader has no geometry column until the aggregate has run
+    _stop_at_the_aggregate(monkeypatch)
+    df = spark.createDataFrame([(b"\x00", 4326)], "geom binary, geom_srid int")
+    options = WriteOptions(profile=profile, geometry_cols=("geom",))
+    with pytest.raises(_Reached):
+        write(spark, df, str(tmp_path / "out"), options, caps=ALL)
+
+
+@pytest.mark.parametrize(
+    "schema, options, match",
+    [
+        ("g binary, g_srid int, d date", {}, "column d is a DATE"),
+        ("g binary, g_srid int, s struct<a:int>", {}, "column s is nested"),
+        ("g binary, g_srid int", {"compression": "zstd"}, "not zstd"),
+    ],
+)
+def test_write_refuses_arcgis_input_before_the_aggregate(
+    spark, tmp_path, monkeypatch, schema, options, match
+):
+    _stop_at_the_aggregate(monkeypatch)
+    df = spark.createDataFrame([], schema)
+    with pytest.raises(GeoParquetError, match=match):
+        write(
+            spark,
+            df,
+            str(tmp_path / "out"),
+            WriteOptions(profile="arcgis", **options),
+            caps=ALL,
+        )
+
+
 def test_arcgis_refuses_before_the_aggregate():
     # arcgis_refuse is what write() calls from the schema alone, before any row is read
     with pytest.raises(GeoParquetError, match="not zstd"):
@@ -152,7 +220,9 @@ def test_esri_class():
     assert esri_class("Point") != esri_class("MultiPoint")
 
 
-def _geo_file(tmp_path, codec="snappy", types=("Point",), geo=True, extra=None):
+def _geo_file(
+    tmp_path, codec="snappy", types=("Point",), geo=True, extra=None, geo_cols=("g",)
+):
     cols = {
         "id": pa.array([1], pa.int32()),
         "g": pa.array([shapely.to_wkb(shapely.Point(1, 2))], pa.binary()),
@@ -167,7 +237,11 @@ def _geo_file(tmp_path, codec="snappy", types=("Point",), geo=True, extra=None):
             fmd,
             "geo",
             json.dumps(
-                {"version": "1.1.0", "primary_column": "g", "columns": {"g": entry}}
+                {
+                    "version": "1.1.0",
+                    "primary_column": "g",
+                    "columns": {n: entry for n in geo_cols},
+                }
             ),
         )
         p.write_bytes(F.join_file(body, fmd))
@@ -208,17 +282,14 @@ def test_evaluate_target_arcgis(spark, fixtures_dir, tmp_path):
 
 
 def test_evaluate_target_arcgis_is_quiet_for_a_file_arcgis_reads(spark, tmp_path):
-    # SRID 0 (no crs in the geo entry) is the only thing the file lacks: it is reported, nothing else is
-    found, checks = _arcgis_checks(
-        spark, _geo_file(tmp_path, "snappy", ("Polygon", "MultiPolygon"))
-    )
-    assert {c.check for c in checks} <= {"arcgis_crs"}
-    assert (
-        evaluate(spark, _geo_file(tmp_path, "gzip"), caps=ALL, cap_bytes=CAP)[-1].check
-        == "verdict"
-    )
-    assert not [f for f in evaluate(spark, _geo_file(tmp_path, "gzip"), caps=ALL, cap_bytes=CAP)
-                if f.check.startswith("arcgis_")]  # fmt: skip
+    # a geo entry with no crs is OGC:CRS84 (4326), so the files are reported for nothing
+    for codec, types in (
+        ("snappy", ("Polygon", "MultiPolygon")),
+        ("gzip", ("Point",)),
+        ("none", ("Polygon Z", "Polygon")),
+    ):
+        _, checks = _arcgis_checks(spark, _geo_file(tmp_path, codec, types))
+        assert [c.message for c in checks] == []
 
 
 def test_evaluate_target_arcgis_counts_esri_classes(spark, tmp_path):
@@ -232,6 +303,54 @@ def test_evaluate_target_arcgis_counts_esri_classes(spark, tmp_path):
     (types,) = [c for c in checks if c.check == "arcgis_types"]
     assert types.message == "arcgis: column g has 2 geometry types (point, polygon)"
     assert types.severity == "warn" and types.fix and "profile='arcgis'" in types.fix
+
+
+def _folder(tmp_path, types_by_file):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for i, types in enumerate(types_by_file):
+        own = tmp_path / f"own{i}"
+        own.mkdir()
+        (folder / f"part-{i}.parquet").write_bytes(
+            open(_geo_file(own, "snappy", types), "rb").read()
+        )
+    return str(folder)
+
+
+def test_evaluate_target_arcgis_unions_the_types_of_every_footer(spark, tmp_path):
+    _, checks = _arcgis_checks(spark, _folder(tmp_path, [("Point",), ("Polygon",)]))
+    (types,) = [c for c in checks if c.check == "arcgis_types"]
+    assert types.message == "arcgis: column g has 2 geometry types (point, polygon)"
+
+
+def test_evaluate_target_arcgis_one_class_over_many_footers_is_quiet(spark, tmp_path):
+    _, checks = _arcgis_checks(
+        spark, _folder(tmp_path, [("Polygon",), ("MultiPolygon", "Polygon Z")])
+    )
+    assert not [c for c in checks if c.check == "arcgis_types"]
+
+
+def test_evaluate_target_arcgis_names_a_second_geometry_column(spark, tmp_path):
+    extra = {"h": pa.array([shapely.to_wkb(shapely.Point(1, 2))], pa.binary())}
+    _, checks = _arcgis_checks(
+        spark, _geo_file(tmp_path, extra=extra, geo_cols=("g", "h"))
+    )
+    (cols,) = [c for c in checks if c.check == "arcgis_columns"]
+    assert cols.message == "arcgis: 2 geometry columns; an ArcGIS layer has one"
+    assert cols.severity == "warn" and cols.fix
+
+
+def test_evaluate_target_arcgis_covering_fix_says_the_profile_drops_it(
+    spark, fixtures_dir
+):
+    _, checks = _arcgis_checks(
+        spark, str(fixtures_dir / "b_gpq11_projjson_27700_bbox.parquet")
+    )
+    (cov,) = [c for c in checks if c.message == "arcgis: column bbox is nested"]
+    assert (
+        cov.fix
+        == "Rewrite with gbx_geoparquet_write(..., profile='arcgis'); the profile writes no covering column"
+    )
 
 
 def test_evaluate_target_arcgis_date_and_nested(spark, tmp_path):

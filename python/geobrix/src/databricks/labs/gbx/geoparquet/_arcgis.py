@@ -12,6 +12,7 @@ Rust assessment (standing guidance): NO CANDIDATE. This module reads footers onl
 from typing import Dict, List
 
 from databricks.labs.gbx.geoparquet._findings import Finding
+from databricks.labs.gbx.geoparquet._plan import _types_of
 
 ARCGIS_SRIDS = (4326, 3857)
 ARCGIS_COMPRESSIONS = ("snappy", "gzip", "none")
@@ -31,6 +32,10 @@ _AFTER = f", then {FIX[0].lower()}{FIX[1:]}"
 _TYPES_FIX = "Filter to one geometry type per folder" + _AFTER
 _DATE_FIX = "Cast the column to TIMESTAMP" + _AFTER
 _NESTED_FIX = "Flatten or drop the column" + _AFTER
+_COVERING_FIX = (
+    FIX.replace("Write with", "Rewrite with")
+    + "; the profile writes no covering column"
+)
 _COLUMNS_FIX = "Keep one geometry column" + _AFTER
 # Parquet: LogicalType union field 6 and ConvertedType 6 are both DATE.
 _DATE = 6
@@ -75,6 +80,15 @@ def _codec_findings(plan) -> List[Finding]:
     ]
 
 
+def _declared_types(plan, name: str) -> List[str]:
+    """The geometry types of column ``name`` over every sampled footer (the plan keeps the first footer's only)."""
+    types: List[str] = []
+    for facts in plan.facts:
+        entry = ((facts.geo or {}).get("columns") or {}).get(name)
+        types += _types_of(facts, name, entry if isinstance(entry, dict) else {})
+    return types
+
+
 def _geometry_findings(plan) -> List[Finding]:
     out: List[Finding] = []
     if len(plan.columns) > 1:
@@ -84,7 +98,7 @@ def _geometry_findings(plan) -> List[Finding]:
         if c.crs.srid not in ARCGIS_SRIDS:
             msg = f"arcgis: column {c.name} has SRID {c.crs.srid}; ArcGIS takes 4326 or 3857"
             out.append(Finding("warn", "arcgis_crs", msg, FIX))
-        classes = sorted({esri_class(t) for t in c.geometry_types})
+        classes = sorted({esri_class(t) for t in _declared_types(plan, c.name)})
         if len(classes) > 1:
             msg = f"arcgis: column {c.name} has {len(classes)} geometry types ({', '.join(classes)})"
             out.append(Finding("warn", "arcgis_types", msg, _TYPES_FIX))
@@ -94,17 +108,16 @@ def _geometry_findings(plan) -> List[Finding]:
 def _attribute_findings(plan) -> List[Finding]:
     """DATE and nested columns of every sampled footer, once per column. A covering struct is a nested column."""
     geometry = {c.name for c in plan.columns}
+    coverings = {c.covering for c in plan.columns if c.covering}
     found: Dict[str, Finding] = {}
     for facts in plan.facts:
         for n in facts.top_level:
             if n.name in geometry or n.name in found:
                 continue
             if n.is_group or n.repetition == 2:
+                fix = _COVERING_FIX if n.name in coverings else _NESTED_FIX
                 found[n.name] = Finding(
-                    "warn",
-                    "arcgis_columns",
-                    f"arcgis: column {n.name} is nested",
-                    _NESTED_FIX,
+                    "warn", "arcgis_columns", f"arcgis: column {n.name} is nested", fix
                 )
             elif _is_date(n):
                 found[n.name] = Finding(

@@ -251,6 +251,13 @@ def _types_request(source: str) -> str:
     return f"collect_set({_sql.wkb_type_code(_sql.as_binary(source))})"
 
 
+def _non_empty_collections_request(source: str) -> str:
+    """Rows holding a non-empty GeometryCollection (ISO codes 7, 1007, 2007, 3007); an empty one is ignored like a
+    NULL (``st_xmin`` is NULL for an empty or NULL geometry)."""
+    code = _sql.wkb_type_code(_sql.as_binary(source))
+    return f"count_if(({code}) % 1000 = 7 AND {_sql.ST_BBOX[0]}({source}) IS NOT NULL)"
+
+
 def aggregate_requests(fields, options, version) -> Dict[str, str]:
     """The one aggregate the plan needs: alias -> SQL."""
     by_name = {f.name: f for f in fields}
@@ -278,6 +285,8 @@ def aggregate_requests(fields, options, version) -> Dict[str, str]:
             req[f"crs_v:{name}"] = f"first({quote(carrier)}, true)"
         if needs_types:
             req[f"types:{name}"] = _types_request(source)
+        if options.profile == "arcgis":
+            req[f"gc:{name}"] = _non_empty_collections_request(source)
     return req
 
 
@@ -490,7 +499,7 @@ def _arcgis_attributes(fields, geos) -> None:
             continue
         if f.is_date:
             raise GeoParquetError(
-                f"arcgis: column {f.name} is a DATE; ArcGIS refuses DATE columns. Fix: CAST({f.name} AS TIMESTAMP)"
+                f"arcgis: column {f.name} is a DATE; ArcGIS refuses DATE columns. Fix: CAST({quote(f.name)} AS TIMESTAMP)"
             )
         if f.nested:
             raise GeoParquetError(
@@ -557,6 +566,13 @@ def _arcgis_prepare(fields, geos, options, agg):
     arcgis_refuse(fields, geos, options)
     g, notes, needs = geos[0], [], []
     codes = {int(c) for c in (agg.get(f"types:{g.name}") or []) if c is not None}
+    if int(agg.get(f"gc:{g.name}") or 0):
+        raise GeoParquetError(
+            f"arcgis: column {g.name} holds geometry collections; ArcGIS layers hold one Esri class, and a "
+            "collection mixes them. Fix: filter the collections out, or write them to a folder of their own"
+        )
+    # no non-empty collection: a collection code is an empty one, ignored like a NULL
+    codes = {c for c in codes if c % 1000 != 7}
     classes = sorted({esri_class(geometry_type_name(c)) for c in codes})
     if len(classes) > 1:
         raise GeoParquetError(
@@ -860,6 +876,19 @@ def _delete_replaced(replace: Sequence[str], published: set) -> List[str]:
     return failed
 
 
+def precheck(fields, options) -> None:
+    """What the schema and the options alone refuse, before the aggregate reads a row. The geometry columns are the
+    ones the schema shows: a WKB frame (``X`` / ``X_srid``) has none until the aggregate has run, so a name in
+    ``geometry_cols`` is checked by ``plan_write``, not here."""
+    found = geo_fields(fields, options, {})[0]
+    refuse_any(found)
+    if options.profile == "arcgis":
+        wanted = options.geometry_cols
+        arcgis_refuse(
+            fields, [g for g in found if not wanted or g.name in wanted], options
+        )
+
+
 def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None, timestamp_as_of=None,
           caps=None) -> dict:  # fmt: skip
     from pyspark.sql import functions as F
@@ -874,10 +903,7 @@ def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None
     df = resolve_source(spark, source, version_as_of, timestamp_as_of)
     fields = fields_of(df.schema)
     # GEOMETRY(ANY) is known from the schema: refuse it before the aggregate reads any data
-    found = geo_fields(fields, options, {})[0]
-    refuse_any(found)
-    if options.profile == "arcgis":
-        arcgis_refuse(fields, _selected(found, options), options)
+    precheck(fields, options)
     requests = aggregate_requests(
         fields, options, resolve_version(options.version, options.profile)
     )

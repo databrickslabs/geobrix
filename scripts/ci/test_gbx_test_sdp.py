@@ -300,7 +300,15 @@ def test_a_full_run_deploys_runs_the_job_and_checks_the_tables(sdp, monkeypatch)
     assert w.sql == [("SELECT count(*) FROM c.s.gold", "wh")]
 
 
+def test_the_profiles_own_warehouse_key_beats_the_shared_one(sdp, tmp_path):
+    cfg = tmp_path / "databricks_cluster_config.env"
+    cfg.write_text("GBX_UC_WAREHOUSE_ID=shared\nGBX_UC_GATE_WAREHOUSE_ID__fevm_geo=own\n")
+    assert sdp.config_warehouse("fevm-geo", cfg) == ("own", "GBX_UC_GATE_WAREHOUSE_ID__fevm_geo")
+    assert sdp.config_warehouse("other", cfg) == ("shared", "GBX_UC_WAREHOUSE_ID")
+
+
 def test_a_run_needs_a_warehouse_for_the_table_check(sdp, monkeypatch):
+    monkeypatch.setattr(sdp, "config_warehouse", lambda profile: (None, None))
     with pytest.raises(SystemExit) as exc:
         _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p"], {})
     assert exc.value.code == 2

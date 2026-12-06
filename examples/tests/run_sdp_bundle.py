@@ -376,6 +376,16 @@ def check_tables(w, pipeline_id: str, warehouse_id: str, allow_empty=(), say=pri
 # ---------------------------------------------------------------------------------------------- main
 
 
+def config_warehouse(profile: str, config: Optional[pathlib.Path] = None) -> tuple:
+    """(id, key) of the profile's warehouse in the cluster config: GBX_UC_GATE_WAREHOUSE_ID__<profile>, then
+    GBX_UC_GATE_WAREHOUSE_ID, then GBX_UC_WAREHOUSE_ID (the gates' order, `_uc_warehouse.gate_warehouse`)."""
+    sys.path.insert(0, str(_SCRIPT_DIR))
+    from _cluster_config import cluster_config_file
+    from _uc_warehouse import gate_warehouse
+
+    return gate_warehouse(config or cluster_config_file(_SCRIPT_DIR), profile)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--bundle", required=True, help=f"a bundle name ({', '.join(sorted(BUNDLES))}) or its directory")
@@ -415,8 +425,13 @@ def main(argv=None) -> int:
     if problem:
         p.error(problem)
     variables = {"gbx_wheel": wheel, **variables}
-    if not args.validate_only and not args.no_run and not args.no_table_check and not args.warehouse_id:
-        p.error("--warehouse-id is required for the table check (or --no-table-check)")
+    needs_warehouse = not args.validate_only and not args.no_run and not args.no_table_check
+    warehouse_from = "--warehouse-id"
+    if needs_warehouse and not args.warehouse_id:
+        args.warehouse_id, warehouse_from = config_warehouse(args.profile)
+    if needs_warehouse and not args.warehouse_id:
+        p.error("--warehouse-id is required for the table check (or --no-table-check), or set "
+                "GBX_UC_GATE_WAREHOUSE_ID__<profile> in examples/tests/databricks_cluster_config.env")
 
     name = bundle_name(text) or bundle_dir.name
     mode = "validate + plan" if args.validate_only else "deploy" if args.no_run else (
@@ -426,6 +441,8 @@ def main(argv=None) -> int:
     print(f"    bundle   : {bundle_dir}")
     print(f"    profile  : {args.profile}   target: {args.target or '(default)'}")
     print(f"    wheel    : {wheel}")
+    if needs_warehouse:
+        print(f"    warehouse: {args.warehouse_id} (from {warehouse_from})")
     print(f"    vars     : {', '.join(f'{k}={v}' for k, v in variables.items() if k != 'gbx_wheel') or '(defaults)'}")
     print(f"    runs     : {mode}{' (full refresh)' if args.full_refresh else ''}; limit {args.timeout_min} min, "
           "cancelled after it; a failed flow stops it")

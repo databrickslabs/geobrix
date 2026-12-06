@@ -10,7 +10,7 @@ evaluator lists them, the reader raises the first error); a bad argument raises 
 import json
 import re
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from databricks.labs.gbx.geoparquet import _crs, _schema
 from databricks.labs.gbx.geoparquet._findings import Finding
@@ -36,8 +36,20 @@ GEOGRAPHY_SRIDS = (4326, 4269, 4267)
 UNSELECTED_FALLBACK_TYPE = "BINARY"
 _ALG_EDGES = {0: "spherical", 1: "vincenty", 2: "thomas", 3: "andoyer", 4: "karney"}
 _DIMS = {0: "", 1: " Z", 2: " M", 3: " ZM"}
-_ONE_SRID = "Read the files separately; one column takes one SRID"
 _BAD_FILE_FIX = "Remove the file, or pass filter_regex to skip it"
+_BAD_GEO_FIX = "Repair the file metadata, or pass filter_regex to skip it"
+# the Fix of each folder disagreement: split the folder, or read one part at a time
+_SPLIT = "Split the folder so each part has {what}, or pass filter_regex to read {each}"
+_DISAGREE_FIX = {
+    "types": _SPLIT.format(
+        what="one encoding for the column", each="one part at a time"
+    ),
+    "edge kinds": _SPLIT.format(
+        what="one edge kind for the column", each="one part at a time"
+    ),
+    "CRSs": _SPLIT.format(what="one CRS for the column", each="one CRS at a time")
+    + "; source_crs cannot merge them",
+}
 
 
 @dataclass(frozen=True)
@@ -54,10 +66,15 @@ class ReadOptions:
     schema_location: Optional[str] = None
 
     def validate(self) -> "ReadOptions":
+        """The options with every argument checked and ``geometry_cols`` a tuple; raises GeoParquetError."""
         k = self.sample_files
         if isinstance(k, bool) or not isinstance(k, int) or not (k == -1 or k >= 1):
             raise GeoParquetError(
                 f"sample_files={k!r}. Fix: pass -1 (every footer) or a count of 1 or more"
+            )
+        if not isinstance(self.filter_regex, str):
+            raise GeoParquetError(
+                f"filter_regex={self.filter_regex!r} is no regex. Fix: pass a regex as text"
             )
         try:
             re.compile(self.filter_regex)
@@ -69,11 +86,40 @@ class ReadOptions:
             raise GeoParquetError(
                 "schema_location is for stream=True only. Fix: omit it, or pass stream=True"
             )
-        if self.geometry_cols is not None and not self.geometry_cols:
-            raise GeoParquetError(
-                "geometry_cols is empty. Fix: omit it, or name a geometry column"
-            )
-        return self
+        cols = self.geometry_cols
+        if isinstance(cols, str):
+            cols = (cols,)
+        if cols is not None:
+            cols = tuple(cols)
+            if not cols or not all(isinstance(c, str) for c in cols):
+                raise GeoParquetError(
+                    f"geometry_cols={self.geometry_cols!r} is no list of names. "
+                    "Fix: omit it, or name the geometry columns as text"
+                )
+        _check_crs_arguments(self)
+        return replace(self, geometry_cols=cols)
+
+
+class _AnyCaps:
+    """Capabilities that accept every SRID: argument forms are checked before any runtime is asked."""
+
+    def geometry_ok(self, srid) -> bool:
+        return True
+
+
+def _check_crs_arguments(options) -> None:
+    """Refuse a ``source_crs`` or ``to_crs`` of a form GeoBrix does not take, before any file is read."""
+    values = options.source_crs
+    try:
+        if isinstance(values, Mapping):
+            for column in values:
+                _crs.column_source_crs(values, column)
+        else:
+            _crs.column_source_crs(values, "")
+        if options.to_crs is not None:
+            _crs.parse_to_crs(options.to_crs, _AnyCaps())
+    except _crs.CrsError as e:
+        raise GeoParquetError(str(e)) from None
 
 
 @dataclass(frozen=True)
@@ -221,6 +267,24 @@ def _source(n, fid, entry, in_geo, facts, names) -> GeoSource:
     return GeoSource(n.name, form, None, geo_state, geo_text, edges, enc, **common)
 
 
+def geo_shape_problem(geo) -> Optional[str]:
+    """Why the parsed ``geo`` key cannot be read (a part that is not an object), or None. The reader trusts the shape
+    of ``columns``, each entry, ``covering`` and ``covering.bbox`` only after this."""
+    columns = geo.get("columns")
+    if columns is not None and not isinstance(columns, dict):
+        return "columns is not an object"
+    for name, entry in (columns or {}).items():
+        if not isinstance(entry, dict):
+            return f"the entry of column {name} is not an object"
+        covering = entry.get("covering")
+        if covering is not None and not isinstance(covering, dict):
+            return f"covering of column {name} is not an object"
+        bbox = (covering or {}).get("bbox")
+        if bbox is not None and not isinstance(bbox, dict):
+            return f"covering.bbox of column {name} is not an object"
+    return None
+
+
 def geo_sources(facts: FooterFacts) -> Dict[str, GeoSource]:
     """The top-level geometry columns of one footer, in file order."""
     geo_cols = (facts.geo or {}).get("columns") or {}
@@ -258,12 +322,34 @@ def _crs_signature(src, kv, caps):
             src.name, src.crs_state, src.crs_text, key_values=kv, caps=caps
         )
     except _crs.CrsError:
-        return ("text", src.crs_text)
+        return ("text", 0, src.crs_text)
     return (
         ("srid", c.srid)
         if c.identified and c.srid > 0
         else ("text", c.srid, c.crs_text or src.crs_text)
     )
+
+
+def _same_crs(a, b) -> bool:
+    """Two CRS signatures name one CRS: the same SRID, or the same unidentified definition (compared by meaning, so a
+    PROJJSON with its keys in another order, or the same CRS as WKT, is the same CRS).
+    """
+    if a == b:
+        return True
+    if a[0] == "text" and b[0] == "text" and a[1] == b[1]:
+        from databricks.labs.gbx.core.crs import crs_equal
+
+        return crs_equal(a[2], b[2])
+    return False
+
+
+def _distinct(items, same) -> list:
+    """The first (value, file) of each distinct value in ``items``, by ``same``."""
+    out = []
+    for value, path in items:
+        if not any(same(value, v) for v, _ in out):
+            out.append((value, path))
+    return out
 
 
 def _consistency(names, facts, sources, total, caps) -> List[Finding]:
@@ -273,16 +359,23 @@ def _consistency(names, facts, sources, total, caps) -> List[Finding]:
         present = [(s[name], f) for s, f in zip(sources, facts) if name in s]
         if len(present) != read:
             msg = f"column {name}: present in {len(present)} of {read} footers read ({total:,} files)"
-            out.append(Finding("error", "consistency", msg, _ONE_SRID))
+            fix = f"Every file needs column {name}: split the folder, or pass filter_regex to read the files that have it"
+            out.append(Finding("error", "consistency", msg, fix))
         groups = (
-            ("types", {(s.form, s.logical, s.encoding) for s, _ in present}),
-            ("edge kinds", {s.edges for s, _ in present}),
-            ("CRSs", {_crs_signature(s, f.kv, caps) for s, f in present}),
+            ("types", lambda s, f: (s.form, s.logical, s.encoding), None),
+            ("edge kinds", lambda s, f: s.edges, None),
+            ("CRSs", lambda s, f: _crs_signature(s, f.kv, caps), _same_crs),
         )
-        for label, values in groups:
-            if len(values) > 1:
-                msg = f"column {name}: {len(values)} {label} in {read} of {total:,} footers read"
-                out.append(Finding("error", "consistency", msg, _ONE_SRID))
+        for label, key, same in groups:
+            seen = _distinct(
+                [(key(s, f), f.path) for s, f in present], same or (lambda a, b: a == b)
+            )
+            if len(seen) > 1:
+                msg = (
+                    f"column {name}: {len(seen)} {label} in {read} of {total:,} footers read; "
+                    f"{seen[0][1]} and {seen[1][1]} differ"
+                )
+                out.append(Finding("error", "consistency", msg, _DISAGREE_FIX[label]))
     return out
 
 
@@ -300,17 +393,6 @@ def _file_findings(facts) -> List[Finding]:
         out = [
             Finding("info", "spec_version", "Parquet GEOMETRY logical type, no geo key")
         ]
-    for f in facts:
-        if f.geo_error:
-            msg = f"{f.path}: the geo key is not JSON ({f.geo_error})"
-            out.append(
-                Finding(
-                    "error",
-                    "format",
-                    msg,
-                    "Repair the file metadata, or pass filter_regex to skip it",
-                )
-            )
     if first.kv.get("stac-geoparquet"):
         out.append(
             Finding(
@@ -361,6 +443,10 @@ def _agree(a, b) -> bool:
         from databricks.labs.gbx.core.crs import crs_equal
 
         return crs_equal(a.crs_text, b.crs_text)
+    # a CRS that is null or empty says nothing, so it agrees with SRID 0: GeoBrix's writer leaves exactly that pair
+    # (logical SRID:0, geo crs null) when it has no PROJJSON for the CRS
+    if "unknown" in (a.kind, b.kind):
+        return a.srid == b.srid == 0
     return (a.srid, a.kind) == (b.srid, b.kind)
 
 
@@ -389,18 +475,29 @@ def _agreement(src, c, first, caps) -> List[Finding]:
     ]
 
 
+def _override_crs(n, override, first, caps) -> Tuple[_crs.ColumnCrs, List[Finding]]:
+    try:
+        c = _crs.decide_crs(
+            n, _crs.STATE_VALUE, override, key_values=first.kv, caps=caps
+        )
+    except _crs.CrsError as e:
+        # the argument is the cause, not the file metadata
+        raise GeoParquetError(
+            f"column {n}: source_crs={override!r} names no key of the file. "
+            "Fix: name a key the file has, or pass 'EPSG:<n>' or the CRS text"
+        ) from e
+    return replace(c, meta_crs=override), list(c.findings)
+
+
 def _column_crs(src, first, options, caps) -> Tuple[_crs.ColumnCrs, List[Finding]]:
     n = src.name
     try:
         override = _crs.column_source_crs(options.source_crs, n)
     except _crs.CrsError as e:
         raise GeoParquetError(str(e)) from None
+    if override is not None:
+        return _override_crs(n, override, first, caps)
     try:
-        if override is not None:
-            c = _crs.decide_crs(
-                n, _crs.STATE_VALUE, override, key_values=first.kv, caps=caps
-            )
-            return replace(c, meta_crs=override), list(c.findings)
         c = _crs.decide_crs(
             n, src.crs_state, src.crs_text, key_values=first.kv, caps=caps
         )
@@ -427,9 +524,10 @@ def _column_crs(src, first, options, caps) -> Tuple[_crs.ColumnCrs, List[Finding
         ]
 
 
-def _geo_findings(src, crs, caps, non_planar) -> List[Finding]:
+def _geo_findings(src, crs, caps, non_planar, out_kind) -> List[Finding]:
     n, out = src.name, []
-    if non_planar:
+    # said only when the column loads as GEOMETRY: with as_geography it loads as GEOGRAPHY
+    if non_planar and out_kind == "GEOMETRY":
         msg = f"column {n}: {src.edges.upper()} edges; loads as GEOMETRY({crs.srid})"
         out.append(
             Finding(
@@ -517,10 +615,10 @@ def plan_column(src, first, options, caps) -> Tuple[PlannedColumn, List[Finding]
     crs, more = _column_crs(src, first, options, caps)
     found += more
     non_planar = src.logical == "GEOGRAPHY" or src.edges != "planar"
-    found += _geo_findings(src, crs, caps, non_planar)
     selected = options.geometry_cols is None or src.name in options.geometry_cols
     out_kind, more = _out_kind(src, crs, options, caps, non_planar and selected)
     found += more
+    found += _geo_findings(src, crs, caps, non_planar, out_kind)
     target, more = _target(src, crs, options, caps, selected, out_kind)
     found += more
     version = first.geo.get("version") if first.geo else None
@@ -577,14 +675,28 @@ def _read_fields(base, columns, options) -> Tuple[List[Tuple[str, str]], List[Fi
     return fields, found
 
 
-def _schema_error(path, e) -> Finding:
+def _split_fix(path, e, default_fix, check="format") -> Finding:
+    """An error finding from the message of ``e``: the message names ``path`` once, and its own Fix (capitalised) is
+    kept; ``default_fix`` is the Fix when the message has none."""
     msg, _, fix = str(e).partition(". Fix: ")
+    if not msg.startswith(path):
+        msg = f"{path}: {msg}"
     return Finding(
-        "error",
-        "format",
-        f"{path}: {msg}",
-        fix or "Rewrite the file, or read it with spark.read.parquet",
+        "error", check, msg, (fix[:1].upper() + fix[1:]) if fix else default_fix
     )
+
+
+def _schema_error(path, e) -> Finding:
+    return _split_fix(path, e, "Rewrite the file, or read it with spark.read.parquet")
+
+
+def _io_errors() -> tuple:
+    """The errors of reading a path: the OS's, and pyarrow's (a cloud store that refuses access)."""
+    try:
+        from pyarrow.lib import ArrowException
+    except ImportError:
+        return (OSError,)
+    return (OSError, ArrowException)
 
 
 def _list_files(path, options) -> Tuple[List[str], List[Finding]]:
@@ -594,25 +706,53 @@ def _list_files(path, options) -> Tuple[List[str], List[Finding]]:
         return list_parquet_files(path, options.filter_regex), []
     except FileNotFoundError:
         msg = f"{path}: no file matches filter_regex {options.filter_regex!r}"
-        return [], [
-            Finding(
-                "error", "format", msg, "Check the path, or pass another filter_regex"
-            )
-        ]
+        fix = "Check the path, or pass another filter_regex"
+        return [], [Finding("error", "format", msg, fix)]
     except ValueError as e:
-        # a path scheme GeoBrix cannot list: the message already ends with a Fix
-        return [], [_schema_error(path, e)]
+        # a path scheme GeoBrix cannot list: the message ends with a Fix of its own
+        return [], [_split_fix(path, e, "Use a Volume path (/Volumes/...)")]
+    except _io_errors() as e:
+        msg = f"{path}: cannot list the path ({type(e).__name__}: {e})"
+        return [], [Finding("error", "format", msg, "Check access to the path")]
 
 
 def _read_footers(files, options, cap_bytes) -> Tuple[List[FooterFacts], List[Finding]]:
-    """The footers of the sampled files; a file that is no Parquet file becomes one named finding."""
+    """The footers of the sampled files. A file that is no Parquet file, cannot be read, or has a ``geo`` key that
+    cannot be read becomes one finding naming it, and the plan goes on with the other files.
+    """
     facts, found = [], []
     for p in sample_paths(files, options.sample_files):
         try:
-            facts.append(read_facts(p, cap_bytes=cap_bytes))
+            one = read_facts(p, cap_bytes=cap_bytes)
         except FooterError as e:
-            found.append(Finding("error", "format", str(e), _BAD_FILE_FIX))
+            found.append(_split_fix(p, e, _BAD_FILE_FIX))
+            continue
+        except _io_errors() as e:
+            msg = f"{p}: cannot read the file ({type(e).__name__}: {e})"
+            found.append(
+                Finding(
+                    "error",
+                    "format",
+                    msg,
+                    "Check access to the file, or pass filter_regex to skip it",
+                )
+            )
+            continue
+        problem = one.geo_error or _geo_problem(one)
+        if problem:
+            found.append(Finding("error", "format", problem, _BAD_GEO_FIX))
+        else:
+            facts.append(one)
     return facts, found
+
+
+def _geo_problem(one) -> Optional[str]:
+    why = geo_shape_problem(one.geo) if one.geo else None
+    return (
+        f"{one.path}: the geo key has a shape GeoBrix cannot read ({why})"
+        if why
+        else None
+    )
 
 
 def _spark_opens(sources) -> bool:
@@ -634,9 +774,17 @@ _NO_GEO_TYPES_FIX = (
 
 def build_plan(spark, path, options, *, caps, cap_bytes, files=None) -> ReadPlan:
     """The plan of ``path`` (see the module note). ``spark=None`` skips Spark's own inference (tests)."""
+    # arguments first: a bad one fails at once, whatever the files hold
+    options = options.validate()
     found: List[Finding] = []
     if files is None:
         files, found = _list_files(path, options)
+    elif not files:
+        found.append(
+            Finding(
+                "error", "format", f"{path}: no files to read", "Pass at least one file"
+            )
+        )
     files = tuple(files)
     facts, more = _read_footers(files, options, cap_bytes)
     found += more

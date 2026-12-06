@@ -10,7 +10,7 @@ import pytest
 from databricks.labs.gbx.geoparquet import _footer as F
 from databricks.labs.gbx.geoparquet._caps import DBR18_CAPS, DBR19_CAPS, StaticCaps
 from databricks.labs.gbx.geoparquet._plan import ReadOptions, build_plan, sample_paths
-from databricks.labs.gbx.geoparquet.errors import GeoParquetError, raise_for
+from databricks.labs.gbx.geoparquet.errors import GeoParquetError, as_text, raise_for
 
 pytestmark = pytest.mark.usefixtures("no_backoff_sleep")
 CAP = 64 * 1024 * 1024
@@ -87,7 +87,7 @@ def test_schema_ddl_geometry_fields(fixtures_dir, rel, options, caps, read_type)
     plan = _plan(fixtures_dir, rel, caps, **options)
     assert plan.errors() == []
     assert dict(plan.fields)["g"] == read_type
-    assert plan.ddl.endswith(f"`g` {read_type}") or "`bbox`" in plan.ddl
+    assert f"`g` {read_type}" in plan.ddl
 
 
 def test_ddl_text_and_crs_text(fixtures_dir):
@@ -136,7 +136,7 @@ def test_folder_disagreement_refused(fixtures_dir):
     assert any(
         m.startswith("column g: 2 CRSs") and "2 of 2 footers read" in m for m in msgs
     ), msgs
-    with pytest.raises(GeoParquetError, match="one column takes one SRID"):
+    with pytest.raises(GeoParquetError, match="source_crs cannot merge them"):
         raise_for(plan.findings)
 
 
@@ -441,7 +441,9 @@ def test_footer_over_the_cap_is_a_named_format_error(fixtures_dir):
     assert [e.check for e in errors] == [
         "format"
     ] and "b_geom_epsg_27700.parquet" in errors[0].message
-    assert errors[0].fix == "Remove the file, or pass filter_regex to skip it"
+    # the footer error already ends with its own Fix: it stays, and no second "Fix:" is added
+    assert errors[0].fix.startswith("Check the file; a footer this large")
+    assert "Fix:" not in errors[0].message and as_text(errors[0]).count("Fix:") == 1
 
 
 def test_explicit_files_skip_listing(fixtures_dir, monkeypatch):
@@ -503,6 +505,465 @@ def test_spark_inference_skipped_for_a_full_crs_file(fixtures_dir, monkeypatch):
     assert seen == [sentinel, None, None]
 
 
-def test_unlistable_scheme_is_a_format_finding(fixtures_dir):
-    errors = _plan(fixtures_dir, "x").errors()
+# ---- fix round 1 -------------------------------------------------------------------------------------------------------
+def _edited(fixtures_dir, tmp_path, rel, name, edit_fmd=None, edit_geo=None):
+    """A copy of fixture ``rel`` in ``tmp_path`` with its footer (``edit_fmd``) or ``geo`` dict (``edit_geo``) edited."""
+    body, fmd = F.split_file((fixtures_dir / rel).read_bytes())
+    if edit_geo is not None:
+        geo = json.loads(F.key_values(fmd)["geo"])
+        edit_geo(geo)
+        F.set_key_value(fmd, "geo", json.dumps(geo))
+    if edit_fmd is not None:
+        edit_fmd(fmd)
+    (tmp_path / name).write_bytes(F.join_file(body, fmd))
+    return tmp_path / name
+
+
+def _folder_plan(folder, **options):
+    return build_plan(
+        None, str(folder), ReadOptions(**options).validate(), caps=ALL, cap_bytes=CAP
+    )
+
+
+def _consistency_errors(plan):
+    return [e for e in plan.errors() if e.check == "consistency"]
+
+
+def test_crs_disagreement_fix_tells_the_user_what_to_do(fixtures_dir):
+    # GP-G: source_crs cannot merge two CRSs, so the refusal stands with it and says so
+    for options in ({}, {"source_crs": "EPSG:27700"}):
+        errors = _consistency_errors(_plan(fixtures_dir, "folders/two_crs", **options))
+        assert len(errors) == 1, options
+        assert "a.parquet" in errors[0].message and "b.parquet" in errors[0].message
+        assert "more than one CRS" in errors[0].fix or "one CRS" in errors[0].fix
+        assert (
+            "filter_regex" in errors[0].fix
+            and "source_crs cannot merge them" in errors[0].fix
+        )
+
+
+def test_other_disagreements_get_their_own_fix(fixtures_dir, tmp_path):
+    src = fixtures_dir / "b_geom_epsg_27700.parquet"
+    (tmp_path / "a.parquet").write_bytes(src.read_bytes())
+    # a second file with no geometry column at all: the column is missing from one footer
+    t = pa.table({"id": pa.array([1], pa.int32())})
+    pq.write_table(t, tmp_path / "b.parquet", store_schema=False)
+    fixes = [e.fix for e in _consistency_errors(_folder_plan(tmp_path))]
+    assert (
+        len(fixes) == 1
+        and fixes[0].startswith("Every file needs column g")
+        and "filter_regex" in fixes[0]
+    )
+    # edge kinds
+    folder = tmp_path / "edges"
+    folder.mkdir()
+    (folder / "a.parquet").write_bytes(
+        (fixtures_dir / "b_geog_spherical.parquet").read_bytes()
+    )
+    (folder / "b.parquet").write_bytes(
+        (fixtures_dir / "b_geog_vincenty.parquet").read_bytes()
+    )
+    fixes = [e.fix for e in _consistency_errors(_folder_plan(folder))]
+    assert fixes and all("one edge kind" in f and "filter_regex" in f for f in fixes)
+    assert not any("source_crs" in f or "SRID" in f for f in fixes)
+    # types: a WKB column against a logical GEOMETRY column
+    folder = tmp_path / "types"
+    folder.mkdir()
+    (folder / "a.parquet").write_bytes(
+        (fixtures_dir / "b_gpq11_projjson_27700_bbox.parquet").read_bytes()
+    )
+    (folder / "b.parquet").write_bytes(
+        (fixtures_dir / "b_geom_epsg_27700.parquet").read_bytes()
+    )
+    fixes = [
+        e.fix for e in _consistency_errors(_folder_plan(folder)) if "types" in e.message
+    ]
+    assert len(fixes) == 1 and "one encoding" in fixes[0] and "filter_regex" in fixes[0]
+
+
+def test_format_errors_come_before_consistency_errors(fixtures_dir, tmp_path):
+    for rel in ("a.parquet", "b.parquet"):
+        pass
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.parquet").write_bytes(
+            (fixtures_dir / f"folders/two_crs/{name}.parquet").read_bytes()
+        )
+    (tmp_path / "notes.txt").write_text("hello")
+    with pytest.raises(GeoParquetError, match=r"notes\.txt"):
+        raise_for(_folder_plan(tmp_path).findings)
+
+
+def _geo_shape_cases():
+    def columns_list(g):
+        g["columns"] = ["g"]
+
+    def columns_str(g):
+        g["columns"] = "g"
+
+    def entry_str(g):
+        g["columns"]["g"] = "WKB"
+
+    def covering_str(g):
+        g["columns"]["g"]["covering"] = "bbox"
+
+    def covering_bbox_str(g):
+        g["columns"]["g"]["covering"] = {"bbox": "x"}
+
+    return [columns_list, columns_str, entry_str, covering_str, covering_bbox_str]
+
+
+@pytest.mark.parametrize("edit", _geo_shape_cases(), ids=lambda f: f.__name__)
+@pytest.mark.parametrize(
+    "rel", ["b_gpq11_projjson_27700_bbox.parquet", "b_gpq20_logical_epsg_27700.parquet"]
+)
+def test_malformed_geo_shape_is_a_finding_naming_the_file(
+    fixtures_dir, tmp_path, rel, edit
+):
+    _edited(fixtures_dir, tmp_path, rel, "bad.parquet", edit_geo=edit)
+    plan = _folder_plan(tmp_path)
+    errors = plan.errors()
+    assert errors and errors[0].check == "format", errors
+    assert "bad.parquet" in errors[0].message and "geo key" in errors[0].message
+    assert errors[0].fix == "Repair the file metadata, or pass filter_regex to skip it"
+    with pytest.raises(GeoParquetError, match=r"bad\.parquet"):
+        raise_for(plan.findings)
+
+
+def test_malformed_geo_file_does_not_stop_the_good_ones(fixtures_dir, tmp_path):
+    (tmp_path / "good.parquet").write_bytes(
+        (fixtures_dir / "b_gpq11_projjson_27700_bbox.parquet").read_bytes()
+    )
+    _edited(
+        fixtures_dir,
+        tmp_path,
+        "b_gpq11_projjson_27700_bbox.parquet",
+        "bad.parquet",
+        edit_geo=_geo_shape_cases()[0],
+    )
+    plan = _folder_plan(tmp_path)
+    assert [e.check for e in plan.errors()] == ["format"] and len(plan.facts) == 1
+    assert _col(plan).crs.srid == 27700
+
+
+def test_geo_key_that_is_not_json_names_the_file_once(fixtures_dir, tmp_path):
+    _edited(
+        fixtures_dir,
+        tmp_path,
+        "b_gpq11_projjson_27700_bbox.parquet",
+        "bad.parquet",
+        edit_fmd=lambda fmd: F.set_key_value(fmd, "geo", "{not json"),
+    )
+    errors = _folder_plan(tmp_path).errors()
     assert [e.check for e in errors] == ["format"]
+    assert (
+        errors[0].message.count("bad.parquet") == 1
+        and "not valid JSON" in errors[0].message
+    )
+
+
+def _srid0_pair(fixtures_dir, tmp_path, name="w.parquet", row_metadata=None):
+    """What GeoBrix's writer leaves for an SRID-0 CRS with no PROJJSON form: logical srid:0 plus geo crs null."""
+
+    def fmd_edit(fmd):
+        F.set_geo_logical(fmd, "g", "geometry", "srid:0")
+        if row_metadata is not None:
+            F.set_key_value(
+                fmd,
+                "org.apache.spark.sql.parquet.row.metadata",
+                json.dumps(row_metadata),
+            )
+
+    def geo_edit(geo):
+        geo["columns"]["g"]["crs"] = None
+
+    return _edited(
+        fixtures_dir,
+        tmp_path,
+        "b_gpq20_logical_epsg_27700.parquet",
+        name,
+        fmd_edit,
+        geo_edit,
+    )
+
+
+def test_srid0_fallback_pair_raises_no_agreement_warning(fixtures_dir, tmp_path):
+    _srid0_pair(fixtures_dir, tmp_path)
+    plan = _folder_plan(tmp_path)
+    assert plan.errors() == []
+    assert [f for f in plan.findings if f.check == "crs_agreement"] == []
+    assert _col(plan).crs.srid == 0
+
+
+def test_restored_text_raises_no_agreement_warning(fixtures_dir, tmp_path):
+    # an unidentified CRS, so the SRID stays 0 and the text is what the reader restores
+    lcc = "+proj=lcc +lat_1=33.5 +lat_2=44.7 +lat_0=38.2 +lon_0=-95.3 +x_0=0 +y_0=0 +datum=NAD83 +units=m +no_defs"
+    text = pyproj.CRS(lcc).to_json()
+    meta = {
+        "geoparquet": {
+            "version": "2.0.0",
+            "edges": "planar",
+            "encoding": "WKB",
+            "crs": text,
+        }
+    }
+    rm = {
+        "type": "struct",
+        "fields": [
+            {"name": "id", "type": "integer", "nullable": True, "metadata": {}},
+            {"name": "g", "type": "binary", "nullable": True, "metadata": meta},
+        ],
+    }
+    _srid0_pair(fixtures_dir, tmp_path, row_metadata=rm)
+    plan = _folder_plan(tmp_path)
+    assert [f for f in plan.findings if f.check == "crs_agreement"] == []
+    c = _col(plan).crs
+    assert c.srid == 0 and c.crs_text == text and c.meta_crs == text
+
+
+def test_agreement_still_warns_on_a_real_conflict(fixtures_dir, tmp_path):
+    # logical absent (OGC:CRS84) against a geo crs of null is no agreement: one side says 4326, the other nothing
+    _edited(
+        fixtures_dir,
+        tmp_path,
+        "b_gpq20_logical_epsg_27700.parquet",
+        "x.parquet",
+        edit_fmd=lambda fmd: F.set_geo_logical(fmd, "g", "geometry", None),
+        edit_geo=lambda geo: geo["columns"]["g"].__setitem__("crs", None),
+    )
+    found = [f for f in _folder_plan(tmp_path).findings if f.check == "crs_agreement"]
+    assert len(found) == 1
+
+
+def _reverse_keys(v):
+    if isinstance(v, dict):
+        return {k: _reverse_keys(v[k]) for k in reversed(list(v))}
+    if isinstance(v, list):
+        return [_reverse_keys(x) for x in v]
+    return v
+
+
+def test_same_unidentified_crs_with_another_key_order_is_one_crs(
+    fixtures_dir, tmp_path
+):
+    src = "extra/gpq11_lcc.parquet"
+    _edited(fixtures_dir, tmp_path, src, "a.parquet")
+    _edited(
+        fixtures_dir,
+        tmp_path,
+        src,
+        "b.parquet",
+        edit_geo=lambda g: g["columns"]["g"].update(
+            crs=_reverse_keys(g["columns"]["g"]["crs"])
+        ),
+    )
+    assert _consistency_errors(_folder_plan(tmp_path)) == []
+
+
+def test_same_unidentified_crs_as_wkt_is_one_crs(fixtures_dir, tmp_path):
+    src = "extra/gpq11_lcc.parquet"
+    _edited(fixtures_dir, tmp_path, src, "a.parquet")
+
+    def wkt(g):
+        g["columns"]["g"].update(
+            crs=pyproj.CRS.from_json_dict(g["columns"]["g"]["crs"]).to_wkt()
+        )
+
+    _edited(fixtures_dir, tmp_path, src, "b.parquet", edit_geo=wkt)
+    assert _consistency_errors(_folder_plan(tmp_path)) == []
+
+
+def test_different_unidentified_crs_is_still_two_crs(fixtures_dir, tmp_path):
+    src = "extra/gpq11_lcc.parquet"
+    _edited(fixtures_dir, tmp_path, src, "a.parquet")
+
+    def shift(g):
+        params = g["columns"]["g"]["crs"]["conversion"]["parameters"]
+        params[0]["value"] = params[0]["value"] + 1
+
+    _edited(fixtures_dir, tmp_path, src, "b.parquet", edit_geo=shift)
+    assert len(_consistency_errors(_folder_plan(tmp_path))) == 1
+
+
+def test_geo_edges_win_over_the_logical_algorithm(fixtures_dir, tmp_path):
+    # spec 4.x: edges come from the geo entry, else the logical GEOGRAPHY algorithm, else planar
+    plain = _col(_plan(fixtures_dir, "b_geog_vincenty.parquet"))
+    assert plain.edges == "vincenty"
+
+    def geo_edit(geo):
+        geo["columns"]["g"]["edges"] = "spherical"
+
+    body, fmd = F.split_file((fixtures_dir / "b_geog_vincenty.parquet").read_bytes())
+    geo = {
+        "version": "2.0.0",
+        "primary_column": "g",
+        "columns": {"g": {"encoding": "WKB", "geometry_types": []}},
+    }
+    geo_edit(geo)
+    F.set_key_value(fmd, "geo", json.dumps(geo))
+    (tmp_path / "e.parquet").write_bytes(F.join_file(body, fmd))
+    assert _col(_folder_plan(tmp_path)).edges == "spherical"
+
+
+def test_no_loads_as_geometry_info_when_as_geography_succeeds(fixtures_dir):
+    plan = _plan(
+        fixtures_dir, "b_geog_spherical.parquet", DBR19_CAPS, as_geography=True
+    )
+    assert _col(plan).out_kind == "GEOGRAPHY"
+    assert not [
+        f
+        for f in plan.findings
+        if f.check == "geography" and "loads as GEOMETRY" in f.message
+    ]
+    asked = _plan(fixtures_dir, "b_geog_spherical.parquet", DBR19_CAPS)
+    assert any(
+        "loads as GEOMETRY(4326)" in f.message
+        for f in asked.findings
+        if f.check == "geography"
+    )
+
+
+def test_unreadable_file_is_a_finding_and_good_files_are_planned(
+    fixtures_dir, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.geoparquet import _plan as P
+
+    good = fixtures_dir / "b_geom_epsg_27700.parquet"
+    (tmp_path / "a.parquet").write_bytes(good.read_bytes())
+    (tmp_path / "b.parquet").write_bytes(good.read_bytes())
+    real = P.read_facts
+
+    def flaky(p, cap_bytes):
+        if p.endswith("b.parquet"):
+            raise PermissionError(13, "Permission denied")
+        return real(p, cap_bytes=cap_bytes)
+
+    monkeypatch.setattr(P, "read_facts", flaky)
+    plan = _folder_plan(tmp_path)
+    errors = plan.errors()
+    assert [e.check for e in errors] == ["format"] and "b.parquet" in errors[0].message
+    assert "PermissionError" in errors[0].message and "Check access" in errors[0].fix
+    assert _col(plan).crs.srid == 27700
+
+
+def test_arrow_error_while_reading_a_footer_is_a_finding(
+    fixtures_dir, tmp_path, monkeypatch
+):
+    from pyarrow.lib import ArrowException
+
+    from databricks.labs.gbx.geoparquet import _plan as P
+
+    (tmp_path / "a.parquet").write_bytes(
+        (fixtures_dir / "b_geom_epsg_27700.parquet").read_bytes()
+    )
+
+    def boom(p, cap_bytes):
+        raise ArrowException("AWS Error ACCESS_DENIED")
+
+    monkeypatch.setattr(P, "read_facts", boom)
+    errors = _folder_plan(tmp_path).errors()
+    assert [e.check for e in errors] == ["format"] and "ACCESS_DENIED" in errors[
+        0
+    ].message
+
+
+def test_listing_failure_is_a_finding(monkeypatch):
+    from databricks.labs.gbx.geoparquet import _files
+
+    def boom(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(_files, "list_parquet_files", boom)
+    errors = build_plan(
+        None, "/Volumes/x/y", ReadOptions().validate(), caps=ALL, cap_bytes=CAP
+    ).errors()
+    assert [e.check for e in errors] == [
+        "format"
+    ] and "Check access to the path" in errors[0].fix
+
+
+def test_unlistable_scheme_message_and_fix():
+    errors = build_plan(
+        None, "s3a://bucket/key", ReadOptions().validate(), caps=ALL, cap_bytes=CAP
+    ).errors()
+    assert [e.check for e in errors] == ["format"]
+    assert (
+        errors[0].message.startswith("s3a://bucket/key: GeoBrix")
+        and "key: s3a://bucket/key" not in errors[0].message
+    )
+    assert errors[0].fix[0].isupper() and "s3://" in errors[0].fix
+    assert as_text(errors[0]).count("Fix:") == 1
+
+
+def test_missing_local_path_is_a_format_finding(fixtures_dir):
+    errors = _plan(fixtures_dir, "no_such_folder").errors()
+    assert [e.check for e in errors] == ["format"]
+
+
+def test_empty_files_list_is_refused_with_a_fix(fixtures_dir):
+    plan = build_plan(
+        None,
+        str(fixtures_dir),
+        ReadOptions().validate(),
+        caps=ALL,
+        cap_bytes=CAP,
+        files=(),
+    )
+    errors = plan.errors()
+    assert [e.check for e in errors] == ["format"] and "no files to read" in errors[
+        0
+    ].message
+    assert errors[0].fix == "Pass at least one file"
+
+
+def test_arguments_are_validated_before_any_footer_is_read(fixtures_dir, monkeypatch):
+    from databricks.labs.gbx.geoparquet import _plan as P
+
+    monkeypatch.setattr(
+        P, "read_facts", lambda *a, **k: pytest.fail("a footer was read")
+    )
+    monkeypatch.setattr(
+        P, "_list_files", lambda *a, **k: pytest.fail("the path was listed")
+    )
+    path = str(fixtures_dir / "b_geom_epsg_27700.parquet")
+    for bad in (
+        {"to_crs": "nonsense"},
+        {"source_crs": True},
+        {"source_crs": {"g": 0.5}},
+        {"filter_regex": 5},
+    ):
+        with pytest.raises(GeoParquetError):
+            build_plan(None, path, ReadOptions(**bad), caps=ALL, cap_bytes=CAP)
+
+
+def test_bad_arguments_fail_even_when_no_plan_is_made(fixtures_dir):
+    with pytest.raises(GeoParquetError, match="to_crs takes"):
+        _plan(
+            fixtures_dir,
+            "folders/with_bad",
+            filter_regex=r".*notes\.txt$",
+            to_crs="nonsense",
+        )
+
+
+def test_geometry_cols_as_a_string_is_one_name(fixtures_dir):
+    opts = ReadOptions(geometry_cols="geom").validate()
+    assert opts.geometry_cols == ("geom",)
+    plan = _plan(fixtures_dir, "extra/two_geoms.parquet", geometry_cols="geom")
+    assert _col(plan, "geom").selected and not _col(plan, "centroid").selected
+    assert ReadOptions(geometry_cols=["a", "b"]).validate().geometry_cols == ("a", "b")
+    with pytest.raises(GeoParquetError, match="geometry_cols"):
+        ReadOptions(geometry_cols=("a", 5)).validate()
+
+
+@pytest.mark.parametrize("bad", [5, None, b".*"])
+def test_filter_regex_must_be_text(bad):
+    with pytest.raises(GeoParquetError, match="filter_regex"):
+        ReadOptions(filter_regex=bad).validate()
+
+
+def test_source_crs_projjson_key_naming_no_key_is_an_argument_error(fixtures_dir):
+    with pytest.raises(GeoParquetError) as e:
+        _plan(fixtures_dir, "b_geom_epsg_27700.parquet", source_crs="projjson:nope")
+    text = str(e.value)
+    assert "source_crs" in text and "repair the file metadata" not in text.lower()
+    assert text.count("Fix:") == 1

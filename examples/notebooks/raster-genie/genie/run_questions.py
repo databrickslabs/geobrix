@@ -1080,8 +1080,12 @@ _NONE_FOUND = re.compile(
 )
 
 
+# "None ... steep" within one clause (never across `;`, never over an "all": "no well is flat, all are steep" is
+# the opposite claim); a bare 0 is a whole number, never the 0 of 0.5.
+_ZERO = r"(?<![\d.,])0(?![.,]?\d)"
+_CLAUSE = r"(?:(?!\ball\b)[^.\n;]){0,%d}"
 _NONE_STEEP = re.compile(
-    r"(?i)\b(?:no|none|zero|0)\b[^.\n]{0,60}\bsteep\b|\bsteep\b[^.\n]{0,40}\b(?:none|zero|0)\b"
+    rf"(?i)\b(?:no|none|zero|{_ZERO})\b{_CLAUSE % 60}\bsteep\b|\bsteep\b{_CLAUSE % 40}\b(?:none|zero|{_ZERO})\b"
     r"|\b(?:is|are|was|were) not (?:on |in )?(?:a |any )?steep\b|\bnot (?:on )?steep\b"
 )
 

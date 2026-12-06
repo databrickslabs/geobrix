@@ -459,7 +459,7 @@ def choose_scene_pairs(
     Rows are dicts with `item_id`, `mgrs_tile`, `date` (ISO), `orbit` (relative orbit), `cloud_pct`, `nodata_pct`
     (None when STAC has no figure). The rules, in order:
 
-    1. A scene is a candidate when its cloud cover is under `max_cloud` and its no-data share at most
+    1. A scene is a candidate when its cloud cover is at most `max_cloud` and its no-data share at most
        `max_nodata` (or unknown).
     2. The pre scenes are chosen to share as few dates as possible across the tiles, the date closest to the
        fire first.

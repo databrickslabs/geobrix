@@ -1401,3 +1401,20 @@ def test_q5n_the_county_clip_not_the_fire_overlap_is_the_truth():
     # the agent that intersects the county with the perimeter gets fewer acres and a higher mean: not the county
     overlap = "The average burn severity is 0.100. About 2,872 acres burned at moderate-low or worse."
     assert not rq.check_q5n(overlap, [], Q5_SQL)[0]
+
+
+@pytest.mark.parametrize(
+    "text,none_steep",
+    [
+        ("No well is flat; all 17 are steep.", False),
+        ("None are flat, all are steep.", False),
+        ("The mean slope is 0.5 degrees, so steep terrain is rare.", False),
+        ("None of the 17 wells is on steep terrain.", True),
+        ("0 wells are steep.", True),
+        ("No well is steep.", True),
+        ("They are not on steep terrain.", True),
+        ("Steep wells: none.", True),
+    ],
+)
+def test_a_none_steep_statement_is_one_clause_and_never_the_opposite(text, none_steep):
+    assert bool(rq._NONE_STEEP.search(text)) is none_steep

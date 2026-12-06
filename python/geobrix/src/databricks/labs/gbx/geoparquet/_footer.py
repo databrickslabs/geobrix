@@ -96,9 +96,8 @@ def _varint(b, i):
         if not x & 0x80:
             return r, i
         s += 7
-        if (
-            s > 63
-        ):  # a 64-bit varint has at most 10 bytes; a longer run is no footer, and would grow r without bound
+        # A 64-bit varint has at most 10 bytes; a longer run is no footer, and would grow r without bound.
+        if s > 63:
             raise ValueError("a varint longer than 10 bytes")
 
 

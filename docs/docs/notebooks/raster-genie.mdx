@@ -110,6 +110,8 @@ Only one deploy at a time may target a schema. The pipeline needs its schema to 
 
 The run below adopted every master COG from the notebook Volume. It fetched none.
 
+![The raster_genie_lf_job run graph in Databricks: land, pipeline, genie and validate chained left to right, each succeeded with its duration.](../../../resources/images/screenshots/raster-genie/rg-lf-job-run.png)
+
 | Task | Time | What it did |
 |---|---|---|
 | `land` | 60.6 min | Landed 953 rows in `rasters`: 536 Standard, 9 fire and 408 Enhanced |
@@ -124,6 +126,10 @@ The tables hold these rows:
 - `population_bg`: 3,495
 - `coverage`: 901
 - `index_summary`: 1,176
+
+In the pipeline graph of the same run, the Delta source `rasters` and the view `aois` feed `coverage` and `index_summary`. `population_bg`, `wells` and `aois` read the files that land staged.
+
+![A completed raster_genie_lf_pipeline run. The rasters source and the aois view feed coverage and index_summary on the right. population_bg, aois and wells are on the left. Each node shows its type, duration and output record count.](../../../resources/images/screenshots/raster-genie/rg-lf-pipeline-run.png)
 
 See [Measured answers](../api/raster-in-genie#evidence) for the answer times and the judged results.
 
@@ -264,6 +270,8 @@ There are two agents over the same data and the same attached functions:
 - The **precomputed** agent reads the saved `burn_severity_summary` table for severity. It uses the functions for everything else, such as another area, resolution or statistic. It has 55 instructions.
 
 Both spaces hold `rasters`, `aois`, `s2_scene_assets`, `coverage`, `wells`, `population_bg` and `index_summary`. The precomputed space also holds `burn_severity_summary`. Both attach 33 GeoBrix `gbx_rst_*` functions from `geobrix_uc` and the seven surface functions.
+
+![The live agent's Resources panel in Databricks. It lists 47 knowledge items: the seven tables of geospatial_catalog.raster_genie, then the GeoBrix functions from geobrix_uc.](../../../resources/images/screenshots/raster-genie/rg-agent-live.png)
 
 Notebook 05 generates the surface with `gbx.uc.genie_surface`, with `reflectance_scale=10000.0` for Sentinel-2 L2A. A surface call answers a single statistic. A raw `gbx_rst_*` chain answers the rest: a land-cover mask, wells, people or a mix of layers. See [Generate a Genie surface](../api/uc-functions#genie-surface) and [Raster in Genie and SQL warehouses](../api/raster-in-genie).
 

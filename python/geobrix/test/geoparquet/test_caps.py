@@ -155,5 +155,75 @@ def test_measured_geography_capabilities(caps, srid, ok):
     assert caps.geography_ok(srid) is ok
 
 
-def test_runtime_caps_on_local_spark_returns_a_bool(spark):
-    assert isinstance(_caps.RuntimeCaps(spark).geometry_ok(4326), bool)
+def test_runtime_caps_on_local_spark_has_no_geo_types(spark):
+    # OSS Spark 4.0 cannot parse GEOMETRY(n): every SRID reads as refused, and the types as absent
+    caps = _caps.RuntimeCaps(spark)
+    assert caps.geometry_ok(4326) is False
+    assert caps.geo_types_ok() is False
+
+
+def test_geo_types_ok_tells_no_geo_types_from_a_refused_srid(_patch_captured):
+    from pyspark.errors import ParseException
+
+    parse = ParseException("[PARSE_SYNTAX_ERROR] Syntax error at or near 'GEOMETRY'")
+    assert _caps.RuntimeCaps(_FakeSpark(error=parse)).geo_types_ok() is False
+    # SRID 4326 itself refused: the types exist
+    assert _caps.RuntimeCaps(_FakeSpark(refuse={4326})).geo_types_ok() is True
+    assert _caps.RuntimeCaps(_FakeSpark()).geo_types_ok() is True
+
+
+def test_geo_types_ok_probes_once_and_lets_a_transport_error_through():
+    spark = _FakeSpark()
+    caps = _caps.RuntimeCaps(spark)
+    assert caps.geo_types_ok() and caps.geo_types_ok() and caps.geometry_ok(4326)
+    assert len(spark.calls) == 1
+    with pytest.raises(OSError):
+        _caps.RuntimeCaps(_FakeSpark(crash=True)).geo_types_ok()
+
+
+def test_static_caps_geo_types():
+    assert _caps.StaticCaps().geo_types_ok() is True
+    assert _caps.StaticCaps(geo_types=False).geo_types_ok() is False
+
+
+@pytest.mark.parametrize(
+    "condition, message",
+    [
+        (
+            "ST_INVALID_SRID_VALUE.OUT_OF_RANGE",
+            "[ST_INVALID_SRID_VALUE.OUT_OF_RANGE] Invalid or unsupported SRID",
+        ),
+        (None, "[INVALID_CRS_VALUE.UNKNOWN] The CRS value is not valid"),
+    ],
+)
+def test_a_refusal_may_carry_a_sub_condition(_patch_captured, condition, message):
+    err = _captured_illegal_argument(condition, message)
+    assert not _caps.RuntimeCaps(_FakeSpark(error=err)).geometry_ok(999999)
+
+
+def test_caps_for_does_not_keep_a_session_alive():
+    import gc
+    import weakref
+
+    spark = _FakeSpark()
+    caps = _caps.caps_for(spark)
+    assert caps.geometry_ok(4326)
+    ref = weakref.ref(spark)
+    del spark, caps
+    gc.collect()
+    assert ref() is None
+
+
+def test_spark_version_is_read_on_first_use_only():
+    class Counting(_FakeSpark):
+        reads = 0
+
+        @property
+        def version(self):
+            Counting.reads += 1
+            return "4.2.0"
+
+    caps = _caps.RuntimeCaps(Counting())
+    assert Counting.reads == 0
+    assert caps.spark_version == "4.2.0" and caps.spark_version == "4.2.0"
+    assert Counting.reads == 1

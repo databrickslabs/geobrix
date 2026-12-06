@@ -20,7 +20,7 @@ LCC = json.dumps(
     ).to_json_dict()
 )
 ALL = StaticCaps()
-KV = {"crs_27700": PJ27}
+KV = {"crs_27700": PJ27, "lcc": LCC}
 
 V, A, N = _crs.STATE_VALUE, _crs.STATE_ABSENT, _crs.STATE_NULL
 
@@ -110,6 +110,50 @@ CASES = [
         False,
         {("warn", "crs_identify")},
     ),
+    # a full definition that is exact, but this runtime refuses its SRID: the text stays, the SRID is 0
+    (
+        V,
+        PJ27,
+        StaticCaps(geometry=frozenset({4326})),
+        0,
+        "full",
+        PJ27,
+        False,
+        {("warn", "crs"), ("warn", "crs_identify")},
+    ),
+    # an OGC code this runtime refuses keeps its code text
+    (
+        V,
+        "OGC:CRS83",
+        StaticCaps(geometry=frozenset({4326})),
+        0,
+        "auth",
+        "OGC:CRS83",
+        False,
+        {("warn", "crs_identify")},
+    ),
+    # a projjson:<key> whose definition is not exact
+    (
+        V,
+        "projjson:lcc",
+        ALL,
+        0,
+        "full",
+        LCC,
+        False,
+        {("warn", "crs"), ("warn", "crs_identify")},
+    ),
+    # the prefix is read in any case; the key stays as written
+    (
+        V,
+        "PROJJSON:crs_27700",
+        ALL,
+        27700,
+        "full",
+        PJ27,
+        True,
+        {("warn", "crs"), ("info", "crs_identify")},
+    ),
 ]
 
 
@@ -144,9 +188,10 @@ def test_srid_form_never_calls_resolve_crs(monkeypatch):
 
 def test_projjson_key_naming_no_key():
     with pytest.raises(
-        _crs.CrsError, match="column g: projjson:nope names no file key"
-    ):
+        _crs.CrsError, match="column g: projjson:nope names no file key.*Fix:"
+    ) as err:
         _crs.decide_crs("g", V, "projjson:nope", key_values=KV, caps=ALL)
+    assert "source_crs" in str(err.value)
 
 
 def test_meta_crs_is_the_text_as_written():
@@ -182,12 +227,25 @@ def test_source_crs_refuses(bad):
 
 
 @pytest.mark.parametrize(
-    "state, text", [(A, None), (V, ""), (V, LCC), (V, "IGNF:LAMB93"), (N, None)]
+    "state, text, file_srid",
+    [
+        (A, None, 4326),
+        (V, "", 0),
+        (V, LCC, 0),
+        (V, "IGNF:LAMB93", 0),
+        (N, None, 0),
+        (V, "EPSG:3857", 3857),
+    ],
 )
-def test_source_crs_overrides_each_form(state, text):
+def test_source_crs_overrides_each_form(state, text, file_srid):
+    # the file's own decision first: not the override's
+    before = _crs.decide_crs("g", state, text, key_values={}, caps=ALL)
+    assert before.srid == file_srid != 27700
+    # then the override, as the plan applies it (_crs.column_source_crs, then a value-state decision)
     override = _crs.column_source_crs({"g": 27700}, "g")
-    got = _crs.decide_crs("g", V, override, key_values={}, caps=ALL)
-    assert got.srid == 27700 and got.identified
+    assert override == "EPSG:27700"
+    got = _crs.decide_crs("g", _crs.STATE_VALUE, override, key_values={}, caps=ALL)
+    assert (got.srid, got.identified, got.crs_text) == (27700, True, None)
 
 
 @pytest.mark.parametrize(
@@ -222,3 +280,70 @@ def test_parse_to_crs_refuses(value, match):
 def test_parse_to_crs_checks_the_runtime():
     with pytest.raises(_crs.CrsError, match=r"refuses GEOMETRY\(3857\)"):
         _crs.parse_to_crs(3857, StaticCaps(geometry=frozenset({4326})))
+
+
+def test_a_crs_text_that_is_a_programming_error_is_not_read_as_unparseable(monkeypatch):
+    import databricks.labs.gbx.core.crs as core_crs
+
+    def boom(*a, **k):
+        raise AttributeError("a bug in core.crs")
+
+    monkeypatch.setattr(core_crs, "resolve_crs", boom)
+    with pytest.raises(AttributeError):
+        _crs.decide_crs("g", V, "EPSG:27700", key_values={}, caps=ALL)
+
+
+def test_a_refused_srid_form_does_not_point_at_a_column_that_does_not_exist():
+    got = _crs.decide_crs(
+        "g", V, "srid:27700", key_values={}, caps=StaticCaps(geometry=frozenset({4326}))
+    )
+    fix = got.findings[0].fix
+    assert "g_srid_proj" not in fix and "source_crs" in fix
+
+
+def test_an_exact_definition_the_runtime_refuses_says_so():
+    got = _crs.decide_crs(
+        "g", V, PJ27, key_values={}, caps=StaticCaps(geometry=frozenset({4326}))
+    )
+    message = [f.message for f in got.findings if f.check == "crs_identify"][0]
+    assert "refuses GEOMETRY(27700)" in message and "not identified" not in message
+
+
+@pytest.mark.parametrize(
+    "value, want",
+    [
+        ("0", None),
+        ("27700", "EPSG:27700"),
+        (" 4326 ", "EPSG:4326"),
+        ("EPSG:27700", "EPSG:27700"),
+    ],
+)
+def test_source_crs_text_digit_strings_follow_the_int_rules(value, want):
+    if want is None:
+        with pytest.raises(_crs.CrsError, match="Fix:"):
+            _crs.source_crs_text(value)
+    else:
+        assert _crs.source_crs_text(value) == want
+
+
+def test_source_crs_text_takes_a_numpy_integer():
+    np = pytest.importorskip("numpy")
+    assert _crs.source_crs_text(np.int64(27700)) == "EPSG:27700"
+
+
+def test_every_refusal_ends_with_a_fix():
+    calls = [
+        lambda: _crs.decide_crs("g", V, "projjson:nope", key_values={}, caps=ALL),
+        lambda: _crs.source_crs_text(None),
+        lambda: _crs.source_crs_text(True),
+        lambda: _crs.source_crs_text(0),
+        lambda: _crs.source_crs_text(999999999),
+        lambda: _crs.source_crs_text("  "),
+        lambda: _crs.parse_to_crs(PJ27, ALL),
+        lambda: _crs.parse_to_crs("EPSG:999999", ALL),
+        lambda: _crs.parse_to_crs("ESRI:4326", ALL),
+        lambda: _crs.parse_to_crs(3857, StaticCaps(geometry=frozenset({4326}))),
+    ]
+    for call in calls:
+        with pytest.raises(_crs.CrsError, match="Fix: ."):
+            call()

@@ -7,6 +7,7 @@ WKT2, a ``projjson:<key>`` target) is kept verbatim as ``crs_text``, also beside
 Databricks refuses keeps its code text.
 """
 
+import numbers
 import re
 from dataclasses import dataclass
 from typing import Mapping, Optional, Tuple
@@ -19,7 +20,11 @@ STATE_VALUE = "value"
 
 _SRID_FORM = re.compile(r"^srid:([0-9]{1,9})$", re.I)
 _OGC_FORM = re.compile(r"^OGC:(CRS84|CRS83|CRS27)$", re.I)
-_PROJJSON_KEY = re.compile(r"^projjson:(.+)$")
+# the prefix in any case; the key as written
+_PROJJSON_KEY = re.compile(r"^projjson:(.+)$", re.I)
+# no CRS text is kept for a refused srid:<n>, so its Fix names source_crs, which keeps one
+_SRID_REFUSED_FIX = "Pass source_crs='EPSG:<n>' to keep the CRS text, then to_crs='EPSG:<m>' to transform"
+_DIGITS = re.compile(r"^[0-9]{1,18}$")
 _WKT = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\s*\[")
 _OGC_SRIDS = {"CRS84": 4326, "CRS83": 4269, "CRS27": 4267}
 _TO_CRS_FORMS = "an int SRID, 'EPSG:<n>', 'ESRI:<n>' or 'OGC:CRS84|CRS83|CRS27'"
@@ -52,12 +57,14 @@ def _empty(column: str, what: str) -> Finding:
     )
 
 
-def _unidentified(column: str, why: str) -> Finding:
+def _unidentified(column: str, why: str, fix: Optional[str] = None) -> Finding:
+    # the default Fix names the CRS-text column, so it is for the cases that keep a CRS text
     return Finding(
         "warn",
         "crs_identify",
         f"column {column}: {why}; st_* functions see SRID 0",
-        f"Pass to_crs='EPSG:<n>', or keep {column}_srid_proj for GeoBrix functions",
+        fix
+        or f"Pass to_crs='EPSG:<n>', or keep {column}_srid_proj for GeoBrix functions",
     )
 
 
@@ -66,7 +73,9 @@ def _strict_srid(text: str) -> Optional[int]:
 
     try:
         return core_crs.parquet_srid_of(core_crs.resolve_crs(text))
-    except Exception:  # a CRS PROJ cannot parse is a CRS Databricks has no SRID for
+    # core.crs and rasterio's CRSError are ValueErrors: a CRS PROJ cannot parse has no Databricks SRID. Anything else is
+    # a bug and propagates.
+    except ValueError:
         return None
 
 
@@ -95,7 +104,11 @@ def _full(column, shown, full, caps, label) -> ColumnCrs:
             )
         )
         return ColumnCrs(srid, "full", full, shown, True, tuple(found))
-    found.append(_unidentified(column, "CRS not identified"))
+    if srid is not None:
+        why = f"{label} is {parquet_crs_code(srid)} exactly, but this runtime refuses GEOMETRY({srid})"
+    else:
+        why = "CRS not identified"
+    found.append(_unidentified(column, why))
     return ColumnCrs(0, "full", full, shown, False, tuple(found))
 
 
@@ -140,7 +153,11 @@ def decide_crs(column, state, text, *, key_values, caps) -> ColumnCrs:
             None,
             t,
             False,
-            (_unidentified(column, f"{t}: this runtime refuses it"),),
+            (
+                _unidentified(
+                    column, f"{t}: this runtime refuses it", _SRID_REFUSED_FIX
+                ),
+            ),
         )
     m = _OGC_FORM.match(t)
     if m:
@@ -149,7 +166,10 @@ def decide_crs(column, state, text, *, key_values, caps) -> ColumnCrs:
     if m:
         full = key_values.get(m.group(1))
         if not full:
-            raise CrsError(f"column {column}: {t} names no file key")
+            raise CrsError(
+                f"column {column}: {t} names no file key. "
+                "Fix: repair the file metadata, or pass source_crs='EPSG:<n>'"
+            )
         return _full(column, t, full, caps, f"{t} (PROJJSON)")
     if t.startswith("{") or _WKT.match(t):
         return _full(column, t, t, caps, _label(t))
@@ -164,11 +184,14 @@ def source_crs_text(value) -> str:
         raise CrsError(
             f"source_crs={value!r} is no CRS. Fix: pass an int SRID, 'EPSG:<n>' or the CRS text"
         )
-    if isinstance(value, int):
+    # a number as text is an SRID, as parse_uc_crs reads it
+    if isinstance(value, str) and _DIGITS.match(value.strip()):
+        value = int(value.strip())
+    if isinstance(value, numbers.Integral):
         from databricks.labs.gbx.core.crs import parse_uc_crs
 
         try:
-            return parse_uc_crs(value, fn="gbx_geoparquet_read").code
+            return parse_uc_crs(int(value), fn="gbx_geoparquet_read").code
         except ValueError:
             raise CrsError(
                 f"source_crs={value!r} is no EPSG or ESRI code. Fix: pass 'EPSG:<n>', 'ESRI:<n>' or the CRS text"

@@ -447,7 +447,11 @@ def _file_findings(facts) -> List[Finding]:
         ]
     else:
         out = [
-            Finding("info", "spec_version", "Parquet GEOMETRY logical type, no geo key")
+            Finding(
+                "info",
+                "spec_version",
+                "Parquet GEOMETRY / GEOGRAPHY logical types, no geo key",
+            )
         ]
     if first.kv.get("stac-geoparquet"):
         out.append(

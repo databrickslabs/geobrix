@@ -210,3 +210,59 @@ def test_patch_reads_a_float_covering(tmp_path):
         F.key_values(F.split_file((tmp_path / "o.parquet").read_bytes())[1])["geo"]
     )["columns"]["g"]
     assert g["bbox"] == [lo, lo, hi, hi] and g["geometry_types"] == ["Point"]
+
+
+def _short_copy(monkeypatch, fail_times):
+    """A copyfile that, for the destination named out.parquet, writes only half the bytes ``fail_times`` times."""
+    import shutil
+
+    from databricks.labs.gbx.geoparquet import _patch
+
+    real, seen = shutil.copyfile, []
+
+    def copyfile(src, dst, *a, **k):
+        out = real(src, dst, *a, **k)
+        if str(dst).endswith("out.parquet"):
+            seen.append(dst)
+            if len(seen) <= fail_times:
+                with open(dst, "r+b") as fh:
+                    fh.truncate(100)
+        return out
+
+    monkeypatch.setattr(_patch.shutil, "copyfile", copyfile)
+    return seen
+
+
+def test_a_short_copy_to_the_destination_is_refused(
+    fixtures_dir, tmp_path, monkeypatch
+):
+    # a FUSE write can return without landing every byte: the copy is size-checked, retried once, then refused
+    col = WriteColumn(
+        "g", "GEOMETRY", 27700, logical_crs="EPSG:27700", geo_crs=crs_to_projjson(27700)
+    )
+    seen = _short_copy(monkeypatch, fail_times=5)
+    with pytest.raises(
+        PatchError,
+        match=r"out\.parquet: the copy has 100 bytes, the patched file has \d+",
+    ):
+        patch_file(
+            str(fixtures_dir / "b_geom_epsg_27700.parquet"),
+            str(tmp_path / "out.parquet"),
+            _spec(col),
+        )
+    assert len(seen) == 2 and not (tmp_path / "out.parquet").exists()
+
+
+def test_a_short_copy_that_the_retry_fixes_succeeds(
+    fixtures_dir, tmp_path, monkeypatch
+):
+    col = WriteColumn(
+        "g", "GEOMETRY", 27700, logical_crs="EPSG:27700", geo_crs=crs_to_projjson(27700)
+    )
+    _short_copy(monkeypatch, fail_times=1)
+    got = patch_file(
+        str(fixtures_dir / "b_geom_epsg_27700.parquet"),
+        str(tmp_path / "out.parquet"),
+        _spec(col),
+    )
+    assert got["bytes"] == (tmp_path / "out.parquet").stat().st_size

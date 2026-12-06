@@ -185,26 +185,47 @@ def patch_footer(fmd, spec: PatchSpec, facts):
     return fmd
 
 
-def _remove_quietly(path: str) -> None:
+def remove_quietly(path: str) -> None:
+    """Remove ``path``; a file that is gone or cannot be removed is no error (cleanup only)."""
     try:
         os.remove(path)
     except OSError:
         pass
 
 
+def _copy_verified(src: str, dst: str) -> int:
+    """``shutil.copyfile`` ``src`` to ``dst`` and check the copy's size against the source; a short copy (a FUSE write
+    can return without landing every byte) is copied once more, then removed and refused. Returns the size.
+    """
+    from databricks.labs.gbx.core._retry import _retry_transient
+
+    want = os.path.getsize(src)
+    got = -1
+    for _ in range(2):
+        _retry_transient(lambda: shutil.copyfile(src, dst), path=dst)
+        got = os.path.getsize(dst) if os.path.exists(dst) else -1
+        if got == want:
+            return got
+    remove_quietly(dst)
+    raise PatchError(
+        f"{dst}: the copy has {max(got, 0)} bytes, the patched file has {want}. Fix: run the write again; "
+        "if it repeats, check the free space of the Volume"
+    )
+
+
 def patch_file(src: str, dst: str, spec: PatchSpec) -> Dict[str, int]:
-    """Copy ``src`` to local temp (sequential), patch its footer in place, copy it to ``dst`` (sequential).
+    """Copy ``src`` to local temp (sequential), patch its footer in place, copy it to ``dst`` (sequential). Both
+    copies are size-checked; ``bytes`` is the size of ``dst``.
 
     DEVIATION (uc-volumes rule "prefer shutil.copy from a temp file"): the copy is ``shutil.copyfile``. ``shutil.copy``
     would also copy permission bits, and a Volume FUSE mount can refuse that chmod after the bytes landed.
     """
-    from databricks.labs.gbx.core._retry import _retry_transient
     from databricks.labs.gbx.geoparquet._files import read_footer_from
     from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_file
 
     tmp = new_local_temp_file(suffix=".parquet", prefix="gbx_gpq_")
     try:
-        _retry_transient(lambda: shutil.copyfile(src, tmp), path=src)
+        _copy_verified(src, tmp)
         size = os.path.getsize(tmp)
         with open(tmp, "r+b") as fh:
             footer = read_footer_from(fh, size, spec.cap_bytes, src)
@@ -214,11 +235,11 @@ def patch_file(src: str, dst: str, spec: PatchSpec) -> Dict[str, int]:
             fh.seek(size - 8 - len(footer))
             fh.write(new + struct.pack("<I", len(new)) + F.MAGIC)
             fh.truncate()
-        _retry_transient(lambda: shutil.copyfile(tmp, dst), path=dst)
+        written = _copy_verified(tmp, dst)
         return {
             "name": os.path.basename(dst),
-            "bytes": os.path.getsize(tmp),
+            "bytes": written,
             "rows": int(facts.num_rows),
         }
     finally:
-        _remove_quietly(tmp)
+        remove_quietly(tmp)

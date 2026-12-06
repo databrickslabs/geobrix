@@ -60,22 +60,25 @@ def _outward_float(value: str, direction: str) -> str:
 
     Spark SQL has no nextafter, so the step to the neighbouring float32 is arithmetic: the spacing at ``c`` is
     2^(e-23) for e = floor(log2(abs(c))) (subnormals: e = -126), halved when ``c`` is a power of two and the step goes
-    toward zero. ``+ 1e-9`` keeps log2 of an exact power of two from falling a hair under its integer. The expression
-    needs its value once, so it is read through a one-element lambda.
+    toward zero. ``+ 1e-9`` keeps log2 of an exact power of two from falling a hair under its integer. For ``c`` = 0,
+    ``log2`` is NULL and ``greatest`` skips a NULL, so e is -126 (a zero bound steps to the smallest subnormal).
+
+    There is no lambda: ``value`` is written out wherever it is needed, and Spark folds the repeated deterministic
+    product call (``st_xmin(g)``) into one evaluation. That folding is read from the plan on Databricks.
     """
     down = direction == "down"
     cmp, past = ("<=", f"> {_FLOAT_MAX}") if down else (">=", f"< -{_FLOAT_MAX}")
     sign, toward_zero = ("-", ">") if down else ("+", "<")
     limit = _FLOAT_MAX if down else f"-{_FLOAT_MAX}"
-    c = "CAST(CAST(x AS FLOAT) AS DOUBLE)"
+    x = f"CAST({value} AS DOUBLE)"
+    c = f"CAST(CAST({value} AS FLOAT) AS DOUBLE)"
     e = f"greatest(floor(log2(abs({c})) + 1e-9), -126)"
     gap = f"pow(2, {e} - 23) / IF({c} {toward_zero} 0 AND abs({c}) = pow(2, {e}) AND {e} > -126, 2, 1)"
-    body = (
-        f"CASE WHEN {c} {cmp} x THEN CAST(x AS FLOAT) "
-        f"WHEN x {past} THEN CAST({limit} AS FLOAT) "
+    return (
+        f"CASE WHEN {c} {cmp} {x} THEN CAST({value} AS FLOAT) "
+        f"WHEN {x} {past} THEN CAST({limit} AS FLOAT) "
         f"ELSE CAST({c} {sign} {gap} AS FLOAT) END"
     )
-    return f"element_at(transform(array(CAST({value} AS DOUBLE)), x -> {body}), 1)"
 
 
 def bbox_struct(e: str, fields=_DEFAULT_BBOX, source: str = "") -> str:

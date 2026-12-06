@@ -198,8 +198,8 @@ def test_float_covering_rounds_outward():
     f = plan([fi("g", "geometry(27700)", edges="planar")], bbox_type="float").select[1][
         1
     ]
-    assert d.count("transform(") == 0 and d.count("AS DOUBLE)") == 4
-    assert f.count("transform(") == 4 and f.count("AS FLOAT)") >= 4
+    assert d.count("AS FLOAT") == 0 and d.count("AS DOUBLE)") == 4
+    assert "transform(" not in f and f.count("AS FLOAT)") >= 4
     for fn in ("st_xmin", "st_ymin", "st_xmax", "st_ymax"):
         assert f"{fn}(`g`)" in f
 
@@ -314,3 +314,52 @@ def test_destination_rules(tmp_path):
         check_destination("s3://bucket/out", "overwrite")
     with pytest.raises(GeoParquetError, match="is a file"):
         check_destination(str(d / "README.md"), "overwrite")
+
+
+def test_an_srid_with_no_epsg_or_esri_code_is_a_geoparquet_error_with_a_fix():
+    with pytest.raises(
+        GeoParquetError,
+        match=r"column g: SRID 999999.*Fix: st_transform\(g, <EPSG code>\)",
+    ):
+        plan([fi("g", "geometry(999999)")])
+
+
+@pytest.mark.parametrize(
+    "value, ok",
+    [("counterclockwise", True), (None, True), ("clockwise", False), ("ccw", False)],
+)
+def test_orientation_is_validated(value, ok):
+    f = FieldInfo(
+        "g", "geometry(4326)", {"geoparquet": {"edges": "planar", "orientation": value}}
+    )
+    if ok:
+        assert plan([f]).columns[0].orientation == value
+    else:
+        with pytest.raises(
+            GeoParquetError, match=r"orientation .* Fix: .*counterclockwise"
+        ):
+            plan([f])
+
+
+def test_overwrite_refuses_a_folder_that_is_not_a_geoparquet_folder(tmp_path):
+    delta = tmp_path / "delta"
+    (delta / "_delta_log").mkdir(parents=True)
+    (delta / "part-0.parquet").write_bytes(b"x")
+    with pytest.raises(
+        GeoParquetError, match=r"Delta table.*Fix: pass an empty folder"
+    ):
+        check_destination(str(delta), "overwrite")
+    hive = tmp_path / "hive"
+    (hive / "year=2024").mkdir(parents=True)
+    (hive / "year=2024" / "part-0.parquet").write_bytes(b"x")
+    with pytest.raises(
+        GeoParquetError, match=r"year=2024/part-0.parquet.*Fix: pass an empty folder"
+    ):
+        check_destination(str(hive), "overwrite")
+    # errorifexists already refuses a non-empty folder, and a flat GeoParquet folder is still overwritten
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    (flat / "part-0.parquet").write_bytes(b"x")
+    assert check_destination(str(flat), "overwrite")[1] == [
+        str(flat / "part-0.parquet")
+    ]

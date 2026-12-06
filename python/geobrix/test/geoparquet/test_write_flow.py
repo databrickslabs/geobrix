@@ -128,9 +128,8 @@ def test_a_failed_patch_leaves_nothing_behind(
         Exception, match="Spark wrote crs 'EPSG:27700', not 'EPSG:3857'"
     ):
         W.write(spark, other, str(dest), W.WriteOptions(), caps=StaticCaps())
-    assert [p.name for p in dest.iterdir()] == [] and not os.path.exists(
-        seen["scratch"]
-    )
+    # this write made dest, so a failed write removes it
+    assert not dest.exists() and not os.path.exists(seen["scratch"])
 
 
 def test_a_failed_overwrite_keeps_the_old_files(
@@ -195,4 +194,162 @@ def test_time_travel_needs_a_table_or_a_path(spark, frame):
             W.WriteOptions(),
             version_as_of=1,
             caps=StaticCaps(),
+        )
+
+
+def _snapshot(folder):
+    return {
+        str(p.relative_to(folder)): p.read_bytes()
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _old_folder(tmp_path):
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "old-0.parquet").write_bytes(b"old zero")
+    (dest / "old-1.parquet").write_bytes(b"old one")
+    (dest / "README.md").write_text("notes")
+    return dest
+
+
+def test_an_interrupt_in_a_patch_task_leaves_dest_as_it_was(
+    spark, frame, fixtures_dir, tmp_path, monkeypatch
+):
+    # a notebook cancel raises KeyboardInterrupt in the driver; a patch task may already have written a part
+    seen = _stand_in_spark(monkeypatch, fixtures_dir, parts=2)
+    dest = _old_folder(tmp_path)
+    before = _snapshot(dest)
+
+    def interrupted(spark, parts, out_dir, spec):
+        os.makedirs(out_dir, exist_ok=True)
+        shutil.copyfile(parts[0], os.path.join(out_dir, os.path.basename(parts[0])))
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(W, "patch_all", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        W.write(
+            spark, frame, str(dest), W.WriteOptions(mode="overwrite"), caps=StaticCaps()
+        )
+    assert (
+        _snapshot(dest) == before
+        and not os.path.exists(seen["scratch"])
+        and not (dest / ".gbx_scratch").exists()
+    )
+
+
+def test_an_interrupt_while_publishing_leaves_dest_as_it_was(
+    spark, frame, fixtures_dir, tmp_path, monkeypatch
+):
+    _stand_in_spark(monkeypatch, fixtures_dir, parts=3)
+    dest = _old_folder(tmp_path)
+    before = _snapshot(dest)
+    real, calls = os.replace, []
+
+    def replace(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise KeyboardInterrupt()
+        real(src, dst)
+
+    monkeypatch.setattr(W.os, "replace", replace)
+    with pytest.raises(KeyboardInterrupt):
+        W.write(
+            spark, frame, str(dest), W.WriteOptions(mode="overwrite"), caps=StaticCaps()
+        )
+    assert (
+        len(calls) == 2
+        and _snapshot(dest) == before
+        and not (dest / ".gbx_scratch").exists()
+    )
+
+
+def test_old_parts_are_deleted_only_after_the_new_ones_are_in_place(
+    spark, frame, fixtures_dir, tmp_path, monkeypatch
+):
+    _stand_in_spark(monkeypatch, fixtures_dir, parts=2)
+    dest = _old_folder(tmp_path)
+    order = []
+    real_replace, real_remove = os.replace, os.remove
+    monkeypatch.setattr(
+        W.os, "replace", lambda s, d: (order.append("new"), real_replace(s, d))[1]
+    )
+    monkeypatch.setattr(
+        W.os, "remove", lambda p: (order.append("old"), real_remove(p))[1]
+    )
+    W.write(
+        spark, frame, str(dest), W.WriteOptions(mode="overwrite"), caps=StaticCaps()
+    )
+    assert order == ["new", "new", "old", "old"]
+    assert sorted(p.name for p in dest.glob("*.parquet")) == [
+        "part-00000-x-c000.snappy.parquet",
+        "part-00001-x-c000.snappy.parquet",
+    ]
+
+
+def test_a_failed_delete_of_an_old_part_is_an_error_that_names_it(
+    spark, frame, fixtures_dir, tmp_path, monkeypatch
+):
+    # a stale part left beside the new ones would be read back as duplicate rows
+    _stand_in_spark(monkeypatch, fixtures_dir, parts=1)
+    dest = _old_folder(tmp_path)
+    real = os.remove
+
+    def remove(path):
+        if str(path).endswith("old-1.parquet"):
+            raise PermissionError("denied")
+        real(path)
+
+    monkeypatch.setattr(W.os, "remove", remove)
+    with pytest.raises(
+        GeoParquetError,
+        match=r"could not remove 1 replaced file.*old-1\.parquet.*Fix: remove",
+    ):
+        W.write(
+            spark, frame, str(dest), W.WriteOptions(mode="overwrite"), caps=StaticCaps()
+        )
+
+
+def test_a_part_no_task_reported_or_one_that_is_short_is_refused(
+    spark, frame, fixtures_dir, tmp_path, monkeypatch
+):
+    seen = _stand_in_spark(monkeypatch, fixtures_dir, parts=2)
+    real = W.patch_all
+
+    def drops_one(spark, parts, out_dir, spec):
+        return real(spark, parts[:1], out_dir, spec)
+
+    monkeypatch.setattr(W, "patch_all", drops_one)
+    with pytest.raises(GeoParquetError, match="no result for part-00001"):
+        W.write(spark, frame, str(tmp_path / "a"), W.WriteOptions(), caps=StaticCaps())
+
+    def truncates(spark, parts, out_dir, spec):
+        rows = real(spark, parts, out_dir, spec)
+        victim = os.path.join(out_dir, rows[0]["name"])
+        open(victim, "wb").write(b"PAR1")
+        return rows
+
+    monkeypatch.setattr(W, "patch_all", truncates)
+    with pytest.raises(
+        GeoParquetError, match="patched part .* has 4 bytes, the task reported"
+    ):
+        W.write(spark, frame, str(tmp_path / "b"), W.WriteOptions(), caps=StaticCaps())
+    assert not (tmp_path / "a").exists() and not (tmp_path / "b").exists() and seen
+
+
+def test_a_reported_part_that_was_never_listed_is_refused(
+    spark, frame, fixtures_dir, tmp_path, monkeypatch
+):
+    _stand_in_spark(monkeypatch, fixtures_dir, parts=1)
+    real = W.patch_all
+    monkeypatch.setattr(
+        W,
+        "patch_all",
+        lambda s, parts, out, spec: real(s, parts, out, spec)
+        + [{"name": "ghost.parquet", "bytes": 1, "rows": 1}],
+    )
+    with pytest.raises(GeoParquetError, match="reported ghost.parquet.*no part file"):
+        W.write(
+            spark, frame, str(tmp_path / "out"), W.WriteOptions(), caps=StaticCaps()
         )

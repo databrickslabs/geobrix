@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -24,6 +25,7 @@ from databricks.labs.gbx.geoparquet._patch import (
     VERSION_20,
     PatchSpec,
     WriteColumn,
+    remove_quietly,
 )
 from databricks.labs.gbx.geoparquet._schema import (
     SchemaMapError,
@@ -340,11 +342,42 @@ def _bbox_fields(bbox_type: str) -> tuple:
     return tuple((r, r, bbox_type.upper()) for r in _BBOX_ROLES)
 
 
-def _column_plan(g, index, options, version, agg, caps):
-    """(WriteColumn, select items, notes) for one geometry column of a 2.0 write."""
+_ORIENTATIONS = (
+    None,
+    "counterclockwise",
+)  # GeoParquet 2.0 schema: orientation is the constant "counterclockwise"
+
+
+def _orientation_of(g) -> Optional[str]:
+    value = g.meta.get("orientation")
+    if value not in _ORIENTATIONS:
+        raise GeoParquetError(
+            f"column {g.name}: orientation {value!r} in its field metadata is not one GeoParquet 2.0 allows. "
+            "Fix: set it to 'counterclockwise' or remove it, or select the column through a function, which drops it"
+        )
+    return value
+
+
+def _crs_forms(g, version) -> Tuple[Optional[dict], str]:
+    """(the PROJJSON of an SRID, the logical crs Spark writes) for ``g``; SRID 0 has neither (its text is separate)."""
     from databricks.labs.gbx.core.crs import crs_to_projjson, parquet_crs_code
 
+    try:
+        return (crs_to_projjson(g.srid) if g.srid != 0 else None), parquet_crs_code(
+            g.srid
+        )
+    except ValueError:
+        raise GeoParquetError(
+            f"column {g.name}: SRID {g.srid} is no EPSG or ESRI code, so no Parquet crs names it. "
+            f"Fix: st_transform({g.name}, <EPSG code>) first"
+        ) from None
+
+
+def _column_plan(g, index, options, version, agg, caps):
+    """(WriteColumn, select items, notes) for one geometry column of a 2.0 write."""
     edges = _edges_of(g)
+    orientation = _orientation_of(g)
+    pj, logical = _crs_forms(g, version)
     notes = (
         []
         if g.meta
@@ -353,7 +386,7 @@ def _column_plan(g, index, options, version, agg, caps):
     text = _crs_text(g, agg)
     expr, kind, algorithm = _edges_plan(g, edges, caps)
     geo_crs, logical_set, crs_note = (
-        srid0_crs_policy(text) if g.srid == 0 else (crs_to_projjson(g.srid), None, None)
+        srid0_crs_policy(text) if g.srid == 0 else (pj, None, None)
     )
     notes += [f"column {g.name}: {crs_note}"] if crs_note else []
     covering = (
@@ -361,11 +394,10 @@ def _column_plan(g, index, options, version, agg, caps):
         if options.bbox and edges == "planar"
         else None
     )
-    meta_crs = text if g.srid == 0 else parquet_crs_code(g.srid)
-    orientation = g.meta.get("orientation")
+    meta_crs = text if g.srid == 0 else logical
     meta = {"geoparquet": {"version": version, "edges": edges, "crs": meta_crs, "orientation": orientation,
                            "encoding": "WKB"}}  # fmt: skip
-    col = WriteColumn(g.name, kind, g.srid, logical_crs=parquet_crs_code(g.srid), logical_crs_set=logical_set,
+    col = WriteColumn(g.name, kind, g.srid, logical_crs=logical, logical_crs_set=logical_set,
                       geo_crs=geo_crs, edges=edges, algorithm=algorithm, orientation=orientation,
                       covering=covering)  # fmt: skip
     items = [(g.name, expr, meta)]
@@ -447,9 +479,32 @@ def plan_write(
 
 
 # ---- the run -------------------------------------------------------------------------------------------------------
+def _refuse_foreign_folder(
+    path: str, dest: str, existing: Sequence[str], mode: str
+) -> None:
+    """A Delta table, or a folder whose Parquet files are not flat part files, is not a GeoParquet folder this writer
+    made. An overwrite would delete data files of a table, so it is refused; so is a write into a Delta table.
+    """
+    if os.path.isdir(os.path.join(dest, "_delta_log")):
+        raise GeoParquetError(
+            f"{path} is a Delta table (it holds _delta_log); the writer writes a folder of GeoParquet part files. "
+            "Fix: pass an empty folder, or a folder of GeoParquet files"
+        )
+    nested = [
+        p for p in existing if p.endswith(".parquet") and os.path.dirname(p) != dest
+    ]
+    if mode == "overwrite" and nested:
+        raise GeoParquetError(
+            f"{path} holds Parquet files in sub-folders, for example {os.path.relpath(nested[0], dest)}; it is not a "
+            "folder of GeoParquet part files, and an overwrite would delete them. "
+            "Fix: pass an empty folder, or a folder of GeoParquet files"
+        )
+
+
 def check_destination(path: str, mode: str) -> Tuple[str, List[str], List[str]]:
     """(local folder, the .parquet files an overwrite replaces, the other visible files it keeps). Hidden leftovers
-    (``.gbx_scratch``, ``_SUCCESS``, ``_committed_*``) never count."""
+    (``.gbx_scratch``, ``_SUCCESS``, ``_committed_*``) never count. Refuses a Delta table or a partitioned layout.
+    """
     from databricks.labs.gbx.ds._listing import list_files, to_local_path
     from databricks.labs.gbx.geoparquet._files import is_cloud_uri
 
@@ -468,6 +523,7 @@ def check_destination(path: str, mode: str) -> Tuple[str, List[str], List[str]]:
         if os.path.isdir(dest)
         else []
     )
+    _refuse_foreign_folder(path, dest, existing, mode)
     if existing and mode == "errorifexists":
         raise GeoParquetError(
             f"{path} already holds {len(existing)} files. Fix: pass mode='overwrite', or another path"
@@ -532,8 +588,10 @@ def _spark_write(out, scratch: str, plan: WritePlan, options: WriteOptions) -> N
     w.parquet(scratch)
 
 
-def patch_all(spark, parts: Sequence[str], dest: str, spec: PatchSpec) -> List[dict]:
-    """One Spark task per part file (``repartition(N, "path")``, the Serverless fan-out), each patching and copying."""
+def patch_all(spark, parts: Sequence[str], out_dir: str, spec: PatchSpec) -> List[dict]:
+    """One Spark task per part file (``repartition(N, "path")``, the Serverless fan-out), each patching its part and
+    copying it into ``out_dir`` (scratch: nothing reaches the destination from a task).
+    """
     spec_json = spec.to_json()
 
     def run(batches):
@@ -545,7 +603,7 @@ def patch_all(spark, parts: Sequence[str], dest: str, spec: PatchSpec) -> List[d
         s = _Spec.from_json(spec_json)
         for pdf in batches:
             rows = [
-                patch_file(p, os.path.join(dest, os.path.basename(p)), s)
+                patch_file(p, os.path.join(out_dir, os.path.basename(p)), s)
                 for p in pdf["path"]
             ]
             yield pd.DataFrame(rows, columns=["name", "bytes", "rows"])
@@ -563,53 +621,89 @@ def patch_all(spark, parts: Sequence[str], dest: str, spec: PatchSpec) -> List[d
     ]
 
 
-def _remove_quietly(path: str) -> None:
-    try:
-        os.remove(path)
-    except OSError:
-        pass
-
-
-def _part_files(scratch: str) -> List[str]:
+def _part_files(folder: str) -> List[str]:
     from databricks.labs.gbx.ds._listing import list_files
 
     return [
         p
-        for p in list_files(scratch, raise_on_empty=False, skip_hidden=True)
+        for p in list_files(folder, raise_on_empty=False, skip_hidden=True)
         if p.endswith(".parquet")
     ]
 
 
-def _publish(spark, scratch, dest, plan, out, options) -> List[dict]:
-    """Spark writes ``out`` to ``scratch``; every part file is patched and copied to ``dest``. Returns one result per
-    part file. A part that no task reported would be silently missing from the output, so that is an error.
-    """
-    from databricks.labs.gbx.ds.file_gbx import report_detected_cap
-
-    _spark_write(out, scratch, plan, options)
-    parts = _part_files(scratch)
-    if not parts:
+def _check_patched(
+    parts: Sequence[str], results: Sequence[dict], patched_dir: str
+) -> None:
+    """Every part Spark wrote has exactly one result, and its patched file is in scratch at the size the task reported.
+    Nothing here has touched the destination yet."""
+    listed = {os.path.basename(p) for p in parts}
+    reported = {r["name"] for r in results}
+    ghosts = sorted(reported - listed)
+    if ghosts:
         raise GeoParquetError(
-            f"Spark wrote no part files to {scratch}. Fix: check the input; nothing was published"
+            f"the patch tasks reported {', '.join(ghosts)}, which is no part file Spark wrote"
         )
-    os.makedirs(dest, exist_ok=True)
-    try:
-        results = patch_all(
-            spark,
-            parts,
-            dest,
-            PatchSpec(plan.version, plan.columns, report_detected_cap(spark)),
+    missing = sorted(listed - reported)
+    if missing:
+        raise GeoParquetError(
+            f"the patch tasks reported no result for {', '.join(missing)}"
         )
-        missing = {os.path.basename(p) for p in parts} - {r["name"] for r in results}
-        if missing:
+    for r in results:
+        path = os.path.join(patched_dir, r["name"])
+        have = os.path.getsize(path) if os.path.isfile(path) else 0
+        if have != r["bytes"]:
             raise GeoParquetError(
-                f"the patch tasks reported no result for {', '.join(sorted(missing))}"
+                f"patched part {path} has {have} bytes, the task reported {r['bytes']}. "
+                "Fix: run the write again; nothing was published"
             )
-    except Exception:
-        for p in parts:
-            _remove_quietly(os.path.join(dest, os.path.basename(p)))
+
+
+def _move(src: str, dst: str) -> None:
+    """Rename ``src`` to ``dst`` (one Volume: scratch sits inside the destination, so a rename); a rename that is
+    refused is a copy checked by size, then the source is removed."""
+    try:
+        os.replace(src, dst)
+        return
+    except OSError:
+        pass
+    shutil.copyfile(src, dst)
+    if os.path.getsize(dst) != os.path.getsize(src):
+        remove_quietly(dst)
+        raise GeoParquetError(
+            f"{dst}: the copy of {src} is short. Fix: run the write again; nothing was published"
+        )
+    os.remove(src)
+
+
+def _publish_parts(patched_dir: str, results: Sequence[dict], dest: str) -> List[str]:
+    """Move every verified part into ``dest``. Any failure, an interrupt included, removes what this call moved."""
+    os.makedirs(dest, exist_ok=True)
+    moved: List[str] = []
+    try:
+        for r in results:
+            target = os.path.join(dest, r["name"])
+            _move(os.path.join(patched_dir, r["name"]), target)
+            moved.append(target)
+    except BaseException:
+        for target in moved:
+            remove_quietly(target)
         raise
-    return results
+    return moved
+
+
+def _delete_replaced(replace: Sequence[str], published: set) -> List[str]:
+    """Delete the old parts an overwrite replaces; returns the paths that could not be deleted."""
+    failed = []
+    for p in replace:
+        if p in published:
+            continue
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            failed.append(p)
+    return failed
 
 
 def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None, timestamp_as_of=None,
@@ -617,6 +711,7 @@ def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None
     from pyspark.sql import functions as F
 
     from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
+    from databricks.labs.gbx.ds.file_gbx import report_detected_cap
     from databricks.labs.gbx.geoparquet._caps import caps_for
 
     validate_options(options)
@@ -636,16 +731,45 @@ def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None
     )
     plan = plan_write(fields, options, agg, caps)
     out = prepare(spark, df, plan, options)
+    made_dest = not os.path.isdir(dest)
     scratch = new_scratch_dir(dest)
+    spark_dir, patched_dir = os.path.join(scratch, "spark"), os.path.join(
+        scratch, "patched"
+    )
+    done = False
     try:
-        results = _publish(spark, scratch, dest, plan, out, options)
+        # 1 Spark writes, 2 every part is patched into scratch and checked, 3 only then does dest change
+        _spark_write(out, spark_dir, plan, options)
+        parts = _part_files(spark_dir)
+        if not parts:
+            raise GeoParquetError(
+                "Spark wrote no part files. Fix: check the input; nothing was published"
+            )
+        os.makedirs(patched_dir, exist_ok=True)
+        results = patch_all(
+            spark,
+            parts,
+            patched_dir,
+            PatchSpec(plan.version, plan.columns, report_detected_cap(spark)),
+        )
+        _check_patched(parts, results, patched_dir)
+        _publish_parts(patched_dir, results, dest)
+        done = True
     finally:
         remove_scratch_dir(scratch)
-    published = {os.path.join(dest, r["name"]) for r in results}
-    for p in replace:
-        if p not in published:
-            _remove_quietly(p)
+        if made_dest and not done:
+            try:
+                os.rmdir(dest)
+            except OSError:
+                pass
+    failed = _delete_replaced(replace, {os.path.join(dest, r["name"]) for r in results})
     notes = list(plan.notes)
+    if failed:
+        raise GeoParquetError(
+            f"could not remove {len(failed)} replaced file{'s' if len(failed) != 1 else ''}, for example "
+            f"{', '.join(os.path.basename(p) for p in failed[:3])}; {path} now holds the new parts and these old ones, "
+            "which would read back as duplicate rows. Fix: remove them and read the folder again"
+        )
     if kept and options.mode == "overwrite":
         notes.append(
             f"kept {len(kept)} files that are not Parquet, for example {os.path.basename(kept[0])}"

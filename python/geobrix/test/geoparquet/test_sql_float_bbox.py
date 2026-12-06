@@ -113,10 +113,11 @@ def test_bbox_struct_uses_it_for_float_fields_only():
         ("zmin", None, "FLOAT"),
     )
     text = _sql.bbox_struct("`g`", fields, "`c`")
-    assert text.count("transform(array(CAST(st_xmin(`g`) AS DOUBLE))") == 1
-    assert text.count("transform(array(CAST(st_xmax(`g`) AS DOUBLE))") == 1
+    # no lambda: Spark folds the repeated deterministic st_xmin(g) (a plan check on Databricks, Task 20)
+    assert "transform(" not in text and "x ->" not in text
+    assert text.count("st_xmin(`g`)") > 2 and text.count("st_xmax(`g`)") > 2
     assert (
         "'ymin', CAST(st_ymin(`g`) AS DOUBLE)" in text
         and "'zmin', CAST(`c`.`zmin` AS FLOAT)" in text
     )
-    assert _sql.bbox_struct("`g`").count("transform(") == 0
+    assert "AS FLOAT" not in _sql.bbox_struct("`g`")

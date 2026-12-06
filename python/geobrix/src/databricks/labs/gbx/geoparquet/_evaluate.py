@@ -5,9 +5,11 @@ does Spark alone open one sample file with the planned types ("native": Spark's 
 prediction); sampled validity of authority-coded columns (``validate=True``); the ArcGIS checks (``target="arcgis"``).
 The verdict is the last row.
 
-Rust assessment (standing guidance): the only place Python touches rows here is ``validate=True``, and it does so
-through the product's ``st_isvalid`` on the JVM, over at most ``validate_rows`` rows. NO CANDIDATE. Everything else
-reads footers (at most ``sample_files`` of them) or asks Spark for a schema.
+Rust assessment (standing guidance): Python touches rows here only under ``validate=True``. The evaluation is one
+aggregate over at most ``validate_rows`` rows, through the product's ``st_isvalid`` on the JVM; a GeoArrow column goes
+through the Arrow UDF of ``read_planned`` first (the "GeoArrow to WKB" row of the design's Appendix C, already tracked
+RUST-REVISIT, over at most ``validate_rows`` rows). The evaluator adds no candidate of its own: NO CANDIDATE.
+Everything else reads footers (at most ``sample_files``, on the driver) or asks Spark for a schema.
 """
 
 import re
@@ -26,40 +28,85 @@ from databricks.labs.gbx.geoparquet.errors import GeoParquetError
 
 TARGETS = (None,)
 SCHEMA = "severity STRING, check STRING, message STRING, fix STRING"
+_CORRUPT_FIX = "Repair or remove the rows, or pass filter_regex to skip the file"
 
 
 @dataclass(frozen=True)
 class NativeResult:
     """Spark's answer on one sample file. ``ok``: every geometry column opens with the planned type and nothing is
-    lost. ``refused``: the schema read failed. ``columns``: per geometry column, the planned type came back.
-    """
+    lost. ``refused``: the schema read failed with a Spark error; ``refusal``: that error says the runtime refuses an
+    SRID or CRS (not any other failure); ``condition``: its condition or first line. ``columns``: per geometry
+    column, the planned type came back; ``types``: Spark's type text of each column."""
 
     ok: bool
     finding: Finding
     refused: bool = False
     columns: Dict[str, bool] = field(default_factory=dict)
     types: Dict[str, str] = field(default_factory=dict)
+    refusal: bool = False
+    condition: str = ""
 
 
-def _condition(e) -> str:
-    """The error condition of a Spark failure (``ST_INVALID_CRS_VALUE``), else the first line of its text."""
+def _error_condition(e) -> Optional[str]:
     try:
         got = e.getCondition()
     except Exception:  # not a Spark error, or no error info to ask
-        got = None
+        return None
+    return str(got) if got else None
+
+
+def _condition(e) -> str:
+    """The error condition of a Spark failure (``ST_INVALID_CRS_VALUE``), else the Java class of a Py4J error, else the
+    first line of its text."""
+    got = _error_condition(e)
     if got:
-        return str(got)
+        return got
+    java = getattr(e, "java_exception", None)
+    if java is not None:
+        try:
+            return str(java.getClass().getSimpleName())
+        except Exception:  # a dead gateway: the text is next
+            pass
     m = re.search(r"\[([A-Z][A-Z0-9_.]+)\]", str(e))
     if m:
         return m.group(1)
-    lines = [ln.strip() for ln in str(e).splitlines() if ln.strip()]
+    lines = [
+        ln.strip()
+        for ln in str(e).splitlines()
+        if ln.strip() and not ln.strip().startswith("An error occurred while calling")
+    ]
     return (lines[0] if lines else type(e).__name__)[:200]
 
 
+def _is_transport_error(e) -> bool:
+    """True for a failure of the connection or the machine, not an answer of Spark: ``OSError`` (a reset connection, a
+    denied or timed out call), Py4J's network error, and on Spark Connect a retries-exhausted error or a bare gRPC
+    error that carries no error condition (a Spark error always carries one). Connect classes need grpc: imported
+    defensively."""
+    classes = [OSError]
+    try:
+        from py4j.protocol import Py4JNetworkError
+
+        classes.append(Py4JNetworkError)
+    except ImportError:
+        pass
+    try:
+        from pyspark.errors.exceptions import connect
+
+        classes.append(connect.RetriesExceeded)
+        if type(e) is connect.SparkConnectGrpcException:
+            return _error_condition(e) is None
+    except (ImportError, AttributeError):
+        pass
+    return isinstance(e, tuple(classes))
+
+
 def _opens_as_planned(c, type_text: str, caps) -> bool:
-    """True when Spark's type for column ``c`` is the geometry the plan decided, and reading it alone loses nothing:
-    a GEOMETRY column of planar edges with the planned SRID, or a GEOGRAPHY column of spherical edges with an SRID this
-    runtime takes. A CRS text GeoBrix keeps beside SRID 0 (``<g>_srid_proj``) is lost natively.
+    """True when Spark alone reads column ``c`` without losing anything: a GEOMETRY logical column of planar edges
+    with the planned SRID, or a GEOGRAPHY logical column of spherical edges with the planned SRID that this runtime
+    takes (``caps``). A spherical GEOGRAPHY file is native though GeoBrix loads it as GEOMETRY by default (the verdict
+    answers "does Databricks read it alone"; ``_geography_notes`` says so). A CRS text GeoBrix keeps beside SRID 0
+    (``<g>_srid_proj``) is lost natively, so such a column is not native.
     """
     try:
         g = parse_spark_geo_type(type_text)
@@ -81,7 +128,9 @@ def _opens_as_planned(c, type_text: str, caps) -> bool:
 
 
 def native_check(spark, plan, caps=None) -> NativeResult:
-    """Spark's own schema of the first sampled file: ok when every geometry column opens as the plan decided."""
+    """Spark's own schema of the first sampled file: ok when every geometry column opens as the plan decided. A
+    Spark failure is the answer (any condition: a runtime can refuse a file for reasons beyond the CRS ones); a
+    transport failure is raised, since it says nothing about the file."""
     if caps is None:
         from databricks.labs.gbx.geoparquet._caps import caps_for
 
@@ -89,12 +138,15 @@ def native_check(spark, plan, caps=None) -> NativeResult:
     try:
         schema = spark.read.parquet(plan.facts[0].path).schema
         types = {f.name: f.dataType.simpleString() for f in schema.fields}
-    # Spark refusing the file is the answer, not an error
     except Exception as e:
+        if _is_transport_error(e):
+            raise
+        from databricks.labs.gbx.geoparquet._caps import _is_refusal
+
+        cond = _condition(e)
+        finding = Finding("info", "native", f"Spark alone: {cond}")
         return NativeResult(
-            False,
-            Finding("info", "native", f"Spark alone: {_condition(e)}"),
-            refused=True,
+            False, finding, refused=True, refusal=_is_refusal(e), condition=cond
         )
     opens = {
         c.name: _opens_as_planned(c, types.get(c.name, "missing"), caps)
@@ -110,82 +162,167 @@ def native_check(spark, plan, caps=None) -> NativeResult:
     )
 
 
-def _other_cause(plan, c) -> bool:
-    """True when another logical column carries a full CRS definition, which Spark refuses by itself."""
+def _doubtful_elsewhere(plan, c, caps) -> bool:
+    """True when another logical column could make Spark refuse the file by itself: a full CRS definition, an empty
+    or unidentified CRS, or a GEOGRAPHY SRID this runtime refuses."""
     return any(
-        o.name != c.name and o.form == "logical" and o.crs.kind == "full"
+        o.name != c.name
+        and o.form == "logical"
+        and (
+            o.crs.kind == "full"
+            or not o.crs.identified
+            or (o.source_kind == "GEOGRAPHY" and not caps.geography_ok(o.crs.srid))
+        )
         for o in plan.columns
     )
 
 
-def _srid_form_findings(plan, native) -> List[Finding]:
-    """Table 3.4, ``srid:<n>``: info when Spark opens it (the plan's own row says so), else warn."""
+def _srid_form_findings(plan, native, caps) -> List[Finding]:
+    """Table 3.4, ``srid:<n>``: info when Spark opens it (the plan's own row says so), else warn. Only a logical-type
+    column is asked: a WKB or GeoArrow column is never read as a geometry by Spark."""
     out = []
     for c in plan.columns:
-        if c.crs.kind != "srid" or c.crs.srid <= 0 or native.columns.get(c.name, False):
+        if (
+            c.form != "logical"
+            or c.crs.kind != "srid"
+            or c.crs.srid <= 0
+            or native.columns.get(c.name, False)
+        ):
             continue
-        if native.refused:
-            if _other_cause(plan, c):
-                continue
-            how = "refuses it"
-        else:
+        if not native.refused:
             how = f"reads it as {native.types.get(c.name, 'missing')}, not GEOMETRY({c.crs.srid})"
-        msg = f"column {c.name}: {c.crs.meta_crs}; Spark on this runtime {how}"
+            how = "on this runtime " + how
+        elif not native.refusal:
+            how = f"alone cannot read it ({native.condition})"
+        elif _doubtful_elsewhere(plan, c, caps):
+            how = "refused this file, and another column may be the cause"
+        else:
+            how = "on this runtime refuses it"
+        msg = f"column {c.name}: {c.crs.meta_crs}; Spark {how}"
         out.append(Finding("warn", "crs", msg, "Use gbx_geoparquet_read"))
     return out
+
+
+def _geography_notes(plan, native) -> List[Finding]:
+    """A spherical GEOGRAPHY column Spark opens is native, but GeoBrix loads it as GEOMETRY unless asked."""
+    return [
+        Finding(
+            "info",
+            "native",
+            f"column {c.name}: Spark reads it as GEOGRAPHY({c.crs.srid}); gbx_geoparquet_read gives "
+            f"GEOMETRY({c.crs.srid}) unless as_geography=true",
+        )
+        for c in plan.columns
+        if native.columns.get(c.name)
+        and c.source_kind == "GEOGRAPHY"
+        and c.out_kind == "GEOMETRY"
+    ]
 
 
 def _rows(n: int) -> str:
     return f"{n:,} sampled row" + ("" if n == 1 else "s")
 
 
-def validity(spark, plan, rows: int) -> List[Finding]:
-    """Invalid rows among the first ``rows`` rows of each authority-coded geometry column (product ``st_isvalid``)."""
-    from databricks.labs.gbx.geoparquet._read import read_planned
+def _is_row_error(e) -> bool:
+    """True for a Spark failure while running over the sampled rows (a corrupt geometry), not one of analysis (a
+    missing function) or of the connection."""
+    from pyspark.errors import AnalysisException, ParseException, PySparkException
 
-    cols = [
-        c for c in plan.columns if c.selected and c.crs.identified and c.crs.srid > 0
-    ]
-    if not cols:
-        return []
-    df = read_planned(
-        spark, plan, ReadOptions(drop_crs_col=True, drop_bbox=True)
-    ).limit(int(rows))
+    if _is_transport_error(e):
+        return False
+    if isinstance(e, (AnalysisException, ParseException)):
+        return False
+    try:
+        from py4j.protocol import Py4JJavaError
+
+        if isinstance(e, Py4JJavaError):
+            return True
+    except ImportError:
+        pass
+    return isinstance(e, PySparkException)
+
+
+def _counts(df, cols):
+    """One aggregate: (non-null rows, invalid rows) per column, by the product ``st_isvalid``."""
     exprs = []
     for i, c in enumerate(cols):
         q = quote(c.name)
         exprs += [f"count({q}) AS n{i}", f"count_if(NOT {_sql.is_valid(q)}) AS bad{i}"]
     r = df.selectExpr(*exprs).collect()[0]
+    return [(r[f"n{i}"], r[f"bad{i}"]) for i in range(len(cols))]
+
+
+def _counts_by_column(df, cols):
+    """The counts of ``_counts``, or when a corrupt row fails the aggregate, one column at a time: the counts of the
+    columns that run, the error of the one that does not (a ``Finding``, naming the column).
+    """
+    try:
+        return _counts(df, cols)
+    except Exception as e:
+        if not _is_row_error(e):
+            raise
     out = []
-    for i, c in enumerate(cols):
-        n, bad = r[f"n{i}"], r[f"bad{i}"]
-        if bad:
-            verb = "is" if bad == 1 and n == 1 else "are"
-            msg = f"column {c.name}: {bad:,} of {_rows(n)} {verb} invalid"
-            out.append(Finding("warn", "validity", msg, _sql.MAKEVALID_FIX))
-        elif n:
-            verb = "is" if n == 1 else "are"
-            out.append(
-                Finding("info", "validity", f"column {c.name}: {_rows(n)} {verb} valid")
-            )
-        else:
-            out.append(
-                Finding(
-                    "info",
-                    "validity",
-                    f"column {c.name}: no non-null sampled rows to check",
-                )
-            )
+    for c in cols:
+        try:
+            out += _counts(df, [c])
+        except Exception as e:
+            if not _is_row_error(e):
+                raise
+            msg = f"column {c.name}: a sampled row is not valid geometry data ({_condition(e)})"
+            out.append(Finding("error", "validity", msg, _CORRUPT_FIX))
     return out
 
 
+def _validity_row(c, result) -> Finding:
+    if isinstance(result, Finding):
+        return result
+    n, bad = result
+    if bad:
+        verb = "is" if bad == 1 and n == 1 else "are"
+        msg = f"column {c.name}: {bad:,} of {_rows(n)} {verb} invalid"
+        return Finding("warn", "validity", msg, _sql.MAKEVALID_FIX)
+    if n:
+        verb = "is" if n == 1 else "are"
+        return Finding("info", "validity", f"column {c.name}: {_rows(n)} {verb} valid")
+    return Finding(
+        "info", "validity", f"column {c.name}: no non-null sampled rows to check"
+    )
+
+
+def validity(spark, plan, rows: int) -> List[Finding]:
+    """Invalid rows among the first ``rows`` rows of each authority-coded geometry column (product ``st_isvalid``).
+    A column with SRID 0 gets an info row saying it was not checked; a corrupt row is an error finding.
+    """
+    from databricks.labs.gbx.geoparquet._read import read_planned
+
+    selected = [c for c in plan.columns if c.selected]
+    cols = [c for c in selected if c.crs.identified and c.crs.srid > 0]
+    results = {}
+    if cols:
+        df = read_planned(
+            spark, plan, ReadOptions(drop_crs_col=True, drop_bbox=True)
+        ).limit(int(rows))
+        results = dict(zip((c.name for c in cols), _counts_by_column(df, cols)))
+    return [
+        (
+            _validity_row(c, results[c.name])
+            if c.name in results
+            else Finding("info", "validity", f"column {c.name}: not validated: SRID 0")
+        )
+        for c in selected
+    ]
+
+
 def _why(findings, native: Optional[NativeResult]) -> str:
-    """Why the file needs GeoBrix: the first warning, else the encoding, else what Spark said."""
+    """Why the file needs GeoBrix: the first warning, else the encoding, else the edges, else what Spark said."""
     for pick in (
         lambda f: f.severity == "warn",
         lambda f: f.check == "encoding"
         and f.severity == "info"
         and "logical type" not in f.message,
+        lambda f: f.check == "geography"
+        and f.severity == "info"
+        and "edges" in f.message,
         lambda f: f.check == "native",
     ):
         hit = next((f for f in findings if pick(f)), None)
@@ -248,7 +385,8 @@ def evaluate(
     if plan.facts and plan.columns:
         native = native_check(spark, plan, caps)
         findings.append(native.finding)
-        findings += _srid_form_findings(plan, native)
+        findings += _srid_form_findings(plan, native, caps)
+        findings += _geography_notes(plan, native)
     if validate and plan.columns and not plan.errors():
         findings += validity(spark, plan, validate_rows)
     findings += _target_findings(target, plan)

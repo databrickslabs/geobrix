@@ -299,3 +299,357 @@ def test_validate_skips_a_plan_with_errors(spark, fixtures_dir):
         spark, fixtures_dir, "extra/projjson_key_missing.parquet", validate=True
     )
     assert not [f for f in found if f.check == "validity"]
+
+
+# ---- fix round 1 ---------------------------------------------------------------------------------------------------
+def _raising_spark(exc):
+    def parquet(*paths):
+        raise exc
+
+    return SimpleNamespace(read=SimpleNamespace(parquet=parquet), version="4.2.0")
+
+
+def _srid_file(fixtures_dir):
+    return str(fixtures_dir / "b_geom_srid_27700.parquet")
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ConnectionError("Connection reset by peer"),
+        PermissionError("denied"),
+        TimeoutError("slow"),
+    ],
+)
+def test_transport_errors_propagate(fixtures_dir, exc):
+    with pytest.raises(type(exc)):
+        evaluate(_raising_spark(exc), _srid_file(fixtures_dir), caps=ALL, cap_bytes=CAP)
+
+
+def test_py4j_network_error_propagates(fixtures_dir):
+    from py4j.protocol import Py4JNetworkError
+
+    with pytest.raises(Py4JNetworkError):
+        evaluate(
+            _raising_spark(Py4JNetworkError("gone")),
+            _srid_file(fixtures_dir),
+            caps=ALL,
+            cap_bytes=CAP,
+        )
+
+
+def test_a_refusal_of_the_real_spark_class_says_it_refuses(fixtures_dir):
+    from pyspark.errors import IllegalArgumentException
+
+    exc = IllegalArgumentException(
+        message="Invalid or unsupported SRID", errorClass="ST_INVALID_SRID_VALUE"
+    )
+    found = evaluate(
+        _raising_spark(exc), _srid_file(fixtures_dir), caps=ALL, cap_bytes=CAP
+    )
+    assert [f.message for f in found if f.check == "native"] == [
+        "Spark alone: ST_INVALID_SRID_VALUE"
+    ]
+    assert any(
+        f.check == "crs" and f.message.endswith("Spark on this runtime refuses it")
+        for f in found
+    )
+
+
+def test_another_spark_failure_is_not_called_a_refusal(fixtures_dir):
+    from pyspark.errors import AnalysisException
+
+    exc = AnalysisException(
+        message="[FAILED_READ_FILE] cannot read", errorClass="FAILED_READ_FILE"
+    )
+    found = evaluate(
+        _raising_spark(exc), _srid_file(fixtures_dir), caps=ALL, cap_bytes=CAP
+    )
+    assert [f.message for f in found if f.check == "native"] == [
+        "Spark alone: FAILED_READ_FILE"
+    ]
+    crs = [f for f in found if f.check == "crs" and f.severity == "warn"]
+    assert [f.message for f in crs] == [
+        "column g: srid:27700; Spark alone cannot read it (FAILED_READ_FILE)"
+    ]
+    assert found[-1].message.startswith("GEOBRIX: ")
+
+
+def test_a_connect_analysis_exception_is_a_spark_failure(fixtures_dir):
+    pytest.importorskip("grpc")
+    from pyspark.errors.exceptions.connect import AnalysisException
+
+    exc = AnalysisException(message="Invalid CRS", errorClass="ST_INVALID_CRS_VALUE")
+    found = evaluate(
+        _raising_spark(exc), _srid_file(fixtures_dir), caps=ALL, cap_bytes=CAP
+    )
+    assert any(f.message == "Spark alone: ST_INVALID_CRS_VALUE" for f in found)
+
+
+def test_a_connect_transport_error_without_a_condition_propagates(fixtures_dir):
+    pytest.importorskip("grpc")
+    from pyspark.errors.exceptions.connect import SparkConnectGrpcException
+
+    with pytest.raises(SparkConnectGrpcException):
+        evaluate(
+            _raising_spark(SparkConnectGrpcException("UNAVAILABLE")),
+            _srid_file(fixtures_dir),
+            caps=ALL,
+            cap_bytes=CAP,
+        )
+
+
+def test_a_py4j_java_error_names_the_java_class(fixtures_dir):
+    class _Java:
+        def getClass(self):
+            return SimpleNamespace(getSimpleName=lambda: "NullPointerException")
+
+    class _Py4JLike(Exception):
+        java_exception = _Java()
+
+    exc = _Py4JLike(
+        "An error occurred while calling o42.schema.\n: java.lang.NullPointerException"
+    )
+    found = evaluate(
+        _raising_spark(exc), _srid_file(fixtures_dir), caps=ALL, cap_bytes=CAP
+    )
+    assert [f.message for f in found if f.check == "native"] == [
+        "Spark alone: NullPointerException"
+    ]
+
+
+def _plan_of(*cols):
+    return SimpleNamespace(columns=cols)
+
+
+def _col(
+    name,
+    kind="srid",
+    srid=27700,
+    form="logical",
+    identified=True,
+    source_kind="GEOMETRY",
+):
+    crs = SimpleNamespace(
+        kind=kind,
+        srid=srid,
+        meta_crs=f"srid:{srid}",
+        identified=identified,
+        crs_text=None,
+    )
+    return SimpleNamespace(name=name, crs=crs, form=form, source_kind=source_kind)
+
+
+def test_a_refusal_with_another_doubtful_column_does_not_blame_the_srid_column():
+    from databricks.labs.gbx.geoparquet._evaluate import (
+        NativeResult,
+        _srid_form_findings,
+    )
+    from databricks.labs.gbx.geoparquet._findings import Finding
+
+    native = NativeResult(
+        False,
+        Finding("info", "native", "x"),
+        refused=True,
+        refusal=True,
+        condition="ST_INVALID_CRS_VALUE",
+    )
+    alone = _srid_form_findings(_plan_of(_col("a")), native, ALL)
+    assert [f.message for f in alone] == [
+        "column a: srid:27700; Spark on this runtime refuses it"
+    ]
+    other = _col("b", kind="unknown", srid=0, identified=False)
+    both = _srid_form_findings(_plan_of(_col("a"), other), native, ALL)
+    assert [f.message for f in both] == [
+        "column a: srid:27700; Spark refused this file, and another column may be the cause"
+    ]
+    # a WKB column says nothing about how Spark reads the srid form
+    assert _srid_form_findings(_plan_of(_col("a", form="wkb")), native, ALL) == []
+
+
+def test_a_spherical_geography_file_is_native_and_says_how_geobrix_loads_it(
+    fixtures_dir,
+):
+    found = evaluate(
+        _spark_with([("g", "geography(4326)")]),
+        str(fixtures_dir / "b_geog_spherical.parquet"),
+        caps=DBR19_CAPS,
+        cap_bytes=CAP,
+    )
+    assert found[-1].message.startswith("NATIVE: ")
+    note = [f for f in found if f.check == "native" and "as_geography" in f.message]
+    assert [(f.severity, f.message) for f in note] == [
+        (
+            "info",
+            "column g: Spark reads it as GEOGRAPHY(4326); gbx_geoparquet_read gives GEOMETRY(4326) unless as_geography=true",
+        )
+    ]
+
+
+def test_a_geography_srid_the_runtime_refuses_is_not_native(fixtures_dir):
+    from databricks.labs.gbx.geoparquet._caps import DBR18_CAPS
+
+    found = evaluate(
+        _spark_with([("g", "geography(4269)")]),
+        str(fixtures_dir / "b_geog_epsg_4269_spherical.parquet"),
+        caps=DBR18_CAPS,
+        cap_bytes=CAP,
+    )
+    assert found[-1].message.startswith("GEOBRIX: ")
+
+
+def test_a_vincenty_file_names_its_edges_as_the_reason(fixtures_dir):
+    found = evaluate(
+        _spark_with([("g", "geography(4326)")]),
+        str(fixtures_dir / "b_geog_vincenty.parquet"),
+        caps=DBR19_CAPS,
+        cap_bytes=CAP,
+    )
+    assert (
+        found[-1].message
+        == "GEOBRIX: loads with gbx_geoparquet_read (column g: VINCENTY edges); spark 4.2.0"
+    )
+
+
+def test_two_bad_files_give_two_format_findings(spark, tmp_path):
+    for n in ("a", "b"):
+        (tmp_path / f"{n}.parquet").write_bytes(b"not parquet")
+    found = evaluate(spark, str(tmp_path), caps=ALL, cap_bytes=CAP)
+    assert [f.check for f in found] == ["format", "format", "verdict"]
+
+
+def test_to_dataframe_types_and_order(spark, fixtures_dir):
+    found = _eval(spark, fixtures_dir, "b_gpq11_projjson_27700_bbox.parquet")
+    df = to_dataframe(spark, found)
+    assert [(f.name, f.dataType.simpleString()) for f in df.schema.fields] == [
+        (n, "string") for n in ("severity", "check", "message", "fix")
+    ]
+    assert [r["message"] for r in df.collect()] == [f.message for f in found]
+
+
+# ---- validity -------------------------------------------------------------------------------------------------------
+def _wkb_file(path, columns, crs):
+    """A GeoParquet 1.1 file of WKB columns. ``columns``: name -> WKB values; ``crs``: name -> the geo ``crs`` value."""
+    t = pa.table({n: pa.array(v, pa.binary()) for n, v in columns.items()})
+    pq.write_table(t, path, store_schema=False)
+    body, fmd = F.split_file(path.read_bytes())
+    cols = {
+        n: {"encoding": "WKB", "geometry_types": [], "crs": crs[n]} for n in columns
+    }
+    F.set_key_value(
+        fmd,
+        "geo",
+        json.dumps(
+            {"version": "1.1.0", "primary_column": next(iter(columns)), "columns": cols}
+        ),
+    )
+    path.write_bytes(F.join_file(body, fmd))
+    return str(path)
+
+
+@pytest.fixture
+def product_stand_ins(spark):
+    from pyspark.sql import functions as fn
+    from pyspark.sql.types import BooleanType
+
+    from databricks.labs.gbx.bench import product_stand_ins as psi
+
+    names = psi.register(spark, ["st_geomfromwkb(g, 1)"])
+    spark.udf.register(
+        "st_isvalid",
+        fn.udf(
+            lambda b: None if b is None else bool(shapely.from_wkb(bytes(b)).is_valid),
+            BooleanType(),
+        ),
+    )
+    yield
+    psi.drop(spark, names + ["st_isvalid"])
+
+
+PJ27 = pyproj.CRS.from_epsg(27700).to_json_dict()
+BOWTIE = shapely.to_wkb(shapely.from_wkt("POLYGON ((0 0, 2 2, 2 0, 0 2, 0 0))"))
+TRIANGLE = shapely.to_wkb(shapely.from_wkt("POLYGON ((0 0, 1 0, 1 1, 0 0))"))
+
+
+def _validity(spark, path, **kw):
+    found = evaluate(spark, path, validate=True, caps=ALL, cap_bytes=CAP, **kw)
+    return [(f.severity, f.message) for f in found if f.check == "validity"], found
+
+
+def test_validity_one_invalid_row_of_one(spark, tmp_path, product_stand_ins):
+    path = _wkb_file(tmp_path / "a.parquet", {"g": [BOWTIE, TRIANGLE]}, {"g": PJ27})
+    v, _ = _validity(spark, path, validate_rows=1)
+    assert v == [("warn", "column g: 1 of 1 sampled row is invalid")]
+
+
+def test_validity_two_columns_in_one_pass(spark, tmp_path, product_stand_ins):
+    path = _wkb_file(
+        tmp_path / "a.parquet",
+        {"g": [TRIANGLE, TRIANGLE], "h": [BOWTIE, TRIANGLE]},
+        {"g": PJ27, "h": PJ27},
+    )
+    v, _ = _validity(spark, path)
+    assert v == [
+        ("info", "column g: 2 sampled rows are valid"),
+        ("warn", "column h: 1 of 2 sampled rows are invalid"),
+    ]
+
+
+def test_validity_of_an_all_null_column(spark, tmp_path, product_stand_ins):
+    path = _wkb_file(tmp_path / "a.parquet", {"g": [None, None]}, {"g": PJ27})
+    v, _ = _validity(spark, path)
+    assert v == [("info", "column g: no non-null sampled rows to check")]
+
+
+def test_validity_says_which_columns_it_did_not_check(
+    spark, tmp_path, product_stand_ins
+):
+    path = _wkb_file(
+        tmp_path / "a.parquet", {"g": [TRIANGLE], "h": [TRIANGLE]}, {"g": PJ27, "h": ""}
+    )
+    v, _ = _validity(spark, path)
+    assert v == [
+        ("info", "column g: 1 sampled row is valid"),
+        ("info", "column h: not validated: SRID 0"),
+    ]
+
+
+def test_validity_of_only_unidentified_columns_still_reports_them(
+    spark, tmp_path, product_stand_ins
+):
+    path = _wkb_file(tmp_path / "a.parquet", {"h": [TRIANGLE]}, {"h": ""})
+    v, _ = _validity(spark, path)
+    assert v == [("info", "column h: not validated: SRID 0")]
+
+
+def test_a_corrupt_wkb_row_is_a_validity_error_naming_the_column(
+    spark, tmp_path, product_stand_ins
+):
+    path = _wkb_file(
+        tmp_path / "a.parquet",
+        {"g": [TRIANGLE, b"\x01\xff\xff"], "h": [TRIANGLE, TRIANGLE]},
+        {"g": PJ27, "h": PJ27},
+    )
+    v, found = _validity(spark, path)
+    assert [s for s, _ in v] == ["error", "info"]
+    assert v[0][1].startswith("column g: a sampled row is not valid geometry data (")
+    assert v[1] == ("info", "column h: 2 sampled rows are valid")
+    assert found[-1].message.startswith("FAIL: column g: a sampled row")
+    assert (
+        found[-1].fix
+        == "Repair or remove the rows, or pass filter_regex to skip the file"
+    )
+
+
+def test_a_missing_st_isvalid_still_raises(spark, tmp_path):
+    from pyspark.errors import AnalysisException
+
+    from databricks.labs.gbx.bench import product_stand_ins as psi
+
+    path = _wkb_file(tmp_path / "a.parquet", {"g": [TRIANGLE]}, {"g": PJ27})
+    names = psi.register(spark, ["st_geomfromwkb(g, 1)"])
+    try:
+        with pytest.raises(AnalysisException):
+            evaluate(spark, path, validate=True, caps=ALL, cap_bytes=CAP)
+    finally:
+        psi.drop(spark, names)

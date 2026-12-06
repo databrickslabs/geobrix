@@ -68,8 +68,10 @@ def test_user_schema_opens_every_form_byte_equal(gpq, name):
     assert df.schema["g"].dataType.simpleString() == "geometry(27700)"
     rows = df.selectExpr("id", "hex(st_asbinary(g)) AS h").orderBy("id").collect()
     want = EXPECTED[name]["expected"]
+    # the srid:<n> fixtures keep no hex of their own: they hold the rows of the 27700 family, byte for byte
+    wkb_hex = want.get("wkb_hex") or EXPECTED["b_geom_epsg_27700"]["expected"]["wkb_hex"]
     assert [r["id"] for r in rows] == want["ids"]
-    assert [r["h"] for r in rows] == want["wkb_hex"]
+    assert [r["h"] for r in rows] == wkb_hex
 
 
 # ---- GEOGRAPHY columns -----------------------------------------------------------------------------------------------
@@ -98,7 +100,7 @@ def test_vincenty_becomes_spherical_on_write(gpq):
 
 
 # ---- writing Parquet -------------------------------------------------------------------------------------------------
-def test_write_side(gpq):
+def test_write_side(gpq, rec):
     out = f"{gpq.volume}/w/side"
     ex.write_side(gpq.spark, out)
     lt = logical_types(out)
@@ -106,7 +108,11 @@ def test_write_side(gpq):
     assert lt["g0"][:2] == ("GEOMETRY", "SRID:0")
     assert lt["geog"][:2] == ("GEOGRAPHY", "OGC:CRS84") and lt["geog"][2] in (None, 0)  # spherical
     facts = footer_facts(out)
-    assert facts.chunks_of("g4326")[0].geo_bbox is not None and facts.chunks_of("g4326")[0].geo_types
+    # Spark writes the bbox on every runtime; the geometry types only on DBR 18 and DBR 19 (Serverless environment 6
+    # writes an empty list), so the types are recorded and only held to the one type the column has (a point)
+    g4326 = facts.chunks_of("g4326")[0]
+    rec("write_side_geo_types", list(g4326.geo_types))
+    assert g4326.geo_bbox is not None and set(g4326.geo_types) <= {1}
     assert facts.chunks_of("geog")[0].geo_bbox is None and not facts.chunks_of("geog")[0].geo_types
     assert facts.chunks_of("g4326")[0].stats_min is not None and "geo" not in facts.kv
 

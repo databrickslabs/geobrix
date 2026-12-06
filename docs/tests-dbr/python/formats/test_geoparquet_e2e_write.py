@@ -13,7 +13,7 @@ import shapely
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _gpq_files import close_to, mover  # noqa: E402
-from _helpers import first_part, footer_facts, logical_types, part_files, row_groups, simple, wkb_rows  # noqa: E402
+from _helpers import first_part, footer_facts, logical_types, part_files, row_groups, save_table, simple, wkb_rows  # noqa: E402
 
 from databricks.labs.gbx.core.crs import crs_equal  # noqa: E402
 from databricks.labs.gbx.geoparquet import GeoParquetError, gbx_geoparquet_evaluate, gbx_geoparquet_read, gbx_geoparquet_write  # noqa: E402
@@ -202,25 +202,25 @@ def test_edges_round_trip(gpq):
     assert back.schema["g"].metadata["geoparquet"]["edges"] == "vincenty"
 
 
-def test_srid0_text_round_trips(gpq):
+def test_srid0_text_round_trips(gpq, rec):
     """Item 22 and Review Focus 5: an SRID-0 column with CRS text writes the inline PROJJSON in the logical crs and the
-    geo crs; Databricks' own reader refuses such a file (ST_INVALID_CRS_VALUE), GeoBrix reads it and restores the text."""
-    from pyspark.errors import PySparkException
-
+    geo crs. Measured on DBR 18, DBR 19 and Serverless environment 6: Databricks' own reader opens such a file as
+    GEOMETRY(0) with no error and no CRS; GeoBrix reads it and restores the text."""
     table = f"{gpq.catalog}.{gpq.schema}.lcc"
     with pytest.warns(RuntimeWarning):
         src = gbx_geoparquet_read(gpq.spark, gpq.fixtures + "/extra/gpq20_lcc.parquet")
     text = src.select("g_srid_proj").first()[0]
-    src.write.mode("overwrite").saveAsTable(table)
+    save_table(src, table, rec)
     out = gpq.volume + "/out/lcc"
     result = gbx_geoparquet_write(gpq.spark, table, out, mode="overwrite")
     kind, logical_crs, _ = logical_types(out)["g"]
     geo_crs = _geo(out)["columns"]["g"]["crs"]
     assert kind == "GEOMETRY" and json.loads(logical_crs) == geo_crs and geo_crs["type"] == "ProjectedCRS"
     assert crs_equal(json.dumps(geo_crs), text)
-    assert any("ST_INVALID_CRS_VALUE" in n for n in result["notes"])
-    with pytest.raises(PySparkException, match="INVALID_CRS_VALUE"):  # Databricks' own reader (measured)
-        _ = gpq.spark.read.parquet(out).schema
+    assert any("opens it as GEOMETRY(0), without the CRS" in n for n in result["notes"])
+    native = gpq.spark.read.parquet(out)
+    rec("i22_spark_alone_on_srid0_projjson", simple(native))
+    assert simple(native) == "geometry(0)"  # no refusal, and the CRS is not in the type
     with pytest.warns(RuntimeWarning):
         back = gbx_geoparquet_read(gpq.spark, out)
     assert json.loads(back.select("g_srid_proj").first()[0]) == geo_crs and simple(back) == "geometry(0)"
@@ -244,7 +244,7 @@ def test_geo_key_with_pyarrow_and_duckdb(gpq, sources, rec):
         part = first_part(out)
         for name, read in (("pyarrow_geo_key", lambda: json.loads(pq.read_metadata(part).metadata[b"geo"])["version"]),
                            ("pyarrow_rows", lambda: pq.read_table(part).num_rows),
-                           ("duckdb_rows", lambda: duckdb.sql(f"SELECT count(*) FROM read_parquet('{part}')").fetchone()[0])):  # fmt: skip
+                           ("duckdb_rows", lambda: duckdb.sql(f"SELECT count(*) FROM read_parquet('{part}')").limit(1).fetchall()[0][0])):  # fmt: skip
             try:
                 outcome[f"{version}_{name}"] = read()
             except Exception as e:  # a reader that refuses the file is the measurement
@@ -327,7 +327,8 @@ def test_reader_on_the_cloud_uri_of_the_volume_is_recorded(gpq, rec):
 
 
 def test_vector_gbx_wkb_frame_is_a_writer_source(gpq):
-    """Item 26: a real ``gpkg_gbx`` read gives ``geom_0`` WKB and ``geom_0_srid``; the writer takes that frame as it is."""
+    """Item 26: a real ``gpkg_gbx`` read gives ``geom`` WKB (the GeoPackage layer's geometry column, ``geom_0`` only
+    where the layer names none) and ``geom_srid``; the writer takes that frame as it is."""
     import databricks.labs.gbx as gbx
 
     gbx.register(gpq.spark)
@@ -335,11 +336,11 @@ def test_vector_gbx_wkb_frame_is_a_writer_source(gpq):
     gpq.spark.sql("SELECT 1 AS id, st_asbinary(st_geomfromwkt('POINT (530000 180000)', 27700)) AS geom_0, '27700' AS geom_0_srid, "
                   "CAST(NULL AS STRING) AS geom_0_srid_proj").write.format("gpkg_gbx").mode("overwrite").save(gpkg)  # fmt: skip
     frame = gpq.spark.read.format("gpkg_gbx").load(gpkg)
-    assert {"geom_0", "geom_0_srid"} <= set(frame.columns)
+    assert {"geom", "geom_srid"} <= set(frame.columns)  # the reader names the column after the layer's geometry column
     out = gpq.volume + "/out/from_gpkg_frame"
     result = gbx_geoparquet_write(gpq.spark, frame, out, mode="overwrite")
     assert result["rows"] == 1
-    assert simple(gbx_geoparquet_read(gpq.spark, out), "geom_0") == "geometry(27700)"
+    assert simple(gbx_geoparquet_read(gpq.spark, out), "geom") == "geometry(27700)"
 
 
 def test_vector_writers_take_projjson_from_the_reader(gpq, rec):
@@ -362,7 +363,8 @@ def test_vector_writers_take_projjson_from_the_reader(gpq, rec):
         gpkg = f"{gpq.volume}/out/r9_{label}.gpkg"
         frame.where("geom_0 IS NOT NULL").write.format("gpkg_gbx").mode("overwrite").save(gpkg)
         back = gpq.spark.read.format("gpkg_gbx").load(gpkg)
-        seen = {r[0] for r in back.select(back["geom_0_srid"].cast("string")).collect()}
+        srid_col = next(c for c in back.columns if c.endswith("_srid"))  # geom_srid: the layer names its geometry column
+        seen = {r[0] for r in back.select(back[srid_col].cast("string")).collect()}
         rec(f"r9_gpkg_{label}", {"rows": back.count(), "srid_seen": sorted(seen)})
         assert back.count() == n, label
         if label.startswith("projjson_27700"):

@@ -104,3 +104,22 @@ def condition_of(e):
 def is_connect(spark) -> bool:
     """True for a Spark Connect session (Serverless, and standard access mode): the class tells, never the version."""
     return type(spark).__module__.startswith("pyspark.sql.connect")
+
+
+def save_table(df, table, rec):
+    """``df.write.saveAsTable(table)``. On DBR 19.17 a table write fails in Delta's statistics when a ``<g>_srid_proj``
+    string column follows a GEOMETRY column: ``st_envelope_agg`` gets the string (``ST_DIFFERENT_SRID_VALUES``, SRID
+    values 27700 and 1835362403, the bytes ``chem`` of ``"$schema"``). That failure is recorded (``r_delta_stats_srid_proj``)
+    and the write repeated without the ``*_srid_proj`` columns; any other error is raised. Returns the DataFrame written.
+    """
+    try:
+        df.write.mode("overwrite").saveAsTable(table)
+        return df
+    except Exception as e:
+        if "ST_DIFFERENT_SRID_VALUES" not in str(e):
+            raise
+    dropped = [c for c in df.columns if c.endswith("_srid_proj")]
+    rec("r_delta_stats_srid_proj", {"table": table, "condition": "ST_DIFFERENT_SRID_VALUES", "dropped": dropped}, ok=False)
+    slim = df.drop(*dropped)
+    slim.write.mode("overwrite").saveAsTable(table)
+    return slim

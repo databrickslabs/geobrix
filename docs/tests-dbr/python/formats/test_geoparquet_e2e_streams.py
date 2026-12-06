@@ -16,13 +16,16 @@ sys.path.insert(0, str(Path(__file__).parent))
 from _gpq_files import close_to  # noqa: E402
 from _helpers import condition_of, first_line, simple, wkb_rows  # noqa: E402
 
-from databricks.labs.gbx.geoparquet import gbx_geoparquet_evaluate, gbx_geoparquet_read  # noqa: E402
+from databricks.labs.gbx.geoparquet import GeoParquetError, gbx_geoparquet_evaluate, gbx_geoparquet_read  # noqa: E402
 
 WHEEL_DIR = "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1-gpq"
 
 
-def _run_stream(spark, landing, chk, table, **options):
+def _run_stream(spark, landing, chk, table, after_plan=None, **options):
+    """Plan the stream, then call ``after_plan`` (a file lands after the plan, before the query starts), then run it."""
     sdf = gbx_geoparquet_read(spark, landing, stream=True, schema_location=chk + "/schema", **options)
+    if after_plan is not None:
+        after_plan()
     sdf.writeStream.option("checkpointLocation", chk).trigger(availableNow=True).toTable(table).awaitTermination()
 
 
@@ -34,8 +37,9 @@ def _copy(files, folder):
 
 def test_stream_planned_types_crs_drift_and_checkpoint_restart(gpq, rec):
     """Items 21, R4: a real Auto Loader stream over a folder. The first run plans GEOMETRY(27700) and loads 12 rows.
-    A run with nothing new adds nothing (the checkpoint). A later file in EPSG:3857 is stamped with the planned SRID,
-    silently (documented), and the evaluator on the landing folder is what catches it."""
+    A run with nothing new adds nothing (the checkpoint). A file in EPSG:3857 that lands after the stream is planned is
+    stamped with the planned SRID, silently (documented), and the evaluator on the landing folder is what catches it.
+    A stream planned over a folder that already holds both CRSs is refused instead (the batch rule)."""
     landing, chk = gpq.volume + "/landing/roads", gpq.volume + "/chk/drift"
     table = f"{gpq.catalog}.{gpq.schema}.roads_drift"
     _copy([(p, p.name) for p in sorted(Path(gpq.volume + "/raw/roads_epsg").glob("*.parquet"))], landing)
@@ -44,8 +48,12 @@ def test_stream_planned_types_crs_drift_and_checkpoint_restart(gpq, rec):
     assert t.count() == 12 and simple(t) == "geometry(27700)" and t.schema["g"].metadata["geoparquet"]["encoding"] == "WKB"
     _run_stream(gpq.spark, landing, chk, table)  # restart from the checkpoint: no file is new
     assert gpq.spark.table(table).count() == 12
-    shutil.copyfile(gpq.fixtures + "/folders/two_crs/b.parquet", f"{landing}/zz_3857.parquet")
-    _run_stream(gpq.spark, landing, chk, table)  # R4: the 3857 file is read as 27700
+    # The plan reads the footers of the files present when the stream is built and refuses a folder whose footers
+    # disagree, so the 3857 file must land after the plan: a later file is what R4 is about.
+    def drift():
+        shutil.copyfile(gpq.fixtures + "/folders/two_crs/b.parquet", f"{landing}/zz_3857.parquet")
+
+    _run_stream(gpq.spark, landing, chk, table, after_plan=drift)  # R4: the 3857 file is read as 27700
     t = gpq.spark.table(table)
     assert t.count() == 13 and simple(t) == "geometry(27700)"
     stamped = t.where("g IS NOT NULL AND st_xmin(g) < 0").selectExpr("st_srid(g)", "st_xmin(g)").collect()  # the 3857 row
@@ -53,6 +61,8 @@ def test_stream_planned_types_crs_drift_and_checkpoint_restart(gpq, rec):
     assert [r[0] for r in stamped] == [27700] and stamped[0][1] == pytest.approx(-14204)
     verdict = gbx_geoparquet_evaluate(gpq.spark, landing).collect()[-1]
     assert verdict["message"].startswith("FAIL: ") and "2 CRSs" in verdict["message"] and verdict["fix"]
+    with pytest.raises(GeoParquetError, match=r"2 CRSs.*Fix:"):  # a stream started now plans over both files
+        gbx_geoparquet_read(gpq.spark, landing, stream=True, schema_location=chk + "/schema_again")
 
 
 def test_streams_run_both_python_udfs(gpq, built):
@@ -98,6 +108,33 @@ def test_delta_keeps_min_max_statistics_for_a_geometry_column(gpq, rec):
     keys = sorted({k for a in adds for k in (a.get("minValues") or {})})
     rec("h24_delta_geometry_stats", {"files": len(adds), "min_value_columns": keys, "geometry_has_min_max": "geometry" in keys},
         ok="geometry" in keys)  # fmt: skip
+
+
+def test_delta_table_write_beside_a_crs_text_column_is_recorded(gpq, rec):
+    """Item 7: a GEOMETRY column with a string column right after it written to a Delta table. DBR 19.17 failed this
+    for the reader's own ``g`` + ``g_srid_proj`` output (``ST_DIFFERENT_SRID_VALUES`` from Delta's ``st_envelope_agg``
+    statistics, given the string as a geometry). Each variant is recorded with its outcome, to find what the failing
+    shape is: the column name, a constant value, or the string next to the geometry. The test asserts nothing: the
+    answer is the measurement."""
+    base = f"{gpq.catalog}.{gpq.schema}"
+    text = "'" + json.dumps({"$schema": "https://proj.org/schemas/v0.7/projjson.schema.json", "type": "ProjectedCRS"}) + "'"
+    point = "st_geomfromwkt('POINT (1 2)', 27700)"
+    variants = {
+        "literal_named_g_srid_proj": f"SELECT id, {point} AS g, {text} AS g_srid_proj FROM range(3)",
+        "literal_named_other": f"SELECT id, {point} AS g, {text} AS crs_text FROM range(3)",
+        "column_named_g_srid_proj": f"SELECT id, {point} AS g, concat({text}, CAST(id AS STRING)) AS g_srid_proj FROM range(3)",
+        "string_before_geometry": f"SELECT id, {text} AS g_srid_proj, {point} AS g FROM range(3)",
+        "short_literal_named_g_srid_proj": f"SELECT id, {point} AS g, 'EPSG:27700' AS g_srid_proj FROM range(3)",
+        "no_string": f"SELECT id, {point} AS g FROM range(3)",
+    }  # fmt: skip
+    outcome = {}
+    for label, sql in variants.items():
+        try:
+            gpq.spark.sql(sql).write.mode("overwrite").saveAsTable(f"{base}.probe_{label}")
+            outcome[label] = "ok"
+        except Exception as e:  # the failure is the measurement
+            outcome[label] = "ST_DIFFERENT_SRID_VALUES" if "ST_DIFFERENT_SRID_VALUES" in str(e) else first_line(e)
+    rec("r_delta_write_string_beside_geometry", outcome, ok=all(v == "ok" for v in outcome.values()))
 
 
 def test_iceberg_cluster_by_and_the_serving_table_details(gpq, rec):

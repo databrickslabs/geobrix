@@ -14,15 +14,17 @@ import sys
 from pathlib import Path
 
 import pytest
+import shapely
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _gpq_files import close_to  # noqa: E402
-from _helpers import condition_of, footer_facts, logical_types, simple, wkb_rows  # noqa: E402
+from _helpers import condition_of, footer_facts, logical_types, save_table, simple, wkb_rows  # noqa: E402
 
 from databricks.labs.gbx.core.crs import crs_equal  # noqa: E402
 from databricks.labs.gbx.geoparquet import (  # noqa: E402
     GeoParquetError,
     GeoParquetWarning,
+    gbx_geoparquet_evaluate,
     gbx_geoparquet_read,
     reader,
 )
@@ -206,7 +208,7 @@ def test_field_metadata_on_every_geometry_and_covering_column(gpq, built, rec):
     assert df.schema["bbox"].metadata["geoparquet"] == {"covering_of": "g"}
     assert df.select("g", "bbox").schema["g"].metadata == df.schema["g"].metadata
     table = f"{gpq.catalog}.{gpq.schema}.meta_delta"
-    df.write.mode("overwrite").saveAsTable(table)
+    save_table(df, table, rec)
     back = gpq.spark.table(table)
     assert back.schema["g"].metadata["geoparquet"] == meta and back.schema["bbox"].metadata["geoparquet"] == {"covering_of": "g"}
     assert back.select("g").schema["g"].metadata["geoparquet"] == meta
@@ -287,8 +289,8 @@ def test_srid0_text_is_restored_from_a_file_spark_wrote(gpq, rec):
     assert simple(back) == "geometry(0)" and "g_srid_proj" in back.columns
     assert crs_equal(back.select("g_srid_proj").first()[0], text)
     moved = gbx_geoparquet_read(gpq.spark, out, to_crs=4326)
-    lon, lat = moved.selectExpr("st_x(g)", "st_y(g)").orderBy("id").first()
-    assert lon == pytest.approx(-95.0, abs=1e-6) and lat == pytest.approx(39.0, abs=1e-6)
+    point = shapely.from_wkb(wkb_rows(moved)[0])  # row 1 is the point; st_x refuses the line and the polygon rows
+    assert point.x == pytest.approx(-95.0, abs=1e-6) and point.y == pytest.approx(39.0, abs=1e-6)
     assert simple(moved) == "geometry(4326)" and "g_srid_proj" not in moved.columns
 
 
@@ -323,18 +325,23 @@ def test_empty_geometry_has_a_null_bound(gpq, rec):
 
 
 def test_z_values_and_ewkb_in_a_1x_file(gpq, rec):
-    """Z coordinates read through; EWKB in a 1.x file is measured (R16): the product either takes it or names the
-    condition it refuses it with, which the record keeps."""
+    """Z coordinates in ISO WKB read through. EWKB (PostGIS extended WKB, with an SRID flag) in a 1.x file is not
+    GeoParquet: the product's WKB parser refuses it with WKB_PARSE_ERROR when a row is read (measured on DBR 18, DBR 19
+    and Serverless environment 6), and GeoBrix does not convert it. The evaluator with validate=True is where the file
+    is caught before a job reads it."""
     z = gbx_geoparquet_read(gpq.spark, gpq.fixtures + "/extra/gpq11_wkb_z.parquet")
     assert z.selectExpr("st_astext(g)").orderBy("id").first()[0].startswith("POINT Z")
-    e = gbx_geoparquet_read(gpq.spark, gpq.fixtures + "/extra/gpq11_ewkb_27700.parquet")
-    try:
-        srid, wkt = e.selectExpr("st_srid(g)", "st_astext(g)").orderBy("id").first()
-    except Exception as err:
-        rec("r16_ewkb", {"class": type(err).__name__, "condition": condition_of(err)}, ok=False)
-        raise
-    rec("r16_ewkb", {"accepted": True, "srid": srid})
-    assert srid == 27700 and wkt.replace(" ", "") == "POINT(530000180000)"
+    path = gpq.fixtures + "/extra/gpq11_ewkb_27700.parquet"
+    e = gbx_geoparquet_read(gpq.spark, path)
+    assert simple(e) == "geometry(27700)"  # the plan reads footers only: the bytes are parsed when a row is read
+    with pytest.raises(Exception) as refused:
+        e.selectExpr("st_astext(g)").collect()
+    rec("r16_ewkb", {"class": type(refused.value).__name__, "condition": condition_of(refused.value)})
+    assert condition_of(refused.value) == "WKB_PARSE_ERROR", str(refused.value)[:300]
+    found = gbx_geoparquet_evaluate(gpq.spark, path, validate=True).collect()
+    validity = [r for r in found if r["check"] == "validity"]
+    rec("r16_ewkb_evaluate", [(r["severity"], r["message"]) for r in validity])
+    assert [r["severity"] for r in validity] == ["error"] and "WKB_PARSE_ERROR" in validity[0]["message"]
 
 
 @pytest.mark.smoke

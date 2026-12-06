@@ -72,7 +72,7 @@ def evaluate_first(spark, roads):
 def stream_folder(spark, landing, checkpoint, table):
     from databricks.labs.gbx.geoparquet import gbx_geoparquet_read
 
-    sdf = gbx_geoparquet_read(spark, landing, stream=True, schema_location=checkpoint + "/schema")
+    sdf = gbx_geoparquet_read(spark, landing, stream=True, schema_location=checkpoint + "/schema", drop_crs_col=True)
     query = sdf.writeStream.option("checkpointLocation", checkpoint).trigger(availableNow=True).toTable(table)
     query.awaitTermination()
     return query

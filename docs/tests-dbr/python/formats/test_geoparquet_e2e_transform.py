@@ -100,8 +100,8 @@ def test_to_crs_on_the_checked_in_lcc_file(gpq):
     df = gbx_geoparquet_read(gpq.spark, gpq.fixtures + "/extra/gpq20_lcc.parquet", to_crs="EPSG:4326")
     rows = wkb_rows(df)
     assert rows[3] is None and all(r is not None for r in rows[:3])
-    lon, lat = df.selectExpr("st_x(g)", "st_y(g)").orderBy("id").first()
-    assert (round(lon, 6), round(lat, 6)) == (-95.0, 39.0)
+    point = shapely.from_wkb(rows[0])  # row 1 is the point; st_x refuses the line and the polygon rows
+    assert (round(point.x, 6), round(point.y, 6)) == (-95.0, 39.0)
 
 
 @pytest.mark.parametrize("enc", ENCODINGS)

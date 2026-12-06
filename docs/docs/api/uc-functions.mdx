@@ -639,16 +639,7 @@ The vector tile procedure writes tiles to a table. A `.pmtiles` archive is built
 
 `gbx.uc.genie_surface` writes seven table functions over one table of rasters. A Genie Agent calls them to answer raster questions. Run it after `gbx.uc.install`, from an env 6 notebook or job.
 
-```python
-from databricks.labs.gbx.uc import genie_surface
-
-genie_surface.genie_surface(
-    spark,
-    source="main.rasters.scenes",
-    schema="main.rasters",
-    uc_schema="main.geobrix_uc",
-)
-```
+<CodeFromTest code={ucExamples} language="python" functionName="GENIE_SURFACE_PYTHON" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
 `source` is the [table of raster files](#prepare-a-table-of-raster-files), and it needs these columns, each renamable with a `*_col` argument:
 
@@ -661,7 +652,9 @@ genie_surface.genie_surface(
 
 SAVI expects reflectance from 0 to 1. For scaled imagery, such as Sentinel-2 L2A at 10000, pass `reflectance_scale=10000` and the statistics are exact.
 
-`schema` receives the functions. `uc_schema` is where `gbx.uc.install` created the `gbx_rst_*` functions. The call returns the seven `CREATE OR REPLACE FUNCTION` statements and runs them. Pass `dry_run=True` to get the statements without running them.
+`schema` receives the functions. `uc_schema` is where `gbx.uc.install` created the `gbx_rst_*` functions. The call returns the seven `CREATE OR REPLACE FUNCTION` statements and runs them. Pass `dry_run=True` to get the statements without running them. A dry run reads no table and needs no session.
+
+<CodeFromTest code={ucExamples} language="python" functionName="preview_genie_surface" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
 | Function | Returns |
 |---|---|

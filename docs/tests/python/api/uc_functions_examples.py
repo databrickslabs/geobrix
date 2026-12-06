@@ -19,6 +19,17 @@ VERIFY_PYTHON = '''from databricks.labs.gbx import register
 register(spark, target="uc", catalog="main", schema="geobrix")
 '''
 
+# Generate the seven Genie functions over one table of rasters, as a user runs it from an env 6 notebook or job.
+GENIE_SURFACE_PYTHON = '''from databricks.labs.gbx.uc import genie_surface
+
+genie_surface.genie_surface(
+    spark,
+    source="main.rasters.scenes",
+    schema="main.rasters",
+    uc_schema="main.geobrix_uc",
+)
+'''
+
 # Opt in to unqualified names. GeoBrix never runs SET PATH for you.
 SET_PATH_SQL = (
     "SET PATH = `main`.`geobrix`, system.session, system.builtin, system.ai, CURRENT_SCHEMA"
@@ -243,6 +254,20 @@ def preview_install():
         "main",
         "geobrix",
         "/Volumes/main/geobrix/artifacts/env6",
+        dry_run=True,
+    )
+    return statements
+
+
+def preview_genie_surface():
+    """Return the statements genie_surface would run, without running them: no session and no table is read."""
+    from databricks.labs.gbx.uc import genie_surface
+
+    statements = genie_surface.genie_surface(
+        None,
+        source="main.rasters.scenes",
+        schema="main.rasters",
+        uc_schema="main.geobrix_uc",
         dry_run=True,
     )
     return statements

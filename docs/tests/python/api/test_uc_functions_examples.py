@@ -44,6 +44,41 @@ def test_the_install_preview_is_one_create_per_function_plus_default_wrappers():
     assert any("GEOMETRY(ANY)" in s for s in statements)
 
 
+def test_the_genie_surface_preview_is_seven_creates_bound_to_the_source():
+    statements = ex.preview_genie_surface()
+    assert len(statements) == 7
+    assert all(s.startswith("CREATE OR REPLACE FUNCTION `main`.`rasters`.") for s in statements)
+    assert all("`main`.`rasters`.`scenes`" in s for s in statements)
+    names = {re.search(r"FUNCTION `main`.`rasters`.(\w+)\(", s).group(1) for s in statements}
+    assert names == {
+        "raster_metadata",
+        "raster_stats",
+        "raster_index_stats",
+        "raster_terrain_stats",
+        "raster_histogram",
+        "raster_change",
+        "raster_zonal",
+    }
+    assert any("`main`.`geobrix_uc`.gbx_rst_fromfile(" in s for s in statements)
+
+
+def test_the_genie_surface_call_on_the_page_runs_with_its_arguments(monkeypatch):
+    """The page shows the real call, which needs a workspace: run the same text with the call turned into a dry run."""
+    from databricks.labs.gbx.uc import genie_surface
+
+    real = genie_surface.genie_surface
+    expected = ex.preview_genie_surface()
+    got = []
+
+    def as_dry_run(spark, **kw):
+        got.extend(real(None, dry_run=True, **kw))
+        return got
+
+    monkeypatch.setattr(genie_surface, "genie_surface", as_dry_run)
+    exec(ex.GENIE_SURFACE_PYTHON, {"spark": object()})
+    assert got == expected
+
+
 def test_every_function_carries_a_version_comment():
     statements = ex.preview_install()
     assert all(f"COMMENT 'geobrix {VERSION}: " in s for s in statements)

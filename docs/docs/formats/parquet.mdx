@@ -1,0 +1,58 @@
+---
+sidebar_position: 3
+title: Parquet and GeoParquet
+sidebar_label: Parquet and GeoParquet
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import examples from '!!raw-loader!../../tests-dbr/python/formats/parquet_examples.py';
+
+# Parquet and GeoParquet
+
+Parquet files carry geometry in two ways:
+
+- The Parquet `GEOMETRY` and `GEOGRAPHY` logical types, which Spark reads and writes itself.
+- GeoParquet: a `geo` key in the file footer that names the geometry columns, their CRS and their bbox. Version 2.0
+  uses the logical types; versions 1.0 and 1.1 store WKB in a binary column.
+
+## Spark alone
+
+Spark reads a file whose CRS is a code with `read_files` or `spark.read.parquet`, and writes the logical types with
+`df.write.parquet`. [Databricks spatial types and Parquet](./spatial-types-and-parquet) lists each CRS form per
+runtime.
+
+<CodeFromTest code={examples} language="sql" functionName="READ_FILES_SQL"
+  source="docs/tests-dbr/python/formats/parquet_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_parquet_examples.py" />
+
+<CodeFromTest code={examples} language="python" functionName="native_read"
+  source="docs/tests-dbr/python/formats/parquet_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_parquet_examples.py" />
+
+<CodeFromTest code={examples} language="python" functionName="native_write"
+  source="docs/tests-dbr/python/formats/parquet_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_parquet_examples.py" />
+
+Spark writes no `geo` key, so other GeoParquet readers do not see those files as GeoParquet.
+
+## GeoBrix
+
+GeoBrix reads what Spark refuses alone, reports on a folder before you load it, and writes GeoParquet. The functions
+run at the Python level, so there is no JAR to install.
+
+| Task | GeoBrix |
+|---|---|
+| Read GeoParquet 1.0, 1.1 or 2.0, or a PROJJSON or WKT2 CRS | [GeoParquet Reader](../readers/geoparquet) |
+| Check a folder first: NATIVE, GEOBRIX or FAIL | [`gbx_geoparquet_evaluate`](../api/geoparquet-functions#gbx_geoparquet_evaluate) |
+| Write GeoParquet 2.0 or 1.1 from a table or DataFrame | [GeoParquet Writer](../writers/geoparquet) |
+| Write files ArcGIS reads | [ArcGIS-compatible files](../writers/geoparquet#arcgis-compatible-files) |
+| Sort the rows by a grid cell | [Files sorted by a grid cell](../writers/geoparquet#files-sorted-by-a-grid-cell) |
+
+<CodeFromTest code={examples} language="python" functionName="geobrix_round_trip"
+  source="docs/tests-dbr/python/formats/parquet_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_parquet_examples.py" />
+
+A GeoParquet 2.0 file with a code CRS is also a Parquet file Spark reads alone. The writer stores a custom CRS with
+no code as PROJJSON, which Spark alone refuses; see
+[What each file holds](../writers/geoparquet#what-each-file-holds). A lakehouse table is still the better home for
+data you serve; see [Big Data Formats](./overview).

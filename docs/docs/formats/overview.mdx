@@ -10,7 +10,7 @@ Geospatial data moves in and out of the lakehouse in two shapes.
 
 | Shape | Formats | Use it for |
 |---|---|---|
-| Interchange files | Parquet and GeoParquet | Exchange with tools outside Databricks: a folder of part files that any Parquet reader opens |
+| Interchange files | [Parquet and GeoParquet](./parquet) | Exchange with tools outside Databricks: a folder of part files that any Parquet reader opens |
 | Lakehouse tables | Delta Lake and Iceberg | Serving, joins, time travel and governance in Unity Catalog |
 
 Serve from tables first. A Delta or managed Iceberg table keeps `GEOMETRY` and `GEOGRAPHY` columns, clusters by a

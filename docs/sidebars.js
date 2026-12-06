@@ -177,6 +177,7 @@ const sidebars = {
       collapsed: true,
       link: { type: 'doc', id: 'formats/overview' },
       items: [
+        'formats/parquet',
         'formats/spatial-types-and-parquet',
       ],
     },

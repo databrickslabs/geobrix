@@ -128,8 +128,8 @@ _TEXT_EXAMPLES = """COMMON QUESTIONS
 - Vegetation on one land class through a season, against the year before ("How did vegetation health on cropland in Lubbock County ..."): Enhanced scenes of May to September, NDVI masked by WorldCover class 40. It takes about 2 to 4 minutes. For all land, use {T}raster_change.
 - Wells near new bare ground on steep ground ("Which wells in the Permian focus area ..."): the example reads each MGRS tile of 2023 and 2024 once at 80 m, flags new bare ground, then cuts the flag and the slope to a 100 m buffer of each well. At 80 m a buffer holds a few pixels. It keeps the 200 most recently spudded wells of the area and lists the 50 with the most new bare ground: say so, and for other wells filter by county or operator instead. It takes about 3 to 5 minutes.
 - Land turned to a built surface and the people near it ("Where on the Austin edge ..."): the least cloudy summer scene of each MGRS tile and year (at most 4 tiles), the mean where tiles overlap, then the 100 most populated block groups of the county: say so. Harvested or fallow cropland looks like bare ground: say so. It takes about 1 to 2 minutes.
-- Low-lying populated terrain ("Where in the Hill Country do people live in low-lying terrain?"): a valley mask (TPI below -2 m) of the elevation made once per file at about 80 m, then the share of each of the 200 most populated block groups of the Hill Country that lies in a valley, listing the 20 with the largest share: say so. It takes about 1 to 2 minutes.
-- A ranking of the focus areas ("Rank the focus areas ..."): index_summary, wells, population_bg and the coverage view. Adapt the example to the area and years asked about."""
+- Low-lying populated terrain ("Where in the Hill Country do people live in low-lying terrain?"): low-lying means a cell sits at least 2 m below its neighbourhood (TPI below -2 m), a relative measure read at about 80 m; a valley mask of the elevation is made once per file, then the share of each of the 200 most populated block groups of the Hill Country that lies in a valley, listing the 20 with the largest share: say so. It takes about 1 to 2 minutes.
+- A ranking of the focus areas ("Rank the focus areas ..."): index_summary, wells, population_bg and the coverage view. Rank on the unrounded change. A change near zero means the season's vegetation was about the same in both years. Adapt the example to the area and years asked about."""
 
 _TEXT_SEVERITY_LIVE = """BURN SEVERITY
 - Compute it live from the COGs; no table holds a ready answer. "Burn severity" and "how badly it burned" mean dNBR: the NBR of a pre-fire scene minus the NBR of a post-fire scene (gbx_rst_nbr with the B08 and B12 band numbers), for each MGRS tile that meets the area. Scenes of one tile come from the same relative orbit where possible. Pre-fire scenes are 2024-01-15 to 2024-02-25, post-fire scenes 2024-03-05 to 2024-03-31.
@@ -565,10 +565,10 @@ _SQL_FOCUS_ROLLUP = """WITH f AS (
 ),
 veg AS (  -- a scene covers only part of the area: weight each mean by focus_cover_pct
   SELECT aoi_id,
-         round(try_divide(sum(CASE WHEN year(date) = 2023 THEN mean * focus_cover_pct END),
-                          sum(CASE WHEN year(date) = 2023 THEN focus_cover_pct END)), 3) AS ndvi_2023,
-         round(try_divide(sum(CASE WHEN year(date) = 2024 THEN mean * focus_cover_pct END),
-                          sum(CASE WHEN year(date) = 2024 THEN focus_cover_pct END)), 3) AS ndvi_2024
+         try_divide(sum(CASE WHEN year(date) = 2023 THEN mean * focus_cover_pct END),
+                    sum(CASE WHEN year(date) = 2023 THEN focus_cover_pct END)) AS ndvi_2023,
+         try_divide(sum(CASE WHEN year(date) = 2024 THEN mean * focus_cover_pct END),
+                    sum(CASE WHEN year(date) = 2024 THEN focus_cover_pct END)) AS ndvi_2024
   FROM {T}index_summary
   WHERE `index` = 'ndvi' AND month(date) BETWEEN 5 AND 9
   GROUP BY aoi_id
@@ -594,7 +594,8 @@ cov AS (
   GROUP BY aoi_id
 )
 SELECT rank() OVER (ORDER BY v.ndvi_2024 - v.ndvi_2023 NULLS LAST) AS rank_by_ndvi_decline,
-       f.name, v.ndvi_2023, v.ndvi_2024, round(v.ndvi_2024 - v.ndvi_2023, 3) AS ndvi_change,
+       f.name, round(v.ndvi_2023, 4) AS ndvi_2023, round(v.ndvi_2024, 4) AS ndvi_2024,
+       round(v.ndvi_2024 - v.ndvi_2023, 4) AS ndvi_change,
        coalesce(w.wells, 0) AS wells, p.people_in_block_groups,
        c.enhanced_scenes, c.standard_scenes, c.enhanced_elevation_m, c.standard_elevation_m
 FROM f

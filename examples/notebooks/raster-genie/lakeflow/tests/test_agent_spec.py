@@ -724,3 +724,13 @@ def test_the_rollup_weights_scenes_and_counts_areas_without_wells_as_zero():
     assert "coalesce(w.wells, 0) AS wells" in rollup
     assert "weight a mean by it" in spec.TEXT
     assert "that means not held, not zero" in spec.TEXT
+
+
+def test_the_rollup_ranks_on_the_unrounded_change():
+    sql = _example("Rank the three")
+    veg = sql[sql.index("veg AS (") : sql.index("w AS (")]
+    assert "round(" not in veg  # round only in the final SELECT
+    assert "ORDER BY v.ndvi_2024 - v.ndvi_2023 NULLS LAST" in sql
+    assert "round(v.ndvi_2024 - v.ndvi_2023, 4) AS ndvi_change" in sql
+    assert "about the same in both years" in spec.TEXT
+    assert "a cell sits at least 2 m below its neighbourhood" in spec.TEXT

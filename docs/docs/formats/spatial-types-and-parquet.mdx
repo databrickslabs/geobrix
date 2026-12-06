@@ -1,0 +1,127 @@
+---
+sidebar_position: 2
+title: Databricks spatial types and Parquet
+sidebar_label: Spatial types and Parquet
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import examples from '!!raw-loader!../../tests-dbr/python/formats/spatial_types_examples.py';
+
+# Databricks spatial types and Parquet
+
+This page lists what Databricks does with `GEOMETRY` and `GEOGRAPHY` columns in Parquet files, Delta tables and
+Iceberg tables, with no GeoBrix code. Each fact has a test that runs on DBR 18, DBR 19 and Serverless environment 6.
+
+## Release stage {#release-stage}
+
+`GEOMETRY` is generally available. `GEOGRAPHY` is in Public Preview: its behavior can still change, so test a
+workload that depends on it before production use. See the
+[GEOGRAPHY type](https://docs.databricks.com/aws/en/sql/language-manual/data-types/geography-type) reference.
+
+## Reading a GEOMETRY column {#read-crs}
+
+Spark reads the Parquet `GEOMETRY` logical type when its crs is a code Databricks has an SRID for.
+
+| crs in the file | Spark alone |
+|---|---|
+| absent | `GEOMETRY(4326)` |
+| `<authority>:<code>`: `EPSG`, `ESRI`, `OGC:CRS84`, `OGC:CRS83`, `OGC:CRS27` | `GEOMETRY(<n>)`: 4326, 4269 and 4267 for the three OGC codes |
+| `SRID:0` | `GEOMETRY(0)` |
+| `SRID:<n>` | DBR 19 and Serverless environment 6 only |
+| PROJJSON, WKT2, `projjson:<key>`, an empty crs, a code such as `IGNF:LAMB93` | fails with `ST_INVALID_CRS_VALUE` (`INVALID_CRS_VALUE` on DBR 17.3) |
+
+<CodeFromTest code={examples} language="python" functionName="read_authority_code"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+<CodeFromTest code={examples} language="python" functionName="read_full_text"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+A user schema opens every form and returns the geometry bytes unchanged. Spark checks nothing against the file, so
+a wrong SRID in the schema gives wrong data with no error. `gbx_geoparquet_read` builds that schema from the file's
+footer.
+
+<CodeFromTest code={examples} language="python" functionName="read_with_user_schema"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+## GEOGRAPHY columns {#geography}
+
+- `GEOGRAPHY` takes SRID 4326 on every runtime. DBR 19 and Serverless environments 5 and 6 also take 4269 and 4267.
+  No runtime takes 27700.
+- DBR 19 and Serverless environment 6 read a `GEOGRAPHY` file whose crs is `OGC:CRS83` or `OGC:CRS27`.
+- `GEOGRAPHY` edges are spherical only. A file with `VINCENTY`, `THOMAS`, `ANDOYER` or `KARNEY` edges loads, and
+  Spark writes it back with spherical edges, with no warning.
+
+<CodeFromTest code={examples} language="python" functionName="geography_srids"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+## Writing Parquet {#write}
+
+`df.write.parquet` writes the Parquet `GEOMETRY` and `GEOGRAPHY` logical types itself.
+
+| Column | crs Spark writes |
+|---|---|
+| `GEOMETRY(4326)` | `OGC:CRS84` |
+| `GEOMETRY(4269)`, `GEOMETRY(4267)` | `OGC:CRS83`, `OGC:CRS27` |
+| `GEOMETRY(<n>)` | `EPSG:<n>` or `ESRI:<n>` |
+| `GEOMETRY(0)` | `SRID:0` |
+| `GEOGRAPHY(4326)` | `OGC:CRS84`, spherical edges |
+
+- Spark writes geospatial statistics (a bounding box and the geometry types) for `GEOMETRY`, not for `GEOGRAPHY`. It
+  also writes plain min / max statistics on the geometry bytes.
+- Spark writes no GeoParquet `geo` key, so the files are Parquet with spatial types, not GeoParquet. Use
+  `gbx_geoparquet_write` for GeoParquet.
+- The geometry bytes are ISO WKB, little endian.
+
+<CodeFromTest code={examples} language="python" functionName="write_side"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+## GEOMETRY(ANY) {#geometry-any}
+
+A column of mixed SRIDs is `GEOMETRY(ANY)`. Parquet, Delta and Iceberg refuse it with
+`UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE`. Give the column one literal SRID first, with `st_setsrid` or `st_transform`.
+
+<CodeFromTest code={examples} language="python" functionName="geometry_any_refused"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+## Delta and Iceberg tables {#tables}
+
+- A `GEOMETRY` or `GEOGRAPHY` column turns on the Delta `geospatial` table feature: reader version 3, writer version 7.
+  A reader that does not have the feature cannot read the table.
+- A geometry column cannot be a `CLUSTER BY`, Z-order or partition column. Cluster by a grid cell instead.
+- A managed Iceberg table with a geometry column must be format version 3. It is a UniForm Delta table.
+
+<CodeFromTest code={examples} language="python" functionName="delta_feature"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+<CodeFromTest code={examples} language="python" functionName="iceberg_v3"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+## Field metadata {#field-metadata}
+
+Delta, Iceberg version 3 and Parquet keep the field metadata of a geometry column. It survives `INSERT`, `CTAS` and
+plain selects. Every function and `CAST` drops it. GeoBrix keeps the GeoParquet facts of a column there.
+
+<CodeFromTest code={examples} language="python" functionName="field_metadata"
+  source="docs/tests-dbr/python/formats/spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_spatial_types_parquet.py" />
+
+## Per runtime {#per-runtime}
+
+Serverless environment 6 is the recommended compute for GeoParquet. Serverless environment 6, DBR 18 and DBR 19
+are measured for reads and writes. DBR 17.3 and Serverless environment 5 are measured for reads only.
+
+| Runtime | Spark alone | `GEOGRAPHY(n)` takes | `gbx_geoparquet_read` | `gbx_geoparquet_write` |
+|---|---|---|---|---|
+| Serverless environment 6 | codes and `SRID:<n>` | 4326, 4269, 4267 | Yes | Yes |
+| DBR 19 | codes and `SRID:<n>` | 4326, 4269, 4267 | Yes | Yes |
+| DBR 18 | codes | 4326 | Yes | Yes |
+| DBR 17.3 | codes; a file with no crs fails | 4326 | Yes, read only | Not measured |
+| Serverless environment 5 | codes and `SRID:<n>`; `spark.read.parquet` fails on a `GEOGRAPHY(4269)` file | 4326, 4269, 4267 | Yes, read only | Not measured |

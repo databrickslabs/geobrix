@@ -1,0 +1,24 @@
+---
+sidebar_position: 1
+title: Big Data Formats
+sidebar_label: Overview
+---
+
+# Big Data Formats
+
+Geospatial data moves in and out of the lakehouse in two shapes.
+
+| Shape | Formats | Use it for |
+|---|---|---|
+| Interchange files | Parquet and GeoParquet | Exchange with tools outside Databricks: a folder of part files that any Parquet reader opens |
+| Lakehouse tables | Delta Lake and Iceberg | Serving, joins, time travel and governance in Unity Catalog |
+
+Serve from tables first. A Delta or managed Iceberg table keeps `GEOMETRY` and `GEOGRAPHY` columns, clusters by a
+grid cell and keeps its history. Write GeoParquet files when another system must read the data without Databricks.
+
+[Databricks spatial types and Parquet](./spatial-types-and-parquet) lists what each Databricks runtime reads and
+writes without GeoBrix, and where GeoBrix fills the gaps.
+
+:::note GDAL
+The env wheel's GDAL has no Parquet or Arrow driver, so the GeoBrix vector readers do not read GeoParquet.
+:::

@@ -173,6 +173,15 @@ const sidebars = {
     },
     {
       type: 'category',
+      label: 'Big Data Formats',
+      collapsed: true,
+      link: { type: 'doc', id: 'formats/overview' },
+      items: [
+        'formats/spatial-types-and-parquet',
+      ],
+    },
+    {
+      type: 'category',
       label: 'Functions',
       collapsed: true,
       items: [

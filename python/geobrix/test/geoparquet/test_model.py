@@ -158,3 +158,10 @@ def test_zero_row_file(fixtures_dir):
     assert facts.num_rows == 0
     assert facts.geo["primary_column"] == "g" and facts.geo_error is None
     assert [c.name for c in facts.top_level] == ["id", "g", "bbox"]
+
+
+def test_deeply_nested_geo_json_is_a_geo_error_naming_the_file():
+    from databricks.labs.gbx.geoparquet._model import _json
+
+    value, err = _json("/x/a.parquet", "geo", "[" * 200000 + "]" * 200000)
+    assert value is None and "/x/a.parquet" in err and "geo" in err

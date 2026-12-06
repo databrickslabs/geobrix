@@ -150,8 +150,11 @@ def _json(path: str, key: str, text: Optional[str]):
         return None, None
     try:
         value = json.loads(text)
-    except ValueError as e:
-        return None, f"{path}: the {key} key is not valid JSON ({e})"
+    except (ValueError, RecursionError) as e:
+        return (
+            None,
+            f"{path}: the {key} key is not valid JSON ({type(e).__name__}: {e})",
+        )
     if not isinstance(value, dict):
         return None, f"{path}: the {key} key is not a JSON object"
     return value, None
@@ -172,7 +175,7 @@ def facts_from_fmd(path: str, fmd) -> FooterFacts:
     except (F.FooterError, AttributeError, TypeError) as e:
         raise F.FooterError(
             f"{path}: not a Parquet footer (schema or row groups: {e})"
-        ) from None
+        ) from e
     kv = F.key_values(fmd)
     geo, geo_error = _json(path, "geo", kv.get("geo"))
     row_metadata, _ = _json(path, SPARK_ROW_METADATA, kv.get(SPARK_ROW_METADATA))

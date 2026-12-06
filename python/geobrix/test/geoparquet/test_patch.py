@@ -266,3 +266,42 @@ def test_a_short_copy_that_the_retry_fixes_succeeds(
         _spec(col),
     )
     assert got["bytes"] == (tmp_path / "out.parquet").stat().st_size
+
+
+def test_patch_v11_takes_the_bbox_from_the_covering(fixtures_dir, tmp_path):
+    col = WriteColumn("g", "BINARY", 27700, geo_crs=crs_to_projjson(27700), covering="bbox",
+                      geometry_types=("Polygon",))  # fmt: skip
+    got = patch_file(str(fixtures_dir / "b_gpq11_projjson_27700_bbox.parquet"), str(tmp_path / "o.parquet"),
+                     _spec(col, version="1.1.0"))  # fmt: skip
+    geo = json.loads(
+        F.key_values(F.split_file((tmp_path / "o.parquet").read_bytes())[1])["geo"]
+    )
+    g = geo["columns"]["g"]
+    assert geo["version"] == "1.1.0" and g["geometry_types"] == ["Polygon"]
+    assert g["bbox"] == [530000.0, 180000.0, 531000.0, 181000.0] and got["rows"] == 4
+
+
+def test_patch_v11_zero_rows(fixtures_dir, tmp_path):
+    col = WriteColumn(
+        "g",
+        "BINARY",
+        4326,
+        geo_crs=crs_to_projjson(4326),
+        covering="bbox",
+        geometry_types=(),
+    )
+    got = patch_file(str(fixtures_dir / "extra" / "zero_rows_11.parquet"), str(tmp_path / "z.parquet"),
+                     _spec(col, version="1.1.0"))  # fmt: skip
+    g = json.loads(
+        F.key_values(F.split_file((tmp_path / "z.parquet").read_bytes())[1])["geo"]
+    )["columns"]["g"]
+    assert g["geometry_types"] == [] and "bbox" not in g and got["rows"] == 0
+
+
+def test_patch_v11_refuses_a_logical_type(fixtures_dir, tmp_path):
+    col = WriteColumn(
+        "g", "BINARY", 27700, geo_crs=crs_to_projjson(27700), geometry_types=()
+    )
+    with pytest.raises(PatchError, match="did not write BINARY WKB"):
+        patch_file(str(fixtures_dir / "b_geom_epsg_27700.parquet"), str(tmp_path / "x.parquet"),
+                   _spec(col, version="1.1.0"))  # fmt: skip

@@ -363,3 +363,56 @@ def test_overwrite_refuses_a_folder_that_is_not_a_geoparquet_folder(tmp_path):
     assert check_destination(str(flat), "overwrite")[1] == [
         str(flat / "part-0.parquet")
     ]
+
+
+def test_v11_plan_writes_wkb_and_dataset_types():
+    fields = [fi("g", "geometry(27700)", edges="planar")]
+    req = aggregate_requests(fields, WriteOptions(version="1.1"), "1.1.0")
+    assert req == {"types:g": "collect_set(CAST(conv(concat(hex(substring(st_asbinary(`g`), 3, 1)), "
+                              "hex(substring(st_asbinary(`g`), 2, 1))), 16, 10) AS INT))"}  # fmt: skip
+    p = plan(fields, {"types:g": [3]}, version="1.1")
+    (col,) = p.columns
+    assert p.version == "1.1.0" and p.select[0][1] == "st_asbinary(`g`)"
+    assert (col.kind, col.logical_crs, col.geometry_types, col.covering) == (
+        "BINARY",
+        None,
+        ("Polygon",),
+        "bbox",
+    )
+    assert p.select[0][2]["geoparquet"]["version"] == "1.1.0"
+    assert (
+        plan(fields, {"types:g": [1, 3]}, version="1.1").columns[0].geometry_types == ()
+    )
+    assert plan(fields, {"types:g": [1003]}, version="1.1").columns[
+        0
+    ].geometry_types == ("Polygon Z",)
+
+
+def test_v11_edges():
+    p = plan([fi("g", "geography(4326)")], {"types:g": [1]}, version="1.1")
+    assert (p.columns[0].edges, p.columns[0].covering, p.columns[0].kind) == (
+        "spherical",
+        None,
+        "BINARY",
+    )
+    with pytest.raises(
+        GeoParquetError, match="GeoParquet 1.1 has only planar and spherical edges"
+    ):
+        plan(
+            [fi("g", "geometry(4326)", edges="vincenty")],
+            {"types:g": [1]},
+            version="1.1",
+        )
+
+
+def test_v11_srid0_text_is_the_geo_crs():
+    # Settled decision 1 for 1.1: the geo crs is the PROJJSON; BINARY has no logical type to patch.
+    p = plan([fi("g", "geometry(0)", crs=PJ_LCC)], {"types:g": [1]}, version="1.1")
+    (col,) = p.columns
+    assert (col.kind, col.logical_crs, col.logical_crs_set) == ("BINARY", None, None)
+    assert col.geo_crs["type"] == "ProjectedCRS" and crs_equal(
+        json.dumps(col.geo_crs), PJ_LCC
+    )
+    assert p.notes == (
+        "column g: SRID 0; the geo crs is the inline PROJJSON of its CRS text",
+    )

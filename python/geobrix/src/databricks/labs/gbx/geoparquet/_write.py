@@ -22,9 +22,11 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from databricks.labs.gbx.geoparquet import _sql
 from databricks.labs.gbx.geoparquet._patch import (
     ALGORITHMS,
+    VERSION_11,
     VERSION_20,
     PatchSpec,
     WriteColumn,
+    geometry_type_name,
     remove_quietly,
 )
 from databricks.labs.gbx.geoparquet._schema import (
@@ -35,7 +37,7 @@ from databricks.labs.gbx.geoparquet._schema import (
 from databricks.labs.gbx.geoparquet.errors import GeoParquetError
 
 _LOG = logging.getLogger("databricks.labs.gbx.geoparquet")
-VERSIONS = {"2.0": VERSION_20}
+VERSIONS = {"2.0": VERSION_20, "1.1": VERSION_11}
 COMPRESSIONS = ("snappy", "zstd", "gzip", "none")
 MODES = ("errorifexists", "overwrite")
 PROFILES = (None,)
@@ -294,6 +296,18 @@ def _edges_of(g) -> str:
     return edges
 
 
+def edges_for_v11(column: str, edges: str) -> str:
+    """The edges a 1.1 ``geo`` key can hold: the GeoParquet 1.1.0 schema allows only ``planar`` and ``spherical``.
+    This plan's decision (the design is silent): refuse the other algorithms rather than write them as spherical.
+    """
+    if edges in ("planar", "spherical"):
+        return edges
+    raise GeoParquetError(
+        f"column {column}: GeoParquet 1.1 has only planar and spherical edges; the column has {edges}. "
+        f"Fix: write version='2.0', which keeps {edges}, or write planar edges (select the column through a function)"
+    )
+
+
 def _edges_plan(g, edges, caps) -> Tuple[str, str, Optional[int]]:
     """(SQL, the kind Spark writes, the GEOGRAPHY algorithm to patch) for one geometry column (design 5.4).
 
@@ -373,9 +387,19 @@ def _crs_forms(g, version) -> Tuple[Optional[dict], str]:
         ) from None
 
 
+def _v11_types(g, agg) -> Tuple[str, ...]:
+    """The one geometry type of the dataset aggregate, else ``()`` (GeoParquet: an empty list is "not known")."""
+    codes = sorted(
+        {int(c) for c in (agg.get(f"types:{g.name}") or []) if c is not None}
+    )
+    return (geometry_type_name(codes[0]),) if len(codes) == 1 else ()
+
+
 def _column_plan(g, index, options, version, agg, caps):
-    """(WriteColumn, select items, notes) for one geometry column of a 2.0 write."""
+    """(WriteColumn, select items, notes) for one geometry column of a 2.0 or 1.1 write."""
     edges = _edges_of(g)
+    if version == VERSION_11:
+        edges = edges_for_v11(g.name, edges)
     orientation = _orientation_of(g)
     pj, logical = _crs_forms(g, version)
     notes = (
@@ -384,9 +408,8 @@ def _column_plan(g, index, options, version, agg, caps):
         else [f"column {g.name}: no geoparquet field metadata; it writes {edges} edges"]
     )
     text = _crs_text(g, agg)
-    expr, kind, algorithm = _edges_plan(g, edges, caps)
     geo_crs, logical_set, crs_note = (
-        srid0_crs_policy(text) if g.srid == 0 else (pj, None, None)
+        srid0_crs_policy(text, version) if g.srid == 0 else (pj, None, None)
     )
     notes += [f"column {g.name}: {crs_note}"] if crs_note else []
     covering = (
@@ -397,9 +420,21 @@ def _column_plan(g, index, options, version, agg, caps):
     meta_crs = text if g.srid == 0 else logical
     meta = {"geoparquet": {"version": version, "edges": edges, "crs": meta_crs, "orientation": orientation,
                            "encoding": "WKB"}}  # fmt: skip
+    if version == VERSION_11:
+        # BINARY WKB has no logical type, so no logical crs and no algorithm: only the geo key carries them.
+        expr, kind, algorithm, types = (
+            _sql.as_binary(g.source),
+            "BINARY",
+            None,
+            _v11_types(g, agg),
+        )
+        logical = None
+    else:
+        expr, kind, algorithm = _edges_plan(g, edges, caps)
+        types = None
     col = WriteColumn(g.name, kind, g.srid, logical_crs=logical, logical_crs_set=logical_set,
                       geo_crs=geo_crs, edges=edges, algorithm=algorithm, orientation=orientation,
-                      covering=covering)  # fmt: skip
+                      covering=covering, geometry_types=types)  # fmt: skip
     items = [(g.name, expr, meta)]
     if covering:
         items.append(

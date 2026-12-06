@@ -25,19 +25,29 @@ LCC = "+proj=lcc +lat_1=33.5 +lat_2=44.7 +lat_0=38.2 +lon_0=-95.3 +x_0=0 +y_0=0 
 
 
 def geo_cases(fixtures_dir):
-    """(version, geo) pairs built from real footers; Task 11 adds the 1.1 cases."""
-    out = []
-    for rel, col in (
-        ("b_geom_epsg_27700.parquet",
+    """(version, geo) pairs built from real footers, for 2.0.0 and 1.1.0."""
+    cases = (
+        ("2.0.0", "b_geom_epsg_27700.parquet",
          WriteColumn("g", "GEOMETRY", 27700, logical_crs="EPSG:27700", geo_crs=crs_to_projjson(27700), covering="bbox")),
-        ("b_geog_spherical.parquet",
+        ("2.0.0", "b_geog_spherical.parquet",
          WriteColumn("g", "GEOGRAPHY", 4326, logical_crs="OGC:CRS84", geo_crs=crs_to_projjson(4326), edges="vincenty",
                      algorithm=1)),
-        ("b_geom_srid_0.parquet", WriteColumn("g", "GEOMETRY", 0, logical_crs="srid:0", geo_crs=None)),
-        ("b_geom_srid_0.parquet", WriteColumn("g", "GEOMETRY", 0, logical_crs="srid:0", geo_crs=crs_to_projjson(LCC))),
-    ):  # fmt: skip
+        ("2.0.0", "b_geom_srid_0.parquet", WriteColumn("g", "GEOMETRY", 0, logical_crs="srid:0", geo_crs=None)),
+        ("2.0.0", "b_geom_srid_0.parquet",
+         WriteColumn("g", "GEOMETRY", 0, logical_crs="srid:0", geo_crs=crs_to_projjson(LCC))),
+        ("1.1.0", "b_gpq11_projjson_27700_bbox.parquet",
+         WriteColumn("g", "BINARY", 27700, geo_crs=crs_to_projjson(27700), covering="bbox", geometry_types=("Polygon",))),
+        ("1.1.0", "extra/zero_rows_11.parquet",
+         WriteColumn("g", "BINARY", 4326, geo_crs=crs_to_projjson(4326), covering="bbox", geometry_types=())),
+        ("1.1.0", "extra/gpq11_lcc.parquet",
+         WriteColumn("g", "BINARY", 0, geo_crs=None, edges="spherical", geometry_types=())),
+        ("1.1.0", "extra/gpq11_lcc.parquet",
+         WriteColumn("g", "BINARY", 0, geo_crs=crs_to_projjson(LCC), geometry_types=("Point",))),
+    )  # fmt: skip
+    out = []
+    for version, rel, col in cases:
         facts = read_facts(str(fixtures_dir / rel), cap_bytes=CAP)
-        out.append(("2.0.0", build_geo(PatchSpec("2.0.0", (col,), CAP), facts)))
+        out.append((version, build_geo(PatchSpec(version, (col,), CAP), facts)))
     return out
 
 

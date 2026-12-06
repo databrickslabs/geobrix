@@ -116,6 +116,8 @@ def validate_options(o: WriteOptions) -> None:
         )
     _positive("max_records_per_file", o.max_records_per_file)
     _positive("row_group_bytes", o.row_group_bytes)
+    # the version names are checked with the other arguments, before the destination or the source is touched
+    resolve_version(o.version, o.profile)
 
 
 def resolve_version(version, profile) -> str:

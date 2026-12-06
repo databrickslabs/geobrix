@@ -86,18 +86,26 @@ class ReadOptions:
             raise GeoParquetError(
                 "schema_location is for stream=True only. Fix: omit it, or pass stream=True"
             )
-        cols = self.geometry_cols
-        if isinstance(cols, str):
-            cols = (cols,)
-        if cols is not None:
-            cols = tuple(cols)
-            if not cols or not all(isinstance(c, str) and c for c in cols):
-                raise GeoParquetError(
-                    f"geometry_cols={self.geometry_cols!r} is no list of names. "
-                    "Fix: omit it, or name the geometry columns as text"
-                )
+        cols = geometry_cols_tuple(self.geometry_cols)
         _check_crs_arguments(self)
         return replace(self, geometry_cols=cols)
+
+
+def geometry_cols_tuple(value) -> Optional[Tuple[str, ...]]:
+    """``geometry_cols`` as a tuple of names: one name, or any iterable of names (list, tuple, set); None stays None.
+    Raises GeoParquetError for an empty one, a non-iterable and a non-text name."""
+    if value is None:
+        return None
+    try:
+        cols = (value,) if isinstance(value, str) else tuple(value)
+    except TypeError:
+        cols = ()
+    if not cols or not all(isinstance(c, str) and c for c in cols):
+        raise GeoParquetError(
+            f"geometry_cols={value!r} is no list of names. "
+            "Fix: omit it, or name the geometry columns as text"
+        )
+    return cols
 
 
 class _AnyCaps:
@@ -112,7 +120,12 @@ def _check_crs_arguments(options) -> None:
     values = options.source_crs
     try:
         if isinstance(values, Mapping):
-            for column in values:
+            for column, value in values.items():
+                if value is None:
+                    raise GeoParquetError(
+                        f"source_crs[{column!r}] is None. "
+                        "Fix: pass a CRS for the column, or leave the column out of the dict"
+                    )
                 _crs.column_source_crs(values, column)
         else:
             _crs.column_source_crs(values, "")

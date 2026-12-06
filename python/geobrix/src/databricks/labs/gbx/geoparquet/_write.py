@@ -1,0 +1,656 @@
+"""gbx_geoparquet_write: write a table or DataFrame as GeoParquet part files (design section 5).
+
+Flow: resolve the input (a table name or Delta path, with time travel, or a DataFrame); refuse what no Parquet file
+holds (``GEOMETRY(ANY)``, an untagged ``bbox`` column) before any write; run one aggregate for what the plan needs
+(the SRID of a WKB frame, a CRS-text column, the geometry types of a 1.1 file); prepare the columns (edge casts, the
+covering struct, the field metadata last); let Spark write the part files to ``<dest>/.gbx_scratch/<uuid>``; patch each
+footer in its own task (``_patch.py``) and copy it to ``<dest>``; publish, then remove the scratch folder. The output
+holds part files only (no ``_SUCCESS``).
+
+Every geometry function the plan calls is a product ``st_*`` function (``_sql``), which exists on every measured
+runtime, so the plan registers no UDF (``WritePlan.needs`` is empty until a step asks for one).
+"""
+
+import json
+import logging
+import os
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+
+from databricks.labs.gbx.geoparquet import _sql
+from databricks.labs.gbx.geoparquet._patch import (
+    ALGORITHMS,
+    VERSION_20,
+    PatchSpec,
+    WriteColumn,
+)
+from databricks.labs.gbx.geoparquet._schema import (
+    SchemaMapError,
+    parse_spark_geo_type,
+    quote,
+)
+from databricks.labs.gbx.geoparquet.errors import GeoParquetError
+
+_LOG = logging.getLogger("databricks.labs.gbx.geoparquet")
+VERSIONS = {"2.0": VERSION_20}
+COMPRESSIONS = ("snappy", "zstd", "gzip", "none")
+MODES = ("errorifexists", "overwrite")
+PROFILES = (None,)
+BBOX_TYPES = ("double", "float")
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+_GEOGRAPHY_SRIDS = (4326, 4269, 4267)
+_BBOX_ROLES = ("xmin", "ymin", "xmax", "ymax")
+
+
+@dataclass(frozen=True)
+class FieldInfo:
+    name: str
+    type_text: str  # Spark's simpleString: "geometry(4326)", "binary", "struct<...>"
+    metadata: dict
+    nested: bool = False
+    is_date: bool = False
+
+
+def fields_of(schema) -> List[FieldInfo]:
+    from pyspark.sql.types import ArrayType, DateType, MapType, StructType
+
+    return [
+        FieldInfo(f.name, f.dataType.simpleString(), dict(f.metadata or {}),
+                  isinstance(f.dataType, (ArrayType, MapType, StructType)), isinstance(f.dataType, DateType))
+        for f in schema.fields
+    ]  # fmt: skip
+
+
+@dataclass(frozen=True)
+class WriteOptions:
+    version: Optional[str] = None
+    profile: Optional[str] = None
+    mode: str = "errorifexists"
+    bbox: bool = True
+    compression: str = "snappy"
+    geometry_cols: Optional[Tuple[str, ...]] = None
+    crs_cols: Optional[Mapping[str, str]] = None
+    sort_col: Optional[str] = None
+    max_records_per_file: Optional[int] = None
+    row_group_bytes: Optional[int] = None
+    # The covering's value type. DOUBLE is exact; FLOAT rounds each bound outward (ruling GP-J) so it holds its geometry.
+    bbox_type: str = "double"
+
+
+def _positive(name, value) -> None:
+    if value is not None and (
+        isinstance(value, bool) or not isinstance(value, int) or value < 1
+    ):
+        raise GeoParquetError(
+            f"{name}={value!r}. Fix: pass a whole number of 1 or more, or omit it"
+        )
+
+
+def validate_options(o: WriteOptions) -> None:
+    if o.compression not in COMPRESSIONS:
+        raise GeoParquetError(
+            f"compression={o.compression!r}. Fix: pass one of {', '.join(COMPRESSIONS)}"
+        )
+    if o.mode not in MODES:
+        raise GeoParquetError(
+            f"mode={o.mode!r}. Fix: pass 'errorifexists' or 'overwrite'"
+        )
+    if o.profile not in PROFILES:
+        raise GeoParquetError(
+            f"profile={o.profile!r}. Fix: pass one of {', '.join(repr(p) for p in PROFILES)}"
+        )
+    if o.bbox_type not in BBOX_TYPES:
+        raise GeoParquetError(
+            f"bbox_type={o.bbox_type!r}. Fix: pass one of {', '.join(BBOX_TYPES)}"
+        )
+    _positive("max_records_per_file", o.max_records_per_file)
+    _positive("row_group_bytes", o.row_group_bytes)
+
+
+def resolve_version(version, profile) -> str:
+    v = "2.0" if version is None else str(version)
+    if v not in VERSIONS:
+        raise GeoParquetError(
+            f"version={version!r}. Fix: pass one of {', '.join(repr(k) for k in VERSIONS)}"
+        )
+    return VERSIONS[v]
+
+
+def srid0_crs_policy(
+    crs_text: Optional[str], version: str = VERSION_20
+) -> Tuple[Optional[dict], Optional[str], Optional[str]]:
+    """Settled decision 1 (SRID 0 with a known CRS text), in this one place: (the ``geo`` crs, a logical crs to write
+    instead of Spark's ``SRID:0``, a note for the writer's ``notes``).
+
+    - No CRS text: ``SRID:0`` and a null ``geo`` crs, no note.
+    - A text with a PROJJSON form (``core.crs.crs_to_projjson``): the inline PROJJSON in the ``geo`` crs and, for 2.0,
+      in the logical crs too (GeoParquet 2.0: the two must agree). Databricks' own reader refuses such a file
+      (``ST_INVALID_CRS_VALUE``, measured); gbx_geoparquet_read reads it. A 1.1 file has no logical type.
+    - A text with no PROJJSON form: ``SRID:0`` and a null ``geo`` crs, with a note.
+
+    The caller keeps the text as given in the field metadata (Spark's row metadata) in every case; the reader uses
+    it only when the file holds no CRS text.
+    """
+    if crs_text is None or not crs_text.strip():
+        return None, None, None
+    from databricks.labs.gbx.core.crs import crs_to_projjson
+
+    try:
+        pj = crs_to_projjson(crs_text)
+    except ValueError:
+        return (
+            None,
+            None,
+            (
+                "SRID 0; its CRS text has no PROJJSON form, so the file holds SRID:0 and a null geo crs. "
+                "The text stays in the field metadata, where gbx_geoparquet_read finds it"
+            ),
+        )
+    if version != VERSION_20:
+        return pj, None, "SRID 0; the geo crs is the inline PROJJSON of its CRS text"
+    note = (
+        "SRID 0; the file holds the inline PROJJSON of its CRS text. Databricks' own Parquet reader refuses such a "
+        "file (ST_INVALID_CRS_VALUE); gbx_geoparquet_read reads it"
+    )
+    return pj, json.dumps(pj, separators=(",", ":")), note
+
+
+# ---- the geometry columns -----------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class GeoField:
+    name: str
+    kind: str  # "GEOMETRY" | "GEOGRAPHY"
+    srid: Optional[int]  # None = ANY
+    meta: dict  # the field's {"geoparquet": {...}} entry; {} when absent (a derived column)
+    source: str  # SQL that gives the geometry
+    carrier: Optional[str]  # the CRS-text column consumed for it
+
+
+def _carrier(name, by_name, options) -> Optional[str]:
+    given = (options.crs_cols or {}).get(name)
+    if given is not None:
+        if given not in by_name:
+            raise GeoParquetError(
+                f"crs_cols names {given}, which is no column. Fix: pass an existing column"
+            )
+        return given
+    conv = f"{name}_srid_proj"
+    return conv if conv in by_name and by_name[conv].type_text == "string" else None
+
+
+def _wkb_base(fields, by_name) -> Optional[str]:
+    for f in fields:
+        base = f.name[: -len("_srid")] if f.name.endswith("_srid") else None
+        if base and base in by_name and by_name[base].type_text == "binary":
+            return base
+    return None
+
+
+def geo_fields(fields, options, agg) -> Tuple[List[GeoField], List[str]]:
+    """The geometry columns (a GEOMETRY / GEOGRAPHY type, else the X / X_srid WKB frame) and the consumed columns."""
+    by_name = {f.name: f for f in fields}
+    out, consumed = [], []
+    for f in fields:
+        try:
+            t = parse_spark_geo_type(f.type_text)
+        except SchemaMapError as e:
+            raise GeoParquetError(
+                f"column {f.name}: {e}. Fix: st_transform it to an EPSG code first"
+            ) from None
+        if t is None:
+            continue
+        carrier = _carrier(f.name, by_name, options)
+        meta = (f.metadata or {}).get("geoparquet") or {}
+        out.append(
+            GeoField(
+                f.name,
+                t.kind,
+                t.srid,
+                meta if "covering_of" not in meta else {},
+                quote(f.name),
+                carrier,
+            )
+        )
+        consumed += [carrier] if carrier else []
+    if out:
+        return out, consumed
+    base = _wkb_base(fields, by_name)
+    if base is None or f"wkb_n:{base}" not in agg:
+        return [], []
+    n = int(agg[f"wkb_n:{base}"] or 0)
+    if n > 1:
+        raise GeoParquetError(
+            f"column {base}_srid holds {n} SRIDs; one column takes one SRID. "
+            f"Fix: write one SRID at a time (filter on {base}_srid)"
+        )
+    srid = int(agg.get(f"wkb_v:{base}") or 0)
+    carrier = _carrier(base, by_name, options)
+    g = GeoField(
+        base, "GEOMETRY", srid, {}, _sql.geom_from_wkb(quote(base), srid), carrier
+    )
+    return [g], [f"{base}_srid"] + ([carrier] if carrier else [])
+
+
+def _types_request(source: str) -> str:
+    return f"collect_set({_sql.wkb_type_code(_sql.as_binary(source))})"
+
+
+def aggregate_requests(fields, options, version) -> Dict[str, str]:
+    """The one aggregate the plan needs: alias -> SQL."""
+    by_name = {f.name: f for f in fields}
+    needs_types = version != VERSION_20 or options.profile == "arcgis"
+    req: Dict[str, str] = {}
+    geos, _ = geo_fields(fields, options, {})
+    if geos:
+        targets = [(g.name, g.carrier, g.source) for g in geos]
+    else:
+        base = _wkb_base(fields, by_name)
+        if base is None:
+            return {}
+        req[f"wkb_n:{base}"] = f"count(DISTINCT {quote(base + '_srid')})"
+        req[f"wkb_v:{base}"] = f"first({quote(base + '_srid')}, true)"
+        targets = [
+            (
+                base,
+                _carrier(base, by_name, options),
+                f"{_sql.ST_GEOMFROMWKB}({quote(base)})",
+            )
+        ]
+    for name, carrier, source in targets:
+        if carrier:
+            req[f"crs_n:{name}"] = f"count(DISTINCT {quote(carrier)})"
+            req[f"crs_v:{name}"] = f"first({quote(carrier)}, true)"
+        if needs_types:
+            req[f"types:{name}"] = _types_request(source)
+    return req
+
+
+# ---- the plan ------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class WritePlan:
+    version: str
+    columns: Tuple[WriteColumn, ...]
+    select: Tuple[
+        Tuple[str, str, Optional[dict]], ...
+    ]  # (output name, SQL, field metadata), in output order
+    needs: Tuple[object, ...]  # _read.UdfNeed: UDFs the select calls
+    notes: Tuple[str, ...]
+    compression: str
+
+
+def _edges_of(g) -> str:
+    edges = str(
+        g.meta.get("edges") or ("spherical" if g.kind == "GEOGRAPHY" else "planar")
+    ).lower()
+    if g.kind == "GEOGRAPHY" and edges == "planar":
+        edges = "spherical"  # the type says spherical; planar metadata on GEOGRAPHY cannot hold
+    if edges != "planar" and edges not in ALGORITHMS:
+        raise GeoParquetError(
+            f"column {g.name}: edges {edges!r} in its field metadata. Fix: repair the metadata"
+        )
+    return edges
+
+
+def _edges_plan(g, edges, caps) -> Tuple[str, str, Optional[int]]:
+    """(SQL, the kind Spark writes, the GEOGRAPHY algorithm to patch) for one geometry column (design 5.4).
+
+    The cast to GEOGRAPHY(n) exists only where the runtime accepts that type (ruling GP-E: DBR 18 and 17.3 take 4326
+    only), so it is asked of ``caps`` (a probe query), never read off the version.
+    """
+    if g.kind == "GEOGRAPHY":
+        return g.source, "GEOGRAPHY", ALGORITHMS[edges] or None
+    if edges == "planar":
+        return g.source, "GEOMETRY", None
+    if g.srid not in _GEOGRAPHY_SRIDS:
+        raise GeoParquetError(
+            f"column {g.name}: edges {edges} need GEOGRAPHY, which takes SRID 4326, 4269 or 4267; the column has "
+            f"SRID {g.srid}. Fix: write planar edges (select the column through a function, which drops the metadata)"
+        )
+    if not caps.geography_ok(g.srid):
+        raise GeoParquetError(
+            f"column {g.name}: edges {edges} need GEOGRAPHY({g.srid}), which this runtime refuses. "
+            "Fix: run on DBR 19 or Serverless environment 6, or write planar edges"
+        )
+    return (
+        _sql.cast(g.source, f"GEOGRAPHY({g.srid})"),
+        "GEOGRAPHY",
+        ALGORITHMS[edges] or None,
+    )
+
+
+def _crs_text(g, agg) -> Optional[str]:
+    if g.srid != 0:
+        return None
+    if g.carrier:
+        n = int(agg.get(f"crs_n:{g.name}") or 0)
+        if n > 1:
+            raise GeoParquetError(
+                f"column {g.carrier} holds {n} CRS texts for {g.name}; one column takes one CRS. "
+                "Fix: write one CRS at a time"
+            )
+        v = agg.get(f"crs_v:{g.name}")
+        if v:
+            return str(v)
+    t = g.meta.get("crs")
+    return t if isinstance(t, str) and t.strip() else None
+
+
+def _bbox_fields(bbox_type: str) -> tuple:
+    return tuple((r, r, bbox_type.upper()) for r in _BBOX_ROLES)
+
+
+def _column_plan(g, index, options, version, agg, caps):
+    """(WriteColumn, select items, notes) for one geometry column of a 2.0 write."""
+    from databricks.labs.gbx.core.crs import crs_to_projjson, parquet_crs_code
+
+    edges = _edges_of(g)
+    notes = (
+        []
+        if g.meta
+        else [f"column {g.name}: no geoparquet field metadata; it writes {edges} edges"]
+    )
+    text = _crs_text(g, agg)
+    expr, kind, algorithm = _edges_plan(g, edges, caps)
+    geo_crs, logical_set, crs_note = (
+        srid0_crs_policy(text) if g.srid == 0 else (crs_to_projjson(g.srid), None, None)
+    )
+    notes += [f"column {g.name}: {crs_note}"] if crs_note else []
+    covering = (
+        ("bbox" if index == 0 else f"{g.name}_bbox")
+        if options.bbox and edges == "planar"
+        else None
+    )
+    meta_crs = text if g.srid == 0 else parquet_crs_code(g.srid)
+    orientation = g.meta.get("orientation")
+    meta = {"geoparquet": {"version": version, "edges": edges, "crs": meta_crs, "orientation": orientation,
+                           "encoding": "WKB"}}  # fmt: skip
+    col = WriteColumn(g.name, kind, g.srid, logical_crs=parquet_crs_code(g.srid), logical_crs_set=logical_set,
+                      geo_crs=geo_crs, edges=edges, algorithm=algorithm, orientation=orientation,
+                      covering=covering)  # fmt: skip
+    items = [(g.name, expr, meta)]
+    if covering:
+        items.append(
+            (
+                covering,
+                _sql.bbox_struct(g.source, _bbox_fields(options.bbox_type)),
+                None,
+            )
+        )
+    return col, items, notes
+
+
+def _selected(geos, options) -> List[GeoField]:
+    if not options.geometry_cols:
+        return geos
+    names = [g.name for g in geos]
+    unknown = [c for c in options.geometry_cols if c not in names]
+    if unknown:
+        raise GeoParquetError(
+            f"geometry_cols names {', '.join(unknown)}, which is no geometry column; the geometry columns are "
+            f"{', '.join(names) or 'none'}. Fix: pass names from that list"
+        )
+    return [g for g in geos if g.name in options.geometry_cols]
+
+
+def refuse_any(geos) -> None:
+    """GEOMETRY(ANY) has no Parquet form: Parquet, Delta and Iceberg take one literal SRID. Needs the schema only."""
+    for g in geos:
+        if g.srid is None:
+            raise GeoParquetError(
+                f"column {g.name} is GEOMETRY(ANY); Parquet, Delta and Iceberg take one literal SRID. "
+                f"Fix: st_setsrid({g.name}, <n>) or st_transform({g.name}, <n>) with a literal n"
+            )
+
+
+def plan_write(
+    fields: Sequence[FieldInfo], options: WriteOptions, agg: Mapping, caps
+) -> WritePlan:
+    validate_options(options)
+    version = resolve_version(options.version, options.profile)
+    found, consumed = geo_fields(fields, options, agg)
+    refuse_any(found)
+    geos = _selected(found, options)
+    if not geos:
+        raise GeoParquetError(
+            "the input has no GEOMETRY or GEOGRAPHY column. "
+            "Fix: pass a DataFrame with one, or the WKB frame of a *_gbx vector reader (X, X_srid)"
+        )
+    tagged = {
+        f.name
+        for f in fields
+        if ((f.metadata or {}).get("geoparquet") or {}).get("covering_of")
+    }
+    columns, items, notes = [], {}, []
+    for i, g in enumerate(geos):
+        col, its, more = _column_plan(g, i, options, version, agg, caps)
+        columns.append(col)
+        items[g.name] = its
+        notes += more
+    names = {f.name for f in fields}
+    for c in columns:
+        if c.covering and c.covering in names and c.covering not in tagged:
+            raise GeoParquetError(
+                f"column {c.covering} is in the input and is not a covering GeoBrix wrote. "
+                "Fix: rename it, or pass bbox=False"
+            )
+    drop = set(consumed) | tagged
+    select = []
+    for f in fields:
+        if f.name in items:
+            select += items[f.name]
+        elif f.name not in drop:
+            select.append((f.name, quote(f.name), None))
+    return WritePlan(
+        version, tuple(columns), tuple(select), (), tuple(notes), options.compression
+    )
+
+
+# ---- the run -------------------------------------------------------------------------------------------------------
+def check_destination(path: str, mode: str) -> Tuple[str, List[str], List[str]]:
+    """(local folder, the .parquet files an overwrite replaces, the other visible files it keeps). Hidden leftovers
+    (``.gbx_scratch``, ``_SUCCESS``, ``_committed_*``) never count."""
+    from databricks.labs.gbx.ds._listing import list_files, to_local_path
+    from databricks.labs.gbx.geoparquet._files import is_cloud_uri
+
+    if is_cloud_uri(path):
+        raise GeoParquetError(
+            f"{path}: the writer writes to a Volume path or a local path. "
+            "Fix: write to /Volumes/<catalog>/<schema>/<volume>/<folder>, then copy the folder"
+        )
+    dest = os.path.abspath(to_local_path(path))
+    if os.path.isfile(dest):
+        raise GeoParquetError(
+            f"{path} is a file; the writer writes a folder of part files. Fix: pass a folder path"
+        )
+    existing = (
+        list_files(dest, raise_on_empty=False, skip_hidden=True)
+        if os.path.isdir(dest)
+        else []
+    )
+    if existing and mode == "errorifexists":
+        raise GeoParquetError(
+            f"{path} already holds {len(existing)} files. Fix: pass mode='overwrite', or another path"
+        )
+    return (
+        dest,
+        [p for p in existing if p.endswith(".parquet")],
+        [p for p in existing if not p.endswith(".parquet")],
+    )
+
+
+def resolve_source(spark, source, version_as_of, timestamp_as_of):
+    if not isinstance(source, str):
+        if version_as_of is not None or timestamp_as_of is not None:
+            raise GeoParquetError(
+                "version_as_of / timestamp_as_of need a table name or a Delta path. Fix: pass one"
+            )
+        return source
+    reader = spark.read
+    if version_as_of is not None:
+        reader = reader.option("versionAsOf", str(version_as_of))
+    if timestamp_as_of is not None:
+        reader = reader.option("timestampAsOf", str(timestamp_as_of))
+    if source.startswith("/") or _SCHEME.match(source):
+        return reader.format("delta").load(source)
+    return reader.table(source)
+
+
+def prepare(spark, df, plan: WritePlan, options: WriteOptions):
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.geoparquet._read import _register
+
+    for need in plan.needs:
+        _register(spark, need)
+    out = df.select(
+        *[
+            F.expr(e).alias(n, metadata=m) if m else F.expr(e).alias(n)
+            for n, e, m in plan.select
+        ]
+    )
+    if options.sort_col:
+        written = [n for n, _, _ in plan.select]
+        if options.sort_col not in written or options.sort_col in {
+            c.name for c in plan.columns
+        }:
+            raise GeoParquetError(
+                f"sort_col={options.sort_col!r} is no attribute column of the output. "
+                "Fix: pass a grid-cell column, such as gbx_quadbin_pointascell of a point of the geometry"
+            )
+        key = F.col(quote(options.sort_col))
+        out = out.repartitionByRange(key).sortWithinPartitions(key)
+    return out
+
+
+def _spark_write(out, scratch: str, plan: WritePlan, options: WriteOptions) -> None:
+    w = out.write.mode("overwrite").option("compression", plan.compression)
+    if options.max_records_per_file:
+        w = w.option("maxRecordsPerFile", str(int(options.max_records_per_file)))
+    if options.row_group_bytes:
+        w = w.option("parquet.block.size", str(int(options.row_group_bytes)))
+    w.parquet(scratch)
+
+
+def patch_all(spark, parts: Sequence[str], dest: str, spec: PatchSpec) -> List[dict]:
+    """One Spark task per part file (``repartition(N, "path")``, the Serverless fan-out), each patching and copying."""
+    spec_json = spec.to_json()
+
+    def run(batches):
+        import pandas as pd
+
+        from databricks.labs.gbx.geoparquet._patch import PatchSpec as _Spec
+        from databricks.labs.gbx.geoparquet._patch import patch_file
+
+        s = _Spec.from_json(spec_json)
+        for pdf in batches:
+            rows = [
+                patch_file(p, os.path.join(dest, os.path.basename(p)), s)
+                for p in pdf["path"]
+            ]
+            yield pd.DataFrame(rows, columns=["name", "bytes", "rows"])
+
+    if not parts:
+        return []
+    paths = spark.createDataFrame([(p,) for p in parts], "path STRING").repartition(
+        len(parts), "path"
+    )
+    return [
+        r.asDict()
+        for r in paths.mapInPandas(
+            run, "name STRING, bytes BIGINT, rows BIGINT"
+        ).collect()
+    ]
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _part_files(scratch: str) -> List[str]:
+    from databricks.labs.gbx.ds._listing import list_files
+
+    return [
+        p
+        for p in list_files(scratch, raise_on_empty=False, skip_hidden=True)
+        if p.endswith(".parquet")
+    ]
+
+
+def _publish(spark, scratch, dest, plan, out, options) -> List[dict]:
+    """Spark writes ``out`` to ``scratch``; every part file is patched and copied to ``dest``. Returns one result per
+    part file. A part that no task reported would be silently missing from the output, so that is an error.
+    """
+    from databricks.labs.gbx.ds.file_gbx import report_detected_cap
+
+    _spark_write(out, scratch, plan, options)
+    parts = _part_files(scratch)
+    if not parts:
+        raise GeoParquetError(
+            f"Spark wrote no part files to {scratch}. Fix: check the input; nothing was published"
+        )
+    os.makedirs(dest, exist_ok=True)
+    try:
+        results = patch_all(
+            spark,
+            parts,
+            dest,
+            PatchSpec(plan.version, plan.columns, report_detected_cap(spark)),
+        )
+        missing = {os.path.basename(p) for p in parts} - {r["name"] for r in results}
+        if missing:
+            raise GeoParquetError(
+                f"the patch tasks reported no result for {', '.join(sorted(missing))}"
+            )
+    except Exception:
+        for p in parts:
+            _remove_quietly(os.path.join(dest, os.path.basename(p)))
+        raise
+    return results
+
+
+def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None, timestamp_as_of=None,
+          caps=None) -> dict:  # fmt: skip
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
+    from databricks.labs.gbx.geoparquet._caps import caps_for
+
+    validate_options(options)
+    dest, replace, kept = check_destination(path, options.mode)
+    caps = caps or caps_for(spark)
+    df = resolve_source(spark, source, version_as_of, timestamp_as_of)
+    fields = fields_of(df.schema)
+    # GEOMETRY(ANY) is known from the schema: refuse it before the aggregate reads any data
+    refuse_any(geo_fields(fields, options, {})[0])
+    requests = aggregate_requests(
+        fields, options, resolve_version(options.version, options.profile)
+    )
+    agg = (
+        df.agg(*[F.expr(e).alias(k) for k, e in requests.items()]).collect()[0].asDict()
+        if requests
+        else {}
+    )
+    plan = plan_write(fields, options, agg, caps)
+    out = prepare(spark, df, plan, options)
+    scratch = new_scratch_dir(dest)
+    try:
+        results = _publish(spark, scratch, dest, plan, out, options)
+    finally:
+        remove_scratch_dir(scratch)
+    published = {os.path.join(dest, r["name"]) for r in results}
+    for p in replace:
+        if p not in published:
+            _remove_quietly(p)
+    notes = list(plan.notes)
+    if kept and options.mode == "overwrite":
+        notes.append(
+            f"kept {len(kept)} files that are not Parquet, for example {os.path.basename(kept[0])}"
+        )
+    for n in notes:
+        _LOG.info(n)
+    return {"path": path, "version": plan.version, "files": len(results), "rows": sum(r["rows"] for r in results),
+            "bytes": sum(r["bytes"] for r in results), "notes": notes}  # fmt: skip

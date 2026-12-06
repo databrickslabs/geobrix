@@ -223,7 +223,10 @@ def _wheel_path():
         raw = md.distribution("geobrix").read_text("direct_url.json")
         url = json.loads(raw).get("url", "") if raw else ""
         if url.startswith("file://") and url.endswith(".whl"):
-            return url[len("file://"):]
+            # pip records a percent-encoded file URL ("+env6" as "%2Benv6"); the pipeline needs the plain path
+            from urllib.parse import unquote
+
+            return unquote(url[len("file://"):])
     except md.PackageNotFoundError:
         pass
     found = sorted(glob.glob(f"{WHEEL_DIR}/env6/*.whl"))

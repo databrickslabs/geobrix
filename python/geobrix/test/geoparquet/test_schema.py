@@ -1,12 +1,23 @@
 """The schema builder: Spark row metadata, Spark's inference and the footer map, all as DDL text."""
 
+import dataclasses
+
 import pytest
 
 from databricks.labs.gbx.geoparquet import _schema
 from databricks.labs.gbx.geoparquet._model import SchemaNode, read_facts
 
 CAP = 64 * 1024 * 1024
-ZOO = ("zoo_types", "zoo_int96", "zoo_nested", "zoo_noncompliant")
+ZOO = (
+    "zoo_types",
+    "zoo_int96",
+    "zoo_nested",
+    "zoo_noncompliant",
+    "zoo_null",
+    "zoo_decimal_int",
+    "zoo_converted_types",
+    "zoo_converted_nested",
+)
 
 
 @pytest.mark.parametrize("name", ZOO)
@@ -160,3 +171,90 @@ def test_facts_of_a_fixture(fixtures_dir):
         str(fixtures_dir / "b_geom_epsg_27700.parquet"), cap_bytes=CAP
     ).chunks_of("g")
     assert stats[0].geo_bbox is not None and stats[0].geo_types
+
+
+def test_footer_map_quotes_odd_names(spark, fixtures_dir):
+    path = str(fixtures_dir / "extra" / "odd_names.parquet")
+    fields = _schema.fields_from_footer(read_facts(path, cap_bytes=CAP).root)
+    assert [n for n, _ in fields] == ["id", "a.b", "geo m`x", "b box"]
+    mapped = spark.read.schema(_schema.ddl_of(fields)).parquet(path)
+    assert (
+        mapped.schema.simpleString() == spark.read.parquet(path).schema.simpleString()
+    )
+    assert mapped.collect() == spark.read.parquet(path).collect()
+
+
+def _leaf(name, rep=1, physical=1):
+    return SchemaNode(name, physical, rep, None, None, None, None, None, ())
+
+
+def _group(name, children, rep=1, converted=None):
+    return SchemaNode(
+        name, None, rep, converted, None, None, None, None, tuple(children)
+    )
+
+
+@pytest.mark.parametrize(
+    "rep_name, rep_children, expected",
+    [
+        ("array", [_leaf("a"), _leaf("b")], "ARRAY<STRUCT<`a`: INT, `b`: INT>>"),
+        ("array", [_leaf("a")], "ARRAY<STRUCT<`a`: INT>>"),
+        ("l_tuple", [_leaf("a")], "ARRAY<STRUCT<`a`: INT>>"),
+        ("list", [_leaf("element")], "ARRAY<INT>"),
+    ],
+)
+def test_footer_map_reads_legacy_two_level_lists(rep_name, rep_children, expected):
+    rep = _group(rep_name, rep_children, rep=2)
+    lst = _group("l", [rep], converted=3)
+    root = _group("schema", [lst], rep=0)
+    assert _schema.fields_from_footer(root) == [("l", expected)]
+
+
+def test_footer_map_repeated_primitive_is_the_element():
+    lst = _group("l", [_leaf("array", rep=2)], converted=3)
+    assert _schema.fields_from_footer(_group("schema", [lst], rep=0)) == [
+        ("l", "ARRAY<INT>")
+    ]
+
+
+def test_footer_map_refuses_nesting_past_the_recursion_limit():
+    node = _leaf("x")
+    for i in range(1500):
+        node = _group("g%d" % i, [node])
+    with pytest.raises(_schema.SchemaMapError, match="nested too deeply"):
+        _schema.fields_from_footer(_group("schema", [node], rep=0))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "geography(4326, KARNEY)",
+        "geography(4326, planar)",
+        "geometry(4326, SPHERICAL)",
+        "geometry(\u00b2)",
+        "geometry(IGNF:LAMB93)",
+    ],
+)
+def test_parse_spark_geo_type_refuses_what_it_cannot_carry(text):
+    with pytest.raises(_schema.SchemaMapError, match="Fix:"):
+        _schema.parse_spark_geo_type(text)
+
+
+def test_parse_spark_geo_type_spherical_is_case_insensitive():
+    got = _schema.parse_spark_geo_type("geography(OGC:CRS84, spherical)")
+    assert got == _schema.SparkGeoType("GEOGRAPHY", 4326)
+
+
+def test_base_fields_takes_spark_inference_when_it_opens_the_file(spark, fixtures_dir):
+    facts = read_facts(str(fixtures_dir / "zoo" / "zoo_types.parquet"), cap_bytes=CAP)
+    fields, source = _schema.base_fields(facts, spark)
+    assert source == "spark" and fields[0] == ("i8", "TINYINT")
+
+
+def test_base_fields_falls_to_the_footer_when_spark_cannot_open_the_file(
+    spark, fixtures_dir, tmp_path
+):
+    facts = read_facts(str(fixtures_dir / "zoo" / "zoo_types.parquet"), cap_bytes=CAP)
+    gone = dataclasses.replace(facts, path=str(tmp_path / "gone.parquet"))
+    fields, source = _schema.base_fields(gone, spark)
+    assert source == "footer" and fields[0] == ("i8", "TINYINT")

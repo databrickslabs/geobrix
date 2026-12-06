@@ -89,7 +89,10 @@ def _tree(elements) -> SchemaNode:
             kids,
         )
 
-    return node()
+    root = node()
+    if pos != len(elements):
+        raise F.FooterError("the schema holds more elements than its tree uses")
+    return root
 
 
 def _geo_bbox(gs) -> Optional[Tuple[float, float, float, float]]:
@@ -107,9 +110,10 @@ def _geo_bbox(gs) -> Optional[Tuple[float, float, float, float]]:
 def _chunks(fmd) -> Tuple[ChunkFacts, ...]:
     out = []
     for rg in fmd.get(4).items if fmd.get(4) else []:
-        for cc in rg.get(1).items:
+        # A row group without columns, or a chunk without its metadata or path, adds no facts: skip it.
+        for cc in rg.get(1).items if rg.get(1) else []:
             md = cc.get(3)
-            if md is None:
+            if md is None or md.get(3) is None:
                 continue
             st = md.get(12)
             gs = md.get(17)
@@ -139,28 +143,41 @@ def _chunks(fmd) -> Tuple[ChunkFacts, ...]:
     return tuple(out)
 
 
-def _json(text: Optional[str]):
+def _json(path: str, key: str, text: Optional[str]):
+    """(value, error) of the JSON ``text`` of footer key ``key``: an absent key gives (None, None); a value that is
+    not a JSON object gives (None, a message that names the file)."""
     if text is None:
         return None, None
     try:
-        return json.loads(text), None
+        value = json.loads(text)
     except ValueError as e:
-        return None, str(e)
+        return None, f"{path}: the {key} key is not valid JSON ({e})"
+    if not isinstance(value, dict):
+        return None, f"{path}: the {key} key is not a JSON object"
+    return value, None
 
 
 def facts_from_fmd(path: str, fmd) -> FooterFacts:
-    """The facts of the decoded footer ``fmd`` of the file ``path``. Raises FooterError for a broken schema."""
+    """The facts of the decoded footer ``fmd`` of the file ``path``. Raises FooterError, naming ``path``, for a footer
+    whose schema or row groups cannot be read (a count that overruns the elements, nesting past the recursion limit).
+    A missing or malformed ``geo`` / row metadata key is no error here: ``geo_error`` carries the reason.
+    """
     try:
         root = _tree(fmd.get(2).items)
-    except (AttributeError, TypeError) as e:
-        raise F.FooterError(f"{path}: not a Parquet footer (schema: {e})") from None
+        chunks = _chunks(fmd)
+    except RecursionError:
+        raise F.FooterError(
+            f"{path}: not a Parquet footer (the schema is nested too deeply)"
+        ) from None
+    except (F.FooterError, AttributeError, TypeError) as e:
+        raise F.FooterError(
+            f"{path}: not a Parquet footer (schema or row groups: {e})"
+        ) from None
     kv = F.key_values(fmd)
-    geo, geo_error = _json(kv.get("geo"))
-    if geo is not None and not isinstance(geo, dict):
-        geo, geo_error = None, "the geo key is not a JSON object"
-    row_metadata, _ = _json(kv.get(SPARK_ROW_METADATA))
+    geo, geo_error = _json(path, "geo", kv.get("geo"))
+    row_metadata, _ = _json(path, SPARK_ROW_METADATA, kv.get(SPARK_ROW_METADATA))
     return FooterFacts(
-        path, fmd.get(3) or 0, root, kv, geo, geo_error, row_metadata, _chunks(fmd)
+        path, fmd.get(3) or 0, root, kv, geo, geo_error, row_metadata, chunks
     )
 
 

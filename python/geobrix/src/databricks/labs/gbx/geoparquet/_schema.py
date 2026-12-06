@@ -10,9 +10,12 @@ The plan then replaces each geometry field with its planned type. Every name is 
 """
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
+
+_log = logging.getLogger(__name__)
 
 Field = Tuple[str, str]
 
@@ -91,10 +94,13 @@ def fields_from_json(schema_json: dict) -> List[Field]:
 
 
 def fields_from_spark(spark, uri: str) -> Optional[List[Field]]:
-    """Spark's own schema of one file, or None when Spark does not open it (any error: the footer map is next)."""
+    """Spark's own schema of one file, or None when Spark does not open it (any error: the footer map is next; the
+    reason goes to the debug log, since a dropped connection looks the same as a file Spark cannot read).
+    """
     try:
         return fields_from_json(json.loads(spark.read.parquet(uri).schema.json()))
-    except Exception:
+    except Exception as e:
+        _log.debug("Spark did not open %s, the footer map is next: %s", uri, e)
         return None
 
 
@@ -164,6 +170,9 @@ def _refuse(n, path, a) -> SchemaMapError:
 def _primitive(n, path) -> str:
     a = _annotation(n)
     name = a[0] if a else None
+    if name == "UNKNOWN":
+        # A null-typed column: Spark ignores the annotation and reads the physical type.
+        a, name = None, None
     if (n.physical, name) in _SIMPLE:
         return _SIMPLE[(n.physical, name)]
     if name == "INTEGER" and (n.physical, a[1], a[2]) in _INTEGERS:
@@ -230,18 +239,30 @@ def _field_type(n, path) -> str:
 
 
 def fields_from_footer(root) -> List[Field]:
+    """The fields of a footer schema tree by Spark's rules at their default confs (``inferTimestampNTZ`` on,
+    ``int96AsTimestamp`` on, ``binaryAsString`` off); a user schema reads the data the same way for the others.
+    """
     out = []
-    for c in root.children:
-        a = _annotation(c)
-        if a and a[0] in ("GEOMETRY", "GEOGRAPHY"):
-            out.append((c.name, "BINARY"))  # the plan replaces it
-        else:
-            out.append((c.name, _field_type(c, (c.name,))))
+    try:
+        for c in root.children:
+            a = _annotation(c)
+            if a and a[0] in ("GEOMETRY", "GEOGRAPHY"):
+                out.append((c.name, "BINARY"))  # the plan replaces it
+            else:
+                out.append((c.name, _field_type(c, (c.name,))))
+    except RecursionError:
+        raise SchemaMapError(
+            "a column is nested too deeply to map. Fix: flatten the nested column, or rewrite the files without it"
+        ) from None
     return out
 
 
 def base_fields(facts, spark=None) -> Tuple[List[Field], str]:
-    """The fields of ``facts``' file by Decision 2's order, and which source gave them."""
+    """The fields of ``facts``' file by Decision 2's order, and which source gave them.
+
+    Spark's inference is tried whenever ``spark`` is given. The caller decides whether it may open the file: pass
+    ``spark=None`` for a file whose geometry crs Spark does not read (a PROJJSON crs), or each such file costs one
+    failed Spark job before the footer map runs."""
     if facts.row_metadata:
         try:
             return fields_from_json(facts.row_metadata), "row_metadata"
@@ -262,26 +283,38 @@ class SparkGeoType:
 
 
 _OGC_TYPE = {"OGC:CRS84": 4326, "OGC:CRS83": 4269, "OGC:CRS27": 4267}
-_CODE_TYPE = re.compile(r"^(?:EPSG|ESRI|SRID):(\d+)$")
+_CODE_TYPE = re.compile(r"^(?:EPSG|ESRI|SRID):([0-9]+)$")
+_DIGITS = re.compile(r"^[0-9]+$")
+
+
+def _no_srid(text: str, why: str) -> SchemaMapError:
+    return SchemaMapError(
+        f"the Spark type {text!r} {why}. "
+        "Fix: read the column as BINARY, or write it with an EPSG, ESRI or OGC CRS code"
+    )
 
 
 def parse_spark_geo_type(text: str) -> Optional[SparkGeoType]:
     """``geometry(27700)``, ``geometry(EPSG:27700)``, ``geography(OGC:CRS84, SPHERICAL)``, ``geometry(any)`` ->
     SparkGeoType; None for a type that is not a geometry. Raises SchemaMapError for a geometry type with a CRS
-    Databricks has no SRID for."""
+    Databricks has no SRID for, or an edge algorithm other than SPHERICAL (GEOGRAPHY only).
+    """
     m = _GEO_TYPE.match((text or "").strip())
     if not m:
         return None
-    inner = m.group(2).split(",")[0].strip().upper()
+    kind = m.group(1).upper()
+    inner, *rest = (p.strip().upper() for p in m.group(2).split(","))
+    if rest and (kind != "GEOGRAPHY" or rest != ["SPHERICAL"]):
+        raise _no_srid(text, "has a second argument GeoBrix does not carry")
     # Spark writes GEOMETRY(ANY) as geometry(any) in simpleString and geometry(SRID:ANY) in JSON.
     if inner in ("ANY", "SRID:ANY"):
         srid = None
-    elif inner.isdigit():
+    elif _DIGITS.match(inner):
         srid = int(inner)
     elif inner in _OGC_TYPE:
         srid = _OGC_TYPE[inner]
     elif _CODE_TYPE.match(inner):
         srid = int(_CODE_TYPE.match(inner).group(1))
     else:
-        raise SchemaMapError(f"the Spark type {text!r}")
-    return SparkGeoType(m.group(1).upper(), srid)
+        raise _no_srid(text, "has no SRID Databricks supports")
+    return SparkGeoType(kind, srid)

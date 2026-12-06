@@ -16,6 +16,7 @@ import datetime as dt
 import decimal
 import json
 import os
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -23,9 +24,9 @@ import pyproj
 import shapely
 
 from databricks.labs.gbx.geoparquet import _footer as F
+from databricks.labs.gbx.geoparquet._model import SPARK_ROW_METADATA
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROW_METADATA = "org.apache.spark.sql.parquet.row.metadata"
 LCC = (
     "+proj=lcc +lat_1=33.5 +lat_2=44.7 +lat_0=38.2 +lon_0=-95.3 +x_0=0 +y_0=0 "
     "+datum=NAD83 +units=m +no_defs"
@@ -63,7 +64,7 @@ def write(rel, table, *, geo=None, logical=None, kv=None, row_metadata=None):
     path = os.path.join(HERE, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     pq.write_table(table, path, store_schema=False, compression="snappy")
-    body, fmd = F.split_file(open(path, "rb").read())
+    body, fmd = F.split_file(Path(path).read_bytes())
     for col, (kind, crs) in (logical or {}).items():
         F.set_geo_logical(fmd, col, kind, crs)
     if geo is not None:
@@ -72,9 +73,9 @@ def write(rel, table, *, geo=None, logical=None, kv=None, row_metadata=None):
         F.set_key_value(fmd, k, v)
     if row_metadata is not None:
         F.set_key_value(
-            fmd, ROW_METADATA, json.dumps(row_metadata, separators=(",", ":"))
+            fmd, SPARK_ROW_METADATA, json.dumps(row_metadata, separators=(",", ":"))
         )
-    open(path, "wb").write(F.join_file(body, fmd))
+    Path(path).write_bytes(F.join_file(body, fmd))
     print("wrote", rel)
 
 
@@ -366,7 +367,7 @@ def make_folders():
             {"id": pa.array([1], pa.int32()), "g": pa.array([wkb(w)], pa.binary())}
         )
         write("folders/two_crs/%s.parquet" % name, t, logical={"g": ("geometry", crs)})
-    good = open(os.path.join(HERE, "b_geom_epsg_27700.parquet"), "rb").read()
+    good = (Path(HERE) / "b_geom_epsg_27700.parquet").read_bytes()
     d = os.path.join(HERE, "folders", "with_bad")
     os.makedirs(d, exist_ok=True)
     for name, data in (
@@ -375,7 +376,7 @@ def make_folders():
         ("notes.txt", b"not a parquet file\n"),
         ("truncated.parquet", good[:300]),
     ):
-        open(os.path.join(d, name), "wb").write(data)
+        (Path(d) / name).write_bytes(data)
     print("wrote folders/with_bad")
 
 
@@ -436,6 +437,34 @@ def make_zoo():
     path = os.path.join(HERE, "zoo", "zoo_noncompliant.parquet")
     pq.write_table(nested, path, use_compliant_nested_type=False, store_schema=False)
     print("wrote zoo/zoo_noncompliant.parquet")
+    # A null-typed column is INT32 with the UNKNOWN logical type; Spark reads it as INT.
+    write(
+        "zoo/zoo_null.parquet",
+        pa.table(
+            {"n": pa.array([None, None], pa.null()), "i": pa.array([1, 2], pa.int32())}
+        ),
+    )
+    # Decimals stored as INT32 / INT64 / FIXED_LEN_BYTE_ARRAY by precision.
+    path = os.path.join(HERE, "zoo", "zoo_decimal_int.parquet")
+    pq.write_table(
+        zoo.select(["d52", "d184", "d380"]),
+        path,
+        store_decimal_as_integer=True,
+        store_schema=False,
+    )
+    print("wrote zoo/zoo_decimal_int.parquet")
+    # Older writers carry the converted type only: the same files with every logical type dropped.
+    strip_logical("zoo/zoo_types.parquet", "zoo/zoo_converted_types.parquet")
+    strip_logical("zoo/zoo_nested.parquet", "zoo/zoo_converted_nested.parquet")
+
+
+def strip_logical(src, dst):
+    """Copy ``src`` to ``dst`` with the LogicalType (SchemaElement field 10) removed from every element."""
+    body, fmd = F.split_file((Path(HERE) / src).read_bytes())
+    for se in fmd.get(2).items:
+        se.drop(10)
+    (Path(HERE) / dst).write_bytes(F.join_file(body, fmd))
+    print("wrote", dst)
 
 
 if __name__ == "__main__":

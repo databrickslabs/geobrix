@@ -215,7 +215,7 @@ def test_the_ledger_rows_are_only_for_cogs_that_passed_the_check(
 
 
 def test_progress_lines_come_every_ten_scenes_with_the_time_left(monkeypatch):
-    def quick(files_json, out, baseline, mask_scl=True, ref="B04", block_cache=None):
+    def quick(files_json, out, baseline, mask_scl=True, ref="B04", block_cache=None, scratch=None):
         return (out, 1, None, "/scratch")
 
     monkeypatch.setattr(scenes, "stage_scene", quick)
@@ -236,7 +236,7 @@ def test_progress_lines_come_every_ten_scenes_with_the_time_left(monkeypatch):
 
 
 def test_a_failure_outside_stage_scene_is_still_reported_per_scene(monkeypatch):
-    def boom(files_json, out, baseline, mask_scl=True, ref="B04", block_cache=None):
+    def boom(files_json, out, baseline, mask_scl=True, ref="B04", block_cache=None, scratch=None):
         if "bad" in out:
             raise RuntimeError("the worker thread broke")
         return (out, 1, None, None)
@@ -425,3 +425,23 @@ def test_stack_scene_caps_the_block_cache_at_the_size_it_is_given(
 
 def test_the_default_is_four_threads_for_the_four_cpus_of_the_driver():
     assert scenes.DEFAULT_STACK_THREADS == 4
+
+
+def test_every_thread_of_one_call_shares_one_scratch_budget(monkeypatch):
+    seen = []
+
+    def quick(files_json, out, baseline, mask_scl=True, ref="B04", block_cache=None, scratch=None):
+        seen.append(scratch)
+        return (out, 1, None, None)
+
+    monkeypatch.setattr(scenes, "stage_scene", quick)
+    jobs = [
+        dict(asset_id=f"a{i}", files={}, out=f"/o/{i}.tif", baseline="05.10")
+        for i in range(6)
+    ]
+    stack_on_driver(jobs, 3)
+    first = seen[0]
+    assert isinstance(first, scenes.ScratchBudget) and all(s is first for s in seen)
+    seen.clear()
+    stack_on_driver(jobs, 3)
+    assert seen[0] is not first  # a new call, a new budget

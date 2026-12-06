@@ -485,7 +485,8 @@ def dem_assets(X, bbox, raw_dir, out_dir, prefix, label, resolution):
 
 def stage_context(X):
     """The reference files the pipeline reads: counties, state outline, wells and block groups of the counties that meet a focus
-    area. Each is written once; a file that exists is kept."""
+    area. Each is written once; a file that exists is kept (the block groups only when it was built for the
+    same counties)."""
     from databricks.labs.gbx import progress
 
     with progress.step(

@@ -1,5 +1,7 @@
 """The loaders' pure parts. Downloads and the Spark/RRC calls are not run here (no network in tests)."""
 
+import os
+
 from land import sources
 
 
@@ -86,3 +88,65 @@ def test_texas_wells_pages_again_when_the_file_is_below_the_floor(
     monkeypatch.setattr(sources, "WellsDownloader", Fake)
     sources.texas_wells(str(tmp_path))
     assert calls == [str(tmp_path)]
+
+
+def _fake_block_group_sources(monkeypatch, calls):
+    """Stand in for the TIGER downloads: two counties of block groups, one block each."""
+    import geopandas as gpd
+    import pandas as pd
+    from shapely.geometry import box
+
+    blocks = pd.DataFrame(
+        {
+            "GEOID20": ["480010001001000", "480030001001000"],
+            "POP20": [10, 20],
+        }
+    )
+    groups = gpd.GeoDataFrame(
+        {"GEOID": ["480010001001", "480030001001"]},
+        geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+        crs="EPSG:4269",
+    )
+
+    def read_zip(path, **kw):
+        calls.append(path)
+        return blocks if "tabblock" in path else groups
+
+    monkeypatch.setattr(sources, "download_file", lambda url, dest, get=None: dest)
+    monkeypatch.setattr(sources, "_read_zip", read_zip)
+
+
+def _geoids(path):
+    import pyarrow.parquet as pq
+
+    return sorted(pq.read_table(path).column("geoid").to_pylist())
+
+
+def test_block_groups_are_rebuilt_when_the_county_set_changes(tmp_path, monkeypatch):
+    calls = []
+    _fake_block_group_sources(monkeypatch, calls)
+    path = sources.block_groups("48", ["001"], str(tmp_path))
+    assert _geoids(path) == ["480010001001"]
+    n = len(calls)
+    # the same counties, in any order: the file is kept and nothing is read
+    assert sources.block_groups("48", ["001"], str(tmp_path)) == path
+    assert len(calls) == n
+    # another county set: the file holds the new counties, at the same path
+    again = sources.block_groups("48", ["003", "001"], str(tmp_path))
+    assert again == path and len(calls) > n
+    assert _geoids(path) == ["480010001001", "480030001001"]
+    assert sources.block_groups("48", ["001", "003"], str(tmp_path)) == path
+    assert not os.path.exists(path + ".part")
+
+
+def test_a_block_group_file_with_no_county_record_is_rebuilt(tmp_path, monkeypatch):
+    import pyarrow as pa
+
+    calls = []
+    _fake_block_group_sources(monkeypatch, calls)
+    old = tmp_path / "block_groups_48.parquet"
+    sources._write_geoparquet(
+        pa.table({"geoid": ["x"], "population": [1], "geom_wkb": [b""]}), str(old)
+    )
+    sources.block_groups("48", ["001"], str(tmp_path))
+    assert calls and _geoids(str(old)) == ["480010001001"]

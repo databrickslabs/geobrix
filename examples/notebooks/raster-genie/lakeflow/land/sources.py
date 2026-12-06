@@ -5,8 +5,9 @@ already has. Nothing here needs Spark except `texas_wells`, which the library do
 aggregation (`sum_blocks_to_groups`) is pure.
 """
 
+import json
 import os
-from typing import Dict, Iterable, List, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 from databricks.labs.gbx.sample.wells import WellsDownloader
 
@@ -92,10 +93,9 @@ def blocks_in_counties(blocks, county_fips: Sequence[str]):
     return blocks[blocks["GEOID20"].astype(str).str[2:5].isin(list(county_fips))]
 
 
-def _write_geoparquet(table, path: str) -> str:
-    """Write a pyarrow table with a WKB column `geom_wkb` as GeoParquet (scratch file, then rename)."""
-    import json
-
+def _write_geoparquet(table, path: str, metadata: Optional[Dict[str, str]] = None) -> str:
+    """Write a pyarrow table with a WKB column `geom_wkb` as GeoParquet (scratch file, then rename). `metadata`
+    adds key-value pairs to the file's schema metadata."""
     import pyarrow.parquet as pq
 
     geo = {
@@ -103,7 +103,9 @@ def _write_geoparquet(table, path: str) -> str:
         "primary_column": "geom_wkb",
         "columns": {"geom_wkb": {"encoding": "WKB", "geometry_types": []}},
     }
-    table = table.replace_schema_metadata({b"geo": json.dumps(geo).encode()})
+    meta = {b"geo": json.dumps(geo).encode()}
+    meta.update({k.encode(): v.encode() for k, v in (metadata or {}).items()})
+    table = table.replace_schema_metadata(meta)
     part = path + ".part"
     pq.write_table(table, part)
     os.replace(part, path)
@@ -142,6 +144,19 @@ def tiger_counties(state_fips: str, out_dir: str, get=None) -> str:
     return _write_geoparquet(table, dest)
 
 
+#: The key of the block-group file's metadata that lists the counties (sorted FIPS codes) it was built for.
+BG_COUNTIES_KEY = "gbx.counties"
+
+
+def _file_counties(path: str) -> Optional[List[str]]:
+    """The counties a block-group file was built for (its `gbx.counties` metadata); None for a file with no record."""
+    import pyarrow.parquet as pq
+
+    meta = pq.read_schema(path).metadata or {}
+    raw = meta.get(BG_COUNTIES_KEY.encode())
+    return None if raw is None else json.loads(raw)
+
+
 def block_groups(
     state_fips: str, county_fips: List[str], out_dir: str, get=None
 ) -> str:
@@ -151,12 +166,16 @@ def block_groups(
     Geometry is the TIGER2020 block-group file; population is `POP20` of the TIGER2020 block file summed to
     block groups (`sum_blocks_to_groups`). Both are fetched once into `<out_dir>/_source/` (the block file
     for Texas is about 750 MB). Coordinates are NAD83 lon/lat, which this treats as WGS 84.
+
+    The file name holds the state only, so the file records the counties it was built for (sorted FIPS codes,
+    in its `gbx.counties` metadata). A call for other counties rebuilds the file; the same counties keep it.
     """
     import pyarrow as pa
     import shapely
 
     dest = os.path.join(out_dir, f"block_groups_{state_fips}.parquet")
-    if os.path.isfile(dest):
+    counties = sorted(set(county_fips))
+    if os.path.isfile(dest) and _file_counties(dest) == counties:
         return dest
     src = os.path.join(out_dir, "_source")
     blocks_zip = download_file(
@@ -183,7 +202,7 @@ def block_groups(
             "geom_wkb": pa.array(shapely.to_wkb(bg.geometry.values), pa.binary()),
         }
     )
-    return _write_geoparquet(table, dest)
+    return _write_geoparquet(table, dest, {BG_COUNTIES_KEY: json.dumps(counties)})
 
 
 def texas_wells(out_dir: str, spark=None) -> str:

@@ -24,6 +24,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -94,6 +95,32 @@ def scratch_dir(need_bytes: int) -> Optional[str]:
     return best if best is not None and best_free >= need_bytes else None
 
 
+class ScratchBudget:
+    """`scratch_dir` for stacks that run at once in threads of one process (`stack_on_driver` makes one and hands it to each).
+
+    A stack writes its files over minutes, so the free space `scratch_dir` reads does not yet show what the other
+    stacks will use; without a budget, four threads could each be told that the same disk has room for a full tile.
+    `reserve` checks and reserves in one step under a lock, asking for the bytes already reserved on top of its own;
+    `release` gives them back when the stack ends. The count is for all directories together, so it errs on the side
+    of the memory path. The object holds a lock, so it stays in the driver process (a worker gets None).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.held = 0  # bytes reserved by the stacks running now
+
+    def reserve(self, need_bytes: int) -> Optional[str]:
+        with self._lock:
+            root = scratch_dir(need_bytes + self.held)
+            if root is not None:
+                self.held += need_bytes
+            return root
+
+    def release(self, need_bytes: int) -> None:
+        with self._lock:
+            self.held = max(0, self.held - need_bytes)
+
+
 def stack_version(path: str) -> int:
     """The `GBX_STACK_VERSION` stamped in the master COG at `path`; 0 when the tag is missing or not a number."""
     import rasterio
@@ -155,6 +182,7 @@ def stack_scene(
     mask_scl: bool = True,
     stats: Optional[dict] = None,
     block_cache: Optional[int] = None,
+    scratch: Optional["ScratchBudget"] = None,
 ) -> str:
     """Write one multi-band master COG from per-band files and return `out_path`.
 
@@ -177,7 +205,9 @@ def stack_scene(
 
     **Where it works.** A full 10980 x 10980 tile is 1.78 GB uncompressed, so the intermediate stack is a lossless
     compressed tiled GTiff (`creation_opts`), the COG is built from it, and the COG bytes are streamed to
-    `out_path + ".part"` and renamed. `scratch_dir(3 x the uncompressed size)` decides where the first two live:
+    `out_path + ".part"` and renamed. `scratch_dir(3 x the uncompressed size)` decides where the first two live (with a
+    `scratch` budget, `scratch.reserve` decides instead, so stacks that run at once do not all count on the same free
+    space):
 
     - **Disk path** (a directory with room: `GBX_LOCAL_TEMP_DIR`, else the roomier of `/tmp` and `/dev/shm`): a fresh
       sub-directory there holds the intermediate and the COG, and `CPL_TMPDIR` points at it for the copy, so the COG
@@ -226,6 +256,7 @@ def stack_scene(
     ):
         part = out_path + ".part"
         work = None  # the scratch sub-directory of the disk path
+        reserved = 0  # the bytes this stack holds in `scratch`
         staged = cog = None  # the in-memory files of the memory path
         try:
             with rasterio.open(band_paths[ref]) as r:
@@ -248,7 +279,8 @@ def stack_scene(
 
             # Where the intermediate and the COG are built: a roomy local directory, else memory.
             need = SCRATCH_FACTOR * width * height * len(bands) * 2
-            root = scratch_dir(need)
+            root = scratch_dir(need) if scratch is None else scratch.reserve(need)
+            reserved = need if root is not None and scratch is not None else 0
             if stats is not None:
                 stats["scratch"] = root or "memory"
             if root is not None:
@@ -358,20 +390,23 @@ def stack_scene(
                     mem.close()
             if work is not None:
                 shutil.rmtree(work, ignore_errors=True)
+            if reserved and scratch is not None:
+                scratch.release(reserved)
             if os.path.exists(part):
                 os.remove(part)  # a write that failed half way leaves nothing behind
     return out_path
 
 
 def _clean(rows: List[dict], max_cloud: float, max_nodata: float) -> List[dict]:
-    """Scenes at or under the cloud limit, and under the no-data limit or with no no-data figure (kept, not dropped:
-    the STAC figure is a whole-tile one, and a scene without it is judged by the coverage check on the result).
+    """Scenes under the cloud limit (one at exactly the limit is out, as in `clear_items`), and at or under the no-data
+    limit or with no no-data figure (kept, not dropped: the STAC figure is a whole-tile one, and a scene without it
+    is judged by the coverage check on the result).
     """
     return [
         r
         for r in rows
         if r["cloud_pct"] is not None
-        and r["cloud_pct"] <= max_cloud
+        and r["cloud_pct"] < max_cloud
         and (r["nodata_pct"] is None or r["nodata_pct"] <= max_nodata)
     ]
 
@@ -423,7 +458,7 @@ def choose_scene_pairs(
     Rows are dicts with `item_id`, `mgrs_tile`, `date` (ISO), `orbit` (relative orbit), `cloud_pct`, `nodata_pct`
     (None when STAC has no figure). The rules, in order:
 
-    1. A scene is a candidate when its cloud cover is at most `max_cloud` and its no-data share at most
+    1. A scene is a candidate when its cloud cover is under `max_cloud` and its no-data share at most
        `max_nodata` (or unknown).
     2. The pre scenes are chosen to share as few dates as possible across the tiles, the date closest to the
        fire first.
@@ -687,13 +722,14 @@ def stage_scene(
     mask_scl: bool = True,
     ref: str = "B04",
     block_cache: Optional[int] = None,
+    scratch: Optional[ScratchBudget] = None,
 ) -> tuple:
     """Runs on a worker, or in a driver thread (`stack_on_driver`): stack one scene's band files (a JSON object of band name to path) into its master COG, check the
     finished file, then delete the band files. Returns `(out_path, size, None, scratch)`, or `(out_path, None, error,
     scratch)` when anything fails (`scratch` is where `stack_scene` worked: a directory or `"memory"`, None if it did
     not get that far): one bad scene must not stop a batch. A file that fails the check is removed and its band files are
     kept, so the next run fetches the scene again. `ref` is the band whose grid the scene is stacked on (`B04` for 10 m,
-    `B11` for the 20 m Standard tier). `block_cache` is `stack_scene`'s: None for a worker's default.
+    `B11` for the 20 m Standard tier). `block_cache` and `scratch` are `stack_scene`'s: None for a worker's default.
     """
     stats: dict = {}
     try:
@@ -707,6 +743,7 @@ def stage_scene(
             mask_scl=mask_scl,
             stats=stats,
             block_cache=block_cache,
+            scratch=scratch,
         )
         try:
             check_master(out_path)  # a short or corrupt file is not valid
@@ -794,6 +831,7 @@ def stack_on_driver(
     scratch: set = set()
 
     cache = driver_block_cache_bytes()
+    budget = ScratchBudget()  # the threads share the free space: each reserves its share before it writes
 
     def run(job):
         # Copy the band files to this machine's disk first, in one sequential pass each: GDAL reading a cold Volume file a
@@ -810,6 +848,7 @@ def stack_on_driver(
                 mask_scl,
                 ref,
                 block_cache=cache,
+                scratch=budget,
             )
             if (
                 result[2] is None

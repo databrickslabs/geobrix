@@ -98,15 +98,13 @@ def findings(sql: str, where: str = ""):
         start = selects[-1].end()
         end = next(
             (
-                f.start()
+                start + f.start()
                 for f in re.finditer(r"\bFROM\b", sql[start:], re.I)
                 if depth[start + f.start()] == d
             ),
             m.start(),
         )
-        names = set(
-            _FN.findall(sql[start : start + end] if end < start else sql[start:end])
-        )
+        names = set(_FN.findall(sql[start:end]))
         allowed = PROVEN_IN_EXPLODE if kind.startswith("explode") else set()
         bad = sorted(names - allowed)
         if bad:
@@ -149,6 +147,13 @@ def test_the_scanner_catches_a_function_in_the_other_generators_and_in_a_lateral
     assert findings(
         "SELECT gbx_rst_align_to(x, u) AS a FROM d LATERAL VIEW posexplode(d.ts) e AS p, x"
     )
+    # a long SELECT list after a long prefix: the call is the last item, the scan must still reach it
+    pad = "WITH c AS (SELECT 1 AS z FROM q), dd AS (SELECT 2 AS y FROM w) "
+    cols = ", ".join(f"col{i}" for i in range(30))
+    tail = " FROM d LATERAL VIEW explode(d.ts) e AS x"
+    assert findings(f"{pad}SELECT {cols}, gbx_rst_avg(x) AS a{tail}")
+    assert findings(f"{pad}SELECT gbx_rst_avg(x) AS a, {cols}{tail}")
+    assert not findings(f"{pad}SELECT {cols}{tail}")
 
 
 def test_the_scanner_lets_the_proven_pattern_and_plain_columns_through():

@@ -629,3 +629,69 @@ def test_a_full_10m_tile_stacks_on_the_disk_path_within_the_memory_budget(tmp_pa
     assert got["scratch"] != "memory"
     assert got["peak_mb"] <= float(os.environ["GBX_FULL_TILE_RSS"]), got
     assert out.stat().st_size > 100 * 1024 * 1024
+
+
+def test_stacks_running_at_once_do_not_all_count_on_the_same_free_space(
+    tmp_path, monkeypatch
+):
+    import land.scenes as scenes
+
+    GB = 1 << 30
+    tmp, shm = _fake_disks(monkeypatch, tmp_path, tmp_free=12 * GB, shm_free=1 * GB)
+    budget = scenes.ScratchBudget()
+    # 12 GB free holds two 5 GB stacks, not four: the others go to memory
+    got = [budget.reserve(5 * GB) for _ in range(4)]
+    assert got == [tmp, tmp, None, None]
+    budget.release(5 * GB)  # one ends: its share is free again
+    assert budget.reserve(5 * GB) == tmp
+    assert budget.reserve(5 * GB) is None
+    for _ in range(2):
+        budget.release(5 * GB)
+    assert budget.held == 0
+
+
+def test_threads_reserving_together_never_hold_more_than_the_free_space(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import land.scenes as scenes
+
+    GB = 1 << 30
+    tmp, _ = _fake_disks(monkeypatch, tmp_path, tmp_free=21 * GB, shm_free=1 * GB)
+    budget = scenes.ScratchBudget()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        got = list(pool.map(lambda _: budget.reserve(5 * GB), range(8)))
+    assert got.count(tmp) == 4 and got.count(None) == 4
+    assert budget.held == 4 * 5 * GB
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_stack_gives_its_reservation_back_when_it_ends(tmp_path, monkeypatch, fails):
+    import land.scenes as scenes
+
+    GB = 1 << 30
+    _fake_disks(monkeypatch, tmp_path, tmp_free=100 * GB, shm_free=1 * GB)
+    budget = scenes.ScratchBudget()
+    paths = _scene_with_scl(tmp_path, {(100, 100): 9})
+    held = []
+    real = budget.release
+
+    def spy(n):
+        held.append(budget.held)  # what was held just before the give-back
+        real(n)
+
+    monkeypatch.setattr(budget, "release", spy)
+    if fails:
+        import rasterio.shutil
+
+        def boom(*a, **k):
+            raise RuntimeError("the COG copy failed")
+
+        monkeypatch.setattr(rasterio.shutil, "copy", boom)
+        with pytest.raises(RuntimeError, match="COG copy failed"):
+            stack_scene(paths, str(tmp_path / "out.tif"), scratch=budget)
+    else:
+        stack_scene(paths, str(tmp_path / "out.tif"), scratch=budget)
+    assert len(held) == 1 and held[0] > 0  # held while it ran, given back at the end
+    assert budget.held == 0

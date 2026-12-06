@@ -86,9 +86,12 @@ Rebuilt master COGs cascade: when any master COG is written in a run, the `raste
 After a run, seed the two spaces (`genie/seed_agent.py`, once per variant) and ask them the headline questions. Run both scripts with the same catalog and schema you set in `config_nb`: pass `--catalog` and `--schema`, and `--uc-schema` for the schema of the GeoBrix UC functions (defaults `geospatial_catalog`, `raster_genie`, `geobrix_uc`).
 
 ```bash
-python examples/notebooks/raster-genie/genie/run_questions.py --profile <name> --space both \
+uv run --no-project --python <python with geobrix installed> --with databricks-sdk==0.157.0 \
+  python examples/notebooks/raster-genie/genie/run_questions.py --profile <name> --space both \
   --live-id <id> --precomputed-id <id> --warehouse-id <id> --runs 3
 ```
+
+`run_questions.py` and `seed_agent.py` need `databricks-sdk` besides GeoBrix (`genie.ask` comes from the GeoBrix package): the `uv run --with databricks-sdk==0.157.0` form adds it to a Python that has GeoBrix installed without touching that environment. With both packages already installed, plain `python examples/notebooks/raster-genie/genie/run_questions.py ...` works.
 
 Run it after the notebook, not during it: the notebook rewrites the tables the agents read. Every question is judged against truth values in `genie/truths.json`, which `genie/truths.py` computes from the master COGs and the tables without the agents' SQL (rasterio and numpy for the pixels, direct SQL for the `coverage` rows); a different perimeter or scene pick needs a fresh file, and `run_questions.py` refuses to judge without a current one.
 

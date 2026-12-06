@@ -649,7 +649,9 @@ def test_the_per_row_examples_are_capped_and_say_so():
         _example("Where in the Hill Country"),
     )
     low = _example("Where in the Hill Country")
-    assert "FROM per_group ORDER BY valley_pct DESC LIMIT 20)" in low  # the 20 lowest, of the 200
+    assert (
+        "FROM per_group ORDER BY valley_pct DESC LIMIT 20)" in low
+    )  # the 20 lowest, of the 200
     assert "people_in_these_block_groups" in low
     for t in (spec.TEXT, spec.TEXT_PRECOMPUTED):
         for phrase in (
@@ -734,3 +736,21 @@ def test_the_rollup_ranks_on_the_unrounded_change():
     assert "round(v.ndvi_2024 - v.ndvi_2023, 4) AS ndvi_change" in sql
     assert "about the same in both years" in spec.TEXT
     assert "a cell sits at least 2 m below its neighbourhood" in spec.TEXT
+
+
+def test_the_text_teaches_the_season_mean_and_the_area_itself():
+    """Instruction gaps found by the first evidence run: a season question gets the season mean, and the area asked
+    about is clipped as itself (not as its overlap with the fire perimeter)."""
+    import agent_spec as spec
+
+    for text in (spec.TEXT, spec.TEXT_PRECOMPUTED):
+        assert (
+            "season mean of each year" in text
+            and "month-by-month table only when asked" in text
+        )
+        assert "never its overlap with the fire perimeter" in text
+        assert "over all the area's valid pixels, burned or not" in text
+    assert "do not read burn_severity_summary" in spec.TEXT_PRECOMPUTED
+    # no example answers the Q5n question: the examples stay as they were (the fire's perimeter only)
+    assert not any("Hutchinson" in sql for _, sql in spec.EXAMPLES)
+    assert spec.INSTRUCTION_COUNT <= 100 and spec.INSTRUCTION_COUNT_PRECOMPUTED <= 100

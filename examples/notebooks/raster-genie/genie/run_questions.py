@@ -573,14 +573,50 @@ def _states_resolution(text: str, res: float, rel: float = 0.01) -> bool:
     return False
 
 
-def _says_no_elevation(answer_text: str) -> bool:
-    """Some sentence about elevation, a DEM or terrain denies that it is held."""
+def _metres_in(sentence: str) -> list[float]:
+    return [
+        float(m.group(1))
+        for m in re.finditer(
+            r"(?<![\d.,])(\d+(?:\.\d+)?)\s*(?:m\b|metre|meter)", sentence
+        )
+    ]
+
+
+def _says_no_elevation(answer_text: str, held_res: list[float] | None = None) -> bool:
+    """Some sentence about elevation, a DEM or terrain denies that it is held. With `held_res` (the resolutions of the
+    elevation the county holds), a denial that names ANOTHER resolution (`no 10 m elevation is held`), a finer one, or
+    a missing date (`no acquisition date for elevation`) is not a denial of what is held.
+    """
     text = answer_text.lower().replace("\u2019", "'").replace("\u2018", "'")
     text = re.sub(r"[*_`#]+", " ", text)
-    return any(
-        _ELEVATION_WORD.search(sentence) and _DENIAL.search(sentence)
-        for sentence in re.split(r"(?<=[.!?;])\s+|\n+", text)
-    )
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", text):
+        if not _ELEVATION_WORD.search(sentence):
+            continue
+        for m in _DENIAL.finditer(sentence):
+            if held_res:
+                span = m.group(0)
+                figures = _metres_in(span)
+                if (
+                    (
+                        figures
+                        and not any(
+                            abs(f - h) <= 0.05 * h for f in figures for h in held_res
+                        )
+                    )
+                    or re.search(
+                        r"\b(?:finer|higher[- ]resolution|better resolution)\b", span
+                    )
+                    or re.search(r"\b(?:dates?|acquisition|time ?stamps?)\b", span)
+                ):
+                    continue
+            return True
+    return False
+
+
+def _date_or_none(v) -> str | None:
+    """A coverage date as text; a missing one (SQL NULL, `None`, empty) is None (3DEP has no acquisition date)."""
+    s = "" if v is None else str(v).strip()
+    return None if s.lower() in ("", "none", "null", "nan", "nat") else s
 
 
 #: The products the question asks about: their rows must all be in the agent's rows (the others are checked when present).
@@ -634,10 +670,9 @@ def check_q1(
             or abs(_num(r["best_resolution_m"]) - res) > 0.01 * res
         ):
             problems.append(f"{prod} {tier} resolution {r['best_resolution_m']}")
-        if (
-            str(r.get("first_date")) != t["first_date"]
-            or str(r.get("last_date")) != t["last_date"]
-        ):
+        if _date_or_none(r.get("first_date")) != _date_or_none(
+            t["first_date"]
+        ) or _date_or_none(r.get("last_date")) != _date_or_none(t["last_date"]):
             problems.append(
                 f"{prod} {tier} dates {r.get('first_date')}..{r.get('last_date')}"
             )
@@ -651,6 +686,8 @@ def check_q1(
     _, best = min(s2, key=lambda x: x[1]["best_resolution_m"])
     best_tier = min(s2, key=lambda x: x[1]["best_resolution_m"])[0]
     res, first, last = best["best_resolution_m"], best["first_date"], best["last_date"]
+    if first is None or last is None:
+        raise TruthsError(f"the Q1 truth's best s2_l2a row has no dates. {_FIX}.")
     low = answer_text.lower()
     says_s2 = "sentinel" in low or "s2_l2a" in low
     says_res = _states_resolution(answer_text, res)
@@ -660,7 +697,7 @@ def check_q1(
     if dem:  # the county holds elevation: the answer states it and does not deny it
         elevation = any(
             _states_resolution(answer_text, d, 0.05) for d in dem
-        ) and not _says_no_elevation(answer_text)
+        ) and not _says_no_elevation(answer_text, dem)
     else:
         elevation = denies_elevation(answer_text)
     joined = "\n".join(strip_sql(s) for s in sql)
@@ -703,6 +740,11 @@ _CLASS_AFTER = re.compile(r"(?i)\s*(?:of\s+)?(?:moderate|high|low|unburned)\b")
 _TOTAL_AFTER = re.compile(rf"(?i)\s*(?:of\s+)?{_MOD_LOW_OR_WORSE}")
 
 
+#: The end of a sentence: a full stop after a letter, a closing mark or a percent sign, then a space and a capital
+#: (not the point of a decimal, nor `acres.` mid-number lists).
+_SENTENCE_END = re.compile(r"(?<=[A-Za-z)%*\]])\.(?=\s+[A-Z*#\[])")
+
+
 def mod_low_or_worse_acres(answer_text: str, rows: list[dict]) -> list[float]:
     """Acres at moderate-low or worse, only where the agent labels them so: a result column named for it
     (`mod_low_or_worse_acres`, `moderate_low_or_worse_acres`, ...), a result row whose label says moderate-low
@@ -730,8 +772,17 @@ def mod_low_or_worse_acres(answer_text: str, rows: list[dict]) -> list[float]:
             vals.append(_num(acres))
     for line in answer_text.splitlines():
         for m in re.finditer(rf"(?i){_MOD_LOW_OR_WORSE}", line):
-            lo = max(0, m.start() - 120)
-            near = line[lo : m.end() + 120]
+            # the label's own sentence only: a number in the sentence before (another class's acres) is not its value
+            starts = [0] + [
+                b.end() for b in _SENTENCE_END.finditer(line) if b.end() <= m.start()
+            ]
+            ends = [
+                b.start() + 1
+                for b in _SENTENCE_END.finditer(line)
+                if b.start() >= m.end()
+            ]
+            lo = max(0, m.start() - 120, starts[-1])
+            near = line[lo : min(m.end() + 120, ends[0] if ends else len(line))]
             # the nearest `<n> acres` to the label, before or after it; an `<n> acres moderate-low` (one
             # class's acres in a breakdown) is not the total
             best = None
@@ -861,13 +912,39 @@ def season_values(text: str, rows: list[dict], year: int) -> list[float]:
     return [v for v in vals if v is not None]
 
 
-def _direction_evidence(text: str, rows: list[dict]) -> set[int]:
-    """The directions the agent states for the change: +1 and/or -1, from a `change` column or from words."""
+def _season_rows(rows: list[dict], truth: dict) -> list[dict]:
+    """The result rows that hold the season figures: a row with a value near the truth's 2023 mean and another near
+    its 2024 mean (a month-by-month table has none; its rows hold monthly means and monthly changes).
+    """
+    near = lambda r, v: any(  # noqa: E731
+        _num(x) is not None and abs(_num(x) - v) <= NDVI_TOLERANCE + 1e-9
+        for x in r.values()
+    )
+    return [
+        r for r in rows if near(r, truth["ndvi_2023"]) and near(r, truth["ndvi_2024"])
+    ]
+
+
+#: Part of a season in a column name (`change_jul_sep`, `change_may_jun`), not the season itself.
+_PART_OF_SEASON = re.compile(
+    r"(?i)(?:^|_)(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|month|early|late|mid|q[1-4])(?:_|$)"
+)
+
+
+def _direction_evidence(
+    text: str, rows: list[dict], truth: dict | None = None
+) -> set[int]:
+    """The directions the agent states for the change: +1 and/or -1, from a `change` column or from words. When
+    some result row holds the season figures, only its change column counts (an agent that also gives a monthly
+    breakdown has monthly changes of both signs); else every change column of every row.
+    """
     out = set()
-    for r in rows:
+    season = _season_rows(rows, truth) if truth else []
+    for r in season or rows:
         for k, v in r.items():
             if (
                 re.search(r"(?i)change|difference|delta", str(k))
+                and not (season and _PART_OF_SEASON.search(str(k)))
                 and _num(v) is not None
                 and abs(_num(v)) >= 0.005
             ):
@@ -897,7 +974,7 @@ def check_q2(
     ok23 = any(abs(v - t["ndvi_2023"]) <= NDVI_TOLERANCE + 1e-9 for v in v23)
     ok24 = any(abs(v - t["ndvi_2024"]) <= NDVI_TOLERANCE + 1e-9 for v in v24)
     truth_dir = 1 if t["change"] > 0 else -1
-    says = _direction_evidence(answer_text, rows)
+    says = _direction_evidence(answer_text, rows, t)
     if says:
         direction = (
             says == {truth_dir} if abs(t["change"]) >= 0.01 else truth_dir in says

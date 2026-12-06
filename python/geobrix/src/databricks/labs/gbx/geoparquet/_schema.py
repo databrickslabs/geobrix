@@ -87,10 +87,14 @@ def fields_from_json(schema_json: dict) -> List[Field]:
     it); a nested one, or any type not mapped here, raises SchemaMapError."""
     if not isinstance(schema_json, dict) or schema_json.get("type") != "struct":
         raise SchemaMapError("the row metadata is not a Spark struct")
-    return [
-        (f["name"], _json_type(f["type"], top_level=True))
-        for f in schema_json["fields"]
-    ]
+    try:
+        return [
+            (f["name"], _json_type(f["type"], top_level=True))
+            for f in schema_json["fields"]
+        ]
+    except (KeyError, TypeError):
+        # a damaged or hand-edited key: base_fields goes on to Spark's inference or the footer map
+        raise SchemaMapError("the row metadata fields are not Spark fields") from None
 
 
 def fields_from_spark(spark, uri: str) -> Optional[List[Field]]:

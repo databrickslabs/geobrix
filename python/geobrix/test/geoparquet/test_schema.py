@@ -110,6 +110,12 @@ def test_fields_from_row_metadata():
         _schema.fields_from_json(nested)
 
 
+@pytest.mark.parametrize("fields", ["g", ["g"], [{"type": "integer"}], [{"name": "g"}]])
+def test_row_metadata_fields_of_a_wrong_shape_are_a_schema_map_error(fields):
+    with pytest.raises(_schema.SchemaMapError, match="not Spark fields"):
+        _schema.fields_from_json({"type": "struct", "fields": fields})
+
+
 def test_quote_and_ddl():
     assert _schema.quote("geo m`x") == "`geo m``x`"
     assert _schema.ddl_of([("a.b", "INT"), ("g", "GEOMETRY(4326)")]) == (

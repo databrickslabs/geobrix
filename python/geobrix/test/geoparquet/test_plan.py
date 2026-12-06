@@ -535,7 +535,7 @@ def test_crs_disagreement_fix_tells_the_user_what_to_do(fixtures_dir):
         errors = _consistency_errors(_plan(fixtures_dir, "folders/two_crs", **options))
         assert len(errors) == 1, options
         assert "a.parquet" in errors[0].message and "b.parquet" in errors[0].message
-        assert "more than one CRS" in errors[0].fix or "one CRS" in errors[0].fix
+        assert "one CRS" in errors[0].fix
         assert (
             "filter_regex" in errors[0].fix
             and "source_crs cannot merge them" in errors[0].fix
@@ -582,8 +582,6 @@ def test_other_disagreements_get_their_own_fix(fixtures_dir, tmp_path):
 
 
 def test_format_errors_come_before_consistency_errors(fixtures_dir, tmp_path):
-    for rel in ("a.parquet", "b.parquet"):
-        pass
     for name in ("a", "b"):
         (tmp_path / f"{name}.parquet").write_bytes(
             (fixtures_dir / f"folders/two_crs/{name}.parquet").read_bytes()
@@ -718,6 +716,60 @@ def test_restored_text_raises_no_agreement_warning(fixtures_dir, tmp_path):
     assert [f for f in plan.findings if f.check == "crs_agreement"] == []
     c = _col(plan).crs
     assert c.srid == 0 and c.crs_text == text and c.meta_crs == text
+
+
+def test_logical_epsg_against_geo_null_still_warns(fixtures_dir, tmp_path):
+    # the "null says nothing" rule is for SRID 0 only: a logical EPSG:27700 against geo crs null is a real disagreement
+    _edited(
+        fixtures_dir,
+        tmp_path,
+        "b_gpq20_logical_epsg_27700.parquet",
+        "w.parquet",
+        edit_geo=lambda geo: geo["columns"]["g"].__setitem__("crs", None),
+    )
+    found = [f for f in _folder_plan(tmp_path).findings if f.check == "crs_agreement"]
+    assert len(found) == 1 and "27700" in found[0].message
+
+
+def _bad_row_metadata_shapes():
+    ok_field = {"name": "g", "type": "binary", "nullable": True}
+    return {
+        "fields is text": {"type": "struct", "fields": "g"},
+        "fields hold no objects": {"type": "struct", "fields": ["g", 5]},
+        "field metadata is text": {"type": "struct", "fields": [dict(ok_field, metadata="x")]},
+        "geoparquet is text": {
+            "type": "struct",
+            "fields": [dict(ok_field, metadata={"geoparquet": "x"})],
+        },
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("shape", list(_bad_row_metadata_shapes()))
+def test_row_metadata_of_a_wrong_shape_restores_nothing_and_says_so(
+    fixtures_dir, tmp_path, shape
+):
+    # N-1: the key is Spark's, but a hand-edited or damaged one never ends in an AttributeError
+    _srid0_pair(fixtures_dir, tmp_path, row_metadata=_bad_row_metadata_shapes()[shape])
+    plan = _folder_plan(tmp_path)
+    c = _col(plan).crs
+    assert plan.errors() == [] and c.srid == 0 and c.crs_text is None
+    found = [
+        f for f in plan.findings if f.check == "crs" and "row metadata" in f.message
+    ]
+    assert len(found) == 1 and found[0].severity == "warn" and found[0].fix
+    assert "column g" in found[0].message
+
+
+def test_row_metadata_without_text_for_the_column_says_nothing(fixtures_dir, tmp_path):
+    # a well-formed key that holds no text for this column is no problem, so no finding
+    rm = {
+        "type": "struct",
+        "fields": [{"name": "id", "type": "integer", "nullable": True, "metadata": {}}],
+    }
+    _srid0_pair(fixtures_dir, tmp_path, row_metadata=rm)
+    assert [
+        f for f in _folder_plan(tmp_path).findings if "row metadata" in f.message
+    ] == []
 
 
 def test_agreement_still_warns_on_a_real_conflict(fixtures_dir, tmp_path):
@@ -953,6 +1005,12 @@ def test_geometry_cols_as_a_string_is_one_name(fixtures_dir):
     assert ReadOptions(geometry_cols=["a", "b"]).validate().geometry_cols == ("a", "b")
     with pytest.raises(GeoParquetError, match="geometry_cols"):
         ReadOptions(geometry_cols=("a", 5)).validate()
+
+
+def test_empty_geometry_cols_name_is_refused_with_a_fix():
+    for bad in ("", ("",), ["a", ""]):
+        with pytest.raises(GeoParquetError, match=r"geometry_cols.*Fix:"):
+            ReadOptions(geometry_cols=bad).validate()
 
 
 @pytest.mark.parametrize("bad", [5, None, b".*"])

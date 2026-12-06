@@ -91,7 +91,7 @@ class ReadOptions:
             cols = (cols,)
         if cols is not None:
             cols = tuple(cols)
-            if not cols or not all(isinstance(c, str) for c in cols):
+            if not cols or not all(isinstance(c, str) and c for c in cols):
                 raise GeoParquetError(
                     f"geometry_cols={self.geometry_cols!r} is no list of names. "
                     "Fix: omit it, or name the geometry columns as text"
@@ -306,13 +306,35 @@ def geo_sources(facts: FooterFacts) -> Dict[str, GeoSource]:
     return out
 
 
+def _restored(facts: FooterFacts, name: str) -> Tuple[Optional[str], Optional[str]]:
+    """(the CRS text, why the row metadata cannot be read). Spark wrote the key, but a damaged or hand-edited one can
+    be any JSON, so each level is checked before it is read."""
+    rm = facts.row_metadata
+    if rm is None:
+        return None, None
+    fields = rm.get("fields") if isinstance(rm, dict) else None
+    if fields is not None and not (
+        isinstance(fields, list) and all(isinstance(f, dict) for f in fields)
+    ):
+        return None, "its fields are not a list of objects"
+    for f in fields or []:
+        if f.get("name") != name:
+            continue
+        meta = f.get("metadata")
+        if meta is not None and not isinstance(meta, dict):
+            return None, f"the metadata of {name} is not an object"
+        gp = (meta or {}).get("geoparquet")
+        if gp is not None and not isinstance(gp, dict):
+            return None, f"the geoparquet metadata of {name} is not an object"
+        t = (gp or {}).get("crs")
+        return (t if isinstance(t, str) and t.strip() else None), None
+    return None, None
+
+
 def restored_crs_text(facts: FooterFacts, name: str) -> Optional[str]:
-    """The CRS text GeoBrix's writer left in the Spark row metadata for an SRID-0 column (design 5.4), or None."""
-    for f in (facts.row_metadata or {}).get("fields") or []:
-        if f.get("name") == name:
-            t = ((f.get("metadata") or {}).get("geoparquet") or {}).get("crs")
-            return t if isinstance(t, str) and t.strip() else None
-    return None
+    """The CRS text GeoBrix's writer left in the Spark row metadata for an SRID-0 column (design 5.4), or None (also
+    when the row metadata has a shape GeoBrix cannot read: ``_column_crs`` says so)."""
+    return _restored(facts, name)[0]
 
 
 # ---- the folder check ----------------------------------------------------------------------------------------------
@@ -501,7 +523,18 @@ def _column_crs(src, first, options, caps) -> Tuple[_crs.ColumnCrs, List[Finding
         c = _crs.decide_crs(
             n, src.crs_state, src.crs_text, key_values=first.kv, caps=caps
         )
-        restored = restored_crs_text(first, n)
+        restored, problem = _restored(first, n)
+        unread = []
+        if c.srid == 0 and c.crs_text is None and problem:
+            unread.append(
+                Finding(
+                    "warn",
+                    "crs",
+                    f"column {n}: the Spark row metadata of {first.path} cannot be read ({problem}); "
+                    "no CRS text is restored from it",
+                    "Pass source_crs, or rewrite the file",
+                )
+            )
         if c.srid == 0 and c.crs_text is None and restored:
             d = _crs.decide_crs(
                 n, _crs.STATE_VALUE, restored, key_values=first.kv, caps=caps
@@ -516,7 +549,7 @@ def _column_crs(src, first, options, caps) -> Tuple[_crs.ColumnCrs, List[Finding
                 meta_crs=restored,
                 findings=(note,) + tuple(f for f in d.findings if f.check != "crs"),
             )
-        return c, list(c.findings) + _agreement(src, c, first, caps)
+        return c, list(c.findings) + unread + _agreement(src, c, first, caps)
     except _crs.CrsError as e:
         fallback = _crs.ColumnCrs(0, "full", None, src.crs_text, False)
         return fallback, [

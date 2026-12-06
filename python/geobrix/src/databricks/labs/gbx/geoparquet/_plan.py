@@ -680,18 +680,23 @@ def _check_arguments(options, names, path) -> None:
             )
 
 
+def adds_srid_proj(col, options) -> bool:
+    """True when the reader adds ``<g>_srid_proj`` after ``col``: a selected column with a CRS text, no ``to_crs``
+    (the output CRS is then the code in the type), and no ``drop_crs_col``."""
+    return bool(
+        col.selected
+        and col.crs.crs_text
+        and not options.drop_crs_col
+        and col.to_crs is None
+    )
+
+
 def _read_fields(base, columns, options) -> Tuple[List[Tuple[str, str]], List[Finding]]:
     by_name = {c.name: c for c in columns}
     names = {n for n, _ in base}
     found = []
     for c in columns:
-        adds_crs_col = (
-            c.selected
-            and c.crs.crs_text
-            and not options.drop_crs_col
-            and c.to_crs is None
-        )
-        if adds_crs_col and f"{c.name}_srid_proj" in names:
+        if adds_srid_proj(c, options) and f"{c.name}_srid_proj" in names:
             msg = f"column {c.name}_srid_proj is already in the file, and the reader would add it"
             found.append(
                 Finding(

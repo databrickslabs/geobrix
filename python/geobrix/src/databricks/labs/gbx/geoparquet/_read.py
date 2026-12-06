@@ -236,7 +236,9 @@ def read_planned(spark, plan: ReadPlan, options: ReadOptions):
     return apply_ops(spark, df, *column_ops(plan, options))
 
 
-def _plan_for(spark, path, options, caps, cap_bytes, stacklevel: int = 2) -> ReadPlan:
+def _plan_for(
+    spark, path, options, caps, cap_bytes, stacklevel: int = 2, files=None
+) -> ReadPlan:
     from databricks.labs.gbx.geoparquet._caps import caps_for
 
     if cap_bytes is None:
@@ -244,7 +246,12 @@ def _plan_for(spark, path, options, caps, cap_bytes, stacklevel: int = 2) -> Rea
 
         cap_bytes = report_detected_cap(spark)
     plan = build_plan(
-        spark, path, options, caps=caps or caps_for(spark), cap_bytes=cap_bytes
+        spark,
+        path,
+        options,
+        caps=caps or caps_for(spark),
+        cap_bytes=cap_bytes,
+        files=files,
     )
     raise_for(plan.findings)
     warn_for(plan, stacklevel + 1)
@@ -264,3 +271,57 @@ def read_batch(
     function (a public wrapper passes 3, so they point at its caller)."""
     plan = _plan_for(spark, path, options, caps, cap_bytes, stacklevel + 1)
     return read_planned(spark, plan, options)
+
+
+def _stream_files(path: str) -> Optional[List[str]]:
+    """The files present now, or None when the path cannot be listed (the plan then reports why). An empty folder
+    raises: a stream plans its schema from the files present at start."""
+    from databricks.labs.gbx.geoparquet._files import list_parquet_files
+    from databricks.labs.gbx.geoparquet._plan import _io_errors
+    from databricks.labs.gbx.geoparquet.errors import GeoParquetError
+
+    try:
+        return list_parquet_files(path)
+    except FileNotFoundError:
+        raise GeoParquetError(
+            f"{path} holds no Parquet file yet; a stream plans its schema from the files present at start. "
+            "Fix: start the stream after the first file lands"
+        ) from None
+    except (ValueError, *_io_errors()):
+        return None
+
+
+def read_stream(
+    spark,
+    path: str,
+    options: ReadOptions,
+    *,
+    caps=None,
+    cap_bytes=None,
+    stacklevel: int = 2,
+):
+    """gbx_geoparquet_read with ``stream=True``: Auto Loader over ``path`` with the GeoBrix schema (design 4.6).
+
+    The plan comes from the files present when the stream starts, and Spark checks nothing for later files: a file
+    that lands later in another CRS gets the planned SRID silently (risk R4). Settled for 0.6.1: the docs say so and
+    recommend gbx_geoparquet_evaluate on the landing folder; there is no per-micro-batch check.
+    ``stacklevel`` is as in ``read_batch``.
+    """
+    from databricks.labs.gbx.geoparquet.errors import GeoParquetError
+
+    options = options.validate()
+    if options.filter_regex != ".*":
+        raise GeoParquetError(
+            "filter_regex selects the files of a batch read; Auto Loader reads the whole folder. "
+            "Fix: put the files in a folder of their own, or read them with stream=False"
+        )
+    files = _stream_files(path)
+    plan = _plan_for(spark, path, options, caps, cap_bytes, stacklevel + 1, files)
+    reader = spark.readStream.format("cloudFiles").option(
+        "cloudFiles.format", "parquet"
+    )
+    if options.schema_location:
+        reader = reader.option("cloudFiles.schemaLocation", options.schema_location)
+    return apply_ops(
+        spark, reader.schema(plan.ddl).load(path), *column_ops(plan, options)
+    )

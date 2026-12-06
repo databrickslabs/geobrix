@@ -6,8 +6,18 @@ shapely; importing a name loads only the module that defines it.
 
 import importlib
 
-# public name -> (module, attribute). The public-API task fills it.
-_EXPORTS: dict = {}
+_FUNCTIONS = "databricks.labs.gbx.geoparquet.functions"
+_ERRORS = "databricks.labs.gbx.geoparquet.errors"
+# public name -> (module, attribute)
+_EXPORTS = {
+    "gbx_geoparquet_read": (_FUNCTIONS, "gbx_geoparquet_read"),
+    "reader": (_FUNCTIONS, "reader"),
+    "GeoParquetReader": (_FUNCTIONS, "GeoParquetReader"),
+    "gbx_geoparquet_evaluate": (_FUNCTIONS, "gbx_geoparquet_evaluate"),
+    "gbx_geoparquet_write": (_FUNCTIONS, "gbx_geoparquet_write"),
+    "GeoParquetError": (_ERRORS, "GeoParquetError"),
+    "GeoParquetWarning": (_ERRORS, "GeoParquetWarning"),
+}
 
 __all__ = list(_EXPORTS)
 

@@ -8,7 +8,8 @@ footer in its own task (``_patch.py``) and copy it to ``<dest>``; publish, then 
 holds part files only (no ``_SUCCESS``).
 
 Every geometry function the plan calls is a product ``st_*`` function (``_sql``), which exists on every measured
-runtime, so the plan registers no UDF (``WritePlan.needs`` is empty until a step asks for one).
+runtime, so the plan registers no UDF (``WritePlan.needs`` is empty) except one case: ``profile="arcgis"`` on a column
+of SRID 0 with a CRS text, which the transform UDF of the reader takes to 4326.
 """
 
 import json
@@ -16,10 +17,15 @@ import logging
 import os
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
-from databricks.labs.gbx.geoparquet import _sql
+from databricks.labs.gbx.geoparquet import _sql, _udfs
+from databricks.labs.gbx.geoparquet._arcgis import (
+    ARCGIS_COMPRESSIONS,
+    ARCGIS_SRIDS,
+    esri_class,
+)
 from databricks.labs.gbx.geoparquet._patch import (
     ALGORITHMS,
     VERSION_11,
@@ -40,7 +46,7 @@ _LOG = logging.getLogger("databricks.labs.gbx.geoparquet")
 VERSIONS = {"2.0": VERSION_20, "1.1": VERSION_11}
 COMPRESSIONS = ("snappy", "zstd", "gzip", "none")
 MODES = ("errorifexists", "overwrite")
-PROFILES = (None,)
+PROFILES = (None, "arcgis")
 BBOX_TYPES = ("double", "float")
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
 _GEOGRAPHY_SRIDS = (4326, 4269, 4267)
@@ -113,7 +119,12 @@ def validate_options(o: WriteOptions) -> None:
 
 
 def resolve_version(version, profile) -> str:
-    v = "2.0" if version is None else str(version)
+    """``version`` as a ``geo`` version. None means "2.0", or "1.1" for ``profile="arcgis"`` (ArcGIS reads 1.x or 2.x
+    by release; 1.1 is the safer default). The keyword defaults to None so an explicit "2.0" can be told from the
+    default."""
+    if version is None:
+        version = "1.1" if profile == "arcgis" else "2.0"
+    v = str(version)
     if v not in VERSIONS:
         raise GeoParquetError(
             f"version={version!r}. Fix: pass one of {', '.join(repr(k) for k in VERSIONS)}"
@@ -470,6 +481,97 @@ def refuse_any(geos) -> None:
             )
 
 
+def _arcgis_attributes(fields, geos) -> None:
+    geometry = {g.name for g in geos}
+    for f in fields:
+        if f.name in geometry or ((f.metadata or {}).get("geoparquet") or {}).get(
+            "covering_of"
+        ):
+            continue
+        if f.is_date:
+            raise GeoParquetError(
+                f"arcgis: column {f.name} is a DATE; ArcGIS refuses DATE columns. Fix: CAST({f.name} AS TIMESTAMP)"
+            )
+        if f.nested:
+            raise GeoParquetError(
+                f"arcgis: column {f.name} is nested ({f.type_text}); ArcGIS refuses nested columns. "
+                "Fix: flatten or drop it"
+            )
+        if parse_spark_geo_type(f.type_text) is not None:
+            raise GeoParquetError(
+                f"arcgis: column {f.name} is a second geometry column; an ArcGIS layer has one. "
+                "Fix: drop it, or write it to a folder of its own"
+            )
+
+
+def arcgis_refuse(fields, geos, options) -> None:
+    """What ``profile="arcgis"`` refuses from the schema and the options alone, so ``write`` can refuse before it
+    reads a row: a codec ArcGIS does not read, more than one geometry column, a DATE or a nested column.
+    """
+    if options.compression not in ARCGIS_COMPRESSIONS:
+        raise GeoParquetError(
+            f"arcgis: ArcGIS reads GZIP, Snappy or uncompressed Parquet, not {options.compression}. "
+            "Fix: omit compression, or pass 'snappy' or 'gzip'"
+        )
+    if len(geos) > 1:
+        raise GeoParquetError(
+            f"arcgis: {len(geos)} geometry columns; an ArcGIS layer has one. "
+            "Fix: select one geometry column and drop the others"
+        )
+    _arcgis_attributes(fields, geos)
+
+
+def _arcgis_geometry_sql(g, agg, notes, needs) -> Tuple[str, int]:
+    """(the SQL that gives ``g`` as planar GEOMETRY in 4326 or 3857, its SRID); notes and UDF needs are appended."""
+    from databricks.labs.gbx.geoparquet._read import UdfNeed
+
+    source, srid = g.source, g.srid
+    if g.kind == "GEOGRAPHY":
+        source = _sql.cast(source, f"GEOMETRY({srid})")
+    if (
+        g.kind == "GEOGRAPHY"
+        or str(g.meta.get("edges") or "planar").lower() != "planar"
+    ):
+        notes.append(f"arcgis: column {g.name} is written as planar GEOMETRY({srid})")
+    if srid in ARCGIS_SRIDS:
+        return source, srid
+    if srid > 0:
+        source = _sql.transform(source, 4326)
+    else:
+        text = _crs_text(g, agg)
+        if not text:
+            raise GeoParquetError(
+                f"arcgis: column {g.name} has SRID 0 and no CRS text; ArcGIS takes 4326 or 3857. "
+                f"Fix: st_setsrid({g.name}, <n>) first"
+            )
+        name = _udfs.transform_name(text, 4326)
+        needs.append(UdfNeed("transform", name, src_text=text, dst_srid=4326))
+        source = _sql.geom_from_wkb(f"{name}({_sql.as_binary(source)})", 4326)
+    notes.append(f"arcgis: column {g.name} is transformed from SRID {srid} to 4326")
+    return source, 4326
+
+
+def _arcgis_prepare(fields, geos, options, agg):
+    """The geometry column as ArcGIS takes it: one column, planar GEOMETRY in 4326 or 3857, one Esri class.
+    Returns (the GeoFields, the UDFs its SQL calls, notes)."""
+    arcgis_refuse(fields, geos, options)
+    g, notes, needs = geos[0], [], []
+    codes = {int(c) for c in (agg.get(f"types:{g.name}") or []) if c is not None}
+    classes = sorted({esri_class(geometry_type_name(c)) for c in codes})
+    if len(classes) > 1:
+        raise GeoParquetError(
+            f"arcgis: column {g.name} holds {len(classes)} ArcGIS geometry types ({', '.join(classes)}); a layer has "
+            "one. Fix: filter on the geometry type and write one folder per type"
+        )
+    source, srid = _arcgis_geometry_sql(g, agg, notes, needs)
+    meta = {"edges": "planar", "orientation": g.meta.get("orientation")}
+    return (
+        [GeoField(g.name, "GEOMETRY", srid, meta, source, g.carrier)],
+        tuple(needs),
+        notes,
+    )
+
+
 def plan_write(
     fields: Sequence[FieldInfo], options: WriteOptions, agg: Mapping, caps
 ) -> WritePlan:
@@ -488,7 +590,12 @@ def plan_write(
         for f in fields
         if ((f.metadata or {}).get("geoparquet") or {}).get("covering_of")
     }
-    columns, items, notes = [], {}, []
+    needs, notes = (), []
+    if options.profile == "arcgis":
+        geos, needs, notes = _arcgis_prepare(fields, geos, options, agg)
+        notes.append("arcgis: no covering column (ArcGIS refuses nested columns)")
+        options = replace(options, bbox=False)
+    columns, items = [], {}
     for i, g in enumerate(geos):
         col, its, more = _column_plan(g, i, options, version, agg, caps)
         columns.append(col)
@@ -509,7 +616,12 @@ def plan_write(
         elif f.name not in drop:
             select.append((f.name, quote(f.name), None))
     return WritePlan(
-        version, tuple(columns), tuple(select), (), tuple(notes), options.compression
+        version,
+        tuple(columns),
+        tuple(select),
+        tuple(needs),
+        tuple(notes),
+        options.compression,
     )
 
 
@@ -762,7 +874,10 @@ def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None
     df = resolve_source(spark, source, version_as_of, timestamp_as_of)
     fields = fields_of(df.schema)
     # GEOMETRY(ANY) is known from the schema: refuse it before the aggregate reads any data
-    refuse_any(geo_fields(fields, options, {})[0])
+    found = geo_fields(fields, options, {})[0]
+    refuse_any(found)
+    if options.profile == "arcgis":
+        arcgis_refuse(fields, _selected(found, options), options)
     requests = aggregate_requests(
         fields, options, resolve_version(options.version, options.profile)
     )

@@ -26,7 +26,7 @@ from databricks.labs.gbx.geoparquet._schema import (
 )
 from databricks.labs.gbx.geoparquet.errors import GeoParquetError
 
-TARGETS = (None,)
+TARGETS = (None, "arcgis")
 SCHEMA = "severity STRING, check STRING, message STRING, fix STRING"
 _CORRUPT_FIX = "Repair or remove the rows, or pass filter_regex to skip the file"
 
@@ -316,7 +316,8 @@ def validity(spark, plan, rows: int) -> List[Finding]:
 def _why(findings, native: Optional[NativeResult]) -> str:
     """Why the file needs GeoBrix: the first warning, else the encoding, else the edges, else what Spark said."""
     for pick in (
-        lambda f: f.severity == "warn",
+        # a target's findings say what that target lacks, not why GeoBrix reads the file
+        lambda f: f.severity == "warn" and not f.check.startswith("arcgis_"),
         lambda f: f.check == "encoding"
         and f.severity == "info"
         and "logical type" not in f.message,
@@ -349,7 +350,10 @@ def verdict(findings, plan, native: Optional[NativeResult]) -> Finding:
 
 
 def _target_findings(target, plan) -> List[Finding]:
-    # target=None, the only target TARGETS admits here, asks for nothing more; the ArcGIS target adds its branch
+    if target == "arcgis":
+        from databricks.labs.gbx.geoparquet._arcgis import arcgis_findings
+
+        return arcgis_findings(plan)
     return []
 
 

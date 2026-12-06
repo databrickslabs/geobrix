@@ -54,8 +54,11 @@ A runtime that refuses an SRID gives `GEOMETRY(0)` too. The reader asks the runt
 
 ## Transform on load
 
-`to_crs` takes an SRID, `EPSG:<n>`, `ESRI:<n>` or `OGC:CRS84`. The reader recomputes a bbox covering column in the
-target CRS. It transforms a custom projection too, with GeoBrix's own transform.
+`to_crs` takes an SRID, `EPSG:<n>`, `ESRI:<n>`, `OGC:CRS84`, `OGC:CRS83` or `OGC:CRS27`. The output has no
+`g_srid_proj` column. The reader recomputes a bbox covering column in the target CRS.
+
+A custom projection transforms when the file holds its CRS text. With no text the reader refuses, and asks for
+`source_crs`. The reader also refuses `to_crs` for a column that loads as `GEOGRAPHY`.
 
 <CodeFromTest code={readExamples} language="python" functionName="read_to_4326"
   source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
@@ -70,7 +73,7 @@ with string values.
   source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"
   testFile="docs/tests-dbr/python/formats/test_geoparquet_read_examples.py" />
 
-A file whose CRS is empty or wrong takes `source_crs`. Spark checks nothing against the coordinates, so a wrong
+A file whose CRS is empty or wrong takes `source_crs`. The reader checks nothing against the coordinates, so a wrong
 `source_crs` gives wrong data with no error.
 
 <CodeFromTest code={readExamples} language="python" functionName="read_with_source_crs"
@@ -110,8 +113,7 @@ SRIDs, with a Fix.
 - The reader reads up to 64 footers of a folder (`sample_files`). It refuses a folder whose footers disagree on a
   geometry column's type, CRS or edges.
 - `source_crs` cannot merge two CRSs. Split the folder, or pass `filter_regex` to read one CRS at a time.
-- A path is a Volume folder or a cloud URI (`s3://`, `abfss://` or `gs://`). The reader refuses other schemes, such
-  as `s3a://`, with a Fix.
+- A path is a file or a folder on a Volume or on a local disk.
 - `stream=True` returns an [Auto Loader](../ingestion/auto-loader#geoparquet-folders) stream with the same columns.
   It plans the columns from the files present at start, so start it after the first file lands.
 - A stream does not check the CRS of files that land later. A later file in another CRS gets the planned SRID with no

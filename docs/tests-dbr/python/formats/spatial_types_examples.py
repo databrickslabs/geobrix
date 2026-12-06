@@ -29,8 +29,8 @@ def read_with_user_schema(spark, path):
 
 
 def geography_srids(spark):
-    """GEOGRAPHY takes 4326 on every runtime; 4269 and 4267 on DBR 19 and Serverless environment 6."""
-    for srid in (4326, 4269, 4267):
+    """GEOGRAPHY takes 4326 on every runtime; 4269 and 4267 on DBR 19 and Serverless environments 5 and 6."""
+    for srid in (4326, 4269, 4267, 27700):
         try:
             spark.sql(f"SELECT typeof(CAST(NULL AS GEOGRAPHY({srid})))").collect()
             print(srid, "accepted")
@@ -59,6 +59,21 @@ def geometry_any_refused(spark, out):
     return None
 
 
+def geometry_any_refused_in_tables(spark, delta_table, iceberg_table):
+    """Delta and Iceberg refuse a GEOMETRY(ANY) column when you create the table."""
+    errors = []
+    for ddl in (
+        f"CREATE TABLE {delta_table} (id INT, g GEOMETRY(ANY))",
+        f"CREATE TABLE {iceberg_table} (id INT, g GEOMETRY(ANY)) USING ICEBERG TBLPROPERTIES ('format-version' = '3')",
+    ):
+        try:
+            spark.sql(ddl)
+        except Exception as e:  # [DELTA_GEOSPATIAL_SRID_NOT_SUPPORTED]
+            print("refused:", type(e).__name__)
+            errors.append(e)
+    return errors
+
+
 def delta_feature(spark, table):
     """A GEOMETRY column turns on the Delta geospatial table feature."""
     spark.sql(f"CREATE OR REPLACE TABLE {table} (id INT, g GEOMETRY(4326))")
@@ -74,7 +89,7 @@ def iceberg_v3(spark, table):
 
 
 def field_metadata(spark, table):
-    """Field metadata on a geometry column survives a table write; a function drops it."""
+    """Field metadata on a geometry column survives a table write; a function such as st_buffer drops it."""
     from pyspark.sql import functions as F
 
     df = spark.sql("SELECT 1 AS id, st_geomfromwkt('POINT (1 2)', 4326) AS g")

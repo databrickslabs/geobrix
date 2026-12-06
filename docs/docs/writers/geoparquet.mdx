@@ -11,8 +11,13 @@ import writeExamples from '!!raw-loader!../../tests-dbr/python/formats/geoparque
 _Since:_ `gbx_geoparquet_write` **v0.6.1**
 
 Write a table or a DataFrame as GeoParquet 2.0 part files, with the `geo` key and a bbox covering column.
-`version="1.1"` writes GeoParquet 1.1 with WKB, for tools that read only 1.x. Any GeoParquet reader reads both
-versions. Spark reads the 2.0 files alone, except an SRID-0 column with a CRS text (see the table below).
+The default is version 2.0. `version="1.1"` writes GeoParquet 1.1 with WKB, for tools that read only 1.x.
+
+Spark reads the 2.0 files alone, with three exceptions:
+
+- an SRID-0 column with a CRS text (see the table below);
+- a `GEOGRAPHY` column that the runtime refuses, such as SRID 4269 on DBR 18;
+- non-spherical edges, which Spark reads as spherical.
 
 The writer runs at the Python level, so there is no JAR to install. Serverless environment 6, DBR 18 and DBR 19
 are measured. See [Databricks spatial types and Parquet](../formats/spatial-types-and-parquet#per-runtime).
@@ -28,9 +33,10 @@ writer chose for you.
 
 - A Unity Catalog table name, the path of a Delta table, or a DataFrame.
 - Pass `version_as_of` or `timestamp_as_of` to write an earlier version of a table or a Delta path.
-- A managed Iceberg table reads the same way as a Delta table.
+- A managed Iceberg table works as a source. Time travel applies to Delta tables.
 - Every `GEOMETRY` and `GEOGRAPHY` column is written. `geometry_cols` picks some of them.
-- The WKB columns of a GeoBrix vector reader (`geom_0`, `geom_0_srid`) work too, when they hold one SRID.
+- The WKB columns of a GeoBrix vector reader (`geom_0`, `geom_0_srid`) work too. The frame must have no `GEOMETRY`
+  column and hold one SRID.
 
 <CodeFromTest code={writeExamples} language="python" functionName="write_time_travel"
   source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
@@ -38,18 +44,24 @@ writer chose for you.
 
 ## What each file holds
 
+Version 2.0:
+
 | Input column | Parquet type and CRS | `geo` CRS |
 |---|---|---|
 | `GEOMETRY(4326)` | `GEOMETRY`, `OGC:CRS84` | PROJJSON of OGC:CRS84 |
+| `GEOMETRY(4269)`, `GEOMETRY(4267)` | `GEOMETRY`, `OGC:CRS83`, `OGC:CRS27` | PROJJSON of that code |
 | `GEOMETRY(<n>)` | `GEOMETRY`, `EPSG:<n>` or `ESRI:<n>` | PROJJSON of that code |
 | `GEOMETRY(0)` | `GEOMETRY`, `SRID:0` | `null` |
 | `GEOMETRY(0)` with a CRS text | `GEOMETRY`, the PROJJSON of that text | the same PROJJSON |
 | `GEOGRAPHY(4326)` | `GEOGRAPHY`, `OGC:CRS84` | PROJJSON of OGC:CRS84 |
 
-- The `geo` key lists each column's geometry types and bbox, from the file's own statistics. A `GEOGRAPHY` column has
-  no bbox.
+- In version 2.0 the `geo` key takes each column's geometry types and bbox from the file's own statistics. A
+  `GEOGRAPHY` column has no types and no bbox.
+- In version 1.1 the bbox comes from the covering column, so `bbox=False` leaves it out.
 - A column that `gbx_geoparquet_read` loaded writes its original edges back, `VINCENTY` included. A function drops
   that metadata, so a derived column writes planar `GEOMETRY` edges.
+- Non-planar edges need SRID 4326, 4269 or 4267 on a runtime that takes `GEOGRAPHY(<n>)`. The writer refuses other
+  columns, with a Fix.
 - The CRS text of an SRID-0 column comes from `g_srid_proj`, `crs_cols` or the field metadata. The file holds it as
   PROJJSON, so other GeoParquet readers see the CRS.
 - Databricks alone cannot read such a file: Spark fails with `ST_INVALID_CRS_VALUE`. `gbx_geoparquet_read` reads it
@@ -67,7 +79,8 @@ writer chose for you.
   source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"
   testFile="docs/tests-dbr/python/formats/test_geoparquet_write_examples.py" />
 
-GeoParquet 1.1 has only planar and spherical edges, so the writer refuses a column with other edges. Write 2.0 for it.
+The geometry column is `BINARY` with no logical type, so only the `geo` key holds the CRS. GeoParquet 1.1 has only
+planar and spherical edges, so the writer refuses a column with other edges. Write 2.0 for it.
 
 ## ArcGIS-compatible files
 
@@ -76,8 +89,10 @@ ArcGIS release.
 
 - Snappy, GZIP or no compression; the writer refuses `zstd`.
 - EPSG:4326 or EPSG:3857; the writer transforms other SRIDs to 4326.
-- One geometry column and one geometry type: the writer refuses a mixed column. Filter by type and write one folder
-  per type.
+- One geometry column. The writer counts Esri classes: point, multipoint, polyline (`LineString` and
+  `MultiLineString`) and polygon (`Polygon` and `MultiPolygon`). It refuses a column that mixes classes. Filter by
+  type and write one folder per type.
+- The writer refuses a non-empty `GEOMETRYCOLLECTION` and an SRID-0 column with no CRS text.
 - A `GEOGRAPHY` column or a column with other edges is written as planar `GEOMETRY`.
 - No `DATE` and no nested columns, so no bbox column.
 - The default `version` is `"1.1"`.
@@ -94,8 +109,8 @@ ArcGIS release.
 
 ## Files sorted by a grid cell
 
-Sort the rows by a grid cell, so each row group covers a small area and readers skip more of the file. The cell
-column stays in the files.
+Sort the rows by a grid cell, so each part file holds a run of neighbouring cells and readers skip more files. The
+cell column stays in the files. The example reads a table whose geometry column is `geometry`.
 
 <CodeFromTest code={writeExamples} language="python" functionName="write_sorted_by_cell"
   source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"

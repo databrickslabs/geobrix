@@ -29,4 +29,5 @@ def test_geobrix_round_trip(gpq):
     out = gpq.volume + "/out/round_trip"
     df = ex.geobrix_round_trip(gpq.spark, gpq.volume + "/raw/roads_projjson/", out)
     assert df.schema["g"].dataType.simpleString() == "geometry(27700)" and df.count() == 12
+    assert "g_srid_proj" not in df.columns  # an exact code needs no CRS text in the file
     assert json.loads(footer_facts(out).kv["geo"])["version"] == "2.0.0"

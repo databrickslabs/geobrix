@@ -44,7 +44,7 @@ def read_with_options(spark, path):
 def read_with_source_crs(spark, path):
     from databricks.labs.gbx.geoparquet import gbx_geoparquet_read
 
-    # the file's crs is empty: declare it (GeoBrix checks nothing against the coordinates)
+    # the file's crs is empty: declare it (the reader checks nothing against the coordinates)
     return gbx_geoparquet_read(spark, path, source_crs="EPSG:4326")
 
 

@@ -36,7 +36,7 @@ gbx_geoparquet_read(spark, path, *, drop_crs_col=False, to_crs=None, drop_bbox=F
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `path` | | A file, or a folder of part files, on a Volume or at a cloud URI (`s3://`, `abfss://`, `gs://`) |
+| `path` | | A file, or a folder of part files, on a Volume or a local disk |
 | `drop_crs_col` | `False` | Leave out `<g>_srid_proj`. The field metadata keeps the CRS text |
 | `to_crs` | none | Transform on load: an SRID, `EPSG:<n>`, `ESRI:<n>`, `OGC:CRS84`, `OGC:CRS83` or `OGC:CRS27` |
 | `drop_bbox` | `False` | Leave out the bbox covering columns |
@@ -100,10 +100,10 @@ gbx_geoparquet_evaluate(spark, path, *, target=None, validate=False, validate_ro
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `path` | | A file, or a folder of part files, on a Volume or at a cloud URI |
+| `path` | | A file, or a folder of part files, on a Volume or a local disk |
 | `target` | none | `"arcgis"` adds the checks for opening the files in ArcGIS |
-| `validate` | `False` | Count invalid rows of each column that has an EPSG or ESRI code |
-| `validate_rows` | `10000` | Rows to sample per column with `validate` |
+| `validate` | `False` | Count invalid rows of each column that loads with an SRID, in its first `validate_rows` rows |
+| `validate_rows` | `10000` | Rows to check per column with `validate` |
 | `sample_files` | `64` | Footers read; `-1` reads all |
 | `filter_regex` | `.*` | Look only at the files whose full path matches |
 
@@ -161,7 +161,9 @@ column with a CRS text, a note says the file holds its PROJJSON, which Databrick
 - an input column named `bbox` that GeoBrix did not write;
 - a folder that already holds files in `mode="errorifexists"`;
 - a cloud URI as `path`, or a folder that holds `_delta_log`;
-- the ArcGIS limits, and a column with edges that `version="1.1"` cannot hold.
+- the ArcGIS limits, and a column with edges that `version="1.1"` cannot hold;
+- non-planar edges on a column that cannot become `GEOGRAPHY`: SRID other than 4326, 4269 and 4267, or a runtime
+  that refuses `GEOGRAPHY(<n>)`.
 
 <CodeFromTest code={writeExamples} language="python" functionName="write_table"
   source="docs/tests-dbr/python/formats/geoparquet_write_examples.py"

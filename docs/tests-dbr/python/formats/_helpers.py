@@ -43,3 +43,25 @@ def logical_types(path: str) -> dict:
             kind = "GEOMETRY" if n.logical[0] == 17 else "GEOGRAPHY"
             out[n.name] = (kind, None if crs is None else crs.decode(), alg)
     return out
+
+
+def part_files(path: str) -> list:
+    return sorted(str(p) for p in Path(path).rglob("*.parquet") if not p.name.startswith(("_", ".")))
+
+
+def int64_ranges(path: str, column: str) -> list:
+    """(min, max) of an INT64 column in every part file under ``path``, sorted by min (footer statistics)."""
+    import struct
+
+    from databricks.labs.gbx.geoparquet._footer import split_file
+    from databricks.labs.gbx.geoparquet._model import facts_from_fmd
+
+    out = []
+    for p in part_files(path):
+        with open(p, "rb") as f:
+            facts = facts_from_fmd(p, split_file(f.read())[1])
+        chunks = facts.chunks_of(column)
+        lo = min(struct.unpack("<q", c.stats_min)[0] for c in chunks)
+        hi = max(struct.unpack("<q", c.stats_max)[0] for c in chunks)
+        out.append((lo, hi))
+    return sorted(out)

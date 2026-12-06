@@ -17,14 +17,23 @@ import math
 from typing import Optional
 
 
+class _Refusal(ValueError):
+    """A coordinate the decode refuses for good (M, or a NULL): the batch path re-raises it rather than retry by row."""
+
+
+_NULL_COORDINATE = "a GeoArrow coordinate is NULL"
+
+
 def _xy(c):
     if c is None:
-        raise ValueError("a GeoArrow coordinate is NULL")
+        raise _Refusal(_NULL_COORDINATE)
     if hasattr(c, "asDict"):
         c = c.asDict()
     if isinstance(c, dict):
         if c.get("m") is not None:
-            raise ValueError("GeoArrow M coordinates are not supported")
+            raise _Refusal("GeoArrow M coordinates are not supported")
+        if c.get("x") is None or c.get("y") is None:
+            raise _Refusal(_NULL_COORDINATE)
         z = c.get("z")
         return (
             (float(c["x"]), float(c["y"]))
@@ -91,11 +100,14 @@ def _transform_apply(tr):
     import numpy as np
 
     def _apply(c):
+        n = len(c)
+        # pyproj reads a one-element array as a scalar (a NumPy deprecation): pad to two and keep the first
+        c = np.repeat(c, 2, axis=0) if n == 1 else c
         if c.shape[1] == 3:
             x, y, z = tr.transform(c[:, 0], c[:, 1], c[:, 2])
-            return np.column_stack([x, y, z])
+            return np.column_stack([x, y, z])[:n]
         x, y = tr.transform(c[:, 0], c[:, 1])
-        return np.column_stack([x, y])
+        return np.column_stack([x, y])[:n]
 
     return _apply
 
@@ -162,7 +174,9 @@ def _coords(struct):
 
     names = [f.name for f in struct.type]
     if "m" in names and struct.field("m").null_count < len(struct):
-        raise ValueError("GeoArrow M coordinates are not supported")
+        raise _Refusal("GeoArrow M coordinates are not supported")
+    if struct.null_count or any(struct.field(n).null_count for n in ("x", "y")):
+        raise _Refusal(_NULL_COORDINATE)
     cols = [
         struct.field(n).fill_null(float("nan"))
         for n in ("x", "y") + (("z",) if "z" in names else ())
@@ -218,7 +232,8 @@ def _ragged(encoding, arr):
 def geoarrow_batch(encoding: str, arr):
     """A pyarrow binary Array of ISO little-endian WKB from a GeoArrow Array (the coordinate struct, nested in lists per
     encoding): one vectorised build per batch. NULL stays NULL, an empty list is the empty geometry. A batch shape the
-    vectorised build cannot take (an empty ring inside a polygon, a NULL coordinate) is decoded row by row.
+    vectorised build cannot take (an empty ring inside a polygon) is decoded row by row; a NULL coordinate or an M
+    coordinate is refused, as the row function refuses it.
     """
     import numpy as np
     import pyarrow as pa
@@ -232,11 +247,9 @@ def geoarrow_batch(encoding: str, arr):
     arr = _array(arr)
     try:
         geoms, keep = _ragged(enc, arr)
-    except ValueError as e:
-        if "M coordinates" in str(e):
-            raise
-        return _geoarrow_rows(enc, arr)
-    except (TypeError, shapely.errors.ShapelyError):
+    except _Refusal:
+        raise
+    except (ValueError, TypeError, shapely.errors.ShapelyError):
         return _geoarrow_rows(enc, arr)
     out = np.full(len(arr), None, dtype=object)
     empty = shapely.to_wkb(
@@ -266,10 +279,13 @@ def transform_name(src_text: str, dst_srid: int) -> str:
     return f"gbx__gpq_tx_{key}"
 
 
-def _arrow_udf_available() -> bool:
-    from databricks.labs.gbx._transport import has_arrow_udf
+def _arrow_udf_available(spark) -> bool:
+    """The session's own decision for Arrow batches: a client with ``arrow_udf`` AND a server on Spark 4.1+, unless
+    ``GBX_CAP_ARROW_TILE_TRANSPORT`` switches it off (the tile registrars read the same capability).
+    """
+    from databricks.labs.gbx.manager import capabilities
 
-    return has_arrow_udf()
+    return capabilities.has(spark, "arrow_tile_transport")
 
 
 def register_geoarrow(spark, encoding: str) -> str:
@@ -277,7 +293,7 @@ def register_geoarrow(spark, encoding: str) -> str:
     from pyspark.sql.types import BinaryType
 
     enc, name = encoding.lower(), geoarrow_name(encoding)
-    if _arrow_udf_available():
+    if _arrow_udf_available(spark):
         udf = F.arrow_udf(lambda a: geoarrow_batch(enc, a), BinaryType())
     else:
         # pyspark 4.0: nested struct inputs reach a pandas UDF in mixed shapes, so the row function stays; not
@@ -292,7 +308,7 @@ def register_transform(spark, src_text: str, dst_srid: int) -> str:
     from pyspark.sql.types import BinaryType
 
     name, dst = transform_name(src_text, dst_srid), int(dst_srid)
-    if _arrow_udf_available():
+    if _arrow_udf_available(spark):
         udf = F.arrow_udf(lambda a: transform_batch(a, src_text, dst), BinaryType())
     else:
         udf = F.pandas_udf(_pandas_transform(src_text, dst), BinaryType())

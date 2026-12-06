@@ -85,32 +85,49 @@ def _geometry_expr(col, q) -> Tuple[str, List[UdfNeed]]:
 
 
 _STRUCT_TYPE = re.compile(r"^\s*struct\s*<(.*)>\s*$", re.I | re.S)
-_STRUCT_FIELD = re.compile(r"^\s*`?((?:[^`:]|``)+)`?\s*:\s*([A-Za-z]+)\s*$")
+_STRUCT_FIELD = re.compile(r"^\s*`?((?:[^`:]|``)+)`?\s*:", re.S)
 
 
-def _struct_fields(type_text: Optional[str]):
-    """(name, type) of each field of a flat ``STRUCT<...>`` type text, or None for any other shape."""
+def _top_level_parts(text: str) -> List[str]:
+    """``text`` split at the commas that are not inside parentheses or angle brackets."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        depth += ch in "(<"
+        depth -= ch in ")>"
+        if ch == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    return parts + [text[start:]]
+
+
+def _struct_names(type_text: Optional[str]) -> Optional[List[str]]:
+    """The field names, in order, of a ``STRUCT<...>`` type text (any field types, DECIMAL(p,s) included), or None."""
     m = _STRUCT_TYPE.match(type_text or "")
-    if not m or "<" in m.group(1):
+    if not m:
         return None
-    out = []
-    for part in m.group(1).split(","):
+    names = []
+    for part in _top_level_parts(m.group(1)):
         f = _STRUCT_FIELD.match(part)
         if not f:
             return None
-        out.append((f.group(1).replace("``", "`"), f.group(2).upper()))
-    return out
+        names.append(f.group(1).replace("``", "`"))
+    return names
 
 
 def _covering_expr(col, covering_name: str, plan: ReadPlan) -> str:
-    """The recomputed covering of ``col`` in the new CRS: the file's own sub-field names and types, so the column keeps
-    its schema. A covering whose type text or references GeoBrix cannot map gets the standard four DOUBLE fields.
-    """
+    """The recomputed covering of ``col`` in the new CRS, with the file's own sub-field names and order. Every value is
+    DOUBLE whatever the file's type: GeoParquet 1.1 says nothing about float rounding, and a bound rounded to the
+    inside of its geometry drops edge rows from a bbox filter. A covering whose type text or references GeoBrix cannot
+    map gets the standard four DOUBLE fields."""
     roles = {sub: role for role, sub in col.covering_bbox}
-    declared = _struct_fields(dict(plan.fields).get(covering_name))
+    declared = _struct_names(dict(plan.fields).get(covering_name))
     q = quote(covering_name)
-    if declared and len(roles) == 4 and set(roles) <= {n for n, _ in declared}:
-        fields = [(n, roles.get(n), t) for n, t in declared]
+    if declared and len(roles) in (4, 6) and set(roles) <= set(declared):
+        # zmin / zmax have no product function: a horizontal to_crs leaves Z alone, so they keep the file's values
+        fields = [
+            (n, None if roles.get(n) in (None, "zmin", "zmax") else roles[n], "DOUBLE")
+            for n in declared
+        ]
         return _sql.bbox_struct(quote(col.name), fields, q)
     return _sql.bbox_struct(quote(col.name))
 

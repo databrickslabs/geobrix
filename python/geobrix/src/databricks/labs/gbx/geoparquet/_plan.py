@@ -244,10 +244,15 @@ def _covering(entry, names) -> Optional[str]:
 
 
 def _covering_bbox(entry, name) -> Tuple[Tuple[str, str], ...]:
-    """The (role, sub-field) pairs of a covering whose four references all name ``name`` (the covering column)."""
+    """The (role, sub-field) pairs of a covering whose references all name ``name`` (the covering column): xmin, ymin,
+    xmax, ymax, and zmin / zmax when the file has both (GeoParquet 1.1: both or neither).
+    """
     bbox = (entry.get("covering") or {}).get("bbox") or {}
+    roles = ("xmin", "ymin", "xmax", "ymax")
+    if "zmin" in bbox or "zmax" in bbox:
+        roles = ("xmin", "ymin", "zmin", "xmax", "ymax", "zmax")
     pairs = []
-    for role in ("xmin", "ymin", "xmax", "ymax"):
+    for role in roles:
         ref = bbox.get(role)
         if not (
             isinstance(ref, list)

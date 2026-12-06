@@ -198,26 +198,37 @@ def _wkbs(*wkts):
     ]
 
 
-def test_transform_batch_matches_the_row_function_and_keeps_nulls():
-    tr = pyproj.Transformer.from_crs("EPSG:4326", pyproj.CRS(LCC), always_xy=True)
-    x, y = tr.transform(-95.0, 39.0)
+def _lcc_of(lon, lat):
+    return pyproj.Transformer.from_crs(
+        "EPSG:4326", pyproj.CRS(LCC), always_xy=True
+    ).transform(lon, lat)
+
+
+def test_transform_batch_matches_an_independent_pyproj_oracle_and_keeps_nulls():
+    # the oracle is pyproj on the raw coordinates: lon / lat in, LCC coordinates made by pyproj, the batch brings them back
+    import pyarrow as pa
+
+    x, y = _lcc_of(-95.0, 39.0)
+    x2, y2 = _lcc_of(-94.0, 40.0)
     wkbs = _wkbs(f"POINT ({x} {y})", None, f"POINT Z ({x} {y} 7)", "POINT EMPTY",
-                 f"LINESTRING ({x} {y}, {x + 1000} {y + 1000})")  # fmt: skip
-    out = _udfs.transform_batch(
-        _arrow(wkbs, __import__("pyarrow").binary()), PJ_LCC, 4326
-    ).to_pylist()
+                 f"LINESTRING ({x} {y}, {x2} {y2})")  # fmt: skip
+    out = _udfs.transform_batch(pa.array(wkbs, pa.binary()), PJ_LCC, 4326).to_pylist()
     assert out[1] is None
-    for got, w in zip(out, wkbs):
-        want = _udfs.transform_wkb(w, PJ_LCC, 4326)
-        assert (got is None) == (want is None)
-        if want is not None:
-            assert (
-                shapely.from_wkb(got).equals_exact(shapely.from_wkb(want), 1e-9)
-                or shapely.from_wkb(got).is_empty
-            )
-    assert shapely.has_z(shapely.from_wkb(out[2])) and not shapely.has_z(
-        shapely.from_wkb(out[0])
+    point, z_point, empty, line = (shapely.from_wkb(out[i]) for i in (0, 2, 3, 4))
+    assert (point.x, point.y) == (
+        pytest.approx(-95.0, abs=1e-7),
+        pytest.approx(39.0, abs=1e-7),
     )
+    assert shapely.has_z(z_point) and z_point.z == pytest.approx(7.0)
+    assert (z_point.x, z_point.y) == (
+        pytest.approx(-95.0, abs=1e-7),
+        pytest.approx(39.0, abs=1e-7),
+    )
+    assert empty.is_empty and not shapely.has_z(point)
+    assert list(line.coords) == [
+        pytest.approx((-95.0, 39.0), abs=1e-7),
+        pytest.approx((-94.0, 40.0), abs=1e-7),
+    ]
 
 
 def test_transform_refuses_m_with_a_fix():
@@ -250,7 +261,8 @@ def test_transform_batch_builds_the_transformer_once_per_batch(monkeypatch):
 
 
 def test_batch_bodies_per_row_cost(capsys):
-    # A measurement, not an assertion on time (CI hosts differ): the row functions against the batch bodies.
+    # prints the per-row cost of the row functions and the batch bodies; the assertions are agreement with an
+    # independent oracle (pyproj on the raw coordinates), never time (CI hosts differ)
     import time
 
     import numpy as np
@@ -258,25 +270,32 @@ def test_batch_bodies_per_row_cost(capsys):
 
     n = 2000
     rng = np.random.default_rng(1)
-    pts = shapely.points(rng.uniform(-1e5, 1e5, n), rng.uniform(-1e5, 1e5, n))
-    wkb = list(shapely.to_wkb(pts))
+    lon, lat = rng.uniform(-100.0, -90.0, n), rng.uniform(35.0, 45.0, n)
+    xs, ys = pyproj.Transformer.from_crs(
+        "EPSG:4326", pyproj.CRS(LCC), always_xy=True
+    ).transform(lon, lat)
+    wkb = list(shapely.to_wkb(shapely.points(xs, ys)))
     t = time.perf_counter()
     rows = [_udfs.transform_wkb(w, PJ_LCC, 4326) for w in wkb]
     row_us = (time.perf_counter() - t) / n * 1e6
     t = time.perf_counter()
     batch = _udfs.transform_batch(pa.array(wkb, pa.binary()), PJ_LCC, 4326).to_pylist()
     batch_us = (time.perf_counter() - t) / n * 1e6
-    assert [
-        shapely.from_wkb(b).equals_exact(shapely.from_wkb(r), 1e-9)
-        for b, r in zip(batch, rows)
-    ] == [True] * n
-    values = [_pt(float(i), float(i)) for i in range(n)]
+    for out in (rows, batch):
+        got = shapely.get_coordinates(shapely.from_wkb(np.array(out, dtype=object)))
+        assert np.allclose(got, np.column_stack([lon, lat]), atol=1e-7)
+    values = [_pt(float(i), float(i) + 0.5) for i in range(n)]
     t = time.perf_counter()
-    [_udfs.geoarrow_to_wkb("point", v) for v in values]
+    rows = [_udfs.geoarrow_to_wkb("point", v) for v in values]
     ga_row_us = (time.perf_counter() - t) / n * 1e6
     t = time.perf_counter()
-    _udfs.geoarrow_batch("point", _arrow(values, _coord()))
+    batch = _udfs.geoarrow_batch("point", _arrow(values, _coord())).to_pylist()
     ga_batch_us = (time.perf_counter() - t) / n * 1e6
+    want = np.column_stack([np.arange(n, dtype=float), np.arange(n, dtype=float) + 0.5])
+    for out in (rows, batch):
+        assert np.array_equal(
+            shapely.get_coordinates(shapely.from_wkb(np.array(out, dtype=object))), want
+        )
     with capsys.disabled():
         print(
             f"\ntransform us/row: row {row_us:.1f}, batch {batch_us:.2f}; "
@@ -284,39 +303,80 @@ def test_batch_bodies_per_row_cost(capsys):
         )
 
 
-def test_registration_uses_arrow_udf_when_the_client_has_it(monkeypatch):
-    # pyspark 4.1+ (DBR 18+, Serverless) has arrow_udf; 4.0 (host, Docker) gets the pandas / row fallbacks
+class _FakeSpark:
+    def __init__(self):
+        self.registered = {}
+        outer = self
+
+        class Reg:
+            def register(self, name, udf):
+                outer.registered[name] = udf
+
+        self.udf = Reg()
+
+
+def _fake_capability(monkeypatch, value, asked):
+    from databricks.labs.gbx.manager import capabilities
+
+    def has(spark, name):
+        asked.append(name)
+        return value
+
+    monkeypatch.setattr(capabilities, "has", has)
+
+
+def test_registration_uses_arrow_udf_when_the_session_has_arrow_tile_transport(
+    monkeypatch,
+):
+    # server Spark 4.1+ and a client with arrow_udf (and GBX_CAP_ARROW_TILE_TRANSPORT not off): DBR 18+, Serverless
+    import pyspark.sql.functions as F
+
+    made, asked = [], []
+    monkeypatch.setattr(
+        F,
+        "arrow_udf",
+        lambda fn, t: made.append((fn, t)) or ("arrow_udf", fn),
+        raising=False,
+    )
+    _fake_capability(monkeypatch, True, asked)
+    spark = _FakeSpark()
+    _udfs.register_geoarrow(spark, "polygon")
+    _udfs.register_transform(spark, "EPSG:27700", 4326)
+    assert set(asked) == {"arrow_tile_transport"}
+    assert len(made) == 2 and all(str(t) == "BinaryType()" for _, t in made)
+    assert set(spark.registered) == {
+        "gbx__gpq_geoarrow_polygon",
+        _udfs.transform_name("EPSG:27700", 4326),
+    }
+    import pyarrow as pa
+
+    arr = pa.array(_wkbs("POINT (530000 180000)"), pa.binary())
+    assert shapely.from_wkb(made[1][0](arr).to_pylist()[0]).x == pytest.approx(
+        -0.128, abs=0.01
+    )
+
+
+def test_registration_falls_back_when_the_session_lacks_arrow_tile_transport(
+    monkeypatch,
+):
+    # a 4.1 client against a 4.0 server, or GBX_CAP_ARROW_TILE_TRANSPORT=0: the client has arrow_udf, the session says no
     import pyspark.sql.functions as F
 
     from databricks.labs.gbx import _transport
 
-    made, registered = [], {}
-
-    def fake_arrow_udf(fn, return_type):
-        made.append((fn, return_type))
-        return ("arrow_udf", fn)
-
-    class Reg:
-        def register(self, name, udf):
-            registered[name] = udf
-
-    class Spark:
-        udf = Reg()
-
-    monkeypatch.setattr(_transport, "has_arrow_udf", lambda: True)
-    monkeypatch.setattr(F, "arrow_udf", fake_arrow_udf, raising=False)
-    _udfs.register_geoarrow(Spark(), "polygon")
-    _udfs.register_transform(Spark(), "EPSG:27700", 4326)
-    assert len(made) == 2 and all(str(t) == "BinaryType()" for _, t in made)
-    assert set(registered) == {
-        "gbx__gpq_geoarrow_polygon",
-        _udfs.transform_name("EPSG:27700", 4326),
-    }
-    arr = __import__("pyarrow").array(
-        _wkbs("POINT (530000 180000)"), __import__("pyarrow").binary()
+    made, asked = [], []
+    monkeypatch.setattr(
+        F, "arrow_udf", lambda fn, t: made.append((fn, t)), raising=False
     )
-    assert shapely.from_wkb(made[1][0](arr).to_pylist()[0]).x == pytest.approx(
-        -0.128, abs=0.01
+    monkeypatch.setattr(_transport, "has_arrow_udf", lambda: True)
+    _fake_capability(monkeypatch, False, asked)
+    spark = _FakeSpark()
+    _udfs.register_geoarrow(spark, "point")
+    _udfs.register_transform(spark, "EPSG:27700", 4326)
+    assert (
+        made == []
+        and set(asked) == {"arrow_tile_transport"}
+        and len(spark.registered) == 2
     )
 
 
@@ -334,3 +394,39 @@ def test_the_pandas_fallback_runs_the_batch_body(spark):
     assert rows[1] is None
     assert shapely.from_wkb(bytes(rows[0])).x == pytest.approx(-0.128, abs=0.01)
     assert shapely.has_z(shapely.from_wkb(bytes(rows[2])))
+
+
+def test_a_null_coordinate_raises_in_the_batch_and_the_row_path_alike():
+    # the same refusal, the same message (a NULL x or y, and a NULL coordinate inside a line)
+    cases = [
+        ("point", _arrow([_pt(1.0, 2.0), {"x": 1.0, "y": None}], _coord()), {"x": 1.0, "y": None}),
+        ("point", _arrow([{"x": None, "y": 2.0}], _coord()), {"x": None, "y": 2.0}),
+        ("linestring", _arrow([[_pt(0.0, 0.0), None]], _nested(1)), [_pt(0.0, 0.0), None]),
+        ("linestring", _arrow([[_pt(0.0, 0.0), {"x": 1.0, "y": None}]], _nested(1)), [_pt(0.0, 0.0), {"x": 1.0, "y": None}]),
+    ]  # fmt: skip
+    for encoding, arr, row_value in cases:
+        with pytest.raises(ValueError, match="a GeoArrow coordinate is NULL"):
+            _udfs.geoarrow_batch(encoding, arr)
+        with pytest.raises(ValueError, match="a GeoArrow coordinate is NULL"):
+            _udfs.geoarrow_to_wkb(encoding, row_value)
+
+
+def test_a_one_coordinate_batch_raises_no_numpy_deprecation_warning():
+    # the last batch of a partition can hold one row: pyproj's scalar path warned (an error in a future NumPy)
+    import warnings
+
+    import pyarrow as pa
+
+    one = pa.array(_wkbs("POINT (530000 180000)"), pa.binary())
+    five = pa.array(_wkbs(*(["POINT (530000 180000)"] * 5)), pa.binary())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        got = _udfs.transform_batch(one, "EPSG:27700", 4326).to_pylist()
+        _udfs.transform_batch(five, "EPSG:27700", 4326)
+        _udfs.transform_wkb(_wkbs("POINT Z (530000 180000 4)")[0], "EPSG:27700", 4326)
+        _udfs.transform_wkb(_wkbs("POINT (530000 180000)")[0], "EPSG:27700", 4326)
+    x, y = pyproj.Transformer.from_crs(
+        "EPSG:27700", "EPSG:4326", always_xy=True
+    ).transform(530000.0, 180000.0)
+    p = shapely.from_wkb(got[0])
+    assert (p.x, p.y) == (pytest.approx(x, abs=1e-9), pytest.approx(y, abs=1e-9))

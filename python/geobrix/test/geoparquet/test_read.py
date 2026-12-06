@@ -337,14 +337,40 @@ def test_ops_an_unselected_geometry_is_a_plain_column(fixtures_dir):
     assert (other.expr, other.final, other.metadata) == ("`centroid`", None, None)
 
 
-def _covering_file(path, names, value_type):
+def _covering_file(path, names, value_type, z=False):
+    """A 1.1 file with a covering struct ``bb`` whose sub-fields are ``names`` (xmin, ymin, xmax, ymax; with ``z``
+    the six GeoParquet 1.1 allows, in the order xmin, ymin, zmin, xmax, ymax, zmax)."""
     box = pa.struct([(n, value_type) for n in names])
-    pts = [shapely.Point(530000.0, 180000.0), None, shapely.Point(1.0, 2.0)]
+    pts = [shapely.Point(530000.1234567, 180000.7654321), None, shapely.Point(1.0, 2.0)]
     wkb = [
         None if p is None else shapely.to_wkb(p, flavor="iso", byte_order=1)
         for p in pts
     ]
-    boxes = [None if p is None else dict(zip(names, (p.x, p.y, p.x, p.y))) for p in pts]
+    roles = (
+        ("xmin", "ymin", "zmin", "xmax", "ymax", "zmax")
+        if z
+        else ("xmin", "ymin", "xmax", "ymax")
+    )
+
+    def value(p, role):
+        return {
+            "xmin": p.x,
+            "ymin": p.y,
+            "xmax": p.x,
+            "ymax": p.y,
+            "zmin": 5.0,
+            "zmax": 9.0,
+        }[role]
+
+    def typed(v):
+        import decimal
+
+        return decimal.Decimal(f"{v:.2f}") if pa.types.is_decimal(value_type) else v
+
+    boxes = [
+        None if p is None else {n: typed(value(p, r)) for n, r in zip(names, roles)}
+        for p in pts
+    ]
     table = pa.table(
         {
             "id": pa.array([1, 2, 3], pa.int32()),
@@ -360,13 +386,7 @@ def _covering_file(path, names, value_type):
                 "encoding": "WKB",
                 "geometry_types": ["Point"],
                 "crs": json.loads(pyproj.CRS.from_epsg(27700).to_json()),
-                "covering": {
-                    "bbox": dict(
-                        zip(
-                            ("xmin", "ymin", "xmax", "ymax"), (["bb", n] for n in names)
-                        )
-                    )
-                },
+                "covering": {"bbox": {r: ["bb", n] for r, n in zip(roles, names)}},
             }
         },
     }
@@ -376,21 +396,49 @@ def _covering_file(path, names, value_type):
     path.write_bytes(F.join_file(body, fmd))
 
 
-def test_recomputed_covering_keeps_the_files_sub_names_and_types_and_is_null_for_null(
-    tmp_path,
-):
+def _bb(names, cast="DOUBLE", z=None):
+    fn = {"xmin": "st_xmin", "ymin": "st_ymin", "xmax": "st_xmax", "ymax": "st_ymax"}
+    roles = (
+        ("xmin", "ymin", "zmin", "xmax", "ymax", "zmax")
+        if z
+        else ("xmin", "ymin", "xmax", "ymax")
+    )
+    parts = [
+        f"'{n}', CAST({fn[r] + '(`g`)' if r in fn else '`bb`.`' + n + '`'} AS {cast})"
+        for n, r in zip(names, roles)
+    ]
+    return f"IF(st_xmin(`g`) IS NULL, NULL, named_struct({', '.join(parts)}))"
+
+
+def _covering_final(tmp_path, names, value_type, z=False):
     path = tmp_path / "c.parquet"
-    _covering_file(path, ("minx", "miny", "maxx", "maxy"), pa.float32())
+    _covering_file(path, names, value_type, z)
     plan = build_plan(
         None, str(path), ReadOptions(to_crs=4326).validate(), caps=ALL, cap_bytes=CAP
     )
     outs, _ = column_ops(plan, ReadOptions(to_crs=4326))
-    bb = next(o for o in outs if o.name == "bb")
-    assert bb.final == (
-        "IF(st_xmin(`g`) IS NULL, NULL, named_struct("
-        "'minx', CAST(st_xmin(`g`) AS FLOAT), 'miny', CAST(st_ymin(`g`) AS FLOAT), "
-        "'maxx', CAST(st_xmax(`g`) AS FLOAT), 'maxy', CAST(st_ymax(`g`) AS FLOAT)))"
-    )
+    return next(o for o in outs if o.name == "bb").final
+
+
+def test_recomputed_covering_is_double_with_the_files_sub_names_and_null_for_null(
+    tmp_path,
+):
+    # GP-J: GeoParquet 1.1 is silent on float rounding, and a bbox narrower than its geometry drops edge rows from a
+    # bbox filter, so the recomputed covering is DOUBLE (exact) whatever type the file had; the file's names stay
+    names = ("minx", "miny", "maxx", "maxy")
+    assert _covering_final(tmp_path, names, pa.float32()) == _bb(names)
+    assert _covering_final(tmp_path, names, pa.float64()) == _bb(names)
+
+
+def test_recomputed_3d_covering_keeps_the_files_z_values(tmp_path):
+    # a horizontal st_transform leaves Z alone, so zmin / zmax keep the file's values (as DOUBLE, like their siblings)
+    names = ("a", "b", "c", "d", "e", "f")
+    assert _covering_final(tmp_path, names, pa.float64(), z=True) == _bb(names, z=True)
+
+
+def test_recomputed_covering_accepts_a_decimal_typed_covering(tmp_path):
+    names = ("xmin", "ymin", "xmax", "ymax")
+    assert _covering_final(tmp_path, names, pa.decimal128(12, 2)) == _bb(names)
 
 
 def test_default_covering_struct_is_null_for_null(fixtures_dir):
@@ -481,7 +529,7 @@ def bounds_stand_ins(spark, stand_ins):
         spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {n}")
 
 
-def test_to_crs_recomputes_the_covering_with_the_files_schema_and_null_for_null(
+def test_to_crs_recomputes_the_covering_as_double_and_null_for_null(
     spark, bounds_stand_ins, tmp_path
 ):
     path = tmp_path / "c.parquet"
@@ -491,12 +539,16 @@ def test_to_crs_recomputes_the_covering_with_the_files_schema_and_null_for_null(
     )
     assert (
         df.schema["bb"].dataType.simpleString()
-        == "struct<minx:float,miny:float,maxx:float,maxy:float>"
+        == "struct<minx:double,miny:double,maxx:double,maxy:double>"
     )
     assert df.schema["bb"].metadata == {"geoparquet": {"covering_of": "g"}}
     rows = {r.id: r for r in df.collect()}
     assert rows[2].bb is None and rows[2].g is None
-    assert rows[1].bb.minx == pytest.approx(-0.1276, abs=1e-3) and rows[
-        1
-    ].bb.miny == pytest.approx(51.5, abs=0.1)
     assert shapely.get_srid(shapely.from_wkb(bytes(rows[1].g))) == 4326
+    # the bound is the geometry's own, exact: a FLOAT cast could round it to the inside of the geometry
+    x, y = shapely.from_wkb(bytes(rows[1].g)).x, shapely.from_wkb(bytes(rows[1].g)).y
+    assert (rows[1].bb.minx, rows[1].bb.maxx) == (x, x) and (
+        rows[1].bb.miny,
+        rows[1].bb.maxy,
+    ) == (y, y)
+    assert float(__import__("numpy").float32(x)) != x  # float32 cannot hold this bound

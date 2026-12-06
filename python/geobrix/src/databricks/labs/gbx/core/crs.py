@@ -320,11 +320,10 @@ def crs_to_projjson(crs: Union[int, str]) -> dict:
     SRID-0 column with a known CRS text. Raises ValueError for ``srid <= 0`` and for a text PROJ cannot convert.
     """
     if isinstance(crs, str) and not _is_intlike(crs):
+        # resolve_crs refuses SRID:<n>, paths and URLs; PROJ refuses text it cannot parse.
         try:
             return to_pyproj_crs(resolve_crs(crs)).to_json_dict()
-        except (
-            Exception
-        ) as e:  # resolve_crs refuses SRID:<n>, paths and URLs; PROJ refuses garbage
+        except Exception as e:
             raise ValueError(
                 f"crs_to_projjson: the CRS text cannot be converted to PROJJSON ({e})"
             ) from None

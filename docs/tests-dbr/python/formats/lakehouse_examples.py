@@ -20,20 +20,42 @@ def load_serving_table(spark, table, source):
     import databricks.labs.gbx as gbx
 
     gbx.register(spark)  # registers gbx_quadbin_pointascell
+    # A row with no point has no cell, and cell is NOT NULL: the filter skips such rows
     spark.sql(f"""
         INSERT INTO {table}
-        SELECT id, gbx_quadbin_pointascell(st_x(p), st_y(p), 12), geometry,
-               st_xmin(geometry), st_ymin(geometry), st_xmax(geometry), st_ymax(geometry), name
-        FROM (SELECT *, st_pointonsurface(geometry) AS p FROM {source})""")
+        SELECT id, cell, geometry, st_xmin(geometry), st_ymin(geometry), st_xmax(geometry), st_ymax(geometry), name
+        FROM (SELECT *, gbx_quadbin_pointascell(st_x(p), st_y(p), 12) AS cell
+              FROM (SELECT *, st_pointonsurface(geometry) AS p FROM {source}))
+        WHERE cell IS NOT NULL""")
 
 
 def query_box(spark, table, wkt):
+    import databricks.labs.gbx as gbx
+
+    gbx.register(spark)  # registers gbx_quadbin_polyfill; once per session is enough
     # Cells first (fast, uses the clustering), then the exact test
     return spark.sql(f"""
         WITH cells AS (SELECT explode(gbx_quadbin_polyfill('{wkt}', 12)) AS cell)
         SELECT DISTINCT r.id, r.name
         FROM {table} r JOIN cells USING (cell)
         WHERE st_intersects(r.geometry, st_geomfromwkt('{wkt}', 4326))""")
+
+
+def h3_cell(spark, source):
+    # h3_longlatash3(longitude, latitude, resolution) is a Databricks function: no registration
+    return spark.sql(f"""
+        SELECT id, h3_longlatash3(st_x(p), st_y(p), 9) AS cell
+        FROM (SELECT id, st_pointonsurface(geometry) AS p FROM {source})""")
+
+
+def bng_cell(spark, source):
+    import databricks.labs.gbx as gbx
+
+    gbx.register(spark)  # registers gbx_bng_pointascell
+    # geom is WKB or WKT in EPSG:27700: transform the point, then write it as WKB
+    return spark.sql(f"""
+        SELECT id, gbx_bng_pointascell(st_asbinary(st_transform(p, 27700)), '1km') AS cell
+        FROM (SELECT id, st_pointonsurface(geometry) AS p FROM {source})""")
 
 
 def time_travel_export(spark, table, out):

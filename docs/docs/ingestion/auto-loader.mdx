@@ -316,8 +316,8 @@ always reads this way.
 - GeoBrix plans the schema from the files in the folder when the stream starts. Start the stream after the first
   file lands.
 - Spark checks nothing for the files that land later. A later file in another CRS gets the first files' SRID, with no
-  error. Run [`gbx_geoparquet_evaluate`](../api/geoparquet-functions#gbx_geoparquet_evaluate) on the landing folder
-  to find such files.
+  error. Run [`gbx_geoparquet_evaluate`](../api/geoparquet-functions#gbx_geoparquet_evaluate) on the landing
+  folder with `sample_files=-1` to find such files. That reads every footer.
 
 ## See also
 

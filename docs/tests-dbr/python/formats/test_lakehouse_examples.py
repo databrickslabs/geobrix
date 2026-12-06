@@ -22,7 +22,9 @@ def _source(gpq, short="roads_4326"):
 def test_serving_table_clusters_by_cell(gpq):
     table = f"{gpq.catalog}.{gpq.schema}.roads_serving"
     ex.create_serving_table(gpq.spark, table)
-    ex.load_serving_table(gpq.spark, table, _source(gpq))
+    source = _source(gpq)
+    gpq.spark.sql(f"INSERT INTO {source} VALUES (3, 'none', NULL)")  # no geometry, so no cell: skipped
+    ex.load_serving_table(gpq.spark, table, source)
     detail = gpq.spark.sql(f"DESCRIBE DETAIL {table}").first()
     assert list(detail.clusteringColumns) == ["cell"]
     assert gpq.spark.table(table).count() == 2
@@ -30,6 +32,17 @@ def test_serving_table_clusters_by_cell(gpq):
     # The Lakebase section's key layout: a synced table's primary key (id, or (cell, id)) must be NOT NULL.
     nullable = {f.name: f.nullable for f in gpq.spark.table(table).schema.fields}
     assert (nullable["id"], nullable["cell"]) == (False, False)
+
+
+def test_other_grid_keys(gpq):
+    point = f"{gpq.catalog}.{gpq.schema}.london_point"
+    gpq.spark.sql(
+        f"CREATE OR REPLACE TABLE {point} AS "
+        "SELECT 1 AS id, st_geomfromwkt('POINT (-0.1276 51.5072)', 4326) AS geometry"
+    )
+    assert ex.h3_cell(gpq.spark, point).first().cell == 617439388698673151
+    bng = ex.bng_cell(gpq.spark, point).first().cell
+    assert isinstance(bng, str) and bng.startswith("TQ")  # London lies in the TQ 100 km square
 
 
 def test_time_travel_export(gpq):
@@ -49,3 +62,4 @@ def test_iceberg_table(gpq):
     t = gpq.spark.table(table)
     assert t.count() == 1
     assert t.schema["geometry"].dataType.simpleString() == "geometry(4326)"
+    assert list(gpq.spark.sql(f"DESCRIBE DETAIL {table}").first().clusteringColumns) == ["cell"]

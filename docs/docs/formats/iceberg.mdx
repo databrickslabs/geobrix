@@ -1,5 +1,5 @@
 ---
-sidebar_position: 5
+sidebar_position: 4
 title: Iceberg
 ---
 
@@ -11,16 +11,13 @@ import examples from '!!raw-loader!../../tests-dbr/python/formats/lakehouse_exam
 A managed Iceberg table holds `GEOMETRY` and `GEOGRAPHY` columns when it is format version 3. Databricks keeps it as
 a UniForm Delta table with Iceberg compatibility version 3.
 
-So most of [Delta Lake](./delta-lake) applies: the geospatial feature, no geometry clustering key, time travel
-and export.
+So most of [Delta Lake](./delta-lake) applies: the geospatial feature, no geometry clustering key and export.
 
 <CodeFromTest code={examples} language="python" functionName="create_iceberg_table"
   source="docs/tests-dbr/python/formats/lakehouse_examples.py"
   testFile="docs/tests-dbr/python/formats/test_lakehouse_examples.py" />
 
 - Creating a version 2 table with a geometry column fails. Set `'format-version' = '3'`, or leave the property out.
-- The Iceberg metadata types a 4326 geometry as `geometry` on DBR 18, and as `geometry(OGC:CRS84)` on DBR 19.
-- Read a managed Iceberg table by its name, never through its data files. The files use physical column names
-  such as `col-1`.
+- Read a managed Iceberg table by its name.
 - [`gbx_geoparquet_write`](../writers/geoparquet) exports an Iceberg table as GeoParquet, as it does a Delta table.
 - Cluster by a grid cell, as in [Delta Lake](./delta-lake#cluster-by-a-cell).

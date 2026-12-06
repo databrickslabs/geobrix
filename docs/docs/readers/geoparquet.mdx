@@ -117,7 +117,8 @@ SRIDs, with a Fix.
 - `stream=True` returns an [Auto Loader](../ingestion/auto-loader#geoparquet-folders) stream with the same columns.
   It plans the columns from the files present at start, so start it after the first file lands.
 - A stream does not check the CRS of files that land later. A later file in another CRS gets the planned SRID with no
-  error. Run `gbx_geoparquet_evaluate` on the landing folder to find such a file.
+  error. Run `gbx_geoparquet_evaluate(spark, path, sample_files=-1)` on the landing folder to find such a file. It
+  reads every footer.
 
 <CodeFromTest code={readExamples} language="python" functionName="stream_folder"
   source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"

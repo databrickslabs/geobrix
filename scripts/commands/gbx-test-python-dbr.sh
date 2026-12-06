@@ -30,6 +30,12 @@ MARKERS=""
 CLUSTER_ID=""
 PROFILE=""
 TIMEOUT_MIN=60
+NEW_CLUSTER=""
+SERVERLESS=false
+ENV_VERSION=6
+WHEEL=""
+WS_DIR=""
+DRY_RUN=false
 
 # ============================================================================
 # Help Message
@@ -51,8 +57,15 @@ ${BOLD}OPTIONS:${NC}
     --log FILE           Save output to log file
     --cluster-id ID      Run the tests on this running Databricks cluster (a DBR session) instead of the
                          local container. The cluster needs the geobrix wheel and JAR as libraries.
-    --profile NAME       Databricks CLI profile for --cluster-id (required with it; never chosen for you)
-    --timeout-min N      Time limit of the cluster run in minutes (default: 60)
+    --new-cluster [VER]  Run on a new classic job cluster of runtime VER (default 19.x-scala2.13), ended with
+                         the run. Pass --wheel: the env5 wheel for DBR 17.3 / 18, the env6 wheel for DBR 19.
+    --serverless         Run on Serverless (environment --env-version, default 6) with --wheel.
+    --env-version N      Serverless environment version (default 6).
+    --wheel VOLPATH      The geobrix env wheel on a Volume (for --new-cluster and --serverless).
+    --ws-dir WSPATH      Workspace folder of the generated notebook (one per run when runs overlap).
+    --profile NAME       Databricks CLI profile for a Databricks run (required with it; never chosen for you)
+    --timeout-min N      Time limit of the Databricks run in minutes (default: 60)
+    --dry-run            Print the runner arguments (RUN_ARGS: ...) and exit 0; nothing runs.
     --help, -h           Show this help message
 
 ${BOLD}EXAMPLES:${NC}
@@ -70,6 +83,10 @@ ${BOLD}EXAMPLES:${NC}
 
     ${CYAN}# Run the docs-test SQL on a DBR cluster${NC}
     gbx:test:python-dbr --cluster-id 0123-456789-abcdefgh --profile oauth-fe --path readers/
+
+    ${CYAN}# Run on a new DBR 18 job cluster, then on Serverless environment 6${NC}
+    gbx:test:python-dbr --new-cluster 18.x-scala2.13 --wheel /Volumes/<c>/<s>/<v>/<env5 wheel> --profile oauth-fe --path formats/
+    gbx:test:python-dbr --serverless --wheel /Volumes/<c>/<s>/<v>/<env6 wheel> --profile oauth-fe --path formats/
 
 ${BOLD}IMPORTANT:${NC}
     ${YELLOW}⚠️  These tests require Databricks Runtime environment${NC}
@@ -119,6 +136,29 @@ while [[ $# -gt 0 ]]; do
             PROFILE="$2"
             shift 2
             ;;
+        --new-cluster)
+            if [[ $# -ge 2 && "$2" != --* ]]; then NEW_CLUSTER="$2"; shift 2; else NEW_CLUSTER="19.x-scala2.13"; shift; fi
+            ;;
+        --serverless)
+            SERVERLESS=true
+            shift
+            ;;
+        --env-version)
+            ENV_VERSION="$2"
+            shift 2
+            ;;
+        --wheel)
+            WHEEL="$2"
+            shift 2
+            ;;
+        --ws-dir)
+            WS_DIR="$2"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
         --timeout-min)
             TIMEOUT_MIN="$2"
             shift 2
@@ -144,9 +184,21 @@ show_banner "GeoBrix: Python DBR Integration Tests"
 # ----------------------------------------------------------------------------
 # On a Databricks cluster: ship the tests in a generated notebook and run it with the notebook runner
 # ----------------------------------------------------------------------------
-if [ -n "$CLUSTER_ID" ]; then
+TARGETS=0
+[ -n "$CLUSTER_ID" ] && TARGETS=$((TARGETS + 1))
+[ -n "$NEW_CLUSTER" ] && TARGETS=$((TARGETS + 1))
+[ "$SERVERLESS" = true ] && TARGETS=$((TARGETS + 1))
+if [ "$TARGETS" -gt 1 ]; then
+    echo -e "${RED}❌ Pass one of --cluster-id, --new-cluster, --serverless${NC}"
+    exit 1
+fi
+if [ "$TARGETS" -eq 0 ] && [ "$DRY_RUN" = true ]; then
+    echo -e "${RED}❌ --dry-run needs a Databricks target: --cluster-id, --new-cluster or --serverless${NC}"
+    exit 1
+fi
+if [ "$TARGETS" -eq 1 ]; then
     if [ -z "$PROFILE" ]; then
-        echo -e "${RED}❌ --cluster-id needs --profile NAME (a profile is never chosen for you)${NC}"
+        echo -e "${RED}❌ A Databricks run needs --profile NAME (a profile is never chosen for you)${NC}"
         exit 1
     fi
     GEN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gbx-dbr-tests.XXXXXX")"
@@ -175,7 +227,10 @@ src = [
     "ROOT = '/tmp/gbx_dbr_tests'\n",
     "zipfile.ZipFile(io.BytesIO(base64.b64decode(BLOB))).extractall(ROOT)\n",
     "import subprocess\n",
-    "subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'pytest'], check=True)\n",
+    "try:\n",
+    "    import pytest  # noqa: F401\n",
+    "except ImportError:\n",
+    "    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'pytest'], check=True)\n",
     "import importlib\n",
     "importlib.invalidate_caches()\n",
     "import pytest\n",
@@ -193,11 +248,25 @@ nb = {
 }
 Path(out).write_text(json.dumps(nb, indent=1))
 PY
-    RUN_ARGS=(--existing-cluster-id "$CLUSTER_ID" --notebook "$NOTEBOOK" --profile "$PROFILE" --timeout-min "$TIMEOUT_MIN")
+    if [ -n "$CLUSTER_ID" ]; then
+        RUN_ARGS=(--existing-cluster-id "$CLUSTER_ID")
+    elif [ -n "$NEW_CLUSTER" ]; then
+        RUN_ARGS=(--new-cluster "$NEW_CLUSTER")
+    else
+        RUN_ARGS=(--env-version "$ENV_VERSION" --extra-deps pytest)
+    fi
+    [ -n "$WHEEL" ] && RUN_ARGS+=(--wheel "$WHEEL")
+    [ -n "$WS_DIR" ] && RUN_ARGS+=(--ws-dir "$WS_DIR")
+    RUN_ARGS+=(--notebook "$NOTEBOOK" --profile "$PROFILE" --timeout-min "$TIMEOUT_MIN")
     if [ -n "$LOG_FILE" ]; then
         RUN_ARGS+=(--log "$LOG_FILE")
     fi
-    echo -e "${CYAN}☁️  Running the DBR tests on cluster ${CLUSTER_ID} (profile ${PROFILE})${NC}"
+    if [ "$DRY_RUN" = true ]; then
+        echo "RUN_ARGS: ${RUN_ARGS[*]}"
+        rm -rf "$GEN_DIR"
+        exit 0
+    fi
+    echo -e "${CYAN}☁️  Running the DBR tests on Databricks (${RUN_ARGS[*]:0:2}; profile ${PROFILE})${NC}"
     EXIT_CODE=0
     bash "$SCRIPT_DIR/gbx-test-notebooks-serverless.sh" "${RUN_ARGS[@]}" || EXIT_CODE=$?
     rm -rf "$GEN_DIR"

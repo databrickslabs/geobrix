@@ -43,9 +43,24 @@ _CRS_PJTYPES = (
 )
 
 
-@lru_cache(maxsize=1)
+# Authority -> its code set. A set is kept only when the lookup found codes: an empty one (every PJType lookup failed,
+# for example while PROJ's database is not readable yet) is looked up again on the next call. One entry per
+# authority, so EPSG and ESRI never evict each other (an lru_cache of size 1 thrashed between them).
+_AUTHORITY_CODES: dict = {}
+
+
 def _authority_codes(authority: str) -> frozenset:
     """Authoritative set of code strings for an authority ('EPSG'/'ESRI') from proj.db."""
+    hit = _AUTHORITY_CODES.get(authority)
+    if hit is not None:
+        return hit
+    codes = _load_authority_codes(authority)
+    if codes:
+        _AUTHORITY_CODES[authority] = codes
+    return codes
+
+
+def _load_authority_codes(authority: str) -> frozenset:
     from pyproj.database import get_codes
     from pyproj.enums import PJType
 
@@ -266,6 +281,77 @@ def authority_srid_of(crs: Optional[CRS]) -> Optional[int]:
         return int(auth[1])
     except (TypeError, ValueError):
         return None
+
+
+# The three OGC codes Databricks maps to an SRID when it reads or writes Parquet (OGC:CRS84 is SRID 4326).
+_OGC_PARQUET_SRIDS = {"CRS84": 4326, "CRS83": 4269, "CRS27": 4267}
+_PARQUET_OGC_CODES = {v: k for k, v in _OGC_PARQUET_SRIDS.items()}
+
+
+def parquet_srid_of(crs: Optional[CRS]) -> Optional[int]:
+    """The SRID a Databricks ``GEOMETRY`` / ``GEOGRAPHY`` column carries for ``crs``, or None.
+
+    :func:`authority_srid_of` (an exact, 100 %-confidence identity) plus the OGC codes Databricks maps:
+    ``OGC:CRS84`` -> 4326, ``OGC:CRS83`` -> 4269, ``OGC:CRS27`` -> 4267. Databricks reads an int SRID ``n`` as
+    ``EPSG:n`` when EPSG has it, else ``ESRI:n``; so an ESRI code that is also an EPSG code, and every other
+    authority, has no SRID here. Never a fuzzy match: a wrong SRID is silently wrong data.
+    """
+    if crs is None:
+        return None
+    auth = crs.to_authority(confidence_threshold=100)
+    if not auth:
+        return None
+    name, code = str(auth[0]).upper(), str(auth[1]).upper()
+    if name == "OGC":
+        return _OGC_PARQUET_SRIDS.get(code)
+    if name not in ("EPSG", "ESRI"):
+        return None
+    if name == "ESRI" and code in _epsg_codes():
+        return None
+    return authority_srid_of(crs)
+
+
+def crs_to_projjson(crs: Union[int, str]) -> dict:
+    """The PROJJSON a GeoParquet ``geo`` key (or an inline Parquet logical crs) holds for ``crs``.
+
+    An int SRID: 4326, 4269 and 4267 give the OGC CRS84, CRS83 and CRS27 definitions (longitude first), because those
+    are the codes Databricks writes for them. A CRS text (PROJJSON, WKT2, a PROJ string, ``AUTHORITY:CODE``): the
+    PROJJSON of what :func:`resolve_crs` parses, bridged by :func:`to_pyproj_crs`; the GeoParquet writer uses it for an
+    SRID-0 column with a known CRS text. Raises ValueError for ``srid <= 0`` and for a text PROJ cannot convert.
+    """
+    if isinstance(crs, str) and not _is_intlike(crs):
+        try:
+            return to_pyproj_crs(resolve_crs(crs)).to_json_dict()
+        except (
+            Exception
+        ) as e:  # resolve_crs refuses SRID:<n>, paths and URLs; PROJ refuses garbage
+            raise ValueError(
+                f"crs_to_projjson: the CRS text cannot be converted to PROJJSON ({e})"
+            ) from None
+    srid = int(crs)
+    if srid <= 0:
+        raise ValueError(
+            f"crs_to_projjson: SRID {srid} names no CRS; the geo crs is null for it"
+        )
+    code = _PARQUET_OGC_CODES.get(srid)
+    crs = resolve_crs(f"OGC:{code}") if code else resolve_crs(srid)
+    return to_pyproj_crs(crs).to_json_dict()
+
+
+def parquet_crs_code(srid: int) -> str:
+    """The Parquet logical-type crs Spark writes for a column of SRID ``srid``: ``SRID:0``,
+    ``OGC:CRS84|CRS83|CRS27``, ``EPSG:<n>`` or ``ESRI:<n>``."""
+    srid = int(srid)
+    if srid == 0:
+        return "SRID:0"
+    if srid in _PARQUET_OGC_CODES:
+        return f"OGC:{_PARQUET_OGC_CODES[srid]}"
+    n = str(srid)
+    if n in _epsg_codes():
+        return f"EPSG:{n}"
+    if n in _esri_codes():
+        return f"ESRI:{n}"
+    raise ValueError(f"parquet_crs_code: {srid} is not an EPSG or ESRI code")
 
 
 def crs_to_canonical(crs: Optional[CRS]) -> Optional[str]:

@@ -279,7 +279,7 @@ The headline questions are:
 
 ### Evidence from the agents {#evidence}
 
-`gbx.uc.genie_surface` creates seven table functions. The live agent uses 54 of the 100 instructions Genie allows, and the precomputed agent uses 55. The first answer of each question in notebook 05, from the live agent, took 42 s (Q1), 57 s (Q2), 84 s (Q3) and 66 s (Q4).
+`gbx.uc.genie_surface` creates seven table functions. The live agent uses 54 of the 100 instructions Genie allows, and the precomputed agent uses 55. In notebook 05, the live agent's first answers took 42 s (Q1), 57 s (Q2), 84 s (Q3) and 66 s (Q4).
 
 `genie/run_questions.py` asked each question of each agent three times in Agent mode. It re-ran the agent's SQL on the warehouse and judged the rows against `genie/truths.json`. All 30 runs were correct. The table shows the median time.
 

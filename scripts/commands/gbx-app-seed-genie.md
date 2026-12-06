@@ -3,8 +3,8 @@
 Seed the Genie Map app's Genie Space with its curated **instructions** and
 **example SQL queries**.
 The tracked source of truth is `examples/apps/genie_map/docs/GENIE-SPACE.md` (Paste blocks A and B).
-The command writes them through the Genie spaces update API (the SDK `WorkspaceClient`, via
-`databricks.labs.gbx.genie.space`; the space's tables and version are kept), so no manual UI pasting is needed.
+The command writes them through the Genie spaces update API, so no manual UI pasting is needed. It uses the SDK
+`WorkspaceClient` via `databricks.labs.gbx.genie.space`, and keeps the space's tables and version.
 
 The DAB `genie_space` resource re-applies only the **table set**
 (`genie_space.geniespace.json`) on every `gbx:app:deploy`, which **wipes** any
@@ -23,8 +23,8 @@ bash scripts/commands/gbx-app-seed-genie.sh --profile <p> [OPTIONS]
 
 The script needs `databricks-sdk` and the geobrix package (`databricks.labs.gbx`). The command picks the
 interpreter the other workspace launchers use (`gbx_python_with_sdk`: the repo `.venv-pyrx` when it has the SDK,
-else `uv run --with databricks-sdk` over it). To run the script by hand, use that venv with the SDK, or install
-the geobrix wheel and `databricks-sdk`; without them it exits with a message saying so. After writing, it checks
+else `uv run --with databricks-sdk` over it). To run the script by hand, use that venv with the SDK.
+Or install the geobrix wheel and `databricks-sdk`. Without them, the script exits with a message saying so. After writing, it checks
 that the text-instruction and example ids the space returns are exactly the ids it sent.
 
 ## Options

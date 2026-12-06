@@ -15,7 +15,7 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--notebook PATH` – Local `.ipynb` file to run (repeatable).
 - `--dir DIR` – Directory of `.ipynb` files to run (all `*.ipynb`, sorted).
 - `--dep-notebook PATH` – Local `.ipynb` to import into `--ws-dir` but NOT submit (e.g. a shared `config_nb.ipynb` referenced via `%run ./config_nb`). Repeatable.
-- `--dep-dir PATH` – Local folder whose files are imported into `--ws-dir` as workspace files, at the same relative path as `PATH` has to the notebooks' directory (e.g. `lakeflow/land`, modules a notebook imports). Skips `__pycache__`, `*.pyc`, hidden files and `tests` folders. `PATH` must lie under the first `--notebook`'s directory. Repeatable.
+- `--dep-dir PATH` – Local folder whose files are imported into `--ws-dir` as workspace files (e.g. `lakeflow/land`, modules a notebook imports). Each keeps its path relative to the notebooks' directory. Skips `__pycache__`, `*.pyc`, hidden files and `tests` folders. `PATH` must lie under the first `--notebook`'s directory. Repeatable.
 - `--pip-wheel VOLPATH` – In the classic modes (`%pip` kept), repoint the geobrix `%pip` lines of the uploaded copy at this wheel. It covers both `@ file:///Volumes/....whl` and `@ https://....whl` (GitHub release) lines. Example: the env6 wheel of an isolated staging folder. The committed notebook is unchanged.
 - `--set-var NAME=VALUE` – Inject a Python assignment into the **uploaded** copies, so a validation run forces compute steps the committed notebook would skip. The committed notebooks never change.
   - A submitted notebook gets it right after the last cell that assigns that name, or after the `%run`/config cell if a later one follows. That way it wins over the series notebook's own parameter cell.

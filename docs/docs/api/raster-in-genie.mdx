@@ -62,9 +62,9 @@ Each attached function, each example and the text block count against Genie's li
 
 ## The generated surface {#surface}
 
-`gbx.uc.genie_surface` writes seven table functions over one table of rasters: metadata, statistics, index statistics, terrain statistics, a histogram, a change between two date windows and a zonal statistic. Each takes only STRING, INT and DOUBLE parameters, so they work in both modes.
+`gbx.uc.genie_surface` writes seven table functions over one table of rasters. They give metadata, statistics, index statistics, terrain statistics, a histogram, a change between two date windows and a zonal statistic. Each takes only STRING, INT and DOUBLE parameters, so they work in both modes.
 
-[Generate a Genie surface](./uc-functions#genie-surface) has the call, the table columns, the filters, `'all'`, the comma lists of statistics and `reflectance_scale` for scaled imagery such as Sentinel-2 L2A at 10000.
+[Generate a Genie surface](./uc-functions#genie-surface) has the call, the table columns, the filters, `'all'` and the comma lists of statistics. It also gives `reflectance_scale` for scaled imagery, such as Sentinel-2 L2A at 10000.
 
 ## Pass an area {#area}
 
@@ -118,7 +118,7 @@ The precomputed agent reads a saved table for the fire, so it answers Q3 about t
 
 The precomputed agent is slower on Q5n. The saved table holds only the fire perimeter, so for a new area the agent computes the whole severity chain, as the live agent does. Its three runs took 72 to 132 s. A saved table speeds up only the questions it holds.
 
-The first answer of each question in notebook 05, from the live agent, took 42 s (Q1), 57 s (Q2), 84 s (Q3) and 66 s (Q4).
+In notebook 05, the live agent's first answers took 42 s (Q1), 57 s (Q2), 84 s (Q3) and 66 s (Q4).
 
 The values the answers are judged against:
 

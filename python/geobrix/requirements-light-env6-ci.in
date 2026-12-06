@@ -154,6 +154,10 @@ exifread>=3.0,<4
 # until a coordinated all-manifests bump). 9.1.1 is the latest stable. ---
 pytest==9.1.1
 
+# --- GeoParquet JSON-schema conformance (test/geoparquet/test_geo_schema.py, spec test 9): test-only. Matches the
+# version the -all-ci locks and the dev container already resolve (4.26.0); jsonschema pulls referencing. ---
+jsonschema==4.26.0
+
 # --- transitive packages floored at their security-patched releases ---
 # GeoBrix declares only pillow directly (pyproject.toml: pillow>=11.1.0, the lowest runtime base); certifi comes
 # in through requests and httpx2, aiohttp and multidict through earthaccess -> s3fs -> aiobotocore.

@@ -403,7 +403,7 @@ def test_terrain_tables_functions_and_questions():
     } <= names
     for variant in ("live", "precomputed"):
         qs = " ".join(q for q, _ in s.VARIANTS[variant][3])
-        for word in ("Lubbock", "Permian", "Lubbock edge", "High Plains", "Rank"):
+        for word in ("Lubbock", "Permian", "Austin", "Hill Country", "Rank"):
             assert word in qs, (variant, word)
 
 
@@ -600,8 +600,8 @@ def _per_row_sets(ctes: dict) -> set:
 
 _PER_ROW_QUESTIONS = (
     "Which wells",
-    "Where on the Lubbock edge",
-    "Where on the Texas High Plains",
+    "Where on the Austin edge",
+    "Where in the Hill Country",
 )
 
 
@@ -632,7 +632,7 @@ def test_a_per_row_set_only_clips_and_measures():
             ), (q, name)
             calls += len(re.findall(r"gbx_rst_\w+\(", body))
         assert calls <= 6, (q, calls)  # a handful of calls for each row, not a chain
-    built = _example("Where on the Lubbock edge")
+    built = _example("Where on the Austin edge")
     assert built.count("gbx_rst_pixelwidth") == 1  # the pixel area is made once
 
 
@@ -642,14 +642,14 @@ def test_the_per_row_examples_are_capped_and_say_so():
         r"(?s)FROM \(\s*SELECT w\.api.*?LIMIT 200", wells
     ) and wells.rstrip().endswith("LIMIT 50")
     assert re.search(
-        r"ORDER BY g\.population DESC\s+LIMIT 100", _example("Where on the Lubbock edge")
+        r"ORDER BY g\.population DESC\s+LIMIT 100", _example("Where on the Austin edge")
     )
     assert re.search(
         r"ORDER BY g\.population DESC\s+LIMIT 200",
-        _example("Where on the Texas High Plains"),
+        _example("Where in the Hill Country"),
     )
-    low = _example("Where on the Texas High Plains")
-    assert "FROM per_group ORDER BY mean_tpi_m LIMIT 20)" in low  # the 20 lowest, of the 200
+    low = _example("Where in the Hill Country")
+    assert "FROM per_group ORDER BY valley_pct DESC LIMIT 20)" in low  # the 20 lowest, of the 200
     assert "people_in_these_block_groups" in low
     for t in (spec.TEXT, spec.TEXT_PRECOMPUTED):
         for phrase in (
@@ -657,7 +657,7 @@ def test_the_per_row_examples_are_capped_and_say_so():
             "50 with the most new bare ground",
             "100 most populated block groups",
             "200 most populated block groups",
-            "listing the 20 that sit lowest",
+            "listing the 20 with the largest share",
         ):
             assert phrase in t, phrase
         assert (
@@ -681,7 +681,7 @@ def test_the_text_gives_the_merge_and_combine_limits_and_runtimes():
 
 
 def test_the_overlap_mosaics_stay_inside_the_merge_and_combine_limits():
-    built = _example("Where on the Lubbock edge")
+    built = _example("Where on the Austin edge")
     assert "WHERE yr = 2023" in built  # the grid comes from one year's tiles
     assert "at most 4 tiles" in built
     assert (
@@ -723,4 +723,4 @@ def test_the_rollup_weights_scenes_and_counts_areas_without_wells_as_zero():
     assert "mean * focus_cover_pct" in rollup and "focus_cover_pct >= 50" not in rollup
     assert "coalesce(w.wells, 0) AS wells" in rollup
     assert "weight a mean by it" in spec.TEXT
-    assert "a missing people figure means not held, not zero" in spec.TEXT
+    assert "that means not held, not zero" in spec.TEXT

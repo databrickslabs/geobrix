@@ -97,7 +97,7 @@ _TEXT_DATA = """- rasters: one row per master COG. product is s2_l2a (Sentinel-2
 - coverage: what we hold per product, tier and area (best_resolution_m, first_date, last_date, assets, mean_valid_pct). Use it for what data exists, at what resolution and how recent. It holds imagery, elevation, land cover and population; it holds no wells.
 - s2_scene_assets: the Sentinel-2 scenes behind the fire imagery: tile, date, relative orbit, cloud cover. The relative orbit is the digits after _R in item_id.
 - wells: oil and gas well surface locations (a point geom) from the Railroad Commission of Texas WellSHL layer: api, operator, status, type, spud_date, county. It holds 28,835 wells, not every well in Texas, and the only focus area with wells in it is permian. Say so when you count wells.
-- population_bg: the 2020 census population of each block group (geoid, population, geom) for the counties that meet the Texas High Plains focus area only: the Permian and the Hill Country have none, and a missing people figure means not held, not zero.
+- population_bg: the 2020 census population of each block group (geoid, population, geom) for the counties that meet a focus area. A focus area with no block groups held shows no people figure: that means not held, not zero.
 - index_summary: per Enhanced scene and focus area, the mean, p10 and p90 of ndvi, savi and nbr over the whole focus area (index, mean, p10, p90, valid_pct, focus_cover_pct, date). Use it for the trend of a whole focus area. A scene covers only part of a focus area (focus_cover_pct): weight a mean by it when you combine scenes. Read the rasters for any smaller area."""
 
 _TEXT_DATA_PRECOMPUTED = """- burn_severity_summary: the saved result of the burn severity query for the Smokehouse Creek fire (dNBR classes at 80 m, relative to each tile's unburned ring), one row per class (1 Unburned, 2 Low, 3 Moderate-low, 4 Moderate-high, 5 High) with pixels, km2 and acres. Burned area is low severity or worse (class_id >= 2)."""
@@ -127,8 +127,8 @@ _TEXT_TERRAIN = """TERRAIN AND LAND COVER
 _TEXT_EXAMPLES = """COMMON QUESTIONS
 - Vegetation on one land class through a season, against the year before ("How did vegetation health on cropland in Lubbock County ..."): Enhanced scenes of May to September, NDVI masked by WorldCover class 40. It takes about 2 to 4 minutes. For all land, use {T}raster_change.
 - Wells near new bare ground on steep ground ("Which wells in the Permian focus area ..."): the example reads each MGRS tile of 2023 and 2024 once at 80 m, flags new bare ground, then cuts the flag and the slope to a 100 m buffer of each well. At 80 m a buffer holds a few pixels. It keeps the 200 most recently spudded wells of the area and lists the 50 with the most new bare ground: say so, and for other wells filter by county or operator instead. It takes about 3 to 5 minutes.
-- Land turned to a built surface and the people near it ("Where on the Lubbock edge ..."): the least cloudy summer scene of each MGRS tile and year (at most 4 tiles), the mean where tiles overlap, then the 100 most populated block groups of the county: say so. Harvested or fallow cropland looks like bare ground: say so. It takes about 1 to 2 minutes.
-- Low-lying populated terrain ("Where on the Texas High Plains do people live in low-lying terrain?"): TPI of the elevation read once per file at about 80 m, cut to the 200 most populated block groups of the High Plains, listing the 20 that sit lowest: say so. The High Plains is flat, so TPI stays within a metre: say that too. It takes about 1 to 2 minutes.
+- Land turned to a built surface and the people near it ("Where on the Austin edge ..."): the least cloudy summer scene of each MGRS tile and year (at most 4 tiles), the mean where tiles overlap, then the 100 most populated block groups of the county: say so. Harvested or fallow cropland looks like bare ground: say so. It takes about 1 to 2 minutes.
+- Low-lying populated terrain ("Where in the Hill Country do people live in low-lying terrain?"): a valley mask (TPI below -2 m) of the elevation made once per file at about 80 m, then the share of each of the 200 most populated block groups of the Hill Country that lies in a valley, listing the 20 with the largest share: say so. It takes about 1 to 2 minutes.
 - A ranking of the focus areas ("Rank the focus areas ..."): index_summary, wells, population_bg and the coverage view. Adapt the example to the area and years asked about."""
 
 _TEXT_SEVERITY_LIVE = """BURN SEVERITY
@@ -454,8 +454,8 @@ WHERE new_bare_pct > 0
 ORDER BY new_bare_pct DESC, mean_slope_deg DESC
 LIMIT 50"""
 
-_SQL_BUILT_EDGE = """WITH county AS (  -- Lubbock County, the edge of the city: one June to August scene of each MGRS tile and year, NDVI and NBR (B08 with B11)
-  SELECT geom FROM {T}aois WHERE kind = 'county' AND name = 'Lubbock'
+_SQL_BUILT_EDGE = """WITH county AS (  -- Travis County, the Austin edge: one June to August scene of each MGRS tile and year, NDVI and NBR (B08 with B11)
+  SELECT geom FROM {T}aois WHERE kind = 'county' AND name = 'Travis'
 ),
 tiles AS (  -- the least cloudy scene of each tile and year: at most 4 tiles a year meet the county
   SELECT yr, file, bands, geom
@@ -464,7 +464,7 @@ tiles AS (  -- the least cloudy scene of each tile and year: at most 4 tiles a y
            row_number() OVER (PARTITION BY regexp_extract(r.asset_id, '_([0-9]{2}[A-Z]{3})_', 1), year(r.acquired_date)
                               ORDER BY r.cloud_pct, r.acquired_date) AS rn
     FROM {T}rasters r JOIN county k ON st_intersects(r.footprint, k.geom)
-    WHERE r.product = 's2_l2a' AND r.tier = 'enhanced' AND r.aoi_id = 'high_plains'
+    WHERE r.product = 's2_l2a' AND r.tier = 'enhanced' AND r.aoi_id = 'hill_country'
       AND month(r.acquired_date) BETWEEN 6 AND 8 AND year(r.acquired_date) IN (2023, 2024)
   )
   WHERE rn = 1
@@ -522,16 +522,17 @@ FROM changed
 WHERE changed_ha >= 1
 ORDER BY changed_ha DESC"""
 
-_SQL_LOW_LYING = """WITH focus AS (  -- Texas High Plains (flat: TPI stays within a metre): the TPI of each elevation file is made once (about 80 m); a block group only clips it
-  SELECT geom FROM {T}aois WHERE aoi_id = 'high_plains'
+_SQL_LOW_LYING = """WITH focus AS (  -- Hill Country: the valley mask (TPI below -2 m) of each elevation file is made once (about 80 m); a block group only clips it
+  SELECT geom FROM {T}aois WHERE aoi_id = 'hill_country'
 ),
 elevation AS (
   SELECT d.asset_id,
-         {G}gbx_rst_tpi({G}gbx_rst_fromfile(d.file, 'GTiff', f.geom, 'EPSG:4326', 0.0007)) AS tpi
+         {G}gbx_rst_mapalgebra(array({G}gbx_rst_tpi({G}gbx_rst_fromfile(d.file, 'GTiff', f.geom, 'EPSG:4326', 0.0007))),
+                               'A < -2 ? 1 : 0') AS valley  -- 1 where the ground is 2 m or more below its surroundings
   FROM {T}rasters d JOIN focus f ON st_intersects(d.footprint, f.geom)
-  WHERE d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'high_plains'
+  WHERE d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'hill_country'
 ),
-bgs AS (  -- the 200 most populated block groups of the High Plains
+bgs AS (  -- the 200 most populated block groups of the Hill Country
   SELECT g.geoid, g.population, g.geom
   FROM {T}population_bg g JOIN focus f ON st_intersects(g.geom, f.geom)
   WHERE g.population >= 1000
@@ -542,22 +543,22 @@ chosen AS (  -- one elevation file for each block group: the one under its centr
   SELECT geoid, asset_id
   FROM (SELECT g.geoid, d.asset_id, row_number() OVER (PARTITION BY g.geoid ORDER BY d.asset_id) AS rn
         FROM bgs g
-        JOIN {T}rasters d ON d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'high_plains'
+        JOIN {T}rasters d ON d.product = 'dem' AND d.tier = 'enhanced' AND d.aoi_id = 'hill_country'
                          AND st_intersects(d.footprint, st_centroid(g.geom)))
   WHERE rn = 1
 ),
 inside AS (
-  SELECT g.geoid, g.population, {G}gbx_rst_clip(e.tpi, g.geom, false) AS t
+  SELECT g.geoid, g.population, {G}gbx_rst_clip(e.valley, g.geom, false) AS t
   FROM bgs g JOIN chosen c ON c.geoid = g.geoid JOIN elevation e ON e.asset_id = c.asset_id
 ),
 per_group AS (
-  SELECT geoid, population, round({G}gbx_rst_avg(t)[0], 2) AS mean_tpi_m
+  SELECT geoid, population, round(100 * {G}gbx_rst_avg(t)[0], 1) AS valley_pct
   FROM inside
   WHERE t IS NOT NULL
 )
-SELECT geoid, population, mean_tpi_m, sum(population) OVER () AS people_in_these_block_groups
-FROM (SELECT * FROM per_group ORDER BY mean_tpi_m LIMIT 20)
-ORDER BY mean_tpi_m"""
+SELECT geoid, population, valley_pct, sum(population) OVER () AS people_in_these_block_groups
+FROM (SELECT * FROM per_group ORDER BY valley_pct DESC LIMIT 20)
+ORDER BY valley_pct DESC"""
 
 _SQL_FOCUS_ROLLUP = """WITH f AS (
   SELECT aoi_id, name, geom FROM {T}aois WHERE kind = 'focus'
@@ -696,11 +697,11 @@ def spec(
             fill(_SQL_WELLS_CLEARING),
         ),
         (
-            "Where on the Lubbock edge did vegetation give way to bare or built surface between 2023 and 2024, and how many people live in those block groups?",
+            "Where on the Austin edge did vegetation turn to built surface between 2023 and 2024, and how many people live in those block groups?",
             fill(_SQL_BUILT_EDGE),
         ),
         (
-            "Where on the Texas High Plains do people live in low-lying terrain?",
+            "Where in the Hill Country do people live in low-lying terrain?",
             fill(_SQL_LOW_LYING),
         ),
         (

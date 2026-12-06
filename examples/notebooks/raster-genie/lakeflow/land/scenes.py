@@ -398,15 +398,16 @@ def stack_scene(
 
 
 def _clean(rows: List[dict], max_cloud: float, max_nodata: float) -> List[dict]:
-    """Scenes under the cloud limit (one at exactly the limit is out, as in `clear_items`), and at or under the no-data
-    limit or with no no-data figure (kept, not dropped: the STAC figure is a whole-tile one, and a scene without it
-    is judged by the coverage check on the result).
+    """Scenes at or under the cloud limit (`MAX_CLOUD` in `config_nb`: "at or below"; the tiers' `clear_items` keeps
+    only scenes under `STANDARD_MAX_CLOUD`, as its knob says), and at or under the no-data limit or with no no-data
+    figure (kept, not dropped: the STAC figure is a whole-tile one, and a scene without it is judged by the coverage
+    check on the result).
     """
     return [
         r
         for r in rows
         if r["cloud_pct"] is not None
-        and r["cloud_pct"] < max_cloud
+        and r["cloud_pct"] <= max_cloud
         and (r["nodata_pct"] is None or r["nodata_pct"] <= max_nodata)
     ]
 

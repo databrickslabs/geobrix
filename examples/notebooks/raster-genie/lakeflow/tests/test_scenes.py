@@ -473,12 +473,14 @@ def test_table_stack_version_reads_the_property_value(local_spark):
     assert table_stack_version(local_spark, "tsv_unset") == "1"
 
 
-def test_the_fire_pair_and_the_tiers_drop_a_scene_at_exactly_the_cloud_limit():
+def test_each_cloud_limit_follows_its_knob_at_exactly_the_limit():
+    """MAX_CLOUD (the fire pair) keeps a scene at the limit ("at or below"); STANDARD_MAX_CLOUD (the tiers) does not
+    ("under")."""
     from land import scenes
     from land.scenes import _clean
 
     rows = [_row("T", "2024-01-01", 1, 19.9), _row("T", "2024-01-02", 1, 20.0)]
-    assert [r["cloud_pct"] for r in _clean(rows, 20, 5)] == [19.9]
+    assert [r["cloud_pct"] for r in _clean(rows, 20, 5)] == [19.9, 20.0]
     items = [
         {"id": "a", "properties": {"eo:cloud_cover": 19.9}},
         {"id": "b", "properties": {"eo:cloud_cover": 20.0}},

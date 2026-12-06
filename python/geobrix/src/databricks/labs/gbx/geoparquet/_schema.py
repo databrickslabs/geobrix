@@ -88,10 +88,13 @@ def fields_from_json(schema_json: dict) -> List[Field]:
     if not isinstance(schema_json, dict) or schema_json.get("type") != "struct":
         raise SchemaMapError("the row metadata is not a Spark struct")
     try:
-        return [
+        fields = [
             (f["name"], _json_type(f["type"], top_level=True))
             for f in schema_json["fields"]
         ]
+        if not all(isinstance(n, str) for n, _ in fields):
+            raise TypeError("a field name is not text")
+        return fields
     except (KeyError, TypeError):
         # a damaged or hand-edited key: base_fields goes on to Spark's inference or the footer map
         raise SchemaMapError("the row metadata fields are not Spark fields") from None

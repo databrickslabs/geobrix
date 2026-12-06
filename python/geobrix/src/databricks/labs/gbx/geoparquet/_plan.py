@@ -140,6 +140,8 @@ class GeoSource:
     # the geo entry's crs (None: no entry), for the 2.0 agreement check
     geo_crs_state: Optional[str]
     geo_crs_text: Optional[str]
+    # the covering's (role, sub-field name) pairs: ("xmin", "minx"), ...; empty when there is no usable covering
+    covering_bbox: Tuple[Tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -161,6 +163,14 @@ class PlannedColumn:
     # the field type in the read DDL; None keeps the footer's own (GeoArrow)
     read_type: Optional[str]
     to_crs: Optional[_crs.TargetCrs]
+    covering_bbox: Tuple[Tuple[str, str], ...] = ()
+
+    @property
+    def transforms(self) -> bool:
+        """True when ``to_crs`` names another SRID than the column has, so the geometry moves. A ``to_crs`` equal to
+        the column's own SRID is applied (the type is the CRS, so no ``<g>_srid_proj``) but moves nothing.
+        """
+        return self.to_crs is not None and self.to_crs.srid != self.crs.srid
 
 
 @dataclass(frozen=True)
@@ -233,6 +243,23 @@ def _covering(entry, names) -> Optional[str]:
     return ref[0] if isinstance(ref, list) and ref and ref[0] in names else None
 
 
+def _covering_bbox(entry, name) -> Tuple[Tuple[str, str], ...]:
+    """The (role, sub-field) pairs of a covering whose four references all name ``name`` (the covering column)."""
+    bbox = (entry.get("covering") or {}).get("bbox") or {}
+    pairs = []
+    for role in ("xmin", "ymin", "xmax", "ymax"):
+        ref = bbox.get(role)
+        if not (
+            isinstance(ref, list)
+            and len(ref) == 2
+            and ref[0] == name
+            and isinstance(ref[1], str)
+        ):
+            return ()
+        pairs.append((role, ref[1]))
+    return tuple(pairs)
+
+
 def _source(n, fid, entry, in_geo, facts, names) -> GeoSource:
     geo_state, geo_text = _geo_crs(entry) if in_geo else (None, None)
     common = dict(
@@ -242,6 +269,8 @@ def _source(n, fid, entry, in_geo, facts, names) -> GeoSource:
         geo_crs_state=geo_state,
         geo_crs_text=geo_text,
     )
+    cov = common["covering"]
+    common["covering_bbox"] = _covering_bbox(entry, cov) if cov else ()
     if fid in (LOGICAL_GEOMETRY, LOGICAL_GEOGRAPHY):
         val = n.logical[1]
         crs = val.get(1)
@@ -640,7 +669,7 @@ def _target(
     if crs.srid == 0 and not crs.crs_text:
         msg = f"column {n}: the CRS is unknown, so to_crs has nothing to transform from"
         return None, [Finding("error", "options", msg, "Pass source_crs")]
-    return (None if t.srid == crs.srid else t), []
+    return t, []
 
 
 def plan_column(src, first, options, caps) -> Tuple[PlannedColumn, List[Finding]]:
@@ -658,7 +687,7 @@ def plan_column(src, first, options, caps) -> Tuple[PlannedColumn, List[Finding]
     col = PlannedColumn(
         src.name, src.form, src.logical, src.encoding, crs, src.edges, src.orientation, src.covering,
         src.geometry_types, version, selected, out_kind, crs.srid, _read_type(src, crs, caps, selected, out_kind),
-        target,
+        target, src.covering_bbox,
     )  # fmt: skip
     return col, found
 

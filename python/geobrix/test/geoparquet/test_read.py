@@ -7,13 +7,23 @@ need a Databricks runtime: docs/tests-dbr/python/formats/test_geoparquet_e2e.py 
 
 import json
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pyproj
 import pytest
 import shapely
 
 from databricks.labs.gbx.geoparquet import _crs
-from databricks.labs.gbx.geoparquet._caps import StaticCaps
+from databricks.labs.gbx.geoparquet import _footer as F
+from databricks.labs.gbx.geoparquet._caps import DBR19_CAPS, StaticCaps
 from databricks.labs.gbx.geoparquet._plan import ReadOptions, build_plan
-from databricks.labs.gbx.geoparquet._read import column_ops, field_metadata, read_batch
+from databricks.labs.gbx.geoparquet._read import (
+    apply_ops,
+    column_ops,
+    field_metadata,
+    read_batch,
+    warn_for,
+)
 from databricks.labs.gbx.geoparquet.errors import GeoParquetError, GeoParquetWarning
 
 pytestmark = pytest.mark.usefixtures("no_backoff_sleep")
@@ -85,8 +95,8 @@ def test_column_plan_order_and_metadata(fixtures_dir):
     assert [o.name for o in outs] == ["id", "kind", "g", "bbox"]
     assert outs[2].expr == "st_transform(st_geomfromwkb(`g`, 27700), 4326)"
     assert outs[2].metadata["geoparquet"]["crs"] == "EPSG:4326"
-    assert outs[3].final == (
-        "named_struct('xmin', st_xmin(`g`), 'ymin', st_ymin(`g`), 'xmax', st_xmax(`g`), 'ymax', st_ymax(`g`))"
+    assert outs[3].final.startswith(
+        "IF(st_xmin(`g`) IS NULL, NULL, named_struct('xmin', CAST(st_xmin(`g`) AS DOUBLE)"
     )
     outs, _ = column_ops(plan, ReadOptions(drop_crs_col=True, drop_bbox=True))
     assert [o.name for o in outs] == ["id", "kind", "g"]
@@ -246,3 +256,247 @@ def test_read_raises_the_first_error(spark, fixtures_dir):
         GeoParquetError, match=r"empty\.parquet: .*Fix: Remove the file"
     ):
         _read(spark, fixtures_dir, "folders/with_bad")
+
+
+# ---- fix round 1 ---------------------------------------------------------------------------------------------------
+def _ops(fixtures_dir, rel, caps=ALL, **opts):
+    plan = build_plan(
+        None,
+        str(fixtures_dir / rel),
+        ReadOptions(**opts).validate(),
+        caps=caps,
+        cap_bytes=CAP,
+    )
+    assert plan.errors() == [], plan.errors()
+    return plan, *column_ops(plan, ReadOptions(**opts))
+
+
+def test_ops_as_geography_from_wkb_and_from_a_logical_column(fixtures_dir, tmp_path):
+    # a GEOGRAPHY logical column is read as GEOGRAPHY(n) by the schema already: no function
+    _, outs, needs = _ops(
+        fixtures_dir, "b_geog_spherical.parquet", DBR19_CAPS, as_geography=True
+    )
+    assert [o.expr for o in outs if o.name == "g"] == ["`g`"] and needs == []
+    # a 1.x WKB column with spherical edges goes through st_geogfromwkb; 4269 takes its SRID from st_setsrid
+    for crs, expr in (
+        (None, "st_geogfromwkb(`g`)"),
+        ("EPSG:4269", "st_setsrid(st_geogfromwkb(`g`), 4269)"),
+    ):
+        body, fmd = F.split_file(
+            (fixtures_dir / "extra" / "gpq11_wkb_z.parquet").read_bytes()
+        )
+        geo = json.loads(F.key_values(fmd)["geo"])
+        geo["columns"]["g"]["edges"] = "spherical"
+        if crs:
+            geo["columns"]["g"]["crs"] = crs
+        F.set_key_value(fmd, "geo", json.dumps(geo))
+        (tmp_path / "s.parquet").write_bytes(F.join_file(body, fmd))
+        plan = build_plan(None, str(tmp_path / "s.parquet"), ReadOptions(as_geography=True).validate(),
+                          caps=DBR19_CAPS, cap_bytes=CAP)  # fmt: skip
+        assert plan.errors() == []
+        outs, _ = column_ops(plan, ReadOptions(as_geography=True))
+        assert next(o for o in outs if o.name == "g").expr == expr
+
+
+def test_ops_geoarrow_with_to_crs_decodes_then_transforms(fixtures_dir):
+    # 4326 -> 3857: the decode UDF, st_geomfromwkb at the source SRID, then st_transform
+    _, outs, needs = _ops(fixtures_dir, "extra/geoarrow_point.parquet", to_crs=3857)
+    assert [n.name for n in needs] == ["gbx__gpq_geoarrow_point"]
+    assert next(o for o in outs if o.name == "g").expr == (
+        "st_transform(st_geomfromwkb(gbx__gpq_geoarrow_point(`g`), 4326), 3857)"
+    )
+
+
+def test_ops_logical_srid0_columns_with_to_crs_use_the_python_transform(fixtures_dir):
+    plan, outs, needs = _ops(fixtures_dir, "a_geom_ignf_lamb93.parquet", to_crs=4326)
+    assert [n.kind for n in needs] == ["transform"] and needs[
+        0
+    ].src_text == "IGNF:LAMB93"
+    assert (
+        next(o for o in outs if o.name == "g").expr
+        == f"st_geomfromwkb({needs[0].name}(st_asbinary(`g`)), 4326)"
+    )
+    assert not any(o.name == "g_srid_proj" for o in outs)
+
+
+def test_ops_restored_text_with_to_crs_transforms_from_the_restored_text(fixtures_dir):
+    plan, outs, needs = _ops(
+        fixtures_dir, "extra/gpq11_srid0_rowmeta.parquet", to_crs=4326
+    )
+    text = plan.columns[0].crs.crs_text
+    assert text and needs[0].src_text == text and needs[0].dst_srid == 4326
+    assert (
+        next(o for o in outs if o.name == "g").metadata["geoparquet"]["crs"]
+        == "EPSG:4326"
+    )
+
+
+def test_ops_an_unselected_geometry_is_a_plain_column(fixtures_dir):
+    _, outs, _ = _ops(fixtures_dir, "extra/two_geoms.parquet", geometry_cols=("geom",))
+    other = next(o for o in outs if o.name == "centroid")
+    assert (other.expr, other.final, other.metadata) == ("`centroid`", None, None)
+
+
+def _covering_file(path, names, value_type):
+    box = pa.struct([(n, value_type) for n in names])
+    pts = [shapely.Point(530000.0, 180000.0), None, shapely.Point(1.0, 2.0)]
+    wkb = [
+        None if p is None else shapely.to_wkb(p, flavor="iso", byte_order=1)
+        for p in pts
+    ]
+    boxes = [None if p is None else dict(zip(names, (p.x, p.y, p.x, p.y))) for p in pts]
+    table = pa.table(
+        {
+            "id": pa.array([1, 2, 3], pa.int32()),
+            "g": pa.array(wkb, pa.binary()),
+            "bb": pa.array(boxes, box),
+        }
+    )
+    geo = {
+        "version": "1.1.0",
+        "primary_column": "g",
+        "columns": {
+            "g": {
+                "encoding": "WKB",
+                "geometry_types": ["Point"],
+                "crs": json.loads(pyproj.CRS.from_epsg(27700).to_json()),
+                "covering": {
+                    "bbox": dict(
+                        zip(
+                            ("xmin", "ymin", "xmax", "ymax"), (["bb", n] for n in names)
+                        )
+                    )
+                },
+            }
+        },
+    }
+    pq.write_table(table, path, store_schema=False)
+    body, fmd = F.split_file(path.read_bytes())
+    F.set_key_value(fmd, "geo", json.dumps(geo))
+    path.write_bytes(F.join_file(body, fmd))
+
+
+def test_recomputed_covering_keeps_the_files_sub_names_and_types_and_is_null_for_null(
+    tmp_path,
+):
+    path = tmp_path / "c.parquet"
+    _covering_file(path, ("minx", "miny", "maxx", "maxy"), pa.float32())
+    plan = build_plan(
+        None, str(path), ReadOptions(to_crs=4326).validate(), caps=ALL, cap_bytes=CAP
+    )
+    outs, _ = column_ops(plan, ReadOptions(to_crs=4326))
+    bb = next(o for o in outs if o.name == "bb")
+    assert bb.final == (
+        "IF(st_xmin(`g`) IS NULL, NULL, named_struct("
+        "'minx', CAST(st_xmin(`g`) AS FLOAT), 'miny', CAST(st_ymin(`g`) AS FLOAT), "
+        "'maxx', CAST(st_xmax(`g`) AS FLOAT), 'maxy', CAST(st_ymax(`g`) AS FLOAT)))"
+    )
+
+
+def test_default_covering_struct_is_null_for_null(fixtures_dir):
+    _, outs, _ = _ops(fixtures_dir, "b_gpq11_projjson_27700_bbox.parquet", to_crs=4326)
+    assert next(o for o in outs if o.name == "bbox").final == (
+        "IF(st_xmin(`g`) IS NULL, NULL, named_struct("
+        "'xmin', CAST(st_xmin(`g`) AS DOUBLE), 'ymin', CAST(st_ymin(`g`) AS DOUBLE), "
+        "'xmax', CAST(st_xmax(`g`) AS DOUBLE), 'ymax', CAST(st_ymax(`g`) AS DOUBLE)))"
+    )
+
+
+def test_to_crs_equal_to_the_columns_srid_drops_the_crs_text_column(fixtures_dir):
+    # spec 2.2: "With to_crs, no <g>_srid_proj: the output CRS is the code in the type"; 2.3: the target code
+    _, outs, needs = _ops(
+        fixtures_dir, "b_gpq11_projjson_27700_bbox.parquet", to_crs="EPSG:27700"
+    )
+    assert [o.name for o in outs] == ["id", "kind", "g", "bbox"] and needs == []
+    g = next(o for o in outs if o.name == "g")
+    assert g.expr == "st_geomfromwkb(`g`, 27700)"
+    assert g.metadata["geoparquet"]["crs"] == "EPSG:27700"
+    assert next(o for o in outs if o.name == "bbox").final is None
+
+
+def test_warnings_point_at_the_caller_and_the_spherical_load_warns(
+    spark, stand_ins, fixtures_dir
+):
+    with pytest.warns(GeoParquetWarning, match="GEOMETRY\\(0\\)") as seen:
+        _read(spark, fixtures_dir, "extra/gpq11_srid0_rowmeta.parquet")
+    assert seen[0].filename == __file__
+    plan = _plan(fixtures_dir, "b_geog_vincenty.parquet", as_geography=True)
+    with pytest.warns(
+        GeoParquetWarning, match="VINCENTY edges loaded as spherical.*Fix:"
+    ):
+        warn_for(plan)
+
+
+def test_alias_metadata_merges_with_the_columns_existing_metadata(spark):
+    from pyspark.sql import functions as Fn
+
+    from databricks.labs.gbx.geoparquet._read import OutputColumn
+
+    df = spark.range(1).select(Fn.col("id").alias("bb", metadata={"comment": "kept"}))
+    out = apply_ops(
+        spark,
+        df,
+        [OutputColumn("bb", "`bb`", metadata={"geoparquet": {"covering_of": "g"}})],
+        [],
+    )
+    assert out.schema["bb"].metadata == {
+        "comment": "kept",
+        "geoparquet": {"covering_of": "g"},
+    }
+
+
+@pytest.fixture()
+def bounds_stand_ins(spark, stand_ins):
+    # local Spark has no st_transform / st_xmin..st_ymax: the same functions over EWKB, so the SQL of the second select runs
+    from pyspark.sql import functions as Fn
+    from pyspark.sql.types import BinaryType, DoubleType
+
+    def load(b):
+        return None if b is None else shapely.from_wkb(bytes(b))
+
+    def bound(i):
+        def f(b):
+            g = load(b)
+            return None if g is None or g.is_empty else float(shapely.bounds(g)[i])
+
+        return Fn.udf(f, DoubleType())
+
+    def transform(b, srid):
+        g = load(b)
+        if g is None:
+            return None
+        tr = pyproj.Transformer.from_crs(shapely.get_srid(g), int(srid), always_xy=True)
+        out = shapely.transform(
+            g,
+            lambda c: __import__("numpy").column_stack(tr.transform(c[:, 0], c[:, 1])),
+        )
+        return shapely.to_wkb(shapely.set_srid(out, int(srid)), include_srid=True)
+
+    names = ["st_transform", "st_xmin", "st_ymin", "st_xmax", "st_ymax"]
+    for n, i in zip(names[1:], range(4)):
+        spark.udf.register(n, bound(i))
+    spark.udf.register("st_transform", Fn.udf(transform, BinaryType()))
+    yield
+    for n in names:
+        spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {n}")
+
+
+def test_to_crs_recomputes_the_covering_with_the_files_schema_and_null_for_null(
+    spark, bounds_stand_ins, tmp_path
+):
+    path = tmp_path / "c.parquet"
+    _covering_file(path, ("minx", "miny", "maxx", "maxy"), pa.float32())
+    df = read_batch(
+        spark, str(path), ReadOptions(to_crs=4326).validate(), caps=ALL, cap_bytes=CAP
+    )
+    assert (
+        df.schema["bb"].dataType.simpleString()
+        == "struct<minx:float,miny:float,maxx:float,maxy:float>"
+    )
+    assert df.schema["bb"].metadata == {"geoparquet": {"covering_of": "g"}}
+    rows = {r.id: r for r in df.collect()}
+    assert rows[2].bb is None and rows[2].g is None
+    assert rows[1].bb.minx == pytest.approx(-0.1276, abs=1e-3) and rows[
+        1
+    ].bb.miny == pytest.approx(51.5, abs=0.1)
+    assert shapely.get_srid(shapely.from_wkb(bytes(rows[1].g))) == 4326

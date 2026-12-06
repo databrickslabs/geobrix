@@ -79,8 +79,12 @@ def test_sql_builders():
     assert _sql.as_binary("`g`") == "st_asbinary(`g`)"
     assert _sql.cast("`g`", "GEOGRAPHY(4326)") == "CAST(`g` AS GEOGRAPHY(4326))"
     assert _sql.bbox_struct("`g`") == (
-        "named_struct('xmin', st_xmin(`g`), 'ymin', st_ymin(`g`), 'xmax', st_xmax(`g`), 'ymax', st_ymax(`g`))"
+        "IF(st_xmin(`g`) IS NULL, NULL, named_struct('xmin', CAST(st_xmin(`g`) AS DOUBLE), "
+        "'ymin', CAST(st_ymin(`g`) AS DOUBLE), 'xmax', CAST(st_xmax(`g`) AS DOUBLE), "
+        "'ymax', CAST(st_ymax(`g`) AS DOUBLE)))"
     )
+    assert _sql.bbox_struct("`g`", [("it's", "xmin", "FLOAT"), ("zmin", None, "DOUBLE"), ("ymin", "ymin", "FLOAT"),
+                                    ("xmax", "xmax", "FLOAT"), ("ymax", "ymax", "FLOAT")], "`b`").count("it\\'s") == 1  # fmt: skip
     assert (
         _sql.wkb_type_code("w")
         == "CAST(conv(concat(hex(substring(w, 3, 1)), hex(substring(w, 2, 1))), 16, 10) AS INT)"
@@ -98,3 +102,235 @@ def test_validity_and_bounds_are_product_functions_only():
         hasattr(_udfs, n)
         for n in ("register_fallbacks", "bounds_of_wkb", "is_valid_wkb")
     )
+
+
+# ---- fix round 1: the batch bodies (GP-I) --------------------------------------------------------------------------
+def _arrow(values, type_):
+    import pyarrow as pa
+
+    return pa.array(values, type_)
+
+
+def _coord(z=False):
+    import pyarrow as pa
+
+    return pa.struct(
+        [("x", pa.float64()), ("y", pa.float64())]
+        + ([("z", pa.float64())] if z else [])
+    )
+
+
+def _nested(depth, z=False):
+    import pyarrow as pa
+
+    t = _coord(z)
+    for _ in range(depth):
+        t = pa.list_(t)
+    return t
+
+
+def _pt(x, y, z=None):
+    return {"x": x, "y": y} if z is None else {"x": x, "y": y, "z": z}
+
+
+_RING = [_pt(0.0, 0.0), _pt(4.0, 0.0), _pt(4.0, 4.0), _pt(0.0, 0.0)]
+_HOLE = [_pt(1.0, 1.0), _pt(2.0, 1.0), _pt(2.0, 2.0), _pt(1.0, 1.0)]
+_LINE = [_pt(0.0, 0.0), _pt(1.0, 1.0)]
+# encoding -> (list depth, values: a value, a NULL, an empty geometry, another value)
+_BATCHES = {
+    "point": (0, [_pt(1.0, 2.0), None, _pt(float("nan"), float("nan")), _pt(5.0, 6.0)]),
+    "linestring": (1, [_LINE, None, [], [_pt(2.0, 2.0), _pt(3.0, 4.0), _pt(5.0, 5.0)]]),
+    "polygon": (2, [[_RING, _HOLE], None, [], [_RING]]),
+    "multipoint": (1, [[_pt(0.0, 0.0), _pt(1.0, 1.0)], None, [], [_pt(2.0, 2.0)]]),
+    "multilinestring": (2, [[_LINE, _LINE], None, [], [_LINE]]),
+    "multipolygon": (3, [[[_RING, _HOLE], [_RING]], None, [], [[_RING]]]),
+}
+
+
+@pytest.mark.parametrize("encoding", list(_BATCHES))
+def test_geoarrow_batch_matches_the_row_function(encoding):
+    depth, values = _BATCHES[encoding]
+    out = _udfs.geoarrow_batch(encoding, _arrow(values, _nested(depth))).to_pylist()
+    assert len(out) == len(values)
+    for got, value in zip(out, values):
+        want = _udfs.geoarrow_to_wkb(encoding, value)
+        assert (got is None) == (want is None)
+        if want is not None:
+            assert got == want, (
+                encoding,
+                shapely.from_wkb(got).wkt,
+                shapely.from_wkb(want).wkt,
+            )
+
+
+def test_geoarrow_batch_keeps_z_and_refuses_m():
+    z = _arrow([_pt(1.0, 2.0, 3.0), None], _coord(z=True))
+    assert (
+        shapely.from_wkb(_udfs.geoarrow_batch("point", z).to_pylist()[0]).wkt
+        == "POINT Z (1 2 3)"
+    )
+    m = pytest.importorskip("pyarrow").struct([("x", _coord().field(0).type), ("y", _coord().field(1).type),
+                                               ("m", _coord().field(1).type)])  # fmt: skip
+    with pytest.raises(ValueError, match="M coordinates"):
+        _udfs.geoarrow_batch("point", _arrow([{"x": 1.0, "y": 2.0, "m": 5.0}], m))
+    with pytest.raises(ValueError, match="not one GeoParquet 1.1 defines"):
+        _udfs.geoarrow_batch("triangle", _arrow([None], _coord()))
+
+
+def test_geoarrow_batch_survives_a_sliced_array_and_a_ragged_empty_ring():
+    depth, values = _BATCHES["polygon"]
+    sliced = _arrow(values, _nested(depth)).slice(1, 3)
+    out = _udfs.geoarrow_batch("polygon", sliced).to_pylist()
+    assert out[0] is None and out[1] == _udfs.geoarrow_to_wkb("polygon", [])
+    odd = [[_RING, []], [_RING]]
+    got = _udfs.geoarrow_batch("polygon", _arrow(odd, _nested(2))).to_pylist()
+    assert got == [_udfs.geoarrow_to_wkb("polygon", v) for v in odd]
+
+
+def _wkbs(*wkts):
+    return [
+        (
+            None
+            if w is None
+            else shapely.to_wkb(shapely.from_wkt(w), flavor="iso", byte_order=1)
+        )
+        for w in wkts
+    ]
+
+
+def test_transform_batch_matches_the_row_function_and_keeps_nulls():
+    tr = pyproj.Transformer.from_crs("EPSG:4326", pyproj.CRS(LCC), always_xy=True)
+    x, y = tr.transform(-95.0, 39.0)
+    wkbs = _wkbs(f"POINT ({x} {y})", None, f"POINT Z ({x} {y} 7)", "POINT EMPTY",
+                 f"LINESTRING ({x} {y}, {x + 1000} {y + 1000})")  # fmt: skip
+    out = _udfs.transform_batch(
+        _arrow(wkbs, __import__("pyarrow").binary()), PJ_LCC, 4326
+    ).to_pylist()
+    assert out[1] is None
+    for got, w in zip(out, wkbs):
+        want = _udfs.transform_wkb(w, PJ_LCC, 4326)
+        assert (got is None) == (want is None)
+        if want is not None:
+            assert (
+                shapely.from_wkb(got).equals_exact(shapely.from_wkb(want), 1e-9)
+                or shapely.from_wkb(got).is_empty
+            )
+    assert shapely.has_z(shapely.from_wkb(out[2])) and not shapely.has_z(
+        shapely.from_wkb(out[0])
+    )
+
+
+def test_transform_refuses_m_with_a_fix():
+    import pyarrow as pa
+
+    for wkt in ("POINT M (530000 180000 5)", "POINT ZM (530000 180000 3 5)"):
+        with pytest.raises(ValueError, match=r"M coordinates.*Fix:"):
+            _udfs.transform_batch(pa.array(_wkbs(wkt), pa.binary()), "EPSG:27700", 4326)
+        with pytest.raises(ValueError, match=r"M coordinates.*Fix:"):
+            _udfs.transform_wkb(_wkbs(wkt)[0], "EPSG:27700", 4326)
+
+
+def test_transform_batch_builds_the_transformer_once_per_batch(monkeypatch):
+    import pyarrow as pa
+
+    from databricks.labs.gbx.core import crs as core_crs
+
+    real, calls = core_crs.get_transformer, []
+
+    def counting(src, dst):
+        calls.append((src, dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(core_crs, "get_transformer", counting)
+    batch = pa.array(
+        _wkbs("POINT (0 0)", None, "POINT (1 1)", "POINT (2 2)") * 50, pa.binary()
+    )
+    _udfs.transform_batch(batch, "EPSG:27700", 4326)
+    assert len(calls) == 1
+
+
+def test_batch_bodies_per_row_cost(capsys):
+    # A measurement, not an assertion on time (CI hosts differ): the row functions against the batch bodies.
+    import time
+
+    import numpy as np
+    import pyarrow as pa
+
+    n = 2000
+    rng = np.random.default_rng(1)
+    pts = shapely.points(rng.uniform(-1e5, 1e5, n), rng.uniform(-1e5, 1e5, n))
+    wkb = list(shapely.to_wkb(pts))
+    t = time.perf_counter()
+    rows = [_udfs.transform_wkb(w, PJ_LCC, 4326) for w in wkb]
+    row_us = (time.perf_counter() - t) / n * 1e6
+    t = time.perf_counter()
+    batch = _udfs.transform_batch(pa.array(wkb, pa.binary()), PJ_LCC, 4326).to_pylist()
+    batch_us = (time.perf_counter() - t) / n * 1e6
+    assert [
+        shapely.from_wkb(b).equals_exact(shapely.from_wkb(r), 1e-9)
+        for b, r in zip(batch, rows)
+    ] == [True] * n
+    values = [_pt(float(i), float(i)) for i in range(n)]
+    t = time.perf_counter()
+    [_udfs.geoarrow_to_wkb("point", v) for v in values]
+    ga_row_us = (time.perf_counter() - t) / n * 1e6
+    t = time.perf_counter()
+    _udfs.geoarrow_batch("point", _arrow(values, _coord()))
+    ga_batch_us = (time.perf_counter() - t) / n * 1e6
+    with capsys.disabled():
+        print(
+            f"\ntransform us/row: row {row_us:.1f}, batch {batch_us:.2f}; "
+            f"geoarrow point us/row: row {ga_row_us:.1f}, batch {ga_batch_us:.2f}"
+        )
+
+
+def test_registration_uses_arrow_udf_when_the_client_has_it(monkeypatch):
+    # pyspark 4.1+ (DBR 18+, Serverless) has arrow_udf; 4.0 (host, Docker) gets the pandas / row fallbacks
+    import pyspark.sql.functions as F
+
+    from databricks.labs.gbx import _transport
+
+    made, registered = [], {}
+
+    def fake_arrow_udf(fn, return_type):
+        made.append((fn, return_type))
+        return ("arrow_udf", fn)
+
+    class Reg:
+        def register(self, name, udf):
+            registered[name] = udf
+
+    class Spark:
+        udf = Reg()
+
+    monkeypatch.setattr(_transport, "has_arrow_udf", lambda: True)
+    monkeypatch.setattr(F, "arrow_udf", fake_arrow_udf, raising=False)
+    _udfs.register_geoarrow(Spark(), "polygon")
+    _udfs.register_transform(Spark(), "EPSG:27700", 4326)
+    assert len(made) == 2 and all(str(t) == "BinaryType()" for _, t in made)
+    assert set(registered) == {
+        "gbx__gpq_geoarrow_polygon",
+        _udfs.transform_name("EPSG:27700", 4326),
+    }
+    arr = __import__("pyarrow").array(
+        _wkbs("POINT (530000 180000)"), __import__("pyarrow").binary()
+    )
+    assert shapely.from_wkb(made[1][0](arr).to_pylist()[0]).x == pytest.approx(
+        -0.128, abs=0.01
+    )
+
+
+def test_the_pandas_fallback_runs_the_batch_body(spark):
+    # pyspark 4.0 has no arrow_udf: the transform runs as a pandas UDF over the same batch body, NULL-safe
+    wkb = _wkbs("POINT (530000 180000)", None, "POINT Z (530000 180000 9)")
+    df = spark.createDataFrame(
+        [(i, bytearray(w) if w else None) for i, w in enumerate(wkb)], "i int, g binary"
+    )
+    name = _udfs.register_transform(spark, "EPSG:27700", 4326)
+    df.createOrReplaceTempView("gp_in")
+    rows = {
+        r.i: r.t for r in spark.sql(f"SELECT i, {name}(g) AS t FROM gp_in").collect()
+    }
+    assert rows[1] is None
+    assert shapely.from_wkb(bytes(rows[0])).x == pytest.approx(-0.128, abs=0.01)
+    assert shapely.has_z(shapely.from_wkb(bytes(rows[2])))

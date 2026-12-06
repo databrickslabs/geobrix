@@ -384,7 +384,8 @@ def test_source_crs_makes_to_crs_possible(fixtures_dir):
             to_crs=4326,
         )
     )
-    assert same.to_crs is None
+    # to_crs equal to the column's own SRID is applied (spec 2.2: with to_crs there is no <g>_srid_proj) but moves nothing
+    assert same.to_crs.srid == 4326 and not same.transforms
 
 
 @pytest.mark.parametrize(

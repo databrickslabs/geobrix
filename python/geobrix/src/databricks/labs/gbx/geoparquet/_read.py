@@ -7,6 +7,7 @@ column operations run in two selects (design 4.5): the first builds each geometr
 the field metadata LAST, after every function (functions and CAST drop it).
 """
 
+import re
 import warnings
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -80,7 +81,38 @@ def _geometry_expr(col, q) -> Tuple[str, List[UdfNeed]]:
         base = _sql.geog_from_wkb(wkb, col.out_srid)
     else:
         base = _sql.geom_from_wkb(wkb, col.crs.srid)
-    return (_sql.transform(base, t.srid) if t is not None else base), needs
+    return (_sql.transform(base, t.srid) if col.transforms else base), needs
+
+
+_STRUCT_TYPE = re.compile(r"^\s*struct\s*<(.*)>\s*$", re.I | re.S)
+_STRUCT_FIELD = re.compile(r"^\s*`?((?:[^`:]|``)+)`?\s*:\s*([A-Za-z]+)\s*$")
+
+
+def _struct_fields(type_text: Optional[str]):
+    """(name, type) of each field of a flat ``STRUCT<...>`` type text, or None for any other shape."""
+    m = _STRUCT_TYPE.match(type_text or "")
+    if not m or "<" in m.group(1):
+        return None
+    out = []
+    for part in m.group(1).split(","):
+        f = _STRUCT_FIELD.match(part)
+        if not f:
+            return None
+        out.append((f.group(1).replace("``", "`"), f.group(2).upper()))
+    return out
+
+
+def _covering_expr(col, covering_name: str, plan: ReadPlan) -> str:
+    """The recomputed covering of ``col`` in the new CRS: the file's own sub-field names and types, so the column keeps
+    its schema. A covering whose type text or references GeoBrix cannot map gets the standard four DOUBLE fields.
+    """
+    roles = {sub: role for role, sub in col.covering_bbox}
+    declared = _struct_fields(dict(plan.fields).get(covering_name))
+    q = quote(covering_name)
+    if declared and len(roles) == 4 and set(roles) <= {n for n, _ in declared}:
+        fields = [(n, roles.get(n), t) for n, t in declared]
+        return _sql.bbox_struct(quote(col.name), fields, q)
+    return _sql.bbox_struct(quote(col.name))
 
 
 def column_ops(
@@ -106,11 +138,7 @@ def column_ops(
         cov = covering.get(name)
         if cov is not None:
             if not options.drop_bbox:
-                final = (
-                    _sql.bbox_struct(quote(cov.name))
-                    if cov.to_crs is not None
-                    else None
-                )
+                final = _covering_expr(cov, name, plan) if cov.transforms else None
                 outs.append(
                     OutputColumn(
                         name,
@@ -131,6 +159,15 @@ def _register(spark, need: UdfNeed) -> None:
         _udfs.register_transform(spark, need.src_text, need.dst_srid)
 
 
+def _passes_through(o: OutputColumn) -> bool:
+    return (
+        bool(o.metadata)
+        and o.literal is None
+        and o.final is None
+        and o.expr == quote(o.name)
+    )
+
+
 def apply_ops(spark, df, outputs, needs):
     """``df`` through the two selects of the column plan (works on a batch or a streaming DataFrame)."""
     from pyspark.sql import functions as F
@@ -140,6 +177,10 @@ def apply_ops(spark, df, outputs, needs):
     first = df.select(
         *[F.expr(o.expr).alias(o.name) for o in outputs if o.literal is None]
     )
+    # a pass-through column keeps the metadata it had; the geoparquet key is set over it
+    existing = {}
+    if any(_passes_through(o) for o in outputs):
+        existing = {f.name: f.metadata for f in first.schema.fields}
     final = []
     for o in outputs:
         if o.literal is not None:
@@ -148,14 +189,16 @@ def apply_ops(spark, df, outputs, needs):
             c = F.expr(o.final)
         else:
             c = F.col(quote(o.name))
-        final.append(
-            c.alias(o.name, metadata=o.metadata) if o.metadata else c.alias(o.name)
-        )
+        meta = o.metadata
+        if meta and _passes_through(o):
+            meta = {**existing.get(o.name, {}), **meta}
+        final.append(c.alias(o.name, metadata=meta) if meta else c.alias(o.name))
     return first.select(*final)
 
 
-def warn_for(plan: ReadPlan) -> None:
-    """A GeoParquetWarning per selected column that loads with SRID 0, and per spherical-only GEOGRAPHY load."""
+def warn_for(plan: ReadPlan, stacklevel: int = 2) -> None:
+    """A GeoParquetWarning per selected column that loads with SRID 0, and per spherical-only GEOGRAPHY load.
+    ``stacklevel`` counts from this function: 2 is its caller."""
     for c in plan.columns:
         if c.selected and c.crs.srid == 0 and not c.crs.identified and c.to_crs is None:
             shown = _short(c.crs.meta_crs) if c.crs.meta_crs else "unknown"
@@ -163,11 +206,11 @@ def warn_for(plan: ReadPlan) -> None:
                 f"column {c.name}: CRS {shown} loads as GEOMETRY(0); st_* functions see SRID 0. "
                 "Fix: pass source_crs, or to_crs when the CRS text is known",
                 GeoParquetWarning,
-                stacklevel=3,
+                stacklevel=stacklevel,
             )
     for f in plan.findings:
         if f.check == "geography" and f.severity == "warn":
-            warnings.warn(as_text(f), GeoParquetWarning, stacklevel=3)
+            warnings.warn(as_text(f), GeoParquetWarning, stacklevel=stacklevel)
 
 
 def read_planned(spark, plan: ReadPlan, options: ReadOptions):
@@ -176,7 +219,7 @@ def read_planned(spark, plan: ReadPlan, options: ReadOptions):
     return apply_ops(spark, df, *column_ops(plan, options))
 
 
-def _plan_for(spark, path, options, caps, cap_bytes) -> ReadPlan:
+def _plan_for(spark, path, options, caps, cap_bytes, stacklevel: int = 2) -> ReadPlan:
     from databricks.labs.gbx.geoparquet._caps import caps_for
 
     if cap_bytes is None:
@@ -187,12 +230,20 @@ def _plan_for(spark, path, options, caps, cap_bytes) -> ReadPlan:
         spark, path, options, caps=caps or caps_for(spark), cap_bytes=cap_bytes
     )
     raise_for(plan.findings)
-    warn_for(plan)
+    warn_for(plan, stacklevel + 1)
     return plan
 
 
-def read_batch(spark, path: str, options: ReadOptions, *, caps=None, cap_bytes=None):
-    """gbx_geoparquet_read with ``stream=False``."""
-    return read_planned(
-        spark, _plan_for(spark, path, options, caps, cap_bytes), options
-    )
+def read_batch(
+    spark,
+    path: str,
+    options: ReadOptions,
+    *,
+    caps=None,
+    cap_bytes=None,
+    stacklevel: int = 2,
+):
+    """gbx_geoparquet_read with ``stream=False``. ``stacklevel`` says where the warnings point: 2 is the caller of this
+    function (a public wrapper passes 3, so they point at its caller)."""
+    plan = _plan_for(spark, path, options, caps, cap_bytes, stacklevel + 1)
+    return read_planned(spark, plan, options)

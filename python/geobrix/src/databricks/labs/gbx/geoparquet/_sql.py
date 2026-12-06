@@ -40,10 +40,29 @@ def cast(e: str, type_text: str) -> str:
     return f"CAST({e} AS {type_text})"
 
 
-def bbox_struct(e: str) -> str:
-    """The covering struct ``{xmin, ymin, xmax, ymax}`` of the GEOMETRY expression ``e``."""
-    xmin, ymin, xmax, ymax = ST_BBOX
-    return f"named_struct('xmin', {xmin}({e}), 'ymin', {ymin}({e}), 'xmax', {xmax}({e}), 'ymax', {ymax}({e}))"
+_BBOX_ROLES = ("xmin", "ymin", "xmax", "ymax")
+_DEFAULT_BBOX = tuple((r, r, "DOUBLE") for r in _BBOX_ROLES)
+
+
+def _literal(text: str) -> str:
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def bbox_struct(e: str, fields=_DEFAULT_BBOX, source: str = "") -> str:
+    """The covering struct of the GEOMETRY expression ``e``, NULL for a NULL or empty geometry (as the file's own
+    covering is). ``fields`` are (sub-field name, role, type): the role is one of xmin, ymin, xmax, ymax, or None for a
+    sub-field the product has no function for (``zmin``), which keeps the value of the file's covering ``source``.
+    """
+    fn = dict(zip(_BBOX_ROLES, ST_BBOX))
+    parts = []
+    for name, role, type_text in fields:
+        value = f"{fn[role]}({e})" if role else f"{source}.{_quote(name)}"
+        parts.append(f"{_literal(name)}, CAST({value} AS {type_text})")
+    return f"IF({ST_BBOX[0]}({e}) IS NULL, NULL, named_struct({', '.join(parts)}))"
+
+
+def _quote(name: str) -> str:
+    return "`" + name.replace("`", "``") + "`"
 
 
 def wkb_type_code(wkb: str) -> str:

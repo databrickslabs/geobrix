@@ -57,8 +57,10 @@ FIXTURE_TRUTHS = {
 
 
 @pytest.fixture(autouse=True)
-def truths(tmp_path):
-    """Load the synthetic truths for each test and forget them after."""
+def truths(tmp_path, monkeypatch):
+    """Load the synthetic truths for each test and forget them after. The default truths path points at a file that
+    does not exist, so no test depends on whether the committed genie/truths.json is there."""
+    monkeypatch.setattr(rq, "TRUTHS_PATH", tmp_path / "no-such-truths.json")
     f = tmp_path / "truths.json"
     f.write_text(json.dumps(FIXTURE_TRUTHS))
     rq.load_truths(f)
@@ -915,3 +917,22 @@ def test_rejudge_passes_the_executed_flag_to_q4_only(tmp_path):
     out = rq.rejudge(src, tmp_path / "out.json")
     assert [r["correct"] for r in out] == [True, False, True]
     assert rq._extra("Q4", True) == {"executed": True} and rq._extra("Q3", True) == {}
+
+
+def test_a_default_load_with_no_truths_file_refuses(tmp_path):
+    rq.clear_truths()
+    with pytest.raises(rq.TruthsError, match="Fix: run genie/truths.py"):
+        rq.load_truths()  # the default path, which the fixture points at a missing file
+    assert not rq.GROUND_TRUTH
+
+
+def test_the_committed_truths_file_loads_with_the_five_questions():
+    committed = Path(rq.__file__).resolve().parent / "truths.json"
+    if not committed.is_file():
+        pytest.skip("genie/truths.json has not been written yet (run genie/truths.py)")
+    data = json.loads(committed.read_text())
+    assert data["gate_version"] == rq.GATE_VERSION == 3
+    assert {"q1", "q2", "q3", "q4", "q5n"} <= set(data)
+    rq.load_truths(committed)
+    assert rq.GROUND_TRUTH and rq.COVERAGE_TRUTH and rq.Q5N_TRUTH and rq.Q2_TRUTH and rq.Q4_TRUTH
+    assert rq.TRUTHS_META["generated"] == data["generated"]

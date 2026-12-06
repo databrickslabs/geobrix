@@ -32,8 +32,8 @@ truths.py runs as ONE spark_python_task on a classic job cluster, through the no
 
 (add `--catalog,<c>,--schema,<s>` to --python-args when config_nb sets other names). It needs `rasterio`, `shapely`,
 `pyproj` and `numpy`, which the GeoBrix env wheel brings. It prints `WARNING:` lines for a thin truth (fewer than 10
-flagged wells in q4; a q3 total more than 1% from notebook 01's printed totals) and It prints the JSON between two marker lines, so the
-output of the run (its `logs`) is enough: `python truths.py --extract RUN_LOG --out genie/truths.json` writes the
+flagged wells in q4; a q3 total more than 1% from notebook 01's printed totals). It prints the JSON between two marker
+lines, so the output of the run (its `logs`) is enough: `python truths.py --extract RUN_LOG --out genie/truths.json` writes the
 file from a saved log. Commit the file with the evidence it judged.
 
 The kernels (numpy and shapely only) take arrays and a `Grid`; the functions that open rasters are thin.

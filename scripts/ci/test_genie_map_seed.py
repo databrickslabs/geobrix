@@ -9,6 +9,7 @@ import json
 import shutil
 import subprocess
 import sys
+import types
 from types import SimpleNamespace as NS
 
 import pytest
@@ -103,12 +104,17 @@ def test_payload_matches_the_old_builder_apart_from_the_tables(seed, parsed):
     assert new == old
 
 
+def _fake_sdk(monkeypatch, factory):
+    """A stand-in `databricks.sdk` module (the seeder imports WorkspaceClient from it): no SDK install, no network."""
+    mod = types.ModuleType("databricks.sdk")
+    mod.WorkspaceClient = factory
+    monkeypatch.setitem(sys.modules, "databricks.sdk", mod)
+
+
 def test_apply_merges_into_the_existing_space_and_verifies(seed, monkeypatch, tmp_path, capsys):
     client = FakeClient(EXISTING)
-    import databricks.sdk
-
     seen = {}
-    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", lambda **kw: seen.update(kw) or client)
+    _fake_sdk(monkeypatch, lambda **kw: seen.update(kw) or client)
     rc = _run(seed, monkeypatch, ["--space-id", "sp1", "--warehouse-id", "wh1", "--profile", "prof"])
     assert rc == 0
     assert seen == {"profile": "prof"}
@@ -155,9 +161,7 @@ def test_a_dropped_patch_fails_verification_even_with_stale_blocks_of_the_same_c
         },
     }
     client = _lossy(FakeClient(stale))
-    import databricks.sdk
-
-    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", lambda **kw: client)
+    _fake_sdk(monkeypatch, lambda **kw: client)
     with pytest.raises(SystemExit) as e:
         _run(seed, monkeypatch, ["--space-id", "sp1", "--warehouse-id", "wh1", "--profile", "p"])
     msg = str(e.value)
@@ -165,10 +169,8 @@ def test_a_dropped_patch_fails_verification_even_with_stale_blocks_of_the_same_c
 
 
 def test_dry_run_with_profile_and_space_id_reads_once_and_prints_the_id_diff(seed, monkeypatch, capsys, parsed):
-    import databricks.sdk
-
     client = FakeClient(EXISTING)
-    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", lambda **kw: client)
+    _fake_sdk(monkeypatch, lambda **kw: client)
     assert _run(seed, monkeypatch, ["--dry-run", "--profile", "p", "--space-id", "sp1"]) == 0
     assert [c[0] for c in client.calls] == ["GET"]  # one read-only GET, no PATCH
     out = capsys.readouterr().out
@@ -211,12 +213,10 @@ def test_missing_sdk_exits_with_a_fix(seed, monkeypatch):
 
 
 def test_dry_run_prints_the_payload_and_makes_no_call(seed, monkeypatch, capsys, parsed):
-    import databricks.sdk
-
     def boom(**kw):
         raise AssertionError("dry-run must not build a client")
 
-    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", boom)
+    _fake_sdk(monkeypatch, boom)
     assert _run(seed, monkeypatch, ["--dry-run"]) == 0
     out = capsys.readouterr().out
     text, examples = parsed

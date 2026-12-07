@@ -172,6 +172,8 @@ def gbx_tiles_from_pmtiles(
 
     The archive's header gives the tile type and compression, and its metadata JSON (name, description, attribution,
     ``vector_layers``, ...) becomes the table's metadata. The zoom range and bounds are recomputed from the tiles.
+    Non-string archive metadata values other than ``vector_layers`` are stored as text (their JSON), and an archive key
+    the contract owns (for example ``version``) is not carried over.
     """
     from databricks.labs.gbx.tiles import _pmtiles
 

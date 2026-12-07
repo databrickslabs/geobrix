@@ -437,6 +437,7 @@ def _overwrite(
     NOT NULL schema and clustering, then set the new properties and unset the ``gbx.tiles.*`` ones this write does not
     set (a dropped name or description). Readers never see an empty table; a failed INSERT leaves the old rows. A
     failure between the INSERT and the property update leaves the previous zoom range and bounds until the next write.
+    A failure between the INSERT and the ALTER leaves correct data with its clustering cleared until the next write.
 
     Open-source Delta 4.0 clears the clustering columns on ``INSERT OVERWRITE``, so the key columns are set again with
     ``ALTER TABLE ... CLUSTER BY`` (a metadata-only commit; a no-op where the overwrite already kept them).

@@ -151,7 +151,15 @@ def from_pmtiles(spark, path: str, table: str, **write_options) -> str:
             f"archive {path} not found",
             "pass the path of one .pmtiles file",
         )
-    header, meta = _header_and_metadata(local)
+    try:
+        header, meta = _header_and_metadata(local)
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 - the pmtiles library raises several types for a bad or truncated file
+        raise _refuse(
+            f"{path} is not a PMTiles archive ({type(exc).__name__}: {exc})",
+            "pass one .pmtiles file written by a PMTiles writer",
+        ) from exc
     kwargs: Dict[str, Any] = {
         "tile_type": _enum_name(header.get("tile_type"), C.TILE_TYPES),
         "tile_compression": _enum_name(header.get("tile_compression"), C.COMPRESSIONS),

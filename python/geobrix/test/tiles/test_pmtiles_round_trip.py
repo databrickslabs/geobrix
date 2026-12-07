@@ -172,3 +172,96 @@ def test_from_pmtiles_refuses_a_folder_and_passes_write_options(spark, tmp_path)
     assert props["gbx.tiles.name"] == "n2" and props["gbx.tiles.extra"] == "e"
     spark.sql(f"DROP TABLE {a}")
     spark.sql(f"DROP TABLE {b}")
+
+
+def _header(path):
+    with open(path, "rb") as f:
+        return Reader(MmapSource(f)).header()
+
+
+def test_archive_header_has_the_tables_type_and_compression(spark, tmp_path):
+    from pmtiles.tile import Compression, TileType
+
+    t = "default.tt_rt_hdr"
+    gbx_tiles_write(spark.createDataFrame([(0, 0, 0, PNG)], SCHEMA), t)
+    path = gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "h.pmtiles"))
+    props = table_properties(spark, t)
+    h = _header(path)
+    assert h["tile_type"] is TileType.PNG and props["gbx.tiles.tile_type"] == "png"
+    assert h["tile_compression"] is Compression.NONE
+    assert props["gbx.tiles.tile_compression"] == "none"
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_archive_tiles_are_stored_in_tile_id_order(spark, tmp_path):
+    from databricks.labs.gbx.pmtiles._directory import _iter_entries, _read_header
+
+    t = "default.tt_rt_order"
+    z = 3
+    rows = [(z, x, y, PNG + bytes([x, y])) for x in (7, 0, 5, 2) for y in (6, 1)]
+    gbx_tiles_write(spark.createDataFrame(rows, SCHEMA), t)
+    path = gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "o.pmtiles"))
+    with open(path, "rb") as f:
+        raw = f.read()
+
+    def get(offset, length):
+        return raw[offset : offset + length]
+
+    h = _read_header(get)
+    entries = [e for _, e in _iter_entries(get, h, h["root_offset"], h["root_length"])]
+    assert len(entries) == len(rows)
+    ids = [e.tile_id for e in entries]
+    offsets = [e.offset for e in entries]
+    assert ids == sorted(ids) and offsets == sorted(offsets)
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_gzip_mvt_round_trip(spark, tmp_path):
+    import gzip
+
+    from pmtiles.tile import Compression
+
+    a, b = "default.tt_rt_gz_a", "default.tt_rt_gz_b"
+    rows = [
+        (0, 0, 0, gzip.compress(_mvt("pts", 1))),
+        (1, 1, 0, gzip.compress(_mvt("pts", 2, 20))),
+    ]
+    gbx_tiles_write(spark.createDataFrame(rows, SCHEMA), a)
+    assert table_properties(spark, a)["gbx.tiles.tile_compression"] == "gzip"
+    path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "gz.pmtiles"))
+    assert _header(path)["tile_compression"] is Compression.GZIP
+    gbx_tiles_from_pmtiles(spark, path, b)
+    assert _pairs(spark, a) == _pairs(spark, b)
+    props = table_properties(spark, b)
+    assert props["gbx.tiles.tile_compression"] == "gzip"
+    assert props["gbx.tiles.tile_type"] == "mvt"
+    spark.sql(f"DROP TABLE {a}")
+    spark.sql(f"DROP TABLE {b}")
+
+
+def test_non_string_archive_metadata_is_stored_as_text(spark, tmp_path):
+    a, b = "default.tt_rt_meta_a", "default.tt_rt_meta_b"
+    gbx_tiles_write(spark.createDataFrame([(0, 0, 0, PNG)], SCHEMA), a)
+    meta = {"name": "n", "scale": 3, "tags": ["a", "b"], "version": 7}
+    path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "m.pmtiles"), metadata=meta)
+    with open(path, "rb") as f:
+        assert Reader(MmapSource(f)).metadata()["scale"] == 3
+    gbx_tiles_from_pmtiles(spark, path, b)
+    props = table_properties(spark, b)
+    assert props["gbx.tiles.name"] == "n"
+    assert props["gbx.tiles.scale"] == "3"  # a number comes back as its JSON text
+    assert json.loads(props["gbx.tiles.tags"]) == ["a", "b"]  # a list as JSON text
+    # 'version' is the contract's own property, so the archive's value is not carried over
+    assert props["gbx.tiles.version"] == "1"
+    spark.sql(f"DROP TABLE {a}")
+    spark.sql(f"DROP TABLE {b}")
+
+
+@pytest.mark.parametrize("content", [b"not an archive at all", b"PMTiles\x03", b""])
+def test_from_pmtiles_refuses_a_non_archive_file(spark, tmp_path, content):
+    f = tmp_path / "bad.pmtiles"
+    f.write_bytes(content)
+    with pytest.raises(TileTableError, match="is not a PMTiles archive") as err:
+        gbx_tiles_from_pmtiles(spark, str(f), "default.tt_rt_never")
+    assert "Fix: pass one .pmtiles file written by a PMTiles writer" in str(err.value)
+    assert not spark.catalog.tableExists("default.tt_rt_never")

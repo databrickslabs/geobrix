@@ -2872,6 +2872,29 @@
         "python"
       ],
       "since": "0.4.0"
+    },
+    "_package_tiles": "--- tiles ---",
+    "gbx_tile_id": {
+      "examples": "Examples:\n      > SELECT gbx_tile_id(14, 8185, 5449) AS tile_id;",
+      "usage_args": "z, x, y",
+      "description": "Return the PMTiles tile id of an XYZ tile.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
+    "gbx_tile_zxy": {
+      "examples": "Examples:\n      > SELECT gbx_tile_zxy(129743575) AS zxy;",
+      "usage_args": "tile_id",
+      "description": "Return the zoom, column and row of a PMTiles tile id.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
     }
   }
 }

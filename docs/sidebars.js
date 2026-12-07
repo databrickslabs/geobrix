@@ -240,6 +240,7 @@ const sidebars = {
           ],
         },
         { type: 'doc', id: 'api/pmtiles-functions', label: 'PMTiles' },
+        { type: 'doc', id: 'api/tiles-functions', label: 'Tiles' },
         { type: 'doc', id: 'api/general-functions', label: 'General' },
         { type: 'doc', id: 'api/geoparquet-functions', label: 'GeoParquet' },
         {

@@ -26,6 +26,7 @@ MODULE_FILES = {
         "gridx.h3",
         "vectorx",
         "pmtiles",
+        "tiles",
         "drivers",
     )
 }
@@ -54,6 +55,7 @@ SECTION_OF_PREFIX = {
     "h3": "gridx",
     "st": "vectorx",
     "pmtiles": "pmtiles",
+    "tile": "tiles",
     "drivers": "other",
 }
 BADGE_OF_PREFIX = {
@@ -64,6 +66,7 @@ BADGE_OF_PREFIX = {
     "h3": "GridX",
     "st": "VectorX",
     "pmtiles": "PMTiles",
+    "tile": "Tiles",
     "drivers": "General",
 }
 
@@ -740,7 +743,7 @@ def render_counts_md(man) -> str:
         label = BADGE_OF_PREFIX[n.split("_")[1]]
         count[label] = count.get(label, 0) + 1
     lines = []
-    for k in ("Functions", "RasterX", "GridX", "VectorX", "PMTiles", "General"):
+    for k in ("Functions", "RasterX", "GridX", "VectorX", "PMTiles", "Tiles", "General"):
         if k in count:
             slug, colour = (
                 ("functions", "2e7d32") if k == "Functions" else (k, "1565c0")

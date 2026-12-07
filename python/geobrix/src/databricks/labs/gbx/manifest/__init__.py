@@ -197,6 +197,7 @@ PACKAGE_OF_PREFIX = {
     "h3": "gridx.h3",
     "st": "vectorx",
     "pmtiles": "pmtiles",
+    "tile": "tiles",
     "drivers": "drivers",
 }
 # How the Python API reads a bare str for a parameter: a column name, or a literal (a CRS, a unit, a mode).

@@ -1299,4 +1299,14 @@ EXAMPLES = {
         "wrapx_east",
         "SELECT gbx_st_wrapx('POINT(190 10)', 180.0D, -360.0D) AS out",
     ),
+    "gbx_tile_id": (
+        "TILE_SCALAR",
+        "tile_id_z14",
+        "SELECT gbx_tile_id(14, 8185, 5449) AS out",
+    ),
+    "gbx_tile_zxy": (
+        "TILE_SCALAR",
+        "tile_zxy_z14",
+        "SELECT gbx_tile_zxy(129743575) AS out",
+    ),
 }

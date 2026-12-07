@@ -3664,6 +3664,7 @@ _REGISTRAR_MODULES = (
     "gridx.custom",
     "gridx.h3",
     "pmtiles",
+    "tiles",
     "pyrx",
     "pygx",
     "pyvx",
@@ -3672,7 +3673,7 @@ _REGISTRAR_MODULES = (
 
 @pytest.mark.parametrize("pkg", _REGISTRAR_MODULES)
 def test_removed_registrars_name_gbx_register(pkg):
-    """The 7 generated modules and the 3 light ones: ``.register`` raises the pointer to the one call, and any other
+    """The 8 generated modules and the 3 light ones: ``.register`` raises the pointer to the one call, and any other
     unknown attribute gets the plain AttributeError (so ``hasattr`` and ``getattr(..., default)`` keep working).
     """
     import importlib

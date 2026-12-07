@@ -1,0 +1,81 @@
+---
+sidebar_position: 10
+title: Tiles Function Reference
+---
+
+import FunctionExamples from '@site/src/components/FunctionExamples';
+import tilesSqlCode from '!!raw-loader!../../tests/python/api/tiles_functions_sql.py';
+import tilesPythonCode from '!!raw-loader!../../tests/python/api/tiles_functions_python.py';
+import Surfaces from '@site/src/components/Surfaces';
+
+# Tiles Function Reference
+
+The tile-id functions run on every compute. GeoBrix picks the implementation for the compute. See [Surfaces & Levels](./execution-tiers). Each function section shows the surfaces it runs on.
+
+A PMTiles tile id is one `BIGINT` that names an XYZ tile. Ids count up zoom by zoom, and inside a zoom they follow a Hilbert curve, so tiles that are close on the map get close ids. Use the id as the key of a tile table. The numbers match the [PMTiles v3](https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md) specification, up to zoom 31.
+
+:::note Import path
+`databricks.labs.gbx.tiles` (Python). Both functions stay exact for ids past 2^53, because the id never passes through a floating-point number.
+:::
+
+## Tile ids
+
+### tile_id
+
+{/* BEGIN GENERATED gbx_tile_id: edit manifest/functions.json, then run gbx:manifest:gen */}
+<Surfaces session uc python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_tile_id(z, x, y)` | `BIGINT` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_tile_id(z, x, y)` | `BIGINT` |
+| Python | `tiles.functions.tile_id(z, x, y)` | Column |
+
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `z` | `INT` | `INT` |  | Zoom level, 0 to 31. |
+| `x` | `INT` | `INT` |  | Tile column, 0 to 2^z - 1 (XYZ, from the west). |
+| `y` | `INT` | `INT` |  | Tile row, 0 to 2^z - 1 (XYZ, from the north). |
+{/* END GENERATED gbx_tile_id */}
+
+Convert an XYZ tile to its PMTiles tile id. Row 0 is the northernmost row, as in web maps.
+
+**Returns:**
+- The tile id as a `BIGINT`, or NULL when an argument is NULL, the zoom is above 31, or the column or row is outside the zoom
+
+<FunctionExamples
+  name="tile_id"
+  sql={tilesSqlCode}        sqlSource="docs/tests/python/api/tiles_functions_sql.py"
+  python={tilesPythonCode}  pythonSource="docs/tests/python/api/tiles_functions_python.py"
+  testFile="docs/tests/python/api/test_tiles_functions.py"
+/>
+
+---
+
+### tile_zxy
+
+{/* BEGIN GENERATED gbx_tile_zxy: edit manifest/functions.json, then run gbx:manifest:gen */}
+<Surfaces session uc python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_tile_zxy(tile_id)` | `struct<z:int,x:int,y:int>` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_tile_zxy(tile_id)` | `struct<z:int,x:int,y:int>` |
+| Python | `tiles.functions.tile_zxy(tile_id)` | Column |
+
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `tile_id` | `BIGINT` | `BIGINT` |  | A PMTiles tile id. |
+{/* END GENERATED gbx_tile_zxy */}
+
+Convert a PMTiles tile id to its zoom, column and row. It is the inverse of `gbx_tile_id`.
+
+**Returns:**
+- A `STRUCT<z: INT, x: INT, y: INT>`, or NULL when the id is NULL, negative, or past the last tile of zoom 31
+
+<FunctionExamples
+  name="tile_zxy"
+  sql={tilesSqlCode}        sqlSource="docs/tests/python/api/tiles_functions_sql.py"
+  python={tilesPythonCode}  pythonSource="docs/tests/python/api/tiles_functions_python.py"
+  testFile="docs/tests/python/api/test_tiles_functions.py"
+/>

@@ -73,3 +73,32 @@ def test_scalar_forms():
         and H.tile_zxy(-1) is None
         and H.tile_zxy(H.LEVEL_START[32]) is None
     )
+
+
+def test_max_valid_id_matches_pmtiles():
+    top = int(H.LEVEL_START[32]) - 1
+    assert H.tile_zxy(top) == tileid_to_zxy(top)
+    assert H.tile_id(*tileid_to_zxy(top)) == top
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [1 << 70, -(1 << 70), float("nan"), float("inf"), 1.5, "7", b"7", object(), [1]],
+)
+def test_scalar_forms_return_none_for_an_unusable_value(bad):
+    assert H.tile_id(bad, 0, 0) is None
+    assert H.tile_id(3, bad, 0) is None
+    assert H.tile_id(3, 0, bad) is None
+    assert H.tile_zxy(bad) is None
+
+
+def test_scalar_forms_take_integral_floats_and_numpy_ints():
+    assert H.tile_id(3.0, 1.0, 2.0) == zxy_to_tileid(3, 1, 2)
+    assert H.tile_id(np.int32(3), np.int64(1), 2) == zxy_to_tileid(3, 1, 2)
+    assert H.tile_zxy(float(zxy_to_tileid(3, 1, 2))) == (3, 1, 2)
+
+
+def test_oracle_row_value_is_the_pmtiles_id():
+    from databricks.labs.gbx.bench.oracle_tables import tiles
+
+    assert tiles.Z14_ID == zxy_to_tileid(*tiles.Z14)

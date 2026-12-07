@@ -1,7 +1,7 @@
 ---
 title: New in 0.6.1
 sidebar_label: New
-description: What GeoBrix 0.6.1 adds — a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
+description: What GeoBrix 0.6.1 adds — tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
 ---
 
 # New in 0.6.1
@@ -49,6 +49,14 @@ GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions, grid helpers f
 
 - **`gbx.uc.genie_surface` writes Genie-ready table functions over a FILE raster table.**
   - See [Generate a Genie surface](../../api/uc-functions.mdx#genie-surface).
+
+## Tile ids {#tile-ids}
+
+- **[`gbx_tile_id`](../../api/tiles-functions.mdx#tile_id) returns the PMTiles tile id of an XYZ tile.**
+  - The id is a `BIGINT` that matches the PMTiles v3 specification up to zoom 31.
+  - It is NULL for a NULL or out-of-range argument.
+- **[`gbx_tile_zxy`](../../api/tiles-functions.mdx#tile_zxy) returns the zoom, column and row of a tile id.**
+  - Both functions stay exact for ids past 2^53. They run in SQL, in Python and in Unity Catalog.
 
 ## Sample-data downloaders {#downloaders}
 

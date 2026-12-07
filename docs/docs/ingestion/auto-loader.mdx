@@ -307,7 +307,8 @@ always reads this way.
 ## GeoParquet folders {#geoparquet-folders}
 
 `gbx_geoparquet_read(spark, path, stream=True)` returns an Auto Loader stream of a GeoParquet folder, with the same
-`GEOMETRY` columns as a batch read. It runs in a job. A Lakeflow pipeline table that returns the stream is not tested.
+`GEOMETRY` columns as a batch read. It runs in a job, and a Lakeflow pipeline table can return it. The pipeline
+table keeps the `GEOMETRY` type and its SRID.
 The example passes `drop_crs_col=True`. The table then keeps the SRID in the column type and the CRS in the field
 metadata.
 

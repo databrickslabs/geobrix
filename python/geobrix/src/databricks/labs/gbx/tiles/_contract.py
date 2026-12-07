@@ -1,0 +1,312 @@
+"""The tile-table contract: write options, frame checks, table properties and TileJSON.
+
+Pure Python plus ``StructType``: no Spark session is needed to use anything here. A tile table is a Delta table of
+``[tileset] [time] tile_id, z, x, y, tile`` whose ``gbx.tiles.*`` table properties describe the tiles it holds.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from pyspark.sql.types import (
+    BinaryType,
+    ByteType,
+    IntegerType,
+    LongType,
+    ShortType,
+    StructType,
+)
+
+from databricks.labs.gbx.tiles.errors import TileTableError
+
+PROP = "gbx.tiles."
+VERSION = "1"
+TILE_TYPES = ("mvt", "png", "jpeg", "webp", "avif")
+COMPRESSIONS = ("none", "gzip", "brotli", "zstd")
+PAYLOAD_NAMES = ("tile", "bytes", "data", "payload")
+MODES = ("overwrite", "append")
+
+#: Output column names the writer owns; time / tileset columns may not reuse them.
+RESERVED = ("tile_id", "z", "x", "y", "tile")
+_INTEGRAL = (IntegerType, LongType, ShortType, ByteType)
+#: Property names the contract itself writes under ``gbx.tiles.``; table metadata may not reuse them.
+_OWN_KEYS = (
+    "version",
+    "tile_type",
+    "tile_compression",
+    "minzoom",
+    "maxzoom",
+    "bounds",
+    "center",
+    "time_col",
+    "tileset_col",
+)
+
+
+def _refuse(what: str, fix: str) -> TileTableError:
+    return TileTableError(f"{what}. Fix: {fix}")
+
+
+def _one_of(name: str, value: str, allowed: Tuple[str, ...]) -> None:
+    if value not in allowed:
+        raise _refuse(
+            f"{name} '{value}' is not supported", f"use one of {', '.join(allowed)}"
+        )
+
+
+def _check_metadata_keys(metadata: Mapping[str, Any]) -> None:
+    for key in metadata:
+        if key in _OWN_KEYS:
+            raise _refuse(
+                f"metadata key '{key}' is reserved for the tile-table contract",
+                f"rename it; reserved keys are {', '.join(_OWN_KEYS)}",
+            )
+
+
+@dataclass(frozen=True)
+class WriteOptions:
+    """The options of gbx_tiles_write."""
+
+    mode: str = "overwrite"
+    time_col: Optional[str] = None
+    tile_type: Optional[str] = None
+    tile_compression: Optional[str] = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    tileset_col: Optional[str] = None
+    payload_col: Optional[str] = None
+
+    def validate(self) -> "WriteOptions":
+        _one_of("mode", self.mode, MODES)
+        if self.tile_type is not None:
+            _one_of("tile_type", self.tile_type, TILE_TYPES)
+        if self.tile_compression is not None:
+            _one_of("tile_compression", self.tile_compression, COMPRESSIONS)
+        _check_metadata_keys(self.metadata)
+        return self
+
+
+@dataclass(frozen=True)
+class Columns:
+    """The frame columns a tile write reads, by their names in the frame."""
+
+    payload: str
+    z: str
+    x: str
+    y: str
+    time: Optional[str] = None
+    tileset: Optional[str] = None
+
+
+def _describe(schema: StructType) -> str:
+    return ", ".join(f"{f.name}:{f.dataType.simpleString()}" for f in schema.fields)
+
+
+def _find(schema: StructType, name: str) -> Optional[str]:
+    """The frame's spelling of ``name`` (Spark column names are case-insensitive), or None."""
+    for f in schema.fields:
+        if f.name == name:
+            return f.name
+    for f in schema.fields:
+        if f.name.lower() == name.lower():
+            return f.name
+    return None
+
+
+def _integral(schema: StructType, name: str) -> str:
+    found = _find(schema, name)
+    dtype = None if found is None else schema[found].dataType
+    if found is None or not isinstance(dtype, _INTEGRAL):
+        raise _refuse(
+            f"tile table frame has no integral '{name}' column (found: {_describe(schema)})",
+            "pass a frame with z, x and y INT columns, as gbx_rst_xyzpyramid and gbx_st_asmvt_pyramid return",
+        )
+    return found
+
+
+def _named(schema: StructType, option: str, name: Optional[str]) -> Optional[str]:
+    if name is None:
+        return None
+    found = _find(schema, name)
+    if found is None:
+        raise _refuse(
+            f"{option} '{name}' is not a column of the frame (found: {_describe(schema)})",
+            f"set {option} to one of the frame's columns, or leave it unset",
+        )
+    if found.lower() in RESERVED:
+        raise _refuse(
+            f"{option} '{name}' collides with a column the tile table writes ({', '.join(RESERVED)})",
+            "rename the column before the write, for example with withColumnRenamed",
+        )
+    return found
+
+
+def _payload(schema: StructType, name: Optional[str]) -> str:
+    binaries = [f.name for f in schema.fields if isinstance(f.dataType, BinaryType)]
+    if name is not None:
+        found = _find(schema, name)
+        if found is None or found not in binaries:
+            raise _refuse(
+                f"payload_col '{name}' is not a BINARY column of the frame (found: {_describe(schema)})",
+                "set payload_col to the BINARY column that holds the tile bytes",
+            )
+        return found
+    if not binaries:
+        raise _refuse(
+            f"tile table frame has no binary tile column (found: {_describe(schema)})",
+            "pass a frame with a BINARY column of tile bytes, named tile, bytes, data or payload",
+        )
+    for preferred in PAYLOAD_NAMES:
+        hit = [b for b in binaries if b.lower() == preferred]
+        if hit:
+            return hit[0]
+    if len(binaries) == 1:
+        return binaries[0]
+    raise _refuse(
+        f"tile table frame has several binary columns and none named {', '.join(PAYLOAD_NAMES)} ({', '.join(binaries)})",
+        "pass payload_col to name the column that holds the tile bytes",
+    )
+
+
+def resolve_columns(schema: StructType, opts: WriteOptions) -> Columns:
+    """Check ``schema`` against the tile-table contract and name the columns the write reads."""
+    z, x, y = (_integral(schema, n) for n in ("z", "x", "y"))
+    time = _named(schema, "time_col", opts.time_col)
+    tileset = _named(schema, "tileset_col", opts.tileset_col)
+    if time is not None and time == tileset:
+        raise _refuse(
+            f"time_col and tileset_col are both '{time}'",
+            "name two different columns, or leave one unset",
+        )
+    return Columns(
+        payload=_payload(schema, opts.payload_col),
+        z=z,
+        x=x,
+        y=y,
+        time=time,
+        tileset=tileset,
+    )
+
+
+def key_columns(cols: Columns) -> List[str]:
+    """The output key columns, in order: ``[tileset] [time] tile_id``."""
+    return [c for c in (cols.tileset, cols.time) if c is not None] + ["tile_id"]
+
+
+def _dump(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
+
+
+def properties(
+    *,
+    tile_type: Optional[str],
+    tile_compression: Optional[str],
+    minzoom: int,
+    maxzoom: int,
+    bounds: Tuple[float, float, float, float],
+    center: Optional[Tuple[float, float, int]],
+    metadata: Mapping[str, Any],
+    time_col: Optional[str],
+    tileset_col: Optional[str],
+) -> Dict[str, str]:
+    """The table properties of a tile table; every value is a string."""
+    _check_metadata_keys(metadata)
+    out: Dict[str, str] = {
+        "delta.enableChangeDataFeed": "true",
+        PROP + "version": VERSION,
+    }
+    if tile_type is not None:
+        out[PROP + "tile_type"] = tile_type
+    if tile_compression is not None:
+        out[PROP + "tile_compression"] = tile_compression
+    out[PROP + "minzoom"] = str(int(minzoom))
+    out[PROP + "maxzoom"] = str(int(maxzoom))
+    out[PROP + "bounds"] = _dump([float(b) for b in bounds])
+    if center is not None:
+        out[PROP + "center"] = _dump(list(center))
+    if time_col is not None:
+        out[PROP + "time_col"] = time_col
+    if tileset_col is not None:
+        out[PROP + "tileset_col"] = tileset_col
+    for key, value in metadata.items():
+        out[PROP + key] = _dump(value)
+    return out
+
+
+def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
+    """The inverse of :func:`properties`; refuses a table that is not a GeoBrix tile table."""
+    if PROP + "version" not in props:
+        raise _refuse(
+            "the table is not a GeoBrix tile table (no gbx.tiles.version property)",
+            "write it with gbx_tiles_write",
+        )
+
+    def get(name: str) -> Optional[str]:
+        return props.get(PROP + name)
+
+    def num(name: str) -> Optional[int]:
+        v = get(name)
+        return None if v is None else int(v)
+
+    def arr(name: str) -> Optional[list]:
+        v = get(name)
+        return None if v is None else json.loads(v)
+
+    metadata: Dict[str, Any] = {}
+    for key, value in props.items():
+        if key.startswith(PROP) and key[len(PROP) :] not in _OWN_KEYS:
+            name = key[len(PROP) :]
+            metadata[name] = json.loads(value) if name == "vector_layers" else value
+    return {
+        "version": get("version"),
+        "tile_type": get("tile_type"),
+        "tile_compression": get("tile_compression"),
+        "minzoom": num("minzoom"),
+        "maxzoom": num("maxzoom"),
+        "bounds": arr("bounds"),
+        "center": arr("center"),
+        "time_col": get("time_col"),
+        "tileset_col": get("tileset_col"),
+        "metadata": metadata,
+    }
+
+
+def tilejson(props: Mapping[str, str], tiles_url: Optional[str]) -> Dict[str, Any]:
+    """The TileJSON 3.0.0 document of a tile table; ``vector_layers`` only for MVT."""
+    info = read_properties(props)
+    meta = info["metadata"]
+    doc: Dict[str, Any] = {
+        "tilejson": "3.0.0",
+        "tiles": [tiles_url] if tiles_url else [],
+    }
+    for key in ("name", "description", "attribution"):
+        if key in meta:
+            doc[key] = meta[key]
+    doc["scheme"] = "xyz"
+    for key in ("minzoom", "maxzoom"):
+        if info[key] is not None:
+            doc[key] = info[key]
+    if info["bounds"] is not None:
+        doc["bounds"] = [float(b) for b in info["bounds"]]
+    if info["center"] is not None:
+        doc["center"] = info["center"]
+    if info["tile_type"] == "mvt" and "vector_layers" in meta:
+        doc["vector_layers"] = meta["vector_layers"]
+    return doc
+
+
+def bounds_of(
+    z: int, xmin: int, xmax: int, ymin: int, ymax: int
+) -> Tuple[float, float, float, float]:
+    """The ``(west, south, east, north)`` degrees covered by the tiles ``xmin..xmax`` x ``ymin..ymax`` at zoom ``z``.
+
+    Uses ``SlippyGrid.tile_bbox``, which returns lon/lat degrees: the west and south edges come from the corner tile
+    ``(xmin, ymax)`` and the east and north edges from ``(xmax, ymin)`` (tile y grows southward).
+    """
+    from databricks.labs.gbx.ds.tiles.grid import SlippyGrid
+
+    grid = SlippyGrid()
+    west, south, _, _ = grid.tile_bbox(z, xmin, ymax)
+    _, _, east, north = grid.tile_bbox(z, xmax, ymin)
+    return (west, south, east, north)

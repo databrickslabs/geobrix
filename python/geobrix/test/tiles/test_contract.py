@@ -1,0 +1,252 @@
+"""The tile-table contract: frame checks, options, properties, TileJSON and bounds. No Spark session needed."""
+
+import math
+
+import pytest
+from pyspark.sql.types import (
+    BinaryType,
+    ByteType,
+    DoubleType,
+    IntegerType,
+    LongType,
+    ShortType,
+    StringType,
+    StructField,
+    StructType,
+)
+
+from databricks.labs.gbx.tiles import _contract as C
+from databricks.labs.gbx.tiles.errors import TileTableError
+
+
+def _schema(*fields):
+    return StructType([StructField(n, t) for n, t in fields])
+
+
+ZXY = (("z", IntegerType()), ("x", IntegerType()), ("y", IntegerType()))
+
+
+def test_finds_the_generators_bytes_column():
+    cols = C.resolve_columns(_schema(*ZXY, ("bytes", BinaryType())), C.WriteOptions())
+    assert cols.payload == "bytes"
+
+
+def test_bigint_zxy_accepted_double_refused():
+    C.resolve_columns(
+        _schema(
+            ("z", LongType()),
+            ("x", LongType()),
+            ("y", LongType()),
+            ("tile", BinaryType()),
+        ),
+        C.WriteOptions(),
+    )
+    with pytest.raises(TileTableError, match="Fix:"):
+        C.resolve_columns(
+            _schema(("z", DoubleType()), ZXY[1], ZXY[2], ("tile", BinaryType())),
+            C.WriteOptions(),
+        )
+
+
+@pytest.mark.parametrize("t", [ShortType(), ByteType()])
+def test_small_integral_zxy_accepted(t):
+    C.resolve_columns(
+        _schema(("z", t), ("x", t), ("y", t), ("tile", BinaryType())), C.WriteOptions()
+    )
+
+
+@pytest.mark.parametrize(
+    "fields, opts, needle",
+    [
+        ((ZXY[0], ZXY[1], ("tile", BinaryType())), C.WriteOptions(), "y"),
+        ((*ZXY,), C.WriteOptions(), "binary"),
+        (
+            (*ZXY, ("a", BinaryType()), ("b", BinaryType())),
+            C.WriteOptions(),
+            "payload_col",
+        ),
+        ((*ZXY, ("tile", BinaryType())), C.WriteOptions(time_col="day"), "day"),
+        ((*ZXY, ("tile", BinaryType())), C.WriteOptions(tileset_col="ts"), "ts"),
+        ((*ZXY, ("tile", BinaryType())), C.WriteOptions(payload_col="nope"), "nope"),
+        (
+            (*ZXY, ("tile", BinaryType()), ("s", StringType())),
+            C.WriteOptions(payload_col="s"),
+            "BINARY",
+        ),
+        (
+            (*ZXY, ("tile", BinaryType()), ("day", StringType())),
+            C.WriteOptions(time_col="z"),
+            "collides",
+        ),
+        (
+            (*ZXY, ("tile", BinaryType()), ("day", StringType())),
+            C.WriteOptions(time_col="day", tileset_col="day"),
+            "both",
+        ),
+    ],
+)
+def test_refusals(fields, opts, needle):
+    with pytest.raises(TileTableError, match=needle) as err:
+        C.resolve_columns(_schema(*fields), opts)
+    assert "Fix:" in str(err.value)
+
+
+def test_payload_prefers_known_name_then_single_binary():
+    cols = C.resolve_columns(
+        _schema(*ZXY, ("other", BinaryType()), ("data", BinaryType())), C.WriteOptions()
+    )
+    assert cols.payload == "data"
+    cols = C.resolve_columns(_schema(*ZXY, ("weird", BinaryType())), C.WriteOptions())
+    assert cols.payload == "weird"
+    cols = C.resolve_columns(
+        _schema(*ZXY, ("a", BinaryType()), ("b", BinaryType())),
+        C.WriteOptions(payload_col="b"),
+    )
+    assert cols.payload == "b"
+
+
+def test_options_validate():
+    for bad in (
+        C.WriteOptions(mode="upsert"),
+        C.WriteOptions(tile_type="gif"),
+        C.WriteOptions(tile_compression="lz4"),
+        C.WriteOptions(metadata={"version": "9"}),
+    ):
+        with pytest.raises(TileTableError, match="Fix:"):
+            bad.validate()
+    C.WriteOptions(
+        mode="append", tile_type="png", tile_compression="none", metadata={"name": "n"}
+    ).validate()
+
+
+def test_options_defaults_do_not_share_metadata():
+    assert (
+        C.WriteOptions().metadata == {}
+        and C.WriteOptions().metadata is not C.WriteOptions().metadata
+    )
+
+
+def test_key_columns_order():
+    cols = C.resolve_columns(
+        _schema(
+            *ZXY, ("tile", BinaryType()), ("day", StringType()), ("ts", StringType())
+        ),
+        C.WriteOptions(time_col="day", tileset_col="ts"),
+    )
+    assert C.key_columns(cols) == ["ts", "day", "tile_id"]
+    plain = C.resolve_columns(_schema(*ZXY, ("tile", BinaryType())), C.WriteOptions())
+    assert C.key_columns(plain) == ["tile_id"]
+
+
+def test_properties_round_trip_and_tilejson():
+    props = C.properties(
+        tile_type="mvt",
+        tile_compression="gzip",
+        minzoom=0,
+        maxzoom=14,
+        bounds=(-1.0, 50.0, 1.0, 52.0),
+        center=(0.0, 51.0, 7),
+        metadata={"name": "roads", "vector_layers": [{"id": "roads", "fields": {}}]},
+        time_col=None,
+        tileset_col=None,
+    )
+    assert (
+        props["gbx.tiles.version"] == "1"
+        and props["delta.enableChangeDataFeed"] == "true"
+    )
+    assert all(isinstance(v, str) for v in props.values())
+    back = C.read_properties(props)
+    assert back["maxzoom"] == 14 and back["tile_type"] == "mvt"
+    assert back["bounds"] == [-1.0, 50.0, 1.0, 52.0] and back["center"] == [
+        0.0,
+        51.0,
+        7,
+    ]
+    assert (
+        back["time_col"] is None
+        and back["metadata"]["vector_layers"][0]["id"] == "roads"
+    )
+    tj = C.tilejson(props, "https://example.com/{z}/{x}/{y}.mvt")
+    assert (
+        tj["tilejson"] == "3.0.0"
+        and tj["scheme"] == "xyz"
+        and tj["vector_layers"][0]["id"] == "roads"
+    )
+    assert tj["bounds"] == [-1.0, 50.0, 1.0, 52.0] and tj["tiles"] == [
+        "https://example.com/{z}/{x}/{y}.mvt"
+    ]
+    assert (
+        tj["name"] == "roads"
+        and tj["minzoom"] == 0
+        and tj["maxzoom"] == 14
+        and tj["center"] == [0.0, 51.0, 7]
+    )
+
+
+def test_raster_tilejson_has_no_vector_layers_and_empty_tiles():
+    props = C.properties(
+        tile_type="png",
+        tile_compression="none",
+        minzoom=2,
+        maxzoom=5,
+        bounds=(0.0, 0.0, 10.0, 10.0),
+        center=None,
+        metadata={"vector_layers": [{"id": "x"}], "attribution": "(c) me"},
+        time_col="day",
+        tileset_col="ts",
+    )
+    back = C.read_properties(props)
+    assert (
+        back["time_col"] == "day"
+        and back["tileset_col"] == "ts"
+        and back["center"] is None
+    )
+    tj = C.tilejson(props, None)
+    assert (
+        tj["tiles"] == []
+        and "vector_layers" not in tj
+        and tj["attribution"] == "(c) me"
+        and "center" not in tj
+    )
+
+
+def test_properties_refuse_reserved_metadata_key():
+    with pytest.raises(TileTableError, match="Fix:"):
+        C.properties(
+            tile_type=None,
+            tile_compression=None,
+            minzoom=0,
+            maxzoom=0,
+            bounds=(0.0, 0.0, 0.0, 0.0),
+            center=None,
+            metadata={"maxzoom": "3"},
+            time_col=None,
+            tileset_col=None,
+        )
+
+
+def test_read_properties_refuses_a_plain_table():
+    with pytest.raises(TileTableError, match="gbx_tiles_write"):
+        C.read_properties({"delta.minReaderVersion": "3"})
+
+
+def _lat(y, n):
+    return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / n))))
+
+
+def test_bounds_of_world_at_z0():
+    w, s, e, n = C.bounds_of(0, 0, 0, 0, 0)
+    assert (w, e) == (-180.0, 180.0)
+    assert abs(s + 85.0511287798) < 1e-6 and abs(n - 85.0511287798) < 1e-6
+
+
+def test_bounds_of_one_z2_tile_matches_the_standard_formula():
+    w, s, e, n = C.bounds_of(2, 3, 3, 1, 1)
+    assert (w, e) == (90.0, 180.0)
+    assert abs(n - _lat(1, 4)) < 1e-9 and abs(s - _lat(2, 4)) < 1e-9
+
+
+def test_bounds_of_a_range_spans_the_corner_tiles():
+    w, s, e, n = C.bounds_of(2, 1, 2, 1, 2)
+    assert (w, e) == (-90.0, 90.0)
+    assert abs(n - _lat(1, 4)) < 1e-9 and abs(s - _lat(3, 4)) < 1e-9

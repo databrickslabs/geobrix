@@ -121,6 +121,8 @@ SRIDs, with a Fix.
 - `stream=True` returns an [Auto Loader](../ingestion/auto-loader#geoparquet-folders) stream with the same columns.
   The example passes `drop_crs_col=True`, so the table has no `<g>_srid_proj` column. The SRID stays in the column
   type, and the CRS text stays in the field metadata.
+- On DBR 19.17 classic compute, a Delta table write of the reader's output can fail with `ST_DIFFERENT_SRID_VALUES`.
+  See [A write error on DBR 19.17](../formats/delta-lake#dbr-19-17-write-error) for the fixes.
 - The call plans the columns from the files present when you make it, so call it after the first file lands. A
   folder that already holds two CRSs is refused, as in a batch read.
 - A stream does not check the CRS of files that land after the plan. Such a file in another CRS gets the planned SRID

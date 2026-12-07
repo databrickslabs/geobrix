@@ -310,7 +310,7 @@ always reads this way.
 `GEOMETRY` columns as a batch read. It runs in a job, and a Lakeflow pipeline table can return it. The pipeline
 table keeps the `GEOMETRY` type and its SRID.
 The example passes `drop_crs_col=True`. The table then keeps the SRID in the column type and the CRS in the field
-metadata.
+metadata. It also avoids a [Delta write error on DBR 19.17](../formats/delta-lake#dbr-19-17-write-error).
 
 <CodeFromTest code={geoparquetRead} language="python" functionName="stream_folder"
   source="docs/tests-dbr/python/formats/geoparquet_read_examples.py"

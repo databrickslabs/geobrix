@@ -20,6 +20,17 @@ without the feature cannot read the table. To hand data to such a reader, export
 Delta keeps the minimum and maximum point of a `GEOMETRY` column in each file's statistics, on DBR 18, DBR 19 and
 Serverless environment 6. A `GEOGRAPHY` column gets a null count only. Cluster by a grid cell, as below.
 
+### A write error on DBR 19.17 {#dbr-19-17-write-error}
+
+On DBR 19.17 classic compute, a table write can fail in Delta's statistics with `ST_DIFFERENT_SRID_VALUES`. It can
+happen when the `GEOMETRY` column has NULL values, comes from a Parquet file and has a string column after it. A
+[`gbx_geoparquet_read`](../readers/geoparquet) output has that shape: `<g>_srid_proj` follows each geometry column.
+DBR 18 and Serverless write the same table. On DBR 19.17, use one of these:
+
+- Read with `drop_crs_col=True`. The table keeps the SRID in the column type and the CRS text in the field metadata.
+- Put the geometry columns last: `df.select(*[c for c in df.columns if c != "g"], "g")`.
+- Leave out the rows with a NULL geometry: `df.where("g IS NOT NULL")`.
+
 ## Cluster by a grid cell {#cluster-by-a-cell}
 
 A geometry column cannot be a `CLUSTER BY`, Z-order or partition column. Store a grid cell beside it and cluster by

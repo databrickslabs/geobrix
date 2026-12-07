@@ -35,6 +35,7 @@ SERVERLESS=false
 ENV_VERSION=6
 WHEEL=""
 WS_DIR=""
+RUN_NAME=""
 DRY_RUN=false
 
 # ============================================================================
@@ -63,6 +64,7 @@ ${BOLD}OPTIONS:${NC}
     --env-version N      Serverless environment version (default 6).
     --wheel VOLPATH      The geobrix env wheel on a Volume (for --new-cluster and --serverless).
     --ws-dir WSPATH      Workspace folder of the generated notebook (one per run when runs overlap).
+    --run-name LABEL     Label added to the job run's name (gbx-nb:gbx_dbr_docs_tests [LABEL]), to tell runs apart.
     --profile NAME       Databricks CLI profile for a Databricks run (required with it; never chosen for you)
     --timeout-min N      Time limit of the Databricks run in minutes (default: 60)
     --dry-run            Print the runner arguments (RUN_ARGS: ...) and exit 0; nothing runs.
@@ -153,6 +155,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --ws-dir)
             WS_DIR="$2"
+            shift 2
+            ;;
+        --run-name)
+            RUN_NAME="$2"
             shift 2
             ;;
         --dry-run)
@@ -257,6 +263,7 @@ PY
     fi
     [ -n "$WHEEL" ] && RUN_ARGS+=(--wheel "$WHEEL")
     [ -n "$WS_DIR" ] && RUN_ARGS+=(--ws-dir "$WS_DIR")
+    [ -n "$RUN_NAME" ] && RUN_ARGS+=(--run-name "$RUN_NAME")
     RUN_ARGS+=(--notebook "$NOTEBOOK" --profile "$PROFILE" --timeout-min "$TIMEOUT_MIN")
     if [ -n "$LOG_FILE" ]; then
         RUN_ARGS+=(--log "$LOG_FILE")

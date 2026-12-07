@@ -56,6 +56,11 @@ def test_new_cluster_with_a_runtime():
     assert "--ws-dir /Users/x/jobs/geobrix/gpq/dbr18" in line
 
 
+def test_run_name_is_passed_on():
+    line = _args(_run("--serverless", "--profile", "oauth-fe", "--run-name", "sl6 suite", "--dry-run"))
+    assert "--run-name sl6 suite" in line
+
+
 def test_new_cluster_default_runtime():
     assert "--new-cluster 19.x-scala2.13" in _args(_run("--new-cluster", "--profile", "oauth-fe", "--dry-run"))
 

@@ -29,6 +29,7 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--ws-dir WSPATH` – Workspace folder to import notebooks into.
   - Default: `/Users/<current-user>/jobs/geobrix/serverless-run/<launch id>`, a new folder for each launch.
   - Launches that share a folder overwrite each other's same-named notebooks. A run reads its notebook when it starts, so it can run the other launch's copy.
+- `--run-name LABEL` – Label added to each job run's name: `gbx-nb:<notebook> [LABEL]` (`gbx-jar:` / `gbx-py:` for a JAR or Python task). Use it to tell apart overlapping runs of one notebook in the Jobs UI.
 - `--keep-notebooks` – Do not record the imports for `gbx:workspace:sweep`.
   - By default each import stays 60 min after its run ends, or 24 h after a failure. Then the sweep removes it.
   - Each launch sweeps its own old imports first. Items in `--ws-dir` that the runner did not import stay.

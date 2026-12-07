@@ -51,6 +51,7 @@ gbx:test:python-dbr --serverless --wheel <env6 wheel> --profile oauth-fe --path 
 | `--env-version N` | Serverless environment version (default 6). |
 | `--wheel VOLPATH` | The geobrix env wheel on a Volume (for `--new-cluster` and `--serverless`). |
 | `--ws-dir WSPATH` | Workspace folder of the generated notebook (one per run when runs overlap). |
+| `--run-name LABEL` | Label added to the job run's name (`gbx-nb:gbx_dbr_docs_tests [LABEL]`), so overlapping runs can be told apart in the Jobs UI. |
 | `--profile NAME` | Databricks CLI profile for a Databricks run. Required with it. |
 | `--timeout-min N` | Time limit of the Databricks run in minutes (default 60). |
 | `--dry-run` | Print the runner arguments (`RUN_ARGS: ...`) and exit 0. Nothing runs. |

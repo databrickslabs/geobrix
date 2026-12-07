@@ -47,6 +47,8 @@ show_help() {
     echo -e "                        (default: /Users/<current-user>/jobs/geobrix/serverless-run/<launch id>, a new"
     echo -e "                        folder for each launch; launches that share a folder overwrite each other's"
     echo -e "                        same-named notebooks)"
+    echo -e "  ${GREEN}--run-name LABEL${NC}      Label added to each job run's name (gbx-nb:<notebook> [LABEL]), to tell"
+    echo -e "                        overlapping runs of one notebook apart in the Jobs UI."
     echo -e "  ${GREEN}--keep-notebooks${NC}      Do not record the imports for gbx:workspace:sweep. By default each stays 60 min"
     echo -e "                        after its run ends (24 h after a failure), then the sweep removes it."
     echo -e "  ${GREEN}--extras CSV${NC}          Geobrix extras whose deps to install (default: stac,vizx). With an"

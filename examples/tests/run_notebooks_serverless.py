@@ -701,6 +701,14 @@ def _accelerator_type(value: str):
 # Notebooks whose run succeeded but whose output harvest failed (reported at the end of the launch).
 HARVEST_FAILURES: list[str] = []
 
+# --run-name: a label added to each job run's name, so runs of one notebook can be told apart in the Jobs UI.
+RUN_LABEL: str | None = None
+
+
+def job_run_name(kind: str, task_key: str) -> str:
+    """The job run's name: ``gbx-<kind>:<task_key>``, then ``[<--run-name>]`` when one was given."""
+    return f"gbx-{kind}:{task_key}" + (f" [{RUN_LABEL}]" if RUN_LABEL else "")
+
 
 def run_one(
     w,
@@ -776,7 +784,7 @@ def run_one(
             where["libraries"] = _cluster_libraries(job_cluster)
         waiter = submit_once(
             w,
-            run_name=f"gbx-nb:{task_key}",
+            run_name=job_run_name("nb", task_key),
             timeout_seconds=timeout_min * 60,
             tasks=[
                 jobs.SubmitTask(
@@ -798,7 +806,7 @@ def run_one(
 
         waiter = submit_once(
             w,
-            run_name=f"gbx-nb:{task_key}",
+            run_name=job_run_name("nb", task_key),
             timeout_seconds=timeout_min * 60,
             environments=[
                 jobs.JobEnvironment(
@@ -940,7 +948,7 @@ def run_jar_task(
     print(f"\n=== SUBMIT (serverless JAR task): {main_class} {params} ===", flush=True)
     waiter = submit_once(
         w,
-        run_name=f"gbx-jar:{task_key}",
+        run_name=job_run_name("jar", task_key),
         timeout_seconds=timeout_min * 60,
         environments=[
             jobs.JobEnvironment(
@@ -1039,7 +1047,7 @@ def run_python_task(
     )
     waiter = submit_once(
         w,
-        run_name=f"gbx-py:{task_key}",
+        run_name=job_run_name("py", task_key),
         timeout_seconds=timeout_min * 60,
         tasks=[
             jobs.SubmitTask(
@@ -1244,6 +1252,12 @@ def main() -> int:
             "Default: /Users/<current-user>/jobs/geobrix/serverless-run/<launch id>, a new folder for each launch. "
             "Launches that share a folder overwrite each other's same-named notebooks"
         ),
+    )
+    parser.add_argument(
+        "--run-name",
+        metavar="LABEL",
+        default=None,
+        help="Label added to each job run's name (gbx-nb:<notebook> [LABEL]), to tell overlapping runs apart",
     )
     parser.add_argument(
         "--keep-notebooks",
@@ -1560,6 +1574,8 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    global RUN_LABEL
+    RUN_LABEL = args.run_name
 
     if not args.profile:
         parser.error("--profile is required (or DATABRICKS_CONFIG_PROFILE): no profile is picked for you")

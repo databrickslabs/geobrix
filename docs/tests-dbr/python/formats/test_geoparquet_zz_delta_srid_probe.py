@@ -136,6 +136,24 @@ def test_dbr19_delta_srid_probe(gpq, rec):
                 src.write.mode("append").insertInto(name)
 
             attempt(label, fill)
+
+        # 9-13: the round-1 failure came from a 1.1 file with a bbox covering (a struct column) next to the geometry
+        # (SRID 27700) and the CRS text: split the struct, the string and the field metadata apart.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cov = gbx_geoparquet_read(spark, gpq.fixtures + "/b_gpq11_projjson_27700_bbox.parquet")
+        outcome["9_columns"] = ", ".join(f"{f.name}:{f.dataType.simpleString()}" for f in cov.schema.fields)
+        attempt("9_covering_reader_as_is", lambda: cov.write.mode("overwrite").saveAsTable(table("9_covering_reader_as_is")))
+        attempt("10_covering_bbox_dropped",
+                lambda: cov.drop("bbox").write.mode("overwrite").saveAsTable(table("10_covering_bbox_dropped")))  # fmt: skip
+        attempt("11_covering_srid_proj_dropped",
+                lambda: cov.drop("g_srid_proj").write.mode("overwrite").saveAsTable(table("11_covering_srid_proj_dropped"))
+                if "g_srid_proj" in cov.columns else None)  # fmt: skip
+        bare = cov.select(*[F.col(c).alias(c, metadata={}) for c in cov.columns])
+        attempt("12_covering_all_metadata_stripped",
+                lambda: bare.write.mode("overwrite").saveAsTable(table("12_covering_all_metadata_stripped")))  # fmt: skip
+        tail = [c for c in cov.columns if c != "bbox"] + ["bbox"]
+        attempt("13_covering_struct_last", lambda: cov.select(*tail).write.mode("overwrite").saveAsTable(table("13_covering_struct_last")))
     finally:
         for name in sorted(set(tables)):
             try:

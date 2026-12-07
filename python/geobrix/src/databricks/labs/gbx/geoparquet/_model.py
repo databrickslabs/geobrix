@@ -74,6 +74,10 @@ def _tree(elements) -> SchemaNode:
         pos += 1
         kids = tuple(node() for _ in range(se.get(5) or 0))
         lt = se.get(10)
+        if lt is not None and lt.fields and not isinstance(lt.fields[0][2], F.TStruct):
+            raise F.FooterError(
+                f"the logical type of {_text(se.get(4))!r} is no struct"
+            )
         logical = (
             (lt.fields[0][0], lt.fields[0][2]) if lt is not None and lt.fields else None
         )
@@ -168,6 +172,7 @@ def facts_from_fmd(path: str, fmd) -> FooterFacts:
     try:
         root = _tree(fmd.get(2).items)
         chunks = _chunks(fmd)
+        kv = F.key_values(fmd)
     except RecursionError:
         raise F.FooterError(
             f"{path}: not a Parquet footer (the schema is nested too deeply)"
@@ -176,7 +181,6 @@ def facts_from_fmd(path: str, fmd) -> FooterFacts:
         raise F.FooterError(
             f"{path}: not a Parquet footer (schema or row groups: {e})"
         ) from e
-    kv = F.key_values(fmd)
     geo, geo_error = _json(path, "geo", kv.get("geo"))
     row_metadata, _ = _json(path, SPARK_ROW_METADATA, kv.get(SPARK_ROW_METADATA))
     return FooterFacts(

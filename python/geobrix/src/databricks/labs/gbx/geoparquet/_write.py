@@ -610,10 +610,18 @@ def plan_write(
             "the input has no GEOMETRY or GEOGRAPHY column. "
             "Fix: pass a DataFrame with one, or the WKB frame of a *_gbx vector reader (X, X_srid)"
         )
+    # a column left out of geometry_cols is written as it came: its carrier and its covering stay
+    left_out = {g.carrier for g in found if g not in geos and g.carrier}
+    consumed = [
+        c for c in consumed if c not in left_out or c in {g.carrier for g in geos}
+    ]
+    left_out_names = {g.name for g in found if g not in geos}
     tagged = {
         f.name
         for f in fields
         if ((f.metadata or {}).get("geoparquet") or {}).get("covering_of")
+        and ((f.metadata or {}).get("geoparquet") or {}).get("covering_of")
+        not in left_out_names
     }
     needs, notes = (), []
     if options.profile == "arcgis":
@@ -742,10 +750,7 @@ def prepare(spark, df, plan: WritePlan, options: WriteOptions):
         if options.sort_col not in written or options.sort_col in {
             c.name for c in plan.columns
         }:
-            raise GeoParquetError(
-                f"sort_col={options.sort_col!r} is no attribute column of the output. "
-                "Fix: pass a grid-cell column, such as gbx_quadbin_pointascell of a point of the geometry"
-            )
+            _refuse_sort_col(options.sort_col)
         key = F.col(quote(options.sort_col))
         out = out.repartitionByRange(key).sortWithinPartitions(key)
     return out
@@ -885,17 +890,33 @@ def _delete_replaced(replace: Sequence[str], published: set) -> List[str]:
     return failed
 
 
+def _refuse_sort_col(sort_col) -> None:
+    raise GeoParquetError(
+        f"sort_col={sort_col!r} is no attribute column of the output. "
+        "Fix: pass a grid-cell column, such as gbx_quadbin_pointascell of a point of the geometry"
+    )
+
+
 def precheck(fields, options) -> None:
     """What the schema and the options alone refuse, before the aggregate reads a row. The geometry columns are the
     ones the schema shows: a WKB frame (``X`` / ``X_srid``) has none until the aggregate has run, so a name in
-    ``geometry_cols`` is checked by ``plan_write``, not here."""
+    ``geometry_cols`` is checked by ``plan_write`` there, not here. ``sort_col`` must be an input column that is no
+    geometry column."""
     found = geo_fields(fields, options, {})[0]
     refuse_any(found)
+    selected = _selected(found, options) if found else found
     if options.profile == "arcgis":
-        wanted = options.geometry_cols
-        arcgis_refuse(
-            fields, [g for g in found if not wanted or g.name in wanted], options
-        )
+        arcgis_refuse(fields, selected, options)
+    if options.sort_col:
+        geometry = {g.name for g in found}
+        if not found:  # a WKB frame: the geometry column and its SRID column
+            base = _wkb_base(fields, {f.name: f for f in fields})
+            geometry = {base, f"{base}_srid"} if base else geometry
+        if (
+            options.sort_col not in {f.name for f in fields}
+            or options.sort_col in geometry
+        ):
+            _refuse_sort_col(options.sort_col)
 
 
 def write(spark, source, path: str, options: WriteOptions, *, version_as_of=None, timestamp_as_of=None,

@@ -394,3 +394,69 @@ def test_overwrite_notes_how_many_parts_it_replaced(
         spark, frame, str(dest), W.WriteOptions(mode="overwrite"), caps=StaticCaps()
     )
     assert any(f"replaced {old} " in n for n in out["notes"]), out["notes"]
+
+
+class _NoWorkFrame:
+    """A frame that fails the test on any Spark work: the aggregate, a select, a write."""
+
+    def __init__(self, schema=None):
+        self.schema = schema
+
+    def __getattr__(self, name):
+        raise AssertionError(f"Spark work ({name}) before the arguments were checked")
+
+
+@pytest.mark.parametrize(
+    "fields, opts, match",
+    [
+        (
+            [("g", "geometry(4326)"), ("name", "string")],
+            {"geometry_cols": ("h",)},
+            "geometry_cols names h, which is no geometry column",
+        ),
+        (
+            [("g", "geometry(4326)"), ("name", "string")],
+            {"sort_col": "nope"},
+            "sort_col='nope' is no attribute column of the output",
+        ),
+        (
+            [("g", "geometry(4326)"), ("name", "string")],
+            {"sort_col": "g"},
+            "sort_col='g' is no attribute column of the output",
+        ),
+        (
+            [("g", "geometry(4326)"), ("name", "string")],
+            {"version": "1.1", "geometry_cols": ("h",)},
+            "geometry_cols names h",
+        ),
+        (
+            [("g", "geometry(4326)"), ("name", "string")],
+            {"profile": "arcgis", "sort_col": "nope"},
+            "sort_col='nope'",
+        ),
+        (
+            [("g", "binary"), ("g_srid", "string"), ("name", "string")],
+            {"sort_col": "nope"},
+            "sort_col='nope'",
+        ),
+        (
+            [("g", "binary"), ("g_srid", "string"), ("name", "string")],
+            {"sort_col": "g"},
+            "sort_col='g'",
+        ),
+    ],
+)
+def test_wrong_geometry_cols_and_sort_col_are_refused_before_any_spark_work(
+    monkeypatch, tmp_path, fields, opts, match
+):
+    infos = [W.FieldInfo(n, t, {}) for n, t in fields]
+    monkeypatch.setattr(W, "fields_of", lambda schema: infos)
+    with pytest.raises(GeoParquetError, match=match):
+        W.write(
+            None,
+            _NoWorkFrame(),
+            str(tmp_path / "out"),
+            W.WriteOptions(**opts),
+            caps=StaticCaps(),
+        )
+    assert not (tmp_path / "out").exists()

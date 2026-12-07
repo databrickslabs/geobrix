@@ -108,3 +108,57 @@ def test_decode_footer_refuses_trailing_bytes(fixtures_dir):
     n = F.footer_length(data[-8:])
     with pytest.raises(F.FooterError, match="no FileMetaData"):
         F.decode_footer(data[-8 - n : -8] + b"\x00", "x.parquet")
+
+
+def _nested_same_name_footer():
+    """A pyarrow-written file whose struct column ``props`` holds a child ``g`` ahead of the top-level ``g``."""
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    t = pa.table(
+        {
+            "props": pa.array([{"g": "x"}], pa.struct([("g", pa.string())])),
+            "g": pa.array([b"\x01"], pa.binary()),
+        }
+    )
+    buf = io.BytesIO()
+    pq.write_table(t, buf)
+    return F.split_file(buf.getvalue())[1]
+
+
+def _logicals(fmd):
+    # (nesting-blind) every element named g, in file order: (depth-first position, its LogicalType)
+    return [
+        (se.get(10).fields[0][0] if se.get(10) and se.get(10).fields else None)
+        for se in fmd.get(2).items
+        if se.get(4) == b"g"
+    ]
+
+
+def test_set_geo_logical_resolves_the_top_level_column_not_a_nested_one():
+    fmd = _nested_same_name_footer()
+    F.set_geo_logical(fmd, "g", "geometry", "OGC:CRS84")
+    nested, top = _logicals(fmd)
+    assert nested != F.LOGICAL_GEOMETRY
+    assert top == F.LOGICAL_GEOMETRY
+
+
+def test_set_geography_algorithm_resolves_the_top_level_column_not_a_nested_one():
+    fmd = _nested_same_name_footer()
+    F.set_geo_logical(fmd, "g", "geography", "OGC:CRS84", 0)
+    F.set_geography_algorithm(fmd, "g", 1)
+    nested, top = _logicals(fmd)
+    assert nested != F.LOGICAL_GEOGRAPHY
+    assert top == F.LOGICAL_GEOGRAPHY
+    top_se = [s for s in fmd.get(2).items if s.get(4) == b"g"][-1]
+    assert top_se.get(10).fields[0][2].get(2) == 1
+
+
+def test_schema_element_skips_the_subtree_of_a_nested_group():
+    fmd = _nested_same_name_footer()
+    se = F._schema_element(fmd, "g")
+    assert se is [s for s in fmd.get(2).items if s.get(4) == b"g"][-1]
+    with pytest.raises(F.FooterError, match="no column"):
+        F._schema_element(fmd, "props.g")

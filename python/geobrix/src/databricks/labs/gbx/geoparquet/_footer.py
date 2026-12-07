@@ -312,10 +312,27 @@ def set_key_value(fmd: TStruct, key: str, value: str) -> None:
     ]
 
 
+def _skip_subtree(items, i: int) -> int:
+    """The index just past the schema element at ``i`` and all its descendants (the list is depth first; a group's
+    ``num_children`` (field 5) counts its direct children)."""
+    pending = 1
+    while pending and i < len(items):
+        pending += (items[i].get(5) or 0) - 1
+        i += 1
+    return i
+
+
 def _schema_element(fmd: TStruct, column: str) -> TStruct:
-    for se in fmd.get(2).items:
-        if _text(se.get(4)) == column:
-            return se
+    """The top-level (direct child of the root) schema element named ``column``; a same-named nested field is skipped."""
+    items = fmd.get(2).items
+    if items:
+        i, end = 1, len(items)
+        for _ in range(items[0].get(5) or 0):
+            if i >= end:
+                break
+            if _text(items[i].get(4)) == column:
+                return items[i]
+            i = _skip_subtree(items, i)
     raise FooterError(f"no column {column!r} in the footer")
 
 

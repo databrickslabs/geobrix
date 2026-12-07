@@ -106,7 +106,7 @@ def gbx_geoparquet_read(
     keeps its name and gets one literal SRID, so the result never holds ``GEOMETRY(ANY)``.
 
     Arguments:
-        path: a file, or a folder of part files (Volume path or cloud URI). Hidden files are skipped.
+        path: a file, or a folder of part files on a Volume or a local disk. Hidden files are skipped.
         drop_crs_col: drop the ``<g>_srid_proj`` column that holds the full CRS text. The field metadata keeps it.
         to_crs: transform every geometry column on load, and recompute its covering bbox. One of: an int SRID,
             'EPSG:<n>', 'ESRI:<n>', 'OGC:CRS84', 'OGC:CRS83', 'OGC:CRS27'.
@@ -284,7 +284,7 @@ def gbx_geoparquet_evaluate(
     (neither).
 
     Arguments:
-        path: a file or a folder of part files (Volume path or cloud URI).
+        path: a file or a folder of part files on a Volume or a local disk.
         target: None checks against this runtime; 'arcgis' adds the checks for opening the file in ArcGIS.
         validate: True also samples ``st_isvalid`` on the columns whose CRS is an authority code.
         validate_rows: how many rows ``validate`` samples per column; 1 or more. Default 10000.

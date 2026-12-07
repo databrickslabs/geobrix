@@ -385,18 +385,27 @@ def restored_crs_text(facts: FooterFacts, name: str) -> Optional[str]:
 
 
 # ---- the folder check ----------------------------------------------------------------------------------------------
-def _crs_signature(src, kv, caps):
+def _crs_signature(src, facts, caps):
+    """What CRS the column has, for the folder check. An SRID-0 column with no CRS text in the footer takes the text
+    GeoBrix's writer left in the Spark row metadata (``_restored``), as the read does, so two files that differ only
+    there are two CRSs."""
     try:
         c = _crs.decide_crs(
-            src.name, src.crs_state, src.crs_text, key_values=kv, caps=caps
+            src.name, src.crs_state, src.crs_text, key_values=facts.kv, caps=caps
         )
     except _crs.CrsError:
-        return ("text", 0, src.crs_text)
-    return (
-        ("srid", c.srid)
-        if c.identified and c.srid > 0
-        else ("text", c.srid, c.crs_text or src.crs_text)
-    )
+        sig = ("text", 0, src.crs_text)
+    else:
+        sig = (
+            ("srid", c.srid)
+            if c.identified and c.srid > 0
+            else ("text", c.srid, c.crs_text or src.crs_text)
+        )
+    if sig[0] == "text" and sig[1] == 0 and not sig[2]:
+        restored = restored_crs_text(facts, src.name)
+        if restored:
+            sig = ("text", 0, restored)
+    return sig
 
 
 def _same_crs(a, b) -> bool:
@@ -433,7 +442,7 @@ def _consistency(names, facts, sources, total, caps) -> List[Finding]:
         groups = (
             ("types", lambda s, f: (s.form, s.logical, s.encoding), None),
             ("edge kinds", lambda s, f: s.edges, None),
-            ("CRSs", lambda s, f: _crs_signature(s, f.kv, caps), _same_crs),
+            ("CRSs", lambda s, f: _crs_signature(s, f, caps), _same_crs),
         )
         for label, key, same in groups:
             seen = _distinct(
@@ -722,7 +731,7 @@ def _check_arguments(options, names, path) -> None:
             f"geometry_cols names {', '.join(unknown)}, which is no geometry column of {path}; the geometry columns "
             f"are {', '.join(names)}. Fix: pass names from that list"
         )
-    if isinstance(options.source_crs, dict):
+    if isinstance(options.source_crs, Mapping):
         unknown = [c for c in options.source_crs if c not in names]
         if unknown:
             raise GeoParquetError(

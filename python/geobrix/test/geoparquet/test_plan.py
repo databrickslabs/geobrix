@@ -140,6 +140,41 @@ def test_folder_disagreement_refused(fixtures_dir):
         raise_for(plan.findings)
 
 
+def _srid0_file_with_text(fixtures_dir, folder, name, text):
+    from databricks.labs.gbx.geoparquet._model import SPARK_ROW_METADATA
+
+    body, fmd = F.split_file(
+        (fixtures_dir / "extra/gpq11_srid0_rowmeta.parquet").read_bytes()
+    )
+    rm = json.loads(F.key_values(fmd)[SPARK_ROW_METADATA])
+    for f in rm["fields"]:
+        if f["name"] == "g":
+            f["metadata"]["geoparquet"]["crs"] = text
+    F.set_key_value(fmd, SPARK_ROW_METADATA, json.dumps(rm))
+    (folder / name).write_bytes(F.join_file(body, fmd))
+
+
+def test_srid0_files_with_different_restored_texts_are_two_crss(fixtures_dir, tmp_path):
+    _srid0_file_with_text(fixtures_dir, tmp_path, "a.parquet", "site grid alpha")
+    _srid0_file_with_text(fixtures_dir, tmp_path, "b.parquet", "site grid beta")
+    msgs = [e.message for e in _plan(tmp_path, ".").errors()]
+    assert any(m.startswith("column g: 2 CRSs") for m in msgs), msgs
+    # the same text in both files is one CRS
+    _srid0_file_with_text(fixtures_dir, tmp_path, "b.parquet", "site grid alpha")
+    assert _plan(tmp_path, ".").errors() == []
+
+
+def test_source_crs_may_be_any_mapping(fixtures_dir):
+    from types import MappingProxyType
+
+    with pytest.raises(GeoParquetError, match="source_crs names nope"):
+        _plan(
+            fixtures_dir,
+            "b_geom_epsg_27700.parquet",
+            source_crs=MappingProxyType({"nope": 4326}),
+        )
+
+
 def test_folder_agreement(fixtures_dir):
     plan = _plan(fixtures_dir, "folders/al_projjson27700")
     assert plan.errors() == [] and len(plan.files) == 3 and len(plan.facts) == 3
@@ -180,6 +215,22 @@ def test_two_geometry_columns_and_selection(fixtures_dir):
     )
     with pytest.raises(GeoParquetError, match="geometry_cols names nope"):
         _plan(fixtures_dir, "extra/two_geoms.parquet", geometry_cols=("nope",))
+
+
+@pytest.mark.parametrize("shape", ["int_key_values", "logical_not_a_struct"])
+def test_corrupt_footer_shapes_become_a_format_finding(fixtures_dir, tmp_path, shape):
+    body, fmd = F.split_file((fixtures_dir / "b_geom_epsg_27700.parquet").read_bytes())
+    if shape == "int_key_values":
+        fmd.set(5, 9, F.TList(5, [1, 2]))
+    else:
+        se = [s for s in fmd.get(2).items if s.get(4) == b"g"][0]
+        se.set(10, 12, F.TStruct([[F.LOGICAL_GEOMETRY, 1, True]]))
+    (tmp_path / "x.parquet").write_bytes(F.join_file(body, fmd))
+    errors = _plan(tmp_path, "x.parquet").errors()
+    assert [e.check for e in errors] == ["format"]
+    assert (
+        "x.parquet" in errors[0].message and "not a Parquet footer" in errors[0].message
+    )
 
 
 def test_restored_srid0_text_from_row_metadata(fixtures_dir):

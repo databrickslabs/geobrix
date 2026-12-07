@@ -61,7 +61,7 @@ def _deep(fmd):
     [
         (lambda fmd: _set_children(fmd, 99), "more children than elements"),
         (_append_element, "more elements than its tree uses"),
-        (lambda fmd: fmd.drop(2), "schema"),
+        (lambda fmd: fmd.drop(2), "schema or row groups"),
         (_deep, "nested too deeply"),
     ],
 )
@@ -74,6 +74,33 @@ def test_corrupt_schema_raises_a_footer_error_naming_the_file(
         facts_from_fmd(PATH, fmd)
     assert str(e.value).startswith(PATH + ": not a Parquet footer")
     assert why in str(e.value)
+
+
+def _int_key_values(fmd):
+    fmd.set(5, 9, F.TList(5, [1, 2]))
+
+
+def _geo_logical_not_a_struct(fmd):
+    g = [s for s in fmd.get(2).items if s.get(4) == b"g"][0]
+    g.set(10, 12, F.TStruct([[F.LOGICAL_GEOMETRY, 1, True]]))
+
+
+def _logical_field_not_a_struct(fmd):
+    [s for s in fmd.get(2).items if s.get(4) == b"g"][0].set(10, 5, 7)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [_int_key_values, _geo_logical_not_a_struct, _logical_field_not_a_struct],
+)
+def test_corrupt_footer_shapes_raise_a_footer_error_not_an_attribute_error(
+    fixtures_dir, mutate
+):
+    fmd = _fmd(fixtures_dir, "b_geom_epsg_27700.parquet")
+    mutate(fmd)
+    with pytest.raises(F.FooterError) as e:
+        facts_from_fmd(PATH, fmd)
+    assert str(e.value).startswith(PATH + ": not a Parquet footer")
 
 
 @pytest.mark.parametrize("mutate", [_chunks_without_columns, _chunks_without_path])

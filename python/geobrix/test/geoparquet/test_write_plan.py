@@ -93,6 +93,22 @@ def test_tagged_covering_is_dropped_and_recomputed():
     )
 
 
+def test_an_unselected_geometry_column_keeps_its_carrier_and_covering():
+    fields = [
+        fi("g", "geometry(27700)"),
+        fi("h", "geometry(0)"),
+        fi("h_srid_proj", "string"),
+        fi("h_bbox", "struct<xmin:double>", covering_of="h"),
+        fi("g_srid_proj", "string"),
+    ]
+    p = plan(fields, geometry_cols=("g",))
+    names = [s[0] for s in p.select]
+    # h is left out of geometry_cols: it is written as it came, with its carrier and its covering
+    assert "h_srid_proj" in names and "h_bbox" in names
+    assert "g_srid_proj" not in names  # g's carrier is consumed
+    assert [c.name for c in p.columns] == ["g"]
+
+
 def test_writer_edges_plan():
     p = plan([fi("g", "geometry(4326)", edges="vincenty")])
     (col,) = p.columns

@@ -55,7 +55,7 @@ GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions and tile tables
 - **[`gbx_tiles_write`](../../writers/tile-tables.mdx) writes a tile pyramid to a Delta table keyed by PMTiles tile id.**
   - It takes any frame of `z`, `x`, `y` and tile bytes, such as the output of `gbx_rst_xyzpyramid` or `gbx_st_asmvt_pyramid`.
   - `mode` is `overwrite`, `append` or `merge`, so a tileset can [refresh in steps](../../writers/tile-tables.mdx#refresh-a-tileset).
-  - `time_col` and `tileset_col` add a date or a tile set to the key.
+  - `time_col` and `tileset_col` add a date or a tileset to the key.
   - The table is clustered on the key, and its `gbx.tiles.*` properties describe the tiles.
 - **[`gbx_tiles_tilejson`](../../api/tiles-functions.mdx#gbx_tiles_tilejson) returns the TileJSON of a tile table.**
 - **[`gbx_tiles_to_pmtiles` and `gbx_tiles_from_pmtiles`](../../writers/tile-tables.mdx#to-pmtiles) convert between a tile table and a PMTiles archive.**

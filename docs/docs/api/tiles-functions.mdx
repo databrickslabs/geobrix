@@ -94,7 +94,7 @@ from databricks.labs.gbx.tiles.functions import (
 )
 ```
 
-Every wrong argument raises `TileTableError` before the write starts. Each message ends with a `Fix:` sentence.
+A wrong argument or frame raises `TileTableError`. Each message ends with a `Fix:` sentence.
 
 ### gbx_tiles_write {#gbx_tiles_write}
 
@@ -112,10 +112,10 @@ gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, t
 | `tile_type` | from the payloads | `mvt`, `png`, `jpeg`, `webp` or `avif` |
 | `tile_compression` | from the payloads | `none`, `gzip`, `brotli` or `zstd` |
 | `metadata` | none | Extra TileJSON metadata: `name`, `description`, `attribution`, `vector_layers` and other string keys |
-| `tileset_col` | none | A column that is part of the tile key, one tile set per value |
+| `tileset_col` | none | A column that is part of the tile key, one tileset per value |
 | `payload_col` | `tile`, `bytes`, `data` or `payload` | The `BINARY` column that holds the tile bytes, when it has another name |
 
-Returns the table name. The writer reads the frame once, through a scratch table in the schema of the target. It needs `CREATE TABLE` there. The contract columns are `NOT NULL`.
+Returns the table name. The writer reads the frame once, through a scratch table in the schema of the target. It needs `CREATE TABLE` there. The table's columns are `NOT NULL`.
 
 <CodeFromTest code={tileExamples} language="python" functionName="write_pyramid"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"

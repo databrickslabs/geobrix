@@ -34,7 +34,7 @@ The examples use these names, which stand for yours:
 
 | Column | Type | Meaning |
 |---|---|---|
-| `tileset` | your type | Optional. Which tile set a tile belongs to, from `tileset_col` |
+| `tileset` | your type | Optional. Which tileset a tile belongs to, from `tileset_col` |
 | time column | your type | Optional. The date or time of a tile, from `time_col` (for example `DATE`) |
 | `tile_id` | `BIGINT` | The PMTiles id of the tile. It is unique across zooms and exact up to zoom 31 |
 | `z`, `x`, `y` | `INT` | The XYZ address of the tile. Row 0 is the northernmost row |
@@ -46,14 +46,14 @@ Each write sets table properties that describe the tiles. A server reads them to
 
 | Property | Value |
 |---|---|
-| `gbx.tiles.version` | The contract version, `1` |
+| `gbx.tiles.version` | The table format version, `1` |
 | `gbx.tiles.tile_type` | `mvt`, `png`, `jpeg`, `webp` or `avif` |
 | `gbx.tiles.tile_compression` | `none`, `gzip`, `brotli` or `zstd`. A server sets `Content-Encoding` from it |
 | `gbx.tiles.minzoom`, `gbx.tiles.maxzoom` | The zoom range. Every write recomputes it |
 | `gbx.tiles.bounds` | `[west, south, east, north]` in degrees, from the tile extents. Every write recomputes it |
 | `gbx.tiles.center` | `[longitude, latitude, zoom]` |
 | `gbx.tiles.time_col`, `gbx.tiles.tileset_col` | The names of the key columns, when the table has them |
-| `gbx.tiles.<key>` | Each key of `metadata`, for example `name`, `description`, `attribution` or `vector_layers` |
+| `gbx.tiles.<key>` | Each key of `metadata`, for example `name`, `description`, `attribution` or `vector_layers`. The keys above are reserved |
 
 The writer finds the tile type from the payloads. Pass `tile_type` or `tile_compression` to state it. The writer refuses a value that the payloads contradict.
 
@@ -79,9 +79,9 @@ Rows with the same `z`, `x` and `y` are one tile. For MVT, the writer merges the
 | `append` | Adds tiles. It refuses a tile whose key is already in the table, in one atomic `MERGE` |
 | `merge` | Replaces the tiles whose key matches and adds the rest |
 
-An `overwrite` of an existing tile table with the same key columns replaces its rows in one commit. Readers never see an empty table, and a failed write leaves the old rows.
+An `overwrite` of an existing tile table with the same key columns, the same column types and `NOT NULL` columns replaces its rows in one commit. Readers never see an empty table, and a failed write leaves the old rows.
 
-A new table, or a change of key columns, is created first and then filled. Readers see an empty table until the fill commits. If the fill fails, recover with `RESTORE TABLE <table> TO VERSION AS OF <n>`.
+A new table, a change of key columns or a change of a column type is created first and then filled. Readers see an empty table until the fill commits. If the fill fails, recover with `RESTORE TABLE <table> TO VERSION AS OF <n>`.
 
 After `append` or `merge`, a second commit refreshes the zoom range and bounds. A failure between the two commits leaves them stale until the next write.
 
@@ -107,7 +107,7 @@ Pass `time_col` to keep one slice per value of a column, such as a date. The key
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
-Pass `tileset_col` to keep many tile sets in one table. The key becomes `(tileset, tile_id)`, and the tileset column is the first column of the table.
+Pass `tileset_col` to keep many tilesets in one table. The key becomes `(tileset, tile_id)`, and the tileset column is the first column of the table.
 
 <CodeFromTest code={tileExamples} language="python" functionName="write_tilesets"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
@@ -157,7 +157,8 @@ A client takes tiles in one of two ways.
 
 | How a client takes tiles | Clients | From a tile table |
 |---|---|---|
-| A URL template `{z}/{x}/{y}` | MapLibre and Mapbox GL, Leaflet, OpenLayers, deck.gl, Google Maps, QGIS, Cesium, ArcGIS web tile layers | An XYZ endpoint that runs the lookup above |
+| A URL template `{z}/{x}/{y}`, raster tiles | MapLibre and Mapbox GL, Leaflet, OpenLayers, deck.gl, Google Maps, QGIS, Cesium imagery, ArcGIS web tile layers | An XYZ endpoint that runs the lookup above, on a PNG, JPEG or WebP table |
+| A URL template `{z}/{x}/{y}`, vector tiles | MapLibre and Mapbox GL, OpenLayers, deck.gl, QGIS | An XYZ endpoint that runs the lookup above, on an MVT table |
 | One archive file | MapLibre, OpenLayers and Leaflet with a PMTiles plugin, QGIS, deck.gl | [`gbx_tiles_to_pmtiles`](#to-pmtiles) |
 
 An XYZ endpoint is a small server. It maps `{z}/{x}/{y}` to a `tile_id`, runs the lookup, and returns the bytes with the content type and encoding from the table properties. For a TMS client it flips the row first.
@@ -168,7 +169,7 @@ The TileJSON document that a client needs comes from the table properties:
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
-`gbx_tiles_tilejson` returns TileJSON 3.0.0 as a dict. It holds `tilejson`, `tiles` (your URL template), `scheme` (`xyz`), the zoom range, `bounds` and `center`. It adds `name`, `description` and `attribution` when the table has them. For an MVT table it adds `vector_layers`.
+`gbx_tiles_tilejson` returns TileJSON 3.0.0 as a dict. It holds `tilejson`, `tiles` (your URL template), `scheme` (`xyz`), the zoom range, `bounds` and `center`. It adds `name`, `description` and `attribution` when you passed them in `metadata`. It adds `vector_layers` for an MVT table when you passed it there too. The writer does not read layers from the tiles.
 
 ## Convert to and from PMTiles {#to-pmtiles}
 
@@ -184,7 +185,7 @@ An archive holds one slice. For a table with a time column or a tileset column, 
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
-Other keywords pass to the [PMTiles writer](./pmtiles) and win over the table's values. The export always writes one archive, so `shardZoom` must stay unset.
+Other keywords pass to the [PMTiles writer](./pmtiles) and win over the table's values. The export always writes one archive, so `shardZoom` must be 0 or unset.
 
 `gbx_tiles_from_pmtiles` goes the other way. It reads one archive and writes it through `gbx_tiles_write`, so every check of a write applies.
 
@@ -212,6 +213,8 @@ Every refusal raises `TileTableError` with a `Fix:` sentence.
 | A `tile_type` or `tile_compression` that the payloads contradict | Set the value the payloads show, or leave it unset |
 | A `time_col` or `tileset_col` of a `BINARY`, struct, map or array type | Use a `DATE`, `TIMESTAMP`, `STRING` or integral column |
 | `append` or `merge` with other key columns or key types than the table | Write with the table's key columns, cast the column, or write a new table |
+| `append` or `merge` with a `tile_type` or `tile_compression` that differs from the table's | Write the same kind of tiles, or write a new table |
+| A `metadata` key that the table format reserves: `version`, `tile_type`, `tile_compression`, `minzoom`, `maxzoom`, `bounds`, `center`, `time_col` or `tileset_col` | Rename the key |
 | `overwrite`, `append` or `merge` onto a table that is not a tile table | Choose a new table name |
 | `append` of a key that is already in the table | Use `mode="merge"`, or drop those tiles from the frame |
 | A table name that is not one to three identifiers | Quote a part with backticks |

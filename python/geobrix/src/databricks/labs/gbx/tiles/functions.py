@@ -69,7 +69,8 @@ def gbx_tiles_write(
     Args:
         df: Frame with integral ``z``, ``x``, ``y`` columns and one BINARY payload column (``tile``, ``bytes``,
             ``data`` or ``payload``, or ``payload_col``), as ``gbx_rst_xyzpyramid`` and ``gbx_st_asmvt_pyramid`` return.
-        table: Target table name, up to three parts (``catalog.schema.table``).
+        table: Target table name, one to three parts (``catalog.schema.table``). Quote a part with backticks when it
+            has a hyphen or another special character (```my-catalog`.sales.tiles``).
         mode: ``overwrite`` replaces the table (refused when it exists and is not a tile table); ``append`` adds tiles
             and refuses a key that already exists; ``merge`` replaces tiles with the same key and adds the rest.
         time_col: Optional column that is part of the tile key (one slice per value, for example a date).
@@ -79,7 +80,12 @@ def gbx_tiles_write(
         tileset_col: Optional column that is part of the tile key (one tile set per value).
         payload_col: The BINARY column that holds the tile bytes, when it is not named as above.
 
-    Duplicate tiles of one key are merged for MVT and refused for raster tiles.
+    The frame is evaluated once, into a scratch table next to the target that is dropped when the call ends. Duplicate
+    tiles of one key are merged for MVT (an undecodable payload refuses the write) and refused for raster tiles. The
+    contract columns are NOT NULL; ``z``, ``x`` and ``y`` beyond the INT range count as out of range. ``overwrite``
+    replaces the table in two statements (create, then insert): the frame is fully validated first, so only an
+    infrastructure failure between them leaves it empty. After ``append`` or ``merge`` the zoom range and bounds are
+    refreshed in a second commit; a failure between the two leaves them stale until the next write.
     """
     from databricks.labs.gbx.tiles import _write
     from databricks.labs.gbx.tiles._contract import WriteOptions

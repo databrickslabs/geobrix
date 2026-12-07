@@ -9,6 +9,8 @@ Serverless; the frame is never cached for the same reason, so it is evaluated on
 from __future__ import annotations
 
 import gzip
+import logging
+import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -23,6 +25,7 @@ from databricks.labs.gbx.tiles._contract import (
 from databricks.labs.gbx.tiles.errors import TileTableError
 
 _SAMPLE = 64
+_LOG = logging.getLogger(__name__)
 
 
 def table_properties(spark, table: str) -> Dict[str, str]:
@@ -58,7 +61,10 @@ def _sniff(blob: bytes) -> Tuple[str, bool]:
 
 
 def _detect(sample: List[bytes], opts: WriteOptions) -> Tuple[str, str]:
-    """(tile_type, tile_compression) of the frame from its sample and the options; refuses a contradiction."""
+    """(tile_type, tile_compression) of the frame from its sample and the options; refuses a contradiction.
+
+    The sample holds non-empty payloads only: the frame check ran first.
+    """
     seen = {_sniff(b) for b in sample}
     types = {t for t, _ in seen}
     if len(types) > 1:
@@ -92,8 +98,43 @@ def _detect(sample: List[bytes], opts: WriteOptions) -> Tuple[str, str]:
     return detected, comp or ("gzip" if gz else "none")
 
 
+_INT_MIN, _INT_MAX = -(2**31), 2**31 - 1
+#: Stage-only columns: an overflowing BIGINT z / x / y is NULL in the stage but not "NULL in the input".
+_OVF, _ORIG = "__ovf", "__orig"
+#: Marker of the errors the writer raises inside Spark so that it can translate them.
+_EXISTS = "gbx_tiles_key_exists"
+_UNDECODABLE = "gbx_tiles_undecodable_mvt"
+_IDENT = r"(?:[A-Za-z0-9_]+|`(?:[^`]|``)+`)"
+_NAME = re.compile(rf"^{_IDENT}(?:\.{_IDENT}){{0,2}}$")
+
+
+def _check_table_name(table: str) -> List[str]:
+    """The parts of ``table`` (1 to 3 plain or backticked identifiers); refuses anything else."""
+    if not isinstance(table, str) or not _NAME.match(table):
+        raise _refuse(
+            f"table name {table!r} is not one to three identifiers (table, schema.table or catalog.schema.table)",
+            "quote a part with backticks when it has a hyphen or other special character, for example "
+            "`my-catalog`.sales.tiles",
+        )
+    return re.findall(_IDENT, table)
+
+
+def _stage_name(parts: List[str]) -> str:
+    """A scratch table next to the target (same catalog and schema; the current schema for a one-part name)."""
+    return ".".join(parts[:-1] + [f"__gbx_tiles_stage_{uuid.uuid4().hex}"])
+
+
+def out_columns(cols: Columns) -> List[str]:
+    """The columns of the written table, in order: ``[tileset] [time] tile_id, z, x, y, tile``."""
+    return key_columns(cols) + ["z", "x", "y", "tile"]
+
+
 def _normalise(df, cols: Columns):
-    """``[tileset] [time] tile_id, z, x, y, tile``: key columns first (a caller's tile_id is never read)."""
+    """The frame as the stage holds it: ``out_columns`` plus the stage-only ``__ovf`` and ``__orig``.
+
+    z, x and y become INT; a value beyond the INT range becomes NULL (never wrapped, never a CAST_OVERFLOW error) and is
+    flagged in ``__ovf``. A caller's tile_id (or any other column) is never read.
+    """
     from pyspark.sql import functions as F
 
     from databricks.labs.gbx.tiles._udfs import tile_id_udf
@@ -101,19 +142,23 @@ def _normalise(df, cols: Columns):
     def c(name):
         return F.col(_q(name))
 
+    ints, ovf, shown = {}, [], []
+    for out, name in (("z", cols.z), ("x", cols.x), ("y", cols.y)):
+        col = c(name)
+        fits = col.between(_INT_MIN, _INT_MAX)
+        ints[out] = F.when(fits, col.cast("int")).alias(out)
+        ovf.append(col.isNotNull() & ~fits)
+        shown.append(F.coalesce(col.cast("string"), F.lit("NULL")))
     lead = [c(n) for n in (cols.tileset, cols.time) if n is not None]
     base = df.select(
         *lead,
-        c(cols.z).cast("int").alias("z"),
-        c(cols.x).cast("int").alias("x"),
-        c(cols.y).cast("int").alias("y"),
+        *ints.values(),
         c(cols.payload).alias("tile"),
+        (ovf[0] | ovf[1] | ovf[2]).alias(_OVF),
+        F.concat_ws("/", *shown).alias(_ORIG),
     )
     keyed = base.withColumn("tile_id", tile_id_udf(F.col("z"), F.col("x"), F.col("y")))
-    names = [n for n in (cols.tileset, cols.time) if n is not None]
-    return keyed.select(
-        *[F.col(_q(n)) for n in names], "tile_id", "z", "x", "y", "tile"
-    )
+    return keyed.select(*[F.col(_q(n)) for n in out_columns(cols)], _OVF, _ORIG)
 
 
 def _extent(rows, ok_key: str = "ok") -> Optional[Dict[str, Any]]:
@@ -133,7 +178,11 @@ def _extent(rows, ok_key: str = "ok") -> Optional[Dict[str, Any]]:
 
 
 def _per_zoom(frame, checks: Optional[List[str]] = None):
-    """One group-by-zoom job: counts, and the x / y extent of the valid (in-range) tiles at each zoom."""
+    """One group-by-zoom job: counts, and the x / y extent of the valid (in-range) tiles at each zoom.
+
+    With ``checks`` (the key columns, ``tile_id`` last) it also counts what the frame check refuses; the frame is the
+    stage table, which carries ``__ovf`` and ``__orig``.
+    """
     from pyspark.sql import functions as F
 
     valid = F.col("tile_id").isNotNull()
@@ -145,14 +194,22 @@ def _per_zoom(frame, checks: Optional[List[str]] = None):
         F.max(F.when(valid, F.col("y"))).alias("ymax"),
     ]
     if checks is not None:
+        nullish = (
+            F.col("z").isNull() | F.col("x").isNull() | F.col("y").isNull()
+        ) & ~F.col(_OVF)
+        bad = ~valid & ~nullish
+        empty = F.length(F.col("tile")) == 0
         aggs += [
             F.count(F.lit(1)).alias("n"),
-            F.count(F.when(~valid, 1)).alias("bad"),
+            F.count(F.when(nullish, 1)).alias("null_zxy"),
+            F.count(F.when(bad, 1)).alias("bad"),
+            F.first(F.when(bad, F.col(_ORIG)), ignorenulls=True).alias("bad_example"),
             F.count(F.when(F.col("tile").isNull(), 1)).alias("null_tile"),
-            F.countDistinct(*[F.col(_q(k)) for k in checks]).alias("distinct"),
-            F.first(F.when(~valid, F.struct("z", "x", "y")), ignorenulls=True).alias(
-                "example"
+            F.count(F.when(empty, 1)).alias("empty"),
+            F.first(F.when(empty, F.col(_ORIG)), ignorenulls=True).alias(
+                "empty_example"
             ),
+            F.countDistinct(*[F.col(_q(k)) for k in checks]).alias("distinct"),
         ] + [
             F.count(F.when(F.col(_q(k)).isNull(), 1)).alias(f"null__{i}")
             for i, k in enumerate(checks[:-1])
@@ -161,30 +218,45 @@ def _per_zoom(frame, checks: Optional[List[str]] = None):
 
 
 def _check_frame(rows, keys: List[str]) -> Dict[str, Any]:
-    """Refuse a frame with out-of-range, NULL-keyed or NULL-payload tiles; returns the extent and the duplicate count."""
-    bad = sum(r["bad"] for r in rows)
-    if bad:
-        ex = next(r["example"] for r in rows if r["example"] is not None)
+    """Refuse a frame with NULL, out-of-range, empty or NULL-keyed tiles; returns the extent and the duplicate count."""
+    if not rows:
+        raise _refuse("the frame has no rows", "pass a frame with at least one tile")
+
+    def total(name: str) -> int:
+        return sum(r[name] for r in rows)
+
+    if total("null_zxy"):
         raise _refuse(
-            f"{bad} tile(s) out of range (zoom 0 to 31, x and y 0 to 2^z - 1), for example "
-            f"z/x/y {ex['z']}/{ex['x']}/{ex['y']}",
+            f"{total('null_zxy')} row(s) have a NULL z, x or y",
             "drop or correct those rows before the write",
         )
-    if sum(r["null_tile"] for r in rows):
+    if total("bad"):
+        ex = next(r["bad_example"] for r in rows if r["bad_example"] is not None)
         raise _refuse(
-            f"{sum(r['null_tile'] for r in rows)} row(s) have a NULL tile payload",
+            f"{total('bad')} tile(s) out of range (zoom 0 to 31, x and y 0 to 2^z - 1), for example z/x/y {ex}",
+            "drop or correct those rows before the write",
+        )
+    if total("null_tile"):
+        raise _refuse(
+            f"{total('null_tile')} row(s) have a NULL tile payload",
             "filter out rows without tile bytes",
         )
+    if total("empty"):
+        ex = next(r["empty_example"] for r in rows if r["empty_example"] is not None)
+        raise _refuse(
+            f"{total('empty')} empty payload(s), for example z/x/y {ex}",
+            "filter empty tiles out of the frame; a missing row means an empty tile",
+        )
     for i, k in enumerate(keys[:-1]):
-        n = sum(r[f"null__{i}"] for r in rows)
+        n = total(f"null__{i}")
         if n:
             raise _refuse(
                 f"{n} row(s) have a NULL in the key column '{k}'",
                 "fill or filter those rows: a NULL key cannot be merged or replaced",
             )
     ext = _extent(rows)
-    assert ext is not None  # an empty frame was refused from the sample
-    ext["duplicates"] = sum(r["n"] - r["distinct"] for r in rows)
+    assert ext is not None  # a frame whose rows were all invalid was refused above
+    ext["duplicates"] = total("n") - total("distinct")
     return ext
 
 
@@ -194,12 +266,23 @@ def _merge_group(pdf):
 
     blobs = sorted(bytes(b) for b in pdf["tile"])
     out = pdf.iloc[:1].copy()
-    out["tile"] = [merge_mvt_blobs(blobs, strict=False)]
+    try:
+        merged = merge_mvt_blobs(blobs, strict=True)
+    except ValueError as exc:
+        r = out.iloc[0]
+        raise ValueError(
+            f"{_UNDECODABLE} z/x/y {r['z']}/{r['x']}/{r['y']}: {exc}"
+        ) from exc
+    out["tile"] = [merged]
     return out
 
 
-def _dedupe(frame, keys: List[str], tile_type: str):
-    """The frame with one row per key: refuses duplicate raster tiles, merges duplicate MVT tiles."""
+def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
+    """The frame with one row per key: refuses duplicate raster tiles, merges duplicate MVT tiles.
+
+    The merged rows are written to ``merged_stage`` here, so an undecodable payload refuses the write BEFORE the target
+    table is touched.
+    """
     from pyspark.sql import functions as F
 
     kc = [F.col(_q(k)) for k in keys]
@@ -228,7 +311,8 @@ def _dedupe(frame, keys: List[str], tile_type: str):
         .groupBy(*kc)
         .applyInPandas(_merge_group, frame.schema)
     )
-    return singles.unionByName(merged)
+    merged.writeTo(merged_stage).using("delta").create()
+    return singles.unionByName(spark.table(merged_stage))
 
 
 def _existing_props(spark, table: str, mode: str) -> Optional[Dict[str, str]]:
@@ -248,9 +332,11 @@ def _existing_props(spark, table: str, mode: str) -> Optional[Dict[str, str]]:
     return props
 
 
-def _check_same_shape(
-    existing: Dict[str, Any], cols: Columns, tile_type, compression
+def _check_key_shape(
+    spark, table: str, df_schema, existing: Dict[str, Any], cols: Columns
 ) -> None:
+    """Refuse (schema and properties only, no job) a frame whose key columns differ from the table's."""
+    table_schema = spark.table(table).schema
     for opt, mine in (("time_col", cols.time), ("tileset_col", cols.tileset)):
         theirs = existing[opt]
         if (theirs or None) != (mine or None):
@@ -258,6 +344,20 @@ def _check_same_shape(
                 f"{opt} is {mine!r} but the table was written with {opt}={theirs!r}",
                 f"write with {opt}={theirs!r}, or write to a new table",
             )
+        if mine is None:
+            continue
+        have = df_schema[mine].dataType
+        want = table_schema[theirs].dataType if theirs in table_schema.names else None
+        if want is not None and have != want:
+            raise _refuse(
+                f"{opt} '{mine}' is {have.simpleString()} but the table's key column is {want.simpleString()}",
+                f"cast the column first, for example df.withColumn('{mine}', col('{mine}').cast('{want.simpleString()}'))",
+            )
+
+
+def _check_same_kind(
+    existing: Dict[str, Any], tile_type: str, compression: str
+) -> None:
     for opt, mine in (("tile_type", tile_type), ("tile_compression", compression)):
         theirs = existing[opt]
         if theirs is not None and theirs != mine:
@@ -267,86 +367,145 @@ def _check_same_shape(
             )
 
 
+def _kv(props: Dict[str, str]) -> str:
+    return ", ".join(f"{_lit(k)} = {_lit(v)}" for k, v in props.items())
+
+
 def _create(
-    spark, table: str, frame, keys: List[str], props: Dict[str, str], view: str
+    spark, table: str, view: str, cols: Columns, props: Dict[str, str], schema
 ) -> None:
-    frame.createOrReplaceTempView(view)
-    kv = ", ".join(f"{_lit(k)} = {_lit(v)}" for k, v in props.items())
-    spark.sql(
-        f"CREATE OR REPLACE TABLE {table} USING delta CLUSTER BY ({', '.join(_q(k) for k in keys)}) "
-        f"TBLPROPERTIES ({kv}) AS SELECT * FROM {_q(view)}"
+    """Replace ``table`` with the rows of ``view``, every contract column NOT NULL.
+
+    Two statements: ``CREATE OR REPLACE TABLE <t> (<cols> NOT NULL) ... CLUSTER BY ... TBLPROPERTIES`` and then
+    ``INSERT INTO``. A CTAS output is always nullable and open-source Delta cannot ALTER a column to NOT NULL, so the
+    explicit schema is the only form that works on both; the cost is that the replace is not one atomic commit. The
+    rows are validated and staged before the replace, so only an infrastructure failure between the two statements
+    leaves the table empty (with the new schema and properties).
+    """
+    names = out_columns(cols)
+    keys = key_columns(cols)
+    ddl = ", ".join(
+        f"{_q(n)} {schema[n].dataType.simpleString()} NOT NULL" for n in names
     )
+    spark.sql(
+        f"CREATE OR REPLACE TABLE {table} ({ddl}) USING delta "
+        f"CLUSTER BY ({', '.join(_q(k) for k in keys)}) TBLPROPERTIES ({_kv(props)})"
+    )
+    spark.sql(
+        f"INSERT INTO {table} SELECT {', '.join(_q(n) for n in names)} FROM {_q(view)}"
+    )
+
+
+def _append(spark, table: str, view: str, final, keys: List[str]) -> None:
+    """Add the rows of ``view`` in one MERGE that fails on a key already in the table."""
+    on = " AND ".join(f"t.{_q(k)} = s.{_q(k)}" for k in keys)
+    try:
+        spark.sql(
+            f"MERGE INTO {table} AS t USING {_q(view)} AS s ON {on} "
+            f"WHEN MATCHED THEN UPDATE SET t.`tile` = CAST(raise_error('{_EXISTS}') AS BINARY) "
+            "WHEN NOT MATCHED THEN INSERT *"
+        )
+    except Exception as exc:  # noqa: BLE001 - Spark wraps the error in several types
+        if _EXISTS not in str(exc):
+            raise
+        clash = final.join(
+            spark.table(table).select(*[_q(k) for k in keys]), keys, "left_semi"
+        )
+        n = clash.count()
+        ex = clash.first()
+        where = f", for example z/x/y {ex['z']}/{ex['x']}/{ex['y']}" if ex else ""
+        raise _refuse(
+            f"{n} tile(s) already exist in {table}{where}",
+            "use mode='merge' to replace them, or drop them from the frame",
+        ) from exc
+
+
+def _merge(spark, table: str, view: str, keys: List[str]) -> None:
+    on = " AND ".join(f"t.{_q(k)} = s.{_q(k)}" for k in keys)
+    spark.sql(
+        f"MERGE INTO {table} AS t USING {_q(view)} AS s ON {on} "
+        "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
+    )
+
+
+def _drop(spark, name: str, view: bool = False) -> None:
+    try:
+        if view:
+            spark.catalog.dropTempView(name)
+        else:
+            spark.sql(f"DROP TABLE IF EXISTS {name}")
+    except Exception as exc:  # noqa: BLE001 - cleanup never hides the real outcome
+        _LOG.warning("gbx_tiles_write: could not drop %s: %s", name, exc)
+
+
+def _materialise(df, cols: Columns, stage: str) -> None:
+    """Evaluate the source frame ONCE into the stage table; every later step reads the stage."""
+    _normalise(df, cols).writeTo(stage).using("delta").create()
 
 
 def write(df, table: str, opts: WriteOptions) -> str:
     """Write ``df`` to the tile table ``table``; see :func:`databricks.labs.gbx.tiles.functions.gbx_tiles_write`."""
     opts.validate()
     cols = C.resolve_columns(df.schema, opts)
+    parts = _check_table_name(table)
     spark = df.sparkSession
     keys = key_columns(cols)
     existing_props = _existing_props(spark, table, opts.mode)
-    frame = _normalise(df, cols)
-
-    sample = [bytes(r["tile"]) for r in frame.select("tile").limit(_SAMPLE).collect()]
-    if not sample:
-        raise _refuse("the frame has no rows", "pass a frame with at least one tile")
-    tile_type, compression = _detect([b for b in sample if b is not None], opts)
-
     existing = None
     if existing_props is not None and opts.mode != "overwrite":
         existing = C.read_properties(existing_props)
-        _check_same_shape(existing, cols, tile_type, compression)
+        _check_key_shape(spark, table, df.schema, existing, cols)
 
-    ext = _check_frame(_per_zoom(frame, keys), keys)
-    if ext["duplicates"]:
-        frame = _dedupe(frame, keys, tile_type)
-
+    stage = _stage_name(parts)
+    merged_stage = stage + "_m"
     view = f"__gbx_tiles_{uuid.uuid4().hex}"
     try:
-        if existing is None:
-            props = C.properties(
-                tile_type=tile_type,
-                tile_compression=compression,
-                minzoom=ext["minzoom"],
-                maxzoom=ext["maxzoom"],
-                bounds=ext["bounds"],
-                center=ext["center"],
-                metadata=opts.metadata,
-                time_col=cols.time,
-                tileset_col=cols.tileset,
+        _materialise(df, cols, stage)
+        staged = spark.table(stage)
+        ext = _check_frame(_per_zoom(staged, keys), keys)
+        sample = [
+            bytes(r["tile"]) for r in staged.select("tile").limit(_SAMPLE).collect()
+        ]
+        tile_type, compression = _detect(sample, opts)
+        if existing is not None:
+            _check_same_kind(existing, tile_type, compression)
+        try:
+            final = (
+                _dedupe(spark, staged, keys, tile_type, merged_stage)
+                if ext["duplicates"]
+                else staged
             )
-            _create(spark, table, frame, keys, props, view)
-        else:
-            _add(spark, table, frame, keys, cols, opts, view, tile_type, compression)
+            final.select(*[_q(n) for n in out_columns(cols)]).createOrReplaceTempView(
+                view
+            )
+            if existing is None:
+                props = _props(opts, cols, tile_type, compression, ext)
+                _create(spark, table, view, cols, props, staged.schema)
+            else:
+                if opts.mode == "append":
+                    _append(spark, table, view, final, keys)
+                else:
+                    _merge(spark, table, view, keys)
+                _refresh(spark, table, opts, cols, tile_type, compression)
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - only the writer's own marker is translated
+            if _UNDECODABLE in str(exc):
+                detail = str(exc).split(_UNDECODABLE, 1)[1].strip().splitlines()[0]
+                raise _refuse(
+                    f"an MVT payload is not decodable (key {detail})",
+                    "give every row of a tile a valid MVT payload, as gbx_st_asmvt_pyramid writes",
+                ) from exc
+            raise
     finally:
-        spark.catalog.dropTempView(view)
+        _drop(spark, view, view=True)
+        _drop(spark, merged_stage)
+        _drop(spark, stage)
     return table
 
 
-def _add(spark, table, frame, keys, cols, opts, view, tile_type, compression) -> None:
-    """append / merge into an existing tile table, then refresh its zoom range, bounds and centre."""
-    if opts.mode == "append":
-        clash = frame.join(
-            spark.table(table).select(*[_q(k) for k in keys]), keys, "left_semi"
-        )
-        n = clash.count()
-        if n:
-            ex = clash.first()
-            raise _refuse(
-                f"{n} tile(s) already exist in {table}, for example z/x/y {ex['z']}/{ex['x']}/{ex['y']}",
-                "use mode='merge' to replace them, or drop them from the frame",
-            )
-        frame.writeTo(table).append()
-    else:
-        frame.createOrReplaceTempView(view)
-        on = " AND ".join(f"t.{_q(k)} = s.{_q(k)}" for k in keys)
-        spark.sql(
-            f"MERGE INTO {table} AS t USING {_q(view)} AS s ON {on} "
-            "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
-        )
-    ext = _extent(_per_zoom(spark.table(table)))
-    assert ext is not None
-    props = C.properties(
+def _props(opts, cols, tile_type, compression, ext) -> Dict[str, str]:
+    return C.properties(
         tile_type=tile_type,
         tile_compression=compression,
         minzoom=ext["minzoom"],
@@ -357,9 +516,18 @@ def _add(spark, table, frame, keys, cols, opts, view, tile_type, compression) ->
         time_col=cols.time,
         tileset_col=cols.tileset,
     )
-    kv = ", ".join(
-        f"{_lit(k)} = {_lit(v)}" for k, v in props.items() if not k.startswith("delta.")
-    )
+
+
+def _refresh(spark, table, opts, cols, tile_type, compression) -> None:
+    """Recompute minzoom, maxzoom, bounds and centre over the whole table after an append or merge.
+
+    This is a second commit: a failure between the write and this ALTER leaves the zoom range and bounds stale until
+    the next write to the table.
+    """
+    ext = _extent(_per_zoom(spark.table(table)))
+    assert ext is not None
+    props = _props(opts, cols, tile_type, compression, ext)
+    kv = _kv({k: v for k, v in props.items() if not k.startswith("delta.")})
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")
 
 

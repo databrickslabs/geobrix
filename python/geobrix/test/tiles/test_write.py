@@ -250,3 +250,218 @@ def test_tilejson_of_a_plain_table_refuses(spark_delta):
     with pytest.raises(TileTableError, match="gbx_tiles_write"):
         gbx_tiles_tilejson(spark_delta, t)
     spark_delta.sql(f"DROP TABLE {t}")
+
+
+# ---- fix round 1 ----
+
+
+def _stages(spark):
+    names = [r.tableName for r in spark.sql("SHOW TABLES IN default").collect()]
+    return [n for n in names if "gbx_tiles_stage" in n]
+
+
+def test_contract_columns_are_not_null(spark_delta):
+    t = "default.tt_nn"
+    df = spark_delta.createDataFrame(
+        [("roads", "d1", 0, 0, 0, PNG)],
+        "ts STRING, day STRING, z INT, x INT, y INT, bytes BINARY",
+    )
+    gbx_tiles_write(df, t, tileset_col="ts", time_col="day")
+    assert {f.name: f.nullable for f in spark_delta.table(t).schema.fields} == {
+        n: False for n in ("ts", "day", "tile_id", "z", "x", "y", "tile")
+    }
+    assert _stages(spark_delta) == []
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_null_payload_refused_with_a_tile_table_error(spark_delta):
+    for rows in ([(0, 0, 0, None)], [(1, 0, 0, PNG), (1, 1, 0, None)]):
+        with pytest.raises(TileTableError, match="NULL tile payload") as err:
+            gbx_tiles_write(_frame(spark_delta, rows), "default.tt_nullp")
+        assert "Fix:" in str(err.value)
+    assert _stages(spark_delta) == []
+
+
+def test_empty_payload_refused(spark_delta):
+    with pytest.raises(TileTableError, match="empty payload") as err:
+        gbx_tiles_write(
+            _frame(spark_delta, [(1, 0, 0, PNG), (1, 1, 0, b"")]), "default.tt_emptyp"
+        )
+    assert "1/1/0" in str(err.value) and "Fix:" in str(err.value)
+
+
+def test_bigint_overflow_is_out_of_range_not_wrapped(spark_delta):
+    schema = "z BIGINT, x BIGINT, y BIGINT, bytes BINARY"
+    with pytest.raises(TileTableError, match="out of range") as err:
+        gbx_tiles_write(
+            _frame(spark_delta, [(2, 4294967297, 1, PNG)], schema), "default.tt_ovf"
+        )
+    assert "4294967297" in str(err.value)
+
+
+def test_null_zxy_reported_separately(spark_delta):
+    with pytest.raises(TileTableError, match="NULL z, x or y"):
+        gbx_tiles_write(_frame(spark_delta, [(1, None, 0, PNG)]), "default.tt_nullz")
+
+
+@pytest.mark.parametrize(
+    "name", ["t --", "a.b.c.d", "t; drop", "", "a..b", "`unclosed"]
+)
+def test_bad_table_names_refused_before_any_job(spark_delta, monkeypatch, name):
+    from databricks.labs.gbx.tiles import _write
+
+    monkeypatch.setattr(_write, "_materialise", _boom)
+    with pytest.raises(TileTableError, match="Fix:"):
+        gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), name)
+
+
+def _boom(*a, **k):
+    raise AssertionError("a job ran before the key-shape refusal")
+
+
+def test_backticked_table_name_is_accepted(spark_delta):
+    # open-source Delta refuses a hyphen even in backticks (Databricks accepts it), so the test quotes a plain name
+    t = "`default`.`tt_bt`"
+    gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t)
+    assert spark_delta.table(t).count() == 1
+    assert _stages(spark_delta) == []
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_key_shape_refusals_happen_before_the_stage(spark_delta, monkeypatch):
+    from databricks.labs.gbx.tiles import _write
+
+    t = "default.tt_shape"
+    gbx_tiles_write(
+        spark_delta.createDataFrame([("d", 0, 0, 0, PNG)], DAY), t, time_col="day"
+    )
+    monkeypatch.setattr(_write, "_materialise", _boom)
+    with pytest.raises(TileTableError, match="time_col"):
+        gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t, mode="append")
+    with pytest.raises(TileTableError, match="DATE|key column is string"):
+        gbx_tiles_write(
+            spark_delta.createDataFrame(
+                [(1, 0, 0, 0, PNG)], "day INT, z INT, x INT, y INT, bytes BINARY"
+            ),
+            t,
+            time_col="day",
+            mode="merge",
+        )
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_append_to_missing_table_with_mode_append_creates_it(spark_delta):
+    t = "default.tt_app_new"
+    gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t, mode="append")
+    assert spark_delta.table(t).count() == 1
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_mvt_duplicates_with_a_time_key(spark_delta):
+    import mapbox_vector_tile
+
+    s = DAY
+    a, b = _mvt("a", 1), _mvt("b", 2, 20)
+    t = "default.tt_mvt_time"
+    gbx_tiles_write(
+        spark_delta.createDataFrame(
+            [("d1", 3, 1, 1, a), ("d1", 3, 1, 1, b), ("d2", 3, 1, 1, a)], s
+        ),
+        t,
+        time_col="day",
+    )
+    got = {r.day: bytes(r.tile) for r in spark_delta.table(t).collect()}
+    assert set(mapbox_vector_tile.decode(got["d1"])) == {"a", "b"} and got["d2"] == a
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_mvt_duplicates_in_merge_mode(spark_delta):
+    import mapbox_vector_tile
+
+    a, b, c = _mvt("a", 1), _mvt("b", 2, 20), _mvt("c", 3, 30)
+    t = "default.tt_mvt_merge"
+    gbx_tiles_write(_frame(spark_delta, [(3, 1, 1, a), (3, 2, 1, a)]), t)
+    gbx_tiles_write(_frame(spark_delta, [(3, 1, 1, b), (3, 1, 1, c)]), t, mode="merge")
+    rows = {(r.x, r.y): bytes(r.tile) for r in spark_delta.table(t).collect()}
+    assert set(mapbox_vector_tile.decode(rows[(1, 1)])) == {
+        "b",
+        "c",
+    }  # replaced, merged
+    assert rows[(2, 1)] == a
+    assert _stages(spark_delta) == []
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_undecodable_mvt_duplicate_refuses_naming_a_key(spark_delta):
+    t = "default.tt_mvt_bad"
+    bad = b"\xff\xff\xff\xff-not a tile"
+    with pytest.raises(TileTableError, match="not decodable") as err:
+        gbx_tiles_write(
+            _frame(spark_delta, [(3, 1, 1, _mvt("a", 1)), (3, 1, 1, bad)]), t
+        )
+    assert "3/1/1" in str(err.value) and "Fix:" in str(err.value)
+    assert not spark_delta.catalog.tableExists(t) and _stages(spark_delta) == []
+
+
+def _counting_frame(spark, tmp_path, rows):
+    """A frame whose payload column evaluation is observable: each evaluated row appends a line to a file."""
+    from pyspark.sql import functions as F
+    from pyspark.sql.types import BinaryType
+
+    log = tmp_path / "evals.log"
+    log.write_text("")
+    path = str(log)
+
+    def touch(b):
+        with open(path, "a") as fh:
+            fh.write("x\n")
+        return b
+
+    df = _frame(spark, rows)
+    return df.withColumn("bytes", F.udf(touch, BinaryType())("bytes")), log
+
+
+def _evals(log):
+    return len(log.read_text().splitlines())
+
+
+def test_source_frame_is_evaluated_once_per_mode(spark_delta, tmp_path):
+    t = "default.tt_once"
+    a, b = _mvt("a", 1), _mvt("b", 2, 20)
+    df, log = _counting_frame(
+        spark_delta, tmp_path, [(3, 1, 1, a), (3, 1, 1, b), (3, 2, 1, a)]
+    )
+    gbx_tiles_write(df, t)  # overwrite with MVT duplicates
+    assert _evals(log) == 3 and _stages(spark_delta) == []
+    df, log = _counting_frame(spark_delta, tmp_path, [(3, 4, 1, a), (3, 5, 1, b)])
+    gbx_tiles_write(df, t, mode="append")
+    assert _evals(log) == 2 and _stages(spark_delta) == []
+    df, log = _counting_frame(
+        spark_delta, tmp_path, [(3, 4, 1, b), (3, 4, 1, a), (3, 6, 1, a)]
+    )
+    gbx_tiles_write(df, t, mode="merge")  # merge with MVT duplicates
+    assert _evals(log) == 3 and _stages(spark_delta) == []
+    assert spark_delta.table(t).count() == 5
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_stage_is_dropped_after_a_refusal(spark_delta):
+    with pytest.raises(TileTableError):
+        gbx_tiles_write(_frame(spark_delta, [(1, 2, 0, PNG)]), "default.tt_ref")
+    with pytest.raises(TileTableError):
+        gbx_tiles_write(
+            _frame(spark_delta, [(1, 0, 0, PNG), (1, 0, 0, PNG)]), "default.tt_ref"
+        )
+    assert _stages(spark_delta) == []
+
+
+def test_failed_overwrite_leaves_the_existing_table_intact(spark_delta):
+    t = "default.tt_keep"
+    gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t)
+    bad = b"\xff\xff\xff\xff-not a tile"
+    with pytest.raises(TileTableError, match="not decodable"):
+        gbx_tiles_write(
+            _frame(spark_delta, [(3, 1, 1, _mvt("a", 1)), (3, 1, 1, bad)]), t
+        )
+    assert spark_delta.table(t).count() == 1 and _stages(spark_delta) == []
+    spark_delta.sql(f"DROP TABLE {t}")

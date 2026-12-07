@@ -1,12 +1,12 @@
 ---
 title: New in 0.6.1
 sidebar_label: New
-description: What GeoBrix 0.6.1 adds — tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
+description: What GeoBrix 0.6.1 adds — tile tables, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
 ---
 
 # New in 0.6.1
 
-GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions, grid helpers for rasters, downloaders for crop and climate data and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
+GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions and tile tables with tile id functions. It also adds grid helpers for rasters, crop and climate downloaders and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
 
 ## GeoParquet {#geoparquet}
 
@@ -49,6 +49,18 @@ GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions, grid helpers f
 
 - **`gbx.uc.genie_surface` writes Genie-ready table functions over a FILE raster table.**
   - See [Generate a Genie surface](../../api/uc-functions.mdx#genie-surface).
+
+## Tile tables {#tile-tables}
+
+- **[`gbx_tiles_write`](../../writers/tile-tables.mdx) writes a tile pyramid to a Delta table keyed by PMTiles tile id.**
+  - It takes any frame of `z`, `x`, `y` and tile bytes, such as the output of `gbx_rst_xyzpyramid` or `gbx_st_asmvt_pyramid`.
+  - `mode` is `overwrite`, `append` or `merge`, so a tileset can [refresh in steps](../../writers/tile-tables.mdx#refresh-a-tileset).
+  - `time_col` and `tileset_col` add a date or a tile set to the key.
+  - The table is clustered on the key, and its `gbx.tiles.*` properties describe the tiles.
+- **[`gbx_tiles_tilejson`](../../api/tiles-functions.mdx#gbx_tiles_tilejson) returns the TileJSON of a tile table.**
+- **[`gbx_tiles_to_pmtiles` and `gbx_tiles_from_pmtiles`](../../writers/tile-tables.mdx#to-pmtiles) convert between a tile table and a PMTiles archive.**
+  - A round trip returns every tile byte for byte.
+- **The four functions are in the Python API, with no SQL binding.** See [Tiles Function Reference](../../api/tiles-functions.mdx#python-api).
 
 ## Tile ids {#tile-ids}
 

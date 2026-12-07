@@ -29,6 +29,8 @@ Pick based on pyramid size:
 | **`gbx_pmtiles_agg` UDAF** (this page) | The full pyramid fits in a single Spark cell. Returns a `BINARY` column. Convenient for one-shot bundle generation. | ~100 MiB of tile payload by default; hard ceiling at the 2 GiB Spark cell limit. |
 | [**PMTiles Writer**](../writers/pmtiles) (`.write.format("pmtiles_gbx")`) | Larger pyramids; per-partition writes with spatial sharding, no in-memory consolidation. | Bound only by available disk. |
 
+To hold a pyramid in a Delta table and export it to PMTiles later, see [Tile tables](../writers/tile-tables).
+
 ## Registration
 
 The Python entry (`px.pmtiles_agg`) registers `gbx_pmtiles_agg` in the session on its first call. To call it from SQL first, register it once per session:

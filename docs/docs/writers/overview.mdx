@@ -20,6 +20,7 @@ contract follow below.
 | [Zarr](./zarr) | `gbx_zarr_write` (a function, not a DataSource) |
 | [GeoParquet](./geoparquet) | `gbx_geoparquet_write` (a function, not a DataSource) |
 | [PMTiles](./pmtiles) | `pmtiles_gbx` |
+| [Tile tables](./tile-tables) | `gbx_tiles_write` (a function, not a DataSource) |
 | [NetCDF](./netcdf) | `netcdf_gbx` |
 | [LiDAR (LAS/LAZ)](./lidar) | `lidar_gbx` |
 | [Vector (generic)](./vector) | `vector_gbx` |
@@ -214,6 +215,7 @@ See the full [capability tiers & read-options matrix](../readers-writers#capabil
 | [GeoTIFF Writer](./geotiff) | `gtiff_gbx` | Pure-Python GeoTIFF writer (driver forced to GTiff) |
 | [COG Writer](./cog) | `cog_gbx` | Pure-Python cloud-optimized GeoTIFF writer — converts source files to master COGs (path-direct where possible). |
 | [PMTiles Writer](./pmtiles) | `pmtiles_gbx` | Package a tile pyramid into spatially-sharded PMTiles archives + a catalog. |
+| [Tile Tables](./tile-tables) | `gbx_tiles_write` | Write a tile pyramid to a Delta table keyed by PMTiles tile id, for lookups, refresh and export to PMTiles. |
 | [Vector Writer](./vector) | `vector_gbx` | Pure-Python generic vector writer (pyogrio); any OGR-supported driver. |
 | [Shapefile Writer](./shapefile) | `shapefile_gbx` | Pure-Python Shapefile writer (OGR driver: `ESRI Shapefile`). |
 | [GeoJSON Writer](./geojson) | `geojson_gbx` | Pure-Python GeoJSON writer (OGR driver: `GeoJSON`) — single merged file. |

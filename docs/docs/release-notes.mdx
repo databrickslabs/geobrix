@@ -19,6 +19,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 ### New {#v061-new}
 
 - **[GeoParquet in and out of the lakehouse](./release-notes/0-6-1/new.mdx#geoparquet).** `gbx_geoparquet_read`, `gbx_geoparquet_evaluate` and `gbx_geoparquet_write` move GeoParquet 1.x and 2.0 to and from `GEOMETRY` columns. [Big Data Formats](./release-notes/0-6-1/new.mdx#big-data-formats) covers Parquet, Delta Lake and Iceberg.
+- **[Tile tables](./release-notes/0-6-1/new.mdx#tile-tables).** `gbx_tiles_write` writes a tile pyramid to a Delta table keyed by PMTiles tile id. `gbx_tile_id` and `gbx_tile_zxy` convert between tile ids and `z`, `x`, `y`. Tables convert to and from PMTiles archives.
 - **[Fit an H3 resolution to a raster](./release-notes/0-6-1/new.mdx#raster-to-grid).** `gbx_rst_h3_fitresolution` returns the resolution for a raster's pixel size.
 - **[Genie-ready raster functions](./release-notes/0-6-1/new.mdx#unity-catalog)** from `gbx.uc.genie_surface`, written over a table of raster files.
 - **[Crop-data downloaders](./release-notes/0-6-1/new.mdx#downloaders)** for Stage IV, nClimGrid, gridMET, GRACE-DA, HLS and USDA Crop Sequence Boundaries.

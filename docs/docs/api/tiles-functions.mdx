@@ -3,6 +3,8 @@ sidebar_position: 10
 title: Tiles Function Reference
 ---
 
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import tileExamples from '!!raw-loader!../../tests-dbr/python/formats/tile_tables_examples.py';
 import FunctionExamples from '@site/src/components/FunctionExamples';
 import tilesSqlCode from '!!raw-loader!../../tests/python/api/tiles_functions_sql.py';
 import tilesPythonCode from '!!raw-loader!../../tests/python/api/tiles_functions_python.py';
@@ -12,7 +14,7 @@ import Surfaces from '@site/src/components/Surfaces';
 
 The tile-id functions run on every compute. GeoBrix picks the implementation for the compute. See [Surfaces & Levels](./execution-tiers). Each function section shows the surfaces it runs on.
 
-A PMTiles tile id is one `BIGINT` that names an XYZ tile. Ids count up zoom by zoom, and inside a zoom they follow a Hilbert curve, so tiles that are close on the map get close ids. Use the id as the key of a tile table. The numbers match the [PMTiles v3](https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md) specification, up to zoom 31.
+A PMTiles tile id is one `BIGINT` that names an XYZ tile. Ids count up zoom by zoom. Inside a zoom they follow a Hilbert curve, so tiles that are close on the map get close ids. Use the id as the key of a [tile table](../writers/tile-tables). The numbers match the [PMTiles v3](https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md) specification, up to zoom 31.
 
 :::note Import path
 `databricks.labs.gbx.tiles` (Python). Both functions stay exact for ids past 2^53, because the id never passes through a floating-point number.
@@ -79,3 +81,97 @@ Convert a PMTiles tile id to its zoom, column and row. It is the inverse of `gbx
   python={tilesPythonCode}  pythonSource="docs/tests/python/api/tiles_functions_python.py"
   testFile="docs/tests/python/api/test_tiles_functions.py"
 />
+
+---
+
+## Python API {#python-api}
+
+The four tile-table functions are in `databricks.labs.gbx.tiles.functions`. They have no SQL binding. They run at the Python level, so there is no JAR to install. The [Tile Tables](../writers/tile-tables) page explains the table and shows each function at work.
+
+```python
+from databricks.labs.gbx.tiles.functions import (
+    gbx_tiles_write, gbx_tiles_tilejson, gbx_tiles_to_pmtiles, gbx_tiles_from_pmtiles,
+)
+```
+
+Every wrong argument raises `TileTableError` before the write starts. Each message ends with a `Fix:` sentence.
+
+### gbx_tiles_write {#gbx_tiles_write}
+
+```python
+gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, tile_compression=None,
+                metadata=None, tileset_col=None, payload_col=None) -> str
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `df` | | A frame with integral `z`, `x` and `y` columns and one `BINARY` column of tile bytes |
+| `table` | | The target table: one to three name parts, with backticks around a part that has a hyphen |
+| `mode` | `"overwrite"` | `overwrite` replaces the table. `append` adds tiles and refuses a key that exists. `merge` replaces matching tiles and adds the rest |
+| `time_col` | none | A column that is part of the tile key, such as a date |
+| `tile_type` | from the payloads | `mvt`, `png`, `jpeg`, `webp` or `avif` |
+| `tile_compression` | from the payloads | `none`, `gzip`, `brotli` or `zstd` |
+| `metadata` | none | Extra TileJSON metadata: `name`, `description`, `attribution`, `vector_layers` and other string keys |
+| `tileset_col` | none | A column that is part of the tile key, one tile set per value |
+| `payload_col` | `tile`, `bytes`, `data` or `payload` | The `BINARY` column that holds the tile bytes, when it has another name |
+
+Returns the table name. The writer reads the frame once, through a scratch table in the schema of the target. It needs `CREATE TABLE` there. The contract columns are `NOT NULL`.
+
+<CodeFromTest code={tileExamples} language="python" functionName="write_pyramid"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+### gbx_tiles_tilejson {#gbx_tiles_tilejson}
+
+```python
+gbx_tiles_tilejson(spark, table, *, tiles_url=None) -> dict
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `table` | | A table written by `gbx_tiles_write` |
+| `tiles_url` | none | The URL template to put in `tiles`, such as `https://host/{z}/{x}/{y}.pbf` |
+
+Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` properties.
+
+<CodeFromTest code={tileExamples} language="python" functionName="tilejson"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+### gbx_tiles_to_pmtiles {#gbx_tiles_to_pmtiles}
+
+```python
+gbx_tiles_to_pmtiles(spark, table, path, *, time=None, tileset=None, **options) -> str
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `table` | | A table written by `gbx_tiles_write` |
+| `path` | | A `.pmtiles` file, a folder, or a stem to which `.pmtiles` is added. It must be a Volume or a local path |
+| `time` | none | The value of the time column to export. Required when the table has one |
+| `tileset` | none | The value of the tileset column to export. Required when the table has one |
+| `**options` | | [PMTiles writer](../writers/pmtiles) options, such as `fileName`, `tileType`, `tileCompression` and `metadata`. They win over the table's values. `shardZoom` is always 0 |
+
+Returns the path of the archive. The tiles are written in tile-id order.
+
+<CodeFromTest code={tileExamples} language="python" functionName="to_pmtiles"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+### gbx_tiles_from_pmtiles {#gbx_tiles_from_pmtiles}
+
+```python
+gbx_tiles_from_pmtiles(spark, path, table, **write_options) -> str
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `path` | | One `.pmtiles` file. A folder is refused: pass one archive, or read each shard |
+| `table` | | The target table, as for `gbx_tiles_write` |
+| `**write_options` | | Keyword arguments of `gbx_tiles_write`. They win over the archive. A `metadata` dict merges over the archive's |
+
+Returns the table name. The archive header gives the tile type and compression, and its metadata becomes the table metadata. The writer recomputes the zoom range and bounds from the tiles. A metadata value that is not a string is stored as its JSON text, except `vector_layers`.
+
+<CodeFromTest code={tileExamples} language="python" functionName="from_pmtiles"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />

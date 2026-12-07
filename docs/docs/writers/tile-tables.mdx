@@ -1,0 +1,219 @@
+---
+sidebar_position: 4
+sidebar_label: Tile tables
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import tileExamples from '!!raw-loader!../../tests-dbr/python/formats/tile_tables_examples.py';
+
+# Tile Tables
+
+_Since:_ `gbx_tiles_write` **v0.6.1**
+
+A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT) both fit.
+
+Use a tile table to serve tiles from a governed table. It also refreshes a tileset in small steps and holds many tilesets or dates in one place. Export it to a PMTiles archive for clients that read a file.
+
+| Function | Use it for |
+|---|---|
+| [`gbx_tiles_write`](../api/tiles-functions#gbx_tiles_write) | Write a frame of `z`, `x`, `y` and tile bytes to a tile table |
+| [`gbx_tiles_tilejson`](../api/tiles-functions#gbx_tiles_tilejson) | Read the TileJSON document of a tile table |
+| [`gbx_tiles_to_pmtiles`](../api/tiles-functions#gbx_tiles_to_pmtiles) | Export one slice of a tile table as a PMTiles archive |
+| [`gbx_tiles_from_pmtiles`](../api/tiles-functions#gbx_tiles_from_pmtiles) | Load a PMTiles archive into a tile table |
+| [`gbx_tile_id`](../api/tiles-functions#tile_id), [`gbx_tile_zxy`](../api/tiles-functions#tile_zxy) | Convert between `z`, `x`, `y` and the tile id (SQL and Python) |
+
+The four `gbx_tiles_*` functions are in the Python API, with no SQL binding. All of them run at the Python level, so there is no JAR to install.
+
+The examples use these names, which stand for yours:
+
+<CodeFromTest code={tileExamples} language="python" functionName="SETUP"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+## The table
+
+| Column | Type | Meaning |
+|---|---|---|
+| `tileset` | your type | Optional. Which tile set a tile belongs to, from `tileset_col` |
+| time column | your type | Optional. The date or time of a tile, from `time_col` (for example `DATE`) |
+| `tile_id` | `BIGINT` | The PMTiles id of the tile. It is unique across zooms and exact up to zoom 31 |
+| `z`, `x`, `y` | `INT` | The XYZ address of the tile. Row 0 is the northernmost row |
+| `tile` | `BINARY` | The tile bytes, as a client receives them |
+
+Every column is `NOT NULL`. The key is `tile_id`, with the tileset and time columns in front when you use them. The table is clustered on the key, and change data feed is on. A row holds a tile. A missing row means an empty tile, so the writer refuses empty payloads.
+
+Each write sets table properties that describe the tiles. A server reads them to build its responses.
+
+| Property | Value |
+|---|---|
+| `gbx.tiles.version` | The contract version, `1` |
+| `gbx.tiles.tile_type` | `mvt`, `png`, `jpeg`, `webp` or `avif` |
+| `gbx.tiles.tile_compression` | `none`, `gzip`, `brotli` or `zstd`. A server sets `Content-Encoding` from it |
+| `gbx.tiles.minzoom`, `gbx.tiles.maxzoom` | The zoom range. Every write recomputes it |
+| `gbx.tiles.bounds` | `[west, south, east, north]` in degrees, from the tile extents. Every write recomputes it |
+| `gbx.tiles.center` | `[longitude, latitude, zoom]` |
+| `gbx.tiles.time_col`, `gbx.tiles.tileset_col` | The names of the key columns, when the table has them |
+| `gbx.tiles.<key>` | Each key of `metadata`, for example `name`, `description`, `attribution` or `vector_layers` |
+
+The writer finds the tile type from the payloads. Pass `tile_type` or `tile_compression` to state it. The writer refuses a value that the payloads contradict.
+
+## Write a pyramid
+
+Any frame with integral `z`, `x` and `y` columns and one `BINARY` column of tile bytes fits. [`gbx_rst_xyzpyramid`](../api/raster-functions#rst_xyzpyramid) and [`gbx_st_asmvt_pyramid`](../api/vectorx-functions#st_asmvt_pyramid) return that shape. The payload column is `tile`, `bytes`, `data` or `payload`. Name any other column with `payload_col`.
+
+The example writes a vector pyramid of two roads. They share tiles, so each tile of the table holds both roads.
+
+<CodeFromTest code={tileExamples} language="python" functionName="write_pyramid"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+Rows with the same `z`, `x` and `y` are one tile. For MVT, the writer merges their layers into one tile. For raster tiles, it refuses the duplicates, because a rule such as first wins would hide seams.
+
+`table` takes one to three name parts: `table`, `schema.table` or `catalog.schema.table`. Quote a part that has a hyphen with backticks.
+
+### The write modes
+
+| `mode` | What it does |
+|---|---|
+| `overwrite` (default) | Replaces the table. It refuses an existing table that is not a tile table |
+| `append` | Adds tiles. It refuses a tile whose key is already in the table, in one atomic `MERGE` |
+| `merge` | Replaces the tiles whose key matches and adds the rest |
+
+An `overwrite` of an existing tile table with the same key columns replaces its rows in one commit. Readers never see an empty table, and a failed write leaves the old rows.
+
+A new table, or a change of key columns, is created first and then filled. Readers see an empty table until the fill commits. If the fill fails, recover with `RESTORE TABLE <table> TO VERSION AS OF <n>`.
+
+After `append` or `merge`, a second commit refreshes the zoom range and bounds. A failure between the two commits leaves them stale until the next write.
+
+### Scratch table
+
+The writer reads the source frame once. It stages the frame in a scratch table named `__gbx_tiles_stage_<id>` in the schema of the target, and drops it when the write ends. A later write drops any such table that is older than 24 hours.
+
+You need `CREATE TABLE` on the schema of the target table.
+
+## Refresh a tileset
+
+Use `mode="merge"` to refresh a tileset in steps. A merge replaces each tile of your frame as a whole. So rebuild every tile you pass from all the features that touch it. Tiles that are not in your frame stay as they are.
+
+<CodeFromTest code={tileExamples} language="python" functionName="merge_refresh"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+## A time key or a tileset column
+
+Pass `time_col` to keep one slice per value of a column, such as a date. The key of a tile becomes `(time column, tile_id)`.
+
+<CodeFromTest code={tileExamples} language="python" functionName="write_time_slices"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+Pass `tileset_col` to keep many tile sets in one table. The key becomes `(tileset, tile_id)`, and the tileset column is the first column of the table.
+
+<CodeFromTest code={tileExamples} language="python" functionName="write_tilesets"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+The time or tileset column can be a `DATE`, `TIMESTAMP`, `STRING` or integral type. A later `append` or `merge` must use the same key columns and types as the table.
+
+## Look up a tile
+
+A lookup reads one row by `tile_id`. Compute the id with `gbx_tile_id(z, x, y)`. A missing row means an empty tile. A server answers with `204 No Content` or a transparent image.
+
+### In a notebook or job
+
+The session function `gbx_tile_id` computes the id. The table is clustered on it, so the lookup reads few files.
+
+<CodeFromTest code={tileExamples} language="python" functionName="lookup_tile"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+For a table with a time column, add the time to the filter.
+
+<CodeFromTest code={tileExamples} language="python" functionName="lookup_time_slice"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+### On a SQL warehouse
+
+A warehouse cannot run session functions. Call the Unity Catalog function instead, written `<catalog>.<schema>.gbx_tile_id`. Install it with `gbx.uc.install`: see [Unity Catalog functions](../api/uc-functions#install).
+
+<CodeFromTest code={tileExamples} language="sql" functionName="WAREHOUSE_LOOKUP_SQL"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+### TMS clients
+
+The table keeps XYZ rows, counted from the north. A TMS client counts rows from the south. Flip the row before the lookup: `y = 2^z - 1 - y_tms`.
+
+<CodeFromTest code={tileExamples} language="python" functionName="lookup_tms_tile"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+A server can also compute the id itself. The `pmtiles` libraries give the same value: `zxy_to_tileid` in Python and `zxyToTileId` in JavaScript.
+
+## Serve the tiles to a client
+
+A client takes tiles in one of two ways.
+
+| How a client takes tiles | Clients | From a tile table |
+|---|---|---|
+| A URL template `{z}/{x}/{y}` | MapLibre and Mapbox GL, Leaflet, OpenLayers, deck.gl, Google Maps, QGIS, Cesium, ArcGIS web tile layers | An XYZ endpoint that runs the lookup above |
+| One archive file | MapLibre, OpenLayers and Leaflet with a PMTiles plugin, QGIS, deck.gl | [`gbx_tiles_to_pmtiles`](#to-pmtiles) |
+
+An XYZ endpoint is a small server. It maps `{z}/{x}/{y}` to a `tile_id`, runs the lookup, and returns the bytes with the content type and encoding from the table properties. For a TMS client it flips the row first.
+
+The TileJSON document that a client needs comes from the table properties:
+
+<CodeFromTest code={tileExamples} language="python" functionName="tilejson"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+`gbx_tiles_tilejson` returns TileJSON 3.0.0 as a dict. It holds `tilejson`, `tiles` (your URL template), `scheme` (`xyz`), the zoom range, `bounds` and `center`. It adds `name`, `description` and `attribution` when the table has them. For an MVT table it adds `vector_layers`.
+
+## Convert to and from PMTiles {#to-pmtiles}
+
+`gbx_tiles_to_pmtiles` writes a table as one `.pmtiles` file, with the tiles in tile-id order. The header takes its tile type, compression, zoom range, bounds and metadata from the table properties. Any PMTiles reader opens the archive. The path must be a Volume or a local path.
+
+<CodeFromTest code={tileExamples} language="python" functionName="to_pmtiles"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+An archive holds one slice. For a table with a time column or a tileset column, pass `time=` or `tileset=` to pick the slice.
+
+<CodeFromTest code={tileExamples} language="python" functionName="to_pmtiles_one_slice"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+Other keywords pass to the [PMTiles writer](./pmtiles) and win over the table's values. The export always writes one archive, so `shardZoom` must stay unset.
+
+`gbx_tiles_from_pmtiles` goes the other way. It reads one archive and writes it through `gbx_tiles_write`, so every check of a write applies.
+
+<CodeFromTest code={tileExamples} language="python" functionName="from_pmtiles"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
+
+The archive header gives the tile type and compression. Its metadata becomes the table metadata. The writer recomputes the zoom range and bounds from the tiles. Keyword arguments of `gbx_tiles_write`, such as `mode` or `time_col`, pass through and win.
+
+A tile table and its archive hold the same tile bytes. A round trip returns every tile byte for byte.
+
+## Refusals
+
+Every refusal raises `TileTableError` with a `Fix:` sentence.
+
+| The writer refuses | Fix |
+|---|---|
+| A frame with no integral `z`, `x` or `y` column | Pass `INT` columns, as the pyramid functions return |
+| No `BINARY` column, or several and none named `tile`, `bytes`, `data` or `payload` | Pass `payload_col` |
+| A NULL or empty payload | Filter those rows out. A missing row means an empty tile |
+| A NULL or out-of-range `z`, `x` or `y` | Correct or drop those rows. The writer counts them and does not drop them |
+| Duplicate raster tiles | Deduplicate the frame |
+| An MVT payload that cannot be decoded, among rows of one tile | Give every row a valid MVT payload |
+| Mixed tile types, or a mix of gzip and plain payloads | Write one type per table |
+| A `tile_type` or `tile_compression` that the payloads contradict | Set the value the payloads show, or leave it unset |
+| A `time_col` or `tileset_col` of a `BINARY`, struct, map or array type | Use a `DATE`, `TIMESTAMP`, `STRING` or integral column |
+| `append` or `merge` with other key columns or key types than the table | Write with the table's key columns, cast the column, or write a new table |
+| `overwrite`, `append` or `merge` onto a table that is not a tile table | Choose a new table name |
+| `append` of a key that is already in the table | Use `mode="merge"`, or drop those tiles from the frame |
+| A table name that is not one to three identifiers | Quote a part with backticks |
+| `gbx_tiles_to_pmtiles` of a table with a time or tileset column, without `time=` or `tileset=` | Pass the value of the slice to export |
+| `gbx_tiles_from_pmtiles` of a folder or of a file that is not a PMTiles archive | Pass one `.pmtiles` file |

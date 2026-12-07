@@ -14,6 +14,8 @@ Package a tile pyramid (`(z, x, y, bytes)`) into [PMTiles](https://docs.protomap
 archives with the `pmtiles_gbx` writer (pure-Python, Serverless-safe, distributed
 spatial sharding; see the [benchmark](../api/benchmarking#tiled-output-pmtiles-writer)).
 
+To keep the tiles in a Delta table, or to turn an archive into one, see [Tile tables](./tile-tables).
+
 :::tip No JAR needed
 The `*_gbx` writers need **no JAR** and run on every compute, Serverless and standard
 (shared) clusters included. See the [Benchmarking](../api/benchmarking) page for timings and

@@ -574,10 +574,29 @@ def test_stale_stage_tables_are_swept_and_fresh_ones_kept(spark_delta, monkeypat
     names = {r.tableName for r in spark_delta.sql("SHOW TABLES IN default").collect()}
     assert {s_name, f_name, other} <= names
     monkeypatch.setattr(
-        _write, "_now", lambda: dt.datetime.now() + dt.timedelta(hours=25)
+        _write,
+        "_now",
+        lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=25),
     )
     gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t)
     names = {r.tableName for r in spark_delta.sql("SHOW TABLES IN default").collect()}
     assert not ({s_name, f_name} & names) and other in names
     spark_delta.sql(f"DROP TABLE default.{other}")
     spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_sweep_age_accepts_a_tz_aware_created_at(monkeypatch):
+    import datetime as dt
+
+    from databricks.labs.gbx.tiles import _write
+
+    now = dt.datetime(2026, 1, 3, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(_write, "_now", lambda: now)
+    old_aware = now - dt.timedelta(hours=25)
+    assert _write._is_stale(old_aware)
+    assert not _write._is_stale(now - dt.timedelta(hours=1))
+    assert _write._is_stale(old_aware.replace(tzinfo=None))  # a naive value is UTC
+    assert not _write._is_stale(None)
+    # a non-UTC aware value is converted, not compared by wall clock
+    cet = dt.timezone(dt.timedelta(hours=14))
+    assert not _write._is_stale((now - dt.timedelta(hours=23)).astimezone(cet))

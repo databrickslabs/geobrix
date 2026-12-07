@@ -500,7 +500,23 @@ _STALE = datetime.timedelta(hours=24)
 
 
 def _now() -> datetime.datetime:
-    return datetime.datetime.now()
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _utc(value: datetime.datetime) -> datetime.datetime:
+    """``value`` as a UTC-aware datetime (a naive value is taken as UTC, as ``DESCRIBE DETAIL`` reports it)."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.timezone.utc)
+    return value.astimezone(datetime.timezone.utc)
+
+
+def _is_stale(created: Optional[datetime.datetime]) -> bool:
+    """True when a stage table created at ``created`` is older than 24 hours.
+
+    Both sides are normalised to UTC-aware: ``createdAt`` is tz-aware on Spark Connect and Serverless, and subtracting
+    it from a naive clock raises TypeError (which the sweep would swallow, silently sweeping nothing).
+    """
+    return created is not None and _utc(_now()) - _utc(created) > _STALE
 
 
 def _sweep(spark, parts: List[str]) -> None:
@@ -523,7 +539,7 @@ def _sweep(spark, parts: List[str]) -> None:
             full = f"{schema}.{name}" if schema else name
             try:
                 created = spark.sql(f"DESCRIBE DETAIL {full}").first()["createdAt"]
-                if created is not None and _now() - created > _STALE:
+                if _is_stale(created):
                     spark.sql(f"DROP TABLE IF EXISTS {full}")
             except (
                 Exception

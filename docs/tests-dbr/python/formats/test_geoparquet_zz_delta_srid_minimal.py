@@ -118,6 +118,16 @@ def test_dbr19_delta_srid_source(gpq, rec):
             " (8, 'd', CAST(NULL AS STRING)) AS v(id, kind, wkt)"
         ).select("id", "kind", F.expr("st_geomfromwkt(wkt, 27700)").alias("g"), F.lit(projjson).alias("g_srid_proj")),
     }
+    # S9-S10: a self-contained repro for the bug report. Spark writes the Parquet file (no fixture, no GeoBrix).
+    own = gpq.volume + "/probe/dbr19_delta_src_own"
+    pt = spark.sql("SELECT st_asbinary(st_geomfromwkt('POINT (530000 180000)'))").first()[0]  # ISO WKB of a point
+    spark.createDataFrame([(1, bytes(pt), "x"), (2, None, "y")], "id INT, wkb BINARY, t STRING").write.mode(
+        "overwrite"
+    ).parquet(own)
+    own_df = spark.read.parquet(own).select("id", F.expr("st_geomfromwkb(wkb, 27700)").alias("g"), "t")
+    variants["S9_spark_written_file"] = lambda: own_df
+    variants["S10_spark_written_file_no_text"] = lambda: own_df.drop("t")
+    variants["S11_reader_geometry_last"] = lambda: reader.select(*[c for c in reader.columns if c != "g"], "g")
     outcome = {"raw_g_type": raw_g, "raw_columns": ", ".join(raw.columns)}
     for label, make in variants.items():
         name = f"{base}.src_{label.split('_')[0].lower()}"

@@ -107,10 +107,12 @@ def is_connect(spark) -> bool:
 
 
 def save_table(df, table, rec):
-    """``df.write.saveAsTable(table)``. On DBR 19.17 a table write fails in Delta's statistics when a ``<g>_srid_proj``
-    string column follows a GEOMETRY column: ``st_envelope_agg`` gets the string (``ST_DIFFERENT_SRID_VALUES``, SRID
-    values 27700 and 1835362403, the bytes ``chem`` of ``"$schema"``). That failure is recorded (``r_delta_stats_srid_proj``)
-    and the write repeated without the ``*_srid_proj`` columns; any other error is raised. Returns the DataFrame written.
+    """``df.write.saveAsTable(table)``. On DBR 19.17 (classic; not Serverless, not DBR 18) a table write fails in Delta's
+    statistics when a GEOMETRY column made by ``st_geomfromwkb`` over a Parquet scan holds a NULL and a string column
+    follows it: ``st_envelope_agg`` reads the string's bytes as the SRID (``ST_DIFFERENT_SRID_VALUES``, 27700 and
+    1835362403 = ``chem`` of ``"$schema"``). See ``test_geoparquet_zz_delta_srid_minimal.py``. That failure is recorded
+    (``r_delta_stats_srid_proj``) and the write repeated without the ``*_srid_proj`` columns; any other error is raised.
+    Returns the DataFrame written.
     """
     try:
         df.write.mode("overwrite").saveAsTable(table)

@@ -8,6 +8,7 @@ Serverless; the frame is never cached for the same reason, so it is evaluated on
 
 from __future__ import annotations
 
+import datetime
 import gzip
 import logging
 import re
@@ -374,13 +375,14 @@ def _kv(props: Dict[str, str]) -> str:
 def _create(
     spark, table: str, view: str, cols: Columns, props: Dict[str, str], schema
 ) -> None:
-    """Replace ``table`` with the rows of ``view``, every contract column NOT NULL.
+    """Create ``table`` (or replace it with a new key shape) with the rows of ``view``, every contract column NOT NULL.
 
     Two statements: ``CREATE OR REPLACE TABLE <t> (<cols> NOT NULL) ... CLUSTER BY ... TBLPROPERTIES`` and then
     ``INSERT INTO``. A CTAS output is always nullable and open-source Delta cannot ALTER a column to NOT NULL, so the
-    explicit schema is the only form that works on both; the cost is that the replace is not one atomic commit. The
-    rows are validated and staged before the replace, so only an infrastructure failure between the two statements
-    leaves the table empty (with the new schema and properties).
+    explicit schema is the only form that works on both. Readers see an empty table until the INSERT commits, and a
+    failed INSERT leaves it empty (recover with ``RESTORE TABLE <t> TO VERSION AS OF <n>``). The rows are validated and
+    staged first, so only the INSERT job itself can fail. An existing table of the same shape is replaced by
+    :func:`_overwrite` instead, in one commit.
     """
     names = out_columns(cols)
     keys = key_columns(cols)
@@ -394,6 +396,61 @@ def _create(
     spark.sql(
         f"INSERT INTO {table} SELECT {', '.join(_q(n) for n in names)} FROM {_q(view)}"
     )
+
+
+def _same_shape(
+    spark, table: str, props: Dict[str, str], cols: Columns, schema
+) -> bool:
+    """True when the existing tile table has this write's key columns and NOT NULL schema (so it can be overwritten
+    in place)."""
+    try:
+        info = C.read_properties(props)
+    except (
+        TileTableError
+    ):  # a table written by a newer GeoBrix is replaced, not overwritten in place
+        return False
+    if (info["time_col"] or None) != cols.time or (
+        info["tileset_col"] or None
+    ) != cols.tileset:
+        return False
+    have = spark.table(table).schema
+    if have.names != out_columns(cols):
+        return False
+    return all(
+        not f.nullable and f.dataType == schema[f.name].dataType for f in have.fields
+    )
+
+
+def _overwrite_sql(table: str, names: List[str], view: str) -> str:
+    return f"INSERT OVERWRITE {table} SELECT {', '.join(_q(n) for n in names)} FROM {_q(view)}"
+
+
+def _overwrite(
+    spark,
+    table: str,
+    view: str,
+    cols: Columns,
+    props: Dict[str, str],
+    old: Dict[str, str],
+) -> None:
+    """Replace the rows of an existing tile table of the same shape in ONE commit (``INSERT OVERWRITE``), keeping its
+    NOT NULL schema and clustering, then set the new properties and unset the ``gbx.tiles.*`` ones this write does not
+    set (a dropped name or description). Readers never see an empty table; a failed INSERT leaves the old rows. A
+    failure between the INSERT and the property update leaves the previous zoom range and bounds until the next write.
+
+    Open-source Delta 4.0 clears the clustering columns on ``INSERT OVERWRITE``, so the key columns are set again with
+    ``ALTER TABLE ... CLUSTER BY`` (a metadata-only commit; a no-op where the overwrite already kept them).
+    """
+    spark.sql(_overwrite_sql(table, out_columns(cols), view))
+    spark.sql(
+        f"ALTER TABLE {table} CLUSTER BY ({', '.join(_q(k) for k in key_columns(cols))})"
+    )
+    spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({_kv(props)})")
+    gone = [k for k in old if k.startswith(PROP) and k not in props]
+    if gone:
+        spark.sql(
+            f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ({', '.join(_lit(k) for k in gone)})"
+        )
 
 
 def _append(spark, table: str, view: str, final, keys: List[str]) -> None:
@@ -438,6 +495,44 @@ def _drop(spark, name: str, view: bool = False) -> None:
         _LOG.warning("gbx_tiles_write: could not drop %s: %s", name, exc)
 
 
+_STAGE = re.compile(r"^__gbx_tiles_stage_[0-9a-f]{32}(_m)?$")
+_STALE = datetime.timedelta(hours=24)
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now()
+
+
+def _sweep(spark, parts: List[str]) -> None:
+    """Drop stage tables a killed driver or a cancelled job left in the target's schema (older than 24 hours).
+
+    Only names of the exact stage shape are touched. A failure to sweep is logged and never fails the write.
+    """
+    try:
+        schema = ".".join(parts[:-1])
+        where = f" IN {schema}" if schema else ""
+        names = [
+            r["tableName"]
+            for r in spark.sql(
+                f"SHOW TABLES{where} LIKE '__gbx_tiles_stage_*'"
+            ).collect()
+        ]
+        for name in names:
+            if not _STAGE.match(name):
+                continue
+            full = f"{schema}.{name}" if schema else name
+            try:
+                created = spark.sql(f"DESCRIBE DETAIL {full}").first()["createdAt"]
+                if created is not None and _now() - created > _STALE:
+                    spark.sql(f"DROP TABLE IF EXISTS {full}")
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 - one table's failure does not stop the sweep
+                _LOG.warning("gbx_tiles_write: could not sweep %s: %s", full, exc)
+    except Exception as exc:  # noqa: BLE001 - housekeeping never fails the write
+        _LOG.warning("gbx_tiles_write: stage sweep failed: %s", exc)
+
+
 def _materialise(df, cols: Columns, stage: str) -> None:
     """Evaluate the source frame ONCE into the stage table; every later step reads the stage."""
     _normalise(df, cols).writeTo(stage).using("delta").create()
@@ -456,6 +551,7 @@ def write(df, table: str, opts: WriteOptions) -> str:
         existing = C.read_properties(existing_props)
         _check_key_shape(spark, table, df.schema, existing, cols)
 
+    _sweep(spark, parts)
     stage = _stage_name(parts)
     merged_stage = stage + "_m"
     view = f"__gbx_tiles_{uuid.uuid4().hex}"
@@ -480,7 +576,12 @@ def write(df, table: str, opts: WriteOptions) -> str:
             )
             if existing is None:
                 props = _props(opts, cols, tile_type, compression, ext)
-                _create(spark, table, view, cols, props, staged.schema)
+                if existing_props is not None and _same_shape(
+                    spark, table, existing_props, cols, staged.schema
+                ):
+                    _overwrite(spark, table, view, cols, props, existing_props)
+                else:
+                    _create(spark, table, view, cols, props, staged.schema)
             else:
                 if opts.mode == "append":
                     _append(spark, table, view, final, keys)

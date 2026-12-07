@@ -465,3 +465,119 @@ def test_failed_overwrite_leaves_the_existing_table_intact(spark_delta):
         )
     assert spark_delta.table(t).count() == 1 and _stages(spark_delta) == []
     spark_delta.sql(f"DROP TABLE {t}")
+
+
+# ---- fix round 2 ----
+
+
+def _history(spark, t):
+    return [
+        (r.version, r.operation, r.operationParameters)
+        for r in spark.sql(f"DESCRIBE HISTORY {t}").collect()
+    ]
+
+
+def test_same_shape_overwrite_is_one_insert_overwrite_commit(spark_delta):
+    t = "default.tt_ow"
+    gbx_tiles_write(
+        _frame(spark_delta, [(0, 0, 0, PNG), (1, 0, 0, PNG)]),
+        t,
+        metadata={"name": "old", "description": "old text"},
+    )
+    v0 = max(v for v, _, _ in _history(spark_delta, t))
+    gbx_tiles_write(_frame(spark_delta, [(2, 1, 1, PNG)]), t, metadata={"name": "new"})
+    after = [h for h in _history(spark_delta, t) if h[0] > v0]
+    ops = [op for _, op, _ in after]
+    assert not any(
+        op.startswith("CREATE") or op.startswith("REPLACE") for op in ops
+    ), ops
+    data = [p for _, op, p in after if op == "WRITE"]
+    assert len(data) == 1 and data[0]["mode"] == "Overwrite", after
+    # the NOT NULL schema, clustering and new properties came through; the dropped description is unset
+    assert all(not f.nullable for f in spark_delta.table(t).schema.fields)
+    assert list(spark_delta.sql(f"DESCRIBE DETAIL {t}").first().clusteringColumns) == [
+        "tile_id"
+    ]
+    tj = gbx_tiles_tilejson(spark_delta, t)
+    assert (
+        tj["name"] == "new"
+        and "description" not in tj
+        and tj["minzoom"] == 2
+        and tj["maxzoom"] == 2
+    )
+    assert [(r.z, r.x, r.y) for r in spark_delta.table(t).collect()] == [(2, 1, 1)]
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_failure_during_a_same_shape_overwrite_keeps_the_old_rows(
+    spark_delta, monkeypatch
+):
+    """The INSERT OVERWRITE statement is replaced by one whose job fails while it runs (raise_error in the SELECT)."""
+    from databricks.labs.gbx.tiles import _write
+
+    t = "default.tt_owfail"
+    gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t, metadata={"name": "old"})
+
+    def failing(table, names, view):
+        sel = ", ".join(
+            "CAST(raise_error('boom') AS BINARY)" if n == "tile" else _write._q(n)
+            for n in names
+        )
+        return f"INSERT OVERWRITE {table} SELECT {sel} FROM {_write._q(view)}"
+
+    monkeypatch.setattr(_write, "_overwrite_sql", failing)
+    with pytest.raises(Exception, match="boom"):
+        gbx_tiles_write(
+            _frame(spark_delta, [(2, 1, 1, PNG)]), t, metadata={"name": "new"}
+        )
+    assert [(r.z, r.x, r.y) for r in spark_delta.table(t).collect()] == [(0, 0, 0)]
+    assert gbx_tiles_tilejson(spark_delta, t)["name"] == "old"
+    assert _stages(spark_delta) == []
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_overwrite_with_a_new_key_shape_replaces_the_table(spark_delta):
+    t = "default.tt_owshape"
+    gbx_tiles_write(
+        spark_delta.createDataFrame([("d1", 0, 0, 0, PNG)], DAY), t, time_col="day"
+    )
+    gbx_tiles_write(_frame(spark_delta, [(1, 0, 0, PNG)]), t)
+    got = spark_delta.table(t)
+    assert got.columns == ["tile_id", "z", "x", "y", "tile"] and got.count() == 1
+    assert all(not f.nullable for f in got.schema.fields)
+    assert "gbx.tiles.time_col" not in table_properties(spark_delta, t)
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def _fake_stage(spark, suffix):
+    name = f"__gbx_tiles_stage_{suffix}"
+    spark.sql(f"CREATE TABLE default.{name} (a INT) USING delta")
+    return name
+
+
+def test_stale_stage_tables_are_swept_and_fresh_ones_kept(spark_delta, monkeypatch):
+    import datetime as dt
+
+    from databricks.labs.gbx.tiles import _write
+
+    stale, fresh = "a" * 32, "b" * 32
+    s_name, f_name = _fake_stage(spark_delta, stale), _fake_stage(
+        spark_delta, fresh + "_m"
+    )
+    other = _fake_stage(
+        spark_delta, "keepme"
+    )  # the prefix without the writer's name shape
+    t = "default.tt_sweep"
+    gbx_tiles_write(
+        _frame(spark_delta, [(0, 0, 0, PNG)]), t
+    )  # real clock: nothing is 24 hours old
+    names = {r.tableName for r in spark_delta.sql("SHOW TABLES IN default").collect()}
+    assert {s_name, f_name, other} <= names
+    monkeypatch.setattr(
+        _write, "_now", lambda: dt.datetime.now() + dt.timedelta(hours=25)
+    )
+    gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t)
+    names = {r.tableName for r in spark_delta.sql("SHOW TABLES IN default").collect()}
+    assert not ({s_name, f_name} & names) and other in names
+    spark_delta.sql(f"DROP TABLE default.{other}")
+    spark_delta.sql(f"DROP TABLE {t}")

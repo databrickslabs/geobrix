@@ -80,12 +80,17 @@ def gbx_tiles_write(
         tileset_col: Optional column that is part of the tile key (one tile set per value).
         payload_col: The BINARY column that holds the tile bytes, when it is not named as above.
 
-    The frame is evaluated once, into a scratch table next to the target that is dropped when the call ends. Duplicate
-    tiles of one key are merged for MVT (an undecodable payload refuses the write) and refused for raster tiles. The
-    contract columns are NOT NULL; ``z``, ``x`` and ``y`` beyond the INT range count as out of range. ``overwrite``
-    replaces the table in two statements (create, then insert): the frame is fully validated first, so only an
-    infrastructure failure between them leaves it empty. After ``append`` or ``merge`` the zoom range and bounds are
-    refreshed in a second commit; a failure between the two leaves them stale until the next write.
+    The frame is evaluated once, into a scratch table next to the target that is dropped when the call ends (a stage
+    a killed job left behind is dropped by the next write after 24 hours). Duplicate tiles of one key are merged for MVT
+    (an undecodable payload refuses the write) and refused for raster tiles. The contract columns are NOT NULL; ``z``,
+    ``x`` and ``y`` beyond the INT range count as out of range.
+
+    ``overwrite`` of an existing tile table with the same key columns replaces its rows in one commit, so readers never
+    see an empty table and a failed write leaves the old rows; a failure between that commit and the property update
+    leaves the previous zoom range and bounds until the next write. For a new table or a change of key columns, readers
+    see an empty table until the INSERT commits and a failed INSERT leaves it empty (recover with
+    ``RESTORE TABLE t TO VERSION AS OF n``). After ``append`` or ``merge`` the zoom range and bounds are refreshed in a
+    second commit; a failure between the two leaves them stale until the next write.
     """
     from databricks.labs.gbx.tiles import _write
     from databricks.labs.gbx.tiles._contract import WriteOptions

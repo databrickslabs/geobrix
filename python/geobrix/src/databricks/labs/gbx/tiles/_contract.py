@@ -11,10 +11,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from pyspark.sql.types import (
+    ArrayType,
     BinaryType,
     ByteType,
     IntegerType,
     LongType,
+    MapType,
     ShortType,
     StructType,
 )
@@ -26,11 +28,13 @@ VERSION = "1"
 TILE_TYPES = ("mvt", "png", "jpeg", "webp", "avif")
 COMPRESSIONS = ("none", "gzip", "brotli", "zstd")
 PAYLOAD_NAMES = ("tile", "bytes", "data", "payload")
-MODES = ("overwrite", "append")
+MODES = ("overwrite", "append", "merge")
 
 #: Output column names the writer owns; time / tileset columns may not reuse them.
 RESERVED = ("tile_id", "z", "x", "y", "tile")
 _INTEGRAL = (IntegerType, LongType, ShortType, ByteType)
+#: Column types that cannot be part of a key (no stable equality, or no cheap one).
+_NOT_KEYABLE = (BinaryType, StructType, MapType, ArrayType)
 #: Property names the contract itself writes under ``gbx.tiles.``; table metadata may not reuse them.
 _OWN_KEYS = (
     "version",
@@ -139,6 +143,11 @@ def _named(schema: StructType, option: str, name: Optional[str]) -> Optional[str
             f"{option} '{name}' collides with a column the tile table writes ({', '.join(RESERVED)})",
             "rename the column before the write, for example with withColumnRenamed",
         )
+    if isinstance(schema[found].dataType, _NOT_KEYABLE):
+        raise _refuse(
+            f"{option} '{name}' is {schema[found].dataType.simpleString()}, which cannot be part of a tile key",
+            "use a DATE, TIMESTAMP, STRING or integral column",
+        )
     return found
 
 
@@ -172,6 +181,16 @@ def _payload(schema: StructType, name: Optional[str]) -> str:
 def resolve_columns(schema: StructType, opts: WriteOptions) -> Columns:
     """Check ``schema`` against the tile-table contract and name the columns the write reads."""
     z, x, y = (_integral(schema, n) for n in ("z", "x", "y"))
+    if opts.payload_col is not None:
+        for option, other in (
+            ("time_col", opts.time_col),
+            ("tileset_col", opts.tileset_col),
+        ):
+            if other is not None and other.lower() == opts.payload_col.lower():
+                raise _refuse(
+                    f"payload_col and {option} are both '{other}'",
+                    "name the BINARY tile column as payload_col and a different column as the key",
+                )
     time = _named(schema, "time_col", opts.time_col)
     tileset = _named(schema, "tileset_col", opts.tileset_col)
     if time is not None and time == tileset:
@@ -196,6 +215,21 @@ def key_columns(cols: Columns) -> List[str]:
 
 def _dump(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
+
+
+def _dump_metadata(key: Any, value: Any) -> str:
+    if not isinstance(key, str):
+        raise _refuse(
+            f"metadata key {key!r} is not a string",
+            "use string keys, for example {'name': 'roads'}",
+        )
+    try:
+        return _dump(value)
+    except (TypeError, ValueError) as exc:
+        raise _refuse(
+            f"metadata value of '{key}' is not JSON-serializable ({type(value).__name__})",
+            "use a str, number, bool, list or dict value",
+        ) from exc
 
 
 def properties(
@@ -230,8 +264,18 @@ def properties(
     if tileset_col is not None:
         out[PROP + "tileset_col"] = tileset_col
     for key, value in metadata.items():
-        out[PROP + key] = _dump(value)
+        out[PROP + key] = _dump_metadata(key, value)
     return out
+
+
+def _vector_layers(value: str) -> Any:
+    try:
+        return json.loads(value)
+    except ValueError as exc:
+        raise _refuse(
+            "the table property gbx.tiles.vector_layers is not valid JSON",
+            "rewrite the tile table with gbx_tiles_write, or reset the property to a JSON list of layers",
+        ) from exc
 
 
 def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
@@ -240,6 +284,13 @@ def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
         raise _refuse(
             "the table is not a GeoBrix tile table (no gbx.tiles.version property)",
             "write it with gbx_tiles_write",
+        )
+
+    version = props[PROP + "version"]
+    if version != VERSION:
+        raise _refuse(
+            f"the table was written by a newer GeoBrix (tile table version {version}, this GeoBrix reads {VERSION})",
+            "upgrade GeoBrix",
         )
 
     def get(name: str) -> Optional[str]:
@@ -257,7 +308,7 @@ def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
     for key, value in props.items():
         if key.startswith(PROP) and key[len(PROP) :] not in _OWN_KEYS:
             name = key[len(PROP) :]
-            metadata[name] = json.loads(value) if name == "vector_layers" else value
+            metadata[name] = _vector_layers(value) if name == "vector_layers" else value
     return {
         "version": get("version"),
         "tile_type": get("tile_type"),

@@ -4,11 +4,13 @@ import math
 
 import pytest
 from pyspark.sql.types import (
+    ArrayType,
     BinaryType,
     ByteType,
     DoubleType,
     IntegerType,
     LongType,
+    MapType,
     ShortType,
     StringType,
     StructField,
@@ -250,3 +252,74 @@ def test_bounds_of_a_range_spans_the_corner_tiles():
     w, s, e, n = C.bounds_of(2, 1, 2, 1, 2)
     assert (w, e) == (-90.0, 90.0)
     assert abs(n - _lat(1, 4)) < 1e-9 and abs(s - _lat(3, 4)) < 1e-9
+
+
+def _props(**over):
+    base = dict(
+        tile_type=None,
+        tile_compression=None,
+        minzoom=0,
+        maxzoom=0,
+        bounds=(0.0, 0.0, 0.0, 0.0),
+        center=None,
+        metadata={},
+        time_col=None,
+        tileset_col=None,
+    )
+    base.update(over)
+    return C.properties(**base)
+
+
+def test_payload_col_may_not_be_the_time_or_tileset_column():
+    sch = _schema(*ZXY, ("tile", BinaryType()), ("day", StringType()))
+    with pytest.raises(TileTableError, match="payload_col") as err:
+        C.resolve_columns(sch, C.WriteOptions(payload_col="day", time_col="day"))
+    assert "Fix:" in str(err.value)
+    with pytest.raises(TileTableError, match="payload_col"):
+        C.resolve_columns(sch, C.WriteOptions(payload_col="tile", tileset_col="tile"))
+
+
+@pytest.mark.parametrize("opt", ["time_col", "tileset_col"])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        BinaryType(),
+        StructType([StructField("a", IntegerType())]),
+        MapType(StringType(), StringType()),
+        ArrayType(IntegerType()),
+    ],
+)
+def test_key_column_type_refused(opt, dtype):
+    sch = _schema(*ZXY, ("tile", BinaryType()), ("k", dtype))
+    with pytest.raises(
+        TileTableError, match="DATE, TIMESTAMP, STRING or integral"
+    ) as err:
+        C.resolve_columns(sch, C.WriteOptions(**{opt: "k"}))
+    assert "Fix:" in str(err.value)
+
+
+def test_properties_refuse_unserializable_metadata_naming_the_key():
+    with pytest.raises(TileTableError, match="'bad'") as err:
+        _props(metadata={"bad": object()})
+    assert "Fix:" in str(err.value)
+    with pytest.raises(TileTableError, match="Fix:"):
+        _props(metadata={1: "x"})
+
+
+def test_read_properties_refuses_a_bad_vector_layers_json():
+    props = _props(metadata={"vector_layers": "not json {"})
+    with pytest.raises(TileTableError, match="vector_layers") as err:
+        C.read_properties(props)
+    assert "Fix:" in str(err.value)
+
+
+def test_read_properties_refuses_a_newer_version():
+    props = _props()
+    props["gbx.tiles.version"] = "2"
+    with pytest.raises(TileTableError, match="newer GeoBrix") as err:
+        C.read_properties(props)
+    assert "upgrade GeoBrix" in str(err.value)
+
+
+def test_merge_is_a_write_mode():
+    C.WriteOptions(mode="merge").validate()

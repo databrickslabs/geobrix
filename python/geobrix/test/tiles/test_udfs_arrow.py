@@ -66,3 +66,28 @@ def test_tile_zxy_arrow_exact_with_nulls_and_invalid_ids():
 def test_arrow_forms_take_an_empty_batch(empty):
     assert len(_udfs._tile_zxy_arrow(empty)) == 0
     assert len(_udfs._tile_id_arrow(empty, empty, empty)) == 0
+
+
+def _odd_columns():
+    from decimal import Decimal
+
+    return {
+        "string": pa.array(["3", "14", "abc", None], pa.string()),
+        "decimal": pa.array(
+            [Decimal("3"), Decimal("14"), Decimal("1.5"), None], pa.decimal128(10, 1)
+        ),
+        "bool": pa.array([True, False, True, None], pa.bool_()),
+    }
+
+
+@pytest.mark.parametrize("kind", ["string", "decimal", "bool"])
+def test_arrow_and_row_forms_agree_on_non_numeric_argument_types(kind):
+    """A string, a decimal or a bool is no tile coordinate: NULL in the Arrow form, as in the row form (no parse, no raise)."""
+    col = _odd_columns()[kind]
+    ok = pa.array([1, 1, 1, 1], pa.int32())
+    arrow = _udfs._tile_id_arrow(ok, col, ok).to_pylist()
+    row = [_udfs.H.tile_id(1, v, 1) for v in col.to_pylist()]
+    assert arrow == row == [None] * 4
+    arrow_zxy = _udfs._tile_zxy_arrow(col).to_pylist()
+    assert arrow_zxy == [None] * 4
+    assert [_udfs.H.tile_zxy(v) for v in col.to_pylist()] == [None] * 4

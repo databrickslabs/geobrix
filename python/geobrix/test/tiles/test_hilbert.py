@@ -118,3 +118,23 @@ def test_scalar_forms_equal_the_batch_forms():
     assert [H.tile_zxy(int(i)) for i in ids] == list(
         zip(zz.tolist(), xx.tolist(), yy.tolist())
     )
+
+
+@pytest.mark.parametrize("zmax", [0, 1, 5])
+def test_vector_loops_stop_at_the_batch_zoom(zmax, monkeypatch):
+    """A batch of low zooms runs one pass per zoom bit, not 31, and the answers are unchanged."""
+    zxy = np.array(list(_all_tiles(zmax)), dtype=np.int64)
+    calls = []
+    real = H._rotate
+    monkeypatch.setattr(H, "_rotate", lambda *a: calls.append(1) or real(*a))
+    ids, ok = H.tile_id_vec(zxy[:, 0], zxy[:, 1], zxy[:, 2])
+    assert len(calls) == zmax and ok.all()
+    assert ids.tolist() == [zxy_to_tileid(*map(int, t)) for t in zxy]
+    calls.clear()
+    z, x, y, _ = H.tile_zxy_vec(ids)
+    assert len(calls) == zmax and np.array_equal(np.stack([z, x, y], 1), zxy)
+    # an invalid batch has no pass at all
+    calls.clear()
+    H.tile_id_vec([40], [0], [0])
+    H.tile_zxy_vec([-1])
+    assert calls == []

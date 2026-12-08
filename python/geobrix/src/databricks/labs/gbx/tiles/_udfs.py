@@ -31,7 +31,8 @@ ZXY = StructType(
 
 def _ints(arr: pa.Array):
     """(int64 values, valid mask) of an Arrow column. The null bitmap gives the mask and nulls are filled before the cast,
-    so no row passes through a float. A non-integral or non-finite float is not valid; an all-NULL column is all invalid.
+    so no row passes through a float. A non-integral or non-finite float is not valid; an all-NULL column is all invalid,
+    and so is a column of any other type (text, decimal, bool, date): the row form answers NULL for those too.
     """
     if isinstance(arr, pa.ChunkedArray):
         arr = arr.combine_chunks()
@@ -42,6 +43,8 @@ def _ints(arr: pa.Array):
         f = pc.fill_null(arr, 0).to_numpy(zero_copy_only=False).astype("float64")
         whole = np.isfinite(f) & (f == np.floor(f)) & (np.abs(f) < 2.0**63)
         return np.where(whole, f, 0.0).astype(np.int64), valid & whole
+    if not pa.types.is_integer(arr.type):
+        return np.zeros(len(arr), dtype=np.int64), np.zeros(len(arr), dtype=bool)
     vals = pc.fill_null(arr, 0).cast(pa.int64()).to_numpy(zero_copy_only=False)
     return vals, valid
 
@@ -69,8 +72,9 @@ def _build():
     if arrow_udf is not None:
         return arrow_udf(LongType())(_tile_id_arrow), arrow_udf(ZXY)(_tile_zxy_arrow)
     return (
-        F.udf(lambda z, x, y: H.tile_id(z, x, y), LongType()),
-        F.udf(lambda t: H.tile_zxy(t), ZXY),
+        # useArrow=False: with spark.sql.execution.pythonUDF.arrow.enabled the values would go through pandas
+        F.udf(lambda z, x, y: H.tile_id(z, x, y), LongType(), useArrow=False),
+        F.udf(lambda t: H.tile_zxy(t), ZXY, useArrow=False),
     )
 
 

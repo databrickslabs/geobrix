@@ -46,9 +46,11 @@ def tile_id_vec(z, x, y, valid=None) -> Tuple[np.ndarray, np.ndarray]:
     y = np.where(ok, y, 0)
     zc = np.where(ok, zc, 0)
     acc = LEVEL_START[zc].copy()
-    for a in range(
-        MAX_ZOOM - 1, -1, -1
-    ):  # bit a, high to low; rows with z <= a skip it
+    top = (
+        int(zc.max()) if zc.size else 0
+    )  # no row has a bit above the batch's highest zoom
+    # bit a, high to low; rows with z <= a skip it
+    for a in range(top - 1, -1, -1):
         live = zc > a
         s = np.int64(1 << a)
         rx = np.where(live, s & x, 0)
@@ -73,7 +75,8 @@ def tile_zxy_vec(tid, valid=None):
     pos = t - LEVEL_START[z]
     x = np.zeros_like(t)
     y = np.zeros_like(t)
-    for b in range(MAX_ZOOM):  # s = 1 << b while s < n
+    top = int(z.max()) if z.size else 0
+    for b in range(top):  # s = 1 << b while s < n (rows with z <= b skip it)
         s = np.int64(1 << b)
         live = z > b
         rx = np.where(live, (pos // 2) & s, 0)

@@ -156,7 +156,9 @@ def gbx_tiles_to_pmtiles(
         **options: ``pmtiles_gbx`` writer options (``fileName``, ``tileType``, ``tileCompression``, ``metadata`` as a
             JSON string or a dict). They win over the defaults read from the table: its tile type, compression and
             metadata (name, description, attribution, ``vector_layers``, zoom range, bounds, centre, and the ``encoding``
-            of an elevation table). ``shardZoom`` is always 0: one archive.
+            of an elevation table, as ``mapbox`` or ``terrarium``). A
+            ``metadata`` option replaces the default metadata but keeps the table's ``encoding``, and one that names another
+            encoding is refused. ``shardZoom`` is always 0: one archive.
 
     Tiles are written in tile-id order. The archive is written on the driver's file system (a UC Volume is FUSE-mounted
     on a cluster), so ``path`` must be a local or ``/Volumes`` path.
@@ -198,9 +200,10 @@ def gbx_tiles_from_pmtiles(
     The archive's header gives the tile type and compression, and its metadata JSON (name, description, attribution,
     ``vector_layers``, ...) becomes the table's metadata. The zoom range and bounds are recomputed from the tiles.
     Non-string archive metadata values other than ``vector_layers`` are stored as text (their JSON), and an archive key
-    the contract owns (for example ``version``) is not carried over. The archive's ``encoding`` (``terrain-rgb`` or
-    ``terrarium``) becomes the table's; an ``encoding=`` that disagrees with it is refused, and one given on one side
-    only is used.
+    the contract owns (for example ``version``) is not carried over. The archive's ``encoding`` becomes the table's
+    (``terrain-rgb`` or ``terrarium``): an archive says ``mapbox`` or ``terrarium``, as the TileJSON does, and
+    ``terrain-rgb`` is read too. An ``encoding=`` that disagrees with the archive is refused, and one given on one side
+    only is used. An archive encoding that is none of these is refused unless ``encoding=`` is given.
     """
     from databricks.labs.gbx.tiles import _pmtiles
 

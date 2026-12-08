@@ -25,6 +25,13 @@ from databricks.labs.gbx.tiles._write import (
 _SUFFIX = ".pmtiles"
 #: Archive metadata keys the contract writes itself, so they never travel back into a tile table as metadata.
 _DERIVED = ("bounds", "center", "minzoom", "maxzoom")
+#: The archive's ``encoding`` is the client value (``mapbox`` / ``terrarium``), as in the TileJSON; the GeoBrix value
+#: ``terrain-rgb`` is read too (an archive written before the client values were used).
+_ARCHIVE_ENCODING = {
+    "mapbox": "terrain-rgb",
+    "terrain-rgb": "terrain-rgb",
+    "terrarium": "terrarium",
+}
 
 
 def _register_writer(spark) -> None:
@@ -72,12 +79,38 @@ def _default_metadata(
     """The archive metadata read from the table; ``extent`` (a slice's own zoom range and bounds) wins over the table's."""
     meta: Dict[str, Any] = dict(info["metadata"])
     if info["encoding"] is not None:
-        meta["encoding"] = info["encoding"]
+        meta["encoding"] = C.TILEJSON_ENCODING[info["encoding"]]
     for key in ("minzoom", "maxzoom", "bounds", "center"):
         value = (extent or {}).get(key, info[key])
         if value is not None:
             meta[key] = value
     return meta
+
+
+def _keep_encoding(opts: Dict[str, Any], encoding: Optional[str]) -> None:
+    """Keep a terrain table's encoding in the archive when the caller's ``metadata`` replaces the default one.
+
+    The caller's metadata wins for every other key. A missing ``encoding`` is added (client value); one that names
+    another encoding than the table's is refused.
+    """
+    key = next((k for k in opts if k.lower() == "metadata"), None)
+    if encoding is None or key is None:
+        return
+    given = opts[key]
+    try:
+        meta = json.loads(given) if isinstance(given, str) else dict(given)
+    except (TypeError, ValueError):  # the writer reports metadata it cannot read
+        return
+    if not isinstance(meta, dict):
+        return
+    client = C.TILEJSON_ENCODING[encoding]
+    if "encoding" in meta and _ARCHIVE_ENCODING.get(meta["encoding"]) != encoding:
+        raise _refuse(
+            f"metadata encoding '{meta['encoding']}' contradicts the table, whose encoding is '{encoding}'",
+            f"leave encoding out of metadata (the archive gets '{client}'), or write a table with that encoding",
+        )
+    meta["encoding"] = client
+    opts[key] = meta
 
 
 def to_pmtiles(
@@ -113,6 +146,7 @@ def to_pmtiles(
             f"shardZoom={lowered['shardzoom']} writes a folder of shards, not one archive",
             "leave shardZoom unset (gbx_tiles_to_pmtiles always writes one archive)",
         )
+    _keep_encoding(opts, info["encoding"])
     if isinstance(opts.get("metadata"), dict):
         opts["metadata"] = json.dumps(opts["metadata"])
     opts = {k: v for k, v in opts.items() if k.lower() != "shardzoom"}
@@ -171,25 +205,27 @@ def _key_literals(write_options: Dict[str, Any], time: Any, tileset: Any):
 
 
 def _archive_encoding(meta: Dict[str, Any], explicit: Optional[str]) -> Optional[str]:
-    """The terrain encoding to load an archive with: the archive's, the caller's, or both when they agree.
+    """The terrain encoding (GeoBrix value) to load an archive with: the archive's, the caller's, or both when they agree.
 
-    A caller's value that differs from the archive's is refused. A value in the archive that GeoBrix does not know is
-    refused unless the caller names the encoding.
+    The archive says ``mapbox`` or ``terrarium`` (the client values) or ``terrain-rgb``. A caller's value that differs
+    from the archive's is refused. A value in the archive that no vocabulary knows is refused unless the caller names the
+    encoding.
     """
-    archive = meta.get("encoding")
-    if archive is None:
+    raw = meta.get("encoding")
+    if raw is None:
         return explicit
-    if archive not in C.ENCODINGS:
+    archive = _ARCHIVE_ENCODING.get(raw) if isinstance(raw, str) else None
+    if archive is None:
         if explicit is not None:
             return explicit
         raise _refuse(
-            f"the archive's metadata has encoding '{archive}', which GeoBrix does not know "
-            f"(it knows {', '.join(C.ENCODINGS)})",
-            "pass encoding= to name the encoding of the tiles",
+            f"the archive's metadata has encoding '{raw}', which GeoBrix does not know "
+            f"(it knows {', '.join(_ARCHIVE_ENCODING)})",
+            "pass encoding='terrain-rgb' or encoding='terrarium' to name the encoding of the tiles",
         )
     if explicit is not None and explicit != archive:
         raise _refuse(
-            f"encoding='{explicit}' contradicts the archive, whose metadata says '{archive}'",
+            f"encoding='{explicit}' contradicts the archive, whose metadata says '{raw}' ({archive})",
             f"pass encoding='{archive}' or leave it unset",
         )
     return archive

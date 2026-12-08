@@ -365,7 +365,9 @@ def test_terrain_encoding_survives_table_pmtiles_table(
     ]
     gbx_tiles_write(spark.createDataFrame(rows, SCHEMA), a, encoding=encoding)
     path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "t.pmtiles"))
-    assert _archive_metadata(path)["encoding"] == encoding
+    # the archive says what the TileJSON says; the table property stays the GeoBrix value
+    client = {"terrain-rgb": "mapbox", "terrarium": "terrarium"}[encoding]
+    assert _archive_metadata(path)["encoding"] == client
     gbx_tiles_from_pmtiles(spark, path, b)
     assert _pairs(spark, a) == _pairs(spark, b)
     assert table_properties(spark, b)["gbx.tiles.encoding"] == encoding
@@ -418,26 +420,87 @@ def test_from_pmtiles_takes_an_encoding_from_the_caller_when_the_archive_has_non
     spark.sql(f"DROP TABLE {b}")
 
 
-def test_from_pmtiles_refuses_an_encoding_it_does_not_know_unless_the_caller_gives_one(
-    spark, tmp_path, terrain_tile
-):
-    a, b = "default.tt_rt_enc_unk_a", "default.tt_rt_enc_unk_b"
-    gbx_tiles_write(
-        spark.createDataFrame([(0, 0, 0, terrain_tile("terrarium"))], SCHEMA),
-        a,
-        encoding="terrarium",
-    )
+def _imagery_archive(spark, tmp_path, name, metadata):
+    """An archive of a plain PNG table whose metadata is ``metadata`` (as another tool might have written it)."""
+    a = f"default.tt_rt_enc_{name}_src"
+    gbx_tiles_write(spark.createDataFrame([(0, 0, 0, PNG)], SCHEMA), a)
     path = gbx_tiles_to_pmtiles(
-        spark,
-        a,
-        str(tmp_path / "u.pmtiles"),
-        metadata={"encoding": "mapbox", "name": "x"},
+        spark, a, str(tmp_path / f"{name}.pmtiles"), metadata=metadata
     )
-    with pytest.raises(TileTableError, match="mapbox") as err:
+    spark.sql(f"DROP TABLE {a}")
+    return path
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("mapbox", "terrain-rgb"),
+        ("terrain-rgb", "terrain-rgb"),
+        ("terrarium", "terrarium"),
+    ],
+)
+def test_from_pmtiles_reads_either_vocabulary(spark, tmp_path, value, expected):
+    b = f"default.tt_rt_enc_vocab_{value.replace('-', '')}"
+    path = _imagery_archive(
+        spark, tmp_path, f"v_{value.replace('-', '')}", {"encoding": value, "name": "x"}
+    )
+    gbx_tiles_from_pmtiles(spark, path, b)
+    assert table_properties(spark, b)["gbx.tiles.encoding"] == expected
+    # agreeing explicit values (either vocabulary's GeoBrix form) are accepted; a different one is refused
+    other = "terrarium" if expected == "terrain-rgb" else "terrain-rgb"
+    with pytest.raises(TileTableError, match="contradicts") as err:
+        gbx_tiles_from_pmtiles(spark, path, b, encoding=other)
+    assert "Fix:" in str(err.value)
+    gbx_tiles_from_pmtiles(spark, path, b, encoding=expected)
+    spark.sql(f"DROP TABLE {b}")
+
+
+def test_from_pmtiles_refuses_an_encoding_it_does_not_know_unless_the_caller_gives_one(
+    spark, tmp_path
+):
+    b = "default.tt_rt_enc_unk_b"
+    path = _imagery_archive(spark, tmp_path, "unk", {"encoding": "dem", "name": "x"})
+    with pytest.raises(TileTableError, match="'dem'") as err:
         gbx_tiles_from_pmtiles(spark, path, b)
     assert "Fix:" in str(err.value) and not spark.catalog.tableExists(b)
     gbx_tiles_from_pmtiles(spark, path, b, encoding="terrarium")
     assert table_properties(spark, b)["gbx.tiles.encoding"] == "terrarium"
+    spark.sql(f"DROP TABLE {b}")
+
+
+def test_to_pmtiles_metadata_option_keeps_the_tables_encoding(
+    spark, tmp_path, terrain_tile
+):
+    a, b = "default.tt_rt_enc_keep_a", "default.tt_rt_enc_keep_b"
+    gbx_tiles_write(
+        spark.createDataFrame([(0, 0, 0, terrain_tile("terrain-rgb"))], SCHEMA),
+        a,
+        encoding="terrain-rgb",
+    )
+    # a dict and a JSON string both replace the default metadata and keep the encoding
+    for i, meta in enumerate(({"name": "mine"}, json.dumps({"name": "mine"}))):
+        path = gbx_tiles_to_pmtiles(
+            spark, a, str(tmp_path / f"k{i}.pmtiles"), metadata=meta
+        )
+        got = _archive_metadata(path)
+        assert got["name"] == "mine" and got["encoding"] == "mapbox"
+        assert "minzoom" not in got  # the other keys still follow the caller
+    gbx_tiles_from_pmtiles(spark, path, b)
+    assert table_properties(spark, b)["gbx.tiles.encoding"] == "terrain-rgb"
+    # the caller's own value is kept when it agrees (either vocabulary), refused when it does not
+    for ok in ("mapbox", "terrain-rgb"):
+        path = gbx_tiles_to_pmtiles(
+            spark, a, str(tmp_path / f"ok_{ok}.pmtiles"), metadata={"encoding": ok}
+        )
+        assert _archive_metadata(path)["encoding"] == "mapbox"
+    with pytest.raises(TileTableError, match="contradicts") as err:
+        gbx_tiles_to_pmtiles(
+            spark,
+            a,
+            str(tmp_path / "bad.pmtiles"),
+            metadata={"encoding": "terrarium"},
+        )
+    assert "Fix:" in str(err.value) and not (tmp_path / "bad.pmtiles").exists()
     spark.sql(f"DROP TABLE {a}")
     spark.sql(f"DROP TABLE {b}")
 

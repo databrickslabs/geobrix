@@ -129,8 +129,9 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 ### Web-tile resampling {#raster-web-tile-resampling}
 
 - **`gbx_rst_tilexyz` and `gbx_rst_xyzpyramid` warp with the `resampling` you ask for, at the Python level.**
-  - Before, the warp was nearest-neighbour whatever the word. The default `bilinear` now gives a bilinear tile, so tile pixels differ from 0.6.0.
-  - The words `max`, `min`, `med`, `q1` and `q3` render a tile. Before, they gave a transparent image.
+  - Before, a source in another CRS than EPSG:3857 was warped nearest-neighbour whatever the word. The default `bilinear` now gives a bilinear tile, so tile pixels differ from 0.6.0.
+  - A source already in EPSG:3857 was not warped, so the words that resample a read (`nearest`, `bilinear`, `cubic`, `cubic_spline`, `lanczos`, `average`, `mode`) already worked there.
+  - The words `max`, `min`, `med`, `q1` and `q3` gave a transparent image for every source before. They now render a tile for every source, in any CRS.
 
 ## CRS and PROJ grids {#crs}
 

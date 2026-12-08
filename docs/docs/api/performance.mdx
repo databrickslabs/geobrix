@@ -55,7 +55,7 @@ The Python level runs every function on every compute. It is the default for mos
 | `gbx_rst_slope`, `gbx_rst_mapalgebra`, `gbx_rst_transformcrs` | GDAL algorithm in the worker | The JVM form took 0.97x to 1.15x the time at 4x and 16x rows for slope and map algebra. For `gbx_rst_transformcrs` it took 0.99x and 0.78x, but returned NULL tiles under load where the Python forms returned none. It is no longer shipped |
 | `gbx_st_crs`, `gbx_st_setcrs`, `gbx_h3_cell_bbox`, `gbx_rst_frombands`, `gbx_rst_asformat`, `gbx_rst_convolve`, `gbx_rst_initnodata`, `gbx_rst_updatetype` | Python | No JVM form ran 1.2x faster at 4x or 16x rows. The JVM form ran at 0.59x the speed (crs, at 4x rows) and 0.34x and 0.52x (convolve, at 4x and 16x rows). It is no longer shipped. |
 | `gbx_rst_buildoverviews` | GDAL overviews in the worker | The Python form was 2.2x faster than the JVM form, which wrote the overviews in a sidecar file the tile bytes did not carry. It is no longer shipped. |
-| `gbx_rst_percentile_stretch`, `gbx_rst_filter`, `gbx_rst_xyzpyramid`, `gbx_rst_derivedband` | Python | The JVM output differed from the session function, so the JVM form is no longer shipped. The JVM stretch differed by up to 1.24 levels on an 8-bit tile. |
+| `gbx_rst_percentile_stretch`, `gbx_rst_filter`, `gbx_rst_xyzpyramid`, `gbx_rst_derivedband` | Python | The JVM output differed from the session function, so the JVM form is no longer shipped. The JVM stretch differed by up to 1.24 levels on an 8-bit tile. The `gbx_rst_xyzpyramid` comparison was made before 0.6.1, when the Python warp was nearest-neighbour. |
 | `gbx_rst_fillnodata` | GDAL fill in the worker | The JVM form ran at 0.32x and 0.18x the speed at 4x and 16x rows. It is no longer shipped. |
 | `gbx_rst_proximity` | Exact Euclidean distance in Python | The JVM form ran at 1.0x and 1.16x the speed at 4x and 16x rows. It is no longer shipped. |
 | `gbx_rst_summary` | GDAL `raster info` with statistics | The JVM form wrote no band statistics, so its output differed. It is no longer shipped. |
@@ -126,6 +126,7 @@ A later pass timed every other JVM form at 1x and 4x rows on the same cluster, w
 | `gbx_rst_tilexyz` | 1.71 / 4.75 | 2.14 / 5.80 | 1.25x / 1.22x |
 
 A virtual, NULL or error tile goes to the Python form, which returns a transparent image for it.
+The two forms were timed before 0.6.1, when the Python warp was nearest-neighbour whatever the `resampling` word, so this ratio does not yet reflect the resampling change.
 
 The same pass found nine JVM forms under the line, so the JAR no longer holds them. A later pass found five more: `gbx_rst_band`, `gbx_rst_setsrid`, `gbx_rst_setcrs`, `gbx_rst_getsubdataset` and `gbx_rst_tri`. A pass against the Arrow Python form found 19 raster accessors under the line. See [Which functions run where](../release-notes/0-6/changes.mdx#jar-levels).
 

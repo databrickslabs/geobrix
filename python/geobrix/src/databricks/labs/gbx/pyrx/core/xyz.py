@@ -303,15 +303,17 @@ def _render_tile_riotiler(ds, z, x, y, fmt_u, s, resamp_name, in_range) -> bytes
         with Reader(None, dataset=ds) as cog:
             # reproject_method is what resamples the warp (it is nearest when absent); resampling_method only
             # resamples a read, and rasterio refuses the warp-only names (max, min, med, q1, q3) there.
+            # rio-tiler warps only when the source CRS is not EPSG:3857 or vrt_options is set, so a warp-only
+            # word passes vrt_options (the source's own dtype, a no-op) to force the warp for a 3857 source too.
+            read_word = resamp_name in _READ_RESAMPLING
             img = cog.tile(
                 int(x),
                 int(y),
                 int(z),
                 tilesize=s,
-                resampling_method=(
-                    resamp_name if resamp_name in _READ_RESAMPLING else "nearest"
-                ),
+                resampling_method=resamp_name if read_word else "nearest",
                 reproject_method=resamp_name,
+                vrt_options=None if read_word else {"dtype": ds.dtypes[0]},
             )
             if in_range is not None:
                 img = img.post_process(in_range=in_range)

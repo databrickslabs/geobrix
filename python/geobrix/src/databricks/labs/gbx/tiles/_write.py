@@ -112,10 +112,13 @@ def _sample_class(sample: List[bytes]) -> str:
 
 
 def _class_column():
-    """A Spark expression: the class of each tile payload by its first 12 bytes (the same magic as ``_sniff``)."""
+    """A Spark expression: the class of each tile payload by its first 20 bytes, with the rules of ``sniff_tile_type``
+    (``ds/tiles/_header.py``): PNG signature; JPEG ``FF D8 FF``; ``RIFF`` at byte 0 and ``WEBP`` at byte 8; ``ftyp`` at
+    byte 4 and ``avif`` anywhere in bytes 8 to 20 (a compatible brand counts); else MVT. gzip (``1F 8B``) comes first,
+    as ``_sniff`` unwraps it before it looks at the type."""
     from pyspark.sql import functions as F
 
-    head = F.hex(F.substring(F.col("tile"), 1, 12))  # 24 hex digits
+    head = F.hex(F.substring(F.col("tile"), 1, 20))  # 40 hex digits
     return (
         F.when(head.startswith("1F8B"), "gzip")
         .when(head.startswith("89504E470D0A1A0A"), "png")
@@ -124,11 +127,7 @@ def _class_column():
             head.startswith("52494646") & (F.substring(head, 17, 8) == "57454250"),
             "webp",
         )
-        .when(
-            (F.substring(head, 9, 8) == "66747970")
-            & head.rlike("^(..){4}(..)*61766966"),
-            "avif",
-        )
+        .when(head.rlike("^(..){4}66747970(..){0,8}61766966"), "avif")
         .otherwise("mvt")
     )
 

@@ -618,6 +618,8 @@ def test_tilejson_and_table_properties_refuse_a_bad_table_string(spark_delta, na
 JPEG = b"\xff\xd8\xff\xe0" + bytes(16)
 WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + bytes(8)
 AVIF = b"\x00\x00\x00\x1cftypavif" + bytes(12)
+#: major brand mif1 with avif as a compatible brand at byte 16: AVIF for the sniff (``b"avif" in data[8:20]``)
+AVIF_MIF1 = b"\x00\x00\x00\x1cftypmif1" + bytes(4) + b"avif" + bytes(8)
 
 
 def _late_row_frame(spark, head, tail, z=7):
@@ -662,8 +664,13 @@ def test_a_late_plain_row_in_a_gzip_frame_is_refused(spark_delta):
 
 
 def test_a_uniform_frame_of_each_type_passes_the_whole_frame_check(spark_delta):
-    for body, kind in ((JPEG, "jpeg"), (WEBP, "webp"), (AVIF, "avif")):
-        t = f"default.tt_uniform_{kind}"
+    for body, kind in (
+        (JPEG, "jpeg"),
+        (WEBP, "webp"),
+        (AVIF, "avif"),
+        (AVIF_MIF1, "avif"),
+    ):
+        t = f"default.tt_uniform_{kind}_{len(body)}_{body[8:12].hex()}"
         gbx_tiles_write(_late_row_frame(spark_delta, body, [body]), t)
         assert table_properties(spark_delta, t)["gbx.tiles.tile_type"] == kind
         spark_delta.sql(f"DROP TABLE {t}")

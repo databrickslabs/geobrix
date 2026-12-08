@@ -3,6 +3,8 @@
 Bit-identical to ``pmtiles.tile.zxy_to_tileid`` / ``tileid_to_zxy`` (pmtiles 3.x). All arithmetic stays in int64:
 the largest id (z 31) is ~6.15e18 < 2**63. The inverse finds the zoom with ``searchsorted`` over the level starts,
 because pmtiles' ``3 * id + 1`` overflows int64 at z 31.
+
+RUST-REVISIT: an integer kernel that touches every row; see the rust-revisit register, section 7 (``tiles._hilbert``).
 """
 
 import numbers

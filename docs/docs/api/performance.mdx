@@ -481,7 +481,7 @@ A tile table write adds between 3 and 13 seconds to the time that makes the tile
 
 In one Serverless task, the same pyramid took 29 seconds to write. Making the tiles took 26 seconds of that, so the write added 3 seconds.
 
-A filter that calls `gbx_tile_id` runs the function on every row, so it scans the table. Compute the id first and filter by the value: the filter then holds no Python call and the clustering on `tile_id` applies. Computing the id as its own statement costs one Python call. That took about 1 second on a cluster and about 6 seconds in one Serverless task. A lookup by an id computed beforehand took about 0.4 seconds.
+A filter that calls `gbx_tile_id` runs the function on every row, so it scans the table. Compute the id first and filter by the value: the filter then holds no Python call and the clustering on `tile_id` applies. The filter that called the function took about 1 second on a cluster and about 6 seconds in one Serverless task. The id computed as its own statement, then the lookup, took about 0.5 seconds at the median on a cluster and 0.75 seconds on Serverless. A lookup by an id computed beforehand took about 0.4 seconds.
 
 For serving, compute the id in the server and query by it. Use `zxy_to_tileid` from the `pmtiles` Python package or `zxyToTileId` from the `pmtiles` JavaScript package. The Unity Catalog function suits ad hoc SQL on a warehouse. Each statement that calls it costs about 10 seconds there. See [Tile tables](../writers/tile-tables#look-up-a-tile).
 

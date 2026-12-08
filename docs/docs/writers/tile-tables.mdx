@@ -133,7 +133,7 @@ Compute the id in your server and query by the id. The `pmtiles` libraries give 
 
 ### In a notebook or job
 
-The session function `gbx_tile_id` computes ids in a `SELECT`, a join or a backfill. To look up one tile, run it as its own statement. Then filter by the value it returned. Each statement that calls the function pays for the Python call: about 1 second on a cluster and 6 seconds on Serverless in our tests.
+The session function `gbx_tile_id` computes ids in a `SELECT`, a join or a backfill. To look up one tile, run it as its own statement. Then filter by the value it returned. In our tests the two statements took about 0.5 seconds at the median on a cluster and 0.75 seconds on Serverless. The first call in a session took longer. A filter that called the function took about 1 second on a cluster and 6 seconds on Serverless.
 
 <CodeFromTest code={tileExamples} language="python" functionName="lookup_tile"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"

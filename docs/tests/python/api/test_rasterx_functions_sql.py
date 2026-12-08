@@ -1192,7 +1192,8 @@ def test_prose_array_snippets_run(spark):
     snippets = [b for b in blocks if re.search(r"\b(explode|inline)\(", b) and "rasters" in b]
     assert len(snippets) >= 2, "the stats_partial and rastertogrid_partial snippets"
     spark.sql(
-        "SELECT gbx_rst_rasterize('POLYGON((-0.20 51.40, -0.10 51.40, -0.10 51.50, -0.20 51.50, -0.20 51.40))', "
+        "SELECT '/Volumes/main/geobrix_samples/rasters/a.tif' AS path, "
+        "gbx_rst_rasterize('POLYGON((-0.20 51.40, -0.10 51.40, -0.10 51.50, -0.20 51.50, -0.20 51.40))', "
         "1.0, -0.20, 51.40, -0.10, 51.50, 40, 40, 4326) AS tile"
     ).createOrReplaceTempView("rasters")
     try:

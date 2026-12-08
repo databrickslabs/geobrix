@@ -5480,7 +5480,7 @@ Terrain output differs from `gbx_rst_tilexyz` in four ways:
 - **JPEG raises.** Lossy compression corrupts heights. Use `PNG` or `WEBP`.
 - **An empty tile gives NULL, never a transparent image.** A tile outside the DEM, with no valid height, or that cannot be read gives NULL. A filled image would reach a client as a real 0 m surface.
 
-A height outside the range of the encoding is clamped to its end. The session warns once for each worker. A Unity Catalog function is silent. A bad option raises with a `Fix:`, also for a NULL tile. A NULL `z`, `x` or `y` gives NULL.
+A height outside the range of the encoding is clamped to its end. The session warns: `gbx_rst_terrainxyz` once on each worker, and `gbx_rst_terrainpyramid` once for each call. A Unity Catalog function is silent. A bad option raises with a `Fix:`, also for a NULL tile. A NULL `z`, `x` or `y` gives NULL.
 
 <FunctionExamples
   name="rst_terrainxyz"

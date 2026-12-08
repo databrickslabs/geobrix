@@ -41,7 +41,7 @@ Both encodings pack a 24-bit number into the red, green and blue bytes. They dif
 | 0 m is the colour | (1, 134, 160) | (128, 0, 0) |
 | Name in a client | `mapbox` | `terrarium` |
 
-Encoding rounds each height to the nearest step, so a decoded height is within half a step of the source. A height outside the range is clamped to its end. The session warns once for each function on each worker. A Unity Catalog function gives no warning.
+Encoding rounds each height to the nearest step, so a decoded height is within half a step of the source. A height outside the range is clamped to its end. The session warns: `gbx_rst_terrainxyz` once on each worker, and `gbx_rst_terrainpyramid` once for each call. A Unity Catalog function gives no warning.
 
 ## How a terrain tile differs from an imagery tile
 
@@ -216,17 +216,19 @@ import {TerrainLayer} from '@deck.gl/geo-layers';
 new TerrainLayer({
   id: 'terrain',
   elevationData: 'https://tiles.example.com/terrain/{z}/{x}/{y}.png',
+  tileSize: 256,
+  maxZoom: 8,
   // terrain-rgb
   elevationDecoder: {rScaler: 6553.6, gScaler: 25.6, bScaler: 0.1, offset: -10000}
   // terrarium: {rScaler: 256, gScaler: 1, bScaler: 1 / 256, offset: -32768}
 });
 ```
 
-The deck.gl documentation gives the `terrain-rgb` factors. The Terrarium factors follow from the formula in the table above and from the decoder's definition. Add `texture` for a surface image. The deck.gl page states no minimum version.
+The `terrain-rgb` factors are those in the deck.gl documentation. The Terrarium factors follow from the formula in the table above. In tiled mode the layer takes the `TileLayer` properties. The default `tileSize` is 512, so set it to the size you rendered. Set `maxZoom` to the last zoom you rendered. Add `texture` for a surface image.
 
 ### OpenLayers
 
-A WebGL tile layer computes with the bands of a tile. A band holds 0 to 1, so scale each channel by 255. The OpenLayers shaded-relief example uses this method with Terrarium tiles, in `ol` 10.11. This expression gives the height of a `terrain-rgb` tile, and the style turns 0 to 4000 m into grey.
+A WebGL tile layer computes with the bands of a tile. A band holds 0 to 1, so scale each channel by 255. The OpenLayers shaded-relief example uses this method with Terrarium tiles. The source `tileSize` defaults to 256, so set it to the size you rendered, and set `maxZoom` to the last zoom you rendered. This expression gives the height of a `terrain-rgb` tile, and the style turns 0 to 4000 m into grey.
 
 ```js
 import TileLayer from 'ol/layer/WebGLTile.js';
@@ -246,6 +248,7 @@ const height = [
 const layer = new TileLayer({
   source: new ImageTile({
     url: 'https://tiles.example.com/terrain/{z}/{x}/{y}.png',
+    tileSize: 256,
     maxZoom: 8,
   }),
   style: { color: ['color', ['clamp', ['*', 255 / 4000, height], 0, 255]] },
@@ -261,7 +264,7 @@ QGIS reads terrain tiles from an XYZ connection. Add a connection to the tile UR
 | `terrain-rgb` | MapTiler Terrain RGB |
 | `terrarium` | Terrarium Terrain RGB |
 
-The QGIS release notes list this setting from QGIS 3.24. The MapTiler setting uses the `terrain-rgb` formula: `-10000 + (R × 65536 + G × 256 + B) × 0.1`.
+The setting is in QGIS 3.24 and later. The MapTiler setting uses the `terrain-rgb` formula: `-10000 + (R × 65536 + G × 256 + B) × 0.1`.
 
 ### Cesium
 
@@ -277,11 +280,11 @@ Every refusal raises with a sentence that ends in `Fix:`.
 | A `format` of `JPEG` | Use `PNG` or `WEBP`: lossy compression corrupts heights |
 | A `size` outside 1 to 4096 | Pick a size in range |
 | A `vertical_scale` of 0, NaN or infinity | Pass a finite number that is not 0 |
-| A zoom above 20, or a pyramid of more than 1,000,000 candidate tiles | Narrow the zoom range or cut the DEM into smaller tiles |
+| `gbx_rst_terrainpyramid` with a `min_z` below 0, a `max_z` below `min_z` or above 20, or more than 1,000,000 candidate tiles | Pass a valid zoom range, narrow it, or cut the DEM into smaller tiles |
 | `gbx_tiles_write(encoding=...)` of MVT or JPEG tiles | Write PNG or WebP tiles, or leave `encoding` out |
 | An `append` or `merge` with another encoding than the table's | Write the same kind of tiles, or write a new table |
 
-An option is checked first, so a bad option raises even for a NULL tile. A NULL `z`, `x` or `y` gives NULL.
+An option is checked first, so a bad option raises even for a NULL tile. A NULL `z`, `x` or `y` gives NULL. So does a `z`, `x` or `y` outside the tile grid in `gbx_rst_terrainxyz`.
 
 ### On Unity Catalog
 
@@ -292,4 +295,4 @@ The Unity Catalog functions give the same heights as the session functions. Four
 - **A DEM tile of more than about 3 million pixels is refused.** Cut it first with [`gbx_rst_retile`](../api/raster-functions#rst_retile), then render each piece.
 - **A virtual tile is refused.** It holds a path and no pixels. The `Fix:` names the session function, so render in a session.
 
-An image of more than 1024 by 1024 pixels is refused by `gbx_rst_terraindecode` on Unity Catalog. See [Unity Catalog functions](../api/uc-functions) for the limits all functions share.
+On Unity Catalog, `gbx_rst_terraindecode` refuses an image of more than about 1 million pixels (1024 × 1024). See [Unity Catalog functions](../api/uc-functions) for the limits all functions share.

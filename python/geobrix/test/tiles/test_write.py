@@ -600,3 +600,114 @@ def test_sweep_age_accepts_a_tz_aware_created_at(monkeypatch):
     # a non-UTC aware value is converted, not compared by wall clock
     cet = dt.timezone(dt.timedelta(hours=14))
     assert not _write._is_stale((now - dt.timedelta(hours=23)).astimezone(cet))
+
+
+# ---- final fix wave ----
+
+
+@pytest.mark.parametrize("name", ["t; drop table x", "a.b.c.d", "t --"])
+def test_tilejson_and_table_properties_refuse_a_bad_table_string(spark_delta, name):
+    from databricks.labs.gbx.tiles import _write
+
+    with pytest.raises(TileTableError, match="Fix:"):
+        gbx_tiles_tilejson(spark_delta, name)
+    with pytest.raises(TileTableError, match="Fix:"):
+        _write.table_properties(spark_delta, name)
+
+
+JPEG = b"\xff\xd8\xff\xe0" + bytes(16)
+WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + bytes(8)
+AVIF = b"\x00\x00\x00\x1cftypavif" + bytes(12)
+
+
+def _late_row_frame(spark, head, tail, z=7):
+    """100 ``head`` tiles, then ``tail`` rows, in ONE partition so the 64-payload sample sees only the head."""
+    rows = [(z, x, y, head) for x in range(10) for y in range(10)]
+    rows += [(z, 10 + i, 0, p) for i, p in enumerate(tail)]
+    return _frame(spark, rows).coalesce(1)
+
+
+@pytest.mark.parametrize(
+    "late,label",
+    [(JPEG, "jpeg"), (WEBP, "webp"), (AVIF, "avif"), (_mvt("a", 1), "mvt")],
+)
+def test_a_late_row_of_another_tile_type_is_refused(spark_delta, late, label):
+    t = "default.tt_late_type"
+    with pytest.raises(TileTableError, match="not png") as err:
+        gbx_tiles_write(_late_row_frame(spark_delta, PNG, [late]), t)
+    assert "7/10/0" in str(err.value) and f"({label})" in str(err.value)
+    assert "1 payload" in str(err.value) and "Fix:" in str(err.value)
+    assert not spark_delta.catalog.tableExists(t) and _stages(spark_delta) == []
+
+
+def test_a_late_gzip_row_in_an_mvt_frame_is_refused(spark_delta):
+    t = "default.tt_late_gz"
+    plain = _mvt("a", 1)
+    with pytest.raises(TileTableError, match="not mvt") as err:
+        gbx_tiles_write(
+            _late_row_frame(spark_delta, plain, [gzip.compress(_mvt("a", 2))]), t
+        )
+    assert "(gzip)" in str(err.value) and "Fix:" in str(err.value)
+    assert not spark_delta.catalog.tableExists(t)
+
+
+def test_a_late_plain_row_in_a_gzip_frame_is_refused(spark_delta):
+    t = "default.tt_late_plain"
+    with pytest.raises(TileTableError, match="not gzip") as err:
+        gbx_tiles_write(
+            _late_row_frame(spark_delta, gzip.compress(_mvt("a", 1)), [_mvt("a", 2)]),
+            t,
+        )
+    assert "(mvt)" in str(err.value)
+
+
+def test_a_uniform_frame_of_each_type_passes_the_whole_frame_check(spark_delta):
+    for body, kind in ((JPEG, "jpeg"), (WEBP, "webp"), (AVIF, "avif")):
+        t = f"default.tt_uniform_{kind}"
+        gbx_tiles_write(_late_row_frame(spark_delta, body, [body]), t)
+        assert table_properties(spark_delta, t)["gbx.tiles.tile_type"] == kind
+        spark_delta.sql(f"DROP TABLE {t}")
+
+
+def _plan(df) -> str:
+    return df._jdf.queryExecution().executedPlan().toString()
+
+
+def test_documented_lookup_pushes_the_id_filter_and_the_function_form_does_not(
+    spark_delta,
+):
+    """The documented lookup (the id computed first, then ``WHERE tile_id = :tile_id``) pushes the id into the scan.
+    A filter that calls ``gbx_tile_id`` plans a Python evaluation over the whole scan (open-source Delta's EXPLAIN shows
+    pushed filters, so the test asserts the literal in PushedFilters)."""
+    from databricks.labs.gbx import manager as gbx_manager
+
+    gbx_manager.register_family(spark_delta, ("gbx_tile_",), level="L3")
+    t = "default.tt_lookup_plan"
+    rows = [
+        (z, x, y, PNG)
+        for z in range(0, 5)
+        for x in range(1 << z)
+        for y in range(1 << z)
+    ]
+    gbx_tiles_write(_frame(spark_delta, rows), t)
+    want = zxy_to_tileid(4, 9, 6)
+
+    first = (
+        spark_delta.sql(
+            "SELECT gbx_tile_id(:z, :x, :y) AS t", args={"z": 4, "x": 9, "y": 6}
+        )
+        .first()
+        .t
+    )
+    assert first == want
+    good = spark_delta.sql(
+        f"SELECT tile FROM {t} WHERE tile_id = :t", args={"t": first}
+    )
+    plan = _plan(good)
+    assert f"EqualTo(tile_id,{want})" in plan and "EvalPython" not in plan
+    assert bytes(good.first().tile) == PNG
+
+    bad = spark_delta.sql(f"SELECT tile FROM {t} WHERE tile_id = gbx_tile_id(4, 9, 6)")
+    bad_plan = _plan(bad)
+    assert "EvalPython" in bad_plan and f"EqualTo(tile_id,{want})" not in bad_plan
+    spark_delta.sql(f"DROP TABLE {t}")

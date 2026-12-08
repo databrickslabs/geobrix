@@ -14,7 +14,13 @@ from typing import Any, Dict, Optional
 
 from databricks.labs.gbx.tiles import _contract as C
 from databricks.labs.gbx.tiles._contract import _refuse
-from databricks.labs.gbx.tiles._write import _check_table_name, _q, table_properties
+from databricks.labs.gbx.tiles._write import (
+    _check_table_name,
+    _extent,
+    _per_zoom,
+    _q,
+    table_properties,
+)
 
 _SUFFIX = ".pmtiles"
 #: Archive metadata keys the contract writes itself, so they never travel back into a tile table as metadata.
@@ -60,11 +66,15 @@ def _target(path: str, file_name: Optional[str]) -> str:
     return _resolve_single_file_output(to_local_path(path), file_name, _SUFFIX)
 
 
-def _default_metadata(info: Dict[str, Any]) -> Dict[str, Any]:
+def _default_metadata(
+    info: Dict[str, Any], extent: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """The archive metadata read from the table; ``extent`` (a slice's own zoom range and bounds) wins over the table's."""
     meta: Dict[str, Any] = dict(info["metadata"])
     for key in ("minzoom", "maxzoom", "bounds", "center"):
-        if info[key] is not None:
-            meta[key] = info[key]
+        value = (extent or {}).get(key, info[key])
+        if value is not None:
+            meta[key] = value
     return meta
 
 
@@ -83,7 +93,12 @@ def to_pmtiles(
         opts["tileType"] = info["tile_type"]
     if info["tile_compression"] is not None:
         opts["tileCompression"] = info["tile_compression"]
-    meta = _default_metadata(info)
+    frame = spark.table(table)
+    for cond in conds:
+        frame = frame.where(cond)
+    # a time or tileset slice has its own zoom range and bounds: one aggregate over the slice's rows
+    extent = _extent(_per_zoom(frame)) if conds else None
+    meta = _default_metadata(info, extent)
     if meta:
         opts["metadata"] = json.dumps(meta)
     by_lower = {k.lower(): k for k in opts}
@@ -103,9 +118,6 @@ def to_pmtiles(
     out = _target(path, lowered.get("filename"))
 
     _register_writer(spark)
-    frame = spark.table(table)
-    for cond in conds:
-        frame = frame.where(cond)
     frame = frame.orderBy("tile_id").select(
         F.col("z"), F.col("x"), F.col("y"), F.col("tile").alias("bytes")
     )
@@ -134,12 +146,45 @@ def _enum_name(value: Any, known: tuple) -> Optional[str]:
     return name if name in known else None
 
 
-def from_pmtiles(spark, path: str, table: str, **write_options) -> str:
+def _key_literals(write_options: Dict[str, Any], time: Any, tileset: Any):
+    """The ``(column name, value)`` pairs the archive's rows get as constant key columns; refuses a name without a
+    value and a value without a name (an archive holds one slice, so its key values are given, not read).
+    """
+    out = []
+    for label, value in (("tileset", tileset), ("time", time)):
+        col = write_options.get(f"{label}_col")
+        if col is not None and value is None:
+            raise _refuse(
+                f"{label}_col='{col}' was given but the archive has no '{col}' values",
+                f"pass {label}=<the value of '{col}' for this archive>",
+            )
+        if col is None and value is not None:
+            raise _refuse(
+                f"{label}= was given without {label}_col=",
+                f"pass {label}_col=<name of the {label} key column> to load the archive as one {label} slice",
+            )
+        if col is not None:
+            out.append((col, value))
+    return out
+
+
+def from_pmtiles(
+    spark,
+    path: str,
+    table: str,
+    *,
+    time: Any = None,
+    tileset: Any = None,
+    **write_options,
+) -> str:
     """Load the one PMTiles archive ``path`` into the tile table ``table`` (through ``gbx_tiles_write``)."""
+    from pyspark.sql import functions as F
+
     from databricks.labs.gbx.ds._listing import to_local_path
     from databricks.labs.gbx.tiles.functions import gbx_tiles_write
 
     _check_table_name(table)
+    keys = _key_literals(write_options, time, tileset)
     local = to_local_path(path)
     if os.path.isdir(local):
         raise _refuse(
@@ -174,5 +219,5 @@ def from_pmtiles(spark, path: str, table: str, **write_options) -> str:
     _register_writer(spark)
     frame = (
         spark.read.format("pmtiles_gbx").option("source", "archive").load(path)
-    ).select("z", "x", "y", "bytes")
+    ).select(*[F.lit(v).alias(c) for c, v in keys], "z", "x", "y", "bytes")
     return gbx_tiles_write(frame, table, **kwargs)

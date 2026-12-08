@@ -31,6 +31,7 @@ _LOG = logging.getLogger(__name__)
 
 def table_properties(spark, table: str) -> Dict[str, str]:
     """The table properties of ``table`` (``SHOW TBLPROPERTIES``; works on classic compute and Spark Connect)."""
+    _check_table_name(table)
     return {
         r["key"]: r["value"] for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()
     }
@@ -97,6 +98,60 @@ def _detect(sample: List[bytes], opts: WriteOptions) -> Tuple[str, str]:
             "set tile_compression='none' or leave it unset",
         )
     return detected, comp or ("gzip" if gz else "none")
+
+
+#: Payload classes by magic prefix: the whole-frame check of the tile type and the gzip wrapping. ``mvt`` is whatever has
+#: no magic of its own (a protobuf), as in the sample sniff.
+_CLASSES = ("png", "jpeg", "webp", "avif", "gzip", "mvt")
+
+
+def _sample_class(sample: List[bytes]) -> str:
+    """The class of the sample's payloads (they agree: :func:`_detect` ran first)."""
+    kind, gz = _sniff(sample[0])
+    return "gzip" if gz else kind
+
+
+def _class_column():
+    """A Spark expression: the class of each tile payload by its first 12 bytes (the same magic as ``_sniff``)."""
+    from pyspark.sql import functions as F
+
+    head = F.hex(F.substring(F.col("tile"), 1, 12))  # 24 hex digits
+    return (
+        F.when(head.startswith("1F8B"), "gzip")
+        .when(head.startswith("89504E470D0A1A0A"), "png")
+        .when(head.startswith("FFD8FF"), "jpeg")
+        .when(
+            head.startswith("52494646") & (F.substring(head, 17, 8) == "57454250"),
+            "webp",
+        )
+        .when(
+            (F.substring(head, 9, 8) == "66747970")
+            & head.rlike("^(..){4}(..)*61766966"),
+            "avif",
+        )
+        .otherwise("mvt")
+    )
+
+
+def _check_uniform(rows, sample_class: str) -> None:
+    """Refuse a frame with a payload of another class than the sample's (one tile type and one wrapping per table)."""
+    other = [
+        (c, sum(r[f"cls_{c}"] for r in rows)) for c in _CLASSES if c != sample_class
+    ]
+    n = sum(count for _, count in other)
+    if not n:
+        return
+    ex_class = next(c for c, count in other if count)
+    ex = next(
+        r[f"cls_{ex_class}_example"]
+        for r in rows
+        if r[f"cls_{ex_class}_example"] is not None
+    )
+    raise _refuse(
+        f"{n} payload(s) are not {sample_class} like the first payloads, for example z/x/y {ex} ({ex_class})",
+        "write one tile type per table, all gzip-wrapped or none: filter the frame by type or compress every tile "
+        "the same way",
+    )
 
 
 _INT_MIN, _INT_MAX = -(2**31), 2**31 - 1
@@ -200,21 +255,37 @@ def _per_zoom(frame, checks: Optional[List[str]] = None):
         ) & ~F.col(_OVF)
         bad = ~valid & ~nullish
         empty = F.length(F.col("tile")) == 0
-        aggs += [
-            F.count(F.lit(1)).alias("n"),
-            F.count(F.when(nullish, 1)).alias("null_zxy"),
-            F.count(F.when(bad, 1)).alias("bad"),
-            F.first(F.when(bad, F.col(_ORIG)), ignorenulls=True).alias("bad_example"),
-            F.count(F.when(F.col("tile").isNull(), 1)).alias("null_tile"),
-            F.count(F.when(empty, 1)).alias("empty"),
-            F.first(F.when(empty, F.col(_ORIG)), ignorenulls=True).alias(
-                "empty_example"
-            ),
-            F.countDistinct(*[F.col(_q(k)) for k in checks]).alias("distinct"),
-        ] + [
-            F.count(F.when(F.col(_q(k)).isNull(), 1)).alias(f"null__{i}")
-            for i, k in enumerate(checks[:-1])
-        ]
+        cls = _class_column()
+        aggs += (
+            [
+                F.count(F.lit(1)).alias("n"),
+                F.count(F.when(nullish, 1)).alias("null_zxy"),
+                F.count(F.when(bad, 1)).alias("bad"),
+                F.first(F.when(bad, F.col(_ORIG)), ignorenulls=True).alias(
+                    "bad_example"
+                ),
+                F.count(F.when(F.col("tile").isNull(), 1)).alias("null_tile"),
+                F.count(F.when(empty, 1)).alias("empty"),
+                F.first(F.when(empty, F.col(_ORIG)), ignorenulls=True).alias(
+                    "empty_example"
+                ),
+                F.countDistinct(*[F.col(_q(k)) for k in checks]).alias("distinct"),
+            ]
+            + [
+                agg
+                for c in _CLASSES
+                for agg in (
+                    F.count(F.when(cls == c, 1)).alias(f"cls_{c}"),
+                    F.first(F.when(cls == c, F.col(_ORIG)), ignorenulls=True).alias(
+                        f"cls_{c}_example"
+                    ),
+                )
+            ]
+            + [
+                F.count(F.when(F.col(_q(k)).isNull(), 1)).alias(f"null__{i}")
+                for i, k in enumerate(checks[:-1])
+            ]
+        )
     return frame.groupBy("z").agg(*aggs).collect()
 
 
@@ -575,11 +646,13 @@ def write(df, table: str, opts: WriteOptions) -> str:
     try:
         _materialise(df, cols, stage)
         staged = spark.table(stage)
-        ext = _check_frame(_per_zoom(staged, keys), keys)
+        rows = _per_zoom(staged, keys)
+        ext = _check_frame(rows, keys)
         sample = [
             bytes(r["tile"]) for r in staged.select("tile").limit(_SAMPLE).collect()
         ]
         tile_type, compression = _detect(sample, opts)
+        _check_uniform(rows, _sample_class(sample))
         if existing is not None:
             _check_same_kind(existing, tile_type, compression)
         try:

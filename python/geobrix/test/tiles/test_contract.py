@@ -323,3 +323,20 @@ def test_read_properties_refuses_a_newer_version():
 
 def test_merge_is_a_write_mode():
     C.WriteOptions(mode="merge").validate()
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("minzoom", "two"),
+        ("maxzoom", "1.5"),
+        ("bounds", "[1, 2"),
+        ("center", "not json"),
+    ],
+)
+def test_read_properties_refuses_malformed_numbers_and_arrays(key, value):
+    props = _props()
+    props[C.PROP + key] = value
+    with pytest.raises(TileTableError, match=key) as err:
+        C.read_properties(props)
+    assert "Fix:" in str(err.value) and "gbx_tiles_write" in str(err.value)

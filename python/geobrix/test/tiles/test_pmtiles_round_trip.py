@@ -265,3 +265,83 @@ def test_from_pmtiles_refuses_a_non_archive_file(spark, tmp_path, content):
         gbx_tiles_from_pmtiles(spark, str(f), "default.tt_rt_never")
     assert "Fix: pass one .pmtiles file written by a PMTiles writer" in str(err.value)
     assert not spark.catalog.tableExists("default.tt_rt_never")
+
+
+def test_from_pmtiles_loads_a_time_keyed_table_slice_by_slice(spark, tmp_path):
+    a, b = "default.tt_rt_tk_a", "default.tt_rt_tk_b"
+    rows = [("d1", 1, 0, 0, PNG), ("d1", 1, 1, 0, PNG2), ("d2", 1, 0, 0, PNG2)]
+    gbx_tiles_write(spark.createDataFrame(rows, DAY), a, time_col="day")
+    for day in ("d1", "d2"):
+        path = gbx_tiles_to_pmtiles(
+            spark, a, str(tmp_path / f"{day}.pmtiles"), time=day
+        )
+        gbx_tiles_from_pmtiles(spark, path, b, time=day, time_col="day", mode="merge")
+    got = [
+        (r.day, r.tile_id, bytes(r.tile))
+        for r in spark.table(b).orderBy("day", "tile_id").collect()
+    ]
+    want = [
+        (r.day, r.tile_id, bytes(r.tile))
+        for r in spark.table(a).orderBy("day", "tile_id").collect()
+    ]
+    assert got == want and len(got) == 3
+    assert table_properties(spark, b)["gbx.tiles.time_col"] == "day"
+    assert spark.table(b).columns[:2] == ["day", "tile_id"]
+    spark.sql(f"DROP TABLE {a}")
+    spark.sql(f"DROP TABLE {b}")
+
+
+def test_from_pmtiles_loads_a_tileset_table(spark, tmp_path):
+    a, b = "default.tt_rt_ts_a", "default.tt_rt_ts_b"
+    gbx_tiles_write(spark.createDataFrame([(0, 0, 0, PNG)], SCHEMA), a)
+    path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "s.pmtiles"))
+    gbx_tiles_from_pmtiles(spark, path, b, tileset="roads", tileset_col="layer")
+    rows = spark.table(b).collect()
+    assert [(r.layer, r.tile_id, bytes(r.tile)) for r in rows] == [("roads", 0, PNG)]
+    assert table_properties(spark, b)["gbx.tiles.tileset_col"] == "layer"
+    spark.sql(f"DROP TABLE {a}")
+    spark.sql(f"DROP TABLE {b}")
+
+
+@pytest.mark.parametrize(
+    "kwargs,needle",
+    [
+        ({"time_col": "day"}, "time="),
+        ({"time": "d1"}, "time_col="),
+        ({"tileset_col": "ts"}, "tileset="),
+        ({"tileset": "a"}, "tileset_col="),
+    ],
+)
+def test_from_pmtiles_refuses_a_key_name_without_its_value_and_back(
+    spark, tmp_path, kwargs, needle
+):
+    t = "default.tt_rt_kv"
+    gbx_tiles_write(spark.createDataFrame([(0, 0, 0, PNG)], SCHEMA), t)
+    path = gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "k.pmtiles"))
+    with pytest.raises(TileTableError, match=needle) as err:
+        gbx_tiles_from_pmtiles(spark, path, "default.tt_rt_kv_never", **kwargs)
+    assert "Fix:" in str(err.value)
+    assert not spark.catalog.tableExists("default.tt_rt_kv_never")
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_slice_archive_metadata_describes_the_slice_not_the_table(spark, tmp_path):
+    t = "default.tt_rt_slicemeta"
+    rows = [
+        ("d1", 1, 0, 0, PNG),
+        ("d2", 1, 0, 0, PNG),
+        ("d2", 3, 7, 7, PNG2),
+    ]
+    gbx_tiles_write(spark.createDataFrame(rows, DAY), t, time_col="day")
+    assert table_properties(spark, t)["gbx.tiles.maxzoom"] == "3"
+    path = gbx_tiles_to_pmtiles(spark, t, str(tmp_path / "d1.pmtiles"), time="d1")
+    with open(path, "rb") as f:
+        r = Reader(MmapSource(f))
+        meta, header = r.metadata(), r.header()
+    assert header["max_zoom"] == header["min_zoom"] == 1
+    assert meta.get("maxzoom", 1) == 1 and meta.get("minzoom", 1) == 1
+    assert meta["bounds"][2] <= 180.0 and meta["bounds"][3] > 80.0
+    # the d1 slice is the one z1 tile (0, 0): the north-west quadrant
+    assert meta["bounds"][0] == pytest.approx(-180.0)
+    assert meta["bounds"][2] == pytest.approx(0.0)
+    spark.sql(f"DROP TABLE {t}")

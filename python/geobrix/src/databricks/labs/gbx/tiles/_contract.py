@@ -296,13 +296,32 @@ def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
     def get(name: str) -> Optional[str]:
         return props.get(PROP + name)
 
+    def bad(name: str, why: Exception) -> TileTableError:
+        return _refuse(
+            f"the table property {PROP}{name} is malformed ({type(why).__name__}: {why})",
+            "rewrite the tile table with gbx_tiles_write",
+        )
+
     def num(name: str) -> Optional[int]:
         v = get(name)
-        return None if v is None else int(v)
+        if v is None:
+            return None
+        try:
+            return int(v)
+        except ValueError as exc:
+            raise bad(name, exc) from exc
 
     def arr(name: str) -> Optional[list]:
         v = get(name)
-        return None if v is None else json.loads(v)
+        if v is None:
+            return None
+        try:
+            out = json.loads(v)
+        except ValueError as exc:
+            raise bad(name, exc) from exc
+        if not isinstance(out, list):
+            raise bad(name, ValueError("not a JSON list"))
+        return out
 
     metadata: Dict[str, Any] = {}
     for key, value in props.items():

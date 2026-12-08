@@ -7,7 +7,8 @@
   html, body, #map { margin: 0; height: 100%; width: 100%; }
 </style>
 <!-- Query string: enc=terrain-rgb|terrarium  ml=6|5 (MapLibre line, default 6)  explicit=0 (do not pass `encoding` in the source; the default passes it)
-     pitch=0|60 and dem=scenic (the documentation screenshot) -->
+     dem=check (default: a gentle DEM, the decode check) | placement (a steep plane, the placement check) | scenic (a rugged DEM
+     for the documentation screenshot, not checked)  pitch=0|45 (camera tilt; the screenshot uses 45)  zoom=<n> (scenic only) -->
 </head>
 <body>
 <div id="map"></div>
@@ -25,7 +26,9 @@ const enc = q.get("enc") || "terrain-rgb";
 const line = q.get("ml") || "6";
 const explicitEncoding = q.get("explicit") !== "0";  // explicit=0: rely on the archive metadata alone
 const pitch = Number(q.get("pitch") || 0);
-const scenic = q.get("dem") === "scenic";  // a rugged DEM for the documentation screenshot (not checked)
+const dem = q.get("dem") || "check";
+const scenic = dem === "scenic";
+const placement = dem === "placement";
 const clientEncoding = { "terrain-rgb": "mapbox", terrarium: "terrarium" }[enc];
 const cfg = PINNED[line];
 
@@ -52,7 +55,7 @@ try {
   const protocol = new pmtiles.Protocol();
   maplibregl.addProtocol("pmtiles", protocol.tile);
 
-  const demSource = { type: "raster-dem", url: `pmtiles://${location.origin}/out/${scenic ? "scenic-" : ""}${enc}.pmtiles`, tileSize: 256 };
+  const demSource = { type: "raster-dem", url: `pmtiles://${location.origin}/out/${scenic ? "scenic-" : placement ? "placement-" : ""}${enc}.pmtiles`, tileSize: 256 };
   if (explicitEncoding) demSource.encoding = clientEncoding;
 
   const map = new maplibregl.Map({
@@ -84,29 +87,42 @@ try {
   // a second idle: terrain tiles requested by setTerrain arrive after the first one
   await new Promise((r) => { map.once("idle", r); map.triggerRepaint(); });
 
-  // internal, best effort: which zoom levels of the DEM source are in memory
-  let tiles = [];
-  try {
-    const st = map.style;
-    const cache = (st.sourceCaches || st._sourceCaches || st.tileManagers || st._tileManagers || {}).dem;
-    tiles = Object.values(cache._tiles || cache._inner?._tiles || {}).map((t) => t.tileID.canonical.z);
-  } catch (e) { /* internals differ between versions; the zoom list is informational */ }
-  window.__result = {
-    version: maplibregl.getVersion ? maplibregl.getVersion() : null,
-    encoding: enc, explicit: explicitEncoding, mapZoom: map.getZoom(),
-    loadedTileZooms: [...new Set(tiles)].sort(),
-    points: expected.points.map((p) => {
-      // queryTerrainElevation returns metres times the exaggeration; divide it out
-      const raw = map.queryTerrainElevation([p.lon, p.lat]);
-      const got = raw == null ? null : raw / EXAGGERATION;
-      return { lon: p.lon, lat: p.lat, expected: p.expected, got,
-               diff: got == null ? null : got - p.expected };
-    }),
-  };
+  // The DEM tiles the terrain holds are the ones queryTerrainElevation reads. The check fails when there are none, or
+  // when any is coarser than the zoom the map shows (floor of the map zoom), so a fallback to a coarse level cannot pass.
+  const manager = map.terrain && (map.terrain.tileManager || map.terrain.sourceCache);
+  const demTiles = manager && manager._tiles ? Object.values(manager._tiles) : [];
+  const zooms = [...new Set(demTiles.map((t) => t.tileID.canonical.z))].sort((a, b) => a - b);
+  const targetZoom = Math.floor(map.getZoom());
+  const zoomOk = zooms.length > 0 && zooms.every((z) => z >= targetZoom);
+
+  const points = (placement ? expected.placement.points : expected.points).map((p) => {
+    // queryTerrainElevation returns metres times the exaggeration; divide it out
+    const raw = map.queryTerrainElevation([p.lon, p.lat]);
+    const got = raw == null ? null : raw / EXAGGERATION;
+    return { lon: p.lon, lat: p.lat, expected: p.expected, got, diff: got == null ? null : got - p.expected };
+  });
   const step = expected.step[enc];
-  window.__result.maxAbsDiff = Math.max(...window.__result.points.map((p) => Math.abs(p.diff)));
-  window.__result.tolerance = step + 1.0;
-  window.__result.pass = window.__result.points.every((p) => p.got != null && Math.abs(p.diff) <= step + 1.0);
+  const tolerance = step + 1.0;
+  const result = {
+    version: maplibregl.getVersion ? maplibregl.getVersion() : null,
+    dem, encoding: enc, explicit: explicitEncoding, mapZoom: map.getZoom(),
+    loadedTileZooms: zooms, targetZoom, zoomOk, points, tolerance,
+    maxAbsDiff: Math.max(...points.map((p) => Math.abs(p.diff))),
+  };
+  result.allPointsWithinTolerance = points.every((p) => p.got != null && Math.abs(p.diff) <= tolerance);
+  if (placement) {
+    // One DEM pixel at the zoom used, in web mercator metres; half of it times the smaller slope is the least a
+    // half-pixel placement error moves a height. The tolerance must be at least 3x below that, or the check is blind.
+    const pixel = 2 * Math.PI * 6378137 / (256 * 2 ** (zooms[0] || targetZoom));
+    result.halfPixelEffect = 0.5 * pixel * Math.min(expected.placement.slope_x, expected.placement.slope_y);
+    result.placementSensitive = result.halfPixelEffect >= 3 * tolerance;
+  }
+  // 6.x is asserted. 5.x is reported only on the placement DEM (it is about one pixel off there; see the README).
+  result.informational = placement && line !== "6";
+  result.pass = result.informational
+    ? null
+    : zoomOk && result.allPointsWithinTolerance && (!placement || result.placementSensitive);
+  window.__result = result;
   document.title = "done";
 } catch (e) {
   window.__error = String(e && e.stack || e);

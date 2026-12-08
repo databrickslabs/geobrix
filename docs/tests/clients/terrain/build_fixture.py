@@ -1,8 +1,9 @@
 """Build the terrain fixture for the MapLibre client check, without Spark.
 
-Writes ``out/terrain-rgb.pmtiles`` and ``out/terrarium.pmtiles`` (one PNG archive per encoding, z 8..12) from a
-synthetic DEM whose height is a known function of longitude and latitude, plus ``expected.json`` with that height
-at a set of test points. Run with the repo's Python: ``python build_fixture.py``.
+Writes one PNG archive per encoding (z 8..12) for two synthetic DEMs whose height is a known function of longitude and
+latitude: ``out/<enc>.pmtiles`` (gentle slope, the decode check) and ``out/placement-<enc>.pmtiles`` (steep plane, the
+placement check), plus ``out/scenic-terrain-rgb.pmtiles`` for the documentation screenshot. ``expected.json`` holds the
+height of each DEM at a set of test points. Run with the repo's Python: ``python build_fixture.py``.
 """
 
 import json
@@ -73,6 +74,24 @@ def scenic(lon, lat):
         + 0.2 * np.sin(2 * math.pi * (lon * 0.96 + lat * 0.28) / 0.0089)
     )
     return out * (1.0 + 0.12 * rough)
+
+
+# The placement DEM is a steep plane in web mercator metres, zero at the centre of the extent. MapLibre queries heights at
+# z11, where one DEM pixel is 76.4 m. Half a pixel (38.2 m) east moves a height by 38.2 x 0.4 = 15 m and half a pixel north
+# by 38.2 x 0.25 = 9.6 m, so a half-pixel placement error is far above the check's tolerance (step + 1 m).
+# The corners stay inside the terrain-rgb range (-10000 m): 0.4 x 11.1 km + 0.25 x 16 km = 8.4 km.
+PLACEMENT_SLOPE_X = 0.4  # metres of height per metre eastwards
+PLACEMENT_SLOPE_Y = 0.25  # metres of height per metre northwards
+
+
+def placement(lon, lat):
+    """Analytic height in metres of the steep plane, for scalars or arrays."""
+    lon = np.asarray(lon, dtype="float64")
+    lat = np.asarray(lat, dtype="float64")
+    x = R * np.radians(lon)
+    y = R * np.log(np.tan(np.pi / 4 + np.radians(lat) / 2))
+    cx, cy = mercator((WEST + EAST) / 2, (SOUTH + NORTH) / 2)
+    return PLACEMENT_SLOPE_X * (x - cx) + PLACEMENT_SLOPE_Y * (y - cy)
 
 
 def mercator(lon, lat):
@@ -155,6 +174,11 @@ def main():
         for enc in ENCODINGS:
             n = write_archive(dem, enc, OUT / f"{enc}.pmtiles")
             print(f"{enc}: {n} tiles")
+        steep_dem = os.path.join(tmp, "placement.tif")
+        write_dem(steep_dem, placement)
+        for enc in ENCODINGS:
+            n = write_archive(steep_dem, enc, OUT / f"placement-{enc}.pmtiles")
+            print(f"placement-{enc}: {n} tiles")
         scenic_dem = os.path.join(tmp, "scenic.tif")
         write_dem(scenic_dem, scenic)
         n = write_archive(scenic_dem, "terrain-rgb", OUT / "scenic-terrain-rgb.pmtiles")
@@ -181,9 +205,17 @@ def main():
         "points": [
             {"lon": lo, "lat": la, "expected": float(height(lo, la))} for lo, la in pts
         ],
+        "placement": {
+            "slope_x": PLACEMENT_SLOPE_X,
+            "slope_y": PLACEMENT_SLOPE_Y,
+            "points": [
+                {"lon": lo, "lat": la, "expected": float(placement(lo, la))}
+                for lo, la in pts
+            ],
+        },
     }
     (HERE / "expected.json").write_text(json.dumps(expected, indent=2) + "\n")
-    print(f"expected.json: {len(pts)} points")
+    print(f"expected.json: {len(pts)} points x 2 DEMs")
 
 
 if __name__ == "__main__":

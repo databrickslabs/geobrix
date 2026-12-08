@@ -350,6 +350,44 @@ def test_key_shape_refusals_happen_before_the_stage(spark_delta, monkeypatch):
     spark_delta.sql(f"DROP TABLE {t}")
 
 
+@pytest.mark.parametrize("mode", ["append", "merge"])
+def test_an_encoding_mismatch_is_refused_before_any_job(
+    spark_delta, terrain_tile, monkeypatch, mode
+):
+    from databricks.labs.gbx.tiles import _write
+    from databricks.labs.gbx.tiles._contract import WriteOptions
+
+    t = f"default.tt_enc_early_{mode}"
+    gbx_tiles_write(
+        _frame(spark_delta, [(0, 0, 0, terrain_tile("terrain-rgb"))]),
+        t,
+        encoding="terrain-rgb",
+    )
+
+    class _NeverEvaluated:
+        """A frame with the right schema whose evaluation raises: any job on it would fail the test."""
+
+        def __init__(self, df):
+            self._df = df
+            self.schema = df.schema
+            self.sparkSession = df.sparkSession
+
+        def __getattr__(self, name):
+            raise AssertionError(f"the frame was touched: {name}")
+
+    monkeypatch.setattr(_write, "_materialise", _boom)
+    frame = _NeverEvaluated(_frame(spark_delta, [(1, 0, 0, PNG)]))
+    for encoding in ("terrarium", None):
+        with pytest.raises(TileTableError, match="encoding") as err:
+            _write.write(
+                frame,
+                t,
+                WriteOptions(mode=mode, encoding=encoding),
+            )
+        assert "Fix:" in str(err.value)
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
 def test_append_to_missing_table_with_mode_append_creates_it(spark_delta):
     t = "default.tt_app_new"
     gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t, mode="append")

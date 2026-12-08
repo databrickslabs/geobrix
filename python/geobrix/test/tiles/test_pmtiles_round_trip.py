@@ -478,9 +478,16 @@ def test_to_pmtiles_metadata_option_keeps_the_tables_encoding(
         encoding="terrain-rgb",
     )
     # a dict and a JSON string both replace the default metadata and keep the encoding
-    for i, meta in enumerate(({"name": "mine"}, json.dumps({"name": "mine"}))):
+    # the option's case does not matter: Metadata= is read as metadata= and reaches the writer as JSON text
+    cases = (
+        ("metadata", {"name": "mine"}),
+        ("metadata", json.dumps({"name": "mine"})),
+        ("Metadata", {"name": "mine"}),
+        ("Metadata", json.dumps({"name": "mine"})),
+    )
+    for i, (option, meta) in enumerate(cases):
         path = gbx_tiles_to_pmtiles(
-            spark, a, str(tmp_path / f"k{i}.pmtiles"), metadata=meta
+            spark, a, str(tmp_path / f"k{i}.pmtiles"), **{option: meta}
         )
         got = _archive_metadata(path)
         assert got["name"] == "mine" and got["encoding"] == "mapbox"

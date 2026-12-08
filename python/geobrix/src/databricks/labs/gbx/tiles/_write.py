@@ -426,11 +426,19 @@ def _check_key_shape(
             )
 
 
+def _check_same_encoding(existing: Dict[str, Any], encoding: Optional[str]) -> None:
+    """Refuse (properties only, no job) a write whose encoding differs from the table's; an absent encoding differs
+    from a present one."""
+    theirs = existing["encoding"]
+    if theirs != encoding:
+        raise _refuse(
+            f"encoding is {_shown(encoding)} but the table holds {_shown(theirs)} tiles",
+            "write the same kind of tiles (pass the table's encoding, or none for imagery), or write to a new table",
+        )
+
+
 def _check_same_kind(
-    existing: Dict[str, Any],
-    tile_type: str,
-    compression: str,
-    encoding: Optional[str] = None,
+    existing: Dict[str, Any], tile_type: str, compression: str
 ) -> None:
     for opt, mine in (("tile_type", tile_type), ("tile_compression", compression)):
         theirs = existing[opt]
@@ -439,12 +447,6 @@ def _check_same_kind(
                 f"{opt} is '{mine}' but the table holds '{theirs}' tiles",
                 "write the same kind of tiles, or write to a new table",
             )
-    theirs = existing["encoding"]
-    if theirs != encoding:  # an absent encoding differs from a present one
-        raise _refuse(
-            f"encoding is {_shown(encoding)} but the table holds {_shown(theirs)} tiles",
-            "write the same kind of tiles (pass the table's encoding, or none for imagery), or write to a new table",
-        )
 
 
 def _shown(encoding: Optional[str]) -> str:
@@ -650,6 +652,7 @@ def write(df, table: str, opts: WriteOptions) -> str:
     if existing_props is not None and opts.mode != "overwrite":
         existing = C.read_properties(existing_props)
         _check_key_shape(spark, table, df.schema, existing, cols)
+        _check_same_encoding(existing, opts.encoding)
 
     _sweep(spark, parts)
     stage = _stage_name(parts)
@@ -667,7 +670,7 @@ def write(df, table: str, opts: WriteOptions) -> str:
         C.check_encoding_type(opts.encoding, tile_type)
         _check_uniform(rows, _sample_class(sample))
         if existing is not None:
-            _check_same_kind(existing, tile_type, compression, opts.encoding)
+            _check_same_kind(existing, tile_type, compression)
         try:
             final = (
                 _dedupe(spark, staged, keys, tile_type, merged_stage)

@@ -110,7 +110,7 @@ def _keep_encoding(opts: Dict[str, Any], encoding: Optional[str]) -> None:
             f"leave encoding out of metadata (the archive gets '{client}'), or write a table with that encoding",
         )
     meta["encoding"] = client
-    opts[key] = meta
+    opts[key] = json.dumps(meta)
 
 
 def to_pmtiles(
@@ -147,8 +147,11 @@ def to_pmtiles(
             "leave shardZoom unset (gbx_tiles_to_pmtiles always writes one archive)",
         )
     _keep_encoding(opts, info["encoding"])
-    if isinstance(opts.get("metadata"), dict):
-        opts["metadata"] = json.dumps(opts["metadata"])
+    for key in [k for k in opts if k.lower() == "metadata"]:
+        if isinstance(
+            opts[key], dict
+        ):  # the writer takes the text, whatever the option's case
+            opts[key] = json.dumps(opts[key])
     opts = {k: v for k, v in opts.items() if k.lower() != "shardzoom"}
     opts["shardZoom"] = "0"
     out = _target(path, lowered.get("filename"))

@@ -101,7 +101,8 @@ def decode_tile_table(spark, table):
         f"SELECT z, x, y, gbx_rst_terraindecode(tile, z, x, y, 'terrain-rgb') AS heights FROM {table} WHERE z = 8"
     )
     heights.createOrReplaceTempView("decoded")
-    top = spark.sql("SELECT max(gbx_rst_max(heights)[0]) AS top FROM decoded").first().top
+    # A tile function cannot sit inside an aggregate: take each tile's maximum first, then the largest
+    top = spark.sql("SELECT max(m) AS top FROM (SELECT gbx_rst_max(heights)[0] AS m FROM decoded)").first().top
     return top
 
 
@@ -112,7 +113,9 @@ def decode_archive(spark, archive):
     # An archive of terrain tiles: read it, then decode. Name the encoding the archive uses.
     tiles = spark.read.format("pmtiles_gbx").option("source", "archive").load(archive)
     tiles.where("z = 8").createOrReplaceTempView("archive_tiles")
+    # Take each tile's maximum first, then the largest: a tile function cannot sit inside an aggregate
     top = spark.sql(
-        "SELECT max(gbx_rst_max(gbx_rst_terraindecode(bytes, z, x, y, 'terrain-rgb'))[0]) AS top FROM archive_tiles"
+        "SELECT max(m) AS top FROM (SELECT gbx_rst_max(gbx_rst_terraindecode(bytes, z, x, y, 'terrain-rgb'))[0] AS m "
+        "FROM archive_tiles)"
     ).first().top
     return top

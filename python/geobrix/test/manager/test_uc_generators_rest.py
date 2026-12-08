@@ -220,6 +220,23 @@ def test_the_pyramid_is_the_sessions_tiles():
     assert [(r["z"], r["x"], r["y"], r["bytes"]) for r in got] == want and want
 
 
+def test_the_pyramid_of_a_source_with_no_statistics_follows_the_session(tmp_path):
+    args = ("PNG", 64, "bilinear", "auto")
+    truncated = oracles._build("tile_dem_truncated", str(tmp_path))
+    assert (
+        forms.rst_xyzpyramid_tiles(truncated, 10, 11, *args) == []
+    )  # nothing readable: no tiles
+    blank = oracles._build("tile_dem_all_nodata", str(tmp_path))
+    got = forms.rst_xyzpyramid_tiles(
+        blank, 10, 11, *args
+    )  # nothing valid: transparent tiles
+    with MemoryFile(bytes(blank["raster"])) as mf, mf.open() as ds:
+        want = xyz.intersecting_tiles(ds, 10, 11)
+    assert [(r["z"], r["x"], r["y"]) for r in got] == want and want
+    with pytest.raises(ValueError, match="rescale"):  # a bad argument still raises
+        forms.rst_xyzpyramid_tiles(blank, 10, 11, "PNG", 64, "bilinear", "bogus")
+
+
 def test_the_pyramid_stops_rendering_at_the_cap(monkeypatch):
     """The tiles are counted as they are rendered, so a pyramid over the cap stops there and renders no more."""
     tile, _ = _grid_args("h3")

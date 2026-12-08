@@ -570,6 +570,21 @@ def test_tilexyz_answers_a_transparent_image_for_a_tile_with_nothing_to_render_a
     )
 
 
+@pytest.mark.parametrize("name", ["tile_dem_truncated", "tile_dem_all_nodata"])
+def test_tilexyz_is_a_transparent_image_when_auto_has_no_statistics(tmp_path, name):
+    from rasterio.io import MemoryFile
+
+    png = tier_b.HANDLERS["gbx_rst_tilexyz"](
+        _built(name, tmp_path), 10, 511, 340, "PNG", 64, "bilinear", "auto"
+    )
+    with MemoryFile(png) as mf, mf.open() as ds:
+        assert (ds.width, ds.height, ds.count) == (64, 64, 4) and ds.read(4).max() == 0
+    with pytest.raises(ValueError, match="rescale"):  # a bad argument still raises
+        tier_b.HANDLERS["gbx_rst_tilexyz"](
+            _built(name, tmp_path), 10, 511, 340, "PNG", 64, "bilinear", "bogus"
+        )
+
+
 def test_tilexyz_refuses_a_wrong_argument_with_a_fix_and_an_image_too_big_to_render(
     tmp_path,
 ):

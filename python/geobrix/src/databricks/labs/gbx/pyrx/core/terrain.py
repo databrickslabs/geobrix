@@ -21,14 +21,6 @@ from typing import Iterator, Optional, Tuple
 
 import morecantile
 import numpy as np
-from rasterio._err import (
-    CPLE_BaseError,
-    CPLE_IllegalArgError,
-    CPLE_NotSupportedError,
-    CPLE_OutOfMemoryError,
-    CPLE_UserInterruptError,
-)
-from rasterio.errors import RasterioIOError
 
 from databricks.labs.gbx.pyrx.core import xyz
 
@@ -385,24 +377,8 @@ def render_heights(
     return heights, valid
 
 
-def is_unreadable_source(exc) -> bool:
-    """True when ``exc`` is GDAL failing to read the source's pixels: a source that opened but is damaged (a
-    truncated file) raises ``RasterioIOError`` or a GDAL ``CPLE_*`` error as a window is read.
-
-    Memory, an interrupt, a bad argument and an unsupported request are not a damaged source, and neither is
-    any error that is not GDAL's: those are the render's own failures and stay raised.
-    """
-    if isinstance(exc, RasterioIOError):
-        return True
-    return isinstance(exc, CPLE_BaseError) and not isinstance(
-        exc,
-        (
-            CPLE_OutOfMemoryError,
-            CPLE_UserInterruptError,
-            CPLE_IllegalArgError,
-            CPLE_NotSupportedError,
-        ),
-    )
+# GDAL's failure to read a source's pixels: the one definition is the web-tile module's
+is_unreadable_source = xyz.is_unreadable_source
 
 
 def render_terrain_tile(

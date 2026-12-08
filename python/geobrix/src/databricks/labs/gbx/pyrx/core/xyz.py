@@ -18,6 +18,14 @@ Public API is identical for both backends.
 
 import morecantile
 import numpy as np
+from rasterio._err import (
+    CPLE_BaseError,
+    CPLE_IllegalArgError,
+    CPLE_NotSupportedError,
+    CPLE_OutOfMemoryError,
+    CPLE_UserInterruptError,
+)
+from rasterio.errors import RasterioIOError, StatisticsError
 from rasterio.warp import transform_bounds
 
 from databricks.labs.gbx._gdal_policy import open_bytes
@@ -242,6 +250,57 @@ def _validate_rescale(rescale):
     return (lo, hi)
 
 
+def is_unreadable_source(exc) -> bool:
+    """True when ``exc`` is GDAL failing to read the source's pixels: a source that opened but is damaged (a
+    truncated file) raises ``RasterioIOError`` or a GDAL ``CPLE_*`` error as a window is read.
+
+    Memory, an interrupt, a bad argument and an unsupported request are not a damaged source, and neither is
+    any error that is not GDAL's: those are the render's own failures and stay raised.
+    """
+    if isinstance(exc, RasterioIOError):
+        return True
+    return isinstance(exc, CPLE_BaseError) and not isinstance(
+        exc,
+        (
+            CPLE_OutOfMemoryError,
+            CPLE_UserInterruptError,
+            CPLE_IllegalArgError,
+            CPLE_NotSupportedError,
+        ),
+    )
+
+
+# What an "auto" rescale finds when the source gives no statistics: nothing to rescale, or nothing readable.
+_BLANK = object()  # every pixel is NoData: the tiles are transparent
+_UNREADABLE = object()  # the source opened but its pixels cannot be read
+
+
+def _resolve_or_outcome(ds, rescale):
+    """:func:`_resolve_in_range`, or ``_BLANK`` / ``_UNREADABLE`` when "auto" has no statistics to take.
+
+    GDAL reports both an all-NoData band and a damaged one as "No valid pixels found in sampling", so a block
+    read tells them apart: a read that fails is a damaged source. A bad rescale argument and any other error raise.
+    """
+    try:
+        return _resolve_in_range(ds, rescale)
+    except StatisticsError:
+        try:
+            for b in range(1, ds.count + 1):
+                for _, window in ds.block_windows(b):
+                    ds.read(b, window=window, masked=True)
+        except Exception as exc:  # noqa: BLE001
+            # only GDAL's failure to read the source is a damaged source
+            if not is_unreadable_source(exc):
+                raise
+            return _UNREADABLE
+        return _BLANK
+    except Exception as exc:  # noqa: BLE001
+        # the statistics read fails before it finds no pixels
+        if is_unreadable_source(exc):
+            return _UNREADABLE
+        raise
+
+
 def _resolve_in_range(ds, rescale):
     """Resolve the per-band ``in_range`` for rio-tiler render, or None for no rescale.
 
@@ -455,7 +514,12 @@ def render_tile(
     """
     fmt_u, s, resamp_name = _validate(fmt, size, resampling)
     if in_range is None:
-        in_range = _resolve_in_range(ds, rescale)  # may raise ValueError on bad rescale
+        in_range = _resolve_or_outcome(
+            ds, rescale
+        )  # may raise ValueError on bad rescale
+        if in_range is _BLANK or in_range is _UNREADABLE:
+            # no statistics to rescale by: a source with no valid pixel or no readable pixel is a transparent tile
+            return transparent_png(s)
     # _NO_RESCALE sentinel: iter_pyramid passes this to signal "rescale=none, no scaling".
     # Map it back to None here so neither post_process nor _to_uint8 sees it.
     if in_range is _NO_RESCALE:
@@ -511,7 +575,7 @@ def iter_pyramid(
     lo, hi = _validate_zoom_range(min_z, max_z)
     # Validate render args up front (so bad format/size fails fast, not per-tile).
     _validate(fmt, size, resampling)
-    in_range = _resolve_in_range(ds, rescale)  # once; also validates rescale
+    in_range = _resolve_or_outcome(ds, rescale)  # once; also validates rescale
     # _resolve_in_range returns None for both "none" (no scaling) and uint8-auto
     # (pass-through). To distinguish "no scaling by design" from "not yet computed",
     # replace None with _NO_RESCALE sentinel so render_tile won't re-resolve rescale.
@@ -526,8 +590,15 @@ def iter_pyramid(
         if total > MAX_TILE_COUNT:
             _raise_count(lo, hi)
 
+    if in_range is _UNREADABLE:
+        return  # a source whose pixels cannot be read has no tiles to render
+    blank = transparent_png(int(size)) if in_range is _BLANK else None
     for z in range(lo, hi + 1):
         for t in _TMS.tiles(west, south, east, north, [z]):
+            if blank is not None:
+                # no valid pixel: every tile that would render is transparent, as a tile with no valid pixel is
+                yield (t.z, t.x, t.y, blank)
+                continue
             b = render_tile(ds, t.z, t.x, t.y, fmt, size, resampling, in_range=in_range)
             yield (t.z, t.x, t.y, b)
 

@@ -157,6 +157,23 @@ def _tile_dem_truncated(tmpdir):
     return _tile(raw[: int(len(raw) * TRUNCATED_KEEP)])
 
 
+@builder("tile_dem_all_nodata")
+def _tile_dem_all_nodata(tmpdir):
+    """The plane's grid and extent with every pixel NoData: a Float32 band with no valid pixel to rescale by."""
+    import numpy as np
+
+    west, _, _, north = _tile_bounds_3857(*TILE_ZXY)
+    return _tile(
+        _gtiff(
+            np.full((1, 256, 256), -9999.0),
+            "EPSG:3857",
+            nodata=-9999.0,
+            origin=(west, north),
+            px=2 * _WORLD / 2 ** TILE_ZXY[0] / 256,
+        )
+    )
+
+
 @builder("tile_dem_plane_virtual")
 def _tile_dem_plane_virtual(tmpdir):
     import os
@@ -303,6 +320,21 @@ _SESSION_ROWS = (
         {**PNG_256, "alpha": "transparent"},
         ONLY,
     ),
+    # rescale 'auto' of a source with no statistics (damaged, or no valid pixel) is a transparent image
+    *(
+        Case(
+            f"tilexyz_{name}",
+            TXYZ,
+            (Build(build), *TILE_ZXY),
+            "image_meta",
+            {**PNG_256, "alpha": "transparent"},
+            ONLY,
+        )
+        for name, build in (
+            ("truncated_dem", "tile_dem_truncated"),
+            ("all_nodata_dem", "tile_dem_all_nodata"),
+        )
+    ),
     Case(
         "tilexyz_jpeg",
         TXYZ,
@@ -395,6 +427,7 @@ _SESSION_ROWS = (
             ("null_tile", None),
             ("error_tile", ERR),
             ("corrupt_tile", CORRUPT),
+            ("truncated_dem", TRUNCATED),  # opens, but its statistics cannot be read
         )
     ),
     Case("xyzpyramid_bad_zoom_range", PYR, (TILE, 9, 8), "raises", "max_z", ONLY),

@@ -5471,7 +5471,16 @@ Generator: explode a raster into one row per intersecting `(z, x, y)` tile acros
 | `vertical_scale` | `DOUBLE` | `DOUBLE` | `1.0` | A factor applied to every height, for example 0.3048 to turn feet into metres. It must be finite and not 0. |
 {/* END GENERATED gbx_rst_terrainxyz */}
 
-Render one web-mercator XYZ tile of a DEM as a terrain image. Each pixel packs its height in the three colour bytes. Unlike `gbx_rst_tilexyz`, a tile with no height gives NULL, never a transparent image.
+Render one web-mercator XYZ tile of a DEM as a terrain image. Each pixel packs its height in the three colour bytes of a PNG or a lossless WebP image. The two encodings are `terrain-rgb` (0.1 m steps) and `terrarium` (1/256 m steps). [Terrain tiles](../writers/terrain-tiles) gives their formulas and ranges, and shows the pipeline to a tile table and a PMTiles archive.
+
+Terrain output differs from `gbx_rst_tilexyz` in four ways:
+
+- **The values are heights, not display colours.** The warp resamples the heights as floating-point numbers, then packs them. There is no contrast rescale. The height is `(raw × band scale + band offset) × vertical_scale`, from band 1.
+- **There is no alpha band.** A pixel with no height takes `nodata_height`, 0 m by default. That covers a source NoData value, a NaN, a masked pixel and a pixel outside the raster.
+- **JPEG raises.** Lossy compression corrupts heights. Use `PNG` or `WEBP`.
+- **An empty tile gives NULL, never a transparent image.** A tile outside the DEM, with no valid height, or that cannot be read gives NULL. A filled image would reach a client as a real 0 m surface.
+
+A height outside the range of the encoding is clamped to its end. The session warns once for each worker. A Unity Catalog function is silent. A bad option raises with a `Fix:`, also for a NULL tile. A NULL `z`, `x` or `y` gives NULL.
 
 <FunctionExamples
   name="rst_terrainxyz"
@@ -5506,7 +5515,9 @@ Rows: `z` `INT`, `x` `INT`, `y` `INT`, `bytes` `BINARY`.
 | `vertical_scale` | `DOUBLE` | `DOUBLE` | `1.0` | A factor applied to every height, for example 0.3048 to turn feet into metres. It must be finite and not 0. |
 {/* END GENERATED gbx_rst_terrainpyramid */}
 
-Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images. Call it as a table function: `FROM t, LATERAL gbx_rst_terrainpyramid(...)`.
+Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images. Call it as a table function: `FROM t, LATERAL gbx_rst_terrainpyramid(...)`. The columns are `z`, `x`, `y` and `bytes`, the shape that [`gbx_tiles_write`](./tiles-functions#gbx_tiles_write) takes. Each tile is rendered as `gbx_rst_terrainxyz` renders it.
+
+A tile with no height gives no row. In a [tile table](../writers/tile-tables), a missing row means an empty tile. A zoom range above 20 or more than 1,000,000 candidate tiles raises with a `Fix:`.
 
 <FunctionExamples
   name="rst_terrainpyramid"
@@ -5535,7 +5546,7 @@ Render every web-mercator XYZ tile that a DEM touches, across a range of zoom le
 | `encoding` | `STRING` | `STRING` | `'terrain-rgb'` | `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any other word raises. |
 {/* END GENERATED gbx_rst_terraindecode */}
 
-Decode a terrain image back into a tile of heights in metres, placed on the grid of its web tile.
+Decode a terrain image back into a tile of heights in metres, placed on the grid of its web tile. The result is a one-band Float32 tile in EPSG:3857, so every `gbx_rst_*` function takes it. Pass the `encoding` the image was made with. Bytes that are not a PNG or WebP image, and a `z`, `x` or `y` outside the tile grid, give NULL. A decoded height is within half a step of the height that was encoded.
 
 <FunctionExamples
   name="rst_terraindecode"

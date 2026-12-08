@@ -100,7 +100,7 @@ A wrong argument or frame raises `TileTableError`. Each message ends with a `Fix
 
 ```python
 gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, tile_compression=None,
-                metadata=None, tileset_col=None, payload_col=None) -> str
+                metadata=None, tileset_col=None, payload_col=None, encoding=None) -> str
 ```
 
 | Parameter | Default | Meaning |
@@ -114,6 +114,7 @@ gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, t
 | `metadata` | none | Extra TileJSON metadata: `name`, `description`, `attribution`, `vector_layers` and other string keys |
 | `tileset_col` | none | A column that is part of the tile key, one tileset per value |
 | `payload_col` | `tile`, `bytes`, `data` or `payload` | The `BINARY` column that holds the tile bytes, when it has another name |
+| `encoding` | none | `terrain-rgb` or `terrarium`, for PNG or WebP tiles of heights made by [`gbx_rst_terrainxyz`](./raster-functions#rst_terrainxyz) or [`gbx_rst_terrainpyramid`](./raster-functions#rst_terrainpyramid). It sets the table property `gbx.tiles.encoding` and the TileJSON key `encoding`. See [Terrain tiles](../writers/terrain-tiles) |
 
 Returns the table name. The writer reads the frame once, through a scratch table in the schema of the target. It needs `CREATE TABLE` there. The table's columns are `NOT NULL`.
 
@@ -132,7 +133,7 @@ gbx_tiles_tilejson(spark, table, *, tiles_url=None) -> dict
 | `table` | | A table written by `gbx_tiles_write` |
 | `tiles_url` | none | The URL template to put in `tiles`, such as `https://host/{z}/{x}/{y}.pbf` |
 
-Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` properties.
+Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` properties. For a table of terrain tiles it holds `encoding`, as `mapbox` or `terrarium`.
 
 <CodeFromTest code={tileExamples} language="python" functionName="tilejson"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"

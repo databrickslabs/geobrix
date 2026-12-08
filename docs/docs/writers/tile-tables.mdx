@@ -10,7 +10,7 @@ import tileExamples from '!!raw-loader!../../tests-dbr/python/formats/tile_table
 
 _Since:_ `gbx_tiles_write` **v0.6.1**
 
-A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT) both fit.
+A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT) both fit. So do [terrain tiles](./terrain-tiles), which carry heights.
 
 Use a tile table to serve tiles from a governed table. It also refreshes a tileset in small steps and holds many tilesets or dates in one place. Export it to a PMTiles archive for clients that read a file.
 
@@ -53,9 +53,12 @@ Each write sets table properties that describe the tiles. A server reads them to
 | `gbx.tiles.bounds` | `[west, south, east, north]` in degrees, from the tile extents. Every write recomputes it |
 | `gbx.tiles.center` | `[longitude, latitude, zoom]` |
 | `gbx.tiles.time_col`, `gbx.tiles.tileset_col` | The names of the key columns, when the table has them |
+| `gbx.tiles.encoding` | `terrain-rgb` or `terrarium`, for a table of [terrain tiles](./terrain-tiles). Absent for imagery and vector tiles |
 | `gbx.tiles.<key>` | Each key of `metadata`, for example `name`, `description`, `attribution` or `vector_layers`. The keys above are reserved |
 
 The writer finds the tile type from the payloads. Pass `tile_type` or `tile_compression` to state it. The writer refuses a value that the payloads contradict.
+
+A table of terrain tiles holds heights in the colour bytes of PNG or WebP tiles. Pass `encoding="terrain-rgb"` or `encoding="terrarium"` to record how. See [Terrain tiles](./terrain-tiles). The writer refuses `encoding` for any other tile type, and refuses `encoding` in `metadata`. An `append` or `merge` must match the table's encoding, and a table of imagery has none.
 
 ## Write a pyramid
 
@@ -183,7 +186,7 @@ The TileJSON document that a client needs comes from the table properties:
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
-`gbx_tiles_tilejson` returns TileJSON 3.0.0 as a dict. It holds `tilejson`, `tiles` (your URL template), `scheme` (`xyz`), the zoom range, `bounds` and `center`. It adds `name`, `description` and `attribution` when you passed them in `metadata`. It adds `vector_layers` for an MVT table when you passed it there too. The writer does not read layers from the tiles.
+`gbx_tiles_tilejson` returns TileJSON 3.0.0 as a dict. It holds `tilejson`, `tiles` (your URL template), `scheme` (`xyz`), the zoom range, `bounds` and `center`. It adds `name`, `description` and `attribution` when you passed them in `metadata`. It adds `vector_layers` for an MVT table when you passed it there too. The writer does not read layers from the tiles. For a table of terrain tiles it adds `encoding`, as `mapbox` for `terrain-rgb` or `terrarium`.
 
 ## Convert to and from PMTiles {#to-pmtiles}
 
@@ -207,7 +210,7 @@ Other keywords pass to the [PMTiles writer](./pmtiles) and win over the table's 
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
-The archive header gives the tile type and compression. Its metadata becomes the table metadata. The writer recomputes the zoom range and bounds from the tiles. Keyword arguments of `gbx_tiles_write`, such as `mode`, pass through and win.
+The archive header gives the tile type and compression. Its metadata becomes the table metadata. The writer recomputes the zoom range and bounds from the tiles. For terrain tiles, `gbx_tiles_to_pmtiles` writes `encoding` into the archive metadata, and `gbx_tiles_from_pmtiles` reads `mapbox`, `terrain-rgb` or `terrarium` back into the table property. An archive with another value is refused unless you pass `encoding=`. Keyword arguments of `gbx_tiles_write`, such as `mode`, pass through and win.
 
 An archive holds one slice, so its rows carry no time or tileset value. To load it into a time-keyed or tileset table, pass the value with the column name: `time="2026-01-01"` with `time_col="day"`, or `tileset="roads"` with `tileset_col="layer"`. Each pair adds a constant column to the archive's rows. Load one archive per slice with `mode="merge"` or `mode="append"`. A name without its value, or a value without its name, is refused. The Python type of the value sets the type of the key column: a `str` makes a `STRING` key, so pass a `datetime.date` for a `DATE` key.
 
@@ -234,6 +237,8 @@ Every refusal raises `TileTableError` with a `Fix:` sentence.
 | A `time_col` or `tileset_col` of a `BINARY`, struct, map or array type | Use a `DATE`, `TIMESTAMP`, `STRING` or integral column |
 | `append` or `merge` with other key columns or key types than the table | Write with the table's key columns, cast the column, or write a new table |
 | `append` or `merge` with a `tile_type` or `tile_compression` that differs from the table's | Write the same kind of tiles, or write a new table |
+| `encoding` other than `terrain-rgb` or `terrarium`, or on MVT, JPEG or AVIF tiles, or in `metadata` | Write PNG or WebP tiles, pass one of the two words, and leave `encoding` out of `metadata` |
+| `append` or `merge` with another `encoding` than the table's, or with none onto a terrain table (or the reverse) | Write the same kind of tiles, or write a new table |
 | A `metadata` key that the table format reserves: `version`, `tile_type`, `tile_compression`, `minzoom`, `maxzoom`, `bounds`, `center`, `time_col` or `tileset_col` | Rename the key |
 | `overwrite`, `append` or `merge` onto a table that is not a tile table | Choose a new table name |
 | `append` of a key that is already in the table | Use `mode="merge"`, or drop those tiles from the frame |

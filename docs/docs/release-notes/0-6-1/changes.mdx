@@ -126,6 +126,12 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A local retile of that scene peaked at 23 MiB, down from 74 MiB.
 - **The tiles are byte for byte the same,** for tiled and striped sources, and for band and pixel interleave.
 
+### Web-tile resampling {#raster-web-tile-resampling}
+
+- **`gbx_rst_tilexyz` and `gbx_rst_xyzpyramid` warp with the `resampling` you ask for, at the Python level.**
+  - Before, the warp was nearest-neighbour whatever the word. The default `bilinear` now gives a bilinear tile, so tile pixels differ from 0.6.0.
+  - The words `max`, `min`, `med`, `q1` and `q3` render a tile. Before, they gave a transparent image.
+
 ## CRS and PROJ grids {#crs}
 
 - **`gbx_st_transformcrs` to a WKT or PROJ-string CRS is faster.**

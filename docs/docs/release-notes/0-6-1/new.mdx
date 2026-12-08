@@ -1,12 +1,12 @@
 ---
 title: New in 0.6.1
 sidebar_label: New
-description: What GeoBrix 0.6.1 adds — tile tables, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
+description: What GeoBrix 0.6.1 adds — tile tables, terrain tiles, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
 ---
 
 # New in 0.6.1
 
-GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions and tile tables with tile id functions. It also adds grid helpers for rasters, crop and climate downloaders and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
+GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions, tile tables with tile id functions and terrain tiles. It also adds grid helpers for rasters, crop and climate downloaders and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
 
 ## GeoParquet {#geoparquet}
 
@@ -61,6 +61,23 @@ GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions and tile tables
 - **[`gbx_tiles_to_pmtiles` and `gbx_tiles_from_pmtiles`](../../writers/tile-tables.mdx#to-pmtiles) convert between a tile table and a PMTiles archive.**
   - A round trip returns every tile byte for byte.
 - **The four functions are in the Python API, with no SQL binding.** See [Tiles Function Reference](../../api/tiles-functions.mdx#python-api).
+
+## Terrain tiles {#terrain-tiles}
+
+- **[`gbx_rst_terrainxyz`](../../api/raster-functions.mdx#rst_terrainxyz) renders one web tile of a DEM as a terrain image.**
+  - Each pixel packs its height in the three colour bytes of a PNG or lossless WebP image. The encodings are `terrain-rgb` and `terrarium`.
+  - Heights are resampled as numbers, with `nodata_height` for a pixel with no height and `vertical_scale` for the units.
+  - A tile with no height gives NULL, not a transparent image.
+- **[`gbx_rst_terrainpyramid`](../../api/raster-functions.mdx#rst_terrainpyramid) renders every tile of a DEM across a zoom range.**
+  - It is a table function with the columns of `gbx_rst_xyzpyramid`.
+- **[`gbx_rst_terraindecode`](../../api/raster-functions.mdx#rst_terraindecode) turns a terrain image back into a tile of heights in metres.**
+  - Use it to analyse the tiles of a table or a PMTiles archive.
+- **[`gbx_tiles_write(encoding=)`](../../writers/terrain-tiles.mdx#from-a-dem-to-a-tile-table-to-pmtiles) records the encoding in a tile table.**
+  - The table property is `gbx.tiles.encoding`. The TileJSON and the PMTiles metadata carry `mapbox` or `terrarium`, the names that map clients use.
+  - `gbx_tiles_from_pmtiles` reads the encoding back.
+- **[Terrain tiles](../../writers/terrain-tiles.mdx) shows the pipeline and the client setup.**
+  - It covers MapLibre, deck.gl, OpenLayers and QGIS. Cesium reads quantized-mesh terrain, not these tiles.
+- **The three functions run in SQL, in Python and as Unity Catalog functions.** They have no JVM form.
 
 ## Tile ids {#tile-ids}
 

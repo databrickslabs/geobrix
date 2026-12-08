@@ -5856,8 +5856,8 @@ def rst_terrainxyz(
         read or has no CRS gives NULL. So does a tile with no valid height, and a z, x
         or y outside the tile grid. This differs from `gbx_rst_tilexyz`, which returns a
         transparent image: a filled image would be served as a real 0 m surface. A NULL
-        z, x or y gives NULL. A height outside the encoding's range is clamped, with a
-        warning.
+        z, x or y gives NULL. A height outside the encoding's range is clamped to its
+        end. The session warns once for each worker; a Unity Catalog function is silent.
 
     SQL: ``gbx_rst_terrainxyz(tile, z, x, y, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])``
     """

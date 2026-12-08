@@ -1,0 +1,295 @@
+---
+sidebar_position: 5
+sidebar_label: Terrain tiles
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import terrainExamples from '!!raw-loader!../../tests-dbr/python/formats/terrain_tiles_examples.py';
+
+# Terrain Tiles
+
+_Since:_ `gbx_rst_terrainxyz` **v0.6.1**
+
+A terrain tile is a map tile of heights. Each pixel packs its height in the three colour bytes of a PNG or a lossless WebP image. A client decodes a number from every pixel, not a colour. Map clients draw 3D terrain and hillshade from these tiles. You can also decode them back to heights for analysis.
+
+| Function | Use it for |
+|---|---|
+| [`gbx_rst_terrainxyz`](../api/raster-functions#rst_terrainxyz) | Render one web tile of a DEM as a terrain image |
+| [`gbx_rst_terrainpyramid`](../api/raster-functions#rst_terrainpyramid) | Render every web tile of a DEM across a zoom range |
+| [`gbx_rst_terraindecode`](../api/raster-functions#rst_terraindecode) | Decode a terrain image back to a tile of heights in metres |
+| [`gbx_tiles_write`](../api/tiles-functions#gbx_tiles_write) | Write the pyramid to a [tile table](./tile-tables), with `encoding=` |
+
+The three `gbx_rst_*` functions run at the Python level, in SQL and in Python, and as Unity Catalog functions. They have no JVM form, so there is no JAR to install.
+
+The examples use these names, which stand for yours:
+
+<CodeFromTest code={terrainExamples} language="python" functionName="SETUP"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+## The two encodings
+
+Both encodings pack a 24-bit number into the red, green and blue bytes. They differ in the step, the range and the offset. Pick the one your client reads.
+
+| | `terrain-rgb` (default) | `terrarium` |
+|---|---|---|
+| Height in metres | `-10000 + (R × 65536 + G × 256 + B) × 0.1` | `R × 256 + G + B / 256 - 32768` |
+| Step | 0.1 m | 1/256 m, about 0.004 m |
+| Range | -10,000 to 1,667,721.5 m | -32,768 to 32,767.996 m |
+| 0 m is the colour | (1, 134, 160) | (128, 0, 0) |
+| Name in a client | `mapbox` | `terrarium` |
+
+Encoding rounds each height to the nearest step, so a decoded height is within half a step of the source. A height outside the range is clamped to its end. The session warns once for each function on each worker. A Unity Catalog function gives no warning.
+
+## How a terrain tile differs from an imagery tile
+
+[`gbx_rst_tilexyz`](../api/raster-functions#rst_tilexyz) renders a picture. `gbx_rst_terrainxyz` renders numbers, so it differs in five ways.
+
+| | `gbx_rst_terrainxyz` | `gbx_rst_tilexyz` |
+|---|---|---|
+| Image | RGB, no alpha band | RGBA (RGB for JPEG) |
+| Pixel values | Heights, resampled as numbers, with no contrast rescale | 8-bit display values, rescaled by `rescale` |
+| Formats | PNG and lossless WebP. JPEG is refused: lossy compression corrupts heights | PNG, JPEG and WebP |
+| NoData | `nodata_height`, 0 m by default | Transparent |
+| An empty or unreadable tile | NULL | A transparent image |
+
+**An empty tile gives NULL, never a transparent image.** A tile outside the DEM, a tile with no valid height, and a tile that cannot be read all give NULL. `gbx_rst_terrainpyramid` gives no row for them. A filled image would reach a client as a real 0 m surface.
+
+The height of a pixel is `(raw × band scale + band offset) × vertical_scale`, in float64 and from band 1 only. A pixel with no height takes `nodata_height`. That covers a source NoData value, a NaN, a masked pixel and a pixel outside the source. `nodata_height` is not scaled by `vertical_scale`.
+
+## Render one tile
+
+The arguments after the tile address are optional. The defaults are `'terrain-rgb'`, `'PNG'`, 256 pixels, `'bilinear'`, a `nodata_height` of 0.0 and a `vertical_scale` of 1.0.
+
+<Tabs groupId="gbx-lang" queryString="lang">
+<TabItem value="sql" label="SQL">
+
+<CodeFromTest code={terrainExamples} language="sql" functionName="RENDER_SQL"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+<CodeFromTest code={terrainExamples} language="python" functionName="render_tile"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+</TabItem>
+</Tabs>
+
+Set the options to change the encoding, the format, the size, the fill and the units. This call renders a Terrarium WebP tile of 512 pixels from a DEM in feet. The factor 0.3048 turns feet into metres.
+
+<Tabs groupId="gbx-lang" queryString="lang">
+<TabItem value="sql" label="SQL">
+
+<CodeFromTest code={terrainExamples} language="sql" functionName="RENDER_OPTIONS_SQL"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+<CodeFromTest code={terrainExamples} language="python" functionName="render_options"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+</TabItem>
+</Tabs>
+
+A pixel beyond the DEM takes `nodata_height`. Set it to a value your client treats as sea level or as no data. Pick the size to match the client: a MapLibre source with no `tileSize` expects 512, and the default render is 256.
+
+## From a DEM to a tile table to PMTiles
+
+The pipeline has three steps. `gbx_rst_terrainpyramid` renders every tile of the DEM for a zoom range. `gbx_tiles_write` stores them in a tile table, and `encoding=` records how the heights are packed. `gbx_tiles_to_pmtiles` exports one archive for clients that read a file.
+
+<Tabs groupId="gbx-lang" queryString="lang">
+<TabItem value="sql" label="SQL">
+
+`gbx_rst_terrainpyramid` is a table function: call it in `FROM` with `LATERAL`. The write has no SQL form, so continue in Python.
+
+<CodeFromTest code={terrainExamples} language="sql" functionName="PYRAMID_SQL"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+<CodeFromTest code={terrainExamples} language="python" functionName="write_terrain_tiles"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+</TabItem>
+</Tabs>
+
+The pyramid and the table must use the same `encoding`. The writer reads the PNG or WebP type from the tiles and records it. It refuses `encoding=` for MVT tiles and for JPEG. The pyramid has no row for a tile with no height. In a tile table, a missing row means an empty tile.
+
+A Terrarium table in lossless WebP works the same way:
+
+<CodeFromTest code={terrainExamples} language="python" functionName="write_terrarium_tiles"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+An `append` or a `merge` must use the table's encoding. A table of imagery tiles and a table of terrain tiles differ, even when both hold PNG. The writer refuses the mix with a `Fix:`.
+
+### The TileJSON of a terrain table
+
+The tile table records the encoding in the property `gbx.tiles.encoding`, as `terrain-rgb` or `terrarium`. `gbx_tiles_tilejson` adds a TileJSON key `encoding`, with the name a client uses: `mapbox` or `terrarium`. An imagery table has neither.
+
+<CodeFromTest code={terrainExamples} language="python" functionName="tilejson"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+### Export to PMTiles
+
+<CodeFromTest code={terrainExamples} language="python" functionName="to_pmtiles"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+The archive metadata carries `encoding`, with the same client name. [`gbx_tiles_from_pmtiles`](./tile-tables#to-pmtiles) reads `mapbox`, `terrain-rgb` or `terrarium`. It records the table's encoding from it. If you pass `encoding=` and the archive says another, the load is refused. An archive with another value is refused unless you pass `encoding=`.
+
+## Decode heights for analysis
+
+`gbx_rst_terraindecode` turns a terrain image back into a one-band Float32 tile of heights in metres. The tile is in EPSG:3857 and sits on the grid of its web tile, so every `gbx_rst_*` function takes it. Pass `z`, `x` and `y` of the tile, and the `encoding` when it is not `terrain-rgb`.
+
+<CodeFromTest code={terrainExamples} language="python" functionName="decode_tile_table"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+An archive of terrain tiles decodes the same way. Read it with [`pmtiles_gbx`](../readers/pmtiles), then decode. Copy an archive from another source to a Volume first. Its tiles must be PNG or WebP in one of the two encodings.
+
+<CodeFromTest code={terrainExamples} language="python" functionName="decode_archive"
+  source="docs/tests-dbr/python/formats/terrain_tiles_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_terrain_tiles_examples.py" />
+
+A bytes value that is not a PNG or WebP image gives NULL. So does a `z`, `x` or `y` outside the tile grid.
+
+## Serve the tiles to a client
+
+A client takes terrain tiles from an XYZ endpoint over a tile table, or from a PMTiles archive. See [Serve the tiles to a client](./tile-tables#serve-the-tiles-to-a-client). The client must know the encoding, because the image holds numbers. Each snippet below states it. The tile URLs are placeholders for yours.
+
+{/* Screenshot slot: add /img/terrain-tiles-maplibre.png here, a MapLibre view with hillshade and 3D terrain over a GeoBrix terrain tile table. */}
+
+### MapLibre GL JS and Mapbox GL JS
+
+A MapLibre `raster-dem` source takes `encoding` as `mapbox` or `terrarium`. The default is `mapbox`, which is `terrain-rgb`. The default `tileSize` is 512, so set it to the size you rendered. A `hillshade` layer and the `terrain` property then use the source.
+
+```json
+{
+  "version": 8,
+  "sources": {
+    "terrain": {
+      "type": "raster-dem",
+      "tiles": ["https://tiles.example.com/terrain/{z}/{x}/{y}.png"],
+      "tileSize": 256,
+      "encoding": "mapbox",
+      "maxzoom": 8
+    },
+    "hillshade": {
+      "type": "raster-dem",
+      "tiles": ["https://tiles.example.com/terrain/{z}/{x}/{y}.png"],
+      "tileSize": 256,
+      "encoding": "mapbox",
+      "maxzoom": 8
+    }
+  },
+  "layers": [
+    { "id": "hills", "type": "hillshade", "source": "hillshade" }
+  ],
+  "terrain": { "source": "terrain", "exaggeration": 1.5 }
+}
+```
+
+For a Terrarium table, set `"encoding": "terrarium"`. Set `maxzoom` to the last zoom you rendered, so the client reuses that level for higher zooms.
+
+The MapLibre style specification lists `encoding` from MapLibre GL JS 0.43.0 and `terrain` from 2.2.0. MapLibre Native does not support `terrain`. Mapbox GL JS takes a `raster-dem` source with the same `encoding` values and the same default `tileSize` of 512.
+
+### deck.gl
+
+The `TerrainLayer` of `@deck.gl/geo-layers` decodes with `elevationDecoder`. The decoder multiplies each channel, which holds 0 to 255, and adds `offset`. Use the factors of your encoding.
+
+```js
+import {TerrainLayer} from '@deck.gl/geo-layers';
+
+new TerrainLayer({
+  id: 'terrain',
+  elevationData: 'https://tiles.example.com/terrain/{z}/{x}/{y}.png',
+  // terrain-rgb
+  elevationDecoder: {rScaler: 6553.6, gScaler: 25.6, bScaler: 0.1, offset: -10000}
+  // terrarium: {rScaler: 256, gScaler: 1, bScaler: 1 / 256, offset: -32768}
+});
+```
+
+The deck.gl documentation gives the `terrain-rgb` factors. The Terrarium factors follow from the formula in the table above and from the decoder's definition. Add `texture` for a surface image. The deck.gl page states no minimum version.
+
+### OpenLayers
+
+A WebGL tile layer computes with the bands of a tile. A band holds 0 to 1, so scale each channel by 255. The OpenLayers shaded-relief example uses this method with Terrarium tiles, in `ol` 10.11. This expression gives the height of a `terrain-rgb` tile, and the style turns 0 to 4000 m into grey.
+
+```js
+import TileLayer from 'ol/layer/WebGLTile.js';
+import ImageTile from 'ol/source/ImageTile.js';
+
+// terrain-rgb: (red * 256 * 256 + green * 256 + blue) * 0.1 - 10000
+const height = [
+  '+',
+  ['*', 255 * 256 * 256 * 0.1, ['band', 1]],
+  ['*', 255 * 256 * 0.1, ['band', 2]],
+  ['*', 255 * 0.1, ['band', 3]],
+  -10000,
+];
+// terrarium: ['+', ['*', 255 * 256, ['band', 1]], ['*', 255, ['band', 2]],
+//             ['*', 255 / 256, ['band', 3]], -32768]
+
+const layer = new TileLayer({
+  source: new ImageTile({
+    url: 'https://tiles.example.com/terrain/{z}/{x}/{y}.png',
+    maxZoom: 8,
+  }),
+  style: { color: ['color', ['clamp', ['*', 255 / 4000, height], 0, 255]] },
+});
+```
+
+### QGIS
+
+QGIS reads terrain tiles from an XYZ connection. Add a connection to the tile URL and set **Interpretation**. QGIS then loads the layer as a one-band float raster that you can style or shade.
+
+| Table `encoding` | QGIS Interpretation |
+|---|---|
+| `terrain-rgb` | MapTiler Terrain RGB |
+| `terrarium` | Terrarium Terrain RGB |
+
+The QGIS release notes list this setting from QGIS 3.24. The MapTiler setting uses the `terrain-rgb` formula: `-10000 + (R × 65536 + G × 256 + B) × 0.1`.
+
+### Cesium
+
+Not supported. Cesium terrain is a quantized-mesh or heightmap terrain format, not an RGB image. Cesium can still show imagery tiles from a tile table.
+
+## Limits and refusals
+
+Every refusal raises with a sentence that ends in `Fix:`.
+
+| The function refuses | Fix |
+|---|---|
+| An `encoding` other than `terrain-rgb` or `terrarium` | Use one of the two words |
+| A `format` of `JPEG` | Use `PNG` or `WEBP`: lossy compression corrupts heights |
+| A `size` outside 1 to 4096 | Pick a size in range |
+| A `vertical_scale` of 0, NaN or infinity | Pass a finite number that is not 0 |
+| A zoom above 20, or a pyramid of more than 1,000,000 candidate tiles | Narrow the zoom range or cut the DEM into smaller tiles |
+| `gbx_tiles_write(encoding=...)` of MVT or JPEG tiles | Write PNG or WebP tiles, or leave `encoding` out |
+| An `append` or `merge` with another encoding than the table's | Write the same kind of tiles, or write a new table |
+
+An option is checked first, so a bad option raises even for a NULL tile. A NULL `z`, `x` or `y` gives NULL.
+
+### On Unity Catalog
+
+The Unity Catalog functions give the same heights as the session functions. Four differences are worth knowing:
+
+- **A clamped height is silent.** A Unity Catalog function cannot warn.
+- **A render is refused from a size of 1484 up.** A size of 1024 passes.
+- **A DEM tile of more than about 3 million pixels is refused.** Cut it first with [`gbx_rst_retile`](../api/raster-functions#rst_retile), then render each piece.
+- **A virtual tile is refused.** It holds a path and no pixels. The `Fix:` names the session function, so render in a session.
+
+An image of more than 1024 by 1024 pixels is refused by `gbx_rst_terraindecode` on Unity Catalog. See [Unity Catalog functions](../api/uc-functions) for the limits all functions share.

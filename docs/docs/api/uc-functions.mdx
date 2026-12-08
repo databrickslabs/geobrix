@@ -283,7 +283,7 @@ A tile function takes a tile column. An array function takes an `ARRAY` of tiles
 | From file bytes | `gbx_rst_fromcontent` |
 | From a FILE value, by window | `gbx_rst_fromfile` |
 | Tessellation (table functions) | `gbx_rst_h3_tessellate`, `gbx_rst_quadbin_tessellate`, `gbx_rst_bng_tessellate`, `gbx_rst_custom_tessellate` |
-| Web tiles | `gbx_rst_tilexyz`, `gbx_rst_xyzpyramid` (table function) |
+| Web tiles | `gbx_rst_tilexyz`, `gbx_rst_xyzpyramid` (table function), `gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` (table function), `gbx_rst_terraindecode` |
 
 ### Points as geometries
 
@@ -406,6 +406,17 @@ All five are table functions with the columns of the session functions. They giv
 <CodeFromTest code={ucExamples} language="sql" functionName="UC_RASTER_PYRAMID_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
 These functions keep the 64 MiB limit of a pixel function, not the 256 MiB of the window readers. A tessellation holds one label for every pixel of the tile, and the BNG function warps the whole tile first. The pyramid renders through the same code as `gbx_rst_tilexyz`.
+
+### Terrain tiles
+
+`gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` and `gbx_rst_terraindecode` give the same heights as the session functions. See [Terrain tiles](../writers/terrain-tiles). Four differences are specific to Unity Catalog:
+
+- **A clamped height is silent.** A height outside the range of the encoding is clamped. The session warns once for each function on each worker. A Unity Catalog function cannot warn.
+- **A render is refused from a `size` of 1484 up.** A size of 1024 passes.
+- **A DEM tile of more than about 3 million pixels is refused.** Cut it first with `gbx_rst_retile`, then render each piece.
+- **A virtual tile is refused.** The `Fix:` names the session function.
+
+A tile with no height gives NULL on both surfaces, where `gbx_rst_tilexyz` gives a transparent image. `gbx_rst_terrainpyramid` gives no row for it. `gbx_rst_terraindecode` refuses an image of more than 1024 by 1024 pixels.
 
 - **The tiles are counted as they are made.** A tessellation or a pyramid that passes 64 MiB stops there and is refused with a `Fix:`. Nothing is truncated.
 - **A bad argument raises with a `Fix:`.** That covers an unknown assignment or coverage word, a resolution the grid does not define, and a bad zoom range, format or size.

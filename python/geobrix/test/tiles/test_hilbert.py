@@ -102,3 +102,19 @@ def test_oracle_row_value_is_the_pmtiles_id():
     from databricks.labs.gbx.bench.oracle_tables import tiles
 
     assert tiles.Z14_ID == zxy_to_tileid(*tiles.Z14)
+
+
+def test_scalar_forms_equal_the_batch_forms():
+    rng = np.random.default_rng(3)
+    z = rng.integers(0, 32, 3000)
+    x = (rng.random(3000) * (1 << z)).astype(np.int64)
+    y = (rng.random(3000) * (1 << z)).astype(np.int64)
+    ids, ok = H.tile_id_vec(z, x, y)
+    assert ok.all()
+    assert [H.tile_id(int(a), int(b), int(c)) for a, b, c in zip(z, x, y)] == [
+        int(i) for i in ids
+    ]
+    zz, xx, yy, ok = H.tile_zxy_vec(ids)
+    assert [H.tile_zxy(int(i)) for i in ids] == list(
+        zip(zz.tolist(), xx.tolist(), yy.tolist())
+    )

@@ -7,6 +7,7 @@ because pmtiles' ``3 * id + 1`` overflows int64 at z 31.
 RUST-REVISIT: an integer kernel that touches every row; see the rust-revisit register, section 7 (``tiles._hilbert``).
 """
 
+import bisect
 import numbers
 from typing import Optional, Tuple
 
@@ -109,17 +110,49 @@ def _as_int(v) -> Optional[int]:
     return n if _INT64_MIN <= n <= _INT64_MAX else None
 
 
+_LEVEL_START_PY = [int(v) for v in LEVEL_START]
+
+
 def tile_id(z, x, y) -> Optional[int]:
+    """The id of one tile. A plain integer loop: the batch form on one-element arrays costs ~300 us a row."""
     z, x, y = _as_int(z), _as_int(x), _as_int(y)
-    if z is None or x is None or y is None:
+    if z is None or x is None or y is None or not 0 <= z <= MAX_ZOOM:
         return None
-    ids, ok = tile_id_vec([z], [x], [y])
-    return int(ids[0]) if ok[0] else None
+    n = 1 << z
+    if not (0 <= x < n and 0 <= y < n):
+        return None
+    acc = _LEVEL_START_PY[z]
+    s = n >> 1
+    while s:
+        rx = 1 if x & s else 0
+        ry = 1 if y & s else 0
+        acc += ((3 * rx) ^ ry) * s * s
+        if not ry:
+            if rx:
+                x, y = s - 1 - x, s - 1 - y
+            x, y = y, x
+        s >>= 1
+    return acc
 
 
 def tile_zxy(tid) -> Optional[Tuple[int, int, int]]:
+    """The zoom, column and row of one id, as a plain integer loop (see :func:`tile_id`)."""
     tid = _as_int(tid)
-    if tid is None:
+    if tid is None or not 0 <= tid < _LEVEL_START_PY[MAX_ZOOM + 1]:
         return None
-    z, x, y, ok = tile_zxy_vec([tid])
-    return (int(z[0]), int(x[0]), int(y[0])) if ok[0] else None
+    z = bisect.bisect_right(_LEVEL_START_PY, tid) - 1
+    t = tid - _LEVEL_START_PY[z]
+    x = y = 0
+    s = 1
+    while s < (1 << z):
+        rx = 1 & (t >> 1)
+        ry = 1 & (t ^ rx)
+        if not ry:
+            if rx:
+                x, y = s - 1 - x, s - 1 - y
+            x, y = y, x
+        x += s * rx
+        y += s * ry
+        t >>= 2
+        s <<= 1
+    return z, x, y

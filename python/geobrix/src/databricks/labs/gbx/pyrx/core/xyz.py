@@ -544,23 +544,35 @@ def pyramid(
     ]
 
 
-def _validate_zoom_range(min_z, max_z) -> tuple:
+def _validate_zoom_range(min_z, max_z, fn="rst_xyzpyramid", fix=False) -> tuple:
+    """The zoom range as ints, or ValueError naming ``fn``; ``fix`` ends each message with a ``Fix:`` sentence."""
     lo, hi = int(min_z), int(max_z)
     if lo < 0:
-        raise ValueError(f"rst_xyzpyramid: min_z must be >= 0; got {lo}")
+        raise ValueError(
+            f"{fn}: min_z must be >= 0; got {lo}"
+            + (f". Fix: pass a min_z from 0 to {MAX_ZOOM}" if fix else "")
+        )
     if hi < lo:
-        raise ValueError(f"rst_xyzpyramid: max_z ({hi}) must be >= min_z ({lo})")
+        raise ValueError(
+            f"{fn}: max_z ({hi}) must be >= min_z ({lo})"
+            + (". Fix: pass a max_z that is at least min_z" if fix else "")
+        )
     if hi > MAX_ZOOM:
         raise ValueError(
-            f"rst_xyzpyramid: max_z must be <= {MAX_ZOOM} "
+            f"{fn}: max_z must be <= {MAX_ZOOM} "
             f"(cell-count explosion at higher zooms); got {hi}"
+            + (f". Fix: pass a max_z of {MAX_ZOOM} or less" if fix else "")
         )
     return lo, hi
 
 
-def _raise_count(lo, hi):
+def _raise_count(lo, hi, fn="rst_xyzpyramid", fix=False):
     raise ValueError(
-        f"rst_xyzpyramid: tile-count across zoom range [{lo}, {hi}] exceeds "
+        f"{fn}: tile-count across zoom range [{lo}, {hi}] exceeds "
         f"{MAX_TILE_COUNT} (raster extent is too large for that pyramid depth). "
-        f"Lower max_z, or upstream-resample the raster before pyramidizing."
+        + (
+            "Fix: lower max_z, or upstream-resample the raster before pyramidizing"
+            if fix
+            else "Lower max_z, or upstream-resample the raster before pyramidizing."
+        )
     )

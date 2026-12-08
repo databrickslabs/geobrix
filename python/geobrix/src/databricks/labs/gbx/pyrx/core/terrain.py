@@ -197,6 +197,7 @@ def _tile(x, y, z):
 
 
 # rio-tiler reads (as opposed to warps) only with these; the others (max, min, med, q1, q3) are warp-only.
+_FLIPPED = {"max": "min", "min": "max", "q1": "q3", "q3": "q1"}
 _READ_RESAMPLING = frozenset(
     {"nearest", "bilinear", "cubic", "cubic_spline", "lanczos", "average", "mode"}
 )
@@ -206,7 +207,8 @@ def _heights_riotiler(ds, z, x, y, size, resampling):
     """Band 1 of ``ds`` in the tile via rio-tiler: scaled floats and the validity mask (None if outside).
 
     ``reproject_method`` is what resamples the warp; ``resampling_method`` alone leaves the warp nearest.
-    The warp runs in float64: an Int16 source would otherwise round every resampled height to a whole metre.
+    The warp runs in float64 (an Int16 source would otherwise round every resampled height to a whole metre) and
+    the band scale and offset are applied afterwards in float64, as the rasterio path does.
     """
     from rio_tiler.errors import TileOutsideBounds
     from rio_tiler.io import Reader
@@ -219,7 +221,7 @@ def _heights_riotiler(ds, z, x, y, size, resampling):
                 int(z),
                 tilesize=size,
                 indexes=1,
-                unscale=True,
+                unscale=False,
                 resampling_method=(
                     resampling if resampling in _READ_RESAMPLING else "nearest"
                 ),
@@ -229,7 +231,9 @@ def _heights_riotiler(ds, z, x, y, size, resampling):
     except TileOutsideBounds:
         return None
     arr = np.ma.asarray(img.array)[0]
-    heights = np.asarray(np.ma.getdata(arr), dtype=np.float64)
+    scale = float(ds.scales[0]) if ds.scales else 1.0
+    offset = float(ds.offsets[0]) if ds.offsets else 0.0
+    heights = np.asarray(np.ma.getdata(arr), dtype=np.float64) * scale + offset
     valid = ~np.ma.getmaskarray(arr)
     return heights, valid
 
@@ -237,9 +241,9 @@ def _heights_riotiler(ds, z, x, y, size, resampling):
 def _heights_rasterio(ds, z, x, y, size, resampling):
     """Band 1 of ``ds`` in the tile via a windowed read and ``reproject``: scaled floats and the validity mask.
 
-    The window is the source footprint of the tile plus a halo as wide as the resampling kernel. NoData, NaN and masked pixels are
-    NaN in a float64 copy and ``reproject`` is told NaN is the source NoData, so a resampling kernel never
-    blends a valid height with a fill value.
+    The window is the source footprint of the tile plus a halo as wide as the resampling kernel. NoData, NaN and
+    masked pixels are NaN in a float64 copy and ``reproject`` is told NaN is the source NoData, so a resampling
+    kernel never blends a valid height with a fill value.
     """
     from rasterio.enums import Resampling
     from rasterio.transform import from_bounds
@@ -262,9 +266,7 @@ def _heights_rasterio(ds, z, x, y, size, resampling):
         return None
     window = Window(col, row, wid, hei)
     raw = ds.read(1, window=window, masked=True).astype(np.float64)
-    scale = float(ds.scales[0]) if ds.scales else 1.0
-    offset = float(ds.offsets[0]) if ds.offsets else 0.0
-    src = np.ma.filled(raw * scale + offset, np.nan)
+    src = np.ma.filled(raw, np.nan)
     src[~np.isfinite(src)] = np.nan
     dst = np.full((size, size), np.nan, dtype=np.float64)
     reproject(
@@ -278,6 +280,9 @@ def _heights_rasterio(ds, z, x, y, size, resampling):
         dst_nodata=np.nan,
         resampling=Resampling[resampling],
     )
+    scale = float(ds.scales[0]) if ds.scales else 1.0
+    offset = float(ds.offsets[0]) if ds.offsets else 0.0
+    dst = dst * scale + offset
     return dst, np.isfinite(dst)
 
 
@@ -295,6 +300,11 @@ def render_heights(
     """
     if ds.crs is None:
         return None
+    scale = float(ds.scales[0]) if ds.scales else 1.0
+    if (
+        scale < 0
+    ):  # the warp sees raw values: the largest height is the smallest raw value
+        resampling = _FLIPPED.get(resampling, resampling)
     if xyz._riotiler_available():
         out = _heights_riotiler(ds, z, x, y, int(size), resampling)
     else:
@@ -328,24 +338,6 @@ def render_terrain_tile(
     return write_image(rgb, fmt), clamped
 
 
-def _zoom_range(min_z, max_z) -> Tuple[int, int]:
-    lo, hi = int(min_z), int(max_z)
-    if lo < 0:
-        raise ValueError(
-            f"{_PYRAMID}: min_z must be >= 0; got {lo}. Fix: pass a min_z from 0 to {xyz.MAX_ZOOM}"
-        )
-    if hi < lo:
-        raise ValueError(
-            f"{_PYRAMID}: max_z ({hi}) must be >= min_z ({lo}). Fix: pass a max_z that is at least min_z"
-        )
-    if hi > xyz.MAX_ZOOM:
-        raise ValueError(
-            f"{_PYRAMID}: max_z must be <= {xyz.MAX_ZOOM} (the tile count explodes at higher zooms); got {hi}. "
-            f"Fix: pass a max_z of {xyz.MAX_ZOOM} or less"
-        )
-    return lo, hi
-
-
 def iter_terrain_pyramid(
     ds,
     min_z,
@@ -360,10 +352,11 @@ def iter_terrain_pyramid(
     """Render every tile of ``ds`` across ``[min_z, max_z]``, streaming ``(z, x, y, bytes)``.
 
     Only non-empty tiles are yielded. The zoom range and the tile count are checked before the first tile is
-    rendered. One ``UserWarning`` at the end gives the total number of clamped pixels when it is above zero.
+    rendered. One ``UserWarning`` at the end (or when the consumer closes the generator early) gives the number of
+    clamped pixels rendered, when it is above zero.
     A source with no CRS yields nothing. Arguments are as ``terrain_args`` returns them.
     """
-    lo, hi = _zoom_range(min_z, max_z)
+    lo, hi = xyz._validate_zoom_range(min_z, max_z, fn=_PYRAMID, fix=True)
     _check_encoding(encoding)
     if str(fmt).upper() not in TERRAIN_FORMATS:
         raise ValueError(
@@ -376,37 +369,37 @@ def iter_terrain_pyramid(
     for z in range(lo, hi + 1):
         total += xyz._zoom_tile_count(west, south, east, north, z)
         if total > xyz.MAX_TILE_COUNT:
-            raise ValueError(
-                f"{_PYRAMID}: the tile count across zooms {lo} to {hi} exceeds {xyz.MAX_TILE_COUNT}. "
-                "Fix: lower max_z, or resample the raster to a coarser grid first"
-            )
+            xyz._raise_count(lo, hi, fn=_PYRAMID, fix=True)
     clamped_total = 0
-    for z in range(lo, hi + 1):
-        for t in xyz._TMS.tiles(west, south, east, north, [z]):
-            data, clamped = render_terrain_tile(
-                ds,
-                t.z,
-                t.x,
-                t.y,
-                encoding,
-                fmt,
-                size,
-                resampling,
-                nodata_height,
-                vertical_scale,
+    try:
+        for z in range(lo, hi + 1):
+            for t in xyz._TMS.tiles(west, south, east, north, [z]):
+                data, clamped = render_terrain_tile(
+                    ds,
+                    t.z,
+                    t.x,
+                    t.y,
+                    encoding,
+                    fmt,
+                    size,
+                    resampling,
+                    nodata_height,
+                    vertical_scale,
+                )
+                if data is None:
+                    continue
+                clamped_total += clamped
+                yield (t.z, t.x, t.y, data)
+    finally:
+        # also when the consumer stops early: the warning counts what was rendered
+        if clamped_total > 0:
+            warnings.warn(
+                f"{_PYRAMID}: {clamped_total} pixels were outside the {encoding} height range "
+                f"{RANGE[encoding][0]} to {RANGE[encoding][1]} m and were clamped. "
+                "Fix: use the other encoding or a smaller vertical_scale",
+                UserWarning,
+                stacklevel=2,
             )
-            if data is None:
-                continue
-            clamped_total += clamped
-            yield (t.z, t.x, t.y, data)
-    if clamped_total > 0:
-        warnings.warn(
-            f"{_PYRAMID}: {clamped_total} pixels were outside the {encoding} height range "
-            f"{RANGE[encoding][0]} to {RANGE[encoding][1]} m and were clamped. "
-            "Fix: use the other encoding or a smaller vertical_scale",
-            UserWarning,
-            stacklevel=2,
-        )
 
 
 def decode_to_gtiff(data, z, x, y, encoding) -> Optional[bytes]:

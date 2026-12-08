@@ -462,3 +462,24 @@ def test_tilexyz_udf_rescale_defaults_to_auto():
     default = fns._tilexyz_udf.func(tile, z, x, y, "PNG", 256, "bilinear")
     explicit_auto = fns._tilexyz_udf.func(tile, z, x, y, "PNG", 256, "bilinear", "auto")
     assert default == explicit_auto
+
+
+def test_zoom_guard_messages_keep_their_default_text_and_take_a_name():
+    with pytest.raises(ValueError) as ei:
+        xyz._validate_zoom_range(-1, 3)
+    assert str(ei.value) == "rst_xyzpyramid: min_z must be >= 0; got -1"
+    with pytest.raises(ValueError) as ei:
+        xyz._validate_zoom_range(5, 21)
+    assert str(ei.value) == (
+        "rst_xyzpyramid: max_z must be <= 20 (cell-count explosion at higher zooms); got 21"
+    )
+    with pytest.raises(ValueError) as ei:
+        xyz._raise_count(0, 9)
+    assert str(ei.value).endswith(
+        "(raster extent is too large for that pyramid depth). "
+        "Lower max_z, or upstream-resample the raster before pyramidizing."
+    )
+    with pytest.raises(ValueError) as ei:
+        xyz._validate_zoom_range(5, 4, fn="other_fn", fix=True)
+    assert str(ei.value).startswith("other_fn: max_z (4)")
+    assert "Fix:" in str(ei.value)

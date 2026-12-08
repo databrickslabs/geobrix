@@ -5,6 +5,7 @@ rasterio fallback (``xyz._riotiler_available`` is patched), so the two must agre
 """
 
 import math
+import re
 import warnings
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from rasterio.enums import Resampling
 from rasterio.io import MemoryFile
 from rasterio.transform import from_bounds, from_origin
 from rasterio.warp import reproject
+from rasterio.warp import transform as warp_transform
 
 from databricks.labs.gbx.pyrx.core import terrain as T
 from databricks.labs.gbx.pyrx.core import xyz
@@ -382,15 +384,20 @@ def test_pyramid_tile_count_guard_before_render(backend, tmp_path, monkeypatch):
     assert "Fix:" in str(ei.value)
 
 
-def test_pyramid_warns_once_with_clamped_count(backend, tmp_path):
+def _clamp_dem(tmp_path, n=3):
     arr = _plane().astype("float32")
-    arr[100, 100] = -20000.0  # below the terrain-rgb floor of -10000 m
-    z, x, y = TILE
-    w, s, e, n = _tile_bounds(z, x, y)
-    path = _write(
-        tmp_path / "clamp.tif", arr, "EPSG:3857", from_bounds(w, s, e, n, 256, 256)
+    arr[100, 100 : 100 + n] = -20000.0  # below the terrain-rgb floor of -10000 m
+    w, s, e, nn = _tile_bounds(*TILE)
+    return _write(
+        tmp_path / "clamp.tif", arr, "EPSG:3857", from_bounds(w, s, e, nn, 256, 256)
     )
-    with rasterio.open(path) as ds, warnings.catch_warnings(record=True) as rec:
+
+
+def test_pyramid_warns_once_with_clamped_count(backend, tmp_path):
+    with (
+        rasterio.open(_clamp_dem(tmp_path, 3)) as ds,
+        warnings.catch_warnings(record=True) as rec,
+    ):
         warnings.simplefilter("always")
         tiles = list(
             T.iter_terrain_pyramid(
@@ -400,7 +407,25 @@ def test_pyramid_warns_once_with_clamped_count(backend, tmp_path):
     assert len(tiles) == 1
     clamp = [r for r in rec if "clamp" in str(r.message).lower()]
     assert len(clamp) == 1
-    assert "1 " in str(clamp[0].message) and "Fix:" in str(clamp[0].message)
+    assert re.search(r": 3 pixels were outside", str(clamp[0].message)), str(
+        clamp[0].message
+    )
+    assert "Fix:" in str(clamp[0].message)
+
+
+def test_pyramid_closed_early_still_warns(backend, tmp_path):
+    with (
+        rasterio.open(_clamp_dem(tmp_path, 2)) as ds,
+        warnings.catch_warnings(record=True) as rec,
+    ):
+        warnings.simplefilter("always")
+        gen = T.iter_terrain_pyramid(
+            ds, 10, 11, "terrain-rgb", "PNG", 256, "nearest", 0.0, 1.0
+        )
+        assert next(gen)[0] == 10
+        gen.close()
+    clamp = [r for r in rec if "clamp" in str(r.message).lower()]
+    assert len(clamp) == 1 and ": 2 pixels were outside" in str(clamp[0].message)
 
 
 def test_pyramid_no_warning_when_nothing_clamped(backend, tmp_path):
@@ -497,3 +522,71 @@ def test_against_gdal_sample_dem(backend, enc, size):
     both = valid & np.isfinite(ref)
     assert both.sum() >= 64 and (valid == np.isfinite(ref)).all()
     assert np.abs(got[both] - ref[both]).max() <= T.STEP[enc] + GDAL_TOL
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Warp-only resampling, a negative band scale, and a UTM source
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["max", "min", "med", "q1", "q3"])
+def test_warp_only_resampling_names_render(backend, tmp_path, name):
+    path = _partial(tmp_path)
+    with rasterio.open(path) as ds:
+        out = T.render_heights(ds, 9, 255, 170, 32, name)
+        lo, hi = float(ds.read(1).min()), float(ds.read(1).max())
+    assert out is not None
+    h, v = out
+    assert v.any() and h[v].min() >= lo - 1e-6 and h[v].max() <= hi + 1e-6
+
+
+def test_negative_band_scale_flips_max_and_min(backend, tmp_path):
+    """The warp sees raw values, so with scale -1 the tallest height is the smallest raw value."""
+    z, x, y = TILE
+    w, s, e, n = _tile_bounds(z, x, y)
+    rng = np.random.default_rng(7)
+    raw = rng.integers(0, 1000, size=(64, 64)).astype("int16")
+    path = _write(
+        tmp_path / "neg.tif",
+        raw,
+        "EPSG:3857",
+        from_bounds(w, s, e, n, 64, 64),
+        scales=(-1.0,),
+        offsets=(0.0,),
+    )
+    with rasterio.open(path) as ds:
+        for name, fn in (("max", np.max), ("min", np.min)):
+            h, v = T.render_heights(ds, z, x, y, 8, name)
+            cells = (
+                (-raw.astype("float64"))
+                .reshape(8, 8, 8, 8)
+                .transpose(0, 2, 1, 3)
+                .reshape(8, 8, 64)
+            )
+            assert v.all() and np.array_equal(h, fn(cells, axis=2))
+
+
+@pytest.mark.parametrize("enc", ENCODINGS)
+def test_utm_source_matches_float_reproject(backend, tmp_path, enc):
+    """EPSG:32630 (UTM 30N) around 3 W 51.5 N: a gentle slope in metres, 30 m pixels."""
+    x0, y0, res, n = 480000.0, 5720000.0, 30.0, 1000
+    (lon,), (lat,) = warp_transform(
+        "EPSG:32630", "EPSG:4326", [x0 + 15000], [y0 - 15000]
+    )
+    t = xyz._TMS.tile(lon, lat, 11)  # the tile over the middle of the source
+    z, x, y = t.z, t.x, t.y
+    rows, cols = np.mgrid[0:n, 0:n]
+    arr = (50.0 + 0.002 * cols * res + 0.001 * rows * res).astype("float32")
+    path = _write(
+        tmp_path / "utm.tif", arr, "EPSG:32630", from_origin(x0, y0, res, res)
+    )
+    with rasterio.open(path) as ds:
+        data, _ = T.render_terrain_tile(
+            ds, z, x, y, enc, "PNG", 64, "bilinear", -1.0, 1.0
+        )
+        ref = _reference(ds, z, x, y, 64)
+    assert data is not None and np.isfinite(ref).sum() > 64
+    got = _decode(data, enc)
+    ok = np.isfinite(ref)
+    assert np.abs(got[ok] - ref[ok]).max() <= T.STEP[enc] + WARP_ATOL
+    assert (got[~ok] == -1.0).all()

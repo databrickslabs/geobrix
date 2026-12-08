@@ -117,11 +117,19 @@ The time or tileset column can be a `DATE`, `TIMESTAMP`, `STRING` or integral ty
 
 ## Look up a tile
 
-A lookup reads one row by `tile_id`. Compute the id with `gbx_tile_id(z, x, y)`. A missing row means an empty tile. A server answers with `204 No Content` or a transparent image.
+A lookup reads one row by `tile_id`. A missing row means an empty tile. A server answers with `204 No Content` or a transparent image.
+
+### To serve tiles
+
+Compute the id in your server and query by the id. The `pmtiles` libraries give the id: `zxy_to_tileid` in Python and `zxyToTileId` in JavaScript. The query then holds no Python call. A lookup by an id took about 0.4 seconds in our tests.
+
+<CodeFromTest code={tileExamples} language="python" functionName="lookup_tile_by_id"
+  source="docs/tests-dbr/python/formats/tile_tables_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
 ### In a notebook or job
 
-The session function `gbx_tile_id` computes the id. The table is clustered on it, so the lookup reads few files.
+The session function `gbx_tile_id` computes the id inside the query. The table is clustered on it, so the lookup reads few files. Each query pays for the Python call: about 1 second on a cluster and 6 seconds on Serverless in our tests.
 
 <CodeFromTest code={tileExamples} language="python" functionName="lookup_tile"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
@@ -135,7 +143,7 @@ For a table with a time column, add the time to the filter.
 
 ### On a SQL warehouse
 
-A warehouse cannot run session functions. Call the Unity Catalog function instead, written `<catalog>.<schema>.gbx_tile_id`. Install it with `gbx.uc.install`: see [Unity Catalog functions](../api/uc-functions#install).
+A warehouse cannot run session functions. Call the Unity Catalog function instead, written `<catalog>.<schema>.gbx_tile_id`. Install it with `gbx.uc.install`: see [Unity Catalog functions](../api/uc-functions#install). It suits ad hoc SQL. Each statement that calls a Unity Catalog Python function costs about 10 seconds on a warehouse, so serve tiles with the route above.
 
 <CodeFromTest code={tileExamples} language="sql" functionName="WAREHOUSE_LOOKUP_SQL"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
@@ -149,8 +157,6 @@ The table keeps XYZ rows, counted from the north. A TMS client counts rows from 
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
-A server can also compute the id itself. The `pmtiles` libraries give the same value: `zxy_to_tileid` in Python and `zxyToTileId` in JavaScript.
-
 ## Serve the tiles to a client
 
 A client takes tiles in one of two ways.
@@ -161,7 +167,7 @@ A client takes tiles in one of two ways.
 | A URL template `{z}/{x}/{y}`, vector tiles | MapLibre and Mapbox GL, OpenLayers, deck.gl, QGIS | An XYZ endpoint that runs the lookup above, on an MVT table |
 | One archive file | MapLibre, OpenLayers and Leaflet with a PMTiles plugin, QGIS, deck.gl | [`gbx_tiles_to_pmtiles`](#to-pmtiles) |
 
-An XYZ endpoint is a small server. It maps `{z}/{x}/{y}` to a `tile_id`, runs the lookup, and returns the bytes with the content type and encoding from the table properties. For a TMS client it flips the row first.
+An XYZ endpoint is a small server. It reads `z`, `x` and `y` from the URL and computes the `tile_id` with `zxy_to_tileid` (`zxyToTileId` in JavaScript). It queries the table by that id and returns the bytes with the content type and encoding from the table properties. For a TMS client it flips the row first.
 
 The TileJSON document that a client needs comes from the table properties:
 

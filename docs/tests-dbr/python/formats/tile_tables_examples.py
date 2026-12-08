@@ -96,6 +96,16 @@ def lookup_tile(spark, table):
     return tile
 
 
+def lookup_tile_by_id(spark, table):
+    from pmtiles.tile import zxy_to_tileid
+
+    # A server computes the id itself and queries by the id: no Python call in the query
+    z, x, y = 6, 31, 21
+    tile_id = zxy_to_tileid(z, x, y)
+    row = spark.sql(f"SELECT tile FROM {table} WHERE tile_id = :tile_id", args={"tile_id": tile_id}).first()
+    return None if row is None else bytes(row.tile)
+
+
 def lookup_tms_tile(spark, table):
     from databricks.labs.gbx import register
 

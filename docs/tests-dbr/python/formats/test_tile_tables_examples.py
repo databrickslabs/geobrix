@@ -97,6 +97,7 @@ def test_lookup_tile(gpq):
     ex.write_pyramid(gpq.spark, roads, table)
     tile = ex.lookup_tile(gpq.spark, table)
     assert _names(tile) == ["A1", "A2"]
+    assert ex.lookup_tile_by_id(gpq.spark, table) == tile  # the id computed outside the query gives the same tile
     assert ex.lookup_tms_tile(gpq.spark, table) == tile  # y = 42 from the south is row 21 from the north
     # a tile with no row is an empty tile
     gone = gpq.spark.sql(f"SELECT tile FROM {table} WHERE tile_id = gbx_tile_id(6, 0, 0)").first()

@@ -60,11 +60,15 @@ class Recorder:
     def timed(self, id: str, suite: str = "e2e", **extra):
         t0 = time.time()
         box: dict = {}
+        failed: dict = {}
         try:
             yield box
+        except BaseException as exc:  # recorded as a failed timing, then raised again
+            failed["error"] = type(exc).__name__
+            raise
         finally:
             box["seconds"] = round(time.time() - t0, 2)
-            self(id, box["seconds"], True, suite=suite, unit="s", **extra)
+            self(id, box["seconds"], not failed, suite=suite, unit="s", **extra, **failed)
 
     def flush(self) -> list:
         """Write one file per suite; a Volume that cannot be written is reported, never fatal."""

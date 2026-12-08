@@ -466,7 +466,7 @@ The row functions and table functions over tiles move their rows to Python in Ar
 
 The tile id functions `gbx_tile_id` and `gbx_tile_zxy` read and write `BIGINT` through `pyarrow`, so an id past 2^53 stays exact. They run as an Arrow batch UDF on PySpark 4.1 and later. On PySpark 4.0 they run as an exact row UDF. See [Tiles Function Reference](./tiles-functions).
 
-Measured over 10 million rows in one task:
+Measured over 10 million rows, in one task on a developer machine:
 
 | Form | Time per row |
 |---|---|
@@ -475,11 +475,15 @@ Measured over 10 million rows in one task:
 | The tile id arithmetic alone, in 10,000-row batches | 200 ns |
 | Row UDF (PySpark 4.0, DBR 17.3) | 2.6 µs |
 
-The arithmetic is most of the Arrow time, so the function is not bound by the Python boundary. The row form on PySpark 4.0 costs about 12 times the Arrow form.
+The arithmetic takes between 40 and 90 percent of the Arrow UDF time, depending on how you count the boundary cost. The row form on PySpark 4.0 costs about 12 times the Arrow form.
 
-On Databricks, a tile table write adds a few seconds to the work of making the tiles. A pyramid of 664 PNG tiles (zoom 0 to 10) took 26 to 31 seconds to write on a one-node cluster and on Serverless. Making the tiles took 16 to 26 seconds of that.
+A tile table write adds between 3 and 13 seconds to the time that makes the tiles. A pyramid of 664 PNG tiles (zoom 0 to 10) took 26 seconds to write on a one-node DBR 18 cluster. It took 31 seconds on DBR 19. Making the tiles took 16 and 18 seconds of that, so the write added 10 and 13 seconds.
 
-A lookup that calls `gbx_tile_id` in the query takes about 1 second on a cluster and about 6 seconds on Serverless. Each query starts a Python worker. A lookup with the id already computed takes about 0.4 seconds. For serving, call the Unity Catalog function on a warehouse. See [Tile tables](../writers/tile-tables#look-up-a-tile).
+In one Serverless task, the same pyramid took 29 seconds to write. Making the tiles took 26 seconds of that, so the write added 3 seconds.
+
+A lookup that calls `gbx_tile_id` in the query pays for a Python call each time. It took about 1 second on a cluster and about 6 seconds in one Serverless task. The Python call dominates: a lookup by an id computed beforehand took about 0.4 seconds.
+
+For serving, compute the id in the server and query by it. Use `zxy_to_tileid` from the `pmtiles` Python package or `zxyToTileId` from the `pmtiles` JavaScript package. The Unity Catalog function suits ad hoc SQL on a warehouse. Each statement that calls it costs about 10 seconds there. See [Tile tables](../writers/tile-tables#look-up-a-tile).
 
 ### Chaining functions
 

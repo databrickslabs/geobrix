@@ -46,9 +46,9 @@ BOUNDS = (-74.0, 40.0, -72.0, 42.0)  # the synthetic DEM: two degrees square
 
 def make_dem(path: str, width: int = 2048, height: int = 2048) -> str:
     """Write a smooth Float32 DEM with a little noise (heights 0 to ~1500 m) and return its path."""
-    import rasterio
     from rasterio.transform import from_bounds
 
+    from databricks.labs.gbx._gdal_policy import open_data
     from databricks.labs.gbx.pyrx.core.compression import creation_opts
 
     xs, ys = np.meshgrid(np.linspace(0, 1, width), np.linspace(0, 1, height))
@@ -59,7 +59,7 @@ def make_dem(path: str, width: int = 2048, height: int = 2048) -> str:
         + 250 * np.sin(31 * xs + 3 * ys)
         + rng.normal(0, 4, xs.shape)
     ).astype("float32")
-    with rasterio.open(
+    with open_data(
         path,
         "w",
         driver="GTiff",
@@ -169,13 +169,12 @@ def measure(
     fmt: str = "PNG",
     encoding: str = "terrain-rgb",
 ) -> Dict[str, object]:
-    import rasterio
-
+    from databricks.labs.gbx._gdal_policy import open_data
     from databricks.labs.gbx.pyrx.core import terrain
 
     with tempfile.TemporaryDirectory(prefix="gbx_terrain_timing_") as tmp:
         path = dem or make_dem(os.path.join(tmp, "dem.tif"))
-        with rasterio.open(path) as ds:
+        with open_data(path) as ds:
             picked = pick_tiles(ds, zoom, tiles)
             n = len(picked)
             if n == 0:

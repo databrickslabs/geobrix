@@ -1306,8 +1306,8 @@ def rst_terrainpyramid_tiles(
             sz,
             sz,
             ["uint8"] * 3,
-            terrain.render_working_bytes(sz),
-            ask="a smaller size",
+            terrain.render_working_bytes(sz, ds.width * ds.height),
+            ask="a smaller size, or retile the DEM first (gbx_rst_retile)",
         )
         out, total = [], 0
         for z, x, y, blob in terrain.iter_terrain_pyramid(ds, lo, hi, *args):

@@ -1820,8 +1820,8 @@ def rst_terrainxyz(
             sz,
             sz,
             ["uint8"] * 3,
-            terrain.render_working_bytes(sz),
-            ask="a smaller size",
+            terrain.render_working_bytes(sz, ds.width * ds.height),
+            ask="a smaller size, or retile the DEM first (gbx_rst_retile)",
         )
         data, _ = terrain.render_terrain_tile(
             ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale

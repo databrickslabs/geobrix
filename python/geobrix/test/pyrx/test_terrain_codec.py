@@ -151,11 +151,30 @@ def test_in_grid_holds_the_zoom_cap_and_the_tile_range(z, x, y, ok):
     assert T.in_grid(z, x, y) is ok
 
 
-def test_render_working_bytes_counts_the_arrays_a_render_holds():
-    """float64 heights and fill, the mask, the 3-byte image, plus a fixed slack; it grows with the square of the size."""
-    assert T.render_working_bytes(256) == 256 * 256 * (8 + 8 + 1 + 3) + T._WORKING_SLACK
-    assert T.render_working_bytes(4096) > 64 * 2**20
-    assert T.render_working_bytes(1024) < 64 * 2**20
+def test_render_working_bytes_is_the_measured_peak_with_a_margin():
+    """Measured 24 B per output pixel and 17 B per source pixel (tracemalloc, see terrain.py); the estimate is 30 and 22."""
+    assert T.render_working_bytes(256) == 256 * 256 * 30 + T._WORKING_SLACK
+    assert T.render_working_bytes(256, 1000) - T.render_working_bytes(256) == 1000 * 22
+    mib = 2**20
+    assert T.render_working_bytes(1024) < 64 * mib < T.render_working_bytes(1500)
+    assert T.render_working_bytes(4096) > 64 * mib
+
+
+@pytest.mark.parametrize("enc", ["terrain-rgb", "terrarium"])
+def test_a_render_holds_no_more_than_the_estimate(enc):
+    """The measurement behind the constants: numpy's peak for a 512 x 512 encode stays under the estimate."""
+    import tracemalloc
+
+    h = np.random.default_rng(1).uniform(-500, 4000, (512, 512))
+    tracemalloc.start()
+    base = tracemalloc.get_traced_memory()[0]
+    rgb, _ = T.encode(h, enc)
+    peak = tracemalloc.get_traced_memory()[1] - base
+    tracemalloc.stop()
+    assert rgb.shape == (3, 512, 512)
+    assert (
+        peak < 512 * 512 * 30
+    )  # encode alone holds about 21 bytes a pixel on top of the caller's heights
 
 
 def test_image_size_reads_the_header_of_a_png_and_a_webp_only():

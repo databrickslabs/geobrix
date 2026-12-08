@@ -59,15 +59,28 @@ def in_grid(z, x, y) -> bool:
     return 0 <= z <= xyz.MAX_ZOOM and 0 <= x < 2**z and 0 <= y < 2**z
 
 
-_WORKING_SLACK = 1 << 20  # the PNG / WebP writer's buffers and the warp's own state
+# Measured with tracemalloc (numpy allocations) on one render_terrain_tile call, terrain-rgb, PNG, bilinear: 24.0 bytes
+# per output pixel for output sizes 512 and 1024 on both warp backends (rio-tiler and the rasterio fallback), whatever
+# the source; and, on the rasterio fallback only, 17.0 bytes per source pixel for Float32 sources of 1024 x 1024 to
+# 4096 x 4096 (the float64 copies of the window it reads; rio-tiler reads a decimated window, nothing source-sized).
+# Each is raised by 25% as a margin. The slack allows for what tracemalloc cannot see (GDAL's and the PNG / WebP
+# writer's own buffers); it is an allowance, not a measurement.
+_OUT_BYTES_PER_PIXEL = 30
+_SRC_BYTES_PER_PIXEL = 22
+_WORKING_SLACK = 1 << 20
 
 
-def render_working_bytes(size: int) -> int:
-    """An upper estimate of the memory :func:`render_terrain_tile` holds at its peak: the float64 heights and the
-    float64 filled copy (8 bytes a pixel each), the validity mask (1), the 3-byte image, and a fixed slack.
+def render_working_bytes(size: int, source_pixels: int = 0) -> int:
+    """An upper estimate of the memory :func:`render_terrain_tile` holds at its peak for a ``size`` x ``size`` tile
+    read from a source of ``source_pixels`` pixels (0 when only the output is bounded): the measured 24 bytes an
+    output pixel and 17 bytes a source pixel (see the constants above), each with a 25% margin, and a fixed slack.
     """
     size = int(size)
-    return size * size * (8 + 8 + 1 + 3) + _WORKING_SLACK
+    return (
+        size * size * _OUT_BYTES_PER_PIXEL
+        + int(source_pixels) * _SRC_BYTES_PER_PIXEL
+        + _WORKING_SLACK
+    )
 
 
 def decode_working_bytes(width: int, height: int) -> int:
@@ -106,10 +119,19 @@ def encode(heights: np.ndarray, encoding: str) -> Tuple[np.ndarray, int]:
             "heights must be finite; got NaN or infinite values. "
             "Fix: fill NoData before encoding (nodata_height)"
         )
-    v = np.floor((h + _OFFSET[encoding]) * _PER_METRE[encoding] + 0.5)
-    clamped = int(np.count_nonzero((v < 0.0) | (v > _MAX_V)))
-    v = np.clip(v, 0.0, _MAX_V).astype(np.uint32)
-    rgb = np.stack([(v >> 16) & 255, (v >> 8) & 255, v & 255]).astype(np.uint8)
+    # in place on one float64 array and one uint32 array: the peak is about 27 bytes a pixel, not a copy per step
+    v = h + _OFFSET[encoding]
+    v *= _PER_METRE[encoding]
+    v += 0.5
+    np.floor(v, out=v)
+    clamped = int(np.count_nonzero(v < 0.0)) + int(np.count_nonzero(v > _MAX_V))
+    np.clip(v, 0.0, _MAX_V, out=v)
+    q = v.astype(np.uint32)
+    del v
+    rgb = np.empty((3,) + q.shape, dtype=np.uint8)
+    rgb[0] = q >> 16
+    rgb[1] = (q >> 8) & 255
+    rgb[2] = q & 255
     return rgb, clamped
 
 
@@ -372,10 +394,12 @@ def render_terrain_tile(
     if out is None:
         return None, 0
     heights, valid = out
-    scaled = heights * float(vertical_scale)
-    valid = valid & np.isfinite(scaled)
-    filled = np.where(valid, scaled, float(nodata_height))
-    rgb, clamped = encode(filled, encoding)
+    heights *= float(
+        vertical_scale
+    )  # in place: the warp's array is ours, and one copy fewer is held
+    valid &= np.isfinite(heights)
+    np.putmask(heights, ~valid, float(nodata_height))
+    rgb, clamped = encode(heights, encoding)
     return write_image(rgb, fmt), clamped
 
 

@@ -770,7 +770,7 @@ def test_terrainxyz_refuses_a_virtual_tile_a_tile_over_the_cap_and_a_size_too_bi
     )
     with pytest.raises(
         ValueError,
-        match=r"the 4096 x 4096 grid .* Fix: ask for fewer pixels \(a smaller size\)",
+        match=r"the 4096 x 4096 grid .* Fix: ask for fewer pixels \(a smaller size",
     ):
         tier_b.HANDLERS["gbx_rst_terrainxyz"](
             _dem(tmp_path), *TERRAIN_ZXY, "terrain-rgb", "PNG", 4096, None, None, None
@@ -780,6 +780,31 @@ def test_terrainxyz_refuses_a_virtual_tile_a_tile_over_the_cap_and_a_size_too_bi
         ValueError, match=r"decoded, over the 1 KiB.*Fix: run gbx_rst_terrainxyz"
     ):
         tier_b.HANDLERS["gbx_rst_terrainxyz"](_dem(tmp_path), *TERRAIN_ZXY, *nulls)
+
+
+def test_terrainxyz_counts_the_source_pixels_in_what_a_render_holds(
+    tmp_path, monkeypatch
+):
+    """The rasterio warp path reads the source window as float64 copies, so a source whose copies are over the cap is
+    refused with a way out (retile), though its output is small."""
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    monkeypatch.setattr(terrain, "_WORKING_SLACK", 0)
+    monkeypatch.setattr(
+        tier_b, "DECODED_CAP", 1_000_000
+    )  # the 256 x 256 source is 256 KiB decoded
+    args = (*TERRAIN_ZXY, "terrain-rgb", "PNG", 64, None, None, None)
+    with pytest.raises(
+        ValueError,
+        match=r"Fix: ask for fewer pixels \(a smaller size, or retile the DEM first",
+    ):
+        tier_b.HANDLERS["gbx_rst_terrainxyz"](
+            _dem(tmp_path), *args
+        )  # 65536 source pixels x 22 B
+    monkeypatch.setattr(tier_b, "DECODED_CAP", 2_000_000)
+    assert (
+        tier_b.HANDLERS["gbx_rst_terrainxyz"](_dem(tmp_path), *args)[:4] == b"\x89PNG"
+    )
 
 
 def test_terrainxyz_lets_a_failure_of_the_render_raise(tmp_path, monkeypatch):

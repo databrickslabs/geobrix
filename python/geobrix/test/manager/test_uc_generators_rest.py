@@ -655,6 +655,9 @@ def test_the_terrain_pyramid_stops_rendering_at_the_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(terrain, "render_terrain_tile", spy)
     monkeypatch.setattr(terrain, "_WORKING_SLACK", 0)
     monkeypatch.setattr(
+        terrain, "_SRC_BYTES_PER_PIXEL", 0
+    )  # the render's own estimate is not under test here
+    monkeypatch.setattr(
         forms, "_TILE_OVERHEAD", 100_000
     )  # the 6 small tiles of zoom 9 to 11 add up past the cap
     dem = _dem(tmp_path)
@@ -662,7 +665,7 @@ def test_the_terrain_pyramid_stops_rendering_at_the_cap(tmp_path, monkeypatch):
         forms, "DECODED_CAP", 300_000
     )  # over the tile's 256 KiB decoded, under the pyramid
     with pytest.raises(_Refusal, match="Fix:"):
-        forms.rst_terrainpyramid_tiles(dem, 9, 11, None, None, 128, None, None, None)
+        forms.rst_terrainpyramid_tiles(dem, 9, 11, None, None, 64, None, None, None)
     with MemoryFile(bytes(dem["raster"])) as mf, mf.open() as ds:
         everything = xyz.tile_count(ds, 9, 11)
     assert 0 < len(rendered) < everything

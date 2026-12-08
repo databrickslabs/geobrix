@@ -12,6 +12,7 @@ Coverage mirrors test_core_xyz.py so both backends meet the same contract.
 import io
 
 import numpy as np
+import pytest
 from PIL import Image
 from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
@@ -346,3 +347,73 @@ def test_cross_backend_both_have_covered_pixels():
     assert rt_arr[3].max() > 0
     assert rs_arr[3].max() > 0
     # Byte outputs need not be identical across backends
+
+
+# --- the rio-tiler path warps with the requested resampling ------------------
+
+
+def _render_both_backends(raster, z, x, y, resampling, monkeypatch):
+    """The 8-bit grey values of a tile from the rio-tiler path and from the rasterio fallback."""
+    import io
+
+    from PIL import Image
+
+    out = {}
+    for name, riotiler in (("riotiler", True), ("rasterio", False)):
+        monkeypatch.setattr(xyz, "_riotiler_available", lambda r=riotiler: r)
+        mf = MemoryFile(raster)
+        with mf.open() as ds:
+            png = xyz.render_tile(ds, z, x, y, "PNG", 64, resampling, rescale="none")
+        out[name] = np.asarray(Image.open(io.BytesIO(png)).convert("RGBA"))
+    return out
+
+
+def _smooth_4326():
+    """A uint8 smooth 4326 ramp finer than one tile pixel, so bilinear and nearest give different tiles."""
+    width = height = 256
+    col = np.arange(width)[None, :]
+    row = np.arange(height)[:, None]
+    data = ((col * 0.6 + row * 0.3) % 256).astype("uint8")
+    with MemoryFile() as mf:
+        with mf.open(
+            driver="GTiff",
+            width=width,
+            height=height,
+            count=1,
+            dtype="uint8",
+            crs="EPSG:4326",
+            transform=from_origin(10.0, 50.0, 0.0078125, 0.0078125),
+        ) as dst:
+            dst.write(data, 1)
+        return mf.read()
+
+
+@pytest.mark.skipif(
+    not xyz._riotiler_available(), reason="rio-tiler is not importable here"
+)
+def test_riotiler_warps_with_the_requested_resampling(monkeypatch):
+    """rio-tiler warps nearest unless reproject_method is passed: bilinear used to equal nearest on that path."""
+    raster = _smooth_4326()
+    z, x, y = 8, 136, 87  # inside lon 10..12, lat 48..50
+    bil = _render_both_backends(raster, z, x, y, "bilinear", monkeypatch)
+    nearest = _render_both_backends(raster, z, x, y, "near", monkeypatch)
+    covered = bil["riotiler"][..., 3] > 0
+    assert covered.sum() > 1000
+    rt_bil, rt_near = bil["riotiler"][..., 0], nearest["riotiler"][..., 0]
+    assert (rt_bil[covered] != rt_near[covered]).mean() > 0.05  # was exactly 0.0
+    # the two backends agree on bilinear to within a few 8-bit levels (GDAL grid placement / rounding)
+    both = covered & (bil["rasterio"][..., 3] > 0)
+    diff = np.abs(
+        bil["riotiler"][..., 0].astype(int) - bil["rasterio"][..., 0].astype(int)
+    )[both]
+    assert np.percentile(diff, 99) <= 3, np.percentile(diff, 99)
+
+
+@pytest.mark.skipif(
+    not xyz._riotiler_available(), reason="rio-tiler is not importable here"
+)
+@pytest.mark.parametrize("name", ["max", "min", "med", "q1", "q3"])
+def test_riotiler_warp_only_resampling_renders(name, monkeypatch):
+    """max / min / med / q1 / q3 are warp-only in rasterio: the read must not be asked for them."""
+    out = _render_both_backends(_smooth_4326(), 8, 136, 87, name, monkeypatch)
+    assert (out["riotiler"][..., 3] > 0).sum() > 1000

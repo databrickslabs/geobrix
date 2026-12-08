@@ -54,6 +54,11 @@ _RESAMPLING_MAP = {
     "q3": "q3",
 }
 
+# The resampling names rasterio accepts for a read; the others in _RESAMPLING_MAP are warp-only.
+_READ_RESAMPLING = frozenset(
+    {"nearest", "bilinear", "cubic", "cubic_spline", "lanczos", "average", "mode"}
+)
+
 _TMS = morecantile.tms.get("WebMercatorQuad")
 
 # Sentinel: iter_pyramid uses this to distinguish "no rescale by design (mode=none)"
@@ -296,8 +301,17 @@ def _render_tile_riotiler(ds, z, x, y, fmt_u, s, resamp_name, in_range) -> bytes
 
     try:
         with Reader(None, dataset=ds) as cog:
+            # reproject_method is what resamples the warp (it is nearest when absent); resampling_method only
+            # resamples a read, and rasterio refuses the warp-only names (max, min, med, q1, q3) there.
             img = cog.tile(
-                int(x), int(y), int(z), tilesize=s, resampling_method=resamp_name
+                int(x),
+                int(y),
+                int(z),
+                tilesize=s,
+                resampling_method=(
+                    resamp_name if resamp_name in _READ_RESAMPLING else "nearest"
+                ),
+                reproject_method=resamp_name,
             )
             if in_range is not None:
                 img = img.post_process(in_range=in_range)

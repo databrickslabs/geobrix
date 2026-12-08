@@ -57,6 +57,8 @@ Encoding rounds each height to the nearest step, so a decoded height is within h
 
 **An empty tile gives NULL, never a transparent image.** A tile outside the DEM, a tile with no valid height, and a tile that cannot be read all give NULL. `gbx_rst_terrainpyramid` gives no row for them. A filled image would reach a client as a real 0 m surface.
 
+A file that opens but is damaged part-way, such as a truncated GeoTIFF, follows the same rule. Each tile that cannot be read gives NULL, and a pyramid renders the tiles that can.
+
 The height of a pixel is `(raw × band scale + band offset) × vertical_scale`, in float64 and from band 1 only. A pixel with no height takes `nodata_height`. That covers a source NoData value, a NaN, a masked pixel and a pixel outside the source. `nodata_height` is not scaled by `vertical_scale`.
 
 ## Render one tile
@@ -286,6 +288,8 @@ Every refusal raises with a sentence that ends in `Fix:`.
 | A `format` of `JPEG` | Use `PNG` or `WEBP`: lossy compression corrupts heights |
 | A `size` outside 1 to 4096 | Pick a size in range |
 | A `vertical_scale` of 0, NaN or infinity | Pass a finite number that is not 0 |
+| A `nodata_height` of NaN or infinity | Pass a finite number |
+| A `resampling` word the warp does not know | Use a word such as `bilinear`, `near`, `cubic`, `average` or `max` |
 | `gbx_rst_terrainpyramid` with a `min_z` below 0, a `max_z` below `min_z` or above 20, or more than 1,000,000 candidate tiles | Pass a valid zoom range, narrow it, or cut the DEM into smaller tiles |
 | `gbx_tiles_write(encoding=...)` of MVT or JPEG tiles | Write PNG or WebP tiles, or leave `encoding` out |
 | An `append` or `merge` with another encoding than the table's | Write the same kind of tiles, or write a new table |

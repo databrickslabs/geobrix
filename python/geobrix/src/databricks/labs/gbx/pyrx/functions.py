@@ -3963,12 +3963,10 @@ class _RstXyzPyramidUDTF:
 # Unlike rst_tilexyz, a NULL, an error or an unreadable tile, a tile outside the raster and a z, x or y outside the
 # tile grid are NULL (no row in a pyramid), never a transparent image: a filled image would be served as a real 0 m
 # surface. A bad argument raises, also for such a tile.
-_TERRAIN_UNREADABLE_WARNED = (
-    set()
-)  # the functions that have warned in this Python worker process
-_TERRAIN_CLAMP_WARNED = (
-    set()
-)  # the functions that have warned of a clamp in this worker process
+# The functions that have warned that a tile was unreadable, in this Python worker process.
+_TERRAIN_UNREADABLE_WARNED = set()
+# The functions that have warned of a clamp, in this Python worker process.
+_TERRAIN_CLAMP_WARNED = set()
 
 
 def _warn_terrain_unreadable(fn, exc) -> None:
@@ -3977,7 +3975,7 @@ def _warn_terrain_unreadable(fn, exc) -> None:
         return
     _TERRAIN_UNREADABLE_WARNED.add(fn)
     warnings.warn(
-        f"{fn}: a tile could not be read and gives NULL, not an image: {exc}. "
+        f"{fn}: a tile could not be read and gives NULL, not an image: {str(exc).rstrip('.')}. "
         "Fix: check the tile with gbx_rst_isvalid or read its source again.",
         UserWarning,
         stacklevel=2,
@@ -4024,9 +4022,16 @@ def _terrainxyz_udf(
     _env.configure_gdal_env()
     try:
         with _open_op(tile) as ds:
-            data, clamped = terrain.render_terrain_tile(
-                ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale
-            )
+            try:
+                data, clamped = terrain.render_terrain_tile(
+                    ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale
+                )
+            except Exception as exc:  # noqa: BLE001
+                # only GDAL's failure to read the source is the tile's reason: a source that opened but fails as
+                # its pixels are read (a truncated file) is unreadable too
+                if not terrain.is_unreadable_source(exc):
+                    raise
+                raise _UnreadableTile(str(exc)) from exc
     except _UnreadableTile as exc:
         _warn_terrain_unreadable("gbx_rst_terrainxyz", exc)
         return None
@@ -4069,8 +4074,15 @@ class _RstTerrainPyramidUDTF:
         _env.configure_gdal_env()
         try:
             with _open_op(tile) as ds:
+                # a tile whose pixels cannot be read is skipped (one warning per process); the others are rendered
                 for z, x, y, b in terrain.iter_terrain_pyramid(
-                    ds, int(min_z), int(max_z), *args
+                    ds,
+                    int(min_z),
+                    int(max_z),
+                    *args,
+                    on_unreadable=lambda exc: _warn_terrain_unreadable(
+                        "gbx_rst_terrainpyramid", exc
+                    ),
                 ):
                     yield (z, x, y, b)
         except _UnreadableTile as exc:

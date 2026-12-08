@@ -820,6 +820,17 @@ def test_terrainxyz_lets_a_failure_of_the_render_raise(tmp_path, monkeypatch):
         )
 
 
+def test_terrainxyz_is_null_for_a_source_that_opens_but_cannot_be_read(tmp_path):
+    truncated = _built("tile_dem_truncated", tmp_path)
+    nulls = (None,) * 6
+    assert (
+        tier_b.HANDLERS["gbx_rst_terrainxyz"](truncated, 10, 511, 340, *nulls) is None
+    )
+    # a tile of its intact top rows still renders
+    png = tier_b.HANDLERS["gbx_rst_terrainxyz"](truncated, 12, 2047, 1360, *nulls)
+    assert png is not None and png[:4] == b"\x89PNG"
+
+
 def test_terraindecode_returns_the_sessions_tile_and_null_where_the_session_is(
     tmp_path,
 ):

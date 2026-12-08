@@ -21,6 +21,14 @@ from typing import Iterator, Optional, Tuple
 
 import morecantile
 import numpy as np
+from rasterio._err import (
+    CPLE_BaseError,
+    CPLE_IllegalArgError,
+    CPLE_NotSupportedError,
+    CPLE_OutOfMemoryError,
+    CPLE_UserInterruptError,
+)
+from rasterio.errors import RasterioIOError
 
 from databricks.labs.gbx.pyrx.core import xyz
 
@@ -259,11 +267,8 @@ def _tile(x, y, z):
     return morecantile.Tile(int(x), int(y), int(z))
 
 
-# rio-tiler reads (as opposed to warps) only with these; the others (max, min, med, q1, q3) are warp-only.
+# The warp sees raw values, so a negative band scale swaps the words that pick an end of the distribution.
 _FLIPPED = {"max": "min", "min": "max", "q1": "q3", "q3": "q1"}
-_READ_RESAMPLING = frozenset(
-    {"nearest", "bilinear", "cubic", "cubic_spline", "lanczos", "average", "mode"}
-)
 
 
 def _heights_riotiler(ds, z, x, y, size, resampling):
@@ -286,7 +291,7 @@ def _heights_riotiler(ds, z, x, y, size, resampling):
                 indexes=1,
                 unscale=False,
                 resampling_method=(
-                    resampling if resampling in _READ_RESAMPLING else "nearest"
+                    resampling if resampling in xyz._READ_RESAMPLING else "nearest"
                 ),
                 reproject_method=resampling,
                 vrt_options={"dtype": "float64"},
@@ -364,9 +369,8 @@ def render_heights(
     if ds.crs is None:
         return None
     scale = float(ds.scales[0]) if ds.scales else 1.0
-    if (
-        scale < 0
-    ):  # the warp sees raw values: the largest height is the smallest raw value
+    if scale < 0:
+        # the warp sees raw values: the largest height is the smallest raw value
         resampling = _FLIPPED.get(resampling, resampling)
     if xyz._riotiler_available():
         out = _heights_riotiler(ds, z, x, y, int(size), resampling)
@@ -379,6 +383,26 @@ def render_heights(
     if not valid.any():
         return None
     return heights, valid
+
+
+def is_unreadable_source(exc) -> bool:
+    """True when ``exc`` is GDAL failing to read the source's pixels: a source that opened but is damaged (a
+    truncated file) raises ``RasterioIOError`` or a GDAL ``CPLE_*`` error as a window is read.
+
+    Memory, an interrupt, a bad argument and an unsupported request are not a damaged source, and neither is
+    any error that is not GDAL's: those are the render's own failures and stay raised.
+    """
+    if isinstance(exc, RasterioIOError):
+        return True
+    return isinstance(exc, CPLE_BaseError) and not isinstance(
+        exc,
+        (
+            CPLE_OutOfMemoryError,
+            CPLE_UserInterruptError,
+            CPLE_IllegalArgError,
+            CPLE_NotSupportedError,
+        ),
+    )
 
 
 def render_terrain_tile(
@@ -394,9 +418,8 @@ def render_terrain_tile(
     if out is None:
         return None, 0
     heights, valid = out
-    heights *= float(
-        vertical_scale
-    )  # in place: the warp's array is ours, and one copy fewer is held
+    # in place: the warp's array is ours, and one copy fewer is held
+    heights *= float(vertical_scale)
     valid &= np.isfinite(heights)
     np.putmask(heights, ~valid, float(nodata_height))
     rgb, clamped = encode(heights, encoding)
@@ -413,10 +436,13 @@ def iter_terrain_pyramid(
     resampling,
     nodata_height,
     vertical_scale,
+    on_unreadable=None,
 ) -> Iterator[Tuple[int, int, int, bytes]]:
     """Render every tile of ``ds`` across ``[min_z, max_z]``, streaming ``(z, x, y, bytes)``.
 
-    Only non-empty tiles are yielded. The zoom range and the tile count are checked before the first tile is
+    Only non-empty tiles are yielded. A tile whose source pixels cannot be read (GDAL I/O error, as a truncated file
+    gives after it opened) is skipped and the next one is rendered, when ``on_unreadable`` is given: it is called
+    with the error. Without it the error raises. The zoom range and the tile count are checked before the first tile is
     rendered. One ``UserWarning`` at the end (or when the consumer closes the generator early) gives the number of
     clamped pixels rendered, when it is above zero.
     A source with no CRS yields nothing. Arguments are as ``terrain_args`` returns them.
@@ -439,18 +465,25 @@ def iter_terrain_pyramid(
     try:
         for z in range(lo, hi + 1):
             for t in xyz._TMS.tiles(west, south, east, north, [z]):
-                data, clamped = render_terrain_tile(
-                    ds,
-                    t.z,
-                    t.x,
-                    t.y,
-                    encoding,
-                    fmt,
-                    size,
-                    resampling,
-                    nodata_height,
-                    vertical_scale,
-                )
+                try:
+                    data, clamped = render_terrain_tile(
+                        ds,
+                        t.z,
+                        t.x,
+                        t.y,
+                        encoding,
+                        fmt,
+                        size,
+                        resampling,
+                        nodata_height,
+                        vertical_scale,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    # only GDAL's failure to read the source is skipped
+                    if on_unreadable is None or not is_unreadable_source(exc):
+                        raise
+                    on_unreadable(exc)
+                    continue
                 if data is None:
                     continue
                 clamped_total += clamped

@@ -35,6 +35,9 @@ BOUNDS = (-1.0, 51.52, -0.36, 52.0)  # tile_4326: west, south, east, north
 
 # the terrain DEM: web tile 10/511/340, 256 x 256 pixels, h = 100 + 0.5 * column + 0.25 * row
 PLANE, HALF = Build("tile_dem_plane_3857"), Build("tile_dem_nodata_half")
+TRUNCATED = Build(
+    "tile_dem_truncated"
+)  # opens, but a read past its first block rows fails
 PLANE_VIRT = Build(
     "tile_dem_plane_virtual"
 )  # the plane as a path and a window, no bytes
@@ -115,6 +118,43 @@ def _tile_dem_nodata_half(tmpdir):
             px=2 * _WORLD / 2 ** TILE_ZXY[0] / 256,
         )
     )
+
+
+TRUNCATED_KEEP = (
+    0.7  # the share of the file kept: the first block rows read, the rest do not
+)
+
+
+@builder("tile_dem_truncated")
+def _tile_dem_truncated(tmpdir):
+    """A deflate-tiled 1024 x 1024 Int16 DEM over web tile 10/511/340 cut after 70% of its bytes: it opens, the
+    tiles of the top block rows read, and every read that reaches a later block fails (a damaged file).
+    """
+    import numpy as np
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_bounds
+
+    west, south, east, north = _tile_bounds_3857(*TILE_ZXY)
+    heights = (
+        np.random.default_rng(1).integers(-500, 3000, (1024, 1024)).astype("int16")
+    )
+    with MemoryFile() as mf:
+        with mf.open(
+            driver="GTiff",
+            width=1024,
+            height=1024,
+            count=1,
+            dtype="int16",
+            crs="EPSG:3857",
+            transform=from_bounds(west, south, east, north, 1024, 1024),
+            tiled=True,
+            blockxsize=128,
+            blockysize=128,
+            compress="deflate",
+        ) as dst:
+            dst.write(heights, 1)
+        raw = mf.read()
+    return _tile(raw[: int(len(raw) * TRUNCATED_KEEP)])
 
 
 @builder("tile_dem_plane_virtual")
@@ -419,6 +459,8 @@ _SESSION_ROWS = (
         ONLY,
     ),
     Case("terrainxyz_outside", TERX, (PLANE, 10, 0, 0), "null", None, ONLY),
+    # a source that opens but cannot be read is NULL, as a tile that cannot be opened
+    Case("terrainxyz_truncated_tile", TERX, (TRUNCATED, *TILE_ZXY), "null", None, ONLY),
     *(
         Case(f"terrainxyz_{name}", TERX, (tile, *TILE_ZXY), "null", None, ONLY)
         for name, tile in (
@@ -505,6 +547,14 @@ _SESSION_ROWS = (
             ("error_tile", ERR),
             ("corrupt_tile", CORRUPT),
         )
+    ),
+    Case(
+        "terrainpyramid_truncated_tile",
+        TERP,
+        (TRUNCATED, 10, 10),
+        "no_rows",
+        None,
+        ONLY,
     ),
     Case("terrainpyramid_null_zoom", TERP, (PLANE, None, 10), "no_rows", None, ONLY),
     Case(

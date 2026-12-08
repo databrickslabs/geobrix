@@ -1310,7 +1310,10 @@ def rst_terrainpyramid_tiles(
             ask="a smaller size, or retile the DEM first (gbx_rst_retile)",
         )
         out, total = [], 0
-        for z, x, y, blob in terrain.iter_terrain_pyramid(ds, lo, hi, *args):
+        # a tile whose pixels cannot be read (a truncated file that opened) is no row, as the session
+        for z, x, y, blob in terrain.iter_terrain_pyramid(
+            ds, lo, hi, *args, on_unreadable=lambda _exc: None
+        ):
             total += len(blob) + _TILE_OVERHEAD
             if total > DECODED_CAP:
                 raise _Refusal(

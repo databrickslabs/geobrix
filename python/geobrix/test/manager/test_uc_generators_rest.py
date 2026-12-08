@@ -612,6 +612,21 @@ def test_the_terrain_pyramid_has_no_rows_for_a_tile_with_nothing_to_render(tmp_p
     )
 
 
+def test_the_terrain_pyramid_skips_the_tiles_of_a_source_that_cannot_be_read(tmp_path):
+    truncated = oracles._build("tile_dem_truncated", str(tmp_path))
+    got = forms.rst_terrainpyramid_tiles(
+        truncated, 10, 12, None, None, 64, None, None, None
+    )
+    # 21 tiles over zooms 10 to 12: the top block rows read, the rest do not
+    assert got and len(got) < 21 and all(r["z"] >= 11 for r in got)
+    assert (
+        forms.rst_terrainpyramid_tiles(
+            truncated, 10, 10, None, None, 64, None, None, None
+        )
+        == []
+    )
+
+
 def test_the_terrain_pyramid_checks_its_words_before_reading_the_tile(tmp_path):
     for (lo, hi, enc, fmt), want in (
         ((9, 10, "mapbox", None), "mapbox"),

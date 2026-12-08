@@ -1823,9 +1823,15 @@ def rst_terrainxyz(
             terrain.render_working_bytes(sz, ds.width * ds.height),
             ask="a smaller size, or retile the DEM first (gbx_rst_retile)",
         )
-        data, _ = terrain.render_terrain_tile(
-            ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale
-        )
+        try:
+            data, _ = terrain.render_terrain_tile(
+                ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale
+            )
+        except Exception as exc:  # noqa: BLE001 - only GDAL's read failure is NULL
+            if not terrain.is_unreadable_source(exc):
+                raise
+            # opened but unreadable as its pixels are read (a truncated file): NULL, as the session
+            return None
         return data
 
 

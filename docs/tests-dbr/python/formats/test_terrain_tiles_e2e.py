@@ -3,8 +3,8 @@ properties, the PMTiles round trip with its ``encoding``, a decode checked again
 
 Every outcome is a record, written to ``<results dir>/<runtime tag>-terrain.json`` on a Volume that outlives the schema
 the session drops. A case asserts only where the page states the behaviour. The DEM is the NYC SRTM sample
-(``srtm_n40w074.tif``, one degree, lon -74 to -73 and lat 40 to 41) staged on a Volume; ``GBX_TERRAIN_DEM`` names
-another file.
+(``fixtures/dem/srtm_n40w074.tif``, one degree, lon -74 to -73 and lat 40 to 41), which the session copies to its own
+Volume with the other fixtures.
 """
 
 import os
@@ -30,7 +30,7 @@ from databricks.labs.gbx.tiles.functions import (  # noqa: E402
 pytestmark = [pytest.mark.tiles, pytest.mark.terrain]
 
 BASE = "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1-terrain"
-DEM = os.environ.get("GBX_TERRAIN_DEM", BASE + "/dem/srtm_n40w074.tif")
+DEM_BOUNDS = (-74.0, 40.0, -73.0, 41.0)
 RESULTS_DIR = os.environ.get("GBX_TERRAIN_RESULTS_DIR", BASE + "/results")
 MIN_Z, MAX_Z = 6, 10
 STEP = {"terrain-rgb": 0.1, "terrarium": 1 / 256}
@@ -76,13 +76,34 @@ def world(gpq, trec):
 
     spark = gpq.spark
     register(spark)
-    assert os.path.exists(DEM), f"the DEM is not staged: {DEM}"
-    spark.read.format("gtiff_gbx").load(DEM).createOrReplaceTempView("dem")
+    dem = gpq.fixtures + "/dem/srtm_n40w074.tif"
+    assert os.path.exists(dem), f"the DEM fixture is not on the Volume: {dem}"
+    spark.read.format("gtiff_gbx").load(dem).createOrReplaceTempView("dem")
     base = f"{gpq.catalog}.{gpq.schema}"
     return SimpleNamespace(
-        spark=spark, base=base, rgb=f"{base}.e2e_terrain_rgb", terrarium=f"{base}.e2e_terrarium",
+        spark=spark, dem=dem, base=base, rgb=f"{base}.e2e_terrain_rgb", terrarium=f"{base}.e2e_terrarium",
         exports=gpq.volume + "/exports",
     )  # fmt: skip
+
+
+def _slippy_tiles(bounds, min_z, max_z):
+    """The (z, x, y) web tiles that cover ``bounds`` (west, south, east, north in degrees), by the slippy-map formula."""
+    import math
+
+    west, south, east, north = bounds
+    eps = 1e-9  # a tile that only touches the edge holds no height
+    out = set()
+    for z in range(min_z, max_z + 1):
+        n = 2**z
+
+        def col(lon):
+            return math.floor((lon + 180.0) / 360.0 * n)
+
+        def row(lat):
+            return math.floor((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n)
+
+        out |= {(z, x, y) for x in range(col(west), col(east - eps) + 1) for y in range(row(north), row(south + eps) + 1)}
+    return out
 
 
 def _pyramid(spark, encoding, fmt="PNG"):
@@ -124,8 +145,9 @@ def test_1_pyramid_to_a_terrain_table(world, trec):
     detail = _detail(spark, world.rgb)
     _rec(trec, "terrain_table", {"rows": n, "props": {k: v for k, v in props.items() if k.startswith("gbx.tiles.")},
                                  "clustering": list(detail.clusteringColumns), "seconds": box["seconds"]})  # fmt: skip
-    assert df.columns == ["tile_id", "z", "x", "y", "tile"] and n > 6
-    assert df.where(f"z = {MIN_Z}").count() >= 1
+    assert df.columns == ["tile_id", "z", "x", "y", "tile"]
+    expected = _slippy_tiles(DEM_BOUNDS, MIN_Z, MAX_Z)  # 4 + 4 + 4 + 9 + 20 tiles, computed without GeoBrix
+    assert {(r.z, r.x, r.y) for r in df.select("z", "x", "y").collect()} == expected and n == len(expected) == 41
     assert props["gbx.tiles.encoding"] == "terrain-rgb" and props["gbx.tiles.tile_type"] == "png"
     assert (props["gbx.tiles.minzoom"], props["gbx.tiles.maxzoom"]) == (str(MIN_Z), str(MAX_Z))
     assert props["delta.enableChangeDataFeed"] == "true"
@@ -176,27 +198,28 @@ def test_4_decode_is_within_a_step_of_a_float_warp(world, trec):
     spark = world.spark
     # a tile of zoom 10 at the centre of the DEM: every pixel holds a height
     t = xyz._TMS.tile(-73.5, 40.5, MAX_Z)
-    with rasterio.open(DEM) as ds:
+    with rasterio.open(world.dem) as ds:
         heights, valid = terrain.render_heights(ds, t.z, t.x, t.y, 256, "bilinear")
     assert valid.all()
-    row = spark.sql(f"""
-        SELECT gbx_rst_terraindecode(tile, z, x, y, 'terrain-rgb') AS heights FROM {world.rgb}
-        WHERE z = {t.z} AND x = {t.x} AND y = {t.y}
-    """).first()
-    assert row is not None, "the centre tile is not in the table"
-    spark.sql(f"""
-        SELECT gbx_rst_terraindecode(tile, z, x, y, 'terrain-rgb') AS heights FROM {world.rgb}
-        WHERE z = {t.z} AND x = {t.x} AND y = {t.y}
-    """).createOrReplaceTempView("e2e_decoded")
+    step = STEP["terrain-rgb"]
+    where = f"z = {t.z} AND x = {t.x} AND y = {t.y}"
+    # the PNG bytes of the table, decoded here: every pixel within half a step of the float warp
+    png = spark.sql(f"SELECT tile FROM {world.rgb} WHERE {where}").first()
+    assert png is not None, "the centre tile is not in the table"
+    pixels = terrain.decode(terrain.read_image(bytes(png.tile)), "terrain-rgb")
+    pixel_err = float(abs(pixels - heights).max())
+    # the SQL function on the same tile: one query, then its statistics
+    spark.sql(f"SELECT gbx_rst_terraindecode(tile, z, x, y, 'terrain-rgb') AS heights FROM {world.rgb} WHERE {where}"
+              ).createOrReplaceTempView("e2e_decoded")  # fmt: skip
     got = spark.sql("SELECT gbx_rst_max(heights)[0] AS hi, gbx_rst_min(heights)[0] AS lo, gbx_rst_avg(heights)[0] AS mean "
                     "FROM e2e_decoded").first()  # fmt: skip
-    step = STEP["terrain-rgb"]
     errs = {"max": abs(got.hi - float(heights.max())), "min": abs(got.lo - float(heights.min())),
             "mean": abs(got.mean - float(heights.mean()))}  # fmt: skip
-    _rec(trec, "decode_vs_float_warp", {"tile": [t.z, t.x, t.y], "step": step, "abs_error": errs,
-                                        "decoded": [got.lo, got.hi, got.mean],
+    _rec(trec, "decode_vs_float_warp", {"tile": [t.z, t.x, t.y], "step": step, "max_pixel_error": pixel_err,
+                                        "abs_error": errs, "decoded": [got.lo, got.hi, got.mean],
                                         "float": [float(heights.min()), float(heights.max()), float(heights.mean())]},
-         ok=all(e <= step for e in errs.values()))  # fmt: skip
+         ok=pixel_err <= step and all(e <= step for e in errs.values()))  # fmt: skip
+    assert pixel_err <= step / 2 + 1e-6, pixel_err  # rounding to the nearest step
     assert all(e <= step for e in errs.values()), errs
 
 

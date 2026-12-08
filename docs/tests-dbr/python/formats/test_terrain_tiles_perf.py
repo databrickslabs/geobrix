@@ -25,7 +25,7 @@ RESULTS_DIR = os.environ.get("GBX_TERRAIN_RESULTS_DIR", BASE + "/results")
 
 MAX_Z = 10
 ROUNDS = 8
-DEMS = {"srtm_64px": BASE + "/dem/srtm_n40w074.tif", "synthetic_2048px": BASE + "/dem/dem2k.tif"}
+DEMS = ("srtm_64px", "synthetic_2048px")
 FORMS = {
     "xyzpyramid": "gbx_rst_xyzpyramid(tile, 0, {z})",
     "terrainpyramid": "gbx_rst_terrainpyramid(tile, 0, {z})",
@@ -50,6 +50,33 @@ def trec(request, gpq):
     emit("TERRAIN-RESULTS " + ", ".join(r.written))
 
 
+def _make_dem(path, width=2048, height=2048):
+    """The built DEM: smooth hills and a little noise, Float32, two degrees square (same as bench.terrain_timing)."""
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_bounds
+
+    xs, ys = np.meshgrid(np.linspace(0, 1, width), np.linspace(0, 1, height))
+    rng = np.random.default_rng(7)
+    heights = (700 + 450 * np.sin(9 * xs) * np.cos(7 * ys) + 250 * np.sin(31 * xs + 3 * ys) + rng.normal(0, 4, xs.shape)).astype("float32")
+    with rasterio.open(path, "w", driver="GTiff", width=width, height=height, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_bounds(-74.0, 40.0, -72.0, 42.0, width, height), tiled=True, blockxsize=256, blockysize=256) as dst:  # fmt: skip
+        dst.write(heights, 1)
+
+
+def _dem_path(gpq, name, tmp_path):
+    """The DEM on the session's Volume: the fixture, or the built one written to a local file and copied."""
+    import shutil
+
+    if name == "srtm_64px":
+        return gpq.fixtures + "/dem/srtm_n40w074.tif"
+    local = str(tmp_path / "dem2k.tif")
+    _make_dem(local)
+    os.makedirs(gpq.volume + "/dem", exist_ok=True)
+    shutil.copyfile(local, gpq.volume + "/dem/dem2k.tif")  # sequential copy to the FUSE mount
+    return gpq.volume + "/dem/dem2k.tif"
+
+
 def _run(spark, form):
     sql = f"SELECT t.z, t.x, t.y, t.bytes FROM dem, LATERAL {FORMS[form].format(z=MAX_Z)} t"
     t0 = time.time()
@@ -58,7 +85,7 @@ def _run(spark, form):
 
 
 @pytest.mark.parametrize("name", list(DEMS))
-def test_terrain_pyramid_against_xyz_pyramid(gpq, trec, name):
+def test_terrain_pyramid_against_xyz_pyramid(gpq, trec, name, tmp_path):
     from databricks.labs.gbx import register
 
     spark = gpq.spark
@@ -66,8 +93,7 @@ def test_terrain_pyramid_against_xyz_pyramid(gpq, trec, name):
     from databricks.labs.gbx.manager import register_sources
 
     register_sources(spark, only=["gtiff_gbx"])
-    assert os.path.exists(DEMS[name]), f"the DEM is not staged: {DEMS[name]}"
-    spark.read.format("gtiff_gbx").load(DEMS[name]).createOrReplaceTempView("dem")
+    spark.read.format("gtiff_gbx").load(_dem_path(gpq, name, tmp_path)).createOrReplaceTempView("dem")
     tiles = {}
     for form in FORMS:
         tiles[form] = spark.sql(

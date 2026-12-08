@@ -9,8 +9,14 @@ For each 256-pixel tile of a DEM the module times four steps on their own and th
 * ``floor``  -- a function that returns at once, called once per tile: the cost of the timing loop itself;
 * ``full``   -- ``terrain.render_terrain_tile``: warp, fill, encode and write in one call.
 
-It is the run behind the kernel share in the Rust register (section 7, "terrain encode") and the performance
-page. It runs in one process with no Spark and no cluster: a single-task local timing.
+It also times the imagery tile of the same DEM and tiles (``xyz.render_tile``, what ``gbx_rst_xyzpyramid`` renders):
+its warp (rio-tiler, with the 8-bit rescale), its image write (rio-tiler's GDAL writer) and the whole call. And it
+writes the same terrain tiles as PNG and as lossless WebP and reports the byte sizes.
+
+# RUST-REVISIT: per-pixel encode arithmetic (``terrain.encode``); this module measures its share of a tile.
+
+It runs in one process with no Spark and no cluster: a single-task local timing on a developer machine, so the figures
+are approximate.
 
 Usage::
 
@@ -99,6 +105,62 @@ def _time(fn: Callable[[], object], repeats: int) -> float:
     return statistics.median(runs)
 
 
+def _imagery_steps(ds, picked, fmt) -> Dict[str, Callable[[], object]]:
+    """The imagery tile of the same tiles, as ``xyz.render_tile`` renders it: warp, image write, and the whole call."""
+    from rio_tiler.io import Reader
+
+    from databricks.labs.gbx.pyrx.core import xyz
+
+    in_range = xyz._resolve_in_range(ds, "auto")
+    if in_range is xyz._NO_RESCALE:
+        in_range = None
+
+    def imagery_tile(z, x, y):
+        with Reader(None, dataset=ds) as cog:
+            img = cog.tile(
+                x,
+                y,
+                z,
+                tilesize=SIZE,
+                resampling_method="bilinear",
+                reproject_method="bilinear",
+            )
+            return img.post_process(in_range=in_range) if in_range is not None else img
+
+    images = [imagery_tile(z, x, y) for z, x, y in picked]
+
+    def imagery_warp():
+        for z, x, y in picked:
+            imagery_tile(z, x, y)
+
+    def imagery_image():
+        for img in images:
+            xyz._grey_as_rgb(img).render(img_format=fmt)
+
+    def imagery_full():
+        for z, x, y in picked:
+            xyz.render_tile(ds, z, x, y, fmt, SIZE, "bilinear")
+
+    return {
+        "imagery_warp": imagery_warp,
+        "imagery_image": imagery_image,
+        "imagery_full": imagery_full,
+    }
+
+
+def _sizes(encoded) -> Dict[str, object]:
+    """Bytes of the same terrain tiles written as PNG and as lossless WebP."""
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    png = [len(terrain.write_image(rgb, "PNG")) for rgb in encoded]
+    webp = [len(terrain.write_image(rgb, "WEBP")) for rgb in encoded]
+    return {
+        "png_bytes_per_tile": round(sum(png) / len(png)),
+        "webp_bytes_per_tile": round(sum(webp) / len(webp)),
+        "webp_over_png": round(sum(webp) / sum(png), 3),
+    }
+
+
 def measure(
     dem: str = "",
     tiles: int = 200,
@@ -150,16 +212,21 @@ def measure(
                         ds, z, x, y, encoding, fmt, SIZE, "bilinear", 0.0, 1.0
                     )
 
+            imagery = _imagery_steps(ds, picked, fmt)
+
             warp()  # one pass first: GDAL's block cache and the imports are warm for every step
             full()
+            imagery["imagery_full"]()
             steps = {
                 "warp": warp,
                 "encode": encode_only,
                 "image": image_only,
                 "floor": floor,
                 "full": full,
+                **imagery,
             }
             ms = {k: round(1000 * _time(f, repeats) / n, 6) for k, f in steps.items()}
+            sizes = _sizes(encoded)
     parts = ms["warp"] + ms["encode"] + ms["image"]
     share = {k: round(100 * ms[k] / parts, 1) for k in ("warp", "encode", "image")}
     return {
@@ -171,6 +238,8 @@ def measure(
         "ms_per_tile": ms,
         "share_of_parts_pct": share,
         "parts_over_full": round(parts / ms["full"], 3),
+        "terrain_over_imagery": round(ms["full"] / ms["imagery_full"], 3),
+        "sizes": sizes,
     }
 
 
@@ -202,6 +271,15 @@ def main(argv: List[str] = None) -> int:
         print(f"{k:<8}{ms[k]:>10.3f}{share[k]:>15.1f}%")
     print(f"{'floor':<8}{ms['floor']:>10.6f}")
     print(f"{'full':<8}{ms['full']:>10.3f}   (parts / full = {r['parts_over_full']})")
+    print(
+        f"imagery  warp {ms['imagery_warp']:.3f} ms, image {ms['imagery_image']:.3f} ms, whole {ms['imagery_full']:.3f} ms"
+        f"  (terrain whole / imagery whole = {r['terrain_over_imagery']})"
+    )
+    sz = r["sizes"]
+    print(
+        f"terrain tile bytes: PNG {sz['png_bytes_per_tile']}, lossless WebP {sz['webp_bytes_per_tile']} "
+        f"(WebP / PNG = {sz['webp_over_png']})"
+    )
     print("RESULT " + json.dumps(r))
     return 0
 

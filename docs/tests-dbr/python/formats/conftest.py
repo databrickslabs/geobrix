@@ -45,6 +45,7 @@ def gpq(spark_with_geobrix):
 def pytest_configure(config):
     config.addinivalue_line("markers", "smoke: the GeoParquet smoke subset for DBR 17.3 and Serverless environment 5")
     config.addinivalue_line("markers", "pipeline: creates a Lakeflow pipeline in the workspace; run on its own")
+    config.addinivalue_line("markers", "tiles: the tile-table doc examples and end-to-end suite")
 
 
 def _version(name: str) -> str:

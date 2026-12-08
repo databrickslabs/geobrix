@@ -14,6 +14,8 @@ import tile_tables_examples as ex  # noqa: E402
 from databricks.labs.gbx.tiles.errors import TileTableError  # noqa: E402
 from databricks.labs.gbx.tiles.functions import gbx_tiles_tilejson, gbx_tiles_write  # noqa: E402
 
+pytestmark = pytest.mark.tiles
+
 
 def _name(gpq, short):
     return f"{gpq.catalog}.{gpq.schema}.{short}"

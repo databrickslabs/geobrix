@@ -345,3 +345,109 @@ def test_slice_archive_metadata_describes_the_slice_not_the_table(spark, tmp_pat
     assert meta["bounds"][0] == pytest.approx(-180.0)
     assert meta["bounds"][2] == pytest.approx(0.0)
     spark.sql(f"DROP TABLE {t}")
+
+
+def _archive_metadata(path):
+    with open(path, "rb") as f:
+        return Reader(MmapSource(f)).metadata()
+
+
+@pytest.mark.parametrize("encoding", ["terrain-rgb", "terrarium"])
+@pytest.mark.parametrize("fmt", ["PNG", "WEBP"])
+def test_terrain_encoding_survives_table_pmtiles_table(
+    spark, tmp_path, terrain_tile, encoding, fmt
+):
+    tag = f"{encoding.replace('-', '')}_{fmt.lower()}"
+    a, b = f"default.tt_rt_enc_a_{tag}", f"default.tt_rt_enc_b_{tag}"
+    rows = [
+        (0, 0, 0, terrain_tile(encoding, fmt, 10.0)),
+        (1, 1, 0, terrain_tile(encoding, fmt, 250.0)),
+    ]
+    gbx_tiles_write(spark.createDataFrame(rows, SCHEMA), a, encoding=encoding)
+    path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "t.pmtiles"))
+    assert _archive_metadata(path)["encoding"] == encoding
+    gbx_tiles_from_pmtiles(spark, path, b)
+    assert _pairs(spark, a) == _pairs(spark, b)
+    assert table_properties(spark, b)["gbx.tiles.encoding"] == encoding
+    assert table_properties(spark, b)["gbx.tiles.tile_type"] == fmt.lower()
+    spark.sql(f"DROP TABLE {a}")
+    spark.sql(f"DROP TABLE {b}")
+
+
+def test_imagery_archive_has_no_encoding_key(spark, tmp_path):
+    a = "default.tt_rt_enc_img"
+    gbx_tiles_write(spark.createDataFrame([(0, 0, 0, PNG)], SCHEMA), a)
+    path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "i.pmtiles"))
+    assert "encoding" not in _archive_metadata(path)
+    spark.sql(f"DROP TABLE {a}")
+
+
+def test_from_pmtiles_encoding_disagreeing_with_the_archive_is_refused(
+    spark, tmp_path, terrain_tile
+):
+    a, b = "default.tt_rt_enc_dis_a", "default.tt_rt_enc_dis_b"
+    gbx_tiles_write(
+        spark.createDataFrame([(0, 0, 0, terrain_tile("terrarium"))], SCHEMA),
+        a,
+        encoding="terrarium",
+    )
+    path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "d.pmtiles"))
+    with pytest.raises(TileTableError, match="terrain-rgb") as err:
+        gbx_tiles_from_pmtiles(spark, path, b, encoding="terrain-rgb")
+    assert "Fix:" in str(err.value) and "terrarium" in str(err.value)
+    assert not spark.catalog.tableExists(b)
+    # the same value on both sides is fine
+    gbx_tiles_from_pmtiles(spark, path, b, encoding="terrarium")
+    assert table_properties(spark, b)["gbx.tiles.encoding"] == "terrarium"
+    spark.sql(f"DROP TABLE {a}")
+    spark.sql(f"DROP TABLE {b}")
+
+
+def test_from_pmtiles_takes_an_encoding_from_the_caller_when_the_archive_has_none(
+    spark, tmp_path, terrain_tile
+):
+    a, b = "default.tt_rt_enc_one_a", "default.tt_rt_enc_one_b"
+    gbx_tiles_write(
+        spark.createDataFrame([(0, 0, 0, terrain_tile("terrain-rgb"))], SCHEMA), a
+    )
+    path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "o.pmtiles"))
+    assert "encoding" not in _archive_metadata(path)
+    gbx_tiles_from_pmtiles(spark, path, b, encoding="terrain-rgb")
+    assert table_properties(spark, b)["gbx.tiles.encoding"] == "terrain-rgb"
+    spark.sql(f"DROP TABLE {a}")
+    spark.sql(f"DROP TABLE {b}")
+
+
+def test_from_pmtiles_refuses_an_encoding_it_does_not_know_unless_the_caller_gives_one(
+    spark, tmp_path, terrain_tile
+):
+    a, b = "default.tt_rt_enc_unk_a", "default.tt_rt_enc_unk_b"
+    gbx_tiles_write(
+        spark.createDataFrame([(0, 0, 0, terrain_tile("terrarium"))], SCHEMA),
+        a,
+        encoding="terrarium",
+    )
+    path = gbx_tiles_to_pmtiles(
+        spark,
+        a,
+        str(tmp_path / "u.pmtiles"),
+        metadata={"encoding": "mapbox", "name": "x"},
+    )
+    with pytest.raises(TileTableError, match="mapbox") as err:
+        gbx_tiles_from_pmtiles(spark, path, b)
+    assert "Fix:" in str(err.value) and not spark.catalog.tableExists(b)
+    gbx_tiles_from_pmtiles(spark, path, b, encoding="terrarium")
+    assert table_properties(spark, b)["gbx.tiles.encoding"] == "terrarium"
+    spark.sql(f"DROP TABLE {a}")
+    spark.sql(f"DROP TABLE {b}")
+
+
+def test_from_pmtiles_refuses_encoding_in_metadata(spark, tmp_path):
+    a = "default.tt_rt_enc_meta"
+    gbx_tiles_write(spark.createDataFrame([(0, 0, 0, PNG)], SCHEMA), a)
+    path = gbx_tiles_to_pmtiles(spark, a, str(tmp_path / "m.pmtiles"))
+    with pytest.raises(TileTableError, match="Fix: pass encoding="):
+        gbx_tiles_from_pmtiles(
+            spark, path, "default.tt_rt_enc_meta_b", metadata={"encoding": "terrarium"}
+        )
+    spark.sql(f"DROP TABLE {a}")

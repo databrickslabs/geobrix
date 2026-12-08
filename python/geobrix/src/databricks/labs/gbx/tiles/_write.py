@@ -427,7 +427,10 @@ def _check_key_shape(
 
 
 def _check_same_kind(
-    existing: Dict[str, Any], tile_type: str, compression: str
+    existing: Dict[str, Any],
+    tile_type: str,
+    compression: str,
+    encoding: Optional[str] = None,
 ) -> None:
     for opt, mine in (("tile_type", tile_type), ("tile_compression", compression)):
         theirs = existing[opt]
@@ -436,6 +439,16 @@ def _check_same_kind(
                 f"{opt} is '{mine}' but the table holds '{theirs}' tiles",
                 "write the same kind of tiles, or write to a new table",
             )
+    theirs = existing["encoding"]
+    if theirs != encoding:  # an absent encoding differs from a present one
+        raise _refuse(
+            f"encoding is {_shown(encoding)} but the table holds {_shown(theirs)} tiles",
+            "write the same kind of tiles (pass the table's encoding, or none for imagery), or write to a new table",
+        )
+
+
+def _shown(encoding: Optional[str]) -> str:
+    return f"'{encoding}'" if encoding is not None else "none (imagery)"
 
 
 def _kv(props: Dict[str, str]) -> str:
@@ -651,9 +664,10 @@ def write(df, table: str, opts: WriteOptions) -> str:
             bytes(r["tile"]) for r in staged.select("tile").limit(_SAMPLE).collect()
         ]
         tile_type, compression = _detect(sample, opts)
+        C.check_encoding_type(opts.encoding, tile_type)
         _check_uniform(rows, _sample_class(sample))
         if existing is not None:
-            _check_same_kind(existing, tile_type, compression)
+            _check_same_kind(existing, tile_type, compression, opts.encoding)
         try:
             final = (
                 _dedupe(spark, staged, keys, tile_type, merged_stage)
@@ -705,6 +719,7 @@ def _props(opts, cols, tile_type, compression, ext) -> Dict[str, str]:
         metadata=opts.metadata,
         time_col=cols.time,
         tileset_col=cols.tileset,
+        encoding=opts.encoding,
     )
 
 

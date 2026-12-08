@@ -26,3 +26,17 @@ def spark_delta(tmp_path_factory):
 def spark(spark_delta):
     """The same session as ``spark_delta``."""
     return spark_delta
+
+
+@pytest.fixture(scope="package")
+def terrain_tile():
+    """``terrain_tile(encoding, fmt="PNG", height=100.0)``: the bytes of a small terrain image (a plain PNG or WebP)."""
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core.terrain import encode, write_image
+
+    def make(encoding, fmt="PNG", height=100.0):
+        rgb, _ = encode(np.full((4, 4), float(height)), encoding)
+        return write_image(rgb, fmt)
+
+    return make

@@ -28,6 +28,13 @@ VERSION = "1"
 TILE_TYPES = ("mvt", "png", "jpeg", "webp", "avif")
 COMPRESSIONS = ("none", "gzip", "brotli", "zstd")
 PAYLOAD_NAMES = ("tile", "bytes", "data", "payload")
+#: Terrain encodings of a PNG / WebP tile table, and the client value of each in TileJSON. A local copy of
+#: ``pyrx.core.terrain.ENCODINGS`` / ``TILEJSON_ENCODING`` (that module imports rasterio and morecantile, and this one
+#: stays light); ``test_encodings_match_the_terrain_kernel`` holds the two equal.
+ENCODINGS = ("terrain-rgb", "terrarium")
+TILEJSON_ENCODING = {"terrain-rgb": "mapbox", "terrarium": "terrarium"}
+#: Tile types that can hold an encoded image: a lossy or vector payload cannot carry packed values.
+ENCODING_TILE_TYPES = ("png", "webp")
 MODES = ("overwrite", "append", "merge")
 
 #: Output column names the writer owns; time / tileset columns may not reuse them.
@@ -46,6 +53,7 @@ _OWN_KEYS = (
     "center",
     "time_col",
     "tileset_col",
+    "encoding",
 )
 
 
@@ -62,6 +70,11 @@ def _one_of(name: str, value: str, allowed: Tuple[str, ...]) -> None:
 
 def _check_metadata_keys(metadata: Mapping[str, Any]) -> None:
     for key in metadata:
+        if key == "encoding":
+            raise _refuse(
+                "metadata key 'encoding' is reserved for the tile-table contract",
+                "pass encoding= to gbx_tiles_write instead of putting it in metadata",
+            )
         if key in _OWN_KEYS:
             raise _refuse(
                 f"metadata key '{key}' is reserved for the tile-table contract",
@@ -80,15 +93,27 @@ class WriteOptions:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     tileset_col: Optional[str] = None
     payload_col: Optional[str] = None
+    encoding: Optional[str] = None
 
     def validate(self) -> "WriteOptions":
         _one_of("mode", self.mode, MODES)
+        if self.encoding is not None:
+            _one_of("encoding", self.encoding, ENCODINGS)
         if self.tile_type is not None:
             _one_of("tile_type", self.tile_type, TILE_TYPES)
         if self.tile_compression is not None:
             _one_of("tile_compression", self.tile_compression, COMPRESSIONS)
         _check_metadata_keys(self.metadata)
         return self
+
+
+def check_encoding_type(encoding: Optional[str], tile_type: str) -> None:
+    """Refuse an ``encoding`` on a payload that is not PNG or WebP (``tile_type`` is the sniffed or given type)."""
+    if encoding is not None and tile_type not in ENCODING_TILE_TYPES:
+        raise _refuse(
+            f"encoding '{encoding}' needs png or webp tiles, but the payloads are {tile_type}",
+            "write terrain tiles as lossless PNG or WebP, or leave encoding unset",
+        )
 
 
 @dataclass(frozen=True)
@@ -243,6 +268,7 @@ def properties(
     metadata: Mapping[str, Any],
     time_col: Optional[str],
     tileset_col: Optional[str],
+    encoding: Optional[str] = None,
 ) -> Dict[str, str]:
     """The table properties of a tile table; every value is a string."""
     _check_metadata_keys(metadata)
@@ -263,6 +289,9 @@ def properties(
         out[PROP + "time_col"] = time_col
     if tileset_col is not None:
         out[PROP + "tileset_col"] = tileset_col
+    if encoding is not None:
+        _one_of("encoding", encoding, ENCODINGS)
+        out[PROP + "encoding"] = encoding
     for key, value in metadata.items():
         out[PROP + key] = _dump_metadata(key, value)
     return out
@@ -323,6 +352,13 @@ def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
             raise bad(name, ValueError("not a JSON list"))
         return out
 
+    encoding = get("encoding")
+    if encoding is not None and encoding not in ENCODINGS:
+        raise _refuse(
+            f"the table property {PROP}encoding is '{encoding}', which this GeoBrix does not know "
+            f"(it knows {', '.join(ENCODINGS)})",
+            "rewrite the tile table with gbx_tiles_write, or upgrade GeoBrix",
+        )
     metadata: Dict[str, Any] = {}
     for key, value in props.items():
         if key.startswith(PROP) and key[len(PROP) :] not in _OWN_KEYS:
@@ -338,6 +374,7 @@ def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
         "center": arr("center"),
         "time_col": get("time_col"),
         "tileset_col": get("tileset_col"),
+        "encoding": encoding,
         "metadata": metadata,
     }
 
@@ -361,6 +398,8 @@ def tilejson(props: Mapping[str, str], tiles_url: Optional[str]) -> Dict[str, An
         doc["bounds"] = [float(b) for b in info["bounds"]]
     if info["center"] is not None:
         doc["center"] = info["center"]
+    if info["encoding"] is not None:
+        doc["encoding"] = TILEJSON_ENCODING[info["encoding"]]
     if info["tile_type"] == "mvt" and "vector_layers" in meta:
         doc["vector_layers"] = meta["vector_layers"]
     return doc

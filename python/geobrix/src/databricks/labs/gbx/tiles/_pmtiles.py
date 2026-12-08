@@ -71,6 +71,8 @@ def _default_metadata(
 ) -> Dict[str, Any]:
     """The archive metadata read from the table; ``extent`` (a slice's own zoom range and bounds) wins over the table's."""
     meta: Dict[str, Any] = dict(info["metadata"])
+    if info["encoding"] is not None:
+        meta["encoding"] = info["encoding"]
     for key in ("minzoom", "maxzoom", "bounds", "center"):
         value = (extent or {}).get(key, info[key])
         if value is not None:
@@ -168,6 +170,31 @@ def _key_literals(write_options: Dict[str, Any], time: Any, tileset: Any):
     return out
 
 
+def _archive_encoding(meta: Dict[str, Any], explicit: Optional[str]) -> Optional[str]:
+    """The terrain encoding to load an archive with: the archive's, the caller's, or both when they agree.
+
+    A caller's value that differs from the archive's is refused. A value in the archive that GeoBrix does not know is
+    refused unless the caller names the encoding.
+    """
+    archive = meta.get("encoding")
+    if archive is None:
+        return explicit
+    if archive not in C.ENCODINGS:
+        if explicit is not None:
+            return explicit
+        raise _refuse(
+            f"the archive's metadata has encoding '{archive}', which GeoBrix does not know "
+            f"(it knows {', '.join(C.ENCODINGS)})",
+            "pass encoding= to name the encoding of the tiles",
+        )
+    if explicit is not None and explicit != archive:
+        raise _refuse(
+            f"encoding='{explicit}' contradicts the archive, whose metadata says '{archive}'",
+            f"pass encoding='{archive}' or leave it unset",
+        )
+    return archive
+
+
 def from_pmtiles(
     spark,
     path: str,
@@ -205,6 +232,7 @@ def from_pmtiles(
             f"{path} is not a PMTiles archive ({type(exc).__name__}: {exc})",
             "pass one .pmtiles file written by a PMTiles writer",
         ) from exc
+    encoding = _archive_encoding(meta, write_options.get("encoding"))
     kwargs: Dict[str, Any] = {
         "tile_type": _enum_name(header.get("tile_type"), C.TILE_TYPES),
         "tile_compression": _enum_name(header.get("tile_compression"), C.COMPRESSIONS),
@@ -215,6 +243,8 @@ def from_pmtiles(
     caller_meta = write_options.pop("metadata", None) or {}
     kwargs.update(write_options)
     kwargs["metadata"] = {**kwargs["metadata"], **dict(caller_meta)}
+    if encoding is not None:
+        kwargs["encoding"] = encoding
 
     _register_writer(spark)
     frame = (

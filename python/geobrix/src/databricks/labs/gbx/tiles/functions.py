@@ -60,11 +60,13 @@ def gbx_tiles_write(
     metadata: Optional[Mapping[str, Any]] = None,
     tileset_col: Optional[str] = None,
     payload_col: Optional[str] = None,
+    encoding: Optional[str] = None,
 ) -> str:
     """Write a frame of ``z, x, y`` and tile bytes to a Delta tile table; returns ``table``.
 
     The table has the columns ``[tileset] [time] tile_id, z, x, y, tile``, is clustered on the key columns, and carries
-    its description in ``gbx.tiles.*`` table properties (read them back with :func:`gbx_tiles_tilejson`).
+    its description in ``gbx.tiles.*`` table properties (read them back with :func:`gbx_tiles_tilejson`; for elevation
+    tiles that includes the ``encoding`` a map client needs).
 
     Args:
         df: Frame with integral ``z``, ``x``, ``y`` columns and one BINARY payload column (``tile``, ``bytes``,
@@ -79,6 +81,11 @@ def gbx_tiles_write(
         metadata: Extra TileJSON-style metadata (``name``, ``description``, ``attribution``, ``vector_layers``).
         tileset_col: Optional column that is part of the tile key (one tile set per value).
         payload_col: The BINARY column that holds the tile bytes, when it is not named as above.
+        encoding: ``terrain-rgb`` or ``terrarium`` for a table of elevation tiles (as ``gbx_rst_terrainpyramid`` returns),
+            else unset. It is stored as the ``gbx.tiles.encoding`` property, shown in the TileJSON as ``mapbox`` or
+            ``terrarium`` and carried into PMTiles archives. Only PNG and WebP tiles take it, and ``metadata`` may not
+            hold an ``encoding`` key. ``append`` and ``merge`` refuse an encoding that differs from the table's (none
+            differs from any); ``overwrite`` replaces it, or removes it when unset.
 
     The frame is evaluated once, into a scratch table next to the target that is dropped when the call ends (a stage
     a killed job left behind is dropped by the next write after 24 hours). Duplicate tiles of one key are merged for MVT
@@ -103,6 +110,7 @@ def gbx_tiles_write(
         metadata=dict(metadata or {}),
         tileset_col=tileset_col,
         payload_col=payload_col,
+        encoding=encoding,
     )
     return _write.write(df, table, opts)
 
@@ -116,6 +124,9 @@ def gbx_tiles_tilejson(
         spark: The session.
         table: A table written by :func:`gbx_tiles_write`.
         tiles_url: The tile URL template (``https://host/{z}/{x}/{y}.png``) to put in ``tiles``.
+
+    A table of elevation tiles adds ``"encoding": "mapbox"`` (Terrain-RGB) or ``"terrarium"``, the values of the
+    ``raster-dem`` source in MapLibre and Mapbox; any other table has no ``encoding`` key.
     """
     from databricks.labs.gbx.tiles import _contract, _write
 
@@ -144,8 +155,8 @@ def gbx_tiles_to_pmtiles(
         tileset: The value of the tileset column to export; required when the table has one.
         **options: ``pmtiles_gbx`` writer options (``fileName``, ``tileType``, ``tileCompression``, ``metadata`` as a
             JSON string or a dict). They win over the defaults read from the table: its tile type, compression and
-            metadata (name, description, attribution, ``vector_layers``, zoom range, bounds, centre). ``shardZoom`` is
-            always 0: one archive.
+            metadata (name, description, attribution, ``vector_layers``, zoom range, bounds, centre, and the ``encoding``
+            of an elevation table). ``shardZoom`` is always 0: one archive.
 
     Tiles are written in tile-id order. The archive is written on the driver's file system (a UC Volume is FUSE-mounted
     on a cluster), so ``path`` must be a local or ``/Volumes`` path.
@@ -177,8 +188,9 @@ def gbx_tiles_from_pmtiles(
             the archive into a time-keyed table, as :func:`gbx_tiles_to_pmtiles` exports one.
         tileset: The value of the tileset key for this archive; give it with ``tileset_col=``.
         **write_options: Keyword arguments of :func:`gbx_tiles_write` (``mode``, ``time_col``, ``tileset_col``,
-            ``tile_type``, ``tile_compression``, ``metadata``, ...). They win over what the archive says; a ``metadata``
-            dict is merged over the archive's. ``time_col`` needs ``time=`` and ``tileset_col`` needs ``tileset=``.
+            ``tile_type``, ``tile_compression``, ``metadata``, ``encoding``, ...). They win over what the archive says
+            (except ``encoding``, which is refused when it differs from the archive's); a ``metadata`` dict is merged
+            over the archive's. ``time_col`` needs ``time=`` and ``tileset_col`` needs ``tileset=``.
 
     To fill a time-keyed table from several archives, call this once per archive with ``mode="merge"`` (or
     ``"append"``) and that archive's ``time=``.
@@ -186,7 +198,9 @@ def gbx_tiles_from_pmtiles(
     The archive's header gives the tile type and compression, and its metadata JSON (name, description, attribution,
     ``vector_layers``, ...) becomes the table's metadata. The zoom range and bounds are recomputed from the tiles.
     Non-string archive metadata values other than ``vector_layers`` are stored as text (their JSON), and an archive key
-    the contract owns (for example ``version``) is not carried over.
+    the contract owns (for example ``version``) is not carried over. The archive's ``encoding`` (``terrain-rgb`` or
+    ``terrarium``) becomes the table's; an ``encoding=`` that disagrees with it is refused, and one given on one side
+    only is used.
     """
     from databricks.labs.gbx.tiles import _pmtiles
 

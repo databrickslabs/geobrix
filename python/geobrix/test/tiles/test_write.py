@@ -718,3 +718,173 @@ def test_documented_lookup_pushes_the_id_filter_and_the_function_form_does_not(
     bad_plan = _plan(bad)
     assert "EvalPython" in bad_plan and f"EqualTo(tile_id,{want})" not in bad_plan
     spark_delta.sql(f"DROP TABLE {t}")
+
+
+def _png_table(spark, t, rows=None, **kw):
+    return gbx_tiles_write(_frame(spark, rows or [(0, 0, 0, PNG)]), t, **kw)
+
+
+def _props(spark, t):
+    return table_properties(spark, t)
+
+
+@pytest.mark.parametrize(
+    "encoding,client", [("terrain-rgb", "mapbox"), ("terrarium", "terrarium")]
+)
+@pytest.mark.parametrize("fmt", ["PNG", "WEBP"])
+def test_encoding_is_recorded_and_reaches_tilejson(
+    spark_delta, terrain_tile, encoding, client, fmt
+):
+    t = f"default.tt_enc_{encoding.replace('-', '')}_{fmt.lower()}"
+    rows = [
+        (0, 0, 0, terrain_tile(encoding, fmt)),
+        (1, 0, 0, terrain_tile(encoding, fmt, 5.0)),
+    ]
+    gbx_tiles_write(_frame(spark_delta, rows), t, encoding=encoding)
+    props = _props(spark_delta, t)
+    assert props["gbx.tiles.encoding"] == encoding
+    assert props["gbx.tiles.tile_type"] == fmt.lower()
+    assert gbx_tiles_tilejson(spark_delta, t)["encoding"] == client
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_imagery_table_has_no_encoding(spark_delta):
+    t = "default.tt_enc_none"
+    _png_table(spark_delta, t)
+    assert "gbx.tiles.encoding" not in _props(spark_delta, t)
+    assert "encoding" not in gbx_tiles_tilejson(spark_delta, t)
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+@pytest.mark.parametrize(
+    "payload,label",
+    [
+        (lambda: _mvt("pts", 1), "mvt"),
+        (lambda: b"\xff\xd8\xff\xe0" + bytes(32), "jpeg"),
+    ],
+)
+def test_encoding_with_a_non_png_webp_payload_refused(spark_delta, payload, label):
+    t = f"default.tt_enc_bad_{label}"
+    with pytest.raises(TileTableError, match=label) as err:
+        gbx_tiles_write(
+            _frame(spark_delta, [(0, 0, 0, payload())]), t, encoding="terrarium"
+        )
+    assert "Fix:" in str(err.value) and "png or webp" in str(err.value)
+    assert not spark_delta.catalog.tableExists(t)
+
+
+def test_unknown_encoding_refused_before_any_write(spark_delta):
+    t = "default.tt_enc_unknown"
+    with pytest.raises(TileTableError, match="'dem'") as err:
+        gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t, encoding="dem")
+    assert "Fix:" in str(err.value) and not spark_delta.catalog.tableExists(t)
+
+
+def test_encoding_inside_metadata_refused(spark_delta):
+    with pytest.raises(TileTableError, match="Fix: pass encoding="):
+        gbx_tiles_write(
+            _frame(spark_delta, [(0, 0, 0, PNG)]),
+            "default.tt_enc_meta",
+            metadata={"encoding": "terrarium"},
+        )
+    assert not spark_delta.catalog.tableExists("default.tt_enc_meta")
+
+
+@pytest.mark.parametrize("mode", ["append", "merge"])
+def test_a_different_encoding_is_refused(spark_delta, terrain_tile, mode):
+    t = f"default.tt_enc_diff_{mode}"
+    gbx_tiles_write(
+        _frame(spark_delta, [(0, 0, 0, terrain_tile("terrain-rgb"))]),
+        t,
+        encoding="terrain-rgb",
+    )
+    with pytest.raises(TileTableError, match="encoding") as err:
+        gbx_tiles_write(
+            _frame(spark_delta, [(1, 0, 0, terrain_tile("terrarium"))]),
+            t,
+            mode=mode,
+            encoding="terrarium",
+        )
+    assert "Fix:" in str(err.value)
+    assert spark_delta.table(t).count() == 1
+    assert _props(spark_delta, t)["gbx.tiles.encoding"] == "terrain-rgb"
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+@pytest.mark.parametrize("mode", ["append", "merge"])
+def test_append_encoding_absent_vs_present_refused(spark_delta, terrain_tile, mode):
+    # imagery first, then terrain of the same PNG type
+    a = f"default.tt_enc_abs_a_{mode}"
+    _png_table(spark_delta, a)
+    with pytest.raises(TileTableError, match="encoding") as err:
+        gbx_tiles_write(
+            _frame(spark_delta, [(1, 0, 0, terrain_tile("terrarium"))]),
+            a,
+            mode=mode,
+            encoding="terrarium",
+        )
+    assert "Fix:" in str(err.value) and spark_delta.table(a).count() == 1
+    assert "gbx.tiles.encoding" not in _props(spark_delta, a)
+    spark_delta.sql(f"DROP TABLE {a}")
+    # terrain first, then imagery
+    b = f"default.tt_enc_abs_b_{mode}"
+    gbx_tiles_write(
+        _frame(spark_delta, [(0, 0, 0, terrain_tile("terrarium"))]),
+        b,
+        encoding="terrarium",
+    )
+    with pytest.raises(TileTableError, match="encoding") as err:
+        gbx_tiles_write(_frame(spark_delta, [(1, 0, 0, PNG)]), b, mode=mode)
+    assert "Fix:" in str(err.value) and spark_delta.table(b).count() == 1
+    assert _props(spark_delta, b)["gbx.tiles.encoding"] == "terrarium"
+    spark_delta.sql(f"DROP TABLE {b}")
+
+
+@pytest.mark.parametrize("mode", ["append", "merge"])
+def test_the_same_encoding_appends_and_merges(spark_delta, terrain_tile, mode):
+    t = f"default.tt_enc_same_{mode}"
+    gbx_tiles_write(
+        _frame(spark_delta, [(0, 0, 0, terrain_tile("terrarium"))]),
+        t,
+        encoding="terrarium",
+    )
+    gbx_tiles_write(
+        _frame(spark_delta, [(1, 0, 0, terrain_tile("terrarium", "PNG", 9.0))]),
+        t,
+        mode=mode,
+        encoding="terrarium",
+    )
+    assert spark_delta.table(t).count() == 2
+    assert _props(spark_delta, t)["gbx.tiles.encoding"] == "terrarium"
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_overwrite_replaces_the_encoding_and_removes_it(spark_delta, terrain_tile):
+    t = "default.tt_enc_ow"
+    gbx_tiles_write(
+        _frame(spark_delta, [(0, 0, 0, terrain_tile("terrain-rgb"))]),
+        t,
+        encoding="terrain-rgb",
+    )
+    v0 = max(v for v, _, _ in _history(spark_delta, t))
+    gbx_tiles_write(
+        _frame(spark_delta, [(0, 0, 0, terrain_tile("terrarium"))]),
+        t,
+        encoding="terrarium",
+    )
+    ops = [op for v, op, _ in _history(spark_delta, t) if v > v0]
+    assert not any(op.startswith(("CREATE", "REPLACE")) for op in ops), ops
+    assert _props(spark_delta, t)["gbx.tiles.encoding"] == "terrarium"
+    # a same-shape overwrite with no encoding unsets the property (the UNSET path)
+    gbx_tiles_write(_frame(spark_delta, [(0, 0, 0, PNG)]), t)
+    assert "gbx.tiles.encoding" not in _props(spark_delta, t)
+    assert "encoding" not in gbx_tiles_tilejson(spark_delta, t)
+    # and a key-shape change (CREATE OR REPLACE) carries the new encoding
+    gbx_tiles_write(
+        spark_delta.createDataFrame([("d", 0, 0, 0, terrain_tile("terrain-rgb"))], DAY),
+        t,
+        time_col="day",
+        encoding="terrain-rgb",
+    )
+    assert _props(spark_delta, t)["gbx.tiles.encoding"] == "terrain-rgb"
+    spark_delta.sql(f"DROP TABLE {t}")

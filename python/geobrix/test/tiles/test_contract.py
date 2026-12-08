@@ -340,3 +340,88 @@ def test_read_properties_refuses_malformed_numbers_and_arrays(key, value):
     with pytest.raises(TileTableError, match=key) as err:
         C.read_properties(props)
     assert "Fix:" in str(err.value) and "gbx_tiles_write" in str(err.value)
+
+
+def _terrain_props(encoding, tile_type="png"):
+    return C.properties(
+        tile_type=tile_type,
+        tile_compression="none",
+        minzoom=0,
+        maxzoom=3,
+        bounds=(0.0, 0.0, 10.0, 10.0),
+        center=None,
+        metadata={},
+        time_col=None,
+        tileset_col=None,
+        encoding=encoding,
+    )
+
+
+def test_encodings_match_the_terrain_kernel():
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    assert C.ENCODINGS == terrain.ENCODINGS
+    assert C.TILEJSON_ENCODING == terrain.TILEJSON_ENCODING
+
+
+@pytest.mark.parametrize(
+    "encoding,client",
+    [("terrain-rgb", "mapbox"), ("terrarium", "terrarium")],
+)
+def test_encoding_property_round_trips_and_reaches_tilejson(encoding, client):
+    props = _terrain_props(encoding)
+    assert props["gbx.tiles.encoding"] == encoding
+    back = C.read_properties(props)
+    assert back["encoding"] == encoding and "encoding" not in back["metadata"]
+    assert C.tilejson(props, None)["encoding"] == client
+
+
+def test_no_encoding_means_no_property_and_no_tilejson_key():
+    props = _terrain_props(None)
+    assert "gbx.tiles.encoding" not in props
+    assert C.read_properties(props)["encoding"] is None
+    assert "encoding" not in C.tilejson(props, None)
+
+
+def test_read_properties_refuses_an_unknown_stored_encoding():
+    props = _terrain_props("terrain-rgb")
+    props["gbx.tiles.encoding"] = "mapbox"
+    with pytest.raises(TileTableError, match="encoding") as err:
+        C.read_properties(props)
+    assert "Fix:" in str(err.value)
+
+
+def test_options_refuse_an_unknown_encoding_and_an_encoding_in_metadata():
+    with pytest.raises(TileTableError, match="'dem'") as err:
+        C.WriteOptions(encoding="dem").validate()
+    assert "terrain-rgb" in str(err.value) and "Fix:" in str(err.value)
+    with pytest.raises(TileTableError, match="Fix: pass encoding=") as err:
+        C.WriteOptions(metadata={"encoding": "terrarium"}).validate()
+    assert "metadata key 'encoding'" in str(err.value)
+    with pytest.raises(TileTableError, match="Fix: pass encoding="):
+        C.properties(
+            tile_type="png",
+            tile_compression=None,
+            minzoom=0,
+            maxzoom=0,
+            bounds=(0, 0, 1, 1),
+            center=None,
+            metadata={"encoding": "x"},
+            time_col=None,
+            tileset_col=None,
+        )
+    C.WriteOptions(encoding="terrarium").validate()
+
+
+@pytest.mark.parametrize("tile_type", ["mvt", "jpeg", "avif"])
+def test_encoding_needs_a_png_or_webp_payload(tile_type):
+    with pytest.raises(TileTableError, match=tile_type) as err:
+        C.check_encoding_type("terrain-rgb", tile_type)
+    assert "Fix:" in str(err.value) and "png or webp" in str(err.value)
+
+
+def test_encoding_with_png_webp_or_no_encoding_passes_the_type_check():
+    for t in ("png", "webp"):
+        C.check_encoding_type("terrarium", t)
+    for t in C.TILE_TYPES:
+        C.check_encoding_type(None, t)

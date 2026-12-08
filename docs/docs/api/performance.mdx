@@ -126,7 +126,7 @@ A later pass timed every other JVM form at 1x and 4x rows on the same cluster, w
 | `gbx_rst_tilexyz` | 1.71 / 4.75 | 2.14 / 5.80 | 1.25x / 1.22x |
 
 A virtual, NULL or error tile goes to the Python form, which returns a transparent image for it.
-The two forms were timed before 0.6.1, when the Python warp was nearest-neighbour whatever the `resampling` word, so this ratio does not yet reflect the resampling change.
+These figures were measured before 0.6.1, when the Python warp was nearest-neighbour.
 
 The same pass found nine JVM forms under the line, so the JAR no longer holds them. A later pass found five more: `gbx_rst_band`, `gbx_rst_setsrid`, `gbx_rst_setcrs`, `gbx_rst_getsubdataset` and `gbx_rst_tri`. A pass against the Arrow Python form found 19 raster accessors under the line. See [Which functions run where](../release-notes/0-6/changes.mdx#jar-levels).
 

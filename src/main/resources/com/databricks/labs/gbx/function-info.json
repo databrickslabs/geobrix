@@ -1619,6 +1619,36 @@
       ],
       "since": "0.2.0"
     },
+    "gbx_rst_terraindecode": {
+      "examples": "Examples:\n      > SELECT t.z, t.x, t.y, gbx_rst_terraindecode(t.bytes, t.z, t.x, t.y) AS heights FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 13, 13) t;",
+      "usage_args": "bytes, z, x, y, [encoding]",
+      "description": "Decode a terrain image into a tile of heights on the grid of its web tile.",
+      "surfaces": [
+        "session",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
+    "gbx_rst_terrainpyramid": {
+      "examples": "Examples:\n      > SELECT path, t.z, t.x, t.y, t.bytes AS terrain_png FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 12, 13, 'terrarium') t;",
+      "usage_args": "tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale]",
+      "description": "Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images.",
+      "surfaces": [
+        "session",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
+    "gbx_rst_terrainxyz": {
+      "examples": "Examples:\n      > SELECT path, gbx_rst_terrainxyz(tile, 13, 2389, 3081) AS terrain_png FROM dem_rasters;",
+      "usage_args": "tile, z, x, y, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale]",
+      "description": "Render one web-mercator XYZ tile of a DEM as a terrain image: each pixel's height packed into its three colour bytes.",
+      "surfaces": [
+        "session",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
     "gbx_rst_threshold": {
       "examples": "Examples:\n      > SELECT gbx_rst_threshold(tile, '>', 100.0) AS mask FROM rasters;",
       "usage_args": "tile, [op], [value]",

@@ -78,7 +78,7 @@ from databricks.labs.gbx.pyrx.core import edit, features, focal, gridagg, h3fit
 from databricks.labs.gbx.pyrx.core import land_cover as land_cover_core
 from databricks.labs.gbx.pyrx.core import open_tile as ot
 from databricks.labs.gbx.pyrx.core import ops as ops_core
-from databricks.labs.gbx.pyrx.core import stretch
+from databricks.labs.gbx.pyrx.core import stretch, terrain
 from databricks.labs.gbx.pyrx.core import tessellate as tessellate_core
 from databricks.labs.gbx.pyrx.core import tiling
 from databricks.labs.gbx.pyrx.core import tin as tin_core
@@ -3957,6 +3957,133 @@ class _RstXyzPyramidUDTF:
                     yield (z, x, y, b)
         except _UnreadableTile:
             return
+
+
+# --- Tier 1h (terrain): DEM web tiles as heights in the colour bytes ---------
+# Unlike rst_tilexyz, a NULL, an error or an unreadable tile, a tile outside the raster and a z, x or y outside the
+# tile grid are NULL (no row in a pyramid), never a transparent image: a filled image would be served as a real 0 m
+# surface. A bad argument raises, also for such a tile.
+_TERRAIN_UNREADABLE_WARNED = (
+    set()
+)  # the functions that have warned in this Python worker process
+
+
+def _terrain_in_grid(z, x, y) -> bool:
+    """True when (z, x, y) names a tile of the web-mercator grid, at a zoom the tiling functions allow."""
+    z, x, y = int(z), int(x), int(y)
+    return 0 <= z <= xyz.MAX_ZOOM and 0 <= x < 2**z and 0 <= y < 2**z
+
+
+def _warn_terrain_unreadable(fn, exc) -> None:
+    """One warning per Python worker process (not per row) that a tile could not be read and gave NULL."""
+    if fn in _TERRAIN_UNREADABLE_WARNED:
+        return
+    _TERRAIN_UNREADABLE_WARNED.add(fn)
+    warnings.warn(
+        f"{fn}: a tile could not be read and gives NULL, not an image: {exc}. "
+        "Fix: check the tile with gbx_rst_isvalid or read its source again.",
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+@_tile_udf(returns=BinaryType())
+def _terrainxyz_udf(
+    tile,
+    z,
+    x,
+    y,
+    encoding="terrain-rgb",
+    format="PNG",
+    size=256,
+    resampling="bilinear",
+    nodata_height=0.0,
+    vertical_scale=1.0,
+):
+    if z is None or x is None or y is None:
+        return None
+    enc, fmt, sz, resamp, nodata, scale = terrain.terrain_args(
+        encoding, format, size, resampling, nodata_height, vertical_scale
+    )
+    if not _terrain_in_grid(z, x, y) or _tile_is_empty(tile):
+        return None
+    from databricks.labs.gbx.pyrx import _env
+
+    _env.configure_gdal_env()
+    try:
+        with _open_op(tile) as ds:
+            data, clamped = terrain.render_terrain_tile(
+                ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale
+            )
+    except _UnreadableTile as exc:
+        _warn_terrain_unreadable("gbx_rst_terrainxyz", exc)
+        return None
+    if clamped:
+        warnings.warn(
+            f"gbx_rst_terrainxyz: {clamped} pixels were outside the {enc} height range "
+            f"{terrain.RANGE[enc][0]} to {terrain.RANGE[enc][1]} m and were clamped. "
+            "Fix: use the other encoding or a smaller vertical_scale",
+            UserWarning,
+            stacklevel=2,
+        )
+    return data
+
+
+@_tile_udtf(returnType=_XYZPYRAMID_ROW_SCHEMA)
+class _RstTerrainPyramidUDTF:
+    """Streaming UDTF: yield one (z, x, y, bytes) row per intersecting XYZ tile that holds a height.
+
+    Uses ``terrain.iter_terrain_pyramid`` (a lazy generator over the zoom range): the pyramid is never buffered, the
+    zoom-range and tile-count guards fire before any tile is rendered, and an empty tile is no row.
+    """
+
+    def eval(
+        self,
+        tile,
+        min_z,
+        max_z,
+        encoding=None,
+        format=None,
+        size=None,
+        resampling=None,
+        nodata_height=None,
+        vertical_scale=None,
+    ):
+        # None is the default of each optional argument. A NULL zoom, a NULL tile, an error tile and a tile that
+        # cannot be read have no tiles to render: no rows. A bad argument raises, also for such a tile.
+        args = terrain.terrain_args(
+            encoding, format, size, resampling, nodata_height, vertical_scale
+        )
+        if min_z is None or max_z is None:
+            return
+        xyz._validate_zoom_range(min_z, max_z, fn="gbx_rst_terrainpyramid", fix=True)
+        if _tile_is_empty(tile):
+            return
+        from databricks.labs.gbx.pyrx import _env
+
+        _env.configure_gdal_env()
+        try:
+            with _open_op(tile) as ds:
+                for z, x, y, b in terrain.iter_terrain_pyramid(
+                    ds, int(min_z), int(max_z), *args
+                ):
+                    yield (z, x, y, b)
+        except _UnreadableTile as exc:
+            _warn_terrain_unreadable("gbx_rst_terrainpyramid", exc)
+
+
+@_tile_udf(tiles=())
+def _terraindecode_udf(bytes, z, x, y, encoding="terrain-rgb"):  # noqa: A002
+    enc = terrain.terrain_args(encoding, None, None, None, None, None)[0]
+    if bytes is None or z is None or x is None or y is None:
+        return None
+    if not _terrain_in_grid(z, x, y):
+        return None
+    from databricks.labs.gbx.pyrx import _env
+
+    _env.configure_gdal_env()
+    raster = terrain.decode_to_gtiff(bytes, int(z), int(x), int(y), enc)
+    return None if raster is None else _serde.build_tile(raster, "GTiff", 0)
 
 
 # --- Tier 1i: raster->grid aggregation UDTFs (h3 + quadbin) -----------------

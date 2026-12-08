@@ -57,6 +57,7 @@ _FAMILIES = {
             "rst_worldtorastercoordx",
             "rst_worldtorastercoordy",
             "rst_tilexyz",
+            "rst_terrainxyz",
         },
         dict(modes=PURE, fingerprint=False),
     ),
@@ -88,7 +89,10 @@ _FAMILIES = {
         dict(modes=BOTH, fingerprint=True),
     ),
     "tile_out_timing_only": ({"rst_threshold"}, dict(modes=BOTH, fingerprint=False)),
-    "tile_out_pure": ({"rst_resample_to_res"}, dict(modes=PURE, fingerprint=False)),
+    "tile_out_pure": (
+        {"rst_resample_to_res", "rst_terraindecode"},
+        dict(modes=PURE, fingerprint=False),
+    ),
     "complex_arg_compared": (
         {
             "rst_evi",
@@ -129,7 +133,7 @@ _FAMILIES = {
         dict(modes=BOTH, fingerprint=True, input_kind="tile"),
     ),
     "tiling_timing_only": (
-        {"rst_xyzpyramid"},
+        {"rst_xyzpyramid", "rst_terrainpyramid"},
         dict(modes=PURE, fingerprint=False, input_kind="tile"),
     ),
     "dggs": (
@@ -307,6 +311,7 @@ def test_family_arguments_match_the_heavy_defaults():
         "rst_tooverlappingtiles": {"tile_width", "tile_height", "overlap"},
         "rst_separatebands": set(),
         "rst_xyzpyramid": {"min_z", "max_z"},
+        "rst_terrainpyramid": {"min_z", "max_z"},
     }.items():
         assert set(a[n]) == keys, n
     for n in _FAMILIES["dggs"][0]:

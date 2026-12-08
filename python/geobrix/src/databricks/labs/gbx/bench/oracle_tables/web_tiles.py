@@ -1,4 +1,5 @@
-"""Oracle table for the web-tile functions (`gbx_rst_tilexyz`, `gbx_rst_xyzpyramid`, `gbx_pmtiles_agg`): inputs ->
+"""Oracle table for the web-tile functions (`gbx_rst_tilexyz`, `gbx_rst_xyzpyramid`, `gbx_rst_terrainxyz`,
+`gbx_rst_terrainpyramid`, `gbx_rst_terraindecode`, `gbx_pmtiles_agg`): inputs ->
 expected, run at every level by test_family_cross_tier.py.
 
 Expected values come from the fixtures' definitions and the slippy-map tile scheme, never from the function under test.
@@ -7,7 +8,9 @@ Expected values come from the fixtures' definitions and the slippy-map tile sche
 it, so its image is opaque; at zoom 10 the tile x 510, y 339 (longitude -0.703..-0.352) sticks out east of the raster, so
 its image is part transparent; tile 0/0 of zoom 10 is far away. The tiles of a pyramid are counted with the standard
 longitude/latitude to tile formula, written out below. A PMTiles archive is read with the pmtiles library's header decoder
-and the spec's directory layout."""
+and the spec's directory layout. The terrain functions read a Float32 DEM in EPSG:3857 that covers web tile 10/511/340
+exactly, 256 x 256 pixels, each height 100 + 0.5 * column + 0.25 * row; the heights an image must hold follow from that
+definition (a bilinear read of a plane is the plane), to one encoding step."""
 
 import math
 
@@ -15,6 +18,11 @@ from databricks.labs.gbx.bench.oracle_tables._uc_tile import edges, share
 from databricks.labs.gbx.bench.oracles import Build, Case, _gtiff, _tile, builder
 
 TXYZ, PYR, PMA = "gbx_rst_tilexyz", "gbx_rst_xyzpyramid", "gbx_pmtiles_agg"
+TERX, TERP, TERD = (
+    "gbx_rst_terrainxyz",
+    "gbx_rst_terrainpyramid",
+    "gbx_rst_terraindecode",
+)
 TILE, VIRT, ERR, CORRUPT = (
     Build("tile_4326"),
     Build("tile_virtual"),
@@ -24,6 +32,128 @@ TILE, VIRT, ERR, CORRUPT = (
 ONLY = ("session",)
 PNG_256 = {"driver": "PNG", "width": 256, "height": 256, "count": 4}
 BOUNDS = (-1.0, 51.52, -0.36, 52.0)  # tile_4326: west, south, east, north
+
+# the terrain DEM: web tile 10/511/340, 256 x 256 pixels, h = 100 + 0.5 * column + 0.25 * row
+PLANE, HALF = Build("tile_dem_plane_3857"), Build("tile_dem_nodata_half")
+PNG_RGB, PNG_TERRARIUM, NOT_IMAGE = (
+    Build("terrain_png_plane"),
+    Build("terrain_png_plane_terrarium"),
+    Build("terrain_not_image"),
+)
+PLANE_H = (100.0, 0.5, 0.25, 256)  # h0, per column, per row, side in pixels
+TILE_ZXY = (10, 511, 340)
+_WORLD = 20037508.342789244  # half the width of web mercator, in metres
+
+
+def _tile_bounds_3857(z, x, y):
+    """West, south, east, north in metres of slippy-map tile (z, x, y): the world's square cut in 2^z."""
+    size = 2 * _WORLD / 2**z
+    return (
+        -_WORLD + x * size,
+        _WORLD - (y + 1) * size,
+        -_WORLD + (x + 1) * size,
+        _WORLD - y * size,
+    )
+
+
+def _plane_heights(left_nodata=0):
+    import numpy as np
+
+    row, col = np.mgrid[0:256, 0:256]
+    h = 100.0 + 0.5 * col + 0.25 * row
+    if left_nodata:
+        h[:, :left_nodata] = -9999.0
+    return h[np.newaxis]
+
+
+def _lonlat_of_tile(z, x, y):
+    """West, south, east, north in degrees of tile (z, x, y), from the slippy-map formula."""
+    n = 2**z
+
+    def lat(row):
+        return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * row / n))))
+
+    return x / n * 360.0 - 180.0, lat(y + 1), (x + 1) / n * 360.0 - 180.0, lat(y)
+
+
+def _plane_pyramid(min_z, max_z):
+    """The tiles of the plane's extent (nudged inward, as a tile edge is no overlap) across the zooms."""
+    w, s, e, n = _lonlat_of_tile(*TILE_ZXY)
+    eps = 1e-9
+    return _pyramid(min_z, max_z, (w + eps, s + eps, e - eps, n - eps))
+
+
+@builder("tile_dem_plane_3857")
+def _tile_dem_plane_3857(tmpdir):
+    west, _, _, north = _tile_bounds_3857(*TILE_ZXY)
+    return _tile(
+        _gtiff(
+            _plane_heights(),
+            "EPSG:3857",
+            nodata=-9999.0,
+            origin=(west, north),
+            px=2 * _WORLD / 2 ** TILE_ZXY[0] / 256,
+        )
+    )
+
+
+@builder("tile_dem_nodata_half")
+def _tile_dem_nodata_half(tmpdir):
+    west, _, _, north = _tile_bounds_3857(*TILE_ZXY)
+    return _tile(
+        _gtiff(
+            _plane_heights(left_nodata=128),
+            "EPSG:3857",
+            nodata=-9999.0,
+            origin=(west, north),
+            px=2 * _WORLD / 2 ** TILE_ZXY[0] / 256,
+        )
+    )
+
+
+def _plane_png(encoding):
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    rgb, _ = terrain.encode(_plane_heights()[0], encoding)
+    return terrain.write_image(rgb, "PNG")
+
+
+@builder("terrain_png_plane")
+def _terrain_png_plane(tmpdir):
+    return _plane_png("terrain-rgb")
+
+
+@builder("terrain_png_plane_terrarium")
+def _terrain_png_plane_terrarium(tmpdir):
+    return _plane_png("terrarium")
+
+
+@builder("terrain_not_image")
+def _terrain_not_image(tmpdir):
+    return b"these bytes are not an image"
+
+
+def _heights(encoding="terrain-rgb", size=256, plane=PLANE_H, **more):
+    """The expectation of a terrain image of the plane: `encoding`, `size`, and any extra key of the check."""
+    return {"encoding": encoding, "size": size, "plane": plane, **more}
+
+
+def _decoded(encoding="terrain-rgb"):
+    """The expectation of a decoded terrain tile: one Float32 band on the web tile's grid in EPSG:3857."""
+    return {
+        "encoding": encoding,
+        "plane": PLANE_H,
+        "meta": {
+            "crs": "EPSG:3857",
+            "width": 256,
+            "height": 256,
+            "count": 1,
+            "dtype": "float32",
+            "driver": "GTiff",
+            "meta_driver": "GTiff",
+            "materialized": True,
+        },
+    }
 
 
 @builder("tile_flat_40")
@@ -50,8 +180,8 @@ def _tile_of(lon, lat, z):
     return x, y
 
 
-def _pyramid(min_z, max_z):
-    west, south, east, north = BOUNDS
+def _pyramid(min_z, max_z, bounds=BOUNDS):
+    west, south, east, north = bounds
     out = []
     for z in range(min_z, max_z + 1):
         x0, y0 = _tile_of(west, north, z)
@@ -200,6 +330,211 @@ _SESSION_ROWS = (
     ),
     Case("xyzpyramid_bad_zoom_range", PYR, (TILE, 9, 8), "raises", "max_z", ONLY),
     Case("xyzpyramid_bad_format", PYR, (TILE, 8, 9, "TIFF"), "raises", "TIFF", ONLY),
+    # --- terrainxyz: a web tile of a DEM as heights in the colour bytes of an image. Unlike tilexyz, a NULL, an error
+    # or an unreadable tile, or a tile outside the DEM, is NULL: a filled image would be served as a real 0 m surface
+    Case(
+        "terrainxyz_covered",
+        TERX,
+        (PLANE, *TILE_ZXY),
+        "terrain_heights",
+        _heights(),
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_terrarium",
+        TERX,
+        (PLANE, *TILE_ZXY, "terrarium"),
+        "terrain_heights",
+        _heights("terrarium"),
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_webp",
+        TERX,
+        (PLANE, *TILE_ZXY, "terrain-rgb", "WEBP"),
+        "terrain_heights",
+        _heights(driver="WEBP"),
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_size",
+        TERX,
+        (PLANE, *TILE_ZXY, "terrain-rgb", "PNG", 512),
+        "terrain_heights",
+        _heights(size=512, margin=2),
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_vertical_scale",
+        TERX,
+        (PLANE, *TILE_ZXY, "terrain-rgb", "PNG", 256, "bilinear", 0.0, 2.0),
+        "terrain_heights",
+        _heights(plane=(200.0, 1.0, 0.5, 256)),
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_nodata_filled",
+        TERX,
+        (HALF, *TILE_ZXY, "terrain-rgb", "PNG", 256, "bilinear", 7.0),
+        "terrain_heights",
+        _heights(fill=(128, 7.0)),
+        ONLY,
+    ),
+    Case("terrainxyz_outside", TERX, (PLANE, 10, 0, 0), "null", None, ONLY),
+    *(
+        Case(f"terrainxyz_{name}", TERX, (tile, *TILE_ZXY), "null", None, ONLY)
+        for name, tile in (
+            ("null_tile", None),
+            ("error_tile", ERR),
+            ("corrupt_tile", CORRUPT),
+        )
+    ),
+    *(
+        Case(f"terrainxyz_{name}", TERX, (PLANE, *zxy), "null", None, ONLY)
+        for name, zxy in (
+            ("null_z", (None, 511, 340)),
+            ("null_x", (10, None, 340)),
+            ("null_y", (10, 511, None)),
+            ("zoom_over_cap", (21, 511, 340)),
+            ("negative_zoom", (-1, 0, 0)),
+            ("x_out_of_range", (10, 1024, 340)),
+            ("negative_y", (10, 511, -1)),
+        )
+    ),
+    Case(
+        "terrainxyz_bad_encoding",
+        TERX,
+        (PLANE, *TILE_ZXY, "mapbox"),
+        "raises",
+        "mapbox",
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_bad_encoding_null_tile",
+        TERX,
+        (None, *TILE_ZXY, "mapbox"),
+        "raises",
+        "mapbox",
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_jpeg",
+        TERX,
+        (PLANE, *TILE_ZXY, "terrain-rgb", "JPEG"),
+        "raises",
+        "lossy",
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_bad_size",
+        TERX,
+        (PLANE, *TILE_ZXY, "terrain-rgb", "PNG", 5000),
+        "raises",
+        "5000",
+        ONLY,
+    ),
+    Case(
+        "terrainxyz_zero_vertical_scale",
+        TERX,
+        (PLANE, *TILE_ZXY, "terrain-rgb", "PNG", 256, "bilinear", 0.0, 0.0),
+        "raises",
+        "vertical_scale",
+        ONLY,
+    ),
+    # --- terrainpyramid: every tile the DEM touches, once, none of them empty
+    Case(
+        "terrainpyramid_z9_10",
+        TERP,
+        (PLANE, 9, 10),
+        "terrain_tiles",
+        _heights(tiles=_plane_pyramid(9, 10), plane_at=TILE_ZXY, nodata=0.0),
+        ONLY,
+    ),
+    Case(
+        "terrainpyramid_terrarium",
+        TERP,
+        (PLANE, 10, 10, "terrarium"),
+        "terrain_tiles",
+        _heights(
+            "terrarium", tiles=_plane_pyramid(10, 10), plane_at=TILE_ZXY, nodata=0.0
+        ),
+        ONLY,
+    ),
+    *(
+        Case(f"terrainpyramid_{name}", TERP, (tile, 9, 10), "no_rows", None, ONLY)
+        for name, tile in (
+            ("null_tile", None),
+            ("error_tile", ERR),
+            ("corrupt_tile", CORRUPT),
+        )
+    ),
+    Case("terrainpyramid_null_zoom", TERP, (PLANE, None, 10), "no_rows", None, ONLY),
+    Case(
+        "terrainpyramid_bad_zoom_range", TERP, (PLANE, 10, 9), "raises", "max_z", ONLY
+    ),
+    Case(
+        "terrainpyramid_bad_encoding",
+        TERP,
+        (PLANE, 9, 10, "mapbox"),
+        "raises",
+        "mapbox",
+        ONLY,
+    ),
+    Case(
+        "terrainpyramid_bad_encoding_null_tile",
+        TERP,
+        (None, 9, 10, "mapbox"),
+        "raises",
+        "mapbox",
+        ONLY,
+    ),
+    Case(
+        "terrainpyramid_jpeg",
+        TERP,
+        (PLANE, 9, 10, "terrain-rgb", "JPEG"),
+        "raises",
+        "lossy",
+        ONLY,
+    ),
+    # --- terraindecode: terrain image bytes back to a Float32 tile of heights on the web tile's grid
+    Case(
+        "terraindecode_rgb",
+        TERD,
+        (PNG_RGB, *TILE_ZXY),
+        "terrain_decoded",
+        _decoded(),
+        ONLY,
+    ),
+    Case(
+        "terraindecode_terrarium",
+        TERD,
+        (PNG_TERRARIUM, *TILE_ZXY, "terrarium"),
+        "terrain_decoded",
+        _decoded("terrarium"),
+        ONLY,
+    ),
+    Case("terraindecode_not_image", TERD, (NOT_IMAGE, *TILE_ZXY), "null", None, ONLY),
+    Case("terraindecode_null_bytes", TERD, (None, *TILE_ZXY), "null", None, ONLY),
+    Case("terraindecode_null_z", TERD, (PNG_RGB, None, 511, 340), "null", None, ONLY),
+    Case(
+        "terraindecode_zoom_over_cap", TERD, (PNG_RGB, 21, 511, 340), "null", None, ONLY
+    ),
+    Case(
+        "terraindecode_x_out_of_range",
+        TERD,
+        (PNG_RGB, 10, 1024, 340),
+        "null",
+        None,
+        ONLY,
+    ),
+    Case(
+        "terraindecode_bad_encoding",
+        TERD,
+        (PNG_RGB, *TILE_ZXY, "mapbox"),
+        "raises",
+        "mapbox",
+        ONLY,
+    ),
     # --- pmtiles_agg: one archive per group
     Case(
         "pmtiles_agg_png",

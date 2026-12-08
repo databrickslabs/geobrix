@@ -2128,6 +2128,68 @@ rst_xyzpyramid_sql_example_output = """
 """
 
 
+def rst_terrainxyz_sql_example():
+    """Render one web-mercator XYZ tile of a DEM as a terrain image"""
+    return """
+-- Render tile (z=13, x=2389, y=3081) of a DEM as a 256x256 terrain-rgb PNG.
+-- Each pixel packs its height in the three colour bytes. The optional arguments are
+-- encoding ('terrain-rgb' or 'terrarium'), format ('PNG' or 'WEBP'), size, resampling,
+-- nodata_height (the height where the DEM has none) and vertical_scale.
+-- A tile outside the DEM, or one that cannot be read, gives NULL, never a transparent image.
+SELECT
+    path,
+    gbx_rst_terrainxyz(tile, 13, 2389, 3081) AS terrain_png
+FROM dem_rasters;
+"""
+
+
+rst_terrainxyz_sql_example_output = """
++----+-----------+
+|path|terrain_png|
++----+-----------+
+|... |[BINARY]   |
++----+-----------+
+"""
+
+
+def rst_terrainpyramid_sql_example():
+    """Generate one terrain image per (z, x, y) tile across a zoom range"""
+    return """
+-- A table function, called with FROM ..., LATERAL: one (z, x, y, bytes) row per tile
+-- of the DEM across zoom levels 12..13, as terrarium PNGs. A tile with no height is no row.
+SELECT path, t.z, t.x, t.y, t.bytes AS terrain_png
+FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 12, 13, 'terrarium') t;
+"""
+
+
+rst_terrainpyramid_sql_example_output = """
++----+--+----+----+-----------+
+|path|z |x   |y   |terrain_png|
++----+--+----+----+-----------+
+|... |12|1194|1540|[BINARY]   |
++----+--+----+----+-----------+
+"""
+
+
+def rst_terraindecode_sql_example():
+    """Decode terrain images back into tiles of heights in metres"""
+    return """
+-- Each terrain image becomes a one-band Float32 tile on the grid of its web tile (EPSG:3857).
+-- Pass the encoding the image was made with when it is not 'terrain-rgb'.
+SELECT t.z, t.x, t.y, gbx_rst_terraindecode(t.bytes, t.z, t.x, t.y) AS heights
+FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 13, 13) t;
+"""
+
+
+rst_terraindecode_sql_example_output = """
++--+----+----+--------------------------------------------------+
+|z |x   |y   |heights                                           |
++--+----+----+--------------------------------------------------+
+|13|2389|3081|{0, <raster bytes>, null, {driver -> GTiff, ...}} |
++--+----+----+--------------------------------------------------+
+"""
+
+
 # ============================================================================
 # Vector<->Raster Bridge Functions
 # ============================================================================

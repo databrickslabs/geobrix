@@ -1084,6 +1084,21 @@ EXAMPLES = {
         "summary",
         "SELECT gbx_rst_summary(c0) AS out FROM gbx_example",
     ),
+    "gbx_rst_terraindecode": (
+        "WEB_TILES",
+        "terraindecode_rgb",
+        "SELECT gbx_rst_terraindecode(c0, 10, 511, 340) AS out FROM gbx_example",
+    ),
+    "gbx_rst_terrainpyramid": (
+        "WEB_TILES",
+        "terrainpyramid_z9_10",
+        "SELECT gbx_out.* FROM gbx_example, LATERAL gbx_rst_terrainpyramid(c0, 9, 10) AS gbx_out",
+    ),
+    "gbx_rst_terrainxyz": (
+        "WEB_TILES",
+        "terrainxyz_covered",
+        "SELECT gbx_rst_terrainxyz(c0, 10, 511, 340) AS out FROM gbx_example",
+    ),
     "gbx_rst_threshold": (
         "SPEC_CALC",
         "threshold",

@@ -1410,3 +1410,135 @@ def test_the_overview_fixture_reaches_its_folder_in_one_sequential_write(
     with rasterio.open(path) as ds:
         assert ds.overviews(1) == [2] and ds.width == 64
     assert tile is not None
+
+
+def _terrain_png(h0, per_col, per_row, size=8, encoding="terrain-rgb", fmt="PNG"):
+    """A terrain image of a plane's heights (per column, per row), `size` pixels square."""
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    row, col = np.mgrid[0:size, 0:size]
+    rgb, _ = terrain.encode(h0 + per_col * col + per_row * row, encoding)
+    return terrain.write_image(rgb, fmt)
+
+
+def test_terrain_heights_are_judged_against_the_plane_and_the_format():
+    from databricks.labs.gbx.bench import oracles
+
+    expect = {"encoding": "terrain-rgb", "size": 8, "plane": (100.0, 0.5, 0.25, 8)}
+    case = oracles.Case("probe", "gbx_rst_terrainxyz", (), "terrain_heights", expect)
+    assert oracles.check(case, _terrain_png(100.0, 0.5, 0.25), ()) is None
+    assert oracles.check(case, _terrain_png(100.0, 0.5, 0.5), ()) is not None  # slope
+    assert oracles.check(case, _terrain_png(101.0, 0.5, 0.25), ()) is not None  # offset
+    assert oracles.check(case, _terrain_png(100.0, 0.5, 0.25, size=4), ()) is not None
+    assert (  # terrarium bytes read as terrain-rgb: other heights
+        oracles.check(case, _terrain_png(100.0, 0.5, 0.25, encoding="terrarium"), ())
+        is not None
+    )
+    assert oracles.check(case, None, ()) is not None
+    webp = oracles.Case(
+        "probe", "f", (), "terrain_heights", {**expect, "driver": "WEBP"}
+    )
+    assert oracles.check(webp, _terrain_png(100.0, 0.5, 0.25, fmt="WEBP"), ()) is None
+    assert oracles.check(webp, _terrain_png(100.0, 0.5, 0.25), ()) is not None
+
+
+def test_terrain_heights_hold_the_fill_where_the_source_has_none():
+    import numpy as np
+
+    from databricks.labs.gbx.bench import oracles
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    n = 16
+    row, col = np.mgrid[0:n, 0:n]
+    plane = 100.0 + 0.5 * col + 0.25 * row
+    filled = np.where(col < 8, 7.0, plane)
+    png = lambda h: terrain.write_image(  # noqa: E731
+        terrain.encode(h, "terrain-rgb")[0], "PNG"
+    )
+    expect = {
+        "encoding": "terrain-rgb",
+        "size": n,
+        "plane": (100.0, 0.5, 0.25, n),
+        "fill": (8, 7.0),
+    }
+    case = oracles.Case("probe", "f", (), "terrain_heights", expect)
+    assert oracles.check(case, png(filled), ()) is None
+    assert oracles.check(case, png(plane), ()) is not None  # the fill is missing
+    assert oracles.check(case, png(np.where(col < 8, 0.0, plane)), ()) is not None
+
+
+def test_a_terrain_pyramid_is_exactly_its_tiles_and_the_plane_tile_holds_the_plane():
+    from databricks.labs.gbx.bench import oracles
+
+    n = 8
+    plane = (100.0, 0.5, 0.25, n)
+    expect = {
+        "encoding": "terrain-rgb",
+        "size": n,
+        "plane": plane,
+        "tiles": [(2, 1, 1), (3, 2, 2)],
+        "plane_at": (3, 2, 2),
+        "nodata": 0.0,
+    }
+    case = oracles.Case("probe", "f", (), "terrain_tiles", expect)
+    row = lambda z, x, y, b: {"z": z, "x": x, "y": y, "bytes": b}  # noqa: E731
+    exact = _terrain_png(100.0, 0.5, 0.25, n)
+    fill = _terrain_png(0.0, 0.0, 0.0, n)  # the nodata height
+    inside = _terrain_png(102.0, 0.0, 0.0, n)  # a height in the plane's range
+    assert (
+        oracles._check_rows(case, [row(2, 1, 1, inside), row(3, 2, 2, exact)], ())
+        is None
+    )
+    assert (
+        oracles._check_rows(case, [row(2, 1, 1, fill), row(3, 2, 2, exact)], ()) is None
+    )
+    assert (  # the plane's own tile is not the plane
+        oracles._check_rows(case, [row(2, 1, 1, fill), row(3, 2, 2, inside)], ())
+        is not None
+    )
+    assert (  # a height neither the fill nor in range
+        oracles._check_rows(
+            case, [row(2, 1, 1, _terrain_png(900.0, 0, 0, n)), row(3, 2, 2, exact)], ()
+        )
+        is not None
+    )
+    assert oracles._check_rows(case, [row(3, 2, 2, exact)], ()) is not None  # missing
+    assert (
+        oracles._check_rows(
+            case, [row(2, 1, 1, fill), row(3, 2, 2, exact), row(3, 2, 2, exact)], ()
+        )
+        is not None
+    )  # one twice
+
+
+def test_decoded_terrain_is_a_tile_on_the_web_tile_grid_holding_the_plane():
+    import numpy as np
+
+    from databricks.labs.gbx.bench import oracles
+
+    n, (z, x, y) = 8, (10, 511, 340)
+    world = 20037508.342789244
+    side = 2 * world / 2**z
+    west, north = -world + x * side, world - y * side
+    row, col = np.mgrid[0:n, 0:n]
+
+    def tile(heights, origin=(west, north), px=side / n):
+        return oracles._tile(
+            oracles._gtiff(
+                heights[np.newaxis], "EPSG:3857", nodata=-9999.0, origin=origin, px=px
+            )
+        )
+
+    meta = {"crs": "EPSG:3857", "width": n, "height": n, "count": 1, "dtype": "float32"}
+    expect = {"encoding": "terrain-rgb", "plane": (100.0, 0.5, 0.25, n), "meta": meta}
+    case = oracles.Case("probe", "f", ((b"png", z, x, y)), "terrain_decoded", expect)
+    plane = 100.0 + 0.5 * col + 0.25 * row
+    args = (b"png", z, x, y)
+    assert oracles.check(case, tile(plane), args) is None
+    assert oracles.check(case, tile(plane + 1.0), args) is not None  # other heights
+    assert (
+        oracles.check(case, tile(plane, origin=(west + side, north)), args) is not None
+    )
+    assert oracles.check(case, tile(plane[:4], px=side / n), args) is not None  # size

@@ -5727,6 +5727,155 @@ def rst_summary(
     )
 
 
+def rst_terraindecode(
+    bytes: ColLike,
+    z: ColLike,
+    x: ColLike,
+    y: ColLike,
+    encoding: ColLike = None,
+) -> Column:
+    """Decode a terrain image into a tile of heights on the grid of its web tile.
+
+    Args:
+        bytes: The bytes of a terrain image, PNG or WebP, for example one made by
+            `gbx_rst_terrainxyz`.
+        z: The zoom level of the web tile the image covers, from 0.
+        x: The tile column, from 0 to 2^z - 1.
+        y: The tile row (north-down slippy-map order), from 0 to 2^z - 1.
+        encoding: `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any
+            other word raises. SQL default: ``'terrain-rgb'``.
+
+    Returns:
+        A one-band Float32 GeoTIFF tile in EPSG:3857, with the bounds of web tile z/x/y
+        and the image's size; each value is a height in metres. Bytes that are not a PNG
+        or WebP image, a NULL value, and a z, x or y outside the tile grid give NULL.
+
+    SQL: ``gbx_rst_terraindecode(bytes, z, x, y, [encoding])``
+    """
+    return _api.call(
+        "gbx_rst_terraindecode",
+        bytes,
+        z,
+        x,
+        y,
+        encoding,
+    )
+
+
+def rst_terrainpyramid(
+    df: DataFrame,
+    tile: ColLike,
+    min_z: ColLike,
+    max_z: ColLike,
+    encoding: ColLike = None,
+    format: ColLike = None,
+    size: ColLike = None,
+    resampling: ColLike = None,
+    nodata_height: ColLike = None,
+    vertical_scale: ColLike = None,
+) -> DataFrame:
+    """Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images.
+
+    Args:
+        df: The input DataFrame; each row is joined with the rows generated from it.
+        tile: The DEM tile to render. Band 1 holds the heights.
+        min_z: The first zoom level, from 0.
+        max_z: The last zoom level, at least `min_z` and at most 20.
+        encoding: `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any
+            other word raises. SQL default: ``'terrain-rgb'``.
+        format: `'PNG'` or lossless `'WEBP'`, in any case. `'JPEG'` raises, as lossy
+            compression corrupts heights. SQL default: ``'PNG'``.
+        size: The side of each output tile in pixels, in (0, 4096]. Any other value
+            raises. SQL default: ``256``.
+        resampling: The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`.
+            Any other word raises. SQL default: ``'bilinear'``.
+        nodata_height: The height written where the source has none (NoData, NaN or
+            outside the raster). It is not scaled by `vertical_scale`. SQL default: ``0.0``.
+        vertical_scale: A factor applied to every height, for example 0.3048 to turn
+            feet into metres. It must be finite and not 0. SQL default: ``1.0``.
+
+    Returns:
+        One row per tile that holds a height: `z`, `x`, `y` and the terrain image
+        `bytes`, as for `gbx_rst_terrainxyz`. A NULL tile, an error tile and a tile that
+        cannot be read give no rows. A pyramid of more than 1,000,000 candidate tiles
+        raises.
+
+    SQL: ``gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])``
+    """
+    return _api.table(
+        df,
+        "gbx_rst_terrainpyramid",
+        tile,
+        min_z,
+        max_z,
+        encoding,
+        format,
+        size,
+        resampling,
+        nodata_height,
+        vertical_scale,
+    )
+
+
+def rst_terrainxyz(
+    tile: ColLike,
+    z: ColLike,
+    x: ColLike,
+    y: ColLike,
+    encoding: ColLike = None,
+    format: ColLike = None,
+    size: ColLike = None,
+    resampling: ColLike = None,
+    nodata_height: ColLike = None,
+    vertical_scale: ColLike = None,
+) -> Column:
+    """Render one web-mercator XYZ tile of a DEM as a terrain image: each pixel's height packed into its three colour bytes.
+
+    Args:
+        tile: The DEM tile to render. Band 1 holds the heights.
+        z: The zoom level of the web tile, from 0.
+        x: The tile column, from 0 to 2^z - 1.
+        y: The tile row (north-down slippy-map order), from 0 to 2^z - 1.
+        encoding: `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any
+            other word raises. SQL default: ``'terrain-rgb'``.
+        format: `'PNG'` or lossless `'WEBP'`, in any case. `'JPEG'` raises, as lossy
+            compression corrupts heights. SQL default: ``'PNG'``.
+        size: The side of the output tile in pixels, in (0, 4096]. Any other value
+            raises. SQL default: ``256``.
+        resampling: The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`.
+            Any other word raises. SQL default: ``'bilinear'``.
+        nodata_height: The height written where the source has none (NoData, NaN or
+            outside the raster). It is not scaled by `vertical_scale`. SQL default: ``0.0``.
+        vertical_scale: A factor applied to every height, for example 0.3048 to turn
+            feet into metres. It must be finite and not 0. SQL default: ``1.0``.
+
+    Returns:
+        The image bytes: an RGB PNG or lossless WebP with no alpha band. Heights are the
+        first band times `vertical_scale`, resampled as numbers before they are packed.
+        A tile outside the raster, a NULL tile, an error tile, a tile that cannot be
+        read or has no CRS, a tile with no valid height, and a z, x or y outside the
+        tile grid give NULL. This differs from `gbx_rst_tilexyz`, which returns a
+        transparent image: a filled image would be served as a real 0 m surface. A NULL
+        z, x or y gives NULL. A height outside the encoding's range is clamped, with a
+        warning.
+
+    SQL: ``gbx_rst_terrainxyz(tile, z, x, y, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])``
+    """
+    return _api.call(
+        "gbx_rst_terrainxyz",
+        tile,
+        z,
+        x,
+        y,
+        encoding,
+        format,
+        size,
+        resampling,
+        nodata_height,
+        vertical_scale,
+    )
+
+
 def rst_threshold(
     tile: ColLike,
     op: ColLike = None,

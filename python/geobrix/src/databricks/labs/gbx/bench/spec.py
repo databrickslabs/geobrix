@@ -12,6 +12,7 @@ own adapters in a later task and are added with the appropriate `modes`.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from dataclasses import dataclass, field, replace
@@ -39,6 +40,7 @@ from databricks.labs.gbx.pyrx.core import (
     h3fit,
     ops,
     stretch,
+    terrain,
     tessellate,
     tiling,
     tin,
@@ -452,6 +454,7 @@ _WARP_LIGHT = (_PYRX + "warp.py",)
 _COORDS_LIGHT = (_PYRX + "coords.py",)
 _TILING_LIGHT = (_PYRX + "tiling.py",)
 _XYZ_LIGHT = (_PYRX + "xyz.py",)
+_TERRAIN_LIGHT = (_PYRX + "terrain.py", _PYRX + "xyz.py")
 _OPS_LIGHT = (_PYRX + "ops.py",)
 _ANALYSIS_LIGHT = (_PYRX + "analysis.py",)
 _STRETCH_LIGHT = (_PYRX + "stretch.py", _NODATA)
@@ -769,6 +772,16 @@ def pin_light_level(spark, sql_names) -> None:
     }
     if forced:
         _register(spark, only=list(forced), _levels=forced)
+
+
+@functools.lru_cache(maxsize=1)
+def _terrain_bench_png() -> bytes:
+    """The input of the terrain decode bench: a 256 x 256 terrain-rgb PNG of a ramp from 0 to about 300 m."""
+    import numpy as np
+
+    row, col = np.mgrid[0:256, 0:256]
+    rgb, _ = terrain.encode(0.5 * col + 0.25 * row, "terrain-rgb")
+    return terrain.write_image(rgb, "PNG")
 
 
 def _lateral_only(*_args, **_kwargs):
@@ -2367,6 +2380,70 @@ REGISTRY: Dict[str, FnSpec] = {
         core=False,
         fingerprint=False,
         heavy=False,  # no heavyweight level: the JVM expression is deleted
+    ),
+    # The terrain functions: a DEM tile in, heights packed in an image out. Timing-only like their imagery
+    # twins: the bytes depend on the warp and encode stack, so they are timed, never compared. No JVM level.
+    "rst_terrainxyz": FnSpec(
+        "rst_terrainxyz",
+        "gbx_rst_terrainxyz",
+        "accessor",
+        ("pure-core",),
+        {"z": 12, "x": 1205, "y": 1539},
+        core_fn=lambda ds, a: terrain.render_terrain_tile(
+            ds, a["z"], a["x"], a["y"], "terrain-rgb", "PNG", 256, "bilinear", 0.0, 1.0
+        )[0],
+        col_fn=lambda t, a: rx.rst_terrainxyz(t, a["z"], a["x"], a["y"]),
+        sources=_TERRAIN_LIGHT,
+        core=False,
+        fingerprint=False,
+        heavy=False,
+    ),
+    "rst_terrainpyramid": FnSpec(
+        "rst_terrainpyramid",
+        "gbx_rst_terrainpyramid",
+        "format",
+        ("pure-core",),
+        {
+            "min_z": 10,
+            "max_z": 11,
+        },  # as rst_xyzpyramid: a handful of small tiles over the corpus extent
+        core_fn=lambda ds, a: [
+            b
+            for _z, _x, _y, b in terrain.iter_terrain_pyramid(
+                ds,
+                a["min_z"],
+                a["max_z"],
+                "terrain-rgb",
+                "PNG",
+                256,
+                "bilinear",
+                0.0,
+                1.0,
+            )
+        ],
+        col_fn=_lateral_only,  # a table function with no spark-path leg: kept callable, and naming the cause if called
+        sources=_TERRAIN_LIGHT,
+        core=False,
+        fingerprint=False,
+        heavy=False,
+    ),
+    # rst_terraindecode reads a terrain image, not the corpus tile: it decodes one fixed 256 x 256 image (a ramp).
+    "rst_terraindecode": FnSpec(
+        "rst_terraindecode",
+        "gbx_rst_terraindecode",
+        "format",
+        ("pure-core",),
+        {"z": 12, "x": 1205, "y": 1539},
+        core_fn=lambda ds, a: terrain.decode_to_gtiff(
+            _terrain_bench_png(), a["z"], a["x"], a["y"], "terrain-rgb"
+        ),
+        col_fn=lambda t, a: rx.rst_terraindecode(
+            F.lit(_terrain_bench_png()), a["z"], a["x"], a["y"]
+        ),
+        sources=_TERRAIN_LIGHT,
+        core=False,
+        fingerprint=False,
+        heavy=False,
     ),
     # --- bucket B, group B-grid: DGGS functions (11) --------------------------
     # rst_h3_tessellate + the 10 rst_{h3,quadbin}_rastertogrid{avg,count,max,

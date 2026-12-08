@@ -72,6 +72,8 @@ class Case:
     # raster-to-grid reducer, each statistic recomputed with numpy over the pixels of the cells (see oracle_checks).
     # The DataFrame helpers' rst_viewshed_towers uses towers (see MVP_H).
     # windows_batch is one task over several tiles: `args` is a tuple of argument rows, as for exact_rows.
+    # The terrain functions: terrain_heights (a terrain image whose heights are a plane's), terrain_decoded (a tile of
+    # decoded heights) and terrain_tiles (the (z, x, y) rows of a terrain pyramid); see `_check_terrain_heights`.
     # wkb_bytes: `expect` is the exact bytes of a geometry output (WKB, no decoding).
     # Aggregates use merged_equals | pixels | pixels_canvas | error_group | null | cellfill | mvt_layer | geom_equals |
     # exact; `args[0]` is the group's rows. pixels_canvas: a canvas the function derives (its canvas arguments NULL):
@@ -4334,6 +4336,155 @@ def _check_image_meta(case: Case, out) -> Optional[str]:
     return None
 
 
+def _terrain_plane(plane, size: int):
+    """The heights ``(h0, per_col, per_row, n)`` of a plane ``h0 + per_col * col + per_row * row`` over an ``n`` by ``n``
+    source, as a ``size`` by ``size`` tile of it holds them: at each pixel centre, in the source's pixel units.
+    """
+    import numpy as np
+
+    h0, per_col, per_row, n = plane
+    centre = (np.arange(size) + 0.5) * n / size - 0.5
+    return h0 + per_col * centre[np.newaxis, :] + per_row * centre[:, np.newaxis]
+
+
+def _terrain_image(case: Case, out, want) -> Tuple[Optional[str], Any]:
+    """The ``(error, heights)`` of terrain image bytes `out` against the ``driver``, ``size`` and ``encoding`` of `want`:
+    the format by its magic bytes, three bands (no alpha), a square of ``size``, heights decoded with the codec.
+    """
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    if out is None:
+        return f"{case.cid}: got NULL, want a terrain image", None
+    raw = bytes(out)
+    driver = (
+        "PNG"
+        if raw[:8] == b"\x89PNG\r\n\x1a\n"
+        else "WEBP" if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" else None
+    )
+    if driver != want.get("driver", "PNG"):
+        return (
+            f"{case.cid}: format {driver!r} is not {want.get('driver', 'PNG')!r}",
+            None,
+        )
+    img = terrain.read_image(raw)
+    if img is None or img.shape != (3, want["size"], want["size"]):
+        shape = None if img is None else img.shape
+        return (
+            f"{case.cid}: image shape {shape}, want (3, {want['size']}, {want['size']})",
+            None,
+        )
+    return None, terrain.decode(img, want["encoding"])
+
+
+def _check_terrain_heights(case: Case, out) -> Optional[str]:
+    """`out` is a terrain image (RGB, no alpha) whose heights are those of the plane in `case.expect["plane"]` (see
+    `_terrain_plane`) to one encoding step plus 0.02 m, for the ``encoding`` and ``size`` it names. ``margin`` pixels at
+    each edge are not judged (a bilinear read there is the source's edge). ``fill`` is ``(columns, height)``: the source's
+    first ``columns`` columns have no height, so the output holds ``height`` there, and the columns next to the boundary
+    are not judged.
+    """
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    want = case.expect
+    why, got = _terrain_image(case, out, want)
+    if why:
+        return why
+    size = want["size"]
+    expected = _terrain_plane(want["plane"], size)
+    judged = np.ones((size, size), bool)
+    if "fill" in want:
+        cols, height = want["fill"]
+        edge = cols * size / want["plane"][3]  # the boundary, in output pixels
+        left = np.arange(size) + 0.5 < edge
+        expected = np.where(left[np.newaxis, :], height, expected)
+        near = np.abs(np.arange(size) + 0.5 - edge) <= 1.5 * size / want["plane"][3]
+        judged[:, near] = False
+    m = want.get("margin", 0)
+    if m:
+        judged[:m, :] = judged[-m:, :] = False
+        judged[:, :m] = judged[:, -m:] = False
+    tol = terrain.STEP[want["encoding"]] + 0.02
+    worst = float(np.abs(got - expected)[judged].max())
+    if worst > tol:
+        return f"{case.cid}: heights differ from the plane by up to {worst:.4f} m, want within {tol:.4f} m"
+    return None
+
+
+def _check_terrain_decoded(case: Case, out, args) -> Optional[str]:
+    """`out` is a tile whose raster meets ``case.expect["meta"]`` (a `tile_meta` expectation) and whose band 1 holds
+    the plane ``case.expect["plane"]`` to half an encoding step of ``encoding``."""
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    want = case.expect
+    why = _check_tile_meta(replace(case, expect=want["meta"]), out, args)
+    if why:
+        return why
+    z, x, y = (int(v) for v in args[1:4])
+    world = 20037508.342789244  # half the width of web mercator, in metres
+    side = 2 * world / 2**z
+    bounds = (
+        -world + x * side,
+        world - (y + 1) * side,
+        -world + (x + 1) * side,
+        world - y * side,
+    )
+    with _open_out(out) as got:
+        heights = got.read(1).astype("float64")
+        if any(abs(a - b) > 1e-4 for a, b in zip(tuple(got.bounds), bounds)):
+            return f"{case.cid}: bounds {tuple(got.bounds)} are not the web tile's {bounds}"
+    expected = _terrain_plane(want["plane"], heights.shape[0])
+    worst = float(np.abs(heights - expected).max())
+    tol = terrain.STEP[want["encoding"]] / 2 + 1e-3
+    return (
+        None
+        if worst <= tol
+        else f"{case.cid}: decoded heights differ from the plane by up to {worst:.5f} m, want within {tol:.5f} m"
+    )
+
+
+def _check_terrain_tiles(case: Case, rows: list, args) -> Optional[str]:
+    """The rows of a terrain pyramid are exactly the (z, x, y) tiles of ``case.expect["tiles"]``, each once, every
+    ``bytes`` a terrain image of ``size`` pixels square. The tile ``plane_at`` (a z, x, y) holds the plane of
+    ``plane`` to the heights check's tolerance; every other tile holds the fill ``nodata`` or a height inside the
+    plane's range."""
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    want = case.expect
+    got = [
+        (int(_field(r, "z")), int(_field(r, "x")), int(_field(r, "y"))) for r in rows
+    ]
+    if sorted(got) != sorted(want["tiles"]):
+        return f"{case.cid}: tiles {sorted(got)[:6]}.., {len(got)} rows, want {len(want['tiles'])} tiles {sorted(want['tiles'])[:6]}.."
+    h0, per_col, per_row, n = want["plane"]
+    lo, hi = h0, h0 + per_col * (n - 1) + per_row * (n - 1)
+    tol = terrain.STEP[want["encoding"]] + 0.02
+    for r, zxy in zip(rows, got):
+        if zxy == tuple(want["plane_at"]):
+            why = _check_terrain_heights(
+                replace(case, kind="terrain_heights", expect=want), _field(r, "bytes")
+            )
+        else:
+            why, heights = _terrain_image(case, _field(r, "bytes"), want)
+            if not why:
+                ok = np.isclose(heights, want["nodata"], atol=tol) | (
+                    (heights >= lo - tol) & (heights <= hi + tol)
+                )
+                why = (
+                    None
+                    if ok.all()
+                    else f"{case.cid}: tile {zxy} has heights outside the fill and the plane's range"
+                )
+        if why:
+            return why
+    return None
+
+
 def _check_pmtiles_archive(case: Case, out) -> Optional[str]:
     """`out` is a PMTiles v3 archive holding exactly the tiles of `case.expect["tiles"]` ({(z, x, y): payload}), the
     metadata JSON `expect["metadata"]`, and the header's tile type `expect["tile_type"]` (png, jpeg, webp or mvt),
@@ -4387,6 +4538,7 @@ def _oracle_check(name: str):
 
 _VALUE_CHECKS = {
     "image_meta": _check_image_meta,
+    "terrain_heights": _check_terrain_heights,
     "pmtiles_archive": _check_pmtiles_archive,
     "tile_size": _check_tile_size,
     "geom_equals": _check_geom_equals,
@@ -4402,6 +4554,7 @@ _ARG_CHECKS = {
     "tile_props": _check_tile,
     "warp_masked": _check_warp_masked,
     "tile_meta": _check_tile_meta,
+    "terrain_decoded": _check_terrain_decoded,
     "ref": _check_ref,
     "json_ref": _check_json_ref,
     "fill_mask": _check_fill_mask,
@@ -5749,6 +5902,7 @@ _ROW_CHECKS = {
     "triangles_exact": lambda case, rows, args: _check_vector_rows(case, rows),
     "elev_points": lambda case, rows, args: _check_vector_rows(case, rows),
     "mvt_tiles": lambda case, rows, args: _check_vector_rows(case, rows),
+    "terrain_tiles": _check_terrain_tiles,
     "tile_rows": _oracle_check("check_tile_rows"),
     "tessellation": _oracle_check("check_tessellation"),
     "polygons": _oracle_check("check_polygons"),

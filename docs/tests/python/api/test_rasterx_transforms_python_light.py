@@ -79,6 +79,46 @@ def test_rst_xyzpyramid_python_light_example(spark):
     assert "bytes" in rows[0].asDict()
 
 
+def _decoded_heights(png):
+    """The heights (metres) of a terrain-rgb PNG, read with the codec the functions use."""
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    img = terrain.read_image(bytes(png))
+    assert img is not None and img.shape == (3, 256, 256), "an RGB PNG, no alpha band"
+    return terrain.decode(img, "terrain-rgb")
+
+
+def test_rst_terrainxyz_python_light_example(spark):
+    """rst_terrainxyz packs the DEM's heights (0 to 311 m) in an RGB PNG."""
+    png = transforms_examples.rst_terrainxyz_python_example(spark)
+    heights = _decoded_heights(png)
+    # the DEM spans 640 m of a 256-pixel tile, so most of the tile is the fill (0 m)
+    assert heights.max() > 100.0 and heights.max() <= 311.2
+    assert heights.min() >= 0.0
+
+
+def test_rst_terrainpyramid_python_light_example(spark):
+    """rst_terrainpyramid (UDTF via LATERAL) yields one terrarium image per tile of the DEM."""
+    rows = transforms_examples.rst_terrainpyramid_python_example(spark)
+    assert sorted((r["z"], r["x"], r["y"]) for r in rows) == [
+        (12, 1194, 1540),
+        (13, 2389, 3081),
+    ]
+    assert all(r["bytes"] is not None for r in rows)
+
+
+def test_rst_terraindecode_python_light_example(spark):
+    """rst_terraindecode returns a Float32 tile in EPSG:3857 of the heights the image holds."""
+    import rasterio
+
+    tile = transforms_examples.rst_terraindecode_python_example(spark)
+    with rasterio.MemoryFile(bytes(tile["raster"])) as mem, mem.open() as ds:
+        assert (ds.crs.to_epsg(), ds.count, ds.width, ds.height) == (3857, 1, 256, 256)
+        assert ds.dtypes[0] == "float32"
+        heights = ds.read(1)
+    assert heights.max() > 100.0 and heights.max() <= 311.2
+
+
 def test_rst_h3_tessellate_python_light_example(spark):
     """rst_h3_tessellate (UDTF via LATERAL) yields one v2-Tile row per H3 cell."""
     rows = transforms_examples.rst_h3_tessellate_python_example(spark)

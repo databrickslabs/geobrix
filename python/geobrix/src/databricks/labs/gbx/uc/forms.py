@@ -1242,6 +1242,86 @@ def rst_xyzpyramid_tiles(tile, min_z, max_z, format, size, resampling, rescale):
         return out
 
 
+# --- the terrain pyramid: a DEM rendered into the web tiles it touches, as terrain images ---------------------------
+# It renders through the kernel of gbx_rst_terrainxyz, so it keeps the 64 MiB pixel cap and the render-size cap, and the
+# tiles are counted as they are rendered, as for gbx_rst_xyzpyramid. An empty tile is no row (the session's rows).
+def rst_terrainpyramid_tiles(
+    tile,
+    min_z,
+    max_z,
+    encoding,
+    format,
+    size,
+    resampling,
+    nodata_height,
+    vertical_scale,
+):
+    """gbx__rst_terrainpyramid_tiles: the ``(z, x, y, bytes)`` of every web tile of the DEM that holds a height across
+    the zoom range, as an array, in the session's order. A NULL, error or unreadable tile has no tiles; a virtual
+    tile is refused.
+    """
+    import contextlib
+
+    from rasterio.io import MemoryFile
+
+    from databricks.labs.gbx._gdal_policy import open_bytes
+    from databricks.labs.gbx.uc.tier_b import check_made, terrain_options
+
+    fn = "gbx_rst_terrainpyramid"
+    terrain = importlib.import_module(f"{_CORES}.terrain")
+    xyzc = importlib.import_module(f"{_CORES}.xyz")
+    args = terrain_options(
+        encoding, format, size, resampling, nodata_height, vertical_scale
+    )
+    if min_z is None or max_z is None:
+        return None
+    try:
+        lo, hi = xyzc._validate_zoom_range(min_z, max_z, fn=fn, fix=True)
+    except ValueError as exc:  # the core's text already ends in its Fix
+        raise _Parameter(str(exc)) from exc
+    raster = raster_of(fn, tile)
+    if raster is None:
+        return None
+    sz = args[2]
+    with contextlib.ExitStack() as stack:
+        try:
+            ds = stack.enter_context(
+                open_bytes(stack.enter_context(MemoryFile(raster)))
+            )
+        except (MemoryError, RecursionError, ImportError):
+            raise
+        except (
+            Exception
+        ):  # noqa: BLE001 - bytes GDAL cannot open: no tiles, as the session
+            return None
+        decoded = decoded_bytes(ds)
+        if decoded > DECODED_CAP:
+            raise _Refusal(
+                f"{fn}: the tile is {size_text(decoded)} decoded, over the {size_text(DECODED_CAP)} a Unity Catalog "
+                f"function decodes. Fix: run {fn} in a notebook or job session, or retile first (gbx_rst_retile) so "
+                "each tile is smaller"
+            )
+        check_made(
+            fn,
+            sz,
+            sz,
+            ["uint8"] * 3,
+            terrain.render_working_bytes(sz),
+            ask="a smaller size",
+        )
+        out, total = [], 0
+        for z, x, y, blob in terrain.iter_terrain_pyramid(ds, lo, hi, *args):
+            total += len(blob) + _TILE_OVERHEAD
+            if total > DECODED_CAP:
+                raise _Refusal(
+                    f"{fn}: the pyramid is {size_text(total)} so far, over the {size_text(DECODED_CAP)} a Unity "
+                    f"Catalog function returns. Fix: lower max_z, pass a smaller size, or run {fn} in a notebook "
+                    "or job session"
+                )
+            out.append({"z": z, "x": x, "y": y, "bytes": blob})
+        return out
+
+
 # --- the TIN functions: a surface from points and break lines ---------------------------------------------------------
 # gbx__st_triangulate_rows, gbx__st_interpolateelevationbbox_rows and gbx__st_interpolateelevationgeom_rows return the
 # session's rows as an array of WKB (a triangle as 2D WKB, an elevation point as ISO WKB with its Z: the warehouse parses
@@ -1538,6 +1618,7 @@ HANDLERS = {
     "gbx__rst_bng_tessellate_tiles": rst_bng_tessellate_tiles,
     "gbx__rst_custom_tessellate_tiles": rst_custom_tessellate_tiles,
     "gbx__rst_xyzpyramid_tiles": rst_xyzpyramid_tiles,
+    "gbx__rst_terrainpyramid_tiles": rst_terrainpyramid_tiles,
     "gbx__st_triangulate_rows": st_triangulate_rows,
     "gbx__st_interpolateelevationbbox_rows": st_interpolateelevationbbox_rows,
     "gbx__st_interpolateelevationgeom_rows": st_interpolateelevationgeom_rows,

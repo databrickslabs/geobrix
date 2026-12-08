@@ -3966,12 +3966,9 @@ class _RstXyzPyramidUDTF:
 _TERRAIN_UNREADABLE_WARNED = (
     set()
 )  # the functions that have warned in this Python worker process
-
-
-def _terrain_in_grid(z, x, y) -> bool:
-    """True when (z, x, y) names a tile of the web-mercator grid, at a zoom the tiling functions allow."""
-    z, x, y = int(z), int(x), int(y)
-    return 0 <= z <= xyz.MAX_ZOOM and 0 <= x < 2**z and 0 <= y < 2**z
+_TERRAIN_CLAMP_WARNED = (
+    set()
+)  # the functions that have warned of a clamp in this worker process
 
 
 def _warn_terrain_unreadable(fn, exc) -> None:
@@ -3982,6 +3979,21 @@ def _warn_terrain_unreadable(fn, exc) -> None:
     warnings.warn(
         f"{fn}: a tile could not be read and gives NULL, not an image: {exc}. "
         "Fix: check the tile with gbx_rst_isvalid or read its source again.",
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+def _warn_terrain_clamped(fn, encoding, clamped) -> None:
+    """One warning per Python worker process (not per row) that pixels were outside the encoding's range and were
+    clamped; nothing when no pixel was."""
+    if not clamped or fn in _TERRAIN_CLAMP_WARNED:
+        return
+    _TERRAIN_CLAMP_WARNED.add(fn)
+    warnings.warn(
+        f"{fn}: {clamped} pixels were outside the {encoding} height range "
+        f"{terrain.RANGE[encoding][0]} to {terrain.RANGE[encoding][1]} m and were clamped. "
+        "Fix: use the other encoding or a smaller vertical_scale",
         UserWarning,
         stacklevel=2,
     )
@@ -4005,7 +4017,7 @@ def _terrainxyz_udf(
     enc, fmt, sz, resamp, nodata, scale = terrain.terrain_args(
         encoding, format, size, resampling, nodata_height, vertical_scale
     )
-    if not _terrain_in_grid(z, x, y) or _tile_is_empty(tile):
+    if not terrain.in_grid(z, x, y) or _tile_is_empty(tile):
         return None
     from databricks.labs.gbx.pyrx import _env
 
@@ -4018,14 +4030,7 @@ def _terrainxyz_udf(
     except _UnreadableTile as exc:
         _warn_terrain_unreadable("gbx_rst_terrainxyz", exc)
         return None
-    if clamped:
-        warnings.warn(
-            f"gbx_rst_terrainxyz: {clamped} pixels were outside the {enc} height range "
-            f"{terrain.RANGE[enc][0]} to {terrain.RANGE[enc][1]} m and were clamped. "
-            "Fix: use the other encoding or a smaller vertical_scale",
-            UserWarning,
-            stacklevel=2,
-        )
+    _warn_terrain_clamped("gbx_rst_terrainxyz", enc, clamped)
     return data
 
 
@@ -4077,7 +4082,7 @@ def _terraindecode_udf(bytes, z, x, y, encoding="terrain-rgb"):  # noqa: A002
     enc = terrain.terrain_args(encoding, None, None, None, None, None)[0]
     if bytes is None or z is None or x is None or y is None:
         return None
-    if not _terrain_in_grid(z, x, y):
+    if not terrain.in_grid(z, x, y):
         return None
     from databricks.labs.gbx.pyrx import _env
 

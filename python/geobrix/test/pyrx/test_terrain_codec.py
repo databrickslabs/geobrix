@@ -134,3 +134,38 @@ def test_terrain_args_refusals(args, msg):
     with pytest.raises(ValueError, match=msg) as e:
         T.terrain_args(*args)
     assert "Fix:" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "z,x,y,ok",
+    [
+        (0, 0, 0, True),
+        (20, 2**20 - 1, 2**20 - 1, True),
+        (21, 0, 0, False),
+        (-1, 0, 0, False),
+        (10, 1024, 0, False),
+        (10, 0, -1, False),
+    ],
+)
+def test_in_grid_holds_the_zoom_cap_and_the_tile_range(z, x, y, ok):
+    assert T.in_grid(z, x, y) is ok
+
+
+def test_render_working_bytes_counts_the_arrays_a_render_holds():
+    """float64 heights and fill, the mask, the 3-byte image, plus a fixed slack; it grows with the square of the size."""
+    assert T.render_working_bytes(256) == 256 * 256 * (8 + 8 + 1 + 3) + T._WORKING_SLACK
+    assert T.render_working_bytes(4096) > 64 * 2**20
+    assert T.render_working_bytes(1024) < 64 * 2**20
+
+
+def test_image_size_reads_the_header_of_a_png_and_a_webp_only():
+    rgb = np.zeros((3, 40, 70), dtype=np.uint8)
+    for fmt in ("PNG", "WEBP"):
+        assert T.image_size(T.write_image(rgb, fmt)) == (70, 40)
+    assert T.image_size(b"not an image") is None
+    assert T.image_size(None) is None
+    assert T.image_size(b"\x89PNG\r\n\x1a\ntruncated") is None
+
+
+def test_decode_working_bytes_counts_the_float_copies_of_a_decode():
+    assert T.decode_working_bytes(256, 256) == 256 * 256 * 64

@@ -35,11 +35,17 @@ BOUNDS = (-1.0, 51.52, -0.36, 52.0)  # tile_4326: west, south, east, north
 
 # the terrain DEM: web tile 10/511/340, 256 x 256 pixels, h = 100 + 0.5 * column + 0.25 * row
 PLANE, HALF = Build("tile_dem_plane_3857"), Build("tile_dem_nodata_half")
+PLANE_VIRT = Build(
+    "tile_dem_plane_virtual"
+)  # the plane as a path and a window, no bytes
 PNG_RGB, PNG_TERRARIUM, NOT_IMAGE = (
     Build("terrain_png_plane"),
     Build("terrain_png_plane_terrarium"),
     Build("terrain_not_image"),
 )
+PNG_HUGE = Build(
+    "terrain_png_huge"
+)  # 2048 x 2048: over the 64 MiB a Unity Catalog function decodes
 PLANE_H = (100.0, 0.5, 0.25, 256)  # h0, per column, per row, side in pixels
 TILE_ZXY = (10, 511, 340)
 _WORLD = 20037508.342789244  # half the width of web mercator, in metres
@@ -111,6 +117,20 @@ def _tile_dem_nodata_half(tmpdir):
     )
 
 
+@builder("tile_dem_plane_virtual")
+def _tile_dem_plane_virtual(tmpdir):
+    import os
+
+    path = os.path.join(tmpdir, "oracle_dem_plane_3857.tif")
+    if not os.path.exists(path):
+        with open(path, "wb") as fh:
+            fh.write(_tile_dem_plane_3857(tmpdir)["raster"])
+    side = PLANE_H[3]
+    return _tile(
+        None, path, {"col_off": 0, "row_off": 0, "width": side, "height": side}
+    )
+
+
 def _plane_png(encoding):
     from databricks.labs.gbx.pyrx.core import terrain
 
@@ -126,6 +146,15 @@ def _terrain_png_plane(tmpdir):
 @builder("terrain_png_plane_terrarium")
 def _terrain_png_plane_terrarium(tmpdir):
     return _plane_png("terrarium")
+
+
+@builder("terrain_png_huge")
+def _terrain_png_huge(tmpdir):
+    import numpy as np
+
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    return terrain.write_image(np.zeros((3, 2048, 2048), dtype=np.uint8), "PNG")
 
 
 @builder("terrain_not_image")
@@ -336,6 +365,15 @@ _SESSION_ROWS = (
         "terrainxyz_covered",
         TERX,
         (PLANE, *TILE_ZXY),
+        "terrain_heights",
+        _heights(),
+        ONLY,
+    ),
+    # a virtual tile renders like the materialized one it names (a Unity Catalog function refuses it)
+    Case(
+        "terrainxyz_virtual",
+        TERX,
+        (PLANE_VIRT, *TILE_ZXY),
         "terrain_heights",
         _heights(),
         ONLY,
@@ -596,11 +634,21 @@ WEB_TILES = share(
     "tilexyz_rescale_pair", "tilexyz_rescale_reversed", "tilexyz_bad_format", "tilexyz_bad_size",
     "xyzpyramid_z8_9", "xyzpyramid_size", "xyzpyramid_null_tile", "xyzpyramid_error_tile", "xyzpyramid_corrupt_tile",
     "xyzpyramid_bad_zoom_range", "xyzpyramid_bad_format",
-) + edges(_not_null=("tilexyz",), tilexyz=(11, 1020, 678)) + (
+    *(c.cid for c in _SESSION_ROWS if c.fn in (TERX, TERP, TERD) and c.cid != "terrainxyz_virtual"),
+) + edges(_not_null=("tilexyz",), tilexyz=(11, 1020, 678)) + edges(  # the corrupt tile is a shared session row; only the virtual refusals are added
+    _not_null=("terrainxyz", "terrainpyramid"), terrainxyz=TILE_ZXY, terrainpyramid=(9, 10)
+) + (
     Case("uc_tilexyz_size_over_cap_refused", TXYZ, (TILE, 11, 1020, 678, "PNG", 4096), "uc_refused", None, ("uc",)),
     # the pyramid renders through the tilexyz kernel, so it keeps the 64 MiB pixel cap and the render-size cap; a virtual
     # tile is refused with a Fix, and a tile that cannot be read gives no rows
     Case("uc_xyzpyramid_virtual_refused", PYR, (VIRT, 8, 9), "uc_refused", None, ("uc",)),
     Case("uc_xyzpyramid_input_over_cap_refused", PYR, (Build("rg_over_cap"), 8, 9), "raises", "decoded, over the 64 MiB", ("uc",)),
     Case("uc_xyzpyramid_size_over_cap_refused", PYR, (TILE, 8, 8, "PNG", 4096), "uc_refused", None, ("uc",)),
+    # the terrain functions keep the same caps: a tile over the pixel cap, a size too big to render (the working set is
+    # float64 heights, a fill and a mask) and an image too big to decode are refused with a Fix
+    Case("uc_terrainxyz_input_over_cap_refused", TERX, (Build("rg_over_cap"), *TILE_ZXY), "raises", "decoded, over the 64 MiB", ("uc",)),
+    Case("uc_terrainxyz_size_over_cap_refused", TERX, (PLANE, *TILE_ZXY, "terrain-rgb", "PNG", 4096), "uc_refused", None, ("uc",)),
+    Case("uc_terrainpyramid_input_over_cap_refused", TERP, (Build("rg_over_cap"), 9, 10), "raises", "decoded, over the 64 MiB", ("uc",)),
+    Case("uc_terrainpyramid_size_over_cap_refused", TERP, (PLANE, 9, 9, "terrain-rgb", "PNG", 4096), "uc_refused", None, ("uc",)),
+    Case("uc_terraindecode_image_over_cap_refused", TERD, (PNG_HUGE, *TILE_ZXY), "uc_refused", None, ("uc",)),
 )  # fmt: skip

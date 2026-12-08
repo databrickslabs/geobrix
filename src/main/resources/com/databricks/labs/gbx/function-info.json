@@ -1625,6 +1625,7 @@
       "description": "Decode a terrain image into a tile of heights on the grid of its web tile.",
       "surfaces": [
         "session",
+        "uc",
         "python"
       ],
       "since": "0.6.1"
@@ -1635,6 +1636,7 @@
       "description": "Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images.",
       "surfaces": [
         "session",
+        "uc",
         "python"
       ],
       "since": "0.6.1"
@@ -1645,6 +1647,7 @@
       "description": "Render one web-mercator XYZ tile of a DEM as a terrain image: each pixel's height packed into its three colour bytes.",
       "surfaces": [
         "session",
+        "uc",
         "python"
       ],
       "since": "0.6.1"

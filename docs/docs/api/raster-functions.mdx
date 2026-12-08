@@ -5449,25 +5449,26 @@ Generator: explode a raster into one row per intersecting `(z, x, y)` tile acros
 ### rst_terrainxyz
 
 {/* BEGIN GENERATED gbx_rst_terrainxyz: edit manifest/functions.json, then run gbx:manifest:gen */}
-<Surfaces session python />
+<Surfaces session uc python />
 
 | Surface | Call | Returns |
 |---|---|---|
 | SQL (session) | `gbx_rst_terrainxyz(tile, z, x, y, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])` | `BINARY` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_terrainxyz(tile, z, x, y, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])` | `BINARY` |
 | Python | `rasterx.functions.rst_terrainxyz(tile, z, x, y, encoding=None, format=None, size=None, resampling=None, nodata_height=None, vertical_scale=None)` | Column |
 
-| Parameter | SQL type | Default | Description |
-|---|---|---|---|
-| `tile` | `TILE` |  | The DEM tile to render. Band 1 holds the heights. |
-| `z` | `INT` |  | The zoom level of the web tile, from 0. |
-| `x` | `INT` |  | The tile column, from 0 to 2^z - 1. |
-| `y` | `INT` |  | The tile row (north-down slippy-map order), from 0 to 2^z - 1. |
-| `encoding` | `STRING` | `'terrain-rgb'` | `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any other word raises. |
-| `format` | `STRING` | `'PNG'` | `'PNG'` or lossless `'WEBP'`, in any case. `'JPEG'` raises, as lossy compression corrupts heights. |
-| `size` | `INT` | `256` | The side of the output tile in pixels, in (0, 4096]. Any other value raises. |
-| `resampling` | `STRING` | `'bilinear'` | The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`. Any other word raises. |
-| `nodata_height` | `DOUBLE` | `0.0` | The height written where the source has none (NoData, NaN or outside the raster). It is not scaled by `vertical_scale`. |
-| `vertical_scale` | `DOUBLE` | `1.0` | A factor applied to every height, for example 0.3048 to turn feet into metres. It must be finite and not 0. |
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `tile` | `TILE` | `TILE` |  | The DEM tile to render. Band 1 holds the heights. |
+| `z` | `INT` | `INT` |  | The zoom level of the web tile, from 0. |
+| `x` | `INT` | `INT` |  | The tile column, from 0 to 2^z - 1. |
+| `y` | `INT` | `INT` |  | The tile row (north-down slippy-map order), from 0 to 2^z - 1. |
+| `encoding` | `STRING` | `STRING` | `'terrain-rgb'` | `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any other word raises. |
+| `format` | `STRING` | `STRING` | `'PNG'` | `'PNG'` or lossless `'WEBP'`, in any case. `'JPEG'` raises, as lossy compression corrupts heights. |
+| `size` | `INT` | `INT` | `256` | The side of the output tile in pixels, in (0, 4096]. Any other value raises. |
+| `resampling` | `STRING` | `STRING` | `'bilinear'` | The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`. Any other word raises. |
+| `nodata_height` | `DOUBLE` | `DOUBLE` | `0.0` | The height written where the source has none (NoData, NaN or outside the raster). It is not scaled by `vertical_scale`. |
+| `vertical_scale` | `DOUBLE` | `DOUBLE` | `1.0` | A factor applied to every height, for example 0.3048 to turn feet into metres. It must be finite and not 0. |
 {/* END GENERATED gbx_rst_terrainxyz */}
 
 Render one web-mercator XYZ tile of a DEM as a terrain image. Each pixel packs its height in the three colour bytes. Unlike `gbx_rst_tilexyz`, a tile with no height gives NULL, never a transparent image.
@@ -5482,26 +5483,27 @@ Render one web-mercator XYZ tile of a DEM as a terrain image. Each pixel packs i
 ### rst_terrainpyramid
 
 {/* BEGIN GENERATED gbx_rst_terrainpyramid: edit manifest/functions.json, then run gbx:manifest:gen */}
-<Surfaces session python />
+<Surfaces session uc python />
 
 | Surface | Call | Returns |
 |---|---|---|
 | SQL (session) | `gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])` | rows |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])` | rows |
 | Python | `rasterx.functions.rst_terrainpyramid(df, tile, min_z, max_z, encoding=None, format=None, size=None, resampling=None, nodata_height=None, vertical_scale=None)` | DataFrame |
 
 Rows: `z` `INT`, `x` `INT`, `y` `INT`, `bytes` `BINARY`.
 
-| Parameter | SQL type | Default | Description |
-|---|---|---|---|
-| `tile` | `TILE` |  | The DEM tile to render. Band 1 holds the heights. |
-| `min_z` | `INT` |  | The first zoom level, from 0. |
-| `max_z` | `INT` |  | The last zoom level, at least `min_z` and at most 20. |
-| `encoding` | `STRING` | `'terrain-rgb'` | `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any other word raises. |
-| `format` | `STRING` | `'PNG'` | `'PNG'` or lossless `'WEBP'`, in any case. `'JPEG'` raises, as lossy compression corrupts heights. |
-| `size` | `INT` | `256` | The side of each output tile in pixels, in (0, 4096]. Any other value raises. |
-| `resampling` | `STRING` | `'bilinear'` | The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`. Any other word raises. |
-| `nodata_height` | `DOUBLE` | `0.0` | The height written where the source has none (NoData, NaN or outside the raster). It is not scaled by `vertical_scale`. |
-| `vertical_scale` | `DOUBLE` | `1.0` | A factor applied to every height, for example 0.3048 to turn feet into metres. It must be finite and not 0. |
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `tile` | `TILE` | `TILE` |  | The DEM tile to render. Band 1 holds the heights. |
+| `min_z` | `INT` | `INT` |  | The first zoom level, from 0. |
+| `max_z` | `INT` | `INT` |  | The last zoom level, at least `min_z` and at most 20. |
+| `encoding` | `STRING` | `STRING` | `'terrain-rgb'` | `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any other word raises. |
+| `format` | `STRING` | `STRING` | `'PNG'` | `'PNG'` or lossless `'WEBP'`, in any case. `'JPEG'` raises, as lossy compression corrupts heights. |
+| `size` | `INT` | `INT` | `256` | The side of each output tile in pixels, in (0, 4096]. Any other value raises. |
+| `resampling` | `STRING` | `STRING` | `'bilinear'` | The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`. Any other word raises. |
+| `nodata_height` | `DOUBLE` | `DOUBLE` | `0.0` | The height written where the source has none (NoData, NaN or outside the raster). It is not scaled by `vertical_scale`. |
+| `vertical_scale` | `DOUBLE` | `DOUBLE` | `1.0` | A factor applied to every height, for example 0.3048 to turn feet into metres. It must be finite and not 0. |
 {/* END GENERATED gbx_rst_terrainpyramid */}
 
 Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images. Call it as a table function: `FROM t, LATERAL gbx_rst_terrainpyramid(...)`.
@@ -5516,20 +5518,21 @@ Render every web-mercator XYZ tile that a DEM touches, across a range of zoom le
 ### rst_terraindecode
 
 {/* BEGIN GENERATED gbx_rst_terraindecode: edit manifest/functions.json, then run gbx:manifest:gen */}
-<Surfaces session python />
+<Surfaces session uc python />
 
 | Surface | Call | Returns |
 |---|---|---|
 | SQL (session) | `gbx_rst_terraindecode(bytes, z, x, y, [encoding])` | `TILE` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_terraindecode(bytes, z, x, y, [encoding])` | `TILE` |
 | Python | `rasterx.functions.rst_terraindecode(bytes, z, x, y, encoding=None)` | Column |
 
-| Parameter | SQL type | Default | Description |
-|---|---|---|---|
-| `bytes` | `BINARY` |  | The bytes of a terrain image, PNG or WebP, for example one made by `gbx_rst_terrainxyz`. |
-| `z` | `INT` |  | The zoom level of the web tile the image covers, from 0. |
-| `x` | `INT` |  | The tile column, from 0 to 2^z - 1. |
-| `y` | `INT` |  | The tile row (north-down slippy-map order), from 0 to 2^z - 1. |
-| `encoding` | `STRING` | `'terrain-rgb'` | `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any other word raises. |
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `bytes` | `BINARY` | `BINARY` |  | The bytes of a terrain image, PNG or WebP, for example one made by `gbx_rst_terrainxyz`. |
+| `z` | `INT` | `INT` |  | The zoom level of the web tile the image covers, from 0. |
+| `x` | `INT` | `INT` |  | The tile column, from 0 to 2^z - 1. |
+| `y` | `INT` | `INT` |  | The tile row (north-down slippy-map order), from 0 to 2^z - 1. |
+| `encoding` | `STRING` | `STRING` | `'terrain-rgb'` | `'terrain-rgb'` (0.1 m steps) or `'terrarium'` (1/256 m steps). Any other word raises. |
 {/* END GENERATED gbx_rst_terraindecode */}
 
 Decode a terrain image back into a tile of heights in metres, placed on the grid of its web tile.

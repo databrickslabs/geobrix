@@ -227,6 +227,7 @@ VIRTUAL_BUILDS = frozenset(
         "dem_vrt_python",
         "dem_vrt_raw",
         "se_pair_paths",
+        "tile_dem_plane_virtual",
         "tile_virtual",
         "vs_wall_file",
         "vz_columns_virtual",

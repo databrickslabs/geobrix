@@ -34,6 +34,7 @@ TIN = {
 FAMILY = {
     **{k: v[0] for k, v in TESSELLATE.items()},
     "gbx_rst_xyzpyramid": "gbx__rst_xyzpyramid_tiles",
+    "gbx_rst_terrainpyramid": "gbx__rst_terrainpyramid_tiles",
     **TIN,
 }
 
@@ -584,3 +585,84 @@ def test_a_null_mode_gives_no_rows():
         )
         is None
     )
+
+
+# --- the terrain pyramid --------------------------------------------------------------------------------------------
+def _dem(tmp_path, name="tile_dem_plane_3857"):
+    return oracles._build(name, str(tmp_path))
+
+
+def test_the_terrain_pyramid_is_the_sessions_tiles(tmp_path):
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    dem = _dem(tmp_path)
+    got = forms.rst_terrainpyramid_tiles(dem, 9, 10, None, None, 64, None, None, None)
+    with MemoryFile(bytes(dem["raster"])) as mf, mf.open() as ds:
+        args = terrain.terrain_args(None, None, 64, None, None, None)
+        want = list(terrain.iter_terrain_pyramid(ds, 9, 10, *args))
+    assert [(r["z"], r["x"], r["y"], r["bytes"]) for r in got] == want and want
+
+
+def test_the_terrain_pyramid_has_no_rows_for_a_tile_with_nothing_to_render(tmp_path):
+    err = {"cellid": 0, "raster": None, "path": None, "metadata": {"last_error": "x"}}
+    for tile in (None, err, oracles._build("tile_corrupt", str(tmp_path))):
+        assert forms.rst_terrainpyramid_tiles(tile, 9, 10, *([None] * 6)) is None
+    assert (
+        forms.rst_terrainpyramid_tiles(_dem(tmp_path), None, 10, *([None] * 6)) is None
+    )
+
+
+def test_the_terrain_pyramid_checks_its_words_before_reading_the_tile(tmp_path):
+    for (lo, hi, enc, fmt), want in (
+        ((9, 10, "mapbox", None), "mapbox"),
+        ((9, 10, None, "JPEG"), "lossy"),
+        ((10, 9, None, None), "max_z"),
+    ):
+        for tile in (_dem(tmp_path), None):
+            with pytest.raises(ValueError, match=rf"{want}.*Fix: "):
+                forms.rst_terrainpyramid_tiles(
+                    tile, lo, hi, enc, fmt, None, None, None, None
+                )
+
+
+def test_the_terrain_pyramid_refuses_a_virtual_tile_the_pixel_cap_and_a_size_too_big(
+    tmp_path,
+):
+    nulls = (None,) * 6
+    with pytest.raises(
+        _Refusal,
+        match=r"virtual tiles.*Fix: use the session function gbx_rst_terrainpyramid",
+    ):
+        forms.rst_terrainpyramid_tiles(_dem(tmp_path, "tile_virtual"), 9, 10, *nulls)
+    with pytest.raises(_Refusal, match="decoded, over the 64 MiB"):
+        forms.rst_terrainpyramid_tiles(_dem(tmp_path, "rg_over_cap"), 9, 10, *nulls)
+    with pytest.raises(_Refusal, match=r"Fix: ask for fewer pixels"):
+        forms.rst_terrainpyramid_tiles(
+            _dem(tmp_path), 9, 9, None, None, 4096, None, None, None
+        )
+
+
+def test_the_terrain_pyramid_stops_rendering_at_the_cap(tmp_path, monkeypatch):
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    rendered = []
+    real = terrain.render_terrain_tile
+
+    def spy(*a, **kw):
+        rendered.append(a[1:4])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(terrain, "render_terrain_tile", spy)
+    monkeypatch.setattr(terrain, "_WORKING_SLACK", 0)
+    monkeypatch.setattr(
+        forms, "_TILE_OVERHEAD", 100_000
+    )  # the 6 small tiles of zoom 9 to 11 add up past the cap
+    dem = _dem(tmp_path)
+    monkeypatch.setattr(
+        forms, "DECODED_CAP", 300_000
+    )  # over the tile's 256 KiB decoded, under the pyramid
+    with pytest.raises(_Refusal, match="Fix:"):
+        forms.rst_terrainpyramid_tiles(dem, 9, 11, None, None, 128, None, None, None)
+    with MemoryFile(bytes(dem["raster"])) as mf, mf.open() as ds:
+        everything = xyz.tile_count(ds, 9, 11)
+    assert 0 < len(rendered) < everything

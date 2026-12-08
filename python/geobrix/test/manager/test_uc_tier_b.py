@@ -691,3 +691,143 @@ def test_an_error_tile_is_known_by_its_reason_in_every_form_a_map_arrives_in(md)
     assert tier_b.HANDLERS["gbx_rst_merge"]([err])["metadata"] == {
         "last_error": "upstream"
     }
+
+
+# --- the terrain tile functions -------------------------------------------------------------------------------------
+TERRAIN_ZXY = (10, 511, 340)
+
+
+def _dem(tmp_path, name="tile_dem_plane_3857"):
+    return _built(name, tmp_path)
+
+
+def test_terrainxyz_renders_the_sessions_image_and_answers_null_where_the_session_does(
+    tmp_path,
+):
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    dem = _dem(tmp_path)
+    err = {"cellid": 0, "raster": None, "path": None, "metadata": {"last_error": "x"}}
+    png = tier_b.HANDLERS["gbx_rst_terrainxyz"](
+        dem, *TERRAIN_ZXY, None, None, None, None, None, None
+    )
+    rgb = terrain.read_image(png)
+    assert rgb.shape == (3, 256, 256)
+    # the plane h = 100 + 0.5 col + 0.25 row on the tile's own grid: the corner pixel holds 100 m, to one step
+    got = terrain.decode(rgb, "terrain-rgb")
+    assert (
+        abs(got[0, 0] - 100.0) < 0.2
+        and abs(got[255, 255] - (100 + 127.5 + 63.75)) < 0.2
+    )
+    for tile in (None, err, _built("tile_corrupt", tmp_path)):
+        assert (
+            tier_b.HANDLERS["gbx_rst_terrainxyz"](
+                tile, *TERRAIN_ZXY, None, None, None, None, None, None
+            )
+            is None
+        )
+    # outside the raster, outside the grid, and a NULL coordinate are NULL; nothing is a filled image
+    for zxy in ((10, 0, 0), (21, 0, 0), (10, 1024, 340), (None, 511, 340)):
+        assert (
+            tier_b.HANDLERS["gbx_rst_terrainxyz"](
+                dem, *zxy, None, None, None, None, None, None
+            )
+            is None
+        )
+
+
+def test_terrainxyz_refuses_a_wrong_option_with_a_fix_even_for_a_null_tile(tmp_path):
+    for args, want in (
+        (("mapbox",), "mapbox"),
+        (("terrain-rgb", "JPEG"), "lossy"),
+        (("terrain-rgb", "PNG", 5000), "5000"),
+        (("terrain-rgb", "PNG", 256, "bilinear", 0.0, 0.0), "vertical_scale"),
+    ):
+        full = (*args, *([None] * (6 - len(args))))
+        for tile in (_dem(tmp_path), None):
+            with pytest.raises(ValueError, match=rf"{want}.*Fix: ") as err:
+                tier_b.HANDLERS["gbx_rst_terrainxyz"](tile, *TERRAIN_ZXY, *full)
+            assert type(err.value).__name__ == "_Parameter"
+
+
+def test_terrainxyz_refuses_a_virtual_tile_a_tile_over_the_cap_and_a_size_too_big_to_render(
+    tmp_path, monkeypatch
+):
+    nulls = (None,) * 6
+    with pytest.raises(
+        ValueError,
+        match=r"virtual tiles.*Fix: use the session function gbx_rst_terrainxyz",
+    ):
+        tier_b.HANDLERS["gbx_rst_terrainxyz"](
+            _dem(tmp_path, "tile_virtual"), *TERRAIN_ZXY, *nulls
+        )
+    # a virtual tile at a z/x/y outside the grid never opens: NULL, as the session
+    assert (
+        tier_b.HANDLERS["gbx_rst_terrainxyz"](
+            _dem(tmp_path, "tile_virtual"), 21, 0, 0, *nulls
+        )
+        is None
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"the 4096 x 4096 grid .* Fix: ask for fewer pixels \(a smaller size\)",
+    ):
+        tier_b.HANDLERS["gbx_rst_terrainxyz"](
+            _dem(tmp_path), *TERRAIN_ZXY, "terrain-rgb", "PNG", 4096, None, None, None
+        )
+    monkeypatch.setattr(tier_b, "DECODED_CAP", 1024)
+    with pytest.raises(
+        ValueError, match=r"decoded, over the 1 KiB.*Fix: run gbx_rst_terrainxyz"
+    ):
+        tier_b.HANDLERS["gbx_rst_terrainxyz"](_dem(tmp_path), *TERRAIN_ZXY, *nulls)
+
+
+def test_terrainxyz_lets_a_failure_of_the_render_raise(tmp_path, monkeypatch):
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    def broken(*_a, **_k):
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(terrain, "render_terrain_tile", broken)
+    with pytest.raises(RuntimeError, match="render failed"):
+        tier_b.HANDLERS["gbx_rst_terrainxyz"](
+            _dem(tmp_path), *TERRAIN_ZXY, None, None, None, None, None, None
+        )
+
+
+def test_terraindecode_returns_the_sessions_tile_and_null_where_the_session_is(
+    tmp_path,
+):
+    png = _built("terrain_png_plane", tmp_path)
+    tile = tier_b.HANDLERS["gbx_rst_terraindecode"](png, *TERRAIN_ZXY, None)
+    assert tile["metadata"]["driver"] == "GTiff" and tile["metadata"]["width"] == "256"
+    assert tile["metadata"]["count"] == "1" and tile["raster"]
+    for args in (
+        (b"these bytes are not an image", *TERRAIN_ZXY),
+        (None, *TERRAIN_ZXY),
+        (png, None, 511, 340),
+        (png, 21, 0, 0),
+        (png, 10, 1024, 340),
+    ):
+        assert tier_b.HANDLERS["gbx_rst_terraindecode"](*args, None) is None
+    with pytest.raises(ValueError, match=r"mapbox.*Fix: ") as err:
+        tier_b.HANDLERS["gbx_rst_terraindecode"](png, *TERRAIN_ZXY, "mapbox")
+    assert type(err.value).__name__ == "_Parameter"
+
+
+def test_terraindecode_refuses_an_image_too_big_to_decode_before_decoding_it(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.pyrx.core import terrain
+
+    png = _built("terrain_png_plane", tmp_path)
+
+    def never(*_a, **_k):
+        raise AssertionError("decoded an image over the cap")
+
+    monkeypatch.setattr(terrain, "decode_to_gtiff", never)
+    monkeypatch.setattr(
+        tier_b, "DECODED_CAP", 1 << 20
+    )  # a 256 x 256 image takes 4 MiB to decode
+    with pytest.raises(ValueError, match=r"256 x 256 grid.*Fix: .*smaller image"):
+        tier_b.HANDLERS["gbx_rst_terraindecode"](png, *TERRAIN_ZXY, None)

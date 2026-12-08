@@ -1766,6 +1766,103 @@ def rst_tilexyz(tile, z, x, y, format, size, resampling, rescale):
 HANDLERS["gbx_rst_tilexyz"] = rst_tilexyz
 
 
+# --- the terrain tile functions: a DEM as heights in the colour bytes of an image -------------------------------------
+# As the session: a NULL, error or unreadable tile, a tile outside the raster and a z, x or y outside the grid are NULL
+# (never a filled image, which a map would serve as a real 0 m surface); a bad option raises with a Fix, also for a NULL
+# tile. As rst_tilexyz, a virtual tile is refused, a tile decoded over the cap is refused, and so is a size whose render
+# would not fit.
+def terrain_options(*args):
+    """The terrain options checked by the core (``terrain_args``): defaults for NULLs, a wrong value raises with a Fix."""
+    try:
+        return _kernel("terrain", "terrain_args")(*args)
+    except ValueError as exc:  # the core's text already ends in its Fix
+        raise _Parameter(str(exc)) from exc
+
+
+def rst_terrainxyz(
+    tile, z, x, y, encoding, format, size, resampling, nodata_height, vertical_scale
+):
+    """gbx_rst_terrainxyz: web tile (z, x, y) of a DEM as a terrain image (heights packed into the colour bytes)."""
+    fn = "gbx_rst_terrainxyz"
+    if z is None or x is None or y is None:
+        return None
+    enc, fmt, sz, resamp, nodata, scale = terrain_options(
+        encoding, format, size, resampling, nodata_height, vertical_scale
+    )
+    terrain = importlib.import_module(f"{_CORES}.terrain")
+    if not terrain.in_grid(z, x, y):
+        return None
+    raster = raster_of(fn, tile)
+    if raster is None:
+        return None
+    import contextlib
+
+    from rasterio.io import MemoryFile
+
+    from databricks.labs.gbx._gdal_policy import open_bytes
+
+    with contextlib.ExitStack() as stack:
+        try:
+            ds = stack.enter_context(
+                open_bytes(stack.enter_context(MemoryFile(raster)))
+            )
+        except (MemoryError, RecursionError, ImportError):
+            raise
+        except (
+            Exception
+        ):  # noqa: BLE001 - bytes GDAL cannot open (the session's _UnreadableTile): NULL
+            return None
+        decoded = decoded_bytes(ds)
+        if decoded > DECODED_CAP:
+            raise cap_refusal(fn, decoded, DECODED_CAP)
+        check_made(
+            fn,
+            sz,
+            sz,
+            ["uint8"] * 3,
+            terrain.render_working_bytes(sz),
+            ask="a smaller size",
+        )
+        data, _ = terrain.render_terrain_tile(
+            ds, int(z), int(x), int(y), enc, fmt, sz, resamp, nodata, scale
+        )
+        return data
+
+
+HANDLERS["gbx_rst_terrainxyz"] = rst_terrainxyz
+
+
+def rst_terraindecode(
+    bytes, z, x, y, encoding
+):  # noqa: A002 - the manifest's parameter name
+    """gbx_rst_terraindecode: a terrain image as a one-band Float32 tile of heights on the grid of web tile (z, x, y).
+    Bytes that are not a PNG or WebP image, and a NULL or out-of-grid z, x or y, are NULL. An image too big to decode
+    in memory is refused, before its pixels are decoded."""
+    fn = "gbx_rst_terraindecode"
+    enc = terrain_options(encoding, None, None, None, None, None)[0]
+    if bytes is None or z is None or x is None or y is None:
+        return None
+    terrain = importlib.import_module(f"{_CORES}.terrain")
+    if not terrain.in_grid(z, x, y):
+        return None
+    side = terrain.image_size(bytes)
+    if side is None:
+        return None
+    check_made(
+        fn,
+        side[0],
+        side[1],
+        ["float32"],
+        terrain.decode_working_bytes(*side),
+        ask="a smaller image",
+    )
+    raster = terrain.decode_to_gtiff(bytes, int(z), int(x), int(y), enc)
+    return tile_row(fn, {"cellid": 0}, raster, "GTiff")
+
+
+HANDLERS["gbx_rst_terraindecode"] = rst_terraindecode
+
+
 # --- raster to grid: the partial state of every cell ---------------------------------------------------------------
 # One row per band and cell: band (int), cellid (bigint), then count, sum, m2, min, max (doubles). The struct is 52 bytes
 # of data; a row is counted at 64.

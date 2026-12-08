@@ -53,6 +53,47 @@ def _check_encoding(encoding: str) -> None:
         )
 
 
+def in_grid(z, x, y) -> bool:
+    """True when ``(z, x, y)`` names a tile of the web-mercator grid at a zoom the tiling functions allow."""
+    z, x, y = int(z), int(x), int(y)
+    return 0 <= z <= xyz.MAX_ZOOM and 0 <= x < 2**z and 0 <= y < 2**z
+
+
+_WORKING_SLACK = 1 << 20  # the PNG / WebP writer's buffers and the warp's own state
+
+
+def render_working_bytes(size: int) -> int:
+    """An upper estimate of the memory :func:`render_terrain_tile` holds at its peak: the float64 heights and the
+    float64 filled copy (8 bytes a pixel each), the validity mask (1), the 3-byte image, and a fixed slack.
+    """
+    size = int(size)
+    return size * size * (8 + 8 + 1 + 3) + _WORKING_SLACK
+
+
+def decode_working_bytes(width: int, height: int) -> int:
+    """An upper estimate of the memory :func:`decode_to_gtiff` holds at its peak for a ``width`` x ``height`` image:
+    the 8-bit image and its copy, three float64 channels and the float64 arithmetic on them, and the float32 tile.
+    """
+    return int(width) * int(height) * 64
+
+
+def image_size(data) -> Optional[Tuple[int, int]]:
+    """``(width, height)`` of a PNG or WebP image from its header, without decoding the pixels; None when ``data`` is
+    not such an image."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return None
+    head = bytes(data[:12])
+    if not (head[:8] == _PNG_MAGIC or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")):
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(bytes(data))) as img:
+            return int(img.size[0]), int(img.size[1])
+    except Exception:
+        return None
+
+
 def encode(heights: np.ndarray, encoding: str) -> Tuple[np.ndarray, int]:
     """Pack finite heights (metres, ``(h, w)``) into ``(3, h, w)`` uint8 RGB.
 

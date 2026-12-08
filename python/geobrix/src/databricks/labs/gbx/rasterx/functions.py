@@ -5850,11 +5850,12 @@ def rst_terrainxyz(
             feet into metres. It must be finite and not 0. SQL default: ``1.0``.
 
     Returns:
-        The image bytes: an RGB PNG or lossless WebP with no alpha band. Heights are the
-        first band times `vertical_scale`, resampled as numbers before they are packed.
-        A tile outside the raster, a NULL tile, an error tile, or a tile that cannot be
-        read or has no CRS gives NULL. So does a tile with no valid height, and a z, x
-        or y outside the tile grid. This differs from `gbx_rst_tilexyz`, which returns a
+        The image bytes: an RGB PNG or lossless WebP with no alpha band. The heights
+        come from band 1: each is (raw value × band scale + band offset) ×
+        `vertical_scale`. They are resampled as numbers before they are packed. A tile
+        outside the raster, a NULL tile, an error tile, or a tile that cannot be read or
+        has no CRS gives NULL. So does a tile with no valid height, and a z, x or y
+        outside the tile grid. This differs from `gbx_rst_tilexyz`, which returns a
         transparent image: a filled image would be served as a real 0 m surface. A NULL
         z, x or y gives NULL. A height outside the encoding's range is clamped to its
         end. The session warns once for each worker; a Unity Catalog function is silent.

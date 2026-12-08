@@ -161,13 +161,15 @@ Returns the path of the archive. The tiles are written in tile-id order.
 ### gbx_tiles_from_pmtiles {#gbx_tiles_from_pmtiles}
 
 ```python
-gbx_tiles_from_pmtiles(spark, path, table, **write_options) -> str
+gbx_tiles_from_pmtiles(spark, path, table, *, time=None, tileset=None, **write_options) -> str
 ```
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `path` | | One `.pmtiles` file. A folder is refused: pass one archive, or read each shard |
 | `table` | | The target table, as for `gbx_tiles_write` |
+| `time` | `None` | The time key value of this archive. Pass it with `time_col=`; each needs the other |
+| `tileset` | `None` | The tileset key value of this archive. Pass it with `tileset_col=`; each needs the other |
 | `**write_options` | | Keyword arguments of `gbx_tiles_write`. They win over the archive. A `metadata` dict merges over the archive's |
 
 Returns the table name. The archive header gives the tile type and compression, and its metadata becomes the table metadata. The writer recomputes the zoom range and bounds from the tiles. A metadata value that is not a string is stored as its JSON text, except `vector_layers`.

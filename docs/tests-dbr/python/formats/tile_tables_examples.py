@@ -18,9 +18,13 @@ ROADS = [
     ("A2", "LINESTRING (-0.30 51.55, -0.05 51.52)"),
 ]
 
+# Two statements: the first computes the id, the second filters by it (a filter that calls the function scans the table)
+WAREHOUSE_ID_SQL = """SELECT main.geo.gbx_tile_id(:z, :x, :y) AS tile_id
+"""
+
 WAREHOUSE_LOOKUP_SQL = """SELECT tile
 FROM main.geo.roads_tiles
-WHERE tile_id = main.geo.gbx_tile_id(:z, :x, :y)
+WHERE tile_id = :tile_id
 """
 
 
@@ -87,10 +91,10 @@ def lookup_tile(spark, table):
     from databricks.labs.gbx import register
 
     register(spark, only=["gbx_tile_id"])
-    row = spark.sql(
-        f"SELECT tile FROM {table} WHERE tile_id = gbx_tile_id(:z, :x, :y)",
-        args={"z": 6, "x": 31, "y": 21},
-    ).first()
+    # Compute the id first, in its own statement ...
+    tile_id = spark.sql("SELECT gbx_tile_id(:z, :x, :y) AS tile_id", args={"z": 6, "x": 31, "y": 21}).first().tile_id
+    # ... then filter by the value: the filter holds no function call, so the table can skip files
+    row = spark.sql(f"SELECT tile FROM {table} WHERE tile_id = :tile_id", args={"tile_id": tile_id}).first()
     # No row means an empty tile
     tile = None if row is None else bytes(row.tile)
     return tile
@@ -107,25 +111,22 @@ def lookup_tile_by_id(spark, table):
 
 
 def lookup_tms_tile(spark, table):
-    from databricks.labs.gbx import register
+    from pmtiles.tile import zxy_to_tileid
 
-    register(spark, only=["gbx_tile_id"])
-    # A TMS client counts rows from the south: flip y before the lookup
+    # A TMS client counts rows from the south: flip y, compute the id, then query by the id
     z, x, y_tms = 6, 31, 42
     y = 2**z - 1 - y_tms
-    row = spark.sql(
-        f"SELECT tile FROM {table} WHERE tile_id = gbx_tile_id(:z, :x, :y)",
-        args={"z": z, "x": x, "y": y},
-    ).first()
+    row = spark.sql(f"SELECT tile FROM {table} WHERE tile_id = :tile_id", args={"tile_id": zxy_to_tileid(z, x, y)}).first()
     return None if row is None else bytes(row.tile)
 
 
 def lookup_time_slice(spark, table):
-    from databricks.labs.gbx import register
+    from pmtiles.tile import zxy_to_tileid
 
-    register(spark, only=["gbx_tile_id"])
+    # Filter by the time value and by the id, both computed before the query
+    tile_id = zxy_to_tileid(6, 31, 21)
     row = spark.sql(
-        f"SELECT tile FROM {table} WHERE day = DATE'2026-01-01' AND tile_id = gbx_tile_id(6, 31, 21)"
+        f"SELECT tile FROM {table} WHERE day = DATE'2026-01-01' AND tile_id = :tile_id", args={"tile_id": tile_id}
     ).first()
     return None if row is None else bytes(row.tile)
 
@@ -159,4 +160,16 @@ def from_pmtiles(spark, archive, table):
 
     # The header gives the tile type and compression; the archive's metadata becomes the table's
     gbx_tiles_from_pmtiles(spark, archive, table)
+    return table
+
+
+def from_pmtiles_one_slice(spark, archive, table):
+    import datetime
+
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_from_pmtiles
+
+    # An archive holds one slice: name the key column and the value of this archive, as the exported slice's date
+    gbx_tiles_from_pmtiles(
+        spark, archive, table, time=datetime.date(2026, 1, 1), time_col="day", mode="merge"
+    )
     return table

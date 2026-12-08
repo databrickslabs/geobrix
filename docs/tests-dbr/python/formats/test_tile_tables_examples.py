@@ -100,7 +100,7 @@ def test_lookup_tile(gpq):
     assert ex.lookup_tile_by_id(gpq.spark, table) == tile  # the id computed outside the query gives the same tile
     assert ex.lookup_tms_tile(gpq.spark, table) == tile  # y = 42 from the south is row 21 from the north
     # a tile with no row is an empty tile
-    gone = gpq.spark.sql(f"SELECT tile FROM {table} WHERE tile_id = gbx_tile_id(6, 0, 0)").first()
+    gone = gpq.spark.sql(f"SELECT tile FROM {table} WHERE tile_id = :t", args={"t": zxy_to_tileid(6, 0, 0)}).first()
     assert gone is None
 
 
@@ -109,8 +109,10 @@ def test_warehouse_lookup_sql_matches_the_session_lookup(gpq):
     ex.write_pyramid(gpq.spark, roads, table)
     ex.lookup_tile(gpq.spark, table)  # registers gbx_tile_id in the session
     # On a warehouse the Unity Catalog function runs; here the session function gives the same id.
-    sql = ex.WAREHOUSE_LOOKUP_SQL.replace("main.geo.gbx_tile_id", "gbx_tile_id").replace("main.geo.roads_tiles", table)
-    row = gpq.spark.sql(sql, args={"z": 6, "x": 31, "y": 21}).first()
+    id_sql = ex.WAREHOUSE_ID_SQL.replace("main.geo.gbx_tile_id", "gbx_tile_id")
+    tile_id = gpq.spark.sql(id_sql, args={"z": 6, "x": 31, "y": 21}).first().tile_id
+    sql = ex.WAREHOUSE_LOOKUP_SQL.replace("main.geo.roads_tiles", table)
+    row = gpq.spark.sql(sql, args={"tile_id": tile_id}).first()
     assert bytes(row.tile) == ex.lookup_tile(gpq.spark, table)
 
 
@@ -143,6 +145,21 @@ def test_to_pmtiles_of_a_time_keyed_table(gpq):
     assert ex.to_pmtiles_one_slice(gpq.spark, table, archive) == archive
     with pytest.raises(TileTableError, match="Fix:"):
         ex.to_pmtiles(gpq.spark, table, _exports(gpq) + "/no_day.pmtiles")
+
+
+def test_from_pmtiles_into_a_time_keyed_table(gpq):
+    roads, table = _roads(gpq, "roads_pm_tk"), _name(gpq, "roads_tiles_pm_tk")
+    ex.write_time_slices(gpq.spark, roads, table)
+    archive = _exports(gpq) + "/roads_day_back.pmtiles"
+    ex.to_pmtiles_one_slice(gpq.spark, table, archive)
+    back = _name(gpq, "roads_tiles_pm_tk_back")
+    assert ex.from_pmtiles_one_slice(gpq.spark, archive, back) == back
+    df = gpq.spark.table(back)
+    assert df.columns == ["day", "tile_id", "z", "x", "y", "tile"]
+    assert _props(gpq, back)["gbx.tiles.time_col"] == "day"
+    day = "day = DATE'2026-01-01'"
+    pairs = lambda t: [(r.tile_id, bytes(r.tile)) for r in gpq.spark.table(t).where(day).orderBy("tile_id").collect()]  # noqa: E731
+    assert pairs(back) == pairs(table) and df.where("day <> DATE'2026-01-01'").count() == 0
 
 
 def test_from_pmtiles_refuses_a_folder(gpq):

@@ -234,16 +234,15 @@ def test_3_lookup_by_tile_id(world, trec):
         _rec(trec, f"tile_id_zxy_consistent_{table.rsplit('.', 1)[-1]}", {"mismatches": bad}, ok=bad == 0)
         assert bad == 0
     rows = spark.table(world.mvt).where("z = 12").limit(20).collect()
-    times = []
+    times, literal = [], []  # the function in the filter (scans the table), and the id computed first
     for r in rows:
         t0 = time.time()
         got = spark.sql(f"SELECT tile FROM {world.mvt} WHERE tile_id = gbx_tile_id(:z, :x, :y)",
                         args={"z": r.z, "x": r.x, "y": r.y}).first()  # fmt: skip
         times.append(time.time() - t0)
         assert bytes(got.tile) == bytes(r.tile)
-    _rec(trec, "lookup_by_tile_id_ms", {"n": len(times), "median_ms": round(1000 * statistics.median(times), 1),
-                                        "max_ms": round(1000 * max(times), 1)})  # fmt: skip
-    literal = []  # the same lookup with the id computed by the client: no Python function in the query
+    _rec(trec, "function_in_filter_ms", {"n": len(times), "median_ms": round(1000 * statistics.median(times), 1),
+                                         "max_ms": round(1000 * max(times), 1)})  # fmt: skip
     for r in rows:
         t0 = time.time()
         got = spark.sql(f"SELECT tile FROM {world.mvt} WHERE tile_id = {int(r.tile_id)}").first()
@@ -251,7 +250,19 @@ def test_3_lookup_by_tile_id(world, trec):
         assert bytes(got.tile) == bytes(r.tile)
     _rec(trec, "lookup_by_literal_id_ms", {"n": len(literal), "median_ms": round(1000 * statistics.median(literal), 1),
                                            "max_ms": round(1000 * max(literal), 1)})  # fmt: skip
-    empty = spark.sql(f"SELECT tile FROM {world.mvt} WHERE tile_id = gbx_tile_id(12, 0, 0)").first()
+    # the documented lookup: the id first (its own statement), then the filter by the value
+    first = []
+    for r in rows:
+        t0 = time.time()
+        tid = spark.sql("SELECT gbx_tile_id(:z, :x, :y) AS t", args={"z": r.z, "x": r.x, "y": r.y}).first().t
+        got = spark.sql(f"SELECT tile FROM {world.mvt} WHERE tile_id = :t", args={"t": tid}).first()
+        first.append(time.time() - t0)
+        assert bytes(got.tile) == bytes(r.tile)
+    _rec(trec, "lookup_id_first_ms", {"n": len(first), "median_ms": round(1000 * statistics.median(first), 1),
+                                      "max_ms": round(1000 * max(first), 1)})  # fmt: skip
+    from pmtiles.tile import zxy_to_tileid
+
+    empty = spark.sql(f"SELECT tile FROM {world.mvt} WHERE tile_id = :t", args={"t": zxy_to_tileid(12, 0, 0)}).first()
     assert empty is None  # a tile with no row is an empty tile
     _rec(trec, "named_markers_args", "spark.sql(args={...}) works")
     _rec(trec, "register_only", "register(spark, only=[...]) works")

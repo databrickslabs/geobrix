@@ -1,0 +1,117 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>GeoBrix terrain tiles in MapLibre raster-dem</title>
+<style>
+  html, body, #map { margin: 0; height: 100%; width: 100%; }
+</style>
+<!-- Query string: enc=terrain-rgb|terrarium  ml=6|5 (MapLibre line, default 6)  explicit=0 (do not pass `encoding` in the source; the default passes it)
+     pitch=0|60 and dem=scenic (the documentation screenshot) -->
+</head>
+<body>
+<div id="map"></div>
+<script type="module">
+const PINNED = {
+  "5": { js: "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js",
+         css: "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css", esm: false },
+  "6": { js: "https://cdn.jsdelivr.net/npm/maplibre-gl@6.21.0/dist/maplibre-gl.mjs",
+         css: "https://cdn.jsdelivr.net/npm/maplibre-gl@6.21.0/dist/maplibre-gl.css", esm: true },
+};
+const PMTILES = "https://cdn.jsdelivr.net/npm/pmtiles@4.5.0/dist/pmtiles.js";
+
+const q = new URLSearchParams(location.search);
+const enc = q.get("enc") || "terrain-rgb";
+const line = q.get("ml") || "6";
+const explicitEncoding = q.get("explicit") !== "0";  // explicit=0: rely on the archive metadata alone
+const pitch = Number(q.get("pitch") || 0);
+const scenic = q.get("dem") === "scenic";  // a rugged DEM for the documentation screenshot (not checked)
+const clientEncoding = { "terrain-rgb": "mapbox", terrarium: "terrarium" }[enc];
+const cfg = PINNED[line];
+
+function loadScript(src) {
+  return new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = ok; s.onerror = () => fail(new Error("cannot load " + src));
+    document.head.appendChild(s);
+  });
+}
+const link = document.createElement("link");
+link.rel = "stylesheet"; link.href = cfg.css; document.head.appendChild(link);
+
+window.__result = null;
+window.__error = null;
+try {
+  await loadScript(PMTILES);
+  let maplibregl;
+  if (cfg.esm) { const mod = await import(cfg.js); maplibregl = mod.default || mod; }
+  else { await loadScript(cfg.js); maplibregl = window.maplibregl; }
+
+  const expected = await (await fetch("expected.json")).json();
+  const EXAGGERATION = scenic ? 1.5 : 1;  // 1 for the height check
+  const protocol = new pmtiles.Protocol();
+  maplibregl.addProtocol("pmtiles", protocol.tile);
+
+  const demSource = { type: "raster-dem", url: `pmtiles://${location.origin}/out/${scenic ? "scenic-" : ""}${enc}.pmtiles`, tileSize: 256 };
+  if (explicitEncoding) demSource.encoding = clientEncoding;
+
+  const map = new maplibregl.Map({
+    container: "map",
+    style: {
+      version: 8,
+      sources: { dem: demSource },
+      layers: [
+        { id: "bg", type: "background", paint: { "background-color": scenic ? "#c9d6e0" : "#dfe6ec" } },
+        { id: "hills", type: "hillshade", source: "dem",
+          paint: { "hillshade-exaggeration": scenic ? 1.0 : 0.6, "hillshade-shadow-color": "#1c2833",
+                   "hillshade-highlight-color": scenic ? "#fff3d6" : "#ffffff", "hillshade-accent-color": "#3d5a73" } },
+      ],
+    },
+    center: expected.center,
+    zoom: scenic ? Number(q.get("zoom") || 11.4) : 11.5,
+    pitch,
+    bearing: pitch ? -25 : 0,
+    maxPitch: 85,
+    canvasContextAttributes: { preserveDrawingBuffer: true },
+    preserveDrawingBuffer: true,
+  });
+  window.__map = map;
+  map.on("error", (e) => { window.__error = String(e.error && e.error.message || e.error); });
+  await new Promise((r) => map.on("load", r));
+  map.setTerrain({ source: "dem", exaggeration: EXAGGERATION });
+  // the points are queried at the zoom the source is shown at: fit the extent first, then wait for idle
+  await new Promise((r) => { map.once("idle", r); map.triggerRepaint(); });
+  // a second idle: terrain tiles requested by setTerrain arrive after the first one
+  await new Promise((r) => { map.once("idle", r); map.triggerRepaint(); });
+
+  // internal, best effort: which zoom levels of the DEM source are in memory
+  let tiles = [];
+  try {
+    const st = map.style;
+    const cache = (st.sourceCaches || st._sourceCaches || st.tileManagers || st._tileManagers || {}).dem;
+    tiles = Object.values(cache._tiles || cache._inner?._tiles || {}).map((t) => t.tileID.canonical.z);
+  } catch (e) { /* internals differ between versions; the zoom list is informational */ }
+  window.__result = {
+    version: maplibregl.getVersion ? maplibregl.getVersion() : null,
+    encoding: enc, explicit: explicitEncoding, mapZoom: map.getZoom(),
+    loadedTileZooms: [...new Set(tiles)].sort(),
+    points: expected.points.map((p) => {
+      // queryTerrainElevation returns metres times the exaggeration; divide it out
+      const raw = map.queryTerrainElevation([p.lon, p.lat]);
+      const got = raw == null ? null : raw / EXAGGERATION;
+      return { lon: p.lon, lat: p.lat, expected: p.expected, got,
+               diff: got == null ? null : got - p.expected };
+    }),
+  };
+  const step = expected.step[enc];
+  window.__result.maxAbsDiff = Math.max(...window.__result.points.map((p) => Math.abs(p.diff)));
+  window.__result.tolerance = step + 1.0;
+  window.__result.pass = window.__result.points.every((p) => p.got != null && Math.abs(p.diff) <= step + 1.0);
+  document.title = "done";
+} catch (e) {
+  window.__error = String(e && e.stack || e);
+  document.title = "failed";
+}
+</script>
+</body>
+</html>

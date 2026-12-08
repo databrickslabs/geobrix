@@ -170,7 +170,7 @@ A bytes value that is not a PNG or WebP image gives NULL. So does a `z`, `x` or 
 
 A client takes terrain tiles from an XYZ endpoint over a tile table, or from a PMTiles archive. See [Serve the tiles to a client](./tile-tables#serve-the-tiles-to-a-client). The client must know the encoding, because the image holds numbers. Each snippet below states it. The tile URLs are placeholders for yours.
 
-{/* Screenshot slot: add /img/terrain-tiles-maplibre.png here, a MapLibre view with hillshade and 3D terrain over a GeoBrix terrain tile table. */}
+![A MapLibre view of a terrain tile table: a hillshade layer over 3D terrain, drawn from Terrain-RGB tiles that GeoBrix rendered from a DEM, with the terrain tilted in perspective.](/img/terrain-tiles-maplibre.png)
 
 ### MapLibre GL JS and Mapbox GL JS
 
@@ -203,6 +203,8 @@ A MapLibre `raster-dem` source takes `encoding` as `mapbox` or `terrarium`. The 
 ```
 
 For a Terrarium table, set `"encoding": "terrarium"`. Set `maxzoom` to the last zoom you rendered, so the client reuses that level for higher zooms.
+
+For a PMTiles archive, use `"url": "pmtiles://..."` with the `pmtiles` protocol of the PMTiles JavaScript library. MapLibre does not read `encoding` from the archive. Set `encoding` in the source, as above.
 
 The MapLibre style specification lists `encoding` from MapLibre GL JS 0.43.0 and `terrain` from 2.2.0. MapLibre Native does not support `terrain`. Mapbox GL JS takes a `raster-dem` source with the same `encoding` values and the same default `tileSize` of 512.
 

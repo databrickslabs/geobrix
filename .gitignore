@@ -90,3 +90,6 @@ pip-index-fpr-salt.*
 
 # mutmut output: the mutation gate runs in a private temp copy; never in the tree
 /mutants/
+
+# Client check fixtures (PMTiles archives and screenshots built by build_fixture.py)
+/docs/tests/clients/terrain/out/

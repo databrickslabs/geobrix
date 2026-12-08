@@ -46,6 +46,8 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "smoke: the GeoParquet smoke subset for DBR 17.3 and Serverless environment 5")
     config.addinivalue_line("markers", "pipeline: creates a Lakeflow pipeline in the workspace; run on its own")
     config.addinivalue_line("markers", "tiles: the tile-table doc examples and end-to-end suite")
+    config.addinivalue_line("markers", "terrain: the terrain tile doc examples and end-to-end suite")
+    config.addinivalue_line("markers", "terrain_perf: terrain pyramid against the imagery pyramid (run on Serverless)")
 
 
 def _version(name: str) -> str:

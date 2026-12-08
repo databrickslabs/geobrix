@@ -91,6 +91,18 @@ def test_read_image_not_an_image_is_none():
     assert T.read_image(b"not an image") is None
 
 
+@pytest.mark.parametrize("enc", T.ENCODINGS)
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_encode_refuses_non_finite_heights(enc, bad):
+    with pytest.raises(ValueError, match="finite") as e:
+        T.encode(np.array([[0.0, bad]]), enc)
+    assert "Fix:" in str(e.value)
+
+
+def test_terrain_args_accepts_integral_float_size():
+    assert T.terrain_args(None, None, 512.0, None, None, None)[2] == 512
+
+
 def test_terrain_args_defaults():
     assert T.terrain_args(None, None, None, None, None, None) == (
         "terrain-rgb",
@@ -110,6 +122,8 @@ def test_terrain_args_defaults():
         ((None, "GIF", None, None, None, None), "format"),
         ((None, None, 0, None, None, None), "size"),
         ((None, None, 4097, None, None, None), "size"),
+        ((None, None, float("inf"), None, None, None), "size"),
+        ((None, None, 256.7, None, None, None), "size"),
         ((None, None, None, "bogus", None, None), "resampling"),
         ((None, None, None, None, float("nan"), None), "nodata_height"),
         ((None, None, None, None, None, 0.0), "vertical_scale"),

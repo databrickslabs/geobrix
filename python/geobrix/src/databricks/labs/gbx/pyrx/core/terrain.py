@@ -11,7 +11,7 @@ Both encodings pack a 24-bit integer ``v = R*65536 + G*256 + B``:
 Encoding rounds to the nearest step, so a round trip is within half a step. Heights outside the
 range are clamped and counted. Callers fill NoData before encoding: heights must be finite.
 
-# RUST-REVISIT: per-pixel encode arithmetic; register §7 row "terrain encode" (measured share in Task 8).
+# RUST-REVISIT: per-pixel encode arithmetic; see the rust-revisit register, section 7 ("terrain encode").
 """
 
 import io
@@ -58,6 +58,11 @@ def encode(heights: np.ndarray, encoding: str) -> Tuple[np.ndarray, int]:
     """
     _check_encoding(encoding)
     h = np.asarray(heights, dtype=np.float64)
+    if not np.isfinite(h).all():
+        raise ValueError(
+            "heights must be finite; got NaN or infinite values. "
+            "Fix: fill NoData before encoding (nodata_height)"
+        )
     v = np.floor((h + _OFFSET[encoding]) * _PER_METRE[encoding] + 0.5)
     clamped = int(np.count_nonzero((v < 0.0) | (v > _MAX_V)))
     v = np.clip(v, 0.0, _MAX_V).astype(np.uint32)
@@ -153,8 +158,9 @@ def terrain_args(
         )
 
     try:
-        sz = _DEFAULT_SIZE if size is None else int(size)
-    except (TypeError, ValueError):
+        sz_f = float(_DEFAULT_SIZE if size is None else size)
+        sz = int(sz_f) if math.isfinite(sz_f) and sz_f == int(sz_f) else 0
+    except (TypeError, ValueError, OverflowError):
         sz = 0
     if not (0 < sz <= _MAX_SIZE):
         raise ValueError(

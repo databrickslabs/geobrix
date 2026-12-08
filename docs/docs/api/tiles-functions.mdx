@@ -43,7 +43,7 @@ A PMTiles tile id is one `BIGINT` that names an XYZ tile. Ids count up zoom by z
 Convert an XYZ tile to its PMTiles tile id. Row 0 is the northernmost row, as in web maps.
 
 **Returns:**
-- The tile id as a `BIGINT`, or NULL when an argument is NULL, the zoom is above 31, or the column or row is outside the zoom
+- The tile id as a `BIGINT`, or NULL for a NULL argument, a zoom above 31, or a column or row outside the zoom
 
 <FunctionExamples
   name="tile_id"

@@ -13,7 +13,6 @@ import random
 import shutil
 import statistics
 import sys
-import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -84,7 +83,7 @@ def _peak_mb():
     return out
 
 
-def _make_geotiff(path):
+def _make_geotiff(path, tmp_dir):
     import numpy as np
     import rasterio
     from rasterio.transform import from_bounds
@@ -96,14 +95,13 @@ def _make_geotiff(path):
         (255 * xs).astype("uint8"), (255 * ys).astype("uint8"),
         np.clip(127 + 80 * np.sin(12 * xs) * np.cos(9 * ys) + rng.normal(0, 8, xs.shape), 0, 255).astype("uint8"),
     ]  # fmt: skip
-    local = os.path.join(tempfile.mkdtemp(prefix="gbx_tiles_"), "dem.tif")
+    local = os.path.join(str(tmp_dir), "dem.tif")
     with rasterio.open(local, "w", driver="GTiff", width=w, height=h, count=3, dtype="uint8", crs="EPSG:4326",
                        transform=from_bounds(-6, 50, 2, 54, w, h), tiled=True, blockxsize=256, blockysize=256) as dst:  # fmt: skip
         for i, b in enumerate(bands, 1):
             dst.write(b, i)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     shutil.copyfile(local, path)  # sequential copy to the FUSE mount
-    shutil.rmtree(os.path.dirname(local), ignore_errors=True)
 
 
 def _lines(n=400, seed=11):
@@ -120,14 +118,14 @@ def _lines(n=400, seed=11):
 
 
 @pytest.fixture(scope="module")
-def world(gpq, trec):
+def world(gpq, trec, tmp_path_factory):
     from databricks.labs.gbx import register
 
     spark = gpq.spark
     register(spark)
     base = f"{gpq.catalog}.{gpq.schema}"
     tif = gpq.volume + "/raw/e2e/dem.tif"
-    _make_geotiff(tif)
+    _make_geotiff(tif, tmp_path_factory.mktemp("gbx_tiles"))
     spark.read.format("raster_gbx").load(tif).createOrReplaceTempView("e2e_rasters")
     spark.createDataFrame(_lines(), "id INT, wkt STRING").write.saveAsTable(f"{base}.e2e_feats")
     return SimpleNamespace(spark=spark, base=base, raster=f"{base}.e2e_raster_tiles", mvt=f"{base}.e2e_mvt_tiles",

@@ -1,0 +1,122 @@
+"""Pure-function tests for the Terrain-RGB / Terrarium height codec (pyrx/core/terrain.py)."""
+
+import numpy as np
+import pytest
+
+from databricks.labs.gbx.pyrx.core import terrain as T
+
+
+@pytest.mark.parametrize(
+    "enc,h,rgb",
+    [
+        ("terrain-rgb", 0.0, (1, 134, 160)),
+        ("terrain-rgb", 8848.0, (2, 224, 64)),
+        ("terrain-rgb", -10000.0, (0, 0, 0)),
+        ("terrain-rgb", 1667721.5, (255, 255, 255)),
+        ("terrarium", 0.0, (128, 0, 0)),
+        ("terrarium", 100.5, (128, 100, 128)),
+        ("terrarium", -32768.0, (0, 0, 0)),
+        ("terrarium", 32767.99609375, (255, 255, 255)),
+    ],
+)
+def test_check_values(enc, h, rgb):
+    out, clamped = T.encode(np.array([[h]]), enc)
+    assert tuple(int(c) for c in out[:, 0, 0]) == rgb
+    assert clamped == 0
+
+
+@pytest.mark.parametrize(
+    "enc,h",
+    [
+        ("terrain-rgb", -10001.0),
+        ("terrain-rgb", 2e6),
+        ("terrarium", -32769.0),
+        ("terrarium", 40000.0),
+    ],
+)
+def test_out_of_range_is_clamped_and_counted(enc, h):
+    out, clamped = T.encode(np.array([[h, 0.0]]), enc)
+    assert clamped == 1
+    lo, hi = T.RANGE[enc]
+    got = T.decode(out, enc)[0, 0]
+    assert got == pytest.approx(lo if h < 0 else hi, abs=T.STEP[enc])
+
+
+@pytest.mark.parametrize("enc", T.ENCODINGS)
+def test_round_trip_within_half_a_step(enc):
+    h = np.linspace(-500.0, 9000.0, 200_001).reshape(1, -1)
+    back = T.decode(T.encode(h, enc)[0], enc)
+    assert np.max(np.abs(back - h)) <= T.STEP[enc] / 2 + 1e-9
+
+
+def _deckgl(
+    rgb, r, g, b, off
+):  # deck.gl TerrainLayer elevationDecoder, written independently
+    R, G, B = (rgb[i].astype(np.float64) for i in range(3))
+    return R * r + G * g + B * b + off
+
+
+def _maplibre(rgb, enc):  # MapLibre DEMData unpack, written independently
+    R, G, B = (rgb[i].astype(np.float64) for i in range(3))
+    if enc == "terrain-rgb":
+        return (R * 256 * 256 + G * 256 + B) / 10 - 10000
+    return R * 256 + G + B / 256 - 32768
+
+
+@pytest.mark.parametrize(
+    "enc,factors",
+    [
+        ("terrain-rgb", (6553.6, 25.6, 0.1, -10000.0)),
+        ("terrarium", (256.0, 1.0, 1 / 256, -32768.0)),
+    ],
+)
+def test_client_decoders_agree(enc, factors):
+    h = np.linspace(-400.0, 8800.0, 10_001).reshape(1, -1)
+    rgb, _ = T.encode(h, enc)
+    ours = T.decode(rgb, enc)
+    assert np.allclose(_deckgl(rgb, *factors), ours, atol=1e-6)
+    assert np.allclose(_maplibre(rgb, enc), ours, atol=1e-6)
+
+
+@pytest.mark.parametrize("fmt", T.TERRAIN_FORMATS)
+def test_image_round_trip_is_lossless(fmt):
+    rng = np.random.default_rng(7)
+    rgb = rng.integers(0, 256, size=(3, 64, 64), dtype=np.uint8)
+    data = T.write_image(rgb, fmt)
+    assert data[:4] == (b"\x89PNG" if fmt == "PNG" else b"RIFF")
+    assert np.array_equal(T.read_image(data)[:3], rgb)
+
+
+def test_read_image_not_an_image_is_none():
+    assert T.read_image(b"not an image") is None
+
+
+def test_terrain_args_defaults():
+    assert T.terrain_args(None, None, None, None, None, None) == (
+        "terrain-rgb",
+        "PNG",
+        256,
+        "bilinear",
+        0.0,
+        1.0,
+    )
+
+
+@pytest.mark.parametrize(
+    "args,msg",
+    [
+        (("rgb", None, None, None, None, None), "encoding"),
+        ((None, "JPEG", None, None, None, None), "lossy"),
+        ((None, "GIF", None, None, None, None), "format"),
+        ((None, None, 0, None, None, None), "size"),
+        ((None, None, 4097, None, None, None), "size"),
+        ((None, None, None, "bogus", None, None), "resampling"),
+        ((None, None, None, None, float("nan"), None), "nodata_height"),
+        ((None, None, None, None, None, 0.0), "vertical_scale"),
+        ((None, None, None, None, None, float("inf")), "vertical_scale"),
+    ],
+)
+def test_terrain_args_refusals(args, msg):
+    with pytest.raises(ValueError, match=msg) as e:
+        T.terrain_args(*args)
+    assert "Fix:" in str(e.value)

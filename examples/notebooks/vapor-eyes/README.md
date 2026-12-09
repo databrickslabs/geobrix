@@ -6,6 +6,8 @@
 > **For the production example, see [`lakeflow/`](lakeflow/README.md).** It packages the same Permian methane idea as a standalone [Lakeflow Declarative Pipeline](https://docs.databricks.com/aws/en/dlt/) + [AI/BI dashboard](https://docs.databricks.com/aws/en/dashboards/), shipped as a [Databricks Asset Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/): incremental medallion tables on a schedule instead of one-off notebook outputs, and a fifth source — Carbon Mapper Tanager — that makes it a *current* (through 2026) monitoring view rather than a single historical overpass.
 >
 > **→ [Lakeflow SDP + AI/BI example](lakeflow/README.md)**
+>
+> The example's AI/BI dashboard captures views with an invisible image. The [Data collection](lakeflow/README.md#data-collection) note says what it holds and how to turn it off.
 
 A five-notebook series that takes one Permian (Delaware Basin) bounding box and works a satellite methane signal from a wide-area screen down to a named operator's candidate well pads — then packages the whole result as a shareable [PMTiles](https://protomaps.com/docs/pmtiles) map, using [GeoBrix](https://databrickslabs.github.io/geobrix/) on Databricks.
 
@@ -121,7 +123,7 @@ Tested with GeoBrix 0.6.0.
 
 ## Prerequisites
 
-- **Databricks Runtime 17.3 LTS / 18 LTS, or Serverless** (Scala 2.13 / Spark 4 / Python 3.12). The default runs at the Python level on Serverless (set Environment to version 6). The JVM level needs a dedicated cluster. Install the env wheel and the GeoBrix JAR as cluster libraries, or use the GeoBrix DCS image on DBR 19.
+- **Serverless environment 6 or DBR 19** (Python 3.12). `config_nb.ipynb` installs the env6 wheel, which refuses to import on DBR 17.3 and 18. To run on Serverless environment 5, DBR 17.3 or 18, install the `+env5` wheel in its install cell instead ([Installation](https://databrickslabs.github.io/geobrix/docs/installation)). The default runs at the Python level on Serverless (set Environment to version 6). The JVM level needs a dedicated cluster. Install the env wheel and the GeoBrix JAR as cluster libraries, or use the GeoBrix DCS image on DBR 19.
 - **GeoBrix.** `config_nb.ipynb` `%pip`-installs `geobrix[stac,vizx]` (the env6 wheel, with `earthaccess` as a separate step) from the v0.6.0 GitHub release (other installs: [Installation](https://databrickslabs.github.io/geobrix/docs/installation)). To use the JVM engine too, run on a dedicated cluster with the JAR installed (see [Choose an install path](https://databrickslabs.github.io/geobrix/docs/installation#choose-an-install-path)).
 - **Unity Catalog.** Edit `config_nb.ipynb` to set `catalog_name` and `schema_name`. A Volume named `data` must already exist under `<catalog>/<schema>` — the notebooks create sub-directories inside it but will not create the Volume itself.
 - **Earthdata Login token (NB03 only).** EMIT is on the NASA LP DAAC and requires authentication. Create a token at [urs.earthdata.nasa.gov](https://urs.earthdata.nasa.gov/) and store it as a Unity Catalog secret named `<catalog>.<schema>.earthdata_token`; `config_nb` reads it with `dbutils.secrets.get(catalog, schema, key)` into the `EARTHDATA_TOKEN` environment variable. NB01/02/04/05 run without it.

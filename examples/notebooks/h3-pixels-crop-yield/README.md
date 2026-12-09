@@ -106,7 +106,7 @@ Tested with GeoBrix 0.6.1.
 
 - **Link once.** `h3_field_cell_links` maps each field cell to dataset cells. A cell inside one parent gets `h3_toparent` and 100 percent. A straddle cell, one that crosses a parent edge, gets the exact overlap share from `st_intersection`. `h3_kring` finds the neighbouring parents to test.
 - **Raw, then weighted.** `h3_field_measures_perc` is a key join of the links to `h3_dataset_measures`. `h3_field_measures_weighted` is the overlap-weighted mean per field cell.
-- **Size.** `h3_field_measures_perc` holds 782,262,451 rows (5.2 GB) and takes about 1 minute to write on Serverless environment 6.
+- **Size.** `h3_field_measures_perc` holds 850,109,911 rows and took 58 s to write on Serverless environment 6.
 - **Blended per field.** `h3_field_measures_blended` holds a plain score and an edge-weighted score (`w = min(1, d / 30)`). It also holds the August NDVI mean.
 
 ### 06 — Centroid baseline
@@ -122,7 +122,7 @@ Tested with GeoBrix 0.6.1.
 ![Notebook 07 — inset each field → interior chips and band cells → h3_field_scores_otf](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-07.png)
 
 - **No field-cell tables.** Each field is cut in EPSG:5070 into an interior and a 20 m band, inside the 10 m setback. The interior is tessellated at each dataset resolution with `h3_tessellateaswkb`, and a chip weighs its area in res-13 cells. The band is filled with res-13 cells and linked with the builder notebook 05 uses.
-- **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA. It is 8.7e-4 for the precipitation anomaly and `ndvi_aug_mean`. Per-scene NDVI stays within 2.8e-3.
+- **Same scores as notebook 05.** On the demo fields the 99th percentile of the relative gap is 3e-4 or less for Stage IV, normals, gridMET and GRACE-DA. It is 8.5e-4 for the precipitation anomaly and 8.7e-4 for `ndvi_aug_mean`. Per-scene NDVI stays within 2.8e-3.
 - **Your own fields.** Set `FIELDS_TABLE` to a table with `field_id`, `season` and `field_poly`. The output is `h3_field_scores_otf`, with the blended columns plus `n_interior_cells`, `n_band_cells` and `method`.
 - **One field, explained.** A map of one field shows its setback line, interior chips and band cells with their edge weights, over one August NDVI scene.
 - **August NDVI through the month.** One panel per August scene date shows each field's NDVI score on one colour scale, with fields that have no clear pixels in grey.

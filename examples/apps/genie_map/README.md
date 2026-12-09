@@ -127,6 +127,15 @@ each layer is visible — is derived from it. Select the active dataset with
 `VITE_ACTIVE_DATASET` in `databricks.env`. To point the map at a different scenario, add a
 `DatasetConfig`; no app code changes.
 
+## Data collection
+
+To improve your experience and the quality of this app, it reports a usage event when someone opens a page.
+The app's own API calls, polling and streams are not counted.
+This information is captured for product improvement only, not for marketing purposes, and doesn't contain PII.
+The email of a Databricks user is hashed, and nobody else's email is sent.
+By using this app, you consent to this data collection.
+To turn it off, set the environment variable `DBDEMOS_TRACKER_DISABLED=1`, for example in `app.yaml`.
+
 ## Learn more
 
 - [`docs/SETUP.md`](docs/SETUP.md) — the end-to-end setup runbook: what the DAB bundle

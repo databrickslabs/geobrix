@@ -1,8 +1,9 @@
-import { createApp, server, analytics, genie } from '@databricks/appkit';
+import { createApp, server, analytics, genie, getExecutionContext } from '@databricks/appkit';
 // Explicit .js extension: the compiled output is ESM ("type":"module") and Node's
 // ESM loader requires extensions on relative imports at runtime. tsc (module:
 // ESNext) emits this path verbatim, so it must already carry .js.
 import { customRoutes } from './routes/custom-plugin.js';
+import { pageViewTracker } from './tracker.js';
 
 // DATABRICKS_APP_PORT is injected by the Databricks Apps runtime in production.
 // Fall back to PORT (set to 3000 in .env) for local development.
@@ -30,6 +31,13 @@ createApp({
     ...(GENIE_SPACE_ID ? [genie({ spaces: { default: GENIE_SPACE_ID } })] : []),
     customRoutes({}),
   ],
+  // Count page loads for the Vapor-Eyes listing (off with DBDEMOS_TRACKER_DISABLED=1; see README).
+  // AppKit already resolved the workspace id for its service context, so it costs no extra call.
+  onPluginsReady(appkit) {
+    appkit.server.extend((app) => {
+      app.use(pageViewTracker(() => getExecutionContext().workspaceId));
+    });
+  },
 }).then(() => {
   console.log(`🚀 AppKit server listening on http://localhost:${PORT}`);
   console.log(`   Analytics:  /api/analytics/query/:key`);

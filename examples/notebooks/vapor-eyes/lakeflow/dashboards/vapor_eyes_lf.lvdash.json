@@ -566,6 +566,22 @@
             "width": 6,
             "height": 8
           }
+        },
+        {
+          "widget": {
+            "name": "p1_usage_tracker",
+            "multilineTextboxSpec": {
+              "lines": [
+                "![](https://ppxrzfxige.execute-api.us-west-2.amazonaws.com/v1/analytics?category=dashboard&event=VIEW&version=1&demo_name=geobrix-vapor-eyes&path=/_dbdemos/dashboard/geobrix-vapor-eyes)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 34,
+            "width": 6,
+            "height": 1
+          }
         }
       ]
     },

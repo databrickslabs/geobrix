@@ -198,6 +198,18 @@ Carbon Mapper's Tanager plume catalog is a public-good dataset, and this example
 
 ---
 
+## Data collection
+
+To improve your experience and the quality of this example, the AI/BI dashboard captures views.
+It does this with an invisible image in the `p1_usage_tracker` widget, at the bottom of its first page.
+The [Genie Map app](../../../apps/genie_map/README.md#data-collection) reports a usage event when a page is opened.
+This information is captured for product improvement only, not for marketing purposes, and doesn't contain PII.
+The email of a Databricks user is hashed, and nobody else's email is sent.
+By using this example, you consent to this data collection.
+To turn it off for the dashboard, delete the tracking image widget from `dashboards/vapor_eyes_lf.lvdash.json`.
+
+---
+
 ## Files
 
 | Path | Purpose |

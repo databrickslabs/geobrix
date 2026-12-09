@@ -64,9 +64,9 @@ class GridxExamplesDocTest extends AnyFunSuite with BeforeAndAfterAll {
         // with: import spark.implicits._
         
         noException should be thrownBy {
-            // Scala API: point must be WKT or WKB Column (not DBR st_point)
-            val _ = bx.bng_pointascell(lit("POINT(-0.1278 51.5074)"), lit(1000))
-            val _ = expr("gbx_bng_pointascell('POINT(-0.1278 51.5074)', 1000)")
+            // Scala API: point must be WKT or WKB Column (not DBR st_point), in EPSG:27700 eastings/northings
+            val _ = bx.bng_pointascell(lit("POINT(530000 180000)"), lit("1km"))
+            val _ = expr("gbx_bng_pointascell('POINT(530000 180000)', '1km')")
         }
     }
 

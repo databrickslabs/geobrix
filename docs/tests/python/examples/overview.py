@@ -56,10 +56,10 @@ def example_spatial_aggregation_bng(spark):
     
     gbx.register(spark)
     
-    # Aggregate points by BNG cell
+    # Aggregate points by BNG cell (point as WKT in EPSG:27700; easting and northing are metres)
     result = spark.sql("""
         SELECT
-            gbx_bng_pointtocell(st_point(longitude, latitude), 1000) as bng_cell,
+            gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km') as bng_cell,
             COUNT(*) as count,
             AVG(value) as avg_value
         FROM measurements

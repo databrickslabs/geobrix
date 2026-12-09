@@ -546,10 +546,10 @@ def gridx_spatial_aggregation(spark):
     from databricks.labs import gbx
     gbx.register(spark)
     
-    # Aggregate points by BNG cell
+    # Aggregate points by BNG cell (point as WKT in EPSG:27700; easting and northing are metres)
     aggregated = spark.sql("""
         SELECT
-            gbx_bng_pointtocell(st_point(longitude, latitude), 1000) as bng_cell,
+            gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km') as bng_cell,
             COUNT(*) as point_count,
             AVG(value) as avg_value
         FROM measurements
@@ -570,18 +570,18 @@ def gridx_grid_based_joins(spark):
     from databricks.labs import gbx
     gbx.register(spark)
     
-    # Index both datasets with BNG
+    # Index both datasets with BNG (easting and northing are EPSG:27700 metres)
     locations_indexed = spark.sql("""
         SELECT
             *,
-            gbx_bng_pointtocell(st_point(lon, lat), 1000) as bng_cell
+            gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km') as bng_cell
         FROM locations
     """)
     
     poi_indexed = spark.sql("""
         SELECT
             *,
-            gbx_bng_pointtocell(st_point(lon, lat), 1000) as bng_cell
+            gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km') as bng_cell
         FROM points_of_interest
     """)
     
@@ -609,11 +609,11 @@ def gridx_multi_resolution_analysis(spark):
     multi_res = spark.sql("""
         SELECT
             location_id,
-            latitude,
-            longitude,
-            gbx_bng_pointtocell(st_point(longitude, latitude), 10000) as bng_10km,
-            gbx_bng_pointtocell(st_point(longitude, latitude), 1000) as bng_1km,
-            gbx_bng_pointtocell(st_point(longitude, latitude), 100) as bng_100m
+            easting,
+            northing,
+            gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '10km') as bng_10km,
+            gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '1km') as bng_1km,
+            gbx_bng_pointascell(concat('POINT(', cast(easting as string), ' ', cast(northing as string), ')'), '100m') as bng_100m
         FROM uk_locations
     """)
     
@@ -696,7 +696,7 @@ def gridx_rasterx_integration(spark):
     # Aggregate raster values by BNG cells
     raster_by_bng = spark.sql("""
         SELECT
-            gbx_bng_pointtocell(centroid, 1000) as bng_cell,
+            gbx_bng_pointascell(centroid, '1km') as bng_cell,
             AVG(pixel_value) as avg_value
         FROM raster_pixels
         GROUP BY bng_cell
@@ -720,7 +720,7 @@ def gridx_vectorx_integration(spark):
         SELECT
             feature_id,
             gbx_st_legacyaswkb(geom) as geometry_wkb,
-            gbx_bng_pointtocell(st_centroid(st_geomfromwkb(gbx_st_legacyaswkb(geom))), 1000) as bng_cell
+            gbx_bng_pointascell(gbx_st_legacyaswkb(geom), '1km') as bng_cell
         FROM vector_features
     """)
     

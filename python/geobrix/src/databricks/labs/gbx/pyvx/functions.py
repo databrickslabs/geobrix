@@ -230,6 +230,40 @@ class _TriangulateUDTF:
             yield (blob,)
 
 
+# --- st_subdivide: split a geometry into parts of at most max_vertices vertices -----------------------
+# One (part, geom) row per part, numbered from 1 in the kernel's deterministic order; EWKB with the input SRID.
+
+
+def _subdivide_schema():
+    from ._serde import SUBDIVIDE_SCHEMA
+
+    return SUBDIVIDE_SCHEMA
+
+
+@_session_udtf(returnType=_subdivide_schema())
+class _SubdivideUDTF:
+    def eval(self, geom, max_vertices=None, grid_size=None):
+        from shapely import get_srid, set_srid, to_wkb
+        from shapely.errors import ShapelyError
+
+        from ._geom import parse_geom
+        from ._subdivide import check_args, subdivide
+
+        # the arguments are checked first: a bad literal raises even for a NULL geometry
+        mv, gs = check_args(max_vertices, grid_size)
+        try:
+            g = parse_geom(geom)
+        except (ValueError, ShapelyError):
+            return  # unreadable geometry: no rows, as a NULL (the task never fails on one bad row)
+        if g is None or g.is_empty:
+            return  # a NULL or empty geometry: no rows, as explode(NULL)
+        srid = max(int(get_srid(g)), 0)
+        for i, part in enumerate(subdivide(g, mv, gs), start=1):
+            if srid:
+                part = set_srid(part, srid)
+            yield (i, to_wkb(part, include_srid=True))
+
+
 # --- st_interpolateelevation{bbox,geom}: barycentric Z over the TIN ---------------------------
 # One POINT Z WKB row per in-hull grid cell center (column-major); outside-hull cells dropped.
 

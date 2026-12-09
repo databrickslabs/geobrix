@@ -939,3 +939,30 @@ coverage_simplify_python_light_example_output = """
 +------+--------+----------------+
 ... (BINARY — 2 rows in, 2 rows out; near-collinear vertices dropped, shared edge preserved)
 """
+
+
+def st_subdivide_python_example(spark):
+    """Split a polygon into parts of at most 8 vertices (Python API).
+
+    The square has a vertex every 2 m, 20 in all. ``vectorx.functions.st_subdivide`` joins each input
+    row with its parts, numbered from 1. Returns the parts as ``(part, geom)`` pairs.
+    """
+    from databricks.labs.gbx.vectorx import functions as vx  # noqa: PLC0415
+
+    df = spark.createDataFrame(
+        [("POLYGON ((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, 0 8, 0 6, 0 4, 0 2, 0 0))",)],
+        ["wkt"],
+    )
+    rows = vx.st_subdivide(df, "wkt", 8).collect()
+    return [(row["part"], row["geom"]) for row in rows]
+
+
+st_subdivide_python_example_output = """
++----+--------+
+|part|geom    |
++----+--------+
+|1   |[binary]|
+|2   |[binary]|
++----+--------+
+... (EWKB binary: 2 parts of at most 8 vertices each, numbered from 1)
+"""

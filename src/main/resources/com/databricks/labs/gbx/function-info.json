@@ -2676,6 +2676,16 @@
       ],
       "since": "0.5.0"
     },
+    "gbx_st_subdivide": {
+      "examples": "Examples:\n      > SELECT t.part, t.geom FROM (SELECT 'POLYGON ((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, 0 8, 0 6, 0 4, 0 2, 0 0))' AS wkt) AS src, LATERAL gbx_st_subdivide(src.wkt, 8) t;",
+      "usage_args": "geom, [max_vertices], [grid_size]",
+      "description": "Split a geometry into parts of at most a vertex limit, one row per part, so a large polygon or line joins and indexes faster.",
+      "surfaces": [
+        "session",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
     "gbx_st_transformcrs": {
       "examples": "Examples:\n      > SELECT gbx_st_transformcrs(geom, 'EPSG:32633') AS utm33n FROM vector_geoms;",
       "usage_args": "geom, target_crs, [source_crs]",

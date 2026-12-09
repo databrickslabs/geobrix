@@ -550,6 +550,34 @@ The `'constrained'` mode (default) and the `'conforming'` mode run at every leve
 
 ---
 
+### st_subdivide
+
+{/* BEGIN GENERATED gbx_st_subdivide: edit manifest/functions.json, then run gbx:manifest:gen */}
+<Surfaces session python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_st_subdivide(geom, [max_vertices], [grid_size])` | rows |
+| Python | `vectorx.functions.st_subdivide(df, geom, max_vertices=None, grid_size=None)` | DataFrame |
+
+Rows: `part` `INT`, `geom` `BINARY`.
+
+| Parameter | SQL type | Default | Description |
+|---|---|---|---|
+| `geom` | `BINARY` or `STRING` |  | The geometry to split: WKB, EWKB, WKT or EWKT. A multi-geometry is split as a whole; a collection is split member by member. |
+| `max_vertices` | `INT` | `256` | The most vertices a part may hold, 5 or more. NULL uses 256. A shape that cuts cannot settle may leave a part above it. |
+| `grid_size` | `DOUBLE` | `NULL` | The grid, 0 or more, that the geometry and every cut vertex snap to. NULL or 0 snaps nothing. |
+{/* END GENERATED gbx_st_subdivide */}
+
+<FunctionExamples
+  name="st_subdivide"
+  sql={vectorxSqlCode}               sqlSource="docs/tests/python/api/vectorx_functions_sql.py"
+  python={vectorxLightCode}     pythonSource="docs/tests/python/api/vectorx_functions_python_light.py"
+  testFile="docs/tests/python/api/test_vectorx_functions_sql.py"
+/>
+
+---
+
 ## Coordinate reference systems {#crs}
 
 Read, stamp, and reproject a geometry's CRS by **CRS string** — an ESRI code, a WKT definition, or a PROJ4 string, not only an EPSG integer. These complement the product's built-in `ST_SRID` / `ST_SetSRID` / `ST_Transform`, which take an integer SRID. Use the built-ins when an EPSG code is all you need. Use these when the CRS can only be named as a string. See [Coordinate Reference Systems](./coordinate-reference-systems) for the SRID-vs-CRS-string model shared with RasterX.

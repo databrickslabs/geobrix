@@ -64,6 +64,10 @@ class Case:
     # exactly (the conforming mode's extra points included). elev_points: `expect` is the (x, y, z) of each
     # `elevation_point` row (a dict may add "srid"), each to 1e-12 relative. mvt_tiles: `expect` is {"tiles": [(z, x, y)], "layer": name,
     # "props": {..}}; every row's `mvt_bytes` decodes to that layer with one feature of those properties.
+    # parts_invariants: the `(part, geom)` rows of a subdivision. `expect` is a dict: "whole" (the WKT the parts must
+    # rebuild, with no overlap), and each optional key "count" or "min_parts", "max_vertices" (every part holds at most
+    # that many), "srid" (every part carries it; 0 for none, the default) and "z" (True: every part has Z). The `part`
+    # column is always 1..n, each once.
     # The raster generators and vectorizers (see bench/oracle_checks.py): tile_rows (the first band of each row, in
     # order), tessellation (the cells and the pixel sum of each), polygons (value and area per row), isobands and
     # contours (the structs of the array a scalar returns). grid_partial: the array of (band, cellid, count, sum, m2, min,
@@ -5828,6 +5832,64 @@ def _orientation(a, b, c) -> int:
     return (d > 0) - (d < 0)
 
 
+def _check_parts(case: Case, rows: list) -> Optional[str]:
+    """Judge the rows of a subdivision (see `Case`, parts_invariants): numbered 1..n, each part non-empty, within the
+    vertex limit, carrying the SRID and Z, and together exactly the whole, without overlap.
+    """
+    import shapely
+    from shapely import wkt as _wkt
+
+    from databricks.labs.gbx._geom import parse_geom
+
+    e = case.expect
+    nums = sorted(int(_field(r, "part")) for r in rows)
+    if nums != list(range(1, len(rows) + 1)):
+        return f"{case.cid}: part numbers {nums}, want 1..{len(rows)}"
+    if "count" in e and len(rows) != e["count"]:
+        return f"{case.cid}: {len(rows)} parts, want {e['count']}"
+    if len(rows) < e.get("min_parts", 1):
+        return f"{case.cid}: {len(rows)} parts, want at least {e['min_parts']}"
+    parts = []
+    for r in rows:
+        g = parse_geom(bytes(_field(r, "geom")))
+        if g is None or g.is_empty:
+            return f"{case.cid}: part {_field(r, 'part')} is empty"
+        if max(int(shapely.get_srid(g)), 0) != e.get("srid", 0):
+            return f"{case.cid}: part {_field(r, 'part')} has SRID {shapely.get_srid(g)}, want {e.get('srid', 0)}"
+        if e.get("z") and not g.has_z:
+            return f"{case.cid}: part {_field(r, 'part')} lost its Z"
+        if "max_vertices" in e and shapely.get_num_coordinates(g) > e["max_vertices"]:
+            return f"{case.cid}: part {_field(r, 'part')} holds {shapely.get_num_coordinates(g)} vertices, limit {e['max_vertices']}"
+        parts.append(g)
+    whole = _wkt.loads(e["whole"])
+    dim = shapely.get_dimensions(whole)
+    if dim == 0:
+        got = sorted(c for g in parts for c in shapely.get_coordinates(g).tolist())
+        want = sorted(shapely.get_coordinates(whole).tolist())
+        return (
+            None
+            if got == want
+            else f"{case.cid}: points {got[:4]}.., want {want[:4]}.."
+        )
+    measure = shapely.area if dim == 2 else shapely.length
+    total = float(measure(whole))
+    tol = 1e-9 * max(1.0, total)
+    got_total = sum(float(measure(g)) for g in parts)
+    if abs(got_total - total) > 1e-6 * total:
+        return f"{case.cid}: the parts measure {got_total}, the whole {total}"
+    union = shapely.union_all(parts)
+    if dim == 2:
+        if float(measure(whole.symmetric_difference(union))) > 1e-6 * total:
+            return f"{case.cid}: the parts do not rebuild the whole"
+    else:
+        reach = max(abs(v) for v in whole.bounds) * 1e-9 + tol
+        if not whole.within(union.buffer(reach)) or not union.within(
+            whole.buffer(reach)
+        ):
+            return f"{case.cid}: the parts do not rebuild the whole"
+    return None
+
+
 def _check_vector_rows(case: Case, rows: list) -> Optional[str]:
     """Judge the rows of a vector fan-out (see `Case`): triangles, elevation points or MVT tiles."""
     from databricks.labs.gbx._geom import parse_geom
@@ -5903,6 +5965,7 @@ _ROW_CHECKS = {
     "triangles_exact": lambda case, rows, args: _check_vector_rows(case, rows),
     "elev_points": lambda case, rows, args: _check_vector_rows(case, rows),
     "mvt_tiles": lambda case, rows, args: _check_vector_rows(case, rows),
+    "parts_invariants": lambda case, rows, args: _check_parts(case, rows),
     "terrain_tiles": _check_terrain_tiles,
     "tile_rows": _oracle_check("check_tile_rows"),
     "tessellation": _oracle_check("check_tessellation"),

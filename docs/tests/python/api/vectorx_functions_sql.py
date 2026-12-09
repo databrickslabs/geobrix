@@ -717,3 +717,27 @@ st_coverageinvalidedges_array_sql_example_output = """
 +------+---------+
 ... (BINARY — union of the invalid edge segments; empty geometry when the coverage is clean)
 """
+
+
+def st_subdivide_sql_example():
+    """Split a polygon into parts of at most 8 vertices (SQL).
+
+    The square has a vertex every 2 m, 20 in all. ``gbx_st_subdivide`` cuts it into parts of
+    at most 8 vertices and numbers them from 1. A table function, called as
+    ``FROM t, LATERAL f(...)``.
+    """
+    return """
+SELECT t.part, t.geom
+FROM (SELECT 'POLYGON ((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, 0 8, 0 6, 0 4, 0 2, 0 0))' AS wkt) AS src, LATERAL gbx_st_subdivide(src.wkt, 8) t
+"""
+
+
+st_subdivide_sql_example_output = """
++----+--------+
+|part|geom    |
++----+--------+
+|1   |[binary]|
+|2   |[binary]|
++----+--------+
+... (EWKB binary: 2 parts of at most 8 vertices each, numbered from 1)
+"""

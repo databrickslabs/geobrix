@@ -465,6 +465,65 @@ def test_the_grid_and_vector_generator_kinds_can_fail():
     assert judge("mvt_tiles", want, [row(1)]) is not None
 
 
+def test_the_parts_invariants_kind_can_fail():
+    import shapely
+    from shapely import wkb
+    from shapely.geometry import LineString, box
+
+    from databricks.labs.gbx.bench import oracles
+
+    def judge(expect, rows):
+        return oracles._check_rows(
+            oracles.Case("probe", "f", (), "parts_invariants", expect), rows, ()
+        )
+
+    def row(part, g, srid=0):
+        return {
+            "part": part,
+            "geom": wkb.dumps(shapely.set_srid(g, srid), include_srid=srid > 0),
+        }
+
+    whole = box(0, 0, 4, 2)
+    left, right = box(0, 0, 2, 2), box(2, 0, 4, 2)
+    want = {"whole": whole.wkt, "count": 2}
+    assert judge(want, [row(1, left), row(2, right)]) is None
+    assert judge(want, [row(2, left), row(1, right)]) is None  # row order aside
+    assert judge(want, [row(1, left), row(3, right)]) is not None  # numbered 1..n
+    assert judge(want, [row(1, left), row(1, right)]) is not None
+    assert judge(want, [row(1, left)]) is not None  # a part missing
+    assert judge({**want, "count": 1}, [row(1, left), row(2, right)]) is not None
+    assert judge({"whole": whole.wkt, "min_parts": 3}, [row(1, left), row(2, right)])
+    # the parts overlap, or leave a hole
+    assert (
+        judge(want, [row(1, left), row(2, box(1, 0, 4, 2))]) is not None
+    )  # overlap: the area adds up to more
+    assert judge(want, [row(1, left), row(2, box(2, 0, 4, 1))]) is not None
+    # the vertex limit, the SRID and the Z
+    assert judge({**want, "max_vertices": 5}, [row(1, left), row(2, right)]) is None
+    assert judge({**want, "max_vertices": 4}, [row(1, left), row(2, right)]) is not None
+    assert judge({**want, "srid": 27700}, [row(1, left), row(2, right)]) is not None
+    assert (
+        judge(
+            {**want, "srid": 27700},
+            [row(1, left, 27700), row(2, right, 27700)],
+        )
+        is None
+    )
+    assert judge(want, [row(1, left, 27700), row(2, right, 27700)]) is not None
+    flat = LineString([(0, 0), (4, 0)])
+    assert judge({"whole": flat.wkt, "z": True}, [row(1, flat)]) is not None
+    # a line is judged by its length and the ground it covers; a point by its coordinates
+    halves = [LineString([(0, 0), (2, 0)]), LineString([(2, 0), (4, 0)])]
+    lines = {"whole": flat.wkt, "count": 2}
+    assert judge(lines, [row(1, halves[0]), row(2, halves[1])]) is None
+    assert judge(lines, [row(1, halves[0]), row(2, halves[0])]) is not None
+    shifted = LineString([(0, 1), (2, 1)])
+    assert judge(lines, [row(1, shifted), row(2, halves[1])]) is not None
+    assert judge({"whole": "POINT (1 2)"}, [row(1, shapely.Point(1, 2))]) is None
+    assert judge({"whole": "POINT (1 2)"}, [row(1, shapely.Point(1, 3))]) is not None
+    assert judge(want, [row(1, shapely.Polygon()), row(2, whole)]) is not None
+
+
 def test_the_raster_generator_and_vectorize_kinds_can_fail():
     import numpy as np
     from shapely import wkb

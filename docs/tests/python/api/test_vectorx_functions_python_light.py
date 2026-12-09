@@ -516,3 +516,15 @@ def test_coverage_simplify_python_light_example(spark):
             f"Row {i}: near-collinear vertex should have been dropped "
             f"(expected ≤5 coords, got {len(geom.exterior.coords)})"
         )
+
+
+def test_st_subdivide_python_light_example(spark):
+    """st_subdivide splits the 20-vertex square into numbered parts of at most 8 vertices."""
+    import shapely  # noqa: PLC0415
+    from shapely.wkb import loads as wkb_loads  # noqa: PLC0415
+
+    parts = light_examples.st_subdivide_python_example(spark)
+    assert sorted(p for p, _ in parts) == list(range(1, len(parts) + 1))
+    assert len(parts) >= 2
+    for _, geom in parts:
+        assert shapely.get_num_coordinates(wkb_loads(bytes(geom))) <= 8

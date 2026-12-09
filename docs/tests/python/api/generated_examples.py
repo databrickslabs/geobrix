@@ -1299,6 +1299,11 @@ EXAMPLES = {
         "split_dateline",
         "SELECT gbx_st_split('POLYGON((170 -10, 190 -10, 190 10, 170 10, 170 -10))', 'LINESTRING(180 -90, 180 90)') AS out",
     ),
+    "gbx_st_subdivide": (
+        "VECTOR_GENERATOR",
+        "sub_edged_square_limit_8",
+        "SELECT gbx_out.* FROM gbx_example, LATERAL gbx_st_subdivide('POLYGON ((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, 0 8, 0 6, 0 4, 0 2, 0 0))', 8) AS gbx_out",
+    ),
     "gbx_st_transformcrs": (
         "VECTOR_SCALAR",
         "tcrs_utm",

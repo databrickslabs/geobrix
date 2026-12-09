@@ -117,7 +117,7 @@ The test runs the same join for the unsplit zone, where every tile that the zone
 
 Clip with `cutline_all_touched` set to `false`. The clip then keeps a pixel when its centre is inside the part. Two cases differ.
 
-- A pixel whose centre lies exactly on a horizontal cut (a line of constant y) is kept by both parts. A vertical cut keeps it once. This happens when vertices of the zone fall on pixel centres.
+- A pixel whose centre lies exactly on a horizontal cut (a line of constant y) can be kept by both parts. A vertical cut keeps it once. This happens when vertices of the zone fall on pixel centres.
 - A part that holds no pixel centre keeps every pixel it touches. A part smaller than a pixel can then count pixels that its neighbours also count.
 
 For such a zone, compare the count with the unsplit clip.

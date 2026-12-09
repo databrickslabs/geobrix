@@ -1,0 +1,149 @@
+# The recipes of the GeoBrix skills plugin (skills/geobrix).
+#
+# `scripts/sage/skills.py` writes each skill's `resources/recipes.md` from this list. A recipe is never written here:
+# it is an excerpt of code that a test already runs, and the file only says where to find it.
+#
+# Fields of a recipe
+#   title    the heading of the recipe in `recipes.md`
+#   source   a file of the repository under docs/tests/, docs/tests-dbr/ or examples/
+#   marker   for a .py source: the name of a module-level snippet constant or of a function; the excerpt is its text
+#   cell     for a .ipynb source: the start of the first line of a code cell; the excerpt is that cell. The start must
+#            match exactly one cell
+#   lang     python (the default), sql or bash: the fence of the excerpt
+#
+# `gbx:sage:gen --check` fails when a source or a marker is gone, so a renamed or removed snippet cannot leave a
+# stale recipe behind. Keep every excerpt at 45 lines or fewer.
+#
+# The skills named here are the plugin's skills (scripts/sage/capabilities.py SKILLS).
+
+geobrix:
+  - title: Register the functions once per session
+    source: docs/tests/python/quickstart/examples.py
+    marker: REGISTER_RASTERX_LIGHT
+  - title: Read a raster and call a function
+    source: docs/tests/python/quickstart/examples.py
+    marker: USE_RASTERX
+  - title: Check the install
+    source: docs/tests/python/installation/verify_installation.py
+    marker: VERIFY_PYTHON_INSTALLATION
+  - title: Plot H3 cells and a grid outline on one map
+    source: examples/notebooks/h3-rasterize/h3_rasterize_isobands.ipynb
+    cell: "# Multi-layer (static): per-band H3 footprints"
+
+geobrix-raster:
+  - title: Read rasters as tiles and call a function
+    source: docs/tests/python/quickstart/examples.py
+    marker: USE_RASTERX
+  - title: Clip every tile of a table to a geometry
+    source: docs/tests/python/api/rasterio_distributed_examples.py
+    marker: CLIP_PYRX
+  - title: Compute NDVI on every tile
+    source: docs/tests/python/api/rasterio_distributed_examples.py
+    marker: NDVI_PYRX
+  - title: Clip a tile and build a raster catalog in SQL
+    source: docs/tests/python/api/sql_api.py
+    marker: SQL_RASTER_TRANSFORMATIONS
+    lang: sql
+  - title: Let the reader split a large raster
+    source: docs/tests/python/readers/large_raster_examples.py
+    marker: SPLIT_DEFAULT
+  - title: Open a window of a VRT mosaic
+    source: docs/tests/python/readers/vrt_mosaic_examples.py
+    marker: VRT_MINT
+
+geobrix-grids:
+  - title: Use a BNG function in SQL
+    source: docs/tests/python/quickstart/examples.py
+    marker: USE_BNG
+  - title: Fill polygons and tessellate them on BNG cells
+    source: docs/tests/python/sample_data/overview.py
+    marker: GEOGRAPHIC_COHERENCE_LONDON_BNG
+  - title: Index a point with Quadbin
+    source: docs/tests/python/quickstart/examples.py
+    marker: USE_QUADBIN
+
+geobrix-tiles:
+  - title: Write a PMTiles tileset with the writer
+    source: docs/tests/python/writers/pmtiles_gbx_examples.py
+    marker: WRITE_PMTILES_SHARDED
+  - title: Write one PMTiles archive
+    source: docs/tests/python/writers/pmtiles_gbx_examples.py
+    marker: WRITE_PMTILES_SINGLE
+  - title: Cut COGs into an XYZ pyramid
+    source: docs/tests/python/readers/pmtiles_gbx_read_examples.py
+    marker: READ_RASTER
+  - title: Read the tiles of a PMTiles archive
+    source: docs/tests/python/readers/pmtiles_gbx_read_examples.py
+    marker: READ_ARCHIVE
+  - title: Render every terrain tile of a DEM
+    source: docs/tests-dbr/python/formats/terrain_tiles_examples.py
+    marker: PYRAMID_SQL
+    lang: sql
+
+geobrix-formats:
+  - title: Read a GeoTIFF
+    source: docs/tests/python/readers/raster_gbx_read_examples.py
+    marker: READ_GTIFF_GBX
+  - title: Write GeoTIFF tiles with a chosen codec
+    source: docs/tests/python/writers/raster_gbx_write_examples.py
+    marker: WRITE_WITH_COMPRESS
+  - title: Read a File Geodatabase
+    source: docs/tests/python/readers/filegdb_gbx_examples.py
+    marker: READ_FILEGDB_GBX
+  - title: Read a GeoPackage
+    source: docs/tests/python/readers/geopackage_gbx_examples.py
+    marker: READ_GPKG_GBX
+  - title: Read any vector format with the generic reader
+    source: docs/tests/python/readers/vector_gbx_examples.py
+    marker: READ_VECTOR_GBX
+  - title: Name a Zarr store and its manifest table
+    source: docs/tests/python/readers/zarr_read_examples.py
+    marker: SETUP
+
+geobrix-vector:
+  - title: Convert a legacy Mosaic geometry to WKB
+    source: docs/tests/python/quickstart/examples.py
+    marker: USE_VECTORX
+  - title: Subdivide large polygons
+    source: docs/tests/python/api/subdivide_geometries_examples.py
+    marker: SUBDIVIDE_SQL
+    lang: sql
+  - title: Repair a geometry, then subdivide it
+    source: docs/tests/python/api/subdivide_geometries_examples.py
+    marker: VALID_FIRST_SQL
+    lang: sql
+
+geobrix-uc:
+  - title: Install the functions into a schema
+    source: docs/tests/python/api/uc_functions_examples.py
+    marker: INSTALL_PYTHON
+  - title: Check that the schema matches the wheel
+    source: docs/tests/python/api/uc_functions_examples.py
+    marker: VERIFY_PYTHON
+  - title: Call a raster function in a warehouse
+    source: docs/tests/python/api/uc_functions_examples.py
+    marker: UC_RASTER_TILE_SQL
+    lang: sql
+  - title: Pass geometry as EWKB into a table function
+    source: docs/tests/python/api/uc_functions_examples.py
+    marker: UC_VECTOR_SUBDIVIDE_SQL
+    lang: sql
+  - title: Call the functions by their short name on a warehouse
+    source: docs/tests/python/api/uc_functions_examples.py
+    marker: SET_PATH_SQL
+    lang: sql
+
+geobrix-lakeflow:
+  - title: Add GeoBrix to a pipeline environment
+    source: docs/tests/python/ingestion/lakeflow_sdp_examples.py
+    marker: DEPENDENCY_VOLUME
+    lang: bash
+  - title: Register inside the dataset function
+    source: docs/tests/python/ingestion/lakeflow_sdp_examples.py
+    marker: DATASET_REGISTERS
+  - title: Ingest a folder with Auto Loader and keep its history
+    source: docs/tests/python/ingestion/auto_loader_examples.py
+    marker: PIPELINE_SCD2
+  - title: Read listed files with read_paths
+    source: docs/tests/python/ingestion/read_paths_examples.py
+    marker: READ_PATHS_BATCH

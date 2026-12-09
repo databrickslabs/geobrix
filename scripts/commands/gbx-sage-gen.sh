@@ -1,15 +1,15 @@
 #!/bin/bash
-# gbx:sage:gen - write or check the example blocks and the catalog listing reports (host, curated venv)
+# gbx:sage:gen - write or check the example blocks, the skill resources and the catalog listing reports (host, curated venv)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 show_help() {
-    show_banner "GeoBrix: catalog listings and example blocks"
+    show_banner "GeoBrix: catalog listings, example blocks and skill resources"
     echo "Usage: bash scripts/commands/gbx-sage-gen.sh [--write | --check] [--out <dir>] [--log <path>]"
     echo ""
-    echo "  --write        Write the 'What this shows' block of every example series (the default without --out)"
-    echo "  --check        Exit 1 when a block is missing or out of date; with --out, also when the files in <dir> differ"
+    echo "  --write        Write the example blocks and the skill resources of skills/geobrix (the default without --out)"
+    echo "  --check        Exit 1 when a block or a skill resource is missing or out of date; with --out, also when the files in <dir> differ"
     echo "  --out <dir>    Write listings/<id>.md and <id>.json for the 35 listings, and README.md, to <dir>"
     echo "                 (a folder outside this repository)"
     echo "  --log <path>   Write output to a log file (filename -> test-logs/<name>)"

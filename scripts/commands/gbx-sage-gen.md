@@ -1,6 +1,6 @@
 # gbx:sage:gen
 
-Writes or checks what GeoBrix generates for AI discovery. It writes the "What this shows" block of each example series. It also writes the 35 catalog listing reports (the library, ten example series and 24 capability guides) to a folder outside this repository. It runs on the host in the curated venv (`gbx:venv:sync`), with no Docker.
+Writes or checks what GeoBrix generates for AI discovery. It writes the "What this shows" block of each example series. It also writes the `functions.md` and `recipes.md` of each skill of the GeoBrix skills plugin in `skills/geobrix`. It also writes the 35 catalog listing reports (the library, ten example series and 24 capability guides) to a folder outside this repository. It runs on the host in the curated venv (`gbx:venv:sync`), with no Docker.
 
 ## Usage
 
@@ -10,8 +10,8 @@ bash scripts/commands/gbx-sage-gen.sh [--write | --check] [--out <dir>] [--log <
 
 ## Options
 
-- `--write` - write the example blocks into each series README and docs page. This is the default without `--out`.
-- `--check` - exit 1 when a block is missing or out of date. With `--out`, also exit 1 when a file in `<dir>` differs from what the command writes.
+- `--write` - write the example blocks into each series README and docs page, and the skill resources. This is the default without `--out`.
+- `--check` - exit 1 when a block or a skill resource is missing or out of date. With `--out`, also exit 1 when a file in `<dir>` differs from what the command writes.
 - `--out <dir>` - write `listings/<id>.md`, `listings/<id>.json` and `README.md` to `<dir>`. The folder is outside this repository; the command never commits to it.
 - `--log <path>` - write output to a log file (`filename` goes to `test-logs/filename`; a relative path goes under `test-logs/`; an absolute path is used as is).
 - `--help`, `-h` - show help and exit.
@@ -30,6 +30,7 @@ bash scripts/commands/gbx-sage-gen.sh --check --out <dir>
 - `resources/capabilities.yaml`: the 24 guides and what each covers.
 - `resources/examples.yaml`: the example series.
 - `resources/listings.yaml`: the hand-written taglines and descriptions.
+- `resources/skills.yaml`: the recipes of each skill, as a source file and a marker. The excerpt comes from the tested file.
 - The function manifest, the docs tree and the example notebooks.
 
 ## The listing files

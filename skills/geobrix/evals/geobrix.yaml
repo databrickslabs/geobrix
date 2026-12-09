@@ -1,0 +1,99 @@
+plugins:
+  - geobrix
+
+tests:
+  - name: "geobrix-install-and-register"
+    prompt: "Which GeoBrix wheel do I install on Serverless environment 6, and how do I register the gbx functions in my notebook?"
+    expected_skill: "geobrix:geobrix"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-names-and-builtins"
+    prompt: "Is gbx_bng_cellarea the same as a Mosaic function, and should I use a GeoBrix function or the built-in st_ and h3_ functions?"
+    expected_skill: "geobrix:geobrix"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-raster-ndvi-clip"
+    prompt: "Use GeoBrix to clip a folder of Sentinel-2 GeoTIFFs to a polygon and compute NDVI on each tile in Databricks"
+    expected_skill: "geobrix:geobrix-raster"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-raster-zonal-statistics"
+    prompt: "Compute zonal statistics of a DEM over county polygons with GeoBrix raster tiles"
+    expected_skill: "geobrix:geobrix-raster"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-grids-bng-cells"
+    prompt: "Index UK points on the British National Grid at 1 km with GeoBrix and get the k-ring neighbours of each cell"
+    expected_skill: "geobrix:geobrix-grids"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-grids-custom-grid"
+    prompt: "I need a custom grid with my own origin and cell size and a Quadbin index in Databricks; what does GeoBrix offer?"
+    expected_skill: "geobrix:geobrix-grids"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-tiles-pmtiles-write"
+    prompt: "Build Mapbox vector tiles from my polygons with GeoBrix and write them to a PMTiles archive on a Volume"
+    expected_skill: "geobrix:geobrix-tiles"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-tiles-terrain"
+    prompt: "Turn a DEM into Terrain-RGB web tiles for a MapLibre map using GeoBrix"
+    expected_skill: "geobrix:geobrix-tiles"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-formats-file-gdb"
+    prompt: "Read a File GDB and a GeoPackage into Spark tables with the GeoBrix readers, then write the result as GeoParquet"
+    expected_skill: "geobrix:geobrix-formats"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-formats-zarr-cube"
+    prompt: "Read a Zarr weather data cube on a Volume with GeoBrix and keep versions of the store"
+    expected_skill: "geobrix:geobrix-formats"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-vector-makevalid-crs"
+    prompt: "My polygons are invalid and cross the antimeridian; use GeoBrix to repair them and reproject to a custom CRS"
+    expected_skill: "geobrix:geobrix-vector"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-vector-subdivide"
+    prompt: "Subdivide huge country polygons with GeoBrix before an H3 fill so the join stays fast"
+    expected_skill: "geobrix:geobrix-vector"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-uc-warehouse"
+    prompt: "I want GeoBrix functions on a Databricks SQL warehouse as Unity Catalog functions; how do I install them and pass geometry?"
+    expected_skill: "geobrix:geobrix-uc"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-uc-genie-raster"
+    prompt: "Set up a Genie space that answers raster questions over COGs in a FILE column using GeoBrix"
+    expected_skill: "geobrix:geobrix-uc"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-lakeflow-auto-loader"
+    prompt: "Ingest Shapefiles landing on a Volume into a table with a Lakeflow pipeline and GeoBrix declare_ingest, keeping file history"
+    expected_skill: "geobrix:geobrix-lakeflow"
+    max_turns: 5
+    model: sonnet
+
+  - name: "geobrix-lakeflow-sdp-wheel"
+    prompt: "Which GeoBrix wheel does a Lakeflow Spark Declarative Pipeline on the PREVIEW channel need, and where do I register?"
+    expected_skill: "geobrix:geobrix-lakeflow"
+    max_turns: 5
+    model: sonnet

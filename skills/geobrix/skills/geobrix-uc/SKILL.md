@@ -1,0 +1,55 @@
+---
+name: geobrix-uc
+description: Use to run GeoBrix from Unity Catalog SQL warehouses, dashboards and Genie. Covers installing gbx_* as Unity Catalog functions with gbx.uc.install, calling catalog.schema.gbx_* from a SQL warehouse, rasters in FILE columns and gbx_rst_fromfile windows, Unity Catalog procedures (gbx_mosaic_by_key, gbx_polygons_to_bng), the BINARY geometry rule (pass st_asewkb), and the Genie helpers that build a Genie space for raster questions.
+---
+
+# GeoBrix on Unity Catalog, SQL warehouses and Genie
+
+Unity Catalog (UC) functions give governed SQL for warehouses, dashboards, Genie and agent tools. They use the same `gbx_`
+names, called with a three-level name: `<catalog>.<schema>.gbx_*`. UC carries a slice of GeoBrix, not the whole set: session
+SQL and the Python API keep every function, aggregate and generator.
+
+## Workflow
+
+1. Stage one env6 wheel of the same version in a Volume folder (for example `/Volumes/main/geobrix/artifacts/env6`). The folder holds exactly one env6 wheel, of the version that runs the install.
+2. Install from an env6 notebook or job (Serverless env 6 or DBR 19), as a schema owner:
+   `gbx.uc.install("main", "geobrix", "/Volumes/main/geobrix/artifacts/env6")`. Add `procedures=True` for the procedures,
+   `only=[...]` for a subset, `deps="per-function"` or `deps="volume"` for other package lists.
+3. Check: `gbx.register(spark, target="uc", catalog="main", schema="geobrix")` raises when a function is missing or older.
+   It registers no session function and prints a `SET PATH` statement.
+4. Call: `SELECT main.geobrix.gbx_bng_pointascell(...)`. Rasters come from a table with a `FILE` column (below).
+5. For Genie, build the space with `databricks.labs.gbx.genie` (`build_serialized_space`, `apply_space`, `ask`) or a generated
+   surface: `databricks.labs.gbx.uc.genie_surface.genie_surface(spark, source=..., schema=..., uc_schema=...)`.
+
+`resources/functions.md` lists the docs pages and Python packages of this skill; the availability page lists which
+functions UC has. `resources/recipes.md` has working calls.
+
+## Rules that bite
+
+- UC input is `BINARY`, not `GEOMETRY`. Pass `st_asewkb(geom)` (it keeps the SRID) and wrap results in `st_geomfromewkb`. UC
+  refuses a `LATERAL` call over a `GEOMETRY` column, so every table function takes `BINARY`.
+- A WKB `BINARY` is not a `GEOMETRY`: `gbx_st_makevalid`, `gbx_st_wrapx` and the cleaners return a `GEOMETRY` that keeps its SRID,
+  while `gbx_bng_aswkb` and `gbx_bng_centroid` return `BINARY`.
+- Aggregates have `_array` forms: `GROUP BY` the key and pass `collect_list(st_asewkb(geom))` to `gbx_st_coverageisvalid_array`, or
+  `collect_list(struct(st_asbinary(geom) AS geom, to_json(attrs) AS attrs))` to `gbx_st_asmvt_array`.
+- Rasters: write a table with a `FILE` column once (COGs with 512-pixel blocks and overviews, `gbx_file_write` with
+  `file_mode="external"`), then read a window with `gbx_rst_fromfile`. `file_mode="external"` needs Serverless env 6.
+  UC refuses a tile over 64 MiB decoded, and has no function that reads a raw file.
+- UC functions run on Serverless and pro SQL warehouses, Serverless env 6 notebooks and jobs, and DBR 19 dedicated and standard
+  clusters. They do not run on classic SQL warehouses or Databricks Container Service images.
+- A three-level name always runs the UC function. An unqualified `gbx_` name runs the session function when one exists. On a
+  warehouse use `USE` or `SET PATH` and keep `system.session` in the path.
+- A creator needs `USE CATALOG`, `USE SCHEMA`, `CREATE FUNCTION` and `READ VOLUME`. A caller needs `EXECUTE`.
+  A procedure also needs `SELECT` and `MODIFY` on its tables.
+- Install again after you update the wheel: each function's COMMENT says which `geobrix <version>` made it.
+- A Genie function parameter must be a STRING, INT or DOUBLE. A STRUCT, MAP, BINARY or GEOMETRY parameter empties Genie answers:
+  pass an area as a WKT string.
+
+## Read more
+
+- [Unity Catalog functions](https://databrickslabs.github.io/geobrix/docs/api/uc-functions) and [availability by surface](https://databrickslabs.github.io/geobrix/docs/api/availability)
+- [Raster in Genie and SQL warehouses](https://databrickslabs.github.io/geobrix/docs/api/raster-in-genie) and [Genie helpers](https://databrickslabs.github.io/geobrix/docs/api/genie)
+- [Unity Catalog SQL examples](https://databrickslabs.github.io/geobrix/docs/examples/uc-functions)
+- [Installation](https://databrickslabs.github.io/geobrix/docs/installation) (install 3, offline installs)
+
+Files of this skill: `resources/functions.md`, `resources/recipes.md`, `resources/pitfalls.md`.

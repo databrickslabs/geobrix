@@ -45,7 +45,7 @@ Python helpers: `vizx.as_gdf`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.
 3. Paste your xView download links into the `train_url` and `labels_url` cells.
 4. Run all cells.
 
-Tested with GeoBrix 0.6.1.
+Tested with GeoBrix 0.6.0.
 <!-- END GENERATED what-this-shows -->
 
 ## Files

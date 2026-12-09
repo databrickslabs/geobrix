@@ -49,7 +49,7 @@ guides:
       - api/progress
     functions:
       - family: general
-    packages: [sample, drivers]
+    packages: [drivers]
     tags: [install, setup, wheel, jar, serverless, register, levels, versions, sample-data, gdal-drivers, getting-started]
     skill: geobrix
 
@@ -165,14 +165,15 @@ guides:
     skill: geobrix-raster
 
   - id: geobrix-guide-imagery-data-sources
-    title: "Find and download imagery: STAC catalogs and NASA Earthdata"
+    title: "Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders"
     summary: >-
-      Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. The sample data
-      bundles that the examples use are covered in the get-started guide.
+      Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. The sample
+      downloaders fetch open datasets for the examples: Overture buildings, NAIP, 3DEP elevation, LiDAR, Sentinel-5P,
+      EMIT, HLS, WorldPop, gridded weather and Texas wells. The sample data bundles are in the get-started guide.
     docs:
       - api/stac
-    packages: [stac, earthdata]
-    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, naip, hls]
+    packages: [stac, earthdata, sample]
+    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, naip, hls, sample, downloader, overture, dem, open-data]
     skill: geobrix
 
   - id: geobrix-guide-zarr-data-cubes

@@ -30,7 +30,7 @@ features need, so that it stays readable for training.
 - [Zarr data cubes: read, write, version and maintain Zarr stores](https://databrickslabs.github.io/geobrix/docs/readers/zarr): 7 Python helpers.
 - [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 2 functions.
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 2 functions.
-- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 1 Python helper.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 1 Python helper.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 1 Python helper.
 
@@ -58,7 +58,7 @@ No GeoBrix format is read or written in the code of this example.
 3. Set `CATALOG`, `SCHEMA` and `WORK_DIR`.
 4. Run all cells of a notebook from top to bottom.
 
-Tested with GeoBrix 0.6.1.
+Tested with GeoBrix 0.6.0.
 <!-- END GENERATED what-this-shows -->
 
 ## Notebooks at a glance

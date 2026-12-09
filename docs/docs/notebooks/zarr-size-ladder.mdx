@@ -17,6 +17,8 @@ A notebook that shows what reading and writing Zarr costs as a store grows from 
 
 Both stores have the variables of the [weather features notebook](zarr-weather-features): `t2m`, `u10`, `v10` and `msl`. The notebook makes the store itself, with `write_era5_cube`. The `RUNG` setting picks its size.
 
+The [weather features page](zarr-weather-features#what-this-shows) lists the functions and formats that both notebooks use.
+
 It takes the store through three steps:
 
 1. **Read** the store five ways, each timed. They are the full table, a box over all time, 100 sites, wind speed with an hourly area mean, and one hour as a tile. Functions: `gbx_zarr_read` and `gbx_zarr_sample`.

@@ -132,6 +132,49 @@ def test_helpers_that_are_not_functions_are_named_with_their_package(scan):
     assert "rasterx.functions" not in u.python_calls
 
 
+def test_private_names_are_not_public_helpers(scan, tmp_path):
+    """A call into `vizx._basemap._add_kwargs` is not part of the public API and is not listed."""
+    (tmp_path / "nb.py").write_text(
+        "from databricks.labs.gbx import vizx\n"
+        "from databricks.labs.gbx.vizx import _basemap\n"
+        "from databricks.labs.gbx.vizx._basemap import _resolve_basemap_source\n"
+        "vizx._basemap._add_kwargs()\n"
+        "_basemap._add_kwargs()\n"
+        "_resolve_basemap_source()\n"
+        "vizx.plot_raster(df)\n"
+    )
+    u = scan.scan_series(tmp_path)
+    assert u.helpers == ("vizx.plot_raster",)
+    assert u.python_calls == ("vizx.plot_raster",)
+
+
+def test_functions_only_in_agent_text_are_offered_not_called(scan, tmp_path):
+    (tmp_path / "genie").mkdir()
+    spec = tmp_path / "genie" / "agent_spec.py"
+    spec.write_text(
+        'INSTRUCTIONS = "Use gbx_rst_width(tile) and gbx_rst_clip(tile, g) to answer."\n'
+    )
+    (tmp_path / "run.sql").write_text("SELECT gbx_rst_clip(tile, g) FROM t;\n")
+    u = scan.scan_series(tmp_path, offered=[spec])
+    assert u.functions == ("gbx_rst_clip",)  # executed in run.sql
+    assert u.offered == ("gbx_rst_width",)  # only named in the agent text
+    # without the designation the instruction text counts as a call
+    assert scan.scan_series(tmp_path).functions == ("gbx_rst_clip", "gbx_rst_width")
+
+
+def test_offered_functions_have_their_own_line_in_the_block(
+    scan, blocks, caps, tmp_path
+):
+    spec = tmp_path / "agent_spec.py"
+    spec.write_text('X = "gbx_rst_width"\n')
+    (tmp_path / "run.sql").write_text("SELECT gbx_rst_clip(tile, g) FROM t;\n")
+    u = scan.scan_series(tmp_path, offered=[spec])
+    text = blocks.render(_series(blocks), u, caps)
+    assert "Offered to the Genie agent: `gbx_rst_width`." in text
+    called = next(ln for ln in text.splitlines() if "`gbx_rst_clip`" in ln)
+    assert "gbx_rst_width" not in called
+
+
 def test_formats_are_found_in_strings_and_sql_only(scan):
     u = _scan_file(scan, "formats.ipynb")
     assert set(u.formats) == {"gtiff_gbx", "shapefile_gbx", "geojson_gbx"}
@@ -265,7 +308,7 @@ def _series(blocks, **kw):
 
 def test_the_block_has_the_fixed_headings(scan, blocks, caps):
     u = scan.scan_series(FIXTURES)
-    text = blocks.render(_series(blocks), u, caps, "9.9.9")
+    text = blocks.render(_series(blocks), u, caps)
     heads = re.findall(r"^#{2,3} (.+)$", text, re.M)
     assert heads == [
         "What this shows",
@@ -275,15 +318,17 @@ def test_the_block_has_the_fixed_headings(scan, blocks, caps):
         "Compute and products",
         "How to run",
     ]
-    assert text.rstrip().endswith("Tested with GeoBrix 9.9.9.")
+    assert "Tested with" not in text  # no evidence recorded for this series: no line
+    tested = blocks.render(_series(blocks, tested_with="1.2.3"), u, caps)
+    assert tested.rstrip().endswith("Tested with GeoBrix 1.2.3.")
 
 
 def test_each_capability_links_to_its_guides_first_docs_page(scan, blocks, caps):
     u = scan.scan_series(FIXTURES / "python_api_only.ipynb")
     guide = caps.owner_of_function("gbx_rst_clip")
     page = (guide.docs or guide.also_docs)[0]
-    readme = blocks.render(_series(blocks), u, caps, "9.9.9", flavor="readme")
-    mdx = blocks.render(_series(blocks), u, caps, "9.9.9", flavor="mdx")
+    readme = blocks.render(_series(blocks), u, caps, flavor="readme")
+    mdx = blocks.render(_series(blocks), u, caps, flavor="mdx")
     assert f"[{guide.title}]({DOCS_URL}{page})" in readme
     assert f"[{guide.title}](../{page})" in mdx
     assert DOCS_URL not in mdx
@@ -291,7 +336,7 @@ def test_each_capability_links_to_its_guides_first_docs_page(scan, blocks, caps)
 
 def test_the_functions_line_lists_every_function_once_sorted(scan, blocks, caps):
     u = scan.scan_series(FIXTURES / "sql_and_strings.ipynb")
-    text = blocks.render(_series(blocks), u, caps, "9.9.9")
+    text = blocks.render(_series(blocks), u, caps)
     line = next(ln for ln in text.splitlines() if "`gbx_rst_clip`" in ln)
     names = re.findall(r"`(gbx_[a-z0-9_]+)`", line)
     assert names == sorted(set(names)) == sorted(u.functions)
@@ -299,7 +344,7 @@ def test_the_functions_line_lists_every_function_once_sorted(scan, blocks, caps)
 
 def test_the_block_states_only_what_the_scan_found(scan, blocks, caps):
     u = scan.scan_series(FIXTURES / "sql_and_strings.ipynb")
-    text = blocks.render(_series(blocks), u, caps, "9.9.9")
+    text = blocks.render(_series(blocks), u, caps)
     assert "No GeoBrix format" in text  # the series reads no *_gbx format
     assert "gtiff_gbx" not in text
     assert "gbx_rst_ndvi" not in text
@@ -311,13 +356,13 @@ def test_a_part_of_series_names_its_parent(scan, blocks, caps):
         blocks, id="parent", title="Parent series", docs_page="notebooks/parent"
     )
     child = _series(blocks, part_of="parent")
-    text = blocks.render(child, u, caps, "9.9.9", parent=parent, flavor="mdx")
+    text = blocks.render(child, u, caps, parent=parent, flavor="mdx")
     assert "[Parent series](../notebooks/parent)" in text
 
 
 def test_the_block_obeys_the_sentence_length_rule(scan, blocks, caps):
     u = scan.scan_series(FIXTURES)
-    text = blocks.render(_series(blocks), u, caps, "9.9.9")
+    text = blocks.render(_series(blocks), u, caps)
     for ln in text.splitlines():
         if ln.startswith(("#", "- [", "- `")) or "`gbx_" in ln:
             continue
@@ -347,9 +392,7 @@ def tree(tmp_path):
 
 
 def _apply(blocks, caps, tree, write):
-    return blocks.apply(
-        write, repo=tree, examples=[_series(blocks)], caps=caps, version="9.9.9"
-    )
+    return blocks.apply(write, repo=tree, examples=[_series(blocks)], caps=caps)
 
 
 def test_apply_reports_a_missing_block_and_writes_it_before_the_first_section(
@@ -447,3 +490,28 @@ def test_every_series_has_its_block_in_both_files(blocks, examples):
         page = (REPO / "docs" / "docs" / f"{s.docs_page}.mdx").read_text()
         assert readme.count("BEGIN GENERATED what-this-shows") == 1, s.id
         assert page.count("BEGIN GENERATED what-this-shows") == 1, s.id
+
+
+def test_tested_with_comes_from_the_executed_notebooks(examples):
+    """A "Tested with" version must equal the version the committed notebooks recorded; no record, no line."""
+    import json
+
+    for s in examples:
+        versions = set()
+        for nb in sorted((REPO / s.path).glob("*.ipynb")):
+            run = json.loads(nb.read_text()).get("metadata", {}).get("geobrix_run")
+            if run and run.get("version"):
+                versions.add(run["version"].split("+")[0])
+        if s.tested_with:
+            assert versions == {
+                s.tested_with
+            }, f"{s.id}: notebooks recorded {sorted(versions)}"
+        else:
+            assert (
+                not versions
+            ), f"{s.id}: notebooks recorded {sorted(versions)}; set tested_with"
+
+
+def test_the_sample_downloaders_belong_to_the_data_sources_guide(caps):
+    owner = next(g for g in caps.guides if "sample" in g.packages)
+    assert owner.id == "geobrix-guide-imagery-data-sources"

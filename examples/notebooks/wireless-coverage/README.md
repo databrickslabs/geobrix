@@ -24,9 +24,9 @@ you own (a `CATALOG.SCHEMA` you set) and read back downstream.
 
 ### Capabilities
 
-- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 9 Python helpers.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 7 Python helpers.
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 3 functions, 2 Python helpers.
-- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 4 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 4 Python helpers.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
 - [British National Grid (BNG): cells, k-rings, polyfill and tessellation](https://databrickslabs.github.io/geobrix/docs/api/gridx-functions): 2 Python helpers.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 2 formats.
@@ -42,7 +42,7 @@ you own (a `CATALOG.SCHEMA` you set) and read back downstream.
 
 `gbx_h3_cellfill_array`, `gbx_rst_chm`, `gbx_rst_clip`, `gbx_rst_dtmfromgeoms_agg`, `gbx_rst_filter`, `gbx_rst_fromcontent`, `gbx_rst_fromfile`, `gbx_rst_h3_rastertogridmax`, `gbx_rst_isoband`, `gbx_rst_srid`, `gbx_rst_transform`, `gbx_rst_viewshed`, `gbx_st_makevalid`
 
-Python helpers: `gridx.helpers.h3_los_visible`, `gridx.helpers.h3_viewshed_towers`, `rasterx.helpers.bin_points_tiled`, `rasterx.helpers.rst_viewshed_towers`, `sample.lidar.LidarDownloader`, `sample.lidar.aoi_lonlat_to_3857`, `sample.lidar.lonlat_to_3857`, `sample.overture.OvertureClient`, `vizx._basemap._basemap_add_kwargs`, `vizx._basemap._resolve_basemap_source`, `vizx.cells_as_gdf`, `vizx.plot_point_cloud`, `vizx.plot_raster`, `vizx.plot_static`, `vizx.raster_layer`, `vizx.show_flythrough`, `vizx.vector_layer`.
+Python helpers: `gridx.helpers.h3_los_visible`, `gridx.helpers.h3_viewshed_towers`, `rasterx.helpers.bin_points_tiled`, `rasterx.helpers.rst_viewshed_towers`, `sample.lidar.LidarDownloader`, `sample.lidar.aoi_lonlat_to_3857`, `sample.lidar.lonlat_to_3857`, `sample.overture.OvertureClient`, `vizx.cells_as_gdf`, `vizx.plot_point_cloud`, `vizx.plot_raster`, `vizx.plot_static`, `vizx.raster_layer`, `vizx.show_flythrough`, `vizx.vector_layer`.
 
 ### Formats
 
@@ -60,7 +60,7 @@ Python helpers: `gridx.helpers.h3_los_visible`, `gridx.helpers.h3_viewshed_tower
 3. Run the notebooks in the order 01, 02a or 02b, 03a, 03b and 04.
 4. To run it as a pipeline, deploy the Lakeflow bundle in `lakeflow/`.
 
-Tested with GeoBrix 0.6.1.
+Tested with GeoBrix 0.6.0.
 <!-- END GENERATED what-this-shows -->
 
 ## Executed output — full San Francisco

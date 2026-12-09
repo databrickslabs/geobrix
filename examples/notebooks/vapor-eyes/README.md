@@ -25,12 +25,11 @@ The notebooks follow a detection cascade, each tier narrowing and sharpening the
 ### Capabilities
 
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 6 Python helpers.
-- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 3 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 4 Python helpers.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
 - [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 2 functions, 1 Python helper.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 2 formats.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 2 formats.
-- [Find and download imagery: STAC catalogs and NASA Earthdata](https://databrickslabs.github.io/geobrix/docs/api/stac): 1 Python helper.
 - [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 1 function.
 - [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 1 function.
 
@@ -59,7 +58,7 @@ Python helpers: `pmtiles.pmtiles_info`, `sample.EmitDownloader`, `sample.Tropomi
 4. Run notebooks 01 to 05 in numeric order.
 5. To run it on a schedule, deploy the Lakeflow bundle in `lakeflow/`.
 
-Tested with GeoBrix 0.6.1.
+Tested with GeoBrix 0.6.0.
 <!-- END GENERATED what-this-shows -->
 
 ## Notebooks at a glance

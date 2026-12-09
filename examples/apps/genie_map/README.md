@@ -66,8 +66,6 @@ No GeoBrix format is read or written in the code of this example.
 2. Copy `databricks.env.example` to `databricks.env` and fill in your values.
 3. Run `gbx:app:dev` to try the app locally.
 4. Run `gbx:app:deploy` with your profile to deploy it.
-
-Tested with GeoBrix 0.6.1.
 <!-- END GENERATED what-this-shows -->
 
 ## Prerequisites

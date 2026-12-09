@@ -17,7 +17,7 @@ import ast
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
@@ -57,6 +57,7 @@ class Usage:
     functions    SQL names of manifest functions, found in SQL text or resolved from Python API calls
     python_calls the Python references that resolved to GeoBrix, relative to the package root
                  (`rasterx.functions.rst_clip`, `vizx.plot_raster`)
+    offered      functions named only in files that hold text for an agent (instructions, example SQL), not called
     procedures   Unity Catalog procedures (`gbx_zonal_stats`) found in SQL text
     helpers      the python_calls that are not manifest functions (clients, plot calls, installers)
     formats      `*_gbx` data source names
@@ -68,6 +69,7 @@ class Usage:
     functions: Tuple[str, ...] = ()
     python_calls: Tuple[str, ...] = ()
     helpers: Tuple[str, ...] = ()
+    offered: Tuple[str, ...] = ()
     procedures: Tuple[str, ...] = ()
     formats: Tuple[str, ...] = ()
     packages: Tuple[str, ...] = ()
@@ -119,8 +121,8 @@ class _Found:
 
     def python_ref(self, parts: List[str]) -> None:
         """A dotted reference under databricks.labs.gbx, e.g. ['rasterx', 'functions', 'rst_clip']."""
-        if not parts or parts[0] not in PACKAGES:
-            return
+        if not parts or parts[0] not in PACKAGES or any(p.startswith("_") for p in parts):
+            return  # not GeoBrix, or a private name (`vizx._basemap._add`) that is not part of the public API
         _, by_python, modules, _, _, _ = _manifest()
         best: Tuple[str, ...] = (parts[0],)
         for m in modules:
@@ -145,6 +147,7 @@ class _Found:
             functions=tuple(sorted(self.functions)),
             python_calls=tuple(sorted(self.python_calls)),
             helpers=tuple(sorted(self.helpers)),
+            offered=(),
             procedures=tuple(sorted(self.procedures)),
             formats=tuple(sorted(self.formats)),
             packages=tuple(sorted(self.packages)),
@@ -273,15 +276,17 @@ def _notebook_units(path: Path) -> Iterator[Tuple[str, str]]:
             yield kind, text
 
 
-def _units(path: Path) -> Iterator[Tuple[str, str]]:
-    """('sql' | 'python', text) for every code cell, SQL file and Python file under `path`."""
+def _units(path: Path, offered: Set[Path] = frozenset()) -> Iterator[Tuple[str, str, bool]]:
+    """(kind, text, is_offered) for every code cell, SQL file and Python file under `path`."""
     for f in _files(path):
+        is_offered = f.resolve() in offered
         if f.suffix == ".ipynb":
-            yield from _notebook_units(f)
+            for kind, text in _notebook_units(f):
+                yield kind, text, is_offered
         elif f.suffix == ".sql":
-            yield "sql", f.read_text()
+            yield "sql", f.read_text(), is_offered
         else:
-            yield "python", f.read_text()
+            yield "python", f.read_text(), is_offered
 
 
 def _files(path: Path) -> Iterator[Path]:
@@ -296,32 +301,39 @@ def _files(path: Path) -> Iterator[Path]:
             yield p
 
 
-def scan_series(path: Path) -> Usage:
+def scan_series(path: Path, offered: Iterable[Path] = ()) -> Usage:
     """What the notebooks and bundle files under `path` (or one file) call.
 
     A notebook shares its imports between cells, and `%run ./config_nb` shares them between notebooks, so the imports of
     the whole series are collected first and every cell resolves its names through them.
+
+    `offered` names files that hold text for an agent (instructions, example SQL). The functions they name, and no other
+    function the series calls, are returned as `offered`; they are not calls.
     """
-    units = list(_units(Path(path)))
-    parsed: List[Tuple[str, Optional[ast.AST]]] = []
+    offered_files = {Path(p).resolve() for p in offered}
+    units = list(_units(Path(path), offered_files))
+    parsed: List[Optional[ast.AST]] = []
     aliases: Dict[str, str] = {}
-    for kind, text in units:
+    for kind, text, _ in units:
         tree = _parse(text) if kind == "python" else None
         if tree is not None:
             _collect_aliases(tree, aliases)
-        parsed.append((text, tree if kind == "python" else None))
-    found = _Found()
-    for (kind, _), (text, tree) in zip(units, parsed):
+        parsed.append(tree)
+    found, agent = _Found(), _Found()
+    for (kind, text, is_offered), tree in zip(units, parsed):
+        into = agent if is_offered else found
         if kind == "sql":
-            found.sql_text(text)
+            into.sql_text(text)
         elif tree is not None:
-            _scan_python(tree, aliases, found)
+            _scan_python(tree, aliases, into)
         else:
-            _fallback_lines(text, found)
-    return found.usage()
+            _fallback_lines(text, into)
+    usage = found.usage()
+    only_offered = tuple(sorted(agent.functions - found.functions))
+    return replace(usage, offered=only_offered)
 
 
 def merge(usages: Iterable[Usage]) -> Usage:
     """The union of several scans."""
-    fields = ("functions", "python_calls", "helpers", "procedures", "formats", "packages", "unknown")
+    fields = ("functions", "python_calls", "helpers", "offered", "procedures", "formats", "packages", "unknown")
     return Usage(**{f: tuple(sorted({x for u in usages for x in getattr(u, f)})) for f in fields})

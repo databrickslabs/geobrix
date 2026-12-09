@@ -16,6 +16,11 @@
 #   run               how to run it: short imperative steps, in order
 #   compute           what it runs on
 #   tier              silver or bronze (the listing tier); an extra takes the tier of its listing
+#   tested_with       the GeoBrix version the committed notebooks last ran on, taken from `metadata.geobrix_run.version` of
+#                     the executed notebooks (the `+envN` suffix dropped). Leave it out when there is no such record: the
+#                     block then has no "Tested with" line. A test compares it with the notebooks.
+#   agent_text        files of the series, relative to `path`, that hold text for an agent (instructions, example SQL).
+#                     Functions only named there are listed as offered to the agent, not as called
 #   screenshot        an image of the series, relative to the repository root
 #   links             docs page ids that help a reader of the series
 #   part_of           the id of the listing this extra belongs to (optional)
@@ -36,6 +41,7 @@ series:
       - To run it as a job, deploy the Lakeflow bundle in `lakeflow/`.
     compute: Serverless environment 6, with no JAR.
     tier: silver
+    tested_with: "0.6.1"
     screenshot: resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-maps.png
     links: [installation, api/execution-tiers]
 
@@ -55,6 +61,7 @@ series:
       - To run it on a schedule, deploy the Lakeflow bundle in `lakeflow/`.
     compute: Serverless environment 6, with no JAR.
     tier: silver
+    tested_with: "0.6.0"
     screenshot: resources/images/diagrams/vapor-eyes/lakeflow-dashboard-current-status.png
     links: [installation, api/execution-tiers]
 
@@ -92,6 +99,7 @@ series:
       - To run it as a pipeline, deploy the Lakeflow bundle in `lakeflow/`.
     compute: Serverless environment 6, with no JAR.
     tier: silver
+    tested_with: "0.6.0"
     screenshot: resources/images/diagrams/wireless-coverage/wireless-coverage-overview.png
     links: [installation, api/execution-tiers]
 
@@ -108,6 +116,7 @@ series:
       - Run all cells from top to bottom.
     compute: Serverless environment 5, with no JAR.
     tier: silver
+    tested_with: "0.6.0"
     screenshot: resources/images/diagrams/h3-rasterize/h3-rasterize.png
     links: [installation, api/execution-tiers]
     part_of: wireless-coverage
@@ -127,6 +136,8 @@ series:
       - To run the whole flow as one job, deploy the Lakeflow bundle in `lakeflow/`.
     compute: Serverless environment 6, with no JAR; notebooks 05 and 06 also need a SQL warehouse.
     tier: silver
+    tested_with: "0.6.1"
+    agent_text: [genie/agent_spec.py]
     screenshot: resources/images/diagrams/raster-genie/raster-genie-architecture-light.png
     links: [installation, api/uc-functions]
 
@@ -144,6 +155,7 @@ series:
       - Run notebooks 01 to 04 in numeric order.
     compute: Serverless environment 6, with no JAR.
     tier: bronze
+    tested_with: "0.6.0"
     screenshot: resources/images/diagrams/eo-series/eo-series-01.png
     links: [installation, api/stac]
 
@@ -161,6 +173,7 @@ series:
       - Run notebooks 01 to 04 in numeric order.
     compute: Serverless environment 6, with no JAR.
     tier: bronze
+    tested_with: "0.6.0"
     screenshot: resources/images/screenshots/helios_solar_score.png
     links: [installation, api/stac]
 
@@ -179,6 +192,7 @@ series:
       - Optionally run `01b_sfm_orthomosaic_gpu` and `03_segment` on the Serverless GPU AI Runtime.
     compute: Serverless environment 5 on CPU. The optional dense and segmentation steps use the Serverless GPU AI Runtime.
     tier: bronze
+    tested_with: "0.6.0"
     screenshot: resources/images/screenshots/orthomosaic/ortho-color-before-after.png
     links: [installation]
 
@@ -197,6 +211,7 @@ series:
       - Run all cells.
     compute: Serverless environment 6, with no JAR.
     tier: bronze
+    tested_with: "0.6.0"
     screenshot: resources/images/diagrams/xview/xview-clipping.png
     links: [installation, api/vizx]
 
@@ -215,6 +230,7 @@ series:
       - Run all cells of a notebook from top to bottom.
     compute: Serverless environment 6 or Databricks Runtime 19, with no JAR.
     tier: bronze
+    tested_with: "0.6.0"
     screenshot: resources/images/diagrams/zarr-weather-features/zarr-weather-features.png
     links: [api/zarr-stores, installation]
 

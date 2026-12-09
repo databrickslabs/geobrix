@@ -43,6 +43,8 @@ class Series:
     screenshot: str
     links: Tuple[str, ...]
     part_of: str = ""
+    tested_with: str = ""
+    agent_text: Tuple[str, ...] = ()
 
 
 def load_examples(path: Optional[Path] = None) -> List[Series]:
@@ -66,6 +68,8 @@ def load_examples(path: Optional[Path] = None) -> List[Series]:
                 screenshot=row["screenshot"],
                 links=tuple(row.get("links") or ()),
                 part_of=row.get("part_of") or "",
+                tested_with=str(row.get("tested_with") or ""),
+                agent_text=tuple(row.get("agent_text") or ()),
             )
         )
     return out
@@ -118,7 +122,6 @@ def render(
     series: Series,
     usage: scan.Usage,
     caps: capabilities.Capabilities,
-    version: str,
     flavor: str = "readme",
     parent: Optional[Series] = None,
 ) -> str:
@@ -155,6 +158,8 @@ def render(
         ]
     elif not usage.procedures:
         out.append("No GeoBrix function is called in the code of this example.")
+    if usage.offered:
+        out += ["", "Offered to the Genie agent: " + _join(usage.offered) + "."]
     if usage.procedures:
         out += ["", "Unity Catalog procedures: " + _join(usage.procedures) + "."]
     if usage.helpers:
@@ -183,7 +188,8 @@ def render(
         "",
     ]
     out += [f"{i}. {step}" for i, step in enumerate(series.run, 1)]
-    out += ["", f"Tested with GeoBrix {version}."]
+    if series.tested_with:
+        out += ["", f"Tested with GeoBrix {series.tested_with}."]
     return "\n".join(out) + "\n"
 
 
@@ -229,7 +235,6 @@ def apply(
     repo: Optional[Path] = None,
     examples: Optional[List[Series]] = None,
     caps: Optional[capabilities.Capabilities] = None,
-    version: Optional[str] = None,
 ) -> List[str]:
     """Check (write=False) or write (write=True) the block of every series; return the findings.
 
@@ -239,12 +244,10 @@ def apply(
     repo = Path(repo) if repo else REPO
     examples = examples if examples is not None else load_examples()
     caps = caps or capabilities.load()
-    if version is None:
-        from databricks.labs.gbx import __version__ as version
     by_id = {s.id: s for s in examples}
     findings: List[str] = []
     for s in examples:
-        usage = scan.scan_series(repo / s.path)
+        usage = scan.scan_series(repo / s.path, offered=[repo / s.path / p for p in s.agent_text])
         for name in usage.unknown:
             findings.append(f"{s.path}: the code calls {name}, which is not in the manifest; fix the notebook")
         parent = by_id.get(s.part_of) if s.part_of else None
@@ -253,7 +256,7 @@ def apply(
             (repo / "docs" / "docs" / f"{s.docs_page}.mdx", "mdx"),
         )
         for path, flavor in targets:
-            body = render(s, usage, caps, version, flavor=flavor, parent=parent)
+            body = render(s, usage, caps, flavor=flavor, parent=parent)
             text = path.read_text()
             new, state = _place(text, flavor, body)
             rel = path.relative_to(repo).as_posix()

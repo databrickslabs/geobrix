@@ -17,7 +17,7 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 
 ### Capabilities
 
-- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 16 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 17 Python helpers.
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 10 functions, 1 Python helper.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 6 functions.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 6 Python helpers.
@@ -27,7 +27,6 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 2 formats.
 - [Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics](https://databrickslabs.github.io/geobrix/docs/models/overview): 1 Python helper.
 - [Geometry validity, cleaning and coverage checks](https://databrickslabs.github.io/geobrix/docs/api/geometry-validity): 1 function.
-- [Find and download imagery: STAC catalogs and NASA Earthdata](https://databrickslabs.github.io/geobrix/docs/api/stac): 1 Python helper.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
 
 ### Functions called

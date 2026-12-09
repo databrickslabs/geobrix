@@ -39,7 +39,7 @@ This example is part of the [Wireless Coverage: LiDAR surface foundations](https
 
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 9 Python helpers.
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 5 functions, 1 Python helper.
-- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 2 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 2 Python helpers.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 2 functions.
 - [Quadbin, custom grids and H3 helpers beside the built-in H3](https://databrickslabs.github.io/geobrix/docs/api/gridx-functions): 1 function.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
@@ -68,7 +68,7 @@ Python helpers: `rasterx.helpers.rst_h3_gridspec`, `sample.dem.DemDownloader`, `
 1. Import the notebook into a Databricks workspace.
 2. Run all cells from top to bottom.
 
-Tested with GeoBrix 0.6.1.
+Tested with GeoBrix 0.6.0.
 <!-- END GENERATED what-this-shows -->
 
 ## Notebooks at a glance

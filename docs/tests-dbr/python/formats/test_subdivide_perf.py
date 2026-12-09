@@ -14,7 +14,8 @@ as EWKB in ``<base>/data``. Four measurements, each its own run (``--markers``):
 The forms alternate, so a change in the compute's speed hits all of them. The records (every round, the median of the
 last half, the result sizes) go to ``<results dir>/<runtime tag>-subdivide-perf.json``: a later run of the same runtime
 replaces the file, so copy it before the next run. The H3 test runs at resolutions 5 and 6. ``GBX_SUBDIVIDE_ROUNDS``
-(default 6) and ``GBX_SUBDIVIDE_CLIP_ROUNDS`` (default 3) tune the rounds.
+(default 6) and ``GBX_SUBDIVIDE_CLIP_ROUNDS`` (default 3) tune the rounds. ``GBX_SUBDIVIDE_BASE``,
+``GBX_SUBDIVIDE_RESULTS_DIR`` and ``GBX_SUBDIVIDE_BOUNDARY`` move the staging folder, the results and the boundary file.
 """
 
 import os
@@ -33,9 +34,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
 import subdivide_geometries_dbr_examples as ex  # noqa: E402
 
 
-BASE = "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1-subdivide"
+# The staging folder, the results folder and the boundary file each take an environment override.
+# The boundary is the Canada feature of the Natural Earth 1:10m admin-0 countries file (public domain), a MultiPolygon of
+# 412 polygons and 68,193 vertices in EPSG:4326, written as EWKB with its SRID (``shapely.to_wkb(geom, include_srid=True)``).
+BASE = os.environ.get("GBX_SUBDIVIDE_BASE", "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1-subdivide")
 RESULTS_DIR = os.environ.get("GBX_SUBDIVIDE_RESULTS_DIR", BASE + "/results")
-BOUNDARY = BASE + "/data/canada_ne10m_admin0.ewkb"
+BOUNDARY = os.environ.get("GBX_SUBDIVIDE_BOUNDARY", BASE + "/data/canada_ne10m_admin0.ewkb")
 H3_RESOLUTIONS = (5, 6)
 ROUNDS = int(os.environ.get("GBX_SUBDIVIDE_ROUNDS", "6"))
 CLIP_ROUNDS = int(os.environ.get("GBX_SUBDIVIDE_CLIP_ROUNDS", "3"))

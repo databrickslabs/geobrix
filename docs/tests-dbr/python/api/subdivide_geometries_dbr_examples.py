@@ -41,7 +41,7 @@ SPLIT_EXPLODE_SQL = """WITH split AS (
 )
 SELECT posexplode(st_dump(pieces)) FROM split"""
 
-# A raster as tiles, with the bounding box of each. Make the table once. The tile struct keeps the virtual tile, so no pixels are copied.
+# A raster as tiles, with the bounding box of each. Make the table once.
 TILES_SQL = """CREATE OR REPLACE TABLE dem_tiles AS
 WITH retiled AS (
   SELECT struct(r.*) AS tile FROM dem d, LATERAL gbx_rst_retile(d.tile, 512, 512) r

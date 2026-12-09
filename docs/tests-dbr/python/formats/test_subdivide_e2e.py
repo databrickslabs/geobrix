@@ -24,10 +24,8 @@ import subdivide_geometries_dbr_examples as ex  # noqa: E402
 
 pytestmark = pytest.mark.subdivide
 
-RESULTS_DIR = os.environ.get(
-    "GBX_SUBDIVIDE_RESULTS_DIR",
-    "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1-subdivide/results",
-)
+BASE = os.environ.get("GBX_SUBDIVIDE_BASE", "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1-subdivide")
+RESULTS_DIR = os.environ.get("GBX_SUBDIVIDE_RESULTS_DIR", BASE + "/results")
 SRID = 4326
 LIMIT = 64
 

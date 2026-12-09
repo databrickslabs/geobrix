@@ -30,6 +30,47 @@ bringing merged footprints to the driver. Visualized throughout with the
 
 ---
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+This example is part of the [Wireless Coverage: LiDAR surface foundations](https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage) example.
+
+### Capabilities
+
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 9 Python helpers.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 5 functions, 1 Python helper.
+- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 2 Python helpers.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 2 functions.
+- [Quadbin, custom grids and H3 helpers beside the built-in H3](https://databrickslabs.github.io/geobrix/docs/api/gridx-functions): 1 function.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
+- [Convert rasters to vectors and vectors to rasters (rasterize, polygonize, contour)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
+- [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 1 function.
+
+### Functions called
+
+10 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_h3_cellfill_array`, `gbx_rst_clip`, `gbx_rst_frombands_agg`, `gbx_rst_fromcontent`, `gbx_rst_h3_rasterize_agg`, `gbx_rst_height`, `gbx_rst_isoband`, `gbx_rst_numbands`, `gbx_rst_srid`, `gbx_rst_width`
+
+Python helpers: `rasterx.helpers.rst_h3_gridspec`, `sample.dem.DemDownloader`, `sample.overture.OvertureClient`, `vizx.cells_as_gdf`, `vizx.grid_as_gdf`, `vizx.grid_layer`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_mask_layers`, `vizx.plot_raster`, `vizx.plot_static`, `vizx.raster_layer`.
+
+### Formats
+
+[`raster_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/raster)
+
+### Compute and products
+
+- Compute: Serverless environment 5, with no JAR.
+- Products: Unity Catalog
+
+### How to run
+
+1. Import the notebook into a Databricks workspace.
+2. Run all cells from top to bottom.
+
+Tested with GeoBrix 0.6.1.
+<!-- END GENERATED what-this-shows -->
+
 ## Notebooks at a glance
 
 ### h3\_rasterize\_isobands.ipynb

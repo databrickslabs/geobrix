@@ -28,6 +28,48 @@ Sentinel-2 L2A comes from Microsoft Planetary Computer through [`StacClient`](..
 <Tabs groupId="raster-genie-flavor" queryString="flavor">
 <TabItem value="lakeflow" label="Lakeflow SDP" default>
 
+{/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
+## What this shows
+
+### Capabilities
+
+- [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](../api/raster-functions): 10 functions.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](../api/tile-structure): 7 functions, 1 Python helper.
+- [GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie](../api/uc-functions): 7 Python helpers.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](../api/raster-functions): 5 functions.
+- [Install GeoBrix, run it on Databricks and choose a level](../installation): 4 Python helpers.
+- [Raster statistics, sampling and zonal statistics](../api/raster-sampling): 3 functions.
+- [Find and download imagery: STAC catalogs and NASA Earthdata](../api/stac): 1 Python helper.
+- [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](../readers/vector): 1 format.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 1 Python helper.
+
+### Functions called
+
+25 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_align_to`, `gbx_rst_aspect`, `gbx_rst_avg`, `gbx_rst_boundingbox`, `gbx_rst_clip`, `gbx_rst_combineavg`, `gbx_rst_fromfile`, `gbx_rst_height`, `gbx_rst_hillshade`, `gbx_rst_histogram`, `gbx_rst_land_cover`, `gbx_rst_mapalgebra`, `gbx_rst_merge`, `gbx_rst_nbr`, `gbx_rst_ndvi`, `gbx_rst_ndwi`, `gbx_rst_pixelcount`, `gbx_rst_pixelheight`, `gbx_rst_pixelwidth`, `gbx_rst_savi`, `gbx_rst_slope`, `gbx_rst_srid`, `gbx_rst_tpi`, `gbx_rst_tri`, `gbx_rst_width`
+
+Python helpers: `genie.agent.ask`, `genie.ask`, `genie.space.apply_space`, `genie.space.build_serialized_space`, `rasterx.helpers.prepare_cogs`, `sample.FirePerimeterDownloader`, `sample.WorldPopDownloader`, `sample.dem.DemDownloader`, `sample.wells.WellsDownloader`, `stac.StacClient`, `uc.ddl.quote_ident`, `uc.ddl.quote_str`, `uc.genie_surface.genie_surface`, `vizx.plot_tile`.
+
+### Formats
+
+[`shapefile_gbx`](../readers/shapefile)
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR; notebooks 05 and 06 also need a SQL warehouse.
+- Products: Unity Catalog, Genie, SQL warehouses, Lakeflow Declarative Pipelines, Databricks Asset Bundles
+
+### How to run
+
+1. Import the notebooks into a Databricks workspace.
+2. Check `catalog_name` and `schema_name` in `config_nb`.
+3. Run notebooks 01 to 06 in order.
+4. To run the whole flow as one job, deploy the Lakeflow bundle in `lakeflow/`.
+
+Tested with GeoBrix 0.6.1.
+{/* END GENERATED what-this-shows */}
+
 ## Lakeflow bundle {#lakeflow}
 
 A [Databricks Asset Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/) that runs the series as one [Lakeflow job](https://docs.databricks.com/aws/en/jobs/). The job holds a [Lakeflow Declarative Pipeline](https://docs.databricks.com/aws/en/dlt/) (SDP) for the catalog tables. Serverless tasks stage the data and seed the agents. It runs at the Python level, with no JAR.

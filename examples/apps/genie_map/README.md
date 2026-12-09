@@ -36,6 +36,40 @@ pipeline.
 >
 > ▶ **[Watch the session](https://www.databricks.com/dataaisummit/session/scaling-geospatial-analytics-sp-global-energy-billions-points-ai-powered)** on databricks.com.
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+This example is part of the [Vapor-Eyes: methane detection cascade](https://databrickslabs.github.io/geobrix/docs/notebooks/vapor-eyes) example.
+
+### Capabilities
+
+- [GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie](https://databrickslabs.github.io/geobrix/docs/api/uc-functions): 2 Python helpers.
+
+### Functions called
+
+No GeoBrix function is called in the code of this example.
+
+Python helpers: `genie.space.apply_space`, `genie.space.build_serialized_space`.
+
+### Formats
+
+No GeoBrix format is read or written in the code of this example.
+
+### Compute and products
+
+- Compute: A Databricks App and a SQL warehouse.
+- Products: Databricks Apps, Genie, SQL warehouses, Unity Catalog
+
+### How to run
+
+1. Run the Vapor-Eyes pipeline so that the gold schema exists.
+2. Copy `databricks.env.example` to `databricks.env` and fill in your values.
+3. Run `gbx:app:dev` to try the app locally.
+4. Run `gbx:app:deploy` with your profile to deploy it.
+
+Tested with GeoBrix 0.6.1.
+<!-- END GENERATED what-this-shows -->
+
 ## Prerequisites
 
 Before running the app, you need:

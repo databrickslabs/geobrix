@@ -10,6 +10,46 @@ The four main notebooks move from vector area-of-interest → STAC discovery →
 
 ---
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+### Capabilities
+
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 8 functions, 1 Python helper.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 5 Python helpers.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 4 functions.
+- [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 3 functions.
+- [Find and download imagery: STAC catalogs and NASA Earthdata](https://databrickslabs.github.io/geobrix/docs/api/stac): 1 Python helper.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
+- [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 1 function.
+- [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 1 format.
+
+### Functions called
+
+16 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_boundingbox`, `gbx_rst_clip`, `gbx_rst_frombands`, `gbx_rst_fromcontent`, `gbx_rst_h3_tessellate`, `gbx_rst_height`, `gbx_rst_initnodata`, `gbx_rst_isempty`, `gbx_rst_memsize`, `gbx_rst_merge_agg`, `gbx_rst_metadata`, `gbx_rst_numbands`, `gbx_rst_srid`, `gbx_rst_summary`, `gbx_rst_tryopen`, `gbx_rst_width`
+
+Python helpers: `rasterx.helpers.rst_apply`, `stac.StacClient`, `vizx.grid_layer`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_raster`, `vizx.raster_layer`.
+
+### Formats
+
+[`gtiff_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geotiff), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR.
+- Products: Unity Catalog
+
+### How to run
+
+1. Import the notebooks into a Databricks workspace.
+2. Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+3. Run notebooks 01 to 04 in numeric order.
+
+Tested with GeoBrix 0.6.1.
+<!-- END GENERATED what-this-shows -->
+
 ## Notebooks at a glance
 
 ### 01 — Discover EO imagery via STAC

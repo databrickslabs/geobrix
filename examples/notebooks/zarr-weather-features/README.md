@@ -22,6 +22,45 @@ features need, so that it stays readable for training.
 
 ---
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+### Capabilities
+
+- [Zarr data cubes: read, write, version and maintain Zarr stores](https://databrickslabs.github.io/geobrix/docs/readers/zarr): 7 Python helpers.
+- [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 2 functions.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 2 functions.
+- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 1 Python helper.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 1 Python helper.
+
+### Functions called
+
+5 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_avg`, `gbx_rst_clip`, `gbx_rst_height`, `gbx_rst_max`, `gbx_rst_width`
+
+Python helpers: `sample.zarr_era5.write_era5_cube`, `vizx.plot_raster`, `zarr.block_to_numpy`, `zarr.gbx_zarr_history`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`.
+
+### Formats
+
+No GeoBrix format is read or written in the code of this example.
+
+### Compute and products
+
+- Compute: Serverless environment 6 or Databricks Runtime 19, with no JAR.
+- Products: Unity Catalog
+
+### How to run
+
+1. Import the notebooks into a Databricks workspace.
+2. Generate the sample cube with `write_era5_cube`, and point `CUBE` at it.
+3. Set `CATALOG`, `SCHEMA` and `WORK_DIR`.
+4. Run all cells of a notebook from top to bottom.
+
+Tested with GeoBrix 0.6.1.
+<!-- END GENERATED what-this-shows -->
+
 ## Notebooks at a glance
 
 ### 01\_zarr\_weather\_features.ipynb

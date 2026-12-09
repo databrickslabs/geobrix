@@ -1,0 +1,237 @@
+# The GeoBrix example manifest: one row per example series.
+#
+# `scripts/sage/scan.py` reads each series' notebooks and bundle files; `scripts/sage/blocks.py` writes the
+# "What this shows" block into the series README and its docs page. The block takes what the code calls from the
+# scan and the rest from the row below, so keep each fact here true to the series README.
+#
+# Fields
+#   id                the series id; the 10 example listings plus two extras that belong to a listing (`part_of`)
+#   title             the series name
+#   path              the series folder, relative to the repository root; its README.md holds the block
+#   docs_page         the docs page id (under docs/docs) that holds the block
+#   type              notebook-series, notebook, app or sql-examples
+#   industry          one industry id: agriculture, oil-and-gas-upstream, telecom, energy-utilities or horizontals
+#   other_industries  further industry ids
+#   products          the Databricks products the series uses
+#   run               how to run it: short imperative steps, in order
+#   compute           what it runs on
+#   tier              silver or bronze (the listing tier); an extra takes the tier of its listing
+#   screenshot        an image of the series, relative to the repository root
+#   links             docs page ids that help a reader of the series
+#   part_of           the id of the listing this extra belongs to (optional)
+
+series:
+  - id: crop-yield
+    title: "H3 Pixels: crop yield features"
+    path: examples/notebooks/h3-pixels-crop-yield
+    docs_page: notebooks/h3-pixels-crop-yield
+    type: notebook-series
+    industry: agriculture
+    other_industries: []
+    products: [Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles, MLflow]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+      - Run the notebooks in order. Notebook 07 replaces notebook 05 for a whole state.
+      - To run it as a job, deploy the Lakeflow bundle in `lakeflow/`.
+    compute: Serverless environment 6, with no JAR.
+    tier: silver
+    screenshot: resources/images/screenshots/h3-pixels-crop-yield/crop-nb10-county-maps.png
+    links: [installation, api/execution-tiers]
+
+  - id: vapor-eyes
+    title: "Vapor-Eyes: methane detection cascade"
+    path: examples/notebooks/vapor-eyes
+    docs_page: notebooks/vapor-eyes
+    type: notebook-series
+    industry: oil-and-gas-upstream
+    other_industries: [energy-utilities]
+    products: [Unity Catalog, Lakeflow Declarative Pipelines, AI/BI dashboards, Databricks Asset Bundles]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+      - For notebook 03, create the `earthdata_token` secret in Unity Catalog.
+      - Run notebooks 01 to 05 in numeric order.
+      - To run it on a schedule, deploy the Lakeflow bundle in `lakeflow/`.
+    compute: Serverless environment 6, with no JAR.
+    tier: silver
+    screenshot: resources/images/diagrams/vapor-eyes/lakeflow-dashboard-current-status.png
+    links: [installation, api/execution-tiers]
+
+  - id: genie-map
+    title: "Genie Map: an AI map app"
+    path: examples/apps/genie_map
+    docs_page: examples/genie-map
+    type: app
+    industry: oil-and-gas-upstream
+    other_industries: [energy-utilities]
+    products: [Databricks Apps, Genie, SQL warehouses, Unity Catalog]
+    run:
+      - Run the Vapor-Eyes pipeline so that the gold schema exists.
+      - Copy `databricks.env.example` to `databricks.env` and fill in your values.
+      - Run `gbx:app:dev` to try the app locally.
+      - Run `gbx:app:deploy` with your profile to deploy it.
+    compute: A Databricks App and a SQL warehouse.
+    tier: silver
+    screenshot: resources/images/screenshots/genie-map/ai-emit-plumes-by-county.png
+    links: [installation]
+    part_of: vapor-eyes
+
+  - id: wireless-coverage
+    title: "Wireless Coverage: LiDAR surface foundations"
+    path: examples/notebooks/wireless-coverage
+    docs_page: notebooks/wireless-coverage
+    type: notebook-series
+    industry: telecom
+    other_industries: []
+    products: [Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Set the catalog and schema in `config_nb`.
+      - Run the notebooks in the order 01, 02a or 02b, 03a, 03b and 04.
+      - To run it as a pipeline, deploy the Lakeflow bundle in `lakeflow/`.
+    compute: Serverless environment 6, with no JAR.
+    tier: silver
+    screenshot: resources/images/diagrams/wireless-coverage/wireless-coverage-overview.png
+    links: [installation, api/execution-tiers]
+
+  - id: h3-rasterize
+    title: "H3 Rasterize: DEM isobands as an H3 raster stack"
+    path: examples/notebooks/h3-rasterize
+    docs_page: notebooks/h3-rasterize
+    type: notebook
+    industry: telecom
+    other_industries: []
+    products: [Unity Catalog]
+    run:
+      - Import the notebook into a Databricks workspace.
+      - Run all cells from top to bottom.
+    compute: Serverless environment 5, with no JAR.
+    tier: silver
+    screenshot: resources/images/diagrams/h3-rasterize/h3-rasterize.png
+    links: [installation, api/execution-tiers]
+    part_of: wireless-coverage
+
+  - id: raster-genie
+    title: "Raster Genie: raster in Genie and SQL warehouses"
+    path: examples/notebooks/raster-genie
+    docs_page: notebooks/raster-genie
+    type: notebook-series
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog, Genie, SQL warehouses, Lakeflow Declarative Pipelines, Databricks Asset Bundles]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Check `catalog_name` and `schema_name` in `config_nb`.
+      - Run notebooks 01 to 06 in order.
+      - To run the whole flow as one job, deploy the Lakeflow bundle in `lakeflow/`.
+    compute: Serverless environment 6, with no JAR; notebooks 05 and 06 also need a SQL warehouse.
+    tier: silver
+    screenshot: resources/images/diagrams/raster-genie/raster-genie-architecture-light.png
+    links: [installation, api/uc-functions]
+
+  - id: eo-series
+    title: "EO Series: STAC to gridded rasters"
+    path: examples/notebooks/eo-series
+    docs_page: notebooks/eo-series
+    type: notebook-series
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+      - Run notebooks 01 to 04 in numeric order.
+    compute: Serverless environment 6, with no JAR.
+    tier: bronze
+    screenshot: resources/images/diagrams/eo-series/eo-series-01.png
+    links: [installation, api/stac]
+
+  - id: helios
+    title: "Helios: distributed tiling to PMTiles"
+    path: examples/notebooks/helios
+    docs_page: notebooks/helios
+    type: notebook-series
+    industry: energy-utilities
+    other_industries: []
+    products: [Unity Catalog]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+      - Run notebooks 01 to 04 in numeric order.
+    compute: Serverless environment 6, with no JAR.
+    tier: bronze
+    screenshot: resources/images/screenshots/helios_solar_score.png
+    links: [installation, api/stac]
+
+  - id: orthomosaic
+    title: "Orthomosaic: drone images to a georeferenced mosaic"
+    path: examples/notebooks/orthomosaic
+    docs_page: notebooks/orthomosaic
+    type: notebook-series
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog, Model Serving]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Set the catalog and schema in `config_nb`.
+      - Run `01a_sfm_orthomosaic`, then `02_publish`.
+      - Optionally run `01b_sfm_orthomosaic_gpu` and `03_segment` on the Serverless GPU AI Runtime.
+    compute: Serverless environment 5 on CPU. The optional dense and segmentation steps use the Serverless GPU AI Runtime.
+    tier: bronze
+    screenshot: resources/images/screenshots/orthomosaic/ortho-color-before-after.png
+    links: [installation]
+
+  - id: xview
+    title: "xView: per-object raster clipping"
+    path: examples/notebooks/xview
+    docs_page: notebooks/xview
+    type: notebook
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog]
+    run:
+      - Import `Clipping - xView.ipynb` into a Databricks workspace.
+      - Set `catalog_name` and `schema_name` at the top, and create the Volume `data`.
+      - Paste your xView download links into the `train_url` and `labels_url` cells.
+      - Run all cells.
+    compute: Serverless environment 6, with no JAR.
+    tier: bronze
+    screenshot: resources/images/diagrams/xview/xview-clipping.png
+    links: [installation, api/vizx]
+
+  - id: zarr-weather-features
+    title: "Zarr weather features: transactional Zarr stores"
+    path: examples/notebooks/zarr-weather-features
+    docs_page: notebooks/zarr-weather-features
+    type: notebook-series
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Generate the sample cube with `write_era5_cube`, and point `CUBE` at it.
+      - Set `CATALOG`, `SCHEMA` and `WORK_DIR`.
+      - Run all cells of a notebook from top to bottom.
+    compute: Serverless environment 6 or Databricks Runtime 19, with no JAR.
+    tier: bronze
+    screenshot: resources/images/diagrams/zarr-weather-features/zarr-weather-features.png
+    links: [api/zarr-stores, installation]
+
+  - id: uc-functions
+    title: "GeoBrix Unity Catalog SQL examples"
+    path: examples/uc-functions
+    docs_page: examples/uc-functions
+    type: sql-examples
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog, SQL warehouses]
+    run:
+      - Install the functions once with `gbx.uc.install`, from a Serverless environment 6 or DBR 19 notebook.
+      - Import the files into your workspace.
+      - Run `00_setup.sql` to build the sample tables.
+      - Open any other file and run one statement at a time.
+    compute: A SQL warehouse, with the GeoBrix Unity Catalog functions installed.
+    tier: silver
+    screenshot: resources/images/diagrams/installation/installation-paths.png
+    links: [api/uc-functions, api/availability]

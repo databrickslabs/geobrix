@@ -25,6 +25,44 @@ You need a free account at [challenge.xviewdataset.org](https://challenge.xviewd
 
 ---
 
+{/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
+## What this shows
+
+### Capabilities
+
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 6 Python helpers.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](../api/tile-structure): 2 functions.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](../readers/overview): 1 format.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](../api/raster-functions): 1 function.
+- [Raster statistics, sampling and zonal statistics](../api/raster-sampling): 1 function.
+
+### Functions called
+
+4 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_boundingbox`, `gbx_rst_clip`, `gbx_rst_srid`, `gbx_rst_summary`
+
+Python helpers: `vizx.as_gdf`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_raster`, `vizx.raster_layer`, `vizx.vector_layer`.
+
+### Formats
+
+[`gtiff_gbx`](../readers/geotiff)
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR.
+- Products: Unity Catalog
+
+### How to run
+
+1. Import `Clipping - xView.ipynb` into a Databricks workspace.
+2. Set `catalog_name` and `schema_name` at the top, and create the Volume `data`.
+3. Paste your xView download links into the `train_url` and `labels_url` cells.
+4. Run all cells.
+
+Tested with GeoBrix 0.6.1.
+{/* END GENERATED what-this-shows */}
+
 ## Files
 
 | File | Purpose |

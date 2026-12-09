@@ -10,6 +10,48 @@ The notebooks follow a solar site-selection narrative: identify candidate roofto
 
 ---
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+### Capabilities
+
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 8 Python helpers.
+- [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 2 functions, 1 format, 1 Python helper.
+- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 3 Python helpers.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 3 functions.
+- [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 2 formats.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 2 functions.
+- [Find and download imagery: STAC catalogs and NASA Earthdata](https://databrickslabs.github.io/geobrix/docs/api/stac): 1 Python helper.
+- [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles): 1 function.
+- [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 1 function.
+
+### Functions called
+
+12 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_pmtiles_agg`, `gbx_rst_aspect`, `gbx_rst_boundingbox`, `gbx_rst_cog_convert`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_hillshade`, `gbx_rst_slope`, `gbx_rst_srid`, `gbx_rst_to_webmercator`, `gbx_rst_transform`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`
+
+Python helpers: `pmtiles.pmtiles_info`, `sample.download_dem_aoi`, `sample.download_naip_aoi`, `sample.overture.OvertureClient`, `stac.StacClient`, `vizx.grid_layer`, `vizx.plot_cog`, `vizx.plot_file`, `vizx.plot_interactive`, `vizx.plot_pmtiles`, `vizx.plot_static`, `vizx.pmtiles_layer`, `vizx.simplify_tiles_from_source`.
+
+### Formats
+
+[`gtiff_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geotiff), [`pmtiles_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/pmtiles), [`raster_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/raster)
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR.
+- Products: Unity Catalog
+
+### How to run
+
+1. Import the notebooks into a Databricks workspace.
+2. Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+3. Run notebooks 01 to 04 in numeric order.
+
+Tested with GeoBrix 0.6.1.
+<!-- END GENERATED what-this-shows -->
+
 ## Notebooks at a glance
 
 ### 01 — Vector Engine (MVT)

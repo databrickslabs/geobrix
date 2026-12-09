@@ -5,6 +5,48 @@ polygons. Sparse SfM runs on Serverless environment 5 (CPU); an optional dense M
 (`01b`) and the GeoSAM segmentation capstone (`03_segment`) run on the Serverless GPU AI
 Runtime.
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+### Capabilities
+
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 3 functions, 9 Python helpers.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 8 Python helpers.
+- [Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics](https://databrickslabs.github.io/geobrix/docs/models/overview): 5 Python helpers.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 4 formats.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 2 functions.
+- [Convert rasters to vectors and vectors to rasters (rasterize, polygonize, contour)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
+- [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles): 1 function.
+- [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
+- [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 1 format.
+
+### Functions called
+
+8 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_fromcontent`, `gbx_rst_fromfile`, `gbx_rst_georeference`, `gbx_rst_land_cover`, `gbx_rst_percentile_stretch`, `gbx_rst_polygonize`, `gbx_rst_resample`, `gbx_rst_xyzpyramid`
+
+Python helpers: `models.runner.segment_raster`, `models.serving.build_geosam_pyfunc`, `models.serving.create_endpoint`, `models.serving.query`, `models.serving.register_to_unity_gateway`, `rasterx.checkpoint.Manifest`, `rasterx.checkpoint.checkpoint_skip`, `rasterx.checkpoint.input_signature`, `rasterx.imagery.cluster_by_gps`, `rasterx.imagery.gsd_udf`, `rasterx.mvs.gpu_infra`, `rasterx.ortho.dense_orthomosaic`, `rasterx.ortho.sparse_orthomosaic`, `rasterx.sfm.run_sfm`, `vizx.plot_cog`, `vizx.plot_file`, `vizx.plot_gallery`, `vizx.plot_pmtiles`, `vizx.plot_point_cloud`, `vizx.plot_static`, `vizx.raster_layer`, `vizx.vector_layer`.
+
+### Formats
+
+[`cog_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/cog), [`exif_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/exif), [`gtiff_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geotiff), [`lidar_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/lidar), [`pmtiles_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/pmtiles)
+
+### Compute and products
+
+- Compute: Serverless environment 5 on CPU. The optional dense and segmentation steps use the Serverless GPU AI Runtime.
+- Products: Unity Catalog, Model Serving
+
+### How to run
+
+1. Import the notebooks into a Databricks workspace.
+2. Set the catalog and schema in `config_nb`.
+3. Run `01a_sfm_orthomosaic`, then `02_publish`.
+4. Optionally run `01b_sfm_orthomosaic_gpu` and `03_segment` on the Serverless GPU AI Runtime.
+
+Tested with GeoBrix 0.6.1.
+<!-- END GENERATED what-this-shows -->
+
 ## Executed output — Old Orchard drone survey
 
 These screenshots are pulled from the executed notebook series, run over the Old Orchard GoPro survey

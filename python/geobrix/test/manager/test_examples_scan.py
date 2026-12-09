@@ -1,0 +1,449 @@
+"""What each example shows: the notebook scan, the example manifest and the generated "What this shows" blocks.
+
+`resources/examples.yaml` lists the example series. `scripts/sage/scan.py` reads their notebooks and bundle files.
+`scripts/sage/blocks.py` writes the block that says what a series calls, into the series README and its docs page.
+These tests pin the scan rules, the block layout and the drift check.
+"""
+
+import importlib.util
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[4]
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "examples_scan" / "series"
+DOCS_URL = "https://databrickslabs.github.io/geobrix/docs/"
+
+
+def _tool(name):
+    # The tools import each other by module name, so load them under the names `from X import` resolves.
+    sage = str(REPO / "scripts" / "sage")
+    if sage not in sys.path:
+        sys.path.insert(0, sage)
+    path = REPO / "scripts" / "sage" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def scan():
+    return _tool("scan")
+
+
+@pytest.fixture(scope="module")
+def blocks(scan):
+    _tool("capabilities")
+    return _tool("blocks")
+
+
+@pytest.fixture(scope="module")
+def caps():
+    return _tool("capabilities").load()
+
+
+def _scan_file(scan, name):
+    return scan.scan_series(FIXTURES / name)
+
+
+# --- the scan ----------------------------------------------------------------------------------------------------
+
+
+def test_sql_names_are_found_in_sql_cells_and_spark_sql_strings(scan):
+    u = _scan_file(scan, "sql_and_strings.ipynb")
+    assert set(u.functions) == {
+        "gbx_rst_width",
+        "gbx_rst_clip",
+        "gbx_rst_metadata",
+        "gbx_bng_cellarea",
+    }
+    assert u.python_calls == ()
+
+
+def test_markdown_comments_and_docstrings_are_ignored(scan):
+    u = _scan_file(scan, "sql_and_strings.ipynb")
+    for ignored in (
+        "gbx_rst_ndvi",
+        "gbx_rst_height",
+        "gbx_rst_srid",
+        "gbx_rst_numbands",
+    ):
+        assert ignored not in u.functions
+    assert "gtiff_gbx" not in u.formats
+    d = _scan_file(scan, "unknown_and_docstrings.ipynb")
+    assert "gbx_rst_pixelcount" not in d.functions
+
+
+def test_python_api_calls_are_scanned(scan):
+    """A notebook that calls the Python API only (no SQL string) still names the functions it calls."""
+    u = _scan_file(scan, "python_api_only.ipynb")
+    # `rx.rst_clip` after `import ... as rx`, `rasterx.functions.rst_ndvi`, a nested alias, a direct import
+    assert {
+        "gbx_rst_clip",
+        "gbx_rst_ndvi",
+        "gbx_bng_cellarea",
+        "gbx_st_makevalid",
+        "gbx_rst_width",
+    } <= set(u.functions)
+    assert "rasterx.functions.rst_clip" in u.python_calls
+    assert "rasterx.functions.rst_ndvi" in u.python_calls
+    assert "gridx.bng.functions.bng_cellarea" in u.python_calls
+    assert "vectorx.functions.st_makevalid" in u.python_calls
+    assert "rasterx.functions.rst_width" in u.python_calls
+
+
+def test_python_api_calls_credit_the_right_guide(scan, blocks, caps):
+    """Review focus 2: the guide of a function called through the Python API gets the credit."""
+    u = _scan_file(scan, "python_api_only.ipynb")
+    credited = {g.id: n for g, n in blocks.credit(u, caps)}
+    assert caps.owner_of_function("gbx_rst_clip").id in credited
+    assert caps.owner_of_function("gbx_bng_cellarea").id in credited
+    assert caps.owner_of_function("gbx_st_makevalid").id in credited
+    # helpers that are not functions credit the guide of their package
+    assert next(g.id for g in caps.guides if "vizx" in g.packages) in credited
+    assert next(g.id for g in caps.guides if "stac" in g.packages) in credited
+
+
+def test_imports_are_shared_between_cells_and_notebooks(scan, tmp_path):
+    """`rx` imported in one cell (or in the `%run` config notebook) resolves in the cells that use it."""
+    for name in ("shared_config_nb.ipynb", "shared_alias_use.ipynb"):
+        shutil.copy(FIXTURES / name, tmp_path / name)
+    u = scan.scan_series(tmp_path)
+    assert u.functions == ("gbx_rst_numbands",)
+    assert u.helpers == ("vizx.plot_file",)
+    # a single notebook cannot see the imports of another one
+    assert scan.scan_series(tmp_path / "shared_alias_use.ipynb").functions == ()
+
+
+def test_helpers_that_are_not_functions_are_named_with_their_package(scan):
+    u = _scan_file(scan, "python_api_only.ipynb")
+    assert "vizx.plot_raster" in u.python_calls
+    assert "stac.StacClient" in u.python_calls
+    assert "rasterx.bin_points_tiled" in u.python_calls
+    assert "uc.install" in u.python_calls
+    assert {"vizx", "stac", "rasterx", "uc"} <= set(u.packages)
+    # register and a module reference are not helpers
+    assert not any(c.startswith("register") for c in u.python_calls)
+    assert "rasterx.functions" not in u.python_calls
+
+
+def test_formats_are_found_in_strings_and_sql_only(scan):
+    u = _scan_file(scan, "formats.ipynb")
+    assert set(u.formats) == {"gtiff_gbx", "shapefile_gbx", "geojson_gbx"}
+
+
+def test_unknown_gbx_names_are_reported_not_credited(scan):
+    u = _scan_file(scan, "unknown_and_docstrings.ipynb")
+    assert u.functions == ()
+    assert u.unknown == ("gbx_rst_does_not_exist",)
+
+
+def test_bundle_py_and_sql_files_are_scanned_and_tests_are_not(scan):
+    u = scan.scan_series(FIXTURES)
+    assert {"gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_skewy"} <= set(
+        u.functions
+    )
+    assert "gbx_rst_rotation" not in u.functions  # a module docstring
+    assert "gbx_rst_skewx" not in u.functions  # a SQL comment
+    assert "gbx_rst_upperleftx" not in u.functions  # under tests/
+
+
+def test_the_scan_is_stable(scan):
+    assert scan.scan_series(FIXTURES) == scan.scan_series(FIXTURES)
+    u = scan.scan_series(FIXTURES)
+    assert list(u.functions) == sorted(u.functions)
+
+
+# --- the example manifest ----------------------------------------------------------------------------------------
+
+SILVER = {
+    "crop-yield",
+    "vapor-eyes",
+    "wireless-coverage",
+    "raster-genie",
+    "uc-functions",
+}
+LISTINGS = {
+    "crop-yield",
+    "vapor-eyes",
+    "wireless-coverage",
+    "raster-genie",
+    "eo-series",
+    "helios",
+    "orthomosaic",
+    "xview",
+    "zarr-weather-features",
+    "uc-functions",
+}
+
+
+@pytest.fixture(scope="module")
+def examples(blocks):
+    return blocks.load_examples()
+
+
+def test_the_manifest_lists_every_example_once(examples):
+    ids = [s.id for s in examples]
+    assert len(ids) == len(set(ids))
+    assert set(ids) == LISTINGS | {"genie-map", "h3-rasterize"}
+    on_disk = {
+        p.parent.name for p in (REPO / "examples" / "notebooks").glob("*/README.md")
+    }
+    assert {
+        Path(s.path).name for s in examples if s.path.startswith("examples/notebooks/")
+    } == on_disk
+
+
+def test_the_extras_belong_to_their_listing(examples):
+    by_id = {s.id: s for s in examples}
+    assert by_id["h3-rasterize"].part_of == "wireless-coverage"
+    assert by_id["genie-map"].part_of == "vapor-eyes"
+    assert {s.id for s in examples if not s.part_of} == LISTINGS
+
+
+def test_the_listing_facts_follow_the_plan(examples):
+    by_id = {s.id: s for s in examples}
+    assert by_id["crop-yield"].industry == "agriculture"
+    assert by_id["vapor-eyes"].industry == "oil-and-gas-upstream"
+    assert by_id["vapor-eyes"].other_industries == ("energy-utilities",)
+    assert by_id["wireless-coverage"].industry == "telecom"
+    assert by_id["helios"].industry == "energy-utilities"
+    for sid in (
+        "raster-genie",
+        "eo-series",
+        "orthomosaic",
+        "xview",
+        "zarr-weather-features",
+        "uc-functions",
+    ):
+        assert by_id[sid].industry == "horizontals", sid
+    for s in examples:
+        if s.part_of:
+            continue
+        assert s.tier == ("silver" if s.id in SILVER else "bronze"), s.id
+
+
+def test_every_path_page_and_screenshot_exists(examples):
+    for s in examples:
+        assert (REPO / s.path).is_dir(), s.id
+        assert (REPO / s.path / "README.md").is_file(), s.id
+        assert (REPO / "docs" / "docs" / f"{s.docs_page}.mdx").is_file(), s.id
+        assert (REPO / s.screenshot).is_file(), f"{s.id}: {s.screenshot}"
+        for link in s.links:
+            assert (REPO / "docs" / "docs" / f"{link}.mdx").is_file(), f"{s.id}: {link}"
+        assert s.compute and s.products and s.run and s.title, s.id
+
+
+# --- the block ---------------------------------------------------------------------------------------------------
+
+
+def _series(blocks, **kw):
+    base = dict(
+        id="fixture",
+        title="Fixture",
+        path="series",
+        docs_page="notebooks/fixture",
+        type="notebook-series",
+        industry="horizontals",
+        other_industries=(),
+        products=("Unity Catalog",),
+        run=("Import the notebooks.", "Run them in order."),
+        compute="Serverless environment 6",
+        tier="bronze",
+        screenshot="series/shot.png",
+        links=(),
+        part_of="",
+    )
+    base.update(kw)
+    return blocks.Series(**base)
+
+
+def test_the_block_has_the_fixed_headings(scan, blocks, caps):
+    u = scan.scan_series(FIXTURES)
+    text = blocks.render(_series(blocks), u, caps, "9.9.9")
+    heads = re.findall(r"^#{2,3} (.+)$", text, re.M)
+    assert heads == [
+        "What this shows",
+        "Capabilities",
+        "Functions called",
+        "Formats",
+        "Compute and products",
+        "How to run",
+    ]
+    assert text.rstrip().endswith("Tested with GeoBrix 9.9.9.")
+
+
+def test_each_capability_links_to_its_guides_first_docs_page(scan, blocks, caps):
+    u = scan.scan_series(FIXTURES / "python_api_only.ipynb")
+    guide = caps.owner_of_function("gbx_rst_clip")
+    page = (guide.docs or guide.also_docs)[0]
+    readme = blocks.render(_series(blocks), u, caps, "9.9.9", flavor="readme")
+    mdx = blocks.render(_series(blocks), u, caps, "9.9.9", flavor="mdx")
+    assert f"[{guide.title}]({DOCS_URL}{page})" in readme
+    assert f"[{guide.title}](../{page})" in mdx
+    assert DOCS_URL not in mdx
+
+
+def test_the_functions_line_lists_every_function_once_sorted(scan, blocks, caps):
+    u = scan.scan_series(FIXTURES / "sql_and_strings.ipynb")
+    text = blocks.render(_series(blocks), u, caps, "9.9.9")
+    line = next(ln for ln in text.splitlines() if "`gbx_rst_clip`" in ln)
+    names = re.findall(r"`(gbx_[a-z0-9_]+)`", line)
+    assert names == sorted(set(names)) == sorted(u.functions)
+
+
+def test_the_block_states_only_what_the_scan_found(scan, blocks, caps):
+    u = scan.scan_series(FIXTURES / "sql_and_strings.ipynb")
+    text = blocks.render(_series(blocks), u, caps, "9.9.9")
+    assert "No GeoBrix format" in text  # the series reads no *_gbx format
+    assert "gtiff_gbx" not in text
+    assert "gbx_rst_ndvi" not in text
+
+
+def test_a_part_of_series_names_its_parent(scan, blocks, caps):
+    u = scan.scan_series(FIXTURES / "formats.ipynb")
+    parent = _series(
+        blocks, id="parent", title="Parent series", docs_page="notebooks/parent"
+    )
+    child = _series(blocks, part_of="parent")
+    text = blocks.render(child, u, caps, "9.9.9", parent=parent, flavor="mdx")
+    assert "[Parent series](../notebooks/parent)" in text
+
+
+def test_the_block_obeys_the_sentence_length_rule(scan, blocks, caps):
+    u = scan.scan_series(FIXTURES)
+    text = blocks.render(_series(blocks), u, caps, "9.9.9")
+    for ln in text.splitlines():
+        if ln.startswith(("#", "- [", "- `")) or "`gbx_" in ln:
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", ln):
+            assert len(sentence.split()) <= 25, sentence
+
+
+# --- apply: the markers, the write and the drift check -----------------------------------------------------------
+
+
+@pytest.fixture()
+def tree(tmp_path):
+    shutil.copytree(FIXTURES, tmp_path / "series")
+    (
+        tmp_path / "series" / "unknown_and_docstrings.ipynb"
+    ).unlink()  # it calls a name that is not a function
+    (tmp_path / "series" / "shot.png").write_bytes(b"x")
+    (tmp_path / "series" / "README.md").write_text(
+        "# Fixture series\n\nIntro line.\n\n## Files\n\nA table.\n"
+    )
+    page = tmp_path / "docs" / "docs" / "notebooks"
+    page.mkdir(parents=True)
+    (page / "fixture.mdx").write_text(
+        "---\ntitle: Fixture\n---\n\n# Fixture\n\nIntro.\n\n## Files\n\nA table.\n"
+    )
+    return tmp_path
+
+
+def _apply(blocks, caps, tree, write):
+    return blocks.apply(
+        write, repo=tree, examples=[_series(blocks)], caps=caps, version="9.9.9"
+    )
+
+
+def test_apply_reports_a_missing_block_and_writes_it_before_the_first_section(
+    blocks, caps, tree
+):
+    findings = _apply(blocks, caps, tree, write=False)
+    assert len(findings) == 2 and all("What this shows" in f for f in findings)
+    assert (
+        _apply(blocks, caps, tree, write=True) == []
+    )  # --write brings both files up to date
+    readme = (tree / "series" / "README.md").read_text()
+    mdx = (tree / "docs" / "docs" / "notebooks" / "fixture.mdx").read_text()
+    assert (
+        "<!-- BEGIN GENERATED what-this-shows -->" in readme
+        and "<!-- END GENERATED what-this-shows -->" in readme
+    )
+    assert (
+        "{/* BEGIN GENERATED what-this-shows:" in mdx
+        and "{/* END GENERATED what-this-shows */}" in mdx
+    )
+    assert (
+        readme.index("Intro line.")
+        < readme.index("## What this shows")
+        < readme.index("## Files")
+    )
+    assert DOCS_URL in readme and DOCS_URL not in mdx
+    assert mdx.startswith("---\ntitle: Fixture\n---\n")
+    assert _apply(blocks, caps, tree, write=False) == []
+
+
+def test_apply_write_is_idempotent(blocks, caps, tree):
+    _apply(blocks, caps, tree, write=True)
+    first = [
+        p.read_text()
+        for p in (
+            tree / "series" / "README.md",
+            tree / "docs" / "docs" / "notebooks" / "fixture.mdx",
+        )
+    ]
+    _apply(blocks, caps, tree, write=True)
+    again = [
+        p.read_text()
+        for p in (
+            tree / "series" / "README.md",
+            tree / "docs" / "docs" / "notebooks" / "fixture.mdx",
+        )
+    ]
+    assert first == again
+
+
+def test_a_block_that_drifts_from_the_notebooks_is_found(blocks, caps, tree):
+    _apply(blocks, caps, tree, write=True)
+    # a notebook starts calling one more function: the committed block is now stale
+    nb = tree / "series" / "sql_and_strings.ipynb"
+    nb.write_text(nb.read_text().replace("gbx_rst_metadata", "gbx_rst_rotation"))
+    findings = _apply(blocks, caps, tree, write=False)
+    assert len(findings) == 2
+    assert all("out of date" in f and "gbx:sage:gen" in f for f in findings)
+    assert _apply(blocks, caps, tree, write=True) == []
+    assert _apply(blocks, caps, tree, write=False) == []
+
+
+def test_a_hand_edit_inside_the_block_is_found(blocks, caps, tree):
+    _apply(blocks, caps, tree, write=True)
+    readme = tree / "series" / "README.md"
+    readme.write_text(
+        readme.read_text().replace("Serverless environment 6", "A bigger cluster")
+    )
+    findings = _apply(blocks, caps, tree, write=False)
+    assert len(findings) == 1 and "README.md" in findings[0]
+
+
+def test_unknown_gbx_names_are_a_finding(blocks, caps, tree):
+    (tree / "series" / "bad.sql").write_text(
+        "SELECT gbx_rst_not_a_function(tile) FROM t;\n"
+    )
+    _apply(blocks, caps, tree, write=True)
+    findings = _apply(blocks, caps, tree, write=False)
+    assert any(
+        "gbx_rst_not_a_function" in f and "not in the manifest" in f for f in findings
+    )
+
+
+# --- the repository ----------------------------------------------------------------------------------------------
+
+
+def test_the_committed_blocks_match_the_notebooks(blocks):
+    """Fails when a notebook or bundle changes and the README and docs page block was not regenerated."""
+    assert blocks.apply(False) == []
+
+
+def test_every_series_has_its_block_in_both_files(blocks, examples):
+    for s in examples:
+        readme = (REPO / s.path / "README.md").read_text()
+        page = (REPO / "docs" / "docs" / f"{s.docs_page}.mdx").read_text()
+        assert readme.count("BEGIN GENERATED what-this-shows") == 1, s.id
+        assert page.count("BEGIN GENERATED what-this-shows") == 1, s.id

@@ -12,6 +12,51 @@ Each weather, soil and vegetation dataset goes onto H3 once, at the resolution t
 
 ---
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+### Capabilities
+
+- [Install GeoBrix, run it on Databricks and choose a level](https://databrickslabs.github.io/geobrix/docs/installation): 16 Python helpers.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 10 functions, 1 Python helper.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 6 functions.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 6 Python helpers.
+- [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 1 function, 1 format, 1 Python helper.
+- [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 2 functions.
+- [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 2 functions.
+- [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 2 formats.
+- [Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics](https://databrickslabs.github.io/geobrix/docs/models/overview): 1 Python helper.
+- [Geometry validity, cleaning and coverage checks](https://databrickslabs.github.io/geobrix/docs/api/geometry-validity): 1 function.
+- [Find and download imagery: STAC catalogs and NASA Earthdata](https://databrickslabs.github.io/geobrix/docs/api/stac): 1 Python helper.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
+
+### Functions called
+
+22 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_boundingbox`, `gbx_rst_clip`, `gbx_rst_crs`, `gbx_rst_derivedband`, `gbx_rst_frombands`, `gbx_rst_fromcontent`, `gbx_rst_fromfile`, `gbx_rst_georeference`, `gbx_rst_getsubdataset`, `gbx_rst_h3_fitresolution`, `gbx_rst_h3_rastertogrid_partial`, `gbx_rst_height`, `gbx_rst_mapalgebra`, `gbx_rst_numbands`, `gbx_rst_retile`, `gbx_rst_sample`, `gbx_rst_srid`, `gbx_rst_stats_partial`, `gbx_rst_width`, `gbx_rst_worldtorastercoord`, `gbx_st_asmvt_pyramid`, `gbx_st_simplifypreservetopology`
+
+Python helpers: `models.segment_raster`, `pmtiles.pmtiles_info`, `rasterx.functions.search`, `sample.CsbDownloader`, `sample.GraceDaDownloader`, `sample.GridmetDownloader`, `sample.HlsDownloader`, `sample.NclimgridDownloader`, `sample.fetch_files`, `sample.grace.week_date_of`, `sample.gridmet.TIME_DIM`, `sample.gridmet.VARIABLE_NAMES`, `sample.hls.parse_name`, `sample.nclimgrid.NORMALS_VARIABLE`, `sample.nclimgrid.TIME_DIM`, `sample.parquet_valid`, `sample.raster_valid`, `sample.stage4.StageIvDownloader`, `sample.stage4.TO_MM`, `stac.StacClient`, `vizx.cells_as_gdf`, `vizx.grid_layer`, `vizx.plot_interactive`, `vizx.plot_pmtiles`, `vizx.plot_tile`, `vizx.vector_layer`.
+
+### Formats
+
+[`gpkg_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geopackage), [`netcdf_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/netcdf), [`pmtiles_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/pmtiles), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR.
+- Products: Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles, MLflow
+
+### How to run
+
+1. Import the notebooks into a Databricks workspace.
+2. Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
+3. Run the notebooks in order. Notebook 07 replaces notebook 05 for a whole state.
+4. To run it as a job, deploy the Lakeflow bundle in `lakeflow/`.
+
+Tested with GeoBrix 0.6.1.
+<!-- END GENERATED what-this-shows -->
+
 ## Notebooks at a glance
 
 ### 01 — Download

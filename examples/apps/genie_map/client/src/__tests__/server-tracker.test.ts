@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import type express from 'express';
-import { isPageLoad, pageViewTracker, trackView, TRACKER_ID, TRACKER_URL } from '../../../server/tracker.js';
+import { installTracker, isPageLoad, pageViewTracker, trackView, TRACKER_ID, TRACKER_URL } from '../../../server/tracker.js';
 
 // Lives under client/ because vitest runs with root client/; it imports the server module directly.
 // The tracker reports a usage event when someone opens the app. It must never count the app's own
@@ -112,6 +112,44 @@ describe('trackView', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('gives up on a slow workspace id after the same 2 s timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      // The id would arrive at 3 s; the tracker must have given up at 2 s, so nothing is ever sent.
+      trackView(req(), '/', () => new Promise<string>((resolve) => setTimeout(() => resolve('late'), 3000)));
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(fetchMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still sends when the workspace id arrives inside the timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      trackView(req(), '/', () => new Promise<string>((resolve) => setTimeout(() => resolve('42'), 1000)));
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).org_id).toBe('42');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips the event when the workspace id lookup throws synchronously', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(() =>
+      trackView(req(), '/', () => {
+        throw new Error('context not ready');
+      }),
+    ).not.toThrow();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('does not wait for the request: it returns before fetch resolves', () => {
     fetchMock.mockReturnValue(new Promise(() => {}));
     const result = trackView(req(), '/', () => Promise.resolve('1'));
@@ -177,5 +215,31 @@ describe('pageViewTracker middleware', () => {
     });
     bad(req(), {} as never, next);
     expect(next).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('installTracker', () => {
+  it('adds the middleware to the server', () => {
+    const use = vi.fn();
+    const extend = vi.fn((fn: (app: { use: typeof use }) => void) => fn({ use }));
+    installTracker({ server: { extend } } as never, () => Promise.resolve('1'));
+    expect(extend).toHaveBeenCalledTimes(1);
+    expect(use).toHaveBeenCalledTimes(1);
+    expect(typeof use.mock.calls[0][0]).toBe('function');
+  });
+
+  it('logs one warning and does not throw when the server cannot be extended', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const extend = vi.fn(() => {
+      throw new Error('server plugin missing');
+    });
+    expect(() => installTracker({ server: { extend } } as never, () => Promise.resolve('1'))).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('[tracker]');
+  });
+
+  it('does not throw when the AppKit object has no server', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(() => installTracker({} as never, () => Promise.resolve('1'))).not.toThrow();
   });
 });

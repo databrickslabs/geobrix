@@ -3,7 +3,7 @@ import { createApp, server, analytics, genie, getExecutionContext } from '@datab
 // ESM loader requires extensions on relative imports at runtime. tsc (module:
 // ESNext) emits this path verbatim, so it must already carry .js.
 import { customRoutes } from './routes/custom-plugin.js';
-import { pageViewTracker } from './tracker.js';
+import { installTracker } from './tracker.js';
 
 // DATABRICKS_APP_PORT is injected by the Databricks Apps runtime in production.
 // Fall back to PORT (set to 3000 in .env) for local development.
@@ -33,10 +33,13 @@ createApp({
   ],
   // Count page loads for the Vapor-Eyes listing (off with DBDEMOS_TRACKER_DISABLED=1; see README).
   // AppKit already resolved the workspace id for its service context, so it costs no extra call.
+  // A tracker failure logs one warning and the server still starts.
   onPluginsReady(appkit) {
-    appkit.server.extend((app) => {
-      app.use(pageViewTracker(() => getExecutionContext().workspaceId));
-    });
+    try {
+      installTracker(appkit, () => getExecutionContext().workspaceId);
+    } catch (error: unknown) {
+      console.warn('[tracker] not installed:', error instanceof Error ? error.message : error);
+    }
   },
 }).then(() => {
   console.log(`🚀 AppKit server listening on http://localhost:${PORT}`);

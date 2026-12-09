@@ -4,7 +4,8 @@
  * Reports one usage event when someone opens the app in a browser, so the Vapor-Eyes listing can
  * count views. It counts page loads only, never the app's own API calls, polling or streams.
  *
- * - Fire-and-forget: never awaited by the request, 2 s timeout, every error ignored.
+ * - Fire-and-forget: never awaited by the request, 2 s timeout (on the workspace id lookup and on the
+ *   request), every error ignored. A tracker that fails to load logs one warning; the app still starts.
  * - Off when the environment variable DBDEMOS_TRACKER_DISABLED is 1 (for example in app.yaml).
  * - Privacy: the email of a @databricks.com user goes out only as a SHA-256 hash. Anyone else is an
  *   anonymous view. No raw email, name or other user data is ever sent.
@@ -31,6 +32,15 @@ export function isPageLoad(req: PageRequest): boolean {
 
 let warned = false;
 
+/** Reject if the promise does not settle within the timeout, so a stuck lookup never holds a task open. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /** Send one view event. Returns at once; the request runs in the background and never throws. */
 export function trackView(req: PageRequest, appPath: string, workspaceId: WorkspaceId): void {
   if (process.env.DBDEMOS_TRACKER_DISABLED === '1') return;
@@ -45,7 +55,7 @@ export function trackView(req: PageRequest, appPath: string, workspaceId: Worksp
       event: 'APP-VIEW',
       version: '1',
       demo_name: TRACKER_ID,
-      org_id: await workspaceId(),
+      org_id: await within(Promise.resolve().then(workspaceId), TIMEOUT_MS),
       path: `/_dbdemos/demo-app/${TRACKER_ID}`,
       app_path: appPath,
     };
@@ -74,4 +84,21 @@ export function pageViewTracker(workspaceId: WorkspaceId): express.RequestHandle
     }
     next();
   };
+}
+
+/**
+ * Attach the tracker to an AppKit server. A failure here logs one warning and returns, so the app
+ * starts without counting views instead of failing to start.
+ */
+export function installTracker(
+  appkit: { server: { extend: (fn: (app: express.Application) => void) => unknown } },
+  workspaceId: WorkspaceId,
+): void {
+  try {
+    appkit.server.extend((app) => {
+      app.use(pageViewTracker(workspaceId));
+    });
+  } catch (error: unknown) {
+    console.warn('[tracker] not installed:', error instanceof Error ? error.message : error);
+  }
 }

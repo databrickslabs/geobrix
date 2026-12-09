@@ -194,3 +194,12 @@
 .markdown td a[id] {
   scroll-margin-top: calc(var(--ifm-navbar-height) + 0.5rem);
 }
+
+/* Table-of-contents entries of an inactive tab (src/clientModules/tabAnchors.js): a click opens that tab. */
+.table-of-contents__link.gbx-toc-other-tab {
+  opacity: 0.55;
+  font-style: italic;
+}
+.table-of-contents__link.gbx-toc-other-tab:hover {
+  opacity: 0.85;
+}

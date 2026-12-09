@@ -29,7 +29,11 @@ const config = {
   // Re-scroll to the URL hash after fonts/layout settle, so deep anchors on very
   // long reference pages (e.g. api/raster-functions) land on their section instead
   // of short. See the module for details.
-  clientModules: ['./src/clientModules/scrollToHashOnLoad.js', './src/clientModules/zarrOldAnchors.js'],
+  clientModules: [
+    './src/clientModules/scrollToHashOnLoad.js',
+    './src/clientModules/zarrOldAnchors.js',
+    './src/clientModules/tabAnchors.js',
+  ],
 
   // Markdown configuration
   markdown: {

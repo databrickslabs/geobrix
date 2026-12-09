@@ -515,3 +515,61 @@ def test_tested_with_comes_from_the_executed_notebooks(examples):
 def test_the_sample_downloaders_belong_to_the_data_sources_guide(caps):
     owner = next(g for g in caps.guides if "sample" in g.packages)
     assert owner.id == "geobrix-guide-imagery-data-sources"
+
+
+TABBED = (
+    "---\ntitle: Fixture\n---\n\nimport Tabs from '@theme/Tabs';\n\n# Fixture\n\nIntro.\n\n"
+    "```jsx\n<Tabs>\n```\n\n"
+    '<Tabs groupId="g">\n<TabItem value="a" label="A" default>\n\n## First tab\n\nText.\n\n</TabItem>\n'
+    '<TabItem value="b" label="B">\n\n## Second tab\n\n</TabItem>\n</Tabs>\n'
+)
+
+
+def _block_text(blocks):
+    return blocks._place("", "mdx", "## What this shows\n\nBody.\n")[0].rstrip("\n")
+
+
+def test_a_tabbed_page_gets_the_block_above_its_first_tabs(blocks):
+    new, state = blocks._place(TABBED, "mdx", "## What this shows\n\nBody.\n")
+    assert state == "missing"
+    begin = new.index("{/* BEGIN GENERATED what-this-shows")
+    assert new.index("Intro.") < begin < new.index('<Tabs groupId="g">')
+    assert new.index("```jsx") < begin  # a `<Tabs` inside a code fence is not the tabs
+    assert begin < new.index("<TabItem")
+    assert blocks._place(new, "mdx", "## What this shows\n\nBody.\n") == (
+        new,
+        "current",
+    )
+
+
+def test_a_block_inside_the_first_tab_is_moved_above_the_tabs(blocks):
+    block = _block_text(blocks)
+    inside = TABBED.replace(
+        '<TabItem value="a" label="A" default>\n\n',
+        '<TabItem value="a" label="A" default>\n\n' + block + "\n\n",
+    )
+    assert inside.index("BEGIN GENERATED") > inside.index("<Tabs groupId")
+    new, state = blocks._place(inside, "mdx", "## What this shows\n\nBody.\n")
+    assert state == "stale"
+    assert new.index("BEGIN GENERATED") < new.index('<Tabs groupId="g">')
+    assert new.count("BEGIN GENERATED") == 1
+    assert new.index("## First tab") > new.index("END GENERATED")
+    assert blocks._place(new, "mdx", "## What this shows\n\nBody.\n")[1] == "current"
+
+
+def test_the_docs_pages_carry_the_block_above_their_tabs():
+    for page in sorted((REPO / "docs" / "docs").glob("notebooks/*.mdx")) + sorted(
+        (REPO / "docs" / "docs").glob("examples/*.mdx")
+    ):
+        text = page.read_text()
+        if "BEGIN GENERATED what-this-shows" not in text:
+            continue
+        first_tabs = [
+            m.start()
+            for m in re.finditer(r"^<Tabs", text, re.M)
+            if text[: m.start()].count("```") % 2 == 0
+        ]
+        if first_tabs:
+            assert (
+                text.index("BEGIN GENERATED what-this-shows") < first_tabs[0]
+            ), page.name

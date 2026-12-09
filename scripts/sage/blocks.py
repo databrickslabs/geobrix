@@ -217,33 +217,50 @@ def _markers(flavor: str) -> Tuple[str, str]:
     return f"<!-- BEGIN GENERATED {KEY} -->", f"<!-- END GENERATED {KEY} -->"
 
 
-def _first_section(text: str) -> int:
-    """The offset of the first `## ` heading outside a code fence; the end of the text when there is none."""
+def _insertion_point(text: str) -> int:
+    """Where the block goes: before the first `## ` heading or the first `<Tabs` line outside a code fence.
+
+    A tabbed page keeps the block above its tabs, so a reader of any tab sees it. The end of the text when the page
+    has neither.
+    """
     pos, fenced = 0, False
     for line in text.splitlines(keepends=True):
         if line.lstrip().startswith("```"):
             fenced = not fenced
-        elif not fenced and line.startswith("## "):
+        elif not fenced and (line.startswith("## ") or line.startswith("<Tabs")):
             return pos
         pos += len(line)
     return len(text)
 
 
+def _insert(base: str, block: str) -> str:
+    at = _insertion_point(base)
+    head = base[:at].rstrip("\n")
+    tail = base[at:]
+    return (
+        (head + "\n\n" if head.strip() else "")
+        + block
+        + ("\n\n" + tail if tail else "\n")
+    )
+
+
 def _place(text: str, flavor: str, body: str) -> Tuple[str, str]:
-    """(new text, state) with the block written: state is 'current', 'stale' or 'missing' before the write."""
+    """(new text, state) with the block written: state is 'current', 'stale' or 'missing' before the write.
+
+    An existing block is taken out and written again at the insertion point, so a block that sits in the wrong place
+    (inside a tab) is moved and counts as stale.
+    """
     begin, end = _markers(flavor)
     block = f"{begin}\n{body.rstrip(chr(10))}\n{end}"
     i = text.find(begin)
     j = text.find(end, i + len(begin)) if i >= 0 else -1
     if i >= 0 and j >= 0:
-        old = text[i : j + len(end)]
-        return text[:i] + block + text[j + len(end) :], (
-            "current" if old == block else "stale"
-        )
-    at = _first_section(text)
-    head = text[:at].rstrip("\n") + "\n\n" if text[:at].strip() else ""
-    tail = text[at:]
-    return head + block + ("\n\n" + tail if tail else "\n"), "missing"
+        before = text[:i].rstrip("\n")
+        after = text[j + len(end) :].lstrip("\n")
+        base = before + ("\n\n" if before and after else "") + after
+        new = _insert(base, block)
+        return new, ("current" if new == text else "stale")
+    return _insert(text, block), "missing"
 
 
 def apply(

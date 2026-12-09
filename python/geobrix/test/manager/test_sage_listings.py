@@ -72,7 +72,10 @@ TYPES = {
 INTERNAL = re.compile(
     r"(cloud\.databricks|azuredatabricks|\.gcp\.databricks|adb-\d|e2-demo|logfood|oauth|\.databrickscfg|"
     r"@databricks|mjohns|[\w.]+@[\w.]+\.\w+|/Users/|/Workspace/|dbutils\.secrets|dapi[0-9a-f]|slack\.com|atlassian|"
-    r"jira|\bsage\b|buildpad)",
+    r"jira|\b"
+    r"sa"
+    r"ge\b|build"
+    r"pad)",
     re.I,
 )
 URL = re.compile(r"https?://[^\s)>\]\"'`,]+")
@@ -210,7 +213,7 @@ def test_fields_follow_the_catalog_guide(built):
         assert (
             f["tags"]
             and all(t == t.lower() for t in f["tags"])
-            and len(f["tags"]) <= 10
+            and len(f["tags"]) <= 15
         )
         assert "builders" not in f
         assert len(x.report) <= 20000, x.id
@@ -281,7 +284,8 @@ def test_a_guide_report_names_everything_the_guide_covers(built, caps):
             assert f"databricks.labs.gbx.{pkg}" in report, f"{g.id}: {pkg}"
         for page in g.docs + g.also_docs:
             assert SITE + "docs/" + page in report, f"{g.id}: {page}"
-        assert f"`{g.skill}`" in report and "GeoBrix skills plugin" in report
+        # The plugin is not published yet: no report names a skill.
+        assert "skills plugin" not in report and "Skill:" not in report, g.id
 
 
 def test_a_guide_report_names_the_examples_that_show_it(built, caps, mods):
@@ -350,11 +354,160 @@ def test_reports_state_no_invented_usage_figures(built):
         )
 
 
-def test_origin_names_no_one_and_no_customer(built):
+def test_origin_says_who_built_it_and_makes_no_negative_claim(built):
     for x in built:
         origin = x.report.split(HEADINGS[3], 1)[1]
-        assert "Built by the GeoBrix maintainers" in origin
-        assert "No customer" in origin
+        assert "Built by the GeoBrix maintainers." in origin
+        assert "No customer" not in origin and "no customer" not in origin
+        assert "earlier idea" not in origin
+
+
+def test_the_genie_map_origin_names_the_public_session_and_no_customer(by_id):
+    origin = by_id["geobrix-example-vapor-eyes"].report.split(HEADINGS[3], 1)[1]
+    assert "Data + AI Summit 2026" in origin
+    assert SITE + "docs/examples/genie-map" in origin
+    for name in ("S&P", "Boguski", "Johns"):
+        assert name not in by_id["geobrix-example-vapor-eyes"].report
+    for sid in ("crop-yield", "helios", "xview"):
+        assert "Summit" not in by_id[f"geobrix-example-{sid}"].report
+
+
+@pytest.fixture(scope="module")
+def published(mods):
+    text = mods.listings.read_text()
+    text["skills_plugin_published"] = True
+    return {x.id: x for x in mods.listings.build_all(text=text)}
+
+
+def test_the_skills_plugin_is_named_only_when_it_is_published(
+    mods, by_id, published, caps
+):
+    assert mods.listings.read_text()["skills_plugin_published"] is False
+    for x in by_id.values():
+        assert "skills plugin" not in x.report and "Skill:" not in x.report, x.id
+    for g in caps.guides:
+        report = published[g.id].report
+        assert (
+            f"The skill `{g.skill}` of the GeoBrix skills plugin covers this guide"
+            in report
+        )
+    library = published["geobrix-library"].report
+    assert "The skills named above belong to the GeoBrix skills plugin." in library
+    for g in caps.guides:
+        assert f"Skill: `{g.skill}`." in library
+    assert "`geobrix-vector`" in published["geobrix-guide-crs-antimeridian"].report
+
+
+def test_prerequisites_follow_each_readme(by_id):
+    genie = by_id["geobrix-example-raster-genie"].report
+    for needle in (
+        "genie/seed_agent.py",
+        "GENIE_SPACE_ID",
+        "GENIE_SPACE_ID_PRECOMPUTED",
+        "0.6.1 or newer",
+        "CREATE SCHEMA",
+        "CREATE VOLUME",
+        "Planetary Computer, NIFC, WorldPop and Census",
+    ):
+        assert needle in genie, needle
+    crop = by_id["geobrix-example-crop-yield"].report
+    for needle in (
+        "Earthdata Login token",
+        "GRACE-DA",
+        "about 46 minutes",
+        "140 GB",
+        "0.6.1 or newer",
+    ):
+        assert needle in crop, needle
+    vapor = by_id["geobrix-example-vapor-eyes"].report
+    for needle in (
+        "earthdata_token",
+        "notebook 03 only",
+        "Mapbox access token",
+        "SQL warehouse",
+    ):
+        assert needle in vapor, needle
+    assert "xView account" in by_id["geobrix-example-xview"].report
+    assert "Old Orchard" in by_id["geobrix-example-orthomosaic"].report
+    assert "gbx.uc.install" in by_id["geobrix-example-uc-functions"].report
+
+
+def test_a_business_user_claim_stays_within_the_readmes(by_id, built):
+    for x in built:
+        line = next(ln for ln in x.report.splitlines() if "business user" in ln.lower())
+        assert "run it without help?" in line, x.id
+        answer = line.split("?", 1)[1].strip()
+        assert answer.startswith("No."), (x.id, answer)
+
+
+def test_function_less_guides_do_not_talk_about_functions(by_id):
+    for gid in (
+        "geobrix-guide-lakeflow-pipelines",
+        "geobrix-guide-geoparquet-tables",
+        "geobrix-guide-sql-warehouses-genie",
+    ):
+        report = by_id[gid].report
+        assert "Calling the functions" not in report, gid
+        assert "every function" not in report, gid
+    assert (
+        "Building a pipeline takes" in by_id["geobrix-guide-lakeflow-pipelines"].report
+    )
+    sql = by_id["geobrix-guide-sql-warehouses-genie"].report
+    assert "`ask`" in sql and "`apply_space`" in sql  # the helpers of the genie package
+    assert "`pmtiles_info`" in by_id["geobrix-guide-vector-tiles-pmtiles"].report
+
+
+def test_the_lakeflow_guide_links_the_connector_folder(by_id):
+    x = by_id["geobrix-guide-lakeflow-pipelines"]
+    assert f"{GITHUB}/tree/main/connectors/lakeflow" in x.links
+    assert f"{GITHUB}/tree/main/connectors/lakeflow" in x.report
+
+
+def test_guides_name_their_key_search_terms(by_id):
+    expected = {
+        "geobrix-guide-crs-antimeridian": ["custom CRS", "antimeridian", "EPSG"],
+        "geobrix-guide-spectral-indices-terrain": [
+            "terrain",
+            "slope",
+            "hillshade",
+            "viewshed",
+            "NDVI",
+        ],
+        "geobrix-guide-raster-processing": ["map algebra", "reproject"],
+        "geobrix-guide-bng": ["British National Grid", "UK"],
+        "geobrix-guide-vector-formats": ["Shapefile", "GeoPackage"],
+    }
+    for gid, words in expected.items():
+        report = by_id[gid].report
+        for w in words:
+            assert w in report, (gid, w)
+
+
+def test_the_library_reuse_note_links_the_memory_page(by_id):
+    report = by_id["geobrix-library"].report
+    assert f"{SITE}docs/serverless-and-memory" in report
+    assert "Memory limits differ per compute" in report
+    assert "{memory_link}" not in report
+
+
+def test_the_public_files_name_no_internal_catalog(mods):
+    words = ("build" "pad", "geobrix-" "sage")
+    files = list((REPO / "scripts" / "sage").glob("*")) + [
+        REPO / "scripts" / "commands" / "gbx-sage-gen.sh",
+        REPO / "scripts" / "commands" / "gbx-sage-gen.md",
+        REPO / "resources" / "listings.yaml",
+    ]
+    for f in files:
+        if f.is_file() and f.suffix in (".py", ".sh", ".md", ".yaml"):
+            low = f.read_text().lower()
+            for w in words:
+                assert w not in low, f"{f.relative_to(REPO)} names {w}"
+
+
+def test_the_command_script_is_executable():
+    import os
+
+    assert os.access(REPO / "scripts" / "commands" / "gbx-sage-gen.sh", os.X_OK)
 
 
 def test_how_to_use_says_reuse_and_tested(built):
@@ -418,12 +571,8 @@ def test_check_gates_the_blocks_in_the_repository(mods, monkeypatch, capsys):
 def test_the_readme_template_is_generic():
     text = (REPO / "scripts" / "sage" / "geobrix_sage_README.md").read_text()
     assert "gbx-sage-gen.sh" in text
-    # The catalog's own name and the command name are public; hosts, people and ids are not.
-    scrubbed = re.sub(
-        r"(?i)buildpad|geobrix-sage|gbx:sage:gen|gbx-sage-gen|scripts/sage|sage/",
-        "",
-        text,
-    )
+    # The command name is public; hosts, people and ids are not.
+    scrubbed = re.sub(r"gbx:sage:gen|gbx-sage-gen|scripts/sage|sage/", "", text)
     assert not INTERNAL.search(scrubbed)
     assert not re.search(r"https?://(?!databrickslabs\.github\.io|github\.com)", text)
 
@@ -436,7 +585,8 @@ def test_merge_takes_a_generator(mods):
     assert merged.helpers == ("stac.StacClient", "vizx.plot_raster")
 
 
-def test_the_vector_guides_name_the_vector_skill(by_id):
+def test_the_vector_guides_name_the_vector_skill(published):
+    by_id = published
     for gid in (
         "geobrix-guide-geometry-validity-cleaning",
         "geobrix-guide-crs-antimeridian",
@@ -445,3 +595,14 @@ def test_the_vector_guides_name_the_vector_skill(by_id):
         assert "`geobrix-vector`" in by_id[gid].report, gid
     assert "`geobrix`" in by_id["geobrix-guide-vizx-maps"].report
     assert "`geobrix-vector`" not in by_id["geobrix-guide-vizx-maps"].report
+
+
+def test_every_hand_written_list_item_is_text(mods):
+    text = mods.listings.read_text()
+    items = [text["library"]["prerequisites"], text["library"]["what"]]
+    for row in text["examples"].values():
+        items += [row["prerequisites"], row["what"], row["tags"]]
+    for row in text["guides"].values():
+        items.append(row["terms"])
+    for group in items:
+        assert all(isinstance(i, str) for i in group), group

@@ -21,8 +21,8 @@ bash scripts/commands/gbx-sage-gen.sh [--write | --check] [--out <dir>] [--log <
 ```bash
 bash scripts/commands/gbx-sage-gen.sh --write
 bash scripts/commands/gbx-sage-gen.sh --check
-bash scripts/commands/gbx-sage-gen.sh --out /tmp/geobrix-sage-preview
-bash scripts/commands/gbx-sage-gen.sh --check --out ../geobrix-sage
+bash scripts/commands/gbx-sage-gen.sh --out /tmp/listings-preview
+bash scripts/commands/gbx-sage-gen.sh --check --out <dir>
 ```
 
 ## What it reads

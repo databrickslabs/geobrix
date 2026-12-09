@@ -25,9 +25,6 @@ Notebooks 04 to 06 and the bundle need GeoBrix 0.6.1 or newer. Notebook 05 and t
 Sentinel-2 L2A comes from Microsoft Planetary Computer through [`StacClient`](../api/stac). The incident perimeter comes from NIFC WFIGS through [`FirePerimeterDownloader`](../sample-data/fire-perimeter-downloader). Population comes from WorldPop through [`WorldPopDownloader`](../sample-data/worldpop-downloader). County and state boundaries come from the US Census TIGER cartographic files. The notebooks fetch all of them over HTTPS, so they run online only.
 :::
 
-<Tabs groupId="raster-genie-flavor" queryString="flavor">
-<TabItem value="lakeflow" label="Lakeflow SDP" default>
-
 {/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
 ## What this shows
 
@@ -70,6 +67,9 @@ Python helpers: `genie.agent.ask`, `genie.ask`, `genie.space.apply_space`, `geni
 
 Tested with GeoBrix 0.6.1.
 {/* END GENERATED what-this-shows */}
+
+<Tabs groupId="raster-genie-flavor" queryString="flavor">
+<TabItem value="lakeflow" label="Lakeflow SDP" default>
 
 ## Lakeflow bundle {#lakeflow}
 

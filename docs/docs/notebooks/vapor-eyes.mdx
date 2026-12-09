@@ -14,21 +14,6 @@ It comes in two flavors. One is a **Lakeflow pipeline** that can run
 on a schedule to stay current. The other is an **interactive notebook series**. The series is more of a quick
 start for understanding the GeoBrix functions involved in the detection cascade.
 
-<Tabs groupId="vapor-eyes-flavor" queryString="flavor">
-<TabItem value="lakeflow" label="Lakeflow SDP + AI/BI Maps" default>
-
-A standalone Permian Basin methane-monitoring pipeline. It is a [Lakeflow Declarative Pipeline](https://docs.databricks.com/aws/en/dlt/) (SDP) plus an [AI/BI dashboard](https://docs.databricks.com/aws/en/dashboards/). It packages as a [Databricks Asset Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/) and runs at the GeoBrix Python level over Serverless compute.
-
-This is the production counterpart to the notebook series (see the other tab). It uses the same Permian AOI and satellite sources. It runs on a schedule with incremental medallion tables instead of one-off notebook outputs. A fifth data source makes it a *current* (through 2026) monitoring view rather than a single historical case study.
-
-:::tip View on GitHub
-**[examples/notebooks/vapor-eyes/lakeflow](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/vapor-eyes/lakeflow)** — the bundle, pipeline transformations, dashboard, and full setup instructions live here. See its [README](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/vapor-eyes/lakeflow/README.md) for deploy/run steps, prerequisites, and good-citizen usage notes for Carbon Mapper.
-:::
-
-:::info Runs on Serverless
-Lakeflow Spark Declarative Pipelines run DBR 19 on the PREVIEW channel; the examples use it with the env6 wheel. The pipeline installs `geobrix[stac,vizx]` from the env6 wheel. Its `land` downloader task (Serverless environment version 6) installs the same wheel. To fall back to the CURRENT channel (DBR 18), set `pipeline_channel=CURRENT`, point `gbx_wheel` at the env5 wheel, and set the job `environment_version` to 5. Each task takes the staged wheel as a single pip dependency entry. The notebooks install the wheel from the v0.6.0 release; the bundle installs it from a Volume. Stage it with the steps on the [installation page](https://databrickslabs.github.io/geobrix/docs/installation). The pipeline uses the `rasterx` and `vectorx` Python API with no JAR, on Serverless throughout. See [Surfaces & Levels](../api/execution-tiers).
-:::
-
 {/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
 ## What this shows
 
@@ -70,6 +55,21 @@ Python helpers: `pmtiles.pmtiles_info`, `sample.EmitDownloader`, `sample.Tropomi
 
 Tested with GeoBrix 0.6.0.
 {/* END GENERATED what-this-shows */}
+
+<Tabs groupId="vapor-eyes-flavor" queryString="flavor">
+<TabItem value="lakeflow" label="Lakeflow SDP + AI/BI Maps" default>
+
+A standalone Permian Basin methane-monitoring pipeline. It is a [Lakeflow Declarative Pipeline](https://docs.databricks.com/aws/en/dlt/) (SDP) plus an [AI/BI dashboard](https://docs.databricks.com/aws/en/dashboards/). It packages as a [Databricks Asset Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/) and runs at the GeoBrix Python level over Serverless compute.
+
+This is the production counterpart to the notebook series (see the other tab). It uses the same Permian AOI and satellite sources. It runs on a schedule with incremental medallion tables instead of one-off notebook outputs. A fifth data source makes it a *current* (through 2026) monitoring view rather than a single historical case study.
+
+:::tip View on GitHub
+**[examples/notebooks/vapor-eyes/lakeflow](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/vapor-eyes/lakeflow)** — the bundle, pipeline transformations, dashboard, and full setup instructions live here. See its [README](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/vapor-eyes/lakeflow/README.md) for deploy/run steps, prerequisites, and good-citizen usage notes for Carbon Mapper.
+:::
+
+:::info Runs on Serverless
+Lakeflow Spark Declarative Pipelines run DBR 19 on the PREVIEW channel; the examples use it with the env6 wheel. The pipeline installs `geobrix[stac,vizx]` from the env6 wheel. Its `land` downloader task (Serverless environment version 6) installs the same wheel. To fall back to the CURRENT channel (DBR 18), set `pipeline_channel=CURRENT`, point `gbx_wheel` at the env5 wheel, and set the job `environment_version` to 5. Each task takes the staged wheel as a single pip dependency entry. The notebooks install the wheel from the v0.6.0 release; the bundle installs it from a Volume. Stage it with the steps on the [installation page](https://databrickslabs.github.io/geobrix/docs/installation). The pipeline uses the `rasterx` and `vectorx` Python API with no JAR, on Serverless throughout. See [Surfaces & Levels](../api/execution-tiers).
+:::
 
 ## How it works: from a raw satellite signal to a leaderboard
 

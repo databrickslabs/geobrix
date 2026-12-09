@@ -1,8 +1,8 @@
 # Run Python Lint (isort, black, flake8)
 
-Runs **isort**, **black**, and **flake8** on two scopes, each with its own `pyproject.toml`:
+Runs **isort**, **black**, and **flake8** on two projects, each with its own `pyproject.toml`:
 
-- the Python package: `python/geobrix` (`src` and `test`), plus the catalog-listing tools in `scripts/sage`
+- the Python package: `python/geobrix` (`src` and `test`) and the catalog-listing tools in `scripts/sage`, which use the package settings
 - the Lakeflow Connect connector: `connectors/lakeflow` (`sources`)
 
 Same tools, versions, and scopes as CI. Exits non-zero if either scope fails any tool; a per-scope PASS/FAIL table is printed for each.
@@ -17,7 +17,7 @@ bash scripts/commands/gbx-lint-python.sh [OPTIONS]
 
 - `--check` - Check only (no edits). Default. Runs in Docker for CI parity.
 - `--fix` - Apply isort and black, then run flake8. **Also runs in Docker** (Python 3.12 + the CI-pinned black/isort), so auto-formatted files are byte-identical to what CI's `black --check` gates on. It does NOT run on the host: a host Python (e.g. 3.10) can format some constructs differently even at the same black version, and that output then fails the CI gate.
-- `--path <file|dir>` - Lint (or, with `--fix`, format) only this file or directory. Repeatable. It must be under `python/geobrix` or `connectors/lakeflow`; a relative path is taken from the current directory if it exists there, else from the repo root. Only the scopes that got a path run, with the scope's own config. Without `--path` both scopes run in full (`src test ../../scripts/sage` and `sources`, as CI does).
+- `--path <file|dir>` - Lint (or, with `--fix`, format) only this file or directory. Repeatable. It must be under `python/geobrix`, `scripts/sage`, `scripts/manifest` or `connectors/lakeflow`; a relative path is taken from the current directory if it exists there, else from the repo root. Only the scopes that got a path run, with the scope's own config. Without `--path` both scopes run in full (`src test ../../scripts/sage` and `sources`, as CI does).
 - `--log <path>` - Write output to log file.
 - `--help` - Display help.
 

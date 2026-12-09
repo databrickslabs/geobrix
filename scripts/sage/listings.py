@@ -11,6 +11,7 @@ date that the repository does not hold.
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ import scan  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 LISTINGS_PATH = REPO / "resources" / "listings.yaml"
+SRC_ROOT = REPO / "python" / "geobrix" / "src" / "databricks" / "labs" / "gbx"
 INIT_PATH = (
     REPO / "python" / "geobrix" / "src" / "databricks" / "labs" / "gbx" / "__init__.py"
 )
@@ -41,7 +43,7 @@ SILVER = {
 }
 TRACKER_IDS = {"vapor-eyes": "geobrix-vapor-eyes"}
 MAX_LINKS = 20
-MAX_TAGS = 10
+MAX_TAGS = 15
 
 # The Databricks product names of resources/examples.yaml as the catalog's product slugs; None names a product the
 # catalog has no slug for (it stays in the report text).
@@ -232,12 +234,50 @@ def _who(
 
 
 def _origin(path_links: Sequence[Tuple[str, str]], note: str = "") -> List[str]:
-    lines = [MAINTAINERS + " No customer build or earlier idea sits behind it."]
+    lines = [MAINTAINERS]
     if note:
-        lines.append(note)
+        lines.append(" ".join(note.split()))
     lines += ["", "Source in the repository:"]
     lines += [f"- [{label}]({url})" for label, url in path_links]
     return lines
+
+
+def public_helpers(package: str) -> List[str]:
+    """The names a package exports in `__all__` (or the keys of the `_EXPORTS` table it builds `__all__` from).
+
+    Read from the source text, so a package that needs Spark or GDAL to import is still listed. A package with no
+    `__all__` exports nothing by name and gives an empty list.
+    """
+    path = SRC_ROOT / package / "__init__.py"
+    if not path.is_file():
+        return []
+    tree = ast.parse(path.read_text())
+    tables: Dict[str, ast.AST] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            tables[node.targets[0].id] = node.value
+    value = tables.get("__all__")
+    if (
+        isinstance(value, ast.Call)
+        and value.args
+        and isinstance(value.args[0], ast.Name)
+    ):
+        value = tables.get(value.args[0].id)  # list(_EXPORTS)
+    if isinstance(value, ast.Dict):
+        keys = value.keys
+    elif isinstance(value, (ast.List, ast.Tuple)):
+        keys = value.elts
+    else:
+        return []
+    return [
+        k.value
+        for k in keys
+        if isinstance(k, ast.Constant) and isinstance(k.value, str)
+    ]
 
 
 # --- the capability map ------------------------------------------------------------------------------------------
@@ -278,6 +318,10 @@ def _shown_by(
 # --- the guide listings ------------------------------------------------------------------------------------------
 
 
+def _noun_list(items: Sequence[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def _guide_listing(
     g: capabilities.Guide,
     man,
@@ -293,15 +337,26 @@ def _guide_listing(
     tags = _unique(list(GUIDE_TAGS) + list(g.tags))[:MAX_TAGS]
     pages = {d.name: d.page for d in man.datasources}
     kinds = {d.name: d.kind.replace("_", " and ") for d in man.datasources}
+    repo_paths = list(extra.get("repo_paths") or [])
 
-    what = [
-        tagline,
-        "",
-        g.summary,
-        "",
-        "This is a guide to one area of GeoBrix. It names every function, format and Python package that covers the area, "
-        "with links to the docs pages that describe them. Type: guide.",
+    nouns = [
+        noun
+        for have, noun in (
+            (g.functions, "function"),
+            (g.datasources, "format"),
+            (g.packages, "Python package"),
+        )
+        if have
     ]
+    covers = (
+        f"It names every {_noun_list(nouns)} that covers the area, with links to the docs pages that describe them."
+        if nouns
+        else "It links the docs pages that describe the area."
+    )
+    what = [tagline, "", g.summary, ""]
+    if extra.get("terms"):
+        what += ["Search terms: " + ", ".join(extra["terms"]) + ".", ""]
+    what.append(f"This is a guide to one area of GeoBrix. {covers} Type: guide.")
     who = _who(
         "horizontals",
         [],
@@ -309,12 +364,23 @@ def _guide_listing(
         tags,
         "Data engineers, analysts and AI assistants that look for a GeoBrix capability.",
     )
-    how: List[str] = [
-        f"- Open the docs pages below. The skill `{g.skill}` of the GeoBrix skills plugin covers this guide, so an AI "
-        "assistant that has the plugin finds the same pages.",
-        "- Prerequisite: GeoBrix installed on your compute. See "
-        f"{_link('installation')}.",
-        "- A business user can read it. Calling the functions needs a person who writes SQL or Python on Databricks.",
+    if g.functions:
+        effort = "Calling the functions takes SQL or Python."
+    elif g.datasources:
+        effort = "Reading and writing the formats takes Spark code."
+    elif g.packages:
+        effort = "Calling the helpers takes Python."
+    else:
+        effort = "Building a pipeline takes Lakeflow pipeline code."
+    how: List[str] = ["- Open the docs pages below."]
+    if text.get("skills_plugin_published"):
+        how[0] += (
+            f" The skill `{g.skill}` of the GeoBrix skills plugin covers this guide, so an AI "
+            "assistant that has the plugin finds the same pages."
+        )
+    how += [
+        f"- Prerequisite: GeoBrix installed on your compute. See {_link('installation')}.",
+        f"- Can a business user run it without help? No. It is reference material. {effort}",
         "- Reuse: as-is. It is reference material and holds nothing to adapt.",
         f"- Generated from GeoBrix {ver}: the function manifest, the docs tree and the capability inventory.",
         "",
@@ -336,12 +402,18 @@ def _guide_listing(
         how.append("")
     if g.packages:
         how += [f"#### Python packages ({len(g.packages)})", ""]
-        how += [f"- `databricks.labs.gbx.{p}`" for p in g.packages]
+        for pkg in g.packages:
+            helpers = public_helpers(pkg)
+            line = f"- `databricks.labs.gbx.{pkg}`"
+            how.append(f"{line}: {_names(helpers)}" if helpers else line)
         how.append("")
     how += ["#### Docs pages", ""] + [f"- {_link(p)}" for p in g.docs]
     if g.also_docs:
         how += ["", "Pages that another guide owns and this one relies on:", ""]
         how += [f"- {_link(p)}" for p in g.also_docs]
+    if repo_paths:
+        how += ["", "#### In the repository", ""]
+        how += [f"- [{path}]({repo_url(path)})" for path in repo_paths]
     if shown:
         how += ["", "#### Examples that show it", ""]
         how += [f"- [{s.title}]({docs_url(s.docs_page)})" for s in shown]
@@ -350,9 +422,11 @@ def _guide_listing(
         [("GeoBrix", GITHUB)],
         "This guide is generated from the repository at each release.",
     )
-    links = _unique([GITHUB] + [docs_url(p) for p in list(g.docs) + list(g.also_docs)])[
-        :MAX_LINKS
-    ]
+    links = _unique(
+        [GITHUB]
+        + [repo_url(path) for path in repo_paths]
+        + [docs_url(p) for p in list(g.docs) + list(g.also_docs)]
+    )[:MAX_LINKS]
     fields = {
         "tagline": tagline,
         "type": "guide",
@@ -474,7 +548,7 @@ def _example_listing(
         EXAMPLE_PREFIX + s.id,
         s.title,
         tuple(links),
-        _report(what, who, how, _origin(origin_links)),
+        _report(what, who, how, _origin(origin_links, extra.get("origin_note", ""))),
         fields,
         dict(SILVER) if s.tier == "silver" else None,
     )
@@ -493,6 +567,7 @@ def _library_listing(
     lib = text["library"]
     tagline = lib["tagline"]
     tags = _unique(lib["tags"])[:MAX_TAGS]
+    skills = bool(text.get("skills_plugin_published"))
     n_fn = len(man.functions)
     n_ds = sum(1 for d in man.datasources if d.impl == "python")
     n_pkg = len({p for g in caps.guides for p in g.packages})
@@ -520,7 +595,10 @@ def _library_listing(
         "- Prerequisites:",
         *[f"  - {item}" for item in lib["prerequisites"]],
         f"- Can a business user run it without help? {lib['business_user']}",
-        f"- Reuse: {lib['reuse']}. {lib['reuse_note']}",
+        f"- Reuse: {lib['reuse']}. "
+        + " ".join(lib["reuse_note"].split()).replace(
+            "{memory_link}", _link("serverless-and-memory")
+        ),
         f"- Generated from GeoBrix {ver}: the function manifest, the docs tree and the capability inventory.",
         "",
         f"#### The {len(caps.guides)} capability guides",
@@ -536,16 +614,13 @@ def _library_listing(
             )
             if n
         ]
-        how.append(
-            f"{i}. [{g.title}]({docs_url(_guide_page(g))}) - {', '.join(counts) or 'docs only'}. Skill: `{g.skill}`."
-        )
-    how += [
-        "",
-        "The skills named above belong to the GeoBrix skills plugin.",
-        "",
-        "#### Example series",
-        "",
-    ]
+        line = f"{i}. [{g.title}]({docs_url(_guide_page(g))}) - {', '.join(counts) or 'docs only'}."
+        if skills:
+            line += f" Skill: `{g.skill}`."
+        how.append(line)
+    if skills:
+        how += ["", "The skills named above belong to the GeoBrix skills plugin."]
+    how += ["", "#### Example series", ""]
     how += [f"- [{s.title}]({docs_url(s.docs_page)})" for s in listed]
     link_pages = [
         "installation",
@@ -589,6 +664,7 @@ def build_all(
     repo: Optional[Path] = None,
     man=None,
     caps: Optional[capabilities.Capabilities] = None,
+    text: Optional[dict] = None,
 ) -> List[Listing]:
     """The 35 listings, in order: the library, the example series (file order), the guides (inventory order)."""
     repo = Path(repo) if repo else REPO
@@ -597,7 +673,7 @@ def build_all(
 
         man = manifest.load()
     caps = caps or capabilities.load(man)
-    text = read_text()
+    text = text if text is not None else read_text()
     examples = blocks.load_examples()
     by_id = {s.id: s for s in examples}
     listed = [s for s in examples if not s.part_of]

@@ -19,7 +19,7 @@ from typing import Union
 import pandas as pd
 from pyspark.sql import Column
 from pyspark.sql import functions as f
-from pyspark.sql.functions import pandas_udf
+from pyspark.sql.functions import pandas_udf, udtf
 from pyspark.sql.types import BinaryType, BooleanType
 
 # an array of geometries (a whole coverage, the features of an MVT layer) crosses as Arrow batches on Spark 4.1+
@@ -240,7 +240,8 @@ def _subdivide_schema():
     return SUBDIVIDE_SCHEMA
 
 
-@_session_udtf(returnType=_subdivide_schema())
+# geometry rows, not tiles: the pickled row UDTF, with no Arrow form
+@udtf(returnType=_subdivide_schema())
 class _SubdivideUDTF:
     def eval(self, geom, max_vertices=None, grid_size=None):
         from ._geom import parse_geom

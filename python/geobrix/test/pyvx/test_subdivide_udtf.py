@@ -33,7 +33,7 @@ def _ring(n=600):
 
 @pytest.fixture(scope="module")
 def sub(spark):
-    spark.udtf.register("gbx_t_subdivide", F._SubdivideUDTF.for_session(spark))
+    spark.udtf.register("gbx_t_subdivide", F._SubdivideUDTF)
     return lambda sql: spark.sql(sql).collect()
 
 

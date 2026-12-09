@@ -124,7 +124,7 @@ def test_helpers_that_are_not_functions_are_named_with_their_package(scan):
     u = _scan_file(scan, "python_api_only.ipynb")
     assert "vizx.plot_raster" in u.python_calls
     assert "stac.StacClient" in u.python_calls
-    assert "rasterx.bin_points_tiled" in u.python_calls
+    assert "rasterx.helpers.bin_points_tiled" in u.python_calls
     assert "uc.install" in u.python_calls
     assert {"vizx", "stac", "rasterx", "uc"} <= set(u.packages)
     # register and a module reference are not helpers
@@ -146,6 +146,49 @@ def test_private_names_are_not_public_helpers(scan, tmp_path):
     u = scan.scan_series(tmp_path)
     assert u.helpers == ("vizx.plot_raster",)
     assert u.python_calls == ("vizx.plot_raster",)
+
+
+def test_a_rebound_alias_is_not_a_helper(scan, tmp_path):
+    """`rx` is the series-wide alias of `rasterx.functions`, but a unit that assigns `rx` itself is not calling it."""
+    (tmp_path / "config_nb.py").write_text(
+        "from databricks.labs.gbx.rasterx import functions as rx\n"
+        "rx.rst_width(tile)\n"
+    )
+    (tmp_path / "layer.py").write_text(
+        "import re\n"
+        "def first_file(names, pattern):\n"
+        "    rx = re.compile(pattern)\n"
+        "    return [n for n in names if rx.search(n)]\n"
+    )
+    u = scan.scan_series(tmp_path)
+    assert u.functions == ("gbx_rst_width",)
+    assert u.helpers == ()
+    assert not any(c.endswith(".search") for c in u.python_calls)
+
+
+def test_only_public_callables_of_the_package_are_helpers(scan, tmp_path):
+    """A name the package does not export, a constant and a module are dropped; functions and classes stay."""
+    (tmp_path / "nb.py").write_text(
+        "from databricks.labs.gbx import sample, vizx\n"
+        "from databricks.labs.gbx.rasterx import functions as rx\n"
+        "sample.fetch_files(x)\n"  # re-exported function
+        "sample.CsbDownloader()\n"  # re-exported class
+        "sample.gridmet.TIME_DIM\n"  # a constant
+        "sample.stage4.TO_MM\n"  # a constant
+        "vizx.no_such_plot(df)\n"  # not defined anywhere
+        "rx.search(name)\n"  # not a function of the module
+    )
+    u = scan.scan_series(tmp_path)
+    assert u.helpers == ("sample.CsbDownloader", "sample.fetch_files")
+    assert u.python_calls == ("sample.CsbDownloader", "sample.fetch_files")
+
+
+def test_the_committed_series_name_no_constant_or_unknown_helper(scan):
+    """Every helper the example series list resolves to a callable of the package source."""
+    for series in (REPO / "examples" / "notebooks").iterdir():
+        if series.is_dir():
+            for h in scan.scan_series(series).helpers:
+                assert scan.is_public_callable(h.split(".")), (series.name, h)
 
 
 def test_functions_only_in_agent_text_are_offered_not_called(scan, tmp_path):
@@ -234,12 +277,26 @@ def test_the_manifest_lists_every_example_once(examples):
     ids = [s.id for s in examples]
     assert len(ids) == len(set(ids))
     assert set(ids) == LISTINGS | {"genie-map", "h3-rasterize"}
-    on_disk = {
-        p.parent.name for p in (REPO / "examples" / "notebooks").glob("*/README.md")
-    }
-    assert {
-        Path(s.path).name for s in examples if s.path.startswith("examples/notebooks/")
-    } == on_disk
+    rows = {s.path for s in examples}
+    hint = (
+        "add a row to resources/examples.yaml (and a README.md for a notebook folder)"
+    )
+    notebooks = sorted(
+        p
+        for p in (REPO / "examples" / "notebooks").iterdir()
+        if p.is_dir() and not p.name.startswith(".")
+    )
+    apps = sorted(
+        p
+        for p in (REPO / "examples" / "apps").iterdir()
+        if p.is_dir() and not p.name.startswith(".")
+    )
+    for folder in notebooks + apps:
+        rel = folder.relative_to(REPO).as_posix()
+        assert rel in rows, f"{rel} has no example row: {hint}"
+    for folder in notebooks:
+        rel = folder.relative_to(REPO).as_posix()
+        assert (folder / "README.md").is_file(), f"{rel} has no README.md: {hint}"
 
 
 def test_the_extras_belong_to_their_listing(examples):

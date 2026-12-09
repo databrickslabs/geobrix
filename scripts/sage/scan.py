@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from capabilities import PACKAGES  # noqa: E402
 
 ROOT_MODULE = "databricks.labs.gbx"
+SRC_ROOT = Path(__file__).resolve().parents[2] / "python" / "geobrix" / "src"
 # Folders that hold no example code: tests, caches and build output.
 EXCLUDED_DIRS = frozenset(
     {
@@ -74,6 +75,90 @@ class Usage:
     formats: Tuple[str, ...] = ()
     packages: Tuple[str, ...] = ()
     unknown: Tuple[str, ...] = ()
+
+
+def _module_file(dotted: str) -> Optional[Path]:
+    """The source file of a module under the GeoBrix package, or None."""
+    base = SRC_ROOT.joinpath(*dotted.split("."))
+    for cand in (base / "__init__.py", base.with_suffix(".py")):
+        if cand.is_file():
+            return cand
+    return None
+
+
+@lru_cache(maxsize=None)
+def _tree_of(path: Path) -> ast.AST:
+    return ast.parse(path.read_text())
+
+
+def _symbol_kind(module: str, name: str, depth: int = 0) -> Optional[str]:
+    """'callable' or 'constant' when `module` defines or re-exports `name`, else None.
+
+    Read from the source text, so a package that needs Spark or GDAL to import is still resolved. A name counts when
+    the module defines it (`def`, `class`, an assignment), imports it from another GeoBrix module (also inside a lazy
+    `__getattr__`), or lists it in an `_EXPORTS` table.
+    """
+    path = _module_file(module)
+    if path is None or depth > 6:
+        return None
+    tree = _tree_of(path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for a in node.names:
+                if (a.asname or a.name) == name and node.module.startswith(ROOT_MODULE):
+                    return _symbol_kind(node.module, a.name, depth + 1)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == name:
+                return "callable"
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for t in targets:
+                if isinstance(t, ast.Name) and t.id == name:
+                    if isinstance(node.value, ast.Lambda):
+                        return "callable"
+                    return "constant"
+                if (
+                    isinstance(t, ast.Name)
+                    and t.id == "_EXPORTS"
+                    and isinstance(node.value, ast.Dict)
+                ):
+                    for k, v in zip(node.value.keys, node.value.values):
+                        if (
+                            isinstance(k, ast.Constant)
+                            and k.value == name
+                            and isinstance(v, ast.Tuple)
+                            and len(v.elts) == 2
+                            and all(isinstance(e, ast.Constant) for e in v.elts)
+                        ):
+                            return _symbol_kind(
+                                v.elts[0].value, v.elts[1].value, depth + 1
+                            )
+    return None
+
+
+def is_public_callable(parts: List[str]) -> bool:
+    """True when `parts` (relative to the package root, e.g. ['sample', 'fetch_files']) names a function or class that
+    the GeoBrix source defines or exports. A constant, a module, a missing name, or a private name is not.
+    """
+    if not parts or any(p.startswith("_") for p in parts):
+        return False
+    module = ROOT_MODULE + "." + parts[0]
+    if _module_file(module) is None:
+        return False
+    i = 1
+    while i < len(parts) - 1:  # descend through submodules; the last part is the symbol
+        sub = f"{module}.{parts[i]}"
+        if _module_file(sub) is None:
+            break
+        module, i = sub, i + 1
+    if i >= len(parts):
+        return False
+    if i == len(parts) - 1:
+        last = f"{module}.{parts[i]}"
+        if _module_file(last) is not None and _symbol_kind(module, parts[i]) is None:
+            return False  # a module, not a symbol
+    return _symbol_kind(module, parts[i]) == "callable"
 
 
 @lru_cache(maxsize=1)
@@ -152,10 +237,11 @@ class _Found:
         if sql_name is not None and len(rest) == 1:
             self.functions.add(sql_name)
             self.python_calls.add(".".join(parts))
-        else:
+        elif is_public_callable(parts):
             self.python_calls.add(".".join(parts))
             self.helpers.add(".".join(parts))
             self.packages.add(parts[0])
+        # else: a name the package does not export (a rebound alias, a constant): not a helper
 
     def usage(self) -> Usage:
         return Usage(
@@ -213,6 +299,17 @@ def _collect_aliases(tree: ast.AST, aliases: Dict[str, str]) -> None:
                 aliases[a.asname or a.name] = f"{node.module}.{a.name}"
 
 
+def _rebound_names(tree: ast.AST) -> Set[str]:
+    """Names the unit binds by assignment, loop, `with` or parameter: they are not the series-wide import alias."""
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+    return names
+
+
 def _parse(src: str) -> Optional[ast.AST]:
     try:
         return ast.parse(src)
@@ -224,11 +321,12 @@ def _scan_python(tree: ast.AST, aliases: Dict[str, str], found: _Found) -> None:
     """Scan one parsed Python unit, resolving names through the imports of the whole series."""
     docs = _docstring_nodes(tree)
     prefix = ROOT_MODULE.split(".")
+    rebound = _rebound_names(tree)
 
     def resolve(parts: List[str]) -> None:
         head = aliases.get(parts[0])
-        if head is None:
-            return
+        if head is None or parts[0] in rebound:
+            return  # not an import, or the unit assigns the name itself (`rx = re.compile(...)`)
         full = head.split(".") + parts[1:]
         if full[: len(prefix)] == prefix:
             found.python_ref(full[len(prefix) :])

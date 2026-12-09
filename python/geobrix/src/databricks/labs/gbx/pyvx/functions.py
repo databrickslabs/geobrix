@@ -243,10 +243,8 @@ def _subdivide_schema():
 @_session_udtf(returnType=_subdivide_schema())
 class _SubdivideUDTF:
     def eval(self, geom, max_vertices=None, grid_size=None):
-        from shapely import get_srid, set_srid, to_wkb
-
         from ._geom import parse_geom
-        from ._subdivide import check_args, subdivide
+        from ._subdivide import check_args, part_blobs
 
         # the arguments are checked first: a bad literal raises even for a NULL geometry
         mv, gs = check_args(max_vertices, grid_size)
@@ -254,11 +252,7 @@ class _SubdivideUDTF:
         g = parse_geom(geom)
         if g is None or g.is_empty:
             return  # a NULL or empty geometry: no rows, as explode(NULL)
-        srid = max(int(get_srid(g)), 0)
-        for i, part in enumerate(subdivide(g, mv, gs), start=1):
-            if srid:
-                part = set_srid(part, srid)
-            yield (i, to_wkb(part, include_srid=True))
+        yield from part_blobs(g, mv, gs)
 
 
 # --- st_interpolateelevation{bbox,geom}: barycentric Z over the TIN ---------------------------

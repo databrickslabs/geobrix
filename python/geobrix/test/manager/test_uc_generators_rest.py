@@ -716,6 +716,31 @@ def test_the_parts_are_counted_against_the_cap_as_they_are_made(monkeypatch):
         forms.st_subdivide_rows(_edged_square_ewkb(), 8, None)
 
 
+def test_an_input_over_the_cap_is_refused_before_it_is_read(monkeypatch):
+    """The BINARY argument is bounded the way the TIN points are: refused with a Fix, not parsed."""
+    blob = _edged_square_ewkb()
+    monkeypatch.setattr(forms, "DECODED_CAP", len(blob) - 1)
+    with pytest.raises(
+        _Refusal, match="gbx_st_subdivide: the geometry .*over the .*Fix:"
+    ):
+        forms.st_subdivide_rows(blob, 8, None)
+    monkeypatch.setattr(forms, "DECODED_CAP", 10**9)
+    assert forms.st_subdivide_rows(blob, 8, None)
+
+
+def test_the_part_encoding_is_one_helper_shared_by_both_forms():
+    """The session UDTF and the UC form number and encode parts through _subdivide.part_blobs."""
+    import shapely
+
+    from databricks.labs.gbx._geom import parse_geom
+    from databricks.labs.gbx.pyvx import _subdivide
+
+    g = parse_geom(_edged_square_ewkb(27700))
+    got = list(_subdivide.part_blobs(g, 8, None))
+    assert [i for i, _ in got] == list(range(1, len(got) + 1)) and len(got) >= 2
+    assert {int(shapely.get_srid(shapely.from_wkb(b))) for _, b in got} == {27700}
+
+
 # --- the terrain pyramid --------------------------------------------------------------------------------------------
 def _dem(tmp_path, name="tile_dem_plane_3857"):
     return oracles._build(name, str(tmp_path))

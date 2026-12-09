@@ -607,3 +607,15 @@ def subdivide(
 ) -> list:
     """The parts of one geometry (``[]`` for None or empty); see ``subdivide_many``."""
     return subdivide_many([geom], max_vertices, grid_size)[0]
+
+
+def part_blobs(geom: BaseGeometry, max_vertices=DEFAULT_MAX_VERTICES, grid_size=None):
+    """``(part, ewkb)`` for each part of ``geom``, numbered from 1; every part keeps the input SRID.
+
+    The one place the session function and the Unity Catalog form encode their rows.
+    """
+    srid = max(int(shapely.get_srid(geom)), 0)
+    for i, part in enumerate(subdivide(geom, max_vertices, grid_size), start=1):
+        if srid:
+            part = shapely.set_srid(part, srid)
+        yield i, shapely.to_wkb(part, include_srid=True)

@@ -67,8 +67,8 @@ class Case:
     # parts_invariants: the `(part, geom)` rows of a subdivision. `expect` is a dict: "whole" (the WKT the parts must
     # rebuild, with no overlap), and each optional key "count" or "min_parts", "max_vertices" (every part holds at most
     # that many), "srid" (every part carries it; 0 for none, the default), "z" (True: every part has Z), "grid" (every part
-    # vertex is a multiple of it) and "rel_tol" (the relative tolerance of the measure checks, 1e-6 by default; a snapped
-    # result needs the most the snapping can move). The `part` column is always 1..n, each once.
+    # vertex is a multiple of it, and the parts rebuild the whole snapped to it) and "rel_tol" (the relative tolerance of
+    # the measure checks, 1e-6 by default). The `part` column is always 1..n, each once.
     # The raster generators and vectorizers (see bench/oracle_checks.py): tile_rows (the first band of each row, in
     # order), tessellation (the cells and the pixel sum of each), polygons (value and area per row), isobands and
     # contours (the structs of the array a scalar returns). grid_partial: the array of (band, cellid, count, sum, m2, min,
@@ -5867,6 +5867,10 @@ def _check_parts(case: Case, rows: list) -> Optional[str]:
             return f"{case.cid}: part {_field(r, 'part')} holds {shapely.get_num_coordinates(g)} vertices, limit {e['max_vertices']}"
         parts.append(g)
     whole = _wkt.loads(e["whole"])
+    if (
+        "grid" in e
+    ):  # the parts rebuild the whole as the grid snaps it, to the default tolerance
+        whole = shapely.set_precision(whole, e["grid"], mode="valid_output")
     dim = shapely.get_dimensions(whole)
     if dim == 0:
         got = sorted(c for g in parts for c in shapely.get_coordinates(g).tolist())

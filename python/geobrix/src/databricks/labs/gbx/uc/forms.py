@@ -1607,21 +1607,19 @@ def st_subdivide_rows(geom, max_vertices, grid_size):
     from 1, as an array. A NULL or empty geometry gives no rows; an unreadable one raises; a bad ``max_vertices`` or
     ``grid_size`` raises even for a NULL geometry, as in the session.
     """
-    from shapely import get_srid, set_srid, to_wkb
-
     from databricks.labs.gbx._geom import parse_geom
     from databricks.labs.gbx.pyvx import _subdivide
 
     fn = "gbx_st_subdivide"
     mv, gs = _subdivide.check_args(max_vertices, grid_size)
+    if geom is not None and len(geom) > DECODED_CAP:
+        raise _too_big(fn, "the geometry", len(geom), fn)
     g = parse_geom(geom)
     if g is None or g.is_empty:
         return None
-    srid = max(int(get_srid(g)), 0)
     out: List[dict] = []
     size = 0
-    for i, part in enumerate(_subdivide.subdivide(g, mv, gs), start=1):
-        blob = to_wkb(set_srid(part, srid) if srid else part, include_srid=True)
+    for i, blob in _subdivide.part_blobs(g, mv, gs):
         size += len(blob) + _ROW_OVERHEAD
         if size > DECODED_CAP:
             raise _too_big(fn, "the parts of this geometry", size, fn)

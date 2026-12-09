@@ -645,9 +645,8 @@ VECTOR_GENERATOR = (
         "parts_invariants",
         {"whole": RING_WKT, "min_parts": 8, "max_vertices": 256},
     ),
-    # A positive grid: every part vertex lands on the 0.01 grid, though the input's do not. The parts differ from the
-    # whole by what snapping moves: a vertex moves at most 0.005 on each axis (0.0071 along a diagonal), so the area
-    # check allows perimeter x 0.0071 / area = 40 x 0.0071 / 100 = 2.8e-3, taken as 3e-3, not the default 1e-6.
+    # A positive grid: every part vertex lands on the 0.01 grid, though the input's do not, and the parts rebuild the
+    # whole as the grid snaps it (judged at the default tolerance, so a lost sliver cannot pass).
     Case(
         "sub_grid_size_snaps_parts",
         SUB,
@@ -658,7 +657,6 @@ VECTOR_GENERATOR = (
             "min_parts": 2,
             "max_vertices": 8,
             "grid": 0.01,
-            "rel_tol": 3e-3,
         },
     ),
     Case(

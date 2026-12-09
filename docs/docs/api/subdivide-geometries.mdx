@@ -82,7 +82,7 @@ A cell centre that lies on a cut can come from two parts. Use `DISTINCT` on the 
   source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
   testFile="docs/tests-dbr/python/api/test_subdivide_geometries_dbr_examples.py" />
 
-On the 68,193-vertex boundary of Canada, the fill with the parts took 0.44 of the time of the whole boundary at resolution 5 and 0.11 at resolution 6. See [Performance](./performance#subdividing-geometries) for the setup.
+The boundary of Canada has 68,193 vertices. The fill with the parts took 0.44 of the time of the whole boundary at resolution 5, and 0.11 at resolution 6. See [Performance](./performance#subdividing-geometries) for the setup.
 
 ## Clip a raster and combine the statistics {#zonal}
 
@@ -115,9 +115,20 @@ The test runs the same join for the unsplit zone, where every tile that the zone
   source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
   testFile="docs/tests-dbr/python/formats/test_subdivide_e2e.py" />
 
-Clip with `cutline_all_touched` set to `false`. The clip then keeps a pixel when its centre is inside the part. One case differs. A pixel whose centre lies exactly on a horizontal cut (a line of constant y) is kept by both parts. A vertical cut keeps it once. This happens when vertices of the zone fall on pixel centres. For such a zone, compare the count with the unsplit clip.
+Clip with `cutline_all_touched` set to `false`. The clip then keeps a pixel when its centre is inside the part. Two cases differ.
 
-On the boundary of Canada, the speed depends on how many tiles the raster has. The figures are on the [Performance](./performance#subdividing-geometries) page. Measure both forms on your data. Do not clip a whole raster, held as one tile, once for each part. That was far slower in the same measurement.
+- A pixel whose centre lies exactly on a horizontal cut (a line of constant y) is kept by both parts. A vertical cut keeps it once. This happens when vertices of the zone fall on pixel centres.
+- A part that holds no pixel centre keeps every pixel it touches. A part smaller than a pixel can then count pixels that its neighbours also count.
+
+For such a zone, compare the count with the unsplit clip.
+
+When the origin of the raster is a multiple of its pixel size, pass the pixel size as `grid_size`. Every cut then falls on a pixel edge, and each pixel counts in one part. The snap moves the zone too, so compare with the unsplit clip of the zone at the same `grid_size`.
+
+<CodeFromTest code={subdivideExamples} language="sql" functionName="ZONAL_GRID_SQL"
+  source="docs/tests/python/api/subdivide_geometries_examples.py"
+  testFile="docs/tests/python/api/test_subdivide_geometries_examples.py" />
+
+On the boundary of Canada, the two forms ran within the run-to-run spread at 45 tiles. At 162 tiles the parts were faster in the one run made. The figures are on the [Performance](./performance#subdividing-geometries) page. Measure both forms on your data. Do not clip a whole raster, held as one tile, once for each part. That was far slower in the same measurement.
 
 A raster of a few tiles needs no bounding box. The docs test below joins every part to every tile, and runs against the same clip of the unsplit zone.
 

@@ -488,16 +488,16 @@ Raster clip, with `gbx_rst_clip(tile, geom, false)` and `gbx_rst_stats_partial`,
 
 A first run on the 45-tile raster gave 6.68 s and 7.91 s (ratio 1.18). So at 45 tiles the two forms were within the run-to-run spread, and at 162 tiles the parts were faster in the one run made. The cause was not profiled.
 
-The same clip with the raster held as one tile, which every part opens and masks, was much slower with the parts. The raster ran once for each part: 0.40 s for each of the 512 parts on the 0.05 degree raster. Do not subdivide before a clip of one large tile. Three rounds on the 1,772 by 832 pixel raster, and two on the 8,860 by 4,160 one (the second round is shown).
+The same clip with the raster held as one tile was much slower with the parts. It took 0.40 s for each of the 512 parts on the 0.05 degree raster. The cause was not profiled. Do not subdivide before a clip of one large tile. Three rounds on the 1,772 by 832 pixel raster, and two on the 8,860 by 4,160 one (the second round is shown).
 
 | Raster, one tile | Pixels in the clip | Whole boundary | 512 parts | Parts over whole |
 |---|---|---|---|---|
 | 1,772 by 832 pixels (0.05 degrees) | 676,633 | 6.13 s | 203.8 s | 33.25 |
 | 8,860 by 4,160 pixels (0.01 degrees) | 16,919,368 | 14.77 s | 829.5 s | 56.2 |
 
-A local check did not reproduce the size of this. In one process on a developer machine, the 512 clips took 0.75 s against 0.15 s for the whole boundary on the coarse raster, and 1.64 s against 0.86 s on the fine one.
+A local check did not reproduce the size of this. It ran in one process on a developer machine. On the coarse raster the 512 clips took 0.75 s against 0.15 s for the whole boundary. On the fine one they took 1.64 s against 0.86 s.
 
-An earlier run of the H3 pair at resolution 5 gave a ratio of 0.46. The first three rounds of the subdivision alone took 0.9 to 1.0 s, against 0.7 s later. That start-up was not profiled.
+An earlier run of the H3 pair at resolution 5 gave a ratio of 0.46. The first three rounds of the subdivision alone took 0.9 to 1.04 s, against 0.7 s later. That start-up was not profiled.
 
 ### Grouped-aggregate UDFs
 

@@ -2,7 +2,8 @@
 
 test_subdivide_geometries_examples.py runs each one. The page shows the SQL constants and the body of each function.
 Names that stand for yours: ``spark`` (the session), ``features`` (a table with the key ``geo_id`` and the geometry
-``geom``), ``zones`` (the same shape, polygons in the raster's CRS) and ``dem`` (a view of DEM tiles in the column ``tile``).
+``geom``), ``zones`` (the same shape, polygons in the raster's CRS) and ``dem`` (a view of DEM tiles in the column ``tile``),
+``aligned_dem`` (the same, for a raster whose origin is a multiple of its pixel size).
 The recipes that call product ``h3_*`` and ``st_*`` functions are in docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py.
 """
 
@@ -43,6 +44,21 @@ ZONAL_UNSPLIT_SQL = """WITH whole AS (
 )
 SELECT geo_id, band, count, sum, sum / count AS mean, min, max
 FROM (SELECT geo_id, inline(stats) FROM whole)
+ORDER BY geo_id, band"""
+
+# The pixel size passed as grid_size puts every cut on a pixel edge, so each pixel counts once.
+# The raster's origin must be a multiple of its pixel size (here 1). The zone is snapped to the same grid.
+ZONAL_GRID_SQL = """WITH parts AS (
+  SELECT z.geo_id, s.geom
+  FROM zones z, LATERAL gbx_st_subdivide(z.geom, 20, 1.0) s
+),
+per_part AS (
+  SELECT p.geo_id, gbx_rst_stats_partial(gbx_rst_clip(d.tile, p.geom, false)) AS stats
+  FROM parts p CROSS JOIN aligned_dem d
+)
+SELECT geo_id, band, sum(count) AS count, sum(sum) AS sum
+FROM (SELECT geo_id, inline(stats) FROM per_part)
+GROUP BY geo_id, band
 ORDER BY geo_id, band"""
 
 # Repair an invalid geometry first. A readable invalid geometry is still split, but its parts stay invalid.

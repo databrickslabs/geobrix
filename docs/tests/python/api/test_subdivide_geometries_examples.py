@@ -49,8 +49,33 @@ def _zones():
     }
 
 
+def _centre_row_zone():
+    """A zone over the aligned raster (pixel 1, origin 600000 x 4500064) whose vertices all lie on pixel centres.
+
+    Its left and right sides zig-zag one row per vertex, so the median vertex of any part is on a centre row.
+    """
+    rows = [4500010.5 + i for i in range(46)]
+    left = [(600010.5 + (2 if i % 2 else 0), y) for i, y in enumerate(rows)]
+    right = [(600040.5 - (2 if i % 2 else 0), y) for i, y in enumerate(rows)][::-1]
+    return shapely.Polygon(left + right)
+
+
+def _write_aligned_dem(path):
+    """A 64 x 64 raster of pixel size 1 whose origin (600000, 4500064) is a multiple of the pixel size."""
+    import numpy as np  # noqa: PLC0415
+    import rasterio  # noqa: PLC0415
+    from rasterio.transform import from_origin  # noqa: PLC0415
+
+    data = (np.arange(64 * 64, dtype="float32") % 97 + 1).reshape(1, 64, 64)
+    with rasterio.open(
+        path, "w", driver="GTiff", width=64, height=64, count=1, dtype="float32", crs="EPSG:32618",
+        transform=from_origin(600000, 4500064, 1, 1), nodata=-9999.0,
+    ) as dst:
+        dst.write(data)
+
+
 @pytest.fixture(scope="module")
-def setup(spark):
+def setup(spark, tmp_path_factory):
     from databricks.labs.gbx import manager as gbx_manager  # noqa: PLC0415
     from databricks.labs.gbx.manager import register as gbx_register  # noqa: PLC0415
     from ._fixtures import create_setup_views_light  # noqa: PLC0415
@@ -60,7 +85,17 @@ def setup(spark):
     create_setup_views_light(spark)
     spark.table("dem_rasters").createOrReplaceTempView("dem")
     zones = _zones()
-    spark.createDataFrame([(k, g.wkt) for k, g in zones.items()], ["geo_id", "geom"]).createOrReplaceTempView("zones")
+    # zone 3 lies over the aligned raster only, so it adds no row to the statistics of the DEM
+    rows = [(k, g.wkt) for k, g in zones.items()] + [(3, _centre_row_zone().wkt)]
+    spark.createDataFrame(rows, ["geo_id", "geom"]).createOrReplaceTempView("zones")
+    from pyspark.sql import functions as f  # noqa: PLC0415
+    from databricks.labs.gbx.rasterx import functions as rx  # noqa: PLC0415
+
+    tif = tmp_path_factory.mktemp("aligned") / "aligned_dem.tif"
+    _write_aligned_dem(tif)
+    spark.read.format("binaryFile").load(str(tif)).select(
+        rx.rst_fromcontent(f.col("content"), f.lit("GTiff")).alias("tile")
+    ).createOrReplaceTempView("aligned_dem")
     features = [
         (1, "wavy", zones[1].wkt),
         (2, "square", zones[2].wkt),
@@ -138,6 +173,32 @@ def test_zonal_statistics_of_the_parts_merge_to_those_of_the_zone(setup):
         assert p["mean"] == pytest.approx(w["mean"], rel=1e-9)
         assert p["min"] == w["min"]
         assert p["max"] == w["max"]
+
+
+def _counts(spark, sql):
+    return {r["geo_id"]: (r["count"], r["sum"]) for r in spark.sql(sql).collect()}
+
+
+def test_the_pixel_size_as_grid_size_makes_the_parts_count_each_pixel_once(setup):
+    """Cuts at the vertices of a zone that sit on pixel centres count a row of pixels in two parts.
+
+    The pixel size as ``grid_size`` moves every cut to a pixel edge, so the parts partition the pixels: their count
+    and sum equal the clip of the unsplit zone snapped to the same grid.
+    """
+    grid = ex.ZONAL_GRID_SQL
+    assert "gbx_st_subdivide(z.geom, 20, 1.0)" in grid
+    # the zone, snapped to the grid and kept whole (one part)
+    whole_snapped = _counts(setup, grid.replace("gbx_st_subdivide(z.geom, 20, 1.0)", "gbx_st_subdivide(z.geom, 100000, 1.0)"))
+    whole_plain = _counts(setup, grid.replace("gbx_st_subdivide(z.geom, 20, 1.0)", "gbx_st_subdivide(z.geom, 100000)"))
+    parts_plain = _counts(setup, grid.replace("gbx_st_subdivide(z.geom, 20, 1.0)", "gbx_st_subdivide(z.geom, 20)"))
+    parts_grid = _counts(setup, grid)
+    n_parts = setup.sql("SELECT count(*) AS n FROM zones z, LATERAL gbx_st_subdivide(z.geom, 20, 1.0) s WHERE z.geo_id = 3").first()["n"]
+    assert set(whole_snapped) == set(parts_grid) == set(parts_plain) == {3}
+    assert n_parts > 1, "the zone really was split"
+    assert whole_snapped[3][0] > 500
+    assert parts_plain[3][0] > whole_plain[3][0], "cuts on centre rows count those pixels twice"
+    assert parts_grid[3][0] == whole_snapped[3][0], "no pixel is counted twice or lost"
+    assert parts_grid[3][1] == pytest.approx(whole_snapped[3][1], rel=1e-9)
 
 
 def test_the_mean_of_the_part_means_is_not_the_mean_of_the_zone(setup):

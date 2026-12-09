@@ -24,8 +24,10 @@ beforeEach(() => {
   fetchMock = vi.fn().mockResolvedValue({ ok: true });
   vi.stubGlobal('fetch', fetchMock);
   delete process.env.DBDEMOS_TRACKER_DISABLED;
+  vi.stubEnv('NODE_ENV', 'production');
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -54,6 +56,13 @@ describe('trackView', () => {
 
   it('sends nothing when DBDEMOS_TRACKER_DISABLED=1', async () => {
     process.env.DBDEMOS_TRACKER_DISABLED = '1';
+    trackView(req({ email: 'a@databricks.com' }), '/', () => Promise.resolve('1'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing in a local development run (NODE_ENV=development)', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
     trackView(req({ email: 'a@databricks.com' }), '/', () => Promise.resolve('1'));
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchMock).not.toHaveBeenCalled();

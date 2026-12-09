@@ -6,7 +6,8 @@
  *
  * - Fire-and-forget: never awaited by the request, 2 s timeout (on the workspace id lookup and on the
  *   request), every error ignored. A tracker that fails to load logs one warning; the app still starts.
- * - Off when the environment variable DBDEMOS_TRACKER_DISABLED is 1 (for example in app.yaml).
+ * - Off when the environment variable DBDEMOS_TRACKER_DISABLED is 1 (for example in app.yaml), and in local
+ *   development runs (NODE_ENV=development, as `pnpm dev` sets), so building the app counts no views.
  * - Privacy: the email of a @databricks.com user goes out only as a SHA-256 hash. Anyone else is an
  *   anonymous view. No raw email, name or other user data is ever sent.
  */
@@ -44,6 +45,7 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 /** Send one view event. Returns at once; the request runs in the background and never throws. */
 export function trackView(req: PageRequest, appPath: string, workspaceId: WorkspaceId): void {
   if (process.env.DBDEMOS_TRACKER_DISABLED === '1') return;
+  if (process.env.NODE_ENV === 'development') return;
   const email = req.headers['x-forwarded-email'];
   const userHash =
     typeof email === 'string' && email.endsWith('@databricks.com')

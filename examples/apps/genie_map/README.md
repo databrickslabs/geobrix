@@ -131,6 +131,7 @@ each layer is visible — is derived from it. Select the active dataset with
 
 To improve your experience and the quality of this app, it reports a usage event when someone opens a page.
 The app's own API calls, polling and streams are not counted.
+A local run with `pnpm dev` sends nothing.
 This information is captured for product improvement only, not for marketing purposes, and doesn't contain PII.
 The email of a Databricks user is hashed, and nobody else's email is sent.
 By using this app, you consent to this data collection.

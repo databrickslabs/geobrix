@@ -25,7 +25,8 @@ Copy a working call from `resources/recipes.md`.
 | Task | Start with |
 |---|---|
 | Read metadata, bounds, size, CRS, bands | `rst_metadata`, `rst_boundingbox`, `rst_width`, `rst_numbands`, `rst_srid` |
-| Open a window of a file or a FILE column | `rst_fromfile`, `rst_fromcontent` |
+| Read a file, or a window of one, into a tile (also from a FILE column) | `rst_fromfile` |
+| Make a tile from bytes held in a column | `rst_fromcontent` |
 | Cloud Optimized GeoTIFF, overviews | `rst_cog_convert`, `rst_buildoverviews` |
 | Clip, reproject, resample, filter | `rst_clip`, `rst_transformcrs`, `rst_resample`, `rst_filter` |
 | Merge or combine many tiles | `rst_merge`, `rst_merge_agg`, `rst_combineavg` |

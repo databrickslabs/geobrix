@@ -1,6 +1,6 @@
 ---
 name: geobrix
-description: Use first for any GeoBrix question on Databricks. Covers install of the env wheel (env5 or env6), gbx.register(spark), choosing a level, Serverless and memory limits, the version and name rules (gbx_ vs built-in st_ and h3_ vs DBLabs Mosaic), STAC and NASA Earthdata imagery downloads, the sample downloaders (Overture, NAIP, 3DEP), and VizX notebook maps. Routes to the other geobrix skills.
+description: Use for GeoBrix setup and orientation on Databricks. Covers installing the env wheel (env5 or env6), gbx.register(spark), versions and the name rules (gbx_ vs built-in st_ and h3_ vs DBLabs Mosaic), choosing a level, Serverless and memory limits, STAC and NASA Earthdata imagery sources, the sample downloaders, and VizX notebook maps, and when no specialist geobrix skill fits. A raster, grid, tile, file-format, vector, Unity Catalog or Lakeflow task goes to its own skill.
 ---
 
 # GeoBrix: start here
@@ -45,9 +45,10 @@ raster, grid and vector work. It adds to the built-in `st_*` and `h3_*` function
 |---|---|---|
 | GeoBrix | `gbx_rst_clip`, `gbx_bng_cellarea` | SQL has the `gbx_` prefix. Python drops it: `rasterx.functions.rst_clip`. |
 | Databricks built-in | `st_intersects`, `h3_longlatash3` | No prefix. Prefer the built-in when both fit. |
-| DBLabs Mosaic | `grid_tessellateexplode`, `rst_clip` | Retired predecessor, no prefix. 0.5.2 is the last 0.5 release. |
+| DBLabs Mosaic | `grid_tessellateexplode`, `rst_clip` | Retired predecessor, no prefix. |
 
 A name without `gbx_` is not a GeoBrix SQL function. There are no aliases: one canonical name per function.
+0.6.x is current; 0.5.2 is the last 0.5 release and takes hotfixes only.
 
 ## Limits that bite
 
@@ -55,15 +56,15 @@ A name without `gbx_` is not a GeoBrix SQL function. There are no aliases: one c
   Vector files are read one task per file: use `bbox` and `where` options on large files.
 - SQL binds arguments by position. An extra argument is dropped silently, so check the arity in `resources/functions.md`.
 - Serverless runs Spark Connect: code you add must not use `sparkContext`, `.rdd`, `_jvm` or `spark.conf.set`.
-- Unity Catalog functions take geometry as `BINARY`: pass `st_asewkb(geom)` (see `geobrix-uc`).
+- Unity Catalog functions take `GEOMETRY(ANY)` and fix the SRID per grid, with a few `BINARY` inputs: see `geobrix-uc`.
 
 ## Imagery and sample data
 
 - `from databricks.labs.gbx.stac import StacClient` (needs the `stac` extra) searches a STAC catalog and downloads assets
   across the cluster. The default catalog is Planetary Computer.
 - `databricks.labs.gbx.sample` has downloaders: `OvertureClient`, `NaipDownloader`, `DemDownloader`, `EmitDownloader` and more.
-  EMIT and other Earthdata products need `%pip install "earthaccess>=0.11,<1"` as a separate step.
-- Sample bundles for the examples: `docs/docs/sample-data/overview` on the docs site.
+  EMIT and other Earthdata products need `%pip install "earthaccess>=0.11,<1" "botocore<1.44.0"` as a separate step.
+- Sample data bundles for the examples: https://databrickslabs.github.io/geobrix/docs/sample-data/overview
 
 ## Maps in a notebook (VizX)
 

@@ -36,8 +36,8 @@ Install and `register` are in the `geobrix` skill. Vector tiles (`gbx_st_asmvt`)
   call `gbx.register_proj_grids`.
 - `gbx_st_subdivide`, `gbx_st_triangulate` and the interpolators are generators: call them as `FROM t, LATERAL f(...)`.
   `max_vertices` below 5 is refused. Repair a geometry with `gbx_st_makevalid` before you subdivide it.
-- Unity Catalog takes geometry as `BINARY`: pass `st_asewkb(geom)` (it keeps the SRID), and use the `_array` forms of the
-  coverage aggregates. See `geobrix-uc`.
+- Unity Catalog functions take `GEOMETRY(ANY)` (cast a `GEOMETRY(<srid>)` column), except `gbx_st_subdivide`, which takes
+  `st_asewkb(geom)`. The coverage aggregates have `_array` forms over `collect_list(st_asewkb(geom))`. See `geobrix-uc`.
 - A name without `gbx_` is a built-in, not GeoBrix. Prefer the built-in when both fit.
 
 ## Read more

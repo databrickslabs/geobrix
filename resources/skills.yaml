@@ -6,104 +6,108 @@
 # Fields of a recipe
 #   title    the heading of the recipe in `recipes.md`
 #   source   a file of the repository under docs/tests/, docs/tests-dbr/ or examples/
-#   marker   for a .py source: the name of a module-level snippet constant or of a function; the excerpt is its text
+#   marker   for a .py source: the name of a module-level snippet constant or of a function; the excerpt is the
+#            constant's text or the function's source without its docstring
+#   with     helpers or constants of the same file that the excerpt needs, in the order to show them (optional)
 #   cell     for a .ipynb source: the start of the first line of a code cell; the excerpt is that cell. The start must
 #            match exactly one cell
 #   lang     python (the default), sql or bash: the fence of the excerpt
 #
-# `gbx:sage:gen --check` fails when a source or a marker is gone, so a renamed or removed snippet cannot leave a
-# stale recipe behind. Keep every excerpt at 45 lines or fewer.
+# A recipe must be code that a test RUNS: a constant that a test passes to exec or spark.sql, a function that a test
+# calls, or a notebook cell with an execution count. `gbx:sage:gen` fails when a source or marker is gone, or when no
+# test runs it, so a renamed snippet or a test that only checks text cannot leave a stale recipe behind.
+# Keep every excerpt at 60 lines or fewer.
 #
 # The skills named here are the plugin's skills (scripts/sage/capabilities.py SKILLS).
 
+
 geobrix:
   - title: Register the functions once per session
-    source: docs/tests/python/quickstart/examples.py
-    marker: REGISTER_RASTERX_LIGHT
+    source: docs/tests/python/installation/verify_installation.py
+    marker: REGISTER_PYTHON_INSTALLATION
   - title: Read a raster and call a function
     source: docs/tests/python/quickstart/examples.py
     marker: USE_RASTERX
   - title: Check the install
     source: docs/tests/python/installation/verify_installation.py
     marker: VERIFY_PYTHON_INSTALLATION
-  - title: Plot H3 cells and a grid outline on one map
-    source: examples/notebooks/h3-rasterize/h3_rasterize_isobands.ipynb
-    cell: "# Multi-layer (static): per-band H3 footprints"
+  - title: Draw two vector layers on one map (VizX)
+    source: docs/tests/python/api/vizx_layers.py
+    marker: multilayer_static_example
+    with: [_small_polygon_gdf, _small_point_gdf]
 
 geobrix-raster:
   - title: Read rasters as tiles and call a function
     source: docs/tests/python/quickstart/examples.py
     marker: USE_RASTERX
-  - title: Clip every tile of a table to a geometry
-    source: docs/tests/python/api/rasterio_distributed_examples.py
-    marker: CLIP_PYRX
+  - title: Clip every tile of a table to a polygon
+    source: docs/tests/python/api/rasterx_tileops_python_light.py
+    marker: rst_clip_python_example
   - title: Compute NDVI on every tile
-    source: docs/tests/python/api/rasterio_distributed_examples.py
-    marker: NDVI_PYRX
-  - title: Clip a tile and build a raster catalog in SQL
-    source: docs/tests/python/api/sql_api.py
-    marker: SQL_RASTER_TRANSFORMATIONS
-    lang: sql
-  - title: Let the reader split a large raster
-    source: docs/tests/python/readers/large_raster_examples.py
-    marker: SPLIT_DEFAULT
-  - title: Open a window of a VRT mosaic
-    source: docs/tests/python/readers/vrt_mosaic_examples.py
-    marker: VRT_MINT
+    source: docs/tests/python/api/rasterx_bandmath_python_light.py
+    marker: rst_ndvi_python_example
+  - title: Convert tiles to Cloud Optimized GeoTIFF
+    source: docs/tests/python/api/rasterx_tileops_python_light.py
+    marker: rst_cog_convert_python_example
 
 geobrix-grids:
   - title: Use a BNG function in SQL
     source: docs/tests/python/quickstart/examples.py
     marker: USE_BNG
-  - title: Fill polygons and tessellate them on BNG cells
-    source: docs/tests/python/sample_data/overview.py
-    marker: GEOGRAPHIC_COHERENCE_LONDON_BNG
+  - title: Index a point on a BNG cell and read the cell area
+    source: docs/tests/python/packages/examples.py
+    marker: gridx_basic_usage
   - title: Index a point with Quadbin
     source: docs/tests/python/quickstart/examples.py
     marker: USE_QUADBIN
 
 geobrix-tiles:
-  - title: Write a PMTiles tileset with the writer
-    source: docs/tests/python/writers/pmtiles_gbx_examples.py
-    marker: WRITE_PMTILES_SHARDED
-  - title: Write one PMTiles archive
-    source: docs/tests/python/writers/pmtiles_gbx_examples.py
-    marker: WRITE_PMTILES_SINGLE
-  - title: Cut COGs into an XYZ pyramid
-    source: docs/tests/python/readers/pmtiles_gbx_read_examples.py
-    marker: READ_RASTER
-  - title: Read the tiles of a PMTiles archive
-    source: docs/tests/python/readers/pmtiles_gbx_read_examples.py
-    marker: READ_ARCHIVE
-  - title: Render every terrain tile of a DEM
+  - title: Cut one feature into a vector tile for every web tile it touches
+    source: docs/tests/python/api/vectorx_functions_python_light.py
+    marker: st_asmvt_pyramid_python_example
+    with: [_WKB_POINT_0_0]
+  - title: Render one terrain tile of a DEM
     source: docs/tests-dbr/python/formats/terrain_tiles_examples.py
-    marker: PYRAMID_SQL
-    lang: sql
+    marker: render_tile
+    with: [RENDER_SQL]
+  - title: Render a terrain pyramid and write it to a tile table
+    source: docs/tests-dbr/python/formats/terrain_tiles_examples.py
+    marker: write_terrain_tiles
+    with: [PYRAMID_SQL]
+  - title: Export a tile table to a PMTiles archive
+    source: docs/tests-dbr/python/formats/terrain_tiles_examples.py
+    marker: to_pmtiles
 
 geobrix-formats:
   - title: Read a GeoTIFF
-    source: docs/tests/python/readers/raster_gbx_read_examples.py
-    marker: READ_GTIFF_GBX
-  - title: Write GeoTIFF tiles with a chosen codec
-    source: docs/tests/python/writers/raster_gbx_write_examples.py
-    marker: WRITE_WITH_COMPRESS
-  - title: Read a File Geodatabase
-    source: docs/tests/python/readers/filegdb_gbx_examples.py
-    marker: READ_FILEGDB_GBX
-  - title: Read a GeoPackage
-    source: docs/tests/python/readers/geopackage_gbx_examples.py
-    marker: READ_GPKG_GBX
-  - title: Read any vector format with the generic reader
-    source: docs/tests/python/readers/vector_gbx_examples.py
-    marker: READ_VECTOR_GBX
-  - title: Name a Zarr store and its manifest table
-    source: docs/tests/python/readers/zarr_read_examples.py
-    marker: SETUP
+    source: docs/tests/python/quickstart/examples.py
+    marker: READ_GEOTIFF_LIGHT
+  - title: Read a shapefile
+    source: docs/tests/python/quickstart/examples.py
+    marker: READ_SHAPEFILE_LIGHT
+  - title: Read GeoJSON
+    source: docs/tests/python/quickstart/examples.py
+    marker: READ_GEOJSON
+  - title: Read a cut of a Zarr store as a table of cells
+    source: docs/tests/python/api/zarr_functions_examples.py
+    marker: read_a_store
+  - title: Read GeoParquet files
+    source: docs/tests-dbr/python/formats/geoparquet_read_examples.py
+    marker: read_default
 
 geobrix-vector:
   - title: Convert a legacy Mosaic geometry to WKB
     source: docs/tests/python/quickstart/examples.py
     marker: USE_VECTORX
+  - title: Repair an invalid geometry
+    source: docs/tests/python/api/vectorx_functions_python_light.py
+    marker: st_makevalid_python_example
+  - title: Reproject a geometry
+    source: docs/tests/python/api/vectorx_functions_python_light.py
+    marker: st_transformcrs_python_example
+  - title: Wrap longitudes back into the range -180 to 180
+    source: docs/tests/python/api/vectorx_functions_python_light.py
+    marker: st_wrapx_python_example
   - title: Subdivide large polygons
     source: docs/tests/python/api/subdivide_geometries_examples.py
     marker: SUBDIVIDE_SQL
@@ -114,36 +118,28 @@ geobrix-vector:
     lang: sql
 
 geobrix-uc:
-  - title: Install the functions into a schema
+  - title: Preview the install statements
     source: docs/tests/python/api/uc_functions_examples.py
-    marker: INSTALL_PYTHON
-  - title: Check that the schema matches the wheel
+    marker: preview_install
+  - title: Install only some functions
     source: docs/tests/python/api/uc_functions_examples.py
-    marker: VERIFY_PYTHON
-  - title: Call a raster function in a warehouse
+    marker: install_only_the_bng_cells
+  - title: Build a Genie surface over a table of rasters
     source: docs/tests/python/api/uc_functions_examples.py
-    marker: UC_RASTER_TILE_SQL
-    lang: sql
-  - title: Pass geometry as EWKB into a table function
-    source: docs/tests/python/api/uc_functions_examples.py
-    marker: UC_VECTOR_SUBDIVIDE_SQL
-    lang: sql
-  - title: Call the functions by their short name on a warehouse
-    source: docs/tests/python/api/uc_functions_examples.py
-    marker: SET_PATH_SQL
-    lang: sql
+    marker: GENIE_SURFACE_PYTHON
 
 geobrix-lakeflow:
-  - title: Add GeoBrix to a pipeline environment
-    source: docs/tests/python/ingestion/lakeflow_sdp_examples.py
-    marker: DEPENDENCY_VOLUME
-    lang: bash
   - title: Register inside the dataset function
     source: docs/tests/python/ingestion/lakeflow_sdp_examples.py
     marker: DATASET_REGISTERS
-  - title: Ingest a folder with Auto Loader and keep its history
+  - title: Register only the functions and readers a pipeline uses
+    source: docs/tests/python/ingestion/lakeflow_sdp_examples.py
+    marker: REGISTER_ONLY_HELPER
+  - title: Query the latest and the past content of an ingested table
     source: docs/tests/python/ingestion/auto_loader_examples.py
-    marker: PIPELINE_SCD2
-  - title: Read listed files with read_paths
-    source: docs/tests/python/ingestion/read_paths_examples.py
-    marker: READ_PATHS_BATCH
+    marker: QUERY_CURRENT
+    lang: sql
+  - title: Query the bad records of an ingested table
+    source: docs/tests/python/ingestion/auto_loader_examples.py
+    marker: QUERY_BAD_RECORDS
+    lang: sql

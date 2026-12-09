@@ -1,6 +1,6 @@
 ---
 name: geobrix-uc
-description: Use to run GeoBrix from Unity Catalog SQL warehouses, dashboards and Genie. Covers installing gbx_* as Unity Catalog functions with gbx.uc.install, calling catalog.schema.gbx_* from a SQL warehouse, rasters in FILE columns and gbx_rst_fromfile windows, Unity Catalog procedures (gbx_mosaic_by_key, gbx_polygons_to_bng), the BINARY geometry rule (pass st_asewkb), and the Genie helpers that build a Genie space for raster questions.
+description: Use to run GeoBrix from Unity Catalog SQL warehouses, dashboards and Genie. Covers installing gbx_* as Unity Catalog functions with gbx.uc.install, calling catalog.schema.gbx_* from a SQL warehouse, rasters in FILE columns and gbx_rst_fromfile windows, Unity Catalog procedures (gbx_mosaic_by_key, gbx_polygons_to_bng), the geometry rules (GEOMETRY(ANY) casts and fixed grid SRIDs, BINARY only where stated), and the Genie helpers that build a Genie space for raster questions.
 ---
 
 # GeoBrix on Unity Catalog, SQL warehouses and Genie
@@ -26,12 +26,17 @@ functions UC has. `resources/recipes.md` has working calls.
 
 ## Rules that bite
 
-- UC input is `BINARY`, not `GEOMETRY`. Pass `st_asewkb(geom)` (it keeps the SRID) and wrap results in `st_geomfromewkb`. UC
-  refuses a `LATERAL` call over a `GEOMETRY` column, so every table function takes `BINARY`.
-- A WKB `BINARY` is not a `GEOMETRY`: `gbx_st_makevalid`, `gbx_st_wrapx` and the cleaners return a `GEOMETRY` that keeps its SRID,
-  while `gbx_bng_aswkb` and `gbx_bng_centroid` return `BINARY`.
-- Aggregates have `_array` forms: `GROUP BY` the key and pass `collect_list(st_asewkb(geom))` to `gbx_st_coverageisvalid_array`, or
-  `collect_list(struct(st_asbinary(geom) AS geom, to_json(attrs) AS attrs))` to `gbx_st_asmvt_array`.
+- Geometry arguments are `GEOMETRY(ANY)`. A `GEOMETRY(<srid>)` column needs `CAST(geom AS GEOMETRY(ANY))`. A WKB `BINARY` is not
+  a geometry: build it with `st_geomfromwkb(wkb, srid)`.
+- Each grid fixes the SRID it accepts: BNG 27700, Quadbin and H3 4326, a custom grid the SRID of the grid. Another SRID is
+  refused with a `Fix:` that names `st_transform`.
+- `BINARY` input only where the function says so: `gbx_st_subdivide` takes `st_asewkb(geom)` (UC refuses a `LATERAL` call over a
+  `GEOMETRY` column), `gbx_rst_fromcontent` takes content bytes and `gbx_rst_terraindecode` takes tile bytes.
+- Results: `gbx_st_makevalid`, `gbx_st_wrapx` and the cleaners return a `GEOMETRY` that keeps its SRID. `gbx_bng_aswkb` and
+  `gbx_bng_centroid` return `BINARY` (EWKB, SRID 27700).
+- Aggregates have `_array` forms: `GROUP BY` the key. The coverage forms take `collect_list(st_asewkb(geom))`.
+  `gbx_st_asmvt_array` takes `collect_list(struct(st_asbinary(geom) AS geom, to_json(attrs) AS attrs))`, geometry in tile
+  coordinates. `gbx_rst_dtmfromgeoms` takes `collect_list(CAST(geom AS GEOMETRY(ANY)))`.
 - Rasters: write a table with a `FILE` column once (COGs with 512-pixel blocks and overviews, `gbx_file_write` with
   `file_mode="external"`), then read a window with `gbx_rst_fromfile`. `file_mode="external"` needs Serverless env 6.
   UC refuses a tile over 64 MiB decoded, and has no function that reads a raw file.
@@ -42,8 +47,8 @@ functions UC has. `resources/recipes.md` has working calls.
 - A creator needs `USE CATALOG`, `USE SCHEMA`, `CREATE FUNCTION` and `READ VOLUME`. A caller needs `EXECUTE`.
   A procedure also needs `SELECT` and `MODIFY` on its tables.
 - Install again after you update the wheel: each function's COMMENT says which `geobrix <version>` made it.
-- A Genie function parameter must be a STRING, INT or DOUBLE. A STRUCT, MAP, BINARY or GEOMETRY parameter empties Genie answers:
-  pass an area as a WKT string.
+- A function attached to Genie takes only STRING, INT or DOUBLE parameters. A STRUCT, MAP, BINARY or GEOMETRY parameter empties
+  Genie answers: pass an area as a WKT string (EPSG:4326).
 
 ## Read more
 

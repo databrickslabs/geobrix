@@ -22,8 +22,9 @@ on Serverless and classic pipelines. Install and `register` are in the `geobrix`
 
 1. Match the wheel to the pipeline channel's runtime. `CURRENT` runs DBR 18, so use `+env5`. `PREVIEW` runs DBR 19, so use `+env6`.
    Channels move to newer runtimes: check the runtime when you create or update a pipeline.
-2. Add a dependency line to the pipeline environment, with no spaces around `@`:
-   `geobrix[vizx]@file:///Volumes/<catalog>/<schema>/<volume>/<dir>/geobrix-<version>+env6-py3-none-any.whl`
+2. Add one dependency line to the pipeline environment, with no spaces around `@`. Use the wheel of the channel and add no extra
+   unless the pipeline needs it:
+   `geobrix@file:///Volumes/<catalog>/<schema>/<volume>/<dir>/geobrix-<version>+env5-py3-none-any.whl` (`CURRENT`) or `+env6` (`PREVIEW`)
 3. In each dataset function call `gbx.register(spark)` at the top. Do not register at module import.
 4. Declare the ingest in a pipeline source file:
    `declare_ingest("main.geo.boroughs", "/Volumes/main/geo/landing/boroughs", "geojson_gbx", on_change="scd2", on_error="quarantine")`

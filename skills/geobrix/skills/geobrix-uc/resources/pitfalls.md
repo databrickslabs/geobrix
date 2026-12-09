@@ -1,6 +1,8 @@
 # Pitfalls: geobrix-uc
 
-- Passing a `GEOMETRY` column to a UC function or a `LATERAL` call. UC takes `BINARY`: use `st_asewkb(geom)`.
+- Passing a `GEOMETRY(<srid>)` column to a UC function. The parameter is `GEOMETRY(ANY)`: use `CAST(geom AS GEOMETRY(ANY))`. A WKB `BINARY` is not a geometry: use `st_geomfromwkb(wkb, srid)`.
+- Passing a geometry in the wrong SRID to a grid function. BNG takes 27700, Quadbin and H3 take 4326. Use `st_transform`.
+- Passing a `GEOMETRY` to `gbx_st_subdivide`. It takes `BINARY`: use `st_asewkb(geom)`.
 - Expecting every function in UC. It holds a slice; check the availability page before you plan a query.
 - Installing from a notebook that is not on Serverless env 6 or DBR 19.
 - A folder with more than one wheel, a wheel of another environment, or an older version. The install refuses it.

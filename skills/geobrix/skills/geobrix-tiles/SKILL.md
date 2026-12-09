@@ -12,7 +12,8 @@ Build the rows, then write them to PMTiles or a tile table. Install and `registe
 
 1. Register once: `gbx.register(spark)`.
 2. Build tile rows:
-   - Vector: `gbx_st_asmvt_pyramid(geom, attrs, min_z, max_z, layer_name)` returns `z`, `x`, `y`, `mvt_bytes` for each web tile
+   - Vector: `gbx_st_asmvt_pyramid(geom, attrs, min_z, max_z, layer_name)` takes geometry in EPSG:4326 longitude and latitude
+     (it projects per tile itself) and returns `z`, `x`, `y`, `mvt_bytes` for each web tile
      a feature touches. A pyramid of more than 1,000,000 tiles raises. `gbx_st_asmvt(geom, attrs, layer_name)` folds a group
      of features into one tile layer: group by `z, x, y`, with geometry already in tile-local coordinates (0 to the extent).
    - Raster: `gbx_rst_xyzpyramid(tile, min_z, max_z, format, size)` for every web tile; `gbx_rst_tilexyz` for one.

@@ -10,7 +10,8 @@ They are pure Python, need no JAR and run on every compute. `gbx.register(spark)
 
 ## Workflow
 
-1. Register once: `gbx.register(spark)`. `gbx.manager.register_sources(spark, only=["gtiff_gbx"])` registers readers only.
+1. Register once: `gbx.register(spark)`. `from databricks.labs.gbx.manager import register_sources` then
+   `register_sources(spark, only=["gtiff_gbx"])` registers readers and writers only.
 2. Pick the reader from the table. Pass a Volume path: `.load("/Volumes/<catalog>/<schema>/<volume>/dir")`.
 3. Use the table: raster readers give a `tile` column (see `geobrix-raster`); vector readers give the attributes plus
    `geom_0`, `geom_0_srid` and `geom_0_srid_proj`.

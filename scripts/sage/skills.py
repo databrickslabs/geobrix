@@ -15,8 +15,10 @@ A person never edits those two files: change the manifest, the inventory, the re
 from __future__ import annotations
 
 import ast
+import builtins
 import importlib.util
 import json
+import re
 import sys
 from dataclasses import dataclass
 from functools import lru_cache
@@ -31,10 +33,16 @@ import capabilities  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = REPO / "skills" / "geobrix"
 RECIPES_PATH = REPO / "resources" / "skills.yaml"
-MAX_LINES = 45
+MAX_LINES = 60
 COMMAND = "gbx:sage:gen"
 LANGS = ("python", "sql", "bash")
 SOURCE_ROOTS = ("docs/tests/", "docs/tests-dbr/", "examples/")
+GITHUB_MAIN = "https://github.com/databrickslabs/geobrix/blob/main/"
+GENERATED = "Generated; do not edit."
+# A test that runs a snippet constant does it through one of these calls (or a helper whose name starts with `_exec`/`_run`).
+EXEC_CALLS = frozenset(
+    {"exec", "eval", "sql", "run_snippet", "_exec_snippet", "_exec", "_run"}
+)
 
 
 class SkillsError(ValueError):
@@ -48,6 +56,7 @@ class Recipe:
     marker: str
     cell: str
     lang: str
+    with_: Tuple[str, ...] = ()
 
 
 @lru_cache(maxsize=1)
@@ -78,6 +87,7 @@ def load_recipes(path: Optional[Path] = None) -> Dict[str, List[Recipe]]:
                 marker=row.get("marker", ""),
                 cell=row.get("cell", ""),
                 lang=row.get("lang", "python"),
+                with_=tuple(row.get("with", ())),
             )
             where = f"resources/skills.yaml: {skill}/{r.title}"
             if not r.source.startswith(SOURCE_ROOTS):
@@ -90,6 +100,8 @@ def load_recipes(path: Optional[Path] = None) -> Dict[str, List[Recipe]]:
                 raise SkillsError(
                     f"{where}: lang {r.lang} is not one of {', '.join(LANGS)}"
                 )
+            if r.with_ and not r.marker:
+                raise SkillsError(f"{where}: `with` goes with a marker")
             out[skill].append(r)
     missing = [s for s in capabilities.SKILLS if not out.get(s)]
     if missing:
@@ -103,8 +115,48 @@ def _py_tree(path: str) -> Tuple[str, ast.Module]:
     return src, ast.parse(src)
 
 
+def _find(tree: ast.Module, name: str):
+    """The module-level node that defines `name`: a string constant, or a function."""
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == name
+        ):
+            return node
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return node
+    return None
+
+
+def _function_text(src: str, node: ast.FunctionDef) -> str:
+    """The source of a function without its docstring (a docstring describes the test, not the recipe)."""
+    lines = src.splitlines()
+    first = node.lineno - 1
+    if node.decorator_list:
+        first = node.decorator_list[0].lineno - 1
+    body = node.body
+    drop = None
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        drop = (body[0].lineno - 1, body[0].end_lineno)
+    out = lines[first : node.end_lineno]
+    if drop:
+        a, b = drop[0] - first, drop[1] - first
+        out = out[:a] + out[b:]
+    return "\n".join(out)
+
+
 def resolve(r: Recipe) -> str:
-    """The excerpt a recipe names: the text of a snippet constant, the source of a function, or a notebook cell."""
+    """The excerpt a recipe names: a snippet constant's text, a function's source, or a notebook cell.
+
+    `with` names (module-level helpers or constants of the same file) come first, as the source defines them.
+    """
     path = REPO / r.source
     if not path.is_file():
         raise SkillsError(f"{r.source}: no such file (recipe {r.title})")
@@ -136,23 +188,35 @@ def resolve(r: Recipe) -> str:
                 f"{r.source}: a .py recipe needs a marker (recipe {r.title})"
             )
         src, tree = _py_tree(str(path))
-        text = None
-        for node in tree.body:
-            if (
-                isinstance(node, ast.Assign)
-                and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and node.targets[0].id == r.marker
-                and isinstance(node.value, ast.Constant)
+        node = _find(tree, r.marker)
+        if isinstance(node, ast.Assign):
+            if not (
+                isinstance(node.value, ast.Constant)
                 and isinstance(node.value.value, str)
             ):
-                text = node.value.value
-            elif isinstance(node, ast.FunctionDef) and node.name == r.marker:
-                text = ast.get_source_segment(src, node)
-        if text is None:
+                node = None
+        if node is None:
             raise SkillsError(
                 f"{r.source}: no snippet constant or function {r.marker} (recipe {r.title})"
             )
+        main = (
+            _function_text(src, node)
+            if isinstance(node, ast.FunctionDef)
+            else node.value.value
+        )
+        parts = []
+        for name in r.with_:
+            helper = _find(tree, name)
+            if helper is None:
+                raise SkillsError(
+                    f"{r.source}: no helper {name} to include (recipe {r.title})"
+                )
+            parts.append(
+                _function_text(src, helper)
+                if isinstance(helper, ast.FunctionDef)
+                else ast.get_source_segment(src, helper)
+            )
+        text = "\n\n\n".join(parts + [main.strip("\n")])
     text = text.strip("\n")
     if not text.strip():
         raise SkillsError(
@@ -165,6 +229,212 @@ def resolve(r: Recipe) -> str:
     return text
 
 
+def _call_name(call: ast.Call) -> str:
+    f = call.func
+    return (
+        f.id
+        if isinstance(f, ast.Name)
+        else f.attr if isinstance(f, ast.Attribute) else ""
+    )
+
+
+def executed_by(r: Recipe) -> List[str]:
+    """The tests that run a recipe's source, as `path::test`; raises when none does.
+
+    A snippet constant counts when a test function uses it and calls `exec`, `spark.sql` or an exec helper in the same
+    body. A function counts when a test function calls it. A notebook cell counts when it holds an execution count and
+    the notebook records the run (`metadata.geobrix_run`). A test that only asserts text of a snippet does not count.
+    """
+    path = REPO / r.source
+    if path.suffix == ".ipynb":
+        nb = json.loads(path.read_text())
+        if not nb.get("metadata", {}).get("geobrix_run"):
+            raise SkillsError(
+                f"{r.source}: the notebook records no run (metadata.geobrix_run); recipe {r.title}"
+            )
+        for cell in nb.get("cells", []):
+            src = cell.get("source", "")
+            src = "".join(src) if isinstance(src, list) else src
+            if cell.get("cell_type") == "code" and src.startswith(r.cell):
+                if cell.get("execution_count") is None:
+                    raise SkillsError(
+                        f"{r.source}: the cell {r.cell!r} was not executed (recipe {r.title})"
+                    )
+        return [f"{r.source} (executed notebook)"]
+    test = path.with_name(f"test_{path.name}")
+    if not test.is_file():
+        raise SkillsError(
+            f"{r.source}: no test file {test.name} beside it (recipe {r.title})"
+        )
+    _, ttree = _py_tree(str(test))
+    _, stree = _py_tree(str(path))
+    node = _find(stree, r.marker)
+    is_function = isinstance(node, ast.FunctionDef)
+    found = []
+    for fn in ast.walk(ttree):
+        if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")):
+            continue
+        used = {x.attr for x in ast.walk(fn) if isinstance(x, ast.Attribute)} | {
+            x.id for x in ast.walk(fn) if isinstance(x, ast.Name)
+        }
+        calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call)]
+        names = {_call_name(c) for c in calls}
+        if is_function:
+            ok = r.marker in names
+        else:
+            ok = r.marker in used and (
+                bool(names & EXEC_CALLS)
+                or any(n.startswith(("_exec", "_run")) for n in names)
+            )
+        if ok:
+            found.append(f"{test.relative_to(REPO).as_posix()}::{fn.name}")
+    if not found:
+        raise SkillsError(
+            f"{r.source}: no test in {test.name} runs {r.marker}; a recipe needs a test that executes it (recipe {r.title})"
+        )
+    return found
+
+
+_BUILTINS = frozenset(dir(builtins))
+
+
+def _free_names(tree: ast.AST) -> Tuple[List[str], List[str]]:
+    """(names used but defined nowhere in the excerpt, top-level modules it imports), both sorted."""
+    bound = set()
+    mods = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            bound.add(n.id)
+        elif isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)):
+            bound.add(n.name)
+            if not isinstance(n, ast.ClassDef):
+                a = n.args
+                for arg in a.posonlyargs + a.args + a.kwonlyargs:
+                    bound.add(arg.arg)
+                for arg in (a.vararg, a.kwarg):
+                    if arg:
+                        bound.add(arg.arg)
+        elif isinstance(n, ast.Lambda):
+            a = n.args
+            for arg in a.posonlyargs + a.args + a.kwonlyargs:
+                bound.add(arg.arg)
+        elif isinstance(n, ast.Import):
+            for al in n.names:
+                bound.add((al.asname or al.name).split(".")[0])
+                mods.add(al.name)
+        elif isinstance(n, ast.ImportFrom):
+            if n.module:
+                mods.add(n.module)
+            for al in n.names:
+                bound.add(al.asname or al.name)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            bound.add(n.name)
+    free = (
+        {
+            n.id
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+        }
+        - bound
+        - _BUILTINS
+    )
+    return sorted(free), sorted(mods)
+
+
+_SQL_TABLE = re.compile(r"\b(?:FROM|JOIN)\s+([A-Za-z_][\w.`]*)(\s*\()?", re.I)
+_SQL_CTE = re.compile(r"\b([A-Za-z_]\w*)\s+AS\s*\(", re.I)
+
+
+def _sql_tables(code: str) -> List[str]:
+    code = re.sub(r"--[^\n]*", " ", code)
+    ctes = {m.group(1).lower() for m in _SQL_CTE.finditer(code)}
+    tables: List[str] = []
+    for m in _SQL_TABLE.finditer(code):
+        name = m.group(1).strip("`")
+        if (
+            m.group(2)
+            or name.lower() in ctes
+            or name.lower() in ("lateral", "values", "select")
+        ):
+            continue
+        if name not in tables:
+            tables.append(name)
+    return tables
+
+
+def prerequisites(r: Recipe, code: str) -> str:
+    """One line naming what the excerpt needs and does not define, from a scan of the code (never written by hand)."""
+    parts: List[str] = []
+    if r.lang == "python":
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            main = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+            if main:
+                a = main[-1].args
+                args = [x.arg for x in a.posonlyargs + a.args + a.kwonlyargs]
+                if args:
+                    parts.append(
+                        "a function that takes " + ", ".join(f"`{x}`" for x in args)
+                    )
+            free, mods = _free_names(tree)
+            if free:
+                parts.append(
+                    "uses " + ", ".join(f"`{n}`" for n in free) + " without defining it"
+                )
+            tables: List[str] = []
+            inside = {
+                id(c)
+                for n in ast.walk(tree)
+                if isinstance(n, ast.JoinedStr)
+                for c in n.values
+            }
+            for n in ast.walk(tree):
+                text = None
+                if isinstance(n, ast.Call) and _call_name(n) == "table" and n.args:
+                    a0 = n.args[0]
+                    if isinstance(a0, ast.Constant) and isinstance(a0.value, str):
+                        tables.append(a0.value)
+                elif isinstance(n, ast.JoinedStr):
+                    text = "".join(
+                        v.value if isinstance(v, ast.Constant) else " x "
+                        for v in n.values
+                    )
+                elif (
+                    isinstance(n, ast.Constant)
+                    and isinstance(n.value, str)
+                    and id(n) not in inside
+                ):
+                    text = n.value
+                if text and re.search(r"\bSELECT\b", text, re.I):
+                    tables += _sql_tables(text)
+            tables = list(dict.fromkeys(tables))
+            if tables:
+                parts.append(
+                    "reads "
+                    + ", ".join(f"`{t}`" for t in tables)
+                    + " (a table or view you create first)"
+                )
+            top = sorted(
+                {m if m.startswith("databricks") else m.split(".")[0] for m in mods}
+            )
+            if top:
+                parts.append("imports " + ", ".join(f"`{m}`" for m in top))
+    elif r.lang == "sql":
+        tables = _sql_tables(code)
+        if tables:
+            parts.append(
+                "reads "
+                + ", ".join(f"`{t}`" for t in tables)
+                + " (a table or view you create first)"
+            )
+    return (
+        "Prerequisites: " + "; ".join(parts) + "." if parts else "Prerequisites: none."
+    )
+
+
 def _fence(code: str) -> str:
     ticks = "```"
     while ticks in code:
@@ -172,33 +442,43 @@ def _fence(code: str) -> str:
     return ticks
 
 
-def _header(what: str) -> str:
-    return (
-        f"<!-- GENERATED by {COMMAND} from {what}; do not edit. "
-        f"Change the source, then run `{COMMAND} --write`. -->\n"
-    )
+def _header() -> str:
+    return f"<!-- {GENERATED} -->\n"
 
 
 def render_recipes(skill: str, recipes: List[Recipe]) -> str:
     lines = [
-        _header("resources/skills.yaml and the tested sources it names"),
+        _header(),
         f"# Recipes of `{skill}`",
         "",
-        "Each recipe is an excerpt of code that a test or an executed notebook already runs. Paths are relative to the",
-        "GeoBrix repository. Replace the sample paths with your own Volume paths.",
+        "Each recipe is an excerpt of code that a GeoBrix test or an executed notebook runs. Sample paths and UPPER_CASE",
+        "names (`SAMPLE`, `OUT_DIR`) are placeholders: replace them with your own Volume paths. A function excerpt",
+        "leaves out its docstring. The Prerequisites line comes from a scan of the excerpt.",
         "",
     ]
     for r in recipes:
         code = resolve(r)
+        by = executed_by(r)
         fence = _fence(code)
         if r.marker:
-            source = f"Source: `{r.source}` (`{r.marker}`)"
-            sibling = (REPO / r.source).with_name(f"test_{Path(r.source).name}")
-            if sibling.is_file():
-                source += f", tested by `{sibling.relative_to(REPO).as_posix()}`"
+            source = f"Source: [`{r.source}`]({GITHUB_MAIN}{r.source}) (`{r.marker}`)"
         else:
-            source = f"Source: `{r.source}`, the code cell that starts `{r.cell}`"
-        lines += [f"## {r.title}", "", source, "", f"{fence}{r.lang}", code, fence, ""]
+            source = f"Source: [`{r.source}`]({GITHUB_MAIN}{r.source.replace(' ', '%20')}), the code cell that starts `{r.cell}`"
+        run = "Run by: " + ", ".join(f"`{b}`" for b in by[:2]) + "."
+        lines += [
+            f"## {r.title}",
+            "",
+            source,
+            "",
+            run,
+            "",
+            prerequisites(r, code),
+            "",
+            f"{fence}{r.lang}",
+            code,
+            fence,
+            "",
+        ]
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -211,7 +491,7 @@ def render_functions(skill: str, cap, man) -> str:
     guides = cap.guides_for_skill(skill)
     total = sum(len(g.functions) for g in guides)
     lines = [
-        _header("the function manifest and resources/capabilities.yaml"),
+        _header(),
         f"# Functions of `{skill}`",
         "",
         (

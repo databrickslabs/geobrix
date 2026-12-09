@@ -51,6 +51,12 @@ def _over(parts, mv):
     )
 
 
+def _bound(geom, mv):
+    """What the per-part rules let one geometry's parts hold: its growth allowance, under the row's ceiling."""
+    n = shapely.get_num_coordinates(geom)
+    return min(S.part_allowance(n, mv), S.row_ceiling(n))
+
+
 def _spiky(n, seed=1):
     """A star-shaped ring with a random radius per vertex: every cut crosses many edges."""
     rng = np.random.default_rng(seed)
@@ -331,42 +337,35 @@ def test_cuts_that_separate_nothing_stay_bounded(geom, mv):
         assert sum(p.length for p in parts) == pytest.approx(geom.length, rel=1e-9)
 
 
-def test_part_cap_formula():
-    assert S.part_cap(2000, 50) == S.PART_CAP_FLOOR + S.PART_CAP_FACTOR * 2000
-    assert list(S.part_cap([300, 3000], 100)) == [64 + 2 * 300, 64 + 2 * 3000]
-    # the budget follows the limit: a small limit amplifies more (2 + 64 / max_vertices times the input)
-    assert S.vertex_budget(1000, 256) == pytest.approx(4096 + 2.25 * 1000)
-    assert S.vertex_budget(1000, 16) == pytest.approx(4096 + 6.0 * 1000)
-    assert S.vertex_budget(1000, 5) == pytest.approx(4096 + 14.8 * 1000)
-    # an absolute ceiling per row, but never below the input itself
-    assert (
-        S.vertex_budget(10_000_000, 256) == 15_000_000
-    )  # a huge input may still grow by half
-    assert S.vertex_budget(500_000, 5) == S.ROW_VERTEX_CEILING
+def test_bound_formulas():
+    # a part's growth follows the limit: a small limit amplifies more (2 + 64 / max_vertices times what it stands for)
+    assert S.growth_factor(256) == pytest.approx(2.25)
+    assert S.growth_factor(16) == pytest.approx(6.0)
+    assert S.growth_factor(5) == pytest.approx(14.8)
+    # a member may grow to 1.5 times that, plus 4,096
+    assert S.part_allowance(1000, 256) == pytest.approx(1.5 * 2.25 * 1000 + 4096)
+    assert S.part_allowance(1000, 16) == pytest.approx(1.5 * 6.0 * 1000 + 4096)
+
+    # a final cut (every child within the limit) of at most four times the limit is always allowed
+    def exceeds(total, worst, mv):
+        return S._exceeds(np.array([total]), np.array([worst]), np.array([50.0]), mv)[0]
+
+    assert not exceeds(200, 60, 64)
+    assert exceeds(200, 100, 64)  # a child still over the limit: not a final cut
+    assert exceeds(300, 60, 64)  # more than four limits in all
+    # one absolute ceiling per row, but a huge input may still grow by half
+    assert S.row_ceiling(500_000) == S.ROW_VERTEX_CEILING
+    assert S.row_ceiling(10_000_000) == 15_000_000
 
 
-def test_part_cap_keeps_a_row_bounded(monkeypatch):
-    """A row at its cap emits its pending parts as they are: fewer, larger parts, nothing lost."""
-    g = _circle(4000)
-    monkeypatch.setattr(S, "PART_CAP_FLOOR", 40)
-    monkeypatch.setattr(S, "PART_CAP_FACTOR", 0)
-    parts = S.subdivide(
-        g, 50
-    )  # about 160 parts are needed; the cap is 40 and a level may overshoot it
-    assert len(parts) <= 40  # a level that would pass the cap is not taken
-    assert any(shapely.get_num_coordinates(p) > 50 for p in parts)
-    assert shapely.union_all(parts).symmetric_difference(g).area == pytest.approx(
-        0.0, abs=1e-6 * g.area
-    )
-
-
-def test_vertex_budget_keeps_a_row_bounded(monkeypatch):
-    """Parts that keep all their vertices (a line zigzagging across its box) stop at the vertex budget."""
-    monkeypatch.setattr(S, "VERTEX_BUDGET_FLOOR", 0)
-    monkeypatch.setattr(S, "VERTEX_BUDGET_BASE", 4.0)
-    monkeypatch.setattr(S, "VERTEX_BUDGET_LIMIT_TERM", 0.0)
+def test_part_allowance_keeps_a_part_bounded(monkeypatch):
+    """Parts that keep all their vertices (a line zigzagging across its box) stop at their own allowance."""
+    monkeypatch.setattr(S, "GROWTH_FLOOR", 0)
+    monkeypatch.setattr(S, "GROWTH_BASE", 4.0)
+    monkeypatch.setattr(S, "GROWTH_LIMIT_TERM", 0.0)
+    monkeypatch.setattr(S, "PART_GROWTH_SLACK", 1.0)
     monkeypatch.setattr(
-        S, "RETRY_WORK_FLOOR", 10**9
+        S, "RETRY_WORK_FACTOR", 1e9
     )  # the retries are not what stops this row
     g = LineString([((i % 2) * 1000, (i // 2 % 2) * 1000) for i in range(4000)])
     parts = S.subdivide(g, 50)
@@ -377,7 +376,7 @@ def test_vertex_budget_keeps_a_row_bounded(monkeypatch):
     assert sum(p.length for p in parts) == pytest.approx(g.length, rel=1e-9)
 
 
-def test_row_ceiling_caps_the_budget(monkeypatch):
+def test_row_ceiling_is_never_passed(monkeypatch):
     """The per-row ceiling stops a large row before its parts hold more than the ceiling in all."""
     monkeypatch.setattr(S, "ROW_VERTEX_CEILING", 30_000)
     g = _spiky(10_000)
@@ -386,12 +385,23 @@ def test_row_ceiling_caps_the_budget(monkeypatch):
     assert len(parts) > 1
 
 
+def test_the_ceiling_never_holds_a_part_within_its_share(monkeypatch):
+    """At the ceiling only parts that outgrow their share are held: the circles beside spiky members still meet the limit."""
+    whole, circles, hard = _circles_and_hard_members(5)
+    n = shapely.get_num_coordinates(whole)
+    monkeypatch.setattr(S, "ROW_VERTEX_CEILING", 100_000)  # under 3x the input
+    parts = S.subdivide(whole, 64)
+    assert _vertices(parts) <= 100_000 < 3 * n
+    assert _over(_ordinary(parts, _region(hard)), 64) == 0
+    assert sum(p.area for p in parts) == pytest.approx(whole.area, rel=1e-9)
+
+
 def test_convergence_stop_emits_parts_that_cuts_do_not_shrink(monkeypatch):
     """A level that more than doubles the pending vertices without fewer parts over the limit ends the row."""
     monkeypatch.setattr(S, "CONVERGENCE_GROWTH", 1.2)
     monkeypatch.setattr(
-        S, "VERTEX_BUDGET_BASE", 1000.0
-    )  # the budget does not bind here
+        S, "GROWTH_BASE", 1000.0
+    )  # the part allowance does not bind here
     g = _spiky(3000)
     stopped = S.subdivide(g, 64)
     monkeypatch.setattr(S, "CONVERGENCE_GROWTH", 100.0)
@@ -400,10 +410,10 @@ def test_convergence_stop_emits_parts_that_cuts_do_not_shrink(monkeypatch):
     assert sum(p.area for p in stopped) == pytest.approx(g.area, rel=1e-9)
 
 
-def test_retries_are_capped_per_row(monkeypatch):
-    """A row may spend only so many vertices on retried clips; the parts left are emitted as they are."""
-    monkeypatch.setattr(S, "RETRY_WORK_FLOOR", 0)
+def test_retries_are_capped_per_part(monkeypatch):
+    """A part may spend only its own allowance on retried clips; the parts left are emitted as they are."""
     monkeypatch.setattr(S, "RETRY_WORK_FACTOR", 0)
+    monkeypatch.setattr(S, "RETRY_MIN_LIMITS", 0)
     g = _hub_star(600)
     parts = S.subdivide(g, 64)
     assert sum(p.area for p in parts) == pytest.approx(g.area, rel=1e-9)
@@ -507,7 +517,7 @@ def test_retraced_lattice_line_is_split_exactly_and_fast():
     parts = S.subdivide(g, 50)
     assert time.perf_counter() - t0 < 10.0
     assert sum(p.length for p in parts) == pytest.approx(g.length, rel=1e-9)
-    assert len(parts) <= S.part_cap(20_000, 50)
+    assert _vertices(parts) <= _bound(g, 50)
 
 
 def test_split_line_rules():
@@ -579,8 +589,7 @@ def test_hub_and_spoke_star_is_bounded(k):
     parts = S.subdivide(star, 64)
     assert time.perf_counter() - t0 < 20.0
     assert len(parts) > 1
-    assert len(parts) <= S.part_cap(k, 64)
-    assert _vertices(parts) <= S.vertex_budget(k, 64)
+    assert _vertices(parts) <= _bound(star, 64)
     assert sum(p.area for p in parts) == pytest.approx(star.area, rel=1e-9)
 
 
@@ -589,9 +598,8 @@ def _run_bounded(geom, mv, seconds, ratio):
     parts = S.subdivide(geom, mv)
     assert time.perf_counter() - t0 < seconds
     n = shapely.get_num_coordinates(geom)
-    assert _vertices(parts) <= S.vertex_budget(n, mv)
+    assert _vertices(parts) <= _bound(geom, mv)
     assert _vertices(parts) < ratio * n
-    assert len(parts) <= S.part_cap(n, mv)
     return parts
 
 
@@ -642,19 +650,77 @@ def _ordinary(parts, region):
     return [p for p in parts if not region.intersects(p)]
 
 
+def _circles_and_hard_members(
+    n_hard, n_circles=20, circle_vertices=500, hard_vertices=5000
+):
+    """A MultiPolygon of circles and radially spiky members on a 7-wide grid, every other cell spiky until there are enough."""
+    circles, hard = [], []
+    for i in range(n_hard + n_circles):
+        x, y = (i % 7) * 1000.0, (i // 7) * 1000.0
+        if (i % 2 == 0 and len(hard) < n_hard) or len(circles) >= n_circles:
+            s = shapely.affinity.scale(
+                _spiky(hard_vertices, seed=100 + i), 0.45, 0.45, origin=(0, 0)
+            )
+            hard.append(shapely.affinity.translate(s, x, y))
+        else:
+            circles.append(_circle(circle_vertices, 40.0, x, y))
+    return MultiPolygon(circles + hard), MultiPolygon(circles), hard
+
+
+def _region(hard):
+    return shapely.union_all([shapely.box(*h.bounds).buffer(1.0) for h in hard])
+
+
+def _assert_circles_cut(n_hard, mv):
+    """Hard members never take what the circles need: the circles' parts meet the limit, as many as alone."""
+    whole, circles, hard = _circles_and_hard_members(n_hard)
+    parts = S.subdivide(whole, mv)
+    ordinary = _ordinary(parts, _region(hard))
+    assert ordinary and _over(ordinary, mv) == 0
+    arr = _parts_array(parts)
+    circle_area = shapely.area(shapely.intersection(arr, circles))
+    over = shapely.get_num_coordinates(arr) > mv
+    # a held part of a spiky member may hold a sliver of a circle; nothing more
+    assert circle_area[over].sum() <= 1e-3 * circles.area
+    alone = S.subdivide(circles, mv)
+    assert (circle_area > 0).sum() >= 0.95 * len(alone)
+    assert _vertices(parts) <= _bound(whole, mv)
+    assert sum(p.area for p in parts) == pytest.approx(whole.area, rel=1e-9)
+
+
+@pytest.mark.parametrize("mv", [64, 256])
+@pytest.mark.parametrize("n_hard", [2, 5])
+def test_hard_members_do_not_starve_the_circles(n_hard, mv):
+    _assert_circles_cut(n_hard, mv)
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("mv", [64, 256])
+@pytest.mark.parametrize("n_hard", [10, 20])
+def test_many_hard_members_do_not_starve_the_circles(n_hard, mv):
+    _assert_circles_cut(n_hard, mv)
+
+
+@pytest.mark.parametrize("mv,parts", [(5, 7998), (16, 1024), (64, 256), (256, 32)])
+def test_a_long_sawtooth_is_cut_to_the_limit(mv, parts):
+    """8,002 vertices whose parts stall once each: every part pays its retries from its own allowance."""
+    g = _sawtooth(8000)
+    got = S.subdivide(g, mv)
+    assert len(got) == parts and _over(got, mv) == 0
+    assert sum(p.area for p in got) == pytest.approx(g.area, rel=1e-9)
+
+
 @pytest.mark.parametrize("mv", [64, 256])
 def test_a_pathological_member_does_not_freeze_the_rest_of_its_row(mv):
     """One spiky member of a MultiPolygon must not stop the cuts of its ordinary members: those meet the limit as alone."""
     whole, circles, spiky = _grid_with_a_spiky_member(6, 300, 6000)
     region = shapely.box(*spiky.bounds).buffer(1.0)
-    n = shapely.get_num_coordinates(whole)
     parts = S.subdivide(whole, mv)
     ordinary = _ordinary(parts, region)
     alone = S.subdivide(circles, mv)
     assert ordinary and all(shapely.get_num_coordinates(p) <= mv for p in ordinary)
     assert len(alone) / 2 <= len(ordinary) <= 2 * len(alone)
-    assert _vertices(parts) <= S.vertex_budget(n, mv)  # the row stays bounded
-    assert len(parts) <= S.part_cap(n, mv)
+    assert _vertices(parts) <= _bound(whole, mv)  # the row stays bounded
     assert sum(p.area for p in parts) == pytest.approx(whole.area, rel=1e-9)
 
 
@@ -672,10 +738,8 @@ def test_a_spiky_member_among_100_circles_leaves_the_circles_cut(mv):
     alone = S.subdivide(circles, mv)
     assert all(shapely.get_num_coordinates(p) <= mv for p in ordinary)
     assert len(alone) / 2 <= len(ordinary) <= 2 * len(alone)
-    assert _vertices(parts) <= S.vertex_budget(n, mv)
-    assert (
-        _vertices(parts) < 3 * n
-    )  # at most 2 + 64 / mv times the input, plus the floor
+    assert _vertices(parts) <= _bound(whole, mv)
+    assert _vertices(parts) < 3 * n
     assert sum(p.area for p in parts) == pytest.approx(whole.area, rel=1e-9)
 
 
@@ -685,13 +749,12 @@ def test_a_spiky_peninsula_keeps_the_rest_of_its_polygon_cut(mv):
     """A 10,000-vertex circle joined to an 8,000-vertex spiky star: only parts at the star may stay over the limit."""
     star = shapely.affinity.translate(_spiky(8000, seed=2), 1700.0, 0.0)
     g = shapely.union(_circle(10_000, 1000.0), star)
-    n = shapely.get_num_coordinates(g)
     parts = S.subdivide(g, mv)
     region = shapely.box(*star.bounds)
     assert all(
         shapely.get_num_coordinates(p) <= mv or region.intersects(p) for p in parts
     )
-    assert _vertices(parts) <= S.vertex_budget(n, mv)
+    assert _vertices(parts) <= _bound(g, mv)
     assert (
         len(parts) > 3 * (-(-10_000 // mv)) // 4
     )  # the circle's side is cut, not frozen
@@ -703,7 +766,7 @@ def test_shapes_that_converge_are_not_cut_short():
         g = _koch(it)
         parts = S.subdivide(g, mv)
         assert _over(parts, mv) == 0, (it, mv)
-        assert _vertices(parts) <= S.vertex_budget(shapely.get_num_coordinates(g), mv)
+        assert _vertices(parts) <= _bound(g, mv)
 
 
 def test_non_finite_coordinates_are_refused():

@@ -28,18 +28,29 @@ function panelOf(toc) {
   return toc.closest('[class*="tableOfContents"]') || toc;
 }
 
+/**
+ * Mark the active entry's parent sections. Only links whose state changes are touched: a class write inside the
+ * observed list would otherwise wake the observer again on the next frame, forever.
+ */
 function markParents(toc, active) {
-  toc.querySelectorAll(`.${PARENT}`).forEach((a) => a.classList.remove(PARENT));
-  if (!active) return;
-  let li = active.closest('li');
-  let ul = li ? li.parentElement : null;
-  while (ul && ul !== toc) {
-    const parentLi = ul.closest('li');
-    if (!parentLi || !toc.contains(parentLi)) break;
-    const link = parentLi.querySelector(':scope > a');
-    if (link && link !== active) link.classList.add(PARENT);
-    ul = parentLi.parentElement;
+  const want = new Set();
+  if (active) {
+    const li = active.closest('li');
+    let ul = li ? li.parentElement : null;
+    while (ul && ul !== toc) {
+      const parentLi = ul.closest('li');
+      if (!parentLi || !toc.contains(parentLi)) break;
+      const link = parentLi.querySelector(':scope > a');
+      if (link && link !== active) want.add(link);
+      ul = parentLi.parentElement;
+    }
   }
+  toc.querySelectorAll(`.${PARENT}`).forEach((a) => {
+    if (!want.has(a)) a.classList.remove(PARENT);
+  });
+  want.forEach((a) => {
+    if (!a.classList.contains(PARENT)) a.classList.add(PARENT);
+  });
 }
 
 function follow(panel, active) {
@@ -52,11 +63,15 @@ function follow(panel, active) {
   }
 }
 
+let lastActive = null;
+
 function update() {
   frame = 0;
   const toc = document.querySelector('.table-of-contents');
   if (!toc) return;
   const active = toc.querySelector(`.${ACTIVE}`);
+  if (active === lastActive) return; // nothing to do: also ends the observer's wake-ups on our own class writes
+  lastActive = active;
   markParents(toc, active);
   follow(panelOf(toc), active);
 }

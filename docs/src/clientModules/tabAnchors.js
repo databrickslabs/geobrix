@@ -18,6 +18,11 @@
 
 const OTHER_TAB_CLASS = 'gbx-toc-other-tab';
 
+// A reveal loop runs while `generation` is unchanged; a tab click this module did not make bumps it, so the loop never
+// re-opens a tab the reader has just left.
+let generation = 0;
+let selfClick = false;
+
 function panelsAndTabs(container) {
   const tablist = container.querySelector(':scope > [role="tablist"]');
   if (!tablist) return null;
@@ -64,7 +69,14 @@ function reveal(el) {
   if (!hidden.length) return false;
   hidden.forEach((panel) => {
     const tab = tabFor(panel);
-    if (tab) tab.click();
+    if (tab) {
+      selfClick = true;
+      try {
+        tab.click();
+      } finally {
+        selfClick = false;
+      }
+    }
   });
   return true;
 }
@@ -100,10 +112,16 @@ function scheduleMarks() {
   window.requestAnimationFrame(() => window.setTimeout(markTocEntries, 50));
 }
 
+/** Tell the router about a URL this module set directly, so its location (and the next tab click's URL) stays in step. */
+function syncRouter() {
+  window.dispatchEvent(new PopStateEvent('popstate', {state: window.history.state}));
+}
+
 function keepHash(id) {
   // a queryString tab click rewrites the URL; keep the hash on it
   if (window.location.hash !== `#${id}`) {
     window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#${id}`);
+    syncRouter();
   }
 }
 
@@ -113,9 +131,16 @@ function keepHash(id) {
  */
 function revealCurrentHash() {
   const hash = window.location.hash;
+  if (!targetOf(hash)) {
+    // nothing to reveal (no hash, or a tab's own URL rewrite dropped it): leave any running loop alone
+    scheduleMarks();
+    return;
+  }
+  const mine = ++generation;
   let tries = 0;
   let needScroll = false;
   const attempt = () => {
+    if (mine !== generation) return; // the reader chose a tab, or a newer reveal took over
     const el = targetOf(hash);
     if (el && hiddenPanelsAround(el).length) {
       // hidden (again): open its tab; scroll once it shows
@@ -143,6 +168,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       const tab = event.target.closest('[role="tab"]');
       if (tab) {
+        if (!selfClick) generation += 1;
         scheduleMarks();
         return;
       }
@@ -157,21 +183,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const id = el.id;
       window.setTimeout(() => {
         window.history.pushState(window.history.state, '', `${window.location.pathname}${window.location.search}#${id}`);
+        syncRouter();
         scrollTo(id);
         scheduleMarks();
       }, 0);
     },
     true,
   );
-
-  if (document.readyState === 'complete') {
-    revealCurrentHash();
-  } else {
-    window.addEventListener('load', revealCurrentHash, {once: true});
-  }
 }
 
-export function onRouteDidUpdate() {
+/**
+ * The first render, and a change of page or of hash. A change of the query string alone is a tab click (`queryString`
+ * tabs rewrite `?<key>=`): leave it alone, or the module would re-open the tab the reader just left.
+ */
+export function onRouteDidUpdate({location, previousLocation}) {
   if (typeof window === 'undefined') return;
-  revealCurrentHash();
+  if (
+    !previousLocation ||
+    location.pathname !== previousLocation.pathname ||
+    location.hash !== previousLocation.hash
+  ) {
+    revealCurrentHash();
+  }
 }

@@ -21,6 +21,10 @@ Agents read these files to learn which release is current. A stale one sends use
 - `docs/static/llms.txt` and `llms-full.txt` are regenerated: run [`gbx:manifest:gen --write`](scripts/commands/gbx-manifest-gen.md), then `--check`. The check must report no drift.
 - The `since` value of every new function is correct in `functions.json`. A function page shows it as a "Since" badge.
 - Any catalog or index entries the team keeps that describe GeoBrix name the new release.
+- Run [`gbx:sage:gen --check`](scripts/commands/gbx-sage-gen.md). It must report no drift in the example blocks or the skill resources. Run `--write` first when it does.
+- The capability coverage guard is green. Every function in the manifest belongs to a capability guide in `resources/capabilities.yaml`.
+- Regenerate the catalog listing reports into the catalog repository checkout: `gbx:sage:gen --out <checkout>`.
+- After the examples gate, update each series' `tested_with` in `resources/examples.yaml` from the `geobrix_run` records in the executed notebooks. Then run `gbx:sage:gen --write`.
 
 ## 3. Merge
 
@@ -59,3 +63,7 @@ The release owner runs this step.
 
 - Confirm the docs site deployed. Open `https://databrickslabs.github.io/geobrix/llms.txt` and check that it names the new release line.
 - Confirm `https://databrickslabs.github.io/geobrix/docs/versions` lists the new line.
+- Update the catalog listings from the regenerated reports.
+- Open the skills plugin pull request to the marketplace when `skills/geobrix` changed. After it merges, set `skills_plugin_published: true` in `resources/listings.yaml` and regenerate the reports.
+- Refresh the catalog entries that describe GeoBrix so they name the new release.
+- Review the GeoBrix area of the catalog for gaps.

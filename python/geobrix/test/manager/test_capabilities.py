@@ -22,6 +22,7 @@ SKILLS = {
     "geobrix-grids",
     "geobrix-tiles",
     "geobrix-formats",
+    "geobrix-vector",
     "geobrix-uc",
     "geobrix-lakeflow",
 }

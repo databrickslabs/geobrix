@@ -66,7 +66,7 @@ add_lint_path() {
         connectors/lakeflow/*) LAKEFLOW_PATHS+="${rel#connectors/lakeflow/}"$'\n' ;;
         # The manifest generator and the file it writes for the docs: linted from the package scope
         # (its settings), by a path relative to it.
-        scripts/manifest|scripts/manifest/*|docs/tests/python/api/generated_examples.py)
+        scripts/manifest|scripts/manifest/*|docs/tests/python/api/generated_examples.py|scripts/sage|scripts/sage/*)
             PKG_PATHS+="../../$rel"$'\n' ;;
         *)
             echo -e "${RED}--path: $raw is outside the lint scopes (python/geobrix, connectors/lakeflow)${NC}" >&2
@@ -112,7 +112,7 @@ setup_log_file "$LOG_PATH"
 
 # One in-container driver for both modes. Each scope (a project dir + the paths in it) is
 # linted from its own cwd, so isort/black/flake8 read THAT project's pyproject.toml:
-#   - python/geobrix      src test   (the package; unchanged)
+#   - python/geobrix      src test ../../scripts/sage   (the package and the catalog-listing tools under scripts/sage)
 #   - connectors/lakeflow sources    (the Lakeflow Connect connector; its own pyproject.toml)
 # Keep the default paths identical to the "Lint Python" step in .github/actions/python_build/action.yml.
 # --path replaces them: LINT_PKG_PATHS / LINT_LAKEFLOW_PATHS are newline-separated paths per scope.
@@ -172,7 +172,7 @@ run_lint_docker() {
     # Docker writes to the /root/geobrix bind mount preserve host file ownership.
     local pkg_paths="$PKG_PATHS" lakeflow_paths="$LAKEFLOW_PATHS"
     if [ "$SCOPED" = false ]; then
-        pkg_paths=$'src\ntest\n'
+        pkg_paths=$'src\ntest\n../../scripts/sage\n'
         lakeflow_paths=$'sources\n'
     else
         echo -e "${CYAN}Scoped to: $(printf '%s' "$pkg_paths$lakeflow_paths" | tr '\n' ' ')${NC}"

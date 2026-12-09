@@ -1,0 +1,249 @@
+# The text of the catalog listings that is written by hand: `scripts/sage/listings.py` reads it, with the capability
+# inventory (resources/capabilities.yaml), the example manifest (resources/examples.yaml) and the function manifest, to
+# write one report per listing (`gbx:sage:gen --out <dir>`). Everything else in a report comes from those files.
+#
+# Keep every statement true to the series README or the docs page it describes. Name no customer, count or date that the
+# repository does not hold.
+#
+# library / examples[<series id>]
+#   tagline        at most 90 characters, business outcome first
+#   what           what it does and the problem it solves, in plain sentences
+#   reuse          as-is, needs adaptation or pattern only
+#   reuse_note     one sentence on why
+#   business_user  can a business user run it without help: one sentence
+#   prerequisites  what a person needs before the first step
+#   tags           lowercase search words
+# guides[<guide id>]
+#   tagline        at most 90 characters, business outcome first
+#   products       Databricks products the guide covers (Buildpad slugs); the default is [spark]
+
+library:
+  title: "GeoBrix: raster, grid and vector tools for Databricks"
+  tagline: "Analyze rasters, grid cells and vector tiles on Databricks in SQL and Python"
+  what:
+    - >-
+      GeoBrix is a Databricks Labs library that adds raster handling, discrete global grids, vector tiles and spatial file
+      formats to Databricks. It adds to the built-in spatial types and ST and H3 functions and does not replace them.
+    - >-
+      Databricks has no built-in raster support. GeoBrix fills that gap with one set of named functions that runs from SQL,
+      Python, Unity Catalog SQL and Scala.
+  reuse: as-is
+  reuse_note: Install the environment wheel and call register once; no change to your code is needed between compute types.
+  business_user: No. A data engineer installs it, then analysts call the functions from SQL, a SQL warehouse or Genie.
+  prerequisites:
+    - A Databricks workspace on DBR 17.3, 18 or 19, or Serverless.
+    - The GeoBrix environment wheel for your runtime, staged in a Unity Catalog Volume.
+  tags: [geobrix, geospatial, raster, grids, vector-tiles, h3, bng, unity-catalog, genie]
+
+examples:
+  crop-yield:
+    tagline: "Turn weather, soil and satellite rasters into per-field features for crop yield models"
+    what:
+      - >-
+        A ten-notebook series that predicts corn yield in Iowa. It puts each weather, soil and vegetation dataset on H3
+        cells once, at the resolution that fits its pixel, and joins field cells to dataset cells on integer keys.
+      - >-
+        The result is a score per field, per attribute and per date, ready for a model. A Lakeflow bundle runs the same
+        flow as a job.
+    reuse: needs adaptation
+    reuse_note: The series is built for Iowa corn; the H3 pattern carries to other fields and datasets.
+    business_user: No. A data engineer imports and runs the notebooks, or deploys the bundle.
+    prerequisites:
+      - A Unity Catalog catalog and schema, and a Volume named `data`.
+      - GeoBrix 0.6.1 or newer.
+    tags: [crop-yield, agriculture, h3, raster, weather, soil, feature-engineering, lakeflow]
+  vapor-eyes:
+    tagline: "Find methane plumes from satellites and trace them to well pads and operators"
+    what:
+      - >-
+        A five-notebook series that takes one Permian Basin bounding box and works a satellite methane signal from a
+        wide-area screen down to a named operator's candidate well pads. It packages the result as a shareable PMTiles map.
+      - >-
+        The series also ships as a Lakeflow pipeline with an AI/BI dashboard, and a Databricks App, Genie Map, that lets
+        you explore the gold data on a map or by asking questions.
+    reuse: needs adaptation
+    reuse_note: The cascade fits other regions and operators once the data sources and the area are changed.
+    business_user: No. A data engineer runs the notebooks or the bundle. The dashboard and the app are for analysts.
+    prerequisites:
+      - A Unity Catalog catalog and schema, and a Volume named `data`.
+      - A NASA Earthdata token stored as the `earthdata_token` secret, for notebook 03.
+    tags: [methane, emissions, oil-and-gas, sentinel-5p, emit, pmtiles, lakeflow, dashboard, genie-map]
+  wireless-coverage:
+    tagline: "Build the LiDAR surface models that wireless coverage and antenna siting need"
+    what:
+      - >-
+        A notebook series that builds the elevation and surface data foundation for wireless coverage analysis from a USGS
+        3DEP LiDAR point cloud. It makes the canopy height, surface and bare-earth terrain models.
+      - >-
+        A companion notebook, H3 Rasterize, takes a ready-made 10 m elevation model through the raster to H3 pipeline
+        and stacks the bands in one GeoTIFF. A Lakeflow bundle runs the series as a pipeline.
+    reuse: needs adaptation
+    reuse_note: The series covers San Francisco; point it at another area of interest to reuse it.
+    business_user: No. A data engineer runs the notebooks or the bundle.
+    prerequisites:
+      - A Unity Catalog catalog and schema.
+    tags: [lidar, wireless, telecom, dsm, dtm, canopy-height, h3, point-cloud, lakeflow]
+  raster-genie:
+    tagline: "Let analysts ask Genie about satellite rasters in plain English, answered by SQL"
+    what:
+      - >-
+        A notebook series that lands master Cloud Optimized GeoTIFFs in FILE columns, queries them with the raster
+        functions in plain SQL, and then asks a Genie Agent the same questions in plain English.
+      - >-
+        The first notebook is a vertical slice on one event, the 2024 Smokehouse Creek fire in the Texas Panhandle. It
+        answers how much land burned, how severe it was and how many people live there.
+    reuse: needs adaptation
+    reuse_note: Swap the event, the rasters and the Genie instructions to ask about another place.
+    business_user: A business user can ask the Genie agent once an engineer has run the notebooks.
+    prerequisites:
+      - A Unity Catalog catalog and schema.
+      - A SQL warehouse for notebooks 05 and 06.
+      - The GeoBrix Unity Catalog functions installed.
+    tags: [genie, raster, sql-warehouse, file-column, sentinel-2, wildfire, unity-catalog-functions, lakeflow]
+  eo-series:
+    tagline: "Go from a STAC search to gridded satellite rasters on H3 cells in four notebooks"
+    what:
+      - >-
+        An end-to-end Earth observation series. It moves from a vector area of interest to STAC discovery, band download,
+        gridded H3 raster tables, and multi-band stacking and clipping.
+      - >-
+        It works on Sentinel-2 imagery over Ketchikan County in Alaska, and shows general use of RasterX.
+    reuse: needs adaptation
+    reuse_note: Change the area of interest and the collection to run it on other imagery.
+    business_user: No. A data engineer or scientist runs the notebooks.
+    prerequisites:
+      - A Unity Catalog catalog and schema, and a Volume named `data`.
+      - Internet access to the STAC source.
+    tags: [stac, sentinel-2, h3, raster, earth-observation, planetary-computer]
+  helios:
+    tagline: "Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection"
+    what:
+      - >-
+        A four-notebook series that takes one San Francisco bounding box and turns it into self-contained PMTiles archives,
+        one per data modality: building footprints, aerial imagery and terrain.
+      - >-
+        It scores candidate rooftops by sun exposure from slope, aspect and hillshade, then shards a layer into a
+        multi-archive mosaic for web-scale delivery.
+    reuse: needs adaptation
+    reuse_note: Change the bounding box to build the same maps elsewhere.
+    business_user: No. A data engineer runs the notebooks.
+    prerequisites:
+      - A Unity Catalog catalog and schema, and a Volume named `data`.
+      - Internet access to the data sources.
+    tags: [pmtiles, solar, terrain, hillshade, overture, naip, tiling, web-maps]
+  orthomosaic:
+    tagline: "Turn drone photos into a georeferenced orthomosaic and segmented objects"
+    what:
+      - >-
+        A series that takes drone imagery to a georeferenced RGB orthomosaic, a Cloud Optimized GeoTIFF and PMTiles, and
+        then to segmented object polygons.
+      - >-
+        Sparse structure from motion runs on Serverless on CPU. An optional dense pass and the GeoSAM segmentation step
+        run on the Serverless GPU AI Runtime.
+    reuse: needs adaptation
+    reuse_note: Replace the drone photos with your own survey.
+    business_user: No. A data scientist or engineer runs the notebooks.
+    prerequisites:
+      - A Unity Catalog catalog and schema.
+      - Serverless GPU access for the optional steps.
+    tags: [drone, orthomosaic, photogrammetry, sfm, geosam, segmentation, pmtiles, gpu]
+  xview:
+    tagline: "Clip aerial imagery to each labeled object and save the tiles to a Volume"
+    what:
+      - >-
+        A single notebook that loads high-resolution aerial GeoTIFFs from the xView Detection Challenge dataset into
+        Lakehouse tables, then clips each raster to the labeled objects in the GeoJSON labels.
+      - >-
+        The clipped tiles are written back to a Unity Catalog Volume as individual TIFs.
+    reuse: needs adaptation
+    reuse_note: Point it at your own imagery and labels; the xView download links are yours to supply.
+    business_user: No. A data engineer or scientist runs the notebook.
+    prerequisites:
+      - A Unity Catalog catalog and schema, and a Volume named `data`.
+      - Your own xView download links for the training images and the labels.
+    tags: [xview, aerial-imagery, clipping, object-detection, geotiff, geojson]
+  zarr-weather-features:
+    tagline: "Keep weather cubes in transactional Zarr stores and build features from them"
+    what:
+      - >-
+        A self-contained notebook that takes an ERA5-like weather cube, stored as Zarr, through a feature workflow. It
+        registers the cube in place as a Unity Catalog table and samples the hourly series at 100 sites.
+      - >-
+        It writes a derived wind speed back to the store as a new variable in one transaction, reads an earlier version,
+        and tags the version the training features need.
+    reuse: needs adaptation
+    reuse_note: Point it at your own Zarr store; the sample cube is generated, not downloaded.
+    business_user: No. A data engineer or scientist runs the notebook.
+    prerequisites:
+      - A Unity Catalog catalog and schema, and a Volume for the cube.
+      - The `zarr` extra of the GeoBrix environment wheel.
+    tags: [zarr, weather, era5, data-cube, time-series, features, versioning, unity-catalog]
+  uc-functions:
+    tagline: "Run GeoBrix raster, grid and vector functions from a SQL warehouse with ready queries"
+    what:
+      - >-
+        Ready-made queries for the GeoBrix Unity Catalog functions. Each file covers one category, and each query uses
+        small inputs and returns rows.
+      - >-
+        They show how SQL users, dashboards and Genie call GeoBrix functions without a notebook or a cluster library.
+    reuse: as-is
+    reuse_note: Copy a query and change the table and column names.
+    business_user: A SQL user can run the queries once someone has installed the functions with `gbx.uc.install`.
+    prerequisites:
+      - The GeoBrix Unity Catalog functions, installed once from a Serverless environment 6 or DBR 19 notebook.
+      - A SQL warehouse.
+    tags: [unity-catalog-functions, sql-warehouse, raster, grids, sql-examples, genie]
+
+guides:
+  geobrix-guide-get-started:
+    tagline: "Install GeoBrix on Databricks and pick the level that runs each function"
+  geobrix-guide-raster-tiles:
+    tagline: "Open, inspect and convert rasters of any size, including ones too big for memory"
+  geobrix-guide-raster-processing:
+    tagline: "Clip, resample, reproject, mosaic and filter rasters in SQL and Python"
+  geobrix-guide-spectral-indices-terrain:
+    tagline: "Measure vegetation, water and terrain from satellite and elevation rasters"
+  geobrix-guide-raster-statistics:
+    tagline: "Get raster statistics and zonal statistics for any set of polygons"
+  geobrix-guide-raster-vector-conversion:
+    tagline: "Move between rasters and vectors: rasterize, polygonize and contour"
+  geobrix-guide-rasters-onto-grids:
+    tagline: "Summarize rasters per cell on H3, BNG, Quadbin and custom grids"
+  geobrix-guide-imagery-data-sources:
+    tagline: "Find and download satellite imagery and open datasets from STAC and Earthdata"
+  geobrix-guide-zarr-data-cubes:
+    tagline: "Read, write and version Zarr data cubes as Unity Catalog tables"
+  geobrix-guide-geo-ai-rasters:
+    tagline: "Segment imagery with GeoSAM and build orthomosaics from drone photos"
+  geobrix-guide-advanced-raster-gdal:
+    tagline: "Run GDAL, rasterio and your own code on raster tiles across a cluster"
+    products: [spark]
+  geobrix-guide-bng:
+    tagline: "Index, fill and tessellate British National Grid cells in SQL and Python"
+  geobrix-guide-quadbin-custom-grids:
+    tagline: "Index data on Quadbin and custom grids, and extend the built-in H3 functions"
+  geobrix-guide-geometry-validity-cleaning:
+    tagline: "Find out why geometries are invalid, repair them and check polygon coverages"
+  geobrix-guide-crs-antimeridian:
+    tagline: "Transform coordinate systems, define custom ones and fix antimeridian crossings"
+  geobrix-guide-surfaces-subdivide-migration:
+    tagline: "Build elevation surfaces, subdivide big polygons and migrate legacy geometry"
+  geobrix-guide-vector-tiles-pmtiles:
+    tagline: "Publish vector data as Mapbox vector tiles and PMTiles archives"
+  geobrix-guide-raster-web-terrain-tiles:
+    tagline: "Serve rasters and elevation to web maps as XYZ, Terrain-RGB and Terrarium tiles"
+  geobrix-guide-raster-formats:
+    tagline: "Read and write GeoTIFF, COG, NetCDF and other raster files as Spark tables"
+  geobrix-guide-vector-formats:
+    tagline: "Read and write Shapefile, GeoPackage, File GDB and GeoJSON as Spark tables"
+  geobrix-guide-geoparquet-tables:
+    tagline: "Store and exchange geometry as GeoParquet and in Delta, Iceberg and Parquet tables"
+    products: [spark, delta-lake]
+  geobrix-guide-sql-warehouses-genie:
+    tagline: "Call GeoBrix from SQL warehouses, dashboards and Genie with Unity Catalog functions"
+    products: [unity-catalog, dbsql, genie]
+  geobrix-guide-lakeflow-pipelines:
+    tagline: "Ingest geospatial files with Lakeflow pipelines, the GeoBrix connector and Auto Loader"
+    products: [lakeflow, unity-catalog]
+  geobrix-guide-vizx-maps:
+    tagline: "Plot rasters, vectors, grids and point clouds on interactive maps in a notebook"

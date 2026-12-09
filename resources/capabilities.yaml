@@ -273,7 +273,7 @@ guides:
       - gbx_st_coverage*
     packages: [vectorx]
     tags: [geometry, validity, makevalid, cleaning, snap, simplify, topology, coverage, precision]
-    skill: geobrix
+    skill: geobrix-vector
 
   - id: geobrix-guide-crs-antimeridian
     title: "Coordinate reference systems, custom CRS and the antimeridian"
@@ -293,7 +293,7 @@ guides:
       - gbx_st_wrapx
       - gbx_st_split
     tags: [crs, srid, epsg, projection, transform, antimeridian, longitude, wrap, split, custom-crs]
-    skill: geobrix
+    skill: geobrix-vector
 
   - id: geobrix-guide-surfaces-subdivide-migration
     title: "Surfaces, subdividing large geometries and legacy geometry migration"
@@ -311,7 +311,7 @@ guides:
       - gbx_st_subdivide
       - gbx_st_legacyaswkb
     tags: [tin, triangulation, elevation, interpolation, subdivide, legacy, mosaic, migration, wkb]
-    skill: geobrix
+    skill: geobrix-vector
 
   - id: geobrix-guide-vector-tiles-pmtiles
     title: "Vector tiles, PMTiles and tile tables"

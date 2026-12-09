@@ -54,18 +54,26 @@ INTERNAL_PACKAGES: Tuple[str, ...] = (
     "manifest",
     "bench",
 )
-# The skills of the GeoBrix plugin: the entry skill and the six capability skills.
+# The skills of the GeoBrix plugin: the entry skill and the seven capability skills.
 SKILLS: Tuple[str, ...] = (
     "geobrix",
     "geobrix-raster",
     "geobrix-grids",
     "geobrix-tiles",
     "geobrix-formats",
+    "geobrix-vector",
     "geobrix-uc",
     "geobrix-lakeflow",
 )
 # Docs pages under these folders must belong to exactly one guide.
-REQUIRED_DOC_DIRS: Tuple[str, ...] = ("api", "readers", "writers", "ingestion", "formats", "models")
+REQUIRED_DOC_DIRS: Tuple[str, ...] = (
+    "api",
+    "readers",
+    "writers",
+    "ingestion",
+    "formats",
+    "models",
+)
 
 
 class CapabilitiesError(ValueError):
@@ -152,10 +160,14 @@ def _owners(rows: List[Tuple[str, bool]]) -> List[str]:
 
 def _package_dirs() -> List[str]:
     """The non-underscore package directories under the library source root."""
-    return sorted(p.name for p in SRC_ROOT.iterdir() if p.is_dir() and not p.name.startswith("_"))
+    return sorted(
+        p.name for p in SRC_ROOT.iterdir() if p.is_dir() and not p.name.startswith("_")
+    )
 
 
-def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) -> Tuple[Tuple[Guide, ...], List[str]]:
+def resolve(  # noqa: C901 - one pass per kind of finding, each reading the same rows
+    raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None
+) -> Tuple[Tuple[Guide, ...], List[str]]:
     """Resolve the selectors against the manifest; return (guides, findings)."""
     findings: List[str] = []
     rows = raw.get("guides") or []
@@ -169,13 +181,19 @@ def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) 
         names, globs, fams = sel[g["id"]]
         for n in names:
             if n not in man.functions:
-                findings.append(f"{g['id']}: function {n} is not in the manifest; fix {INVENTORY}")
+                findings.append(
+                    f"{g['id']}: function {n} is not in the manifest; fix {INVENTORY}"
+                )
         for pat in globs:
             if not fnmatch.filter(fn_names, pat):
-                findings.append(f"{g['id']}: pattern {pat} matches no function; fix {INVENTORY}")
+                findings.append(
+                    f"{g['id']}: pattern {pat} matches no function; fix {INVENTORY}"
+                )
         for fam in fams:
             if fam not in families:
-                findings.append(f"{g['id']}: family {fam} is not in the manifest; fix {INVENTORY}")
+                findings.append(
+                    f"{g['id']}: family {fam} is not in the manifest; fix {INVENTORY}"
+                )
 
     # Most specific selector wins: exact name, then glob, then family.
     funcs: Dict[str, List[str]] = {g["id"]: [] for g in rows}
@@ -183,12 +201,19 @@ def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) 
         fam = man.functions[n].family
         tiers = (
             _owners([(g["id"], n in sel[g["id"]][0]) for g in rows]),
-            _owners([(g["id"], any(fnmatch.fnmatchcase(n, p) for p in sel[g["id"]][1])) for g in rows]),
+            _owners(
+                [
+                    (g["id"], any(fnmatch.fnmatchcase(n, p) for p in sel[g["id"]][1]))
+                    for g in rows
+                ]
+            ),
             _owners([(g["id"], fam in sel[g["id"]][2]) for g in rows]),
         )
         owners = next((t for t in tiers if t), [])
         if not owners:
-            findings.append(f"function {n} (family {fam}) is in no guide; add it to a guide's functions in {INVENTORY}")
+            findings.append(
+                f"function {n} (family {fam}) is in no guide; add it to a guide's functions in {INVENTORY}"
+            )
             continue
         if len(owners) > 1:
             findings.append(
@@ -202,13 +227,19 @@ def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) 
         for ds in g.get("datasources") or []:
             claimed.setdefault(ds, []).append(g["id"])
             if ds not in py_ds:
-                findings.append(f"{g['id']}: data source {ds} is not a python data source in the manifest; fix {INVENTORY}")
+                findings.append(
+                    f"{g['id']}: data source {ds} is not a python data source in the manifest; fix {INVENTORY}"
+                )
     for ds in py_ds:
         owners = claimed.get(ds, [])
         if not owners:
-            findings.append(f"data source {ds} is in no guide; add it to a guide's datasources in {INVENTORY}")
+            findings.append(
+                f"data source {ds} is in no guide; add it to a guide's datasources in {INVENTORY}"
+            )
         elif len(owners) > 1:
-            findings.append(f"data source {ds} is in more than one guide ({', '.join(owners)}); keep one in {INVENTORY}")
+            findings.append(
+                f"data source {ds} is in more than one guide ({', '.join(owners)}); keep one in {INVENTORY}"
+            )
 
     # Packages: the fixed public list, each in exactly one guide.
     pkg_owners: Dict[str, List[str]] = {}
@@ -216,13 +247,19 @@ def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) 
         for p in g.get("packages") or []:
             pkg_owners.setdefault(p, []).append(g["id"])
             if p not in PACKAGES:
-                findings.append(f"{g['id']}: package {p} is not in the public package list; fix {INVENTORY}")
+                findings.append(
+                    f"{g['id']}: package {p} is not in the public package list; fix {INVENTORY}"
+                )
     for p in PACKAGES:
         owners = pkg_owners.get(p, [])
         if not owners:
-            findings.append(f"package {p} is in no guide; add it to a guide's packages in {INVENTORY}")
+            findings.append(
+                f"package {p} is in no guide; add it to a guide's packages in {INVENTORY}"
+            )
         elif len(owners) > 1:
-            findings.append(f"package {p} is in more than one guide ({', '.join(owners)}); keep one in {INVENTORY}")
+            findings.append(
+                f"package {p} is in more than one guide ({', '.join(owners)}); keep one in {INVENTORY}"
+            )
 
     # A package directory nobody classified: a new public package must be named, an internal one listed.
     for d in _package_dirs() if package_dirs is None else package_dirs:
@@ -233,14 +270,18 @@ def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) 
             )
     for d in INTERNAL_PACKAGES:
         if d in PACKAGES:
-            findings.append(f"package {d} is listed as both public and internal in scripts/sage/capabilities.py")
+            findings.append(
+                f"package {d} is listed as both public and internal in scripts/sage/capabilities.py"
+            )
 
     # Docs: every named page exists; a page is a guide's primary page once; required folders are fully covered.
     doc_owners: Dict[str, List[str]] = {}
     for g in rows:
         for page in list(g.get("docs") or []) + list(g.get("also_docs") or []):
             if not _page_exists(page):
-                findings.append(f"{g['id']}: docs page {page} does not exist under docs/docs; fix {INVENTORY}")
+                findings.append(
+                    f"{g['id']}: docs page {page} does not exist under docs/docs; fix {INVENTORY}"
+                )
         for page in g.get("docs") or []:
             doc_owners.setdefault(page, []).append(g["id"])
     for page, owners in sorted(doc_owners.items()):
@@ -250,7 +291,9 @@ def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) 
             )
     for page in _doc_pages():
         if page not in doc_owners:
-            findings.append(f"docs page {page} is in no guide's docs; add it to one guide in {INVENTORY}")
+            findings.append(
+                f"docs page {page} is in no guide's docs; add it to one guide in {INVENTORY}"
+            )
 
     # Guide shape: id, text, skill, at least one docs page.
     ids = [g.get("id") for g in rows]
@@ -262,7 +305,9 @@ def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) 
             if not g.get(key):
                 findings.append(f"{gid}: missing {key} in {INVENTORY}")
         if g.get("skill") and g["skill"] not in SKILLS:
-            findings.append(f"{gid}: skill {g['skill']} is not one of {', '.join(SKILLS)}")
+            findings.append(
+                f"{gid}: skill {g['skill']} is not one of {', '.join(SKILLS)}"
+            )
         if not (g.get("docs") or g.get("also_docs")):
             findings.append(f"{gid}: names no docs page in {INVENTORY}")
         tags = g.get("tags") or []
@@ -302,5 +347,7 @@ def load(man=None, raw: Optional[Dict[str, Any]] = None) -> Capabilities:
         man = manifest.load()
     guides, findings = resolve(raw if raw is not None else read_raw(), man)
     if findings:
-        raise CapabilitiesError(f"{INVENTORY} does not cover GeoBrix:\n- " + "\n- ".join(findings))
+        raise CapabilitiesError(
+            f"{INVENTORY} does not cover GeoBrix:\n- " + "\n- ".join(findings)
+        )
     return Capabilities(guides=guides)

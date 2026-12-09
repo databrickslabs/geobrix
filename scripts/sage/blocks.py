@@ -75,7 +75,9 @@ def load_examples(path: Optional[Path] = None) -> List[Series]:
     return out
 
 
-def credit(usage: scan.Usage, caps: capabilities.Capabilities) -> List[Tuple[capabilities.Guide, int]]:
+def credit(
+    usage: scan.Usage, caps: capabilities.Capabilities
+) -> List[Tuple[capabilities.Guide, int]]:
     """The guides a series touches, each with the number of things it uses from that guide.
 
     A function credits the guide that owns it, a format the guide that owns the data source, and a Python helper that is
@@ -97,7 +99,9 @@ def credit(usage: scan.Usage, caps: capabilities.Capabilities) -> List[Tuple[cap
     for call in usage.helpers:
         pkg = call.split(".")[0]
         add(next((g for g in caps.guides if pkg in g.packages), None))
-    return sorted(((by_id[i], n) for i, n in counts.items()), key=lambda gn: (-gn[1], gn[0].id))
+    return sorted(
+        ((by_id[i], n) for i, n in counts.items()), key=lambda gn: (-gn[1], gn[0].id)
+    )
 
 
 def _doc_link(page: str, flavor: str) -> str:
@@ -128,7 +132,10 @@ def render(
     """The block text for one series. `flavor` is "readme" (absolute links) or "mdx" (relative doc links)."""
     out: List[str] = ["## What this shows", ""]
     if parent is not None:
-        out += [f"This example is part of the [{parent.title}]({_doc_link(parent.docs_page, flavor)}) example.", ""]
+        out += [
+            f"This example is part of the [{parent.title}]({_doc_link(parent.docs_page, flavor)}) example.",
+            "",
+        ]
 
     out += ["### Capabilities", ""]
     credited = credit(usage, caps)
@@ -141,10 +148,17 @@ def render(
             n_proc = len(usage.procedures) if "uc" in guide.packages else 0
             parts = [
                 _plural(k, noun)
-                for k, noun in ((n_fn, "function"), (n_proc, "procedure"), (n_fmt, "format"), (n_help, "Python helper"))
+                for k, noun in (
+                    (n_fn, "function"),
+                    (n_proc, "procedure"),
+                    (n_fmt, "format"),
+                    (n_help, "Python helper"),
+                )
                 if k
             ]
-            out.append(f"- [{guide.title}]({_doc_link(page, flavor)}): {', '.join(parts)}.")
+            out.append(
+                f"- [{guide.title}]({_doc_link(page, flavor)}): {', '.join(parts)}."
+            )
     else:
         out.append("No GeoBrix capability is called in the code of this example.")
     out.append("")
@@ -171,7 +185,8 @@ def render(
         pages = _datasource_pages()
         out.append(
             ", ".join(
-                f"[`{f}`]({_doc_link(pages[f], flavor)})" if f in pages else f"`{f}`" for f in usage.formats
+                f"[`{f}`]({_doc_link(pages[f], flavor)})" if f in pages else f"`{f}`"
+                for f in usage.formats
             )
         )
     else:
@@ -222,7 +237,9 @@ def _place(text: str, flavor: str, body: str) -> Tuple[str, str]:
     j = text.find(end, i + len(begin)) if i >= 0 else -1
     if i >= 0 and j >= 0:
         old = text[i : j + len(end)]
-        return text[:i] + block + text[j + len(end) :], ("current" if old == block else "stale")
+        return text[:i] + block + text[j + len(end) :], (
+            "current" if old == block else "stale"
+        )
     at = _first_section(text)
     head = text[:at].rstrip("\n") + "\n\n" if text[:at].strip() else ""
     tail = text[at:]
@@ -247,9 +264,13 @@ def apply(
     by_id = {s.id: s for s in examples}
     findings: List[str] = []
     for s in examples:
-        usage = scan.scan_series(repo / s.path, offered=[repo / s.path / p for p in s.agent_text])
+        usage = scan.scan_series(
+            repo / s.path, offered=[repo / s.path / p for p in s.agent_text]
+        )
         for name in usage.unknown:
-            findings.append(f"{s.path}: the code calls {name}, which is not in the manifest; fix the notebook")
+            findings.append(
+                f"{s.path}: the code calls {name}, which is not in the manifest; fix the notebook"
+            )
         parent = by_id.get(s.part_of) if s.part_of else None
         targets = (
             (repo / s.path / "README.md", "readme"),
@@ -261,7 +282,11 @@ def apply(
             new, state = _place(text, flavor, body)
             rel = path.relative_to(repo).as_posix()
             if state != "current" and not write:
-                what = "has no What this shows block" if state == "missing" else "What this shows block is out of date"
+                what = (
+                    "has no What this shows block"
+                    if state == "missing"
+                    else "What this shows block is out of date"
+                )
                 findings.append(f"{rel}: {what}; run {COMMAND}")
             if write and new != text:
                 path.write_text(new)

@@ -91,7 +91,14 @@ def _manifest():
             modules.add(tuple(fn.python.module.split(".")))
     formats = frozenset(d.name for d in man.datasources)
     prefixes = frozenset(n.split("_")[1] for n in man.functions)
-    return frozenset(man.functions), by_python, modules, formats, frozenset(procedures.RECIPES), prefixes
+    return (
+        frozenset(man.functions),
+        by_python,
+        modules,
+        formats,
+        frozenset(procedures.RECIPES),
+        prefixes,
+    )
 
 
 class _Found:
@@ -113,7 +120,11 @@ class _Found:
                 self.functions.add(n)
             elif n in procs:
                 self.procedures.add(n)
-            elif not n.endswith("_") and n.split("_")[1:2] and n.split("_")[1] in prefixes:
+            elif (
+                not n.endswith("_")
+                and n.split("_")[1:2]
+                and n.split("_")[1] in prefixes
+            ):
                 self.unknown.add(n)
         for f in _FORMAT_NAME.findall(text):
             if f in formats:
@@ -121,7 +132,11 @@ class _Found:
 
     def python_ref(self, parts: List[str]) -> None:
         """A dotted reference under databricks.labs.gbx, e.g. ['rasterx', 'functions', 'rst_clip']."""
-        if not parts or parts[0] not in PACKAGES or any(p.startswith("_") for p in parts):
+        if (
+            not parts
+            or parts[0] not in PACKAGES
+            or any(p.startswith("_") for p in parts)
+        ):
             return  # not GeoBrix, or a private name (`vizx._basemap._add`) that is not part of the public API
         _, by_python, modules, _, _, _ = _manifest()
         best: Tuple[str, ...] = (parts[0],)
@@ -170,9 +185,15 @@ def _dotted(node: ast.AST) -> Optional[List[str]]:
 def _docstring_nodes(tree: ast.AST) -> Set[int]:
     ids: Set[int] = set()
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(
+            node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
             body = getattr(node, "body", [])
-            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+            ):
                 if isinstance(body[0].value.value, str):
                     ids.add(id(body[0].value))
     return ids
@@ -223,7 +244,9 @@ def _scan_python(tree: ast.AST, aliases: Dict[str, str], found: _Found) -> None:
             for i, v in enumerate(vals):
                 if isinstance(v, ast.Constant) and isinstance(v.value, str):
                     text = v.value
-                    if i + 1 < len(vals) and isinstance(vals[i + 1], ast.FormattedValue):
+                    if i + 1 < len(vals) and isinstance(
+                        vals[i + 1], ast.FormattedValue
+                    ):
                         text = re.sub(r"[A-Za-z0-9_]+$", "", text)
                     if i > 0 and isinstance(vals[i - 1], ast.FormattedValue):
                         text = re.sub(r"^[A-Za-z0-9_]+", "", text)
@@ -250,11 +273,29 @@ def _cell_kind(source: str) -> Tuple[str, str]:
         magic = first.split()[0] if first.split() else ""
         if magic in ("%sql", "%%sql"):
             return "sql", "\n".join(lines[1:])
-        if magic in ("%md", "%%md", "%%markdown", "%scala", "%%scala", "%r", "%%r", "%sh", "%%sh", "%%bash"):
+        if magic in (
+            "%md",
+            "%%md",
+            "%%markdown",
+            "%scala",
+            "%%scala",
+            "%r",
+            "%%r",
+            "%sh",
+            "%%sh",
+            "%%bash",
+        ):
             return "skip", ""
         if magic in ("%python", "%%python"):
             lines = lines[1:]
-    kept = ["" if ln.lstrip().startswith(("%", "!")) and not ln.startswith((" ", "\t")) else ln for ln in lines]
+    kept = [
+        (
+            ""
+            if ln.lstrip().startswith(("%", "!")) and not ln.startswith((" ", "\t"))
+            else ln
+        )
+        for ln in lines
+    ]
     return "python", "\n".join(kept)
 
 
@@ -276,7 +317,9 @@ def _notebook_units(path: Path) -> Iterator[Tuple[str, str]]:
             yield kind, text
 
 
-def _units(path: Path, offered: Set[Path] = frozenset()) -> Iterator[Tuple[str, str, bool]]:
+def _units(
+    path: Path, offered: Set[Path] = frozenset()
+) -> Iterator[Tuple[str, str, bool]]:
     """(kind, text, is_offered) for every code cell, SQL file and Python file under `path`."""
     for f in _files(path):
         is_offered = f.resolve() in offered
@@ -335,5 +378,17 @@ def scan_series(path: Path, offered: Iterable[Path] = ()) -> Usage:
 
 def merge(usages: Iterable[Usage]) -> Usage:
     """The union of several scans."""
-    fields = ("functions", "python_calls", "helpers", "offered", "procedures", "formats", "packages", "unknown")
-    return Usage(**{f: tuple(sorted({x for u in usages for x in getattr(u, f)})) for f in fields})
+    usages = list(usages)  # a generator would be spent by the first field
+    fields = (
+        "functions",
+        "python_calls",
+        "helpers",
+        "offered",
+        "procedures",
+        "formats",
+        "packages",
+        "unknown",
+    )
+    return Usage(
+        **{f: tuple(sorted({x for u in usages for x in getattr(u, f)})) for f in fields}
+    )

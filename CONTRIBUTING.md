@@ -9,3 +9,7 @@ GeoBrix is built to run on Databricks. The local loop below supports building it
 - **Host virtual environment.** An editable install of `python/geobrix` is the fast inner loop. It has no env-wheel `osgeo`, so the functions that run only on the GDAL spec engine are not registered there, and their tests skip. To list them, read `python/geobrix/src/databricks/labs/gbx/manifest/functions.json` for rows that have a `gdal` block and an engine-only `L3` level (`levels.engine_only` in `manager/levels.py`). The engine runs only when `engine.run.unavailable_reason()` returns `None`: `osgeo` is rasterio's GDAL, at the pin in the manifest.
 - **Where to run them.** Use the dev container (`gbx:docker:start`), or run on Databricks with the env wheel. The container image (`scripts/docker/Dockerfile.gbxnative`) carries the env6 wheel's native payload, the same bytes Databricks runs.
 - **CI.** The lightweight test shards also run on that payload (the `light-payload` job in `.github/workflows/build_main.yml`).
+
+## Releases
+
+The release checklist is in [RELEASING.md](RELEASING.md).

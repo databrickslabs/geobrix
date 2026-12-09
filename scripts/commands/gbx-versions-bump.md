@@ -41,7 +41,8 @@ gbx:versions:bump --from 0.5.0 --to 0.5.1
    - `docs/package.json` `"version"` (the Docusaurus site).
 2. **Artifact filenames** — repo-wide `geobrix-<VER>-py3-none-any.whl` and `geobrix-<VER>-jar-with-dependencies.jar` (docs install examples, JAR-path-pinned conftests/parity tests, notebook `%pip` cells). These break at runtime if stale.
 3. **Version banners** — `Current version: <VER>` in `docs/docs/release-notes.mdx`, `Current version **<VER>**` in `CLAUDE.md`.
-4. **Diagram pills** — the `v<VER>` pill string in the `resources/images/generators/*.py` sources and the committed `.svg` bytes.
+4. **Agent-facing release line**, at a minor bump only (`0.6.x` to `0.7.x`): the `Current` row of the `AGENTS.md` version table, the `Current release` line of the README Versions block, and the `These docs describe GeoBrix` line of `docs/docs/intro.mdx`. A patch bump leaves them as they are. The command then lists two steps by hand: add a row for the old line to the `AGENTS.md` table and the new line to `docs/docs/versions.mdx`, and run `gbx:manifest:gen --write`, which rewrites `docs/static/llms*.txt` from `__version__`. See `RELEASING.md`.
+5. **Diagram pills** — the `v<VER>` pill string in the `resources/images/generators/*.py` sources and the committed `.svg` bytes.
 
 ## What it will NOT touch (reported for you to judge)
 
@@ -59,9 +60,11 @@ gbx:versions:bump --from 0.5.0 --to 0.5.1
 
 ## Release flow (after the bump PR merges to `main`)
 
+The full checklist is `RELEASING.md`.
+
 ```bash
 git tag v<NEW> <merge-sha> && git push origin v<NEW>  # a plain tag on the main merge commit, as for v0.5.x
-gh release create v<NEW> --latest --title "GeoBrix v<NEW> (Beta)" --notes "..."
+gh release create v<NEW> --draft --title "GeoBrix v<NEW>" --notes "..."  # publish it last
 gh workflow run "package geobrix artifacts" -f ref=v<NEW> -f attach_to_tag=v<NEW>
 ```
 

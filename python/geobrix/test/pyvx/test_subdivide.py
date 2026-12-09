@@ -956,3 +956,25 @@ def test_m_polygons_lose_m_when_split():
     assert shapely.has_m(
         S.subdivide(g, 100)[0]
     )  # under the limit it comes back as it is
+
+
+def test_input_vertices_counts_only_the_input_vertices_a_part_holds():
+    """The lookup counts a part's vertices that are input vertices of its own unit: cut vertices, another unit's
+    vertices, keys past the last stored key and an empty key set all count nothing."""
+    square = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+    keys = np.unique(S._vertex_keys(np.array([0]), np.array([square]))[0])
+    half = shapely.clip_by_rect(
+        square, 0, 0, 5, 10
+    )  # (0 0), (5 0), (5 10), (0 10): two input, two cut vertices
+    far = Polygon(
+        [(1e9, 1e9), (1e9 + 1, 1e9), (1e9, 1e9 + 1)]
+    )  # keys past every stored key: the clipped slot
+    got = S._input_vertices(np.array([half, square, far]), np.array([0, 0, 0]), keys)
+    assert got.tolist() == [3.0, 5.0, 0.0]  # a closed ring repeats its first vertex
+    other = S._input_vertices(
+        np.array([square]), np.array([1]), keys
+    )  # same XY, another unit
+    assert other.tolist() == [0.0]
+    assert S._input_vertices(np.array([square]), np.array([0]), keys[:0]).tolist() == [
+        0.0
+    ]

@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import pytest
 import shapely
@@ -203,3 +205,175 @@ def test_valid_but_wrong_clip_is_recomputed(monkeypatch):
 
     monkeypatch.setattr(S, "clip_by_rect", fake_clip)
     _check(g, S.subdivide(g, 64), 64)
+
+
+def _staircase(steps):
+    return LineString([p for k in range(steps) for p in [(k, k), (k + 1, k)]])
+
+
+def _square_wave(teeth):
+    pts = [
+        p
+        for i in range(teeth)
+        for p in [(2 * i, 0), (2 * i, 10), (2 * i + 1, 10), (2 * i + 1, 0)]
+    ]
+    return LineString(pts + [(2 * teeth, 0)])
+
+
+def _zigzag_y(
+    n,
+):  # every segment crosses y = 0; the vertices sit on the box's top and bottom edges
+    return LineString([(i, 1000 * (-1) ** i) for i in range(n)])
+
+
+def _zigzag_x(n):
+    return LineString([(1000 * (-1) ** i, i) for i in range(n)])
+
+
+def _sawtooth(n):  # a polygon whose top edge zigzags between y = 0 and y = 1000
+    top = [(i, 1000 if i % 2 else 0) for i in range(n - 2, -1, -1)]
+    return Polygon([(0, -10), (n - 2, -10)] + top)
+
+
+def _parts_array(parts):
+    arr = np.empty(len(parts), dtype=object)
+    arr[:] = parts
+    return arr
+
+
+def _line_overlap(parts):
+    arr = _parts_array(parts)
+    left, right = shapely.STRtree(arr).query(arr, predicate="intersects")
+    return sum(
+        shapely.intersection(arr[i], arr[j]).length
+        for i, j in zip(left, right)
+        if i < j
+    )
+
+
+@pytest.mark.parametrize(
+    "line,mv",
+    [
+        (_staircase(300), 20),
+        (_square_wave(2), 5),
+        (_square_wave(500), 50),
+        (_square_wave(500), 5),
+    ],
+    ids=["staircase", "wave-5-vertices", "wave-500-teeth", "wave-500-teeth-limit-5"],
+)
+def test_line_on_the_cut_belongs_to_one_part(line, mv):
+    parts = S.subdivide(line, mv)
+    assert len(parts) > 1
+    assert all(shapely.get_num_coordinates(p) <= mv for p in parts)
+    assert sum(p.length for p in parts) == pytest.approx(line.length, rel=1e-9)
+    assert _line_overlap(parts) == pytest.approx(0.0, abs=1e-9)
+    assert shapely.union_all(parts).symmetric_difference(line).length == pytest.approx(
+        0.0, abs=1e-9
+    )
+
+
+@pytest.mark.parametrize(
+    "geom,mv",
+    [
+        (_zigzag_y(500), 50),
+        (_zigzag_y(2000), 50),
+        (_zigzag_y(5000), 50),
+        (_zigzag_x(20_000), 50),
+        (_sawtooth(4000), 64),
+    ],
+    ids=["zigzag-500", "zigzag-2000", "zigzag-5000", "x-zigzag-20000", "sawtooth-4000"],
+)
+def test_cuts_that_separate_nothing_stay_bounded(geom, mv):
+    n = shapely.get_num_coordinates(geom)
+    t0 = time.perf_counter()
+    parts = S.subdivide(geom, mv)
+    assert time.perf_counter() - t0 < 5.0
+    assert len(parts) <= 4 * -(-n // mv) + 8
+    # a part the guard gave up on is emitted over the limit; there are few of them
+    assert sum(shapely.get_num_coordinates(p) > mv for p in parts) <= 2
+    if geom.geom_type == "Polygon":
+        assert shapely.union_all(parts).symmetric_difference(
+            geom
+        ).area == pytest.approx(0.0, abs=1e-6 * geom.area)
+    else:
+        assert sum(p.length for p in parts) == pytest.approx(geom.length, rel=1e-9)
+
+
+def test_part_cap_formula():
+    assert S.part_cap(2000, 50) == S.PART_CAP_FLOOR + S.PART_CAP_FACTOR * 40
+    assert S.part_cap(1, 256) == S.PART_CAP_FLOOR + S.PART_CAP_FACTOR
+    assert list(S.part_cap([300, 3000], 100)) == [64 + 16 * 3, 64 + 16 * 30]
+
+
+def test_part_cap_keeps_a_row_bounded(monkeypatch):
+    """A row at its cap emits its pending parts as they are: fewer, larger parts, nothing lost."""
+    g = _circle(4000)
+    monkeypatch.setattr(S, "PART_CAP_FLOOR", 0)
+    monkeypatch.setattr(S, "PART_CAP_FACTOR", 1)
+    parts = S.subdivide(
+        g, 50
+    )  # about 80 parts would be enough; the cap is 80 and a level may overshoot
+    assert len(parts) <= 2 * 80
+    assert shapely.union_all(parts).symmetric_difference(g).area == pytest.approx(
+        0.0, abs=1e-6 * g.area
+    )
+
+
+def test_part_stalled_on_every_attempt_is_emitted_as_is(monkeypatch):
+    """When no axis and no pivot shrinks a part, it comes out whole (over the limit) instead of looping."""
+    attempts = []
+
+    def stalled(parts, dim, sb, split_x, mv, gs, lower=False):
+        attempts.append((bool(split_x[0]), lower))
+        return (
+            np.empty(0, dtype=object),
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+            np.ones(len(parts), dtype=bool),
+        )
+
+    monkeypatch.setattr(S, "_trial", stalled)
+    g = _circle(500)
+    parts = S.subdivide(g, 32)
+    assert [p.wkb for p in parts] == [g.wkb]
+    assert (
+        len(attempts) == 4
+    )  # the chosen axis, the other axis, then both again at the lower middle vertex
+
+
+def test_z_is_kept_on_every_part():
+    """GEOS keeps Z through the rectangle clip, the exact intersection and the grid snap (new vertices interpolate)."""
+    t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+    pz = Polygon(np.c_[100 * np.cos(t), 100 * np.sin(t), np.arange(400.0)])
+    for parts in (S.subdivide(pz, 32), S.subdivide(pz, 32, grid_size=0.01)):
+        assert len(parts) > 1 and all(p.has_z for p in parts)
+    z = np.concatenate(
+        [shapely.get_coordinates(p, include_z=True)[:, 2] for p in S.subdivide(pz, 32)]
+    )
+    assert np.isin(np.arange(400.0), z).all()  # every input vertex's Z survives
+    zline = LineString(
+        [
+            (x, y, i)
+            for i in range(6)
+            for x, y in [(2 * i, 0), (2 * i, 10), (2 * i + 1, 10), (2 * i + 1, 0)]
+        ]
+    )
+    assert all(
+        p.has_z for p in S.subdivide(zline, 8)
+    )  # the on-the-cut (exact intersection) path as well
+
+
+def test_grid_size_union_with_cuts_through_edges():
+    """Oblique edges are cut at new vertices; the union of the snapped parts is the snapped input."""
+    diamond = shapely.segmentize(
+        Polygon([(0, 500), (500, 0), (1000, 500), (500, 1000)]), 3.3
+    )
+    gs = 0.5
+    parts = S.subdivide(diamond, 16, grid_size=gs)
+    assert len(parts) > 10
+    snapped = shapely.set_precision(diamond, gs, mode="valid_output")
+    u = shapely.union_all(parts)
+    assert u.symmetric_difference(snapped).area <= gs * diamond.length
+    for p in parts:
+        xy = shapely.get_coordinates(p)
+        assert np.allclose(np.round(xy / gs) * gs, xy, atol=1e-9)

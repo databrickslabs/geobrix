@@ -474,12 +474,12 @@ H3 fill with the product function `h3_polyfillash3`. Six rounds each. The figure
 
 | H3 resolution | Cells | Whole boundary | Parts, with the subdivision | Parts over whole | Subdivision alone |
 |---|---|---|---|---|---|
-| 5 | 37,165 | 3.18 s | 1.41 s | 0.44 | 0.70 s |
-| 6 | 260,131 | 15.71 s | 1.73 s | 0.11 | 0.71 s |
+| 5 | 37,165 | 3.20 s | 1.48 s | 0.46 | 0.81 s |
+| 6 | 260,131 | 15.73 s | 1.86 s | 0.12 | 0.77 s |
 
-The whole-boundary time grew with the cell count. The time with the parts grew less. The subdivision cost 0.7 s in both. That was 49 percent of the subdivided form at resolution 5 and 41 percent at resolution 6.
+The whole-boundary time grew with the cell count. The time with the parts grew less. The subdivision cost 0.8 s in both. That was 54 percent of the subdivided form at resolution 5 and 41 percent at resolution 6.
 
-Raster clip, with `gbx_rst_clip(tile, geom, false)` and `gbx_rst_stats_partial`, over a Float32 raster that covers the boundary. The raster was cut into 512-pixel tiles once. The tiles were joined to the zone by bounding box, as the [subdivide page](./subdivide-geometries#zonal) shows. The whole boundary clipped every tile its bounding box touches, with 68,193 vertices. The parts clipped only the tiles each part's own bounding box touches. The pixel counts and sums of the two forms were equal. Three rounds each, the figures are the median of the last two.
+The raster clip figures below were measured on 2026-12-09 with an earlier build, where the subdivision took about 0.1 s less. That is small next to the clip times. Raster clip, with `gbx_rst_clip(tile, geom, false)` and `gbx_rst_stats_partial`, over a Float32 raster that covers the boundary. The raster was cut into 512-pixel tiles once. The tiles were joined to the zone by bounding box, as the [subdivide page](./subdivide-geometries#zonal) shows. The whole boundary clipped every tile its bounding box touches, with 68,193 vertices. The parts clipped only the tiles each part's own bounding box touches. The pixel counts and sums of the two forms were equal. Three rounds each, the figures are the median of the last two.
 
 | Raster | Tiles | Pixels in the clip | Whole boundary | 512 parts | Parts over whole |
 |---|---|---|---|---|---|
@@ -497,7 +497,7 @@ The same clip with the raster held as one tile was much slower with the parts. I
 
 In one process on a developer machine, the 512 clips took 0.75 s on the coarse raster, against 0.15 s for the whole boundary. On the fine raster they took 1.64 s against 0.86 s.
 
-An earlier run of the H3 pair at resolution 5 gave a ratio of 0.46. In that run the first three rounds of the subdivision alone took 0.9 to 1.04 s, against 0.7 s in the later rounds.
+At resolution 5, the subdivision alone took 1.05 to 1.11 s in the first three rounds. The later rounds took 0.8 s.
 
 ### Grouped-aggregate UDFs
 

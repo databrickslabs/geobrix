@@ -162,9 +162,15 @@ Union the parts of a key to get the geometry back. The union covers the same are
 
 Rectangle cuts cannot settle every shape. A star whose many spokes meet at one hub is an example. So is a ring of radial spikes, a line that retraces itself, or a very small `max_vertices` on a very jagged outline. Each cut of such a shape crosses many edges, so the parts keep most of their vertices.
 
-GeoBrix bounds the work for each row. The parts of a row hold at most `2 + 64 / max_vertices` times the input's vertices in all, plus 4,096. That total never passes 1,000,000, or 1.5 times the input when that is more. A row never gives more than 64 plus 2 times its vertices in parts. A level of cuts is checked before it is taken, so a bound is never passed.
+GeoBrix bounds the work, and it does so part by part. One hard region of a geometry never stops the cuts of the rest. A part is held, and comes back as it is, in these cases.
 
-At a bound, the parts still waiting come back as they are, and may exceed `max_vertices`. The same holds when a level more than triples the vertices without fewer parts over the limit. A part also comes back as it is after 50 halvings.
+- Its children would hold more than one and a half times `2 + 64 / max_vertices` times the input vertices it stands for, plus its share of 4,096.
+- Its children would hold more than three times its own vertices, with one still over the limit.
+- Its row has spent its retry allowance for cuts that did not help: 32,768, plus twice the vertices of the row.
+
+A row has limits as well. Its parts hold at most `2 + 64 / max_vertices` times its vertices in all, plus 4,096. That total never passes 1,000,000, or 1.5 times the input when that is more. A row gives at most 64 plus 2 times its vertices in parts. Where a level of cuts would pass one, the parts whose cuts add the most vertices are held first. A level is checked before it is taken, so a bound is never passed.
+
+A held part may exceed `max_vertices`. A part also comes back as it is after 50 halvings.
 
 Shapes that cut cleanly add far fewer vertices than the bound. A Koch snowflake of 12,289 vertices at 16 grew 1.8 times. A generated coastline of 33,730 vertices grew 1.9 times at 16. Both reach the limit.
 

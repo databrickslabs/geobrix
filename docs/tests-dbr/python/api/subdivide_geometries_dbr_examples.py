@@ -10,16 +10,17 @@ PARTS_SQL = """CREATE OR REPLACE TEMP VIEW parts AS
 SELECT f.geo_id, s.part, s.geom
 FROM features f, LATERAL gbx_st_subdivide(st_asewkb(f.geom), 256) s"""
 
-# H3 cells for each source geometry. The product H3 functions read WKB, so convert the part first.
+# H3 cells for each source geometry. h3_polyfillash3 takes WKB or text, not a GEOMETRY or EWKB:
+# st_geomfromewkb makes the part a GEOMETRY and st_asbinary turns it into WKB.
 # A cell centre on a cut can come from two parts, so DISTINCT.
 H3_SQL = """SELECT DISTINCT geo_id, cell
 FROM (
-  SELECT geo_id, explode(h3_polyfillash3(st_asbinary(st_geomfromewkb(geom)), 7)) AS cell
+  SELECT geo_id, explode(h3_polyfillash3(st_asbinary(st_geomfromewkb(geom)), 9)) AS cell
   FROM parts
 )"""
 
 # The same cells from the unsplit geometry, to compare with.
-H3_UNSPLIT_SQL = """SELECT geo_id, explode(h3_polyfillash3(st_asbinary(geom), 7)) AS cell
+H3_UNSPLIT_SQL = """SELECT geo_id, explode(h3_polyfillash3(st_asbinary(geom), 9)) AS cell
 FROM features"""
 
 # Rebuild one geometry per key from its parts.

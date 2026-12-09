@@ -14,6 +14,8 @@ import shapely
 sys.path.insert(0, str(Path(__file__).parent))
 import subdivide_geometries_dbr_examples as ex  # noqa: E402
 
+pytestmark = pytest.mark.subdivide
+
 SRID = 4326
 
 

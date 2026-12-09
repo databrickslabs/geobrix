@@ -119,6 +119,13 @@ def pytest_configure(config):
         "markers", "structure: marks tests as structure tests (compile/import checks)"
     )
     config.addinivalue_line(
+        "markers", "subdivide: gbx_st_subdivide on Databricks (the end-to-end suite and the page's product-function examples)"
+    )
+    for name in ("h3", "clip_coarse", "clip_fine"):
+        config.addinivalue_line(
+            "markers", f"subdivide_perf_{name}: gbx_st_subdivide against the unsplit geometry (run on Serverless)"
+        )
+    config.addinivalue_line(
         "markers", "integration: marks tests as integration tests (require full environment)"
     )
     config.addinivalue_line(

@@ -108,3 +108,10 @@ FROM (SELECT array(CAST(st_geomfromwkt('POINT Z(0 0 10)') AS GEOMETRY(ANY)), CAS
          CAST(st_geomfromwkt('POINT Z(0 10 30)') AS GEOMETRY(ANY)), CAST(st_geomfromwkt('POINT Z(10 10 40)') AS GEOMETRY(ANY))) AS pts) AS s,
      LATERAL gbx_st_interpolateelevationgeom(s.pts, CAST(NULL AS ARRAY<GEOMETRY(ANY)>), 0.0, 0.0, 'NONENCROACHING',
                                              CAST(st_geomfromwkt('POINT(0 0)') AS GEOMETRY(ANY)), 5, 5, 2.0, 2.0) AS t;
+
+-- cid: vector_subdivide_a_polygon
+-- Split a polygon into parts of at most 6 vertices. The geometry goes in as EWKB, which keeps its SRID. Each part comes out as EWKB.
+SELECT count(*) AS parts, max(st_npoints(st_geomfromewkb(t.geom))) AS most_vertices,
+       round(sum(st_area(st_geomfromewkb(t.geom))), 1) AS total_area, min(st_srid(st_geomfromewkb(t.geom))) AS srid
+FROM (SELECT st_geomfromwkt('POLYGON((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, 0 8, 0 6, 0 4, 0 2, 0 0))', 4326) AS geom) AS s,
+     LATERAL gbx_st_subdivide(st_asewkb(s.geom), 6) AS t;

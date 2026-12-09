@@ -76,13 +76,17 @@ Do not make a key with these:
 
 Fill each part with H3 cells, and keep the key. The result is the same set of cells that the whole geometry gives.
 
-A cell centre that lies on a cut can come from two parts. Use `DISTINCT` on the key and the cell. The product H3 functions read WKB, so convert the part first.
+A cell centre that lies on a cut can come from two parts. Use `DISTINCT` on the key and the cell. `h3_polyfillash3` takes WKB bytes or text. It does not take a `GEOMETRY` or EWKB. So turn each part into a `GEOMETRY` with `st_geomfromewkb`, then into WKB with `st_asbinary`.
 
 <CodeFromTest code={subdivideDbrExamples} language="sql" functionName="H3_SQL"
   source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
   testFile="docs/tests-dbr/python/api/test_subdivide_geometries_dbr_examples.py" />
 
+On the 68,193-vertex boundary of Canada, the fill with the parts took 0.44 of the time of the whole boundary at resolution 5 and 0.11 at resolution 6. See [Performance](./performance#subdividing-geometries) for the setup.
+
 ## Clip a raster and combine the statistics {#zonal}
+
+Subdividing a zone is not a speed-up for every clip. On the boundary of Canada, clipping the 512 parts took longer than clipping the whole boundary. Measure both on your data. The figures are on the [Performance](./performance#subdividing-geometries) page.
 
 Clip the raster with each part, and take the statistics of each clip. Then combine the rows of one key. [`gbx_rst_stats_partial`](./raster-functions#rst_stats_partial) gives the state that combines.
 

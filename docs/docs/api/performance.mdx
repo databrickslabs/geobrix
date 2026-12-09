@@ -438,7 +438,7 @@ The generators that stream:
 | Raster to grid | `gbx_rst_{h3,quadbin,bng,custom}_rastertogrid*` |
 | Tessellate | `gbx_rst_{h3,quadbin,bng}_tessellate`, `gbx_bng_tessellateexplode` |
 | BNG explodes | `gbx_bng_{kring,kloop,geomkring,geomkloop}explode` |
-| Vector tiles and TIN | `gbx_st_asmvt_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom` |
+| Vector tiles, TIN and subdivision | `gbx_st_asmvt_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom`, `gbx_st_subdivide` |
 
 #### Terrain tiles
 
@@ -465,6 +465,30 @@ Where the time goes in one 256-pixel terrain tile, on a developer machine under 
 | One whole tile | 6.6 ms | 58.7 ms |
 
 The packing is under 3 percent of a PNG tile. Choose PNG when write speed matters: lossless WebP took about 20 times as long to write per tile. In the same run the WebP tiles were about 27 percent smaller (49.3 KB against 67.9 KB per tile).
+
+#### Subdividing geometries
+
+`gbx_st_subdivide` cuts one geometry into parts of at most `max_vertices` vertices. Measured on Serverless environment 6 on 2026-12-09, in one task. The input is the Natural Earth 1:10m boundary of Canada (public domain): 412 polygons and 68,193 vertices in one geometry. At 256 vertices it gives 512 parts. Each pair of forms ran in turns on the same compute, and wrote to a sink that stores nothing.
+
+H3 fill with the product function `h3_polyfillash3`. Six rounds each. The figures are the median of the last three rounds. The subdivided form includes the cost of the subdivision. Both forms give the same cells.
+
+| H3 resolution | Cells | Whole boundary | Parts, with the subdivision | Parts over whole | Subdivision alone |
+|---|---|---|---|---|---|
+| 5 | 37,165 | 3.18 s | 1.41 s | 0.44 | 0.70 s |
+| 6 | 260,131 | 15.71 s | 1.73 s | 0.11 | 0.71 s |
+
+The whole-boundary time grew with the cell count. The time with the parts grew less. The subdivision cost 0.7 s in both. That was 49 percent of the subdivided form at resolution 5 and 41 percent at resolution 6.
+
+Raster clip with `gbx_rst_clip(tile, geom, false)` and `gbx_rst_stats_partial`, over one Float32 raster that covers the boundary, as one virtual tile. The pixel counts of the whole clip and of the parts' clips were equal. The coarse raster ran three rounds, and the figures are the median of the last two. The fine raster ran two rounds of about 14 minutes each, and the figures are the second round.
+
+| Raster | Pixels in the clip | Whole boundary | 512 parts | Parts over whole |
+|---|---|---|---|---|
+| 1,772 by 832 pixels (0.05 degrees) | 676,633 | 6.13 s | 203.8 s (0.40 s per part) | 33.25 |
+| 8,860 by 4,160 pixels (0.01 degrees) | 16,919,368 | 14.77 s | 829.5 s (1.62 s per part) | 56.2 |
+
+Subdividing did not speed up this clip. The raster clip ran once for each part, and the time grew with the parts. The cause was not profiled on Serverless. A local check did not reproduce the size of it. In one process on a developer machine, the 512 clips took 0.75 s against 0.15 s for the whole boundary on the coarse raster, and 1.64 s against 0.86 s on the fine one. So the local figures show the parts costing more, but by a small factor. Subdivide before a polygon fill. Before a raster clip, measure both forms on your own data.
+
+An earlier run of the H3 pair at resolution 5 gave a ratio of 0.46. The first three rounds of the subdivision alone took 0.9 to 1.0 s, against 0.7 s later. That start-up was not profiled.
 
 ### Grouped-aggregate UDFs
 

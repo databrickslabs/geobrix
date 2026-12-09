@@ -1,0 +1,475 @@
+# The GeoBrix capability inventory: 24 guides, each naming what it covers.
+#
+# Every manifest function, every python data source (reader/writer), every public Python package and every docs page
+# under api/, readers/, writers/, ingestion/, formats/ and models/ belongs to exactly one guide; the coverage guard in
+# python/geobrix/test/manager/test_capabilities.py fails until a new one is added here.
+#
+# Fields
+#   id          stable guide id, geobrix-guide-<slug>
+#   title       how an agent would search for the capability
+#   summary     one or two sentences, user voice
+#   docs        the guide's own docs pages (page ids under docs/docs); a page is the primary page of one guide only
+#   also_docs   pages that another guide owns but this one relies on
+#   functions   SQL names (gbx_...), globs (gbx_bng_*) or {family: <manifest family>}. The most specific selector
+#               wins: a name beats a glob, a glob beats a family, so a family can lose a few functions to another guide.
+#   datasources python data sources (the *_gbx readers and writers)
+#   packages    public Python packages under databricks.labs.gbx (the fixed list in scripts/sage/capabilities.py)
+#   tags        lowercase search words
+#   skill       the skill of the GeoBrix plugin that covers the guide
+
+guides:
+  - id: geobrix-guide-get-started
+    title: "Install GeoBrix, run it on Databricks and choose a level"
+    summary: >-
+      Install the environment wheels and optional JAR, call register once, and pick the level each function runs at.
+      Covers Serverless and memory limits, versions, sample data bundles and the GDAL driver list.
+    docs:
+      - installation
+      - installation/dcs
+      - quick-start
+      - versions
+      - serverless-and-memory
+      - gdal-drivers
+      - api/overview
+      - api/execution-tiers
+      - api/availability
+      - api/general-functions
+      - api/language-bindings
+      - api/jar-functions
+      - api/error-handling
+      - api/performance
+      - api/benchmarking
+      - api/progress
+    functions:
+      - family: general
+    packages: [sample, drivers]
+    tags: [install, setup, wheel, jar, serverless, register, levels, versions, sample-data, gdal-drivers, getting-started]
+    skill: geobrix
+
+  - id: geobrix-guide-raster-tiles
+    title: "Raster tiles, large rasters, virtual tiles and raster I/O helpers"
+    summary: >-
+      Open rasters as tiles, read their metadata, convert to Cloud Optimized GeoTIFF and build overviews. Explains the
+      tile structure, virtual tiles, VRT mosaics and materialized compression for rasters too big for memory.
+    docs:
+      - api/tile-structure
+      - api/virtual-tiles
+      - api/large-rasters
+      - api/vrt-mosaic
+      - api/materialized-compression
+    also_docs:
+      - api/raster-functions
+    functions:
+      - family: raster-constructor
+      - family: raster-accessor
+      - family: raster-file-op
+    packages: [rasterx]
+    tags: [raster, tile, virtual-tile, large-raster, vrt, mosaic, cog, overviews, metadata, accessor, fromfile]
+    skill: geobrix-raster
+
+  - id: geobrix-guide-raster-processing
+    title: "Process rasters in SQL and Python: clip, resample, reproject, filter and combine"
+    summary: >-
+      Clip, resample, reproject, mosaic, filter, fill gaps and run map algebra on raster tiles. Also splits a raster into
+      tiles and merges or combines many rasters into one.
+    docs:
+      - api/raster-functions
+    functions:
+      - family: raster-tile-op
+      - family: raster-array-op
+      - family: raster-generator
+      - family: raster-aggregate
+    tags: [raster, clip, resample, reproject, transform, mosaic, merge, combine, mapalgebra, filter, fillnodata, retile]
+    skill: geobrix-raster
+
+  - id: geobrix-guide-spectral-indices-terrain
+    title: "Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)"
+    summary: >-
+      Compute vegetation and water indices such as NDVI and NDWI from multispectral rasters. Derive slope, aspect,
+      hillshade, roughness, canopy height and viewsheds from elevation models.
+    also_docs:
+      - api/raster-functions
+    functions:
+      - gbx_rst_ndvi
+      - gbx_rst_evi
+      - gbx_rst_savi
+      - gbx_rst_nbr
+      - gbx_rst_ndwi
+      - gbx_rst_land_cover
+      - gbx_rst_index
+      - gbx_rst_slope
+      - gbx_rst_aspect
+      - gbx_rst_hillshade
+      - gbx_rst_roughness
+      - gbx_rst_tpi
+      - gbx_rst_tri
+      - gbx_rst_color_relief
+      - gbx_rst_chm
+      - gbx_rst_viewshed
+    tags: [ndvi, evi, savi, ndwi, nbr, spectral-index, vegetation, dem, terrain, slope, aspect, hillshade, viewshed, canopy]
+    skill: geobrix-raster
+
+  - id: geobrix-guide-raster-statistics
+    title: "Raster statistics, sampling and zonal statistics"
+    summary: >-
+      Get band statistics, histograms, pixel counts and medians from a raster, and sample values at points. Combine the
+      per-tile results into zonal statistics across many tiles.
+    docs:
+      - api/raster-sampling
+    functions:
+      - family: raster-stat
+    tags: [raster, statistics, histogram, zonal-statistics, sampling, pixelcount, median, summary]
+    skill: geobrix-raster
+
+  - id: geobrix-guide-raster-vector-conversion
+    title: "Convert rasters to vectors and vectors to rasters (rasterize, polygonize, contour)"
+    summary: >-
+      Rasterize geometries and points to a raster, or build a surface raster from points and geometries. Polygonize a
+      raster or trace contours and isobands from it.
+    also_docs:
+      - api/raster-functions
+    functions:
+      - family: raster-rasterize
+      - family: raster-vectorize
+      - gbx_rst_binpoints_agg
+      - gbx_rst_binpoints_finalize
+      - gbx_rst_binpoints_partial
+      - gbx_rst_dtmfromgeoms_agg
+      - gbx_rst_gridfrompoints_agg
+      - gbx_rst_rasterize_agg
+    tags: [rasterize, polygonize, contour, isoband, vectorize, dtm, points-to-raster, interpolation]
+    skill: geobrix-raster
+
+  - id: geobrix-guide-rasters-onto-grids
+    title: "Rasters onto grids: H3, BNG, Quadbin and custom grid cells"
+    summary: >-
+      Turn a raster into per-cell statistics on an H3, BNG, Quadbin or custom grid, and tessellate rasters into grid
+      tiles. Rasterize grid cell values back to a raster.
+    docs:
+      - api/grid-raster-tessellation
+    functions:
+      - family: raster-to-grid
+      - gbx_rst_*_tessellate
+      - gbx_rst_bng_rasterize*
+      - gbx_rst_custom_rasterize*
+      - gbx_rst_h3_rasterize*
+      - gbx_rst_quadbin_rasterize*
+    tags: [raster, h3, bng, quadbin, grid, rastertogrid, tessellate, zonal, rasterize]
+    skill: geobrix-raster
+
+  - id: geobrix-guide-imagery-data-sources
+    title: "Find and download imagery: STAC catalogs, NASA Earthdata and sample data"
+    summary: >-
+      Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. Includes the
+      sample data downloaders used by the examples.
+    docs:
+      - api/stac
+      - sample-data/overview
+    packages: [stac, earthdata]
+    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, sample-data, naip, hls]
+    skill: geobrix
+
+  - id: geobrix-guide-zarr-data-cubes
+    title: "Zarr data cubes: read, write, version and maintain Zarr stores"
+    summary: >-
+      Read and write Zarr arrays as tables, register stores in Unity Catalog and write them transactionally. Covers
+      versions, time travel, tags, retention, optimize and performance limits.
+    docs:
+      - readers/zarr
+      - writers/zarr
+      - api/zarr-functions
+      - api/zarr-stores
+      - api/zarr-registered-stores
+      - api/zarr-transactions
+      - api/zarr-versions
+      - api/zarr-lifecycle
+      - api/zarr-performance
+    datasources: [zarr_gbx]
+    packages: [zarr]
+    tags: [zarr, data-cube, array, netcdf, weather, climate, versions, time-travel, transactions]
+    skill: geobrix-formats
+
+  - id: geobrix-guide-geo-ai-rasters
+    title: "Geo AI on rasters: GeoSAM segmentation, model serving and orthomosaics"
+    summary: >-
+      Segment imagery with GeoSAM and serve the model on Databricks. Build orthomosaics from drone photos with
+      structure from motion on Serverless GPU.
+    docs:
+      - models/overview
+      - models/geosam
+      - models/serving
+    packages: [models]
+    tags: [ai, geosam, segmentation, model-serving, gpu, orthomosaic, photogrammetry, sam, imagery]
+    skill: geobrix-raster
+
+  - id: geobrix-guide-advanced-raster-gdal
+    title: "Advanced raster work: run GDAL, rasterio and your own code on tiles"
+    summary: >-
+      Run GDAL commands on raster tiles with gbx_rst_gdal and the GDAL command line. Use rasterio across the cluster,
+      write custom UDFs and combine GeoBrix with other libraries.
+    docs:
+      - advanced/overview
+      - advanced/gdal-cli
+      - advanced/custom-udfs
+      - advanced/library-integration
+      - api/rasterio-distributed
+    functions:
+      - gbx_rst_gdal
+    tags: [gdal, rasterio, udf, custom, library, command-line, warp, translate, integration]
+    skill: geobrix-raster
+
+  - id: geobrix-guide-bng
+    title: "British National Grid (BNG): cells, k-rings, polyfill and tessellation"
+    summary: >-
+      Convert eastings and northings or points to BNG cells, walk k-rings and k-loops, fill polygons and tessellate
+      geometries. Union, intersect and fill gaps across BNG cells.
+    docs:
+      - api/gridx-functions
+    functions:
+      - gbx_bng_*
+    packages: [gridx]
+    tags: [bng, british-national-grid, osgb, grid, kring, kloop, polyfill, tessellate, cell, uk]
+    skill: geobrix-grids
+
+  - id: geobrix-guide-quadbin-custom-grids
+    title: "Quadbin, custom grids and H3 helpers beside the built-in H3"
+    summary: >-
+      Index points and geometries on Quadbin cells or on a custom grid you define. Adds H3 helpers the built-in H3
+      functions lack, such as cell fill, geometry k-rings and cell bounding boxes.
+    also_docs:
+      - api/gridx-functions
+    functions:
+      - gbx_quadbin_*
+      - gbx_custom_*
+      - gbx_h3_*
+    tags: [quadbin, custom-grid, h3, grid, kring, polyfill, tessellate, cell, indexing]
+    skill: geobrix-grids
+
+  - id: geobrix-guide-geometry-validity-cleaning
+    title: "Geometry validity, cleaning and coverage checks"
+    summary: >-
+      Check why a geometry is invalid and repair it, snap, simplify, node and reduce precision. Test that a set of
+      polygons forms a valid coverage with no gaps or overlaps.
+    docs:
+      - api/geometry-validity
+      - api/geometry-cleaning
+      - api/coverage-validity
+      - api/vectorx-functions
+    functions:
+      - gbx_st_makevalid
+      - gbx_st_explainvalidity
+      - gbx_st_node
+      - gbx_st_reduceprecision
+      - gbx_st_removerepeatedpoints
+      - gbx_st_simplifypreservetopology
+      - gbx_st_snap
+      - gbx_st_coverage*
+    packages: [vectorx]
+    tags: [geometry, validity, makevalid, cleaning, snap, simplify, topology, coverage, precision]
+    skill: geobrix
+
+  - id: geobrix-guide-crs-antimeridian
+    title: "Coordinate reference systems, custom CRS and the antimeridian"
+    summary: >-
+      Read, set and transform the CRS of geometries, including authority strings and custom definitions. Shift,
+      wrap and split geometries that cross the antimeridian.
+    docs:
+      - api/coordinate-reference-systems
+      - api/antimeridian
+    also_docs:
+      - api/vectorx-functions
+    functions:
+      - gbx_st_crs
+      - gbx_st_setcrs
+      - gbx_st_transformcrs
+      - gbx_st_shiftlongitude
+      - gbx_st_wrapx
+      - gbx_st_split
+    tags: [crs, srid, epsg, projection, transform, antimeridian, longitude, wrap, split, custom-crs]
+    skill: geobrix
+
+  - id: geobrix-guide-surfaces-subdivide-migration
+    title: "Surfaces, subdividing large geometries and legacy geometry migration"
+    summary: >-
+      Build a triangulated surface (TIN) from points and interpolate elevations on it. Subdivide large polygons for
+      joins and migrate legacy Mosaic geometry to WKB.
+    docs:
+      - api/subdivide-geometries
+    also_docs:
+      - api/vectorx-functions
+    functions:
+      - gbx_st_triangulate
+      - gbx_st_interpolateelevationbbox
+      - gbx_st_interpolateelevationgeom
+      - gbx_st_subdivide
+      - gbx_st_legacyaswkb
+    tags: [tin, triangulation, elevation, interpolation, subdivide, legacy, mosaic, migration, wkb]
+    skill: geobrix
+
+  - id: geobrix-guide-vector-tiles-pmtiles
+    title: "Vector tiles, PMTiles and tile tables"
+    summary: >-
+      Encode geometries as Mapbox vector tiles, build a tile pyramid and write PMTiles archives or tile tables. Read
+      PMTiles back and look up tile ids and tile coordinates.
+    docs:
+      - api/pmtiles-functions
+      - api/tiles-functions
+      - readers/pmtiles
+      - writers/pmtiles
+      - writers/tile-tables
+    also_docs:
+      - api/vectorx-functions
+    functions:
+      - gbx_st_asmvt
+      - gbx_st_asmvt_array
+      - gbx_st_asmvt_pyramid
+      - gbx_pmtiles_agg
+      - gbx_tile_id
+      - gbx_tile_zxy
+    datasources: [pmtiles_gbx]
+    packages: [pmtiles, tiles]
+    tags: [mvt, vector-tiles, pmtiles, tilejson, pyramid, tile-table, web-map, cloud-native]
+    skill: geobrix-tiles
+
+  - id: geobrix-guide-raster-web-terrain-tiles
+    title: "Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)"
+    summary: >-
+      Cut a raster into XYZ web tiles and pyramids for web maps. Encode elevation as Terrain-RGB or Terrarium tiles
+      and decode them back.
+    docs:
+      - writers/terrain-tiles
+    also_docs:
+      - api/tiles-functions
+    functions:
+      - gbx_rst_tilexyz
+      - gbx_rst_xyzpyramid
+      - gbx_rst_terrainxyz
+      - gbx_rst_terrainpyramid
+      - gbx_rst_terraindecode
+    tags: [xyz, web-tiles, terrain-rgb, terrarium, terrain, elevation, pyramid, web-map]
+    skill: geobrix-tiles
+
+  - id: geobrix-guide-raster-formats
+    title: "Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR"
+    summary: >-
+      Read and write GeoTIFF, Cloud Optimized GeoTIFF, NetCDF and any GDAL raster as Spark tables. Also reads file
+      listings, EXIF image metadata and LiDAR point clouds.
+    docs:
+      - readers/overview
+      - writers/overview
+      - readers/raster
+      - writers/raster
+      - readers/geotiff
+      - writers/geotiff
+      - readers/cog
+      - writers/cog
+      - readers/netcdf
+      - writers/netcdf
+      - readers/file
+      - writers/file
+      - readers/exif
+      - readers/lidar
+      - writers/lidar
+    also_docs:
+      - readers/zarr
+    datasources:
+      - raster_gbx
+      - gtiff_gbx
+      - cog_gbx
+      - netcdf_gbx
+      - file_gbx
+      - exif_gbx
+      - lidar_gbx
+    tags: [geotiff, cog, netcdf, raster, exif, lidar, point-cloud, reader, writer, format, gdal]
+    skill: geobrix-formats
+
+  - id: geobrix-guide-vector-formats
+    title: "Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON"
+    summary: >-
+      Read and write Shapefile, GeoPackage, File Geodatabase, GeoJSON and GeoJSON Lines as Spark tables. The generic
+      vector reader opens any OGR-supported format.
+    docs:
+      - readers/vector
+      - writers/vector
+      - readers/shapefile
+      - writers/shapefile
+      - readers/geopackage
+      - writers/geopackage
+      - readers/filegdb
+      - writers/filegdb
+      - readers/geojson
+      - writers/geojson
+      - writers/geojsonl
+    also_docs:
+      - readers/overview
+      - writers/overview
+    datasources:
+      - vector_gbx
+      - shapefile_gbx
+      - geojson_gbx
+      - geojsonl_gbx
+      - gpkg_gbx
+      - file_gdb_gbx
+    tags: [shapefile, geopackage, gpkg, file-gdb, geojson, geojsonl, ogr, vector, reader, writer, format]
+    skill: geobrix-formats
+
+  - id: geobrix-guide-geoparquet-tables
+    title: "GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables"
+    summary: >-
+      Read, write and check GeoParquet files, and store geometry in Parquet, Delta and Iceberg tables. Explains how
+      the Databricks spatial types map to Parquet.
+    docs:
+      - readers/geoparquet
+      - writers/geoparquet
+      - api/geoparquet-functions
+      - formats/overview
+      - formats/parquet
+      - formats/delta-lake
+      - formats/iceberg
+      - formats/spatial-types-and-parquet
+    packages: [geoparquet]
+    tags: [geoparquet, parquet, delta, iceberg, spatial-types, geometry, geography, table, lakehouse]
+    skill: geobrix-formats
+
+  - id: geobrix-guide-sql-warehouses-genie
+    title: "GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie"
+    summary: >-
+      Install GeoBrix functions as Unity Catalog functions so SQL warehouses, dashboards and Genie can call them.
+      Keep rasters in FILE columns and add Genie helpers for raster questions.
+    docs:
+      - api/uc-functions
+      - api/genie
+      - api/raster-in-genie
+      - examples/uc-functions
+    packages: [genie, uc]
+    tags: [unity-catalog, uc-functions, sql-warehouse, genie, serverless-sql, file-column, dashboard, procedures]
+    skill: geobrix-uc
+
+  - id: geobrix-guide-lakeflow-pipelines
+    title: "Lakeflow pipelines and connectors: SDP, the GeoBrix connector and Auto Loader"
+    summary: >-
+      Ingest geospatial files with Lakeflow Spark Declarative Pipelines, the Lakeflow Connect GeoBrix connector or
+      Auto Loader. Explains read paths and how to reference the files.
+    docs:
+      - ingestion/overview
+      - ingestion/lakeflow-sdp
+      - ingestion/lakeflow-connector
+      - ingestion/auto-loader
+      - ingestion/read-paths
+    tags: [lakeflow, sdp, declarative-pipelines, lakeflow-connect, connector, auto-loader, ingestion, streaming]
+    skill: geobrix-lakeflow
+
+  - id: geobrix-guide-vizx-maps
+    title: "Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds"
+    summary: >-
+      Plot rasters, tiles, COGs, vectors and grid cells on interactive maps in a notebook. Stack layers, view PMTiles
+      and explore point clouds in 3D.
+    docs:
+      - api/vizx
+      - api/vizx-raster
+      - api/vizx-vector
+      - api/vizx-layers
+      - api/vizx-pmtiles
+    packages: [vizx]
+    tags: [vizx, map, visualization, notebook, plot, interactive, layers, pmtiles, point-cloud, 3d]
+    skill: geobrix

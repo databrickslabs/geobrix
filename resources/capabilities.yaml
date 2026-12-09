@@ -13,7 +13,8 @@
 #   functions   SQL names (gbx_...), globs (gbx_bng_*) or {family: <manifest family>}. The most specific selector
 #               wins: a name beats a glob, a glob beats a family, so a family can lose a few functions to another guide.
 #   datasources python data sources (the *_gbx readers and writers)
-#   packages    public Python packages under databricks.labs.gbx (the fixed list in scripts/sage/capabilities.py)
+#   packages    public Python packages under databricks.labs.gbx (the public list in scripts/sage/capabilities.py; a new
+#               package directory fails the guard until it is named here or listed there as internal)
 #   tags        lowercase search words
 #   skill       the skill of the GeoBrix plugin that covers the guide
 
@@ -27,9 +28,15 @@ guides:
       - installation
       - installation/dcs
       - quick-start
+      - sample-data/overview
       - versions
       - serverless-and-memory
       - gdal-drivers
+      - gdal-drivers/raster
+      - gdal-drivers/vector
+      - gdal-drivers/other
+      - limitations
+      - migration-0-6
       - api/overview
       - api/execution-tiers
       - api/availability
@@ -158,15 +165,14 @@ guides:
     skill: geobrix-raster
 
   - id: geobrix-guide-imagery-data-sources
-    title: "Find and download imagery: STAC catalogs, NASA Earthdata and sample data"
+    title: "Find and download imagery: STAC catalogs and NASA Earthdata"
     summary: >-
-      Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. Includes the
-      sample data downloaders used by the examples.
+      Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. The sample data
+      bundles that the examples use are covered in the get-started guide.
     docs:
       - api/stac
-      - sample-data/overview
     packages: [stac, earthdata]
-    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, sample-data, naip, hls]
+    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, naip, hls]
     skill: geobrix
 
   - id: geobrix-guide-zarr-data-cubes
@@ -357,6 +363,9 @@ guides:
     docs:
       - readers/overview
       - writers/overview
+      - readers-writers
+      - choosing-a-format
+      - common-functions
       - readers/raster
       - writers/raster
       - readers/geotiff
@@ -403,6 +412,9 @@ guides:
     also_docs:
       - readers/overview
       - writers/overview
+      - readers-writers
+      - choosing-a-format
+      - common-functions
     datasources:
       - vector_gbx
       - shapefile_gbx
@@ -427,6 +439,7 @@ guides:
       - formats/delta-lake
       - formats/iceberg
       - formats/spatial-types-and-parquet
+      - databricks-spatial
     packages: [geoparquet]
     tags: [geoparquet, parquet, delta, iceberg, spatial-types, geometry, geography, table, lakehouse]
     skill: geobrix-formats

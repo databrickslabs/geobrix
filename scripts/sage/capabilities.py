@@ -22,7 +22,8 @@ DOCS_ROOT = REPO / "docs" / "docs"
 SRC_ROOT = REPO / "python" / "geobrix" / "src" / "databricks" / "labs" / "gbx"
 INVENTORY = "resources/capabilities.yaml"
 
-# The public Python packages of the library. A new package fails the guard until a guide names it.
+# The public Python packages of the library. A new package directory fails the guard until a guide names it here
+# (and in a guide's `packages`) or it is listed in INTERNAL_PACKAGES.
 PACKAGES: Tuple[str, ...] = (
     "rasterx",
     "gridx",
@@ -39,6 +40,19 @@ PACKAGES: Tuple[str, ...] = (
     "sample",
     "drivers",
     "uc",
+)
+# Package directories that are not a documented user-facing API: the registrar, the manifest, the shared cores behind
+# the public packages, the benchmark tools and the reader/writer implementations (`ds`, used through the *_gbx formats).
+INTERNAL_PACKAGES: Tuple[str, ...] = (
+    "core",
+    "ds",
+    "engine",
+    "pyrx",
+    "pygx",
+    "pyvx",
+    "manager",
+    "manifest",
+    "bench",
 )
 # The skills of the GeoBrix plugin: the entry skill and the six capability skills.
 SKILLS: Tuple[str, ...] = (
@@ -106,6 +120,8 @@ def _doc_pages() -> List[str]:
     pages = []
     for d in REQUIRED_DOC_DIRS:
         for f in sorted((DOCS_ROOT / d).rglob("*.mdx")):
+            if f.name.startswith("_"):  # a partial, not a page
+                continue
             pages.append(f.relative_to(DOCS_ROOT).with_suffix("").as_posix())
     return pages
 
@@ -134,7 +150,12 @@ def _owners(rows: List[Tuple[str, bool]]) -> List[str]:
     return [gid for gid, hit in rows if hit]
 
 
-def resolve(raw: Dict[str, Any], man) -> Tuple[Tuple[Guide, ...], List[str]]:
+def _package_dirs() -> List[str]:
+    """The non-underscore package directories under the library source root."""
+    return sorted(p.name for p in SRC_ROOT.iterdir() if p.is_dir() and not p.name.startswith("_"))
+
+
+def resolve(raw: Dict[str, Any], man, package_dirs: Optional[List[str]] = None) -> Tuple[Tuple[Guide, ...], List[str]]:
     """Resolve the selectors against the manifest; return (guides, findings)."""
     findings: List[str] = []
     rows = raw.get("guides") or []
@@ -203,6 +224,17 @@ def resolve(raw: Dict[str, Any], man) -> Tuple[Tuple[Guide, ...], List[str]]:
         elif len(owners) > 1:
             findings.append(f"package {p} is in more than one guide ({', '.join(owners)}); keep one in {INVENTORY}")
 
+    # A package directory nobody classified: a new public package must be named, an internal one listed.
+    for d in _package_dirs() if package_dirs is None else package_dirs:
+        if d not in PACKAGES and d not in INTERNAL_PACKAGES:
+            findings.append(
+                f"package directory {d} under databricks/labs/gbx is neither public nor internal; add it to PACKAGES "
+                f"and a guide's packages in {INVENTORY}, or to INTERNAL_PACKAGES in scripts/sage/capabilities.py"
+            )
+    for d in INTERNAL_PACKAGES:
+        if d in PACKAGES:
+            findings.append(f"package {d} is listed as both public and internal in scripts/sage/capabilities.py")
+
     # Docs: every named page exists; a page is a guide's primary page once; required folders are fully covered.
     doc_owners: Dict[str, List[str]] = {}
     for g in rows:
@@ -255,9 +287,11 @@ def resolve(raw: Dict[str, Any], man) -> Tuple[Tuple[Guide, ...], List[str]]:
     return guides, findings
 
 
-def coverage_findings(man, raw: Optional[Dict[str, Any]] = None) -> List[str]:
+def coverage_findings(
+    man, raw: Optional[Dict[str, Any]] = None, package_dirs: Optional[List[str]] = None
+) -> List[str]:
     """One line per gap between the manifest, the packages and the docs, and the inventory; empty when complete."""
-    return resolve(raw if raw is not None else read_raw(), man)[1]
+    return resolve(raw if raw is not None else read_raw(), man, package_dirs)[1]
 
 
 def load(man=None, raw: Optional[Dict[str, Any]] = None) -> Capabilities:

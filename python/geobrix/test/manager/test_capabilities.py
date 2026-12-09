@@ -52,8 +52,10 @@ def raw(caps_mod):
 
 
 def _with_function(man, name, family="vector-scalar"):
-    # vector-scalar is not a family selector in the inventory: a new row there stays unmapped until a guide names it.
-    """A manifest copy that also carries one more function (a clone of an existing row)."""
+    """A manifest copy that also carries one more function (a clone of an existing row).
+
+    vector-scalar is not a family selector in the inventory: a new row there stays unmapped until a guide names it.
+    """
     base = next(f for f in man.functions.values() if f.family == family)
     fns = dict(man.functions)
     fns[name] = dataclasses.replace(base, sql_name=name)
@@ -288,3 +290,37 @@ def test_load_raises_with_the_findings_when_the_inventory_is_incomplete(
     raw["guides"][0]["docs"].append("api/no-such-page")
     with pytest.raises(caps_mod.CapabilitiesError, match="api/no-such-page"):
         caps_mod.load(man, raw)
+
+
+def test_every_package_directory_is_public_or_internal(caps_mod):
+    dirs = caps_mod._package_dirs()
+    assert set(dirs) == set(caps_mod.PACKAGES) | set(caps_mod.INTERNAL_PACKAGES)
+    assert not set(caps_mod.PACKAGES) & set(caps_mod.INTERNAL_PACKAGES)
+
+
+def test_a_new_package_directory_fails_naming_it_and_the_file(caps_mod, man):
+    dirs = caps_mod._package_dirs() + ["brandnewpkg"]
+    findings = caps_mod.coverage_findings(man, package_dirs=dirs)
+    text = "\n".join(findings)
+    assert "brandnewpkg" in text
+    assert "resources/capabilities.yaml" in text and "INTERNAL_PACKAGES" in text
+
+
+def test_a_partial_docs_page_is_not_a_page(caps_mod):
+    pages = caps_mod._doc_pages()
+    assert pages
+    assert not [p for p in pages if p.rsplit("/", 1)[-1].startswith("_")]
+
+
+def test_the_format_and_root_pages_have_an_owner(caps_mod):
+    caps = caps_mod.load()
+    owned = {p: g.id for g in caps.guides for p in g.docs}
+    for page in (
+        "choosing-a-format",
+        "readers-writers",
+        "limitations",
+        "common-functions",
+        "databricks-spatial",
+    ):
+        assert page in owned, page
+    assert owned["limitations"] == "geobrix-guide-get-started"

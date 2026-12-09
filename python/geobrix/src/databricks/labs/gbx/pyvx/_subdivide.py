@@ -33,7 +33,6 @@ import struct
 from typing import Optional, Sequence
 
 import numpy as np
-import pandas as pd
 import shapely
 from shapely import clip_by_rect  # module attribute on purpose: tests patch it
 from shapely.geometry.base import BaseGeometry
@@ -370,15 +369,17 @@ def _vertex_keys(units, geoms):
 
 
 def _input_vertices(geoms, units, input_keys):
-    """How many of each geometry's vertices are vertices of its input unit (``input_keys``, a unique index).
+    """How many of each geometry's vertices are vertices of its input unit (``input_keys``, sorted unique keys).
 
     This is the input a part stands for. Cut vertices are not counted, so growth stays with the part whose cuts made it
     and never thins out the share of a sibling.
     """
     k, at = _vertex_keys(units, geoms)
-    hit = (input_keys.get_indexer(k) >= 0).astype(
-        float
-    )  # a hash lookup: far faster than a sorted search
+    if len(input_keys) == 0:
+        return np.zeros(len(geoms))
+    # a sorted search, then an equality check at the slot found (a key past the last slot is clipped to it: no match)
+    slot = np.minimum(np.searchsorted(input_keys, k), len(input_keys) - 1)
+    hit = (input_keys[slot] == k).astype(float)
     return np.bincount(at, weights=hit, minlength=len(geoms))
 
 
@@ -803,7 +804,7 @@ def subdivide_many(
     blind = np.zeros(
         len(cur), dtype=bool
     )  # the parent was cut at the box centre: try that first
-    input_keys = pd.Index(np.unique(_vertex_keys(unit, cur)[0]))
+    input_keys = np.unique(_vertex_keys(unit, cur)[0])  # sorted, unique
     stands_for = (
         start_nv.copy()
     )  # the input vertices a part holds (cut vertices excluded)

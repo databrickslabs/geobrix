@@ -164,7 +164,7 @@ Rectangle cuts cannot settle every shape. A star whose many spokes meet at one h
 
 GeoBrix bounds the work part by part, so one hard region never takes what the rest of the geometry needs.
 
-Each geometry starts with a growth allowance, and so does each member of a geometry collection. That is one and a half times `2 + 64 / max_vertices` times its vertices, plus 4,096. A part is cut only when its pieces fit its allowance. The pieces keep what they hold, and the room left goes to them by the input vertices each holds. So the part whose cuts add vertices pays for them.
+Each geometry starts with a growth allowance, and so does each member of a geometry collection. That is one and a half times `2 + 64 / max_vertices` times its vertices, plus 4,096. A part is cut only when its pieces fit its allowance. The pieces keep what they hold. The room left goes to the pieces still over the limit, by the input vertices each holds. So the part whose cuts add vertices pays for them.
 
 A part is held, and comes back as it is, in these cases.
 

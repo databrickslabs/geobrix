@@ -33,6 +33,7 @@ const config = {
     './src/clientModules/scrollToHashOnLoad.js',
     './src/clientModules/zarrOldAnchors.js',
     './src/clientModules/tabAnchors.js',
+    './src/clientModules/tocFollow.js',
   ],
 
   // Markdown configuration

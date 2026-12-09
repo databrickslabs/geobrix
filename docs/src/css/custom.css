@@ -203,3 +203,18 @@
 .table-of-contents__link.gbx-toc-other-tab:hover {
   opacity: 0.85;
 }
+
+/* Table of contents: a clear "you are here" (src/clientModules/tocFollow.js keeps it in view on long pages).
+   Every entry reserves the bar's width, so marking one never shifts the text. */
+.table-of-contents__link {
+  border-left: 3px solid transparent;
+  padding-left: 6px;
+}
+.table-of-contents__link--active {
+  border-left-color: var(--ifm-color-primary);
+  font-weight: 600;
+}
+.table-of-contents__link.gbx-toc-active-parent {
+  color: var(--ifm-color-primary);
+  font-weight: 500;
+}

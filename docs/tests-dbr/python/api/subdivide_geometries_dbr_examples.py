@@ -28,10 +28,15 @@ REBUILD_SQL = """SELECT geo_id, st_union_agg(st_geomfromewkb(geom)) AS geom
 FROM parts
 GROUP BY geo_id"""
 
-# The most vertices in any part of each key.
-CHECK_SQL = """SELECT geo_id, count(*) AS parts, max(st_npoints(st_geomfromewkb(geom))) AS most_vertices
-FROM parts
-GROUP BY geo_id"""
+# The most vertices in any part of each key, and the vertices of all its parts against the input's.
+# The parts hold more vertices than the input: each cut adds some where it crosses an edge.
+CHECK_SQL = """SELECT p.geo_id,
+       count(*) AS parts,
+       max(st_npoints(st_geomfromewkb(p.geom))) AS most_vertices,
+       sum(st_npoints(st_geomfromewkb(p.geom))) AS part_vertices,
+       max(st_npoints(f.geom)) AS input_vertices
+FROM parts p JOIN features f ON p.geo_id = f.geo_id
+GROUP BY p.geo_id"""
 
 # One row per piece of a split. gbx_st_split returns a collection; st_dump lists its members.
 # Compute the collection in a subquery, as Spark refuses a SQL function placed directly under posexplode.

@@ -17,6 +17,7 @@ FROM raw_features"""
 SUBDIVIDE_SQL = """SELECT f.geo_id, s.part, s.geom
 FROM features f, LATERAL gbx_st_subdivide(f.geom, 256) s"""
 
+# A check on a small raster: every part is clipped against every tile. Retile first for a large raster.
 # The statistics of each part, merged back to one row per zone and band.
 # The count and the sum add, the mean is their ratio, and the extremes take the least and the greatest.
 ZONAL_SQL = """WITH parts AS (

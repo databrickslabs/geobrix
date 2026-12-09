@@ -49,9 +49,9 @@ A `GEOMETRY` column goes in as bytes. Call `st_asewkb(geom)` on it, which keeps 
 
 - Each part has at most `max_vertices` vertices. A few shapes are an exception, see [Limits](#limits).
 - The parts do not overlap. Their union is the input, or the input snapped to `grid_size`.
-- Each part keeps the SRID of the input. The function never reprojects. Z values stay.
+- Each part keeps the SRID of the input. The function never reprojects. Z values stay, and a vertex that is also an input vertex has exactly the input's Z. M values stay on lines and points. A polygon loses its M when it is split.
 - `part` starts at 1. For the same input and arguments, the same part has the same number.
-- A NULL or empty geometry gives no rows. A geometry that cannot be read raises an error.
+- A NULL or empty geometry gives no rows. A geometry that cannot be read raises an error. So does one with a NaN or infinite coordinate, with a `Fix:`.
 - A geometry within the limit comes back as one part. A multi-geometry is split as a whole.
 - A line that lies along a cut belongs to one part only.
 
@@ -92,6 +92,8 @@ Cut the raster into tiles once, and keep the bounding box of each tile. Each par
   source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
   testFile="docs/tests-dbr/python/formats/test_subdivide_e2e.py" />
 
+The parts and the tiles must share a CRS: `gbx_rst_clip` reprojects the cutline, but the bounding-box join does not.
+
 Clip each tile with each part, and take the statistics of each clip. Then combine the rows of one key. [`gbx_rst_stats_partial`](./raster-functions#rst_stats_partial) gives the state that combines.
 
 | Statistic | How to combine the parts |
@@ -130,7 +132,7 @@ When the origin of the raster is a multiple of its pixel size, pass the pixel si
 
 On the boundary of Canada, the two forms ran within the run-to-run spread at 45 tiles. At 162 tiles the parts were faster in the one run made. The figures are on the [Performance](./performance#subdividing-geometries) page. Measure both forms on your data. Do not clip a whole raster, held as one tile, once for each part. That was far slower in the same measurement.
 
-A raster of a few tiles needs no bounding box. The docs test below joins every part to every tile, and runs against the same clip of the unsplit zone.
+The join below is a check for a small raster: it clips every part against every tile, with no bounding box. Retile first, as above, unless the raster is small. Held as one tile, the clip of the parts was 33 to 56 times slower than the whole boundary in the same measurement. It runs against the same clip of the unsplit zone.
 
 <CodeFromTest code={subdivideExamples} language="sql" functionName="ZONAL_SQL"
   source="docs/tests/python/api/subdivide_geometries_examples.py"
@@ -158,11 +160,15 @@ Union the parts of a key to get the geometry back. The union covers the same are
 
 ## Limits {#limits}
 
-Rectangle cuts cannot settle every shape. A star whose many spokes meet at one hub is an example. So is a very small `max_vertices` on a very jagged outline. For such a shape, some parts come back with more than `max_vertices` vertices.
+Rectangle cuts cannot settle every shape. A star whose many spokes meet at one hub is an example. So is a ring of radial spikes, a line that retraces itself, or a very small `max_vertices` on a very jagged outline. Each cut of such a shape crosses many edges, so the parts keep most of their vertices.
 
-GeoBrix bounds the work for each row, in parts and in vertices. One row never runs away. At a bound, the parts still waiting come back as they are. A part also comes back as it is after 50 halvings.
+GeoBrix bounds the work for each row. The parts of a row hold at most `2 + 64 / max_vertices` times the input's vertices in all, plus 4,096. That total never passes 1,000,000, or 1.5 times the input when that is more. A row never gives more than 64 plus 2 times its vertices in parts. A level of cuts is checked before it is taken, so a bound is never passed.
 
-Check the parts of each key. If one is too large, raise `max_vertices`.
+At a bound, the parts still waiting come back as they are, and may exceed `max_vertices`. The same holds when a level more than triples the vertices without fewer parts over the limit. A part also comes back as it is after 50 halvings.
+
+Shapes that cut cleanly add far fewer vertices than the bound. A Koch snowflake of 12,289 vertices at 16 grew 1.8 times. A generated coastline of 33,730 vertices grew 1.9 times at 16. Both reach the limit.
+
+Check the parts of each key. If one is too large, raise `max_vertices`. The totals show how many vertices the cuts added. A total far above the input's means the shape resists cutting.
 
 <CodeFromTest code={subdivideDbrExamples} language="sql" functionName="CHECK_SQL"
   source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"

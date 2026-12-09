@@ -59,6 +59,7 @@ def test_parts_are_numbered_and_within_the_limit(setup):
     for row in rows.values():
         assert row["parts"] > 1
         assert row["most_vertices"] <= 256
+        assert row["input_vertices"] <= row["part_vertices"] < 3 * row["input_vertices"]
 
 
 def test_h3_cells_of_the_parts_equal_the_cells_of_the_unsplit_geometry(setup):

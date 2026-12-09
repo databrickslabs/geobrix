@@ -1,19 +1,24 @@
 """Geometry subdivision kernel for ``gbx_st_subdivide`` (PostGIS ST_Subdivide contract).
 
 Splits a geometry into parts of at most ``max_vertices`` vertices. Each level cuts every part over
-the limit in two with a GEOS rectangle clip, at the median vertex coordinate of the box side that has
-vertices strictly inside it (the longer side when both do). Spark-free: shapely in, shapely out. The
-batch form takes one level of every pending part at a time, so the vertex counts, bounds, validity,
-area and length checks are array calls; only the rectangle clip itself is one scalar call per part
+the limit in two, across the side of its bounding box that has vertices strictly inside it (the
+longer side when both do), through the median vertex coordinate. Polygons are cut with a GEOS
+rectangle clip (recomputed with the exact intersection when GEOS raises, returns an invalid polygon
+or one whose area does not add up); lines are cut by splitting their segments at the cut, exactly and
+in linear time; multi-points are partitioned by coordinate. Spark-free: shapely in, shapely out. The
+batch form takes one level of every pending part at a time, so the vertex counts, bounds, validity
+and area checks are array calls; only the polygon clip itself is one scalar call per part
 (``shapely.clip_by_rect`` takes one box).
 
-A part that no cut shrinks (neither axis, at either middle vertex) is emitted as it is, as is one at
-depth ``MAX_DEPTH``; a row never yields more than ``part_cap`` parts. Such parts may exceed
-``max_vertices``. A line lying on a cut belongs to the high half only.
+A part no cut shrinks is cut at the box centre while the row's budget lasts (``vertex_budget``), and
+is emitted as it is when that fails too, as is one at depth ``MAX_DEPTH``. A row never yields more
+than ``part_cap`` parts or ``vertex_budget`` vertices: its pending parts are then emitted as they
+are. Such parts may exceed ``max_vertices``. A line lying on a cut belongs to the high half only.
 
 Parts come back in a deterministic order: by input unit, then depth-first with the low half before
 the high half. Every part keeps the input SRID. Nothing is reprojected. Z is kept: GEOS carries it
-through the clip, the exact intersection and the grid snap, interpolating it at the cut vertices.
+through the clip, the exact intersection and the grid snap, and the line split interpolates it at the
+cut vertices.
 """
 
 import math
@@ -27,8 +32,12 @@ from shapely.geometry.base import BaseGeometry
 MIN_VERTICES = 5
 DEFAULT_MAX_VERTICES = 256
 MAX_DEPTH = 50
+CENTRE_STALL_RATIO = 2.0
+BLIND_MIN_EXTRA = 32
+VERTEX_BUDGET_FACTOR = 96
+VERTEX_BUDGET_FLOOR = 4096
 STALL_RATIO = 0.9  # a cut leaving a child over the limit with more than this share of its parent's vertices made no progress
-PART_CAP_FACTOR = 16
+PART_CAP_FACTOR = 2
 PART_CAP_FLOOR = 64
 
 _COLLECTION = 7  # shapely type id of GeometryCollection
@@ -140,6 +149,69 @@ def _split_points(g, axis: int, mid: float):
     return lo, hi
 
 
+def _split_line(g, axis: int, c: float):
+    """A line or multi-line cut at ``c`` on ``axis``: (low part, high part), each None when empty.
+
+    Exact and linear: every segment is split where it crosses the cut (the new vertex is on the cut, Z
+    interpolated), nothing is noded or merged, so a retraced segment stays twice. A segment lying on
+    the cut goes to the high half; one that only touches it stays on its own side. Consecutive pieces
+    on one side join into one line; a side with several runs is a multi-line.
+    """
+    z = bool(shapely.has_z(g))
+    xy, line = shapely.get_coordinates(
+        shapely.get_parts(g), include_z=z, return_index=True
+    )
+    inline = line[:-1] == line[1:]
+    a, b, sline = xy[:-1][inline], xy[1:][inline], line[:-1][inline]
+    ca, cb = a[:, axis], b[:, axis]
+    cross = ((ca < c) & (cb > c)) | ((ca > c) & (cb < c))
+    high = ~(
+        (ca <= c) & (cb <= c) & ~((ca == c) & (cb == c))
+    )  # whole segment's side when it does not cross
+    t = np.where(cross, (c - ca) / np.where(cross, cb - ca, 1.0), 0.0)
+    p = a + t[:, None] * (b - a)
+    p[:, axis] = c
+    start = np.stack([a, p], axis=1)
+    end = np.stack([np.where(cross[:, None], p, b), b], axis=1)
+    side = np.stack([np.where(cross, ca > c, high), cb > c], axis=1)
+    keep = np.stack([np.ones(len(a), dtype=bool), cross], axis=1)
+    d = xy.shape[1]
+    start, end, side, keep = (
+        start.reshape(-1, d),
+        end.reshape(-1, d),
+        side.ravel(),
+        keep.ravel(),
+    )
+    owner = np.repeat(sline, 2)
+    keep &= ~(
+        keep & (start == end).all(axis=1) & np.repeat(cross, 2)
+    )  # a cut that lands on a vertex
+    start, end, side, owner = start[keep], end[keep], side[keep], owner[keep]
+    n = len(start)
+    if not n:
+        return None, None
+    new_run = np.ones(n, dtype=bool)
+    new_run[1:] = (owner[1:] != owner[:-1]) | (side[1:] != side[:-1])
+    run = np.cumsum(new_run) - 1
+    end_at = np.arange(n) + run + 1
+    start_at = end_at[new_run] - 1
+    pts = np.empty((n + int(new_run.sum()), d))
+    pts[end_at] = end
+    pts[start_at] = start[new_run]
+    point_run = np.empty(len(pts), dtype=np.int64)
+    point_run[end_at] = run
+    point_run[start_at] = run[new_run]
+    lines = shapely.linestrings(pts, indices=point_run)
+    run_side = side[new_run]
+
+    def join(ls):
+        if not len(ls):
+            return None
+        return ls[0] if len(ls) == 1 else shapely.multilinestrings(ls)
+
+    return join(lines[~run_side]), join(lines[run_side])
+
+
 def _exact(parents, x0, y0, x1, y1):
     """Exact intersection of each parent with its box (array call; per item when GEOS refuses one)."""
     boxes = shapely.box(x0, y0, x1, y1)
@@ -196,15 +268,25 @@ def _survivors(cg, cdim, gs):
 
 
 def part_cap(vertices, max_vertices):
-    """The most parts one input row may produce: ``PART_CAP_FLOOR + PART_CAP_FACTOR * ceil(vertices / max_vertices)``.
+    """The most parts one input row may produce: ``PART_CAP_FLOOR + PART_CAP_FACTOR * vertices``.
 
-    A balanced split needs about ``vertices / max_vertices`` parts (up to about 5x that at the smallest
-    limit, where every cut adds vertices). The cap is a guard against a shape the cuts cannot separate;
+    A balanced split needs about ``vertices / max_vertices`` parts (up to about 1x ``vertices`` at the
+    smallest limit, where every cut adds vertices, and more for a part whose vertices are all close together,
+    which only box-sized cuts can separate). The cap is a guard against a shape the cuts cannot separate;
     a row that reaches it keeps its pending parts as they are, which may exceed ``max_vertices``.
     """
-    return PART_CAP_FLOOR + PART_CAP_FACTOR * np.ceil(
-        np.asarray(vertices, dtype=float) / max_vertices
-    ).astype(np.int64)
+    return PART_CAP_FLOOR + PART_CAP_FACTOR * np.asarray(vertices, dtype=np.int64)
+
+
+def vertex_budget(vertices):
+    """The most vertices one row's parts may hold in all: ``VERTEX_BUDGET_FLOOR + VERTEX_BUDGET_FACTOR * vertices``.
+
+    Cuts add vertices, and a part no cut shrinks is cut anyway at the box centre; this bounds the work and
+    the memory of a row whose parts keep (nearly) all their vertices (a line zigzagging across its box).
+    """
+    return VERTEX_BUDGET_FLOOR + VERTEX_BUDGET_FACTOR * np.asarray(
+        vertices, dtype=float
+    )
 
 
 def _choose_axis(sub, sb):
@@ -226,29 +308,37 @@ def _choose_axis(sub, sb):
     return longer_x ^ (~has_long & has_other)
 
 
-def _pivots(sub, sb, split_x, gs, lower=False):
-    """The cut position per part (median of its vertex coordinates on the cut axis) and whether it can be halved.
+def _pivots(sub, sb, split_x, gs, how="upper"):
+    """The cut position per part on its cut axis, and whether it can be halved.
 
-    Only coordinates strictly inside ``(lo, hi)`` count; a part with none is cut at the box centre. A cut
-    through a vertex halves the vertex count of a part, and it always makes progress: a cut at the box
-    centre can leave a part (a rectangle with one corner chopped) the same shape at half the size, for as
-    many levels as there are. With two middle values the upper one is taken, the lower one when ``lower``. With a
-    grid the position is rounded to it.
+    ``how`` picks the position among the vertex coordinates strictly inside ``(lo, hi)``: ``upper`` / ``lower`` the
+    two middle values, ``q25`` / ``q75`` the quartiles, ``centre`` the box centre. A part with no such
+    coordinate is cut at the centre. The median is the default because a cut through a vertex halves the
+    vertex count and always makes progress; a cut at the box centre can leave a part (a rectangle with one
+    corner chopped) the same shape at half the size, for as many levels as there are. With a grid the
+    position is rounded to it.
     """
     n = len(sub)
     lo = np.where(split_x, sb[:, 0], sb[:, 1])
     hi = np.where(split_x, sb[:, 2], sb[:, 3])
-    xy, idx = shapely.get_coordinates(sub, return_index=True)
-    val = np.where(split_x[idx], xy[:, 0], xy[:, 1])
-    inside = (val > lo[idx]) & (val < hi[idx])
-    val, idx = val[inside], idx[inside]
-    order = np.lexsort((val, idx))
-    val, idx = val[order], idx[order]
-    counts = np.bincount(idx, minlength=n)
-    starts = np.cumsum(counts) - counts
     mid = lo + (hi - lo) / 2.0
-    has = counts > 0
-    mid[has] = val[starts[has] + (counts[has] - 1 if lower else counts[has]) // 2]
+    if how != "centre":
+        xy, idx = shapely.get_coordinates(sub, return_index=True)
+        val = np.where(split_x[idx], xy[:, 0], xy[:, 1])
+        inside = (val > lo[idx]) & (val < hi[idx])
+        val, idx = val[inside], idx[inside]
+        order = np.lexsort((val, idx))
+        val, idx = val[order], idx[order]
+        counts = np.bincount(idx, minlength=n)
+        starts = np.cumsum(counts) - counts
+        pick = {
+            "upper": counts // 2,
+            "lower": (counts - 1) // 2,
+            "q25": counts // 4,
+            "q75": (3 * counts) // 4,
+        }[how]
+        has = counts > 0
+        mid[has] = val[starts[has] + np.minimum(pick[has], counts[has] - 1)]
     if gs:
         mid = np.round(mid / gs) * gs
     return mid, (mid > lo) & (
@@ -267,8 +357,18 @@ def _cut(parts, dim, split_x, mid, sb):
             boxes = ((x0, y0, x1, mid[k]), (x0, mid[k], x1, y1))
         if dim[k] == 0:
             halves = _split_points(parts[k], 0 if split_x[k] else 1, mid[k])
+        elif dim[k] == 1:
+            halves = _split_line(parts[k], 0 if split_x[k] else 1, mid[k])
         else:
-            halves = tuple(clip_by_rect(parts[k], *bx) for bx in boxes)
+            try:
+                halves = tuple(clip_by_rect(parts[k], *bx) for bx in boxes)
+            except (
+                shapely.errors.GEOSException
+            ):  # e.g. "Invalid number of points in LinearRing" on a valid part
+                halves = (
+                    None,
+                    None,
+                )  # _repair recomputes both halves with the exact intersection
         for bit in (0, 1):
             c_geom.append(halves[bit])
             c_parent.append(k)
@@ -284,23 +384,12 @@ def _cut(parts, dim, split_x, mid, sb):
     )
 
 
-def _cut_edges(cbox, split_x):
-    """The cut line of each low half box (its high edge across the cut axis) as a line geometry."""
-    x0, y0, x1, y1 = cbox.T
-    ax = np.where(split_x, x1, x0)
-    ay = np.where(split_x, y0, y1)
-    return shapely.linestrings(
-        np.stack([np.stack([ax, ay], axis=1), np.stack([x1, y1], axis=1)], axis=1)
-    )
+def _repair(parts, dim, sb, cg, cp, cbox):
+    """Recompute, with the exact intersection, every polygon clip that is invalid or does not add up.
 
-
-def _repair(parts, dim, sb, cg, cp, cbit, cbox, split_x):
-    """Recompute, with the exact intersection, every clip that is invalid or does not add up.
-
-    ``clip_by_rect`` is fast but possibly dirty: its result can be invalid, and it can be valid and
-    wrong (a polygon edge lying on the box edge), and it drops a line lying on the cut from both halves.
-    The areas (lengths for lines) of the two halves must add up to the part's. A line lying on the cut
-    belongs to the high half only: it is taken off the low half, so the parts never overlap on it.
+    ``clip_by_rect`` is fast but possibly dirty: its result can be invalid, it can be valid and wrong (a
+    polygon edge lying on the box edge), and it can raise (then the clip is missing). The areas of the
+    two halves must add up to the part's. Lines are not clipped: ``_split_line`` is exact.
     """
     cdim = dim[cp]
     present = np.array([g is not None for g in cg], dtype=bool)
@@ -308,22 +397,17 @@ def _repair(parts, dim, sb, cg, cp, cbit, cbox, split_x):
     sel = present & (cdim == 2)
     if sel.any():
         redo[np.flatnonzero(sel)[~shapely.is_valid(cg[sel])]] = True
-    measure = np.where(
-        dim == 2, shapely.area(parts), np.where(dim == 1, shapely.length(parts), 0.0)
-    )
+    measure = np.where(dim == 2, shapely.area(parts), 0.0)
     child_measure = np.zeros(len(cg))
-    m2, m1 = np.flatnonzero(present & (cdim == 2)), np.flatnonzero(
-        present & (cdim == 1)
-    )
+    m2 = np.flatnonzero(present & (cdim == 2))
     child_measure[m2] = shapely.area(cg[m2])
-    child_measure[m1] = shapely.length(cg[m1])
     got = np.bincount(cp, weights=child_measure, minlength=len(parts))
     xmin, ymin, xmax, ymax = sb.T
     scale = np.maximum(np.abs(xmin), np.abs(xmax)) + np.maximum(
         np.abs(ymin), np.abs(ymax)
     )
     tol = 1e-9 * measure + 1e-14 * scale * ((xmax - xmin) + (ymax - ymin))
-    off = (dim > 0) & ((got < measure - tol) | (got > measure + tol))
+    off = (dim == 2) & ((got < measure - tol) | (got > measure + tol))
     redo |= off[cp]
     if redo.any():
         r = np.flatnonzero(redo)
@@ -331,68 +415,96 @@ def _repair(parts, dim, sb, cg, cp, cbit, cbox, split_x):
         for j, f in zip(r, fixed):
             if f is not None:
                 cg[j] = f
-        low_lines = r[(cdim[r] == 1) & (cbit[r] == 0)]
-        low_lines = low_lines[
-            [cg[j] is not None and not cg[j].is_empty for j in low_lines]
-        ]
-        if len(low_lines):
-            edges = _cut_edges(cbox[low_lines], split_x[cp[low_lines]])
-            cg[low_lines] = shapely.difference(cg[low_lines], edges)
-        # The overlay returns a line cut into one piece per segment: join them back, or the vertex counts double.
-        lines = r[cdim[r] == 1]
-        lines = lines[
-            [cg[j] is not None and shapely.get_type_id(cg[j]) in (1, 5) for j in lines]
-        ]
-        if len(lines):
-            cg[lines] = shapely.line_merge(cg[lines], directed=True)
     return cg
 
 
-def _trial(parts, dim, sb, split_x, mv, gs, lower=False):
-    """Cut every part across the given axis: (children, parent index, half bit, stalled per part).
+def _trial(parts, dim, sb, split_x, mv, gs, how="upper"):
+    """Cut every part across the given axis at the given position: (children, parent index, half bit, stalled).
 
     A part is stalled when it cannot be halved there, loses all its children, or leaves a child over the
-    limit that kept most of its vertices (a cut that separates nothing).
+    limit that kept most of its vertices (a cut that separates nothing). A cut at the box centre may keep
+    a few more (``CENTRE_STALL_RATIO``): it shrinks the box, not the vertex count, which is the way
+    through a part whose vertices all lie close together.
     """
-    mid, halvable = _pivots(parts, sb, split_x, gs, lower)
+    mid, halvable = _pivots(parts, sb, split_x, gs, how)
     use = np.flatnonzero(halvable)
     cg, cp, cbit, cbox = _cut(parts[use], dim[use], split_x[use], mid[use], sb[use])
     cp = use[cp]
-    cg = _repair(parts, dim, sb, cg, cp, cbit, cbox, split_x)
+    cg = _repair(parts, dim, sb, cg, cp, cbox)
     ok = _survivors(cg, dim[cp], gs)
     cg, cp, cbit = cg[ok], cp[ok], cbit[ok]
     worst = np.zeros(len(parts), dtype=np.int64)
     np.maximum.at(worst, cp, shapely.get_num_coordinates(cg))
     has_child = np.zeros(len(parts), dtype=bool)
     has_child[cp] = True
+    ratio = CENTRE_STALL_RATIO if how == "centre" else STALL_RATIO
     nv = shapely.get_num_coordinates(parts)
-    stalled = ~halvable | ~has_child | ((worst > mv) & (worst > STALL_RATIO * nv))
+    stalled = ~halvable | ~has_child | ((worst > mv) & (worst > ratio * nv))
+    if how == "centre":
+        stalled |= nv <= mv + BLIND_MIN_EXTRA
     return cg, cp, cbit, stalled
 
 
-def _halve(parts, dim, mv, gs):
-    """The next level of every part over the limit: (children, parent index, half bit, parts given up on).
+# After the first try (the chosen axis, upper median): the other axis, then the lower median, then the
+# box centre, then the quartiles, each (across the other axis?, position).
+_RETRIES = (
+    (True, "upper"),
+    (False, "lower"),
+    (True, "lower"),
+    (False, "centre"),
+    (True, "centre"),
+    (False, "q25"),
+    (False, "q75"),
+    (True, "q25"),
+    (True, "q75"),
+)
 
-    Tries the axis ``_choose_axis`` picks. A stalled part is tried again in turn across the other axis,
-    then both axes at the lower middle vertex; one that stalls on all four is given up on (emitted as it
-    is, which may exceed the limit).
+
+def _halve(parts, dim, blind, mv, gs):
+    """The next level of every part over the limit: (children, parent index, half bit, given up, cut blind).
+
+    Tries the axis ``_choose_axis`` picks at the upper median vertex. A stalled part is tried again down
+    ``_RETRIES``; one that stalls on every try is given up on (emitted as it is, which may exceed the limit).
+    A part whose parent had to be cut at the box centre is cut there first (``blind``): the same shape
+    stalls the same way, and each failed try costs a full clip.
     """
+    n = len(parts)
     sb = shapely.bounds(parts)
     split_x = _choose_axis(parts, sb)
-    cg, cp, cbit, stalled = _trial(parts, dim, sb, split_x, mv, gs)
-    for flip, lower in ((True, False), (False, True), (True, True)):
+    longer_x = (sb[:, 2] - sb[:, 0]) >= (sb[:, 3] - sb[:, 1])
+    cg, cp, cbit = (
+        np.empty(0, dtype=object),
+        np.empty(0, dtype=np.int64),
+        np.empty(0, dtype=np.int64),
+    )
+    stalled = np.zeros(n, dtype=bool)
+    cut_blind = np.zeros(n, dtype=bool)
+
+    def run(idx, sx, how):
+        nonlocal cg, cp, cbit
+        cg2, cp2, cbit2, stalled2 = _trial(
+            parts[idx], dim[idx], sb[idx], sx, mv, gs, how
+        )
+        keep = ~stalled2[cp2]
+        cg = np.concatenate([cg, cg2[keep]])
+        cp = np.concatenate([cp, idx[cp2[keep]]])
+        cbit = np.concatenate([cbit, cbit2[keep]])
+        stalled[idx] = stalled2
+        if how == "centre":
+            cut_blind[idx[~stalled2]] = True
+
+    first_blind = np.flatnonzero(blind)
+    first_median = np.flatnonzero(~blind)
+    if len(first_blind):
+        run(first_blind, longer_x[first_blind], "centre")
+    if len(first_median):
+        run(first_median, split_x[first_median], "upper")
+    for flip, how in _RETRIES:
         if not stalled.any():
             break
         s = np.flatnonzero(stalled)
-        sx = ~split_x[s] if flip else split_x[s]
-        cg2, cp2, cbit2, stalled2 = _trial(parts[s], dim[s], sb[s], sx, mv, gs, lower)
-        keep1, keep2 = ~stalled[cp], ~stalled2[cp2]
-        cg = np.concatenate([cg[keep1], cg2[keep2]])
-        cp = np.concatenate([cp[keep1], s[cp2[keep2]]])
-        cbit = np.concatenate([cbit[keep1], cbit2[keep2]])
-        stalled = np.zeros(len(parts), dtype=bool)
-        stalled[s[stalled2]] = True
-    return cg, cp, cbit, stalled
+        run(s, ~split_x[s] if flip else split_x[s], how)
+    return cg, cp, cbit, stalled, cut_blind
 
 
 def subdivide_many(
@@ -416,6 +528,10 @@ def subdivide_many(
         mv,
     )
     fin_count = np.zeros(n_rows, dtype=np.int64)
+    fin_vertices = np.zeros(n_rows)
+    budget = vertex_budget(
+        np.bincount(rows, weights=shapely.get_num_coordinates(cur), minlength=n_rows)
+    )
     unit = np.arange(
         len(cur), dtype=np.int64
     )  # input order of the units; sorts a row's parts by unit
@@ -424,20 +540,30 @@ def subdivide_many(
         len(cur), dtype=np.int64
     )  # the halves taken so far, low = 0, high = 1
     depth = np.zeros(len(cur), dtype=np.int64)
+    blind = np.zeros(
+        len(cur), dtype=bool
+    )  # the parent was cut at the box centre: try that first
     fin = []  # finished parts: (geometries, rows, units, order keys)
 
     def finish(m):
         fin.append((cur[m], rows[m], unit[m], bits[m] << (MAX_DEPTH - depth[m])))
         fin_count[:] += np.bincount(rows[m], minlength=n_rows)
+        fin_vertices[:] += np.bincount(
+            rows[m], weights=shapely.get_num_coordinates(cur[m]), minlength=n_rows
+        )
 
     while len(cur):
         emit = (shapely.get_num_coordinates(cur) <= mv) | (depth >= MAX_DEPTH)
         todo = np.flatnonzero(~emit)
         if len(todo):
-            cg, cp, cbit, gave_up = _halve(cur[todo], dim[todo], mv, gs)
+            cg, cp, cbit, gave_up, cut_blind = _halve(
+                cur[todo], dim[todo], blind[todo], mv, gs
+            )
             emit[todo[gave_up]] = True
             parent = todo[cp]
+            blind_next = cut_blind[cp]
         else:
+            cut_blind = np.zeros(0, dtype=bool)
             cg, cbit, parent = (
                 np.empty(0, dtype=object),
                 np.empty(0, dtype=np.int64),
@@ -445,15 +571,24 @@ def subdivide_many(
             )
         if emit.any():
             finish(emit)
+        if not len(todo):
+            blind_next = np.zeros(0, dtype=bool)
         rows, unit, dim = rows[parent], unit[parent], dim[parent]
+        blind = blind_next
         bits, depth = (bits[parent] << 1) | cbit, depth[parent] + 1
         cur = cg
         if len(cur):
-            over = (fin_count + np.bincount(rows, minlength=n_rows))[rows] > cap[rows]
+            pend = np.bincount(rows, minlength=n_rows)
+            pend_vertices = np.bincount(
+                rows, weights=shapely.get_num_coordinates(cur), minlength=n_rows
+            )
+            over = ((fin_count + pend)[rows] > cap[rows]) | (
+                (fin_vertices + pend_vertices)[rows] > budget[rows]
+            )
             if over.any():
                 finish(over)
-                cur, rows, unit, dim, bits, depth = (
-                    a[~over] for a in (cur, rows, unit, dim, bits, depth)
+                cur, rows, unit, dim, bits, depth, blind = (
+                    a[~over] for a in (cur, rows, unit, dim, bits, depth, blind)
                 )
 
     all_geoms, all_rows, all_unit, all_key = (np.concatenate(c) for c in zip(*fin))

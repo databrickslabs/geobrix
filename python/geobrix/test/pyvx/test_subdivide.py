@@ -3,7 +3,15 @@ import time
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon, box
+from shapely.geometry import (
+    LineString,
+    MultiLineString,
+    MultiPoint,
+    MultiPolygon,
+    Point,
+    Polygon,
+    box,
+)
 
 from databricks.labs.gbx.pyvx import _subdivide as S
 
@@ -300,31 +308,42 @@ def test_cuts_that_separate_nothing_stay_bounded(geom, mv):
 
 
 def test_part_cap_formula():
-    assert S.part_cap(2000, 50) == S.PART_CAP_FLOOR + S.PART_CAP_FACTOR * 40
-    assert S.part_cap(1, 256) == S.PART_CAP_FLOOR + S.PART_CAP_FACTOR
-    assert list(S.part_cap([300, 3000], 100)) == [64 + 16 * 3, 64 + 16 * 30]
+    assert S.part_cap(2000, 50) == S.PART_CAP_FLOOR + S.PART_CAP_FACTOR * 2000
+    assert list(S.part_cap([300, 3000], 100)) == [64 + 2 * 300, 64 + 2 * 3000]
+    assert list(S.vertex_budget([300, 3000])) == [4096 + 96 * 300, 4096 + 96 * 3000]
 
 
 def test_part_cap_keeps_a_row_bounded(monkeypatch):
     """A row at its cap emits its pending parts as they are: fewer, larger parts, nothing lost."""
     g = _circle(4000)
-    monkeypatch.setattr(S, "PART_CAP_FLOOR", 0)
-    monkeypatch.setattr(S, "PART_CAP_FACTOR", 1)
+    monkeypatch.setattr(S, "PART_CAP_FLOOR", 40)
+    monkeypatch.setattr(S, "PART_CAP_FACTOR", 0)
     parts = S.subdivide(
         g, 50
-    )  # about 80 parts would be enough; the cap is 80 and a level may overshoot
-    assert len(parts) <= 2 * 80
+    )  # about 160 parts are needed; the cap is 40 and a level may overshoot it
+    assert len(parts) <= 2 * 40
+    assert any(shapely.get_num_coordinates(p) > 50 for p in parts)
     assert shapely.union_all(parts).symmetric_difference(g).area == pytest.approx(
         0.0, abs=1e-6 * g.area
     )
+
+
+def test_vertex_budget_keeps_a_row_bounded(monkeypatch):
+    """Parts that keep all their vertices (a line zigzagging across its box) stop at the vertex budget."""
+    monkeypatch.setattr(S, "VERTEX_BUDGET_FLOOR", 0)
+    monkeypatch.setattr(S, "VERTEX_BUDGET_FACTOR", 4)
+    g = LineString([((i % 2) * 1000, (i // 2 % 2) * 1000) for i in range(4000)])
+    parts = S.subdivide(g, 50)
+    assert 1 < len(parts) <= 8
+    assert sum(p.length for p in parts) == pytest.approx(g.length, rel=1e-9)
 
 
 def test_part_stalled_on_every_attempt_is_emitted_as_is(monkeypatch):
     """When no axis and no pivot shrinks a part, it comes out whole (over the limit) instead of looping."""
     attempts = []
 
-    def stalled(parts, dim, sb, split_x, mv, gs, lower=False):
-        attempts.append((bool(split_x[0]), lower))
+    def stalled(parts, dim, sb, split_x, mv, gs, how="upper"):
+        attempts.append((bool(split_x[0]), how))
         return (
             np.empty(0, dtype=object),
             np.empty(0, dtype=np.int64),
@@ -336,9 +355,7 @@ def test_part_stalled_on_every_attempt_is_emitted_as_is(monkeypatch):
     g = _circle(500)
     parts = S.subdivide(g, 32)
     assert [p.wkb for p in parts] == [g.wkb]
-    assert (
-        len(attempts) == 4
-    )  # the chosen axis, the other axis, then both again at the lower middle vertex
+    assert len(attempts) == 1 + len(S._RETRIES)  # the first try, then every retry once
 
 
 def test_z_is_kept_on_every_part():
@@ -377,3 +394,125 @@ def test_grid_size_union_with_cuts_through_edges():
     for p in parts:
         xy = shapely.get_coordinates(p)
         assert np.allclose(np.round(xy / gs) * gs, xy, atol=1e-9)
+
+
+def _koch(iterations):
+    pts = np.array([(0, 0), (1, 0), (0.5, 3**0.5 / 2)])
+    rot = np.array([[0.5, 3**0.5 / 2], [-(3**0.5) / 2, 0.5]])  # -60 degrees
+    for _ in range(iterations):
+        out = []
+        for i in range(len(pts)):
+            a, b = pts[i], pts[(i + 1) % len(pts)]
+            d = b - a
+            out += [a, a + d / 3, a + d / 3 + rot @ (d / 3), a + 2 * d / 3]
+        pts = np.array(out)
+    return Polygon(pts * 1e5)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        LineString([(i, 0) for i in range(100)]),
+        LineString([(5, i) for i in range(100)]),
+        MultiLineString(
+            [[(i, 3) for i in range(0, 50)], [(i, 3) for i in range(60, 110)]]
+        ),
+    ],
+    ids=["horizontal", "vertical", "horizontal-multi"],
+)
+def test_straight_axis_aligned_lines_split(line):
+    """A line with no extent on the other axis has no box to clip with; it is split exactly."""
+    parts = S.subdivide(line, 10)
+    assert all(shapely.get_num_coordinates(p) <= 10 for p in parts)
+    assert sum(p.length for p in parts) == pytest.approx(line.length, rel=1e-12)
+    assert _line_overlap(parts) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_retraced_lattice_line_is_split_exactly_and_fast():
+    """A line that retraces itself 5,000 times keeps every segment (no overlay merges them) in linear time."""
+    g = LineString([((i % 2) * 1000, (i // 2 % 2) * 1000) for i in range(20_000)])
+    t0 = time.perf_counter()
+    parts = S.subdivide(g, 50)
+    assert time.perf_counter() - t0 < 10.0
+    assert sum(p.length for p in parts) == pytest.approx(g.length, rel=1e-9)
+    assert len(parts) <= S.part_cap(20_000, 50)
+
+
+def test_split_line_rules():
+    # one segment lying on the cut goes to the high half; one touching the cut stays on its side
+    line = LineString([(0, 0), (5, 0), (5, 10), (10, 10), (10, 0)])
+    low, high = S._split_line(line, 0, 5.0)
+    assert low.wkt == "LINESTRING (0 0, 5 0)"
+    assert (
+        high.wkt == "LINESTRING (5 0, 5 10, 10 10, 10 0)"
+        or high.wkt == "LINESTRING (5 10, 10 10, 10 0)"
+    )
+    assert low.length + high.length == pytest.approx(line.length)
+    # a crossing segment splits on the cut, Z interpolated; a line crossing back and forth gives runs
+    zig = LineString([(0, 0, 0), (10, 0, 10), (0, 1, 20), (10, 1, 30)])
+    low, high = S._split_line(zig, 0, 5.0)
+    assert low.geom_type == "MultiLineString" and len(low.geoms) == 2
+    assert shapely.get_coordinates(high, include_z=True)[0].tolist() == [5.0, 0.0, 5.0]
+    assert low.has_z and high.has_z
+    # a retraced segment stays twice
+    twice = LineString([(0, 0), (4, 0), (0, 0)])
+    low, high = S._split_line(twice, 0, 10.0)
+    assert low.length == pytest.approx(8.0) and high is None
+
+
+def test_clip_error_falls_back_to_the_exact_intersection(monkeypatch):
+    """GEOS can raise from clip_by_rect on a valid part; that part is recomputed, the row never fails."""
+    g = _circle(600, 100)
+    real = shapely.clip_by_rect
+    state = {"n": 0}
+
+    def flaky(geom, xmin, ymin, xmax, ymax):
+        state["n"] += 1
+        if state["n"] in (1, 2, 5):
+            raise shapely.errors.GEOSException(
+                "IllegalArgumentException: Invalid number of points in LinearRing found 3"
+            )
+        return real(geom, xmin, ymin, xmax, ymax)
+
+    monkeypatch.setattr(S, "clip_by_rect", flaky)
+    _check(g, S.subdivide(g, 64), 64)
+
+
+def test_part_is_emitted_as_is_when_the_exact_intersection_fails_too(monkeypatch):
+    def broken(*_a, **_k):
+        raise shapely.errors.GEOSException("IllegalArgumentException: boom")
+
+    monkeypatch.setattr(S, "clip_by_rect", broken)
+    monkeypatch.setattr(
+        S, "_exact", lambda parents, *b: np.full(len(parents), None, dtype=object)
+    )
+    g = _circle(600, 100)
+    assert [p.wkb for p in S.subdivide(g, 64)] == [g.wkb]
+
+
+def test_koch_snowflake_splits():
+    """49,153 vertices: clip_by_rect raises on some parts of this valid polygon; the exact path covers them."""
+    g = _koch(7)
+    assert g.is_valid
+    parts = S.subdivide(g, 256)
+    assert all(shapely.get_num_coordinates(p) <= 256 for p in parts)
+    assert sum(p.area for p in parts) == pytest.approx(g.area, rel=1e-9)
+
+
+@pytest.mark.parametrize("k", [600, 2000])
+def test_hub_and_spoke_star_is_bounded(k):
+    """Spokes meeting at one point: no cut through a vertex shrinks a part, a cut at the box centre does."""
+    th = np.linspace(0, 2 * np.pi, k, endpoint=False)
+    star = Polygon(
+        np.c_[
+            np.where(np.arange(k) % 2 == 0, 1000, 10) * np.cos(th),
+            np.where(np.arange(k) % 2 == 0, 1000, 10) * np.sin(th),
+        ]
+    )
+    t0 = time.perf_counter()
+    parts = S.subdivide(star, 64)
+    assert time.perf_counter() - t0 < 20.0
+    assert len(parts) <= S.part_cap(k, 64)
+    assert sum(p.area for p in parts) == pytest.approx(star.area, rel=1e-9)
+    if k == 600:
+        assert max(shapely.get_num_coordinates(p) for p in parts) <= 64

@@ -121,7 +121,7 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "subdivide: gbx_st_subdivide on Databricks (the end-to-end suite and the page's product-function examples)"
     )
-    for name in ("h3", "clip_coarse", "clip_fine"):
+    for name in ("h3", "clip_coarse", "clip_fine", "clip_tiles"):
         config.addinivalue_line(
             "markers", f"subdivide_perf_{name}: gbx_st_subdivide against the unsplit geometry (run on Serverless)"
         )

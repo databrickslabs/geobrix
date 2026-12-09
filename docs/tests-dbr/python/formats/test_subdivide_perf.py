@@ -1,11 +1,12 @@
 """``gbx_st_subdivide`` against the unsplit geometry, interleaved, in one session (run on Serverless, one task).
 
 The input is the Natural Earth 1:10m admin-0 boundary of Canada (public domain; 412 polygons, 68,193 vertices), staged
-as EWKB in ``<base>/data``. Three measurements, each its own run (``--markers``):
+as EWKB in ``<base>/data``. Four measurements, each its own run (``--markers``):
 
 * ``subdivide_perf_h3``: each round runs, in turn, ``h3_unsplit`` (``h3_polyfillash3`` of the whole boundary),
   ``h3_subdivided`` (subdivide at ``max_vertices`` 256, ``h3_polyfillash3`` of each part, ``DISTINCT`` cells) and
   ``subdivide_only`` (the parts, to a sink that stores nothing).
+* ``subdivide_perf_clip_tiles``: the raster as 512-pixel tiles, joined to the zone by bounding box (``ZONAL_TILES_SQL`` of the page), the whole zone against its parts.
 * ``subdivide_perf_clip_coarse`` and ``subdivide_perf_clip_fine``: each round runs, in turn, ``clip_unsplit`` and ``clip_subdivided``:
   ``gbx_rst_stats_partial(gbx_rst_clip(tile, geom, false))`` of a raster that covers the boundary, for the whole
   boundary and for each part. The raster is one virtual tile. The coarse run uses 0.05 degree pixels, the fine run 0.01.
@@ -28,6 +29,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from _helpers import is_connect  # noqa: E402
 from _records import Recorder, runtime_tag  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
+import subdivide_geometries_dbr_examples as ex  # noqa: E402
+
 
 BASE = "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1-subdivide"
 RESULTS_DIR = os.environ.get("GBX_SUBDIVIDE_RESULTS_DIR", BASE + "/results")
@@ -36,6 +40,7 @@ H3_RESOLUTIONS = (5, 6)
 ROUNDS = int(os.environ.get("GBX_SUBDIVIDE_ROUNDS", "6"))
 CLIP_ROUNDS = int(os.environ.get("GBX_SUBDIVIDE_CLIP_ROUNDS", "3"))
 LIMIT = 256
+TILES_PIXEL_DEGREES = (0.02, 0.01)  # the tiled rasters: 4,430 x 2,080 and 8,860 x 4,160 pixels, in 512-pixel tiles
 
 
 @pytest.fixture(scope="module")
@@ -194,3 +199,33 @@ def test_clip_of_the_parts_against_the_whole_coarse(spark_boundary, gpq, prec, t
 @pytest.mark.subdivide_perf_clip_fine
 def test_clip_of_the_parts_against_the_whole_fine(spark_boundary, gpq, prec, tmp_path):
     _clip_against_the_whole(gpq, spark_boundary, tmp_path, prec, 0.01, "fine")
+
+
+@pytest.mark.subdivide_perf_clip_tiles
+@pytest.mark.parametrize("pixel", TILES_PIXEL_DEGREES)
+def test_clip_of_tiles_by_bounding_box_against_the_whole(spark_boundary, gpq, prec, tmp_path, pixel):
+    """The raster as 512-pixel tiles, joined to the zone by bounding box: the zone whole against its parts."""
+    spark = spark_boundary
+    label = f"clip_tiles_{pixel}"
+    size = _raster_view(gpq, spark, tmp_path, pixel)
+    table = f"{gpq.catalog}.{gpq.schema}.dem_tiles"
+    spark.sql("CREATE OR REPLACE TEMP VIEW features AS SELECT id AS geo_id, geom FROM boundary")
+    spark.sql(ex.TILES_SQL.replace("dem_tiles", table))
+    n_tiles = spark.table(table).count()
+    forms = {
+        "clip_tiles_unsplit": ex.ZONAL_TILES_UNSPLIT_SQL.replace("dem_tiles", table),
+        "clip_tiles_subdivided": ex.ZONAL_TILES_SQL.replace("dem_tiles", table),
+    }
+    got = {k: spark.sql(v).first() for k, v in forms.items()}
+    whole, parts = got["clip_tiles_unsplit"], got["clip_tiles_subdivided"]
+    prec(
+        f"{label}_result_sizes",
+        {"raster_size": size, "pixel_degrees": pixel, "tiles": n_tiles, "pixels_unsplit": whole["count"], "pixels_subdivided": parts["count"],
+         "sum_unsplit": whole["sum"], "sum_subdivided": parts["sum"]},
+        True,
+        suite="subdivide-perf",
+    )  # fmt: skip
+    assert whole["count"] == parts["count"] > 0, (whole["count"], parts["count"])
+    assert parts["sum"] == pytest.approx(whole["sum"], rel=1e-9)
+    steady = _interleave(spark, prec, forms, CLIP_ROUNDS, f"{label}_interleaved", {"raster_size": size, "pixel_degrees": pixel, "tiles": n_tiles})
+    prec(f"{label}_ratio", {"subdivided_over_unsplit": round(steady["clip_tiles_subdivided"] / steady["clip_tiles_unsplit"], 2)}, True, suite="subdivide-perf")

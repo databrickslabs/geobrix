@@ -19,6 +19,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from _helpers import is_connect  # noqa: E402
 from _records import Recorder, runtime_tag  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
+import subdivide_geometries_dbr_examples as ex  # noqa: E402
+
 pytestmark = pytest.mark.subdivide
 
 RESULTS_DIR = os.environ.get(
@@ -190,3 +193,55 @@ def test_a_large_polygon_is_split_in_one_task(world, srec):
     assert len(gs) > 100 and max(shapely.get_num_coordinates(g) for g in gs) <= 256
     assert sum(g.area for g in gs) == pytest.approx(big.area, rel=1e-9)
     srec("large_polygon_100k_vertices", {"parts": len(gs), "seconds": round(seconds, 2)}, True, suite="subdivide")
+
+
+def test_zonal_statistics_by_tile_and_bounding_box_equal_those_of_the_whole_zone(world, gpq, srec, tmp_path):
+    """The page's tiles recipe: each part joins the tiles its bounding box touches; counts and sums add to the whole zone's."""
+    import shutil
+
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_bounds
+
+    spark = world.spark
+    from databricks.labs.gbx import register
+    from databricks.labs.gbx.manager import register_sources
+
+    try:
+        spark.sql("SELECT st_geomfromtext('POINT (0 0)')").collect()
+    except Exception as err:  # noqa: BLE001
+        if os.environ.get("GBX_DBR_CLUSTER") == "1":
+            raise
+        pytest.skip(f"product ST functions are not available here: {err}")
+    register(spark, only=["gbx_rst_retile", "gbx_rst_boundingbox", "gbx_rst_clip", "gbx_rst_stats_partial"])
+    register_sources(spark, only=["gtiff_gbx"])
+    width, height = 800, 400  # two tiles across at 512 pixels; the second zone crosses the tile edge at x = 1.56
+    heights = np.random.default_rng(5).normal(300, 40, (height, width)).astype("float32")
+    path = str(tmp_path / "zonal_dem.tif")
+    with rasterio.open(path, "w", driver="GTiff", width=width, height=height, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=from_bounds(-1.0, -1.0, 3.0, 1.0, width, height)) as dst:  # fmt: skip
+        dst.write(heights, 1)
+    os.makedirs(gpq.volume + "/zonal", exist_ok=True)
+    shutil.copyfile(path, gpq.volume + "/zonal/zonal_dem.tif")
+    spark.read.format("gtiff_gbx").load(gpq.volume + "/zonal/zonal_dem.tif").createOrReplaceTempView("dem")
+    zones = {1: _wavy_ring(0.0, 0.0, 0.8, 600), 2: _wavy_ring(1.56, 0.1, 0.8, 600)}
+    rows = [(k, shapely.to_wkb(shapely.Polygon(r))) for k, r in zones.items()]
+    spark.createDataFrame(rows, "geo_id INT, wkb BINARY").createOrReplaceTempView("zone_wkb")
+    spark.sql(f"CREATE OR REPLACE TEMP VIEW features AS SELECT geo_id, st_geomfromwkb(wkb, {SRID}) AS geom FROM zone_wkb")
+    table = f"{world.base}.zonal_dem_tiles"
+    spark.sql(ex.TILES_SQL.replace("dem_tiles", table))
+    assert spark.table(table).count() == 2
+    parts = {r["geo_id"]: r for r in spark.sql(ex.ZONAL_TILES_SQL.replace("dem_tiles", table)).collect()}
+    whole = {r["geo_id"]: r for r in spark.sql(ex.ZONAL_TILES_UNSPLIT_SQL.replace("dem_tiles", table)).collect()}
+    n_parts = {r["geo_id"]: r["n"] for r in spark.sql(
+        "SELECT f.geo_id, count(*) AS n FROM features f, LATERAL gbx_st_subdivide(st_asewkb(f.geom), 256) s GROUP BY f.geo_id").collect()}  # fmt: skip
+    assert set(parts) == set(whole) == {1, 2}
+    for gid, w in whole.items():
+        p = parts[gid]
+        assert n_parts[gid] > 1, "the zone was split"
+        assert w["count"] > 1000
+        assert p["count"] == w["count"], "no pixel is counted twice or lost"
+        assert p["sum"] == pytest.approx(w["sum"], rel=1e-9)
+        assert p["mean"] == pytest.approx(w["mean"], rel=1e-9)
+        assert p["min"] == w["min"] and p["max"] == w["max"]
+    srec("zonal_tiles_equal_whole", {k: {"parts": n_parts[k], "pixels": whole[k]["count"]} for k in whole}, True, suite="subdivide")

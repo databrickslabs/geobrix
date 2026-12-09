@@ -86,9 +86,13 @@ On the 68,193-vertex boundary of Canada, the fill with the parts took 0.44 of th
 
 ## Clip a raster and combine the statistics {#zonal}
 
-Subdividing a zone is not a speed-up for every clip. On the boundary of Canada, clipping the 512 parts took longer than clipping the whole boundary. Measure both on your data. The figures are on the [Performance](./performance#subdividing-geometries) page.
+Cut the raster into tiles once, and keep the bounding box of each tile. Each part then joins only the tiles that its own bounding box touches, and clips them with at most `max_vertices` vertices.
 
-Clip the raster with each part, and take the statistics of each clip. Then combine the rows of one key. [`gbx_rst_stats_partial`](./raster-functions#rst_stats_partial) gives the state that combines.
+<CodeFromTest code={subdivideDbrExamples} language="sql" functionName="TILES_SQL"
+  source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_subdivide_e2e.py" />
+
+Clip each tile with each part, and take the statistics of each clip. Then combine the rows of one key. [`gbx_rst_stats_partial`](./raster-functions#rst_stats_partial) gives the state that combines.
 
 | Statistic | How to combine the parts |
 |---|---|
@@ -101,13 +105,25 @@ Clip the raster with each part, and take the statistics of each clip. Then combi
 
 Never average the part means. A part with 10 pixels would weigh as much as a part with 10,000.
 
-Clip with `cutline_all_touched` set to `false`. The clip then keeps a pixel when its centre is inside the part, so a pixel is counted in one part. One case differs. A pixel whose centre lies exactly on a horizontal cut (a line of constant y) can be counted in both parts. This happens when vertices of the zone fall on pixel centres. For such a zone, compare the count with the unsplit clip.
+<CodeFromTest code={subdivideDbrExamples} language="sql" functionName="ZONAL_TILES_SQL"
+  source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_subdivide_e2e.py" />
+
+The test runs the same join for the unsplit zone, where every tile that the zone's bounding box touches is clipped with all its vertices. The count, the sum, the mean, the minimum and the maximum agree.
+
+<CodeFromTest code={subdivideDbrExamples} language="sql" functionName="ZONAL_TILES_UNSPLIT_SQL"
+  source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
+  testFile="docs/tests-dbr/python/formats/test_subdivide_e2e.py" />
+
+Clip with `cutline_all_touched` set to `false`. The clip then keeps a pixel when its centre is inside the part. One case differs. A pixel whose centre lies exactly on a horizontal cut (a line of constant y) is kept by both parts. A vertical cut keeps it once. This happens when vertices of the zone fall on pixel centres. For such a zone, compare the count with the unsplit clip.
+
+On the boundary of Canada, the speed depends on how many tiles the raster has. The figures are on the [Performance](./performance#subdividing-geometries) page. Measure both forms on your data. Do not clip a whole raster, held as one tile, once for each part. That was far slower in the same measurement.
+
+A raster of a few tiles needs no bounding box. The docs test below joins every part to every tile, and runs against the same clip of the unsplit zone.
 
 <CodeFromTest code={subdivideExamples} language="sql" functionName="ZONAL_SQL"
   source="docs/tests/python/api/subdivide_geometries_examples.py"
   testFile="docs/tests/python/api/test_subdivide_geometries_examples.py" />
-
-The test runs this query against the same clip of the unsplit zone. The count, the sum, the mean, the minimum and the maximum agree.
 
 <CodeFromTest code={subdivideExamples} language="sql" functionName="ZONAL_UNSPLIT_SQL"
   source="docs/tests/python/api/subdivide_geometries_examples.py"

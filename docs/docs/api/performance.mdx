@@ -479,14 +479,23 @@ H3 fill with the product function `h3_polyfillash3`. Six rounds each. The figure
 
 The whole-boundary time grew with the cell count. The time with the parts grew less. The subdivision cost 0.7 s in both. That was 49 percent of the subdivided form at resolution 5 and 41 percent at resolution 6.
 
-Raster clip with `gbx_rst_clip(tile, geom, false)` and `gbx_rst_stats_partial`, over one Float32 raster that covers the boundary, as one virtual tile. The pixel counts of the whole clip and of the parts' clips were equal. The coarse raster ran three rounds, and the figures are the median of the last two. The fine raster ran two rounds of about 14 minutes each, and the figures are the second round.
+Raster clip, with `gbx_rst_clip(tile, geom, false)` and `gbx_rst_stats_partial`, over a Float32 raster that covers the boundary. The raster was cut into 512-pixel tiles once. The tiles were joined to the zone by bounding box, as the [subdivide page](./subdivide-geometries#zonal) shows. The whole boundary clipped every tile its bounding box touches, with 68,193 vertices. The parts clipped only the tiles each part's own bounding box touches. The pixel counts and sums of the two forms were equal. Three rounds each, the figures are the median of the last two.
 
-| Raster | Pixels in the clip | Whole boundary | 512 parts | Parts over whole |
+| Raster | Tiles | Pixels in the clip | Whole boundary | 512 parts | Parts over whole |
+|---|---|---|---|---|---|
+| 4,430 by 2,080 pixels (0.02 degrees) | 45 | 4,229,061 | 9.70 s | 9.00 s | 0.93 |
+| 8,860 by 4,160 pixels (0.01 degrees) | 162 | 16,919,368 | 22.43 s | 12.07 s | 0.54 |
+
+A first run on the 45-tile raster gave 6.68 s and 7.91 s (ratio 1.18). So at 45 tiles the two forms were within the run-to-run spread, and at 162 tiles the parts were faster in the one run made. The cause was not profiled.
+
+The same clip with the raster held as one tile, which every part opens and masks, was much slower with the parts. The raster ran once for each part: 0.40 s for each of the 512 parts on the 0.05 degree raster. Do not subdivide before a clip of one large tile. Three rounds on the 1,772 by 832 pixel raster, and two on the 8,860 by 4,160 one (the second round is shown).
+
+| Raster, one tile | Pixels in the clip | Whole boundary | 512 parts | Parts over whole |
 |---|---|---|---|---|
-| 1,772 by 832 pixels (0.05 degrees) | 676,633 | 6.13 s | 203.8 s (0.40 s per part) | 33.25 |
-| 8,860 by 4,160 pixels (0.01 degrees) | 16,919,368 | 14.77 s | 829.5 s (1.62 s per part) | 56.2 |
+| 1,772 by 832 pixels (0.05 degrees) | 676,633 | 6.13 s | 203.8 s | 33.25 |
+| 8,860 by 4,160 pixels (0.01 degrees) | 16,919,368 | 14.77 s | 829.5 s | 56.2 |
 
-Subdividing did not speed up this clip. The raster clip ran once for each part, and the time grew with the parts. The cause was not profiled on Serverless. A local check did not reproduce the size of it. In one process on a developer machine, the 512 clips took 0.75 s against 0.15 s for the whole boundary on the coarse raster, and 1.64 s against 0.86 s on the fine one. So the local figures show the parts costing more, but by a small factor. Subdivide before a polygon fill. Before a raster clip, measure both forms on your own data.
+A local check did not reproduce the size of this. In one process on a developer machine, the 512 clips took 0.75 s against 0.15 s for the whole boundary on the coarse raster, and 1.64 s against 0.86 s on the fine one.
 
 An earlier run of the H3 pair at resolution 5 gave a ratio of 0.46. The first three rounds of the subdivision alone took 0.9 to 1.0 s, against 0.7 s later. That start-up was not profiled.
 

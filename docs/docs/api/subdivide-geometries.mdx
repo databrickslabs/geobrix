@@ -162,15 +162,21 @@ Union the parts of a key to get the geometry back. The union covers the same are
 
 Rectangle cuts cannot settle every shape. A star whose many spokes meet at one hub is an example. So is a ring of radial spikes, a line that retraces itself, or a very small `max_vertices` on a very jagged outline. Each cut of such a shape crosses many edges, so the parts keep most of their vertices.
 
-GeoBrix bounds the work, and it does so part by part. One hard region of a geometry never stops the cuts of the rest. A part is held, and comes back as it is, in these cases.
+GeoBrix bounds the work part by part, so one hard region never takes what the rest of the geometry needs.
 
-- Its children would hold more than one and a half times `2 + 64 / max_vertices` times the input vertices it stands for, plus its share of 4,096.
-- Its children would hold more than three times its own vertices, with one still over the limit.
-- Its row has spent its retry allowance for cuts that did not help: 32,768, plus twice the vertices of the row.
+Each geometry starts with a growth allowance, and so does each member of a geometry collection. That is one and a half times `2 + 64 / max_vertices` times its vertices, plus 4,096. A part is cut only when its pieces fit its allowance. The pieces keep what they hold, and the room left goes to them by the input vertices each holds. So the part whose cuts add vertices pays for them.
 
-A row has limits as well. Its parts hold at most `2 + 64 / max_vertices` times its vertices in all, plus 4,096. That total never passes 1,000,000, or 1.5 times the input when that is more. A row gives at most 64 plus 2 times its vertices in parts. Where a level of cuts would pass one, the parts whose cuts add the most vertices are held first. A level is checked before it is taken, so a bound is never passed.
+A part is held, and comes back as it is, in these cases.
 
-A held part may exceed `max_vertices`. A part also comes back as it is after 50 halvings.
+- Its pieces would not fit its allowance. A last cut, which leaves every piece within the limit, may always use up to four times `max_vertices`.
+- Its pieces would hold more than three times its own vertices, with one still over the limit.
+- It has spent its retry allowance on cuts that did not help. Each geometry may spend 16 times its vertices, shared out the same way. A part may always spend 36 times `max_vertices` at each step. A retry costs more on a part of over 1,000 vertices.
+
+At a `max_vertices` of 256, the parts of a geometry hold at most about 3.4 times its vertices, plus 4,096. That is 4.5 times at 64, and 9 times at 16.
+
+A row has one limit, for memory. Its parts hold at most 1,000,000 vertices in all, or 1.5 times the input when that is more. Each part keeps a share of that ceiling, in proportion to its vertices. A part within its share is never held for the ceiling. A part may grow past its share only into room that finished parts left. When that room runs out, the parts whose cuts do not shrink them are held first.
+
+A level of cuts is checked before it is taken, so no bound is passed. A held part may exceed `max_vertices`. A part also comes back as it is after 50 halvings.
 
 Shapes that cut cleanly add far fewer vertices than the bound. A Koch snowflake of 12,289 vertices at 16 grew 1.8 times. A generated coastline of 33,730 vertices grew 1.9 times at 16. Both reach the limit.
 

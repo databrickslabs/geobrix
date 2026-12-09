@@ -122,6 +122,11 @@ UC_VECTOR_TRIANGULATE_SQL = """SELECT t.triangle
 FROM (SELECT collect_list(CAST(geom AS GEOMETRY(ANY))) AS pts FROM spot_heights) AS s,
      LATERAL main.geobrix.gbx_st_triangulate(s.pts, CAST(NULL AS ARRAY<GEOMETRY(ANY)>), 0.0, 0.0, 'NONENCROACHING') AS t"""
 
+# A GEOMETRY column goes in as EWKB, which keeps the SRID. Each part comes out as EWKB; wrap it to get a GEOMETRY.
+UC_VECTOR_SUBDIVIDE_SQL = """SELECT f.geo_id, s.part, st_geomfromewkb(s.geom) AS geom
+FROM features AS f,
+     LATERAL main.geobrix.gbx_st_subdivide(st_asewkb(f.geom), 256) AS s"""
+
 # The points of a terrain are collected as GEOMETRY values; the Z of each point is kept.
 UC_RASTER_DTM_SQL = """SELECT main.geobrix.gbx_rst_dtmfromgeoms(
            collect_list(CAST(geom AS GEOMETRY(ANY))),

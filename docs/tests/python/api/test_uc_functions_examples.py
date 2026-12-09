@@ -285,6 +285,15 @@ def test_the_triangulate_example_passes_geometry_arrays_to_a_table_function():
     assert "CAST(geom AS GEOMETRY(ANY))" in ex.UC_VECTOR_TRIANGULATE_SQL and "ARRAY<GEOMETRY(ANY)>" in args
 
 
+def test_the_subdivide_example_passes_ewkb_to_a_table_function():
+    man = manifest.load()
+    name = "gbx_st_subdivide"
+    args = ex.UC_VECTOR_SUBDIVIDE_SQL.split(f"main.geobrix.{name}(", 1)[1].rsplit(") AS s", 1)[0]
+    assert man.functions[name].min_args <= len(_split_args(args)) <= len(man.functions[name].params)
+    assert man.functions[name].kind == "generator" and "LATERAL" in ex.UC_VECTOR_SUBDIVIDE_SQL
+    assert "st_asewkb(f.geom)" in args and "st_geomfromewkb(s.geom)" in ex.UC_VECTOR_SUBDIVIDE_SQL
+
+
 def test_the_terrain_example_has_a_valid_argument_count_and_geometry_arrays():
     man = manifest.load()
     name = "gbx_rst_dtmfromgeoms"

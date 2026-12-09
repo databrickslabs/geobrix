@@ -4,6 +4,8 @@ title: VectorX Function Reference
 ---
 
 import FunctionExamples from '@site/src/components/FunctionExamples';
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import subdivideDbrExamples from '!!raw-loader!../../tests-dbr/python/api/subdivide_geometries_dbr_examples.py';
 import vectorxFunctionsExamples from '!!raw-loader!../../tests/python/api/vectorx_functions.py';
 import vectorxSqlCode from '!!raw-loader!../../tests/python/api/vectorx_functions_sql.py';
 import vectorxLightCode from '!!raw-loader!../../tests/python/api/vectorx_functions_python_light.py';
@@ -569,6 +571,19 @@ Rows: `part` `INT`, `geom` `BINARY`.
 | `max_vertices` | `INT` | `INT` | `256` | The most vertices a part may hold, 5 or more. NULL uses 256. A shape that cuts cannot settle may leave a part above it. |
 | `grid_size` | `DOUBLE` | `DOUBLE` | `NULL` | The grid, 0 or more, that the geometry and every cut vertex snap to. NULL or 0 snaps nothing. |
 {/* END GENERATED gbx_st_subdivide */}
+
+Splits a geometry into parts that do not overlap, each with at most `max_vertices` vertices. Use it on large polygons and lines, so that a later H3 fill, raster clip or join works on small shapes. The function has the same contract as PostGIS `ST_Subdivide`. It cuts at the median vertex, not at the centre of the box.
+
+**Generator:** Emits one row per part. The columns are `part` (`INT`, from 1) and `geom` (`BINARY`, EWKB with the SRID of the input). Call it with `LATERAL`, and carry the key of the source row to keep each part tied to it.
+
+- The parts do not overlap, and their union is the input. With `grid_size` set, the union is the input snapped to that grid.
+- The SRID and Z stay. The function never reprojects.
+- A NULL or empty geometry gives no rows. A geometry that cannot be read raises an error.
+- A geometry that is readable but invalid is still split. Call [`gbx_st_makevalid`](#st_makevalid) first.
+- `max_vertices` is 5 or more. Some shapes keep parts above the limit, such as a star whose spokes meet at one hub. See [Limits](./subdivide-geometries#limits).
+- In Python, rename an input column called `part` or `geom` first. The output columns have those names.
+
+See [Subdividing geometries](./subdivide-geometries) for the key pattern and the H3, raster and rebuild recipes.
 
 <FunctionExamples
   name="st_subdivide"
@@ -1213,7 +1228,13 @@ Splits a geometry by a blade geometry, returning a `GEOMETRYCOLLECTION` containi
 
 **Returns:** `BINARY` — WKB `GEOMETRYCOLLECTION` of the resulting pieces.
 
-See [Antimeridian](./antimeridian).
+See [Antimeridian](./antimeridian). To cut a geometry into parts of a vertex limit instead, use [`gbx_st_subdivide`](#st_subdivide).
+
+To get one row per piece, explode the collection with `posexplode(st_dump(...))`.
+
+<CodeFromTest code={subdivideDbrExamples} language="sql" functionName="SPLIT_EXPLODE_SQL"
+  source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
+  testFile="docs/tests-dbr/python/api/test_subdivide_geometries_dbr_examples.py" />
 
 <FunctionExamples
   name="st_split"

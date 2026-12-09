@@ -221,6 +221,7 @@ const sidebars = {
           items: [
             'api/geometry-validity',
             'api/coverage-validity',
+            'api/subdivide-geometries',
             'api/geometry-cleaning',
             'api/antimeridian',
             // 'api/shapely-distributed' — reserved for the Shapely Distributed page

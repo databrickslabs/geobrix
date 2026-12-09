@@ -1,0 +1,143 @@
+---
+title: Subdividing Geometries
+sidebar_label: Subdividing Geometries
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import subdivideExamples from '!!raw-loader!../../tests/python/api/subdivide_geometries_examples.py';
+import subdivideDbrExamples from '!!raw-loader!../../tests-dbr/python/api/subdivide_geometries_dbr_examples.py';
+
+# Subdividing Geometries
+
+_Since:_ `gbx_st_subdivide` **v0.6.1**
+
+A country border or a lake can hold a million vertices. Each later step pays for all of them: an H3 fill, a raster clip, a join. `gbx_st_subdivide` cuts one geometry into parts that do not overlap, each with at most `max_vertices` vertices. Every later step then works on small shapes.
+
+The function has the same contract as PostGIS `ST_Subdivide`. The cut positions differ: GeoBrix cuts at the median vertex, not at the centre of the box, so the parts are not the same shapes.
+
+This page shows how to subdivide a table and keep each part tied to its source row. It then shows how to combine the per-part results back to one answer for each source row.
+
+## Subdivide a table
+
+`gbx_st_subdivide` is a table function. It returns one row per part, with the columns `part` and `geom`. Call it with `LATERAL`, and carry the key of the source row.
+
+<CodeFromTest code={subdivideExamples} language="sql" functionName="SUBDIVIDE_SQL"
+  source="docs/tests/python/api/subdivide_geometries_examples.py"
+  testFile="docs/tests/python/api/test_subdivide_geometries_examples.py" />
+
+The Python function takes the DataFrame first and returns it joined with the parts. The output columns `part` and `geom` must not exist in the input. Rename the input column first.
+
+<CodeFromTest code={subdivideExamples} language="python" functionName="subdivide_python"
+  source="docs/tests/python/api/subdivide_geometries_examples.py"
+  testFile="docs/tests/python/api/test_subdivide_geometries_examples.py" />
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `geom` | | The geometry: WKB, EWKB, WKT or EWKT. |
+| `max_vertices` | `256` | The most vertices a part may hold. The least value is 5. |
+| `grid_size` | none | Snap the geometry and every cut vertex to this grid before the split. |
+
+The full signature and the Unity Catalog form are in the [function entry](./vectorx-functions#st_subdivide).
+
+A `GEOMETRY` column goes in as bytes. Call `st_asewkb(geom)` on it, which keeps the SRID. The parts come back as EWKB. Call `st_geomfromewkb` on them to get a `GEOMETRY` again.
+
+<CodeFromTest code={subdivideDbrExamples} language="sql" functionName="PARTS_SQL"
+  source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
+  testFile="docs/tests-dbr/python/api/test_subdivide_geometries_dbr_examples.py" />
+
+## What the parts are
+
+- Each part has at most `max_vertices` vertices. A few shapes are an exception, see [Limits](#limits).
+- The parts do not overlap. Their union is the input, or the input snapped to `grid_size`.
+- Each part keeps the SRID of the input. The function never reprojects. Z values stay.
+- `part` starts at 1. For the same input and arguments, the same part has the same number.
+- A NULL or empty geometry gives no rows. A geometry that cannot be read raises an error.
+- A geometry within the limit comes back as one part. A multi-geometry is split as a whole.
+- A line that lies along a cut belongs to one part only.
+
+## Choose a key {#choose-a-key}
+
+The parts carry no link to the source row except the key you carry. Choose the key before you subdivide.
+
+- **Use your business key.** A parcel number or an administrative code already names the row.
+- **Write a key once, and store it.** Number the rows when you create the table, and keep the number as a column.
+
+<CodeFromTest code={subdivideExamples} language="sql" functionName="STORED_KEY_SQL"
+  source="docs/tests/python/api/subdivide_geometries_examples.py"
+  testFile="docs/tests/python/api/test_subdivide_geometries_examples.py" />
+
+Do not make a key with these:
+
+- `uuid()` gives a new value each time the query runs. Two runs give the parts of one geometry two different keys.
+- `monotonically_increasing_id()` depends on how Spark splits the data. It changes when the data moves between partitions.
+- A hash of the geometry gives two identical shapes the same key. They merge into one group.
+
+## Fill the parts with H3 {#h3}
+
+Fill each part with H3 cells, and keep the key. The result is the same set of cells that the whole geometry gives.
+
+A cell centre that lies on a cut can come from two parts. Use `DISTINCT` on the key and the cell. The product H3 functions read WKB, so convert the part first.
+
+<CodeFromTest code={subdivideDbrExamples} language="sql" functionName="H3_SQL"
+  source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
+  testFile="docs/tests-dbr/python/api/test_subdivide_geometries_dbr_examples.py" />
+
+## Clip a raster and combine the statistics {#zonal}
+
+Clip the raster with each part, and take the statistics of each clip. Then combine the rows of one key. [`gbx_rst_stats_partial`](./raster-functions#rst_stats_partial) gives the state that combines.
+
+| Statistic | How to combine the parts |
+|---|---|
+| count | Add the counts. |
+| sum | Add the sums. |
+| mean | Divide the total sum by the total count. |
+| min | Take the least of the minimums. |
+| max | Take the greatest of the maximums. |
+
+Never average the part means. A part with 10 pixels would weigh as much as a part with 10,000.
+
+Clip with `cutline_all_touched` set to `false`. The clip then keeps a pixel when its centre is inside the part, so a pixel on a cut is counted once.
+
+<CodeFromTest code={subdivideExamples} language="sql" functionName="ZONAL_SQL"
+  source="docs/tests/python/api/subdivide_geometries_examples.py"
+  testFile="docs/tests/python/api/test_subdivide_geometries_examples.py" />
+
+The test runs this query against the same clip of the unsplit zone. The count, the sum, the mean, the minimum and the maximum agree.
+
+<CodeFromTest code={subdivideExamples} language="sql" functionName="ZONAL_UNSPLIT_SQL"
+  source="docs/tests/python/api/subdivide_geometries_examples.py"
+  testFile="docs/tests/python/api/test_subdivide_geometries_examples.py" />
+
+## Rebuild the geometry {#rebuild}
+
+Union the parts of a key to get the geometry back. The union covers the same area as the input. It keeps the vertices that the cuts added.
+
+<CodeFromTest code={subdivideDbrExamples} language="sql" functionName="REBUILD_SQL"
+  source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
+  testFile="docs/tests-dbr/python/api/test_subdivide_geometries_dbr_examples.py" />
+
+## Invalid input {#invalid-input}
+
+`gbx_st_subdivide` splits a geometry that is readable but invalid. Its parts are then invalid too. Call [`gbx_st_makevalid`](./vectorx-functions#st_makevalid) first.
+
+<CodeFromTest code={subdivideExamples} language="sql" functionName="VALID_FIRST_SQL"
+  source="docs/tests/python/api/subdivide_geometries_examples.py"
+  testFile="docs/tests/python/api/test_subdivide_geometries_examples.py" />
+
+## Limits {#limits}
+
+Rectangle cuts cannot settle every shape. A star whose many spokes meet at one hub is an example. So is a very small `max_vertices` on a very jagged outline. For such a shape, some parts come back with more than `max_vertices` vertices.
+
+GeoBrix bounds the work for each row, in parts and in vertices. One row never runs away. At a bound, the parts still waiting come back as they are. A part also comes back as it is after 50 halvings.
+
+Check the parts of each key. If one is too large, raise `max_vertices`.
+
+<CodeFromTest code={subdivideDbrExamples} language="sql" functionName="CHECK_SQL"
+  source="docs/tests-dbr/python/api/subdivide_geometries_dbr_examples.py"
+  testFile="docs/tests-dbr/python/api/test_subdivide_geometries_dbr_examples.py" />
+
+## Related
+
+- [`gbx_st_split`](./vectorx-functions#st_split) cuts a geometry with a blade you choose. Use `posexplode(st_dump(st_geomfromwkb(...)))` on its result to get one row per piece.
+- [Geometry validity](./geometry-validity) explains how to find and repair an invalid geometry.
+- [Unity Catalog functions](./uc-functions#subdividing-geometries) shows the BINARY form of the call.

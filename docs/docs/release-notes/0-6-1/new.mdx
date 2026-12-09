@@ -79,6 +79,16 @@ GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions, tile tables wi
   - It covers MapLibre, deck.gl, OpenLayers and QGIS. Cesium reads quantized-mesh terrain, not these tiles.
 - **The three functions run in SQL, in Python and as Unity Catalog functions.** They have no JVM form.
 
+## Subdividing geometries {#subdivide}
+
+- **[`gbx_st_subdivide`](../../api/vectorx-functions.mdx#st_subdivide) splits a geometry into parts of at most `max_vertices` vertices.**
+  - It has the contract of PostGIS `ST_Subdivide`. The parts do not overlap, and they keep the SRID and Z of the input.
+  - It is a table function with the columns `part` and `geom`. It takes an optional `grid_size` to snap the cuts.
+  - It runs in SQL, in Python and as a Unity Catalog function. It has no JVM form.
+- **[Subdividing geometries](../../api/subdivide-geometries.mdx) shows how to keep each part tied to its source row.**
+  - It shows how to choose a key, and how to fill the parts with H3.
+  - It also shows how to combine per-part raster statistics, and how to rebuild the geometry.
+
 ## Tile ids {#tile-ids}
 
 - **[`gbx_tile_id`](../../api/tiles-functions.mdx#tile_id) returns the PMTiles tile id of an XYZ tile.**

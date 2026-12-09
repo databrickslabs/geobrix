@@ -78,5 +78,10 @@ def test_a_split_explodes_to_one_row_per_piece(setup):
     from databricks.labs.gbx import register  # noqa: PLC0415
 
     register(setup, only=["gbx_st_split"])
-    rows = setup.sql(ex.SPLIT_EXPLODE_SQL).collect()
+    setup.sql(ex.SPLIT_EXPLODE_SQL).createOrReplaceTempView("split_pieces")
+    rows = setup.sql("SELECT pos, st_asbinary(col) AS wkb FROM split_pieces ORDER BY pos").collect()
     assert [r["pos"] for r in rows] == [0, 1]
+    pieces = [shapely.from_wkb(bytes(r["wkb"])) for r in rows]
+    assert all(not p.is_empty for p in pieces), "both pieces hold area"
+    assert sum(p.area for p in pieces) == pytest.approx(100.0), "the pieces add up to the input square"
+    assert [p.area for p in pieces] == pytest.approx([50.0, 50.0])

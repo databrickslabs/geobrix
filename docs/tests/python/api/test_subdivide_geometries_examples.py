@@ -74,12 +74,24 @@ def _union_area(rows):
     return shapely.union_all([wkb.loads(bytes(r["geom"])) for r in rows]).area
 
 
-def test_the_stored_key_numbers_the_rows_from_one(setup):
+def test_the_stored_key_numbers_the_rows_from_one_and_is_kept_in_the_table(setup):
+    """The key is written once into a real table, and later reads give the same key for the same row."""
     spark = setup
-    spark.createDataFrame([("b", "POINT (1 1)"), ("a", "POINT (0 0)")], ["name", "geom"]).createOrReplaceTempView("raw_features")
-    spark.sql(ex.STORED_KEY_SQL.replace("CREATE OR REPLACE TABLE features", "CREATE OR REPLACE TEMP VIEW stored_features"))
-    rows = spark.sql("SELECT geo_id, name FROM stored_features ORDER BY geo_id").collect()
-    assert [(r["geo_id"], r["name"]) for r in rows] == [(1, "a"), (2, "b")]
+    spark.createDataFrame(
+        [("p2", "b", "POINT (1 1)"), ("p1", "a", "POINT (0 0)"), ("p3", "c", "POINT (2 2)")],
+        ["code", "name", "geom"],
+    ).createOrReplaceTempView("raw_features")
+    spark.sql("DROP TABLE IF EXISTS stored_features")
+    try:
+        # the local session has no Delta: the same statement writes a Parquet table instead
+        spark.sql(ex.STORED_KEY_SQL.replace("CREATE OR REPLACE TABLE features", "CREATE TABLE stored_features USING parquet"))
+        first = {r["code"]: r["geo_id"] for r in spark.table("stored_features").collect()}
+        assert first == {"p1": 1, "p2": 2, "p3": 3}
+        # a later query over the stored column gives the same key for the same row
+        again = {r["code"]: r["geo_id"] for r in spark.sql("SELECT code, geo_id FROM stored_features").collect()}
+        assert again == first
+    finally:
+        spark.sql("DROP TABLE IF EXISTS stored_features")
 
 
 def test_subdivide_sql_keeps_the_key_and_covers_each_geometry(setup):
@@ -110,10 +122,17 @@ def _stats(spark, sql):
 def test_zonal_statistics_of_the_parts_merge_to_those_of_the_zone(setup):
     parts = _stats(setup, ex.ZONAL_SQL)
     whole = _stats(setup, ex.ZONAL_UNSPLIT_SQL)
+    n_parts = {
+        r["geo_id"]: r["n"]
+        for r in setup.sql(
+            "SELECT z.geo_id, count(*) AS n FROM zones z, LATERAL gbx_st_subdivide(z.geom, 100) s GROUP BY z.geo_id"
+        ).collect()
+    }
     assert set(parts) == set(whole) == {(1, 1), (2, 1)}
     for key, w in whole.items():
         p = parts[key]
         assert w["count"] > 100, "the zone covers many pixels"
+        assert n_parts[key[0]] > 1, "the zone really was split"
         assert p["count"] == w["count"], "no pixel is counted twice or lost"
         assert p["sum"] == pytest.approx(w["sum"], rel=1e-9)
         assert p["mean"] == pytest.approx(w["mean"], rel=1e-9)

@@ -7,8 +7,9 @@ The recipes that call product ``h3_*`` and ``st_*`` functions are in docs/tests-
 """
 
 # Write the key once, when you create the table, and keep it as a column.
+# The numbering is a single-partition step, done once. Order by a column that is unique, so a rerun gives the same numbers.
 STORED_KEY_SQL = """CREATE OR REPLACE TABLE features AS
-SELECT row_number() OVER (ORDER BY name) AS geo_id, name, geom
+SELECT row_number() OVER (ORDER BY code) AS geo_id, code, name, geom
 FROM raw_features"""
 
 # One row per part, each tied to the key of its source geometry.

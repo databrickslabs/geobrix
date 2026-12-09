@@ -34,8 +34,8 @@ The Python function takes the DataFrame first and returns it joined with the par
 | Argument | Default | Meaning |
 |---|---|---|
 | `geom` | | The geometry: WKB, EWKB, WKT or EWKT. |
-| `max_vertices` | `256` | The most vertices a part may hold. The least value is 5. |
-| `grid_size` | none | Snap the geometry and every cut vertex to this grid before the split. |
+| `max_vertices` | `256` | The most vertices a part may hold. A value below 5 is refused with a `Fix:`. |
+| `grid_size` | none | Snap the geometry and every cut vertex to this grid before the split. It must be 0 or more. NULL or 0 snaps nothing. |
 
 The full signature and the Unity Catalog form are in the [function entry](./vectorx-functions#st_subdivide).
 
@@ -60,7 +60,7 @@ A `GEOMETRY` column goes in as bytes. Call `st_asewkb(geom)` on it, which keeps 
 The parts carry no link to the source row except the key you carry. Choose the key before you subdivide.
 
 - **Use your business key.** A parcel number or an administrative code already names the row.
-- **Write a key once, and store it.** Number the rows when you create the table, and keep the number as a column.
+- **Write a key once, and store it.** Number the rows when you create the table, and keep the number as a column. Numbering is a single-partition step, so do it once, at creation. Order by a column that is unique, so a rerun gives the same numbers.
 
 <CodeFromTest code={subdivideExamples} language="sql" functionName="STORED_KEY_SQL"
   source="docs/tests/python/api/subdivide_geometries_examples.py"
@@ -93,10 +93,11 @@ Clip the raster with each part, and take the statistics of each clip. Then combi
 | mean | Divide the total sum by the total count. |
 | min | Take the least of the minimums. |
 | max | Take the greatest of the maximums. |
+| variance (`m2`) | Combine as the [Unity Catalog functions page](./uc-functions#array-and-partial-forms) describes for `gbx_rst_stats_partial`. |
 
 Never average the part means. A part with 10 pixels would weigh as much as a part with 10,000.
 
-Clip with `cutline_all_touched` set to `false`. The clip then keeps a pixel when its centre is inside the part, so a pixel on a cut is counted once.
+Clip with `cutline_all_touched` set to `false`. The clip then keeps a pixel when its centre is inside the part, so a pixel is counted in one part. One case differs. A pixel whose centre lies exactly on a horizontal cut (a line of constant y) can be counted in both parts. This happens when vertices of the zone fall on pixel centres. For such a zone, compare the count with the unsplit clip.
 
 <CodeFromTest code={subdivideExamples} language="sql" functionName="ZONAL_SQL"
   source="docs/tests/python/api/subdivide_geometries_examples.py"

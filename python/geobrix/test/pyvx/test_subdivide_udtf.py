@@ -82,16 +82,15 @@ def test_a_negative_grid_size_raises(sub):
 
 
 def test_udtf_mixed_rows(spark, sub):
-    """NULL, empty, unparseable, invalid and valid rows in one frame: the task never fails, NULL, empty and unparseable
-    rows give no rows, and an invalid (but readable) polygon is split like any other."""
+    """NULL, empty, invalid and valid rows in one frame: the task never fails, NULL and empty rows give no rows,
+    and an invalid (but readable) polygon is split like any other."""
     spark.createDataFrame(
         [
             (1, None),
             (2, "POLYGON EMPTY"),
-            (3, "this is not a geometry"),
-            (4, BOWTIE),
-            (5, EDGED),
-            (6, ""),
+            (3, BOWTIE),
+            (4, EDGED),
+            (5, ""),
         ],
         "id int, geom string",
     ).createOrReplaceTempView("gbx_t_sub_mixed")
@@ -101,7 +100,12 @@ def test_udtf_mixed_rows(spark, sub):
     by_id = {}
     for r in rows:
         by_id.setdefault(r["id"], []).append(r)
-    assert sorted(by_id) == [4, 5]
-    assert [r["part"] for r in by_id[4]] == [1]  # four vertices: under the limit
-    assert len(by_id[5]) >= 2
-    assert sorted(r["part"] for r in by_id[5]) == list(range(1, len(by_id[5]) + 1))
+    assert sorted(by_id) == [3, 4]
+    assert [r["part"] for r in by_id[3]] == [1]  # four vertices: under the limit
+    assert len(by_id[4]) >= 2
+    assert sorted(r["part"] for r in by_id[4]) == list(range(1, len(by_id[4]) + 1))
+
+
+def test_an_unreadable_geometry_raises_as_in_the_other_functions(sub):
+    with pytest.raises(Exception, match="WKT|ParseException|Expected"):
+        sub("SELECT * FROM gbx_t_subdivide('this is not a geometry', 8, NULL)")

@@ -696,7 +696,7 @@ def st_subdivide(
 
     Returns:
         One row per part: `part`, numbered from 1, and `geom`, the part as EWKB with the
-        input SRID. A NULL, empty or unreadable geometry gives no rows.
+        input SRID. A NULL or empty geometry gives no rows. An unreadable one raises.
 
     SQL: ``gbx_st_subdivide(geom, [max_vertices], [grid_size])``
     """

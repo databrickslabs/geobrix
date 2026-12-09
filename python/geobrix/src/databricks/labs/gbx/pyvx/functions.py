@@ -244,17 +244,14 @@ def _subdivide_schema():
 class _SubdivideUDTF:
     def eval(self, geom, max_vertices=None, grid_size=None):
         from shapely import get_srid, set_srid, to_wkb
-        from shapely.errors import ShapelyError
 
         from ._geom import parse_geom
         from ._subdivide import check_args, subdivide
 
         # the arguments are checked first: a bad literal raises even for a NULL geometry
         mv, gs = check_args(max_vertices, grid_size)
-        try:
-            g = parse_geom(geom)
-        except (ValueError, ShapelyError):
-            return  # unreadable geometry: no rows, as a NULL (the task never fails on one bad row)
+        # an unreadable geometry raises, as in the other st_* functions
+        g = parse_geom(geom)
         if g is None or g.is_empty:
             return  # a NULL or empty geometry: no rows, as explode(NULL)
         srid = max(int(get_srid(g)), 0)

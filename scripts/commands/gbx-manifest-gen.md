@@ -11,7 +11,8 @@ The manifest is `python/geobrix/src/databricks/labs/gbx/manifest/functions.json`
 - the JAR functions table (`docs/docs/api/jar-functions.mdx`), from the row's levels and the level table;
 - the doc-test example;
 - the function-count badges;
-- the as-provided driver tables (`docs/docs/gdal-drivers.mdx` and its `vector`, `raster` and `other` subpages), from `manifest/shipped_drivers.json`.
+- the as-provided driver tables (`docs/docs/gdal-drivers.mdx` and its `vector`, `raster` and `other` subpages), from `manifest/shipped_drivers.json`;
+- `docs/static/llms.txt` and `docs/static/llms-full.txt` (`scripts/manifest/llms.py`): the docs index and the function index for agents, served at `/geobrix/llms.txt` and `/geobrix/llms-full.txt`. The release line comes from `__version__`, the page links from `docs/docs/`.
 
 `--check` is the drift gate: it exits 1 with one finding per line.
 
@@ -25,7 +26,7 @@ bash scripts/commands/gbx-manifest-gen.sh [--write | --check] [--only <surface>]
 
 - `--write` — write every generated surface from the manifest (the default)
 - `--check` — exit 1 when a generated surface differs from the manifest, names a machine path, or fails a replacement gate. `--only` skips the gates
-- `--only <surface>` — one of `manifest`, `python`, `docs`, `function-info`, `availability`, `jar-functions`, `examples`, `counts`, `drivers`
+- `--only <surface>` — one of `manifest`, `python`, `docs`, `function-info`, `availability`, `jar-functions`, `examples`, `counts`, `drivers`, `llms`
 - `--log <path>` — write output to a log file (`filename` → `test-logs/filename`; relative → under `test-logs/`; absolute → as-is)
 - `--help`, `-h` — show help and exit
 

@@ -1,0 +1,110 @@
+# GeoBrix
+
+> GeoBrix is a Databricks Labs spatial library for raster, discrete global grids and vector data. These docs describe GeoBrix 0.6.x, the latest release. GeoBrix has 265 SQL functions, each starting with `gbx_`, and Python, Unity Catalog SQL and Scala surfaces. It adds to the Databricks built-in `st_*` and `h3_*` functions and does not replace them.
+
+The docs site describes the release on the `main` branch, 0.6.x. It has no version selector. DBLabs Mosaic (unprefixed `st_*`, `grid_*` and `rst_*` names) is the retired predecessor. GeoBrix 0.5.2 is the last 0.5 release. See the versions page before you mix names.
+
+To find a function, read the function index. To use a function, read its package page.
+
+## Start here
+
+- [Introduction](https://databrickslabs.github.io/geobrix/docs/intro): What GeoBrix is, its packages and the supported runtimes.
+- [Installation](https://databrickslabs.github.io/geobrix/docs/installation): Install the env wheel for your runtime, add the JAR, or install Unity Catalog functions.
+- [Quick Start](https://databrickslabs.github.io/geobrix/docs/quick-start)
+- [Versions and names](https://databrickslabs.github.io/geobrix/docs/versions): Which release these docs describe, and how GeoBrix names differ from Mosaic and Databricks built-ins.
+- [Migrate to 0.6](https://databrickslabs.github.io/geobrix/docs/migration-0-6): Map each 0.5.x install line, import, registrar and reader to its 0.6 form.
+- [Release Notes](https://databrickslabs.github.io/geobrix/docs/release-notes): What is new, changed and breaking in each release.
+- [Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial): GeoBrix beside the Databricks built-in spatial types and functions.
+
+## API by package
+
+- [RasterX Function Reference](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 171 RasterX functions.
+- [GridX Function Reference](https://databrickslabs.github.io/geobrix/docs/api/gridx-functions): 65 GridX functions.
+- [VectorX Function Reference](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions): 25 VectorX functions.
+- [PMTiles Function Reference](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 1 PMTiles function.
+- [Tiles Function Reference](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions): 2 Tiles functions.
+- [General Function Reference](https://databrickslabs.github.io/geobrix/docs/api/general-functions): 1 General function.
+- [Functions Overview](https://databrickslabs.github.io/geobrix/docs/api/overview)
+- [Surfaces & Levels](https://databrickslabs.github.io/geobrix/docs/api/execution-tiers): The surfaces you call from, and the levels that run each function.
+- [Availability by surface](https://databrickslabs.github.io/geobrix/docs/api/availability): Every function by surface and level.
+- [Unity Catalog functions](https://databrickslabs.github.io/geobrix/docs/api/uc-functions): Install the functions as Unity Catalog SQL functions.
+- [Functions the JAR speeds up](https://databrickslabs.github.io/geobrix/docs/api/jar-functions): The functions the JAR speeds up on dedicated compute.
+- [VizX](https://databrickslabs.github.io/geobrix/docs/api/vizx): Notebook visualization. Python only, no SQL.
+- [GeoParquet Function Reference](https://databrickslabs.github.io/geobrix/docs/api/geoparquet-functions)
+- [Zarr Function Reference](https://databrickslabs.github.io/geobrix/docs/api/zarr-functions)
+- [STAC Client](https://databrickslabs.github.io/geobrix/docs/api/stac)
+- [Genie Helpers](https://databrickslabs.github.io/geobrix/docs/api/genie)
+- [Raster in Genie and SQL warehouses](https://databrickslabs.github.io/geobrix/docs/api/raster-in-genie)
+- [Coordinate Reference Systems](https://databrickslabs.github.io/geobrix/docs/api/coordinate-reference-systems)
+- [Error Handling](https://databrickslabs.github.io/geobrix/docs/api/error-handling)
+
+## Readers and writers
+
+- [Readers & Writers](https://databrickslabs.github.io/geobrix/docs/readers-writers): Every reader and writer format, with its `*_gbx` name.
+- [Choosing a Format](https://databrickslabs.github.io/geobrix/docs/choosing-a-format)
+- [Readers Overview](https://databrickslabs.github.io/geobrix/docs/readers/overview)
+- [Writers Overview](https://databrickslabs.github.io/geobrix/docs/writers/overview)
+- [Ingestion Pipelines](https://databrickslabs.github.io/geobrix/docs/ingestion/overview): Keep tables in sync with landing folders.
+- [Big Data Formats](https://databrickslabs.github.io/geobrix/docs/formats/overview): Parquet, Delta Lake and Iceberg.
+- [COG Reader](https://databrickslabs.github.io/geobrix/docs/readers/cog)
+- [EXIF/GPS Reader — `exif_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/exif)
+- [File Access — `file_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/file)
+- [File GeoDatabase Reader](https://databrickslabs.github.io/geobrix/docs/readers/filegdb)
+- [GeoJSON Reader](https://databrickslabs.github.io/geobrix/docs/readers/geojson)
+- [GeoPackage Reader](https://databrickslabs.github.io/geobrix/docs/readers/geopackage)
+- [GeoParquet Reader](https://databrickslabs.github.io/geobrix/docs/readers/geoparquet)
+- [GeoTIFF Reader](https://databrickslabs.github.io/geobrix/docs/readers/geotiff)
+- [LiDAR Reader — `lidar_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/lidar)
+- [NetCDF Reader](https://databrickslabs.github.io/geobrix/docs/readers/netcdf)
+- [PMTiles Reader](https://databrickslabs.github.io/geobrix/docs/readers/pmtiles)
+- [Raster Reader](https://databrickslabs.github.io/geobrix/docs/readers/raster)
+- [Shapefile Reader](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
+- [Vector Reader](https://databrickslabs.github.io/geobrix/docs/readers/vector)
+- [Zarr Reader](https://databrickslabs.github.io/geobrix/docs/readers/zarr)
+- [COG Writer](https://databrickslabs.github.io/geobrix/docs/writers/cog)
+- [File Writer — `file_gbx`](https://databrickslabs.github.io/geobrix/docs/writers/file)
+- [GeoDatabase Writer](https://databrickslabs.github.io/geobrix/docs/writers/filegdb)
+- [GeoJSON Writer](https://databrickslabs.github.io/geobrix/docs/writers/geojson)
+- [GeoJSONL Writer (multi-file)](https://databrickslabs.github.io/geobrix/docs/writers/geojsonl)
+- [GeoPackage Writer](https://databrickslabs.github.io/geobrix/docs/writers/geopackage)
+- [GeoParquet Writer](https://databrickslabs.github.io/geobrix/docs/writers/geoparquet)
+- [GeoTIFF Writer](https://databrickslabs.github.io/geobrix/docs/writers/geotiff)
+- [LiDAR Writer](https://databrickslabs.github.io/geobrix/docs/writers/lidar)
+- [NetCDF Writer](https://databrickslabs.github.io/geobrix/docs/writers/netcdf)
+- [PMTiles Writer](https://databrickslabs.github.io/geobrix/docs/writers/pmtiles)
+- [Raster Writer](https://databrickslabs.github.io/geobrix/docs/writers/raster)
+- [Shapefile Writer](https://databrickslabs.github.io/geobrix/docs/writers/shapefile)
+- [Terrain Tiles](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles)
+- [Tile Tables](https://databrickslabs.github.io/geobrix/docs/writers/tile-tables)
+- [Vector Writer](https://databrickslabs.github.io/geobrix/docs/writers/vector)
+- [Zarr Writer](https://databrickslabs.github.io/geobrix/docs/writers/zarr)
+
+## Examples
+
+- [Examples Overview](https://databrickslabs.github.io/geobrix/docs/examples/overview)
+- [Unity Catalog SQL examples](https://databrickslabs.github.io/geobrix/docs/examples/uc-functions)
+- [Genie Map — Explore Methane Gold by Map or by Question](https://databrickslabs.github.io/geobrix/docs/examples/genie-map)
+- [EO Series](https://databrickslabs.github.io/geobrix/docs/notebooks/eo-series)
+- [H3 Pixels — Crop Yield Features](https://databrickslabs.github.io/geobrix/docs/notebooks/h3-pixels-crop-yield)
+- [H3 Rasterize — DEM extra](https://databrickslabs.github.io/geobrix/docs/notebooks/h3-rasterize)
+- [Helios — Tiling to PMTiles](https://databrickslabs.github.io/geobrix/docs/notebooks/helios)
+- [Orthomosaic Photogrammetry](https://databrickslabs.github.io/geobrix/docs/notebooks/orthomosaic)
+- [Raster Genie — Smokehouse Creek Fire](https://databrickslabs.github.io/geobrix/docs/notebooks/raster-genie)
+- [Vapor-Eyes — Permian Methane Monitoring](https://databrickslabs.github.io/geobrix/docs/notebooks/vapor-eyes)
+- [Wireless Coverage](https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage)
+- [Clipping - xView](https://databrickslabs.github.io/geobrix/docs/notebooks/xview)
+- [Zarr at Scale](https://databrickslabs.github.io/geobrix/docs/notebooks/zarr-size-ladder)
+- [Weather Features with Zarr](https://databrickslabs.github.io/geobrix/docs/notebooks/zarr-weather-features)
+
+## Function index
+
+- [Function index](https://databrickslabs.github.io/geobrix/llms-full.txt): One line per function and per reader or writer, with its SQL name, summary, kind and the release that added it.
+
+## Optional
+
+- [Release Notes: 0.5.x and Earlier](https://databrickslabs.github.io/geobrix/docs/release-notes-0-5-and-earlier): Release notes for 0.5.2 and earlier.
+- [Overview](https://databrickslabs.github.io/geobrix/docs/sample-data/overview): Sample data for the examples.
+- [Serverless & Memory](https://databrickslabs.github.io/geobrix/docs/serverless-and-memory)
+- [Known Limitations](https://databrickslabs.github.io/geobrix/docs/limitations)
+- [Security](https://databrickslabs.github.io/geobrix/docs/security)
+- [Support](https://databrickslabs.github.io/geobrix/docs/support)

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import llms as L  # noqa: E402
 import surfaces as S  # noqa: E402
 
 REPO = S.REPO
@@ -35,6 +36,7 @@ SURFACE_KEYS = (
     "examples",
     "counts",
     "drivers",
+    "llms",
 )
 _MACHINE_PATH = re.compile(r"/(Users|home|root)/[A-Za-z0-9_.-]+")
 _TIER_LINE = re.compile(r"^<Tier [^>]*/>( *<Impl [^>]*/>)?\n", re.M)
@@ -197,6 +199,8 @@ def plan(only: Optional[str] = None) -> Dict[Path, str]:
                 *S.mdx_markers("drivers"),
                 S.render_drivers_subpage(snapshot, kind),
             )
+    if want("llms"):
+        out.update(L.render(man))
     if want("counts"):
         readme = REPO / "README.md"
         out[readme] = S.replace_region(

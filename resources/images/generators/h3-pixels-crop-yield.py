@@ -1,12 +1,12 @@
-"""Generate the per-notebook diagrams of the h3-pixels-crop-yield series (one SVG each).
+"""Generate the diagrams of the h3-pixels-crop-yield series: one overview of the whole series, one per notebook, and the Lakeflow flow (an SVG each).
 
 Reuses vapor-eyes.py's layout (render_diagram, THEMES) and the eo-series / helios glyphs. Then PNGs with headless
 Chrome and a whitespace crop, as in vapor-eyes.py's docstring:
 
     python3 resources/images/generators/h3-pixels-crop-yield.py
-    for n in 01 02 03 04 05 06 07 08 09 10; do
+    for n in overview 01 02 03 04 05 06 07 08 09 10; do
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --hide-scrollbars \
-        --force-device-scale-factor=2 --window-size=1500,820 \
+        --force-device-scale-factor=2 --window-size=1500,1060 \
         --screenshot=resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-$n.png \
         resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-$n.svg
     done
@@ -34,6 +34,7 @@ def _load(name, file):
 
 
 ve = _load("vapor_eyes", "vapor-eyes.py")
+om = _load("orthomosaic", "orthomosaic.py")  # chip with a size, arrow_xy: the overview's primitives
 eo, hel = ve.eo, ve.hel
 Stage = ve.Stage
 N = 10
@@ -169,6 +170,183 @@ LAKEFLOW = dict(
 )
 
 
+# --- Overview of the whole series --------------------------------------------------------------------------------
+# Three rows. Row 1: config_nb and the build of the layer (01 to 05). Row 2: 07 (all of Iowa), 09, 10, and 06, the
+# baseline compared with 05; 08 (optional) feeds 07. Row 3: the helper notebook and the Lakeflow bundle.
+
+OV_W, OV_PAD, OV_COLS, OV_GAP = 1480, 36, 6, 40
+OV_CARD_W = (OV_W - 2 * OV_PAD - (OV_COLS - 1) * OV_GAP) // OV_COLS
+OV_CARD_H = 270
+OV_ROW1_Y = OV_PAD + 96 + 28
+OV_ROW2_Y = OV_ROW1_Y + OV_CARD_H + 64
+OV_ROW3_Y = OV_ROW2_Y + OV_CARD_H + 40
+OV_ROW3_H = 112
+OV_H = OV_ROW3_Y + OV_ROW3_H + 28 + 50 + OV_PAD
+SLATE = {"accent": "#334155", "tint": "#E7EAEE"}
+
+
+def g_config(cx, cy, color, tint):
+    """Settings panel: three labelled rows."""
+    w, h = 170, 112
+    x, y = cx - w / 2, cy - h / 2
+    out = [f'<rect x="{x}" y="{y}" rx="10" ry="10" width="{w}" height="{h}" fill="{tint}" stroke="{color}" stroke-width="2"/>']
+    for i, lbl in enumerate(("catalog · schema", "AOI · SEASONS", "tables · paths")):
+        ry = y + 26 + i * 30
+        out.append(f'<circle cx="{x + 18}" cy="{ry}" r="4.5" fill="{color}"/>'
+                   f'<text x="{x + 32}" y="{ry + 4}" font-family="ui-monospace, Menlo, monospace" font-size="12" '
+                   f'font-weight="600" fill="{color}">{lbl}</text>')
+    return "".join(out)
+
+
+def _col_x(col):
+    return OV_PAD + col * (OV_CARD_W + OV_GAP)
+
+
+def _wrap(s, max_chars):
+    lines, cur = [], ""
+    for word in s.split():
+        test = f"{cur} {word}".strip()
+        if len(test) > max_chars and cur:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = test
+    return lines + [cur] if cur else lines
+
+
+def _ov_card(x, y, w, h, num, title, caption, chip_text, theme, glyph=None, dashed=False):
+    """A series card: glyph, '01  Title', up to four caption lines and a chip of the table it writes."""
+    acc, tint = theme["accent"], theme["tint"]
+    ds = ' stroke-dasharray="6 5"' if dashed else ""
+    out = [f'<rect x="{x}" y="{y}" rx="14" ry="14" width="{w}" height="{h}" fill="#FFFFFF" stroke="{acc if dashed else eo.C_BORDER}" '
+           f'stroke-width="{1.6 if dashed else 1}"{ds} filter="url(#card-shadow)"/>',
+           eo.top_stripe(x, y, w, acc)]
+    if glyph:
+        out.append(f'<g transform="translate({x + w / 2},{y + 68}) scale(0.52)">{glyph(0, 0, acc, tint)}</g>')
+    ty = y + 144
+    label = f'<tspan fill="{acc}" font-weight="900">{num}  </tspan>' if num else ""
+    out.append(f'<text x="{x + w / 2}" y="{ty}" text-anchor="middle" font-family="Inter, sans-serif" font-size="16" '
+               f'font-weight="800" fill="{eo.C_INK}">{label}{eo.esc(title)}</text>')
+    for i, line in enumerate(_wrap(caption, int((w - 24) / 6.4))[:4]):
+        out.append(f'<text x="{x + w / 2}" y="{ty + 24 + i * 16}" text-anchor="middle" font-family="Inter, sans-serif" '
+                   f'font-size="12" fill="{eo.C_MUTED}">{eo.esc(line)}</text>')
+    chip_svg, cw = om.chip(0, 0, chip_text, fg=acc, bg=tint, mono_font=True, h=22, size=10.5)
+    out.append(f'<g transform="translate({x + (w - cw) / 2},{y + h - 34})">{chip_svg}</g>')
+    return "".join(out)
+
+
+def _polyline(points, color, *, dash=None, width=2.4):
+    """Right-angle connector; the last segment ends in an arrow head."""
+    ds = f' stroke-dasharray="{dash}"' if dash else ""
+    head_from, tip = points[-2], points[-1]
+    path = " ".join(f"{x:.1f},{y:.1f}" for x, y in points[:-1])
+    out = [f'<polyline points="{path} {head_from[0]:.1f},{head_from[1]:.1f}" fill="none" stroke="{color}" '
+           f'stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"{ds}/>',
+           om.arrow_xy(head_from[0], head_from[1], tip[0], tip[1], color=color, dash=dash, width=width)]
+    return "".join(out)
+
+
+def render_overview():
+    th = THEMES
+    row1 = [(None, "config_nb", "Shared setup and helpers, run by every notebook with %run", "%run ./config_nb", SLATE, g_config),
+            ("01", "Download", "Ten public sources for the AOI and seasons, staged once to a Volume", "downloads", th[1], _folder("HTTPS files", (".nc", ".tif", ".zip"))),
+            ("02", "Fit a resolution", "The coarsest H3 cell no larger than each dataset's pixel", "dataset_resolutions", th[2], eo.g_single_hex),
+            ("03", "Datasets to H3", "Each dataset on H3 at its fitted resolution, by month", "h3_dataset_measures", th[3], eo.g_dense_hex_grid),
+            ("04", "Field polys to cells", "CSB corn polys to res-13 cells with edge distances", "h3_field_cells", th[4], eo.g_polygon_ak),
+            ("05", "Field measures", "Link, weight and blend into a score per field", "h3_field_measures_blended", th[5], _table("field scores"))]
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {OV_W} {OV_H}" width="{OV_W}" height="{OV_H}" '
+        f'style="font-family: Inter, -apple-system, system-ui, sans-serif;">',
+        '<defs><filter id="card-shadow" x="-5%" y="-5%" width="110%" height="115%">'
+        '<feDropShadow dx="0" dy="2" stdDeviation="6" flood-color="#0F1B2A" flood-opacity="0.08"/></filter>'
+        '<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FAFBFC"/>'
+        '<stop offset="1" stop-color="#F1F4F8"/></linearGradient></defs>',
+        f'<rect x="0" y="0" width="{OV_W}" height="{OV_H}" fill="url(#bg)"/>']
+    # The shared header draws against the notebook canvas width, which equals OV_W.
+    parts.append(ve.render_header_generic(
+        "OV", "H3 Pixels (Crop Yield) — Iowa corn, from open datasets to a yield forecast",
+        "config_nb → 01 to 05 build the layer and field scores → 07 scores all of Iowa → 09 trains → 10 scores and forecasts",
+        f"{SERIES}  ·  Overview", SLATE["accent"]))
+    # Legend, upper right under the series pill.
+    lx, ly = OV_W - OV_PAD - 250, OV_PAD + 50
+    parts.append(om.arrow_xy(lx, ly + 8, lx + 34, ly + 8, color=eo.C_MUTED_3, width=2.4))
+    parts.append(eo.text(lx + 44, ly + 12, "Runs in order", size=11, fill=eo.C_MUTED))
+    parts.append(om.arrow_xy(lx, ly + 32, lx + 34, ly + 32, color=eo.C_MUTED_3, dash="5 4", width=2.4))
+    parts.append(eo.text(lx + 44, ly + 36, "Optional, a helper or a comparison", size=11, fill=eo.C_MUTED))
+
+    # Row 1.
+    for col, (num, title, cap, chip_text, theme, glyph) in enumerate(row1):
+        parts.append(_ov_card(_col_x(col), OV_ROW1_Y, OV_CARD_W, OV_CARD_H, num, title, cap, chip_text, theme, glyph))
+        if col < OV_COLS - 1:
+            parts.append(eo.arrow(_col_x(col) + OV_CARD_W + 6, OV_ROW1_Y + OV_CARD_H / 2 - 20,
+                                  _col_x(col + 1) - 6, color=eo.C_MUTED_3))
+
+    # Row 2: 08 (optional) feeds 07; 07 -> 09 -> 10; 06 sits under 05.
+    row2 = {0: ("08", "Detect fields", "Optional: field outlines from Sentinel-2 with the FTW model, scored by 07", "field_polys_ftw", th[8], eo.g_raster_scene, True),
+            1: ("07", "Score on the fly", "The same scores for any table of field polys, so all of Iowa", "h3_field_scores_otf", th[7], eo.g_clip_with_buffer, False),
+            2: ("09", "Train the forecaster", "Walk-forward county yield forecaster, registered in Unity Catalog", "crop_yield_model", th[9], ve.g_layers, False),
+            3: ("10", "Score every field", "Field and county yields with p10 and p90, maps, a 2026 forecast", "field_yield_pred", th[10], _table("field_yield_pred"), False),
+            5: ("06", "Centroid baseline", "The pixel under the centroid, compared with the H3 scores of 05", "h3_field_measures_centroid", th[6], hel.g_map_pin, True)}
+    for col, (num, title, cap, chip_text, theme, glyph, dashed) in row2.items():
+        parts.append(_ov_card(_col_x(col), OV_ROW2_Y, OV_CARD_W, OV_CARD_H, num, title, cap, chip_text, theme, glyph, dashed))
+    mid2 = OV_ROW2_Y + OV_CARD_H / 2 - 20
+    parts.append(om.arrow_xy(_col_x(0) + OV_CARD_W + 4, mid2, _col_x(1) - 4, mid2, color=th[8]["accent"], dash="6 5", width=2.4))
+    for col in (1, 2):
+        parts.append(eo.arrow(_col_x(col) + OV_CARD_W + 6, mid2, _col_x(col + 1) - 6, color=eo.C_MUTED_3))
+    # 05 down to 06, dashed: a comparison, not a prerequisite.
+    x05 = _col_x(5) + OV_CARD_W / 2
+    parts.append(om.arrow_xy(x05, OV_ROW1_Y + OV_CARD_H + 4, x05, OV_ROW2_Y - 4, color=th[6]["accent"], dash="6 5", width=2.4))
+    parts.append(eo.text(x05 + 12, OV_ROW1_Y + OV_CARD_H + 36, "compare", size=11, fill=eo.C_MUTED))
+    # 04 to 07: the layer and any table of field polys, so 07 replaces 05 for a whole state.
+    x04 = _col_x(4) + OV_CARD_W / 2
+    x07 = _col_x(1) + OV_CARD_W / 2
+    gy = OV_ROW1_Y + OV_CARD_H + 32
+    parts.append(_polyline([(x04, OV_ROW1_Y + OV_CARD_H + 4), (x04, gy), (x07, gy), (x07, OV_ROW2_Y - 4)], eo.C_MUTED_3))
+    parts.append(eo.text((x04 + x07) / 2, gy - 8, "any table of field polys: 07 replaces 05 for all of Iowa", size=11, fill=eo.C_MUTED, anchor="middle"))
+
+    # Row 3: the helper notebook under 09 and 10, and the Lakeflow bundle.
+    fx, fw = _col_x(2), 2 * OV_CARD_W + OV_GAP
+    parts.append(_row3_card(fx, fw, "forecast_nb", "Helpers for 09 and 10: walk-forward splits, baselines, models and the history rule.",
+                            "%run ./forecast_nb", SLATE, dashed=True))
+    for col in (2, 3):
+        cx = _col_x(col) + OV_CARD_W / 2
+        parts.append(om.arrow_xy(cx, OV_ROW3_Y - 4, cx, OV_ROW2_Y + OV_CARD_H + 4, color=SLATE["accent"], dash="6 5", width=2.4))
+    lx0, lw = _col_x(4), 2 * OV_CARD_W + OV_GAP
+    parts.append(_row3_card(lx0, lw, "Lakeflow bundle", "The same flow as one job of six tasks around a Lakeflow pipeline, in lakeflow/.",
+                            "Serverless", LAKEFLOW_THEME, dashed=True))
+
+    # Footer.
+    fy = OV_H - OV_PAD - 50
+    parts.append(eo.text(OV_PAD, fy + 16, "KEY TABLES", size=10, weight=700, fill=eo.C_MUTED_3, letter_spacing="1.6"))
+    cx = OV_PAD + 130
+    for c in ("field_polys", "h3_dataset_measures", "h3_field_scores_otf", "county_features", "crop_yield_model", "field_yield_pred"):
+        chip_svg, cw = eo.chip(cx, fy + 6, c, fg=SLATE["accent"], bg=SLATE["tint"], mono_font=True, h=24)
+        parts.append(chip_svg)
+        cx += cw + 8
+    parts.append(eo.text(OV_W - OV_PAD, fy + 16, "databrickslabs/geobrix  ·  built-in H3 and ST  ·  Python level  ·  Serverless",
+                         size=11, fill=eo.C_MUTED_3, anchor="end"))
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+LAKEFLOW_THEME = {"accent": LAKEFLOW["accent"], "tint": LAKEFLOW["tint"]}
+
+
+def _row3_card(x, w, title, caption, chip_text, theme, *, dashed=True):
+    """A wide, short card for the helper notebook and the Lakeflow bundle."""
+    acc, tint = theme["accent"], theme["tint"]
+    h = OV_ROW3_H
+    out = [f'<rect x="{x}" y="{OV_ROW3_Y}" rx="14" ry="14" width="{w}" height="{h}" fill="#FFFFFF" stroke="{acc}" '
+           f'stroke-width="1.6" stroke-dasharray="6 5" filter="url(#card-shadow)"/>',
+           eo.top_stripe(x, OV_ROW3_Y, w, acc),
+           eo.text(x + 20, OV_ROW3_Y + 38, title, size=16, weight=800, fill=eo.C_INK)]
+    for i, line in enumerate(_wrap(caption, int((w - 40) / 6.4))[:2]):
+        out.append(eo.text(x + 20, OV_ROW3_Y + 62 + i * 16, line, size=12, fill=eo.C_MUTED))
+    chip_svg, cw = om.chip(0, 0, chip_text, fg=acc, bg=tint, mono_font=True, h=22, size=10.5)
+    out.append(f'<g transform="translate({x + w - cw - 20},{OV_ROW3_Y + 20})">{chip_svg}</g>')
+    return "".join(out)
+
+
 def main():
     out_dir = os.path.join(_HERE, "..", "diagrams", SERIES)
     os.makedirs(out_dir, exist_ok=True)
@@ -185,6 +363,10 @@ def main():
     path = os.path.join(out_dir, f"{SERIES}-lakeflow-flow.svg")
     with open(path, "w", encoding="utf-8") as f:
         f.write(svg)
+    print(f"wrote {path}")
+    path = os.path.join(out_dir, f"{SERIES}-overview.svg")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(render_overview())
     print(f"wrote {path}")
     for num, nb in NOTEBOOKS.items():
         theme = THEMES[num]

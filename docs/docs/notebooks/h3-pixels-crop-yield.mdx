@@ -280,6 +280,8 @@ The demo covers two counties and one season. It ran end to end in 18 minutes wit
 
 Each weather, soil and vegetation dataset goes onto H3 once, at the resolution that fits its pixel. USDA field polys become res-13 cells. Field cells then join to dataset cells on integer keys. The result is a score per field, per attribute and per date, ready for a model.
 
+![H3 Pixels (Crop Yield) overview: config_nb, notebooks 01 to 05 build the layer, 07 scores Iowa, 09 trains, 10 forecasts.](../../../resources/images/diagrams/h3-pixels-crop-yield/h3-pixels-crop-yield-overview.png)
+
 :::tip View on GitHub
 **[examples/notebooks/h3-pixels-crop-yield](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/h3-pixels-crop-yield)**: open the series from a Git folder, or download the folder and import it into your workspace.
 :::

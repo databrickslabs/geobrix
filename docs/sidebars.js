@@ -28,6 +28,7 @@ const sidebars = {
     'quick-start',
     'databricks-spatial',
     'serverless-and-memory',
+    'versions',
     {
       type: 'category',
       label: 'Release Notes',

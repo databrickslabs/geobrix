@@ -1,0 +1,57 @@
+---
+sidebar_position: 2
+title: Versions and names
+sidebar_label: Versions and names
+description: Which GeoBrix release these docs describe, what each release line changed, and how GeoBrix names differ from Mosaic and from Databricks built-in functions.
+---
+
+# Versions and names
+
+These docs describe GeoBrix 0.6.x, the latest release. The site has no version selector. Use this page to tell releases and names apart.
+
+## Versions
+
+| Line | Status | Where to read about it |
+|---|---|---|
+| 0.6.x | Current. This site describes it. | [Release notes](./release-notes.mdx) |
+| 0.5.2 | The last 0.5 release. Hotfixes only. | [Migration guide](./migration-0-6.mdx) and [0.5.x release notes](./release-notes-0-5-and-earlier.mdx) |
+| DBLabs Mosaic | Retired. The predecessor of GeoBrix. | [Introduction](./intro.mdx#why-geobrix) |
+
+The docs for 0.5.2 are the `geobrix-docs-0.5.2.zip` asset of the [v0.5.2 release](https://github.com/databrickslabs/geobrix/releases/tag/v0.5.2).
+
+## What changed between release lines
+
+- **0.6.x.** One env wheel per runtime, one Python API and one registrar, `gbx.register(spark)`. The Scala `gdal` and `ogr` readers are gone. The `light_*` extras fail at resolution. See the [migration guide](./migration-0-6.mdx), the [0.6.0 release notes](./release-notes/0-6/new.mdx) and the [0.6.1 release notes](./release-notes/0-6-1/new.mdx).
+- **0.5.x.** An init script, a GDAL bundle and the `light_*` extras. See the [0.5.x release notes](./release-notes-0-5-and-earlier.mdx).
+
+A function page shows a "Since" badge with the release that first shipped the function. A function with a later badge than your install is not in your install.
+
+## Three name sets
+
+Three sets of function names look alike. Use the set that matches your install.
+
+| Set | Example | Notes |
+|---|---|---|
+| GeoBrix | `gbx_rst_clip`, `gbx_bng_cellarea`, `gbx_st_asmvt` | Every SQL name starts with `gbx_`. Python names drop the prefix, as in `rasterx.functions.rst_clip`. |
+| Databricks built-in | `st_intersects`, `h3_longlatash3` | Product functions with no `gbx_` prefix. GeoBrix adds to them and does not replace them. See [Databricks spatial](./databricks-spatial.mdx). |
+| DBLabs Mosaic | `grid_tessellateexplode`, `rst_clip` | The predecessor. Its names have no prefix. Its last version targets DBR 13.3, and it is retired. |
+
+A name without the `gbx_` prefix is not a GeoBrix SQL function. When both a built-in and a GeoBrix function fit, prefer the built-in.
+
+## Which release the docs describe
+
+The docs site deploys from the `main` branch only. `main` holds the latest release, so the site describes that release.
+
+- `main` is the latest release.
+- A release branch such as `streamline/0.6.0` holds the next release in development. Its features are not released and not on this site.
+- `beta/0.5.2` takes 0.5.x hotfixes only.
+
+## Check the installed version
+
+```python
+from databricks.labs import gbx
+
+print(gbx.__version__)
+```
+
+The env wheel name also carries the version and the runtime, as in `geobrix-0.6.0+env6`. See [Installation](./installation.mdx).

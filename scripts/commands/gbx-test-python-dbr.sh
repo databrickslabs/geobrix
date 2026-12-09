@@ -209,11 +209,12 @@ if [ "$TARGETS" -eq 1 ]; then
     fi
     GEN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gbx-dbr-tests.XXXXXX")"
     NOTEBOOK="$GEN_DIR/gbx_dbr_docs_tests.ipynb"
-    python3 - "$PROJECT_ROOT/docs/tests-dbr" "$NOTEBOOK" "$TEST_PATH" "$MARKERS" "$VERBOSE" <<'PY'
+    python3 - "$PROJECT_ROOT/docs/tests-dbr" "$NOTEBOOK" "$TEST_PATH" "$MARKERS" "$VERBOSE" "$RUN_NAME" "$TIMEOUT_MIN" <<'PY'
 import base64, io, json, sys, zipfile
 from pathlib import Path
 
 root, out, test_path, markers, verbose = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+run_name, timeout_min = sys.argv[6], sys.argv[7]
 buf = io.BytesIO()
 with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
     zf.write(root / "pytest.ini", "tests-dbr/pytest.ini")
@@ -221,13 +222,18 @@ with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
             zf.write(p, "tests-dbr/" + p.relative_to(root).as_posix())
 blob = base64.b64encode(buf.getvalue()).decode()
-args = ["python/" + test_path if test_path else "python/"]
+# --path takes one path, or several separated by commas
+args = ["python/" + p for p in test_path.split(",") if p] if test_path else ["python/"]
 if markers:
     args += ["-m", markers]
 if verbose == "true":
     args.append("-vv")
 args.append("--tb=short")
 src = [
+    f"# What: run the Databricks doc tests ({', '.join(args)}{' -m ' + markers if markers else ''}) on this compute. Run: {run_name or 'unnamed'}.\n",
+    "# Expected: pytest exits 0; every test passes or skips with its reason (a missing product function skips only off-cluster).\n",
+    f"# Expected time: a few minutes; the run is cancelled after {timeout_min} min.\n",
+    "# Monitoring: the run's output streams the pytest lines; GPQ-RECORD / *-RESULTS lines name the records the suites write.\n",
     "import base64, io, os, sys, zipfile\n",
     f"BLOB = {blob!r}\n",
     "ROOT = '/tmp/gbx_dbr_tests'\n",

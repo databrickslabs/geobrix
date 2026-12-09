@@ -41,7 +41,7 @@ gbx:test:python-dbr --serverless --wheel <env6 wheel> --profile oauth-fe --path 
 
 | Option | Description |
 |--------|-------------|
-| `--path PATH` | Run specific test path (file or directory) |
+| `--path PATH` | Run specific test path (file or directory). With a Databricks run, several paths may be given, separated by commas |
 | `--markers MARKERS` | Run tests matching pytest markers |
 | `--verbose, -v` | Show verbose output |
 | `--log FILE` | Save output to log file |

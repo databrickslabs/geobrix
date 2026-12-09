@@ -944,7 +944,7 @@ coverage_simplify_python_light_example_output = """
 def st_subdivide_python_example(spark):
     """Split a polygon into parts of at most 8 vertices (Python API).
 
-    The square has a vertex every 2 m, 20 in all. ``vectorx.functions.st_subdivide`` joins each input
+    The square has a vertex every 2 units, 20 in all. ``vectorx.functions.st_subdivide`` joins each input
     row with its parts, numbered from 1. Returns the parts as ``(part, geom)`` pairs.
     """
     from databricks.labs.gbx.vectorx import functions as vx  # noqa: PLC0415

@@ -722,7 +722,7 @@ st_coverageinvalidedges_array_sql_example_output = """
 def st_subdivide_sql_example():
     """Split a polygon into parts of at most 8 vertices (SQL).
 
-    The square has a vertex every 2 m, 20 in all. ``gbx_st_subdivide`` cuts it into parts of
+    The square has a vertex every 2 units, 20 in all. ``gbx_st_subdivide`` cuts it into parts of
     at most 8 vertices and numbers them from 1. A table function, called as
     ``FROM t, LATERAL f(...)``.
     """

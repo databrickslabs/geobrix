@@ -10,4 +10,4 @@
 - Calling an aggregate that UC has no form for. Use the `_array` function over `collect_list(...)`.
 - Putting a tile over 64 MiB in a table. Use a FILE column and `gbx_rst_fromfile`.
 - Running on a classic SQL warehouse or a Databricks Container Service cluster. Neither runs UC functions.
-- Giving Genie a function with a STRUCT, MAP, BINARY or GEOMETRY parameter. It empties the answers; use STRING, INT, DOUBLE.
+- Giving Genie standard mode a function with a STRUCT, MAP, BINARY or GEOMETRY parameter. It empties the answers; use STRING, INT, DOUBLE. Agent mode composes `gbx_rst_*` chains with tile and geometry inputs, so use it for raster work.

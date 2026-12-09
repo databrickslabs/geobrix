@@ -1,7 +1,7 @@
 # GeoBrix skills plugin
 
 Eight skills that teach an AI coding assistant to use [GeoBrix](https://databrickslabs.github.io/geobrix/) on Databricks.
-The source lives in the GeoBrix repository under `skills/geobrix/`. A marketplace copy is made from it.
+The source lives in the GeoBrix repository under `skills/geobrix/`. A copy will be published to the marketplace from it.
 
 | Skill | Use it for |
 |---|---|

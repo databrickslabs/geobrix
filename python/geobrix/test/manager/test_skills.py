@@ -271,6 +271,25 @@ def test_the_uc_skill_states_the_geometry_rule_from_the_manifest():
     assert "GEOMETRY(ANY)" in _split("geobrix-uc")[0]["description"]
 
 
+def test_the_genie_parameter_limit_is_scoped_to_standard_mode_as_in_the_docs():
+    """The docs page limits STRING/INT/DOUBLE parameters to Genie standard mode; agent mode composes `gbx_rst_*` chains."""
+    docs = (REPO / "docs" / "docs" / "api" / "raster-in-genie.mdx").read_text()
+    limited = "STRUCT, MAP, BINARY or GEOMETRY"
+    assert re.search(r"\*\*Standard mode\*\*[^\n]*" + limited, docs)
+    assert re.search(r"\*\*Agent mode\*\* composes `gbx_rst_\*` chains", docs)
+    skill = (PLUGIN / "skills" / "geobrix-uc" / "SKILL.md").read_text()
+    pitfalls = (
+        PLUGIN / "skills" / "geobrix-uc" / "resources" / "pitfalls.md"
+    ).read_text()
+    for name, text in (("SKILL.md", skill), ("pitfalls.md", pitfalls)):
+        flat = " ".join(text.split())
+        assert limited in flat, name
+        # the limit is stated for standard mode only, never as a bare rule about "a function attached to Genie"
+        assert "standard mode" in flat.lower(), f"{name} never scopes the limit"
+        assert re.search(r"agent mode[^.]*`gbx_rst_\*` chains", flat, re.I), name
+        assert "A function attached to Genie takes only" not in flat, name
+
+
 def test_no_skill_says_that_unity_catalog_takes_binary_geometry():
     """`st_asewkb` is named only beside a function whose UC parameter holds binary (the manifest decides)."""
     from databricks.labs.gbx import manifest

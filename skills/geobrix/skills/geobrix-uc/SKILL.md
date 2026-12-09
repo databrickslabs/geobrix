@@ -47,8 +47,9 @@ functions UC has. `resources/recipes.md` has working calls.
 - A creator needs `USE CATALOG`, `USE SCHEMA`, `CREATE FUNCTION` and `READ VOLUME`. A caller needs `EXECUTE`.
   A procedure also needs `SELECT` and `MODIFY` on its tables.
 - Install again after you update the wheel: each function's COMMENT says which `geobrix <version>` made it.
-- A function attached to Genie takes only STRING, INT or DOUBLE parameters. A STRUCT, MAP, BINARY or GEOMETRY parameter empties
-  Genie answers: pass an area as a WKT string (EPSG:4326).
+- In Genie standard mode, an attached function takes only STRING, INT or DOUBLE parameters. A STRUCT, MAP, BINARY or GEOMETRY
+  parameter empties its answers: pass an area as a WKT string (EPSG:4326).
+- In Genie agent mode, the agent composes `gbx_rst_*` chains with tile and geometry inputs. Use it for raster work.
 
 ## Read more
 

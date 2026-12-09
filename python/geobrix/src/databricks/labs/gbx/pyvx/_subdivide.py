@@ -4,7 +4,7 @@ Splits a geometry into parts of at most ``max_vertices`` vertices. Each level cu
 the limit in two, across the side of its bounding box that has vertices strictly inside it (the
 longer side when both do), through the median vertex coordinate. Polygons are cut with a GEOS
 rectangle clip (recomputed with the exact intersection when GEOS raises, returns an invalid polygon
-or one whose area does not add up); lines are cut by splitting their segments at the cut, exactly and
+or one whose area does not add up; a polygon with Z is always cut with the exact intersection); lines are cut by splitting their segments at the cut, exactly and
 in linear time; multi-points are partitioned by coordinate. Spark-free: shapely in, shapely out. The
 batch form takes one level of every pending part at a time, so the vertex counts, bounds, validity
 and area checks are array calls; only the polygon clip itself is one scalar call per part
@@ -12,16 +12,22 @@ and area checks are array calls; only the polygon clip itself is one scalar call
 
 A part no cut shrinks is cut at the box centre while the row's budget lasts (``vertex_budget``), and
 is emitted as it is when that fails too, as is one at depth ``MAX_DEPTH``. A row never yields more
-than ``part_cap`` parts or ``vertex_budget`` vertices: its pending parts are then emitted as they
-are. Such parts may exceed ``max_vertices``. A line lying on a cut belongs to the high half only.
+than ``part_cap`` parts or ``vertex_budget`` vertices (never above ``ROW_VERTEX_CEILING`` unless the
+input itself holds more): a level that would break either is not taken, and the parts it would have cut
+are emitted as they are. So are the parts of a row whose level grows the pending vertices by more than
+``CONVERGENCE_GROWTH`` with no fewer parts over the limit, and a stalled part once the row has spent
+its retry allowance. Such parts may exceed ``max_vertices``. A line lying on a cut belongs to the high half only.
 
 Parts come back in a deterministic order: by input unit, then depth-first with the low half before
 the high half. Every part keeps the input SRID. Nothing is reprojected. Z is kept: GEOS carries it
-through the clip, the exact intersection and the grid snap, and the line split interpolates it at the
-cut vertices.
+through the exact intersection and the grid snap, a polygon vertex that lies on an input vertex gets
+that vertex's Z back, and the line split interpolates Z at the cut vertices. M is kept on lines and
+points (interpolated at a cut); a polygon loses M when it is split (the overlay drops it), as does the M
+of a polygon Z M. A geometry with a non-finite coordinate is refused.
 """
 
 import math
+import struct
 from typing import Optional, Sequence
 
 import numpy as np
@@ -34,8 +40,17 @@ DEFAULT_MAX_VERTICES = 256
 MAX_DEPTH = 50
 CENTRE_STALL_RATIO = 2.0
 BLIND_MIN_EXTRA = 32
-VERTEX_BUDGET_FACTOR = 96
 VERTEX_BUDGET_FLOOR = 4096
+VERTEX_BUDGET_BASE = 2.0  # the budget is (BASE + LIMIT_TERM / max_vertices) times the input's vertices, plus the floor
+VERTEX_BUDGET_LIMIT_TERM = 64.0
+ROW_VERTEX_CEILING = 1_000_000  # most vertices one row's parts hold in all: measured about 0.3 GB peak, 16 MB of EWKB
+ROW_CEILING_INPUT_FACTOR = (
+    1.5  # a row whose input holds more than the ceiling may still grow this much
+)
+CONVERGENCE_GROWTH = 3.0  # a level that grows the pending vertices by more than this, with no fewer parts over the limit, ends the row
+RETRY_WORK_FLOOR = 32_768  # what a row may spend on retried clips: this plus RETRY_WORK_FACTOR times its vertices ...
+RETRY_WORK_FACTOR = 2.0
+RETRY_COST_SCALE = 1000  # ... where a clip of a part costs its vertices, times its vertices / this when it holds more
 STALL_RATIO = 0.9  # a cut leaving a child over the limit with more than this share of its parent's vertices made no progress
 PART_CAP_FACTOR = 2
 PART_CAP_FLOOR = 64
@@ -76,6 +91,25 @@ def check_args(max_vertices, grid_size) -> tuple:
             "Fix: pass a grid size >= 0, or NULL for no snapping."
         )
     return mv, gs
+
+
+def _check_finite(geoms) -> None:
+    """Refuse a geometry with a NaN or infinite X, Y or Z: no cut can place it, and it would split into nonsense."""
+    idx = [i for i, g in enumerate(geoms) if g is not None]
+    if not idx:
+        return
+    arr = np.empty(len(idx), dtype=object)
+    arr[:] = [geoms[i] for i in idx]
+    xyz, at = shapely.get_coordinates(arr, include_z=True, return_index=True)
+    bad = ~np.isfinite(xyz[:, :2]).all(axis=1) | (
+        shapely.has_z(arr)[at] & ~np.isfinite(xyz[:, 2])
+    )
+    if bad.any():
+        raise ValueError(
+            "gbx_st_subdivide: the geometry has a non-finite coordinate (NaN or infinity), "
+            "which no cut can place. Fix: remove or repair that vertex before the call "
+            "(for example drop the rows whose geometry is not finite)."
+        )
 
 
 def _simple_parts(g, dim: int) -> list:
@@ -142,11 +176,44 @@ def _split_points(g, axis: int, mid: float):
 
     ``clip_by_rect`` drops a point that lies exactly on the cut, so points are partitioned by coordinate.
     """
-    xy = shapely.get_coordinates(g, include_z=bool(shapely.has_z(g)))
+    z, m = bool(shapely.has_z(g)), bool(shapely.has_m(g))
+    xy = shapely.get_coordinates(g, include_z=z, include_m=m)
     low = xy[:, axis] < mid
-    lo = shapely.multipoints(xy[low]) if low.any() else None
-    hi = shapely.multipoints(xy[~low]) if (~low).any() else None
+    build = _multipoints_m if m else lambda c, _z: shapely.multipoints(c)
+    lo = build(xy[low], z) if low.any() else None
+    hi = build(xy[~low], z) if (~low).any() else None
     return lo, hi
+
+
+def _wkb_code(base: int, z: bool) -> int:
+    """The ISO WKB type code of a geometry with M (and Z when ``z``): shapely cannot build one from arrays."""
+    return base + (3000 if z else 2000)
+
+
+def _multipoints_m(coords, z: bool):
+    pt = struct.pack("<BI", 1, _wkb_code(1, z))
+    body = b"".join(pt + row.astype("<f8").tobytes() for row in coords)
+    return shapely.from_wkb(struct.pack("<BII", 1, _wkb_code(4, z), len(coords)) + body)
+
+
+def _lines_m(pts, point_run, z: bool) -> np.ndarray:
+    """The WKB of one line with M per run of consecutive points (``point_run`` is sorted)."""
+    counts = np.bincount(point_run)
+    ends = np.cumsum(counts)
+    blobs = np.empty(len(counts), dtype=object)
+    code = _wkb_code(2, z)
+    for r, (e, c) in enumerate(zip(ends, counts)):
+        blobs[r] = (
+            struct.pack("<BII", 1, code, int(c))
+            + pts[e - c : e].astype("<f8").tobytes()
+        )
+    return blobs
+
+
+def _multilines_m(blobs, z: bool):
+    return shapely.from_wkb(
+        struct.pack("<BII", 1, _wkb_code(5, z), len(blobs)) + b"".join(blobs)
+    )
 
 
 def _split_line(g, axis: int, c: float):
@@ -157,9 +224,9 @@ def _split_line(g, axis: int, c: float):
     the cut goes to the high half; one that only touches it stays on its own side. Consecutive pieces
     on one side join into one line; a side with several runs is a multi-line.
     """
-    z = bool(shapely.has_z(g))
+    z, m = bool(shapely.has_z(g)), bool(shapely.has_m(g))
     xy, line = shapely.get_coordinates(
-        shapely.get_parts(g), include_z=z, return_index=True
+        shapely.get_parts(g), include_z=z, include_m=m, return_index=True
     )
     inline = line[:-1] == line[1:]
     a, b, sline = xy[:-1][inline], xy[1:][inline], line[:-1][inline]
@@ -201,12 +268,18 @@ def _split_line(g, axis: int, c: float):
     point_run = np.empty(len(pts), dtype=np.int64)
     point_run[end_at] = run
     point_run[start_at] = run[new_run]
-    lines = shapely.linestrings(pts, indices=point_run)
+    lines = (
+        _lines_m(pts, point_run, z)
+        if m
+        else shapely.linestrings(pts, indices=point_run)
+    )
     run_side = side[new_run]
 
     def join(ls):
         if not len(ls):
             return None
+        if m:
+            return shapely.from_wkb(ls[0]) if len(ls) == 1 else _multilines_m(ls, z)
         return ls[0] if len(ls) == 1 else shapely.multilinestrings(ls)
 
     return join(lines[~run_side]), join(lines[run_side])
@@ -278,15 +351,20 @@ def part_cap(vertices, max_vertices):
     return PART_CAP_FLOOR + PART_CAP_FACTOR * np.asarray(vertices, dtype=np.int64)
 
 
-def vertex_budget(vertices):
-    """The most vertices one row's parts may hold in all: ``VERTEX_BUDGET_FLOOR + VERTEX_BUDGET_FACTOR * vertices``.
+def vertex_budget(vertices, max_vertices):
+    """The most vertices one row's parts may hold in all.
 
-    Cuts add vertices, and a part no cut shrinks is cut anyway at the box centre; this bounds the work and
-    the memory of a row whose parts keep (nearly) all their vertices (a line zigzagging across its box).
+    ``VERTEX_BUDGET_FLOOR + (VERTEX_BUDGET_BASE + VERTEX_BUDGET_LIMIT_TERM / max_vertices) * vertices``, at most
+    ``ROW_VERTEX_CEILING`` (or ``ROW_CEILING_INPUT_FACTOR`` times the input when that is more, so a huge input
+    can still be cut) and never less than the input's own vertices. Cuts add vertices where they cross the
+    shape: a converging shape adds 1.03-1.44x at a limit of 256, up to 4.3x at 16 and 8.7x at 5, and the
+    factor leaves room for that. A shape whose cuts cross many edges (radial spikes, a hub of spokes) grows
+    without end; the budget is what stops it. Levels are checked before they are taken, so it is never passed.
     """
-    return VERTEX_BUDGET_FLOOR + VERTEX_BUDGET_FACTOR * np.asarray(
-        vertices, dtype=float
-    )
+    n = np.asarray(vertices, dtype=float)
+    factor = VERTEX_BUDGET_BASE + VERTEX_BUDGET_LIMIT_TERM / max_vertices
+    ceiling = np.maximum(ROW_VERTEX_CEILING, ROW_CEILING_INPUT_FACTOR * n)
+    return np.maximum(np.minimum(VERTEX_BUDGET_FLOOR + factor * n, ceiling), n)
 
 
 def _choose_axis(sub, sb):
@@ -346,9 +424,21 @@ def _pivots(sub, sb, split_x, gs, how="upper"):
     )  # false for a zero extent, NaN, or a box one grid step or ulp wide
 
 
+def _cut_with_z(part, box):
+    """One half of a polygon with Z: the exact intersection, or the rectangle clip when GEOS refuses the polygon.
+
+    The clip still splits an invalid polygon; its Z at the ring vertices is restored from the part afterwards.
+    """
+    try:
+        return shapely.intersection(part, shapely.box(*box))
+    except shapely.errors.GEOSException:
+        return clip_by_rect(part, *box)
+
+
 def _cut(parts, dim, split_x, mid, sb):
     """Both halves of every part: (geometries, parent index, half bit, half box)."""
     c_geom, c_parent, c_bit, c_box = [], [], [], []
+    has_z = shapely.has_z(parts)
     for k in range(len(parts)):
         x0, y0, x1, y1 = sb[k]
         if split_x[k]:
@@ -361,7 +451,12 @@ def _cut(parts, dim, split_x, mid, sb):
             halves = _split_line(parts[k], 0 if split_x[k] else 1, mid[k])
         else:
             try:
-                halves = tuple(clip_by_rect(parts[k], *bx) for bx in boxes)
+                if has_z[
+                    k
+                ]:  # the rectangle clip rebuilds the ring on the box edge and drops its Z
+                    halves = tuple(_cut_with_z(parts[k], bx) for bx in boxes)
+                else:
+                    halves = tuple(clip_by_rect(parts[k], *bx) for bx in boxes)
             except (
                 shapely.errors.GEOSException
             ):  # e.g. "Invalid number of points in LinearRing" on a valid part
@@ -418,6 +513,32 @@ def _repair(parts, dim, sb, cg, cp, cbox):
     return cg
 
 
+def _restore_z(cg, cp, parts, dim):
+    """Give a cut polygon's vertices that lie on a parent vertex (in XY) the parent's Z.
+
+    The exact intersection can derive a Z at a vertex the cut passes through; the parent's own is the right one.
+    Vertices the cut creates keep the interpolated Z.
+    """
+    pz = shapely.has_z(parts) & (dim == 2)
+    todo = np.flatnonzero(np.array([g is not None for g in cg], dtype=bool) & pz[cp])
+    for k in np.unique(cp[todo]):
+        pxyz = shapely.get_coordinates(parts[k], include_z=True)
+        key = pxyz[:, 0] + 1j * pxyz[:, 1]
+        order = np.argsort(key, kind="stable")
+        key, pzs = key[order], pxyz[order, 2]
+        for j in todo[cp[todo] == k]:
+            if not shapely.has_z(cg[j]):
+                continue
+            cxyz = shapely.get_coordinates(cg[j], include_z=True)
+            ck = cxyz[:, 0] + 1j * cxyz[:, 1]
+            at = np.minimum(np.searchsorted(key, ck), len(key) - 1)
+            hit = key[at] == ck
+            if hit.any():
+                cxyz[hit, 2] = pzs[at[hit]]
+                cg[j] = shapely.set_coordinates(cg[j], cxyz)
+    return cg
+
+
 def _trial(parts, dim, sb, split_x, mv, gs, how="upper"):
     """Cut every part across the given axis at the given position: (children, parent index, half bit, stalled).
 
@@ -431,6 +552,7 @@ def _trial(parts, dim, sb, split_x, mv, gs, how="upper"):
     cg, cp, cbit, cbox = _cut(parts[use], dim[use], split_x[use], mid[use], sb[use])
     cp = use[cp]
     cg = _repair(parts, dim, sb, cg, cp, cbox)
+    cg = _restore_z(cg, cp, parts, dim)
     ok = _survivors(cg, dim[cp], gs)
     cg, cp, cbit = cg[ok], cp[ok], cbit[ok]
     worst = np.zeros(len(parts), dtype=np.int64)
@@ -460,15 +582,37 @@ _RETRIES = (
 )
 
 
-def _halve(parts, dim, blind, mv, gs):
+def _allow_retries(idx, nv, rows, retry_left):
+    """The members of ``idx`` whose row can still pay for another clip of them; the cost is taken.
+
+    A clip of a big part costs more per vertex (the exact intersection of a dense part is not linear), so a row
+    can retry many small stalled parts or a few large ones.
+    """
+    order = np.argsort(rows[idx], kind="stable")
+    r = rows[idx][order]
+    cost = nv[idx][order] * np.maximum(1.0, nv[idx][order] / RETRY_COST_SCALE)
+    cum = np.cumsum(cost)
+    first = np.r_[True, r[1:] != r[:-1]]
+    base = (cum - cost)[first][np.cumsum(first) - 1]
+    ok = (cum - base) <= retry_left[r]
+    np.subtract.at(retry_left, r[ok], cost[ok])
+    return np.sort(idx[order][ok])
+
+
+def _halve(parts, dim, blind, mv, gs, rows=None, retry_left=None):
     """The next level of every part over the limit: (children, parent index, half bit, given up, cut blind).
 
     Tries the axis ``_choose_axis`` picks at the upper median vertex. A stalled part is tried again down
-    ``_RETRIES``; one that stalls on every try is given up on (emitted as it is, which may exceed the limit).
+    ``_RETRIES`` while its row (``rows``, with ``retry_left`` vertices to spend per row) can pay for the clip;
+    one that stalls on every try, or that its row can no longer afford, is given up on (emitted as it is,
+    which may exceed the limit).
     A part whose parent had to be cut at the box centre is cut there first (``blind``): the same shape
     stalls the same way, and each failed try costs a full clip.
     """
     n = len(parts)
+    if rows is None:
+        rows, retry_left = np.zeros(n, dtype=np.int64), np.full(1, np.inf)
+    nvs = shapely.get_num_coordinates(parts)
     sb = shapely.bounds(parts)
     split_x = _choose_axis(parts, sb)
     longer_x = (sb[:, 2] - sb[:, 0]) >= (sb[:, 3] - sb[:, 1])
@@ -502,7 +646,9 @@ def _halve(parts, dim, blind, mv, gs):
     for flip, how in _RETRIES:
         if not stalled.any():
             break
-        s = np.flatnonzero(stalled)
+        s = _allow_retries(np.flatnonzero(stalled), nvs, rows, retry_left)
+        if not len(s):
+            break
         run(s, ~split_x[s] if flip else split_x[s], how)
     return cg, cp, cbit, stalled, cut_blind
 
@@ -514,24 +660,24 @@ def subdivide_many(
 ) -> list:
     """Subdivide a batch: one list of parts per input geometry (``[]`` for None or empty).
 
-    A row never yields more than ``part_cap(vertices, max_vertices)`` parts (one more level can overshoot
-    it): when it would, its pending parts are emitted as they are.
+    A row never yields more than ``part_cap(vertices, max_vertices)`` parts or ``vertex_budget`` vertices: a
+    level that would pass either is not taken, and the parts it would have cut are emitted as they are.
     """
     mv, gs = check_args(max_vertices, grid_size)
+    _check_finite(geoms)
     result: list = [[] for _ in range(len(geoms))]
     rows, cur, srid_of_row = _prepare(geoms, gs)
     if not len(cur):
         return result
     n_rows = len(geoms)
-    cap = part_cap(
-        np.bincount(rows, weights=shapely.get_num_coordinates(cur), minlength=n_rows),
-        mv,
+    row_vertices = np.bincount(
+        rows, weights=shapely.get_num_coordinates(cur), minlength=n_rows
     )
+    cap = part_cap(row_vertices, mv)
+    budget = vertex_budget(row_vertices, mv)
+    retry_left = RETRY_WORK_FLOOR + RETRY_WORK_FACTOR * row_vertices
     fin_count = np.zeros(n_rows, dtype=np.int64)
     fin_vertices = np.zeros(n_rows)
-    budget = vertex_budget(
-        np.bincount(rows, weights=shapely.get_num_coordinates(cur), minlength=n_rows)
-    )
     unit = np.arange(
         len(cur), dtype=np.int64
     )  # input order of the units; sorts a row's parts by unit
@@ -557,39 +703,55 @@ def subdivide_many(
         todo = np.flatnonzero(~emit)
         if len(todo):
             cg, cp, cbit, gave_up, cut_blind = _halve(
-                cur[todo], dim[todo], blind[todo], mv, gs
+                cur[todo], dim[todo], blind[todo], mv, gs, rows[todo], retry_left
             )
             emit[todo[gave_up]] = True
             parent = todo[cp]
             blind_next = cut_blind[cp]
         else:
-            cut_blind = np.zeros(0, dtype=bool)
             cg, cbit, parent = (
                 np.empty(0, dtype=object),
                 np.empty(0, dtype=np.int64),
                 np.empty(0, dtype=np.int64),
             )
+            blind_next = np.zeros(0, dtype=bool)
         if emit.any():
             finish(emit)
-        if not len(todo):
-            blind_next = np.zeros(0, dtype=bool)
+        if len(cg):
+            # Take the level only when every row it touches stays inside its limits; a row that would
+            # pass one keeps the parents it was about to cut (they fit: they were counted already).
+            c_rows = rows[parent]
+            c_vertices = shapely.get_num_coordinates(cg)
+            child_count = np.bincount(c_rows, minlength=n_rows)
+            child_vertices = np.bincount(c_rows, weights=c_vertices, minlength=n_rows)
+            cut = np.unique(parent)
+            cut_vertices = np.bincount(
+                rows[cut],
+                weights=shapely.get_num_coordinates(cur[cut]),
+                minlength=n_rows,
+            )
+            over_before = np.bincount(rows[cut], minlength=n_rows)  # all over the limit
+            over_after = np.bincount(c_rows[c_vertices > mv], minlength=n_rows)
+            stop = (
+                ((fin_count + child_count) > cap)
+                | ((fin_vertices + child_vertices) > budget)
+                | (
+                    (child_vertices > CONVERGENCE_GROWTH * cut_vertices)
+                    & (over_after >= over_before)
+                )
+            )
+            refused = stop[c_rows]
+            if refused.any():
+                hold = np.zeros(len(cur), dtype=bool)
+                hold[parent[refused]] = True
+                finish(hold)
+                cg, cbit, parent, blind_next = (
+                    a[~refused] for a in (cg, cbit, parent, blind_next)
+                )
         rows, unit, dim = rows[parent], unit[parent], dim[parent]
         blind = blind_next
         bits, depth = (bits[parent] << 1) | cbit, depth[parent] + 1
         cur = cg
-        if len(cur):
-            pend = np.bincount(rows, minlength=n_rows)
-            pend_vertices = np.bincount(
-                rows, weights=shapely.get_num_coordinates(cur), minlength=n_rows
-            )
-            over = ((fin_count + pend)[rows] > cap[rows]) | (
-                (fin_vertices + pend_vertices)[rows] > budget[rows]
-            )
-            if over.any():
-                finish(over)
-                cur, rows, unit, dim, bits, depth, blind = (
-                    a[~over] for a in (cur, rows, unit, dim, bits, depth, blind)
-                )
 
     all_geoms, all_rows, all_unit, all_key = (np.concatenate(c) for c in zip(*fin))
     order = np.lexsort((all_key, all_unit, all_rows))
@@ -614,8 +776,5 @@ def part_blobs(geom: BaseGeometry, max_vertices=DEFAULT_MAX_VERTICES, grid_size=
 
     The one place the session function and the Unity Catalog form encode their rows.
     """
-    srid = max(int(shapely.get_srid(geom)), 0)
     for i, part in enumerate(subdivide(geom, max_vertices, grid_size), start=1):
-        if srid:
-            part = shapely.set_srid(part, srid)
         yield i, shapely.to_wkb(part, include_srid=True)

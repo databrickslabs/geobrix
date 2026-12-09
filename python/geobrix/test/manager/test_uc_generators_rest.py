@@ -700,6 +700,14 @@ def test_an_unreadable_geometry_raises_as_the_session_does():
         forms.st_subdivide_rows(b"not a geometry", 256, None)
 
 
+def test_a_non_finite_coordinate_raises_with_a_fix():
+    import shapely
+
+    blob = shapely.to_wkb(shapely.linestrings([[0, 0], [float("inf"), 1], [2, 2]]))
+    with pytest.raises(ValueError, match="gbx_st_subdivide: .*non-finite.*Fix:"):
+        forms.st_subdivide_rows(blob, 8, None)
+
+
 def test_a_readable_invalid_geometry_is_split():
     from shapely import to_wkb
     from shapely.geometry import Polygon

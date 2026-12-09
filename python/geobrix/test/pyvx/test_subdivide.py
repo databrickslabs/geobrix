@@ -41,6 +41,30 @@ def _check(geom, parts, max_v):
         assert u.symmetric_difference(geom).length == pytest.approx(0.0, abs=1e-6)
 
 
+def _vertices(parts):
+    return int(shapely.get_num_coordinates(np.asarray(parts, dtype=object)).sum())
+
+
+def _over(parts, mv):
+    return int(
+        (shapely.get_num_coordinates(np.asarray(parts, dtype=object)) > mv).sum()
+    )
+
+
+def _spiky(n, seed=1):
+    """A star-shaped ring with a random radius per vertex: every cut crosses many edges."""
+    rng = np.random.default_rng(seed)
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    r = rng.uniform(10, 1000, n)
+    return Polygon(np.c_[r * np.cos(t), r * np.sin(t)])
+
+
+def _hub_star(k):
+    th = np.linspace(0, 2 * np.pi, k, endpoint=False)
+    r = np.where(np.arange(k) % 2 == 0, 1000, 10)
+    return Polygon(np.c_[r * np.cos(th), r * np.sin(th)])
+
+
 @pytest.mark.parametrize("max_v", [5, 16, 256])
 def test_polygon_invariants(max_v):
     g = _circle(2000)
@@ -62,7 +86,7 @@ def test_polygon_with_holes():
     _check(g, S.subdivide(g, 32), 32)
 
 
-def test_large_polygon_with_holes():  # Review Focus 1
+def test_large_polygon_with_holes():
     outer = _circle(100_000, 10_000)
     holes = [
         _circle(500, 80, x, y).exterior.coords
@@ -101,7 +125,7 @@ def test_none_and_empty_give_no_parts():
     assert S.subdivide(Polygon(), 256) == []
 
 
-def test_no_empty_or_zero_area_parts():  # Review Focus 2
+def test_no_empty_or_zero_area_parts():
     coords = (
         [(x, 0) for x in range(0, 101)]
         + [(100, y) for y in range(1, 101)]
@@ -138,14 +162,14 @@ def test_degenerate_extent_stops():
     assert len(parts) >= 1  # emitted as is; no infinite loop
 
 
-def test_part_order_deterministic():  # Review Focus 5
+def test_part_order_deterministic():
     g = _circle(4000)
     a = [p.wkb for p in S.subdivide(g, 32)]
     b = [p.wkb for p in S.subdivide(g, 32)]
     assert a == b
 
 
-def test_srid_kept_on_every_part():  # Review Focus 3 (kernel keeps SRID on shapely geoms)
+def test_srid_kept_on_every_part():
     g = shapely.set_srid(_circle(1000), 27700)
     assert all(shapely.get_srid(p) == 27700 for p in S.subdivide(g, 32))
 
@@ -310,7 +334,15 @@ def test_cuts_that_separate_nothing_stay_bounded(geom, mv):
 def test_part_cap_formula():
     assert S.part_cap(2000, 50) == S.PART_CAP_FLOOR + S.PART_CAP_FACTOR * 2000
     assert list(S.part_cap([300, 3000], 100)) == [64 + 2 * 300, 64 + 2 * 3000]
-    assert list(S.vertex_budget([300, 3000])) == [4096 + 96 * 300, 4096 + 96 * 3000]
+    # the budget follows the limit: a small limit amplifies more (2 + 64 / max_vertices times the input)
+    assert S.vertex_budget(1000, 256) == pytest.approx(4096 + 2.25 * 1000)
+    assert S.vertex_budget(1000, 16) == pytest.approx(4096 + 6.0 * 1000)
+    assert S.vertex_budget(1000, 5) == pytest.approx(4096 + 14.8 * 1000)
+    # an absolute ceiling per row, but never below the input itself
+    assert (
+        S.vertex_budget(10_000_000, 256) == 15_000_000
+    )  # a huge input may still grow by half
+    assert S.vertex_budget(500_000, 5) == S.ROW_VERTEX_CEILING
 
 
 def test_part_cap_keeps_a_row_bounded(monkeypatch):
@@ -321,7 +353,7 @@ def test_part_cap_keeps_a_row_bounded(monkeypatch):
     parts = S.subdivide(
         g, 50
     )  # about 160 parts are needed; the cap is 40 and a level may overshoot it
-    assert len(parts) <= 2 * 40
+    assert len(parts) <= 40  # a level that would pass the cap is not taken
     assert any(shapely.get_num_coordinates(p) > 50 for p in parts)
     assert shapely.union_all(parts).symmetric_difference(g).area == pytest.approx(
         0.0, abs=1e-6 * g.area
@@ -331,11 +363,51 @@ def test_part_cap_keeps_a_row_bounded(monkeypatch):
 def test_vertex_budget_keeps_a_row_bounded(monkeypatch):
     """Parts that keep all their vertices (a line zigzagging across its box) stop at the vertex budget."""
     monkeypatch.setattr(S, "VERTEX_BUDGET_FLOOR", 0)
-    monkeypatch.setattr(S, "VERTEX_BUDGET_FACTOR", 4)
+    monkeypatch.setattr(S, "VERTEX_BUDGET_BASE", 4.0)
+    monkeypatch.setattr(S, "VERTEX_BUDGET_LIMIT_TERM", 0.0)
+    monkeypatch.setattr(
+        S, "RETRY_WORK_FLOOR", 10**9
+    )  # the retries are not what stops this row
     g = LineString([((i % 2) * 1000, (i // 2 % 2) * 1000) for i in range(4000)])
     parts = S.subdivide(g, 50)
     assert 1 < len(parts) <= 8
+    assert (
+        _vertices(parts) <= 4 * 4000
+    )  # checked before a level is accepted: no overshoot
     assert sum(p.length for p in parts) == pytest.approx(g.length, rel=1e-9)
+
+
+def test_row_ceiling_caps_the_budget(monkeypatch):
+    """The per-row ceiling stops a large row before its parts hold more than the ceiling in all."""
+    monkeypatch.setattr(S, "ROW_VERTEX_CEILING", 30_000)
+    g = _spiky(10_000)
+    parts = S.subdivide(g, 64)
+    assert _vertices(parts) <= 30_000
+    assert len(parts) > 1
+
+
+def test_convergence_stop_emits_parts_that_cuts_do_not_shrink(monkeypatch):
+    """A level that more than doubles the pending vertices without fewer parts over the limit ends the row."""
+    monkeypatch.setattr(S, "CONVERGENCE_GROWTH", 1.2)
+    monkeypatch.setattr(
+        S, "VERTEX_BUDGET_BASE", 1000.0
+    )  # the budget does not bind here
+    g = _spiky(3000)
+    stopped = S.subdivide(g, 64)
+    monkeypatch.setattr(S, "CONVERGENCE_GROWTH", 100.0)
+    free = S.subdivide(g, 64)
+    assert len(stopped) < len(free)
+    assert sum(p.area for p in stopped) == pytest.approx(g.area, rel=1e-9)
+
+
+def test_retries_are_capped_per_row(monkeypatch):
+    """A row may spend only so many vertices on retried clips; the parts left are emitted as they are."""
+    monkeypatch.setattr(S, "RETRY_WORK_FLOOR", 0)
+    monkeypatch.setattr(S, "RETRY_WORK_FACTOR", 0)
+    g = _hub_star(600)
+    parts = S.subdivide(g, 64)
+    assert sum(p.area for p in parts) == pytest.approx(g.area, rel=1e-9)
+    assert max(shapely.get_num_coordinates(p) for p in parts) > 64  # no retry could run
 
 
 def test_part_stalled_on_every_attempt_is_emitted_as_is(monkeypatch):
@@ -501,18 +573,217 @@ def test_koch_snowflake_splits():
 
 @pytest.mark.parametrize("k", [600, 2000])
 def test_hub_and_spoke_star_is_bounded(k):
-    """Spokes meeting at one point: no cut through a vertex shrinks a part, a cut at the box centre does."""
-    th = np.linspace(0, 2 * np.pi, k, endpoint=False)
-    star = Polygon(
-        np.c_[
-            np.where(np.arange(k) % 2 == 0, 1000, 10) * np.cos(th),
-            np.where(np.arange(k) % 2 == 0, 1000, 10) * np.sin(th),
-        ]
-    )
+    """Spokes meeting at one point: every cut duplicates the spokes it crosses, so the row stops at its budget."""
+    star = _hub_star(k)
     t0 = time.perf_counter()
     parts = S.subdivide(star, 64)
     assert time.perf_counter() - t0 < 20.0
+    assert len(parts) > 1
     assert len(parts) <= S.part_cap(k, 64)
+    assert _vertices(parts) <= S.vertex_budget(k, 64)
     assert sum(p.area for p in parts) == pytest.approx(star.area, rel=1e-9)
-    if k == 600:
-        assert max(shapely.get_num_coordinates(p) for p in parts) <= 64
+
+
+def _run_bounded(geom, mv, seconds, ratio):
+    t0 = time.perf_counter()
+    parts = S.subdivide(geom, mv)
+    assert time.perf_counter() - t0 < seconds
+    n = shapely.get_num_coordinates(geom)
+    assert _vertices(parts) <= S.vertex_budget(n, mv)
+    assert _vertices(parts) < ratio * n
+    assert len(parts) <= S.part_cap(n, mv)
+    return parts
+
+
+def test_spiky_polygon_is_bounded():
+    """Every cut crosses many spikes, so the parts grow; the row stops at its vertex budget instead."""
+    g = _spiky(20_000)
+    parts = _run_bounded(g, 256, 10.0, 10)
+    assert sum(p.area for p in parts) == pytest.approx(g.area, rel=1e-9)
+
+
+@pytest.mark.perf
+def test_spiky_polygon_100k_is_bounded():
+    g = _spiky(100_000)
+    parts = _run_bounded(g, 256, 150.0, 10)
+    assert sum(p.area for p in parts) == pytest.approx(g.area, rel=1e-9)
+
+
+@pytest.mark.perf
+def test_hub_star_40k_is_bounded():
+    g = _hub_star(40_000)
+    parts = _run_bounded(g, 64, 90.0, 10)
+    assert sum(p.area for p in parts) == pytest.approx(g.area, rel=1e-9)
+
+
+@pytest.mark.perf
+def test_retraced_lattice_line_50k_is_bounded():
+    g = LineString([((i % 2) * 1000, (i // 2 % 2) * 1000) for i in range(50_000)])
+    parts = _run_bounded(g, 16, 60.0, 10)
+    assert sum(p.length for p in parts) == pytest.approx(g.length, rel=1e-9)
+
+
+def test_shapes_that_converge_are_not_cut_short():
+    """The budget leaves a converging shape alone: every part meets the limit (Koch snowflake, 3,073 and 12,289 vertices)."""
+    for it, mv in ((5, 5), (6, 16), (6, 256)):
+        g = _koch(it)
+        parts = S.subdivide(g, mv)
+        assert _over(parts, mv) == 0, (it, mv)
+        assert _vertices(parts) <= S.vertex_budget(shapely.get_num_coordinates(g), mv)
+
+
+def test_non_finite_coordinates_are_refused():
+    for wkt in (
+        "LINESTRING (0 0, 1 1, 2 2)",
+        "POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))",
+    ):
+        g = shapely.from_wkt(wkt)
+        for bad in (np.nan, np.inf, -np.inf):
+            xy = shapely.get_coordinates(g)
+            xy[1, 0] = bad
+            h = shapely.linestrings(xy) if g.geom_type == "LineString" else Polygon(xy)
+            with pytest.raises(ValueError, match="non-finite.*Fix:"):
+                S.subdivide(h, 5)
+    zxy = np.array([(0, 0, 1.0), (1, 0, np.nan), (1, 1, 1.0), (0, 1, 1.0), (0, 0, 1.0)])
+    with pytest.raises(ValueError, match="non-finite.*Fix:"):
+        S.subdivide(Polygon(zxy), 5)
+    with pytest.raises(ValueError, match="non-finite.*Fix:"):
+        S.subdivide_many([box(0, 0, 1, 1), LineString([(0, 0), (np.inf, 1)])], 5)
+    # a 2D geometry has no Z to refuse
+    assert S.subdivide(box(0, 0, 1, 1), 5)
+
+
+def _xyz_lookup(geom):
+    out = {}
+    for x, y, z in shapely.get_coordinates(geom, include_z=True):
+        out.setdefault((x, y), set()).add(
+            z
+        )  # a self-crossing input can repeat an XY with another Z
+    return out
+
+
+def _assert_input_z_kept(geom, parts, complete=True):
+    want = _xyz_lookup(geom)
+    seen = set()
+    for p in parts:
+        for x, y, z in shapely.get_coordinates(p, include_z=True):
+            if (x, y) in want:
+                seen.add((x, y))
+                assert z in want[(x, y)], (x, y, z, want[(x, y)])
+    if complete:
+        assert seen == set(want)  # every input vertex appears on some part
+
+
+def _z_rectangle(n_side):
+    xs = np.linspace(0, 20, n_side, endpoint=False)
+    ring = (
+        [(x, 0.0) for x in xs]
+        + [(20.0, y) for y in xs]
+        + [(20.0 - x, 20.0) for x in xs]
+        + [(0.0, 20.0 - y) for y in xs]
+    )
+    return Polygon([(x, y, float(i)) for i, (x, y) in enumerate(ring)])
+
+
+def test_z_polygons_keep_the_input_z_at_every_input_vertex():
+    """Cuts are exact intersections; an output vertex on an input vertex has that vertex's Z, new vertices interpolate."""
+    t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+    circle = Polygon(np.c_[100 * np.cos(t), 100 * np.sin(t), np.arange(400.0)])
+    rect = _z_rectangle(100)  # axis-aligned, 400 vertices
+    small = Polygon(
+        [
+            (x, y, z)
+            for (x, y), z in zip(shapely.get_coordinates(_z_rectangle(10)), range(40))
+        ]
+    )
+    for g in (circle, rect, small):
+        for mv in (8, 32):
+            for gs in (None,):
+                parts = S.subdivide(g, mv, gs)
+                assert len(parts) > 1 and all(p.has_z for p in parts)
+                _assert_input_z_kept(g, parts)
+    tiny = shapely.from_wkt("POLYGON Z ((0 0 1, 2 0 2, 2 2 3, 1 2 4, 0 2 5, 0 0 1))")
+    parts = S.subdivide(tiny, 5)
+    assert all(p.has_z for p in parts)
+    _assert_input_z_kept(tiny, parts)
+
+
+def test_an_invalid_polygon_with_z_still_splits():
+    ring = shapely.from_wkt(
+        "POLYGON Z ((0 0 1, 10 10 2, 10 0 3, 0 10 4, 0 0 1))"
+    ).exterior.coords
+    pts = [
+        tuple(np.array(a) + (np.array(b) - np.array(a)) * t)
+        for a, b in zip(list(ring)[:-1], list(ring)[1:])
+        for t in np.linspace(0, 1, 50, endpoint=False)
+    ] + [tuple(ring[0])]
+    bowtie = Polygon(pts)
+    assert not bowtie.is_valid
+    parts = S.subdivide(bowtie, 20)
+    assert len(parts) > 1 and all(p.has_z for p in parts)
+    _assert_input_z_kept(
+        bowtie, parts, complete=False
+    )  # the clip may drop a vertex on a cut of an invalid ring
+
+
+def test_z_lines_keep_the_input_z_at_every_input_vertex():
+    zline = LineString([(i % 7 * 3.0, i * 1.0, i * 10.0) for i in range(120)])
+    parts = S.subdivide(zline, 8)
+    assert len(parts) > 1
+    _assert_input_z_kept(zline, parts)
+
+
+def _wkt_cases_m():
+    return [
+        "LINESTRING M (%s)" % ", ".join(f"{i} {i % 5} {i * 2}" for i in range(60)),
+        "MULTIPOINT M (%s)" % ", ".join(f"({i} {i % 7} {i * 3})" for i in range(60)),
+        "LINESTRING ZM (%s)" % ", ".join(f"{i} {i % 5} {i} {i * 2}" for i in range(60)),
+        "MULTILINESTRING M ((%s), (%s))"
+        % (
+            ", ".join(f"{i} {i % 5} {i}" for i in range(30)),
+            ", ".join(f"{i} {3 + i % 4} {100 + i}" for i in range(30)),
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "wkt", _wkt_cases_m(), ids=["line-m", "points-m", "line-zm", "multiline-m"]
+)
+def test_m_is_kept_on_lines_and_points_when_split(wkt):
+    g = shapely.from_wkt(wkt)
+    parts = S.subdivide(g, 10)
+    assert len(parts) > 1
+    assert all(shapely.has_m(p) for p in parts)
+    z = bool(shapely.has_z(g))
+    assert all(bool(shapely.has_z(p)) == z for p in parts)
+    want = {
+        (x, y): m
+        for x, y, m in shapely.get_coordinates(g, include_z=z, include_m=True)[
+            :, [0, 1, -1]
+        ]
+    }
+    seen = {}
+    for p in parts:
+        cols = shapely.get_coordinates(p, include_z=z, include_m=True)
+        for row in cols:
+            seen[(row[0], row[1])] = row[-1]
+    for k, m in want.items():
+        assert seen[k] == m  # every input vertex keeps its M
+    # cut vertices interpolate: the lengths add up as before
+    assert sum(shapely.length(p) for p in parts) == pytest.approx(
+        shapely.length(g), rel=1e-9
+    )
+
+
+def test_m_polygons_lose_m_when_split():
+    t = np.linspace(0, 2 * np.pi, 60, endpoint=False)
+    ring = ", ".join(
+        f"{100 * np.cos(a)} {100 * np.sin(a)} {i}" for i, a in enumerate(t)
+    )
+    first = f"{100 * np.cos(t[0])} {100 * np.sin(t[0])} 0"
+    g = shapely.from_wkt(f"POLYGON M (({ring}, {first}))")
+    assert shapely.has_m(g)
+    assert all(not shapely.has_m(p) for p in S.subdivide(g, 10))
+    assert shapely.has_m(
+        S.subdivide(g, 100)[0]
+    )  # under the limit it comes back as it is

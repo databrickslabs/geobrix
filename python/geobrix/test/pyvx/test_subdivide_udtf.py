@@ -101,7 +101,9 @@ def test_udtf_mixed_rows(spark, sub):
     for r in rows:
         by_id.setdefault(r["id"], []).append(r)
     assert sorted(by_id) == [3, 4]
-    assert [r["part"] for r in by_id[3]] == [1]  # four vertices: under the limit
+    assert [r["part"] for r in by_id[3]] == [
+        1
+    ]  # five vertices (a closed ring of four corners): under the limit
     assert len(by_id[4]) >= 2
     assert sorted(r["part"] for r in by_id[4]) == list(range(1, len(by_id[4]) + 1))
 
@@ -109,3 +111,9 @@ def test_udtf_mixed_rows(spark, sub):
 def test_an_unreadable_geometry_raises_as_in_the_other_functions(sub):
     with pytest.raises(Exception, match="WKT|ParseException|Expected"):
         sub("SELECT * FROM gbx_t_subdivide('this is not a geometry', 8, NULL)")
+
+
+def test_a_geometry_with_a_non_finite_coordinate_raises_with_a_fix(sub):
+    bad = shapely.to_wkb(shapely.linestrings([[0, 0], [float("nan"), 1], [2, 2]]))
+    with pytest.raises(Exception, match="non-finite coordinate.*Fix:"):
+        sub(f"SELECT * FROM gbx_t_subdivide(X'{bad.hex()}', 8, NULL)")

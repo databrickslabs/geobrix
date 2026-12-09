@@ -25,9 +25,16 @@
 <!-- END GENERATED counts -->
 ![VizX](https://img.shields.io/badge/VizX-27-6a1b9a)
 
-**GeoBrix** is a high-performance [Databricks Labs](https://www.databricks.com/learn/labs) spatial library that delivers the next generation of *product-augmenting* capabilities — raster, discrete global grids, and vector format I/O — and is built to drive you *deeper* into Databricks-native [`GEOMETRY`/`GEOGRAPHY` and ST/H3 functions](https://databrickslabs.github.io/geobrix/docs/databricks-spatial), not replace them. It is the modern successor to [DBLabs Mosaic](https://databrickslabs.github.io/mosaic/) (now in maintenance).
+**GeoBrix** is a high-performance [Databricks Labs](https://www.databricks.com/learn/labs) spatial library that delivers the next generation of *product-augmenting* capabilities — raster, discrete global grids, and vector format I/O — and is built to drive you *deeper* into Databricks-native [`GEOMETRY`/`GEOGRAPHY` and ST/H3 functions](https://databrickslabs.github.io/geobrix/docs/databricks-spatial), not replace them. It is the modern successor to [DBLabs Mosaic](https://databrickslabs.github.io/mosaic/) (retired).
 
 > **Full docs:** **https://databrickslabs.github.io/geobrix/** — this README is the 2-minute tour.
+
+## Versions
+
+- **Current release: 0.6.x.** `main` holds the latest release, and the [docs site](https://databrickslabs.github.io/geobrix/) describes it.
+- **0.5.2** is the last 0.5 release, for hotfixes only. To move to 0.6, read the [migration guide](https://databrickslabs.github.io/geobrix/docs/migration-0-6).
+- **DBLabs Mosaic** is retired. Its names have no prefix. GeoBrix SQL names start with `gbx_`, and Databricks built-in `st_*` and `h3_*` functions are separate.
+- See [Versions and names](https://databrickslabs.github.io/geobrix/docs/versions). Agents: read the "Using GeoBrix" section of [AGENTS.md](AGENTS.md) and the [llms.txt](https://databrickslabs.github.io/geobrix/llms.txt) index.
 
 <img src="resources/images/diagrams/overview/geobrix-on-databricks-light.gif" alt="GeoBrix on Databricks: results land in native GEOMETRY, H3 and FILE columns" width="100%" />
 

@@ -1,3 +1,5 @@
+> This is the maintainer guide for changing this repo. To use GeoBrix, see the [docs site](https://databrickslabs.github.io/geobrix/) and the "Using GeoBrix" section of `AGENTS.md`.
+
 # CLAUDE.md
 
 Entry point for any Claude (or Cursor) session in this repo. User-global preferences live at

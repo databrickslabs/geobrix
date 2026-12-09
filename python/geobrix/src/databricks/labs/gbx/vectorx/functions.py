@@ -688,7 +688,8 @@ def st_subdivide(
     Args:
         df: The input DataFrame; each row is joined with the rows generated from it.
         geom: The geometry to split: WKB, EWKB, WKT or EWKT. A multi-geometry is split
-            as a whole; a collection is split member by member.
+            as a whole; a collection is split member by member. On Unity Catalog it is
+            BINARY: pass `st_asewkb(geom)`, which keeps the SRID.
         max_vertices: The most vertices a part may hold, 5 or more. NULL uses 256. A
             shape that cuts cannot settle may leave a part above it. SQL default: ``256``.
         grid_size: The grid, 0 or more, that the geometry and every cut vertex snap to.

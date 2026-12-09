@@ -522,6 +522,22 @@ def test_the_parts_invariants_kind_can_fail():
     assert judge({"whole": "POINT (1 2)"}, [row(1, shapely.Point(1, 2))]) is None
     assert judge({"whole": "POINT (1 2)"}, [row(1, shapely.Point(1, 3))]) is not None
     assert judge(want, [row(1, shapely.Polygon()), row(2, whole)]) is not None
+    # a snapped result differs from the whole by what the snapping moves: "rel_tol" widens the measure check, "grid"
+    # holds every coordinate to a multiple of the grid
+    thin = box(0, 0, 4.01, 2)  # 0.25 % over the whole
+    assert judge({"whole": whole.wkt, "count": 1}, [row(1, thin)]) is not None
+    assert (
+        judge({"whole": whole.wkt, "count": 1, "rel_tol": 3e-3}, [row(1, thin)]) is None
+    )
+    gl, gr = box(0.004, 0, 2.004, 2), box(2.004, 0, 4.004, 2)  # off the 0.01 grid
+    wide = {**want, "rel_tol": 1e-2}
+    assert judge(wide, [row(1, gl), row(2, gr)]) is None
+    assert judge({**wide, "grid": 0.01}, [row(1, gl), row(2, gr)]) is not None
+    assert judge({**wide, "grid": 0.01}, [row(1, left), row(2, right)]) is None
+    # a whole of no measure has a tolerance floor, not a zero tolerance
+    dot = LineString([(0, 0), (0, 0)])
+    near = LineString([(0, 0), (1e-12, 0)])
+    assert judge({"whole": dot.wkt, "count": 1}, [row(1, near)]) is None
 
 
 def test_the_raster_generator_and_vectorize_kinds_can_fail():

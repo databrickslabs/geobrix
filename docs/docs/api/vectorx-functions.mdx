@@ -553,20 +553,21 @@ The `'constrained'` mode (default) and the `'conforming'` mode run at every leve
 ### st_subdivide
 
 {/* BEGIN GENERATED gbx_st_subdivide: edit manifest/functions.json, then run gbx:manifest:gen */}
-<Surfaces session python />
+<Surfaces session uc python />
 
 | Surface | Call | Returns |
 |---|---|---|
 | SQL (session) | `gbx_st_subdivide(geom, [max_vertices], [grid_size])` | rows |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_st_subdivide(geom, [max_vertices], [grid_size])` | rows |
 | Python | `vectorx.functions.st_subdivide(df, geom, max_vertices=None, grid_size=None)` | DataFrame |
 
 Rows: `part` `INT`, `geom` `BINARY`.
 
-| Parameter | SQL type | Default | Description |
-|---|---|---|---|
-| `geom` | `BINARY` or `STRING` |  | The geometry to split: WKB, EWKB, WKT or EWKT. A multi-geometry is split as a whole; a collection is split member by member. |
-| `max_vertices` | `INT` | `256` | The most vertices a part may hold, 5 or more. NULL uses 256. A shape that cuts cannot settle may leave a part above it. |
-| `grid_size` | `DOUBLE` | `NULL` | The grid, 0 or more, that the geometry and every cut vertex snap to. NULL or 0 snaps nothing. |
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `geom` | `BINARY` or `STRING` | `BINARY` |  | The geometry to split: WKB, EWKB, WKT or EWKT. A multi-geometry is split as a whole; a collection is split member by member. On Unity Catalog it is BINARY: pass `st_asewkb(geom)`, which keeps the SRID. |
+| `max_vertices` | `INT` | `INT` | `256` | The most vertices a part may hold, 5 or more. NULL uses 256. A shape that cuts cannot settle may leave a part above it. |
+| `grid_size` | `DOUBLE` | `DOUBLE` | `NULL` | The grid, 0 or more, that the geometry and every cut vertex snap to. NULL or 0 snaps nothing. |
 {/* END GENERATED gbx_st_subdivide */}
 
 <FunctionExamples

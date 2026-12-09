@@ -66,8 +66,9 @@ class Case:
     # "props": {..}}; every row's `mvt_bytes` decodes to that layer with one feature of those properties.
     # parts_invariants: the `(part, geom)` rows of a subdivision. `expect` is a dict: "whole" (the WKT the parts must
     # rebuild, with no overlap), and each optional key "count" or "min_parts", "max_vertices" (every part holds at most
-    # that many), "srid" (every part carries it; 0 for none, the default) and "z" (True: every part has Z). The `part`
-    # column is always 1..n, each once.
+    # that many), "srid" (every part carries it; 0 for none, the default), "z" (True: every part has Z), "grid" (every part
+    # vertex is a multiple of it) and "rel_tol" (the relative tolerance of the measure checks, 1e-6 by default; a snapped
+    # result needs the most the snapping can move). The `part` column is always 1..n, each once.
     # The raster generators and vectorizers (see bench/oracle_checks.py): tile_rows (the first band of each row, in
     # order), tessellation (the cells and the pixel sum of each), polygons (value and area per row), isobands and
     # contours (the structs of the array a scalar returns). grid_partial: the array of (band, cellid, count, sum, m2, min,
@@ -5858,6 +5859,10 @@ def _check_parts(case: Case, rows: list) -> Optional[str]:
             return f"{case.cid}: part {_field(r, 'part')} has SRID {shapely.get_srid(g)}, want {e.get('srid', 0)}"
         if e.get("z") and not g.has_z:
             return f"{case.cid}: part {_field(r, 'part')} lost its Z"
+        if "grid" in e:
+            xy = shapely.get_coordinates(g) / e["grid"]
+            if float(abs(xy - xy.round()).max()) > 1e-6:
+                return f"{case.cid}: part {_field(r, 'part')} has a vertex off the {e['grid']} grid"
         if "max_vertices" in e and shapely.get_num_coordinates(g) > e["max_vertices"]:
             return f"{case.cid}: part {_field(r, 'part')} holds {shapely.get_num_coordinates(g)} vertices, limit {e['max_vertices']}"
         parts.append(g)
@@ -5874,12 +5879,14 @@ def _check_parts(case: Case, rows: list) -> Optional[str]:
     measure = shapely.area if dim == 2 else shapely.length
     total = float(measure(whole))
     tol = 1e-9 * max(1.0, total)
+    # the measure tolerance, floored so a whole of no measure does not get a zero one; a snapped result widens it
+    rel = float(e.get("rel_tol", 1e-6)) * max(1.0, total)
     got_total = sum(float(measure(g)) for g in parts)
-    if abs(got_total - total) > 1e-6 * total:
+    if abs(got_total - total) > rel:
         return f"{case.cid}: the parts measure {got_total}, the whole {total}"
     union = shapely.union_all(parts)
     if dim == 2:
-        if float(measure(whole.symmetric_difference(union))) > 1e-6 * total:
+        if float(measure(whole.symmetric_difference(union))) > rel:
             return f"{case.cid}: the parts do not rebuild the whole"
     else:
         reach = max(abs(v) for v in whole.bounds) * 1e-9 + tol
@@ -6858,6 +6865,27 @@ def _struct_rows(value, param):
     return [dict(zip(names, v)) if isinstance(v, tuple) else v for v in value]
 
 
+def _geometry_text_for_binary(arg, param) -> bool:
+    """A geometry given as text (WKT or EWKT) for a parameter that is BINARY on UC and BINARY or STRING in a session: UC
+    is handed the geometry's EWKB bytes (a user passes `st_asewkb(geom)`), never the text.
+    """
+    return (
+        isinstance(arg, str)
+        and param.uc == "BINARY"
+        and "STRING" in tuple(param.session)
+        and "BINARY" in tuple(param.session)
+    )
+
+
+def _ewkb_of_text(text: str) -> bytes:
+    """The EWKB of a WKT or EWKT geometry (the SRID of an EWKT kept, Z kept)."""
+    from shapely import to_wkb
+
+    from databricks.labs.gbx._geom import parse_geom
+
+    return to_wkb(parse_geom(text), include_srid=True)
+
+
 def _uc_value(arg, param, case: Case):
     """A session-shaped oracle argument as the UC function receives it."""
     arg = _struct_rows(arg, param)
@@ -6883,6 +6911,8 @@ def _uc_value(arg, param, case: Case):
         ]
     if param.uc == "STRING" and not isinstance(arg, str):
         return str(arg)  # UC has one STRING type: an INT literal arrives as its digits
+    if _geometry_text_for_binary(arg, param):
+        return _ewkb_of_text(arg)
     return arg
 
 
@@ -7222,6 +7252,8 @@ def _sql_literal(value, param, case: Case) -> str:
             return f"CAST(st_geomfromewkt('{escaped}') AS {UC_GEOMETRY})"
         # integer SRID only (product CRS facts); a UC GEOMETRY(ANY) parameter takes it through a CAST
         return f"CAST(st_geomfromwkt('{value}', {case.geom_srid}) AS {UC_GEOMETRY})"
+    if _geometry_text_for_binary(value, param):
+        value = _ewkb_of_text(value)
     if isinstance(
         value, (bytes, bytearray)
     ):  # a BINARY element or value: a hex literal

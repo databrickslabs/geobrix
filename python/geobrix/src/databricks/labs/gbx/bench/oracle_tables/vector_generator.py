@@ -89,11 +89,25 @@ _LINE = LineString(
 )
 LINE_WKT = _LINE.wkt
 SMALL_SQUARE = "POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))"
-# The same square with a vertex every 2 m: 20 vertices, so a limit of 8 splits it.
+# The same square with a vertex every 2 units: 20 vertices, so a limit of 8 splits it.
 EDGED_SQUARE = (
     "POLYGON ((0 0, 2 0, 4 0, 6 0, 8 0, 10 0, 10 2, 10 4, 10 6, 10 8, 10 10, 8 10, 6 10, 4 10, 2 10, 0 10, "
     "0 8, 0 6, 0 4, 0 2, 0 0))"
 )
+
+# The edged square moved 0.004 off the 0.01 grid on both axes: snapping to 0.01 moves a vertex by at most 0.005 on an axis.
+OFFGRID_SQUARE = (
+    "POLYGON (("
+    + ", ".join(
+        f"{x + 0.004:.3f} {y + 0.004:.3f}"
+        for x, y in [(0, 0), (2, 0), (4, 0), (6, 0), (8, 0), (10, 0)]
+        + [(10, 2), (10, 4), (10, 6), (10, 8), (10, 10)]
+        + [(8, 10), (6, 10), (4, 10), (2, 10), (0, 10)]
+        + [(0, 8), (0, 6), (0, 4), (0, 2), (0, 0)]
+    )
+    + "))"
+)
+UNREADABLE = b"\x01\x02\x03 not a geometry"
 
 VECTOR_GENERATOR = (
     # ---------------------------------------------------------------------------------------------- triangulate
@@ -616,7 +630,6 @@ VECTOR_GENERATOR = (
         (RING_EWKB, 256),
         "parts_invariants",
         {"whole": RING_WKT, "min_parts": 8, "max_vertices": 256, "srid": 27700},
-        ("session",),  # UC takes a GEOMETRY, not EWKB bytes
     ),
     Case(
         "sub_ring_ewkt_srid_kept",
@@ -631,6 +644,22 @@ VECTOR_GENERATOR = (
         (RING_WKT, 256, 0.0),
         "parts_invariants",
         {"whole": RING_WKT, "min_parts": 8, "max_vertices": 256},
+    ),
+    # A positive grid: every part vertex lands on the 0.01 grid, though the input's do not. The parts differ from the
+    # whole by what snapping moves: a vertex moves at most 0.005 on each axis (0.0071 along a diagonal), so the area
+    # check allows perimeter x 0.0071 / area = 40 x 0.0071 / 100 = 2.8e-3, taken as 3e-3, not the default 1e-6.
+    Case(
+        "sub_grid_size_snaps_parts",
+        SUB,
+        (OFFGRID_SQUARE, 8, 0.01),
+        "parts_invariants",
+        {
+            "whole": OFFGRID_SQUARE,
+            "min_parts": 2,
+            "max_vertices": 8,
+            "grid": 0.01,
+            "rel_tol": 3e-3,
+        },
     ),
     Case(
         "sub_line_keeps_z",
@@ -655,6 +684,14 @@ VECTOR_GENERATOR = (
     ),
     Case("sub_null_geom", SUB, (None, 256), "no_rows"),
     Case("sub_empty_geom", SUB, ("POLYGON EMPTY", 256), "no_rows"),
+    # an unreadable geometry raises on every level (only a NULL or empty one gives no rows)
+    Case(
+        "sub_unreadable_geom_raises",
+        SUB,
+        (UNREADABLE, 256),
+        "raises",
+        ("WKB", "ParseException", "GEOSException"),  # GEOS words it by version
+    ),
     Case(
         "sub_limit_below_five",
         SUB,

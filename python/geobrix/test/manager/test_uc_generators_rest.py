@@ -31,11 +31,13 @@ TIN = {
     "gbx_st_interpolateelevationbbox": "gbx__st_interpolateelevationbbox_rows",
     "gbx_st_interpolateelevationgeom": "gbx__st_interpolateelevationgeom_rows",
 }
+SUBDIVIDE = {"gbx_st_subdivide": "gbx__st_subdivide_rows"}
 FAMILY = {
     **{k: v[0] for k, v in TESSELLATE.items()},
     "gbx_rst_xyzpyramid": "gbx__rst_xyzpyramid_tiles",
     "gbx_rst_terrainpyramid": "gbx__rst_terrainpyramid_tiles",
     **TIN,
+    **SUBDIVIDE,
 }
 
 
@@ -602,6 +604,116 @@ def test_a_null_mode_gives_no_rows():
         )
         is None
     )
+
+
+# --- the subdivision -------------------------------------------------------------------------------------------------
+def _edged_square_ewkb(srid=0):
+    from shapely import from_wkt, set_srid, to_wkb
+
+    from databricks.labs.gbx.bench.oracle_tables.vector_generator import EDGED_SQUARE
+
+    g = from_wkt(EDGED_SQUARE)
+    return to_wkb(set_srid(g, srid) if srid else g, include_srid=bool(srid))
+
+
+def test_the_subdivision_takes_binary_and_returns_binary_on_unity_catalog():
+    """UC refuses a correlated GEOMETRY, so the input is BINARY (st_asewkb(geom)); the parts are EWKB BINARY."""
+    fn = MAN.functions["gbx_st_subdivide"]
+    assert [p.uc for p in fn.params] == ["BINARY", "INT", "DOUBLE"]
+    assert [tuple(c) for c in fn.columns] == [("part", "INT"), ("geom", "BINARY")]
+    text = ddl._table_function_ddl(
+        fn, "`c`.`s`", "gbx_st_subdivide", "gbx__st_subdivide_rows", "0.6.1"
+    )
+    assert (
+        "inline(`c`.`s`.gbx__st_subdivide_rows(geom, max_vertices, grid_size))" in text
+    )
+    assert "geom BINARY" in text and "part INT" in text
+
+
+def test_the_parts_are_the_sessions_parts_numbered_from_one():
+    from shapely import to_wkb
+
+    from databricks.labs.gbx._geom import parse_geom
+    from databricks.labs.gbx.pyvx._subdivide import subdivide
+
+    blob = _edged_square_ewkb()
+    rows = forms.st_subdivide_rows(blob, 8, None)
+    want = [to_wkb(p, include_srid=True) for p in subdivide(parse_geom(blob), 8, None)]
+    assert [r["part"] for r in rows] == list(range(1, len(want) + 1)) and len(want) >= 2
+    assert [bytes(r["geom"]) for r in rows] == want
+
+
+def test_the_parts_keep_the_srid_of_an_ewkb_input():
+    import shapely
+
+    rows = forms.st_subdivide_rows(_edged_square_ewkb(27700), 8, None)
+    assert len(rows) >= 2
+    assert {
+        int(shapely.get_srid(shapely.from_wkb(bytes(r["geom"])))) for r in rows
+    } == {27700}
+
+
+def test_a_wkb_input_without_an_srid_gives_parts_without_one():
+    import shapely
+
+    rows = forms.st_subdivide_rows(_edged_square_ewkb(), 8, None)
+    assert {
+        int(shapely.get_srid(shapely.from_wkb(bytes(r["geom"])))) for r in rows
+    } == {0}
+
+
+def test_the_limit_and_the_grid_arrive_as_the_sessions_arguments(monkeypatch):
+    from databricks.labs.gbx.pyvx import _subdivide
+
+    seen = []
+    real = _subdivide.subdivide
+
+    def spy(g, mv, gs):
+        seen.append((mv, gs))
+        return real(g, mv, gs)
+
+    monkeypatch.setattr(_subdivide, "subdivide", spy)
+    forms.st_subdivide_rows(_edged_square_ewkb(), None, None)
+    forms.st_subdivide_rows(_edged_square_ewkb(), 8, 0.5)
+    assert seen == [(256, None), (8, 0.5)]
+
+
+def test_a_null_or_empty_geometry_gives_no_rows():
+    from shapely import to_wkb
+    from shapely.geometry import Polygon
+
+    assert forms.st_subdivide_rows(None, 256, None) in (None, [])
+    assert forms.st_subdivide_rows(to_wkb(Polygon()), 256, None) in (None, [])
+
+
+def test_a_bad_literal_raises_even_for_a_null_geometry():
+    with pytest.raises(ValueError, match="gbx_st_subdivide: max_vertices"):
+        forms.st_subdivide_rows(None, 4, None)
+    with pytest.raises(ValueError, match="gbx_st_subdivide: grid_size"):
+        forms.st_subdivide_rows(_edged_square_ewkb(), 8, -1.0)
+
+
+def test_an_unreadable_geometry_raises_as_the_session_does():
+    from shapely.errors import ShapelyError
+
+    with pytest.raises(ShapelyError):
+        forms.st_subdivide_rows(b"not a geometry", 256, None)
+
+
+def test_a_readable_invalid_geometry_is_split():
+    from shapely import to_wkb
+    from shapely.geometry import Polygon
+
+    bowtie = Polygon([(0, 0), (10, 10), (10, 0), (0, 10), (0, 0)])
+    assert forms.st_subdivide_rows(to_wkb(bowtie), 256, None)
+
+
+def test_the_parts_are_counted_against_the_cap_as_they_are_made(monkeypatch):
+    rows = forms.st_subdivide_rows(_edged_square_ewkb(), 8, None)
+    one = len(rows[0]["geom"])
+    monkeypatch.setattr(forms, "DECODED_CAP", 2 * one)
+    with pytest.raises(_Refusal, match="gbx_st_subdivide: .*Fix:"):
+        forms.st_subdivide_rows(_edged_square_ewkb(), 8, None)
 
 
 # --- the terrain pyramid --------------------------------------------------------------------------------------------

@@ -2682,6 +2682,7 @@
       "description": "Split a geometry into parts of at most a vertex limit, one row per part, so a large polygon or line joins and indexes faster.",
       "surfaces": [
         "session",
+        "uc",
         "python"
       ],
       "since": "0.6.1"

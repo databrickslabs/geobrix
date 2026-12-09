@@ -1598,6 +1598,37 @@ def st_interpolateelevationgeom_rows(
     )
 
 
+# --- the subdivision: the parts of one geometry ------------------------------------------------------------------------
+# gbx__st_subdivide_rows returns the session's rows as an array of (part, geom) structs. The geometry arrives as BINARY
+# (WKB or EWKB): UC refuses a correlated GEOMETRY under LATERAL, so a user passes st_asewkb(geom) and wraps the parts
+# with st_geomfromewkb, which keeps the SRID. The parts are counted against the cap as they are made.
+def st_subdivide_rows(geom, max_vertices, grid_size):
+    """gbx__st_subdivide_rows: the ``(part, geom)`` of the parts of one geometry (EWKB, the input SRID kept), numbered
+    from 1, as an array. A NULL or empty geometry gives no rows; an unreadable one raises; a bad ``max_vertices`` or
+    ``grid_size`` raises even for a NULL geometry, as in the session.
+    """
+    from shapely import get_srid, set_srid, to_wkb
+
+    from databricks.labs.gbx._geom import parse_geom
+    from databricks.labs.gbx.pyvx import _subdivide
+
+    fn = "gbx_st_subdivide"
+    mv, gs = _subdivide.check_args(max_vertices, grid_size)
+    g = parse_geom(geom)
+    if g is None or g.is_empty:
+        return None
+    srid = max(int(get_srid(g)), 0)
+    out: List[dict] = []
+    size = 0
+    for i, part in enumerate(_subdivide.subdivide(g, mv, gs), start=1):
+        blob = to_wkb(set_srid(part, srid) if srid else part, include_srid=True)
+        size += len(blob) + _ROW_OVERHEAD
+        if size > DECODED_CAP:
+            raise _too_big(fn, "the parts of this geometry", size, fn)
+        out.append({"part": i, "geom": blob})
+    return out
+
+
 HANDLERS = {
     "gbx_st_coverageisvalid_array": st_coverageisvalid_array,
     "gbx_st_coverageinvalidedges_array": st_coverageinvalidedges_array,
@@ -1623,6 +1654,7 @@ HANDLERS = {
     "gbx__rst_xyzpyramid_tiles": rst_xyzpyramid_tiles,
     "gbx__rst_terrainpyramid_tiles": rst_terrainpyramid_tiles,
     "gbx__st_triangulate_rows": st_triangulate_rows,
+    "gbx__st_subdivide_rows": st_subdivide_rows,
     "gbx__st_interpolateelevationbbox_rows": st_interpolateelevationbbox_rows,
     "gbx__st_interpolateelevationgeom_rows": st_interpolateelevationgeom_rows,
 }

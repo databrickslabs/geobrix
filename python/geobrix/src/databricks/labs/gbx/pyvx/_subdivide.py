@@ -33,6 +33,7 @@ import struct
 from typing import Optional, Sequence
 
 import numpy as np
+import pandas as pd
 import shapely
 from shapely import clip_by_rect  # module attribute on purpose: tests patch it
 from shapely.geometry.base import BaseGeometry
@@ -369,14 +370,15 @@ def _vertex_keys(units, geoms):
 
 
 def _input_vertices(geoms, units, input_keys):
-    """How many of each geometry's vertices are vertices of its input unit (``input_keys``, sorted).
+    """How many of each geometry's vertices are vertices of its input unit (``input_keys``, a unique index).
 
     This is the input a part stands for. Cut vertices are not counted, so growth stays with the part whose cuts made it
     and never thins out the share of a sibling.
     """
     k, at = _vertex_keys(units, geoms)
-    pos = np.minimum(np.searchsorted(input_keys, k), len(input_keys) - 1)
-    hit = (input_keys[pos] == k).astype(float)
+    hit = (input_keys.get_indexer(k) >= 0).astype(
+        float
+    )  # a hash lookup: far faster than a sorted search
     return np.bincount(at, weights=hit, minlength=len(geoms))
 
 
@@ -801,7 +803,7 @@ def subdivide_many(
     blind = np.zeros(
         len(cur), dtype=bool
     )  # the parent was cut at the box centre: try that first
-    input_keys = np.unique(_vertex_keys(unit, cur)[0])
+    input_keys = pd.Index(np.unique(_vertex_keys(unit, cur)[0]))
     stands_for = (
         start_nv.copy()
     )  # the input vertices a part holds (cut vertices excluded)
@@ -892,14 +894,19 @@ def subdivide_many(
             cg, cbit, parent, blind_next, c_nv = (
                 a[~refused] for a in (cg, cbit, parent, blind_next, c_nv)
             )
-            stands_next = _input_vertices(cg, unit[parent], input_keys)
-            # Each child keeps the vertices it holds; the room its parent had left, and the parent's retry allowance,
-            # go to the children by the input each holds (by size if none holds any). The ceiling share goes by size:
-            # a child is then within its share whenever its parent's cut was, so the reserved total never passes it.
-            weight = stands_next + 1e-9 * c_nv
-            frac = (
-                weight / np.bincount(parent, weights=weight, minlength=len(cur))[parent]
+            # Each child keeps the vertices it holds. The room its parent had left, and the parent's retry allowance,
+            # go to the children that are still over the limit (a child within it is finished), by the input each
+            # holds (by size if none holds any). The ceiling share goes by size: a child is then within its share
+            # whenever its parent's cut was, so the reserved total never passes it.
+            cont = np.flatnonzero(c_nv > mv)
+            stands_next = c_nv.astype(float)
+            stands_next[cont] = _input_vertices(
+                cg[cont], unit[parent[cont]], input_keys
             )
+            weight = np.zeros(len(cg))
+            weight[cont] = stands_next[cont] + 1e-9 * c_nv[cont]
+            total_w = np.bincount(parent, weights=weight, minlength=len(cur))[parent]
+            frac = np.divide(weight, total_w, out=np.zeros(len(cg)), where=total_w > 0)
             room = np.maximum(allowance - child_total, 0.0)
             allow_next = c_nv + room[parent] * frac
             retry_next = retry_left[parent] * frac

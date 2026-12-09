@@ -103,3 +103,80 @@ def test_the_versions_page_is_in_the_sidebar():
     sidebar = (REPO / "docs/sidebars.js").read_text()
     assert "'versions'," in sidebar
     assert (REPO / "docs/docs/versions.mdx").exists()
+
+
+def test_page_title_takes_front_matter_then_h1_then_sidebar_label(
+    llms, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(llms, "DOCS", tmp_path)
+    (tmp_path / "a.mdx").write_text(
+        '---\ntitle: "Front title"\nsidebar_label: Label\n---\n\n# Heading\n'
+    )
+    (tmp_path / "b.mdx").write_text("---\nsidebar_label: Label\n---\n\n# Heading one\n")
+    (tmp_path / "c.mdx").write_text("---\nsidebar_label: Only label\n---\n\nText.\n")
+    (tmp_path / "d.mdx").write_text("# Bare heading\n")
+    (tmp_path / "e.mdx").write_text("---\nslug: x\n---\n\nText.\n")
+    assert llms.page_title("a") == "Front title"
+    assert llms.page_title("b") == "Heading one"
+    assert llms.page_title("c") == "Only label"
+    assert llms.page_title("d") == "Bare heading"
+    with pytest.raises(LookupError, match="no title, H1 or sidebar_label"):
+        llms.page_title("e")
+
+
+def test_heading_anchors_match_the_docusaurus_slug_rules(llms, tmp_path, monkeypatch):
+    monkeypatch.setattr(llms, "DOCS", tmp_path)
+    (tmp_path / "p.mdx").write_text(
+        "# Title\n\n## Read paths\n\n### `gbx_rst_clip`\n\n## Surfaces & Levels\n\n"
+        "## Custom anchor {#my-id}\n\n#### Deep one\n\n##### Too deep\n"
+    )
+    assert llms.heading_anchors("p") == {
+        "Read paths": "read-paths",
+        "gbx_rst_clip": "gbx_rst_clip",
+        "Surfaces & Levels": "surfaces--levels",
+        "Custom anchor": "my-id",
+        "Deep one": "deep-one",
+    }
+
+
+def test_each_function_line_carries_its_summary_kind_since_and_python_call():
+    text = _text("llms-full.txt")
+    for fn in manifest.load().functions.values():
+        if fn.status != "stable":
+            continue
+        line = re.search(rf"^- \[{fn.sql_name}\]\([^)]+\): (.*)$", text, re.M).group(1)
+        assert fn.doc.summary.strip() in line, fn.sql_name
+        assert f"since {fn.since}" in line, fn.sql_name
+        assert fn.kind in line, fn.sql_name
+        if fn.python:
+            assert (
+                f"Python `{fn.python.module}.functions.{fn.python.name}`" in line
+            ), fn.sql_name
+
+
+def test_the_readers_and_writers_section_lists_every_stable_source_once():
+    text = _text("llms-full.txt")
+    section = text.split("## Readers and writers", 1)[1]
+    sources = [
+        d
+        for d in manifest.load().datasources
+        if d.impl == "python" and d.status == "stable"
+    ]
+    assert sources
+    for d in sources:
+        lines = re.findall(rf"^- \[{d.name}\]\([^)]+\): (.*)$", section, re.M)
+        assert len(lines) == 1, d.name
+        assert f"since {d.since}" in lines[0], d.name
+
+
+def test_version_series_reads_the_package_version_or_refuses(
+    llms, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(llms, "REPO", tmp_path)
+    init = tmp_path / "__init__.py"
+    monkeypatch.setattr(llms, "INIT", init)
+    init.write_text('__version__ = "0.7.2"\n')
+    assert llms.version_series() == "0.7.x"
+    init.write_text("VERSION = 1\n")
+    with pytest.raises(LookupError, match="no __version__"):
+        llms.version_series()

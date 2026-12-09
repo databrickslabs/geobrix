@@ -3876,6 +3876,24 @@ REGISTRY: Dict[str, FnSpec] = {
         + _TIN_CONFORMING
         + (_VECTORX + "ST_Triangulate.scala",),
     ),
+    # st_subdivide is a geometry-input table function (one geometry -> one row per part). Benched
+    # through the geometry-input UDTF-LATERAL path, as st_asmvt_pyramid is:
+    #   SELECT t.* FROM <geom view> AS d, LATERAL gbx_st_subdivide(d.geom, max_vertices) AS t
+    "st_subdivide": FnSpec(
+        "st_subdivide",
+        "gbx_st_subdivide",
+        "vector",
+        ("spark-path",),
+        {"max_vertices": 256},
+        col_fn=_lateral_only,  # a table function: SQL LATERAL, never a scalar Column
+        core_fn=lambda ds, a: None,  # Placeholder; spark-path only (UDTF)
+        core=False,
+        fingerprint=False,
+        input_kind="geometry",
+        geometry_set="srid_4326",
+        udtf=True,
+        sources=(_PYVX + "_subdivide.py", _PYVX + "_geom.py"),
+    ),
     "st_interpolateelevationgeom": FnSpec(
         "st_interpolateelevationgeom",
         "gbx_st_interpolateelevationgeom",
@@ -4333,6 +4351,7 @@ _NO_BENCH_DISPATCH = frozenset(
         "st_transformcrs",
         "st_shiftlongitude",
         "st_split",
+        "st_subdivide",
         "st_wrapx",
         "st_explainvalidity",
         "st_makevalid",

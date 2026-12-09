@@ -47,6 +47,9 @@ ROW_VERTEX_CEILING = 1_000_000  # most vertices one row's parts hold in all: mea
 ROW_CEILING_INPUT_FACTOR = (
     1.5  # a row whose input holds more than the ceiling may still grow this much
 )
+PART_GROWTH_SLACK = 1.5  # one part's children may hold this times the row's factor: a lineage can outgrow the row's average
+PART_ALLOW_MIN_LIMITS = 4  # a part may always be cut into children of at most this many times max_vertices in all
+RAW_STALL_MIN_VERTICES = 4096  # below this the repair is cheap, so a stall is judged on the repaired children only
 CONVERGENCE_GROWTH = 3.0  # a level that grows the pending vertices by more than this, with no fewer parts over the limit, ends the row
 RETRY_WORK_FLOOR = 32_768  # what a row may spend on retried clips: this plus RETRY_WORK_FACTOR times its vertices ...
 RETRY_WORK_FACTOR = 2.0
@@ -94,15 +97,19 @@ def check_args(max_vertices, grid_size) -> tuple:
 
 
 def _check_finite(geoms) -> None:
-    """Refuse a geometry with a NaN or infinite X, Y or Z: no cut can place it, and it would split into nonsense."""
+    """Refuse a geometry with a NaN or infinite X, Y, Z or M: no cut can place it, and it would split into nonsense."""
     idx = [i for i, g in enumerate(geoms) if g is not None]
     if not idx:
         return
     arr = np.empty(len(idx), dtype=object)
     arr[:] = [geoms[i] for i in idx]
-    xyz, at = shapely.get_coordinates(arr, include_z=True, return_index=True)
-    bad = ~np.isfinite(xyz[:, :2]).all(axis=1) | (
-        shapely.has_z(arr)[at] & ~np.isfinite(xyz[:, 2])
+    xyzm, at = shapely.get_coordinates(
+        arr, include_z=True, include_m=True, return_index=True
+    )
+    bad = (
+        ~np.isfinite(xyzm[:, :2]).all(axis=1)
+        | (shapely.has_z(arr)[at] & ~np.isfinite(xyzm[:, 2]))
+        | (shapely.has_m(arr)[at] & ~np.isfinite(xyzm[:, 3]))
     )
     if bad.any():
         raise ValueError(
@@ -539,18 +546,53 @@ def _restore_z(cg, cp, parts, dim):
     return cg
 
 
-def _trial(parts, dim, sb, split_x, mv, gs, how="upper"):
+def growth_factor(max_vertices):
+    """How many times its own (attributed) input vertices one part's descendants may hold: ``BASE + LIMIT_TERM / mv``."""
+    return VERTEX_BUDGET_BASE + VERTEX_BUDGET_LIMIT_TERM / max_vertices
+
+
+def _doomed(parts, mv, cg, cp, allow, ratio):
+    """The parts whose raw children (``cg``, of parent ``cp``) show the trial cannot be taken.
+
+    A trial fails when the children hold more than ``allow`` (the most a part's children may hold in all), or
+    more than ``CONVERGENCE_GROWTH`` times the part's with one still over the limit, or when one child over the
+    limit kept more than ``ratio`` of the part's vertices (a cut that separates nothing; only for a part of
+    ``RAW_STALL_MIN_VERTICES`` or more, where the repair is costly and the raw count is a close proxy). Called on the raw clip,
+    before the validity checks and the exact intersection (the costly steps) are spent on a trial that fails.
+    """
+    n = len(parts)
+    nv_c = shapely.get_num_coordinates(cg)
+    total = np.bincount(cp, weights=nv_c, minlength=n)
+    over = np.bincount(cp[nv_c > mv], minlength=n)
+    worst = np.zeros(n, dtype=np.int64)
+    np.maximum.at(worst, cp, nv_c)
+    nv = shapely.get_num_coordinates(parts)
+    return (
+        (total > allow)
+        | ((total > CONVERGENCE_GROWTH * nv) & (over >= 1))
+        | ((nv >= RAW_STALL_MIN_VERTICES) & (worst > mv) & (worst > ratio * nv))
+    )
+
+
+def _trial(parts, dim, sb, split_x, mv, gs, how="upper", allow=None):
     """Cut every part across the given axis at the given position: (children, parent index, half bit, stalled).
 
     A part is stalled when it cannot be halved there, loses all its children, or leaves a child over the
     limit that kept most of its vertices (a cut that separates nothing). A cut at the box centre may keep
     a few more (``CENTRE_STALL_RATIO``): it shrinks the box, not the vertex count, which is the way
-    through a part whose vertices all lie close together.
+    through a part whose vertices all lie close together. With ``allow`` (the most vertices each part's children
+    may hold), a part whose raw children already hold more is stalled before the costly repair.
     """
     mid, halvable = _pivots(parts, sb, split_x, gs, how)
     use = np.flatnonzero(halvable)
     cg, cp, cbit, cbox = _cut(parts[use], dim[use], split_x[use], mid[use], sb[use])
     cp = use[cp]
+    ratio = CENTRE_STALL_RATIO if how == "centre" else STALL_RATIO
+    doomed = np.zeros(len(parts), dtype=bool)
+    if allow is not None and len(cg):
+        doomed = _doomed(parts, mv, cg, cp, allow, ratio)
+        live = ~doomed[cp]
+        cg, cp, cbit, cbox = cg[live], cp[live], cbit[live], cbox[live]
     cg = _repair(parts, dim, sb, cg, cp, cbox)
     cg = _restore_z(cg, cp, parts, dim)
     ok = _survivors(cg, dim[cp], gs)
@@ -559,9 +601,8 @@ def _trial(parts, dim, sb, split_x, mv, gs, how="upper"):
     np.maximum.at(worst, cp, shapely.get_num_coordinates(cg))
     has_child = np.zeros(len(parts), dtype=bool)
     has_child[cp] = True
-    ratio = CENTRE_STALL_RATIO if how == "centre" else STALL_RATIO
     nv = shapely.get_num_coordinates(parts)
-    stalled = ~halvable | ~has_child | ((worst > mv) & (worst > ratio * nv))
+    stalled = ~halvable | ~has_child | doomed | ((worst > mv) & (worst > ratio * nv))
     if how == "centre":
         stalled |= nv <= mv + BLIND_MIN_EXTRA
     return cg, cp, cbit, stalled
@@ -599,13 +640,13 @@ def _allow_retries(idx, nv, rows, retry_left):
     return np.sort(idx[order][ok])
 
 
-def _halve(parts, dim, blind, mv, gs, rows=None, retry_left=None):
+def _halve(parts, dim, blind, mv, gs, rows=None, retry_left=None, allow=None):
     """The next level of every part over the limit: (children, parent index, half bit, given up, cut blind).
 
     Tries the axis ``_choose_axis`` picks at the upper median vertex. A stalled part is tried again down
     ``_RETRIES`` while its row (``rows``, with ``retry_left`` vertices to spend per row) can pay for the clip;
     one that stalls on every try, or that its row can no longer afford, is given up on (emitted as it is,
-    which may exceed the limit).
+    which may exceed the limit). ``allow`` is the most vertices each part's children may hold (see ``_trial``).
     A part whose parent had to be cut at the box centre is cut there first (``blind``): the same shape
     stalls the same way, and each failed try costs a full clip.
     """
@@ -627,7 +668,14 @@ def _halve(parts, dim, blind, mv, gs, rows=None, retry_left=None):
     def run(idx, sx, how):
         nonlocal cg, cp, cbit
         cg2, cp2, cbit2, stalled2 = _trial(
-            parts[idx], dim[idx], sb[idx], sx, mv, gs, how
+            parts[idx],
+            dim[idx],
+            sb[idx],
+            sx,
+            mv,
+            gs,
+            how,
+            None if allow is None else allow[idx],
         )
         keep = ~stalled2[cp2]
         cg = np.concatenate([cg, cg2[keep]])
@@ -653,6 +701,26 @@ def _halve(parts, dim, blind, mv, gs, rows=None, retry_left=None):
     return cg, cp, cbit, stalled, cut_blind
 
 
+def _hold_to_fit(rows, added, saved, over_v, over_c):
+    """Which of the candidate parents to hold so that each row fits again, largest growth first.
+
+    ``rows``, ``added`` (vertices a parent's cut adds) and ``saved`` (parts it adds) describe the candidates; ``over_v`` and
+    ``over_c`` are, per row, how many vertices and parts the row is over. A row takes the fewest parents that clear both.
+    """
+    hold = np.zeros(len(rows), dtype=bool)
+    if not len(rows):
+        return hold
+    order = np.lexsort((-added, rows))
+    r, a, c = rows[order], added[order], saved[order]
+    first = np.r_[True, r[1:] != r[:-1]]
+    start = np.cumsum(first) - 1
+    cum_a, cum_c = np.cumsum(a), np.cumsum(c)
+    before_a = (cum_a - a) - (cum_a - a)[first][start]
+    before_c = (cum_c - c) - (cum_c - c)[first][start]
+    hold[order] = (before_a < over_v[r]) | (before_c < over_c[r])
+    return hold
+
+
 def subdivide_many(
     geoms: Sequence[Optional[BaseGeometry]],
     max_vertices=DEFAULT_MAX_VERTICES,
@@ -660,8 +728,12 @@ def subdivide_many(
 ) -> list:
     """Subdivide a batch: one list of parts per input geometry (``[]`` for None or empty).
 
-    A row never yields more than ``part_cap(vertices, max_vertices)`` parts or ``vertex_budget`` vertices: a
-    level that would pass either is not taken, and the parts it would have cut are emitted as they are.
+    The bounds act on each part, so one pathological region of a row never freezes the rest. A part's children may
+    hold at most ``PART_GROWTH_SLACK * growth_factor`` times the input vertices it stands for (plus its share of the
+    floor); a part whose
+    children hold more than ``CONVERGENCE_GROWTH`` times its own with one still over the limit is held as well. A held
+    part is emitted as it is. A row also never yields more than ``part_cap`` parts or ``vertex_budget`` vertices: when a level would pass
+    either, the parts whose cuts add the most are held until it fits. Levels are checked before they are taken.
     """
     mv, gs = check_args(max_vertices, grid_size)
     _check_finite(geoms)
@@ -675,6 +747,7 @@ def subdivide_many(
     )
     cap = part_cap(row_vertices, mv)
     budget = vertex_budget(row_vertices, mv)
+    factor = growth_factor(mv)
     retry_left = RETRY_WORK_FLOOR + RETRY_WORK_FACTOR * row_vertices
     fin_count = np.zeros(n_rows, dtype=np.int64)
     fin_vertices = np.zeros(n_rows)
@@ -689,6 +762,9 @@ def subdivide_many(
     blind = np.zeros(
         len(cur), dtype=bool
     )  # the parent was cut at the box centre: try that first
+    stands_for = shapely.get_num_coordinates(cur).astype(
+        float
+    )  # the input vertices a part stands for: split among children by size
     fin = []  # finished parts: (geometries, rows, units, order keys)
 
     def finish(m):
@@ -702,8 +778,20 @@ def subdivide_many(
         emit = (shapely.get_num_coordinates(cur) <= mv) | (depth >= MAX_DEPTH)
         todo = np.flatnonzero(~emit)
         if len(todo):
+            floor_share = VERTEX_BUDGET_FLOOR * stands_for / row_vertices[rows]
+            allow = np.maximum(
+                PART_GROWTH_SLACK * factor * stands_for + floor_share,
+                PART_ALLOW_MIN_LIMITS * mv,
+            )
             cg, cp, cbit, gave_up, cut_blind = _halve(
-                cur[todo], dim[todo], blind[todo], mv, gs, rows[todo], retry_left
+                cur[todo],
+                dim[todo],
+                blind[todo],
+                mv,
+                gs,
+                rows[todo],
+                retry_left,
+                allow[todo],
             )
             emit[todo[gave_up]] = True
             parent = todo[cp]
@@ -717,40 +805,58 @@ def subdivide_many(
             blind_next = np.zeros(0, dtype=bool)
         if emit.any():
             finish(emit)
+        child_total = np.zeros(len(cur))
         if len(cg):
-            # Take the level only when every row it touches stays inside its limits; a row that would
-            # pass one keeps the parents it was about to cut (they fit: they were counted already).
-            c_rows = rows[parent]
-            c_vertices = shapely.get_num_coordinates(cg)
-            child_count = np.bincount(c_rows, minlength=n_rows)
-            child_vertices = np.bincount(c_rows, weights=c_vertices, minlength=n_rows)
-            cut = np.unique(parent)
-            cut_vertices = np.bincount(
-                rows[cut],
-                weights=shapely.get_num_coordinates(cur[cut]),
-                minlength=n_rows,
+            # Take the level part by part. A part whose children hold more than it may grow to, or more than
+            # CONVERGENCE_GROWTH times its own with one still over the limit, is held (emitted as it is). Then
+            # the row limits: where a level would pass one, the parts whose cuts add the most are held.
+            c_nv = shapely.get_num_coordinates(cg)
+            n_cur = len(cur)
+            child_total = np.bincount(parent, weights=c_nv, minlength=n_cur)
+            child_count = np.bincount(parent, minlength=n_cur)
+            child_over = np.bincount(parent[c_nv > mv], minlength=n_cur)
+            p_nv = shapely.get_num_coordinates(cur).astype(float)
+            cut = child_count > 0
+            hold = cut & (
+                (child_total > allow)
+                | ((child_total > CONVERGENCE_GROWTH * p_nv) & (child_over >= 1))
             )
-            over_before = np.bincount(rows[cut], minlength=n_rows)  # all over the limit
-            over_after = np.bincount(c_rows[c_vertices > mv], minlength=n_rows)
-            stop = (
-                ((fin_count + child_count) > cap)
-                | ((fin_vertices + child_vertices) > budget)
-                | (
-                    (child_vertices > CONVERGENCE_GROWTH * cut_vertices)
-                    & (over_after >= over_before)
+            live = np.flatnonzero(cut & ~hold)
+            held = np.flatnonzero(hold)
+            total_v = (
+                fin_vertices
+                + np.bincount(rows[live], weights=child_total[live], minlength=n_rows)
+                + np.bincount(rows[held], weights=p_nv[held], minlength=n_rows)
+            )
+            total_c = (
+                fin_count
+                + np.bincount(rows[live], weights=child_count[live], minlength=n_rows)
+                + np.bincount(rows[held], minlength=n_rows)
+            )
+            over_v = np.maximum(total_v - budget, 0.0)
+            over_c = np.maximum(total_c - cap, 0)
+            if (over_v > 0).any() or (over_c > 0).any():
+                more = _hold_to_fit(
+                    rows[live],
+                    child_total[live] - p_nv[live],
+                    child_count[live] - 1,
+                    over_v,
+                    over_c,
                 )
-            )
-            refused = stop[c_rows]
-            if refused.any():
-                hold = np.zeros(len(cur), dtype=bool)
-                hold[parent[refused]] = True
+                hold[live[more]] = True
+            if hold.any():
                 finish(hold)
-                cg, cbit, parent, blind_next = (
-                    a[~refused] for a in (cg, cbit, parent, blind_next)
-                )
+            refused = hold[parent]
+            cg, cbit, parent, blind_next, c_nv = (
+                a[~refused] for a in (cg, cbit, parent, blind_next, c_nv)
+            )
+            stands_next = stands_for[parent] * c_nv / child_total[parent]
+        else:
+            stands_next = np.zeros(0)
         rows, unit, dim = rows[parent], unit[parent], dim[parent]
         blind = blind_next
         bits, depth = (bits[parent] << 1) | cbit, depth[parent] + 1
+        stands_for = stands_next
         cur = cg
 
     all_geoms, all_rows, all_unit, all_key = (np.concatenate(c) for c in zip(*fin))

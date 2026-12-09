@@ -414,7 +414,7 @@ def test_part_stalled_on_every_attempt_is_emitted_as_is(monkeypatch):
     """When no axis and no pivot shrinks a part, it comes out whole (over the limit) instead of looping."""
     attempts = []
 
-    def stalled(parts, dim, sb, split_x, mv, gs, how="upper"):
+    def stalled(parts, dim, sb, split_x, mv, gs, how="upper", allow=None):
         attempts.append((bool(split_x[0]), how))
         return (
             np.empty(0, dtype=object),
@@ -623,6 +623,80 @@ def test_retraced_lattice_line_50k_is_bounded():
     assert sum(p.length for p in parts) == pytest.approx(g.length, rel=1e-9)
 
 
+def _grid_with_a_spiky_member(side, circle_vertices, spiky_vertices):
+    """A MultiPolygon of ``side`` x ``side`` circles with one radially spiky member in place of the middle circle."""
+    middle = (side // 2) * side + side // 2
+    circles = [
+        _circle(circle_vertices, 40.0, (i % side) * 1000.0, (i // side) * 1000.0)
+        for i in range(side * side)
+        if i != middle
+    ]
+    spiky = shapely.affinity.scale(_spiky(spiky_vertices), 0.45, 0.45, origin=(0, 0))
+    spiky = shapely.affinity.translate(
+        spiky, (side // 2) * 1000.0, (side // 2) * 1000.0
+    )
+    return MultiPolygon(circles + [spiky]), MultiPolygon(circles), spiky
+
+
+def _ordinary(parts, region):
+    return [p for p in parts if not region.intersects(p)]
+
+
+@pytest.mark.parametrize("mv", [64, 256])
+def test_a_pathological_member_does_not_freeze_the_rest_of_its_row(mv):
+    """One spiky member of a MultiPolygon must not stop the cuts of its ordinary members: those meet the limit as alone."""
+    whole, circles, spiky = _grid_with_a_spiky_member(6, 300, 6000)
+    region = shapely.box(*spiky.bounds).buffer(1.0)
+    n = shapely.get_num_coordinates(whole)
+    parts = S.subdivide(whole, mv)
+    ordinary = _ordinary(parts, region)
+    alone = S.subdivide(circles, mv)
+    assert ordinary and all(shapely.get_num_coordinates(p) <= mv for p in ordinary)
+    assert len(alone) / 2 <= len(ordinary) <= 2 * len(alone)
+    assert _vertices(parts) <= S.vertex_budget(n, mv)  # the row stays bounded
+    assert len(parts) <= S.part_cap(n, mv)
+    assert sum(p.area for p in parts) == pytest.approx(whole.area, rel=1e-9)
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("mv", [64, 256])
+def test_a_spiky_member_among_100_circles_leaves_the_circles_cut(mv):
+    """100 circles of 500 vertices with a 20,000-vertex spiky member: 70k vertices, bounded, the circles cut to the limit."""
+    whole, circles, spiky = _grid_with_a_spiky_member(10, 500, 20_000)
+    region = shapely.box(*spiky.bounds).buffer(1.0)
+    n = shapely.get_num_coordinates(whole)
+    t0 = time.perf_counter()
+    parts = S.subdivide(whole, mv)
+    assert time.perf_counter() - t0 < 60.0
+    ordinary = _ordinary(parts, region)
+    alone = S.subdivide(circles, mv)
+    assert all(shapely.get_num_coordinates(p) <= mv for p in ordinary)
+    assert len(alone) / 2 <= len(ordinary) <= 2 * len(alone)
+    assert _vertices(parts) <= S.vertex_budget(n, mv)
+    assert (
+        _vertices(parts) < 3 * n
+    )  # at most 2 + 64 / mv times the input, plus the floor
+    assert sum(p.area for p in parts) == pytest.approx(whole.area, rel=1e-9)
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("mv", [64, 256])
+def test_a_spiky_peninsula_keeps_the_rest_of_its_polygon_cut(mv):
+    """A 10,000-vertex circle joined to an 8,000-vertex spiky star: only parts at the star may stay over the limit."""
+    star = shapely.affinity.translate(_spiky(8000, seed=2), 1700.0, 0.0)
+    g = shapely.union(_circle(10_000, 1000.0), star)
+    n = shapely.get_num_coordinates(g)
+    parts = S.subdivide(g, mv)
+    region = shapely.box(*star.bounds)
+    assert all(
+        shapely.get_num_coordinates(p) <= mv or region.intersects(p) for p in parts
+    )
+    assert _vertices(parts) <= S.vertex_budget(n, mv)
+    assert (
+        len(parts) > 3 * (-(-10_000 // mv)) // 4
+    )  # the circle's side is cut, not frozen
+
+
 def test_shapes_that_converge_are_not_cut_short():
     """The budget leaves a converging shape alone: every part meets the limit (Koch snowflake, 3,073 and 12,289 vertices)."""
     for it, mv in ((5, 5), (6, 16), (6, 256)):
@@ -651,6 +725,38 @@ def test_non_finite_coordinates_are_refused():
         S.subdivide_many([box(0, 0, 1, 1), LineString([(0, 0), (np.inf, 1)])], 5)
     # a 2D geometry has no Z to refuse
     assert S.subdivide(box(0, 0, 1, 1), 5)
+
+
+def test_a_non_finite_m_is_refused():
+    blob = S._lines_m(
+        np.array([[0.0, 0.0, 1.0], [1.0, 1.0, np.nan]]), np.array([0, 0]), False
+    )[0]
+    bad = shapely.from_wkb(blob)
+    assert shapely.has_m(bad)
+    with pytest.raises(ValueError, match="non-finite.*Fix:"):
+        S.subdivide(bad, 5)
+
+
+def test_a_trial_that_cannot_be_taken_is_found_on_the_raw_clip():
+    """A cut that leaves both children the whole part, or children over the part's allowance, is doomed before the repair."""
+    g = _circle(5000)
+    halves = [
+        shapely.clip_by_rect(g, -1000, -1000, 0, 1000),
+        shapely.clip_by_rect(g, 0, -1000, 1000, 1000),
+    ]
+    parts = np.array([g], dtype=object)
+    cp = np.array([0, 0])
+    ok = np.empty(2, dtype=object)
+    ok[:] = halves
+    assert not S._doomed(parts, 64, ok, cp, np.array([1e9]), 0.9)[0]
+    assert S._doomed(parts, 64, ok, cp, np.array([5000.0]), 0.9)[
+        0
+    ]  # over what the part may grow to
+    same = np.empty(2, dtype=object)
+    same[:] = [g, g]
+    assert S._doomed(parts, 64, same, cp, np.array([1e9]), 0.9)[
+        0
+    ]  # a cut that separates nothing
 
 
 def _xyz_lookup(geom):

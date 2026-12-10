@@ -32,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import inspect
+import struct
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -449,6 +450,83 @@ def _safe_from_wkb(blob):
         return None
 
 
+class _NotSimple(Exception):
+    """A WKB the offset reader does not walk (a collection, a short or odd buffer): the shapely route takes it."""
+
+
+_HEAD = {
+    True: struct.Struct("<BI"),
+    False: struct.Struct(">BI"),
+}  # byte-order byte, type word
+_U32 = {True: struct.Struct("<I"), False: struct.Struct(">I")}
+_XYZ = {True: struct.Struct("<ddd"), False: struct.Struct(">ddd")}
+_F8 = {True: "<f8", False: ">f8"}
+
+
+def _walk_nan_z(wkb: bytes, off: int):
+    """``(found, end)`` for the geometry whose header is at ``off``: whether it holds a vertex with a NaN Z, and where it ends.
+    Walks Point, LineString, Polygon and their Multi* by their counts; stops at the first NaN. A Point with NaN x and y is
+    an empty point and has no vertex."""
+    import numpy as np
+
+    little = wkb[off] == 1
+    low = _HEAD[little].unpack_from(wkb, off)[1] & 0x1FFFFFFF
+    base, kind = low % 1000, low // 1000
+    dim = 3 if kind in (1, 2) else 4 if kind == 3 else 2
+    z_at = 2 if kind in (1, 3) else -1  # the Z ordinate of a vertex, when it has one
+    off += 5
+    if base == 1:
+        if z_at < 0:
+            return False, off + 8 * dim
+        x, y, z = _XYZ[little].unpack_from(wkb, off)
+        return (z != z and not (x != x and y != y)), off + 8 * dim
+    if base == 2 or base == 3:
+        u32 = _U32[little].unpack_from
+        rings = 1
+        if base == 3:
+            rings = u32(wkb, off)[0]
+            off += 4
+        for _ in range(rings):
+            n = u32(wkb, off)[0]
+            off += 4
+            if z_at >= 0 and n:
+                vals = np.frombuffer(wkb, dtype=_F8[little], count=n * dim, offset=off)
+                if np.isnan(vals[z_at::dim]).any():
+                    return True, off
+            off += 8 * dim * n
+        return False, off
+    if base in (4, 5, 6):
+        n = _U32[little].unpack_from(wkb, off)[0]
+        off += 4
+        for _ in range(n):
+            found, off = _walk_nan_z(wkb, off)
+            if found:
+                return True, off
+        return False, off
+    raise _NotSimple()
+
+
+def wkb_has_nan_z(wkb: bytes) -> bool:
+    """:func:`has_nan_z` for ONE geometry (a table function's row): the type word is read first, so a 2D geometry returns
+    at once; a Z Point, LineString, Polygon or Multi* of them is walked by its counts and only its Z ordinates are read
+    (no parse); anything else, or a buffer the walk does not fit, goes to shapely."""
+    if len(wkb) < 5 or wkb[0] > 1:
+        return False
+    if (_HEAD[wkb[0] == 1].unpack_from(wkb)[1] & 0x1FFFFFFF) // 1000 not in (1, 3):
+        return False
+    try:
+        return _walk_nan_z(wkb, 0)[0]
+    except (_NotSimple, ValueError, IndexError, struct.error):
+        import numpy as np
+        import shapely
+
+        g = _safe_from_wkb(wkb)
+        if g is None:
+            return False
+        coords = shapely.get_coordinates(g, include_z=True)
+        return bool(len(coords)) and bool(np.isnan(coords[:, 2]).any())
+
+
 def geometry_struct(arr, plan: Plan, cols=()):
     """The native column (Arrow ``struct<srid, wkb>``) of a binary array of EWKB / WKB: the SRID goes to the ``srid``
     child by the rule of ``plan``, the geometry (no SRID in its header) to ``wkb``. A NULL row is a NULL struct.
@@ -539,13 +617,12 @@ def geometry_object(ewkb, plan: Plan, arg_srid: int = 0):
     function, which has no Arrow form for a geometry column."""
     if ewkb is None:
         return None
-    import pyarrow as pa
     from pyspark.sql.types import Geometry
 
     from databricks.labs.gbx._geom import split_ewkb
 
     srid, wkb = split_ewkb(ewkb)
-    if has_nan_z(pa.array([bytes(wkb)], pa.binary())):
+    if wkb_has_nan_z(bytes(wkb)):
         raise nan_z_refusal(plan)
     flagged = srid != 0
     if plan.kind == "fixed":

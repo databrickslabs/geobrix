@@ -3302,3 +3302,9 @@ _levels_probe.install(__import__(__name__, fromlist=["x"]))
 from databricks.labs.gbx.bench import levels_jvm as _levels_jvm  # noqa: E402
 
 _levels_jvm.install(__import__(__name__, fromlist=["x"]))
+
+
+# The SQL kernels (L0) of five functions against their Python level, in a native session (`bench.levels_native`): the NK set
+from databricks.labs.gbx.bench import levels_native as _levels_native  # noqa: E402
+
+_levels_native.install(__import__(__name__, fromlist=["x"]))

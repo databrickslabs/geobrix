@@ -374,7 +374,7 @@ def test_the_sql_keys_have_rules_a_load_enforces():
     fails(stub_with_handler, "Fix text alone")
     fails(tvf_with_body, "no sql body of its own")
     assert {"sql", "sql_helpers", "stub"} <= manifest.LEVEL_KEYS["L4"]
-    assert manifest.LEVEL_KEYS["L0"] == {"sql", "sql_helpers"}
+    assert manifest.LEVEL_KEYS["L0"] == {"sql", "sql_helpers", "modes"}
 
 
 def _stub_manifest(monkeypatch):

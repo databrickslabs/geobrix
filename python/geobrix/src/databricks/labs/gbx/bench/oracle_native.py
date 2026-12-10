@@ -268,21 +268,55 @@ def keeps_its_form(cid: str) -> bool:
     return zlib.crc32(cid.encode()) % 3 == 0
 
 
-def partition_cases(fn, cases, arguments):
+def partition_cases(fn, cases, arguments, keep_forms: bool = True):
     """``(buildable, other)``: the cases whose geometry arguments become native values, and the rest, which still run in
     native mode but with their WKB / WKT input: a case with a non-finite coordinate or a value that is no geometry (a native
-    value refuses them), and one case in three (:func:`keeps_its_form`). ``arguments(case)`` is the case's argument rows.
+    value refuses them), and one case in three (:func:`keeps_its_form`; not with ``keep_forms=False``, for a SQL kernel that
+    takes the native value only). ``arguments(case)`` is the case's argument rows.
     """
     buildable, other = [], []
     for c in cases:
         try:
-            bad = keeps_its_form(c.cid) or any(
+            bad = (keep_forms and keeps_its_form(c.cid)) or any(
                 has_non_finite(v) for v in _geometry_values(fn, arguments(c))
             )
         except Exception:  # noqa: BLE001
             bad = True
         (other if bad else buildable).append(c)
     return buildable, other
+
+
+# The SQL kernels (L0) that serve native mode only, whose rows run in the native leg at the kernel (judged against the
+# Python level in wkb mode). Each one that calls a built-in OSS Spark 4.2 lacks is judged on a workspace (`docs/tests-dbr/`);
+# a stale entry (a name that has none of these calls any more) fails ``test_native_kernels.py``.
+NATIVE_KERNEL_WORKSPACE_ONLY: Dict[str, str] = {
+    "gbx_st_transformcrs": "its kernel calls st_transform and st_hasz, which OSS Spark 4.2 lacks",
+    "gbx_st_makevalid": "its kernel calls st_makevalid, which OSS Spark 4.2 lacks",
+    "gbx_h3_cell_bbox": "its kernel calls h3_boundaryaswkb, h3_centeraswkb, st_envelope and st_xmin, which OSS Spark 4.2 lacks",
+}
+# The built-ins OSS Spark 4.2 has among the ones a kernel calls (the rest are judged on a workspace).
+LOCAL_BUILT_INS = frozenset(
+    {"st_srid", "st_setsrid", "st_geomfromwkb", "st_asbinary", "st_geogfromwkb"}
+)
+
+
+def kernel_cases(fn, cases, arguments):
+    """The cases a native-only SQL kernel is judged on: not a row that must raise (the kernel's refusal is its own test),
+    and not one whose input a native value cannot be (a SRID the type does not know, a non-finite coordinate, a text that
+    is no geometry): the kernel takes a native GEOMETRY and nothing else."""
+    out = []
+    for c in cases:
+        if c.kind in ("raises", "uc_refused") or c.cid in INPUT_REFUSAL_CASES:
+            continue
+        try:
+            if any(has_non_finite(v) for v in _geometry_values(fn, arguments(c))):
+                continue
+        except (
+            Exception
+        ):  # noqa: BLE001 - arguments that cannot be read are not a native input
+            continue
+        out.append(c)
+    return out
 
 
 # --- the results -------------------------------------------------------------------------------------------------------

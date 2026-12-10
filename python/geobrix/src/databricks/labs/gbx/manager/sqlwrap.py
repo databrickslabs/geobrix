@@ -40,14 +40,42 @@ def _arg(p, native: bool) -> str:
     )
 
 
-def sql_kernel(fn) -> str:
+def l3_private(fn) -> str:
+    """The session name of ``fn``'s Python level behind a SQL kernel that routes to it (``{l3}`` in the body)."""
+    return f"gbx__l3_{fn.sql_name[len('gbx_'):]}"
+
+
+def routes_to_l3(fn) -> bool:
+    """True when the SQL kernel of ``fn`` calls the row's Python level for the arguments it does not serve (``{l3}``)."""
+    from databricks.labs.gbx.manifest import L3_TOKEN
+
+    source = sqlbody.l0_source(fn)
+    return source is not None and any(
+        L3_TOKEN in text for text in [source[0], *(h["sql"] for h in source[1])]
+    )
+
+
+def sql_kernel(fn, native: bool = False) -> str:
     """CREATE FUNCTION text for a function whose session level is its SQL kernel (L0): the manifest's body, its helpers
     inlined (the session holds no helper function), under the session signature. The same body is the UC function.
+
+    ``native`` types each geometry parameter GEOMETRY and the result GEOMETRY where the row returns a geometry (a kernel
+    that calls the built-in ``st_*`` functions takes nothing else); ``{l3}`` in the body is the private Python function
+    (:func:`l3_private`) that serves the arguments the kernel does not.
     """
+    from databricks.labs.gbx.manifest import L3_TOKEN
+
     body, helpers = sqlbody.l0_source(fn)
+    text = sqlbody.inlined(body, helpers).replace(L3_TOKEN, l3_private(fn))
+    if native:
+        from databricks.labs.gbx import _native_out
+
+        returns = _native_out.sql_return_type(fn, True)
+    else:
+        returns = sql_type(fn.returns_session)
     return (
-        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn)}) "
-        f"RETURNS {sql_type(fn.returns_session)} RETURN {sqlbody.inlined(body, helpers)}"
+        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native)}) "
+        f"RETURNS {returns} RETURN {text}"
     )
 
 

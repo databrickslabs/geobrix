@@ -113,7 +113,11 @@ def _switch_mode(spark, geometry: Optional[str], man, names):
         for n in _api.chosen(spark)
         if n not in names
         and n in man.functions
-        and (man.functions[n].takes_geometry or man.functions[n].returns_geometry)
+        and (
+            man.functions[n].takes_geometry
+            or man.functions[n].returns_geometry
+            or levels.l0_modes(man.functions[n]) == ("native",)
+        )
     ]
     return mode, list(names) + again
 
@@ -650,15 +654,26 @@ def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
     if level == "L0":
         from databricks.labs.gbx.manager import sqlwrap
 
-        try:
-            # a function of this name that an earlier install made as a UDF cannot be replaced by a SQL function
-            spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {fn.sql_name}")
-            spark.sql(sqlwrap.sql_kernel(fn))
-            why = None
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 - the engine's refusal is the reason a lower level serves
-            why = f"{type(exc).__name__}: {str(exc).splitlines()[0][:160] if str(exc) else ''}"
+        # a kernel marked for native mode only calls the built-in spatial functions on a native GEOMETRY: it is no level
+        # of a wkb session, forced or not
+        why = levels.l0_mode_skip(fn, _api.geometry_mode(spark))
+        if why is None:
+            try:
+                # a function of this name that an earlier install made as a UDF cannot be replaced by a SQL function
+                spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {fn.sql_name}")
+                if sqlwrap.routes_to_l3(fn):
+                    # the arguments the kernel does not serve go to the Python level, under its private name
+                    from databricks.labs.gbx.manager import jvm
+
+                    with _light_deps(fn):
+                        jvm._install_light_side(spark, fn)
+                spark.sql(
+                    sqlwrap.sql_kernel(fn, native="wkb" not in levels.l0_modes(fn))
+                )
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 - the engine's refusal is the reason a lower level serves
+                why = f"{type(exc).__name__}: {str(exc).splitlines()[0][:160] if str(exc) else ''}"
         if why is None:
             for r in reasons:
                 lines.append(

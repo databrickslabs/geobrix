@@ -13,7 +13,7 @@ from databricks.labs.gbx import _rs, manifest, register
 from databricks.labs.gbx.bench import oracle_native, oracles, product_stand_ins
 from databricks.labs.gbx.ds.file_gbx import READ_CAP_KEY
 from databricks.labs.gbx.engine import run as engine_run
-from databricks.labs.gbx.manager import capabilities
+from databricks.labs.gbx.manager import capabilities, levels
 from databricks.labs.gbx.manifest import TILE_SQL
 
 _ONLY = {t for t in os.environ.get("GBX_ORACLE_TABLES", "").split(",") if t}
@@ -93,9 +93,9 @@ def _rows(only=None):
             apis = ("sql",) if fn.python is None else ("sql", "python")
             for api in apis:
                 yield from _with_own_items(fn, "L3", variant, api, only)
-        if (
-            "L0" in fn.levels
-        ):  # the session's SQL kernel, a temporary SQL function: no JVM, no import
+        if "L0" in fn.levels and "wkb" in levels.l0_modes(
+            fn
+        ):  # the session's SQL kernel, a temporary SQL function: no JVM, no import (one for native mode only is the native leg's)
             yield from _with_own_items(fn, "L0", "-", "sql", only)
         l1 = fn.levels.get("L1", {})
         if "companion" in l1:
@@ -343,7 +343,31 @@ def _native_rows():
                 id=p.id.replace("-sql", "-native", 1),
             )
         )
+    # the SQL kernels (L0) that serve native mode only: the rows run at that kernel in `native` mode, judged against the
+    # same rows at the Python level in `wkb` mode (the kernel takes a native GEOMETRY and nothing else)
+    for fn in sorted(manifest.load().functions.values(), key=lambda f: f.sql_name):
+        if levels.l0_modes(fn) != ("native",) or not _tables_of(fn):
+            continue
+        for cid in _l0_items(fn):
+            out.append(
+                pytest.param(
+                    fn.sql_name,
+                    "L0",
+                    "-",
+                    "sql",
+                    cid,
+                    marks=pytest.mark.spatial_types,
+                    id=f"{fn.sql_name}-L0-native" + (f"-raises-{cid}" if cid else ""),
+                )
+            )
     return out
+
+
+def _l0_items(fn):
+    """The item cids of a native kernel's rows: one for the form (``""``). A row that must raise is not an item here: the
+    kernel is judged by what it returns, and what it refuses is `test/spatial_types/test_native_l0.py`'s.
+    """
+    return [""]
 
 
 NATIVE_ROWS = _native_rows()
@@ -366,23 +390,38 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
             pytest.skip(f"{_NATIVE_LIMITS['osgeo']}: {engine_run.unavailable_reason()}")
     spark = request.getfixturevalue("spark")
     spark.conf.set("spark.sql.geospatial.enabled", "true")
-    levels = {sql_name: (level, variant)}
+    native_levels = {sql_name: (level, variant)}
+    wkb_levels = native_levels
     cases = [
         c for c in _cases(fn, "sql") if (c.cid == cid if cid else not _own_item(c))
     ]
+    kernel = level == "L0"
+    if kernel:
+        # the SQL kernel runs in native mode only, against the Python level in wkb mode
+        why = oracle_native.NATIVE_KERNEL_WORKSPACE_ONLY.get(sql_name)
+        if why:
+            pytest.skip(f"{sql_name}: {why}")
+        wkb_levels = {sql_name: ("L3", "-")}
+        cases = oracle_native.kernel_cases(
+            fn, cases, lambda c: oracles.argument_rows(c, str(tmp_path))
+        )
     wkb_tap, native_tap = oracle_native.Tap(judge=False), oracle_native.Tap(
         judge=False, refusals=True
     )
     # a case with a non-finite coordinate cannot be a native input value (the type validates it): it runs in native mode
-    # with its WKB input, the rest with native inputs
+    # with its WKB input, the rest with native inputs. (A kernel takes the native value only: every one of its cases is
+    # built native.)
     native_in, wkb_in = oracle_native.partition_cases(
-        fn, cases, lambda c: oracles.argument_rows(c, str(tmp_path))
+        fn,
+        cases,
+        lambda c: oracles.argument_rows(c, str(tmp_path)),
+        keep_forms=not kernel,
     )
     try:
-        register(spark, only=[sql_name], _levels=levels, geometry="wkb")
+        register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
         with wkb_tap.installed():
             ran_wkb = _run(spark, fn, cases, str(tmp_path))
-        register(spark, only=[sql_name], _levels=levels, geometry="native")
+        register(spark, only=[sql_name], _levels=native_levels, geometry="native")
         with native_tap.installed():
             with oracle_native.native_inputs(spark, fn) as native_views:
                 ran_native = (
@@ -402,7 +441,7 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
                 ran_native = [(c, m) for c, m in ran_native if c not in refused_in]
                 ran_native += _run(spark, fn, refused_in, str(tmp_path))
     finally:
-        register(spark, only=[sql_name], _levels=levels, geometry="wkb")
+        register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
     # the wkb leg's own verdicts are test_family_oracle's; here a case that failed to run at all is red
     red = [("wkb", c.cid, m) for c, m in ran_wkb if m] + [
         ("native", c.cid, m) for c, m in ran_native if m

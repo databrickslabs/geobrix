@@ -52,7 +52,7 @@ _NO_PLAN = {**{k: None for k in attribution.METRICS}, "source": "dataframe-form"
 class Form:
     mvp: str
     fn: str
-    level: str  # L1 | L2 | L3 | L4 | DF | JVM-DF
+    level: str  # L0 | L1 | L2 | L3 | L4 | DF | JVM-DF
     variant: str  # c0|c1|d, or a shape name (udtf, array_inline, count_part, udaf, ...)
     input: str  # key in levels_forms.INPUTS
     # A one-row SELECT over {src} (and {uc} for L4) returning (n, fp, n_out): the output
@@ -1169,6 +1169,9 @@ class _Ctx:
     jvm_why: Optional[str] = (
         None  # why this session has no geobrix JAR ("" = it has one), once probed
     )
+    geometry: str = (
+        "wkb"  # the geometry mode the session was last registered in (a form of variant `native` needs "native")
+    )
     report_tasks: bool = False
     heartbeat: object = None
     rung: Optional["_Rung"] = (
@@ -1187,6 +1190,10 @@ class _Ctx:
 
 
 _JVM_LEVELS = ("L1", "L2", "JVM-DF")  # forms whose body is the geobrix JAR
+# A form of this variant times its function in a session registered with `geometry="native"`: its input is a native GEOMETRY
+# column (built in the form's SQL) and its level is the Python level (L3) or the SQL kernel (L0) the manifest marks `modes:
+# ["native"]`. The two forms of one function are the A/B of that kernel: same SQL, same input, only the level differs.
+NATIVE_VARIANT = "native"
 
 
 def _no_jar(ctx: "_Ctx") -> str:
@@ -1210,6 +1217,12 @@ def _cannot_run_here(
             return f"no geobrix JAR on this session ({why})"
     if form.level == "L4" and not uc:
         return "no UC schema given (--levels-uc)"
+    if form.level == "L0" and ctx is not None:
+        from databricks.labs.gbx.manager import capabilities
+
+        caps = capabilities.detect(ctx.spark, need_jvm=False)
+        if not caps.sql_functions:
+            return "this session cannot create SQL functions, which the SQL kernel level (L0) is"
     if form.level == "L3" and form.variant == "d":
         from databricks.labs.gbx import _rs
 
@@ -1248,9 +1261,15 @@ def _register_form(ctx: _Ctx, form: Form) -> None:
         0
     ]  # "<variant>@<label>": the label only names the input
     want = (form.level, variant if variant in _L3_VARIANTS else "-")
-    if ctx.registered.get(form.fn) != want:
-        forced = {form.fn: want} if form.level in ("L1", "L2", "L3") else None
-        register(ctx.spark, only=[form.fn], _levels=forced)
+    mode = "native" if variant == NATIVE_VARIANT else "wkb"
+    if ctx.registered.get(form.fn) != want or ctx.geometry != mode:
+        forced = {form.fn: want} if form.level in ("L0", "L1", "L2", "L3") else None
+        register(ctx.spark, only=[form.fn], _levels=forced, geometry=mode)
+        if ctx.geometry != mode:
+            # a change of mode registers again every name the mode changes, at the manager's default level: what the
+            # context recorded of the others is no longer so
+            ctx.registered.clear()
+            ctx.geometry = mode
         ctx.registered[form.fn] = want
 
 

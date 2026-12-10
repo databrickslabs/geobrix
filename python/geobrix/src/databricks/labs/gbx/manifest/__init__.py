@@ -29,7 +29,7 @@ SCHEMA_VERSION = 2
 # `engine` marks a light (L3) level that runs the row's `gdal` block on the GDAL spec engine where that engine can
 # serve, and its own implementation (the other keys) elsewhere. The engine has no JVM level (L1).
 LEVEL_KEYS = {
-    "L0": frozenset({"sql", "sql_helpers"}),
+    "L0": frozenset({"sql", "sql_helpers", "modes"}),
     "L1": frozenset({"companion", "needs_gdal", "session_returns", "dispatch"}),
     "L3": frozenset(
         {
@@ -78,6 +78,15 @@ LEVEL_KEYS = {
 # the session (which inlines its helpers). A helper is {"name": "gbx__<x>", "params": [[name, type], ...], "returns": type,
 # "sql": body, "summary": text (optional)}. `stub` (an L4 spec with no other key) is the Fix text of a function that has no
 # UC form: `gbx.uc.install(..., stubs=True)` makes it a SQL function that raises, and the row has no UC level otherwise.
+# `modes` (L0) lists the geometry modes (`GEOMETRY_MODES`: "wkb", "native") the kernel serves; absent, it serves both. A kernel
+# that calls the built-in `st_*` functions takes a native GEOMETRY, so it says `["native"]`: the manager skips it in
+# `wkb` mode, and it is created with GEOMETRY parameters (and a GEOMETRY result where the row returns a geometry).
+# `{l3}` (L0 body) is the session's private Python function of the same row (`gbx__l3_<x>`, registered with the kernel): the
+# kernel's route for the arguments it cannot serve (`CASE WHEN <served> THEN <built-in> ELSE {l3}(IF(<served>, NULL, g), ...)`;
+# the NULL keeps the Python function from working a row the built-in served: Spark runs a Python UDF of a CASE on every row).
+# A body with `{l3}` is not a Unity Catalog body (UC has no such function): L4 `sql` is never "L0" beside it.
+L3_TOKEN = "{l3}"
+L0_MODES = ("wkb", "native")
 # Keys every spec of that level must carry.
 LEVEL_REQUIRED = {
     "L0": frozenset({"sql"}),
@@ -853,6 +862,35 @@ def _check_sql_param_case(name: str, params, levels: Mapping) -> None:
             )
 
 
+def _check_l0_modes_and_l3(
+    name: str, levels: Mapping, l0: Mapping, l4: Mapping
+) -> None:
+    """The rules of the L0 keys `modes` and of the `{l3}` token a kernel body may call (see `L3_TOKEN`)."""
+    if "modes" in l0:
+        modes = l0["modes"]
+        if (
+            isinstance(modes, (str, bytes))
+            or not modes
+            or not set(modes) <= set(L0_MODES)
+            or len(set(modes)) != len(modes)
+        ):
+            raise ValueError(
+                f"{name} L0: modes must list each of {L0_MODES} at most once (got {modes!r})"
+            )
+    if L3_TOKEN in "".join(
+        [l0.get("sql", "")] + [h["sql"] for h in l0.get("sql_helpers", ())]
+    ):
+        if "L3" not in levels:
+            raise ValueError(
+                f"{name} L0: {L3_TOKEN} calls the row's Python level, and the row has none"
+            )
+        if l4.get("sql") == SQL_FROM_L0:
+            raise ValueError(
+                f"{name}: the L0 body calls {L3_TOKEN}, which Unity Catalog has no function for. "
+                "Fix: give L4 its own sql body (or none)."
+            )
+
+
 def _check_sql_levels(
     name: str,
     levels: Mapping,
@@ -864,6 +902,7 @@ def _check_sql_levels(
     `private` needs a body and names only `uc_private` routines (`private_names`, the manifest's).
     """
     l0, l4 = levels.get("L0", {}), levels.get("L4", {})
+    _check_l0_modes_and_l3(name, levels, l0, l4)
     for level, spec in (("L0", l0), ("L4", l4)):
         if "sql_helpers" in spec and "sql" not in spec:
             raise ValueError(f"{name} {level}: sql_helpers without sql")

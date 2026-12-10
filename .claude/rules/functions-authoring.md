@@ -43,6 +43,17 @@ Python-only keywords (the force-output trio) are declared in the row's `python` 
   `LANGUAGE SQL DETERMINISTIC` function ahead of a Scala or Python handler. The row keeps its `handler` as the oracle twin.
 - The session uses the same text as an L0 level (a temporary SQL function): put the body in `levels.L0.sql` and set
   L4 `sql` to `"L0"`. L0 is never a default: add the name to `manager/levels.py` `PREFERENCE` only after a measurement.
+- A session L0 that calls the product's built-in `st_*` / `h3_*` functions takes a native GEOMETRY: give it `modes: ["native"]`.
+  `levels.select` then skips it in a `wkb` session, a forced L0 there is refused with the reason, and the kernel is created with
+  GEOMETRY parameters (and a GEOMETRY result where the row has a `geometry_srid`). Its UC row stays what it is (UC is native
+  already; no L4 `sql`). A kernel that serves only some arguments routes the rest to the row's Python level with `{l3}` in the body:
+  `CASE WHEN <served> THEN <built-in> ELSE {l3}(IF(<served>, NULL, geom), ...) END`. Spark runs a Python UDF of a CASE on every
+  row, so the call gets NULL for the argument of a row the built-in serves. Keep the served test free of a lambda (a helper
+  that reads a computed argument twice binds it in `transform(array(..))`, which neither the optimizer's constant folding nor
+  a column-free literal CRS can fold) and of anything that needs a built-in OSS Spark 4.2 lacks where a local test can do
+  without. The native leg of `test_family_cross_tier.py` runs such a row at the kernel in `native` mode against the Python level
+  in `wkb` mode; the ones that call a built-in 4.2 lacks are `oracle_native.NATIVE_KERNEL_WORKSPACE_ONLY` and are judged in
+  `docs/tests-dbr/` (`gbx:test:python-dbr`). The A/B forms are the `NK` set (`bench/levels_native.py`).
 - A table function over a SQL kernel inlines the body (UC refuses a SQL function inside a generator). A body must not
   use a parameter name as a lambda variable or alias: inlining renames identifiers outside quotes.
 - Inlining puts an argument a helper reads twice or more in once (`transform(array(arg), __gbx<n>_<p> -> body)[0]`),

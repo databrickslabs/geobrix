@@ -166,7 +166,18 @@ def probe_failures(
         for f in every
         if f.memory_probe
     ]
-    forms = [f for f in every if not f.memory_probe]
+    from databricks.labs.gbx.bench.levels import NATIVE_VARIANT
+
+    skipped += [
+        f"{f.fn} {f.level}/{f.variant}: not checkable here (a native session on the product's spatial functions: a workspace)"
+        for f in every
+        if f.variant.split("@")[0] == NATIVE_VARIANT
+    ]
+    forms = [
+        f
+        for f in every
+        if not f.memory_probe and f.variant.split("@")[0] != NATIVE_VARIANT
+    ]
     from databricks.labs.gbx.engine import run as engine_run
 
     no_engine = (

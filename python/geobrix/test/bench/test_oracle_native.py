@@ -593,3 +593,63 @@ def test_the_listed_input_refusal_cases_and_the_view_allow_list_have_reasons():
     assert not on.expects_native_views(
         fn, cases[2:], lambda c: rows[c.cid]
     )  # a recipe has no view
+
+
+# --- the SQL kernels (L0) that serve native mode only --------------------------------------------------------------
+
+
+def _native_kernels():
+    from databricks.labs.gbx.manager import levels
+
+    return [
+        f
+        for f in manifest.load().functions.values()
+        if levels.l0_modes(f) == ("native",)
+    ]
+
+
+def test_a_kernel_is_workspace_only_exactly_when_it_calls_a_built_in_spark_4_2_lacks():
+    """`NATIVE_KERNEL_WORKSPACE_ONLY` names the kernels the local leg skips. A kernel whose built-ins are all in OSS Spark 4.2
+    runs there; one that calls another is judged on a workspace. A stale entry (the kernel changed) fails here.
+    """
+    import re
+
+    from databricks.labs.gbx.manager import sqlwrap
+
+    for fn in _native_kernels():
+        called = set(
+            re.findall(
+                r"\b((?:st|h3)_[a-z0-9_]+)\(", sqlwrap.sql_kernel(fn, native=True)
+            )
+        )
+        lacks = called - on.LOCAL_BUILT_INS
+        assert (fn.sql_name in on.NATIVE_KERNEL_WORKSPACE_ONLY) == bool(lacks), (
+            fn.sql_name,
+            sorted(lacks),
+        )
+    names = {f.sql_name for f in _native_kernels()}
+    assert set(on.NATIVE_KERNEL_WORKSPACE_ONLY) <= names
+    assert all(on.NATIVE_KERNEL_WORKSPACE_ONLY.values())
+
+
+def test_kernel_cases_leave_out_what_a_native_value_cannot_be():
+    """A kernel takes a native GEOMETRY only: a row that must raise, a SRID the type does not know and a text that is no
+    geometry are not its rows (a case kept in its WKB form for the other legs is, in a native-input form).
+    """
+    fn = manifest.load().functions["gbx_st_crs"]
+    cases = [c for c in oracles.TABLES[fn.oracle] if c.fn == fn.sql_name]
+
+    def args(c):
+        return oracles.argument_rows(c, "/tmp")
+
+    kept = {c.cid for c in on.kernel_cases(fn, cases, args)}
+    assert "crs_ewkt" in kept and "crs_null" in kept
+    assert not kept & set(on.INPUT_REFUSAL_CASES)
+    assert all(c.kind not in ("raises", "uc_refused") for c in cases if c.cid in kept)
+    # no case of the table keeps its WKB form back: every case a native value can be is built native
+    fn2 = manifest.load().functions["gbx_st_setcrs"]
+    cases2 = [c for c in oracles.TABLES[fn2.oracle] if c.fn == fn2.sql_name]
+    native_in, other = on.partition_cases(
+        fn2, on.kernel_cases(fn2, cases2, args), args, keep_forms=False
+    )
+    assert native_in and not other

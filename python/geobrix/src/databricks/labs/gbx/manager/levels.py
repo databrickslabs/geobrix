@@ -325,6 +325,7 @@ NATIVE_JVM_REASON = "the JVM level takes BINARY and STRING geometry only, and th
 # Why the JVM level is skipped, in native mode, for an aggregate or a table function that returns a geometry: the JVM
 # returns EWKB bytes, and a SQL function that makes a GEOMETRY of them cannot wrap an aggregate or a generator.
 NATIVE_JVM_RASTER_REASON = "the JVM level drops the raster's SRID from this geometry, so a native session uses the Python level"
+NATIVE_L0_ONLY_REASON = "the SQL kernel calls the built-in spatial functions, which take a native GEOMETRY, and this session is in wkb mode"
 NATIVE_JVM_OUT_REASON = "the JVM level returns BINARY geometry, which a native session cannot wrap for an aggregate, a table function, or a result whose SRID comes from an argument"
 
 
@@ -402,6 +403,26 @@ def order(fn) -> Tuple[str, ...]:
     )
 
 
+def l0_modes(fn) -> Tuple[str, ...]:
+    """The geometry modes the SQL kernel (L0) of ``fn`` serves: its row's ``modes``, else both. () when it has no L0."""
+    l0 = fn.levels.get("L0")
+    if l0 is None:
+        return ()
+    return tuple(l0.get("modes") or ("wkb", "native"))
+
+
+def l0_mode_skip(fn, geometry: str) -> Optional[str]:
+    """Why the SQL kernel of ``fn`` cannot serve a session in ``geometry`` mode, or None. A kernel marked ``modes: ["native"]``
+    takes native GEOMETRY arguments (the built-in ``st_*`` functions do): it is no level of a ``wkb`` session.
+    """
+    modes = l0_modes(fn)
+    if not modes or geometry in modes:
+        return None
+    if modes == ("native",):
+        return NATIVE_L0_ONLY_REASON
+    return f"the SQL kernel serves {' and '.join(modes)} mode only, and this session is in {geometry} mode"
+
+
 def native_jvm_skip(fn) -> Optional[str]:
     """Why the JVM level cannot serve ``fn`` in native mode, or None. A geometry input is BINARY or STRING only there; the
     result of an aggregate, a table function or a rule that reads an argument's SRID cannot be wrapped in SQL; and a raster
@@ -437,7 +458,7 @@ def select(
     """First available level in ``order(fn)`` (or the testing-only override). ``prefer`` puts one level first when
     ``fn`` has a row there; unlike ``override`` it is not forced, so an unavailable level falls back to the next.
     In ``geometry="native"`` mode a function with a geometry input skips the JVM level, which takes BINARY and STRING
-    only.
+    only; a SQL kernel (L0) marked for native mode only is no level of a ``wkb`` session.
     """
     if override is not None:
         if override == ("L3", "-") and engine_only(fn, "L3"):
@@ -465,6 +486,8 @@ def select(
         why = available(fn, level, caps)
         if why is None and level == "L1" and geometry == "native":
             why = native_jvm_skip(fn)
+        if why is None and level == "L0":
+            why = l0_mode_skip(fn, geometry)
         if why is None:
             on_engine = fn.levels[level].get("engine") and not engine_unavailable(
                 fn, level, caps

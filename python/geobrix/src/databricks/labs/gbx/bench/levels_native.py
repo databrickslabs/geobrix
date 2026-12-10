@@ -1,7 +1,7 @@
 """The `NK` set: the SQL kernel (L0) of five functions against their Python level (L3), in a `geometry="native"` session.
 
 `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` each have a SQL kernel that
-calls the product's built-in spatial functions (the manifest's L0 key, `modes: ["native"]`). None is a default level: the
+calls the product's built-in spatial functions (the manifest's L0 key; `modes: ["native"]` on the four that take a geometry, the cell box serves both modes). None is a default level: the
 manager's order names L3 for each until this set's medians say a kernel is at least as fast (`manager/levels.PREFERENCE`).
 
 Each function has two forms of the same SQL over the same input, differing only in the level the session forces: variant

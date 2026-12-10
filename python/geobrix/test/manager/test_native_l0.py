@@ -25,8 +25,12 @@ NAMES = (
     "gbx_st_makevalid",
     "gbx_h3_cell_bbox",
 )
-# the kernels that route the arguments they do not serve to the row's Python level
-ROUTING = NAMES[1:]
+# the kernels that need a native GEOMETRY (the built-ins take one): native mode only. `gbx_h3_cell_bbox` takes a cell id and
+# returns a struct of doubles, so its kernel serves both modes
+NATIVE_ONLY = NAMES[:4]
+BOTH_MODES = ("gbx_h3_cell_bbox",)
+# the kernels that route the arguments they do not serve to the row's Python level (every one now)
+ROUTING = NAMES
 
 
 def _caps(**kw):
@@ -43,9 +47,11 @@ def _caps(**kw):
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_each_function_has_a_native_only_sql_kernel_and_no_uc_sql_body(name):
+def test_each_function_has_a_sql_kernel_and_no_uc_sql_body(name):
     fn = MAN.functions[name]
-    assert levels.l0_modes(fn) == ("native",)
+    assert levels.l0_modes(fn) == (
+        ("wkb", "native") if name in BOTH_MODES else ("native",)
+    )
     # Unity Catalog is native already: the row's UC form is what it was (a stub, or the handler), never this body
     assert "sql" not in fn.levels.get("L4", {}), name
     assert sqlbody.l4_source(fn) is None
@@ -63,7 +69,7 @@ def test_no_native_kernel_is_a_default_level(name):
         assert got.level != "L0", (name, mode)
 
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", NATIVE_ONLY)
 def test_a_native_kernel_is_a_level_of_a_native_session_only(name):
     """`prefer="L0"` (not forced) takes the kernel in native mode and falls back, saying why, in wkb mode."""
     fn = MAN.functions[name]
@@ -81,6 +87,19 @@ def test_a_native_kernel_is_a_level_of_a_native_session_only(name):
         )
 
 
+def test_the_cell_box_kernel_is_a_level_of_both_modes_and_forceable_in_each():
+    """It takes a cell id and returns doubles: nothing in it needs a native GEOMETRY."""
+    fn = MAN.functions["gbx_h3_cell_bbox"]
+    for mode in ("wkb", "native"):
+        assert levels.l0_mode_skip(fn, mode) is None
+        assert levels.select(fn, _caps(), prefer="L0", geometry=mode).level == "L0"
+        assert (
+            levels.select(fn, _caps(), geometry=mode).level != "L0"
+        )  # never a default
+    # the same kernel text in both (no geometry parameter or result to retype)
+    assert sqlwrap.sql_kernel(fn) == sqlwrap.sql_kernel(fn, native=True)
+
+
 def test_a_kernel_without_modes_serves_both_modes():
     """The kernels of 0.6.0 (quadbin, BNG) name no mode: nothing about them changed."""
     for name in ("gbx_quadbin_distance", "gbx_bng_eastnorthasbng"):
@@ -93,7 +112,7 @@ def test_a_kernel_without_modes_serves_both_modes():
     assert levels.l0_modes(MAN.functions["gbx_bng_kring"]) == ()  # no kernel
 
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", NATIVE_ONLY)
 def test_a_forced_native_kernel_in_a_wkb_session_is_refused_with_the_reason(name):
     """A forced level that cannot serve is an error, not a silent fall back (the A/B must never time the wrong level)."""
     from databricks.labs.gbx import manager
@@ -113,10 +132,15 @@ def test_a_forced_native_kernel_in_a_wkb_session_is_refused_with_the_reason(name
         )
 
 
-def test_a_mode_change_registers_a_native_kernel_name_again():
-    """`gbx_h3_cell_bbox` takes no geometry and returns none, but its kernel exists in native mode only: a session that
-    changes mode must register it again, as it does the names the mode changes."""
+def test_a_mode_change_registers_a_native_only_kernel_name_again():
+    """A kernel that serves native mode only may belong to a function that takes and returns no geometry; a session that
+    changes mode must register such a name again, as it does the names the mode changes. (No row is like that today: the
+    row below is the cell box with its kernel marked native only.)"""
     from databricks.labs.gbx import manager
+
+    raw = copy.deepcopy(_load_raw())
+    _row(raw, "gbx_h3_cell_bbox")["levels"]["L0"]["modes"] = ["native"]
+    man = manifest.parse(raw)
 
     class Spark:
         pass
@@ -130,7 +154,7 @@ def test_a_mode_change_registers_a_native_kernel_name_again():
             "gbx_bng_kring": levels.Choice("L3", "c0", ()),
         },
     )
-    mode, names = manager._switch_mode(spark, "native", MAN, ["gbx_rst_width"])
+    mode, names = manager._switch_mode(spark, "native", man, ["gbx_rst_width"])
     assert mode == "native"
     assert "gbx_h3_cell_bbox" in names and "gbx_bng_kring" not in names
 
@@ -221,10 +245,17 @@ def test_a_routing_kernel_names_its_python_level_and_nulls_the_argument_it_does_
     assert jvm._priv(fn, "L3") == private
 
 
-def test_the_crs_kernel_calls_no_python():
-    fn = MAN.functions["gbx_st_crs"]
-    assert not sqlwrap.routes_to_l3(fn)
-    assert "gbx__l3" not in _kernel("gbx_st_crs")
+def test_the_crs_kernel_serves_the_epsg_range_and_routes_every_other_srid_to_python():
+    """SRID 0 or less is NULL and 1 to 32767 is `EPSG:<n>` in SQL (but for the ESRI-only codes of that range); a code above
+    the range is `ESRI:<n>` or `EPSG:<n>` by the PROJ database at run time, in the Python level.
+    """
+    text = _kernel("gbx_st_crs")
+    assert "st_srid(geom) <= 0 THEN NULL" in text
+    assert "concat('EPSG:', st_srid(geom))" in text
+    assert "gbx__l3_st_crs(IF(" in text
+    assert "ESRI" not in text.replace(
+        "gbx__srid_is_epsg", ""
+    ), "no ESRI label is spelled in SQL"
 
 
 def test_the_built_ins_each_kernel_calls():
@@ -264,27 +295,34 @@ def test_transformcrs_sends_a_geometry_with_z_or_m_a_source_crs_or_no_srid_to_py
         assert text.count(cond) >= 2, cond
 
 
-def test_the_esri_only_codes_the_kernels_spell_cover_the_proj_database_and_name_no_epsg_code():
-    """`gbx__srid_is_esri` is a pattern over the digits of the ESRI codes that are no EPSG code: the union of PROJ 9.5 (host venv)
-    and PROJ 9.9 (the container), because a newer PROJ adds ESRI codes and the runtimes carry different ones. This environment's
-    PROJ must have no ESRI-only code the pattern misses (`gbx_st_crs` would write `EPSG:<n>` where Python writes `ESRI:<n>`),
-    and the pattern must list no EPSG code (that would write `ESRI:` for a real EPSG CRS). A PROJ that adds codes fails the
-    first half: regenerate the pattern as the union."""
+def test_the_epsg_range_pattern_has_every_epsg_code_of_the_range_and_no_esri_only_code():
+    """`gbx__srid_is_epsg` is a pattern over the digits of 1 to 32767 less the ESRI-only codes PROJ lists in that range (34
+    of them: ESRI has codes as low as 2181). This environment's PROJ must agree: every EPSG code of the range matches, no
+    ESRI-only code of it does. Nothing above the range matches (the Python level labels those). Newer PROJ versions add
+    ESRI codes from 37000 up, which the range never reaches."""
     helper = next(
         h
         for h in MAN.functions["gbx_st_crs"].levels["L0"]["sql_helpers"]
-        if h["name"] == "gbx__srid_is_esri"
+        if h["name"] == "gbx__srid_is_epsg"
     )
     pattern = re.fullmatch(r"CAST\(n AS STRING\) RLIKE '(.*)'", helper["sql"]).group(1)
     rx = re.compile(pattern)
     esri = {int(c) for c in gcrs._esri_codes()}
     epsg = {int(c) for c in gcrs._epsg_codes()}
-    missed = [n for n in sorted(esri - epsg) if not rx.match(str(n))]
-    wrong = [n for n in sorted(epsg) if rx.match(str(n))]
-    assert not missed, ("ESRI-only codes the pattern misses", missed[:10])
-    assert not wrong, ("EPSG codes the pattern lists", wrong[:10])
-    # nothing outside the registry shape: no 7-digit code, no code that starts with 0
-    assert not rx.match("0") and not rx.match("1000000") and not rx.match("054008")
+    in_range = range(1, 32768)
+    missed = [
+        n for n in in_range if n in epsg and n not in esri and not rx.match(str(n))
+    ]
+    wrong = [n for n in in_range if n in esri and n not in epsg and rx.match(str(n))]
+    assert not missed, ("EPSG codes the pattern misses", missed[:10])
+    assert not wrong, ("ESRI-only codes the pattern lists", wrong[:10])
+    assert len([n for n in in_range if n in esri and n not in epsg]) >= 34
+    assert not any(
+        rx.match(str(n)) for n in (0, 32768, 37000, 54008, 102100, 900913, 1000000)
+    )
+    assert not rx.match(
+        "04326"
+    )  # a leading zero is no SRID (the kernel casts the digits first)
 
 
 def test_the_helpers_two_functions_share_are_spelled_the_same():
@@ -294,7 +332,7 @@ def test_the_helpers_two_functions_share_are_spelled_the_same():
         for h in MAN.functions[name].levels["L0"].get("sql_helpers", ()):
             seen.setdefault(h["name"], []).append((name, h["sql"]))
     shared = {k: v for k, v in seen.items() if len(v) > 1}
-    assert set(shared) == {"gbx__srid_is_esri", "gbx__crs_epsg", "gbx__wkb_class"}
+    assert set(shared) == {"gbx__srid_is_epsg", "gbx__crs_epsg", "gbx__wkb_class"}
     # the cell box spells its four reads of the geometry out: a helper read four times would bind it in a lambda, which
     # Photon and the optimizer's constant folding both pass over, and common subexpression elimination serves the copies
     assert "sql_helpers" not in MAN.functions["gbx_h3_cell_bbox"].levels["L0"]

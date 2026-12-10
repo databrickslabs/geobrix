@@ -292,7 +292,6 @@ def partition_cases(fn, cases, arguments, keep_forms: bool = True):
 NATIVE_KERNEL_WORKSPACE_ONLY: Dict[str, str] = {
     "gbx_st_transformcrs": "its kernel calls st_transform and st_hasz, which OSS Spark 4.2 lacks",
     "gbx_st_makevalid": "its kernel calls st_makevalid, which OSS Spark 4.2 lacks",
-    "gbx_h3_cell_bbox": "its kernel calls h3_boundaryaswkb, h3_centeraswkb, st_envelope and st_xmin, which OSS Spark 4.2 lacks",
 }
 # The built-ins OSS Spark 4.2 has among the ones a kernel calls (the rest are judged on a workspace).
 LOCAL_BUILT_INS = frozenset(

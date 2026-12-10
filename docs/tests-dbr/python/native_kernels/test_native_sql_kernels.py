@@ -44,8 +44,8 @@ def _need(spark, *built_ins):
             raise
 
 
-def _force(spark, name, level):
-    manager.register(spark, only=[name], geometry="native", _levels={name: (level, "-")})
+def _force(spark, name, level, geometry="native"):
+    manager.register(spark, only=[name], geometry=geometry, _levels={name: (level, "-")})
 
 
 def _geom(g, srid=4326):
@@ -215,6 +215,17 @@ def test_cell_bbox_kernel_has_the_bounds_python_has(spark, name, args):
     assert max(abs(a - b) for a, b in zip(kernel, py)) <= CELL_BOUNDS, (kernel, py)
 
 
+def test_cell_bbox_kernel_also_serves_a_wkb_session(spark):
+    """The cell box takes a cell id and returns doubles: its kernel is a level of a `wkb` session too."""
+    _need(spark, "h3_centeraswkb", "h3_boundaryaswkb", "st_envelope", "st_xmin", "st_ymin", "st_xmax", "st_ymax")
+    out = {}
+    for level in ("L3", "L0"):
+        _force(spark, "gbx_h3_cell_bbox", level, geometry="wkb")
+        out[level] = _one(spark, f"SELECT gbx_h3_cell_bbox({CELLS['resolution 8']}, 4326, 'spatial_envelope')")
+    manager.register(spark, only=["gbx_h3_cell_bbox"], geometry="native")
+    assert max(abs(a - b) for a, b in zip(out["L0"], out["L3"])) <= CELL_BOUNDS, out
+
+
 def test_cell_bbox_across_the_antimeridian(spark):
     """A cell that straddles longitude 180: the Python level takes the min and max of its vertices (a box as wide as the
     world); if the built-in splits the polygon the bounds differ and the kernel must send such cells to Python."""
@@ -261,6 +272,8 @@ def test_crs_kernel_names_the_authority_python_names_for_every_sampled_srid(spar
         out[level] = {r["n"]: r["c"] for r in spark.sql("SELECT n, gbx_st_crs(g) AS c FROM gbx_crs_samples").collect()}
     differ = {n: (out["L0"][n], out["L3"][n]) for n in accepted if out["L0"][n] != out["L3"][n]}
     assert not differ, differ
+    # the kernel labels 1 to 32767 itself (but for the ESRI-only codes in it) and leaves the rest to Python: both sides of 32767
+    assert any(n <= 32767 for n in accepted) and any(n > 32767 for n in accepted)
 
 
 @pytest.mark.parametrize("crs", ["'EPSG:3857'", "27700", "'epsg:32633'", "'ESRI:54008'", "NULL"])

@@ -404,17 +404,132 @@ def test_a_native_session_registers_no_kernel_unless_one_is_forced(native_spark)
     assert forced["gbx_st_crs"].level == "L0"
 
 
-def test_a_mode_change_takes_a_forced_kernel_back_to_the_default_level(stand_ins):
-    """The kernel exists in native mode only: a session that goes back to wkb mode has the Python level under the name."""
+def test_the_cell_box_kernel_serves_a_wkb_session_too(stand_ins):
+    """It takes a cell id and returns doubles: it is a level of a `wkb` session as of a native one, forced the same way."""
     spark = stand_ins
-    _force(spark, "gbx_h3_cell_bbox", "L0")
-    assert _api.chosen(spark)["gbx_h3_cell_bbox"][0] == "L0"
-    manager.register(spark, only=["gbx_rst_width"], geometry="wkb")
-    assert _api.chosen(spark)["gbx_h3_cell_bbox"][0] == "L3"
-    row = spark.sql(f"SELECT gbx_h3_cell_bbox({H3}) AS b").collect()[0]["b"]
-    assert row["xmin"] == pytest.approx(
-        -122.41827103692466
-    )  # the cell centre: Python, not the stand-in's marker
+    manager.register(
+        spark,
+        only=["gbx_h3_cell_bbox"],
+        geometry="wkb",
+        _levels={"gbx_h3_cell_bbox": ("L0", "-")},
+    )
+    try:
+        assert _api.chosen(spark)["gbx_h3_cell_bbox"][0] == "L0"
+        assert _value(spark, f"SELECT gbx_h3_cell_bbox({H3})") == (
+            0.0,
+            1.0,
+            2.0,
+            3.0,
+        )  # the stand-ins' marker
+        assert _value(
+            spark, f"SELECT gbx_h3_cell_bbox({H3}, 4326, 'spatial_envelope')"
+        ) == (4269.0, 4270.0, 4271.0, 4272.0)
+        py = _value(
+            spark, f"SELECT gbx_h3_cell_bbox({H3}, 3857)"
+        )  # another CRS: the Python level, in this mode too
+        assert py[0] == pytest.approx(-13627539.595623404, abs=1e-3)
+    finally:
+        manager.register(spark, only=["gbx_h3_cell_bbox"], geometry="wkb")
+
+
+def test_the_cell_box_kernel_serves_every_argument_the_python_function_takes(stand_ins):
+    """Per parameter of `gbx_h3_cell_bbox`: srid (4326 or NULL, else Python), mode (centroids, NULL or '' the centre; any other
+    string the boundary, as Python reads it), kring_pad (0 or NULL, else Python), out_crs (NULL, else Python). The tests above
+    pin each; this one pins that no combination is left to chance: the rows of the product of the four, kernel against the
+    rule, and a row the kernel does not serve equals the Python level's."""
+    spark = stand_ins
+    _force(spark, "gbx_h3_cell_bbox", "L3")
+    for srid in ("NULL", "4326", "3857"):
+        for mode in ("NULL", "''", "'centroids'", "'spatial_envelope'", "'x'"):
+            for pad in ("NULL", "0", "1"):
+                for out in ("NULL", "'EPSG:4326'"):
+                    sql = f"SELECT gbx_h3_cell_bbox({H3}, {srid}, {mode}, {pad}, {out})"
+                    _force(spark, "gbx_h3_cell_bbox", "L3")
+                    py = _value(spark, sql)
+                    _force(spark, "gbx_h3_cell_bbox", "L0")
+                    kernel = _value(spark, sql)
+                    served = (
+                        srid in ("NULL", "4326")
+                        and pad in ("NULL", "0")
+                        and out == "NULL"
+                    )
+                    if served:
+                        centre = mode in ("NULL", "''", "'centroids'")
+                        want = (
+                            (0.0, 1.0, 2.0, 3.0)
+                            if centre
+                            else (4269.0, 4270.0, 4271.0, 4272.0)
+                        )
+                        assert kernel == want, (sql, kernel)
+                    else:
+                        assert kernel == py != ERR, (sql, kernel, py)
+
+
+# ---------------------------------------------------------------------------------- crs: the EPSG range, in SQL
+
+
+def _crs_by_level(spark, srids):
+    """``{srid: (kernel, python)}`` of `gbx_st_crs` over a view of one point per SRID the native type knows (an SRID in a view,
+    not in a constant, is how a real column reaches the function; a constant geometry is read on the driver).
+    """
+    known = []
+    for n in srids:
+        try:
+            spark.sql(f"SELECT st_srid({_native(POINT, n)})").collect()
+            known.append(n)
+        except (
+            Exception
+        ):  # noqa: BLE001 - a code the type does not accept cannot be a value
+            continue
+    if not known:
+        return {}
+    rows = " UNION ALL ".join(
+        f"SELECT {n} AS n, {_native(POINT, n)} AS g" for n in known
+    )
+    spark.sql(f"CREATE OR REPLACE TEMPORARY VIEW crs_by_level AS {rows}")
+    out = {}
+    for level in ("L3", "L0"):
+        _force(spark, "gbx_st_crs", level)
+        out[level] = {
+            r["n"]: r["c"]
+            for r in spark.sql(
+                "SELECT n, gbx_st_crs(g) AS c FROM crs_by_level"
+            ).collect()
+        }
+    return {n: (out["L0"][n], out["L3"][n]) for n in known}
+
+
+def test_the_crs_kernel_labels_the_epsg_range_in_sql_up_to_its_last_code(native_spark):
+    got = _crs_by_level(native_spark, [1024, 4326, 32766, 32767])
+    assert 4326 in got
+    for n, (kernel, py) in got.items():
+        assert kernel == py, (n, kernel, py)
+    assert got[4326][0] == "EPSG:4326"
+
+
+def test_the_crs_kernel_gives_python_s_label_for_an_esri_code_inside_the_range_and_for_every_code_above_it(
+    native_spark,
+):
+    """The boundary: 32767 is the last code the SQL serves; 32768 and above is the Python level's, and so is an ESRI-only code
+    inside the range (ESRI has 34 below 32768, from 2181). A code above the range the native type accepts: `ESRI:54008`,
+    `ESRI:102100`, `ESRI:37001`, and `EPSG:900913`, the one EPSG code above it."""
+    want = {
+        2181: "ESRI:2181",
+        4305: "ESRI:4305",
+        32060: "ESRI:32060",
+        37001: "ESRI:37001",
+        54008: "ESRI:54008",
+        102100: "ESRI:102100",
+        900913: "EPSG:900913",
+    }
+    got = _crs_by_level(native_spark, [*want, 32767, 32768])
+    assert {n for n in want} & set(
+        got
+    ), "the native type accepts none of the codes: the test says nothing"
+    for n, (kernel, py) in got.items():
+        assert kernel == py, (n, kernel, py)
+        if n in want:
+            assert kernel == want[n], n
 
 
 def test_a_forced_kernel_that_cannot_be_created_says_why(native_spark):

@@ -477,6 +477,149 @@ def ewkb_array(wkb, srid):
     )
 
 
+def split_ewkb(wkb: bytes):
+    """``(srid, wkb)`` of one EWKB (or WKB): the SRID its header carries (0 when it has none) and the geometry as WKB with
+    no SRID in it, the form a native value holds. The inverse of :func:`ewkb_from_wkb`: the SRID flag and the 4-byte SRID
+    leave the header (read in the byte order of the first byte) and an extended Z flag becomes the ISO type word (1001 for
+    a point), so a point, line or polygon is not parsed. A multi-geometry or collection with Z, an M geometry that carries
+    an SRID, and bytes too short or with a bad byte-order byte take the parsing route (shapely): the rare case.
+    """
+    wkb = bytes(wkb)
+    if len(wkb) < 5 or wkb[0] > 1:
+        return _split_by_parsing(wkb)
+    order = "little" if wkb[0] else "big"
+    word = int.from_bytes(wkb[1:5], order)
+    flagged = bool(word & _SRID_FLAG)
+    low = word & 0x1FFFFFFF
+    z, m = bool(word & _Z_FLAG), bool(word & _M_FLAG)
+    if (flagged and len(wkb) < 9) or (flagged and (m or low >= 1000)):
+        return _split_by_parsing(wkb)
+    if m or low >= 1000 or not (flagged or z):
+        return 0, wkb  # M without an SRID, or ISO, or plain 2D: nothing to change
+    if z and not 1 <= low <= _ISO_MAX_SIMPLE:
+        return _split_by_parsing(
+            wkb
+        )  # a multi-geometry or collection with Z: members carry their own type words
+    srid = int.from_bytes(wkb[5:9], order) if flagged else 0
+    new = low + 1000 if z else low
+    return srid, wkb[:1] + new.to_bytes(4, order) + wkb[9 if flagged else 5 :]
+
+
+def _split_by_parsing(wkb: bytes):
+    g = from_wkb(wkb)
+    flavor = "iso"
+    out = shapely.to_wkb(
+        set_srid(g, 0), flavor=flavor, output_dimension=3 if g.has_z else 2
+    )
+    return int(shapely.get_srid(g)), out
+
+
+def split_ewkb_array(arr):
+    """``(srid, wkb, flagged)`` of a binary array of EWKB / WKB: the batch form of :func:`split_ewkb`, equal to it row by
+    row. ``srid`` is an ``int64`` numpy array (0 where the header has none and for a NULL row), ``wkb`` a ``pyarrow``
+    binary array (NULL where ``arr`` is NULL) holding each geometry with no SRID in its header, and ``flagged`` a boolean
+    numpy array: the rows that carried an SRID.
+
+    The type words of all rows are read and rewritten as numpy arrays over the array's buffers, and every row is copied to
+    its place in the output by one gather: no geometry is parsed and there is no Python loop over the rows. The rows
+    :func:`split_ewkb` sends to the parsing route are built by it one by one.
+    """
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if isinstance(arr, pa.ChunkedArray):
+        arr = arr.combine_chunks()
+    if not pa.types.is_binary(arr.type):
+        arr = arr.cast(pa.binary())
+    n = len(arr)
+    if n == 0:
+        return np.zeros(0, "int64"), pa.array([], pa.binary()), np.zeros(0, bool)
+    valid = pc.is_valid(arr).to_numpy(zero_copy_only=False)
+    bufs = arr.buffers()
+    offs = np.frombuffer(bufs[1], dtype=np.int32)[arr.offset : arr.offset + n + 1].astype("int64")  # fmt: skip
+    data = np.frombuffer(bufs[2], dtype=np.uint8) if bufs[2] is not None else np.zeros(0, np.uint8)  # fmt: skip
+    starts, lens = offs[:-1], offs[1:] - offs[:-1]
+    has_head = valid & (lens >= 5)
+    first = np.where(has_head, starts, 0)
+    bo = data[first] if len(data) else np.zeros(n, np.uint8)
+    little = bo == 1
+    b = [data[first + k].astype("int64") if len(data) else np.zeros(n, "int64") for k in range(1, 5)]  # fmt: skip
+    word = np.where(
+        little,
+        b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24,
+        b[3] | b[2] << 8 | b[1] << 16 | b[0] << 24,
+    )
+    low = word & 0x1FFFFFFF
+    flag = (word & _SRID_FLAG) != 0
+    z, m = (word & _Z_FLAG) != 0, (word & _M_FLAG) != 0
+    head_ok = has_head & (bo <= 1)
+    plain_word = ~m & (
+        low < 1000
+    )  # an extended type word: the only one a Z or SRID flag can be rewritten in
+    not_simple = (low < 1) | (low > _ISO_MAX_SIMPLE)
+    slow = valid & (
+        ~head_ok
+        | (flag & (lens < 9))
+        | (flag & ~plain_word)
+        | (z & plain_word & not_simple)
+    )
+    fast = valid & ~slow
+    flagged = fast & flag
+    rewrite = fast & plain_word & (flag | z)
+    new_word = np.where(z, low + 1000, low)
+    srid = np.zeros(n, "int64")
+    fl = np.flatnonzero(flagged)
+    if len(fl):
+        sb = [data[starts[fl] + 5 + k].astype("int64") for k in range(4)]
+        srid[fl] = np.where(
+            little[fl],
+            sb[0] | sb[1] << 8 | sb[2] << 16 | sb[3] << 24,
+            sb[3] | sb[2] << 8 | sb[1] << 16 | sb[0] << 24,
+        )
+    slow_out = {}
+    for i in np.flatnonzero(slow):
+        s, wkb = split_ewkb(arr[int(i)].as_py())
+        slow_out[int(i)] = wkb
+        srid[i] = s
+    flagged = flagged | np.isin(np.arange(n), list(slow_out)) & (srid != 0)
+    out_lens = np.where(rewrite, lens - np.where(flag, 4, 0), lens)
+    for i, wkb in slow_out.items():
+        out_lens[i] = len(wkb)
+    out_lens = np.where(valid, out_lens, 0)
+    out_offs = np.concatenate(([0], np.cumsum(out_lens)))
+    out = np.zeros(int(out_offs[-1]), np.uint8)
+
+    def gather(
+        dst, src, length
+    ):  # out[dst : dst+length] = data[src : src+length], for each row at once
+        total = int(length.sum())
+        if not total:
+            return
+        within = np.arange(total) - np.repeat(np.cumsum(length) - length, length)
+        out[np.repeat(dst, length) + within] = data[np.repeat(src, length) + within]
+
+    keep = np.flatnonzero(fast & ~rewrite)
+    gather(out_offs[keep], starts[keep], lens[keep])
+    rw = np.flatnonzero(rewrite)
+    if len(rw):
+        o = out_offs[rw]
+        out[o] = bo[rw]
+        for k in range(4):
+            out[o + 1 + k] = (np.where(little[rw], new_word[rw] >> (8 * k), new_word[rw] >> (8 * (3 - k))) & 0xFF)  # fmt: skip
+        skip = np.where(flag[rw], 9, 5)
+        gather(o + 5, starts[rw] + skip, lens[rw] - skip)
+    for i, wkb in slow_out.items():
+        out[out_offs[i] : out_offs[i + 1]] = np.frombuffer(wkb, dtype=np.uint8)
+    mask = pa.array(valid)
+    wkb_out = pa.Array.from_buffers(
+        pa.binary(),
+        n,
+        [mask.buffers()[1], pa.py_buffer(out_offs.astype(np.int32)), pa.py_buffer(out)],
+    )
+    return srid, wkb_out, flagged
+
+
 def native_struct_ewkb(arr):
     """The EWKB of every row of a native struct array (see :func:`ewkb_array`): the ``wkb`` and ``srid`` child arrays."""
     wkb, srid = _native_children(arr)
@@ -530,6 +673,26 @@ def geom_to_wkb(x: Any) -> Optional[bytes]:
     if geom is None:
         return None
     return shapely.to_wkb(geom)
+
+
+def write_ewkb(
+    g: BaseGeometry,
+    srid: Optional[int] = None,
+    *,
+    include_srid: bool = True,
+    output_dimension: int = 3,
+) -> bytes:
+    """The one writer of a kernel's geometry result: ``g`` as EWKB, with ``srid`` stamped on it first when one is given
+    and positive. ``include_srid=False`` writes plain WKB (the grid cells, which carry no SRID in ``wkb`` mode: a native
+    session adds the SRID the manifest's ``geometry_srid`` rule declares, see ``_native_out``). The copies of this
+    helper that each module kept (``_finish``) and the bespoke ``to_wkb`` calls all come here, so what a kernel writes is
+    decided in one place.
+    """
+    if srid:
+        g = set_srid(g, srid)
+    return shapely.to_wkb(
+        g, include_srid=include_srid, output_dimension=output_dimension
+    )
 
 
 def jvm_rect(x0: float, y0: float, x1: float, y1: float) -> BaseGeometry:

@@ -8,20 +8,13 @@ docs/docs/api/antimeridian.mdx.
 from typing import Optional
 
 import numpy as np
-from shapely import get_parts, get_srid, set_srid, to_wkb
+from shapely import get_parts, get_srid
 from shapely.geometry import GeometryCollection
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import split as _shapely_split
 from shapely.ops import transform
 
-from ._geom import parse_geom
-
-
-def _finish(g, srid: int) -> bytes:
-    """Re-stamp the original SRID and emit EWKB (SRID preserved, no reprojection)."""
-    if srid:
-        g = set_srid(g, srid)
-    return to_wkb(g, include_srid=True)
+from databricks.labs.gbx._geom import parse_geom, write_ewkb
 
 
 def st_shiftlongitude(geom) -> Optional[bytes]:
@@ -36,7 +29,7 @@ def st_shiftlongitude(geom) -> Optional[bytes]:
         x = np.where(x < 0.0, x + 360.0, x)
         return (x, y) if z is None else (x, y, z)
 
-    return _finish(transform(_shift, g), srid)
+    return write_ewkb(transform(_shift, g), srid)
 
 
 def _udf_st_shiftlongitude(geom) -> Optional[bytes]:
@@ -71,7 +64,7 @@ def st_wrapx(geom, wrap_x_origin, wrap_direction) -> Optional[bytes]:
             x = np.where(x <= origin, x + move, x)
         return (x, y) if z is None else (x, y, z)
 
-    return _finish(transform(_wrap, g), srid)
+    return write_ewkb(transform(_wrap, g), srid)
 
 
 def _udf_st_wrapx(geom, wrap_x_origin, wrap_direction) -> Optional[bytes]:
@@ -96,7 +89,7 @@ def st_split(input_geom, blade_geom) -> Optional[bytes]:
     pieces: list[BaseGeometry] = []
     for part in parts:
         pieces.extend(get_parts(_shapely_split(part, blade)))
-    return _finish(GeometryCollection(pieces), srid)
+    return write_ewkb(GeometryCollection(pieces), srid)
 
 
 def _udf_st_split(input_geom, blade_geom) -> Optional[bytes]:

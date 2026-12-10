@@ -17,22 +17,13 @@ from shapely import (
     orient_polygons,
     remove_repeated_points,
     set_precision,
-    set_srid,
     simplify,
     snap,
-    to_wkb,
     union_all,
 )
 from shapely.geometry import Polygon
 
-from ._geom import parse_geom
-
-
-def _finish(g, srid: int) -> bytes:
-    """Re-stamp original SRID and emit EWKB (SRID preserved, no reprojection)."""
-    if srid:
-        g = set_srid(g, srid)
-    return to_wkb(g, include_srid=True)
+from databricks.labs.gbx._geom import parse_geom, write_ewkb
 
 
 def _size(fn: str, name: str, value) -> float:
@@ -91,7 +82,7 @@ def st_simplifypreservetopology(geom, tolerance) -> Optional[bytes]:
     )
     if not out.is_valid:
         out = _repair_simplified(out)
-    return _finish(out, srid)
+    return write_ewkb(out, srid)
 
 
 def st_removerepeatedpoints(geom, tolerance=0.0) -> Optional[bytes]:
@@ -100,7 +91,7 @@ def st_removerepeatedpoints(geom, tolerance=0.0) -> Optional[bytes]:
     if g is None:
         return None
     srid = get_srid(g)
-    return _finish(
+    return write_ewkb(
         remove_repeated_points(
             g, _size("removerepeatedpoints", "tolerance", tolerance)
         ),
@@ -117,7 +108,7 @@ def st_reduceprecision(geom, grid_size) -> Optional[bytes]:
     if g is None:
         return None
     srid = get_srid(g)
-    return _finish(
+    return write_ewkb(
         set_precision(
             g, _size("reduceprecision", "grid_size", grid_size), mode="valid_output"
         ),
@@ -131,7 +122,7 @@ def st_node(geom) -> Optional[bytes]:
     if g is None:
         return None
     srid = get_srid(g)
-    return _finish(node(g), srid)
+    return write_ewkb(node(g), srid)
 
 
 def st_snap(geom, reference, tolerance) -> Optional[bytes]:
@@ -141,7 +132,7 @@ def st_snap(geom, reference, tolerance) -> Optional[bytes]:
     if g is None or ref is None:
         return None
     srid = get_srid(g)
-    return _finish(snap(g, ref, _size("snap", "tolerance", tolerance)), srid)
+    return write_ewkb(snap(g, ref, _size("snap", "tolerance", tolerance)), srid)
 
 
 def _udf_st_simplifypreservetopology(geom, tolerance) -> Optional[bytes]:

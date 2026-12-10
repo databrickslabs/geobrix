@@ -269,3 +269,128 @@ def test_native_struct_ewkb_reads_the_child_arrays():
     )
     got = native_struct_ewkb(arr).to_pylist()
     assert got == [_expected_ewkb(Point(1, 2), 4326), None, to_wkb(Point(3, 4))]
+
+
+# --- EWKB -> native: the SRID leaves the header, the geometry is not parsed -------------------------------------
+# `split_ewkb` (one value) and `split_ewkb_array` (an Arrow array) are the inverse of `ewkb_from_wkb` / `ewkb_array`: the
+# output side of the native mode strips the header with them. A byte-exact round trip EWKB -> (srid, wkb) -> EWKB.
+_NO_NESTED_Z = [n for n in _ewkb_sample() if n not in ("multipoint z", "collection z")]
+
+
+@pytest.mark.parametrize("srid", [4326, 3857, 27700])
+@pytest.mark.parametrize("name", list(_ewkb_sample()))
+def test_split_ewkb_round_trips_byte_for_byte(name, srid):
+    from databricks.labs.gbx._geom import ewkb_from_wkb, split_ewkb
+
+    g = _ewkb_sample()[name]
+    ewkb = _expected_ewkb(g, srid)
+    got_srid, wkb = split_ewkb(ewkb)
+    assert got_srid == srid
+    assert ewkb_from_wkb(wkb, got_srid) == ewkb
+    # the geometry is the same one, with no SRID in the header (and ISO type words for Z)
+    back = shapely.from_wkb(wkb)
+    assert (
+        shapely.get_srid(back) == 0 and shapely.equals_exact(back, g, 0) or g.is_empty
+    )
+
+
+@pytest.mark.parametrize("name", _NO_NESTED_Z)
+def test_split_ewkb_reads_a_big_endian_header(name):
+    from databricks.labs.gbx._geom import ewkb_from_wkb, split_ewkb
+
+    g = _ewkb_sample()[name]
+    ewkb = to_wkb(set_srid(g, 3857), include_srid=True, byte_order=0)
+    srid, wkb = split_ewkb(ewkb)
+    assert srid == 3857 and wkb[0] == 0  # the byte order is kept
+    assert ewkb_from_wkb(wkb, srid) == ewkb
+
+
+def test_split_ewkb_without_an_srid_gives_zero_and_the_iso_word_for_z():
+    from databricks.labs.gbx._geom import split_ewkb
+
+    plain = to_wkb(Point(1, 2))
+    assert split_ewkb(plain) == (0, plain)
+    extended_z = to_wkb(Point(1, 2, 3), flavor="extended")  # 0x80000001
+    assert split_ewkb(extended_z) == (0, to_wkb(Point(1, 2, 3), flavor="iso"))  # 1001
+
+
+def test_split_ewkb_array_equals_the_single_form_row_by_row():
+    pa = pytest.importorskip("pyarrow")
+    from databricks.labs.gbx._geom import split_ewkb, split_ewkb_array
+
+    rows = []
+    for byte_order in (1, 0):
+        for g in _ewkb_sample().values():
+            for srid in (4326, 0, 27700):
+                rows.append(
+                    to_wkb(set_srid(g, srid), include_srid=True, byte_order=byte_order)
+                )
+    rows.insert(5, None)
+    rows.append(None)
+    srid, wkb, flagged = split_ewkb_array(pa.array(rows, pa.binary()))
+    assert len(srid) == len(wkb) == len(flagged) == len(rows)
+    for i, row in enumerate(rows):
+        if row is None:
+            assert wkb[i].as_py() is None and srid[i] == 0 and not flagged[i]
+            continue
+        want_srid, want_wkb = split_ewkb(row)
+        assert (int(srid[i]), wkb[i].as_py()) == (want_srid, want_wkb), i
+        assert bool(flagged[i]) == (want_srid != 0)
+
+
+def test_split_ewkb_array_of_a_slice_large_binary_nothing_and_all_null():
+    pa = pytest.importorskip("pyarrow")
+    from databricks.labs.gbx._geom import split_ewkb_array
+
+    rows = [_expected_ewkb(Point(i, i), 4326) for i in range(6)]
+    whole = split_ewkb_array(pa.array(rows, pa.binary()))[1].to_pylist()
+    part = split_ewkb_array(pa.array(rows, pa.binary()).slice(2, 3))[1].to_pylist()
+    assert part == whole[2:5]
+    assert split_ewkb_array(pa.array(rows, pa.large_binary()))[1].to_pylist() == whole
+    srid, wkb, fl = split_ewkb_array(pa.array([], pa.binary()))
+    assert len(srid) == len(wkb) == len(fl) == 0
+    srid, wkb, fl = split_ewkb_array(pa.array([None, None], pa.binary()))
+    assert wkb.to_pylist() == [None, None] and not srid.any() and not fl.any()
+
+
+def test_split_ewkb_array_splits_without_parsing(monkeypatch):
+    pa = pytest.importorskip("pyarrow")
+    from databricks.labs.gbx import _geom
+
+    def refuse(*a, **k):
+        raise AssertionError("the geometry was parsed")
+
+    monkeypatch.setattr(_geom, "from_wkb", refuse)
+    names = [
+        "point",
+        "line",
+        "polygon with a hole",
+        "multipolygon",
+        "collection",
+        "empty polygon",
+        "point z",
+        "polygon z",
+    ]
+    rows = [_expected_ewkb(_ewkb_sample()[n], 4326) for n in names]
+    srid, wkb, _ = _geom.split_ewkb_array(pa.array(rows, pa.binary()))
+    assert set(srid.tolist()) == {4326} and len(wkb) == len(names)
+    # (a multi-geometry with Z has members with their own type words: it is the parsing route, and the only one)
+    assert _geom.split_ewkb(rows[0])[0] == 4326
+
+
+# --- the one writer of a kernel's geometry result ---------------------------------------------------------------------
+def test_write_ewkb_is_what_every_kernel_wrote_before_it_was_one_writer():
+    from databricks.labs.gbx._geom import write_ewkb
+
+    for g in _ewkb_sample().values():
+        # the four `_finish` copies: the SRID stamped when given, EWKB
+        assert write_ewkb(g, 4326) == to_wkb(set_srid(g, 4326), include_srid=True)
+        assert write_ewkb(g) == to_wkb(g, include_srid=True) == to_wkb(g)
+        assert write_ewkb(g, 0) == to_wkb(g)
+        # the grid cells: plain WKB, never an SRID, even for a geometry that carries one
+        assert write_ewkb(set_srid(g, 27700), include_srid=False) == to_wkb(g)
+        # the CRS functions: the dimension spelled out
+        dim = 3 if g.has_z else 2
+        assert write_ewkb(set_srid(g, 3857), output_dimension=dim) == to_wkb(
+            set_srid(g, 3857), include_srid=True, output_dimension=dim
+        )

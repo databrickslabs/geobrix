@@ -15,24 +15,15 @@ from shapely import (
     coverage_is_valid,
     coverage_simplify,
     get_srid,
-    set_srid,
-    to_wkb,
     union_all,
 )
 
-from ._geom import parse_geom
+from databricks.labs.gbx._geom import parse_geom, write_ewkb
 
 _PARSE_ERR = (
     "coverage: every geometry must parse to a polygon "
     "(a coverage cannot contain null, empty, or unparseable members)"
 )
-
-
-def _finish(g, srid: int) -> bytes:
-    """Re-stamp original SRID and emit EWKB (SRID preserved, no reprojection)."""
-    if srid:
-        g = set_srid(g, srid)
-    return to_wkb(g, include_srid=True)
 
 
 def _parse_group(geoms: Iterable) -> Tuple[List, int]:
@@ -76,7 +67,7 @@ def coverage_invalid_edges_agg(
     edges = coverage_invalid_edges(parsed, gap_width=float(gap_width))
     non_empty = [e for e in edges if e is not None and not e.is_empty]
     merged = union_all(non_empty) if non_empty else MultiLineString([])
-    return _finish(merged, srid)
+    return write_ewkb(merged, srid)
 
 
 def coverage_simplify_pdf(pdf, geom_col, tolerance, simplify_boundary, out_col):
@@ -96,5 +87,5 @@ def coverage_simplify_pdf(pdf, geom_col, tolerance, simplify_boundary, out_col):
         geoms, float(tolerance), simplify_boundary=bool(simplify_boundary)
     )
     out = pdf.copy()
-    out[out_col] = [_finish(g, srid) for g in simp]
+    out[out_col] = [write_ewkb(g, srid) for g in simp]
     return out

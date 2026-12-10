@@ -37,6 +37,8 @@ import shapely
 from shapely import clip_by_rect  # module attribute on purpose: tests patch it
 from shapely.geometry.base import BaseGeometry
 
+from databricks.labs.gbx._geom import write_ewkb
+
 MIN_VERTICES = 5
 DEFAULT_MAX_VERTICES = 256
 MAX_DEPTH = 50
@@ -945,4 +947,4 @@ def part_blobs(geom: BaseGeometry, max_vertices=DEFAULT_MAX_VERTICES, grid_size=
     The one place the session function and the Unity Catalog form encode their rows.
     """
     for i, part in enumerate(subdivide(geom, max_vertices, grid_size), start=1):
-        yield i, shapely.to_wkb(part, include_srid=True)
+        yield i, write_ewkb(part)

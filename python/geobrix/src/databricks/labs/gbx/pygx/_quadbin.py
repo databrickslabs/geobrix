@@ -18,11 +18,11 @@ import math
 import numpy as np
 import quadbin
 from shapely import from_wkb as _shp_from_wkb
-from shapely import set_srid, to_wkb, union_all
+from shapely import union_all
 from shapely.geometry import Point, box
 
 from . import _dilate
-from ._geom import parse_geom
+from ._geom import parse_geom, write_ewkb
 
 _MAX_RES = 26
 _MAX_POLYFILL_RES = 20
@@ -99,7 +99,7 @@ def distance(cell_a: int, cell_b: int) -> int:
 
 
 def _ewkb(geom) -> bytes:
-    return to_wkb(set_srid(geom, 4326), include_srid=True)
+    return write_ewkb(geom, 4326)
 
 
 def as_wkb(cell: int) -> bytes:

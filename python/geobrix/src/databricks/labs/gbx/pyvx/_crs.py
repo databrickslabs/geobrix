@@ -113,6 +113,7 @@ from shapely import (
 from shapely import transform as shapely_transform
 from shapely.ops import transform
 
+from databricks.labs.gbx._geom import write_ewkb
 from databricks.labs.gbx.core.crs import (
     _transformer_cache,
     authority_srid_of,
@@ -281,8 +282,7 @@ def _to_wkb_preserving_z(g) -> bytes:
     the Z-preservation contract explicit at the SQL boundary, which is where a silent
     downcast would be hardest to notice.
     """
-    srid = int(get_srid(g))
-    return to_wkb(g, include_srid=srid > 0, output_dimension=3 if g.has_z else 2)
+    return write_ewkb(g, output_dimension=3 if g.has_z else 2)
 
 
 # ---------------------------------------------------------------------------
@@ -366,7 +366,7 @@ def st_setcrs(geom, crs: Union[int, str]) -> Union[bytes, str]:
     g = set_srid(g, code)
     if text:
         return f"SRID={code};{to_wkt(g, rounding_precision=-1)}"
-    return to_wkb(g, include_srid=True)
+    return write_ewkb(g)
 
 
 # One (source, target) pair per row would repeat, for every row of a column, work that depends on the two CRSes alone:
@@ -627,13 +627,13 @@ def st_transformcrs(
         g_proj = set_srid(g_proj, tgt_srid)
         if text:
             return f"SRID={tgt_srid};{to_wkt(g_proj, rounding_precision=-1)}"
-        return to_wkb(g_proj, include_srid=True)
+        return write_ewkb(g_proj)
     else:
         # No integer authority code to carry: clear the now-stale SRID.
         g_proj = set_srid(g_proj, 0)
         if text:
             return to_wkt(g_proj, rounding_precision=-1)
-        return to_wkb(g_proj)
+        return write_ewkb(g_proj, include_srid=False)
 
 
 # ---------------------------------------------------------------------------

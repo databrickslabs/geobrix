@@ -213,7 +213,7 @@ def register(
     before = (_api.geometry_mode(spark), dict(_api.chosen(spark)))
     mode, names = _switch_mode(spark, geometry, man, names)
     try:
-        return _register_names(
+        out = _register_names(
             spark,
             man,
             names,
@@ -224,6 +224,10 @@ def register(
             catalog,
             schema,
         )
+        if mode != before[0] and only is not None and _api.sources_registered(spark):
+            # the vector readers carry the mode: they come again, as the functions did
+            register_sources(spark, only=_mode_sources())
+        return out
     except BaseException:
         if mode != before[0]:
             _restore_mode(spark, man, names, before)
@@ -238,6 +242,11 @@ def _restore_mode(spark, man, names, before) -> None:
     """
     mode, chosen = before
     _api.set_geometry_mode(spark, mode)
+    if _api.sources_registered(spark):
+        try:
+            register_sources(spark, only=_mode_sources())
+        except Exception:  # noqa: BLE001 - the original failure is the one to raise
+            pass
     for n in names:
         if n in chosen or n not in man.functions:
             continue
@@ -511,14 +520,27 @@ def register_sources(spark=None, only: Optional[Iterable[str]] = None) -> List[s
     from databricks.labs.gbx.ds.file_gbx import report_detected_cap
 
     cap = report_detected_cap(spark)
+    # a vector reader carries the session's geometry mode: its geometry column is GEOMETRY(<srid>) in "native" mode
+    mode = _api.geometry_mode(spark)
     _each(
         spark,
         selected,
         lambda name: spark.dataSource.register(
-            _gdal_policy.carrying_source(by_name[name], allowed, cap)
+            _gdal_policy.carrying_source(by_name[name], allowed, cap, mode)
         ),
     )
+    if set(selected) & set(_mode_sources()):
+        _api.mark_sources_registered(spark)  # a later mode change registers these again
     return selected
+
+
+def _mode_sources() -> List[str]:
+    """The data sources whose output depends on the geometry mode (the vector readers)."""
+    return sorted(
+        src.name()
+        for src in manifest.datasource_classes()
+        if hasattr(src, "_gbx_session_geometry")
+    )
 
 
 def names_at_level(prefixes: Iterable[str], level: str) -> list:

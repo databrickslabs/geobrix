@@ -36,7 +36,7 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
-from databricks.labs.gbx import _gdal_policy
+from databricks.labs.gbx import _gdal_policy, _native_out
 from databricks.labs.gbx.ds import _arrow_utc, _quarantine, _scratch
 from databricks.labs.gbx.pyrx.core.local_temp import (
     StageCache,
@@ -152,7 +152,62 @@ def _geom_name(info: Dict) -> str:
     return info.get("geometry_name") or "geom_0"
 
 
-def _vector_schema(info: Dict, as_wkb: bool) -> StructType:
+def _geometry_choice(value) -> Optional[str]:
+    """The ``geometry`` option of a vector reader: ``"wkb"`` or ``"native"`` (any case), None when it is not given."""
+    if value is None or str(value).strip() == "":
+        return None
+    mode = str(value).strip().lower()
+    if mode not in ("wkb", "native"):
+        raise ValueError(
+            f"vector_gbx 'geometry' option must be 'wkb' or 'native'; got {value!r}. "
+            'Fix: pass .option("geometry", "wkb") or .option("geometry", "native"), or leave it out to follow '
+            "the session's mode (register(spark, geometry=...))."
+        )
+    return mode
+
+
+def _native_srid_of(crs) -> int:
+    """The integer SRID of a layer CRS for a native geometry column: the EPSG or ESRI code (a layer with no CRS is
+    SRID 0, as in WKB mode). A CRS with no integer code (a custom projection) cannot be a native SRID: refused with
+    the Fix that keeps it."""
+    if not crs:
+        return 0
+    srid, _proj = _crs_to_srid_proj(crs)
+    if srid == "0":
+        raise ValueError(
+            "vector_gbx: the layer CRS has no integer SRID (no EPSG or ESRI code), which a native GEOMETRY column "
+            'cannot carry. Fix: read with .option("geometry", "wkb") to keep a CRS without an SRID.'
+        )
+    return int(srid)
+
+
+def _native_geometry_type(srid: int):
+    """``GEOMETRY(<srid>)``: a fixed type, so it is storable and a file's SRID is known without reading it. A SRID this
+    runtime does not know is refused with the runtime's own condition and the Fix that keeps the WKB column.
+    """
+    from pyspark.sql.types import GeometryType
+
+    try:
+        return GeometryType(srid)
+    except (
+        Exception
+    ) as e:  # noqa: BLE001 - the runtime's own condition (ST_INVALID_SRID_VALUE) goes in the message
+        raise ValueError(
+            f"vector_gbx: this runtime has no native GEOMETRY for SRID {srid} ({str(e).splitlines()[0]}). "
+            'Fix: read with .option("geometry", "wkb"), or reproject the layer to an SRID the runtime knows.'
+        ) from None
+
+
+def _is_geometry_type(dtype) -> bool:
+    return type(dtype).__name__ == "GeometryType"
+
+
+def _vector_schema(
+    info: Dict, as_wkb: bool, native: Optional[int] = None
+) -> StructType:
+    """The reader's schema. ``native`` is the layer's SRID in native mode: the geometry column is ``GEOMETRY(<native>)``
+    and the ``<g>_srid`` / ``<g>_srid_proj`` columns are dropped (the type holds the SRID).
+    """
     fields: List[StructField] = []
     names = list(info.get("fields", []))
     ogr_types = list(info.get("ogr_types", []))
@@ -163,6 +218,9 @@ def _vector_schema(info: Dict, as_wkb: bool) -> StructType:
         st = subtypes[j] if j < len(subtypes) else "OFSTNone"
         fields.append(StructField(col, _ogr_to_spark(ot, st), True))
     gname = _geom_name(info)
+    if native is not None:
+        fields.append(StructField(gname, _native_geometry_type(native), True))
+        return StructType(fields)
     geom_type = BinaryType() if as_wkb else StringType()
     fields.append(StructField(gname, geom_type, True))
     fields.append(StructField(gname + "_srid", StringType(), True))
@@ -1091,6 +1149,115 @@ def _writer_col_roles(schema, geom_col=None, srid_col=None, proj_col=None):
     return geom, srid, proj, attr_cols
 
 
+def _is_native_dtype(dtype) -> bool:
+    """True for a column that holds native spatial values: GEOMETRY / GEOGRAPHY, or the struct ``{srid, wkb}`` a native
+    value has in an Arrow batch (a frame that came from an Arrow UDF or a parquet file keeps it that way).
+    """
+    if type(dtype).__name__ in ("GeometryType", "GeographyType"):
+        return True
+    return (
+        isinstance(dtype, StructType)
+        and sorted(f.name for f in dtype.fields) == ["srid", "wkb"]
+        and isinstance(dtype["wkb"].dataType, BinaryType)
+    )
+
+
+def _writer_frame(schema, geom_col=None, srid_col=None):
+    """``(frame schema, native geometry column)`` for the vector writers.
+
+    A frame with a native geometry column (GEOMETRY, GEOGRAPHY or the struct ``{srid, wkb}``) needs no ``<g>_srid``
+    column: the SRID is the value's. The writers then work on a WKB frame built from it: the native column becomes a
+    BINARY one (the plain WKB of the value) and ``<g>_srid`` holds the SRID of each value as text, as a ``*_gbx``
+    reader gives it, so everything after the rows is the code a WKB frame takes. The native column is the only one of
+    its kind, or the one ``geomCol`` names. A frame with none is returned as it is (the native column is None).
+    """
+    natives = [f.name for f in schema.fields if _is_native_dtype(f.dataType)]
+    if not natives:
+        return schema, None
+    if len(natives) > 1:
+        raise ValueError(
+            f"vector writer: the frame has {len(natives)} native geometry columns ({', '.join(natives)}); a layer has "
+            "one. Fix: keep one geometry column, and write the others as text or bytes (st_astext, st_asbinary)."
+        )
+    native = natives[0]
+    if geom_col is not None and geom_col != native:
+        raise ValueError(
+            f"vector writer geomCol={geom_col!r} is not the native geometry column {native!r}. "
+            f"Fix: pass geomCol={native!r}, or drop it, or cast {native!r} with st_asbinary and add a SRID column."
+        )
+    if srid_col is not None:
+        raise ValueError(
+            f"vector writer: column {native!r} is a native geometry, which carries its own SRID. "
+            "Fix: drop the sridCol option."
+        )
+    names = [f.name for f in schema.fields]
+    srid = native + "_srid"
+    fields = []
+    for f in schema.fields:
+        if f.name == native:
+            fields.append(StructField(f.name, BinaryType(), True))
+        elif (
+            f.name == srid
+        ):  # a SRID column of the frame is replaced by the SRIDs of the values
+            fields.append(StructField(f.name, StringType(), True))
+        else:
+            fields.append(f)
+    if srid not in names:
+        fields.append(StructField(srid, StringType(), True))
+    return StructType(fields), native
+
+
+def _collect_rows(rows, row_names, col_names, geom_col, srid_col, mode):
+    """``({column: values}, SRIDs)`` of the rows of one partition, for the vector writers.
+
+    ``mode`` is how the geometry column arrives: ``"wkb"`` (bytes, kept), ``"wkt"`` (text, parsed to WKB) or
+    ``"native"`` (GEOMETRY / GEOGRAPHY values, or the struct ``{srid, wkb}``: the WKB of the value, and its SRID in the
+    ``srid_col`` column as text). ``SRIDs`` are those of the non-NULL native geometries (empty in the other modes).
+    """
+    from databricks.labs.gbx._geom import native_value
+
+    if mode == "wkt":
+        from shapely import from_wkt, to_wkb
+    idx = {n: i for i, n in enumerate(row_names)}
+    cols: Dict[str, list] = {n: [] for n in col_names}
+    srids = set()
+    for row in rows:
+        for n in col_names:
+            if mode == "native" and n == srid_col:
+                continue  # filled from the geometry value
+            v = row[idx[n]]
+            if n == geom_col:
+                if mode == "native":
+                    nv = None if v is None else native_value(v)
+                    if v is not None and nv is None:
+                        raise ValueError(
+                            f"vector writer: column {geom_col!r} holds a {type(v).__name__}, which is not a native "
+                            "geometry. Fix: write a GEOMETRY or GEOGRAPHY column, or a WKB column with its SRID column."
+                        )
+                    if nv is None or nv[0] is None:
+                        v = None
+                        cols[srid_col].append(None)
+                    else:
+                        v = bytes(nv[0])
+                        cols[srid_col].append(str(nv[1]))
+                        srids.add(nv[1])
+                elif v is not None and mode == "wkt":
+                    v = to_wkb(from_wkt(v))  # WKT input -> WKB
+                elif v is not None:
+                    v = bytes(v)
+            cols[n].append(v)
+    return cols, srids
+
+
+def _refuse_mixed_srids(srids, who: str) -> None:
+    if len(srids) > 1:
+        raise ValueError(
+            f"{who}: the geometry column holds more than one SRID ({', '.join(str(s) for s in sorted(srids))}); a layer "
+            "has one CRS. Fix: st_transform every geometry to one SRID first, or write one SRID at a time "
+            "(filter on st_srid)."
+        )
+
+
 def _writer_arrow_table(cols, schema, geom_col):
     """Build an Arrow table from per-column value lists using the DECLARED Spark
     schema for column types.
@@ -1238,7 +1405,21 @@ def _sqlite_delete_journal(fn):
 class _ChunkPartition(InputPartition):
     """One contiguous feature slice of one layer (picklable)."""
 
-    def __init__(self, path, driver, layer, as_wkb, skip, count, bbox=None, where=None):
+    def __init__(
+        self,
+        path,
+        driver,
+        layer,
+        as_wkb,
+        skip,
+        count,
+        bbox=None,
+        where=None,
+        native=None,
+    ):
+        self.native = (
+            native  # the layer's SRID when the geometry column is native, else None
+        )
         self.path = path
         self.driver = driver
         self.layer = layer
@@ -1308,6 +1489,10 @@ class VectorGbxReader(DataSourceReader):
         if options.get("multi", "false").lower() == "true" and self.driver == "GeoJSON":
             self.driver = "GeoJSONSeq"
         self.as_wkb = options.get("asWKB", "true").lower() != "false"
+        # `geometry`: "native" gives GEOMETRY(<srid>) (the layer's SRID) and no <g>_srid columns; "wkb" the BINARY
+        # column; none follows the session's mode (see _gbx_session_geometry)
+        self._geometry_opt = _geometry_choice(options.get("geometry"))
+        self._schema_hint: Optional[StructType] = None
         self.chunk_size = max(1, int(options.get("chunkSize", "10000")))
         self.layer_number = int(options.get("layerNumber", "0"))
         self.layer_name = options.get("layerName", "")
@@ -1355,6 +1540,42 @@ class VectorGbxReader(DataSourceReader):
         # FILE-capable runtimes. FILE-tier reads go through the function layer
         # (pyvx.file_read.vector_file_read), where a session is available.
         self._resolved_tier = None
+
+    # the session's geometry mode, carried by the registered data source class (_gdal_policy.carrying_source)
+    _gbx_session_geometry = "wkb"
+
+    def _native_mode(self) -> bool:
+        return (self._geometry_opt or self._gbx_session_geometry) == "native"
+
+    def _native_srid(self, info: Dict) -> Optional[int]:
+        """The layer's SRID when this read is native, else None. The checks of the native mode are here: WKT text has no
+        native form, and the runtime must have the type."""
+        if not self._native_mode():
+            return None
+        if not self.as_wkb:
+            raise ValueError(
+                "vector_gbx: asWKB=false gives WKT text, which has no native form. "
+                'Fix: drop asWKB, or read with .option("geometry", "wkb").'
+            )
+        if not _native_out.native_types_available():
+            raise ValueError(
+                "vector_gbx: geometry 'native' returns GEOMETRY, which this PySpark does not have (it comes with "
+                'PySpark 4.2 and Databricks Runtime 17.3 and later). Fix: read with .option("geometry", "wkb").'
+            )
+        return _native_srid_of(info.get("crs"))
+
+    def _native_srid_for_read(self) -> Optional[int]:
+        """The SRID the read yields its geometry under: the declared GEOMETRY type of the schema Spark passed to
+        ``reader`` (so a read and its schema always agree), else the mode and the first member's layer.
+        """
+        if self._schema_hint is not None:
+            for f in self._schema_hint.fields:
+                if _is_geometry_type(f.dataType):
+                    return int(f.dataType.srid)
+            return None
+        if not self._native_mode():
+            return None  # a WKB read opens nothing here: the layer is opened once, by the read
+        return self._native_srid(self._info())
 
     def _layer(self):
         return self.layer_name if self.layer_name else self.layer_number
@@ -1633,7 +1854,9 @@ class VectorGbxReader(DataSourceReader):
                         f"differing schemas; load them separately or use a "
                         f"single-stem directory. Stems: {stem_a}, {stem_b}."
                     )
-        return _vector_schema(first_info, self.as_wkb)
+        return _vector_schema(
+            first_info, self.as_wkb, native=self._native_srid(first_info)
+        )
 
     def partitions(self) -> Sequence[InputPartition]:
         # ONE partition per member file, read whole (count=0 = all features). Splitting a
@@ -1655,6 +1878,7 @@ class VectorGbxReader(DataSourceReader):
         #   df.repartition(n, 'path').sortWithinPartitions('path')
         # on the read result; n is a parallelism signal (classic ≈ 3–5× cores),
         # never n = file_count.
+        native = self._native_srid_for_read()
         return [
             _ChunkPartition(
                 member,
@@ -1665,6 +1889,7 @@ class VectorGbxReader(DataSourceReader):
                 0,
                 bbox=self.bbox,
                 where=self.where,
+                native=native,
             )
             for member in self._members()
         ]
@@ -1718,6 +1943,17 @@ class VectorGbxReader(DataSourceReader):
                 gcol = meta.get("geometry_name") or "wkb_geometry"
                 out_gname = meta.get("geometry_name") or "geom_0"
                 srid, proj4 = _crs_to_srid_proj(meta.get("crs"))
+                native = getattr(partition, "native", None)
+                if native is not None:
+                    # every member of a native read holds the SRID the column's type declares
+                    member_srid = _native_srid_of(meta.get("crs"))
+                    if member_srid != native:
+                        raise ValueError(
+                            f"vector_gbx: {partition.path} has SRID {member_srid}, and the read is declared "
+                            f"GEOMETRY({native}) after its first file. A GEOMETRY(<srid>) column holds one SRID. "
+                            "Fix: read the files of each SRID separately, or read with "
+                            '.option("geometry", "wkb").'
+                        )
 
                 # Description mode: the coded fields (from the stream schema's domain
                 # metadata) -- computed once, reused for every batch.
@@ -1744,13 +1980,22 @@ class VectorGbxReader(DataSourceReader):
                     )
                     for c in attr_cols
                 ]
-                geom_spark = BinaryType() if partition.as_wkb else StringType()
-                fields.append(StructField(out_gname, geom_spark, True))
-                fields.append(StructField(out_gname + "_srid", StringType(), True))
-                fields.append(StructField(out_gname + "_srid_proj", StringType(), True))
+                if native is None:
+                    geom_spark = BinaryType() if partition.as_wkb else StringType()
+                    fields.append(StructField(out_gname, geom_spark, True))
+                    fields.append(StructField(out_gname + "_srid", StringType(), True))
+                    fields.append(
+                        StructField(out_gname + "_srid_proj", StringType(), True)
+                    )
                 # TimestampType is typed UTC (not by pyspark: a Serverless worker
                 # has no session timezone for it to assert on).
                 target = _arrow_utc.arrow_schema_utc(StructType(fields))
+                if native is not None:
+                    # the attribute columns, then the native struct (its SRID in the field metadata)
+                    target = pa.schema(
+                        list(target)
+                        + [pa.field(out_gname, _native_out.reader_arrow_type(native))]
+                    )
 
                 # Stream: each RecordBatch (<= chunkSize features) is cut into byte-bounded
                 # slices BEFORE any transform/cast, so no array -- WKB in, WKT or WKB out --
@@ -1805,6 +2050,28 @@ class VectorGbxReader(DataSourceReader):
             wkb = batch.column(gcol)
         else:  # a layer with no geometry (a CSV with X and Y columns): the geometry column is NULL
             wkb = pa.nulls(n, pa.binary())
+        native = getattr(partition, "native", None)
+        if native is not None:
+            # GEOMETRY(<srid>): the struct {srid, wkb} (one pyarrow step over the WKB, nothing parsed)
+            attrs = [
+                (
+                    _time_text(batch.column(c))
+                    if pa.types.is_time(batch.schema.field(c).type)
+                    else _decode_coded_domain_column(
+                        batch.column(c), self.coded_domains, desc.get(c)
+                    )
+                )
+                for c in attr_cols
+            ]
+            attr_names = target.names[:-1]
+            cast = pa.Table.from_arrays(attrs, names=attr_names).cast(
+                pa.schema(list(target)[:-1]), safe=False
+            )
+            geom = _native_out.reader_column(wkb.cast(pa.binary()), native)
+            out = pa.Table.from_arrays(
+                list(cast.columns) + [geom], schema=target
+            ).combine_chunks()
+            return out.to_batches()[0]
         if partition.as_wkb:
             geom_out = wkb.cast(pa.binary())
         else:
@@ -1842,11 +2109,21 @@ class VectorGbxDataSource(DataSource):
 
     _READER = VectorGbxReader
 
+    # The session's geometry mode ("wkb" or "native"): the class registered for a native session carries "native"
+    # (manager.register_sources); the `geometry` read option overrides it. See _gdal_policy.carrying_source.
+    _gbx_session_geometry = "wkb"
+
+    def _new_reader(self, options=None, schema=None) -> "VectorGbxReader":
+        r = self._READER(self.options if options is None else options)
+        r._gbx_session_geometry = self._gbx_session_geometry
+        r._schema_hint = schema
+        return r
+
     def schema(self) -> StructType:
-        return self._READER(self.options).schema()
+        return self._new_reader().schema()
 
     def reader(self, schema: StructType) -> DataSourceReader:
-        return self._READER(self.options)
+        return self._new_reader(schema=schema)
 
     def writer(self, schema: StructType, overwrite: bool) -> DataSourceWriter:
         path = self.options.get("path")
@@ -1910,6 +2187,8 @@ class _VectorCommitMessage(WriterCommitMessage):
     frag_path: str
     # the geometry types of the partition's non-NULL geometries: the commit types the layer by all of them
     geom_types: Tuple[str, ...] = ()
+    # the SRIDs of the partition's native geometries (none for a WKB frame): the commit refuses a mix across partitions
+    srids: Tuple[int, ...] = ()
 
 
 class VectorGbxWriter(DataSourceWriter):
@@ -1987,8 +2266,13 @@ class VectorGbxWriter(DataSourceWriter):
         self.overwrite = overwrite
         self.geometry_type_override = _geometry_type_option(opts.get("geometrytype"))
         self.layer_name = opts.get("layername")
+        # a native geometry column (GEOMETRY / GEOGRAPHY / struct) is written as the WKB frame it stands for
+        frame, self._geom_native = _writer_frame(
+            schema, geom_col=opts.get("geomcol"), srid_col=opts.get("sridcol")
+        )
+        self._row_names = [f.name for f in schema.fields]
         self.geom_col, self.srid_col, self.proj_col, self.attr_cols = _writer_col_roles(
-            schema,
+            frame,
             geom_col=opts.get("geomcol"),
             srid_col=opts.get("sridcol"),
             proj_col=opts.get("projcol"),
@@ -1996,13 +2280,13 @@ class VectorGbxWriter(DataSourceWriter):
         if self.driver == "OpenFileGDB":
             _check_gdb_attr_names(self.attr_cols)
             self._gdb_target = _gdb_target_version(
-                opts.get("targetarcgisversion"), schema, self.attr_cols
+                opts.get("targetarcgisversion"), frame, self.attr_cols
             )
-        self._schema = schema
-        self._col_order = [f.name for f in schema.fields]
+        self._schema = frame
+        self._col_order = [f.name for f in frame.fields]
         self._geom_is_wkb = any(
             f.name == self.geom_col and isinstance(f.dataType, BinaryType)
-            for f in schema.fields
+            for f in frame.fields
         )
         # Scratch dir for executor-written fragments. The writer is FUSE-only so
         # self.path is always a filesystem path — use its parent for the scratch dir.
@@ -2031,18 +2315,16 @@ class VectorGbxWriter(DataSourceWriter):
     # ---- executor: partition rows -> one Arrow-IPC fragment ----
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         import pyarrow.feather as feather
-        from shapely import from_wkt, to_wkb
 
-        idx = {n: i for i, n in enumerate(self._col_order)}
-        cols: Dict[str, list] = {n: [] for n in self._col_order}
-        for row in iterator:
-            for n in self._col_order:
-                v = row[idx[n]]
-                if n == self.geom_col and v is not None and not self._geom_is_wkb:
-                    v = to_wkb(from_wkt(v))  # WKT input -> WKB
-                elif n == self.geom_col and v is not None:
-                    v = bytes(v)
-                cols[n].append(v)
+        cols, srids = _collect_rows(
+            iterator,
+            self._row_names,
+            self._col_order,
+            self.geom_col,
+            self.srid_col,
+            "native" if self._geom_native else "wkb" if self._geom_is_wkb else "wkt",
+        )
+        _refuse_mixed_srids(srids, "vector_gbx")
         if not cols[self.geom_col]:
             return _VectorCommitMessage(frag_path="")  # empty partition
         os.makedirs(self.scratch_dir, exist_ok=True)
@@ -2050,7 +2332,9 @@ class VectorGbxWriter(DataSourceWriter):
         frag = os.path.join(self.scratch_dir, f"frag-{uuid.uuid4().hex}.arrow")
         feather.write_feather(tbl, frag)
         return _VectorCommitMessage(
-            frag_path=frag, geom_types=_geometry_types_of(cols[self.geom_col])
+            frag_path=frag,
+            geom_types=_geometry_types_of(cols[self.geom_col]),
+            srids=tuple(sorted(srids)),
         )
 
     # ---- driver: merge fragments into one output file ----
@@ -2070,6 +2354,15 @@ class VectorGbxWriter(DataSourceWriter):
         }
         local_dir = None
         try:
+            _refuse_mixed_srids(
+                {
+                    s
+                    for m in messages
+                    if isinstance(m, _VectorCommitMessage)
+                    for s in m.srids
+                },
+                "vector_gbx",
+            )
             if not frags:
                 return
             # Write to driver-local disk first (supports random I/O for SQLite/
@@ -2445,17 +2738,21 @@ class GeoJSONLGbxWriter(DataSourceWriter):
         self.max_records_per_file = int(mrpf) if mrpf else 0
         if self.max_records_per_file < 0:
             raise ValueError("maxRecordsPerFile must be a non-negative integer.")
+        frame, self._geom_native = _writer_frame(
+            schema, geom_col=opts.get("geomcol"), srid_col=opts.get("sridcol")
+        )
+        self._row_names = [f.name for f in schema.fields]
         self.geom_col, self.srid_col, self.proj_col, self.attr_cols = _writer_col_roles(
-            schema,
+            frame,
             geom_col=opts.get("geomcol"),
             srid_col=opts.get("sridcol"),
             proj_col=opts.get("projcol"),
         )
-        self._schema = schema
-        self._col_order = [f.name for f in schema.fields]
+        self._schema = frame
+        self._col_order = [f.name for f in frame.fields]
         self._geom_is_wkb = any(
             f.name == self.geom_col and isinstance(f.dataType, BinaryType)
-            for f in schema.fields
+            for f in frame.fields
         )
         if not self.overwrite and self._target_exists():
             raise ValueError(
@@ -2500,18 +2797,16 @@ class GeoJSONLGbxWriter(DataSourceWriter):
     # ---- executor: partition rows -> one or more GeoJSONL shards in OUTDIR ----
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         pyogrio = _gdal_policy.pyogrio()  # the driver policy is active first
-        from shapely import from_wkt, to_wkb
 
-        idx = {n: i for i, n in enumerate(self._col_order)}
-        cols: Dict[str, list] = {n: [] for n in self._col_order}
-        for row in iterator:
-            for n in self._col_order:
-                v = row[idx[n]]
-                if n == self.geom_col and v is not None and not self._geom_is_wkb:
-                    v = to_wkb(from_wkt(v))  # WKT input -> WKB
-                elif n == self.geom_col and v is not None:
-                    v = bytes(v)
-                cols[n].append(v)
+        cols, srids = _collect_rows(
+            iterator,
+            self._row_names,
+            self._col_order,
+            self.geom_col,
+            self.srid_col,
+            "native" if self._geom_native else "wkb" if self._geom_is_wkb else "wkt",
+        )
+        _refuse_mixed_srids(srids, "geojsonl_gbx")
         nrows = len(cols[self.geom_col])
         if nrows == 0:
             return _GeoJSONLCommitMessage(shard_paths=())  # empty partition -> nothing
@@ -2565,7 +2860,7 @@ class GeoJSONLGbxWriter(DataSourceWriter):
                             os.remove(shard)
 
 
-class GeoJSONLGbxDataSource(DataSource):
+class GeoJSONLGbxDataSource(VectorGbxDataSource):
     """`geojsonl_gbx` -- multi-file GeoJSONL writer (directory of shards). It also
     reads back via the geojson_gbx reader with option('multi','true')."""
 
@@ -2573,17 +2868,12 @@ class GeoJSONLGbxDataSource(DataSource):
     def name(cls) -> str:
         return "geojsonl_gbx"
 
-    def schema(self) -> StructType:
+    def _new_reader(self, options=None, schema=None) -> "VectorGbxReader":
         # Reading is done via geojson_gbx(multi=true); expose the GeoJSONSeq reader
         # for symmetry so .load() on a shard directory works through this name too.
         opts = dict(self.options)
         opts["driverName"] = opts.get("driverName", "") or "GeoJSONSeq"
-        return VectorGbxReader(opts).schema()
-
-    def reader(self, schema: StructType) -> DataSourceReader:
-        opts = dict(self.options)
-        opts["driverName"] = opts.get("driverName", "") or "GeoJSONSeq"
-        return VectorGbxReader(opts)
+        return super()._new_reader(opts, schema)
 
     def writer(self, schema: StructType, overwrite: bool) -> DataSourceWriter:
         path = self.options.get("path")

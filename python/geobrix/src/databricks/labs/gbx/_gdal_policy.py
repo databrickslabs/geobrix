@@ -427,10 +427,16 @@ def carry_read_cap_in_column_api(namespace: dict) -> None:
                     value[key] = swapped[id(item)]
 
 
-def carrying_source(cls, allowed: bool, cap: Optional[int] = None):
+def carrying_source(
+    cls, allowed: bool, cap: Optional[int] = None, geometry: Optional[str] = None
+):
     """A DataSource class whose readers carry ``allowed`` (``reader._gbx_remote_allowed``) into their planning, and
     ``cap`` (``reader._gbx_read_cap``): the driver's connect-aware read cap, which a reader built in a planner process
-    with no active session could not resolve itself."""
+    with no active session could not resolve itself.
+
+    A vector source (a class with ``_gbx_session_geometry``) also carries ``geometry``, the session's geometry mode
+    (``"wkb"`` or ``"native"``): a planner process has no session to ask, and the mode decides the type of the geometry
+    column. The ``geometry`` read option overrides it per read."""
 
     def reader(self, schema):
         r = cls.reader(self, schema)
@@ -438,11 +444,10 @@ def carrying_source(cls, allowed: bool, cap: Optional[int] = None):
         r._gbx_read_cap = cap
         return r
 
-    return type(
-        f"{cls.__name__}Carrying",
-        (cls,),
-        {"__module__": cls.__module__, "reader": reader},
-    )
+    attrs = {"__module__": cls.__module__, "reader": reader}
+    if geometry is not None and hasattr(cls, "_gbx_session_geometry"):
+        attrs["_gbx_session_geometry"] = geometry
+    return type(f"{cls.__name__}Carrying", (cls,), attrs)
 
 
 class _CarryingRegistration:

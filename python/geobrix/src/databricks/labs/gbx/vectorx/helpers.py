@@ -8,7 +8,7 @@ from databricks.labs.gbx import _pyspark  # noqa: F401
 
 # isort: split
 
-__all__ = ["coverage_simplify"]
+__all__ = ["coverage_simplify", "fix_srid"]
 
 
 def coverage_simplify(
@@ -39,3 +39,69 @@ def coverage_simplify(
         )
 
     return df.groupBy(group_col).applyInPandas(_fn, schema=out_schema)
+
+
+_SRID_LIST = 10  # how many SRIDs a refusal names
+
+
+def fix_srid(df, col):
+    """Give a native geometry column one fixed SRID, so a table can store it (Python-API only).
+
+    A function result in ``geometry="native"`` mode is ``GEOMETRY(ANY)``, a type Delta and Parquet refuse (they take one
+    literal SRID). ``fix_srid`` reads the column's SRID with one aggregate on the driver, then applies
+    ``st_setsrid(col, <n>)`` with that literal, which gives a storable ``GEOMETRY(<n>)``. Every other column and the row
+    order are unchanged. A column that already has a fixed type is returned as it is.
+
+    Refused with a Fix: a column that is not a GEOMETRY, a column with more than one SRID (the message names them; run
+    ``st_transform`` to one SRID first), a column with only NULLs, and a column of SRID 0 (set the one you know with
+    ``st_setsrid``).
+
+    Connect-safe: no ``sparkContext``, ``.rdd``, ``_jvm`` or ``conf.set``; the one aggregate is a ``first``.
+    """
+    from pyspark.sql import functions as F
+
+    names = [f.name for f in df.schema.fields]
+    if col not in names:
+        raise ValueError(
+            f"fix_srid: {col!r} is not a column of the DataFrame; its columns are {names}. "
+            "Fix: pass the name of a geometry column."
+        )
+    dtype = df.schema[col].dataType
+    if type(dtype).__name__ != "GeometryType":
+        raise ValueError(
+            f"fix_srid: column {col!r} is {dtype.simpleString()}, not a GEOMETRY. "
+            "Fix: pass a native GEOMETRY column (st_geomfromwkb, st_geomfromewkb, or a function result in "
+            'geometry="native" mode).'
+        )
+    if int(dtype.srid) >= 0:
+        return df  # GEOMETRY(<n>) is storable as it is
+    quoted = "`" + col.replace("`", "``") + "`"
+    srid = df.select(F.expr(f"st_srid({quoted})").alias("srid"))
+    lo, hi, n = srid.agg(F.min("srid"), F.max("srid"), F.count("srid")).first()
+    if not n:
+        raise ValueError(
+            f"fix_srid: column {col!r} has no geometry (every row is NULL), so there is no SRID to fix. "
+            f"Fix: set one yourself with st_setsrid({col}, <n>) with a literal n."
+        )
+    if lo != hi:
+        # the refusal names the SRIDs: a second look, only on this path
+        found = sorted(
+            int(r["srid"])
+            for r in srid.where(F.col("srid").isNotNull())
+            .distinct()
+            .limit(_SRID_LIST + 1)
+            .collect()
+        )
+        shown = ", ".join(str(x) for x in found[:_SRID_LIST])
+        more = ", ..." if len(found) > _SRID_LIST else ""
+        raise ValueError(
+            f"fix_srid: column {col!r} holds more than one SRID ({shown}{more}); a stored column has one. "
+            f"Fix: st_transform({col}, <n>) to one SRID first, or filter on st_srid({col})."
+        )
+    srids = [int(lo)]
+    if srids[0] == 0:
+        raise ValueError(
+            f"fix_srid: column {col!r} has SRID 0 (no CRS), so there is no CRS to fix it to. "
+            f"Fix: set the one you know with st_setsrid({col}, <n>) with a literal n."
+        )
+    return df.withColumn(col, F.expr(f"st_setsrid({quoted}, {srids[0]})"))

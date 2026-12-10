@@ -495,7 +495,8 @@ def refuse_any(geos) -> None:
         if g.srid is None:
             raise GeoParquetError(
                 f"column {g.name} is GEOMETRY(ANY); Parquet, Delta and Iceberg take one literal SRID. "
-                f"Fix: st_setsrid({g.name}, <n>) or st_transform({g.name}, <n>) with a literal n"
+                f"Fix: st_setsrid({g.name}, <n>) or st_transform({g.name}, <n>) with a literal n, "
+                f"or vectorx.helpers.fix_srid(df, {g.name!r}) for a column of one SRID"
             )
 
 

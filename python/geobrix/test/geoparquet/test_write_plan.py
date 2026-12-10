@@ -311,6 +311,39 @@ def test_wkb_frame_of_a_vector_reader():
         plan(fields, {"wkb_n:geom_0": 2, "wkb_v:geom_0": "27700"})
 
 
+def test_a_native_column_plans_the_file_the_wkb_frame_of_its_srid_plans():
+    # the native frame of vector_gbx / a GEOMETRY(n) column: its SRID is in the type, so no aggregate is asked for it
+    native = [fi("name", "string"), fi("geom_0", "geometry(27700)")]
+    wkb = [fi("name", "string"), fi("geom_0", "binary"), fi("geom_0_srid", "string"),
+           fi("geom_0_srid_proj", "string")]  # fmt: skip
+    pn = plan(native, {})
+    pw = plan(
+        wkb,
+        {
+            "wkb_n:geom_0": 1,
+            "wkb_v:geom_0": "27700",
+            "crs_n:geom_0": 1,
+            "crs_v:geom_0": "",
+        },
+    )
+    assert "wkb_n:geom_0" not in aggregate_requests(native, WriteOptions(), "2.0.0")
+    assert pn.columns == pw.columns and pn.version == pw.version
+    assert (
+        [s[0] for s in pn.select]
+        == [s[0] for s in pw.select]
+        == ["name", "geom_0", "bbox"]
+    )
+    assert pn.select[1][1] == "`geom_0`"  # a GEOMETRY(n) column is written as it is
+    assert (
+        pw.select[1][1] == "st_geomfromwkb(`geom_0`, 27700)"
+    )  # the WKB frame is made one first
+
+
+def test_the_geometry_any_refusal_names_fix_srid():
+    with pytest.raises(GeoParquetError, match=r"vectorx\.helpers\.fix_srid\(df, 'g'\)"):
+        plan([fi("g", "geometry(any)")])
+
+
 def test_destination_rules(tmp_path):
     d = tmp_path / "out"
     (d / ".gbx_scratch" / "old").mkdir(parents=True)

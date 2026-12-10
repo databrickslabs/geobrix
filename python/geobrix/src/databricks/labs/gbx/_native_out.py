@@ -270,15 +270,20 @@ def native_type(dtype, fields: Tuple[str, ...]):
 # --------------------------------------------------------------------------------------------- arrays
 
 
-def _struct_type():
-    """The Arrow type of a native column: NON-NULL ``srid`` and ``wkb`` fields, the metadata on ``wkb``."""
+def _struct_type(srid_meta: str = "-1"):
+    """The Arrow type of a native column: NON-NULL ``srid`` and ``wkb`` fields, the metadata on ``wkb``. ``srid_meta`` is the
+    SRID the column's type declares (``"-1"`` for ``GEOMETRY(ANY)``, the layer's SRID for a ``GEOMETRY(<n>)`` column).
+    """
     import pyarrow as pa
 
     return pa.struct(
         [
             pa.field("srid", pa.int32(), nullable=False),
             pa.field(
-                "wkb", pa.binary(), nullable=False, metadata=dict(WKB_FIELD_METADATA)
+                "wkb",
+                pa.binary(),
+                nullable=False,
+                metadata={**WKB_FIELD_METADATA, "srid": srid_meta},
             ),
         ]
     )
@@ -527,9 +532,10 @@ def wkb_has_nan_z(wkb: bytes) -> bool:
         return bool(len(coords)) and bool(np.isnan(coords[:, 2]).any())
 
 
-def geometry_struct(arr, plan: Plan, cols=()):
+def geometry_struct(arr, plan: Plan, cols=(), srid_meta: str = "-1"):
     """The native column (Arrow ``struct<srid, wkb>``) of a binary array of EWKB / WKB: the SRID goes to the ``srid``
     child by the rule of ``plan``, the geometry (no SRID in its header) to ``wkb``. A NULL row is a NULL struct.
+    ``srid_meta`` goes into the ``wkb`` field's metadata (see :func:`_struct_type`).
     """
     import numpy as np
     import pyarrow as pa
@@ -559,12 +565,35 @@ def geometry_struct(arr, plan: Plan, cols=()):
     solid = pa.Array.from_buffers(
         pa.binary(), n, [None, pa.py_buffer(offs.copy()), data]
     )
-    st = _struct_type()
+    st = _struct_type(srid_meta)
     return pa.StructArray.from_arrays(
         [pa.array(srid.astype("int32")), solid],
         fields=[st.field(0), st.field(1)],
         mask=pa.array(~valid),
     )
+
+
+def reader_arrow_type(srid: int):
+    """The Arrow type of the geometry column of a reader whose layer is ``GEOMETRY(<srid>)``: the native struct, with the
+    SRID of the type in the metadata of ``wkb`` (a Python data source must return exactly this shape for a native column).
+    """
+    return _struct_type(str(srid))
+
+
+def reader_column(wkb, srid: int):
+    """The column of a ``GEOMETRY(<srid>)`` reader from a binary array of WKB (OGC or ISO, the form GDAL gives): every row
+    carries ``srid``, a NULL row is a NULL struct. The batch work of :func:`geometry_struct`: no geometry is parsed and no
+    ``Geometry`` object is built. A vertex with no Z (NaN) is refused, as in a function result, with the reader's Fix.
+    """
+    try:
+        return geometry_struct(
+            wkb, Plan("a native read", "fixed", srid), srid_meta=str(srid)
+        )
+    except NativeOutputError as e:
+        raise NativeOutputError(
+            str(e).split(" Fix:")[0]
+            + ' Fix: read with .option("geometry", "wkb") to keep partial Z.'
+        ) from None
 
 
 def adapt_array(arr, dtype, plan: Plan, cols=()):

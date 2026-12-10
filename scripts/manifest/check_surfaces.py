@@ -683,8 +683,8 @@ def geometry_findings(fns: Iterable) -> List[str]:
         except ValueError as exc:
             out.append(f"{fn.sql_name}: {exc}")
             continue
-        names = [p.name for p in fn.params]
-        if arg and arg not in names:
+        param_names = [p.name for p in fn.params]
+        if arg and arg not in param_names:
             out.append(f"{fn.sql_name}: geometry_srid {rule!r} names no parameter {arg!r}")
         if kind == "format":
             if fn.geometry_fields:

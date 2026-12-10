@@ -324,7 +324,7 @@ def _jvm_unavailable(fn, level: str, spec, caps: Capabilities) -> Optional[str]:
 NATIVE_JVM_REASON = "the JVM level takes BINARY and STRING geometry only, and this session is in native mode"
 # Why the JVM level is skipped, in native mode, for an aggregate or a table function that returns a geometry: the JVM
 # returns EWKB bytes, and a SQL function that makes a GEOMETRY of them cannot wrap an aggregate or a generator.
-NATIVE_JVM_RASTER_REASON = "the JVM level writes a raster's geometry without the raster's SRID, and a native session returns it with one, so the Python level, which reads the SRID from the raster, serves it"
+NATIVE_JVM_RASTER_REASON = "the JVM level drops the raster's SRID from this geometry, so a native session uses the Python level"
 NATIVE_JVM_OUT_REASON = "the JVM level returns BINARY geometry, which a native session cannot wrap for an aggregate, a table function, or a result whose SRID comes from an argument"
 
 

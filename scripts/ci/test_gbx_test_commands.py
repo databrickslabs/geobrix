@@ -1458,8 +1458,8 @@ def test_lint_path_scopes_the_run_to_the_files_named(sandbox):
     assert env["LINT_LAKEFLOW_PATHS"] == "sources\n"
     assert env["BLACK_FLAGS"] == "--check"
 
-    res, env = lint()  # no --path: the CI scopes, unchanged
-    assert env["LINT_PKG_PATHS"] == "src\ntest\n"
+    res, env = lint()  # no --path: the CI scopes, unchanged (the package plus the catalog-listing tools)
+    assert env["LINT_PKG_PATHS"] == "src\ntest\n../../scripts/sage\n"
     assert env["LINT_LAKEFLOW_PATHS"] == "sources\n"
 
     before = len(sandbox.execs())

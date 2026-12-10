@@ -392,6 +392,10 @@ def test_partition_cases_splits_the_buildable_from_the_rest():
 
 
 def test_a_refusal_of_the_native_type_is_told_from_any_other_failure():
-    assert on.is_input_refusal("[WKB_PARSE_ERROR] Error parsing WKB: Too few points in ring at position 9")
-    assert on.is_input_refusal("[ST_INVALID_SRID_VALUE] Invalid or unsupported SRID value: 999999")
+    assert on.is_input_refusal(
+        "[WKB_PARSE_ERROR] Error parsing WKB: Too few points in ring at position 9"
+    )
+    assert on.is_input_refusal(
+        "[ST_INVALID_SRID_VALUE] Invalid or unsupported SRID value: 999999"
+    )
     assert not on.is_input_refusal("raised ValueError: BNG resolution not supported")

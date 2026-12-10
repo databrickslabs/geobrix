@@ -325,14 +325,13 @@ def _raster_srid(tile) -> Optional[int]:
     t = tile if isinstance(tile, dict) else tile.asDict()
     raster, path = t.get("raster"), t.get("path")
     try:
-        import rasterio
-        from rasterio.io import MemoryFile
+        from databricks.labs.gbx._gdal_policy import open_bytes, open_data
 
         if raster is not None:
-            with MemoryFile(bytes(raster)) as mf, mf.open() as ds:
+            with open_bytes(bytes(raster)) as ds:
                 return ds.crs.to_epsg() if ds.crs else 0
         if path:
-            with rasterio.open(path) as ds:
+            with open_data(path) as ds:
                 return ds.crs.to_epsg() if ds.crs else 0
     except Exception:  # noqa: BLE001 - an error tile or a driver rasterio lacks
         return None

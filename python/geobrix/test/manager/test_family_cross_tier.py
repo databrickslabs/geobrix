@@ -10,7 +10,7 @@ import os
 import pytest
 
 from databricks.labs.gbx import _rs, manifest, register
-from databricks.labs.gbx.bench import oracles, product_stand_ins
+from databricks.labs.gbx.bench import oracle_native, oracles, product_stand_ins
 from databricks.labs.gbx.ds.file_gbx import READ_CAP_KEY
 from databricks.labs.gbx.engine import run as engine_run
 from databricks.labs.gbx.manager import capabilities
@@ -295,6 +295,141 @@ def _test_family_oracle(
     assert pending <= set(red), f"{level} now passes {sorted(pending - set(red))}"
     # an item of one row judged it: a runner that leaves it out would pass it unrun
     assert not cid or [c.cid for c, _ in ran] == [cid], f"{cid} did not run: {ran}"
+
+
+# --- The native leg ------------------------------------------------------------------------------------------------
+# Every row of a function that takes or returns a geometry, again in `geometry="native"` mode on the L3 forms, judged
+# against the same rows in `wkb` mode (bench/oracle_native.py: per row, in Python, the WKB parts byte-equal and the SRID by
+# the function's `geometry_srid` rule). Needs PySpark 4.2 with spark.sql.geospatial.enabled: where PySpark lacks the
+# types the leg is one skipped item (the host venv and the container are PySpark 4.0); `gbx:test:pyrx --spatial-types`
+# runs it, and so does the `spatial types` CI shard.
+_NATIVE = oracle_native.has_native_types()
+_NATIVE_SKIP = "PySpark has no GEOMETRY type (needs 4.2 or later): the native leg runs in the spatial-types environment"
+# What the local 4.2 session cannot run, named so a skip says why: Databricks (and the CI shard, which has the payload)
+# run them.
+_NATIVE_LIMITS = {
+    "osgeo": "the GDAL spec engine needs osgeo, which the PySpark 4.2 venv lacks (the CI shard has the native payload)",
+}
+
+
+def _native_rows():
+    """The L3 SQL items of the functions whose rows hold a geometry (an input or a `geometry_srid` rule)."""
+    if not _NATIVE:
+        return [
+            pytest.param(
+                "",
+                "",
+                "",
+                "",
+                "",
+                marks=pytest.mark.skip(reason=_NATIVE_SKIP),
+                id="native-leg",
+            )
+        ]
+    out = []
+    for p in ROWS:
+        sql_name, level, variant, api, cid = p.values
+        fn = manifest.load().functions[sql_name]
+        if level != "L3" or api != "sql" or not (fn.takes_geometry or fn.geometry_srid):
+            continue
+        out.append(
+            pytest.param(
+                sql_name,
+                level,
+                variant,
+                api,
+                cid,
+                marks=pytest.mark.spatial_types,
+                id=p.id.replace("-sql", "-native", 1),
+            )
+        )
+    return out
+
+
+NATIVE_ROWS = _native_rows()
+
+
+@pytest.mark.parametrize("sql_name,level,variant,api,cid", NATIVE_ROWS)
+def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, cid):
+    """The rows of `sql_name` at its L3 form in `wkb` mode and in `native` mode: native inputs where a row's input is a
+    geometry, and per row the native result equals the `wkb` result (WKB bytes, the SRID by the function's rule).
+    """
+    fn = manifest.load().functions[sql_name]
+    if (level, variant) == ("L3", "d") and _rs.unavailable_reason():
+        pytest.skip(_rs.unavailable_reason())
+    if level == "L3" and (
+        variant.startswith("engine") or "osgeo" in fn.levels["L3"].get("needs", ())
+    ):
+        if engine_run.unavailable_reason():
+            pytest.skip(f"{_NATIVE_LIMITS['osgeo']}: {engine_run.unavailable_reason()}")
+    spark = request.getfixturevalue("spark")
+    spark.conf.set("spark.sql.geospatial.enabled", "true")
+    levels = {sql_name: (level, variant)}
+    cases = [
+        c for c in _cases(fn, "sql") if (c.cid == cid if cid else not _own_item(c))
+    ]
+    wkb_tap, native_tap = oracle_native.Tap(judge=False), oracle_native.Tap(
+        judge=False, refusals=True
+    )
+    # a case with a non-finite coordinate cannot be a native input value (the type validates it): it runs in native mode
+    # with its WKB input, the rest with native inputs
+    native_in, wkb_in = oracle_native.partition_cases(
+        fn, cases, lambda c: oracles.argument_rows(c, str(tmp_path))
+    )
+    try:
+        register(spark, only=[sql_name], _levels=levels, geometry="wkb")
+        with wkb_tap.installed():
+            ran_wkb = _run(spark, fn, cases, str(tmp_path))
+        register(spark, only=[sql_name], _levels=levels, geometry="native")
+        with native_tap.installed():
+            with oracle_native.native_inputs(spark, fn) as native_views:
+                ran_native = (
+                    _run(spark, fn, native_in, str(tmp_path)) if native_in else []
+                )
+            ran_native += _run(spark, fn, wkb_in, str(tmp_path)) if wkb_in else []
+            # a native value the type refuses (an SRID it does not know, a ring of too few points): the case runs again with
+            # its original input, and is red only if that fails too (then it is the result the type refuses)
+            refused_in = [
+                c for c, m in ran_native if m and oracle_native.is_input_refusal(m)
+            ]
+            if refused_in:
+                ran_native = [(c, m) for c, m in ran_native if c not in refused_in]
+                ran_native += _run(spark, fn, refused_in, str(tmp_path))
+    finally:
+        register(spark, only=[sql_name], _levels=levels, geometry="wkb")
+    # the wkb leg's own verdicts are test_family_oracle's; here a case that failed to run at all is red
+    red = [("wkb", c.cid, m) for c, m in ran_wkb if m] + [
+        ("native", c.cid, m) for c, m in ran_native if m
+    ]
+    assert not red, "\n".join(f"[{leg}] {m[-500:]}" for leg, _, m in red)
+    differ = []
+    for c in cases:
+        if c.kind in ("raises", "uc_refused"):
+            continue
+        if c.cid in native_tap.refused:
+            why = oracle_native.refusal_flaw(
+                fn, oracles.argument_rows(c, str(tmp_path))
+            )
+            if why:
+                differ.append(f"{c.cid}: {why}")
+            continue
+        w, n = wkb_tap.records.get(c.cid), native_tap.records.get(c.cid)
+        if w is None or n is None:
+            differ.append(
+                f"{c.cid}: not recorded in the {'wkb' if w is None else 'native'} leg"
+            )
+            continue
+        why = oracle_native.compare(fn, w, n)
+        if why:
+            differ.append(f"{c.cid}: {why}")
+    assert not differ, "\n".join(m[-500:] for m in differ)
+    # one line per item (pytest -rP): the counts the per-table report is made of
+    print(
+        f"NATIVE-LEG {fn.oracle} {sql_name} {variant or '-'} cases={len(cases)} "
+        f"compared={sum(c.cid in native_tap.records for c in cases)} refused={len(native_tap.refused)} "
+        f"native_in={len(native_in)} wkb_in={len(wkb_in)} input_refused={len(refused_in)} "
+        f"native_views={len(native_views)}"
+    )
 
 
 # A table module opts its scalars in with `L3_CALLABLE = True` (see oracles.l3_opted_in), once its rows pass there.

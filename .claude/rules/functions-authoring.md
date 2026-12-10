@@ -90,6 +90,12 @@ before): write it with `_geom.write_ewkb`, never a local `_finish`. A raster ker
 `gbx:manifest:gen --check` (`geometry_findings` in `scripts/manifest/check_surfaces.py`) fails a row whose result is or holds
 BINARY and has neither a rule nor an entry in its `NOT_GEOMETRY_RESULT` with the reason.
 
+Its oracle rows (and those of a function that takes a geometry) also run in the native leg of `test_family_cross_tier.py`
+(`bench/oracle_native.py`; `gbx:test:pyrx --spatial-types --path python/geobrix/test/manager/test_family_cross_tier.py`, a
+PySpark 4.2 venv from `gbx:venv:sync --spatial`; `GBX_ORACLE_TABLES=<TABLE>` picks tables; the CI shard `spatial types` runs it).
+Each row runs in `wkb` mode and in `native` mode, and per row the native WKB bytes equal the `wkb` leg's and the SRID is the rule's.
+A new geometry row needs no leg code. A refusal by design (a `target` CRS with no integer SRID) passes there as the refusal.
+
 ## Naming
 
 - SQL keeps the `gbx_` prefix; the Python entry has the same name without it (`gbx_bng_eastnorthasbng` is

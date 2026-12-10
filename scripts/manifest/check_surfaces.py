@@ -610,30 +610,47 @@ def empty_findings(fns: Iterable) -> List[str]:
 
 # --------------------------------------------------------------------------------------------------- G5
 
-# A row whose result is binary (or holds a binary field) and whose `returns` text speaks of geometry is a geometry
-# result: it needs a `geometry_srid` rule. These are the rows that match and are not one, each with its reason.
-_GEOMETRY_WORDS = re.compile(
-    r"\bE?WKB\b|\bWKT\b|geometr|\bchips?\b|polygon|triangle|edges", re.I
-)
-NOT_GEOMETRY_RESULT = {
-    "gbx_bng_pointascell": "a cell id (text)",
-    "gbx_rst_crs": "the CRS (text)",
-    "gbx_rst_binpoints_agg": "GeoTIFF bytes",
-    "gbx_rst_dtmfromgeoms_agg": "GeoTIFF bytes",
-    "gbx_rst_gridfrompoints_agg": "GeoTIFF bytes",
-    "gbx_rst_rasterize_agg": "GeoTIFF bytes",
-    "gbx_rst_tooverlappingtiles": "tiles",
-    "gbx_st_asmvt_pyramid": "vector-tile bytes",
-    "gbx_st_crs": "the CRS (text)",
-    "gbx_st_explainvalidity": "JSON text",
+# Every row whose session result is BINARY, or holds a BINARY field or column (a struct, an array of structs, a table's
+# columns), either returns a geometry and carries a `geometry_srid`, or is listed here with the reason it is not one. The
+# list is explicit, so a new function that returns bytes cannot be left unclassified. A TILE result is a tile (its
+# `raster` bytes and the `clip_polygon` echo of its clip are fields of the tile struct, not a geometry result of the
+# function), so a row that returns a tile is not asked; its table columns of those names are the same struct.
+_BYTES_REASONS = {
+    "cell payload (count, then id and value per cell)": (
+        "gbx_bng_cellfill gbx_custom_cellfill gbx_h3_cellfill gbx_quadbin_cellfill"
+    ),
+    "PMTiles archive bytes": "gbx_pmtiles_agg",
+    "GeoTIFF bytes": (
+        "gbx_rst_binpoints_agg gbx_rst_bng_rasterize gbx_rst_bng_rasterize_agg gbx_rst_combineavg_agg "
+        "gbx_rst_custom_rasterize gbx_rst_custom_rasterize_agg gbx_rst_derivedband_agg gbx_rst_dtmfromgeoms_agg "
+        "gbx_rst_frombands_agg gbx_rst_gridfrompoints_agg gbx_rst_h3_rasterize gbx_rst_h3_rasterize_agg "
+        "gbx_rst_merge_agg gbx_rst_quadbin_rasterize gbx_rst_quadbin_rasterize_agg gbx_rst_rasterize_agg"
+    ),
+    "tile rows: raster bytes, and the tile's own clip_polygon echo": (
+        "gbx_rst_bng_rasterize_tvf gbx_rst_bng_tessellate gbx_rst_custom_tessellate gbx_rst_h3_tessellate "
+        "gbx_rst_maketiles gbx_rst_merge_tvf gbx_rst_quadbin_tessellate gbx_rst_retile gbx_rst_separatebands "
+        "gbx_rst_tooverlappingtiles"
+    ),
+    "image bytes": (
+        "gbx_rst_terrainpyramid gbx_rst_terrainxyz gbx_rst_tilexyz gbx_rst_xyzpyramid"
+    ),
+    "vector-tile (MVT) bytes": "gbx_st_asmvt gbx_st_asmvt_array gbx_st_asmvt_pyramid",
 }
+NOT_GEOMETRY_RESULT = {
+    name: reason for reason, names in _BYTES_REASONS.items() for name in names.split()
+}
+# A name that states a geometry format returns geometry whatever its result type is (`*_aswkt` is STRING).
+_FORMAT_NAME = re.compile(r"as(wkb|wkt)$")
 
 
-def _binary_result(fn) -> bool:
+def _bytes_result(fn) -> bool:
+    """A result that is, or holds, BINARY: the row must say whether it is a geometry."""
     kinds = [fn.returns_session] + [t for _n, t in fn.columns]
-    return any("binary" in k.lower() for k in kinds) or "GEOMETRY" in (
-        fn.returns_uc or ""
-    ).upper()
+    return (
+        any("binary" in k.lower() for k in kinds)
+        or "GEOMETRY" in (fn.returns_uc or "").upper()
+        or bool(_FORMAT_NAME.search(fn.sql_name))
+    )
 
 
 def geometry_findings(fns: Iterable) -> List[str]:
@@ -642,18 +659,21 @@ def geometry_findings(fns: Iterable) -> List[str]:
     from databricks.labs.gbx import _native_out
 
     out: List[str] = []
+    names = {fn.sql_name: fn for fn in fns}
+    if len(names) > 100:  # the whole manifest, not a probe of a few rows
+        for listed in sorted(set(NOT_GEOMETRY_RESULT) - set(names)):
+            out.append(f"{listed}: in NOT_GEOMETRY_RESULT but not in the manifest")
+        for listed in sorted(NOT_GEOMETRY_RESULT):
+            if listed in names and not _bytes_result(names[listed]):
+                out.append(f"{listed}: in NOT_GEOMETRY_RESULT but its result holds no BINARY")
     for fn in fns:
         rule = fn.geometry_srid
         if rule is None:
-            if (
-                _binary_result(fn)
-                and _GEOMETRY_WORDS.search(fn.doc.returns or "")
-                and fn.sql_name not in NOT_GEOMETRY_RESULT
-            ):
+            if _bytes_result(fn) and fn.sql_name not in NOT_GEOMETRY_RESULT:
                 out.append(
-                    f"{fn.sql_name}: a result that reads as a geometry has no `geometry_srid` in functions.json "
+                    f"{fn.sql_name}: a result that is or holds BINARY has no `geometry_srid` in functions.json "
                     "(input, target, fixed:<n>, grid, arg:<param> or format); a result that is not a geometry goes "
-                    "in NOT_GEOMETRY_RESULT of scripts/manifest/check_surfaces.py"
+                    "in NOT_GEOMETRY_RESULT of scripts/manifest/check_surfaces.py, with its reason"
                 )
             continue
         if fn.sql_name in NOT_GEOMETRY_RESULT:

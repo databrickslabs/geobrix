@@ -2216,10 +2216,40 @@ def test_geometry_gate_fails_a_geometry_row_without_a_geometry_srid():
         [dataclasses.replace(fns["gbx_st_makevalid"], geometry_fields=("chip",))]
     )
     # a result that is not a geometry says so in the gate, and may not carry a rule
-    assert gates.geometry_findings([fns["gbx_rst_crs"]]) == []
+    assert gates.geometry_findings([fns["gbx_rst_tilexyz"]]) == []
     assert gates.geometry_findings(
-        [dataclasses.replace(fns["gbx_rst_crs"], geometry_srid="input")]
+        [dataclasses.replace(fns["gbx_rst_tilexyz"], geometry_srid="input")]
     )
+    # a function that returns bytes and is in neither place is refused, whatever its doc says
+    stray = dataclasses.replace(fns["gbx_rst_tilexyz"], sql_name="gbx_rst_newbytes")
+    found = gates.geometry_findings([stray])
+    assert len(found) == 1 and "gbx_rst_newbytes" in found[0]
+    # ... and a name that states a geometry format is held to a rule though its result is text
+    wkt = dataclasses.replace(fns["gbx_bng_aswkt"], geometry_srid=None)
+    assert gates.geometry_findings([wkt])
+
+
+def test_removing_the_rule_of_any_geometry_row_fails_the_gate():
+    """The gate does not lean on the wording of a doc: each of the 41 rows fails it without its rule."""
+    gates = _gates()
+    holds = [f for f in FNS if f.geometry_srid]
+    assert len(holds) == 41
+    passing = [
+        f.sql_name
+        for f in holds
+        if not gates.geometry_findings(
+            [dataclasses.replace(f, geometry_srid=None, geometry_fields=())]
+        )
+    ]
+    assert passing == []
+
+
+def test_every_row_that_returns_bytes_is_classified():
+    gates = _gates()
+    assert gates.geometry_findings(FNS) == []
+    bytes_rows = [f for f in FNS if gates._bytes_result(f)]
+    unruled = [f.sql_name for f in bytes_rows if not f.geometry_srid]
+    assert unruled and set(unruled) == set(gates.NOT_GEOMETRY_RESULT)
 
 
 def test_every_geometry_result_has_the_rule_native_mode_needs():

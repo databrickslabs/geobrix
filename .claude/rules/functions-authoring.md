@@ -85,9 +85,10 @@ input, written by the kernel), `target` (the CRS the call asks for; a result wit
 `fixed:<n>` (BNG cells 27700, quadbin 4326), `grid` or `arg:<param>` (the SRID the grid spec, struct, integer or geometry
 argument carries), or `format` (`*_aswkb`, `*_aswkt`: the same in both modes). A struct, array or table result also lists
 `geometry_fields`, the binary fields that hold the geometry. The kernel keeps writing EWKB (or plain WKB where it wrote that
-before): write it with `_geom.write_ewkb`, never a local `_finish`. `gbx:manifest:gen --check` fails a row that reads as a
-geometry result and has no rule (`geometry_findings` in `scripts/manifest/check_surfaces.py`; a result that is not a geometry goes
-in its `NOT_GEOMETRY_RESULT`).
+before): write it with `_geom.write_ewkb`, never a local `_finish`. A raster kernel writes plain WKB in the raster's CRS in
+`wkb` mode and stamps the raster's SRID (EWKB) only while `_native_out.stamping()` is true, which only a native adapter sets.
+`gbx:manifest:gen --check` (`geometry_findings` in `scripts/manifest/check_surfaces.py`) fails a row whose result is or holds
+BINARY and has neither a rule nor an entry in its `NOT_GEOMETRY_RESULT` with the reason.
 
 ## Naming
 

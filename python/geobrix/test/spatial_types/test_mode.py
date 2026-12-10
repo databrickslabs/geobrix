@@ -28,6 +28,16 @@ EWKB_POLY = shapely.to_wkb(shapely.set_srid(POLY, 4326), include_srid=True)
 EWKB_BOWTIE = shapely.to_wkb(shapely.set_srid(BOWTIE, 4326), include_srid=True)
 
 
+def _b(value):
+    """A geometry result as EWKB bytes: bytes as they are, a native ``Geometry`` as its WKB with its SRID (a native session
+    returns GEOMETRY from a function that returned BINARY in ``wkb`` mode)."""
+    if value is None or isinstance(value, (bytes, bytearray, memoryview)):
+        return None if value is None else bytes(value)
+    from databricks.labs.gbx import _geom
+
+    return _geom.ewkb_from_wkb(value.getBytes(), value.getSrid())
+
+
 def _native(wkb: bytes, srid: int = 4326) -> str:
     """SQL text of a native GEOMETRY from plain WKB bytes and an SRID."""
     return f"st_setsrid(st_geomfromwkb(X'{wkb.hex()}'), {srid})"
@@ -110,8 +120,8 @@ def test_a_native_value_goes_to_a_geometry_returning_scalar(spark):
         [(EWKB_BOWTIE, shapely.to_wkb(BOWTIE), 4326)],
     )
     assert native == binary
-    assert shapely.from_wkb(bytes(native[0])).is_valid
-    assert shapely.get_srid(shapely.from_wkb(bytes(native[0]))) == 4326
+    assert shapely.from_wkb(_b(native[0])).is_valid
+    assert shapely.get_srid(shapely.from_wkb(_b(native[0]))) == 4326
 
 
 def test_two_native_arguments_in_one_call(spark):
@@ -170,7 +180,7 @@ def test_a_native_column_goes_to_a_vector_tile_aggregate(spark):
     want = _mvt.encode_layer(
         [{"geometry": shapely.to_wkb(tile), "properties": {"a": 1}}], "l"
     )
-    assert native == binary and bytes(native[0]["r"]) == want
+    assert native == binary and _b(native[0]["r"]) == want
 
 
 def test_native_arrays_go_to_the_tin_generator(spark):
@@ -341,7 +351,7 @@ def test_one_call_mixes_native_wkb_and_wkt_arguments_across_rows(spark):
         assert r["native_ewkb"] == r["native_wkt"] == r["ewkb_wkt"]
     # the values: each geometry is cut in two by its blade, and the SRID is kept
     for r, (p, b) in zip(rows, [(POLY, BLADE), (BOX2, BLADE2)]):
-        got = shapely.from_wkb(bytes(r["native_ewkb"]))
+        got = shapely.from_wkb(_b(r["native_ewkb"]))
         assert shapely.get_srid(got) == 4326 and len(got.geoms) == 2
         want = shapely.ops.split(p, b)
         assert got.equals(want)
@@ -359,7 +369,7 @@ def test_a_native_srid_other_than_4326_is_kept_in_a_mixed_call(spark):
         f"gbx_st_crs({_native(shapely.to_wkb(POLY), 3857)}) AS crs"
     ).collect()[0]
     assert got["crs"] == "EPSG:3857"
-    assert shapely.get_srid(shapely.from_wkb(bytes(got["r"]))) == 3857
+    assert shapely.get_srid(shapely.from_wkb(_b(got["r"]))) == 3857
 
 
 def test_a_geography_value_and_a_native_null_go_to_a_function(spark):
@@ -371,14 +381,14 @@ def test_a_geography_value_and_a_native_null_go_to_a_function(spark):
         "SELECT id, gbx_st_crs(g) AS crs, gbx_st_makevalid(g) AS valid FROM geog_rows ORDER BY id"
     ).collect()
     assert rows[0]["crs"] == "EPSG:4326"
-    made = shapely.from_wkb(bytes(rows[0]["valid"]))
+    made = shapely.from_wkb(_b(rows[0]["valid"]))
     assert shapely.get_srid(made) == 4326 and made.equals_exact(POLY, 0)
     assert rows[1]["crs"] is None and rows[1]["valid"] is None
     # the same function over the same value as EWKB gives the same answer
     same = spark.sql(f"SELECT gbx_st_makevalid(X'{_ewkb(POLY).hex()}') AS v").collect()[
         0
     ]["v"]
-    assert bytes(same) == bytes(rows[0]["valid"])
+    assert _b(same) == _b(rows[0]["valid"])
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -421,8 +431,8 @@ def test_the_invalid_edges_array_twin_takes_native_values(spark):
             ]["r"]
             for x in (native, ewkb)
         )
-        assert bytes(a) == bytes(b), label
-        got[label] = shapely.from_wkb(bytes(a))
+        assert _b(a) == _b(b), label
+        got[label] = shapely.from_wkb(_b(a))
     assert got["clean"].is_empty
     # the overlap is the strip x in [0.5, 1], whose boundary edges are the invalid ones
     assert not got["overlap"].is_empty and got["overlap"].length > 0
@@ -445,7 +455,7 @@ def test_the_vector_tile_array_twin_takes_native_values(spark):
     want = _mvt.encode_layer(
         [{"geometry": shapely.to_wkb(feature), "properties": {"a": 1}}], "l"
     )
-    assert bytes(got[0]) == bytes(got[1]) == want
+    assert _b(got[0]) == _b(got[1]) == want
     del tile
 
 
@@ -470,7 +480,7 @@ def _crs_and_valid(session, srid=4326):
         row = session.sql(
             f"SELECT gbx_st_crs({g}) AS crs, gbx_st_makevalid({g}) AS v"
         ).collect()[0]
-        out[label] = (row["crs"], bytes(row["v"]))
+        out[label] = (row["crs"], _b(row["v"]))
     return out
 
 

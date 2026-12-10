@@ -2185,6 +2185,63 @@ def test_since_gate_names_a_stable_row_without_a_release():
         assert gates.since_findings([dataclasses.replace(probe, since="")]) == []
 
 
+def test_geometry_gate_fails_a_geometry_row_without_a_geometry_srid():
+    gates = _gates()
+    fns = {f.sql_name: f for f in FNS}
+    assert gates.geometry_findings(FNS) == []
+    # a geometry result with no rule: named, with what to add
+    bad = dataclasses.replace(fns["gbx_st_makevalid"], geometry_srid=None)
+    found = gates.geometry_findings([bad])
+    assert len(found) == 1 and "gbx_st_makevalid" in found[0]
+    assert "geometry_srid" in found[0]
+    # the same for a struct result and a table function
+    for name in ("gbx_bng_tessellate", "gbx_st_subdivide", "gbx_rst_isoband"):
+        assert gates.geometry_findings(
+            [dataclasses.replace(fns[name], geometry_srid=None, geometry_fields=())]
+        ), name
+    # a rule that names nothing real, a bad word, a missing or a wrong field
+    assert gates.geometry_findings(
+        [dataclasses.replace(fns["gbx_st_makevalid"], geometry_srid="arg:nothing")]
+    )
+    assert gates.geometry_findings(
+        [dataclasses.replace(fns["gbx_st_makevalid"], geometry_srid="sideways")]
+    )
+    assert gates.geometry_findings(
+        [dataclasses.replace(fns["gbx_bng_tessellate"], geometry_fields=())]
+    )
+    assert gates.geometry_findings(
+        [dataclasses.replace(fns["gbx_bng_tessellate"], geometry_fields=("core",))]
+    )
+    assert gates.geometry_findings(
+        [dataclasses.replace(fns["gbx_st_makevalid"], geometry_fields=("chip",))]
+    )
+    # a result that is not a geometry says so in the gate, and may not carry a rule
+    assert gates.geometry_findings([fns["gbx_rst_crs"]]) == []
+    assert gates.geometry_findings(
+        [dataclasses.replace(fns["gbx_rst_crs"], geometry_srid="input")]
+    )
+
+
+def test_every_geometry_result_has_the_rule_native_mode_needs():
+    from databricks.labs.gbx import _native_out
+
+    rules = {f.sql_name: f.geometry_srid for f in FNS if f.geometry_srid}
+    assert len(rules) == 41
+    for name, rule in rules.items():
+        _native_out.parse_rule(rule)
+        plan = _native_out.plan_for(next(f for f in FNS if f.sql_name == name))
+        assert (plan is None) == (rule == "format"), name
+    # the names that state their format are the same in both modes
+    assert {n for n, r in rules.items() if r == "format"} == {
+        "gbx_bng_aswkb",
+        "gbx_bng_aswkt",
+        "gbx_custom_cellaswkb",
+        "gbx_custom_cellaswkt",
+        "gbx_quadbin_aswkb",
+    }
+    assert sum(f.returns_geometry for f in FNS) == 36
+
+
 # register() serves every manifest name: grouped fallback lines, the
 # FILE-reference wrapper, and capabilities detected once per session.
 

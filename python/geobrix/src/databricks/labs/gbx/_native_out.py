@@ -1,0 +1,801 @@
+"""The output side of the native geometry mode: what a geometry-returning function registers as when the session is in
+``geometry="native"`` mode.
+
+A kernel returns EWKB (or plain WKB) in both modes; nothing about the kernels changes. At registration a function whose
+manifest row carries a ``geometry_srid`` rule is adapted here, so its result is ``GEOMETRY(ANY)`` with the right SRID:
+
+- a scalar or aggregate UDF becomes an ``arrow_udf`` whose result is the Arrow struct ``{srid: int32, wkb: binary}`` with NON-NULL
+  fields and the ``wkb`` metadata ``{"geometry": "true", "srid": "-1"}`` (the one recipe every runtime accepts). The
+  EWKB is split into the two child arrays by :func:`databricks.labs.gbx._geom.split_ewkb_array`, in numpy over the
+  Arrow buffers: no geometry is parsed and no ``Geometry`` object is built. A struct or array result keeps its other
+  fields; only the geometry fields become the struct (``geometry(any)``).
+- a table function (UDTF) has no Arrow form for a geometry column (its rows are converted by PySpark one at a time, and
+  that conversion takes a ``Geometry`` object only), so it yields ``Geometry.fromWKB(wkb, srid)``.
+- the JVM level is wrapped in SQL (``geometry_sql``): ``st_geomfromewkb(<jvm expression>)``.
+
+The SRID comes from the row's ``geometry_srid`` rule (``manifest.Function.geometry_srid``):
+
+``input``      the SRID of the input (a geometry's, or a raster's), which the kernel writes into the EWKB (a raster kernel
+               does it when the adapter asks, see :func:`stamping`); 0 when the input has none.
+``target``     the SRID of the CRS the call asked for. The kernel writes it; a result that has none (the CRS has no
+               integer code) is refused with a Fix to register with ``geometry="wkb"``.
+``fixed:<n>``  always ``n`` (BNG cells 27700, quadbin cells 4326), whatever the kernel wrote.
+``grid``       the ``srid`` field of the ``grid`` argument (the custom grid spec) when the kernel wrote none.
+``arg:<p>``    the SRID that the argument ``p`` carries, when the kernel wrote none: the ``srid`` field of a struct (the legacy
+               Mosaic geometry), an integer SRID argument, the SRID of a geometry, or of the first geometry of an array.
+``format``     not a geometry: the function states its format in its name (``*_aswkb``, ``*_aswkt``) and is the same
+               in both modes.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import inspect
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+# True while a native-mode adapter runs a kernel: a kernel that knows an SRID it does not write in ``wkb`` mode (a raster
+# kernel writes plain WKB in the raster's CRS) writes it as EWKB. ``wkb`` mode never sets it, so those bytes stay as they were.
+_STAMP = contextvars.ContextVar("gbx_native_stamp_srid", default=False)
+
+
+def stamping() -> bool:
+    """True when the kernel running now is called by a native-mode adapter, which asks it to stamp the SRID it knows."""
+    return _STAMP.get()
+
+
+@contextlib.contextmanager
+def stamp():
+    token = _STAMP.set(True)
+    try:
+        yield
+    finally:
+        _STAMP.reset(token)
+
+
+def stamped_iter(it):
+    """``it`` (a UDTF's rows) produced with :func:`stamp` on for each step, and off between the steps."""
+    it = iter(it)
+    while True:
+        with stamp():
+            try:
+                row = next(it)
+            except StopIteration:
+                return
+        yield row
+
+
+NO_SRID_FIX = 'Fix: register with geometry="wkb" to keep a CRS without an SRID.'
+RULE_KINDS = ("input", "target", "fixed", "grid", "arg", "format")
+
+# the metadata the runtime needs on the struct's `wkb` field for GEOMETRY(ANY) (Databricks runtimes read it)
+WKB_FIELD_METADATA = {"geometry": "true", "srid": "-1"}
+
+
+class NativeOutputError(ValueError):
+    """The result of a function cannot be returned as a native GEOMETRY."""
+
+
+@dataclass(frozen=True)
+class Plan:
+    """How one geometry-returning function is adapted: its rule and which result fields hold geometry."""
+
+    sql_name: str
+    kind: str  # one of RULE_KINDS
+    srid: int = 0  # fixed:<n>
+    arg: str = ""  # grid / arg:<p>: the parameter whose `srid` field gives the SRID
+    arg_pos: int = -1  # its position among the function's parameters
+    fields: Tuple[
+        str, ...
+    ] = ()  # geometry fields of a struct / array result; () is the whole value
+
+    @property
+    def native(self) -> bool:
+        return self.kind != "format"
+
+
+def parse_rule(text: str) -> Tuple[str, int, str]:
+    """``(kind, srid, arg)`` of a ``geometry_srid`` value; raises ``ValueError`` naming the values that exist."""
+    if text in ("input", "target", "grid", "format"):
+        return text, 0, "grid" if text == "grid" else ""
+    head, sep, tail = text.partition(":")
+    if head == "fixed" and sep and tail.isdigit() and int(tail) > 0:
+        return "fixed", int(tail), ""
+    if head == "arg" and sep and tail.isidentifier():
+        return "arg", 0, tail
+    raise ValueError(
+        f"geometry_srid {text!r} is not one of input, target, fixed:<n>, grid, arg:<param>, format"
+    )
+
+
+def plan_for(fn) -> Optional[Plan]:
+    """The adapter plan of manifest function ``fn``, or None when it returns no geometry (or states its format)."""
+    rule = getattr(fn, "geometry_srid", None)
+    if rule is None:
+        return None
+    kind, srid, arg = parse_rule(rule)
+    if kind == "format":
+        return None
+    pos = -1
+    if arg:
+        names = [p.name for p in fn.params]
+        pos = names.index(arg) if arg in names else -1
+    return Plan(
+        fn.sql_name, kind, srid, arg, pos, tuple(getattr(fn, "geometry_fields", ()))
+    )
+
+
+# --------------------------------------------------------------------------------------------- types
+
+
+def native_types_available() -> bool:
+    """True when this PySpark has the GEOMETRY type (4.2 and Databricks runtimes from DBR 17.3)."""
+    from pyspark.sql import types as T
+
+    return hasattr(T, "GeometryType")
+
+
+def require_native_types() -> None:
+    if not native_types_available():
+        raise NativeOutputError(
+            "geometry='native' returns GEOMETRY, which this PySpark does not have (it comes with PySpark 4.2 and "
+            'Databricks Runtime 17.3 and later). Fix: register with geometry="wkb", or run on a runtime that has it.'
+        )
+
+
+def geometry_type():
+    from pyspark.sql import types as T
+
+    return T.GeometryType("ANY")
+
+
+_LEAVES = {
+    "binary": "BinaryType",
+    "string": "StringType",
+    "int": "IntegerType",
+    "integer": "IntegerType",
+    "bigint": "LongType",
+    "long": "LongType",
+    "double": "DoubleType",
+    "float": "FloatType",
+    "boolean": "BooleanType",
+    "short": "ShortType",
+    "smallint": "ShortType",
+    "byte": "ByteType",
+    "tinyint": "ByteType",
+}
+
+
+def _split_top(text: str, sep: str = ","):
+    parts, depth, cur = [], 0, []
+    for ch in text:
+        if ch in "<(":
+            depth += 1
+        elif ch in ">)":
+            depth -= 1
+        if ch == sep and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _field_of(text: str):
+    """``name: type`` / ``name:type`` / ``name type`` (a field of a struct), with an optional ``NOT NULL`` tail."""
+    from pyspark.sql import types as T
+
+    nullable = True
+    low = text.lower()
+    if low.endswith(" not null"):
+        nullable, text = False, text[: -len(" not null")].strip()
+    colon = text.find(":")
+    space = text.find(" ")
+    cut = colon if colon != -1 and (space == -1 or colon < space) else space
+    name, typ = text[:cut].strip().strip("`"), text[cut + 1 :].strip()
+    return T.StructField(name, parse_type(typ), nullable)
+
+
+def parse_type(text: str):
+    """A DDL type (``binary``, ``array<struct<cell:bigint,geom:binary>>``) or a DDL struct body (``cellid: string, chip:
+    binary``) as a pyspark ``DataType``, with no session (``_parse_datatype_string`` needs a JVM). A type this reader
+    does not know goes to pyspark's own parser."""
+    from pyspark.sql import types as T
+
+    t = text.strip()
+    low = t.lower()
+    if low in _LEAVES:
+        return getattr(T, _LEAVES[low])()
+    if low.startswith("array<") and t.endswith(">"):
+        return T.ArrayType(parse_type(t[6:-1]))
+    if low.startswith("struct<") and t.endswith(">"):
+        return T.StructType([_field_of(p) for p in _split_top(t[7:-1])])
+    if ":" in t.split("<")[0] or (
+        " " in t.split("<")[0] and not low.startswith(("decimal", "map<"))
+    ):
+        return T.StructType([_field_of(p) for p in _split_top(t)])
+    from pyspark.sql.types import _parse_datatype_string
+
+    return _parse_datatype_string(t)
+
+
+def as_datatype(x):
+    """``x`` (a ``DataType`` or a DDL string) as a ``DataType``."""
+    from pyspark.sql import types as T
+
+    return x if isinstance(x, T.DataType) else parse_type(str(x))
+
+
+def native_type(dtype, fields: Tuple[str, ...]):
+    """``dtype`` with its geometry fields (by name; the whole value when ``fields`` is empty) typed ``GEOMETRY(ANY)``."""
+    from pyspark.sql import types as T
+
+    if not fields:
+        return geometry_type()
+    if isinstance(dtype, T.StructType):
+        return T.StructType(
+            [
+                T.StructField(
+                    f.name,
+                    (
+                        geometry_type()
+                        if f.name in fields and isinstance(f.dataType, T.BinaryType)
+                        else native_type(f.dataType, fields)
+                    ),
+                    f.nullable,
+                    f.metadata,
+                )
+                for f in dtype.fields
+            ]
+        )
+    if isinstance(dtype, T.ArrayType):
+        return T.ArrayType(native_type(dtype.elementType, fields), dtype.containsNull)
+    return dtype
+
+
+# --------------------------------------------------------------------------------------------- arrays
+
+
+def _struct_type():
+    """The Arrow type of a native column: NON-NULL ``srid`` and ``wkb`` fields, the metadata on ``wkb``."""
+    import pyarrow as pa
+
+    return pa.struct(
+        [
+            pa.field("srid", pa.int32(), nullable=False),
+            pa.field(
+                "wkb", pa.binary(), nullable=False, metadata=dict(WKB_FIELD_METADATA)
+            ),
+        ]
+    )
+
+
+def srid_of_value(v) -> int:
+    """The SRID a function argument carries (0 when none): an integer; a struct (or native value) with an ``srid``; WKB,
+    EWKB or EWKT text; a geometry; or the first member of an array that has one."""
+    from databricks.labs.gbx import _geom
+
+    if v is None or isinstance(v, bool):
+        return 0
+    if isinstance(v, int):
+        return max(int(v), 0)
+    if isinstance(v, (list, tuple)) and not hasattr(v, "asDict"):
+        for m in v:
+            s = srid_of_value(m)
+            if s:
+                return s
+        return 0
+    if isinstance(v, str):
+        head = v.lstrip()[:5].upper()
+        if head == "SRID=":
+            try:
+                return max(int(v.lstrip()[5:].partition(";")[0]), 0)
+            except ValueError:
+                return 0
+        return 0
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return int(_geom.split_ewkb(bytes(v))[0]) if len(v) >= 5 else 0
+    native = _geom.native_value(v)
+    if native is not None:
+        return native[1]
+    fields = v.asDict() if hasattr(v, "asDict") else v if isinstance(v, dict) else None
+    if fields is not None:
+        return max(int(fields.get("srid") or 0), 0)
+    return 0
+
+
+def _arg_srids(cols, plan: Plan, n: int):
+    """The per-row SRID of the argument a ``grid`` / ``arg:<p>`` rule reads (0 where NULL or not positive)."""
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    out = np.zeros(n, "int64")
+    if plan.arg_pos < 0 or plan.arg_pos >= len(cols):
+        return out
+    col = cols[plan.arg_pos]
+    if isinstance(col, pa.ChunkedArray):
+        col = col.combine_chunks()
+    if pa.types.is_integer(col.type):
+        return np.maximum(
+            col.fill_null(0).to_numpy(zero_copy_only=False).astype("int64"), 0
+        )
+    if pa.types.is_binary(col.type):
+        from databricks.labs.gbx._geom import split_ewkb_array
+
+        return split_ewkb_array(col)[0]
+    if not pa.types.is_struct(col.type) or col.type.get_field_index("srid") < 0:
+        return out
+    s = col.field("srid")
+    s = pc.if_else(
+        pc.is_valid(col), s, pa.scalar(None, s.type)
+    )  # a NULL struct has no SRID
+    return np.maximum(s.fill_null(0).to_numpy(zero_copy_only=False).astype("int64"), 0)
+
+
+def refusal(plan: Plan) -> NativeOutputError:
+    return NativeOutputError(
+        f"{plan.sql_name}: the result has a CRS with no integer SRID, which a native GEOMETRY cannot carry. "
+        + NO_SRID_FIX
+    )
+
+
+def geometry_struct(arr, plan: Plan, cols=()):
+    """The native column (Arrow ``struct<srid, wkb>``) of a binary array of EWKB / WKB: the SRID goes to the ``srid``
+    child by the rule of ``plan``, the geometry (no SRID in its header) to ``wkb``. A NULL row is a NULL struct.
+    """
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    from databricks.labs.gbx._geom import split_ewkb_array
+
+    if isinstance(arr, pa.ChunkedArray):
+        arr = arr.combine_chunks()
+    n = len(arr)
+    srid, wkb, flagged = split_ewkb_array(arr)
+    valid = pc.is_valid(wkb).to_numpy(zero_copy_only=False) if n else np.zeros(0, bool)
+    if plan.kind == "fixed":
+        srid = np.where(valid, plan.srid, 0)
+    elif plan.kind == "target":
+        if bool((valid & ~flagged).any()):
+            raise refusal(plan)
+    elif plan.kind in ("grid", "arg"):
+        srid = np.where(flagged, srid, _arg_srids(cols, plan, n))
+    # the child arrays have no NULLs (the fields are NOT NULL): a NULL row is empty bytes under a NULL struct
+    offs = np.frombuffer(wkb.buffers()[1], dtype=np.int32)[
+        wkb.offset : wkb.offset + n + 1
+    ]
+    data = wkb.buffers()[2]
+    solid = pa.Array.from_buffers(
+        pa.binary(), n, [None, pa.py_buffer(offs.copy()), data]
+    )
+    st = _struct_type()
+    return pa.StructArray.from_arrays(
+        [pa.array(srid.astype("int32")), solid],
+        fields=[st.field(0), st.field(1)],
+        mask=pa.array(~valid),
+    )
+
+
+def adapt_array(arr, dtype, plan: Plan, cols=()):
+    """``arr`` (the Arrow array a function returns, of the pyspark type ``dtype``) with its geometry fields native."""
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    from pyspark.sql import types as T
+
+    if not plan.fields:
+        return geometry_struct(arr, plan, cols)
+    if isinstance(arr, pa.ChunkedArray):
+        arr = arr.combine_chunks()
+    if isinstance(dtype, T.StructType):
+        kids, fields = [], []
+        for i, f in enumerate(dtype.fields):
+            child = arr.field(i)
+            if f.name in plan.fields and isinstance(f.dataType, T.BinaryType):
+                child = geometry_struct(child, plan, cols)
+                field = pa.field(f.name, child.type, nullable=True)
+            else:
+                child = adapt_array(child, f.dataType, plan, cols)
+                field = pa.field(f.name, child.type, nullable=True)
+            kids.append(child)
+            fields.append(field)
+        return pa.StructArray.from_arrays(
+            kids, fields=fields, mask=pc.is_null(arr) if arr.null_count else None
+        )
+    if isinstance(dtype, T.ArrayType):
+        lengths = pc.list_value_length(arr).fill_null(0).to_numpy(zero_copy_only=False)
+        offsets = np.concatenate(([0], np.cumsum(lengths))).astype("int32")
+        values = adapt_array(arr.flatten(), dtype.elementType, plan, cols)
+        return pa.ListArray.from_arrays(
+            pa.array(offsets),
+            values,
+            mask=pc.is_null(arr) if arr.null_count else None,
+        )
+    return arr
+
+
+# --------------------------------------------------------------------------------------------- Geometry objects
+
+
+def geometry_object(ewkb, plan: Plan, arg_srid: int = 0):
+    """``Geometry.fromWKB(wkb, srid)`` of one EWKB under the rule of ``plan`` (None for None): the row form, for a table
+    function, which has no Arrow form for a geometry column."""
+    if ewkb is None:
+        return None
+    from pyspark.sql.types import Geometry
+
+    from databricks.labs.gbx._geom import split_ewkb
+
+    srid, wkb = split_ewkb(ewkb)
+    flagged = srid != 0
+    if plan.kind == "fixed":
+        srid = plan.srid
+    elif plan.kind == "target" and not flagged:
+        raise refusal(plan)
+    elif plan.kind in ("grid", "arg") and not flagged:
+        srid = arg_srid
+    return Geometry.fromWKB(bytes(wkb), int(srid))
+
+
+def _row_value(value, dtype, plan: Plan, arg_srid: int = 0):
+    """A row result (bytes, a dict or Row of fields, a list) with its geometry fields as ``Geometry`` objects."""
+    from pyspark.sql import types as T
+
+    if value is None:
+        return None
+    if not plan.fields:
+        return geometry_object(value, plan, arg_srid)
+    if isinstance(dtype, T.StructType):
+        d = value.asDict() if hasattr(value, "asDict") else dict(value)
+        return {
+            f.name: (
+                geometry_object(d.get(f.name), plan, arg_srid)
+                if f.name in plan.fields and isinstance(f.dataType, T.BinaryType)
+                else _row_value(d.get(f.name), f.dataType, plan, arg_srid)
+            )
+            for f in dtype.fields
+        }
+    if isinstance(dtype, T.ArrayType):
+        return [_row_value(v, dtype.elementType, plan, arg_srid) for v in value]
+    return value
+
+
+# --------------------------------------------------------------------------------------------- UDF / UDTF adapters
+
+
+def _eval_types():
+    from pyspark.util import PythonEvalType as P
+
+    return {
+        k: getattr(P, k, None)
+        for k in (
+            "SQL_BATCHED_UDF",
+            "SQL_ARROW_BATCHED_UDF",
+            "SQL_SCALAR_PANDAS_UDF",
+            "SQL_GROUPED_AGG_PANDAS_UDF",
+            "SQL_SCALAR_ARROW_UDF",
+            "SQL_GROUPED_AGG_ARROW_UDF",
+            "SQL_TABLE_UDF",
+            "SQL_ARROW_TABLE_UDF",
+        )
+    }
+
+
+def _pandas_arg(col):
+    """One Arrow argument as a pandas scalar UDF receives it: a struct as a DataFrame of its fields, a native geometry
+    as a Series of ``NativeGeom``, anything else ``to_pandas()``."""
+    import pandas as pd
+    import pyarrow as pa
+
+    from databricks.labs import gbx as _g  # noqa: F401
+    from databricks.labs.gbx import _geom
+
+    if isinstance(col, pa.ChunkedArray):
+        col = col.combine_chunks()
+    if _geom.is_native_struct_type(col.type):
+        return pd.Series(_geom.native_struct_values(col), dtype=object)
+    if pa.types.is_struct(col.type):
+        return pd.DataFrame(
+            {
+                col.type.field(i).name: col.field(i).to_pandas()
+                for i in range(col.type.num_fields)
+            }
+        )
+    return col.to_pandas()
+
+
+def _pandas_result(out, dtype):
+    """The Arrow array of a pandas UDF's result (a Series) in the pyspark type ``dtype``."""
+    from databricks.labs.gbx._transport import _output_converter
+
+    return _output_converter(dtype)(list(out))
+
+
+def _warn_quiet():
+    import warnings
+
+    return warnings.catch_warnings()
+
+
+def _call_arrow_udf(batch, new_type, agg: bool):
+    import warnings
+
+    from pyspark.sql.functions import arrow_udf
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if agg:
+            from pyspark.sql.pandas.functions import ArrowUDFType
+
+            return arrow_udf(batch, new_type, ArrowUDFType.GROUPED_AGG)
+        return arrow_udf(batch, new_type)
+
+
+def adapt_udf(f, plan: Plan, return_type=None):
+    """The native-mode UDF of ``f`` (a pyspark UDF object, or a plain function with its ``return_type``): an ``arrow_udf``
+    that returns the native struct. The body is the one the function had: a row function runs once per row on the
+    exact values (``_transport._arrow_batch``), a pandas UDF on pandas arguments, an Arrow UDF on the Arrow arguments;
+    only its result is adapted (:func:`adapt_array`). Raises ``NativeOutputError`` where the runtime cannot do it.
+    """
+    require_native_types()
+    from databricks.labs.gbx import _transport
+
+    if not _transport.has_arrow_udf():
+        raise NativeOutputError(
+            f"{plan.sql_name}: geometry='native' returns its geometry from an Arrow UDF, which this PySpark lacks "
+            'Fix: register with geometry="wkb", or run on Spark 4.1 or later or a Databricks runtime.'
+        )
+    ev = _eval_types()
+    func = getattr(f, "func", f)
+    kind = getattr(f, "evalType", ev["SQL_BATCHED_UDF"])
+    dtype = as_datatype(
+        getattr(f, "returnType", None) if return_type is None else return_type
+    )
+    new_type = native_type(dtype, plan.fields)
+    deterministic = getattr(f, "deterministic", True)
+    agg = kind in (ev["SQL_GROUPED_AGG_PANDAS_UDF"], ev["SQL_GROUPED_AGG_ARROW_UDF"])
+
+    if kind in (ev["SQL_BATCHED_UDF"], ev["SQL_ARROW_BATCHED_UDF"]):
+        inner = _transport._arrow_batch(func, dtype)
+
+        def batch(*cols):
+            with stamp():
+                out = inner(*cols)
+            return adapt_array(out, dtype, plan, cols)
+
+    elif kind == ev["SQL_SCALAR_ARROW_UDF"]:
+
+        def batch(*cols):
+            with stamp():
+                out = func(*cols)
+            return adapt_array(out, dtype, plan, cols)
+
+    elif kind == ev["SQL_SCALAR_PANDAS_UDF"]:
+
+        def batch(*cols):
+            with stamp():
+                out = func(*[_pandas_arg(c) for c in cols])
+            return adapt_array(_pandas_result(out, dtype), dtype, plan, cols)
+
+    elif agg:
+
+        def batch(*cols):
+            with stamp():
+                value = func(*[_pandas_arg(c) for c in cols])
+            one = adapt_array(_pandas_result([value], dtype), dtype, plan, cols)
+            return one[0].as_py()
+
+    else:
+        raise NativeOutputError(
+            f"{plan.sql_name}: no native-mode form for a UDF of eval type {kind}. "
+            'Fix: register with geometry="wkb".'
+        )
+    for attr in ("__module__", "__name__", "__qualname__", "__doc__"):
+        try:
+            setattr(batch, attr, getattr(func, attr))
+        except (AttributeError, TypeError):
+            pass
+    out = _call_arrow_udf(batch, new_type, agg)
+    return out if deterministic else out.asNondeterministic()
+
+
+def adapt_udtf(f, plan: Plan):
+    """The native-mode table function of the UDTF ``f``: the same handler class, its geometry columns yielded as
+    ``Geometry`` objects (a UDTF row crosses to Arrow one value at a time, and PySpark takes a ``Geometry`` there).
+    """
+    require_native_types()
+    from pyspark.sql import types as T
+    from pyspark.sql.functions import udtf
+
+    ev = _eval_types()
+    cls = f.func
+    raw = getattr(f, "_returnType", None)
+    row_type = as_datatype(raw if raw is not None else f.returnType)
+    names = [fl.name for fl in row_type.fields]
+    if plan.fields:
+        gi = {names.index(n) for n in plan.fields if n in names}
+    else:
+        gi = {0}
+    new_fields = [
+        T.StructField(
+            fl.name,
+            geometry_type() if i in gi else fl.dataType,
+            fl.nullable,
+            fl.metadata,
+        )
+        for i, fl in enumerate(row_type.fields)
+    ]
+    new_type = T.StructType(new_fields)
+
+    params = []
+    try:
+        params = [p for p in inspect.signature(cls.eval).parameters][1:]
+    except (TypeError, ValueError, AttributeError):
+        pass
+
+    def arg_srid(args, kwargs) -> int:
+        """The SRID of the argument a ``grid`` / ``arg:<p>`` rule reads, in this call."""
+        if plan.kind not in ("grid", "arg") or not plan.arg:
+            return 0
+        # the manifest's parameter position: the handler may name its parameters otherwise (``points`` for ``points_array``)
+        if 0 <= plan.arg_pos < len(args):
+            return srid_of_value(args[plan.arg_pos])
+        if 0 <= plan.arg_pos < len(params) and params[plan.arg_pos] in kwargs:
+            return srid_of_value(kwargs[params[plan.arg_pos]])
+        return 0
+
+    def convert(row, srid):
+        if row is None:
+            return None
+        if isinstance(row, dict):
+            return {
+                k: (geometry_object(v, plan, srid) if names.index(k) in gi else v)
+                for k, v in row.items()
+            }
+        vals = list(row)
+        return tuple(
+            geometry_object(v, plan, srid) if i in gi else v for i, v in enumerate(vals)
+        )
+
+    def eval_(self, *args, **kwargs):
+        srid = arg_srid(args, kwargs)
+        for row in stamped_iter(cls.eval(self, *args, **kwargs) or ()):
+            yield convert(row, srid)
+
+    original = getattr(cls, "eval", None)
+    sig = getattr(original, "__signature__", None)
+    if sig is not None:
+        eval_.__signature__ = sig
+    elif original is not None:
+        try:
+            eval_.__signature__ = inspect.signature(original)
+        except (TypeError, ValueError):
+            pass
+    handler = type(cls.__name__, (cls,), {"__module__": cls.__module__, "eval": eval_})
+    use_arrow = getattr(f, "evalType", None) == ev["SQL_ARROW_TABLE_UDF"]
+    out = udtf(handler, returnType=new_type, useArrow=use_arrow)
+    return out
+
+
+# --------------------------------------------------------------------------------------------- the registrar
+
+
+class _AdaptingUdf:
+    def __init__(self, target, plan: Plan):
+        self._target, self._plan = target, plan
+
+    def register(self, name, f, *args, **kwargs):
+        rt = args[0] if args else kwargs.pop("returnType", None)
+        adapted = adapt_udf(f, self._plan, rt)
+        return self._target.register(name, adapted)
+
+    def __getattr__(self, name):
+        return getattr(self._target, name)
+
+
+class _AdaptingUdtf:
+    def __init__(self, target, plan: Plan):
+        self._target, self._plan = target, plan
+
+    def register(self, name, f, *args, **kwargs):
+        return self._target.register(name, adapt_udtf(f, self._plan), *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._target, name)
+
+
+class _AdaptingSession:
+    """A registrar's session whose UDF and UDTF registrations are adapted to ``plan`` (a native-mode geometry result)."""
+
+    def __init__(self, reg, plan: Plan):
+        self._reg, self._plan = reg, plan
+
+    @property
+    def udf(self):
+        return _AdaptingUdf(self._reg.udf, self._plan)
+
+    @property
+    def udtf(self):
+        return _AdaptingUdtf(self._reg.udtf, self._plan)
+
+    def __getattr__(self, name):
+        return getattr(self._reg, name)
+
+
+def native_plan(spark, fn) -> Optional[Plan]:
+    """The plan of ``fn`` when this session is in native mode and the function returns a geometry, else None."""
+    from databricks.labs.gbx import _api
+
+    if _api.geometry_mode(spark) != "native":
+        return None
+    return plan_for(fn)
+
+
+def registrar(spark, reg, fn):
+    """``reg`` (a ``_gdal_policy.carrying_session``) as a registrar of ``fn``: in native mode, a geometry-returning
+    function's UDF and UDTF go through :func:`adapt_udf` / :func:`adapt_udtf` first; otherwise ``reg`` itself.
+    """
+    plan = native_plan(spark, fn)
+    return reg if plan is None else _AdaptingSession(reg, plan)
+
+
+# --------------------------------------------------------------------------------------------- SQL (the JVM level)
+
+
+def sql_return_type(fn, spark=None) -> str:
+    """The SQL type text a wrapper of ``fn`` declares as its return type: the manifest's session type, and in native
+    mode (``spark`` in that mode, or ``spark=True``) the geometry as ``GEOMETRY(ANY)``.
+    """
+    from databricks.labs.gbx.manifest import sql_type
+
+    plan = None
+    if spark is True:
+        plan = plan_for(fn)
+    elif spark is not None:
+        plan = native_plan(spark, fn)
+    if plan is None:
+        return sql_type(fn.returns_session)
+    return _native_sql_type(sql_type(fn.returns_session), plan)
+
+
+def _native_sql_type(text: str, plan: Plan) -> str:
+    if not plan.fields:
+        return "GEOMETRY(ANY)"
+    out = text
+    for name in plan.fields:
+        out = out.replace(f"{name}:binary", f"{name}:geometry(any)")
+    return out
+
+
+def geometry_sql(expr: str, plan: Plan, returns: str) -> str:
+    """SQL text that turns ``expr`` (a JVM function's EWKB result, of SQL type ``returns``) into its native form: the
+    geometry (or each geometry field of a struct, or of the structs of an array) as ``st_geomfromewkb(...)``, with the
+    SRID of a ``fixed`` rule set on it."""
+
+    def wrap(e: str) -> str:
+        g = f"st_geomfromewkb({e})"
+        return f"st_setsrid({g}, {plan.srid})" if plan.kind == "fixed" else g
+
+    if not plan.fields:
+        return wrap(expr)
+    low = returns.lower()
+
+    def struct_of(var: str) -> str:
+        body = _split_top(returns[returns.index("struct<") + 7 : returns.rindex(">")])
+        parts = []
+        for part in body:
+            name = part.split(":", 1)[0].strip()
+            ref = f"{var}.{name}"
+            parts.append(f"'{name}', {wrap(ref) if name in plan.fields else ref}")
+        return f"named_struct({', '.join(parts)})"
+
+    if low.startswith("array<struct<"):
+        return (
+            f"transform({expr}, gbx_e -> IF(gbx_e IS NULL, NULL, {struct_of('gbx_e')}))"
+        )
+    return f"transform(array({expr}), gbx_r -> IF(gbx_r IS NULL, NULL, {struct_of('gbx_r')}))[0]"

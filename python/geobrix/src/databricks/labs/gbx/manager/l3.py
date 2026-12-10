@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional, Tuple
 
+from databricks.labs.gbx import _native_out
 from databricks.labs.gbx.manifest import resolve_ref
 
 _TYPES = {
@@ -116,9 +117,14 @@ def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
     from databricks.labs.gbx import _gdal_policy
 
     spec, name = fn.levels["L3"], name or fn.sql_name
-    reg = _gdal_policy.carrying_session(
-        spark
-    )  # the driver's remote-path switch goes to the workers
+    reg = _native_out.registrar(
+        spark,
+        _gdal_policy.carrying_session(
+            spark
+        ),  # the driver's remote-path switch goes to the workers
+        fn,
+    )  # a native session registers a geometry result as GEOMETRY (see _native_out)
+    returns = _native_out.sql_return_type(fn, spark)
     if (
         spec.get("file_ref") not in (None, "engine")
         and name == fn.sql_name
@@ -150,6 +156,7 @@ def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
                     private,
                     file_ref_sql(fn.params[0].name, spark),
                     native=native_wrapper(spark, fn),
+                    returns=returns,
                 ),
             )
             return
@@ -202,7 +209,9 @@ def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
     if target != name:
         from databricks.labs.gbx.manager import jvm, sqlwrap
 
-        jvm._create_wrapper(spark, fn, sqlwrap.default_wrapper(fn, target))
+        jvm._create_wrapper(
+            spark, fn, sqlwrap.default_wrapper(fn, target, returns=returns)
+        )
 
 
 def _session_udtf(table_fn):
@@ -283,7 +292,7 @@ def register_engine_c0(spark, fn, name: str, file_ref: bool = False) -> None:
     from databricks.labs.gbx.ds.file_gbx import report_detected_cap
     from databricks.labs.gbx.engine import l3 as engine_l3
 
-    reg = _gdal_policy.carrying_session(spark)
+    reg = _native_out.registrar(spark, _gdal_policy.carrying_session(spark), fn)
     grid = _factory_args("proj_grid_dirs")[0]
     udf = engine_l3.c0(
         fn.sql_name, grid, read_cap=report_detected_cap(spark), file_ref=file_ref
@@ -328,7 +337,12 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
     from databricks.labs.gbx.engine import l3 as engine_l3
     from databricks.labs.gbx.manager import capabilities, jvm, levels, sqlwrap
 
-    reg = _gdal_policy.carrying_session(spark)  # its UDFs carry the driver's switch
+    reg = _native_out.registrar(
+        spark,
+        _gdal_policy.carrying_session(spark),  # its UDFs carry the driver's switch
+        fn,
+    )
+    returns = _native_out.sql_return_type(fn, spark)
     grid = _factory_args("proj_grid_dirs")[0]
     name = fn.sql_name
     if form == levels.ENGINE:
@@ -377,6 +391,7 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
                 private,
                 file_ref_sql(fn.params[0].name, spark),
                 native=native_wrapper(spark, fn),
+                returns=returns,
             ),
         )
         return "engine-c0"

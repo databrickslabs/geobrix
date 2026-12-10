@@ -77,6 +77,18 @@ Python-only keywords (the force-output trio) are declared in the row's `python` 
   an L4 `stub` row as a UC function (use `manifest.load()`); and an unforced L0 that fails falls back to L3 only, not
   to L1. Parameter matching in a body is case-sensitive: spell it exactly as declared.
 
+## A function that returns a geometry
+
+A row whose result is a geometry (or holds one in a struct, an array or a table column) carries `geometry_srid`, the rule a
+`geometry="native"` session uses to return `GEOMETRY(ANY)` with the right SRID (`_native_out.py`): `input` (the SRID of the
+input, written by the kernel), `target` (the CRS the call asks for; a result with no integer SRID is refused with a Fix),
+`fixed:<n>` (BNG cells 27700, quadbin 4326), `grid` or `arg:<param>` (the SRID the grid spec, struct, integer or geometry
+argument carries), or `format` (`*_aswkb`, `*_aswkt`: the same in both modes). A struct, array or table result also lists
+`geometry_fields`, the binary fields that hold the geometry. The kernel keeps writing EWKB (or plain WKB where it wrote that
+before): write it with `_geom.write_ewkb`, never a local `_finish`. `gbx:manifest:gen --check` fails a row that reads as a
+geometry result and has no rule (`geometry_findings` in `scripts/manifest/check_surfaces.py`; a result that is not a geometry goes
+in its `NOT_GEOMETRY_RESULT`).
+
 ## Naming
 
 - SQL keeps the `gbx_` prefix; the Python entry has the same name without it (`gbx_bng_eastnorthasbng` is

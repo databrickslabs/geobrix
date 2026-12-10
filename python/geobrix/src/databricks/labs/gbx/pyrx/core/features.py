@@ -8,6 +8,9 @@ from rasterio.features import shapes as _shapes
 from rasterio.transform import from_bounds
 from shapely.geometry import shape as _shape
 
+from databricks.labs.gbx import _native_out
+from databricks.labs.gbx._geom import write_ewkb
+from databricks.labs.gbx.core.crs import authority_srid_of
 from databricks.labs.gbx.pyrx.core._nodata import band_valid_mask
 from databricks.labs.gbx.pyrx.core.compression import write_gtiff
 
@@ -174,13 +177,19 @@ def isoband(ds, breaks, band=1):
     valid = (idx >= 0) & (idx <= len(brk) - 2) & msk
     idx = np.where(valid, idx, -1).astype("int32")
     out = []
+    # a native session asks for EWKB with the raster's SRID (a raster with no integer CRS code writes none)
+    srid = authority_srid_of(ds.crs) if _native_out.stamping() else None
     for geom_dict, v in _shapes(
         idx, mask=(idx >= 0), connectivity=4, transform=ds.transform
     ):
         bi = int(v)
         out.append(
             (
-                shapely.wkb.dumps(_shape(geom_dict)),
+                (
+                    write_ewkb(_shape(geom_dict), srid)
+                    if srid
+                    else shapely.wkb.dumps(_shape(geom_dict))
+                ),
                 bi,
                 float(brk[bi]),
                 float(brk[bi + 1]),

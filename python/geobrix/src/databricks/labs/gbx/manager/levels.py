@@ -322,6 +322,9 @@ def _jvm_unavailable(fn, level: str, spec, caps: Capabilities) -> Optional[str]:
 
 # Why the JVM level is skipped, in native mode, for a function with a geometry input.
 NATIVE_JVM_REASON = "the JVM level takes BINARY and STRING geometry only, and this session is in native mode"
+# Why the JVM level is skipped, in native mode, for an aggregate or a table function that returns a geometry: the JVM
+# returns EWKB bytes, and a SQL function that makes a GEOMETRY of them cannot wrap an aggregate or a generator.
+NATIVE_JVM_OUT_REASON = "the JVM level returns BINARY geometry, which a native session cannot wrap for an aggregate, a table function, or a result whose SRID comes from an argument"
 
 
 def no_sql_functions(fn) -> str:
@@ -434,8 +437,15 @@ def select(
         if level not in fn.levels:
             continue
         why = available(fn, level, caps)
-        if why is None and level == "L1" and geometry == "native" and fn.takes_geometry:
-            why = NATIVE_JVM_REASON
+        if why is None and level == "L1" and geometry == "native":
+            if fn.takes_geometry:
+                why = NATIVE_JVM_REASON
+            elif fn.returns_geometry and (
+                fn.kind in ("aggregate", "generator")
+                or fn.geometry_srid == "grid"
+                or fn.geometry_srid.startswith("arg:")
+            ):
+                why = NATIVE_JVM_OUT_REASON
         if why is None:
             on_engine = fn.levels[level].get("engine") and not engine_unavailable(
                 fn, level, caps

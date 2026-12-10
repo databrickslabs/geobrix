@@ -27,6 +27,17 @@ def _caps(jar=True):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_native_types_needed(monkeypatch):
+    """A stub session has no GEOMETRY type (the host PySpark is 4.0): a native registration here keeps the function it was
+    given. What the adapters make of it is ``test/spatial_types/test_output_forms.py``, on PySpark 4.2.
+    """
+    from databricks.labs.gbx import _native_out
+
+    monkeypatch.setattr(_native_out, "adapt_udf", lambda f, plan, rt=None: f)
+    monkeypatch.setattr(_native_out, "adapt_udtf", lambda f, plan: f)
+
+
 def test_the_default_mode_is_wkb_and_is_kept_per_session():
     a, b = ConnectStub(), ConnectStub()
     assert _api.geometry_mode(a) == "wkb"

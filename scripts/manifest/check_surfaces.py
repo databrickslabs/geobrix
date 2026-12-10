@@ -608,6 +608,84 @@ def empty_findings(fns: Iterable) -> List[str]:
     return []
 
 
+# --------------------------------------------------------------------------------------------------- G5
+
+# A row whose result is binary (or holds a binary field) and whose `returns` text speaks of geometry is a geometry
+# result: it needs a `geometry_srid` rule. These are the rows that match and are not one, each with its reason.
+_GEOMETRY_WORDS = re.compile(
+    r"\bE?WKB\b|\bWKT\b|geometr|\bchips?\b|polygon|triangle|edges", re.I
+)
+NOT_GEOMETRY_RESULT = {
+    "gbx_bng_pointascell": "a cell id (text)",
+    "gbx_rst_crs": "the CRS (text)",
+    "gbx_rst_binpoints_agg": "GeoTIFF bytes",
+    "gbx_rst_dtmfromgeoms_agg": "GeoTIFF bytes",
+    "gbx_rst_gridfrompoints_agg": "GeoTIFF bytes",
+    "gbx_rst_rasterize_agg": "GeoTIFF bytes",
+    "gbx_rst_tooverlappingtiles": "tiles",
+    "gbx_st_asmvt_pyramid": "vector-tile bytes",
+    "gbx_st_crs": "the CRS (text)",
+    "gbx_st_explainvalidity": "JSON text",
+}
+
+
+def _binary_result(fn) -> bool:
+    kinds = [fn.returns_session] + [t for _n, t in fn.columns]
+    return any("binary" in k.lower() for k in kinds) or "GEOMETRY" in (
+        fn.returns_uc or ""
+    ).upper()
+
+
+def geometry_findings(fns: Iterable) -> List[str]:
+    """Every function that returns a geometry says what SRID a native session gives it (`geometry_srid`), and where in
+    its result the geometry is (`geometry_fields`); a rule names real things."""
+    from databricks.labs.gbx import _native_out
+
+    out: List[str] = []
+    for fn in fns:
+        rule = fn.geometry_srid
+        if rule is None:
+            if (
+                _binary_result(fn)
+                and _GEOMETRY_WORDS.search(fn.doc.returns or "")
+                and fn.sql_name not in NOT_GEOMETRY_RESULT
+            ):
+                out.append(
+                    f"{fn.sql_name}: a result that reads as a geometry has no `geometry_srid` in functions.json "
+                    "(input, target, fixed:<n>, grid, arg:<param> or format); a result that is not a geometry goes "
+                    "in NOT_GEOMETRY_RESULT of scripts/manifest/check_surfaces.py"
+                )
+            continue
+        if fn.sql_name in NOT_GEOMETRY_RESULT:
+            out.append(f"{fn.sql_name}: listed as no geometry yet has a geometry_srid")
+        try:
+            kind, _n, arg = _native_out.parse_rule(rule)
+        except ValueError as exc:
+            out.append(f"{fn.sql_name}: {exc}")
+            continue
+        names = [p.name for p in fn.params]
+        if arg and arg not in names:
+            out.append(f"{fn.sql_name}: geometry_srid {rule!r} names no parameter {arg!r}")
+        if kind == "format":
+            if fn.geometry_fields:
+                out.append(f"{fn.sql_name}: a `format` result has no geometry_fields")
+            continue
+        structured = fn.kind == "generator" or "<" in fn.returns_session
+        if structured:
+            holders = {n for n, t in fn.columns if t.lower() == "binary"}
+            holders |= set(
+                re.findall(r"([A-Za-z_][A-Za-z0-9_]*):binary", fn.returns_session)
+            )
+            if not fn.geometry_fields:
+                out.append(f"{fn.sql_name}: a struct, array or table result needs geometry_fields")
+            for f in fn.geometry_fields:
+                if f not in holders:
+                    out.append(f"{fn.sql_name}: geometry field {f!r} is no binary field of its result")
+        elif fn.geometry_fields or fn.returns_session.lower() != "binary":
+            out.append(f"{fn.sql_name}: a scalar BINARY result has no geometry_fields (got {fn.returns_session})")
+    return out
+
+
 def run() -> List[str]:
     from databricks.labs.gbx import manifest
 
@@ -623,6 +701,7 @@ def run() -> List[str]:
         + name_findings(fns)
         + docs_findings(fns)
         + legacy_findings(fns)
+        + geometry_findings(fns)
     )
 
 

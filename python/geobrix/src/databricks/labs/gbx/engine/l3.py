@@ -42,7 +42,7 @@ from pyspark.sql.types import (
     StructType,
 )
 
-from databricks.labs.gbx import _gdal_policy, manifest
+from databricks.labs.gbx import _gdal_policy, _native_out, manifest
 from databricks.labs.gbx.engine import _tile as tile_checks
 from databricks.labs.gbx.engine import run
 from databricks.labs.gbx.engine.spec import sql_default
@@ -107,9 +107,34 @@ def _log_once(sql_name: str, reason: str) -> None:
     )
 
 
-def _value(fn, res: Optional[run.Result]):
+def _raster_srid(source) -> int:
+    """The integer authority SRID of a raster the engine reads (its bytes, or a ``run.PathSource``); 0 when its CRS has none."""
+    import rasterio
+    from rasterio.io import MemoryFile
+
+    from databricks.labs.gbx.core.crs import authority_srid_of
+
+    if isinstance(source, run.PathSource):
+        with rasterio.open(source.path) as ds:
+            return authority_srid_of(ds.crs) or 0
+    with MemoryFile(bytes(source)) as mem, mem.open() as ds:
+        return authority_srid_of(ds.crs) or 0
+
+
+def _stamped(rows, srid: int):
+    """The feature tuples ``rows`` with their geometry (the first value) as EWKB with ``srid``: what a native session gets
+    (``_native_out.stamping``); in ``wkb`` mode a feature's geometry is plain WKB, as it was.
+    """
+    from databricks.labs.gbx._geom import ewkb_from_wkb
+
+    for row in rows:
+        row = tuple(row)
+        yield (row[0] if row[0] is None else ewkb_from_wkb(row[0], srid),) + row[1:]
+
+
+def _value(fn, res: Optional[run.Result], srid: int = 0):
     """A features or JSON result as SQL sees it: a list of structs or GDAL's text, or None for a NULL result or a failed
-    call."""
+    call. A positive ``srid`` stamps each feature's geometry (a native session)."""
     if res is None:
         return None
     if res.error is not None:
@@ -118,7 +143,8 @@ def _value(fn, res: Optional[run.Result]):
     if fn.gdal.out_kind == "json":
         return res.text
     names = ["geom_wkb"] + [n for n, _, _ in fn.gdal.out_fields]
-    return [dict(zip(names, row)) for row in res.features]
+    rows = _stamped(res.features, srid) if srid else res.features
+    return [dict(zip(names, row)) for row in rows]
 
 
 def metadata(res: run.Result) -> dict:
@@ -631,7 +657,11 @@ def c0(
             if rasters is None:
                 return passthrough if raster_out else None
             res = run.run(fn, rasters, values, _section(section_ref), src_sizes=sizes)
-            return _tile(res, cellid) if raster_out else _value(fn, res)
+            if raster_out:
+                return _tile(res, cellid)
+            return _value(
+                fn, res, _raster_srid(rasters[0]) if _native_out.stamping() else 0
+            )
 
     return _session_udf(fn, _c0, return_type(fn))
 
@@ -697,8 +727,9 @@ def udtf(
                 _log_once(fn.sql_name, res.error)
                 return
             stream = res.features
+            srid = _raster_srid(rasters[0]) if _native_out.stamping() else 0
             try:
-                yield from stream
+                yield from (_stamped(stream, srid) if srid else stream)
             except run.DataError as exc:
                 if getattr(stream, "expected", None) is None:
                     # the output file failed its check before any row: the tile gives no rows, as an unreadable tile does

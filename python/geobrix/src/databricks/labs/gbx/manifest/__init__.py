@@ -965,6 +965,13 @@ class Function:
     # A generator that reads no input row: it is called as `SELECT * FROM fn(args)`, and the Python entry takes the
     # arguments alone (no DataFrame). Its arguments are constants.
     source: bool = False
+    # What a native-mode session returns for the geometry this function returns: the SRID rule (``input``, ``target``,
+    # ``fixed:<n>``, ``grid``, ``arg:<param>``, or ``format`` for a function that states its format in its name). None
+    # for a function that returns no geometry. See ``_native_out``.
+    geometry_srid: Optional[str] = None
+    # The fields of a struct or array result that hold the geometry (``chip``, ``geom_wkb``); empty when the whole
+    # result is the geometry.
+    geometry_fields: Tuple[str, ...] = ()
 
     @property
     def max_args(self) -> int:
@@ -977,8 +984,10 @@ class Function:
 
     @property
     def returns_geometry(self) -> bool:
-        """True when the Unity Catalog return type holds a GEOMETRY."""
-        return "GEOMETRY" in (self.returns_uc or "").upper()
+        """True when this function returns a geometry that a native session returns as GEOMETRY: its row carries a
+        ``geometry_srid`` rule other than ``format`` (``*_aswkb`` and ``*_aswkt`` are the same in both modes).
+        """
+        return self.geometry_srid is not None and self.geometry_srid != "format"
 
     @property
     def surfaces(self) -> Tuple[str, ...]:
@@ -1164,6 +1173,8 @@ def parse(raw: Mapping) -> Manifest:
             ),
             stub,
             bool(r.get("source")),
+            r.get("geometry_srid"),
+            tuple(r.get("geometry_fields", ())),
         )
         if fns[r["sql_name"]].source and (
             r["kind"] != "generator" or r.get("table_input")

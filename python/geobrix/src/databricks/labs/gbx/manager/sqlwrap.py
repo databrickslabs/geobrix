@@ -52,7 +52,12 @@ def sql_kernel(fn) -> str:
 
 
 def tile_dispatch(
-    fn, jvm_call: str, l3_name: str, file_sql: str = "", native: bool = False
+    fn,
+    jvm_call: str,
+    l3_name: str,
+    file_sql: str = "",
+    native: bool = False,
+    returns: str = "",
 ) -> str:
     """CREATE FUNCTION text for a tile-first function.
 
@@ -87,14 +92,14 @@ def tile_dispatch(
     )
     return (
         f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native)}) "
-        f"RETURNS {sql_type(fn.returns_session)} RETURN CASE WHEN {required} THEN NULL "
+        f"RETURNS {returns or sql_type(fn.returns_session)} RETURN CASE WHEN {required} THEN NULL "
         f"WHEN {t}.raster IS NULL AND {t}.path IS NOT NULL THEN {l3_name}({light}) "
         f"WHEN {t}.raster IS NOT NULL THEN {jvm} "
         f"{error_tile}END"
     )
 
 
-def bytes_dispatch(fn, jvm_call: str, l3_name: str) -> str:
+def bytes_dispatch(fn, jvm_call: str, l3_name: str, returns: str = "") -> str:
     """CREATE FUNCTION text for a tile-first function that answers for every tile, one without bytes included: the
     manifest's L1 ``dispatch: "bytes_to_jvm"``. ``gbx_rst_tilexyz`` renders a transparent image for a NULL, error or
     unreadable tile, where ``tile_dispatch`` would give NULL.
@@ -121,12 +126,14 @@ def bytes_dispatch(fn, jvm_call: str, l3_name: str) -> str:
     jvm = jvm_call.format(tile=f"(IF({has_bytes}, {t}, NULL))", rest=rest)
     return (
         f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn)}) "
-        f"RETURNS {sql_type(fn.returns_session)} RETURN CASE WHEN {has_bytes} THEN {jvm} "
+        f"RETURNS {returns or sql_type(fn.returns_session)} RETURN CASE WHEN {has_bytes} THEN {jvm} "
         f"ELSE {l3_name}({light}) END"
     )
 
 
-def file_ref_wrapper(fn, private: str, file_sql: str, native: bool = False) -> str:
+def file_ref_wrapper(
+    fn, private: str, file_sql: str, native: bool = False, returns: str = ""
+) -> str:
     """CREATE FUNCTION text: the SQL name calls the light UDF ``private`` that also takes a FILE reference, second.
 
     ``file_sql`` is the FILE-reference expression for the tile parameter, built around that parameter's own name
@@ -139,18 +146,29 @@ def file_ref_wrapper(fn, private: str, file_sql: str, native: bool = False) -> s
     args = ", ".join([t, file_sql] + rest)
     return (
         f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native)}) "
-        f"RETURNS {sql_type(fn.returns_session)} RETURN {private}({args})"
+        f"RETURNS {returns or sql_type(fn.returns_session)} RETURN {private}({args})"
     )
 
 
-def default_wrapper(fn, private: str) -> str:
+def result_wrapper(fn, private_call: str, returns: str) -> str:
+    """CREATE FUNCTION text: the SQL name calls ``private_call`` (a template with ``{args}``) with every parameter in order
+    and returns it as ``returns``. A native session uses it to put ``st_geomfromewkb`` around the JVM function's
+    geometry (the JVM level returns EWKB bytes, ``_native_out.geometry_sql``)."""
+    args = ", ".join(p.name for p in fn.params)
+    return (
+        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn)}) "
+        f"RETURNS {returns} RETURN {private_call.format(args=args)}"
+    )
+
+
+def default_wrapper(fn, private: str, returns: str = "") -> str:
     """CREATE FUNCTION text: the SQL name, with every optional parameter's manifest default, calls the light UDF
     ``private`` with every parameter in order (a SQL call binds positionally, so none may be left out).
     """
     args = ", ".join(p.name for p in fn.params)
     return (
         f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn)}) "
-        f"RETURNS {sql_type(fn.returns_session)} RETURN {private}({args})"
+        f"RETURNS {returns or sql_type(fn.returns_session)} RETURN {private}({args})"
     )
 
 
@@ -177,7 +195,7 @@ def tile_from_result(result_expr: str, tile: str) -> str:
     ).format(t=tile, r=result_expr)
 
 
-def tiles_dispatch(fn, plain_call: str, l3_name: str) -> str:
+def tiles_dispatch(fn, plain_call: str, l3_name: str, returns: str = "") -> str:
     """CREATE FUNCTION text for a function whose first argument is an array of tiles.
 
     ``plain_call`` (with ``{tiles}`` and ``{rest}`` placeholders; ``{rest}`` as in ``tile_dispatch``) serves an
@@ -197,7 +215,7 @@ def tiles_dispatch(fn, plain_call: str, l3_name: str) -> str:
     plain = f"(IF({odd}, NULL, {t}))"
     return (
         f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn)}) "
-        f"RETURNS {sql_type(fn.returns_session)} RETURN CASE WHEN {required} OR size({t}) = 0 THEN NULL "
+        f"RETURNS {returns or sql_type(fn.returns_session)} RETURN CASE WHEN {required} OR size({t}) = 0 THEN NULL "
         f"WHEN {odd} THEN {l3_name}({light}) "
         f"ELSE {plain_call.format(tiles=plain, rest=rest)} END"
     )

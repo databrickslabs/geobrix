@@ -11,7 +11,9 @@ import numpy as np
 from shapely import wkb as _wkb
 from shapely.geometry import box
 
+from databricks.labs.gbx import _native_out
 from databricks.labs.gbx._gdal_policy import open_data
+from databricks.labs.gbx._geom import write_ewkb
 from databricks.labs.gbx.core.crs import authority_srid_of
 from databricks.labs.gbx.pyrx.core._nodata import band_valid_mask, valid_mask
 from databricks.labs.gbx.pyrx.core.compression import write_gtiff
@@ -80,6 +82,10 @@ def upperlefty(ds) -> float:
 
 def boundingbox(ds) -> bytes:
     b = ds.bounds  # (left, bottom, right, top)
+    if (
+        _native_out.stamping()
+    ):  # a native session: EWKB with the raster's SRID (none when its CRS has no integer code)
+        return write_ewkb(box(b.left, b.bottom, b.right, b.top), srid(ds))
     return _wkb.dumps(box(b.left, b.bottom, b.right, b.top))
 
 

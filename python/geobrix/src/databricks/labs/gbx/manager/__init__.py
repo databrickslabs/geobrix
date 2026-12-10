@@ -146,6 +146,14 @@ def register(
     wrapper types its observer BINARY. Use ``geometry="native"``, or pass ``st_asewkb(g)``, until the JVM level reads a
     native value too.
 
+    In ``"native"`` mode every geometry a function returns is ``GEOMETRY(ANY)`` (a struct or array result holds it in the
+    fields its manifest row lists; a table function's geometry column is one too), with the SRID the row's
+    ``geometry_srid`` rule gives: the input's, the target CRS's, 27700 for a BNG cell, 4326 for a quadbin cell, the grid
+    spec's. A result whose CRS has no integer SRID (``gbx_st_transformcrs`` to a CRS with no EPSG or ESRI code) is refused
+    with a Fix to register with ``geometry="wkb"``. ``*_aswkb`` stays BINARY and ``*_aswkt`` STRING in both modes. The JVM level
+    keeps a scalar function (its result goes through ``st_geomfromewkb``); an aggregate or a table function that returns a
+    geometry runs at the Python level.
+
     Registering a session in the other mode registers again every function the mode changes. If that registration
     fails, the session is left in the mode it had, with the functions registered again in that mode. ``geometry``
     with ``target='uc'`` is refused: Unity Catalog functions are native already.

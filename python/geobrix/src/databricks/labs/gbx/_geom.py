@@ -213,7 +213,12 @@ _ISO_MAX_SIMPLE = 3  # point, linestring, polygon: no nested header, so the top-
 
 
 def _ewkb_by_parsing(wkb: bytes, srid: int) -> bytes:
-    return shapely.to_wkb(set_srid(from_wkb(wkb), srid), include_srid=True)
+    g = from_wkb(wkb)
+    return shapely.to_wkb(
+        set_srid(g, srid),
+        include_srid=True,
+        output_dimension=2 + bool(shapely.has_z(g)) + bool(shapely.has_m(g)),
+    )
 
 
 def ewkb_from_wkb(wkb: bytes, srid: int) -> bytes:
@@ -477,12 +482,18 @@ def ewkb_array(wkb, srid):
     )
 
 
+def _iso_low(low: int, z: bool, m: bool) -> int:
+    """The ISO type code of a simple geometry from its base type and Z / M flags (1001 Z, 2001 M, 3001 ZM)."""
+    return low + (3000 if z and m else 2000 if m else 1000 if z else 0)
+
+
 def split_ewkb(wkb: bytes):
     """``(srid, wkb)`` of one EWKB (or WKB): the SRID its header carries (0 when it has none) and the geometry as WKB with
     no SRID in it, the form a native value holds. The inverse of :func:`ewkb_from_wkb`: the SRID flag and the 4-byte SRID
-    leave the header (read in the byte order of the first byte) and an extended Z flag becomes the ISO type word (1001 for
-    a point), so a point, line or polygon is not parsed. A multi-geometry or collection with Z, an M geometry that carries
-    an SRID, and bytes too short or with a bad byte-order byte take the parsing route (shapely): the rare case.
+    leave the header (read in the byte order of the first byte) and an extended Z or M flag becomes the ISO type code (1001
+    for a Z point, 2001 for M, 3001 for ZM), so a point, line or polygon is not parsed. A multi-geometry or collection with
+    Z or M (its members carry their own type words), and bytes too short or with a bad byte-order byte, take the parsing
+    route (shapely): the rare case.
     """
     wkb = bytes(wkb)
     if len(wkb) < 5 or wkb[0] > 1:
@@ -492,24 +503,26 @@ def split_ewkb(wkb: bytes):
     flagged = bool(word & _SRID_FLAG)
     low = word & 0x1FFFFFFF
     z, m = bool(word & _Z_FLAG), bool(word & _M_FLAG)
-    if (flagged and len(wkb) < 9) or (flagged and (m or low >= 1000)):
+    if (flagged and len(wkb) < 9) or (flagged and low >= 1000):
         return _split_by_parsing(wkb)
-    if m or low >= 1000 or not (flagged or z):
-        return 0, wkb  # M without an SRID, or ISO, or plain 2D: nothing to change
-    if z and not 1 <= low <= _ISO_MAX_SIMPLE:
-        return _split_by_parsing(
-            wkb
-        )  # a multi-geometry or collection with Z: members carry their own type words
+    if low >= 1000 or not (flagged or z or m):
+        return (
+            0,
+            wkb,
+        )  # an ISO word already, or plain 2D without an SRID: nothing to change
+    if (z or m) and not 1 <= low <= _ISO_MAX_SIMPLE:
+        return _split_by_parsing(wkb)
     srid = int.from_bytes(wkb[5:9], order) if flagged else 0
-    new = low + 1000 if z else low
+    new = _iso_low(low, z, m)
     return srid, wkb[:1] + new.to_bytes(4, order) + wkb[9 if flagged else 5 :]
 
 
 def _split_by_parsing(wkb: bytes):
     g = from_wkb(wkb)
-    flavor = "iso"
     out = shapely.to_wkb(
-        set_srid(g, 0), flavor=flavor, output_dimension=3 if g.has_z else 2
+        set_srid(g, 0),
+        flavor="iso",
+        output_dimension=2 + bool(shapely.has_z(g)) + bool(shapely.has_m(g)),
     )
     return int(shapely.get_srid(g)), out
 
@@ -520,9 +533,11 @@ def split_ewkb_array(arr):
     binary array (NULL where ``arr`` is NULL) holding each geometry with no SRID in its header, and ``flagged`` a boolean
     numpy array: the rows that carried an SRID.
 
-    The type words of all rows are read and rewritten as numpy arrays over the array's buffers, and every row is copied to
-    its place in the output by one gather: no geometry is parsed and there is no Python loop over the rows. The rows
-    :func:`split_ewkb` sends to the parsing route are built by it one by one.
+    The type words and SRIDs are read with numpy at five bytes a row. The 4 SRID bytes are cut out by a ``pyarrow.compute``
+    kernel (``binary_replace_slice``, C++), unflagged rows passed through by ``if_else``; the type words that change (the
+    SRID flag cleared, Z and M as ISO codes) are then patched in place in the result's buffer, 4 bytes a row. No geometry
+    is parsed and no per-byte index array is built, so the extra memory is a few times the batch, not an array of
+    int64 per data byte. The rows :func:`split_ewkb` sends to the parsing route are built by it one by one.
     """
     import numpy as np
     import pyarrow as pa
@@ -554,20 +569,17 @@ def split_ewkb_array(arr):
     flag = (word & _SRID_FLAG) != 0
     z, m = (word & _Z_FLAG) != 0, (word & _M_FLAG) != 0
     head_ok = has_head & (bo <= 1)
-    plain_word = ~m & (
-        low < 1000
-    )  # an extended type word: the only one a Z or SRID flag can be rewritten in
-    not_simple = (low < 1) | (low > _ISO_MAX_SIMPLE)
+    iso = low >= 1000
+    simple = (low >= 1) & (low <= _ISO_MAX_SIMPLE)
     slow = valid & (
-        ~head_ok
-        | (flag & (lens < 9))
-        | (flag & ~plain_word)
-        | (z & plain_word & not_simple)
+        ~head_ok | (flag & (lens < 9)) | (flag & iso) | ((z | m) & ~iso & ~simple)
     )
     fast = valid & ~slow
     flagged = fast & flag
-    rewrite = fast & plain_word & (flag | z)
-    new_word = np.where(z, low + 1000, low)
+    rewrite = (
+        fast & ~iso & (flag | z | m)
+    )  # the type word changes (the SRID flag, or a Z / M flag as an ISO code)
+    new_word = low + np.where(z & m, 3000, np.where(m, 2000, np.where(z, 1000, 0)))
     srid = np.zeros(n, "int64")
     fl = np.flatnonzero(flagged)
     if len(fl):
@@ -583,41 +595,34 @@ def split_ewkb_array(arr):
         slow_out[int(i)] = wkb
         srid[i] = s
     flagged = flagged | np.isin(np.arange(n), list(slow_out)) & (srid != 0)
-    out_lens = np.where(rewrite, lens - np.where(flag, 4, 0), lens)
-    for i, wkb in slow_out.items():
-        out_lens[i] = len(wkb)
-    out_lens = np.where(valid, out_lens, 0)
-    out_offs = np.concatenate(([0], np.cumsum(out_lens)))
-    out = np.zeros(int(out_offs[-1]), np.uint8)
-
-    def gather(
-        dst, src, length
-    ):  # out[dst : dst+length] = data[src : src+length], for each row at once
-        total = int(length.sum())
-        if not total:
-            return
-        within = np.arange(total) - np.repeat(np.cumsum(length) - length, length)
-        out[np.repeat(dst, length) + within] = data[np.repeat(src, length) + within]
-
-    keep = np.flatnonzero(fast & ~rewrite)
-    gather(out_offs[keep], starts[keep], lens[keep])
+    # the 4 SRID bytes out of the flagged rows: a C++ kernel over the whole array, the other rows passed through
+    cut = pc.if_else(
+        pa.array(flagged & fast),
+        pc.binary_replace_slice(arr, 5, 9, b""),
+        arr,
+    )
+    if slow_out:  # the parsed rows: their bytes are the ones split_ewkb made
+        rows = cut.to_pylist()
+        for i, wkb in slow_out.items():
+            rows[i] = wkb
+        cut = pa.array(rows, pa.binary())
+    cut = cut.cast(pa.binary()) if cut.type != pa.binary() else cut
+    # the type words that change, in place (4 bytes a row), at the offsets of the result
+    cbufs = cut.buffers()
+    coffs = np.frombuffer(cbufs[1], dtype=np.int32)[cut.offset : cut.offset + n + 1].astype("int64")  # fmt: skip
     rw = np.flatnonzero(rewrite)
     if len(rw):
-        o = out_offs[rw]
-        out[o] = bo[rw]
+        cdata = cbufs[2]
+        out = np.frombuffer(cdata, dtype=np.uint8)
+        if not out.flags.writeable:
+            out = out.copy()
+        o = coffs[rw]
         for k in range(4):
             out[o + 1 + k] = (np.where(little[rw], new_word[rw] >> (8 * k), new_word[rw] >> (8 * (3 - k))) & 0xFF)  # fmt: skip
-        skip = np.where(flag[rw], 9, 5)
-        gather(o + 5, starts[rw] + skip, lens[rw] - skip)
-    for i, wkb in slow_out.items():
-        out[out_offs[i] : out_offs[i + 1]] = np.frombuffer(wkb, dtype=np.uint8)
-    mask = pa.array(valid)
-    wkb_out = pa.Array.from_buffers(
-        pa.binary(),
-        n,
-        [mask.buffers()[1], pa.py_buffer(out_offs.astype(np.int32)), pa.py_buffer(out)],
-    )
-    return srid, wkb_out, flagged
+        cut = pa.Array.from_buffers(
+            pa.binary(), n, [cbufs[0], pa.py_buffer(coffs.astype(np.int32)), pa.py_buffer(out)], cut.null_count  # fmt: skip
+        )
+    return srid, cut, flagged
 
 
 def native_struct_ewkb(arr):

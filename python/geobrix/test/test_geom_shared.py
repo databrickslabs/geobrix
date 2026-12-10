@@ -394,3 +394,109 @@ def test_write_ewkb_is_what_every_kernel_wrote_before_it_was_one_writer():
         assert write_ewkb(set_srid(g, 3857), output_dimension=dim) == to_wkb(
             set_srid(g, 3857), include_srid=True, output_dimension=dim
         )
+
+
+# --- M and ZM geometries: the type word is an ISO code in the native WKB, as Z is ------------------------------------
+def _m_sample():
+    return {
+        "point m": shapely.from_wkt("POINT M (1 2 3)"),
+        "line m": shapely.from_wkt("LINESTRING M (0 0 1, 1 1 2)"),
+        "polygon m": shapely.from_wkt("POLYGON M ((0 0 1,1 0 1,1 1 1,0 0 1))"),
+        "point zm": shapely.from_wkt("POINT ZM (1 2 3 4)"),
+        "line zm": shapely.from_wkt("LINESTRING ZM (0 0 1 2, 1 1 2 3)"),
+        "polygon zm": shapely.from_wkt(
+            "POLYGON ZM ((0 0 1 2,1 0 1 2,1 1 1 2,0 0 1 2))"
+        ),
+        "multipoint m": shapely.from_wkt(
+            "MULTIPOINT M ((1 2 3), (4 5 6))"
+        ),  # members have their own type words
+        "multiline zm": shapely.from_wkt("MULTILINESTRING ZM ((0 0 1 2, 1 1 2 3))"),
+    }
+
+
+def _ewkb_m(g, srid, byte_order=1):
+    return to_wkb(
+        set_srid(g, srid),
+        include_srid=bool(srid),
+        output_dimension=4,
+        byte_order=byte_order,
+    )
+
+
+@pytest.mark.parametrize("srid", [4326, 27700, 0])
+@pytest.mark.parametrize("name", list(_m_sample()))
+def test_split_ewkb_gives_an_m_or_zm_geometry_its_iso_type_code(name, srid):
+    from databricks.labs.gbx._geom import ewkb_from_wkb, split_ewkb
+
+    g = _m_sample()[name]
+    ewkb = _ewkb_m(g, srid)
+    got_srid, wkb = split_ewkb(ewkb)
+    assert got_srid == srid
+    assert wkb == to_wkb(g, flavor="iso", output_dimension=4)  # 2001 / 3001 ...
+    back = shapely.from_wkb(wkb)
+    assert shapely.has_m(back) and shapely.has_z(back) == shapely.has_z(g)
+    assert shapely.equals_exact(back, g, 0)
+    if srid:  # and back again, byte for byte
+        assert ewkb_from_wkb(wkb, srid) == ewkb
+
+
+@pytest.mark.parametrize("name", ["point m", "line zm", "polygon zm"])
+def test_split_ewkb_reads_a_big_endian_m_header(name):
+    from databricks.labs.gbx._geom import split_ewkb
+
+    g = _m_sample()[name]
+    srid, wkb = split_ewkb(_ewkb_m(g, 3857, byte_order=0))
+    assert srid == 3857 and wkb[0] == 0
+    assert shapely.equals_exact(shapely.from_wkb(wkb), g, 0)
+
+
+def test_split_ewkb_array_gives_m_rows_the_same_bytes_as_the_single_form():
+    pa = pytest.importorskip("pyarrow")
+    from databricks.labs.gbx._geom import split_ewkb, split_ewkb_array
+
+    rows = [
+        _ewkb_m(g, s, bo)
+        for g in _m_sample().values()
+        for s in (4326, 0)
+        for bo in (1, 0)
+    ]
+    rows += [to_wkb(Point(1, 2, 3)), None, to_wkb(Point(5, 6), flavor="iso")]
+    srid, wkb, flagged = split_ewkb_array(pa.array(rows, pa.binary()))
+    for i, row in enumerate(rows):
+        if row is None:
+            assert wkb[i].as_py() is None
+            continue
+        assert (int(srid[i]), wkb[i].as_py()) == split_ewkb(row), i
+
+
+def test_split_ewkb_array_cuts_the_srid_in_a_compute_kernel_and_keeps_its_memory_small():
+    """The strip is one ``pyarrow.compute`` call over the array, and the extra memory is a fraction of the batch (the
+    first version built an int64 index array per data byte: 18x the batch)."""
+    import tracemalloc
+
+    import numpy as np
+
+    pa = pytest.importorskip("pyarrow")
+    pc = pytest.importorskip("pyarrow.compute")
+    from databricks.labs.gbx import _geom
+
+    t = np.linspace(0, 2 * np.pi, 20, endpoint=False)
+    polys = [
+        set_srid(shapely.Polygon(np.column_stack([i + np.cos(t), np.sin(t)])), 4326)
+        for i in range(5000)
+    ]
+    arr = pa.array(to_wkb(polys, include_srid=True), pa.binary())
+    batch = arr.buffers()[2].size
+    calls = []
+    real = pc.binary_replace_slice
+    pc.binary_replace_slice = lambda *a, **k: (calls.append(a[1:3]), real(*a, **k))[1]
+    try:
+        tracemalloc.start()
+        srid, wkb, flagged = _geom.split_ewkb_array(arr)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    finally:
+        pc.binary_replace_slice = real
+    assert calls == [(5, 9)] and flagged.all() and set(srid.tolist()) == {4326}
+    assert peak < batch  # numpy arrays of O(rows), not of O(bytes)
+    assert shapely.equals_exact(shapely.from_wkb(wkb[17].as_py()), polys[17], 0)

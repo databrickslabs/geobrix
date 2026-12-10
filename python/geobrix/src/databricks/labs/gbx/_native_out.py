@@ -428,6 +428,10 @@ def adapt_array(arr, dtype, plan: Plan, cols=()):
         kids, fields = [], []
         for i, f in enumerate(dtype.fields):
             child = arr.field(i)
+            if (
+                arr.null_count
+            ):  # a NULL struct's children hold arbitrary values (b"" for a binary): they are NULL here
+                child = pc.if_else(pc.is_valid(arr), child, pa.scalar(None, child.type))
             if f.name in plan.fields and isinstance(f.dataType, T.BinaryType):
                 child = geometry_struct(child, plan, cols)
                 field = pa.field(f.name, child.type, nullable=True)

@@ -630,6 +630,29 @@ def test_the_adapter_on_nothing_all_nulls_and_a_slice():
     assert len(large) == 5
 
 
+def test_a_null_struct_with_bytes_in_its_geometry_child_is_a_null_struct():
+    """A NULL struct row's children hold whatever the producer wrote: a binary child of b"" is no WKB, so it is NULL here, never
+    parsed (a chip function given a NULL chip raised ``Unexpected EOF parsing WKB``)."""
+    from pyspark.sql import types as T
+
+    plan = _native_out.Plan("x", "fixed", 27700, fields=("chip",))
+    dtype = T.StructType(
+        [T.StructField("cellid", T.StringType()), T.StructField("chip", T.BinaryType())]
+    )
+    chip = _ewkb(shapely.Point(1, 2), 27700)
+    arr = pa.StructArray.from_arrays(
+        [pa.array(["a", "", "b"]), pa.array([chip, b"", None], pa.binary())],
+        names=["cellid", "chip"],
+        mask=pa.array([False, True, False]),
+    )
+    out = _native_out.adapt_array(arr, dtype, plan)
+    assert out.is_null().to_pylist() == [False, True, False]
+    rows = out.to_pylist()
+    assert (
+        rows[0]["chip"]["srid"] == 27700 and rows[1] is None and rows[2]["chip"] is None
+    )
+
+
 def test_the_adapter_rules_on_an_arrow_array():
     ewkb = _ewkb(shapely.Point(1, 2), 3857)
     plain = shapely.to_wkb(shapely.Point(1, 2))

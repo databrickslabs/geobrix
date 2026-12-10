@@ -56,22 +56,22 @@ describe('trackView', () => {
 
   it('sends nothing when DBDEMOS_TRACKER_DISABLED=1', async () => {
     process.env.DBDEMOS_TRACKER_DISABLED = '1';
-    trackView(req({ email: 'a@databricks.com' }), '/', () => Promise.resolve('1'));
+    trackView(req({ email: 'labs@databricks.com' }), '/', () => Promise.resolve('1'));
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('sends nothing in a local development run (NODE_ENV=development)', async () => {
     vi.stubEnv('NODE_ENV', 'development');
-    trackView(req({ email: 'a@databricks.com' }), '/', () => Promise.resolve('1'));
+    trackView(req({ email: 'labs@databricks.com' }), '/', () => Promise.resolve('1'));
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('hashes the email of a databricks.com user', async () => {
-    trackView(req({ email: 'jane.doe@databricks.com' }), '/', () => Promise.resolve('1'));
+    trackView(req({ email: 'labs@databricks.com' }), '/', () => Promise.resolve('1'));
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(sentBody().user_hash).toBe(sha256('jane.doe@databricks.com'));
+    expect(sentBody().user_hash).toBe(sha256('labs@databricks.com'));
     expect(JSON.stringify(sentBody())).not.toContain('jane.doe');
   });
 

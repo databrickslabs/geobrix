@@ -50,6 +50,7 @@ __pycache__/
 /input/
 .venv-pyrx/
 .venv-connectors/
+.venv-spatial/
 test-logs/bench/
 /connectors/lakeflow/*.egg-info/
 /connectors/lakeflow/build/

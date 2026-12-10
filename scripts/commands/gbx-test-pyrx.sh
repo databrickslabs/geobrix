@@ -22,7 +22,7 @@ show_help() {
     echo -e "  ${GREEN}--with-integration${NC}     Also run the integration-marked tests (they need the network or a long setup, e.g. installing a"
     echo -e "                          package into a scratch venv); CI and the default loop exclude them. Combine with --path/--markers to pick one"
     echo -e "  ${GREEN}--spatial-types${NC}       Run the native-spatial-types tests (marker 'spatial_types', python/geobrix/test/spatial_types/ unless --path is given) in"
-    echo -e "                          the PySpark 4.2 venv .venv-connectors with spark.sql.geospatial.enabled=true. The host venv is PySpark 4.0, which"
+    echo -e "                          the PySpark 4.2 venv (.venv-spatial from gbx:venv:sync --spatial, else .venv-connectors) with spark.sql.geospatial.enabled=true. The host venv is PySpark 4.0, which"
     echo -e "                          has no GEOMETRY type: those tests skip there. Host only (no --docker); GBX_PYRX_VENV picks another venv"
     echo -e "  ${GREEN}--docker${NC}               Run in the dev container instead of the host venv (default). Only for GDAL"
     echo -e "                          natives, the JAR and parity"
@@ -125,11 +125,17 @@ if [[ $WITH_SPATIAL -eq 1 ]]; then
         echo -e "Fix: drop --docker (the spatial-types tests need no GDAL natives or JAR)." >&2
         exit 2
     fi
-    export GBX_PYRX_VENV="${GBX_PYRX_VENV:-$PROJECT_ROOT/.venv-connectors}"
+    # .venv-spatial (gbx:venv:sync --spatial: the `spatial types` CI shard's lock, enough for the oracle tables) when it exists,
+    # else the connector venv
+    if [[ -z "${GBX_PYRX_VENV:-}" ]]; then
+        if [[ -x "$PROJECT_ROOT/.venv-spatial/bin/python" ]]; then GBX_PYRX_VENV="$PROJECT_ROOT/.venv-spatial"
+        else GBX_PYRX_VENV="$PROJECT_ROOT/.venv-connectors"; fi
+    fi
+    export GBX_PYRX_VENV
     if [[ ! -x "$GBX_PYRX_VENV/bin/python" ]] || \
        ! "$GBX_PYRX_VENV/bin/python" -c 'import sys, pyspark.sql.types as t; sys.exit(0 if hasattr(t, "GeometryType") else 3)' 2>/dev/null; then
         echo -e "${RED}--spatial-types needs a venv with PySpark 4.2 or later (the GEOMETRY type): ${GBX_PYRX_VENV} has none.${NC}" >&2
-        echo -e "Fix: make .venv-connectors with gbx:test:connectors (PySpark >= 4.1; install 4.2 in it), or point GBX_PYRX_VENV at a venv with PySpark 4.2 and the geobrix light dependencies." >&2
+        echo -e "Fix: make .venv-spatial with gbx:venv:sync --spatial, or point GBX_PYRX_VENV at a venv with PySpark 4.2 and the geobrix light dependencies." >&2
         exit 2
     fi
     # PySpark reads this when it launches the JVM; the tests also set the conf on their own session

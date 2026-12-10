@@ -729,6 +729,19 @@ def test_spatial_types_runs_the_spatial_types_marker_in_the_pyspark_42_venv(sand
     assert "python/geobrix/test/spatial_types/test_x.py" in words
 
 
+def test_spatial_types_prefers_the_spatial_venv_to_the_connector_venv(sandbox):
+    # .venv-spatial (gbx:venv:sync --spatial: the CI shard's lock, with the oracle tables' dependencies) wins when it exists
+    connectors, connectors_log = _fake_venv(sandbox, sandbox.root / ".venv-connectors")
+    spatial, spatial_log = _fake_venv(sandbox, sandbox.root / ".venv-spatial")
+
+    res = sandbox.run("gbx-test-pyrx.sh", "--spatial-types")
+
+    assert res.returncode == 0, res.output
+    workers, _driver, _args = _last_python_call(spatial_log)
+    assert Path(workers).resolve() == spatial.resolve()
+    assert not connectors_log.exists()  # the connector venv is the fallback only
+
+
 def test_spatial_types_refuses_a_venv_without_the_geometry_type_and_the_container(sandbox):
     python, log = _fake_venv(sandbox, sandbox.root / ".venv-connectors")
     python.write_text("#!/bin/sh\nexit 3\n")  # `import ... GeometryType` fails: PySpark 4.0
@@ -938,6 +951,35 @@ def test_venv_sync_creates_the_venv_when_it_is_missing(sandbox):
 
     calls = uv_log.read_text().splitlines()
     assert calls[0].startswith("venv ") and "--python 3.12" in calls[0], calls
+
+
+def test_venv_sync_spatial_installs_the_spatial_lock_into_the_spatial_venv(sandbox):
+    # --spatial: the `spatial types` CI shard's lock (the env6 lock with PySpark 4.2) in .venv-spatial, the check wanting 4.2
+    _fake_venv(sandbox, sandbox.root / ".venv-spatial")
+    uv_log = _fake_uv(sandbox)
+    _fake_lock(sandbox)
+    spatial = sandbox.root / "python" / "geobrix" / "requirements-light-env6-spatial-ci.txt"
+    spatial.write_text("pyspark==4.2.0 \\\n    --hash=sha256:bb\n")
+
+    res = sandbox.run("gbx-venv-sync.sh", "--spatial")
+
+    calls = uv_log.read_text().splitlines()
+    installs = [c for c in calls if c.startswith("pip install")]
+    assert f"-r {spatial}" in installs[0] and "--require-hashes" in installs[0], (calls, res.output)
+    assert str(sandbox.root / ".venv-spatial" / "bin" / "python") in installs[0]
+    # an explicit venv still wins over the default
+    other = sandbox.root / "other-venv"
+    _fake_venv(sandbox, other)
+    uv_log.unlink()
+    sandbox.run("gbx-venv-sync.sh", "--spatial", "--venv", str(other))
+    assert str(other / "bin" / "python") in uv_log.read_text().splitlines()[0]
+
+
+def test_venv_sync_spatial_refuses_the_container_match(sandbox):
+    uv_log = _fake_uv(sandbox)
+    res = sandbox.run("gbx-venv-sync.sh", "--spatial", "--match-container")
+    assert res.returncode == 2 and "Fix:" in res.output
+    assert not uv_log.exists()
 
 
 def test_venv_sync_refuses_to_run_without_the_lock(sandbox):

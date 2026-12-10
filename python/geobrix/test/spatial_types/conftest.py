@@ -1,8 +1,10 @@
-"""Fixtures of the native-spatial-types tests (``-m native``): a local Spark session with the geospatial types on.
+"""Fixtures of the native-spatial-types tests (``-m spatial_types``): a local Spark session with the geospatial types on.
 
 The types exist from PySpark 4.2 (``pyspark.sql.types.GeometryType``), and the SQL functions that build and read them
 need ``spark.sql.geospatial.enabled=true``. The host venv is PySpark 4.0, so a test module of this kind skips there
-(``require_native_types`` at its top); ``gbx:test:pyrx --native`` runs them in the PySpark 4.2 venv.
+(a module-level ``pytest.skip`` at its top); ``gbx:test:pyrx --spatial-types`` runs them in the PySpark 4.2 venv.
+
+(``test/native`` is another thing: the native-payload tests, for the GDAL and loader natives.)
 """
 
 import pytest
@@ -15,9 +17,14 @@ def native_spark():
         pytest.skip("PySpark has no GEOMETRY type (needs 4.2 or later)")
     from pyspark.sql import SparkSession
 
+    # a session another fixture of this process made is shared, never stopped by this one
+    shared = (
+        SparkSession.getActiveSession()
+        or getattr(SparkSession, "_instantiatedSession", None)
+    ) is not None
     spark = (
         SparkSession.builder.master("local[2]")
-        .appName("native-types-tests")
+        .appName("spatial-types-tests")
         .config("spark.sql.shuffle.partitions", "2")
         .config("spark.sql.geospatial.enabled", "true")
         .config("spark.ui.enabled", "false")
@@ -25,4 +32,5 @@ def native_spark():
     )
     spark.conf.set("spark.sql.geospatial.enabled", "true")
     yield spark
-    spark.stop()
+    if not shared:
+        spark.stop()

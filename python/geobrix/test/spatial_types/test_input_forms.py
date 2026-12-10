@@ -3,7 +3,7 @@
 A native value reaches Python in four ways: a ``Geometry`` / ``Geography`` object (a row UDF), the struct ``{srid, wkb}``
 as a ``dict`` or ``Row``, and a ``StructArray`` (an Arrow batch). The shared parser (``gbx._geom.parse_geom``) reads each,
 per row, and every parse site routes through it. These tests need PySpark 4.2 for the ``Geometry`` types; they skip on
-PySpark 4.0 (the host venv) and run with ``gbx:test:pyrx --native``.
+PySpark 4.0 (the host venv) and run with ``gbx:test:pyrx --spatial-types``.
 """
 
 import pytest
@@ -21,7 +21,7 @@ from pyspark.sql.types import Geography, Geometry  # noqa: E402
 
 from databricks.labs.gbx import _geom, _transport  # noqa: E402
 
-pytestmark = pytest.mark.native
+pytestmark = pytest.mark.spatial_types
 
 SRID = 4326
 POINT = shapely.Point(11.0, 42.0)
@@ -224,8 +224,11 @@ def test_site_rasterx_clip_in_bng(form):
         got = _clip_in_bng(value, "EPSG:27700", None)
         _same(got, 0)
     else:
+        # the geometry carries EPSG:4326: it is moved into British National Grid, the same as the EWKB form is
         got = _clip_in_bng(value, None, None)
+        want = _clip_in_bng(EWKB, None, None)
         assert got is not None and not got.is_empty
+        assert got.equals_exact(want, 0) and not got.equals_exact(POINT, 1)
 
 
 def test_site_pygx_params(form):
@@ -268,7 +271,9 @@ def test_site_pyvx_mvt_encode_layer(form):
 
     value, _ = form
     blob = _mvt.encode_layer([{"geometry": value, "properties": {"a": 1}}], "layer")
+    want = _mvt.encode_layer([{"geometry": WKB, "properties": {"a": 1}}], "layer")
     assert isinstance(blob, bytes) and len(blob) > 0
+    assert blob == want  # the same layer as the plain WKB gives
 
 
 def test_site_pyvx_mvt_pyramid(form):
@@ -276,7 +281,9 @@ def test_site_pyvx_mvt_pyramid(form):
 
     value, _ = form
     tiles = list(_mvt.pyramid_tiles(value, {"a": 1}, 0, 1, "layer"))
+    want = list(_mvt.pyramid_tiles(WKB, {"a": 1}, 0, 1, "layer"))
     assert tiles and all(isinstance(t[3], bytes) for t in tiles)
+    assert tiles == want  # the same tiles (zoom, x, y, bytes) as the plain WKB gives
 
 
 def test_site_pyvx_tin_geoms_from_array(form):
@@ -336,3 +343,94 @@ def test_site_ds_raster_clip_polygons(name, tmp_path):
     (part,) = _clip_partitions(path, [CLIP_FORMS[name]], "EPSG:4326", emit_virtual=True)
     # lon 10..12, lat 40..43 on a 0.5-degree grid from (0, 60): columns 20..24, rows 34..40
     assert part.window == (20, 34, 4, 6)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Arrays of native values, the SRID rules and the refusal of an object that is no geometry
+# ---------------------------------------------------------------------------------------------------------------------
+
+W2 = shapely.to_wkb(shapely.Point(1.0, 2.0))
+LIST_ROWS = [
+    [{"srid": 4326, "wkb": WKB}, {"srid": 0, "wkb": W2}],
+    None,
+    [],
+    [None, {"srid": 3857, "wkb": W2}],
+]
+EXPECTED_LISTS = [
+    [_geom.NativeGeom(WKB, 4326), _geom.NativeGeom(W2, 0)],
+    None,
+    [],
+    [None, _geom.NativeGeom(W2, 3857)],
+]
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_an_array_of_native_values_is_read_from_the_child_arrays(large, monkeypatch):
+    """ARRAY<GEOMETRY> on the Arrow path: every element comes from the flattened child arrays; no ``Geometry`` object (the
+    pyspark converter) and no shapely geometry is built per element."""
+
+    def refuse(*a, **k):
+        raise AssertionError("a per-element object was built")
+
+    monkeypatch.setattr(_transport, "_input_converter", refuse)
+    monkeypatch.setattr(_geom, "from_wkb", refuse)
+    list_type = pa.large_list(STRUCT_TYPE) if large else pa.list_(STRUCT_TYPE)
+    col = pa.array(LIST_ROWS, type=list_type)
+    assert _geom.is_native_list_type(col.type)
+    assert _transport._column_values(col) == EXPECTED_LISTS
+    # a slice (a row slice of a big batch) and a column that starts part way into its buffers
+    assert _transport._column_values(col.slice(1, 3)) == EXPECTED_LISTS[1:]
+    assert _transport._column_values(col.slice(3, 1)) == EXPECTED_LISTS[3:]
+
+
+def test_an_array_of_native_values_parses_to_the_same_geometries():
+    col = pa.array(LIST_ROWS, type=pa.list_(STRUCT_TYPE))
+    rows = _transport._column_values(col)
+    got = [None if r is None else [_geom.parse_geom(v) for v in r] for r in rows]
+    assert [shapely.get_srid(g) for g in got[0]] == [4326, 0]
+    assert got[1] is None and got[2] == []
+    assert got[3][0] is None and shapely.get_srid(got[3][1]) == 3857
+
+
+def test_a_list_of_other_things_is_not_taken_for_native_values():
+    assert not _geom.is_native_list_type(pa.list_(pa.binary()))
+    assert not _geom.is_native_list_type(pa.list_(pa.struct([("a", pa.int32())])))
+    col = pa.array([[WKB], None], type=pa.list_(pa.binary()))
+    assert _transport._column_values(col) == [[WKB], None]
+
+
+def test_a_geography_object_without_an_srid_is_4326():
+    assert shapely.get_srid(_geom.parse_geom(Geography.fromWKB(WKB, 0))) == 4326
+    assert _geom.geometry_value_as_ewkb(Geography.fromWKB(WKB, 0)) == EWKB
+    assert shapely.get_srid(_geom.parse_geom(Geography.fromWKB(WKB, 4326))) == 4326
+    # a GEOMETRY with no SRID has none, and a negative SRID means none
+    assert shapely.get_srid(_geom.parse_geom(Geometry.fromWKB(WKB, 0))) == 0
+    assert shapely.get_srid(_geom.parse_geom({"srid": -1, "wkb": WKB})) == 0
+    assert _geom.geometry_value_as_ewkb({"srid": -1, "wkb": WKB}) == WKB
+
+
+@pytest.mark.parametrize(
+    "value", [{"geometry": b"x"}, 5, 1.5, object(), ["POINT (1 2)"], (1, 2)]
+)
+def test_an_object_that_is_no_geometry_is_refused_with_the_forms_and_a_fix(value):
+    with pytest.raises(_geom.GeometryInputError) as err:
+        _geom.parse_geom(value)
+    text = str(err.value)
+    for form in ("WKB", "EWKB", "WKT", "EWKT", "GEOMETRY", "GEOGRAPHY"):
+        assert form in text
+    assert type(value).__name__ in text
+    assert text.rstrip().rsplit(". ", 1)[-1].startswith("Fix: "), text
+    # the error is a TypeError and a ValueError: callers that refuse unreadable geometry catch either
+    assert isinstance(err.value, TypeError) and isinstance(err.value, ValueError)
+    with pytest.raises(_geom.GeometryInputError):
+        _geom.geom_to_wkb(value)
+
+
+def test_the_fromfile_cutline_fix_names_the_native_values():
+    from databricks.labs.gbx.pyrx.functions import _fromfile_cutline
+
+    with pytest.raises(ValueError) as err:
+        _fromfile_cutline({"geometry": b"x"}, "EPSG:4326")
+    text = str(err.value)
+    assert text.count("Fix:") == 1 and "GEOMETRY / GEOGRAPHY value" in text
+    assert text.rstrip().rsplit(". ", 1)[-1].startswith("Fix: "), text

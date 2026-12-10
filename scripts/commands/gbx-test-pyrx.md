@@ -20,15 +20,15 @@ The host run sets `TZ=UTC` (as the container and the CI runners are), and points
 - `--markers <expr>` — extra pytest marker expression, ANDed with the default `(not integration) and (not perf)`: `--markers 'not delta'` runs `-m '((not integration) and (not perf)) and (not delta)'`. Integration tests stay excluded
 - `--with-integration` — also run the `integration`-marked tests, which need the network or a long setup (for example installing a package into a scratch venv). The default loop and CI exclude them. Pick one with `--path` and `--markers`, e.g. `--path python/geobrix/test/pyrx/test_rio_tiler_typing_floor.py --with-integration`
 - `--perf` — also run the `perf`-marked cases: slow tessellate, geomk and streamed-merge tests, three of them correctness oracles that are only slow (about two minutes in all). The unit loop skips them by default; CI (which calls pytest directly with `-m 'not integration'`) still runs them, so pass `--perf` on a full run before a push. A `--path` file whose only tests are perf-marked selects nothing and exits 5; the command then says to add `--perf`
-- `--native` — run the native-spatial-types tests: the `native` marker, `python/geobrix/test/native/` unless `--path` is given, in the PySpark 4.2 venv `.venv-connectors` with `spark.sql.geospatial.enabled=true` (see "The native types" below). Host only: it refuses `--docker`
+- `--spatial-types` — run the native-spatial-types tests: the `spatial_types` marker, `python/geobrix/test/spatial_types/` unless `--path` is given, in the PySpark 4.2 venv `.venv-connectors` with `spark.sql.geospatial.enabled=true` (see "The native spatial types" below). Host only: it refuses `--docker`
 - `--docker` — run in the `geobrix-dev` container instead of the host venv (takes the container lock; see below)
 - `--log <path>` — write output to `test-logs/<path>` (relative) or an absolute path
 - `--no-wait` - Fail at once (exit 75) if another test run holds the container lock, instead of waiting for it (see "One test run at a time")
 - `--help`, `-h` — show usage
 
-## The native types
+## The native spatial types
 
-The `GEOMETRY` and `GEOGRAPHY` types exist from PySpark 4.2 (`pyspark.sql.types.GeometryType`), and their SQL functions need `spark.sql.geospatial.enabled=true`. The host venv `.venv-pyrx` is PySpark 4.0, which has neither, so the tests under `python/geobrix/test/native/` that use them (marker `native`) skip there and the CI shards stay green. `--native` runs them for real: it uses `.venv-connectors` (made by `gbx:test:connectors`; Python 3.12, PySpark 4.2, the geobrix light dependencies, GeoBrix installed from this tree), selects `-m native` (ANDed with `--markers`), defaults the path to `python/geobrix/test/native/`, and sets `PYSPARK_SUBMIT_ARGS` to switch the geospatial functions on (the tests also set the conf on their own session). `GBX_PYRX_VENV=<dir>` runs on another venv with PySpark 4.2. If the venv has no `GeometryType`, the command stops with a Fix before pytest starts.
+The `GEOMETRY` and `GEOGRAPHY` types exist from PySpark 4.2 (`pyspark.sql.types.GeometryType`), and their SQL functions need `spark.sql.geospatial.enabled=true`. The host venv `.venv-pyrx` is PySpark 4.0, which has neither, so the tests under `python/geobrix/test/spatial_types/` that use them (marker `spatial_types`) skip there and the CI shards stay green. (`python/geobrix/test/native/` is another thing: the native-payload tests, for the GDAL and loader natives.) `--spatial-types` runs them for real: it uses `.venv-connectors` (made by `gbx:test:connectors`; Python 3.12, PySpark 4.2, the geobrix light dependencies, GeoBrix installed from this tree), selects `-m spatial_types` (ANDed with `--markers`), defaults the path to `python/geobrix/test/spatial_types/`, and sets `PYSPARK_SUBMIT_ARGS` to switch the geospatial functions on (the tests also set the conf on their own session). `GBX_PYRX_VENV=<dir>` runs on another venv with PySpark 4.2. If the venv has no `GeometryType`, the command stops with a Fix before pytest starts.
 
 ## The native payload
 
@@ -60,4 +60,4 @@ This command runs Maven or a Spark test JVM in `geobrix-dev`, so it takes the co
 - `bash scripts/commands/gbx-test-pyrx.sh --path python/geobrix/test/zarr/test_manifest.py` (host; Delta jars from `scripts/docker/m2` via the test conftest)
 - `bash scripts/commands/gbx-test-pyrx.sh --path python/geobrix/test/zarr/ --markers 'not delta'` (skip the Delta-dependent tests)
 - `bash scripts/commands/gbx-test-pyrx.sh --docker --path python/geobrix/test/pyrx/test_functions_spark.py` (container)
-- `bash scripts/commands/gbx-test-pyrx.sh --native` (the native-spatial-types tests, PySpark 4.2 venv)
+- `bash scripts/commands/gbx-test-pyrx.sh --spatial-types` (the native-spatial-types tests, PySpark 4.2 venv)

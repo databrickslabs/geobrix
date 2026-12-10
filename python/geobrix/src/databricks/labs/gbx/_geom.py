@@ -133,6 +133,20 @@ def _from_wkt_mixed_dim(text: str) -> BaseGeometry:
             raise exc from None
 
 
+class GeometryInputError(TypeError, ValueError):
+    """A value that is no geometry in any form this library reads. It is a ``TypeError`` (the value's type is wrong) and
+    a ``ValueError`` (a caller that refuses unreadable geometry text catches that one, as it did for the parse error
+    that text gave)."""
+
+
+def _unreadable(x: Any) -> GeometryInputError:
+    return GeometryInputError(
+        f"cannot read a geometry from a value of type {type(x).__name__}: a geometry input takes WKB or EWKB bytes, "
+        "WKT or EWKT text, or a native GEOMETRY or GEOGRAPHY value. "
+        "Fix: pass one of those, for example the GEOMETRY column itself, st_geomfromwkt(...) or st_asewkb(...)."
+    )
+
+
 class NativeGeom:
     """One native GEOMETRY / GEOGRAPHY value as it arrives in an Arrow batch: the ``wkb`` and the ``srid`` of the
     struct ``{srid, wkb}``, nothing parsed. :func:`parse_geom` reads it; a function that needs no geometry object
@@ -166,12 +180,17 @@ def native_value(x: Any) -> Optional[Tuple[Optional[bytes], int]]:
 
     The forms: a :class:`NativeGeom`; a ``pyspark.sql.types.Geometry`` / ``Geography`` (has ``getBytes()`` and
     ``getSrid()``; the WKB carries no SRID, ``getSrid()`` is it); the struct ``{srid, wkb}`` as a ``dict`` or a ``Row``.
+    A SRID that is 0 or negative means none, except for a ``Geography`` object, which is always 4326 (a GEOGRAPHY has no
+    other SRID, so one that arrives without it gets the default).
     """
     if isinstance(x, NativeGeom):
-        return x.wkb, int(x.srid or 0)
+        return x.wkb, max(int(x.srid or 0), 0)
     get_wkb, get_srid = getattr(x, "getBytes", None), getattr(x, "getSrid", None)
     if callable(get_wkb) and callable(get_srid):
-        return bytes(get_wkb()), int(get_srid())
+        srid = max(int(get_srid() or 0), 0)
+        if not srid and type(x).__name__ == "Geography":
+            srid = GEOGRAPHY_SRID
+        return bytes(get_wkb()), srid
     fields = None
     if isinstance(x, Mapping):
         fields = x
@@ -181,14 +200,57 @@ def native_value(x: Any) -> Optional[Tuple[Optional[bytes], int]]:
         wkb = fields["wkb"]
         return (
             None if wkb is None else bytes(wkb),
-            int(fields["srid"] or 0),
+            max(int(fields["srid"] or 0), 0),
         )
     return None
 
 
+# --- native WKB -> EWKB: the SRID goes into the header; the geometry is not parsed ---
+
+GEOGRAPHY_SRID = 4326
+_SRID_FLAG, _Z_FLAG, _M_FLAG = 0x20000000, 0x80000000, 0x40000000
+_ISO_MAX_SIMPLE = 3  # point, linestring, polygon: no nested header, so the top-level type word is the whole change
+
+
+def _ewkb_by_parsing(wkb: bytes, srid: int) -> bytes:
+    return shapely.to_wkb(set_srid(from_wkb(wkb), srid), include_srid=True)
+
+
+def ewkb_from_wkb(wkb: bytes, srid: int) -> bytes:
+    """EWKB of ``wkb`` (a native value's WKB, which carries no SRID) with ``srid``: the 0x20000000 flag is set in the type
+    word (read in the byte order of the first byte) and the 4-byte SRID follows it, so nothing is parsed. An SRID of 0 or
+    less means no SRID: the WKB is returned as it is.
+
+    Byte-equal to ``shapely.to_wkb(set_srid(from_wkb(wkb), srid), include_srid=True)``. A native WKB holds an ISO type word
+    for a Z geometry (1001 for a point): that is rewritten as the extended Z flag, which needs no more than the top-level
+    word for a point, line or polygon. A collection (its members carry their own headers), an M or ZM geometry, bytes with
+    the SRID flag already set, and bytes too short or with a bad byte-order byte take the parsing route instead.
+    """
+    wkb = bytes(wkb)
+    if not srid or srid < 0:
+        return wkb
+    if len(wkb) < 5 or wkb[0] > 1:
+        return _ewkb_by_parsing(wkb, srid)
+    order = "little" if wkb[0] else "big"
+    word = int.from_bytes(wkb[1:5], order)
+    if word & (_SRID_FLAG | _M_FLAG):
+        return _ewkb_by_parsing(wkb, srid)
+    low = word & 0x1FFFFFFF
+    if low >= 1000:  # ISO: thousands say the dimension (1 = Z)
+        if low // 1000 != 1 or low % 1000 > _ISO_MAX_SIMPLE:
+            return _ewkb_by_parsing(wkb, srid)
+        word = (low % 1000) | _Z_FLAG
+    return (
+        wkb[:1]
+        + (word | _SRID_FLAG).to_bytes(4, order)
+        + int(srid).to_bytes(4, order)
+        + wkb[5:]
+    )
+
+
 def geometry_value_as_ewkb(x: Any) -> Any:
     """A native GEOMETRY / GEOGRAPHY value (see :func:`native_value`) as EWKB bytes, its SRID kept; anything else is
-    returned as it is.
+    returned as it is. The EWKB is built by :func:`ewkb_from_wkb`, with no geometry parsed.
 
     Measured on Serverless env 6: a GEOMETRY column passed to a Python UDF arrives as a ``Geometry`` whose WKB carries no
     SRID and whose ``getSrid()`` is the SRID, the same as the Unity Catalog handlers receive it.
@@ -199,8 +261,7 @@ def geometry_value_as_ewkb(x: Any) -> Any:
     wkb, srid = native
     if wkb is None:
         return None
-    g = from_wkb(wkb)
-    return shapely.to_wkb(set_srid(g, srid) if srid else g, include_srid=True)
+    return ewkb_from_wkb(wkb, srid)
 
 
 def _parse_native(native: Tuple[Optional[bytes], int]) -> Optional[BaseGeometry]:
@@ -223,6 +284,7 @@ def parse_geom(x: Any) -> Optional[BaseGeometry]:
       :class:`NativeGeom`) -> ``from_wkb`` of its ``wkb`` with its SRID set (an SRID of 0 sets none).
     - shapely geometry -> passthrough.
     - ``None`` / empty string -> ``None``.
+    - any other value -> :class:`GeometryInputError`, which names the forms accepted and ends in a Fix.
     """
     if x is None:
         return None
@@ -232,9 +294,10 @@ def parse_geom(x: Any) -> Optional[BaseGeometry]:
         return from_wkb(bytes(x))  # handles WKB and EWKB
     if not isinstance(x, str):
         native = native_value(x)
-        if native is not None:
-            return _parse_native(native)
-    s = str(x).strip()
+        if native is None:
+            raise _unreadable(x)
+        return _parse_native(native)
+    s = x.strip()
     if not s:
         return None
     if s[:5].upper() == "SRID=":
@@ -281,6 +344,145 @@ def native_struct_values(arr) -> list:
     return [None if w is None else NativeGeom(w, s or 0) for w, s in zip(wkbs, srids)]
 
 
+def is_native_list_type(atype) -> bool:
+    """True for the Arrow type of an ``ARRAY<GEOMETRY>`` / ``ARRAY<GEOGRAPHY>`` column: a list of native structs."""
+    import pyarrow as pa
+
+    return (
+        pa.types.is_list(atype) or pa.types.is_large_list(atype)
+    ) and is_native_struct_type(atype.value_type)
+
+
+def native_list_values(arr) -> list:
+    """The rows of an array-of-native column as lists of :class:`NativeGeom` (None for a NULL array or element). The
+    elements of every array are read together from the flattened ``wkb`` and ``srid`` child arrays, then cut by the
+    array lengths: no geometry object is built per element."""
+    import pyarrow.compute as pc
+
+    flat = native_struct_values(
+        arr.flatten()
+    )  # the elements of the visible, non-NULL arrays, in order
+    out, pos = [], 0
+    for n in pc.list_value_length(arr).to_pylist():  # None for a NULL array
+        if n is None:
+            out.append(None)
+        else:
+            out.append(flat[pos : pos + n])
+            pos += n
+    return out
+
+
+def ewkb_array(wkb, srid):
+    """The EWKB of a binary array of native WKB, one SRID per row (an integer array; a NULL SRID is 0): the batch form of
+    :func:`ewkb_from_wkb`, byte-equal to it row by row. Returns a ``pyarrow`` binary array (NULL where ``wkb`` is NULL).
+
+    The type words of all rows are read and rewritten as numpy arrays over the array's buffers, and every row is copied
+    to its place in the output by one gather: no geometry is parsed and there is no Python loop over the rows. A row that
+    :func:`ewkb_from_wkb` sends to the parsing route (a collection or an M geometry in ISO form, bytes too short) is
+    built by that function, one by one, which is the rare case.
+    """
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if isinstance(wkb, pa.ChunkedArray):
+        wkb = wkb.combine_chunks()
+    if isinstance(srid, pa.ChunkedArray):
+        srid = srid.combine_chunks()
+    if not pa.types.is_binary(wkb.type):
+        wkb = wkb.cast(pa.binary())
+    n = len(wkb)
+    if n == 0:
+        return pa.array([], pa.binary())
+    valid = pc.is_valid(wkb).to_numpy(zero_copy_only=False)
+    ids = srid.fill_null(0).to_numpy(zero_copy_only=False).astype("int64")
+    bufs = wkb.buffers()
+    offs = np.frombuffer(bufs[1], dtype=np.int32)[
+        wkb.offset : wkb.offset + n + 1
+    ].astype("int64")
+    data = (
+        np.frombuffer(bufs[2], dtype=np.uint8)
+        if bufs[2] is not None
+        else np.zeros(0, np.uint8)
+    )
+    starts, lens = offs[:-1], offs[1:] - offs[:-1]
+    # the rows that get an SRID, and of those the ones a splice can serve
+    want = valid & (ids > 0)
+    head = want & (lens >= 5)
+    first = np.where(head, starts, 0)
+    bo = data[first] if len(data) else np.zeros(n, np.uint8)
+    b = [
+        data[first + k].astype("int64") if len(data) else np.zeros(n, "int64")
+        for k in range(1, 5)
+    ]
+    little = bo == 1
+    word = np.where(
+        little,
+        b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24,
+        b[3] | b[2] << 8 | b[1] << 16 | b[0] << 24,
+    )
+    low = word & 0x1FFFFFFF
+    iso = low >= 1000
+    simple_iso = iso & (low // 1000 == 1) & (low % 1000 <= _ISO_MAX_SIMPLE)
+    splice = (
+        head & (bo <= 1) & ((word & (_SRID_FLAG | _M_FLAG)) == 0) & (~iso | simple_iso)
+    )
+    new_word = np.where(iso, (low % 1000) | _Z_FLAG, word) | _SRID_FLAG
+    slow = np.flatnonzero(want & ~splice)  # parsed one by one
+    slow_bytes = {int(i): ewkb_from_wkb(wkb[int(i)].as_py(), int(ids[i])) for i in slow}
+    out_lens = np.where(splice, lens + 4, lens)
+    for i, v in slow_bytes.items():
+        out_lens[i] = len(v)
+    out_lens = np.where(valid, out_lens, 0)
+    out_offs = np.concatenate(([0], np.cumsum(out_lens)))
+    out = np.zeros(int(out_offs[-1]), np.uint8)
+
+    def gather(
+        dst, src, length
+    ):  # out[dst : dst+length] = data[src : src+length], for each row at once
+        total = int(length.sum())
+        if not total:
+            return
+        within = np.arange(total) - np.repeat(np.cumsum(length) - length, length)
+        out[np.repeat(dst, length) + within] = data[np.repeat(src, length) + within]
+
+    keep = np.flatnonzero(valid & ~splice)
+    keep = (
+        np.array([i for i in keep if int(i) not in slow_bytes], dtype="int64")
+        if slow_bytes
+        else keep
+    )
+    gather(out_offs[keep], starts[keep], lens[keep])  # no SRID to add: the row as it is
+    sp = np.flatnonzero(splice)
+    if len(sp):
+        o, order_little = out_offs[sp], little[sp]
+        out[o] = bo[sp]
+        for k in range(4):
+            shift_l, shift_b = 8 * k, 8 * (3 - k)
+            out[o + 1 + k] = (
+                np.where(order_little, new_word[sp] >> shift_l, new_word[sp] >> shift_b)
+                & 0xFF
+            )
+            out[o + 5 + k] = (
+                np.where(order_little, ids[sp] >> shift_l, ids[sp] >> shift_b) & 0xFF
+            )
+        gather(o + 9, starts[sp] + 5, lens[sp] - 5)
+    for i, v in slow_bytes.items():
+        out[out_offs[i] : out_offs[i + 1]] = np.frombuffer(v, dtype=np.uint8)
+    mask = pa.array(valid)
+    return pa.Array.from_buffers(
+        pa.binary(),
+        n,
+        [mask.buffers()[1], pa.py_buffer(out_offs.astype(np.int32)), pa.py_buffer(out)],
+    )
+
+
+def native_struct_ewkb(arr):
+    """The EWKB of every row of a native struct array (see :func:`ewkb_array`): the ``wkb`` and ``srid`` child arrays."""
+    wkb, srid = _native_children(arr)
+    return ewkb_array(wkb, srid)
+
+
 def parse_geom_array(arr):
     """The geometries of an Arrow array as a numpy object array of shapely geometries (None for a NULL row), the batch
     form of :func:`parse_geom`.
@@ -320,7 +522,7 @@ def geom_to_wkb(x: Any) -> Optional[bytes]:
     """
     if x is None:
         return None
-    if isinstance(x, (bytes, bytearray)):
+    if isinstance(x, (bytes, bytearray, memoryview)):
         return bytes(x)  # already WKB / EWKB
     if not isinstance(x, (str, BaseGeometry)) and native_value(x) is not None:
         return geometry_value_as_ewkb(x)

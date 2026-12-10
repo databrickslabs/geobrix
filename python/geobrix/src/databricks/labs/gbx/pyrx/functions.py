@@ -1064,9 +1064,12 @@ def _fromfile_cutline(geom, clip_crs):
         if cut is not None:
             resolve_source_crs(shapely.get_srid(cut), crs=clip_crs)
     except Exception as exc:  # noqa: BLE001 - the reason is the answer
+        reason = (
+            str(exc).split(" Fix:")[0].rstrip(".")
+        )  # the parser's own Fix is replaced by this one
         raise ValueError(
-            f"gbx_rst_fromfile: the geom cannot be used: {exc}. Fix: pass the polygon as WKB, EWKB, WKT or EWKT, and "
-            "clip_crs as EPSG:<code>, ESRI:<code>, WKT or an integer code."
+            f"gbx_rst_fromfile: the geom cannot be used: {reason}. Fix: pass the polygon as WKB, EWKB, WKT, EWKT or a "
+            "GEOMETRY / GEOGRAPHY value, and clip_crs as EPSG:<code>, ESRI:<code>, WKT or an integer code."
         ) from exc
     return cut
 

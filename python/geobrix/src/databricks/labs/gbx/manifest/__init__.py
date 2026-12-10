@@ -235,15 +235,21 @@ class Param:
     # The Python API takes this parameter as a Python str only and refuses a Column (SQL is unchanged): the source of
     # code that runs in the session, which a caller writes as a literal rather than reads from a column.
     str_only: bool = False
+    # The parameter holds geometries whose type the signature cannot tell: an ``ARRAY<BINARY>`` of WKB members, or the
+    # geometry field inside an array of structs. Set in the manifest row; a parameter typed BINARY and STRING, an array
+    # of those, or GEOMETRY is a geometry without it.
+    geometry: bool = False
 
     @property
     def is_geometry(self) -> bool:
         """True for a geometry input: a parameter that takes WKB / EWKB (BINARY) and WKT / EWKT (STRING) text, or an
-        array of them, or declares GEOMETRY. It is also where a native GEOMETRY / GEOGRAPHY value is accepted: such a
-        parameter registers without a declared input type."""
+        array of them, or declares GEOMETRY, or the manifest marks (``geometry``). It is also where a native GEOMETRY /
+        GEOGRAPHY value is accepted: such a parameter registers without a declared input type.
+        """
         kinds = {t.upper() for t in self.session}
         return (
-            {"BINARY", "STRING"} <= kinds
+            self.geometry
+            or {"BINARY", "STRING"} <= kinds
             or {"ARRAY<BINARY>", "ARRAY<STRING>"} <= kinds
             or "GEOMETRY" in kinds
             or "GEOMETRY" in self.uc.upper()
@@ -1085,6 +1091,7 @@ def parse(raw: Mapping) -> Manifest:
                 p.get("py", "col"),
                 tuple(p.get("choices", ())),
                 bool(p.get("str_only")),
+                bool(p.get("geometry")),
             )
             for p in r["params"]
         )

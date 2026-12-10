@@ -155,12 +155,15 @@ def _column_values(col):
 
     A native GEOMETRY / GEOGRAPHY column (the struct ``{srid, wkb}``) comes as ``NativeGeom`` values built from its two
     child arrays: nothing is parsed here, so a function that only passes the geometry on pays for no geometry object,
-    and one that needs it parses once (``_geom.parse_geom``).
+    and one that needs it parses once (``_geom.parse_geom``). An ``ARRAY`` of them comes as lists of ``NativeGeom`` the
+    same way, read from the flattened child arrays, so pyspark's converter builds no ``Geometry`` object per element.
     """
     from databricks.labs.gbx import _geom
 
     if _geom.is_native_struct_type(col.type):
         return _geom.native_struct_values(col)
+    if _geom.is_native_list_type(col.type):
+        return _geom.native_list_values(col)
     conv = _input_converter(col.type)
     vals = col.to_pylist()
     return vals if conv is None else [conv(v) for v in vals]

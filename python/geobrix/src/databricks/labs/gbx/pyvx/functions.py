@@ -82,12 +82,14 @@ def _coverageinvalidedges_udf(geom: pd.Series, gap_width: pd.Series = None) -> b
 # --- the array twins of the three aggregates: one scalar over a collected array -------------------------------------
 # gbx_st_asmvt_array, gbx_st_coverageisvalid_array and gbx_st_coverageinvalidedges_array take the group as one ARRAY
 # (collect_list), so a Unity Catalog query can call them; a session registers the same names with the same answers. The
-# members are WKB or EWKB, and the attributes of a feature are JSON text (a struct of any fields has no UC type).
+# members are WKB or EWKB bytes, WKT or EWKT text, or native GEOMETRY / GEOGRAPHY values (each is read by the shared
+# parser), and the attributes of a feature are JSON text (a struct of any fields has no UC type).
 def _array_coverage(geoms, gap_width, kernel: str, fn: str):
     """One coverage answer over an array: a wrong ``gap_width`` raises with a Fix, a member that is no polygon is NULL,
     as on Unity Catalog (the same ``forms._gap_width``)."""
     from shapely.errors import ShapelyError
 
+    from databricks.labs.gbx._geom import geom_to_wkb
     from databricks.labs.gbx.uc import forms
 
     from . import _coverage as _cov
@@ -95,8 +97,8 @@ def _array_coverage(geoms, gap_width, kernel: str, fn: str):
     if geoms is None:
         return None
     gw = forms._gap_width(fn, gap_width)
-    members = [bytes(g) for g in geoms if g is not None]
     try:
+        members = [geom_to_wkb(g) for g in geoms if g is not None]
         return getattr(_cov, kernel)(members, gw)
     except (MemoryError, RecursionError, ImportError):
         raise
@@ -123,6 +125,7 @@ def _coverageinvalidedges_array_udf(geoms, gap_width=None):
 
 @_session_udf(returns=BinaryType(), tiles=())
 def _asmvt_array_udf(features, layer_name, extent=None):
+    from databricks.labs.gbx._geom import geom_to_wkb
     from databricks.labs.gbx.uc import forms
 
     fn = "gbx_st_asmvt_array"
@@ -130,7 +133,7 @@ def _asmvt_array_udf(features, layer_name, extent=None):
         return None
     ext = forms._extent(fn, extent)
     feats = [
-        {"geometry": bytes(r["geom"]), "properties": forms._attrs(fn, r["attrs"])}
+        {"geometry": geom_to_wkb(r["geom"]), "properties": forms._attrs(fn, r["attrs"])}
         for r in features
         if r is not None and r["geom"] is not None
     ]

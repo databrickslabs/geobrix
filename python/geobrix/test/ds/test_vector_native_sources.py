@@ -218,7 +218,7 @@ def test_a_crs_with_no_authority_code_is_the_no_integer_srid_case():
     assert e.value.__cause__ is None
 
 
-# ---- the reader's NaN-Z test is the row reader, not a shapely parse -------------------------------------------------
+# ---- the reader tests a batch for NaN Z in one vectorised call over the Z rows --------------------------------------
 
 
 def _wkbs(*wkts):
@@ -230,37 +230,55 @@ def _wkbs(*wkts):
     )
 
 
-def test_the_reader_column_tests_nan_z_without_a_shapely_parse(monkeypatch):
+def _count_parses(monkeypatch):
+    """``shapely.from_wkb`` wrapped: the list gets the number of geometries of each call."""
     import shapely
 
+    sizes = []
+    real = shapely.from_wkb
+
+    def counting(data, *a, **k):
+        sizes.append(len(data))
+        return real(data, *a, **k)
+
+    monkeypatch.setattr(shapely, "from_wkb", counting)
+    return sizes
+
+
+def test_a_2d_read_batch_is_never_parsed_for_nan_z(monkeypatch):
     from databricks.labs.gbx import _native_out
 
-    calls = []
-    real = shapely.from_wkb
-    monkeypatch.setattr(
-        shapely, "from_wkb", lambda *a, **k: calls.append(1) or real(*a, **k)
+    sizes = _count_parses(monkeypatch)
+    col = _native_out.reader_column(
+        _wkbs("POINT (1 2)", "POLYGON ((0 0, 1 0, 1 1, 0 0))", "LINESTRING (0 0, 1 1)"),
+        4326,
     )
-    ok = _wkbs("POINT Z (1 2 3)", "LINESTRING Z (0 0 1, 1 1 2)", "POINT (1 2)")
-    col = _native_out.reader_column(ok, 4326)
-    assert len(col) == 3 and not calls
-    bad = _wkbs("POINT Z (1 2 3)", "LINESTRING Z (0 0 1, 1 1 NaN)")
+    assert len(col) == 3 and sizes == []
+
+
+def test_the_z_rows_of_a_read_batch_are_parsed_in_one_vectorised_call(monkeypatch):
+    from databricks.labs.gbx import _native_out
+
+    sizes = _count_parses(monkeypatch)
+    mixed = _wkbs(
+        "POINT (1 2)",
+        "POINT Z (1 2 3)",
+        "POLYGON ((0 0, 1 0, 1 1, 0 0))",
+        "LINESTRING Z (0 0 1, 1 1 2)",
+        "POLYGON Z ((0 0 1, 1 0 1, 1 1 1, 0 0 1))",
+    )
+    assert len(_native_out.reader_column(mixed, 4326)) == 5
+    assert sizes == [3]  # one call, the three Z rows only
+
+
+def test_a_read_batch_with_a_nan_z_is_refused_with_the_readers_fix(monkeypatch):
+    from databricks.labs.gbx import _native_out
+
+    sizes = _count_parses(monkeypatch)
+    bad = _wkbs("POINT (1 2)", "POINT Z (1 2 3)", "LINESTRING Z (0 0 1, 1 1 NaN)")
     with pytest.raises(
         _native_out.NativeOutputError,
         match=r"NaN.*Fix: read with \.option\(\"geometry\", \"wkb\"\)",
     ):
         _native_out.reader_column(bad, 4326)
-    assert not calls
-
-
-def test_the_row_reader_agrees_with_the_batch_test():
-    from databricks.labs.gbx import _native_out
-
-    for wkts, want in (
-        (("POINT (1 2)", "POLYGON ((0 0, 1 0, 1 1, 0 0))"), False),
-        (("POLYGON Z ((0 0 1, 1 0 1, 1 1 1, 0 0 1))",), False),
-        (("POLYGON Z ((0 0 1, 1 0 NaN, 1 1 1, 0 0 1))",), True),
-        (("MULTIPOINT Z ((15 51 5), (16 52 NaN))",), True),
-        (("POINT (1 2)", "LINESTRING Z (0 0 1, 1 1 NaN)"), True),
-    ):
-        arr = _wkbs(*wkts)
-        assert _native_out._row_nan_z(arr) is want is _native_out.has_nan_z(arr)
+    assert sizes == [2]

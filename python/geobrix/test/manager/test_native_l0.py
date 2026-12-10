@@ -59,7 +59,7 @@ def test_each_function_has_a_sql_kernel_and_no_uc_sql_body(name):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_no_native_kernel_is_a_default_level(name):
-    """L0 goes into PREFERENCE only after the A/B measurement (the A/B measurement): until then no order names it."""
+    """L0 goes into PREFERENCE only after the A/B measurement: until then no order names it."""
     fn = MAN.functions[name]
     assert "L0" not in levels.PREFERENCE.get(name, ())
     assert "L0" not in levels.order(fn)

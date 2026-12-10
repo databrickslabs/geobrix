@@ -85,8 +85,9 @@ def _coverageinvalidedges_udf(geom: pd.Series, gap_width: pd.Series = None) -> b
 # members are WKB or EWKB bytes, WKT or EWKT text, or native GEOMETRY / GEOGRAPHY values (each is read by the shared
 # parser), and the attributes of a feature are JSON text (a struct of any fields has no UC type).
 def _array_coverage(geoms, gap_width, kernel: str, fn: str):
-    """One coverage answer over an array: a wrong ``gap_width`` raises with a Fix, a member that is no polygon is NULL,
-    as on Unity Catalog (the same ``forms._gap_width``)."""
+    """One coverage answer over an array: a wrong ``gap_width`` raises with a Fix, a member that is no geometry at
+    all (an int, say) raises, and a member that is unreadable WKB or no polygon is NULL, as on Unity Catalog (the same
+    ``forms._gap_width``)."""
     from shapely.errors import ShapelyError
 
     from databricks.labs.gbx._geom import geom_to_wkb
@@ -97,8 +98,9 @@ def _array_coverage(geoms, gap_width, kernel: str, fn: str):
     if geoms is None:
         return None
     gw = forms._gap_width(fn, gap_width)
+    # a member that is no geometry at all raises (GeometryInputError is a ValueError, so parse it outside the ``try``)
+    members = [geom_to_wkb(g) for g in geoms if g is not None]
     try:
-        members = [geom_to_wkb(g) for g in geoms if g is not None]
         return getattr(_cov, kernel)(members, gw)
     except (MemoryError, RecursionError, ImportError):
         raise

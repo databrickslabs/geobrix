@@ -438,12 +438,23 @@ def test_a_failed_register_leaves_the_session_in_its_mode_and_registrations(
         return real(spark, caps, fn, choice, forced)
 
     monkeypatch.setattr(manager, "_install_one", flaky)
+    first_time = (
+        "gbx_st_explainvalidity"  # registered for the first time by the call that fails
+    )
+    assert first_time not in before
+    stub.sql_text.clear()
     with pytest.raises(RuntimeError, match="injected failure"):
-        manager.register(stub, only=["gbx_st_makevalid"], geometry="native")
+        manager.register(stub, only=["gbx_st_makevalid", first_time], geometry="native")
 
     # the mode is the one the session had, and the registration state is untouched
     assert _api.geometry_mode(stub) == "wkb"
     assert dict(_api.chosen(stub)) == before
+    # the name the failed call registered for the first time is dropped; the names the session had are not
+    assert (first_time, "native", "L3") in [
+        (n, m, lvl) for n, m, lvl in seen if n == first_time
+    ]
+    drops = [t for t in stub.sql_text if t.startswith("DROP TEMPORARY FUNCTION")]
+    assert drops == [f"DROP TEMPORARY FUNCTION IF EXISTS {first_time}"]
     # the names the failed call touched were registered again in wkb mode, at the level each had, the JVM one included
     tail = [t for t in seen if t[1] == "wkb"]
     assert ("gbx_bng_polyfill", "wkb", "L1") in tail
@@ -451,7 +462,7 @@ def test_a_failed_register_leaves_the_session_in_its_mode_and_registrations(
         "gbx_bng_polyfill",
         "gbx_st_makevalid",
         "gbx_st_crs",
-    }
+    }  # and the first-time name is not installed again
     assert stub.installed_l1[-1] == "gbx_bng_polyfill"
 
     # a retry that works moves the session to native, and its mode is what the session says

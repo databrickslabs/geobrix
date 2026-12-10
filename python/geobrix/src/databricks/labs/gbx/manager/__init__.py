@@ -224,10 +224,18 @@ def register(
 def _restore_mode(spark, man, names, before) -> None:
     """A ``register`` that failed after it changed the session's geometry mode: the mode it had comes back, and each name
     it had registered, among the ones this call touched, is registered again in that mode, at the level it had. A name
-    that cannot be restored is left as it is (the failure the caller sees is the first one).
+    the call registered for the first time is dropped, so the session ends as it was. A name that cannot be restored or
+    dropped is left as it is (the failure the caller sees is the first one).
     """
     mode, chosen = before
     _api.set_geometry_mode(spark, mode)
+    for n in names:
+        if n in chosen or n not in man.functions:
+            continue
+        try:
+            spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {man.functions[n].sql_name}")
+        except Exception:  # noqa: BLE001 - the original failure is the one to raise
+            continue
     try:
         caps = capabilities.detect(spark, True)
     except Exception:  # noqa: BLE001 - the original failure is the one to raise

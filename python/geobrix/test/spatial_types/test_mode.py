@@ -546,11 +546,23 @@ def test_a_failed_register_leaves_a_real_session_in_its_mode(native_spark, monke
             raise RuntimeError("injected failure")
         return real(spark_, caps, fn, choice, forced)
 
+    first_time = (
+        "gbx_st_explainvalidity"  # registered for the first time by the call that fails
+    )
+    probe = f"SELECT {first_time}(X'{_ewkb(BOWTIE).hex()}') AS r"
+    with pytest.raises(Exception, match="(?i)UNRESOLVED_ROUTINE|cannot be resolved"):
+        session.sql(probe).collect()
     monkeypatch.setattr(manager, "_install_one", flaky)
     with pytest.raises(RuntimeError, match="injected failure"):
-        manager.register(session, only=["gbx_st_makevalid"], geometry="native")
+        manager.register(
+            session, only=["gbx_st_makevalid", first_time], geometry="native"
+        )
     assert _api.geometry_mode(session) == "wkb"
     assert dict(_api.chosen(session)) == before
+    # the name the failed call registered for the first time is gone, as it was before the call
+    assert (first_time, "native") in log
+    with pytest.raises(Exception, match="(?i)UNRESOLVED_ROUTINE|cannot be resolved"):
+        session.sql(probe).collect()
     assert ("gbx_st_makevalid", "wkb") in log[-2:] and ("gbx_st_crs", "wkb") in log[-2:]
     # and the session still answers, for a native value and for EWKB
     got = _crs_and_valid(session)

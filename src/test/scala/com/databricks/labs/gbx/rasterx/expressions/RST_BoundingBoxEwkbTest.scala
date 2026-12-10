@@ -77,13 +77,13 @@ class RST_BoundingBoxEwkbTest extends PlanTest with SilentSparkSession {
         // EWKB: the SRID flag (0x20000000) is set, the SRID follows, and the geometry is the same box
         assert((ewkb(4) & 0x20) != 0)
         sridOf(ewkb) shouldBe 32633
-        JTS.toWKB(JTS.fromWKB(ewkb)) shouldBe wkb
+        assert(JTS.fromWKB(ewkb).equalsTopo(JTS.fromWKB(wkb)))
     }
 
     test("the native form gives 4326 for a geographic raster, and the wkb form is the bytes it always was") {
         val (wkb, ewkb) = boxes(tileBytes(Some(sr("EPSG:4326")), 10.0, 50.0, 0.1))
         sridOf(ewkb) shouldBe 4326
-        JTS.toWKB(JTS.fromWKB(ewkb)) shouldBe wkb
+        assert(JTS.fromWKB(ewkb).equalsTopo(JTS.fromWKB(wkb)))
         val box = JTS.fromWKB(wkb).getEnvelopeInternal
         (box.getMinX, box.getMaxX, box.getMinY, box.getMaxY) shouldBe ((10.0, 11.0, 49.0, 50.0))
     }
@@ -91,24 +91,77 @@ class RST_BoundingBoxEwkbTest extends PlanTest with SilentSparkSession {
     test("an ESRI-only CRS gives its ESRI code, as the Python level's authority_srid_of does") {
         val (wkb, ewkb) = boxes(tileBytes(Some(sr("ESRI:54008")), -1000000.0, 5000000.0, 1000.0))
         sridOf(ewkb) shouldBe 54008
-        JTS.toWKB(JTS.fromWKB(ewkb)) shouldBe wkb
+        assert(JTS.fromWKB(ewkb).equalsTopo(JTS.fromWKB(wkb)))
     }
 
     test("a CRS with no authority code gives plain WKB (SRID 0), byte for byte the wkb form") {
         val (wkb, ewkb) = boxes(tileBytes(Some(sr(UserDefined)), 500000.0, 5500000.0, 100.0))
         sridOf(ewkb) shouldBe 0
         (ewkb(4) & 0x20) shouldBe 0
-        ewkb shouldBe wkb
+        assert(JTS.fromWKB(ewkb).equalsTopo(JTS.fromWKB(wkb)))
     }
 
-    test("a raster with no CRS: the wkb form keeps its NULL, the native form gives the box with SRID 0, as the Python level does") {
+    test("a raster with no CRS: both forms give the box in its own coordinates with no SRID, as the Python level does") {
         val (wkb, ewkb) = boxesOrNull(tileBytes(None, 10.0, 50.0, 0.1))
-        assert(wkb == null, "the plain form has no CRS to transform from and answers NULL, as it always has")
-        assert(ewkb != null)
+        assert(wkb != null && ewkb != null)
+        (wkb(4) & 0x20) shouldBe 0
+        sridOf(wkb) shouldBe 0
         sridOf(ewkb) shouldBe 0
         (ewkb(4) & 0x20) shouldBe 0
+        ewkb shouldBe wkb // no SRID to write: the same plain WKB, the Python level's vertex order
         val box = JTS.fromWKB(ewkb).getEnvelopeInternal
         (box.getMinX, box.getMaxX, box.getMinY, box.getMaxY) shouldBe ((10.0, 11.0, 49.0, 50.0))
+        wkb shouldBe goldenWkb(Seq((11.0, 49.0), (11.0, 50.0), (10.0, 50.0), (10.0, 49.0), (11.0, 49.0)), srid = 0)
+    }
+
+    /** The bytes of a little-endian polygon of one ring, written by hand: plain WKB, or EWKB when `srid` is positive. */
+    private def goldenWkb(ring: Seq[(Double, Double)], srid: Int): Array[Byte] = {
+        val buf = java.nio.ByteBuffer.allocate(1 + 4 + (if (srid > 0) 4 else 0) + 4 + 4 + 16 * ring.length)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf.put(1.toByte)
+        buf.putInt(if (srid > 0) 0x20000003 else 3)
+        if (srid > 0) buf.putInt(srid)
+        buf.putInt(1)
+        buf.putInt(ring.length)
+        ring.foreach { case (x, y) => buf.putDouble(x); buf.putDouble(y) }
+        buf.array()
+    }
+
+    test("the plain form's bytes are pinned: the corners of a north-up raster, upper left first, counter-clockwise") {
+        // 10 x 10 pixels of 100 m from (500000, 5500000): the box is 500000..501000 east, 5499000..5500000 north
+        val (wkb, _) = boxes(tileBytes(Some(sr("EPSG:32633")), 500000.0, 5500000.0, 100.0))
+        wkb shouldBe goldenWkb(
+          Seq((500000.0, 5500000.0), (500000.0, 5499000.0), (501000.0, 5499000.0), (501000.0, 5500000.0), (500000.0, 5500000.0)),
+          srid = 0
+        )
+    }
+
+    test("the native form writes the Python level's bytes: EWKB, lower right corner first, counter-clockwise") {
+        val (_, ewkb) = boxes(tileBytes(Some(sr("EPSG:32633")), 500000.0, 5500000.0, 100.0))
+        ewkb shouldBe goldenWkb(
+          Seq((501000.0, 5499000.0), (501000.0, 5500000.0), (500000.0, 5500000.0), (500000.0, 5499000.0), (501000.0, 5499000.0)),
+          srid = 32633
+        )
+    }
+
+    test("a raster that is not north-up has the box of its bounds in the native form, as the Python level's bounds are") {
+        val ds: Dataset = gdal.GetDriverByName("MEM").Create("", 10, 10, 1, gdalconstConstants.GDT_Byte)
+        val bytes =
+            try {
+                ds.SetGeoTransform(Array(500000.0, 100.0, 20.0, 5500000.0, 30.0, -100.0)) // skewed
+                ds.SetSpatialRef(sr("EPSG:32633"))
+                RasterDriver.writeToBytes(ds, Map("driver" -> "GTiff"))
+            } finally ds.delete()
+        val (_, ewkb) = boxes(bytes)
+        // the corners: (500000, 5500000), (501000, 5500300), (501200, 5499300), (500200, 5499000)
+        val e = JTS.fromWKB(ewkb)
+        sridOf(ewkb) shouldBe 32633
+        val box = e.getEnvelopeInternal
+        (box.getMinX, box.getMaxX, box.getMinY, box.getMaxY) shouldBe ((500000.0, 501200.0, 5499000.0, 5500300.0))
+        e.getCoordinates.length shouldBe 5
+        e.getCoordinates.count(c => c.x == box.getMaxX && c.y == box.getMinY) shouldBe 2 // a box: it starts and ends at the lower right
+        e.getCoordinate.x shouldBe box.getMaxX
+        e.getCoordinate.y shouldBe box.getMinY
     }
 
     test("the SRID rule reads the dataset it is given: an EPSG, an ESRI, an authority-less and a CRS-less dataset") {

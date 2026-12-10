@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping, Optional, Tuple
+from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
 SCHEMA_VERSION = 2
 
@@ -30,7 +30,9 @@ SCHEMA_VERSION = 2
 # and arity, a different expression (a `gbx_rst_boundingbox` that writes EWKB with the raster's SRID, where `companion` writes plain
 # WKB). The flag lives in the expression, so one cluster serves a wkb and a native session at once. It is installed only where a
 # native session forces the JVM level; the default level of a native session is the Python one.
-# `native_serves` (L1) is the SQL condition (helpers of the row's L0 `sql_helpers`, called as `{q}gbx__<x>(...)`) under which the native
+# `native_serves` (L1) is the SQL condition (helpers of the row's L0 `sql_helpers` or its L1 `native_helpers` (the same shape), called as
+# `{q}gbx__<x>(...)`; the loader refuses an undeclared helper, a name that is no parameter, unbalanced brackets and a fragment that is no
+# boolean expression) under which the native
 # JVM form answers; every other row goes to the row's Python level, which keeps the answers of the two levels the same (the CRS rule of
 # `gbx_st_transformcrs`: the JVM writes plain WKB for a target with no integer authority code, where the Python level refuses it).
 # `engine` marks a light (L3) level that runs the row's `gdal` block on the GDAL spec engine where that engine can
@@ -42,6 +44,7 @@ LEVEL_KEYS = {
             "companion",
             "native_companion",
             "native_serves",
+            "native_helpers",
             "needs_gdal",
             "session_returns",
             "dispatch",
@@ -878,6 +881,87 @@ def _check_sql_param_case(name: str, params, levels: Mapping) -> None:
             )
 
 
+_BOOLEAN_WORDS = frozenset(
+    {
+        "AND",
+        "OR",
+        "NOT",
+        "IS",
+        "NULL",
+        "TRUE",
+        "FALSE",
+        "IN",
+        "LIKE",
+        "RLIKE",
+        "BETWEEN",
+    }
+)
+_BOOLEAN_TOP = re.compile(
+    r"(?:\bIS\b|\bAND\b|\bOR\b|\bNOT\b|\bLIKE\b|\bRLIKE\b|\bIN\b|\bBETWEEN\b|<=|>=|<>|!=|=|<|>)",
+    re.IGNORECASE,
+)
+
+
+def native_serves_problems(name: str, params, levels: Mapping) -> List[str]:
+    """What is wrong with the native JVM form's L1 keys of one row (empty when nothing is): ``native_helpers`` are helper
+    declarations like ``sql_helpers``; ``native_serves`` is a boolean SQL fragment that calls only the helpers the row declares
+    (its L0 ``sql_helpers`` and its ``native_helpers``), names only its parameters, has balanced brackets, and inlines.
+    """
+    from databricks.labs.gbx.uc import sqlbody
+
+    l1 = levels.get("L1", {})
+    cond = l1.get("native_serves")
+    extra = l1.get("native_helpers", ())
+    out: List[str] = []
+    if extra and cond is None:
+        return [f"{name} L1: native_helpers without native_serves"]
+    if cond is None:
+        return out
+    if not (isinstance(cond, str) and cond.strip()):
+        return [f"{name} L1: native_serves must be non-empty text"]
+    try:
+        _check_sql_helpers(name, "L1.native_helpers", extra)
+    except ValueError as exc:
+        return [str(exc)]
+    declared = {h["name"]: h for h in levels.get("L0", {}).get("sql_helpers", ())}
+    for h in extra:
+        if h["name"] in declared and declared[h["name"]]["sql"] != h["sql"]:
+            out.append(
+                f"{name} L1: native_helpers {h['name']} differs from the L0 helper of that name"
+            )
+        declared[h["name"]] = h
+    code = "".join(piece for is_code, piece in sqlbody._segments(cond) if is_code)
+    depth, top = 0, []
+    for ch in code:
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0:
+            break
+        top.append(ch if depth == 0 else " ")
+    if depth != 0:
+        out.append(f"{name} L1: native_serves has unbalanced brackets: {cond!r}")
+    elif not _BOOLEAN_TOP.search("".join(top)):
+        out.append(
+            f"{name} L1: native_serves is not a boolean expression (no comparison or boolean operator): {cond!r}"
+        )
+    allowed = {p.name for p in params}
+    for word in re.findall(
+        r"(?<![\w.$}])([A-Za-z_]\w*)(?![\w(])", code.replace(sqlbody.Q, " ")
+    ):
+        if (
+            word not in allowed
+            and word.upper() not in _BOOLEAN_WORDS
+            and not word.isdigit()
+        ):
+            out.append(
+                f"{name} L1: native_serves names {word!r}, which is no parameter of the row"
+            )
+    try:
+        sqlbody.inlined(cond, list(declared.values()))
+    except ValueError as exc:
+        out.append(f"{name} L1: native_serves does not inline: {exc}")
+    return out
+
+
 def _check_l0_modes_and_l3(
     name: str, levels: Mapping, l0: Mapping, l4: Mapping
 ) -> None:
@@ -1193,6 +1277,9 @@ def parse(raw: Mapping) -> Manifest:
             [p["name"] for p in raw.get("uc_private", [])],
         )
         _check_sql_param_case(r["sql_name"], params, levels_raw)
+        native_bad = native_serves_problems(r["sql_name"], params, levels_raw)
+        if native_bad:
+            raise ValueError("; ".join(native_bad))
         if levels_raw.get("L4", {}).get("sql") == SQL_FROM_L0:
             _check_shared_l0_signature(
                 r["sql_name"],

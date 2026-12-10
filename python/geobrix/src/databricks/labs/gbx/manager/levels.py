@@ -323,13 +323,22 @@ def _jvm_unavailable(fn, level: str, spec, caps: Capabilities) -> Optional[str]:
 # Why the JVM level is not chosen in native mode for a function with a geometry input. A native JVM form exists: a SQL wrapper
 # that takes a GEOMETRY, hands the JVM function `st_asewkb(<geometry>)` and wraps a geometry result. It is used only when asked for
 # (a forced level, the `native-l1` bench form), never by default, until a measurement says it beats the Python level.
+FORCE_CALL = (
+    "register_family(spark, ('gbx_',), only=[name], level='L1', geometry='native')"
+)
 NATIVE_JVM_REASON = (
-    "a native session runs this function on the JVM only when asked to, and then it takes a GEOMETRY alone "
+    "a native session runs this function on the JVM only when asked to ("
+    + FORCE_CALL
+    + "), and then it takes a GEOMETRY alone "
     "(wrap WKB with st_geomfromwkb and WKT with st_geomfromtext); the Python level takes every geometry form"
 )
 # Why the JVM level is not chosen in native mode for a scalar whose geometry result takes its SRID from an input the JVM does not
 # put in the bytes (a raster's CRS, a grid or a legacy geometry's `srid` field): a native JVM form sets it, and is used only when asked for.
-NATIVE_JVM_SRID_REASON = "a native session runs this function on the JVM only when asked to; the Python level gives the SRID of its input"
+NATIVE_JVM_SRID_REASON = (
+    "a native session runs this function on the JVM only when asked to ("
+    + FORCE_CALL
+    + "); the Python level gives the SRID of its input"
+)
 # Why a native session has no JVM form of an aggregate or a table function that takes or returns a geometry: the form is a SQL
 # function, which cannot wrap either.
 NATIVE_JVM_OUT_REASON = (
@@ -439,7 +448,7 @@ def l0_mode_skip(fn, geometry: str) -> Optional[str]:
 def native_jvm_forced_note(fn) -> str:
     """The line the manager says when a native session runs ``fn`` on the JVM because it was asked to: what the function takes now."""
     return (
-        f"geobrix: {fn.sql_name} runs on the JVM level in this native session and takes a GEOMETRY alone "
+        f"geobrix: {fn.sql_name} runs on the JVM level in this native session (asked for with level='L1') and takes a GEOMETRY alone "
         "(wrap WKB with st_geomfromwkb and WKT with st_geomfromtext)"
     )
 

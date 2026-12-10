@@ -44,14 +44,15 @@ object BoundingBox {
         }
     }
 
-    /** Returns the bounding box of the full raster in its own coordinates (polygon, CCW), for a raster that has no CRS to
-      * transform from or to. The SRID is left at 0. */
+    /** Returns the corners of the full raster in its own coordinates (polygon, CCW), by the whole geotransform (rotation and skew
+      * included), with no CRS transform: for a raster that has no CRS, and for the box of the native form, whose CRS is the raster's
+      * own. The SRID is left at 0. */
     def bboxNoCrs(ds: Dataset): Geometry = {
         val gt = ds.GetGeoTransform
-        val (x0, y0, x1, y1) = (0, 0, ds.GetRasterXSize, ds.GetRasterYSize)
-        def pt(x: Int, y: Int): Array[Double] = Array(gt(0) + x * gt(1), gt(3) + y * gt(5))
-        val p1 = pt(x0, y0)
-        ccwPolygon(Array(p1, pt(x1, y0), pt(x1, y1), pt(x0, y1), p1))
+        val (w, h) = (ds.GetRasterXSize, ds.GetRasterYSize)
+        def pt(x: Int, y: Int): Array[Double] = Array(gt(0) + x * gt(1) + y * gt(2), gt(3) + x * gt(4) + y * gt(5))
+        val p1 = pt(0, 0)
+        ccwPolygon(Array(p1, pt(w, 0), pt(w, h), pt(0, h), p1))
     }
 
     /** A closed ring of corner points as a polygon, counter-clockwise. */

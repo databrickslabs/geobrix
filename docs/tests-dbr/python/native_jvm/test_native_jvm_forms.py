@@ -25,7 +25,10 @@ The JVM form must give the same answer as the Python level, so there is no known
   pins the contract, which the manager's message states.
 - A resolution as `3`, `'3'`, `'1km'` or `'100m'`: the wrapper types it STRING (an INT argument arrives as its digits) and the JVM
   function reads index digits and size names as the Python level does.
-- A raster with no CRS: the native companion returns the box in the raster's own coordinates with SRID 0, as the Python level does.
+- A raster with no CRS: both JVM companions return the box in the raster's own coordinates with no SRID, as the Python level does.
+- A geometry with Z or M: the form answers as the Python level does; the rows where the JVM would differ (the chips of a tessellation,
+  the CRS transform) are the Python level's (`native_serves`).
+- The vertices of a box start where the Python level starts them, so the EWKB bytes are equal, not just the polygons.
 
 Skipped where the JAR is not on the session or a built-in is missing.
 """
@@ -64,7 +67,8 @@ def _need(spark, *built_ins):
 
 
 def _force(spark, name, level):
-    manager.register(spark, only=[name], geometry="native", _levels={name: (level, "-")})
+    """The public way to ask for a level: `register_family(level=...)` in a native session."""
+    manager.register_family(spark, ("gbx_",), only=[name], level=level, geometry="native")
 
 
 def _geom(g, srid=BNG):
@@ -306,6 +310,95 @@ def test_transformcrs_to_an_esri_or_unserved_code_is_what_python_gives(spark, ta
     assert jvm == py or (not isinstance(jvm, str) and jvm[0] == py[0] and _same(jvm, py, SAME_DATUM_M)), (target, jvm, py)
 
 
+# ------------------------------------------------------------------------------------------------------ Z and M
+
+
+def _iso(kind, cls, coords):
+    """A little-endian ISO WKB polygon (kind 3, `coords` a list of rings) or point (kind 1) of class 0, 1000 (Z), 2000 (M), 3000 (ZM)."""
+    import struct
+
+    dims = {0: 2, 1000: 3, 2000: 3, 3000: 4}[cls]
+    out = struct.pack("<BI", 1, kind + cls)
+    if kind == 1:
+        return out + struct.pack(f"<{dims}d", *coords)
+    out += struct.pack("<I", len(coords))
+    for ring in coords:
+        out += struct.pack("<I", len(ring))
+        for pt in ring:
+            out += struct.pack(f"<{dims}d", *pt)
+    return out
+
+
+def _ring(cls):
+    extra = {0: (), 1000: (5.0,), 2000: (5.0,), 3000: (5.0, 1.0)}[cls]
+    return [
+        (x, y) + extra
+        for x, y in ((530000.0, 180000.0), (532500.0, 180000.0), (532500.0, 181500.0), (530000.0, 181500.0), (530000.0, 180000.0))
+    ]
+
+
+def _native(spark, kind, cls):
+    """A native GEOMETRY value of that dimension, or a skip where the runtime's GEOMETRY cannot hold it."""
+    coords = [_ring(cls)] if kind == 3 else (530500.0, 180500.0) + {0: (), 1000: (9.0,), 2000: (9.0,), 3000: (9.0, 1.0)}[cls]
+    expr = f"st_setsrid(st_geomfromwkb(X'{_iso(kind, cls, coords).hex()}'), {BNG})"
+    try:
+        spark.sql(f"SELECT {expr}").collect()
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"this runtime's GEOMETRY cannot be made from a class {cls} WKB: {str(exc)[:120]}")
+    return expr
+
+
+@pytest.mark.parametrize("cls", [1000, 2000, 3000], ids=["z", "m", "zm"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        "array_sort(gbx_bng_polyfill({g}, 3))",
+        "array_sort(gbx_bng_geomkring({g}, 3, 1))",
+        "array_sort(gbx_bng_geomkloop({g}, 3, 1))",
+        "gbx_bng_pointascell({p}, 3)",
+        "array_sort(transform(gbx_bng_tessellate({g}, 3, true), c -> struct(c.cellid, c.core, st_asewkb(c.chip))))",
+        "array_sort(gbx_custom_polyfill({g}, " + GRID + ", 0))",
+        "array_sort(gbx_custom_geomkring({g}, " + GRID + ", 0, 1))",
+        "gbx_custom_pointascell({p}, " + GRID + ", 0)",
+    ],
+)
+def test_a_geometry_with_z_or_m_gives_the_python_levels_answer(spark, call, cls):
+    name = "gbx_" + call.split("gbx_")[1].split("(")[0]
+    sql = "SELECT " + call.format(g=_native(spark, 3, cls), p=_native(spark, 1, cls))
+    jvm, py = _both(spark, name, sql)
+    assert jvm == py or (not isinstance(jvm, str) and not isinstance(py, str) and _same(jvm, py)), (name, cls, jvm, py)
+
+
+@pytest.mark.parametrize("cls", [1000, 2000, 3000], ids=["z", "m", "zm"])
+def test_transformcrs_of_a_geometry_with_z_or_m_is_the_python_levels(spark, cls):
+    """The form serves 2D geometries only (the kernel's own dimension test): a Z or M geometry is the Python level's, which keeps or
+    refuses Z and drops M as it does alone."""
+    sql = f"SELECT gbx_st_transformcrs({_native(spark, 3, cls)}, 'EPSG:3857', 'EPSG:27700')"
+    jvm, py = _both(spark, "gbx_st_transformcrs", sql)
+    assert jvm == py or (not isinstance(jvm, str) and not isinstance(py, str) and _same(jvm, py, SAME_DATUM_M)), (cls, jvm, py)
+
+
+def test_transformcrs_of_a_source_srid_that_is_esri_only_is_the_python_levels(spark):
+    """The embedded SRID reaches the JVM in the EWKB header; the JVM reads it as the Python level does (EPSG where EPSG has the code,
+    else ESRI). 54008 and 102100 are ESRI-only codes."""
+    for source in (54008, 102100):
+        sql = f"SELECT gbx_st_transformcrs({_geom(shapely.Point(1000000.0, 2000000.0), source)}, 'EPSG:3857')"
+        jvm, py = _both(spark, "gbx_st_transformcrs", sql)
+        assert jvm == py or (not isinstance(jvm, str) and not isinstance(py, str) and _same(jvm, py, SAME_DATUM_M)), (source, jvm, py)
+
+
+@pytest.mark.parametrize("cls", [0, 1000])
+def test_legacyaswkb_keeps_z_as_the_python_level_does(spark, cls):
+    pts = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]
+    if cls:
+        pts = [(x, y, 5.0 + (i % 4)) for i, (x, y) in enumerate(pts)]
+    ring = "array(" + ", ".join("array(" + ", ".join(f"{v}D" for v in p) + ")" for p in pts) + ")"
+    struct = f"named_struct('typeId', 5, 'srid', 27700, 'boundaries', array({ring}), 'holes', array(array()))"
+    jvm, py = _both(spark, "gbx_st_legacyaswkb", f"SELECT st_asewkb(gbx_st_legacyaswkb({struct}))")
+    _ok(jvm, py)
+    assert bytes(jvm) == bytes(py)
+
+
 # ------------------------------------------------------------------------------------------------------- the contract
 
 
@@ -392,3 +485,15 @@ def test_boundingbox_in_a_wkb_session_is_the_bytes_it_always_was(spark):
         assert geom.geom_type == "Polygon" and bytes(wkb)[4] & 0x20 == 0, "plain WKB: no SRID flag"
     finally:
         manager.register(spark, only=["gbx_rst_boundingbox"], geometry="native")
+
+
+@pytest.mark.parametrize("crs,west,north,step,srid", BOX_CASES, ids=[c[0] for c in BOX_CASES])
+def test_boundingbox_ewkb_bytes_are_the_python_levels(spark, crs, west, north, step, srid):
+    """The vertices start where the Python level starts them (the lower right corner, counter-clockwise), so the EWKB is the same bytes."""
+    data = _tile_bytes(crs, west, north, step)
+    sql = f"SELECT st_asewkb(gbx_rst_boundingbox(gbx_rst_fromcontent(X'{data.hex()}', 'GTiff')))"
+    manager.register(spark, only=["gbx_rst_fromcontent"], geometry="native")
+    jvm, py = _both(spark, "gbx_rst_boundingbox", sql)
+    _ok(jvm, py)
+    assert bytes(jvm) == bytes(py), (crs, bytes(jvm).hex(), bytes(py).hex())
+

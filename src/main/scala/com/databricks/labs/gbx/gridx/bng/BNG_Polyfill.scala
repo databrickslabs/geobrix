@@ -70,7 +70,7 @@ object BNG_Polyfill extends WithExpressionInfo {
     }
 
     def execute(geom: Geometry, resolution: String): Iterator[String] = {
-        val res = BNG.resolutionMap(resolution)
+        val res = Coerce.bngResolution(resolution, digitStrings = true) // a size name, or the digits of an index
         BNG.polyfillIter(geom, res)
             .map(BNG.format)
     }

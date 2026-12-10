@@ -151,8 +151,9 @@ def _native_route(spark, fn, spec):
         return "", ""
     from databricks.labs.gbx.uc import sqlbody
 
-    helpers = fn.levels.get("L0", {}).get("sql_helpers", ())
-    return sqlbody.inlined(cond, helpers), _install_light_side(spark, fn)
+    helpers = {h["name"]: h for h in fn.levels.get("L0", {}).get("sql_helpers", ())}
+    helpers.update({h["name"]: h for h in spec.get("native_helpers", ())})
+    return sqlbody.inlined(cond, list(helpers.values())), _install_light_side(spark, fn)
 
 
 def _is_tiles(fn) -> bool:

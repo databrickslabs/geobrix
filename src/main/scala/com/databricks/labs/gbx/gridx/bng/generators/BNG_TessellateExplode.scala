@@ -3,6 +3,7 @@ package com.databricks.labs.gbx.gridx.bng.generators
 import com.databricks.labs.gbx.expressions.WithExpressionInfo
 import com.databricks.labs.gbx.gridx.expressions.GridErrorHandler
 import com.databricks.labs.gbx.gridx.grid.BNG
+import com.databricks.labs.gbx.kernels.Coerce
 import com.databricks.labs.gbx.util.GeomInput
 import com.databricks.labs.gbx.vectorx.jts.JTS
 import org.apache.spark.sql.catalyst.InternalRow
@@ -65,7 +66,7 @@ case class BNG_TessellateExplode(
             return Seq.empty
         }
         val resolutionVal = resolution.dataType match {
-            case StringType  => BNG.resolutionMap(resolutionRaw.asInstanceOf[UTF8String].toString)
+            case StringType  => Coerce.bngResolution(resolutionRaw.asInstanceOf[UTF8String].toString, digitStrings = true) // a size name, or the digits of an index
             case IntegerType => resolutionRaw.asInstanceOf[Int]
         }
         val keepCoreGeomVal = keepGeomRaw != null && keepGeomRaw.asInstanceOf[Boolean] // NULL is the default, false

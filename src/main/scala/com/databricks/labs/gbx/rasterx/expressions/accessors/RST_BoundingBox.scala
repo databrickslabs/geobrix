@@ -64,11 +64,23 @@ object RST_BoundingBox extends WithExpressionInfo {
           )
         ).map(_.asInstanceOf[Array[Byte]]).orNull
 
-    def execute(ds: Dataset): Geometry = BoundingBox.bbox(ds, ds.GetSpatialRef)
+    /** The box of the raster in its own CRS. A raster with no CRS has none to transform from, so its box is the envelope of its corners
+      * in the raster's coordinates, ordered as the Python level writes it (see [[pythonBox]]); the SRID stays 0. */
+    def execute(ds: Dataset): Geometry =
+        if (hasCrs(ds)) BoundingBox.bbox(ds, ds.GetSpatialRef) else pythonBox(BoundingBox.bboxNoCrs(ds))
 
-    /** The box of the `ewkb` form: as [[execute]], except that a raster with no CRS gets its box in its own coordinates (the
-      * Python level gives it SRID 0), where the plain form has no CRS to transform from and answers NULL. */
-    def executeEwkb(ds: Dataset): Geometry = if (hasCrs(ds)) execute(ds) else BoundingBox.bboxNoCrs(ds)
+    /** The box of the `ewkb` form: the envelope of the raster's corners (by the whole geotransform), in the vertex order of the Python
+      * level, so the bytes of the two levels are the same. The CRS is the raster's own, so no transform is made. */
+    def executeEwkb(ds: Dataset): Geometry = pythonBox(BoundingBox.bboxNoCrs(ds))
+
+    /** The envelope of `g` as a polygon starting at its lower right corner and running counter-clockwise: the vertex order of the
+      * Python level's `shapely.box(left, bottom, right, top)`. */
+    def pythonBox(g: Geometry): Geometry = {
+        val e = g.getEnvelopeInternal
+        JTS.polygonFromXYs(
+          Array((e.getMaxX, e.getMinY), (e.getMaxX, e.getMaxY), (e.getMinX, e.getMaxY), (e.getMinX, e.getMinY), (e.getMaxX, e.getMinY))
+        )
+    }
 
     private def hasCrs(ds: Dataset): Boolean = {
         val sr = ds.GetSpatialRef

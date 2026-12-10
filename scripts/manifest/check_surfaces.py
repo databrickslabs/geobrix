@@ -709,6 +709,11 @@ def geometry_findings(fns: Iterable) -> List[str]:
 def run() -> List[str]:
     from databricks.labs.gbx import manifest
 
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import rasterio_matrix
+
     manifest.load.cache_clear()
     man = manifest.load()
     fns = sorted(man.functions.values(), key=lambda f: f.sql_name)
@@ -722,6 +727,7 @@ def run() -> List[str]:
         + docs_findings(fns)
         + legacy_findings(fns)
         + geometry_findings(fns)
+        + rasterio_matrix.findings(man)
     )
 
 

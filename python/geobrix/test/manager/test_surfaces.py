@@ -452,3 +452,37 @@ def test_check_names_a_jar_functions_page_that_stopped_importing_link(monkeypatc
     )
     found = gen.check("jar-functions")
     assert any("does not import Link" in f for f in found)
+
+
+def test_rasterio_matrix_covers_every_raster_function_once():
+    rm = _tool("rasterio_matrix")
+    man = manifest.load()
+    rows = [n for n in man.functions if n.startswith("gbx_rst_")]
+    assert rm.findings(man) == []
+    text = rm.render(man)
+    for n in rows:
+        assert f"`rst_{n[len('gbx_rst_'):]}`" in text, n
+    covered, derived, mapped = rm.counts(man)
+    assert covered == len(rows) and derived + mapped == covered
+
+
+def test_rasterio_matrix_gate_names_a_function_with_no_group(monkeypatch):
+    rm = _tool("rasterio_matrix")
+    man = manifest.load()
+    monkeypatch.setattr(
+        rm,
+        "GROUPS",
+        tuple((g, f.replace("fromfile", ""), e) for g, f, e in rm.GROUPS),
+    )
+    assert any(
+        "gbx_rst_fromfile has no capability group" in f for f in rm.findings(man)
+    )
+
+
+def test_rasterio_matrix_gate_names_a_group_that_lists_a_missing_function(
+    monkeypatch,
+):
+    rm = _tool("rasterio_matrix")
+    man = manifest.load()
+    monkeypatch.setattr(rm, "GROUPS", rm.GROUPS + (("Extra", "no_such_function", ()),))
+    assert any("rst_no_such_function" in f for f in rm.findings(man))

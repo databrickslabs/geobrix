@@ -66,12 +66,12 @@ object BNG_Tessellate extends WithExpressionInfo {
     }
 
     def eval(wkt: UTF8String, resolution: UTF8String, keepCoreGeom: Boolean): ArrayData = {
-        val res = BNG.resolutionMap(resolution.toString) // PARAMETER: raises on bad resolution
+        val res = Coerce.bngResolution(resolution.toString, digitStrings = true) // a size name, or the digits of an index; raises on a bad one
         GridErrorHandler.safeEval[ArrayData](null)(toRows(executeWKT(wkt.toString, res, keepCoreGeom)))
     }
 
     def eval(wkb: Array[Byte], resolution: UTF8String, keepCoreGeom: Boolean): ArrayData = {
-        val res = BNG.resolutionMap(resolution.toString) // PARAMETER: raises on bad resolution
+        val res = Coerce.bngResolution(resolution.toString, digitStrings = true) // a size name, or the digits of an index; raises on a bad one
         GridErrorHandler.safeEval[ArrayData](null)(toRows(executeWKB(wkb, res, keepCoreGeom)))
     }
 

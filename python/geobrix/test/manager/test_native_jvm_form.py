@@ -205,7 +205,7 @@ def test_a_geometry_input_is_typed_geometry_and_reaches_the_jvm_as_ewkb(name):
 def test_the_text_of_each_shape():
     # a scalar that returns text: only the input changes
     assert _ddl("gbx_bng_pointascell")[1] == [
-        "CREATE OR REPLACE TEMPORARY FUNCTION gbx_bng_pointascell(geom GEOMETRY(ANY), resolution INT) "
+        "CREATE OR REPLACE TEMPORARY FUNCTION gbx_bng_pointascell(geom GEOMETRY(ANY), resolution STRING) "
         "RETURNS STRING RETURN gbx__l1_bng_pointascell(st_asewkb(geom), resolution)"
     ]
     # an optional argument keeps its default, and the grid struct goes on as it is
@@ -227,13 +227,83 @@ def test_the_text_of_each_shape():
 def test_transformcrs_takes_the_two_argument_form_when_source_crs_is_null():
     """The JVM function answers NULL for a NULL argument, so `source_crs` NULL must call the two-argument form."""
     ddl = _ddl("gbx_st_transformcrs")[1][0]
-    assert (
-        ddl
-        == "CREATE OR REPLACE TEMPORARY FUNCTION gbx_st_transformcrs(geom GEOMETRY(ANY), target_crs STRING, "
-        "source_crs STRING DEFAULT NULL) RETURNS GEOMETRY(ANY) RETURN CASE WHEN source_crs IS NULL THEN "
+    inner = (
+        "CASE WHEN source_crs IS NULL THEN "
         "st_geomfromewkb(gbx__l1_st_transformcrs(st_asewkb(geom), target_crs)) ELSE "
         "st_geomfromewkb(gbx__l1_st_transformcrs(st_asewkb(geom), target_crs, source_crs)) END"
+    )
+    assert inner in ddl
+    assert ddl.startswith(
+        "CREATE OR REPLACE TEMPORARY FUNCTION gbx_st_transformcrs(geom GEOMETRY(ANY), target_crs STRING, "
+        "source_crs STRING DEFAULT NULL) RETURNS GEOMETRY(ANY) RETURN CASE WHEN "
     ), ddl
+
+
+def test_transformcrs_serves_only_the_targets_the_sql_kernel_serves_and_sends_the_rest_to_python():
+    """A target with no integer SRID (WKT, a +proj string, a non-EPSG authority) or an ESRI-only or out-of-range code is the Python
+    level's: it refuses a result with no SRID (with its Fix) where the JVM would write plain WKB. The test is the 6a kernel's.
+    """
+    from databricks.labs.gbx.uc import sqlbody
+
+    fn = F["gbx_st_transformcrs"]
+    assert (
+        fn.levels["L1"]["native_serves"] == "{q}gbx__crs_epsg(target_crs) IS NOT NULL"
+    )
+    kernel = fn.levels["L0"]["sql"]
+    assert (
+        fn.levels["L1"]["native_serves"].replace("{q}", "{q}") in kernel
+    )  # the kernel's own target test
+    served = sqlbody.inlined(
+        fn.levels["L1"]["native_serves"], fn.levels["L0"]["sql_helpers"]
+    )
+    ddl = _ddl("gbx_st_transformcrs")[1][0]
+    assert (
+        " RETURN CASE WHEN " + served + " THEN CASE WHEN source_crs IS NULL THEN "
+        in ddl
+    )
+    assert ddl.endswith(
+        f" END ELSE gbx__l3_st_transformcrs(IF({served}, NULL, geom), target_crs, source_crs) END"
+    ), ddl
+    # a row with no such condition has no routing
+    assert "gbx__l3_" not in _ddl("gbx_bng_polyfill")[1][0]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gbx_bng_geomkloop",
+        "gbx_bng_geomkring",
+        "gbx_bng_polyfill",
+        "gbx_bng_tessellate",
+        "gbx_bng_pointascell",
+        "gbx_custom_geomkloop",
+        "gbx_custom_geomkring",
+        "gbx_custom_polyfill",
+        "gbx_custom_pointascell",
+    ],
+)
+def test_a_resolution_is_typed_text_so_both_the_index_and_the_size_name_work(name):
+    """A SQL function has one type per parameter. The row declares `("INT", "STRING")`; the JVM function reads the digits of an
+    index and a size name alike (`Coerce.bngResolution(.., digitStrings = true)`, `Custom_GridSpec.asResolution`), as the Python
+    level does, so the wrapper types it STRING and an INT argument arrives as its digits.
+    """
+    fn = F[name]
+    ddl = _ddl(name)[1][0]
+    assert "resolution STRING" in ddl and "resolution INT" not in ddl
+    # a parameter that is not a number-or-text one keeps its type
+    for p in fn.params:
+        if p.name != "resolution" and not p.is_geometry:
+            assert sqlwrap.accepts_number_and_text(p) is False, p.name
+    assert sqlwrap.accepts_number_and_text(
+        next(p for p in fn.params if p.name == "resolution")
+    )
+
+
+def test_a_wkb_session_wrapper_keeps_the_manifests_first_type():
+    fn = F["gbx_bng_polyfill"]
+    assert sqlwrap._sig(fn).startswith("geom BINARY, resolution INT")
+    assert sqlwrap._sig(fn, True) == "geom GEOMETRY(ANY), resolution INT"
+    assert sqlwrap._sig(fn, True, True) == "geom GEOMETRY(ANY), resolution STRING"
 
 
 def test_a_result_wrapper_takes_one_trailing_null_default_and_refuses_two():
@@ -469,3 +539,62 @@ def test_the_native_boundingbox_companion_of_the_manifest_is_in_the_jar_and_writ
     assert ewkb[4] & 0x20 != 0  # the SRID flag
     assert int.from_bytes(ewkb[5:9], "little") == 32633
     assert shapely.equals_exact(shapely.from_wkb(wkb), shapely.from_wkb(ewkb), 0.0)
+
+
+_POLY_WKT = "POLYGON((530000 180000, 532500 180000, 532500 181500, 530000 181500, 530000 180000))"
+_POINT_WKT = "POINT(530500 180500)"
+_GRID_LITERAL = (
+    "named_struct('bound_x_min', 0L, 'bound_x_max', 1000000L, 'bound_y_min', 0L, 'bound_y_max', 1000000L, "
+    "'cell_splits', 2, 'root_cell_size_x', 1000, 'root_cell_size_y', 1000, 'srid', 27700)"
+)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "call",
+    [
+        "array_sort(gbx_bng_polyfill('{poly}', {r}))",
+        "array_sort(gbx_bng_geomkring('{poly}', {r}, 1))",
+        "array_sort(gbx_bng_geomkloop('{poly}', {r}, 1))",
+        "gbx_bng_pointascell('{point}', {r})",
+        "array_sort(transform(gbx_bng_tessellate('{poly}', {r}, true), c -> c.cellid))",
+    ],
+)
+@pytest.mark.parametrize("res", ["3", "'3'", "'1km'", "'100m'", "-3", "'-3'"])
+def test_the_jvm_function_reads_every_bng_resolution_form_the_python_level_reads(
+    jvm_spark, call, res
+):
+    """The native wrapper types a resolution STRING and passes it on, so the JVM function must read the digits of an index and
+    a size name as the Python level does: 3, '3', '1km' and '100m' give the same answer at both levels.
+    """
+    name = re.search(r"gbx_bng_\w+", call).group(0)
+    sql = "SELECT " + call.format(poly=_POLY_WKT, point=_POINT_WKT, r=res)
+    answers = {}
+    for level in ("L1", "L3"):
+        manager.register(jvm_spark, only=[name], _levels={name: (level, "-")})
+        answers[level] = jvm_spark.sql(sql).collect()[0][0]
+    assert answers["L1"] == answers["L3"], (name, res)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "call",
+    [
+        "array_sort(gbx_custom_polyfill('{poly}', {g}, {r}))",
+        "array_sort(gbx_custom_geomkring('{poly}', {g}, {r}, 1))",
+        "gbx_custom_pointascell('{point}', {g}, {r})",
+    ],
+)
+@pytest.mark.parametrize("res", ["0", "'0'", "1", "'1'"])
+def test_the_jvm_function_reads_every_custom_grid_resolution_form_the_python_level_reads(
+    jvm_spark, call, res
+):
+    name = re.search(r"gbx_custom_\w+", call).group(0)
+    sql = "SELECT " + call.format(
+        poly=_POLY_WKT, point=_POINT_WKT, g=_GRID_LITERAL, r=res
+    )
+    answers = {}
+    for level in ("L1", "L3"):
+        manager.register(jvm_spark, only=[name], _levels={name: (level, "-")})
+        answers[level] = jvm_spark.sql(sql).collect()[0][0]
+    assert answers["L1"] == answers["L3"], (name, res)

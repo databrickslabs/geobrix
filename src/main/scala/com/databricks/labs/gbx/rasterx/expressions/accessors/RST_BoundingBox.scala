@@ -52,9 +52,8 @@ object RST_BoundingBox extends WithExpressionInfo {
                 RST_ExpressionUtil.init(exprConf)
                 val ds = RasterSerializationUtil.rowToDS(row, dt, gated = false)
                 try {
-                    val bbox = execute(ds)
                     // the SRID comes from the dataset opened above, never from a second open of the tile
-                    if (ewkb) ewkbOf(bbox, authoritySrid(ds)) else JTS.toWKB(bbox)
+                    if (ewkb) ewkbOf(executeEwkb(ds), authoritySrid(ds)) else JTS.toWKB(execute(ds))
                 } finally {
                     RasterDriver.releaseDataset(ds)
                 }
@@ -66,6 +65,15 @@ object RST_BoundingBox extends WithExpressionInfo {
         ).map(_.asInstanceOf[Array[Byte]]).orNull
 
     def execute(ds: Dataset): Geometry = BoundingBox.bbox(ds, ds.GetSpatialRef)
+
+    /** The box of the `ewkb` form: as [[execute]], except that a raster with no CRS gets its box in its own coordinates (the
+      * Python level gives it SRID 0), where the plain form has no CRS to transform from and answers NULL. */
+    def executeEwkb(ds: Dataset): Geometry = if (hasCrs(ds)) execute(ds) else BoundingBox.bboxNoCrs(ds)
+
+    private def hasCrs(ds: Dataset): Boolean = {
+        val sr = ds.GetSpatialRef
+        sr != null && Option(sr.ExportToWkt()).exists(_.nonEmpty)
+    }
 
     /** The numeric authority code of the dataset's CRS (EPSG 4326 -> 4326, ESRI 54008 -> 54008), 0 when it has none or the
       * dataset has no CRS: the rule of the Python level's `authority_srid_of`. It reads the reference

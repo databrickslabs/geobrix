@@ -121,11 +121,17 @@ def install_l1(spark, fn, caps) -> Optional[str]:
                     _native_out.srid_arg_sql(fn, plan),
                 )
             )
+            served, light = _native_route(spark, fn, spec)
             _create_wrapper(
                 spark,
                 fn,
                 sqlwrap.result_wrapper(
-                    fn, expr, _native_out.sql_return_type(fn, spark), native=True
+                    fn,
+                    expr,
+                    _native_out.sql_return_type(fn, spark),
+                    native=True,
+                    served=served,
+                    l3_name=light,
                 ),
             )
             return None
@@ -134,6 +140,19 @@ def install_l1(spark, fn, caps) -> Optional[str]:
         return None
     except Exception as exc:  # noqa: BLE001 - any failure is a fallback reason
         return f"{fn.sql_name}: JVM level install failed ({type(exc).__name__}: {str(exc)[:160]})"
+
+
+def _native_route(spark, fn, spec):
+    """``(served, l3_name)`` of a native JVM wrapper whose row says under what condition the JVM answers (``native_serves``): the
+    condition as SQL, with the row's L0 helpers inlined, and the Python level registered under its private name for the rows that
+    fall outside it. ``("", "")`` for a row with no such condition."""
+    cond = spec.get("native_serves")
+    if not cond:
+        return "", ""
+    from databricks.labs.gbx.uc import sqlbody
+
+    helpers = fn.levels.get("L0", {}).get("sql_helpers", ())
+    return sqlbody.inlined(cond, helpers), _install_light_side(spark, fn)
 
 
 def _is_tiles(fn) -> bool:

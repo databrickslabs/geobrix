@@ -56,6 +56,16 @@ class RST_BoundingBoxEwkbTest extends PlanTest with SilentSparkSession {
         (row.getAs[Array[Byte]](0), row.getAs[Array[Byte]](1))
     }
 
+    private def boxesOrNull(bytes: Array[Byte]): (Array[Byte], Array[Byte]) = {
+        val sc = spark
+        import sc.implicits._
+        TestL1.installAll(spark)
+        L1Installer.install(spark, Private, EwkbFqn) shouldBe "ok"
+        val df = Seq(bytes).toDF("content").withColumn("raster", expr("gbx_rst_fromcontent(content, 'GTiff')"))
+        val row = df.select(expr("gbx_rst_boundingbox(raster)"), expr(s"$Private(raster)")).collect().head
+        (row.getAs[Array[Byte]](0), row.getAs[Array[Byte]](1))
+    }
+
     private def sridOf(ewkb: Array[Byte]): Int = JTS.fromWKB(ewkb).getSRID
 
     test("the wkb form writes plain WKB and the native form writes EWKB of the same box with the EPSG SRID") {
@@ -89,6 +99,16 @@ class RST_BoundingBoxEwkbTest extends PlanTest with SilentSparkSession {
         sridOf(ewkb) shouldBe 0
         (ewkb(4) & 0x20) shouldBe 0
         ewkb shouldBe wkb
+    }
+
+    test("a raster with no CRS: the wkb form keeps its NULL, the native form gives the box with SRID 0, as the Python level does") {
+        val (wkb, ewkb) = boxesOrNull(tileBytes(None, 10.0, 50.0, 0.1))
+        assert(wkb == null, "the plain form has no CRS to transform from and answers NULL, as it always has")
+        assert(ewkb != null)
+        sridOf(ewkb) shouldBe 0
+        (ewkb(4) & 0x20) shouldBe 0
+        val box = JTS.fromWKB(ewkb).getEnvelopeInternal
+        (box.getMinX, box.getMaxX, box.getMinY, box.getMaxY) shouldBe ((10.0, 11.0, 49.0, 50.0))
     }
 
     test("the SRID rule reads the dataset it is given: an EPSG, an ESRI, an authority-less and a CRS-less dataset") {

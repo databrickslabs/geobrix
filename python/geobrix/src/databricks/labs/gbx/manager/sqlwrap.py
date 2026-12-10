@@ -12,9 +12,9 @@ from databricks.labs.gbx.uc import sqlbody
 _WINDOW = "struct<col_off:int,row_off:int,width:int,height:int>"
 
 
-def _sig(fn, native: bool = False) -> str:
+def _sig(fn, native: bool = False, text_numbers: bool = False) -> str:
     return ", ".join(
-        f"{p.name} {_param_type(p, native)}"
+        f"{p.name} {_param_type(p, native, text_numbers)}"
         + (f" DEFAULT {p.default}" if p.default is not None else "")
         for p in fn.params
     )
@@ -23,9 +23,26 @@ def _sig(fn, native: bool = False) -> str:
 NATIVE_SQL_TYPE = "GEOMETRY(ANY)"
 
 
-def _param_type(p, native: bool) -> str:
-    """The SQL type a wrapper declares for ``p``: its first session type, or, for a geometry in a native wrapper, GEOMETRY."""
-    return NATIVE_SQL_TYPE if native and p.is_geometry else sql_type(p.session[0])
+def accepts_number_and_text(p) -> bool:
+    """True for a parameter the row declares as a number or text (``("INT", "STRING")``: a BNG resolution, 3 or '1km')."""
+    kinds = [t.upper() for t in p.session]
+    return (
+        "STRING" in kinds
+        and kinds[0] != "STRING"
+        and kinds[0] in ("INT", "BIGINT", "SMALLINT", "TINYINT")
+    )
+
+
+def _param_type(p, native: bool, text_numbers: bool = False) -> str:
+    """The SQL type a wrapper declares for ``p``: its first session type, or, for a geometry in a native wrapper, GEOMETRY.
+    ``text_numbers`` types a parameter that takes a number or text as STRING: a SQL function has one type per parameter, the number
+    reaches it as its digits, and the JVM function reads both.
+    """
+    if native and p.is_geometry:
+        return NATIVE_SQL_TYPE
+    if text_numbers and accepts_number_and_text(p):
+        return "STRING"
+    return sql_type(p.session[0])
 
 
 def _arg(p, native: bool) -> str:
@@ -188,15 +205,27 @@ def _jvm_arg(p, native: bool) -> str:
     return f"st_asewkb({p.name})" if native and p.is_geometry else p.name
 
 
-def result_wrapper(fn, private_call: str, returns: str, native: bool = False) -> str:
+def result_wrapper(
+    fn,
+    private_call: str,
+    returns: str,
+    native: bool = False,
+    served: str = "",
+    l3_name: str = "",
+) -> str:
     """CREATE FUNCTION text: the SQL name calls ``private_call`` (a template with ``{args}``) with every parameter in order
     and returns it as ``returns``. A native session uses it to put ``st_geomfromewkb`` around the JVM function's
     geometry (the JVM level returns EWKB bytes, ``_native_out.geometry_sql``).
 
     With ``native`` the wrapper is the native JVM form: each geometry parameter is typed GEOMETRY and passed on as
-    ``st_asewkb(<param>)``. A trailing optional parameter whose default is NULL (``gbx_st_transformcrs``'s ``source_crs``) is a
-    separate arity of the JVM function, and the JVM function gives NULL for a NULL argument, so a call without it takes the
-    shorter form: ``CASE WHEN <param> IS NULL THEN f(<the others>) ELSE f(<all>) END``.
+    ``st_asewkb(<param>)``, and a parameter that takes a number or text (a BNG resolution) is typed STRING, which the JVM function
+    reads as the digits of an index or a size name, as the Python level does. A trailing optional parameter whose default is NULL
+    (``gbx_st_transformcrs``'s ``source_crs``) is a separate arity of the JVM function, and the JVM function gives NULL for a NULL
+    argument, so a call without it takes the shorter form: ``CASE WHEN <param> IS NULL THEN f(<the others>) ELSE f(<all>) END``.
+
+    ``served`` (with ``l3_name``) is the SQL condition under which the JVM form answers (the row's ``native_serves``); any other row
+    goes to the Python function ``l3_name``, which gets NULL for the geometry of a row the JVM answers (a Python UDF in a CASE runs on
+    every row) and so does no work for it.
     """
     params = list(fn.params)
     tail = [
@@ -219,8 +248,15 @@ def result_wrapper(fn, private_call: str, returns: str, native: bool = False) ->
         )
     else:
         body = call(params)
+    if served:
+        first = next((p for p in params if p.is_geometry), params[0]).name
+        light = ", ".join(
+            f"IF({served}, NULL, {p.name})" if p.name == first else p.name
+            for p in params
+        )
+        body = f"CASE WHEN {served} THEN {body} ELSE {l3_name}({light}) END"
     return (
-        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native)}) "
+        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native, native)}) "
         f"RETURNS {returns} RETURN {body}"
     )
 

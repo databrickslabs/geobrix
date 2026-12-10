@@ -30,12 +30,22 @@ SCHEMA_VERSION = 2
 # and arity, a different expression (a `gbx_rst_boundingbox` that writes EWKB with the raster's SRID, where `companion` writes plain
 # WKB). The flag lives in the expression, so one cluster serves a wkb and a native session at once. It is installed only where a
 # native session forces the JVM level; the default level of a native session is the Python one.
+# `native_serves` (L1) is the SQL condition (helpers of the row's L0 `sql_helpers`, called as `{q}gbx__<x>(...)`) under which the native
+# JVM form answers; every other row goes to the row's Python level, which keeps the answers of the two levels the same (the CRS rule of
+# `gbx_st_transformcrs`: the JVM writes plain WKB for a target with no integer authority code, where the Python level refuses it).
 # `engine` marks a light (L3) level that runs the row's `gdal` block on the GDAL spec engine where that engine can
 # serve, and its own implementation (the other keys) elsewhere. The engine has no JVM level (L1).
 LEVEL_KEYS = {
     "L0": frozenset({"sql", "sql_helpers", "modes"}),
     "L1": frozenset(
-        {"companion", "native_companion", "needs_gdal", "session_returns", "dispatch"}
+        {
+            "companion",
+            "native_companion",
+            "native_serves",
+            "needs_gdal",
+            "session_returns",
+            "dispatch",
+        }
     ),
     "L3": frozenset(
         {

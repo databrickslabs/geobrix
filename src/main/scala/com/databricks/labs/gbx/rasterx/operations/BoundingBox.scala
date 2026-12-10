@@ -31,9 +31,7 @@ object BoundingBox {
         val p5 = p1 // Closing the polygon
 
         val points = Array(p1, p2, p3, p4, p5)
-        val isCCW = Orientation.isCCW(points.map(p => new Coordinate(p(0), p(1))))
-        val pointsOrd = if (isCCW) points else points.reverse
-        val bbox = JTS.polygonFromXYs(pointsOrd.map(p => (p(0), p(1))))
+        val bbox = ccwPolygon(points)
 
         val dstEPSGCode = SpatialRefOps.getEPSGCode(destSR)
         bbox.setSRID(dstEPSGCode)
@@ -44,6 +42,23 @@ object BoundingBox {
         } else {
             bbox
         }
+    }
+
+    /** Returns the bounding box of the full raster in its own coordinates (polygon, CCW), for a raster that has no CRS to
+      * transform from or to. The SRID is left at 0. */
+    def bboxNoCrs(ds: Dataset): Geometry = {
+        val gt = ds.GetGeoTransform
+        val (x0, y0, x1, y1) = (0, 0, ds.GetRasterXSize, ds.GetRasterYSize)
+        def pt(x: Int, y: Int): Array[Double] = Array(gt(0) + x * gt(1), gt(3) + y * gt(5))
+        val p1 = pt(x0, y0)
+        ccwPolygon(Array(p1, pt(x1, y0), pt(x1, y1), pt(x0, y1), p1))
+    }
+
+    /** A closed ring of corner points as a polygon, counter-clockwise. */
+    private def ccwPolygon(points: Array[Array[Double]]): Geometry = {
+        val isCCW = Orientation.isCCW(points.map(p => new Coordinate(p(0), p(1))))
+        val pointsOrd = if (isCCW) points else points.reverse
+        JTS.polygonFromXYs(pointsOrd.map(p => (p(0), p(1))))
     }
 
 }

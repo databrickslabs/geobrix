@@ -17,13 +17,15 @@ Tolerances, and why:
 - `gbx_st_transformcrs`: 1e-3 m for a same-datum projection, 5 m where the datum changes (the JVM and the Python level each pick
   the PROJ operation they have data for; the same reasoning as `native_kernels`).
 
-Known differences between the levels, asserted as such (not hidden):
+The JVM form must give the same answer as the Python level, so there is no known difference to pin:
 
-- A result CRS with no integer authority code: the Python level refuses it in a native session (with a Fix); the JVM form returns
-  the geometry with SRID 0.
+- A result CRS with no integer SRID, an ESRI-only CRS or a code outside the range the SQL kernel serves: the wrapper sends the row to
+  the Python level (`native_serves`), which refuses it with its Fix, or returns the ESRI code, exactly as the level does alone.
 - The JVM form takes a GEOMETRY alone: WKB and WKT arguments fail analysis (the Python level takes every form). The test for this
-  pins the contract.
-- A resolution given as text (`'100m'`): the wrapper types it INT. The Python level takes both.
+  pins the contract, which the manager's message states.
+- A resolution as `3`, `'3'`, `'1km'` or `'100m'`: the wrapper types it STRING (an INT argument arrives as its digits) and the JVM
+  function reads index digits and size names as the Python level does.
+- A raster with no CRS: the native companion returns the box in the raster's own coordinates with SRID 0, as the Python level does.
 
 Skipped where the JAR is not on the session or a built-in is missing.
 """
@@ -170,6 +172,42 @@ def test_a_null_geometry_is_null_in_the_jvm_form(spark):
         assert jvm is None and py is None, (name, jvm, py)
 
 
+@pytest.mark.parametrize("res", ["3", "'3'", "'1km'", "'100m'", "-3", "'-3'"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        "array_sort(gbx_bng_polyfill({g}, {r}))",
+        "array_sort(gbx_bng_geomkring({g}, {r}, 1))",
+        "array_sort(gbx_bng_geomkloop({g}, {r}, 1))",
+        "gbx_bng_pointascell({p}, {r})",
+        "array_sort(transform(gbx_bng_tessellate({g}, {r}, true), c -> c.cellid))",
+    ],
+)
+def test_every_resolution_form_the_python_level_takes_works_in_the_jvm_form(spark, call, res):
+    """The wrapper types the resolution STRING: an INT argument arrives as its digits, a size name as itself."""
+    name = call.split("gbx_bng_")[1].split("(")[0]
+    jvm, py = _both(spark, f"gbx_bng_{name}", "SELECT " + call.format(g=_geom(POLY), p=_geom(POINT), r=res))
+    _ok(jvm, py)
+    assert jvm == py, (call, res)
+
+
+@pytest.mark.parametrize("res", ["0", "'0'", "1", "'1'"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        "array_sort(gbx_custom_polyfill({g}, {grid}, {r}))",
+        "array_sort(gbx_custom_geomkring({g}, {grid}, {r}, 1))",
+        "gbx_custom_pointascell({p}, {grid}, {r})",
+    ],
+)
+def test_every_custom_grid_resolution_form_works_in_the_jvm_form(spark, call, res):
+    name = call.split("gbx_custom_")[1].split("(")[0]
+    sql = "SELECT " + call.format(g=_geom(POLY), p=_geom(POINT), grid=GRID, r=res)
+    jvm, py = _both(spark, f"gbx_custom_{name}", sql)
+    _ok(jvm, py)
+    assert jvm == py, (call, res)
+
+
 # ---------------------------------------------------------------------------------------------- the custom-grid scalars
 
 
@@ -243,14 +281,29 @@ def test_transformcrs_with_a_source_crs_takes_the_three_argument_form(spark):
     assert jvm is None and py is None, "no source CRS anywhere: NULL on both levels"
 
 
-def test_transformcrs_to_a_crs_with_no_integer_srid_is_the_known_difference(spark):
-    """The Python level refuses it in a native session (a Fix to register with geometry='wkb'); the JVM function writes plain
-    WKB and the form returns the geometry with SRID 0. The refusal is the behaviour a default level must keep."""
-    wkt = shapely.Point(11.0, 42.0)
-    target = "'+proj=tmerc +lat_0=0 +lon_0=11 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +no_defs'"
-    jvm, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({_geom(wkt, 4326)}, {target})")
+@pytest.mark.parametrize(
+    "target",
+    [
+        "'+proj=tmerc +lat_0=0 +lon_0=11 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +no_defs'",
+        "'OGC:CRS84'",
+    ],
+    ids=["proj string", "authority with no integer code"],
+)
+def test_transformcrs_to_a_crs_with_no_integer_srid_is_refused_as_the_python_level_refuses_it(spark, target):
+    """The Python level refuses a result with no integer SRID in a native session (a Fix to register with geometry='wkb'). The form
+    sends such a target to it, so the refusal is the same one, with the same Fix."""
+    jvm, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({_geom(shapely.Point(11.0, 42.0), 4326)}, {target})")
     assert isinstance(py, str) and py.startswith("<error"), "the Python level refuses: " + str(py)
-    assert not (isinstance(jvm, str) and jvm.startswith("<error")) and jvm[0] == 0
+    assert isinstance(jvm, str) and jvm.startswith("<error") and "wkb" in jvm and "wkb" in py, jvm
+
+
+@pytest.mark.parametrize("target", ["'ESRI:54008'", "54008", "'EPSG:900913'", "'EPSG:102100'", "40000"])
+def test_transformcrs_to_an_esri_or_unserved_code_is_what_python_gives(spark, target):
+    """An ESRI-only code, or a code outside the range the kernel serves, is the Python level's: the answer is its answer, an ESRI
+    code in the SRID included."""
+    sql = f"SELECT gbx_st_transformcrs({_geom(shapely.Point(11.0, 42.0), 4326)}, {target})"
+    jvm, py = _both(spark, "gbx_st_transformcrs", sql)
+    assert jvm == py or (not isinstance(jvm, str) and jvm[0] == py[0] and _same(jvm, py, SAME_DATUM_M)), (target, jvm, py)
 
 
 # ------------------------------------------------------------------------------------------------------- the contract
@@ -317,15 +370,16 @@ def test_boundingbox_has_the_srid_of_the_raster(spark, crs, west, north, step, s
     assert _same(jvm, py)
 
 
-def test_boundingbox_of_a_raster_with_no_crs_is_the_known_difference(spark):
-    """The Python level gives the box with SRID 0; the JVM function has no CRS to transform from and answers NULL (as it does in a
-    wkb session). Recorded here so the A/B reads it."""
-    data = _tile_bytes(None)
+def test_boundingbox_of_a_raster_with_no_crs_is_the_box_with_srid_0_at_both_levels(spark):
+    """No CRS: the Python level gives the box in the raster's coordinates with SRID 0, and so does the native companion. (The plain
+    companion of a wkb session answers NULL, as it always has; the next test holds its bytes.)"""
+    data = _tile_bytes(None, 10.0, 50.0, 0.1)
     sql = f"SELECT gbx_rst_boundingbox(gbx_rst_fromcontent(X'{data.hex()}', 'GTiff'))"
     manager.register(spark, only=["gbx_rst_fromcontent"], geometry="native")
     jvm, py = _both(spark, "gbx_rst_boundingbox", sql)
-    assert py is None or py[0] == 0
-    assert jvm is None or jvm[0] == 0
+    _ok(jvm, py)
+    assert jvm[0] == py[0] == 0
+    assert _same(jvm, py)
 
 
 def test_boundingbox_in_a_wkb_session_is_the_bytes_it_always_was(spark):

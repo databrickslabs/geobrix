@@ -246,11 +246,9 @@ def expects_native_views(fn, cases, arguments) -> bool:
     return False
 
 
-# Rows of a function that take no native view, with the reason (the leg asserts a view for every other function that has
-# a non-NULL geometry value in a native column).
-NO_NATIVE_VIEW = {
-    "gbx_rst_fromfile": "its rows are SQL recipes, which build their own inputs and have no argument view",
-}
+# Functions whose rows take no native view, with the reason (the leg asserts a view for every other function that has a
+# non-NULL geometry value in a native column). None today: a stale entry fails ``test_oracle_native.py``.
+NO_NATIVE_VIEW: Dict[str, str] = {}
 
 # Cases the native type refuses as an INPUT (a value it cannot hold); each runs again in its original form. Any other case that
 # fails with the type's own refusal stays red: it may be the result the type refuses.

@@ -501,6 +501,71 @@ def test_a_generators_outputs_answer_its_one_call_so_the_rule_reads_its_argument
     )
 
 
+def _oracle_cases():
+    """``{cid: case}`` over every oracle table (a case id names one row)."""
+    return {c.cid: c for table in oracles.TABLES.values() for c in table}
+
+
+def test_every_listed_input_refusal_case_exists_and_takes_a_native_input(tmp_path):
+    """A refusal entry is exercised only if its case is a native-buildable one (not a one-in-three that keeps its form, not a
+    non-finite or malformed value): otherwise the native leg never meets the refusal and the entry is stale. That the native
+    type still refuses the input is ``test/spatial_types/test_oracle_native_refusals.py`` (it needs PySpark 4.2).
+    """
+    cases = _oracle_cases()
+    assert set(on.INPUT_REFUSAL_CASES) <= set(cases), sorted(
+        set(on.INPUT_REFUSAL_CASES) - set(cases)
+    )
+    funcs = manifest.load().functions
+    for cid in on.INPUT_REFUSAL_CASES:
+        case = cases[cid]
+        buildable, _ = on.partition_cases(
+            funcs[case.fn],
+            [case],
+            lambda c: oracles.argument_rows(c, str(tmp_path)),
+        )
+        assert buildable == [case], f"{cid}: its input never becomes a native value"
+        assert on.expects_native_views(
+            funcs[case.fn], buildable, lambda c: oracles.argument_rows(c, str(tmp_path))
+        ), f"{cid}: it holds no geometry value for a native column"
+
+
+def _takes_a_native_view(name, tmp_path) -> bool:
+    """True when the session rows of ``name`` that the native leg runs hold a geometry value in a native column (the leg then
+    asserts a native view was built), by the leg's own classification (:func:`on.partition_cases`).
+    """
+    fn = manifest.load().functions[name]
+    own = [
+        c
+        for c in _oracle_cases().values()
+        if c.fn == name
+        and "session" in c.surfaces
+        and c.kind not in oracles._ALONE_KINDS
+    ]
+    arguments = lambda c: oracles.argument_rows(c, str(tmp_path))  # noqa: E731
+    buildable, _ = on.partition_cases(fn, own, arguments)
+    return on.expects_native_views(fn, buildable, arguments)
+
+
+def test_every_function_without_a_native_view_exists_and_has_no_native_buildable_input(
+    tmp_path,
+):
+    """An allow-list entry is stale when the function's rows would now build a native view (the leg then asserts one)."""
+    funcs = manifest.load().functions
+    assert set(on.NO_NATIVE_VIEW) <= set(funcs), sorted(
+        set(on.NO_NATIVE_VIEW) - set(funcs)
+    )
+    stale = [n for n in on.NO_NATIVE_VIEW if _takes_a_native_view(n, tmp_path)]
+    assert not stale, f"these rows now take a native view (drop the entries): {stale}"
+
+
+def test_the_stale_view_check_sees_a_function_whose_rows_take_a_view(tmp_path):
+    """The check has teeth although the allow-list is empty: `gbx_rst_fromfile` was listed for having no view, and its clip
+    rows hold a geometry, so the check reads it as one that takes a view; a function with no geometry parameter does not.
+    """
+    assert _takes_a_native_view("gbx_rst_fromfile", tmp_path)
+    assert not _takes_a_native_view("gbx_rst_width", tmp_path)
+
+
 def test_the_tap_keeps_each_calls_argument_rows():
     tap = on.Tap(judge=False)
     gen = SimpleNamespace(cid="g", kind="exact")

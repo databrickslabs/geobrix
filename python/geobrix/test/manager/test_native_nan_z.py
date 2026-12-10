@@ -1,10 +1,10 @@
 """The NaN-Z test of the native output adapter: the table-function row form (`wkb_has_nan_z`, one geometry, an offset walk
 over the WKB) agrees with the batch form (`has_nan_z`, shapely) and with a plain shapely reading, on every simple type and byte
-order, and is cheap on the rows that are hot (2D rows return at once; a Z row is walked, not parsed).
+order, and is cheap on the rows that are hot, as a structure and not as a time (a 2D row returns at the type word; a simple Z row is
+walked, never parsed by shapely).
 """
 
 import random
-import time
 
 import numpy as np
 import pyarrow as pa
@@ -98,19 +98,62 @@ def test_infinite_z_is_not_nan():
     assert _native_out.wkb_has_nan_z(bytes(wkb)) is False
 
 
-def test_the_row_form_is_cheap_on_a_2d_row_and_a_z_row():
-    """Generous bounds (10x headroom over a quiet machine): the form used to cost about 28 us a row for any geometry."""
+def _forbid_shapely(monkeypatch):
+    """Any shapely parse (or coordinate read) raises: a row that is walked by its offsets never reaches shapely."""
 
-    def per_row(g, n=20000):
-        w = shapely.to_wkb(g, flavor="iso")
-        t = time.perf_counter()
-        for _ in range(n):
-            _native_out.wkb_has_nan_z(w)
-        return (time.perf_counter() - t) / n * 1e6
+    def boom(*_a, **_k):
+        raise AssertionError("the row form parsed the geometry with shapely")
 
-    assert per_row(shapely.Point(1, 2)) < 3.0
-    assert per_row(shapely.Point(1, 2, 3)) < 8.0
-    assert (
-        per_row(shapely.Polygon([(i, i % 7, 1.0) for i in range(49)] + [(0, 0, 1.0)]))
-        < 20.0
+    monkeypatch.setattr(shapely, "from_wkb", boom)
+    monkeypatch.setattr(shapely, "get_coordinates", boom)
+
+
+def test_the_row_form_returns_at_the_type_word_on_a_2d_row(monkeypatch):
+    """The cost claim, structurally: a 2D row (the hot case) reads the type word and returns; no walk, no parse."""
+    walked = []
+    monkeypatch.setattr(
+        _native_out, "_walk_nan_z", lambda *a, **k: walked.append(a) or (False, 0)
     )
+    _forbid_shapely(monkeypatch)
+    for g in (
+        shapely.Point(1, 2),
+        shapely.LineString([(0, 0), (1, 1)]),
+        shapely.Polygon([(0, 0), (1, 0), (1, 1), (0, 0)]),
+        shapely.MultiPoint([(0, 0), (1, 1)]),
+    ):
+        for order in (0, 1):
+            w = shapely.to_wkb(g, flavor="iso", byte_order=order)
+            assert _native_out.wkb_has_nan_z(w) is False
+    assert not walked
+
+
+def test_the_row_form_walks_a_simple_z_row_without_a_shapely_parse(monkeypatch):
+    """A Z Point, LineString, Polygon or Multi* is walked by its counts: the Z ordinates are read, shapely is never called."""
+    walked = []
+    real = _native_out._walk_nan_z
+
+    def spy(*a, **k):
+        walked.append(a)
+        return real(*a, **k)
+
+    monkeypatch.setattr(_native_out, "_walk_nan_z", spy)
+    _forbid_shapely(monkeypatch)
+    ring = [(i, i % 7, 1.0) for i in range(49)] + [(0, 0, 1.0)]
+    nan_ring = ring[:10] + [(5, 5, NAN)] + ring[11:]
+    clean = [
+        shapely.Point(1, 2, 3),
+        shapely.LineString([(0, 0, 1), (1, 1, 2)]),
+        shapely.Polygon(ring),
+        shapely.MultiPoint([(0, 0, 1), (1, 1, 2)]),
+    ]
+    dirty = [
+        shapely.Point(1, 2, NAN),
+        shapely.LineString([(0, 0, 1), (1, 1, NAN)]),
+        shapely.Polygon(nan_ring),
+        shapely.MultiPoint([(0, 0, 1), (1, 1, NAN)]),
+    ]
+    for g in clean:
+        assert _native_out.wkb_has_nan_z(shapely.to_wkb(g, flavor="iso")) is False
+    for g in dirty:
+        assert _native_out.wkb_has_nan_z(shapely.to_wkb(g, flavor="iso")) is True
+    assert len(walked) >= len(clean) + len(dirty)  # a Multi* walks its members too

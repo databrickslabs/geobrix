@@ -151,7 +151,16 @@ def _input_converter(atype):
 
 
 def _column_values(col):
-    """The Python values of one Arrow argument column, exactly: an INT or BIGINT is an int and a NULL is None."""
+    """The Python values of one Arrow argument column, exactly: an INT or BIGINT is an int and a NULL is None.
+
+    A native GEOMETRY / GEOGRAPHY column (the struct ``{srid, wkb}``) comes as ``NativeGeom`` values built from its two
+    child arrays: nothing is parsed here, so a function that only passes the geometry on pays for no geometry object,
+    and one that needs it parses once (``_geom.parse_geom``).
+    """
+    from databricks.labs.gbx import _geom
+
+    if _geom.is_native_struct_type(col.type):
+        return _geom.native_struct_values(col)
     conv = _input_converter(col.type)
     vals = col.to_pylist()
     return vals if conv is None else [conv(v) for v in vals]

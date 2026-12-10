@@ -7,11 +7,16 @@ another tier's dependencies (e.g. importing this from pyrx must NOT drag in
 pyvx's MVT/heavy deps).
 
 Accepted encodings mirror the heavyweight tier, which accepts BINARY|STRING for
-geometry inputs: WKB / EWKB ``bytes`` and WKT / EWKT ``str``.
+geometry inputs: WKB / EWKB ``bytes`` and WKT / EWKT ``str``. A native GEOMETRY or GEOGRAPHY value is accepted too, in
+every form it reaches Python in: a ``pyspark.sql.types.Geometry`` / ``Geography`` object (a row UDF), the
+``{srid, wkb}`` struct as a ``dict`` or ``Row`` (a row of an Arrow batch), or a :class:`NativeGeom` (what the Arrow
+transport builds from the struct's two child arrays, without parsing the geometry). A GEOGRAPHY is read as a geometry
+that carries its SRID (4326).
 """
 
 import re
-from typing import Any, Optional
+from collections.abc import Mapping
+from typing import Any, Optional, Tuple
 
 import shapely
 from shapely import from_wkb, from_wkt, set_srid
@@ -128,18 +133,82 @@ def _from_wkt_mixed_dim(text: str) -> BaseGeometry:
             raise exc from None
 
 
+class NativeGeom:
+    """One native GEOMETRY / GEOGRAPHY value as it arrives in an Arrow batch: the ``wkb`` and the ``srid`` of the
+    struct ``{srid, wkb}``, nothing parsed. :func:`parse_geom` reads it; a function that needs no geometry object
+    never builds one."""
+
+    __slots__ = ("wkb", "srid")
+
+    def __init__(self, wkb: Optional[bytes], srid: int = 0):
+        self.wkb, self.srid = wkb, srid
+
+    def __repr__(self) -> str:
+        n = None if self.wkb is None else len(self.wkb)
+        return f"NativeGeom(srid={self.srid}, wkb=<{n} bytes>)"
+
+    def __eq__(self, other) -> bool:
+        return (
+            isinstance(other, NativeGeom)
+            and self.srid == other.srid
+            and self.wkb == other.wkb
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.wkb, self.srid))
+
+
+_NATIVE_FIELDS = frozenset(("srid", "wkb"))
+
+
+def native_value(x: Any) -> Optional[Tuple[Optional[bytes], int]]:
+    """``(wkb, srid)`` of a native spatial value in any form it reaches Python in, else None (not a native value).
+
+    The forms: a :class:`NativeGeom`; a ``pyspark.sql.types.Geometry`` / ``Geography`` (has ``getBytes()`` and
+    ``getSrid()``; the WKB carries no SRID, ``getSrid()`` is it); the struct ``{srid, wkb}`` as a ``dict`` or a ``Row``.
+    """
+    if isinstance(x, NativeGeom):
+        return x.wkb, int(x.srid or 0)
+    get_wkb, get_srid = getattr(x, "getBytes", None), getattr(x, "getSrid", None)
+    if callable(get_wkb) and callable(get_srid):
+        return bytes(get_wkb()), int(get_srid())
+    fields = None
+    if isinstance(x, Mapping):
+        fields = x
+    elif hasattr(x, "asDict"):  # a pyspark Row
+        fields = x.asDict()
+    if fields is not None and set(fields) == _NATIVE_FIELDS:
+        wkb = fields["wkb"]
+        return (
+            None if wkb is None else bytes(wkb),
+            int(fields["srid"] or 0),
+        )
+    return None
+
+
 def geometry_value_as_ewkb(x: Any) -> Any:
-    """A GEOMETRY value of a Python UDF (``pyspark.sql.types.Geometry``, with ``getBytes()`` and ``getSrid()``) as EWKB
-    bytes, its SRID kept; anything else is returned as it is.
+    """A native GEOMETRY / GEOGRAPHY value (see :func:`native_value`) as EWKB bytes, its SRID kept; anything else is
+    returned as it is.
 
     Measured on Serverless env 6: a GEOMETRY column passed to a Python UDF arrives as a ``Geometry`` whose WKB carries no
     SRID and whose ``getSrid()`` is the SRID, the same as the Unity Catalog handlers receive it.
     """
-    get_wkb, get_srid = getattr(x, "getBytes", None), getattr(x, "getSrid", None)
-    if callable(get_wkb) and callable(get_srid):
-        g = from_wkb(bytes(get_wkb()))
-        return shapely.to_wkb(set_srid(g, int(get_srid())), include_srid=True)
-    return x
+    native = native_value(x)
+    if native is None:
+        return x
+    wkb, srid = native
+    if wkb is None:
+        return None
+    g = from_wkb(wkb)
+    return shapely.to_wkb(set_srid(g, srid) if srid else g, include_srid=True)
+
+
+def _parse_native(native: Tuple[Optional[bytes], int]) -> Optional[BaseGeometry]:
+    wkb, srid = native
+    if wkb is None:
+        return None
+    g = from_wkb(wkb)
+    return set_srid(g, srid) if srid else g
 
 
 def parse_geom(x: Any) -> Optional[BaseGeometry]:
@@ -150,6 +219,8 @@ def parse_geom(x: Any) -> Optional[BaseGeometry]:
       apply ``set_srid``, then ``from_wkt``. Mixed-dimensionality text (``LINESTRING Z
       (15 51 5, 16 52)``) is read as 3D with the missing Z as ``NaN``, the same as the
       heavyweight tier's reader.
+    - a native GEOMETRY / GEOGRAPHY value (``Geometry`` / ``Geography`` object, ``{srid, wkb}`` dict or ``Row``,
+      :class:`NativeGeom`) -> ``from_wkb`` of its ``wkb`` with its SRID set (an SRID of 0 sets none).
     - shapely geometry -> passthrough.
     - ``None`` / empty string -> ``None``.
     """
@@ -157,8 +228,12 @@ def parse_geom(x: Any) -> Optional[BaseGeometry]:
         return None
     if isinstance(x, BaseGeometry):
         return x
-    if isinstance(x, (bytes, bytearray)):
+    if isinstance(x, (bytes, bytearray, memoryview)):
         return from_wkb(bytes(x))  # handles WKB and EWKB
+    if not isinstance(x, str):
+        native = native_value(x)
+        if native is not None:
+            return _parse_native(native)
     s = str(x).strip()
     if not s:
         return None
@@ -172,10 +247,71 @@ def parse_geom(x: Any) -> Optional[BaseGeometry]:
     return _from_wkt_mixed_dim(s)
 
 
+# --- the Arrow batch form: a native column is a struct {srid, wkb}; its two child arrays are read, no row at a time ---
+
+
+def is_native_struct_type(atype) -> bool:
+    """True for the Arrow type a native GEOMETRY / GEOGRAPHY column has in a batch: ``struct<srid: int, wkb: binary>``
+    (the field order and the NOT NULL flags do not matter)."""
+    import pyarrow as pa
+
+    if not pa.types.is_struct(atype) or atype.num_fields != 2:
+        return False
+    fields = {atype.field(i).name: atype.field(i).type for i in range(2)}
+    return (
+        set(fields) == _NATIVE_FIELDS
+        and pa.types.is_integer(fields["srid"])
+        and (
+            pa.types.is_binary(fields["wkb"]) or pa.types.is_large_binary(fields["wkb"])
+        )
+    )
+
+
+def _native_children(arr):
+    """``(wkb, srid)`` child arrays of a native struct array, with the struct's own NULLs applied to both."""
+    parts = dict(zip((f.name for f in arr.type), arr.flatten()))
+    return parts["wkb"], parts["srid"]
+
+
+def native_struct_values(arr) -> list:
+    """The rows of a native struct array as :class:`NativeGeom` (None for a NULL row): the ``wkb`` and ``srid`` child
+    arrays are read in bulk, and no geometry is parsed."""
+    wkb, srid = _native_children(arr)
+    wkbs, srids = wkb.to_pylist(), srid.to_pylist()
+    return [None if w is None else NativeGeom(w, s or 0) for w, s in zip(wkbs, srids)]
+
+
+def parse_geom_array(arr):
+    """The geometries of an Arrow array as a numpy object array of shapely geometries (None for a NULL row), the batch
+    form of :func:`parse_geom`.
+
+    A native struct array (``{srid, wkb}``) and a BINARY array are decoded with one ``shapely.from_wkb`` call over the
+    ``wkb`` child (or the array) and one ``shapely.set_srid`` call over the ``srid`` child: no Python loop over the
+    rows. Any other array (WKT text, a list) is read row by row through :func:`parse_geom`.
+    """
+    import numpy as np
+    import pyarrow as pa
+
+    if isinstance(arr, pa.ChunkedArray):
+        arr = arr.combine_chunks()
+    if is_native_struct_type(arr.type):
+        wkb, srid = _native_children(arr)
+        geoms = shapely.from_wkb(wkb.to_numpy(zero_copy_only=False))
+        codes = srid.fill_null(0).to_numpy(zero_copy_only=False).astype("int64")
+        return shapely.set_srid(geoms, codes) if codes.any() else geoms
+    if pa.types.is_binary(arr.type) or pa.types.is_large_binary(arr.type):
+        return shapely.from_wkb(arr.to_numpy(zero_copy_only=False))
+    out = np.empty(len(arr), dtype=object)
+    for i, v in enumerate(arr.to_pylist()):
+        out[i] = parse_geom(v)
+    return out
+
+
 def geom_to_wkb(x: Any) -> Optional[bytes]:
     """Decode any accepted geometry encoding to WKB ``bytes``. None -> None.
 
     - WKB/EWKB ``bytes``/``bytearray`` -> returned as-is (already WKB).
+    - a native GEOMETRY / GEOGRAPHY value -> EWKB, its SRID kept (:func:`geometry_value_as_ewkb`).
     - WKT/EWKT ``str`` -> parsed via :func:`parse_geom` then ``to_wkb``.
     - shapely geometry -> ``to_wkb``.
 
@@ -186,6 +322,8 @@ def geom_to_wkb(x: Any) -> Optional[bytes]:
         return None
     if isinstance(x, (bytes, bytearray)):
         return bytes(x)  # already WKB / EWKB
+    if not isinstance(x, (str, BaseGeometry)) and native_value(x) is not None:
+        return geometry_value_as_ewkb(x)
     geom = parse_geom(x)
     if geom is None:
         return None

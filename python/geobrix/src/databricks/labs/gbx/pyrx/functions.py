@@ -1055,12 +1055,12 @@ def _fromfile_cutline(geom, clip_crs):
     ``clip_crs``."""
     import shapely
 
-    from databricks.labs.gbx._geom import geometry_value_as_ewkb, parse_geom
+    from databricks.labs.gbx._geom import parse_geom
     from databricks.labs.gbx.pyrx.core.crs import resolve_source_crs
 
     try:
-        # a GEOMETRY column arrives as a Geometry value (WKB without the SRID, and the SRID): EWKB keeps both
-        cut = parse_geom(geometry_value_as_ewkb(geom))
+        # a native GEOMETRY / GEOGRAPHY value keeps its SRID through parse_geom, as EWKB and EWKT do
+        cut = parse_geom(geom)
         if cut is not None:
             resolve_source_crs(shapely.get_srid(cut), crs=clip_crs)
     except Exception as exc:  # noqa: BLE001 - the reason is the answer

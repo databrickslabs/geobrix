@@ -264,6 +264,7 @@ markers = [
     "delta: tests that run on the local Spark/Delta session (test/zarr marks them in its conftest.py, other tests mark themselves); -m 'not delta' is the fast, Spark-free inner loop",
     "gdal_policy: a row of the GDAL driver policy; the policy_meta row fails if one skipped where the payload is present",
     "policy_meta: the one meta-row that checks the gdal_policy rows' outcomes (runs after them, see test/conftest.py)",
+    "native: tests of the native spatial types (GEOMETRY / GEOGRAPHY), which need PySpark 4.2 or later with spark.sql.geospatial.enabled=true; they skip where PySpark lacks the types (the host venv is PySpark 4.0), and gbx:test:pyrx --native runs them in the PySpark 4.2 venv",
     "connect: tests that use the spark_connect_local fixture (marked in test/conftest.py, not by hand); they cannot share a process with classic-session tests, so gbx:test:pyrx / gbx:test:light run them in a second pytest process and gbx:test:parity leaves them out",
 ]
 filterwarnings = [

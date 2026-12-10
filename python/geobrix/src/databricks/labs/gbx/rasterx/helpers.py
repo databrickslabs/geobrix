@@ -214,7 +214,7 @@ def _clip_in_bng(clip: bytes, clip_crs: Optional[str], src_crs):
     from databricks.labs.gbx._geom import parse_geom
     from databricks.labs.gbx.core.crs import crs_equal, resolve_source_crs
 
-    geom = parse_geom(bytes(clip))
+    geom = parse_geom(clip)
     crs = resolve_source_crs(shapely.get_srid(geom), crs=clip_crs) or src_crs
     if crs_equal(crs, _BNG):
         return geom

@@ -127,41 +127,43 @@ class RST_BoundingBoxEwkbTest extends PlanTest with SilentSparkSession {
         buf.array()
     }
 
-    test("the plain form's bytes are pinned: the corners of a north-up raster, upper left first, counter-clockwise") {
-        // 10 x 10 pixels of 100 m from (500000, 5500000): the box is 500000..501000 east, 5499000..5500000 north
-        val (wkb, _) = boxes(tileBytes(Some(sr("EPSG:32633")), 500000.0, 5500000.0, 100.0))
-        wkb shouldBe goldenWkb(
-          Seq((500000.0, 5500000.0), (500000.0, 5499000.0), (501000.0, 5499000.0), (501000.0, 5500000.0), (500000.0, 5500000.0)),
-          srid = 0
-        )
-    }
-
-    test("the native form writes the Python level's bytes: EWKB, lower right corner first, counter-clockwise") {
-        val (_, ewkb) = boxes(tileBytes(Some(sr("EPSG:32633")), 500000.0, 5500000.0, 100.0))
-        ewkb shouldBe goldenWkb(
-          Seq((501000.0, 5499000.0), (501000.0, 5500000.0), (500000.0, 5500000.0), (500000.0, 5499000.0), (501000.0, 5499000.0)),
-          srid = 32633
-        )
-    }
-
-    test("a raster that is not north-up has the box of its bounds in the native form, as the Python level's bounds are") {
+    /** A 10 x 10 tile with this geotransform (and CRS, if any), as GTiff bytes. */
+    private def tileWith(gt: Array[Double], crs: Option[SpatialReference]): Array[Byte] = {
         val ds: Dataset = gdal.GetDriverByName("MEM").Create("", 10, 10, 1, gdalconstConstants.GDT_Byte)
-        val bytes =
-            try {
-                ds.SetGeoTransform(Array(500000.0, 100.0, 20.0, 5500000.0, 30.0, -100.0)) // skewed
-                ds.SetSpatialRef(sr("EPSG:32633"))
-                RasterDriver.writeToBytes(ds, Map("driver" -> "GTiff"))
-            } finally ds.delete()
-        val (_, ewkb) = boxes(bytes)
-        // the corners: (500000, 5500000), (501000, 5500300), (501200, 5499300), (500200, 5499000)
-        val e = JTS.fromWKB(ewkb)
-        sridOf(ewkb) shouldBe 32633
-        val box = e.getEnvelopeInternal
-        (box.getMinX, box.getMaxX, box.getMinY, box.getMaxY) shouldBe ((500000.0, 501200.0, 5499000.0, 5500300.0))
-        e.getCoordinates.length shouldBe 5
-        e.getCoordinates.count(c => c.x == box.getMaxX && c.y == box.getMinY) shouldBe 2 // a box: it starts and ends at the lower right
-        e.getCoordinate.x shouldBe box.getMaxX
-        e.getCoordinate.y shouldBe box.getMinY
+        try {
+            ds.SetGeoTransform(gt)
+            crs.foreach(c => ds.SetSpatialRef(c))
+            RasterDriver.writeToBytes(ds, Map("driver" -> "GTiff"))
+        } finally ds.delete()
+    }
+
+    /** The one canonical ring of a box: from the lower right corner, counter-clockwise (the Python level's `shapely.box`). */
+    private def canonical(minX: Double, minY: Double, maxX: Double, maxY: Double): Seq[(Double, Double)] =
+        Seq((maxX, minY), (maxX, maxY), (minX, maxY), (minX, minY), (maxX, minY))
+
+    // (name, geotransform, the box it covers): every orientation gives the same ring from the same corner
+    private val orientations: Seq[(String, Array[Double], (Double, Double, Double, Double))] = Seq(
+      ("north-up", Array(500000.0, 100.0, 0.0, 5500000.0, 0.0, -100.0), (500000.0, 5499000.0, 501000.0, 5500000.0)),
+      ("south-up", Array(500000.0, 100.0, 0.0, 5499000.0, 0.0, 100.0), (500000.0, 5499000.0, 501000.0, 5500000.0)),
+      ("east-west flipped", Array(501000.0, -100.0, 0.0, 5500000.0, 0.0, -100.0), (500000.0, 5499000.0, 501000.0, 5500000.0)),
+      ("flipped both ways", Array(501000.0, -100.0, 0.0, 5499000.0, 0.0, 100.0), (500000.0, 5499000.0, 501000.0, 5500000.0)),
+      // corners (500000, 5500000), (501000, 5500300), (501200, 5499300), (500200, 5499000): the bounds of the footprint
+      ("rotated and skewed", Array(500000.0, 100.0, 20.0, 5500000.0, 30.0, -100.0), (500000.0, 5499000.0, 501200.0, 5500300.0))
+    )
+
+    for ((name, gt, (minX, minY, maxX, maxY)) <- orientations) {
+        test(s"a $name raster with a CRS: both forms write the canonical ring, the plain one as plain WKB and the native one as EWKB") {
+            val (wkb, ewkb) = boxes(tileWith(gt, Some(sr("EPSG:32633"))))
+            val ring = canonical(minX, minY, maxX, maxY)
+            wkb shouldBe goldenWkb(ring, srid = 0)
+            ewkb shouldBe goldenWkb(ring, srid = 32633)
+        }
+
+        test(s"a $name raster with no CRS: both forms write the same canonical ring with no SRID") {
+            val (wkb, ewkb) = boxesOrNull(tileWith(gt, None))
+            wkb shouldBe goldenWkb(canonical(minX, minY, maxX, maxY), srid = 0)
+            ewkb shouldBe wkb
+        }
     }
 
     test("the SRID rule reads the dataset it is given: an EPSG, an ESRI, an authority-less and a CRS-less dataset") {

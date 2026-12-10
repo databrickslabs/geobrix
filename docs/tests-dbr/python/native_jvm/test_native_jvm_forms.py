@@ -424,15 +424,16 @@ def test_a_native_session_still_defaults_to_the_python_level(spark):
 # ------------------------------------------------------------------------------------------------------ the raster box
 
 
-def _tile_bytes(crs, west=500000.0, north=5500000.0, step=100.0, size=10):
-    """A GeoTIFF of `size` x `size` pixels in `crs` (a string rasterio reads, or None), as bytes."""
+def _tile_bytes(crs, west=500000.0, north=5500000.0, step=100.0, size=10, transform=None):
+    """A GeoTIFF of `size` x `size` pixels in `crs` (a string rasterio reads, or None), as bytes; `transform` (an Affine) replaces the
+    north-up one made from `west`, `north` and `step`."""
     import numpy as np
     import rasterio
     from rasterio.transform import from_origin
 
     buf = io.BytesIO()
     with rasterio.MemoryFile() as mem:
-        kw = dict(driver="GTiff", height=size, width=size, count=1, dtype="uint8", transform=from_origin(west, north, step, step))
+        kw = dict(driver="GTiff", height=size, width=size, count=1, dtype="uint8", transform=transform or from_origin(west, north, step, step))
         if crs is not None:
             kw["crs"] = crs
         with mem.open(**kw) as dst:
@@ -475,25 +476,32 @@ def test_boundingbox_of_a_raster_with_no_crs_is_the_box_with_srid_0_at_both_leve
     assert _same(jvm, py)
 
 
-def test_boundingbox_in_a_wkb_session_is_the_bytes_it_always_was(spark):
-    """The flag is in the registration: a wkb session installs the plain companion, and its box has no SRID header."""
-    data = _tile_bytes("EPSG:32633")
-    manager.register(spark, only=["gbx_rst_fromcontent", "gbx_rst_boundingbox"], geometry="wkb", _levels={"gbx_rst_boundingbox": ("L1", "-")})
-    try:
-        wkb = spark.sql(f"SELECT gbx_rst_boundingbox(gbx_rst_fromcontent(X'{data.hex()}', 'GTiff'))").collect()[0][0]
-        geom = shapely.from_wkb(bytes(wkb))
-        assert geom.geom_type == "Polygon" and bytes(wkb)[4] & 0x20 == 0, "plain WKB: no SRID flag"
-    finally:
-        manager.register(spark, only=["gbx_rst_boundingbox"], geometry="native")
+ORIENTATIONS = {
+    "north-up": (100, 0, 500000, 0, -100, 5500000),
+    "south-up": (100, 0, 500000, 0, 100, 5499000),
+    "east-west-flipped": (-100, 0, 501000, 0, -100, 5500000),
+    "flipped-both-ways": (-100, 0, 501000, 0, 100, 5499000),
+    "rotated": (100, 20, 500000, 30, -100, 5500000),
+}
 
 
-@pytest.mark.parametrize("crs,west,north,step,srid", BOX_CASES, ids=[c[0] for c in BOX_CASES])
-def test_boundingbox_ewkb_bytes_are_the_python_levels(spark, crs, west, north, step, srid):
-    """The vertices start where the Python level starts them (the lower right corner, counter-clockwise), so the EWKB is the same bytes."""
-    data = _tile_bytes(crs, west, north, step)
-    sql = f"SELECT st_asewkb(gbx_rst_boundingbox(gbx_rst_fromcontent(X'{data.hex()}', 'GTiff')))"
+@pytest.mark.parametrize("crs", ["EPSG:32633", "ESRI:54008", None], ids=["epsg", "esri", "no-crs"])
+@pytest.mark.parametrize("coeffs", list(ORIENTATIONS.values()), ids=list(ORIENTATIONS))
+def test_boundingbox_writes_one_canonical_ring_at_every_level_for_every_orientation(spark, crs, coeffs):
+    """The normalized box, from the lower right corner, counter-clockwise, whether the raster is north-up, south-up, flipped, rotated or
+    has no CRS: the JVM's bytes are the Python level's, in a native session (EWKB) and in a wkb session (plain WKB)."""
+    from rasterio.transform import Affine
+
+    data = _tile_bytes(crs, transform=Affine(*coeffs))
+    inner = f"gbx_rst_fromcontent(X'{data.hex()}', 'GTiff')"
     manager.register(spark, only=["gbx_rst_fromcontent"], geometry="native")
-    jvm, py = _both(spark, "gbx_rst_boundingbox", sql)
+    jvm, py = _both(spark, "gbx_rst_boundingbox", f"SELECT st_asewkb(gbx_rst_boundingbox({inner}))")
     _ok(jvm, py)
-    assert bytes(jvm) == bytes(py), (crs, bytes(jvm).hex(), bytes(py).hex())
-
+    assert bytes(jvm) == bytes(py), (crs, coeffs, bytes(jvm).hex(), bytes(py).hex())
+    # a wkb session: the plain companion against the Python level, no SRID flag
+    plain = {}
+    for level in ("L3", "L1"):
+        manager.register(spark, only=["gbx_rst_fromcontent", "gbx_rst_boundingbox"], geometry="wkb", _levels={"gbx_rst_boundingbox": (level, "-")})
+        plain[level] = bytes(spark.sql(f"SELECT gbx_rst_boundingbox({inner})").collect()[0][0])
+    manager.register(spark, only=["gbx_rst_boundingbox"], geometry="native")
+    assert plain["L1"] == plain["L3"] and plain["L1"][4] & 0x20 == 0, "plain WKB: the same bytes at both levels, no SRID flag"

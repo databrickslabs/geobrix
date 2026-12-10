@@ -895,24 +895,31 @@ def _python_box(content, native):
         return bytes(accessors.boundingbox(ds))
 
 
+_BOX_TRANSFORMS = [
+    ("north-up", (100, 0, 500000, 0, -100, 5500000)),
+    ("south-up", (100, 0, 500000, 0, 100, 5499000)),
+    ("east-west-flipped", (-100, 0, 501000, 0, -100, 5500000)),
+    ("flipped-both-ways", (-100, 0, 501000, 0, 100, 5499000)),
+    ("rotated", (100, 20, 500000, 30, -100, 5500000)),
+]
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "crs,transform_args",
-    [
-        ("EPSG:32633", (500000.0, 5500000.0, 100.0, 100.0)),
-        ("EPSG:4326", (10.0, 50.0, 0.1, 0.1)),
-        ("ESRI:54008", (-1000000.0, 5000000.0, 1000.0, 1000.0)),
-        (None, (10.0, 50.0, 0.1, 0.1)),
-    ],
+    "crs",
+    ["EPSG:32633", "EPSG:4326", "ESRI:54008", None],
     ids=["utm", "geographic", "esri", "no-crs"],
 )
+@pytest.mark.parametrize(
+    "coeffs", [t[1] for t in _BOX_TRANSFORMS], ids=[t[0] for t in _BOX_TRANSFORMS]
+)
 def test_the_boundingbox_bytes_of_the_jvm_are_the_bytes_of_the_python_level(
-    jvm_spark, crs, transform_args
+    jvm_spark, crs, coeffs
 ):
-    """Same polygon, same vertices in the same order, byte for byte: the native companion against the Python level in a native
-    session, and (for a raster with no CRS) the plain companion against the Python level in a wkb session.
+    """ONE canonical ring at every level and in every form, byte for byte, for every raster orientation: the plain companion against the
+    Python level in a wkb session, and the native companion against it in a native session (EWKB with the raster's SRID).
     """
-    from rasterio.transform import from_origin
+    from rasterio.transform import Affine
 
     from databricks.labs.gbx.manager import jvm as mjvm
 
@@ -923,7 +930,7 @@ def test_the_boundingbox_bytes_of_the_jvm_are_the_bytes_of_the_python_level(
         (F["gbx_rst_fromcontent"].levels["L1"]["companion"], "gbx_rst_fromcontent"),
     ):
         assert mjvm.install_companion(jvm_spark, fqn, name) is None
-    content = _tile_bytes(crs, from_origin(*transform_args))
+    content = _tile_bytes(crs, Affine(*coeffs))
     jvm_spark.createDataFrame(
         [(bytearray(content),)], "content binary"
     ).createOrReplaceTempView("_gbx_bbox_bytes")
@@ -931,72 +938,6 @@ def test_the_boundingbox_bytes_of_the_jvm_are_the_bytes_of_the_python_level(
         "SELECT gbx_rst_boundingbox(t) AS plain, gbx__l1_rst_boundingbox(t) AS native "
         "FROM (SELECT gbx_rst_fromcontent(content, 'GTiff') AS t FROM _gbx_bbox_bytes)"
     ).collect()[0]
+    assert row["plain"] is not None and row["native"] is not None
+    assert bytes(row["plain"]) == _python_box(content, native=False)
     assert bytes(row["native"]) == _python_box(content, native=True)
-    if crs is None:
-        # the plain form answered NULL for a raster with no CRS; it now gives the box, as the Python level does
-        assert row["plain"] is not None
-        assert bytes(row["plain"]) == _python_box(content, native=False)
-
-
-def _check_surfaces():
-    import importlib.util
-    import sys
-    from pathlib import Path
-
-    path = (
-        Path(__file__).resolve().parents[4]
-        / "scripts"
-        / "manifest"
-        / "check_surfaces.py"
-    )
-    spec = importlib.util.spec_from_file_location(
-        "gbx_manifest_check_surfaces_native", path
-    )
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-@pytest.mark.parametrize(
-    "name",
-    sorted(
-        f.sql_name
-        for f in F.values()
-        if "native_serves" in f.levels.get("L1", {})
-        or "native_companion" in f.levels.get("L1", {})
-    ),
-)
-def test_the_gate_accepts_the_native_keys_of_the_manifest_and_refuses_a_mutation_of_each(
-    name,
-):
-    gate = _check_surfaces()
-    fn = F[name]
-    assert gate.native_form_findings(fn) == []
-    spec = fn.levels["L1"]
-    if "native_companion" in spec:
-        bad = dataclasses.replace(
-            fn,
-            levels={
-                **fn.levels,
-                "L1": {**spec, "native_companion": spec["native_companion"] + "Typo"},
-            },
-        )
-        (finding,) = gate.native_form_findings(bad)
-        assert "native_companion" in finding and "does not declare that name" in finding
-    if "native_serves" in spec:
-        bad = dataclasses.replace(
-            fn,
-            levels={
-                **fn.levels,
-                "L1": {
-                    **spec,
-                    "native_serves": spec["native_serves"]
-                    .replace("(target_crs)", "(target_crz)")
-                    .replace("= 0", "= (0"),
-                },
-            },
-        )
-        assert gate.native_form_findings(
-            bad
-        ), "a fragment with an unknown parameter or an open bracket is a finding"

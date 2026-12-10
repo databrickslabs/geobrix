@@ -53,7 +53,7 @@ object RST_BoundingBox extends WithExpressionInfo {
                 val ds = RasterSerializationUtil.rowToDS(row, dt, gated = false)
                 try {
                     // the SRID comes from the dataset opened above, never from a second open of the tile
-                    if (ewkb) ewkbOf(executeEwkb(ds), authoritySrid(ds)) else JTS.toWKB(execute(ds))
+                    if (ewkb) ewkbOf(execute(ds), authoritySrid(ds)) else JTS.toWKB(execute(ds))
                 } finally {
                     RasterDriver.releaseDataset(ds)
                 }
@@ -64,14 +64,12 @@ object RST_BoundingBox extends WithExpressionInfo {
           )
         ).map(_.asInstanceOf[Array[Byte]]).orNull
 
-    /** The box of the raster in its own CRS. A raster with no CRS has none to transform from, so its box is the envelope of its corners
-      * in the raster's coordinates, ordered as the Python level writes it (see [[pythonBox]]); the SRID stays 0. */
-    def execute(ds: Dataset): Geometry =
-        if (hasCrs(ds)) BoundingBox.bbox(ds, ds.GetSpatialRef) else pythonBox(BoundingBox.bboxNoCrs(ds))
-
-    /** The box of the `ewkb` form: the envelope of the raster's corners (by the whole geotransform), in the vertex order of the Python
-      * level, so the bytes of the two levels are the same. The CRS is the raster's own, so no transform is made. */
-    def executeEwkb(ds: Dataset): Geometry = pythonBox(BoundingBox.bboxNoCrs(ds))
+    /** The box of the raster: ONE canonical ring at every level and in every form. It is the normalized bounds of the raster's
+      * corners (by the whole geotransform, so a south-up or east-west flipped raster gives the box a north-up one does, and a rotated
+      * or skewed one the box of its footprint's bounds), written from the lower right corner, counter-clockwise: the Python level's
+      * `shapely.box(minx, miny, maxx, maxy)`, byte for byte. The raster's CRS is its own, so no transform is made, and a raster with no
+      * CRS gets its box too (its SRID stays 0). */
+    def execute(ds: Dataset): Geometry = pythonBox(BoundingBox.bboxNoCrs(ds))
 
     /** The envelope of `g` as a polygon starting at its lower right corner and running counter-clockwise: the vertex order of the
       * Python level's `shapely.box(left, bottom, right, top)`. */
@@ -80,11 +78,6 @@ object RST_BoundingBox extends WithExpressionInfo {
         JTS.polygonFromXYs(
           Array((e.getMaxX, e.getMinY), (e.getMaxX, e.getMaxY), (e.getMinX, e.getMaxY), (e.getMinX, e.getMinY), (e.getMaxX, e.getMinY))
         )
-    }
-
-    private def hasCrs(ds: Dataset): Boolean = {
-        val sr = ds.GetSpatialRef
-        sr != null && Option(sr.ExportToWkt()).exists(_.nonEmpty)
     }
 
     /** The numeric authority code of the dataset's CRS (EPSG 4326 -> 4326, ESRI 54008 -> 54008), 0 when it has none or the

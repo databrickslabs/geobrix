@@ -80,12 +80,21 @@ def upperlefty(ds) -> float:
 
 
 def boundingbox(ds) -> bytes:
-    b = ds.bounds  # (left, bottom, right, top)
+    """The raster's box as WKB: one canonical ring at every level and in every form. The box is the normalized bounds (min and max of
+    the corners, so a south-up or east-west flipped raster gives the box a north-up one does; a rotated or skewed raster gives the
+    box of its footprint's bounds), written from its lower right corner, counter-clockwise: ``shapely.box(minx, miny, maxx, maxy)``.
+    The JVM level writes the same bytes (``RST_BoundingBox``)."""
+    b = (
+        ds.bounds
+    )  # (left, bottom, right, top); rasterio does not order a raster that is not north-up
+    left, right = sorted((b.left, b.right))
+    bottom, top = sorted((b.bottom, b.top))
+    geom = box(left, bottom, right, top)
     if (
         _native_out.stamping()
     ):  # a native session: EWKB with the raster's SRID (none when its CRS has no integer code)
-        return write_ewkb(box(b.left, b.bottom, b.right, b.top), srid(ds))
-    return write_ewkb(box(b.left, b.bottom, b.right, b.top), include_srid=False)
+        return write_ewkb(geom, srid(ds))
+    return write_ewkb(geom, include_srid=False)
 
 
 def metadata(ds) -> Dict[str, str]:

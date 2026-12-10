@@ -1,11 +1,11 @@
 {
   "written_by": "bash scripts/commands/gbx-native-verify-arches.sh",
   "checked_by": "python3 scripts/native/native_inputs.py check-stamp (CI: build_main.yml, job arch-gate)",
-  "native_inputs_sha256": "c40ab22dac9b4eab889e9f20563884bc6a224050f393facd5a68973104a6fd9c",
-  "date": "2026-11-30",
+  "native_inputs_sha256": "5c74b0dea85c8c304d5caad7cc3cc4c0c9ce388a9e712271920c604bcb1af6cd",
+  "date": "2026-12-10",
   "gdal_version": "3.13.3",
   "native_revision": "1",
-  "built_from": "ae006e6109a1d0e01023e0d562533b6162f7715c",
+  "built_from": "0bd05151a70e771f82756b00ed0f52abeb00900d",
   "results": {
     "aarch64": {
       "verify_native": {
@@ -64,7 +64,7 @@
     "python/geobrix/envs/runtimes/env6.txt": "d6b970fefc50039a8a7349ec4d61ca4343281be5659eb29d514f84af246dcdfb",
     "python/geobrix/envs/runtimes/env6ml.txt": "56804a31edfefc62670d4b63ebe7606c13ed4151a8a912c2ff5fc340295f69ca",
     "python/geobrix/envs/size-budget.json": "cd25bf2adb67934327c5627eddd7dd3513d48dbc55c3671777060097fd2d8ad5",
-    "python/geobrix/pyproject.toml": "a92878adff84856e2271358ebf934d37d66759591d652dc14b5273f2ac154107",
+    "python/geobrix/pyproject.toml": "0a2937432d853627a0319f88439d1b9c938903f2318e2ba3c18c7e6561af6f49",
     "python/geobrix/requirements-build.txt": "6f62c3d236582984ee9a5df564200e94b97e5ce162aac12071c493abc708e45e",
     "python/geobrix/src/_gbx_native_path.py": "91439a475d1c3910874667efef67770407ddd5ff03854c40bfa85d0bb2ce0361",
     "python/geobrix/src/databricks/labs/gbx/_native/__init__.py": "b4c7570a75640fd57ab6d5e0eebcbdb7694fcb3b1df3e419570f7276ca1f4429",

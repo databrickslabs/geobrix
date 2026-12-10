@@ -355,6 +355,8 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
     geometry, and per row the native result equals the `wkb` result (WKB bytes, the SRID by the function's rule).
     """
     fn = manifest.load().functions[sql_name]
+    # The Rust kernel form (variant `d`) has no function with a geometry in or out today, so no native item reaches this line;
+    # the skip mirrors the wkb leg for the day one does (an unavailable form is the environment's, as it is there).
     if (level, variant) == ("L3", "d") and _rs.unavailable_reason():
         pytest.skip(_rs.unavailable_reason())
     if level == "L3" and (
@@ -390,7 +392,11 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
             # a native value the type refuses (an SRID it does not know, a ring of too few points): the case runs again with
             # its original input, and is red only if that fails too (then it is the result the type refuses)
             refused_in = [
-                c for c, m in ran_native if m and oracle_native.is_input_refusal(m)
+                c
+                for c, m in ran_native
+                if m
+                and oracle_native.is_input_refusal(m)
+                and c.cid in oracle_native.INPUT_REFUSAL_CASES
             ]
             if refused_in:
                 ran_native = [(c, m) for c, m in ran_native if c not in refused_in]
@@ -403,6 +409,17 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
     ]
     assert not red, "\n".join(f"[{leg}] {m[-500:]}" for leg, _, m in red)
     differ = []
+    # native inputs are really native: a runner that stopped building the argument views would leave every row on bytes
+    if (
+        sql_name not in oracle_native.NO_NATIVE_VIEW
+        and oracle_native.expects_native_views(
+            fn, native_in, lambda c: oracles.argument_rows(c, str(tmp_path))
+        )
+    ):
+        assert native_views, (
+            f"{sql_name}: {len(native_in)} case(s) hold a geometry value for a native column, but no argument view was built "
+            "native (the runner no longer builds its views with spark.createDataFrame?)"
+        )
     for c in cases:
         if c.kind in ("raises", "uc_refused"):
             continue
@@ -430,8 +447,8 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
     print(
         f"NATIVE-LEG {fn.oracle} {sql_name} {variant or '-'} cases={len(cases)} "
         f"compared={sum(c.cid in native_tap.records for c in cases)} refused={len(native_tap.refused)} "
-        f"native_in={len(native_in)} wkb_in={len(wkb_in)} input_refused={len(refused_in)} "
-        f"native_views={len(native_views)}"
+        f"buildable={len(native_in)} original_form={len(wkb_in)} native_views={len(native_views)} "
+        f"input_refused={[c.cid for c in refused_in]} refused_cids={sorted(native_tap.refused)}"
     )
 
 

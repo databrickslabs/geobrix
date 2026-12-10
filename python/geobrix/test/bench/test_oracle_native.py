@@ -283,7 +283,10 @@ def test_a_tap_records_the_three_judges_and_leaves_the_module_as_it_was():
         assert oracles._check_rows(case, ["r"], [1]) is None
         assert oracles.check(case, "v", [1, 2]) is None
     assert (oracles.verdict, oracles._check_rows, oracles.check) == before
-    assert tap.records["a"] == (["v"], [1, 2])  # the last judge to run: check
+    assert tap.records["a"] == (
+        ["v"],
+        [[1, 2]],
+    )  # the last judge to run: check (one call: one argument row)
     assert "b" not in tap.records and raising.cid == "b"
 
 
@@ -424,3 +427,104 @@ def test_a_nan_z_refusal_needs_a_nan_z_in_the_wkb_result():
             SimpleNamespace(cid="s", kind="exact"), RuntimeError("boom")
         )
     assert list(tap.refused) == ["r"]
+
+
+# --- the result must BE native where the rule says geometry; the SRID rule must say something -------------------------------
+
+
+def test_a_binary_result_where_the_rule_says_geometry_is_a_flaw():
+    # equal bytes used to pass: an output that was never adapted looks the same as one that was
+    (flaw,) = on.diff(EWKB, EWKB, 4326, "input")
+    assert "BINARY where the rule 'input' gives GEOMETRY" in flaw
+    assert on.diff(EWKB, Native(WKB, 4326), 4326, "input") == []
+
+
+def test_a_row_that_states_its_format_may_stay_bytes_or_text():
+    assert on.diff(b"\x01", b"\x01", None, "format") == []
+    assert on.diff("POINT (1 2)", "POINT (1 2)", None, "format") == []
+
+
+def test_only_the_listed_fields_of_a_struct_must_be_native():
+    w = {"cellid": 7, "raster": b"\x00\x01", "chip": EWKB}
+    ok = {"cellid": 7, "raster": b"\x00\x01", "chip": Native(WKB, 27700)}
+    assert on.diff(w, ok, 27700, "fixed:27700", geom_fields=("chip",)) == []
+    stayed = dict(ok, chip=EWKB)
+    (flaw,) = on.diff(w, stayed, 27700, "fixed:27700", geom_fields=("chip",))
+    assert flaw.startswith("out.chip: BINARY")
+    # no listed fields: every bytes cell of the result is a geometry
+    assert on.diff([EWKB, None], [EWKB, None], 4326, "input")
+
+
+def test_the_members_of_an_array_of_structs_are_native_below_a_listed_field():
+    w = [{"cellid": 1, "chip": EWKB}, {"cellid": 2, "chip": None}]
+    ok = [{"cellid": 1, "chip": Native(WKB, 27700)}, {"cellid": 2, "chip": None}]
+    assert on.diff(w, ok, 27700, "fixed:27700", geom_fields=("chip",)) == []
+    bad = [{"cellid": 1, "chip": EWKB}, {"cellid": 2, "chip": None}]
+    assert on.diff(w, bad, 27700, "fixed:27700", geom_fields=("chip",))
+
+
+def test_a_row_the_rule_cannot_say_an_srid_for_is_a_flaw_not_a_pass():
+    # no expected SRID and the wkb leg wrote none: the check used to pass whatever SRID came back
+    (flaw,) = on.diff(WKB, Native(WKB, 3857), None, "arg:srid")
+    assert "neither the rule" in flaw
+    assert on.diff(WKB, Native(WKB, 3857), 3857, "arg:srid") == []
+
+
+def test_a_generators_outputs_answer_its_one_call_so_the_rule_reads_its_arguments():
+    """The two interpolation generators' arguments start with an ARRAY: the one argument row used to be taken for a list of
+    rows and its first member (the points) for the call, so `arg:srid` read nothing and the SRID went unchecked.
+    """
+    fn = fn_of("gbx_st_interpolateelevationbbox")
+    names = [p.name for p in fn.params]
+    call = [None] * len(fn.params)
+    call[0] = [WKB, WKB]
+    call[names.index("srid")] = 25833
+    outs_w = [{"elevation_point": WKB}] * 2
+    ok = [{"elevation_point": Native(WKB, 25833)}] * 2
+    assert on.compare(fn, (outs_w, [call]), (ok, [call])) is None
+    wrong = [{"elevation_point": Native(WKB, 4326)}] * 2
+    assert "SRID 4326, the rule 'arg:srid' gives 25833" in on.compare(
+        fn, (outs_w, [call]), (wrong, [call])
+    )
+    geom = fn_of("gbx_st_interpolateelevationgeom")
+    gcall = [None] * len(geom.params)
+    gcall[[p.name for p in geom.params].index("grid_origin")] = EWKB
+    outs = [{"elevation_point": WKB}]
+    assert (
+        on.compare(
+            geom, (outs, [gcall]), ([{"elevation_point": Native(WKB, 4326)}], [gcall])
+        )
+        is None
+    )
+    assert on.compare(
+        geom, (outs, [gcall]), ([{"elevation_point": Native(WKB, 3857)}], [gcall])
+    )
+
+
+def test_the_tap_keeps_each_calls_argument_rows():
+    tap = on.Tap(judge=False)
+    gen = SimpleNamespace(cid="g", kind="exact")
+    win = SimpleNamespace(cid="w", kind="windows_batch")
+    with tap.installed():
+        oracles._check_rows(gen, ["r1", "r2"], [["pts"], 3])
+        oracles._check_rows(win, ["r"], [[1], [2]])
+        oracles.check(SimpleNamespace(cid="a", kind="exact"), "v", [["m1", "m2"], 0.5])
+    assert tap.records["g"] == (["r1", "r2"], [[["pts"], 3]])
+    assert tap.records["w"] == (["r"], [[1], [2]])
+    assert tap.records["a"] == (["v"], [[["m1", "m2"], 0.5]])
+
+
+def test_the_listed_input_refusal_cases_and_the_view_allow_list_have_reasons():
+    assert all(on.INPUT_REFUSAL_CASES.values()) and all(on.NO_NATIVE_VIEW.values())
+    fn = fn_of("gbx_st_makevalid")
+    rows = {"a": [[EWKB]], "b": [[None]], "r": [[EWKB]]}
+    cases = [
+        SimpleNamespace(cid=c, sql=("select 1" if c == "r" else None)) for c in rows
+    ]
+    assert on.expects_native_views(fn, cases[:1], lambda c: rows[c.cid])
+    assert not on.expects_native_views(
+        fn, cases[1:2], lambda c: rows[c.cid]
+    )  # a NULL geometry builds no view
+    assert not on.expects_native_views(
+        fn, cases[2:], lambda c: rows[c.cid]
+    )  # a recipe has no view

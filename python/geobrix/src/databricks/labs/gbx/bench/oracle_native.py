@@ -234,6 +234,34 @@ def has_non_finite(value) -> bool:
         return True
 
 
+def expects_native_views(fn, cases, arguments) -> bool:
+    """True when some case of ``cases`` (the ones that take native values) holds a non-NULL geometry value in a column that
+    becomes native, so the native leg must have built at least one native view. A recipe case (an SQL statement that builds its
+    own input) has no view."""
+    for c in cases:
+        if getattr(c, "sql", None) is not None:
+            continue
+        if next(_geometry_values(fn, arguments(c)), None) is not None:
+            return True
+    return False
+
+
+# Rows of a function that take no native view, with the reason (the leg asserts a view for every other function that has
+# a non-NULL geometry value in a native column).
+NO_NATIVE_VIEW = {
+    "gbx_rst_fromfile": "its rows are SQL recipes, which build their own inputs and have no argument view",
+}
+
+# Cases the native type refuses as an INPUT (a value it cannot hold); each runs again in its original form. Any other case that
+# fails with the type's own refusal stays red: it may be the result the type refuses.
+INPUT_REFUSAL_CASES = {
+    "crs_plain": "SRID 999999 is unknown to the native type",
+    "crs_unknown_srid": "SRID 999999 is unknown to the native type",
+    "tcrs_unknown_srid": "SRID 999999 is unknown to the native type",
+    "ev_too_few_points": "a ring of fewer than four points",
+}
+
+
 def keeps_its_form(cid: str) -> bool:
     """True for one case in three: it stays WKB or WKT where the others take native values, so every table mixes the forms
     (a stable choice by the case id)."""
@@ -400,16 +428,30 @@ def diff(
     rule: str,
     where: str = "out",
     limit: int = 3,
+    geom_fields: Tuple[str, ...] = (),
 ) -> List[str]:
     """What differs between a ``wkb`` leg value and the native leg's value of the same cell: the geometry parts (WKB bytes
     equal, the SRID by the rule, NULL to NULL), everything else equal. Empty when they agree.
+
+    A row whose rule says geometry (not ``format``) must return native values where the ``wkb`` leg returned bytes: the
+    whole result when the row lists no ``geom_fields``, else those fields (anywhere below them, in an array too). A result
+    that stayed BINARY is a flaw.
     """
     flaws: List[str] = []
-    _diff(wkb_value, native_value, expected, rule, where, flaws)
+    _diff(
+        wkb_value,
+        native_value,
+        expected,
+        rule,
+        where,
+        flaws,
+        tuple(geom_fields),
+        not geom_fields,
+    )
     return flaws[:limit]
 
 
-def _diff(w, n, expected, rule, where, flaws):
+def _diff(w, n, expected, rule, where, flaws, geom_fields=(), in_geom=True):
     if is_native(n):
         if rule == "format":
             flaws.append(f"{where}: a native value from a row that states its format")
@@ -425,6 +467,11 @@ def _diff(w, n, expected, rule, where, flaws):
                 f"{where}: WKB differs: native {bytes(n.getBytes()).hex()} vs wkb leg {bytes(wkb).hex()}"
             )
         got = int(n.getSrid())
+        if expected is None and not srid and rule:
+            # nothing says what the SRID must be: the check would pass whatever it is
+            flaws.append(
+                f"{where}: SRID {got}, and neither the rule {rule!r} nor the wkb leg says which SRID it must be"
+            )
         want = expected if expected is not None else (srid or None)
         if want is not None and got != want:
             flaws.append(f"{where}: SRID {got}, the rule {rule!r} gives {want}")
@@ -446,12 +493,32 @@ def _diff(w, n, expected, rule, where, flaws):
                 f"{where}: {'NULL' if n is None else 'a value'} native, {'NULL' if w is None else 'a value'} in the wkb leg"
             )
         return
+    if (
+        in_geom
+        and rule not in ("", "format")
+        and isinstance(w, (bytes, bytearray, memoryview))
+    ):
+        # the wkb leg returned bytes here and the rule says a geometry: a BINARY native result means the output was never
+        # adapted (equal bytes would otherwise pass)
+        flaws.append(
+            f"{where}: BINARY where the rule {rule!r} gives GEOMETRY (the native result was not adapted)"
+        )
+        return
     if isinstance(w, dict) and isinstance(n, dict):
         if list(w) != list(n):
             flaws.append(f"{where}: keys {list(n)} vs {list(w)}")
             return
         for k in w:
-            _diff(w[k], n[k], expected, rule, f"{where}.{k}", flaws)
+            _diff(
+                w[k],
+                n[k],
+                expected,
+                rule,
+                f"{where}.{k}",
+                flaws,
+                geom_fields,
+                in_geom or k in geom_fields,
+            )
         return
     if isinstance(w, (list, tuple)) and isinstance(n, (list, tuple)):
         fw, fn_ = _fields(w), _fields(n)
@@ -463,7 +530,16 @@ def _diff(w, n, expected, rule, where, flaws):
             return
         for i, (a, b) in enumerate(zip(w, n)):
             label = f"{where}.{fw[i]}" if fw else f"{where}[{i}]"
-            _diff(a, b, expected, rule, label, flaws)
+            _diff(
+                a,
+                b,
+                expected,
+                rule,
+                label,
+                flaws,
+                geom_fields,
+                in_geom or bool(fw and fw[i] in geom_fields),
+            )
         return
     if not _same_scalar(w, n):
         flaws.append(f"{where}: {str(n)[:80]} native vs {str(w)[:80]} in the wkb leg")
@@ -473,7 +549,8 @@ def compare(
     fn, wkb_record: Tuple[list, list], native_record: Tuple[list, list]
 ) -> Optional[str]:
     """None when one case's native results agree with its ``wkb`` results; else what differs. A record is
-    ``(outputs, argument rows)``: one output per argument row of a scalar, the rows of a generator, a group's one value.
+    ``(outputs, argument rows)``: one output per argument row of a scalar, the rows of a generator, a group's one value; the
+    argument rows are the call's (one row, for a generator or an aggregate: ``[group, *constants]``).
     """
     w_out, w_args = wkb_record
     n_out = native_record[0]
@@ -481,25 +558,21 @@ def compare(
         return f"{len(n_out)} native results vs {len(w_out)} in the wkb leg"
     rule = fn.geometry_srid or ""
     for i, (w, n) in enumerate(zip(w_out, n_out)):
+        # a scalar's i-th output answers its i-th argument row; a generator's or an aggregate's outputs answer the one call
         args = (
-            w_args[i] if len(w_args) == len(w_out) and fn.kind == "scalar" else w_args
+            w_args[i]
+            if fn.kind == "scalar" and len(w_args) == len(w_out)
+            else w_args[0]
         )
-        if args and not isinstance(args, (list, tuple)):
-            args = [args]
-        if (
-            fn.kind != "aggregate"
-            and args
-            and isinstance(args[0], (list, tuple))
-            and len(w_args) != len(w_out)
-        ):
-            args = args[0]
         try:
             expected = expected_srid(fn, list(args)) if rule else None
         except (
             Exception
         ):  # noqa: BLE001 - a row whose arguments hold no resolvable SRID
             expected = None
-        flaws = diff(w, n, expected, rule, f"row {i}")
+        flaws = diff(
+            w, n, expected, rule, f"row {i}", geom_fields=fn.geometry_fields or ()
+        )
         if flaws:
             return "; ".join(flaws)
     return None
@@ -543,14 +616,16 @@ class Tap:
         return tapped
 
     def _record(self, name, case, out, args):
+        """Keep the outputs and the argument ROWS of the call (a list of rows, one per output of a scalar)."""
         if name == "verdict":  # outs per argument row, the argument rows
             self.records[case.cid] = (list(out), [list(r) for r in args])
         elif (
             name == "_check_rows"
         ):  # the generated rows of one call (or of a batch of calls)
-            self.records[case.cid] = (list(out), args)
+            rows = args if case.kind == "windows_batch" else [args]
+            self.records[case.cid] = (list(out), [list(r) for r in rows])
         else:  # check: one value, the call's arguments
-            self.records[case.cid] = ([out], list(args))
+            self.records[case.cid] = ([out], [list(args)])
 
     def _wrap_error(self, real):
         def tapped(case, exc):

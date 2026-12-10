@@ -25,6 +25,9 @@ MVP = "NK"
 BASE_ROWS = {"nk_wgs84_polys": 250_000}
 
 _GEOM = "CAST(st_geomfromwkt(wkt, 4326) AS GEOMETRY(ANY))"
+# `invalid_polys` holds bow-ties of 0 to 1000 units, which no geographic CRS takes (a latitude above 90): its form reads them as
+# web mercator metres. The kernel and the Python level repair a geometry the same way whatever its SRID, so the A/B is fair.
+_GEOM_METRES = "CAST(st_geomfromwkt(wkt, 3857) AS GEOMETRY(ANY))"
 _BYTES = (
     "SELECT count(*) AS n, sum(length(st_asewkb(g))) AS fp, count(g) AS n_out "
     "FROM (SELECT {call} AS g FROM {{src}})"
@@ -44,7 +47,7 @@ SPECS = (
     ("gbx_st_crs", _TEXT, "nk_wgs84_polys", f"gbx_st_crs({_GEOM})", ""),
     ("gbx_st_setcrs", _BYTES, "nk_wgs84_polys", f"gbx_st_setcrs({_GEOM}, 'EPSG:3857')", ""),
     ("gbx_st_transformcrs", _BYTES, "nk_wgs84_polys", f"gbx_st_transformcrs({_GEOM}, 'EPSG:32633')", ""),
-    ("gbx_st_makevalid", _BYTES, "invalid_polys", f"gbx_st_makevalid({_GEOM})", ""),
+    ("gbx_st_makevalid", _BYTES, "invalid_polys", f"gbx_st_makevalid({_GEOM_METRES})", ""),
     ("gbx_h3_cell_bbox", _BOX, "jv_h3_cells", "gbx_h3_cell_bbox(cellid)", "centroid-"),
     ("gbx_h3_cell_bbox", _BOX, "jv_h3_cells", "gbx_h3_cell_bbox(cellid, 4326, 'spatial_envelope')", "envelope-"),
 )  # fmt: skip

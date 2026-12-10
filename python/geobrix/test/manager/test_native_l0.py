@@ -59,7 +59,7 @@ def test_each_function_has_a_sql_kernel_and_no_uc_sql_body(name):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_no_native_kernel_is_a_default_level(name):
-    """L0 goes into PREFERENCE only after the A/B measurement (Task 8): until then no order names it."""
+    """L0 goes into PREFERENCE only after the A/B measurement (the A/B measurement): until then no order names it."""
     fn = MAN.functions[name]
     assert "L0" not in levels.PREFERENCE.get(name, ())
     assert "L0" not in levels.order(fn)
@@ -219,7 +219,7 @@ def test_a_native_kernel_declares_geometry_parameters_and_result(name):
         assert "RETURNS GEOMETRY(ANY)" in head
     else:
         assert "GEOMETRY(ANY) RETURN" not in head.split("RETURNS", 1)[1]
-    assert "{" not in ddl.split(" RETURN ", 1)[1].replace("{1,9}", ""), (
+    assert "{" not in re.sub(r"\{\d+,\d+\}", "", ddl.split(" RETURN ", 1)[1]), (
         "a placeholder is left in the kernel: " + ddl[:200]
     )
 
@@ -289,10 +289,13 @@ def test_transformcrs_sends_a_geometry_with_z_or_m_a_source_crs_or_no_srid_to_py
     same in the WHEN and the NULLing IF."""
     text = _kernel("gbx_st_transformcrs")
     for cond in (
-        "source_crs IS NULL AND st_srid(geom) > 0",
+        "source_crs IS NULL AND ",
         "st_asbinary(geom)",  # the dimension class of the WKB, read once to say: X and Y only
+        "st_srid(geom)",  # the source SRID, held to the EPSG range the target is held to
     ):
         assert text.count(cond) >= 2, cond
+    # the source is in the served test: an ESRI-only or out-of-range source SRID is the Python level's
+    assert text.count("CAST((st_srid(geom)) AS STRING) RLIKE") == 2
 
 
 def test_the_epsg_range_pattern_has_every_epsg_code_of_the_range_and_no_esri_only_code():
@@ -345,4 +348,7 @@ def test_the_kernels_stay_within_four_times_their_text_when_inlined():
         fn = MAN.functions[name]
         body, helpers = sqlbody.l0_source(fn)
         source = len(body) + sum(len(h["sql"]) for h in helpers)
-        assert len(sqlbody.inlined(body, helpers)) <= 4 * source, name
+        inlined = sqlbody.inlined(body, helpers)
+        assert len(inlined) <= 4 * source, name
+        # a lambda is not folded by the optimizer and not run by Photon: a served test reads each argument once
+        assert "transform(array(" not in inlined, name

@@ -109,7 +109,7 @@ def test_transformcrs_kernel_moves_coordinates_within_tolerance_of_proj(spark, w
 
 def test_transformcrs_kernel_reprojects_back_to_geographic_within_tolerance(spark):
     _need(spark, "st_transform")
-    g = _geom(shapely.transform(LAND, lambda c: c * 0 + c), 4326)
+    g = _geom(LAND, 4326)
     _force(spark, "gbx_st_transformcrs", "L3")
     merc = _one(spark, f"SELECT gbx_st_transformcrs({g}, 3857)")
     wkb = shapely.to_wkb(merc[1]).hex()
@@ -126,6 +126,24 @@ def test_transformcrs_kernel_routes_z_to_python_and_so_agrees_exactly(spark):
     assert kernel != "<error>" and kernel[0] == py[0] and shapely.equals_exact(kernel[1], py[1], 0.0)
 
 
+@pytest.mark.parametrize("source", [2181, 54008, 102100, 37001])
+def test_transformcrs_of_a_source_with_an_esri_only_srid_is_what_python_gives(spark, source):
+    """The Python level reads an embedded SRID as EPSG when EPSG has the code and as ESRI otherwise. The kernel hands such a
+    source (an ESRI-only code, or any SRID above the EPSG range) to Python, so the answers are the same; a built-in that read
+    the same integers as the same CRS would let this routing be relaxed (the stand-in test of the routing is
+    `test/spatial_types/test_native_l0.py`)."""
+    _need(spark, "st_transform")
+    try:
+        spark.sql(f"SELECT st_srid({_geom(shapely.Point(1, 2), source)})").collect()
+    except Exception:  # noqa: BLE001 - a code the runtime's native type does not know cannot be a source
+        pytest.skip(f"the native type does not know SRID {source}")
+    sql = f"SELECT gbx_st_transformcrs({_geom(shapely.Point(1000.0, 2000.0), source)}, 'EPSG:3857')"
+    kernel, py = _both(spark, "gbx_st_transformcrs", sql)
+    assert kernel == py or (
+        "<error>" not in (kernel, py) and kernel[0] == py[0] and shapely.equals_exact(kernel[1], py[1], 1e-6)
+    ), (source, kernel, py)
+
+
 def test_transformcrs_kernel_leaves_a_geometry_with_no_srid_to_python(spark):
     _need(spark, "st_transform")
     kernel, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({_geom(LAND, 0)}, 3857)")
@@ -135,7 +153,7 @@ def test_transformcrs_kernel_leaves_a_geometry_with_no_srid_to_python(spark):
 def test_transformcrs_outside_the_target_area_of_use_is_what_python_gives(spark):
     """The Python level answers NULL for a point outside the target CRS's area of use (EPSG:27700 is Great Britain) and for a
     reprojection PROJ cannot do. If the built-in gives coordinates or an error here, the kernel needs a domain guard before
-    it can be a default (the measurement of Task 8 reads this test)."""
+    it can be a default (the A/B measurement reads this test)."""
     _need(spark, "st_transform")
     for pt, target in (
         (shapely.Point(150.0, -80.0), "'EPSG:27700'"),
@@ -189,10 +207,30 @@ def test_makevalid_kernel_leaves_the_other_levels_to_python(spark, level):
 
 
 def test_makevalid_kernel_keeps_a_z_coordinate(spark):
+    """Z through the repair: whether it survives, and every coordinate of the repaired geometry within the vertex tolerance."""
     _need(spark, "st_makevalid")
-    zpoly = shapely.from_wkt("POLYGON Z ((0 0 1, 4 0 2, 4 4 3, 0 4 4, 0 0 1))")
-    kernel, py = _both(spark, "gbx_st_makevalid", f"SELECT gbx_st_makevalid({_geom(zpoly)})")
-    assert shapely.has_z(kernel[1]) == shapely.has_z(py[1]), "the built-in and the Python level agree on whether Z survives"
+    for wkt in (
+        "POLYGON Z ((0 0 1, 4 0 2, 4 4 3, 0 4 4, 0 0 1))",
+        "POLYGON Z ((0 0 1, 4 4 2, 4 0 3, 0 4 4, 0 0 1))",  # a bow-tie with Z: the repair adds a crossing vertex
+    ):
+        kernel, py = _both(spark, "gbx_st_makevalid", f"SELECT gbx_st_makevalid({_geom(shapely.from_wkt(wkt))})")
+        assert "<error>" not in (kernel, py), (kernel, py)
+        assert shapely.has_z(kernel[1]) == shapely.has_z(py[1]), (
+            wkt,
+            "the built-in and the Python level agree on whether Z survives",
+        )
+
+
+def test_makevalid_kernel_of_a_geometry_with_m_is_what_python_gives(spark):
+    """M is dropped by the Python level (the heavy tier is XYZ only); the built-in may keep it. The answers must agree on M or
+    the kernel has to send an M geometry to Python (as setcrs and transformcrs do)."""
+    _need(spark, "st_makevalid")
+    m = _point_wkb(2001, (1.0, 2.0, 3.0))
+    sql = f"SELECT gbx_st_makevalid(st_setsrid(st_geomfromwkb(X'{m.hex()}'), 4326))"
+    kernel, py = _both(spark, "gbx_st_makevalid", sql)
+    assert kernel == py or (
+        "<error>" not in (kernel, py) and shapely.equals_exact(kernel[1], py[1], 0.0) and shapely.has_z(kernel[1]) == shapely.has_z(py[1])
+    ), (kernel, py)
 
 
 # ---------------------------------------------------------------------------------------------------- cell bbox
@@ -224,6 +262,16 @@ def test_cell_bbox_kernel_also_serves_a_wkb_session(spark):
         out[level] = _one(spark, f"SELECT gbx_h3_cell_bbox({CELLS['resolution 8']}, 4326, 'spatial_envelope')")
     manager.register(spark, only=["gbx_h3_cell_bbox"], geometry="native")
     assert max(abs(a - b) for a, b in zip(out["L0"], out["L3"])) <= CELL_BOUNDS, out
+
+
+def test_cell_bbox_of_a_cell_id_h3_rejects(spark):
+    """Python raises for a BIGINT that is no H3 cell (`h3` refuses it); the built-ins may raise or return NULL. If they differ,
+    the kernel needs `h3_isvalid(cellid)` in its served test and an invalid id routed to Python."""
+    _need(spark, "h3_centeraswkb", "h3_boundaryaswkb", "st_envelope", "st_xmin")
+    for cell in (0, 1, 123456789, -5):
+        for args in ("", ", 4326, 'spatial_envelope'"):
+            kernel, py = _both(spark, "gbx_h3_cell_bbox", f"SELECT gbx_h3_cell_bbox({cell}{args})")
+            assert kernel == py, (cell, args, kernel, py)
 
 
 def test_cell_bbox_across_the_antimeridian(spark):
@@ -276,10 +324,29 @@ def test_crs_kernel_names_the_authority_python_names_for_every_sampled_srid(spar
     assert any(n <= 32767 for n in accepted) and any(n > 32767 for n in accepted)
 
 
-@pytest.mark.parametrize("crs", ["'EPSG:3857'", "27700", "'epsg:32633'", "'ESRI:54008'", "NULL"])
+@pytest.mark.parametrize(
+    "crs", ["'EPSG:3857'", "27700", "'epsg:32633'", "'ESRI:54008'", "'EPSG:004326'", "'0004326'", "NULL"]
+)
 def test_setcrs_kernel_stamps_what_python_stamps(spark, crs):
     kernel, py = _both(spark, "gbx_st_setcrs", f"SELECT gbx_st_setcrs({_geom(LAND)}, {crs})")
     assert kernel == py or (kernel[0] == py[0] and shapely.equals_exact(kernel[1], py[1], 0.0)), (kernel, py)
+
+
+def test_setcrs_kernel_keeps_z_and_drops_m_as_python_does(spark):
+    """The built-in `st_setsrid` keeps every ordinate; the Python level keeps Z and drops M. The kernel hands an M geometry to
+    Python, so both answers are the same bytes for plain, Z and M inputs."""
+    m = _point_wkb(2001, (1.0, 2.0, 3.0))
+    zm = _point_wkb(3001, (1.0, 2.0, 3.0, 4.0))
+    for g in (
+        _geom(shapely.Point(1.0, 2.0)),
+        _geom(shapely.Point(1.0, 2.0, 3.0)),
+        f"st_setsrid(st_geomfromwkb(X'{m.hex()}'), 4326)",
+        f"st_setsrid(st_geomfromwkb(X'{zm.hex()}'), 4326)",
+    ):
+        kernel, py = _both(spark, "gbx_st_setcrs", f"SELECT gbx_st_setcrs({g}, 3857)")
+        assert "<error>" not in (kernel, py), (g, kernel, py)
+        assert kernel[0] == py[0] and shapely.equals_exact(kernel[1], py[1], 0.0), (g, kernel, py)
+        assert shapely.has_z(kernel[1]) == shapely.has_z(py[1])
 
 
 def _point_wkb(code, ordinates):
@@ -301,3 +368,28 @@ def test_the_wkb_of_a_native_value_has_the_iso_type_word_the_kernels_read(spark)
         wkb = _point_wkb(code, ordinates)
         got = spark.sql(f"SELECT hex(substring(st_asbinary(st_geomfromwkb(X'{wkb.hex()}')), 1, 3))").collect()[0][0]
         assert got.lower() == head, (code, got)
+
+
+def test_the_type_word_of_a_geometry_that_mixes_2d_and_3d_parts(spark):
+    """The kernels read the dimension from the first type word. A collection or multi-geometry is one dimension throughout in
+    ISO WKB (a native value holds one), so its header says Z when its parts do; a collection with a 2D and a Z part is
+    refused or made 3D by the runtime, never left as a header that says 2D over a Z member. The class is what the kernel reads,
+    so a Z member under a 2D header would be served as plain: the test fails if a runtime does that."""
+    cases = {
+        "multipoint z": "MULTIPOINT Z ((1 2 3), (4 5 6))",
+        "polygon z": "POLYGON Z ((0 0 1, 4 0 2, 4 4 3, 0 0 1))",
+        "collection 2d": "GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))",
+        "collection z": "GEOMETRYCOLLECTION Z (POINT Z (1 2 3), LINESTRING Z (0 0 1, 1 1 2))",
+    }
+    for name, wkt in cases.items():
+        z = " Z" in wkt
+        wkb = shapely.to_wkb(shapely.from_wkt(wkt), flavor="iso")
+        got = spark.sql(f"SELECT hex(substring(st_asbinary(st_geomfromwkb(X'{wkb.hex()}')), 1, 5))").collect()[0][0].lower()
+        assert (got[4:6] == "03") == z and got[:2] == "01" and got[6:] == "0000", (name, got)
+    mixed = shapely.to_wkb(shapely.from_wkt("GEOMETRYCOLLECTION (POINT (1 2), POINT Z (1 2 3))"), flavor="iso")
+    try:
+        got = spark.sql(f"SELECT hex(substring(st_asbinary(st_geomfromwkb(X'{mixed.hex()}')), 1, 5))").collect()[0][0].lower()
+    except Exception:  # noqa: BLE001 - refused: no native value to read
+        return
+    # accepted: the header must not say plain 2D while a member carries Z
+    assert got[4:6] != "00", got

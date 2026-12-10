@@ -42,7 +42,11 @@ def _arg(p, native: bool) -> str:
 
 def l3_private(fn) -> str:
     """The session name of ``fn``'s Python level behind a SQL kernel that routes to it (``{l3}`` in the body)."""
-    return f"gbx__l3_{fn.sql_name[len('gbx_'):]}"
+    from databricks.labs.gbx.manager import (
+        jvm,  # the dispatch wrapper's name for it: one builder
+    )
+
+    return jvm._priv(fn, "L3")
 
 
 def routes_to_l3(fn) -> bool:

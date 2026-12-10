@@ -31,20 +31,20 @@ PREFERENCE: Dict[str, Tuple[str, ...]] = {
     "gbx_rst_transformcrs": ("L3",),
     # transformcrs is 5.7x and 6.4x faster on the JVM at 4x and 16x rows (dedicated compute). crs and setcrs have no
     # JVM level: it took 0.77x and 0.59x (crs, at 1x and 4x) and 1.00x, 0.88x and 0.85x (setcrs, at 1x, 4x and 16x) of
-    # the light time (Task 25), so their JVM expressions are deleted. The other vector scalars have no companion.
+    # the light time (0.6.0 JVM pass), so their JVM expressions are deleted. The other vector scalars have no companion.
     "gbx_st_transformcrs": ("L1", "L3"),
-    # The legacy Mosaic decode: the JVM form is 3.86x and 5.81x faster than light at 1x and 4x rows (Task 25, dedicated,
+    # The legacy Mosaic decode: the JVM form is 3.86x and 5.81x faster than light at 1x and 4x rows (0.6.0 JVM pass, dedicated,
     # 1 + 4 x m5d.2xlarge, DBR 19, medians of 3, equal decoded output).
     "gbx_st_legacyaswkb": ("L1", "L3"),
     # tessellate and its explode: the JVM form takes 0.47x and 0.42x of the best light form at 4x rows and 0.46x and 0.45x
     # at 16x (dedicated, 1 + 4 x m5d.2xlarge, DBR 19). kring: 0.82x at 4x and 0.79x at 16x (3 iterations), that is 1.21x
     # and 1.27x faster, past the 1.2x line at both scales. cellfill: 0.71x and 0.73x (3 iterations). The grid arrays and
-    # cell aggregates below are measured in the Task 25 pass; the others stay light by family.
+    # cell aggregates below are measured in the 0.6.0 JVM pass; the others stay light by family.
     "gbx_bng_tessellate": ("L1", "L3"),
     "gbx_bng_tessellateexplode": ("L1", "L3"),
     "gbx_bng_kring": ("L1", "L3"),
     "gbx_bng_cellfill": ("L1", "L3"),
-    # The Task 25 JVM pass (dedicated, 1 + 4 x m5d.2xlarge, DBR 19, medians of 3, equal decoded output), as how many times
+    # The 0.6.0 JVM pass (dedicated, 1 + 4 x m5d.2xlarge, DBR 19, medians of 3, equal decoded output), as how many times
     # faster the JVM form is than the best light form at 1x and 4x rows; each passes the 1.2x line.
     # The BNG arrays: geomkloop 5.44x / 5.01x, geomkring 4.66x / 5.97x, kloop 1.87x / 1.69x, polyfill 4.97x / 5.05x.
     "gbx_bng_geomkloop": ("L1", "L3"),
@@ -53,7 +53,7 @@ PREFERENCE: Dict[str, Tuple[str, ...]] = {
     "gbx_bng_polyfill": ("L1", "L3"),
     # The custom-grid arrays: geomkloop 4.30x / 5.05x, geomkring 3.13x / 4.95x, kloop 5.20x / 7.45x, kring 4.60x / 8.12x,
     # polyfill 4.19x / 9.80x; the explodes: geomkloopexplode 4.26x / 5.02x, geomkringexplode 4.12x / 5.11x; the cell
-    # fill aggregate 1.69x / 2.10x (Task 25).
+    # fill aggregate 1.69x / 2.10x (0.6.0 JVM pass).
     "gbx_custom_geomkloop": ("L1", "L3"),
     "gbx_custom_geomkring": ("L1", "L3"),
     "gbx_custom_kloop": ("L1", "L3"),
@@ -90,7 +90,7 @@ PREFERENCE: Dict[str, Tuple[str, ...]] = {
     "gbx_h3_cellfill": ("L1", "L3"),
     # The BNG rasterize aggregate: the JVM form took 0.40x of the light grouped aggregate with the cells as input and 0.50x
     # with the groups as input at 16M rows (dedicated). The other cell rasterize aggregates are faster on the JVM than the
-    # best light form at 1x and 4x rows (Task 25): custom 4.36x / 4.50x, quadbin 2.46x / 2.41x, H3 1.10x / 2.24x. The
+    # best light form at 1x and 4x rows (0.6.0 JVM pass): custom 4.36x / 4.50x, quadbin 2.46x / 2.41x, H3 1.10x / 2.24x. The
     # other raster aggregates stay light by family: merge has no JVM level.
     "gbx_rst_bng_rasterize_agg": ("L1", "L3"),
     "gbx_rst_custom_rasterize_agg": ("L1", "L3"),
@@ -142,7 +142,7 @@ PREFERENCE: Dict[str, Tuple[str, ...]] = {
     # The seven combine functions have no JVM level: it ran at 0.93x and 0.67x the speed of the best lightweight SQL form
     # at 4x and 16x rows (131.56 s against 122.16 s, 576.44 s against 387.95 s), and the DataFrame `combine_by_key` form is
     # 2.2x faster than the JVM form at 16x (261.07 s). frombands, the array family's other JVM level, took 0.62x and
-    # 0.57x of the light time at 1x and 4x (Task 25), so its JVM expression is deleted and the family is light.
+    # 0.57x of the light time at 1x and 4x (0.6.0 JVM pass), so its JVM expression is deleted and the family is light.
     "gbx_rst_combineavg": ("L3",),
     "gbx_rst_combinecount": ("L3",),
     "gbx_rst_combinemax": ("L3",),

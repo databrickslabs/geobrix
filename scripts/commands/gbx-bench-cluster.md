@@ -106,12 +106,13 @@ Each `--benchmark-*` flag adds a leg. Each `--*-only` flag runs only that leg, w
 
 See [`--levels` details](#levels-details) for the metrics.
 
-- `--levels <set>`: add the levels leg for one set of functions. A set is `S`, `G`, `A`, `H`, `SE`, `IO`, `DEM` or a function family of the manifest (`raster-accessor`, `grid-scalar`, `cell-aggregate`, ...). A family set times one or two of its functions at every level it has, beside a floor.
+- `--levels <set>`: add the levels leg for one set of functions. A set is `S`, `G`, `A`, `H`, `SE`, `IO`, `DEM`, `JV`, `NK` or a function family of the manifest (`raster-accessor`, `grid-scalar`, `cell-aggregate`, ...). A family set times one or two of its functions at every level it has, beside a floor.
   - `S`: session functions. `G`: generators. `A`: aggregates. `H`: DataFrame helpers.
   - `SE`: the GDAL spec engine's rows (slope, transformcrs, mapalgebra against today's implementations).
   - `DEM`: TRI against its light forms, beside a floor. The warps, `fillnodata`, `summary` and `proximity` have light forms only. Name a function's forms with `--levels-forms gbx_rst_tri:engine-c0@mem,...`. Its probe forms (`gbx_rst_width:nulls-accessors@mat`, `gbx_rst_fromcontent:nulls@mem`) run only when `--levels-forms` names them.
   - `IO`: the raster read and decode forms (its own ladder: 1x, 4x and 10x).
   - `JV`: every function whose JVM level is not yet measured. It times the JVM form (`l1@<tag>`), each light variant and a floor, over one input per function, with a value fingerprint and a NULL report. Pick functions with `--levels-forms <fn>:<variant>,...` (see `bench/levels_jvm.py`).
+  - `NK`: the SQL kernel (L0) of `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` against their Python level (L3), in a native-geometry session. Each function has an `l3` and an `l0` form of the same SQL over the same input (`native-l0`, `native-l3`; the cell box has `native-centroid-l0` and so on). The L0 forms need a session that can create SQL functions, so they are not applicable on Serverless. Pick one with `--levels-forms gbx_st_crs:native-l0,gbx_st_crs:native-l3`.
   - The leg times every form of the set at each execution level the compute offers, and at each scale. The default scales are 1x, 4x and 16x the base row count; a set with its own ladder uses that. It writes one row per form and scale in the same results table.
   - The levels are L1 (Catalyst expression), L2 (Java UDF), L3 (light) and L4 (Unity Catalog function).
 - `--levels-only`: run just this leg, without the heavy tests JAR.

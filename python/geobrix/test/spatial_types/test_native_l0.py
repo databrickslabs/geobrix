@@ -6,7 +6,7 @@ OSS Spark 4.2 has `st_srid`, `st_setsrid`, `st_asbinary`, `st_geomfromwkb` and `
 `test_family_cross_tier.py`, L0 native leg). The other three call `st_transform`, `st_makevalid`, `st_envelope`, `st_xmin` and
 the `h3_*` functions, which 4.2 lacks. Their ROUTING is tested here with stand-ins for those built-ins (a marker value, so a
 row the built-in served differs from the Python level's answer); whether the built-in returns what the Python level does is
-`docs/tests-dbr/test_native_sql_kernels.py` (a workspace, Task 8).
+`docs/tests-dbr/python/native_kernels/test_native_sql_kernels.py` (a workspace).
 
 Needs PySpark 4.2 with `spark.sql.geospatial.enabled=true`: `gbx:test:pyrx --spatial-types` runs it.
 """
@@ -150,6 +150,8 @@ def test_the_crs_kernel_gives_null_for_no_srid_and_for_null(native_spark):
         "'EPSG:99999'",  # unknown
         "0",
         "' EPSG:3857'",
+        "'EPSG:004326'",  # leading zeros after the authority: Python refuses it, so the kernel hands it over
+        "'0004326'",  # a bare number with leading zeros: both stamp 4326
         "NULL",
     ],
 )
@@ -201,7 +203,7 @@ def test_setcrs_keeps_z_and_drops_m_as_the_python_level_does(native_spark):
 # The built-ins `st_transform`, `st_makevalid`, `st_envelope`, `st_xmin`..`st_ymax`, `h3_centeraswkb` and `h3_boundaryaswkb`
 # are not in OSS Spark 4.2. A stand-in is a temporary SQL function of the same name that returns a MARKER, so a row the kernel
 # serves with the built-in differs from the Python level's answer, and a row it routes to Python equals it. What the product's
-# own function returns is judged on a workspace (`docs/tests-dbr/test_native_sql_kernels.py`); this tests which rows reach it.
+# own function returns is judged on a workspace (`docs/tests-dbr/python/native_kernels/test_native_sql_kernels.py`); this tests which rows reach it.
 
 _SQUARE = shapely.to_wkb(shapely.box(0, 0, 2, 2), flavor="iso")
 STAND_INS = {
@@ -288,6 +290,24 @@ def test_transformcrs_kernel_serves_an_epsg_target_of_a_geometry_with_an_srid_in
         ("an M coordinate (dropped by Python)", POINT_M, "'EPSG:3857'", "NULL"),
         ("a NULL geometry", "CAST(NULL AS GEOMETRY(ANY))", "'EPSG:3857'", "NULL"),
         ("a NULL target", _native(POINT), "NULL", "NULL"),
+        (
+            "a source SRID that is ESRI-only (54008)",
+            _native(POINT, 54008),
+            "'EPSG:3857'",
+            "NULL",
+        ),
+        (
+            "a source SRID that is ESRI-only inside the range (2181)",
+            _native(POINT, 2181),
+            "'EPSG:3857'",
+            "NULL",
+        ),
+        (
+            "a source SRID above the range (102100)",
+            _native(POINT, 102100),
+            "'EPSG:3857'",
+            "NULL",
+        ),
     ],
 )
 def test_transformcrs_kernel_routes_what_it_does_not_serve_to_the_python_level(
@@ -532,8 +552,20 @@ def test_the_crs_kernel_gives_python_s_label_for_an_esri_code_inside_the_range_a
             assert kernel == want[n], n
 
 
-def test_a_forced_kernel_that_cannot_be_created_says_why(native_spark):
-    """On a session where a built-in is missing (here: all three of the kernel's) the kernel is refused, not replaced."""
+def test_a_forced_kernel_that_cannot_be_created_says_why(native_spark, monkeypatch):
+    """A kernel whose built-in is missing on the runtime is refused when forced and replaced, with the reason, when not. The
+    missing built-in is made so here (the kernel's text calls a function that does not exist), so the test holds on any
+    PySpark, whether or not it has `st_makevalid`."""
+    from databricks.labs.gbx.manager import sqlwrap
+
+    real = sqlwrap.sql_kernel
+    monkeypatch.setattr(
+        sqlwrap,
+        "sql_kernel",
+        lambda fn, native=False: real(fn, native).replace(
+            "st_makevalid(", "st_makevalid_that_is_not_there("
+        ),
+    )
     with pytest.raises(RuntimeError, match="gbx_st_makevalid: forced L0 failed"):
         _force(native_spark, "gbx_st_makevalid", "L0")
     # unforced, the manager falls back to the Python level and says so
@@ -547,3 +579,81 @@ def test_a_forced_kernel_that_cannot_be_created_says_why(native_spark):
     assert any(
         "SQL expression level unavailable" in r for r in out["gbx_st_makevalid"].reasons
     )
+
+
+# ------------------------------------------------------------------------------------- the dimension class of a WKB
+
+
+def _class_of(spark, blobs):
+    """`gbx__wkb_class` (inlined, as the kernels have it) over each blob: ``{name: class}``."""
+    from databricks.labs.gbx.uc import sqlbody
+
+    helpers = MAN.functions["gbx_st_setcrs"].levels["L0"]["sql_helpers"]
+    expr = sqlbody.inlined("{q}gbx__wkb_class(w)", sqlbody.in_dependency_order(helpers))
+    assert "transform(array(" not in expr
+    rows = ", ".join(f"('{n}', X'{b.hex()}')" for n, b in blobs.items())
+    got = spark.sql(f"SELECT n, {expr} AS c FROM VALUES {rows} AS t(n, w)").collect()
+    return {r["n"]: r["c"] for r in got}
+
+
+def _iso_point(code, n, big=False):
+    import struct
+
+    end = ">" if big else "<"
+    head = bytes([0 if big else 1]) + struct.pack(end + "I", code)
+    return head + struct.pack(end + "d" * n, *[float(i + 1) for i in range(n)])
+
+
+def test_the_wkb_class_is_read_from_either_byte_order_and_is_null_for_a_header_it_does_not_know(
+    native_spark,
+):
+    blobs = {
+        "le2d": _iso_point(1, 2),
+        "lez": _iso_point(1001, 3),
+        "lem": _iso_point(2001, 3),
+        "lezm": _iso_point(3001, 4),
+        "be2d": _iso_point(1, 2, big=True),
+        "bez": _iso_point(1001, 3, big=True),
+        "bem": _iso_point(2001, 3, big=True),
+        "bezm": _iso_point(3001, 4, big=True),
+        "poly_le_z": _iso_point(
+            1003, 3
+        ),  # the type code of a polygon Z: the class is its high byte too
+        "ewkb_z_flag": bytes([1])
+        + bytes.fromhex("01000080")
+        + bytes(24),  # an EWKB Z flag: no class a kernel serves
+        "bad_order": bytes([7]) + bytes(20),
+        "short": bytes([1, 1]),
+    }
+    got = _class_of(native_spark, blobs)
+    assert got["le2d"] == got["be2d"] == 0
+    assert got["lez"] == got["bez"] == got["poly_le_z"] == 3
+    assert got["lem"] == got["bem"] == 7
+    assert got["lezm"] == got["bezm"] == 11
+    assert got["bad_order"] is None and got["short"] is None
+    # an EWKB-flagged header (the Z flag is a high bit of the type word) is no ISO class: NULL, which no kernel serves
+    assert got["ewkb_z_flag"] is None
+
+
+def test_the_wkb_class_of_a_native_value_comes_from_the_iso_type_word_st_asbinary_writes(
+    native_spark,
+):
+    spark = native_spark
+    rows = {
+        "2d": _native(POINT),
+        "z": _native(POINT_Z),
+        "m": POINT_M,
+        "mixed_z": _native(shapely.MultiPoint([(1.0, 2.0, 3.0), (4.0, 5.0, 6.0)])),
+    }
+    from databricks.labs.gbx.uc import sqlbody
+
+    helpers = MAN.functions["gbx_st_setcrs"].levels["L0"]["sql_helpers"]
+    expr = sqlbody.inlined(
+        "{q}gbx__wkb_class(st_asbinary(g))", sqlbody.in_dependency_order(helpers)
+    )
+    values = " UNION ALL ".join(f"SELECT '{n}' AS n, {g} AS g" for n, g in rows.items())
+    got = {
+        r["n"]: r["c"]
+        for r in spark.sql(f"SELECT n, {expr} AS c FROM ({values})").collect()
+    }
+    assert got == {"2d": 0, "z": 3, "m": 7, "mixed_z": 3}

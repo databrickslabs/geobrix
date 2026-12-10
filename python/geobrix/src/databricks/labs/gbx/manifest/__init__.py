@@ -31,7 +31,7 @@ SCHEMA_VERSION = 2
 # WKB). The flag lives in the expression, so one cluster serves a wkb and a native session at once. It is installed only where a
 # native session forces the JVM level; the default level of a native session is the Python one.
 # `native_serves` (L1) is the SQL condition (helpers of the row's L0 `sql_helpers` or its L1 `native_helpers` (the same shape), called as
-# `{q}gbx__<x>(...)`; the loader refuses an undeclared helper, a name that is no parameter, unbalanced brackets and a fragment that is no
+# `{q}gbx__<x>(...)`; the manifest gate (`scripts/manifest/check_surfaces.py`) refuses an undeclared helper, a name that is no parameter, unbalanced brackets and a fragment that is no
 # boolean expression) under which the native
 # JVM form answers; every other row goes to the row's Python level, which keeps the answers of the two levels the same (the CRS rule of
 # `gbx_st_transformcrs`: the JVM writes plain WKB for a target with no integer authority code, where the Python level refuses it).
@@ -1277,9 +1277,6 @@ def parse(raw: Mapping) -> Manifest:
             [p["name"] for p in raw.get("uc_private", [])],
         )
         _check_sql_param_case(r["sql_name"], params, levels_raw)
-        native_bad = native_serves_problems(r["sql_name"], params, levels_raw)
-        if native_bad:
-            raise ValueError("; ".join(native_bad))
         if levels_raw.get("L4", {}).get("sql") == SQL_FROM_L0:
             _check_shared_l0_signature(
                 r["sql_name"],

@@ -186,22 +186,40 @@ def completeness_findings(man, fns: Iterable) -> List[str]:
                 f"{fn.sql_name}: its UC table function reads {l4['tvf_over']}, which has no row"
             )
         if "scala" in fn.surfaces:
-            fqn = fn.levels["L1"]["companion"]
-            pkg, _, obj = fqn.rpartition(".")
-            src = REPO / "src/main/scala" / pkg.replace(".", "/")
-            if not any(
-                _declares_name(t, obj, fn.sql_name)
-                for t in (p.read_text() for p in src.glob("*.scala"))
-            ):
-                out.append(
-                    f"{fn.sql_name}: its L1 companion {fqn} does not declare that name"
-                )
+            out.extend(_companion_findings(fn, "companion"))
             name = fn.python.name if fn.python else fn.sql_name[len("gbx_") :]
             if _rel(_scala_functions_file(fn)) not in wrappers.get(name, {}):
                 out.append(
                     f"{fn.sql_name}: the Scala surface has no wrapper {name} in {_rel(_scala_functions_file(fn))}"
                 )
+        out.extend(native_form_findings(fn))
     return out
+
+
+def _companion_findings(fn, key: str) -> List[str]:
+    """The L1 key ``key`` (`companion`, `native_companion`) names an object of the Scala tree that declares the row's SQL name."""
+    fqn = fn.levels.get("L1", {}).get(key)
+    if fqn is None:
+        return []
+    pkg, _, obj = fqn.rpartition(".")
+    src = REPO / "src/main/scala" / pkg.replace(".", "/")
+    if any(
+        _declares_name(t, obj, fn.sql_name)
+        for t in (p.read_text() for p in src.glob("*.scala"))
+    ):
+        return []
+    return [f"{fn.sql_name}: its L1 {key} {fqn} does not declare that name"]
+
+
+def native_form_findings(fn) -> List[str]:
+    """The keys of the native JVM form: a `native_companion` the Scala tree declares under the row's SQL name, and a `native_serves`
+    that is a boolean over the row's parameters and declared helpers (`manifest.native_serves_problems`).
+    """
+    from databricks.labs.gbx import manifest
+
+    return _companion_findings(
+        fn, "native_companion"
+    ) + manifest.native_serves_problems(fn.sql_name, fn.params, fn.levels)
 
 
 _SINCE = re.compile(r"\d+\.\d+\.\d+")
@@ -538,7 +556,7 @@ def docs_findings(fns: Iterable) -> List[str]:
             # without a block the section ends at the signature and the prose.
             if f"BEGIN GENERATED {fn.sql_name}:" in text:
                 out.append(
-                    f"{fn.sql_name}: its section in {_rel(page)} has no <FunctionExamples name=\"{fn.python.name}\"> "
+                    f'{fn.sql_name}: its section in {_rel(page)} has no <FunctionExamples name="{fn.python.name}"> '
                     f"block (add the SQL and Python example from its oracle row {fn.example!r})"
                 )
             continue
@@ -665,7 +683,9 @@ def geometry_findings(fns: Iterable) -> List[str]:
             out.append(f"{listed}: in NOT_GEOMETRY_RESULT but not in the manifest")
         for listed in sorted(NOT_GEOMETRY_RESULT):
             if listed in names and not _bytes_result(names[listed]):
-                out.append(f"{listed}: in NOT_GEOMETRY_RESULT but its result holds no BINARY")
+                out.append(
+                    f"{listed}: in NOT_GEOMETRY_RESULT but its result holds no BINARY"
+                )
     for fn in fns:
         rule = fn.geometry_srid
         if rule is None:
@@ -685,7 +705,9 @@ def geometry_findings(fns: Iterable) -> List[str]:
             continue
         param_names = [p.name for p in fn.params]
         if arg and arg not in param_names:
-            out.append(f"{fn.sql_name}: geometry_srid {rule!r} names no parameter {arg!r}")
+            out.append(
+                f"{fn.sql_name}: geometry_srid {rule!r} names no parameter {arg!r}"
+            )
         if kind == "format":
             if fn.geometry_fields:
                 out.append(f"{fn.sql_name}: a `format` result has no geometry_fields")
@@ -697,19 +719,25 @@ def geometry_findings(fns: Iterable) -> List[str]:
                 re.findall(r"([A-Za-z_][A-Za-z0-9_]*):binary", fn.returns_session)
             )
             if not fn.geometry_fields:
-                out.append(f"{fn.sql_name}: a struct, array or table result needs geometry_fields")
+                out.append(
+                    f"{fn.sql_name}: a struct, array or table result needs geometry_fields"
+                )
             for f in fn.geometry_fields:
                 if f not in holders:
-                    out.append(f"{fn.sql_name}: geometry field {f!r} is no binary field of its result")
+                    out.append(
+                        f"{fn.sql_name}: geometry field {f!r} is no binary field of its result"
+                    )
         elif fn.geometry_fields or fn.returns_session.lower() != "binary":
-            out.append(f"{fn.sql_name}: a scalar BINARY result has no geometry_fields (got {fn.returns_session})")
+            out.append(
+                f"{fn.sql_name}: a scalar BINARY result has no geometry_fields (got {fn.returns_session})"
+            )
     return out
 
 
 def run() -> List[str]:
-    from databricks.labs.gbx import manifest
-
     import sys
+
+    from databricks.labs.gbx import manifest
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rasterio_matrix

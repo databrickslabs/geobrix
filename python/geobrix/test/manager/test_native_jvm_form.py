@@ -936,3 +936,67 @@ def test_the_boundingbox_bytes_of_the_jvm_are_the_bytes_of_the_python_level(
         # the plain form answered NULL for a raster with no CRS; it now gives the box, as the Python level does
         assert row["plain"] is not None
         assert bytes(row["plain"]) == _python_box(content, native=False)
+
+
+def _check_surfaces():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[4]
+        / "scripts"
+        / "manifest"
+        / "check_surfaces.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "gbx_manifest_check_surfaces_native", path
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(
+        f.sql_name
+        for f in F.values()
+        if "native_serves" in f.levels.get("L1", {})
+        or "native_companion" in f.levels.get("L1", {})
+    ),
+)
+def test_the_gate_accepts_the_native_keys_of_the_manifest_and_refuses_a_mutation_of_each(
+    name,
+):
+    gate = _check_surfaces()
+    fn = F[name]
+    assert gate.native_form_findings(fn) == []
+    spec = fn.levels["L1"]
+    if "native_companion" in spec:
+        bad = dataclasses.replace(
+            fn,
+            levels={
+                **fn.levels,
+                "L1": {**spec, "native_companion": spec["native_companion"] + "Typo"},
+            },
+        )
+        (finding,) = gate.native_form_findings(bad)
+        assert "native_companion" in finding and "does not declare that name" in finding
+    if "native_serves" in spec:
+        bad = dataclasses.replace(
+            fn,
+            levels={
+                **fn.levels,
+                "L1": {
+                    **spec,
+                    "native_serves": spec["native_serves"]
+                    .replace("(target_crs)", "(target_crz)")
+                    .replace("= 0", "= (0"),
+                },
+            },
+        )
+        assert gate.native_form_findings(
+            bad
+        ), "a fragment with an unknown parameter or an open bracket is a finding"

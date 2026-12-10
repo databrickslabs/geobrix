@@ -462,15 +462,12 @@ def native_jvm_form_gap(fn) -> Optional[str]:
     `grid` / `arg:<p>` rule when the argument is a struct with an `srid` field, a raster's `input` rule when the row names a
     ``native_companion`` that writes it.
     """
-    from databricks.labs.gbx import _native_out
-
     if not (fn.takes_geometry or fn.returns_geometry):
         return None
     if fn.kind in ("aggregate", "generator"):
         return NATIVE_JVM_OUT_REASON
     if not fn.returns_geometry:
         return None
-    plan = _native_out.plan_for(fn)
     rule = fn.geometry_srid
     if (
         rule == "input"
@@ -482,13 +479,24 @@ def native_jvm_form_gap(fn) -> Optional[str]:
             if "native_companion" in fn.levels.get("L1", {})
             else NATIVE_JVM_RASTER_REASON
         )
-    if (
-        plan is not None
-        and plan.kind in ("grid", "arg")
-        and (plan.fields or _native_out.srid_arg_sql(fn, plan) is None)
+    if (rule == "grid" or rule.startswith("arg:")) and (
+        fn.geometry_fields or not _srid_struct_param(fn, rule)
     ):
         return NATIVE_JVM_OUT_REASON
     return None
+
+
+def _srid_struct_param(fn, rule: str) -> bool:
+    """True when the parameter a `grid` / `arg:<p>` rule reads the SRID of is a struct with an `srid` field (a custom grid, a legacy
+    Mosaic geometry), which SQL reads as ``<p>.srid`` (`_native_out.srid_arg_sql` writes it). This module imports nothing of the
+    output adapter, so a change to it does not select every test that imports the level table.
+    """
+    name = "grid" if rule == "grid" else rule[len("arg:") :]
+    for p in fn.params:
+        if p.name == name:
+            session = p.session[0].lower().replace(" ", "")
+            return session.startswith("struct<") and "srid:" in session
+    return False
 
 
 def native_jvm_skip(fn) -> Optional[str]:

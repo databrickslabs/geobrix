@@ -117,7 +117,7 @@ object RST_BoundingBox extends WithExpressionInfo {
   * manifest's L1 `native_companion` names it. */
 object RST_BoundingBoxEwkb extends WithExpressionInfo {
 
-    override def name: String = RST_BoundingBox.name
+    override def name: String = "gbx_rst_boundingbox"
 
     override def builder(): FunctionBuilder = (c: Seq[Expression]) => new RST_BoundingBox(c(0), ewkb = true)
 

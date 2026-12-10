@@ -18,6 +18,36 @@ _CHOSEN: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _CHOSEN_BY_ID: Dict[int, Dict[str, tuple]] = {}
 
 
+# The geometry mode of each session (see ``geometry_mode``), kept beside the registration state above.
+GEOMETRY_MODES = ("wkb", "native")
+_MODE: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_MODE_BY_ID: Dict[int, str] = {}
+
+
+def geometry_mode(spark) -> str:
+    """The geometry mode ``spark`` was registered in: ``"wkb"`` (the default) or ``"native"``. Every registration path
+    reads it, so a name registered by the first call of the Python API (``ensure``) takes the session's mode.
+    """
+    try:
+        return _MODE.get(spark, "wkb")
+    except TypeError:  # a session object that cannot be weakly referenced
+        return _MODE_BY_ID.get(id(spark), "wkb")
+
+
+def set_geometry_mode(spark, mode: str) -> None:
+    """Set the geometry mode of ``spark``. ``manager.register`` calls this; it also re-registers the names the mode
+    changes, which this does not."""
+    if mode not in GEOMETRY_MODES:
+        raise ValueError(
+            f"geometry must be one of {GEOMETRY_MODES} (got {mode!r}). "
+            'Fix: pass geometry="wkb" or geometry="native".'
+        )
+    try:
+        _MODE[spark] = mode
+    except TypeError:
+        _MODE_BY_ID[id(spark)] = mode
+
+
 def _active():
     from pyspark.sql import SparkSession
 
@@ -102,7 +132,8 @@ def mark_registered(spark, names: Iterable[str], choices=None) -> None:
 
 
 def ensure(spark, sql_name: str) -> None:
-    """Register ``sql_name`` in ``spark`` once, at the level the manager picks."""
+    """Register ``sql_name`` in ``spark`` once, at the level the manager picks, in the session's geometry mode (see
+    ``geometry_mode``)."""
     if sql_name in _done(spark):
         return
     from databricks.labs.gbx import manager

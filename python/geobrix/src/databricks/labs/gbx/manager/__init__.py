@@ -9,7 +9,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from databricks.labs.gbx import manifest
+from databricks.labs.gbx import _api, manifest
 from databricks.labs.gbx.manager import capabilities, levels, messages
 from databricks.labs.gbx.manager.levels import Choice
 
@@ -80,6 +80,44 @@ def _active():
     return SparkSession.builder.getOrCreate()
 
 
+def _check_geometry_arg(geometry: Optional[str], target: str) -> None:
+    """Refuse a ``geometry`` that is no mode, or that comes with ``target='uc'``; each message ends in its Fix."""
+    if geometry is None:
+        return
+    if target == "uc":
+        raise ValueError(
+            "register(geometry=...) applies to session functions, and target='uc' verifies the Unity Catalog "
+            "functions, which take and return native GEOMETRY already. "
+            "Fix: drop geometry=, or register the session with target='session'."
+        )
+    if geometry not in _api.GEOMETRY_MODES:
+        raise ValueError(
+            f"register(geometry=...) must be one of {_api.GEOMETRY_MODES} (got {geometry!r}). "
+            'Fix: pass geometry="wkb" or geometry="native".'
+        )
+
+
+def _switch_mode(spark, geometry: Optional[str], man, names):
+    """(the session's mode, the names to register): ``geometry`` sets the mode; when it changes, the names a mode
+    changes (a geometry input or output) that this session registered before come again, besides ``names``, so no
+    function stays registered as the old mode made it. ``None`` keeps the mode the session has.
+    """
+    current = _api.geometry_mode(spark)
+    mode = current if geometry is None else geometry
+    if geometry is not None:
+        _api.set_geometry_mode(spark, mode)
+    if mode == current:
+        return mode, names
+    again = [
+        n
+        for n in _api.chosen(spark)
+        if n not in names
+        and n in man.functions
+        and (man.functions[n].takes_geometry or man.functions[n].returns_geometry)
+    ]
+    return mode, list(names) + again
+
+
 def register(
     spark=None,
     target: str = "session",
@@ -87,12 +125,19 @@ def register(
     only: Optional[Iterable[str]] = None,
     catalog: Optional[str] = None,
     schema: Optional[str] = None,
+    geometry: Optional[str] = None,
     _levels: Optional[Dict[str, Tuple[str, str]]] = None,
     _prefer: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Choice]:
     """Register GeoBrix SQL functions on the best level this session offers.
 
     The return value is a ``dict`` (name -> ``Choice``) that displays as a one-line summary.
+
+    ``geometry`` is the session's geometry mode, ``"wkb"`` (the default) or ``"native"``; ``None`` keeps the mode the
+    session has. Every geometry input accepts native GEOMETRY and GEOGRAPHY values in both modes, besides WKB, EWKB, WKT
+    and EWKT. Registering a session in the other mode registers again every function the mode changes. In
+    ``"native"`` mode a function with a geometry input runs at the Python level, not the JVM level (the JVM takes BINARY
+    and STRING only). ``geometry`` with ``target='uc'`` is refused: Unity Catalog functions are native already.
 
     With no ``only`` it registers every GeoBrix SQL function and the light data sources (``raster_gbx`` and
     the others). ``target='uc'`` verifies the Unity Catalog functions instead of registering session ones.
@@ -110,6 +155,7 @@ def register(
     """
     if target not in ("session", "uc"):
         raise ValueError(f"target must be 'session' or 'uc' (got {target!r})")
+    _check_geometry_arg(geometry, target)
     # A catalog or schema name is checked first: a bad one fails before any session function is created.
     from databricks.labs.gbx.uc import ddl
 
@@ -144,6 +190,7 @@ def register(
         return RegisterResult(label="Unity Catalog functions verified")
     overrides = _levels or {}
     prefer = _prefer or {}
+    mode, names = _switch_mode(spark, geometry, man, names)
     if overrides or only is None:
         # a forced level, or a full registration, may follow a JAR staged since the last call; the per-name first-use
         # registrations of the Python API (`only=[name]`) keep the session's probes
@@ -156,7 +203,9 @@ def register(
     for n in names:
         fn = man.functions[n]
         try:
-            choice = levels.select(fn, caps, overrides.get(n), prefer.get(n))
+            choice = levels.select(
+                fn, caps, overrides.get(n), prefer.get(n), geometry=mode
+            )
         except levels.NoLevelAvailable as exc:
             # The rest still register; the skipped name is reported once.
             why = "; ".join(r.removeprefix("geobrix: ") for r in exc.reasons)
@@ -192,8 +241,6 @@ def register(
     out.notes = messages.say_grouped(spark, lines)
     if catalog is not None and schema is not None:
         _warn_uc_version(spark, catalog, schema)
-    from databricks.labs.gbx import _api
-
     _api.mark_registered(spark, out.keys(), out)
     return out
 
@@ -420,9 +467,11 @@ def register_family(
     *,
     only: Optional[Iterable[str]] = None,
     level: Optional[str] = None,
+    geometry: Optional[str] = None,
 ) -> Dict[str, Choice]:
     """Register the names under ``prefixes`` (``('gbx_rst_',)``, ``('gbx_bng_', 'gbx_h3_')``), or ``only``, and
-    nothing else: the part of a session a test, a bench leg or a self-check needs. ``level`` ('L1' or 'L3')
+    nothing else: the part of a session a test, a bench leg or a self-check needs. ``geometry`` is the geometry mode,
+    as in ``register``. ``level`` ('L1' or 'L3')
     forces that level for them, so a test can compare two levels; without it the manager chooses, as in
     ``register(spark)``. With ``level``, a name that has no row at that level raises ``ValueError`` naming the names
     (with ``only`` or without), so a leg pinned to a level can never fall back to another one without saying so.
@@ -447,7 +496,9 @@ def register_family(
                 f"the manager choose."
             )
     forced = None if level is None else {n: (level, "-") for n in names}
-    return register(spark, only=names, _levels=forced) if names else RegisterResult()
+    if not names:
+        return RegisterResult()
+    return register(spark, only=names, geometry=geometry, _levels=forced)
 
 
 @contextlib.contextmanager

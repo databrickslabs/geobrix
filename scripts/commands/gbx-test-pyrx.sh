@@ -21,6 +21,9 @@ show_help() {
     echo -e "                          correctness oracles); the default unit loop skips them, CI runs them. Pass it on the full run before a push"
     echo -e "  ${GREEN}--with-integration${NC}     Also run the integration-marked tests (they need the network or a long setup, e.g. installing a"
     echo -e "                          package into a scratch venv); CI and the default loop exclude them. Combine with --path/--markers to pick one"
+    echo -e "  ${GREEN}--native${NC}               Run the native-spatial-types tests (marker 'native', python/geobrix/test/native/ unless --path is given) in"
+    echo -e "                          the PySpark 4.2 venv .venv-connectors with spark.sql.geospatial.enabled=true. The host venv is PySpark 4.0, which"
+    echo -e "                          has no GEOMETRY type: those tests skip there. Host only (no --docker); GBX_PYRX_VENV picks another venv"
     echo -e "  ${GREEN}--docker${NC}               Run in the dev container instead of the host venv (default). Only for GDAL"
     echo -e "                          natives, the JAR and parity"
     echo -e "  ${GREEN}--log <path>${NC}           Write output to log file"
@@ -46,6 +49,7 @@ show_help() {
     echo -e "  ${YELLOW}gbx:test:pyrx${NC}"
     echo -e "  ${YELLOW}gbx:test:pyrx --path python/geobrix/test/zarr/test_manifest.py${NC}"
     echo -e "  ${YELLOW}gbx:test:pyrx --path python/geobrix/test/zarr/ --markers 'not delta'${NC}"
+    echo -e "  ${YELLOW}gbx:test:pyrx --native${NC}"
     echo -e "  ${YELLOW}gbx:test:pyrx --path python/geobrix/test/pyrx/test_functions_spark.py --log pyrx.log${NC}"
     echo ""
 }
@@ -58,6 +62,7 @@ USE_DOCKER=0
 EXTRA_MARKERS=""
 WITH_PERF=0
 WITH_INTEGRATION=0
+WITH_NATIVE=0
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -84,6 +89,10 @@ while [[ $# -gt 0 ]]; do
             WITH_INTEGRATION=1
             shift
             ;;
+        --native)
+            WITH_NATIVE=1
+            shift
+            ;;
         --log)
             [[ $# -ge 2 ]] || { echo -e "${RED}Option --log needs a value${NC}" >&2; exit 2; }
             LOG_PATH=$(resolve_log_path "$2")
@@ -107,6 +116,27 @@ while [[ $# -gt 0 ]]; do
 done
 
 cd "$PROJECT_ROOT"
+
+# --native: the native-spatial-types tests need PySpark >= 4.2 (the GEOMETRY / GEOGRAPHY types) with the geospatial SQL
+# functions switched on. The host venv (.venv-pyrx, PySpark 4.0) has neither, so they run in the connector venv.
+if [[ $WITH_NATIVE -eq 1 ]]; then
+    if [[ $USE_DOCKER -eq 1 ]]; then
+        echo -e "${RED}--native runs in a host venv with PySpark 4.2; it cannot be combined with --docker.${NC}" >&2
+        echo -e "Fix: drop --docker (the native tests need no GDAL natives or JAR)." >&2
+        exit 2
+    fi
+    export GBX_PYRX_VENV="${GBX_PYRX_VENV:-$PROJECT_ROOT/.venv-connectors}"
+    if [[ ! -x "$GBX_PYRX_VENV/bin/python" ]] || \
+       ! "$GBX_PYRX_VENV/bin/python" -c 'import sys, pyspark.sql.types as t; sys.exit(0 if hasattr(t, "GeometryType") else 3)' 2>/dev/null; then
+        echo -e "${RED}--native needs a venv with PySpark 4.2 or later (the GEOMETRY type): ${GBX_PYRX_VENV} has none.${NC}" >&2
+        echo -e "Fix: make .venv-connectors with gbx:test:connectors (PySpark >= 4.1; install 4.2 in it), or point GBX_PYRX_VENV at a venv with PySpark 4.2 and the geobrix light dependencies." >&2
+        exit 2
+    fi
+    # PySpark reads this when it launches the JVM; the tests also set the conf on their own session
+    export PYSPARK_SUBMIT_ARGS="${PYSPARK_SUBMIT_ARGS:---conf spark.sql.geospatial.enabled=true pyspark-shell}"
+    DEFAULT_TEST_PATH="/root/geobrix/python/geobrix/test/native/"
+    EXTRA_MARKERS="native${EXTRA_MARKERS:+ and ($EXTRA_MARKERS)}"
+fi
 
 # Default to the full pyrx suite when no --path was given.
 if [[ ${#TEST_PATHS[@]} -eq 0 ]]; then

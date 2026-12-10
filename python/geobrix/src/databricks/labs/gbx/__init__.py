@@ -20,7 +20,9 @@ from databricks.labs.gbx.crs_grids import register_proj_grids  # noqa: E402
 def register(spark=None, target="session", **kwargs):
     """Register GeoBrix SQL functions on the best level this session offers.
 
-    See ``databricks.labs.gbx.manager.register`` for the arguments.
+    ``geometry="wkb"`` (the default) or ``geometry="native"`` sets the session's geometry mode: every geometry input
+    accepts a native GEOMETRY or GEOGRAPHY value in both modes. See ``databricks.labs.gbx.manager.register`` for the
+    arguments.
     """
     from databricks.labs.gbx.manager import register as _register
 

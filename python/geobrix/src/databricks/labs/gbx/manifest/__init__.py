@@ -236,6 +236,19 @@ class Param:
     # code that runs in the session, which a caller writes as a literal rather than reads from a column.
     str_only: bool = False
 
+    @property
+    def is_geometry(self) -> bool:
+        """True for a geometry input: a parameter that takes WKB / EWKB (BINARY) and WKT / EWKT (STRING) text, or an
+        array of them, or declares GEOMETRY. It is also where a native GEOMETRY / GEOGRAPHY value is accepted: such a
+        parameter registers without a declared input type."""
+        kinds = {t.upper() for t in self.session}
+        return (
+            {"BINARY", "STRING"} <= kinds
+            or {"ARRAY<BINARY>", "ARRAY<STRING>"} <= kinds
+            or "GEOMETRY" in kinds
+            or "GEOMETRY" in self.uc.upper()
+        )
+
 
 @dataclass(frozen=True)
 class PrivateRoutine:
@@ -950,6 +963,16 @@ class Function:
     @property
     def max_args(self) -> int:
         return len(self.params)
+
+    @property
+    def takes_geometry(self) -> bool:
+        """True when a parameter is a geometry input (``Param.is_geometry``)."""
+        return any(p.is_geometry for p in self.params)
+
+    @property
+    def returns_geometry(self) -> bool:
+        """True when the Unity Catalog return type holds a GEOMETRY."""
+        return "GEOMETRY" in (self.returns_uc or "").upper()
 
     @property
     def surfaces(self) -> Tuple[str, ...]:

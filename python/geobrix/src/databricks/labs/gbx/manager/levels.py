@@ -320,6 +320,10 @@ def _jvm_unavailable(fn, level: str, spec, caps: Capabilities) -> Optional[str]:
     return None
 
 
+# Why the JVM level is skipped, in native mode, for a function with a geometry input.
+NATIVE_JVM_REASON = "the JVM level takes BINARY and STRING geometry only, and this session is in native mode"
+
+
 def no_sql_functions(fn) -> str:
     """The refusal for a row whose level is a SQL wrapper on a session that cannot create SQL functions."""
     return f"{fn.sql_name} needs a SQL function wrapper, and SQL functions are unavailable here"
@@ -399,9 +403,12 @@ def select(
     caps: Capabilities,
     override: Optional[Tuple[str, str]] = None,
     prefer: Optional[str] = None,
+    geometry: str = "wkb",
 ) -> Choice:
     """First available level in ``order(fn)`` (or the testing-only override). ``prefer`` puts one level first when
     ``fn`` has a row there; unlike ``override`` it is not forced, so an unavailable level falls back to the next.
+    In ``geometry="native"`` mode a function with a geometry input skips the JVM level, which takes BINARY and STRING
+    only.
     """
     if override is not None:
         if override == ("L3", "-") and engine_only(fn, "L3"):
@@ -427,6 +434,8 @@ def select(
         if level not in fn.levels:
             continue
         why = available(fn, level, caps)
+        if why is None and level == "L1" and geometry == "native" and fn.takes_geometry:
+            why = NATIVE_JVM_REASON
         if why is None:
             on_engine = fn.levels[level].get("engine") and not engine_unavailable(
                 fn, level, caps

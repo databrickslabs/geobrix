@@ -67,6 +67,19 @@ def _factory_args(kind: str, spark=None):
     raise ValueError(kind)
 
 
+def untyped_geometry(spark, fn) -> bool:
+    """True when ``fn`` registers with no SQL wrapper because it has a geometry input and the session is in native mode.
+
+    A SQL function declares each parameter's type, and the wrappers declare a geometry as its first session type
+    (BINARY), which refuses a native GEOMETRY or GEOGRAPHY argument (no cast, and no overloading). So in native mode the
+    light UDF itself is registered under the SQL name: a Python UDF declares no input types, and one name takes a
+    native value, WKB, EWKB, WKT and EWKT. In ``wkb`` mode the wrappers stay as they are.
+    """
+    from databricks.labs.gbx import _api
+
+    return fn.takes_geometry and _api.geometry_mode(spark) == "native"
+
+
 def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
     from databricks.labs.gbx import _gdal_policy
 
@@ -74,7 +87,11 @@ def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
     reg = _gdal_policy.carrying_session(
         spark
     )  # the driver's remote-path switch goes to the workers
-    if spec.get("file_ref") not in (None, "engine") and name == fn.sql_name:
+    if (
+        spec.get("file_ref") not in (None, "engine")
+        and name == fn.sql_name
+        and not untyped_geometry(spark, fn)
+    ):
         from databricks.labs.gbx.manager import capabilities
 
         if capabilities._sql_functions(spark):
@@ -168,6 +185,10 @@ def _needs_default_wrapper(spark, fn, spec, name: str, built=None) -> bool:
     take their own defaults.)"""
     if name != fn.sql_name or fn.kind != "scalar" or fn.max_args == fn.min_args:
         return False
+    if untyped_geometry(
+        spark, fn
+    ):  # a wrapper would type the geometry (see untyped_geometry)
+        return False
     if not any(k in spec for k in ("variants", "factory", "callable")):
         return False
     from databricks.labs.gbx.manager import capabilities
@@ -249,8 +270,10 @@ def _engine_file_ref(spark, fn) -> bool:
     session has SQL functions to carry the wrapper."""
     from databricks.labs.gbx.manager import capabilities, levels
 
-    return fn.levels["L3"].get("file_ref") == levels.ENGINE_FILE_REF and bool(
-        capabilities._sql_functions(spark)
+    return (
+        fn.levels["L3"].get("file_ref") == levels.ENGINE_FILE_REF
+        and bool(capabilities._sql_functions(spark))
+        and not untyped_geometry(spark, fn)
     )
 
 
@@ -292,12 +315,16 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
             ),
         )
         return "engine-c1" if arrow else "engine-c0"
-    wrapped = fn.gdal.out_kind == "raster" and (
-        form == "engine-c1"
-        or (
-            form == "engine"
-            and not capabilities.is_connect(spark)
-            and capabilities._sql_functions(spark)
+    wrapped = (
+        fn.gdal.out_kind == "raster"
+        and not untyped_geometry(spark, fn)
+        and (
+            form == "engine-c1"
+            or (
+                form == "engine"
+                and not capabilities.is_connect(spark)
+                and capabilities._sql_functions(spark)
+            )
         )
     )  # a features output has no batch form: its row-wise UDF serves every form
     file_aware = _engine_file_ref(spark, fn)

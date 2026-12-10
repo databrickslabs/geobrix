@@ -708,6 +708,39 @@ def test_a_run_that_selects_nothing_says_which_cases_are_skipped(sandbox):
     assert res.returncode == 5 and "--perf" not in hint and "--with-integration" not in hint
 
 
+def test_native_runs_the_native_marker_in_the_pyspark_42_venv(sandbox):
+    # --native: the connector venv (PySpark 4.2), the `native` marker ANDed with the default, the native test dir
+    python, log = _fake_venv(sandbox, sandbox.root / ".venv-connectors")
+    argv = Path(str(log) + ".argv")
+
+    res = sandbox.run("gbx-test-pyrx.sh", "--native")
+
+    assert res.returncode == 0, res.output
+    workers, driver, args = _last_python_call(log)
+    assert Path(workers).resolve() == Path(driver).resolve() == python.resolve()
+    assert "-m pytest python/geobrix/test/native/" in args
+    assert _last_m(argv.read_text().splitlines()) == "((not integration) and (not perf)) and (native)"
+    assert sandbox.execs() == []  # the host run never reaches the container
+
+    # --markers narrows it further; --path replaces the default dir
+    sandbox.run("gbx-test-pyrx.sh", "--native", "--markers", "not delta", "--path", "python/geobrix/test/native/test_x.py")
+    words = argv.read_text().splitlines()
+    assert _last_m(words) == "((not integration) and (not perf)) and (native and (not delta))"
+    assert "python/geobrix/test/native/test_x.py" in words
+
+
+def test_native_refuses_a_venv_without_the_geometry_type_and_the_container(sandbox):
+    python, log = _fake_venv(sandbox, sandbox.root / ".venv-connectors")
+    python.write_text("#!/bin/sh\nexit 3\n")  # `import ... GeometryType` fails: PySpark 4.0
+    res = sandbox.run("gbx-test-pyrx.sh", "--native")
+    assert res.returncode == 2 and "PySpark 4.2" in res.output and "Fix:" in res.output
+    assert not log.exists()  # pytest never started
+
+    res = sandbox.run("gbx-test-pyrx.sh", "--native", "--docker")
+    assert res.returncode == 2 and "Fix: drop --docker" in res.output
+    assert sandbox.execs() == []
+
+
 def test_the_host_run_pins_utc_as_the_container_and_ci_do(sandbox):
     # The container and the CI runners are UTC; a developer's local zone makes the timestamp
     # tests (e.g. test/zarr/test_read.py) fail natively.

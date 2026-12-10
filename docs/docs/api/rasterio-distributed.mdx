@@ -11,13 +11,13 @@ import rioDist from '!!raw-loader!../../tests/python/api/rasterio_distributed_ex
 
 # Rasterio Distributed
 
-[RasterX](./raster-functions) is, in large part, `rasterio` and its GDAL, distributed. Around them sits a best-of-breed stack: GDAL's own algorithms, rio-tiler, morecantile, SciPy, shapely, pyproj, h3 and quadbin.
+[RasterX](./raster-functions) is, in large part, `rasterio` and GDAL, distributed. Around them sits a best-of-breed stack: GDAL's own algorithms, rio-tiler, morecantile, SciPy, shapely, pyproj, h3 and quadbin.
 
 The same `rasterio` functions you would call locally run inside a Spark UDF, once per tile, on every executor in parallel. It is not a single-node `rasterio.open` loop, and it is not a reimplementation.
 
-The GDAL algorithms are the `gdal raster <alg>` commands, such as `raster reproject`, `raster calc` and `raster slope`. GeoBrix runs them in process through the `osgeo` bindings, which share rasterio's libgdal.
+The GDAL algorithms are the `gdal raster <alg>` commands, such as `raster reproject`, `raster calc` and `raster slope`. GeoBrix runs them in process through GDAL's `osgeo` bindings.
 
-The Python level needs no JAR. The env wheels (environment 5 and 6) carry the `osgeo` bindings, built from the same GDAL as rasterio. The plain wheel has no `osgeo`, so the functions that run GDAL algorithms need an env wheel.
+The Python level needs no JAR. The env wheels (environment 5 and 6) carry one GDAL build. `rasterio`, `osgeo`, `pyogrio`, the Rust module and the JVM all use it. The plain wheel has no `osgeo`, so the functions that run GDAL algorithms need an env wheel.
 
 If you already know `rasterio`, you already understand what `pyrx` does. The coverage matrix below maps the surface, and the side-by-sides show each operation in rasterio next to its distributed `pyrx` form.
 

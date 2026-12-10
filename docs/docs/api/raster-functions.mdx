@@ -31,7 +31,7 @@ Every RasterX function runs on every compute. GeoBrix picks the implementation l
 Complete reference for all RasterX functions with detailed descriptions, parameters, return values, and examples.
 
 :::tip Built on rasterio
-RasterX is, in large part, **distributed rasterio and its GDAL** + a best-of-breed raster stack. See [Rasterio Distributed](./rasterio-distributed) for the coverage matrix and honest gaps.
+RasterX is, in large part, **distributed rasterio and GDAL** + a best-of-breed raster stack. See [Rasterio Distributed](./rasterio-distributed) for the coverage matrix and honest gaps.
 :::
 
 ## Overview
@@ -444,7 +444,7 @@ NoData values per band.
 {/* END GENERATED gbx_rst_getsubdataset */}
 
 :::note Implementation
-Powered by **rasterio**. Subdataset availability depends on rasterio's bundled GDAL driver set.
+Powered by **rasterio**. Subdataset availability depends on the drivers of the GDAL build in the env wheel.
 :::
 
 Extract a subdataset of a container file. A tile that holds no subdataset of that name raises an error that names it.
@@ -4257,7 +4257,7 @@ Warp a tile to match the grid of a reference tile exactly — same CRS, extent, 
 {/* END GENERATED gbx_rst_asformat */}
 
 :::note Implementation
-Powered by **rasterio**. Output formats are limited to rasterio's bundled-GDAL writable driver set; the tile is re-encoded in the requested format. `'COG'` produces a Cloud Optimized GeoTIFF (512-pixel blocks, size-adaptive ZSTD compression, and overviews when the tile is larger than 512 pixels), the same layout as [`rst_cog_convert`](#rst_cog_convert).
+Powered by **rasterio**. Output formats are limited to the writable drivers of the GDAL build in the env wheel; the tile is re-encoded in the requested format. `'COG'` produces a Cloud Optimized GeoTIFF (512-pixel blocks, size-adaptive ZSTD compression, and overviews when the tile is larger than 512 pixels), the same layout as [`rst_cog_convert`](#rst_cog_convert).
 :::
 
 :::note Python-only keywords
@@ -5348,7 +5348,7 @@ Pixel column / row for a world coordinate.
 {/* END GENERATED gbx_rst_tilexyz */}
 
 :::note Implementation
-Powered by **rio-tiler** + **morecantile**. Out-of-extent tiles return a transparent PNG (never null); available output formats depend on rasterio's bundled GDAL build.
+Powered by **rio-tiler** + **morecantile**. Out-of-extent tiles return a transparent PNG (never null); available output formats depend on the GDAL build in the env wheel.
 :::
 
 Render a single web-mercator XYZ tile from a raster as encoded image bytes (e.g. PNG, JPEG, WebP) at the given tile coordinates and pixel size.

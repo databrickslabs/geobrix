@@ -76,6 +76,7 @@ def stamped_iter(it):
 
 
 NO_SRID_FIX = 'Fix: register with geometry="wkb" to keep a CRS without an SRID.'
+NAN_Z_FIX = 'Fix: give every vertex a Z, drop Z first with st_force2d, or register with geometry="wkb" to keep partial Z.'
 RULE_KINDS = ("input", "target", "fixed", "grid", "arg", "format")
 
 # the metadata the runtime needs on the struct's `wkb` field for GEOMETRY(ANY) (Databricks runtimes read it)
@@ -375,6 +376,79 @@ def refusal(plan: Plan) -> NativeOutputError:
     )
 
 
+def nan_z_refusal(plan: Plan) -> NativeOutputError:
+    return NativeOutputError(
+        f"{plan.sql_name}: a vertex has no Z (its Z is NaN), and a native GEOMETRY cannot hold NaN. "
+        + NAN_Z_FIX
+    )
+
+
+def _z_type_words(wkb):
+    """Indexes of the rows of a binary array of WKB (no SRID in it) whose type word says Z or ZM: ISO 1000-1999 or 3000-3999
+    (``split_ewkb_array`` writes ISO codes). Five bytes a row, read with numpy; 2D rows cost nothing more.
+    """
+    import numpy as np
+
+    n = len(wkb)
+    bufs = wkb.buffers()
+    if n == 0 or bufs[2] is None:
+        return np.zeros(0, "int64")
+    offs = np.frombuffer(bufs[1], dtype=np.int32)[
+        wkb.offset : wkb.offset + n + 1
+    ].astype("int64")
+    data = np.frombuffer(bufs[2], dtype=np.uint8)
+    if (
+        len(data) < 5
+    ):  # no row has a type word; the padding lets the reads below stay in range
+        data = np.concatenate([data, np.zeros(5, np.uint8)])
+    starts, lens = offs[:-1], offs[1:] - offs[:-1]
+    ok = (lens >= 5) & (data[np.where(lens >= 5, starts, 0)] <= 1)
+    first = np.where(ok, starts, 0)
+    little = data[first] == 1
+    b = [data[first + k].astype("int64") for k in range(1, 5)]
+    word = np.where(
+        little,
+        b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24,
+        b[3] | b[2] << 8 | b[1] << 16 | b[0] << 24,
+    )
+    kind = (word & 0x1FFFFFFF) // 1000
+    return np.flatnonzero(ok & ((kind == 1) | (kind == 3)))
+
+
+def has_nan_z(wkb) -> bool:
+    """True when a row of a binary array of WKB has a NaN Z (a vertex with no Z in a geometry that has one). Only the rows whose
+    type word says Z are parsed (GEOS, in C, in one call) and their Z ordinates tested; a row of another dimension costs five
+    bytes of numpy, an unreadable Z row is left to the engine."""
+    import numpy as np
+    import pyarrow as pa
+    import shapely
+
+    z_rows = _z_type_words(wkb)
+    if not len(z_rows):
+        return False
+    blobs = wkb.take(pa.array(z_rows)).to_pylist()
+    try:
+        geoms = shapely.from_wkb(np.array(blobs, dtype=object))
+    except (
+        Exception
+    ):  # noqa: BLE001 - one unreadable row: look at each, skip what does not parse
+        geoms = [_safe_from_wkb(b) for b in blobs]
+        geoms = np.array([g for g in geoms if g is not None], dtype=object)
+    if not len(geoms):
+        return False
+    coords = shapely.get_coordinates(geoms, include_z=True)
+    return bool(len(coords)) and bool(np.isnan(coords[:, 2]).any())
+
+
+def _safe_from_wkb(blob):
+    import shapely
+
+    try:
+        return shapely.from_wkb(blob)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def geometry_struct(arr, plan: Plan, cols=()):
     """The native column (Arrow ``struct<srid, wkb>``) of a binary array of EWKB / WKB: the SRID goes to the ``srid``
     child by the rule of ``plan``, the geometry (no SRID in its header) to ``wkb``. A NULL row is a NULL struct.
@@ -390,6 +464,8 @@ def geometry_struct(arr, plan: Plan, cols=()):
     n = len(arr)
     srid, wkb, flagged = split_ewkb_array(arr)
     valid = pc.is_valid(wkb).to_numpy(zero_copy_only=False) if n else np.zeros(0, bool)
+    if has_nan_z(wkb):
+        raise nan_z_refusal(plan)
     if plan.kind == "fixed":
         srid = np.where(valid, plan.srid, 0)
     elif plan.kind == "target":
@@ -463,11 +539,14 @@ def geometry_object(ewkb, plan: Plan, arg_srid: int = 0):
     function, which has no Arrow form for a geometry column."""
     if ewkb is None:
         return None
+    import pyarrow as pa
     from pyspark.sql.types import Geometry
 
     from databricks.labs.gbx._geom import split_ewkb
 
     srid, wkb = split_ewkb(ewkb)
+    if has_nan_z(pa.array([bytes(wkb)], pa.binary())):
+        raise nan_z_refusal(plan)
     flagged = srid != 0
     if plan.kind == "fixed":
         srid = plan.srid

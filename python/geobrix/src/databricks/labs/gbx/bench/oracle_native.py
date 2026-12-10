@@ -28,9 +28,12 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from databricks.labs.gbx import _geom
+from databricks.labs.gbx._native_out import NAN_Z_FIX  # a vertex with no Z (NaN)
 from databricks.labs.gbx._native_out import (
-    NO_SRID_FIX,  # what a native session says when it refuses a CRS with no integer SRID
+    NO_SRID_FIX,  # what a native session says when it refuses a result; a CRS with no integer SRID
 )
+
+NAN_Z_MARK = "its Z is NaN"
 
 NATIVE_TYPE = "geometry(any)"
 
@@ -554,7 +557,7 @@ class Tap:
             text = str(exc)
             if (
                 self.refusals
-                and NO_SRID_FIX in text
+                and (NO_SRID_FIX in text or (NAN_Z_MARK in text and NAN_Z_FIX in text))
                 and case.kind not in ("raises", "uc_refused")
             ):
                 self.refused[case.cid] = text
@@ -584,10 +587,39 @@ class Tap:
                 setattr(oracles, n, f)
 
 
-def refusal_flaw(fn, argument_rows) -> Optional[str]:
-    """Why a native session's refusal of a case (its Fix to register with ``wkb``) is wrong, else None. Only a ``target`` rule
-    refuses, and only a CRS with no integer SRID (an authority-less definition, ``OGC:CRS84``): some row of the case must ask
-    for one."""
+def _has_nan_z(value) -> bool:
+    """True when a value of a result (EWKB bytes, or a struct / list / row holding some) has a vertex with a NaN Z."""
+    import numpy as np
+    import shapely
+
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        try:
+            g = shapely.from_wkb(bytes(value))
+            return bool(shapely.has_z(g)) and bool(
+                np.isnan(shapely.get_coordinates(g, include_z=True)[:, 2]).any()
+            )
+        except Exception:  # noqa: BLE001 - not a geometry
+            return False
+    if isinstance(value, dict):
+        return any(_has_nan_z(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_nan_z(v) for v in value)
+    return False
+
+
+def refusal_flaw(
+    fn, argument_rows, text: str = NO_SRID_FIX, wkb_record=None
+) -> Optional[str]:
+    """Why a native session's refusal of a case (``text``, its message) is wrong, else None.
+
+    The no-SRID refusal (a Fix to register with ``wkb``) belongs to a ``target`` rule and a CRS with no integer SRID (an
+    authority-less definition, ``OGC:CRS84``): some row of the case must ask for one. The NaN-Z refusal belongs to a result
+    that has a vertex with no Z: the ``wkb`` leg's result of the case (``wkb_record``) must hold one.
+    """
+    if NAN_Z_MARK in text:
+        if wkb_record is None or not any(_has_nan_z(o) for o in wkb_record[0]):
+            return "refused for a NaN Z, but the wkb leg's result has no vertex with a NaN Z"
+        return None
     if fn.geometry_srid != "target":
         return f"refused with the no-SRID Fix, but the rule is {fn.geometry_srid!r}, which never refuses"
     for row in argument_rows:

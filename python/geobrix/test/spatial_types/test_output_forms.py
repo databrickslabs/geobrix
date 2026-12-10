@@ -653,6 +653,78 @@ def test_a_null_struct_with_bytes_in_its_geometry_child_is_a_null_struct():
     )
 
 
+PARTIAL_Z = shapely.LineString([(15, 51, 5), (16, 52, float("nan"))])
+NAN_Z_TEXT = (
+    "gbx_x: a vertex has no Z (its Z is NaN), and a native GEOMETRY cannot hold NaN. Fix: give every vertex a Z, "
+    'drop Z first with st_force2d, or register with geometry="wkb" to keep partial Z.'
+)
+
+
+def test_a_result_with_a_nan_z_is_refused_with_a_fix_by_the_adapter():
+    """The partial-Z contract of gbx_st_setcrs / gbx_st_transformcrs (a vertex with no Z is NaN) cannot be a native value, so
+    the adapter refuses it, for any function and any batch it is in."""
+    plan = _native_out.Plan("gbx_x", "input")
+    partial = _ewkb(PARTIAL_Z, 32633)
+    ok_rows = [
+        _ewkb(shapely.Point(1, 2), 4326),  # 2D
+        _ewkb(shapely.Point(1, 2, 3), 4326),  # Z, whole
+        _ewkb(shapely.LineString([(0, 0, 1), (1, 1, 2)]), 4326),
+        shapely.to_wkb(
+            shapely.Point(), flavor="iso"
+        ),  # POINT EMPTY is NaN NaN in WKB: no Z, accepted as before
+        None,
+    ]
+    assert len(_native_out.geometry_struct(pa.array(ok_rows, pa.binary()), plan)) == 5
+    for rows in ([partial], ok_rows + [partial], [partial] + ok_rows):
+        with pytest.raises(_native_out.NativeOutputError) as err:
+            _native_out.geometry_struct(pa.array(rows, pa.binary()), plan)
+        assert str(err.value) == NAN_Z_TEXT
+    # a slice of a batch is judged as its own rows; a multi-geometry, a ZM and a big-endian partial Z are found too
+    batch = pa.array(ok_rows + [partial], pa.binary())
+    assert len(_native_out.geometry_struct(batch.slice(0, 4), plan)) == 4
+    with pytest.raises(_native_out.NativeOutputError):
+        _native_out.geometry_struct(batch.slice(4, 2), plan)
+    multi = shapely.MultiPoint([(1, 2, 3), (4, 5, float("nan"))])
+    zm = shapely.from_wkt("LINESTRING ZM (0 0 1 9, 1 1 NaN 9)")
+    for g in (multi, zm):
+        with pytest.raises(_native_out.NativeOutputError):
+            _native_out.geometry_struct(pa.array([_ewkb(g, 4326)], pa.binary()), plan)
+    big = shapely.to_wkb(PARTIAL_Z, flavor="iso", byte_order=0)
+    with pytest.raises(_native_out.NativeOutputError):
+        _native_out.geometry_struct(pa.array([big], pa.binary()), plan)
+
+
+def test_the_nan_z_refusal_reaches_a_struct_field_and_a_table_function_row():
+    from pyspark.sql import types as T
+
+    plan = _native_out.Plan("gbx_x", "fixed", 27700, fields=("chip",))
+    dtype = T.StructType([T.StructField("chip", T.BinaryType())])
+    arr = pa.StructArray.from_arrays(
+        [pa.array([_ewkb(PARTIAL_Z, 27700)], pa.binary())], names=["chip"]
+    )
+    with pytest.raises(_native_out.NativeOutputError, match="its Z is NaN"):
+        _native_out.adapt_array(arr, dtype, plan)
+    with pytest.raises(_native_out.NativeOutputError, match="its Z is NaN"):
+        _native_out.geometry_object(
+            _ewkb(PARTIAL_Z, 4326), _native_out.Plan("gbx_x", "input")
+        )
+    ok = _native_out.geometry_object(
+        _ewkb(shapely.Point(1, 2, 3), 4326), _native_out.Plan("gbx_x", "input")
+    )
+    assert ok.getSrid() == 4326
+
+
+def test_the_kernel_still_writes_the_nan_z_so_wkb_mode_is_unchanged():
+    """Wkb mode is unchanged: the kernel's result keeps its NaN Z; only the native adapter refuses it."""
+    from databricks.labs.gbx.pyvx import _crs
+
+    out = _crs.st_setcrs(_ewkb(PARTIAL_Z, 4326), "EPSG:32633")
+    g = shapely.from_wkb(out)
+    assert shapely.has_z(g) and bool(
+        np.isnan(shapely.get_coordinates(g, include_z=True)[:, 2]).any()
+    )
+
+
 def test_the_adapter_rules_on_an_arrow_array():
     ewkb = _ewkb(shapely.Point(1, 2), 3857)
     plain = shapely.to_wkb(shapely.Point(1, 2))

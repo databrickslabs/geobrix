@@ -408,7 +408,10 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
             continue
         if c.cid in native_tap.refused:
             why = oracle_native.refusal_flaw(
-                fn, oracles.argument_rows(c, str(tmp_path))
+                fn,
+                oracles.argument_rows(c, str(tmp_path)),
+                native_tap.refused[c.cid],
+                wkb_tap.records.get(c.cid),
             )
             if why:
                 differ.append(f"{c.cid}: {why}")

@@ -399,3 +399,28 @@ def test_a_refusal_of_the_native_type_is_told_from_any_other_failure():
         "[ST_INVALID_SRID_VALUE] Invalid or unsupported SRID value: 999999"
     )
     assert not on.is_input_refusal("raised ValueError: BNG resolution not supported")
+
+
+def test_a_nan_z_refusal_needs_a_nan_z_in_the_wkb_result():
+    fn = fn_of("gbx_st_setcrs")
+    text = (
+        "gbx_st_setcrs: a vertex has no Z (its Z is NaN), and a native GEOMETRY cannot hold NaN. "
+        'Fix: give every vertex a Z, drop Z first with st_force2d, or register with geometry="wkb" to keep partial Z.'
+    )
+    partial = shapely.to_wkb(
+        shapely.LineString([(0, 0, 1), (1, 1, float("nan"))]), flavor="iso"
+    )
+    whole = shapely.to_wkb(shapely.LineString([(0, 0, 1), (1, 1, 2)]), flavor="iso")
+    assert on.refusal_flaw(fn, [], text, ([partial], [])) is None
+    assert on.refusal_flaw(fn, [], text, ([{"g": [whole, partial]}], [])) is None
+    assert "no vertex with a NaN Z" in on.refusal_flaw(fn, [], text, ([whole], []))
+    assert "no vertex with a NaN Z" in on.refusal_flaw(fn, [], text, None)
+    # the tap keeps either refusal and no other failure
+    case = SimpleNamespace(cid="r", kind="exact")
+    tap = on.Tap(judge=False, refusals=True)
+    with tap.installed():
+        assert oracles.check_error(case, RuntimeError(text)) is None
+        assert "boom" in oracles.check_error(
+            SimpleNamespace(cid="s", kind="exact"), RuntimeError("boom")
+        )
+    assert list(tap.refused) == ["r"]

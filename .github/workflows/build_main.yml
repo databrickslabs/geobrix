@@ -227,6 +227,14 @@ jobs:
           - name: tiles
             paths: test/tiles
             delta: true
+          # The native spatial types (GEOMETRY / GEOGRAPHY): test/spatial_types and the native leg of the oracle tables (the
+          # `spatial_types` marker keeps test_family_cross_tier.py to that leg; its wkb legs run in the manager family
+          # shards above). The one shard on PySpark 4.2, from the env6 light lock with that single pin
+          # (requirements-light-env6-spatial-ci.txt); no other shard sees it.
+          - name: spatial types
+            paths: test/spatial_types test/manager/test_family_cross_tier.py
+            markers: spatial_types
+            lock: python/geobrix/requirements-light-env6-spatial-ci.txt
           - name: other dirs
             paths: test/pygx test/pmtiles_light test/stac test/earthdata test/vizx test/sample test/core test/models test/drivers_extended test/geoparquet
     steps:
@@ -242,6 +250,8 @@ jobs:
           ignore: ${{ matrix.shard.ignore }}
           part: ${{ matrix.shard.part }}
           oracle_tables: ${{ matrix.shard.oracle_tables }}
+          markers: ${{ matrix.shard.markers }}
+          lock: ${{ matrix.shard.lock }}
           delta: ${{ matrix.shard.delta || 'false' }}
 
   # The tests of the scripts themselves: the JAR packaging check, the gbx:dcs:build / gbx:dcs:publish gates, the CI shard

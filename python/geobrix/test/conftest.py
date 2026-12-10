@@ -41,7 +41,7 @@ CONDITION TO MAINTAIN (every light-tier addition must do ALL THREE):
      directly.
 Light test dirs so far: pyrx, pyvx, pygx, pmtiles_light, stac, earthdata, vizx,
 sample, models, zarr, manager (contracts generated from the per-surface function
-manifest, plus the oracle tables), engine (the GDAL spec engine), drivers_extended (the extended driver tests), geoparquet (the Parquet footer codec and GeoParquet), tiles (tile ids and tile tables), plus bench + ds + core (the tier-neutral
+manifest, plus the oracle tables), engine (the GDAL spec engine), drivers_extended (the extended driver tests), geoparquet (the Parquet footer codec and GeoParquet), tiles (tile ids and tile tables), spatial_types (the native GEOMETRY / GEOGRAPHY tests: PySpark 4.2, run by one shard), plus bench + ds + core (the tier-neutral
 gbx.core.crs resolver imports rasterio, so test/core is light-tier too).
 
 ``bench`` is a light dir (its modules import rasterio/shapely/h3/quadbin via the
@@ -86,6 +86,7 @@ _LIGHT_TEST_DIRS = [
     "drivers_extended",
     "geoparquet",
     "tiles",
+    "spatial_types",
 ]
 
 # Skip the light-tier suites when their dependencies are not installed.

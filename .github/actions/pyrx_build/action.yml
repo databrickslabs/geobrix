@@ -28,6 +28,16 @@ inputs:
       Comma-separated oracle tables (GBX_ORACLE_TABLES) test_family_cross_tier.py restricts itself to. Splits that one
       file across jobs; the guard proves the jobs' tables are every table of the manifest, once each.
     default: ''
+  markers:
+    description: >
+      A pytest marker expression ANDed with `not integration` (the shard `spatial types` passes `spatial_types`, so of
+      test_family_cross_tier.py only its native leg runs). Empty runs every test of the paths.
+    default: ''
+  lock:
+    description: >
+      The hash-pinned lock this shard installs, relative to the repository root. Empty is the env6 light lock; the shard
+      `spatial types` installs requirements-light-env6-spatial-ci.txt, the same lock with PySpark 4.2 (the GEOMETRY type).
+    default: ''
   delta:
     description: "'true' when the shard has tests on a local Delta session (test/zarr, test/ds): fetches the Delta jars."
     default: 'false'
@@ -80,10 +90,12 @@ runs:
           ${{ steps.site.outputs.purelib }}
           !${{ steps.site.outputs.purelib }}/pip
           !${{ steps.site.outputs.purelib }}/pip-*.dist-info
-        key: light-env-v2-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python_version }}-${{ hashFiles('python/geobrix/requirements-light-env6-ci.txt') }}
+        key: light-env-v2-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python_version }}-${{ hashFiles(inputs.lock || 'python/geobrix/requirements-light-env6-ci.txt') }}
     - name: Install pyrx deps (hash-pinned)
       if: steps.env_cache.outputs.cache-hit != 'true'
       shell: bash
+      env:
+        LOCK: ${{ inputs.lock || 'python/geobrix/requirements-light-env6-ci.txt' }}
       run: |
         # Hash-pinned supply chain (matches requirements-ci.txt / dev-container
         # discipline; see docs/docs/security.mdx): every wheel is sha256-verified,
@@ -93,7 +105,7 @@ runs:
         #       --output-file requirements-light-env6-ci.txt requirements-light-env6-ci.in
         # The lock holds PyPI's rasterio, pyogrio, pyproj and shapely too (the packages that import them name them);
         # the native payload's builds of the same bindings are put ahead of them on sys.path below.
-        pip install --require-hashes -r python/geobrix/requirements-light-env6-ci.txt
+        pip install --require-hashes -r "${LOCK}"
     - name: Save the installed light environment
       if: steps.env_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306  # v5.0.3
@@ -102,7 +114,7 @@ runs:
           ${{ steps.site.outputs.purelib }}
           !${{ steps.site.outputs.purelib }}/pip
           !${{ steps.site.outputs.purelib }}/pip-*.dist-info
-        key: light-env-v2-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python_version }}-${{ hashFiles('python/geobrix/requirements-light-env6-ci.txt') }}
+        key: light-env-v2-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python_version }}-${{ hashFiles(inputs.lock || 'python/geobrix/requirements-light-env6-ci.txt') }}
     - name: Install the package
       shell: bash
       run: |
@@ -163,6 +175,7 @@ runs:
         SHARD_IGNORE: ${{ inputs.ignore }}
         GBX_SHARD: ${{ inputs.part }}
         GBX_ORACLE_TABLES: ${{ inputs.oracle_tables }}
+        SHARD_MARKERS: ${{ inputs.markers }}
       run: |
         cd python/geobrix
         # pyproject sets pythonpath=["src"]; exclude integration (network) tests. The environment is cached without
@@ -178,11 +191,13 @@ runs:
         # test/zarr by a stable per-file hash, GBX_SHARD; test_family_cross_tier.py by oracle table).
         ignores=()
         for p in $SHARD_IGNORE; do ignores+=("--ignore=$p"); done
+        marks="not integration"
+        if [ -n "$SHARD_MARKERS" ]; then marks="not integration and ($SHARD_MARKERS)"; fi
         if [ -n "$SHARD_PATHS" ]; then
           # shellcheck disable=SC2086  # SHARD_PATHS is a space-separated list of paths
-          pytest $SHARD_PATHS ${ignores[@]+"${ignores[@]}"} -m "not integration" -v
+          pytest $SHARD_PATHS ${ignores[@]+"${ignores[@]}"} -m "$marks" -v
         else
           # No shard given: every light dir in one process. gbx:test:python and gbx:test:light read this line, so keep
           # it a plain `pytest test/... -m ...` and in step with the shards.
-          pytest test/pyrx test/ds test/pyvx test/pygx test/pmtiles_light test/stac test/earthdata test/vizx test/sample test/bench test/core test/models test/zarr test/manager test/engine test/drivers_extended test/geoparquet test/tiles -m "not integration" -v
+          pytest test/pyrx test/ds test/pyvx test/pygx test/pmtiles_light test/stac test/earthdata test/vizx test/sample test/bench test/core test/models test/zarr test/manager test/engine test/drivers_extended test/geoparquet test/tiles test/spatial_types -m "not integration" -v
         fi

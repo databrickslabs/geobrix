@@ -320,13 +320,26 @@ def _jvm_unavailable(fn, level: str, spec, caps: Capabilities) -> Optional[str]:
     return None
 
 
-# Why the JVM level is skipped, in native mode, for a function with a geometry input.
-NATIVE_JVM_REASON = "the JVM level takes BINARY and STRING geometry only, and this session is in native mode"
-# Why the JVM level is skipped, in native mode, for an aggregate or a table function that returns a geometry: the JVM
-# returns EWKB bytes, and a SQL function that makes a GEOMETRY of them cannot wrap an aggregate or a generator.
+# Why the JVM level is not chosen in native mode for a function with a geometry input. A native JVM form exists: a SQL wrapper
+# that takes a GEOMETRY, hands the JVM function `st_asewkb(<geometry>)` and wraps a geometry result. It is used only when asked for
+# (a forced level, the `native-l1` bench form), never by default, until a measurement says it beats the Python level.
+NATIVE_JVM_REASON = (
+    "a native session runs this function on the JVM only when asked to, and then it takes a GEOMETRY alone "
+    "(wrap WKB with st_geomfromwkb and WKT with st_geomfromtext); the Python level takes every geometry form"
+)
+# Why the JVM level is not chosen in native mode for a scalar whose geometry result takes its SRID from an input the JVM does not
+# put in the bytes (a raster's CRS, a grid or a legacy geometry's `srid` field): a native JVM form sets it, and is used only when asked for.
+NATIVE_JVM_SRID_REASON = "a native session runs this function on the JVM only when asked to; the Python level gives the SRID of its input"
+# Why a native session has no JVM form of an aggregate or a table function that takes or returns a geometry: the form is a SQL
+# function, which cannot wrap either.
+NATIVE_JVM_OUT_REASON = (
+    "a native session wraps the JVM function in a SQL function to type its geometry, and a SQL function cannot wrap "
+    "an aggregate or a table function"
+)
+# Why a raster function whose geometry takes the raster's SRID has no JVM form: its row names no native companion, and the plain
+# JVM expression writes WKB with no SRID.
 NATIVE_JVM_RASTER_REASON = "the JVM level drops the raster's SRID from this geometry, so a native session uses the Python level"
 NATIVE_L0_ONLY_REASON = "the SQL kernel calls the built-in spatial functions, which take a native GEOMETRY, and this session is in wkb mode"
-NATIVE_JVM_OUT_REASON = "the JVM level returns BINARY geometry, which a native session cannot wrap for an aggregate, a table function, or a result whose SRID comes from an argument"
 
 
 def no_sql_functions(fn) -> str:
@@ -423,28 +436,67 @@ def l0_mode_skip(fn, geometry: str) -> Optional[str]:
     return f"the SQL kernel serves {' and '.join(modes)} mode only, and this session is in {geometry} mode"
 
 
-def native_jvm_skip(fn) -> Optional[str]:
-    """Why the JVM level cannot serve ``fn`` in native mode, or None. A geometry input is BINARY or STRING only there; the
-    result of an aggregate, a table function or a rule that reads an argument's SRID cannot be wrapped in SQL; and a raster
-    function (a tile first parameter) whose geometry takes the input's SRID gets none from the JVM, which writes plain WKB.
+def native_jvm_forced_note(fn) -> str:
+    """The line the manager says when a native session runs ``fn`` on the JVM because it was asked to: what the function takes now."""
+    return (
+        f"geobrix: {fn.sql_name} runs on the JVM level in this native session and takes a GEOMETRY alone "
+        "(wrap WKB with st_geomfromwkb and WKT with st_geomfromtext)"
+    )
+
+
+def native_jvm_form_gap(fn) -> Optional[str]:
+    """Why a native session has no JVM form of ``fn``, or None when it has one (or needs none).
+
+    The form is a SQL function over the JVM function: its geometry parameters are typed GEOMETRY and reach the JVM as
+    ``st_asewkb(<param>)``, and a geometry result is made with ``st_geomfromewkb``. That covers a scalar. An aggregate and
+    a table function cannot sit under a SQL function. A result whose SRID the JVM does not write needs the SRID in SQL: a
+    `grid` / `arg:<p>` rule when the argument is a struct with an `srid` field, a raster's `input` rule when the row names a
+    ``native_companion`` that writes it.
     """
-    if fn.takes_geometry:
-        return NATIVE_JVM_REASON
+    from databricks.labs.gbx import _native_out
+
+    if not (fn.takes_geometry or fn.returns_geometry):
+        return None
+    if fn.kind in ("aggregate", "generator"):
+        return NATIVE_JVM_OUT_REASON
     if not fn.returns_geometry:
         return None
+    plan = _native_out.plan_for(fn)
     rule = fn.geometry_srid
-    if (
-        fn.kind in ("aggregate", "generator")
-        or rule == "grid"
-        or rule.startswith("arg:")
-    ):
-        return NATIVE_JVM_OUT_REASON
     if (
         rule == "input"
         and fn.params
         and fn.params[0].session[0] in ("TILE", "ARRAY<TILE>")
     ):
-        return NATIVE_JVM_RASTER_REASON
+        return (
+            None
+            if "native_companion" in fn.levels.get("L1", {})
+            else NATIVE_JVM_RASTER_REASON
+        )
+    if (
+        plan is not None
+        and plan.kind in ("grid", "arg")
+        and (plan.fields or _native_out.srid_arg_sql(fn, plan) is None)
+    ):
+        return NATIVE_JVM_OUT_REASON
+    return None
+
+
+def native_jvm_skip(fn) -> Optional[str]:
+    """Why the JVM level is not chosen for ``fn`` in native mode, or None. It is not chosen when the function takes a geometry
+    (the JVM form takes a GEOMETRY alone and is used only when forced), when it has no JVM form at all (an aggregate or a table
+    function; a result whose SRID cannot be had in SQL), and when its geometry result takes the SRID of an input the JVM does not
+    write (a raster, a grid, a legacy geometry): the Python level gives that SRID by default. A scalar whose result is a
+    geometry the JVM wraps completely (a fixed or target SRID, no geometry input) keeps the JVM level.
+    """
+    gap = native_jvm_form_gap(fn)
+    if gap is not None:
+        return gap
+    if fn.takes_geometry:
+        return NATIVE_JVM_REASON
+    rule = fn.geometry_srid or ""
+    if fn.returns_geometry and (rule in ("input", "grid") or rule.startswith("arg:")):
+        return NATIVE_JVM_SRID_REASON
     return None
 
 

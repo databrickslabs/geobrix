@@ -26,11 +26,17 @@ SCHEMA_VERSION = 2
 # `dispatch` (L1) names how the SQL wrapper of a tile function splits the tiles between the JVM and light: absent, a virtual
 # tile goes to light and a NULL or error tile gives NULL (or itself); `"bytes_to_jvm"`, only a tile with bytes goes to the
 # JVM and light answers every other tile, NULL and error tiles included (see manager/sqlwrap.bytes_dispatch).
+# `native_companion` (L1) is the Catalyst companion a `geometry="native"` session installs in place of `companion`: the same SQL name
+# and arity, a different expression (a `gbx_rst_boundingbox` that writes EWKB with the raster's SRID, where `companion` writes plain
+# WKB). The flag lives in the expression, so one cluster serves a wkb and a native session at once. It is installed only where a
+# native session forces the JVM level; the default level of a native session is the Python one.
 # `engine` marks a light (L3) level that runs the row's `gdal` block on the GDAL spec engine where that engine can
 # serve, and its own implementation (the other keys) elsewhere. The engine has no JVM level (L1).
 LEVEL_KEYS = {
     "L0": frozenset({"sql", "sql_helpers", "modes"}),
-    "L1": frozenset({"companion", "needs_gdal", "session_returns", "dispatch"}),
+    "L1": frozenset(
+        {"companion", "native_companion", "needs_gdal", "session_returns", "dispatch"}
+    ),
     "L3": frozenset(
         {
             "register",

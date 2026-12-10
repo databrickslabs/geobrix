@@ -142,7 +142,9 @@ def register(
     WKT and EWKT: a function with a geometry input runs at the Python level (the JVM level takes BINARY and STRING
     only) and registers with no SQL wrapper that would type the geometry. One function is the exception:
     ``gbx_rst_viewshed`` keeps a SQL wrapper where the session supports FILE (the FILE reference of its tile is minted
-    in SQL), and that wrapper takes a GEOMETRY observer only.
+    in SQL), and that wrapper takes a GEOMETRY observer only. A scalar function also has a JVM form in this mode, a SQL function
+    that takes a GEOMETRY alone, hands the JVM ``st_asewkb(<geometry>)`` and wraps a geometry result; it is installed only
+    where the level is forced (``_levels``, the ``native-l1`` bench forms) and is never the default.
 
     In ``"wkb"`` mode the Python level takes a native value too, but a name registered at the JVM level (a JAR is
     present, and the name has one: the BNG and custom-grid functions that take a geometry, ``gbx_st_triangulate``,
@@ -156,8 +158,8 @@ def register(
     spec's. A result whose CRS has no integer SRID (``gbx_st_transformcrs`` to a CRS with no EPSG or ESRI code) is refused
     with a Fix to register with ``geometry="wkb"``. ``*_aswkb`` stays BINARY and ``*_aswkt`` STRING in both modes. The JVM level
     keeps a scalar function (its result goes through ``st_geomfromewkb``); an aggregate or a table function that returns a
-    geometry runs at the Python level, and so does a raster function whose geometry carries the raster's SRID (the JVM
-    writes none).
+    geometry runs at the Python level, and so does a scalar function whose geometry takes the SRID of an input the JVM does not
+    write (a raster, a grid, a legacy geometry), unless the JVM form is forced.
 
     Registering a session in the other mode registers again every function the mode changes. If that registration
     fails, the session is left in the mode it had, with the functions registered again in that mode. ``geometry``
@@ -635,6 +637,12 @@ def _light_deps(fn):
         ) from exc
 
 
+def _say_native_jvm_form(spark, fn, forced: bool, lines) -> None:
+    """A native session that was asked for the JVM level of a geometry input says what the function takes now."""
+    if forced and fn.takes_geometry and _api.geometry_mode(spark) == "native":
+        lines.append((fn.sql_name, levels.native_jvm_forced_note(fn)))
+
+
 def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
     """Install ``fn`` at ``choice``; each line it has to say goes into ``lines`` as (name, line)."""
     from databricks.labs.gbx.manager import l3
@@ -697,6 +705,7 @@ def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
                 lines.append(
                     (fn.sql_name, f"{r}; using the {levels.NAMES[level]} level")
                 )
+            _say_native_jvm_form(spark, fn, forced, lines)
             return choice
         if forced:
             raise RuntimeError(f"{fn.sql_name}: forced {level} failed: {why}")

@@ -1,4 +1,5 @@
-"""The NK set (`bench/levels_native.py`): the A/B of the five native-mode SQL kernels, and what the levels harness does for it."""
+"""The NK set (`bench/levels_native.py`): the A/B of the five native-mode SQL kernels and of the thirteen JVM forms, and what the
+levels harness does for it."""
 
 from databricks.labs.gbx import manifest
 from databricks.labs.gbx.bench import levels
@@ -6,25 +7,43 @@ from databricks.labs.gbx.bench import levels_forms as lf
 from databricks.labs.gbx.bench import preflight
 from databricks.labs.gbx.manager import levels as mlevels
 
-FNS = {
+KERNEL_FNS = {
     "gbx_st_crs",
     "gbx_st_setcrs",
     "gbx_st_transformcrs",
     "gbx_st_makevalid",
     "gbx_h3_cell_bbox",
 }
+# the scalars with a native JVM form (`manager.jvm.install_l1` in native mode); `gbx_st_transformcrs` is also a kernel
+JVM_FNS = {
+    "gbx_bng_pointascell",
+    "gbx_bng_geomkring",
+    "gbx_bng_geomkloop",
+    "gbx_bng_polyfill",
+    "gbx_bng_tessellate",
+    "gbx_custom_pointascell",
+    "gbx_custom_geomkring",
+    "gbx_custom_geomkloop",
+    "gbx_custom_polyfill",
+    "gbx_custom_centroid",
+    "gbx_st_legacyaswkb",
+    "gbx_rst_boundingbox",
+    "gbx_st_transformcrs",
+}
+FNS = KERNEL_FNS | JVM_FNS
 
 
-def test_every_kernel_function_has_one_l3_and_one_l0_form_per_shape():
+def test_every_function_has_one_l3_form_per_shape_and_one_form_of_each_other_level_it_has():
     forms = lf.FORMS["NK"]
     assert {f.fn for f in forms} == FNS
     for fn in FNS:
         mine = [f for f in forms if f.fn == fn]
-        assert (
-            sorted(f.level for f in mine).count("L0")
-            == sorted(f.level for f in mine).count("L3")
-            >= 1
+        want = (
+            {"L3"}
+            | ({"L0"} if fn in KERNEL_FNS else set())
+            | ({"L1"} if fn in JVM_FNS else set())
         )
+        assert {f.level for f in mine} == want, fn
         assert len({lf.form_id(f) for f in mine}) == len(
             mine
         )  # unique ids: --levels-forms picks one
@@ -32,14 +51,55 @@ def test_every_kernel_function_has_one_l3_and_one_l0_form_per_shape():
             assert levels.is_native_form(f)
             assert f.input in lf.INPUTS and (f.input in lf.BASE_ROWS)
             assert "{" not in f.sql.replace("{src}", ""), f.sql
-        # the pair differs in the level only: same SQL, same input
+        # each pair differs in the level only: same SQL, same input
         for shape in {f.sql for f in mine}:
-            assert {f.level for f in mine if f.sql == shape} == {"L0", "L3"}
+            assert {f.level for f in mine if f.sql == shape} >= {"L3"}
+            assert len({f.level for f in mine if f.sql == shape}) >= 2, fn
+
+
+def test_the_jvm_forms_are_named_native_l1_and_pair_with_native_l3():
+    ids = {lf.form_id(f) for f in lf.FORMS["NK"]}
+    for fn in JVM_FNS:
+        assert f"{fn}:native-l1" in ids and f"{fn}:native-l3" in ids, fn
+    # a table function has no native JVM form, so no form of it is timed against the Python level
+    assert not any(
+        "explode" in f.fn or f.fn == "gbx_st_triangulate" for f in lf.FORMS["NK"]
+    )
+    assert (
+        "gbx_bng_tessellate" in JVM_FNS and "gbx_bng_tessellateexplode" not in JVM_FNS
+    )
+
+
+def test_a_jvm_form_runs_on_dedicated_compute_only_and_needs_the_jar():
+    for f in lf.FORMS["NK"]:
+        if f.level == "L1":
+            assert f.computes == ("dedicated",), f.fn
+            assert f.level in levels._JVM_LEVELS
+        if f.level == "L3":
+            assert "serverless" in f.computes
+
+
+def test_a_jvm_form_names_a_function_whose_native_form_exists_and_is_no_default():
+    from databricks.labs.gbx.manager import levels as mlevels
+
+    man = manifest.load().functions
+    for f in lf.FORMS["NK"]:
+        if f.level != "L1":
+            continue
+        fn = man[f.fn]
+        assert mlevels.native_jvm_form_gap(fn) is None, f.fn
+        assert "L1" in fn.levels
+        # the manager does not pick it by itself in a native session
+        assert mlevels.native_jvm_skip(fn) is not None or not (
+            fn.takes_geometry or fn.returns_geometry
+        ), f.fn
 
 
 def test_a_kernel_form_names_a_function_whose_kernel_is_native_only_and_runs_where_sql_functions_do():
     man = manifest.load().functions
     for f in lf.FORMS["NK"]:
+        if f.fn not in KERNEL_FNS or f.level == "L1":
+            continue
         assert "native" in mlevels.l0_modes(man[f.fn])
         if f.level == "L0":
             assert (

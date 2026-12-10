@@ -182,14 +182,46 @@ def file_ref_wrapper(
     )
 
 
-def result_wrapper(fn, private_call: str, returns: str) -> str:
+def _jvm_arg(p, native: bool) -> str:
+    """The text a native JVM wrapper passes to the JVM function for ``p``: a GEOMETRY goes as EWKB bytes (``st_asewkb``, which
+    carries its SRID; the JVM reads EWKB), any other parameter as it is."""
+    return f"st_asewkb({p.name})" if native and p.is_geometry else p.name
+
+
+def result_wrapper(fn, private_call: str, returns: str, native: bool = False) -> str:
     """CREATE FUNCTION text: the SQL name calls ``private_call`` (a template with ``{args}``) with every parameter in order
     and returns it as ``returns``. A native session uses it to put ``st_geomfromewkb`` around the JVM function's
-    geometry (the JVM level returns EWKB bytes, ``_native_out.geometry_sql``)."""
-    args = ", ".join(p.name for p in fn.params)
+    geometry (the JVM level returns EWKB bytes, ``_native_out.geometry_sql``).
+
+    With ``native`` the wrapper is the native JVM form: each geometry parameter is typed GEOMETRY and passed on as
+    ``st_asewkb(<param>)``. A trailing optional parameter whose default is NULL (``gbx_st_transformcrs``'s ``source_crs``) is a
+    separate arity of the JVM function, and the JVM function gives NULL for a NULL argument, so a call without it takes the
+    shorter form: ``CASE WHEN <param> IS NULL THEN f(<the others>) ELSE f(<all>) END``.
+    """
+    params = list(fn.params)
+    tail = [
+        p
+        for p in params[max(fn.min_args, 0) :]
+        if p.default is not None and str(p.default).strip().upper() == "NULL"
+    ]
+    if len(tail) > 1 or (tail and tail[0] is not params[-1]):
+        raise ValueError(
+            f"{fn.sql_name}: a native JVM wrapper handles one trailing NULL-default parameter, the row has {[p.name for p in tail]}"
+        )
+
+    def call(ps) -> str:
+        return private_call.format(args=", ".join(_jvm_arg(p, native) for p in ps))
+
+    if tail:
+        body = (
+            f"CASE WHEN {tail[0].name} IS NULL THEN {call(params[:-1])} "
+            f"ELSE {call(params)} END"
+        )
+    else:
+        body = call(params)
     return (
-        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn)}) "
-        f"RETURNS {returns} RETURN {private_call.format(args=args)}"
+        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native)}) "
+        f"RETURNS {returns} RETURN {body}"
     )
 
 

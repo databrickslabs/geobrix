@@ -1019,14 +1019,34 @@ def _native_sql_type(text: str, plan: Plan) -> str:
     return out
 
 
-def geometry_sql(expr: str, plan: Plan, returns: str) -> str:
+def srid_arg_sql(fn, plan: Plan) -> Optional[str]:
+    """The SQL text of the SRID of a `grid` / `arg:<p>` result, ``<p>.srid``, when the argument is a struct with an `srid` field (a
+    custom grid, a legacy Mosaic geometry); None for any other rule or argument (it needs the Python level).
+    """
+    if plan.kind not in ("grid", "arg") or plan.arg_pos < 0:
+        return None
+    session = fn.params[plan.arg_pos].session[0].lower().replace(" ", "")
+    if not (session.startswith("struct<") and "srid:" in session):
+        return None
+    return f"{plan.arg}.srid"
+
+
+def geometry_sql(
+    expr: str, plan: Plan, returns: str, srid_sql: Optional[str] = None
+) -> str:
     """SQL text that turns ``expr`` (a JVM function's EWKB result, of SQL type ``returns``) into its native form: the
     geometry (or each geometry field of a struct, or of the structs of an array) as ``st_geomfromewkb(...)``, with the
-    SRID of a ``fixed`` rule set on it."""
+    SRID of a ``fixed`` rule set on it. ``srid_sql`` (:func:`srid_arg_sql`) is the SRID of a `grid` / `arg:<p>` rule, which the
+    JVM writes into no bytes: it is set when positive, and a result with none keeps SRID 0, as the Python level writes it.
+    """
 
     def wrap(e: str) -> str:
         g = f"st_geomfromewkb({e})"
-        return f"st_setsrid({g}, {plan.srid})" if plan.kind == "fixed" else g
+        if plan.kind == "fixed":
+            return f"st_setsrid({g}, {plan.srid})"
+        if srid_sql is not None:
+            return f"IF(COALESCE({srid_sql}, 0) > 0, st_setsrid({g}, {srid_sql}), {g})"
+        return g
 
     if not plan.fields:
         return wrap(expr)

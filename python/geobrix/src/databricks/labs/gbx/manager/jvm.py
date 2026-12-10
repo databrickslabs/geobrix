@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import Optional
 
-from databricks.labs.gbx import _native_out
+from databricks.labs.gbx import _api, _native_out
 from databricks.labs.gbx.manager import capabilities, l3, levels, sqlwrap
 
 
@@ -79,7 +79,16 @@ def install_l1(spark, fn, caps) -> Optional[str]:
     try:
         _point_jvm_at_payload(spark)
         _pass_read_cap(spark)
-        fqn = fn.levels["L1"]["companion"]
+        native = _api.geometry_mode(spark) == "native"
+        if native:
+            # a native session wraps the JVM function in a SQL function (typed GEOMETRY in, st_geomfromewkb out): an aggregate
+            # and a table function cannot be wrapped, and a result whose SRID cannot be had in SQL is not wrapped either
+            gap = levels.native_jvm_form_gap(fn)
+            if gap is not None:
+                return f"{fn.sql_name}: {gap}"
+        spec = fn.levels["L1"]
+        # the companion a native session installs where the row has one (the expression that writes the SRID the SQL cannot know)
+        fqn = (spec.get("native_companion") if native else None) or spec["companion"]
         inst = spark._jvm.com.databricks.labs.gbx.kernels.L1Installer
         want = ",".join(str(n) for n in range(fn.min_args, fn.max_args + 1))
         got = str(inst.acceptedArities(fqn, fn.min_args, fn.max_args))
@@ -91,22 +100,32 @@ def install_l1(spark, fn, caps) -> Optional[str]:
             r = str(inst.installGenerator(spark._jsparkSession, fn.sql_name, fqn))
             return None if r == "ok" else r
         plan = _native_out.native_plan(spark, fn)
-        if not fn.accepts_virtual_tile and plan is None:
+        # the native JVM form: a SQL function typed GEOMETRY over the JVM function, for a geometry input or a geometry result
+        wrapped = native and (fn.takes_geometry or plan is not None)
+        if not fn.accepts_virtual_tile and not wrapped:
             r = str(inst.install(spark._jsparkSession, fn.sql_name, fqn))
             return None if r == "ok" else r
         r = str(inst.install(spark._jsparkSession, _priv(fn, "L1"), fqn))
         if r != "ok":
             return r
         if not fn.accepts_virtual_tile:
-            # a native session: the JVM returns EWKB bytes, and the SQL name returns them as a GEOMETRY
-            expr = _native_out.geometry_sql(
-                f"{_priv(fn, 'L1')}({{args}})", plan, fn.returns_session
+            # a native session: the JVM takes EWKB bytes and returns them, and the SQL name takes and returns a GEOMETRY
+            call = f"{_priv(fn, 'L1')}({{args}})"
+            expr = (
+                call
+                if plan is None
+                else _native_out.geometry_sql(
+                    call,
+                    plan,
+                    fn.returns_session,
+                    _native_out.srid_arg_sql(fn, plan),
+                )
             )
             _create_wrapper(
                 spark,
                 fn,
                 sqlwrap.result_wrapper(
-                    fn, expr, _native_out.sql_return_type(fn, spark)
+                    fn, expr, _native_out.sql_return_type(fn, spark), native=True
                 ),
             )
             return None

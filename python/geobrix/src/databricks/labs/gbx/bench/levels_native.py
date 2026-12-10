@@ -1,17 +1,21 @@
-"""The `NK` set: the SQL kernel (L0) of five functions against their Python level (L3), in a `geometry="native"` session.
+"""The `NK` set: the native-mode levels of the geometry functions against their Python level (L3), in a `geometry="native"` session.
+
+Two kinds of pair. The SQL kernel (L0) of five functions, and the JVM form (L1) of thirteen scalars: the JVM function behind a SQL
+function that takes a native GEOMETRY (`manager.jvm.install_l1` in native mode: `st_asewkb` in, `st_geomfromewkb` out). The JVM
+form is forced here and is never a default; the table functions have none (a SQL function cannot wrap one) and are not in the set.
 
 `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` each have a SQL kernel that
 calls the product's built-in spatial functions (the manifest's L0 key; `modes: ["native"]` on the four that take a geometry, the cell box serves both modes). None is a default level: the
 manager's order names L3 for each until this set's medians say a kernel is at least as fast (`manager/levels.PREFERENCE`).
 
 Each function has two forms of the same SQL over the same input, differing only in the level the session forces: variant
-`native-l0` (the kernel) and `native-l3` (the Python level). The form builds its native GEOMETRY in its own SQL
+`native-l0` (the kernel) or `native-l1` (the JVM form), and `native-l3` (the Python level). The form builds its native GEOMETRY in its own SQL
 (`CAST(st_geomfromwkt(wkt, 4326) AS GEOMETRY(ANY))`), so both levels pay for it alike. `gbx_h3_cell_bbox` has a pair for each of
 its two modes. A form of variant `native` registers the function with `geometry="native"` (`levels._register_form`).
 
 Run it on the compute the answer is for (Serverless environment 6 is the design point; the kernel level needs a session that
-can create SQL functions, which Serverless does not, so on Serverless an `l0` form is not applicable by design and the `l3`
-forms give the Python level's timings alone): `gbx:bench:cluster --levels NK`, one function with `--levels-forms gbx_st_crs:native-l0,...`.
+can create SQL functions, which Serverless does not, so on Serverless an `l0` form is not applicable by design, and neither is
+an `l1` form, which needs the JAR on dedicated compute; the `l3` forms give the Python level's timings alone): `gbx:bench:cluster --levels NK`, one function with `--levels-forms gbx_st_crs:native-l0,...`.
 The preflight cannot run these forms locally (OSS Spark has not the built-ins), and says so.
 """
 
@@ -81,26 +85,63 @@ def _wgs84_polys(spark, n, corpus, schema):
     )
 
 
+# The JVM form (L1) pairs: (function, shape, input, the call, a label for the form when the function has more than one). The input
+# of each is a table `levels_jvm` builds (a WKT column the call turns into a native GEOMETRY in its own SQL, so both levels pay for it
+# alike). `gbx_st_transformcrs` is in `SPECS` above: its kernel pair gains an `l1` form there. The WKT of the BNG and custom-grid
+# inputs is in EPSG:27700.
+_G27700 = "CAST(st_geomfromwkt(wkt, 27700) AS GEOMETRY(ANY))"
+_GRID = "jv_custom_grid"
+_ARRAY = (
+    "SELECT count(*) AS n, sum(pmod(xxhash64(array_sort(g)), 2147483647)) AS fp, count(g) AS n_out "
+    "FROM (SELECT {call} AS g FROM {{src}})"
+)
+_HASH = (
+    "SELECT count(*) AS n, sum(pmod(xxhash64(g), 2147483647)) AS fp, count(g) AS n_out "
+    "FROM (SELECT {call} AS g FROM {{src}})"
+)
+_CHIPS = (
+    "SELECT count(*) AS n, sum(pmod(xxhash64(array_sort(transform(g, c -> c.cellid))), 2147483647)) AS fp, "
+    "count(g) AS n_out FROM (SELECT {call} AS g FROM {{src}})"
+)
+JVM_SPECS = (
+    ("gbx_bng_pointascell", _HASH, "jv_bng_points_wkt", "gbx_bng_pointascell(" + _G27700 + ", 3)", ""),
+    ("gbx_bng_geomkring", _ARRAY, "bng_polys", "gbx_bng_geomkring(" + _G27700 + ", 3, 1)", ""),
+    ("gbx_bng_geomkloop", _ARRAY, "bng_polys", "gbx_bng_geomkloop(" + _G27700 + ", 3, 1)", ""),
+    ("gbx_bng_polyfill", _ARRAY, "bng_polys", "gbx_bng_polyfill(" + _G27700 + ", 3)", ""),
+    ("gbx_bng_tessellate", _CHIPS, "bng_polys", "gbx_bng_tessellate(" + _G27700 + ", 3, true)", ""),
+    ("gbx_custom_pointascell", _HASH, "jv_custom_cells", f"gbx_custom_pointascell(CAST(st_geomfromwkt(point, 27700) AS GEOMETRY(ANY)), {_GRID}, 0)", ""),
+    ("gbx_custom_geomkring", _ARRAY, "jv_custom_polys", f"gbx_custom_geomkring({_G27700}, {_GRID}, 0, 1)", ""),
+    ("gbx_custom_geomkloop", _ARRAY, "jv_custom_polys", f"gbx_custom_geomkloop({_G27700}, {_GRID}, 0, 1)", ""),
+    ("gbx_custom_polyfill", _ARRAY, "jv_custom_polys", f"gbx_custom_polyfill({_G27700}, {_GRID}, 0)", ""),
+    ("gbx_custom_centroid", _BYTES, "jv_custom_cells", f"gbx_custom_centroid(cellid, {_GRID})", ""),
+    ("gbx_st_legacyaswkb", _BYTES, "jv_legacy_polys", "gbx_st_legacyaswkb(geom)", ""),
+    ("gbx_rst_boundingbox", _BYTES, "dem_1024_mem", "gbx_rst_boundingbox(tile)", ""),
+)  # fmt: skip
+# the kernel pairs that also have a JVM form
+JVM_ALSO = ("gbx_st_transformcrs",)
+_ALL_COMPUTES = ("dedicated", "standard", "serverless")
+# the JVM needs the JAR on a session that has a JVM bridge: dedicated compute only
+_L1_COMPUTES = ("dedicated",)
+
+
+def _form(fn, level, tag, label, inp, sql, computes):
+    return Form(MVP, fn, level, f"native-{label}{tag}", inp, sql=sql, computes=computes)
+
+
 def forms() -> List[Form]:
-    """Per function, the Python level then the kernel, both `native` (the A/B), the kernel only where SQL functions exist."""
+    """Per function, the Python level then the kernel or the JVM form, both `native` (the A/B). The kernel only where SQL
+    functions exist, the JVM form on dedicated compute only."""
     out: List[Form] = []
     for fn, shape, inp, call, label in SPECS:
         sql = shape.format(call=call)
-        for level, tag, computes in (
-            ("L3", "l3", ("dedicated", "standard", "serverless")),
-            ("L0", "l0", ("dedicated", "standard")),
-        ):
-            out.append(
-                Form(
-                    MVP,
-                    fn,
-                    level,
-                    f"native-{label}{tag}",
-                    inp,
-                    sql=sql,
-                    computes=computes,
-                )
-            )
+        out.append(_form(fn, "L3", "l3", label, inp, sql, _ALL_COMPUTES))
+        out.append(_form(fn, "L0", "l0", label, inp, sql, ("dedicated", "standard")))
+        if fn in JVM_ALSO:
+            out.append(_form(fn, "L1", "l1", label, inp, sql, _L1_COMPUTES))
+    for fn, shape, inp, call, label in JVM_SPECS:
+        sql = shape.format(call=call)
+        out.append(_form(fn, "L3", "l3", label, inp, sql, _ALL_COMPUTES))
+        out.append(_form(fn, "L1", "l1", label, inp, sql, _L1_COMPUTES))
     return out
 
 

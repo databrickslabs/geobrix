@@ -116,12 +116,12 @@ def test_the_result_wrapper_calls_the_private_function_with_every_parameter():
         (
             "gbx_rst_boundingbox",
             "L3",
-        ),  # the JVM writes no SRID for a raster: the Python level reads it
+        ),  # the JVM form that writes the raster's SRID is used only when forced
         ("gbx_bng_cellunion", "L1"),  # a struct: wrapped
         (
             "gbx_custom_centroid",
             "L3",
-        ),  # the SRID is the grid argument's: the Python level reads it
+        ),  # the SRID is the grid argument's: the JVM form that sets it is used only when forced
         ("gbx_st_legacyaswkb", "L3"),  # the same, from the legacy struct
         (
             "gbx_bng_tessellateexplode",
@@ -139,6 +139,7 @@ def test_native_mode_keeps_the_jvm_level_where_its_result_can_be_wrapped(name, l
             levels.NATIVE_JVM_REASON in r
             or levels.NATIVE_JVM_OUT_REASON in r
             or levels.NATIVE_JVM_RASTER_REASON in r
+            or levels.NATIVE_JVM_SRID_REASON in r
             for r in choice.reasons
         )
 
@@ -162,8 +163,9 @@ def test_wkb_mode_text_is_what_it_was():
 
 
 def test_a_raster_function_that_takes_the_input_srid_runs_at_the_python_level_in_native_mode():
-    """Keyed on the row (an `input` rule and a tile first parameter), not on the name: the JVM writes plain WKB for a raster,
-    so a native session gets the raster's SRID only from the Python level."""
+    """Keyed on the row (an `input` rule and a tile first parameter), not on the name. The JVM writes plain WKB for a raster, so a
+    native session gets the raster's SRID from the Python level, unless the row names a native companion that writes it (then the
+    JVM form exists, and is used only when forced)."""
     import dataclasses
 
     fn = MAN.functions["gbx_rst_boundingbox"]
@@ -172,13 +174,20 @@ def test_a_raster_function_that_takes_the_input_srid_runs_at_the_python_level_in
     assert wkb.level == "L1"  # wkb mode keeps the JVM level
     choice = levels.select(fn, _caps(), geometry="native")
     assert choice.level == "L3"
-    assert any(levels.NATIVE_JVM_RASTER_REASON in r for r in choice.reasons)
-    assert "raster's SRID" in levels.NATIVE_JVM_RASTER_REASON
+    assert any(levels.NATIVE_JVM_SRID_REASON in r for r in choice.reasons)
+    assert "SRID" in levels.NATIVE_JVM_SRID_REASON
     # a forced level is the caller's call
     assert levels.select(fn, _caps(), ("L1", "-"), geometry="native").level == "L1"
     # another row with the same shape is held the same, whatever its name
     other = dataclasses.replace(fn, sql_name="gbx_rst_somebox")
-    assert levels.native_jvm_skip(other) == levels.NATIVE_JVM_RASTER_REASON
+    assert levels.native_jvm_skip(other) == levels.NATIVE_JVM_SRID_REASON
+    # without a native companion the JVM writes no SRID and there is no form to force
+    plain = dataclasses.replace(
+        fn, levels={**fn.levels, "L1": {"companion": fn.levels["L1"]["companion"]}}
+    )
+    assert levels.native_jvm_form_gap(plain) == levels.NATIVE_JVM_RASTER_REASON
+    assert levels.native_jvm_skip(plain) == levels.NATIVE_JVM_RASTER_REASON
+    assert "raster's SRID" in levels.NATIVE_JVM_RASTER_REASON
     # a raster row that is not an `input` rule, and an `input` row with no tile, are not
     assert (
         levels.native_jvm_skip(dataclasses.replace(fn, geometry_srid="fixed:4326"))

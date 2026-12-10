@@ -104,6 +104,9 @@ class Result:
     text: Optional[str] = None
     # the failure is the call over the decoded size this compute holds (``spec.OverCap``), not the data
     over_cap: bool = False
+    # the SRID of the first input (its header's EPSG or ESRI code; 0 when none): a native session stamps it on the geometry
+    # of a features output, from the dataset this call already opened
+    srid: int = 0
 
 
 @functools.lru_cache(maxsize=1)
@@ -260,6 +263,17 @@ def _open_source(gdal, sql_name: str, name: str, drivers: Sequence[str]):
     return ds
 
 
+def _srid_of(ds) -> int:
+    """The integer SRID of an open GDAL dataset's CRS: its EPSG or ESRI authority code; 0 when it has no CRS or no code."""
+    sr = ds.GetSpatialRef()
+    if sr is None:
+        return 0
+    name, code = sr.GetAuthorityName(None), sr.GetAuthorityCode(None)
+    if name in ("EPSG", "ESRI") and code and str(code).isdigit():
+        return int(code)
+    return 0
+
+
 def _props(
     gdal,
     sql_name: str,
@@ -300,6 +314,7 @@ def _props(
             px_y=abs(gt[5]),
             mask=own or not declared,  # _carries_mask
             fill_mask=own or _alpha_index(gdal, ds) is not None,
+            srid=_srid_of(ds),
         )
     finally:
         ds = None
@@ -2007,7 +2022,7 @@ def run(
                 _execute(gdal, block.alg, tokens, shown, refused)
                 stream = FeatureStream(gdal, out, scratch, block.out_fields)
                 scratch = None  # the stream removes it
-                return Result(None, None, command, features=stream)
+                return Result(None, None, command, features=stream, srid=props[0].srid)
             if block.out_kind == "features":
                 feats = _execute(
                     gdal,
@@ -2022,7 +2037,7 @@ def run(
                         argv_mod.level_snapper(fn, values),
                     ),
                 )
-                return Result(None, None, command, features=feats)
+                return Result(None, None, command, features=feats, srid=props[0].srid)
             alpha = (
                 _alpha_of(gdal, names[0]) if block.alg == "raster fill-nodata" else None
             )

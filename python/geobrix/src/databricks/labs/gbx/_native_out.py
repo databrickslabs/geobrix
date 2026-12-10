@@ -54,6 +54,15 @@ def stamp():
         _STAMP.reset(token)
 
 
+def stamped_rows(call):
+    """The rows of ``call()`` (a UDTF handler method: a generator, or a function that returns a list) with :func:`stamp`
+    on while the method runs: the call itself, and each step of a generator it returns.
+    """
+    with stamp():
+        out = call()
+    return stamped_iter(out or ())
+
+
 def stamped_iter(it):
     """``it`` (a UDTF's rows) produced with :func:`stamp` on for each step, and off between the steps."""
     it = iter(it)
@@ -307,33 +316,56 @@ def srid_of_value(v) -> int:
     return 0
 
 
-def _arg_srids(cols, plan: Plan, n: int):
-    """The per-row SRID of the argument a ``grid`` / ``arg:<p>`` rule reads (0 where NULL or not positive)."""
+def _column_srids(col):
+    """The SRID of each row of an Arrow column (0 where NULL, none or not positive): an integer column is the SRID; a
+    binary column is EWKB (its header); a struct with an ``srid`` field (a grid spec, a native geometry) gives it; a list
+    gives its first member that has one."""
     import numpy as np
     import pyarrow as pa
     import pyarrow.compute as pc
 
-    out = np.zeros(n, "int64")
-    if plan.arg_pos < 0 or plan.arg_pos >= len(cols):
-        return out
-    col = cols[plan.arg_pos]
     if isinstance(col, pa.ChunkedArray):
         col = col.combine_chunks()
-    if pa.types.is_integer(col.type):
+    n = len(col)
+    t = col.type
+    if pa.types.is_integer(t):
         return np.maximum(
             col.fill_null(0).to_numpy(zero_copy_only=False).astype("int64"), 0
         )
-    if pa.types.is_binary(col.type):
+    if pa.types.is_binary(t) or pa.types.is_large_binary(t):
         from databricks.labs.gbx._geom import split_ewkb_array
 
         return split_ewkb_array(col)[0]
-    if not pa.types.is_struct(col.type) or col.type.get_field_index("srid") < 0:
+    if pa.types.is_struct(t) and t.get_field_index("srid") >= 0:
+        s = col.field("srid")
+        s = pc.if_else(
+            pc.is_valid(col), s, pa.scalar(None, s.type)
+        )  # a NULL struct has no SRID
+        return np.maximum(
+            s.fill_null(0).to_numpy(zero_copy_only=False).astype("int64"), 0
+        )
+    if pa.types.is_list(t) or pa.types.is_large_list(t):
+        lengths = pc.list_value_length(col).fill_null(0).to_numpy(zero_copy_only=False)
+        members = _column_srids(
+            col.flatten()
+        )  # the members of the visible, non-NULL lists, in order
+        rows = np.repeat(np.arange(n), lengths)
+        hit = members > 0
+        out = np.zeros(n, "int64")
+        out[rows[hit][::-1]] = members[hit][
+            ::-1
+        ]  # the last write wins: the first member that has an SRID
         return out
-    s = col.field("srid")
-    s = pc.if_else(
-        pc.is_valid(col), s, pa.scalar(None, s.type)
-    )  # a NULL struct has no SRID
-    return np.maximum(s.fill_null(0).to_numpy(zero_copy_only=False).astype("int64"), 0)
+    return np.zeros(n, "int64")
+
+
+def _arg_srids(cols, plan: Plan, n: int):
+    """The per-row SRID of the argument a ``grid`` / ``arg:<p>`` rule reads (0 where NULL or not positive)."""
+    import numpy as np
+
+    if plan.arg_pos < 0 or plan.arg_pos >= len(cols):
+        return np.zeros(n, "int64")
+    return _column_srids(cols[plan.arg_pos])
 
 
 def refusal(plan: Plan) -> NativeOutputError:
@@ -604,24 +636,15 @@ def adapt_udf(f, plan: Plan, return_type=None):
     return out if deterministic else out.asNondeterministic()
 
 
-def adapt_udtf(f, plan: Plan):
-    """The native-mode table function of the UDTF ``f``: the same handler class, its geometry columns yielded as
-    ``Geometry`` objects (a UDTF row crosses to Arrow one value at a time, and PySpark takes a ``Geometry`` there).
-    """
-    require_native_types()
+def _udtf_row_type(f, plan: Plan):
+    """``(the table function's new row type, its names, the positions of its geometry columns)``."""
     from pyspark.sql import types as T
-    from pyspark.sql.functions import udtf
 
-    ev = _eval_types()
-    cls = f.func
     raw = getattr(f, "_returnType", None)
     row_type = as_datatype(raw if raw is not None else f.returnType)
     names = [fl.name for fl in row_type.fields]
-    if plan.fields:
-        gi = {names.index(n) for n in plan.fields if n in names}
-    else:
-        gi = {0}
-    new_fields = [
+    gi = {names.index(n) for n in plan.fields if n in names} if plan.fields else {0}
+    fields = [
         T.StructField(
             fl.name,
             geometry_type() if i in gi else fl.dataType,
@@ -630,24 +653,23 @@ def adapt_udtf(f, plan: Plan):
         )
         for i, fl in enumerate(row_type.fields)
     ]
-    new_type = T.StructType(new_fields)
+    return T.StructType(fields), names, gi
 
-    params = []
-    try:
-        params = [p for p in inspect.signature(cls.eval).parameters][1:]
-    except (TypeError, ValueError, AttributeError):
-        pass
 
-    def arg_srid(args, kwargs) -> int:
-        """The SRID of the argument a ``grid`` / ``arg:<p>`` rule reads, in this call."""
-        if plan.kind not in ("grid", "arg") or not plan.arg:
-            return 0
-        # the manifest's parameter position: the handler may name its parameters otherwise (``points`` for ``points_array``)
-        if 0 <= plan.arg_pos < len(args):
-            return srid_of_value(args[plan.arg_pos])
-        if 0 <= plan.arg_pos < len(params) and params[plan.arg_pos] in kwargs:
-            return srid_of_value(kwargs[params[plan.arg_pos]])
+def _udtf_arg_srid(plan: Plan, params, args, kwargs) -> int:
+    """The SRID of the argument a ``grid`` / ``arg:<p>`` rule reads, in this call of a handler's ``eval``."""
+    if plan.kind not in ("grid", "arg") or not plan.arg:
         return 0
+    # the manifest's parameter position: the handler may name its parameters otherwise (``points`` for ``points_array``)
+    if 0 <= plan.arg_pos < len(args):
+        return srid_of_value(args[plan.arg_pos])
+    if 0 <= plan.arg_pos < len(params) and params[plan.arg_pos] in kwargs:
+        return srid_of_value(kwargs[params[plan.arg_pos]])
+    return 0
+
+
+def _udtf_converter(plan: Plan, names, gi):
+    """``row, srid -> row`` with the geometry columns as ``Geometry`` objects."""
 
     def convert(row, srid):
         if row is None:
@@ -657,29 +679,65 @@ def adapt_udtf(f, plan: Plan):
                 k: (geometry_object(v, plan, srid) if names.index(k) in gi else v)
                 for k, v in row.items()
             }
-        vals = list(row)
         return tuple(
-            geometry_object(v, plan, srid) if i in gi else v for i, v in enumerate(vals)
+            geometry_object(v, plan, srid) if i in gi else v for i, v in enumerate(row)
         )
 
+    return convert
+
+
+def _udtf_methods(cls, plan: Plan, names, gi) -> dict:
+    """The ``eval`` (and ``terminate``, when the handler has one) of the native-mode handler: each calls the original
+    inside :func:`stamp` and yields its rows with the geometry columns converted."""
+    convert = _udtf_converter(plan, names, gi)
+    original = getattr(cls, "eval", None)
+    try:
+        params = list(inspect.signature(original).parameters)[1:]
+    except (TypeError, ValueError):
+        params = []
+
     def eval_(self, *args, **kwargs):
-        srid = arg_srid(args, kwargs)
-        for row in stamped_iter(cls.eval(self, *args, **kwargs) or ()):
+        srid = _udtf_arg_srid(plan, params, args, kwargs)
+        for row in stamped_rows(lambda: cls.eval(self, *args, **kwargs)):
             yield convert(row, srid)
 
-    original = getattr(cls, "eval", None)
     sig = getattr(original, "__signature__", None)
     if sig is not None:
         eval_.__signature__ = sig
-    elif original is not None:
+    elif params or original is not None:
         try:
             eval_.__signature__ = inspect.signature(original)
         except (TypeError, ValueError):
             pass
-    handler = type(cls.__name__, (cls,), {"__module__": cls.__module__, "eval": eval_})
-    use_arrow = getattr(f, "evalType", None) == ev["SQL_ARROW_TABLE_UDF"]
-    out = udtf(handler, returnType=new_type, useArrow=use_arrow)
-    return out
+    methods = {"__module__": cls.__module__, "eval": eval_}
+    if hasattr(cls, "terminate"):
+        # the rows a handler yields at the end of a partition are geometry rows too; an argument's SRID is not known there
+        if plan.kind in ("grid", "arg"):
+            raise NativeOutputError(
+                f"{plan.sql_name}: a table function that yields rows from terminate() takes its SRID from an argument "
+                'the end of a partition no longer has. Fix: register with geometry="wkb".'
+            )
+
+        def terminate_(self):
+            for row in stamped_rows(lambda: cls.terminate(self)):
+                yield convert(row, 0)
+
+        methods["terminate"] = terminate_
+    return methods
+
+
+def adapt_udtf(f, plan: Plan):
+    """The native-mode table function of the UDTF ``f``: the same handler class, its geometry columns yielded as
+    ``Geometry`` objects (a UDTF row crosses to Arrow one value at a time, and PySpark takes a ``Geometry`` there).
+    """
+    require_native_types()
+    from pyspark.sql.functions import udtf
+
+    new_type, names, gi = _udtf_row_type(f, plan)
+    cls = f.func
+    handler = type(cls.__name__, (cls,), _udtf_methods(cls, plan, names, gi))
+    use_arrow = getattr(f, "evalType", None) == _eval_types()["SQL_ARROW_TABLE_UDF"]
+    return udtf(handler, returnType=new_type, useArrow=use_arrow)
 
 
 # --------------------------------------------------------------------------------------------- the registrar

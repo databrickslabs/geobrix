@@ -97,6 +97,61 @@ def test_the_row_wise_udf_returns_the_features_of_the_run(monkeypatch):
     assert got == [{"geom_wkb": b"w", "value": 9.0}]
 
 
+def test_a_native_session_stamps_the_srid_the_run_read_from_its_own_header(monkeypatch):
+    """The engine reads the input's SRID from the dataset it opens (``run._srid_of``), not from a second open of the raster."""
+    from databricks.labs.gbx import _native_out
+    from databricks.labs.gbx._geom import ewkb_from_wkb
+
+    wkb = shapely_box_wkb()
+    _stub(
+        monkeypatch,
+        run.Result(None, None, "cmd", features=[(wkb, 9.0), (None, 1.0)], srid=27700),
+    )
+    udf = l3.c0("gbx_rst_contour")
+    assert udf.func(TILE, [9.0])[0]["geom_wkb"] == wkb  # wkb mode: as it was
+    with _native_out.stamp():
+        got = udf.func(TILE, [9.0])
+    assert (
+        got[0]["geom_wkb"] == ewkb_from_wkb(wkb, 27700) and got[1]["geom_wkb"] is None
+    )
+    _stub(
+        monkeypatch, run.Result(None, None, "cmd", features=[(wkb, 9.0)])
+    )  # a tile with no CRS: srid 0
+    with _native_out.stamp():
+        assert udf.func(TILE, [9.0])[0]["geom_wkb"] == wkb
+
+
+def shapely_box_wkb():
+    import shapely
+
+    return shapely.to_wkb(shapely.box(0, 0, 1, 1))
+
+
+def test_the_srid_of_a_dataset_is_its_epsg_or_esri_code_and_zero_otherwise():
+    class SR:
+        def __init__(self, name, code):
+            self.n, self.c = name, code
+
+        def GetAuthorityName(self, key):
+            return self.n
+
+        def GetAuthorityCode(self, key):
+            return self.c
+
+    class DS:
+        def __init__(self, sr):
+            self.sr = sr
+
+        def GetSpatialRef(self):
+            return self.sr
+
+    assert run._srid_of(DS(SR("EPSG", "27700"))) == 27700
+    assert run._srid_of(DS(SR("ESRI", "54009"))) == 54009
+    assert run._srid_of(DS(SR(None, None))) == 0  # a CRS with no authority code
+    assert run._srid_of(DS(SR("OGC", "CRS84"))) == 0
+    assert run._srid_of(DS(None)) == 0
+
+
 def test_a_failed_run_a_refused_input_and_an_error_tile_are_null(monkeypatch):
     _stub(monkeypatch, run.Result(None, "GDAL failed", "cmd"))
     assert l3.c0("gbx_rst_contour").func(TILE, [9.0]) is None

@@ -98,6 +98,10 @@ class RasterProps:
     # (a per-band mask there becomes band 1's per-dataset mask, a PNG's alpha an alpha band): an approximation, as the
     # header is all the budget reads. Not part of the template cache key.
     fill_mask: bool = field(default=False, compare=False)
+    # The input's integer SRID, from the header the engine already opened (``run._srid_of``: EPSG or ESRI code; 0 when its
+    # CRS has none). A features result carries it so that a native session can stamp it on the geometry without opening the
+    # raster again. Not part of the template cache key.
+    srid: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True)

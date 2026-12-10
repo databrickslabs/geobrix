@@ -795,3 +795,78 @@ def test_switching_the_mode_flips_the_type_of_a_geometry_function_and_back(
     ):
         gbx.register(session, geometry=mode, only=["gbx_bng_centroid"])
         assert _type(session, call) == want, mode
+
+
+def test_a_table_function_is_stamped_whether_its_eval_yields_or_returns_a_list_and_its_terminate_rows_are_geometry():
+    from pyspark.sql.functions import udtf
+
+    seen = []
+
+    @udtf(returnType="n: int, geom: binary")
+    class Lists:
+        def eval(self, n):
+            seen.append(
+                _native_out.stamping()
+            )  # a plain function: it runs when called, not when iterated
+            return [(i, _ewkb(shapely.Point(i, i), 4326)) for i in range(n)]
+
+        def terminate(self):
+            seen.append(("terminate", _native_out.stamping()))
+            yield (-1, _ewkb(shapely.Point(9, 9), 3857))
+
+    plan = _native_out.Plan("x", "input", fields=("geom",))
+    adapted = _native_out.adapt_udtf(Lists, plan)
+    handler = adapted.func()
+    rows = list(handler.eval(2)) + list(handler.terminate())
+    assert seen == [True, ("terminate", True)]
+    assert [r[0] for r in rows] == [0, 1, -1]
+    assert [r[1].getSrid() for r in rows] == [4326, 4326, 3857]
+    assert _native_out.stamping() is False  # nothing leaks out of the call
+    # a rule that reads an argument cannot serve the rows of terminate(): refused with a Fix
+    with pytest.raises(
+        _native_out.NativeOutputError, match='Fix: register with geometry="wkb"'
+    ):
+        _native_out.adapt_udtf(
+            Lists, _native_out.Plan("x", "arg", arg="n", arg_pos=0, fields=("geom",))
+        )
+
+
+def test_an_arg_rule_over_an_array_argument_takes_the_first_member_that_has_an_srid():
+    plain = shapely.to_wkb(shapely.Point(1, 2))
+    col = pa.array(
+        [
+            [
+                plain,
+                _ewkb(shapely.Point(1, 2), 3857),
+                _ewkb(shapely.Point(1, 2), 4326),
+            ],  # 3857: the first with one
+            None,
+            [],
+            [plain, plain],
+            [_ewkb(shapely.Point(1, 2), 27700)],
+        ],
+        pa.list_(pa.binary()),
+    )
+    plan = _native_out.Plan("x", "arg", arg="pts", arg_pos=0)
+    got = _native_out.geometry_struct(
+        pa.array([plain] * 5, pa.binary()), plan, cols=[col]
+    )
+    assert [r["srid"] for r in got.to_pylist()] == [3857, 0, 0, 0, 27700]
+    # a list of native structs, a sliced list array and a large_list read the same
+    structs = pa.array(
+        [
+            [{"srid": 0, "wkb": plain}, {"srid": 4326, "wkb": plain}],
+            None,
+            [{"srid": 3857, "wkb": plain}],
+        ],
+        pa.list_(pa.struct([("srid", pa.int32()), ("wkb", pa.binary())])),
+    )
+    assert _native_out._column_srids(structs).tolist() == [4326, 0, 3857]
+    assert _native_out._column_srids(structs.slice(1, 2)).tolist() == [0, 3857]
+    assert _native_out._column_srids(col.cast(pa.large_list(pa.binary()))).tolist() == [
+        3857,
+        0,
+        0,
+        0,
+        27700,
+    ]

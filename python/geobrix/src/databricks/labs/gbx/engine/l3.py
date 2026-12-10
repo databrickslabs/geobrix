@@ -107,20 +107,6 @@ def _log_once(sql_name: str, reason: str) -> None:
     )
 
 
-def _raster_srid(source) -> int:
-    """The integer authority SRID of a raster the engine reads (its bytes, or a ``run.PathSource``); 0 when its CRS has none."""
-    import rasterio
-    from rasterio.io import MemoryFile
-
-    from databricks.labs.gbx.core.crs import authority_srid_of
-
-    if isinstance(source, run.PathSource):
-        with rasterio.open(source.path) as ds:
-            return authority_srid_of(ds.crs) or 0
-    with MemoryFile(bytes(source)) as mem, mem.open() as ds:
-        return authority_srid_of(ds.crs) or 0
-
-
 def _stamped(rows, srid: int):
     """The feature tuples ``rows`` with their geometry (the first value) as EWKB with ``srid``: what a native session gets
     (``_native_out.stamping``); in ``wkb`` mode a feature's geometry is plain WKB, as it was.
@@ -660,7 +646,9 @@ def c0(
             if raster_out:
                 return _tile(res, cellid)
             return _value(
-                fn, res, _raster_srid(rasters[0]) if _native_out.stamping() else 0
+                fn,
+                res,
+                res.srid if res is not None and _native_out.stamping() else 0,
             )
 
     return _session_udf(fn, _c0, return_type(fn))
@@ -727,7 +715,7 @@ def udtf(
                 _log_once(fn.sql_name, res.error)
                 return
             stream = res.features
-            srid = _raster_srid(rasters[0]) if _native_out.stamping() else 0
+            srid = res.srid if _native_out.stamping() else 0
             try:
                 yield from (_stamped(stream, srid) if srid else stream)
             except run.DataError as exc:

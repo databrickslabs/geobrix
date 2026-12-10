@@ -185,11 +185,7 @@ def isoband(ds, breaks, band=1):
         bi = int(v)
         out.append(
             (
-                (
-                    write_ewkb(_shape(geom_dict), srid)
-                    if srid
-                    else shapely.wkb.dumps(_shape(geom_dict))
-                ),
+                write_ewkb(_shape(geom_dict), srid, include_srid=bool(srid)),
                 bi,
                 float(brk[bi]),
                 float(brk[bi + 1]),

@@ -8,7 +8,6 @@ import math
 from typing import Dict, List, Optional
 
 import numpy as np
-from shapely import wkb as _wkb
 from shapely.geometry import box
 
 from databricks.labs.gbx import _native_out
@@ -86,7 +85,7 @@ def boundingbox(ds) -> bytes:
         _native_out.stamping()
     ):  # a native session: EWKB with the raster's SRID (none when its CRS has no integer code)
         return write_ewkb(box(b.left, b.bottom, b.right, b.top), srid(ds))
-    return _wkb.dumps(box(b.left, b.bottom, b.right, b.top))
+    return write_ewkb(box(b.left, b.bottom, b.right, b.top), include_srid=False)
 
 
 def metadata(ds) -> Dict[str, str]:

@@ -870,3 +870,24 @@ def test_an_arg_rule_over_an_array_argument_takes_the_first_member_that_has_an_s
         0,
         27700,
     ]
+
+
+def test_a_raster_whose_crs_has_no_epsg_or_esri_code_gives_srid_0_not_a_refusal(
+    nat, wkb, tmp_path
+):
+    """The Python level (the one a native session uses for a raster) leaves the SRID at 0 when the CRS has no integer
+    code: the `input` rule does not refuse, as `target` does."""
+    import rasterio
+    from rasterio.transform import from_origin
+
+    path = str(tmp_path / "tmerc.tif")
+    with rasterio.open(
+        path, "w", driver="GTiff", height=4, width=4, count=1, dtype="float32",
+        crs="+proj=tmerc +lat_0=0 +lon_0=3 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m",
+        transform=from_origin(1000, 2000, 10, 10),
+    ) as dst:  # fmt: skip
+        dst.write(np.zeros((1, 4, 4), dtype="float32"))
+    q = f"SELECT gbx_rst_boundingbox(gbx_rst_fromfile('{path}'))"
+    geom, srid = _geometry(_one(nat, q))
+    assert srid == 0 and geom.bounds == (1000.0, 1960.0, 1040.0, 2000.0)
+    assert bytes(_one(wkb, q)) == shapely.to_wkb(geom)  # wkb mode: plain WKB, as it was

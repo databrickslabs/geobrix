@@ -152,7 +152,8 @@ def register(
     spec's. A result whose CRS has no integer SRID (``gbx_st_transformcrs`` to a CRS with no EPSG or ESRI code) is refused
     with a Fix to register with ``geometry="wkb"``. ``*_aswkb`` stays BINARY and ``*_aswkt`` STRING in both modes. The JVM level
     keeps a scalar function (its result goes through ``st_geomfromewkb``); an aggregate or a table function that returns a
-    geometry runs at the Python level.
+    geometry runs at the Python level, and so does a raster function whose geometry carries the raster's SRID (the JVM
+    writes none).
 
     Registering a session in the other mode registers again every function the mode changes. If that registration
     fails, the session is left in the mode it had, with the functions registered again in that mode. ``geometry``

@@ -324,6 +324,7 @@ def _jvm_unavailable(fn, level: str, spec, caps: Capabilities) -> Optional[str]:
 NATIVE_JVM_REASON = "the JVM level takes BINARY and STRING geometry only, and this session is in native mode"
 # Why the JVM level is skipped, in native mode, for an aggregate or a table function that returns a geometry: the JVM
 # returns EWKB bytes, and a SQL function that makes a GEOMETRY of them cannot wrap an aggregate or a generator.
+NATIVE_JVM_RASTER_REASON = "the JVM level writes a raster's geometry without the raster's SRID, and a native session returns it with one, so the Python level, which reads the SRID from the raster, serves it"
 NATIVE_JVM_OUT_REASON = "the JVM level returns BINARY geometry, which a native session cannot wrap for an aggregate, a table function, or a result whose SRID comes from an argument"
 
 
@@ -401,6 +402,31 @@ def order(fn) -> Tuple[str, ...]:
     )
 
 
+def native_jvm_skip(fn) -> Optional[str]:
+    """Why the JVM level cannot serve ``fn`` in native mode, or None. A geometry input is BINARY or STRING only there; the
+    result of an aggregate, a table function or a rule that reads an argument's SRID cannot be wrapped in SQL; and a raster
+    function (a tile first parameter) whose geometry takes the input's SRID gets none from the JVM, which writes plain WKB.
+    """
+    if fn.takes_geometry:
+        return NATIVE_JVM_REASON
+    if not fn.returns_geometry:
+        return None
+    rule = fn.geometry_srid
+    if (
+        fn.kind in ("aggregate", "generator")
+        or rule == "grid"
+        or rule.startswith("arg:")
+    ):
+        return NATIVE_JVM_OUT_REASON
+    if (
+        rule == "input"
+        and fn.params
+        and fn.params[0].session[0] in ("TILE", "ARRAY<TILE>")
+    ):
+        return NATIVE_JVM_RASTER_REASON
+    return None
+
+
 def select(
     fn,
     caps: Capabilities,
@@ -438,14 +464,7 @@ def select(
             continue
         why = available(fn, level, caps)
         if why is None and level == "L1" and geometry == "native":
-            if fn.takes_geometry:
-                why = NATIVE_JVM_REASON
-            elif fn.returns_geometry and (
-                fn.kind in ("aggregate", "generator")
-                or fn.geometry_srid == "grid"
-                or fn.geometry_srid.startswith("arg:")
-            ):
-                why = NATIVE_JVM_OUT_REASON
+            why = native_jvm_skip(fn)
         if why is None:
             on_engine = fn.levels[level].get("engine") and not engine_unavailable(
                 fn, level, caps

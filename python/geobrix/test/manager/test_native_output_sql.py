@@ -28,10 +28,9 @@ def test_a_bare_geometry_is_wrapped_and_a_fixed_rule_sets_the_srid():
     plan = _native_out.plan_for(MAN.functions["gbx_bng_centroid"])
     sql = _native_out.geometry_sql("gbx__l1_bng_centroid({args})", plan, "BINARY")
     assert sql == "st_setsrid(st_geomfromewkb(gbx__l1_bng_centroid({args})), 27700)"
-    plan = _native_out.plan_for(MAN.functions["gbx_rst_boundingbox"])
-    assert (
-        _native_out.geometry_sql("f(x)", plan, "BINARY") == "st_geomfromewkb(f(x))"
-    )  # an `input` rule keeps the SRID the EWKB carries
+    # an `input` rule keeps the SRID the EWKB carries (a JVM function that writes one: none of the raster rows does)
+    plan = _native_out.plan_for(MAN.functions["gbx_st_makevalid"])
+    assert _native_out.geometry_sql("f(x)", plan, "BINARY") == "st_geomfromewkb(f(x))"
 
 
 def test_a_struct_and_an_array_of_structs_wrap_only_their_geometry_fields():
@@ -76,13 +75,19 @@ def test_the_declared_return_type_is_geometry_in_native_text():
 
 
 def test_the_virtual_tile_dispatch_wraps_the_jvm_branch_and_declares_the_geometry():
-    fn = MAN.functions["gbx_rst_boundingbox"]
+    # no raster row takes this branch in native mode today (see the levels test below); a tile function whose JVM level
+    # returns EWKB bytes with a fixed SRID would
+    import dataclasses
+
+    fn = dataclasses.replace(
+        MAN.functions["gbx_rst_boundingbox"], geometry_srid="fixed:4326"
+    )
     plan = _native_out.plan_for(fn)
     ddl = jvm.dispatch_ddl(
         fn, "gbx__l1_rst_boundingbox", "gbx__l3_rst_boundingbox", plan
     )
     assert "RETURNS GEOMETRY(ANY)" in ddl
-    assert "st_geomfromewkb(gbx__l1_rst_boundingbox(" in ddl
+    assert "st_setsrid(st_geomfromewkb(gbx__l1_rst_boundingbox(" in ddl
     assert (
         "gbx__l3_rst_boundingbox(" in ddl
     )  # the light branch is the registered, native UDF
@@ -108,7 +113,10 @@ def test_the_result_wrapper_calls_the_private_function_with_every_parameter():
     "name,level",
     [
         ("gbx_bng_centroid", "L1"),  # a scalar: wrapped
-        ("gbx_rst_boundingbox", "L1"),  # a scalar on the tile dispatch: wrapped
+        (
+            "gbx_rst_boundingbox",
+            "L3",
+        ),  # the JVM writes no SRID for a raster: the Python level reads it
         ("gbx_bng_cellunion", "L1"),  # a struct: wrapped
         (
             "gbx_custom_centroid",
@@ -128,7 +136,9 @@ def test_native_mode_keeps_the_jvm_level_where_its_result_can_be_wrapped(name, l
     assert choice.level == level
     if level == "L3":
         assert any(
-            levels.NATIVE_JVM_REASON in r or levels.NATIVE_JVM_OUT_REASON in r
+            levels.NATIVE_JVM_REASON in r
+            or levels.NATIVE_JVM_OUT_REASON in r
+            or levels.NATIVE_JVM_RASTER_REASON in r
             for r in choice.reasons
         )
 
@@ -149,3 +159,32 @@ def test_wkb_mode_text_is_what_it_was():
     for name in ("gbx_bng_centroid", "gbx_bng_cellunion", "gbx_rst_boundingbox"):
         fn = MAN.functions[name]
         assert _native_out.sql_return_type(fn) == sqlwrap.sql_type(fn.returns_session)
+
+
+def test_a_raster_function_that_takes_the_input_srid_runs_at_the_python_level_in_native_mode():
+    """Keyed on the row (an `input` rule and a tile first parameter), not on the name: the JVM writes plain WKB for a raster,
+    so a native session gets the raster's SRID only from the Python level."""
+    import dataclasses
+
+    fn = MAN.functions["gbx_rst_boundingbox"]
+    assert fn.geometry_srid == "input" and fn.params[0].session[0] == "TILE"
+    wkb = levels.select(fn, _caps(), geometry="wkb")
+    assert wkb.level == "L1"  # wkb mode keeps the JVM level
+    choice = levels.select(fn, _caps(), geometry="native")
+    assert choice.level == "L3"
+    assert any(levels.NATIVE_JVM_RASTER_REASON in r for r in choice.reasons)
+    assert "raster's SRID" in levels.NATIVE_JVM_RASTER_REASON
+    # a forced level is the caller's call
+    assert levels.select(fn, _caps(), ("L1", "-"), geometry="native").level == "L1"
+    # another row with the same shape is held the same, whatever its name
+    other = dataclasses.replace(fn, sql_name="gbx_rst_somebox")
+    assert levels.native_jvm_skip(other) == levels.NATIVE_JVM_RASTER_REASON
+    # a raster row that is not an `input` rule, and an `input` row with no tile, are not
+    assert (
+        levels.native_jvm_skip(dataclasses.replace(fn, geometry_srid="fixed:4326"))
+        is None
+    )
+    assert levels.native_jvm_skip(MAN.functions["gbx_bng_centroid"]) is None
+    assert (
+        levels.native_jvm_skip(MAN.functions["gbx_rst_width"]) is None
+    )  # no geometry result

@@ -134,10 +134,21 @@ def register(
     The return value is a ``dict`` (name -> ``Choice``) that displays as a one-line summary.
 
     ``geometry`` is the session's geometry mode, ``"wkb"`` (the default) or ``"native"``; ``None`` keeps the mode the
-    session has. Every geometry input accepts native GEOMETRY and GEOGRAPHY values in both modes, besides WKB, EWKB, WKT
-    and EWKT. Registering a session in the other mode registers again every function the mode changes. In
-    ``"native"`` mode a function with a geometry input runs at the Python level, not the JVM level (the JVM takes BINARY
-    and STRING only). ``geometry`` with ``target='uc'`` is refused: Unity Catalog functions are native already.
+    session has. In ``"native"`` mode every geometry input takes a native GEOMETRY or GEOGRAPHY value, besides WKB, EWKB,
+    WKT and EWKT: a function with a geometry input runs at the Python level (the JVM level takes BINARY and STRING
+    only) and registers with no SQL wrapper that would type the geometry. One function is the exception:
+    ``gbx_rst_viewshed`` keeps a SQL wrapper where the session supports FILE (the FILE reference of its tile is minted
+    in SQL), and that wrapper takes a GEOMETRY observer only.
+
+    In ``"wkb"`` mode the Python level takes a native value too, but a name registered at the JVM level (a JAR is
+    present, and the name has one: the BNG and custom-grid functions that take a geometry, ``gbx_st_triangulate``,
+    ``gbx_st_interpolateelevationbbox`` and ``gbx_st_transformcrs``) refuses one, as does ``gbx_rst_viewshed``, whose
+    wrapper types its observer BINARY. Use ``geometry="native"``, or pass ``st_asewkb(g)``, until the JVM level reads a
+    native value too.
+
+    Registering a session in the other mode registers again every function the mode changes. If that registration
+    fails, the session is left in the mode it had, with the functions registered again in that mode. ``geometry``
+    with ``target='uc'`` is refused: Unity Catalog functions are native already.
 
     With no ``only`` it registers every GeoBrix SQL function and the light data sources (``raster_gbx`` and
     the others). ``target='uc'`` verifies the Unity Catalog functions instead of registering session ones.
@@ -190,7 +201,52 @@ def register(
         return RegisterResult(label="Unity Catalog functions verified")
     overrides = _levels or {}
     prefer = _prefer or {}
+    before = (_api.geometry_mode(spark), dict(_api.chosen(spark)))
     mode, names = _switch_mode(spark, geometry, man, names)
+    try:
+        return _register_names(
+            spark,
+            man,
+            names,
+            mode,
+            only,
+            overrides,
+            prefer,
+            catalog,
+            schema,
+        )
+    except BaseException:
+        if mode != before[0]:
+            _restore_mode(spark, man, names, before)
+        raise
+
+
+def _restore_mode(spark, man, names, before) -> None:
+    """A ``register`` that failed after it changed the session's geometry mode: the mode it had comes back, and each name
+    it had registered, among the ones this call touched, is registered again in that mode, at the level it had. A name
+    that cannot be restored is left as it is (the failure the caller sees is the first one).
+    """
+    mode, chosen = before
+    _api.set_geometry_mode(spark, mode)
+    try:
+        caps = capabilities.detect(spark, True)
+    except Exception:  # noqa: BLE001 - the original failure is the one to raise
+        return
+    for n in names:
+        if n not in chosen or n not in man.functions:
+            continue
+        fn = man.functions[n]
+        try:
+            choice = levels.select(fn, caps, None, chosen[n][0], geometry=mode)
+            _install_one(spark, caps, fn, choice, False)
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _register_names(
+    spark, man, names, mode, only, overrides, prefer, catalog, schema
+) -> Dict[str, Choice]:
+    """The part of ``register`` that selects a level for each of ``names`` and installs it."""
     if overrides or only is None:
         # a forced level, or a full registration, may follow a JAR staged since the last call; the per-name first-use
         # registrations of the Python API (`only=[name]`) keep the session's probes

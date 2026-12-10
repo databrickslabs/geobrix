@@ -1,6 +1,6 @@
 """The ``geometry=`` mode of ``register`` and what it changes at registration, on a session stub (no native types).
 
-The native types themselves are covered by ``test/native`` (``gbx:test:pyrx --native``, PySpark 4.2). Here: the mode is
+The native types themselves are covered by ``test/spatial_types`` (``gbx:test:pyrx --spatial-types``, PySpark 4.2). Here: the mode is
 kept per session, a bad value and ``target="uc"`` refuse with a Fix, the JVM level is skipped for a geometry input in
 native mode, a SQL wrapper never types a geometry in native mode, and a mode switch registers again the names it changes.
 """
@@ -107,7 +107,17 @@ def test_the_geometry_inputs_of_the_manifest_are_found():
     ):
         assert expected in names, expected
     assert "gbx_bng_cellarea" not in names and "gbx_rst_width" not in names
-    assert len(names) >= 50
+    # the three array twins hold geometries in an ARRAY<BINARY> and an array of structs: the manifest marks them
+    for twin in (
+        "gbx_st_coverageisvalid_array",
+        "gbx_st_coverageinvalidedges_array",
+        "gbx_st_asmvt_array",
+    ):
+        assert twin in names, twin
+        assert any(p.geometry for p in MAN.functions[twin].params), twin
+    assert (
+        len(names) == 58
+    )  # the survey's count: a function that takes a geometry and is missed here is missed everywhere
 
 
 def test_native_mode_registers_no_sql_wrapper_over_a_geometry_input(monkeypatch):
@@ -197,3 +207,268 @@ def test_register_family_passes_the_mode_on():
     stub = ConnectStub()
     manager.register_family(stub, ("gbx_st_crs",), geometry="native")
     assert _api.geometry_mode(stub) == "native"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# No geometry-taking site bypasses the shared parser (the manifest says which functions take a geometry)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _modules_of_geometry_functions():
+    """The modules the light (session) level of every geometry-taking function resolves its code from. (A Unity Catalog
+    handler receives the types its signature declares, ``BINARY`` for a geometry in an array, never a native value.)
+    """
+    from collections.abc import Mapping
+
+    mods = set()
+
+    def walk(spec):
+        for v in spec.values():
+            if isinstance(v, str) and ":" in v and v.startswith("databricks."):
+                mods.add(v.partition(":")[0])
+            elif isinstance(v, Mapping):
+                walk(v)
+
+    for fn in MAN.functions.values():
+        if fn.takes_geometry:
+            walk(fn.levels.get("L3", {}))
+    return sorted(mods)
+
+
+def _geometry_names():
+    """The names the manifest gives to geometry inputs (parameter names, and the geometry key of an MVT feature)."""
+    names = {"geom", "geometry"}
+    for fn in MAN.functions.values():
+        names |= {p.name for p in fn.params if p.is_geometry}
+    return names
+
+
+def bytes_calls_on_geometry(source: str, geometry_names) -> list:
+    """The ``bytes(x)`` calls in ``source`` whose argument is a geometry input: ``x`` is (or is a member of, or is an item
+    of) a name in ``geometry_names``. ``bytes(g)`` raises on a native value, so a geometry goes through the shared parser
+    (``_geom.geom_to_wkb`` or ``parse_geom``), which passes WKB bytes on unchanged. Returns ``(line, text)`` pairs.
+    """
+    import ast
+
+    tree = ast.parse(source)
+    found = []
+
+    def roots(node):
+        return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} | {
+            n.value
+            for n in ast.walk(node)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)
+        }
+
+    for func in [
+        n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.Lambda))
+    ]:
+        # the loop and comprehension variables that iterate over a geometry name
+        aliases = set(geometry_names)
+        for n in ast.walk(func):
+            if isinstance(n, (ast.comprehension, ast.For)) and roots(n.iter) & aliases:
+                aliases |= {t.id for t in ast.walk(n.target) if isinstance(t, ast.Name)}
+        for n in ast.walk(func):
+            if (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and n.func.id == "bytes"
+                and len(n.args) == 1
+                and roots(n.args[0]) & aliases
+            ):
+                found.append((n.lineno, ast.unparse(n)))
+    return sorted(set(found))
+
+
+def test_the_guard_finds_the_bypass_it_exists_for():
+    old = (
+        "def _array_coverage(geoms, gap_width, kernel, fn):\n"
+        "    members = [bytes(g) for g in geoms if g is not None]\n"
+        "def _asmvt_array_udf(features, layer_name, extent=None):\n"
+        '    feats = [{"geometry": bytes(r["geom"])} for r in features]\n'
+        "def fine(tile):\n"
+        "    return bytes(tile.raster)\n"
+    )
+    hits = bytes_calls_on_geometry(old, _geometry_names())
+    assert [t for _, t in hits] == ["bytes(g)", "bytes(r['geom'])"]
+
+
+def test_no_function_that_takes_a_geometry_calls_bytes_on_it():
+    import importlib.util
+
+    offenders = []
+    for mod in _modules_of_geometry_functions():
+        spec = importlib.util.find_spec(mod)
+        source = open(spec.origin, encoding="utf-8").read()
+        for line, text in bytes_calls_on_geometry(source, _geometry_names()):
+            offenders.append(f"{mod}:{line}: {text}")
+    assert offenders == [], (
+        "a geometry input read with bytes() refuses a native GEOMETRY / GEOGRAPHY value; "
+        "use _geom.geom_to_wkb or _geom.parse_geom: " + "; ".join(offenders)
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A registration changes with the mode (Review Focus 3), and a failed one changes nothing
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def jvm_session(monkeypatch):
+    """A session stub that has a JAR: the JVM level installs (recorded) for the names that have one."""
+    monkeypatch.setenv("GBX_REGISTER_WORKERS", "1")
+    monkeypatch.setattr(
+        capabilities, "detect", lambda spark, need_jvm=False: _caps(jar=True)
+    )
+    installed_l1 = []
+    monkeypatch.setattr(
+        "databricks.labs.gbx.manager.jvm.install_l1",
+        lambda spark, fn, caps: installed_l1.append(fn.sql_name),
+    )
+    stub = ConnectStub()
+    stub.installed_l1 = installed_l1
+    return stub
+
+
+def test_a_mode_switch_moves_a_name_between_the_jvm_and_the_python_level(jvm_session):
+    stub = jvm_session
+    first = manager.register(stub, only=["gbx_bng_polyfill", "gbx_st_crs"])
+    assert first["gbx_bng_polyfill"].level == "L1"
+    assert (
+        stub.installed_l1 == ["gbx_bng_polyfill"]
+        and "gbx_bng_polyfill" not in stub.registered
+    )
+
+    native = manager.register(stub, only=["gbx_st_crs"], geometry="native")
+    # the geometry name that was not asked for comes again, now at the Python level, and the JVM level is not used
+    assert native["gbx_bng_polyfill"].level == "L3"
+    assert any(
+        levels.NATIVE_JVM_REASON in r for r in native["gbx_bng_polyfill"].reasons
+    )
+    assert stub.installed_l1 == ["gbx_bng_polyfill"]
+    assert "gbx_bng_polyfill" in stub.registered
+    assert _api.chosen(stub)["gbx_bng_polyfill"][0] == "L3"
+
+    wkb = manager.register(stub, only=["gbx_st_crs"], geometry="wkb")
+    assert wkb["gbx_bng_polyfill"].level == "L1"
+    assert stub.installed_l1 == ["gbx_bng_polyfill", "gbx_bng_polyfill"]
+    assert _api.chosen(stub)["gbx_bng_polyfill"][0] == "L1"
+
+
+def _viewshed_wrappers(monkeypatch, form="engine-c1"):
+    """The CREATE FUNCTION text of ``gbx_rst_viewshed``, for a session of each mode, FILE supported."""
+    fn = MAN.functions["gbx_rst_viewshed"]
+    ddls = []
+    monkeypatch.setattr(capabilities, "_sql_functions", lambda spark: True)
+    monkeypatch.setattr(
+        "databricks.labs.gbx.manager.jvm._create_wrapper",
+        lambda spark, fn_, ddl: ddls.append(ddl),
+    )
+    monkeypatch.setattr(l3, "register_engine_c0", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "databricks.labs.gbx.ds.file_gbx.file_ref_sql",
+        lambda tile, spark=None: f"try_to_file({tile}.path)",
+    )
+    out = {}
+    stub = ConnectStub()
+    for mode in ("wkb", "native", "wkb"):
+        _api.set_geometry_mode(stub, mode)
+        ddls.clear()
+        l3.register_l3_engine(stub, fn, form)
+        out.setdefault(mode, []).append(list(ddls))
+    return out
+
+
+@pytest.mark.parametrize("form", ["engine-c0", "engine-c1"])
+def test_viewshed_keeps_its_file_reference_wrapper_in_native_mode(monkeypatch, form):
+    """FILE input in native mode: the wrapper that mints the FILE reference stays, its observer typed GEOMETRY and passed
+    as the native struct; wkb mode keeps the BINARY wrapper, and switching back restores it.
+    """
+    out = _viewshed_wrappers(monkeypatch, form)
+    wkb_ddl, native_ddl = out["wkb"][0][0], out["native"][0][0]
+    assert "observer_geom BINARY" in wkb_ddl and "st_srid(" not in wkb_ddl
+    assert "try_to_file(tile.path)" in wkb_ddl
+    assert "observer_geom GEOMETRY(ANY)" in native_ddl
+    assert "try_to_file(tile.path)" in native_ddl  # the FILE reference is still minted
+    assert (
+        "named_struct('srid', st_srid(observer_geom), 'wkb', st_asbinary(observer_geom))"
+        in native_ddl
+    )
+    assert native_ddl != wkb_ddl
+    assert out["wkb"][1][0] == wkb_ddl  # and back to the wkb wrapper, byte for byte
+    # the other parameters keep their types and defaults
+    assert "observer_height DOUBLE" in native_ddl
+
+
+def test_viewshed_without_file_support_registers_untyped_in_native_mode(monkeypatch):
+    """Where FILE is not supported the wrapper would carry nothing, so the light UDF takes every form of the observer."""
+    fn = MAN.functions["gbx_rst_viewshed"]
+    wrappers = []
+    monkeypatch.setattr(capabilities, "_sql_functions", lambda spark: True)
+    monkeypatch.setattr(
+        "databricks.labs.gbx.manager.jvm._create_wrapper",
+        lambda spark, fn_, ddl: wrappers.append(ddl),
+    )
+    monkeypatch.setattr(l3, "register_engine_c0", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "databricks.labs.gbx.ds.file_gbx.file_ref_sql", lambda tile, spark=None: "NULL"
+    )
+    stub = ConnectStub()
+    _api.set_geometry_mode(stub, "native")
+    assert l3.untyped_geometry(stub, fn) and not l3.native_wrapper(stub, fn)
+    l3.register_l3_engine(stub, fn, "engine-c1")
+    assert wrappers == []
+
+
+def test_a_failed_register_leaves_the_session_in_its_mode_and_registrations(
+    jvm_session, monkeypatch
+):
+    stub = jvm_session
+    manager.register(stub, only=["gbx_bng_polyfill", "gbx_st_makevalid", "gbx_st_crs"])
+    before = dict(_api.chosen(stub))
+    assert before["gbx_bng_polyfill"][0] == "L1"
+
+    seen = []
+    real = manager._install_one
+
+    def flaky(spark, caps, fn, choice, forced):
+        seen.append((fn.sql_name, _api.geometry_mode(spark), choice.level))
+        if fn.sql_name == "gbx_st_crs" and _api.geometry_mode(spark) == "native":
+            raise RuntimeError("injected failure")
+        return real(spark, caps, fn, choice, forced)
+
+    monkeypatch.setattr(manager, "_install_one", flaky)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        manager.register(stub, only=["gbx_st_makevalid"], geometry="native")
+
+    # the mode is the one the session had, and the registration state is untouched
+    assert _api.geometry_mode(stub) == "wkb"
+    assert dict(_api.chosen(stub)) == before
+    # the names the failed call touched were registered again in wkb mode, at the level each had, the JVM one included
+    tail = [t for t in seen if t[1] == "wkb"]
+    assert ("gbx_bng_polyfill", "wkb", "L1") in tail
+    assert {n for n, _, _ in tail} == {
+        "gbx_bng_polyfill",
+        "gbx_st_makevalid",
+        "gbx_st_crs",
+    }
+    assert stub.installed_l1[-1] == "gbx_bng_polyfill"
+
+    # a retry that works moves the session to native, and its mode is what the session says
+    monkeypatch.setattr(manager, "_install_one", real)
+    again = manager.register(stub, only=["gbx_st_makevalid"], geometry="native")
+    assert _api.geometry_mode(stub) == "native"
+    assert again["gbx_bng_polyfill"].level == "L3" and again["gbx_st_crs"].level == "L3"
+
+
+def test_a_failed_probe_leaves_the_mode_too(jvm_session, monkeypatch):
+    stub = jvm_session
+    manager.register(stub, only=["gbx_st_crs"])
+
+    def boom(spark, need_jvm=False):
+        raise RuntimeError("no capabilities")
+
+    monkeypatch.setattr(capabilities, "detect", boom)
+    with pytest.raises(RuntimeError, match="no capabilities"):
+        manager.register(stub, only=["gbx_st_crs"], geometry="native")
+    assert _api.geometry_mode(stub) == "wkb"

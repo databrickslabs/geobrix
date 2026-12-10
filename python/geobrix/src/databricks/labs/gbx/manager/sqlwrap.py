@@ -12,11 +12,31 @@ from databricks.labs.gbx.uc import sqlbody
 _WINDOW = "struct<col_off:int,row_off:int,width:int,height:int>"
 
 
-def _sig(fn) -> str:
+def _sig(fn, native: bool = False) -> str:
     return ", ".join(
-        f"{p.name} {sql_type(p.session[0])}"
+        f"{p.name} {_param_type(p, native)}"
         + (f" DEFAULT {p.default}" if p.default is not None else "")
         for p in fn.params
+    )
+
+
+NATIVE_SQL_TYPE = "GEOMETRY(ANY)"
+
+
+def _param_type(p, native: bool) -> str:
+    """The SQL type a wrapper declares for ``p``: its first session type, or, for a geometry in a native wrapper, GEOMETRY."""
+    return NATIVE_SQL_TYPE if native and p.is_geometry else sql_type(p.session[0])
+
+
+def _arg(p, native: bool) -> str:
+    """The text a wrapper passes on for ``p``. In a native wrapper a geometry goes as the struct ``{srid, wkb}`` a native
+    value is in an Arrow batch (WKB, and its SRID, which WKB does not carry): the light UDF reads it with the shared
+    parser. A NULL geometry stays NULL."""
+    if not (native and p.is_geometry):
+        return p.name
+    return (
+        f"CASE WHEN {p.name} IS NULL THEN NULL "
+        f"ELSE named_struct('srid', st_srid({p.name}), 'wkb', st_asbinary({p.name})) END"
     )
 
 
@@ -31,7 +51,9 @@ def sql_kernel(fn) -> str:
     )
 
 
-def tile_dispatch(fn, jvm_call: str, l3_name: str, file_sql: str = "") -> str:
+def tile_dispatch(
+    fn, jvm_call: str, l3_name: str, file_sql: str = "", native: bool = False
+) -> str:
     """CREATE FUNCTION text for a tile-first function.
 
     ``jvm_call`` is the JVM branch with ``{tile}`` (the tile argument, NULL unless it is
@@ -40,10 +62,11 @@ def tile_dispatch(fn, jvm_call: str, l3_name: str, file_sql: str = "") -> str:
     gives NULL. A tile with neither bytes nor a path is an error tile when it carries a diagnostic
     (it goes out unchanged, so the upstream reason survives, where the function returns a tile) and NULL
     otherwise, as in the light tier. ``file_sql`` (the FILE-reference expression of ``file_ref_sql``) makes the light
-    branch a function that takes the FILE reference second; it is NULL for a tile the branch does not serve.
+    branch a function that takes the FILE reference second; it is NULL for a tile the branch does not serve. With
+    ``native`` the geometry parameters are typed GEOMETRY and passed on as ``{srid, wkb}`` (see ``file_ref_wrapper``).
     """
     t = fn.params[0].name
-    others = [p.name for p in fn.params[1:]]
+    others = [_arg(p, native) for p in fn.params[1:]]
     rest = "".join(
         f", {n}" for n in others
     )  # each argument after the tile, with its separator: none when none
@@ -63,7 +86,7 @@ def tile_dispatch(fn, jvm_call: str, l3_name: str, file_sql: str = "") -> str:
         else ""
     )
     return (
-        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn)}) "
+        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native)}) "
         f"RETURNS {sql_type(fn.returns_session)} RETURN CASE WHEN {required} THEN NULL "
         f"WHEN {t}.raster IS NULL AND {t}.path IS NOT NULL THEN {l3_name}({light}) "
         f"WHEN {t}.raster IS NOT NULL THEN {jvm} "
@@ -103,17 +126,19 @@ def bytes_dispatch(fn, jvm_call: str, l3_name: str) -> str:
     )
 
 
-def file_ref_wrapper(fn, private: str, file_sql: str) -> str:
+def file_ref_wrapper(fn, private: str, file_sql: str, native: bool = False) -> str:
     """CREATE FUNCTION text: the SQL name calls the light UDF ``private`` that also takes a FILE reference, second.
 
     ``file_sql`` is the FILE-reference expression for the tile parameter, built around that parameter's own name
-    (``ds.file_gbx.file_ref_sql(fn.params[0].name)``); it is used as given.
+    (``ds.file_gbx.file_ref_sql(fn.params[0].name)``); it is used as given. With ``native`` the geometry parameters are
+    typed GEOMETRY and passed as ``{srid, wkb}`` (see ``_arg``): a SQL function has typed parameters, so this wrapper takes a
+    GEOMETRY and no other form of the geometry.
     """
     t = fn.params[0].name
-    rest = [p.name for p in fn.params[1:]]
+    rest = [_arg(p, native) for p in fn.params[1:]]
     args = ", ".join([t, file_sql] + rest)
     return (
-        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn)}) "
+        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native)}) "
         f"RETURNS {sql_type(fn.returns_session)} RETURN {private}({args})"
     )
 

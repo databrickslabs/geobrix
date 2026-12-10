@@ -67,6 +67,17 @@ def _factory_args(kind: str, spark=None):
     raise ValueError(kind)
 
 
+def _carries_file_ref(spark, fn) -> bool:
+    """True when the light level of ``fn`` takes the tile's FILE reference and this session can mint one: only a SQL
+    wrapper can (``file_ref_sql`` is NULL where FILE is not supported, and the wrapper would carry nothing).
+    """
+    if fn.levels["L3"].get("file_ref") is None:
+        return False
+    from databricks.labs.gbx.ds.file_gbx import file_ref_sql
+
+    return file_ref_sql(fn.params[0].name, spark) != "NULL"
+
+
 def untyped_geometry(spark, fn) -> bool:
     """True when ``fn`` registers with no SQL wrapper because it has a geometry input and the session is in native mode.
 
@@ -74,10 +85,31 @@ def untyped_geometry(spark, fn) -> bool:
     (BINARY), which refuses a native GEOMETRY or GEOGRAPHY argument (no cast, and no overloading). So in native mode the
     light UDF itself is registered under the SQL name: a Python UDF declares no input types, and one name takes a
     native value, WKB, EWKB, WKT and EWKT. In ``wkb`` mode the wrappers stay as they are.
+
+    The exception is a function whose light level reads the tile through its FILE reference (``rst_viewshed``) on a
+    session that supports FILE: the FILE reference is minted in SQL, so it keeps a wrapper (see ``native_wrapper``).
     """
     from databricks.labs.gbx import _api
 
-    return fn.takes_geometry and _api.geometry_mode(spark) == "native"
+    return (
+        fn.takes_geometry
+        and _api.geometry_mode(spark) == "native"
+        and not _carries_file_ref(spark, fn)
+    )
+
+
+def native_wrapper(spark, fn) -> bool:
+    """True when the SQL wrapper of ``fn`` is built for a native session: a function with a geometry input that needs
+    its wrapper for the FILE reference, in native mode. That wrapper types the geometry GEOMETRY and passes it on as
+    ``{srid, wkb}``, so it takes a GEOMETRY and no other form (a SQL function has typed parameters; use
+    ``st_geomfromwkb`` or ``st_geomfromwkt`` on a BINARY or STRING observer)."""
+    from databricks.labs.gbx import _api
+
+    return (
+        fn.takes_geometry
+        and _api.geometry_mode(spark) == "native"
+        and _carries_file_ref(spark, fn)
+    )
 
 
 def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
@@ -114,7 +146,10 @@ def register_l3(spark, fn, variant: str, name: Optional[str] = None) -> None:
                 spark,
                 fn,
                 sqlwrap.file_ref_wrapper(
-                    fn, private, file_ref_sql(fn.params[0].name, spark)
+                    fn,
+                    private,
+                    file_ref_sql(fn.params[0].name, spark),
+                    native=native_wrapper(spark, fn),
                 ),
             )
             return
@@ -338,7 +373,10 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
             spark,
             fn,
             sqlwrap.file_ref_wrapper(
-                fn, private, file_ref_sql(fn.params[0].name, spark)
+                fn,
+                private,
+                file_ref_sql(fn.params[0].name, spark),
+                native=native_wrapper(spark, fn),
             ),
         )
         return "engine-c0"
@@ -364,6 +402,7 @@ def register_l3_engine(spark, fn, form: str = "engine") -> str:
             sqlwrap.tile_from_result(c1_name + "({tile}.raster{rest})", first),
             c0_name,
             (_file_sql(spark, first) if file_aware else ""),
+            native=native_wrapper(spark, fn),
         )
     jvm._create_wrapper(spark, fn, ddl)
     return "engine-c1"

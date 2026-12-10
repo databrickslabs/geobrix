@@ -62,11 +62,10 @@ def test_the_jvm_forms_are_named_native_l1_and_pair_with_native_l3():
     for fn in JVM_FNS:
         assert f"{fn}:native-l1" in ids and f"{fn}:native-l3" in ids, fn
     # a table function has no native JVM form, so no form of it is timed against the Python level
-    assert not any(
-        "explode" in f.fn or f.fn == "gbx_st_triangulate" for f in lf.FORMS["NK"]
-    )
+    man = manifest.load().functions
+    assert not any(man[f.fn].kind == "generator" for f in lf.FORMS["NK"])
     assert (
-        "gbx_bng_tessellate" in JVM_FNS and "gbx_bng_tessellateexplode" not in JVM_FNS
+        man["gbx_bng_tessellate"].kind == "scalar" and "gbx_bng_tessellate" in JVM_FNS
     )
 
 

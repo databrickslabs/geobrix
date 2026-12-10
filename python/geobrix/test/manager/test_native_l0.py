@@ -264,11 +264,12 @@ def test_transformcrs_sends_a_geometry_with_z_or_m_a_source_crs_or_no_srid_to_py
         assert text.count(cond) >= 2, cond
 
 
-def test_the_esri_only_codes_the_kernels_spell_are_the_proj_databases():
-    """`gbx__srid_is_esri` is a pattern over the digits of the ESRI codes that are no EPSG code. It is the PROJ database's
-    answer when this was written; a pyproj whose database moved fails here, and the pattern is regenerated (a code that moved
-    between the two registries changes `gbx_st_crs`, which writes `ESRI:<n>` for exactly these).
-    """
+def test_the_esri_only_codes_the_kernels_spell_cover_the_proj_database_and_name_no_epsg_code():
+    """`gbx__srid_is_esri` is a pattern over the digits of the ESRI codes that are no EPSG code: the union of PROJ 9.5 (host venv)
+    and PROJ 9.9 (the container), because a newer PROJ adds ESRI codes and the runtimes carry different ones. This environment's
+    PROJ must have no ESRI-only code the pattern misses (`gbx_st_crs` would write `EPSG:<n>` where Python writes `ESRI:<n>`),
+    and the pattern must list no EPSG code (that would write `ESRI:` for a real EPSG CRS). A PROJ that adds codes fails the
+    first half: regenerate the pattern as the union."""
     helper = next(
         h
         for h in MAN.functions["gbx_st_crs"].levels["L0"]["sql_helpers"]
@@ -278,9 +279,12 @@ def test_the_esri_only_codes_the_kernels_spell_are_the_proj_databases():
     rx = re.compile(pattern)
     esri = {int(c) for c in gcrs._esri_codes()}
     epsg = {int(c) for c in gcrs._epsg_codes()}
-    only = esri - epsg
-    wrong = [n for n in range(0, 1_000_000) if bool(rx.match(str(n))) != (n in only)]
-    assert not wrong, wrong[:10]
+    missed = [n for n in sorted(esri - epsg) if not rx.match(str(n))]
+    wrong = [n for n in sorted(epsg) if rx.match(str(n))]
+    assert not missed, ("ESRI-only codes the pattern misses", missed[:10])
+    assert not wrong, ("EPSG codes the pattern lists", wrong[:10])
+    # nothing outside the registry shape: no 7-digit code, no code that starts with 0
+    assert not rx.match("0") and not rx.match("1000000") and not rx.match("054008")
 
 
 def test_the_helpers_two_functions_share_are_spelled_the_same():

@@ -1190,10 +1190,16 @@ class _Ctx:
 
 
 _JVM_LEVELS = ("L1", "L2", "JVM-DF")  # forms whose body is the geobrix JAR
-# A form of this variant times its function in a session registered with `geometry="native"`: its input is a native GEOMETRY
+# A form of this variant (`native`, or `native-<label>`) times its function in a session registered with `geometry="native"`: its input is a native GEOMETRY
 # column (built in the form's SQL) and its level is the Python level (L3) or the SQL kernel (L0) the manifest marks `modes:
 # ["native"]`. The two forms of one function are the A/B of that kernel: same SQL, same input, only the level differs.
 NATIVE_VARIANT = "native"
+
+
+def is_native_form(form_or_variant) -> bool:
+    """True for a form (or a variant name) of the native A/B: `native`, `native-<label>`, with an `@<input label>` allowed."""
+    v = getattr(form_or_variant, "variant", form_or_variant).split("@")[0]
+    return v == NATIVE_VARIANT or v.startswith(NATIVE_VARIANT + "-")
 
 
 def _no_jar(ctx: "_Ctx") -> str:
@@ -1261,7 +1267,7 @@ def _register_form(ctx: _Ctx, form: Form) -> None:
         0
     ]  # "<variant>@<label>": the label only names the input
     want = (form.level, variant if variant in _L3_VARIANTS else "-")
-    mode = "native" if variant == NATIVE_VARIANT else "wkb"
+    mode = "native" if is_native_form(variant) else "wkb"
     if ctx.registered.get(form.fn) != want or ctx.geometry != mode:
         forced = {form.fn: want} if form.level in ("L0", "L1", "L2", "L3") else None
         register(ctx.spark, only=[form.fn], _levels=forced, geometry=mode)

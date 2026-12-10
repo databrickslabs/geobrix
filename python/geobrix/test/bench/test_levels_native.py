@@ -29,7 +29,7 @@ def test_every_kernel_function_has_one_l3_and_one_l0_form_per_shape():
             mine
         )  # unique ids: --levels-forms picks one
         for f in mine:
-            assert f.variant.split("@")[0] == levels.NATIVE_VARIANT
+            assert levels.is_native_form(f)
             assert f.input in lf.INPUTS and (f.input in lf.BASE_ROWS)
             assert "{" not in f.sql.replace("{src}", ""), f.sql
         # the pair differs in the level only: same SQL, same input

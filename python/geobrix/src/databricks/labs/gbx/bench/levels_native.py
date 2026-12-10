@@ -5,13 +5,13 @@ calls the product's built-in spatial functions (the manifest's L0 key, `modes: [
 manager's order names L3 for each until this set's medians say a kernel is at least as fast (`manager/levels.PREFERENCE`).
 
 Each function has two forms of the same SQL over the same input, differing only in the level the session forces: variant
-`native@l0` (the kernel) and `native@l3` (the Python level). The form builds its native GEOMETRY in its own SQL
+`native-l0` (the kernel) and `native-l3` (the Python level). The form builds its native GEOMETRY in its own SQL
 (`CAST(st_geomfromwkt(wkt, 4326) AS GEOMETRY(ANY))`), so both levels pay for it alike. `gbx_h3_cell_bbox` has a pair for each of
 its two modes. A form of variant `native` registers the function with `geometry="native"` (`levels._register_form`).
 
 Run it on the compute the answer is for (Serverless environment 6 is the design point; the kernel level needs a session that
 can create SQL functions, which Serverless does not, so on Serverless an `l0` form is not applicable by design and the `l3`
-forms give the Python level's timings alone): `--levels-mvp NK`, one function with `--levels-forms gbx_st_crs:native@l0,...`.
+forms give the Python level's timings alone): `gbx:bench:cluster --levels NK`, one function with `--levels-forms gbx_st_crs:native-l0,...`.
 The preflight cannot run these forms locally (OSS Spark has not the built-ins), and says so.
 """
 
@@ -92,7 +92,7 @@ def forms() -> List[Form]:
                     MVP,
                     fn,
                     level,
-                    f"native@{label}{tag}",
+                    f"native-{label}{tag}",
                     inp,
                     sql=sql,
                     computes=computes,

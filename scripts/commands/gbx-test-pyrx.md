@@ -28,7 +28,19 @@ The host run sets `TZ=UTC` (as the container and the CI runners are), and points
 
 ## The native spatial types
 
-The `GEOMETRY` and `GEOGRAPHY` types exist from PySpark 4.2 (`pyspark.sql.types.GeometryType`), and their SQL functions need `spark.sql.geospatial.enabled=true`. The host venv `.venv-pyrx` is PySpark 4.0, which has neither, so the tests under `python/geobrix/test/spatial_types/` that use them (marker `spatial_types`) skip there and the CI shards stay green. (`python/geobrix/test/native/` is another thing: the native-payload tests, for the GDAL and loader natives.) `--spatial-types` runs them for real: it uses `.venv-spatial` when it exists (made by `gbx:venv:sync --spatial`: the lock of the `spatial types` CI shard, so it also runs the native leg of the oracle tables) and else `.venv-connectors` (made by `gbx:test:connectors`; Python 3.12, PySpark 4.2, the geobrix light dependencies, GeoBrix installed from this tree; it lacks some test dependencies of the oracle tables). It selects `-m spatial_types` (ANDed with `--markers`), defaults the path to `python/geobrix/test/spatial_types/`, and sets `PYSPARK_SUBMIT_ARGS` to switch the geospatial functions on (the tests also set the conf on their own session). `GBX_PYRX_VENV=<dir>` runs on another venv with PySpark 4.2. The native leg of the oracle tables lives in `test_family_cross_tier.py` (`--path python/geobrix/test/manager/test_family_cross_tier.py`; `GBX_ORACLE_TABLES=<TABLE>` picks tables): each row of a function that takes or returns a geometry runs in `wkb` mode and in `native` mode, and the two results are compared per row. If the venv has no `GeometryType`, the command stops with a Fix before pytest starts.
+The `GEOMETRY` and `GEOGRAPHY` types exist from PySpark 4.2 (`pyspark.sql.types.GeometryType`). Their SQL functions need `spark.sql.geospatial.enabled=true`.
+
+- The host venv `.venv-pyrx` is PySpark 4.0, which has neither. The tests under `python/geobrix/test/spatial_types/` (marker `spatial_types`) skip there, so the CI shards stay green.
+- `python/geobrix/test/native/` is a different suite: the native-payload tests for the GDAL and loader natives.
+- `--spatial-types` runs the tests for real. It uses `.venv-spatial` when it exists, else `.venv-connectors`.
+- `.venv-spatial` comes from `gbx:venv:sync --spatial`. It holds the lock of the `spatial types` CI shard, so it also runs the native leg of the oracle tables.
+- `.venv-connectors` comes from `gbx:test:connectors` (Python 3.12, PySpark 4.2, the light dependencies, GeoBrix from this tree). It lacks some test dependencies of the oracle tables.
+- The flag selects `-m spatial_types`, ANDed with `--markers`. The default path is `python/geobrix/test/spatial_types/`.
+- The flag sets `PYSPARK_SUBMIT_ARGS` to switch the geospatial functions on. The tests also set the conf on their own session.
+- `GBX_PYRX_VENV=<dir>` runs on another venv with PySpark 4.2.
+- The native leg of the oracle tables is in `python/geobrix/test/manager/test_family_cross_tier.py`. `GBX_ORACLE_TABLES=<TABLE>` picks tables.
+- In the native leg, each row of a function that takes or returns a geometry runs in `wkb` mode and in `native` mode. The two results are compared per row.
+- If the venv has no `GeometryType`, the command stops with a Fix before pytest starts.
 
 ## The native payload
 

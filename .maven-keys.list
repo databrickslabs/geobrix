@@ -1166,6 +1166,14 @@ com.github.javaparser:javaparser-core:pom:3.28.2                                
 org.codehaus.mojo:build-helper-maven-plugin:jar:3.8.0                                      = 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
 org.codehaus.mojo:build-helper-maven-plugin:pom:3.8.0                                      = 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
 
+# --- 2026-12-10: Dependabot build-helper-maven-plugin 3.9.0 (#205) ---
+#
+# Signed by the same key as 3.8.0 above (0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA,
+# Sylwester Lachiewicz), as pgpverify reported on the PR run. No new transitive artifacts.
+
+org.codehaus.mojo:build-helper-maven-plugin:jar:3.9.0                                      = 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
+org.codehaus.mojo:build-helper-maven-plugin:pom:3.9.0                                      = 0x32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA
+
 # --- badSig overrides for POMs byte-mutated by db-maven JFrog mirror -----
 #
 # These six .pom files fail pgpverify-maven-plugin with "PGP Signature

@@ -224,9 +224,11 @@ def register(
             catalog,
             schema,
         )
-        if mode != before[0] and only is not None and _api.sources_registered(spark):
-            # the vector readers carry the mode: they come again, as the functions did
-            register_sources(spark, only=_mode_sources())
+        if mode != before[0] and only is not None:
+            # the vector readers this session registered carry the mode: they come again, as the functions did
+            again = sorted(_api.mode_sources(spark))
+            if again:
+                register_sources(spark, only=again)
         return out
     except BaseException:
         if mode != before[0]:
@@ -242,9 +244,10 @@ def _restore_mode(spark, man, names, before) -> None:
     """
     mode, chosen = before
     _api.set_geometry_mode(spark, mode)
-    if _api.sources_registered(spark):
+    again = sorted(_api.mode_sources(spark))
+    if again:
         try:
-            register_sources(spark, only=_mode_sources())
+            register_sources(spark, only=again)
         except Exception:  # noqa: BLE001 - the original failure is the one to raise
             pass
     for n in names:
@@ -529,8 +532,9 @@ def register_sources(spark=None, only: Optional[Iterable[str]] = None) -> List[s
             _gdal_policy.carrying_source(by_name[name], allowed, cap, mode)
         ),
     )
-    if set(selected) & set(_mode_sources()):
-        _api.mark_sources_registered(spark)  # a later mode change registers these again
+    _api.mark_mode_sources(
+        spark, set(selected) & set(_mode_sources())
+    )  # a later mode change registers these again
     return selected
 
 

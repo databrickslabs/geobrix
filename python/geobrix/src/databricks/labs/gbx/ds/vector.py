@@ -172,8 +172,19 @@ def _native_srid_of(crs) -> int:
     the Fix that keeps it."""
     if not crs:
         return 0
-    srid, _proj = _crs_to_srid_proj(crs)
-    if srid == "0":
+    from databricks.labs.gbx.core.crs import authority_srid_of, resolve_crs
+
+    try:
+        resolved = resolve_crs(crs)
+    except (
+        Exception
+    ) as e:  # noqa: BLE001 - a CRS that cannot be resolved is not "a CRS with no SRID": keep its own text
+        raise ValueError(
+            f"vector_gbx: the layer CRS could not be resolved ({type(e).__name__}: {e}). "
+            'Fix: check the PROJ data of this environment, or read with .option("geometry", "wkb").'
+        ) from e
+    srid = authority_srid_of(resolved)
+    if srid is None:
         raise ValueError(
             "vector_gbx: the layer CRS has no integer SRID (no EPSG or ESRI code), which a native GEOMETRY column "
             'cannot carry. Fix: read with .option("geometry", "wkb") to keep a CRS without an SRID.'
@@ -1253,8 +1264,8 @@ def _refuse_mixed_srids(srids, who: str) -> None:
     if len(srids) > 1:
         raise ValueError(
             f"{who}: the geometry column holds more than one SRID ({', '.join(str(s) for s in sorted(srids))}); a layer "
-            "has one CRS. Fix: st_transform every geometry to one SRID first, or write one SRID at a time "
-            "(filter on st_srid)."
+            "has one CRS. Fix: st_transform every geometry to one SRID first (vectorx.helpers.fix_srid then gives the "
+            "column its fixed type), or write one SRID at a time (filter on st_srid)."
         )
 
 
@@ -2707,6 +2718,8 @@ class VectorGbxWriter(DataSourceWriter):
 @dataclass
 class _GeoJSONLCommitMessage(WriterCommitMessage):
     shard_paths: Tuple[str, ...]
+    # the SRIDs of the task's native geometries (none for a WKB frame): the commit refuses a mix across tasks
+    srids: Tuple[int, ...] = ()
 
 
 class GeoJSONLGbxWriter(DataSourceWriter):
@@ -2839,10 +2852,21 @@ class GeoJSONLGbxWriter(DataSourceWriter):
                 written.append(dst)
         finally:
             shutil.rmtree(local_dir, ignore_errors=True)
-        return _GeoJSONLCommitMessage(shard_paths=tuple(written))
+        return _GeoJSONLCommitMessage(
+            shard_paths=tuple(written), srids=tuple(sorted(srids))
+        )
 
     # ---- driver: NO merge; just finalize (optional _SUCCESS marker) ----
     def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+        mine = [m for m in messages if isinstance(m, _GeoJSONLCommitMessage)]
+        try:
+            _refuse_mixed_srids({s for m in mine for s in m.srids}, "geojsonl_gbx")
+        except ValueError:
+            # each task already wrote its shards into the output directory: publish nothing
+            self.abort(messages)
+            with contextlib.suppress(OSError):
+                os.rmdir(self.path)  # the directory this write made, when it is empty
+            raise
         os.makedirs(self.path, exist_ok=True)
         try:
             with open(os.path.join(self.path, "_SUCCESS"), "w") as fh:

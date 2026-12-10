@@ -532,10 +532,25 @@ def wkb_has_nan_z(wkb: bytes) -> bool:
         return bool(len(coords)) and bool(np.isnan(coords[:, 2]).any())
 
 
-def geometry_struct(arr, plan: Plan, cols=(), srid_meta: str = "-1"):
+def _row_nan_z(wkb) -> bool:
+    """:func:`has_nan_z` by the row reader: only the rows whose type word says Z are read, each by :func:`wkb_has_nan_z` (type
+    word and offsets, no shapely parse and no ``Geometry`` object). A 2D batch costs the five bytes of numpy per row.
+    """
+    rows = _z_type_words(wkb)
+    if not len(rows):
+        return False
+    import pyarrow as pa
+
+    return any(wkb_has_nan_z(b) for b in wkb.take(pa.array(rows)).to_pylist())
+
+
+def geometry_struct(
+    arr, plan: Plan, cols=(), srid_meta: str = "-1", row_nan_z: bool = False
+):
     """The native column (Arrow ``struct<srid, wkb>``) of a binary array of EWKB / WKB: the SRID goes to the ``srid``
     child by the rule of ``plan``, the geometry (no SRID in its header) to ``wkb``. A NULL row is a NULL struct.
-    ``srid_meta`` goes into the ``wkb`` field's metadata (see :func:`_struct_type`).
+    ``srid_meta`` goes into the ``wkb`` field's metadata (see :func:`_struct_type`). ``row_nan_z`` tests NaN Z with the row
+    reader (:func:`_row_nan_z`) instead of one GEOS parse of the Z rows: no ``Geometry`` object is built (a reader).
     """
     import numpy as np
     import pyarrow as pa
@@ -548,7 +563,7 @@ def geometry_struct(arr, plan: Plan, cols=(), srid_meta: str = "-1"):
     n = len(arr)
     srid, wkb, flagged = split_ewkb_array(arr)
     valid = pc.is_valid(wkb).to_numpy(zero_copy_only=False) if n else np.zeros(0, bool)
-    if has_nan_z(wkb):
+    if _row_nan_z(wkb) if row_nan_z else has_nan_z(wkb):
         raise nan_z_refusal(plan)
     if plan.kind == "fixed":
         srid = np.where(valid, plan.srid, 0)
@@ -587,7 +602,10 @@ def reader_column(wkb, srid: int):
     """
     try:
         return geometry_struct(
-            wkb, Plan("a native read", "fixed", srid), srid_meta=str(srid)
+            wkb,
+            Plan("a native read", "fixed", srid),
+            srid_meta=str(srid),
+            row_nan_z=True,
         )
     except NativeOutputError as e:
         raise NativeOutputError(

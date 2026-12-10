@@ -50,7 +50,13 @@ def fix_srid(df, col):
     A function result in ``geometry="native"`` mode is ``GEOMETRY(ANY)``, a type Delta and Parquet refuse (they take one
     literal SRID). ``fix_srid`` reads the column's SRID with one aggregate on the driver, then applies
     ``st_setsrid(col, <n>)`` with that literal, which gives a storable ``GEOMETRY(<n>)``. Every other column and the row
-    order are unchanged. A column that already has a fixed type is returned as it is.
+    order are unchanged.
+
+    The SRID is read with one pass over ``df`` (one job: the minimum, the maximum, the count of geometries and the distinct
+    SRIDs in one aggregate), and the returned DataFrame reads ``df`` again when it is used. GeoBrix does not cache for you
+    (that would hold memory on Serverless): cache or checkpoint an expensive or non-deterministic ``df`` first.
+
+    A column that already has a fixed type is returned as it is.
 
     Refused with a Fix: a column that is not a GEOMETRY, a column with more than one SRID (the message names them; run
     ``st_transform`` to one SRID first), a column with only NULLs, and a column of SRID 0 (set the one you know with
@@ -76,22 +82,25 @@ def fix_srid(df, col):
     if int(dtype.srid) >= 0:
         return df  # GEOMETRY(<n>) is storable as it is
     quoted = "`" + col.replace("`", "``") + "`"
-    srid = df.select(F.expr(f"st_srid({quoted})").alias("srid"))
-    lo, hi, n = srid.agg(F.min("srid"), F.max("srid"), F.count("srid")).first()
+    lo, hi, n, found = (
+        df.select(F.expr(f"st_srid({quoted})").alias("srid"))
+        .agg(
+            F.min("srid"),
+            F.max("srid"),
+            F.count("srid"),
+            F.collect_set(
+                "srid"
+            ),  # the distinct SRIDs (a handful): names them when they are mixed
+        )
+        .first()
+    )
     if not n:
         raise ValueError(
             f"fix_srid: column {col!r} has no geometry (every row is NULL), so there is no SRID to fix. "
             f"Fix: set one yourself with st_setsrid({col}, <n>) with a literal n."
         )
     if lo != hi:
-        # the refusal names the SRIDs: a second look, only on this path
-        found = sorted(
-            int(r["srid"])
-            for r in srid.where(F.col("srid").isNotNull())
-            .distinct()
-            .limit(_SRID_LIST + 1)
-            .collect()
-        )
+        found = sorted(int(x) for x in found)
         shown = ", ".join(str(x) for x in found[:_SRID_LIST])
         more = ", ..." if len(found) > _SRID_LIST else ""
         raise ValueError(

@@ -48,24 +48,28 @@ def set_geometry_mode(spark, mode: str) -> None:
         _MODE_BY_ID[id(spark)] = mode
 
 
-# Whether a session registered its data sources: a change of the geometry mode registers the vector ones again.
+# The data sources a session registered whose output follows the geometry mode (the vector readers): a change of the
+# mode registers exactly these again.
 _SOURCES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-_SOURCES_BY_ID: Dict[int, bool] = {}
+_SOURCES_BY_ID: Dict[int, Set[str]] = {}
 
 
-def sources_registered(spark) -> bool:
-    """True when ``spark`` registered the light data sources (``register_sources``)."""
+def mode_sources(spark) -> Set[str]:
+    """The names of the mode-following data sources ``spark`` registered (a copy)."""
     try:
-        return _SOURCES.get(spark, False)
+        return set(_SOURCES.get(spark, ()))
     except TypeError:  # a session object that cannot be weakly referenced
-        return _SOURCES_BY_ID.get(id(spark), False)
+        return set(_SOURCES_BY_ID.get(id(spark), ()))
 
 
-def mark_sources_registered(spark) -> None:
+def mark_mode_sources(spark, names: Iterable[str]) -> None:
+    names = set(names)
+    if not names:
+        return
     try:
-        _SOURCES[spark] = True
+        _SOURCES.setdefault(spark, set()).update(names)
     except TypeError:
-        _SOURCES_BY_ID[id(spark)] = True
+        _SOURCES_BY_ID.setdefault(id(spark), set()).update(names)
 
 
 def _active():

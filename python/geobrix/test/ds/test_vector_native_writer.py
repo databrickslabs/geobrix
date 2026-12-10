@@ -252,11 +252,75 @@ def test_mixed_srids_across_partitions_are_refused_at_commit(spark, tmp_path):
             StructField("geom_0", STRUCT, True),
         ]
     )
-    df = spark.createDataFrame(rows, schema).repartition(2, "name")
+    df = spark.createDataFrame(rows, schema).repartitionByRange(
+        2, "pop"
+    )  # one row each
     out = str(tmp_path / "o.gpkg")
     with pytest.raises(Exception, match=r"more than one SRID.*Fix: st_transform"):
         df.write.format("gpkg_gbx").mode("overwrite").save(out)
     assert not os.path.exists(out)  # nothing half-written
+
+
+def _two_srids_in_two_partitions(spark):
+    rows = [
+        ("a", 1, (4326, bytes(to_wkb(Point(1.0, 2.0))))),
+        ("b", 2, (3857, bytes(to_wkb(Point(3.0, 4.0))))),
+    ]
+    schema = StructType(
+        [
+            StructField("name", StringType(), True),
+            StructField("pop", IntegerType(), True),
+            StructField("geom_0", STRUCT, True),
+        ]
+    )
+    df = spark.createDataFrame(rows, schema).repartitionByRange(2, "pop")
+    assert df.rdd.getNumPartitions() == 2
+    return df
+
+
+def test_mixed_srids_across_geojsonl_partitions_are_refused_and_publish_nothing(
+    spark, tmp_path
+):
+    out = str(tmp_path / "o")
+    df = _two_srids_in_two_partitions(spark)
+    with pytest.raises(
+        Exception,
+        match=r"geojsonl_gbx: .*more than one SRID \(3857, 4326\).*Fix: st_transform.*vectorx\.helpers\.fix_srid",
+    ):
+        df.write.format("geojsonl_gbx").mode("overwrite").save(out)
+    left = os.listdir(out) if os.path.isdir(out) else []
+    assert left == []  # no shard, no _SUCCESS
+
+
+def test_one_srid_across_geojsonl_partitions_is_written(spark, tmp_path):
+    out = str(tmp_path / "o")
+    rows = [
+        ("a", 1, (3857, bytes(to_wkb(Point(1.0, 2.0))))),
+        ("b", 2, (3857, bytes(to_wkb(Point(3.0, 4.0))))),
+    ]
+    schema = StructType(
+        [
+            StructField("name", StringType(), True),
+            StructField("pop", IntegerType(), True),
+            StructField("geom_0", STRUCT, True),
+        ]
+    )
+    spark.createDataFrame(rows, schema).repartitionByRange(2, "pop").write.format(
+        "geojsonl_gbx"
+    ).mode("overwrite").save(out)
+    assert os.path.exists(os.path.join(out, "_SUCCESS"))
+    assert len([f for f in os.listdir(out) if f.endswith(".geojsonl")]) == 2
+
+
+def test_mixed_srids_across_gpkg_partitions_leave_no_scratch(spark, tmp_path):
+    out = str(tmp_path / "d" / "o.gpkg")
+    with pytest.raises(Exception, match=r"more than one SRID"):
+        _two_srids_in_two_partitions(spark).write.format("gpkg_gbx").mode(
+            "overwrite"
+        ).save(out)
+    d = tmp_path / "d"
+    assert not (d / "o.gpkg").exists()
+    assert not (d / ".gbx_scratch").exists() or not list((d / ".gbx_scratch").iterdir())
 
 
 def test_mixed_srids_in_one_geojsonl_partition_are_refused(spark, tmp_path):

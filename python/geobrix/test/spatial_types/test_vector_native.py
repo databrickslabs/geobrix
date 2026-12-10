@@ -38,7 +38,7 @@ POINTS = [
 
 def _flip(session, mode):
     """``session`` in ``mode``, its data sources registered again (what ``manager.register`` does when the mode changes)."""
-    if _api.geometry_mode(session) != mode or not _api.sources_registered(session):
+    if _api.geometry_mode(session) != mode or not _api.mode_sources(session):
         _api.set_geometry_mode(session, mode)
         manager.register_sources(session)
     return session
@@ -554,6 +554,29 @@ def test_fix_srid_takes_a_column_name_with_a_dot_and_a_backtick(spark):
         F.expr(f"st_setsrid(st_geomfromwkb(X'{w}'), s)").alias("a.b`c")
     )
     assert helpers.fix_srid(df, "a.b`c").schema["a.b`c"].dataType.srid == 4326
+
+
+@pytest.mark.parametrize("srids, ok", [([4326, 4326], True), ([4326, 3857], False)])
+def test_fix_srid_reads_the_srid_in_one_job_even_when_it_refuses(spark, srids, ok):
+    # one pass over the frame: a single job, and the SRIDs a refusal names come out of the same aggregate
+    sc = spark.sparkContext
+    df = _srid_any(spark, srids)
+    group = f"fixsrid-{ok}"
+    aqe = spark.conf.get("spark.sql.adaptive.enabled")
+    spark.conf.set(
+        "spark.sql.adaptive.enabled", "false"
+    )  # adaptive execution runs each shuffle stage as its own job
+    sc.setJobGroup(group, "fix_srid one pass")
+    try:
+        if ok:
+            helpers.fix_srid(df, "g")
+        else:
+            with pytest.raises(ValueError, match=r"more than one SRID \(3857, 4326\)"):
+                helpers.fix_srid(df, "g")
+        assert len(sc.statusTracker().getJobIdsForGroup(group)) == 1
+    finally:
+        sc.setLocalProperty("spark.jobGroup.id", None)
+        spark.conf.set("spark.sql.adaptive.enabled", aqe)
 
 
 def test_fix_srid_runs_one_aggregate_and_names_no_forbidden_api():

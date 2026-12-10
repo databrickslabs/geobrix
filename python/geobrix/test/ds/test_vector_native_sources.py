@@ -77,7 +77,7 @@ def test_the_carrying_class_still_carries_the_read_cap_and_the_switch():
 def test_a_mode_change_registers_the_vector_sources_again(spark, monkeypatch):
     s = _Recording(spark)
     manager.register_sources(s)
-    assert _api.sources_registered(s)
+    assert _api.mode_sources(s) == VECTOR
     seen = []
     real = manager.register_sources
     monkeypatch.setattr(
@@ -95,6 +95,18 @@ def test_a_mode_change_registers_the_vector_sources_again(spark, monkeypatch):
     assert not seen
     manager.register(s, only=["gbx_st_crs"], geometry="wkb")
     assert s.registered["gpkg_gbx"]._gbx_session_geometry == "wkb"
+
+
+def test_a_mode_change_registers_again_only_the_vector_sources_the_session_registered(
+    spark,
+):
+    s = _Recording(spark)
+    manager.register_sources(s, only=["gpkg", "raster"])
+    assert _api.mode_sources(s) == {"gpkg_gbx"}
+    s.registered.clear()
+    manager.register(s, only=["gbx_st_crs"], geometry="native")
+    assert set(s.registered) == {"gpkg_gbx"}
+    assert s.registered["gpkg_gbx"]._gbx_session_geometry == "native"
 
 
 def test_a_session_that_never_registered_sources_gets_none_from_a_mode_change(
@@ -180,3 +192,75 @@ def test_the_schema_of_a_wkb_read_is_what_it_was():
         "geom_srid",
         "geom_srid_proj",
     ]
+
+
+# ---- _native_srid_of: only "no integer SRID" gets that message ------------------------------------------------------
+
+
+def test_a_crs_that_cannot_be_resolved_keeps_its_own_text_and_cause(monkeypatch):
+    from databricks.labs.gbx.core import crs as core_crs
+
+    def broken(_src):
+        raise RuntimeError("PROJ database not found")
+
+    monkeypatch.setattr(core_crs, "resolve_crs", broken)
+    with pytest.raises(ValueError) as e:
+        V._native_srid_of("EPSG:4326")
+    msg = str(e.value)
+    assert "could not be resolved" in msg and "PROJ database not found" in msg
+    assert "no integer SRID" not in msg
+    assert isinstance(e.value.__cause__, RuntimeError)
+
+
+def test_a_crs_with_no_authority_code_is_the_no_integer_srid_case():
+    with pytest.raises(ValueError, match=r"no integer SRID.*Fix: read with") as e:
+        V._native_srid_of("+proj=laea +lat_0=52 +lon_0=10 +ellps=GRS80 +units=m")
+    assert e.value.__cause__ is None
+
+
+# ---- the reader's NaN-Z test is the row reader, not a shapely parse -------------------------------------------------
+
+
+def _wkbs(*wkts):
+    import pyarrow as pa
+    import shapely
+
+    return pa.array(
+        [shapely.to_wkb(shapely.from_wkt(w), flavor="iso") for w in wkts], pa.binary()
+    )
+
+
+def test_the_reader_column_tests_nan_z_without_a_shapely_parse(monkeypatch):
+    import shapely
+
+    from databricks.labs.gbx import _native_out
+
+    calls = []
+    real = shapely.from_wkb
+    monkeypatch.setattr(
+        shapely, "from_wkb", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+    ok = _wkbs("POINT Z (1 2 3)", "LINESTRING Z (0 0 1, 1 1 2)", "POINT (1 2)")
+    col = _native_out.reader_column(ok, 4326)
+    assert len(col) == 3 and not calls
+    bad = _wkbs("POINT Z (1 2 3)", "LINESTRING Z (0 0 1, 1 1 NaN)")
+    with pytest.raises(
+        _native_out.NativeOutputError,
+        match=r"NaN.*Fix: read with \.option\(\"geometry\", \"wkb\"\)",
+    ):
+        _native_out.reader_column(bad, 4326)
+    assert not calls
+
+
+def test_the_row_reader_agrees_with_the_batch_test():
+    from databricks.labs.gbx import _native_out
+
+    for wkts, want in (
+        (("POINT (1 2)", "POLYGON ((0 0, 1 0, 1 1, 0 0))"), False),
+        (("POLYGON Z ((0 0 1, 1 0 1, 1 1 1, 0 0 1))",), False),
+        (("POLYGON Z ((0 0 1, 1 0 NaN, 1 1 1, 0 0 1))",), True),
+        (("MULTIPOINT Z ((15 51 5), (16 52 NaN))",), True),
+        (("POINT (1 2)", "LINESTRING Z (0 0 1, 1 1 NaN)"), True),
+    ):
+        arr = _wkbs(*wkts)
+        assert _native_out._row_nan_z(arr) is want is _native_out.has_nan_z(arr)

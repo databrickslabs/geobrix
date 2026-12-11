@@ -197,6 +197,11 @@ FAMILY_PREFERENCE: Dict[str, Tuple[str, ...]] = {
     "raster-file-op": ("L3",),
     "general": ("L3",),
 }
+# The order a `geometry="native"` session takes for a function, where it differs from the function's PREFERENCE row. A name is listed
+# only after the NK A/B measured the level at least 1.2x faster than the Python level at 4x or 16x rows in a native session, and only
+# if the level meets the default-input contract (`native_default_gap`): it takes every input the Python level takes. A wkb session
+# never reads this table.
+NATIVE_PREFERENCE: Dict[str, Tuple[str, ...]] = {}
 L3_ORDER: Tuple[str, ...] = ("d", "c1", "c0")
 # The user-facing name of each level, as the fallback lines print it ("geobrix: JVM level unavailable: ...").
 NAMES = {
@@ -420,10 +425,12 @@ def available(fn, level: str, caps: Capabilities) -> Optional[str]:
     return f"{level} is not a session level"
 
 
-def order(fn) -> Tuple[str, ...]:
-    """The levels to try for ``fn``, best first: its PREFERENCE row, else its family's, else every level it has,
-    highest first. A level the row does not have is skipped by ``select``; a family order that names none of the
-    row's levels falls through to L3 there (every row has L3)."""
+def order(fn, geometry: str = "wkb") -> Tuple[str, ...]:
+    """The levels to try for ``fn``, best first: in a native session its NATIVE_PREFERENCE row, else its PREFERENCE row, else its
+    family's, else every level it has, highest first. A level the row does not have is skipped by ``select``; a family order that
+    names none of the row's levels falls through to L3 there (every row has L3)."""
+    if geometry == "native" and fn.sql_name in NATIVE_PREFERENCE:
+        return NATIVE_PREFERENCE[fn.sql_name]
     return (
         PREFERENCE.get(fn.sql_name)
         or FAMILY_PREFERENCE.get(fn.family)
@@ -535,6 +542,30 @@ def native_jvm_skip(fn) -> Optional[str]:
     return None
 
 
+NATIVE_DEFAULT_CONTRACT_REASON = (
+    "a native default takes every geometry form the Python level takes (WKB, EWKB, WKT, EWKT and a native value), and this "
+    "level takes a GEOMETRY alone; it runs when you ask for it (" + FORCE_CALL + ")"
+)
+
+
+def native_default_gap(fn, level: str) -> Optional[str]:
+    """Why ``level`` cannot be the default of ``fn`` in a native session, or None. The default-input contract: a function that takes a
+    geometry (or a chip, a struct with a geometry field) takes it in every form at its Python level, and the SQL kernel (L0) and the
+    JVM form (L1) take a GEOMETRY alone. They can be a default only for a function with no geometry input."""
+    if level in ("L0", "L1") and (fn.takes_geometry or _takes_geometry_fields(fn)):
+        return NATIVE_DEFAULT_CONTRACT_REASON
+    return None
+
+
+def native_default(fn, level: str, geometry: str) -> bool:
+    """True when a native session takes ``level`` for ``fn`` because `NATIVE_PREFERENCE` lists it and the contract allows it."""
+    return (
+        geometry == "native"
+        and level in NATIVE_PREFERENCE.get(fn.sql_name, ())
+        and native_default_gap(fn, level) is None
+    )
+
+
 def select(
     fn,
     caps: Capabilities,
@@ -557,7 +588,7 @@ def select(
                 )
             return Choice("L3", ENGINE, ())
         return Choice(override[0], override[1], ())
-    order_ = order(fn)
+    order_ = order(fn, geometry)
     if prefer in fn.levels:
         order_ = (prefer,) + tuple(lv for lv in order_ if lv != prefer)
     if not any(lv in fn.levels for lv in order_):
@@ -572,7 +603,9 @@ def select(
             continue
         why = available(fn, level, caps)
         if why is None and level == "L1" and geometry == "native":
-            why = native_jvm_skip(fn)
+            why = native_jvm_form_gap(fn) or (
+                None if native_default(fn, level, geometry) else native_jvm_skip(fn)
+            )
         if why is None and level == "L0":
             why = l0_mode_skip(fn, geometry)
         if why is None:

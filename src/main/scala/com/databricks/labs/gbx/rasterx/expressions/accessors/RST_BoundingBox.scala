@@ -1,7 +1,7 @@
 package com.databricks.labs.gbx.rasterx.expressions.accessors
 
 import com.databricks.labs.gbx.expressions.{ExpressionConfig, ExpressionConfigExpr, InvokedExpression, WithExpressionInfo}
-import com.databricks.labs.gbx.operations.{SpatialRefOps => AuthorityRefOps}
+import com.databricks.labs.gbx.operations.{NativeOutputException, SpatialRefOps => AuthorityRefOps}
 import com.databricks.labs.gbx.rasterx.gdal.RasterDriver
 import com.databricks.labs.gbx.rasterx.operations.BoundingBox
 import com.databricks.labs.gbx.rasterx.util.{RST_ErrorHandler, RST_ExpressionUtil, RasterSerializationUtil}
@@ -17,7 +17,7 @@ import org.locationtech.jts.geom.Geometry
 /** The expression for extracting the bounding box of a raster.
   *
   * `ewkb` is the form a `geometry="native"` session installs (see [[RST_BoundingBoxEwkb]]): the box comes back as EWKB
-  * with the raster's SRID (its CRS's numeric authority code, none when the CRS has none), which the session wraps with
+  * with the raster's SRID (its CRS's numeric authority code; a raster with no CRS gives 0, and a CRS with no code is refused), which the session wraps with
   * `st_geomfromewkb`. Without it the bytes are plain WKB, as they have always been. The flag is part of the expression, so
   * two sessions on one cluster each run the form they installed. */
 case class RST_BoundingBox(
@@ -53,7 +53,7 @@ object RST_BoundingBox extends WithExpressionInfo {
                 val ds = RasterSerializationUtil.rowToDS(row, dt, gated = false)
                 try {
                     // the SRID comes from the dataset opened above, never from a second open of the tile
-                    if (ewkb) ewkbOf(execute(ds), authoritySrid(ds)) else JTS.toWKB(execute(ds))
+                    if (ewkb) ewkbOf(execute(ds), nativeSrid(ds)) else JTS.toWKB(execute(ds))
                 } finally {
                     RasterDriver.releaseDataset(ds)
                 }
@@ -87,6 +87,15 @@ object RST_BoundingBox extends WithExpressionInfo {
     def authoritySrid(ds: Dataset): Int = {
         val sr = ds.GetSpatialRef
         if (sr == null) 0 else AuthorityRefOps.authoritySridOf(sr).getOrElse(0)
+    }
+
+    /** The SRID the native form stamps: [[authoritySrid]] for a raster with a CRS that has a code, 0 for a raster with no CRS, and a
+      * refusal (the Python level's text, a Fix to register with `geometry="wkb"`) for a CRS with no integer authority code: a native
+      * GEOMETRY cannot carry it, and GeoBrix does not drop a CRS to make a call pass. */
+    def nativeSrid(ds: Dataset): Int = {
+        val sr = ds.GetSpatialRef
+        if (sr == null) 0
+        else AuthorityRefOps.authoritySridOf(sr).getOrElse(throw NativeOutputException.noSrid(name))
     }
 
     /** `bbox` as EWKB carrying `srid`; plain WKB when `srid` is not positive, as the Python level writes it. */

@@ -32,7 +32,7 @@ FIX_TEXTS = {
     "mode": 'Fix: pass geometry="wkb" or geometry="native".',
     "uc": "Fix: drop geometry=, or register the session with target='session'.",
     "no_types": 'Fix: register with geometry="wkb", or run on a runtime that has it.',
-    "no_arrow_udf": 'Fix: register with geometry="wkb", or run on Spark 4.1 or later or a Databricks runtime.',
+    "no_arrow_udf": 'Fix: register with geometry="wkb", or run on PySpark 4.2 or later or a Databricks runtime.',
     "no_srid": 'Fix: register with geometry="wkb" to keep a CRS without an SRID.',
     "nan_z": (
         "Fix: give every vertex a Z, drop Z first with st_force2d, "

@@ -1,7 +1,7 @@
 package com.databricks.labs.gbx.rasterx.util
 
 import com.databricks.labs.gbx.expressions.ExpressionConfig
-import com.databricks.labs.gbx.operations.ProjDatabaseException
+import com.databricks.labs.gbx.operations.{NativeOutputException, ProjDatabaseException}
 import com.databricks.labs.gbx.rasterx.gdal.GDALManager
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.InternalRow
@@ -73,6 +73,9 @@ object RST_ErrorHandler extends Logging {
                 throw e
             case e: ProjDatabaseException =>
                 // PROJ's database is unreadable on this thread: the answer would be wrong, not NULL data.
+                throw e
+            case e: NativeOutputException =>
+                // A native session's refusal (a CRS with no integer SRID): a Fix for the user, as the Python level gives it.
                 throw e
             case NonFatal(t) =>
                 val exprConf = ExpressionConfig.fromB64(conf.toString)

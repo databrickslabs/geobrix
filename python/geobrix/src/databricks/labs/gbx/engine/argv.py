@@ -102,6 +102,8 @@ class RasterProps:
     # CRS has none). A features result carries it so that a native session can stamp it on the geometry without opening the
     # raster again. Not part of the template cache key.
     srid: int = field(default=0, compare=False)
+    # True when the CRS exists and has no integer SRID (``srid`` is 0 then, as for no CRS): a native session refuses a features result
+    crs_without_code: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)

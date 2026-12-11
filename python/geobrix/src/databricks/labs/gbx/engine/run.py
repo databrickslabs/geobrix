@@ -107,6 +107,8 @@ class Result:
     # the SRID of the first input (its header's EPSG or ESRI code; 0 when none): a native session stamps it on the geometry
     # of a features output, from the dataset this call already opened
     srid: int = 0
+    # the first input has a CRS with no integer SRID: a native session refuses a features result for it (``srid`` is 0 as for no CRS)
+    crs_without_code: bool = False
 
 
 @functools.lru_cache(maxsize=1)
@@ -274,6 +276,11 @@ def _srid_of(ds) -> int:
     return 0
 
 
+def _crs_without_code(ds) -> bool:
+    """True when the dataset has a CRS and it has no integer SRID (a custom projection): a native session refuses it."""
+    return ds.GetSpatialRef() is not None and _srid_of(ds) == 0
+
+
 def _props(
     gdal,
     sql_name: str,
@@ -315,6 +322,7 @@ def _props(
             mask=own or not declared,  # _carries_mask
             fill_mask=own or _alpha_index(gdal, ds) is not None,
             srid=_srid_of(ds),
+            crs_without_code=_crs_without_code(ds),
         )
     finally:
         ds = None
@@ -2022,7 +2030,14 @@ def run(
                 _execute(gdal, block.alg, tokens, shown, refused)
                 stream = FeatureStream(gdal, out, scratch, block.out_fields)
                 scratch = None  # the stream removes it
-                return Result(None, None, command, features=stream, srid=props[0].srid)
+                return Result(
+                    None,
+                    None,
+                    command,
+                    features=stream,
+                    srid=props[0].srid,
+                    crs_without_code=props[0].crs_without_code,
+                )
             if block.out_kind == "features":
                 feats = _execute(
                     gdal,
@@ -2037,7 +2052,14 @@ def run(
                         argv_mod.level_snapper(fn, values),
                     ),
                 )
-                return Result(None, None, command, features=feats, srid=props[0].srid)
+                return Result(
+                    None,
+                    None,
+                    command,
+                    features=feats,
+                    srid=props[0].srid,
+                    crs_without_code=props[0].crs_without_code,
+                )
             alpha = (
                 _alpha_of(gdal, names[0]) if block.alg == "raster fill-nodata" else None
             )

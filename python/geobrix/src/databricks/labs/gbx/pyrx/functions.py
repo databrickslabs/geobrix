@@ -37,7 +37,7 @@ from pyspark.sql.types import (
     StructType,
 )
 
-from databricks.labs.gbx import _gdal_policy
+from databricks.labs.gbx import _gdal_policy, _native_out
 from databricks.labs.gbx._gdal_policy import (
     DriverPolicyError,
     carrying_call,
@@ -302,6 +302,8 @@ def _header_accessor_udf(core_fn, return_type):
             _env.configure_gdal_env(extra_proj_dirs=_grid_dirs)
             with ot.open_header(tile) as ds:
                 return core_fn(ds)
+        except _native_out.NativeOutputError:
+            raise  # a native session's refusal (a CRS with no integer SRID) is a Fix for the user, never NULL
         except Exception:  # noqa: BLE001
             return None
 
@@ -355,6 +357,8 @@ def _header_accessor_udf_file(core_fn, return_type):
             _env.configure_gdal_env(extra_proj_dirs=_grid_dirs)
             with ot.open_header(tile, file_ref=file_ref) as ds:
                 return core_fn(ds)
+        except _native_out.NativeOutputError:
+            raise  # a native session's refusal (a CRS with no integer SRID) is a Fix for the user, never NULL
         except Exception:  # noqa: BLE001
             return None
 

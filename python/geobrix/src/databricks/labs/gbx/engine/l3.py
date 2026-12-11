@@ -107,6 +107,22 @@ def _log_once(sql_name: str, reason: str) -> None:
     )
 
 
+def _stamp_srid(fn, res) -> int:
+    """The SRID a native session stamps on the geometry of ``res``'s features: the input's integer code, 0 in a ``wkb`` session and
+    for an input with no CRS. A CRS with no integer code is refused with a Fix to register with ``geometry="wkb"``.
+    """
+    if res is None or not _native_out.stamping():
+        return 0
+    if res.crs_without_code:
+        close = getattr(
+            res.features, "close", None
+        )  # the feature stream holds a scratch file the caller removes
+        if close is not None:
+            close()
+        raise _native_out.NativeOutputError(_native_out.no_srid_text(fn.sql_name))
+    return res.srid
+
+
 def _stamped(rows, srid: int):
     """The feature tuples ``rows`` with their geometry (the first value) as EWKB with ``srid``: what a native session gets
     (``_native_out.stamping``); in ``wkb`` mode a feature's geometry is plain WKB, as it was.
@@ -645,11 +661,7 @@ def c0(
             res = run.run(fn, rasters, values, _section(section_ref), src_sizes=sizes)
             if raster_out:
                 return _tile(res, cellid)
-            return _value(
-                fn,
-                res,
-                res.srid if res is not None and _native_out.stamping() else 0,
-            )
+            return _value(fn, res, _stamp_srid(fn, res))
 
     return _session_udf(fn, _c0, return_type(fn))
 
@@ -715,7 +727,7 @@ def udtf(
                 _log_once(fn.sql_name, res.error)
                 return
             stream = res.features
-            srid = res.srid if _native_out.stamping() else 0
+            srid = _stamp_srid(fn, res)
             try:
                 yield from (_stamped(stream, srid) if srid else stream)
             except run.DataError as exc:

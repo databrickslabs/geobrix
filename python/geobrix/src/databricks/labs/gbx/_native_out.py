@@ -382,11 +382,33 @@ def _arg_srids(cols, plan: Plan, n: int):
     return _column_srids(cols[plan.arg_pos])
 
 
-def refusal(plan: Plan) -> NativeOutputError:
-    return NativeOutputError(
-        f"{plan.sql_name}: the result has a CRS with no integer SRID, which a native GEOMETRY cannot carry. "
+def no_srid_text(sql_name: str) -> str:
+    """The refusal text for a result whose CRS has no integer SRID. The JVM level raises the same words
+    (``NativeOutputException.noSrid``), so a native session says the same at either level.
+    """
+    return (
+        f"{sql_name}: the result has a CRS with no integer SRID, which a native GEOMETRY cannot carry. "
         + NO_SRID_FIX
     )
+
+
+def refusal(plan: Plan) -> NativeOutputError:
+    return NativeOutputError(no_srid_text(plan.sql_name))
+
+
+def raster_stamp_srid(crs, sql_name: str) -> Optional[int]:
+    """The SRID a native-mode raster kernel stamps on a geometry in the raster's CRS: its integer authority code. None for a raster
+    with no CRS at all (the geometry keeps SRID 0). A CRS with no integer code is refused with a Fix to register with
+    ``geometry="wkb"``: a native GEOMETRY cannot carry it, and GeoBrix does not drop a CRS to make a call pass.
+    """
+    if crs is None or not crs:
+        return None
+    from databricks.labs.gbx.core.crs import authority_srid_of
+
+    srid = authority_srid_of(crs)
+    if srid is None:
+        raise NativeOutputError(no_srid_text(sql_name))
+    return srid
 
 
 def nan_z_refusal(plan: Plan) -> NativeOutputError:
@@ -648,7 +670,7 @@ def adapt_array(arr, dtype, plan: Plan, cols=()):
 # --------------------------------------------------------------------------------------------- Geometry objects
 
 
-# RUST-REVISIT: a table function builds one `Geometry` per output row here (gbx_rst_polygonize: native 1.31x-1.36x the wkb time, 8b P1).
+# RUST-REVISIT: a table function builds one `Geometry` per output row here (gbx_rst_polygonize: native 1.31x-1.36x the wkb time, Performance page, native boundary).
 # A table function has no Arrow form for a geometry column yet: batch first where one appears, then measure again; see the
 # rust-revisit register, section 7 ("generator row path").
 def geometry_object(ewkb, plan: Plan, arg_srid: int = 0):
@@ -747,12 +769,6 @@ def _pandas_result(out, dtype):
     return _output_converter(dtype)(list(out))
 
 
-def _warn_quiet():
-    import warnings
-
-    return warnings.catch_warnings()
-
-
 def _call_arrow_udf(batch, new_type, agg: bool):
     import warnings
 
@@ -779,7 +795,7 @@ def adapt_udf(f, plan: Plan, return_type=None):
     if not _transport.has_arrow_udf():
         raise NativeOutputError(
             f"{plan.sql_name}: geometry='native' returns its geometry from an Arrow UDF, which this PySpark lacks. "
-            'Fix: register with geometry="wkb", or run on Spark 4.1 or later or a Databricks runtime.'
+            'Fix: register with geometry="wkb", or run on PySpark 4.2 or later or a Databricks runtime.'
         )
     ev = _eval_types()
     func = getattr(f, "func", f)

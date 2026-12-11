@@ -94,11 +94,28 @@ class RST_BoundingBoxEwkbTest extends PlanTest with SilentSparkSession {
         assert(JTS.fromWKB(ewkb).equalsTopo(JTS.fromWKB(wkb)))
     }
 
-    test("a CRS with no authority code gives plain WKB (SRID 0), byte for byte the wkb form") {
-        val (wkb, ewkb) = boxes(tileBytes(Some(sr(UserDefined)), 500000.0, 5500000.0, 100.0))
-        sridOf(ewkb) shouldBe 0
-        (ewkb(4) & 0x20) shouldBe 0
-        assert(JTS.fromWKB(ewkb).equalsTopo(JTS.fromWKB(wkb)))
+    // the Python level's refusal (`_native_out.refusal`), word for word
+    private val NoSridText =
+        "gbx_rst_boundingbox: the result has a CRS with no integer SRID, which a native GEOMETRY cannot carry. " +
+            "Fix: register with geometry=\"wkb\" to keep a CRS without an SRID."
+
+    private def messages(t: Throwable): Seq[String] =
+        Iterator.iterate(t)(_.getCause).takeWhile(_ != null).map(e => String.valueOf(e.getMessage)).toSeq
+
+    test("a CRS with no authority code is refused by the native form with the Python level's text, and the wkb form is unchanged") {
+        val bytes = tileBytes(Some(sr(UserDefined)), 500000.0, 5500000.0, 100.0)
+        val sc = spark
+        import sc.implicits._
+        TestL1.installAll(spark)
+        L1Installer.install(spark, Private, EwkbFqn) shouldBe "ok"
+        val df = Seq(bytes).toDF("content").withColumn("raster", expr("gbx_rst_fromcontent(content, 'GTiff')"))
+        // the wkb form: plain WKB, no SRID, as it always was
+        val wkb = df.select(expr("gbx_rst_boundingbox(raster)")).collect().head.getAs[Array[Byte]](0)
+        sridOf(wkb) shouldBe 0
+        (wkb(4) & 0x20) shouldBe 0
+        // the native form: the refusal, not SRID 0 and not NULL
+        val err = intercept[Exception](df.select(expr(s"$Private(raster)")).collect())
+        assert(messages(err).contains(NoSridText), messages(err))
     }
 
     test("a raster with no CRS: both forms give the box in its own coordinates with no SRID, as the Python level does") {

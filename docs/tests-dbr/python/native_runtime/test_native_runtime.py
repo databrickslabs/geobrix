@@ -196,7 +196,7 @@ def test_transformcrs_is_null_outside_the_target_area_of_use_where_the_built_in_
 
 
 def test_whether_a_native_geometry_accepts_nan_z_is_recorded(native, rec):
-    """The answer for the controller: does ``GEOMETRY`` hold a vertex whose Z is NaN? GeoBrix refuses it today. The value is
+    """Does ``GEOMETRY`` hold a vertex whose Z is NaN? GeoBrix refuses it today. The value is
     ISO WKB (type 1002, LINESTRING Z), the form a native value has; the page's EWKB hex is GeoBrix's own input to ``setcrs``."""
     import struct
 
@@ -562,7 +562,7 @@ def test_the_19_17_delta_write_error_on_the_native_path_is_rechecked(native, scr
 
 def test_delta_file_skipping_on_a_geometry_n_column_returns_the_right_rows(native, scratch, rec):
     """A correctness smoke only: an ``st_intersects`` filter over a multi-file Delta table with a GEOMETRY(n) column gives the
-    rows the same filter gives on the WKB column (the measured pruning is the 8b task)."""
+    rows the same filter gives on the WKB column (the measured pruning is on the Performance page, Native spatial types)."""
     from databricks.labs.gbx.vectorx.helpers import fix_srid
 
     n = 4000

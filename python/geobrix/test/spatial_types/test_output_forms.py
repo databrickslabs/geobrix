@@ -130,17 +130,18 @@ def _same_geometry(native_value, wkb_value):
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def test_the_geometry_results_of_the_manifest_are_the_36_and_the_5_formats():
+def test_the_geometry_results_of_the_manifest_are_the_35_and_the_6_formats():
     rules = {f.sql_name: f for f in MAN.functions.values() if f.geometry_srid}
     assert len(rules) == 41
     native = {n for n, f in rules.items() if f.returns_geometry}
-    assert len(native) == 36
+    assert len(native) == 35
     assert {n for n in rules if n not in native} == {
         "gbx_bng_aswkb",
         "gbx_bng_aswkt",
         "gbx_custom_cellaswkb",
         "gbx_custom_cellaswkt",
         "gbx_quadbin_aswkb",
+        "gbx_st_legacyaswkb",
     }
     for name in native:
         plan = _native_out.plan_for(rules[name])
@@ -319,20 +320,16 @@ def test_rst_clip_takes_a_native_value_in_a_wkb_session(native_spark, tmp_path):
     assert sizes[0] == sizes[1] and sizes[0] > 0
 
 
-def test_the_legacy_struct_gives_its_srid_to_the_geometry(nat, wkb):
+def test_the_legacy_decode_is_binary_wkb_in_both_modes_like_every_aswkb(nat, wkb):
     legacy = (
         "named_struct('typeId', 1, 'srid', {srid}, 'boundaries', array(array(array(1.0, 2.0))), "
         "'holes', CAST(array() AS array<array<array<array<double>>>>))"
     )
-    got = _one(nat, f"SELECT gbx_st_legacyaswkb({legacy.format(srid=27700)})")
-    geom, srid = _geometry(got)
-    assert srid == 27700 and (geom.x, geom.y) == (1.0, 2.0)
-    assert (
-        _geometry(_one(nat, f"SELECT gbx_st_legacyaswkb({legacy.format(srid=0)})"))[1]
-        == 0
-    )
-    # wkb mode keeps dropping it: plain WKB
-    blob = _one(wkb, f"SELECT gbx_st_legacyaswkb({legacy.format(srid=27700)})")
+    # the name states its format: BINARY WKB in a native session too, the same bytes as a wkb session gives
+    q = f"SELECT gbx_st_legacyaswkb({legacy.format(srid=27700)})"
+    assert _type(nat, q) == "binary" and _type(wkb, q) == "binary"
+    blob = _one(nat, q)
+    assert bytes(blob) == bytes(_one(wkb, q))
     assert _plain(blob)[1] == 0 and bytes(blob) == shapely.to_wkb(
         shapely.Point(1.0, 2.0)
     )
@@ -688,7 +685,7 @@ def test_engine_features_are_stamped_with_the_raster_srid_only_when_asked():
 
 
 def test_the_native_struct_has_non_null_fields_and_the_metadata_every_runtime_takes():
-    """The Task 1 ruling: non-null ``srid``/``wkb`` and ``{"geometry": "true", "srid": "-1"}`` on ``wkb``, NULL rows NULL."""
+    """The struct contract: non-null ``srid``/``wkb`` and ``{"geometry": "true", "srid": "-1"}`` on ``wkb``, NULL rows NULL."""
     plan = _native_out.Plan("x", "input")
     arr = pa.array(
         [_ewkb(shapely.Point(1, 2), 4326), None, shapely.to_wkb(shapely.Point(3, 4))],
@@ -1061,25 +1058,110 @@ def test_an_arg_rule_over_an_array_argument_takes_the_first_member_that_has_an_s
     ]
 
 
-def test_a_raster_whose_crs_has_no_epsg_or_esri_code_gives_srid_0_not_a_refusal(
-    nat, wkb, tmp_path
-):
-    """The Python level (the one a native session uses for a raster) leaves the SRID at 0 when the CRS has no integer
-    code: the `input` rule does not refuse, as `target` does."""
+def _custom_crs_raster(path):
     import rasterio
     from rasterio.transform import from_origin
 
-    path = str(tmp_path / "tmerc.tif")
     with rasterio.open(
         path, "w", driver="GTiff", height=4, width=4, count=1, dtype="float32",
         crs="+proj=tmerc +lat_0=0 +lon_0=3 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m",
         transform=from_origin(1000, 2000, 10, 10),
     ) as dst:  # fmt: skip
+        dst.write(np.arange(16, dtype="float32").reshape(1, 4, 4))
+    return path
+
+
+@pytest.mark.parametrize(
+    "name,call",
+    [
+        ("gbx_rst_boundingbox", "gbx_rst_boundingbox(gbx_rst_fromfile('{p}'))"),
+        (
+            "gbx_rst_isoband",
+            "gbx_rst_isoband(gbx_rst_fromfile('{p}'), array(2D, 8D, 14D))",
+        ),
+    ],
+)
+def test_a_raster_whose_crs_has_no_epsg_or_esri_code_is_refused_in_native_mode_and_kept_in_wkb_mode(
+    nat, wkb, tmp_path, name, call
+):
+    """A native GEOMETRY cannot carry a CRS with no integer SRID, and GeoBrix does not drop one to make a call pass: the
+    result is refused with the same Fix the readers and `gbx_st_transformcrs` give. A raster with no CRS at all keeps SRID 0
+    (no refusal); wkb mode is as it was."""
+    path = _custom_crs_raster(str(tmp_path / "tmerc.tif"))
+    q = f"SELECT {call.format(p=path)}"
+    with pytest.raises(Exception) as err:
+        _one(nat, q)
+    assert _native_out.no_srid_text(name) in str(err.value)
+    assert 'Fix: register with geometry="wkb" to keep a CRS without an SRID.' in str(
+        err.value
+    )
+    got = _one(wkb, q)  # wkb mode: plain WKB, as it was
+    assert got is not None
+
+
+def test_a_raster_with_no_crs_keeps_srid_0_in_native_mode(nat, tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    path = str(tmp_path / "nocrs.tif")
+    with rasterio.open(
+        path, "w", driver="GTiff", height=4, width=4, count=1, dtype="float32",
+        transform=from_origin(1000, 2000, 10, 10),
+    ) as dst:  # fmt: skip
         dst.write(np.zeros((1, 4, 4), dtype="float32"))
-    q = f"SELECT gbx_rst_boundingbox(gbx_rst_fromfile('{path}'))"
-    geom, srid = _geometry(_one(nat, q))
+    geom, srid = _geometry(
+        _one(nat, f"SELECT gbx_rst_boundingbox(gbx_rst_fromfile('{path}'))")
+    )
     assert srid == 0 and geom.bounds == (1000.0, 1960.0, 1040.0, 2000.0)
-    assert bytes(_one(wkb, q)) == shapely.to_wkb(geom)  # wkb mode: plain WKB, as it was
+
+
+def test_the_engine_rows_refuse_a_crs_with_no_integer_code_only_in_a_native_session():
+    """`gbx_rst_contour` and `gbx_rst_polygonize` run on the GDAL spec engine, whose result carries the input's SRID and whether its
+    CRS has no integer code (the header it already opened). The stamping step refuses that in native mode, closes the feature
+    stream it holds, and leaves wkb mode and an input with no CRS alone."""
+    from databricks.labs.gbx.engine import l3 as engine_l3
+    from databricks.labs.gbx.engine import run as engine_run
+
+    closed = []
+
+    class Stream:
+        def close(self):
+            closed.append(True)
+
+    def res(srid, uncoded):
+        return engine_run.Result(
+            None, None, None, features=Stream(), srid=srid, crs_without_code=uncoded
+        )
+
+    for name in ("gbx_rst_contour", "gbx_rst_polygonize"):
+        fn = MAN.functions[name]
+        with _native_out.stamp():
+            assert engine_l3._stamp_srid(fn, res(27700, False)) == 27700
+            assert engine_l3._stamp_srid(fn, res(0, False)) == 0  # no CRS at all
+            with pytest.raises(_native_out.NativeOutputError) as err:
+                engine_l3._stamp_srid(fn, res(0, True))
+        assert str(err.value) == _native_out.no_srid_text(name)
+        assert (
+            engine_l3._stamp_srid(fn, res(0, True)) == 0
+        )  # wkb mode: no stamping, no refusal
+    assert closed == [True, True]  # only the refused ones closed their stream
+
+
+def test_the_raster_stamp_srid_is_the_integer_code_none_for_no_crs_and_a_refusal_for_the_rest():
+    import rasterio.crs
+
+    assert _native_out.raster_stamp_srid(None, "gbx_rst_x") is None
+    assert (
+        _native_out.raster_stamp_srid(rasterio.crs.CRS.from_epsg(32633), "x") == 32633
+    )
+    custom = rasterio.crs.CRS.from_string(
+        "+proj=tmerc +lat_0=1 +lon_0=3 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m"
+    )
+    with pytest.raises(
+        _native_out.NativeOutputError,
+        match="no integer SRID.*Fix: register with geometry",
+    ):
+        _native_out.raster_stamp_srid(custom, "gbx_rst_x")
 
 
 def test_a_connect_client_return_type_kept_as_a_ddl_string_is_parsed():

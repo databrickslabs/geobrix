@@ -91,8 +91,10 @@ def boundingbox(ds) -> bytes:
     geom = box(left, bottom, right, top)
     if (
         _native_out.stamping()
-    ):  # a native session: EWKB with the raster's SRID (none when its CRS has no integer code)
-        return write_ewkb(geom, srid(ds))
+    ):  # a native session: EWKB with the raster's SRID (a CRS with no integer code is refused with a Fix)
+        return write_ewkb(
+            geom, _native_out.raster_stamp_srid(ds.crs, "gbx_rst_boundingbox")
+        )
     return write_ewkb(geom, include_srid=False)
 
 

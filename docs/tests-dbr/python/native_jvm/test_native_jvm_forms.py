@@ -399,6 +399,61 @@ def test_legacyaswkb_keeps_z_as_the_python_level_does(spark, cls):
     assert bytes(jvm) == bytes(py)
 
 
+# ------------------------------------------------------------------------------------------------------ chips at the default level
+
+BOX_A = shapely.box(530000.0, 180000.0, 532500.0, 181500.0)
+BOX_B = shapely.box(531000.0, 180500.0, 533500.0, 182000.0)
+
+
+def _chip_pairs(spark):
+    """A table of the chips two overlapping polygons share, as `gbx_bng_tessellate` makes them in a native session: a struct whose `chip`
+    is a GEOMETRY."""
+    a, b = _geom(BOX_A), _geom(BOX_B)
+    manager.register(spark, only=["gbx_bng_tessellate"], geometry="native", _levels={"gbx_bng_tessellate": ("L3", "-")})
+    spark.sql(
+        f"CREATE OR REPLACE TEMPORARY VIEW gbx_chip_pairs AS "
+        f"SELECT a.cellid AS cellid, named_struct('cellid', a.cellid, 'core', a.core, 'chip', a.chip) AS l, "
+        f"named_struct('cellid', b.cellid, 'core', b.core, 'chip', b.chip) AS r FROM "
+        f"(SELECT inline(gbx_bng_tessellate({a}, 3, true))) a JOIN (SELECT inline(gbx_bng_tessellate({b}, 3, true))) b "
+        f"ON a.cellid = b.cellid"
+    )
+
+
+@pytest.mark.parametrize("name", ["gbx_bng_cellunion", "gbx_bng_cellintersection"])
+def test_a_native_chip_goes_through_the_chip_functions_at_their_default_level_as_it_does_through_python(spark, name):
+    """The chain a native session runs by default: tessellate, then the chip function on the JVM (the default level where the JAR is
+    present). The wrapper rebuilds each chip with `st_asewkb(<chip>)` for the JVM and makes the result a GEOMETRY again."""
+    _chip_pairs(spark)
+    sql = f"SELECT array_sort(collect_list(struct(cellid, {name}(l, r)))) FROM gbx_chip_pairs"
+    res = manager.register(spark, only=[name], geometry="native")
+    assert res[name].level == "L1", "the JVM level is the native default for this function"
+    default = _one(spark, sql)
+    _force(spark, name, "L3")
+    python = _one(spark, sql)
+    assert not (isinstance(default, str) and default.startswith("<error")), default
+    assert not (isinstance(python, str) and python.startswith("<error")), python
+    assert len(default) == len(python) and len(default) > 0
+    for (cell_a, got), (cell_b, want) in zip(default, python):
+        assert cell_a == cell_b
+        assert got[0] == want[0] and got[1] == want[1], "the cell and the core flag"
+        if want[2] is None:
+            assert got[2] is None
+        else:
+            assert got[2][0] == want[2][0] == BNG, "the grid's SRID on the chip"
+            assert _same(got[2], want[2]), cell_a
+
+
+def test_the_chip_twins_run_in_python_on_native_chips(spark):
+    """`_agg` (a SQL function cannot wrap an aggregate) and `_array` have no JVM level: a native session runs them at the Python level."""
+    _chip_pairs(spark)
+    res = manager.register(spark, only=["gbx_bng_cellunion_agg", "gbx_bng_cellunion_array", "gbx_bng_cellintersection_array"], geometry="native")
+    assert {c.level for c in res.values()} == {"L3"}
+    out = spark.sql("SELECT gbx_bng_cellunion_array(array(l, r)) AS u FROM gbx_chip_pairs LIMIT 1").collect()[0]["u"]
+    assert out is not None and out["cellid"]
+    agg = spark.sql("SELECT cellid, gbx_bng_cellunion_agg(l) AS u FROM gbx_chip_pairs GROUP BY cellid LIMIT 1").collect()[0]
+    assert agg["u"] is not None
+
+
 # ------------------------------------------------------------------------------------------------------- the contract
 
 

@@ -445,6 +445,12 @@ def l0_mode_skip(fn, geometry: str) -> Optional[str]:
     return f"the SQL kernel serves {' and '.join(modes)} mode only, and this session is in {geometry} mode"
 
 
+def _takes_geometry_fields(fn) -> bool:
+    """True when a parameter is a struct (or an array of structs) with a geometry field, such as a BNG chip: a native session passes
+    a GEOMETRY there, which the JVM wrapper must hand on as bytes."""
+    return any(p.geometry_fields for p in fn.params)
+
+
 def native_jvm_forced_note(fn) -> str:
     """The line the manager says when a native session runs ``fn`` on the JVM because it was asked to: what the function takes now."""
     return (
@@ -462,7 +468,7 @@ def native_jvm_form_gap(fn) -> Optional[str]:
     `grid` / `arg:<p>` rule when the argument is a struct with an `srid` field, a raster's `input` rule when the row names a
     ``native_companion`` that writes it.
     """
-    if not (fn.takes_geometry or fn.returns_geometry):
+    if not (fn.takes_geometry or fn.returns_geometry or _takes_geometry_fields(fn)):
         return None
     if fn.kind in ("aggregate", "generator"):
         return NATIVE_JVM_OUT_REASON

@@ -941,3 +941,339 @@ def test_the_boundingbox_bytes_of_the_jvm_are_the_bytes_of_the_python_level(
     assert row["plain"] is not None and row["native"] is not None
     assert bytes(row["plain"]) == _python_box(content, native=False)
     assert bytes(row["native"]) == _python_box(content, native=True)
+
+
+def _check_surfaces():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[4]
+        / "scripts"
+        / "manifest"
+        / "check_surfaces.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "gbx_manifest_check_surfaces_native", path
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(
+        f.sql_name
+        for f in F.values()
+        if "native_serves" in f.levels.get("L1", {})
+        or "native_companion" in f.levels.get("L1", {})
+    ),
+)
+def test_the_gate_accepts_the_native_keys_of_the_manifest_and_refuses_a_mutation_of_each(
+    name,
+):
+    gate = _check_surfaces()
+    fn = F[name]
+    assert gate.native_form_findings(fn) == []
+    spec = fn.levels["L1"]
+    if "native_companion" in spec:
+        bad = dataclasses.replace(
+            fn,
+            levels={
+                **fn.levels,
+                "L1": {**spec, "native_companion": spec["native_companion"] + "Typo"},
+            },
+        )
+        (finding,) = gate.native_form_findings(bad)
+        assert "native_companion" in finding and "does not declare that name" in finding
+    if "native_serves" in spec:
+        bad = dataclasses.replace(
+            fn,
+            levels={
+                **fn.levels,
+                "L1": {
+                    **spec,
+                    "native_serves": spec["native_serves"]
+                    .replace("(target_crs)", "(target_crz)")
+                    .replace("= 0", "= (0"),
+                },
+            },
+        )
+        assert gate.native_form_findings(
+            bad
+        ), "a fragment with an unknown parameter or an open bracket is a finding"
+
+
+# --------------------------------------------------------------------------------------------------- chips: a struct that holds a geometry
+
+CHIP_JVM_FNS = [
+    "gbx_bng_cellintersection",
+    "gbx_bng_cellunion",
+]  # the chip functions with a JVM level (the JVM-first default)
+CHIP_TWINS = [
+    "gbx_bng_cellintersection_agg",
+    "gbx_bng_cellintersection_array",
+    "gbx_bng_cellunion_agg",
+    "gbx_bng_cellunion_array",
+]
+
+
+def test_the_chip_parameters_declare_which_field_holds_the_geometry():
+    holders = {
+        (f.sql_name, p.name): p.geometry_fields
+        for f in F.values()
+        for p in f.params
+        if p.geometry_fields
+    }
+    assert sorted({n for n, _ in holders}) == sorted(CHIP_JVM_FNS + CHIP_TWINS)
+    assert set(holders.values()) == {("chip",)}
+    for n in CHIP_JVM_FNS + CHIP_TWINS:
+        assert manifest.geometry_fields_problems(F[n]) == [], n
+
+
+def test_the_default_native_level_of_the_chip_functions_is_the_jvm_form_and_their_twins_have_none():
+    for n in CHIP_JVM_FNS:
+        assert levels.select(F[n], _caps(), geometry="native").level == "L1", n
+        assert levels.native_jvm_form_gap(F[n]) is None
+    for n in CHIP_TWINS:
+        assert "L1" not in F[n].levels, n
+        assert levels.select(F[n], _caps(), geometry="native").level == "L3", n
+
+
+@pytest.mark.parametrize("name", CHIP_JVM_FNS)
+def test_a_native_chip_is_typed_geometry_and_reaches_the_jvm_as_bytes(name):
+    """A native `gbx_bng_tessellate` chip is a struct with a GEOMETRY field. The wrapper types the parameter that way and rebuilds the
+    struct with `st_asewkb(<chip>)`, so the JVM takes the bytes it expects; a NULL chip struct stays NULL.
+    """
+    stub, sql = _ddl(name)
+    (ddl,) = sql
+    chip = "struct<cellid:string,core:boolean,chip:geometry(any)>"
+    assert (
+        f"({name}(left_chip {chip}, right_chip {chip}) RETURNS {chip} RETURN "
+        in ddl.replace("FUNCTION ", "(", 1)
+    )
+    for p in ("left_chip", "right_chip"):
+        assert (
+            f"IF({p} IS NULL, NULL, named_struct('cellid', {p}.cellid, 'core', {p}.core, 'chip', st_asewkb({p}.chip)))"
+            in ddl
+        )
+    assert "chip:binary" not in ddl
+    # the result goes back to a native chip with the grid's SRID, as before
+    assert "'chip', st_setsrid(st_geomfromewkb(gbx_r.chip), 27700)" in ddl
+    # the JVM function is the private one; nothing routes to Python
+    assert f"gbx__l1_{name[len('gbx_'):]}(" in ddl and "gbx__l3_" not in ddl
+
+
+@pytest.mark.parametrize("name", CHIP_JVM_FNS)
+def test_a_wkb_session_keeps_the_chip_functions_as_the_bare_jvm_function(name):
+    stub, sql = _ddl(name, mode="wkb")
+    assert sql == [] and stub.installs == [(name, F[name].levels["L1"]["companion"])]
+
+
+def test_an_array_of_chips_is_converted_member_by_member():
+    p = F["gbx_bng_cellunion_array"].params[0]
+    assert (
+        sqlwrap.native_struct_type(p)
+        == "array<struct<cellid:string,core:boolean,chip:geometry(any)>>"
+    )
+    text = sqlwrap._jvm_arg(p, True)
+    assert text == (
+        "transform(chips, gbx_c -> IF(gbx_c IS NULL, NULL, named_struct('cellid', gbx_c.cellid, 'core', gbx_c.core, "
+        "'chip', st_asewkb(gbx_c.chip))))"
+    )
+    assert "gbx__" not in text, "no SQL function of ours on a lambda variable"
+    assert sqlwrap._jvm_arg(p, False) == "chips"
+
+
+@pytest.mark.parametrize(
+    "name", ["gbx_bng_cellunion_agg", "gbx_bng_cellintersection_agg"]
+)
+def test_an_aggregate_over_chips_cannot_have_a_form_and_says_why(name):
+    """A SQL function cannot wrap an aggregate: were the row to get a JVM level, a native session would skip it for the Python level."""
+    fn = dataclasses.replace(
+        F[name], levels={**F[name].levels, "L1": {"companion": "x.Y"}}
+    )
+    assert levels.native_jvm_form_gap(fn) == levels.NATIVE_JVM_OUT_REASON
+    assert levels.native_jvm_skip(fn) == levels.NATIVE_JVM_OUT_REASON
+    assert levels.select(fn, _caps(), prefer="L1", geometry="wkb").level == "L1"
+    choice = levels.select(fn, _caps(), prefer="L1", geometry="native")
+    assert choice.level == "L3" and any(
+        levels.NATIVE_JVM_OUT_REASON in r for r in choice.reasons
+    )
+    stub = JvmStub()
+    assert levels.NATIVE_JVM_OUT_REASON in (jvm.install_l1(stub, fn, _caps()) or "")
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "a field that is not there",
+        "a field that is not binary",
+        "a struct that declares nothing",
+        "a parameter that is no struct",
+    ],
+)
+def test_the_gate_refuses_a_bad_geometry_fields_declaration(mutation):
+    fn = F["gbx_bng_cellunion"]
+    left, right = fn.params
+    bad = {
+        "a field that is not there": dataclasses.replace(
+            left, geometry_fields=("geom",)
+        ),
+        "a field that is not binary": dataclasses.replace(
+            left, geometry_fields=("core",)
+        ),
+        "a struct that declares nothing": dataclasses.replace(left, geometry_fields=()),
+        "a parameter that is no struct": dataclasses.replace(
+            left, session=("BINARY",), geometry_fields=("chip",)
+        ),
+    }[mutation]
+    found = manifest.geometry_fields_problems(
+        dataclasses.replace(fn, params=(bad, right))
+    )
+    assert found, mutation
+    assert manifest.geometry_fields_problems(fn) == []
+    assert (
+        _check_surfaces().native_form_findings(
+            dataclasses.replace(fn, params=(bad, right))
+        )
+        != []
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("name", CHIP_JVM_FNS)
+def test_the_native_chip_wrapper_runs_on_the_jvm_over_stand_ins_for_the_native_functions(
+    jvm_spark, name
+):
+    """The chain a native session runs: tessellate, then the chip function at its default (JVM) level.
+
+    This PySpark has no GEOMETRY, so the wrapper text the manager builds is run as it is, over stand-ins: a native chip is
+    ``{srid, wkb}`` where ``GEOMETRY(ANY)`` stands, and ``st_asewkb`` / ``st_geomfromewkb`` / ``st_setsrid`` are stand-in functions on that
+    struct. The JVM function is the real one from the staged JAR. The answer is the one the wkb-mode function gives on the same bytes.
+    """
+    from databricks.labs.gbx.manager import jvm as mjvm
+
+    short = name[len("gbx_") :]
+    box = "POLYGON((530000 180000, 532500 180000, 532500 181500, 530000 181500, 530000 180000))"
+    box2 = "POLYGON((531000 180500, 533500 180500, 533500 182000, 531000 182000, 531000 180500))"
+    native_type = "struct<srid:int,wkb:binary>"
+    manager.register(
+        jvm_spark,
+        only=["gbx_bng_tessellate", name],
+        _levels={"gbx_bng_tessellate": ("L1", "-"), name: ("L1", "-")},
+    )
+    pairs = (
+        "(SELECT a.cellid AS cellid, a.core AS ac, a.chip AS achip, b.core AS bc, b.chip AS bchip FROM "
+        f"(SELECT inline(gbx_bng_tessellate('{box}', 3, true))) a JOIN "
+        f"(SELECT inline(gbx_bng_tessellate('{box2}', 3, true))) b ON a.cellid = b.cellid)"
+    )
+    chip_of = "named_struct('cellid', cellid, 'core', {core}, 'chip', {chip})"
+
+    def rows(sql):
+        return {r["cellid"]: r for r in jvm_spark.sql(sql).collect()}
+
+    reference = rows(
+        f"SELECT cellid, r.core AS core, r.chip AS chip FROM (SELECT cellid, {name}("
+        + chip_of.format(core="ac", chip="achip")
+        + ", "
+        + chip_of.format(core="bc", chip="bchip")
+        + f") AS r FROM {pairs})"
+    )
+    assert reference, "the two boxes share cells"
+
+    # the wrapper, as the manager writes it for a native session, with the native type spelt as the stand-in struct
+    stub = JvmStub("native")
+    assert mjvm.install_l1(stub, F[name], _caps()) is None
+    (ddl,) = stub.sql_text
+    assert "chip:geometry(any)" in ddl and "st_asewkb(left_chip.chip)" in ddl
+    wrapper = ddl.replace("geometry(any)", native_type).replace(
+        f"FUNCTION {name}(", "FUNCTION native_chip_fn("
+    )
+    # the built-ins as text (a Python UDF cannot sit in the lambda the wrapper uses): st_asewkb(x) is x.wkb, and
+    # st_setsrid(st_geomfromewkb(x), n) is the struct {n, x}
+    wrapper = re.sub(
+        r"st_setsrid\(st_geomfromewkb\(([\w.]+)\), (\d+)\)",
+        r"named_struct('srid', \2, 'wkb', \1)",
+        wrapper,
+    )
+    wrapper = re.sub(r"st_asewkb\(([\w.]+)\)", r"\1.wkb", wrapper)
+    assert (
+        "st_asewkb" not in wrapper
+        and "st_setsrid" not in wrapper
+        and "st_geomfromewkb" not in wrapper
+    ), wrapper
+    assert (
+        mjvm.install_companion(
+            jvm_spark, F[name].levels["L1"]["companion"], f"gbx__l1_{short}"
+        )
+        is None
+    )
+    jvm_spark.sql(wrapper)
+    native_chip = "named_struct('srid', 27700, 'wkb', {chip})"
+    got = rows(
+        "SELECT cellid, r.core AS core, r.chip AS chip FROM (SELECT cellid, native_chip_fn("
+        + chip_of.format(core="ac", chip=native_chip.format(chip="achip"))
+        + ", "
+        + chip_of.format(core="bc", chip=native_chip.format(chip="bchip"))
+        + f") AS r FROM {pairs})"
+    )
+    assert got.keys() == reference.keys()
+    for cellid, want in reference.items():
+        assert got[cellid]["core"] == want["core"], cellid
+        if want["chip"] is None:
+            assert got[cellid]["chip"] is None, cellid
+        else:
+            assert (
+                got[cellid]["chip"]["srid"] == 27700
+            ), "the grid's SRID, set by the wrapper"
+            assert bytes(got[cellid]["chip"]["wkb"]) == bytes(want["chip"]), cellid
+    # a NULL chip struct stays NULL through the wrapper
+    nulls = jvm_spark.sql(
+        f"SELECT native_chip_fn(CAST(NULL AS {chip_type_text()}), CAST(NULL AS {chip_type_text()})) AS r"
+    ).collect()[0]["r"]
+    assert nulls is None
+
+
+def chip_type_text():
+    return "struct<cellid:string,core:boolean,chip:struct<srid:int,wkb:binary>>"
+
+
+@pytest.mark.integration
+def test_without_the_conversion_a_native_chip_does_not_fit_the_jvm_wrappers_parameter(
+    jvm_spark,
+):
+    """The defect the conversion fixes. Without `geometry_fields` the wrapper types the chip parameter as the manifest does
+    (`chip:binary`) and passes it on as it is, so a native chip (a GEOMETRY in its `chip` field; here the stand-in struct) is
+    refused by the analyzer where the JVM function expects bytes. (Whether Databricks would cast a GEOMETRY to BINARY there is
+    not asserted; the wrapper no longer relies on it.)"""
+    from pyspark.errors import AnalysisException
+
+    from databricks.labs.gbx.manager import jvm as mjvm
+
+    fn = F["gbx_bng_cellunion"]
+    old = dataclasses.replace(
+        fn, params=tuple(dataclasses.replace(p, geometry_fields=()) for p in fn.params)
+    )
+    stub = JvmStub("native")
+    assert mjvm.install_l1(stub, old, _caps()) is None
+    (ddl,) = stub.sql_text
+    assert "chip:binary" in ddl and "st_asewkb(left_chip" not in ddl
+    ddl = re.sub(
+        r"st_setsrid\(st_geomfromewkb\(([\w.]+)\), (\d+)\)",
+        r"named_struct('srid', \2, 'wkb', \1)",
+        ddl.replace("geometry(any)", "struct<srid:int,wkb:binary>"),
+    ).replace("FUNCTION gbx_bng_cellunion(", "FUNCTION unconverted_chip_fn(")
+    assert (
+        mjvm.install_companion(
+            jvm_spark, fn.levels["L1"]["companion"], "gbx__l1_bng_cellunion"
+        )
+        is None
+    )
+    jvm_spark.sql(ddl)
+    native = "named_struct('cellid', 'TQ3080', 'core', true, 'chip', named_struct('srid', 27700, 'wkb', X'01'))"
+    with pytest.raises(AnalysisException):
+        jvm_spark.sql(f"SELECT unconverted_chip_fn({native}, {native})").collect()

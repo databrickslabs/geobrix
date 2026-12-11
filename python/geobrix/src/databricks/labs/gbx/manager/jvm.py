@@ -101,7 +101,11 @@ def install_l1(spark, fn, caps) -> Optional[str]:
             return None if r == "ok" else r
         plan = _native_out.native_plan(spark, fn)
         # the native JVM form: a SQL function typed GEOMETRY over the JVM function, for a geometry input or a geometry result
-        wrapped = native and (fn.takes_geometry or plan is not None)
+        wrapped = native and (
+            fn.takes_geometry
+            or plan is not None
+            or any(p.geometry_fields for p in fn.params)
+        )
         if not fn.accepts_virtual_tile and not wrapped:
             r = str(inst.install(spark._jsparkSession, fn.sql_name, fqn))
             return None if r == "ok" else r

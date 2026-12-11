@@ -6,6 +6,8 @@ Spark extracts UDFs from the CASE. An error tile (no raster, no path, a diagnost
 went in, on every level.
 """
 
+import re
+
 from databricks.labs.gbx.manifest import TILE_SQL, sql_type
 from databricks.labs.gbx.uc import sqlbody
 
@@ -40,6 +42,8 @@ def _param_type(p, native: bool, text_numbers: bool = False) -> str:
     """
     if native and p.is_geometry:
         return NATIVE_SQL_TYPE
+    if native and p.geometry_fields:
+        return native_struct_type(p)
     if text_numbers and accepts_number_and_text(p):
         return "STRING"
     return sql_type(p.session[0])
@@ -199,9 +203,76 @@ def file_ref_wrapper(
     )
 
 
+def _split_top(text: str) -> list:
+    """``text`` split at the commas outside brackets."""
+    parts, depth, cur = [], 0, []
+    for ch in text:
+        depth += ch in "<("
+        depth -= ch in ">)"
+        if ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur).strip())
+    return parts
+
+
+def struct_fields(type_text: str):
+    """``[(name, type)]`` of the struct in ``type_text`` (``struct<a:int,b:binary>``, or an ``array<struct<...>>`` of it)."""
+    text = type_text.strip()
+    if text.lower().startswith("array<"):
+        text = text[len("array<") : -1].strip()
+    if not text.lower().startswith("struct<"):
+        raise ValueError(f"{type_text!r} is not a struct or an array of structs")
+    return [tuple(f.split(":", 1)) for f in _split_top(text[len("struct<") : -1])]
+
+
+def native_struct_type(p) -> str:
+    """The SQL type a native wrapper declares for a struct (or array of structs) parameter with ``geometry_fields``: the declared
+    type with each of those binary fields typed GEOMETRY, so a native chip is accepted as it is.
+    """
+    text = sql_type(p.session[0])
+    for name in p.geometry_fields:
+        text, n = re.subn(
+            rf"\b{re.escape(name)}:binary\b", f"{name}:geometry(any)", text
+        )
+        if not n:
+            raise ValueError(
+                f"{p.name}: geometry field {name!r} is not a binary field of {p.session[0]}"
+            )
+    return text
+
+
+def _struct_to_bytes(p, ref: str) -> str:
+    """``ref`` (a struct) rebuilt with each of ``p.geometry_fields`` as ``st_asewkb(<field>)``; a NULL struct stays NULL."""
+    fields = struct_fields(p.session[0])
+    names = [n for n, _ in fields]
+    missing = [g for g in p.geometry_fields if g not in names]
+    if missing:
+        raise ValueError(
+            f"{p.name}: geometry field(s) {missing} are not fields of {p.session[0]}"
+        )
+    parts = ", ".join(
+        (
+            f"'{n}', st_asewkb({ref}.{n})"
+            if n in p.geometry_fields
+            else f"'{n}', {ref}.{n}"
+        )
+        for n in names
+    )
+    return f"IF({ref} IS NULL, NULL, named_struct({parts}))"
+
+
 def _jvm_arg(p, native: bool) -> str:
     """The text a native JVM wrapper passes to the JVM function for ``p``: a GEOMETRY goes as EWKB bytes (``st_asewkb``, which
     carries its SRID; the JVM reads EWKB), any other parameter as it is."""
+    if native and p.geometry_fields:
+        if p.session[0].strip().lower().startswith("array<"):
+            # an array of structs: each member rebuilt (a built-in on a field of the lambda variable; no SQL function of ours inside)
+            return f"transform({p.name}, gbx_c -> {_struct_to_bytes(p, 'gbx_c')})"
+        return _struct_to_bytes(p, p.name)
     return f"st_asewkb({p.name})" if native and p.is_geometry else p.name
 
 

@@ -212,14 +212,17 @@ def _companion_findings(fn, key: str) -> List[str]:
 
 
 def native_form_findings(fn) -> List[str]:
-    """The keys of the native JVM form: a `native_companion` the Scala tree declares under the row's SQL name, and a `native_serves`
-    that is a boolean over the row's parameters and declared helpers (`manifest.native_serves_problems`).
+    """The keys of the native JVM form: a `native_companion` the Scala tree declares under the row's SQL name, a `native_serves`
+    that is a boolean over the row's parameters and declared helpers (`manifest.native_serves_problems`), and the `geometry_fields`
+    of its struct parameters (`manifest.geometry_fields_problems`).
     """
     from databricks.labs.gbx import manifest
 
-    return _companion_findings(
-        fn, "native_companion"
-    ) + manifest.native_serves_problems(fn.sql_name, fn.params, fn.levels)
+    return (
+        _companion_findings(fn, "native_companion")
+        + manifest.native_serves_problems(fn.sql_name, fn.params, fn.levels)
+        + manifest.geometry_fields_problems(fn)
+    )
 
 
 _SINCE = re.compile(r"\d+\.\d+\.\d+")

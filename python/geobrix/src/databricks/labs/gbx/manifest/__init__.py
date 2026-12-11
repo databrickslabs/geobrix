@@ -267,6 +267,10 @@ class Param:
     # geometry field inside an array of structs. Set in the manifest row; a parameter typed BINARY and STRING, an array
     # of those, or GEOMETRY is a geometry without it.
     geometry: bool = False
+    # The struct fields (of this parameter's struct, or of each struct of its array) that hold a geometry as BINARY, such as the `chip`
+    # of a BNG chip. A native session passes a GEOMETRY there; the JVM takes bytes, so its SQL wrapper types the field GEOMETRY and
+    # hands the JVM `st_asewkb(<field>)`. The gate checks that each name is a binary field of the declared type.
+    geometry_fields: Tuple[str, ...] = ()
 
     @property
     def is_geometry(self) -> bool:
@@ -962,6 +966,45 @@ def native_serves_problems(name: str, params, levels: Mapping) -> List[str]:
     return out
 
 
+_GEOMETRY_FIELD_NAMES = frozenset({"chip", "geom", "geometry", "wkb"})
+
+
+def geometry_fields_problems(fn) -> List[str]:
+    """What is wrong with the ``geometry_fields`` of a row's parameters (empty when nothing is): each name is a BINARY field of the
+    parameter's struct (or of each struct of its array), and a struct parameter of a row with a JVM level whose binary field is named
+    like a geometry (`chip`, `geom`, `geometry`, `wkb`) declares it, so a native session's wrapper converts it.
+    """
+    from databricks.labs.gbx.manager.sqlwrap import struct_fields
+
+    out: List[str] = []
+    for p in fn.params:
+        text = p.session[0]
+        try:
+            fields = dict(struct_fields(text))
+        except ValueError:
+            if p.geometry_fields:
+                out.append(
+                    f"{fn.sql_name}: {p.name} declares geometry_fields but is not a struct or an array of structs"
+                )
+            continue
+        for name in p.geometry_fields:
+            if fields.get(name, "").strip().lower() != "binary":
+                out.append(
+                    f"{fn.sql_name}: {p.name} geometry field {name!r} is not a binary field of {text}"
+                )
+        if "L1" in fn.levels:
+            for name, typ in fields.items():
+                if (
+                    typ.strip().lower() == "binary"
+                    and name.lower() in _GEOMETRY_FIELD_NAMES
+                    and name not in p.geometry_fields
+                ):
+                    out.append(
+                        f"{fn.sql_name}: {p.name} has a binary field {name!r} that reads as a geometry and is not in geometry_fields"
+                    )
+    return out
+
+
 def _check_l0_modes_and_l3(
     name: str, levels: Mapping, l0: Mapping, l4: Mapping
 ) -> None:
@@ -1240,6 +1283,7 @@ def parse(raw: Mapping) -> Manifest:
                 tuple(p.get("choices", ())),
                 bool(p.get("str_only")),
                 bool(p.get("geometry")),
+                tuple(p.get("geometry_fields", ())),
             )
             for p in r["params"]
         )

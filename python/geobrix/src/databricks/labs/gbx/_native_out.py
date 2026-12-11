@@ -768,7 +768,7 @@ def adapt_udf(f, plan: Plan, return_type=None):
 
     if not _transport.has_arrow_udf():
         raise NativeOutputError(
-            f"{plan.sql_name}: geometry='native' returns its geometry from an Arrow UDF, which this PySpark lacks "
+            f"{plan.sql_name}: geometry='native' returns its geometry from an Arrow UDF, which this PySpark lacks. "
             'Fix: register with geometry="wkb", or run on Spark 4.1 or later or a Databricks runtime.'
         )
     ev = _eval_types()

@@ -50,7 +50,7 @@ Vector files are read and written by the `*_gbx` readers and writers. See the [r
 
 ## Levels by function
 
-Every function runs on every compute through its Python level. On a dedicated cluster with the JAR, GeoBrix picks the JVM level for the functions in [Functions the JAR speeds up](./jar-functions). See [Surfaces & Levels](./execution-tiers). The JVM defaults below are for the default mode. In [native mode](./native-spatial-types.mdx), these functions run at the Python level by default.
+Every function runs on every compute through its Python level. On a dedicated cluster with the JAR, GeoBrix picks the JVM level for the functions in [Functions the JAR speeds up](./jar-functions). See [Surfaces & Levels](./execution-tiers). The JVM defaults below are for the default mode. In [native mode](./native-spatial-types.mdx), `gbx_st_transformcrs` runs on the JVM and takes a `GEOMETRY`, and `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid` run as SQL kernels that take a `GEOMETRY`. The other functions run at the Python level by default.
 
 | Function | Levels | Notes |
 |---|---|---|
@@ -1269,7 +1269,7 @@ Migrates a legacy DBLabs Mosaic geometry value to standard Well-Known Binary (WK
 **Migration notes:**
 - **Z values are preserved.** 3D legacy geometries round-trip through `st_legacyaswkb` with their Z coordinate intact.
 - **Polygon holes (interior rings) are preserved.**
-- **SRID is applied separately at ingestion.** In the default mode the output is plain WKB and carries no SRID; assign the CRS when you read it back, e.g. `ST_GeomFromWKB(gbx_st_legacyaswkb(geom_legacy), 27700)`. In [native mode](./native-spatial-types.mdx) the result is a `GEOMETRY` with the SRID of the legacy geometry.
+- **SRID is applied separately at ingestion.** The output is plain WKB and carries no SRID, in the default mode and in native mode, like every `*_aswkb`. Assign the CRS when you read it back, e.g. `ST_GeomFromWKB(gbx_st_legacyaswkb(geom_legacy), 27700)`.
 - **M (measure) values are out of scope** for this conversion.
 
 <FunctionExamples

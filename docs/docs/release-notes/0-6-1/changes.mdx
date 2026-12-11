@@ -143,6 +143,14 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The JVM level returns the ring in this order, so its bytes can differ from 0.6.0.
 - **The JVM level returns a box for a raster with no CRS.** It returned NULL. The box is in the raster's own coordinates, with no SRID, as at the Python level.
 
+### Native mode refuses a raster CRS with no integer SRID {#native-raster-crs}
+
+- **In native mode, `gbx_rst_boundingbox`, `gbx_rst_contour`, `gbx_rst_isoband` and `gbx_rst_polygonize` refuse a raster whose CRS has no EPSG or ESRI code.**
+  - A native `GEOMETRY` cannot carry such a CRS. These functions returned SRID 0 and dropped it.
+  - The `Fix:` says to register with `geometry="wkb"`, the same text the vector readers give. The JVM form gives it too.
+  - A raster with no CRS at all still gives SRID 0. The default mode is unchanged.
+- **`gbx_st_legacyaswkb` returns `BINARY` WKB in native mode too,** like every `*_aswkb`. It had returned a `GEOMETRY` in a native session.
+
 ## Grid functions {#grid}
 
 - **Every BNG function accepts a resolution as digit text, such as `'3'`.**
@@ -193,6 +201,8 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - **An invalid input is now repaired too.** Before, an invalid polygon in gave an invalid polygon out.
   - The result is the area the rings define. A bowtie gives its two triangles. A hole that crosses the shell is cut out of it.
   - A repaired polygon can become a `MultiPolygon`, or empty when the shell collapses.
+- **The `_array` forms of the coverage functions accept WKT and EWKT members.**
+  - `gbx_st_coverageisvalid_array` and `gbx_st_coverageinvalidedges_array` raised a `TypeError` for a text member. They read it as the aggregate forms do, with its SRID.
 
 ## Visualization {#vizx}
 

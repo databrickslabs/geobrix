@@ -40,7 +40,7 @@ grids use the same shape of API. Install and `register` are in the `geobrix` ski
 - `gbx_quadbin_polyfill` covers the bounding box of the geometry, not its shape. Use `gbx_quadbin_tessellate` for the shape.
 - `gbx_custom_grid(...)` raises on bounds or sizes that are not valid. Pass the grid struct it returns to the other functions.
 - When both a built-in `h3_*` and a GeoBrix function fit, prefer the built-in. A name without `gbx_` is not GeoBrix.
-- Geometry arguments take WKB or WKT in the session, and a `GEOMETRY` too in native mode (`geometry="native"`). Unity Catalog takes `GEOMETRY(ANY)` in the SRID of the grid (BNG 27700,
+- Geometry arguments take WKB or WKT in the session, and a `GEOMETRY` too in native mode (`geometry="native"`). On dedicated compute with the JAR, the BNG and custom-grid functions that take a geometry take a `GEOMETRY` alone in native mode: convert WKB with `st_geomfromwkb` first. Unity Catalog takes `GEOMETRY(ANY)` in the SRID of the grid (BNG 27700,
   Quadbin and H3 4326): see `geobrix-uc`.
 
 ## Read more

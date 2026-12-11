@@ -46,7 +46,7 @@ Copy a working call from `resources/recipes.md`.
   reader also splits a large file on a decoded-memory budget. A VRT mosaic (`mint_vrt`) opens a window of many tiles.
 - Serverless gives about 1 GB per task. A raster over 64 MiB opens lazily on Serverless (256 MiB on classic).
 - Band indexes are 1-based: `rst_ndvi(tile, red_idx, nir_idx)`.
-- Geometry arguments (`rst_clip`) take WKT, EWKT, WKB, EWKB or a native `GEOMETRY` or `GEOGRAPHY` in the session, in both modes. Unity Catalog differs: see `geobrix-uc`.
+- Geometry arguments (`rst_clip`) take WKT, EWKT, WKB, EWKB or a native `GEOMETRY` or `GEOGRAPHY` in the session, in both modes. In native mode a raster CRS with no EPSG or ESRI code is refused by `rst_boundingbox`, `rst_contour`, `rst_isoband` and `rst_polygonize`, with a Fix to register with `geometry="wkb"`. Unity Catalog differs: see `geobrix-uc`.
 - Generators (`rst_retile`, `rst_tooverlappingtiles`, `rst_h3_rastertogrid*`) are table functions: call them as `FROM t, LATERAL f(...)`.
 - Aggregates (`*_agg`) take a group of tiles: `GROUP BY` first.
 - UC refuses a tile over 64 MiB decoded. Keep big COGs in a `FILE` column and read a window with `rst_fromfile`.

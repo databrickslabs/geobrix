@@ -1210,7 +1210,7 @@ Runs as a SQL expression that needs no JAR and no Python, and falls back to a nu
 | `resolution` | `INT` or `STRING` | `STRING` |  | BNG resolution: an index (1 to 6, negative for a quadrant) or a size such as `'1km'` or `'100m'`. |
 {/* END GENERATED gbx_bng_pointascell */}
 
-Convert a point geometry to a BNG grid cell. The point can be **WKT, EWKT, WKB or EWKB**. In [native mode](./native-spatial-types.mdx) it can also be a `GEOMETRY` or `GEOGRAPHY`. In the default mode on dedicated compute with the JAR, pass `st_asewkb(geom)` for a native value.
+Convert a point geometry to a BNG grid cell. The point can be **WKT, EWKT, WKB or EWKB**. In [native mode](./native-spatial-types.mdx) it must be a `GEOMETRY` where the JVM form runs. That is the default on dedicated compute with the JAR. Convert WKB and WKT with `st_geomfromwkb` and `st_geomfromtext`. At the Python level it can also be a `GEOGRAPHY`. In the default mode on dedicated compute with the JAR, pass `st_asewkb(geom)` for a native value.
 
 :::note Implementation
 Powered by the **pure-Python port of `BNG.scala`** + **shapely**. The point coordinates must be **EPSG:27700** eastings/northings (e.g. `POINT(530000 180000)` for London), **not** WGS84 lon/lat. Exact-parity cell IDs with the JVM level.

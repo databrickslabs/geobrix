@@ -1,6 +1,6 @@
 ---
 title: Native spatial types
-description: Register GeoBrix in native mode so every geometry function returns Databricks GEOMETRY, takes GEOMETRY and GEOGRAPHY as input, and the vector readers and writers use native columns.
+description: Register GeoBrix in native mode so every geometry function returns Databricks GEOMETRY, the faster functions take GEOMETRY as input, and the vector readers and writers use native columns.
 ---
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
@@ -13,7 +13,7 @@ By default GeoBrix returns geometry as WKB bytes. Native mode returns Databricks
 
 In native mode, every function that returns a geometry returns `GEOMETRY(ANY)`. The vector readers return `GEOMETRY(<srid>)`, and the vector writers take a native column.
 
-At the Python level, every function that takes a geometry accepts a `GEOMETRY`, a `GEOGRAPHY`, WKB, EWKB, WKT or EWKT, in both modes. You do not cast first. In the default mode, a function that the JAR serves takes the binary and text forms only: pass `st_asewkb(geom)` to it. See [Inputs](#inputs).
+In native mode, 15 functions run a faster form by default, and each takes a `GEOMETRY` alone. Convert WKB, WKT and `GEOGRAPHY` first. Every other function takes every form of a geometry. See [Inputs](#inputs).
 
 :::info Databricks Runtime required
 Native mode needs a runtime that has the `GEOMETRY` type: Databricks Runtime 17.3 or later, or Serverless. It is refused with a `Fix:` anywhere else. See [Runtimes](#runtimes).
@@ -28,7 +28,7 @@ Native mode removes the conversion between GeoBrix and the built-in spatial func
 - A native read gives a column of that type, so the table you save from it needs no conversion.
 - The built-in spatial filters and joins read a native column directly.
 
-The measured comparison of native and WKB mode will be added to [Performance](./performance.mdx). The default stays `"wkb"` until then. A later release may change the default. That would be a breaking change, and the release notes would say so.
+[Performance](./performance.mdx#native-spatial-types) holds the measured comparison of native and WKB mode. The default stays `"wkb"`. A later release may change the default. That would be a breaking change, and the release notes would say so.
 
 ## Turn it on {#turn-on}
 
@@ -51,7 +51,7 @@ The vector readers also take a per-read option. `.option("geometry", "native")` 
 
 ## Inputs {#inputs}
 
-At the Python level, every function that takes a geometry accepts these forms under one name, in both modes. The exception for the JAR is below the examples.
+What a function takes depends on the level that runs it. In native mode, 15 functions run a faster form by default, and that form takes a `GEOMETRY` alone. Every other function takes every form of a geometry.
 
 | Form | Example |
 |---|---|
@@ -73,21 +73,86 @@ This call runs in either mode. WKT and WKB carry no SRID, so the result is `NULL
   functionName="INPUT_FORMS_SQL"
 />
 
-In a native session, `GEOMETRY` and `GEOGRAPHY` go in the same way.
+### The functions that take a GEOMETRY {#geometry-only}
+
+A native session runs these functions at a faster form by default. [Performance](./performance.mdx#native-defaults) lists the speed-up of each. Each takes a `GEOMETRY` in every geometry parameter. A chip function takes chips whose `chip` field is a `GEOMETRY`.
+
+- **SQL kernels (L0).** They run on every compute that creates SQL functions, with no JAR: `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid`.
+- **JVM forms (L1).** They run on dedicated compute with the JAR:
+  - `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop` and `gbx_bng_tessellate`;
+  - `gbx_bng_cellunion` and `gbx_bng_cellintersection`, which take chips;
+  - `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring` and `gbx_custom_geomkloop`;
+  - `gbx_st_transformcrs`.
+
+On compute without the JAR, such as Serverless and standard access mode, the JVM-form functions run at the Python level. That level takes every form. The manager prints one line that says why. Code that passes WKB to these functions runs there, and fails on dedicated compute with the JAR. Convert first, and the code runs everywhere.
+
+Every other function takes every form, in both modes. That covers the table functions, the aggregates, the `_array` twins, the H3 and quadbin functions, the raster functions and the other cleaning functions. So do the functions with a default that takes no geometry: `gbx_h3_cell_bbox`, `gbx_custom_centroid`, `gbx_bng_centroid`, `gbx_rst_boundingbox` and `gbx_st_legacyaswkb`.
+
+### Convert a value first {#convert}
+
+| You have | Convert with |
+|---|---|
+| WKB or EWKB | `st_geomfromwkb(wkb, srid)`, or `st_geomfromewkb(ewkb)` |
+| WKT or EWKT | `st_geomfromtext(wkt, srid)`, or `st_geomfromtext(ewkt)` |
+| `GEOGRAPHY` | `st_geomfromwkb(st_asbinary(g), st_srid(g))`, or `CAST(g AS GEOMETRY(4326))` for a 4326 value |
 
 <CodeFromTest
   code={nativeDbrExamples}
   language="sql"
-  title="GEOMETRY and GEOGRAPHY in"
+  title="Convert each form to a GEOMETRY"
   source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
   testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
   functionName="NATIVE_INPUT_FORMS_SQL"
 />
 
-- **GEOGRAPHY** is read as a geometry in SRID 4326. The result is a `GEOMETRY`. See [GEOGRAPHY](#geography) to go back.
+A `GEOGRAPHY` has no implicit cast to a `GEOMETRY`. `CAST(g AS GEOMETRY(ANY))` is refused too. Pass the SRID of the value, as the table shows.
+
+### The error for a wrong input {#input-errors}
+
+A value of another type fails when Spark analyzes the query. The error is Spark's own, not a GeoBrix `Fix:`:
+
+```
+[DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION] Cannot resolve "..." due to data type mismatch:
+cannot cast "BINARY" to "GEOMETRY(ANY)".
+```
+
+- The class is `DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION` for the functions of this page. The type in the message is the type you passed: `BINARY`, `STRING` or `GEOGRAPHY(<srid>)`.
+- A Databricks built-in such as `st_srid` gives `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` for the same mistake.
+- The fix is the conversion in the table above, or `register_family(..., level="L3", geometry="native")`, which puts the function back at the Python level. See [Faster defaults](#force).
+
+<CodeFromTest
+  code={nativeDbrExamples}
+  language="sql"
+  title="WKB is refused at analysis"
+  source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
+  functionName="WKB_REFUSED_SQL"
+/>
+
+<CodeFromTest
+  code={nativeDbrExamples}
+  language="sql"
+  title="WKT is refused at analysis"
+  source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
+  functionName="WKT_REFUSED_SQL"
+/>
+
+<CodeFromTest
+  code={nativeDbrExamples}
+  language="sql"
+  title="A GEOGRAPHY is refused at analysis"
+  source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
+  functionName="GEOGRAPHY_REFUSED_SQL"
+/>
+
+### Other notes {#input-notes}
+
 - **A SRID of 0** passes through as 0.
-- **In the default mode, a function the JAR serves takes WKB, EWKB, WKT and EWKT only.** It runs at the JVM level on dedicated compute, and it refuses a `GEOMETRY` or `GEOGRAPHY`. These are the BNG and custom-grid functions that take a geometry, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_transformcrs` and `gbx_rst_viewshed`. Pass `st_asewkb(geom)`, or register with `geometry="native"`.
-- **`gbx_rst_viewshed`** takes a `GEOMETRY` observer only in native mode, where the session supports FILE columns.
+- **At the Python level, a `GEOGRAPHY` is read as a geometry in SRID 4326.** The result is a `GEOMETRY`. See [GEOGRAPHY](#geography) to go back.
+- **In the default mode, a function the JAR serves takes WKB, EWKB, WKT and EWKT only.** It runs at the JVM level on dedicated compute, and it refuses a `GEOMETRY` or `GEOGRAPHY`. These are the BNG and custom-grid functions that take a geometry, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox` and `gbx_st_transformcrs`. Pass `st_asewkb(geom)`, or register with `geometry="native"`.
+- **`gbx_rst_viewshed` refuses a `GEOMETRY` observer in the default mode.** Its FILE wrapper types the observer `BINARY`. In native mode it takes a `GEOMETRY` observer only, where the session supports FILE columns.
 
 ## Outputs {#outputs}
 
@@ -114,8 +179,8 @@ Each function follows one rule for the SRID of its result.
 | Target | The CRS you ask for. | `gbx_st_setcrs`, `gbx_st_transformcrs` |
 | Fixed | 27700 for a BNG cell. 4326 for a quadbin cell. | `gbx_bng_centroid`, `gbx_bng_tessellate`, `gbx_bng_cellunion` and `gbx_bng_cellintersection` (with their array and aggregate forms), `gbx_quadbin_centroid`, `gbx_quadbin_tessellate`, `gbx_quadbin_cellunion` |
 | Grid | The SRID in the grid specification. | `gbx_custom_centroid` |
-| Argument | The SRID that an argument carries: the `srid` of a legacy geometry, the `srid` argument, or the geometry you pass. | `gbx_st_legacyaswkb`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom` |
-| Format | None. The name says the format, and it is the same in both modes. | `*_aswkb` return `BINARY` WKB. `*_aswkt` return `STRING` WKT. |
+| Argument | The SRID that an argument carries: the `srid` argument, or the geometry you pass. | `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom` |
+| Format | None. The name says the format, and it is the same in both modes. | `*_aswkb` return `BINARY` WKB, `gbx_st_legacyaswkb` included. `*_aswkt` return `STRING` WKT. |
 
 <CodeFromTest
   code={nativeDbrExamples}
@@ -145,18 +210,20 @@ Each refusal below ends with a `Fix:`. GeoBrix never drops a CRS or a Z to make 
 
 | Cause | Where | The `Fix:` |
 |---|---|---|
-| A result CRS with no integer SRID. It has no EPSG or ESRI code, such as a custom projection. | `gbx_st_transformcrs`, in native mode. The default mode returns plain WKB with no SRID. | `Fix: register with geometry="wkb" to keep a CRS without an SRID.` |
+| A result CRS with no integer SRID. It has no EPSG or ESRI code, such as a custom projection. | `gbx_st_transformcrs`, and the raster functions `gbx_rst_boundingbox`, `gbx_rst_contour`, `gbx_rst_isoband` and `gbx_rst_polygonize` (the CRS of the raster), in native mode. The default mode returns plain WKB with no SRID. A raster with no CRS at all gives SRID 0. | `Fix: register with geometry="wkb" to keep a CRS without an SRID.` |
 | A CRS with no integer SRID, given to stamp on a geometry. A geometry can only hold an integer SRID. | `gbx_st_setcrs`, in both modes | `Fix: pass a CRS with an EPSG or ESRI code, such as 'EPSG:32633', or an integer SRID.` |
 | A CRS that cannot be parsed. | `gbx_st_setcrs` and `gbx_st_transformcrs`, in both modes | `Fix: pass EPSG:<code> (or another AUTHORITY:CODE), an integer SRID, WKT, PROJJSON or a +proj string` |
 | A vertex with no Z (its Z is NaN). A native value cannot hold it. | A function result, in native mode | `Fix: give every vertex a Z, drop Z first with st_force2d, or register with geometry="wkb" to keep partial Z.` |
 | More than one SRID in the geometry column. A layer has one CRS. | A vector writer given a native column | `Fix: st_transform every geometry to one SRID first (vectorx.helpers.fix_srid then gives the column its fixed type), or write one SRID at a time (filter on st_srid).` |
 | More than one SRID in the column. | `fix_srid` | `Fix: st_transform(<col>, <n>) to one SRID first, or filter on st_srid(<col>).` |
-| SRID 0, so no CRS to fix the column to. | `fix_srid` | `Fix: set the one you know with st_setsrid(<col>, <n>) with a literal n.` |
+| SRID 0, so no CRS to fix the column to. A `GEOMETRY(0)` column, which a layer with no CRS reads as, is refused too. | `fix_srid` | `Fix: set the one you know with st_setsrid(<col>, <n>) with a literal n.` |
 | No geometry at all (every row is NULL, or no row). | `fix_srid` | `Fix: set one yourself with st_setsrid(<col>, <n>) with a literal n.` |
 | `geometry=` together with `target="uc"`. | `register` | `Fix: drop geometry=, or register the session with target='session'.` |
 | A word that is no mode. | `register` | `Fix: pass geometry="wkb" or geometry="native".` |
 
 In `fix_srid`, `<col>` is the name of your column.
+
+A `BINARY`, `STRING` or `GEOGRAPHY` given to a function that takes a `GEOMETRY` is not in this table. Spark refuses it, and [The error for a wrong input](#input-errors) shows the message.
 
 The no-SRID and no-Z rows are refused by the function that returns the value. These calls show them.
 
@@ -195,10 +262,10 @@ A function result is `GEOMETRY(ANY)`, which Delta and Parquet refuse. Delta, Par
   functionName="FIX_SRID_PYTHON"
 />
 
-- A column that is already `GEOMETRY(<n>)` comes back unchanged.
+- A column that is already `GEOMETRY(<n>)`, with `n` above 0, comes back unchanged.
 - `fix_srid` reads the column once, in one job on the driver, to find the SRIDs. The frame it returns reads `df` again, so cache or checkpoint an expensive `df` first.
 - It refuses these cases, each with a `Fix:`:
-  - More than one SRID, and SRID 0.
+  - More than one SRID, and SRID 0. A `GEOMETRY(0)` column counts as SRID 0.
   - A column with no geometry.
   - A column that is not a `GEOMETRY`, and a name that is not a column.
 - It uses no `sparkContext`, so it runs on Spark Connect and Serverless.
@@ -233,7 +300,7 @@ The six vector readers return a native column in native mode: `vector_gbx`, `sha
 
 - The geometry column is `GEOMETRY(<srid>)` for the SRID of the layer. The type is fixed, so the column is storable with no `fix_srid`.
 - `<geom>_srid` and `<geom>_srid_proj` are not in the schema.
-- A layer with no CRS reads as `GEOMETRY(0)`. `fix_srid` refuses SRID 0, so set the SRID with `st_setsrid` before you store it.
+- A layer with no CRS reads as `GEOMETRY(0)`. `fix_srid` refuses it, so set the SRID with `st_setsrid` before you store it.
 - The option `.option("geometry", ...)` beats the session mode. Use `"wkb"` to keep the WKB schema for one read.
 - The raster readers do not change. The GeoParquet reader already returns `GEOMETRY`.
 - [`vector_file_read`](../readers/vector.mdx#vector-file-table-read) still returns WKB.
@@ -275,7 +342,7 @@ The vector writers take a native column in both modes. These are the six `*_gbx`
 
 ## GEOGRAPHY {#geography}
 
-A `GEOGRAPHY` is read as a geometry in SRID 4326, and the result is a `GEOMETRY`. Use `st_geogfromwkb` to get a `GEOGRAPHY` back.
+A function at the Python level reads a `GEOGRAPHY` as a geometry in SRID 4326, and the result is a `GEOMETRY`. A function with a faster default takes a `GEOMETRY` alone. Spark refuses a `GEOGRAPHY` there, because it has no implicit cast to `GEOMETRY`. Convert it with `st_geomfromwkb(st_asbinary(g), st_srid(g))`. Use `st_geogfromwkb` to get a `GEOGRAPHY` back.
 
 <CodeFromTest
   code={nativeDbrExamples}
@@ -291,9 +358,9 @@ A `GEOGRAPHY` is read as a geometry in SRID 4326, and the result is a `GEOMETRY`
 Serverless environment 6 is the design point. Databricks Runtime 17.3 returns the same struct and takes it the same way.
 
 - **The runtime needs the `GEOMETRY` type.** Open-source PySpark before 4.2 has none. Native mode is refused with `Fix: register with geometry="wkb", or run on a runtime that has it.`
-- **Native mode needs `arrow_udf`.** Where it is missing, registration is refused with `Fix: register with geometry="wkb", or run on Spark 4.1 or later or a Databricks runtime.`
+- **Native mode needs `arrow_udf`.** Where it is missing, registration is refused with `Fix: register with geometry="wkb", or run on PySpark 4.2 or later or a Databricks runtime.`
 - **A refused `register` leaves the session as it was.** The mode and the functions you had stay.
-- **The forced JVM forms need the JAR,** so they run on dedicated compute only. See [Faster paths you can force](#force).
+- **The JVM forms need the JAR,** so they run on dedicated compute only. Elsewhere the Python level serves those functions. See [Faster defaults](#force).
 
 This call shows the refusal on a runtime with no `GEOMETRY` type.
 
@@ -306,45 +373,39 @@ This call shows the refusal on a runtime with no `GEOMETRY` type.
   functionName="REFUSE_NO_TYPES_PYTHON"
 />
 
-## Faster paths you can force {#force}
+## Faster defaults {#force}
 
-Two kinds of faster path exist for some functions in native mode. Each gives the same answer as the Python level. Five are defaults. You force the rest by name.
+Two kinds of faster form exist for some functions in native mode. Each gives the same answer as the Python level, and each is the default. A form that cannot run on a compute falls back to the Python level.
 
 - **Built-in SQL kernels (L0)** for four functions: `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. The kernel calls the built-in `st_*` and `h3_*` functions. `gbx_st_transformcrs` has none, because the built-in transform does not apply the target's area of use. A call it cannot serve goes to the Python level, which gives the answer.
-- **JVM forms (L1)** for 16 functions: `gbx_bng_centroid`, `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate`, `gbx_bng_cellunion`, `gbx_bng_cellintersection`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_centroid`, `gbx_st_transformcrs`, `gbx_st_legacyaswkb` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
+- **JVM forms (L1)** for 15 functions: the 12 in [The functions that take a GEOMETRY](#geometry-only), and `gbx_bng_centroid`, `gbx_custom_centroid` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
 
-[Performance](./performance.mdx#native-spatial-types) lists the measured speed-up of each. Every kernel and every JVM form is at least 1.2x faster than the Python level. See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
+[Performance](./performance.mdx#native-defaults) lists the measured speed-up of each, from 1.3x to 33x. Every kernel and every JVM form is at least 1.2x faster than the Python level. See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
 
-A faster path is a default only if the function takes no geometry. A default takes every geometry form the Python level takes: WKB, EWKB, WKT, EWKT and a native value. A kernel and a JVM form take a `GEOMETRY` alone, so a function that takes a geometry would refuse a WKB column that works today. These stay forced, although they are faster:
+Native mode exists to work on native columns, so a measured faster form is the default. These functions take a `GEOMETRY` alone, so a WKB column needs `st_geomfromwkb` first. A `"wkb"` session keeps its levels and takes WKB as before. Every function that has no measured faster form runs at the Python level and takes every form.
 
-- the kernels of `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid`, 1.8x to 3.7x faster;
-- the JVM forms of the 12 functions that take a geometry or a chip, 2.3x to 17x faster.
+On compute without the JAR, such as Serverless and standard access mode, a JVM form is not available. The function runs at the Python level, and `register` prints one line with the reason. On Serverless the kernels serve their functions, because the session creates SQL functions.
 
-A native session takes these levels by default, on dedicated compute with the JAR for the JVM forms:
+`gbx_st_legacyaswkb` returns `BINARY` WKB in both modes, so it needs no native form. It runs on the JVM with the JAR in both modes.
 
-| Function | Default level | Measured |
-|---|---|---|
-| `gbx_h3_cell_bbox` | SQL kernel | 1.3x to 3.6x |
-| `gbx_custom_centroid` | JVM | 8x to 33x |
-| `gbx_st_legacyaswkb` | JVM | 4x to 18x |
-| `gbx_rst_boundingbox` | JVM | 1.26x and 1.35x at 4x and 16x rows |
-| `gbx_bng_centroid` | JVM | 3.8x to 15x |
-
-Each takes a cell id, a grid, a legacy struct or a tile. The Python level serves it where the JVM is not available, such as Serverless and standard compute. On Serverless the kernel of `gbx_h3_cell_bbox` serves it, because the session creates SQL functions. A `"wkb"` session keeps its levels.
-
-Every other function that takes or returns a geometry runs at the Python level by default in native mode. Functions without a geometry keep their levels.
-
-`gbx_bng_cellunion` and `gbx_bng_cellintersection` take chips. At their default level they take a chip in any form, `BINARY` or `GEOMETRY`. Their forced JVM forms take `GEOMETRY` chips only.
-
-Force a level with `register_family`, in `databricks.labs.gbx.manager`. It takes the name prefixes, `only`, `level` and `geometry`, and returns the level it chose for each name.
+Force a level with `register_family`, in `databricks.labs.gbx.manager`. It takes the name prefixes, `only`, `level` and `geometry`, and returns the level it chose for each name. Force `"L3"` to get a function that takes every form of a geometry.
 
 <CodeFromTest
   code={nativeDbrExamples}
   language="python"
-  title="Force the built-in SQL kernel"
+  title="Force the Python level, which takes every geometry form"
   source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
   testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
-  functionName="FORCE_L0_PYTHON"
+  functionName="FORCE_L3_PYTHON"
+/>
+
+<CodeFromTest
+  code={nativeDbrExamples}
+  language="sql"
+  title="The Python level takes WKB again"
+  source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
+  testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
+  functionName="FORCE_L3_SQL"
 />
 
 <CodeFromTest
@@ -354,26 +415,6 @@ Force a level with `register_family`, in `databricks.labs.gbx.manager`. It takes
   source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
   testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
   functionName="DEFAULT_LEVEL_PYTHON"
-/>
-
-A forced JVM form takes a `GEOMETRY` alone. It does not take WKB, WKT or `GEOGRAPHY`, so wrap WKB with `st_geomfromwkb` and WKT with `st_geomfromtext`. It needs the JAR on dedicated compute.
-
-<CodeFromTest
-  code={nativeDbrExamples}
-  language="python"
-  title="Force the JVM form"
-  source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
-  testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
-  functionName="FORCE_L1_PYTHON"
-/>
-
-<CodeFromTest
-  code={nativeDbrExamples}
-  language="sql"
-  title="Call the JVM form with a GEOMETRY"
-  source="docs/tests-dbr/python/api/native_spatial_types_examples.py"
-  testFile="docs/tests-dbr/python/api/test_native_spatial_types_examples.py"
-  functionName="FORCE_L1_SQL"
 />
 
 - A name with no form at the level you ask for is refused, and the message says why.

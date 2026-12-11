@@ -1,8 +1,8 @@
 package com.databricks.labs.gbx.kernels
 
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
-import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedFunction}
-import org.apache.spark.sql.catalyst.expressions.Expression
+import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedExtractValue, UnresolvedFunction}
+import org.apache.spark.sql.catalyst.expressions.{CreateNamedStruct, Expression, If, IsNull, Literal, UnresolvedNamedLambdaVariable}
 import org.apache.spark.sql.types.{ArrayType, DataType, StructType}
 
 import scala.jdk.CollectionConverters._
@@ -29,6 +29,8 @@ object NativeForm {
     private val Jvm = "gbx__jvm"
     private val Wkb = "gbx__wkb"
     private val Placeholder = "gbx_in"
+    private val Body = "gbx_body"
+    private val Member = "gbx_c"
 
     def parseSpec(json: String): Spec = {
         val root = new ObjectMapper().readTree(json)
@@ -89,10 +91,19 @@ object NativeForm {
     private def plainWkb(e: Expression, parse: String => Expression): Expression =
         if (isGeo(e.dataType)) sub(parse(s"st_asbinary($Placeholder)"), e) else e
 
-    private def sub(template: Expression, e: Expression): Expression = template.transformUp {
-        case a: UnresolvedAttribute if a.nameParts == Seq(Placeholder) => e
+    private def sub(template: Expression, e: Expression): Expression = fill(template, Map(Placeholder -> e))
+
+    /** `template` with each single-part name in `by` replaced by its expression. The parser reads a name inside a lambda body as a
+      * lambda variable, so the placeholder is one of the two. */
+    private def fill(template: Expression, by: Map[String, Expression]): Expression = template.transformUp {
+        case a: UnresolvedAttribute if a.nameParts.size == 1 && by.contains(a.nameParts.head) => by(a.nameParts.head)
+        case v: UnresolvedNamedLambdaVariable if v.nameParts.size == 1 && by.contains(v.nameParts.head) => by(v.nameParts.head)
     }
 
+    /** A chip, or an array of chips, rebuilt with each geometry field as EWKB. The skeleton is fixed SQL text (a `transform` over
+      * the argument with one lambda variable). The rebuilt struct is made of Catalyst nodes: a field name is a `Literal` (the name
+      * in `named_struct` and the field to read), never a piece of SQL text, so a name with a quote, a backtick or a backslash is
+      * only ever a name. */
     private def chips(p: Param, e: Expression, parse: String => Expression): Expression = {
         val (struct, isArray) = e.dataType match {
             case ArrayType(s: StructType, _) => (Some(s), true)
@@ -101,17 +112,17 @@ object NativeForm {
         }
         struct match {
             case Some(st) if st.fields.exists(f => p.fields.contains(f.name) && isGeo(f.dataType)) =>
-                def q(n: String) = "`" + n.replace("`", "``") + "`"
-                val parts = st.fields.map { f =>
-                    val ref = s"gbx_c.${q(f.name)}"
-                    val v = if (p.fields.contains(f.name) && isGeo(f.dataType)) s"st_asewkb($ref)" else ref
-                    s"'${f.name.replace("'", "''")}', $v"
+                val member = UnresolvedNamedLambdaVariable(Seq(Member))
+                val parts = st.fields.toSeq.flatMap { f =>
+                    val value: Expression = UnresolvedExtractValue(member, Literal(f.name))
+                    val read = if (p.fields.contains(f.name) && isGeo(f.dataType)) sub(parse(s"st_asewkb($Placeholder)"), value) else value
+                    Seq[Expression](Literal(f.name), read)
                 }
-                val rebuilt = s"IF(gbx_c IS NULL, NULL, named_struct(${parts.mkString(", ")}))"
-                val text =
-                    if (isArray) s"transform($Placeholder, gbx_c -> $rebuilt)"
-                    else s"transform(array($Placeholder), gbx_c -> $rebuilt)[0]"
-                sub(parse(text), e)
+                val rebuilt = If(IsNull(member), Literal(null), CreateNamedStruct(parts))
+                val skeleton =
+                    if (isArray) s"transform($Placeholder, $Member -> $Body)"
+                    else s"transform(array($Placeholder), $Member -> $Body)[0]"
+                fill(parse(skeleton), Map(Placeholder -> e, Body -> rebuilt))
             case _ => e
         }
     }

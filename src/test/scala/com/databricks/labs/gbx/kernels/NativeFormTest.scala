@@ -1,8 +1,11 @@
 package com.databricks.labs.gbx.kernels
 
 import com.databricks.labs.gbx.vectorx.jts.JTS
-import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedFunction}
-import org.apache.spark.sql.catalyst.expressions.{CreateArray, Expression, Literal}
+import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.InternalRow
+import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedExtractValue, UnresolvedFunction}
+import org.apache.spark.sql.catalyst.expressions.{Alias, CreateArray, CreateNamedStruct, Expression, ExpressionInfo, Literal, UnresolvedNamedLambdaVariable}
+import org.apache.spark.sql.catalyst.plans.logical.{OneRowRelation, Project}
 import org.apache.spark.sql.catalyst.plans.PlanTest
 import org.apache.spark.sql.test.SilentSparkSession
 import org.apache.spark.sql.types._
@@ -135,9 +138,65 @@ class NativeFormTest extends PlanTest with SilentSparkSession {
         val one = seen.head(0)
         val many = seen.head(1)
         assert(functionsOf(one).contains("st_asewkb") && functionsOf(many).contains("st_asewkb"))
-        assert(functionsOf(one).contains("named_struct") && functionsOf(many).contains("named_struct"))
         assert(functionsOf(many).contains("transform"))
-        assert(one.sql.contains("'chip', st_asewkb(gbx_c.chip)") && one.sql.contains("'cellid', gbx_c.cellid"))
+        assert(functionsOf(one).count(_ == "st_asewkb") == 1 && functionsOf(many).count(_ == "st_asewkb") == 1)
+        assert(names(one) == Seq("cellid", "core", "chip") && names(many) == Seq("cellid", "core", "chip"))
+    }
+
+    /** The names given to `named_struct`, and the fields read, in a rebuilt chip. */
+    private def names(e: Expression): Seq[String] =
+        e.collect { case c: CreateNamedStruct => c.nameExprs.map(_.eval().toString) }.flatten
+
+    private def readFields(e: Expression): Seq[String] =
+        e.collect { case u: UnresolvedExtractValue if u.extraction.isInstanceOf[Literal] && u.extraction.dataType == StringType => u.extraction.eval().toString }
+
+    // names a SQL text would turn into other expressions: a backtick, a quote, a backslash, a dot, a space, a lambda arrow
+    private val hostile = Seq("a`b", "it's", "c\\d", "x.y", "p q", "n -> m", "'); DROP --")
+
+    test("a hostile field name is only ever a name: the rebuilt chip has the fields it had, read by exact name") {
+        val fields = hostile.map(StructField(_, StringType)) :+ StructField("chip", geometry)
+        val chip = StructType(fields)
+        val seen = scala.collection.mutable.Buffer.empty[Seq[Expression]]
+        build(chipSpec, seen)(Seq(Literal(null, chip), Literal(null, ArrayType(chip))))
+        for (rebuilt <- seen.head) {
+            assert(names(rebuilt) == hostile :+ "chip", "every name reaches named_struct as a name")
+            assert(readFields(rebuilt) == hostile :+ "chip", "every field is read by its exact name")
+            // no attribute but the lambda variable and the placeholder's argument: no name became a column or a function
+            assert(rebuilt.collect { case a: UnresolvedAttribute => a.name }.isEmpty)
+            val vars = rebuilt.collect { case v: UnresolvedNamedLambdaVariable => v.name }.toSet
+            assert(vars.subsetOf(Set("gbx_c")), vars)
+            assert(functionsOf(rebuilt).toSet.subsetOf(Set("st_asewkb", "transform", "array")), functionsOf(rebuilt))
+        }
+    }
+
+    test("a hostile field name analyzes to the same struct, with the geometry field as the stand-in's bytes") {
+        // the built-in the JVM would be handed is a stand-in here (OSS Spark has no st_asewkb): it gives 0x09
+        val id = L1Installer.sessionFunctionId("st_asewkb")
+        spark.sessionState.functionRegistry.registerFunction(
+          id,
+          new ExpressionInfo("test.StandIn", "st_asewkb"),
+          (_: Seq[Expression]) => Literal(Array[Byte](9), BinaryType)
+        )
+        try {
+            val fields = hostile.map(StructField(_, StringType)) :+ StructField("chip", geometry)
+            val chip = StructType(fields)
+            val value = Literal.create(Row((hostile.map(n => "v:" + n) :+ Array[Byte](1)): _*), chip)
+            val seen = scala.collection.mutable.Buffer.empty[Seq[Expression]]
+            build(chipSpec, seen)(Seq(value, Literal.create(Seq(Row((hostile.map(n => "v:" + n) :+ Array[Byte](1)): _*)), ArrayType(chip))))
+            for ((rebuilt, isArray) <- seen.head.zip(Seq(false, true))) {
+                val plan = spark.sessionState.analyzer.execute(Project(Seq(Alias(rebuilt, "x")()), OneRowRelation()))
+                val out = plan.asInstanceOf[Project].projectList.head.children.head
+                val dt = out.dataType
+                val st = (if (isArray) dt.asInstanceOf[ArrayType].elementType else dt).asInstanceOf[StructType]
+                assert(st.fieldNames.toSeq == hostile :+ "chip")
+                val row = out.eval() match {
+                    case r: InternalRow => r
+                    case a: org.apache.spark.sql.catalyst.util.ArrayData => a.getStruct(0, st.size)
+                }
+                hostile.zipWithIndex.foreach { case (n, i) => assert(row.getUTF8String(i).toString == "v:" + n, n) }
+                assert(row.getBinary(hostile.size).toSeq == Seq[Byte](9), "the geometry field went through st_asewkb")
+            }
+        } finally spark.sessionState.functionRegistry.dropFunction(id)
     }
 
     test("a chip whose geometry field is BINARY passes through unchanged") {

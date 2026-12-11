@@ -1,4 +1,4 @@
-# The GeoBrix capability inventory: 24 guides, each naming what it covers.
+# The GeoBrix capability inventory: 25 guides, each naming what it covers.
 #
 # Every manifest function, every python data source (reader/writer), every public Python package and every docs page
 # under api/, readers/, writers/, ingestion/, formats/ and models/ belongs to exactly one guide; the coverage guard in
@@ -487,3 +487,16 @@ guides:
     packages: [vizx]
     tags: [vizx, map, visualization, notebook, plot, interactive, layers, pmtiles, point-cloud, 3d]
     skill: geobrix
+
+  - id: geobrix-guide-native-spatial-types
+    title: "Native spatial types: GEOMETRY and GEOGRAPHY in and out of GeoBrix"
+    summary: >-
+      Register GeoBrix in native mode so every geometry function returns GEOMETRY and takes GEOMETRY and GEOGRAPHY, and
+      the vector readers and writers use native columns. Use fix_srid to store a result in Delta or Parquet, and force the
+      faster built-in SQL and JVM forms of some functions.
+    docs:
+      - api/native-spatial-types
+    also_docs:
+      - databricks-spatial
+    tags: [native, geometry, geography, srid, register, fix-srid, geometry-any, spatial-types, delta, st-functions, wkb]
+    skill: geobrix-vector

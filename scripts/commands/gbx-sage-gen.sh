@@ -10,7 +10,7 @@ show_help() {
     echo ""
     echo "  --write        Write the example blocks and the skill resources of skills/geobrix (the default without --out)"
     echo "  --check        Exit 1 when a block or a skill resource is missing or out of date; with --out, also when the files in <dir> differ"
-    echo "  --out <dir>    Write listings/<id>.md and <id>.json for the 35 listings, and README.md, to <dir>"
+    echo "  --out <dir>    Write listings/<id>.md and <id>.json for the 36 listings, and README.md, to <dir>"
     echo "                 (a folder outside this repository)"
     echo "  --log <path>   Write output to a log file (filename -> test-logs/<name>)"
     echo "  --help         Show this help"

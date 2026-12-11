@@ -311,3 +311,6 @@ guides:
   geobrix-guide-vizx-maps:
     tagline: "See rasters, vectors, grids and point clouds on interactive maps in a notebook"
     terms: [VizX, plot raster, interactive map, PMTiles viewer, point cloud, 3D, GeoPandas]
+  geobrix-guide-native-spatial-types:
+    tagline: "Return and take Databricks GEOMETRY and GEOGRAPHY from GeoBrix, and store the results"
+    terms: [native GEOMETRY, GEOGRAPHY, geometry="native", SRID, fix_srid, GEOMETRY(ANY), spatial types, st_geomfromwkb]

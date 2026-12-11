@@ -105,11 +105,11 @@ def test_every_public_package_is_in_exactly_one_guide(caps_mod):
         assert (src / pkg).is_dir(), pkg
 
 
-def test_there_are_24_guides_with_stable_ids(caps_mod):
+def test_there_are_25_guides_with_stable_ids(caps_mod):
     caps = caps_mod.load()
-    assert len(caps.guides) == 24
+    assert len(caps.guides) == 25
     ids = [g.id for g in caps.guides]
-    assert len(set(ids)) == 24
+    assert len(set(ids)) == 25
     assert all(i.startswith("geobrix-guide-") for i in ids)
     assert "geobrix-guide-vector-formats" in ids
     for g in caps.guides:

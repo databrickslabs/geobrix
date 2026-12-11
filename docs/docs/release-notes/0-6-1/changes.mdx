@@ -134,6 +134,22 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The words `max`, `min`, `med`, `q1` and `q3` gave a transparent image for every source before. They now render a tile for every source, in any CRS.
   - With the default `rescale`, a source with no valid pixel gives transparent tiles, and an unreadable source gives a transparent tile or no pyramid rows. Before, the task failed.
 
+### Bounding box of a raster {#raster-boundingbox}
+
+- **`gbx_rst_boundingbox` returns the same ring at every level, for every raster orientation.**
+  - The ring starts at the lower-right corner and runs counter-clockwise, so the bytes are equal at the JVM and Python levels.
+  - A south-up or east-west flipped raster gives the box a north-up one gives.
+  - A rotated or skewed raster gives the box of its footprint's bounds.
+  - The JVM level returns the ring in this order, so its bytes can differ from 0.6.0.
+- **The JVM level returns a box for a raster with no CRS.** It returned NULL. The box is in the raster's own coordinates, with no SRID, as at the Python level.
+
+## Grid functions {#grid}
+
+- **Every BNG function accepts a resolution as digit text, such as `'3'`.**
+  - `gbx_bng_tessellate` and its explode form read only resolution names at the JVM level, so `'3'` raised an error. They now read digits too.
+- **`gbx_bng_geomkring` and `gbx_bng_geomkloop` accept a polygon with Z or M, and so do the custom-grid versions.**
+  - At the Python level they raised a `ValueError` for such a polygon.
+
 ## CRS and PROJ grids {#crs}
 
 - **`gbx_st_transformcrs` to a WKT or PROJ-string CRS is faster.**

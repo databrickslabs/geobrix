@@ -2,7 +2,7 @@
 
 # Functions of `geobrix-vector`
 
-GeoBrix 0.6.x. 22 SQL functions in 3 capability guides. Call a function from SQL by its `gbx_` name. The Python column is `<package>.functions.<name>`: import it as `from databricks.labs.gbx.<package> import functions`.
+GeoBrix 0.6.x. 22 SQL functions in 4 capability guides. Call a function from SQL by its `gbx_` name. The Python column is `<package>.functions.<name>`: import it as `from databricks.labs.gbx.<package> import functions`.
 
 ## Geometry validity, cleaning and coverage checks
 
@@ -54,3 +54,11 @@ Read more: [Subdividing Geometries](https://databrickslabs.github.io/geobrix/doc
 | `gbx_st_legacyaswkb` | Decode a legacy Mosaic geometry struct to ISO WKB, with Z and holes kept. | `vectorx.functions.st_legacyaswkb` | 0.2.0 | [api/vectorx-functions](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions#st_legacyaswkb) |
 | `gbx_st_subdivide` | Split a geometry into parts of at most a vertex limit, one row per part, so a large polygon or line joins and indexes faster. | `vectorx.functions.st_subdivide` | 0.6.1 | [api/vectorx-functions](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions#st_subdivide) |
 | `gbx_st_triangulate` | Build a Delaunay triangulation of Z-valued points and break lines, constrained or conforming, one row per triangle. | `vectorx.functions.st_triangulate` | 0.4.0 | [api/vectorx-functions](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions#st_triangulate) |
+
+## Native spatial types: GEOMETRY and GEOGRAPHY in and out of GeoBrix
+
+Register GeoBrix in native mode so every geometry function returns GEOMETRY and takes GEOMETRY and GEOGRAPHY, and the vector readers and writers use native columns. Use fix_srid to store a result in Delta or Parquet, and force the faster built-in SQL and JVM forms of some functions.
+
+Read more: [Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types), [Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial).
+
+This guide has no SQL function.

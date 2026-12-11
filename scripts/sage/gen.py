@@ -4,7 +4,7 @@
   `functions.md` and `recipes.md` of every skill of the plugin in `skills/geobrix`.
 - `--check`: exit 1 when a block or a skill resource is missing or out of date. With `--out`, also when the listing
   files in that folder differ from what would be written.
-- `--out DIR`: write `DIR/listings/<id>.md` and `<id>.json` for each of the 35 listings, and `DIR/README.md`. The folder is
+- `--out DIR`: write `DIR/listings/<id>.md` and `<id>.json` for each of the 36 listings, and `DIR/README.md`. The folder is
   not part of this repository; with `--check` it is only read.
 """
 

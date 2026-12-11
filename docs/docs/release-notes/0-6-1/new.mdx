@@ -1,12 +1,29 @@
 ---
 title: New in 0.6.1
 sidebar_label: New
-description: What GeoBrix 0.6.1 adds — tile tables, terrain tiles, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
+description: What GeoBrix 0.6.1 adds — native spatial types mode, tile tables, terrain tiles, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
 ---
 
 # New in 0.6.1
 
-GeoBrix 0.6.1 adds GeoParquet read, evaluate and write functions, tile tables with tile id functions and terrain tiles. It also adds grid helpers for rasters, crop and climate downloaders and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
+GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluate and write functions, tile tables with tile id functions and terrain tiles. It also adds grid helpers for rasters, crop and climate downloaders and progress lines for long cells. This page lists what is new. [Changes](./changes.mdx) lists the behavior a user notices, and [Breaking changes](./breaking.mdx) lists what to update.
+
+## Native spatial types {#native-types}
+
+- **[`register(spark, geometry="native")`](../../api/native-spatial-types.mdx) returns Databricks `GEOMETRY` from every function that returns a geometry.**
+  - The result is `GEOMETRY(ANY)`, and each value carries the SRID of its function's rule: the input's, the target's, 27700 for a BNG cell, 4326 for a quadbin cell, or the grid's.
+  - `*_aswkb` stays `BINARY` and `*_aswkt` stays `STRING`.
+  - The mode is opt-in. The default stays `"wkb"`, and a later release may change it. Defaults change only after a measured comparison, which will be added to [Performance](../../api/performance.mdx).
+- **Every function that takes a geometry accepts `GEOMETRY` and `GEOGRAPHY`,** in both modes, besides WKB, EWKB, WKT and EWKT.
+  - A `GEOGRAPHY` is read as a geometry in SRID 4326. `st_geogfromwkb` turns a result back into one.
+- **The vector readers return `GEOMETRY(<srid>)` in native mode,** and `.option("geometry", ...)` sets the mode for one read.
+  - `<geom>_srid` and `<geom>_srid_proj` are not in the schema. A layer with no CRS reads as `GEOMETRY(0)`.
+  - The `*_gbx` vector writers and the GeoParquet writer take a native column, with the SRID of its values.
+- **[`databricks.labs.gbx.vectorx.helpers.fix_srid`](../../api/native-spatial-types.mdx#store) gives a native result the fixed type Delta and Parquet store.** It refuses a column with more than one SRID or with SRID 0, with a `Fix:`.
+- **[Faster paths you can force](../../api/native-spatial-types.mdx#force) in native mode.**
+  - Built-in SQL kernels for `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`.
+  - JVM forms for 13 functions, on dedicated compute with the JAR.
+  - Neither is the default. `register_family(..., level=, geometry="native")` forces one.
 
 ## GeoParquet {#geoparquet}
 

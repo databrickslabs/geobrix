@@ -1,6 +1,6 @@
 # gbx:sage:gen
 
-Writes or checks what GeoBrix generates for AI discovery. It writes the "What this shows" block of each example series. It also writes the `functions.md` and `recipes.md` of each skill of the GeoBrix skills plugin in `skills/geobrix`. It also writes the 35 catalog listing reports (the library, ten example series and 24 capability guides) to a folder outside this repository. It runs on the host in the curated venv (`gbx:venv:sync`), with no Docker.
+Writes or checks what GeoBrix generates for AI discovery. It writes the "What this shows" block of each example series. It also writes the `functions.md` and `recipes.md` of each skill of the GeoBrix skills plugin in `skills/geobrix`. It also writes the 36 catalog listing reports (the library, ten example series and 25 capability guides) to a folder outside this repository. It runs on the host in the curated venv (`gbx:venv:sync`), with no Docker.
 
 ## Usage
 
@@ -27,7 +27,7 @@ bash scripts/commands/gbx-sage-gen.sh --check --out <dir>
 
 ## What it reads
 
-- `resources/capabilities.yaml`: the 24 guides and what each covers.
+- `resources/capabilities.yaml`: the 25 guides and what each covers.
 - `resources/examples.yaml`: the example series.
 - `resources/listings.yaml`: the hand-written taglines and descriptions.
 - `resources/skills.yaml`: the recipes of each skill, as a source file and a marker. The excerpt comes from the tested file.

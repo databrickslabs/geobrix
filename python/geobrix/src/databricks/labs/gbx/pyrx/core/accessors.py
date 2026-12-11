@@ -84,9 +84,8 @@ def boundingbox(ds) -> bytes:
     the corners, so a south-up or east-west flipped raster gives the box a north-up one does; a rotated or skewed raster gives the
     box of its footprint's bounds), written from its lower right corner, counter-clockwise: ``shapely.box(minx, miny, maxx, maxy)``.
     The JVM level writes the same bytes (``RST_BoundingBox``)."""
-    b = (
-        ds.bounds
-    )  # (left, bottom, right, top); rasterio does not order a raster that is not north-up
+    # (left, bottom, right, top); rasterio does not order a raster that is not north-up
+    b = ds.bounds
     left, right = sorted((b.left, b.right))
     bottom, top = sorted((b.bottom, b.top))
     geom = box(left, bottom, right, top)

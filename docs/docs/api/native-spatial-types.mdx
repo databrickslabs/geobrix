@@ -13,7 +13,7 @@ By default GeoBrix returns geometry as WKB bytes. Native mode returns Databricks
 
 In native mode, every function that returns a geometry returns `GEOMETRY(ANY)`. The vector readers return `GEOMETRY(<srid>)`, and the vector writers take a native column.
 
-In both modes, every function that takes a geometry accepts a `GEOMETRY`, a `GEOGRAPHY`, WKB, EWKB, WKT or EWKT. You do not cast first.
+At the Python level, every function that takes a geometry accepts a `GEOMETRY`, a `GEOGRAPHY`, WKB, EWKB, WKT or EWKT, in both modes. You do not cast first. In the default mode, a function that the JAR serves takes the binary and text forms only: pass `st_asewkb(geom)` to it. See [Inputs](#inputs).
 
 :::info Databricks Runtime required
 Native mode needs a runtime that has the `GEOMETRY` type: Databricks Runtime 17.3 or later, or Serverless. It is refused with a `Fix:` anywhere else. See [Runtimes](#runtimes).
@@ -51,7 +51,7 @@ The vector readers also take a per-read option. `.option("geometry", "native")` 
 
 ## Inputs {#inputs}
 
-Every function that takes a geometry accepts these forms under one name, in both modes:
+At the Python level, every function that takes a geometry accepts these forms under one name, in both modes. The exception for the JAR is below the examples.
 
 | Form | Example |
 |---|---|
@@ -86,7 +86,7 @@ In a native session, `GEOMETRY` and `GEOGRAPHY` go in the same way.
 
 - **GEOGRAPHY** is read as a geometry in SRID 4326. The result is a `GEOMETRY`. See [GEOGRAPHY](#geography) to go back.
 - **A SRID of 0** passes through as 0.
-- **In the default mode with the JAR,** a function that runs at the JVM level refuses a native value. These are the BNG and custom-grid functions that take a geometry, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_transformcrs` and `gbx_rst_viewshed`. Register with `geometry="native"`, or pass `st_asewkb(geom)`.
+- **In the default mode, a function the JAR serves takes WKB, EWKB, WKT and EWKT only.** It runs at the JVM level on dedicated compute, and it refuses a `GEOMETRY` or `GEOGRAPHY`. These are the BNG and custom-grid functions that take a geometry, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_transformcrs` and `gbx_rst_viewshed`. Pass `st_asewkb(geom)`, or register with `geometry="native"`.
 - **`gbx_rst_viewshed`** takes a `GEOMETRY` observer only in native mode, where the session supports FILE columns.
 
 ## Outputs {#outputs}
@@ -141,20 +141,24 @@ A geometry with Z keeps its Z. The default mode returns the same bytes it return
 
 ## Refusals {#refusals}
 
-A call that cannot return a valid native value fails, and the message ends with a `Fix:`. GeoBrix never drops a CRS or a Z to make a call pass.
+Each refusal below ends with a `Fix:`. GeoBrix never drops a CRS or a Z to make a call pass.
 
 | Cause | Where | The `Fix:` |
 |---|---|---|
-| A result CRS with no integer SRID. It has no EPSG or ESRI code, such as a custom projection. | `gbx_st_transformcrs` in native mode. `gbx_st_setcrs` refuses it in both modes. | `Fix: register with geometry="wkb" to keep a CRS without an SRID.` |
+| A result CRS with no integer SRID. It has no EPSG or ESRI code, such as a custom projection. | `gbx_st_transformcrs`, in native mode. The default mode returns plain WKB with no SRID. | `Fix: register with geometry="wkb" to keep a CRS without an SRID.` |
+| A CRS with no integer SRID, given to stamp on a geometry. A geometry can only hold an integer SRID. | `gbx_st_setcrs`, in both modes | `Fix: pass a CRS with an EPSG or ESRI code, such as 'EPSG:32633', or an integer SRID.` |
+| A CRS that cannot be parsed. | `gbx_st_setcrs` and `gbx_st_transformcrs`, in both modes | `Fix: pass EPSG:<code> (or another AUTHORITY:CODE), an integer SRID, WKT, PROJJSON or a +proj string` |
 | A vertex with no Z (its Z is NaN). A native value cannot hold it. | A function result, in native mode | `Fix: give every vertex a Z, drop Z first with st_force2d, or register with geometry="wkb" to keep partial Z.` |
 | More than one SRID in the geometry column. A layer has one CRS. | A vector writer given a native column | `Fix: st_transform every geometry to one SRID first (vectorx.helpers.fix_srid then gives the column its fixed type), or write one SRID at a time (filter on st_srid).` |
-| More than one SRID in the column. | `fix_srid` | `Fix: st_transform(geom, <n>) to one SRID first, or filter on st_srid(geom).` |
-| SRID 0, so no CRS to fix the column to. | `fix_srid` | `Fix: set the one you know with st_setsrid(geom, <n>) with a literal n.` |
-| No geometry at all (every row is NULL, or no row). | `fix_srid` | `Fix: set one yourself with st_setsrid(geom, <n>) with a literal n.` |
+| More than one SRID in the column. | `fix_srid` | `Fix: st_transform(<col>, <n>) to one SRID first, or filter on st_srid(<col>).` |
+| SRID 0, so no CRS to fix the column to. | `fix_srid` | `Fix: set the one you know with st_setsrid(<col>, <n>) with a literal n.` |
+| No geometry at all (every row is NULL, or no row). | `fix_srid` | `Fix: set one yourself with st_setsrid(<col>, <n>) with a literal n.` |
 | `geometry=` together with `target="uc"`. | `register` | `Fix: drop geometry=, or register the session with target='session'.` |
 | A word that is no mode. | `register` | `Fix: pass geometry="wkb" or geometry="native".` |
 
-The first two are refused by the function that returns the value. These calls show them.
+In `fix_srid`, `<col>` is the name of your column.
+
+The no-SRID and no-Z rows are refused by the function that returns the value. These calls show them.
 
 <CodeFromTest
   code={nativeDbrExamples}
@@ -238,9 +242,14 @@ A native read refuses these cases, each with a `Fix:`:
 
 | Cause | The `Fix:` |
 |---|---|
+| The `geometry` option is neither `"wkb"` nor `"native"`. | `Fix: pass .option("geometry", "wkb") or .option("geometry", "native"), or leave it out to follow the session's mode (register(spark, geometry=...)).` |
+| The layer CRS cannot be resolved. | `Fix: check the PROJ data of this environment, or read with .option("geometry", "wkb").` |
 | The layer CRS has no EPSG or ESRI code. | `Fix: read with .option("geometry", "wkb") to keep a CRS without an SRID.` |
+| The runtime does not know the SRID of the layer. | `Fix: read with .option("geometry", "wkb"), or reproject the layer to an SRID the runtime knows.` |
 | A later file of one read has another SRID than the first. | `Fix: read the files of each SRID separately, or read with .option("geometry", "wkb").` |
+| A vertex of the layer has no Z (its Z is NaN). | `Fix: read with .option("geometry", "wkb") to keep partial Z.` |
 | `asWKB` is `false`, because WKT has no native form. | `Fix: drop asWKB, or read with .option("geometry", "wkb").` |
+| The runtime has no `GEOMETRY` type. | `Fix: read with .option("geometry", "wkb").` |
 
 ### Writers
 
@@ -257,7 +266,11 @@ The vector writers take a native column in both modes. These are the six `*_gbx`
 
 - The column can be `GEOMETRY` or `GEOGRAPHY` (always 4326). The SRID comes from the values, so you add no `<geom>_srid` column.
 - The layer is the one the same geometry and SRID write from WKB.
-- A frame with two native geometry columns, a native column plus `sridCol`, or `geomCol` that names another column is refused with a `Fix:`.
+- These cases are refused, each with a `Fix:`:
+  - A frame with two native geometry columns: `Fix: keep one geometry column, and write the others as text or bytes (st_astext, st_asbinary).`
+  - `geomCol` that names another column: `Fix: pass geomCol='<column>', or drop it, or cast '<column>' with st_asbinary and add a SRID column.`
+  - A native column with `sridCol`: `Fix: drop the sridCol option.`
+  - A value that is not a native geometry: `Fix: write a GEOMETRY or GEOGRAPHY column, or a WKB column with its SRID column.`
 - A column with more than one SRID is refused, as the [Refusals](#refusals) table shows. A write does not publish any output when it is refused.
 
 ## GEOGRAPHY {#geography}
@@ -295,12 +308,14 @@ This call shows the refusal on a runtime with no `GEOMETRY` type.
 
 ## Faster paths you can force {#force}
 
-In native mode, two kinds of faster path exist for some functions. Neither is the default yet. Each runs the same function with the same answer, and you ask for it by name.
+Two kinds of faster path exist for some functions in native mode. You force each by name. Neither kind is a default. Each gives the same answer as the default level.
 
 - **Built-in SQL kernels (L0)** for `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. The kernel calls the built-in `st_*` and `h3_*` functions. A call it cannot serve goes to the Python level, which gives the answer.
 - **JVM forms (L1)** for 13 functions: `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_centroid`, `gbx_st_transformcrs`, `gbx_st_legacyaswkb` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
 
-The defaults stay as they are until a measured comparison shows a form is faster. The comparison will be added to [Performance](./performance.mdx). See [Execution tiers](./execution-tiers.mdx) for the levels.
+The defaults stay as they are until a measured comparison shows a form is faster. The comparison will be added to [Performance](./performance.mdx). See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
+
+Three functions already run at the JVM level by default in native mode, on dedicated compute with the JAR: `gbx_bng_centroid`, `gbx_bng_cellunion` and `gbx_bng_cellintersection`. They take no geometry, and the SRID of their result is fixed at 27700. They keep that level, and their result is wrapped to `GEOMETRY`. Every other function that takes or returns a geometry runs at the Python level by default in native mode.
 
 Force a level with `register_family`, in `databricks.labs.gbx.manager`. It takes the name prefixes, `only`, `level` and `geometry`, and returns the level it chose for each name.
 
@@ -343,7 +358,7 @@ A forced JVM form takes a `GEOMETRY` alone. It does not take WKB, WKT or `GEOGRA
 />
 
 - A name with no form at the level you ask for is refused, and the message says why.
-- A built-in SQL kernel that only native mode has is refused when you force it in a `"wkb"` session.
+- The kernels of `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs` and `gbx_st_makevalid` exist in native mode only. Forcing one in a `"wkb"` session is refused. The `gbx_h3_cell_bbox` kernel works in both modes.
 - The JVM function of a native session answers as the Python level does, including a refusal.
 
 ## Next steps

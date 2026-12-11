@@ -73,6 +73,16 @@ SOURCES = [
     ("reader_no_srid", "ds/vector.py", 'Fix: read with .option("geometry", "wkb") to keep a CRS without an SRID.'),
     ("reader_two_srids", "ds/vector.py", "Fix: read the files of each SRID separately, or read with "),
     ("reader_wkt", "ds/vector.py", "Fix: drop asWKB, or read with "),
+    ("reader_option", "ds/vector.py", 'Fix: pass .option("geometry", "wkb") or .option("geometry", "native"), or leave it out to follow '),
+    ("reader_crs_unresolved", "ds/vector.py", 'Fix: check the PROJ data of this environment, or read with .option("geometry", "wkb").'),
+    ("reader_unknown_srid", "ds/vector.py", 'Fix: read with .option("geometry", "wkb"), or reproject the layer to an SRID the runtime knows.'),
+    ("reader_nan_z", "_native_out.py", 'Fix: read with .option("geometry", "wkb") to keep partial Z.'),
+    ("reader_no_types", "ds/vector.py", "Databricks Runtime 17.3 and later). Fix: read with .option(\"geometry\", \"wkb\")."),
+    ("write_two_columns", "ds/vector.py", "Fix: keep one geometry column, and write the others as text or bytes (st_astext, st_asbinary)."),
+    ("write_geomcol", "ds/vector.py", "or drop it, or cast {native!r} with st_asbinary and add a SRID column."),
+    ("write_sridcol", "ds/vector.py", "Fix: drop the sridCol option."),
+    ("write_not_native", "ds/vector.py", "Fix: write a GEOMETRY or GEOGRAPHY column, or a WKB column with its SRID column."),
+    ("bad_crs", "core/crs.py", "Fix: pass EPSG:<code> (or another AUTHORITY:CODE), an integer SRID, WKT, PROJJSON or a +proj string"),
 ]
 
 
@@ -87,6 +97,9 @@ def test_every_fix_the_page_quotes_is_the_text_of_the_code():
 
     assert ex.FIX_TEXTS["no_srid"] == _native_out.NO_SRID_FIX
     assert ex.FIX_TEXTS["nan_z"] == _native_out.NAN_Z_FIX
+    from databricks.labs.gbx.pyvx import _crs
+
+    assert ex.FIX_TEXTS["setcrs_no_srid"] == _crs.SETCRS_NO_SRID_FIX
     for key, rel, fragment in SOURCES:
         text = _source(rel)
         assert fragment in text, (key, rel, fragment)

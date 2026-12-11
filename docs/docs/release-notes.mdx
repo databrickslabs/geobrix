@@ -18,7 +18,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 
 ### New {#v061-new}
 
-- **[Native spatial types (opt-in)](./release-notes/0-6-1/new.mdx#native-types).** `register(spark, geometry="native")` returns `GEOMETRY` from every geometry function. Every geometry input takes `GEOMETRY` and `GEOGRAPHY`, the vector readers and writers use native columns, and `fix_srid` makes a result storable. The default stays WKB for now.
+- **[Native spatial types (opt-in)](./release-notes/0-6-1/new.mdx#native-types).** `register(spark, geometry="native")` returns `GEOMETRY` from every geometry function. Every geometry function at the Python level takes `GEOMETRY` and `GEOGRAPHY`, the vector readers and writers use native columns, and `fix_srid` makes a result storable. The default stays WKB for now.
 - **[GeoParquet in and out of the lakehouse](./release-notes/0-6-1/new.mdx#geoparquet).** `gbx_geoparquet_read`, `gbx_geoparquet_evaluate` and `gbx_geoparquet_write` move GeoParquet 1.x and 2.0 to and from `GEOMETRY` columns. [Big Data Formats](./release-notes/0-6-1/new.mdx#big-data-formats) covers Parquet, Delta Lake and Iceberg.
 - **[Tile tables](./release-notes/0-6-1/new.mdx#tile-tables).** `gbx_tiles_write` writes a tile pyramid to a Delta table keyed by PMTiles tile id. `gbx_tile_id` and `gbx_tile_zxy` convert between tile ids and `z`, `x`, `y`. Tables convert to and from PMTiles archives.
 - **[Terrain tiles](./release-notes/0-6-1/new.mdx#terrain-tiles).** `gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` and `gbx_rst_terraindecode` pack DEM heights into Terrain-RGB or Terrarium tiles for MapLibre, deck.gl, OpenLayers and QGIS, and decode them back. `gbx_tiles_write(encoding=)` records the encoding in a tile table and its PMTiles archive.

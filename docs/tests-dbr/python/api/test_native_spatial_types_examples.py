@@ -228,7 +228,10 @@ def test_the_jvm_form_can_be_forced_on_dedicated_compute_and_gives_the_default_a
 
     square = shapely.box(530000, 180000, 531500, 181500)
     native.createDataFrame([(bytes(shapely.to_wkb(square)),)], ["wkb"]).createOrReplaceTempView("shapes")
-    at_l1 = sorted(_one(native, ex.FORCE_L1_SQL)["cells"])
-    register(native, only=["gbx_bng_polyfill"])
-    at_default = sorted(_one(native, ex.FORCE_L1_SQL)["cells"])
+    try:
+        at_l1 = sorted(_one(native, ex.FORCE_L1_SQL)["cells"])
+        register(native, only=["gbx_bng_polyfill"])
+        at_default = sorted(_one(native, ex.FORCE_L1_SQL)["cells"])
+    finally:
+        native.catalog.dropTempView("shapes")
     assert at_l1 == at_default and at_l1

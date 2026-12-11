@@ -152,6 +152,9 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ## CRS and PROJ grids {#crs}
 
+- **`gbx_st_setcrs` ends its refusal of a CRS with no integer SRID with a `Fix:`.**
+  - Such a CRS is a raw WKT or PROJ string, or a non-numeric code such as `OGC:CRS84`. The call was refused before, in both modes, with no `Fix:`.
+  - The `Fix:` says to pass an EPSG or ESRI code.
 - **`gbx_st_transformcrs` to a WKT or PROJ-string CRS is faster.**
   - It resolves each pair of CRSes once per worker thread, not once per row.
   - A row to the NWS HRAP WKT took 5 ms on a laptop and now takes 0.06 ms.

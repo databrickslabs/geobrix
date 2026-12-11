@@ -147,7 +147,7 @@ def _resolves(url):
 # --- the set ----------------------------------------------------------------------------------------------------
 
 
-def test_there_are_35_listings_with_unique_client_refs(built):
+def test_every_listing_has_a_unique_client_ref(built):
     assert len(built) == 36
     refs = [x.client_ref for x in built]
     assert len(set(refs)) == 36

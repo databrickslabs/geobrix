@@ -168,10 +168,7 @@ def test_the_l0_form_is_not_applicable_where_the_session_cannot_create_sql_funct
 ):
     from databricks.labs.gbx.manager import capabilities
 
-    class Caps:
-        sql_functions = False
-
-    monkeypatch.setattr(capabilities, "detect", lambda spark, need_jvm=False: Caps())
+    monkeypatch.setattr(capabilities, "sql_functions_supported", lambda spark: False)
     ctx = levels._Ctx(
         spark=object(),
         warmup=0,
@@ -233,10 +230,7 @@ def test_a_supervised_rung_hands_the_geometry_mode_back_so_the_next_form_registe
 def test_the_l0_note_says_why_a_session_cannot_create_sql_functions(monkeypatch):
     from databricks.labs.gbx.manager import capabilities
 
-    class Caps:
-        sql_functions = False
-
-    monkeypatch.setattr(capabilities, "detect", lambda spark, need_jvm=False: Caps())
+    monkeypatch.setattr(capabilities, "sql_functions_supported", lambda spark: False)
     monkeypatch.setattr(
         capabilities, "sql_functions_why", lambda spark: "ParseException: no SQL UDF"
     )
@@ -253,3 +247,21 @@ def test_the_l0_note_says_why_a_session_cannot_create_sql_functions(monkeypatch)
     assert levels._cannot_run_here(f0, None, ctx).endswith(
         "(ParseException: no SQL UDF)"
     )
+
+
+def test_the_l0_form_runs_where_the_session_creates_sql_functions(monkeypatch):
+    """`detect(need_jvm=False)` never probes, so it cannot be what judges the kernel level: the probe is."""
+    from databricks.labs.gbx.manager import capabilities
+
+    monkeypatch.setattr(capabilities, "sql_functions_supported", lambda spark: True)
+    ctx = levels._Ctx(
+        spark=object(),
+        warmup=0,
+        measured=1,
+        corpus="",
+        schema=None,
+        uc=None,
+        registered={},
+    )
+    f0 = next(f for f in lf.FORMS["NK"] if f.level == "L0")
+    assert levels._cannot_run_here(f0, None, ctx) is None

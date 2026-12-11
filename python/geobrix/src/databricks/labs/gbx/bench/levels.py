@@ -1230,8 +1230,8 @@ def _cannot_run_here(
     if form.level == "L0" and ctx is not None:
         from databricks.labs.gbx.manager import capabilities
 
-        caps = capabilities.detect(ctx.spark, need_jvm=False)
-        if not caps.sql_functions:
+        # the probe itself: `detect(need_jvm=False)` does not run it and always answers False
+        if not capabilities.sql_functions_supported(ctx.spark):
             why = capabilities.sql_functions_why(ctx.spark)
             return (
                 "this session cannot create SQL functions, which the SQL kernel level (L0) is"

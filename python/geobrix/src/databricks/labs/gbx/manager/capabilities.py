@@ -195,6 +195,11 @@ _SQLFN_WHY: Dict[int, str] = (
 )  # id(session) -> the first line of the error of a failed probe, for the message that says why
 
 
+def sql_functions_supported(spark) -> bool:
+    """Whether ``spark`` creates temporary SQL functions, probed once per session (what `detect` reports with a JVM probe)."""
+    return _sql_functions(spark)
+
+
 def sql_functions_why(spark) -> str:
     """Why ``spark`` cannot create temporary SQL functions (the first line of the probe's error), "" when it can."""
     return "" if _sql_functions(spark) else _SQLFN_WHY.get(id(spark), "")

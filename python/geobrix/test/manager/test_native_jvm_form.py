@@ -134,16 +134,33 @@ def test_the_names_with_a_native_jvm_form_are_the_scalars_that_take_or_need_a_ge
         assert levels.native_jvm_form_gap(F[name]) == levels.NATIVE_JVM_OUT_REASON
 
 
+# the forms the NK A/B measured at least 1.2x faster, for a function with no geometry input: a native session takes them by default
+MEASURED_DEFAULTS = ["gbx_custom_centroid", "gbx_st_legacyaswkb", "gbx_rst_boundingbox"]
+
+
 @pytest.mark.parametrize("name", HAS_FORM + NO_FORM)
-def test_a_native_session_never_chooses_the_jvm_level_by_default(name):
+def test_a_native_session_chooses_the_jvm_level_by_default_only_where_it_was_measured(
+    name,
+):
     fn = F[name]
     assert levels.select(fn, _caps(), geometry="wkb").level == "L1"
     for prefer in (None, "L1"):
         choice = levels.select(fn, _caps(), prefer=prefer, geometry="native")
-        assert choice.level == "L3", (name, prefer)
-        assert choice.reasons, name
-    # the table of preferences names no native form: the form is a forced level, whatever the measurement says later
+        if name in MEASURED_DEFAULTS:
+            assert choice.level == "L1", (name, prefer)
+        else:
+            assert choice.level == "L3", (name, prefer)
+            assert choice.reasons, name
+    # a wkb session keeps its row, and every other form is a forced level, whatever a later measurement says
     assert levels.PREFERENCE.get(name, ("L1", "L3")) == ("L1", "L3")
+
+
+def test_the_measured_native_defaults_take_no_geometry_and_are_exactly_the_listed_jvm_forms():
+    listed = sorted(n for n, o in levels.NATIVE_PREFERENCE.items() if o[0] == "L1")
+    assert listed == sorted(MEASURED_DEFAULTS)
+    for name in listed:
+        assert not F[name].takes_geometry
+        assert levels.native_default_gap(F[name], "L1") is None
 
 
 def test_a_geometry_input_says_what_the_forced_form_takes():

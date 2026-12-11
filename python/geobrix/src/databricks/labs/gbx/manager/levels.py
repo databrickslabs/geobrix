@@ -201,7 +201,18 @@ FAMILY_PREFERENCE: Dict[str, Tuple[str, ...]] = {
 # only after the NK A/B measured the level at least 1.2x faster than the Python level at 4x or 16x rows in a native session, and only
 # if the level meets the default-input contract (`native_default_gap`): it takes every input the Python level takes. A wkb session
 # never reads this table.
-NATIVE_PREFERENCE: Dict[str, Tuple[str, ...]] = {}
+NATIVE_PREFERENCE: Dict[str, Tuple[str, ...]] = {
+    # The NK A/B of 2026-12-11 (native session, medians of 3 iterations at 1x, 4x and 16x rows, equal output). Each function takes no
+    # geometry, so the contract holds. How many times faster than the Python level (L3):
+    # the SQL kernel of the H3 cell box, DBR 19 dedicated 2.9x to 3.6x (centroids) and 1.75x to 1.87x (envelopes), Serverless
+    # environment 6 3.2x to 3.4x and 1.30x to 1.38x;
+    "gbx_h3_cell_bbox": ("L0", "L3"),
+    # the JVM forms, DBR 19 dedicated with the JAR: custom-grid centroid 13.4x, 8.2x and 32.6x; the legacy Mosaic decode 6.7x, 4.3x and
+    # 17.9x; the raster bounding box 1.10x, 1.26x and 1.35x (1x, 4x and 16x tiles).
+    "gbx_custom_centroid": ("L1", "L3"),
+    "gbx_st_legacyaswkb": ("L1", "L3"),
+    "gbx_rst_boundingbox": ("L1", "L3"),
+}
 L3_ORDER: Tuple[str, ...] = ("d", "c1", "c0")
 # The user-facing name of each level, as the fallback lines print it ("geobrix: JVM level unavailable: ...").
 NAMES = {
@@ -551,7 +562,8 @@ NATIVE_DEFAULT_CONTRACT_REASON = (
 def native_default_gap(fn, level: str) -> Optional[str]:
     """Why ``level`` cannot be the default of ``fn`` in a native session, or None. The default-input contract: a function that takes a
     geometry (or a chip, a struct with a geometry field) takes it in every form at its Python level, and the SQL kernel (L0) and the
-    JVM form (L1) take a GEOMETRY alone. They can be a default only for a function with no geometry input."""
+    JVM form (L1) take a GEOMETRY alone. They can be a default only for a function with no geometry input.
+    """
     if level in ("L0", "L1") and (fn.takes_geometry or _takes_geometry_fields(fn)):
         return NATIVE_DEFAULT_CONTRACT_REASON
     return None

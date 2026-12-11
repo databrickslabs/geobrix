@@ -183,6 +183,23 @@ def test_cell_bbox_kernel_also_serves_a_wkb_session(spark):
     assert max(abs(a - b) for a, b in zip(out["L0"], out["L3"])) <= CELL_BOUNDS, out
 
 
+def test_cell_bbox_kernel_is_the_default_of_a_native_session_and_not_of_a_wkb_one(spark):
+    """The NK A/B (DBR 19 and Serverless environment 6) measured the kernel 1.3x to 3.6x faster, and it takes a cell id, so a native
+    session takes it without being asked. A `wkb` session keeps the Python level."""
+    _need(spark, "h3_centeraswkb", "h3_boundaryaswkb", "st_envelope", "st_xmin", "st_ymin", "st_xmax", "st_ymax")
+    sql = f"SELECT gbx_h3_cell_bbox({CELLS['resolution 8']}, 4326, 'spatial_envelope')"
+    try:
+        res = manager.register(spark, only=["gbx_h3_cell_bbox"], geometry="native")
+        assert res["gbx_h3_cell_bbox"].level == "L0", res["gbx_h3_cell_bbox"]
+        at_default = _one(spark, sql)
+        res = manager.register(spark, only=["gbx_h3_cell_bbox"], geometry="wkb")
+        assert res["gbx_h3_cell_bbox"].level == "L3", res["gbx_h3_cell_bbox"]
+        at_python = _one(spark, sql)
+    finally:
+        manager.register(spark, only=["gbx_h3_cell_bbox"], geometry="native")
+    assert max(abs(a - b) for a, b in zip(at_default, at_python)) <= CELL_BOUNDS, (at_default, at_python)
+
+
 def test_cell_bbox_of_an_id_that_is_no_cell_but_has_a_cell_shape_is_what_python_gives(spark):
     """An id with a valid-looking header and a bad body: the built-in boxes it, the Python level raises. The kernel serves a cell
     only when ``h3_isvalid`` says so."""

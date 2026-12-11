@@ -6,8 +6,8 @@ function's rule gives. OSS PySpark 4.2 has neither `st_asewkb` nor `st_geomfrome
 that has them and the JAR: `gbx:test:python-dbr --path native_jvm/test_native_jvm_forms.py ...`.
 
 Each test registers the name in a native session at the level it forces (`L3`, then `L1`) and compares the two answers. The JVM
-form is never a default level, so these tests are what the A/B measurement (`NK`, `gbx:bench:cluster --levels NK`) reads before it
-may become one.
+form is a default level only where the A/B measurement (`NK`, `gbx:bench:cluster --levels NK`) found it at least 1.2x faster and the
+function takes no geometry; the rest are forced.
 
 Tolerances, and why:
 
@@ -530,10 +530,19 @@ def test_the_jvm_form_takes_a_geometry_alone(spark):
     assert wrapped > 0
 
 
-def test_a_native_session_still_defaults_to_the_python_level(spark):
-    for name in ("gbx_bng_polyfill", "gbx_bng_pointascell", "gbx_st_transformcrs", "gbx_rst_boundingbox", "gbx_custom_centroid"):
+def test_a_native_session_takes_the_python_level_for_a_function_that_takes_a_geometry(spark):
+    """The JVM form takes a GEOMETRY alone, and a default takes every form the Python level takes: so these stay at the Python level
+    though the JVM form is 2.3x to 15x faster (NK, DBR 19)."""
+    for name in ("gbx_bng_polyfill", "gbx_bng_pointascell", "gbx_st_transformcrs", "gbx_bng_cellunion", "gbx_custom_polyfill"):
         res = manager.register(spark, only=[name], geometry="native")
         assert res[name].level == "L3", (name, res[name])
+
+
+def test_a_native_session_takes_the_jvm_form_for_a_function_that_takes_no_geometry_and_it_was_measured_faster(spark):
+    """The NK A/B: the custom-grid centroid 8x to 33x, the legacy decode 4x to 18x, the raster box 1.26x and 1.35x (DBR 19, JAR)."""
+    for name in ("gbx_rst_boundingbox", "gbx_custom_centroid", "gbx_st_legacyaswkb"):
+        res = manager.register(spark, only=[name], geometry="native")
+        assert res[name].level == "L1", (name, res[name])
 
 
 # ------------------------------------------------------------------------------------------------------ the raster box

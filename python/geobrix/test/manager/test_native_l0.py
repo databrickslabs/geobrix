@@ -56,13 +56,18 @@ def test_each_function_has_a_sql_kernel_and_no_uc_sql_body(name):
     assert sqlbody.l4_source(fn) is None
 
 
-@pytest.mark.parametrize("name", NAMES)
-def test_no_native_kernel_is_a_default_level(name):
-    """L0 goes into PREFERENCE only after the A/B measurement: until then no order names it."""
+@pytest.mark.parametrize("name", NATIVE_ONLY)
+def test_no_native_kernel_that_takes_a_geometry_is_a_default_level(name):
+    """The three kernels that take a GEOMETRY are 2x to 3.7x faster than the Python level (NK, DBR 19 and Serverless), and still no
+    default: a default takes every geometry form the Python level takes, and a kernel takes a GEOMETRY alone.
+    """
     fn = MAN.functions[name]
     assert "L0" not in levels.PREFERENCE.get(name, ())
+    assert "L0" not in levels.NATIVE_PREFERENCE.get(name, ())
+    assert "L0" not in levels.order(fn, "native")
     assert "L0" not in levels.order(fn)
     assert "L0" not in levels.FAMILY_PREFERENCE.get(fn.family, ())
+    assert levels.native_default_gap(fn, "L0") == levels.NATIVE_DEFAULT_CONTRACT_REASON
     for mode in ("wkb", "native"):
         got = levels.select(fn, _caps(), geometry=mode)
         assert got.level != "L0", (name, mode)
@@ -92,9 +97,11 @@ def test_the_cell_box_kernel_is_a_level_of_both_modes_and_forceable_in_each():
     for mode in ("wkb", "native"):
         assert levels.l0_mode_skip(fn, mode) is None
         assert levels.select(fn, _caps(), prefer="L0", geometry=mode).level == "L0"
-        assert (
-            levels.select(fn, _caps(), geometry=mode).level != "L0"
-        )  # never a default
+    # the default of a native session only (2.9x to 3.6x and 1.75x to 1.87x on DBR 19, 1.3x to 3.4x on Serverless): it takes a
+    # cell id, so it takes every input the Python level takes, and a wkb session keeps its row
+    assert levels.select(fn, _caps(), geometry="native").level == "L0"
+    assert levels.select(fn, _caps(), geometry="wkb").level != "L0"
+    assert levels.native_default_gap(fn, "L0") is None
     # the same kernel text in both (no geometry parameter or result to retype)
     assert sqlwrap.sql_kernel(fn) == sqlwrap.sql_kernel(fn, native=True)
 

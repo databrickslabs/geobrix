@@ -115,17 +115,17 @@ def test_the_result_wrapper_calls_the_private_function_with_every_parameter():
         ("gbx_bng_centroid", "L1"),  # a scalar: wrapped
         (
             "gbx_rst_boundingbox",
-            "L3",
-        ),  # the JVM form that writes the raster's SRID is used only when forced
+            "L1",
+        ),  # the JVM form that writes the raster's SRID: 1.10x, 1.26x and 1.35x the Python level (NK, DBR 19)
         (
             "gbx_bng_cellunion",
             "L3",
         ),  # a chip in any form is the Python level's; the JVM form takes GEOMETRY chips and is forced
         (
             "gbx_custom_centroid",
-            "L3",
-        ),  # the SRID is the grid argument's: the JVM form that sets it is used only when forced
-        ("gbx_st_legacyaswkb", "L3"),  # the same, from the legacy struct
+            "L1",
+        ),  # the SRID is the grid argument's: the JVM form that sets it, 8x to 33x the Python level (NK, DBR 19)
+        ("gbx_st_legacyaswkb", "L1"),  # the same, from the legacy struct: 4.3x to 17.9x
         (
             "gbx_bng_tessellateexplode",
             "L3",
@@ -166,19 +166,22 @@ def test_wkb_mode_text_is_what_it_was():
         assert _native_out.sql_return_type(fn) == sqlwrap.sql_type(fn.returns_session)
 
 
-def test_a_raster_function_that_takes_the_input_srid_runs_at_the_python_level_in_native_mode():
+def test_a_raster_function_that_takes_the_input_srid_has_a_native_form_that_writes_it():
     """Keyed on the row (an `input` rule and a tile first parameter), not on the name. The JVM writes plain WKB for a raster, so a
-    native session gets the raster's SRID from the Python level, unless the row names a native companion that writes it (then the
-    JVM form exists, and is used only when forced)."""
+    native session gets the raster's SRID from the JVM form of the row's native companion, which wraps the result: it is the
+    default where the NK A/B measured it faster (`NATIVE_PREFERENCE`), and a row with the same shape that is not listed keeps the
+    Python level."""
     import dataclasses
 
     fn = MAN.functions["gbx_rst_boundingbox"]
     assert fn.geometry_srid == "input" and fn.params[0].session[0] == "TILE"
     wkb = levels.select(fn, _caps(), geometry="wkb")
-    assert wkb.level == "L1"  # wkb mode keeps the JVM level
+    assert wkb.level == "L1"
     choice = levels.select(fn, _caps(), geometry="native")
-    assert choice.level == "L3"
-    assert any(levels.NATIVE_JVM_SRID_REASON in r for r in choice.reasons)
+    assert choice.level == "L1" and not choice.reasons
+    # a row of the same shape that no measurement lists takes the Python level, and says why
+    other = dataclasses.replace(fn, sql_name="gbx_rst_somebox")
+    assert levels.select(other, _caps(), geometry="native").level == "L3"
     assert "SRID" in levels.NATIVE_JVM_SRID_REASON
     # a forced level is the caller's call
     assert levels.select(fn, _caps(), ("L1", "-"), geometry="native").level == "L1"

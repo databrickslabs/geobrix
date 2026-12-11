@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import importlib
 import importlib.util
 import os
@@ -286,8 +287,20 @@ def _register_names(
         # a forced level, or a full registration, may follow a JAR staged since the last call; the per-name first-use
         # registrations of the Python API (`only=[name]`) keep the session's probes
         capabilities.forget(spark)
-    need_jvm = any("L1" in man.functions[n].levels for n in names)
+    # a native session's default can be a SQL kernel (`levels.NATIVE_PREFERENCE`): the names whose row lists one need the SQL
+    # function probe, which `detect` runs with the JVM probes only, and Serverless reports no SQL functions to the other levels
+    kernel_names = {
+        n
+        for n in names
+        if mode == "native" and "L0" in levels.NATIVE_PREFERENCE.get(n, ())
+    }
+    need_jvm = any("L1" in man.functions[n].levels for n in names) or bool(kernel_names)
     caps = capabilities.detect(spark, need_jvm)
+    kernel_caps = caps
+    if kernel_names and not caps.sql_functions:
+        kernel_caps = dataclasses.replace(
+            caps, sql_functions=capabilities.sql_functions_supported(spark)
+        )
     out = RegisterResult()
     lines: List[Tuple[str, str]] = []
     chosen = []
@@ -295,7 +308,11 @@ def _register_names(
         fn = man.functions[n]
         try:
             choice = levels.select(
-                fn, caps, overrides.get(n), prefer.get(n), geometry=mode
+                fn,
+                kernel_caps if n in kernel_names else caps,
+                overrides.get(n),
+                prefer.get(n),
+                geometry=mode,
             )
         except levels.NoLevelAvailable as exc:
             # The rest still register; the skipped name is reported once.
@@ -306,7 +323,9 @@ def _register_names(
     installed = _each(
         spark,
         [(fn, choice, n in overrides) for n, fn, choice in chosen],
-        lambda item: _install_one(spark, caps, *item),
+        lambda item: _install_one(
+            spark, kernel_caps if item[0].sql_name in kernel_names else caps, *item
+        ),
         prepare=lambda item: _warm_imports(item[0]),
     )
     for (n, _fn, _choice), (done, said) in zip(chosen, installed):

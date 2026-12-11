@@ -675,20 +675,6 @@ def _light_deps(fn):
         ) from exc
 
 
-def _say_native_jvm_form(spark, fn, forced: bool, lines) -> None:
-    """A native session that runs the JVM form of a geometry input, because it was asked for or because it is the native default,
-    says what the function takes now."""
-    if not (
-        (fn.takes_geometry or any(p.geometry_fields for p in fn.params))
-        and _api.geometry_mode(spark) == "native"
-    ):
-        return
-    if forced:
-        lines.append((fn.sql_name, levels.native_jvm_forced_note(fn)))
-    elif levels.native_default(fn, "L1", "native"):
-        lines.append((fn.sql_name, levels.native_default_note(fn, "L1")))
-
-
 def _say_native_kernel(spark, fn, forced: bool, lines) -> None:
     """A native session that runs the SQL kernel of a geometry input as its native default says what the function takes now."""
     if (
@@ -764,7 +750,6 @@ def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
                 lines.append(
                     (fn.sql_name, f"{r}; using the {levels.NAMES[level]} level")
                 )
-            _say_native_jvm_form(spark, fn, forced, lines)
             return choice
         if forced:
             raise RuntimeError(f"{fn.sql_name}: forced {level} failed: {why}")

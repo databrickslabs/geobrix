@@ -97,15 +97,14 @@ def test_the_virtual_tile_dispatch_wraps_the_jvm_branch_and_declares_the_geometr
     )  # wkb mode: as before
 
 
-def test_the_result_wrapper_calls_the_private_function_with_every_parameter():
+def test_the_native_form_template_calls_the_jvm_function_with_every_parameter():
     fn = MAN.functions["gbx_quadbin_cellunion"]
     plan = _native_out.plan_for(fn)
-    expr = _native_out.geometry_sql("gbx__l1_quadbin_cellunion({args})", plan, "BINARY")
-    ddl = sqlwrap.result_wrapper(fn, expr, _native_out.sql_return_type(fn, True))
-    assert ddl.startswith("CREATE OR REPLACE TEMPORARY FUNCTION gbx_quadbin_cellunion(")
-    assert (
-        "RETURNS GEOMETRY(ANY) RETURN st_setsrid(st_geomfromewkb(gbx__l1_quadbin_cellunion(cells)), 4326)"
-        in ddl
+    template = sqlwrap.native_form_template(
+        fn, plan, _native_out.sql_return_type(fn, True)
+    )
+    assert template == (
+        "CAST(st_setsrid(st_geomfromewkb(gbx__jvm(cells)), 4326) AS GEOMETRY(ANY))"
     )
 
 

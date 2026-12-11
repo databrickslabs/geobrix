@@ -14,9 +14,9 @@ from databricks.labs.gbx.uc import sqlbody
 _WINDOW = "struct<col_off:int,row_off:int,width:int,height:int>"
 
 
-def _sig(fn, native: bool = False, text_numbers: bool = False) -> str:
+def _sig(fn, native: bool = False) -> str:
     return ", ".join(
-        f"{p.name} {_param_type(p, native, text_numbers)}"
+        f"{p.name} {_param_type(p, native)}"
         + (f" DEFAULT {p.default}" if p.default is not None else "")
         for p in fn.params
     )
@@ -25,27 +25,12 @@ def _sig(fn, native: bool = False, text_numbers: bool = False) -> str:
 NATIVE_SQL_TYPE = "GEOMETRY(ANY)"
 
 
-def accepts_number_and_text(p) -> bool:
-    """True for a parameter the row declares as a number or text (``("INT", "STRING")``: a BNG resolution, 3 or '1km')."""
-    kinds = [t.upper() for t in p.session]
-    return (
-        "STRING" in kinds
-        and kinds[0] != "STRING"
-        and kinds[0] in ("INT", "BIGINT", "SMALLINT", "TINYINT")
-    )
-
-
-def _param_type(p, native: bool, text_numbers: bool = False) -> str:
-    """The SQL type a wrapper declares for ``p``: its first session type, or, for a geometry in a native wrapper, GEOMETRY.
-    ``text_numbers`` types a parameter that takes a number or text as STRING: a SQL function has one type per parameter, the number
-    reaches it as its digits, and the JVM function reads both.
-    """
+def _param_type(p, native: bool) -> str:
+    """The SQL type a wrapper declares for ``p``: its first session type, or, for a geometry in a native wrapper, GEOMETRY."""
     if native and p.is_geometry:
         return NATIVE_SQL_TYPE
     if native and p.geometry_fields:
         return native_struct_type(p)
-    if text_numbers and accepts_number_and_text(p):
-        return "STRING"
     return sql_type(p.session[0])
 
 
@@ -245,59 +230,49 @@ def native_struct_type(p) -> str:
     return text
 
 
-def _struct_to_bytes(p, ref: str) -> str:
-    """``ref`` (a struct) rebuilt with each of ``p.geometry_fields`` as ``st_asewkb(<field>)``; a NULL struct stays NULL."""
-    fields = struct_fields(p.session[0])
-    names = [n for n, _ in fields]
-    missing = [g for g in p.geometry_fields if g not in names]
-    if missing:
+# The two calls the native form's template holds in place of the JVM function and of a geometry's plain WKB. The installer
+# (`L1Installer.installNative`, `NativeForm.scala`) fills them in at analysis, when the types of the arguments are known.
+FORM_JVM = "gbx__jvm"
+FORM_WKB = "gbx__wkb"
+
+
+def _served_sql(fn, served: str) -> str:
+    """The row's ``native_serves`` condition, with each ``st_asbinary(<geometry parameter>)`` read as ``gbx__wkb(<parameter>)``: the
+    plain WKB of a GEOMETRY, and the argument itself for the BINARY or STRING the form also takes.
+    """
+    for p in fn.params:
+        if p.is_geometry:
+            served = re.sub(
+                rf"\bst_asbinary\(\s*{re.escape(p.name)}\s*\)",
+                f"{FORM_WKB}({p.name})",
+                served,
+            )
+    if re.search(r"\bst_asbinary\(", served):
         raise ValueError(
-            f"{p.name}: geometry field(s) {missing} are not fields of {p.session[0]}"
+            f"{fn.sql_name}: native_serves reads a value other than a geometry parameter as WKB: {served!r}"
         )
-    parts = ", ".join(
-        (
-            f"'{n}', st_asewkb({ref}.{n})"
-            if n in p.geometry_fields
-            else f"'{n}', {ref}.{n}"
-        )
-        for n in names
-    )
-    return f"IF({ref} IS NULL, NULL, named_struct({parts}))"
+    return served
 
 
-def _jvm_arg(p, native: bool) -> str:
-    """The text a native JVM wrapper passes to the JVM function for ``p``: a GEOMETRY goes as EWKB bytes (``st_asewkb``, which
-    carries its SRID; the JVM reads EWKB), any other parameter as it is."""
-    if native and p.geometry_fields:
-        if p.session[0].strip().lower().startswith("array<"):
-            # an array of structs: each member rebuilt (a built-in on a field of the lambda variable; no SQL function of ours inside)
-            return f"transform({p.name}, gbx_c -> {_struct_to_bytes(p, 'gbx_c')})"
-        return _struct_to_bytes(p, p.name)
-    return f"st_asewkb({p.name})" if native and p.is_geometry else p.name
-
-
-def result_wrapper(
-    fn,
-    private_call: str,
-    returns: str,
-    native: bool = False,
-    served: str = "",
-    l3_name: str = "",
+def native_form_template(
+    fn, plan, returns: str, served: str = "", l3_name: str = ""
 ) -> str:
-    """CREATE FUNCTION text: the SQL name calls ``private_call`` (a template with ``{args}``) with every parameter in order
-    and returns it as ``returns``. A native session uses it to put ``st_geomfromewkb`` around the JVM function's
-    geometry (the JVM level returns EWKB bytes, ``_native_out.geometry_sql``).
+    """The SQL expression a native session puts under the name of a JVM function: what ``gbx__jvm(<parameters>)`` becomes. A geometry
+    result is made a native geometry (``_native_out.geometry_sql``) and cast to ``returns``, as a SQL function declared it; any other
+    result is the JVM function's own. A parameter is named as itself. The installer
+    gives the JVM function a geometry as EWKB bytes (``st_asewkb`` of a GEOMETRY, a BINARY or STRING as it is, so the form takes
+    every geometry form), and a chip rebuilt the same way.
 
-    With ``native`` the wrapper is the native JVM form: each geometry parameter is typed GEOMETRY and passed on as
-    ``st_asewkb(<param>)``, and a parameter that takes a number or text (a BNG resolution) is typed STRING, which the JVM function
-    reads as the digits of an index or a size name, as the Python level does. A trailing optional parameter whose default is NULL
-    (``gbx_st_transformcrs``'s ``source_crs``) is a separate arity of the JVM function, and the JVM function gives NULL for a NULL
-    argument, so a call without it takes the shorter form: ``CASE WHEN <param> IS NULL THEN f(<the others>) ELSE f(<all>) END``.
+    A trailing optional parameter whose default is NULL (``gbx_st_transformcrs``'s ``source_crs``) is a separate arity of the JVM
+    function, and the JVM function gives NULL for a NULL argument, so a call without it takes the shorter form:
+    ``CASE WHEN <param> IS NULL THEN f(<the others>) ELSE f(<all>) END``.
 
     ``served`` (with ``l3_name``) is the SQL condition under which the JVM form answers (the row's ``native_serves``); any other row
     goes to the Python function ``l3_name``, which gets NULL for the geometry of a row the JVM answers (a Python UDF in a CASE runs on
     every row) and so does no work for it.
     """
+    from databricks.labs.gbx import _native_out
+
     params = list(fn.params)
     tail = [
         p
@@ -306,29 +281,69 @@ def result_wrapper(
     ]
     if len(tail) > 1 or (tail and tail[0] is not params[-1]):
         raise ValueError(
-            f"{fn.sql_name}: a native JVM wrapper handles one trailing NULL-default parameter, the row has {[p.name for p in tail]}"
+            f"{fn.sql_name}: a native JVM form handles one trailing NULL-default parameter, the row has {[p.name for p in tail]}"
         )
+    call = f"{FORM_JVM}({{args}})"
+    if plan is not None:
+        srid = _native_out.srid_arg_sql(fn, plan)
+        if srid is not None:
+            # `grid.srid` reads as a column path; `(grid).srid` is a field of the argument, which the installer puts in place of `grid`
+            srid = f"({srid[: -len('.srid')]}).srid"
+        call = _native_out.geometry_sql(call, plan, fn.returns_session, srid)
 
-    def call(ps) -> str:
-        return private_call.format(args=", ".join(_jvm_arg(p, native) for p in ps))
+    def of(ps) -> str:
+        return call.format(args=", ".join(p.name for p in ps))
 
     if tail:
         body = (
-            f"CASE WHEN {tail[0].name} IS NULL THEN {call(params[:-1])} "
-            f"ELSE {call(params)} END"
+            f"CASE WHEN {tail[0].name} IS NULL THEN {of(params[:-1])} "
+            f"ELSE {of(params)} END"
         )
     else:
-        body = call(params)
+        body = of(params)
+    if plan is not None:
+        body = f"CAST({body} AS {returns})"
     if served:
         first = next((p for p in params if p.is_geometry), params[0]).name
         light = ", ".join(
-            f"IF({served}, NULL, {p.name})" if p.name == first else p.name
+            (
+                f"IF({_served_sql(fn, served)}, NULL, {p.name})"
+                if p.name == first
+                else p.name
+            )
             for p in params
         )
-        body = f"CASE WHEN {served} THEN {body} ELSE {l3_name}({light}) END"
-    return (
-        f"CREATE OR REPLACE TEMPORARY FUNCTION {fn.sql_name}({_sig(fn, native, native)}) "
-        f"RETURNS {returns} RETURN {body}"
+        body = (
+            f"CASE WHEN {_served_sql(fn, served)} THEN {body} "
+            f"ELSE {l3_name}({light}) END"
+        )
+    return body
+
+
+def native_form_spec(fn, template: str) -> str:
+    """The JSON the installer takes (`NativeForm.parseSpec`): the parameters in order with their kind (``geometry``, ``chips`` for a
+    struct or an array of structs with geometry fields, else ``plain``) and default, the argument counts, and the ``template``. A
+    default is cast to the parameter's type, so an omitted argument is typed as a written one.
+    """
+    import json
+
+    params = []
+    for p in fn.params:
+        item = {"name": p.name, "kind": "plain"}
+        if p.is_geometry:
+            item["kind"] = "geometry"
+        elif p.geometry_fields:
+            item.update(kind="chips", fields=list(p.geometry_fields))
+        if p.default is not None:
+            item["default"] = f"CAST({p.default} AS {sql_type(p.session[0])})"
+        params.append(item)
+    return json.dumps(
+        {
+            "params": params,
+            "min": fn.min_args,
+            "max": fn.max_args,
+            "template": template,
+        }
     )
 
 

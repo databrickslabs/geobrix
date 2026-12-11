@@ -81,8 +81,8 @@ def install_l1(spark, fn, caps) -> Optional[str]:
         _pass_read_cap(spark)
         native = _api.geometry_mode(spark) == "native"
         if native:
-            # a native session wraps the JVM function in a SQL function (typed GEOMETRY in, st_geomfromewkb out): an aggregate
-            # and a table function cannot be wrapped, and a result whose SRID cannot be had in SQL is not wrapped either
+            # a native session wraps the JVM function (a geometry in as EWKB, st_geomfromewkb out): an aggregate and a table
+            # function cannot be wrapped, and a result whose SRID cannot be had in SQL is not wrapped either
             gap = levels.native_jvm_form_gap(fn)
             if gap is not None:
                 return f"{fn.sql_name}: {gap}"
@@ -100,7 +100,7 @@ def install_l1(spark, fn, caps) -> Optional[str]:
             r = str(inst.installGenerator(spark._jsparkSession, fn.sql_name, fqn))
             return None if r == "ok" else r
         plan = _native_out.native_plan(spark, fn)
-        # the native JVM form: a SQL function typed GEOMETRY over the JVM function, for a geometry input or a geometry result
+        # the native JVM form: the JVM function behind a builder that wraps a geometry input for it and its geometry result
         wrapped = native and (
             fn.takes_geometry
             or plan is not None
@@ -109,36 +109,31 @@ def install_l1(spark, fn, caps) -> Optional[str]:
         if not fn.accepts_virtual_tile and not wrapped:
             r = str(inst.install(spark._jsparkSession, fn.sql_name, fqn))
             return None if r == "ok" else r
+        if not fn.accepts_virtual_tile:
+            # A native session: no SQL function stands in front of the JVM function. Spark refuses a SQL function inside a
+            # generator (`explode(gbx_bng_polyfill(g, 3))`), so the installer puts a builder under the SQL name instead. It sees the
+            # types of the arguments: a GEOMETRY goes to the JVM as EWKB, a BINARY or STRING as it is, and the result comes back as
+            # a native geometry (`_native_out.geometry_sql`).
+            served, light = _native_route(spark, fn, spec)
+            template = sqlwrap.native_form_template(
+                fn,
+                plan,
+                _native_out.sql_return_type(fn, spark),
+                served=served,
+                l3_name=light,
+            )
+            r = str(
+                inst.installNative(
+                    spark._jsparkSession,
+                    fn.sql_name,
+                    fqn,
+                    sqlwrap.native_form_spec(fn, template),
+                )
+            )
+            return None if r == "ok" else r
         r = str(inst.install(spark._jsparkSession, _priv(fn, "L1"), fqn))
         if r != "ok":
             return r
-        if not fn.accepts_virtual_tile:
-            # a native session: the JVM takes EWKB bytes and returns them, and the SQL name takes and returns a GEOMETRY
-            call = f"{_priv(fn, 'L1')}({{args}})"
-            expr = (
-                call
-                if plan is None
-                else _native_out.geometry_sql(
-                    call,
-                    plan,
-                    fn.returns_session,
-                    _native_out.srid_arg_sql(fn, plan),
-                )
-            )
-            served, light = _native_route(spark, fn, spec)
-            _create_wrapper(
-                spark,
-                fn,
-                sqlwrap.result_wrapper(
-                    fn,
-                    expr,
-                    _native_out.sql_return_type(fn, spark),
-                    native=True,
-                    served=served,
-                    l3_name=light,
-                ),
-            )
-            return None
         light = _install_light_side(spark, fn)
         _create_wrapper(spark, fn, dispatch_ddl(fn, _priv(fn, "L1"), light, plan))
         return None

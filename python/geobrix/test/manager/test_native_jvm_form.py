@@ -1,14 +1,17 @@
-"""The native JVM form: the JVM function behind a SQL wrapper that takes a GEOMETRY, in a ``geometry="native"`` session.
+"""The native JVM form: the JVM function behind a builder that takes every geometry form, in a ``geometry="native"`` session.
 
-The JVM takes and returns bytes. A native session that forces the JVM level of a geometry function gets a SQL function over it:
-each geometry parameter is typed ``GEOMETRY(ANY)`` and reaches the JVM as ``st_asewkb(<param>)``, and a geometry result is made
-with ``st_geomfromewkb`` (its SRID from the row's ``geometry_srid`` rule). The form is the native default of every scalar that has
-one (``levels.NATIVE_PREFERENCE``), where the JAR is present; a function without the JAR takes the Python level. These tests read
-the DDL text on a session stub; OSS PySpark 4.2 has neither ``st_asewkb`` nor ``st_geomfromewkb``, and the live comparison with
-the Python level is ``docs/tests-dbr/python/native_jvm/test_native_jvm_forms.py`` (Databricks).
+The JVM takes and returns bytes. A native session that runs the JVM level of a geometry function installs a builder under the SQL
+name (``L1Installer.installNative``), not a SQL function: Spark refuses a SQL function inside a generator, and the canonical
+``explode(gbx_bng_polyfill(g, 3))`` is one. The builder sees the types of its arguments at analysis: a GEOMETRY reaches the JVM as
+``st_asewkb(<arg>)``, a BINARY or STRING as it is, and a geometry result is made with ``st_geomfromewkb`` (its SRID from the row's
+``geometry_srid`` rule). The form is the native default of every scalar that has one (``levels.NATIVE_PREFERENCE``), where the JAR is
+present; a function without the JAR takes the Python level. These tests read the spec the manager hands the installer, on a session
+stub; the builder itself is tested in Scala (``NativeFormTest``), OSS PySpark 4.2 has neither ``st_asewkb`` nor ``st_geomfromewkb``,
+and the live comparison with the Python level is ``docs/tests-dbr/python/native_jvm/test_native_jvm_forms.py`` (Databricks).
 """
 
 import dataclasses
+import json
 import re
 from types import SimpleNamespace
 
@@ -65,7 +68,7 @@ class JvmStub:
     """A classic session that records the SQL it is given and the JVM functions the installer is asked for."""
 
     def __init__(self, mode="native"):
-        self.sql_text, self.installs, self.generators = [], [], []
+        self.sql_text, self.installs, self.generators, self.natives = [], [], [], []
         self.conf = _Conf()
         self._jsparkSession = object()
         installer = SimpleNamespace(
@@ -74,6 +77,10 @@ class JvmStub:
             ),
             install=lambda js, name, fqn: self.installs.append((name, fqn)) or "ok",
             installGenerator=lambda js, name, fqn: self.generators.append((name, fqn))
+            or "ok",
+            installNative=lambda js, name, fqn, spec: self.natives.append(
+                (name, fqn, json.loads(spec))
+            )
             or "ok",
         )
         kernels = SimpleNamespace(L1Installer=installer)
@@ -113,6 +120,16 @@ def _ddl(name, mode="native"):
     why = jvm.install_l1(stub, F[name], _caps())
     assert why is None, why
     return stub, stub.sql_text
+
+
+def _form(name):
+    """``(stub, spec, template)`` of the native form the manager installs for ``name``: one builder under the SQL name, no SQL
+    function, no private JVM function."""
+    stub, sql = _ddl(name)
+    assert sql == [] and stub.installs == [], (name, sql, stub.installs)
+    ((installed, fqn, spec),) = stub.natives
+    assert installed == name and fqn == F[name].levels["L1"]["companion"]
+    return stub, spec, spec["template"]
 
 
 # --------------------------------------------------------------------------------------------------- which names have a form
@@ -210,30 +227,24 @@ def test_an_unlisted_function_with_a_geometry_input_keeps_the_python_level_in_a_
         assert levels.select(F[name], _caps(), geometry="wkb").level == "L1"
 
 
-def test_a_default_that_takes_a_geometry_says_what_it_takes_once_for_all_its_functions():
-    note = levels.native_default_note(F["gbx_bng_polyfill"], "L1")
-    assert note.startswith("geobrix: gbx_bng_polyfill runs on the JVM level")
-    assert "GEOMETRY" in note and "st_geomfromwkb" in note and "st_geomfromtext" in note
-    chips = levels.native_default_note(F["gbx_bng_cellunion"], "L1")
-    assert "GEOMETRY chip field" in chips and "st_geomfromwkb" in chips
+def test_a_kernel_default_says_what_it_takes_and_a_jvm_form_says_nothing_because_it_takes_every_form():
     kernel = levels.native_default_note(F["gbx_st_crs"], "L0")
-    assert "a SQL expression" in kernel and "GEOMETRY" in kernel
-    # no geometry in: nothing to say
-    assert levels.native_default_note(F["gbx_custom_centroid"], "L1") is None
-    # a Python level takes every form: nothing to say
+    assert kernel.startswith("geobrix: gbx_st_crs runs on a SQL expression")
+    assert "a geometry argument must be a GEOMETRY" in kernel
+    assert "st_geomfromwkb" in kernel and "st_geomfromtext" in kernel
+    # the JVM form takes a GEOMETRY, BINARY or STRING, and a chip with a GEOMETRY or BINARY field: nothing to say
+    for name in GEOMETRY_IN + CHIP_FORMS:
+        assert levels.native_default_note(F[name], "L1") is None, name
+    # no geometry in: nothing to say; the Python level takes every form: nothing to say
+    assert levels.native_default_note(F["gbx_custom_centroid"], "L0") is None
     assert levels.native_default_note(F["gbx_bng_polyfill"], "L3") is None
+    assert not hasattr(levels, "native_jvm_forced_note")
 
 
-def test_a_geometry_input_says_what_the_forced_form_takes():
+def test_the_reason_a_geometry_function_is_not_a_jvm_default_says_the_python_level_takes_every_form_too():
     reason = levels.NATIVE_JVM_REASON
-    assert "GEOMETRY" in reason and "st_geomfromwkb" in reason
-    assert "st_geomfromtext" in reason and "Python level" in reason
-    note = levels.native_jvm_forced_note(F["gbx_bng_polyfill"])
-    assert (
-        "gbx_bng_polyfill" in note
-        and "GEOMETRY alone" in note
-        and "st_geomfromwkb" in note
-    )
+    assert "Python level" in reason and "takes every geometry form" in reason
+    assert "GEOMETRY alone" not in reason and "st_geomfromwkb" not in reason
 
 
 def test_a_raster_function_that_cannot_have_the_form_says_why():
@@ -254,70 +265,80 @@ def test_a_raster_function_that_cannot_have_the_form_says_why():
 
 
 @pytest.mark.parametrize("name", GEOMETRY_IN)
-def test_a_geometry_input_is_typed_geometry_and_reaches_the_jvm_as_ewkb(name):
+def test_a_geometry_input_is_a_geometry_parameter_of_the_form_and_the_form_is_no_sql_function(
+    name,
+):
     fn = F[name]
-    stub, sql = _ddl(name)
-    assert len(sql) == 1 and stub.installs == [
-        (f"gbx__l1_{name[len('gbx_'):]}", fn.levels["L1"]["companion"])
-    ]
-    ddl = sql[0]
-    assert ddl.startswith(f"CREATE OR REPLACE TEMPORARY FUNCTION {name}(")
-    sig = ddl[ddl.index("(") + 1 : ddl.index(") RETURNS")]
-    parts = _native_out._split_top(sig)
-    assert [p.split(" ")[0] for p in parts] == [p.name for p in fn.params]
-    for p, text in zip(fn.params, parts):
-        if p.is_geometry:
-            assert text.startswith(f"{p.name} GEOMETRY(ANY)"), text
-            assert f"st_asewkb({p.name})" in ddl
-        else:
-            assert "GEOMETRY" not in text, text
+    stub, spec, template = _form(name)
+    assert [p["name"] for p in spec["params"]] == [p.name for p in fn.params]
+    assert (spec["min"], spec["max"]) == (fn.min_args, fn.max_args)
+    for p, item in zip(fn.params, spec["params"]):
+        # the installer wraps a GEOMETRY argument for the JVM; a BINARY or STRING argument it passes as it is
+        assert item["kind"] == ("geometry" if p.is_geometry else "plain"), p.name
+        assert ("default" in item) == (p.default is not None), p.name
         if p.default is not None:
-            assert f"DEFAULT {p.default}" in text
-    # the result: a geometry where the row returns one, the manifest's type where it does not
+            assert item["default"].startswith(f"CAST({p.default} AS ")
+    assert template.count("gbx__jvm(") >= 1
+    assert "st_asewkb" not in template, "the installer wraps the argument, by its type"
+    # the result: a geometry where the row returns one, the JVM function's own result where it does not
     plan = _native_out.plan_for(fn)
-    want = _native_out.sql_return_type(fn, True)
-    assert f") RETURNS {want} RETURN " in ddl
-    assert ("st_geomfromewkb" in ddl) == (plan is not None), name
-    # no BINARY or STRING geometry parameter survives
-    assert not re.search(rf"\b{fn.params[0].name} (BINARY|STRING)\b", ddl)
+    assert ("st_geomfromewkb" in template) == (plan is not None), name
+    if plan is not None:
+        assert f" AS {_native_out.sql_return_type(fn, True)})" in template
+    else:
+        assert "CAST(" not in template
+    # nothing but the builder is installed: not a temporary function, not a private JVM function
+    assert stub.sql_text == [] and stub.installs == []
 
 
 def test_the_text_of_each_shape():
-    # a scalar that returns text: only the input changes
-    assert _ddl("gbx_bng_pointascell")[1] == [
-        "CREATE OR REPLACE TEMPORARY FUNCTION gbx_bng_pointascell(geom GEOMETRY(ANY), resolution STRING) "
-        "RETURNS STRING RETURN gbx__l1_bng_pointascell(st_asewkb(geom), resolution)"
-    ]
+    # a scalar that returns text: the JVM function as it is
+    _, spec, template = _form("gbx_bng_pointascell")
+    assert template == "gbx__jvm(geom, resolution)"
     # an optional argument keeps its default, and the grid struct goes on as it is
-    ddl = _ddl("gbx_custom_geomkring")[1][0]
-    assert "mode STRING DEFAULT 'boundary-out'" in ddl
-    assert ddl.endswith(
-        "RETURN gbx__l1_custom_geomkring(st_asewkb(geom), grid, resolution, k, mode, coverage)"
-    )
+    _, spec, template = _form("gbx_custom_geomkring")
+    assert template == "gbx__jvm(geom, grid, resolution, k, mode, coverage)"
+    by_name = {p["name"]: p for p in spec["params"]}
+    assert by_name["mode"]["default"] == "CAST('boundary-out' AS STRING)"
+    assert by_name["grid"]["kind"] == "plain"
     # chips: the geometry field of each struct, with the fixed SRID
-    ddl = _ddl("gbx_bng_tessellate")[1][0]
+    _, spec, template = _form("gbx_bng_tessellate")
     assert (
-        "RETURNS array<struct<cellid:string,core:boolean,chip:geometry(any)>> RETURN CASE WHEN "
-        in ddl
-        and " THEN transform(gbx__l1_bng_tessellate(" in ddl
+        " THEN CAST(transform(gbx__jvm(geom, resolution, keep_core_geom), gbx_e -> "
+        in template
     )
-    assert "'chip', st_setsrid(st_geomfromewkb(gbx_e.chip), 27700)" in ddl
-    assert "gbx__l1_bng_tessellate(st_asewkb(geom), resolution, keep_core_geom)" in ddl
+    assert (
+        "AS array<struct<cellid:string,core:boolean,chip:geometry(any)>>) ELSE "
+        in template
+    )
+    assert "'chip', st_setsrid(st_geomfromewkb(gbx_e.chip), 27700)" in template
+    assert {p["name"]: p.get("default") for p in spec["params"]}[
+        "keep_core_geom"
+    ] == "CAST(false AS BOOLEAN)"
 
 
 def test_transformcrs_takes_the_two_argument_form_when_source_crs_is_null():
     """The JVM function answers NULL for a NULL argument, so `source_crs` NULL must call the two-argument form."""
-    ddl = _ddl("gbx_st_transformcrs")[1][0]
+    _, spec, template = _form("gbx_st_transformcrs")
     inner = (
         "CASE WHEN source_crs IS NULL THEN "
-        "st_geomfromewkb(gbx__l1_st_transformcrs(st_asewkb(geom), target_crs)) ELSE "
-        "st_geomfromewkb(gbx__l1_st_transformcrs(st_asewkb(geom), target_crs, source_crs)) END"
+        "st_geomfromewkb(gbx__jvm(geom, target_crs)) ELSE "
+        "st_geomfromewkb(gbx__jvm(geom, target_crs, source_crs)) END"
     )
-    assert inner in ddl
-    assert ddl.startswith(
-        "CREATE OR REPLACE TEMPORARY FUNCTION gbx_st_transformcrs(geom GEOMETRY(ANY), target_crs STRING, "
-        "source_crs STRING DEFAULT NULL) RETURNS GEOMETRY(ANY) RETURN CASE WHEN "
-    ), ddl
+    assert inner in template
+    assert spec["params"][2] == {
+        "name": "source_crs",
+        "kind": "plain",
+        "default": "CAST(NULL AS STRING)",
+    }
+    assert (spec["min"], spec["max"]) == (2, 3)
+
+
+def _wkb_view(served):
+    """The `native_serves` text the form holds: the plain WKB of the geometry is read through `gbx__wkb`, which is the argument itself
+    for a BINARY or STRING."""
+    assert "st_asbinary(geom)" in served
+    return served.replace("st_asbinary(geom)", "gbx__wkb(geom)")
 
 
 def test_transformcrs_serves_only_the_targets_and_dimensions_the_sql_kernel_serves_and_sends_the_rest_to_python():
@@ -334,17 +355,28 @@ def test_transformcrs_serves_only_the_targets_and_dimensions_the_sql_kernel_serv
         "{q}gbx__crs_epsg(target_crs) IS NOT NULL AND {q}gbx__wkb_class(st_asbinary(geom)) = 0"
     )
     assert "L0" not in fn.levels
-    served = sqlbody.inlined(serves, fn.levels["L1"]["native_helpers"])
-    ddl = _ddl("gbx_st_transformcrs")[1][0]
-    assert (
-        " RETURN CASE WHEN " + served + " THEN CASE WHEN source_crs IS NULL THEN "
-        in ddl
+    served = _wkb_view(sqlbody.inlined(serves, fn.levels["L1"]["native_helpers"]))
+    _, _, template = _form("gbx_st_transformcrs")
+    assert template.startswith(
+        "CASE WHEN " + served + " THEN CAST(CASE WHEN source_crs IS NULL THEN "
     )
-    assert ddl.endswith(
-        f" END ELSE gbx__l3_st_transformcrs(IF({served}, NULL, geom), target_crs, source_crs) END"
-    ), ddl
+    assert template.endswith(
+        f" END AS GEOMETRY(ANY)) ELSE gbx__l3_st_transformcrs(IF({served}, NULL, geom), target_crs, source_crs) END"
+    ), template[-400:]
     # a row with no such condition has no routing
-    assert "gbx__l3_" not in _ddl("gbx_bng_polyfill")[1][0]
+    assert "gbx__l3_" not in _form("gbx_bng_polyfill")[2]
+
+
+def test_a_served_test_reads_the_wkb_of_a_geometry_parameter_only():
+    fn = F["gbx_bng_tessellate"]
+    assert (
+        sqlwrap._served_sql(fn, "f(st_asbinary(geom)) = 0") == "f(gbx__wkb(geom)) = 0"
+    )
+    assert (
+        sqlwrap._served_sql(fn, "f(st_asbinary( geom )) = 0") == "f(gbx__wkb(geom)) = 0"
+    )
+    with pytest.raises(ValueError, match="other than a geometry parameter"):
+        sqlwrap._served_sql(fn, "f(st_asbinary(resolution)) = 0")
 
 
 def test_tessellate_serves_only_two_dimensional_geometries_and_sends_the_rest_to_python():
@@ -367,12 +399,12 @@ def test_tessellate_serves_only_two_dimensional_geometries_and_sends_the_rest_to
         kernel_helper["sql"],
         kernel_helper["returns"],
     ), "one definition of the dimension test"
-    served = sqlbody.inlined(spec["native_serves"], spec["native_helpers"])
-    ddl = _ddl("gbx_bng_tessellate")[1][0]
-    assert " RETURN CASE WHEN " + served + " THEN transform(" in ddl
-    assert ddl.endswith(
+    served = _wkb_view(sqlbody.inlined(spec["native_serves"], spec["native_helpers"]))
+    _, _, template = _form("gbx_bng_tessellate")
+    assert template.startswith("CASE WHEN " + served + " THEN CAST(transform(")
+    assert template.endswith(
         f" ELSE gbx__l3_bng_tessellate(IF({served}, NULL, geom), resolution, keep_core_geom) END"
-    ), ddl[-400:]
+    ), template[-400:]
 
 
 def test_a_form_that_reads_z_and_m_as_the_python_level_does_has_no_routing():
@@ -447,13 +479,16 @@ def test_the_manifest_refuses_native_helpers_that_are_malformed_or_stand_alone()
 
 
 def test_the_notes_say_how_to_ask_for_the_jvm_form():
-    for text in (levels.NATIVE_JVM_REASON, levels.NATIVE_JVM_SRID_REASON):
+    for text in (
+        levels.NATIVE_JVM_REASON,
+        levels.NATIVE_JVM_SRID_REASON,
+        levels.NATIVE_JVM_CHIP_REASON,
+    ):
         assert (
             "register_family(" in text
             and "level='L1'" in text
             and "geometry='native'" in text
         )
-    assert "level='L1'" in levels.native_jvm_forced_note(F["gbx_bng_polyfill"])
 
 
 @pytest.mark.parametrize(
@@ -470,31 +505,26 @@ def test_the_notes_say_how_to_ask_for_the_jvm_form():
         "gbx_custom_pointascell",
     ],
 )
-def test_a_resolution_is_typed_text_so_both_the_index_and_the_size_name_work(name):
-    """A SQL function has one type per parameter. The row declares `("INT", "STRING")`; the JVM function reads the digits of an
-    index and a size name alike (`Coerce.bngResolution(.., digitStrings = true)`, `Custom_GridSpec.asResolution`), as the Python
-    level does, so the wrapper types it STRING and an INT argument arrives as its digits.
+def test_a_resolution_reaches_the_jvm_function_as_written_so_both_the_index_and_the_size_name_work(
+    name,
+):
+    """The row declares `("INT", "STRING")`; the JVM function reads the digits of an index and a size name alike
+    (`Coerce.bngResolution(.., digitStrings = true)`, `Custom_GridSpec.asResolution`), as the Python level does. The form has no
+    declared parameter types, so the argument is passed as the caller wrote it: no cast to text, no narrowing to one of the two.
     """
-    fn = F[name]
-    ddl = _ddl(name)[1][0]
-    assert "resolution STRING" in ddl and "resolution INT" not in ddl
-    # a parameter that is not a number-or-text one keeps its type
-    for p in fn.params:
-        if p.name != "resolution" and not p.is_geometry:
-            assert sqlwrap.accepts_number_and_text(p) is False, p.name
-    assert sqlwrap.accepts_number_and_text(
-        next(p for p in fn.params if p.name == "resolution")
-    )
+    _, spec, template = _form(name)
+    by_name = {p["name"]: p for p in spec["params"]}
+    assert by_name["resolution"] == {"name": "resolution", "kind": "plain"}
+    assert "resolution" in template and "CAST(resolution" not in template
 
 
 def test_a_wkb_session_wrapper_keeps_the_manifests_first_type():
     fn = F["gbx_bng_polyfill"]
     assert sqlwrap._sig(fn).startswith("geom BINARY, resolution INT")
     assert sqlwrap._sig(fn, True) == "geom GEOMETRY(ANY), resolution INT"
-    assert sqlwrap._sig(fn, True, True) == "geom GEOMETRY(ANY), resolution STRING"
 
 
-def test_a_result_wrapper_takes_one_trailing_null_default_and_refuses_two():
+def test_a_native_form_takes_one_trailing_null_default_and_refuses_two():
     fn = F["gbx_st_transformcrs"]
     p = fn.params[1]
     two = dataclasses.replace(
@@ -503,7 +533,7 @@ def test_a_result_wrapper_takes_one_trailing_null_default_and_refuses_two():
         params=(fn.params[0], dataclasses.replace(p, default="NULL"), fn.params[2]),
     )
     with pytest.raises(ValueError, match="one trailing NULL-default"):
-        sqlwrap.result_wrapper(two, "f({args})", "BINARY", native=True)
+        sqlwrap.native_form_template(two, None, "BINARY")
     stub = JvmStub()
     assert "NULL-default" in (jvm.install_l1(stub, two, _caps()) or "")
 
@@ -517,18 +547,15 @@ def test_a_result_wrapper_takes_one_trailing_null_default_and_refuses_two():
 def test_a_result_whose_srid_is_a_struct_field_is_set_in_sql(name, rule, srid):
     fn = F[name]
     assert fn.geometry_srid == rule
-    stub, sql = _ddl(name)
-    call = f"gbx__l1_{name[len('gbx_'):]}("
-    jvm_call = next(
-        s
-        for s in re.findall(rf"{re.escape(call)}[^()]*(?:\([^()]*\))?[^()]*\)", sql[0])
-    )
-    g = f"st_geomfromewkb({jvm_call})"
-    assert sql[0].endswith(
-        f"RETURNS GEOMETRY(ANY) RETURN IF(COALESCE({srid}, 0) > 0, st_setsrid({g}, {srid}), {g})"
-    ), sql[0]
-    # the JVM function reads no geometry here, so nothing is typed GEOMETRY on the way in
-    assert "st_asewkb" not in sql[0]
+    _, spec, template = _form(name)
+    # `(grid).srid` is a field of the argument the installer puts in place of `grid`; `grid.srid` would read as a column path
+    srid = f"({srid[: -len('.srid')]}).srid"
+    g = "st_geomfromewkb(gbx__jvm(cell, grid))"
+    assert template == (
+        f"CAST(IF(COALESCE({srid}, 0) > 0, st_setsrid({g}, {srid}), {g}) AS GEOMETRY(ANY))"
+    ), template
+    # the JVM function reads no geometry here, so no parameter is a geometry
+    assert all(p["kind"] == "plain" for p in spec["params"])
 
 
 def test_legacyaswkb_stays_binary_wkb_in_both_modes_and_its_jvm_form_is_the_plain_function():
@@ -561,6 +588,7 @@ def test_a_geometry_wrapper_is_not_built_in_a_wkb_session():
             continue  # a tile function: its dispatch wrapper exists in both modes (below)
         stub, sql = _ddl(name, mode="wkb")
         assert sql == [], name  # the bare companion under the SQL name
+        assert stub.natives == [], name
         assert stub.installs == [(name, F[name].levels["L1"]["companion"])]
 
 
@@ -630,8 +658,10 @@ def test_forcing_the_jvm_level_in_a_native_session_builds_the_form_and_says_what
         _levels={"gbx_bng_polyfill": ("L1", "-")},
     )
     assert res["gbx_bng_polyfill"].level == "L1"
-    assert any("GEOMETRY(ANY)" in s and "st_asewkb(geom)" in s for s in forced.sql_text)
-    assert any("takes a GEOMETRY alone" in note for note in res.notes), res.notes
+    # a builder under the SQL name, not a SQL function: `explode(gbx_bng_polyfill(...))` must work
+    assert [n for n, _, _ in forced.natives] == ["gbx_bng_polyfill"]
+    assert forced.sql_text == []
+    assert not any("GEOMETRY" in note for note in res.notes), res.notes
 
 
 def test_forcing_the_jvm_level_of_a_table_function_is_refused_with_the_reason(forced):
@@ -642,17 +672,25 @@ def test_forcing_the_jvm_level_of_a_table_function_is_refused_with_the_reason(fo
             geometry="native",
             _levels={"gbx_bng_tessellateexplode": ("L1", "-")},
         )
-    assert "cannot wrap an aggregate or a table function" in str(err.value)
+    assert "cannot take an aggregate or a table function" in str(err.value)
 
 
-def test_a_native_session_without_a_force_registers_the_jvm_form_and_says_what_it_takes(
+def test_a_native_session_without_a_force_registers_the_jvm_form_and_asks_nothing_of_the_argument(
     forced,
 ):
     res = manager.register(forced, only=HAS_FORM, geometry="native")
     assert {c.level for c in res.values()} == {"L1"}
-    # one line for the functions that take a GEOMETRY, naming how WKB and WKT convert
-    notes = [n for n in res.notes if "must be a GEOMETRY" in n or "GEOMETRY chip" in n]
-    assert notes and all("st_geomfromwkb" in n for n in notes), res.notes
+    # the JVM form takes every geometry form, so it has no line about a GEOMETRY to say
+    assert not [
+        n for n in res.notes if "must be a GEOMETRY" in n or "GEOMETRY chip" in n
+    ], res.notes
+    assert not [n for n in res.notes if "runs on the JVM level" in n], res.notes
+    # every scalar with a form is a builder under its SQL name: none is a SQL function a generator would refuse
+    built = {n for n, _, _ in forced.natives}
+    assert built == set(GEOMETRY_IN + CHIP_FORMS + ["gbx_custom_centroid"]), built
+    assert forced.sql_text == [] or all(
+        "gbx_bng_polyfill" not in t for t in forced.sql_text
+    )
 
 
 def test_a_native_session_on_compute_without_the_jar_registers_the_python_level_and_says_why(
@@ -1193,16 +1231,13 @@ def test_the_default_native_level_of_the_chip_functions_is_the_jvm_form_and_wkb_
 
 def test_the_chip_reason_is_in_user_words_and_says_how_to_ask_for_the_jvm_form():
     text = levels.NATIVE_JVM_CHIP_REASON
-    assert (
-        "Python level" in text and "any form" in text and "GEOMETRY chips only" in text
-    )
+    assert "Python level" in text and "GEOMETRY chips only" not in text
     assert "register_family(" in text and "level='L1'" in text
-    note = levels.native_jvm_forced_note(F["gbx_bng_cellunion"])
-    assert "GEOMETRY chips only" in note and "st_geomfromwkb" in note
-    assert "GEOMETRY alone" in levels.native_jvm_forced_note(F["gbx_bng_polyfill"])
 
 
-def test_a_forced_chip_function_says_what_it_takes(monkeypatch):
+def test_a_forced_chip_function_installs_the_form_and_says_nothing_about_its_chips(
+    monkeypatch,
+):
     from databricks.labs.gbx import _native_out as no
 
     monkeypatch.setenv("GBX_REGISTER_WORKERS", "1")
@@ -1215,35 +1250,30 @@ def test_a_forced_chip_function_says_what_it_takes(monkeypatch):
         stub, ("gbx_",), only=["gbx_bng_cellunion"], level="L1", geometry="native"
     )
     assert res["gbx_bng_cellunion"].level == "L1"
-    assert any(
-        "chip:geometry(any)" in t and "st_asewkb(left_chip.chip)" in t
-        for t in stub.sql_text
-    )
-    assert any("GEOMETRY chips only" in note for note in res.notes), res.notes
+    ((name, _, spec),) = stub.natives
+    assert name == "gbx_bng_cellunion" and stub.sql_text == []
+    assert [p["kind"] for p in spec["params"]] == ["chips", "chips"]
+    assert not any("chip" in note for note in res.notes), res.notes
 
 
 @pytest.mark.parametrize("name", CHIP_JVM_FNS)
-def test_a_native_chip_is_typed_geometry_and_reaches_the_jvm_as_bytes(name):
-    """A native `gbx_bng_tessellate` chip is a struct with a GEOMETRY field. The wrapper types the parameter that way and rebuilds the
-    struct with `st_asewkb(<chip>)`, so the JVM takes the bytes it expects; a NULL chip struct stays NULL.
+def test_a_chip_parameter_names_its_geometry_field_and_the_result_goes_back_to_a_native_chip(
+    name,
+):
+    """The installer rebuilds a chip struct (or each member of an array of them) with `st_asewkb` on the geometry field where that
+    field is a GEOMETRY, and passes a chip with a BINARY field as it is (`NativeFormTest`); a NULL chip struct stays NULL. The
+    manager says which field holds the geometry, and the result goes back to a native chip with the grid's SRID.
     """
-    stub, sql = _ddl(name)
-    (ddl,) = sql
+    _, spec, template = _form(name)
+    assert spec["params"] == [
+        {"name": "left_chip", "kind": "chips", "fields": ["chip"]},
+        {"name": "right_chip", "kind": "chips", "fields": ["chip"]},
+    ]
     chip = "struct<cellid:string,core:boolean,chip:geometry(any)>"
-    assert (
-        f"({name}(left_chip {chip}, right_chip {chip}) RETURNS {chip} RETURN "
-        in ddl.replace("FUNCTION ", "(", 1)
-    )
-    for p in ("left_chip", "right_chip"):
-        assert (
-            f"IF({p} IS NULL, NULL, named_struct('cellid', {p}.cellid, 'core', {p}.core, 'chip', st_asewkb({p}.chip)))"
-            in ddl
-        )
-    assert "chip:binary" not in ddl
-    # the result goes back to a native chip with the grid's SRID, as before
-    assert "'chip', st_setsrid(st_geomfromewkb(gbx_r.chip), 27700)" in ddl
-    # the JVM function is the private one; nothing routes to Python
-    assert f"gbx__l1_{name[len('gbx_'):]}(" in ddl and "gbx__l3_" not in ddl
+    assert template.startswith("CAST(transform(array(gbx__jvm(left_chip, right_chip))")
+    assert template.endswith(f" AS {chip})")
+    assert "'chip', st_setsrid(st_geomfromewkb(gbx_r.chip), 27700)" in template
+    assert "gbx__l3_" not in template  # nothing routes to Python
 
 
 @pytest.mark.parametrize("name", CHIP_JVM_FNS)
@@ -1252,19 +1282,14 @@ def test_a_wkb_session_keeps_the_chip_functions_as_the_bare_jvm_function(name):
     assert sql == [] and stub.installs == [(name, F[name].levels["L1"]["companion"])]
 
 
-def test_an_array_of_chips_is_converted_member_by_member():
+def test_an_array_of_chips_names_its_geometry_field_and_the_installer_converts_each_member():
+    """A native array of chips has no JVM level (it is a Python function), but the parameter declaration is the same shape: the
+    installer's `transform` over the array is tested in Scala."""
     p = F["gbx_bng_cellunion_array"].params[0]
-    assert (
-        sqlwrap.native_struct_type(p)
-        == "array<struct<cellid:string,core:boolean,chip:geometry(any)>>"
+    assert p.geometry_fields == ("chip",)
+    assert sqlwrap.native_struct_type(p) == (
+        "array<struct<cellid:string,core:boolean,chip:geometry(any)>>"
     )
-    text = sqlwrap._jvm_arg(p, True)
-    assert text == (
-        "transform(chips, gbx_c -> IF(gbx_c IS NULL, NULL, named_struct('cellid', gbx_c.cellid, 'core', gbx_c.core, "
-        "'chip', st_asewkb(gbx_c.chip))))"
-    )
-    assert "gbx__" not in text, "no SQL function of ours on a lambda variable"
-    assert sqlwrap._jvm_arg(p, False) == "chips"
 
 
 @pytest.mark.parametrize(
@@ -1321,141 +1346,6 @@ def test_the_gate_refuses_a_bad_geometry_fields_declaration(mutation):
         )
         != []
     )
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("name", CHIP_JVM_FNS)
-def test_the_native_chip_wrapper_runs_on_the_jvm_over_stand_ins_for_the_native_functions(
-    jvm_spark, name
-):
-    """The chain a native session runs: tessellate, then the chip function at its default (JVM) level.
-
-    This PySpark has no GEOMETRY, so the wrapper text the manager builds is run as it is, over stand-ins: a native chip is
-    ``{srid, wkb}`` where ``GEOMETRY(ANY)`` stands, and ``st_asewkb`` / ``st_geomfromewkb`` / ``st_setsrid`` are stand-in functions on that
-    struct. The JVM function is the real one from the staged JAR. The answer is the one the wkb-mode function gives on the same bytes.
-    """
-    from databricks.labs.gbx.manager import jvm as mjvm
-
-    short = name[len("gbx_") :]
-    box = "POLYGON((530000 180000, 532500 180000, 532500 181500, 530000 181500, 530000 180000))"
-    box2 = "POLYGON((531000 180500, 533500 180500, 533500 182000, 531000 182000, 531000 180500))"
-    native_type = "struct<srid:int,wkb:binary>"
-    manager.register(
-        jvm_spark,
-        only=["gbx_bng_tessellate", name],
-        _levels={"gbx_bng_tessellate": ("L1", "-"), name: ("L1", "-")},
-    )
-    pairs = (
-        "(SELECT a.cellid AS cellid, a.core AS ac, a.chip AS achip, b.core AS bc, b.chip AS bchip FROM "
-        f"(SELECT inline(gbx_bng_tessellate('{box}', 3, true))) a JOIN "
-        f"(SELECT inline(gbx_bng_tessellate('{box2}', 3, true))) b ON a.cellid = b.cellid)"
-    )
-    chip_of = "named_struct('cellid', cellid, 'core', {core}, 'chip', {chip})"
-
-    def rows(sql):
-        return {r["cellid"]: r for r in jvm_spark.sql(sql).collect()}
-
-    reference = rows(
-        f"SELECT cellid, r.core AS core, r.chip AS chip FROM (SELECT cellid, {name}("
-        + chip_of.format(core="ac", chip="achip")
-        + ", "
-        + chip_of.format(core="bc", chip="bchip")
-        + f") AS r FROM {pairs})"
-    )
-    assert reference, "the two boxes share cells"
-
-    # the wrapper, as the manager writes it for a native session, with the native type spelt as the stand-in struct
-    stub = JvmStub("native")
-    assert mjvm.install_l1(stub, F[name], _caps()) is None
-    (ddl,) = stub.sql_text
-    assert "chip:geometry(any)" in ddl and "st_asewkb(left_chip.chip)" in ddl
-    wrapper = ddl.replace("geometry(any)", native_type).replace(
-        f"FUNCTION {name}(", "FUNCTION native_chip_fn("
-    )
-    # the built-ins as text (a Python UDF cannot sit in the lambda the wrapper uses): st_asewkb(x) is x.wkb, and
-    # st_setsrid(st_geomfromewkb(x), n) is the struct {n, x}
-    wrapper = re.sub(
-        r"st_setsrid\(st_geomfromewkb\(([\w.]+)\), (\d+)\)",
-        r"named_struct('srid', \2, 'wkb', \1)",
-        wrapper,
-    )
-    wrapper = re.sub(r"st_asewkb\(([\w.]+)\)", r"\1.wkb", wrapper)
-    assert (
-        "st_asewkb" not in wrapper
-        and "st_setsrid" not in wrapper
-        and "st_geomfromewkb" not in wrapper
-    ), wrapper
-    assert (
-        mjvm.install_companion(
-            jvm_spark, F[name].levels["L1"]["companion"], f"gbx__l1_{short}"
-        )
-        is None
-    )
-    jvm_spark.sql(wrapper)
-    native_chip = "named_struct('srid', 27700, 'wkb', {chip})"
-    got = rows(
-        "SELECT cellid, r.core AS core, r.chip AS chip FROM (SELECT cellid, native_chip_fn("
-        + chip_of.format(core="ac", chip=native_chip.format(chip="achip"))
-        + ", "
-        + chip_of.format(core="bc", chip=native_chip.format(chip="bchip"))
-        + f") AS r FROM {pairs})"
-    )
-    assert got.keys() == reference.keys()
-    for cellid, want in reference.items():
-        assert got[cellid]["core"] == want["core"], cellid
-        if want["chip"] is None:
-            assert got[cellid]["chip"] is None, cellid
-        else:
-            assert (
-                got[cellid]["chip"]["srid"] == 27700
-            ), "the grid's SRID, set by the wrapper"
-            assert bytes(got[cellid]["chip"]["wkb"]) == bytes(want["chip"]), cellid
-    # a NULL chip struct stays NULL through the wrapper
-    nulls = jvm_spark.sql(
-        f"SELECT native_chip_fn(CAST(NULL AS {chip_type_text()}), CAST(NULL AS {chip_type_text()})) AS r"
-    ).collect()[0]["r"]
-    assert nulls is None
-
-
-def chip_type_text():
-    return "struct<cellid:string,core:boolean,chip:struct<srid:int,wkb:binary>>"
-
-
-@pytest.mark.integration
-def test_without_the_conversion_a_native_chip_does_not_fit_the_jvm_wrappers_parameter(
-    jvm_spark,
-):
-    """The defect the conversion fixes. Without `geometry_fields` the wrapper types the chip parameter as the manifest does
-    (`chip:binary`) and passes it on as it is, so a native chip (a GEOMETRY in its `chip` field; here the stand-in struct) is
-    refused by the analyzer where the JVM function expects bytes. (Whether Databricks would cast a GEOMETRY to BINARY there is
-    not asserted; the wrapper no longer relies on it.)"""
-    from pyspark.errors import AnalysisException
-
-    from databricks.labs.gbx.manager import jvm as mjvm
-
-    fn = F["gbx_bng_cellunion"]
-    old = dataclasses.replace(
-        fn, params=tuple(dataclasses.replace(p, geometry_fields=()) for p in fn.params)
-    )
-    stub = JvmStub("native")
-    assert mjvm.install_l1(stub, old, _caps()) is None
-    (ddl,) = stub.sql_text
-    assert "chip:binary" in ddl and "st_asewkb(left_chip" not in ddl
-    ddl = re.sub(
-        r"st_setsrid\(st_geomfromewkb\(([\w.]+)\), (\d+)\)",
-        r"named_struct('srid', \2, 'wkb', \1)",
-        ddl.replace("geometry(any)", "struct<srid:int,wkb:binary>"),
-    ).replace("FUNCTION gbx_bng_cellunion(", "FUNCTION unconverted_chip_fn(")
-    assert (
-        mjvm.install_companion(
-            jvm_spark, fn.levels["L1"]["companion"], "gbx__l1_bng_cellunion"
-        )
-        is None
-    )
-    jvm_spark.sql(ddl)
-    native = "named_struct('cellid', 'TQ3080', 'core', true, 'chip', named_struct('srid', 27700, 'wkb', X'01'))"
-    with pytest.raises(AnalysisException):
-        jvm_spark.sql(f"SELECT unconverted_chip_fn({native}, {native})").collect()
 
 
 def test_the_jvm_refusal_of_a_crs_with_no_integer_srid_is_the_python_levels_text():

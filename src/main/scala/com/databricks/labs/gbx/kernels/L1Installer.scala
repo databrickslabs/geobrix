@@ -63,6 +63,24 @@ object L1Installer {
         }
     }
 
+    /** Install the NATIVE form of a JVM function: a builder under `sqlName` that wraps the JVM expression, with no SQL function
+      * in between. A SQL function cannot sit inside a generator (`explode(gbx_bng_polyfill(...))` is refused by Spark), and a
+      * builder is called once the children of the call are resolved, so it sees their types: a GEOMETRY or GEOGRAPHY argument
+      * reaches the JVM as EWKB, a BINARY or STRING argument as it is (the JVM reads WKB, EWKB, WKT and EWKT).
+      * `specJson` is the Python manager's description of the form (see [[NativeForm]]). `"ok"` or `"name-mismatch:<companion name>"`. */
+    def installNative(spark: SparkSession, sqlName: String, fqn: String, specJson: String): String = {
+        val c = companion(fqn)
+        if (sqlName != c.name) {
+            s"name-mismatch:${c.name}"
+        } else {
+            val spec = NativeForm.parseSpec(specJson)
+            val parser = spark.sessionState.sqlParser
+            val build = NativeForm.builder(sqlName, spec, c.builder(), parser.parseExpression)
+            spark.sessionState.functionRegistry.registerFunction(sessionFunctionId(sqlName), c.info(), build)
+            "ok"
+        }
+    }
+
     /** Install a Catalyst generator as a TABLE function (`FROM t, LATERAL f(...)`), the shape light UDTFs and UC
       * table functions share, and in the function registry (the select-list form) too. It is the wrap Spark uses
       * for its own generator table functions. `"ok"` or `"name-mismatch:<companion name>"`. */

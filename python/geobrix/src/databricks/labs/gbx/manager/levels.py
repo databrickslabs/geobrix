@@ -200,16 +200,16 @@ FAMILY_PREFERENCE: Dict[str, Tuple[str, ...]] = {
 # The order a `geometry="native"` session takes for a function, where it differs from the function's PREFERENCE row. A name is listed
 # only after the NK A/B measured the level at least 1.2x faster than the Python level at 4x or 16x rows in a native session (a JVM form
 # whose Python level passed the rung cap at 4x counts at 1x), and only if the level has a native form (`native_default_gap`).
-# That form takes a GEOMETRY in each geometry parameter: WKB and WKT convert first (`st_geomfromwkb`, `st_geomfromtext`). A compute that
-# has no such level (no JAR, no SQL functions) takes the next one, the Python level, which takes every geometry form. A wkb session never
-# reads this table.
+# A SQL kernel (L0) takes a GEOMETRY alone: WKB and WKT convert first (`st_geomfromwkb`, `st_geomfromtext`). A JVM form (L1) takes every
+# geometry form: a GEOMETRY goes to the JVM as EWKB, and WKB, EWKB, WKT and EWKT go as they are. A compute that has no such level (no
+# JAR, no SQL functions) takes the next one, the Python level, which takes every geometry form. A wkb session never reads this table.
 NATIVE_PREFERENCE: Dict[str, Tuple[str, ...]] = {
     # The NK A/B of 2026-12-11 (native session, medians of 3 iterations at 1x, 4x and 16x rows, equal output). How many times faster
     # than the Python level (L3) each level is.
     # The SQL kernels (L0; they need no JAR and run on every compute that creates SQL functions): the H3 cell box, DBR 19 dedicated
     # 2.9x to 3.6x (centroids) and 1.75x to 1.87x (envelopes), Serverless environment 6 3.2x to 3.4x and 1.30x to 1.38x, a cell id in;
     # the CRS of a geometry 2.1x to 2.5x (Serverless 1.8x to 2.5x); set the CRS 2.5x to 3.6x (1.8x to 2.8x); make valid 2.7x to 3.7x
-    # (1.9x to 2.5x). These three take a GEOMETRY.
+    # (1.9x to 2.5x). These three take a GEOMETRY alone.
     "gbx_h3_cell_bbox": ("L0", "L3"),
     "gbx_st_crs": ("L0", "L3"),
     "gbx_st_setcrs": ("L0", "L3"),
@@ -219,9 +219,9 @@ NATIVE_PREFERENCE: Dict[str, Tuple[str, ...]] = {
     # BINARY WKB in both modes like every `*_aswkb`: its JVM form is its PREFERENCE row, 3.86x and 5.81x, and needs no row here.)
     "gbx_custom_centroid": ("L1", "L3"),
     "gbx_rst_boundingbox": ("L1", "L3"),
-    # The JVM forms that take a GEOMETRY: BNG point to cell 4.7x, 3.2x and 6.9x; polyfill 6.2x, 6.7x and 8.5x; k-ring of a geometry 5.1x
+    # The JVM forms that take a geometry (a chip function takes chips): BNG point to cell 4.7x, 3.2x and 6.9x; polyfill 6.2x, 6.7x and 8.5x; k-ring of a geometry 5.1x
     # and 5.1x; k-loop 5.3x and 5.2x (the Python level is past the rung cap at 16x); tessellate 2.3x and 2.3x (past the cap at 16x);
-    # cell union of two chips 2.9x, 3.6x and 3.9x; cell intersection 3.3x, 3.8x and 4.1x (a chip is a struct with a GEOMETRY field);
+    # cell union of two chips 2.9x, 3.6x and 3.9x; cell intersection 3.3x, 3.8x and 4.1x (a chip is a struct with a geometry field);
     # custom-grid point to cell 6.8x, 4.4x and 15.0x; polyfill 7.4x, 7.7x and 17.4x; k-ring 4.8x and k-loop 4.7x (1x only: the Python
     # level is past the cap from 4x); CRS transform 2.5x, 2.7x and 2.6x.
     "gbx_bng_pointascell": ("L1", "L3"),
@@ -360,8 +360,8 @@ def _jvm_unavailable(fn, level: str, spec, caps: Capabilities) -> Optional[str]:
     return None
 
 
-# Why the JVM level is not chosen in native mode for a function with a geometry input. A native JVM form exists: a SQL wrapper
-# that takes a GEOMETRY, hands the JVM function `st_asewkb(<geometry>)` and wraps a geometry result. It is the default of a function in
+# Why the JVM level is not chosen in native mode for a function with a geometry input. A native JVM form exists: the JVM function behind
+# a builder that hands it a GEOMETRY as EWKB (a BINARY or STRING as it is) and wraps a geometry result. It is the default of a function in
 # `NATIVE_PREFERENCE` (measured faster than the Python level); for any other function it is used only when asked for (a forced level,
 # the `native-l1` bench form).
 FORCE_CALL = (
@@ -370,8 +370,7 @@ FORCE_CALL = (
 NATIVE_JVM_REASON = (
     "a native session runs this function on the JVM only when asked to ("
     + FORCE_CALL
-    + "), and then it takes a GEOMETRY alone "
-    "(wrap WKB with st_geomfromwkb and WKT with st_geomfromtext); the Python level, its default here, takes every geometry form"
+    + "); the Python level is its default here, and takes every geometry form, as the JVM form does"
 )
 # Why the JVM level is not chosen in native mode for a scalar whose geometry result takes its SRID from an input the JVM does not
 # put in the bytes (a raster's CRS, a grid or a legacy geometry's `srid` field): a native JVM form sets it, and is used only when asked for.
@@ -380,17 +379,17 @@ NATIVE_JVM_SRID_REASON = (
     + FORCE_CALL
     + "); the Python level gives the SRID of its input"
 )
-# Why a native session has no JVM form of an aggregate or a table function that takes or returns a geometry: the form is a SQL
-# function, which cannot wrap either.
 # Why a native session runs a chip function (a parameter that is a struct with a geometry field) that is not a measured native default at
-# the Python level: the Python level takes a chip in any form, a native GEOMETRY chip and a BINARY chip alike, and the JVM form takes
-# GEOMETRY chips only.
+# the Python level: the JVM form is used when you ask for it.
 NATIVE_JVM_CHIP_REASON = (
-    "a native session runs it at the Python level, which takes a chip in any form; the JVM form takes GEOMETRY chips only and is used "
-    "when you ask for it (" + FORCE_CALL + ")"
+    "a native session runs it at the Python level; the JVM form is used when you ask for it ("
+    + FORCE_CALL
+    + ")"
 )
+# Why a native session has no JVM form of an aggregate or a table function that takes or returns a geometry: the form wraps one value
+# in and one value out, which an aggregate or a table function does not have.
 NATIVE_JVM_OUT_REASON = (
-    "a native session wraps the JVM function in a SQL function to type its geometry, and a SQL function cannot wrap "
+    "a native session wraps the JVM function to type its geometry, and that wrapper cannot take "
     "an aggregate or a table function"
 )
 # Why a raster function whose geometry takes the raster's SRID has no JVM form: its row names no native companion, and the plain
@@ -501,47 +500,26 @@ def _takes_geometry_fields(fn) -> bool:
     return any(p.geometry_fields for p in fn.params)
 
 
-def _takes_text(fn) -> str:
-    """What a native form of ``fn`` takes in its geometry parameters."""
-    return (
-        "GEOMETRY chips only (a BINARY chip needs st_geomfromwkb on its chip field)"
-        if _takes_geometry_fields(fn) and not fn.takes_geometry
-        else "a GEOMETRY alone (wrap WKB with st_geomfromwkb and WKT with st_geomfromtext)"
-    )
-
-
-def native_jvm_forced_note(fn) -> str:
-    """The line the manager says when a native session runs ``fn`` on the JVM because it was asked to: what the function takes now."""
-    return (
-        f"geobrix: {fn.sql_name} runs on the JVM level in this native session (asked for with level='L1') and takes "
-        + _takes_text(fn)
-    )
-
-
 def native_default_note(fn, level: str) -> Optional[str]:
-    """The line the manager says when a native session runs ``fn`` at its native default (``level`` L0 or L1) and the function takes
-    a geometry: what the argument must be there. None when it takes no geometry. The only verb after the name is ``runs``, so a line
-    shared by several functions prints once, for all of them.
+    """The line the manager says when a native session runs ``fn`` at its native SQL kernel (``level`` L0) and the function takes a
+    geometry: what the argument must be there. None for any other level, and for a function with no geometry. A JVM form (L1) takes
+    every geometry form, so it has nothing to say. The only verb after the name is ``runs``, so a line shared by several functions
+    prints once, for all of them.
     """
-    if level not in ("L0", "L1") or not (
-        fn.takes_geometry or _takes_geometry_fields(fn)
-    ):
+    if level != "L0" or not (fn.takes_geometry or _takes_geometry_fields(fn)):
         return None
-    where = "the JVM level" if level == "L1" else "a SQL expression"
-    must = (
-        "a chip argument must have a GEOMETRY chip field (a BINARY chip needs st_geomfromwkb on its chip field)"
-        if _takes_geometry_fields(fn) and not fn.takes_geometry
-        else "a geometry argument must be a GEOMETRY (wrap WKB with st_geomfromwkb and WKT with st_geomfromtext)"
+    return (
+        f"geobrix: {fn.sql_name} runs on a SQL expression in this native session; a geometry argument must be a GEOMETRY "
+        "(wrap WKB with st_geomfromwkb and WKT with st_geomfromtext)"
     )
-    return f"geobrix: {fn.sql_name} runs on {where} in this native session; {must}"
 
 
 def native_jvm_form_gap(fn) -> Optional[str]:
     """Why a native session has no JVM form of ``fn``, or None when it has one (or needs none).
 
-    The form is a SQL function over the JVM function: its geometry parameters are typed GEOMETRY and reach the JVM as
-    ``st_asewkb(<param>)``, and a geometry result is made with ``st_geomfromewkb``. That covers a scalar. An aggregate and
-    a table function cannot sit under a SQL function. A result whose SRID the JVM does not write needs the SRID in SQL: a
+    The form is a builder over the JVM function: a GEOMETRY argument reaches the JVM as ``st_asewkb(<arg>)`` (a BINARY or STRING
+    as it is), and a geometry result is made with ``st_geomfromewkb``. That covers a scalar. An aggregate and a table function
+    cannot be wrapped. A result whose SRID the JVM does not write needs the SRID in SQL: a
     `grid` / `arg:<p>` rule when the argument is a struct with an `srid` field, a raster's `input` rule when the row names a
     ``native_companion`` that writes it.
     """
@@ -584,7 +562,7 @@ def _srid_struct_param(fn, rule: str) -> bool:
 
 def native_jvm_skip(fn) -> Optional[str]:
     """Why the JVM level is not chosen for ``fn`` in native mode, or None. ``select`` asks it only for a function that is not a native
-    default (`native_default`). It is not chosen when the function takes a geometry (the JVM form takes a GEOMETRY alone and is used
+    default (`native_default`). It is not chosen when the function takes a geometry (the JVM form is used
     only when forced, unless it is a measured native default), when it has no JVM form at all (an aggregate or a table
     function; a result whose SRID cannot be had in SQL), and when its geometry result takes the SRID of an input the JVM does not
     write (a raster, a grid, a legacy geometry): the Python level gives that SRID by default. A scalar whose result is a
@@ -604,20 +582,21 @@ def native_jvm_skip(fn) -> Optional[str]:
 
 
 NATIVE_DEFAULT_ARRAY_REASON = (
-    "a native default types each geometry parameter GEOMETRY, and this function has a geometry parameter that is an array; "
+    "a native default has no form for a geometry parameter that is an array; "
     "it runs at the level you ask for (" + FORCE_CALL + ")"
 )
 
 
 def native_default_gap(fn, level: str) -> Optional[str]:
     """Why ``level`` cannot be the default of ``fn`` in a native session, or None. The default-input contract of a native session: a
-    geometry parameter (and the geometry field of a chip) takes a GEOMETRY, which the SQL kernel (L0) and the JVM form (L1) both type
-    it as; WKB and WKT convert first. So the contract holds when the level has a native form of the row: a kernel marked for native
-    mode, a JVM form that a SQL function can wrap (no aggregate or table function, no result SRID that SQL cannot give). A geometry
-    parameter that is an array has no GEOMETRY type, so no native form is a default for it.
+    default takes every geometry form, as the Python level does. The JVM form (L1) holds it: a GEOMETRY goes to the JVM as EWKB, and
+    BINARY and STRING go as they are. So the contract holds when the level has a native form of the row: a JVM form that a builder
+    can wrap (no aggregate or table function, no result SRID that SQL cannot give), or a kernel marked for native mode. A geometry
+    parameter that is an array has no native form, so no native form is a default for it.
 
-    One exception to "a default takes what the Python level takes" is accepted: the FILE wrapper of ``gbx_rst_viewshed``
-    (`manager/l3.native_wrapper`) is its native default where the session supports FILE, and its observer is a GEOMETRY alone.
+    Two exceptions to "a default takes what the Python level takes" are accepted. A SQL kernel (L0) takes a GEOMETRY alone: it calls
+    the built-in ``st_*`` functions, which take nothing else. The FILE wrapper of ``gbx_rst_viewshed`` (`manager/l3.native_wrapper`)
+    is its native default where the session supports FILE, and its observer is a GEOMETRY alone.
     """
     if level not in ("L0", "L1"):
         return None
@@ -649,8 +628,8 @@ def select(
 ) -> Choice:
     """First available level in ``order(fn)`` (or the testing-only override). ``prefer`` puts one level first when
     ``fn`` has a row there; unlike ``override`` it is not forced, so an unavailable level falls back to the next.
-    In ``geometry="native"`` mode the order is the function's `NATIVE_PREFERENCE` row where it has one (a level there takes a
-    GEOMETRY in each geometry parameter, and an unavailable one, such as the JVM form without the JAR, falls back to the Python level
+    In ``geometry="native"`` mode the order is the function's `NATIVE_PREFERENCE` row where it has one (a SQL kernel there takes a
+    GEOMETRY alone, a JVM form every geometry form, and an unavailable level, such as the JVM form without the JAR, falls back to the Python level
     with the reason); a function with a geometry input that is in no such row skips the JVM level. A SQL kernel (L0) marked for
     native mode only is no level of a ``wkb`` session.
     """

@@ -275,6 +275,7 @@ def test_setcrs_refuses_a_crs_with_no_srid_in_both_modes_with_its_own_fix(nat, w
             text = str(err.value)
             assert "cannot stamp an authority-less CRS" in text
             assert _crs.SETCRS_NO_SRID_FIX in text
+            assert f". {_crs.SETCRS_NO_SRID_FIX}" in text  # a sentence of its own
             assert 'geometry="wkb"' not in text
     assert (
         _crs.SETCRS_NO_SRID_FIX
@@ -283,6 +284,39 @@ def test_setcrs_refuses_a_crs_with_no_srid_in_both_modes_with_its_own_fix(nat, w
     # a CRS that cannot be parsed has its own text and Fix
     with pytest.raises(ValueError, match="Fix: pass EPSG:<code>"):
         _crs.st_setcrs(shapely.to_wkb(point), "garbage")
+
+
+def test_rst_clip_takes_a_native_value_in_a_wkb_session(native_spark, tmp_path):
+    """The docs say gbx_rst_clip takes a GEOMETRY in both modes (it has no JVM level, so nothing in the default mode refuses
+    it): a native cutline and the same cutline as EWKB clip the same tile in a wkb session.
+    """
+    import rasterio
+    from rasterio.transform import from_origin
+
+    path = str(tmp_path / "t.tif")
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=100,
+        width=100,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:4326",
+        transform=from_origin(10.0, 43.0, 0.05, 0.05),
+    ) as dst:
+        dst.write(np.arange(10000, dtype="uint8").reshape(1, 100, 100))
+    session = native_spark.newSession()
+    session.conf.set("spark.sql.geospatial.enabled", "true")
+    gbx.register(session, geometry="wkb", only=["gbx_rst_fromfile", "gbx_rst_clip"])
+    box = shapely.box(10.5, 42.0, 11.5, 42.5)
+    sizes = [
+        session.sql(
+            f"SELECT length(gbx_rst_clip(gbx_rst_fromfile('{path}'), {g}, true).raster) AS r"
+        ).collect()[0]["r"]
+        for g in (_native(box), f"X'{_ewkb(box).hex()}'")
+    ]
+    assert sizes[0] == sizes[1] and sizes[0] > 0
 
 
 def test_the_legacy_struct_gives_its_srid_to_the_geometry(nat, wkb):

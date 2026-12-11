@@ -56,11 +56,11 @@ def fix_srid(df, col):
     SRIDs in one aggregate), and the returned DataFrame reads ``df`` again when it is used. GeoBrix does not cache for you
     (that would hold memory on Serverless): cache or checkpoint an expensive or non-deterministic ``df`` first.
 
-    A column that already has a fixed type is returned as it is.
+    A column that already has a fixed SRID (``GEOMETRY(<n>)`` with n above 0) is returned as it is.
 
     Refused with a Fix: a column that is not a GEOMETRY, a column with more than one SRID (the message names them; run
-    ``st_transform`` to one SRID first), a column with only NULLs, and a column of SRID 0 (set the one you know with
-    ``st_setsrid``).
+    ``st_transform`` to one SRID first), a column with only NULLs, and a column of SRID 0, whether it is
+    ``GEOMETRY(0)`` or ``GEOMETRY(ANY)`` holding SRID 0 (set the one you know with ``st_setsrid``).
 
     Connect-safe: no ``sparkContext``, ``.rdd``, ``_jvm`` or ``conf.set``; the one aggregate is a ``first``.
     """
@@ -79,9 +79,15 @@ def fix_srid(df, col):
             "Fix: pass a native GEOMETRY column (st_geomfromwkb, st_geomfromewkb, or a function result in "
             'geometry="native" mode).'
         )
-    if int(dtype.srid) >= 0:
+    if int(dtype.srid) > 0:
         return df  # GEOMETRY(<n>) is storable as it is
     quoted = "`" + col.replace("`", "``") + "`"
+    if int(dtype.srid) == 0:
+        # a layer with no CRS reads as GEOMETRY(0): it has one SRID, 0, which names no CRS to store
+        raise ValueError(
+            f"fix_srid: column {col!r} is GEOMETRY(0), which has SRID 0 (no CRS), so there is no CRS to fix it to. "
+            f"Fix: set the one you know with st_setsrid({col}, <n>) with a literal n."
+        )
     lo, hi, n, found = (
         df.select(F.expr(f"st_srid({quoted})").alias("srid"))
         .agg(

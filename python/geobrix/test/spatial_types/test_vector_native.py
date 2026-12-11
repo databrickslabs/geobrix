@@ -530,6 +530,21 @@ def test_fix_srid_srid_zero_is_refused_with_a_fix(spark):
         helpers.fix_srid(_srid_any(spark, [0, 0]), "g")
 
 
+def test_fix_srid_a_geometry_0_column_is_refused_like_a_column_of_srid_0(spark):
+    """A layer with no CRS reads as GEOMETRY(0): a fixed type, but one with no CRS to store. It is refused, not passed through."""
+    w = shapely.to_wkb(POINTS[0]).hex()
+    df = spark.sql(f"SELECT st_setsrid(st_geomfromwkb(X'{w}'), 0) AS g")
+    assert df.schema["g"].dataType.srid == 0
+    with pytest.raises(
+        ValueError,
+        match=r"GEOMETRY\(0\).*SRID 0.*Fix: set the one you know with st_setsrid\(g, <n>\)",
+    ):
+        helpers.fix_srid(df, "g")
+    # the Fix works: a GEOMETRY(<n>) is stored as it is
+    fixed = spark.sql(f"SELECT st_setsrid(st_geomfromwkb(X'{w}'), 3857) AS g")
+    assert helpers.fix_srid(fixed, "g") is fixed
+
+
 def test_fix_srid_a_fixed_column_is_returned_as_it_is(spark):
     w = shapely.to_wkb(POINTS[0]).hex()
     df = spark.sql(f"SELECT st_setsrid(st_geomfromwkb(X'{w}'), 3857) AS g")

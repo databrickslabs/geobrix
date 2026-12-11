@@ -111,12 +111,9 @@ def test_a_kernel_form_names_a_function_whose_kernel_is_native_only_and_runs_whe
         if f.fn not in KERNEL_FNS or f.level == "L1":
             continue
         assert "native" in mlevels.l0_modes(man[f.fn])
-        if f.level == "L0":
-            assert (
-                "serverless" not in f.computes
-            )  # no SQL functions there: not applicable by design
-        else:
-            assert "serverless" in f.computes
+        assert (
+            "serverless" in f.computes
+        )  # an L0 form's own probe says where it cannot run
 
 
 def test_a_native_form_registers_in_native_mode_at_the_forced_level_and_a_mode_change_forgets_the_others(

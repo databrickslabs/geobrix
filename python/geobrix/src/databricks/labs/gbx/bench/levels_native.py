@@ -16,8 +16,8 @@ Each function has two forms of the same SQL over the same input, differing only 
 its two modes. A form of variant `native` registers the function with `geometry="native"` (`levels._register_form`).
 
 Run it on the compute the answer is for (Serverless environment 6 is the design point; the kernel level needs a session that
-can create SQL functions, which Serverless does not, so on Serverless an `l0` form is not applicable by design, and neither is
-an `l1` form, which needs the JAR on dedicated compute; the `l3` forms give the Python level's timings alone): `gbx:bench:cluster --levels NK`, one function with `--levels-forms gbx_st_crs:native-l0,...`.
+can create SQL functions, which the form's own probe decides, and an `l1` form needs the JAR on dedicated compute, so on
+Serverless it is not applicable by design): `gbx:bench:cluster --levels NK`, one function with `--levels-forms gbx_st_crs:native-l0,...`.
 The preflight cannot run these forms locally (OSS Spark has not the built-ins), and says so.
 """
 
@@ -150,9 +150,7 @@ def forms() -> List[Form]:
         sql = shape.format(call=call)
         out.append(_form(fn, "L3", "l3", label, inp, sql, _ALL_COMPUTES))
         if fn not in NO_KERNEL:
-            out.append(
-                _form(fn, "L0", "l0", label, inp, sql, ("dedicated", "standard"))
-            )
+            out.append(_form(fn, "L0", "l0", label, inp, sql, _ALL_COMPUTES))
         if fn in JVM_ALSO:
             out.append(_form(fn, "L1", "l1", label, inp, sql, _L1_COMPUTES))
     for fn, shape, inp, call, label in JVM_SPECS:

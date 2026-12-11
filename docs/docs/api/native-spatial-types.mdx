@@ -13,7 +13,7 @@ By default GeoBrix returns geometry as WKB bytes. Native mode returns Databricks
 
 In native mode, every function that returns a geometry returns `GEOMETRY(ANY)`. The vector readers return `GEOMETRY(<srid>)`, and the vector writers take a native column.
 
-In native mode, 15 functions changed default, for 19 faster defaults in all. Those 15 take a `GEOMETRY` alone, so convert WKB, WKT and `GEOGRAPHY` first. Every other function takes every form of a geometry. See [Inputs](#inputs).
+In native mode, 19 functions run at a faster form by default. Three of them are SQL kernels that take a `GEOMETRY` alone, so convert WKB, WKT and `GEOGRAPHY` first for those. Every other function takes every form of a geometry. See [Inputs](#inputs).
 
 :::info Databricks Runtime required
 Native mode needs a runtime that has the `GEOMETRY` type: Databricks Runtime 17.3 or later, or Serverless. It is refused with a `Fix:` anywhere else. See [Runtimes](#runtimes).
@@ -51,7 +51,7 @@ The vector readers also take a per-read option. `.option("geometry", "native")` 
 
 ## Inputs {#inputs}
 
-What a function takes depends on the level that runs it. In native mode, 15 functions changed default to a faster form that takes a `GEOMETRY` alone. The other four faster defaults take no geometry, so they take every form. Every other function takes every form of a geometry.
+In native mode, 15 functions changed default to a faster form. Every function takes every form of a geometry except three SQL kernels. `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid` take a `GEOMETRY` alone. The other four faster defaults take no geometry argument.
 
 | Form | Example |
 |---|---|
@@ -73,22 +73,33 @@ This call runs in either mode. WKT and WKB carry no SRID, so the result is `NULL
   functionName="INPUT_FORMS_SQL"
 />
 
-### The functions that take a GEOMETRY {#geometry-only}
+### The functions that take a GEOMETRY alone {#geometry-only}
 
-A native session runs these functions at a faster form by default. [Performance](./performance.mdx#native-defaults) lists the speed-up of each. Each takes a `GEOMETRY` in every geometry parameter. A chip function takes chips whose `chip` field is a `GEOMETRY`.
+Three SQL kernels (L0) run by default in a native session: `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid`. Each takes a `GEOMETRY` alone. They run on every compute that creates SQL functions, with no JAR. [Performance](./performance.mdx#native-defaults) lists their speed-up.
 
-- **SQL kernels (L0).** They run on every compute that creates SQL functions, with no JAR: `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid`.
-- **JVM forms (L1).** They run on dedicated compute with the JAR:
-  - `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop` and `gbx_bng_tessellate`;
-  - `gbx_bng_cellunion` and `gbx_bng_cellintersection`, which take chips;
-  - `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring` and `gbx_custom_geomkloop`;
-  - `gbx_st_transformcrs`.
+- Spark refuses `BINARY`, `STRING` and `GEOGRAPHY` at analysis, as [The error for a wrong input](#input-errors) shows.
+- On Databricks Runtime 17.3, `gbx_st_makevalid` runs at the Python level, because that runtime has no built-in `st_makevalid`. It takes every form there.
 
-On compute without the JAR, such as Serverless and standard access mode, the JVM-form functions run at the Python level. That level takes every form. The manager prints one line that says why. Code that passes WKB to these functions runs there, and fails on dedicated compute with the JAR. Convert first, and the code runs everywhere.
+### The JVM forms take every form {#jvm-forms}
 
-Every other function takes every form, in both modes. That covers the table functions, the aggregates, the `_array` twins, the H3 and quadbin functions, the raster functions and the other cleaning functions. So do the functions with a default that takes no geometry: `gbx_h3_cell_bbox`, `gbx_custom_centroid`, `gbx_bng_centroid`, `gbx_rst_boundingbox` and `gbx_st_legacyaswkb`.
+Twelve more functions run at a JVM form (L1) by default, on dedicated compute with the JAR. Each takes every form of a geometry, as the Python level does:
 
-### Convert a value first {#convert}
+- `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop` and `gbx_bng_tessellate`;
+- `gbx_bng_cellunion` and `gbx_bng_cellintersection`, which take chips;
+- `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring` and `gbx_custom_geomkloop`;
+- `gbx_st_transformcrs`.
+
+GeoBrix hands a `GEOMETRY` or `GEOGRAPHY` to the JVM as EWKB, which keeps its SRID. It hands WKB, EWKB, WKT and EWKT over as they are. A chip takes the same rule in its `chip` field, so a chip with a `GEOMETRY` field and a chip with a `BINARY` field both work.
+
+These forms are not SQL functions, so Spark accepts them inside a generator. `SELECT explode(gbx_bng_polyfill(g, 3))` and `LATERAL VIEW explode(gbx_bng_tessellate(g, 3, true))` work as they do in the default mode.
+
+On compute without the JAR, such as Serverless and standard access mode, these functions run at the Python level. That level takes every form too, so the same code runs everywhere. The manager prints one line that says why.
+
+Every other function takes every form, in both modes. That covers the table functions, the aggregates, the `_array` twins, the H3 and quadbin functions, the raster functions and the other cleaning functions. So do the functions with a default that takes no geometry argument: `gbx_h3_cell_bbox`, `gbx_custom_centroid`, `gbx_bng_centroid`, `gbx_rst_boundingbox` and `gbx_st_legacyaswkb`.
+
+### Convert a value first for a kernel {#convert}
+
+A SQL kernel takes a `GEOMETRY` alone. Convert any other form before the call.
 
 | You have | Convert with |
 |---|---|
@@ -109,14 +120,14 @@ A `GEOGRAPHY` has no implicit cast to a `GEOMETRY`. `CAST(g AS GEOMETRY(ANY))` i
 
 ### The error for a wrong input {#input-errors}
 
-A value of another type fails when Spark analyzes the query. The error is Spark's own, not a GeoBrix `Fix:`:
+A SQL kernel refuses a value of another type when Spark analyzes the query. The error is Spark's own, not a GeoBrix `Fix:`:
 
 ```
 [DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION] Cannot resolve "..." due to data type mismatch:
 cannot cast "BINARY" to "GEOMETRY(ANY)".
 ```
 
-- The class is `DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION` for the functions of this page. The type in the message is the type you passed: `BINARY`, `STRING` or `GEOGRAPHY(<srid>)`.
+- The class is `DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION`, with SQLSTATE `42K09`. Databricks Runtime 19, Databricks Runtime 17.3 and Serverless give the same text. The type in the message is the type you passed: `BINARY`, `STRING` or `GEOGRAPHY(<srid>)`.
 - A Databricks built-in such as `st_srid` gives `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` for the same mistake.
 - The fix is the conversion in the table above, or `register_family(..., level="L3", geometry="native")`, which puts the function back at the Python level. See [Faster defaults](#force).
 
@@ -342,7 +353,7 @@ The vector writers take a native column in both modes. These are the six `*_gbx`
 
 ## GEOGRAPHY {#geography}
 
-A function at the Python level reads a `GEOGRAPHY` as a geometry in SRID 4326, and the result is a `GEOMETRY`. A function with a faster default takes a `GEOMETRY` alone. Spark refuses a `GEOGRAPHY` there, because it has no implicit cast to `GEOMETRY`. Convert it with `st_geomfromwkb(st_asbinary(g), st_srid(g))`. Use `st_geogfromwkb` to get a `GEOGRAPHY` back.
+A function at the Python level reads a `GEOGRAPHY` as a geometry in SRID 4326, and the result is a `GEOMETRY`. A JVM form takes a `GEOGRAPHY` as well and reads it with its SRID. A SQL kernel takes a `GEOMETRY` alone. Spark refuses a `GEOGRAPHY` there, because it has no implicit cast to `GEOMETRY`. Convert it with `st_geomfromwkb(st_asbinary(g), st_srid(g))`. Use `st_geogfromwkb` to get a `GEOGRAPHY` back.
 
 <CodeFromTest
   code={nativeDbrExamples}
@@ -378,17 +389,17 @@ This call shows the refusal on a runtime with no `GEOMETRY` type.
 Two kinds of faster form exist for some functions in native mode. Each gives the same answer as the Python level, and each is the default. A form that cannot run on a compute falls back to the Python level.
 
 - **Built-in SQL kernels (L0)** for four functions: `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. The kernel calls the built-in `st_*` and `h3_*` functions. `gbx_st_transformcrs` has none, because the built-in transform does not apply the target's area of use. A call it cannot serve goes to the Python level, which gives the answer.
-- **JVM forms (L1)** for 15 functions: the 12 in [The functions that take a GEOMETRY](#geometry-only), and `gbx_bng_centroid`, `gbx_custom_centroid` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
+- **JVM forms (L1)** for 15 functions: the 12 in [The JVM forms take every form](#jvm-forms), and `gbx_bng_centroid`, `gbx_custom_centroid` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
 
 [Performance](./performance.mdx#native-defaults) lists the measured speed-up of each, from 1.3x to 33x. Every kernel and every JVM form is at least 1.2x faster than the Python level at 4x or 16x rows. Two forms were measured at 1x only. See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
 
-Native mode exists to work on native columns, so a measured faster form is the default. These functions take a `GEOMETRY` alone, so a WKB column needs `st_geomfromwkb` first. A `"wkb"` session keeps its levels and takes WKB as before. Every function that has no measured faster form runs at the Python level and takes every form.
+Native mode exists to work on native columns, so a measured faster form is the default. The three kernels that take a geometry take a `GEOMETRY` alone, so a WKB column needs `st_geomfromwkb` first. The JVM forms take every form. A `"wkb"` session keeps its levels and takes WKB as before. Every function that has no measured faster form runs at the Python level and takes every form.
 
 On compute without the JAR, such as Serverless and standard access mode, a JVM form is not available. The function runs at the Python level, and `register` prints one line with the reason. On Serverless the kernels serve their functions, because the session creates SQL functions.
 
 `gbx_st_legacyaswkb` returns `BINARY` WKB in both modes, so it needs no native form. It runs on the JVM with the JAR in both modes.
 
-Force a level with `register_family`, in `databricks.labs.gbx.manager`. It takes the name prefixes, `only`, `level` and `geometry`, and returns the level it chose for each name. Force `"L3"` to get a function that takes every form of a geometry.
+Force a level with `register_family`, in `databricks.labs.gbx.manager`. It takes the name prefixes, `only`, `level` and `geometry`, and returns the level it chose for each name. Force `"L3"` to get a kernel function that takes every form of a geometry.
 
 <CodeFromTest
   code={nativeDbrExamples}

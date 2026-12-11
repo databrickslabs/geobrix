@@ -17,16 +17,17 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **Every function at the Python level that takes a geometry accepts `GEOMETRY` and `GEOGRAPHY`,** besides WKB, EWKB, WKT and EWKT.
   - In the default mode, a function the JAR serves on dedicated compute takes only the binary and text forms. Pass `st_asewkb(geom)` to it.
   - A `GEOGRAPHY` is read as a geometry in SRID 4326. `st_geogfromwkb` turns a result back into one.
-- **In native mode, 15 functions changed default to a measured faster form that takes a `GEOMETRY` alone.** [Inputs](../../api/native-spatial-types.mdx#inputs) lists them.
-  - Convert WKB with `st_geomfromwkb`, WKT with `st_geomfromtext` and a `GEOGRAPHY` with `st_geomfromwkb(st_asbinary(g), st_srid(g))`.
+- **In native mode, 15 functions changed default to a measured faster form.** [Inputs](../../api/native-spatial-types.mdx#inputs) lists them.
+  - Three SQL kernels, `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid`, take a `GEOMETRY` alone. Convert WKB with `st_geomfromwkb`, WKT with `st_geomfromtext` and a `GEOGRAPHY` with `st_geomfromwkb(st_asbinary(g), st_srid(g))`.
   - A wrong type fails at analysis with Spark's `DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION`, which names the type you passed.
+  - The 12 JVM forms take every form: a `GEOMETRY`, a `GEOGRAPHY`, WKB, EWKB, WKT and EWKT. `explode(gbx_bng_polyfill(g, 3))` works on them.
   - Compute without the JAR runs the JVM-form functions at the Python level, which takes every form. A `"wkb"` session is unchanged.
 - **The vector readers return `GEOMETRY(<srid>)` in native mode,** and `.option("geometry", ...)` sets the mode for one read.
   - `<geom>_srid` and `<geom>_srid_proj` are not in the schema. A layer with no CRS reads as `GEOMETRY(0)`.
   - The `*_gbx` vector writers and the GeoParquet writer take a native column, with the SRID of its values.
 - **[`databricks.labs.gbx.vectorx.helpers.fix_srid`](../../api/native-spatial-types.mdx#store) gives a native result the fixed type Delta and Parquet store.** It refuses a column with more than one SRID or with SRID 0, a `GEOMETRY(0)` column included, with a `Fix:`.
 - **[Faster defaults](../../api/native-spatial-types.mdx#force) in native mode.**
-  - SQL kernels run `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` on every compute that creates SQL functions.
+  - SQL kernels run `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` on every compute that creates SQL functions. On Databricks Runtime 17.3, `gbx_st_makevalid` runs at the Python level, because that runtime has no `st_makevalid`.
   - JVM forms run 15 functions on dedicated compute with the JAR: the BNG and custom-grid functions that take a geometry or a chip, `gbx_st_transformcrs`, `gbx_bng_centroid`, `gbx_custom_centroid` and `gbx_rst_boundingbox`.
   - Each is at least 1.2x faster than the Python level at 4x or 16x rows, from 1.3x to 33x. [Performance](../../api/performance.mdx#native-spatial-types) lists the measurements.
   - `register_family(..., level="L3", geometry="native")` puts one function back at the Python level, which takes every form of a geometry.

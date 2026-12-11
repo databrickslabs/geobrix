@@ -312,7 +312,7 @@ LATERAL gbx_rst_h3_rastertogridavg(tile, 8);   -- one row per H3 cell at resolut
 - **At the boundary, native mode costs the same as wkb mode.** Eight of nine functions took 0.86x to 1.07x the wkb time. A table function took 1.3x to 1.4x.
 - **A native column skips files.** A selective `st_intersects` read 8 of 768 files, where WKB read all 768. It ran 3.6x faster.
 - **A pipeline costs the same in both modes.** The GeoParquet to Delta pipeline took 1.02x the wkb time.
-- **Nineteen forms are native defaults.** Four SQL kernels and 15 JVM forms are at least 1.2x faster than the Python level, so a native session runs them first. Fifteen take a `GEOMETRY`, so convert WKB and WKT first. [Inputs](./native-spatial-types.mdx#inputs) says how.
+- **Nineteen forms are native defaults.** Four SQL kernels and 15 JVM forms are at least 1.2x faster than the Python level, so a native session runs them first. Three kernels take a `GEOMETRY` alone, so convert WKB and WKT first for those. The JVM forms take every form. [Inputs](./native-spatial-types.mdx#inputs) says how.
 :::
 
 ### Boundary cost per function {#native-boundary}
@@ -400,13 +400,13 @@ Four functions have a built-in SQL kernel (L0) in native mode. Each row times th
 
 Compare a Serverless row only with the Python level of the same row. The two computes are not compared with each other.
 
-All four kernels pass the 1.2x line on both computes, so all four are native defaults. `gbx_h3_cell_bbox` takes a cell id. The other three take a `GEOMETRY` alone, as every function of a native session that has a faster default does. WKB, WKT and a `GEOGRAPHY` are refused at analysis. Convert them first.
+All four kernels pass the 1.2x line on both computes, so all four are native defaults. `gbx_h3_cell_bbox` takes a cell id. The other three take a `GEOMETRY` alone. WKB, WKT and a `GEOGRAPHY` are refused at analysis. Convert them first.
 
 ### JVM forms {#native-jvm}
 
-The JVM form (L1) of a function that takes or returns a geometry is a SQL function over the JVM function. It takes a `GEOMETRY`. Each row times it against the Python level in a native session on DBR 19 (one driver and two `m5d.2xlarge` workers, with the JAR). Times are the median of three iterations. The speed-up is Python time over JVM time at 1x, 4x and 16x rows.
+The JVM form (L1) of a function that takes or returns a geometry hands the geometry to the JVM function as EWKB. It returns the result as a `GEOMETRY`, and it takes every form of a geometry. Each row times it against the Python level in a native session on DBR 19 (one driver and two `m5d.2xlarge` workers, with the JAR). Times are the median of three iterations. The speed-up is Python time over JVM time at 1x, 4x and 16x rows.
 
-| Function | Takes a geometry | Speed-up at 1x, 4x, 16x | Native default |
+| Function | Takes a geometry argument | Speed-up at 1x, 4x, 16x | Native default |
 |---|---|---|---|
 | `gbx_custom_centroid` | No | 13.4x, 8.2x, 32.6x | Yes |
 | `gbx_rst_boundingbox` | No | 1.10x, 1.26x, 1.35x | Yes |
@@ -430,7 +430,7 @@ Every form is at least 1.2x faster than the Python level at 4x or 16x rows. Two 
 
 `gbx_st_legacyaswkb` is not in the table. It returns BINARY WKB in both modes, like every `*_aswkb`, so its JVM form is the one it has in a wkb session. That form measured 3.9x and 5.8x faster at 1x and 4x rows, as the [JVM level table](#jvm-level-with-the-jar) shows.
 
-The Python level takes the geometry in every form, and a JVM form takes a `GEOMETRY` alone. A native session takes the faster form by default, as the whole point of native mode is native columns. Convert a WKB or WKT column first. Compute without the JAR runs the Python level, which takes every form.
+The Python level and a JVM form both take the geometry in every form. A native session takes the faster form by default, as the whole point of native mode is native columns. Compute without the JAR runs the Python level.
 
 ### Defaults in native mode {#native-defaults}
 
@@ -440,10 +440,10 @@ A native session uses these levels by default. A wkb session keeps its levels.
 |---|---|---|---|
 | `gbx_h3_cell_bbox` | SQL kernel (L0), then Python | A cell id | 1.3x to 3.6x |
 | `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` | SQL kernel (L0), then Python | A `GEOMETRY` | 1.8x to 3.7x |
-| `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate` | JVM (L1), then Python | A `GEOMETRY` | 2.3x to 8.5x |
-| `gbx_bng_cellunion`, `gbx_bng_cellintersection` | JVM (L1), then Python | Chips with a `GEOMETRY` field | 2.9x to 4.1x |
-| `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop` | JVM (L1), then Python | A `GEOMETRY` | 4.4x to 17.4x |
-| `gbx_st_transformcrs` | JVM (L1), then Python | A `GEOMETRY` | 2.5x to 2.7x |
+| `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate` | JVM (L1), then Python | Every geometry form | 2.3x to 8.5x |
+| `gbx_bng_cellunion`, `gbx_bng_cellintersection` | JVM (L1), then Python | Chips with a `GEOMETRY` or `BINARY` field | 2.9x to 4.1x |
+| `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop` | JVM (L1), then Python | Every geometry form | 4.4x to 17.4x |
+| `gbx_st_transformcrs` | JVM (L1), then Python | Every geometry form | 2.5x to 2.7x |
 | `gbx_custom_centroid` | JVM (L1), then Python | A cell id and a grid | 8x to 33x |
 | `gbx_rst_boundingbox` | JVM (L1), then Python | A tile | 1.26x and 1.35x at 4x and 16x rows |
 | `gbx_bng_centroid` | JVM (L1), then Python | A cell id | 3.8x to 15x. It was already a default. |

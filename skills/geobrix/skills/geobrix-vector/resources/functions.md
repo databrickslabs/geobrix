@@ -57,7 +57,7 @@ Read more: [Subdividing Geometries](https://databrickslabs.github.io/geobrix/doc
 
 ## Native spatial types: GEOMETRY and GEOGRAPHY in and out of GeoBrix
 
-Register GeoBrix in native mode so every geometry function returns GEOMETRY. Fifteen functions with a measured faster SQL or JVM form take a GEOMETRY alone, so convert WKB, WKT and GEOGRAPHY first; every other function takes every form. The vector readers and writers use native columns. Use fix_srid to store a result in Delta or Parquet.
+Register GeoBrix in native mode so every geometry function returns GEOMETRY. Three SQL kernels (gbx_st_crs, gbx_st_setcrs, gbx_st_makevalid) take a GEOMETRY alone, so convert WKB, WKT and GEOGRAPHY first; every other function takes every form, the 12 JVM forms included. The vector readers and writers use native columns. Use fix_srid to store a result in Delta or Parquet.
 
 Read more: [Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types), [Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial).
 

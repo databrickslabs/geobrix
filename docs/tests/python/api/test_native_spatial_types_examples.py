@@ -4,7 +4,9 @@ The examples that need GEOMETRY and GEOGRAPHY are run on Databricks by
 docs/tests-dbr/python/api/test_native_spatial_types_examples.py.
 """
 
+import ast
 import inspect
+import re
 import sys
 from pathlib import Path
 
@@ -58,51 +60,76 @@ def test_native_mode_is_refused_where_the_runtime_has_no_geometry_type(spark):
     assert _api.geometry_mode(spark) == "wkb"  # a refused call leaves the session as it was
 
 
-# Where each quoted Fix lives in the code: (key of FIX_TEXTS, source file under the package, a fragment of the code's text).
-# A fragment has no placeholder: the page shows the message with a column named geom.
-SOURCES = [
-    ("mode", "manager/__init__.py", 'Fix: pass geometry="wkb" or geometry="native".'),
-    ("uc", "manager/__init__.py", "Fix: drop geometry=, or register the session with target='session'."),
-    ("no_types", "_native_out.py", 'Fix: register with geometry="wkb", or run on a runtime that has it.'),
-    ("no_arrow_udf", "_native_out.py", "or run on Spark 4.1 or later or a Databricks runtime."),
-    ("fix_srid_mixed", "vectorx/helpers.py", "to one SRID first, or filter on st_srid("),
-    ("fix_srid_zero", "vectorx/helpers.py", "Fix: set the one you know with st_setsrid("),
-    ("fix_srid_null", "vectorx/helpers.py", "Fix: set one yourself with st_setsrid("),
-    ("write_mixed", "ds/vector.py", "Fix: st_transform every geometry to one SRID first (vectorx.helpers.fix_srid then gives the "),
-    ("write_mixed", "ds/vector.py", "or write one SRID at a time (filter on st_srid)."),
-    ("reader_no_srid", "ds/vector.py", 'Fix: read with .option("geometry", "wkb") to keep a CRS without an SRID.'),
-    ("reader_two_srids", "ds/vector.py", "Fix: read the files of each SRID separately, or read with "),
-    ("reader_wkt", "ds/vector.py", "Fix: drop asWKB, or read with "),
-    ("reader_option", "ds/vector.py", 'Fix: pass .option("geometry", "wkb") or .option("geometry", "native"), or leave it out to follow '),
-    ("reader_crs_unresolved", "ds/vector.py", 'Fix: check the PROJ data of this environment, or read with .option("geometry", "wkb").'),
-    ("reader_unknown_srid", "ds/vector.py", 'Fix: read with .option("geometry", "wkb"), or reproject the layer to an SRID the runtime knows.'),
-    ("reader_nan_z", "_native_out.py", 'Fix: read with .option("geometry", "wkb") to keep partial Z.'),
-    ("reader_no_types", "ds/vector.py", "Databricks Runtime 17.3 and later). Fix: read with .option(\"geometry\", \"wkb\")."),
-    ("write_two_columns", "ds/vector.py", "Fix: keep one geometry column, and write the others as text or bytes (st_astext, st_asbinary)."),
-    ("write_geomcol", "ds/vector.py", "or drop it, or cast {native!r} with st_asbinary and add a SRID column."),
-    ("write_sridcol", "ds/vector.py", "Fix: drop the sridCol option."),
-    ("write_not_native", "ds/vector.py", "Fix: write a GEOMETRY or GEOGRAPHY column, or a WKB column with its SRID column."),
-    ("bad_crs", "core/crs.py", "Fix: pass EPSG:<code> (or another AUTHORITY:CODE), an integer SRID, WKT, PROJJSON or a +proj string"),
-]
+# Where each quoted Fix lives in the code: key of FIX_TEXTS -> the source file under the package. The whole text must be there.
+SOURCES = {
+    "mode": "manager/__init__.py",
+    "uc": "manager/__init__.py",
+    "no_types": "_native_out.py",
+    "no_arrow_udf": "_native_out.py",
+    "no_srid": "_native_out.py",
+    "nan_z": "_native_out.py",
+    "setcrs_no_srid": "pyvx/_crs.py",
+    "bad_crs": "core/crs.py",
+    "fix_srid_mixed": "vectorx/helpers.py",
+    "fix_srid_zero": "vectorx/helpers.py",
+    "fix_srid_null": "vectorx/helpers.py",
+    "write_mixed": "ds/vector.py",
+    "write_two_columns": "ds/vector.py",
+    "write_geomcol": "ds/vector.py",
+    "write_sridcol": "ds/vector.py",
+    "write_not_native": "ds/vector.py",
+    "reader_no_srid": "ds/vector.py",
+    "reader_two_srids": "ds/vector.py",
+    "reader_wkt": "ds/vector.py",
+    "reader_option": "ds/vector.py",
+    "reader_crs_unresolved": "ds/vector.py",
+    "reader_unknown_srid": "ds/vector.py",
+    "reader_nan_z": "_native_out.py",
+    "reader_no_types": "ds/vector.py",
+}
+
+# A column name the code puts in a Fix is a placeholder on the page (`<col>`, `'<column>'`).
+PLACEHOLDERS = re.compile(r"'<column>'|<col>")
 
 
-def _source(rel: str) -> str:
+def _literals(rel: str):
+    """Every string of a source file: a constant as it is, an f-string with a NUL where an expression is."""
     import databricks.labs.gbx as gbx
 
-    return (Path(inspect.getfile(gbx)).parent / rel).read_text()
+    tree = ast.parse((Path(inspect.getfile(gbx)).parent / rel).read_text())
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            out.append(node.value)
+        elif isinstance(node, ast.JoinedStr):
+            out.append(
+                "".join(
+                    v.value if isinstance(v, ast.Constant) else "\x00"
+                    for v in node.values
+                )
+            )
+    return out
 
 
-def test_every_fix_the_page_quotes_is_the_text_of_the_code():
+def test_every_fix_the_page_quotes_is_the_whole_text_of_the_code():
+    assert set(SOURCES) == set(ex.FIX_TEXTS)
+    for key, text in ex.FIX_TEXTS.items():
+        pattern = re.compile(
+            "\x00".join(re.escape(part) for part in PLACEHOLDERS.split(text))
+        )
+        assert any(pattern.search(lit) for lit in _literals(SOURCES[key])), (
+            key,
+            text,
+        )
+
+
+def test_the_fixes_the_code_keeps_as_constants_are_the_ones_quoted():
     from databricks.labs.gbx import _native_out
+    from databricks.labs.gbx.pyvx import _crs
 
     assert ex.FIX_TEXTS["no_srid"] == _native_out.NO_SRID_FIX
     assert ex.FIX_TEXTS["nan_z"] == _native_out.NAN_Z_FIX
-    from databricks.labs.gbx.pyvx import _crs
-
     assert ex.FIX_TEXTS["setcrs_no_srid"] == _crs.SETCRS_NO_SRID_FIX
-    for key, rel, fragment in SOURCES:
-        text = _source(rel)
-        assert fragment in text, (key, rel, fragment)
 
 
 def test_the_page_quotes_each_fix():

@@ -1476,7 +1476,7 @@ Powered by **pure Python** + **shapely**. A grouped aggregate — `groupBy(celli
 :::
 
 :::warning The aggregate returns BINARY
-`gbx_bng_cellintersection_agg` returns **`BINARY`**: the dissolved chip geometry, as WKB in EPSG:27700. It does this in both Python and SQL. A grouped aggregate cannot return a `STRUCT`.
+`gbx_bng_cellintersection_agg` returns **`BINARY`**: the dissolved chip geometry, as WKB in EPSG:27700. It does this in both Python and SQL. In [native mode](./native-spatial-types.mdx) it returns `GEOMETRY(ANY)` in SRID 27700. A grouped aggregate cannot return a `STRUCT`.
 
 The aggregate combines chips from a single cell. The `cellid` is the group key you `GROUP BY`. The `core` flag is recoverable from whether the chip equals the full cell. To rebuild the `(cellid, chip)` pair in SQL, project the group key as `cellid`:
 
@@ -1551,7 +1551,7 @@ Powered by **pure Python** + **shapely**. A grouped aggregate — `groupBy(celli
 :::
 
 :::warning The aggregate returns BINARY
-`gbx_bng_cellunion_agg` returns **`BINARY`**: the dissolved chip geometry, as WKB in EPSG:27700. It does this in both Python and SQL. A grouped aggregate cannot return a `STRUCT`.
+`gbx_bng_cellunion_agg` returns **`BINARY`**: the dissolved chip geometry, as WKB in EPSG:27700. It does this in both Python and SQL. In [native mode](./native-spatial-types.mdx) it returns `GEOMETRY(ANY)` in SRID 27700. A grouped aggregate cannot return a `STRUCT`.
 
 The aggregate combines chips from a single cell. The `cellid` is the group key you `GROUP BY`. The `core` flag is recoverable from whether the chip equals the full cell. To rebuild the `(cellid, chip)` pair in SQL, project the group key as `cellid`:
 

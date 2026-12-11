@@ -37,10 +37,10 @@ The final `ST_Union(geom_0, geom_1)` / `ST_Multi` reassembles the two normalized
 
 ## WKB ↔ GEOMETRY bridge
 
-GeoBrix functions operate on `BINARY` (WKB/EWKB). The built-in product functions (`ST_Dump`, `ST_XMax`, `ST_Union`, `ST_Multi`, `ST_AsText`) operate on the product's `GEOMETRY` type. Where the two meet, bridge with:
+In the default mode, GeoBrix functions operate on `BINARY` (WKB/EWKB). In [native mode](./native-spatial-types.mdx) they take and return `GEOMETRY`, so the bridge is not needed. The built-in product functions (`ST_Dump`, `ST_XMax`, `ST_Union`, `ST_Multi`, `ST_AsText`) operate on the product's `GEOMETRY` type. Where the two meet, bridge with:
 
 - `ST_GeomFromWKB(wkb_column, 4326)` — converts GeoBrix BINARY output to a product `GEOMETRY` value. Pass the SRID (`4326`) so the pieces share a CRS; `ST_Union` requires its inputs to be in the same spatial reference.
-- `ST_AsBinary(geometry_column)` — converts a product `GEOMETRY` value back to BINARY for GeoBrix input
+- `ST_AsBinary(geometry_column)` — converts a product `GEOMETRY` value back to BINARY for GeoBrix input in the default mode
 
 The pattern below shows both bridges in context.
 

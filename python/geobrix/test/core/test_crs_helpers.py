@@ -188,6 +188,27 @@ def test_shim_exports_new_helpers():
 # --- in_target_domain and the transformer cache (moved from the pyvx CRS tests: they judge core.crs) ----------------
 
 
+def test_in_target_domain_reads_an_area_of_use_that_crosses_the_antimeridian():
+    """NAD83 (EPSG:4269) lists its area of use as west 167.65, east -40.73: Kansas and Alaska are inside it, Rome is not. A plain
+    west <= lon <= east test put every point outside, so the Python level answered NULL for every reprojection to NAD83.
+    """
+    import numpy as np
+    import pyproj
+
+    from databricks.labs.gbx.core.crs import in_target_domain
+
+    nad83 = pyproj.CRS.from_authority("EPSG", 4269)
+    assert nad83.area_of_use.bounds[0] > nad83.area_of_use.bounds[2]
+    assert in_target_domain(np.array([[-100.0, 40.0], [-150.0, 61.0]]), nad83) is True
+    assert (
+        in_target_domain(np.array([[175.0, 52.0]]), nad83) is True
+    )  # the Aleutians, east of the antimeridian
+    assert in_target_domain(np.array([[11.0, 42.0]]), nad83) is False
+    assert (
+        in_target_domain(np.array([[-100.0, 5.0]]), nad83) is False
+    )  # south of the area
+
+
 def test_in_target_domain_judges_every_point_against_the_area_of_use():
     import numpy as np
 

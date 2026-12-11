@@ -685,7 +685,14 @@ def in_target_domain(lonlat_coords, target_crs) -> "Optional[bool]":
         return True
     lon = lonlat_coords[:, 0]
     lat = lonlat_coords[:, 1]
-    inside = (lon >= west) & (lon <= east) & (lat >= south) & (lat <= north)
+    # an area of use that crosses the antimeridian lists its west bound east of its east bound (NAD83: 167.65 to -40.73): a
+    # longitude is inside it when it is east of the west bound or west of the east bound
+    in_lon = (
+        ((lon >= west) | (lon <= east))
+        if west > east
+        else ((lon >= west) & (lon <= east))
+    )
+    inside = in_lon & (lat >= south) & (lat <= north)
     return bool(inside.all())
 
 

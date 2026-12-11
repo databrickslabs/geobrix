@@ -203,7 +203,8 @@ def test_field_metadata_is_kept_by_tables_and_dropped_by_functions(gpq):
     assert of(gpq.spark.table(t).select("g")) == meta  # a plain select
     gpq.spark.sql(f"CREATE TABLE {t}_ctas AS SELECT * FROM {t}")
     assert of(gpq.spark.table(f"{t}_ctas")) == meta  # CTAS, Delta
-    gpq.spark.sql(f"CREATE TABLE {t}_ice USING ICEBERG TBLPROPERTIES ('format-version' = '3') AS SELECT * FROM {t}")
+    with runtime_limit(IcebergWriterCompatV3__does__not__support__the__data__type__geometry="has no Iceberg v3 support for GEOMETRY"):
+        gpq.spark.sql(f"CREATE TABLE {t}_ice USING ICEBERG TBLPROPERTIES ('format-version' = '3') AS SELECT * FROM {t}")
     assert of(gpq.spark.table(f"{t}_ice")) == meta  # CTAS, managed Iceberg version 3
     out = f"{gpq.volume}/w/meta"
     gpq.spark.table(t).write.mode("overwrite").parquet(out)

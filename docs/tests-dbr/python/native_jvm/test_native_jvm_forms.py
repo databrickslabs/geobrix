@@ -122,7 +122,8 @@ def spark(spark_with_geobrix):
     if caps.jar is None:
         pytest.skip(f"no geobrix JAR on this session ({caps.jar_reason})")
     _need(s, "st_asewkb", "st_geomfromewkb", "st_geomfromwkb", "st_setsrid", "st_srid")
-    manager.register(s, only=[], geometry="native")
+    # the custom-grid helper the SQL of these tests calls: registered here, not left to whichever module ran before
+    manager.register(s, only=["gbx_custom_grid"], geometry="native")
     yield s
     manager.register(s, only=[], geometry="wkb")
 

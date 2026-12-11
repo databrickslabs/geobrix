@@ -1,0 +1,91 @@
+bundle:
+  name: strata_lf
+
+# Layer in a git-ignored databricks.override.yml (workspace profile, any local
+# variable overrides) when present. The glob tolerates its absence, so a fresh clone
+# validates/deploys with the committed defaults below.
+# See databricks.override.yml.example.
+include:
+  - "*.override.yml"
+
+variables:
+  catalog: {default: geospatial_docs}
+  schema: {default: strata}
+  volume: {default: data}
+  # The SQL warehouse for the screening queries and the row counts. Empty runs the verify task's SQL on its own compute.
+  warehouse_id: {default: ""}
+  # The Lakehouse//RT warehouse (warehouse type REALTIME) that serves the tile and key lookups.
+  rt_warehouse_id: {default: ""}
+  # The Lakebase project that holds the synced tables and the saved areas of interest.
+  lakebase_project: {default: strata}
+  # The Genie space over the Strata tables. Empty until the genie task has seeded one.
+  genie_space_id: {default: ""}
+  # The cloud region of the Zerobus endpoint. Empty uses the metastore's region.
+  region: {default: ""}
+  # The full Zerobus endpoint host. Empty builds it from the workspace id and the region.
+  zerobus_endpoint: {default: ""}
+  # The pipeline runs on the PREVIEW Lakeflow channel (DBR 19) with the +env6 wheel; the job tasks
+  # below are Serverless environment 6, the same family. The wheel must follow the channel: the
+  # other family's wheel refuses to import.
+  pipeline_channel: {default: "PREVIEW"}
+  # A bundle installs the wheel from a Volume: bundle dependency paths cannot hold a URL with extras.
+  # Stage the wheel with the steps on the installation page: https://databrickslabs.github.io/geobrix/docs/installation
+  gbx_wheel: {default: "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl"}
+
+resources:
+  jobs:
+    strata_lf_job:
+      name: strata_lf_job
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: verify
+          max_retries: 0  # no automatic retry: a failed task stops the run, as the notebook runners do
+          # max_retries alone does not stop Serverless auto-optimization, which can run a failed task again: turn it off
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./verify/verify_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--warehouse-id"
+              - ${var.warehouse_id}
+              - "--rt-warehouse-id"
+              - ${var.rt_warehouse_id}
+              - "--lakebase-project"
+              - ${var.lakebase_project}
+              - "--genie-space-id"
+              - ${var.genie_space_id}
+              - "--region"
+              - ${var.region}
+              - "--zerobus-endpoint"
+              - ${var.zerobus_endpoint}
+          environment_key: strata_env
+      environments:
+        - environment_key: strata_env
+          spec:
+            # Serverless job tasks use Environment-language versioning: Env 6 is the family of
+            # DBR 19 and of the +env6 wheel. Keep the env version and the wheel in lockstep.
+            environment_version: "6"
+            dependencies:
+              # Single-pass wheel+extras install. `databricks` is the SDK the verify task calls the workspace APIs with.
+              - ${var.gbx_wheel}[databricks]
+      schedule:
+        quartz_cron_expression: "0 0 7 * * ?"
+        timezone_id: "America/Chicago"
+        pause_status: PAUSED
+
+targets:
+  # No `mode: development` on purpose: dev mode force-prefixes every resource with
+  # "[dev <user>]", which we don't want for a showcase. Omitting mode deploys with clean,
+  # unprefixed resource names.
+  dev:
+    default: true
+  # The workspace the demo runs from. Set its CLI profile, warehouses and wheel path in the override file.
+  run:
+    variables:
+      catalog: geospatial_catalog
+      gbx_wheel: /Volumes/geospatial_catalog/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl

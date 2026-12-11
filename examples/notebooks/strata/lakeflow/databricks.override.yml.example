@@ -1,0 +1,30 @@
+# --- databricks.override.yml.example -------------------------------------
+# Copy this file to `databricks.override.yml` (git-ignored) and fill in the
+# values for YOUR workspace. The committed `databricks.yml` is a portable
+# template with defaults; this override supplies the workspace-specific bits
+# (CLI profile, warehouses, project, region) and is layered in automatically
+# via the `include: ["*.override.yml"]` glob.
+#
+# A fresh clone with NO databricks.override.yml still validates using the
+# committed defaults.
+# -------------------------------------------------------------------------
+targets:
+  dev:
+    workspace:
+      # Databricks CLI profile authorized for your workspace (see ~/.databrickscfg).
+      profile: <your profile>
+    variables:
+      # A SQL warehouse for the row counts; empty runs the verify SQL on the task's own compute.
+      warehouse_id: <your warehouse id>
+      # The Lakehouse//RT warehouse (type REALTIME), when the workspace has one.
+      rt_warehouse_id: <your RT warehouse id>
+      lakebase_project: strata
+      region: <cloud region, for example us-west-2>
+  run:
+    workspace:
+      profile: <the profile of the workspace you present from>
+    variables:
+      warehouse_id: <your warehouse id>
+      rt_warehouse_id: <your RT warehouse id, once the workspace has one>
+      lakebase_project: strata
+      region: <cloud region>

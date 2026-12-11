@@ -143,3 +143,10 @@ run the full test suite. DBR 17.3 and Serverless environment 5 run a smoke test 
 
 The tests on this page run on DBR 18, DBR 19 and Serverless environment 6. A smoke run measured the DBR 17.3 and
 Serverless environment 5 cells.
+
+The tests skip on a runtime that lacks the feature they need, and name it in the skip reason. These limits were measured:
+
+- DBR 17.3 refuses a Parquet file with a `GEOGRAPHY` column, a `GEOMETRY` column with no crs, and the `srid:<n>` form.
+- DBR 17.3 writes no geospatial bounding-box statistics for a `GEOMETRY` column.
+- DBR 17.3 refuses a `GEOMETRY` column in an Iceberg v3 table.
+- Serverless environment 5 takes `GEOGRAPHY(4269)` as a type, but `spark.read.parquet` rejects a file that holds one.

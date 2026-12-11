@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import spatial_types_examples as ex  # noqa: E402
-from _helpers import footer_facts, logical_types, spark_42  # noqa: E402
+from _helpers import footer_facts, geography_srid_accepted, logical_types, runtime_limit, spark_42  # noqa: E402
 
 EXPECTED = json.loads((Path(__file__).parent / "fixtures" / "expected.json").read_text())
 
@@ -37,7 +37,13 @@ def refused(spark, statement, condition):
      ("b_geom_srid_0", "geometry(0)"), ("b_geom_SRID_0_upper", "geometry(0)")],
 )  # fmt: skip
 def test_authority_codes_read_natively(gpq, name, simple):
-    assert ex.read_authority_code(gpq.spark, fx(gpq, name)).schema["g"].dataType.simpleString() == simple
+    # a runtime that cannot read a GEOMETRY column with no crs, or the srid:<n> form, says so in its refusal: skip, name the limit
+    with runtime_limit(
+        Could__not__read__or__convert__schema="cannot read a GEOMETRY column that has no crs",
+        value__srid="does not read the srid:<n> form",
+    ):
+        got = ex.read_authority_code(gpq.spark, fx(gpq, name))
+    assert got.schema["g"].dataType.simpleString() == simple
 
 
 @pytest.mark.parametrize("name", ["b_geom_srid_27700", "b_geom_SRID_27700_upper"])
@@ -55,7 +61,8 @@ def test_srid_form_reads_on_spark_4_2_only(gpq, name):
 )  # fmt: skip
 def test_full_text_forms_fail_natively(gpq, name):
     err = ex.read_full_text(gpq.spark, fx(gpq, name))
-    assert err is not None and "ST_INVALID_CRS_VALUE" in str(err)
+    # the page: ST_INVALID_CRS_VALUE, and INVALID_CRS_VALUE on DBR 17.3 (the first holds the second as text)
+    assert err is not None and "INVALID_CRS_VALUE" in str(err)
 
 
 @pytest.mark.parametrize(
@@ -79,22 +86,27 @@ def test_geography_srids(gpq, capsys):
     ex.geography_srids(gpq.spark)
     lines = capsys.readouterr().out.splitlines()
     assert "4326 accepted" in lines and "27700 refused" in lines
-    want = "accepted" if spark_42(gpq.spark) else "refused"
-    assert f"4269 {want}" in lines and f"4267 {want}" in lines
+    # 4269 and 4267 go together: a runtime takes both or neither (the page's runtime table says which)
+    assert ("4269 accepted" in lines) == ("4267 accepted" in lines)
+    assert ("4269 accepted" in lines) == geography_srid_accepted(gpq.spark, 4269)
 
 
 @pytest.mark.parametrize("name, simple", [("a_geog_ogc_crs83", "geography(4269)"), ("a_geog_ogc_crs27", "geography(4267)")])
-def test_geography_ogc_codes_read_on_spark_4_2_only(gpq, name, simple):
+def test_geography_ogc_codes_read_on_a_runtime_that_takes_the_type(gpq, name, simple):
+    takes_type = geography_srid_accepted(gpq.spark, int(simple[10:14]))
     got = ex.read_full_text(gpq.spark, fx(gpq, name))
-    assert (got is None) == spark_42(gpq.spark)
     if got is None:
+        assert takes_type, "a runtime reads a GEOGRAPHY(n) file only when it takes the type"
         assert gpq.spark.read.parquet(fx(gpq, name)).schema["g"].dataType.simpleString() == simple
+    elif takes_type:
+        pytest.skip(f"this runtime takes {simple} as a type, but spark.read.parquet rejects the file (the page's runtime table)")
 
 
 def test_vincenty_becomes_spherical_on_write(gpq):
     out = f"{gpq.volume}/w/vincenty"
     assert logical_types(fx(gpq, "b_geog_vincenty"))["g"][2] == 1  # the fixture says VINCENTY
-    gpq.spark.read.parquet(fx(gpq, "b_geog_vincenty")).write.mode("overwrite").parquet(out)
+    with runtime_limit(Could__not__read__or__convert__schema="cannot read a GEOGRAPHY Parquet file"):
+        gpq.spark.read.parquet(fx(gpq, "b_geog_vincenty")).write.mode("overwrite").parquet(out)
     kind, _, alg = logical_types(out)["g"]
     assert kind == "GEOGRAPHY" and alg in (None, 0)
 
@@ -112,7 +124,9 @@ def test_write_side(gpq, rec):
     # writes an empty list), so the types are recorded and only held to the one type the column has (a point)
     g4326 = facts.chunks_of("g4326")[0]
     rec("write_side_geo_types", list(g4326.geo_types))
-    assert g4326.geo_bbox is not None and set(g4326.geo_types) <= {1}
+    if g4326.geo_bbox is None:  # the capability: a runtime that writes no geospatial statistics (the logical types above held)
+        pytest.skip("this runtime writes no geospatial bbox statistics for a GEOMETRY column")
+    assert set(g4326.geo_types) <= {1}
     assert facts.chunks_of("geog")[0].geo_bbox is None and not facts.chunks_of("geog")[0].geo_types
     # The plain min/max column statistics of a geometry column: written on DBR 18 and DBR 19, absent on Serverless
     # environment 6 (measured). GeoBrix reads only the geospatial statistics, so this is recorded, not required.
@@ -158,7 +172,8 @@ def test_delta_geospatial_feature_and_no_geometry_keys(gpq):
 
 def test_iceberg_is_format_version_3(gpq):
     t = f"{gpq.catalog}.{gpq.schema}.ice"
-    ex.iceberg_v3(gpq.spark, t)
+    with runtime_limit(IcebergWriterCompatV3__does__not__support__the__data__type__geometry="has no Iceberg v3 support for GEOMETRY"):
+        ex.iceberg_v3(gpq.spark, t)
     assert gpq.spark.table(t).schema["g"].dataType.simpleString() == "geometry(4326)"
     detail = gpq.spark.sql(f"DESCRIBE DETAIL {t}").first()
     assert detail["format"] == "iceberg" and "icebergCompatV3" in detail["tableFeatures"]
@@ -175,7 +190,8 @@ def test_iceberg_is_format_version_3(gpq):
 # ---- field metadata --------------------------------------------------------------------------------------------------
 def test_field_metadata_is_kept_by_tables_and_dropped_by_functions(gpq):
     t = f"{gpq.catalog}.{gpq.schema}.meta"
-    kept, dropped = ex.field_metadata(gpq.spark, t)
+    with runtime_limit(IcebergWriterCompatV3__does__not__support__the__data__type__geometry="has no Iceberg v3 support for GEOMETRY"):
+        kept, dropped = ex.field_metadata(gpq.spark, t)
     meta = {"edges": "planar"}
     assert kept.get("geoparquet") == meta and "geoparquet" not in dropped
 

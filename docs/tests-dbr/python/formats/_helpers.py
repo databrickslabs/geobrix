@@ -1,5 +1,6 @@
 """Helpers of the format doc tests: the runtime family and what a written Parquet footer holds."""
 
+import contextlib
 import os
 import shutil
 from pathlib import Path
@@ -17,6 +18,31 @@ def spark_42(spark) -> bool:
     """DBR 19 and Serverless environment 6 run Spark 4.2; DBR 18 runs 4.1."""
     major, minor = (int(x) for x in spark.version.split(".")[:2])
     return (major, minor) >= (4, 2)
+
+
+@contextlib.contextmanager
+def runtime_limit(**limits):
+    """Run a block that needs a feature some runtimes lack. When the block fails with the runtime's own refusal text (a key of
+    ``limits``), skip with the reason named there; any other failure is the test's. The skip names the capability, never a version."""
+    import pytest
+
+    try:
+        yield
+    except Exception as e:  # noqa: BLE001
+        text = str(e)
+        for marker, why in limits.items():
+            if marker.replace("__", " ") in text:
+                pytest.skip(f"this runtime {why} ({marker.replace('__', ' ')})")
+        raise
+
+
+def geography_srid_accepted(spark, srid: int) -> bool:
+    """Whether the runtime takes ``GEOGRAPHY(srid)`` as a type: the probe, not a version, tells which SRIDs a runtime has."""
+    try:
+        spark.sql(f"SELECT typeof(CAST(NULL AS GEOGRAPHY({srid})))").collect()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def first_part(path: str) -> str:

@@ -338,7 +338,7 @@ def _jvm_unavailable(fn, level: str, spec, caps: Capabilities) -> Optional[str]:
 
 # Why the JVM level is not chosen in native mode for a function with a geometry input. A native JVM form exists: a SQL wrapper
 # that takes a GEOMETRY, hands the JVM function `st_asewkb(<geometry>)` and wraps a geometry result. It is used only when asked for
-# (a forced level, the `native-l1` bench form), never by default, until a measurement says it beats the Python level.
+# (a forced level, the `native-l1` bench form), by default only for a function in `NATIVE_PREFERENCE` (measured, and no geometry input).
 FORCE_CALL = (
     "register_family(spark, ('gbx_',), only=[name], level='L1', geometry='native')"
 )

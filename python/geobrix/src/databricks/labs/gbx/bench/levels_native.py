@@ -1,14 +1,14 @@
 """The `NK` set: the native-mode levels of the geometry functions against their Python level (L3), in a `geometry="native"` session.
 
-Two kinds of pair. The SQL kernel (L0) of four functions, and the JVM form (L1) of fifteen scalars: the JVM function behind a SQL
+Two kinds of pair. The SQL kernel (L0) of four functions, and the JVM form (L1) of sixteen scalars: the JVM function behind a SQL
 function that takes a native GEOMETRY (`manager.jvm.install_l1` in native mode: `st_asewkb` in, `st_geomfromewkb` out). The JVM
-form is forced here and is never a default; the table functions have none (a SQL function cannot wrap one) and are not in the set.
+form is forced here, and a default only where `manager/levels.NATIVE_PREFERENCE` lists it; the table functions have none (a SQL function cannot wrap one) and are not in the set.
 
 `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` each have a SQL kernel that
 calls the product's built-in spatial functions (the manifest's L0 key; `modes: ["native"]` on the three that take a geometry, the cell box serves both modes).
 `gbx_st_transformcrs` has none: the built-in `st_transform` does not apply the target CRS's area of use, so a kernel answered where the Python level gives NULL.
-Its pair is the Python level against the JVM form. None is a default level: the
-manager's order names L3 for each until this set's medians say a kernel is at least as fast (`manager/levels.PREFERENCE`).
+Its pair is the Python level against the JVM form. A level is a native default only where this set's medians say it is at least 1.2x faster at 4x or
+16x rows and the function takes no geometry (`manager/levels.NATIVE_PREFERENCE`, `native_default_gap`); the order of every other function names L3.
 
 Each function has two forms of the same SQL over the same input, differing only in the level the session forces: variant
 `native-l0` (the kernel) or `native-l1` (the JVM form), and `native-l3` (the Python level). The form builds its native GEOMETRY in its own SQL

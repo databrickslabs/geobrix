@@ -648,6 +648,9 @@ def adapt_array(arr, dtype, plan: Plan, cols=()):
 # --------------------------------------------------------------------------------------------- Geometry objects
 
 
+# RUST-REVISIT: a table function builds one `Geometry` per output row here (gbx_rst_polygonize: native 1.31x-1.36x the wkb time, 8b P1).
+# A table function has no Arrow form for a geometry column yet: batch first where one appears, then measure again; see the
+# rust-revisit register, section 7 ("generator row path").
 def geometry_object(ewkb, plan: Plan, arg_srid: int = 0):
     """``Geometry.fromWKB(wkb, srid)`` of one EWKB under the rule of ``plan`` (None for None): the row form, for a table
     function, which has no Arrow form for a geometry column."""

@@ -304,6 +304,149 @@ LATERAL gbx_rst_h3_rastertogridavg(tile, 8);   -- one row per H3 cell at resolut
 
 ---
 
+## Native spatial types {#native-spatial-types}
+
+[Native mode](./native-spatial-types.mdx) returns `GEOMETRY` from every geometry function. These measurements decide what it costs and where it is faster. Every ratio is native over wkb: below 1.0 native is faster. The tests ran on 2026-12-11.
+
+:::note Key takeaways
+- **At the boundary, native mode costs the same as wkb mode.** Eight of nine functions took 0.86x to 1.07x the wkb time. A table function took 1.3x to 1.4x.
+- **A native column skips files.** A selective `st_intersects` read 8 of 768 files, where WKB read all 768. It ran 3.6x faster.
+- **A pipeline costs the same in both modes.** The GeoParquet to Delta pipeline took 1.02x the wkb time.
+- **Four forms became native defaults.** Each is at least 1.2x faster than the Python level and takes no geometry. The others stay forced, as [Faster paths you can force](./native-spatial-types.mdx#force) says.
+:::
+
+### Boundary cost per function {#native-boundary}
+
+Each row runs three forms of one call in one job on Serverless environment 6. `wkb` is a wkb session with bytes in and out. `native` is a native session with `GEOMETRY` in and out. `wkb + convert` is the wkb session with `st_asewkb` on the input and `st_geomfromewkb` on the result: the code you write today to keep the data native. The three forms alternate in rounds, in a rotated order. Times are the median of five rounds after a warm-up round, in seconds. The input is a table the benchmark builds.
+
+| Function | Family | Rows | wkb | wkb + convert | native | native / wkb |
+|---|---|---|---|---|---|---|
+| `gbx_st_simplifypreservetopology` | vectorx | 250,000 | 1.98 | 2.02 | 2.13 | 1.07 |
+| `gbx_st_simplifypreservetopology` | vectorx | 1,000,000 | 6.43 | 6.38 | 6.73 | 1.05 |
+| `gbx_st_reduceprecision` | vectorx | 250,000 | 6.61 | 6.69 | 6.75 | 1.02 |
+| `gbx_st_reduceprecision` | vectorx | 1,000,000 | 22.03 | 22.02 | 22.45 | 1.02 |
+| `gbx_bng_centroid` | BNG | 1,000,000 | 5.52 | 5.50 | 5.63 | 1.02 |
+| `gbx_bng_centroid` | BNG | 4,000,000 | 19.41 | 19.73 | 19.87 | 1.02 |
+| `gbx_bng_tessellate` | BNG | 100,000 | 16.84 | 16.98 | 15.75 | 0.94 |
+| `gbx_h3_geomkring` | H3 | 250,000 | 32.17 | 32.18 | 32.74 | 1.02 |
+| `gbx_quadbin_centroid` | quadbin | 1,000,000 | 4.44 | 4.49 | 4.01 | 0.90 |
+| `gbx_quadbin_centroid` | quadbin | 4,000,000 | 10.52 | 10.65 | 9.08 | 0.86 |
+| `gbx_custom_centroid` | custom grid | 1,000,000 | 7.88 | 7.90 | 8.45 | 1.07 |
+| `gbx_custom_centroid` | custom grid | 4,000,000 | 23.25 | 23.50 | 24.45 | 1.05 |
+| `gbx_rst_boundingbox` | rasterx | 128 tiles | 0.90 | 0.91 | 0.90 | 1.00 |
+| `gbx_rst_boundingbox` | rasterx | 512 tiles | 1.20 | 1.30 | 1.27 | 1.05 |
+| `gbx_rst_polygonize` | rasterx | 16 tiles | 2.46 | 2.45 | 3.23 | 1.31 |
+| `gbx_rst_polygonize` | rasterx | 64 tiles | 6.85 | 6.99 | 9.34 | 1.36 |
+
+- **The target holds.** Native took at most 1.5x the wkb time for every function. It also took no more than wkb plus the two conversions. The conversions cost almost nothing: `wkb + convert` was within 3% of `wkb`, except for `gbx_rst_boundingbox` at 512 tiles (8%, run-to-run noise).
+- **The Python call dominates.** An empty call over the same input took 0.5 to 0.8 s at 100,000 to 1,000,000 rows (`floor` in the results). The geometry boundary is a few percent of a function that does any work.
+- **A table function is the exception.** `gbx_rst_polygonize` returns each feature as a row, and the row path builds a `Geometry` object for each. It took 1.3x to 1.4x the wkb time. `H3 geomkring` takes a geometry and returns cells, so it shows the input side alone: 1.02x.
+- **Rounds in one job agree to about 5%.** Run one after another, the same form once took 4.6 s and then 6.5 s in one job, as the session's speed moved. That is why the three forms alternate.
+
+### A pipeline {#native-pipeline}
+
+One statement reads GeoParquet and calls `gbx_st_simplifypreservetopology`. It keeps the rows that meet a box, joins them to three regions with `st_intersects`, and writes a Delta table with `GEOMETRY(4269)`. The two modes differ only in the call: wkb mode passes bytes and wraps the result with `st_geomfromewkb`. The input is the census blocks of one US state, chosen across the state by a hash of the block key. The runs alternate on Serverless environment 6. Times are the median of five rounds after a warm-up round.
+
+| Rows in | Rows written (a block can meet several regions) | wkb | native | native / wkb |
+|---|---|---|---|---|
+| 62,500 | 73,826 | 8.67 s | 8.82 s | 1.02 |
+| 250,000 | 296,176 | 16.96 s | 17.35 s | 1.02 |
+
+The pipeline is bound by the GEOS simplification and the Delta write, which both modes share. Native mode adds nothing and takes nothing away. Its gain is in storage.
+
+### Storage: file skipping and a spatial join {#native-storage}
+
+Three Delta tables hold the same rows in the same files: `GEOMETRY(4326)`, plain WKB, and WKB with four bounding-box columns, the manual way to skip files with WKB. The rows are 2.72 million building footprints, and 12 copies of them moved east (32.6 million rows, 2.2 GB, 768 files). Every filter meets the first copy. The queries ran on one Serverless SQL warehouse, six rounds in a rotated order, with the result cache avoided by a changing literal. The files and bytes come from the warehouse's query history. Times are the median of rounds 2 to 6.
+
+Filter `st_intersects` with a box of 0.01, 0.1 and 0.8 degrees, on the 768-file table:
+
+| Box | Rows read | Native: files read, MB, seconds | WKB: files read, MB, seconds | WKB + bounding box: files read, MB, seconds | WKB / native time |
+|---|---|---|---|---|---|
+| 0.01 degrees | 3,119 | 8, 24, 0.16 | 768, 2,103, 0.57 | 8, 37, 0.17 | 3.6x |
+| 0.1 degrees | 230,393 | 24, 71, 0.19 | 768, 2,103, 0.58 | 24, 101, 0.19 | 3.1x |
+| 0.8 degrees | 1,308,602 | 37, 107, 0.20 | 768, 2,103, 0.59 | 37, 153, 0.21 | 3.0x |
+
+On the 64-file table of 2.72 million rows, the same filters read 8, 24 and 37 files against 64. They took 0.19, 0.20 and 0.19 s against 0.26, 0.23 and 0.23 s (1.2x to 1.4x). A small table has little to skip.
+
+- **A native column skips as many files as hand-made bounding-box columns, with no extra columns.** It reads fewer bytes, because it has no bounding-box columns.
+- **WKB reads every file.** It has no statistics a spatial predicate can use.
+- **The gain grows with the table.** The same filter took 3.6x less time at 32.6 million rows, against 1.4x at 2.7 million.
+
+Spatial join of all rows to 2,016 squares of 0.05 degrees (`st_intersects`):
+
+| Table | Rows | Native | WKB | WKB / native |
+|---|---|---|---|---|
+| 64 files | 2.72 million | 0.41 s | 0.47 s | 1.15x |
+| 768 files | 32.6 million | 0.76 s | 0.90 s | 1.18x |
+
+The join reads every file in all three tables, because the squares cover the data. Native is 1.15x to 1.18x faster. The WKB tables parse each geometry with `st_geomfromwkb` in the join, and the native table does not.
+
+### SQL kernels {#native-kernels}
+
+Four functions have a built-in SQL kernel (L0) in native mode. Each row times the kernel and the Python level over the same native input. Times are the median of three iterations, in seconds. Rows are 1x, 4x and 16x of the base row count.
+
+| Function | Compute | Rows | Python | Kernel | Speed-up |
+|---|---|---|---|---|---|
+| `gbx_h3_cell_bbox` (centroid) | DBR 19, dedicated | 1M, 4M, 16M | 5.64, 24.52, 87.46 | 1.65, 8.49, 24.21 | 3.4x, 2.9x, 3.6x |
+| `gbx_h3_cell_bbox` (envelope) | DBR 19, dedicated | 1M, 4M, 16M | 7.18, 29.99, 109.21 | 4.04, 17.17, 58.43 | 1.8x, 1.8x, 1.9x |
+| `gbx_h3_cell_bbox` (centroid) | Serverless env 6 | 1M, 4M, 16M | 5.83, 13.65, 48.24 | 1.76, 4.22, 14.38 | 3.3x, 3.2x, 3.4x |
+| `gbx_h3_cell_bbox` (envelope) | Serverless env 6 | 1M, 4M, 16M | 4.29, 14.42, 55.30 | 3.29, 10.71, 40.21 | 1.3x, 1.3x, 1.4x |
+| `gbx_st_crs` | DBR 19, dedicated | 250K, 1M, 4M | 2.04, 7.61, 27.64 | 0.97, 3.28, 11.05 | 2.1x, 2.3x, 2.5x |
+| `gbx_st_crs` | Serverless env 6 | 250K, 1M, 4M | 2.16, 4.80, 16.69 | 1.23, 2.32, 6.81 | 1.8x, 2.1x, 2.5x |
+| `gbx_st_setcrs` | DBR 19, dedicated | 250K, 1M, 4M | 2.38, 9.54, 35.04 | 0.94, 3.02, 9.77 | 2.5x, 3.2x, 3.6x |
+| `gbx_st_setcrs` | Serverless env 6 | 250K, 1M, 4M | 2.45, 5.39, 19.07 | 1.34, 2.35, 6.81 | 1.8x, 2.3x, 2.8x |
+| `gbx_st_makevalid` | DBR 19, dedicated | 250K, 1M, 4M | 5.68, 21.91, 88.65 | 2.09, 5.90, 25.75 | 2.7x, 3.7x, 3.4x |
+| `gbx_st_makevalid` | Serverless env 6 | 250K, 1M, 4M | 5.15, 10.65, 45.25 | 2.67, 4.33, 19.82 | 1.9x, 2.5x, 2.3x |
+
+Compare a Serverless row only with the Python level of the same row. The two computes are not compared with each other.
+
+All four kernels pass the 1.2x line on both computes. Only `gbx_h3_cell_bbox` is a native default, because it takes a cell id. The other three take a `GEOMETRY` alone. A default must take every geometry form the Python level takes: WKB, EWKB, WKT, EWKT and a native value. They stay forced.
+
+### JVM forms {#native-jvm}
+
+The JVM form (L1) of a function that takes or returns a geometry is a SQL function over the JVM function. It takes a `GEOMETRY`. Each row times it against the Python level in a native session on DBR 19 (one driver and two `m5d.2xlarge` workers, with the JAR). Times are the median of three iterations. The speed-up is Python time over JVM time at 1x, 4x and 16x rows.
+
+| Function | Takes a geometry | Speed-up at 1x, 4x, 16x | Native default |
+|---|---|---|---|
+| `gbx_custom_centroid` | No | 13.4x, 8.2x, 32.6x | Yes |
+| `gbx_st_legacyaswkb` | No | 6.7x, 4.3x, 17.9x | Yes |
+| `gbx_rst_boundingbox` | No | 1.10x, 1.26x, 1.35x | Yes |
+| `gbx_bng_centroid` | No | 3.8x, 4.3x, 15.1x | Yes (already) |
+| `gbx_bng_pointascell` | Yes | 4.7x, 3.2x, 6.9x | No |
+| `gbx_bng_polyfill` | Yes | 6.2x, 6.7x, 8.5x | No |
+| `gbx_bng_geomkring` | Yes | 5.1x, 5.1x, not run | No |
+| `gbx_bng_geomkloop` | Yes | 5.3x, 5.2x, not run | No |
+| `gbx_bng_tessellate` | Yes | 2.3x, 2.3x, not run | No |
+| `gbx_bng_cellunion` | Chips | 2.9x, 3.6x, 3.9x | No |
+| `gbx_bng_cellintersection` | Chips | 3.3x, 3.8x, 4.1x | No |
+| `gbx_custom_pointascell` | Yes | 6.8x, 4.4x, 15.0x | No |
+| `gbx_custom_polyfill` | Yes | 7.4x, 7.7x, 17.4x | No |
+| `gbx_custom_geomkring` | Yes | 4.8x, not run, not run | No |
+| `gbx_custom_geomkloop` | Yes | 4.7x, not run, not run | No |
+| `gbx_st_transformcrs` | Yes | 2.5x, 2.7x, 2.6x | No |
+
+"Not run" means the Python level was projected past the 20-minute cap of a rung, so the benchmark skipped it. At 16x the JVM took 135 s and 144 s for the BNG rings, and 109 s and 111 s for the custom-grid rings.
+
+Every form is at least 1.2x faster than the Python level at 4x or 16x rows. Two forms, `gbx_custom_geomkring` and `gbx_custom_geomkloop`, were measured at 1x only. Four are native defaults: the ones that take no geometry. The other twelve take a `GEOMETRY` alone and stay forced.
+
+The Python level takes the geometry in every form. A function that took a JVM form by default would refuse a WKB column that works today. That is the input contract, and it is why a 5x faster form stays forced.
+
+### Defaults in native mode {#native-defaults}
+
+A native session uses these levels by default. A wkb session keeps its levels.
+
+| Function | Level | Why |
+|---|---|---|
+| `gbx_h3_cell_bbox` | SQL kernel (L0), then Python | 1.3x to 3.6x faster, and it takes a cell id |
+| `gbx_custom_centroid` | JVM (L1), then Python | 8x to 33x faster, and it takes a cell id and a grid |
+| `gbx_st_legacyaswkb` | JVM (L1), then Python | 4x to 18x faster, and it takes a legacy struct |
+| `gbx_rst_boundingbox` | JVM (L1), then Python | 1.26x and 1.35x faster at 4x and 16x rows |
+| `gbx_bng_centroid` | JVM (L1), then Python | 3.8x to 15x faster. It was already a default. |
+
+The JVM level needs a dedicated cluster with the JAR. On Serverless and standard compute the Python level serves them. On Serverless, `gbx_h3_cell_bbox` uses its kernel because the session creates SQL functions.
+
+---
+
 ## Virtual tile read performance {#virtual-tile-read-performance}
 
 :::note Key takeaways

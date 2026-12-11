@@ -13,7 +13,7 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **[`register(spark, geometry="native")`](../../api/native-spatial-types.mdx) returns Databricks `GEOMETRY` from every function that returns a geometry.**
   - The result is `GEOMETRY(ANY)`. Each value carries the SRID that the function's rule gives, as [the SRID table](../../api/native-spatial-types.mdx#srid) lists.
   - `*_aswkb` stays `BINARY` and `*_aswkt` stays `STRING`.
-  - The mode is opt-in. The default stays `"wkb"`, and a later release may change it. Defaults change only after a measured comparison, which will be added to [Performance](../../api/performance.mdx).
+  - The mode is opt-in. The default stays `"wkb"`, and a later release may change it. Defaults change only after a measured comparison, and [Performance](../../api/performance.mdx#native-spatial-types) holds it.
 - **Every function at the Python level that takes a geometry accepts `GEOMETRY` and `GEOGRAPHY`,** in both modes, besides WKB, EWKB, WKT and EWKT.
   - In the default mode, a function the JAR serves on dedicated compute takes only the binary and text forms. Pass `st_asewkb(geom)` to it.
   - A `GEOGRAPHY` is read as a geometry in SRID 4326. `st_geogfromwkb` turns a result back into one.
@@ -23,9 +23,10 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **[`databricks.labs.gbx.vectorx.helpers.fix_srid`](../../api/native-spatial-types.mdx#store) gives a native result the fixed type Delta and Parquet store.** It refuses a column with more than one SRID or with SRID 0, with a `Fix:`.
 - **[Faster paths you can force](../../api/native-spatial-types.mdx#force) in native mode.**
   - Built-in SQL kernels for four functions: `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. `gbx_st_transformcrs` has none, because the built-in transform does not apply the target's area of use.
-  - JVM forms for 15 functions, on dedicated compute with the JAR.
-  - Neither kind is a default. `register_family(..., level=, geometry="native")` forces one.
-  - `gbx_bng_centroid` already uses the JVM level by default in native mode, and its result is returned as `GEOMETRY(ANY)`. Every other function that takes or returns a geometry runs at the Python level by default.
+  - JVM forms for 16 functions, on dedicated compute with the JAR.
+  - Five are defaults in native mode, because each was at least 1.2x faster than the Python level and takes no geometry: the `gbx_h3_cell_bbox` kernel, and the JVM forms of `gbx_custom_centroid`, `gbx_st_legacyaswkb`, `gbx_rst_boundingbox` and `gbx_bng_centroid`.
+  - The others are faster too, but take a `GEOMETRY` alone, so a default would refuse a WKB column. `register_family(..., level=, geometry="native")` forces one.
+  - [Performance](../../api/performance.mdx#native-spatial-types) lists the measurements: native mode costs the same as wkb mode at the boundary, and a native column skips files that a WKB column reads.
 
 ## GeoParquet {#geoparquet}
 

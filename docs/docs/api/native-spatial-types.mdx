@@ -308,14 +308,31 @@ This call shows the refusal on a runtime with no `GEOMETRY` type.
 
 ## Faster paths you can force {#force}
 
-Two kinds of faster path exist for some functions in native mode. You force each by name. Neither kind is a default. Each gives the same answer as the default level.
+Two kinds of faster path exist for some functions in native mode. Each gives the same answer as the Python level. Five are defaults. You force the rest by name.
 
 - **Built-in SQL kernels (L0)** for four functions: `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. The kernel calls the built-in `st_*` and `h3_*` functions. `gbx_st_transformcrs` has none, because the built-in transform does not apply the target's area of use. A call it cannot serve goes to the Python level, which gives the answer.
-- **JVM forms (L1)** for 15 functions: `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate`, `gbx_bng_cellunion`, `gbx_bng_cellintersection`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_centroid`, `gbx_st_transformcrs`, `gbx_st_legacyaswkb` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
+- **JVM forms (L1)** for 16 functions: `gbx_bng_centroid`, `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate`, `gbx_bng_cellunion`, `gbx_bng_cellintersection`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_centroid`, `gbx_st_transformcrs`, `gbx_st_legacyaswkb` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
 
-The defaults stay as they are until a measured comparison shows a form is faster. The comparison will be added to [Performance](./performance.mdx). See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
+[Performance](./performance.mdx#native-spatial-types) lists the measured speed-up of each. Every kernel and every JVM form is at least 1.2x faster than the Python level. See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
 
-One function runs at the JVM level by default in native mode, on dedicated compute with the JAR: `gbx_bng_centroid`. It takes a cell id, and the SRID of its result is fixed at 27700. Its result is returned as `GEOMETRY(ANY)`. Every other function that takes or returns a geometry runs at the Python level by default in native mode. Functions without a geometry keep their levels, and the default mode is unchanged.
+A faster path is a default only if the function takes no geometry. A default takes every geometry form the Python level takes: WKB, EWKB, WKT, EWKT and a native value. A kernel and a JVM form take a `GEOMETRY` alone, so a function that takes a geometry would refuse a WKB column that works today. These stay forced, although they are faster:
+
+- the kernels of `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid`, 1.8x to 3.7x faster;
+- the JVM forms of the 12 functions that take a geometry or a chip, 2.3x to 17x faster.
+
+A native session takes these levels by default, on dedicated compute with the JAR for the JVM forms:
+
+| Function | Default level | Measured |
+|---|---|---|
+| `gbx_h3_cell_bbox` | SQL kernel | 1.3x to 3.6x |
+| `gbx_custom_centroid` | JVM | 8x to 33x |
+| `gbx_st_legacyaswkb` | JVM | 4x to 18x |
+| `gbx_rst_boundingbox` | JVM | 1.26x and 1.35x at 4x and 16x rows |
+| `gbx_bng_centroid` | JVM | 3.8x to 15x |
+
+Each takes a cell id, a grid, a legacy struct or a tile. The Python level serves it where the JVM is not available, such as Serverless and standard compute. On Serverless the kernel of `gbx_h3_cell_bbox` serves it, because the session creates SQL functions. A `"wkb"` session keeps its levels.
+
+Every other function that takes or returns a geometry runs at the Python level by default in native mode. Functions without a geometry keep their levels.
 
 `gbx_bng_cellunion` and `gbx_bng_cellintersection` take chips. At their default level they take a chip in any form, `BINARY` or `GEOMETRY`. Their forced JVM forms take `GEOMETRY` chips only.
 

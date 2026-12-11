@@ -57,20 +57,25 @@ def test_each_function_has_a_sql_kernel_and_no_uc_sql_body(name):
 
 
 @pytest.mark.parametrize("name", NATIVE_ONLY)
-def test_no_native_kernel_that_takes_a_geometry_is_a_default_level(name):
-    """The three kernels that take a GEOMETRY are 2x to 3.7x faster than the Python level (NK, DBR 19 and Serverless), and still no
-    default: a default takes every geometry form the Python level takes, and a kernel takes a GEOMETRY alone.
+def test_a_native_kernel_that_takes_a_geometry_is_the_native_default_and_no_wkb_level(
+    name,
+):
+    """The three kernels that take a GEOMETRY are 2x to 3.7x faster than the Python level (NK, DBR 19 and Serverless): they are the
+    default of a native session, where a geometry parameter is a GEOMETRY, and no level of a wkb session (the table never lists them
+    for it and the family order has none).
     """
     fn = MAN.functions[name]
     assert "L0" not in levels.PREFERENCE.get(name, ())
-    assert "L0" not in levels.NATIVE_PREFERENCE.get(name, ())
-    assert "L0" not in levels.order(fn, "native")
+    assert levels.NATIVE_PREFERENCE[name] == ("L0", "L3")
     assert "L0" not in levels.order(fn)
+    assert "L0" not in levels.order(fn, "wkb")
     assert "L0" not in levels.FAMILY_PREFERENCE.get(fn.family, ())
-    assert levels.native_default_gap(fn, "L0") == levels.NATIVE_DEFAULT_CONTRACT_REASON
-    for mode in ("wkb", "native"):
-        got = levels.select(fn, _caps(), geometry=mode)
-        assert got.level != "L0", (name, mode)
+    assert levels.native_default_gap(fn, "L0") is None
+    assert levels.native_default(fn, "L0", "native") and not levels.native_default(
+        fn, "L0", "wkb"
+    )
+    assert levels.select(fn, _caps(), geometry="native").level == "L0"
+    assert levels.select(fn, _caps(), geometry="wkb").level != "L0", name
 
 
 @pytest.mark.parametrize("name", NATIVE_ONLY)

@@ -5,6 +5,8 @@ kept per session, a bad value and ``target="uc"`` refuse with a Fix, the JVM lev
 native mode, a SQL wrapper never types a geometry in native mode, and a mode switch registers again the names it changes.
 """
 
+import dataclasses
+
 import pytest
 
 import databricks.labs.gbx as gbx
@@ -78,11 +80,18 @@ def test_geometry_with_target_uc_is_refused_with_a_fix(mode):
         assert text.rstrip().rsplit(". ", 1)[-1].startswith("Fix: "), text
 
 
-def test_a_native_session_skips_the_jvm_level_for_a_geometry_input():
+def test_a_native_session_takes_the_jvm_form_for_a_geometry_input_it_was_measured_on(
+    monkeypatch,
+):
     fn = MAN.functions["gbx_bng_polyfill"]  # a geometry input, JVM first
     assert fn.takes_geometry and levels.order(fn)[0] == "L1"
     assert levels.select(fn, _caps()).level == "L1"
     assert levels.select(fn, _caps(), geometry="wkb").level == "L1"
+    # measured faster (6.2x to 8.5x): the native default, which takes a GEOMETRY
+    choice = levels.select(fn, _caps(), geometry="native")
+    assert choice.level == "L1" and not choice.reasons
+    # a geometry input the table does not list keeps the Python level, which takes every form
+    monkeypatch.delitem(levels.NATIVE_PREFERENCE, "gbx_bng_polyfill")
     choice = levels.select(fn, _caps(), geometry="native")
     assert choice.level == "L3"
     assert any(levels.NATIVE_JVM_REASON in r for r in choice.reasons)
@@ -341,7 +350,27 @@ def jvm_session(monkeypatch):
     return stub
 
 
-def test_a_mode_switch_moves_a_name_between_the_jvm_and_the_python_level(jvm_session):
+def test_a_mode_switch_keeps_a_measured_native_default_at_the_jvm_level(jvm_session):
+    stub = jvm_session
+    manager.register(stub, only=["gbx_bng_polyfill", "gbx_st_crs"])
+    assert stub.installed_l1 == ["gbx_bng_polyfill"]
+    native = manager.register(stub, only=["gbx_st_crs"], geometry="native")
+    # a native default: the JVM form comes again, wrapped to take a GEOMETRY; the kernel replaces the Python level of the other name
+    assert (
+        native["gbx_bng_polyfill"].level == "L1"
+        and not native["gbx_bng_polyfill"].reasons
+    )
+    assert native["gbx_st_crs"].level == "L0"
+    assert stub.installed_l1 == ["gbx_bng_polyfill", "gbx_bng_polyfill"]
+    wkb = manager.register(stub, only=["gbx_st_crs"], geometry="wkb")
+    assert wkb["gbx_bng_polyfill"].level == "L1" and wkb["gbx_st_crs"].level == "L3"
+
+
+def test_a_mode_switch_moves_a_name_between_the_jvm_and_the_python_level(
+    jvm_session, monkeypatch
+):
+    # a name the native table does not list keeps the Python level in a native session (it takes every geometry form)
+    monkeypatch.delitem(levels.NATIVE_PREFERENCE, "gbx_bng_polyfill")
     stub = jvm_session
     first = manager.register(stub, only=["gbx_bng_polyfill", "gbx_st_crs"])
     assert first["gbx_bng_polyfill"].level == "L1"
@@ -465,7 +494,14 @@ def test_a_failed_register_leaves_the_session_in_its_mode_and_registrations(
         (n, m, lvl) for n, m, lvl in seen if n == first_time
     ]
     drops = [t for t in stub.sql_text if t.startswith("DROP TEMPORARY FUNCTION")]
-    assert drops == [f"DROP TEMPORARY FUNCTION IF EXISTS {first_time}"]
+    # the native kernel of `gbx_st_makevalid` drops the name before it creates it (its own install, not the restore); the restore drops
+    # the name the failed call registered for the first time and no name the session had
+    assert sorted(drops) == sorted(
+        [
+            f"DROP TEMPORARY FUNCTION IF EXISTS {first_time}",
+            "DROP TEMPORARY FUNCTION IF EXISTS gbx_st_makevalid",
+        ]
+    )
     # the names the failed call touched were registered again in wkb mode, at the level each had, the JVM one included
     tail = [t for t in seen if t[1] == "wkb"]
     assert ("gbx_bng_polyfill", "wkb", "L1") in tail
@@ -480,7 +516,7 @@ def test_a_failed_register_leaves_the_session_in_its_mode_and_registrations(
     monkeypatch.setattr(manager, "_install_one", real)
     again = manager.register(stub, only=["gbx_st_makevalid"], geometry="native")
     assert _api.geometry_mode(stub) == "native"
-    assert again["gbx_bng_polyfill"].level == "L3" and again["gbx_st_crs"].level == "L3"
+    assert again["gbx_bng_polyfill"].level == "L1" and again["gbx_st_crs"].level == "L0"
 
 
 def test_a_failed_probe_leaves_the_mode_too(jvm_session, monkeypatch):
@@ -494,3 +530,82 @@ def test_a_failed_probe_leaves_the_mode_too(jvm_session, monkeypatch):
     with pytest.raises(RuntimeError, match="no capabilities"):
         manager.register(stub, only=["gbx_st_crs"], geometry="native")
     assert _api.geometry_mode(stub) == "wkb"
+
+
+def test_a_mode_switch_selects_a_native_default_again_for_a_function_with_no_geometry(
+    jvm_session,
+):
+    """`gbx_h3_cell_bbox` takes and returns no geometry, and its native default (the SQL kernel) differs from its wkb one: a mode
+    switch registers it again, so the session has the level the mode's table gives."""
+    stub = jvm_session
+    first = manager.register(stub, only=["gbx_h3_cell_bbox"])
+    assert first["gbx_h3_cell_bbox"].level == "L3"
+    native = manager.register(stub, only=["gbx_st_crs"], geometry="native")
+    assert native["gbx_h3_cell_bbox"].level == "L0"
+    wkb = manager.register(stub, only=["gbx_st_crs"], geometry="wkb")
+    assert wkb["gbx_h3_cell_bbox"].level == "L3"
+    assert _api.chosen(stub)["gbx_h3_cell_bbox"][0] == "L3"
+
+
+def test_a_failed_register_brings_back_a_level_that_was_forced(
+    jvm_session, monkeypatch
+):
+    """A native JVM form that was asked for (it is no default here) comes back at the JVM level after a failed mode switch: the
+    restore does not fall to the Python level the mode's default would give it."""
+    monkeypatch.delitem(levels.NATIVE_PREFERENCE, "gbx_bng_polyfill")
+    stub = jvm_session
+    manager.register(
+        stub,
+        only=["gbx_bng_polyfill", "gbx_st_crs"],
+        geometry="native",
+        _levels={"gbx_bng_polyfill": ("L1", "-")},
+    )
+    assert _api.chosen(stub)["gbx_bng_polyfill"][0] == "L1"
+    real = manager._install_one
+    seen = []
+
+    def flaky(spark, caps, fn, choice, forced):
+        seen.append((fn.sql_name, _api.geometry_mode(spark), choice.level))
+        if fn.sql_name == "gbx_st_crs" and _api.geometry_mode(spark) == "wkb":
+            raise RuntimeError("injected failure")
+        return real(spark, caps, fn, choice, forced)
+
+    monkeypatch.setattr(manager, "_install_one", flaky)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        manager.register(stub, only=["gbx_st_crs"], geometry="wkb")
+    assert _api.geometry_mode(stub) == "native"
+    assert _api.chosen(stub)["gbx_bng_polyfill"][0] == "L1"
+    assert (
+        "gbx_bng_polyfill",
+        "native",
+        "L1",
+    ) in seen  # installed again at the level it had, in the mode it had
+
+
+def test_a_failed_register_on_serverless_brings_back_a_native_kernel(monkeypatch):
+    """The restore runs the SQL-function probe a full registration runs, so a Serverless session's native kernel comes back as a
+    kernel, not at the Python level."""
+    from databricks.labs.gbx.manager import capabilities as caps_mod
+
+    monkeypatch.setenv("GBX_REGISTER_WORKERS", "1")
+    serverless = _caps(jar=False)
+    serverless = dataclasses.replace(
+        serverless, serverless=True, connect=True, sql_functions=False
+    )
+    monkeypatch.setattr(caps_mod, "detect", lambda spark, need_jvm=False: serverless)
+    monkeypatch.setattr(caps_mod, "sql_functions_supported", lambda spark: True)
+    stub = ConnectStub()
+    manager.register(stub, only=["gbx_st_crs"], geometry="native")
+    assert _api.chosen(stub)["gbx_st_crs"][0] == "L0"
+    real = manager._install_one
+
+    def flaky(spark, caps, fn, choice, forced):
+        if fn.sql_name == "gbx_bng_polyfill" and _api.geometry_mode(spark) == "wkb":
+            raise RuntimeError("injected failure")
+        return real(spark, caps, fn, choice, forced)
+
+    monkeypatch.setattr(manager, "_install_one", flaky)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        manager.register(stub, only=["gbx_bng_polyfill"], geometry="wkb")
+    assert _api.geometry_mode(stub) == "native"
+    assert _api.chosen(stub)["gbx_st_crs"][0] == "L0"

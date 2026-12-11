@@ -20,6 +20,11 @@ from databricks.labs.gbx.manager import levels  # noqa: E402
 
 pytestmark = pytest.mark.spatial_types
 
+# The three kernels that are the native default take a GEOMETRY alone. These tests are about the Python level, which takes every
+# form, so they register those names at it (a forced level); the kernels are `test_native_l0.py`'s.
+KERNEL_NAMES = ("gbx_st_crs", "gbx_st_setcrs", "gbx_st_makevalid")
+PYTHON_LEVEL = {n: ("L3", "-") for n in KERNEL_NAMES}
+
 POLY = shapely.Polygon([(11, 42), (11.4, 42), (11.4, 42.4), (11, 42.4), (11, 42)])
 BOWTIE = shapely.Polygon([(0, 0), (4, 4), (4, 0), (0, 4), (0, 0)])  # self-intersecting
 ROUND = shapely.Point(11.0, 42.0).buffer(0.5)  # many vertices, so a subdivide has parts
@@ -92,6 +97,9 @@ def spark(native_spark):
             "gbx_rst_fromfile",
             "gbx_rst_sample",
         ],
+    )
+    manager.register(
+        session, only=list(KERNEL_NAMES), geometry="native", _levels=PYTHON_LEVEL
     )
     return session
 
@@ -488,7 +496,7 @@ def test_a_session_answers_the_same_after_native_wkb_native(native_spark):
     session = _fresh(native_spark)
     names = ["gbx_st_crs", "gbx_st_makevalid"]
     for mode in ("native", "wkb", "native"):
-        manager.register(session, only=names, geometry=mode)
+        manager.register(session, only=names, geometry=mode, _levels=PYTHON_LEVEL)
         assert _api.geometry_mode(session) == mode
         got = _crs_and_valid(session)
         assert got["native"] == got["ewkb"], mode

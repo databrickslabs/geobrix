@@ -338,10 +338,15 @@ def test_cell_bbox_of_null_is_null(stand_ins):
     assert _value(stand_ins, "SELECT gbx_h3_cell_bbox(CAST(NULL AS BIGINT))") is None
 
 
-# --------------------------------------------------------------------------------------------- never a default
+# --------------------------------------------------------------------------------------------- the native default
 
 
-def test_a_native_session_registers_no_kernel_unless_one_is_forced(native_spark):
+def test_a_native_session_takes_the_kernels_as_its_default_where_they_can_be_created(
+    native_spark,
+):
+    """The three kernels that take a GEOMETRY and the cell box are the defaults of a native session (`NATIVE_PREFERENCE`). This
+    local session lacks two built-ins (`st_makevalid`, `h3_*`), so those two kernels fail to create and the Python level serves
+    them, with the reason; the workspace tests run them as kernels."""
     names = [
         "gbx_st_crs",
         "gbx_st_setcrs",
@@ -349,7 +354,9 @@ def test_a_native_session_registers_no_kernel_unless_one_is_forced(native_spark)
         "gbx_h3_cell_bbox",
     ]
     out = manager.register(native_spark, only=names, geometry="native")
-    assert {n: out[n].level for n in names} == {n: "L3" for n in names}
+    got = {n: out[n].level for n in names}
+    assert got["gbx_st_crs"] == "L0" and got["gbx_st_setcrs"] == "L0", got
+    assert got["gbx_st_makevalid"] == "L3" and got["gbx_h3_cell_bbox"] == "L3", got
     forced = manager.register(
         native_spark,
         only=["gbx_st_crs"],
@@ -357,6 +364,15 @@ def test_a_native_session_registers_no_kernel_unless_one_is_forced(native_spark)
         _levels={"gbx_st_crs": ("L0", "-")},
     )
     assert forced["gbx_st_crs"].level == "L0"
+
+
+def test_a_wkb_session_registers_no_native_kernel(native_spark):
+    names = ["gbx_st_crs", "gbx_st_setcrs", "gbx_st_makevalid"]
+    out = manager.register(native_spark, only=names, geometry="wkb")
+    assert {n: out[n].level for n in names} == {n: "L3" for n in names}
+    manager.register(
+        native_spark, only=names, geometry="native"
+    )  # leave the fixture's session as it was found
 
 
 def test_the_cell_box_kernel_serves_a_wkb_session_too(stand_ins):
@@ -592,3 +608,59 @@ def test_the_wkb_class_of_a_native_value_comes_from_the_iso_type_word_st_asbinar
         for r in spark.sql(f"SELECT n, {expr} AS c FROM ({values})").collect()
     }
     assert got == {"2d": 0, "z": 3, "m": 7, "mixed_z": 3}
+
+
+# --------------------------------------------------------------------------------------------- the input contract of the default
+
+
+def _error(spark, sql):
+    try:
+        spark.sql(sql).collect()
+    except Exception as exc:  # noqa: BLE001 - the analysis error is what is asserted
+        return str(exc)
+    return None
+
+
+def test_a_native_default_kernel_refuses_binary_string_and_geography_at_analysis_with_the_type_mismatch(
+    native_spark,
+):
+    """A native default takes a GEOMETRY. WKB, WKT and a GEOGRAPHY fail at query analysis with Spark's own error, class
+    `DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION` ("cannot cast "BINARY" to "GEOMETRY(ANY)""), and not a GeoBrix Fix; there is no
+    implicit cast from GEOGRAPHY. The conversions work, and keep the SRID."""
+    manager.register(
+        native_spark, only=["gbx_st_crs"], geometry="native"
+    )  # the default
+    assert _api.chosen(native_spark)["gbx_st_crs"][0] == "L0"
+    wkb = shapely.to_wkb(POINT)
+    for label, arg, source in (
+        ("BINARY", f"X'{wkb.hex()}'", "BINARY"),
+        ("STRING", "'POINT (11 42)'", "STRING"),
+        ("GEOGRAPHY", f"st_geogfromwkb(X'{wkb.hex()}')", "GEOGRAPHY(4326)"),
+    ):
+        text = _error(native_spark, f"SELECT gbx_st_crs({arg})")
+        assert text is not None, label
+        assert "DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION" in text, (label, text[:300])
+        assert f'cannot cast "{source}" to "GEOMETRY(ANY)"' in text, (label, text[:300])
+        assert "Fix:" not in text  # Spark's error, not a GeoBrix one
+    geog = f"st_geogfromwkb(X'{wkb.hex()}')"
+    # (st_geomfromtext is a Databricks built-in that OSS Spark 4.2 lacks: the workspace tests convert WKT)
+    ok = {
+        "from WKB": f"gbx_st_crs(st_geomfromwkb(X'{wkb.hex()}', 4326))",
+        "from GEOGRAPHY (cast)": f"gbx_st_crs(CAST({geog} AS GEOMETRY(4326)))",
+        "from GEOGRAPHY (its SRID)": f"gbx_st_crs(st_geomfromwkb(st_asbinary({geog}), st_srid({geog})))",
+    }
+    for label, expr in ok.items():
+        assert _value(native_spark, f"SELECT {expr}") == "EPSG:4326", label
+
+
+def test_the_python_level_still_takes_every_form_in_a_native_session(native_spark):
+    """The default is a kernel that takes a GEOMETRY; the Python level (forced, or where the kernel cannot be created) takes the
+    other forms too."""
+    _force(native_spark, "gbx_st_crs", "L3")
+    wkb = shapely.to_wkb(POINT)
+    for arg in (
+        f"X'{wkb.hex()}'",
+        "'POINT (11 42)'",
+        f"st_geogfromwkb(X'{wkb.hex()}')",
+    ):
+        assert _error(native_spark, f"SELECT gbx_st_crs({arg})") is None, arg

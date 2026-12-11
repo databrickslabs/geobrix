@@ -19,6 +19,10 @@ _CHOSEN_BY_ID: Dict[int, Dict[str, tuple]] = {}
 
 
 # The geometry mode of each session (see ``geometry_mode``), kept beside the registration state above.
+# The ``*_BY_ID`` dicts here are the fallback for a session object that cannot be weakly referenced (a stub). They are keyed by
+# ``id(spark)`` and never cleared, so an id that a later session reuses inherits the entry; a real Spark session is weak-keyed and
+# never reaches them. The Python API finds its session with ``_active()``: a function called on a session other than the one
+# ``register`` was given registers its name in the active session, in that session's mode.
 GEOMETRY_MODES = ("wkb", "native")
 _MODE: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _MODE_BY_ID: Dict[int, str] = {}

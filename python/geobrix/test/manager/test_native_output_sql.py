@@ -119,8 +119,8 @@ def test_the_result_wrapper_calls_the_private_function_with_every_parameter():
         ),  # the JVM form that writes the raster's SRID: 1.10x, 1.26x and 1.35x the Python level (NK, DBR 19)
         (
             "gbx_bng_cellunion",
-            "L3",
-        ),  # a chip in any form is the Python level's; the JVM form takes GEOMETRY chips and is forced
+            "L1",
+        ),  # a chip that is a struct with a GEOMETRY field: the JVM form, 2.9x to 3.9x the Python level (NK, DBR 19)
         (
             "gbx_custom_centroid",
             "L1",

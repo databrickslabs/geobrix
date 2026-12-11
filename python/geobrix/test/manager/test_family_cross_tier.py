@@ -491,6 +491,113 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
     )
 
 
+# --- The native default leg ----------------------------------------------------------------------------------------------
+# A function whose native default is a SQL kernel (L0) or a JVM form (L1) takes a GEOMETRY in each geometry parameter. This leg runs
+# the rows of each such function in a native session with NO level forced, and holds the session to the default it names. A row
+# that is native input is judged as the native leg judges it (against the same row at the Python level in `wkb` mode). A row that
+# keeps its WKB or WKT form (a value a native value cannot be, and one row in three) must be refused at analysis with the type
+# mismatch, so every row of the table is either compared or refused by name: nothing is skipped by blanket. An L1 default needs the
+# staged JAR in a PySpark 4.2 session, so it is one skipped item where there is none.
+def _native_default_rows():
+    if not _NATIVE:
+        return [
+            pytest.param(
+                "",
+                "",
+                marks=pytest.mark.skip(reason=_NATIVE_SKIP),
+                id="native-default-leg",
+            )
+        ]
+    out = []
+    for name, order in sorted(levels.NATIVE_PREFERENCE.items()):
+        fn = manifest.load().functions[name]
+        if order[0] not in ("L0", "L1") or not (
+            fn.takes_geometry or any(p.geometry_fields for p in fn.params)
+        ):
+            continue
+        if not _tables_of(fn):
+            continue
+        marks = [pytest.mark.spatial_types] + (
+            [pytest.mark.integration] if order[0] == "L1" else []
+        )
+        out.append(
+            pytest.param(
+                name, order[0], marks=marks, id=f"{name}-{order[0]}-native-default"
+            )
+        )
+    return out
+
+
+NATIVE_DEFAULT_ROWS = _native_default_rows()
+
+
+@pytest.mark.parametrize("sql_name,default", NATIVE_DEFAULT_ROWS)
+def test_family_oracle_native_default(request, tmp_path, sql_name, default):
+    """A native session with no level forced runs `sql_name` at its native default (`default`, L0 or L1). Rows with native inputs
+    give what the Python level gives in `wkb` mode; rows that keep a WKB or WKT input are refused at analysis with the GEOMETRY type
+    mismatch."""
+    fn = manifest.load().functions[sql_name]
+    if default == "L0":
+        why = oracle_native.NATIVE_KERNEL_WORKSPACE_ONLY.get(sql_name)
+        if why:
+            pytest.skip(f"{sql_name}: {why}")
+    spark = request.getfixturevalue("jvm_spark" if default == "L1" else "spark")
+    spark.conf.set("spark.sql.geospatial.enabled", "true")
+    arguments = lambda c: oracles.argument_rows(c, str(tmp_path))  # noqa: E731
+    cases = [c for c in _cases(fn, "sql") if not _own_item(c)]
+    typed, forms = oracle_native.default_cases(fn, cases, arguments)
+    assert (
+        typed
+    ), f"{sql_name}: no row has a native input; the default would be judged on nothing"
+    wkb_levels = {sql_name: ("L3", "-")}
+    wkb_tap = oracle_native.Tap(judge=False)
+    native_tap = oracle_native.Tap(judge=False, refusals=True, type_errors=True)
+    try:
+        register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
+        with wkb_tap.installed():
+            ran_wkb = _run(spark, fn, typed, str(tmp_path))
+        chosen = register(spark, only=[sql_name], geometry="native")
+        assert chosen[sql_name].level == default, (
+            f"{sql_name}: a native session chose {chosen[sql_name].level}, not its default {default}: "
+            f"{chosen[sql_name].reasons}"
+        )
+        with native_tap.installed():
+            with oracle_native.native_inputs(spark, fn) as native_views:
+                ran_native = _run(spark, fn, typed, str(tmp_path))
+            ran_forms = _run(spark, fn, forms, str(tmp_path)) if forms else []
+    finally:
+        register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
+    red = [("wkb", c.cid, m) for c, m in ran_wkb if m] + [
+        ("native", c.cid, m) for c, m in ran_native + ran_forms if m
+    ]
+    assert not red, "\n".join(f"[{leg}] {m[-500:]}" for leg, _, m in red)
+    assert native_views, f"{sql_name}: no argument view was built native"
+    # a row that kept its WKB or WKT form is refused at analysis, and names the GEOMETRY type; no other row is
+    assert sorted(native_tap.type_refused) == sorted(
+        c.cid for c in forms
+    ), f"{sql_name}: rows with a WKB or WKT input must be refused with the type mismatch, and no other row may be"
+    for cid, text in native_tap.type_refused.items():
+        assert "GEOMETRY" in text.upper(), (cid, text[-300:])
+    differ = []
+    for c in typed:
+        if c.cid in native_tap.refused:
+            continue  # a result the type refuses with its own Fix: judged in the native leg
+        w, n = wkb_tap.records.get(c.cid), native_tap.records.get(c.cid)
+        if w is None or n is None:
+            differ.append(
+                f"{c.cid}: not recorded in the {'wkb' if w is None else 'native'} leg"
+            )
+            continue
+        why = oracle_native.compare(fn, w, n)
+        if why:
+            differ.append(f"{c.cid}: {why}")
+    assert not differ, "\n".join(m[-500:] for m in differ)
+    print(
+        f"NATIVE-DEFAULT {fn.oracle} {sql_name} {default} typed={len(typed)} "
+        f"compared={sum(c.cid in native_tap.records for c in typed)} refused_at_analysis={len(native_tap.type_refused)}"
+    )
+
+
 # A table module opts its scalars in with `L3_CALLABLE = True` (see oracles.l3_opted_in), once its rows pass there.
 def _callable_scalars():
     return [

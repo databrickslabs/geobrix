@@ -2,6 +2,8 @@
 session's default, never a wkb session's, and never for a function whose geometry input it cannot take.
 """
 
+import dataclasses
+
 import pytest
 
 from databricks.labs.gbx import manifest
@@ -25,6 +27,24 @@ def _caps(**kw):
     return caps_mod.Capabilities(**base)
 
 
+# The functions the 2026-12-11 decision made native defaults: a geometry parameter is a GEOMETRY in a native session.
+KERNELS_WITH_GEOMETRY = ["gbx_st_crs", "gbx_st_setcrs", "gbx_st_makevalid"]
+JVM_WITH_GEOMETRY = [
+    "gbx_bng_pointascell",
+    "gbx_bng_polyfill",
+    "gbx_bng_geomkring",
+    "gbx_bng_geomkloop",
+    "gbx_bng_tessellate",
+    "gbx_bng_cellunion",
+    "gbx_bng_cellintersection",
+    "gbx_custom_pointascell",
+    "gbx_custom_polyfill",
+    "gbx_custom_geomkring",
+    "gbx_custom_geomkloop",
+    "gbx_st_transformcrs",
+]
+
+
 def test_every_native_default_meets_the_input_contract_and_names_a_level_the_function_has():
     for name, order in levels.NATIVE_PREFERENCE.items():
         fn = F[name]
@@ -34,18 +54,80 @@ def test_every_native_default_meets_the_input_contract_and_names_a_level_the_fun
         assert order[-1] == "L3", name  # the Python level is the last resort
 
 
-def test_a_level_that_takes_a_geometry_alone_is_no_default_for_a_function_that_takes_one(
-    monkeypatch,
+def test_the_native_default_table_lists_the_measured_functions_and_no_other():
+    assert {n for n, o in levels.NATIVE_PREFERENCE.items() if o[0] == "L0"} == set(
+        KERNELS_WITH_GEOMETRY + ["gbx_h3_cell_bbox"]
+    )
+    assert {n for n, o in levels.NATIVE_PREFERENCE.items() if o[0] == "L1"} == set(
+        JVM_WITH_GEOMETRY + ["gbx_custom_centroid", "gbx_rst_boundingbox"]
+    )
+    for name in KERNELS_WITH_GEOMETRY + JVM_WITH_GEOMETRY:
+        assert F[name].takes_geometry or any(p.geometry_fields for p in F[name].params)
+
+
+def test_a_native_default_takes_a_geometry_when_the_level_has_a_native_form():
+    """The contract: the level types each geometry parameter GEOMETRY. It holds where the row has a native form, and a table or
+    aggregate function has none, so none of those is a default."""
+    for name in KERNELS_WITH_GEOMETRY:
+        assert levels.native_default_gap(F[name], "L0") is None
+    for name in JVM_WITH_GEOMETRY:
+        assert levels.native_default_gap(F[name], "L1") is None
+    # a function that has no native form has no default there, however it is listed
+    for name in ("gbx_bng_tessellateexplode", "gbx_st_triangulate"):
+        assert levels.native_default_gap(F[name], "L1") == levels.NATIVE_JVM_OUT_REASON
+    # a kernel marked for wkb mode only is no native level
+    kernel = dataclasses.replace(
+        F["gbx_st_crs"],
+        levels={
+            **F["gbx_st_crs"].levels,
+            "L0": {**F["gbx_st_crs"].levels["L0"], "modes": ["wkb"]},
+        },
+    )
+    assert levels.native_default_gap(kernel, "L0") == levels.l0_mode_skip(
+        kernel, "native"
+    )
+    # the Python level is always allowed
+    assert levels.native_default_gap(F["gbx_st_crs"], "L3") is None
+
+
+def test_a_geometry_parameter_that_is_an_array_is_no_native_default():
+    fn = F["gbx_st_crs"]
+    arr = dataclasses.replace(fn.params[0], session=("ARRAY<BINARY>", "ARRAY<STRING>"))
+    assert arr.is_geometry
+    odd = dataclasses.replace(fn, params=(arr,) + tuple(fn.params[1:]))
+    assert levels.native_default_gap(odd, "L0") == levels.NATIVE_DEFAULT_ARRAY_REASON
+
+
+@pytest.mark.parametrize("name", KERNELS_WITH_GEOMETRY)
+def test_a_listed_kernel_that_takes_a_geometry_is_the_native_default_with_and_without_the_jar(
+    name,
 ):
-    fn = F["gbx_st_crs"]  # a geometry input, a SQL kernel
-    monkeypatch.setitem(levels.NATIVE_PREFERENCE, "gbx_st_crs", ("L0", "L3"))
-    assert levels.native_default_gap(fn, "L0") == levels.NATIVE_DEFAULT_CONTRACT_REASON
-    # listed, and the contract refuses it by itself: the table cannot put a GEOMETRY-only level first
-    assert levels.native_default(fn, "L0", "native") is False
-    fn_jvm = F["gbx_bng_polyfill"]  # a geometry input, a JVM form
-    monkeypatch.setitem(levels.NATIVE_PREFERENCE, "gbx_bng_polyfill", ("L1", "L3"))
-    assert levels.select(fn_jvm, _caps(), geometry="native").level == "L3"
-    assert levels.select(fn_jvm, _caps(), geometry="wkb").level == "L1"
+    fn = F[name]
+    assert levels.select(fn, _caps(), geometry="native").level == "L0"
+    assert (
+        levels.select(fn, _caps(jar=None, jar_reason="no JAR"), geometry="native").level
+        == "L0"
+    )
+    # wkb mode is its row: the Python level (the kernel serves native mode only)
+    assert levels.select(fn, _caps(), geometry="wkb").level == "L3"
+    # where SQL functions cannot be created, the Python level serves it and says why
+    got = levels.select(fn, _caps(sql_functions=False), geometry="native")
+    assert got.level == "L3" and got.reasons
+
+
+@pytest.mark.parametrize("name", JVM_WITH_GEOMETRY)
+def test_a_listed_jvm_form_that_takes_a_geometry_is_the_native_default_only_with_the_jar(
+    name,
+):
+    fn = F[name]
+    assert levels.select(fn, _caps(), geometry="native").level == "L1"
+    assert levels.select(fn, _caps(), geometry="wkb").level == "L1"  # the wkb row
+    nojar = levels.select(fn, _caps(jar=None, jar_reason="no JAR"), geometry="native")
+    assert nojar.level == "L3" and "no JAR" in nojar.reasons[0]
+    connect = levels.select(
+        fn, _caps(connect=True, jar=None, jar_reason="Spark Connect"), geometry="native"
+    )
+    assert connect.level == "L3"
 
 
 def test_a_listed_kernel_is_the_default_of_a_native_session_only(monkeypatch):
@@ -153,3 +235,43 @@ def test_a_wkb_registration_does_not_probe_for_a_native_default(monkeypatch):
         monkeypatch, _caps(sql_functions=True), supported=True, mode="wkb"
     )
     assert asked == [False] and installed["gbx_h3_cell_bbox"][0] == "L3"
+
+
+def test_the_native_kernels_that_take_a_geometry_are_taken_on_serverless_and_fall_back_where_sql_functions_fail(
+    monkeypatch,
+):
+    names = tuple(KERNELS_WITH_GEOMETRY)
+    serverless = _caps(serverless=True, connect=True, jar=None, sql_functions=False)
+    asked, installed = _register_names(monkeypatch, serverless, True, names=names)
+    assert asked == [True]
+    assert {n: installed[n] for n in names} == {n: ("L0", True) for n in names}
+    _, installed = _register_names(monkeypatch, serverless, False, names=names)
+    assert {installed[n][0] for n in names} == {"L3"}
+    # a wkb registration leaves them at the Python level
+    _, installed = _register_names(
+        monkeypatch, _caps(sql_functions=True), True, names=names, mode="wkb"
+    )
+    assert {installed[n][0] for n in names} == {"L3"}
+
+
+def test_a_jvm_default_on_compute_without_the_jar_falls_back_and_the_note_names_the_reason(
+    monkeypatch,
+):
+    """The registrar's line for a function whose native default is the JVM form on compute that has none: the reason, and the level used."""
+    from databricks.labs.gbx import manager
+    from databricks.labs.gbx.manager import l3
+
+    fn = F["gbx_bng_polyfill"]
+    nojar = _caps(jar=None, jar_reason="no GeoBrix JAR on this compute")
+    choice = levels.select(fn, nojar, geometry="native")
+    monkeypatch.setattr(l3, "register_l3", lambda *a, **k: None)
+    monkeypatch.setattr(l3, "l3_variant", lambda fn: ("-", None))
+    lines = []
+    got = manager._install(object(), fn, choice, nojar, False, lines)
+    assert got.level == "L3"
+    assert lines == [
+        (
+            "gbx_bng_polyfill",
+            "geobrix: JVM level unavailable: no GeoBrix JAR on this compute; using the Python level",
+        )
+    ]

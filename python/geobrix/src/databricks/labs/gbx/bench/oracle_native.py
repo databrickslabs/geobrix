@@ -268,6 +268,19 @@ def keeps_its_form(cid: str) -> bool:
     return zlib.crc32(cid.encode()) % 3 == 0
 
 
+def default_cases(fn, cases, arguments):
+    """``(typed, forms)`` for a function whose native default takes a GEOMETRY alone (a SQL kernel or a JVM form): ``typed`` are the
+    cases whose geometry arguments become native values, which the default level must answer as the Python level does; ``forms`` are the
+    rest, which keep their WKB / WKT input (one case in three by :func:`keeps_its_form`, a value a native value cannot be: a
+    non-finite coordinate, a ring of too few points, an SRID the type does not know) and which the default level must refuse at
+    analysis with the type mismatch. A row that must raise is neither: it is judged at its own level.
+    """
+    live = [c for c in cases if c.kind not in ("raises", "uc_refused")]
+    typed, forms = partition_cases(fn, live, arguments, keep_forms=True)
+    refused = [c for c in typed if c.cid in INPUT_REFUSAL_CASES]
+    return [c for c in typed if c not in refused], forms + refused
+
+
 def partition_cases(fn, cases, arguments, keep_forms: bool = True):
     """``(buildable, other)``: the cases whose geometry arguments become native values, and the rest, which still run in
     native mode but with their WKB / WKT input: a case with a non-finite coordinate or a value that is no geometry (a native
@@ -620,9 +633,13 @@ class Tap:
     raise is always judged for real: a native run that does not raise has to fail.
     """
 
-    def __init__(self, judge: bool, refusals: bool = False):
+    def __init__(self, judge: bool, refusals: bool = False, type_errors: bool = False):
         self.judge = judge
         self.refusals = refusals
+        self.type_errors = type_errors
+        self.type_refused: Dict[str, str] = (
+            {}
+        )  # cid -> the analysis error, for a case a GEOMETRY-typed default refused for its WKB / WKT input
         self.records: Dict[str, Tuple[list, list]] = {}
         self.refused: Dict[str, str] = (
             {}
@@ -659,6 +676,13 @@ class Tap:
     def _wrap_error(self, real):
         def tapped(case, exc):
             text = str(exc)
+            if (
+                self.type_errors
+                and is_type_refusal(text)
+                and case.kind not in ("raises", "uc_refused")
+            ):
+                self.type_refused[case.cid] = text
+                return None
             if (
                 self.refusals
                 and (NO_SRID_FIX in text or (NAN_Z_MARK in text and NAN_Z_FIX in text))
@@ -742,6 +766,13 @@ def refusal_flaw(
 # RESULT cannot be a native value, so a case that fails this way is run again with its original input: if that run
 # passes, the input was the limit (the case keeps its original form); if it fails again, the result is the finding.
 INPUT_REFUSALS = ("WKB_PARSE_ERROR", "ST_INVALID_SRID_VALUE")
+
+
+def is_type_refusal(message: str) -> bool:
+    """True for the analysis error Spark gives a BINARY, STRING or GEOGRAPHY argument of a function typed GEOMETRY: the type
+    mismatch (``DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION``: cannot cast ``BINARY`` to ``GEOMETRY(ANY)``; a built-in says
+    ``DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE``), which names the GEOMETRY type."""
+    return "DATATYPE_MISMATCH" in message and "GEOMETRY" in message.upper()
 
 
 def is_input_refusal(message: str) -> bool:

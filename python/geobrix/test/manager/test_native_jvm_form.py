@@ -2,7 +2,8 @@
 
 The JVM takes and returns bytes. A native session that forces the JVM level of a geometry function gets a SQL function over it:
 each geometry parameter is typed ``GEOMETRY(ANY)`` and reaches the JVM as ``st_asewkb(<param>)``, and a geometry result is made
-with ``st_geomfromewkb`` (its SRID from the row's ``geometry_srid`` rule). The form is never chosen by default. These tests read
+with ``st_geomfromewkb`` (its SRID from the row's ``geometry_srid`` rule). The form is the native default of every scalar that has
+one (``levels.NATIVE_PREFERENCE``), where the JAR is present; a function without the JAR takes the Python level. These tests read
 the DDL text on a session stub; OSS PySpark 4.2 has neither ``st_asewkb`` nor ``st_geomfromewkb``, and the live comparison with
 the Python level is ``docs/tests-dbr/python/native_jvm/test_native_jvm_forms.py`` (Databricks).
 """
@@ -33,7 +34,7 @@ GEOMETRY_IN = [
     "gbx_st_transformcrs",
 ]
 # the scalars that return a geometry whose SRID the JVM does not write (a grid, a legacy geometry, a raster)
-SRID_FROM_INPUT = ["gbx_custom_centroid", "gbx_st_legacyaswkb", "gbx_rst_boundingbox"]
+SRID_FROM_INPUT = ["gbx_custom_centroid", "gbx_rst_boundingbox"]
 # the chip functions: a struct parameter with a GEOMETRY field, converted for the JVM
 CHIP_FORMS = ["gbx_bng_cellintersection", "gbx_bng_cellunion"]
 HAS_FORM = GEOMETRY_IN + SRID_FROM_INPUT + CHIP_FORMS
@@ -134,12 +135,12 @@ def test_the_names_with_a_native_jvm_form_are_the_scalars_that_take_or_need_a_ge
         assert levels.native_jvm_form_gap(F[name]) == levels.NATIVE_JVM_OUT_REASON
 
 
-# the forms the NK A/B measured at least 1.2x faster, for a function with no geometry input: a native session takes them by default
-MEASURED_DEFAULTS = ["gbx_custom_centroid", "gbx_st_legacyaswkb", "gbx_rst_boundingbox"]
+# the forms the NK A/B measured at least 1.2x faster: a native session takes them by default (a GEOMETRY in each geometry parameter)
+MEASURED_DEFAULTS = HAS_FORM
 
 
 @pytest.mark.parametrize("name", HAS_FORM + NO_FORM)
-def test_a_native_session_chooses_the_jvm_level_by_default_only_where_it_was_measured(
+def test_a_native_session_chooses_the_jvm_level_by_default_where_it_was_measured_and_has_a_form(
     name,
 ):
     fn = F[name]
@@ -151,16 +152,76 @@ def test_a_native_session_chooses_the_jvm_level_by_default_only_where_it_was_mea
         else:
             assert choice.level == "L3", (name, prefer)
             assert choice.reasons, name
-    # a wkb session keeps its row, and every other form is a forced level, whatever a later measurement says
+    # a wkb session keeps its row
     assert levels.PREFERENCE.get(name, ("L1", "L3")) == ("L1", "L3")
 
 
-def test_the_measured_native_defaults_take_no_geometry_and_are_exactly_the_listed_jvm_forms():
+def test_a_native_session_without_the_jar_takes_the_python_level_and_says_why():
+    nojar = capabilities.Capabilities(
+        connect=False,
+        serverless=False,
+        jar=None,
+        jar_reason="no GeoBrix JAR on this compute",
+        gdal_reason="",
+        sql_functions=True,
+    )
+    for name in MEASURED_DEFAULTS:
+        fn = F[name]
+        choice = levels.select(fn, nojar, geometry="native")
+        assert choice.level == "L3", name
+        assert choice.reasons and "no GeoBrix JAR" in choice.reasons[0], name
+        assert "JVM level unavailable" in choice.reasons[0], name
+
+
+def test_every_native_form_of_a_scalar_is_a_measured_native_default():
+    """A function with a native JVM form and a JVM level is listed in the native default table with L1 first, so the table and the
+    forms cannot drift: a new form is a default only with a measurement (a row in the table), never by accident.
+    """
+    forms = {
+        f.sql_name
+        for f in F.values()
+        if "L1" in f.levels
+        and (f.takes_geometry or levels.native_jvm_skip(f) is not None)
+        and levels.native_jvm_form_gap(f) is None
+    }
+    listed = {n for n, o in levels.NATIVE_PREFERENCE.items() if o[0] == "L1"}
+    assert forms == listed
+
+
+def test_the_measured_native_defaults_have_a_native_form():
     listed = sorted(n for n, o in levels.NATIVE_PREFERENCE.items() if o[0] == "L1")
     assert listed == sorted(MEASURED_DEFAULTS)
     for name in listed:
-        assert not F[name].takes_geometry
         assert levels.native_default_gap(F[name], "L1") is None
+        assert levels.native_jvm_form_gap(F[name]) is None
+
+
+def test_an_unlisted_function_with_a_geometry_input_keeps_the_python_level_in_a_native_session(
+    monkeypatch,
+):
+    """The form exists for it, but it is no default until a measurement lists it: the Python level takes every form."""
+    for name, reason in (
+        ("gbx_bng_polyfill", levels.NATIVE_JVM_REASON),
+        ("gbx_bng_cellunion", levels.NATIVE_JVM_CHIP_REASON),
+    ):
+        monkeypatch.delitem(levels.NATIVE_PREFERENCE, name)
+        choice = levels.select(F[name], _caps(), geometry="native")
+        assert choice.level == "L3" and any(reason in r for r in choice.reasons), name
+        assert levels.select(F[name], _caps(), geometry="wkb").level == "L1"
+
+
+def test_a_default_that_takes_a_geometry_says_what_it_takes_once_for_all_its_functions():
+    note = levels.native_default_note(F["gbx_bng_polyfill"], "L1")
+    assert note.startswith("geobrix: gbx_bng_polyfill runs on the JVM level")
+    assert "GEOMETRY" in note and "st_geomfromwkb" in note and "st_geomfromtext" in note
+    chips = levels.native_default_note(F["gbx_bng_cellunion"], "L1")
+    assert "GEOMETRY chip field" in chips and "st_geomfromwkb" in chips
+    kernel = levels.native_default_note(F["gbx_st_crs"], "L0")
+    assert "a SQL expression" in kernel and "GEOMETRY" in kernel
+    # no geometry in: nothing to say
+    assert levels.native_default_note(F["gbx_custom_centroid"], "L1") is None
+    # a Python level takes every form: nothing to say
+    assert levels.native_default_note(F["gbx_bng_polyfill"], "L3") is None
 
 
 def test_a_geometry_input_says_what_the_forced_form_takes():
@@ -451,7 +512,6 @@ def test_a_result_wrapper_takes_one_trailing_null_default_and_refuses_two():
     "name,rule,srid",
     [
         ("gbx_custom_centroid", "grid", "grid.srid"),
-        ("gbx_st_legacyaswkb", "arg:geom", "geom.srid"),
     ],
 )
 def test_a_result_whose_srid_is_a_struct_field_is_set_in_sql(name, rule, srid):
@@ -469,6 +529,30 @@ def test_a_result_whose_srid_is_a_struct_field_is_set_in_sql(name, rule, srid):
     ), sql[0]
     # the JVM function reads no geometry here, so nothing is typed GEOMETRY on the way in
     assert "st_asewkb" not in sql[0]
+
+
+def test_legacyaswkb_stays_binary_wkb_in_both_modes_and_its_jvm_form_is_the_plain_function():
+    """Like every `*_aswkb`, it states its format: BINARY WKB in a native session too. Its JVM form (3.9x and 5.8x, the wkb-mode
+    default) is installed as it is, with no wrapper, and no native default row is needed for it.
+    """
+    fn = F["gbx_st_legacyaswkb"]
+    assert fn.geometry_srid == "format" and not fn.returns_geometry
+    assert "gbx_st_legacyaswkb" not in levels.NATIVE_PREFERENCE
+    assert levels.native_jvm_form_gap(fn) is None
+    for mode in ("wkb", "native"):
+        assert levels.select(fn, _caps(), geometry=mode).level == "L1"
+        stub = JvmStub(mode)
+        assert jvm.install_l1(stub, fn, _caps()) is None
+        assert stub.installs == [(fn.sql_name, fn.levels["L1"]["companion"])]
+        assert stub.sql_text == []  # no SQL wrapper: the JVM function returns the bytes
+    assert _native_out.sql_return_type(fn, True) == "BINARY"
+
+
+def test_every_function_named_as_a_format_states_it_in_its_srid_rule():
+    """`*_aswkb` and `*_aswkt` return the format they name in both modes: their rule is `format`."""
+    for name, f in F.items():
+        if name.endswith(("aswkb", "aswkt")):
+            assert f.geometry_srid == "format", name
 
 
 def test_a_geometry_wrapper_is_not_built_in_a_wkb_session():
@@ -561,18 +645,48 @@ def test_forcing_the_jvm_level_of_a_table_function_is_refused_with_the_reason(fo
     assert "cannot wrap an aggregate or a table function" in str(err.value)
 
 
-def test_a_native_session_without_a_force_registers_the_python_level(
-    forced, monkeypatch
+def test_a_native_session_without_a_force_registers_the_jvm_form_and_says_what_it_takes(
+    forced,
 ):
+    res = manager.register(forced, only=HAS_FORM, geometry="native")
+    assert {c.level for c in res.values()} == {"L1"}
+    # one line for the functions that take a GEOMETRY, naming how WKB and WKT convert
+    notes = [n for n in res.notes if "must be a GEOMETRY" in n or "GEOMETRY chip" in n]
+    assert notes and all("st_geomfromwkb" in n for n in notes), res.notes
+
+
+def test_a_native_session_on_compute_without_the_jar_registers_the_python_level_and_says_why(
+    forced,
+    monkeypatch,
+):
+    nojar = capabilities.Capabilities(
+        connect=False,
+        serverless=False,
+        jar=None,
+        jar_reason="no GeoBrix JAR on this compute",
+        gdal_reason="",
+        sql_functions=True,
+    )
+    monkeypatch.setattr(capabilities, "detect", lambda spark, need_jvm=False: nojar)
     monkeypatch.setattr(
         "databricks.labs.gbx.manager.jvm.install_l1",
-        lambda spark, fn, caps: pytest.fail("the JVM form is never a default"),
+        lambda spark, fn, caps: pytest.fail("no JAR: no JVM form"),
     )
     from databricks.labs.gbx.manager import l3
 
-    monkeypatch.setattr(l3, "register_l3", lambda *a, **k: None)
-    res = manager.register(forced, only=HAS_FORM[:3], geometry="native")
+    registered = []
+    monkeypatch.setattr(
+        l3,
+        "register_l3",
+        lambda spark, fn, variant, **k: registered.append(fn.sql_name),
+    )
+    res = manager.register(forced, only=GEOMETRY_IN, geometry="native")
     assert {c.level for c in res.values()} == {"L3"}
+    assert sorted(registered) == sorted(GEOMETRY_IN)
+    assert any(
+        "JVM level unavailable: no GeoBrix JAR" in n and "using the Python level" in n
+        for n in res.notes
+    ), res.notes
 
 
 # --------------------------------------------------------------------------------------------------- the manifest and the Scala
@@ -1050,23 +1164,27 @@ def test_the_chip_parameters_declare_which_field_holds_the_geometry():
         assert manifest.geometry_fields_problems(F[n]) == [], n
 
 
-def test_the_default_native_level_of_the_chip_functions_is_python_and_wkb_mode_keeps_the_jvm_level():
-    """A default level accepts every input form: the Python level takes a chip in any form (a native GEOMETRY chip and a BINARY one),
-    the JVM form takes GEOMETRY chips only, so a native session uses the JVM form when asked to (forced), never by default.
+def test_the_default_native_level_of_the_chip_functions_is_the_jvm_form_and_wkb_mode_keeps_it():
+    """The chip functions are measured native defaults (2.9x to 4.1x): a native session takes the JVM form, which takes GEOMETRY chips
+    (a BINARY chip needs `st_geomfromwkb` on its chip field); the Python level takes a chip in any form and serves them without the
+    JAR. The `_agg` and `_array` twins have no JVM level, so they are Python in both modes.
     """
+    nojar = capabilities.Capabilities(
+        connect=False,
+        serverless=False,
+        jar=None,
+        jar_reason="no JAR",
+        gdal_reason="",
+        sql_functions=True,
+    )
     for n in CHIP_JVM_FNS:
-        assert (
-            levels.select(F[n], _caps(), geometry="wkb").level == "L1"
-        ), n  # wkb mode: unchanged
+        assert levels.select(F[n], _caps(), geometry="wkb").level == "L1", n
         choice = levels.select(F[n], _caps(), geometry="native")
-        assert choice.level == "L3", n
-        assert any(levels.NATIVE_JVM_CHIP_REASON in r for r in choice.reasons), n
+        assert choice.level == "L1" and not choice.reasons, n
+        assert levels.native_default_gap(F[n], "L1") is None
+        assert levels.select(F[n], nojar, geometry="native").level == "L3", n
         assert (
-            levels.select(F[n], _caps(), prefer="L1", geometry="native").level == "L3"
-        )
-        assert levels.native_jvm_form_gap(F[n]) is None, "the form exists; it is forced"
-        assert (
-            levels.select(F[n], _caps(), ("L1", "-"), geometry="native").level == "L1"
+            levels.select(F[n], _caps(), ("L3", "-"), geometry="native").level == "L3"
         )
     for n in CHIP_TWINS:
         assert "L1" not in F[n].levels, n
@@ -1338,3 +1456,29 @@ def test_without_the_conversion_a_native_chip_does_not_fit_the_jvm_wrappers_para
     native = "named_struct('cellid', 'TQ3080', 'core', true, 'chip', named_struct('srid', 27700, 'wkb', X'01'))"
     with pytest.raises(AnalysisException):
         jvm_spark.sql(f"SELECT unconverted_chip_fn({native}, {native})").collect()
+
+
+def test_the_jvm_refusal_of_a_crs_with_no_integer_srid_is_the_python_levels_text():
+    """`gbx_rst_boundingbox` in a native session refuses a raster whose CRS has no integer code at both levels, with one text: the
+    Scala exception is built from the same words as `_native_out.no_srid_text` (the JVM run is `RST_BoundingBoxEwkbTest` and the
+    Databricks parity test)."""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[4]
+    scala = (
+        root
+        / "src/main/scala/com/databricks/labs/gbx/operations/NativeOutputException.scala"
+    ).read_text()
+    py = _native_out.no_srid_text("gbx_rst_boundingbox")
+    template, fix = py.split("gbx_rst_boundingbox: ", 1)[1].split(" Fix: ", 1)
+    assert (
+        template in scala
+    )  # "the result has a CRS with no integer SRID, which a native GEOMETRY cannot carry."
+    assert ("Fix: " + fix).replace('"', '\\"') in scala
+    assert (
+        "case e: NativeOutputException"
+        in (
+            root
+            / "src/main/scala/com/databricks/labs/gbx/rasterx/util/RST_ErrorHandler.scala"
+        ).read_text()
+    )  # safeEval rethrows it: it is a Fix, not data to swallow as NULL

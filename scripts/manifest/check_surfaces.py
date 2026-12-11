@@ -701,6 +701,11 @@ def geometry_findings(fns: Iterable) -> List[str]:
             continue
         if fn.sql_name in NOT_GEOMETRY_RESULT:
             out.append(f"{fn.sql_name}: listed as no geometry yet has a geometry_srid")
+        if _FORMAT_NAME.search(fn.sql_name) and rule != "format":
+            out.append(
+                f"{fn.sql_name}: a name that ends in aswkb or aswkt states its format and keeps it in both modes, "
+                f"so its geometry_srid is `format` (it is {rule!r})"
+            )
         try:
             kind, _n, arg = _native_out.parse_rule(rule)
         except ValueError as exc:

@@ -118,6 +118,8 @@ def _switch_mode(spark, geometry: Optional[str], man, names):
             man.functions[n].takes_geometry
             or man.functions[n].returns_geometry
             or levels.l0_modes(man.functions[n]) == ("native",)
+            or n
+            in levels.NATIVE_PREFERENCE  # its native default differs from its wkb one (a function with no geometry too)
         )
     ]
     return mode, list(names) + again
@@ -268,13 +270,28 @@ def _restore_mode(spark, man, names, before) -> None:
         caps = capabilities.detect(spark, True)
     except Exception:  # noqa: BLE001 - the original failure is the one to raise
         return
+    # a native default that is a SQL kernel needs the SQL-function probe a full registration runs (Serverless reports none)
+    kernel_caps = caps
+    if mode == "native" and not caps.sql_functions:
+        try:
+            kernel_caps = dataclasses.replace(
+                caps, sql_functions=capabilities.sql_functions_supported(spark)
+            )
+        except Exception:  # noqa: BLE001 - the original failure is the one to raise
+            kernel_caps = caps
     for n in names:
         if n not in chosen or n not in man.functions:
             continue
         fn = man.functions[n]
+        level, variant = chosen[n]
+        use = kernel_caps if "L0" in levels.NATIVE_PREFERENCE.get(n, ()) else caps
         try:
-            choice = levels.select(fn, caps, None, chosen[n][0], geometry=mode)
-            _install_one(spark, caps, fn, choice, False)
+            choice = levels.select(fn, use, None, level, geometry=mode)
+            forced = False
+            if choice.level != level:
+                # the name was at a level the mode's defaults do not give it (a level forced when it was registered): it comes back there
+                choice, forced = Choice(level, variant, ()), True
+            _install_one(spark, use, fn, choice, forced)
         except Exception:  # noqa: BLE001
             continue
 
@@ -657,13 +674,29 @@ def _light_deps(fn):
 
 
 def _say_native_jvm_form(spark, fn, forced: bool, lines) -> None:
-    """A native session that was asked for the JVM level of a geometry input says what the function takes now."""
-    if (
-        forced
-        and (fn.takes_geometry or any(p.geometry_fields for p in fn.params))
+    """A native session that runs the JVM form of a geometry input, because it was asked for or because it is the native default,
+    says what the function takes now."""
+    if not (
+        (fn.takes_geometry or any(p.geometry_fields for p in fn.params))
         and _api.geometry_mode(spark) == "native"
     ):
+        return
+    if forced:
         lines.append((fn.sql_name, levels.native_jvm_forced_note(fn)))
+    elif levels.native_default(fn, "L1", "native"):
+        lines.append((fn.sql_name, levels.native_default_note(fn, "L1")))
+
+
+def _say_native_kernel(spark, fn, forced: bool, lines) -> None:
+    """A native session that runs the SQL kernel of a geometry input as its native default says what the function takes now."""
+    if (
+        not forced
+        and _api.geometry_mode(spark) == "native"
+        and levels.native_default(fn, "L0", "native")
+    ):
+        note = levels.native_default_note(fn, "L0")
+        if note:
+            lines.append((fn.sql_name, note))
 
 
 def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
@@ -710,6 +743,7 @@ def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
                 lines.append(
                     (fn.sql_name, f"{r}; using the {levels.NAMES[level]} level")
                 )
+            _say_native_kernel(spark, fn, forced, lines)
             return choice
         if forced:
             raise RuntimeError(f"{fn.sql_name}: forced {level} failed: {why}")

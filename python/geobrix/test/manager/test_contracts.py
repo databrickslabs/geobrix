@@ -2215,6 +2215,17 @@ def test_geometry_gate_fails_a_geometry_row_without_a_geometry_srid():
     assert gates.geometry_findings(
         [dataclasses.replace(fns["gbx_st_makevalid"], geometry_fields=("chip",))]
     )
+    # a name that states its format keeps it in both modes: `*_aswkb` and `*_aswkt` carry the `format` rule
+    for name in ("gbx_st_legacyaswkb", "gbx_bng_aswkb", "gbx_bng_aswkt"):
+        assert fns[name].geometry_srid == "format", name
+        found = gates.geometry_findings(
+            [
+                dataclasses.replace(
+                    fns[name], geometry_srid="arg:geom" if "legacy" in name else "input"
+                )
+            ]
+        )
+        assert any("states its format" in f for f in found), name
     # a result that is not a geometry says so in the gate, and may not carry a rule
     assert gates.geometry_findings([fns["gbx_rst_tilexyz"]]) == []
     assert gates.geometry_findings(
@@ -2268,8 +2279,9 @@ def test_every_geometry_result_has_the_rule_native_mode_needs():
         "gbx_custom_cellaswkb",
         "gbx_custom_cellaswkt",
         "gbx_quadbin_aswkb",
+        "gbx_st_legacyaswkb",
     }
-    assert sum(f.returns_geometry for f in FNS) == 36
+    assert sum(f.returns_geometry for f in FNS) == 35
 
 
 # register() serves every manifest name: grouped fallback lines, the

@@ -653,3 +653,56 @@ def test_kernel_cases_leave_out_what_a_native_value_cannot_be():
         fn2, on.kernel_cases(fn2, cases2, args), args, keep_forms=False
     )
     assert native_in and not other
+
+
+# --- the native default leg ----------------------------------------------------------------------------------------------
+
+
+def test_a_type_mismatch_naming_geometry_is_the_refusal_a_default_gives_a_wkb_or_wkt_input():
+    kernel = (
+        '[DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION] Cannot resolve "x" due to data type mismatch: '
+        'cannot cast "BINARY" to "GEOMETRY(ANY)".'
+    )
+    builtin = (
+        '[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter requires the "GEOMETRY" type, '
+        'however "g" has the type "BINARY".'
+    )
+    assert on.is_type_refusal(kernel) and on.is_type_refusal(builtin)
+    assert not on.is_type_refusal("[WKB_PARSE_ERROR] Invalid coordinate value")
+    assert not on.is_type_refusal(
+        "[DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION] cannot cast INT to STRING"
+    )
+
+
+def test_the_tap_records_a_type_refusal_only_when_asked_and_only_for_a_case_that_must_not_raise():
+    case = SimpleNamespace(cid="c1", kind="exact")
+    raising = SimpleNamespace(cid="c2", kind="raises", expect="Fix:")
+    text = 'DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION cannot cast "BINARY" to "GEOMETRY(ANY)"'
+    from databricks.labs.gbx.bench import oracles
+
+    tap = on.Tap(judge=False, type_errors=True)
+    with tap.installed():
+        assert oracles.check_error(case, RuntimeError(text)) is None
+        # a row that must raise is judged for real: it does not mention what it expects
+        assert oracles.check_error(raising, RuntimeError(text)) is not None
+    assert list(tap.type_refused) == ["c1"] and "GEOMETRY" in tap.type_refused["c1"]
+    plain = on.Tap(judge=False)
+    with plain.installed():
+        assert oracles.check_error(case, RuntimeError(text)) is not None
+    assert plain.type_refused == {}
+
+
+def test_default_cases_split_native_inputs_from_the_rows_that_keep_their_form():
+    from databricks.labs.gbx.bench import oracles
+
+    fn = fn_of("gbx_st_crs")
+    cases = [c for c in oracles.TABLES[fn.oracle] if c.fn == fn.sql_name]
+    typed, forms = on.default_cases(
+        fn, cases, lambda c: oracles.argument_rows(c, "/tmp")
+    )
+    assert typed and forms
+    assert not {c.cid for c in typed} & {c.cid for c in forms}
+    assert {c.cid for c in typed} | {c.cid for c in forms} == {
+        c.cid for c in cases if c.kind not in ("raises", "uc_refused")
+    }
+    assert all(c.cid not in on.INPUT_REFUSAL_CASES for c in typed)

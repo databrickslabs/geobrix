@@ -192,7 +192,9 @@ def _probe_sql_functions(spark) -> bool:
 _SQLFN: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _SQLFN_WHY: Dict[int, str] = (
     {}
-)  # id(session) -> the first line of the error of a failed probe, for the message that says why
+)  # id(session) -> the first line of the error of a failed probe, for the message that says why. Keyed by id and never cleared: a
+# session that reuses a freed id reads a reason only after its own probe fails (the reason is written by that probe, and read only
+# when the session reports no SQL functions), so a stale line cannot be said for a session whose probe passed.
 
 
 def sql_functions_supported(spark) -> bool:

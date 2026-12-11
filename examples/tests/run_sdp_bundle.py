@@ -497,7 +497,8 @@ def main(argv=None) -> int:
     if args.no_run:
         print("=== DEPLOYED ===")
         return 0
-    if not pipelines:
+    if not pipelines and (args.pipeline_only or not args.only):
+        # A bundle may start as job-only (a verify task); naming the tasks with --only runs them without a pipeline.
         print("!!! the bundle deployed no pipeline")
         return 1
 

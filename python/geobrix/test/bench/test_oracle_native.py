@@ -142,7 +142,10 @@ def test_the_arg_rule_reads_the_named_argument():
     row = [None] * len(fn.params)
     row[[p.name for p in fn.params].index("srid")] = 25833
     assert on.expected_srid(fn, row) == 25833
-    legacy = fn_of("gbx_st_legacyaswkb")
+    # the SRID is a field of a struct argument (no manifest row has this rule today: the legacy decode is `format`)
+    import dataclasses
+
+    legacy = dataclasses.replace(fn_of("gbx_st_legacyaswkb"), geometry_srid="arg:geom")
     assert on.expected_srid(legacy, [{"typeId": 1, "srid": 27700}]) == 27700
 
 

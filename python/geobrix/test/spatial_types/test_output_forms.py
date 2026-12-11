@@ -1080,3 +1080,22 @@ def test_a_raster_whose_crs_has_no_epsg_or_esri_code_gives_srid_0_not_a_refusal(
     geom, srid = _geometry(_one(nat, q))
     assert srid == 0 and geom.bounds == (1000.0, 1960.0, 1040.0, 2000.0)
     assert bytes(_one(wkb, q)) == shapely.to_wkb(geom)  # wkb mode: plain WKB, as it was
+
+
+def test_a_connect_client_return_type_kept_as_a_ddl_string_is_parsed():
+    """Spark Connect keeps a UDTF return type given as DDL in an ``UnparsedDataType`` (a DataType with no fields): the row
+    type of the native-mode table function is read from its text."""
+    from pyspark.sql import types as T
+
+    class UnparsedDataType(T.DataType):
+        def __init__(self, data_type_string):
+            self.data_type_string = data_type_string
+
+    got = _native_out.as_datatype(UnparsedDataType("part INT, geom BINARY"))
+    assert isinstance(got, T.StructType) and [f.name for f in got.fields] == [
+        "part",
+        "geom",
+    ]
+    assert isinstance(got["geom"].dataType, T.BinaryType)
+    real = T.StructType([T.StructField("a", T.IntegerType())])
+    assert _native_out.as_datatype(real) is real

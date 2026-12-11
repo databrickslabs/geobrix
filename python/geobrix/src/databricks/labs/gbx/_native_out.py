@@ -234,9 +234,16 @@ def parse_type(text: str):
 
 
 def as_datatype(x):
-    """``x`` (a ``DataType`` or a DDL string) as a ``DataType``."""
+    """``x`` (a ``DataType`` or a DDL string) as a ``DataType``.
+
+    A Spark Connect client keeps a return type given as a DDL string in an ``UnparsedDataType``, which is a ``DataType`` with no
+    fields: its text is parsed here.
+    """
     from pyspark.sql import types as T
 
+    text = getattr(x, "data_type_string", None)
+    if isinstance(text, str):
+        return parse_type(text)
     return x if isinstance(x, T.DataType) else parse_type(str(x))
 
 

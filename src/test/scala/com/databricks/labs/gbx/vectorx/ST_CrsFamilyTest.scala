@@ -1,5 +1,6 @@
 package com.databricks.labs.gbx.vectorx
 
+import com.databricks.labs.gbx.operations.SpatialRefOps
 import com.databricks.labs.gbx.rasterx.gdal.GDALManager
 import com.databricks.labs.gbx.vectorx.expressions.ST_TransformCrs
 import com.databricks.labs.gbx.vectorx.jts.JTS
@@ -509,6 +510,34 @@ class ST_CrsFamilyTest extends AnyFunSuite with BeforeAndAfterAll {
         val g = ewkbPoint(-0.13, 51.5, 4326)  // London
         val out = ST_TransformCrs.evalSql(g, UTF8String.fromString("EPSG:27700"))
         assert(out != null, "in-domain reprojection must produce a geometry")
+    }
+
+    test("transformcrs: a point inside NAD83's area of use, which crosses the antimeridian, succeeds") {
+        // EPSG:4269 lists its west bound (167.65) east of its east bound (-40.73): Kansas (-99.8, 40.2) is inside it
+        val g = ewkbPoint(-99.8, 40.2, 4326)
+        val out = ST_TransformCrs.evalSql(g, UTF8String.fromString("EPSG:4269"))
+        assert(out != null, "a point inside an area of use that crosses the antimeridian must be reprojected")
+    }
+
+    test("transformcrs: a point outside NAD83's area of use, which crosses the antimeridian, is NULL") {
+        // POINT(100 40): east of the east bound (-40.73) and west of the west bound (167.65)
+        val g = ewkbPoint(100.0, 40.0, 4326)
+        val out = ST_TransformCrs.evalSql(g, UTF8String.fromString("EPSG:4269"))
+        assert(out == null, "a longitude between the two bounds is outside an area of use that crosses the antimeridian")
+    }
+
+    test("allInBBox: a box that crosses the antimeridian holds the longitudes on either side of it") {
+        val b = (167.65, 14.92, -40.73, 86.45)
+        assert(SpatialRefOps.allInBBox(Array((-99.8, 40.2), (170.0, 50.0), (-170.0, 50.0)), b))
+        assert(!SpatialRefOps.allInBBox(Array((100.0, 40.0)), b))
+        assert(!SpatialRefOps.allInBBox(Array((-99.8, 10.0)), b))
+    }
+
+    test("allInBBox: an ordinary box is unchanged") {
+        val b = (-8.82, 49.79, 1.92, 60.94)
+        assert(SpatialRefOps.allInBBox(Array((-0.13, 51.5)), b))
+        assert(!SpatialRefOps.allInBBox(Array((150.0, -80.0)), b))
+        assert(!SpatialRefOps.allInBBox(Array((-0.13, 51.5), (2.5, 51.5)), b))
     }
 
     test("transformcrs: unresolvable embedded SRID returns NULL (data)") {

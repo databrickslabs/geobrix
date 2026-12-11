@@ -42,7 +42,7 @@ Python-only keywords (the force-output trio) are declared in the row's `python` 
   (private `gbx__<x>` SQL functions, called as `{q}gbx__<x>(...)` in a body). `gbx.uc.install` makes it a
   `LANGUAGE SQL DETERMINISTIC` function ahead of a Scala or Python handler. The row keeps its `handler` as the oracle twin.
 - The session uses the same text as an L0 level (a temporary SQL function): put the body in `levels.L0.sql` and set
-  L4 `sql` to `"L0"`. L0 is never a default: add the name to `manager/levels.py` `PREFERENCE` only after a measurement. A level that is a default of a `native` session only goes in `NATIVE_PREFERENCE`, and only for a function with no geometry input (`native_default_gap`: a kernel or a JVM form takes a GEOMETRY alone, a default takes every geometry form).
+  L4 `sql` to `"L0"`. L0 is never a default: add the name to `manager/levels.py` `PREFERENCE` only after a measurement. A level that is a default of a `native` session only goes in `NATIVE_PREFERENCE`, and only after the native A/B measured it at least 1.2x faster than the Python level. A default with a geometry input takes a GEOMETRY alone (`native_default_gap`: a kernel marked for native mode, or a JVM form a SQL function can wrap, and no array of geometries), so the docs list it as one that needs a convert first.
 - A session L0 that calls the product's built-in `st_*` / `h3_*` functions takes a native GEOMETRY: give it `modes: ["native"]`.
   `levels.select` then skips it in a `wkb` session, a forced L0 there is refused with the reason, and the kernel is created with
   GEOMETRY parameters (and a GEOMETRY result where the row has a `geometry_srid`). Its UC row stays what it is (UC is native

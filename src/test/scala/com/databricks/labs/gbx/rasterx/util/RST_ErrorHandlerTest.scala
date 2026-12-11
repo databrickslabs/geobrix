@@ -1,6 +1,7 @@
 package com.databricks.labs.gbx.rasterx.util
 
 import com.databricks.labs.gbx.expressions.ExpressionConfig
+import com.databricks.labs.gbx.operations.NativeOutputException
 import com.databricks.labs.gbx.rasterx.gdal.RasterDriver
 import com.databricks.labs.gbx.util.SerializationUtil
 import org.apache.spark.sql.catalyst.InternalRow
@@ -146,6 +147,22 @@ class RST_ErrorHandlerTest extends AnyFunSuite {
             val eval: () => IterableOnce[InternalRow] = () => throw new VirtualTileException("generator virtual guard")
             RST_ErrorHandler.safeEval(eval, row, BinaryType)
         }
+    }
+
+    test("safeEval (InternalRow) NativeOutputException is re-thrown not swallowed as error row") {
+        val ex = intercept[NativeOutputException] {
+            val eval: () => InternalRow = () => throw NativeOutputException.noSrid("gbx_rst_test")
+            RST_ErrorHandler.safeEval(eval, minimalRow(), BinaryType)
+        }
+        ex.getMessage should include(NativeOutputException.NoSridFix)
+    }
+
+    test("safeEval (generator) NativeOutputException is re-thrown not swallowed as error row") {
+        val ex = intercept[NativeOutputException] {
+            val eval: () => IterableOnce[InternalRow] = () => throw NativeOutputException.noSrid("gbx_rst_test")
+            RST_ErrorHandler.safeEval(eval, minimalRow(), BinaryType)
+        }
+        ex.getMessage should include(NativeOutputException.NoSridFix)
     }
 
     // ---- an error tile (NULL raster, no path) as INPUT ------------------------------------------------------------

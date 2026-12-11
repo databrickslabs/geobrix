@@ -142,12 +142,14 @@ def register(
 
     ``geometry`` is the session's geometry mode, ``"wkb"`` (the default) or ``"native"``; ``None`` keeps the mode the
     session has. In ``"native"`` mode every geometry input takes a native GEOMETRY or GEOGRAPHY value, besides WKB, EWKB,
-    WKT and EWKT: a function with a geometry input runs at the Python level (the JVM level takes BINARY and STRING
-    only) and registers with no SQL wrapper that would type the geometry. One function is the exception:
-    ``gbx_rst_viewshed`` keeps a SQL wrapper where the session supports FILE (the FILE reference of its tile is minted
-    in SQL), and that wrapper takes a GEOMETRY observer only. A scalar function also has a JVM form in this mode, a SQL function
-    that takes a GEOMETRY alone, hands the JVM ``st_asewkb(<geometry>)`` and wraps a geometry result; it is installed only
-    where the level is forced (``_levels``, the ``native-l1`` bench forms) and is never the default.
+    WKT and EWKT, at the Python level, and a function with a geometry input registers with no SQL wrapper that would type
+    the geometry. Two kinds of function run a faster form by default instead (``levels.NATIVE_PREFERENCE``): a SQL kernel
+    (``gbx_st_crs``, ``gbx_st_setcrs``, ``gbx_st_makevalid`` and ``gbx_h3_cell_bbox``) and a JVM form, a SQL function that
+    hands the JVM ``st_asewkb(<geometry>)`` and wraps a geometry result. A default that has a geometry input takes a
+    GEOMETRY alone; convert WKB and WKT first. Without the JAR a JVM form runs at the Python level, which takes every form.
+    The other scalar functions have a JVM form too, installed only where the level is forced (``_levels``, the ``native-l1``
+    bench forms). One function is the exception: ``gbx_rst_viewshed`` keeps a SQL wrapper where the session supports FILE
+    (the FILE reference of its tile is minted in SQL), and that wrapper takes a GEOMETRY observer only.
 
     In ``"wkb"`` mode the Python level takes a native value too, but a name registered at the JVM level (a JAR is
     present, and the name has one: the BNG and custom-grid functions that take a geometry, ``gbx_st_triangulate``,

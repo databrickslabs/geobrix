@@ -17,7 +17,7 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **Every function at the Python level that takes a geometry accepts `GEOMETRY` and `GEOGRAPHY`,** besides WKB, EWKB, WKT and EWKT.
   - In the default mode, a function the JAR serves on dedicated compute takes only the binary and text forms. Pass `st_asewkb(geom)` to it.
   - A `GEOGRAPHY` is read as a geometry in SRID 4326. `st_geogfromwkb` turns a result back into one.
-- **In native mode, 15 functions with a measured faster default take a `GEOMETRY` alone.** [Inputs](../../api/native-spatial-types.mdx#inputs) lists them.
+- **In native mode, 15 functions changed default to a measured faster form that takes a `GEOMETRY` alone.** [Inputs](../../api/native-spatial-types.mdx#inputs) lists them.
   - Convert WKB with `st_geomfromwkb`, WKT with `st_geomfromtext` and a `GEOGRAPHY` with `st_geomfromwkb(st_asbinary(g), st_srid(g))`.
   - A wrong type fails at analysis with Spark's `DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION`, which names the type you passed.
   - Compute without the JAR runs the JVM-form functions at the Python level, which takes every form. A `"wkb"` session is unchanged.

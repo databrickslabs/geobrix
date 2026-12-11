@@ -163,10 +163,43 @@ def test_a_listed_jvm_form_with_no_geometry_input_is_the_default_of_a_native_ses
     )
 
 
-@pytest.mark.parametrize("name", sorted(levels.NATIVE_PREFERENCE))
-def test_a_native_default_is_measured_and_a_wkb_session_keeps_its_row(name):
-    fn = F[name]
-    assert levels.order(fn, "wkb") == levels.order(fn)
+def _wkb_row(fn):
+    """The order a wkb session takes for ``fn``, written out from the wkb tables alone (never `NATIVE_PREFERENCE`)."""
+    return (
+        levels.PREFERENCE.get(fn.sql_name)
+        or levels.FAMILY_PREFERENCE.get(fn.family)
+        or tuple(lv for lv in ("L1", "L3") if lv in fn.levels)
+    )
+
+
+def _wkb_pick(fn, caps):
+    try:
+        got = levels.select(fn, caps, geometry="wkb")
+    except levels.NoLevelAvailable as e:
+        return ("none", e.reasons)
+    return (got.level, got.variant, got.reasons)
+
+
+def test_the_wkb_order_of_every_row_is_its_wkb_table_and_never_a_native_default():
+    for name, fn in F.items():
+        assert levels.order(fn, "wkb") == _wkb_row(fn), name
+        assert levels.order(fn) == _wkb_row(fn), name  # the default mode is wkb
+    # a native session is told apart only by the rows the native table lists
+    differs = {n for n, fn in F.items() if levels.order(fn, "native") != _wkb_row(fn)}
+    assert differs and differs <= set(levels.NATIVE_PREFERENCE)
+
+
+@pytest.mark.parametrize(
+    "caps",
+    [_caps(), _caps(jar=None, jar_reason="no JAR"), _caps(sql_functions=False)],
+    ids=["jar", "no-jar", "no-sql-functions"],
+)
+def test_a_wkb_session_selects_the_same_level_with_the_native_table_emptied(
+    caps, monkeypatch
+):
+    with_table = {n: _wkb_pick(fn, caps) for n, fn in F.items()}
+    monkeypatch.setattr(levels, "NATIVE_PREFERENCE", {})
+    assert {n: _wkb_pick(fn, caps) for n, fn in F.items()} == with_table
 
 
 def _register_names(

@@ -13,7 +13,7 @@ By default GeoBrix returns geometry as WKB bytes. Native mode returns Databricks
 
 In native mode, every function that returns a geometry returns `GEOMETRY(ANY)`. The vector readers return `GEOMETRY(<srid>)`, and the vector writers take a native column.
 
-In native mode, 15 functions run a faster form by default, and each takes a `GEOMETRY` alone. Convert WKB, WKT and `GEOGRAPHY` first. Every other function takes every form of a geometry. See [Inputs](#inputs).
+In native mode, 15 functions changed default, for 19 faster defaults in all. Those 15 take a `GEOMETRY` alone, so convert WKB, WKT and `GEOGRAPHY` first. Every other function takes every form of a geometry. See [Inputs](#inputs).
 
 :::info Databricks Runtime required
 Native mode needs a runtime that has the `GEOMETRY` type: Databricks Runtime 17.3 or later, or Serverless. It is refused with a `Fix:` anywhere else. See [Runtimes](#runtimes).
@@ -51,7 +51,7 @@ The vector readers also take a per-read option. `.option("geometry", "native")` 
 
 ## Inputs {#inputs}
 
-What a function takes depends on the level that runs it. In native mode, 15 functions run a faster form by default, and that form takes a `GEOMETRY` alone. Every other function takes every form of a geometry.
+What a function takes depends on the level that runs it. In native mode, 15 functions changed default to a faster form that takes a `GEOMETRY` alone. The other four faster defaults take no geometry, so they take every form. Every other function takes every form of a geometry.
 
 | Form | Example |
 |---|---|

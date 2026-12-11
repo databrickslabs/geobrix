@@ -44,6 +44,7 @@ object RST_ErrorHandler extends Logging {
         } catch {
             case e: VirtualTileException => throw e
             case e: ProjDatabaseException => throw e
+            case e: NativeOutputException => throw e
             case NonFatal(e) =>
                 // Fatal errors (out of memory, stack overflow) fail the task so it can be retried; they are not data.
                 if (RasterSerializationUtil.isErrorTile(row)) {
@@ -124,6 +125,7 @@ object RST_ErrorHandler extends Logging {
         } catch {
             case e: VirtualTileException => throw e
             case e: ProjDatabaseException => throw e
+            case e: NativeOutputException => throw e
             case NonFatal(e) =>
                 val errorMetadata = createErrorMetadata(e)
                 val errorTile = RasterSerializationUtil.tileToRow((RasterSerializationUtil.cellIdOf(tileRow), null, errorMetadata), rasterType, null)

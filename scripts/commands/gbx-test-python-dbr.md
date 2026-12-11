@@ -49,6 +49,7 @@ gbx:test:python-dbr --serverless --wheel <env6 wheel> --profile oauth-fe --path 
 | `--new-cluster [VER]` | Run on a new classic job cluster of runtime VER (default `19.x-scala2.13`), ended with the run. Pass `--wheel`: the env5 wheel for DBR 17.3 and 18, the env6 wheel for DBR 19. |
 | `--serverless` | Run on Serverless (environment `--env-version`, default 6) with `--wheel`. |
 | `--env-version N` | Serverless environment version (default 6). |
+| `--jar VOLPATH` | With `--new-cluster`: the GeoBrix JAR on a Volume, installed as a cluster library. Without it a classic run has no JVM level, and the forced JVM forms skip. |
 | `--wheel VOLPATH` | The geobrix env wheel on a Volume (for `--new-cluster` and `--serverless`). |
 | `--ws-dir WSPATH` | Workspace folder of the generated notebook (one per run when runs overlap). |
 | `--run-name LABEL` | Label added to the job run's name (`gbx-nb:gbx_dbr_docs_tests [LABEL]`), so overlapping runs can be told apart in the Jobs UI. |

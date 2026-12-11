@@ -34,6 +34,7 @@ NEW_CLUSTER=""
 SERVERLESS=false
 ENV_VERSION=6
 WHEEL=""
+JAR=""
 WS_DIR=""
 RUN_NAME=""
 DRY_RUN=false
@@ -63,6 +64,7 @@ ${BOLD}OPTIONS:${NC}
     --serverless         Run on Serverless (environment --env-version, default 6) with --wheel.
     --env-version N      Serverless environment version (default 6).
     --wheel VOLPATH      The geobrix env wheel on a Volume (for --new-cluster and --serverless).
+    --jar VOLPATH        With --new-cluster: the GeoBrix JAR on a Volume, installed as a cluster library (the JVM level).
     --ws-dir WSPATH      Workspace folder of the generated notebook (one per run when runs overlap).
     --run-name LABEL     Label added to the job run's name (gbx-nb:gbx_dbr_docs_tests [LABEL]), to tell runs apart.
     --profile NAME       Databricks CLI profile for a Databricks run (required with it; never chosen for you)
@@ -153,6 +155,10 @@ while [[ $# -gt 0 ]]; do
             WHEEL="$2"
             shift 2
             ;;
+        --jar)
+            JAR="$2"
+            shift 2
+            ;;
         --ws-dir)
             WS_DIR="$2"
             shift 2
@@ -221,6 +227,10 @@ with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
     for p in sorted((root / "python").rglob("*")):
         if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
             zf.write(p, "tests-dbr/" + p.relative_to(root).as_posix())
+    # a Databricks test that loads its doc-test twin reads it at tests/python/... beside tests-dbr (parents[3] of the test file)
+    twin = root.parent / "tests" / "python" / "api" / "native_spatial_types_examples.py"
+    if twin.is_file():
+        zf.write(twin, "tests/python/api/native_spatial_types_examples.py")
 blob = base64.b64encode(buf.getvalue()).decode()
 # --path takes one path, or several separated by commas
 args = ["python/" + p for p in test_path.split(",") if p] if test_path else ["python/"]
@@ -268,6 +278,7 @@ PY
         RUN_ARGS=(--env-version "$ENV_VERSION" --extra-deps pytest)
     fi
     [ -n "$WHEEL" ] && RUN_ARGS+=(--wheel "$WHEEL")
+    [ -n "$JAR" ] && RUN_ARGS+=(--jar "$JAR")
     [ -n "$WS_DIR" ] && RUN_ARGS+=(--ws-dir "$WS_DIR")
     [ -n "$RUN_NAME" ] && RUN_ARGS+=(--run-name "$RUN_NAME")
     RUN_ARGS+=(--notebook "$NOTEBOOK" --profile "$PROFILE" --timeout-min "$TIMEOUT_MIN")

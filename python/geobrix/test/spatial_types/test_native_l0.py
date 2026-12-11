@@ -336,6 +336,15 @@ def test_makevalid_kernel_routes_the_other_levels_and_a_bad_one_to_python(
     assert kernel == py
 
 
+@pytest.mark.parametrize("geom", [_native(POINT_Z), POINT_M], ids=["z", "m"])
+def test_makevalid_kernel_routes_a_z_or_m_geometry_to_python(stand_ins, geom):
+    """The built-in drops Z (a workspace run showed it), the Python level keeps it: a geometry with Z or M is the Python
+    level's, so the answers are the same."""
+    sql = f"SELECT gbx_st_makevalid({geom})"
+    kernel, py = _both(stand_ins, "gbx_st_makevalid", sql)
+    assert kernel == py and py[0] == 4326
+
+
 def test_makevalid_of_null_is_null(stand_ins):
     _force(stand_ins, "gbx_st_makevalid", "L0")
     assert (

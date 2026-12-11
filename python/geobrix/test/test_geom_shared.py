@@ -255,22 +255,6 @@ def test_ewkb_array_of_a_slice_and_of_large_binary_and_of_nothing():
     ).to_pylist() == [None, None]
 
 
-def test_native_struct_ewkb_reads_the_child_arrays():
-    pa = pytest.importorskip("pyarrow")
-    from databricks.labs.gbx._geom import native_struct_ewkb
-
-    arr = pa.array(
-        [
-            {"srid": 4326, "wkb": to_wkb(Point(1, 2))},
-            None,
-            {"srid": 0, "wkb": to_wkb(Point(3, 4))},
-        ],
-        type=pa.struct([("srid", pa.int32()), ("wkb", pa.binary())]),
-    )
-    got = native_struct_ewkb(arr).to_pylist()
-    assert got == [_expected_ewkb(Point(1, 2), 4326), None, to_wkb(Point(3, 4))]
-
-
 # --- EWKB -> native: the SRID leaves the header, the geometry is not parsed -------------------------------------
 # `split_ewkb` (one value) and `split_ewkb_array` (an Arrow array) are the inverse of `ewkb_from_wkb` / `ewkb_array`: the
 # output side of the native mode strips the header with them. A byte-exact round trip EWKB -> (srid, wkb) -> EWKB.
@@ -500,3 +484,39 @@ def test_split_ewkb_array_cuts_the_srid_in_a_compute_kernel_and_keeps_its_memory
     assert calls == [(5, 9)] and flagged.all() and set(srid.tolist()) == {4326}
     assert peak < batch  # numpy arrays of O(rows), not of O(bytes)
     assert shapely.equals_exact(shapely.from_wkb(wkb[17].as_py()), polys[17], 0)
+
+
+def test_geom_to_ewkb_keeps_the_srid_of_text_and_agrees_with_geom_to_wkb_elsewhere():
+    from databricks.labs.gbx._geom import geom_to_ewkb, geom_to_wkb
+
+    ewkt = "SRID=3857;POINT (1 2)"
+    assert shapely.get_srid(shapely.from_wkb(geom_to_ewkb(ewkt))) == 3857
+    assert (
+        shapely.get_srid(shapely.from_wkb(geom_to_wkb(ewkt))) == 0
+    )  # the older form drops it
+    plain = "POINT (1 2)"
+    assert geom_to_ewkb(plain) == geom_to_wkb(plain) == to_wkb(Point(1, 2))
+    raw = to_wkb(Point(3, 4))
+    assert geom_to_ewkb(raw) == raw and geom_to_ewkb(None) is None
+    with pytest.raises(ValueError):
+        geom_to_ewkb(
+            7
+        )  # a member that is no geometry at all raises, as geom_to_wkb does
+
+
+def test_the_array_twins_of_the_coverage_aggregates_keep_the_srid_of_ewkt_members():
+    from databricks.labs.gbx.pyvx import _coverage as cov
+    from databricks.labs.gbx.pyvx import functions as vx
+
+    a, b = shapely.box(0, 0, 2, 2), shapely.box(1, 1, 3, 3)
+    text = [f"SRID=3857;{g.wkt}" for g in (a, b)]
+    got = vx._array_coverage(
+        text, None, "coverage_invalid_edges_agg", "gbx_st_coverageinvalidedges_array"
+    )
+    want = cov.coverage_invalid_edges_agg(text, 0.0)
+    assert got is not None and want is not None
+    assert (
+        shapely.get_srid(shapely.from_wkb(got))
+        == 3857
+        == shapely.get_srid(shapely.from_wkb(want))
+    )

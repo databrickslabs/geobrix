@@ -103,7 +103,7 @@ def test_mixed_input_forms_in_one_batch():
         assert shapely.get_srid(g) == FORMS[name][1], name
 
 
-def test_a_native_struct_array_reads_the_same_in_every_batch_path():
+def test_a_native_struct_array_reads_each_row_with_its_own_srid():
     w2 = shapely.to_wkb(shapely.Point(1.0, 2.0))
     col = pa.array(
         [
@@ -123,15 +123,12 @@ def test_a_native_struct_array_reads_the_same_in_every_batch_path():
         (3857, w2),
     ]
     per_row = [_geom.parse_geom(r) for r in rows]
-    batch = _geom.parse_geom_array(col)
-    assert [None if g is None else shapely.get_srid(g) for g in batch] == [
+    assert [None if g is None else shapely.get_srid(g) for g in per_row] == [
         4326,
         None,
         0,
         3857,
     ]
-    for a, b in zip(per_row, batch):
-        assert (a is None and b is None) or a.equals_exact(b, 0)
 
 
 def test_the_arrow_path_reads_the_child_arrays_and_parses_nothing(monkeypatch):

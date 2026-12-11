@@ -625,36 +625,20 @@ def split_ewkb_array(arr):
     return srid, cut, flagged
 
 
-def native_struct_ewkb(arr):
-    """The EWKB of every row of a native struct array (see :func:`ewkb_array`): the ``wkb`` and ``srid`` child arrays."""
-    wkb, srid = _native_children(arr)
-    return ewkb_array(wkb, srid)
-
-
-def parse_geom_array(arr):
-    """The geometries of an Arrow array as a numpy object array of shapely geometries (None for a NULL row), the batch
-    form of :func:`parse_geom`.
-
-    A native struct array (``{srid, wkb}``) and a BINARY array are decoded with one ``shapely.from_wkb`` call over the
-    ``wkb`` child (or the array) and one ``shapely.set_srid`` call over the ``srid`` child: no Python loop over the
-    rows. Any other array (WKT text, a list) is read row by row through :func:`parse_geom`.
-    """
-    import numpy as np
-    import pyarrow as pa
-
-    if isinstance(arr, pa.ChunkedArray):
-        arr = arr.combine_chunks()
-    if is_native_struct_type(arr.type):
-        wkb, srid = _native_children(arr)
-        geoms = shapely.from_wkb(wkb.to_numpy(zero_copy_only=False))
-        codes = srid.fill_null(0).to_numpy(zero_copy_only=False).astype("int64")
-        return shapely.set_srid(geoms, codes) if codes.any() else geoms
-    if pa.types.is_binary(arr.type) or pa.types.is_large_binary(arr.type):
-        return shapely.from_wkb(arr.to_numpy(zero_copy_only=False))
-    out = np.empty(len(arr), dtype=object)
-    for i, v in enumerate(arr.to_pylist()):
-        out[i] = parse_geom(v)
-    return out
+def geom_to_ewkb(x: Any) -> Optional[bytes]:
+    """:func:`geom_to_wkb`, except that WKT / EWKT text and a shapely geometry keep their SRID (EWKB when it is above 0, plain WKB
+    otherwise): the form a function reads whole geometries from, such as the array twins of the coverage aggregates, which must
+    answer as the aggregate does for the same text."""
+    if x is None:
+        return None
+    if isinstance(x, (bytes, bytearray, memoryview)) or (
+        not isinstance(x, (str, BaseGeometry)) and native_value(x) is not None
+    ):
+        return geom_to_wkb(x)
+    geom = parse_geom(x)
+    if geom is None:
+        return None
+    return shapely.to_wkb(geom, include_srid=shapely.get_srid(geom) > 0)
 
 
 def geom_to_wkb(x: Any) -> Optional[bytes]:

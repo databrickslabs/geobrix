@@ -90,7 +90,7 @@ def _array_coverage(geoms, gap_width, kernel: str, fn: str):
     ``forms._gap_width``)."""
     from shapely.errors import ShapelyError
 
-    from databricks.labs.gbx._geom import geom_to_wkb
+    from databricks.labs.gbx._geom import geom_to_ewkb
     from databricks.labs.gbx.uc import forms
 
     from . import _coverage as _cov
@@ -99,7 +99,7 @@ def _array_coverage(geoms, gap_width, kernel: str, fn: str):
         return None
     gw = forms._gap_width(fn, gap_width)
     # a member that is no geometry at all raises (GeometryInputError is a ValueError, so parse it outside the ``try``)
-    members = [geom_to_wkb(g) for g in geoms if g is not None]
+    members = [geom_to_ewkb(g) for g in geoms if g is not None]
     try:
         return getattr(_cov, kernel)(members, gw)
     except (MemoryError, RecursionError, ImportError):

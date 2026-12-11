@@ -1,19 +1,12 @@
-"""The native-mode SQL kernels (L0) of `gbx_st_transformcrs`, `gbx_st_makevalid`, `gbx_h3_cell_bbox`, `gbx_st_crs` and
-`gbx_st_setcrs`, against the Python level (L3), on Databricks.
+"""The native-mode SQL kernels (L0) of `gbx_st_makevalid`, `gbx_h3_cell_bbox`, `gbx_st_crs` and `gbx_st_setcrs`, against the
+Python level (L3), on Databricks.
 
-The kernels call built-ins that OSS Spark lacks (`st_transform`, `st_makevalid`, `st_envelope`, `st_xmin`, `h3_*`), so what
+The kernels call built-ins that OSS Spark lacks (`st_makevalid`, `st_envelope`, `st_xmin`, `h3_*`), so what
 they return is judged here, on a runtime that has them: `gbx:test:python-dbr --path native_kernels/ ...`. Each test registers
 the function in a `geometry="native"` session at the level it forces (`L3`, then `L0`) and compares the two answers.
 
 Tolerances, and why:
 
-- Same-datum projections (EPSG:4326 to 3857 or a UTM zone, and back): 1 mm (1e-3 m). Both sides evaluate the same closed
-  formulas on the WGS84 ellipsoid (3857 on its sphere), so they agree to rounding; a larger gap is a different projection.
-- A transformation that changes datum (EPSG:4326 to 27700 or 4269): 5 m. PROJ picks the best operation it has data for (a
-  grid shift where the grid is installed, a Helmert transformation otherwise) and the product has its own: the answers of
-  two correct engines differ by metres (about 5 m between a Helmert and the OSTN15 grid for Great Britain). A gap above 5 m
-  is a wrong operation, not a different one.
-- Geographic outputs (degrees): 1e-8 degrees (about 1 mm), the same reasoning as the projections.
 - Cell bounds: 1e-9 degrees. Both read the same cell boundary vertices from H3, so only float formatting separates them.
 - Repaired geometry: topological equality (`st_equals`), and validity under the product's own `st_isvalid`. Vertex order and
   start vertex may differ between two correct repairs; the set of points may not.
@@ -23,15 +16,11 @@ Skipped where a built-in is missing on the runtime (`st_makevalid` was not on ev
 
 import pytest
 import shapely
-import shapely.affinity
 
 from databricks.labs.gbx import manager
 
 pytestmark = [pytest.mark.databricks, pytest.mark.spatial_sql]
 
-SAME_DATUM_M = 1e-3
-DATUM_SHIFT_M = 5.0
-DEGREES = 1e-8
 CELL_BOUNDS = 1e-9
 
 
@@ -80,91 +69,10 @@ def spark(spark_with_geobrix):
     manager.register(s, only=[], geometry="wkb")
 
 
-# ------------------------------------------------------------------------------------------------ transformcrs
-
 LAND = shapely.Polygon([(11.0, 42.0), (11.4, 42.0), (11.4, 42.4), (11.0, 42.4), (11.0, 42.0)])
-UK = shapely.Polygon([(-1.6, 52.0), (-1.4, 52.0), (-1.4, 52.2), (-1.6, 52.2), (-1.6, 52.0)])
-UTM33 = shapely.Polygon([(14.0, 50.0), (14.4, 50.0), (14.4, 50.4), (14.0, 50.4), (14.0, 50.0)])
-CASES = [
-    ("polygon to web mercator", LAND, 4326, "'EPSG:3857'", SAME_DATUM_M),
-    ("point to web mercator", shapely.Point(11.0, 42.0), 4326, "3857", SAME_DATUM_M),
-    ("line to web mercator", shapely.LineString([(11, 42), (12, 43), (13, 42)]), 4326, "3857", SAME_DATUM_M),
-    ("polygon to its UTM zone", UTM33, 4326, "'EPSG:32633'", SAME_DATUM_M),
-    ("polygon to the UTM zone of another", LAND, 4326, "'EPSG:32632'", SAME_DATUM_M),
-    ("multipolygon", shapely.MultiPolygon([LAND, shapely.affinity.translate(LAND, 1, 0)]), 4326, "3857", SAME_DATUM_M),
-    ("polygon to British National Grid", UK, 4326, "'EPSG:27700'", DATUM_SHIFT_M),
-    ("polygon to NAD83", shapely.Polygon([(-100.0, 40.0), (-99.6, 40.0), (-99.6, 40.4), (-100.0, 40.4), (-100.0, 40.0)]), 4326, "'EPSG:4269'", DATUM_SHIFT_M),
-]
 
-
-@pytest.mark.parametrize("what,geom,srid,target,tolerance", CASES, ids=[c[0] for c in CASES])
-def test_transformcrs_kernel_moves_coordinates_within_tolerance_of_proj(spark, what, geom, srid, target, tolerance):
-    _need(spark, "st_transform", "st_srid", "st_asbinary")
-    kernel, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({_geom(geom, srid)}, {target})")
-    assert "<error>" not in (kernel, py), (kernel, py)
-    assert kernel[0] == py[0], "the result carries the target's SRID in both"
-    assert shapely.get_num_coordinates(kernel[1]) == shapely.get_num_coordinates(py[1])
-    got, want = shapely.get_coordinates(kernel[1]), shapely.get_coordinates(py[1])
-    assert abs(got - want).max() <= tolerance, (what, abs(got - want).max())
-
-
-def test_transformcrs_kernel_reprojects_back_to_geographic_within_tolerance(spark):
-    _need(spark, "st_transform")
-    g = _geom(LAND, 4326)
-    _force(spark, "gbx_st_transformcrs", "L3")
-    merc = _one(spark, f"SELECT gbx_st_transformcrs({g}, 3857)")
-    wkb = shapely.to_wkb(merc[1]).hex()
-    sql = f"SELECT gbx_st_transformcrs(st_setsrid(st_geomfromwkb(X'{wkb}'), 3857), 4326)"
-    kernel, py = _both(spark, "gbx_st_transformcrs", sql)
-    assert "<error>" not in (kernel, py) and None not in (kernel, py), (kernel, py)
-    assert abs(shapely.get_coordinates(kernel[1]) - shapely.get_coordinates(py[1])).max() <= DEGREES
-
-
-def test_transformcrs_kernel_routes_z_to_python_and_so_agrees_exactly(spark):
-    """A geometry with a Z is the Python level's (its partial-Z refusal lives there): the answers are the same bytes."""
-    _need(spark, "st_transform")
-    z = shapely.Point(11.0, 42.0, 120.0)
-    kernel, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({_geom(z)}, 3857)")
-    assert kernel != "<error>" and kernel[0] == py[0] and shapely.equals_exact(kernel[1], py[1], 0.0)
-
-
-@pytest.mark.parametrize("source", [2181, 54008, 102100, 37001])
-def test_transformcrs_of_a_source_with_an_esri_only_srid_is_what_python_gives(spark, source):
-    """The Python level reads an embedded SRID as EPSG when EPSG has the code and as ESRI otherwise. The kernel hands such a
-    source (an ESRI-only code, or any SRID above the EPSG range) to Python, so the answers are the same; a built-in that read
-    the same integers as the same CRS would let this routing be relaxed (the stand-in test of the routing is
-    `test/spatial_types/test_native_l0.py`)."""
-    _need(spark, "st_transform")
-    try:
-        spark.sql(f"SELECT st_srid({_geom(shapely.Point(1, 2), source)})").collect()
-    except Exception:  # noqa: BLE001 - a code the runtime's native type does not know cannot be a source
-        pytest.skip(f"the native type does not know SRID {source}")
-    sql = f"SELECT gbx_st_transformcrs({_geom(shapely.Point(1000.0, 2000.0), source)}, 'EPSG:3857')"
-    kernel, py = _both(spark, "gbx_st_transformcrs", sql)
-    assert kernel == py or (
-        "<error>" not in (kernel, py) and kernel[0] == py[0] and shapely.equals_exact(kernel[1], py[1], 1e-6)
-    ), (source, kernel, py)
-
-
-def test_transformcrs_kernel_leaves_a_geometry_with_no_srid_to_python(spark):
-    _need(spark, "st_transform")
-    kernel, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({_geom(LAND, 0)}, 3857)")
-    assert kernel == py  # NULL: no source CRS
-
-
-def test_transformcrs_outside_the_target_area_of_use_is_what_python_gives(spark):
-    """The Python level answers NULL for a point outside the target CRS's area of use (EPSG:27700 is Great Britain) and for a
-    reprojection PROJ cannot do. If the built-in gives coordinates or an error here, the kernel needs a domain guard before
-    it can be a default (the A/B measurement reads this test)."""
-    _need(spark, "st_transform")
-    for pt, target in (
-        (shapely.Point(150.0, -80.0), "'EPSG:27700'"),
-        (shapely.Point(200.0, 42.0), "'EPSG:32633'"),
-        (shapely.Point(11.0, 100.0), "3857"),
-    ):
-        kernel, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({_geom(pt)}, {target})")
-        assert kernel == py, (pt.wkt, target, kernel, py)
-
+# gbx_st_transformcrs has no kernel: the built-in st_transform does not apply the target CRS's area of use, so a kernel gave
+# coordinates where the Python level gives NULL. Its JVM form and its default level are judged in native_jvm/ and native_runtime/.
 
 # --------------------------------------------------------------------------------------------------- makevalid
 

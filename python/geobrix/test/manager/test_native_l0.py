@@ -1,4 +1,4 @@
-"""The native-mode SQL kernels (L0) of five functions: the manifest keys that mark them, the level selection, the text of
+"""The native-mode SQL kernels (L0) of four functions: the manifest keys that mark them, the level selection, the text of
 each kernel, and that none is a default.
 
 Runs on the host venv (no GEOMETRY type needed): what the kernels do on a session is `test/spatial_types/test_native_l0.py`
@@ -21,13 +21,12 @@ MAN = manifest.load()
 NAMES = (
     "gbx_st_crs",
     "gbx_st_setcrs",
-    "gbx_st_transformcrs",
     "gbx_st_makevalid",
     "gbx_h3_cell_bbox",
 )
 # the kernels that need a native GEOMETRY (the built-ins take one): native mode only. `gbx_h3_cell_bbox` takes a cell id and
 # returns a struct of doubles, so its kernel serves both modes
-NATIVE_ONLY = NAMES[:4]
+NATIVE_ONLY = NAMES[:3]
 BOTH_MODES = ("gbx_h3_cell_bbox",)
 # the kernels that route the arguments they do not serve to the row's Python level (every one now)
 ROUTING = NAMES
@@ -263,7 +262,6 @@ def test_the_built_ins_each_kernel_calls():
     calls = {
         "gbx_st_crs": {"st_srid"},
         "gbx_st_setcrs": {"st_setsrid", "st_asbinary"},
-        "gbx_st_transformcrs": {"st_transform", "st_srid", "st_asbinary"},
         "gbx_st_makevalid": {"st_makevalid"},
         "gbx_h3_cell_bbox": {
             "h3_centeraswkb",
@@ -283,19 +281,25 @@ def test_the_built_ins_each_kernel_calls():
         assert not {g for g in got if g.startswith("gbx_")}
 
 
-def test_transformcrs_sends_a_geometry_with_z_or_m_a_source_crs_or_no_srid_to_python():
-    """The partial-Z and no-SRID refusals, and the dropping of M, live in the Python level: each of these must reach it (the
-    kernel's served condition lists them: a source CRS, no SRID, a WKB that is not plain X and Y), and the condition is the
-    same in the WHEN and the NULLing IF."""
-    text = _kernel("gbx_st_transformcrs")
-    for cond in (
-        "source_crs IS NULL AND ",
-        "st_asbinary(geom)",  # the dimension class of the WKB, read once to say: X and Y only
-        "st_srid(geom)",  # the source SRID, held to the EPSG range the target is held to
-    ):
-        assert text.count(cond) >= 2, cond
-    # the source is in the served test: an ESRI-only or out-of-range source SRID is the Python level's
-    assert text.count("CAST((st_srid(geom)) AS STRING) RLIKE") == 2
+def test_transformcrs_has_no_sql_kernel_because_the_built_in_ignores_the_area_of_use():
+    """The built-in `st_transform` does not apply the target CRS's area of use: a Databricks run showed it returning
+    coordinates for POINT (150 -80) to EPSG:27700, where the Python level answers NULL. A level that answers differently is
+    wrong, so the function has no L0 (and a table of target boxes would drift). Its JVM form keeps its own served test.
+    """
+    fn = MAN.functions["gbx_st_transformcrs"]
+    assert "L0" not in fn.levels
+    assert levels.l0_modes(fn) == ()
+    chosen = levels.select(fn, _caps(), prefer="L0", geometry="native")
+    assert chosen.level != "L0"
+    # the JVM form's served test carries the helpers it calls
+    jvm = fn.levels["L1"]
+    assert {h["name"] for h in jvm["native_helpers"]} == {
+        "gbx__srid_is_epsg",
+        "gbx__crs_epsg",
+        "gbx__wkb_class",
+    }
+    for cond in ("gbx__crs_epsg(target_crs)", "gbx__wkb_class(st_asbinary(geom)) = 0"):
+        assert cond in jvm["native_serves"]
 
 
 def test_the_epsg_range_pattern_has_every_epsg_code_of_the_range_and_no_esri_only_code():
@@ -329,13 +333,13 @@ def test_the_epsg_range_pattern_has_every_epsg_code_of_the_range_and_no_esri_onl
 
 
 def test_the_helpers_two_functions_share_are_spelled_the_same():
-    """A helper that two rows carry is one definition (the manifest gate says so; this pins the three that are shared)."""
+    """A helper that two rows carry is one definition (the manifest gate says so; this pins the two that are shared)."""
     seen = {}
     for name in NAMES:
         for h in MAN.functions[name].levels["L0"].get("sql_helpers", ()):
             seen.setdefault(h["name"], []).append((name, h["sql"]))
     shared = {k: v for k, v in seen.items() if len(v) > 1}
-    assert set(shared) == {"gbx__srid_is_epsg", "gbx__crs_epsg", "gbx__wkb_class"}
+    assert set(shared) == {"gbx__srid_is_epsg", "gbx__wkb_class"}
     # the cell box spells its four reads of the geometry out: a helper read four times would bind it in a lambda, which
     # Photon and the optimizer's constant folding both pass over, and common subexpression elimination serves the copies
     assert "sql_helpers" not in MAN.functions["gbx_h3_cell_bbox"].levels["L0"]

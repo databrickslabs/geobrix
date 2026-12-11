@@ -290,7 +290,6 @@ def partition_cases(fn, cases, arguments, keep_forms: bool = True):
 # Python level in wkb mode). Each one that calls a built-in OSS Spark 4.2 lacks is judged on a workspace (`docs/tests-dbr/`);
 # a stale entry (a name that has none of these calls any more) fails ``test_native_kernels.py``.
 NATIVE_KERNEL_WORKSPACE_ONLY: Dict[str, str] = {
-    "gbx_st_transformcrs": "its kernel calls st_transform and st_hasz, which OSS Spark 4.2 lacks",
     "gbx_st_makevalid": "its kernel calls st_makevalid, which OSS Spark 4.2 lacks",
 }
 # The built-ins OSS Spark 4.2 has among the ones a kernel calls (the rest are judged on a workspace).

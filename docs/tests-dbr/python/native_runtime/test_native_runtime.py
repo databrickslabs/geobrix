@@ -144,25 +144,15 @@ def test_a_native_column_of_any_srid_goes_through_a_function_per_row(native, sri
     assert out["s"] == out["s0"] == srid
 
 
-def test_transformcrs_from_and_to_27700_agree_between_the_kernel_and_the_python_level(native):
-    """A 27700 input moves to 4326 and back at the default level and at the Python level with the same SRID and values."""
-    from databricks.labs.gbx import manager
-
-    g = BOX
-    sql = f"SELECT st_srid(r) AS s, st_asbinary(r) AS b FROM (SELECT gbx_st_transformcrs({_geom_sql(g, 27700)}, 'EPSG:4326') AS r)"
-    got = {}
-    for level in ("L0", "L3"):
-        manager.register_family(native, ("gbx_st_",), only=["gbx_st_transformcrs"], level=level, geometry="native")
-        row = _one(native, sql)
-        got[level] = (row["s"], shapely.from_wkb(bytes(row["b"])))
-    assert got["L0"][0] == got["L3"][0] == 4326
-    assert shapely.equals_exact(got["L0"][1], got["L3"][1], 1e-8)
-    back = _one(
-        native,
-        f"SELECT st_srid(r) AS s FROM (SELECT gbx_st_transformcrs(gbx_st_transformcrs({_geom_sql(g, 27700)}, 'EPSG:4326'), 'EPSG:27700') AS r)",
+def test_transformcrs_from_and_to_27700_at_the_default_level(native):
+    """A 27700 input moves to 4326 and back at the default level, with the target's SRID each time and the coordinates it began with."""
+    sql = (
+        f"SELECT st_srid(a) AS s1, st_srid(b) AS s2, st_asbinary(b) AS wkb FROM (SELECT a, gbx_st_transformcrs(a, 'EPSG:27700') AS b FROM "
+        f"(SELECT gbx_st_transformcrs({_geom_sql(BOX, 27700)}, 'EPSG:4326') AS a))"
     )
-    assert back["s"] == 27700
-    manager.register(native, only=["gbx_st_transformcrs"], geometry="native")
+    row = _one(native, sql)
+    assert (row["s1"], row["s2"]) == (4326, 27700)
+    assert shapely.equals_exact(shapely.from_wkb(bytes(row["wkb"])), BOX, 1e-3)
 
 
 @pytest.mark.parametrize("srid", [27700, 102100, 54009])
@@ -178,28 +168,31 @@ def test_a_crs_text_of_an_epsg_or_esri_srid_names_it(native, srid):
 # ----------------------------------------------------------------------------- the whole oracle of areas of use and Z
 
 
-def test_area_of_use_null_behaviour_is_recorded_and_the_kernel_equals_the_python_level(native, rec):
-    from databricks.labs.gbx import manager
+OUTSIDE = [("POINT (150 -80)", "'EPSG:27700'"), ("POINT (200 42)", "'EPSG:32633'"), ("POINT (11 100)", "3857")]
 
-    outside = [("POINT (150 -80)", "'EPSG:27700'"), ("POINT (200 42)", "'EPSG:32633'"), ("POINT (11 100)", "3857")]
+
+def test_transformcrs_is_null_outside_the_target_area_of_use_where_the_built_in_is_not(native, rec):
+    """The Python level (the default) answers NULL for a point outside the target's area of use. The built-in ``st_transform`` does
+    not apply it, which is why the function has no SQL kernel. Inside the area, and for a CRS whose area crosses the antimeridian
+    (NAD83), the default level returns coordinates."""
     seen = {}
-    for wkt, target in outside:
-        for level in ("L0", "L3"):
-            manager.register_family(native, ("gbx_st_",), only=["gbx_st_transformcrs"], level=level, geometry="native")
-            try:
-                r = _one(native, f"SELECT st_astext(gbx_st_transformcrs(st_geomfromtext('{wkt}', 4326), {target})) AS t")["t"]
-            except Exception as e:  # noqa: BLE001
-                r = f"<{type(e).__name__}>"
-            seen[f"{wkt} -> {target} {level}"] = r
+    for wkt, target in OUTSIDE:
+        got = _one(native, f"SELECT st_astext(gbx_st_transformcrs(st_geomfromtext('{wkt}', 4326), {target})) AS t")["t"]
+        assert got is None, (wkt, target, got)
         try:
-            seen[f"{wkt} -> {target} built-in st_transform"] = _one(
-                native, f"SELECT st_astext(st_transform(st_geomfromtext('{wkt}', 4326), {target.strip(chr(39)).replace('EPSG:', '')})) AS t"
-            )["t"]
+            code = target.strip("'").replace("EPSG:", "")
+            seen[f"{wkt} -> {target} built-in"] = _one(native, f"SELECT st_astext(st_transform(st_geomfromtext('{wkt}', 4326), {code})) AS t")["t"]
         except Exception as e:  # noqa: BLE001
-            seen[f"{wkt} -> {target} built-in st_transform"] = f"<{type(e).__name__}: {str(e)[:100]}>"
-        assert seen[f"{wkt} -> {target} L0"] == seen[f"{wkt} -> {target} L3"], seen
-    manager.register(native, only=["gbx_st_transformcrs"], geometry="native")
-    rec("area_of_use_null", {"results": seen})
+            seen[f"{wkt} -> {target} built-in"] = f"<{type(e).__name__}>"
+    for g, target in (
+        (shapely.box(-100.0, 40.0, -99.6, 40.4), "'EPSG:4269'"),
+        (shapely.box(-150.0, 61.0, -149.6, 61.4), "'EPSG:4269'"),
+        (shapely.box(14.0, 50.0, 14.4, 50.4), "'EPSG:32633'"),
+        (shapely.box(-1.6, 52.0, -1.4, 52.2), "'EPSG:27700'"),
+    ):
+        got = _one(native, f"SELECT st_astext(gbx_st_transformcrs({_geom_sql(g, 4326)}, {target})) AS t")["t"]
+        assert got is not None, (g.wkt, target)
+    rec("area_of_use_null", {"outside_the_area": seen})
 
 
 def test_whether_a_native_geometry_accepts_nan_z_is_recorded(native, rec):
@@ -305,6 +298,32 @@ def test_a_chip_struct_holds_a_geometry_any_field_and_an_array_of_them_goes_in(n
         "SELECT chip.cellid AS c, st_srid(gbx_bng_cellunion_array(collect_list(chip))) AS s FROM chips8a GROUP BY chip.cellid"
     ).collect()
     assert arr and {r["s"] for r in arr} == {27700}
+
+
+def test_the_runtime_refuses_to_order_chips_that_hold_a_geometry_and_sorting_by_cell_id_works(native, rec):
+    """Limits note of the docs: ``array_sort(chips)``, ``sort_array(chips)`` and ``ORDER BY chip`` order a struct by all its fields,
+    and the runtime refuses an order on a GEOMETRY (INVALID_ORDERING_TYPE). Sort by ``cellid`` with a comparator instead."""
+    _chips(native).createOrReplaceTempView("chips8a")
+    seen = {}
+    for label, sql in (
+        ("array_sort(arr)", "SELECT array_sort(collect_list(chip)) FROM chips8a"),
+        ("sort_array(arr)", "SELECT sort_array(collect_list(chip)) FROM chips8a"),
+        ("ORDER BY struct", "SELECT chip FROM chips8a ORDER BY chip"),
+    ):
+        try:
+            native.sql(sql).collect()
+            seen[label] = "accepted"
+        except Exception as e:  # noqa: BLE001
+            seen[label] = "INVALID_ORDERING_TYPE" if "INVALID_ORDERING_TYPE" in str(e) else f"<{type(e).__name__}>"
+    rec("order_chips_with_geometry", seen)
+    assert set(seen.values()) == {"INVALID_ORDERING_TYPE"}, seen
+    rows = native.sql(
+        "SELECT array_sort(collect_list(chip), (a, b) -> IF(a.cellid < b.cellid, -1, IF(a.cellid > b.cellid, 1, 0))) AS s FROM chips8a"
+    ).collect()[0]["s"]
+    ids = [r["cellid"] for r in rows]
+    assert ids == sorted(ids) and len(ids) > 1
+    by_id = [r["chip"].cellid for r in native.sql("SELECT chip FROM chips8a ORDER BY chip.cellid").collect()]
+    assert by_id == sorted(by_id)
 
 
 def test_the_grouped_aggregate_runs_over_native_chips(native):
@@ -683,29 +702,3 @@ def test_probe_a_pentagon_cell_bbox_at_the_python_level(native, rec):
         out["h3_isvalid"] = f"<{type(e).__name__}>"
     manager.register(native, only=["gbx_h3_cell_bbox"], geometry="native")
     rec("pentagon_bbox", out)
-
-
-def test_probe_transformcrs_to_nad83_and_utm_at_both_levels(native, rec):
-    """The values at the Python level and the kernel for a polygon in North America to NAD83 and for one in zone 33 to UTM 33."""
-    from databricks.labs.gbx import manager
-
-    cases = {
-        "na_to_nad83": (shapely.box(-100.0, 40.0, -99.6, 40.4), 4326, "'EPSG:4269'"),
-        "zone33_to_utm33": (shapely.box(14.0, 50.0, 14.4, 50.4), 4326, "'EPSG:32633'"),
-        "it_to_nad83": (shapely.box(11.0, 42.0, 11.4, 42.4), 4326, "'EPSG:4269'"),
-    }
-    out = {}
-    for label, (g, srid, target) in cases.items():
-        for level in ("L3", "L0"):
-            manager.register_family(native, ("gbx_st_",), only=["gbx_st_transformcrs"], level=level, geometry="native")
-            try:
-                r = _one(native, f"SELECT st_astext(gbx_st_transformcrs({_geom_sql(g, srid)}, {target})) AS t")["t"]
-            except Exception as e:  # noqa: BLE001
-                r = f"<{type(e).__name__}: {str(e).splitlines()[0][:160]}>"
-            out[f"{label} {level}"] = None if r is None else r[:120]
-    try:
-        out["builtin na_to_nad83"] = _one(native, f"SELECT st_astext(st_transform({_geom_sql(cases['na_to_nad83'][0], 4326)}, 4269)) AS t")["t"][:120]
-    except Exception as e:  # noqa: BLE001
-        out["builtin na_to_nad83"] = f"<{type(e).__name__}>"
-    manager.register(native, only=["gbx_st_transformcrs"], geometry="native")
-    rec("transformcrs_nad83_utm", out)

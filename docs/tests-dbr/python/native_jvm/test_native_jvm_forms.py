@@ -276,6 +276,19 @@ def test_transformcrs_moves_coordinates_within_tolerance_and_carries_the_target_
     assert abs(shapely.get_coordinates(jvm[1]) - shapely.get_coordinates(py[1])).max() <= tolerance
 
 
+@pytest.mark.parametrize(
+    "point,target",
+    [("POINT (150 -80)", "'EPSG:27700'"), ("POINT (200 42)", "'EPSG:32633'"), ("POINT (11 100)", "3857")],
+)
+def test_transformcrs_outside_the_target_area_of_use_is_null_in_the_jvm_form_as_at_the_python_level(spark, point, target):
+    """The Python level answers NULL for a point outside the target's area of use. The JVM form must answer the same: a level that
+    answers differently is wrong."""
+    sql = f"SELECT gbx_st_transformcrs(st_geomfromtext('{point}', 4326), {target})"
+    jvm, py = _both(spark, "gbx_st_transformcrs", sql)
+    assert py is None, py
+    assert jvm is None, jvm
+
+
 def test_transformcrs_with_a_source_crs_takes_the_three_argument_form(spark):
     """A geometry with no SRID needs `source_crs`; with it the JVM function's three-argument form runs, without it NULL."""
     g = _geom(WGS, 0)

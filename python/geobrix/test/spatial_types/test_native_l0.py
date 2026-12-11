@@ -1,9 +1,9 @@
-"""The native-mode SQL kernels (L0) of `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and
+"""The native-mode SQL kernels (L0) of `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and
 `gbx_h3_cell_bbox`, run on a real PySpark 4.2 session.
 
 OSS Spark 4.2 has `st_srid`, `st_setsrid`, `st_asbinary`, `st_geomfromwkb` and `st_geogfromwkb` of the built-ins a kernel calls:
 `gbx_st_crs` and `gbx_st_setcrs` run for real, and their answers equal the Python level's (the oracle rows do the same in
-`test_family_cross_tier.py`, L0 native leg). The other three call `st_transform`, `st_makevalid`, `st_envelope`, `st_xmin` and
+`test_family_cross_tier.py`, L0 native leg). The other two call `st_makevalid`, `st_envelope`, `st_xmin` and
 the `h3_*` functions, which 4.2 lacks. Their ROUTING is tested here with stand-ins for those built-ins (a marker value, so a
 row the built-in served differs from the Python level's answer); whether the built-in returns what the Python level does is
 `docs/tests-dbr/python/native_kernels/test_native_sql_kernels.py` (a workspace).
@@ -200,14 +200,13 @@ def test_setcrs_keeps_z_and_drops_m_as_the_python_level_does(native_spark):
 
 # ------------------------------------------------------------------------- routing, with stand-ins for the built-ins 4.2 lacks
 #
-# The built-ins `st_transform`, `st_makevalid`, `st_envelope`, `st_xmin`..`st_ymax`, `h3_centeraswkb` and `h3_boundaryaswkb`
+# The built-ins `st_makevalid`, `st_envelope`, `st_xmin`..`st_ymax`, `h3_centeraswkb` and `h3_boundaryaswkb`
 # are not in OSS Spark 4.2. A stand-in is a temporary SQL function of the same name that returns a MARKER, so a row the kernel
 # serves with the built-in differs from the Python level's answer, and a row it routes to Python equals it. What the product's
 # own function returns is judged on a workspace (`docs/tests-dbr/python/native_kernels/test_native_sql_kernels.py`); this tests which rows reach it.
 
 _SQUARE = shapely.to_wkb(shapely.box(0, 0, 2, 2), flavor="iso")
 STAND_INS = {
-    "st_transform": "(g GEOMETRY(ANY), srid INT) RETURNS GEOMETRY(ANY) RETURN st_setsrid(g, srid)",
     "st_makevalid": "(g GEOMETRY(ANY)) RETURNS GEOMETRY(ANY) RETURN st_setsrid(g, 3857)",
     "st_envelope": "(g GEOMETRY(ANY)) RETURNS GEOMETRY(ANY) RETURN st_setsrid(g, 4269)",
     "st_xmin": "(g GEOMETRY(ANY)) RETURNS DOUBLE RETURN CAST(st_srid(g) AS DOUBLE)",
@@ -234,89 +233,6 @@ def _xy(value):
     srid, wkb = value
     pt = shapely.from_wkb(wkb)
     return srid, pt.x, pt.y
-
-
-IN_UTM33 = shapely.Point(
-    15.0, 50.0
-)  # inside the area of use of EPSG:32633, which the Python level checks
-IN_BNG = shapely.Point(-1.5, 52.0)  # inside the area of use of EPSG:27700
-
-
-@pytest.mark.parametrize(
-    "pt,target",
-    [
-        (POINT, "'EPSG:3857'"),
-        (POINT, "3857"),
-        (IN_UTM33, "'32633'"),
-        (IN_BNG, "'epsg:27700'"),
-    ],
-)
-def test_transformcrs_kernel_serves_an_epsg_target_of_a_geometry_with_an_srid_in_the_built_in(
-    stand_ins, pt, target
-):
-    sql = f"SELECT gbx_st_transformcrs({_native(pt)}, {target}, NULL)"
-    kernel, py = _both(stand_ins, "gbx_st_transformcrs", sql)
-    # the stand-in stamps the SRID and leaves the coordinates; the Python level reprojects them
-    assert kernel not in (None, ERR) and py not in (None, ERR), (kernel, py)
-    assert _xy(kernel)[1:] == (
-        pt.x,
-        pt.y,
-    )  # the stand-in leaves the coordinates, as it is the built-in that served
-    assert _xy(kernel)[1:] != _xy(py)[1:]
-    assert _xy(kernel)[0] == _xy(py)[0]
-
-
-@pytest.mark.parametrize(
-    "what,geom,target,source",
-    [
-        ("an ESRI target", _native(POINT), "'ESRI:54008'", "NULL"),
-        ("an ESRI target as a number", _native(POINT), "'54008'", "NULL"),
-        ("an EPSG label of an ESRI code", _native(POINT), "'EPSG:54008'", "NULL"),
-        (
-            "a WKT target",
-            _native(POINT),
-            "'" + gcrs.resolve_crs(3857).to_wkt().replace("'", "''") + "'",
-            "NULL",
-        ),
-        ("a PROJ string", _native(POINT), "'+proj=utm +zone=33 +datum=WGS84'", "NULL"),
-        ("a source CRS", _native(POINT), "'EPSG:3857'", "'EPSG:4326'"),
-        ("no SRID (the answer is NULL)", _native(POINT, 0), "'EPSG:3857'", "NULL"),
-        (
-            "no SRID and a source CRS",
-            _native(POINT, 0),
-            "'EPSG:3857'",
-            "'EPSG:4326'",
-        ),
-        ("a Z coordinate", _native(POINT_Z), "'EPSG:3857'", "NULL"),
-        ("an M coordinate (dropped by Python)", POINT_M, "'EPSG:3857'", "NULL"),
-        ("a NULL geometry", "CAST(NULL AS GEOMETRY(ANY))", "'EPSG:3857'", "NULL"),
-        ("a NULL target", _native(POINT), "NULL", "NULL"),
-        (
-            "a source SRID that is ESRI-only (54008)",
-            _native(POINT, 54008),
-            "'EPSG:3857'",
-            "NULL",
-        ),
-        (
-            "a source SRID that is ESRI-only inside the range (2181)",
-            _native(POINT, 2181),
-            "'EPSG:3857'",
-            "NULL",
-        ),
-        (
-            "a source SRID above the range (102100)",
-            _native(POINT, 102100),
-            "'EPSG:3857'",
-            "NULL",
-        ),
-    ],
-)
-def test_transformcrs_kernel_routes_what_it_does_not_serve_to_the_python_level(
-    stand_ins, what, geom, target, source
-):
-    sql = f"SELECT gbx_st_transformcrs({geom}, {target}, {source})"
-    kernel, py = _both(stand_ins, "gbx_st_transformcrs", sql)
-    assert kernel == py, (what, kernel, py)
 
 
 @pytest.mark.parametrize("level", ["", ", NULL", ", 'linework'", ", 'LINEWORK'"])
@@ -429,7 +345,6 @@ def test_a_native_session_registers_no_kernel_unless_one_is_forced(native_spark)
     names = [
         "gbx_st_crs",
         "gbx_st_setcrs",
-        "gbx_st_transformcrs",
         "gbx_st_makevalid",
         "gbx_h3_cell_bbox",
     ]

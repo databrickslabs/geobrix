@@ -1,4 +1,4 @@
-"""The NK set (`bench/levels_native.py`): the A/B of the five native-mode SQL kernels and of the fifteen JVM forms, and what the
+"""The NK set (`bench/levels_native.py`): the A/B of the four native-mode SQL kernels and of the fifteen JVM forms, and what the
 levels harness does for it."""
 
 from databricks.labs.gbx import manifest
@@ -10,11 +10,10 @@ from databricks.labs.gbx.manager import levels as mlevels
 KERNEL_FNS = {
     "gbx_st_crs",
     "gbx_st_setcrs",
-    "gbx_st_transformcrs",
     "gbx_st_makevalid",
     "gbx_h3_cell_bbox",
 }
-# the scalars with a native JVM form (`manager.jvm.install_l1` in native mode); `gbx_st_transformcrs` is also a kernel
+# the scalars with a native JVM form (`manager.jvm.install_l1` in native mode); `gbx_st_transformcrs` has no kernel (it is in `JVM_FNS` only)
 JVM_FNS = {
     "gbx_bng_pointascell",
     "gbx_bng_geomkring",
@@ -32,7 +31,9 @@ JVM_FNS = {
     "gbx_bng_cellunion",
     "gbx_bng_cellintersection",
 }
-FNS = KERNEL_FNS | JVM_FNS
+FNS = (
+    KERNEL_FNS | JVM_FNS
+)  # transformcrs: a JVM form, no kernel (the built-in ignores the area of use)
 
 
 def test_every_function_has_one_l3_form_per_shape_and_one_form_of_each_other_level_it_has():

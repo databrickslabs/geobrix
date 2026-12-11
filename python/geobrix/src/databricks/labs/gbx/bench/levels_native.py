@@ -1,11 +1,13 @@
 """The `NK` set: the native-mode levels of the geometry functions against their Python level (L3), in a `geometry="native"` session.
 
-Two kinds of pair. The SQL kernel (L0) of five functions, and the JVM form (L1) of fifteen scalars: the JVM function behind a SQL
+Two kinds of pair. The SQL kernel (L0) of four functions, and the JVM form (L1) of fifteen scalars: the JVM function behind a SQL
 function that takes a native GEOMETRY (`manager.jvm.install_l1` in native mode: `st_asewkb` in, `st_geomfromewkb` out). The JVM
 form is forced here and is never a default; the table functions have none (a SQL function cannot wrap one) and are not in the set.
 
-`gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` each have a SQL kernel that
-calls the product's built-in spatial functions (the manifest's L0 key; `modes: ["native"]` on the four that take a geometry, the cell box serves both modes). None is a default level: the
+`gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` each have a SQL kernel that
+calls the product's built-in spatial functions (the manifest's L0 key; `modes: ["native"]` on the three that take a geometry, the cell box serves both modes).
+`gbx_st_transformcrs` has none: the built-in `st_transform` does not apply the target CRS's area of use, so a kernel answered where the Python level gives NULL.
+Its pair is the Python level against the JVM form. None is a default level: the
 manager's order names L3 for each until this set's medians say a kernel is at least as fast (`manager/levels.PREFERENCE`).
 
 Each function has two forms of the same SQL over the same input, differing only in the level the session forces: variant
@@ -87,7 +89,7 @@ def _wgs84_polys(spark, n, corpus, schema):
 
 # The JVM form (L1) pairs: (function, shape, input, the call, a label for the form when the function has more than one). The input
 # of each is a table `levels_jvm` builds (a WKT column the call turns into a native GEOMETRY in its own SQL, so both levels pay for it
-# alike). `gbx_st_transformcrs` is in `SPECS` above: its kernel pair gains an `l1` form there. The WKT of the BNG and custom-grid
+# alike). `gbx_st_transformcrs` is in `SPECS` above: it has no kernel, and its pair is `l3` against `l1`. The WKT of the BNG and custom-grid
 # inputs is in EPSG:27700.
 _G27700 = "CAST(st_geomfromwkt(wkt, 27700) AS GEOMETRY(ANY))"
 _GRID = "jv_custom_grid"
@@ -126,8 +128,10 @@ JVM_SPECS = (
     ("gbx_bng_cellunion", _CHIPFP, "jv_bng_chips", f"gbx_bng_cellunion({_CHIP_L}, {_CHIP_R})", ""),
     ("gbx_bng_cellintersection", _CHIPFP, "jv_bng_chips", f"gbx_bng_cellintersection({_CHIP_L}, {_CHIP_R})", ""),
 )  # fmt: skip
-# the kernel pairs that also have a JVM form
+# the pairs of `SPECS` that also have a JVM form
 JVM_ALSO = ("gbx_st_transformcrs",)
+# the pairs of `SPECS` with no SQL kernel
+NO_KERNEL = ("gbx_st_transformcrs",)
 _ALL_COMPUTES = ("dedicated", "standard", "serverless")
 # the JVM needs the JAR on a session that has a JVM bridge: dedicated compute only
 _L1_COMPUTES = ("dedicated",)
@@ -144,7 +148,10 @@ def forms() -> List[Form]:
     for fn, shape, inp, call, label in SPECS:
         sql = shape.format(call=call)
         out.append(_form(fn, "L3", "l3", label, inp, sql, _ALL_COMPUTES))
-        out.append(_form(fn, "L0", "l0", label, inp, sql, ("dedicated", "standard")))
+        if fn not in NO_KERNEL:
+            out.append(
+                _form(fn, "L0", "l0", label, inp, sql, ("dedicated", "standard"))
+            )
         if fn in JVM_ALSO:
             out.append(_form(fn, "L1", "l1", label, inp, sql, _L1_COMPUTES))
     for fn, shape, inp, call, label in JVM_SPECS:

@@ -245,7 +245,8 @@ def test_transformcrs_takes_the_two_argument_form_when_source_crs_is_null():
 def test_transformcrs_serves_only_the_targets_and_dimensions_the_sql_kernel_serves_and_sends_the_rest_to_python():
     """A target with no integer SRID (WKT, a +proj string, a non-EPSG authority) or an ESRI-only or out-of-range code, and any
     geometry with Z or M, is the Python level's: it refuses a result with no SRID (with its Fix), keeps or refuses Z and drops M
-    where the JVM would write plain WKB or keep them. The two tests are the 6a kernel's own.
+    where the JVM would write plain WKB or keep them. The row declares the helpers of its served test itself (it has no SQL
+    kernel: the built-in transform ignores the target's area of use).
     """
     from databricks.labs.gbx.uc import sqlbody
 
@@ -254,12 +255,8 @@ def test_transformcrs_serves_only_the_targets_and_dimensions_the_sql_kernel_serv
     assert serves == (
         "{q}gbx__crs_epsg(target_crs) IS NOT NULL AND {q}gbx__wkb_class(st_asbinary(geom)) = 0"
     )
-    kernel = fn.levels["L0"]["sql"]
-    for part in serves.split(" AND "):
-        assert (
-            part in kernel
-        ), part  # the kernel's own target test and its own dimension test
-    served = sqlbody.inlined(serves, fn.levels["L0"]["sql_helpers"])
+    assert "L0" not in fn.levels
+    served = sqlbody.inlined(serves, fn.levels["L1"]["native_helpers"])
     ddl = _ddl("gbx_st_transformcrs")[1][0]
     assert (
         " RETURN CASE WHEN " + served + " THEN CASE WHEN source_crs IS NULL THEN "
@@ -274,7 +271,7 @@ def test_transformcrs_serves_only_the_targets_and_dimensions_the_sql_kernel_serv
 
 def test_tessellate_serves_only_two_dimensional_geometries_and_sends_the_rest_to_python():
     """The Python level keeps the Z or M of a chip where the JVM function writes plain 2D chips, so a form that served such a geometry
-    would not be the Python level's. The row declares the kernel's dimension helper itself (it has no SQL kernel).
+    would not be the Python level's. The row declares the dimension helper itself (it has no SQL kernel), spelled as transformcrs's.
     """
     from databricks.labs.gbx.uc import sqlbody
 
@@ -283,7 +280,7 @@ def test_tessellate_serves_only_two_dimensional_geometries_and_sends_the_rest_to
     assert spec["native_serves"] == "{q}gbx__wkb_class(st_asbinary(geom)) = 0"
     kernel_helper = next(
         h
-        for h in F["gbx_st_transformcrs"].levels["L0"]["sql_helpers"]
+        for h in F["gbx_st_transformcrs"].levels["L1"]["native_helpers"]
         if h["name"] == "gbx__wkb_class"
     )
     (own,) = spec["native_helpers"]

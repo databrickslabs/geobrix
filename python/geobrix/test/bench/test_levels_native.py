@@ -1,4 +1,4 @@
-"""The NK set (`bench/levels_native.py`): the A/B of the four native-mode SQL kernels and of the fifteen JVM forms, and what the
+"""The NK set (`bench/levels_native.py`): the A/B of the four native-mode SQL kernels and of the sixteen JVM forms, and what the
 levels harness does for it."""
 
 from databricks.labs.gbx import manifest
@@ -15,6 +15,7 @@ KERNEL_FNS = {
 }
 # the scalars with a native JVM form (`manager.jvm.install_l1` in native mode); `gbx_st_transformcrs` has no kernel (it is in `JVM_FNS` only)
 JVM_FNS = {
+    "gbx_bng_centroid",
     "gbx_bng_pointascell",
     "gbx_bng_geomkring",
     "gbx_bng_geomkloop",
@@ -81,6 +82,11 @@ def test_a_jvm_form_runs_on_dedicated_compute_only_and_needs_the_jar():
             assert "serverless" in f.computes
 
 
+# a native default level of the JVM form: its result is a geometry the JVM wraps completely (a fixed SRID, no geometry argument),
+# so a native session already runs it there; this set A/Bs it against the Python level to keep or end that
+NATIVE_DEFAULT_L1 = {"gbx_bng_centroid"}
+
+
 def test_a_jvm_form_names_a_function_whose_native_form_exists_and_is_no_default():
     from databricks.labs.gbx.manager import levels as mlevels
 
@@ -92,8 +98,10 @@ def test_a_jvm_form_names_a_function_whose_native_form_exists_and_is_no_default(
         assert mlevels.native_jvm_form_gap(fn) is None, f.fn
         assert "L1" in fn.levels
         # the manager does not pick it by itself in a native session
-        assert mlevels.native_jvm_skip(fn) is not None or not (
-            fn.takes_geometry or fn.returns_geometry
+        assert (
+            mlevels.native_jvm_skip(fn) is not None
+            or f.fn in NATIVE_DEFAULT_L1
+            or not (fn.takes_geometry or fn.returns_geometry)
         ), f.fn
 
 

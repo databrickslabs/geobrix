@@ -113,6 +113,7 @@ _CHIPFP = (
     "FROM (SELECT {call} AS g FROM {{src}})"
 )
 JVM_SPECS = (
+    ("gbx_bng_centroid", _BYTES, "bng_cells", "gbx_bng_centroid(cellid)", ""),
     ("gbx_bng_pointascell", _HASH, "jv_bng_points_wkt", "gbx_bng_pointascell(" + _G27700 + ", 3)", ""),
     ("gbx_bng_geomkring", _ARRAY, "bng_polys", "gbx_bng_geomkring(" + _G27700 + ", 3, 1)", ""),
     ("gbx_bng_geomkloop", _ARRAY, "bng_polys", "gbx_bng_geomkloop(" + _G27700 + ", 3, 1)", ""),

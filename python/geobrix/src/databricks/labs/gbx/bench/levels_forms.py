@@ -3308,3 +3308,11 @@ _levels_jvm.install(__import__(__name__, fromlist=["x"]))
 from databricks.labs.gbx.bench import levels_native as _levels_native  # noqa: E402
 
 _levels_native.install(__import__(__name__, fromlist=["x"]))
+
+
+# The boundary of native mode per family and the native pipeline, against wkb mode (`bench.levels_native_boundary`): the NB set
+from databricks.labs.gbx.bench import (  # noqa: E402
+    levels_native_boundary as _levels_native_boundary,
+)
+
+_levels_native_boundary.install(__import__(__name__, fromlist=["x"]))

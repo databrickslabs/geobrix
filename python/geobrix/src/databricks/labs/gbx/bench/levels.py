@@ -1232,7 +1232,11 @@ def _cannot_run_here(
 
         caps = capabilities.detect(ctx.spark, need_jvm=False)
         if not caps.sql_functions:
-            return "this session cannot create SQL functions, which the SQL kernel level (L0) is"
+            why = capabilities.sql_functions_why(ctx.spark)
+            return (
+                "this session cannot create SQL functions, which the SQL kernel level (L0) is"
+                + (f" ({why})" if why else "")
+            )
     if form.level == "L3" and form.variant == "d":
         from databricks.labs.gbx import _rs
 

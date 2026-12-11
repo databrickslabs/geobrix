@@ -180,13 +180,26 @@ def _probe_sql_functions(spark) -> bool:
         )
         spark.sql("DROP TEMPORARY FUNCTION IF EXISTS gbx__probe_sqlfn")
         return True
-    except Exception:  # noqa: BLE001 - OSS Spark builds without SQL UDFs
+    except Exception as exc:  # noqa: BLE001 - OSS Spark builds without SQL UDFs
+        _SQLFN_WHY[id(spark)] = (
+            f"{type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
+        )
         return False
 
 
 # session -> bool: whether the session creates SQL functions. The answer is a property of the session, and the
 # installers ask it once per function (a full registration asked it ~80 times, 2 round trips each on Spark Connect).
 _SQLFN: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_SQLFN_WHY: Dict[int, str] = (
+    {}
+)  # id(session) -> the first line of the error of a failed probe, for the message that says why
+
+
+def sql_functions_why(spark) -> str:
+    """Why ``spark`` cannot create temporary SQL functions (the first line of the probe's error), "" when it can."""
+    return "" if _sql_functions(spark) else _SQLFN_WHY.get(id(spark), "")
+
+
 _SQLFN_LOCK = (
     threading.Lock()
 )  # installs that overlap (see `register`) must not probe at the same moment

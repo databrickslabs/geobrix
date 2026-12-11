@@ -228,3 +228,28 @@ def test_a_supervised_rung_hands_the_geometry_mode_back_so_the_next_form_registe
         )
     assert [r.status for r in got] == ["ok"] * 4, [r.failure_mode for r in got]
     assert modes == ["wkb", "native", "wkb", "native"]
+
+
+def test_the_l0_note_says_why_a_session_cannot_create_sql_functions(monkeypatch):
+    from databricks.labs.gbx.manager import capabilities
+
+    class Caps:
+        sql_functions = False
+
+    monkeypatch.setattr(capabilities, "detect", lambda spark, need_jvm=False: Caps())
+    monkeypatch.setattr(
+        capabilities, "sql_functions_why", lambda spark: "ParseException: no SQL UDF"
+    )
+    ctx = levels._Ctx(
+        spark=object(),
+        warmup=0,
+        measured=1,
+        corpus="",
+        schema=None,
+        uc=None,
+        registered={},
+    )
+    f0 = next(f for f in lf.FORMS["NK"] if f.level == "L0")
+    assert levels._cannot_run_here(f0, None, ctx).endswith(
+        "(ParseException: no SQL UDF)"
+    )

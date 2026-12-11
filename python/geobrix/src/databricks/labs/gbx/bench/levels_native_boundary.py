@@ -50,6 +50,7 @@ class Spec:
     family: str = ""
 
 
+VARIANT_ORDER = ("wkb", "wkb-bridge", "native")
 _FP_HASH = "sum(pmod(xxhash64(array_sort(g)), 2147483647))"
 SPECS = (
     Spec("gbx_st_simplifypreservetopology", "nk_wgs84_polys", "gbx_st_simplifypreservetopology({g}, 0.01)", ("wkt", 4326), "geom", (1, 4, 16), "vectorx"),
@@ -147,16 +148,16 @@ def _floor(spec: Spec, variant: str) -> str:
     )
 
 
-def _form(spec: Spec, variant: str, sql: str, **kw) -> Form:
-    return Form(MVP, spec.fn, "L3", variant, spec.inp, sql=sql, **kw)
+def _form(spec: Spec, variant: str, sql: str, label: str = "", **kw) -> Form:
+    return Form(MVP, spec.fn, "L3", variant + label, spec.inp, sql=sql, **kw)
 
 
-def _p2_form(variant: str) -> Form:
+def _p2_form(variant: str, label: str = "") -> Form:
     return Form(
         MVP,
         "gbx_st_simplifypreservetopology",
         "L3",
-        f"{variant}-pipeline",
+        f"{variant}-pipeline{label}",
         "nb_census_gpq",
         run=f"databricks.labs.gbx.bench.levels_native_boundary:pipeline_{variant}",
         allows_null=True,
@@ -167,8 +168,13 @@ def forms() -> List[Form]:
     out: List[Form] = []
     for spec in SPECS:
         shape = _SHAPES[spec.out]
-        for variant in ("wkb", "wkb-bridge", "native"):
-            out.append(_form(spec, variant, shape(spec, variant)))
+        # the three forms, then the same three in the reverse order (`@rev`): a rung runs its forms one after another, so an
+        # order that favours the first or the last form is the same for both ends of an A/B and the two copies average it out
+        for variant, label in (
+            *((v, "") for v in VARIANT_ORDER),
+            *((v, "@rev") for v in reversed(VARIANT_ORDER)),
+        ):
+            out.append(_form(spec, variant, shape(spec, variant), label))
         if spec.geom_in:
             out.append(_form(spec, "floor", _floor(spec, "floor"), register=False))
             out.append(
@@ -176,7 +182,12 @@ def forms() -> List[Form]:
                     spec, "native-floor", _floor(spec, "native-floor"), register=False
                 )
             )
-    out += [_p2_form("wkb"), _p2_form("native")]
+    out += [
+        _p2_form("wkb"),
+        _p2_form("native"),
+        _p2_form("native", "@rev"),
+        _p2_form("wkb", "@rev"),
+    ]
     return out
 
 

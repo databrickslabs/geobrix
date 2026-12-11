@@ -10,8 +10,11 @@ def test_every_function_has_a_wkb_a_bridge_and_a_native_form_and_a_geometry_argu
     forms = lf.FORMS["NB"]
     for spec in nb.SPECS:
         mine = {f.variant for f in forms if f.fn == spec.fn and not f.run}
-        want = {"wkb", "wkb-bridge", "native"} | (
-            {"floor", "native-floor"} if spec.geom_in else set()
+        base = {"wkb", "wkb-bridge", "native"}
+        want = (
+            base
+            | {v + "@rev" for v in base}
+            | ({"floor", "native-floor"} if spec.geom_in else set())
         )
         assert mine == want, spec.fn
     ids = [lf.form_id(f) for f in forms]
@@ -60,8 +63,22 @@ def test_the_pipeline_differs_by_the_function_boundary_only():
     assert {f.variant for f in lf.FORMS["NB"] if f.run} == {
         "wkb-pipeline",
         "native-pipeline",
+        "wkb-pipeline@rev",
+        "native-pipeline@rev",
     }
 
 
 def test_the_pipeline_input_is_written_under_the_corpus_once():
     assert getattr(lf.INPUTS["nb_census_gpq"], "writes_under_corpus", False)
+
+
+def test_the_reverse_copies_run_after_the_forward_ones_in_the_opposite_order():
+    ids = [f.variant for f in lf.FORMS["NB"] if f.fn == "gbx_quadbin_centroid"]
+    assert ids == [
+        "wkb",
+        "wkb-bridge",
+        "native",
+        "native@rev",
+        "wkb-bridge@rev",
+        "wkb@rev",
+    ]

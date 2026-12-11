@@ -311,11 +311,13 @@ This call shows the refusal on a runtime with no `GEOMETRY` type.
 Two kinds of faster path exist for some functions in native mode. You force each by name. Neither kind is a default. Each gives the same answer as the default level.
 
 - **Built-in SQL kernels (L0)** for `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. The kernel calls the built-in `st_*` and `h3_*` functions. A call it cannot serve goes to the Python level, which gives the answer.
-- **JVM forms (L1)** for 13 functions: `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_centroid`, `gbx_st_transformcrs`, `gbx_st_legacyaswkb` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
+- **JVM forms (L1)** for 15 functions: `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate`, `gbx_bng_cellunion`, `gbx_bng_cellintersection`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_centroid`, `gbx_st_transformcrs`, `gbx_st_legacyaswkb` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
 
 The defaults stay as they are until a measured comparison shows a form is faster. The comparison will be added to [Performance](./performance.mdx). See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
 
-Three functions already run at the JVM level by default in native mode, on dedicated compute with the JAR: `gbx_bng_centroid`, `gbx_bng_cellunion` and `gbx_bng_cellintersection`. They take no geometry, and the SRID of their result is fixed at 27700. They keep that level, and their result is wrapped to `GEOMETRY`. Every other function that takes or returns a geometry runs at the Python level by default in native mode.
+One function runs at the JVM level by default in native mode, on dedicated compute with the JAR: `gbx_bng_centroid`. It takes a cell id, and the SRID of its result is fixed at 27700. Its result is returned as `GEOMETRY(ANY)`. Every other function that takes or returns a geometry runs at the Python level by default in native mode. Functions without a geometry keep their levels, and the default mode is unchanged.
+
+`gbx_bng_cellunion` and `gbx_bng_cellintersection` take chips. At their default level they take a chip in any form, `BINARY` or `GEOMETRY`. Their forced JVM forms take `GEOMETRY` chips only.
 
 Force a level with `register_family`, in `databricks.labs.gbx.manager`. It takes the name prefixes, `only`, `level` and `geometry`, and returns the level it chose for each name.
 

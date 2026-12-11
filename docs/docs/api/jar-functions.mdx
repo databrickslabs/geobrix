@@ -32,6 +32,8 @@ A few functions are not measured yet. They run the JVM level until a measurement
 
 [Performance](./performance#jvm-level-with-the-jar) has the measured speed-ups. Every function not listed here runs at its Python level, with or without the JAR.
 
+This list is the default mode. In [native mode](./native-spatial-types.mdx), a function that takes or returns a geometry runs at the Python level, except `gbx_bng_centroid`, which keeps the JVM level.
+
 A note "A virtual tile runs in Python" marks a tile function that reads bytes on the JVM. GeoBrix sends a virtual tile to the Python level, and a materialized tile to the JVM. See [Virtual tiles and the JVM level](./execution-tiers#virtual-tiles-and-the-jvm-level).
 
 {/* BEGIN GENERATED jar-functions: edit manifest/functions.json, then run gbx:manifest:gen */}

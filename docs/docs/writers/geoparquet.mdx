@@ -121,7 +121,7 @@ This example needs `st_pointonsurface`, which DBR 18 and later have. The quadbin
 
 ## Limits
 
-- `GEOMETRY(ANY)` is refused before any write. Give the column one SRID with `st_setsrid` or `st_transform`.
+- `GEOMETRY(ANY)` is refused before any write. Give the column one SRID with `st_setsrid` or `st_transform`. For a column of one SRID, [`fix_srid`](../api/native-spatial-types.mdx#store) does it. A native result of GeoBrix in native mode is `GEOMETRY(ANY)`.
 - The output path is a Volume or a local folder. The writer refuses a cloud URI. Copy the folder to cloud storage
   after the write.
 - The writer refuses a folder that holds `_delta_log`, because it is a Delta table.

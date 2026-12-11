@@ -36,7 +36,7 @@
 - **DBLabs Mosaic** is retired. Its names have no prefix. GeoBrix SQL names start with `gbx_`, and Databricks built-in `st_*` and `h3_*` functions are separate.
 - See [Versions and names](https://databrickslabs.github.io/geobrix/docs/versions). Agents: read the "Using GeoBrix" section of [AGENTS.md](AGENTS.md) and the [llms.txt](https://databrickslabs.github.io/geobrix/llms.txt) index.
 
-<img src="resources/images/diagrams/overview/geobrix-on-databricks-light.gif" alt="GeoBrix on Databricks: results land in native GEOMETRY, H3 and FILE columns" width="100%" />
+<img src="resources/images/diagrams/overview/geobrix-on-databricks-light.gif" alt="GeoBrix on Databricks: results land in GEOMETRY (native mode), H3 and FILE columns" width="100%" />
 
 ## Implementations
 
@@ -143,7 +143,7 @@ Readers and writers (`*_gbx`) are pure Python and need no JAR. They replace the 
 
 The **sharded GeoJSONL** writer writes one shard per partition, with no driver merge. It is the recommended vector writer at any scale.
 
-The vector readers/writers exchange geometry as **WKB/WKT** with companion `*_srid` columns — convert to/from Databricks `GEOMETRY` with `st_geomfromwkb` / `st_aswkb` (see [Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial)).
+By default the vector readers and writers exchange geometry as **WKB/WKT** with companion `*_srid` columns; convert with `st_geomfromwkb` / `st_aswkb` (see [Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial)). With `register(spark, geometry="native")` they read and write native `GEOMETRY` columns instead (see [Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types)).
 
 ## Examples
 
@@ -174,7 +174,7 @@ End-to-end worked examples live in [`examples/notebooks/`](./examples/notebooks/
 
 ## Known limitations
 
-- Native Databricks `GEOMETRY`/`GEOGRAPHY` are not produced directly yet — geometries are exchanged as **WKB/WKT** (+ `*_srid`); convert with the native ST functions ([Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial)).
+- Native Databricks `GEOMETRY` is opt-in. By default geometries are exchanged as **WKB/WKT** (+ `*_srid`); register with `geometry="native"` to return `GEOMETRY` ([Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types)).
 - Spatial KNN is not yet ported.
 - Zarr stores run on DBR 19 and Serverless environment 6 only ([Zarr limits](https://databrickslabs.github.io/geobrix/docs/limitations#zarr-stores)).
 

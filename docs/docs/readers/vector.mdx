@@ -36,7 +36,8 @@ The named format readers preset `driverName`.
 | Option | Default | Description |
 |--------|---------|-------------|
 | `driverName` | required on `vector_gbx`; preset on named readers | OGR driver name (e.g. `GPKG`, `ESRI Shapefile`, `GeoJSON`) — forces a specific driver regardless of the file extension. Names match in any case. GDAL picks the driver from the file, and the named driver or an equivalent one is accepted (`GeoJSON`/`GeoJSONSeq`/`ESRIJSON`/`TopoJSON`/`JSONFG`, `KML`/`LIBKML`, `OpenFileGDB`/`FileGDB`, `GPKG`/`SQLite`); a file GDAL would open with another driver is read with the named one where GDAL can force it (the GeoJSON family, `GPKG`, `CSV`) and fails otherwise, naming the driver GDAL detected (with a `.schema(...)` you pass yourself, a file with an extension GDAL reads by itself is not checked against the driver). An unknown name fails. |
-| `asWKB` | `"true"` | Output geometry as WKB (binary) vs WKT (text). |
+| `asWKB` | `"true"` | Output geometry as WKB (binary) vs WKT (text). `"false"` is refused with `geometry` set to `"native"`. |
+| `geometry` | the session mode (`"wkb"`) | `"native"` returns one `GEOMETRY(<srid>)` column and drops `<geom>_srid` and `<geom>_srid_proj`. `"wkb"` returns the WKB schema below. See [Native spatial types](../api/native-spatial-types.mdx#readers-writers). |
 | `chunkSize` | `"10000"` | Features per unit of work. The layer is streamed in batches of this many features, so per-task memory scales with `chunkSize`, not layer size. |
 | `layerName` | `""` | Layer name for multi-layer formats (overrides the layer index). |
 | `layerNumber` | `"0"` | Layer index for multi-layer formats (0-based). Ignored when `layerName` is set. |
@@ -135,6 +136,8 @@ with periodic `OPTIMIZE`.
 
 ## Output Schema
 
+The schema of the default WKB mode. With `geometry` set to `"native"`, the three geometry columns become one column, `geom_0: geometry(<srid>)`.
+
 ```
 root
  |-- geom_0: binary (geometry in WKB format)
@@ -147,7 +150,7 @@ root
 
 ## Databricks Integration
 
-The vector readers output geometry in WKB format. To use it with Databricks spatial functions, convert it to the GEOMETRY type. The example uses the Shapefile reader and a sample-data Volumes path. The same pattern applies to every vector reader.
+By default the vector readers output geometry in WKB format. To use it with Databricks spatial functions, convert it to the GEOMETRY type. Or register with `geometry="native"`, or pass `.option("geometry", "native")`, and the reader returns `GEOMETRY(<srid>)` with no `*_srid` columns. See [Native spatial types](../api/native-spatial-types.mdx#readers-writers). The example uses the Shapefile reader and a sample-data Volumes path. The same pattern applies to every vector reader.
 
 :::tip Requires Databricks Runtime
 These examples use `st_geomfromwkb` to convert GeoBrix WKB to Databricks GEOMETRY type.

@@ -13,11 +13,11 @@ GeoBrix has some known limitations that will be addressed in future releases.
 
 ### Current State
 
-GeoBrix does not yet support Databricks Spatial Types directly but is standardized to WKB or WKT where geometries are involved.
+GeoBrix returns WKB or WKT where geometries are involved, unless you register with `geometry="native"`. Native mode returns Databricks `GEOMETRY` and is opt-in in 0.6.1. See [Native spatial types](./api/native-spatial-types.mdx).
 
 ### Workaround
 
-Convert GeoBrix output to Databricks types:
+In the default mode, convert GeoBrix output to Databricks types:
 
 <CodeFromTest
   code={limitationsCode}

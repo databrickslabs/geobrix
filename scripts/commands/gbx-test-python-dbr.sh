@@ -204,6 +204,10 @@ if [ "$TARGETS" -gt 1 ]; then
     echo -e "${RED}❌ Pass one of --cluster-id, --new-cluster, --serverless${NC}"
     exit 1
 fi
+if [ -n "$JAR" ] && [ -z "$NEW_CLUSTER" ]; then
+    echo -e "${RED}❌ --jar goes with --new-cluster (a running cluster has its libraries; Serverless takes no JAR)${NC}"
+    exit 1
+fi
 if [ "$TARGETS" -eq 0 ] && [ "$DRY_RUN" = true ]; then
     echo -e "${RED}❌ --dry-run needs a Databricks target: --cluster-id, --new-cluster or --serverless${NC}"
     exit 1
@@ -231,6 +235,8 @@ with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
     twin = root.parent / "tests" / "python" / "api" / "native_spatial_types_examples.py"
     if twin.is_file():
         zf.write(twin, "tests/python/api/native_spatial_types_examples.py")
+    packed = zf.namelist()
+print(f"PACKED: {len(packed)} files" + ("; twin: tests/python/api/native_spatial_types_examples.py" if twin.is_file() else ""))
 blob = base64.b64encode(buf.getvalue()).decode()
 # --path takes one path, or several separated by commas
 args = ["python/" + p for p in test_path.split(",") if p] if test_path else ["python/"]

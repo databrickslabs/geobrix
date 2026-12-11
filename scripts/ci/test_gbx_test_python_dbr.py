@@ -88,3 +88,42 @@ def test_refusals():
 def test_dry_run_needs_a_databricks_target():
     r = _run("--dry-run")
     assert r.returncode != 0 and "--dry-run" in (r.stdout + r.stderr)
+
+
+def test_new_cluster_passes_the_jar_on():
+    line = _args(
+        _run(
+            "--new-cluster",
+            "17.3.x-scala2.13",
+            "--profile",
+            "oauth-fe",
+            "--wheel",
+            "/Volumes/a/b/c/w5.whl",
+            "--jar",
+            "/Volumes/a/b/c/g.jar",
+            "--dry-run",
+        )
+    )
+    assert "--new-cluster 17.3.x-scala2.13" in line and "--jar /Volumes/a/b/c/g.jar" in line
+
+
+def test_a_jar_without_a_new_cluster_is_refused():
+    for target in (["--serverless"], ["--cluster-id", "0101-abc"]):
+        r = _run(*target, "--profile", "oauth-fe", "--jar", "/Volumes/a/b/c/g.jar", "--dry-run")
+        assert r.returncode == 1 and "--jar goes with --new-cluster" in r.stdout + r.stderr, target
+
+
+def test_the_notebook_packs_the_tests_and_the_doc_test_twin():
+    r = _run("--serverless", "--profile", "oauth-fe", "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    packed = [line for line in r.stdout.splitlines() if line.startswith("PACKED: ")]
+    assert packed, r.stdout
+    n = int(packed[0].split()[1])
+    expected = 1 + sum(
+        1
+        for p in (ROOT / "docs" / "tests-dbr" / "python").rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+    )
+    twin = ROOT / "docs" / "tests" / "python" / "api" / "native_spatial_types_examples.py"
+    assert n == expected + (1 if twin.is_file() else 0)
+    assert ("twin: tests/python/api/native_spatial_types_examples.py" in packed[0]) == twin.is_file()

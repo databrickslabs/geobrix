@@ -24,9 +24,9 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **[Faster paths you can force](../../api/native-spatial-types.mdx#force) in native mode.**
   - Built-in SQL kernels for four functions: `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. `gbx_st_transformcrs` has none, because the built-in transform does not apply the target's area of use.
   - JVM forms for 16 functions, on dedicated compute with the JAR.
-  - Five are defaults in native mode, because each was at least 1.2x faster than the Python level and takes no geometry: the `gbx_h3_cell_bbox` kernel, and the JVM forms of `gbx_custom_centroid`, `gbx_st_legacyaswkb`, `gbx_rst_boundingbox` and `gbx_bng_centroid`.
+  - Five are defaults in native mode: the `gbx_h3_cell_bbox` kernel, and the JVM forms of `gbx_custom_centroid`, `gbx_st_legacyaswkb`, `gbx_rst_boundingbox` and `gbx_bng_centroid`. Each was at least 1.2x faster than the Python level and takes no geometry.
   - The others are faster too, but take a `GEOMETRY` alone, so a default would refuse a WKB column. `register_family(..., level=, geometry="native")` forces one.
-  - [Performance](../../api/performance.mdx#native-spatial-types) lists the measurements: native mode costs the same as wkb mode at the boundary, and a native column skips files that a WKB column reads.
+  - [Performance](../../api/performance.mdx#native-spatial-types) lists the measurements. Native mode costs the same as wkb mode at the boundary, and a native column skips files that a WKB column reads.
 
 ## GeoParquet {#geoparquet}
 

@@ -356,7 +356,7 @@ The pipeline is bound by the GEOS simplification and the Delta write, which both
 
 ### Storage: file skipping and a spatial join {#native-storage}
 
-Three Delta tables hold the same rows in the same files: `GEOMETRY(4326)`, plain WKB, and WKB with four bounding-box columns, the manual way to skip files with WKB. The rows are 2.72 million building footprints, and 12 copies of them moved east (32.6 million rows, 2.2 GB, 768 files). Every filter meets the first copy. The queries ran on one Serverless SQL warehouse, six rounds in a rotated order, with the result cache avoided by a changing literal. The files and bytes come from the warehouse's query history. Times are the median of rounds 2 to 6.
+Three Delta tables hold the same rows in the same files: `GEOMETRY(4326)`, plain WKB, and WKB with four bounding-box columns. The box columns are the manual way to skip files with WKB. The rows are 2.72 million building footprints, and 12 copies of them moved east (32.6 million rows, 2.2 GB, 768 files). Every filter meets the first copy. The queries ran on one Serverless SQL warehouse, six rounds in a rotated order, with the result cache avoided by a changing literal. The files and bytes come from the warehouse's query history. Times are the median of rounds 2 to 6.
 
 Filter `st_intersects` with a box of 0.01, 0.1 and 0.8 degrees, on the 768-file table:
 

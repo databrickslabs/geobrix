@@ -57,7 +57,7 @@ At scale, you want to *gate* repairs and diagnostics: run `ST_IsValid` as a chea
 2. **Repair flagged rows** — `gbx_st_makevalid` rewrites only the invalid rows; valid rows pass through unchanged.
 3. **Diagnose systematically** — `gbx_st_explainvalidity` on the flagged rows, then `GROUP BY` the reason `code` to find systemic invalidity classes. Using `gbx_st_explainvalidity` as a per-row validity test is wasteful; `ST_IsValid` is the right boolean gate.
 
-The following patterns run on Databricks Runtime where `ST_IsValid` is a built-in. `ST_IsValid` operates on the built-in `GEOMETRY` type, while GeoBrix functions consume and return `BINARY` (WKB/EWKB) — so the `geom` column is coerced with `ST_GeomFromEWKB(geom)` before the gate:
+The following patterns run on Databricks Runtime where `ST_IsValid` is a built-in. `ST_IsValid` operates on the built-in `GEOMETRY` type, while GeoBrix functions return `BINARY` (WKB/EWKB) in the default mode — so the `geom` column is coerced with `ST_GeomFromEWKB(geom)` before the gate. In [native mode](./native-spatial-types.mdx) they return `GEOMETRY` and need no coercion:
 
 ```sql
 -- Repair only the rows that need it.

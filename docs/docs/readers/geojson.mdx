@@ -20,6 +20,7 @@ The driver (`GeoJSON`) is preset. Each file is read with the GeoJSON-family driv
 | Option | Default | Description |
 |--------|---------|-------------|
 | `asWKB` | `"true"` | Output geometry as WKB (binary) vs WKT (text). |
+| `geometry` | the session mode (`"wkb"`) | `"native"` returns one `GEOMETRY(<srid>)` column and drops `<geom>_srid` and `<geom>_srid_proj`. See [Native spatial types](../api/native-spatial-types.mdx#readers-writers). |
 | `chunkSize` | `"10000"` | Features per streamed batch: the layer is read in batches of this many features, so per-task memory scales with `chunkSize`, not layer size. |
 | `layerNumber` | `"0"` | Layer index to read (0-based). |
 | `layerName` | `""` | Layer name to read; takes precedence over `layerNumber` when set. |

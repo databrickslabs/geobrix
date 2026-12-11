@@ -4304,7 +4304,7 @@ The pixels a clip leaves out are NoData, never valid zeros. They take the tile's
 The **Python** function takes three optional keywords that SQL does not: `virtualize_dir`, `virtualize_prefix` and `materialize`. They choose whether the tile carries raster bytes or a virtual reference. See [force-output params](#virtual-tile-overrides).
 :::
 
-Clip by geometry. The `clip` argument must be **WKT** (string), **EWKT** (SRID-prefixed string), **WKB** (binary), or **EWKB** (SRID-embedded binary); do not use `st_geomfromtext()` or other DBR native geometry. Optional `clip_crs` (string, source role) declares the CRS of a plain WKB/WKT cutline — an EWKB/EWKT embedded SRID wins, absent → assumed already in the raster CRS. See [Coordinate Reference Systems](./coordinate-reference-systems#source-crs-vs-output-crs).
+Clip by geometry. The `clip` argument can be **WKT** (string), **EWKT** (SRID-prefixed string), **WKB** (binary), **EWKB** (SRID-embedded binary), or a native `GEOMETRY` or `GEOGRAPHY` such as `st_geomfromtext(...)`, in both modes. A native value carries its SRID, as EWKB does, and a `GEOGRAPHY` is read as SRID 4326. Optional `clip_crs` (string, source role) declares the CRS of a plain WKB/WKT cutline — an EWKB/EWKT embedded SRID wins, absent → assumed already in the raster CRS. See [Coordinate Reference Systems](./coordinate-reference-systems#source-crs-vs-output-crs).
 
 **CRS handling:**
 - **EWKT** (`SRID=4326;POLYGON(...)`) or **EWKB** (SRID encoded in the byte header). The SRID is read. If it differs from the raster's CRS, the cutline is reprojected before clipping. Use this form whenever the geometry and raster may be in different CRSs.

@@ -27,8 +27,9 @@ Install and `register` are in the `geobrix` skill. Vector tiles (`gbx_st_asmvt`)
 
 ## Rules that bite
 
-- Geometry arguments take WKB, EWKB, WKT or EWKT in the session. A geometry result is `BINARY` (WKB or EWKB), also
-  for a WKT input; only `gbx_st_crs` returns `STRING`. Wrap a result in `st_geomfromwkb` to get a `GEOMETRY`.
+- Geometry arguments take WKB, EWKB, WKT or EWKT in the session, and a `GEOMETRY` or `GEOGRAPHY` at the Python level. In
+  the default mode a geometry result is `BINARY` (WKB or EWKB), also for a WKT input; only `gbx_st_crs` returns `STRING`.
+  Wrap a result in `st_geomfromwkb` to get a `GEOMETRY`, or register with `geometry="native"` to get `GEOMETRY(ANY)`.
 - A CRS is an authority code (`EPSG:4326`, `ESRI:...`), an integer string treated as an EPSG or ESRI SRID, a WKT definition
   (the lossless form for a custom projection with no authority code), or a PROJ4 string. Prefer the WKT form for a custom CRS.
 - `gbx_st_setcrs` only relabels; `gbx_st_transformcrs` moves the coordinates. Do not mix them up.

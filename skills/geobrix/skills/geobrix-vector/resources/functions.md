@@ -57,7 +57,7 @@ Read more: [Subdividing Geometries](https://databrickslabs.github.io/geobrix/doc
 
 ## Native spatial types: GEOMETRY and GEOGRAPHY in and out of GeoBrix
 
-Register GeoBrix in native mode so every geometry function returns GEOMETRY and takes GEOMETRY and GEOGRAPHY, and the vector readers and writers use native columns. Use fix_srid to store a result in Delta or Parquet, and force the faster built-in SQL and JVM forms of some functions.
+Register GeoBrix in native mode so every geometry function returns GEOMETRY and every Python-level function takes GEOMETRY and GEOGRAPHY. The vector readers and writers use native columns. Use fix_srid to store a result in Delta or Parquet, and force the faster built-in SQL and JVM forms of some functions.
 
 Read more: [Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types), [Databricks Spatial](https://databrickslabs.github.io/geobrix/docs/databricks-spatial).
 

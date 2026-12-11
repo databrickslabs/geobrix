@@ -42,8 +42,8 @@ that cell.
 - Use the Databricks function `h3_longlatash3(longitude, latitude, resolution)` when your joins use H3. It returns
   a `BIGINT`.
 - For British National Grid data, use
-  [`gbx_bng_pointascell(geom, resolution)`](../api/gridx-functions#bng_pointascell). It takes WKB or WKT in
-  EPSG:27700, not a coordinate pair, and returns a `STRING` cell id. Make `cell` a `STRING` column then.
+  [`gbx_bng_pointascell(geom, resolution)`](../api/gridx-functions#bng_pointascell). It takes WKB or WKT (or a `GEOMETRY`, in
+  [native mode](../api/native-spatial-types.mdx)) in EPSG:27700, not a coordinate pair, and returns a `STRING` cell id. Make `cell` a `STRING` column then.
 
 The examples take `spark`. Call `databricks.labs.gbx.register(spark)` once per session before you use a `gbx_*`
 SQL function. `table` below is the name of the serving table, such as `main.geo.roads_serving`.

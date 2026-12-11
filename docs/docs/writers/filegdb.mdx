@@ -65,11 +65,11 @@ schema (`attrs..., geom_0, geom_0_srid, geom_0_srid_proj`) is shared across the
   column is raised inside Spark's Python worker and may not show in your notebook output.
   This page is where to look for it. Other writers (GeoPackage, GeoJSON, Shapefile) accept
   columns with these names.
-- **Input geometry** — provide geometry as **WKB** (binary) or **WKT** (text), with the CRS in
-  the companion `*_srid` / `*_srid_proj` columns. **EWKB**, **EWKT**, and GeoJSON-encoded
-  geometry are **not** accepted. Writing from a Databricks `GEOMETRY` / `GEOGRAPHY` column?
-  Export to WKB first with `ST_AsBinary` (or `ST_AsText` for WKT) — see the
-  [Schema](#schema) section below — and avoid `ST_GeomAsEWKB` / `ST_AsEWKT` / `ST_AsGeoJSON`.
+- **Input geometry** — provide a native **`GEOMETRY`** or **`GEOGRAPHY`** column, or geometry as
+  **WKB** (binary) or **WKT** (text) with the CRS in the companion `*_srid` / `*_srid_proj`
+  columns. A native column carries its own SRID, so it needs no companion column; see
+  [Native spatial types](../api/native-spatial-types.mdx#readers-writers). **EWKB**, **EWKT**, and
+  GeoJSON-encoded geometry are **not** accepted as a WKB or WKT column.
 :::
 
 ## Options

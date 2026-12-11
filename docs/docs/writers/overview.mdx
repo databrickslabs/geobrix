@@ -49,6 +49,8 @@ back to the PROJ4 string in `<geom>_srid_proj` when the srid is `"0"`. Every
 other column is written as an attribute; `<geom>_srid` / `<geom>_srid_proj` are
 CRS metadata and are **not** written as fields.
 
+A native `GEOMETRY` or `GEOGRAPHY` column is also a geometry column. It holds its own SRID, so it needs no `<geom>_srid` column. See [Native spatial types](../api/native-spatial-types.mdx#readers-writers).
+
 What each format expects when written differs — how (and whether) the geometry
 is named, field-name and type limits, and how the CRS is stored:
 

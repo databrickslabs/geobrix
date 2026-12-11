@@ -221,9 +221,14 @@ def test_nothing_internal_reaches_the_plugin():
 
 
 def test_no_skill_claims_a_planned_feature():
+    # `geometry="native"` ships in 0.6.1 (register's `geometry` argument), so a skill may name it; the guard is that the
+    # mode it names is a real one. A phrase for a planned type that is no argument value stays out.
+    from databricks.labs.gbx import _api
+
+    assert "native" in _api.GEOMETRY_MODES
     for p in PLUGIN.rglob("*.md"):
         text = p.read_text().lower()
-        assert "native geometry" not in text and 'geometry="native"' not in text, p
+        assert "native geometry" not in text, p
 
 
 def test_the_entry_skill_carries_the_name_rules_and_the_levels():

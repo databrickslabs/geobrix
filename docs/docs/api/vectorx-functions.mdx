@@ -126,7 +126,7 @@ The output cells in every function table follow a uniform convention so readers 
 ... (EWKB binary)
 ```
 
-The WKB bytes are always the canonical output. Decode with `ST_GeomFromWKB`, `ST_GeomFromEWKB`, or any ISO WKB reader.
+In the default mode the WKB bytes are the output, and native mode returns a `GEOMETRY` instead. Decode the bytes with `ST_GeomFromWKB`, `ST_GeomFromEWKB`, or any ISO WKB reader.
 
 **MVT bytes** — `st_asmvt` and `st_asmvt_pyramid` return Mapbox Vector Tile protobufs (BINARY). Output is shown as:
 
@@ -153,7 +153,7 @@ PROJCS["British National Grid", ...] (CRS)
 
 ### CRS-family functions return BINARY
 
-`gbx_st_setcrs` and `gbx_st_transformcrs` return `BINARY` (WKB or EWKB) in **all input encodings and every level** — a STRING (WKT/EWKT) input still yields BINARY output. Only `gbx_st_crs` returns `STRING`. The clickable pointer to the CRS contract: [Coordinate Reference Systems](./coordinate-reference-systems).
+In the default mode, `gbx_st_setcrs` and `gbx_st_transformcrs` return `BINARY` (WKB or EWKB) in **all input encodings and every level** — a STRING (WKT/EWKT) input still yields BINARY output. Only `gbx_st_crs` returns `STRING`. In [native mode](./native-spatial-types.mdx) they return `GEOMETRY(ANY)` with the target SRID. The clickable pointer to the CRS contract: [Coordinate Reference Systems](./coordinate-reference-systems).
 
 ### Generators are table functions
 
@@ -604,7 +604,7 @@ All three have the same names and results at every level.
 
 **Geometry input** — every geometry argument accepts **WKB, EWKB, WKT, and EWKT**. WKB/WKT carry no SRID; EWKB/EWKT carry one.
 
-**SQL output is always BINARY.** `gbx_st_setcrs` and `gbx_st_transformcrs` return `BINARY` (WKB/EWKB) whichever encoding the geometry argument arrived in — a STRING geometry input still yields BINARY. One function has one declared return type. An input-dependent return type cannot be used in a view or any fixed schema. WKB is how the rest of `gbx_st_*` and the built-in `ST_*` functions exchange geometries. To read a CRS back as text, wrap the result in `gbx_st_crs`. To hand it to a built-in, use `ST_GeomFromEWKB` for EWKB output (a stamped SRID) and `ST_GeomFromWKB` for plain WKB. `gbx_st_crs` returns `STRING`.
+**In the default mode, SQL output is always BINARY.** `gbx_st_setcrs` and `gbx_st_transformcrs` return `BINARY` (WKB/EWKB) whichever encoding the geometry argument arrived in — a STRING geometry input still yields BINARY. One function has one declared return type. An input-dependent return type cannot be used in a view or any fixed schema. WKB is how the rest of `gbx_st_*` and the built-in `ST_*` functions exchange geometries. To read a CRS back as text, wrap the result in `gbx_st_crs`. To hand it to a built-in, use `ST_GeomFromEWKB` for EWKB output (a stamped SRID) and `ST_GeomFromWKB` for plain WKB. `gbx_st_crs` returns `STRING`. In [native mode](./native-spatial-types.mdx) the two functions return `GEOMETRY(ANY)`.
 
 **Errors are the exception, not the rule.** These functions degrade rather than fail a whole column:
 
@@ -733,7 +733,7 @@ Reprojects a geometry's coordinates into `target_crs`. The counterpart to the bu
 Source CRS resolution order: the geometry's embedded SRID first, then `source_crs`, and if neither resolves the geometry is returned unchanged.
 
 :::tip Converting the result to a product geometry
-When the output is EWKB (the SRID travels with the geometry), convert it with the built-in `ST_GeomFromEWKB`, not `ST_GeomFromWKB`. Use `ST_GeomFromWKB` only for the plain WKB that an authority-less target returns.
+In the default mode, when the output is EWKB (the SRID travels with the geometry), convert it with the built-in `ST_GeomFromEWKB`, not `ST_GeomFromWKB`. Use `ST_GeomFromWKB` only for the plain WKB that an authority-less target returns.
 :::
 
 <FunctionExamples
@@ -1269,7 +1269,7 @@ Migrates a legacy DBLabs Mosaic geometry value to standard Well-Known Binary (WK
 **Migration notes:**
 - **Z values are preserved.** 3D legacy geometries round-trip through `st_legacyaswkb` with their Z coordinate intact.
 - **Polygon holes (interior rings) are preserved.**
-- **SRID is applied separately at ingestion.** The output is plain WKB and carries no SRID; assign the CRS when you read it back, e.g. `ST_GeomFromWKB(gbx_st_legacyaswkb(geom_legacy), 27700)`.
+- **SRID is applied separately at ingestion.** In the default mode the output is plain WKB and carries no SRID; assign the CRS when you read it back, e.g. `ST_GeomFromWKB(gbx_st_legacyaswkb(geom_legacy), 27700)`. In [native mode](./native-spatial-types.mdx) the result is a `GEOMETRY` with the SRID of the legacy geometry.
 - **M (measure) values are out of scope** for this conversion.
 
 <FunctionExamples

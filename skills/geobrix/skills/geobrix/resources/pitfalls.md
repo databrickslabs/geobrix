@@ -11,5 +11,5 @@
 - Assuming a function exists in your install. Each function page has a "Since" badge; check `gbx.__version__`.
 - SQL binds arguments by position. An extra argument is dropped silently instead of raising.
 - Expecting the JAR on Serverless or standard access mode. They run Spark Connect with no JVM; the Python level runs everything.
-- Expecting a `GEOMETRY` result from a session function. Most return WKB or EWKB `BINARY`: wrap it with the built-in `st_geomfromwkb`.
+- Expecting a `GEOMETRY` result from a session function. In the default mode most return WKB or EWKB `BINARY`: wrap it with the built-in `st_geomfromwkb`, or register with `geometry="native"` to get `GEOMETRY(ANY)`.
 - Collecting a big DataFrame for a VizX map. Pass `max_rows` and plot on the driver only.

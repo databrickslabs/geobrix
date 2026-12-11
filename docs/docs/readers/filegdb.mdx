@@ -23,6 +23,7 @@ File Geodatabases contain multiple feature classes (layers). `file_gdb_gbx` pres
 | `layerNumber` | `"0"` | Feature-class index to read (0-based, first feature class). Ignored when `layerName` is set. |
 | `layerName` | `""` (first feature class) | Feature-class (layer) name to read; takes precedence over the index when set. |
 | `asWKB` | `"true"` | Output geometry as WKB (binary) vs WKT (text). |
+| `geometry` | the session mode (`"wkb"`) | `"native"` returns one `GEOMETRY(<srid>)` column and drops `<geom>_srid` and `<geom>_srid_proj`. See [Native spatial types](../api/native-spatial-types.mdx#readers-writers). |
 | `codedDomains` | `"code"` | Fields with a coded-value domain return the stored code in the field's declared type (`"code"`, the default) or the domain's description as a string (`"description"`; a code not listed in the domain returns the code as text). Range domains pass through unchanged. |
 
 All other [vector reader options](./vector#options) (`driverName`, …) are also available.

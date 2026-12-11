@@ -52,7 +52,7 @@ One call registers all grids: `register(spark)`.
 - **Custom Grids**: Define your own regional or equal-area grid systems (cell math, polyfill, tessellation)
 
 :::note Coordinate reference systems
-GridX functions operate in their grid's fixed native CRS and do not take an explicit CRS parameter for cell operations. **BNG** (`gbx_bng_*`) functions work in EPSG:27700 (OSGB36); output geometries are plain WKB in EPSG:27700 — assign the SRID when reading them back (e.g. `ST_GeomFromWKB(bng_geom, 27700)`). **H3** and **quadbin** functions work in EPSG:4326 (WGS84 lon/lat). Raster-to-grid functions (`gbx_rst_*_rastertogrid*`) auto-reproject the input raster to the grid's native CRS when the raster carries a different CRS. See [Coordinate reference systems](./coordinate-reference-systems) for the full CRS model.
+GridX functions operate in their grid's fixed native CRS and do not take an explicit CRS parameter for cell operations. **BNG** (`gbx_bng_*`) functions work in EPSG:27700 (OSGB36); output geometries are plain WKB in EPSG:27700 in the default mode — assign the SRID when reading them back (e.g. `ST_GeomFromWKB(bng_geom, 27700)`). In [native mode](./native-spatial-types.mdx) they are `GEOMETRY` in SRID 27700. **H3** and **quadbin** functions work in EPSG:4326 (WGS84 lon/lat). Raster-to-grid functions (`gbx_rst_*_rastertogrid*`) auto-reproject the input raster to the grid's native CRS when the raster carries a different CRS. See [Coordinate reference systems](./coordinate-reference-systems) for the full CRS model.
 :::
 
 ## Setup {#setup}
@@ -1205,7 +1205,7 @@ Runs as a SQL expression that needs no JAR and no Python, and falls back to a nu
 | `resolution` | `INT` or `STRING` | `STRING` |  | BNG resolution: an index (1 to 6, negative for a quadrant) or a size such as `'1km'` or `'100m'`. |
 {/* END GENERATED gbx_bng_pointascell */}
 
-Convert a point geometry to a BNG grid cell. The point must be supplied as **WKT or WKB** (GeoBrix does not accept native Databricks geometry types).
+Convert a point geometry to a BNG grid cell. The point can be **WKT, EWKT, WKB or EWKB**. In [native mode](./native-spatial-types.mdx) it can also be a `GEOMETRY` or `GEOGRAPHY`. In the default mode on dedicated compute with the JAR, pass `st_asewkb(geom)` for a native value.
 
 :::note Implementation
 Powered by the **pure-Python port of `BNG.scala`** + **shapely**. The point coordinates must be **EPSG:27700** eastings/northings (e.g. `POINT(530000 180000)` for London), **not** WGS84 lon/lat. Exact-parity cell IDs with the JVM level.
@@ -1870,6 +1870,7 @@ It is powered by the **pure-Python port of `BNG.scala`** + **shapely** as a stre
 
 **Returns:**
 - One row per cell with the columns `cellid` (STRING), `core` (BOOLEAN) and `chip` (BINARY, WKB in EPSG:27700), at every level and for WKB or WKT input
+- In [native mode](./native-spatial-types.mdx), `chip` is a `GEOMETRY` in SRID 27700.
 
 <FunctionExamples
   name="bng_tessellateexplode"

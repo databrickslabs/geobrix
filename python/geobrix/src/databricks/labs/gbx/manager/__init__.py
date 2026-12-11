@@ -639,7 +639,11 @@ def _light_deps(fn):
 
 def _say_native_jvm_form(spark, fn, forced: bool, lines) -> None:
     """A native session that was asked for the JVM level of a geometry input says what the function takes now."""
-    if forced and fn.takes_geometry and _api.geometry_mode(spark) == "native":
+    if (
+        forced
+        and (fn.takes_geometry or any(p.geometry_fields for p in fn.params))
+        and _api.geometry_mode(spark) == "native"
+    ):
         lines.append((fn.sql_name, levels.native_jvm_forced_note(fn)))
 
 

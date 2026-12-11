@@ -341,6 +341,12 @@ NATIVE_JVM_SRID_REASON = (
 )
 # Why a native session has no JVM form of an aggregate or a table function that takes or returns a geometry: the form is a SQL
 # function, which cannot wrap either.
+# Why a native session runs a chip function (a parameter that is a struct with a geometry field) at the Python level by default: the
+# Python level takes a chip in any form, a native GEOMETRY chip and a BINARY chip alike, and the JVM form takes GEOMETRY chips only.
+NATIVE_JVM_CHIP_REASON = (
+    "a native session runs it at the Python level, which takes a chip in any form; the JVM form takes GEOMETRY chips only and is used "
+    "when you ask for it (" + FORCE_CALL + ")"
+)
 NATIVE_JVM_OUT_REASON = (
     "a native session wraps the JVM function in a SQL function to type its geometry, and a SQL function cannot wrap "
     "an aggregate or a table function"
@@ -454,8 +460,12 @@ def _takes_geometry_fields(fn) -> bool:
 def native_jvm_forced_note(fn) -> str:
     """The line the manager says when a native session runs ``fn`` on the JVM because it was asked to: what the function takes now."""
     return (
-        f"geobrix: {fn.sql_name} runs on the JVM level in this native session (asked for with level='L1') and takes a GEOMETRY alone "
-        "(wrap WKB with st_geomfromwkb and WKT with st_geomfromtext)"
+        f"geobrix: {fn.sql_name} runs on the JVM level in this native session (asked for with level='L1') and takes "
+        + (
+            "GEOMETRY chips only (a BINARY chip needs st_geomfromwkb on its chip field)"
+            if _takes_geometry_fields(fn) and not fn.takes_geometry
+            else "a GEOMETRY alone (wrap WKB with st_geomfromwkb and WKT with st_geomfromtext)"
+        )
     )
 
 
@@ -517,6 +527,8 @@ def native_jvm_skip(fn) -> Optional[str]:
         return gap
     if fn.takes_geometry:
         return NATIVE_JVM_REASON
+    if _takes_geometry_fields(fn):
+        return NATIVE_JVM_CHIP_REASON
     rule = fn.geometry_srid or ""
     if fn.returns_geometry and (rule in ("input", "grid") or rule.startswith("arg:")):
         return NATIVE_JVM_SRID_REASON

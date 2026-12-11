@@ -1,6 +1,6 @@
 """The `NK` set: the native-mode levels of the geometry functions against their Python level (L3), in a `geometry="native"` session.
 
-Two kinds of pair. The SQL kernel (L0) of five functions, and the JVM form (L1) of thirteen scalars: the JVM function behind a SQL
+Two kinds of pair. The SQL kernel (L0) of five functions, and the JVM form (L1) of fifteen scalars: the JVM function behind a SQL
 function that takes a native GEOMETRY (`manager.jvm.install_l1` in native mode: `st_asewkb` in, `st_geomfromewkb` out). The JVM
 form is forced here and is never a default; the table functions have none (a SQL function cannot wrap one) and are not in the set.
 
@@ -103,6 +103,13 @@ _CHIPS = (
     "SELECT count(*) AS n, sum(pmod(xxhash64(array_sort(transform(g, c -> c.cellid))), 2147483647)) AS fp, "
     "count(g) AS n_out FROM (SELECT {call} AS g FROM {{src}})"
 )
+# a chip pair of `jv_bng_chips` (binary chips) as native chips: the chip field made a GEOMETRY in EPSG:27700 in the form's own SQL
+_CHIP_L = "named_struct('cellid', left.cellid, 'core', left.core, 'chip', CAST(st_setsrid(st_geomfromwkb(left.chip), 27700) AS GEOMETRY(ANY)))"
+_CHIP_R = "named_struct('cellid', right.cellid, 'core', right.core, 'chip', CAST(st_setsrid(st_geomfromwkb(right.chip), 27700) AS GEOMETRY(ANY)))"
+_CHIPFP = (
+    "SELECT count(*) AS n, sum(coalesce(length(st_asewkb(g.chip)), 0)) AS fp, count(g) AS n_out "
+    "FROM (SELECT {call} AS g FROM {{src}})"
+)
 JVM_SPECS = (
     ("gbx_bng_pointascell", _HASH, "jv_bng_points_wkt", "gbx_bng_pointascell(" + _G27700 + ", 3)", ""),
     ("gbx_bng_geomkring", _ARRAY, "bng_polys", "gbx_bng_geomkring(" + _G27700 + ", 3, 1)", ""),
@@ -116,6 +123,8 @@ JVM_SPECS = (
     ("gbx_custom_centroid", _BYTES, "jv_custom_cells", f"gbx_custom_centroid(cellid, {_GRID})", ""),
     ("gbx_st_legacyaswkb", _BYTES, "jv_legacy_polys", "gbx_st_legacyaswkb(geom)", ""),
     ("gbx_rst_boundingbox", _BYTES, "dem_1024_mem", "gbx_rst_boundingbox(tile)", ""),
+    ("gbx_bng_cellunion", _CHIPFP, "jv_bng_chips", f"gbx_bng_cellunion({_CHIP_L}, {_CHIP_R})", ""),
+    ("gbx_bng_cellintersection", _CHIPFP, "jv_bng_chips", f"gbx_bng_cellintersection({_CHIP_L}, {_CHIP_R})", ""),
 )  # fmt: skip
 # the kernel pairs that also have a JVM form
 JVM_ALSO = ("gbx_st_transformcrs",)

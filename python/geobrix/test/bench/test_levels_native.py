@@ -1,4 +1,4 @@
-"""The NK set (`bench/levels_native.py`): the A/B of the five native-mode SQL kernels and of the thirteen JVM forms, and what the
+"""The NK set (`bench/levels_native.py`): the A/B of the five native-mode SQL kernels and of the fifteen JVM forms, and what the
 levels harness does for it."""
 
 from databricks.labs.gbx import manifest
@@ -29,6 +29,8 @@ JVM_FNS = {
     "gbx_st_legacyaswkb",
     "gbx_rst_boundingbox",
     "gbx_st_transformcrs",
+    "gbx_bng_cellunion",
+    "gbx_bng_cellintersection",
 }
 FNS = KERNEL_FNS | JVM_FNS
 

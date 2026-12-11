@@ -506,6 +506,41 @@ def test_bng_chips_in_structs_and_arrays_are_geometry_in_27700(nat, wkb):
         assert row["chip"] is None or row["chip"].getSrid() == 27700
 
 
+def test_the_chip_functions_take_a_binary_chip_and_a_native_chip_at_the_default_level_of_a_native_session(
+    nat, wkb
+):
+    """A default level accepts every input form: a native session reading an older wkb-mode table passes BINARY chips, and the Python
+    level (the native default of `gbx_bng_cellunion` and `gbx_bng_cellintersection`, whatever JAR is present) takes them, as it takes a
+    native GEOMETRY chip, with the same answer."""
+    from databricks.labs.gbx import _api
+
+    call = f"gbx_bng_tessellate('{BNG_AREA}', 3, true)"
+    native = "named_struct('cellid', c.cellid, 'core', c.core, 'chip', c.chip)"
+    binary = (
+        "named_struct('cellid', c.cellid, 'core', c.core, 'chip', st_asbinary(c.chip))"
+    )
+    for fn in ("gbx_bng_cellunion", "gbx_bng_cellintersection"):
+        assert _api.chosen(nat)[fn][0] == "L3", "the native default is the Python level"
+        got = {}
+        for what, chip in (("native", native), ("binary", binary)):
+            q = f"SELECT c.cellid AS cell, {fn}({chip}, {chip}) AS r FROM (SELECT explode({call}) AS c)"
+            df = nat.sql(q)
+            assert (
+                df.schema["r"].dataType.simpleString()
+                == "struct<cellid:string,core:boolean,chip:geometry(any)>"
+            )
+            got[what] = {r["cell"]: r["r"] for r in df.collect()}
+        assert got["native"].keys() == got["binary"].keys() and got["native"]
+        for cell, a in got["native"].items():
+            b = got["binary"][cell]
+            assert (a["cellid"], a["core"]) == (b["cellid"], b["core"]), cell
+            if a["chip"] is None:
+                assert b["chip"] is None, cell
+            else:
+                assert a["chip"].getSrid() == b["chip"].getSrid() == 27700, cell
+                assert bytes(a["chip"].getBytes()) == bytes(b["chip"].getBytes()), cell
+
+
 def test_bng_chip_aggregates_and_array_twins_return_geometry_in_27700(nat, wkb):
     tess = f"explode(gbx_bng_tessellate('{BNG_AREA}', 3))"
     for fn in ("gbx_bng_cellunion_agg", "gbx_bng_cellintersection_agg"):

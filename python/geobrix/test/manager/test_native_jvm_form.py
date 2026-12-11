@@ -34,7 +34,9 @@ GEOMETRY_IN = [
 ]
 # the scalars that return a geometry whose SRID the JVM does not write (a grid, a legacy geometry, a raster)
 SRID_FROM_INPUT = ["gbx_custom_centroid", "gbx_st_legacyaswkb", "gbx_rst_boundingbox"]
-HAS_FORM = GEOMETRY_IN + SRID_FROM_INPUT
+# the chip functions: a struct parameter with a GEOMETRY field, converted for the JVM
+CHIP_FORMS = ["gbx_bng_cellintersection", "gbx_bng_cellunion"]
+HAS_FORM = GEOMETRY_IN + SRID_FROM_INPUT + CHIP_FORMS
 # the table functions: a SQL function cannot wrap one
 NO_FORM = [
     "gbx_bng_geomkloopexplode",
@@ -1034,13 +1036,58 @@ def test_the_chip_parameters_declare_which_field_holds_the_geometry():
         assert manifest.geometry_fields_problems(F[n]) == [], n
 
 
-def test_the_default_native_level_of_the_chip_functions_is_the_jvm_form_and_their_twins_have_none():
+def test_the_default_native_level_of_the_chip_functions_is_python_and_wkb_mode_keeps_the_jvm_level():
+    """A default level accepts every input form: the Python level takes a chip in any form (a native GEOMETRY chip and a BINARY one),
+    the JVM form takes GEOMETRY chips only, so a native session uses the JVM form when asked to (forced), never by default.
+    """
     for n in CHIP_JVM_FNS:
-        assert levels.select(F[n], _caps(), geometry="native").level == "L1", n
-        assert levels.native_jvm_form_gap(F[n]) is None
+        assert (
+            levels.select(F[n], _caps(), geometry="wkb").level == "L1"
+        ), n  # wkb mode: unchanged
+        choice = levels.select(F[n], _caps(), geometry="native")
+        assert choice.level == "L3", n
+        assert any(levels.NATIVE_JVM_CHIP_REASON in r for r in choice.reasons), n
+        assert (
+            levels.select(F[n], _caps(), prefer="L1", geometry="native").level == "L3"
+        )
+        assert levels.native_jvm_form_gap(F[n]) is None, "the form exists; it is forced"
+        assert (
+            levels.select(F[n], _caps(), ("L1", "-"), geometry="native").level == "L1"
+        )
     for n in CHIP_TWINS:
         assert "L1" not in F[n].levels, n
         assert levels.select(F[n], _caps(), geometry="native").level == "L3", n
+
+
+def test_the_chip_reason_is_in_user_words_and_says_how_to_ask_for_the_jvm_form():
+    text = levels.NATIVE_JVM_CHIP_REASON
+    assert (
+        "Python level" in text and "any form" in text and "GEOMETRY chips only" in text
+    )
+    assert "register_family(" in text and "level='L1'" in text
+    note = levels.native_jvm_forced_note(F["gbx_bng_cellunion"])
+    assert "GEOMETRY chips only" in note and "st_geomfromwkb" in note
+    assert "GEOMETRY alone" in levels.native_jvm_forced_note(F["gbx_bng_polyfill"])
+
+
+def test_a_forced_chip_function_says_what_it_takes(monkeypatch):
+    from databricks.labs.gbx import _native_out as no
+
+    monkeypatch.setenv("GBX_REGISTER_WORKERS", "1")
+    monkeypatch.setattr(capabilities, "detect", lambda spark, need_jvm=False: _caps())
+    monkeypatch.setattr(capabilities, "forget", lambda spark: None)
+    monkeypatch.setattr(no, "adapt_udf", lambda f, plan, rt=None: f)
+    monkeypatch.setattr(no, "adapt_udtf", lambda f, plan: f)
+    stub = JvmStub("wkb")
+    res = manager.register_family(
+        stub, ("gbx_",), only=["gbx_bng_cellunion"], level="L1", geometry="native"
+    )
+    assert res["gbx_bng_cellunion"].level == "L1"
+    assert any(
+        "chip:geometry(any)" in t and "st_asewkb(left_chip.chip)" in t
+        for t in stub.sql_text
+    )
+    assert any("GEOMETRY chips only" in note for note in res.notes), res.notes
 
 
 @pytest.mark.parametrize("name", CHIP_JVM_FNS)

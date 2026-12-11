@@ -419,28 +419,71 @@ def _chip_pairs(spark):
     )
 
 
+def _chip_rows(value):
+    """The rows of `collect_list(struct(cellid, f(l, r)))` as comparable tuples: (cell, core, srid, normalized chip geometry)."""
+    out = []
+    for cell, r in value:
+        chip = r[2]
+        out.append((cell, r[0], r[1], None if chip is None else (chip[0], shapely.to_wkb(chip[1]))))
+    return out
+
+
 @pytest.mark.parametrize("name", ["gbx_bng_cellunion", "gbx_bng_cellintersection"])
-def test_a_native_chip_goes_through_the_chip_functions_at_their_default_level_as_it_does_through_python(spark, name):
-    """The chain a native session runs by default: tessellate, then the chip function on the JVM (the default level where the JAR is
-    present). The wrapper rebuilds each chip with `st_asewkb(<chip>)` for the JVM and makes the result a GEOMETRY again."""
+def test_a_native_chip_chain_is_the_python_level_by_default_and_the_jvm_form_when_forced_and_both_equal_wkb_mode(spark, name):
+    """tessellate, then the chip function. The native default is the Python level (it takes a chip in any form); the JVM form takes
+    GEOMETRY chips only and is used when asked for. Each answers as the wkb-mode function does on the same chips."""
     _chip_pairs(spark)
     sql = f"SELECT array_sort(collect_list(struct(cellid, {name}(l, r)))) FROM gbx_chip_pairs"
     res = manager.register(spark, only=[name], geometry="native")
-    assert res[name].level == "L1", "the JVM level is the native default for this function"
+    assert res[name].level == "L3", "the native default is the Python level, with or without the JAR"
     default = _one(spark, sql)
-    _force(spark, name, "L3")
-    python = _one(spark, sql)
-    assert not (isinstance(default, str) and default.startswith("<error")), default
-    assert not (isinstance(python, str) and python.startswith("<error")), python
-    assert len(default) == len(python) and len(default) > 0
-    for (cell_a, got), (cell_b, want) in zip(default, python):
-        assert cell_a == cell_b
-        assert got[0] == want[0] and got[1] == want[1], "the cell and the core flag"
-        if want[2] is None:
-            assert got[2] is None
+    _force(spark, name, "L1")
+    forced = _one(spark, sql)
+    for what in (default, forced):
+        assert not (isinstance(what, str) and what.startswith("<error")), what
+    assert len(default) == len(forced) > 0
+    assert _chip_rows(default) == _chip_rows(forced)
+    # the wkb-mode function on the same chips (bytes in the chip field)
+    manager.register(spark, only=["gbx_bng_tessellate", name], geometry="wkb")
+    a, b = _geom(BOX_A), _geom(BOX_B)
+    wkb_chain = (
+        f"SELECT array_sort(collect_list(struct(x.cellid, {name}("
+        "named_struct('cellid', x.cellid, 'core', x.acore, 'chip', x.achip), "
+        "named_struct('cellid', x.cellid, 'core', x.bcore, 'chip', x.bchip))))) FROM "
+        "(SELECT a.cellid AS cellid, a.core AS acore, a.chip AS achip, b.core AS bcore, b.chip AS bchip FROM "
+        f"(SELECT inline(gbx_bng_tessellate(st_asbinary({a}), 3, true))) a JOIN "
+        f"(SELECT inline(gbx_bng_tessellate(st_asbinary({b}), 3, true))) b ON a.cellid = b.cellid) x"
+    )
+    reference = {cell: r for cell, r in spark.sql(wkb_chain).collect()[0][0]}
+    got = {cell: (core, chip) for cell, _, core, chip in _chip_rows(default)}
+    assert set(got) == set(reference), "the same cells"
+    for cell, (core, chip) in got.items():
+        want_core, want_chip = reference[cell][1], reference[cell][2]
+        assert core == want_core, cell
+        if want_chip is None:
+            assert chip is None, cell
         else:
-            assert got[2][0] == want[2][0] == BNG, "the grid's SRID on the chip"
-            assert _same(got[2], want[2]), cell_a
+            assert chip[0] == BNG, "the grid's SRID on a native chip"
+            assert shapely.equals_exact(
+                shapely.normalize(shapely.from_wkb(chip[1])),
+                shapely.normalize(shapely.from_wkb(bytes(want_chip))),
+                COORD,
+            ), cell
+
+
+def test_a_binary_chip_works_in_a_native_session_at_the_default_level(spark):
+    """A native session reading a table a wkb-mode session wrote passes BINARY chips; the default level takes them."""
+    _chip_pairs(spark)
+    manager.register(spark, only=["gbx_bng_cellunion"], geometry="native")
+    native = "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion(l, r)))) FROM gbx_chip_pairs"
+    binary = (
+        "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion("
+        "named_struct('cellid', l.cellid, 'core', l.core, 'chip', st_asbinary(l.chip)), "
+        "named_struct('cellid', r.cellid, 'core', r.core, 'chip', st_asbinary(r.chip)))))) FROM gbx_chip_pairs"
+    )
+    got, want = _one(spark, binary), _one(spark, native)
+    assert not (isinstance(got, str) and got.startswith("<error")), got
+    assert _chip_rows(got) == _chip_rows(want)
 
 
 def test_the_chip_twins_run_in_python_on_native_chips(spark):

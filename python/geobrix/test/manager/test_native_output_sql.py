@@ -117,7 +117,10 @@ def test_the_result_wrapper_calls_the_private_function_with_every_parameter():
             "gbx_rst_boundingbox",
             "L3",
         ),  # the JVM form that writes the raster's SRID is used only when forced
-        ("gbx_bng_cellunion", "L1"),  # a struct: wrapped
+        (
+            "gbx_bng_cellunion",
+            "L3",
+        ),  # a chip in any form is the Python level's; the JVM form takes GEOMETRY chips and is forced
         (
             "gbx_custom_centroid",
             "L3",
@@ -140,6 +143,7 @@ def test_native_mode_keeps_the_jvm_level_where_its_result_can_be_wrapped(name, l
             or levels.NATIVE_JVM_OUT_REASON in r
             or levels.NATIVE_JVM_RASTER_REASON in r
             or levels.NATIVE_JVM_SRID_REASON in r
+            or levels.NATIVE_JVM_CHIP_REASON in r
             for r in choice.reasons
         )
 

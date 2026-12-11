@@ -245,17 +245,20 @@ def test_custom_centroid_has_the_srid_of_the_grid_and_the_centre_of_the_cell(spa
 # --------------------------------------------------------------------------------------------------- legacy and CRS
 
 
-def test_legacyaswkb_has_the_srid_of_the_legacy_struct(spark):
+def test_legacyaswkb_is_binary_wkb_in_a_native_session_and_both_levels_give_the_same_bytes(spark):
+    """Like every `*_aswkb` it states its format: BINARY WKB with no SRID in either mode, at the JVM level and the Python level."""
     for srid in (0, 27700, 4326):
         struct = (
             f"named_struct('typeId', 5, 'srid', {srid}, "
             "'boundaries', array(array(array(0D, 0D), array(10D, 0D), array(10D, 10D), array(0D, 10D), array(0D, 0D))), "
             "'holes', array(array(array(array(2D, 2D), array(4D, 2D), array(4D, 4D), array(2D, 4D), array(2D, 2D)))))"
         )
-        jvm, py = _both(spark, "gbx_st_legacyaswkb", f"SELECT gbx_st_legacyaswkb({struct})")
+        sql = f"SELECT gbx_st_legacyaswkb({struct})"
+        jvm, py = _both(spark, "gbx_st_legacyaswkb", sql)
         _ok(jvm, py)
-        assert jvm[0] == py[0] == srid, (srid, jvm[0], py[0])
-        assert _same(jvm, py)
+        assert isinstance(jvm, (bytes, bytearray)) and bytes(jvm) == bytes(py), srid
+        assert shapely.get_srid(shapely.from_wkb(bytes(jvm))) == 0
+        assert spark.sql(sql).schema[0].dataType.simpleString() == "binary"
 
 
 WGS = shapely.Polygon([(11.0, 42.0), (11.4, 42.0), (11.4, 42.4), (11.0, 42.4), (11.0, 42.0)])
@@ -409,7 +412,7 @@ def test_legacyaswkb_keeps_z_as_the_python_level_does(spark, cls):
         pts = [(x, y, 5.0 + (i % 4)) for i, (x, y) in enumerate(pts)]
     ring = "array(" + ", ".join("array(" + ", ".join(f"{v}D" for v in p) + ")" for p in pts) + ")"
     struct = f"named_struct('typeId', 5, 'srid', 27700, 'boundaries', array({ring}), 'holes', array(array()))"
-    jvm, py = _both(spark, "gbx_st_legacyaswkb", f"SELECT st_asewkb(gbx_st_legacyaswkb({struct}))")
+    jvm, py = _both(spark, "gbx_st_legacyaswkb", f"SELECT gbx_st_legacyaswkb({struct})")
     _ok(jvm, py)
     assert bytes(jvm) == bytes(py)
 
@@ -418,6 +421,11 @@ def test_legacyaswkb_keeps_z_as_the_python_level_does(spark, cls):
 
 BOX_A = shapely.box(530000.0, 180000.0, 532500.0, 181500.0)
 BOX_B = shapely.box(531000.0, 180500.0, 533500.0, 182000.0)
+
+
+def _force_default_level(spark, name):
+    """The level a native session registers for `name` with no level forced."""
+    return manager.register(spark, only=[name], geometry="native")[name].level
 
 
 def _chip_pairs(spark):
@@ -444,15 +452,15 @@ def _chip_rows(value):
 
 
 @pytest.mark.parametrize("name", ["gbx_bng_cellunion", "gbx_bng_cellintersection"])
-def test_a_native_chip_chain_is_the_python_level_by_default_and_the_jvm_form_when_forced_and_both_equal_wkb_mode(spark, name):
-    """tessellate, then the chip function. The native default is the Python level (it takes a chip in any form); the JVM form takes
-    GEOMETRY chips only and is used when asked for. Each answers as the wkb-mode function does on the same chips."""
+def test_a_native_chip_chain_is_the_jvm_form_by_default_and_the_python_level_when_forced_and_both_equal_wkb_mode(spark, name):
+    """tessellate, then the chip function. The native default is the JVM form (2.9x to 4.1x), which takes GEOMETRY chips; the Python
+    level takes a chip in any form and is used when forced. Each answers as the wkb-mode function does on the same chips."""
     _chip_pairs(spark)
     sql = f"SELECT array_sort(collect_list(struct(cellid, {name}(l, r))), (x, y) -> IF(x.cellid < y.cellid, -1, IF(x.cellid > y.cellid, 1, 0))) FROM gbx_chip_pairs"
     res = manager.register(spark, only=[name], geometry="native")
-    assert res[name].level == "L3", "the native default is the Python level, with or without the JAR"
+    assert res[name].level == "L1", "the native default is the JVM form on dedicated compute with the JAR"
     default = _one(spark, sql)
-    _force(spark, name, "L1")
+    _force(spark, name, "L3")
     forced = _one(spark, sql)
     for what in (default, forced):
         assert not (isinstance(what, str) and what.startswith("<error")), what
@@ -487,10 +495,13 @@ def test_a_native_chip_chain_is_the_python_level_by_default_and_the_jvm_form_whe
             ), cell
 
 
-def test_a_binary_chip_works_in_a_native_session_at_the_default_level(spark):
-    """A native session reading a table a wkb-mode session wrote passes BINARY chips; the default level takes them."""
+def test_a_binary_chip_works_in_a_native_session_at_the_python_level_and_the_jvm_default_refuses_it(spark):
+    """A native session reading a table a wkb-mode session wrote passes BINARY chips: the Python level takes them, and the JVM default
+    refuses them at analysis (convert the chip field with `st_geomfromwkb`)."""
     _chip_pairs(spark)
     manager.register(spark, only=["gbx_bng_cellunion"], geometry="native")
+    assert _force_default_level(spark, "gbx_bng_cellunion") == "L1"
+    _force(spark, "gbx_bng_cellunion", "L3")
     native = "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion(l, r))), (x, y) -> IF(x.cellid < y.cellid, -1, IF(x.cellid > y.cellid, 1, 0))) FROM gbx_chip_pairs"
     binary = (
         "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion("
@@ -501,6 +512,9 @@ def test_a_binary_chip_works_in_a_native_session_at_the_default_level(spark):
     got, want = _one(spark, binary), _one(spark, native)
     assert not (isinstance(got, str) and got.startswith("<error")), got
     assert _chip_rows(got) == _chip_rows(want)
+    manager.register(spark, only=["gbx_bng_cellunion"], geometry="native")  # the default again: the JVM form
+    refused = _one(spark, binary)
+    assert isinstance(refused, str) and "DATATYPE_MISMATCH" in refused and "GEOMETRY" in refused.upper(), refused[:300]
 
 
 def test_the_chip_twins_run_in_python_on_native_chips(spark):
@@ -517,32 +531,61 @@ def test_the_chip_twins_run_in_python_on_native_chips(spark):
 # ------------------------------------------------------------------------------------------------------- the contract
 
 
-def test_the_jvm_form_takes_a_geometry_alone(spark):
-    """WKB and WKT do not reach the JVM form: wrap them with `st_geomfromwkb` / `st_geomfromtext`. The Python level takes both."""
+def test_the_jvm_default_takes_a_geometry_alone_and_the_python_level_takes_every_form(spark):
+    """WKB and WKT do not reach the JVM default: Spark refuses them at analysis (DATATYPE_MISMATCH); convert them with `st_geomfromwkb`
+    and `st_geomfromtext`. A GEOGRAPHY has no implicit cast to GEOMETRY either. The Python level takes every form."""
     wkb = shapely.to_wkb(POLY).hex()
-    _force(spark, "gbx_bng_polyfill", "L3")
-    assert spark.sql(f"SELECT size(gbx_bng_polyfill(X'{wkb}', 3))").collect()[0][0] > 0
-    _force(spark, "gbx_bng_polyfill", "L1")
-    with pytest.raises(Exception) as err:
-        spark.sql(f"SELECT gbx_bng_polyfill(X'{wkb}', 3)").collect()
-    assert "GEOMETRY" in str(err.value).upper() or "DATATYPE_MISMATCH" in str(err.value).upper() or "CAST" in str(err.value).upper()
+    assert _force_default_level(spark, "gbx_bng_polyfill") == "L1"
+    for label, arg in (
+        ("BINARY", f"X'{wkb}'"),
+        ("STRING", f"'{POLY.wkt}'"),
+        ("GEOGRAPHY", f"st_geogfromwkb(X'{shapely.to_wkb(shapely.box(0, 50, 1, 51)).hex()}')"),
+    ):
+        with pytest.raises(Exception) as err:
+            spark.sql(f"SELECT gbx_bng_polyfill({arg}, 3)").collect()
+        text = str(err.value)
+        assert "DATATYPE_MISMATCH" in text and "GEOMETRY" in text.upper(), (label, text[:300])
+        assert "CAST_WITHOUT_SUGGESTION" in text or "UNEXPECTED_INPUT_TYPE" in text, (label, text[:300])
+        assert "Fix:" not in text
     wrapped = spark.sql(f"SELECT size(gbx_bng_polyfill(st_setsrid(st_geomfromwkb(X'{wkb}'), 27700), 3))").collect()[0][0]
     assert wrapped > 0
+    _force(spark, "gbx_bng_polyfill", "L3")
+    assert spark.sql(f"SELECT size(gbx_bng_polyfill(X'{wkb}', 3))").collect()[0][0] == wrapped
+    manager.register(spark, only=["gbx_bng_polyfill"], geometry="native")
 
 
-def test_a_native_session_takes_the_python_level_for_a_function_that_takes_a_geometry(spark):
-    """The JVM form takes a GEOMETRY alone, and a default takes every form the Python level takes: so these stay at the Python level
-    though the JVM form is 2.3x to 15x faster (NK, DBR 19)."""
-    for name in ("gbx_bng_polyfill", "gbx_bng_pointascell", "gbx_st_transformcrs", "gbx_bng_cellunion", "gbx_custom_polyfill"):
-        res = manager.register(spark, only=[name], geometry="native")
-        assert res[name].level == "L3", (name, res[name])
+MEASURED_JVM_DEFAULTS = [
+    "gbx_bng_pointascell",
+    "gbx_bng_polyfill",
+    "gbx_bng_geomkring",
+    "gbx_bng_geomkloop",
+    "gbx_bng_tessellate",
+    "gbx_bng_cellunion",
+    "gbx_bng_cellintersection",
+    "gbx_custom_pointascell",
+    "gbx_custom_polyfill",
+    "gbx_custom_geomkring",
+    "gbx_custom_geomkloop",
+    "gbx_st_transformcrs",
+    "gbx_rst_boundingbox",
+    "gbx_custom_centroid",
+]
 
 
-def test_a_native_session_takes_the_jvm_form_for_a_function_that_takes_no_geometry_and_it_was_measured_faster(spark):
-    """The NK A/B: the custom-grid centroid 8x to 33x, the legacy decode 4x to 18x, the raster box 1.26x and 1.35x (DBR 19, JAR)."""
-    for name in ("gbx_rst_boundingbox", "gbx_custom_centroid", "gbx_st_legacyaswkb"):
+def test_a_native_session_takes_the_jvm_form_by_default_where_it_was_measured_faster(spark):
+    """The NK A/B on DBR 19 with the JAR: 12 forms that take a geometry or a chip (2.3x to 17x), the custom-grid centroid (8x to 33x)
+    and the raster box (1.26x and 1.35x). The wkb-mode JVM default of `gbx_st_legacyaswkb` and `gbx_bng_centroid` stays."""
+    for name in MEASURED_JVM_DEFAULTS + ["gbx_st_legacyaswkb", "gbx_bng_centroid"]:
         res = manager.register(spark, only=[name], geometry="native")
         assert res[name].level == "L1", (name, res[name])
+
+
+def test_a_wkb_session_keeps_the_jvm_level_it_always_had_and_takes_wkb(spark):
+    wkb = shapely.to_wkb(POLY).hex()
+    res = manager.register(spark, only=["gbx_bng_polyfill"], geometry="wkb")
+    assert res["gbx_bng_polyfill"].level == "L1"
+    assert spark.sql(f"SELECT size(gbx_bng_polyfill(X'{wkb}', 3))").collect()[0][0] > 0
+    manager.register(spark, only=[], geometry="native")
 
 
 # ------------------------------------------------------------------------------------------------------ the raster box
@@ -598,6 +641,47 @@ def test_boundingbox_of_a_raster_with_no_crs_is_the_box_with_srid_0_at_both_leve
     _ok(jvm, py)
     assert jvm[0] == py[0] == 0
     assert _same(jvm, py)
+
+
+CUSTOM_CRS = "+proj=tmerc +lat_0=0 +lon_0=3 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m"
+NO_SRID_TEXT = (
+    "gbx_rst_boundingbox: the result has a CRS with no integer SRID, which a native GEOMETRY cannot carry. "
+    'Fix: register with geometry="wkb" to keep a CRS without an SRID.'
+)
+
+
+def test_boundingbox_of_a_raster_whose_crs_has_no_integer_srid_is_refused_with_one_text_at_both_levels(spark):
+    """A native GEOMETRY cannot carry a CRS with no EPSG or ESRI code, and GeoBrix does not drop it: the JVM companion raises the
+    Python level's text word for word. A wkb session keeps the plain WKB it always gave."""
+    sql = f"SELECT gbx_rst_boundingbox(gbx_rst_fromcontent(X'{_tile_bytes(CUSTOM_CRS, 1000.0, 2000.0, 10.0).hex()}', 'GTiff'))"
+    manager.register(spark, only=["gbx_rst_fromcontent"], geometry="native")
+    for level in ("L3", "L1"):
+        _force(spark, "gbx_rst_boundingbox", level)
+        with pytest.raises(Exception) as err:
+            spark.sql(sql).collect()
+        assert NO_SRID_TEXT in str(err.value), (level, str(err.value)[:600])
+    manager.register(spark, only=["gbx_rst_fromcontent", "gbx_rst_boundingbox"], geometry="wkb")
+    plain = spark.sql(sql).collect()[0][0]
+    assert plain is not None and shapely.get_srid(shapely.from_wkb(bytes(plain))) == 0
+    manager.register(spark, only=["gbx_rst_boundingbox"], geometry="native")
+
+
+def test_a_batch_of_mixed_srids_gives_each_row_its_own_answer_at_the_default_jvm_form(spark):
+    """The SRID is read per row: one batch holds a WGS84 and a web mercator point."""
+    sql = (
+        "SELECT collect_list(st_srid(gbx_st_transformcrs(g, 'EPSG:27700'))) AS srids, "
+        "collect_list(st_asbinary(gbx_st_transformcrs(g, 'EPSG:27700'))) AS wkbs FROM ("
+        "SELECT 0 AS i, st_geomfromtext('POINT (-0.1276 51.5072)', 4326) AS g UNION ALL "
+        "SELECT 1 AS i, st_geomfromtext('POINT (-14204 6711542)', 3857) AS g)"
+    )
+    assert _force_default_level(spark, "gbx_st_transformcrs") == "L1"
+    jvm = spark.sql(sql).collect()[0]
+    _force(spark, "gbx_st_transformcrs", "L3")
+    py = spark.sql(sql).collect()[0]
+    manager.register(spark, only=["gbx_st_transformcrs"], geometry="native")
+    assert list(jvm["srids"]) == list(py["srids"]) == [27700, 27700]
+    for a, b in zip(jvm["wkbs"], py["wkbs"]):
+        assert shapely.equals_exact(shapely.from_wkb(bytes(a)), shapely.from_wkb(bytes(b)), 1e-3)
 
 
 ORIENTATIONS = {

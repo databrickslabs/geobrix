@@ -197,7 +197,7 @@ def test_transformcrs_is_null_outside_the_target_area_of_use_where_the_built_in_
 
 def test_whether_a_native_geometry_accepts_nan_z_is_recorded(native, rec):
     """Does ``GEOMETRY`` hold a vertex whose Z is NaN? GeoBrix refuses it today. The value is
-    ISO WKB (type 1002, LINESTRING Z), the form a native value has; the page's EWKB hex is GeoBrix's own input to ``setcrs``."""
+    ISO WKB (type 1002, LINESTRING Z), the form a native value has; the page's EWKB hex is GeoBrix's own input to ``shiftlongitude``, which takes WKB at the Python level."""
     import struct
 
     iso = struct.pack("<BIIdddddd", 1, 1002, 2, 15.0, 51.0, 5.0, 16.0, 52.0, float("nan"))
@@ -224,7 +224,7 @@ def test_whether_a_native_geometry_accepts_nan_z_is_recorded(native, rec):
     rec("nan_z", outcome)
     # GeoBrix's own refusal stands whatever the runtime does: the Fix text is the page's
     with pytest.raises(Exception) as err:
-        native.sql(f"SELECT gbx_st_setcrs(unhex('{EWKB_LINE_Z_NAN}'), 'EPSG:32633')").collect()
+        native.sql(f"SELECT gbx_st_shiftlongitude(unhex('{EWKB_LINE_Z_NAN}'))").collect()
     assert "Fix: give every vertex a Z" in str(err.value)
 
 

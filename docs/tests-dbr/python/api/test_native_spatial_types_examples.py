@@ -81,12 +81,56 @@ def test_register_goes_back_to_the_default_mode(spark):
     assert _api.geometry_mode(spark) == "wkb"
 
 
-def test_one_name_takes_geometry_geography_and_the_text_and_binary_forms(native):
-    row = _one(native, docker_ex.INPUT_FORMS_SQL)
+def test_the_python_level_takes_every_form_in_the_default_mode(spark):
+    """The default mode takes every form of a geometry under one name (the page's first example)."""
+    _need_native_types()
+    from databricks.labs.gbx import _api, register
+
+    register(spark, only=["gbx_st_crs"], geometry="wkb")
+    assert _api.geometry_mode(spark) == "wkb"
+    row = _one(spark, docker_ex.INPUT_FORMS_SQL)
     assert (row["ewkt"], row["ewkb"], row["wkt"], row["wkb"]) == ("EPSG:4326", "EPSG:4326", None, None)
+
+
+def test_a_native_default_takes_a_geometry_and_the_other_forms_convert_first(native):
+    from databricks.labs.gbx import _api
+
+    assert _api.chosen(native)["gbx_st_crs"][0] == "L0"  # the default of a native session: a SQL kernel
     row = _one(native, ex.NATIVE_INPUT_FORMS_SQL)
     assert row["geometry"] == "EPSG:3857"
-    assert row["geography"] == "EPSG:4326"
+    assert row["from_wkb"] == row["from_wkt"] == row["from_geography"] == "EPSG:4326"
+
+
+@pytest.mark.parametrize(
+    "sql,source",
+    [
+        (ex.WKB_REFUSED_SQL, "BINARY"),
+        (ex.WKT_REFUSED_SQL, "STRING"),
+        (ex.GEOGRAPHY_REFUSED_SQL, "GEOGRAPHY"),
+    ],
+    ids=["wkb", "wkt", "geography"],
+)
+def test_wkb_wkt_and_geography_are_refused_by_spark_at_analysis_with_the_type_mismatch(native, sql, source):
+    """The error is Spark's, a DATATYPE_MISMATCH, not a GeoBrix Fix. A SQL function casts its argument to its declared type:
+    the class is CAST_WITHOUT_SUGGESTION (cannot cast to GEOMETRY(ANY)); a built-in says UNEXPECTED_INPUT_TYPE. There is no
+    implicit cast from GEOGRAPHY."""
+    with pytest.raises(Exception) as err:
+        native.sql(sql).collect()
+    text = str(err.value)
+    assert "DATATYPE_MISMATCH" in text, text[:300]
+    assert "CAST_WITHOUT_SUGGESTION" in text or "UNEXPECTED_INPUT_TYPE" in text, text[:300]
+    assert source in text.upper() and "GEOMETRY" in text.upper(), text[:300]
+    assert "Fix:" not in text
+
+
+def test_a_geography_converts_with_its_own_srid_or_a_cast_to_the_same_srid(native):
+    row = _one(
+        native,
+        """SELECT gbx_st_crs(CAST(g AS GEOMETRY(4326))) AS by_cast,
+                  gbx_st_crs(st_geomfromwkb(st_asbinary(g), st_srid(g))) AS by_srid
+           FROM (SELECT st_geogfromtext('POINT (1 2)') AS g)""",
+    )
+    assert row["by_cast"] == row["by_srid"] == "EPSG:4326"
 
 
 def test_a_result_is_geometry_any_with_the_srid_of_its_input(native):
@@ -157,6 +201,13 @@ def test_fix_srid_refuses_two_srids_srid_zero_a_missing_geometry_and_a_wrong_col
         fix_srid(zero, "geom")
     assert str(err.value).endswith(docker_ex.FIX_TEXTS["fix_srid_zero"].replace("<col>", "geom"))
 
+    # a layer with no CRS reads as GEOMETRY(0): a fixed type, with no CRS to store
+    fixed_zero = native.sql("SELECT st_geomfromtext('POINT (1 2)') AS geom")
+    assert fixed_zero.schema["geom"].dataType.srid == 0
+    with pytest.raises(ValueError) as err:
+        fix_srid(fixed_zero, "geom")
+    assert str(err.value).endswith(docker_ex.FIX_TEXTS["fix_srid_zero"].replace("<col>", "geom"))
+
     empty = native.sql("SELECT gbx_st_makevalid(st_geomfromtext('POINT (1 2)', 4326)) AS geom WHERE false")
     with pytest.raises(ValueError) as err:
         fix_srid(empty, "geom")
@@ -222,48 +273,66 @@ def _wkb_hex(spark, sql):
     return [bytes(r[0]).hex() for r in spark.sql(sql).collect()]
 
 
-def test_the_built_in_sql_kernel_can_be_forced_and_gives_the_default_answer(native):
+def test_the_python_level_can_be_forced_to_take_every_form_and_the_default_comes_back(native):
+    ns = {"spark": native}
+    with pytest.raises(Exception, match="DATATYPE_MISMATCH"):
+        native.sql(ex.WKB_REFUSED_SQL).collect()
+    exec(ex.FORCE_L3_PYTHON, ns)  # noqa: S102
+    assert ns["levels"]["gbx_st_crs"].level == "L3"
+    assert _one(native, ex.FORCE_L3_SQL)["crs"] == "EPSG:4326"
+    exec(ex.DEFAULT_LEVEL_PYTHON, ns)  # noqa: S102
+    from databricks.labs.gbx import _api
+
+    assert _api.chosen(native)["gbx_st_crs"][0] == "L0"
+    with pytest.raises(Exception, match="DATATYPE_MISMATCH"):
+        native.sql(ex.WKB_REFUSED_SQL).collect()
+
+
+def test_the_built_in_sql_kernel_of_makevalid_gives_the_python_answer(native):
     bowtie = "st_geomfromtext('POLYGON ((0 0, 2 2, 2 0, 0 2, 0 0))', 4326)"
     query = f"SELECT st_asbinary(gbx_st_makevalid({bowtie}))"
     try:
         native.sql("DESCRIBE FUNCTION st_makevalid").collect()
     except Exception as err:  # noqa: BLE001
         pytest.skip(f"the runtime has no built-in st_makevalid: {str(err)[:80]}")
-    ns = {"spark": native}
-    exec(ex.FORCE_L0_PYTHON, ns)  # noqa: S102
-    assert ns["levels"]["gbx_st_makevalid"].level == "L0"
-    at_l0 = _wkb_hex(native, query)
-    exec(ex.DEFAULT_LEVEL_PYTHON, ns)  # noqa: S102
+    from databricks.labs.gbx import _api, register
+    from databricks.labs.gbx.manager import register_family
+
+    register(native, only=["gbx_st_makevalid"])
+    assert _api.chosen(native)["gbx_st_makevalid"][0] == "L0"
     at_default = _wkb_hex(native, query)
+    register_family(native, ("gbx_st_",), only=["gbx_st_makevalid"], level="L3", geometry="native")
+    at_python = _wkb_hex(native, query)
+    register(native, only=["gbx_st_makevalid"])
     equal = native.sql(
-        f"SELECT st_equals(st_geomfromwkb(X'{at_l0[0]}'), st_geomfromwkb(X'{at_default[0]}'))"
+        f"SELECT st_equals(st_geomfromwkb(X'{at_default[0]}'), st_geomfromwkb(X'{at_python[0]}'))"
     ).first()[0]
     assert equal is True
 
 
-def test_the_jvm_form_can_be_forced_on_dedicated_compute_and_gives_the_default_answer(native):
-    from databricks.labs.gbx import register
-    from databricks.labs.gbx.manager import capabilities
+def test_the_jvm_form_is_the_default_on_dedicated_compute_and_gives_the_python_answer(native):
+    from databricks.labs.gbx import _api, register
+    from databricks.labs.gbx.manager import capabilities, register_family
 
     if capabilities.is_connect(native):
         pytest.skip("the JVM level cannot be installed from a Spark Connect session (Serverless): it needs dedicated compute")
-    ns = {"spark": native}
-    try:
-        exec(ex.FORCE_L1_PYTHON, ns)  # noqa: S102
-    except Exception as err:  # noqa: BLE001
-        text = str(err)
-        if not ON_CLUSTER and ("JAR" in text or "forced L1 failed" in text):
-            pytest.skip(f"no JVM level here: {text[:200]}")
-        raise
-    assert ns["levels"]["gbx_bng_polyfill"].level == "L1"
+    levels = register(native, only=["gbx_bng_polyfill"])
+    if levels["gbx_bng_polyfill"].level != "L1":
+        if ON_CLUSTER:
+            pytest.fail(f"no JVM level on this cluster: {levels['gbx_bng_polyfill'].reasons}")
+        pytest.skip(f"no JVM level here: {levels['gbx_bng_polyfill'].reasons}")
     import shapely
 
     square = shapely.box(530000, 180000, 531500, 181500)
     native.createDataFrame([(bytes(shapely.to_wkb(square)),)], ["wkb"]).createOrReplaceTempView("shapes")
     try:
-        at_l1 = sorted(_one(native, ex.FORCE_L1_SQL)["cells"])
-        register(native, only=["gbx_bng_polyfill"])
-        at_default = sorted(_one(native, ex.FORCE_L1_SQL)["cells"])
+        with pytest.raises(Exception, match="DATATYPE_MISMATCH"):
+            native.sql("SELECT gbx_bng_polyfill(wkb, 3) AS cells FROM shapes").collect()
+        at_jvm = sorted(_one(native, "SELECT gbx_bng_polyfill(st_geomfromwkb(wkb, 27700), 3) AS cells FROM shapes")["cells"])
+        register_family(native, ("gbx_bng_",), only=["gbx_bng_polyfill"], level="L3", geometry="native")
+        assert _api.chosen(native)["gbx_bng_polyfill"][0] == "L3"
+        at_python = sorted(_one(native, "SELECT gbx_bng_polyfill(wkb, 3) AS cells FROM shapes")["cells"])
     finally:
+        register(native, only=["gbx_bng_polyfill"])
         native.catalog.dropTempView("shapes")
-    assert at_l1 == at_default and at_l1
+    assert at_jvm == at_python and at_jvm

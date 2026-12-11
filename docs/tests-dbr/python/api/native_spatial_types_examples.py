@@ -14,9 +14,18 @@ register(spark, geometry="native")"""
 # Back to the default. Every function the mode changes is registered again.
 REGISTER_WKB_PYTHON = """register(spark, geometry="wkb")"""
 
-# GEOMETRY and GEOGRAPHY go in under the same name as the other forms. A GEOGRAPHY counts as a geometry in SRID 4326.
+# In a native session a function with a faster default takes a GEOMETRY. Convert the other forms first.
+# A GEOGRAPHY converts with its own SRID.
 NATIVE_INPUT_FORMS_SQL = """SELECT gbx_st_crs(st_geomfromtext('POINT (1 2)', 3857)) AS geometry,
-       gbx_st_crs(st_geogfromtext('POINT (1 2)')) AS geography"""
+       gbx_st_crs(st_geomfromwkb(unhex('0101000000000000000000F03F0000000000000040'), 4326)) AS from_wkb,
+       gbx_st_crs(st_geomfromtext('POINT (1 2)', 4326)) AS from_wkt,
+       gbx_st_crs(st_geomfromwkb(st_asbinary(g), st_srid(g))) AS from_geography
+FROM (SELECT st_geogfromtext('POINT (1 2)') AS g)"""
+
+# WKB, WKT and a GEOGRAPHY are refused at analysis by Spark itself: a DATATYPE_MISMATCH error, not a GeoBrix Fix.
+WKB_REFUSED_SQL = """SELECT gbx_st_crs(unhex('0101000020E6100000000000000000F03F0000000000000040'))"""
+WKT_REFUSED_SQL = """SELECT gbx_st_crs('POINT (1 2)')"""
+GEOGRAPHY_REFUSED_SQL = """SELECT gbx_st_crs(st_geogfromtext('POINT (1 2)'))"""
 
 # A result is GEOMETRY(ANY): each value keeps its own SRID.
 OUTPUT_TYPE_SQL = """SELECT typeof(r) AS type, st_srid(r) AS srid
@@ -34,18 +43,20 @@ FROM (SELECT st_geomfromtext('POINT (-0.1276 51.5072)', 4326) AS g)"""
 # A name that states its format keeps it in both modes.
 FORMAT_NAMES_SQL = """SELECT typeof(gbx_bng_aswkb('TQ3080')) AS aswkb, typeof(gbx_bng_aswkt('TQ3080')) AS aswkt"""
 
-# A GEOGRAPHY in, a GEOMETRY out. st_geogfromwkb goes back to a GEOGRAPHY.
+# A GEOGRAPHY converts to a GEOMETRY with its SRID, and the result is a GEOMETRY. st_geogfromwkb goes back to a GEOGRAPHY.
 GEOGRAPHY_ROUND_TRIP_SQL = """SELECT typeof(geom) AS result_type,
        st_srid(geom) AS srid,
        st_geogfromwkb(st_asbinary(geom)) AS geography
-FROM (SELECT gbx_st_makevalid(st_geogfromtext('POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))')) AS geom)"""
+FROM (SELECT gbx_st_makevalid(st_geomfromwkb(st_asbinary(g), st_srid(g))) AS geom
+      FROM (SELECT st_geogfromtext('POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))') AS g))"""
 
 # A CRS with no EPSG or ESRI code has no SRID. The call is refused.
 NO_SRID_SQL = """SELECT gbx_st_transformcrs(st_geomfromtext('POINT (3 50)', 4326),
        '+proj=tmerc +lat_0=0 +lon_0=3 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m')"""
 
 # A vertex with no Z cannot be a native value. The hex is LINESTRING Z (15 51 5, 16 52 NaN).
-NAN_Z_SQL = """SELECT gbx_st_setcrs(unhex('0102000080020000000000000000002E400000000000804940000000000000144000000000000030400000000000004A40000000000000F87F'), 'EPSG:32633')"""
+# gbx_st_shiftlongitude has no faster default, so it takes the WKB.
+NAN_Z_SQL = """SELECT gbx_st_shiftlongitude(unhex('0102000080020000000000000000002E400000000000804940000000000000144000000000000030400000000000004A40000000000000F87F'))"""
 
 # Store a result. fix_srid reads the one SRID of the column and gives the column that fixed type.
 FIX_SRID_PYTHON = """from databricks.labs.gbx.vectorx.helpers import fix_srid
@@ -69,20 +80,16 @@ WRITE_NATIVE_PYTHON = """(df.write.format("gpkg_gbx")
    .mode("overwrite")
    .save(out_path))   # df.geom_0 is GEOMETRY(<srid>)"""
 
-# Force a faster path for one function. register_family is in databricks.labs.gbx.manager.
-FORCE_L0_PYTHON = """from databricks.labs.gbx.manager import register_family
+# Force the Python level, which takes every geometry form, for a function that has a faster default.
+# register_family is in databricks.labs.gbx.manager.
+FORCE_L3_PYTHON = """from databricks.labs.gbx.manager import register_family
 
-# the built-in SQL kernel (L0) of one function
-levels = register_family(spark, ("gbx_st_",), only=["gbx_st_makevalid"], level="L0", geometry="native")   # {name: Choice}"""
+levels = register_family(spark, ("gbx_st_",), only=["gbx_st_crs"], level="L3", geometry="native")   # {name: Choice}"""
+
+# The Python level takes WKB again.
+FORCE_L3_SQL = """SELECT gbx_st_crs(unhex('0101000020E6100000000000000000F03F0000000000000040')) AS crs"""
 
 # One register call puts the function back at the level the manager chooses.
 DEFAULT_LEVEL_PYTHON = """from databricks.labs.gbx import register
 
-register(spark, only=["gbx_st_makevalid"])"""
-
-# On dedicated compute with the JAR, the JVM form (L1) takes a GEOMETRY alone: wrap WKB with st_geomfromwkb.
-FORCE_L1_PYTHON = """from databricks.labs.gbx.manager import register_family
-
-levels = register_family(spark, ("gbx_bng_",), only=["gbx_bng_polyfill"], level="L1", geometry="native")"""
-
-FORCE_L1_SQL = """SELECT gbx_bng_polyfill(st_geomfromwkb(wkb, 27700), 3) AS cells FROM shapes"""
+register(spark, only=["gbx_st_crs"])"""

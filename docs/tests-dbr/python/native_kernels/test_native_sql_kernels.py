@@ -340,3 +340,72 @@ def test_the_type_word_of_a_geometry_that_mixes_2d_and_3d_parts(spark):
         return
     # accepted: the header must not say plain 2D while a member carries Z
     assert got[4:6] != "00", got
+
+
+# --------------------------------------------------------------------------------------------------- the default and its input contract
+
+KERNELS_WITH_GEOMETRY = ["gbx_st_crs", "gbx_st_setcrs", "gbx_st_makevalid"]
+
+
+def _default_levels(spark):
+    return {n: manager.register(spark, only=[n], geometry="native")[n].level for n in KERNELS_WITH_GEOMETRY}
+
+
+def test_the_kernels_that_take_a_geometry_are_the_default_of_a_native_session_and_not_of_a_wkb_one(spark):
+    _need(spark, "st_makevalid")
+    assert _default_levels(spark) == {n: "L0" for n in KERNELS_WITH_GEOMETRY}
+    wkb = {n: manager.register(spark, only=[n], geometry="wkb")[n].level for n in KERNELS_WITH_GEOMETRY}
+    assert wkb == {n: "L3" for n in KERNELS_WITH_GEOMETRY}
+    manager.register(spark, only=[], geometry="native")
+
+
+@pytest.mark.parametrize(
+    "source,arg",
+    [
+        ("BINARY", "unhex('0101000020E6100000000000000000F03F0000000000000040')"),
+        ("STRING", "'SRID=4326;POINT (1 2)'"),
+        ("GEOGRAPHY", "st_geogfromtext('POINT (1 2)')"),
+    ],
+)
+@pytest.mark.parametrize("name", KERNELS_WITH_GEOMETRY)
+def test_a_default_kernel_refuses_binary_string_and_geography_at_analysis_with_spark_own_error(spark, name, source, arg):
+    """The error is Spark's DATATYPE_MISMATCH (a SQL function casts its argument to GEOMETRY(ANY); `CAST_WITHOUT_SUGGESTION`, or
+    `UNEXPECTED_INPUT_TYPE` where a built-in raises it), never a GeoBrix Fix. A GEOGRAPHY has no implicit cast."""
+    _need(spark, "st_makevalid")
+    assert _default_levels(spark)[name] == "L0"
+    call = {
+        "gbx_st_crs": f"gbx_st_crs({arg})",
+        "gbx_st_setcrs": f"gbx_st_setcrs({arg}, 'EPSG:3857')",
+        "gbx_st_makevalid": f"gbx_st_makevalid({arg})",
+    }[name]
+    with pytest.raises(Exception) as err:
+        spark.sql(f"SELECT {call}").collect()
+    text = str(err.value)
+    assert "DATATYPE_MISMATCH" in text, text[:300]
+    assert "CAST_WITHOUT_SUGGESTION" in text or "UNEXPECTED_INPUT_TYPE" in text, text[:300]
+    assert source in text.upper() and "GEOMETRY" in text.upper(), text[:300]
+    assert "Fix:" not in text
+
+
+def test_a_geography_converts_to_the_kernel_with_its_srid_and_gives_the_python_answer(spark):
+    _need(spark, "st_makevalid")
+    manager.register(spark, only=["gbx_st_crs"], geometry="native")
+    sql = "SELECT gbx_st_crs(st_geomfromwkb(st_asbinary(g), st_srid(g))) FROM (SELECT st_geogfromtext('POINT (1 2)') AS g)"
+    at_kernel = _one(spark, sql)
+    _force(spark, "gbx_st_crs", "L3")
+    at_python = _one(spark, sql)
+    manager.register(spark, only=["gbx_st_crs"], geometry="native")
+    assert at_kernel == at_python == "EPSG:4326"
+
+
+def test_a_batch_of_mixed_srids_gives_each_row_its_own_answer_at_the_default_kernel(spark):
+    manager.register(spark, only=["gbx_st_crs"], geometry="native")
+    sql = (
+        "SELECT collect_list(gbx_st_crs(g)) FROM (SELECT 0 AS i, st_geomfromtext('POINT (1 2)', 4326) AS g UNION ALL "
+        "SELECT 1 AS i, st_geomfromtext('POINT (1 2)', 3857) AS g UNION ALL "
+        "SELECT 2 AS i, st_geomfromtext('POINT (1 2)', 27700) AS g)"
+    )
+    assert sorted(spark.sql(sql).collect()[0][0]) == ["EPSG:27700", "EPSG:3857", "EPSG:4326"]
+    _force(spark, "gbx_st_crs", "L3")
+    assert sorted(spark.sql(sql).collect()[0][0]) == ["EPSG:27700", "EPSG:3857", "EPSG:4326"]
+    manager.register(spark, only=["gbx_st_crs"], geometry="native")

@@ -27,6 +27,7 @@ To find a function, read the function index. To use a function, read its package
 - [Functions Overview](https://databrickslabs.github.io/geobrix/docs/api/overview)
 - [Surfaces & Levels](https://databrickslabs.github.io/geobrix/docs/api/execution-tiers): The surfaces you call from, and the levels that run each function.
 - [Availability by surface](https://databrickslabs.github.io/geobrix/docs/api/availability): Every function by surface and level.
+- [Native spatial types](https://databrickslabs.github.io/geobrix/docs/api/native-spatial-types): Return and take GEOMETRY and GEOGRAPHY: native mode, SRID rules, readers, writers and fix_srid.
 - [Unity Catalog functions](https://databrickslabs.github.io/geobrix/docs/api/uc-functions): Install the functions as Unity Catalog SQL functions.
 - [Functions the JAR speeds up](https://databrickslabs.github.io/geobrix/docs/api/jar-functions): The functions the JAR speeds up on dedicated compute.
 - [VizX](https://databrickslabs.github.io/geobrix/docs/api/vizx): Notebook visualization. Python only, no SQL.

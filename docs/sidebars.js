@@ -27,6 +27,7 @@ const sidebars = {
     },
     'quick-start',
     'databricks-spatial',
+    'api/native-spatial-types',
     'serverless-and-memory',
     'versions',
     {

@@ -11,7 +11,7 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 ## Native spatial types {#native-types}
 
 - **[`register(spark, geometry="native")`](../../api/native-spatial-types.mdx) returns Databricks `GEOMETRY` from every function that returns a geometry.**
-  - The result is `GEOMETRY(ANY)`, and each value carries the SRID of its function's rule: the input's, the target's, 27700 for a BNG cell, 4326 for a quadbin cell, or the grid's.
+  - The result is `GEOMETRY(ANY)`. Each value carries the SRID that the function's rule gives, as [the SRID table](../../api/native-spatial-types.mdx#srid) lists.
   - `*_aswkb` stays `BINARY` and `*_aswkt` stays `STRING`.
   - The mode is opt-in. The default stays `"wkb"`, and a later release may change it. Defaults change only after a measured comparison, which will be added to [Performance](../../api/performance.mdx).
 - **Every function that takes a geometry accepts `GEOMETRY` and `GEOGRAPHY`,** in both modes, besides WKB, EWKB, WKT and EWKT.

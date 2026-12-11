@@ -43,6 +43,7 @@ API = (
     ("api/overview", ""),
     ("api/execution-tiers", "The surfaces you call from, and the levels that run each function."),
     ("api/availability", "Every function by surface and level."),
+    ("api/native-spatial-types", "Return and take GEOMETRY and GEOGRAPHY: native mode, SRID rules, readers, writers and fix_srid."),
     ("api/uc-functions", "Install the functions as Unity Catalog SQL functions."),
     ("api/jar-functions", "The functions the JAR speeds up on dedicated compute."),
     ("api/vizx", "Notebook visualization. Python only, no SQL."),

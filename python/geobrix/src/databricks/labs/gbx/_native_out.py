@@ -816,7 +816,9 @@ def adapt_udf(f, plan: Plan, return_type=None):
             with stamp():
                 value = func(*[_pandas_arg(c) for c in cols])
             one = adapt_array(_pandas_result([value], dtype), dtype, plan, cols)
-            return one[0].as_py()
+            # an Arrow aggregate returns a pyarrow Scalar: its type is kept (a dict would be inferred as nullable int64 fields, which
+            # DBR 17.3 cannot cast to the declared non-null struct)
+            return one[0]
 
     else:
         raise NativeOutputError(

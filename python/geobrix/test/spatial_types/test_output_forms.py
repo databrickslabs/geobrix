@@ -1099,3 +1099,31 @@ def test_a_connect_client_return_type_kept_as_a_ddl_string_is_parsed():
     assert isinstance(got["geom"].dataType, T.BinaryType)
     real = T.StructType([T.StructField("a", T.IntegerType())])
     assert _native_out.as_datatype(real) is real
+
+
+def test_a_native_aggregate_returns_a_typed_arrow_scalar_not_a_dict():
+    """A GROUPED_AGG arrow_udf hands the worker one value. A dict is inferred as nullable int64 fields, which DBR 17.3 cannot cast
+    to the declared non-null struct (a Databricks run showed it); a pyarrow Scalar keeps the declared type.
+    """
+    from pyspark.sql import types as T
+
+    ev = _native_out._eval_types()
+
+    class Agg:
+        evalType = ev["SQL_GROUPED_AGG_ARROW_UDF"]
+        returnType = T.BinaryType()
+        deterministic = True
+
+        @staticmethod
+        def func(col):
+            return shapely.to_wkb(shapely.Point(1, 2))
+
+    plan = _native_out.Plan("probe_agg", "fixed", 4326)
+    udf = _native_out.adapt_udf(Agg, plan)
+    out = udf.func(pa.array([b"x"], pa.binary()))
+    assert isinstance(out, pa.Scalar), type(out)
+    assert (
+        out.type.field("srid").type == pa.int32()
+        and not out.type.field("srid").nullable
+    )
+    assert out.as_py()["srid"] == 4326

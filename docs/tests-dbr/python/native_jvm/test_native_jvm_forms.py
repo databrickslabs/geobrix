@@ -1,9 +1,10 @@
 """The native JVM forms, against the Python level (L3), on Databricks.
 
-In a `geometry="native"` session the JVM function of a geometry scalar sits behind a SQL function that takes a native GEOMETRY: the
-geometry reaches the JVM as `st_asewkb(<geometry>)` and a geometry result comes back through `st_geomfromewkb`, with the SRID the
-function's rule gives. OSS PySpark 4.2 has neither `st_asewkb` nor `st_geomfromewkb`, so the answers are judged here, on a runtime
-that has them and the JAR: `gbx:test:python-dbr --path native_jvm/test_native_jvm_forms.py ...`.
+In a `geometry="native"` session the JVM function of a geometry scalar sits behind a builder that takes every geometry form: a GEOMETRY
+or GEOGRAPHY reaches the JVM as `st_asewkb(<geometry>)`, a BINARY or STRING as it is, and a geometry result comes back through
+`st_geomfromewkb`, with the SRID the function's rule gives. The builder is no SQL function, so `explode(gbx_bng_polyfill(...))` is
+legal. OSS PySpark 4.2 has neither `st_asewkb` nor `st_geomfromewkb`, so the answers are judged here, on a runtime that has them and
+the JAR: `gbx:test:python-dbr --path native_jvm/test_native_jvm_forms.py ...`.
 
 Each test registers the name in a native session at the level it forces (`L3`, then `L1`) and compares the two answers. The JVM
 form is a default level only where the A/B measurement (`NK`, `gbx:bench:cluster --levels NK`) found it at least 1.2x faster and the
@@ -21,10 +22,10 @@ The JVM form must give the same answer as the Python level, so there is no known
 
 - A result CRS with no integer SRID, an ESRI-only CRS or a code outside the range the SQL kernel serves: the wrapper sends the row to
   the Python level (`native_serves`), which refuses it with its Fix, or returns the ESRI code, exactly as the level does alone.
-- The JVM form takes a GEOMETRY alone: WKB and WKT arguments fail analysis (the Python level takes every form). The test for this
-  pins the contract, which the manager's message states.
-- A resolution as `3`, `'3'`, `'1km'` or `'100m'`: the wrapper types it STRING (an INT argument arrives as its digits) and the JVM
-  function reads index digits and size names as the Python level does.
+- The JVM form takes every geometry form, as the Python level does: a GEOMETRY, a GEOGRAPHY, WKB, EWKB, WKT and EWKT. The tests
+  for this pin the contract. Only the three SQL kernels take a GEOMETRY alone (`native_kernels`).
+- A resolution as `3`, `'3'`, `'1km'` or `'100m'`: the form passes it on as written and the JVM function reads index digits and
+  size names as the Python level does.
 - A raster with no CRS: both JVM companions return the box in the raster's own coordinates with no SRID, as the Python level does.
 - A geometry with Z or M: the form answers as the Python level does; the rows where the JVM would differ (the chips of a tessellation,
   the CRS transform) are the Python level's (`native_serves`).
@@ -190,7 +191,7 @@ def test_a_null_geometry_is_null_in_the_jvm_form(spark):
     ],
 )
 def test_every_resolution_form_the_python_level_takes_works_in_the_jvm_form(spark, call, res):
-    """The wrapper types the resolution STRING: an INT argument arrives as its digits, a size name as itself."""
+    """The form passes the resolution on as written: an INT as an INT, a size name as text."""
     name = call.split("gbx_bng_")[1].split("(")[0]
     jvm, py = _both(spark, f"gbx_bng_{name}", "SELECT " + call.format(g=_geom(POLY), p=_geom(POINT), r=res))
     _ok(jvm, py)
@@ -267,6 +268,8 @@ CASES = [
     ("to web mercator by number", WGS, 4326, "'3857'", SAME_DATUM_M),
     ("to UTM", shapely.affinity.translate(WGS, 3.0, 8.0), 4326, "'EPSG:32633'", SAME_DATUM_M),  # inside the zone's area of use (12 to 18 E)
     ("to British National Grid", shapely.affinity.translate(WGS, -12.5, 10.0), 4326, "'EPSG:27700'", DATUM_SHIFT_M),
+    # EPSG:4269's area of use lists its west bound (167.65) east of its east bound (-40.73): it crosses the antimeridian
+    ("to NAD83, whose area of use crosses the antimeridian", shapely.box(-100.0, 40.0, -99.6, 40.4), 4326, "'EPSG:4269'", 1e-4),
 ]
 
 
@@ -301,6 +304,32 @@ def test_transformcrs_with_a_source_crs_takes_the_three_argument_form(spark):
     assert jvm[0] == py[0] and abs(shapely.get_coordinates(jvm[1]) - shapely.get_coordinates(py[1])).max() <= SAME_DATUM_M
     jvm, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({g}, 'EPSG:3857')")
     assert jvm is None and py is None, "no source CRS anywhere: NULL on both levels"
+
+
+@pytest.mark.parametrize(
+    "g,target",
+    [
+        (shapely.box(-100.0, 40.0, -99.6, 40.4), "'EPSG:4269'"),
+        (shapely.box(-150.0, 61.0, -149.6, 61.4), "'EPSG:4269'"),
+        (shapely.box(170.0, 50.0, 170.4, 50.4), "'EPSG:4269'"),
+    ],
+    ids=["Kansas and Nebraska", "Alaska", "east of the date line"],
+)
+def test_transformcrs_inside_an_area_of_use_that_crosses_the_antimeridian_returns_coordinates_at_both_levels(spark, g, target):
+    """NAD83 lists its west bound east of its east bound. The JVM check read that as an empty box and answered NULL for every row."""
+    jvm, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({_geom(g, 4326)}, {target})")
+    _ok(jvm, py)
+    assert jvm is not None and py is not None, (jvm, py)
+    assert jvm[0] == py[0] == 4269
+    assert shapely.get_num_coordinates(jvm[1]) == shapely.get_num_coordinates(py[1])
+    assert abs(shapely.get_coordinates(jvm[1]) - shapely.get_coordinates(py[1])).max() <= 1e-4
+
+
+def test_transformcrs_between_the_two_bounds_of_an_area_that_crosses_the_antimeridian_is_null_at_both_levels(spark):
+    """A longitude east of the east bound (-40.73) and west of the west bound (167.65) is outside NAD83's area."""
+    sql = "SELECT gbx_st_transformcrs(st_geomfromtext('POINT (100 40)', 4326), 'EPSG:4269')"
+    jvm, py = _both(spark, "gbx_st_transformcrs", sql)
+    assert jvm is None and py is None, (jvm, py)
 
 
 @pytest.mark.parametrize(
@@ -495,13 +524,12 @@ def test_a_native_chip_chain_is_the_jvm_form_by_default_and_the_python_level_whe
             ), cell
 
 
-def test_a_binary_chip_works_in_a_native_session_at_the_python_level_and_the_jvm_default_refuses_it(spark):
-    """A native session reading a table a wkb-mode session wrote passes BINARY chips: the Python level takes them, and the JVM default
-    refuses them at analysis (convert the chip field with `st_geomfromwkb`)."""
+def test_a_binary_chip_works_in_a_native_session_at_both_levels_and_gives_the_native_chips_answer(spark):
+    """A native session reading a table a wkb-mode session wrote passes BINARY chips. The JVM default takes them as it is (a chip with
+    a GEOMETRY field goes through `st_asewkb`), so both levels give the answer they give for native chips."""
     _chip_pairs(spark)
     manager.register(spark, only=["gbx_bng_cellunion"], geometry="native")
     assert _force_default_level(spark, "gbx_bng_cellunion") == "L1"
-    _force(spark, "gbx_bng_cellunion", "L3")
     native = "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion(l, r))), (x, y) -> IF(x.cellid < y.cellid, -1, IF(x.cellid > y.cellid, 1, 0))) FROM gbx_chip_pairs"
     binary = (
         "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion("
@@ -509,12 +537,14 @@ def test_a_binary_chip_works_in_a_native_session_at_the_python_level_and_the_jvm
         "named_struct('cellid', r.cellid, 'core', r.core, 'chip', st_asbinary(r.chip))))), "
         "(x, y) -> IF(x.cellid < y.cellid, -1, IF(x.cellid > y.cellid, 1, 0))) FROM gbx_chip_pairs"
     )
-    got, want = _one(spark, binary), _one(spark, native)
-    assert not (isinstance(got, str) and got.startswith("<error")), got
-    assert _chip_rows(got) == _chip_rows(want)
+    want = _one(spark, native)
+    at_jvm = _one(spark, binary)
+    _force(spark, "gbx_bng_cellunion", "L3")
+    at_python = _one(spark, binary)
     manager.register(spark, only=["gbx_bng_cellunion"], geometry="native")  # the default again: the JVM form
-    refused = _one(spark, binary)
-    assert isinstance(refused, str) and "DATATYPE_MISMATCH" in refused and "GEOMETRY" in refused.upper(), refused[:300]
+    for got in (at_jvm, at_python):
+        assert not (isinstance(got, str) and got.startswith("<error")), got
+        assert _chip_rows(got) == _chip_rows(want)
 
 
 def test_the_chip_twins_run_in_python_on_native_chips(spark):
@@ -531,27 +561,122 @@ def test_the_chip_twins_run_in_python_on_native_chips(spark):
 # ------------------------------------------------------------------------------------------------------- the contract
 
 
-def test_the_jvm_default_takes_a_geometry_alone_and_the_python_level_takes_every_form(spark):
-    """WKB and WKT do not reach the JVM default: Spark refuses them at analysis (DATATYPE_MISMATCH); convert them with `st_geomfromwkb`
-    and `st_geomfromtext`. A GEOGRAPHY has no implicit cast to GEOMETRY either. The Python level takes every form."""
-    wkb = shapely.to_wkb(POLY).hex()
-    assert _force_default_level(spark, "gbx_bng_polyfill") == "L1"
-    for label, arg in (
-        ("BINARY", f"X'{wkb}'"),
-        ("STRING", f"'{POLY.wkt}'"),
-        ("GEOGRAPHY", f"st_geogfromwkb(X'{shapely.to_wkb(shapely.box(0, 50, 1, 51)).hex()}')"),
-    ):
-        with pytest.raises(Exception) as err:
-            spark.sql(f"SELECT gbx_bng_polyfill({arg}, 3)").collect()
-        text = str(err.value)
-        assert "DATATYPE_MISMATCH" in text and "GEOMETRY" in text.upper(), (label, text[:300])
-        assert "CAST_WITHOUT_SUGGESTION" in text or "UNEXPECTED_INPUT_TYPE" in text, (label, text[:300])
-        assert "Fix:" not in text
-    wrapped = spark.sql(f"SELECT size(gbx_bng_polyfill(st_setsrid(st_geomfromwkb(X'{wkb}'), 27700), 3))").collect()[0][0]
-    assert wrapped > 0
-    _force(spark, "gbx_bng_polyfill", "L3")
-    assert spark.sql(f"SELECT size(gbx_bng_polyfill(X'{wkb}', 3))").collect()[0][0] == wrapped
-    manager.register(spark, only=["gbx_bng_polyfill"], geometry="native")
+SOURCES = {
+    "GEOMETRY": lambda g, srid: _geom(g, srid),
+    "BINARY WKB": lambda g, srid: f"X'{shapely.to_wkb(g, flavor='iso').hex()}'",
+    "BINARY EWKB": lambda g, srid: f"st_asewkb({_geom(g, srid)})",
+    "STRING WKT": lambda g, srid: f"'{g.wkt}'",
+    "STRING EWKT": lambda g, srid: f"'SRID={srid};{g.wkt}'",
+}
+
+
+@pytest.mark.parametrize("source", list(SOURCES))
+@pytest.mark.parametrize(
+    "name,call",
+    [
+        ("gbx_bng_polyfill", "array_sort(gbx_bng_polyfill({g}, 3))"),
+        ("gbx_bng_pointascell", "gbx_bng_pointascell({g}, 3)"),
+        ("gbx_bng_tessellate", "array_sort(transform(gbx_bng_tessellate({g}, 3, true), c -> c.cellid))"),
+        ("gbx_custom_polyfill", "array_sort(gbx_custom_polyfill({g}, " + GRID + ", 0))"),
+    ],
+)
+def test_a_jvm_form_takes_every_geometry_form_and_gives_the_answer_the_geometry_gives(spark, name, call, source):
+    """The JVM default takes a GEOMETRY, WKB, EWKB, WKT and EWKT, as the Python level does: the form wraps a GEOMETRY for the JVM and
+    passes a BINARY or STRING as it is. Each form gives the cells the GEOMETRY gives, at the JVM level and at the Python level."""
+    g = POINT if name == "gbx_bng_pointascell" else POLY
+    reference, _ = _both(spark, name, "SELECT " + call.format(g=SOURCES["GEOMETRY"](g, BNG)))
+    _ok(reference, reference)
+    jvm, py = _both(spark, name, "SELECT " + call.format(g=SOURCES[source](g, BNG)))
+    _ok(jvm, py)
+    assert jvm == py == reference, (source, jvm[:5], py[:5], reference[:5])
+
+
+def test_transformcrs_takes_a_geography_and_every_other_form_and_gives_the_geometrys_answer(spark):
+    _need(spark, "st_geogfromtext", "st_transform")
+    point = shapely.Point(11.0, 42.0)
+    sources = {
+        "GEOMETRY": _geom(point, 4326),
+        "GEOGRAPHY": "st_geogfromtext('POINT (11 42)')",
+        "BINARY EWKB": f"st_asewkb({_geom(point, 4326)})",
+        "STRING EWKT": "'SRID=4326;POINT (11 42)'",
+    }
+    reference, _ = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({sources['GEOMETRY']}, 'EPSG:3857')")
+    _ok(reference, reference)
+    for label, arg in sources.items():
+        jvm, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({arg}, 'EPSG:3857')")
+        _ok(jvm, py)
+        for got in (jvm, py):
+            assert got[0] == 3857 and _same(got, reference, SAME_DATUM_M), (label, got, reference)
+    # a plain WKB or WKT has no SRID: the source CRS names it, as at the Python level
+    for label, arg in (("BINARY WKB", f"X'{shapely.to_wkb(point, flavor='iso').hex()}'"), ("STRING WKT", "'POINT (11 42)'")):
+        jvm, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({arg}, 'EPSG:3857', 'EPSG:4326')")
+        _ok(jvm, py)
+        for got in (jvm, py):
+            assert got[0] == 3857 and _same(got, reference, SAME_DATUM_M), (label, got, reference)
+        jvm, py = _both(spark, "gbx_st_transformcrs", f"SELECT gbx_st_transformcrs({arg}, 'EPSG:3857')")
+        assert jvm is None and py is None, (label, "no source CRS anywhere: NULL at both levels")
+
+
+# ------------------------------------------------------------------------------------ the array results in a generator
+
+EXPLODED = [
+    ("gbx_bng_polyfill", "gbx_bng_polyfill({g}, 3)"),
+    ("gbx_bng_geomkring", "gbx_bng_geomkring({g}, 3, 1)"),
+    ("gbx_bng_geomkloop", "gbx_bng_geomkloop({g}, 3, 1)"),
+    ("gbx_bng_tessellate", "gbx_bng_tessellate({g}, 3, true)"),
+    ("gbx_custom_polyfill", "gbx_custom_polyfill({g}, " + GRID + ", 0)"),
+    ("gbx_custom_geomkring", "gbx_custom_geomkring({g}, " + GRID + ", 0, 1)"),
+    ("gbx_custom_geomkloop", "gbx_custom_geomkloop({g}, " + GRID + ", 0, 1)"),
+]
+
+
+def _rows(spark, sql):
+    """The first column of every row of `sql`, comparable and in cell order."""
+    try:
+        out = [_norm(r[0]) for r in spark.sql(sql).collect()]
+    except Exception as exc:  # noqa: BLE001
+        return f"<error: {type(exc).__name__}: {str(exc)[:3000]}>"
+    return sorted(out, key=lambda v: repr(v[0] if isinstance(v, tuple) else v))
+
+
+@pytest.mark.parametrize("name,call", EXPLODED, ids=[e[0] for e in EXPLODED])
+def test_an_array_result_explodes_at_the_jvm_default_as_it_does_at_the_python_level(spark, name, call):
+    """The canonical `explode(gbx_bng_polyfill(g, r))` and `LATERAL VIEW explode(...)`. The JVM form is a builder, not a SQL function,
+    so Spark accepts it in a generator (a SQL function there is `UNSUPPORTED_SQL_UDF_USAGE`). Every array-returning JVM default."""
+    g = _geom(POLY)
+    spark.sql(f"CREATE OR REPLACE TEMPORARY VIEW gbx_explode_shapes AS SELECT {g} AS g")
+    shapes = {
+        "select": f"SELECT explode({call.format(g=g)}) AS c",
+        "lateral view": "SELECT t.c FROM gbx_explode_shapes LATERAL VIEW explode(" + call.format(g="g") + ") t AS c",
+    }
+    answers = {}
+    for level in ("L1", "L3"):
+        res = manager.register_family(spark, ("gbx_",), only=[name], level=level, geometry="native")
+        assert res[name].level == level
+        for label, sql in shapes.items():
+            answers[level, label] = _rows(spark, sql)
+            assert not isinstance(answers[level, label], str), (level, label, answers[level, label])
+    manager.register(spark, only=[name], geometry="native")
+    reference = answers["L3", "select"]
+    assert reference, "the polygon has cells"
+    for key, rows in answers.items():
+        assert len(rows) == len(reference) and _same(rows, reference), key
+
+
+@pytest.mark.parametrize("name,call", EXPLODED, ids=[e[0] for e in EXPLODED])
+def test_an_array_result_of_a_column_explodes_per_row_at_the_jvm_default(spark, name, call):
+    """The same through a table: `explode` over a column gives the rows of every input row."""
+    spark.sql(
+        f"CREATE OR REPLACE TEMPORARY VIEW gbx_explode_rows AS SELECT 1 AS id, {_geom(POLY)} AS g UNION ALL SELECT 2 AS id, {_geom(MULTI)} AS g"
+    )
+    res = manager.register(spark, only=[name], geometry="native")
+    assert res[name].level == "L1"
+    sql = "SELECT id, " + ("explode(" + call.format(g="g") + ") AS c") + " FROM gbx_explode_rows"
+    rows = spark.sql(sql).collect()
+    by_id = {}
+    for r in rows:
+        by_id.setdefault(r["id"], []).append(r["c"])
+    assert set(by_id) == {1, 2} and all(by_id.values()), {k: len(v) for k, v in by_id.items()}
 
 
 MEASURED_JVM_DEFAULTS = [

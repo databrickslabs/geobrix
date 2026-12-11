@@ -174,7 +174,7 @@ OUTSIDE = [("POINT (150 -80)", "'EPSG:27700'"), ("POINT (200 42)", "'EPSG:32633'
 def test_transformcrs_is_null_outside_the_target_area_of_use_where_the_built_in_is_not(native, rec):
     """The Python level (the default) answers NULL for a point outside the target's area of use. The built-in ``st_transform`` does
     not apply it, which is why the function has no SQL kernel. Inside the area, and for a CRS whose area crosses the antimeridian
-    (NAD83), the default level returns coordinates."""
+    (NAD83), the default level returns coordinates, at the JVM level as at the Python level."""
     seen = {}
     for wkt, target in OUTSIDE:
         got = _one(native, f"SELECT st_astext(gbx_st_transformcrs(st_geomfromtext('{wkt}', 4326), {target})) AS t")["t"]
@@ -359,6 +359,86 @@ def test_a_pairwise_chip_chain_at_the_default_level_equals_wkb_mode(native):
     finally:
         register(native, only=["gbx_bng_tessellate", "gbx_bng_cellunion"], geometry="native")
     assert abs(nat - wk) < 1e-6 * max(1.0, abs(wk)), (nat, wk)
+
+
+# The array-returning functions whose native default is a JVM form where the JAR is there, and the Python level elsewhere
+# (Serverless): `explode` over each must work at whichever level the session has.
+ARRAY_DEFAULTS = [
+    ("gbx_bng_polyfill", "gbx_bng_polyfill({g}, 3)"),
+    ("gbx_bng_geomkring", "gbx_bng_geomkring({g}, 3, 1)"),
+    ("gbx_bng_geomkloop", "gbx_bng_geomkloop({g}, 3, 1)"),
+    ("gbx_bng_tessellate", "gbx_bng_tessellate({g}, 3, true)"),
+    ("gbx_custom_polyfill", "gbx_custom_polyfill({g}, gbx_custom_grid(0, 1000000, 0, 1000000, 2, 1000, 1000, 27700), 0)"),
+    ("gbx_custom_geomkring", "gbx_custom_geomkring({g}, gbx_custom_grid(0, 1000000, 0, 1000000, 2, 1000, 1000, 27700), 0, 1)"),
+    ("gbx_custom_geomkloop", "gbx_custom_geomkloop({g}, gbx_custom_grid(0, 1000000, 0, 1000000, 2, 1000, 1000, 27700), 0, 1)"),
+]
+
+
+@pytest.mark.parametrize("name,call", ARRAY_DEFAULTS, ids=[a[0] for a in ARRAY_DEFAULTS])
+def test_explode_and_lateral_view_of_every_array_result_work_at_the_default_level(native, name, call, rec):
+    """`SELECT explode(gbx_bng_polyfill(g, 3))` is the canonical way to read the cells. Spark refuses a SQL function inside a generator
+    (UNSUPPORTED_SQL_UDF_USAGE), so a native JVM form must not be one: it is a builder under the SQL name. On compute with no JAR the
+    default is the Python level, which also explodes. Both give one row per cell."""
+    from databricks.labs.gbx import _api
+
+    level = _api.chosen(native)[name][0]
+    g = _geom_sql(BOX, 27700)
+    native.sql(f"CREATE OR REPLACE TEMPORARY VIEW gbx_rt_explode AS SELECT {g} AS g")
+    counts = {}
+    for label, sql in (
+        ("select", f"SELECT explode({call.format(g=g)}) AS c"),
+        ("lateral view", "SELECT t.c FROM gbx_rt_explode LATERAL VIEW explode(" + call.format(g="g") + ") t AS c"),
+    ):
+        counts[label] = native.sql(sql).count()
+    sized = _one(native, f"SELECT size({call.format(g=g)}) AS n")["n"]
+    rec("explode_of_array_defaults", {"function": name, "level": level, "rows": counts, "size": sized})
+    assert counts["select"] == counts["lateral view"] == sized > 0, (name, level, counts, sized)
+
+
+FORMS = {
+    "GEOMETRY": lambda: _geom_sql(BOX, 27700),
+    "BINARY WKB": lambda: f"X'{shapely.to_wkb(BOX, flavor='iso').hex()}'",
+    "STRING WKT": lambda: f"'{BOX.wkt}'",
+}
+
+
+@pytest.mark.parametrize("form", list(FORMS))
+def test_a_jvm_default_takes_a_geometry_binary_or_string_at_any_level(native, form):
+    """The JVM forms (and the Python level behind them where there is no JAR) take every geometry form. Each form gives the cells the
+    GEOMETRY gives."""
+    reference = _one(native, f"SELECT array_sort(gbx_bng_polyfill({FORMS['GEOMETRY']()}, 3)) AS c")["c"]
+    got = _one(native, f"SELECT array_sort(gbx_bng_polyfill({FORMS[form]()}, 3)) AS c")["c"]
+    assert got == reference and got
+
+
+def test_a_jvm_default_takes_a_geography_at_any_level_and_the_kernels_refuse_every_form_but_a_geometry(native):
+    """GEOGRAPHY goes to a JVM form (or the Python level) too; a SQL kernel takes a GEOMETRY alone, and Spark refuses the rest at
+    analysis with DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION (SQLSTATE 42K09: cannot cast "<type>" to "GEOMETRY(ANY)")."""
+    from databricks.labs.gbx import _api
+
+    out = _one(native, "SELECT gbx_st_transformcrs(st_geogfromtext('POINT (11 42)'), 'EPSG:3857') AS g")["g"]
+    assert out is not None and out.getSrid() == 3857
+    assert _api.chosen(native)["gbx_st_crs"][0] == "L0"
+    for source, arg in (
+        ("BINARY", "unhex('0101000020E6100000000000000000F03F0000000000000040')"),
+        ("STRING", "'SRID=4326;POINT (1 2)'"),
+        ("GEOGRAPHY", "st_geogfromtext('POINT (1 2)')"),
+    ):
+        for call in (f"gbx_st_crs({arg})", f"gbx_st_setcrs({arg}, 'EPSG:3857')"):
+            with pytest.raises(Exception) as err:
+                native.sql(f"SELECT {call}").collect()
+            text = str(err.value)
+            assert "CAST_WITHOUT_SUGGESTION" in text and "42K09" in text, (call, text[:400])
+            assert f'cannot cast "{source}' in text and 'to "GEOMETRY(ANY)"' in text, (call, text[:400])
+            assert "Fix:" not in text
+    # gbx_st_makevalid: a SQL kernel where the runtime has st_makevalid, the Python level (which takes every form) where it does not
+    level = _api.chosen(native)["gbx_st_makevalid"][0]
+    if level == "L0":
+        with pytest.raises(Exception, match="CAST_WITHOUT_SUGGESTION"):
+            native.sql("SELECT gbx_st_makevalid(unhex('0101000020E6100000000000000000F03F0000000000000040'))").collect()
+    else:
+        assert level == "L3", level
+        assert _one(native, "SELECT gbx_st_makevalid(unhex('0101000020E6100000000000000000F03F0000000000000040')) AS g")["g"] is not None
 
 
 def test_a_user_struct_and_array_of_geometry_any_go_through_a_native_function(native):

@@ -111,15 +111,14 @@ def test_a_native_default_takes_a_geometry_and_the_other_forms_convert_first(nat
     ids=["wkb", "wkt", "geography"],
 )
 def test_wkb_wkt_and_geography_are_refused_by_spark_at_analysis_with_the_type_mismatch(native, sql, source):
-    """The error is Spark's, a DATATYPE_MISMATCH, not a GeoBrix Fix. A SQL function casts its argument to its declared type:
-    the class is CAST_WITHOUT_SUGGESTION (cannot cast to GEOMETRY(ANY)); a built-in says UNEXPECTED_INPUT_TYPE. There is no
-    implicit cast from GEOGRAPHY."""
+    """The error is Spark's, not a GeoBrix Fix: DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION, SQLSTATE 42K09 (a SQL function casts its
+    argument to GEOMETRY(ANY)). There is no implicit cast from GEOGRAPHY. Measured on DBR 19, DBR 17.3 and Serverless."""
     with pytest.raises(Exception) as err:
         native.sql(sql).collect()
     text = str(err.value)
-    assert "DATATYPE_MISMATCH" in text, text[:300]
-    assert "CAST_WITHOUT_SUGGESTION" in text or "UNEXPECTED_INPUT_TYPE" in text, text[:300]
-    assert source in text.upper() and "GEOMETRY" in text.upper(), text[:300]
+    assert "DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION" in text and "42K09" in text, text[:300]
+    assert f'cannot cast "{source}' in text, text[:300]
+    assert 'to "GEOMETRY(ANY)"' in text, text[:300]
     assert "Fix:" not in text
 
 
@@ -326,13 +325,16 @@ def test_the_jvm_form_is_the_default_on_dedicated_compute_and_gives_the_python_a
     square = shapely.box(530000, 180000, 531500, 181500)
     native.createDataFrame([(bytes(shapely.to_wkb(square)),)], ["wkb"]).createOrReplaceTempView("shapes")
     try:
-        with pytest.raises(Exception, match="DATATYPE_MISMATCH"):
-            native.sql("SELECT gbx_bng_polyfill(wkb, 3) AS cells FROM shapes").collect()
-        at_jvm = sorted(_one(native, "SELECT gbx_bng_polyfill(st_geomfromwkb(wkb, 27700), 3) AS cells FROM shapes")["cells"])
+        # the JVM form takes the BINARY as it is, and a GEOMETRY made from it, and gives the cells the Python level gives
+        at_jvm = sorted(_one(native, "SELECT gbx_bng_polyfill(wkb, 3) AS cells FROM shapes")["cells"])
+        at_jvm_geometry = sorted(
+            _one(native, "SELECT gbx_bng_polyfill(st_geomfromwkb(wkb, 27700), 3) AS cells FROM shapes")["cells"]
+        )
+        exploded = sorted(r[0] for r in native.sql("SELECT explode(gbx_bng_polyfill(wkb, 3)) FROM shapes").collect())
         register_family(native, ("gbx_bng_",), only=["gbx_bng_polyfill"], level="L3", geometry="native")
         assert _api.chosen(native)["gbx_bng_polyfill"][0] == "L3"
         at_python = sorted(_one(native, "SELECT gbx_bng_polyfill(wkb, 3) AS cells FROM shapes")["cells"])
     finally:
         register(native, only=["gbx_bng_polyfill"])
         native.catalog.dropTempView("shapes")
-    assert at_jvm == at_python and at_jvm
+    assert at_jvm == at_jvm_geometry == exploded == at_python and at_jvm

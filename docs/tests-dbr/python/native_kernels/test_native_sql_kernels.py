@@ -369,8 +369,8 @@ def test_the_kernels_that_take_a_geometry_are_the_default_of_a_native_session_an
 )
 @pytest.mark.parametrize("name", KERNELS_WITH_GEOMETRY)
 def test_a_default_kernel_refuses_binary_string_and_geography_at_analysis_with_spark_own_error(spark, name, source, arg):
-    """The error is Spark's DATATYPE_MISMATCH (a SQL function casts its argument to GEOMETRY(ANY); `CAST_WITHOUT_SUGGESTION`, or
-    `UNEXPECTED_INPUT_TYPE` where a built-in raises it), never a GeoBrix Fix. A GEOGRAPHY has no implicit cast."""
+    """The error is Spark's, never a GeoBrix Fix: DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION, SQLSTATE 42K09 (a SQL function casts its
+    argument to GEOMETRY(ANY)). Measured on DBR 19, DBR 17.3 and Serverless. A GEOGRAPHY has no implicit cast."""
     _need(spark, "st_makevalid")
     assert _default_levels(spark)[name] == "L0"
     call = {
@@ -381,9 +381,9 @@ def test_a_default_kernel_refuses_binary_string_and_geography_at_analysis_with_s
     with pytest.raises(Exception) as err:
         spark.sql(f"SELECT {call}").collect()
     text = str(err.value)
-    assert "DATATYPE_MISMATCH" in text, text[:300]
-    assert "CAST_WITHOUT_SUGGESTION" in text or "UNEXPECTED_INPUT_TYPE" in text, text[:300]
-    assert source in text.upper() and "GEOMETRY" in text.upper(), text[:300]
+    assert "DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION" in text and "42K09" in text, text[:300]
+    assert f'cannot cast "{source}' in text.upper() or f'cannot cast "{source}' in text, text[:300]
+    assert 'to "GEOMETRY(ANY)"' in text, text[:300]
     assert "Fix:" not in text
 
 

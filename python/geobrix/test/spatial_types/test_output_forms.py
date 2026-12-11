@@ -260,6 +260,31 @@ def test_no_srid_crs_refused_in_native_only(nat, wkb):
     assert got is None
 
 
+def test_setcrs_refuses_a_crs_with_no_srid_in_both_modes_with_its_own_fix(nat, wkb):
+    """st_setcrs only stamps an integer SRID, so a CRS with no integer code is refused by the function in either mode (the
+    result adapter never sees it). The Fix says what works for st_setcrs: a code. It does not send the user to the wkb mode,
+    which refuses the same call; that Fix belongs to st_transformcrs (the test above).
+    """
+    from databricks.labs.gbx.pyvx import _crs
+
+    point = shapely.Point(0.0, 51.0)
+    for session, geom in ((wkb, f"X'{_ewkb(point).hex()}'"), (nat, _native(point))):
+        for crs in (NO_CODE, "OGC:CRS84"):
+            with pytest.raises(Exception) as err:
+                session.sql(f"SELECT gbx_st_setcrs({geom}, '{crs}')").collect()
+            text = str(err.value)
+            assert "cannot stamp an authority-less CRS" in text
+            assert _crs.SETCRS_NO_SRID_FIX in text
+            assert 'geometry="wkb"' not in text
+    assert (
+        _crs.SETCRS_NO_SRID_FIX
+        == "Fix: pass a CRS with an EPSG or ESRI code, such as 'EPSG:32633', or an integer SRID."
+    )
+    # a CRS that cannot be parsed has its own text and Fix
+    with pytest.raises(ValueError, match="Fix: pass EPSG:<code>"):
+        _crs.st_setcrs(shapely.to_wkb(point), "garbage")
+
+
 def test_the_legacy_struct_gives_its_srid_to_the_geometry(nat, wkb):
     legacy = (
         "named_struct('typeId', 1, 'srid', {srid}, 'boundaries', array(array(array(1.0, 2.0))), "

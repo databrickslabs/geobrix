@@ -317,6 +317,11 @@ def st_crs(geom) -> Optional[str]:
         return None
 
 
+# st_setcrs only stamps an integer SRID, so it refuses such a CRS in both geometry modes; the wkb mode does not keep it
+# either (unlike st_transformcrs), which is why this Fix does not point at geometry="wkb".
+SETCRS_NO_SRID_FIX = "Fix: pass a CRS with an EPSG or ESRI code, such as 'EPSG:32633', or an integer SRID."
+
+
 def st_setcrs(geom, crs: Union[int, str]) -> Union[bytes, str]:
     """Stamp a new CRS on a geometry without reprojecting (medium-preserving).
 
@@ -361,7 +366,8 @@ def st_setcrs(geom, crs: Union[int, str]) -> Union[bytes, str]:
         raise ValueError(
             "st_setcrs: cannot stamp an authority-less CRS onto a geometry — "
             "a geometry SRID must be an EPSG or ESRI integer code. "
-            f"Resolved CRS: {c.to_wkt()[:120]}"
+            f"Resolved CRS: {c.to_wkt()[:120]} "
+            f"{SETCRS_NO_SRID_FIX}"
         )
     g = set_srid(g, code)
     if text:

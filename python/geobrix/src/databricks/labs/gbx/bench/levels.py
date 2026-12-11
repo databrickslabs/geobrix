@@ -895,7 +895,11 @@ def _execute(
         else:
             row, stuck, stale = _supervised(rctx, form, base, requested, rung, tag, bar)
             if stale is None:
+                # the geometry mode and what is registered in it go together: a rung that changed the mode cleared the
+                # registered names, so they are replaced, not merged
+                ctx.registered.clear()
                 ctx.registered.update(rctx.registered)
+                ctx.geometry = rctx.geometry
                 ctx.setups |= rctx.setups
                 ctx.jvm_why = rctx.jvm_why if rctx.jvm_why is not None else ctx.jvm_why
             else:

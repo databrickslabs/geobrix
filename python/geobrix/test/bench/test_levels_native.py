@@ -185,3 +185,46 @@ def test_the_l0_form_is_not_applicable_where_the_session_cannot_create_sql_funct
     assert "cannot create SQL functions" in levels._cannot_run_here(f0, None, ctx)
     f3 = next(f for f in lf.FORMS["NK"] if f.level == "L3")
     assert levels._cannot_run_here(f3, None, ctx) is None
+
+
+def test_a_supervised_rung_hands_the_geometry_mode_back_so_the_next_form_registers_again(
+    spark_session_local, monkeypatch
+):
+    """Forms of a set run one after another, each rung on a copy of the run's state. A rung that changed the geometry mode
+    must hand it back, or the form after it (a wkb form after a native one) runs on the function the last mode registered.
+    """
+    from unittest import mock
+
+    from databricks.labs.gbx.bench.levels import Form
+
+    modes = []
+    monkeypatch.setattr(
+        "databricks.labs.gbx.register", lambda spark, **kw: modes.append(kw["geometry"])
+    )
+    sql = "SELECT 1 AS n, 1 AS fp, 1 AS n_out"
+    forms = [
+        Form(
+            "NBT",
+            "gbx_st_crs",
+            "L3",
+            v,
+            "none",
+            sql=sql,
+            computes=("dedicated", "standard", "serverless"),
+        )
+        for v in ("wkb", "native", "wkb@rev", "native@rev")
+    ]
+    with mock.patch.dict(lf.FORMS, {"NBT": forms}):
+        got = levels.run_mvp(
+            spark_session_local,
+            "NBT",
+            "t",
+            0,
+            1,
+            corpus="",
+            schema=None,
+            scales=(1,),
+            where="test",
+        )
+    assert [r.status for r in got] == ["ok"] * 4, [r.failure_mode for r in got]
+    assert modes == ["wkb", "native", "wkb", "native"]

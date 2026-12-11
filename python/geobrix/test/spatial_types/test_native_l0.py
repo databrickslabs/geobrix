@@ -216,6 +216,7 @@ STAND_INS = {
     "st_ymax": "(g GEOMETRY(ANY)) RETURNS DOUBLE RETURN CAST(st_srid(g) + 3 AS DOUBLE)",
     "h3_centeraswkb": "(c BIGINT) RETURNS BINARY RETURN X'0101000000000000000000F03F0000000000000040'",
     "h3_boundaryaswkb": f"(c BIGINT) RETURNS BINARY RETURN X'{_SQUARE.hex()}'",
+    "h3_isvalid": "(c BIGINT) RETURNS BOOLEAN RETURN c <> 7",  # 7 stands for an id H3 refuses
 }
 
 
@@ -404,6 +405,16 @@ def test_cell_bbox_kernel_routes_another_crs_or_a_padded_cell_to_python(
     sql = f"SELECT gbx_h3_cell_bbox({H3}{args})"
     kernel, py = _both(stand_ins, "gbx_h3_cell_bbox", sql)
     assert kernel == py and kernel != ERR and kernel[0] not in (0.0, 4269.0)
+
+
+@pytest.mark.parametrize("args", ["", ", 4326, 'spatial_envelope'"])
+def test_cell_bbox_kernel_routes_an_invalid_cell_id_to_python(stand_ins, args):
+    """A Databricks run showed the boxing built-ins answer for an id that H3 does not accept (the Python level raises), so the
+    kernel serves a cell only when ``h3_isvalid`` says so; any other id is the Python level's.
+    """
+    sql = f"SELECT gbx_h3_cell_bbox(7{args})"
+    kernel, py = _both(stand_ins, "gbx_h3_cell_bbox", sql)
+    assert kernel == py == ERR
 
 
 def test_cell_bbox_of_null_is_null(stand_ins):

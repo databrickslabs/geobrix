@@ -248,7 +248,7 @@ def _pipeline(spark, src, native: bool):
         spark.sql(_pipeline_sql(native, target, src))
         n_in = spark.read.parquet(src).count()
         r = spark.sql(
-            f"SELECT count(*), sum(length(st_asewkb(geom))) FROM {target}"
+            f"SELECT count(*), coalesce(sum(length(st_asewkb(geom))), 0) FROM {target}"
         ).collect()[0]
         return (n_in, r[1], r[0])
     finally:
@@ -279,7 +279,7 @@ def _census_geoparquet(spark, n, corpus, schema):
     if not os.path.exists(marker):
         table = os.environ.get("GBX_NB_POLYGONS", DEFAULT_POLYGONS)
         df = spark.sql(
-            f"SELECT GEOID20, st_geomfromwkb(geometry, {POLYGON_SRID}) AS geom FROM {table} ORDER BY GEOID20 LIMIT {int(n)}"
+            f"SELECT GEOID20, st_geomfromwkb(geometry, {POLYGON_SRID}) AS geom FROM {table} ORDER BY xxhash64(GEOID20) LIMIT {int(n)}"
         )
         gbx_geoparquet_write(spark, df, os.path.join(root, "data"), mode="overwrite")
         with open(marker, "w") as fh:

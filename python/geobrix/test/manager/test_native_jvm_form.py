@@ -548,8 +548,7 @@ def test_a_result_whose_srid_is_a_struct_field_is_set_in_sql(name, rule, srid):
     fn = F[name]
     assert fn.geometry_srid == rule
     _, spec, template = _form(name)
-    # `(grid).srid` is a field of the argument the installer puts in place of `grid`; `grid.srid` would read as a column path
-    srid = f"({srid[: -len('.srid')]}).srid"
+    # `grid.srid` is a field of the argument the installer puts in place of `grid`
     g = "st_geomfromewkb(gbx__jvm(cell, grid))"
     assert template == (
         f"CAST(IF(COALESCE({srid}, 0) > 0, st_setsrid({g}, {srid}), {g}) AS GEOMETRY(ANY))"

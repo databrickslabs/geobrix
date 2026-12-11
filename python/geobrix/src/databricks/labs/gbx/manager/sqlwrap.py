@@ -285,10 +285,8 @@ def native_form_template(
         )
     call = f"{FORM_JVM}({{args}})"
     if plan is not None:
+        # `grid.srid` is a field of a parameter: the installer puts the argument in place of `grid`
         srid = _native_out.srid_arg_sql(fn, plan)
-        if srid is not None:
-            # `grid.srid` reads as a column path; `(grid).srid` is a field of the argument, which the installer puts in place of `grid`
-            srid = f"({srid[: -len('.srid')]}).srid"
         call = _native_out.geometry_sql(call, plan, fn.returns_session, srid)
 
     def of(ps) -> str:

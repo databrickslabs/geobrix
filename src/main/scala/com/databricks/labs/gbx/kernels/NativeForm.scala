@@ -71,8 +71,9 @@ object NativeForm {
         }
         val byName = spec.params.map(_.name).zip(args).toMap
         parse(spec.template).transformUp {
-            case a: UnresolvedAttribute if a.nameParts.size == 1 && byName.contains(a.nameParts.head) =>
-                byName(a.nameParts.head)
+            // a parameter, or a field of one (`grid.srid`: the parser reads it as one multi-part name)
+            case a: UnresolvedAttribute if byName.contains(a.nameParts.head) =>
+                a.nameParts.tail.foldLeft(byName(a.nameParts.head))((e, field) => UnresolvedExtractValue(e, Literal(field)))
             case f: UnresolvedFunction if f.nameParts == Seq(Wkb) && f.arguments.size == 1 =>
                 plainWkb(f.arguments.head, parse)
             case f: UnresolvedFunction if f.nameParts == Seq(Jvm) =>
@@ -83,10 +84,17 @@ object NativeForm {
     /** `e` the way the JVM reads it: the geometry parameter as EWKB where `e` is a GEOMETRY or a GEOGRAPHY, a chip with each
       * geometry field as EWKB, any other argument as it is. */
     def forJvm(p: Param, e: Expression, parse: String => Expression): Expression = p.kind match {
-        case "geometry" if isGeo(e.dataType) => sub(parse(s"st_asewkb($Placeholder)"), e)
+        case "geometry" if isGeo(e.dataType) => ewkb(e, e.dataType, parse)
         case "chips" => chips(p, e, parse)
         case _ => e
     }
+
+    /** `e` (a GEOMETRY or a GEOGRAPHY) as EWKB. `st_asewkb` takes a GEOMETRY alone, so a GEOGRAPHY goes through the conversion the
+      * docs give: `st_geomfromwkb(st_asbinary(g), st_srid(g))`, which keeps its SRID. */
+    private def ewkb(e: Expression, dt: DataType, parse: String => Expression): Expression =
+        if (dt.catalogString.toLowerCase.startsWith("geography"))
+            sub(parse(s"st_asewkb(st_geomfromwkb(st_asbinary($Placeholder), st_srid($Placeholder)))"), e)
+        else sub(parse(s"st_asewkb($Placeholder)"), e)
 
     private def plainWkb(e: Expression, parse: String => Expression): Expression =
         if (isGeo(e.dataType)) sub(parse(s"st_asbinary($Placeholder)"), e) else e
@@ -115,7 +123,7 @@ object NativeForm {
                 val member = UnresolvedNamedLambdaVariable(Seq(Member))
                 val parts = st.fields.toSeq.flatMap { f =>
                     val value: Expression = UnresolvedExtractValue(member, Literal(f.name))
-                    val read = if (p.fields.contains(f.name) && isGeo(f.dataType)) sub(parse(s"st_asewkb($Placeholder)"), value) else value
+                    val read = if (p.fields.contains(f.name) && isGeo(f.dataType)) ewkb(value, f.dataType, parse) else value
                     Seq[Expression](Literal(f.name), read)
                 }
                 val rebuilt = If(IsNull(member), Literal(null), CreateNamedStruct(parts))

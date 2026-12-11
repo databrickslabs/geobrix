@@ -78,7 +78,9 @@ class NativeFormTest extends PlanTest with SilentSparkSession {
         val g = Literal(null, geography)
         val res = Literal(null, geometry) // a plain parameter keeps whatever type it has
         build(geomRes, seen)(Seq(g, res))
-        assert(functionsOf(seen.head.head) == Seq("st_asewkb"))
+        // st_asewkb takes a GEOMETRY alone, so a GEOGRAPHY goes through st_geomfromwkb(st_asbinary(g), st_srid(g)), which keeps its SRID
+        assert(functionsOf(seen.head.head).sorted == Seq("st_asbinary", "st_asewkb", "st_geomfromwkb", "st_srid"))
+        assert(seen.head.head.collect { case l: Literal => l }.count(_ eq g) == 2, "the argument is read twice, not copied into text")
         assert(seen.head(1) eq res)
     }
 
@@ -100,6 +102,25 @@ class NativeFormTest extends PlanTest with SilentSparkSession {
         seen.clear()
         build(spec, seen)(Seq(bytes, Literal(3), given))
         assert(seen.head(2) eq given)
+    }
+
+    test("a field of a parameter in the template reads that field of the argument") {
+        val spec = json(
+          "IF(COALESCE(grid.srid, 0) > 0, gbx__jvm(cell, grid), NULL)",
+          """{"name": "cell", "kind": "plain"}, {"name": "grid", "kind": "plain"}""",
+          2,
+          2
+        )
+        val gridType = StructType(Seq(StructField("srid", IntegerType), StructField("a.b", IntegerType)))
+        val grid = Literal.create(Row(27700, 1), gridType)
+        val out = NativeForm.builder("gbx_t", NativeForm.parseSpec(spec), _.head, spark.sessionState.sqlParser.parseExpression)(
+          Seq(Literal(1L), grid)
+        )
+        assert(out.collect { case a: UnresolvedAttribute => a.name }.isEmpty, "no `grid.srid` name is left to resolve as a column")
+        val reads = out.collect { case u: UnresolvedExtractValue => u.extraction.eval().toString }
+        assert(reads == Seq("srid"), reads)
+        val plan = spark.sessionState.analyzer.execute(Project(Seq(Alias(out, "x")()), OneRowRelation()))
+        assert(plan.resolved)
     }
 
     test("gbx__wkb is the argument itself for BINARY and STRING and st_asbinary of it for a GEOMETRY") {

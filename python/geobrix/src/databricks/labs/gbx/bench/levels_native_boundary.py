@@ -170,11 +170,11 @@ def forms() -> List[Form]:
     out: List[Form] = []
     for spec in SPECS:
         shape = _SHAPES[spec.out]
-        # the three forms, then the same three in the reverse order (`@rev`): a rung runs its forms one after another, so an
+        # the three forms, then the same three in the reverse order (`-rev`): a rung runs its forms one after another, so an
         # order that favours the first or the last form is the same for both ends of an A/B and the two copies average it out
         for variant, label in (
             *((v, "") for v in VARIANT_ORDER),
-            *((v, "@rev") for v in reversed(VARIANT_ORDER)),
+            *((v, "-rev") for v in reversed(VARIANT_ORDER)),
         ):
             out.append(_form(spec, variant, shape(spec, variant), label))
         if spec.geom_in:
@@ -186,16 +186,30 @@ def forms() -> List[Form]:
             )
     for spec in SPECS:
         out.append(
-            Form(MVP, spec.fn, "L3", "native-ab", spec.inp, run=f"{__name__}:ab_{spec.fn}", register=False)
+            Form(
+                MVP,
+                spec.fn,
+                "L3",
+                "native-ab",
+                spec.inp,
+                run=f"{__name__}:ab_{spec.fn}",
+                register=False,
+            )
         )
     out += [
         _p2_form("wkb"),
         _p2_form("native"),
-        _p2_form("native", "@rev"),
-        _p2_form("wkb", "@rev"),
+        _p2_form("native", "-rev"),
+        _p2_form("wkb", "-rev"),
         Form(
-            MVP, "gbx_st_simplifypreservetopology", "L3", "native-pipeline-ab", "nb_census_gpq",
-            run=f"{__name__}:ab_pipeline", register=False, allows_null=True,
+            MVP,
+            "gbx_st_simplifypreservetopology",
+            "L3",
+            "native-pipeline-ab",
+            "nb_census_gpq",
+            run=f"{__name__}:ab_pipeline",
+            register=False,
+            allows_null=True,
         ),
     ]
     return out
@@ -327,7 +341,12 @@ def _make_ab(spec: Spec):
         for r in range(rounds):
             k = r % len(VARIANT_ORDER)
             for v in VARIANT_ORDER[k:] + VARIANT_ORDER[:k]:
-                register(spark, only=[spec.fn], _levels=forced, geometry="native" if v == "native" else "wkb")
+                register(
+                    spark,
+                    only=[spec.fn],
+                    _levels=forced,
+                    geometry="native" if v == "native" else "wkb",
+                )
                 t0 = time.perf_counter()
                 last = spark.sql(shape(spec, v).format(src=src)).collect()[0]
                 times[v].append(time.perf_counter() - t0)

@@ -107,7 +107,7 @@ def test_each_rule_sets_the_srid_the_page_says(native):
 def test_a_name_that_states_its_format_keeps_it(native):
     row = _one(native, ex.FORMAT_NAMES_SQL)
     assert row["aswkb"].lower() == "binary"
-    assert row["aswkt"].lower() == "string"
+    assert row["aswkt"].lower().split(" collate ")[0] == "string"  # a runtime may name the collation: "string collate utf8_binary"
 
 
 def test_a_geography_comes_back_a_geometry_and_st_geogfromwkb_goes_back(native):
@@ -150,23 +150,24 @@ def test_fix_srid_refuses_two_srids_srid_zero_a_missing_geometry_and_a_wrong_col
     with pytest.raises(ValueError) as err:
         fix_srid(native.sql(ex.MIXED_SRID_SQL), "geom")
     assert "3857" in str(err.value) and "4326" in str(err.value)
-    assert str(err.value).endswith(docker_ex.FIX_TEXTS["fix_srid_mixed"])
+    assert str(err.value).endswith(docker_ex.FIX_TEXTS["fix_srid_mixed"].replace("<col>", "geom"))
 
     zero = native.sql("SELECT gbx_st_makevalid(st_geomfromtext('POINT (1 2)')) AS geom")
     with pytest.raises(ValueError) as err:
         fix_srid(zero, "geom")
-    assert str(err.value).endswith(docker_ex.FIX_TEXTS["fix_srid_zero"])
+    assert str(err.value).endswith(docker_ex.FIX_TEXTS["fix_srid_zero"].replace("<col>", "geom"))
 
     empty = native.sql("SELECT gbx_st_makevalid(st_geomfromtext('POINT (1 2)', 4326)) AS geom WHERE false")
     with pytest.raises(ValueError) as err:
         fix_srid(empty, "geom")
-    assert str(err.value).endswith(docker_ex.FIX_TEXTS["fix_srid_null"])
+    assert str(err.value).endswith(docker_ex.FIX_TEXTS["fix_srid_null"].replace("<col>", "geom"))
 
     with pytest.raises(ValueError, match="not a GEOMETRY"):
         fix_srid(native.sql("SELECT 1 AS geom"), "geom")
 
 
-def test_a_native_read_has_one_fixed_geometry_column(native, sample_nyc_subway_shp):
+def test_a_native_read_has_one_fixed_geometry_column(native):
+    sample_nyc_subway_shp = _sample_shp()
     from databricks.labs.gbx import manager
 
     manager.register_sources(native, only=["shapefile_gbx"])
@@ -181,7 +182,22 @@ def test_a_native_read_has_one_fixed_geometry_column(native, sample_nyc_subway_s
     assert df.count() == wkb.count()
 
 
-def test_a_native_column_is_a_writer_input_and_the_layer_keeps_its_srid(native, sample_nyc_subway_shp, tmp_path):
+@pytest.fixture(scope="module")
+def volume(spark):
+    """A Volume the cluster's executors share with the driver (a writer's task writes there; a driver's local temp dir is not shared)."""
+    catalog = os.environ.get("GBX_GPQ_TEST_CATALOG", "geospatial_docs")
+    schema = "gbx_native_ex_" + uuid.uuid4().hex[:8]
+    spark.sql(f"CREATE SCHEMA {catalog}.{schema}")
+    spark.sql(f"CREATE VOLUME {catalog}.{schema}.v")
+    try:
+        yield Path(f"/Volumes/{catalog}/{schema}/v")
+    finally:
+        spark.sql(f"DROP SCHEMA IF EXISTS {catalog}.{schema} CASCADE")
+
+
+def test_a_native_column_is_a_writer_input_and_the_layer_keeps_its_srid(native, volume):
+    tmp_path = volume
+    sample_nyc_subway_shp = _sample_shp()
     from databricks.labs.gbx import manager
 
     manager.register_sources(native, only=["shapefile_gbx", "gpkg_gbx"])
@@ -190,7 +206,16 @@ def test_a_native_column_is_a_writer_input_and_the_layer_keeps_its_srid(native, 
     exec(ex.WRITE_NATIVE_PYTHON, {"spark": native, "df": df, "out_path": out_path})  # noqa: S102
     back = native.read.format("gpkg_gbx").option("geometry", "wkb").load(out_path)
     assert back.count() == df.count()
-    assert int(back.select("geom_0_srid").first()[0]) == df.schema["geom_0"].dataType.srid
+    # the written layer names its geometry column by its own rule ("geom"); the SRID column follows it
+    geom = next(f.name for f in back.schema.fields if f.name.startswith("geom") and not f.name.endswith(("_srid", "_srid_proj")))
+    assert int(back.select(f"{geom}_srid").first()[0]) == df.schema["geom_0"].dataType.srid
+
+
+def _sample_shp():
+    path = "/Volumes/geospatial_docs/geobrix/data/shapefile/map.shp"
+    if not os.path.exists(path):
+        pytest.skip(f"the sample {path} is not on this workspace")
+    return path
 
 
 def _wkb_hex(spark, sql):
@@ -200,6 +225,10 @@ def _wkb_hex(spark, sql):
 def test_the_built_in_sql_kernel_can_be_forced_and_gives_the_default_answer(native):
     bowtie = "st_geomfromtext('POLYGON ((0 0, 2 2, 2 0, 0 2, 0 0))', 4326)"
     query = f"SELECT st_asbinary(gbx_st_makevalid({bowtie}))"
+    try:
+        native.sql("DESCRIBE FUNCTION st_makevalid").collect()
+    except Exception as err:  # noqa: BLE001
+        pytest.skip(f"the runtime has no built-in st_makevalid: {str(err)[:80]}")
     ns = {"spark": native}
     exec(ex.FORCE_L0_PYTHON, ns)  # noqa: S102
     assert ns["levels"]["gbx_st_makevalid"].level == "L0"
@@ -214,7 +243,10 @@ def test_the_built_in_sql_kernel_can_be_forced_and_gives_the_default_answer(nati
 
 def test_the_jvm_form_can_be_forced_on_dedicated_compute_and_gives_the_default_answer(native):
     from databricks.labs.gbx import register
+    from databricks.labs.gbx.manager import capabilities
 
+    if capabilities.is_connect(native):
+        pytest.skip("the JVM level cannot be installed from a Spark Connect session (Serverless): it needs dedicated compute")
     ns = {"spark": native}
     try:
         exec(ex.FORCE_L1_PYTHON, ns)  # noqa: S102

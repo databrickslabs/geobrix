@@ -23,6 +23,7 @@ Skipped where a built-in is missing on the runtime (`st_makevalid` was not on ev
 
 import pytest
 import shapely
+import shapely.affinity
 
 from databricks.labs.gbx import manager
 
@@ -90,9 +91,9 @@ CASES = [
     ("line to web mercator", shapely.LineString([(11, 42), (12, 43), (13, 42)]), 4326, "3857", SAME_DATUM_M),
     ("polygon to its UTM zone", UTM33, 4326, "'EPSG:32633'", SAME_DATUM_M),
     ("polygon to the UTM zone of another", LAND, 4326, "'EPSG:32632'", SAME_DATUM_M),
-    ("multipolygon", shapely.MultiPolygon([LAND, shapely.translate(LAND, 1, 0)]), 4326, "3857", SAME_DATUM_M),
+    ("multipolygon", shapely.MultiPolygon([LAND, shapely.affinity.translate(LAND, 1, 0)]), 4326, "3857", SAME_DATUM_M),
     ("polygon to British National Grid", UK, 4326, "'EPSG:27700'", DATUM_SHIFT_M),
-    ("polygon to NAD83", LAND, 4326, "'EPSG:4269'", DATUM_SHIFT_M),
+    ("polygon to NAD83", shapely.Polygon([(-100.0, 40.0), (-99.6, 40.0), (-99.6, 40.4), (-100.0, 40.4), (-100.0, 40.0)]), 4326, "'EPSG:4269'", DATUM_SHIFT_M),
 ]
 
 
@@ -115,6 +116,7 @@ def test_transformcrs_kernel_reprojects_back_to_geographic_within_tolerance(spar
     wkb = shapely.to_wkb(merc[1]).hex()
     sql = f"SELECT gbx_st_transformcrs(st_setsrid(st_geomfromwkb(X'{wkb}'), 3857), 4326)"
     kernel, py = _both(spark, "gbx_st_transformcrs", sql)
+    assert "<error>" not in (kernel, py) and None not in (kernel, py), (kernel, py)
     assert abs(shapely.get_coordinates(kernel[1]) - shapely.get_coordinates(py[1])).max() <= DEGREES
 
 
@@ -240,8 +242,17 @@ CELLS = {
     "resolution 0": 577199624117288959,
     "resolution 5": 599686042433355775,
     "resolution 12": 630949280935159807,
-    "a pentagon (res 4)": 595025768316690431,
 }
+
+
+def _pentagon(resolution=4):
+    """The first pentagon cell of a resolution (its id is computed, not typed: a mistyped id is no cell)."""
+    import h3
+
+    return h3.str_to_int(h3.get_pentagon_indexes(resolution)[0] if hasattr(h3, "get_pentagon_indexes") else h3.get_pentagons(resolution)[0])
+
+
+CELLS["a pentagon (res 4)"] = _pentagon(4)
 
 
 @pytest.mark.parametrize("name", list(CELLS))
@@ -262,6 +273,16 @@ def test_cell_bbox_kernel_also_serves_a_wkb_session(spark):
         out[level] = _one(spark, f"SELECT gbx_h3_cell_bbox({CELLS['resolution 8']}, 4326, 'spatial_envelope')")
     manager.register(spark, only=["gbx_h3_cell_bbox"], geometry="native")
     assert max(abs(a - b) for a, b in zip(out["L0"], out["L3"])) <= CELL_BOUNDS, out
+
+
+def test_cell_bbox_of_an_id_that_is_no_cell_but_has_a_cell_shape_is_what_python_gives(spark):
+    """An id with a valid-looking header and a bad body: the built-in boxes it, the Python level raises. The kernel serves a cell
+    only when ``h3_isvalid`` says so."""
+    _need(spark, "h3_centeraswkb", "h3_boundaryaswkb", "st_envelope", "st_xmin", "h3_isvalid")
+    assert spark.sql("SELECT h3_isvalid(595025768316690431)").first()[0] is False
+    for args in ("", ", 4326, 'spatial_envelope'"):
+        kernel, py = _both(spark, "gbx_h3_cell_bbox", f"SELECT gbx_h3_cell_bbox(595025768316690431{args})")
+        assert kernel == py == "<error>", (args, kernel, py)
 
 
 def test_cell_bbox_of_a_cell_id_h3_rejects(spark):
@@ -286,7 +307,8 @@ def test_cell_bbox_across_the_antimeridian(spark):
         if max(lo for _, lo in h3.cell_to_boundary(c)) - min(lo for _, lo in h3.cell_to_boundary(c)) > 180
     )
     kernel, py = _both(spark, "gbx_h3_cell_bbox", f"SELECT gbx_h3_cell_bbox({cell}, 4326, 'spatial_envelope')")
-    assert kernel == py, (kernel, py)
+    assert "<error>" not in (kernel, py), (kernel, py)
+    assert max(abs(a - b) for a, b in zip(kernel, py)) <= CELL_BOUNDS, (kernel, py)  # the built-in rounds to nine decimals
 
 
 # -------------------------------------------------------------------------------------------- crs and setcrs

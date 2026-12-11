@@ -37,6 +37,7 @@ import io
 
 import pytest
 import shapely
+import shapely.affinity
 
 from databricks.labs.gbx import manager
 from databricks.labs.gbx.manager import capabilities
@@ -51,7 +52,7 @@ GRID = "gbx_custom_grid(0, 1000000, 0, 1000000, 2, 1000, 1000, 27700)"
 
 # a polygon of 2.5 km by 1.5 km in Great Britain, a hole-free one, and a multipolygon of two, in EPSG:27700
 POLY = shapely.box(530000.0, 180000.0, 532500.0, 181500.0)
-MULTI = shapely.MultiPolygon([POLY, shapely.translate(POLY, 5000.0, 3000.0)])
+MULTI = shapely.MultiPolygon([POLY, shapely.affinity.translate(POLY, 5000.0, 3000.0)])
 LINE = shapely.LineString([(530000, 180000), (533000, 182000), (536000, 180500)])
 POINT = shapely.Point(530500.0, 180500.0)
 
@@ -91,7 +92,7 @@ def _one(spark, sql):
     try:
         return _norm(spark.sql(sql).collect()[0][0])
     except Exception as exc:  # noqa: BLE001 - what the runtime or a UDF refused
-        return f"<error: {type(exc).__name__}: {str(exc)[:200]}>"
+        return f"<error: {type(exc).__name__}: {str(exc)[:3000]}>"
 
 
 def _same(a, b, tolerance=COORD):
@@ -260,8 +261,8 @@ WGS = shapely.Polygon([(11.0, 42.0), (11.4, 42.0), (11.4, 42.4), (11.0, 42.4), (
 CASES = [
     ("to web mercator", WGS, 4326, "'EPSG:3857'", SAME_DATUM_M),
     ("to web mercator by number", WGS, 4326, "'3857'", SAME_DATUM_M),
-    ("to UTM", WGS, 4326, "'EPSG:32633'", SAME_DATUM_M),
-    ("to British National Grid", shapely.translate(WGS, -12.5, 10.0), 4326, "'EPSG:27700'", DATUM_SHIFT_M),
+    ("to UTM", shapely.affinity.translate(WGS, 3.0, 8.0), 4326, "'EPSG:32633'", SAME_DATUM_M),  # inside the zone's area of use (12 to 18 E)
+    ("to British National Grid", shapely.affinity.translate(WGS, -12.5, 10.0), 4326, "'EPSG:27700'", DATUM_SHIFT_M),
 ]
 
 
@@ -433,7 +434,7 @@ def test_a_native_chip_chain_is_the_python_level_by_default_and_the_jvm_form_whe
     """tessellate, then the chip function. The native default is the Python level (it takes a chip in any form); the JVM form takes
     GEOMETRY chips only and is used when asked for. Each answers as the wkb-mode function does on the same chips."""
     _chip_pairs(spark)
-    sql = f"SELECT array_sort(collect_list(struct(cellid, {name}(l, r)))) FROM gbx_chip_pairs"
+    sql = f"SELECT array_sort(collect_list(struct(cellid, {name}(l, r))), (x, y) -> IF(x.cellid < y.cellid, -1, IF(x.cellid > y.cellid, 1, 0))) FROM gbx_chip_pairs"
     res = manager.register(spark, only=[name], geometry="native")
     assert res[name].level == "L3", "the native default is the Python level, with or without the JAR"
     default = _one(spark, sql)
@@ -449,7 +450,8 @@ def test_a_native_chip_chain_is_the_python_level_by_default_and_the_jvm_form_whe
     wkb_chain = (
         f"SELECT array_sort(collect_list(struct(x.cellid, {name}("
         "named_struct('cellid', x.cellid, 'core', x.acore, 'chip', x.achip), "
-        "named_struct('cellid', x.cellid, 'core', x.bcore, 'chip', x.bchip))))) FROM "
+        "named_struct('cellid', x.cellid, 'core', x.bcore, 'chip', x.bchip)))), "
+        "(p, q) -> IF(p.cellid < q.cellid, -1, IF(p.cellid > q.cellid, 1, 0))) FROM "
         "(SELECT a.cellid AS cellid, a.core AS acore, a.chip AS achip, b.core AS bcore, b.chip AS bchip FROM "
         f"(SELECT inline(gbx_bng_tessellate(st_asbinary({a}), 3, true))) a JOIN "
         f"(SELECT inline(gbx_bng_tessellate(st_asbinary({b}), 3, true))) b ON a.cellid = b.cellid) x"
@@ -475,11 +477,12 @@ def test_a_binary_chip_works_in_a_native_session_at_the_default_level(spark):
     """A native session reading a table a wkb-mode session wrote passes BINARY chips; the default level takes them."""
     _chip_pairs(spark)
     manager.register(spark, only=["gbx_bng_cellunion"], geometry="native")
-    native = "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion(l, r)))) FROM gbx_chip_pairs"
+    native = "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion(l, r))), (x, y) -> IF(x.cellid < y.cellid, -1, IF(x.cellid > y.cellid, 1, 0))) FROM gbx_chip_pairs"
     binary = (
         "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellunion("
         "named_struct('cellid', l.cellid, 'core', l.core, 'chip', st_asbinary(l.chip)), "
-        "named_struct('cellid', r.cellid, 'core', r.core, 'chip', st_asbinary(r.chip)))))) FROM gbx_chip_pairs"
+        "named_struct('cellid', r.cellid, 'core', r.core, 'chip', st_asbinary(r.chip))))), "
+        "(x, y) -> IF(x.cellid < y.cellid, -1, IF(x.cellid > y.cellid, 1, 0))) FROM gbx_chip_pairs"
     )
     got, want = _one(spark, binary), _one(spark, native)
     assert not (isinstance(got, str) and got.startswith("<error")), got
@@ -492,7 +495,7 @@ def test_the_chip_twins_run_in_python_on_native_chips(spark):
     res = manager.register(spark, only=["gbx_bng_cellunion_agg", "gbx_bng_cellunion_array", "gbx_bng_cellintersection_array"], geometry="native")
     assert {c.level for c in res.values()} == {"L3"}
     out = spark.sql("SELECT gbx_bng_cellunion_array(array(l, r)) AS u FROM gbx_chip_pairs LIMIT 1").collect()[0]["u"]
-    assert out is not None and out["cellid"]
+    assert out is not None and out.getSrid() == BNG  # the union is one native geometry
     agg = spark.sql("SELECT cellid, gbx_bng_cellunion_agg(l) AS u FROM gbx_chip_pairs GROUP BY cellid LIMIT 1").collect()[0]
     assert agg["u"] is not None
 

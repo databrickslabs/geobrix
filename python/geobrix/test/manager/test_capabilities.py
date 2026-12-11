@@ -325,3 +325,35 @@ def test_the_format_and_root_pages_have_an_owner(caps_mod):
     ):
         assert page in owned, page
     assert owned["limitations"] == "geobrix-guide-get-started"
+
+
+class _SqlSession:
+    """A stand-in session for the SQL-function probe: records its statements, and refuses CREATE when told to."""
+
+    def __init__(self, refuse=None):
+        self.statements = []
+        self.refuse = refuse
+
+    def sql(self, text):
+        self.statements.append(text)
+        if self.refuse and text.startswith("CREATE"):
+            raise self.refuse
+
+
+def test_the_sql_function_probe_runs_its_real_body_once_per_session():
+    from databricks.labs.gbx.manager import capabilities
+
+    ok = _SqlSession()
+    assert capabilities.sql_functions_why(ok) == ""
+    assert capabilities.sql_functions_supported(ok) is True
+    assert ok.statements[0].startswith(
+        "CREATE OR REPLACE TEMPORARY FUNCTION gbx__probe_sqlfn()"
+    )
+    assert ok.statements[1] == "DROP TEMPORARY FUNCTION IF EXISTS gbx__probe_sqlfn"
+    assert len(ok.statements) == 2  # the answer is kept for the session
+
+    no = _SqlSession(refuse=RuntimeError("SQL UDFs are not supported\nmore detail"))
+    why = capabilities.sql_functions_why(no)
+    assert why == "RuntimeError: SQL UDFs are not supported"
+    assert capabilities.sql_functions_supported(no) is False
+    assert len(no.statements) == 1  # probed once; the refusal is kept too

@@ -60,11 +60,12 @@ def test_the_pipeline_differs_by_the_function_boundary_only():
     assert "st_geomfromewkb" in wkb and "st_geomfromewkb" not in native
     for sql in (native, wkb):
         assert sql.startswith("CREATE OR REPLACE TABLE t AS") and "st_intersects" in sql
-    assert {f.variant for f in lf.FORMS["NB"] if f.run} == {
+    assert {f.variant for f in lf.FORMS["NB"] if f.run and "pipeline" in f.variant} == {
         "wkb-pipeline",
         "native-pipeline",
         "wkb-pipeline@rev",
         "native-pipeline@rev",
+        "native-pipeline-ab",
     }
 
 
@@ -81,4 +82,34 @@ def test_the_reverse_copies_run_after_the_forward_ones_in_the_opposite_order():
         "native@rev",
         "wkb-bridge@rev",
         "wkb@rev",
+        "native-ab",
     ]
+
+
+def test_the_interleaved_form_alternates_the_three_forms_and_answers_with_their_medians(monkeypatch):
+    """One `-ab` form per function: each round runs wkb, bridge and native (the order rotates), registering the mode of each."""
+    import itertools
+
+    calls, sqls = [], []
+
+    class Row(list):
+        pass
+
+    class Spark:
+        def sql(self, text):
+            sqls.append(text)
+            return self
+
+        def collect(self):
+            return [Row([10, 20, 10])]
+
+    monkeypatch.setattr("databricks.labs.gbx.register", lambda spark, **kw: calls.append(kw["geometry"]))
+    clock = itertools.count()
+    monkeypatch.setattr(nb.time, "perf_counter", lambda: float(next(clock)))
+    monkeypatch.setenv("GBX_NB_AB_ROUNDS", "4")
+    n, fp, n_out = nb.ab_gbx_quadbin_centroid(Spark(), "t")
+    assert len(sqls) == 12 and (n, n_out) == (10, 10)
+    assert calls[:3] == ["wkb", "wkb", "native"] and calls[3:6] == ["wkb", "native", "wkb"]  # the order rotates
+    assert calls[-1] == "native"  # the run leaves the mode its form declared
+    assert fp.startswith("ab:") and fp.endswith(",3")  # medians of the 3 rounds after the first
+    assert lf.form_id(next(f for f in lf.FORMS["NB"] if f.variant == "native-ab")).endswith(":native-ab")

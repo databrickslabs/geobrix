@@ -262,3 +262,22 @@ def test_the_l0_form_runs_where_the_session_creates_sql_functions(monkeypatch):
     )
     f0 = next(f for f in lf.FORMS["NK"] if f.level == "L0")
     assert levels._cannot_run_here(f0, None, ctx) is None
+
+
+def test_the_chip_input_is_built_in_a_wkb_session_and_the_run_mode_comes_back(
+    monkeypatch,
+):
+    """Delta refuses GEOMETRY(ANY): the BNG chips of the cell-union forms are stored as BINARY, whatever mode the run is in."""
+    from databricks.labs.gbx import _api
+    from databricks.labs.gbx.bench import levels_jvm
+
+    calls = []
+    monkeypatch.setattr(_api, "geometry_mode", lambda spark: "native")
+    monkeypatch.setattr(
+        "databricks.labs.gbx.register", lambda spark, **kw: calls.append(kw)
+    )
+    monkeypatch.setattr(lf, "INPUTS", {**lf.INPUTS, "bng_polys": lambda *a: "polys"})
+    monkeypatch.setattr(levels_jvm, "_register_shift", lambda spark: None)
+    monkeypatch.setattr(lf, "_table", lambda *a, **k: "chips")
+    assert levels_jvm._bng_chips(object(), 100, "", None) == "chips"
+    assert [c["geometry"] for c in calls] == ["wkb", "native"]

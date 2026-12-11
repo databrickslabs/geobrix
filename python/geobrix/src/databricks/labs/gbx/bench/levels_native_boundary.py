@@ -22,6 +22,8 @@ The input of each form builds its own geometry in its SQL (`st_geomfromwkt`), so
 from __future__ import annotations
 
 import os
+import statistics
+import time
 import uuid
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -182,11 +184,19 @@ def forms() -> List[Form]:
                     spec, "native-floor", _floor(spec, "native-floor"), register=False
                 )
             )
+    for spec in SPECS:
+        out.append(
+            Form(MVP, spec.fn, "L3", "native-ab", spec.inp, run=f"{__name__}:ab_{spec.fn}", register=False)
+        )
     out += [
         _p2_form("wkb"),
         _p2_form("native"),
         _p2_form("native", "@rev"),
         _p2_form("wkb", "@rev"),
+        Form(
+            MVP, "gbx_st_simplifypreservetopology", "L3", "native-pipeline-ab", "nb_census_gpq",
+            run=f"{__name__}:ab_pipeline", register=False, allows_null=True,
+        ),
     ]
     return out
 
@@ -288,6 +298,64 @@ def _census_geoparquet(spark, n, corpus, schema):
 
 
 _census_geoparquet.writes_under_corpus = True
+
+
+# --- the interleaved A/B: the forms alternate inside one form's run ------------------------------------------------------------------
+# A rung runs its forms one after another, and a Serverless session's speed moves between them (one function ran at 4.6 s, then 6.5 s,
+# in the same job). The `-ab` form (one per function) runs `wkb`, `wkb-bridge` and `native` in turn, each round in a rotated order,
+# registering the function in the mode of each, and answers with the median of the rounds after the first as its output fingerprint:
+# `ab:<wkb s>,<bridge s>,<native s>,<rounds>`. Run it with `--spark-warmup 0 --spark-measured 1`: the rounds are inside the form.
+AB_ROUNDS = 6
+
+
+def _ab_rounds() -> int:
+    return max(2, int(os.environ.get("GBX_NB_AB_ROUNDS", AB_ROUNDS)))
+
+
+def _ab_result(times: dict, rounds: int) -> str:
+    med = {v: statistics.median(ts[1:]) for v, ts in times.items()}
+    return "ab:" + ",".join(f"{med[v]:.3f}" for v in VARIANT_ORDER) + f",{rounds - 1}"
+
+
+def _make_ab(spec: Spec):
+    def ab(spark, src):
+        from databricks.labs.gbx import register
+
+        rounds, times, last = _ab_rounds(), {v: [] for v in VARIANT_ORDER}, None
+        shape = _SHAPES[spec.out]
+        forced = {spec.fn: ("L3", "-")}
+        for r in range(rounds):
+            k = r % len(VARIANT_ORDER)
+            for v in VARIANT_ORDER[k:] + VARIANT_ORDER[:k]:
+                register(spark, only=[spec.fn], _levels=forced, geometry="native" if v == "native" else "wkb")
+                t0 = time.perf_counter()
+                last = spark.sql(shape(spec, v).format(src=src)).collect()[0]
+                times[v].append(time.perf_counter() - t0)
+        register(spark, only=[spec.fn], _levels=forced, geometry="native")
+        return (last[0], _ab_result(times, rounds), last[2])
+
+    ab.__name__ = f"ab_{spec.fn}"
+    return ab
+
+
+for _spec in SPECS:
+    globals()[f"ab_{_spec.fn}"] = _make_ab(_spec)
+
+
+def ab_pipeline(spark, src):
+    from databricks.labs.gbx import register
+
+    fn = "gbx_st_simplifypreservetopology"
+    rounds, times, last = _ab_rounds(), {"wkb": [], "native": []}, None
+    for r in range(rounds):
+        for v in ("wkb", "native") if r % 2 == 0 else ("native", "wkb"):
+            register(spark, only=[fn], _levels={fn: ("L3", "-")}, geometry=v)
+            t0 = time.perf_counter()
+            last = _pipeline(spark, src, v == "native")
+            times[v].append(time.perf_counter() - t0)
+    register(spark, only=[fn], _levels={fn: ("L3", "-")}, geometry="native")
+    med = {v: statistics.median(ts[1:]) for v, ts in times.items()}
+    return (last[0], f"ab:{med['wkb']:.3f},{med['native']:.3f},{rounds - 1}", last[2])
 
 
 def install(lf) -> None:

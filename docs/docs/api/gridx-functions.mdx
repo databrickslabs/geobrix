@@ -456,6 +456,9 @@ Powered by the **quadbin** package + **shapely**. Bbox polyfill then per-cell in
 **Returns:**
 - `ARRAY<STRUCT<cell: BIGINT, geom: BINARY>>`
 
+**Limits:**
+- In [native mode](./native-spatial-types.mdx#limits) the `geom` field is a `GEOMETRY`, and the runtime cannot order it. Sort by `cell`: `array_sort(chips, (a, b) -> IF(a.cell < b.cell, -1, IF(a.cell > b.cell, 1, 0)))`.
+
 <FunctionExamples
   name="quadbin_tessellate"
   sql={gridxFunctionsSqlExamples}        sqlSource="docs/tests/python/api/gridx_functions_sql.py"
@@ -1078,6 +1081,8 @@ Operations combining multiple BNG chip structs.
 `bng_cellintersection` and `bng_cellunion` take **`STRUCT<cellid STRING, core BOOLEAN, chip BINARY>`** chip inputs — the same struct produced by `bng_tessellate` / `bng_tessellateexplode`.  Passing plain `STRING` cell IDs throws `ClassCastException`.  Use `bng_tessellate(geom, resolution)` to produce chip inputs.
 :::
 
+In [native mode](./native-spatial-types.mdx#limits) the `chip` field is a `GEOMETRY`, and the runtime cannot order a struct that holds one. Sort an array of chips by `cellid`, with a comparator.
+
 ### bng_cellintersection
 
 {/* BEGIN GENERATED gbx_bng_cellintersection: edit manifest/functions.json, then run gbx:manifest:gen */}
@@ -1438,6 +1443,9 @@ Powered by the **pure-Python port of `BNG.scala`** + **shapely**. Polyfill plus 
 
 **Returns:**
 - `ARRAY<STRUCT<cellid STRING, core BOOLEAN, chip BINARY>>`, one struct per cell (chip as WKB in EPSG:27700)
+
+**Limits:**
+- In [native mode](./native-spatial-types.mdx#limits) the `chip` field is a `GEOMETRY`, and the runtime cannot order it. `array_sort(chips)` and `ORDER BY` on the struct fail. Sort by the cell id: `array_sort(chips, (a, b) -> IF(a.cellid < b.cellid, -1, IF(a.cellid > b.cellid, 1, 0)))`.
 
 <FunctionExamples
   name="bng_tessellate"

@@ -22,7 +22,7 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
   - The `*_gbx` vector writers and the GeoParquet writer take a native column, with the SRID of its values.
 - **[`databricks.labs.gbx.vectorx.helpers.fix_srid`](../../api/native-spatial-types.mdx#store) gives a native result the fixed type Delta and Parquet store.** It refuses a column with more than one SRID or with SRID 0, with a `Fix:`.
 - **[Faster paths you can force](../../api/native-spatial-types.mdx#force) in native mode.**
-  - Built-in SQL kernels for `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`.
+  - Built-in SQL kernels for four functions: `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. `gbx_st_transformcrs` has none, because the built-in transform does not apply the target's area of use.
   - JVM forms for 15 functions, on dedicated compute with the JAR.
   - Neither kind is a default. `register_family(..., level=, geometry="native")` forces one.
   - `gbx_bng_centroid` already uses the JVM level by default in native mode, and its result is returned as `GEOMETRY(ANY)`. Every other function that takes or returns a geometry runs at the Python level by default.

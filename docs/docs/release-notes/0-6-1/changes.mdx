@@ -155,6 +155,10 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **`gbx_st_setcrs` ends its refusal of a CRS with no integer SRID with a `Fix:`.**
   - Such a CRS is a raw WKT or PROJ string, or a non-numeric code such as `OGC:CRS84`. The call was refused before, in both modes, with no `Fix:`.
   - The `Fix:` says to pass an EPSG or ESRI code.
+- **`gbx_st_transformcrs` to a CRS whose area of use crosses the antimeridian now returns coordinates.**
+  - NAD83 (`EPSG:4269`) is one such CRS. A reprojection to it returned NULL for every row.
+  - The check of the target's area of use now reads a west bound that lies east of its east bound as a box that wraps.
+  - A point outside the area still gives NULL.
 - **`gbx_st_transformcrs` to a WKT or PROJ-string CRS is faster.**
   - It resolves each pair of CRSes once per worker thread, not once per row.
   - A row to the NWS HRAP WKT took 5 ms on a laptop and now takes 0.06 ms.

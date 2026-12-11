@@ -310,7 +310,7 @@ This call shows the refusal on a runtime with no `GEOMETRY` type.
 
 Two kinds of faster path exist for some functions in native mode. You force each by name. Neither kind is a default. Each gives the same answer as the default level.
 
-- **Built-in SQL kernels (L0)** for `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. The kernel calls the built-in `st_*` and `h3_*` functions. A call it cannot serve goes to the Python level, which gives the answer.
+- **Built-in SQL kernels (L0)** for four functions: `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. The kernel calls the built-in `st_*` and `h3_*` functions. `gbx_st_transformcrs` has none, because the built-in transform does not apply the target's area of use. A call it cannot serve goes to the Python level, which gives the answer.
 - **JVM forms (L1)** for 15 functions: `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate`, `gbx_bng_cellunion`, `gbx_bng_cellintersection`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_centroid`, `gbx_st_transformcrs`, `gbx_st_legacyaswkb` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
 
 The defaults stay as they are until a measured comparison shows a form is faster. The comparison will be added to [Performance](./performance.mdx). See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
@@ -360,8 +360,15 @@ A forced JVM form takes a `GEOMETRY` alone. It does not take WKB, WKT or `GEOGRA
 />
 
 - A name with no form at the level you ask for is refused, and the message says why.
-- The kernels of `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_transformcrs` and `gbx_st_makevalid` exist in native mode only. Forcing one in a `"wkb"` session is refused. The `gbx_h3_cell_bbox` kernel works in both modes.
+- The kernels of `gbx_st_crs`, `gbx_st_setcrs` and `gbx_st_makevalid` exist in native mode only. Forcing one in a `"wkb"` session is refused. The `gbx_h3_cell_bbox` kernel works in both modes.
 - The JVM function of a native session answers as the Python level does, including a refusal.
+
+## Limits {#limits}
+
+- **The runtime cannot order a struct that holds a `GEOMETRY`.** This covers the chips of `gbx_bng_tessellate`, the `gbx_quadbin_tessellate` struct, and the structs of `gbx_rst_contour` and `gbx_rst_isoband`.
+  - `array_sort(arr)`, `sort_array(arr)` and `ORDER BY` on the struct fail with `INVALID_ORDERING_TYPE`.
+  - Sort by one field instead, with a comparator: `array_sort(chips, (a, b) -> IF(a.cellid < b.cellid, -1, IF(a.cellid > b.cellid, 1, 0)))` or `ORDER BY chip.cellid`.
+  - The default order of a `BINARY` chip works as before.
 
 ## Next steps
 

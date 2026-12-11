@@ -28,7 +28,7 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **[Faster defaults](../../api/native-spatial-types.mdx#force) in native mode.**
   - SQL kernels run `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox` on every compute that creates SQL functions.
   - JVM forms run 15 functions on dedicated compute with the JAR: the BNG and custom-grid functions that take a geometry or a chip, `gbx_st_transformcrs`, `gbx_bng_centroid`, `gbx_custom_centroid` and `gbx_rst_boundingbox`.
-  - Each is at least 1.2x faster than the Python level, from 1.3x to 33x. [Performance](../../api/performance.mdx#native-spatial-types) lists the measurements.
+  - Each is at least 1.2x faster than the Python level at 4x or 16x rows, from 1.3x to 33x. [Performance](../../api/performance.mdx#native-spatial-types) lists the measurements.
   - `register_family(..., level="L3", geometry="native")` puts one function back at the Python level, which takes every form of a geometry.
   - Native mode costs the same as wkb mode at the boundary, and a native column skips files that a WKB column reads.
 

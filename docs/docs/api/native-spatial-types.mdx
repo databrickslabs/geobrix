@@ -380,7 +380,7 @@ Two kinds of faster form exist for some functions in native mode. Each gives the
 - **Built-in SQL kernels (L0)** for four functions: `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` and `gbx_h3_cell_bbox`. The kernel calls the built-in `st_*` and `h3_*` functions. `gbx_st_transformcrs` has none, because the built-in transform does not apply the target's area of use. A call it cannot serve goes to the Python level, which gives the answer.
 - **JVM forms (L1)** for 15 functions: the 12 in [The functions that take a GEOMETRY](#geometry-only), and `gbx_bng_centroid`, `gbx_custom_centroid` and `gbx_rst_boundingbox`. The table functions have no JVM form and stay at the Python level.
 
-[Performance](./performance.mdx#native-defaults) lists the measured speed-up of each, from 1.3x to 33x. Every kernel and every JVM form is at least 1.2x faster than the Python level. See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
+[Performance](./performance.mdx#native-defaults) lists the measured speed-up of each, from 1.3x to 33x. Every kernel and every JVM form is at least 1.2x faster than the Python level at 4x or 16x rows. Two forms were measured at 1x only. See [Surfaces & Levels](./execution-tiers.mdx) for the levels.
 
 Native mode exists to work on native columns, so a measured faster form is the default. These functions take a `GEOMETRY` alone, so a WKB column needs `st_geomfromwkb` first. A `"wkb"` session keeps its levels and takes WKB as before. Every function that has no measured faster form runs at the Python level and takes every form.
 

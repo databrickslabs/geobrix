@@ -134,6 +134,10 @@ def to_pmtiles(
     # a time or tileset slice has its own zoom range and bounds: one aggregate over the slice's rows
     bkey = next((k for k in options if k.lower() == "bounds"), None)
     override = C.check_bounds(options.pop(bkey)) if bkey is not None else None
+    if override is None and not conds and info.get("bounds_override"):
+        override = C.check_bounds(
+            info["bounds_override"]
+        )  # the whole table, as the caller boxed it when they wrote it
     if override is not None:
         opts["bounds"] = json.dumps(list(override))
     extent = _extent(_per_zoom(frame)) if conds else None
@@ -301,3 +305,47 @@ def from_pmtiles(
         spark.read.format("pmtiles_gbx").option("source", "archive").load(path)
     ).select(*[F.lit(v).alias(c) for c, v in keys], "z", "x", "y", "bytes")
     return gbx_tiles_write(frame, table, **kwargs)
+
+
+def slice_tilejson(
+    spark, table: str, tiles_url, tileset: Any = None, time: Any = None
+) -> Dict[str, Any]:
+    """The TileJSON of a table, or of one tileset or time slice of it.
+
+    The zoom range, bounds and centre of a slice are worked out over its own tiles, as :func:`to_pmtiles` works out its archive's,
+    so a tileset that covers little is not framed by the table's others. With neither argument it is the table's own, from its
+    properties (the box of every tileset together, or the ``bounds=`` the table was given).
+    """
+    props = table_properties(spark, table)
+    doc = C.tilejson(props, tiles_url)
+    if tileset is None and time is None:
+        return doc
+    info = C.read_properties(props)
+    for arg, label, col in (
+        (tileset, "tileset", info["tileset_col"]),
+        (time, "time", info["time_col"]),
+    ):
+        if arg is not None and col is None:
+            raise _refuse(
+                f"{label}= was given but the table has no {label} column",
+                f"leave {label} unset",
+            )
+    conds = []
+    from pyspark.sql import functions as F
+
+    for arg, col in ((tileset, info["tileset_col"]), (time, info["time_col"])):
+        if arg is not None:
+            conds.append(F.col(_q(col)) == F.lit(arg))
+    frame = spark.table(table)
+    for cond in conds:
+        frame = frame.where(cond)
+    extent = _extent(_per_zoom(frame))
+    if extent is None:
+        raise _refuse(
+            "the slice has no tiles",
+            "check the time= / tileset= value against the table's key column",
+        )
+    doc["minzoom"], doc["maxzoom"] = extent["minzoom"], extent["maxzoom"]
+    doc["bounds"] = [float(b) for b in extent["bounds"]]
+    doc["center"] = list(extent["center"])
+    return doc

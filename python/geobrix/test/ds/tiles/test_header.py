@@ -49,19 +49,13 @@ def test_build_header_info_bbox_frames_finest_zoom():
 
 
 def test_build_header_info_frames_a_coarse_zoom_that_reaches_ground_the_finer_ones_do_not():
-    from databricks.labs.gbx.ds.tiles._header import leaf_tiles
-
     g = SlippyGrid()
     basin = [(6, x, y) for x in (32, 33) for y in (20, 21)]  # four z6 tiles
     lease = [
         (8, 130, 82),
         (8, 131, 82),
-    ]  # two z8 tiles inside the first z6 tile's children (z7 (65, 41))
-    tiles = basin + lease
-    assert sorted(leaf_tiles(tiles)) == sorted(
-        lease + [(6, 33, 20), (6, 32, 21), (6, 33, 21)]
-    )
-    info = build_header_info(tiles, g, TileType.PNG, Compression.NONE, {})
+    ]  # two z8 tiles inside the first z6 tile's children
+    info = build_header_info(basin + lease, g, TileType.PNG, Compression.NONE, {})
     boxes = [g.tile_bbox(*t) for t in basin]
     assert info.bbox == (
         min(b[0] for b in boxes),
@@ -73,14 +67,40 @@ def test_build_header_info_frames_a_coarse_zoom_that_reaches_ground_the_finer_on
 
 def test_build_header_info_of_a_nested_pyramid_is_the_top_zoom_box_whatever_the_gap_between_zooms():
     g = SlippyGrid()
-    # z4 and z8 tiles only (no z5-7 between): the z4 tile holds the z8 one
-    tiles = [(4, 8, 5), (8, 130, 82)]
-    from databricks.labs.gbx.ds.tiles._header import leaf_tiles
-
-    assert leaf_tiles(tiles) == [(8, 130, 82)]
+    tiles = [
+        (4, 8, 5),
+        (8, 130, 82),
+    ]  # z4 and z8 only (no z5-7 between): the z4 tile holds the z8 one
     assert build_header_info(
         tiles, g, TileType.PNG, Compression.NONE, {}
     ).bbox == g.tile_bbox(8, 130, 82)
+
+
+def test_the_header_and_the_table_use_one_rule_for_the_box():
+    """An edge tile with no children in an otherwise nested pyramid: the header and the table's per-zoom form agree."""
+    from databricks.labs.gbx.tiles import _contract as C
+
+    g = SlippyGrid()
+    tiles = [
+        (2, 2, 1),
+        (2, 3, 1),
+        (3, 4, 2),
+        (3, 4, 3),
+        (3, 5, 2),
+        (3, 5, 3),
+    ]  # z2 (3, 1) has no z3 child
+    rows = [
+        {"z": 2, "xmin": 2, "xmax": 3, "ymin": 1, "ymax": 1},
+        {"z": 3, "xmin": 4, "xmax": 5, "ymin": 2, "ymax": 3},
+    ]
+    assert build_header_info(
+        tiles, g, TileType.PNG, Compression.NONE, {}
+    ).bbox == C.leaf_bounds(rows)
+    # and it holds the tile that has no child
+    assert (
+        build_header_info(tiles, g, TileType.PNG, Compression.NONE, {}).bbox[2]
+        >= g.tile_bbox(2, 3, 1)[2]
+    )
 
 
 def test_build_header_info_takes_a_bounds_override():

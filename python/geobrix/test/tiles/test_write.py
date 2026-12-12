@@ -244,26 +244,63 @@ def test_bounds_override_sets_the_property_the_centre_and_the_tilejson(spark_del
     assert json.loads(props["gbx.tiles.bounds"]) == [-105.0, 31.0, -103.0, 33.0]
     assert json.loads(props["gbx.tiles.center"]) == [-104.0, 32.0, 2]
     assert gbx_tiles_tilejson(spark_delta, t)["bounds"] == [-105.0, 31.0, -103.0, 33.0]
-    # an append works the bounds out again unless it is given them too
-    gbx_tiles_write(
-        _frame(spark_delta, [(2, 0, 0, PNG)]),
-        t,
-        mode="append",
-        bounds=(-105.0, 31.0, -103.0, 33.0),
-    )
-    assert json.loads(table_properties(spark_delta, t)["gbx.tiles.bounds"]) == [
-        -105.0,
-        31.0,
-        -103.0,
-        33.0,
-    ]
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_an_append_or_merge_without_bounds_keeps_the_override_and_an_overwrite_drops_it(
+    spark_delta,
+):
+    t = "default.tt_override_kept"
+    box = [-105.0, 31.0, -103.0, 33.0]
+    gbx_tiles_write(_frame(spark_delta, [(2, 3, 3, PNG)]), t, bounds=tuple(box))
     gbx_tiles_write(_frame(spark_delta, [(2, 1, 1, PNG)]), t, mode="append")
-    assert json.loads(table_properties(spark_delta, t)["gbx.tiles.bounds"]) != [
-        -105.0,
-        31.0,
-        -103.0,
-        33.0,
+    gbx_tiles_write(_frame(spark_delta, [(2, 0, 0, PNG)]), t, mode="merge")
+    props = table_properties(spark_delta, t)
+    assert json.loads(props["gbx.tiles.bounds"]) == box
+    assert json.loads(props["gbx.tiles.bounds_override"]) == box
+    assert spark_delta.table(t).count() == 3
+    assert "bounds_override" not in gbx_tiles_tilejson(
+        spark_delta, t
+    )  # not a metadata key of the document
+    gbx_tiles_write(
+        _frame(spark_delta, [(2, 3, 3, PNG)]), t
+    )  # a new table: no override
+    props = table_properties(spark_delta, t)
+    assert "gbx.tiles.bounds_override" not in props
+    assert json.loads(props["gbx.tiles.bounds"]) != box
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_the_tilejson_of_a_tileset_has_its_own_zooms_and_bounds(spark_delta):
+    t = "default.tt_two_sets"
+    rows = [("basin", 1, x, y, PNG) for x in (0, 1) for y in (0, 1)] + [
+        ("lease", 3, 7, 7, PNG)
     ]
+    gbx_tiles_write(
+        _frame(spark_delta, rows, "ts STRING, z INT, x INT, y INT, bytes BINARY"),
+        t,
+        tileset_col="ts",
+    )
+    whole = gbx_tiles_tilejson(spark_delta, t)
+    basin = gbx_tiles_tilejson(spark_delta, t, tileset="basin")
+    lease = gbx_tiles_tilejson(spark_delta, t, tileset="lease")
+    assert (whole["minzoom"], whole["maxzoom"]) == (1, 3)
+    assert whole["bounds"][0] == pytest.approx(-180.0)
+    assert (basin["minzoom"], basin["maxzoom"]) == (1, 1)
+    assert basin["bounds"][0] == pytest.approx(-180.0) and basin["bounds"][
+        2
+    ] == pytest.approx(180.0)
+    assert (lease["minzoom"], lease["maxzoom"]) == (3, 3)
+    assert lease["bounds"][0] == pytest.approx(135.0) and lease["bounds"][
+        2
+    ] == pytest.approx(180.0)
+    assert (
+        lease["bounds"][3] < 0
+    )  # the z3 tile (7, 7) is the south-east corner: its own box, not the table's
+    with pytest.raises(TileTableError, match="no time column"):
+        gbx_tiles_tilejson(spark_delta, t, time="d")
+    with pytest.raises(TileTableError, match="no tiles"):
+        gbx_tiles_tilejson(spark_delta, t, tileset="nothing")
     spark_delta.sql(f"DROP TABLE {t}")
 
 

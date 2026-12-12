@@ -8,8 +8,10 @@ Serverless; the frame is never cached for the same reason, so it is evaluated on
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import gzip
+import json
 import logging
 import re
 import uuid
@@ -717,12 +719,19 @@ def write(df, table: str, opts: WriteOptions) -> str:
 
 
 def _props(opts, cols, tile_type, compression, ext) -> Dict[str, str]:
+    override = None
     if (
         opts.bounds is not None
     ):  # the caller's box replaces the one worked out from the tiles
-        b = C.check_bounds(opts.bounds)
+        override = C.check_bounds(opts.bounds)
         ext = dict(
-            ext, bounds=b, center=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, ext["minzoom"])
+            ext,
+            bounds=override,
+            center=(
+                (override[0] + override[2]) / 2,
+                (override[1] + override[3]) / 2,
+                ext["minzoom"],
+            ),
         )
     return C.properties(
         tile_type=tile_type,
@@ -735,6 +744,7 @@ def _props(opts, cols, tile_type, compression, ext) -> Dict[str, str]:
         time_col=cols.time,
         tileset_col=cols.tileset,
         encoding=opts.encoding,
+        bounds_override=override,
     )
 
 
@@ -746,6 +756,12 @@ def _refresh(spark, table, opts, cols, tile_type, compression) -> None:
     """
     ext = _extent(_per_zoom(spark.table(table)))
     assert ext is not None
+    if (
+        opts.bounds is None
+    ):  # an append or a merge that gives no box keeps the one the table was given
+        kept = table_properties(spark, table).get(C.PROP + "bounds_override")
+        if kept:
+            opts = dataclasses.replace(opts, bounds=tuple(json.loads(kept)))
     props = _props(opts, cols, tile_type, compression, ext)
     kv = _kv({k: v for k, v in props.items() if not k.startswith("delta.")})
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")

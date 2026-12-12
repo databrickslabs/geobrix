@@ -97,6 +97,7 @@ The writer is write-only and requires `.mode("overwrite")` — a finalized archi
 | `tileType` | _auto-detect_ | Override the PMTile `tile_type`: `png`, `jpeg`/`jpg`, `webp`, `avif`, or `mvt`. |
 | `tileCompression` | `"none"` | PMTile `tile_compression` advertised in the header: `none`, `gzip`, `brotli`, or `zstd`. Tile bytes pass through unchanged. |
 | `metadata` | `"{}"` | JSON metadata string written into the PMTile header (e.g. `'{"name":"my_tileset","attribution":"..."}'`). |
+| `bounds` | _auto_ | `[west, south, east, north]` in degrees (a JSON list) for the header, in place of the box that frames every tile no finer tile covers. Single-archive mode only (`shardZoom=0`); a sharded write refuses it. |
 | `fileName` | _(none)_ | Name the output unit explicitly. When set, `.save(path)` treats `path` as the **parent directory** (created if missing). In single-archive mode (`shardZoom=0`): output = `path/<fileName>.pmtiles` (extension auto-completed). In sharded mode (default): output directory = `path/<fileName>` (no extension appended). See [Output naming](#output-naming). |
 
 <CodeFromTest code={pmtilesEx} language="python" functionName="OPTIONS_NOTE"

@@ -122,7 +122,12 @@ def gbx_tiles_write(
 
 
 def gbx_tiles_tilejson(
-    spark: SparkSession, table: str, *, tiles_url: Optional[str] = None
+    spark: SparkSession,
+    table: str,
+    *,
+    tiles_url: Optional[str] = None,
+    tileset: Any = None,
+    time: Any = None,
 ) -> Dict[str, Any]:
     """The TileJSON 3.0.0 document of a tile table, read from its ``gbx.tiles.*`` properties.
 
@@ -130,13 +135,17 @@ def gbx_tiles_tilejson(
         spark: The session.
         table: A table written by :func:`gbx_tiles_write`.
         tiles_url: The tile URL template (``https://host/{z}/{x}/{y}.png``) to put in ``tiles``.
+        tileset: The value of the tileset column, for the TileJSON of that tileset alone: its zoom range, bounds and centre are
+            worked out over its own tiles, as :func:`gbx_tiles_to_pmtiles` works out its archive's. Without it the document is
+            the table's, whose ``bounds`` frame every tileset together.
+        time: The value of the time column, for one slice of a time-keyed table, as ``tileset``.
 
     A table of elevation tiles adds ``"encoding": "mapbox"`` (Terrain-RGB) or ``"terrarium"``, the values of the
     ``raster-dem`` source in MapLibre and Mapbox; any other table has no ``encoding`` key.
     """
-    from databricks.labs.gbx.tiles import _contract, _write
+    from databricks.labs.gbx.tiles import _pmtiles
 
-    return _contract.tilejson(_write.table_properties(spark, table), tiles_url)
+    return _pmtiles.slice_tilejson(spark, table, tiles_url, tileset, time)
 
 
 def gbx_tiles_to_pmtiles(

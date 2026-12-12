@@ -70,24 +70,6 @@ class HeaderInfo:
         }
 
 
-def leaf_tiles(tiles: Iterable[TileKey]) -> list:
-    """The tiles of `tiles` that have no tile of a finer zoom inside them: the finest coverage at each place."""
-    by_zoom: Dict[int, set] = {}
-    for z, x, y in tiles:
-        by_zoom.setdefault(z, set()).add((x, y))
-    covered: set = set()  # (x, y) at the zoom in hand that hold a finer tile
-    out = []
-    prev = None
-    for z in sorted(by_zoom, reverse=True):
-        if prev is not None:
-            for _ in range(prev - z):
-                covered = {(x >> 1, y >> 1) for x, y in covered}
-        out += [(z, x, y) for x, y in by_zoom[z] if (x, y) not in covered]
-        covered |= by_zoom[z]
-        prev = z
-    return out
-
-
 def build_header_info(
     tiles: Iterable[TileKey],
     grid: Grid,
@@ -98,7 +80,8 @@ def build_header_info(
 ) -> HeaderInfo:
     """Compute min/max zoom + bbox over a set of (z,x,y) tiles.
 
-    The bbox frames the tiles that no finer tile covers (`leaf_tiles`), not the union across all zooms. A coarse tile
+    The bbox frames the tiles that no finer tile covers (`tiles._contract.leaf_bounds`, the rule the tile table's own bounds
+    use, worked out from the x and y extent of each zoom), not the union across all zooms. A coarse tile
     is large (a z6 web-mercator tile spans ~5.6 deg), so unioning it with its fine descendants balloons the extent well
     beyond the data -- which then makes an interactive viewer's fitBounds open far off the data (data appears offset and
     drifts as you zoom). For a pyramid whose zooms cover the same data the finest tiles are the leaves, so the bbox is theirs
@@ -112,13 +95,23 @@ def build_header_info(
     if bounds is not None:
         bbox = tuple(bounds)
     else:
-        minlon = minlat = float("inf")
-        maxlon = maxlat = float("-inf")
-        for z, x, y in leaf_tiles(tiles):
-            bb = grid.tile_bbox(z, x, y)
-            minlon, minlat = min(minlon, bb[0]), min(minlat, bb[1])
-            maxlon, maxlat = max(maxlon, bb[2]), max(maxlat, bb[3])
-        bbox = (minlon, minlat, maxlon, maxlat)
+        from databricks.labs.gbx.tiles._contract import leaf_bounds
+
+        rects: Dict[int, list] = {}
+        for z, x, y in tiles:
+            r = rects.setdefault(z, [x, x, y, y])
+            r[0], r[1], r[2], r[3] = (
+                min(r[0], x),
+                max(r[1], x),
+                min(r[2], y),
+                max(r[3], y),
+            )
+        bbox = leaf_bounds(
+            [
+                {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
+                for z, r in rects.items()
+            ]
+        )
     return HeaderInfo(
         tile_type=tile_type,
         tile_compression=tile_compression,

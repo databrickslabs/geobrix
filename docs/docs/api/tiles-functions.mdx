@@ -115,7 +115,7 @@ gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, t
 | `tileset_col` | none | A column that is part of the tile key, one tileset per value |
 | `payload_col` | `tile`, `bytes`, `data` or `payload` | The `BINARY` column that holds the tile bytes, when it has another name |
 | `encoding` | none | `terrain-rgb` or `terrarium`, for PNG or WebP tiles of heights made by [`gbx_rst_terrainxyz`](./raster-functions#rst_terrainxyz) or [`gbx_rst_terrainpyramid`](./raster-functions#rst_terrainpyramid). It sets the table property `gbx.tiles.encoding` and the TileJSON key `encoding`. See [Terrain tiles](../writers/terrain-tiles) |
-| `bounds` | from the tiles | `(west, south, east, north)` in degrees, for the table property `gbx.tiles.bounds` and the centre. Without it the box frames every tile that no finer tile covers. An `append` or a `merge` works the box out again over the table, so pass `bounds` on each |
+| `bounds` | from the tiles | `(west, south, east, north)` in degrees, for the table property `gbx.tiles.bounds` and the centre. Without it the box frames every tile that no finer tile covers. An `append` or a `merge` that gives no `bounds` keeps the box the table was given |
 
 Returns the table name. The writer reads the frame once, through a scratch table in the schema of the target. It needs `CREATE TABLE` there. The table's columns are `NOT NULL`.
 
@@ -126,15 +126,17 @@ Returns the table name. The writer reads the frame once, through a scratch table
 ### gbx_tiles_tilejson {#gbx_tiles_tilejson}
 
 ```python
-gbx_tiles_tilejson(spark, table, *, tiles_url=None) -> dict
+gbx_tiles_tilejson(spark, table, *, tiles_url=None, tileset=None, time=None) -> dict
 ```
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `table` | | A table written by `gbx_tiles_write` |
 | `tiles_url` | none | The URL template to put in `tiles`, such as `https://host/{z}/{x}/{y}.pbf` |
+| `tileset` | none | The value of the tileset column. The document is then that tileset's alone: its zoom range, `bounds` and `center` are worked out over its own tiles, as `gbx_tiles_to_pmtiles` works out its archive's |
+| `time` | none | The value of the time column, for one slice of a time-keyed table, as `tileset` |
 
-Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` properties. For a table of terrain tiles it holds `encoding`, as `mapbox` or `terrarium`.
+Returns the TileJSON 3.0.0 document of the table, read from its `gbx.tiles.*` properties. Its `bounds` frame every tileset of the table together. Pass `tileset` or `time` for the box of one slice. For a table of terrain tiles it holds `encoding`, as `mapbox` or `terrarium`.
 
 <CodeFromTest code={tileExamples} language="python" functionName="tilejson"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"

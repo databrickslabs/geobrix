@@ -595,3 +595,33 @@ def test_bounds_override_sets_the_header_and_the_metadata(spark, tmp_path):
             catalog="none",
         )
     spark.sql(f"DROP TABLE {t}")
+
+
+def test_the_table_and_the_archive_header_have_one_box_for_a_tile_without_children(
+    spark, tmp_path
+):
+    t = "default.tt_rt_edge"
+    rows = [(2, 2, 1, PNG), (2, 3, 1, PNG)] + [
+        (3, x, y, PNG) for x in (4, 5) for y in (2, 3)
+    ]  # z2 (3, 1) has no z3 child
+    gbx_tiles_write(spark.createDataFrame(rows, SCHEMA), t)
+    path = gbx_tiles_to_pmtiles(
+        spark, t, str(tmp_path / "e.pmtiles"), shardZoom="0", catalog="none"
+    )
+    table_box = json.loads(table_properties(spark, t)["gbx.tiles.bounds"])
+    assert _header_bounds(path) == pytest.approx(table_box, abs=1e-6)
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_an_archive_of_a_table_with_a_bounds_override_carries_it(spark, tmp_path):
+    t = "default.tt_rt_kept"
+    box = (-105.0, 31.0, -103.0, 33.0)
+    gbx_tiles_write(spark.createDataFrame([(2, 3, 3, PNG)], SCHEMA), t, bounds=box)
+    gbx_tiles_write(
+        spark.createDataFrame([(2, 0, 0, PNG)], SCHEMA), t, mode="append"
+    )  # keeps the box
+    path = gbx_tiles_to_pmtiles(
+        spark, t, str(tmp_path / "k.pmtiles"), shardZoom="0", catalog="none"
+    )
+    assert _header_bounds(path) == pytest.approx(list(box), abs=1e-6)
+    spark.sql(f"DROP TABLE {t}")

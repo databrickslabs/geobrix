@@ -50,6 +50,7 @@ _OWN_KEYS = (
     "minzoom",
     "maxzoom",
     "bounds",
+    "bounds_override",
     "center",
     "time_col",
     "tileset_col",
@@ -272,8 +273,13 @@ def properties(
     time_col: Optional[str],
     tileset_col: Optional[str],
     encoding: Optional[str] = None,
+    bounds_override: Optional[Tuple[float, float, float, float]] = None,
 ) -> Dict[str, str]:
-    """The table properties of a tile table; every value is a string."""
+    """The table properties of a tile table; every value is a string.
+
+    ``bounds_override`` is the box the caller gave (``bounds=``): it is the table's bounds and is kept under its own property,
+    so an ``append`` or ``merge`` that gives no ``bounds`` keeps it.
+    """
     _check_metadata_keys(metadata)
     out: Dict[str, str] = {
         "delta.enableChangeDataFeed": "true",
@@ -286,6 +292,8 @@ def properties(
     out[PROP + "minzoom"] = str(int(minzoom))
     out[PROP + "maxzoom"] = str(int(maxzoom))
     out[PROP + "bounds"] = _dump([float(b) for b in bounds])
+    if bounds_override is not None:
+        out[PROP + "bounds_override"] = _dump([float(b) for b in bounds_override])
     if center is not None:
         out[PROP + "center"] = _dump(list(center))
     if time_col is not None:
@@ -374,6 +382,7 @@ def read_properties(props: Mapping[str, str]) -> Dict[str, Any]:
         "minzoom": num("minzoom"),
         "maxzoom": num("maxzoom"),
         "bounds": arr("bounds"),
+        "bounds_override": arr("bounds_override"),
         "center": arr("center"),
         "time_col": get("time_col"),
         "tileset_col": get("tileset_col"),

@@ -5,8 +5,9 @@
 //   curl 'localhost:3101/dev/engine?rt=3000'       make the RT engine slow, to see the fallback
 //
 //   STRATA_STATIC=dist/client                      also serve the built client (the end-to-end tests run against it)
-//   STRATA_RECORDINGS_DIR=<folder>                 where rehearsal recordings are kept; STRATA_RECORD=1 starts one at boot
-//                                                  (STRATA_RECORD_NAME, default rehearsal-dev)
+//   STRATA_RECORDINGS_DIR=<folder>                 where recordings are kept (played back whenever it is set)
+//   STRATA_REHEARSAL=1                             switch the rehearsal on (capture, /api/rehearse); STRATA_RECORD=1 starts one
+//                                                  at boot (STRATA_RECORD_NAME, default rehearsal-dev)
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,9 +52,9 @@ const app = express();
 app.use(express.json());
 
 // Rehearsal capture and recorded playback, in front of every /api route (the same middleware the app server mounts).
-const rehearsal = makeRehearsal({ root: process.env.STRATA_RECORDINGS_DIR ? localRoot(process.env.STRATA_RECORDINGS_DIR) : undefined });
+const rehearsal = makeRehearsal({ rehearsal: process.env.STRATA_REHEARSAL === "1", root: process.env.STRATA_RECORDINGS_DIR ? localRoot(process.env.STRATA_RECORDINGS_DIR) : undefined });
 installRehearsal(app, rehearsal);
-if (process.env.STRATA_RECORD === "1") {
+if (process.env.STRATA_RECORD === "1" && process.env.STRATA_REHEARSAL === "1") {
   rehearsal.start(process.env.STRATA_RECORD_NAME || "rehearsal-dev", { replace: true }).catch((e: unknown) => console.error("[rehearse]", e instanceof Error ? e.message : e));
 }
 

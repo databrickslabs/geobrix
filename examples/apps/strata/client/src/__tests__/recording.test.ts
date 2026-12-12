@@ -58,7 +58,6 @@ test("in recorded mode a call to /api names the recording and the session; nothi
   const { seen, inner } = spy();
   const f = recordedFetch(inner, { get: () => ({ mode: "recorded", name: "r" }), session: () => "sess" });
   await f("/api/analytics/query/x", { method: "POST", headers: { "Content-Type": "application/json" } });
-  await f("/api/rehearse/status");
   await f("/api/pmtiles/naip.pmtiles");
   await f("/somewhere/else");
   await f("https://elsewhere.example/api/x");
@@ -66,6 +65,17 @@ test("in recorded mode a call to /api names the recording and the session; nothi
   expect(seen[0].headers.get(SESSION_HEADER)).toBe("sess");
   expect(seen[0].headers.get("content-type")).toBe("application/json");
   for (const s of seen.slice(1)) expect(s.headers.has(RECORDED_HEADER)).toBe(false);
+});
+
+test("in recorded mode the rehearsal's controls carry the name too, so the server refuses them; reading its status does not", async () => {
+  const { seen, inner } = spy();
+  const f = recordedFetch(inner, { get: () => ({ mode: "recorded", name: "r" }), session: () => "s" });
+  await f("/api/rehearse/start", { method: "POST" });
+  await f("/api/rehearse/status");
+  await f("/api/recordings");
+  expect(seen[0].headers.get(RECORDED_HEADER)).toBe("r");
+  expect(seen[1].headers.has(RECORDED_HEADER)).toBe(false);
+  expect(seen[2].headers.has(RECORDED_HEADER)).toBe(false);
 });
 
 test("in live mode, or recorded with no recording named, the call is left alone", async () => {

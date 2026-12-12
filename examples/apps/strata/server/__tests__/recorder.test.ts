@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { makeRecorder, memFs, RecordingFull, requestHash, type RecEntry } from "../recorder";
+import { makeRecorder, memFs, playChunks, RecordingFull, requestHash, type RecEntry } from "../recorder";
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64");
 const entry = (route: string, params: unknown, body: unknown, ms = 0, status = 200): RecEntry => ({ route, params, status, headers: { "content-type": "application/json" }, body: b64(body), ms });
@@ -130,4 +130,33 @@ test("clear empties the recording so the name can be recorded again", async () =
   expect(await rec.serve("/q", {})).toBeNull();
   await rec.capture(entry("/q", {}, { again: 1 }));
   expect(fs.files.size).toBe(1);
+});
+
+test("a stream is served in its recorded pieces, cut at the recorded lengths, without waiting for the total time first", async () => {
+  const rec = makeRecorder(memFs());
+  const body = Buffer.from("aaabbbcc");
+  await rec.capture({ route: "/s", params: {}, status: 200, headers: {}, body: body.toString("base64"), ms: 900, chunks: [{ at: 10, length: 3 }, { at: 400, length: 3 }, { at: 900, length: 2 }] });
+  const t0 = Date.now();
+  const r = await rec.serve("/s", {});
+  expect(Date.now() - t0).toBeLessThan(200);
+  expect(r?.chunks?.map((c) => [c.at, c.data.toString()])).toEqual([[10, "aaa"], [400, "bbb"], [900, "cc"]]);
+  expect(r?.body.toString()).toBe("aaabbbcc");
+});
+
+test("playChunks writes each piece at its time and stops when the viewer goes", async () => {
+  const waits: number[] = [];
+  let clock = 0;
+  const written: string[] = [];
+  await playChunks(
+    [{ at: 0, data: Buffer.from("a") }, { at: 100, data: Buffer.from("b") }, { at: 250, data: Buffer.from("c") }],
+    (d) => written.push(d.toString()),
+    { now: () => clock, sleep: async (ms) => { waits.push(ms); clock += ms; } },
+  );
+  expect(written).toEqual(["a", "b", "c"]);
+  expect(waits).toEqual([100, 150]);
+
+  const ac = new AbortController();
+  const some: string[] = [];
+  await playChunks([{ at: 0, data: Buffer.from("a") }, { at: 50, data: Buffer.from("b") }], (d) => some.push(d.toString()), { signal: ac.signal, sleep: async () => ac.abort() });
+  expect(some).toEqual(["a"]);
 });

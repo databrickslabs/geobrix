@@ -88,7 +88,7 @@ function newSession(): string {
 }
 
 async function listNames(): Promise<string[]> {
-  const res = await fetch("/api/rehearse/recordings");
+  const res = await fetch("/api/recordings");
   if (!res.ok) return [];
   return ((await res.json()) as { names?: string[] }).names ?? [];
 }
@@ -110,15 +110,19 @@ function apiPath(input: RequestInfo | URL): string | null {
   }
 }
 
-/** Not asked of a recording: the menu is the app's own, and the Volume's archives stay live. */
-const NOT_RECORDED = /^\/api\/(rehearse\/|pmtiles\/)/;
+/** Not asked of a recording: the Volume's archives stay live, and the list of recordings is the app's own. */
+const NOT_RECORDED = /^\/api\/(pmtiles\/|recordings$)/;
+/** The rehearsal's controls: asked of a recording only when they would change something, which recorded mode refuses. */
+const REHEARSE = /^\/api\/rehearse\//;
 
 /** Wraps `fetch` so that, in recorded mode, a call to /api carries the recording's name and this page's session. */
 export function recordedFetch(inner: typeof fetch, store: Pick<RecordingStore, "get" | "session"> = recording): typeof fetch {
   return ((input: RequestInfo | URL, init?: RequestInit) => {
     const s = store.get();
     const path = apiPath(input);
-    if (s.mode !== "recorded" || !s.name || !path || NOT_RECORDED.test(path)) return inner(input, init);
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const reads = method === "GET" || method === "HEAD";
+    if (s.mode !== "recorded" || !s.name || !path || NOT_RECORDED.test(path) || (REHEARSE.test(path) && reads)) return inner(input, init);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set(RECORDED_HEADER, s.name);
     headers.set(SESSION_HEADER, store.session());

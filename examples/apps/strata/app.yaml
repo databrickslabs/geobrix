@@ -26,3 +26,7 @@ env:
   # The Zerobus producer is the app's own service principal (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET are
   # set by Databricks Apps). The replay reads the newest usgs_*.jsonl of <volume>/replay; STRATA_REPLAY_FILE names
   # one file instead, and STRATA_ZEROBUS_ENDPOINT names the endpoint when it cannot be asked of the workspace.
+  # The rehearsal (capture, the /api/rehearse routes, the presenter menu's rehearsal controls) is off unless STRATA_REHEARSAL=1.
+  # Playing a recording back (?recorded=<name>, the R key) needs no switch. For a deploy that rehearses, add here:
+  #   - name: STRATA_REHEARSAL
+  #     value: "1"

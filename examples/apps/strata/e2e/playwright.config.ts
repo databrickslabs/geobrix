@@ -33,6 +33,8 @@ export default defineConfig({
     env: {
       PORT: String(PORT),
       STRATA_STATIC: "dist/client",
+      // The presenter menu shows its rehearsal controls only where the rehearsal is on.
+      STRATA_REHEARSAL: "1",
       // The committed recording of the presenter path; the tests only read it.
       STRATA_RECORDINGS_DIR: path.join(here, "fixtures", "recording"),
     },

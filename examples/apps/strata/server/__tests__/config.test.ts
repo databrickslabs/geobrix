@@ -24,6 +24,13 @@ describe("the server configuration", () => {
     expect(c).toMatchObject({ catalog: "geospatial_catalog", schema: "strata", schemaFqn: "geospatial_catalog.strata", tilesDir: "/Volumes/geospatial_catalog/strata/data/tiles" });
   });
 
+  test("the rehearsal is off unless STRATA_REHEARSAL=1, and the app.yaml does not turn it on", () => {
+    expect(readConfig({}).rehearsal).toBe(false);
+    expect(readConfig({ STRATA_REHEARSAL: "0" }).rehearsal).toBe(false);
+    expect(readConfig({ STRATA_REHEARSAL: "1" }).rehearsal).toBe(true);
+    expect(read("app.yaml")).not.toMatch(/STRATA_REHEARSAL\s*\n?\s*value:\s*["']?1/);
+  });
+
   test("recordings go to <volume>/recordings, or where STRATA_RECORDINGS_DIR says; STRATA_RECORD=1 starts a rehearsal", () => {
     expect(readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/strata/data" })).toMatchObject({ recordingsDir: "/Volumes/c/strata/data/recordings", record: false, recordName: "rehearsal-dev" });
     expect(readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/strata/data", STRATA_RECORDINGS_DIR: "/tmp/r", STRATA_RECORD: "1", STRATA_RECORD_NAME: "run" })).toMatchObject({ recordingsDir: "/tmp/r", record: true, recordName: "run" });

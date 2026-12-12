@@ -24,7 +24,7 @@ afterEach(() => {
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
 function fakeApi(over: Partial<RehearseApi> = {}): RehearseApi {
-  return { status: async () => idle, start: async () => ({ ...idle, recording: "x" }), stop: async () => idle, recordings: async () => ({ names: ["a", "b"] }), ...over };
+  return { status: async () => idle, start: async () => ({ ...idle, recording: "x" }), stop: async () => idle, recordings: async () => ({ names: ["a", "b"], rehearsal: true }), ...over };
 }
 function mount(props: Partial<Parameters<typeof PresenterMenu>[0]> = {}) {
   const p = { open: true, onClose: () => undefined, recording: { mode: "live" as const, name: null }, onLive: () => undefined, onRecorded: () => undefined, onChoose: () => undefined, showTimer: false, onTimer: () => undefined, api: fakeApi(), ...props };
@@ -94,10 +94,20 @@ test("Escape closes it; the live switch and the timer call back", async () => {
 });
 
 test("with no place for recordings, Start is off and the line says why", async () => {
-  mount({ api: fakeApi({ status: async () => ({ ...idle, enabled: false, reason: "no place for recordings: set STRATA_RECORDINGS_DIR" }), recordings: async () => ({ names: [] }) }) });
+  mount({ api: fakeApi({ status: async () => ({ ...idle, enabled: false, reason: "no place for recordings: set STRATA_RECORDINGS_DIR" }), recordings: async () => ({ names: [], rehearsal: true }) }) });
   await flush();
   expect(btn(/Start rehearsal/).disabled).toBe(true);
   expect(container.textContent).toContain("set STRATA_RECORDINGS_DIR");
+});
+
+test("where the rehearsal is off, the menu still plays recordings but draws no rehearsal controls and never asks for its status", async () => {
+  const status = vi.fn(async () => idle);
+  mount({ api: fakeApi({ status, recordings: async () => ({ names: ["a"], rehearsal: false }) }), recording: { mode: "recorded", name: "a" } });
+  await flush();
+  expect(container.querySelector("select")).not.toBeNull();
+  expect(container.querySelector('section[aria-label="Rehearsal"]')).toBeNull();
+  expect(btn(/Start rehearsal/)).toBeUndefined();
+  expect(status).not.toHaveBeenCalled();
 });
 
 test("the rehearsal line reports the count and size, a full recording and what was not kept", () => {

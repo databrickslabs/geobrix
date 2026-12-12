@@ -41,6 +41,13 @@ describe("the server calls", () => {
     expect(JSON.parse(String(f.calls[7].init.body))).toEqual({ aoi_id: 7 });
   });
 
+  test("a request recorded mode did not send is said politely, for each call that changes something", async () => {
+    const notSent = { recorded: true, sent: false, message: "recorded mode: not sent" };
+    const api = makeApi(fakeFetch(() => json(notSent, 409)).fn);
+    const calls = [() => api.replay.start(), () => api.replay.stop(), () => api.engines.burst(50, 10), () => api.lakebase.save("a", "b", "POLYGON((0 0,1 0,1 1,0 0))")];
+    for (const c of calls) await expect(c()).rejects.toThrow("Recorded mode: this was not sent. Press R to go live.");
+  });
+
   test("a start with no speed sends none", async () => {
     const f = fakeFetch(() => json({}));
     await makeApi(f.fn).replay.start();

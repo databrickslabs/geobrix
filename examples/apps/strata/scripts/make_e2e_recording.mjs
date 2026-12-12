@@ -23,7 +23,7 @@ const positions = acts.flatMap((a) => a.steps.flatMap((s) => Array.from({ length
 
 const server = spawn("pnpm", ["exec", "tsx", "server/dev/devServer.ts"], {
   cwd: app,
-  env: { ...process.env, PORT: String(PORT), STRATA_STATIC: "dist/client", STRATA_RECORDINGS_DIR: root, STRATA_RECORD: "1", STRATA_RECORD_NAME: NAME },
+  env: { ...process.env, PORT: String(PORT), STRATA_STATIC: "dist/client", STRATA_RECORDINGS_DIR: root, STRATA_REHEARSAL: "1", STRATA_RECORD: "1", STRATA_RECORD_NAME: NAME },
   stdio: ["ignore", "inherit", "inherit"],
   // Its own process group: `pnpm exec` starts the server as a child, and the whole group is stopped at the end.
   detached: true,

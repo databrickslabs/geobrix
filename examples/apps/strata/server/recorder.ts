@@ -24,6 +24,11 @@ export interface RecEntry {
   body: string;
   /** How long the answer took, in ms. */
   ms: number;
+  /**
+   * A response written in several pieces (a Genie stream): when each piece was written, ms after the request, and its
+   * length in bytes. The pieces are the body cut at those lengths. Absent for a response written once.
+   */
+  chunks?: { at: number; length: number }[];
 }
 
 export interface RecordedResponse {
@@ -31,6 +36,8 @@ export interface RecordedResponse {
   headers: Record<string, string>;
   body: Buffer;
   ms: number;
+  /** The body in its recorded pieces and times: the caller plays them (see `playChunks`) instead of waiting `ms` first. */
+  chunks?: { at: number; data: Buffer }[];
 }
 
 /** A folder of files: a recording on a Volume, on a local disk, or in memory for a test. */
@@ -119,6 +126,26 @@ function realSleep(ms: number, signal?: AbortSignal): Promise<void> {
     }
     signal?.addEventListener("abort", done, { once: true });
   });
+}
+
+/**
+ * Writes a recorded stream's pieces, each when its time comes (ms after the start), so a timed stream plays as it was.
+ * Stops when the signal fires.
+ */
+export async function playChunks(
+  chunks: { at: number; data: Buffer }[],
+  write: (data: Buffer) => void,
+  o: { signal?: AbortSignal; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number } = {},
+): Promise<void> {
+  const sleep = o.sleep ?? realSleep;
+  const now = o.now ?? Date.now;
+  const t0 = now();
+  for (const c of chunks) {
+    const wait = c.at - (now() - t0);
+    if (wait > 0) await sleep(wait, o.signal);
+    if (o.signal?.aborted) return;
+    write(c.data);
+  }
 }
 
 const MAX_SESSIONS = 50;
@@ -232,8 +259,19 @@ export function makeRecorder(fs: RecFs, opts: RecorderOptions = {}) {
       if (raw === null) return null;
       const rec = JSON.parse(raw) as RecEntry;
       if (hit.barrier) s.phase = barriers.indexOf(hit.seq) + 1;
+      const body = Buffer.from(rec.body, "base64");
+      if (rec.chunks && rec.chunks.length > 1) {
+        // A stream: the caller writes each piece at its own time, so nothing is waited for here.
+        let at = 0;
+        const chunks = rec.chunks.map((c) => {
+          const data = body.subarray(at, at + c.length);
+          at += c.length;
+          return { at: Math.min(Math.max(0, c.at), MAX_WAIT_MS), data };
+        });
+        return { status: rec.status, headers: rec.headers, body, ms: rec.ms, chunks };
+      }
       await sleep(Math.min(Math.max(0, rec.ms), MAX_WAIT_MS), o.signal);
-      return { status: rec.status, headers: rec.headers, body: Buffer.from(rec.body, "base64"), ms: rec.ms };
+      return { status: rec.status, headers: rec.headers, body, ms: rec.ms };
     },
 
     async has(route: string, params: unknown): Promise<boolean> {

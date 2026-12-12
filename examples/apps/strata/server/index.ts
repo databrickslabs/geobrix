@@ -54,8 +54,9 @@ function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): Tile
 // - /api/replay/{start,stop,status}    recorded gauge readings pushed into Delta through Zerobus, as the app's service principal
 // - /api/engines/{screen,burst}        the screening report on a SQL warehouse; click lookups on Lakehouse//RT under a burst
 // - /api/lakebase/{aoi,postgis}        a saved AOI in Postgres and a PostGIS query on it (needs the postgres resource)
-// - /api/rehearse/{status,start,stop,recordings}   capture every /api response of a rehearsal; STRATA_RECORD=1 starts one at boot
-// - any /api route with the x-strata-recorded header   answered from that recording, after the recorded time
+// - /api/recordings                    the recordings that can be played (always on)
+// - /api/rehearse/{status,start,stop}  capture every /api response of a rehearsal; only with STRATA_REHEARSAL=1 (else 404); STRATA_RECORD=1 starts one at boot
+// - any /api route with the x-strata-recorded header   answered from that recording, after the recorded time; a request that changes something is never sent live
 // - /api/live/query/:key               the queries asked again every 2 seconds (never cached)
 // - /api/tiles/:source/:tileset/:z/:x/:y   a tile from the Volume, DBSQL or RT (a slow engine falls back to the Volume)
 // - /api/pmtiles/<tileset>.pmtiles     the Volume archive, with range requests
@@ -75,7 +76,8 @@ createApp({
       // Rehearsal recording and recorded playback sit in front of every /api route, AppKit's own included.
       const rehearsal = buildRehearsal(CONFIG, workspaceAuth);
       console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal)}; recordings in ${rehearsal.status().root ?? '(not set)'}`);
-      if (CONFIG.record) {
+      if (CONFIG.record && !CONFIG.rehearsal) console.warn('[rehearse] STRATA_RECORD=1 is ignored: the rehearsal is off (set STRATA_REHEARSAL=1)');
+      if (CONFIG.record && CONFIG.rehearsal) {
         rehearsal.start(CONFIG.recordName, { replace: true }).catch((e: unknown) => console.error('[rehearse] cannot start:', e instanceof Error ? e.message : e));
       }
       const replay = registerLiveRoutesFor(app, { cfg: CONFIG, auth: workspaceAuth, pg });

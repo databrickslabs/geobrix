@@ -34,7 +34,9 @@ export interface StrataConfig {
   queriesDir: string;
   /** Where recordings are kept: `<volume>/recordings` on the data volume, or STRATA_RECORDINGS_DIR (a Volume path or a local folder). */
   recordingsDir?: string;
-  /** STRATA_RECORD=1: the rehearsal is recording from the start. */
+  /** STRATA_REHEARSAL=1: the rehearsal (capture and the /api/rehearse routes) exists. Off by default; recorded playback needs no switch. */
+  rehearsal: boolean;
+  /** STRATA_RECORD=1: the rehearsal is recording from the start (only where the rehearsal is on). */
   record: boolean;
   /** The recording that rehearsal writes; a name already in use is replaced. */
   recordName: string;
@@ -78,6 +80,7 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     burstCaps: { users: positiveInt(env.STRATA_BURST_MAX_USERS, 100), seconds: positiveInt(env.STRATA_BURST_MAX_SECONDS, 30) },
     queriesDir: env.STRATA_QUERIES_DIR || "config/queries",
     recordingsDir: env.STRATA_RECORDINGS_DIR || (vol ? `${vol.path}/recordings` : undefined),
+    rehearsal: env.STRATA_REHEARSAL === "1",
     record: env.STRATA_RECORD === "1",
     recordName: env.STRATA_RECORD_NAME || "rehearsal-dev",
   };

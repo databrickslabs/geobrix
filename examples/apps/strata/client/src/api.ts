@@ -77,8 +77,10 @@ async function call<T>(fetchFn: Fetch, method: "GET" | "POST", path: string, bod
     json = undefined;
   }
   if (!res.ok) {
-    const msg = (json as { error?: string } | undefined)?.error;
-    throw new Error(msg ?? `the app server answered ${res.status}`);
+    const j = json as { error?: string; recorded?: boolean; sent?: boolean } | undefined;
+    // Recorded mode does not send what changes something: say so, and how to send it.
+    if (j?.recorded && j.sent === false) throw new Error("Recorded mode: this was not sent. Press R to go live.");
+    throw new Error(j?.error ?? `the app server answered ${res.status}`);
   }
   return json as T;
 }
@@ -111,7 +113,8 @@ export function makeRehearseApi(fetchFn: Fetch = (...a) => fetch(...a)) {
     status: (signal?: AbortSignal) => call<RehearsalStatus>(fetchFn, "GET", "/api/rehearse/status", undefined, signal),
     start: (name: string, replace = false) => call<RehearsalStatus>(fetchFn, "POST", "/api/rehearse/start", { name, replace }),
     stop: () => call<RehearsalStatus>(fetchFn, "POST", "/api/rehearse/stop", {}),
-    recordings: (signal?: AbortSignal) => call<{ names: string[]; reason?: string }>(fetchFn, "GET", "/api/rehearse/recordings", undefined, signal),
+    /** The recordings that can be played, and whether this app can also record (STRATA_REHEARSAL=1). */
+    recordings: (signal?: AbortSignal) => call<{ names: string[]; rehearsal: boolean; reason?: string }>(fetchFn, "GET", "/api/recordings", undefined, signal),
   };
 }
 

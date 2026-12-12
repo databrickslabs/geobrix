@@ -141,11 +141,11 @@ test("?presenter=1 opens the menu, and a rehearsal starts and stops from it", as
   // The recording folder of the tests is read-only for them: the server's answers are stood in for here.
   let recording: string | null = null;
   const status = () => ({ enabled: true, root: "/r", recording, captured: recording ? 4 : 0, skipped: 0, bytes: 2048, maxBytes: 50 * 1024 * 1024, full: false, error: null });
+  await page.route("**/api/recordings", (route) => route.fulfill({ json: { names: ["e2e"], rehearsal: true } }));
   await page.route("**/api/rehearse/**", async (route) => {
     const u = new URL(route.request().url());
     if (u.pathname.endsWith("/start")) recording = (route.request().postDataJSON() as { name: string }).name;
     if (u.pathname.endsWith("/stop")) recording = null;
-    if (u.pathname.endsWith("/recordings")) return route.fulfill({ json: { names: ["e2e"] } });
     return route.fulfill({ json: status() });
   });
   await openApp(page, { query: "presenter=1" });
@@ -161,4 +161,26 @@ test("?presenter=1 opens the menu, and a rehearsal starts and stops from it", as
   await page.locator("body").click({ position: { x: 5, y: 5 } });
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => requestOf(page)).not.toBe(before);
+});
+
+test("in recorded mode the menu cannot start a rehearsal: the server says it was not sent, politely", async ({ page }) => {
+  await openApp(page, { query: "presenter=1" });
+  const menu = page.getByRole("dialog", { name: "Presenter menu" });
+  await menu.getByRole("button", { name: "Start rehearsal" }).click();
+  await expect(menu).toContainText("Recorded mode: this was not sent. Press R to go live.");
+  // and nothing started
+  expect((await (await page.request.get("/api/rehearse/status")).json()).recording).toBeNull();
+});
+
+test("in recorded mode a call that changes something is refused, not sent live, when the recording lacks it", async ({ page }) => {
+  const headers = { "x-strata-recorded": "e2e", "x-strata-session": "t", "content-type": "application/json" };
+  for (const route of ["/api/engines/burst", "/api/lakebase/aoi"]) {
+    const res = await page.request.post(route, { headers, data: { users: 5, seconds: 1 } });
+    expect(res.status(), route).toBe(409);
+    expect(await res.json(), route).toEqual({ recorded: true, sent: false, message: "recorded mode: not sent" });
+  }
+  // the replay's start is in the recording
+  const start = await page.request.post("/api/replay/start", { headers, data: {} });
+  expect(start.status()).toBe(200);
+  expect(start.headers()["x-strata-recorded"]).toBe("hit");
 });

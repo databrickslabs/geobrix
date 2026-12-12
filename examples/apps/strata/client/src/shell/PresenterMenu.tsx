@@ -41,6 +41,8 @@ export function rehearsalLine(s: RehearsalStatus | null): string {
 export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, onChoose, showTimer, onTimer, api = rehearseApi }: Props) {
   const [names, setNames] = useState<string[]>([]);
   const [status, setStatus] = useState<RehearsalStatus | null>(null);
+  // Whether this app can rehearse at all (STRATA_REHEARSAL=1): without it the controls are not drawn.
+  const [canRehearse, setCanRehearse] = useState(false);
   const [name, setName] = useState(() => rehearsalName());
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -48,9 +50,10 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [s, r] = await Promise.all([api.status(signal), api.recordings(signal)]);
-      setStatus(s);
+      const r = await api.recordings(signal);
       setNames(r.names);
+      setCanRehearse(r.rehearsal);
+      if (r.rehearsal) setStatus(await api.status(signal));
     } catch (e) {
       if (!signal?.aborted) setError(e instanceof Error ? e.message : String(e));
     }
@@ -124,6 +127,7 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
         </label>
       </section>
 
+      {canRehearse && (
       <section aria-label="Rehearsal" className="presenter-col">
         <label className="field">
           <span className="field-label">Rehearsal name</span>
@@ -147,6 +151,7 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
         </p>
         {error && <p className="engine-error">{error}</p>}
       </section>
+      )}
 
       <section aria-label="Timer" className="presenter-row">
         <label className="foot-label presenter-field">

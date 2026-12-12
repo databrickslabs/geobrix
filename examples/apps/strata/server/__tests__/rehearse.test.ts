@@ -4,7 +4,7 @@ import express from "express";
 import { afterEach, expect, test } from "vitest";
 import { memFs, type RecFs } from "../recorder";
 import type { RecRoot } from "../recordingFs";
-import { installRehearsal, makeRehearsal, mountFirst, recordingMiddleware, registerRehearseRoutes, type Rehearsal } from "../routes/rehearse";
+import { installRehearsal, isMutating, makeRehearsal, mountFirst, recordingMiddleware, registerRehearseRoutes, type Rehearsal } from "../routes/rehearse";
 
 function memRoot(): RecRoot & { fs: Map<string, ReturnType<typeof memFs>> } {
   const fs = new Map<string, ReturnType<typeof memFs>>();
@@ -51,6 +51,24 @@ async function start(rehearsal: Rehearsal): Promise<{ url: string; live: Live }>
     res.setHeader("x-strata-source", req.params.source);
     res.end("tile");
   });
+  // What changes something, and what only reads, as the real routes are shaped.
+  for (const route of ["/api/replay/start", "/api/replay/stop", "/api/engines/burst", "/api/lakebase/aoi", "/api/engines/screen", "/api/lakebase/postgis"]) {
+    app.post(route, (_req, res) => {
+      live.calls.push(`POST ${route}`);
+      res.json({ live: true, route });
+    });
+  }
+  // A Genie stream: three pieces, 70 ms apart.
+  app.post("/api/genie/default/messages", async (_req, res) => {
+    live.calls.push("genie");
+    res.setHeader("content-type", "text/event-stream");
+    res.flushHeaders();
+    for (const n of [1, 2, 3]) {
+      res.write(`data: {"n":${n}}\n\n`);
+      await new Promise((r) => setTimeout(r, 70));
+    }
+    res.end();
+  });
   app.get("/api/pmtiles/a.pmtiles", (_req, res) => {
     live.calls.push("pmtiles");
     res.end("bytes");
@@ -67,7 +85,7 @@ const post = (url: string, body: unknown, headers: Record<string, string> = {}) 
 
 test("a rehearsal keeps each /api response, its parameters and its useful headers, and not the cookies", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url } = await start(rh);
   await rh.start("rehearsal-dev");
   await fetch(`${url}/api/data/a?x=1`);
@@ -89,7 +107,7 @@ test("a rehearsal keeps each /api response, its parameters and its useful header
 
 test("a rehearsal keeps the whole answer even when the browser asks if it changed", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url } = await start(rh);
   await rh.start("r");
   const first = await fetch(`${url}/api/data/a`);
@@ -103,7 +121,7 @@ test("a rehearsal keeps the whole answer even when the browser asks if it change
 
 test("nothing is captured before the rehearsal starts or after it stops, nor the menu, the Volume's tiles or the archive", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url } = await start(rh);
   await fetch(`${url}/api/data/before`);
   await rh.start("r");
@@ -119,7 +137,7 @@ test("nothing is captured before the rehearsal starts or after it stops, nor the
 
 test("a request that names a recording is answered from it, with the live route left alone", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url, live } = await start(rh);
   await rh.start("r");
   await fetch(`${url}/api/data/a`);
@@ -135,7 +153,7 @@ test("a request that names a recording is answered from it, with the live route 
 
 test("recorded mode waits for the recorded time", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const rec = root.open("slow");
   const { makeRecorder } = await import("../recorder");
   await makeRecorder(rec).capture({ route: "/api/data/s", params: {}, status: 200, headers: {}, body: Buffer.from("{}").toString("base64"), ms: 150 });
@@ -147,7 +165,7 @@ test("recorded mode waits for the recorded time", async () => {
 
 test("a request the recording lacks goes live and says so", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url, live } = await start(rh);
   await rh.start("r");
   await fetch(`${url}/api/data/a`);
@@ -165,7 +183,7 @@ test("a request the recording lacks goes live and says so", async () => {
 
 test("in recorded mode an engine tile comes from the recording; one that was not recorded comes from the Volume, marked", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url, live } = await start(rh);
   await rh.start("r");
   await fetch(`${url}/api/tiles/rt/naip/9/1/1`);
@@ -186,7 +204,7 @@ test("in recorded mode an engine tile comes from the recording; one that was not
 
 test("a recording is never named by a path", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   expect(await rh.playback("../etc")).toBeNull();
   expect(await rh.playback("a/b")).toBeNull();
   await expect(rh.start("../x")).rejects.toMatchObject({ status: 400 });
@@ -194,7 +212,7 @@ test("a recording is never named by a path", async () => {
 
 test("starting a recording that exists is refused unless it is replaced; one at a time", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url } = await start(rh);
   await rh.start("r");
   await expect(rh.start("other")).rejects.toMatchObject({ status: 409 });
@@ -208,7 +226,7 @@ test("starting a recording that exists is refused unless it is replaced; one at 
 
 test("a full recording stops keeping and says so, and the responses still go out", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, maxBytes: 700, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, maxBytes: 700, log: () => undefined });
   const { url } = await start(rh);
   await rh.start("r");
   for (const k of ["a", "b", "c", "d"]) {
@@ -225,7 +243,7 @@ test("a full recording stops keeping and says so, and the responses still go out
 
 test("the menu's routes: status, start, stop and the list of recordings", async () => {
   const root = memRoot();
-  const rh = makeRehearsal({ root, log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url } = await start(rh);
   expect((await (await post(`${url}/api/rehearse/start`, { name: "one" })).json()).recording).toBe("one");
   expect((await post(`${url}/api/rehearse/start`, { name: "two" })).status).toBe(409);
@@ -233,16 +251,16 @@ test("the menu's routes: status, start, stop and the list of recordings", async 
   await new Promise((r) => setTimeout(r, 30));
   expect((await (await post(`${url}/api/rehearse/stop`, {})).json()).recording).toBeNull();
   expect((await post(`${url}/api/rehearse/start`, { name: "bad/name" })).status).toBe(400);
-  expect((await (await fetch(`${url}/api/rehearse/recordings`)).json()).names).toEqual(["one"]);
+  expect((await (await fetch(`${url}/api/recordings`)).json()).names).toEqual(["one"]);
   expect((await (await fetch(`${url}/api/rehearse/status`)).json()).root).toBe("mem://recordings");
 });
 
 test("with no place for recordings the menu says so and nothing breaks", async () => {
-  const rh = makeRehearsal({ log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, log: () => undefined });
   const { url } = await start(rh);
   expect((await (await fetch(`${url}/api/rehearse/status`)).json()).enabled).toBe(false);
   expect((await post(`${url}/api/rehearse/start`, { name: "r" })).status).toBe(503);
-  expect(await (await fetch(`${url}/api/rehearse/recordings`)).json()).toMatchObject({ names: [] });
+  expect(await (await fetch(`${url}/api/recordings`)).json()).toMatchObject({ names: [] });
   const r = await fetch(`${url}/api/data/a`, { headers: { "x-strata-recorded": "r" } });
   expect(r.status).toBe(200);
 });
@@ -259,8 +277,147 @@ test("mountFirst puts the middleware ahead of routes that are already there", ()
 });
 
 test("registerRehearseRoutes and recordingMiddleware can be mounted on their own", () => {
-  const rh = makeRehearsal({ log: () => undefined });
+  const rh = makeRehearsal({ rehearsal: true, log: () => undefined });
   const app = express();
   registerRehearseRoutes(app, rh);
   app.use(recordingMiddleware(rh));
+});
+
+const MUTATING = ["/api/replay/start", "/api/replay/stop", "/api/engines/burst", "/api/lakebase/aoi"] as const;
+const READING = ["/api/engines/screen", "/api/lakebase/postgis"] as const;
+const rec = (url: string, route: string, name = "r") => post(`${url}${route}`, { x: 1 }, { "x-strata-recorded": name });
+
+test("in recorded mode a call that changes something never goes live: with no recording of it, it is refused as not sent", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  // a recording that holds only a read
+  await rh.start("r");
+  await post(`${url}/api/engines/screen`, { x: 1 });
+  await rh.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  live.calls.length = 0;
+  for (const route of MUTATING) {
+    const res = await rec(url, route);
+    expect(res.status, route).toBe(409);
+    expect(await res.json(), route).toEqual({ recorded: true, sent: false, message: "recorded mode: not sent" });
+    // and the same when the named recording does not exist at all
+    expect((await rec(url, route, "nothing-here")).status, route).toBe(409);
+  }
+  expect(live.calls).toEqual([]);
+});
+
+test("each call that changes something is answered from the recording when it has one, and the live route is left alone", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  await rh.start("r");
+  for (const route of MUTATING) await post(`${url}${route}`, { x: 1 });
+  await rh.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  live.calls.length = 0;
+  for (const route of MUTATING) {
+    const res = await rec(url, route);
+    expect(res.status, route).toBe(200);
+    expect(res.headers.get("x-strata-recorded"), route).toBe("hit");
+    expect(await res.json(), route).toEqual({ live: true, route });
+  }
+  expect(live.calls).toEqual([]);
+});
+
+test("a call that only reads still goes live when the recording lacks it, marked", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  for (const route of READING) {
+    const res = await rec(url, route, "nothing-here");
+    expect(res.status, route).toBe(200);
+    expect(res.headers.get("x-strata-recorded"), route).toBe("miss");
+  }
+  expect(live.calls).toEqual(READING.map((r) => `POST ${r}`));
+});
+
+test("isMutating names the routes, and only for a call that is not a read", () => {
+  for (const r of MUTATING) expect(isMutating("POST", r)).toBe(true);
+  expect(isMutating("POST", "/api/rehearse/start")).toBe(true);
+  expect(isMutating("POST", "/api/rehearse/stop")).toBe(true);
+  for (const r of READING) expect(isMutating("POST", r)).toBe(false);
+  expect(isMutating("GET", "/api/lakebase/aoi")).toBe(false);
+  expect(isMutating("GET", "/api/replay/status")).toBe(false);
+  expect(isMutating("POST", "/api/analytics/query/x")).toBe(false);
+});
+
+test("in recorded mode the rehearsal's controls are refused as not sent, and no rehearsal starts", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url } = await start(rh);
+  for (const route of ["/api/rehearse/start", "/api/rehearse/stop"]) {
+    const res = await post(`${url}${route}`, { name: "x" }, { "x-strata-recorded": "r" });
+    expect(res.status, route).toBe(409);
+    expect((await res.json()).sent).toBe(false);
+  }
+  expect(rh.status().recording).toBeNull();
+  // reading its status is not a change
+  expect((await fetch(`${url}/api/rehearse/status`, { headers: { "x-strata-recorded": "r" } })).status).toBe(200);
+});
+
+test("where the rehearsal is not switched on its routes are 404, nothing is captured, and recordings still play", async () => {
+  const root = memRoot();
+  // a recording made elsewhere
+  const { makeRecorder } = await import("../recorder");
+  await makeRecorder(root.open("r")).capture({ route: "/api/data/a", params: {}, status: 200, headers: {}, body: Buffer.from('{"from":"recording"}').toString("base64"), ms: 0 });
+  const rh = makeRehearsal({ root, log: () => undefined });
+  const { url, live } = await start(rh);
+  expect((await fetch(`${url}/api/rehearse/status`)).status).toBe(404);
+  expect((await post(`${url}/api/rehearse/start`, { name: "x" })).status).toBe(404);
+  expect((await post(`${url}/api/rehearse/stop`, {})).status).toBe(404);
+  await expect(rh.start("x")).rejects.toMatchObject({ status: 404 });
+  expect(rh.status().enabled).toBe(false);
+  expect(await (await fetch(`${url}/api/recordings`)).json()).toEqual({ names: ["r"], rehearsal: false });
+  await fetch(`${url}/api/data/a`);
+  expect(root.fs.get("r")!.files.size).toBe(1);
+  const played = await fetch(`${url}/api/data/a`, { headers: { "x-strata-recorded": "r" } });
+  expect(await played.json()).toEqual({ from: "recording" });
+  expect(live.calls.filter((c) => c === "/api/data/a").length).toBe(1);
+});
+
+test("a Genie stream is recorded with the time of each piece and played back as a timed stream", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  await rh.start("r");
+  await (await post(`${url}/api/genie/default/messages`, { content: "q" })).text();
+  await rh.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  const saved = JSON.parse([...root.fs.get("r")!.files.values()][0]);
+  expect(saved.chunks).toHaveLength(3);
+  expect(saved.chunks[1].at - saved.chunks[0].at).toBeGreaterThanOrEqual(60);
+  expect(saved.chunks.reduce((n: number, c: { length: number }) => n + c.length, 0)).toBe(Buffer.from(saved.body, "base64").length);
+
+  live.calls.length = 0;
+  const res = await post(`${url}/api/genie/default/messages`, { content: "q" }, { "x-strata-recorded": "r" });
+  expect(res.headers.get("x-strata-recorded")).toBe("hit");
+  const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+  const seen: { at: number; text: string }[] = [];
+  const t0 = Date.now();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    seen.push({ at: Date.now() - t0, text: Buffer.from(value).toString() });
+  }
+  expect(live.calls).toEqual([]);
+  expect(seen.map((s) => s.text).join("")).toBe('data: {"n":1}\n\ndata: {"n":2}\n\ndata: {"n":3}\n\n');
+  // arrives piece by piece, about 70 ms apart, not as one finished chunk
+  expect(seen.length).toBeGreaterThanOrEqual(3);
+  expect(seen[seen.length - 1].at - seen[0].at).toBeGreaterThanOrEqual(110);
+});
+
+test("a response written once is not stored in pieces", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url } = await start(rh);
+  await rh.start("r");
+  await fetch(`${url}/api/data/a`);
+  await new Promise((r) => setTimeout(r, 30));
+  expect(JSON.parse([...root.fs.get("r")!.files.values()][0]).chunks).toBeUndefined();
 });

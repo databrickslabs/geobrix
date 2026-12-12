@@ -102,5 +102,5 @@ export function buildRehearsal(cfg: StrataConfig, auth?: () => WorkspaceAuth): R
     if (dir.startsWith("/Volumes/")) root = auth ? filesApiRoot(auth(), dir) : undefined;
     else root = localRoot(dir);
   }
-  return makeRehearsal({ root });
+  return makeRehearsal({ root, rehearsal: cfg.rehearsal });
 }

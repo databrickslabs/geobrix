@@ -22,6 +22,7 @@ from urllib.parse import urlencode, urlsplit
 
 from databricks.labs.gbx import progress
 from databricks.labs.gbx.core import _http
+from databricks.labs.gbx.core._http import redact_urls
 from databricks.labs.gbx.ds._listing import to_local_path
 from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
 
@@ -225,7 +226,7 @@ class ArcGisFeatureDownloader:
             _raise_on_error(gj, self._url)
         except Exception as exc:
             warnings.warn(
-                f"Could not read the feature count from {self._url} ({exc}); "
+                f"Could not read the feature count from {self._url} ({redact_urls(exc)}); "
                 "the paged total is not cross-checked.",
                 stacklevel=3,
             )

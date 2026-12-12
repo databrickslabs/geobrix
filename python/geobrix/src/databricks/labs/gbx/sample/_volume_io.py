@@ -26,6 +26,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
 
+from databricks.labs.gbx.core._http import redact_urls
 from databricks.labs.gbx.core._retry import _retry_transient
 from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
@@ -265,12 +266,12 @@ class RunManifest:
             "size": size,
             "sha256": sha256,
             "status": status,
-            "source": source,
+            "source": redact_urls(source) if source else source,
             "run_id": self.run_id,
             "updated": _now(),
         }
-        if error:
-            entry["error"] = error[:500]
+        if error:  # a URL in an error text can carry a signed token
+            entry["error"] = redact_urls(error)[:500]
         with self._lock:
             self.entries[self.key(dest)] = entry
             self._dirty += 1

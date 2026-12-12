@@ -172,10 +172,14 @@ def fetch_asset(
                     break
                 sleep(backoff * 2 ** (attempt - 1))
         if error is not None:
-            print(f"... {_label(href)}: not fetched ({type(error).__name__}: {error})")
+            print(
+                f"... {_label(href)}: not fetched ({type(error).__name__}: {_http.redact_urls(error)})"
+            )
             ok = validate(dest)
             if ledger is not None and not ok:
-                ledger.record(dest, "failed", source=_label(href), error=str(error))
+                ledger.record(
+                    dest, "failed", source=_label(href), error=_http.redact_urls(error)
+                )
             return ok
         if not validate(tmp):
             print(f"... {_label(href)}: fetched file is not valid; kept out of {dest}")
@@ -208,8 +212,8 @@ def fetch_asset(
 def _label(href) -> str:
     """The href for a message or a manifest entry: a function href is named by its ``source`` attribute."""
     if callable(href):
-        return str(getattr(href, "source", "<signed href>"))
-    return str(href).split("?", 1)[0]  # a signed href's token stays out of a log
+        return _http.redact_urls(getattr(href, "source", "<signed href>"))
+    return _http.redact_urls(href)  # a signed href's token stays out of a log
 
 
 def fetch_rows(

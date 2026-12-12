@@ -37,6 +37,7 @@ from datetime import datetime
 from typing import Optional, Sequence
 
 from databricks.labs.gbx.core import _http
+from databricks.labs.gbx.core._http import redact_urls
 from databricks.labs.gbx.ds._listing import to_local_path
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 
@@ -236,7 +237,9 @@ class WorldPopDownloader:
         except ValueError as exc:
             if "does not overlap" not in str(exc):  # only the no-overlap case
                 raise
-            warnings.warn(f"WorldPop window not written: {exc}", stacklevel=2)
+            warnings.warn(
+                f"WorldPop window not written: {redact_urls(exc)}", stacklevel=2
+            )
             return spark.createDataFrame([self._row(dest, False)], _SCHEMA)
         finally:
             if local_dir is not None:

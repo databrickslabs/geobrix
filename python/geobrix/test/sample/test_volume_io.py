@@ -506,3 +506,107 @@ def test_fetch_all_still_returns_the_six_column_frame(tmp_path, spark):
     )
     r = df.collect()[0]
     assert r["is_out_file_valid"] and r["out_file_sz"] == 4096
+
+
+# --- a signed URL never reaches a log, a manifest or an error --------------
+
+SECRET = "sv=2024&sig=TOPSECRETTOKEN"
+
+
+def test_redact_urls_strips_query_userinfo_and_fragment():
+    r = _http.redact_urls
+    assert r(f"GET https://a.blob.core.windows.net/x/y.tif?{SECRET} failed") == (
+        "GET https://a.blob.core.windows.net/x/y.tif?<redacted> failed"
+    )
+    assert r("see https://user:pw@h.org/p#frag.") == "see https://h.org/p."
+    assert r(f"('https://h/a?{SECRET}', 'https://h/b?t=1')") == (
+        "('https://h/a?<redacted>', 'https://h/b?<redacted>')"
+    )
+    assert r("no url here") == "no url here" and r("https://h/p") == "https://h/p"
+
+
+def test_a_signed_url_in_a_failure_reaches_no_print_no_manifest_and_no_error(
+    tmp_path, capsys
+):
+    out = str(tmp_path / "out")
+    url = f"https://naipeuwest.blob.core.windows.net/naip/a.tif?{SECRET}"
+
+    def failing(u, outpath, allowed_hosts=None, **kw):
+        raise ConnectionError(
+            f"HTTPSConnectionPool: Max retries exceeded with url: {u}"
+        )
+
+    def signed():
+        return url
+
+    signed.source = url  # a careless caller names the signed href as its source
+    with pytest.raises(V.FetchFailed) as ei:
+        H.fetch_rows(
+            [("a", "image", signed, "a.tif")],
+            out,
+            ok,
+            ("h",),
+            fetch=failing,
+            sleep=NO_SLEEP,
+            strict=True,
+        )
+    printed = capsys.readouterr().out
+    manifest = open(os.path.join(out, V.MANIFEST_NAME)).read()
+    for text in (printed, manifest, str(ei.value)):
+        assert "TOPSECRETTOKEN" not in text and "sig=" not in text
+    assert (
+        "naipeuwest.blob.core.windows.net/naip/a.tif" in printed
+    )  # the location stays
+
+
+def test_a_signed_url_in_a_short_read_error_is_redacted(tmp_path, capsys):
+    src = make_src(tmp_path)
+    url = f"https://h.blob.core.windows.net/a.tif?{SECRET}"
+    H.fetch_rows(
+        [("a", "image", url, "a.tif")],
+        str(tmp_path / "o"),
+        ok,
+        ("h",),
+        fetch=Fetch(src, short_first=9),
+        sizes={"a.tif": 4096},
+        sleep=NO_SLEEP,
+    )
+    out = capsys.readouterr().out
+    assert "TOPSECRETTOKEN" not in out and "a.tif" in out
+    assert "TOPSECRETTOKEN" not in json.dumps(
+        json.load(open(tmp_path / "o" / V.MANIFEST_NAME))
+    )
+
+
+def test_a_signed_source_is_redacted_in_the_manifest_of_a_good_file(tmp_path):
+    src = make_src(tmp_path)
+    url = f"https://h.blob.core.windows.net/a.tif?{SECRET}"
+    H.fetch_rows(
+        [("a", "image", url, "a.tif")],
+        str(tmp_path / "o"),
+        ok,
+        ("h",),
+        fetch=Fetch(src),
+    )
+    text = open(tmp_path / "o" / V.MANIFEST_NAME).read()
+    assert "TOPSECRETTOKEN" not in text and "h.blob.core.windows.net/a.tif" in text
+
+
+def test_the_stac_retry_log_redacts_the_signed_url(tmp_path, caplog, monkeypatch):
+    from databricks.labs.gbx.stac import _download as D
+
+    def boom(href, local, get=None, allowed_hosts=None):
+        raise OSError(f"403 for url: {href}")
+
+    monkeypatch.setattr(D, "download_href", boom)
+    with caplog.at_level("WARNING"):
+        got = D.fetch_validate_publish(
+            lambda: f"https://h.blob.core.windows.net/a.tif?{SECRET}",
+            str(tmp_path / "o"),
+            "a.tif",
+            max_tries=2,
+            sleep=lambda s: None,
+        )
+    assert (
+        got is None and "TOPSECRETTOKEN" not in caplog.text and "a.tif" in caplog.text
+    )

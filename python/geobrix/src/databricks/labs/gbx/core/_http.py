@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import socket
 import warnings
 from dataclasses import dataclass
@@ -56,6 +57,29 @@ _LISTABLE = {
     ),
     "carrier-grade NAT": (ipaddress.ip_network("100.64.0.0/10"),),
 }
+
+
+_URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+")
+
+
+def redact_urls(text: object) -> str:
+    """``text`` with every http(s) URL in it stripped of what can be a secret: its query string (a signed URL's token),
+    its fragment and its ``user:password@``. Use it on any message that is printed, logged, recorded or raised and
+    can carry a URL, for example the text of a failed request."""
+
+    def one(m: "re.Match") -> str:
+        url = m.group(0)
+        tail = ""
+        while (
+            url and url[-1] in ".,;:)]}"
+        ):  # punctuation after a URL in a sentence is not part of it
+            tail, url = url[-1] + tail, url[:-1]
+        parts = urlsplit(url)
+        host = parts.netloc.rpartition("@")[2]
+        query = "?<redacted>" if parts.query else ""
+        return f"{parts.scheme}://{host}{parts.path}{query}{tail}"
+
+    return _URL_IN_TEXT.sub(one, str(text))
 
 
 class RefusedHref(ValueError):

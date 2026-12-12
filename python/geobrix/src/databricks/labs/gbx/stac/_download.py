@@ -359,13 +359,17 @@ def fetch_validate_publish(
             sleep(min(60, 4 * (2**attempt)))
 
     if isinstance(_last_exc, _http.RefusedHref):
-        _log.warning("fetch_validate_publish: %r refused: %s", filename, _last_exc)
+        _log.warning(
+            "fetch_validate_publish: %r refused: %s",
+            filename,
+            _http.redact_urls(_last_exc),
+        )
     else:
         _log.warning(
             "fetch_validate_publish: all %d attempts exhausted for %r; last error: %r",
             max_tries,
             filename,
-            _last_exc,
+            _http.redact_urls(repr(_last_exc)),
         )
     try:
         if os.path.exists(outpath):

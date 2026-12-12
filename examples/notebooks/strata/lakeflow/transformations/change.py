@@ -28,11 +28,12 @@ change:
   the flights differ in sensor and season, and new disturbance is a few percent of the window, so the median is the scene's.
 - The **stable bare ground** of a lease is the blocks that are bare in both flights (no pixel greener than `NDVI_BARE`, after the
   shift): roads, pads already there, bare rock and soil. Its brightness in each flight is the same ground seen twice.
-- The **brightness bar** of the older flight: when the leases' older flights are one flight (one day: NAIP Texas, 2012-08-11 for
-  both today), it is set once, the `BRIGHT_QUANTILE` quantile of the stable bare ground of the reference lease (the hero), the
-  brighter quarter of the ground that stayed bare (caliche roads and pads), and carried to the other leases as it is (one flight,
-  one radiometry). When they are not, each lease's older bar is that quantile of its own stable bare ground (`bar_source` in
-  `change_calibration` says which). For each lease, the newer flight's bar is the brightness of the lease's stable bare ground in
+- The **brightness bar** of the older flight: the `BRIGHT_QUANTILE` quantile of the reference lease's stable bare ground (the
+  hero), the brighter quarter of the ground that stayed bare (caliche roads and pads). It is shared with another lease only when
+  its older flight is the same day and its own stable bare ground puts the bar within `SHARED_RANK_TOL` of that quantile (one day
+  is one flight, not the same ground); otherwise that lease takes its own quantile (`bar_source` in `change_calibration` says
+  which). `BRIGHT_QUANTILE` is checked against the pixels each run: Otsu's split of the reference lease's stable bare ground
+  (`otsu_rank`) and the numbers at the quantiles of `SENSITIVITY` are kept in `change_calibration`. For each lease, the newer flight's bar is the brightness of the lease's stable bare ground in
   the newer flight at the same rank as the older bar (quantile matching): the bar follows each newer flight's own radiometry. All
   of it is GeoBrix histograms (`gbx_rst_histogram`), worked out at run time for whatever lease the presets name.
 
@@ -64,6 +65,7 @@ OLD_MARGIN_M = 3.0  # the older window reaches this far past the tile, so the wa
 # A pixel greener than this is a shrub: a block is bare when none of its 16 pixels is (on the newer flight's NDVI scale).
 NDVI_BARE = 0.03
 BRIGHT_QUANTILE = 0.75  # the older flight's bar: this quantile of the reference lease's stable bare ground
+SENSITIVITY = (0.70, 0.80)  # the quantiles the task also runs, so the effect of BRIGHT_QUANTILE is in the table
 REFERENCE_WINDOW = "pad_window"  # the lease whose stable bare ground sets the bar on the older flight
 # the histograms of the calibration: (buckets, low, high)
 BRIGHT_HIST = (1024, 0.0, 256.0)
@@ -79,17 +81,52 @@ WELL_SEARCH_M = 5000.0  # the nearest well is looked for this far; beyond it nea
 Calibration = namedtuple("Calibration", "window_name ndvi_shift bright_old_min bright_new_min quantile stable_blocks valid_blocks old_flight new_flights")
 
 
-def older_bars(hists, flights, reference=None):
-    """`({window: older bar}, source)`: one bar from the reference lease when every lease's older flight is one day, else each
-    lease's own (quantile `BRIGHT_QUANTILE` of its stable bare ground). `hists` is `{window: (old hist, new hist)}`, `flights`
+SHARED_RANK_TOL = 0.10  # a shared older bar must sit within this of BRIGHT_QUANTILE in a lease's own stable bare ground
+
+
+def older_bars(hists, flights, reference=None, q=None):
+    """`({window: older bar}, {window: source})`. When every lease's older flight is one day, the reference lease's bar (quantile
+    `q` of its stable bare ground) is shared, but only with a lease whose own stable bare ground puts it within
+    `SHARED_RANK_TOL` of `q`: one day is one flight, not the same ground, so the rank is checked. Any other lease, or every lease
+    when the flights differ, takes its own quantile `q`. `hists` is `{window: (old hist, new hist)}`, `flights`
     `{window: [older flight days]}`."""
     n, lo, hi = BRIGHT_HIST
+    q = BRIGHT_QUANTILE if q is None else q
     reference = reference if reference in hists else REFERENCE_WINDOW if REFERENCE_WINDOW in hists else next(iter(hists))
     days = {tuple(v) for v in flights.values()}
-    if len(days) == 1 and "unknown" not in next(iter(days)) and len(next(iter(days))) == 1:
-        bar = hist_quantile(hists[reference][0], lo, hi, BRIGHT_QUANTILE)
-        return {w: bar for w in hists}, f"one older flight ({next(iter(days))[0]}): the {reference} lease's stable bare ground"
-    return {w: hist_quantile(h[0], lo, hi, BRIGHT_QUANTILE) for w, h in hists.items()}, "older flights differ: each lease's own stable bare ground"
+    own = {w: hist_quantile(h[0], lo, hi, q) for w, h in hists.items()}
+    one_day = len(days) == 1 and "unknown" not in next(iter(days)) and len(next(iter(days))) == 1
+    if not one_day:
+        return own, {w: f"older flights differ: the lease's own stable bare ground at quantile {_num(q)}" for w in hists}
+    shared = own[reference]
+    bars, sources = {}, {}
+    for w, h in hists.items():
+        rank = hist_rank(h[0], lo, hi, shared)
+        if w == reference:
+            bars[w], sources[w] = shared, f"the lease's own stable bare ground at quantile {_num(q)} (the reference, flight {next(iter(days))[0]})"
+        elif abs(rank - q) <= SHARED_RANK_TOL:
+            bars[w], sources[w] = shared, f"shared from {reference} (one flight, {next(iter(days))[0]}): its rank here {rank:.3f} is within {SHARED_RANK_TOL:g} of {_num(q)}"
+        else:
+            bars[w], sources[w] = own[w], f"the lease's own stable bare ground at quantile {_num(q)}: the {reference} bar would sit at rank {rank:.3f} here, over {SHARED_RANK_TOL:g} from {_num(q)}"
+    return bars, sources
+
+
+def otsu_rank(counts, lo, hi):
+    """`(value, rank)` of Otsu's threshold of a histogram: the brightness that best splits it into two classes (bare soil, and
+    the bright caliche of roads and pads), and its rank. A data-driven check on `BRIGHT_QUANTILE`."""
+    import numpy as np
+
+    c = np.asarray(counts, dtype="float64")
+    centers = lo + (np.arange(len(c)) + 0.5) * (hi - lo) / len(c)
+    w0 = np.cumsum(c)
+    w1 = c.sum() - w0
+    m0 = np.cumsum(c * centers)
+    mean0 = np.divide(m0, w0, out=np.zeros_like(m0), where=w0 > 0)
+    mean1 = np.divide(m0[-1] - m0, w1, out=np.zeros_like(m0), where=w1 > 0)
+    between = w0 * w1 * (mean0 - mean1) ** 2
+    i = int(np.argmax(between))
+    value = float(lo + (i + 1) * (hi - lo) / len(c))
+    return value, hist_rank(c, lo, hi, value)
 
 
 def newer_bar(old_bar, old_hist, new_hist):
@@ -134,11 +171,11 @@ def hist_rank(counts, lo, hi, x):
     return float((c[:i].sum() + (pos - i) * c[i]) / c.sum())
 
 
-def bars(ref_old_hist, old_hist, new_hist, q=BRIGHT_QUANTILE):
+def bars(ref_old_hist, old_hist, new_hist, q=None):
     """`(bright_old_min, bright_new_min, rank)` of one lease: the older bar (quantile `q` of `ref_old_hist`, the stable bare ground of
     the lease that sets it) and the newer bar at its rank in this lease's stable bare ground (`newer_bar`)."""
     n, lo, hi = BRIGHT_HIST
-    old_bar = hist_quantile(ref_old_hist, lo, hi, q)
+    old_bar = hist_quantile(ref_old_hist, lo, hi, BRIGHT_QUANTILE if q is None else q)
     new_bar, rank = newer_bar(old_bar, old_hist, new_hist)
     return old_bar, new_bar, rank
 
@@ -219,11 +256,15 @@ def changed_oracle(bright_new, ndvi_new_max, bright_old, ndvi_old_max, cal):
 POLYGONIZE = ("mask", 1, 4)  # the tile column, the band and the connectedness of gbx_rst_polygonize
 
 
-def made_by(cal, new_vrt, old_vrt, res, drop_cog):
+def made_by(cal, new_vrt, old_vrt, res, drop_cog, bar_source, lease_wkt, mosaic=None):
     """The GeoBrix calls that made the change of one lease, as the task runs them (Python, `rx` = `databricks.labs.gbx.rasterx.
-    functions`), with the lease's values in place: `{step: text}`. `res` is the block size in metres."""
+    functions`), with the lease's values in place: `{step: text}`. `res` is the block size in metres, `bar_source` where the older
+    bar came from (`older_bars`), `mosaic` the call that made the newer mosaic when the lease needed one (`raster.picture_call`)."""
     r = _num(float(res))
-    return {
+    steps = {}
+    if mosaic:
+        steps["mosaic"] = f"{mosaic} -> mint_vrt -> '{new_vrt}'"
+    steps.update({
         "tiles": f"rx.rst_tooverlappingtiles(rst_fromfile('{new_vrt}'), {TILE}, {TILE}, 0) -> new = rx.rst_initnodata(tile)",
         "align": f"old = rx.rst_align_to(rx.rst_initnodata(rx.rst_fromfile('{old_vrt}', None, <tile box + {_num(OLD_MARGIN_M)} m>, '{UTM}')), new)",
         "blocks": (
@@ -234,13 +275,39 @@ def made_by(cal, new_vrt, old_vrt, res, drop_cog):
             f"median of rx.rst_histogram(rx.rst_mapalgebra(array(ndvi_old, ndvi_new), '{DIFF_EXPR}'), {NDVI_HIST[0]}, {_num(NDVI_HIST[1])}, {_num(NDVI_HIST[2])}, False) = {_num(cal.ndvi_shift)}; "
             f"stable bare = rx.rst_threshold(rx.rst_mapalgebra(array(ndvi_new_max, ndvi_old_max), '{bare_expr(cal.ndvi_shift)}'), '>', 0.0); "
             f"rx.rst_histogram(rx.rst_mapalgebra(array(bright_<flight>, stable bare), '{KEEP_A}'), {BRIGHT_HIST[0]}, {_num(BRIGHT_HIST[1])}, {_num(BRIGHT_HIST[2])}, False) "
-            f"-> older bar {_num(cal.bright_old_min)} (quantile {_num(BRIGHT_QUANTILE)} of the {REFERENCE_WINDOW} lease), newer bar {_num(cal.bright_new_min)} (rank {_num(cal.quantile)})"
+            f"-> older bar {_num(cal.bright_old_min)} ({bar_source}), newer bar {_num(cal.bright_new_min)} (rank {_num(cal.quantile)} of the lease's newer stable bare ground)"
+        ),
+        "coverage": (
+            f"rx.rst_histogram(rx.rst_clip(rx.rst_mapalgebra(array(ndvi_old, ndvi_new), '{DIFF_EXPR}'), '<lease {lease_wkt} in {UTM}>', False, '{UTM}'), "
+            f"{NDVI_HIST[0]}, {_num(NDVI_HIST[1])}, {_num(NDVI_HIST[2])}, False): the blocks valid in both over the lease's area in blocks"
         ),
         "mask": f"rx.rst_threshold(rx.rst_mapalgebra(array(bright_new, ndvi_new_max, bright_old, ndvi_old_max), '{changed_expr(cal)}'), '>', 0.0)",
         "polygons": f"rx.rst_polygonize(blocks.select({', '.join(repr(e) for e in EDGES)}, 'mask'), {POLYGONIZE[0]!r}, {POLYGONIZE[1]}, {POLYGONIZE[2]})",
         "drop": f"rx.rst_mapalgebra(array(ndvi_old, ndvi_new), '{drop_expr(cal)}') -> gtiff_gbx -> mint_vrt -> prepare_cog '{drop_cog}'",
         "ndvi_drop": f"rx.rst_avg(rx.rst_clip(rx.rst_fromfile('{drop_cog}', None, wkt_utm, '{UTM}'), wkt_utm, False, '{UTM}'))[0]",
-    }
+    })
+    return steps
+
+
+# The outputs of a lease and the steps of `made_by` that make each, in order: `calls_by_output` joins them into one call text.
+OUTPUT_STEPS = (
+    ("change_calibration", ("mosaic", "tiles", "align", "blocks", "calibrate", "coverage")),
+    ("change_pieces", ("mask", "polygons")),
+    ("ndvi_drop_<window>.cog", ("drop",)),
+    ("change_polygons.ndvi_drop", ("ndvi_drop",)),
+)
+CALLS_TYPE = "array<struct<output:string,call:string>>"
+
+
+def calls_by_output(steps, window):
+    """`[(output, call)]`: one entry per output of the lease, its call text the steps that make it joined by ` | `. The shape
+    of `change_calibration.gbx_calls` (`CALLS_TYPE`), which the app's drawer reads."""
+    out = []
+    for output, names in OUTPUT_STEPS:
+        text = " | ".join(f"{n}: {steps[n]}" for n in names if n in steps)
+        if text:
+            out.append((output.replace("<window>", window), text))
+    return out
 
 
 def made_by_text(calls):
@@ -684,7 +751,8 @@ def spot_check(polygon_wkt_utm, new_files, old_files, new_res, cal):
 def spot_verdict(s, ndvi_drop, cal):
     """The failures of one polygon's spot check (empty when it passes). Every value must be finite and the polygon must have blocks
     valid in both flights, so missing data fails the check. Then: at least 75% of its blocks meet the rule, the newer flight is at
-    least its bar less 10, and the NDVI drop agrees with GeoBrix's to 0.01."""
+    least its bar less 10, it is brighter now than then (each flight against its own bar), and the NDVI drop agrees with
+    GeoBrix's to 0.01."""
     out = []
     vals = [s["flagged_share"], s["bright_new"], s["bright_old"], s["ndvi_drop"], ndvi_drop if ndvi_drop is not None else float("nan")]
     if s["blocks"] <= 0:
@@ -696,6 +764,9 @@ def spot_verdict(s, ndvi_drop, cal):
         out.append(f"{s['flagged_share']:.0%} of its blocks meet the rule")
     if s["bright_new"] < cal.bright_new_min - 10:
         out.append(f"brightness {s['bright_new']:.0f} now, under the bar {cal.bright_new_min:.0f} less 10")
+    # brighter now than then, each flight against its own bar (the flights differ in scale: the escarpment's newer one is darker)
+    if s["bright_new"] - cal.bright_new_min <= s["bright_old"] - cal.bright_old_min:
+        out.append(f"not brighter now than then: {s['bright_new']:.0f} against the bar {cal.bright_new_min:.0f} now, {s['bright_old']:.0f} against {cal.bright_old_min:.0f} then")
     if abs(s["ndvi_drop"] - ndvi_drop) > 0.01:
         out.append(f"NDVI drop {s['ndvi_drop']:.4f} against {ndvi_drop:.4f}")
     return out

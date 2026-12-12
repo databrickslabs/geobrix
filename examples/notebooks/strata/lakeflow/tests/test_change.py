@@ -186,20 +186,40 @@ def test_the_newer_grid_is_the_finest_that_covers_the_lease_not_the_most_files(t
         C.lease_grid_files(north, (X0 + 9000, Y0 - 9000, X0 + 9100, Y0 - 8900), (X0 + 9000, Y0 - 9000, X0 + 9100, Y0 - 8900))
 
 
-def test_one_older_flight_carries_one_bar_and_different_flights_get_their_own():
+def _hist(rng, m, sd=10):
     n, lo, hi = C.BRIGHT_HIST
+    return np.histogram(rng.normal(m, sd, 50_000), bins=n, range=(lo, hi))[0]
+
+
+def test_one_older_flight_shares_its_bar_only_where_the_rank_agrees():
     rng = np.random.default_rng(6)
+    q75 = 0.674  # the 0.75 quantile of a normal, in standard deviations
+    flights = {"pad_window": ["20120811"], "escarpment": ["20120811"]}
+    # the same ground in both leases: the bar is shared, at rank 0.75 in both
+    same = {"pad_window": (_hist(rng, 180), _hist(rng, 200)), "escarpment": (_hist(rng, 181), _hist(rng, 130))}
+    bars, sources = C.older_bars(same, flights)
+    assert bars["pad_window"] == bars["escarpment"] == pytest.approx(180 + q75 * 10, abs=0.5)
+    assert sources["escarpment"].startswith("shared from pad_window") and "reference" in sources["pad_window"]
+    # darker ground in the escarpment: the shared bar would sit at rank ~1.0 there, so it takes its own
+    dark = {"pad_window": (_hist(rng, 180), _hist(rng, 200)), "escarpment": (_hist(rng, 150), _hist(rng, 130))}
+    bars, sources = C.older_bars(dark, flights)
+    assert bars["escarpment"] == pytest.approx(150 + q75 * 10, abs=0.5) and "own" in sources["escarpment"] and "rank" in sources["escarpment"]
+    # different days, or a lease of two flights (across the state line): each its own
+    bars, sources = C.older_bars(same, {"pad_window": ["20140510"], "escarpment": ["20140912"]})
+    assert bars["escarpment"] == pytest.approx(181 + q75 * 10, abs=0.5) and "differ" in sources["escarpment"]
+    bars, _ = C.older_bars(dark, {"pad_window": ["20140510", "20140512"], "escarpment": ["20140510", "20140512"]})
+    assert bars["escarpment"] != bars["pad_window"]
+    # another quantile moves the bar
+    bars80, _ = C.older_bars(same, flights, q=0.80)
+    assert bars80["pad_window"] == pytest.approx(180 + 0.8416 * 10, abs=0.5)
 
-    def hist(m):
-        return np.histogram(rng.normal(m, 10, 50_000), bins=n, range=(lo, hi))[0]
 
-    hists = {"pad_window": (hist(180), hist(200)), "escarpment": (hist(150), hist(130))}
-    bars, source = C.older_bars(hists, {"pad_window": ["20120811"], "escarpment": ["20120811"]})
-    assert bars["pad_window"] == bars["escarpment"] == pytest.approx(180 + 0.674 * 10, abs=0.5) and "one older flight" in source
-    bars, source = C.older_bars(hists, {"pad_window": ["20140510"], "escarpment": ["20140912"]})
-    assert bars["escarpment"] == pytest.approx(150 + 0.674 * 10, abs=0.5) and "differ" in source
-    bars, _ = C.older_bars(hists, {"pad_window": ["20140510", "20140512"], "escarpment": ["20140510", "20140512"]})
-    assert bars["escarpment"] != bars["pad_window"]  # a lease of two flights (across the state line) is not one flight
+def test_otsu_splits_soil_from_caliche():
+    n, lo, hi = C.BRIGHT_HIST
+    rng = np.random.default_rng(7)
+    v = np.concatenate([rng.normal(150, 8, 75_000), rng.normal(205, 6, 25_000)])  # bare soil, then the bright caliche
+    value, rank = C.otsu_rank(np.histogram(v, bins=n, range=(lo, hi))[0], lo, hi)
+    assert 165 < value < 190 and rank == pytest.approx(0.75, abs=0.02)
 
 
 def test_the_check_fails_on_missing_data_not_open():
@@ -212,6 +232,9 @@ def test_the_check_fails_on_missing_data_not_open():
     assert C.spot_verdict({**ok, "flagged_share": 0.5}, 0.0203, CAL)
     assert C.spot_verdict({**ok, "bright_new": 150.0}, 0.0203, CAL)
     assert C.spot_verdict(ok, 0.05, CAL)
+    # as bright then as now, each against its own bar: not new, whatever the share of flagged blocks
+    assert any("not brighter" in f for f in C.spot_verdict({**ok, "bright_new": 205.0, "bright_old": 192.0}, 0.0203, CAL))
+    assert C.spot_verdict({**ok, "bright_new": 205.0, "bright_old": 180.0}, 0.0203, CAL) == []
 
 
 def test_the_spot_check_of_a_polygon_with_no_older_pixel_fails(tmp_path):
@@ -231,15 +254,22 @@ def test_the_recount_allows_only_borderline_differences():
 
 
 def test_the_recorded_calls_are_the_ones_the_task_runs():
-    calls = C.made_by(CAL, "/v/new.vrt", "/v/old.vrt", 2.4, "/v/drop.cog")
+    calls = C.made_by(CAL, "/v/new.vrt", "/v/old.vrt", 2.4, "/v/drop.cog", "shared from pad_window (one flight, 20120811)", "POLYGON((0 0,1 0,1 1,0 0))")
     assert C.changed_expr(CAL) in calls["mask"] and "rx.rst_threshold(" in calls["mask"]
     assert calls["polygons"] == "rx.rst_polygonize(blocks.select('r', 'c', 'x0', 'x1', 'y0', 'y1', 'mask'), 'mask', 1, 4)"
     assert C.POLYGONIZE == ("mask", 1, 4) and C.EDGES == ["r", "c", "x0", "x1", "y0", "y1"]
     assert "rx.rst_resample_to_res(rx.rst_ndvi(<flight>, 1, 4), 2.4, 2.4, 'max')" in calls["blocks"]
     assert C.drop_expr(CAL) in calls["drop"] and "/v/drop.cog" in calls["ndvi_drop"]
-    assert "older bar 185" in calls["calibrate"] and "newer bar 200" in calls["calibrate"]
-    text = C.made_by_text(calls)
-    assert text.startswith("tiles: rx.rst_tooverlappingtiles(rst_fromfile('/v/new.vrt'), 1024, 1024, 0)")
+    assert "older bar 185 (shared from pad_window (one flight, 20120811))" in calls["calibrate"] and "newer bar 200" in calls["calibrate"]
+    assert "rx.rst_clip(" in calls["coverage"] and "POLYGON((0 0,1 0,1 1,0 0))" in calls["coverage"] and "mosaic" not in calls
+    with_mosaic = C.made_by(CAL, "/v/new.vrt", "/v/old.vrt", 2.4, "/v/drop.cog", "x", "POLYGON((0 0,1 0,1 1,0 0))", mosaic="rx.rst_frombands(...)")
+    assert with_mosaic["mosaic"].startswith("rx.rst_frombands(...)")
+    # one entry per output, in order, each the steps that make it
+    out = C.calls_by_output(with_mosaic, "escarpment")
+    assert [o for o, _ in out] == ["change_calibration", "change_pieces", "ndvi_drop_escarpment.cog", "change_polygons.ndvi_drop"]
+    assert out[0][1].startswith("mosaic: rx.rst_frombands(...)") and " | coverage: rx.rst_histogram(" in out[0][1]
+    assert out[1][1] == f"mask: {calls['mask']} | polygons: {calls['polygons']}"
+    assert C.CALLS_TYPE == "array<struct<output:string,call:string>>"
 
 
 def test_tile_range_covers_the_box_in_whole_tiles():
@@ -384,7 +414,7 @@ def test_geobrix_finds_the_new_pad_across_a_tile_seam_with_thresholds_from_the_p
     assert mean_in(NEW_PAD) > 0.05 and abs(mean_in(OLD_PAD)) < 0.03
     # the numpy oracle on the same scenes agrees with GeoBrix about the new pad
     s = C.spot_check(pad.wkt, [new_p], [old_p], 0.6, cal)
-    assert C.spot_verdict(s, mean_in(NEW_PAD), cal) == [] or s["flagged_share"] > 0.9
+    assert C.spot_verdict(s, mean_in(NEW_PAD), cal) == []
     assert s["flagged_share"] > 0.9 and s["bright_new"] > 215 and s["bright_old"] < 140
 
 
@@ -419,3 +449,12 @@ def test_the_geobrix_picture_is_rgb_with_black_as_nodata_over_two_pixel_sizes(sp
     assert at(X0 + 200, Y0 - 30) == [200, 190, 180]  # the 0.3 m ground shows through the 0.6 m file's black corner
     assert at(X0 + 200, Y0 - 150) in ([120, 130, 140], [200, 190, 180])  # both flights there: either is the same ground
     assert (pic.max(axis=0) > 0).mean() > 0.95  # no seam of NoData between the chunks
+
+
+def test_a_picture_with_a_chunk_missing_fails():
+    import raster as R
+
+    rows = [("pic_g0_r000000_c000000", "v", "w", 0.6), ("pic_g0_r000000_c001024", "v", "w", 0.6)]
+    R.check_chunks(rows, ["/x/chunks/pic_g0_r000000_c000000.tif", "/x/chunks/pic_g0_r000000_c001024.tif"])
+    with pytest.raises(RuntimeError, match="1 of 2 picture chunks were not written"):
+        R.check_chunks(rows, ["/x/chunks/pic_g0_r000000_c000000.tif"])

@@ -13,14 +13,15 @@ Steps (`--steps`, default all):
 3. `tiles`     the older vintage as the tileset `naip_<year>` (WebP, z12-17, `tiles_webp`) and the polygons as `change` (MVT,
                gzip, z10-16, `tiles_mvt`).
 4. `publish`   `naip_<year>.pmtiles` and `change.pmtiles` under `<volume>/tiles/`.
-5. `check`     fails the task unless the summary is reproduced by another count over `change_polygons`, the three largest
-               polygons are change in the two vintages read with rasterio and numpy, and every tile that meets the older
-               picture is written.
+5. `check`     fails the task unless the summary is reproduced from the geometry of `change_polygons` alone, the three largest
+               polygons and the three largest pads are change in the two vintages read with rasterio and numpy (the oracle),
+               and every tile that meets the older picture is written.
 
     python tiles/change_task.py --catalog <catalog> --schema <schema> --volume <volume>
 """
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -82,14 +83,14 @@ POLYGONS_COLUMNS = {
 }
 SUMMARY_COMMENT = (
     "New disturbance in each preset lease since the older NAIP flight: acres inside the lease, new pads (1 to 5 acres, centre "
-    "inside the lease) and those with no well record within 100 m. One row per lease."
+    "inside the lease; a lower bound) and those with no well record within 100 m. One row per lease."
 )
 SUMMARY_COLUMNS = {
     "aoi_name": "hero or escarpment",
     "since_year": "The older NAIP flight",
     "to_year": "The newer NAIP flight",
     "disturbed_acres_new": "Acres of new disturbance inside the lease",
-    "new_pads": "New pads (1 to 5 acres) whose centre is inside the lease",
+    "new_pads": "New pads (1 to 5 acres) whose centre is inside the lease: a lower bound (joined pads over 5 acres and pads on ground already bare and bright in the older flight are not counted)",
     "pads_without_well_100m": "New pads with no well record within 100 m",
     "note": "Why a lease has no numbers, when it has none",
 }
@@ -173,7 +174,12 @@ CALIBRATION_COLUMNS = {
     "valid_blocks": "2.4 m blocks valid in both flights",
     "lease_covered": "Share of the lease where both flights have pixels: change is found only there",
     "bar_source": "Where the older flight's bar comes from: one flight shared by the leases (the reference lease), or each lease's own",
-    "gbx_calls": "The GeoBrix calls that made this lease's change, as run, with these values",
+    "quantile": "The quantile of the stable bare ground the older bar is set at (BRIGHT_QUANTILE)",
+    "quantile_choice": "Why that quantile: Otsu's split of the reference lease's stable bare ground, and the numbers at the quantiles tried",
+    "otsu_brightness": "Otsu's split of the reference lease's older stable bare ground (brightness)",
+    "otsu_rank": "The rank of that split in the same ground",
+    "sensitivity": "JSON: for each quantile tried, each lease's acres, new pads and pads without a well within 100 m",
+    "gbx_calls": "The GeoBrix calls of this lease, one element per output: output (a table, a COG or a column) and call (the steps that made it, as run, with this lease's values, joined by ' | ')",
 }
 
 
@@ -202,6 +208,7 @@ def derive(spark, c, vint):
                 raise RuntimeError(f"the staged {old_year} NAIP of {win.name} does not meet its window {win.bbox} (the window moved?). Fix: land naip and naip_change again (land_force=true).")
             lease = C.window_utm(_shp_bounds(win.lease_wkt))
             new_files, new_res = C.lease_grid_files(new_files, lease, keep)
+            mosaic_call = None
             if len({round(C.grid_of(f).res, 3) for f in new_files}) == 1:
                 new_vrt = mint_vrt(new_files, out=f"{d['cogs']}/{win.name}_{new_year}.vrt")
             else:  # no one pixel size covers the lease: GeoBrix mosaics the four bands to the coarsest size first
@@ -209,6 +216,7 @@ def derive(spark, c, vint):
                 mosaic = R.naip_picture(spark, new_files, win.bbox, d["cogs"], f"{win.name}_{new_year}_mosaic", scratch, f"{d['cogs']}/.work_{win.name}_mosaic", res=new_res, bands=(1, 2, 3, 4))
                 shutil.rmtree(f"{d['cogs']}/.work_{win.name}_mosaic", ignore_errors=True)
                 new_vrt = mint_vrt([mosaic], out=f"{d['cogs']}/{win.name}_{new_year}.vrt")
+                mosaic_call = R.picture_call(new_res, bands=(1, 2, 3, 4))
             box = C.intersect(keep, C.bounds_of(new_vrt))
             g = C.grid_of(new_vrt)
             say(f"WINDOW {win.name}: {old_year} ({len(old_files)} files, {C.grid_of(old_vrt).res:g} m, flight {C.flight_dates(old_files)}) against {new_year} ({len(new_files)} files at {g.res:g} m, the finest that covers the lease, flights {C.flight_dates(new_files)}); box {[round(v) for v in box]}")
@@ -221,20 +229,25 @@ def derive(spark, c, vint):
             covered = C.lease_valid_share(spark.table(blocks_table), win.lease_wkt, g.res * C.BLOCK)
             say(f"CALIBRATE {win.name}: NDVI shift {shift:.4f} over {valid} blocks valid in both flights; {stable} blocks bare in both ({stable / valid:.0%}); both flights cover {covered:.1%} of the lease ({time.time() - t1:.0f}s)")
             info[win.name] = dict(old_year=old_year, new_year=new_year, old_vrt=old_vrt, new_vrt=new_vrt, res=g.res * C.BLOCK, shift=shift, stable=stable, valid=valid,
-                                  old_flight=C.flight_dates(old_files), new_flights=C.flight_dates(new_files), table=blocks_table, covered=covered)
+                                  old_flight=C.flight_dates(old_files), new_flights=C.flight_dates(new_files), table=blocks_table, covered=covered, mosaic_call=mosaic_call)
             hists[win.name] = (ho, hn)
-        # 2. the bars: on the older flight (one bar from the reference lease when the older flights are one), carried to each lease's
-        # newer flight by the rank of its own stable bare ground
-        old_bars, source = C.older_bars(hists, {k: v["old_flight"] for k, v in info.items()})
-        say(f"BARS: the older flight's bar from {source}")
-        cals = {}
-        for name, v in info.items():
-            new_bar, rank = C.newer_bar(old_bars[name], *hists[name])
-            cal = C.Calibration(name, v["shift"], old_bars[name], new_bar, rank, v["stable"], v["valid"], ",".join(v["old_flight"]), ",".join(v["new_flights"]))
-            cals[name] = cal
-            say(f"BARS {name}: a pad is brightness >= {old_bars[name]:.1f} in {v['old_year']} and >= {new_bar:.1f} in {v['new_year']} (rank {rank:.3f} of its own stable bare ground)")
+        # 2. the bars, at BRIGHT_QUANTILE and at the quantiles of SENSITIVITY (whose numbers go to the table), and Otsu's split
+        flights = {k: v["old_flight"] for k, v in info.items()}
+        ref = C.REFERENCE_WINDOW if C.REFERENCE_WINDOW in hists else next(iter(hists))
+        n_b, lo_b, hi_b = C.BRIGHT_HIST
+        otsu_value, otsu_q = C.otsu_rank(hists[ref][0], lo_b, hi_b)
+        say(f"OTSU {ref}: the stable bare ground of the older flight splits at brightness {otsu_value:.1f}, rank {otsu_q:.3f}")
+        sensitivity = {}
+        for q in sorted({*C.SENSITIVITY, C.BRIGHT_QUANTILE}):
+            cals_q, _ = calibrations(info, hists, flights, q)
+            sensitivity[q] = quick_summary(spark, c, info, cals_q, f"q{int(round(q * 100))}")
+            say(f"SENSITIVITY quantile {q:g}: " + "; ".join(f"{k}: {a:.2f} acres, {p} pads, {w} without a well" for k, (a, p, w) in sensitivity[q].items()))
+        cals, sources = calibrations(info, hists, flights, C.BRIGHT_QUANTILE)
+        choice = quantile_choice(otsu_value, otsu_q, sensitivity)
+        say(f"QUANTILE {C.BRIGHT_QUANTILE:g}: {choice}")
         # 3. the rule, the pieces and the drop COG of each lease
         pieces_table, first, rows = fq(c, "change_pieces"), True, []
+        sens_json = json.dumps({f"{q:g}": {k: {"acres": a, "new_pads": p, "pads_without_well_100m": w} for k, (a, p, w) in v.items()} for q, v in sensitivity.items()})
         for name, v in info.items():
             t0 = time.time()
             ruled = C.rule_frame(spark.table(v["table"]), cals[name])
@@ -247,11 +260,19 @@ def derive(spark, c, vint):
             cog = R.mosaic_to_cog(paths, d["cogs"], f"ndvi_drop_{name}", scratch)
             shutil.rmtree(tiles_dir, ignore_errors=True)
             say(f"PIECES {name}: {n} polygons of changed blocks; COG {cog} {os.path.getsize(cog) / 1e6:.1f} MB ({time.time() - t0:.0f}s)")
-            calls = C.made_by_text(C.made_by(cals[name], v["new_vrt"], v["old_vrt"], v["res"], cog))
+            lease_wkt = next(w.lease_wkt for w in NAIP_CHANGE_WINDOWS if w.name == name)
+            steps = C.made_by(cals[name], v["new_vrt"], v["old_vrt"], v["res"], cog, sources[name], lease_wkt, v.get("mosaic_call"))
+            calls = [{"output": o, "call": t} for o, t in C.calls_by_output(steps, name)]
             rows.append((name, v["old_year"], v["new_year"], cals[name].old_flight, cals[name].new_flights, float(cals[name].ndvi_shift), float(cals[name].bright_old_min),
-                         float(cals[name].bright_new_min), float(cals[name].quantile), int(cals[name].stable_blocks), int(cals[name].valid_blocks), float(v["covered"]), source, calls))
+                         float(cals[name].bright_new_min), float(cals[name].quantile), int(cals[name].stable_blocks), int(cals[name].valid_blocks), float(v["covered"]),
+                         sources[name], float(C.BRIGHT_QUANTILE), choice, float(otsu_value), float(otsu_q), sens_json, calls))
         table = fq(c, "change_calibration")
-        spark.createDataFrame(rows, "window_name string, old_year int, new_year int, old_flight string, new_flights string, ndvi_shift double, bright_old_min double, bright_new_min double, rank double, stable_blocks bigint, valid_blocks bigint, lease_covered double, bar_source string, gbx_calls string").write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+        schema = (
+            "window_name string, old_year int, new_year int, old_flight string, new_flights string, ndvi_shift double, bright_old_min double, "
+            "bright_new_min double, rank double, stable_blocks bigint, valid_blocks bigint, lease_covered double, bar_source string, "
+            f"quantile double, quantile_choice string, otsu_brightness double, otsu_rank double, sensitivity string, gbx_calls {C.CALLS_TYPE}"
+        )
+        spark.createDataFrame(rows, schema).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
         comment(spark, table, CALIBRATION_COMMENT, CALIBRATION_COLUMNS)
         comment(spark, pieces_table, "The polygons of the changed 2.4 m blocks of each tile, before the product dissolves them (change_polygons). Made by: rx.rst_polygonize(blocks.select('r', 'c', 'x0', 'x1', 'y0', 'y1', 'mask'), 'mask', 1, 4); the calls of each lease are in change_calibration.gbx_calls.", {})
         for v in info.values():
@@ -261,18 +282,64 @@ def derive(spark, c, vint):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def _shp_bounds(wkt):
+def calibrations(info, hists, flights, q):
+    """`({window: Calibration}, {window: bar source})` at the quantile `q` of the older flight's stable bare ground."""
+    old_bars, sources = C.older_bars(hists, flights, q=q)
+    cals = {}
+    for name, v in info.items():
+        new_bar, rank = C.newer_bar(old_bars[name], *hists[name])
+        cals[name] = C.Calibration(name, v["shift"], old_bars[name], new_bar, rank, v["stable"], v["valid"], ",".join(v["old_flight"]), ",".join(v["new_flights"]))
+        say(f"BARS q={q:g} {name}: a pad is brightness >= {old_bars[name]:.1f} in {v['old_year']} and >= {new_bar:.1f} in {v['new_year']} (rank {rank:.3f}); older bar: {sources[name]}")
+    return cals, sources
+
+
+def quick_summary(spark, c, info, cals, tag):
+    """`{aoi_name: (acres, new pads, pads without a well)}` of the rule at `cals`: the pieces, the product's polygons and the
+    summary, in scratch tables that are dropped after. The same SQL as the outputs, without the NDVI drop."""
+    pieces, polys, summ = fq(c, f"change_pieces_{tag}"), fq(c, f"change_polygons_{tag}"), fq(c, f"change_summary_{tag}")
+    try:
+        first = True
+        for name, v in info.items():
+            C.pieces_frame(C.rule_frame(spark.table(v["table"]), cals[name])).withColumn("window_name", F.lit(name)).write.mode("overwrite" if first else "append").option("overwriteSchema", "true").saveAsTable(pieces)
+            first = False
+        windows = {w: (v["old_year"], v["new_year"]) for w, v in info.items()}
+        spark.sql(C.polygons_sql(pieces, fq(c, "wells"), polys, windows))
+        spark.sql(C.summary_sql(polys, summ, LEASES, windows))
+        return {r.aoi_name: (float(r.disturbed_acres_new), int(r.new_pads), int(r.pads_without_well_100m)) for r in spark.table(summ).collect()}
+    finally:
+        for t in (pieces, polys, summ):
+            spark.sql(f"DROP TABLE IF EXISTS {t}")
+
+
+def quantile_choice(otsu_value, otsu_q, sensitivity):
+    """The rationale of `BRIGHT_QUANTILE`, from the run's own evidence: Otsu's split of the reference lease's stable bare ground,
+    and how much the hero's numbers move across the quantiles tried."""
+    hero = {q: v.get("hero") for q, v in sensitivity.items() if v.get("hero")}
+    qs = sorted(hero)
+    spread = ""
+    if len(qs) > 1:
+        lo, hi = hero[qs[0]], hero[qs[-1]]
+        spread = f"; across quantiles {qs[0]:g}-{qs[-1]:g} the hero moves from {lo[0]:.1f} to {hi[0]:.1f} acres and {lo[1]} to {hi[1]} pads"
+    near = abs(otsu_q - C.BRIGHT_QUANTILE) <= 0.05
+    return (
+        f"{C.BRIGHT_QUANTILE:g} kept: the brighter quarter of the ground bare in both flights; Otsu's split of that ground (brightness "
+        f"{otsu_value:.1f}) is at rank {otsu_q:.3f}, {'within' if near else 'outside'} 0.05 of it{spread}"
+    )
+
+
+def _shp_bounds(wkt):def _shp_bounds(wkt):
     from shapely import wkt as shp_wkt
 
     return shp_wkt.loads(wkt).bounds
 
 
 def read_calibration(spark, c):
-    """`{window: (Calibration, gbx_calls)}` from `change_calibration`."""
-    out = {}
+    """`{window: (Calibration, calls text)}` from `change_calibration`; the text is its `gbx_calls`, output by output."""
+    res = {}
     for r in spark.table(fq(c, "change_calibration")).collect():
-        out[r.window_name] = (C.Calibration(r.window_name, r.ndvi_shift, r.bright_old_min, r.bright_new_min, r.rank, r.stable_blocks, r.valid_blocks, r.old_flight, r.new_flights), r.gbx_calls)
-    return out
+        text = " || ".join(f"{e['output']}: {e['call']}" for e in (r.gbx_calls or []))
+        res[r.window_name] = (C.Calibration(r.window_name, r.ndvi_shift, r.bright_old_min, r.bright_new_min, r.rank, r.stable_blocks, r.valid_blocks, r.old_flight, r.new_flights), text)
+    return res
 
 
 # --- 2. the product --------------------------------------------------------------------------------------------------------------

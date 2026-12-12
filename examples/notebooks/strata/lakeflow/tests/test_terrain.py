@@ -311,3 +311,112 @@ def test_gbx_viewshed_polygons_equal_the_visible_pixels_and_agree_with_the_line_
     at = lambda xy: spark.range(1).select(rx.rst_sample(rx.rst_fromfile(F.lit(vs_path)), F.lit("POINT(%f %f)" % lonlat_of(*xy)), F.lit("EPSG:4326"))[0].alias("v")).collect()[0].v  # noqa: E731
     assert at((X0 + 1000, Y0 - 2000)) == 255 and at((X0 + 2000, Y0 - 2000)) == 255 and at((X0 + 2800, Y0 - 2000)) == 0
 
+
+# --- contours and isobands -------------------------------------------------------------------------------------------------------
+
+
+def test_levels_pass_a_full_run_and_fail_a_gap_an_off_multiple_or_a_short_range(tt):
+    X, _ = tt
+    ok, why = X.levels_check([1200, 1210, 1220, 1230, 1240], 10, 1195.3, 1244.9)
+    assert ok, why
+    assert not X.levels_check([1200, 1210, 1230, 1240], 10, 1195.3, 1244.9)[0]  # 1220 is missing
+    assert not X.levels_check([1200, 1205, 1210], 10, 1195.3, 1244.9)[0]  # not a multiple of 10
+    assert not X.levels_check([1200, 1210, 1220], 10, 1195.3, 1244.9)[0]  # the run stops two levels short of the DEM's top
+    assert not X.levels_check([], 10, 0, 100)[0]
+
+
+def test_vertices_pass_within_half_an_interval_and_fail_when_the_levels_move(tt):
+    X, _ = tt
+    elev = np.array([1200.0, 1210.0, 1220.0, 1230.0] * 50)
+    near = elev + np.array([0.1, -0.2, 3.0, -4.9] * 50)
+    assert X.vertex_check(elev, near, 10.0)[0]
+    far = elev + 6.0  # beyond half an interval of 10
+    ok, rep = X.vertex_check(elev, far, 10.0)
+    assert not ok and rep["share"] == 0.0
+    assert not X.vertex_check(elev, np.full(elev.shape, np.nan), 10.0)[0]  # no DEM value is not a pass
+    assert X.band_check([100, 200], [200, 300], [150.0, 250.0])[0] and not X.band_check([100, 200], [200, 300], [250.0, 150.0])[0]
+
+
+def test_index_contours_are_every_fifth_line(tt):
+    X, _ = tt
+    assert X.is_major(1250.0, 10.0) and X.is_major(1200.0, 10.0) and not X.is_major(1210.0, 10.0)
+    assert X.is_major(1250.0, 50.0) and not X.is_major(1300.0, 50.0)  # 250 m for the 50 m set
+
+
+def test_basin_cells_tile_the_dem_from_its_corner_and_meet_on_pixel_edges(tt, tmp_path):
+    X, _ = tt
+    from shapely import wkt
+
+    dem = write_dem(tmp_path / "dem.tif", np.zeros((300, 450), dtype="float32"), res=100.0)  # 45 km by 30 km at 100 m, from (X0, Y0)
+    cells = X.basin_cells(dem, cell_m=20000.0)
+    assert [(i, j) for i, j, _ in cells] == [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1)] + [(2, 1)]
+    boxes = {(i, j): wkt.loads(w).bounds for i, j, w in cells}
+    assert boxes[(0, 0)] == (X0, Y0 - 20000.0, X0 + 20000.0, Y0)
+    assert boxes[(2, 1)] == (X0 + 40000.0, Y0 - 30000.0, X0 + 45000.0, Y0 - 20000.0)  # the last cells stop at the DEM's edge
+    grown = {(i, j): wkt.loads(w).bounds for i, j, w in X.basin_cells(dem, cell_m=20000.0, overlap_m=100.0)}
+    assert grown[(1, 0)][0] == X0 + 20000.0 - 100.0 and grown[(0, 0)][0] == X0  # a join overlaps by a pixel; the DEM's own edge does not grow
+    assert sum(wkt.loads(w).area for _, _, w in cells) == pytest.approx(45000.0 * 30000.0)
+
+
+def test_the_sampled_vertices_are_vertices_of_the_lines(tt):
+    X, _ = tt
+    import shapely
+
+    line = shapely.LineString([(-104.6, 31.6), (-104.59, 31.61), (-104.58, 31.6)])
+    pts = X.sample_vertices([shapely.to_wkb(line)] * 3, per_line=2)
+    assert len(pts) == 6 and set(pts) <= set(line.coords)
+
+
+def cone_dem(h=300, w=300, res=10.0):
+    j, i = np.meshgrid(np.arange(w), np.arange(h))
+    r = np.hypot(i - h / 2, j - w / 2) * res
+    return (1000.0 + 300.0 - 0.2 * r).astype("float32")  # a cone: 1300 m at the centre, falling 0.2 m for each metre out
+
+
+def test_mvt_features_name_the_properties_of_a_contour_and_a_band(tt, spark):
+    X, _ = tt
+    lines = spark.createDataFrame([(1250.0, b"x"), (1210.0, b"y")], "elev_m double, geom_wkb binary")
+    rows = X.mvt_features(lines, X.MVT_LAYERS[1]).collect()  # contour_10m
+    assert [(r.attrs.elev, r.attrs.interval, r.attrs.major) for r in rows] == [(1250, 10, 1), (1210, 10, 0)]
+    bands = spark.createDataFrame([(800.0, 1000.0, 0, b"x")], "lower_m double, upper_m double, band int, geom_wkb binary")
+    r = X.mvt_features(bands, X.MVT_LAYERS[2]).collect()[0]  # isoband_200m
+    assert (r.attrs.lower, r.attrs.upper, r.attrs.band) == (800, 1000, 0)
+    assert {m["id"] for m in X.vector_layers_metadata()} == {"contour_50m", "contour_10m", "isoband_200m", "isoband_50m"}
+
+
+@needs_osgeo
+def test_gbx_contours_and_bands_of_a_cone_agree_with_the_dem(tt, spark, tmp_path):
+    X, K = tt
+    from databricks.labs.gbx import register
+    from pyspark.sql import functions as F
+
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_contour", "gbx_rst_isoband"])
+    dem = write_dem(tmp_path / "cone.tif", cone_dem())
+    zone = lonlat_box(X0, Y0 - 3000, X0 + 3000, Y0)
+    cells = [X.Cell("cone", "lease", dem, zone.wkt, "EPSG:4326", 10.0)]
+    lines = X.contour_rows(spark, cells).collect()
+    levels = sorted({r.elev_m for r in lines})
+    lo, hi = X.dem_min_max(dem, zone.wkt, "EPSG:4326", 10.0)
+    ok, why = X.levels_check(levels, 10.0, lo, hi)
+    assert ok, why
+    assert {r.interval_m for r in lines} == {10.0} and all(r.scope == "lease" for r in lines)
+    import shapely
+
+    # every line of the cone is a closed ring at its height: the vertices read back from the DEM within a centimetre of the level
+    pts, elev = [], []
+    for r in lines[:40]:
+        g = shapely.from_wkb(bytes(r.geom_wkb))
+        for x, y in list(g.coords)[:3]:
+            lon, lat = lonlat_of(x, y)
+            pts.append((lon, lat))
+            elev.append(r.elev_m)
+    heights = X.dem_bilinear(dem, pts, crs="EPSG:4326")
+    ok, rep = X.vertex_check(elev, heights, 10.0)
+    assert ok and rep["max"] < 0.05, rep
+    assert not X.vertex_check([e + 10.0 for e in elev], heights, 10.0)[0]
+    bands = X.isoband_rows(spark, cells).collect()
+    assert {r.band for r in bands} and all(r.lower_m < r.upper_m for r in bands)
+    x_area = sum(shapely.from_wkb(bytes(r.geom_wkb)).area for r in bands) / 4046.8564224
+    want = X.band_area_acres(dem, zone.wkt, X.LEASE_BREAKS)
+    assert abs(x_area - want) <= 0.01 * want, (x_area, want)
+

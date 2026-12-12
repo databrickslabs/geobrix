@@ -1,4 +1,4 @@
-"""Terrain from the 3DEP DEM for the 3D map: terrain-RGB tiles and a viewshed.
+"""Terrain from the 3DEP DEM for the 3D map: terrain-RGB tiles, a viewshed and contours and bands.
 
 Pure frame builders and checks over GeoBrix functions, so a host test runs them; `terrain_task.py` runs them on Databricks.
 
@@ -400,4 +400,264 @@ def areas_agree(raster_acres, polygon_acres, tolerance=AREA_TOLERANCE):
         return False, float("inf")
     diff = abs(polygon_acres - raster_acres) / raster_acres
     return diff <= tolerance, diff
+
+
+# --- contours and isobands --------------------------------------------------------------------------------------------------------
+
+# Two detail levels, as two sets of the same tables:
+#
+# | scope | area | read at | contours | isobands |
+# |---|---|---|---|---|
+# | `lease` | each preset lease and 10 km around it (the terrain zone) | 10 m | every 10 m | every 50 m, 800 to 2000 m |
+# | `basin` | the whole DEM, in 40 km cells | 40 m (contours), 80 m (isobands) | every 50 m | every 200 m, 600 to 2800 m |
+#
+# The read size is an overview of the DEM COG (`gbx_rst_fromfile` reads the coarsest overview that is still as fine as asked), so a
+# basin cell is 1,000 pixels square (contours) or 500 (isobands): far under the 64 MiB a Serverless task decodes.
+LEASE_RES_M = 10.0
+BASIN_CONTOUR_RES_M = 40.0
+BASIN_ISOBAND_RES_M = 80.0
+BASIN_CELL_M = 40_000.0  # the cells are laid on the DEM's own grid, from its top-left corner, so each is a whole number of pixels of every overview
+LEASE_CONTOUR_INTERVAL_M = 10.0
+BASIN_CONTOUR_INTERVAL_M = 50.0
+INDEX_EVERY = 5  # every 5th contour is a major (index) contour: 50 m of the 10 m set, 250 m of the 50 m set
+LEASE_BREAKS = tuple(float(v) for v in range(800, 2001, 50))
+BASIN_BREAKS = tuple(float(v) for v in range(600, 2801, 200))
+CONTOURS_TILESET = "contours"
+VERTEX_SAMPLE = 300  # contour lines sampled by the check of each set
+
+# A window of the DEM to trace: the area it belongs to, the scope (`lease` or `basin`), the DEM file, the window polygon (WKT) with its CRS,
+# and the pixel size to read it at.
+Cell = namedtuple("Cell", "area scope path geom crs res")
+
+# The MVT layers of the `contours` tileset. `bands`: (first zoom, last zoom, st_simplify tolerance in degrees). A tolerance is half
+# a pixel of the band's lowest zoom or less: 0.002 degrees is 190 m (a z9 pixel is 260 m), 0.0006 is 55 m (z11: 65 m), 0.0001 is 9 m (z14: 8 m).
+MvtLayer = namedtuple("MvtLayer", "name table scope interval bands kind")
+MVT_LAYERS = (
+    MvtLayer("contour_50m", "contours", "basin", BASIN_CONTOUR_INTERVAL_M, ((8, 9, 0.002), (10, 11, 0.0006), (12, 14, 0.0001)), "line"),
+    MvtLayer("contour_10m", "contours", "lease", LEASE_CONTOUR_INTERVAL_M, ((12, 13, 0.0001), (14, 14, 0.00004)), "line"),
+    MvtLayer("isoband_200m", "isobands", "basin", 200.0, ((8, 9, 0.002), (10, 11, 0.0006), (12, 14, 0.0001)), "polygon"),
+    MvtLayer("isoband_50m", "isobands", "lease", 50.0, ((12, 13, 0.0001), (14, 14, 0.00004)), "polygon"),
+)
+
+
+def dem_grid(path):
+    """`(left, top, width, height, res)` of the DEM file: its top-left corner in its CRS, its size in pixels and its pixel size."""
+    import rasterio
+
+    with rasterio.open(path) as d:
+        return d.bounds.left, d.bounds.top, d.width, d.height, abs(d.transform.a)
+
+
+def basin_cells(path, cell_m=BASIN_CELL_M, overlap_m=0.0):
+    """`[(col, row, wkt)]`: the cells of `cell_m` metres that tile the DEM from its top-left corner, each grown by `overlap_m` on every side.
+
+    The polygons are in the DEM's CRS. A cell starts and ends on a pixel edge of the DEM and of every overview of it (the cell size is a
+    multiple of 80 m), so neighbours meet exactly; the overlap, one pixel of the overview that is read, lets a contour line cross the join.
+    """
+    from shapely.geometry import box
+
+    left, top, w, h, res = dem_grid(path)
+    right, bottom = left + w * res, top - h * res
+    out = []
+    nx, ny = int(math.ceil((right - left) / cell_m)), int(math.ceil((top - bottom) / cell_m))
+    for j in range(ny):
+        for i in range(nx):
+            x0, y1 = left + i * cell_m, top - j * cell_m
+            out.append((i, j, box(max(left, x0 - overlap_m), max(bottom, y1 - cell_m - overlap_m), min(right, x0 + cell_m + overlap_m), min(top, y1 + overlap_m)).wkt))
+    return out
+
+
+def contour_cells(path, zones):
+    """The windows the contours are traced in: one for each lease zone at 10 m, and the basin's cells at 40 m (one pixel of overlap).
+
+    `zones` is `{area: polygon in EPSG:4326}`.
+    """
+    cells = [Cell(area, "lease", path, poly.wkt, "EPSG:4326", LEASE_RES_M) for area, poly in zones.items()]
+    cells += [Cell(f"basin_{i}_{j}", "basin", path, wkt, DEM_CRS, BASIN_CONTOUR_RES_M) for i, j, wkt in basin_cells(path, overlap_m=BASIN_CONTOUR_RES_M)]
+    return cells
+
+
+def isoband_cells(path, zones):
+    """The windows the isobands are traced in: one for each lease zone at 10 m, and the basin's cells at 80 m (no overlap: polygons tile)."""
+    cells = [Cell(area, "lease", path, poly.wkt, "EPSG:4326", LEASE_RES_M) for area, poly in zones.items()]
+    cells += [Cell(f"basin_{i}_{j}", "basin", path, wkt, DEM_CRS, BASIN_ISOBAND_RES_M) for i, j, wkt in basin_cells(path)]
+    return cells
+
+
+def _cells_frame(spark, cells, make):
+    """Union of `make(df, crs, res)` over the cells grouped by window CRS and read size; each cell is a row, spread by a column."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    out = None
+    for crs, res in sorted({(c.crs, c.res) for c in cells}):
+        rows = [(f"{c.area}", c.scope, c.path, c.geom) for c in cells if (c.crs, c.res) == (crs, res)]
+        df = spark.createDataFrame(rows, "area string, scope string, path string, geom string").repartition(len(rows), "area")
+        df = df.withColumn("tile", rx.rst_fromfile(F.col("path"), None, F.col("geom"), crs, res))
+        part = make(df)
+        out = part if out is None else out.unionByName(part)
+    return out
+
+
+def contour_rows(spark, cells):
+    """`(area, scope, interval_m, elev_m, geom_wkb)`: the contour lines of every cell, by `gbx_rst_contour` (WKB in the DEM's CRS)."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    def make(df):
+        interval = F.when(F.col("scope") == "lease", F.lit(LEASE_CONTOUR_INTERVAL_M)).otherwise(F.lit(BASIN_CONTOUR_INTERVAL_M))
+        lines = rx.rst_contour(F.col("tile"), F.array().cast("array<double>"), interval, F.lit(0.0))
+        return df.select("area", "scope", interval.alias("interval_m"), F.explode(lines).alias("l")).select(
+            "area", "scope", "interval_m", F.col("l.value").alias("elev_m"), F.col("l.geom_wkb").alias("geom_wkb")
+        )
+
+    return _cells_frame(spark, cells, make)
+
+
+def isoband_rows(spark, cells):
+    """`(area, scope, band, lower_m, upper_m, geom_wkb)`: the polygons of each elevation band of every cell, by `gbx_rst_isoband`."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    def make(df):
+        out = None
+        for name, breaks in (("lease", LEASE_BREAKS), ("basin", BASIN_BREAKS)):
+            sub = df.where(F.col("scope") == name)
+            bands = rx.rst_isoband(F.col("tile"), F.array(*[F.lit(b) for b in breaks]))
+            part = sub.select("area", "scope", F.explode(bands).alias("b")).select("area", "scope", F.col("b.band").alias("band"), F.col("b.lower").alias("lower_m"), F.col("b.upper").alias("upper_m"), F.col("b.geom_wkb").alias("geom_wkb"))
+            out = part if out is None else out.unionByName(part)
+        return out
+
+    return _cells_frame(spark, cells, make)
+
+
+def is_major(elev, interval, every=INDEX_EVERY):
+    """Whether a contour of height `elev` is an index contour: every `every`-th line of the set."""
+    return abs(elev / (interval * every) - round(elev / (interval * every))) < 1e-9
+
+
+def levels_check(levels, interval, dem_min, dem_max, slack=1):
+    """`(ok, why)`: the contour heights of a set are a run of multiples of `interval` that fills the DEM's range.
+
+    Every height is a multiple of the interval, none is missing between the lowest and the highest, and the run starts and ends within
+    `slack` intervals of the first multiple above `dem_min` and the last below `dem_max` (the window the DEM range was read over can
+    differ from the one that was traced by a pixel at its edge).
+    """
+    lv = sorted({float(v) for v in levels})
+    if not lv:
+        return False, "no contour levels"
+    off = [v for v in lv if abs(v / interval - round(v / interval)) > 1e-9]
+    if off:
+        return False, f"{len(off)} levels are not multiples of {interval:g}, for example {off[0]:g}"
+    steps = {round(b - a, 6) for a, b in zip(lv, lv[1:])}
+    if steps - {float(interval)}:
+        return False, f"a level is missing: steps {sorted(steps)}"
+    first, last = math.ceil(dem_min / interval) * interval, math.floor(dem_max / interval) * interval
+    if abs(lv[0] - first) > slack * interval or abs(lv[-1] - last) > slack * interval:
+        return False, f"levels run {lv[0]:g} to {lv[-1]:g}, the DEM gives {first:g} to {last:g}"
+    return True, f"{len(lv)} levels, {lv[0]:g} to {lv[-1]:g} every {interval:g}, the DEM gives {first:g} to {last:g}"
+
+
+def dem_min_max(path, geom_wkt, crs, res):
+    """The DEM's lowest and highest height over a window (a WKT polygon and its CRS; None for the whole file), read at `res` m: rasterio,
+    nothing from GeoBrix."""
+    import numpy as np
+    import pyproj
+    import rasterio
+    from rasterio.windows import from_bounds
+    from shapely import wkt as shp_wkt
+    from shapely.ops import transform as shp_transform
+
+    with rasterio.open(path) as d:
+        if geom_wkt is None:
+            win = rasterio.windows.Window(0, 0, d.width, d.height)
+        else:
+            g = shp_wkt.loads(geom_wkt)
+            if crs != str(d.crs) and crs != f"EPSG:{d.crs.to_epsg()}":
+                g = shp_transform(pyproj.Transformer.from_crs(crs, d.crs, always_xy=True).transform, g)
+            win = from_bounds(*g.bounds, d.transform).round_offsets().round_lengths().intersection(rasterio.windows.Window(0, 0, d.width, d.height))
+        factor = max(1, int(round(res / abs(d.transform.a))))
+        a = d.read(1, window=win, out_shape=(max(1, int(win.height / factor)), max(1, int(win.width / factor))), resampling=rasterio.enums.Resampling.nearest)
+        a = a[a != d.nodata] if d.nodata is not None else a
+        return float(a.min()), float(a.max())
+
+
+def sample_vertices(wkbs, per_line=2, seed=11):
+    """`[(lon, lat)]`: up to `per_line` vertices from each line of `wkbs` (WKB, EPSG:4326), chosen by a seeded draw. Pure shapely."""
+    import random
+
+    import shapely
+
+    rng = random.Random(seed)
+    out = []
+    for b in wkbs:
+        coords = list(shapely.from_wkb(bytes(b)).coords)
+        for k in rng.sample(range(len(coords)), min(per_line, len(coords))):
+            out.append((coords[k][0], coords[k][1]))
+    return out
+
+
+def vertex_check(elevations, heights, interval, min_share=0.999):
+    """`(ok, report)`: the DEM height at each sampled vertex against the level of its line; each must be within half an `interval`.
+
+    At least `min_share` of the vertices (those with a DEM value) must be. The report has the count, the share, the median and the
+    largest difference. Pure, so a test can hand it vertices that must fail.
+    """
+    import numpy as np
+
+    e, h = np.asarray(elevations, dtype="float64"), np.asarray(heights, dtype="float64")
+    keep = ~(np.isnan(e) | np.isnan(h))
+    diff = np.abs(h[keep] - e[keep])
+    if diff.size == 0:
+        return False, {"n": 0, "share": 0.0, "median": float("nan"), "max": float("nan")}
+    share = float((diff <= interval / 2.0).mean())
+    return share >= min_share, {"n": int(diff.size), "share": share, "median": float(np.median(diff)), "max": float(diff.max())}
+
+
+def band_check(lowers, uppers, heights, slack=0.0, min_share=0.999):
+    """`(ok, report)`: the DEM height at a point inside each isoband polygon lies in `[lower - slack, upper + slack)` of its band."""
+    import numpy as np
+
+    lo, up, h = np.asarray(lowers, dtype="float64"), np.asarray(uppers, dtype="float64"), np.asarray(heights, dtype="float64")
+    keep = ~np.isnan(h)
+    inside = (h[keep] >= lo[keep] - slack) & (h[keep] < up[keep] + slack)
+    n = int(keep.sum())
+    share = float(inside.mean()) if n else 0.0
+    return n > 0 and share >= min_share, {"n": n, "share": share}
+
+
+def mvt_features(frame, layer, wkb_col="geom_wkb"):
+    """`(geom_wkb, attrs)` of the rows of a table for one MVT layer: the tile properties as a struct (`elev`, `interval`, `major` for a
+    contour; `lower`, `upper`, `band` for an isoband)."""
+    if layer.kind == "line":
+        major = F.when(F.abs(F.col("elev_m") / (layer.interval * INDEX_EVERY) - F.round(F.col("elev_m") / (layer.interval * INDEX_EVERY))) < 1e-9, 1).otherwise(0)
+        attrs = F.struct(F.col("elev_m").cast("int").alias("elev"), F.lit(int(layer.interval)).alias("interval"), major.alias("major"))
+    else:
+        attrs = F.struct(F.col("lower_m").cast("int").alias("lower"), F.col("upper_m").cast("int").alias("upper"), F.col("band").cast("int").alias("band"))
+    return frame.select(F.col(wkb_col), attrs.alias("attrs"))
+
+
+def vector_layers_metadata():
+    """The `vector_layers` list of the TileJSON and PMTiles metadata of the `contours` tileset."""
+    out = []
+    for layer in MVT_LAYERS:
+        fields = {"elev": "Number", "interval": "Number", "major": "Number"} if layer.kind == "line" else {"lower": "Number", "upper": "Number", "band": "Number"}
+        out.append({"id": layer.name, "fields": fields, "minzoom": layer.bands[0][0], "maxzoom": layer.bands[-1][1]})
+    return out
+
+
+def band_area_acres(path, zone_wkt, breaks, crs="EPSG:4326"):
+    """The area in acres of the DEM pixels over a window whose height is in `[breaks[0], breaks[-1])`: what the isoband patches must cover."""
+    import numpy as np
+    import pyproj
+    import rasterio
+    from rasterio.windows import Window, from_bounds
+    from shapely import wkt as shp_wkt
+    from shapely.ops import transform as shp_transform
+
+    with rasterio.open(path) as d:
+        g = shp_transform(pyproj.Transformer.from_crs(crs, d.crs, always_xy=True).transform, shp_wkt.loads(zone_wkt))
+        win = from_bounds(*g.bounds, d.transform).round_offsets().round_lengths().intersection(Window(0, 0, d.width, d.height))
+        a = d.read(1, window=win)
+        valid = (a >= breaks[0]) & (a < breaks[-1])
+        if d.nodata is not None:
+            valid &= a != d.nodata
+        return float(valid.sum() * abs(d.transform.a * d.transform.e) / 4046.8564224)
 

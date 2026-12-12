@@ -48,7 +48,7 @@ from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 from tiles import _terrain as X  # noqa: E402
 
-STEPS = ("terrain", "terrain_check", "viewshed")
+STEPS = ("terrain", "terrain_check", "viewshed", "contours")
 AOI_WKTS = {"hero": HERO_AOI_WKT, "escarpment": ESCARPMENT_AOI_WKT}
 REGISTER = [
     "gbx_rst_fromfile", "gbx_rst_terrainpyramid", "gbx_rst_terraindecode", "gbx_rst_sample", "gbx_rst_stats_partial", "gbx_rst_viewshed",
@@ -69,6 +69,10 @@ def say(msg):
 
 def comment(spark, table, text):
     spark.sql(f"COMMENT ON TABLE {table} IS '{text.replace(chr(39), chr(39) * 2)}'")
+
+
+def column_comment(spark, table, col, text):
+    spark.sql(f"ALTER TABLE {table} ALTER COLUMN {col} COMMENT '{text.replace(chr(39), chr(39) * 2)}'")
 
 
 def dirs(c):
@@ -345,7 +349,7 @@ def write_viewshed_area(spark, c, vs_path, pad):
     out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
     comment(spark, table, f"The ground from which a {X.OBSERVER_HEIGHT_M:g} m structure on the pad can be seen, within {X.RADIUS_KM:g} km, one row for each connected region: GeoBrix gbx_rst_polygonize of gbx_rst_viewshed, repaired and moved to EPSG:4326 with st_makevalid and st_transform. A plain table; Lakehouse//RT reads it.")
     for col, text in (("pad_id", "The pad (viewshed_summary.pad_id)"), ("part_id", "Rank of the region by area, largest first"), ("area_acres", "Area of the region in acres, measured in UTM zone 13N"), ("geom", "The region as a GEOMETRY(4326) polygon")):
-        spark.sql(f"ALTER TABLE {table} ALTER COLUMN {col} COMMENT '{text}'")
+        column_comment(spark, table, col, text)
     return table
 
 
@@ -373,7 +377,7 @@ def write_viewshed_summary(spark, c, dem, pad, acres, visible_px, pixel_m2):
         "created_at": "When the row was written",
     }
     for col, text in cols.items():
-        spark.sql(f"ALTER TABLE {table} ALTER COLUMN {col} COMMENT '{text}'")
+        column_comment(spark, table, col, text)
     return table
 
 
@@ -430,6 +434,223 @@ def check_viewshed(spark, c, dem, vs_path, polygons, summary, visible_px, pixel_
         raise RuntimeError(f"check failed: viewshed_summary says {s.visible_acres} acres, the raster {raster_acres}.")
 
 
+# --- E. contours and isobands ------------------------------------------------------------------------------------------------
+
+CONTOURS_CALL = "gbx_rst_contour(gbx_rst_fromfile('dem_10m.cog', NULL, <window>, <crs>, <res>), array(), <interval>, 0.0)"
+ISOBANDS_CALL = "gbx_rst_isoband(gbx_rst_fromfile('dem_10m.cog', NULL, <window>, <crs>, <res>), array(<breaks>))"
+CONTOURS_TILES_CALL = "gbx_st_asmvt_pyramid(st_asbinary(st_simplify(geom, <tolerance by zoom>)), struct(...), <zmin>, <zmax>, <layer>, 4096) -> gbx_tiles_write(tile_compression='gzip')"
+REGISTER_VECTOR = ["gbx_rst_contour", "gbx_rst_isoband"]
+
+
+def geometry_columns(frame, geom_col="geom_wkb"):
+    """`frame` with the UTM WKB turned into a GEOMETRY(4326) column `geom` (made valid first) and the UTM length or area, by the product `st_*` functions."""
+    from _geo import PRODUCT
+
+    g = PRODUCT.makevalid(PRODUCT.from_wkb(F.col(geom_col), F.lit(26913)))
+    return frame.withColumn("g_utm", g).drop(geom_col)
+
+
+def write_contours(spark, c, cells):
+    """`contours`: one row for each contour line, GEOMETRY(4326), with its height, the interval of its set and whether it is a major line."""
+    table = fq(c, "contours")
+    t0 = time.time()
+    rows = X.contour_rows(spark, cells)
+    df = geometry_columns(rows)
+    major = F.when(F.abs(F.col("elev_m") / (F.col("interval_m") * X.INDEX_EVERY) - F.round(F.col("elev_m") / (F.col("interval_m") * X.INDEX_EVERY))) < 1e-9, True).otherwise(False)
+    out = df.select(
+        F.monotonically_increasing_id().alias("contour_id"), "area", "scope", F.col("interval_m").cast("int").alias("interval_m"), F.col("elev_m").cast("int").alias("elev_m"),
+        major.alias("major"), F.call_function("st_length", F.col("g_utm")).alias("length_m"), F.call_function("st_transform", F.col("g_utm"), F.lit(4326)).alias("geom"),
+    )
+    out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+    comment(spark, table, "Elevation contour lines of the 3DEP 10 m DEM, from GeoBrix gbx_rst_contour: the set lease has a line every 10 m over each preset lease and 10 km around it, the set basin a line every 50 m over the whole DEM (traced in 40 km cells from the 40 m overview, so a line is cut at a cell edge and a cell overlaps its neighbours by one pixel). GEOMETRY(4326) lines; a plain table, Lakehouse//RT reads it.")
+    cols = {
+        "contour_id": "Row id", "area": "hero or escarpment for the lease set; basin_<column>_<row> for the 40 km cell of the basin set", "scope": "lease or basin",
+        "interval_m": "Spacing of the lines of the set in metres", "elev_m": "Height of the line in metres", "major": "True for every 5th line of the set (an index contour)",
+        "length_m": "Length of the line in metres, in UTM zone 13N", "geom": "The line as a GEOMETRY(4326)",
+    }
+    for col, text in cols.items():
+        column_comment(spark, table, col, text)
+    n = spark.table(table).count()
+    say(f"CONTOURS {table}: {n} lines ({time.time() - t0:.0f}s)")
+    return table
+
+
+def write_isobands(spark, c, cells):
+    """`isobands`: one row for each contiguous patch of an elevation band, GEOMETRY(4326)."""
+    table = fq(c, "isobands")
+    t0 = time.time()
+    df = geometry_columns(X.isoband_rows(spark, cells))
+    out = df.select(
+        F.monotonically_increasing_id().alias("band_id"), "area", "scope", F.col("band").cast("int").alias("band"), F.col("lower_m").cast("int").alias("lower_m"), F.col("upper_m").cast("int").alias("upper_m"),
+        (F.call_function("st_area", F.col("g_utm")) / R_ACRE_M2).alias("area_acres"), F.call_function("st_transform", F.col("g_utm"), F.lit(4326)).alias("geom"),
+    )
+    out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+    comment(spark, table, "Elevation bands of the 3DEP 10 m DEM, from GeoBrix gbx_rst_isoband, one polygon for each contiguous patch of a band, for a hypsometric tint: the set lease has 50 m bands (800 to 2000 m) over each preset lease and 10 km around it, the set basin 200 m bands (600 to 2800 m) over the whole DEM (in 40 km cells from the 80 m overview, so a patch is cut at a cell edge). GEOMETRY(4326) polygons; a plain table, Lakehouse//RT reads it.")
+    cols = {
+        "band_id": "Row id", "area": "hero or escarpment for the lease set; basin_<column>_<row> for the 40 km cell of the basin set", "scope": "lease or basin",
+        "band": "Index of the band among the breaks of its scope, from 0", "lower_m": "Lowest height of the band in metres (included)", "upper_m": "Height the band stops below, in metres (excluded)",
+        "area_acres": "Area of the patch in acres, in UTM zone 13N", "geom": "The patch as a GEOMETRY(4326) polygon",
+    }
+    for col, text in cols.items():
+        column_comment(spark, table, col, text)
+    n = spark.table(table).count()
+    say(f"ISOBANDS {table}: {n} patches ({time.time() - t0:.0f}s)")
+    return table
+
+
+def mvt_frame(spark, c, layer):
+    """`(z, x, y, mvt_bytes)` of one layer: its rows simplified for each zoom band, then the MVT pyramid of the band."""
+    from databricks.labs.gbx.vectorx import functions as vx
+
+    width = F.col("interval_m") if layer.kind == "line" else (F.col("upper_m") - F.col("lower_m"))
+    src = spark.table(fq(c, layer.table)).where((F.col("scope") == layer.scope) & (width == int(layer.interval)))
+    out = None
+    for zmin, zmax, tol in layer.bands:
+        simple = F.call_function("st_simplify", F.col("geom"), F.lit(tol))
+        g = F.call_function("st_makevalid", simple) if layer.kind == "polygon" else simple
+        need = 4 if layer.kind == "polygon" else 2
+        frame = src.select("*", F.call_function("st_asbinary", g).alias("geom_wkb"), F.call_function("st_npoints", g).alias("npts")).where(F.col("npts") >= need)
+        frame = X.mvt_features(frame, layer).repartition(32, F.xxhash64("geom_wkb"))
+        part = vx.st_asmvt_pyramid(frame, "geom_wkb", "attrs", zmin, zmax, layer.name, 4096).select("z", "x", "y", "mvt_bytes")
+        out = part if out is None else out.unionByName(part)
+    return out
+
+
+def build_contours(spark, c):
+    from tiles._vector import TILE_COMPRESSION, TILE_TABLE, gzip_tiles, write_tileset
+    from databricks.labs.gbx.pmtiles import pmtiles_info
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
+
+    d = dirs(c)
+    dem = f"{d['cogs']}/dem_10m.cog"
+    zones = dict(zip(AOI_WKTS, X.lease_zone(list(AOI_WKTS.values()))))
+    cells_c, cells_i = X.contour_cells(dem, zones), X.isoband_cells(dem, zones)
+    say(f"CONTOURS windows: {len(cells_c)} for the lines ({sum(1 for k in cells_c if k.scope == 'lease')} lease, {sum(1 for k in cells_c if k.scope == 'basin')} basin cells), {len(cells_i)} for the bands")
+    contours = write_contours(spark, c, cells_c)
+    isobands = write_isobands(spark, c, cells_i)
+    check_contours(spark, c, dem, zones, contours, isobands)
+    table = fq(c, TILE_TABLE)
+    meta = {"name": X.CONTOURS_TILESET, "description": "Contour lines and elevation bands of the 3DEP 10 m DEM: lines every 50 m over the basin and every 10 m over each lease and 10 km around it; 200 m bands over the basin and 50 m bands over the leases", "attribution": X.ATTRIBUTION, "vector_layers": X.vector_layers_metadata()}
+    t0 = time.time()
+    frames = []
+    for layer in X.MVT_LAYERS:
+        t1 = time.time()
+        frames.append(mvt_frame(spark, c, layer))
+        say(f"MVT layer {layer.name}: planned ({time.time() - t1:.1f}s)")
+    out = frames[0]
+    for f in frames[1:]:
+        out = out.unionByName(f)
+    scratch = fq(c, "contours_tiles_scratch")
+    spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    out.write.mode("overwrite").saveAsTable(scratch)
+    say(f"MVT pyramid rows: {spark.table(scratch).count()} ({time.time() - t0:.0f}s)")
+    write_tileset(spark, gzip_tiles(spark.table(scratch).select("z", "x", "y", "mvt_bytes")), table, X.CONTOURS_TILESET, metadata=meta, tile_compression=TILE_COMPRESSION)
+    spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    rows = spark.table(table).where(F.col("tileset") == X.CONTOURS_TILESET).groupBy("z").agg(F.count("*").alias("tiles"), F.sum(F.length("tile")).alias("bytes"), F.max(F.length("tile")).alias("largest")).orderBy("z").collect()
+    for r in rows:
+        say(f"ZOOM contours z{r.z}: {r.tiles} tiles, {r.bytes} bytes, largest {r.largest}")
+    say(f"TILESET contours: {sum(r.tiles for r in rows)} tiles in {table} ({time.time() - t0:.0f}s)")
+    path = f"{d['tiles']}/{X.CONTOURS_TILESET}.pmtiles"
+    gbx_tiles_to_pmtiles(spark, table, path, tileset=X.CONTOURS_TILESET, metadata=meta)
+    info = pmtiles_info(path)
+    say(f"PMTILES {path}: {os.path.getsize(path)} bytes; header { {k: info[k] for k in ('tile_type', 'tile_compression', 'min_zoom', 'max_zoom', 'bounds', 'tile_count')} } layers {[m['id'] for m in info['metadata'].get('vector_layers', [])]}")
+    check_contour_tiles(spark, table, info, sum(r.tiles for r in rows))
+    return table
+
+
+def line_sample(spark, table, set_name, n=X.VERTEX_SAMPLE):
+    """`[(elev, wkb)]` of `n` lines of a set of `contours`, chosen by a hash of the id (the same every run)."""
+    rows = spark.table(table).where(F.col("scope") == set_name).orderBy(F.xxhash64("contour_id")).limit(n).select("elev_m", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).collect()
+    return [(float(r.elev_m), bytes(r.wkb)) for r in rows]
+
+
+def check_contours(spark, c, dem, zones, contours, isobands):
+    """Fail the task unless the contours and bands agree with the DEM, read independently with rasterio.
+
+    1. Levels: for each set and area the heights are multiples of the interval with none missing, filling the DEM's range over the
+       window (within one level at each end, for the pixel at a window's edge).
+    2. Vertices: a sample of vertices of the lines; the DEM at each must be within half an interval of the line's height (the
+       10 m set against the DEM, the 50 m set against the overview it was traced from). The same vertices against a height shifted by
+       a whole interval must FAIL, so the comparison can fail.
+    3. Isobands: a point inside each sampled patch has a DEM height inside the patch's band; and, for each lease, the area of the
+       patches is the area of the DEM pixels that fall in the breaks, within 1%.
+    """
+    import shapely
+
+    for area, zone in zones.items():
+        for set_name, interval, res in (("lease", X.LEASE_CONTOUR_INTERVAL_M, X.LEASE_RES_M),):
+            lv = [r.elev_m for r in spark.table(contours).where((F.col("scope") == set_name) & (F.col("area") == area)).select("elev_m").distinct().collect()]
+            lo, hi = X.dem_min_max(dem, zone.wkt, "EPSG:4326", res)
+            ok, why = X.levels_check(lv, interval, lo, hi)
+            say(f"CHECK contours {area} {interval:g} m: {why}")
+            if not ok:
+                raise RuntimeError(f"check failed: contour levels of {area}: {why}. Fix: read write_contours.")
+    lv = [r.elev_m for r in spark.table(contours).where(F.col("scope") == "basin").select("elev_m").distinct().collect()]
+    lo, hi = X.dem_min_max(dem, None, None, X.BASIN_CONTOUR_RES_M)
+    ok, why = X.levels_check(lv, X.BASIN_CONTOUR_INTERVAL_M, lo, hi)
+    say(f"CHECK contours basin {X.BASIN_CONTOUR_INTERVAL_M:g} m: {why}")
+    if not ok:
+        raise RuntimeError(f"check failed: contour levels of the basin: {why}. Fix: read write_contours.")
+    for set_name, interval, level in (("lease", X.LEASE_CONTOUR_INTERVAL_M, None), ("basin", X.BASIN_CONTOUR_INTERVAL_M, 1)):
+        sample = line_sample(spark, contours, set_name)
+        elev, pts = [], []
+        for e, wkb in sample:
+            vs = X.sample_vertices([wkb], per_line=2)
+            elev += [e] * len(vs)
+            pts += vs
+        heights = X.dem_bilinear(dem, pts, crs="EPSG:4326", overview_level=level)
+        ok, rep = X.vertex_check(elev, heights, interval)
+        say(f"CHECK contours {set_name} vertices: {rep['n']} vertices of {len(sample)} lines, {rep['share']:.2%} within {interval / 2:g} m of their level, median {rep['median']:.3f} m, max {rep['max']:.2f} m")
+        if not ok:
+            raise RuntimeError(f"check failed: only {rep['share']:.2%} of {rep['n']} {set_name} contour vertices are within {interval / 2:g} m of their level (max {rep['max']:.1f} m). Fix: read the contour step.")
+        bad_ok, bad = X.vertex_check([e + interval for e in elev], heights, interval)
+        say(f"CHECK contours {set_name} control: levels shifted by one interval, {bad['share']:.2%} within tolerance (must fail)")
+        if bad_ok:
+            raise RuntimeError("check failed: the vertex comparison passed for levels shifted by a whole interval, so it cannot fail.")
+    # isobands: a point inside each sampled patch lies in its band
+    for set_name, level in (("lease", None), ("basin", 2)):
+        rows = spark.table(isobands).where(F.col("scope") == set_name).orderBy(F.xxhash64("band_id")).limit(X.VERTEX_SAMPLE).select("lower_m", "upper_m", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).collect()
+        pts = [(shapely.from_wkb(bytes(r.wkb)).representative_point().x, shapely.from_wkb(bytes(r.wkb)).representative_point().y) for r in rows]
+        heights = X.dem_nearest(dem, pts, crs="EPSG:4326", overview_level=level)
+        ok, rep = X.band_check([r.lower_m for r in rows], [r.upper_m for r in rows], heights)
+        say(f"CHECK isobands {set_name}: {rep['n']} patches, {rep['share']:.2%} have their DEM height inside their band")
+        if not ok:
+            raise RuntimeError(f"check failed: only {rep['share']:.2%} of {rep['n']} {set_name} isoband patches hold DEM heights inside their band. Fix: read write_isobands.")
+        shifted = X.band_check([r.lower_m + 400 for r in rows], [r.upper_m + 400 for r in rows], heights)
+        if shifted[0]:
+            raise RuntimeError("check failed: the band comparison passed for shifted bands, so it cannot fail.")
+    for area, zone in zones.items():
+        want = X.band_area_acres(dem, zone.wkt, X.LEASE_BREAKS)
+        got = float(spark.table(isobands).where((F.col("scope") == "lease") & (F.col("area") == area)).agg(F.sum("area_acres")).collect()[0][0])
+        say(f"CHECK isobands {area}: patches cover {got:.1f} acres, DEM pixels in the breaks {want:.1f} acres, difference {abs(got - want) / want:.3%}")
+        if abs(got - want) > 0.01 * want:
+            raise RuntimeError(f"check failed: the {area} isoband patches cover {got:.1f} acres, the DEM pixels in the breaks {want:.1f} (limit 1%). Fix: read write_isobands.")
+
+
+def check_contour_tiles(spark, table, info, n_tiles):
+    """The archive is MVT with gzip and holds the tiles of the table; a tile of each layer decodes, with the properties the layer names."""
+    import gzip
+
+    import mapbox_vector_tile
+
+    if info["tile_type"] != "mvt" or info["tile_compression"] != "gzip" or info["tile_count"] != n_tiles:
+        raise RuntimeError(f"check failed: the contours archive is {info['tile_type']} {info['tile_compression']} with {info['tile_count']} tiles, expected mvt gzip with {n_tiles}.")
+    want = {m["id"] for m in X.vector_layers_metadata()}
+    seen = {}
+    rows = spark.table(table).where(F.col("tileset") == X.CONTOURS_TILESET).orderBy(F.xxhash64("tile_id")).select("z", "x", "y", "tile").limit(400).collect()
+    for r in rows:
+        dec = mapbox_vector_tile.decode(gzip.decompress(bytes(r.tile)))
+        for name, layer in dec.items():
+            seen.setdefault(name, 0)
+            seen[name] += len(layer["features"])
+            for f in layer["features"][:3]:
+                if name.startswith("contour") and (f["properties"]["elev"] % f["properties"]["interval"] != 0):
+                    raise RuntimeError(f"check failed: a {name} feature has elev {f['properties']['elev']}, not a multiple of {f['properties']['interval']}.")
+    say(f"CHECK contour tiles: decoded {len(rows)} tiles, features by layer {seen}")
+    if set(seen) != want:
+        raise RuntimeError(f"check failed: the sampled tiles hold layers {sorted(seen)}, expected {sorted(want)}.")
+
+
 # --- main ----------------------------------------------------------------------------------------------------------------------
 
 
@@ -462,6 +683,8 @@ def main(argv=None):
         check_terrain(spark, c)
     if "viewshed" in steps:
         build_viewshed(spark, c)
+    if "contours" in steps:
+        build_contours(spark, c)
     say(f"DONE in {time.time() - t_all:.0f}s")
 
 

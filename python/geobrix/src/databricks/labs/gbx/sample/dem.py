@@ -406,41 +406,55 @@ class DemDownloader:
 
     @staticmethod
     def _mark_superseded(ledger, tiles, out_dir, remove, square_of_name):
-        """A tile in the manifest that the same grid square's fetched tile replaces is ``superseded``: a folder of
-        both would give a mosaic two tiles for one square."""
+        """A tile in this run's (or part's) own manifest file that a fetched tile of the same grid square replaces is
+        ``superseded``: a folder of both would give a mosaic two tiles for one square. A square is the UTM zone, x and
+        y, so a tile of another zone with the same x and y is never touched. A name of the older naming has no zone:
+        it matches only when exactly one zone has a fresh tile at its x and y. Only files this run or part wrote are
+        looked at; those of other parts and of runs that wrote no entry of ours stay."""
+        fresh = {square_of_name(t.name): t.name for t in tiles}
+        zones_at: dict = {}
+        for sq in fresh:
+            if len(sq) == 3 and sq[0] is not None:
+                zones_at.setdefault(sq[1:], set()).add(sq[0])
 
-        def sq_key(name):  # a tile of the older naming has no zone: match on x and y
+        def replacement(name):
             sq = square_of_name(name)
-            return sq[1:] if len(sq) == 3 else sq
+            if len(sq) != 3:
+                return None
+            zone, x, y = sq
+            if zone is None:
+                zs = zones_at.get((x, y), set())
+                if len(zs) == 1:
+                    return fresh.get((next(iter(zs)), x, y))
+                return fresh.get((None, x, y))
+            return fresh.get(sq) or fresh.get((None, x, y))
 
-        fresh = {sq_key(t.name): t.name for t in tiles}
         changed = False
-        for key, e in list(ledger.entries.items()):
-            sq = sq_key(os.path.basename(key))
+        for key, e in ledger.owned().items():
+            new = replacement(os.path.basename(key))
             if (
-                sq in fresh
-                and fresh[sq] != os.path.basename(key)
-                and e.get("status") in ("ok", "superseded")
+                new is None
+                or new == os.path.basename(key)
+                or e.get("status") not in ("ok", "superseded")
             ):
-                dest = os.path.join(out_dir, key)
-                if e["status"] == "superseded" and not (
-                    remove and os.path.exists(dest)
-                ):
-                    continue  # already marked, and nothing to remove
-                ledger.record(
-                    dest,
-                    "superseded",
-                    e.get("size", 0),
-                    e.get("sha256"),
-                    e.get("source"),
-                )
-                if remove:
-                    _remove_tile(dest, out_dir)
-                print(
-                    f"... 3DEP 1 m: {key} is superseded by {fresh[sq]}"
-                    + (" (removed)" if remove else "")
-                )
-                changed = True
+                continue
+            dest = os.path.join(out_dir, key)
+            if e["status"] == "superseded" and not (remove and os.path.exists(dest)):
+                continue  # already marked, and nothing to remove
+            ledger.record(
+                dest,
+                "superseded",
+                e.get("size", 0),
+                e.get("sha256"),
+                e.get("source"),
+            )
+            if remove:
+                _remove_tile(dest, out_dir)
+            print(
+                f"... 3DEP 1 m: {key} is superseded by {new}"
+                + (" (removed)" if remove else "")
+            )
+            changed = True
         if changed:
             ledger.flush()
 

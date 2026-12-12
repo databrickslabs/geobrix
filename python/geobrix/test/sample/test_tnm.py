@@ -580,10 +580,20 @@ def test_a_tile_a_newer_project_replaces_is_marked_superseded_and_can_be_removed
     new = tnm._tile_of(item("TX_New_2020", 63, 353, "2021-01-01", size))
     d = DemDownloader()
     d.download_1m(
-        (0, 0, 1, 1), out, spark=spark, _tnm=FakeTnm([old]), _fetch=FakeFiles(src)
+        (0, 0, 1, 1),
+        out,
+        spark=spark,
+        _tnm=FakeTnm([old]),
+        _fetch=FakeFiles(src),
+        part=(0, 1),
     )
     d.download_1m(
-        (0, 0, 1, 1), out, spark=spark, _tnm=FakeTnm([new]), _fetch=FakeFiles(src)
+        (0, 0, 1, 1),
+        out,
+        spark=spark,
+        _tnm=FakeTnm([new]),
+        _fetch=FakeFiles(src),
+        part=(0, 1),
     )
     ent = V.load_entries(out)
     assert ent[old.name]["status"] == "superseded" and ent[new.name]["status"] == "ok"
@@ -595,6 +605,7 @@ def test_a_tile_a_newer_project_replaces_is_marked_superseded_and_can_be_removed
         _tnm=FakeTnm([new]),
         _fetch=FakeFiles(src),
         remove_superseded=True,
+        part=(0, 1),
     )
     assert not os.path.exists(os.path.join(out, old.name))
 
@@ -684,3 +695,210 @@ def test_superseded_removal_cannot_reach_outside_the_folder(spark, tmp_path):
         out / "USGS_1M_13_x63y353_TX_Link_2012.tif"
     )  # the link itself stays too
     assert os.path.exists(out / new.name)
+
+
+# --- fix round 2 ---------------------------------------------------------
+
+
+def _zoned(project, zone, x, y, published="2020-01-01", size=1):
+    it = item(project, x, y, published, size, utm=zone)
+    return tnm._tile_of(it)
+
+
+def test_two_utm_zones_with_the_same_x_and_y_are_both_kept_and_not_fetched_again(
+    spark, tmp_path
+):
+    src = write_tif(str(tmp_path / "s.tif"))
+    out = str(tmp_path / "dem")
+    size = int(os.path.getsize(src) * 1.2)
+    z13 = _zoned("TX_A_2019", 13, 40, 360, size=size)
+    z14 = _zoned("TX_B_2020", 14, 40, 360, "2021-01-01", size=size)
+    assert z13.square != z14.square
+    d = DemDownloader()
+    first = FakeFiles(src)
+    d.download_1m(
+        (0, 0, 1, 1),
+        out,
+        spark=spark,
+        _tnm=FakeTnm([z13, z14]),
+        _fetch=first,
+        part=(0, 1),
+        remove_superseded=True,
+    )
+    assert (
+        len(first.calls) == 2
+        and os.path.exists(os.path.join(out, z13.name))
+        and os.path.exists(os.path.join(out, z14.name))
+    )
+    again = FakeFiles(src)
+    d.download_1m(
+        (0, 0, 1, 1),
+        out,
+        spark=spark,
+        _tnm=FakeTnm([z13, z14]),
+        _fetch=again,
+        part=(0, 1),
+        remove_superseded=True,
+    )
+    assert again.calls == []  # both still current, neither marked superseded
+    ent = V.load_entries(out)
+    assert {ent[z13.name]["status"], ent[z14.name]["status"]} == {"ok"}
+    # a fresh tile in zone 14 does not replace the zone 13 file that the manifest holds
+    only14 = _zoned("TX_C_2022", 14, 40, 360, "2023-01-01", size=size)
+    d.download_1m(
+        (0, 0, 1, 1),
+        out,
+        spark=spark,
+        _tnm=FakeTnm([only14]),
+        _fetch=FakeFiles(src),
+        part=(0, 1),
+        remove_superseded=True,
+    )
+    assert (
+        os.path.exists(os.path.join(out, z13.name))
+        and V.load_entries(out)[z13.name]["status"] == "ok"
+    )
+    assert V.load_entries(out)[z14.name]["status"] == "superseded"
+
+
+def test_a_legacy_name_joins_a_zone_only_when_one_zone_has_that_x_and_y():
+    old = tnm._tile_of(
+        {
+            "downloadURL": f"{BASE}/TX_B/TIFF/USGS_one_meter_x40y360_TX_B.tif",
+            "sizeInBytes": 1,
+            "publicationDate": "2013-01-01",
+        }
+    )
+    a, b = _zoned("P", 13, 40, 360, "2019-01-01"), _zoned(
+        "P", 14, 40, 360, "2019-01-01"
+    )
+    got = [t.name for t in tnm.newest_per_square([old, a, b])]
+    assert (
+        old.name in got and a.name in got and b.name in got
+    )  # two zones: the legacy tile joins neither
+    assert old.name not in [
+        t.name for t in tnm.newest_per_square([old, a])
+    ]  # one zone: it does, and loses
+
+
+def test_the_second_pass_does_not_cut_a_cell_below_the_minimum():
+    requests_seen = []
+
+    def down(url, params, timeout):
+        requests_seen.append(params["bbox"])
+        raise TimeoutError("504")
+
+    c = tnm.TnmClient(
+        get_json=down,
+        sleep=lambda s: None,
+        attempts=1,
+        workers=1,
+        cell_deg=0.2,
+        min_cell_deg=0.1,
+    )
+    res = c.tiles((0, 0, 0.2, 0.2), allow_incomplete=True)
+    assert (
+        len(requests_seen) == 1 + 4 + 4
+    )  # the cell, its four quarters, then each quarter once more: no cut of those
+    assert (
+        all(abs((f[2] - f[0]) - 0.1) < 1e-9 for f in res.failed_cells)
+        and len(res.failed_cells) == 4
+    )
+
+
+def test_a_size_that_is_not_a_number_is_no_size():
+    bad = item("P", 1, 1)
+    bad["sizeInBytes"] = "n/a"
+    assert tnm._tile_of(bad).size is None
+
+
+def test_the_bucket_listing_is_capped_and_refuses_no_states():
+    for states in ((), None, ""):
+        with pytest.raises(ValueError, match="needs states"):
+            tnm.S3Index(states)
+    with pytest.raises(ValueError, match="s3_fallback_states is empty"):
+        tnm.TnmClient(s3_fallback_states=())
+    ns = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
+
+    def endless(
+        url, params, timeout
+    ):  # a listing that is always truncated, with the same token
+        return f"<ListBucketResult {ns}><IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken></ListBucketResult>"
+
+    idx = tnm.S3Index("all", get_text=endless, max_pages=5, sleep=lambda s: None)
+    with pytest.raises(OSError, match="passed its cap"):
+        idx.projects()
+    now = [0.0]
+    slow = tnm.S3Index(
+        "all",
+        get_text=endless,
+        deadline_s=10,
+        clock=lambda: now.__setitem__(0, now[0] + 6) or now[0],
+        sleep=lambda s: None,
+    )
+    with pytest.raises(OSError, match="passed its cap"):
+        slow.projects()
+
+
+def test_the_tnm_call_goes_through_the_host_checks_and_is_size_capped(monkeypatch):
+    from databricks.labs.gbx.core import _http
+
+    seen = {}
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, n):
+            yield b"x" * (1024 * 1024)
+            yield b"y" * (1024 * 1024)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    def follow(session, url, hosts, timeout, headers=None):
+        seen["url"], seen["hosts"] = url, hosts
+        return Resp(), None
+
+    monkeypatch.setattr(_http, "_follow", follow)
+    with pytest.raises(OSError, match="over 1000000 bytes"):
+        tnm._guarded_get(
+            tnm.TNM_PRODUCTS_URL,
+            {"a": 1},
+            5,
+            tnm.TNM_ALLOWED_HOSTS,
+            max_bytes=1_000_000,
+        )
+    assert seen["hosts"] == tnm.TNM_ALLOWED_HOSTS and seen["url"].startswith(
+        tnm.TNM_PRODUCTS_URL + "?a=1"
+    )
+
+
+def test_remove_tile_refuses_a_path_outside_the_folder_a_link_and_a_foreign_name(
+    tmp_path,
+):
+    from databricks.labs.gbx.sample import dem
+
+    out = tmp_path / "dem"
+    out.mkdir()
+    outside = tmp_path / "USGS_1M_13_x1y2_P.tif"
+    outside.write_bytes(b"keep")
+    link = out / "USGS_1M_13_x3y4_P.tif"
+    os.symlink(outside, link)
+    other = out / "notes.txt"
+    other.write_text("keep")
+    assert dem._remove_tile(str(outside), str(out)) is False
+    assert dem._remove_tile(str(out / ".." / outside.name), str(out)) is False
+    assert dem._remove_tile(str(link), str(out)) is False
+    assert dem._remove_tile(str(other), str(out)) is False
+    assert (
+        outside.read_bytes() == b"keep"
+        and other.read_text() == "keep"
+        and os.path.islink(link)
+    )
+    inside = out / "USGS_1M_13_x5y6_P.tif"
+    inside.write_bytes(b"x")
+    assert dem._remove_tile(str(inside), str(out)) is True and not inside.exists()

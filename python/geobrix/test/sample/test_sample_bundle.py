@@ -53,6 +53,7 @@ def test_sample_package_all():
         "NclimgridDownloader",
         "OvertureClient",
         "StageIvDownloader",
+        "TnmIncomplete",
         "TropomiDownloader",
         "VolumeWriteError",
         "WellsDownloader",

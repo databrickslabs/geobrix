@@ -19,7 +19,7 @@ import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from databricks.labs.gbx import progress
 from databricks.labs.gbx.sample._volume_io import is_transient
@@ -73,12 +73,42 @@ class TnmIncomplete(RuntimeError):
     """Some cells of the AOI never got an answer from the Access API."""
 
 
-def _default_get_json(url: str, params: dict, timeout: float) -> dict:
-    import requests
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024  # a TNM page or an S3 listing page is far smaller
 
-    resp = requests.get(url, params=params, timeout=timeout)
-    resp.raise_for_status()
-    return resp.json()
+
+def _guarded_get(
+    url: str, params: dict, timeout: float, hosts, max_bytes: int = MAX_RESPONSE_BYTES
+) -> bytes:
+    """GET ``url`` with ``params`` through the host checks of ``core._http``: a redirect that leaves ``hosts`` is
+    refused, no ``~/.netrc`` is read, and a body over ``max_bytes`` is cut off with an error.
+    """
+    from urllib.parse import urlencode
+
+    from databricks.labs.gbx.core import _http
+
+    session = _http._session()
+    try:
+        resp, _target = _http._follow(
+            session, f"{url}?{urlencode(params)}", hosts, timeout
+        )
+        with resp:
+            resp.raise_for_status()
+            body = bytearray()
+            for chunk in resp.iter_content(1024 * 1024):
+                body += chunk
+                if len(body) > max_bytes:
+                    raise OSError(
+                        f"{url}: the answer is over {max_bytes} bytes; the stream was cut off."
+                    )
+            return bytes(body)
+    finally:
+        session.close()
+
+
+def _default_get_json(url: str, params: dict, timeout: float) -> dict:
+    import json
+
+    return json.loads(_guarded_get(url, params, timeout, TNM_ALLOWED_HOSTS))
 
 
 def _cells(bbox: BBox, step: float) -> List[BBox]:
@@ -119,11 +149,14 @@ def _tile_of(item: dict) -> Optional[Tile]:
         if all(k in bb for k in ("minX", "minY", "maxX", "maxY"))
         else None
     )
-    size = item.get("sizeInBytes")
+    try:
+        size = int(item.get("sizeInBytes"))
+    except (TypeError, ValueError):
+        size = None  # no usable size: the file server's own is checked at the download
     return Tile(
         name=name,
         href=url,
-        size=int(size) if size is not None else None,
+        size=size,
         project=m.group(4) if m else "",
         utm_zone=int(m.group(1)) if m and m.group(1) else None,
         x=int(m.group(2)) if m else None,
@@ -144,12 +177,20 @@ def square_of_name(name: str) -> tuple:
 def newest_per_square(tiles: Sequence[Tile]) -> List[Tile]:
     """One tile per grid square: the newest by publication date, then by project name. A tile of the older naming,
     with no UTM zone, joins the square of a current tile with the same x and y."""
-    zone_of = {(t.x, t.y): t.utm_zone for t in tiles if t.utm_zone is not None}
+    zones_of: Dict[tuple, set] = {}
+    for t in tiles:
+        if t.utm_zone is not None:
+            zones_of.setdefault((t.x, t.y), set()).add(t.utm_zone)
     best: Dict[tuple, Tile] = {}
     for t in tiles:
         key = t.square
-        if t.x is not None and t.utm_zone is None and (t.x, t.y) in zone_of:
-            key = (zone_of[(t.x, t.y)], t.x, t.y)
+        zones = zones_of.get((t.x, t.y), ())
+        if t.x is not None and t.utm_zone is None and len(zones) == 1:
+            key = (
+                next(iter(zones)),
+                t.x,
+                t.y,
+            )  # a legacy name joins the one zone that has this x and y
         cur = best.get(key)
         if cur is None or (t.published, t.project) > (cur.published, cur.project):
             best[key] = t
@@ -183,30 +224,43 @@ def _meets(a: BBox, b: BBox) -> bool:
 
 
 def _default_get_text(url: str, params: dict, timeout: float) -> str:
-    import requests
-
-    resp = requests.get(url, params=params, timeout=timeout)
-    resp.raise_for_status()
-    return resp.text
+    return _guarded_get(url, params, timeout, ("prd-tnm.s3.amazonaws.com",)).decode(
+        "utf-8", "replace"
+    )
 
 
 class S3Index:
     """The 1 m tiles of chosen states, from the public bucket's own listing: no key and no API. ``states`` are project
-    prefixes such as ``("TX", "NM")`` (a project is named ``<state>_<name>_<year>``); None lists every project, which
-    is one request each. A listing gives each file's real size and its modified date (not its publication date).
+    prefixes such as ``("TX", "NM")`` (a project is named ``<state>_<name>_<year>``), or ``"all"`` for every project,
+    which is one listing request each; an empty or missing ``states`` raises instead of listing the whole bucket. A
+    listing gives each file's real size and its modified date (not its publication date). A listing is capped at
+    ``max_pages`` pages of 1,000 keys and the whole at ``deadline_s`` seconds.
     """
 
     def __init__(
         self,
-        states: Optional[Sequence[str]] = None,
+        states: Union[str, Sequence[str]],
         workers: int = 8,
         attempts: int = 4,
         backoff: float = 2.0,
         timeout: float = 60.0,
+        max_pages: int = 200,
+        deadline_s: float = 900.0,
         get_text: Optional[Callable[[str, dict, float], str]] = None,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ):
-        self.states = tuple(s.upper() + "_" for s in states) if states else None
+        if states == "all":
+            self.states = None
+        elif not states or isinstance(states, str):
+            raise ValueError(
+                f"S3Index needs states, for example ('TX', 'NM'), or 'all'; got {states!r}. "
+                "Fix: name the states to list, or pass 'all' to list every project."
+            )
+        else:
+            self.states = tuple(s.upper() + "_" for s in states)
+        self.max_pages, self.deadline_s, self._clock = max_pages, deadline_s, clock
+        self._stop = clock() + deadline_s
         self.workers, self.attempts, self.backoff, self.timeout = (
             workers,
             attempts,
@@ -222,7 +276,14 @@ class S3Index:
         keys: List[Tuple[str, int, str]] = []
         prefixes: List[str] = []
         token = None
+        pages = 0
         while True:
+            pages += 1
+            if pages > self.max_pages or self._clock() > self._stop:
+                raise OSError(
+                    f"the bucket listing of {prefix} passed its cap ({self.max_pages} pages, {self.deadline_s:.0f} s). "
+                    "Fix: name fewer states, or raise max_pages or deadline_s."
+                )
             params = {"list-type": "2", "prefix": prefix}
             if delimiter:
                 params["delimiter"] = delimiter
@@ -326,6 +387,10 @@ class TnmClient:
         self.workers = workers
         self.cell_deadline_s = cell_deadline_s
         self.deadline_s = deadline_s
+        if s3_fallback_states is not None and not s3_fallback_states:
+            raise ValueError(
+                "s3_fallback_states is empty. Fix: name the states, for example ('TX', 'NM'), pass 'all', or None for no fallback."
+            )
         self.s3_fallback_states = s3_fallback_states
         self._get = get_json or _default_get_json
         self._sleep = sleep
@@ -362,7 +427,7 @@ class TnmClient:
         self,
         cell: BBox,
         tiles: List[Tile],
-        failed: List[BBox],
+        failed: List[Tuple[BBox, float]],
         step: float,
         until: float,
     ) -> None:
@@ -386,20 +451,23 @@ class TnmClient:
                 for q in _quarters(cell):
                     self._cell(q, tiles, failed, half, until)
             else:
-                failed.append(cell)
+                failed.append(
+                    (cell, step)
+                )  # the size it failed at: a second pass starts from there
             return
         tiles.extend(t for t in map(_tile_of, items) if t is not None)
 
-    def _pass(self, cells: Sequence[BBox], step: float, stop: float, label: str):
-        """Run ``cells`` on the pool; return ``(tiles, failed_cells)``. A cell not started by ``stop`` fails unasked."""
+    def _pass(self, cells: Sequence[Tuple[BBox, float]], stop: float, label: str):
+        """Run ``(cell, step)`` pairs on the pool; return ``(tiles, failed)``, the failed as ``(cell, step)``. A cell not
+        started by ``stop`` fails unasked."""
         tiles: List[Tile] = []
-        failed: List[BBox] = []
+        failed: List[Tuple[BBox, float]] = []
         n = len(cells)
 
         def one(arg):
-            i, cell = arg
+            i, (cell, step) = arg
             if self._clock() >= stop:
-                failed.append(cell)
+                failed.append((cell, step))
                 return
             with progress.step(f"3DEP 1 m {label}: cell {i} of {n}", beat=None) as st:
                 t0, f0 = len(tiles), len(failed)
@@ -420,24 +488,24 @@ class TnmClient:
         lists the cells in ``failed_cells`` and its tiles are a lower bound."""
         box = tuple(float(v) for v in bbox)
         stop = self._clock() + self.deadline_s
-        cells = _cells(box, self.cell_deg)  # type: ignore[arg-type]
-        found, failed = self._pass(cells, self.cell_deg, stop, "listing")
+        cells = [(c, self.cell_deg) for c in _cells(box, self.cell_deg)]  # type: ignore[arg-type]
+        found, failed = self._pass(cells, stop, "listing")
         if failed:
             print(
                 f"... 3DEP 1 m: {len(failed)} of {len(cells)} cell(s) got no answer; asking them again",
                 flush=True,
             )
-            more, failed = self._pass(failed, self.cell_deg, stop, "second pass")
+            more, failed = self._pass(failed, stop, "second pass")
             found += more
         if failed and self.s3_fallback_states is not None:
             print(
-                f"... 3DEP 1 m: reading {len(failed)} cell(s) from the bucket listing ({', '.join(self.s3_fallback_states) or 'all states'})",
+                f"... 3DEP 1 m: reading {len(failed)} cell(s) from the bucket listing ({self.s3_fallback_states if isinstance(self.s3_fallback_states, str) else ', '.join(self.s3_fallback_states)})",
                 flush=True,
             )
             s3 = self._s3 or S3Index(self.s3_fallback_states, sleep=self._sleep)
-            found += s3.tiles(failed)
+            found += s3.tiles([c for c, _ in failed])
             failed = []
-        res = TnmResult(newest_per_square(found), sorted(set(failed)))
+        res = TnmResult(newest_per_square(found), sorted({c for c, _ in failed}))
         if res.failed_cells and not allow_incomplete:
             cells_txt = ", ".join(
                 "(" + ", ".join(f"{v:.3f}" for v in c) + ")"

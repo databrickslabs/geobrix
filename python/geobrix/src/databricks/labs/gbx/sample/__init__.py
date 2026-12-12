@@ -41,6 +41,7 @@ from databricks.labs.gbx.sample.nclimgrid import (
 )
 from databricks.labs.gbx.sample.overture import OvertureClient, download_overture_aoi
 from databricks.labs.gbx.sample.stage4 import StageIvDownloader, download_stage4
+from databricks.labs.gbx.sample.tnm import TnmIncomplete
 from databricks.labs.gbx.sample.tropomi import TropomiDownloader, download_tropomi_aoi
 from databricks.labs.gbx.sample.wells import WellsDownloader, download_wells_aoi
 from databricks.labs.gbx.sample.worldpop import (
@@ -63,6 +64,7 @@ __all__ = [
     "NclimgridDownloader",
     "OvertureClient",
     "StageIvDownloader",
+    "TnmIncomplete",
     "TropomiDownloader",
     "VolumeWriteError",
     "WellsDownloader",

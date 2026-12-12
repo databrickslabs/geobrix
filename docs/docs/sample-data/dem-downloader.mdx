@@ -108,15 +108,17 @@ meta = downloader.download_1m(bbox, VOLUME, workers=4)
 | `allow_incomplete` | `bool` | `False` (default) raises `TnmIncomplete` when part of the AOI got no answer. `True` keeps the tiles found, a lower bound. |
 | `items` | `DataFrame \| list \| None` | The rows `discover_1m` returned. Nothing is listed again. |
 | `part` | `(k, n) \| None` | Take part `k` of `n`, counting from 0. Each part keeps its own manifest file. |
-| `s3_fallback_states` | `tuple \| None` | For example `("TX", "NM")`. Cells the API never answers are read from the public bucket listing. |
-| `remove_superseded` | `bool` | `True` deletes a tile that a newer project now covers. It is always marked `superseded` in the manifest. |
+| `s3_fallback_states` | `tuple \| "all" \| None` | For example `("TX", "NM")`, or `"all"` for every project. Cells the API never answers are read from the public bucket listing, which is capped at 200 pages and 15 minutes. An empty tuple raises. |
+| `remove_superseded` | `bool` | `True` deletes a tile that a newer project now covers. It is always marked `superseded` in the manifest. See below for what it looks at. |
 | `manifest` | `bool \| str` | `True` (default) writes one file in the `_gbx_manifest/` folder of `out_dir`. A path moves it. `False` turns it off. |
 | `force` | `bool` | `True` fetches every file again. |
 
 - The National Map API is slow and often answers a large box with a 504. The AOI is cut into 0.4 degree cells, and four cells run at once. A cell that times out is tried again with a backoff, then cut in four, down to 0.1 degrees. Each cell has a 10 minute deadline and the listing an hour. A cell that failed is asked again at the end. A progress line names each cell.
 - A cell that never answers is named in the error. `s3_fallback_states` reads those cells from the public `prd-tnm` bucket listing instead: no key, the real file sizes, and the same files. It lists the projects of the states you name, so name them.
+- To split one AOI across tasks, list once and pass the result to every part: `tiles = downloader.discover_1m(aoi)` on the driver, then `download_1m(None, out_dir, items=tiles, part=(k, n))` in task `k`. Each part listing on its own can see another list, and a tile would land in two parts or in none.
 - One tile is kept for each grid square: the newest project. A tile of the older `USGS_one_meter` naming joins the square of the current one.
 - Files are copied as published from `prd-tnm.s3.amazonaws.com`, a tile is about 250 MB. Each is checked as a raster and against the size the file server states, then written whole to the Volume. The `size_bytes` column is what the API states, which can be about 20% over the file.
+- A grid square is its UTM zone, x and y, so tiles of two zones with the same x and y are two squares and both stay. A tile is marked `superseded` only when it is in this part's own manifest file and a fresh tile of the same square has another name. Use a fixed `part`, such as `(0, 1)`, so a re-run reads the file it wrote. Tiles written by other parts, or by runs with no `part`, are never marked or removed. A file is deleted only when its name is a 1 m tile name, it is not a link, and it is inside `out_dir`.
 - A re-run fetches only the files that are missing or fail the check. See [Robust Volume writes](./overview.mdx#robust-volume-writes).
 
 ---

@@ -705,3 +705,14 @@ def test_the_join_check_sees_the_uncut_trace_and_passes_the_cut_one(tt, spark, t
     assert cut and X.stretch_overlap_m(cut) < 1.0 and all(X.inside_box(g.bounds, boxes[a]) for a, _, g in cut)
     assert X.stretch_overlap_m(uncut) > 100.0  # the overlap strips of the uncut trace are drawn by both cells: the check can fail
     assert not all(X.inside_box(g.bounds, boxes[a]) for a, _, g in uncut)
+
+
+def test_a_cell_that_crosses_a_level_but_has_no_line_is_found_and_a_flat_cell_is_not(tt):
+    X, _ = tt
+    cells = [X.Cell("a", "basin", "d", "g", "EPSG:26913", 40.0), X.Cell("b", "basin", "d", "g", "EPSG:26913", 40.0), X.Cell("c", "basin", "d", "g", "EPSG:26913", 40.0), X.Cell("lease", "lease", "d", "g", "EPSG:4326", 10.0)]
+    ranges = {"a": (801.0, 903.0), "b": (810.0, 840.0), "c": (803.0, 1203.0)}
+    assert X.levels_between(801.0, 903.0, 50.0) == [850.0, 900.0] and X.levels_between(810.0, 840.0, 50.0) == []
+    assert X.levels_between(800.0, 900.0, 50.0) == [850.0]  # a level the range only reaches is not crossed
+    assert X.empty_cells(cells, {"c": 40}, ranges) == [("a", 801.0, 903.0)]  # a has levels and no line; b is flat; c has lines
+    assert X.empty_cells(cells, {"a": 3, "c": 40}, ranges) == []
+    assert X.empty_cells(cells, {"c": 40}, {**ranges, "a": None}) == []  # a window with no height has no line, and is right to

@@ -632,6 +632,25 @@ def is_major(elev, interval, every=INDEX_EVERY):
     return abs(elev / (interval * every) - round(elev / (interval * every))) < 1e-9
 
 
+def levels_between(lo, hi, interval):
+    """The multiples of `interval` strictly between `lo` and `hi`: the levels a contour of a window with that range can have."""
+    first = math.floor(lo / interval) + 1
+    last = math.ceil(hi / interval) - 1
+    return [k * interval for k in range(first, last + 1)]
+
+
+def empty_cells(cells, counts, ranges):
+    """`[(area, lo, hi)]`: the cells that gave no contour line though the DEM there crosses a level.
+
+    `counts` is `{area: lines}`, `ranges` `{area: (lo, hi) or None}` (None: no height in the window). A cell whose heights span less than one interval has no line, and is
+    right to; one that crosses a level and has none lost its lines (a call that gives NULL for a window it could not trace)."""
+    return [
+        (c.area, *ranges[c.area])
+        for c in cells
+        if c.scope == "basin" and not counts.get(c.area) and ranges.get(c.area) and levels_between(*ranges[c.area], BASIN_CONTOUR_INTERVAL_M)
+    ]
+
+
 def levels_check(levels, interval, dem_min, dem_max, slack=1):
     """`(ok, why)`: the contour heights of a set are a run of multiples of `interval` that fills the DEM's range.
 
@@ -675,7 +694,7 @@ def dem_min_max(path, geom_wkt, crs, res):
         factor = max(1, int(round(res / abs(d.transform.a))))
         a = d.read(1, window=win, out_shape=(max(1, int(win.height / factor)), max(1, int(win.width / factor))), resampling=rasterio.enums.Resampling.nearest)
         a = a[a != d.nodata] if d.nodata is not None else a
-        return float(a.min()), float(a.max())
+        return (float(a.min()), float(a.max())) if a.size else None  # None: the window holds no height
 
 
 def sample_vertices(wkbs, per_line=2, seed=11, part="interior"):

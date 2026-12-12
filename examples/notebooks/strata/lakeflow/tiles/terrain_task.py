@@ -647,6 +647,7 @@ def check_contours(spark, c, dem, zones, contours, isobands, cells=()):
                 if bad_ok:
                     raise RuntimeError("check failed: the vertex comparison passed for levels shifted by a whole interval, so it cannot fail.")
     check_cells(spark, contours, cells)
+    check_cells_filled(spark, dem, contours, cells)
     # isobands: a point inside each sampled patch lies in its band
     for set_name, level in (("lease", None), ("basin", 2)):
         rows = spark.table(isobands).where(F.col("scope") == set_name).orderBy(F.xxhash64("band_id")).limit(X.VERTEX_SAMPLE).select("lower_m", "upper_m", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).collect()
@@ -665,6 +666,19 @@ def check_contours(spark, c, dem, zones, contours, isobands, cells=()):
         say(f"CHECK isobands {area}: patches cover {got:.1f} acres, DEM pixels in the breaks {want:.1f} acres, difference {abs(got - want) / want:.3%}")
         if abs(got - want) > 0.01 * want:
             raise RuntimeError(f"check failed: the {area} isoband patches cover {got:.1f} acres, the DEM pixels in the breaks {want:.1f} (limit 1%). Fix: read write_isobands.")
+
+
+def check_cells_filled(spark, dem, contours, cells):
+    """Fail when a basin cell has no line though its DEM crosses a level of 50 m: a window the contour call could not trace gives NULL,
+    and its lines would be missing without a word. A cell that is flat to within one interval has none, and is right to."""
+    counts = {r.area: r["count"] for r in spark.table(contours).where(F.col("scope") == "basin").groupBy("area").count().collect()}
+    ranges = {c.area: X.dem_min_max(dem, c.geom, c.crs, c.res) for c in cells if c.scope == "basin"}
+    empty = X.empty_cells(cells, counts, ranges)
+    blank = sum(1 for r in ranges.values() if r is None)
+    flat = sum(1 for c in cells if c.scope == "basin" and not counts.get(c.area)) - len(empty) - blank
+    say(f"CHECK contours cells filled: {len(ranges)} basin cells, {len(counts)} with lines, {blank} with no height, {flat} flat to within {X.BASIN_CONTOUR_INTERVAL_M:g} m, {len(empty)} empty though the DEM crosses a level")
+    if empty:
+        raise RuntimeError(f"check failed: {len(empty)} basin cells have no contour line though their DEM crosses a level, for example {empty[0][0]} ({empty[0][1]:.0f} to {empty[0][2]:.0f} m). Fix: read the job log for a window the contour call could not trace.")
 
 
 def check_cells(spark, contours, cells, max_lines=20000):

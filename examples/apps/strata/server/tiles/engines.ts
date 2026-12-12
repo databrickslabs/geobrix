@@ -69,6 +69,15 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
+ * The inline result format of each engine. Lakehouse//RT answers Arrow inline (`result.attachment`); a SQL warehouse
+ * refuses Arrow with the INLINE disposition ("The format field must be JSON_ARRAY when the disposition field is INLINE"),
+ * so it answers JSON_ARRAY, whose cells are text and are typed again from the manifest.
+ */
+export function inlineFormat(mode: "sync" | "poll"): "ARROW_STREAM" | "JSON_ARRAY" {
+  return mode === "sync" ? "ARROW_STREAM" : "JSON_ARRAY";
+}
+
+/**
  * Looks a tile up by key in `strata.tiles` (a view over the three tile tables, with a `tile_type` column) with the Statement Execution API on a SQL warehouse (DBSQL) or a Lakehouse//RT warehouse.
  * The query is one parameterised SELECT. The result is Arrow: on RT it is an inline base64 `result.attachment`
  * and `data_array` is empty, so the attachment is decoded. A JSON_ARRAY reply (base64 text cells) and an
@@ -104,7 +113,8 @@ export class StatementEngine implements TileEngine {
       wait_timeout: this.sync ? (this.cfg.waitTimeout ?? "5s") : "0s",
       on_wait_timeout: this.sync ? "CANCEL" : "CONTINUE",
       disposition: "INLINE",
-      format: "ARROW_STREAM",
+      // RT answers Arrow inline; a SQL warehouse answers INLINE only as JSON_ARRAY (the tile is a base64 cell).
+      format: inlineFormat(this.sync ? "sync" : "poll"),
     };
   }
 

@@ -348,13 +348,14 @@ describe("the statement engine", () => {
     expect([...tile!.tile]).toEqual([5, 6, 7]);
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://example.invalid/api/2.0/sql/statements/");
-    expect(JSON.parse(init.body as string)).toMatchObject({ format: "ARROW_STREAM", wait_timeout: "0s" });
+    expect(JSON.parse(init.body as string)).toMatchObject({ wait_timeout: "0s" });
     expect((init.headers as Headers).get("Authorization")).toBe("Bearer t");
   });
 
   test("poll mode (a SQL warehouse) starts the statement with no wait and cancels what is left to the server never", () => {
     const req = new StatementEngine({ ...cfg(fetch), mode: "poll" }).request("t", 1n);
-    expect(req).toMatchObject({ wait_timeout: "0s", on_wait_timeout: "CONTINUE" });
+    // a SQL warehouse refuses Arrow with the INLINE disposition: it answers JSON_ARRAY, the tile a base64 cell
+    expect(req).toMatchObject({ wait_timeout: "0s", on_wait_timeout: "CONTINUE", disposition: "INLINE", format: "JSON_ARRAY" });
   });
 
   test("sync mode (RT) is one call that waits, and the server cancels what is still running", async () => {

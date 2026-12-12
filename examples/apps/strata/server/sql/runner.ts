@@ -4,7 +4,7 @@
 // is still running after the wait; `poll` (a SQL warehouse) starts the statement, polls it, and cancels it by id
 // when the caller gives up. Values are bound, never spliced into the text.
 import { tableFromIPC } from "apache-arrow";
-import { fromBase64, sleep } from "../tiles/engines.js";
+import { fromBase64, inlineFormat, sleep } from "../tiles/engines.js";
 
 export type Row = Record<string, unknown>;
 
@@ -39,11 +39,22 @@ export interface StatementRunnerConfig {
 interface StatementResponse {
   statement_id?: string;
   status?: { state?: string; error?: { error_code?: string; message?: string } };
-  manifest?: { schema?: { columns?: { name: string }[] } };
+  manifest?: { schema?: { columns?: { name: string; type_name?: string }[] } };
   result?: { attachment?: string; data_array?: unknown[][]; external_links?: { external_link: string }[] };
 }
 
 const RUNNING = new Set(["PENDING", "RUNNING"]);
+
+const NUMERIC = new Set(["TINYINT", "BYTE", "SHORT", "SMALLINT", "INT", "INTEGER", "LONG", "BIGINT", "FLOAT", "DOUBLE", "DECIMAL"]);
+
+/** A JSON_ARRAY cell (always text, or null) as the value an Arrow reply of the same column would give. */
+export function jsonCell(v: unknown, typeName: string | undefined): unknown {
+  if (v === null || v === undefined) return null;
+  const t = (typeName ?? "").toUpperCase();
+  if (NUMERIC.has(t)) return Number(v);
+  if (t === "BOOLEAN") return v === true || v === "true";
+  return v;
+}
 
 /** One Arrow cell as a value JSON can carry. */
 function cell(v: unknown): unknown {
@@ -88,7 +99,7 @@ export class StatementRunner implements SqlRunner {
       wait_timeout: this.sync ? (this.cfg.waitTimeout ?? "5s") : "0s",
       on_wait_timeout: this.sync ? "CANCEL" : "CONTINUE",
       disposition: "INLINE",
-      format: "ARROW_STREAM",
+      format: inlineFormat(this.cfg.mode),
     };
   }
 
@@ -137,8 +148,9 @@ export class StatementRunner implements SqlRunner {
       return rowsFromArrow(new Uint8Array(await ext.arrayBuffer()));
     }
     if (r?.data_array) {
-      const columns = body.manifest?.schema?.columns?.map((c) => c.name) ?? [];
-      const rows = r.data_array.map((vals) => Object.fromEntries(columns.map((n, i) => [n, vals[i] ?? null])) as Row);
+      const cols = body.manifest?.schema?.columns ?? [];
+      const columns = cols.map((c) => c.name);
+      const rows = r.data_array.map((vals) => Object.fromEntries(cols.map((c, i) => [c.name, jsonCell(vals[i], c.type_name)])) as Row);
       return { rows, columns };
     }
     return { rows: [], columns: body.manifest?.schema?.columns?.map((c) => c.name) ?? [] };

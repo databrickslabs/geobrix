@@ -38,7 +38,8 @@ describe("StatementRunner", () => {
     });
     const out = await new StatementRunner({ ...base, mode: "poll", pollMs: [1], fetch: f.fn }).run("SELECT 1", []);
     expect(out.rows).toEqual([{ a: 1 }]);
-    expect(JSON.parse(String(f.calls[0].init.body))).toMatchObject({ wait_timeout: "0s", on_wait_timeout: "CONTINUE" });
+    // a SQL warehouse refuses Arrow with the INLINE disposition, so a polled statement asks for JSON_ARRAY
+    expect(JSON.parse(String(f.calls[0].init.body))).toMatchObject({ wait_timeout: "0s", on_wait_timeout: "CONTINUE", disposition: "INLINE", format: "JSON_ARRAY" });
     expect(polls).toBe(3);
   });
 
@@ -68,6 +69,23 @@ describe("StatementRunner", () => {
     const f = fakeFetch(() => json({ status: { state: "SUCCEEDED" }, manifest: { schema: { columns: [{ name: "n" }, { name: "s" }] } }, result: { data_array: [["1", "a"], ["2", null]] } }));
     const out = await new StatementRunner({ ...base, mode: "sync", fetch: f.fn }).run("x", []);
     expect(out.rows).toEqual([{ n: "1", s: "a" }, { n: "2", s: null }]);
+  });
+
+  test("JSON_ARRAY cells are typed from the manifest, as an Arrow reply would give them", async () => {
+    const columns = [
+      { name: "metric", type_name: "STRING" },
+      { name: "value", type_name: "DOUBLE" },
+      { name: "n", type_name: "BIGINT" },
+      { name: "d", type_name: "DECIMAL" },
+      { name: "ok", type_name: "BOOLEAN" },
+      { name: "payload", type_name: "VARIANT" },
+    ];
+    const f = fakeFetch(() => json({ status: { state: "SUCCEEDED" }, manifest: { schema: { columns } }, result: { data_array: [["wells_total", "318.0", "7", "1.50", "true", '{"value":1}'], ["x", null, null, null, "false", null]] } }));
+    const out = await new StatementRunner({ ...base, mode: "poll", fetch: f.fn }).run("x", []);
+    expect(out.rows).toEqual([
+      { metric: "wells_total", value: 318, n: 7, d: 1.5, ok: true, payload: '{"value":1}' },
+      { metric: "x", value: null, n: null, d: null, ok: false, payload: null },
+    ]);
   });
 
   test("no result is no rows", async () => {

@@ -1,4 +1,4 @@
-"""DemDownloader — AOI-driven USGS 3DEP elevation staging via Planetary Computer STAC.
+"""DemDownloader — AOI-driven USGS 3DEP elevation staging via Planetary Computer STAC, and 1 m tiles from TNM.
 
 Mirrors NaipDownloader's shape: a driver-side discovery step (metadata-only), then
 DISTRIBUTED asset I/O via StacClient.download(). The selection axis is resolution (gsd):
@@ -216,6 +216,101 @@ class DemDownloader:
             max_mpp=max_mpp,
             partitions=partitions,
         )
+
+    def discover_1m(
+        self,
+        bbox: Sequence[float],
+        allow_incomplete: bool = False,
+        spark=None,
+        _tnm=None,
+    ) -> "DataFrame":
+        """List the 3DEP 1 m tiles over ``bbox`` from the USGS National Map (TNM) Access API.
+
+        The AOI is cut into cells (0.4 degrees), a cell that times out is retried and then cut in four, and the newest
+        project is kept for each grid square. Returns one row per tile: ``item_id``, ``project``, ``utm_zone``, ``x``,
+        ``y``, ``publication_date``, ``size_bytes``, ``item_bbox`` (array<double>) and ``href``. A cell the API never
+        answers raises ``TnmIncomplete`` unless ``allow_incomplete`` is true, which keeps the tiles found, a lower
+        bound. ``_tnm`` is a test seam.
+        """
+        from pyspark.sql import SparkSession
+
+        spark = spark or SparkSession.getActiveSession()
+        tiles = self._tnm_tiles(bbox, allow_incomplete, _tnm)
+        rows = [
+            (
+                t.item_id,
+                t.project,
+                t.utm_zone,
+                t.x,
+                t.y,
+                t.published,
+                t.size,
+                list(t.bounds) if t.bounds else None,
+                t.href,
+            )
+            for t in tiles
+        ]
+        return spark.createDataFrame(
+            rows,
+            "item_id string, project string, utm_zone int, x int, y int, publication_date string, "
+            "size_bytes long, item_bbox array<double>, href string",
+        )
+
+    @staticmethod
+    def _tnm_tiles(bbox, allow_incomplete, tnm=None):
+        from databricks.labs.gbx.sample.tnm import TnmClient
+
+        res = (tnm or TnmClient()).tiles(bbox, allow_incomplete=allow_incomplete)
+        if res.failed_cells:
+            print(
+                f"... 3DEP 1 m: {len(res.failed_cells)} cell(s) got no answer; the {len(res.tiles)} tile(s) are a lower bound"
+            )
+        return res.tiles
+
+    def download_1m(
+        self,
+        bbox: Sequence[float],
+        out_dir: str,
+        workers: int = 4,
+        allow_incomplete: bool = False,
+        manifest=True,
+        force: bool = False,
+        spark=None,
+        _tnm=None,
+        _fetch=None,
+    ) -> "DataFrame":
+        """Copy the 3DEP 1 m tiles over ``bbox`` whole from the National Map to ``out_dir``.
+
+        Tiles are listed as in ``discover_1m`` and fetched as published (no window, no re-encode) from the public
+        ``prd-tnm`` bucket, ``workers`` at once. Each file goes to local disk, is checked as a raster and against the
+        size the API gave, then is written whole to the Volume (see the robust write path in ``fetch_files``). A
+        manifest ``_gbx_manifest.json`` in ``out_dir`` records path, size, sha256 and status, so a re-run fetches only
+        what is missing or fails its check. A write that does not land whole raises ``VolumeWriteError``; a tile that
+        could not be fetched raises ``FetchFailed``, after the rest are done.
+
+        Returns ``item_id``, ``asset_name``, ``out_file_path``, ``out_file_sz``, ``is_out_file_valid`` and
+        ``last_update``, as ``download`` does.
+        """
+        from databricks.labs.gbx.sample import _http_assets as H
+        from databricks.labs.gbx.sample.tnm import TNM_ALLOWED_HOSTS
+
+        tiles = self._tnm_tiles(bbox, allow_incomplete, _tnm)
+        assets = [(t.item_id, "data", t.href, t.name) for t in tiles]
+        sizes = {t.name: t.size for t in tiles if t.size is not None}
+        rows = H.fetch_rows(
+            assets,
+            out_dir,
+            H.raster_valid,
+            TNM_ALLOWED_HOSTS,
+            force=force,
+            fetch=_fetch,
+            label="3DEP 1 m",
+            workers=workers,
+            manifest=manifest,
+            sizes=sizes,
+            strict=True,
+        )
+        return H._spark(spark).createDataFrame(rows, H.RESULT_DDL)
 
     def read(self, out_dir: str, spark=None) -> "DataFrame":
         """Load downloaded DEM GeoTIFFs from out_dir into a raster tile DataFrame.

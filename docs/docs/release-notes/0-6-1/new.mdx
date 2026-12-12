@@ -150,6 +150,12 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **`databricks.labs.gbx.sample.fetch_files` fetches plain HTTPS files to a Volume.**
   - A valid file stays, and a re-run fetches only what is missing or broken.
   - `raster_valid`, `parquet_valid` and `netcdf_valid` check a file.
+- **[`NaipDownloader.download(..., whole=True)`](../../sample-data/naip-downloader.mdx#whole-cogs) copies the source COGs over an AOI as published.**
+  - Use it for a `file_gbx` table or `mint_vrt` mosaics at scale. `aoi=` takes a GeoJSON polygon, and `year` takes `"all"` or a list.
+  - Each file is signed again when it is fetched. `workers` sets how many are fetched at once.
+- **[`DemDownloader.download_1m`](../../sample-data/dem-downloader.mdx#one-metre) copies 3DEP 1 m tiles over an AOI from the National Map.**
+  - A cell that times out is retried, then cut in four. One tile is kept for each grid square, the newest project.
+  - `discover_1m` lists the tiles first.
 - **[`ArcGisFeatureDownloader`](../../sample-data/arcgis-downloader.mdx) pages any ArcGIS FeatureServer or MapServer layer into one GeoJSON file.**
   - It keeps the server's own fields. `out_sr=None` reads the layer's CRS from its metadata and keeps it, and the file names that CRS.
   - A failed run leaves no partial file, and the paged total is checked against the server's count.

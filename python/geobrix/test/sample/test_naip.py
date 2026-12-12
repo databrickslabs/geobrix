@@ -622,3 +622,218 @@ def test_naip_discover_real_pc(spark, tmp_path):
     row = df.first()
     assert row["year"] == 2020
     assert row["href"].startswith("https://")
+
+
+# ---------------------------------------------------------------------------
+# whole-COG mode (offline: the search is the mock's, the files are faked)
+# ---------------------------------------------------------------------------
+
+
+def _write_cog(path):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=64,
+        height=64,
+        count=1,
+        dtype="float32",
+        crs="EPSG:26914",
+        transform=from_origin(500000, 3600000, 0.6, 0.6),
+    ) as ds:
+        ds.write(np.arange(64 * 64, dtype="float32").reshape(64, 64), 1)
+    return path
+
+
+class _FakeBlob:
+    """Stands in for the download of a signed COG: copies a prepared file, can cut it short, and knows its size."""
+
+    def __init__(self, src, short_first=0):
+        import os
+        from types import SimpleNamespace
+
+        self.src, self.calls, self.short_first = src, [], short_first
+        self._size = os.path.getsize(src)
+        self.probe = lambda url, allowed_hosts=None: SimpleNamespace(size=self._size)
+
+    def __call__(self, url, outpath, allowed_hosts=None, **kw):
+        self.calls.append((url, kw))
+        data = open(self.src, "rb").read()
+        if len(self.calls) <= self.short_first:
+            data = data[:300]
+        with open(outpath, "wb") as fh:
+            fh.write(data)
+        return outpath
+
+
+_WHOLE_ITEMS = [
+    {
+        "id": f"tx_m_30103{q}_{y}",
+        "collection": "naip",
+        "bbox": [-103.9, 32.0, -103.8, 32.1],
+        "properties": {"datetime": f"{y}-06-01T00:00:00Z", "naip:year": str(y)},
+        "assets": {
+            "image": {
+                "href": f"https://naipeuwest.blob.core.windows.net/naip/v002/tx/{y}/q/m_30103{q}_ne_13_{y}.tif"
+            }
+        },
+    }
+    for y in (2012, 2024)
+    for q in (1, 2)
+]
+
+
+def _whole_downloader(spark, signer=None):
+    mock = _MockStacClient(_make_search_df(spark, _WHOLE_ITEMS))
+    return (
+        NaipDownloader(sign=signer or (lambda h: h + "?sig=x"), _stac_client=mock),
+        mock,
+    )
+
+
+def test_whole_mode_copies_the_published_files_into_year_folders(spark, tmp_path):
+    import json
+    import os
+
+    src = _write_cog(str(tmp_path / "src.tif"))
+    out = str(tmp_path / "naip")
+    nd, mock = _whole_downloader(spark)
+    blob = _FakeBlob(src)
+    df = nd.download(
+        (-104, 32, -103, 33),
+        out,
+        year="all",
+        whole=True,
+        workers=2,
+        batch_size=3,
+        spark=spark,
+        _fetch=blob,
+    )
+    rows = df.collect()
+    assert mock.download_calls == []  # the windowed StacClient.download was not used
+    assert len(rows) == 4 and all(r["is_out_file_valid"] for r in rows)
+    assert sorted(os.path.relpath(r["out_file_path"], out) for r in rows) == [
+        "2012/m_301031_ne_13_2012.tif",
+        "2012/m_301032_ne_13_2012.tif",
+        "2024/m_301031_ne_13_2024.tif",
+        "2024/m_301032_ne_13_2024.tif",
+    ]
+    for r in rows:  # as published: byte for byte
+        assert open(r["out_file_path"], "rb").read() == open(src, "rb").read()
+    doc = json.load(open(os.path.join(out, "_gbx_manifest.json")))["entries"]
+    assert len(doc) == 4 and {e["status"] for e in doc.values()} == {"ok"}
+    assert all(kw == {"expected_size": os.path.getsize(src)} for _, kw in blob.calls)
+
+
+def test_whole_mode_year_selection(spark, tmp_path):
+    nd, _ = _whole_downloader(spark)
+    aoi = (-104, 32, -103, 33)
+    assert {y for _, y, _ in nd.items_for_aoi(aoi, "latest", spark)} == {2024}
+    assert {y for _, y, _ in nd.items_for_aoi(aoi, 2012, spark)} == {2012}
+    assert len(nd.items_for_aoi(aoi, [2012, 2024], spark)) == 4
+    assert len(nd.items_for_aoi(aoi, "all", spark)) == 4
+
+
+def test_whole_mode_signs_each_file_when_it_is_fetched_and_again_on_a_retry(
+    spark, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "databricks.labs.gbx.sample._http_assets._sleep", lambda s: None
+    )
+    src = _write_cog(str(tmp_path / "src.tif"))
+    n = []
+
+    def signer(h):
+        n.append(1)
+        return f"{h}?sig={len(n)}"
+
+    nd, _ = _whole_downloader(spark, signer)
+    assert (
+        n == []
+    )  # discovery signs nothing: a token from the search would be old by the time a late file is fetched
+    blob = _FakeBlob(
+        src, short_first=1
+    )  # the first file's first read is short: signed again for the second try
+    nd.download(
+        (-104, 32, -103, 33),
+        str(tmp_path / "o"),
+        year=2012,
+        whole=True,
+        workers=1,
+        spark=spark,
+        _fetch=blob,
+    )
+    urls = [u for u, _ in blob.calls]
+    assert len(urls) == 3 and len(set(urls)) == 3 and all("?sig=" in u for u in urls)
+    assert urls[0].split("?")[0] == urls[1].split("?")[0]
+
+
+def test_whole_mode_rerun_fetches_only_what_is_missing(spark, tmp_path):
+    import os
+
+    src = _write_cog(str(tmp_path / "src.tif"))
+    out = str(tmp_path / "naip")
+    nd, _ = _whole_downloader(spark)
+    nd.download(
+        (-104, 32, -103, 33),
+        out,
+        year=2024,
+        whole=True,
+        spark=spark,
+        _fetch=_FakeBlob(src),
+    )
+    os.remove(os.path.join(out, "2024", "m_301032_ne_13_2024.tif"))
+    again = _FakeBlob(src)
+    rows = nd.download(
+        (-104, 32, -103, 33), out, year=2024, whole=True, spark=spark, _fetch=again
+    ).collect()
+    assert len(again.calls) == 1 and "m_301032" in again.calls[0][0]
+    assert all(r["is_out_file_valid"] for r in rows)
+
+
+def test_whole_mode_takes_a_geojson_polygon_aoi(spark, tmp_path):
+    nd, _ = _whole_downloader(spark)
+    poly = {
+        "type": "Polygon",
+        "coordinates": [[[-104, 32], [-103, 32], [-103, 33], [-104, 32]]],
+    }
+    assert len(nd.items_for_aoi(poly, "all", spark)) == 4
+    import json
+
+    assert len(nd.items_for_aoi(json.dumps(poly), "all", spark)) == 4
+
+
+def test_whole_mode_raises_for_a_file_that_cannot_be_fetched(
+    spark, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.sample import FetchFailed
+
+    monkeypatch.setattr(
+        "databricks.labs.gbx.sample._http_assets._sleep", lambda s: None
+    )
+    src = _write_cog(str(tmp_path / "src.tif"))
+    nd, _ = _whole_downloader(spark)
+    with pytest.raises(FetchFailed):
+        nd.download(
+            (-104, 32, -103, 33),
+            str(tmp_path / "o"),
+            year=2024,
+            whole=True,
+            spark=spark,
+            _fetch=_FakeBlob(src, short_first=99),
+        )
+
+
+def test_the_bbox_mode_is_unchanged_by_default(spark, tmp_path):
+    search_df = _make_search_df(spark, _WHOLE_ITEMS)
+    mock = _MockStacClient(
+        search_df, _make_download_df(spark, ["tx_m_301031_2024", "tx_m_301032_2024"])
+    )
+    NaipDownloader(_stac_client=mock).download(
+        (-104, 32, -103, 33), str(tmp_path / "o"), spark=spark
+    )
+    assert len(mock.download_calls) == 1 and "bbox" in mock.download_calls[0]

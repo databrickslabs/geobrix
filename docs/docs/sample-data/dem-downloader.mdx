@@ -18,7 +18,7 @@ dtm = DemDownloader.lidar_dtm()
 dtm.download(SF_BBOX, VOLUME, resolution="finest")   # 2 m over San Francisco
 ```
 
-For **true 1 m** (or finer, e.g. to match H3 resolution 13–15), the raster catalogs are not enough. Derive elevation from the raw LiDAR point cloud via `LidarDownloader` + `rst_binpoints_agg`. See the [LiDAR reader](../readers/lidar) and the [Wireless Coverage](../notebooks/wireless-coverage) notebook series.
+For **1 m**, use `discover_1m` and `download_1m`. They read the USGS National Map. See [1 m tiles from the National Map](#one-metre).
 
 :::note Prerequisites
 - GeoBrix installed (wheel includes `databricks.labs.gbx.sample`)
@@ -87,6 +87,32 @@ Returns a metadata DataFrame with columns: `item_id`, `asset_name`, `out_file_pa
 | `spark` | `SparkSession \| None` | Active SparkSession. |
 
 Returns a Spark DataFrame with a `tile` struct column, partitioned by source path — ready for GeoBrix RasterX operations.
+
+---
+
+### 1 m tiles from the National Map {#one-metre}
+
+`download_1m` copies the USGS 3DEP 1 m project tiles over an AOI, whole, from the [National Map](https://www.usgs.gov/the-national-map-data-delivery) (TNM). `discover_1m` lists them. The 10 m path above is unchanged.
+
+```python
+downloader = DemDownloader()
+tiles = downloader.discover_1m(bbox)          # one row per tile: item_id, project, utm_zone, x, y, size_bytes, href ...
+meta = downloader.download_1m(bbox, VOLUME, workers=4)
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `bbox` | `(minx, miny, maxx, maxy)` | AOI in EPSG:4326 |
+| `out_dir` | `str` | Output folder: a UC Volume path or a local path |
+| `workers` | `int` | Files fetched at once. Default `4`. |
+| `allow_incomplete` | `bool` | `False` (default) raises `TnmIncomplete` when part of the AOI got no answer. `True` keeps the tiles found, a lower bound. |
+| `manifest` | `bool \| str` | `True` (default) writes `_gbx_manifest.json` in `out_dir`. A path moves it. `False` turns it off. |
+| `force` | `bool` | `True` fetches every file again. |
+
+- The National Map API is slow and often answers a large box with a 504. The AOI is cut into 0.4 degree cells. A cell that times out is tried again with a backoff, then cut in four, down to 0.1 degrees. A cell that never answers is named in the error.
+- One tile is kept for each grid square: the newest project.
+- Files are copied as published from `prd-tnm.s3.amazonaws.com`, a tile is about 250 MB. Each is checked as a raster and against the size the API gives, then written whole to the Volume.
+- A re-run fetches only the files that are missing or fail the check. See [Robust Volume writes](./overview.mdx#robust-volume-writes).
 
 ---
 

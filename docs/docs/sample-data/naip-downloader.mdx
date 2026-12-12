@@ -26,7 +26,9 @@ NAIP provides 1-metre-resolution, four-band (RGB + NIR) aerial imagery covering 
 
 2. **`download(bbox, out_dir, year="latest", ...)`** — selects a vintage from the search results, then fans out the per-quad downloads as parallel Spark tasks via `StacClient.download()`. Downloads are windowed and decimated to the AOI bounding box so only the relevant pixels of each quad are stored. Returns a metadata DataFrame: `item_id`, `asset_name`, `out_file_path`, `out_file_sz`, `is_out_file_valid`, `last_update`.
 
-3. **`read(out_dir)`** — loads the staged GeoTIFFs from `out_dir` into a Spark tile DataFrame using the `raster_gbx` data source (the GeoBrix raster reader). Returns a DataFrame with a `tile` struct column ready for GeoBrix RasterX functions.
+3. **`download(..., whole=True)`** — copies the whole source COGs as published, not cut to a bbox. See [Whole COGs](#whole-cogs).
+
+4. **`read(out_dir)`** — loads the staged GeoTIFFs from `out_dir` into a Spark tile DataFrame using the `raster_gbx` data source (the GeoBrix raster reader). Returns a DataFrame with a `tile` struct column ready for GeoBrix RasterX functions.
 
 ---
 
@@ -73,6 +75,41 @@ Returns a metadata DataFrame with columns: `item_id`, `asset_name`, `out_file_pa
 | `spark` | `SparkSession \| None` | Active SparkSession. |
 
 Returns a Spark DataFrame with a `tile` struct column. Each row is one tile chunk from the downloaded GeoTIFFs, partitioned by source path — ready for GeoBrix RasterX operations.
+
+---
+
+### Whole COGs {#whole-cogs}
+
+`download(..., whole=True)` copies each source COG over an AOI unchanged: no window and no re-encode. Use it to build a `file_gbx` table of whole files, or `mint_vrt` mosaics, at scale. Pass a bbox, or a GeoJSON polygon as `aoi=`.
+
+```python
+meta = downloader.download(
+    None,
+    "/Volumes/main/default/geobrix_samples/naip_whole",
+    whole=True,
+    aoi=county_polygon_geojson,   # a GeoJSON polygon string or dict; or pass a bbox as the first argument
+    year=[2012, 2024],            # "latest" (default), "all", a year, or a list of years
+    workers=4,                    # files fetched at once
+    batch_size=50,
+)
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `whole` | `bool` | `True` copies whole COGs. The default `False` keeps the bbox mode above. |
+| `aoi` | `str \| dict \| None` | A GeoJSON polygon. When `None`, the `bbox` argument is the AOI. |
+| `year` | `int \| "latest" \| "all" \| list[int]` | The vintages to copy. |
+| `workers` | `int` | Files fetched at once. Default `4`. |
+| `batch_size` | `int` | Files per batch. A batch is a progress line and a manifest write. Default `50`. |
+| `manifest` | `bool \| str` | `True` (default) writes `_gbx_manifest.json` in `out_dir`. A path moves it. `False` turns it off. |
+| `force` | `bool` | `True` fetches every file again. |
+
+Files land in `out_dir/<year>/<file name>`. `discover` and `items_for_aoi(aoi, year)` list the items first, without a download.
+
+- A signed URL lasts 45 minutes. Each file is signed when its fetch starts, and again on every retry.
+- Each file goes to local disk first. It is checked as a raster and against the size the server states, then written whole to the Volume. See [Robust Volume writes](./overview.mdx#robust-volume-writes).
+- A re-run fetches only the files that are missing or fail the check. The manifest lists path, size, sha256 and status for each file.
+- A write that does not land whole raises `VolumeWriteError`. A file that could not be fetched raises `FetchFailed`. Both come after the other files are done.
 
 ---
 

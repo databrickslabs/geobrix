@@ -5,10 +5,13 @@ import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedExtractValue, UnresolvedFunction}
 import org.apache.spark.sql.catalyst.expressions.{Alias, CommonExpressionRef, Coalesce, CreateArray, CreateNamedStruct, Expression, ExpressionInfo, LeafExpression, Literal, Rand, Unevaluable, UnresolvedNamedLambdaVariable, With}
-import org.apache.spark.sql.catalyst.plans.logical.{OneRowRelation, Project}
+import org.apache.spark.sql.catalyst.expressions.codegen.CodegenFallback
+import org.apache.spark.sql.catalyst.expressions.{CaseWhen, UnaryExpression}
+import org.apache.spark.sql.catalyst.plans.logical.{ArrowEvalPython, BatchEvalPython, LogicalPlan, OneRowRelation, Project}
+import org.apache.spark.unsafe.types.UTF8String
 import org.apache.spark.sql.catalyst.plans.PlanTest
 import org.apache.spark.sql.functions
-import org.apache.spark.sql.test.SilentSparkSession
+import org.apache.spark.sql.test.{SilentSparkSession, StandInPythonUdf}
 import org.apache.spark.sql.types._
 
 /** The native form of a JVM function is a builder, not a SQL function: it sees the types of its arguments, wraps a GEOMETRY
@@ -16,6 +19,8 @@ import org.apache.spark.sql.types._
   * local Spark has no GEOMETRY type, so a stand-in type whose name is `geometry(any)` shows the wrap; BINARY and STRING run
   * end to end through the real BNG companion. */
 class NativeFormTest extends PlanTest with SilentSparkSession {
+
+    import NativeFormTest.{AsBytes, ParseGeom}
 
     /** A column type the JVM would see as a GEOMETRY (the installer goes by the type's name). */
     private class FakeGeometry extends UserDefinedType[Array[Byte]] {
@@ -431,9 +436,195 @@ class NativeFormTest extends PlanTest with SilentSparkSession {
             assert(functionsOf(rebuilt).toSet.subsetOf(Set("st_asewkb", "st_geomfromwkb", "st_asbinary", "st_srid", "transform", "array")))
         }
     }
+
+    // --------------------------------------------------------------- one evaluation of an argument per row, whatever the template reads
+
+    private def countOf[T <: Expression](plan: LogicalPlan)(implicit tag: scala.reflect.ClassTag[T]): Int =
+        plan.flatMap(_.expressions.flatMap(_.collect { case e if tag.runtimeClass.isInstance(e) => e })).size
+
+    private def pythonNodes(plan: LogicalPlan): Int = plan.collect { case p: BatchEvalPython => p; case p: ArrowEvalPython => p }.size
+
+    private val standIns = Seq("st_asewkb", "st_asbinary", "gbx__l3_st_transformcrs", "gbx__l3_bng_tessellate")
+
+    /** The names the form's template calls that OSS Spark does not have: the geometry built-ins and the Python level. */
+    private def withStandIns[T](body: => T): T = {
+        val registry = spark.sessionState.functionRegistry
+        def register(name: String, build: Seq[Expression] => Expression): Unit =
+            registry.registerFunction(L1Installer.sessionFunctionId(name), new ExpressionInfo("test.StandIn", name), build)
+        register("st_asewkb", a => AsBytes(a.head, "st_asewkb"))
+        register("st_asbinary", a => AsBytes(a.head, "st_asbinary"))
+        register("gbx__l3_st_transformcrs", a => StandInPythonUdf("gbx__l3_st_transformcrs", BinaryType, a))
+        val chips = ArrayType(
+            StructType(Seq(StructField("cellid", StringType, false), StructField("core", BooleanType, false), StructField("chip", BinaryType)))
+        )
+        register("gbx__l3_bng_tessellate", a => StandInPythonUdf("gbx__l3_bng_tessellate", chips, a))
+        try body
+        finally standIns.foreach(n => registry.dropFunction(L1Installer.sessionFunctionId(n)))
+    }
+
+    /** The shape of the `gbx_st_transformcrs` row: the JVM answers when the target is an EPSG code (here a stand-in test of the same
+      * shape: it folds for a literal), and the Python level, which gets NULL for a geometry the JVM answers, takes the rest. */
+    private val served = "target_crs RLIKE '(?i)^(?:EPSG:[1-9][0-9]{0,8}|[0-9]{1,9})$'"
+    private val transformSpec = json(
+      s"CASE WHEN $served THEN CASE WHEN source_crs IS NULL THEN gbx__jvm(geom, target_crs) ELSE gbx__jvm(geom, target_crs, source_crs) END " +
+          s"ELSE gbx__l3_st_transformcrs(IF($served, NULL, geom), target_crs, source_crs) END",
+      """{"name": "geom", "kind": "geometry"}, {"name": "target_crs", "kind": "plain"},
+        {"name": "source_crs", "kind": "plain", "default": "CAST(NULL AS STRING)"}""",
+      2,
+      3
+    )
+    private val transformCompanion = "com.databricks.labs.gbx.vectorx.expressions.ST_TransformCrs"
+
+    private def transformQuery(target: Expression => Expression, parsed: DataType = geometry) = {
+        val rows = java.util.Arrays.asList(
+          Row("POINT (15 48)", "EPSG:32633"),
+          Row("POINT Z (15 48 100)", "EPSG:32633"),
+          Row("POLYGON ((13 47, 15 47, 15 48, 13 48, 13 47))", "EPSG:32633")
+        )
+        val data = spark.createDataFrame(rows, StructType(Seq(StructField("wkt", StringType), StructField("tcrs", StringType))))
+        callOver(data, "gbx_st_transformcrs", d => Seq(ParseGeom(attr(d, "wkt"), parsed), target(attr(d, "tcrs"))))
+    }
+
+    /** A query that calls `name` over the rows of `data`, its arguments built from the columns of `data`: the execution of it. */
+    private def callOver(data: org.apache.spark.sql.DataFrame, name: String, args: LogicalPlan => Seq[Expression]) = {
+        val child = data.queryExecution.analyzed
+        spark.sessionState.executePlan(
+          Project(Seq(Alias(UnresolvedFunction(name, args(child), isDistinct = false), "out")()), child)
+        )
+    }
+
+    private def attr(plan: LogicalPlan, name: String): Expression = plan.output.find(_.name == name).get
+
+    test("the CRS form parses a geometry once per row, and a literal EPSG target leaves no routing and no Python node in the plan") {
+        withStandIns {
+            assert(L1Installer.installNative(spark, "gbx_st_transformcrs", transformCompanion, transformSpec) == "ok")
+            // a literal EPSG target: one parse, no CASE and no Python node (the routing folds away)
+            val literal = transformQuery(_ => Literal("EPSG:32633"))
+            val analyzed = literal.analyzed
+            val optimized = literal.optimizedPlan
+            assert(countOf[ParseGeom](analyzed) == 1, analyzed.treeString)
+            assert(countOf[ParseGeom](optimized) == 1, optimized.treeString)
+            assert(countOf[AsBytes](optimized) == 1, "one conversion for the JVM, none for the routing: " + optimized.treeString)
+            assert(countOf[CaseWhen](optimized) == 0 && pythonNodes(optimized) == 0, optimized.treeString)
+            // a target column: the routing stays, the Python node stays, and the geometry is still parsed once
+            val column = transformQuery(identity)
+            val colOptimized = column.optimizedPlan
+            assert(countOf[ParseGeom](column.analyzed) == 1)
+            assert(countOf[ParseGeom](colOptimized) == 1, colOptimized.treeString)
+            assert(countOf[CaseWhen](colOptimized) >= 1 && pythonNodes(colOptimized) == 1, colOptimized.treeString)
+        }
+    }
+
+    test("the CRS form with a literal EPSG target answers a 2D and a Z geometry through the real JVM function, with no Python level") {
+        withStandIns {
+            assert(L1Installer.installNative(spark, "gbx_st_transformcrs", transformCompanion, transformSpec) == "ok")
+            val rows = transformQuery(_ => Literal("EPSG:32633"), BinaryType).executedPlan.executeCollect()
+            assert(rows.length == 3 && rows.forall(!_.isNullAt(0)))
+            val wkts = Seq("POINT (15 48)", "POINT Z (15 48 100)", "POLYGON ((13 47, 15 47, 15 48, 13 48, 13 47))")
+            val expected = wkts.map { w =>
+                val g = JTS.fromWKT(w)
+                g.setSRID(4326)
+                com.databricks.labs.gbx.vectorx.expressions.ST_TransformCrs.evalSql(JTS.toEWKBAdaptive(g), UTF8String.fromString("EPSG:32633"))
+            }
+            rows.zip(expected).foreach { case (r, e) => assert(r.getBinary(0).toSeq == e.toSeq) }
+        }
+    }
+
+    test("a template that names a geometry for its routing as well as for the JVM still parses it once") {
+        withStandIns {
+            val guarded = json(
+              "CASE WHEN length(gbx__wkb(geom)) > 0 THEN gbx__jvm(geom, resolution, keep_core_geom) " +
+                  "ELSE gbx__l3_bng_tessellate(IF(length(gbx__wkb(geom)) > 0, NULL, geom), resolution, keep_core_geom) END",
+              """{"name": "geom", "kind": "geometry"}, {"name": "resolution", "kind": "plain"},
+                {"name": "keep_core_geom", "kind": "plain", "default": "CAST(false AS BOOLEAN)"}""",
+              2,
+              3
+            )
+            assert(L1Installer.installNative(spark, "gbx_bng_tessellate", "com.databricks.labs.gbx.gridx.bng.BNG_Tessellate", guarded) == "ok")
+            val data = spark.createDataFrame(
+              java.util.Arrays.asList(Row("POLYGON ((530000 180000, 531500 180000, 531500 181500, 530000 181500, 530000 180000))")),
+              StructType(Seq(StructField("wkt", StringType)))
+            )
+            val q = callOver(data, "gbx_bng_tessellate", d => Seq(ParseGeom(attr(d, "wkt"), geometry), Literal(3)))
+            val analyzed = q.analyzed
+            val optimized = q.optimizedPlan
+            assert(countOf[ParseGeom](analyzed) == 1, analyzed.treeString)
+            assert(countOf[ParseGeom](optimized) == 1, optimized.treeString)
+            // the routing reads the plain WKB once and the JVM the EWKB once, each on the one parsed value
+            assert(countOf[AsBytes](optimized) <= 3, optimized.treeString)
+            assert(pythonNodes(optimized) == 1, "the guard reads the geometry, so the Python level stays in the plan")
+        }
+    }
+
+    test("a chip function parses each chip once per row") {
+        withStandIns {
+            val chipFields = StructType(Seq(StructField("cellid", StringType), StructField("core", BooleanType), StructField("chip", geometry)))
+            val spec = json(
+              "gbx__jvm(left_chip, right_chip)",
+              """{"name": "left_chip", "kind": "chips", "fields": ["chip"]}, {"name": "right_chip", "kind": "chips", "fields": ["chip"]}""",
+              2,
+              2
+            )
+            assert(L1Installer.installNative(spark, "gbx_bng_cellintersection", "com.databricks.labs.gbx.gridx.bng.BNG_CellIntersection", spec) == "ok")
+            val data = spark.createDataFrame(
+              java.util.Arrays.asList(Row("POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))")),
+              StructType(Seq(StructField("wkt", StringType)))
+            )
+            def chip(d: LogicalPlan): Expression = {
+                val g = ParseGeom(attr(d, "wkt"), geometry)
+                CreateNamedStruct(Seq(Literal("cellid"), Literal("TQ"), Literal("core"), Literal(false), Literal("chip"), g))
+            }
+            val q = callOver(data, "gbx_bng_cellintersection", d => Seq(chip(d), chip(d)))
+            val analyzed = q.analyzed
+            val optimized = q.optimizedPlan
+            // two chips, one parse each
+            assert(countOf[ParseGeom](analyzed) == 2, analyzed.treeString)
+            assert(countOf[ParseGeom](optimized) == 2, optimized.treeString)
+            assert(countOf[AsBytes](optimized) == 2, "one st_asewkb per chip: " + optimized.treeString)
+        }
+    }
+
+    test("an argument that is a column, a field of one or a constant is used as it is, and one named once is not bound") {
+        val bytes = Literal(Array[Byte](1), BinaryType)
+        // a column (a resolved attribute) read twice
+        val attr = org.apache.spark.sql.catalyst.expressions.AttributeReference("c", IntegerType)()
+        val col = build(twice, null)(Seq(bytes, attr))
+        assert(!col.isInstanceOf[With], "a column is read again, not bound")
+        // an expression read once
+        val once = json(
+          "gbx__jvm(geom, resolution)",
+          """{"name": "geom", "kind": "geometry"}, {"name": "resolution", "kind": "plain"}""",
+          2,
+          2
+        )
+        val work = org.apache.spark.sql.catalyst.expressions.Add(attr, Literal(1))
+        assert(!build(once)(Seq(bytes, work)).isInstanceOf[With], "an argument the template names once needs no definition")
+        // the same expression read twice is defined once and read by reference
+        val bound = build(twice)(Seq(bytes, work))
+        assert(bound.isInstanceOf[With] && bound.asInstanceOf[With].defs.head.child == Coalesce(Seq(work)))
+        assert(bound.collect { case a: org.apache.spark.sql.catalyst.expressions.Add => a }.size == 1)
+    }
 }
 
 /** The count of evaluations of a test function: a field of an object, so the task closure does not carry a copy of it. */
 object NativeFormTest {
+
+    /** Stands for `st_geomfromwkt(wkt)`: a deterministic expression that costs a parse, one node per copy of it in a plan. A member of
+      * the companion, so a query that runs does not carry the test class. */
+    case class ParseGeom(child: Expression, dataType: DataType) extends UnaryExpression with CodegenFallback {
+        override protected def nullSafeEval(input: Any): Any = {
+            val g = JTS.fromWKT(input.asInstanceOf[UTF8String].toString)
+            g.setSRID(4326)
+            JTS.toEWKBAdaptive(g)
+        }
+        override protected def withNewChildInternal(newChild: Expression): ParseGeom = copy(child = newChild)
+    }
+
+    /** Stands for the built-in `st_asewkb` and `st_asbinary`: the bytes themselves, one node per call in a plan. */
+    case class AsBytes(child: Expression, name: String) extends UnaryExpression with CodegenFallback {
+        override def dataType: DataType = BinaryType
+        override protected def nullSafeEval(input: Any): Any = input
+        override protected def withNewChildInternal(newChild: Expression): AsBytes = copy(child = newChild)
+    }
     val calls = new java.util.concurrent.atomic.AtomicInteger(0)
 }

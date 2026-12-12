@@ -2,7 +2,7 @@ package com.databricks.labs.gbx.kernels
 
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedExtractValue, UnresolvedFunction}
-import org.apache.spark.sql.catalyst.expressions.{Coalesce, CommonExpressionDef, CommonExpressionRef, CreateNamedStruct, Expression, If, IsNull, LambdaFunction, Literal, UnresolvedNamedLambdaVariable, With}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, Coalesce, CommonExpressionDef, CommonExpressionRef, CreateNamedStruct, Expression, GetStructField, If, IsNull, LambdaFunction, Literal, UnresolvedNamedLambdaVariable, With}
 import org.apache.spark.sql.types.{ArrayType, DataType, StructType}
 
 import scala.jdk.CollectionConverters._
@@ -21,12 +21,14 @@ import scala.jdk.CollectionConverters._
   * `default`.
   *
   * A SQL function bound each argument once. The template mentions a parameter in several places (the condition of a routing
-  * `CASE`, each branch), so an argument that is not deterministic (`rand()`) would be evaluated once per place. Such an argument
-  * is bound once with Catalyst's `With` (a `CommonExpressionDef` for the argument, a `CommonExpressionRef` at each use), which
-  * the optimizer's `RewriteWithExpression` turns into one evaluation in a projection under the call. A deterministic argument is
-  * copied as it is: common subexpression elimination covers it, and the plan stays what it was. Spark inlines a `With` that
-  * sits in a conditional expression (`coalesce(f(rand()), ...)`, `CASE`, `IF`) of the user's query, so there the argument is
-  * evaluated per use again.
+  * `CASE`, each branch), so an argument would be evaluated once per place: a geometry parse that is `st_geomfromwkt(wkt)` ran four
+  * times per row, because the Python level's node is a separate operator and Spark's common subexpression elimination does not reach
+  * across it. So an argument that is not a column, a field of one or a constant, and that the template names more than once (or
+  * that is not deterministic, `rand()`), is bound once with Catalyst's `With` (a `CommonExpressionDef` for the argument, a
+  * `CommonExpressionRef` at each use), which the optimizer's `RewriteWithExpression` turns into one evaluation in a projection
+  * under the call. A column, a constant, or an argument named once is used as it is, and the plan stays what it was. Spark
+  * inlines a `With` that sits in a conditional expression (`coalesce(f(rand()), ...)`, `CASE`, `IF`) of the user's query, so
+  * there the argument is evaluated per use again.
   *
   * A parameter inside a lambda of the template cannot be replaced (the parser reads each name in a lambda body as a lambda
   * variable), so [[checkTemplate]] refuses such a template when the form is installed. */
@@ -101,19 +103,22 @@ object NativeForm {
         val args: Seq[Expression] = children ++ spec.params.drop(children.size).map { p =>
             parse(p.default.getOrElse(throw new IllegalArgumentException(s"$sqlName: ${p.name} has no default")))
         }
-        // An argument that is not deterministic is bound once; the template reads its reference wherever it names the parameter.
-        // `RewriteWithExpression` inlines a definition that is "cheap", and counts a Python UDF as cheap (it is extracted later), so a
-        // non-deterministic UDF argument would be copied again. A one-argument `coalesce` returns its argument and is not cheap, so
-        // the definition is evaluated once in a projection under the call.
-        val bound = args.map { a =>
-            if (a.deterministic) None else Some(CommonExpressionDef(Coalesce(Seq(a))))
+        val template = parse(spec.template)
+        checkTemplate(sqlName, spec, template)
+        // An argument that needs real work (neither a column, a field of one, nor a constant) is bound once when the template names
+        // it more than once, and any non-deterministic argument is. `RewriteWithExpression` inlines a definition that is "cheap",
+        // and counts a Python UDF as cheap (it is extracted later), so a UDF argument would be copied again. A one-argument
+        // `coalesce` returns its argument and is not cheap, so the definition is evaluated once in a projection under the call.
+        val uses = template.collect { case a: UnresolvedAttribute => a.nameParts.head }.groupBy(identity).map { case (n, hits) => n -> hits.size }
+        val bound = spec.params.zip(args).map { case (p, a) =>
+            // a GEOGRAPHY is read twice by the conversion that keeps its SRID
+            val reads = uses.getOrElse(p.name, 0) * (if (p.kind == "geometry" && isGeography(a.dataType)) 2 else 1)
+            if (!a.deterministic || (reads > 1 && !plain(a))) Some(CommonExpressionDef(Coalesce(Seq(a)))) else None
         }
         val byName = spec.params.map(_.name).zip(args.zip(bound)).map {
             case (n, (_, Some(d))) => n -> (new CommonExpressionRef(d): Expression)
             case (n, (a, None)) => n -> a
         }.toMap
-        val template = parse(spec.template)
-        checkTemplate(sqlName, spec, template)
         val built = template.transformUp {
             // a parameter, or a field of one (`grid.srid`: the parser reads it as one multi-part name)
             case a: UnresolvedAttribute if byName.contains(a.nameParts.head) =>
@@ -126,6 +131,16 @@ object NativeForm {
         val defs = bound.flatten
         if (defs.isEmpty) built else With(built, defs)
     }
+
+    /** True for an expression that costs nothing to read again: a constant, a column, or a field of a column. */
+    private def plain(e: Expression): Boolean = e match {
+        case _ if e.foldable => true
+        case _: Attribute => true
+        case GetStructField(child, _, _) => plain(child)
+        case _ => false
+    }
+
+    private def isGeography(dt: DataType): Boolean = dt.catalogString.toLowerCase.startsWith("geography")
 
     /** `e` the way the JVM reads it: the geometry parameter as EWKB where `e` is a GEOMETRY or a GEOGRAPHY, a chip with each
       * geometry field as EWKB, any other argument as it is. */

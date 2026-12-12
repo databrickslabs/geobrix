@@ -1,0 +1,1 @@
+{"route": "/api/rehearse/dwell", "params": {"act": "telemetry", "step": "tel-variant", "entered": 1765000720000, "left": 1765000770000}, "status": 200, "headers": {}, "body": "eyJhY3QiOiJ0ZWxlbWV0cnkiLCJzdGVwIjoidGVsLXZhcmlhbnQiLCJlbnRlcmVkIjoxNzY1MDAwNzIwMDAwLCJsZWZ0IjoxNzY1MDAwNzcwMDAwfQ==", "ms": 50000}

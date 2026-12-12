@@ -119,6 +119,8 @@ export function makeRehearseApi(fetchFn: Fetch = (...a) => fetch(...a)) {
     status: (signal?: AbortSignal) => call<RehearsalStatus>(fetchFn, "GET", "/api/rehearse/status", undefined, signal),
     start: (name: string, replace = false) => call<RehearsalStatus>(fetchFn, "POST", "/api/rehearse/start", { name, replace }),
     stop: () => call<RehearsalStatus>(fetchFn, "POST", "/api/rehearse/stop", {}),
+    /** Says which step is in view, so a rehearsal can keep how long each step was on screen. A failure is not the presenter's concern. */
+    step: (act: string, step: string) => call<void>(fetchFn, "POST", "/api/rehearse/step", { act, step }).catch(() => undefined),
     /** The recordings that can be played, and whether this app can also record (STRATA_REHEARSAL=1). */
     recordings: (signal?: AbortSignal) => call<{ names: string[]; rehearsal: boolean; reason?: string }>(fetchFn, "GET", "/api/recordings", undefined, signal),
   };

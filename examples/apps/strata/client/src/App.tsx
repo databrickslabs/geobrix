@@ -21,6 +21,8 @@ import { StepRunner } from "./shell/StepRunner";
 import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
 import type { View } from "./shell/types";
 import { readBasemap, readSkim, saveBasemap, saveSkim } from "./shell/prefs";
+import { criticalLeft, totalSeconds } from "../../server/timing";
+import { rehearseApi } from "./api";
 import { useKeys } from "./shell/useKeys";
 
 const DEFAULT_VIEW: View = { center: [-103.6, 31.9], zoom: 7 };
@@ -104,6 +106,11 @@ export function App() {
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
+
+  // A rehearsal keeps how long each step was on screen: the server is told which step is in view (live mode only; recorded mode sends nothing that changes anything).
+  useEffect(() => {
+    if (live) void rehearseApi.step(state.act, act.steps[state.step].id);
+  }, [live, state.act, state.step, act]);
 
   useEffect(() => {
     const want = `#${state.act}/${state.step}`;
@@ -199,6 +206,7 @@ export function App() {
         onTimer={() => setShowTimer((t) => !t)}
         skim={skim}
         onSkim={() => setSkim((k) => !k)}
+        pace={{ ...totalSeconds(acts), left: criticalLeft(acts, act.id, state.step) }}
       />
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} />
     </div>

@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
+import { actSeconds, checkTiming, criticalLeft, derivedMinutes, totalSeconds, type TimedAct } from "../../../server/timing";
 import { validateActs, validateExplainers } from "../shell/content";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -21,10 +22,18 @@ describe("content/acts.yaml", () => {
       ["basin", "registration", "raster", "telemetry", "engines", "agent", "architecture"]);
   });
 
-  test("the acts add up to the spec's 28 minutes, act by act", () => {
-    expect(acts.acts.map((a: { id: string; minutes: number }) => [a.id, a.minutes])).toEqual(
-      [["basin", 2], ["registration", 7], ["raster", 4], ["telemetry", 4], ["engines", 6], ["agent", 2], ["architecture", 3]]);
-    expect(acts.acts.reduce((n: number, a: { minutes: number }) => n + a.minutes, 0)).toBe(28);
+  test("each act's minutes are derived from its steps' seconds: nothing is written by hand", () => {
+    for (const a of acts.acts) expect(a.minutes, a.id).toBeUndefined();
+    const derived = acts.acts.map((a: TimedAct) => [a.id, actSeconds(a).critical, actSeconds(a).full, derivedMinutes(a)]);
+    expect(derived).toEqual([
+      ["basin", 75, 75, 1],
+      ["registration", 220, 415, 7],
+      ["raster", 170, 170, 3],
+      ["telemetry", 210, 210, 4],
+      ["engines", 255, 255, 4],
+      ["agent", 105, 105, 2],
+      ["architecture", 240, 240, 4],
+    ]);
   });
 
   test("the tabs are plain subject names, with no Hook and no Close", () => {
@@ -56,7 +65,7 @@ describe("content/acts.yaml", () => {
 });
 
 describe("validateActs", () => {
-  const ok = { acts: [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "S", view: { center: [-103.6, 31.9], zoom: 7 } }] }] };
+  const ok = { acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", seconds: 60, view: { center: [-103.6, 31.9], zoom: 7 } }] }] };
 
   test("accepts a minimal valid file", () => {
     expect(validateActs(ok, { explainers: {}, fileExists: () => true })).toEqual([]);
@@ -88,6 +97,26 @@ describe("validateActs", () => {
     }
   });
 
+  const timing = (patch: object, actPatch: object = {}) => ({ acts: [{ ...ok.acts[0], ...actPatch, steps: [{ ...ok.acts[0].steps[0], ...patch }] }] });
+  test("a step with no seconds is a problem, and so is a time that is not a whole number of seconds", () => {
+    expect(validateActs(timing({ seconds: undefined }), { explainers: {}, fileExists: () => true }).join()).toMatch(/step s: needs seconds/);
+    for (const seconds of [0, -5, 12.5, "60", 901]) {
+      expect(validateActs(timing({ seconds }), { explainers: {}, fileExists: () => true }).join(), String(seconds)).toMatch(/seconds must be a whole number from 1 to 900/);
+    }
+  });
+
+  test("an act that still writes minutes must write what its steps add up to", () => {
+    const fe = () => true;
+    expect(validateActs(timing({}, { minutes: 1 }), { explainers: {}, fileExists: fe })).toEqual([]);
+    const bad = validateActs(timing({}, { minutes: 5 }), { explainers: {}, fileExists: fe }).join();
+    expect(bad).toMatch(/act a: minutes is 5, but its steps add up to 1:00 \(1 min\)\. Remove minutes/);
+  });
+
+  test("the timing check is the one the loader uses", () => {
+    expect(checkTiming([{ id: "a", minutes: 9, steps: [{ id: "s", seconds: 30 }] }])).toHaveLength(1);
+    expect(checkTiming([{ id: "a", steps: [{ id: "s", seconds: 30 }] }])).toEqual([]);
+  });
+
   test("rejects a duplicate step id", () => {
     const step = ok.acts[0].steps[0];
     const bad = { acts: [{ ...ok.acts[0], steps: [step, { ...step }] }] };
@@ -96,7 +125,7 @@ describe("validateActs", () => {
 });
 
 describe("skim steps in the act script", () => {
-  const list = acts.acts as { id: string; minutes: number; steps: { id: string; kind: string; skim?: boolean }[] }[];
+  const list = acts.acts as { id: string; minutes: number; steps: { id: string; kind: string; skim?: boolean; seconds?: number }[] }[];
   const all = list.flatMap((a) => a.steps);
   test("the deep-dive architecture builds are marked, and no step the story needs is", () => {
     expect(all.filter((s) => s.skim).map((s) => s.id)).toEqual(["reg-types", "reg-lods"]);
@@ -105,8 +134,13 @@ describe("skim steps in the act script", () => {
   test("every act keeps a step that is not skim, so the arrows always have somewhere to stop", () => {
     for (const a of list) expect(a.steps.some((s) => !s.skim), a.id).toBe(true);
   });
-  test("the budget is the full budget: skim changes no minutes", () => {
-    expect(list.reduce((n, a) => n + a.minutes, 0)).toBe(28);
+  test("the critical path is every step that is not skim; the full run adds the skim steps", () => {
+    const t = totalSeconds(list as unknown as TimedAct[]);
+    const skim = (list as unknown as TimedAct[]).flatMap((a) => a.steps).filter((s) => s.skim).reduce((n, s) => n + (s.seconds ?? 0), 0);
+    expect(t.full - t.critical).toBe(skim);
+    expect(skim).toBeGreaterThan(0);
+    expect(t.critical).toBe(1275);
+    expect(t.full).toBe(1470);
   });
 });
 
@@ -129,7 +163,7 @@ describe("content/explainers.yaml", () => {
 describe("the wide panels", () => {
   const steps = Object.fromEntries((acts as { acts: { steps: { id: string; layout?: string; over_map?: boolean }[] }[] }).acts.flatMap((a) => a.steps).map((s) => [s.id, s]));
   const fe = () => true;
-  const base = (step: object) => ({ acts: [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "panel", title: "S", panel: "p", ...step }] }] });
+  const base = (step: object) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "panel", title: "S", seconds: 60, panel: "p", ...step }] }] });
 
   test("the engines and the agent use the whole stage, not the left column over the map", () => {
     for (const id of ["eng-compare", "agent-genie"]) expect(steps[id], id).toMatchObject({ layout: "wide" });
@@ -141,4 +175,28 @@ describe("the wide panels", () => {
     expect(validateActs(base({ layout: "wide", over_map: true }), { explainers: {}, fileExists: fe }).join()).toMatch(/not over the map/);
     expect(validateActs(base({ layout: "wide" }), { explainers: {}, fileExists: fe })).toEqual([]);
   });
+});
+
+describe("the critical path from a step", () => {
+  const acts2: TimedAct[] = [
+    { id: "a", steps: [{ id: "a0", seconds: 60 }, { id: "a1", seconds: 100, skim: true }, { id: "a2", seconds: 30 }] },
+    { id: "b", steps: [{ id: "b0", seconds: 50, skim: true }, { id: "b1", seconds: 40 }] },
+  ];
+  test("counts the step in view and every step on the path after it, across acts, and never a skim step", () => {
+    expect(criticalLeft(acts2, "a", 0)).toBe(130);
+    expect(criticalLeft(acts2, "a", 1)).toBe(70);
+    expect(criticalLeft(acts2, "a", 2)).toBe(70);
+    expect(criticalLeft(acts2, "b", 0)).toBe(40);
+    expect(criticalLeft(acts2, "b", 1)).toBe(40);
+  });
+  test("a skim step in view adds nothing of its own, and the left time never goes up as the talk goes on", () => {
+    const left = [[ "a", 0 ], [ "a", 1 ], [ "a", 2 ], [ "b", 0 ], [ "b", 1 ]].map(([a, i]) => criticalLeft(acts2, a as string, i as number));
+    expect(left).toEqual([...left].sort((x, y) => y - x));
+  });
+  test("the real script starts with the whole critical path left", () => {
+    expect(criticalLeft(list2(), "basin", 0)).toBe(totalSeconds(list2()).critical);
+  });
+  function list2(): TimedAct[] {
+    return acts.acts as TimedAct[];
+  }
 });

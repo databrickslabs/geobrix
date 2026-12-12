@@ -2,12 +2,24 @@ import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { actsProblems } from './scripts/checkActs';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
 
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      {
+        // A bad act script (a step with no seconds, minutes that do not add up) fails the build, so it never ships.
+        name: 'strata-check-acts',
+        apply: 'build',
+        buildStart() {
+          const problems = actsProblems(__dirname);
+          if (problems.length > 0) this.error(`content/acts.yaml has ${problems.length} problem${problems.length === 1 ? '' : 's'}:\n- ${problems.join('\n- ')}`);
+        },
+      },
+    ],
     root: 'client',
     envDir: __dirname,
     resolve: {

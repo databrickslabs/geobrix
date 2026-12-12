@@ -29,6 +29,24 @@ test("Skim is a switch in the menu, off by default, and it calls back", async ()
   expect(([...container.querySelectorAll("label")].find((l) => /Skim/.test(l.textContent ?? ""))!.querySelector("input") as HTMLInputElement).checked).toBe(true);
 });
 
+test("the menu shows the critical path and the full run, and with the timer on how much of the critical path is left", async () => {
+  mount({ pace: { critical: 1275, full: 1470, left: 1275 } });
+  await flush();
+  const text = () => container.querySelector("[aria-label='Time']")!.textContent ?? "";
+  expect(text()).toMatch(/Critical path 21:15 · full run 24:30/);
+  expect(text()).not.toMatch(/left/);
+  mount({ pace: { critical: 1275, full: 1470, left: 900 }, showTimer: true });
+  await flush();
+  expect(text()).toMatch(/Used \d+:\d\d · critical path left 15:00/);
+  expect(text()).toMatch(/ahead|behind/);
+});
+
+test("a menu with no pace has no time section", async () => {
+  mount({});
+  await flush();
+  expect(container.querySelector("[aria-label='Time']")).toBeNull();
+});
+
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
@@ -36,7 +54,7 @@ afterEach(() => {
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
 function fakeApi(over: Partial<RehearseApi> = {}): RehearseApi {
-  return { status: async () => idle, start: async () => ({ ...idle, recording: "x" }), stop: async () => idle, recordings: async () => ({ names: ["a", "b"], rehearsal: true }), ...over };
+  return { status: async () => idle, start: async () => ({ ...idle, recording: "x" }), stop: async () => idle, step: async () => undefined, recordings: async () => ({ names: ["a", "b"], rehearsal: true }), ...over };
 }
 function mount(props: Partial<Parameters<typeof PresenterMenu>[0]> = {}) {
   const p = { open: true, onClose: () => undefined, recording: { mode: "live" as const, name: null }, onLive: () => undefined, onRecorded: () => undefined, onChoose: () => undefined, showTimer: false, onTimer: () => undefined, skim: false, onSkim: () => undefined, api: fakeApi(), ...props };

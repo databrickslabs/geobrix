@@ -1,0 +1,1 @@
+{"route": "/api/rehearse/dwell", "params": {"act": "telemetry", "step": "tel-replay", "entered": 1765000610000, "left": 1765000720000}, "status": 200, "headers": {}, "body": "eyJhY3QiOiJ0ZWxlbWV0cnkiLCJzdGVwIjoidGVsLXJlcGxheSIsImVudGVyZWQiOjE3NjUwMDA2MTAwMDAsImxlZnQiOjE3NjUwMDA3MjAwMDB9", "ms": 110000}

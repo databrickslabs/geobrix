@@ -1,0 +1,1 @@
+{"route": "/api/rehearse/dwell", "params": {"act": "raster", "step": "ras-file", "entered": 1765000330000, "left": 1765000400000}, "status": 200, "headers": {}, "body": "eyJhY3QiOiJyYXN0ZXIiLCJzdGVwIjoicmFzLWZpbGUiLCJlbnRlcmVkIjoxNzY1MDAwMzMwMDAwLCJsZWZ0IjoxNzY1MDAwNDAwMDAwfQ==", "ms": 70000}

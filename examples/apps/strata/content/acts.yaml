@@ -6,40 +6,46 @@
 # a test keeps them framing it with 15% padding (MapLibre zoom: 512 px tiles). A step with aoi_switch has the two-lease switch
 # (the hero, and the escarpment of config/escarpment_aoi.json): the camera centres on the lease chosen (the hero by default), at the
 # step's own zoom, and the wells layer shows that lease's wells.
+# Each step has seconds: the honest time to land it (what is said, plus any wait the app makes). An act's minutes are derived from its
+# steps, so they are not written here; the build fails if a step has no seconds or an act still writes minutes that disagree.
+# The critical path is every step that is not skim; the full run adds the skim steps. `pnpm timing <recording>` sets a rehearsal's
+# time on screen against these numbers.
 # A step with skim: true is one the presenter can pass over quickly: its footer dots are lighter, and while Skim is on in the
-# presenter menu the arrow keys (and PageUp, PageDown) skip it. A dot click, E and U still reach it. The budget in minutes is unchanged.
+# presenter menu the arrow keys (and PageUp, PageDown) skip it. A dot click, E and U still reach it.
 # drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
 
 acts:
   - id: basin
     title: Basin
-    minutes: 2
     steps:
       - id: basin-map
         kind: map
         title: The finished picture
+        seconds: 75
         explainer: basin-finished
         view: { center: [-103.6, 31.9], zoom: 7 }
         layers: [surface, roads, wells, pipelines, watersheds, gauges]
 
   - id: registration
     title: Registration
-    minutes: 7
     steps:
       - id: reg-formats
         kind: architecture
         title: Formats, pipeline, registry
+        seconds: 85
         explainer: reg-formats
         diagram: formats-to-registry
         reveals: 3
       - id: reg-registry
         kind: panel
         title: The registry table
+        seconds: 40
         explainer: reg-registry
         panel: registry-table
       - id: reg-types
         kind: architecture
         title: One spatial type, file to SQL
+        seconds: 110
         explainer: reg-types
         diagram: open-spatial-types
         reveals: 4
@@ -47,18 +53,21 @@ acts:
       - id: reg-monster
         kind: map
         title: Click the monster polygon
+        seconds: 50
         explainer: reg-monster
         view: { center: [-103.6, 31.9], zoom: 7 }
         layers: [surface, roads]
       - id: reg-zoom
         kind: map
         title: Basin to pad
+        seconds: 45
         explainer: reg-zoom
         view: { center: [-103.645, 31.9825], zoom: 13.1 }
         layers: [surface, roads, wells]
       - id: reg-lods
         kind: architecture
         title: How the levels of detail were made
+        seconds: 85
         explainer: reg-lods
         diagram: lod-pyramid
         reveals: 3
@@ -66,23 +75,25 @@ acts:
 
   - id: raster
     title: Raster
-    minutes: 4
     steps:
       - id: ras-file
         kind: architecture
         title: Rasters as governed file references
+        seconds: 60
         explainer: ras-file
         diagram: rasters-as-file
         reveals: 2
       - id: ras-tiles
         kind: map
         title: Imagery and elevation under the AOI
+        seconds: 45
         explainer: ras-tiles
         view: { center: [-103.645, 31.9825], zoom: 13.1 }
         layers: [imagery, hillshade, slope]
       - id: ras-stats
         kind: panel
         title: AOI raster stats
+        seconds: 65
         explainer: ras-stats
         panel: aoi-raster-stats
         over_map: true
@@ -92,17 +103,18 @@ acts:
 
   - id: telemetry
     title: Telemetry
-    minutes: 4
     steps:
       - id: tel-zerobus
         kind: architecture
         title: Zerobus straight into Delta
+        seconds: 85
         explainer: tel-zerobus
         diagram: zerobus-to-delta
         reveals: 3
       - id: tel-replay
         kind: map
         title: Start the replay
+        seconds: 65
         explainer: tel-replay
         view: { center: [-103.6, 31.9], zoom: 8 }
         layers: [gauges]
@@ -111,6 +123,7 @@ acts:
       - id: tel-variant
         kind: panel
         title: The VARIANT payload
+        seconds: 60
         explainer: tel-variant
         panel: variant-inspector
         drawer:
@@ -119,17 +132,18 @@ acts:
 
   - id: engines
     title: Three engines
-    minutes: 6
     steps:
       - id: eng-one-copy
         kind: architecture
         title: One copy, three engines
+        seconds: 85
         explainer: eng-one-copy
         diagram: one-copy-three-engines
         reveals: 3
       - id: eng-compare
         kind: panel
         title: The same AOI on three engines
+        seconds: 105
         explainer: eng-compare
         panel: engine-compare
         layout: wide
@@ -142,6 +156,7 @@ acts:
       - id: eng-tiles
         kind: map
         title: The map served by an engine
+        seconds: 65
         explainer: eng-tiles
         aoi_switch: true
         view: { center: [-103.645, 31.9825], zoom: 12 }
@@ -149,34 +164,36 @@ acts:
 
   - id: agent
     title: Agent
-    minutes: 2
     steps:
       - id: agent-genie
         kind: panel
         title: Ask across every asset class
+        seconds: 105
         explainer: agent-genie
         panel: agent-panel
         layout: wide
 
   - id: architecture
     title: Architecture
-    minutes: 3
     steps:
       - id: architecture-overview
         kind: architecture
         title: The whole architecture
+        seconds: 110
         explainer: architecture-overview
         diagram: architecture-overview
         reveals: 4
       - id: architecture-line
         kind: architecture
         title: Where the product stops and GeoBrix helps
+        seconds: 85
         explainer: architecture-line
         diagram: where-geobrix-helps
         reveals: 3
       - id: architecture-next
         kind: architecture
         title: What would it take for your data?
+        seconds: 45
         explainer: architecture-next
         diagram: what-would-it-take
         reveals: 1

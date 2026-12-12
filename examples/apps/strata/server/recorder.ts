@@ -3,10 +3,12 @@
 // A recording is a folder of files named `<seq>-<hash>[.b|.s|.p].json`, one per response:
 //   { route, params, status, headers, body (base64), ms }
 // `seq` orders the captures, `hash` is the route plus its parameters, and the tag marks a barrier (`.b`, the replay's
-// start and stop), a saved AOI (`.s`) or a PostGIS count (`.p`). The same request asked again gets the next capture of it, so the polled live queries replay the sequence the
+// start and stop), a saved AOI (`.s`), a PostGIS count (`.p`) or a step's dwell (`.d`: how long a step was on screen, kept for
+// `pnpm timing`; it is never played back). The same request asked again gets the next capture of it, so the polled live queries replay the sequence the
 // rehearsal saw. A barrier moves the playback to the next phase: what was polled before the replay started cannot
 // answer after it, however long the presenter waited.
 import { createHash } from "node:crypto";
+import { DWELL_ROUTE } from "./timing.js";
 
 /** The most a recording may hold; a capture that would pass it is refused. */
 export const MAX_RECORDING_BYTES = 50 * 1024 * 1024;
@@ -18,11 +20,12 @@ export const BARRIER_ROUTES: readonly string[] = ["/api/replay/start", "/api/rep
 export const SAVE_ROUTE = "/api/lakebase/aoi";
 export const COUNT_ROUTE = "/api/lakebase/postgis";
 
-type Kind = "b" | "s" | "p" | "";
+type Kind = "b" | "s" | "p" | "d" | "";
 function kindOf(route: string): Kind {
   if (BARRIER_ROUTES.includes(route)) return "b";
   if (route === SAVE_ROUTE) return "s";
   if (route === COUNT_ROUTE) return "p";
+  if (route === DWELL_ROUTE) return "d";
   return "";
 }
 
@@ -106,7 +109,7 @@ export function requestHash(route: string, params: unknown): string {
     .slice(0, 12);
 }
 
-const FILE = /^(\d{6})-([0-9a-f]{12})(?:\.([bsp]))?\.json$/;
+const FILE = /^(\d{6})-([0-9a-f]{12})(?:\.([bspd]))?\.json$/;
 
 interface Indexed {
   seq: number;

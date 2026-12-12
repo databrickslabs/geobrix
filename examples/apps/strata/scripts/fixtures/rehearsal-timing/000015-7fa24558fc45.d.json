@@ -1,0 +1,1 @@
+{"route": "/api/rehearse/dwell", "params": {"act": "architecture", "step": "architecture-overview", "entered": 1765001230000, "left": 1765001320000}, "status": 200, "headers": {}, "body": "eyJhY3QiOiJhcmNoaXRlY3R1cmUiLCJzdGVwIjoiYXJjaGl0ZWN0dXJlLW92ZXJ2aWV3IiwiZW50ZXJlZCI6MTc2NTAwMTIzMDAwMCwibGVmdCI6MTc2NTAwMTMyMDAwMH0=", "ms": 90000}

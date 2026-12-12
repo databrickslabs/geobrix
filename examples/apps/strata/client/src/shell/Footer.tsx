@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+import { totalSeconds } from "../../../server/timing";
+import { clock } from "./clock";
 import { BASEMAP_CHOICES, type BasemapChoice } from "../map/basemap";
 import { dotLabel, dotModel, minorLabel } from "./dots";
 import { formatClock } from "./format";
@@ -37,12 +39,9 @@ interface Props {
 }
 
 export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const t = window.setInterval(() => setSeconds((s) => s + 1), 1000);
-    return () => window.clearInterval(t);
-  }, []);
-  const budget = acts.reduce((n, a) => n + a.minutes, 0);
+  const seconds = useSyncExternalStore(clock.subscribe, clock.get);
+  // The timer paces against the critical path: every step that is not skim.
+  const budget = Math.round(totalSeconds(acts).critical / 60);
   const dots = dotModel(act.steps, step, reveal);
   return (
     <footer className="foot">
@@ -138,7 +137,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
           <span className="keys-text"> under the hood</span>
         </span>
         {showTimer && (
-          <span className="timer" title="T shows or hides the timer">
+          <span className="timer" title="T shows or hides the timer. The time is the critical path: the steps that are not skim.">
             {formatClock(seconds)} <span className="foot-label">of {budget} min</span>
           </span>
         )}

@@ -26,7 +26,9 @@
     "e2e": "npm run build:client && playwright test -c e2e/playwright.config.ts",
     "e2e:run": "playwright test -c e2e/playwright.config.ts",
     "e2e:fixture": "node scripts/make_e2e_recording.mjs",
-    "slides": "node scripts/export_slides.mjs"
+    "slides": "node scripts/export_slides.mjs",
+    "timing": "tsx scripts/timing.ts",
+    "check:acts": "tsx scripts/check_acts.ts"
   },
   "dependencies": {
     "@databricks/appkit": "^0.45.0",

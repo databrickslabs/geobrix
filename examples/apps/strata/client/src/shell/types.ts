@@ -37,12 +37,15 @@ export interface Step {
   aoi_switch?: boolean;
   /** A step the presenter can pass over quickly: lighter in the footer, and skipped by the arrows while Skim is on. */
   skim?: boolean;
+  /** The honest time to land the step, in seconds. The act script must give one; the critical path and the act's minutes come from it. */
+  seconds?: number;
 }
 
 export interface Act {
   id: string;
   title: string;
-  minutes: number;
+  /** Derived from the steps (the full run, to the nearest minute); not written in the act script. */
+  minutes?: number;
   steps: Step[];
 }
 

@@ -12,6 +12,7 @@
 import type express from "express";
 import { HttpError, sendError } from "../http.js";
 import type { RecRoot } from "../recordingFs.js";
+import { DWELL_ROUTE } from "../timing.js";
 import { COUNT_ROUTE, makeRecorder, playChunks, RecordingFull, MAX_RECORDING_BYTES, type RecEntry, type Recorder } from "../recorder.js";
 
 export const RECORDED_HEADER = "x-strata-recorded";
@@ -108,6 +109,31 @@ export function makeRehearsal(deps: RehearsalDeps) {
   let bytes = 0;
   let full = false;
   let error: string | null = null;
+  /** The step in view, as the client last said (kept whether or not a rehearsal is running), and the dwell now open on it. */
+  let current: { act: string; step: string } | null = null;
+  let open: { act: string; step: string; entered: number } | null = null;
+
+  /** Keeps how long a step was on screen as one entry of the recording: `act`, `step`, `entered`, `left` (epoch ms). */
+  async function closeDwell(left: number): Promise<void> {
+    const d = open;
+    open = null;
+    const a = active;
+    if (!d || !a) return;
+    const rec = { act: d.act, step: d.step, entered: d.entered, left };
+    try {
+      await a.recorder.capture({ route: DWELL_ROUTE, params: rec, status: 200, headers: {}, body: Buffer.from(JSON.stringify(rec)).toString("base64"), ms: left - d.entered });
+      bytes = (await a.recorder.stats()).bytes;
+    } catch (e) {
+      if (e instanceof RecordingFull) {
+        if (!full) log(e.message);
+        full = true;
+      } else {
+        failed++;
+        error = e instanceof Error ? e.message : String(e);
+        log(`could not keep the dwell of ${d.step}: ${error}`);
+      }
+    }
+  }
 
   const need = (): RecRoot => {
     if (!deps.root) throw new HttpError("no place for recordings: set STRATA_RECORDINGS_DIR (or STRATA_DATA_VOLUME)", 503);
@@ -139,6 +165,21 @@ export function makeRehearsal(deps: RehearsalDeps) {
   }
 
   return {
+    /**
+     * The client says which step is in view. While a rehearsal runs, the step that was in view is closed as one dwell entry
+     * (entered, left) and the new one is opened. Without a rehearsal it only remembers the step.
+     */
+    async enter(act: unknown, step: unknown): Promise<void> {
+      const ok = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v);
+      if (!ok(act) || !ok(step)) throw new HttpError("a step is named by its act and its id", 400);
+      if (current?.act === act && current.step === step) return;
+      const t = now();
+      current = { act, step };
+      if (!active) return;
+      await closeDwell(t);
+      open = { act, step, entered: t };
+    },
+
     /** Whether the rehearsal is switched on. */
     allowed: () => !!deps.rehearsal,
 
@@ -170,6 +211,8 @@ export function makeRehearsal(deps: RehearsalDeps) {
         await recorder.clear();
       }
       active = { name, recorder };
+      // The step in view when the rehearsal starts is the first one timed.
+      open = current ? { ...current, entered: now() } : null;
       captured = 0;
       skipped = 0;
       failed = 0;
@@ -182,6 +225,7 @@ export function makeRehearsal(deps: RehearsalDeps) {
 
     async stop(): Promise<RehearsalStatus> {
       if (active) {
+        await closeDwell(now());
         log(`stopped ${active.name}: ${captured} responses, ${(bytes / 1024).toFixed(0)} KB${skipped ? `, ${skipped} not kept` : ""}`);
         active = null;
       }
@@ -406,6 +450,15 @@ export function registerRehearseRoutes(app: express.Application, rehearsal: Rehe
       sendError(res, e, 500);
     }
   });
+  app.post("/api/rehearse/step", async (req, res) => {
+    try {
+      const b = (req.body ?? {}) as { act?: unknown; step?: unknown };
+      await rehearsal.enter(b.act, b.step);
+      res.status(204).end();
+    } catch (e) {
+      sendError(res, e, 500);
+    }
+  });
   app.post("/api/rehearse/stop", async (_req, res) => {
     res.json(await rehearsal.stop());
   });
@@ -428,6 +481,10 @@ export function installRehearsal(app: express.Application, rehearsal: Rehearsal)
     }
   });
   if (rehearsal.allowed()) registerRehearseRoutes(app, rehearsal);
-  else app.use("/api/rehearse", (_req, res) => void res.status(404).json({ error: "the rehearsal is not switched on" }));
+  else {
+    // The client says which step is in view on every step; with the rehearsal off that is nothing to keep, and not an error.
+    app.post("/api/rehearse/step", (_req, res) => void res.status(204).end());
+    app.use("/api/rehearse", (_req, res) => void res.status(404).json({ error: "the rehearsal is not switched on" }));
+  }
   return mountFirst(app, recordingMiddleware(rehearsal));
 }

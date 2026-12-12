@@ -133,6 +133,15 @@ Under the data layers the map shows a keyless Esri raster basemap: World Light G
 
 The times shown are measured at the app server, from request to answer. The DBSQL time includes polling and any cold start.
 
+## Timing the talk
+
+Each step in `content/acts.yaml` has `seconds`, the honest time to land it (what is said, plus any wait the app makes). An act's minutes are derived from its steps, so the script does not write them; `pnpm build` and `pnpm check:acts` fail when a step has no seconds or an act still writes minutes that disagree.
+
+- The **critical path** is every step that is not `skim: true`: the major points, in the time they take. The **full run** adds the skim steps.
+- The presenter menu (Shift+P) shows both totals. With the timer on (T, or `?timer=1`) it also shows the time used and the critical-path time left from the step in view, and whether the talk is ahead or behind. The footer keeps only the timer, which counts against the critical path.
+- A rehearsal (the dev target, `STRATA_REHEARSAL=1`) keeps one dwell entry per step in its recording: when the step came into view and when it left (`*.d.json`; the app tells the server which step is in view while live). Dwell is never played back.
+- `pnpm timing <recording>` prints each step's planned and rehearsed seconds, the difference, and the critical-path and full totals. The recording is a name (looked for in `STRATA_RECORDINGS_DIR`, then `e2e/fixtures/recording`) or a folder. `scripts/fixtures/rehearsal-timing/` is a small example.
+
 ## Rehearsal and recorded mode
 
 A rehearsal records every `/api` response with the time it took, so the talk can run without the warehouses.

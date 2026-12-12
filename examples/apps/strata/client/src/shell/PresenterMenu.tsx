@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { rehearseApi, type RehearseApi, type RehearsalStatus } from "../api";
 import type { RecordingState } from "../recording";
+import { formatDuration } from "../../../server/timing";
+import { clock } from "./clock";
 
 interface Props {
   open: boolean;
@@ -14,6 +16,8 @@ interface Props {
   /** Skim: the arrow keys skip the steps the act script marks as quick ones. */
   skim: boolean;
   onSkim: () => void;
+  /** The talk's time in seconds: the critical path (every step that is not skim), the full run, and the critical path still to come from the step in view. */
+  pace?: { critical: number; full: number; left: number };
   api?: RehearseApi;
 }
 
@@ -43,7 +47,7 @@ export function rehearsalLine(s: RehearsalStatus | null): string {
  * The presenter's menu, hidden until `?presenter=1` or Shift+P: start and stop a rehearsal, choose the recording that
  * answers in recorded mode, switch live and recorded, and show or hide the timer.
  */
-export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, onChoose, showTimer, onTimer, skim, onSkim, api = rehearseApi }: Props) {
+export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, onChoose, showTimer, onTimer, skim, onSkim, pace, api = rehearseApi }: Props) {
   const [names, setNames] = useState<string[]>([]);
   const [status, setStatus] = useState<RehearsalStatus | null>(null);
   // Whether this app can rehearse at all (STRATA_REHEARSAL=1): without it the controls are not drawn.
@@ -52,6 +56,7 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLElement>(null);
+  const used = useSyncExternalStore(clock.subscribe, clock.get);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -156,6 +161,20 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
         </p>
         {error && <p className="engine-error">{error}</p>}
       </section>
+      )}
+
+      {pace && (
+        <section aria-label="Time" className="presenter-col presenter-pace">
+          <p className="engine-note">
+            Critical path <b>{formatDuration(pace.critical)}</b> · full run <b>{formatDuration(pace.full)}</b>
+          </p>
+          {showTimer && (
+            <p className="engine-note" role="status">
+              Used <b>{formatDuration(used)}</b> · critical path left <b>{formatDuration(pace.left)}</b>
+              {used > pace.critical - pace.left ? <span> · {formatDuration(used - (pace.critical - pace.left))} behind</span> : <span> · {formatDuration(pace.critical - pace.left - used)} ahead</span>}
+            </p>
+          )}
+        </section>
       )}
 
       <section aria-label="Timer" className="presenter-row">

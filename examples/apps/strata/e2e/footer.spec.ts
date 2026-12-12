@@ -122,9 +122,9 @@ test("Skim in the presenter menu: the arrows pass the skim steps, a dot click st
   await lods.locator(".dot").click();
   await ready(page);
   await expect(app).toHaveAttribute("data-step", "reg-lods");
-  // The timer still shows the whole budget.
+  // The timer paces against the critical path (21:15 to the nearest minute), skim steps left out, whether Skim is on or not.
   await page.keyboard.press("t");
-  await expect(page.locator(".timer")).toContainText("of 28 min");
+  await expect(page.locator(".timer")).toContainText("of 21 min");
 });
 
 for (const theme of THEMES) {
@@ -206,4 +206,27 @@ test("the basemap choice and Skim are still there after a reload", async ({ page
   await page.reload();
   await page.locator(".app").waitFor();
   await expect(page.getByLabel("Basemap")).toHaveValue("gray");
+});
+
+test("the presenter menu shows the critical path and the full run, and paces the talk against the critical path", async ({ page }) => {
+  await openApp(page, { hash: "#basin/0", query: "presenter=1&timer=1" });
+  const time = page.getByRole("region", { name: "Time", exact: true });
+  await expect(time).toContainText("Critical path 21:15 · full run 24:30");
+  await expect(time).toContainText("critical path left 21:15");
+  // Moving on spends the step: the first step is 1:15.
+  await page.keyboard.press("Escape");
+  await press(page, "ArrowRight");
+  await page.keyboard.press("Shift+P");
+  await expect(time).toContainText("critical path left 20:00");
+  // A skim step in view adds nothing of its own: from reg-types the path left is the same as from the step after it.
+  const left = async (hash: string) => {
+    await page.evaluate((h) => (window.location.hash = h), hash);
+    await expect(page.locator(".app")).toHaveAttribute("data-step", hash === "#registration/2" ? "reg-types" : "reg-monster");
+    if (!(await time.isVisible())) await page.keyboard.press("Shift+P");
+    return (await time.textContent())!.match(/critical path left (\d+:\d\d)/)![1];
+  };
+  await page.keyboard.press("Escape");
+  const atSkim = await left("#registration/2");
+  await page.keyboard.press("Escape");
+  expect(await left("#registration/3")).toBe(atSkim);
 });

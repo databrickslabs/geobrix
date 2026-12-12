@@ -1,3 +1,4 @@
+import { checkTiming } from "../../../server/timing";
 import type { ActsFile, Explainers } from "./types";
 
 const KINDS = ["architecture", "map", "panel"];
@@ -28,8 +29,8 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
     return false;
   };
   for (const act of acts) {
-    if (!act.id || !act.title || !isNum(act.minutes) || !Array.isArray(act.steps) || act.steps.length === 0) {
-      problems.push(`act ${act.id ?? "?"}: needs id, title, minutes and steps`);
+    if (!act.id || !act.title || !Array.isArray(act.steps) || act.steps.length === 0) {
+      problems.push(`act ${act.id ?? "?"}: needs id, title and steps`);
       continue;
     }
     dup("act", act.id);
@@ -65,6 +66,8 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
       }
     }
   }
+  // Every step has its seconds, and an act that still writes its minutes writes the ones its steps add up to.
+  problems.push(...checkTiming(acts.filter((a) => Array.isArray(a.steps))));
   return problems;
 }
 

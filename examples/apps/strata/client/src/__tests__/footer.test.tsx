@@ -139,3 +139,11 @@ test("the footer has a basemap select: gray, imagery, topo; a choice is passed o
   });
   expect(picked).toEqual(["topo"]);
 });
+
+test("the timer's budget is the critical path in minutes: skim steps are not in it", () => {
+  const timed: Act = { id: "t", title: "T", steps: [{ id: "a", kind: "map", title: "a", seconds: 600 }, { id: "b", kind: "map", title: "b", seconds: 300, skim: true }, { id: "c", kind: "map", title: "c", seconds: 300 }] };
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  act(() => root.render(<Footer acts={[timed]} act={timed} step={0} live onLive={() => undefined} tileSource="volume" onTileSource={() => undefined} showTimer onGoto={() => undefined} />));
+  expect(el.querySelector(".timer")?.textContent).toMatch(/of 15 min/);
+});

@@ -387,8 +387,11 @@ def preset_sql(table, function, presets):
 
 
 def read_resolution(res_m, area_m2, pixels=WINDOW_PIXELS):
-    """The pixel size to read an AOI at: the raster's own, or coarser when the AOI would hold more than `pixels` of them."""
-    return max(float(res_m), math.sqrt(float(area_m2) / pixels))
+    """The pixel size to read a window of `area_m2` at (the SQL function's formula): the raster's own, or when the window would hold
+    more than `pixels` of them, the next power of two times it. A COG's overviews are powers of two, and a request between two
+    of them is served from the finer, so a size that is only "coarse enough" would still decode the finer overview."""
+    res = float(res_m)
+    return res * 2.0 ** math.ceil(math.log2(max(1.0, math.sqrt(float(area_m2) / pixels) / res)))
 
 
 def _fill(sql, values):
@@ -411,7 +414,9 @@ def aoi_function_ddl(catalog, schema, gbx_schema):
             "rasters": f"`{catalog}`.`{schema}`.rasters",
             "gbx": _quote(gbx_schema) + ".",
             "aoi_geom": "st_makevalid(st_geomfromwkt(aoi_wkt, 4326))",
-            "aoi_area_m2": "st_area(st_transform(st_makevalid(st_geomfromwkt(aoi_wkt, 4326)), 5070))",
+            # the window read is the bounding box of the area, so the pixel size follows the box: an area that is mostly empty (a bowtie,
+            # a long diagonal, two far parts) would otherwise ask for a window over the 64 MiB read cap
+            "aoi_area_m2": "st_area(st_transform(st_envelope(st_makevalid(st_geomfromwkt(aoi_wkt, 4326))), 5070))",
             "footprint_hit": "st_intersects(r.footprint, aoi.g)",
             "window_pixels": f"{float(WINDOW_PIXELS)}",
         },
@@ -428,7 +433,7 @@ def _host_functions(spark):
 
     def area(wkt):
         g = shapely.from_wkt(wkt)
-        return float(shp_transform(to_albers, g).area)
+        return float(shp_transform(to_albers, shapely.envelope(g)).area)
 
     def hit(footprint_wkb, wkt):
         return bool(shapely.from_wkb(bytes(footprint_wkb)).intersects(shapely.from_wkt(wkt)))

@@ -5,6 +5,7 @@ Slope is a percent grade (rise over run times 100). Every raster here is synthet
 """
 
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,6 +20,8 @@ from shapely.geometry import Polygon, box
 import pytest
 
 pytestmark = pytest.mark.filterwarnings("ignore")
+
+LAKEFLOW = Path(__file__).resolve().parent.parent
 
 UTM13 = CRS.from_epsg(32613)  # the synthetic rasters: zone 13N, the central meridian at x = 500000
 X0, Y0 = 500000.0, 3540000.0
@@ -557,3 +560,30 @@ def test_a_transparent_png_for_a_tile_outside_the_raster_is_not_a_webp_tile(spar
     df = spark.createDataFrame([(1, encode("PNG")), (2, encode("WEBP"))], "z int, bytes binary")
     assert [r.z for r in T.only_format(df, "WEBP").collect()] == [2]
     assert [r.z for r in T.only_format(df, "PNG").collect()] == [1]
+
+
+def test_the_window_pixel_size_follows_the_box_of_the_area_not_its_area():
+    """A bowtie or a long diagonal has half the area of its box: the read is the box, so the box sets the pixel size."""
+    ddl = R.aoi_function_ddl("c", "s", "c.g")
+    assert "st_area(st_transform(st_envelope(st_makevalid(st_geomfromwkt(aoi_wkt, 4326))), 5070))" in ddl
+    bowtie = "POLYGON((-103.5 31.5, -103.0 32.0, -103.0 31.5, -103.5 32.0, -103.5 31.5))"
+    import pyproj
+    import shapely
+    from shapely.ops import transform as shp_transform
+
+    to_albers = pyproj.Transformer.from_crs("EPSG:4326", R.ALBERS, always_xy=True).transform
+    g = shapely.from_wkt(bowtie)
+    box_m2 = shp_transform(to_albers, shapely.envelope(g)).area
+    assert box_m2 / R.read_resolution(10.0, box_m2) ** 2 <= R.WINDOW_PIXELS * 1.0001
+
+
+def test_the_read_size_is_a_power_of_two_of_the_native_one_so_that_an_overview_serves_it():
+    """A request for a size between two overviews is served from the finer one: 18 m would decode the 10 m level, 27 M pixels."""
+    assert R.read_resolution(10.0, 640_000.0) == 10.0
+    for area_km2 in (800, 1313, 2626, 10_000, 100_000):
+        res = R.read_resolution(10.0, area_km2 * 1e6)
+        assert res in (10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0)
+        assert area_km2 * 1e6 / res**2 <= R.WINDOW_PIXELS * 1.0001
+    assert R.read_resolution(10.0, 2626e6) == 20.0 and R.read_resolution(30.0, 2626e6) == 30.0
+    sql = (LAKEFLOW / "serving" / "sql" / "aoi_raster_stats.sql").read_text()
+    assert sql.count("r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / {{window_pixels}}) / r.res_m))))") == 3

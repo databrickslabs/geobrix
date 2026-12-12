@@ -1,8 +1,9 @@
 -- aoi_raster_stats(aoi_wkt): slope, disturbance and elevation over an area of interest, from the `rasters` table.
 -- A Unity Catalog SQL table function. `transformations/raster.py` fills the double-brace names (`aoi_function_ddl` for Unity
 -- Catalog, `aoi_raster_stats` for a host test) and the raster_tiles task creates it. Slope is a percent grade.
--- Each raster is read as a window of the AOI through gbx_rst_fromfile, at its own pixel size, or coarser when the AOI would
--- hold more than 8 million pixels (a read over 64 MiB is refused). The area of a pixel comes from the tile that was read.
+-- Each raster is read as a window of the AOI through gbx_rst_fromfile, at its own pixel size, or at the next overview (twice, four
+-- times, ... the pixel size) when the window would hold more than 8 million pixels: a read over 64 MiB is refused, and a request
+-- for a size between two overviews is served from the finer one, so the size is rounded up to a power of two of the native one. The area of a pixel comes from the tile that was read.
 CREATE OR REPLACE FUNCTION {{function}}(
   aoi_wkt STRING COMMENT 'The area of interest as WKT in EPSG:4326, longitude first'
 )
@@ -13,7 +14,7 @@ WITH aoi AS (
   SELECT {{aoi_geom}} AS g, {{aoi_area_m2}} AS area_m2
 ),
 slope_tile AS (
-  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', greatest(r.res_m, sqrt(aoi.area_m2 / {{window_pixels}}))) AS t
+  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / {{window_pixels}}) / r.res_m))))) AS t
   FROM {{rasters}} r CROSS JOIN aoi
   WHERE r.kind = 'slope' AND {{footprint_hit}}
 ),
@@ -24,7 +25,7 @@ slope AS (
   FROM slope_tile
 ),
 cover_tile AS (
-  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', greatest(r.res_m, sqrt(aoi.area_m2 / {{window_pixels}}))) AS t
+  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / {{window_pixels}}) / r.res_m))))) AS t
   FROM {{rasters}} r CROSS JOIN aoi
   WHERE r.kind = 'nlcd' AND {{footprint_hit}}
 ),
@@ -34,7 +35,7 @@ cover AS (
   FROM cover_tile
 ),
 elev_tile AS (
-  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', greatest(r.res_m, sqrt(aoi.area_m2 / {{window_pixels}}))) AS t
+  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / {{window_pixels}}) / r.res_m))))) AS t
   FROM {{rasters}} r CROSS JOIN aoi
   WHERE r.kind = 'dem' AND {{footprint_hit}}
 ),

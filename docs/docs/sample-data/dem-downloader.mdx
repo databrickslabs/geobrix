@@ -111,7 +111,7 @@ meta = downloader.download_1m(bbox, VOLUME, workers=4)
 
 - The National Map API is slow and often answers a large box with a 504. The AOI is cut into 0.4 degree cells. A cell that times out is tried again with a backoff, then cut in four, down to 0.1 degrees. A cell that never answers is named in the error.
 - One tile is kept for each grid square: the newest project.
-- Files are copied as published from `prd-tnm.s3.amazonaws.com`, a tile is about 250 MB. Each is checked as a raster and against the size the API gives, then written whole to the Volume.
+- Files are copied as published from `prd-tnm.s3.amazonaws.com`, a tile is about 250 MB. Each is checked as a raster and against the size the file server states, then written whole to the Volume. The `size_bytes` column is what the API states, which can be about 20% over the file.
 - A re-run fetches only the files that are missing or fail the check. See [Robust Volume writes](./overview.mdx#robust-volume-writes).
 
 ---

@@ -228,7 +228,7 @@ class DemDownloader:
 
         The AOI is cut into cells (0.4 degrees), a cell that times out is retried and then cut in four, and the newest
         project is kept for each grid square. Returns one row per tile: ``item_id``, ``project``, ``utm_zone``, ``x``,
-        ``y``, ``publication_date``, ``size_bytes``, ``item_bbox`` (array<double>) and ``href``. A cell the API never
+        ``y``, ``publication_date``, ``size_bytes`` (what the API states, which can be well over the file's size), ``item_bbox`` (array<double>) and ``href``. A cell the API never
         answers raises ``TnmIncomplete`` unless ``allow_incomplete`` is true, which keeps the tiles found, a lower
         bound. ``_tnm`` is a test seam.
         """
@@ -283,7 +283,7 @@ class DemDownloader:
 
         Tiles are listed as in ``discover_1m`` and fetched as published (no window, no re-encode) from the public
         ``prd-tnm`` bucket, ``workers`` at once. Each file goes to local disk, is checked as a raster and against the
-        size the API gave, then is written whole to the Volume (see the robust write path in ``fetch_files``). A
+        size the file server states, then is written whole to the Volume (see the robust write path in ``fetch_files``). A
         manifest ``_gbx_manifest.json`` in ``out_dir`` records path, size, sha256 and status, so a re-run fetches only
         what is missing or fails its check. A write that does not land whole raises ``VolumeWriteError``; a tile that
         could not be fetched raises ``FetchFailed``, after the rest are done.
@@ -296,7 +296,6 @@ class DemDownloader:
 
         tiles = self._tnm_tiles(bbox, allow_incomplete, _tnm)
         assets = [(t.item_id, "data", t.href, t.name) for t in tiles]
-        sizes = {t.name: t.size for t in tiles if t.size is not None}
         rows = H.fetch_rows(
             assets,
             out_dir,
@@ -307,7 +306,7 @@ class DemDownloader:
             label="3DEP 1 m",
             workers=workers,
             manifest=manifest,
-            sizes=sizes,
+            probe=True,  # the size to check is the file server's own: the API's sizeInBytes is not the file's size
             strict=True,
         )
         return H._spark(spark).createDataFrame(rows, H.RESULT_DDL)

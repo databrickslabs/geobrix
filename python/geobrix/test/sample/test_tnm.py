@@ -205,7 +205,12 @@ class FakeFiles:
     """Stands in for the download: copies a prepared GeoTIFF, can fall short."""
 
     def __init__(self, src, short_first=0):
+        from types import SimpleNamespace
+
         self.src, self.calls, self.short_first = src, [], short_first
+        self.probe = lambda url, allowed_hosts=None: SimpleNamespace(
+            size=os.path.getsize(src)
+        )
 
     def __call__(self, url, outpath, allowed_hosts=None, **kw):
         self.calls.append(url)
@@ -226,7 +231,9 @@ class FakeTnm:
 
 
 def _tiles(src, n=3):
-    size = os.path.getsize(src)
+    size = int(
+        os.path.getsize(src) * 1.2
+    )  # the API states a size well over the file's (measured: about 20%)
     out = []
     for k in range(n):
         out.append(tnm._tile_of(item("NM_Lea_2018_D18", 40 + k, 366, size=size)))
@@ -248,7 +255,9 @@ def test_discover_1m_returns_one_row_per_tile(spark, tmp_path):
         366,
         "NM_Lea_2018_D18",
     )
-    assert r["href"].startswith(BASE) and r["size_bytes"] == os.path.getsize(src)
+    assert r["href"].startswith(BASE) and r["size_bytes"] == int(
+        os.path.getsize(src) * 1.2
+    )
     assert r["item_id"] == "USGS_1M_13_x40y366_NM_Lea_2018_D18"
 
 

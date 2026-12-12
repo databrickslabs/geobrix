@@ -427,29 +427,31 @@ All four kernels pass the 1.2x line on both computes, so all four are native def
 
 ### JVM forms {#native-jvm}
 
-The JVM form (L1) of a function that takes or returns a geometry hands the geometry to the JVM function as EWKB. It returns the result as a `GEOMETRY`, and it takes every form of a geometry. Each row times it against the Python level in a native session on DBR 19 (one driver and two `m5d.2xlarge` workers, with the JAR). Times are the median of three iterations. The speed-up is Python time over JVM time at 1x, 4x and 16x rows.
+The JVM form (L1) of a function that takes or returns a geometry is a builder the JAR installs under the SQL name. It hands the geometry to the JVM function as EWKB, and it evaluates each argument once per row, however many times the form reads it. It returns the result as a `GEOMETRY`, and it takes every form of a geometry. Each row times it against the Python level in a native session on DBR 19 (one driver and two `m5d.2xlarge` workers, with the JAR). Times are the median of three iterations, measured on 12 December 2026. The speed-up is Python time over JVM time at 1x, 4x and 16x rows.
 
 | Function | Takes a geometry argument | Speed-up at 1x, 4x, 16x | Native default |
 |---|---|---|---|
-| `gbx_custom_centroid` | No | 13.4x, 8.2x, 32.6x | Yes |
+| `gbx_custom_centroid` | No | 4.9x, 7.6x, 19.5x | Yes |
 | `gbx_rst_boundingbox` | No | 1.10x, 1.26x, 1.35x | Yes |
-| `gbx_bng_centroid` | No | 3.8x, 4.3x, 15.1x | Yes (already) |
-| `gbx_bng_pointascell` | Yes | 4.7x, 3.2x, 6.9x | Yes |
-| `gbx_bng_polyfill` | Yes | 6.2x, 6.7x, 8.5x | Yes |
-| `gbx_bng_geomkring` | Yes | 5.1x, 5.1x, not run | Yes |
-| `gbx_bng_geomkloop` | Yes | 5.3x, 5.2x, not run | Yes |
-| `gbx_bng_tessellate` | Yes | 2.3x, 2.3x, not run | Yes |
-| `gbx_bng_cellunion` | Chips | 2.9x, 3.6x, 3.9x | Yes |
-| `gbx_bng_cellintersection` | Chips | 3.3x, 3.8x, 4.1x | Yes |
-| `gbx_custom_pointascell` | Yes | 6.8x, 4.4x, 15.0x | Yes |
-| `gbx_custom_polyfill` | Yes | 7.4x, 7.7x, 17.4x | Yes |
-| `gbx_custom_geomkring` | Yes | 4.8x, not run, not run | Yes |
-| `gbx_custom_geomkloop` | Yes | 4.7x, not run, not run | Yes |
-| `gbx_st_transformcrs` | Yes | 2.5x, 2.7x, 2.6x | Yes |
+| `gbx_bng_centroid` | No | 3.8x, 4.9x, 8.3x | Yes (already) |
+| `gbx_bng_pointascell` | Yes | 2.9x, 3.2x, 5.7x | Yes |
+| `gbx_bng_polyfill` | Yes | 5.9x, 6.2x, 6.5x | Yes |
+| `gbx_bng_geomkring` | Yes | 5.3x, not run, not run | Yes |
+| `gbx_bng_geomkloop` | Yes | 5.5x, 5.5x, not run | Yes |
+| `gbx_bng_tessellate` | Yes | 2.2x, 2.2x, not run | Yes |
+| `gbx_bng_cellunion` | Chips | 2.3x, 2.6x, 3.4x | Yes |
+| `gbx_bng_cellintersection` | Chips | 2.5x, 2.6x, 3.5x | Yes |
+| `gbx_custom_pointascell` | Yes | 3.0x, 4.4x, 10.3x | Yes |
+| `gbx_custom_polyfill` | Yes | 5.6x, 9.5x, 10.4x | Yes |
+| `gbx_custom_geomkring` | Yes | 4.2x, 4.2x, not run | Yes |
+| `gbx_custom_geomkloop` | Yes | 4.4x, 4.4x, not run | Yes |
+| `gbx_st_transformcrs` | Yes | 3.1x, 3.0x, 3.1x | Yes |
 
-"Not run" means the Python level was projected past the 20-minute cap of a rung, so the benchmark skipped it. At 16x the JVM took 135 s and 144 s for the BNG rings, and 109 s and 111 s for the custom-grid rings.
+"Not run" means the Python level was projected past the 20-minute cap of a rung, so the benchmark skipped it. At 16x the JVM took 146 s and 138 s for the BNG rings, 118 s for the tessellation, and 118 s and 116 s for the custom-grid rings.
 
-Every form is at least 1.2x faster than the Python level at 4x or 16x rows. Two forms, `gbx_custom_geomkring` and `gbx_custom_geomkloop`, were measured at 1x only, because the Python level passed the cap from 4x. All 15 are native defaults.
+Every form is at least 1.2x faster than the Python level at every rung where both ran. `gbx_bng_geomkring` ran at 1x only, because its 4x projection of 1210 s passed the cap by 10 s. `gbx_rst_boundingbox` was not measured again in this pass. All 15 are native defaults.
+
+`gbx_st_transformcrs` answers every geometry on the JVM for a literal EPSG target, with no routing and no Python call. A target column keeps the routing, which runs a Python call for every row.
 
 `gbx_st_legacyaswkb` is not in the table. It returns BINARY WKB in both modes, like every `*_aswkb`, so its JVM form is the one it has in a wkb session. That form measured 3.9x and 5.8x faster at 1x and 4x rows, as the [JVM level table](#jvm-level-with-the-jar) shows.
 
@@ -463,13 +465,13 @@ A native session uses these levels by default. A wkb session keeps its levels.
 |---|---|---|---|
 | `gbx_h3_cell_bbox` | SQL kernel (L0), then Python | A cell id | 1.3x to 3.6x |
 | `gbx_st_crs`, `gbx_st_setcrs`, `gbx_st_makevalid` | SQL kernel (L0), then Python | A `GEOMETRY` | 1.8x to 3.7x |
-| `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate` | JVM (L1), then Python | Every geometry form | 2.3x to 8.5x |
-| `gbx_bng_cellunion`, `gbx_bng_cellintersection` | JVM (L1), then Python | Chips with a `GEOMETRY` or `BINARY` field | 2.9x to 4.1x |
-| `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop` | JVM (L1), then Python | Every geometry form | 4.4x to 17.4x |
-| `gbx_st_transformcrs` | JVM (L1), then Python | Every geometry form | 2.5x to 2.7x |
-| `gbx_custom_centroid` | JVM (L1), then Python | A cell id and a grid | 8x to 33x |
+| `gbx_bng_pointascell`, `gbx_bng_polyfill`, `gbx_bng_geomkring`, `gbx_bng_geomkloop`, `gbx_bng_tessellate` | JVM (L1), then Python | Every geometry form | 2.2x to 6.5x |
+| `gbx_bng_cellunion`, `gbx_bng_cellintersection` | JVM (L1), then Python | Chips with a `GEOMETRY` or `BINARY` field | 2.3x to 3.5x |
+| `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring`, `gbx_custom_geomkloop` | JVM (L1), then Python | Every geometry form | 3.0x to 10.4x |
+| `gbx_st_transformcrs` | JVM (L1), then Python | Every geometry form | 3.0x to 3.1x |
+| `gbx_custom_centroid` | JVM (L1), then Python | A cell id and a grid | 4.9x to 20x |
 | `gbx_rst_boundingbox` | JVM (L1), then Python | A tile | 1.26x and 1.35x at 4x and 16x rows |
-| `gbx_bng_centroid` | JVM (L1), then Python | A cell id | 3.8x to 15x. It was already a default. |
+| `gbx_bng_centroid` | JVM (L1), then Python | A cell id | 3.8x to 8.3x. It was already a default. |
 
 The SQL kernels run on every compute that creates SQL functions, Serverless included. The JVM level needs a dedicated cluster with the JAR. On Serverless and standard compute, the JVM-form functions run at the Python level, which takes every geometry form.
 

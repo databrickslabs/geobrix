@@ -93,6 +93,8 @@ GeoBrix hands a `GEOMETRY` or `GEOGRAPHY` to the JVM as EWKB, which keeps its SR
 
 These forms are not SQL functions, so Spark accepts them inside a generator. `SELECT explode(gbx_bng_polyfill(g, 3))` and `LATERAL VIEW explode(gbx_bng_tessellate(g, 3, true))` work as they do in the default mode.
 
+`gbx_st_transformcrs` answers every geometry on the JVM, with Z, M or neither, when the target is a literal EPSG code. A target column, or a CRS with no EPSG code, goes to the Python level, which adds a Python call for every row.
+
 On compute without the JAR, such as Serverless and standard access mode, these functions run at the Python level. That level takes every form too, so the same code runs everywhere. The manager prints one line that says why.
 
 Every other function takes every form, in both modes. That covers the table functions, the aggregates, the `_array` twins, the H3 and quadbin functions, the raster functions and the other cleaning functions. So do the functions with a default that takes no geometry argument: `gbx_h3_cell_bbox`, `gbx_custom_centroid`, `gbx_bng_centroid`, `gbx_rst_boundingbox` and `gbx_st_legacyaswkb`.

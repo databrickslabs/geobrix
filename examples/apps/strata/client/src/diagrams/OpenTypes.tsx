@@ -16,7 +16,7 @@ const LEGEND = [
 export function OpenTypes({ reveal }: DiagramProps) {
   return (
     <>
-      <svg viewBox="0 0 1240 560" role="img" aria-labelledby="dg-types-t dg-types-d">
+      <svg viewBox="0 0 1240 560" role="group" aria-labelledby="dg-types-t dg-types-d">
         <title id="dg-types-t">{TITLE}</title>
         <desc id="dg-types-d">{DESC}</desc>
 
@@ -89,7 +89,7 @@ export function OpenTypes({ reveal }: DiagramProps) {
     
     <g className={at(reveal, 1, "reveal r2")}>
       <g className="node"><rect className="box" x="250" y="302" width="800" height="80" rx="16" fill="url(#layerG)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd3)"/>
-        <a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="dark-only" href={logos.deltaDark} x="272" y="314" width="128" height="27" role="img" aria-label="Delta Lake logo"/></a><a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="light-only" href={logos.deltaLight} x="272" y="314" width="128" height="27" role="img" aria-label="Delta Lake logo"/></a>
+        <a href="https://delta.io/" target="_blank" rel="noopener noreferrer" aria-label="Delta Lake"><image className="dark-only" href={logos.deltaDark} x="272" y="314" width="128" height="27" aria-hidden="true"/><image className="light-only" href={logos.deltaLight} x="272" y="314" width="128" height="27" aria-hidden="true"/></a>
         <text x="272" y="357" fontSize="11" fill="#a7b6ba">GEOMETRY and GEOGRAPHY columns in Delta Lake tables and managed Iceberg v3 tables</text>
         <text x="272" y="373" fontSize="10" fill="#86999f">Governed by Unity Catalog</text></g>
     </g>

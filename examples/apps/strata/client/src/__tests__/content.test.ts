@@ -146,15 +146,28 @@ describe("diagrams", () => {
     for (const s of archSteps) expect(diagrams[s.diagram!], s.id).toBeDefined();
   });
 
-  test.each(Object.keys(diagrams))("%s has role img, a title and a description", (name) => {
+  test.each(Object.keys(diagrams))("%s has a role, a title and a description", (name) => {
     const html = render(name, 0, 1);
     const svg = html.match(/<svg[^>]*>/)![0];
-    expect(svg).toMatch(/role="img"/);
+    // A diagram with links is a group: an img hides its children from assistive tech, and a link inside it is then nested interactive.
+    expect(svg).toMatch(html.includes("<a ") ? /role="group"/ : /role="img"/);
     const ids = [...svg.matchAll(/aria-labelledby="([^"]+)"/g)].flatMap((m) => m[1].split(" "));
     expect(ids).toHaveLength(2);
     for (const id of ids) expect(html).toContain(`id="${id}"`);
     expect(html).toMatch(/<title id="[^"]+">[^<]{8,}<\/title>/);
     expect(html).toMatch(/<desc id="[^"]+">[^<]{40,}<\/desc>/);
+  });
+
+  test.each(Object.keys(diagrams))("%s: a logo link has one accessible name and its images are decorative", (name) => {
+    for (const reveals of [1, 2, 3, 4]) {
+      for (let reveal = 0; reveal < reveals; reveal++) {
+        const html = render(name, reveal, reveals);
+        for (const a of html.matchAll(/<a [^>]*>(.*?)<\/a>/g)) {
+          expect(a[0], `${name} link`).toMatch(/aria-label="[^"]+"/);
+          for (const img of a[1].matchAll(/<image [^>]*>/g)) expect(img[0], `${name} image in a link`).toMatch(/aria-hidden="true"/);
+        }
+      }
+    }
   });
 
   test.each(archSteps.map((s) => [s.id, s.diagram!, s.reveals ?? 1] as const))("%s reveals one stage per step", (_id, name, reveals) => {

@@ -15,7 +15,7 @@ const LEGEND = [
 export function ProductAndGeoBrix({ reveal }: DiagramProps) {
   return (
     <>
-      <svg viewBox="0 0 1240 590" role="img" aria-labelledby="dg-geobrix-t dg-geobrix-d">
+      <svg viewBox="0 0 1240 590" role="group" aria-labelledby="dg-geobrix-t dg-geobrix-d">
         <title id="dg-geobrix-t">{TITLE}</title>
         <desc id="dg-geobrix-d">{DESC}</desc>
 
@@ -196,9 +196,9 @@ export function ProductAndGeoBrix({ reveal }: DiagramProps) {
     
     <g className="reveal r4">
       <g className="node"><rect className="box" x="696" y="296" width="508" height="166" rx="16" fill="url(#store5)" stroke="#9fc3d6" strokeOpacity=".5" strokeWidth="1.3"/>
-        <a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="dark-only" href={logos.deltaDark} x="714" y="309" width="114" height="24" role="img" aria-label="Delta Lake logo"/></a><a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="light-only" href={logos.deltaLight} x="714" y="309" width="114" height="24" role="img" aria-label="Delta Lake logo"/></a>
+        <a href="https://delta.io/" target="_blank" rel="noopener noreferrer" aria-label="Delta Lake"><image className="dark-only" href={logos.deltaDark} x="714" y="309" width="114" height="24" aria-hidden="true"/><image className="light-only" href={logos.deltaLight} x="714" y="309" width="114" height="24" aria-hidden="true"/></a>
         <text x="840" y="327" fontSize="14" fill="#9fc3d6" textAnchor="middle">+</text>
-        <a href="https://iceberg.apache.org/" target="_blank" rel="noopener noreferrer"><image href={logos.iceberg} x="852" y="307" width="96" height="26" role="img" aria-label="Apache Iceberg logo"/></a>
+        <a href="https://iceberg.apache.org/" target="_blank" rel="noopener noreferrer" aria-label="Apache Iceberg"><image href={logos.iceberg} x="852" y="307" width="96" height="26" aria-hidden="true"/></a>
         <rect x="1038" y="310" width="152" height="22" rx="11" fill="#0f1e24" stroke="#ff3621" strokeOpacity=".75"/>
         <text x="1114" y="325" fontSize="10.5" fill="#ffd2c9" textAnchor="middle">FILE (Beta) · raster files</text>
       </g>

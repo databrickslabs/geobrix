@@ -1,7 +1,7 @@
 // axe on one step of each kind, in both themes: no serious or critical violation.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { openApp, THEMES } from "./helpers";
+import { openApp, positions, press, THEMES } from "./helpers";
 
 const STEPS = [
   { kind: "architecture", hash: "#registration/0", id: "reg-formats" },
@@ -55,4 +55,31 @@ for (const theme of THEMES) {
       expect(bad.map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`), hash).toEqual([]);
     }
   });
+}
+
+// Every part of every architecture step, in both themes: a diagram's later parts add links, labels and logos that its first part
+// does not have, so the first part alone says little.
+const ACTS = [...new Set(positions().map((p) => p.act))];
+for (const theme of THEMES) {
+  for (const act of ACTS) {
+    const inAct = positions().filter((p) => p.act === act);
+    const arch = inAct.filter((p) => p.kind === "architecture");
+    if (arch.length === 0) continue;
+    test(`axe: every part of every architecture step in the ${act} act, ${theme} theme`, async ({ page }) => {
+      await openApp(page, { theme, hash: `#${act}/0` });
+      for (let i = 0; i < inAct.length; i++) {
+        const here = inAct[i];
+        await expect(page.locator(".app")).toHaveAttribute("data-step", here.id);
+        if (here.kind === "architecture") {
+          const results = await new AxeBuilder({ page }).analyze();
+          const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+          expect(
+            bad.map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`),
+            `${here.id} part ${here.reveal + 1} of ${here.reveals}`,
+          ).toEqual([]);
+        }
+        if (i < inAct.length - 1) await press(page, "ArrowRight");
+      }
+    });
+  }
 }

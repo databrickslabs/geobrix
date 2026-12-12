@@ -118,6 +118,7 @@ def test_the_geometry_inputs_of_the_manifest_are_found():
         "gbx_h3_geomkring",
         "gbx_rst_clip",
         "gbx_rst_sample",
+        "gbx_rst_samplepoints",
         "gbx_rst_fromfile",
         "gbx_rst_viewshed",
         "gbx_rst_rasterize",
@@ -136,7 +137,7 @@ def test_the_geometry_inputs_of_the_manifest_are_found():
         assert twin in names, twin
         assert any(p.geometry for p in MAN.functions[twin].params), twin
     assert (
-        len(names) == 58
+        len(names) == 59
     )  # the survey's count: a function that takes a geometry and is missed here is missed everywhere
 
 

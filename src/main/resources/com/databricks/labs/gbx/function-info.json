@@ -1476,6 +1476,17 @@
       ],
       "since": "0.4.0"
     },
+    "gbx_rst_samplepoints": {
+      "examples": "Examples:\n      > WITH pts AS ( SELECT array( 'SRID=32618;POINT(500320 4500320)', 'SRID=32618;POINT(500105 4500505)', 'SRID=32618;POINT(500605 4500105)', 'SRID=32618;POINT(501000 4500000)' ) AS points ) SELECT gbx_rst_samplepoints(tile, points) AS values FROM dem_rasters CROSS JOIN pts;",
+      "usage_args": "tile, points_array, [crs]",
+      "description": "Return the pixel value of each band at each point of an array, reading the tile once.",
+      "surfaces": [
+        "session",
+        "uc",
+        "python"
+      ],
+      "since": "0.6.1"
+    },
     "gbx_rst_savi": {
       "examples": "Examples:\n      > SELECT gbx_rst_savi(tile, 1, 2, 0.5) AS savi FROM multiband_rasters;",
       "usage_args": "tile, red_idx, nir_idx, [l]",

@@ -75,7 +75,7 @@ def test_every_function_is_in_exactly_one_guide(caps_mod, man):
             assert fn not in seen, f"{fn} is in {seen[fn]} and {g.id}"
             seen[fn] = g.id
     assert set(seen) == set(man.functions)
-    assert len(seen) == 265
+    assert len(seen) == 266
 
 
 def test_every_python_datasource_is_in_exactly_one_guide(caps_mod, man):

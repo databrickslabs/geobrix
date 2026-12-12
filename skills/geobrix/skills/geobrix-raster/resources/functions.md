@@ -2,7 +2,7 @@
 
 # Functions of `geobrix-raster`
 
-GeoBrix 0.6.x. 165 SQL functions in 8 capability guides. Call a function from SQL by its `gbx_` name. The Python column is `<package>.functions.<name>`: import it as `from databricks.labs.gbx.<package> import functions`.
+GeoBrix 0.6.x. 166 SQL functions in 8 capability guides. Call a function from SQL by its `gbx_` name. The Python column is `<package>.functions.<name>`: import it as `from databricks.labs.gbx.<package> import functions`.
 
 ## Raster tiles, large rasters, virtual tiles and raster I/O helpers
 
@@ -139,6 +139,7 @@ Read more: [Raster Sampling](https://databrickslabs.github.io/geobrix/docs/api/r
 | `gbx_rst_min` | Return the minimum of the valid pixels of each band. | `rasterx.functions.rst_min` | 0.2.0 | [api/raster-functions](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_min) |
 | `gbx_rst_pixelcount` | Return the number of valid pixels of each band. | `rasterx.functions.rst_pixelcount` | 0.2.0 | [api/raster-functions](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_pixelcount) |
 | `gbx_rst_sample` | Return the pixel value of each band at a point. | `rasterx.functions.rst_sample` | 0.4.0 | [api/raster-functions](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_sample) |
+| `gbx_rst_samplepoints` | Return the pixel value of each band at each point of an array, reading the tile once. | `rasterx.functions.rst_samplepoints` | 0.6.1 | [api/raster-functions](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_samplepoints) |
 | `gbx_rst_stats_partial` | Give the mergeable state of each band of a tile, so a statistic over many tiles needs no pixel. | `rasterx.functions.rst_stats_partial` | 0.6.0 | [api/raster-functions](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_stats_partial) |
 | `gbx_rst_summary` | Return a JSON summary of the raster with per-band statistics. | `rasterx.functions.rst_summary` | 0.2.0 | [api/raster-functions](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_summary) |
 | `gbx_rst_tryopen` | Test whether tile bytes open as a raster. | `rasterx.functions.rst_tryopen` | 0.2.0 | [api/raster-functions](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_tryopen) |

@@ -1,7 +1,7 @@
 ---
 title: New in 0.6.1
 sidebar_label: New
-description: What GeoBrix 0.6.1 adds — native spatial types mode, tile tables, terrain tiles, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
+description: What GeoBrix 0.6.1 adds — native spatial types mode, tile tables, terrain tiles, tile id functions, a GeoParquet reader, evaluator and writer, the Big Data Formats docs, an H3 resolution fit for a raster, faster H3 covering, many-point raster sampling, crop-data downloaders, the H3 Pixels example series with a yield model, and progress lines for long cells.
 ---
 
 # New in 0.6.1
@@ -69,6 +69,13 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
   - See [Choosing a resolution](../../api/grid-raster-tessellation.mdx#choosing-a-resolution).
 - **H3 covering is faster for fine cells.**
   - `gbx_rst_h3_rastertogrid*` with `assignment => 'covering'` is vectorised when the cells are smaller than the pixels.
+
+## Raster sampling {#raster-sampling}
+
+- **[`gbx_rst_samplepoints`](../../api/raster-functions.mdx#rst_samplepoints) samples one tile at many points in one call.**
+  - It returns one array of band values per point, in order. Each is what `gbx_rst_sample` gives for that point.
+  - The tile opens once, and each block that holds a point is read once. Group the points per tile with `collect_list`.
+  - It runs in a session and on Unity Catalog, where the points are an `ARRAY<GEOMETRY>`.
 
 ## Unity Catalog {#unity-catalog}
 

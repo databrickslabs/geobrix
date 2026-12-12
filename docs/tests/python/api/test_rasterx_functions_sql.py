@@ -659,6 +659,19 @@ def test_dem_processing_sql_example(spark, dem_rasters_view, example_attr):
     assert result[0][out_col] is not None
 
 
+def test_rst_samplepoints_sql_example(spark, dem_rasters_view):
+    """The samplepoints example runs as written: one array per point, in order, NULL for the point outside the DEM,
+    and each element equal to rst_sample of the same point."""
+    sql = rasterx_functions_sql.rst_samplepoints_sql_example()
+    got = spark.sql(sql).collect()[0]["values"]
+    assert len(got) == 4 and got[3] is None
+    assert [v[0] for v in got[:3]] == pytest.approx([302.0061340332031, 51.75143051147461, 268.653076171875])
+    one = spark.sql(
+        "SELECT gbx_rst_sample(tile, 'SRID=32618;POINT(500105 4500505)') AS v FROM dem_rasters"
+    ).first()["v"]
+    assert list(got[1]) == list(one)
+
+
 # ============================================================================
 # Spectral Indices
 # ============================================================================

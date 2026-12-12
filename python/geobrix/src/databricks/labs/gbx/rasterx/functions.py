@@ -5382,6 +5382,37 @@ def rst_sample(
     )
 
 
+def rst_samplepoints(
+    tile: ColLike,
+    points_array: ColLike,
+    crs: ColLike = None,
+) -> Column:
+    """Return the pixel value of each band at each point of an array, reading the tile once.
+
+    Args:
+        tile: The raster tile.
+        points_array: The POINTs as WKB, EWKB, WKT or EWKT, as an array, for example
+            `collect_list(geom)` over the points of one tile. A NULL or empty element gives
+            NULL in its place.
+        crs: The CRS of a point with no SRID: `EPSG:<code>`, `ESRI:<code>`, WKT or an
+            integer code. The raster CRS when NULL. SQL default: ``NULL``.
+
+    Returns:
+        One array per point, in the order of `points_array`: the value of each band, as
+        `gbx_rst_sample` gives it. NULL for a point outside the raster, a NULL or empty
+        point, or one with coordinates that are not finite; a band on NoData is NULL in
+        its array. An empty array gives an empty array.
+
+    SQL: ``gbx_rst_samplepoints(tile, points_array, [crs])``
+    """
+    return _api.call(
+        "gbx_rst_samplepoints",
+        tile,
+        points_array,
+        crs,
+    )
+
+
 def rst_savi(
     tile: ColLike,
     red_idx: ColLike,

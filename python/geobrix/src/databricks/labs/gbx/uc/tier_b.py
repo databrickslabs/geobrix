@@ -299,6 +299,37 @@ def rst_sample(tile, geom, crs):
 HANDLERS["gbx_rst_sample"] = rst_sample
 
 
+def rst_samplepoints(tile, points_array, crs):
+    """gbx_rst_samplepoints: the value of each band at each POINT of an ARRAY<GEOMETRY> (each in its own SRID; `crs`
+    names the SRID of a point that has none), in the array's order; element i is gbx_rst_sample of point i.
+    """
+    import shapely
+
+    from databricks.labs.gbx.core.crs import parse_uc_crs
+
+    fn = "gbx_rst_samplepoints"
+    if tile is None or points_array is None:
+        return None
+    source = None if crs is None else parse_uc_crs(crs, fn=fn).code
+    points = [
+        None if b is None else shapely.from_wkb(b) for b in _wkb_array(points_array)
+    ]
+    for p in points:
+        if p is not None and p.geom_type != "Point":
+            raise _Parameter(
+                f"{fn}: needs POINT geometries; got {p.geom_type.upper()}. "
+                "Fix: pass an array of the points to sample, for example collect_list(st_point(x, y))"
+            )
+    return with_dataset(
+        fn,
+        tile,
+        lambda ds: _kernel("ops", "sample_points")(ds, points, geom_crs=source),
+    )
+
+
+HANDLERS["gbx_rst_samplepoints"] = rst_samplepoints
+
+
 def rst_tryopen(tile):
     """gbx_rst_tryopen: whether the tile's bytes open as a raster. Bytes that do not open, and an error tile, are
     false (the answer, not a missing value); a NULL tile is NULL."""

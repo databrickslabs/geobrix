@@ -1987,6 +1987,24 @@ REGISTRY: Dict[str, FnSpec] = {
         core=False,
         fingerprint=False,
     ),
+    # --- samplepoints (ops.py): timing-only, as rst_sample: 64 copies of the sample point in one call ---
+    "rst_samplepoints": FnSpec(
+        "rst_samplepoints",
+        "gbx_rst_samplepoints",
+        "format",
+        ("pure-core",),
+        {},
+        core_fn=lambda ds, a: ops.sample_points(
+            ds, [shapely.wkb.loads(_SAMPLE_POINT_WKB)] * 64
+        ),
+        col_fn=lambda t, a: rx.rst_samplepoints(
+            t, F.array(*[F.lit(_SAMPLE_POINT_WKB)] * 64)
+        ),
+        sources=_OPS_LIGHT,
+        heavy=False,
+        core=False,
+        fingerprint=False,
+    ),
     # --- bucket C, group C1: readers + buildoverviews -------------------------
     # The reader/constructor fns take CONTENT or a PATH, not an open dataset, so
     # they use the `input_kind` adapter: the runner hands core_fn the raw bytes

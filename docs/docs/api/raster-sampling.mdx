@@ -47,6 +47,10 @@ If the point falls outside the raster's extent, or if the raster's geotransform 
 
 On a [virtual tile](./virtual-tiles), the Python level of `rst_sample` reads only the block of the file that holds the point. The points of one file in a Spark task share one open of it. Many points per tile are cheap when a file's rows stay together in a task. They do when a tile DataFrame is cross-joined with a broadcast point table. After a shuffle that scatters them, group them again with `repartition(n, "tile.path").sortWithinPartitions("tile.path")` (see [Virtual tile read performance](./performance#virtual-tile-read-performance)). A clipped or reprojected virtual tile is read whole, as the other pixel functions read it.
 
+### Many points in one call — `rst_samplepoints`
+
+For a table with many points per raster, use [`rst_samplepoints`](./raster-functions#rst_samplepoints). It takes the tile and an array of points, and returns one array of band values per point, in order. Each is what `rst_sample` gives for that point. Group the points per tile with `collect_list(struct(id, geom))`, then zip the result back to the ids with `arrays_zip`. For a large raster, group by a coarse cell of the points, so each call stays small. The tile opens once per call, and each block that holds a point is read once. [Performance](./performance#many-points) lists the speed-up.
+
 For `rst_sample` examples (doc-tested), see the [`rst_sample` function reference](./raster-functions#rst_sample).
 
 ---

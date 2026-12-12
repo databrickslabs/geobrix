@@ -1019,6 +1019,11 @@ EXAMPLES = {
         "sample",
         "SELECT gbx_rst_sample(c0, 'POINT(400015 5759995)') AS out FROM gbx_example",
     ),
+    "gbx_rst_samplepoints": (
+        "RASTER_STAT",
+        "samplepoints",
+        "SELECT gbx_rst_samplepoints(c0, c1) AS out FROM gbx_example",
+    ),
     "gbx_rst_savi": (
         "SPEC_CALC",
         "savi",

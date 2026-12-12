@@ -1,6 +1,6 @@
 # GeoBrix
 
-> GeoBrix is a Databricks Labs spatial library for raster, discrete global grids and vector data. These docs describe GeoBrix 0.6.x, the latest release. GeoBrix has 265 SQL functions, each starting with `gbx_`, and Python, Unity Catalog SQL and Scala surfaces. It adds to the Databricks built-in `st_*` and `h3_*` functions and does not replace them.
+> GeoBrix is a Databricks Labs spatial library for raster, discrete global grids and vector data. These docs describe GeoBrix 0.6.x, the latest release. GeoBrix has 266 SQL functions, each starting with `gbx_`, and Python, Unity Catalog SQL and Scala surfaces. It adds to the Databricks built-in `st_*` and `h3_*` functions and does not replace them.
 
 The docs site describes the release on the `main` branch, 0.6.x. It has no version selector. DBLabs Mosaic (unprefixed `st_*`, `grid_*` and `rst_*` names) is the retired predecessor. GeoBrix 0.5.2 is the last 0.5 release. See the versions page before you mix names.
 
@@ -18,7 +18,7 @@ To find a function, read the function index. To use a function, read its package
 
 ## API by package
 
-- [RasterX Function Reference](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 171 RasterX functions.
+- [RasterX Function Reference](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 172 RasterX functions.
 - [GridX Function Reference](https://databrickslabs.github.io/geobrix/docs/api/gridx-functions): 65 GridX functions.
 - [VectorX Function Reference](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions): 25 VectorX functions.
 - [PMTiles Function Reference](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 1 PMTiles function.

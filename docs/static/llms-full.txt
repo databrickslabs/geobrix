@@ -1,6 +1,6 @@
 # GeoBrix function index
 
-> Every GeoBrix SQL function and every reader and writer, for GeoBrix 0.6.x. 265 functions. The index of the docs is https://databrickslabs.github.io/geobrix/llms.txt.
+> Every GeoBrix SQL function and every reader and writer, for GeoBrix 0.6.x. 266 functions. The index of the docs is https://databrickslabs.github.io/geobrix/llms.txt.
 
 Each line gives the SQL name, a summary, the kind, the release that added the function and its Python call. The link opens the function's section on its package page.
 
@@ -142,6 +142,7 @@ Each line gives the SQL name, a summary, the kind, the release that added the fu
 - [gbx_rst_rotation](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_rotation): Return the rotation of the raster grid in radians. (scalar; since 0.2.0; Python `rasterx.functions.rst_rotation`)
 - [gbx_rst_roughness](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_roughness): Compute terrain roughness from a single-band DEM tile. (scalar; since 0.4.0; Python `rasterx.functions.rst_roughness`)
 - [gbx_rst_sample](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_sample): Return the pixel value of each band at a point. (scalar; since 0.4.0; Python `rasterx.functions.rst_sample`)
+- [gbx_rst_samplepoints](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_samplepoints): Return the pixel value of each band at each point of an array, reading the tile once. (scalar; since 0.6.1; Python `rasterx.functions.rst_samplepoints`)
 - [gbx_rst_savi](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_savi): Compute SAVI = (NIR - Red) / (NIR + Red + L) * (1 + L). (scalar; since 0.4.0; Python `rasterx.functions.rst_savi`)
 - [gbx_rst_scalex](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_scalex): Return the signed x scale of the geotransform. (scalar; since 0.2.0; Python `rasterx.functions.rst_scalex`)
 - [gbx_rst_scaley](https://databrickslabs.github.io/geobrix/docs/api/raster-functions#rst_scaley): Return the signed y scale of the geotransform. (scalar; since 0.2.0; Python `rasterx.functions.rst_scaley`)

@@ -6360,6 +6360,40 @@ See [Raster Sampling](./raster-sampling) for the full workflow guide.
   testFile="docs/tests/python/api/test_rasterx_terrain_python_light.py"
 />
 
+### rst_samplepoints
+
+{/* BEGIN GENERATED gbx_rst_samplepoints: edit manifest/functions.json, then run gbx:manifest:gen */}
+<Surfaces session uc python />
+
+| Surface | Call | Returns |
+|---|---|---|
+| SQL (session) | `gbx_rst_samplepoints(tile, points_array, [crs])` | `array<array<double>>` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_samplepoints(tile, points_array, [crs])` | `array<array<double>>` |
+| Python | `rasterx.functions.rst_samplepoints(tile, points_array, crs=None)` | Column |
+
+| Parameter | SQL type | UC type | Default | Description |
+|---|---|---|---|---|
+| `tile` | `TILE` | `TILE` |  | The raster tile. |
+| `points_array` | `ARRAY<BINARY>` or `ARRAY<STRING>` | `ARRAY<GEOMETRY>` |  | The POINTs as WKB, EWKB, WKT or EWKT, as an array, for example `collect_list(geom)` over the points of one tile. A NULL or empty element gives NULL in its place. |
+| `crs` | `STRING` | `STRING` | `NULL` | The CRS of a point with no SRID: `EPSG:<code>`, `ESRI:<code>`, WKT or an integer code. The raster CRS when NULL. |
+{/* END GENERATED gbx_rst_samplepoints */}
+
+Sample one tile at many points in one call. Use it in place of [`rst_sample`](#rst_sample) when a table holds many points per raster. `rst_sample` opens the tile and reads its pixels once per row. `rst_samplepoints` opens the tile once for the whole array and reads each block that holds a point once.
+
+- **One array per point, in order.** Element `i` is what `rst_sample(tile, points_array[i], crs)` gives: the value of each band at the nearest pixel, NULL outside the raster, and NULL for a band on NoData.
+- **A NULL point, an empty point, or a point with coordinates that are not finite gives NULL** in its place. A geometry that is not a POINT raises.
+- **Each point moves to the raster CRS on its own.** An EWKB or EWKT SRID wins, then `crs`. With neither, the point is taken to be in the raster CRS.
+- **A NaN NoData marks a NaN pixel as NoData,** so that band is NULL.
+- **Group the points per tile in SQL.** Join the points to the tile, `GROUP BY` the tile, and pass `collect_list(struct(id, geom))` with its `geom` field. Zip the result back to the ids with `arrays_zip`. For a large raster, group the points by a coarse cell first (for example `floor(x / 0.1), floor(y / 0.1)`), so each call stays small.
+- **A virtual tile reads only the blocks that hold points.** The Python level keeps the source open for the Spark task, as `rst_sample` does.
+
+<FunctionExamples
+  name="rst_samplepoints"
+  sql={rasterxSqlCode}                  sqlSource="docs/tests/python/api/rasterx_functions_sql.py"
+  python={rasterxTerrainLightCode} pythonSource="docs/tests/python/api/rasterx_terrain_python_light.py"
+  testFile="docs/tests/python/api/test_rasterx_terrain_python_light.py"
+/>
+
 ### rst_setcrs
 
 {/* BEGIN GENERATED gbx_rst_setcrs: edit manifest/functions.json, then run gbx:manifest:gen */}

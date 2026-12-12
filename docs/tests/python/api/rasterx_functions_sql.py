@@ -2925,6 +2925,31 @@ rst_sample_sql_example_output = """
 """
 
 
+def rst_samplepoints_sql_example():
+    """Sample one raster at many points in one call (one array of band values per point)."""
+    return """
+-- Sample the DEM at four points in one call: the tile is read once.
+-- The points carry the DEM's CRS (EPSG:32618); the last one is outside it.
+WITH pts AS (
+  SELECT array(
+    'SRID=32618;POINT(500320 4500320)', 'SRID=32618;POINT(500105 4500505)',
+    'SRID=32618;POINT(500605 4500105)', 'SRID=32618;POINT(501000 4500000)'
+  ) AS points
+)
+SELECT gbx_rst_samplepoints(tile, points) AS values FROM dem_rasters CROSS JOIN pts;
+"""
+
+
+rst_samplepoints_sql_example_output = """
++---------------------------------------------------------------------------------------+
+|values                                                                                 |
++---------------------------------------------------------------------------------------+
+|[[302.0061340332031], [51.75143051147461], [268.653076171875], NULL]                   |
++---------------------------------------------------------------------------------------+
+(one array per point, in order; NULL for the point outside the raster)
+"""
+
+
 def rst_setsrid_sql_example():
     """Re-stamp the raster's spatial-reference header to the given EPSG code."""
     return """

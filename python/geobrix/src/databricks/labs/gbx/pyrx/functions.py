@@ -2848,6 +2848,50 @@ def _sample_udf(tile, geom_wkb, crs=None):
         return ops_core.sample(ds, geom, geom_crs=crs)
 
 
+def _parse_point_array(points, parse_geom):
+    """The geometries of an array of WKB / EWKB or of WKT / EWKT (None for a NULL or empty element), parsed in one shapely call
+    where every element is bytes, or text with no ``SRID=`` prefix; any other array (EWKT, native values, a mix) element by
+    element with ``parse_geom``. The batch call is half the time of a call per element on 200,000 points.
+    """
+    import numpy as np
+    import shapely
+
+    items = list(points)
+    kinds = {type(p) for p in items if p is not None}
+    if kinds and kinds <= {bytes, bytearray}:
+        arr = np.array(
+            [None if p is None or not len(p) else bytes(p) for p in items], dtype=object
+        )
+        return list(shapely.from_wkb(arr))
+    if kinds == {str} and not any(
+        p.lstrip()[:5].upper() == "SRID=" for p in items if p is not None
+    ):
+        arr = np.array(
+            [None if p is None or not p.strip() else p for p in items], dtype=object
+        )
+        return list(shapely.from_wkt(arr))
+    return [parse_geom(p) for p in items]
+
+
+@_tile_udf(returns=ArrayType(ArrayType(DoubleType())))
+def _samplepoints_udf(tile, points_array, crs=None):
+    # One call for all the points of a tile: the tile is opened once (ot.open_tile_points, as rst_sample) and the
+    # pixels are read once per block that holds a point (ops_core.sample_points). Element i is what rst_sample gives
+    # for point i. RUST-REVISIT: the per-point Python here is the parse and the list build; the pixel work is GDAL's
+    # decode and numpy indexing (see the register, rst_samplepoints).
+    if _tile_is_empty(tile) or points_array is None:
+        return None
+    if len(points_array) == 0:
+        return []
+    from databricks.labs.gbx._geom import parse_geom
+    from databricks.labs.gbx.pyrx import _env
+
+    _env.configure_gdal_env()
+    geoms = _parse_point_array(points_array, parse_geom)
+    with ot.open_tile_points(tile) as ds:
+        return ops_core.sample_points(ds, geoms, geom_crs=crs)
+
+
 def _proximity_bytes(tile, target_values, distunits, max_distance):
     from databricks.labs.gbx.pyrx import _env
 

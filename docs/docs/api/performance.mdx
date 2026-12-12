@@ -241,6 +241,25 @@ These times were measured before the Python aggregates streamed their groups, an
 
 `retile_virtual` is not the large-raster path. It ran 1.16x slower than the plain retile on a dedicated cluster (58.4 s against 50.4 s) and ran out of memory on Serverless.
 
+### Many points on one tile {#many-points}
+
+`gbx_rst_samplepoints` samples one tile at an array of points in one call. `gbx_rst_sample` makes one call per point. Group the points per tile, or per coarse cell of a large raster, with `collect_list`.
+
+- **The call opens the tile once and reads each block that holds a point once.** A read is never larger than one block, so the memory does not grow with the raster.
+- **The points cross to Python in one row,** so the per-row boundary cost is paid once per group.
+
+Measured locally on `local[8]`, a 8192 x 8192 Float32 COG with 512-pixel blocks and points in EPSG:4326, grouped by 0.1 degree cells (81 groups):
+
+{/* refresh: the measured performance matrix */}
+
+| Points | `gbx_rst_sample`, one row per point | `gbx_rst_samplepoints`, grouped | Speed-up |
+|---|---|---|---|
+| 10,000 | 9.1 s | 1.96 s | 4.7x |
+| 50,000 | 9.8 s | 2.42 s | 4.1x |
+| 200,000 | 14.0 s | 1.47 s | 9.5x |
+
+The values are equal point for point. In one Python call, 200,000 points take 0.76 s, against about 29 s for 200,000 calls of the per-point function. The rest of the grouped time is Spark's shuffle and task start.
+
 ### Aggregates by compute
 
 The default is the same on every compute: the grouped aggregate. On a dedicated cluster with the JAR, `gbx_rst_bng_rasterize_agg` runs its JVM form, which is the fastest route measured. For large groups, a different route worked best on each compute. The measured columns are ratios to the Python grouped aggregate on the same compute. Lower is faster. Do not compare a ratio from one compute with another.

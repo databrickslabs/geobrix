@@ -45,7 +45,7 @@ GROUPS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
     ("Metadata and subdatasets", "metadata bandmetadata subdatasets getsubdataset", ()),
     ("Raster summary", "summary", ()),
     ("Band statistics", "avg min max median pixelcount isempty stats_partial histogram", ("NumPy",)),
-    ("Point sampling", "sample", ("shapely",)),
+    ("Point sampling", "sample samplepoints", ("shapely",)),
     ("Reproject and resample", "transform transformcrs to_webmercator resample resample_to_res resample_to_size", ()),
     ("Set the CRS", "setcrs setsrid", ("pyproj",)),
     ("Align to another tile", "align_to", ()),

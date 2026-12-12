@@ -183,7 +183,9 @@ def test_only_public_callables_of_the_package_are_helpers(scan, tmp_path):
     assert u.python_calls == ("sample.CsbDownloader", "sample.fetch_files")
 
 
-def test_a_function_a_package_exports_lazily_through_a_named_module_is_a_helper(scan, tmp_path):
+def test_a_function_a_package_exports_lazily_through_a_named_module_is_a_helper(
+    scan, tmp_path
+):
     """`geoparquet` lists its exports as `_EXPORTS = {name: (_FUNCTIONS, name)}`, with the module in a constant."""
     (tmp_path / "nb.py").write_text(
         "from databricks.labs.gbx.geoparquet import gbx_geoparquet_read, GeoParquetError\n"

@@ -1,0 +1,157 @@
+"""The raster tilesets of the basin: NAIP imagery, the hillshade and the slope overlay as web tiles.
+
+Pure frame builders over the GeoBrix pyramid function, so a host test runs them; `raster_task.py` runs them on Databricks.
+
+| tileset | source | zooms | tiles | table |
+|---|---|---|---|---|
+| `naip` | the latest vintage of NAIP, RGB, over the pad-scale window | 12-17 | lossy WebP | `tiles_webp` |
+| `hillshade` | the hillshade of the 10 m DEM | 8-14 | PNG | `tiles_png` |
+| `slope` | the slope overlay: coral over a 10% grade, clear below | 8-14 | RGBA PNG | `tiles_png` |
+
+A GeoBrix tile table holds one tile type, so each type has its own table (`tiles_mvt` is the vector tiles' one, written by
+`tiles_task.py`), and the view `tiles` joins them for a reader that asks by tileset. A pyramid renders a tile through
+rio-tiler. A Serverless task decodes at most 64 MiB of a virtual tile, and a source of the basin's size is far over it, so the
+work is split by tile: one job for each tile of a parent zoom reads its window and renders the zooms from the parent up,
+and one job reads the whole raster from an overview and renders the zooms above the parent.
+"""
+
+from collections import namedtuple
+
+from pyspark.sql import functions as F
+
+Tileset = namedtuple("Tileset", "name fmt table zmin zmax description parent low_res")
+
+# parent: the zoom whose tiles each get a job (the window of a job must stay under the 64 MiB a Serverless task decodes);
+# low_res: the pixel size in metres the zooms above the parent are read at (one job reads the whole raster, from an overview)
+TILESETS = (
+    Tileset("naip", "WEBP", "tiles_webp", 12, 17, "NAIP aerial imagery, the latest flight, over the pad-scale window", 15, 8.0),
+    Tileset("hillshade", "PNG", "tiles_png", 8, 14, "Hillshade of the 10 m elevation of the basin", 11, 100.0),
+    Tileset("slope", "PNG", "tiles_png", 8, 14, "Slope over a 10 percent grade, in coral, over the basin", 11, 100.0),
+)
+BY_NAME = {t.name: t for t in TILESETS}
+TABLE_OF_TYPE = {"mvt": "tiles_mvt", "png": "tiles_png", "webp": "tiles_webp"}
+
+# A job: the raster file, the zooms to render, the polygon of the window (WKT, EPSG:4326; None reads the whole raster), the
+# pixel size to read at (None reads the file's own), and the parent tile it owns (zoom, x, y; None owns every tile).
+Job = namedtuple("Job", "path zmin zmax geom res owner", defaults=(None, None, None))
+
+
+def expected_tiles(bounds_4326, z, footprint=None):
+    """How many web tiles of zoom `z` meet `bounds_4326` (west, south, east, north): what a pyramid of the whole raster renders.
+
+    With `footprint` (a shapely polygon in EPSG:4326, `raster_footprint`) it counts the tiles that meet the raster itself, not
+    its box: a raster in a projected CRS is a slanted shape in lon/lat, and its box has corners with no data. A pyramid in
+    shards renders no tile there, so it lies between the two counts.
+    """
+    import morecantile
+    from shapely.geometry import box
+
+    tms = morecantile.tms.get("WebMercatorQuad")
+    tiles = tms.tiles(*bounds_4326, [int(z)])
+    if footprint is None:
+        return sum(1 for _ in tiles)
+    return sum(1 for t in tiles if box(*tms.bounds(t)).intersects(footprint))
+
+
+def raster_footprint(path):
+    """The outline of a raster file in EPSG:4326 (a shapely polygon, its edges followed in the file's own CRS)."""
+    import rasterio
+    from rasterio.warp import transform_geom
+    from shapely.geometry import box, mapping, shape
+
+    with rasterio.open(path) as d:
+        outline = box(*d.bounds).segmentize(max(d.bounds.right - d.bounds.left, d.bounds.top - d.bounds.bottom) / 50)
+        return shape(transform_geom(d.crs, "EPSG:4326", mapping(outline)))
+
+
+def raster_bounds(path):
+    """The extent of a raster file in EPSG:4326, as a pyramid sees it."""
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    with rasterio.open(path) as d:
+        return transform_bounds(d.crs, "EPSG:4326", *d.bounds)
+
+
+def shard_jobs(path, bounds_4326, zmin, zmax, parent, low_res, buffer_zoom=None):
+    """The jobs of a pyramid of a raster too big to decode whole: one per tile of zoom `parent`, and one for the zooms above.
+
+    A parent job reads the window of its tile plus a margin of one tile of zoom `buffer_zoom` (default `zmax`) and renders
+    the zooms `parent` to `zmax`; only the tiles inside its parent are kept, so each tile is rendered once and has the
+    pixels around it. The low job reads the whole raster at `low_res` metres (from an overview) and renders the zooms
+    `zmin` to `parent - 1`.
+    """
+    import morecantile
+    from shapely.geometry import box
+
+    tms = morecantile.tms.get("WebMercatorQuad")
+    jobs = []
+    if zmin < parent:
+        jobs.append(Job(path, zmin, min(parent - 1, zmax), None, float(low_res), None))
+    if zmax >= parent:
+        zb = zmax if buffer_zoom is None else buffer_zoom
+        t = tms.bounds(morecantile.Tile(0, 0, zb))
+        margin = max(t.right - t.left, t.top - t.bottom)
+        for tile in tms.tiles(*bounds_4326, [int(parent)]):
+            b = tms.bounds(tile)
+            geom = box(b.left - margin, b.bottom - margin, b.right + margin, b.top + margin).wkt
+            jobs.append(Job(path, max(zmin, parent), zmax, geom, None, (tile.z, tile.x, tile.y)))
+    return jobs
+
+
+def pyramid_frame(spark, jobs, fmt="PNG", size=256, resampling="bilinear", rescale="auto"):
+    """`(z, x, y, bytes)` for each job (`Job`, or a `(path, zmin, zmax)` tuple that reads the whole file).
+
+    Each job is a row and the rows are spread by a column (the only way to get a task for each on Serverless). A window is
+    opened as a virtual tile, so only its blocks are read; a whole raster over 64 MiB decoded is refused by the renderer and
+    gives no rows, which is why large rasters go through `shard_jobs`.
+    """
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    jobs = [j if isinstance(j, Job) else Job(*j) for j in jobs]
+    schema = "job string, path string, geom string, zmin int, zmax int, pz int, px int, py int"
+    parts = []
+    for res in sorted({j.res for j in jobs}, key=lambda r: (r is not None, r or 0.0)):
+        rows = [
+            (f"{i}", j.path, j.geom, int(j.zmin), int(j.zmax), *(j.owner if j.owner else (None, None, None)))
+            for i, j in enumerate(jobs)
+            if j.res == res
+        ]
+        # a NULL zoom in a tuple column would make the schema ambiguous: the schema is stated
+        df = spark.createDataFrame(rows, schema).repartition(len(rows), "job")
+        df = df.withColumn("tile", rx.rst_fromfile(F.col("path"), None, F.col("geom"), "EPSG:4326", res))
+        out = rx.rst_xyzpyramid(df, "tile", "zmin", "zmax", fmt, size, resampling, rescale)
+        parts.append(out.where(F.expr("pz IS NULL OR (z >= pz AND shiftright(x, z - pz) = px AND shiftright(y, z - pz) = py)")).select("z", "x", "y", "bytes"))
+    frame = parts[0]
+    for p in parts[1:]:
+        frame = frame.unionByName(p)
+    return frame
+
+
+def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None):
+    """Write `frame` (`z`, `x`, `y`, `bytes`) to the tile table as one tileset; the other tilesets stay as they are.
+
+    A new table is created. In an existing one the tileset's old tiles are deleted first, then the new ones appended (an
+    `append` refuses a key that exists). `tile_type` is stated to the writer, which refuses payloads that contradict it.
+    """
+    import re
+
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_write
+
+    if not re.fullmatch(r"[a-z0-9_]+", tileset):
+        raise ValueError(f"tileset {tileset!r} is not a plain name. Fix: use lower-case letters, digits and underscores.")
+    df = frame.withColumn("tileset", F.lit(tileset))
+    mode = "overwrite"
+    if spark.catalog.tableExists(table):
+        spark.sql(f"DELETE FROM {table} WHERE tileset = '{tileset}'")
+        mode = "append"
+    return gbx_tiles_write(df, table, mode=mode, tileset_col="tileset", payload_col="bytes", tile_type=tile_type, metadata=metadata)
+
+
+def tiles_view_sql(catalog, schema, tables):
+    """`CREATE OR REPLACE VIEW tiles`: the tile tables that exist, one row for each tile, with the tile type of its table."""
+    parts = []
+    for t in tables:
+        kind = next(k for k, v in TABLE_OF_TYPE.items() if v == t)
+        parts.append(f"SELECT tileset, tile_id, z, x, y, tile, '{kind}' AS tile_type FROM `{catalog}`.`{schema}`.{t}")
+    return f"CREATE OR REPLACE VIEW `{catalog}`.`{schema}`.tiles AS\n" + "\nUNION ALL\n".join(parts)

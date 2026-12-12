@@ -6,7 +6,7 @@ A [Lakeflow job](https://docs.databricks.com/aws/en/jobs/) built as a [Databrick
 
 ## What is in the bundle
 
-The job `strata_lf_job` holds five tasks: `verify`, then `land`, `bronze`, `pipeline` and `tiles` in that order.
+The job `strata_lf_job` holds six tasks: `verify`, then `land`, `bronze`, `pipeline` and `tiles` in that order, and `raster_tiles`, which follows `land`.
 
 1. **verify** checks each workspace feature Strata uses and prints one table. It writes the same rows to `<catalog>.<schema>.verify_report`. It creates the schema and the Volume when they are missing.
 
@@ -80,6 +80,25 @@ The tileset `vector_basin` has five layers: `watersheds`, `federal_land`, `pipel
 - **There is one tile table for each tile type,** because a GeoBrix tile table holds one type. The vector tiles are in `tiles_mvt`, the only tile table this task writes. Raster tilesets get a table of their own for each type. The serving step adds a view `tiles` over the per-type tables, with a `tile_type` column; until it exists the map reads the tiles from the PMTiles archive on the Volume.
 - **These tables are written by the task, not by the pipeline,** so the pipeline update stays short and each step can run again alone.
 
+6. **raster_tiles** runs `tiles/raster_task.py` after `land`, with `transformations/raster.py` and `tiles/_raster.py`. A FILE column is written by a session function a pipeline cannot run, so the rasters are a job task, as in the raster-genie bundle. Each step can run alone (`--var raster_steps=tiles,publish`); `raster_tilesets` limits `tiles` and `publish` to some tilesets.
+
+| Step | Output |
+|---|---|
+| `derive` | COGs under `<volume>/cogs/` (512-pixel blocks, overviews): `dem_10m` (the nine 3DEP tiles joined and warped to UTM 13N, EPSG:26913), `slope_pct_10m` (the percent grade of it), `hillshade_10m`, `slope_overlay_10m` (a 4-band picture, coral over a 10% grade and clear below), `nlcd_basin_5070` (the basin window of the CONUS land cover) and `naip_<year>_rgb_0p6m` (the latest NAIP flight as RGB with an alpha band). A COG that is on the Volume is kept; `raster_force=true` makes them again |
+| `rasters` | `rasters`: one row for each NAIP file of every vintage, the DEM, the slope and the NLCD window, with `file` as a FILE EXTERNAL column from `gbx_file_write` |
+| `tiles` | The tilesets `naip` (lossy WebP, z12-17, in `tiles_webp`), `hillshade` and `slope` (PNG, z8-14, in `tiles_png`) from `gbx_rst_xyzpyramid` and `gbx_tiles_write` |
+| `publish` | `<volume>/tiles/naip.pmtiles`, `hillshade.pmtiles` and `slope.pmtiles`, and the view `tiles` over `tiles_mvt`, `tiles_png` and `tiles_webp`, with a `tile_type` column |
+| `serving` | The function `aoi_raster_stats(aoi_wkt)` and a call of it for the hero AOI, all run on the SQL warehouse (`warehouse_id`): Unity Catalog refuses a function that reads a FILE column from a job session. The GeoBrix UC functions it calls are installed first in a schema of their own, `<schema>_gbx` (the statements of a dry run of `gbx.uc.install`; a job session that registers the same names with the Strata schema current cannot replace persistent functions there), or are taken from `gbx_uc_schema` when that names a schema that has them |
+| `check` | The slope and the hillshade COGs against `gbx_rst_slope` and `gbx_rst_hillshade` on one window, and the AOI statistics against the slope COG read with numpy |
+
+Choices that shape the rasters:
+
+- **Slope is a percent grade,** rise over run times 100, so a 15% slope climbs 15 m in 100 m. It is computed with Horn's 3x3 method (the one `gbx_rst_slope` and GDAL use) block by block: `gbx_rst_slope` refuses a tile as large as the basin, because a Serverless task decodes at most 64 MiB. The `check` step compares the two on a window.
+- **Both NAIP vintages are in `rasters`, and only the latest is tiled.** A web tile maps a fourth band to transparency, so the tiles are made from an RGB picture with its own alpha band, not from the four-band files.
+- **The NLCD file has no authority code.** Its CRS is an Albers equal-area on the WGS 84 datum named `AEA WGS84`. GeoBrix reads it as WKT (`authority_srid_of` gives no SRID), so the window is warped to EPSG:5070 (NAD 83, the same Albers parameters) with nearest-neighbour at 30 m, and `rasters.source_crs` and `note` record it.
+- **A pyramid is split by tile.** The renderer decodes the window of a virtual tile, and a Serverless task allows 64 MiB, so one job for each tile of z11 (z15 for NAIP) reads its window and renders the zooms from there up, keeping only the tiles inside its parent. One job reads the whole raster from an overview for the zooms above. A source that is too big gives no rows, and the task checks the tile counts against the raster's extent.
+- **`aoi_raster_stats` is a UC SQL function** (`serving/sql/aoi_raster_stats.sql`) with `slope_gt_10pct_acres`, `disturbed_acres` (NLCD classes 21 to 24 plus barren class 31, as a proxy for a cleared pad), `mean_slope_pct` and three elevation metrics. It reads a window of each raster with `gbx_rst_fromfile`, at a coarser resolution when the AOI is large, and returns 0 for an AOI the rasters do not cover. It runs on a SQL warehouse. Lakehouse//RT cannot run it: RT refuses a table with a FILE column, and a Python UDF that reads a Volume.
+
 The transformations call the product `st_*` functions through `transformations/_geo.py`. The host tests pass shapely stand-ins for them; the dev run checks the product functions.
 
 ## Deploy and run
@@ -112,6 +131,10 @@ The target `dev` is the default. The target `run` is the workspace the demo runs
 | `land_sources` | empty | Comma list of sources the land task stages; empty stages all |
 | `max_age_days` | `7` | A valid copy younger than this is kept, not fetched again |
 | `land_force` | `false` | `true` fetches every source the land task runs, whatever its copy's age |
+| `raster_steps` | empty | Steps of `raster_tiles` (`derive`, `rasters`, `tiles`, `publish`, `serving`, `check`); empty runs every step |
+| `raster_tilesets` | empty | Tilesets of `raster_tiles` (`naip`, `hillshade`, `slope`); empty takes all |
+| `raster_force` | `false` | `true` makes the raster COGs again, whatever is on the Volume |
+| `gbx_uc_schema` | empty | The `catalog.schema` that already has the GeoBrix UC functions; empty installs them in `<schema>_gbx` |
 | `gbx_wheel` | the staged env6 wheel | The GeoBrix wheel the tasks install |
 
 ## Tests

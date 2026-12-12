@@ -1,0 +1,382 @@
+"""Rasters: the terrain derived from the DEM, the NLCD window, the FILE rows, the AOI statistics and the raster tiles.
+
+Slope is a percent grade (rise over run times 100). Every raster here is synthetic and tiny: a plane of a known grade, a
+100 x 100 slope tile with half its pixels at 15% and half at 5%, a land-cover tile of known classes.
+"""
+
+import zipfile
+from types import SimpleNamespace
+
+import numpy as np
+import rasterio
+import raster as R
+from rasterio.crs import CRS
+from rasterio.transform import from_origin
+from rasterio.warp import transform_bounds
+from shapely.geometry import Polygon, box
+
+import pytest
+
+pytestmark = pytest.mark.filterwarnings("ignore")
+
+UTM13 = CRS.from_epsg(32613)  # the synthetic rasters: zone 13N, the central meridian at x = 500000
+X0, Y0 = 500000.0, 3540000.0
+
+
+def write_tif(path, array, transform, crs=UTM13, nodata=None, dtype=None, **kw):
+    array = np.asarray(array)
+    if array.ndim == 2:
+        array = array[None]
+    with rasterio.open(
+        path, "w", driver="GTiff", height=array.shape[1], width=array.shape[2], count=array.shape[0],
+        dtype=dtype or array.dtype, crs=crs, transform=transform, nodata=nodata, tiled=True, blockxsize=256, blockysize=256, **kw
+    ) as d:
+        d.write(array.astype(dtype or array.dtype))
+    return str(path)
+
+
+def lonlat_polygon(x0, y0, x1, y1, crs=UTM13):
+    """A UTM rectangle as a lon/lat polygon (the AOI of a test)."""
+    from rasterio.warp import transform
+
+    xs, ys = transform(crs, "EPSG:4326", [x0, x1, x1, x0], [y0, y0, y1, y1])
+    return Polygon(zip(xs, ys))
+
+
+# --- the terrain ---------------------------------------------------------------------------------------------------------
+
+
+def ramp(h=40, w=40, grade=0.15, res=10.0, axis="x"):
+    j, i = np.meshgrid(np.arange(w), np.arange(h))
+    return (grade * res * (j if axis == "x" else i)).astype("float32") + 1000.0
+
+
+def test_slope_of_a_plane_is_its_grade_in_percent():
+    z = ramp(grade=0.15)
+    s = R.horn_slope_pct(z, 10.0, 10.0)
+    assert np.allclose(s[1:-1, 1:-1], 15.0, atol=1e-3)
+    assert np.allclose(R.horn_slope_pct(ramp(grade=0.05, axis="y"), 10.0, 10.0)[1:-1, 1:-1], 5.0, atol=1e-3)
+
+
+def test_slope_edges_and_the_neighbours_of_nodata_are_nodata():
+    z = ramp()
+    z[20, 20] = R.NODATA
+    s = R.horn_slope_pct(z, 10.0, 10.0)
+    assert (s[0] == R.NODATA).all() and (s[:, -1] == R.NODATA).all()
+    assert (s[19:22, 19:22] == R.NODATA).all()
+    assert s[18, 18] == pytest.approx(15.0, abs=1e-3)
+
+
+def test_hillshade_of_flat_ground_is_the_sine_of_the_sun_altitude():
+    flat = np.full((10, 10), 500.0, dtype="float32")
+    hs = R.horn_hillshade(flat, 10.0, 10.0, altitude=45.0)
+    assert hs.dtype == np.uint8
+    assert (hs[1:-1, 1:-1] == int(1 + 254 * np.sin(np.radians(45)))).all()
+    assert (hs[0] == 0).all()
+
+
+def test_hillshade_is_brighter_facing_the_sun():
+    # azimuth 315 is the north-west: ground that rises to the south-east faces the sun, and ground that rises to the north-west does not
+    j, i = np.meshgrid(np.arange(30), np.arange(30))
+    toward = ((j + i) * 2.0).astype("float32") + 500.0
+    away = (-(j + i) * 2.0).astype("float32") + 500.0
+    a = R.horn_hillshade(toward, 10.0, 10.0)[15, 15]
+    b = R.horn_hillshade(away, 10.0, 10.0)[15, 15]
+    assert a > b
+
+
+def test_overlay_is_coral_over_ten_percent_and_clear_below(tmp_path):
+    s = np.array([[5.0, 9.9, 10.5, 15.0, 40.0, R.NODATA]], dtype="float32")
+    rgba = R.slope_overlay_rgba(s)
+    assert rgba.shape == (4, 1, 6) and rgba.dtype == np.uint8
+    assert list(rgba[3, 0][:2]) == [0, 0] and rgba[3, 0, 5] == 0
+    assert (rgba[3, 0, 2:5] > 0).all() and rgba[3, 0, 4] >= rgba[3, 0, 3] >= rgba[3, 0, 2]
+    assert list(rgba[:3, 0, 3]) == list(R.CORAL)
+
+
+def test_blocks_give_the_same_answer_as_the_whole_array(tmp_path):
+    z = ramp(h=37, w=53, grade=0.12) + np.random.default_rng(1).normal(0, 0.4, (37, 53)).astype("float32")
+    src = write_tif(tmp_path / "dem.tif", z, from_origin(X0, Y0, 10, 10), nodata=R.NODATA)
+    dst = str(tmp_path / "slope.tif")
+    R.map_blocks(src, dst, lambda a: R.horn_slope_pct(a, 10.0, 10.0)[None], count=1, dtype="float32", nodata=R.NODATA, halo=1, block=16, tile=16)
+    with rasterio.open(dst) as d:
+        got = d.read(1)
+    assert np.allclose(got, R.horn_slope_pct(z, 10.0, 10.0), atol=1e-4)
+
+
+def test_mosaic_warps_two_geographic_tiles_into_one_metric_grid(tmp_path):
+    # a plane that rises 0.15 m per metre eastward, cut into two one-degree-wide pieces in EPSG:4269 (degrees)
+    lon0, lat1, d = -105.0, 32.05, 1 / 3600 * 3
+    w = 60
+    cols = np.arange(2 * w)
+    x_m = (cols - w) * d * 111320 * np.cos(np.radians(32.0))
+    z = np.tile((1000 + 0.15 * x_m).astype("float32"), (60, 1))
+    left = write_tif(tmp_path / "a.tif", z[:, :w + 2], from_origin(lon0 - w * d, lat1, d, d), crs=CRS.from_epsg(4269), nodata=-999999.0)
+    right = write_tif(tmp_path / "b.tif", z[:, w - 2:], from_origin(lon0 - 2 * d, lat1, d, d), crs=CRS.from_epsg(4269), nodata=-999999.0)
+    dst = str(tmp_path / "dem.tif")
+    bounds = (lon0 - 40 * d, lat1 - 50 * d, lon0 + 40 * d, lat1 - 5 * d)
+    R.mosaic_warp([left, right], dst, bounds, res=10.0, block=64)
+    with rasterio.open(dst) as m:
+        assert m.crs == CRS.from_epsg(26913) and m.res == (10.0, 10.0) and m.nodata == R.NODATA
+        a = m.read(1)
+    inside = a[10:-10, 10:-10]
+    assert (inside != R.NODATA).all()  # the seam is filled
+    s = R.horn_slope_pct(a, 10.0, 10.0)[10:-10, 10:-10]
+    assert np.median(s) == pytest.approx(15.0, abs=1.0)
+
+
+def test_derive_terrain_writes_the_slope_the_hillshade_and_the_overlay(tmp_path):
+    z = ramp(h=64, w=64, grade=0.15)
+    dem = write_tif(tmp_path / "dem.tif", z, from_origin(X0, Y0, 10, 10), nodata=R.NODATA)
+    out = R.derive_terrain(dem, str(tmp_path / "work"), block=32, tile=16)
+    with rasterio.open(out["slope"]) as s, rasterio.open(out["hillshade"]) as h, rasterio.open(out["overlay"]) as o:
+        assert s.dtypes == ("float32",) and h.dtypes == ("uint8",) and o.count == 4
+        sv = s.read(1)
+        assert np.allclose(sv[1:-1, 1:-1], 15.0, atol=1e-3)
+        assert (o.read(4)[1:-1, 1:-1] > 0).all()
+        assert s.crs == h.crs == o.crs == UTM13
+
+
+# --- NLCD ----------------------------------------------------------------------------------------------------------------
+
+# Albers equal-area on WGS 84 with no authority code: how the 30 m land cover is published
+AEA_WGS84 = (
+    'PROJCS["AEA        WGS84",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],'
+    'UNIT["degree",0.0174532925199433]],PROJECTION["Albers_Conic_Equal_Area"],PARAMETER["latitude_of_center",23],'
+    'PARAMETER["longitude_of_center",-96],PARAMETER["standard_parallel_1",29.5],PARAMETER["standard_parallel_2",45.5],'
+    'PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1]]'
+)
+
+
+def nlcd_zip(tmp_path):
+    classes = np.full((400, 400), 41, dtype="uint8")  # forest everywhere
+    classes[100:110, 50:70] = 22  # developed
+    classes[150:160, 100:120] = 31  # barren
+    inner = tmp_path / "Annual_NLCD_LndCov_2025_CU_C1V2.tif"
+    # about (-103.7, 32.0) in this Albers
+    from rasterio.warp import transform as tf
+
+    ox, oy = tf("EPSG:4326", CRS.from_wkt(AEA_WGS84), [-104.0], [32.3])
+    t = from_origin(ox[0], oy[0], 30, 30)
+    write_tif(inner, classes, t, crs=CRS.from_wkt(AEA_WGS84), nodata=250)
+    z = tmp_path / "nlcd.zip"
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(inner, inner.name)
+    return str(z), inner.name, classes
+
+
+def test_nlcd_window_is_cut_through_vsizip_and_keeps_its_classes(tmp_path):
+    z, inner, classes = nlcd_zip(tmp_path)
+    dst = str(tmp_path / "nlcd_basin.tif")
+    info = R.window_nlcd(z, inner, (-103.99, 32.20, -103.92, 32.29), dst)
+    with rasterio.open(dst) as d:
+        a = d.read(1)
+        assert d.crs == CRS.from_epsg(5070)
+        assert set(np.unique(a)) <= {22, 31, 41, 250, 0}
+        assert 22 in a and 31 in a and 41 in a
+        assert d.res == (30.0, 30.0)
+    assert a.shape[0] < classes.shape[0]  # a window, not the whole tile
+    assert info["source_srid"] is None and "no authority code" in info["note"]
+    assert info["target"] == "EPSG:5070"
+    declared, srid, note = R.nlcd_crs(z, inner)  # from the header alone, the same words
+    assert srid is None and note == info["note"] and declared == info["source_crs"]
+
+
+# --- the FILE rows -------------------------------------------------------------------------------------------------------
+
+
+def test_raster_row_has_the_columns_of_the_rasters_table(tmp_path):
+    p = write_tif(tmp_path / "image_tx_20240908.tif", np.ones((50, 50), "uint8"), from_origin(X0, Y0, 0.6, 0.6))
+    row = R.raster_row(p, "naip", vintage="2024")
+    assert set(row) >= {"name", "kind", "vintage", "path", "footprint_wkb", "crs", "res_m"}
+    assert row["name"] == "image_tx_20240908" and row["kind"] == "naip" and row["vintage"] == "2024"
+    assert row["crs"] == "EPSG:32613" and row["res_m"] == pytest.approx(0.6)
+    import shapely
+
+    fp = shapely.from_wkb(row["footprint_wkb"])
+    assert -105.1 < fp.bounds[0] < fp.bounds[2] < -104.9 and fp.is_valid
+
+
+def test_vintage_comes_from_the_folder_name():
+    assert R.vintage_of("/Volumes/c/s/data/raw/naip/2024/image_tx.tif") == "2024"
+    assert R.vintage_of("/x/y/dem.tif") is None
+
+
+def test_the_rasters_table_is_documented_column_by_column():
+    cols = [c for c, _ in R.RASTERS_COLUMNS]
+    assert cols[:7] == ["name", "kind", "vintage", "file", "footprint", "crs", "res_m"]
+    assert all(text for _, text in R.RASTERS_COLUMNS)
+
+
+# --- the AOI statistics --------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module", autouse=True)
+def gbx_functions(spark):
+    """The GeoBrix SQL functions on the local session (the shared `spark` fixture registers the readers only)."""
+    from databricks.labs.gbx import register
+
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_histogram", "gbx_rst_stats_partial", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_xyzpyramid"])
+
+
+@pytest.fixture(scope="module")
+def synthetic_slope(tmp_path_factory, spark):
+    """100 x 100 slope tile (half 15%, half 5%, 10 m, EPSG:32613), a 30 m land-cover tile and a DEM over the same square."""
+    d = tmp_path_factory.mktemp("stats")
+    slope = np.full((100, 100), 5.0, dtype="float32")
+    slope[:, :50] = 15.0
+    sp = write_tif(d / "slope.tif", slope, from_origin(X0, Y0, 10, 10), nodata=R.NODATA)
+    # land cover on a 30 m grid over the same square: 33 x 33 pixels; 12 developed (class 22), 5 barren (31), the rest forest
+    nl = np.full((34, 34), 41, dtype="uint8")
+    nl[2, 2:14] = 22
+    nl[10, 4:9] = 31
+    nl_path = write_tif(d / "nlcd.tif", nl, from_origin(X0, Y0 + 10, 30, 30), nodata=250)
+    dem = (1000 + np.arange(100)[None, :] * 1.5 * np.ones((100, 1))).astype("float32")
+    dp = write_tif(d / "dem.tif", dem, from_origin(X0, Y0, 10, 10), nodata=R.NODATA)
+    foot = box(*transform_bounds(UTM13, "EPSG:4326", X0, Y0 - 1000, X0 + 1000, Y0))
+    rows = [("slope", sp, 10.0), ("nlcd", nl_path, 30.0), ("dem", dp, 10.0)]
+    # the AOI: x from 100 m to 900 m, y from 100 m to 900 m: 400 m of 15% and 400 m of 5%
+    aoi = lonlat_polygon(X0 + 100, Y0 - 900, X0 + 900, Y0 - 100)
+    return SimpleNamespace(rows=rows, footprint=foot, aoi_wkt=aoi.wkt, area_acres=800 * 800 / R.ACRE_M2, paths=SimpleNamespace(slope=sp, nlcd=nl_path, dem=dp), nlcd=nl)
+
+
+def rasters_table(spark, synth, name="rasters_t", kinds=("slope", "nlcd", "dem")):
+    import shapely
+    from pyspark.sql import functions as F
+
+    data = [(k, p, r, bytes(shapely.to_wkb(synth.footprint))) for k, p, r in synth.rows if k in kinds]
+    df = spark.createDataFrame(data, "kind string, file string, res_m double, wkb binary")
+    df.select("kind", "file", "res_m", F.expr("st_geomfromwkb(wkb, 4326)").alias("footprint")).createOrReplaceTempView(name)
+    return name
+
+
+def run_stats(spark, synth, wkt=None, kinds=("slope", "nlcd", "dem")):
+    table = rasters_table(spark, synth, kinds=kinds)
+    return {r.metric: r for r in R.aoi_raster_stats(spark, wkt or synth.aoi_wkt, table).collect()}
+
+
+def test_slope_gt_10pct_acres_is_half_the_aoi(spark, synthetic_slope):
+    stats = dict((r.metric, r.value) for r in R.aoi_raster_stats(spark, synthetic_slope.aoi_wkt, rasters_table(spark, synthetic_slope)).collect())
+    half = synthetic_slope.area_acres / 2
+    assert abs(stats["slope_gt_10pct_acres"] - half) / half < 0.02
+
+
+def test_mean_slope_is_ten_percent_and_the_metric_names_and_units(spark, synthetic_slope):
+    rows = run_stats(spark, synthetic_slope)
+    assert rows["mean_slope_pct"].value == pytest.approx(10.0, abs=0.3) and rows["mean_slope_pct"].unit == "pct"
+    assert rows["slope_gt_10pct_acres"].unit == "acre" and rows["disturbed_acres"].unit == "acre"
+    assert [m for m in rows][:3] == ["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]
+
+
+def test_disturbed_acres_count_developed_and_barren_classes_only(spark, synthetic_slope):
+    rows = run_stats(spark, synthetic_slope)
+    # the AOI covers land-cover pixels whose centres are inside it: count them from the array
+    nl = synthetic_slope.nlcd
+    xs = X0 + 15 + 30 * np.arange(nl.shape[1])
+    ys = Y0 + 10 - 15 - 30 * np.arange(nl.shape[0])
+    inx = (xs > X0 + 100) & (xs < X0 + 900)
+    iny = (ys > Y0 - 900) & (ys < Y0 - 100)
+    sub = nl[np.ix_(iny, inx)]
+    expect = np.isin(sub, R.DISTURBED_CLASSES).sum() * 900 / R.ACRE_M2
+    assert expect > 0
+    assert rows["disturbed_acres"].value == pytest.approx(expect, rel=0.02)
+
+
+def test_elevation_metrics_follow_the_three_the_app_reads(spark, synthetic_slope):
+    rows = run_stats(spark, synthetic_slope)
+    assert {"min_elevation_m", "max_elevation_m", "mean_elevation_m"} <= set(rows)
+    assert rows["min_elevation_m"].value < rows["mean_elevation_m"].value < rows["max_elevation_m"].value
+
+
+def test_aoi_outside_rasters_gives_zeros(spark, synthetic_slope):
+    stats = run_stats(spark, synthetic_slope, "POLYGON((0 0,0 1,1 1,1 0,0 0))")
+    assert stats["slope_gt_10pct_acres"].value == 0 and stats["disturbed_acres"].value == 0 and stats["mean_slope_pct"].value == 0
+
+
+def test_a_missing_land_cover_raster_gives_zero_disturbance_not_an_error(spark, synthetic_slope):
+    stats = run_stats(spark, synthetic_slope, kinds=("slope", "dem"))
+    assert stats["disturbed_acres"].value == 0 and stats["slope_gt_10pct_acres"].value > 0
+
+
+def test_a_large_aoi_reads_a_coarser_window_instead_of_failing(spark, synthetic_slope):
+    # the read resolution is the native one for a small AOI and coarser for a big one (the window cap); the formula is pure
+    assert R.read_resolution(10.0, 640_000.0) == 10.0
+    assert R.read_resolution(10.0, 1e11) > 10.0
+    assert (R.read_resolution(10.0, 1e11) ** 2) * R.WINDOW_PIXELS >= 1e11 * 0.99
+
+
+def test_the_sql_file_has_no_placeholder_left_after_the_uc_fill():
+    ddl = R.aoi_function_ddl("cat", "strata", "cat.gbx")
+    assert "{{" not in ddl and "}}" not in ddl
+    assert "CREATE OR REPLACE FUNCTION `cat`.`strata`.aoi_raster_stats(" in ddl
+    assert "RETURNS TABLE (metric STRING, value DOUBLE, unit STRING)" in ddl
+    assert "`cat`.`gbx`.gbx_rst_fromfile" in ddl and "st_geomfromwkt(aoi_wkt, 4326)" in ddl
+
+
+# --- the tiles -----------------------------------------------------------------------------------------------------------
+
+
+def test_the_tilesets_and_their_tables():
+    from tiles import _raster as T
+
+    by = {t.name: t for t in T.TILESETS}
+    assert (by["naip"].zmin, by["naip"].zmax, by["naip"].fmt, by["naip"].table) == (12, 17, "WEBP", "tiles_webp")
+    assert all(t.zmin < t.parent <= t.zmax for t in T.TILESETS)
+    assert (by["hillshade"].zmin, by["hillshade"].zmax, by["hillshade"].fmt, by["hillshade"].table) == (8, 14, "PNG", "tiles_png")
+    assert (by["slope"].zmin, by["slope"].zmax, by["slope"].table) == (8, 14, "tiles_png")
+    assert T.TABLE_OF_TYPE == {"mvt": "tiles_mvt", "png": "tiles_png", "webp": "tiles_webp"}
+
+
+def test_expected_tile_count_matches_a_rendered_pyramid(spark, tmp_path):
+    from pyspark.sql import functions as F
+    from tiles import _raster as T
+
+    rgba = np.zeros((4, 256, 256), dtype="uint8")
+    rgba[0], rgba[1], rgba[2], rgba[3] = 255, 138, 115, 200
+    # a patch of about 2 km in zone 13 near -105 / 32
+    path = write_tif(tmp_path / "overlay.tif", rgba, from_origin(500000, 3540000, 8, 8))
+    frame = T.pyramid_frame(spark, [(path, 10, 14)], fmt="PNG")
+    rows = frame.collect()
+    # the same pyramid in shards: the tiles of each parent from its own window, and the zooms above it from the whole raster
+    jobs = T.shard_jobs(path, T.raster_bounds(path), 10, 14, parent=12, low_res=64.0)
+    assert sum(1 for j in jobs if j.owner) >= 1 and any(j.owner is None for j in jobs)
+    sharded = T.pyramid_frame(spark, jobs, fmt="PNG").collect()
+    assert sorted((r.z, r.x, r.y) for r in sharded) == sorted((r.z, r.x, r.y) for r in rows)
+    assert len({(r.z, r.x, r.y) for r in sharded}) == len(sharded)  # no tile twice
+    with rasterio.open(path) as d:
+        bounds = transform_bounds(d.crs, "EPSG:4326", *d.bounds)
+    got = {z: sum(1 for r in rows if r.z == z) for z in range(10, 15)}
+    assert got == {z: T.expected_tiles(bounds, z) for z in range(10, 15)}
+    outline = T.raster_footprint(path)
+    assert all(T.expected_tiles(bounds, z, outline) <= T.expected_tiles(bounds, z) for z in range(10, 15))
+    assert sum(1 for r in sharded if r.z == 14) >= T.expected_tiles(bounds, 14, outline) * 0.995
+    assert all(bytes(r.bytes)[:4] == b"\x89PNG" for r in rows)
+    import io
+
+    from PIL import Image
+
+    im = Image.open(io.BytesIO(bytes(rows[-1].bytes)))
+    assert im.mode == "RGBA"
+
+
+def test_slope_tiles_are_coral_above_ten_percent_and_clear_below(spark, tmp_path):
+    from tiles import _raster as T
+
+    slope = np.full((256, 256), 5.0, dtype="float32")
+    slope[:, 128:] = 15.0
+    sp = write_tif(tmp_path / "slope.tif", slope, from_origin(500000, 3540000, 8, 8), nodata=R.NODATA)
+    out = R.overlay_from_slope(sp, str(tmp_path / "overlay.tif"), block=128, tile=64)
+    jobs = T.shard_jobs(out, T.raster_bounds(out), 14, 14, parent=14, low_res=64.0)
+    frame = T.pyramid_frame(spark, jobs, fmt="PNG")
+    import io
+
+    from PIL import Image
+
+    alphas = {}
+    for r in frame.collect():
+        a = np.asarray(Image.open(io.BytesIO(bytes(r.bytes))).convert("RGBA"))
+        alphas[(r.x, r.y)] = a
+    allpx = np.concatenate([a.reshape(-1, 4) for a in alphas.values()])
+    visible = allpx[allpx[:, 3] > 0]
+    assert len(visible) > 0 and (allpx[:, 3] == 0).any()
+    assert abs(int(visible[:, 0].mean()) - R.CORAL[0]) <= 2 and abs(int(visible[:, 1].mean()) - R.CORAL[1]) <= 2

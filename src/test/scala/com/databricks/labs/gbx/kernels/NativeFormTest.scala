@@ -4,7 +4,7 @@ import com.databricks.labs.gbx.vectorx.jts.JTS
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedExtractValue, UnresolvedFunction}
-import org.apache.spark.sql.catalyst.expressions.{Alias, CommonExpressionRef, CreateArray, CreateNamedStruct, Expression, ExpressionInfo, LeafExpression, Literal, Rand, Unevaluable, UnresolvedNamedLambdaVariable, With}
+import org.apache.spark.sql.catalyst.expressions.{Alias, CommonExpressionRef, Coalesce, CreateArray, CreateNamedStruct, Expression, ExpressionInfo, LeafExpression, Literal, Rand, Unevaluable, UnresolvedNamedLambdaVariable, With}
 import org.apache.spark.sql.catalyst.plans.logical.{OneRowRelation, Project}
 import org.apache.spark.sql.catalyst.plans.PlanTest
 import org.apache.spark.sql.functions
@@ -276,7 +276,8 @@ class NativeFormTest extends PlanTest with SilentSparkSession {
         val random = Rand(Literal(7L))
         val out = build(twice, seen)(Seq(bytes, random))
         val bound = out.asInstanceOf[With]
-        assert(bound.defs.size == 1 && (bound.defs.head.child eq random), "the argument is defined once")
+        // a one-argument coalesce: Spark inlines a definition it counts as cheap, and a Python UDF counts as one
+        assert(bound.defs.size == 1 && bound.defs.head.child == Coalesce(Seq(random)), "the argument is defined once")
         assert(seen.forall(_(1).isInstanceOf[CommonExpressionRef]), "every use of it is a reference")
         assert(out.collect { case r: Rand => r }.size == 1, "the argument itself is in the tree once")
         seen.clear()
@@ -298,7 +299,7 @@ class NativeFormTest extends PlanTest with SilentSparkSession {
         val g = Drawn(BinaryType)
         val out = build(spec, seen)(Seq(g, Literal(3)))
         assert(out.asInstanceOf[With].child.collect { case d: Drawn => d }.isEmpty, "a BINARY argument is a reference wherever the template names it")
-        assert(out.asInstanceOf[With].defs.head.child eq g)
+        assert(out.asInstanceOf[With].defs.head.child == Coalesce(Seq(g)))
         // a non-deterministic GEOGRAPHY: the conversion reads it twice, and both reads are the one reference
         val ng = Drawn(geography)
         val geo = build(spec, scala.collection.mutable.Buffer.empty[Seq[Expression]])(Seq(ng, Literal(3)))

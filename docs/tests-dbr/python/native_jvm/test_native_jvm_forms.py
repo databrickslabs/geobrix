@@ -899,7 +899,9 @@ def test_a_geography_argument_to_a_bng_function_gives_the_answer_the_geometry_gi
     wkt = "POINT (-0.12 51.5)" if name == "gbx_bng_pointascell" else "POLYGON ((-0.13 51.50, -0.11 51.50, -0.11 51.51, -0.13 51.51, -0.13 51.50))"
     reference, py_ref = _both(spark, name, "SELECT " + call.format(g=f"st_geomfromtext('{wkt}', 4326)"))
     _ok(reference, py_ref)
-    assert reference
+    # a cell is found for a longitude and a latitude (the CRS is read); polyfill reads coordinates as BNG metres, so a geographic polygon
+    # fills no cell, and the check there is that a GEOGRAPHY is accepted and answers as the GEOMETRY does
+    assert reference or name == "gbx_bng_polyfill"
     jvm, py = _both(spark, name, "SELECT " + call.format(g=f"st_geogfromtext('{wkt}')"))
     _ok(jvm, py)
     assert jvm == py == reference == py_ref

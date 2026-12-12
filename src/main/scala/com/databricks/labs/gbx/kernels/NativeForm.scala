@@ -2,7 +2,7 @@ package com.databricks.labs.gbx.kernels
 
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedExtractValue, UnresolvedFunction}
-import org.apache.spark.sql.catalyst.expressions.{CommonExpressionDef, CommonExpressionRef, CreateNamedStruct, Expression, If, IsNull, LambdaFunction, Literal, UnresolvedNamedLambdaVariable, With}
+import org.apache.spark.sql.catalyst.expressions.{Coalesce, CommonExpressionDef, CommonExpressionRef, CreateNamedStruct, Expression, If, IsNull, LambdaFunction, Literal, UnresolvedNamedLambdaVariable, With}
 import org.apache.spark.sql.types.{ArrayType, DataType, StructType}
 
 import scala.jdk.CollectionConverters._
@@ -102,8 +102,11 @@ object NativeForm {
             parse(p.default.getOrElse(throw new IllegalArgumentException(s"$sqlName: ${p.name} has no default")))
         }
         // An argument that is not deterministic is bound once; the template reads its reference wherever it names the parameter.
+        // `RewriteWithExpression` inlines a definition that is "cheap", and counts a Python UDF as cheap (it is extracted later), so a
+        // non-deterministic UDF argument would be copied again. A one-argument `coalesce` returns its argument and is not cheap, so
+        // the definition is evaluated once in a projection under the call.
         val bound = args.map { a =>
-            if (a.deterministic) None else Some(CommonExpressionDef(a))
+            if (a.deterministic) None else Some(CommonExpressionDef(Coalesce(Seq(a))))
         }
         val byName = spec.params.map(_.name).zip(args.zip(bound)).map {
             case (n, (_, Some(d))) => n -> (new CommonExpressionRef(d): Expression)

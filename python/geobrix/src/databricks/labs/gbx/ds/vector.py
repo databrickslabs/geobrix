@@ -266,6 +266,25 @@ def _zip_vsi(path: str) -> str:
     return path
 
 
+def _gdb_folder_in_zip(path: str) -> Optional[str]:
+    """The name of the one top-level ``<name>.gdb`` folder of the zip at ``path``, else None.
+
+    Only the zip's central directory is read. A zip with no such folder (a ``.gdb.zip`` whose files sit at the root,
+    or a shapefile zip), or with two of them, names no single source: GDAL opens it as it does today.
+    """
+    import zipfile
+
+    if not path.lower().endswith(".zip"):
+        return None
+    try:
+        with zipfile.ZipFile(path) as z:
+            tops = {n.split("/", 1)[0] for n in z.namelist() if "/" in n}
+    except (OSError, zipfile.BadZipFile):
+        return None
+    gdbs = sorted(t for t in tops if t.lower().endswith(".gdb"))
+    return gdbs[0] if len(gdbs) == 1 else None
+
+
 # Drivers that read the same data, so a reader named for one accepts a file GDAL
 # opens with another: GeoJSON / GeoJSONSeq / ESRIJSON / TopoJSON / JSONFG (the
 # GeoJSON reader reads all five; JSON-FG is a GeoJSON superset), KML / LIBKML,
@@ -1662,7 +1681,14 @@ class VectorGbxReader(DataSourceReader):
         Decided once per member (an open only for an unrecognized extension)."""
         if path not in self._prefix:
             self._prefix[path] = self._resolve_prefix(path, local)
-        return _with_prefix(local, self._prefix[path])
+        name = _with_prefix(local, self._prefix[path])
+        if name != local and _family(self.driver)[0] == "OpenFileGDB":
+            inner = _gdb_folder_in_zip(local)
+            if inner:
+                # GDAL detects the driver of the whole archive, and a state download with KMZ copies
+                # beside the folder opens as its first KMZ: name the folder.
+                name = f"{name}/{inner}"
+        return name
 
     @_sqlite_delete_journal
     def _resolve_prefix(self, path: str, local: str) -> str:

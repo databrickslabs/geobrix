@@ -204,6 +204,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **The `_array` forms of the coverage functions accept WKT and EWKT members.**
   - `gbx_st_coverageisvalid_array` and `gbx_st_coverageinvalidedges_array` raised a `TypeError` for a text member. They read it as the aggregate forms do, with its SRID.
 
+## Readers {#readers}
+
+- **[`file_gdb_gbx`](../../readers/filegdb.mdx) reads a zip that holds one `.gdb` folder beside other files.**
+  - State downloads ship a `.gdb` folder with KMZ copies of each layer in the same zip.
+  - Before, GDAL opened such a zip as its first KMZ, and the layer was not found.
+  - A zip with two `.gdb` folders is still left to GDAL.
+
 ## Visualization {#vizx}
 
 - **[`plot_pmtiles`](../../api/vizx-pmtiles.mdx) and `pmtiles_layer` colour a vector archive by a tile property.**

@@ -1368,3 +1368,50 @@ def test_vector_family_with_no_prefix_keeps_the_unrecognized_hint(tmp_path):
     path.write_bytes(bytes(range(256)) * 4)
     with pytest.raises(ValueError, match=r"pts\.gdb\.txt.*does not recognize it as"):
         _source("file_gdb_gbx")({"path": str(path)}).schema()
+
+
+def _zipped_gdb_with_siblings(tmp_path, zip_name):
+    """A zip as a data provider ships a state download: the `.gdb` folder with other files beside it (KMZ copies of
+    each layer, a layer file). GDAL opens such a zip as its first KMZ unless the reader points at the folder.
+    """
+    import zipfile
+
+    _write_layer(str(tmp_path / "pts.gdb"), "OpenFileGDB")
+    out = str(tmp_path / zip_name)
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("copy.kmz", _KML)  # sorts before the folder: GDAL detects it first
+        z.writestr("legend.lyrx", "{}")
+        for root, _, files in os.walk(str(tmp_path / "pts.gdb")):
+            for name in files:
+                full = os.path.join(root, name)
+                z.write(
+                    full,
+                    os.path.join(
+                        "pts.gdb", os.path.relpath(full, str(tmp_path / "pts.gdb"))
+                    ),
+                )
+    return out
+
+
+def test_file_gdb_reads_a_zip_with_other_files_beside_the_gdb_folder(tmp_path):
+    """A plain .zip holding one `.gdb` folder is read even when other files sit beside the folder."""
+    path = _zipped_gdb_with_siblings(tmp_path, "state_download.zip")
+    assert _source("file_gdb_gbx")({"path": path}).schema().fields
+    rdr = _source("file_gdb_gbx")({"path": path}).reader(None)
+    assert sum(b.num_rows for b in _read_batches(rdr)) == 3
+
+
+def test_file_gdb_zip_with_two_gdb_folders_is_left_to_gdal(tmp_path):
+    """Two `.gdb` folders in one zip name no single source: the reader does not pick one."""
+    import zipfile
+
+    a = _zipped_gdb_with_siblings(tmp_path, "one.zip")
+    out = str(tmp_path / "two.zip")
+    with zipfile.ZipFile(a) as zin, zipfile.ZipFile(out, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            zout.writestr(info.filename, data)
+            if info.filename.startswith("pts.gdb/"):
+                zout.writestr("other" + info.filename[3:], data)
+    with pytest.raises(Exception):
+        _source("file_gdb_gbx")({"path": out}).schema()

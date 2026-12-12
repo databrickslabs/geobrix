@@ -492,12 +492,13 @@ def test_family_oracle_native(request, tmp_path, sql_name, level, variant, api, 
 
 
 # --- The native default leg ----------------------------------------------------------------------------------------------
-# A function whose native default is a SQL kernel (L0) or a JVM form (L1) takes a GEOMETRY in each geometry parameter. This leg runs
-# the rows of each such function in a native session with NO level forced, and holds the session to the default it names. A row
-# that is native input is judged as the native leg judges it (against the same row at the Python level in `wkb` mode). A row that
-# keeps its WKB or WKT form (a value a native value cannot be, and one row in three) must be refused at analysis with the type
-# mismatch, so every row of the table is either compared or refused by name: nothing is skipped by blanket. An L1 default needs the
-# staged JAR in a PySpark 4.2 session, so it is one skipped item where there is none.
+# A function whose native default is a SQL kernel (L0) takes a GEOMETRY in each geometry parameter; one whose default is a JVM
+# form (L1) takes every form. This leg runs the rows of each such function in a native session with NO level forced, and holds
+# the session to the default it names. A row that is native input is judged as the native leg judges it (against the same row at
+# the Python level in `wkb` mode). A row that keeps its WKB or WKT form (a value a native value cannot be, and one row in three) is
+# refused at analysis with the type mismatch by a kernel, and answered like the `wkb` leg by a JVM form, so every row of the
+# table is either compared or refused by name: nothing is skipped by blanket. An L1 default needs the staged JAR in a PySpark 4.2
+# session, so it is one skipped item where there is none.
 def _native_default_rows():
     if not _NATIVE:
         return [
@@ -534,8 +535,9 @@ NATIVE_DEFAULT_ROWS = _native_default_rows()
 @pytest.mark.parametrize("sql_name,default", NATIVE_DEFAULT_ROWS)
 def test_family_oracle_native_default(request, tmp_path, sql_name, default):
     """A native session with no level forced runs `sql_name` at its native default (`default`, L0 or L1). Rows with native inputs
-    give what the Python level gives in `wkb` mode; rows that keep a WKB or WKT input are refused at analysis with the GEOMETRY type
-    mismatch."""
+    give what the Python level gives in `wkb` mode. Rows that keep a WKB or WKT input are refused at analysis with the GEOMETRY type
+    mismatch by an L0 kernel, and answered as the `wkb` leg answers them by an L1 JVM form, which takes every form.
+    """
     fn = manifest.load().functions[sql_name]
     if default == "L0":
         why = oracle_native.NATIVE_KERNEL_WORKSPACE_ONLY.get(sql_name)
@@ -556,6 +558,12 @@ def test_family_oracle_native_default(request, tmp_path, sql_name, default):
         register(spark, only=[sql_name], _levels=wkb_levels, geometry="wkb")
         with wkb_tap.installed():
             ran_wkb = _run(spark, fn, typed, str(tmp_path))
+            # a JVM form takes every form, so the rows that keep their WKB or WKT input are the wkb leg's too
+            ran_wkb += (
+                _run(spark, fn, forms, str(tmp_path))
+                if forms and default == "L1"
+                else []
+            )
         chosen = register(spark, only=[sql_name], geometry="native")
         assert chosen[sql_name].level == default, (
             f"{sql_name}: a native session chose {chosen[sql_name].level}, not its default {default}: "
@@ -572,14 +580,24 @@ def test_family_oracle_native_default(request, tmp_path, sql_name, default):
     ]
     assert not red, "\n".join(f"[{leg}] {m[-500:]}" for leg, _, m in red)
     assert native_views, f"{sql_name}: no argument view was built native"
-    # a row that kept its WKB or WKT form is refused at analysis, and names the GEOMETRY type; no other row is
-    assert sorted(native_tap.type_refused) == sorted(
-        c.cid for c in forms
-    ), f"{sql_name}: rows with a WKB or WKT input must be refused with the type mismatch, and no other row may be"
-    for cid, text in native_tap.type_refused.items():
-        assert "GEOMETRY" in text.upper(), (cid, text[-300:])
+    if default == "L0":
+        # a kernel takes a GEOMETRY alone: a row that kept its WKB or WKT form is refused at analysis, and names the GEOMETRY
+        # type; no other row is
+        assert sorted(native_tap.type_refused) == sorted(
+            c.cid for c in forms
+        ), f"{sql_name}: rows with a WKB or WKT input must be refused with the type mismatch, and no other row may be"
+        for cid, text in native_tap.type_refused.items():
+            assert "GEOMETRY" in text.upper(), (cid, text[-300:])
+        judged = typed
+    else:
+        # a JVM form takes every form: no row is refused for its type, and the rows that kept their WKB or WKT input are judged
+        # against the `wkb` leg like the rest
+        assert (
+            not native_tap.type_refused
+        ), f"{sql_name}: a JVM form takes every form, but refused {sorted(native_tap.type_refused)} for its type"
+        judged = typed + forms
     differ = []
-    for c in typed:
+    for c in judged:
         if c.cid in native_tap.refused:
             continue  # a result the type refuses with its own Fix: judged in the native leg
         w, n = wkb_tap.records.get(c.cid), native_tap.records.get(c.cid)
@@ -594,7 +612,7 @@ def test_family_oracle_native_default(request, tmp_path, sql_name, default):
     assert not differ, "\n".join(m[-500:] for m in differ)
     print(
         f"NATIVE-DEFAULT {fn.oracle} {sql_name} {default} typed={len(typed)} "
-        f"compared={sum(c.cid in native_tap.records for c in typed)} refused_at_analysis={len(native_tap.type_refused)}"
+        f"compared={sum(c.cid in native_tap.records for c in judged)} refused_at_analysis={len(native_tap.type_refused)}"
     )
 
 

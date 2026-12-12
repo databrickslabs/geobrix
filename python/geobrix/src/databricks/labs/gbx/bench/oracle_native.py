@@ -269,11 +269,12 @@ def keeps_its_form(cid: str) -> bool:
 
 
 def default_cases(fn, cases, arguments):
-    """``(typed, forms)`` for a function whose native default takes a GEOMETRY alone (a SQL kernel or a JVM form): ``typed`` are the
-    cases whose geometry arguments become native values, which the default level must answer as the Python level does; ``forms`` are the
+    """``(typed, forms)`` for a function whose native default is a SQL kernel or a JVM form: ``typed`` are the cases whose
+    geometry arguments become native values, which the default level must answer as the Python level does; ``forms`` are the
     rest, which keep their WKB / WKT input (one case in three by :func:`keeps_its_form`, a value a native value cannot be: a
-    non-finite coordinate, a ring of too few points, an SRID the type does not know) and which the default level must refuse at
-    analysis with the type mismatch. A row that must raise is neither: it is judged at its own level.
+    non-finite coordinate, a ring of too few points, an SRID the type does not know). A SQL kernel takes a GEOMETRY alone, so it
+    must refuse the ``forms`` at analysis with the type mismatch; a JVM form takes every form, so it must answer them as the
+    Python level does. A row that must raise is neither: it is judged at its own level.
     """
     live = [c for c in cases if c.kind not in ("raises", "uc_refused")]
     typed, forms = partition_cases(fn, live, arguments, keep_forms=True)

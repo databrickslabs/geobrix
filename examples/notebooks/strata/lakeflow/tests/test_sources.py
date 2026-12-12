@@ -605,3 +605,31 @@ def test_the_overture_fetch_holds_one_part_at_a_time_and_writes_the_file_whole(t
     files = sources.fetch_overture_roads(str(tmp_path / "out"))
     assert pq.read_table(files[0]).num_rows == 2
     assert len(wrote) == 1 and ".gbx_scratch" in wrote[0]  # the Volume copy goes through the whole-file write
+
+
+def test_an_rrc_stream_error_leaves_no_local_copy_on_any_try(tmp_path, monkeypatch):
+    import requests
+
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    made = []
+    from databricks.labs.gbx.pyrx.core import local_temp
+
+    real = local_temp.new_local_temp_dir
+    monkeypatch.setattr(local_temp, "new_local_temp_dir", lambda prefix: made.append(real(prefix)) or made[-1])
+    _fake_session(monkeypatch)
+
+    class Boom(_Resp):
+        def iter_content(self, n):
+            yield b"part"
+            raise requests.exceptions.ChunkedEncodingError("cut")
+
+    page_post = requests.Session.post
+
+    def post(self, url, data=None, **kw):
+        page_post(self, url, data=data, **kw)
+        return Boom("https://mft.rrc.texas.gov/webclient/godrive/PublicGoDrive.xhtml", body=b"hello")
+
+    monkeypatch.setattr(requests.Session, "post", post)
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        sources.SOURCES["rrc_p5"].fetch(str(tmp_path))
+    assert len(made) == 3 and not any(os.path.exists(d) for d in made)  # 3 tries, none leaked

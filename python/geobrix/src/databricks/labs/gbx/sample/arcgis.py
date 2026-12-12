@@ -31,6 +31,9 @@ from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 from databricks.labs.gbx.sample._volume_io import is_transient, publish_file
 
 _TIMEOUT = 120
+_BUSY_CODES = frozenset(
+    {408, 429, 500, 502, 503, 504}
+)  # an error code in a 200 that is worth another try
 
 
 def _sleep(seconds: float) -> None:
@@ -128,7 +131,7 @@ def _raise_on_error(gj, url):
         )
         detail = " ".join(str(p) for p in parts if p)
         raise RuntimeError(
-            f"{url} answered an error: {detail}. "
+            f"{redact_urls(url)} answered an error: {detail}. "
             "Fix: check the layer number, the where clause and the service's maxRecordCount."
         )
 
@@ -224,7 +227,7 @@ class ArcGisFeatureDownloader:
         count = self._read_count(gj)
         if count is None:
             raise RuntimeError(
-                f"{self._url} did not answer a feature count. "
+                f"{redact_urls(self._url)} did not answer a feature count. "
                 "Fix: check the layer supports returnCountOnly, or call download() and read its count."
             )
         return count
@@ -236,7 +239,7 @@ class ArcGisFeatureDownloader:
             _raise_on_error(gj, self._url)
         except Exception as exc:
             warnings.warn(
-                f"Could not read the feature count from {self._url} ({redact_urls(exc)}); "
+                f"Could not read the feature count from {redact_urls(self._url)} ({redact_urls(exc)}); "
                 "the paged total is not cross-checked.",
                 stacklevel=3,
             )
@@ -272,14 +275,14 @@ class ArcGisFeatureDownloader:
         )  # the pages go to local disk, never to a long-open Volume handle
         try:
             tmp = os.path.join(scratch, os.path.basename(dest))
-            with progress.step(f"ArcGIS download: {self._url}") as st:
+            with progress.step(f"ArcGIS download: {redact_urls(self._url)}") as st:
                 n_feats, n_pages = self._page_to(
                     tmp, base, page_size, out_sr, crs, max_pages
                 )
                 expected = self._server_count(bbox)
                 if expected is not None and expected != n_feats and not strict_count:
                     warnings.warn(
-                        f"{self._url} paged {n_feats} features but the server counts {expected} for "
+                        f"{redact_urls(self._url)} paged {n_feats} features but the server counts {expected} for "
                         f"bbox {tuple(bbox)}. The file is written because strict_count is False.",
                         stacklevel=2,
                     )
@@ -309,7 +312,16 @@ class ArcGisFeatureDownloader:
         a page lost at 900 of 1,400 does not cost the other 899."""
         for attempt in range(1, attempts + 1):
             try:
-                return self._get(self._url, params)
+                gj = self._get(self._url, params)
+                err = gj.get("error") if isinstance(gj, dict) else None
+                code = err.get("code") if isinstance(err, dict) else None
+                if (
+                    code in _BUSY_CODES
+                ):  # ArcGIS says "busy" or "too many requests" in a 200 with an error member
+                    raise OSError(
+                        f"{redact_urls(self._url)} answered error {code}: server busy"
+                    )
+                return gj
             except (OSError, ValueError) as exc:
                 refused = isinstance(exc, _http.RefusedHref)
                 if (
@@ -341,7 +353,7 @@ class ArcGisFeatureDownloader:
                     params["outSR"] = out_sr
                 if n_pages >= max_pages:
                     raise RuntimeError(
-                        f"{self._url} still reports more rows after {max_pages} pages. "
+                        f"{redact_urls(self._url)} still reports more rows after {max_pages} pages. "
                         "Fix: the server may ignore resultOffset; narrow the bbox or where, "
                         "or raise max_pages if the layer is that large."
                     )

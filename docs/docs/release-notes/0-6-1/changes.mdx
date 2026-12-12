@@ -279,7 +279,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The folder `_gbx_manifest/` in the output folder records path, size, sha256 and status. Each run or `part=` writes its own file, so parts that run at once keep every entry. A re-run fetches only what is missing or fails the check.
   - A scratch folder that a killed run left is removed by the next run once it is 6 hours old. A full local disk stops the run with a `Fix:` line.
   - `file_gbx`, `netcdf_gbx` and the PMTiles and NetCDF vector readers skip names that begin with `_` or `.`, so the manifest and scratch folders are never data.
-- **An error from a download names a signed URL without its token.** The text shows `?<redacted>` in place of the query string. Before, it repeated the token.
+- **An error from a download names a signed URL without its token.** The text shows `?<redacted>` in place of the query string, and `Authorization` and `Bearer` credentials are removed too. Before, it repeated the token.
 
 ## Examples {#examples}
 

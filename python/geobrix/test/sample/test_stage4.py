@@ -146,7 +146,10 @@ def test_a_day_missing_from_the_archive_raises_with_the_gdex_fix(spark, tmp_path
     assert "2023-05-02" in str(e.value) and "Fix:" in str(e.value)
 
 
-def test_another_http_error_is_an_invalid_row(spark, tmp_path):
+def test_another_http_error_is_an_invalid_row(spark, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "databricks.labs.gbx.sample._http_assets._sleep", lambda s: None
+    )
     rows = (
         StageIvDownloader(_fetch=_http_error(503))
         .download([2023], [5], str(tmp_path / "st4"), spark=spark)

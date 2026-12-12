@@ -892,20 +892,20 @@ def _rrc_file(link, pick, label):
             os.makedirs(out_dir, exist_ok=True)
             dest = os.path.join(out_dir, name)
             local_dir = new_local_temp_dir("gbx_rrc_")
-            local = os.path.join(local_dir, name)
-            with s.post(
-                urljoin(page.url, action),
-                data={"fileList_SUBMIT": "1", "javax.faces.ViewState": state, param: param},
-                stream=True,
-                timeout=(30, 300),
-            ) as r:
-                r.raise_for_status()
-                on_host(r)
-                want = int(r.headers.get("content-length") or 0)
-                with open(local, "wb") as fh:  # to local disk first: the Volume gets one whole, checked copy
-                    for block in r.iter_content(1 << 20):
-                        fh.write(block)
-            try:
+            try:  # the local copy goes on a stream error and on every retry, not only after a good download
+                local = os.path.join(local_dir, name)
+                with s.post(
+                    urljoin(page.url, action),
+                    data={"fileList_SUBMIT": "1", "javax.faces.ViewState": state, param: param},
+                    stream=True,
+                    timeout=(30, 300),
+                ) as r:
+                    r.raise_for_status()
+                    on_host(r)
+                    want = int(r.headers.get("content-length") or 0)
+                    with open(local, "wb") as fh:  # to local disk first: the Volume gets one whole, checked copy
+                        for block in r.iter_content(1 << 20):
+                            fh.write(block)
                 if want and os.path.getsize(local) != want:
                     raise OSError(f"{label}: {name} is {os.path.getsize(local)} bytes, the server said {want}")
                 publish_file(local, dest, expected_size=want or None)

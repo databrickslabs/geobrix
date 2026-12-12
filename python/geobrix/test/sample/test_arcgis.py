@@ -478,3 +478,32 @@ def test_the_geojson_goes_to_the_volume_by_the_whole_file_write(tmp_path, monkey
         BBOX, str(tmp_path / "x.geojson")
     )
     assert len(wrote) == 1 and ".gbx_scratch" in wrote[0]
+
+
+def test_a_200_with_a_busy_error_member_is_tried_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(arcgis, "_sleep", lambda s: None)
+    n = {"k": 0}
+
+    def get(url, params):
+        if params.get("returnCountOnly"):
+            return {"count": 2}
+        n["k"] += 1
+        if n["k"] <= 2:  # ArcGIS says busy inside a 200
+            return {"error": {"code": 503, "message": "Service busy"}}
+        return _page(2, 0, more=False)
+
+    r = ArcGisFeatureDownloader(SERVICE, _get=get).download(
+        BBOX, str(tmp_path / "x.geojson")
+    )
+    assert r["features"] == 2 and n["k"] == 3
+
+    def bad_layer(url, params):  # a real error (code 400) is not retried
+        n["k"] += 1
+        return {"error": {"code": 400, "message": "Invalid query"}}
+
+    n["k"] = 0
+    with pytest.raises(RuntimeError, match="Invalid query"):
+        ArcGisFeatureDownloader(SERVICE, _get=bad_layer).download(
+            BBOX, str(tmp_path / "y.geojson")
+        )
+    assert n["k"] <= 2  # the count probe and one page

@@ -156,7 +156,7 @@ def test_a_run_row_has_the_cost_of_a_run_that_ran_one_task_and_a_reason_otherwis
     stats = [_stat(("raster",), "raster", "raw/dem", "volume", size=1000, files=3), _stat(("raster",), "raster", "cogs/dem_10m.cog", "volume", size=500, files=1)]
     best = X.biggest([_cand("raster_tiles", 11, 600), _cand("land", 12, 60, tasks=3), _cand("tiles", 13, 20)])
     rows = {r["step"]: r for r in X.run_rows(best, stats, {11: (4.0, 1.8)}, None, NOW)}
-    assert (rows["raster_tiles"]["dbus"], rows["raster_tiles"]["cost_usd"], rows["raster_tiles"]["input_bytes"], rows["raster_tiles"]["input_objects"]) == (4.0, 1.8, 1500, 2)
+    assert (rows["raster_tiles"]["dbus"], rows["raster_tiles"]["cost_usd"], rows["raster_tiles"]["input_bytes"], rows["raster_tiles"]["input_objects"]) == (4.0, 1.8, 1000, 1)
     assert rows["land"]["cost_usd"] is None and "3 tasks" in rows["land"]["cost_note"]
     assert rows["tiles"]["cost_usd"] is None and "no billing record" in rows["tiles"]["cost_note"]
     off = {r["step"]: r for r in X.run_rows(best, stats, {}, "system.billing.usage is not readable here: AnalysisException", NOW)}
@@ -167,6 +167,15 @@ def test_a_scale_part_reads_the_inputs_of_its_task_name():
     stats = [_stat(("raster",), "raster", "raw/scale/naip", "volume", size=900, files=94), _stat(("raster",), "raster", "raw/scale/dem1m", "volume", size=100, files=9)]
     assert X.step_inputs("scale_naip_p3", stats) == (900, 0, 1)
     assert X.step_inputs("scale_unknown", stats) == (0, 0, 0)
+
+
+def test_a_task_that_is_not_in_the_jobs_has_no_row_and_raster_tiles_reads_only_its_inputs():
+    assert X.known_step("terrain_tiles") and X.known_step("scale_naip_p3") and X.known_step("verify") and not X.known_step("rim_probe")
+    assert [c for c in X.biggest([_cand("rim_probe", 1, 900), _cand("land", 2, 5)])] == ["land"]
+    assert [r["step"] for r in X.keep_biggest([{"step": "rim_probe", "seconds": 9.0, "run_id": 1}], [])] == []
+    stats = [_stat(("raster",), "raster", "raw/dem", "volume", size=10), _stat(("raster",), "raster", "cogs/dem_10m.cog", "volume", size=99),
+             _stat(("basin",), "vector", "raw/wells_tx", "volume", size=5), _stat(("raster",), "raster", "raw/naip", "volume", size=7)]
+    assert X.step_inputs("raster_tiles", stats)[0] == 17 and X.step_inputs("bronze", stats)[0] == 5
 
 
 def test_the_biggest_run_ever_seen_stays_when_its_run_is_gone():

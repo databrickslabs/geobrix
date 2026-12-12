@@ -355,10 +355,10 @@ def write_table(spark, fq, name, rows, ddl):
 # the objects each task reads, by `scale_stats` object name (a prefix with a trailing slash covers a folder tree, a bare name is a table pattern)
 STEP_INPUTS = {
     "land": ("sources",),
-    "bronze": ("raw/",),
+    "bronze": tuple(f"raw/{src}" for src in RAW_VECTOR),
     "pipeline": ("bronze_",),
     "tiles": ("silver_", "lod_", "monster_"),
-    "raster_tiles": ("raw/dem", "raw/nlcd", "raw/naip", "cogs/"),
+    "raster_tiles": ("raw/dem", "raw/nlcd", "raw/naip"),
     "terrain_tiles": ("cogs/dem", "raw/naip", "raw/dem"),
     "change": ("raw/naip_change", "raw/naip", "wells"),
     "replay_fixture": ("raw/usgs_water",),
@@ -370,6 +370,11 @@ STEP_INPUTS = {
     "scale_rasters": ("raw/scale/naip", "raw/scale/dem1m"),
     "scale_stats": ("tiles/", "cogs/", "raw/"),
 }
+
+
+def known_step(step):
+    """Whether a task key is one of the jobs' current tasks (a probe task of an earlier job version has no row)."""
+    return re.sub(r"_p\d+$", "", step) in STEP_INPUTS or step in ("verify", "telemetry_setup")
 
 
 def step_inputs(step, stats):
@@ -421,6 +426,8 @@ def biggest(cands):
     """The longest run of each step."""
     best = {}
     for c in cands:
+        if not known_step(c["step"]):
+            continue
         if c["step"] not in best or c["seconds"] > best[c["step"]]["seconds"]:
             best[c["step"]] = c
     return best
@@ -485,6 +492,8 @@ def keep_biggest(old, new):
     """`new` rows, with an `old` row kept where it ran longer (a deleted run or job stays in the table)."""
     merged = {r["step"]: r for r in new}
     for r in old:
+        if not known_step(r["step"]):
+            continue
         if r["step"] not in merged or (r["seconds"] or 0) > merged[r["step"]]["seconds"]:
             merged[r["step"]] = r
     return [merged[k] for k in sorted(merged)]

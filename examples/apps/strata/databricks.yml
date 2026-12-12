@@ -23,23 +23,17 @@ include:
 
 # Two targets. dev is where the talk is rehearsed: it turns the rehearsal on (STRATA_REHEARSAL=1: capture, the /api/rehearse
 # routes, the presenter menu's rehearsal controls) and lets the app write recordings to the data volume. run is the talk
-# itself: no rehearsal, and the volume is read only. The rest of the app's environment is in app.yaml; the env set here
-# for dev is added to it (the bundle's env overrides a variable of the same name).
+# itself: no rehearsal, and the volume is read only.
 targets:
   dev:
     default: true
     variables:
       volume_permission: WRITE_VOLUME
-    resources:
-      apps:
-        strata:
-          config:
-            env:
-              - name: STRATA_REHEARSAL
-                value: "1"
+      rehearsal: "1"
   run:
     variables:
       volume_permission: READ_VOLUME
+      rehearsal: "0"
 
 resources:
   apps:
@@ -47,6 +41,38 @@ resources:
       name: strata
       description: "Strata: energy AOI screening on Databricks"
       source_code_path: .
+      # The app's command and environment. They are here, not in an app.yaml: a bundle config replaces the whole of an
+      # app.yaml's env, so one list per bundle keeps every target complete.
+      config:
+        # Databricks Apps runs `pnpm install` and then the package.json `build` script, which writes dist/. This only starts the server.
+        command:
+          - node
+          - dist/server/index.js
+        env:
+          - name: DATABRICKS_WAREHOUSE_ID
+            value_from: sql-warehouse-id
+          - name: DATABRICKS_GENIE_SPACE_ID
+            value_from: genie-space-id
+          # The same SQL warehouse, by the name the tile route reads.
+          - name: STRATA_WAREHOUSE_ID
+            value_from: sql-warehouse-id
+          # The Lakehouse//RT warehouse the tile route can read tiles from.
+          - name: STRATA_RT_WAREHOUSE_ID
+            value_from: rt-warehouse-id
+          # The data volume. The server takes the catalog, the schema and the tiles folder (<volume>/tiles) from it.
+          # To name them directly, add STRATA_CATALOG, STRATA_SCHEMA or STRATA_TILES_DIR here.
+          - name: STRATA_DATA_VOLUME
+            value_from: data-volume
+          # The Lakebase endpoint of the postgres resource; the platform injects the rest of the connection.
+          - name: LAKEBASE_ENDPOINT
+            value_from: postgres
+          # The rehearsal (capture, the /api/rehearse routes, the presenter menu's rehearsal controls) is on only where the
+          # target sets rehearsal to "1". Playing a recording back (?recorded=<name>, the R key) needs no switch.
+          - name: STRATA_REHEARSAL
+            value: ${var.rehearsal}
+          # The Zerobus producer is the app's own service principal (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET are
+          # set by Databricks Apps). The replay reads the newest usgs_*.jsonl of <volume>/replay; STRATA_REPLAY_FILE names
+          # one file instead, and STRATA_ZEROBUS_ENDPOINT names the endpoint when it cannot be asked of the workspace.
       user_api_scopes:
         - genie
         - sql
@@ -82,6 +108,9 @@ resources:
             permission: CAN_RUN
 
 variables:
+  rehearsal:
+    description: "1 turns the rehearsal on (the dev target); 0 leaves it off (the run target)"
+    default: "0"
   volume_permission:
     description: "Permission the app has on the data volume: READ_VOLUME, or WRITE_VOLUME where it records rehearsals (the dev target)"
     default: READ_VOLUME

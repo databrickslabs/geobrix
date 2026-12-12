@@ -88,7 +88,7 @@ gbx:app:deploy --app strata --profile <profile> --target run   # the talk: no re
 
 ## Configuration
 
-The app reads its resources from `app.yaml`, and the bundle in `databricks.yml` supplies them.
+The app's command and environment are in the bundle, `databricks.yml` (`resources.apps.strata.config`), next to the resources they read. There is no `app.yaml`: a bundle config replaces the whole of its env.
 
 - `STRATA_DATA_VOLUME` is the data-volume resource. The catalog, the schema and `<volume>/tiles` follow from its path. `STRATA_CATALOG`, `STRATA_SCHEMA` and `STRATA_TILES_DIR` override them.
 - `STRATA_WAREHOUSE_ID` and `STRATA_RT_WAREHOUSE_ID` are the SQL warehouse and the Lakehouse RT warehouse.
@@ -155,7 +155,7 @@ Each step in `content/acts.yaml` has `seconds`, the honest time to land it (what
 
 A rehearsal records every `/api` response with the time it took, so the talk can run without the warehouses.
 
-- The rehearsal is off unless `STRATA_REHEARSAL=1`. The bundle's `dev` target sets it, and `run` does not.
+- The rehearsal is off unless `STRATA_REHEARSAL=1`. The bundle variable `rehearsal` sets it: `"1"` in the `dev` target, `"0"` in `run`.
 - Open the presenter menu with Shift+P, or `?presenter=1`. It starts and stops a rehearsal, picks the recording and shows the timer.
 - `STRATA_RECORD=1` starts a rehearsal at boot, under `<STRATA_RECORD_NAME>-<date>-<time>`. `STRATA_RECORD_OVERWRITE=1` uses and replaces the exact name.
 - Recordings go to `STRATA_RECORDINGS_DIR`, a Volume path (default `<data volume>/recordings`). Each recording is capped at 50 MB. The app writes with the Files API, so it needs `WRITE_VOLUME`. A write that fails shows in the menu as an error.

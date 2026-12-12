@@ -19,7 +19,7 @@ if (!GENIE_SPACE_ID) {
   console.warn('[server] DATABRICKS_GENIE_SPACE_ID is not set; the genie plugin is disabled');
 }
 
-// Where the tiles are (see config.ts): the data volume and the warehouses are app resources in app.yaml.
+// Where the tiles are (see config.ts): the data volume and the warehouses are app resources (the env of the bundle's app config).
 //   STRATA_DATA_VOLUME             the Volume resource; the catalog, the schema and <volume>/tiles follow from it
 //   STRATA_CATALOG, STRATA_SCHEMA, STRATA_TILES_DIR   set any of these to override
 //   STRATA_WAREHOUSE_ID            the DBSQL warehouse; STRATA_RT_WAREHOUSE_ID the Lakehouse//RT warehouse

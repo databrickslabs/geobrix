@@ -1,6 +1,6 @@
 // What the server reads from the environment, in one place so it can be tested.
 //
-// On Databricks Apps the values come from app.yaml: the warehouses and the data volume are app resources
+// On Databricks Apps the values come from the bundle's app config (databricks.yml): the warehouses and the data volume are app resources
 // (valueFrom), so no id is committed. The catalog, the schema and the tiles folder follow from the volume
 // path /Volumes/<catalog>/<schema>/<volume>, unless they are set on their own.
 

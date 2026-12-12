@@ -28,11 +28,10 @@ describe("the server configuration", () => {
     expect(c).toMatchObject({ catalog: "geospatial_catalog", schema: "strata", schemaFqn: "geospatial_catalog.strata", tilesDir: "/Volumes/geospatial_catalog/strata/data/tiles" });
   });
 
-  test("the rehearsal is off unless STRATA_REHEARSAL=1, and the app.yaml does not turn it on", () => {
+  test("the rehearsal is off unless STRATA_REHEARSAL=1", () => {
     expect(readConfig({}).rehearsal).toBe(false);
     expect(readConfig({ STRATA_REHEARSAL: "0" }).rehearsal).toBe(false);
     expect(readConfig({ STRATA_REHEARSAL: "1" }).rehearsal).toBe(true);
-    expect(read("app.yaml")).not.toMatch(/name:\s*STRATA_REHEARSAL/);
   });
 
   test("STRATA_RECORD=1 records under a dated name, and replaces a recording only when STRATA_RECORD_OVERWRITE=1", () => {
@@ -138,20 +137,34 @@ describe("the workspace host", () => {
   });
 });
 
-describe("app.yaml and the bundle", () => {
-  const app = parse(read("app.yaml")) as { command: string[]; env: { name: string; valueFrom?: string; value?: string }[] };
+describe("the bundle's app config", () => {
   const bundle = parse(read("databricks.yml")) as {
     variables: Record<string, unknown>;
-    resources: { apps: { strata: { resources: { name: string; sql_warehouse?: { permission: string }; uc_securable?: { securable_type: string; permission: string }; postgres?: { branch: string; database: string; permission: string } }[] } } };
+    resources: {
+      apps: {
+        strata: {
+          config: { command: string[]; env: { name: string; value_from?: string; value?: string }[] };
+          resources: { name: string; sql_warehouse?: { permission: string }; uc_securable?: { securable_type: string; permission: string }; postgres?: { branch: string; database: string; permission: string } }[];
+        };
+      };
+    };
   };
+  const app = bundle.resources.apps.strata.config;
   const resources = bundle.resources.apps.strata.resources;
 
-  test("every valueFrom names an app resource of the bundle", () => {
-    const names = new Set(resources.map((r) => r.name));
-    for (const e of app.env.filter((x) => x.valueFrom)) expect(names.has(e.valueFrom!), `${e.name} <- ${e.valueFrom}`).toBe(true);
+  // A bundle config replaces the whole env of an app.yaml: a target that adds one variable leaves the app with that
+  // variable alone, and it stops at start for want of a warehouse. So there is one env list, in the bundle.
+  test("there is no app.yaml: the command and the env are the bundle's", () => {
+    expect(existsSync(path.join(APP, "app.yaml"))).toBe(false);
+    expect(app.command).toEqual(["node", "dist/server/index.js"]);
   });
 
-  test("the server reads the variables app.yaml sets", () => {
+  test("every value_from names an app resource of the bundle", () => {
+    const names = new Set(resources.map((r) => r.name));
+    for (const e of app.env.filter((x) => x.value_from)) expect(names.has(e.value_from!), `${e.name} <- ${e.value_from}`).toBe(true);
+  });
+
+  test("the server reads the variables the config sets", () => {
     const set = new Set(app.env.map((e) => e.name));
     for (const n of ["STRATA_WAREHOUSE_ID", "STRATA_RT_WAREHOUSE_ID", "STRATA_DATA_VOLUME"]) expect(set.has(n), n).toBe(true);
   });
@@ -164,31 +177,33 @@ describe("app.yaml and the bundle", () => {
   });
 
   test("dev rehearses and writes recordings; run reads the volume and does not rehearse", () => {
-    type Target = { variables?: Record<string, string>; resources?: { apps?: { strata?: { config?: { env?: { name: string; value: string }[] } } } } };
+    type Target = { variables?: Record<string, string>; resources?: unknown };
     const targets = (bundle as unknown as { targets: Record<string, Target> }).targets;
-    expect((bundle.variables as Record<string, { default?: string }>).volume_permission.default).toBe("READ_VOLUME");
-    expect(targets.dev.variables?.volume_permission).toBe("WRITE_VOLUME");
-    expect(targets.dev.resources?.apps?.strata?.config?.env).toEqual([{ name: "STRATA_REHEARSAL", value: "1" }]);
-    expect(targets.run.variables?.volume_permission).toBe("READ_VOLUME");
+    const vars = bundle.variables as Record<string, { default?: string }>;
+    expect(vars.volume_permission.default).toBe("READ_VOLUME");
+    expect(vars.rehearsal.default).toBe("0");
+    expect(targets.dev.variables).toMatchObject({ volume_permission: "WRITE_VOLUME", rehearsal: "1" });
+    expect(targets.run.variables).toMatchObject({ volume_permission: "READ_VOLUME", rehearsal: "0" });
+    // a target that sets its own config would replace the shared env again
+    expect(targets.dev.resources).toBeUndefined();
     expect(targets.run.resources).toBeUndefined();
-    // the rehearsal is not switched on in the file every target shares
-    expect(app.env.map((e) => e.name)).not.toContain("STRATA_REHEARSAL");
+    expect(app.env.find((e) => e.name === "STRATA_REHEARSAL")).toEqual({ name: "STRATA_REHEARSAL", value: "${var.rehearsal}" });
   });
 
   test("the app has a Lakebase database it can connect to, and its endpoint reaches the server", () => {
     const by = Object.fromEntries(resources.map((r) => [r.name, r]));
     expect(by.postgres.postgres).toMatchObject({ branch: "${var.lakebase_branch}", database: "${var.lakebase_database}", permission: "CAN_CONNECT_AND_CREATE" });
-    expect(app.env.find((e) => e.name === "LAKEBASE_ENDPOINT")?.valueFrom).toBe("postgres");
+    expect(app.env.find((e) => e.name === "LAKEBASE_ENDPOINT")?.value_from).toBe("postgres");
     for (const v of ["lakebase_branch", "lakebase_database"]) expect(bundle.variables, v).toHaveProperty(v);
   });
 
-  test("the producer's credentials are not in app.yaml: Databricks Apps sets the app's own", () => {
+  test("the producer's credentials are not in the config: Databricks Apps sets the app's own", () => {
     expect(app.env.map((e) => e.name)).not.toContain("DATABRICKS_CLIENT_SECRET");
-    expect(read("app.yaml")).not.toMatch(/secret.*:\s*\S{16,}/i);
+    expect(read("databricks.yml")).not.toMatch(/secret.*:\s*\S{16,}/i);
   });
 
   test("no workspace id or host is committed: the values are bundle variables", () => {
-    const text = read("databricks.yml") + read("app.yaml");
+    const text = read("databricks.yml");
     expect(text).not.toMatch(/[0-9a-f]{16}/);
     expect(text).not.toMatch(/https:\/\/[a-z0-9-]+\.cloud\.databricks\.com/);
     for (const v of ["catalog", "schema", "volume", "warehouse_id", "rt_warehouse_id"]) expect(bundle.variables, v).toHaveProperty(v);
@@ -196,17 +211,19 @@ describe("app.yaml and the bundle", () => {
 });
 
 describe("the start path", () => {
-  const appYaml = read("app.yaml");
+  const bundleYaml = read("databricks.yml");
 
-  test("the file app.yaml starts is the file tsc writes for server/index.ts", () => {
+  test("the file the app's command starts is the file tsc writes for server/index.ts", () => {
     const tsconfig = JSON.parse(read("tsconfig.server.json")) as { compilerOptions: { outDir: string; rootDir?: string } };
     const { outDir, rootDir = "." } = tsconfig.compilerOptions;
     const written = path.posix.join(outDir.replace(/^\.\//, ""), path.posix.relative(rootDir, "server/index.ts")).replace(/\.ts$/, ".js");
-    expect(startPath(appYaml)).toBe(written);
+    expect(startPath(bundleYaml)).toBe(written);
   });
 
   test("startPath reads the script from the command", () => {
     expect(startPath("command:\n  - node\n  - dist/server/index.js\n")).toBe("dist/server/index.js");
+    expect(startPath("resources:\n  apps:\n    a:\n      config:\n        command: [node, out/main.mjs]\n")).toBe("out/main.mjs");
+    expect(() => startPath("resources:\n  apps:\n    a:\n      name: a\n")).toThrow();
     expect(() => startPath("command: node x")).toThrow();
     expect(() => startPath("command:\n  - pnpm\n  - start\n")).toThrow();
   });
@@ -257,6 +274,6 @@ describe("the start path", () => {
 
   // After `pnpm build` the file exists; `pnpm build` itself ends with scripts/check_start_path.mjs.
   test.runIf(existsSync(path.join(APP, "dist")))("a built dist holds the start file", () => {
-    expect(existsSync(path.join(APP, startPath(appYaml)))).toBe(true);
+    expect(existsSync(path.join(APP, startPath(bundleYaml)))).toBe(true);
   });
 });

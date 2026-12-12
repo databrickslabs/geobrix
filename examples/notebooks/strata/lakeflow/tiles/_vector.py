@@ -191,6 +191,55 @@ def gzip_tiles(frame, col: str = "mvt_bytes"):
     return frame.withColumn(col, _gz(F.col(col)))
 
 
+def archive_mismatches(table_tiles, archive_raw) -> list:
+    """The tiles whose bytes differ between the tile table and the PMTiles archive.
+
+    `table_tiles` maps `(z, x, y)` to the tile bytes in the table; `archive_raw` is the archive file as bytes. Returns a message
+    for each tile that is missing from the archive or whose bytes are not the same: the tile table and the archive are meant to
+    hold identical bytes (the archive is exported from the table), and the engines and the file route serve one or the other.
+    """
+    import hashlib
+
+    from pmtiles.reader import MemorySource, Reader
+
+    reader = Reader(MemorySource(archive_raw))
+    bad = []
+    for (z, x, y), want in sorted(table_tiles.items()):
+        got = reader.get(z, x, y)
+        if got is None:
+            bad.append(f"z{z}/{x}/{y} is in the table and not in the archive")
+        elif bytes(got) != bytes(want):
+            bad.append(f"z{z}/{x}/{y} differs: table {len(want)} bytes sha256 {hashlib.sha256(bytes(want)).hexdigest()[:12]}, archive {len(got)} bytes sha256 {hashlib.sha256(bytes(got)).hexdigest()[:12]}")
+    return bad
+
+
+def sample_table_tiles(spark, table: str, tileset: str = TILESET, n: int = 64) -> dict:
+    """`{(z, x, y): tile bytes}` for a sample of a tileset: the `n` tiles with the smallest hash of the tile id (the same ones on
+    every run), and the largest tile of each zoom (the one most likely to be cut or merged differently)."""
+    t = spark.table(table).where(F.col("tileset") == tileset).select("z", "x", "y", "tile_id", "tile")
+    hashed = t.orderBy(F.xxhash64("tile_id")).limit(n)
+    from pyspark.sql import Window
+
+    w = Window.partitionBy("z").orderBy(F.length("tile").desc(), F.col("tile_id"))
+    largest = t.withColumn("_r", F.row_number().over(w)).where(F.col("_r") == 1).drop("_r")
+    rows = hashed.unionByName(largest).dropDuplicates(["tile_id"]).collect()
+    return {(r.z, r.x, r.y): bytes(r.tile) for r in rows}
+
+
+def check_archive_matches_table(spark, table: str, archive: str, tileset: str = TILESET, n: int = 64) -> int:
+    """Compare a sample of the tile table with the archive (`archive_mismatches`); raise ValueError listing the tiles that differ.
+    Returns the number of tiles compared."""
+    sample = sample_table_tiles(spark, table, tileset, n)
+    if not sample:
+        raise ValueError(f"{table} has no tiles of {tileset}. Fix: write the tiles step first.")
+    with open(archive, "rb") as f:
+        raw = f.read()
+    bad = archive_mismatches(sample, raw)
+    if bad:
+        raise ValueError(f"{len(bad)} of {len(sample)} sampled tiles differ between {table} and {archive}: " + "; ".join(bad[:5]) + ". Fix: export the archive again from the table.")
+    return len(sample)
+
+
 PROP = "gbx.tiles."
 
 

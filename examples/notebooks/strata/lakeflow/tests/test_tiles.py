@@ -287,9 +287,39 @@ def test_pyramid_tiles_round_trip_through_pmtiles(tmp_path, delta_spark):
     assert {f["properties"]["hero"] for b in stored for f in decode(b)["federal_land"]["features"]} == {0, 1}
     assert {m["id"] for m in info["metadata"]["vector_layers"]} == {"watersheds", "federal_land", "pipelines", "roads", "wells"}
 
+    assert V.check_archive_matches_table(spark, table, archive, "vector_basin", n=64) == len(before)  # every tile of this small set is sampled
+
     back = "strata_rt.tiles_back"
     gbx_tiles_from_pmtiles(spark, archive, back, tileset="vector_basin", tileset_col="tileset")
     assert _signature(spark, back, "vector_basin") == before
+
+
+def _archive(tmp_path, tiles):
+    """A PMTiles archive (gzip MVT) of `{(z, x, y): bytes}`, as bytes."""
+    from pmtiles.tile import Compression, TileType, zxy_to_tileid
+    from pmtiles.writer import write
+
+    path = tmp_path / "a.pmtiles"
+    header = {"tile_type": TileType.MVT, "tile_compression": Compression.GZIP, "min_zoom": 5, "max_zoom": 7, "min_lon_e7": -1090000000, "min_lat_e7": 270000000,
+              "max_lon_e7": -970000000, "max_lat_e7": 370000000, "center_zoom": 5, "center_lon_e7": -1030000000, "center_lat_e7": 320000000}  # fmt: skip
+    with write(str(path)) as w:
+        for (z, x, y), blob in sorted(tiles.items(), key=lambda kv: zxy_to_tileid(*kv[0])):
+            w.write_tile(zxy_to_tileid(z, x, y), blob)
+        w.finalize(header, {"name": "vector_basin"})
+    return path.read_bytes()
+
+
+def test_the_archive_check_finds_a_tile_whose_bytes_differ_or_that_is_missing(tmp_path):
+    """The table and the archive are meant to hold identical bytes (the engines serve one, the file route the other)."""
+    blob = lambda n: gzip.compress(mapbox_vector_tile.encode({"name": "federal_land", "features": [{"geometry": f"POINT({n} {n})", "properties": {"hero": 1}}]}), 6, mtime=0)  # noqa: E731
+    table = {(5, 6, 12): blob(1), (6, 13, 25): blob(2), (7, 27, 51): blob(3)}
+    raw = _archive(tmp_path, table)
+    assert V.archive_mismatches(table, raw) == []
+    other = dict(table)
+    other[(6, 13, 25)] = blob(9)  # the table was rewritten after the export
+    bad = V.archive_mismatches(other, raw)
+    assert len(bad) == 1 and bad[0].startswith("z6/13/25 differs") and "sha256" in bad[0]
+    assert V.archive_mismatches({**table, (7, 27, 52): blob(4)}, raw) == ["z7/27/52 is in the table and not in the archive"]
 
 
 def test_gzip_tiles_are_gzip_the_same_mvt_and_stable(spark):

@@ -2,12 +2,15 @@
 
 Steps (`--steps`, default all):
 
-1. `lod`      `lod_<layer>`: each silver geometry in four bands by `st_simplify` tolerance (`transformations/monster.py`).
+1. `lod`      `lod_<layer>`: each silver geometry in four bands, simplified to one css pixel at the band's top zoom with every ring
+              kept (`gbx_st_simplifypreservetopology`), and a check of each band's Hausdorff distance to the original
+              (`transformations/monster.py`).
 2. `monster`  the geometries with more than 50,000 vertices: `monster_parts` (`gbx_st_subdivide`, 256 vertices a part) and
               `monster_chips` (H3 cells at resolution 8, `h3_tessellateaswkb`).
 3. `tiles`    a pyramid for each layer and band (`gbx_st_asmvt_pyramid`), with the time of each, then the tile table
               `<catalog>.<schema>.tiles_mvt` (`gbx_tiles_write`, gzipped tiles) with the tileset `vector_basin`, and `tile_stats`.
-4. `publish`  the PMTiles archive `<volume>/tiles/vector_basin.pmtiles` (`gbx_tiles_to_pmtiles`, gzip in its header) and a check of it.
+4. `publish`  the PMTiles archive `<volume>/tiles/vector_basin.pmtiles` (`gbx_tiles_to_pmtiles`, gzip in its header), a check of its
+              header, and a check that a sample of its tiles has the same bytes as the tile table (the task fails if one differs).
 
 Choices (the bundle README lists them): the `lod_*`, `monster_*`, `tile_stats` and tile tables are Delta tables this task writes,
 not pipeline datasets; the watershed levels draw in their own zooms; the wells are thinned at z5-9; a geometry of more than
@@ -99,8 +102,9 @@ def build_lod(spark, c, layers):
         comment(
             spark,
             target,
-            f"{layer.name} in four level-of-detail bands: band 0 for z5-7 (st_simplify 0.01 degrees), 1 for z8-10 (0.001), "
-            "2 for z11-13 (0.0001), 3 for z14 and up (the original). "
+            f"{layer.name} in four level-of-detail bands, each simplified to one css pixel at its top zoom with every ring kept: band 0 for z5-7 "
+            f"(gbx_st_simplifypreservetopology {monster.BAND_TOLERANCE[0]:.6f} degrees), 1 for z8-10 ({monster.BAND_TOLERANCE[1]:.6f}), "
+            f"2 for z11-13 ({monster.BAND_TOLERANCE[2]:.6f}), 3 for z14 and up (the original). "
             + ("Each band holds only the HU level that draws from it (HU4, HU8, HU12, HU12)." if layer.name == "watersheds" else ""),
         )
         lod = spark.table(target)
@@ -111,12 +115,18 @@ def build_lod(spark, c, layers):
             .collect()
         )
         say(f"LOD {target}: " + ", ".join(f"band {r.band}: {r.rows} rows {r.vertices} vertices" for r in rows) + f" ({time.time() - t0:.0f}s)")
-        fixed = {band: (n, rep, gone) for band, n, rep, gone in report}
+        fixed = {b.band: b for b in report}
         for r in rows:
-            n, rep, gone = fixed[r.band]
-            say(f"LOD-VALIDITY {layer.name} band {r.band}: {n} in, {rep} repaired by st_makevalid, {gone} reduced to nothing, {r.invalid} invalid after")
+            b = fixed[r.band]
+            say(f"LOD-VALIDITY {layer.name} band {r.band}: {b.rows} in, {b.repaired} repaired by st_makevalid, {b.dropped} reduced to nothing, {r.invalid} invalid after")
+        for b in report:
+            top = monster.band_top_zoom(b.band)
+            say(f"LOD-HAUSDORFF {layer.name} band {b.band}: {b.hausdorff_px:.3f} px at z{top} (limit {monster.LOD_PX:g}; tolerance {monster.BAND_TOLERANCE[b.band]}), worst feature {b.worst}")
         if any(r.invalid for r in rows):
             raise SystemExit(f"{target} holds invalid geometries after st_makevalid. Fix: see the LOD-VALIDITY lines above.")
+        late = monster.lod_violations(report)
+        if late:
+            raise SystemExit(f"{target}: " + "; ".join(late) + ". Fix: see the LOD-HAUSDORFF lines above; a band's tolerance is set by monster.band_tolerance.")
 
 
 def hero_bands(spark, c):
@@ -278,6 +288,11 @@ def publish(spark, c, table):
     header = {k: info[k] for k in ("tile_type", "tile_compression", "min_zoom", "max_zoom", "bounds", "center", "tile_count")}
     say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {secs:.1f}s; header {header}")
     say(f"PMTILES layers: {[m['id'] for m in info['metadata'].get('vector_layers', [])]}")
+    try:
+        compared = V.check_archive_matches_table(spark, table, path)
+    except ValueError as exc:
+        raise SystemExit(f"ARCHIVE-CHECK failed: {exc}") from exc
+    say(f"ARCHIVE-CHECK {compared} sampled tiles (64 by tile id hash and the largest of each zoom) have identical bytes in {table} and {path}")
     return path, info
 
 
@@ -368,7 +383,7 @@ def main(argv=None):
     spark.sql(f"USE SCHEMA {c['schema']}")
     from databricks.labs.gbx import register
 
-    register(spark, only=["gbx_st_subdivide", "gbx_st_asmvt_pyramid"])
+    register(spark, only=["gbx_st_subdivide", "gbx_st_asmvt_pyramid", "gbx_st_simplifypreservetopology"])
     t_all = time.time()
     if "lod" in steps:
         build_lod(spark, c, layers)

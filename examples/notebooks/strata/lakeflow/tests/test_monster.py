@@ -8,7 +8,23 @@ import math
 
 import numpy as np
 import shapely
-from monster import BANDS, MIN_ZOOM, band_for_zoom, cells, lod_bands, monster_chips, monster_parts, triage, zooms_of_band
+import monster
+from monster import (
+    BAND_TOLERANCE,
+    BANDS,
+    MIN_ZOOM,
+    band_for_zoom,
+    band_report,
+    cells,
+    hausdorff_fn,
+    lod_bands,
+    lod_violations,
+    monster_chips,
+    monster_parts,
+    px_degrees,
+    triage,
+    zooms_of_band,
+)
 from monster_geo import MONSTER_SHAPELY as GEO
 from pyspark.sql import functions as F
 from pyspark.sql.types import BinaryType, LongType, StringType, StructField, StructType
@@ -114,6 +130,13 @@ class BowtieGeo(type(GEO)):
         return _bowtie(g, F.lit(tolerance))
 
 
+class NothingGeo(type(GEO)):
+    """A simplify that reduces every geometry to nothing, as the product `st_simplify` does to a polygon below its tolerance."""
+
+    def simplify(self, g, tolerance):
+        return F.lit(None).cast("binary")
+
+
 def test_a_repair_happens_where_simplify_breaks_validity(monster_fixture):
     geo = BowtieGeo()
     broken = monster_fixture.select(F.lit("a").alias("asset_id"), F.lit("f").alias("feature_id"), geo.simplify(F.col("geom"), 0.01).alias("geom"))
@@ -124,11 +147,72 @@ def test_a_repair_happens_where_simplify_breaks_validity(monster_fixture):
     assert out.where(geo.npoints(F.col("geom")) == 0).count() == 0
 
 
-def test_a_geometry_the_tolerance_removes_has_no_row_in_that_band(spark):
+def test_a_small_polygon_is_kept_in_every_band(spark):
+    """The simplify keeps every ring, so a polygon far below the tolerance is not dropped (the product st_simplify drops it)."""
     tiny = shapely.Polygon([(-103, 32), (-103.0001, 32), (-103.0001, 32.0001), (-103, 32.0001)])
     out = lod_bands(frame(spark, [("tiny", tiny)]), geo=GEO).collect()
-    bands = {r.band for r in out}
-    assert 3 in bands and 0 not in bands
+    assert sorted(r.band for r in out) == [0, 1, 2, 3]
+    assert all(shapely.from_wkb(r.geom).geom_type == "Polygon" and not shapely.from_wkb(r.geom).is_empty for r in out)
+
+
+def test_the_tolerance_is_half_a_pixel_at_the_top_zoom_of_the_band_at_32n():
+    """A pixel is 360 / (512 * 2^z) * cos(32 deg) degrees: z7 0.004658, z10 0.000582, z13 0.0000728. The tolerance is half of that."""
+    assert math.isclose(px_degrees(7), 360 / (512 * 2**7) * math.cos(math.radians(32)), rel_tol=1e-12)
+    assert math.isclose(px_degrees(7), 0.004658, rel_tol=1e-3)
+    assert [BAND_TOLERANCE[b] for b in (0, 1, 2)] == [0.5 * px_degrees(7), 0.5 * px_degrees(10), 0.5 * px_degrees(13)]
+    assert BAND_TOLERANCE[3] is None
+    assert all(BAND_TOLERANCE[b] <= px_degrees(monster.band_top_zoom(b)) for b in (0, 1, 2))
+    assert 0.01 > 2 * px_degrees(7)  # the old fixed tolerance at z7 was 2.1 pixels
+
+
+def stairs(step=0.012, n=40, x0=-103.8, y0=32.0):
+    """A PLSS-like boundary: a staircase of square steps of `step` degrees, climbing, closed by a straight return, plus a hole
+    and an island smaller than the old tolerance. The old 0.01 tolerance turns the steps into one diagonal."""
+    ring = [(x0, y0)]
+    for i in range(n):
+        ring += [(x0 + (i + 1) * step, y0 + i * step), (x0 + (i + 1) * step, y0 + (i + 1) * step)]
+    ring += [(x0 + n * step, y0 + n * step + 0.1), (x0 - 0.1, y0 + n * step + 0.1), (x0 - 0.1, y0)]
+    hole = shapely.box(x0 + 0.1, y0 + 0.4, x0 + 0.1 + 0.008, y0 + 0.4 + 0.008)  # 0.008 degrees: under the old tolerance
+    main = shapely.Polygon(ring, [list(hole.exterior.coords)])
+    island = shapely.box(x0 - 0.05, y0 - 0.05, x0 - 0.05 + 0.008, y0 - 0.05 + 0.008)
+    assert main.is_valid
+    return shapely.MultiPolygon([main, island])
+
+
+def test_every_band_is_within_a_pixel_of_the_original(spark):
+    rep = band_report(frame(spark, [("plss", stairs())]), geo=GEO)
+    assert [r.band for r in rep] == [0, 1, 2, 3]
+    assert all(r.hausdorff_px <= 1.0 for r in rep), rep
+    assert rep[3].hausdorff_px == 0.0 and lod_violations(rep) == []
+    assert all(r.dropped == 0 and r.worst == "plss" for r in rep)
+    # the hole and the island stay: band 0 has the main polygon's two rings and the island
+    band0 = lod_bands(frame(spark, [("plss", stairs())]), bands=(0,), geo=GEO).collect()[0].geom
+    g = shapely.from_wkb(band0)
+    assert len(g.geoms) == 2 and sum(len(p.interiors) for p in g.geoms) == 1
+
+
+def test_the_check_fails_with_the_old_fixed_tolerances(spark, monkeypatch):
+    """The old 0.01 degrees at z7 is 2.1 px north-south at 32N (the dev run measured 3.9 px against the real boundary)."""
+    monkeypatch.setattr(monster, "BAND_TOLERANCE", {0: 0.01, 1: 0.001, 2: 0.0001, 3: None})
+    rep = band_report(frame(spark, [("plss", stairs())]), geo=GEO)
+    bad = lod_violations(rep)
+    assert [r.band for r in rep if r.hausdorff_px > 1.0] == [0], rep
+    assert len(bad) == 1 and bad[0].startswith("band 0 lies ") and "z7" in bad[0] and "plss" in bad[0]
+
+
+def test_hausdorff_matches_shapely_on_outlines_and_counts_a_dropped_ring():
+    h = hausdorff_fn()
+    a = shapely.LineString([(0, 0), (1, 0.5), (2, 0), (3, 1)])
+    b = shapely.LineString([(0, 0), (3, 1)])
+    assert math.isclose(h(shapely.to_wkb(a), shapely.to_wkb(b)), shapely.hausdorff_distance(a, b), rel_tol=1e-12)
+    big = shapely.box(0, 0, 10, 10)
+    small = shapely.box(4, 4, 4.5, 4.5)
+    with_hole = shapely.Polygon(big.exterior.coords, [small.exterior.coords])
+    d = h(shapely.to_wkb(with_hole), shapely.to_wkb(big))  # the hole's ring is gone from `big`
+    assert math.isclose(d, shapely.hausdorff_distance(with_hole.boundary, big.boundary), rel_tol=1e-12) and d > 3
+    assert h(shapely.to_wkb(big), shapely.to_wkb(big)) == 0.0
+    assert math.isclose(h(shapely.to_wkb(small), None), math.hypot(0.5, 0.5))  # the whole feature is gone: its diagonal
+    assert h(None, shapely.to_wkb(big)) is None
 
 
 def test_parts_are_small_and_cover_the_polygon(spark, monster_fixture):
@@ -188,12 +272,12 @@ def test_a_piece_that_is_a_geometry_collection_keeps_its_polygons(spark):
 
 
 def test_band_report_counts_the_repairs_and_the_vanished(spark, monster_fixture):
-    from monster import band_report
-
     geo = BowtieGeo()
-    rows = {b: (n, rep, gone) for b, n, rep, gone in band_report(monster_fixture, geo=geo)}
+    rows = {r.band: (r.rows, r.repaired, r.dropped) for r in band_report(monster_fixture, geo=geo)}
     assert rows[0] == (1, 1, 0) and rows[1] == (1, 1, 0) and rows[2] == (1, 1, 0)  # the bow-tie is invalid: one repair each
     assert rows[3] == (1, 0, 0)  # the original is valid
     tiny = frame(spark, [("tiny", shapely.Polygon([(-103, 32), (-103.0001, 32), (-103.0001, 32.0001), (-103, 32.0001)]))])
-    plain = {b: (n, rep, gone) for b, n, rep, gone in band_report(tiny, geo=GEO)}
-    assert plain[0][2] == 1 and plain[3] == (1, 0, 0)
+    plain = {r.band: (r.rows, r.repaired, r.dropped) for r in band_report(tiny, geo=GEO)}
+    assert plain[0] == (1, 0, 0) and plain[3] == (1, 0, 0)  # a small polygon is kept now: the simplify preserves every ring
+    gone = {r.band: r.dropped for r in band_report(tiny, geo=NothingGeo())}
+    assert gone == {0: 1, 1: 1, 2: 1, 3: 0}

@@ -1,7 +1,7 @@
 """A stand-in for `MonsterGeo` that runs on open-source Spark: shapely, and h3 for the tessellation.
 
-Geometry is WKB (BINARY), as in `shapely_geo.py`. `simplify` is plain Douglas-Peucker (not topology preserving), which is what
-makes a repair necessary, so the validity test has something to catch. `tessellate` covers a polygon with the cells whose
+Geometry is WKB (BINARY), as in `shapely_geo.py`. `simplify` is Douglas-Peucker that preserves topology (GEOS, as `gbx_st_simplifypreservetopology`: no ring is dropped).
+The validity test gets its invalid geometry from a stand-in of its own (test_monster.py). `tessellate` covers a polygon with the cells whose
 centre is inside it and the ring of cells around them, and clips each border cell: the result of `h3_tessellateaswkb`, for a small
 polygon.
 """
@@ -20,7 +20,7 @@ cloudpickle.register_pickle_by_value(sys.modules[__name__])
 
 @F.udf(BinaryType())
 def _simplify(b, tol):
-    return None if b is None else shapely.to_wkb(shapely.simplify(shapely.from_wkb(b), tol, preserve_topology=False))
+    return None if b is None else shapely.to_wkb(shapely.simplify(shapely.from_wkb(b), tol, preserve_topology=True))
 
 
 @F.udf(DoubleType())

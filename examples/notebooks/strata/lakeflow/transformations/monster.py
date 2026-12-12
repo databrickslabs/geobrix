@@ -9,13 +9,19 @@ A frame here has `asset_id`, `feature_id` and `geom` (GEOMETRY(4326) on Databric
 - `triage` keeps the rows with more than `MONSTER_VERTICES` vertices (the hero polygon: the BLM surface of New Mexico).
 - `monster_parts` splits each with `gbx_st_subdivide` into parts of at most `PART_VERTICES` vertices.
 - `monster_chips` fills each part with H3 cells (`h3_tessellateaswkb`): a core cell and the chips of the border cells.
-- `lod_bands` gives every geometry four bands, by `st_simplify` tolerance, one for each run of zoom levels.
+- `lod_bands` gives every geometry four bands, by simplify tolerance, one for each run of zoom levels. A band's tolerance is half a
+  css pixel at the top zoom of its run (`BAND_TOLERANCE`), and the simplify keeps every ring (`gbx_st_simplifypreservetopology`).
+- `band_report` checks each band against the original: the Hausdorff distance, at most one pixel at the band's top zoom.
 - `cells` cuts a geometry along the XYZ grid of one zoom level, so a pyramid of tiles clips a part, not the whole.
 """
+
+import math
+from collections import namedtuple
 
 from _geo import ProductGeo
 from pyspark.sql import Column
 from pyspark.sql import functions as F
+from pyspark.sql.types import DoubleType
 
 MONSTER_VERTICES = 50_000  # a geometry with more vertices than this is a monster
 PART_VERTICES = 256  # the most vertices of a part
@@ -24,9 +30,40 @@ WGS84 = 4326
 
 MIN_ZOOM, MAX_ZOOM = 5, 15
 BANDS = (0, 1, 2, 3)
-# A band covers a run of zoom levels. Its tolerance is in degrees (st_simplify); band 3 is the original geometry.
+# A band covers a run of zoom levels. Band 3 is the original geometry.
 BAND_ZOOMS = {0: (5, 7), 1: (8, 10), 2: (11, 13), 3: (14, 15)}
-BAND_TOLERANCE = {0: 0.01, 1: 0.001, 2: 0.0001, 3: None}
+
+# The simplify tolerance of a band is derived from its top zoom, not set in degrees. The rule: a band's edge is at most `LOD_PX`
+# css pixels (Hausdorff distance) from the true one at the zoom where the band is drawn largest (its top zoom; `band_report`
+# checks it). A MapLibre vector source draws a tile in 512 css pixels, so one pixel is 360 / (512 * 2^z) degrees of longitude at
+# zoom z. A degree of latitude is longer on the screen than a degree of longitude by 1 / cos(latitude), so a pixel north-south is
+# that times cos(latitude); the basin is at about 32N (the TX/NM line), and a distance in degrees, in any direction, is measured
+# against the north-south pixel, the smaller. At z7: 360 / (512 * 128) * cos(32 deg) = 0.004658 degrees.
+# The simplify tolerance is `SIMPLIFY_PX` = half of that pixel: Douglas-Peucker keeps a vertex within the tolerance of the line,
+# but a ring it cannot drop (the minimum is a triangle) collapses to its three corners, which can lie up to twice the tolerance
+# from the true ring. Measured on the hero's source: a tolerance of 1 px gave 1.86 px at z7; half a pixel gives 0.91.
+TILE_PX = 512
+LOD_PX = 1.0
+SIMPLIFY_PX = 0.5
+LOD_LATITUDE = 32.0
+
+
+def px_degrees(zoom: int, latitude: float = LOD_LATITUDE, tile_px: int = TILE_PX) -> float:
+    """One css pixel at `zoom`, in degrees, north-south at `latitude` (the shorter side): 360 / (tile_px * 2^zoom) * cos(latitude)."""
+    return 360.0 / (tile_px * 2**zoom) * math.cos(math.radians(latitude))
+
+
+def band_top_zoom(band: int) -> int:
+    """The zoom at which a band draws largest: the last zoom of its run."""
+    return BAND_ZOOMS[band][1]
+
+
+def band_tolerance(band: int, px: float = SIMPLIFY_PX):
+    """The simplify tolerance of `band` in degrees: `px` pixels at its top zoom; None for band 3 (the original)."""
+    return None if band == BANDS[-1] else px * px_degrees(band_top_zoom(band))
+
+
+BAND_TOLERANCE = {b: band_tolerance(b) for b in BANDS}
 
 # A pyramid clips the geometry once for each tile in its box, so a geometry with this many vertices is cut into cells of
 # `CELL_ZOOM` first and each cell gets its own pyramid: 4 ms for each of the 390,000 tiles of the hero at z14 and z15 is 26 min.
@@ -54,7 +91,13 @@ class MonsterGeo(ProductGeo):
     name = "product"
 
     def simplify(self, g: Column, tolerance: float) -> Column:
-        return F.call_function("st_simplify", g, F.lit(tolerance))
+        """Douglas-Peucker that keeps every ring: `gbx_st_simplifypreservetopology` (GEOS TopologyPreservingSimplifier).
+
+        The product `st_simplify` is the non-preserving form (its documentation says it can split a polygon or collapse a
+        small one to nothing), which drops the holes and islands smaller than the tolerance and turns a stair-step into a
+        diagonal. The GeoBrix function takes and gives WKB, so the geometry goes through EWKB, as for `gbx_st_subdivide`.
+        """
+        return self.from_ewkb(F.call_function("gbx_st_simplifypreservetopology", self.to_ewkb(g), F.lit(tolerance)))
 
     def to_wkb(self, g: Column) -> Column:
         return F.call_function("st_asbinary", g)
@@ -139,12 +182,17 @@ def monster_chips(parts, resolution: int = CHIP_RESOLUTION, geo=MONSTER, partiti
     )
 
 
+def _band_geometry(s: Column, geo) -> Column:
+    """The simplified geometry `s`, repaired with `st_makevalid` where it is not valid."""
+    return F.when(geo.isvalid(s), s).otherwise(geo.makevalid(s))
+
+
 def lod_bands(df, bands=BANDS, geo=MONSTER):
     """`(asset_id, feature_id, band, geom)`: every row of `df` once for each band.
 
-    A band simplifies with `st_simplify` at its tolerance, then repairs with `st_makevalid` where the result is not valid
-    (Douglas-Peucker can cross a ring over itself). Band 3 is the geometry as it is. A geometry that the tolerance
-    reduces to nothing has no row in that band.
+    A band simplifies at its tolerance (`BAND_TOLERANCE`: half a pixel at the top zoom of the band) with the topology-preserving
+    simplify, which keeps every ring, then repairs with `st_makevalid` where the result is not valid. Band 3 is the geometry as it is.
+    A geometry that the simplify reduces to nothing has no row in that band.
     """
     out = None
     for band in bands:
@@ -153,10 +201,9 @@ def lod_bands(df, bands=BANDS, geo=MONSTER):
             part = df.select("asset_id", "feature_id", F.lit(band).alias("band"), F.col("geom"))
         else:
             s = df.select("asset_id", "feature_id", geo.simplify(F.col("geom"), tol).alias("s"))
-            fixed = F.when(geo.isvalid(F.col("s")), F.col("s")).otherwise(geo.makevalid(F.col("s")))
             part = (
                 s.where(F.col("s").isNotNull())
-                .select("asset_id", "feature_id", F.lit(band).alias("band"), fixed.alias("geom"))
+                .select("asset_id", "feature_id", F.lit(band).alias("band"), _band_geometry(F.col("s"), geo).alias("geom"))
                 .where(geo.npoints(F.col("geom")) > 0)
             )
         out = part if out is None else out.unionByName(part)
@@ -181,22 +228,113 @@ def _lat_of(y: Column, n: int) -> Column:
     return F.degrees(F.atan(F.sinh(F.lit(3.141592653589793) * (F.lit(1.0) - 2.0 * y / F.lit(float(n))))))
 
 
+def hausdorff_fn():
+    """The Python function behind `hausdorff_udf`: `(a, b)` WKB to the Hausdorff distance, in degrees, between the outlines.
+
+    The outline of a polygon is its rings, of a line the line itself. Both directions are measured at the vertices, each against
+    the segments of the other outline (an STRtree, so 230,000 vertices take a moment): that is the discrete Hausdorff distance of
+    `shapely.hausdorff_distance`. A ring that is in `a` and not in `b` (dropped) puts its vertices far from `b`, so it counts.
+    `b` is None or empty (the whole feature is gone): the diagonal of the box of `a`. `a` None or empty: None.
+
+    Everything is defined inside, so a Spark worker gets it with the pickle and does not need this module.
+    """
+
+    def hausdorff(a, b):
+        import numpy as np
+        import shapely
+
+        def outline(g):
+            lines = []
+            for part in shapely.get_parts(g):
+                if part.geom_type == "Polygon":
+                    lines += [part.exterior, *part.interiors]
+                elif part.geom_type in ("LineString", "LinearRing"):
+                    lines.append(part)
+            return lines
+
+        def vertices(lines):
+            return np.concatenate([shapely.get_coordinates(x) for x in lines]) if lines else np.empty((0, 2))
+
+        def segments(lines):
+            out = []
+            for x in lines:
+                c = shapely.get_coordinates(x)
+                if len(c) > 1:
+                    out.append(shapely.linestrings(np.stack([c[:-1], c[1:]], axis=1)))
+            return np.concatenate(out) if out else np.empty(0, dtype=object)
+
+        def directed(from_lines, to_lines):
+            pts, segs = vertices(from_lines), segments(to_lines)
+            if not len(pts) or not len(segs):
+                return 0.0
+            _, dist = shapely.STRtree(segs).query_nearest(shapely.points(pts), return_distance=True, all_matches=False)
+            return float(dist.max()) if len(dist) else 0.0
+
+        if a is None:
+            return None
+        ga = shapely.from_wkb(bytes(a))
+        if ga.is_empty:
+            return None
+        gb = None if b is None else shapely.from_wkb(bytes(b))
+        if gb is None or gb.is_empty:
+            x0, y0, x1, y1 = ga.bounds
+            return float(math.hypot(x1 - x0, y1 - y0))
+        la, lb = outline(ga), outline(gb)
+        return max(directed(la, lb), directed(lb, la))
+
+    return hausdorff
+
+
+def hausdorff_udf():
+    """A Spark UDF `(wkb, wkb) -> double` of `hausdorff_fn`."""
+    return F.udf(hausdorff_fn(), DoubleType())
+
+
+BandReport = namedtuple("BandReport", "band rows repaired dropped hausdorff_px worst")
+
+
 def band_report(df, bands=BANDS, geo=MONSTER):
-    """`[(band, rows, repaired, dropped)]`: for each band, the rows of `df`, those whose simplified geometry was not valid and
-    needed `st_makevalid`, and those the tolerance reduced to nothing. Band 3 is the original: `repaired` counts the invalid rows."""
+    """`[BandReport(band, rows, repaired, dropped, hausdorff_px, worst)]`, one for each band.
+
+    `rows` is the rows of `df`; `repaired` those whose simplified geometry was not valid and needed `st_makevalid`; `dropped` those
+    the simplify reduced to nothing. `hausdorff_px` is the largest Hausdorff distance from the band's geometry (as `lod_bands`
+    makes it) to the original, in pixels at the top zoom of the band (`px_degrees`), and `worst` the `feature_id` that has it.
+    Band 3 is the original: 0 pixels, and `repaired` counts the invalid rows.
+    """
+    haus = hausdorff_udf()
     out = []
     for band in bands:
         tol = BAND_TOLERANCE[band]
         g = F.col("geom") if tol is None else geo.simplify(F.col("geom"), tol)
-        s = df.select(g.alias("s"))
+        s = df.select("feature_id", F.col("geom").alias("orig"), g.alias("s"))
         gone = F.col("s").isNull() | ~(geo.npoints(F.col("s")) > 0)
-        row = s.agg(
+        fixed = _band_geometry(F.col("s"), geo)
+        t = s.select(
+            "feature_id",
+            gone.alias("gone"),
+            (~gone & ~geo.isvalid(F.col("s"))).alias("bad"),
+            (F.lit(0.0) if tol is None else haus(geo.to_wkb(F.col("orig")), geo.to_wkb(fixed))).alias("d"),
+        )
+        row = t.agg(
             F.count("*").alias("rows"),
-            F.sum(F.when(~gone & ~geo.isvalid(F.col("s")), 1).otherwise(0)).alias("repaired"),
-            F.sum(F.when(gone, 1).otherwise(0)).alias("dropped"),
+            F.sum(F.col("bad").cast("int")).alias("repaired"),
+            F.sum(F.col("gone").cast("int")).alias("dropped"),
+            F.max("d").alias("d"),
+            F.max_by("feature_id", "d").alias("worst"),
         ).collect()[0]
-        out.append((band, row.rows, row.repaired or 0, row.dropped or 0))
+        px = (row.d or 0.0) / px_degrees(band_top_zoom(band))
+        out.append(BandReport(band, row.rows, row.repaired or 0, row.dropped or 0, px, row.worst))
     return out
+
+
+def lod_violations(report, limit: float = LOD_PX):
+    """The bands of a `band_report` whose geometry lies more than `limit` pixels from the original, as messages (empty when none do)."""
+    return [
+        f"band {r.band} lies {r.hausdorff_px:.2f} px from the original at z{band_top_zoom(r.band)} (limit {limit:g} px, feature {r.worst}); "
+        f"its tolerance is {BAND_TOLERANCE[r.band]} degrees"
+        for r in report
+        if r.hausdorff_px > limit * (1 + 1e-6)
+    ]
 
 
 def tile_margin(zoom: int, buffer: int = 64, extent: int = 4096) -> float:

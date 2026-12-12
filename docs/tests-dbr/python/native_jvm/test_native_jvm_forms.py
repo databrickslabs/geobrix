@@ -509,6 +509,19 @@ def test_transformcrs_in_a_wkb_session_runs_the_jvm_with_no_python_node_and_give
         assert a.has_z == b.has_z and shapely.equals_exact(a, b, SAME_DATUM_M), (cls, a.wkt, b.wkt)
 
 
+def test_tessellate_keeps_its_dimension_guard_and_so_its_python_node_in_the_plan(spark):
+    """The chips of a tessellation keep a Z or M only at the Python level, so the form still routes on the geometry's dimension: the
+    plan holds the Python node, which Spark runs for every row (its argument is NULL for a row the JVM answers), and the geometry
+    is built once."""
+    _force(spark, "gbx_bng_tessellate", "L1")
+    plan = _plan(
+        spark,
+        "SELECT gbx_bng_tessellate(st_setsrid(st_point(CAST(id AS DOUBLE) + 530000.0, 180000.0), 27700), 3, true) AS c FROM range(10)",
+    )
+    assert any(n in plan for n in ("ArrowEvalPython", "BatchEvalPython", "PythonUDF", "gbx__l3_bng_tessellate")), plan
+    assert len(re.findall(r"(?i)st_?point", plan)) == 1, plan
+
+
 def test_transformcrs_of_a_source_srid_that_is_esri_only_is_the_python_levels(spark):
     """The embedded SRID reaches the JVM in the EWKB header; the JVM reads it as the Python level does (EPSG where EPSG has the code,
     else ESRI). 54008 and 102100 are ESRI-only codes."""

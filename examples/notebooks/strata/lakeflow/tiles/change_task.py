@@ -327,7 +327,7 @@ def quantile_choice(otsu_value, otsu_q, sensitivity):
     )
 
 
-def _shp_bounds(wkt):def _shp_bounds(wkt):
+def _shp_bounds(wkt):
     from shapely import wkt as shp_wkt
 
     return shp_wkt.loads(wkt).bounds

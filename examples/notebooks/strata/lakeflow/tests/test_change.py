@@ -458,3 +458,15 @@ def test_a_picture_with_a_chunk_missing_fails():
     R.check_chunks(rows, ["/x/chunks/pic_g0_r000000_c000000.tif", "/x/chunks/pic_g0_r000000_c001024.tif"])
     with pytest.raises(RuntimeError, match="1 of 2 picture chunks were not written"):
         R.check_chunks(rows, ["/x/chunks/pic_g0_r000000_c000000.tif"])
+
+
+def test_the_change_task_imports_and_names_its_steps():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "tiles" / "change_task.py"
+    spec = importlib.util.spec_from_file_location("change_task_under_test", path)
+    task = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(task)
+    assert task.STEPS == ("derive", "polygons", "tiles", "publish", "check")
+    assert "gbx_rst_histogram" in task.GBX_FUNCTIONS and "gbx_calls" in task.CALIBRATION_COLUMNS

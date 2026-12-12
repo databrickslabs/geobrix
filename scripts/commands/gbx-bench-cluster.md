@@ -191,6 +191,7 @@ See [Hardening](#hardening) for what each stage does.
 - `--smoke-timeout-min <n>`: the time limit of the smoke run. Default: 15.
 - `--smoke-allow-errors`: a form's error row at the smoke does not stop the real run.
 - `--skip-preflight`: skip the local preflight (logged).
+- `--local-wheel <file>`: the local build the preflight compares the staged wheel with. Default: the wheel of that name under `dist/env<N>/` of the source tree. Use it for a wheel built in another tree, such as one side of an A/B of two builds (stage it to its own folder and name it with `GBX_BUNDLE_WHEEL_VOLUME_PATH`; `--jar-path` names its JAR).
 - `--timeout-min <n>`: the time limit of the real run. Default: 360.
 - `--form-cap-min <n>`: the watchdog cancels the run when one form runs longer. Default: 15 (smoke: 5).
 - `--form-cap-max-min <n>`: the ceiling on a form's cap after the scale multiply. Default: 60.

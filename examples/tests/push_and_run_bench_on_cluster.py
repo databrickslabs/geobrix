@@ -533,7 +533,7 @@ def levels_forms_ambiguity(levels_mvp, levels_forms, root) -> Optional[str]:
     return _ambiguous_forms_message(levels_mvp, preflight.ambiguous_form_names(levels_mvp, levels_forms))
 
 
-def launch_problems(w, *, serverless, wheel, env_version, levels_mvp, levels_scales, root, levels_forms=()) -> list:
+def launch_problems(w, *, serverless, wheel, env_version, levels_mvp, levels_scales, root, levels_forms=(), local_wheel=None) -> list:
     """What makes this launch fail, found with no compute: the Serverless environment spec, the staged wheel against
     the local build, and (for a levels run) the probe SQL on a local Spark session and the client-side input sizes."""
     problems = []
@@ -541,7 +541,7 @@ def launch_problems(w, *, serverless, wheel, env_version, levels_mvp, levels_sca
         problems += _preflight.check_env_spec(serverless_dependencies(wheel), wheel, env_version)
     if wheel.startswith("/Volumes/"):
         try:
-            problems += _preflight.wheel_problems(w, wheel, root)
+            problems += _preflight.wheel_problems(w, wheel, root, local_build=local_wheel)
         except Exception as exc:  # noqa: BLE001 - an unreadable staged wheel is a launch problem too
             problems.append(f"cannot read the staged wheel {wheel}: {type(exc).__name__}: {exc}")
     if levels_mvp:
@@ -952,6 +952,9 @@ def _main(_stack) -> int:
         print("ERROR: --smoke-only and --no-smoke exclude each other.", file=sys.stderr)
         return 2
     skip_preflight = "--skip-preflight" in sys.argv
+    # --local-wheel <file>: the local build the preflight compares the staged wheel with (default: dist/env<N>/ of the source tree);
+    # for a wheel built in another tree, such as one side of an A/B of two builds
+    local_wheel = _arg("--local-wheel", "") or None
     smoke_allow_errors = "--smoke-allow-errors" in sys.argv
     smoke_rows = int(_arg("--smoke-rows", "16"))
     inject_stall = float(_arg("--inject-stall", "0"))
@@ -1926,7 +1929,7 @@ def _main(_stack) -> int:
         problems = launch_problems(
             w, serverless=serverless, wheel=wheel, env_version=env_version, levels_mvp=levels_mvp,
             levels_scales=levels_scales, root=Path(os.environ.get("GBX_SOURCE_ROOT") or TESTS_DIR.parent.parent),
-            levels_forms=levels_forms,
+            levels_forms=levels_forms, local_wheel=local_wheel,
         )  # fmt: skip
         if problems:
             print("PREFLIGHT FAILED: nothing is submitted.", file=sys.stderr)

@@ -143,6 +143,8 @@ Options:
   --skip-preflight      Skip the local preflight (logged): the environment spec names the wheel, the staged wheel
                         is the local build, the probe SQL runs on a local Spark, no client input above the cap
                         (exit 5 when a check fails)
+  --local-wheel <file>  The local build the preflight compares the staged wheel with (default: dist/env<N>/ of the source
+                        tree): for a wheel built in another tree, such as one side of an A/B of two builds
   --timeout-min <n>     Time limit of the real run (default 360)
   --form-cap-min <n>    The watchdog cancels the run when one form runs longer (default 15; the smoke 5)
   --stale-min <n>       ... or when the notebook's heartbeat stops changing for this long (default 5);

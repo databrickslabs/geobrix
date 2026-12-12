@@ -101,13 +101,19 @@ def _plain_local_wheel(root, wheel_name: str) -> Optional[pathlib.Path]:
     return None
 
 
-def wheel_problems(w, wheel: str, root, print_fn=print) -> List[str]:
+def wheel_problems(w, wheel: str, root, print_fn=print, local_build=None) -> List[str]:
     """Compare the wheel staged at `wheel` (a Volume path) with the local build.
+
+    `local_build` names the local build to compare with (a file), where it is not the one under `root`'s ``dist/``: a run
+    of a wheel built in another tree (an A/B of two builds). It then replaces the lookup in ``dist/``.
 
     A plain wheel (no ``+env<N>`` in the name) is compared with ``dist/`` when it is there; when it is not,
     the comparison is skipped with a printed reason, since only a wheel of the env family can be derived and built.
     """
     name = os.path.basename(wheel)
+    if local_build:
+        local = pathlib.Path(local_build)
+        return check_wheel(local if local.is_file() else None, staged_wheel_sha(w, wheel), wheel)
     if _ENV_WHEEL.search(name):
         local = local_wheel(root, name)
         if local is None:

@@ -229,6 +229,13 @@ def dem_nearest(path, points, crs="EPSG:4326", overview_level=None):
     return _read_points(path, points, crs, overview_level, "nearest")
 
 
+def rounded_bounds(bounds, places=7):
+    """`(west, south, east, north)` rounded to `places` decimals (a PMTiles header holds a degree in 1e-7 steps), the box grown by the rounding so it still holds the data."""
+    w, s, e, n = bounds
+    f = 10**places
+    return (math.floor(w * f) / f, math.floor(s * f) / f, math.ceil(e * f) / f, math.ceil(n * f) / f)
+
+
 def compare_heights(decoded, truth, tolerance=HEIGHT_TOLERANCE_M, min_share=DECODE_MIN_SHARE):
     """`(ok, report)`: whether at least `min_share` of the decoded heights are within `tolerance` of `truth`.
 

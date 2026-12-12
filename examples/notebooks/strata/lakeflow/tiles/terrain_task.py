@@ -48,7 +48,7 @@ from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 from tiles import _terrain as X  # noqa: E402
 
-STEPS = ("terrain", "terrain_check", "viewshed", "contours", "products", "view")
+STEPS = ("terrain", "terrain_publish", "terrain_check", "viewshed", "contours", "products", "view")
 AOI_WKTS = {"hero": HERO_AOI_WKT, "escarpment": ESCARPMENT_AOI_WKT}
 REGISTER = [
     "gbx_rst_fromfile", "gbx_rst_terrainpyramid", "gbx_rst_terraindecode", "gbx_rst_sample", "gbx_rst_stats_partial", "gbx_rst_viewshed",
@@ -96,11 +96,8 @@ def terrain_inputs(c):
 
 def build_terrain(spark, c):
     """Render, write and publish the terrain tileset, one zoom at a time (each zoom is its own Spark job, so each has its own time)."""
-    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
-
-    d = dirs(c)
     dem, table, bounds, _outline, zone, keys = terrain_inputs(c)
-    meta = {"name": X.TERRAIN_TILESET, "description": "Terrain-RGB (Mapbox encoding, 0.1 m steps) tiles of the 3DEP 10 m DEM: the basin at z8-11, each lease and 10 km around it at z12-14", "attribution": X.ATTRIBUTION}
+    meta = terrain_metadata()
     say(f"TERRAIN dem {dem} bounds {tuple(round(b, 4) for b in bounds)}; zone tiles z12-14: {len(keys)} in {len(zone)} boxes")
     timing = []
     for z in range(X.BASIN_ZOOMS[0], X.LEASE_ZOOMS[1] + 1):
@@ -114,13 +111,36 @@ def build_terrain(spark, c):
         timing.append((z, r.n, r.bytes, len(jobs), secs))
     comment(spark, table, f"Terrain-RGB web tiles (PNG, encoding terrain-rgb, 0.1 m steps; the MapLibre raster-dem encoding mapbox) of the 3DEP 10 m DEM, keyed by the PMTiles tile id: z8-11 over the basin, z12-14 over each preset lease and 10 km around it. Made by {TERRAIN_CALL}")
     say(f"TERRAIN {table}: {sum(t[1] for t in timing)} tiles in {sum(t[4] for t in timing):.0f}s")
+    publish_terrain(spark, c, meta)
+    check_terrain(spark, c)
+    return timing
+
+
+def terrain_metadata():
+    return {"name": X.TERRAIN_TILESET, "description": "Terrain-RGB (Mapbox encoding, 0.1 m steps) tiles of the 3DEP 10 m DEM: the basin at z8-11, each lease and 10 km around it at z12-14", "attribution": X.ATTRIBUTION}
+
+
+def publish_terrain(spark, c, meta=None):
+    """Set the bounds of the terrain table to the DEM's, then export `terrain.pmtiles`.
+
+    `gbx_tiles_write` takes the bounds from the tiles of the top zoom, which here are the leases' (z12-14); the basin tiles of z8-11 reach
+    beyond them, and a client that honours the TileJSON bounds would never ask for those. The DEM's own extent is the extent of the
+    terrain, so the table property (what `gbx_tiles_tilejson` reports) is set to it. The PMTiles writer frames the header with the tiles of
+    the top zoom whatever the table says, so the archive's header bounds stay the leases': a client of the archive gives the source its
+    own `bounds` (a MapLibre source option wins over the TileJSON).
+    """
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
+
+    d = dirs(c)
+    _dem, table, bounds, _outline, _zone, _keys = terrain_inputs(c)
+    west, south, east, north = X.rounded_bounds(bounds)
+    centre = [(west + east) / 2, (south + north) / 2, X.BASIN_ZOOMS[0]]
+    spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('gbx.tiles.bounds' = '[{west}, {south}, {east}, {north}]', 'gbx.tiles.center' = '{centre}')")
     path = f"{d['tiles']}/terrain.pmtiles"
     os.makedirs(d["tiles"], exist_ok=True)
     t0 = time.time()
-    gbx_tiles_to_pmtiles(spark, table, path, tileset=X.TERRAIN_TILESET, metadata=meta)
-    say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {time.time() - t0:.1f}s")
-    check_terrain(spark, c)
-    return timing
+    gbx_tiles_to_pmtiles(spark, table, path, tileset=X.TERRAIN_TILESET, metadata=meta or terrain_metadata())
+    say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {time.time() - t0:.1f}s; table bounds set to the DEM's {[west, south, east, north]}")
 
 
 def check_terrain(spark, c):
@@ -133,7 +153,7 @@ def check_terrain(spark, c):
     path = f"{dirs(c)['tiles']}/terrain.pmtiles"
     info = pmtiles_info(path)
     say(f"PMTILES {path}: header { {k: info[k] for k in ('tile_type', 'tile_compression', 'min_zoom', 'max_zoom', 'bounds', 'tile_count')} } metadata encoding {info['metadata'].get('encoding')}")
-    check_published(spark, table, path, info, spark.table(table).where(F.col("tileset") == X.TERRAIN_TILESET).count())
+    check_published(spark, table, path, info, spark.table(table).where(F.col("tileset") == X.TERRAIN_TILESET).count(), bounds)
 
 
 def check_counts(spark, table, bounds, outline, zone, dem):
@@ -232,8 +252,9 @@ def check_coarse(spark, table, dem, outline, per_zoom=3):
                 raise RuntimeError(f"check failed: the mean of terrain tile z{z}/{r.x}/{r.y} is {got:.2f} m, the DEM's {want:.2f} m (limit {X.COARSE_MEAN_TOLERANCE_M} m). Fix: read the tile step.")
 
 
-def check_published(spark, table, path, info, n_tiles):
-    """The archive and the TileJSON carry the `mapbox` encoding; the archive holds every tile of the table, as PNG."""
+def check_published(spark, table, path, info, n_tiles, bounds=None):
+    """The archive and the TileJSON carry the `mapbox` encoding; the archive holds every tile of the table, as PNG; the bounds of the
+    table and of the archive are the DEM's (the basin tiles of z8-11 lie inside them)."""
     from databricks.labs.gbx.tiles.functions import gbx_tiles_tilejson
 
     tj = gbx_tiles_tilejson(spark, table)
@@ -245,6 +266,14 @@ def check_published(spark, table, path, info, n_tiles):
         raise RuntimeError("check failed: the TileJSON and the PMTiles metadata must say encoding mapbox. Fix: read gbx_tiles_write's encoding.")
     if info["tile_type"] != "png" or info["tile_count"] != n_tiles:
         raise RuntimeError(f"check failed: {path} is {info['tile_type']} with {info['tile_count']} tiles, expected png with {n_tiles}.")
+    if bounds is not None:
+        want = X.rounded_bounds(bounds)
+        import json
+
+        got_table = json.loads(props["gbx.tiles.bounds"])
+        say(f"CHECK terrain bounds: DEM {list(want)}, table {got_table}; the archive header frames the z14 tiles only: {list(info['bounds'])}")
+        if any(abs(a - b) > 1e-6 for a, b in zip(got_table, want)):
+            raise RuntimeError(f"check failed: the bounds of the table {got_table} are not the DEM's {list(want)}, so a client that reads the TileJSON would not ask for the basin tiles. Fix: run publish_terrain.")
 
 
 # --- C. the viewshed ---------------------------------------------------------------------------------------------------------
@@ -836,7 +865,7 @@ def publish_view(spark, c):
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     _config.add_cfg_args(ap)
-    ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs all but terrain_check (the checks of terrain alone)")
+    ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs all but terrain_publish and terrain_check (the table bounds and archive, and the checks, of terrain alone)")
     return ap.parse_args(argv)
 
 
@@ -858,6 +887,8 @@ def main(argv=None):
     t_all = time.time()
     if "terrain" in steps:
         build_terrain(spark, c)
+    if "terrain_publish" in steps:
+        publish_terrain(spark, c)
     if "terrain_check" in steps:
         check_terrain(spark, c)
     if "viewshed" in steps:

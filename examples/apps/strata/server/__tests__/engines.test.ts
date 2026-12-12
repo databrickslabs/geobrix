@@ -220,6 +220,85 @@ describe("the screening report", () => {
   });
 });
 
+describe("one live read per drawn area", () => {
+  const A = "POLYGON((-103.7 31.9,-103.66 31.9,-103.66 31.94,-103.7 31.94,-103.7 31.9))";
+  const B = "POLYGON((-103.6 31.9,-103.56 31.9,-103.56 31.94,-103.6 31.94,-103.6 31.9))";
+
+  /** An engine whose reads wait for the test to finish them, one by one. */
+  function slow() {
+    const reads: { wkt: string; finish: () => void; fail: (e: Error) => void }[] = [];
+    const dbsql: ScreenEngine = {
+      screen: (wkt) =>
+        new Promise((resolve, reject) => {
+          reads.push({ wkt, finish: () => resolve([{ metric: "wells_total", value: reads.length, unit: "count", detail: "" }]), fail: reject });
+        }),
+    };
+    return { reads, dbsql };
+  }
+
+  test("the same area asked again while it is read joins that read, and a later request reads again", async () => {
+    const { reads, dbsql } = slow();
+    const e = makeEngines({ dbsql });
+    const first = e.screen(A);
+    // Spacing in the text does not make it another area.
+    const second = e.screen(A.replace(/,/g, ",  "));
+    expect(reads).toHaveLength(1);
+    reads[0].finish();
+    const [a, b] = await Promise.all([first, second]);
+    expect(b).toBe(a);
+    const third = e.screen(A);
+    expect(reads).toHaveLength(2);
+    reads[1].finish();
+    await third;
+  });
+
+  test("different areas read at the same time, up to the limit, and one more is a 429 with a plain message", async () => {
+    const { reads, dbsql } = slow();
+    const e = makeEngines({ dbsql, maxLiveScreens: 2 });
+    const a = e.screen(A);
+    const b = e.screen(B);
+    expect(reads.map((r) => r.wkt)).toEqual([A, B]);
+    const c = "POLYGON((-103.5 31.9,-103.46 31.9,-103.46 31.94,-103.5 31.94,-103.5 31.9))";
+    await expect(e.screen(c)).rejects.toMatchObject({ status: 429, message: "2 drawn areas are being read already: wait for one to finish" });
+    expect(reads).toHaveLength(2);
+    // The area that is read still joins; a finished read makes room.
+    const again = e.screen(A);
+    expect(reads).toHaveLength(2);
+    reads[0].finish();
+    await Promise.all([a, again]);
+    const third = e.screen(c);
+    expect(reads).toHaveLength(3);
+    reads[1].finish();
+    reads[2].finish();
+    await Promise.all([b, third]);
+  });
+
+  test("a read that fails frees its area for the next try, and both callers saw the failure", async () => {
+    const { reads, dbsql } = slow();
+    const e = makeEngines({ dbsql });
+    const first = e.screen(A);
+    const second = e.screen(A);
+    reads[0].fail(new Error("warehouse stopped"));
+    await expect(first).rejects.toThrow(/warehouse stopped/);
+    await expect(second).rejects.toThrow(/warehouse stopped/);
+    const retry = e.screen(A);
+    expect(reads).toHaveLength(2);
+    reads[1].finish();
+    await expect(retry).resolves.toMatchObject({ rows: expect.any(Array) });
+  });
+
+  test("a preset answers at once, without the limit, and a bad area never takes a place", async () => {
+    const { reads, dbsql } = slow();
+    const e = makeEngines({ dbsql, maxLiveScreens: 1 });
+    const live = e.screen(A);
+    const preset = e.screen(presetAoiWkt("hero"), "hero");
+    expect(reads).toHaveLength(2);
+    await expect(e.screen("POLYGON((0 0,0.04 0.04,0.04 0,0 0.04,0 0))")).rejects.toMatchObject({ status: 400 });
+    reads.forEach((r) => r.finish());
+    await Promise.all([live, preset]);
+  });
+});
+
 describe("the screening report of a preset AOI", () => {
   const HERO = presetAoiWkt("hero");
   const ESCARPMENT = presetAoiWkt("escarpment");

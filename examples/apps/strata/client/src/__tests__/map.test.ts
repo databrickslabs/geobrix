@@ -185,6 +185,26 @@ describe("the layer loader", () => {
     expect(asked).toHaveLength(2);
   });
 
+  test("the wells of the last 16 areas are kept: a drawn area per try does not grow the cache, and the oldest is asked again", async () => {
+    const asked: string[] = [];
+    const perAoi: QueryClient = { run: async (_k, p) => (asked.push(String(p?.aoi_wkt)), { source: "live", rows: [] }) };
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries: perAoi });
+    const area = (i: number) => `POLYGON((${i} 0,${i + 1} 0,${i + 1} 1,${i} 0))`;
+    for (let i = 0; i < 16; i++) await loader.load(["wells"], area(i));
+    expect(asked).toHaveLength(16);
+    // All 16 are held; asking again costs nothing, and makes area 0 the most recent.
+    for (let i = 0; i < 16; i++) await loader.load(["wells"], area(i));
+    expect(asked).toHaveLength(16);
+    // A 17th pushes out the least recently used (area 0 was refreshed first, so area 0 is the oldest of the second pass).
+    await loader.load(["wells"], area(16));
+    expect(asked).toHaveLength(17);
+    await loader.load(["wells"], area(15));
+    expect(asked).toHaveLength(17);
+    await loader.load(["wells"], area(0));
+    expect(asked).toHaveLength(18);
+    expect(asked[17]).toBe(area(0));
+  });
+
   test("a layer set without the wells does not depend on the area", async () => {
     const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries });
     const a = await loader.load(["imagery"], "POLYGON((0 0,1 0,1 1,0 0))");

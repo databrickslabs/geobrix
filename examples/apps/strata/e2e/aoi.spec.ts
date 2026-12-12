@@ -196,6 +196,27 @@ test.describe("drawing an area", () => {
     await expect(page.locator(".aoi-note")).toHaveCount(0);
   });
 
+  test("on the engine map the caption and the overlay card let corners through to the map", async ({ page }) => {
+    await openApp(page, { hash: "#engines/2" });
+    await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
+    await page.locator("[data-draw]").click();
+    // One corner under the overlay card (top right), one under the caption (bottom left), and two on the open map.
+    for (const [x, y, over] of [[1240, 110, true], [1000, 420, false], [150, 600, true]] as const) {
+      const hit = await page.evaluate(
+        ([px, py]) => [...document.querySelectorAll(".aoi-overlay, .caption")].some((c) => {
+          const r = c.getBoundingClientRect();
+          return px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+        }),
+        [x, y],
+      );
+      expect(hit, `the point ${x},${y} over a card`).toBe(over);
+      await page.mouse.click(x, y);
+    }
+    await page.mouse.dblclick(300, 300);
+    await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");
+    await page.locator(".aoi-overlay [data-clear]").click();
+  });
+
   test("the engine map shows the drawn area's wells and the draw tool", async ({ page }) => {
     await openApp(page, { hash: "#engines/2" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });

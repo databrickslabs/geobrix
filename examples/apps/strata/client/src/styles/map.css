@@ -57,7 +57,9 @@
 .aoi-tool[aria-pressed="true"] { border-color: var(--accent-text); }
 .aoi-note { margin: 0; font-size: var(--fs-1); color: var(--text-muted); max-width: 46ch; }
 .aoi-note.is-error { color: var(--accent-text); }
-.aoi-overlay { position: absolute; top: var(--space-5); right: var(--space-5); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); max-width: min(420px, calc(100% - 48px)); }
+.aoi-overlay * { pointer-events: none; }
+.aoi-overlay :is(button, input, select, a, label), .aoi-overlay :is(button, input, select, a, label) * { pointer-events: auto; }
+.aoi-overlay { position: absolute; top: var(--space-5); right: var(--space-5); pointer-events: none; background: color-mix(in srgb, var(--panel) 94%, transparent); max-width: min(420px, calc(100% - 48px)); }
 
 /* Raster statistics over the map */
 .aoi-stats { display: flex; flex-direction: column; gap: var(--space-3); }

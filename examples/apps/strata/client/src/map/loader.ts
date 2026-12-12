@@ -2,6 +2,7 @@ import hero from "../../../config/hero_aoi.json";
 import type { QueryClient, Row } from "../queries/client";
 import type { LayerState, TilesetInfo, WellPoint } from "../shared";
 import { resolveLayers, tilesetsOf } from "./layers";
+import { LruMap } from "./lru";
 
 /** Resolves a set of layer ids to what the map needs to draw them. */
 export interface LayerLoader {
@@ -27,6 +28,8 @@ export interface LoaderDeps {
 }
 
 export const LOADER_TTL_MS = 10 * 60 * 1000;
+/** How many areas the loader keeps wells for: each drawn area is a new one, so the oldest go. */
+export const LOADER_AREAS = 16;
 
 /**
  * The production loader: the tileset descriptions (read once from the archive headers) and, when the wells layer
@@ -38,8 +41,8 @@ export const LOADER_TTL_MS = 10 * 60 * 1000;
 export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now = () => Date.now() }: LoaderDeps): LayerLoader {
   type Held<T> = { at: number; value: Promise<T> };
   let info: Held<Record<string, TilesetInfo>> | null = null;
-  const wellsByAoi = new Map<string, Held<WellPoint[]>>();
-  const layerSets = new Map<string, Held<LayerState>>();
+  const wellsByAoi = new LruMap<string, Held<WellPoint[]>>(LOADER_AREAS);
+  const layerSets = new LruMap<string, Held<LayerState>>(LOADER_AREAS);
 
   /** A held promise while it is pending or fresh; a failure is dropped so the next call asks again. */
   function hold<T>(held: Held<T> | null | undefined, make: () => Promise<T>, set: (h: Held<T> | null) => void): Promise<T> {

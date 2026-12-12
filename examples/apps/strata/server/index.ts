@@ -5,7 +5,8 @@ import { StatementEngine } from './tiles/engines.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
 import { stopBeforeExit } from './shutdown.js';
 import { buildRehearsal, registerLiveRoutesFor } from './wiring.js';
-import { installRehearsal } from './routes/rehearse.js';
+import { aoiWellsGuard } from './routes/aoiWells.js';
+import { installRehearsal, mountFirst } from './routes/rehearse.js';
 import type { PgLike } from './routes/lakebase.js';
 import type { EngineSource, TileEngine } from './tiles/types.js';
 
@@ -76,6 +77,8 @@ createApp({
       // Rehearsal recording and recorded playback sit in front of every /api route, AppKit's own included.
       const rehearsal = buildRehearsal(CONFIG, workspaceAuth);
       console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal)}; recordings in ${rehearsal.status().root ?? '(not set)'}`);
+      // The wells of an AOI take the same bounds as every other path that takes one, ahead of AppKit's analytics route and the recording.
+      mountFirst(app, aoiWellsGuard());
       if (CONFIG.record && !CONFIG.rehearsal) console.warn('[rehearse] STRATA_RECORD=1 is ignored: the rehearsal is off (set STRATA_REHEARSAL=1)');
       if (CONFIG.recordingsDirProblem) console.error(`[rehearse] ${CONFIG.recordingsDirProblem}`);
       if (CONFIG.record && CONFIG.rehearsal) {

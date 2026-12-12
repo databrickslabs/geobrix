@@ -5,7 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { checkCorners, type Corner } from "./aoiGeometry.js";
+import { checkCorners, checkParts, type Corner } from "./aoiGeometry.js";
 
 export const MAX_WKT_BYTES = 100 * 1024;
 
@@ -137,7 +137,7 @@ export function validateDrawnAoi(wkt: unknown): DrawnCheck {
 const normalWkt = (w: string): string => w.replace(/\s+/g, " ").trim();
 
 /**
- * An AOI to keep: a preset lease as it is, any other POLYGON must pass the checks of a drawn area (a saved row is read back by
+ * An area to keep or to ask the wells of: a preset lease as it is, any other POLYGON must pass the checks of a drawn area, and a MULTIPOLYGON the same bounds over all its parts (a saved row is read back by
  * later queries, so a self-crossing or enormous outline has no business in the table).
  */
 export function validateSavedAoi(wkt: unknown, dir?: string): AoiCheck {
@@ -146,8 +146,14 @@ export function validateSavedAoi(wkt: unknown, dir?: string): AoiCheck {
   for (const name of Object.keys(PRESET_AOI_FILES) as PresetAoiName[]) {
     if (normalWkt(base.wkt) === normalWkt(presetAoiWkt(name, dir))) return base;
   }
-  // A MULTIPOLYGON is not something the draw tool makes: it keeps the general checks only (as before).
-  if (base.type === "MULTIPOLYGON") return base;
+  if (base.type === "MULTIPOLYGON") {
+    // Several parts: one outline each, no holes, and the same bounds over the whole (parts, corners, total area, box).
+    const polygons = parsePolygons(base.wkt, "MULTIPOLYGON");
+    if (!polygons || polygons.some((p) => p.length !== 1)) return { ok: false, error: "each part of the area is one outline, with no holes" };
+    if (Buffer.byteLength(base.wkt, "utf8") > MAX_DRAWN_WKT_BYTES) return { ok: false, error: "the area is over 16 KB" };
+    const checked = checkParts(polygons.map((p) => p[0].slice(0, -1) as Corner[]));
+    return checked.ok ? base : { ok: false, error: checked.error };
+  }
   const drawn = validateDrawnAoi(base.wkt);
   return drawn.ok ? base : drawn;
 }

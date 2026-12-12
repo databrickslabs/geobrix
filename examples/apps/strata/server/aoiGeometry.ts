@@ -14,6 +14,9 @@ export const MAX_DRAWN_CORNERS = 200;
  * globe is far over this.
  */
 export const MAX_DRAWN_SPAN_DEG = 0.25;
+/** A saved area made of several parts: at most this many parts and corners in all (the tool itself draws one part). */
+export const MAX_PARTS = 20;
+export const MAX_PARTS_CORNERS = 400;
 
 /** Kilometres in a degree of latitude (a sphere of the mean Earth radius). */
 const KM_PER_DEG = 111.195;
@@ -83,6 +86,33 @@ export function checkCorners(corners: Corner[]): CornersCheck {
     return { ok: false, error: "That outline is too long. Keep it within about 25 km from end to end." };
   }
   return { ok: true, areaKm2 };
+}
+
+/**
+ * The same bounds for an area of several parts (a MULTIPOLYGON): at most MAX_PARTS parts and MAX_PARTS_CORNERS corners in all,
+ * each part a proper outline, the total area within the cap, and one box around all of them within the span. The parts are
+ * summed, so overlapping parts count twice: the check errs on the small side.
+ */
+export function checkParts(parts: Corner[][]): CornersCheck {
+  if (parts.length === 0) return { ok: false, error: "The area has no parts." };
+  if (parts.length > MAX_PARTS) return { ok: false, error: `That area has more than ${MAX_PARTS} parts.` };
+  if (parts.reduce((n, p) => n + p.length, 0) > MAX_PARTS_CORNERS) return { ok: false, error: `That area has more than ${MAX_PARTS_CORNERS} corners in all.` };
+  let total = 0;
+  for (const part of parts) {
+    if (part.length < 3) return { ok: false, error: "A part of the area has fewer than three corners." };
+    if (part.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 180 || Math.abs(y) > 90)) return { ok: false, error: "A corner is outside the map." };
+    if (crossesItself(part)) return { ok: false, error: "A part of the area crosses itself." };
+    total += cornersAreaKm2(part);
+  }
+  if (total < MIN_DRAWN_KM2) return { ok: false, error: "That area is too small." };
+  if (total > MAX_DRAWN_KM2) return { ok: false, error: `That area is ${fmtKm2(total)} km², over the ${MAX_DRAWN_KM2} km² limit for a lease.` };
+  const all = parts.flat();
+  const xs = all.map((c) => c[0]);
+  const ys = all.map((c) => c[1]);
+  if (Math.max(...xs) - Math.min(...xs) > MAX_DRAWN_SPAN_DEG || Math.max(...ys) - Math.min(...ys) > MAX_DRAWN_SPAN_DEG) {
+    return { ok: false, error: "That area is too long. Keep it within about 25 km from end to end." };
+  }
+  return { ok: true, areaKm2: total };
 }
 
 const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;

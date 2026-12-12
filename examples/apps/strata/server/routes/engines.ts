@@ -92,6 +92,8 @@ export interface EnginesDeps {
   rt?: RtLookup;
   /** The AOI the clicks fall in when the request names none. Default: the hero AOI. */
   aoi?: string;
+  /** How many drawn areas may be read live at once; one more is a 429. Default 4. */
+  maxLiveScreens?: number;
   /** So that a misclick cannot hammer a warehouse. */
   caps?: { users: number; seconds: number };
   /** How often a simulated user clicks. Default: once a second. */
@@ -140,6 +142,10 @@ export function makeEngines(deps: EnginesDeps): Engines {
       }));
   const now = deps.now ?? (() => performance.now());
   let bursting = false;
+  // A drawn area is a raster read of about 15 s. The same area asked again while it runs (a double click, a second tab)
+  // joins the read in flight instead of starting another, and only a few different areas read at once.
+  const inflight = new Map<string, Promise<{ rows: Row[]; ms: number }>>();
+  const maxLive = deps.maxLiveScreens ?? 4;
 
   return {
     async screen(aoiWkt, aoiName) {
@@ -156,9 +162,21 @@ export function makeEngines(deps: EnginesDeps): Engines {
         if (norm(check.wkt) !== norm(presetAoiWkt(preset as PresetAoiName))) throw new EngineError(`aoi_wkt is not the ${preset} area`, 400);
       }
       if (!deps.dbsql) throw new EngineError("no SQL warehouse is configured: set STRATA_WAREHOUSE_ID", 503);
-      const t0 = now();
-      const rows = await deps.dbsql.screen(check.wkt, undefined, preset);
-      return { rows, ms: Math.round(now() - t0) };
+      const dbsql = deps.dbsql;
+      const run = async () => {
+        const t0 = now();
+        const rows = await dbsql.screen(check.wkt, undefined, preset);
+        return { rows, ms: Math.round(now() - t0) };
+      };
+      // A preset reads a table and answers at once: only a drawn area (no name) is held to one read at a time.
+      if (preset) return run();
+      const key = check.wkt.replace(/\s*,\s*/g, ",").replace(/\s+/g, " ");
+      const running = inflight.get(key);
+      if (running) return running;
+      if (inflight.size >= maxLive) throw new EngineError(`${maxLive} drawn areas are being read already: wait for one to finish`, 429);
+      const started = run().finally(() => void inflight.delete(key));
+      inflight.set(key, started);
+      return started;
     },
 
     async burst(req, signal) {

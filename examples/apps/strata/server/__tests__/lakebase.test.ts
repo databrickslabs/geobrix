@@ -76,10 +76,30 @@ describe("saving an AOI", () => {
 
   test("a MULTIPOLYGON is saved the same way: the column takes any geometry", async () => {
     const pg = fakePg([{ match: /INSERT/, rows: [{ id: 9 }] }]);
-    const multi = "MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,6 5,6 6,5 5)))";
+    const multi = "MULTIPOLYGON(((-103.7 31.9,-103.68 31.9,-103.68 31.92,-103.7 31.9)),((-103.66 31.9,-103.64 31.9,-103.64 31.92,-103.66 31.9)))";
     expect(await makeLakebase({ pg }).saveAoi({ name: "two pads", note: "", wkt: multi })).toEqual({ id: 9 });
     expect(pg.calls[0].text).toMatch(/ST_GeomFromText\(\$3, 4326\)/);
     expect(pg.calls[0].values[2]).toBe(multi);
+  });
+
+  test("a MULTIPOLYGON gets the same bounds over all its parts, and nothing oversized reaches the database", async () => {
+    const pg = fakePg([{ match: /INSERT/, rows: [{ id: 1 }] }]);
+    const lake = makeLakebase({ pg });
+    const part = (x: number, y: number, d = 0.02) => `((${x} ${y},${x + d} ${y},${x + d} ${y + d},${x} ${y}))`;
+    const parts = (n: number, d = 0.002) => Array.from({ length: n }, (_v, i) => part(-103.7 + (i % 10) * 0.01, 31.9 + Math.floor(i / 10) * 0.01, d)).join(",");
+    const bad: [string, string, RegExp][] = [
+      ["a part over 100 km2", `MULTIPOLYGON(${part(0, 0, 0.3)})`, /over the 100 km² limit/],
+      ["parts that add up past 100 km2", `MULTIPOLYGON(${part(0, 0, 0.1)},${part(0.12, 0, 0.1)})`, /over the 100 km² limit/],
+      ["small parts spread over a box over 0.25 degrees", `MULTIPOLYGON(${part(0, 0, 0.01)},${part(0.3, 0, 0.01)})`, /too long/],
+      ["parts in a strip round the globe", `MULTIPOLYGON(${part(-179, 32, 0.001)},${part(178, 32, 0.001)})`, /too long/],
+      ["more than 20 parts", `MULTIPOLYGON(${parts(21)})`, /more than 20 parts/],
+      ["a part with a hole", "MULTIPOLYGON(((0 0,0.05 0,0.05 0.05,0 0.05,0 0),(0.01 0.01,0.02 0.01,0.02 0.02,0.01 0.01)))", /no holes/],
+      ["a part that crosses itself", "MULTIPOLYGON(((0 0,0.04 0.04,0.04 0,0 0.04,0 0)))", /crosses itself/],
+    ];
+    for (const [what, wkt, message] of bad) await expect(lake.saveAoi({ name: "a", note: "", wkt }), what).rejects.toMatchObject({ status: 400, message: expect.stringMatching(message) });
+    expect(pg.calls).toHaveLength(0);
+    // 20 small parts are fine.
+    await expect(lake.saveAoi({ name: "a", note: "", wkt: `MULTIPOLYGON(${parts(20)})` })).resolves.toEqual({ id: 1 });
   });
 
   test("a missing table is a 503 that names it", async () => {

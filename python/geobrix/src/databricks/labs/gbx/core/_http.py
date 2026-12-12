@@ -28,6 +28,8 @@ the refusal; a fetch that is refused is not worth a retry.
 
 from __future__ import annotations
 
+import copy
+import functools
 import ipaddress
 import os
 import re
@@ -59,13 +61,22 @@ _LISTABLE = {
 }
 
 
-_URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+")
+_URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+# A request path with a query and no scheme, as urllib3's MaxRetryError prints it: "with url: /a/b.tif?sig=...".
+_PATH_QUERY = re.compile(r"(/[^\s'\"<>?]*)\?(?!<redacted>)[^\s'\"<>)]*")
+# A credential in a query string or a header-like pair that is left outside a URL.
+_SECRET_PAIR = re.compile(
+    r"(?i)\b(sig|signature|token|access_token|sas|apikey|api_key|x-amz-signature|x-amz-credential|"
+    r"x-amz-security-token|authorization)=[^\s&'\"<>)]+"
+)
 
 
 def redact_urls(text: object) -> str:
-    """``text`` with every http(s) URL in it stripped of what can be a secret: its query string (a signed URL's token),
-    its fragment and its ``user:password@``. Use it on any message that is printed, logged, recorded or raised and
-    can carry a URL, for example the text of a failed request."""
+    """``text`` with what can be a secret stripped from each URL in it: its query string (a signed URL's token), its
+    fragment and its ``user:password@``. It also strips the query from a bare request path, as urllib3 prints it in
+    ``MaxRetryError`` ("with url: /a/b.tif?sig=..."), and a ``sig=``, ``token=`` or similar pair left outside a URL.
+    Use it on any message that is printed, logged, recorded or raised and can carry a URL, for example the text of a
+    failed request."""
 
     def one(m: "re.Match") -> str:
         url = m.group(0)
@@ -79,7 +90,44 @@ def redact_urls(text: object) -> str:
         query = "?<redacted>" if parts.query else ""
         return f"{parts.scheme}://{host}{parts.path}{query}{tail}"
 
-    return _URL_IN_TEXT.sub(one, str(text))
+    out = _URL_IN_TEXT.sub(one, str(text))
+    out = _PATH_QUERY.sub(r"\1?<redacted>", out)
+    return _SECRET_PAIR.sub(r"\1=<redacted>", out)
+
+
+def _redacted_errors(fn):
+    """Re-raise an error of ``fn`` with its message redacted and no chained cause: a requests or urllib3 error repeats
+    the URL it fetched, query included, in its own text and in the text of the error it wraps. The error keeps its
+    class, so a caller that catches ``requests.HTTPError`` or reads ``.response`` still works.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            text = str(exc)
+            red = redact_urls(text)
+            if red == text and exc.__cause__ is None and exc.__context__ is None:
+                raise
+            new = _rebuilt(exc, red)
+            raise new from None
+
+    return wrapper
+
+
+def _rebuilt(exc: Exception, text: str) -> Exception:
+    try:
+        new = copy.copy(exc)
+        new.args = (text,)
+        if str(new) != text:  # an OSError with an errno prints its own way
+            new = type(exc)(text)
+    except Exception:  # noqa: BLE001 - a class that cannot be built from a message
+        new = OSError(text)
+    new.__cause__ = None
+    new.__context__ = None
+    new.__suppress_context__ = True
+    return new
 
 
 class RefusedHref(ValueError):
@@ -378,6 +426,7 @@ def etags_match(a: Optional[str], b: Optional[str]) -> bool:
     return _norm_etag(a) == _norm_etag(b)
 
 
+@_redacted_errors
 def download(
     url: str,
     outpath: str,
@@ -472,6 +521,7 @@ class RangeProbe:
     )
 
 
+@_redacted_errors
 def probe_range(
     url: str,
     allowed_hosts: Union[None, str, Iterable[str]] = None,
@@ -507,6 +557,7 @@ def probe_range(
         session.close()
 
 
+@_redacted_errors
 def final_url(
     url: str,
     allowed_hosts: Union[None, str, Iterable[str]] = None,

@@ -210,10 +210,12 @@ def fetch_asset(
 
 
 def _label(href) -> str:
-    """The href for a message or a manifest entry: a function href is named by its ``source`` attribute."""
-    if callable(href):
-        return _http.redact_urls(getattr(href, "source", "<signed href>"))
-    return _http.redact_urls(href)  # a signed href's token stays out of a log
+    """The href for a message or a manifest entry: a function href is named by its ``source`` attribute. Never a query
+    string or a fragment, which can hold a signed token."""
+    text = (
+        str(getattr(href, "source", "<signed href>")) if callable(href) else str(href)
+    )
+    return _http.redact_urls(text).split("?", 1)[0].split("#", 1)[0]
 
 
 def fetch_rows(

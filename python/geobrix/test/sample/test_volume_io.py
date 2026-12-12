@@ -610,3 +610,95 @@ def test_the_stac_retry_log_redacts_the_signed_url(tmp_path, caplog, monkeypatch
     assert (
         got is None and "TOPSECRETTOKEN" not in caplog.text and "a.tif" in caplog.text
     )
+
+
+def _max_retry_text(path_and_query):
+    """The text urllib3 makes for a connection that failed: the library's own formatting, not a copy of it."""
+    from urllib3.connectionpool import HTTPSConnectionPool
+    from urllib3.exceptions import MaxRetryError
+
+    pool = HTTPSConnectionPool("naipeuwest.blob.core.windows.net", 443)
+    return MaxRetryError(pool, path_and_query, reason=OSError("reset")), str(
+        MaxRetryError(pool, path_and_query, reason=OSError("reset"))
+    )
+
+
+def test_a_real_urllib3_max_retry_error_text_is_redacted():
+    _, text = _max_retry_text(f"/naip/a.tif?{SECRET}")
+    assert "TOPSECRETTOKEN" in text  # the library does repeat the token ...
+    red = _http.redact_urls(text)
+    assert (
+        "TOPSECRETTOKEN" not in red and "sig=" not in red
+    )  # ... and the helper strips it
+    assert "naipeuwest.blob.core.windows.net" in red and "/naip/a.tif" in red
+
+
+def test_redact_urls_covers_an_uppercase_scheme_and_a_pair_outside_a_url():
+    r = _http.redact_urls
+    assert "TOPSECRETTOKEN" not in r(f"HTTPS://h.blob.core.windows.net/a.tif?{SECRET}")
+    assert "TOPSECRETTOKEN" not in r("failed with sig=TOPSECRETTOKEN&x=1")
+    assert r("/a/b.tif?<redacted>") == "/a/b.tif?<redacted>"  # idempotent
+
+
+def test_a_requests_error_that_wraps_urllib3_is_re_raised_redacted_without_its_cause(
+    monkeypatch,
+):
+    import requests
+
+    inner, _ = _max_retry_text(f"/naip/a.tif?{SECRET}")
+
+    def boom(*a, **k):
+        raise requests.ConnectionError(inner)
+
+    monkeypatch.setattr(_http, "_follow", boom)
+    with pytest.raises(requests.ConnectionError) as ei:
+        _http.download(
+            f"https://naipeuwest.blob.core.windows.net/naip/a.tif?{SECRET}", "/tmp/x"
+        )
+    e = ei.value
+    assert (
+        "TOPSECRETTOKEN" not in str(e)
+        and e.__cause__ is None
+        and e.__suppress_context__
+    )
+    import traceback
+
+    assert "TOPSECRETTOKEN" not in "".join(traceback.format_exception(e))
+
+
+def test_an_http_error_keeps_its_response_when_redacted(monkeypatch):
+    import requests
+
+    resp = requests.Response()
+    resp.status_code = 503
+
+    def boom(*a, **k):
+        raise requests.HTTPError(
+            f"503 Server Error for url: https://h/a.tif?{SECRET}", response=resp
+        )
+
+    monkeypatch.setattr(_http, "_follow", boom)
+    with pytest.raises(requests.HTTPError) as ei:
+        _http.probe_range(f"https://h/a.tif?{SECRET}")
+    assert ei.value.response is resp and "TOPSECRETTOKEN" not in str(ei.value)
+    assert V.is_transient(ei.value)  # the retry rule still sees the status
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        f"https://h.blob.core.windows.net/a.tif?{SECRET}",
+        f"HTTPS://H.BLOB.CORE.WINDOWS.NET/a.tif?{SECRET}",
+        f"https://h/a.tif#frag?{SECRET}",
+        f"https://h/a.tif#{SECRET}",
+        f"//h/a.tif?{SECRET}",
+        f"blob/a.tif?{SECRET}",
+        f"?{SECRET}",
+    ],
+)
+def test_label_never_holds_a_query_or_a_fragment(href):
+    for h in (href, lambda: href):
+        if callable(h):
+            h.source = href
+        label = H._label(h)
+        assert "TOPSECRETTOKEN" not in label and "?" not in label and "#" not in label

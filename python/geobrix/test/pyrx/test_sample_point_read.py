@@ -655,3 +655,101 @@ def test_a_volume_source_that_reads_directly_is_opened_once(
     finally:
         opener.close(ds)
     assert counters["opens"] == 1
+
+
+@pytest.fixture
+def process_scope(monkeypatch):
+    """Run as a Python worker that sees no task context: the sources are held for the process."""
+    monkeypatch.setattr(ot, "_task_attempt_id", lambda: None)
+    monkeypatch.setattr(ot, "_in_spark_worker", lambda: True)
+    ot._TASK_SOURCES.reset()
+    yield
+    ot._TASK_SOURCES.reset()
+
+
+def test_a_rewrite_that_keeps_the_size_and_the_mtime_is_opened_again(
+    tmp_path, process_scope
+):
+    """Same size, the modification time set back (cp -p, rsync -t): the change time differs, so the file is read
+    again. An atomic replace with the old mtime: the inode differs."""
+    path = _write(tmp_path / "keep.tif", np.full((1, 32, 32), 1.0, "float32"), block=16)
+    tile, pt = _tile(path), _wkb(*_centre(3, 3))
+    assert SAMPLE(tile, pt) == [1.0]
+    st = os.stat(path)
+    with open_raster(path, "r+") as ds:  # in place: same file, same size
+        ds.write(np.full((1, 32, 32), 2.0, "float32"))
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert (
+        os.stat(path).st_size == st.st_size
+        and os.stat(path).st_mtime_ns == st.st_mtime_ns
+    )
+    assert SAMPLE(tile, pt) == [2.0]
+    new = _write(tmp_path / "next.tif", np.full((1, 32, 32), 3.0, "float32"), block=16)
+    os.utime(new, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(new, path)
+    assert SAMPLE(tile, pt) == [3.0]
+
+
+def test_the_held_identities_stay_as_few_as_the_held_sources(tmp_path, process_scope):
+    data = np.ones((1, 16, 16), "float32")
+    pt = _wkb(*_centre(1, 1))
+    for i in range(300):
+        assert SAMPLE(_tile(_write(tmp_path / f"p{i}.tif", data, block=16)), pt) == [
+            1.0
+        ]
+    held = len(ot._TASK_SOURCES._lru._store)
+    assert held <= ot._TASK_SOURCES._lru.max_count
+    assert len(ot._TASK_SOURCES._ids) == held
+
+
+def test_threads_share_the_process_cache_safely(tmp_path, process_scope):
+    """Four threads over three files: every value is the file's, and no thread reads a source another evicted."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    tiles = [
+        _tile(
+            _write(
+                tmp_path / f"t{k}.tif",
+                np.full((1, 64, 64), float(k), "float32"),
+                block=16,
+            )
+        )
+        for k in range(6)
+    ]
+    pts = [_wkb(*_centre(c, r)) for c, r in [(1, 2), (40, 50), (63, 0)]]
+
+    def work(n):
+        out = []
+        for i in range(60):
+            k = (n + i) % len(tiles)
+            out.append((k, SAMPLE(tiles[k], pts[i % 3])))
+        return out
+
+    with ThreadPoolExecutor(4) as pool:
+        results = [r for rs in pool.map(work, range(4)) for r in rs]
+    assert len(results) == 240 and all(v == [float(k)] for k, v in results)
+
+
+def test_the_process_scope_does_not_hold_a_staged_netcdf_copy(
+    tmp_path, process_scope, staged
+):
+    """A staged netCDF copy must stay on disk while open, and no task boundary would release it: in the process scope
+    it is closed, and its copy removed, at the end of the call."""
+    nc = _tile(_netcdf(tmp_path))
+    assert SAMPLE(nc, _wkb(*_centre(2, 3))) == [float(3 * 16 + 2)]
+    assert os.listdir(staged) == []
+    assert len(ot._TASK_SOURCES._lru._store) == 0 and ot._TASK_SOURCES._ids == {}
+
+
+def test_a_path_that_cannot_be_stated_is_not_held_for_the_process(
+    tmp_path, process_scope, monkeypatch, counters
+):
+    path = _write(tmp_path / "nostat.tif", np.ones((1, 16, 16), "float32"), block=16)
+    monkeypatch.setattr(ot, "_file_identity", lambda p: None)
+    counters.update(opens=0)
+    for _ in range(3):
+        assert SAMPLE(_tile(path), _wkb(*_centre(1, 1))) == [1.0]
+    assert (
+        counters["opens"] == 3
+    )  # opened per call: nothing says whether the file is still the one held
+    assert ot._TASK_SOURCES._lru is None

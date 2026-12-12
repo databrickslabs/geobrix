@@ -1720,6 +1720,11 @@ class _OpenerContext:
                     remove_staged(local_path)
         return ds
 
+    def holds_copy_on_disk(self, src) -> bool:
+        """Whether *src* reads a staged copy that is still on disk (a driver that may reopen the file by name: not
+        unlinked at open), which ``close`` removes."""
+        return id(src) in self._staged_temps
+
     def close(self, src) -> None:
         tmp = self._staged_temps.pop(id(src), None)
         self._unlinked_sizes.pop(id(src), None)

@@ -946,13 +946,15 @@ def _in_spark_worker() -> bool:
 
 
 def _file_identity(path: str):
-    """``(st_size, st_mtime_ns)`` of *path*, or None when it cannot be stat'ed (a URL, a vsi path): a held source is
-    used again only while its file is the same one."""
+    """``(st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of *path*, or None when it cannot be stat'ed (a URL, a vsi path):
+    a held source is used again only while its file is the same one. The inode catches an atomic replace, and the
+    change time a rewrite that kept the size and set the modification time back (``cp -p``, ``rsync -t``): no user
+    can set it."""
     try:
         st = os.stat(path)
     except (OSError, ValueError):
         return None
-    return st.st_size, st.st_mtime_ns
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
 class _TaskSources:
@@ -963,26 +965,43 @@ class _TaskSources:
     sources are held in an ``OpenResourceLRU`` (``ds.file_gbx``: the per-partition LRU of
     the grouped ops, with its opener, which opens a FUSE path once and stages it when direct
     reads fail), keyed by path. A new task attempt closes the last one's sources first. A
-    Python worker that sees no task context holds them for the process instead. Either way a
-    held source is used again only while its file has the same size and modification time
-    (one ``os.stat`` a call), so a rewritten file is opened again. A staged copy is removed
-    from disk as soon as it is open (``unlink_staged``): the handle may be held until the
-    worker ends, and a PySpark worker ends with ``os._exit``, which runs no ``atexit``
-    handler (the operating system then releases the handles). An eviction closes its source,
-    and ``atexit`` closes the rest at a normal exit. Outside a worker (a driver call) each
-    read opens the source and closes it.
+    Python worker that sees no task context holds them for the process instead.
+
+    - **Same file only.** A held source is used again only while its file has the same inode, size, modification time
+      and change time (one ``os.stat`` a call), so a rewritten or replaced file is opened again. A path that cannot be
+      stat'ed is held for a task (the task boundary bounds it) but not for the process: there it is opened per call.
+    - **Bounded.** The identities are kept for the held sources only, so they stay as few as the LRU's entries.
+    - **Staged copies.** A staged copy of a single-handle file (GTiff, COG) is removed from disk as soon as it is open
+      (``unlink_staged``): a PySpark worker ends with ``os._exit``, which runs no ``atexit`` handler, and the operating
+      system then releases the handle. A copy of any other driver (netCDF, HDF) must stay on disk while open, so in
+      the process scope it is not held: it is closed, and its copy removed, at the end of the call. An eviction and a
+      task change close their sources and remove their copies; ``atexit`` does the same at a normal exit.
+    - **Threads.** One re-entrant lock is held for a call, from the lookup to the end of the read, so a thread never
+      reads a source another thread evicts. A PySpark worker calls its UDF on one thread, so the lock is uncontended.
+
+    Outside a worker (a driver call) each read opens the source and closes it.
     """
 
     _PROCESS = "process"
 
     def __init__(self):
+        import threading
+
         self._task = None
         self._lru = None
+        self._opener = None
         self._ids = {}
+        self._lock = threading.RLock()
 
     @contextmanager
     def source(self, path: str):
         """Yield the open source at *path*: from the held LRU, or opened for this call."""
+        with self._lock:
+            with self._source(path) as src:
+                yield src
+
+    @contextmanager
+    def _source(self, path: str):
         from databricks.labs.gbx.ds.file_gbx import (
             OpenResourceLRU,
             _lru_sizing,
@@ -994,7 +1013,8 @@ class _TaskSources:
             task = self._PROCESS
         if task != self._task:
             self.reset()
-        if task is None:
+        ident = _file_identity(path)
+        if task is None or (task == self._PROCESS and ident is None):
             opener = _OpenerContext()
             src = opener.open(path)
             try:
@@ -1006,29 +1026,40 @@ class _TaskSources:
             from databricks.labs.gbx.pyrx.core.budget import runtime_kind
 
             # a staged copy comes off the disk once open: the handle outlives the task
-            opener = _OpenerContext(unlink_staged=True)
+            self._opener = _OpenerContext(unlink_staged=True)
             _, max_bytes, max_count = _lru_sizing(runtime_kind() == "serverless")
             self._lru = OpenResourceLRU(
                 max_bytes=max_bytes,
                 max_count=max_count,
-                opener=opener.open,
-                closer=opener.close,
-                weigher=opener.weigh,
+                opener=self._opener.open,
+                closer=self._opener.close,
+                weigher=self._opener.weigh,
             )
             self._task = task
-        ident = _file_identity(path)
         if path in self._ids and self._ids[path] != ident:
             self._lru.discard(path)  # the file changed on disk: open it again
+        src = self._lru.get(path)
         self._ids[path] = ident
-        yield self._lru.get(path)
+        if len(self._ids) > len(self._lru._store):
+            # the evicted sources' identities go with them
+            self._ids = {k: v for k, v in self._ids.items() if k in self._lru._store}
+        try:
+            yield src
+        finally:
+            if task == self._PROCESS and self._opener.holds_copy_on_disk(src):
+                # a staged netCDF/HDF copy stays on disk while open: no task boundary would release it here
+                self._lru.discard(path)
+                self._ids.pop(path, None)
 
     def reset(self) -> None:
         """Close every held source (a new task, the end of the worker)."""
-        if self._lru is not None:
-            self._lru.close_all()
-        self._lru = None
-        self._task = None
-        self._ids = {}
+        with self._lock:
+            if self._lru is not None:
+                self._lru.close_all()
+            self._lru = None
+            self._opener = None
+            self._task = None
+            self._ids = {}
 
 
 _TASK_SOURCES = _TaskSources()

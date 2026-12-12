@@ -66,6 +66,16 @@ def _acc_stats(tmpdir):
     return _tile(_gtiff(_grid_bands(), "EPSG:32633"))
 
 
+@builder("acc_nan_nodata")
+def _acc_nan_nodata(tmpdir):
+    """`acc_stats` with a NaN NoData: its first pixel is NaN (NoData), the others 2..12."""
+    import numpy as np
+
+    bands = _grid_bands()
+    bands[:, 0, 0] = np.nan
+    return _tile(_gtiff(bands, "EPSG:32633", nodata=float("nan")))
+
+
 @builder("acc_esri")
 def _acc_esri(tmpdir):
     """A tile in ESRI:54008 (Sinusoidal), a CRS with an ESRI authority code and no EPSG one."""
@@ -170,6 +180,7 @@ TWO, ROTD, NOCRS, EMPTY = (
     Build("acc_all_nodata"),
 )
 ERR, CORRUPT = Build("tile_error"), Build("tile_corrupt")
+NAN_ND = Build("acc_nan_nodata")
 
 
 def _oracle_tile_len() -> int:
@@ -531,6 +542,22 @@ _session_stat_rows = (
         [[2.0], None, None],
     ),
     _c("samplepoints_empty", "samplepoints", (STATS, []), "exact", []),
+    # a NaN NoData: the NaN pixel is NoData (NULL in its array), the others are values
+    _c(
+        "sample_nan_nodata",
+        "sample",
+        (NAN_ND, "POINT(400005 5759995)"),
+        "exact",
+        [None],
+    ),
+    _c("sample_nan_nodata_value", "sample", (NAN_ND, POINT_UTM), "exact", [2.0]),
+    _c(
+        "samplepoints_nan_nodata",
+        "samplepoints",
+        (NAN_ND, ["POINT(400005 5759995)", POINT_UTM]),
+        "exact",
+        [[None], [2.0]],
+    ),
     _c("samplepoints_null_array", "samplepoints", (STATS, None), "null"),
     _c("samplepoints_null_tile", "samplepoints", (None, [POINT_UTM]), "null"),
     _c(
@@ -647,6 +674,15 @@ RASTER_STAT = share(
         ("uc",), geom_srid=32633,
     ),
     Case("uc_samplepoints_empty", "gbx_rst_samplepoints", (STATS, []), "exact", [], ("uc",)),
+    # a NaN NoData on UC: the NaN pixel is NULL, as in the session
+    Case(
+        "uc_sample_nan_nodata", "gbx_rst_sample", (NAN_ND, "POINT(400005 5759995)"), "exact", [None], ("uc",),
+        geom_srid=32633,
+    ),
+    Case(
+        "uc_samplepoints_nan_nodata", "gbx_rst_samplepoints", (NAN_ND, ["POINT(400005 5759995)", POINT_UTM]), "exact",
+        [[None], [2.0]], ("uc",), geom_srid=32633,
+    ),
     Case("uc_samplepoints_null_array", "gbx_rst_samplepoints", (STATS, None), "null", None, ("uc",)),
 )  # fmt: skip
 

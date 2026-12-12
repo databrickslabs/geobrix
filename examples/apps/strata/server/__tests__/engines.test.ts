@@ -79,6 +79,25 @@ describe("the burst", () => {
     await expect(e.burst({ users: 2, seconds: 1 })).resolves.toBeTruthy();
   });
 
+  test("an area the presenter drew takes the clicks: they all fall in it, and a bad one is a 400 that runs nothing", async () => {
+    const drawn = "POLYGON((-103.0 31.0,-102.98 31.0,-102.98 31.02,-103.0 31.02,-103.0 31.0))";
+    const rt = fakeRt([1]);
+    const e = makeEngines({ rt, sleep: instant, rng: seeded(5) });
+    await e.burst({ users: 30, seconds: 1, aoi_wkt: drawn });
+    expect(rt.calls).toHaveLength(30);
+    expect(rt.calls.every((c) => c.lon >= -103.0 && c.lon <= -102.98 && c.lat >= 31.0 && c.lat <= 31.02)).toBe(true);
+    const bad = [
+      ["POLYGON((-104 31,-103.7 31,-103.7 31.3,-104 31.3,-104 31))", /100 km²/],
+      ["POLYGON((0 0,0.04 0.04,0.04 0,0 0.04,0 0))", /crosses itself/],
+      ["POINT(1 2)", /POLYGON/],
+      [7, /empty|POLYGON/],
+    ] as const;
+    for (const [wkt, message] of bad) await expect(e.burst({ users: 2, seconds: 1, aoi_wkt: wkt as never })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(message) });
+    await expect(e.burst({ users: 2, seconds: 1, aoi_wkt: drawn, aoi_name: "hero" })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/not both/) });
+    expect(rt.calls).toHaveLength(30);
+    await expect(e.burst({ users: 2, seconds: 1 })).resolves.toBeTruthy();
+  });
+
   test("users is a whole number from 1 to the cap, and seconds from 1 to its cap: anything else is a 400 and nothing runs", async () => {
     const rt = fakeRt([1]);
     const e = makeEngines({ rt, sleep: instant });
@@ -185,6 +204,14 @@ describe("the screening report", () => {
     const e = makeEngines({ dbsql });
     await expect(e.screen("DROP TABLE x")).rejects.toThrow(/POLYGON/);
     await expect(e.screen("POINT(1 2)")).rejects.toThrow(/POLYGON/);
+    expect(called).toBe(false);
+  });
+
+  test("a drawn area (no name) must be lease-sized and not cross itself; a bad one never reaches the warehouse", async () => {
+    let called = false;
+    const e = makeEngines({ dbsql: { screen: async () => ((called = true), []) } });
+    await expect(e.screen("POLYGON((-104 31,-103.7 31,-103.7 31.3,-104 31.3,-104 31))")).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/over the 100 km² limit/) });
+    await expect(e.screen("POLYGON((0 0,0.04 0.04,0.04 0,0 0.04,0 0))")).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/crosses itself/) });
     expect(called).toBe(false);
   });
 

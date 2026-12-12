@@ -5,6 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { checkCorners, type Corner } from "./aoiGeometry.js";
 
 export const MAX_WKT_BYTES = 100 * 1024;
 
@@ -109,6 +110,28 @@ export function validateAoiWkt(wkt: unknown): AoiCheck {
     }
   }
   return { ok: true, type, wkt: text };
+}
+
+/** A drawn area is one small outline: its WKT is far under the general cap. */
+export const MAX_DRAWN_WKT_BYTES = 16 * 1024;
+
+export type DrawnCheck = { ok: true; wkt: string; areaKm2: number } | { ok: false; error: string };
+
+/**
+ * An AOI the presenter drew: one POLYGON with no holes, not crossing itself, lease-sized (see aoiGeometry.ts). It passes
+ * `validateAoiWkt` first, so everything that holds for an AOI holds for it.
+ */
+export function validateDrawnAoi(wkt: unknown): DrawnCheck {
+  const base = validateAoiWkt(wkt);
+  if (!base.ok) return base;
+  if (Buffer.byteLength(base.wkt, "utf8") > MAX_DRAWN_WKT_BYTES) return { ok: false, error: "the drawn area is over 16 KB" };
+  if (base.type !== "POLYGON") return { ok: false, error: "a drawn area is one POLYGON" };
+  const polygons = parsePolygons(base.wkt, "POLYGON");
+  if (!polygons || polygons.length !== 1 || polygons[0].length !== 1) return { ok: false, error: "a drawn area is one outline, with no holes" };
+  const corners: Corner[] = polygons[0][0].slice(0, -1);
+  const check = checkCorners(corners);
+  if (!check.ok) return { ok: false, error: check.error };
+  return { ok: true, wkt: base.wkt, areaKm2: check.areaKm2 };
 }
 
 export interface Bounds {

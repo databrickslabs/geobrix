@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { AOIS, aoiChoice, currentDrawn, drawnAoi } from "../aoi";
 import { explainers } from "../data";
 import type { PanelProps } from "../registry";
 import { askGenie, type GenieAnswer } from "../queries/genie";
@@ -26,9 +27,18 @@ export function resetAgent(): void {
   setLiveNote(STEP, "genie-sql", null);
 }
 
+/** The follow-up question for a lease: the template's `{lease}` is the lease's name. */
+export function leaseQuestion(template: string, askName: string): string {
+  return template.replace("{lease}", askName);
+}
+
 /** The agent: one question across every asset class, through the AppKit Genie plugin. Its SQL is in the drawer. */
 export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }) {
   const followup = explainers["agent-genie"]?.followup;
+  // The follow-up names the lease on the switch. A drawn area is not a lease the agent's tables know, so it has no button.
+  const lease = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
+  const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
+  const followupPrompt = followup ? leaseQuestion(followup.prompt, AOIS[lease].askName) : "";
   const [question, setQuestion] = useState(held.question ?? explainers["agent-genie"]?.prompt ?? "");
   const [phase, setPhase] = useState<"idle" | "asking" | "done" | "error">(held.answer ? "done" : held.error ? "error" : "idle");
   const [status, setStatus] = useState<string | null>(null);
@@ -76,9 +86,9 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
           </button>
           {answer?.sql && <span className="chip" title="Press U for under the hood">SQL in the drawer (U)</span>}
         </div>
-        {followup && (
+        {followup && !drawn && (
           <div className="agent-followup">
-            <button type="button" className="btn" disabled={phase === "asking"} onClick={() => setQuestion(followup.prompt)}>
+            <button type="button" className="btn" disabled={phase === "asking"} onClick={() => setQuestion(followupPrompt)}>
               {followup.label}
             </button>
             <p className="engine-note">{followup.note}</p>

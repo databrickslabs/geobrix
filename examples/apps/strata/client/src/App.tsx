@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { aoiChoice, stepView, wellsAoiWkt } from "./aoi";
+import { aoiChoice, currentDrawn, drawnAoi, stepView, wellsAoiWkt } from "./aoi";
+import { drawKeyEvent, drawSession } from "./draw/session";
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
@@ -55,9 +56,10 @@ export function App() {
   // The camera and the layers keep their last value across steps that have none. Derived while rendering, so a
   // map step never draws one render behind with the previous step's layers.
   const aoi = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
+  const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
   const held = useRef<{ view: View; layers: string[] }>({ view: DEFAULT_VIEW, layers: [] });
-  // A step with the two-lease switch frames the lease chosen (and the wells layer asks for that lease); the view object is the same each render, so the camera does not restart.
-  const view = stepView(step, aoi);
+  // A step with the two-lease switch frames the lease chosen (or the drawn area; the wells layer asks for it); the view object is the same each render, so the camera does not restart.
+  const view = stepView(step, aoi, drawn);
   if (view && view !== held.current.view) held.current = { ...held.current, view };
   if (step.layers && step.layers !== held.current.layers) held.current = { ...held.current, layers: step.layers };
   const camera = held.current.view;
@@ -108,9 +110,27 @@ export function App() {
     if (!drawerRef.current) fn();
   }, []);
 
+  // While an outline is being drawn the arrows belong to the map, not the steps; Esc, Backspace and Enter belong to the tool.
+  const whenIdle = useCallback((fn: () => void) => () => {
+    if (!drawSession.isDrawing()) fn();
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!drawSession.isDrawing() || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+      const ev = drawKeyEvent(e.key, typing);
+      if (!ev) return;
+      e.preventDefault();
+      if (!e.repeat) drawSession.dispatch(ev);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   useKeys({
-    prev: whenClosed(() => runner.prev()),
-    next: whenClosed(() => runner.next()),
+    prev: whenIdle(whenClosed(() => runner.prev())),
+    next: whenIdle(whenClosed(() => runner.next())),
     explain: whenClosed(() => runner.toggleExplainLive()),
     under: () => setDrawerOpen((o) => !o),
     timer: whenClosed(() => setShowTimer((t) => !t)),
@@ -133,7 +153,7 @@ export function App() {
           theme={theme}
           requestId={state.requestId}
           loader={loader}
-          wellsAoi={wellsAoiWkt(step, aoi)}
+          wellsAoi={wellsAoiWkt(step, aoi, drawn)}
           gauges={gauges.frame}
           visible={mapVisible}
           dimmed={step.kind === "panel"}

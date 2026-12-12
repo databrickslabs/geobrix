@@ -21,6 +21,10 @@ describe("keyAction", () => {
     expect(keyAction(key("P", { shiftKey: true, target: { tagName: "INPUT" } }))).toBeNull();
   });
 
+  test("the keys of the draw tool are not presenter keys", () => {
+    for (const k of ["Escape", "Backspace", "Enter", "Delete"]) expect(keyAction(key(k)), k).toBeNull();
+  });
+
   test("other keys map to nothing", () => {
     expect(keyAction(key("x"))).toBeNull();
     expect(keyAction(key("Enter"))).toBeNull();

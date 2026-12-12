@@ -38,3 +38,21 @@ for (const theme of THEMES) {
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)).toEqual([]);
   });
 }
+
+for (const theme of THEMES) {
+  test(`axe: with a drawn area, the raster step and the engine step, ${theme} theme`, async ({ page }) => {
+    await openApp(page, { theme, hash: "#raster/2" });
+    await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
+    await page.locator("[data-draw]").click();
+    for (const [x, y] of [[560, 200], [940, 200], [940, 440]]) await page.mouse.click(x, y);
+    await page.mouse.dblclick(560, 440);
+    await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");
+    for (const hash of ["#raster/2", "#engines/1"]) {
+      await page.evaluate((h) => (window.location.hash = h), hash);
+      await expect(page.locator(".aoi-note")).toContainText("needs live mode");
+      const results = await new AxeBuilder({ page }).analyze();
+      const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+      expect(bad.map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`), hash).toEqual([]);
+    }
+  });
+}

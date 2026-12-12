@@ -2,6 +2,7 @@
 // precomputed tables with, the polygon, and the camera view that frames it with about 15% padding (MapLibre zoom: 512 px tiles).
 import escarpment from "../../config/escarpment_aoi.json";
 import hero from "../../config/hero_aoi.json";
+import type { Corner, DrawnOutline } from "./draw/machine";
 import type { Step, View } from "./shell/types";
 
 export type AoiName = "hero" | "escarpment";
@@ -10,6 +11,8 @@ export interface PresetAoi {
   name: AoiName;
   /** The words on the switch. */
   label: string;
+  /** How a question to the agent names the lease. */
+  askName: string;
   wkt: string;
   view: View;
 }
@@ -26,8 +29,8 @@ function centreOf(coordinates: number[][][]): [number, number] {
 const AOI_ZOOM = 13.1;
 
 export const AOIS: Record<AoiName, PresetAoi> = {
-  hero: { name: "hero", label: "Lease A: basin floor", wkt: hero.wkt, view: { center: centreOf(hero.coordinates), zoom: AOI_ZOOM } },
-  escarpment: { name: "escarpment", label: "Lease B: escarpment", wkt: escarpment.wkt, view: { center: centreOf(escarpment.coordinates), zoom: AOI_ZOOM } },
+  hero: { name: "hero", label: "Lease A: basin floor", askName: "Lease A (hero)", wkt: hero.wkt, view: { center: centreOf(hero.coordinates), zoom: AOI_ZOOM } },
+  escarpment: { name: "escarpment", label: "Lease B: escarpment", askName: "Lease B (escarpment)", wkt: escarpment.wkt, view: { center: centreOf(escarpment.coordinates), zoom: AOI_ZOOM } },
 };
 
 export const AOI_NAMES: readonly AoiName[] = ["hero", "escarpment"];
@@ -58,25 +61,104 @@ export class AoiChoice {
 
 export const aoiChoice = new AoiChoice();
 
+/** An area the presenter drew, with the camera that frames it. */
+export interface DrawnAoi {
+  corners: Corner[];
+  wkt: string;
+  areaKm2: number;
+  view: View;
+}
+
+export interface DrawnState {
+  drawn: DrawnAoi | null;
+  /** The drawn area is the current AOI (a lease button was not pressed since). */
+  active: boolean;
+}
+
+const NO_DRAWN: DrawnState = { drawn: null, active: false };
+
+/**
+ * The camera that frames a drawn area: its centre, and the zoom at which it fills about 70% of a 750 px tall stage
+ * (the same padding as the preset leases), or of 700 px of width when it is wide. Kept between 9 and 15.
+ */
+export function viewForCorners(corners: Corner[]): View {
+  const xs = corners.map((c) => c[0]);
+  const ys = corners.map((c) => c[1]);
+  const [w, e, s, n] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const lat = (s + n) / 2;
+  const cos = Math.cos((lat * Math.PI) / 180);
+  const zoomFor = (px: number, spanDeg: number, scale: number) => Math.log2((360 * px * scale) / (512 * Math.max(spanDeg, 1e-6)));
+  const zoom = Math.min(zoomFor(750 * 0.7, n - s, cos), zoomFor(700, e - w, 1));
+  return { center: [Math.round(((w + e) / 2) * 1e6) / 1e6, Math.round(lat * 1e6) / 1e6], zoom: Math.round(Math.max(9, Math.min(15, zoom)) * 10) / 10 };
+}
+
+/** The area drawn on the map, kept for the session. It is the current AOI while `active`; a lease button makes the lease current again and keeps the drawing. */
+export class DrawnAoiStore {
+  private value: DrawnState = NO_DRAWN;
+  private listeners = new Set<() => void>();
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+
+  get = (): DrawnState => this.value;
+
+  private put(v: DrawnState): void {
+    this.value = v;
+    this.listeners.forEach((l) => l());
+  }
+
+  /** A new drawing replaces the one before and becomes current. */
+  set(o: DrawnOutline): void {
+    this.put({ drawn: { corners: o.corners, wkt: o.wkt, areaKm2: o.areaKm2, view: viewForCorners(o.corners) }, active: true });
+  }
+
+  use(): void {
+    if (this.value.drawn && !this.value.active) this.put({ ...this.value, active: true });
+  }
+
+  leave(): void {
+    if (this.value.active) this.put({ ...this.value, active: false });
+  }
+
+  clear(): void {
+    if (this.value.drawn) this.put(NO_DRAWN);
+  }
+}
+
+export const drawnAoi = new DrawnAoiStore();
+
+/** A lease button: that lease is current, and the drawn area (if any) stays for later. */
+export function chooseLease(name: AoiName): void {
+  aoiChoice.set(name);
+  drawnAoi.leave();
+}
+
+/** The drawn area when it is the current AOI, else null. */
+export const currentDrawn = (s: DrawnState): DrawnAoi | null => (s.active ? s.drawn : null);
+
 const viewCache = new Map<string, View>();
 
 /**
- * The camera of a step. A step with the two-lease switch frames the lease chosen: the lease's centre, at the step's own zoom
- * when it has one (the engine map is wider than the lease flight). The same object comes back for the same step and lease,
- * so the camera does not restart on every render.
+ * The camera of a step. A step with the two-lease switch frames the lease chosen, or the drawn area when that is current:
+ * its centre, at the step's own zoom when it has one (the engine map is wider than the lease flight). The same object comes
+ * back for the same step and area, so the camera does not restart on every render.
  */
-export function stepView(step: Pick<Step, "id" | "view" | "aoi_switch">, aoi: AoiName): View | undefined {
+export function stepView(step: Pick<Step, "id" | "view" | "aoi_switch">, aoi: AoiName, drawn: DrawnAoi | null = null): View | undefined {
   if (!step.aoi_switch) return step.view;
-  const lease = AOIS[aoi].view;
-  const zoom = step.view?.zoom ?? lease.zoom;
-  if (zoom === lease.zoom) return lease;
-  const key = `${step.id}|${aoi}`;
+  const base = drawn ? drawn.view : AOIS[aoi].view;
+  const zoom = step.view?.zoom ?? base.zoom;
+  // The lease flight steps carry the lease zoom: they frame whatever is current at the zoom that frames it.
+  if (zoom === AOI_ZOOM) return base;
+  const key = `${step.id}|${drawn ? drawn.wkt : aoi}`;
   let v = viewCache.get(key);
-  if (!v) viewCache.set(key, (v = { center: lease.center, zoom }));
+  if (!v) viewCache.set(key, (v = { center: base.center, zoom }));
   return v;
 }
 
-/** The polygon the wells layer asks for: the chosen lease on a step with the switch, the hero area everywhere else. */
-export function wellsAoiWkt(step: Pick<Step, "aoi_switch">, aoi: AoiName): string {
-  return step.aoi_switch ? AOIS[aoi].wkt : AOIS[DEFAULT_AOI].wkt;
+/** The polygon the wells layer asks for: the drawn area or chosen lease on a step with the switch, the hero area everywhere else. */
+export function wellsAoiWkt(step: Pick<Step, "aoi_switch">, aoi: AoiName, drawn: DrawnAoi | null = null): string {
+  if (!step.aoi_switch) return AOIS[DEFAULT_AOI].wkt;
+  return drawn ? drawn.wkt : AOIS[aoi].wkt;
 }

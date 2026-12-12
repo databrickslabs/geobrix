@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { aoiChoice } from "../aoi";
+import { aoiChoice, currentDrawn, drawnAoi } from "../aoi";
 import { useStrata } from "../context";
 import type { Row } from "../queries/client";
 import { useQuery } from "../queries/useQuery";
@@ -41,7 +41,17 @@ export function forAoi(rows: Row[], name: string): Row[] {
 export function AoiStats() {
   const { queries, guard } = useStrata();
   const name = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
+  const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
   const q = useQuery(queries, "aoi_stats_preset", { aoi_name: name }, guard);
+  if (drawn) {
+    // The precomputed table has the two leases only. A drawn area is read live, by the screening report in Act 4.
+    return (
+      <div className="aoi-stats" data-state="ready" data-aoi="drawn">
+        <AoiSwitch />
+        <p className="panel-note">The saved raster numbers cover the two leases. A drawn area is read live: run the screening report in Act 4.</p>
+      </div>
+    );
+  }
   return (
     <div className="aoi-stats" data-state={q.status} data-aoi={name}>
       <AoiSwitch />

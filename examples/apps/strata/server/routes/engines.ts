@@ -2,7 +2,7 @@
 // the full screening report on a SQL warehouse, and point lookups under a burst of simulated users on Lakehouse//RT.
 // The third engine, Lakebase, is in lakebase.ts.
 import type express from "express";
-import { heroAoiWkt, presetAoiName, presetAoiWkt, randomPointIn, validateAoiWkt, type PresetAoiName } from "../aoi.js";
+import { heroAoiWkt, presetAoiName, presetAoiWkt, randomPointIn, validateAoiWkt, validateDrawnAoi, type PresetAoiName } from "../aoi.js";
 import { HttpError as EngineError, sendError } from "../http.js";
 import type { Row, SqlRunner } from "../sql/runner.js";
 
@@ -71,6 +71,8 @@ export interface BurstRequest {
   seconds?: number;
   /** The preset area the clicks fall in (`hero`, `escarpment`): the lease the presenter chose. Without it they fall in the hero. */
   aoi_name?: string;
+  /** An area the presenter drew, as WKT: checked like any drawn area. The clicks fall in it. Not together with `aoi_name`. */
+  aoi_wkt?: string;
 }
 
 export interface BurstResult {
@@ -141,7 +143,8 @@ export function makeEngines(deps: EnginesDeps): Engines {
 
   return {
     async screen(aoiWkt, aoiName) {
-      const check = validateAoiWkt(aoiWkt);
+      // With no name the area is one the presenter drew, and the report reads its rasters live: it must be lease-sized.
+      const check = aoiName === undefined || aoiName === null ? validateDrawnAoi(aoiWkt) : validateAoiWkt(aoiWkt);
       if (!check.ok) throw new EngineError(check.error, 400);
       // A name is only a way to read a table: it must be a preset, and the polygon must be that preset's, so a name cannot
       // pass the numbers of one area off for another.
@@ -163,12 +166,19 @@ export function makeEngines(deps: EnginesDeps): Engines {
       // A request is checked before anything runs, and before the guard: a bad one must not start or block a burst.
       const users = wholeNumber(req?.users, "users", DEFAULT_BURST.users, caps.users);
       const seconds = wholeNumber(req?.seconds, "seconds", DEFAULT_BURST.seconds, caps.seconds);
-      // The clicks fall in the lease the request names: Lease B must not be probed with points of Lease A.
+      // The clicks fall in the lease the request names, or in the area it draws: Lease B must not be probed with points of Lease A.
       let named: string | undefined;
-      if (req?.aoi_name !== undefined && req.aoi_name !== null) {
+      const hasName = req?.aoi_name !== undefined && req.aoi_name !== null;
+      const hasWkt = req?.aoi_wkt !== undefined && req.aoi_wkt !== null;
+      if (hasName && hasWkt) throw new EngineError("send aoi_name or aoi_wkt, not both", 400);
+      if (hasName) {
         const preset = presetAoiName(req.aoi_name);
         if (!preset) throw new EngineError("aoi_name must be hero or escarpment", 400);
         named = presetAoiWkt(preset);
+      } else if (hasWkt) {
+        const drawn = validateDrawnAoi(req.aoi_wkt);
+        if (!drawn.ok) throw new EngineError(drawn.error, 400);
+        named = drawn.wkt;
       }
       if (bursting) throw new EngineError("a burst is already running", 409);
       const rt = deps.rt;

@@ -5,6 +5,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
+import { AOIS } from "../aoi";
+import { leaseQuestion } from "../panels/Agent";
 import { diagrams } from "../registry";
 import { validateExplainers } from "../shell/content";
 import type { ActsFile, Explainers } from "../shell/types";
@@ -87,8 +89,11 @@ describe("the engine lines and the agent question", () => {
 
   test("the lease question is the follow-up, and its note says the empty answer is the right one", () => {
     const f = explainers["agent-genie"].followup!;
-    expect(f.prompt).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
-    expect(f.note).toMatch(/flat/);
+    expect(f.prompt).toBe("Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.");
+    // {lease} becomes the name of the lease on the switch, so the question reads as the story says it.
+    expect(leaseQuestion(f.prompt, AOIS.hero.askName)).toBe("Wells in Lease A (hero) on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(leaseQuestion(f.prompt, AOIS.escarpment.askName)).toBe("Wells in Lease B (escarpment) on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(f.note).toMatch(/No falling gauge/);
     expect(f.note).toMatch(/nothing matches/);
     expect(f.note).toMatch(/right answer/);
     expect(f.prompt).not.toBe(explainers["agent-genie"].prompt);
@@ -98,6 +103,7 @@ describe("the engine lines and the agent question", () => {
     expect(validateExplainers({ k: { headline: "h", lead: "l", why: { rt: " " } } }).join()).toMatch(/why rt/);
     expect(validateExplainers({ k: { headline: "h", lead: "l", prompt: "" } }).join()).toMatch(/prompt/);
     expect(validateExplainers({ k: { headline: "h", lead: "l", followup: { label: "a", prompt: "b", note: " " } } }).join()).toMatch(/follow-up note/);
+    expect(validateExplainers({ k: { headline: "h", lead: "l", followup: { label: "a", prompt: "Wells in this AOI.", note: "n" } } }).join()).toMatch(/needs \{lease\}/);
   });
 });
 

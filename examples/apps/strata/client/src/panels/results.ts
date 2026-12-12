@@ -3,8 +3,9 @@ import type { BurstResult, ScreenResult } from "../api";
 import type { AoiName } from "../aoi";
 
 export interface EngineResults {
-  dbsql: (ScreenResult & { at: number; aoi?: AoiName }) | null;
-  rt: (BurstResult & { at: number; aoi?: AoiName }) | null;
+  /** `aoi` names the lease it ran for; `drawn` says it ran for an area drawn on the map. */
+  dbsql: (ScreenResult & { at: number; aoi?: AoiName; drawn?: boolean }) | null;
+  rt: (BurstResult & { at: number; aoi?: AoiName; drawn?: boolean }) | null;
   lakebase: { aoiId: number; name: string; count: number; ms: number; at: number } | null;
 }
 

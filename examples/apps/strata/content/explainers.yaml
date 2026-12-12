@@ -181,12 +181,12 @@ agent-genie:
   lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
   # The question the agent panel starts with; the presenter can edit it. It covers the whole basin, where the answer has rows.
   prompt: Which watersheds have wells on slopes over 10% and gauges that are falling?
-  # A second question the presenter can click to put in the box. Both leases are flat and far from a falling gauge, so the
-  # answer is empty. The note says that is the right answer.
+  # A second question the presenter can click to put in the box. {lease} is the lease on the switch ("Lease A (hero)" or
+  # "Lease B (escarpment)"). No falling gauge is near either lease, so the answer is empty. The note says that is the right answer.
   followup:
     label: Ask it for this lease
-    prompt: Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.
-    note: This lease is flat, so nothing matches. The empty table is the right answer, and the agent says so.
+    prompt: Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.
+    note: No falling gauge is near either lease, so nothing matches. The empty table is the right answer, and the agent says so.
   claims:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
       source: https://docs.databricks.com/aws/en/genie/

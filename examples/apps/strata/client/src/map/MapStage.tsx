@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { drawnAoi } from "../aoi";
+import { drawSession } from "../draw/session";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
@@ -112,6 +114,14 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
   useEffect(() => {
     if (visible) controller?.resize();
   }, [controller, visible]);
+
+  // The draw tool: the outline being drawn and the area drawn before, on the map; the map's mouse events go to the tool.
+  const draft = useSyncExternalStore(drawSession.subscribe, drawSession.get);
+  const drawn = useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get).drawn;
+  const drawnCorners = drawn ? drawn.corners : null;
+  useEffect(() => {
+    controller?.setDrawing?.({ active: draft.status === "drawing", corners: draft.corners, hover: draft.hover, drawn: drawnCorners, send: (e) => drawSession.dispatch(e) });
+  }, [controller, draft, drawnCorners, theme]);
 
   const showSlope = applied?.ids.includes("slope") ?? false;
   // The roads start at z9: a chip is shown where they can be seen.

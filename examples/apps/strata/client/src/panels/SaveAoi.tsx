@@ -4,7 +4,7 @@ import { useRecordedGuard } from "./recordedGuard";
 import { engineResults } from "./results";
 
 /** The Lakebase half of Act 4: save the AOI with a note as a row, then ask PostGIS how many wells fall inside it. */
-export function SaveAoi({ wkt, defaultName = "Hero AOI", api = defaultApi, className }: { wkt: string; defaultName?: string; api?: Api; className?: string }) {
+export function SaveAoi({ wkt, defaultName = "Hero AOI", api = defaultApi, className, blocked }: { wkt: string; defaultName?: string; api?: Api; className?: string; blocked?: string }) {
   const guard = useRecordedGuard();
   const [name, setName] = useState(defaultName);
   const [note, setNote] = useState("Pad 3, north of the ridge");
@@ -52,7 +52,7 @@ export function SaveAoi({ wkt, defaultName = "Hero AOI", api = defaultApi, class
         </label>
       </div>
       <div className="btn-row">
-        <button type="button" className="btn" disabled={busy !== null || !name.trim() || guard.disabled} title={guard.title} onClick={() => void save()}>
+        <button type="button" className="btn" disabled={busy !== null || !name.trim() || guard.disabled || !!blocked} title={blocked ?? guard.title} onClick={() => void save()}>
           {busy === "save" ? "Saving…" : "Save the AOI"}
         </button>
         <button type="button" className="btn btn-primary" disabled={busy !== null || !saved} onClick={() => void count()}>

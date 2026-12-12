@@ -1,0 +1,83 @@
+// The checks a drawn area must pass, on its corners [longitude, latitude]. Pure and free of Node: the map checks the
+// outline as it is drawn, and the server checks the WKT it receives with the same code, so the two never disagree.
+
+export type Corner = [number, number];
+
+/** A drawn area is lease-sized: each preset lease is about 15 km². */
+export const MAX_DRAWN_KM2 = 100;
+/** Below this the outline is a sliver, not an area. */
+export const MIN_DRAWN_KM2 = 0.01;
+export const MAX_DRAWN_CORNERS = 200;
+
+/** Kilometres in a degree of latitude (a sphere of the mean Earth radius). */
+const KM_PER_DEG = 111.195;
+
+/** The area of a polygon in km2. The corners are put on a flat plane around their own centre: exact enough for an area of lease size. */
+export function cornersAreaKm2(corners: Corner[]): number {
+  if (corners.length < 3) return 0;
+  const lat0 = corners.reduce((s, c) => s + c[1], 0) / corners.length;
+  const lon0 = corners.reduce((s, c) => s + c[0], 0) / corners.length;
+  const kx = KM_PER_DEG * Math.cos((lat0 * Math.PI) / 180);
+  let twice = 0;
+  for (let i = 0; i < corners.length; i++) {
+    const [x1, y1] = [(corners[i][0] - lon0) * kx, (corners[i][1] - lat0) * KM_PER_DEG];
+    const [x2, y2] = [(corners[(i + 1) % corners.length][0] - lon0) * kx, (corners[(i + 1) % corners.length][1] - lat0) * KM_PER_DEG];
+    twice += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(twice) / 2;
+}
+
+const cross = (a: Corner, b: Corner, c: Corner): number => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+const sign = (n: number): number => (n > 0 ? 1 : n < 0 ? -1 : 0);
+const within = (a: Corner, b: Corner, p: Corner): boolean => Math.min(a[0], b[0]) <= p[0] && p[0] <= Math.max(a[0], b[0]) && Math.min(a[1], b[1]) <= p[1] && p[1] <= Math.max(a[1], b[1]);
+
+/** Whether two segments share a point, an end touching the other segment included. */
+function segmentsMeet(a: Corner, b: Corner, c: Corner, d: Corner): boolean {
+  const [o1, o2, o3, o4] = [sign(cross(a, b, c)), sign(cross(a, b, d)), sign(cross(c, d, a)), sign(cross(c, d, b))];
+  if (o1 !== o2 && o3 !== o4) return true;
+  return (o1 === 0 && within(a, b, c)) || (o2 === 0 && within(a, b, d)) || (o3 === 0 && within(c, d, a)) || (o4 === 0 && within(c, d, b));
+}
+
+/** Whether the outline through the corners (closed back to the first) crosses or touches itself. */
+export function crossesItself(corners: Corner[]): boolean {
+  const n = corners.length;
+  if (n < 4) {
+    // A triangle cannot cross itself, but three corners in a line fold back on themselves.
+    return n === 3 && cross(corners[0], corners[1], corners[2]) === 0;
+  }
+  for (let i = 0; i < n; i++) {
+    const [a, b] = [corners[i], corners[(i + 1) % n]];
+    // A side that folds straight back over the one before it.
+    const next = corners[(i + 2) % n];
+    if (cross(a, b, next) === 0 && (b[0] - a[0]) * (next[0] - b[0]) + (b[1] - a[1]) * (next[1] - b[1]) < 0) return true;
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue; // the last side meets the first at the first corner
+      if (segmentsMeet(a, b, corners[j], corners[(j + 1) % n])) return true;
+    }
+  }
+  return false;
+}
+
+const fmtKm2 = (n: number): string => (n >= 1000 ? Math.round(n).toLocaleString("en-US") : n >= 10 ? n.toFixed(0) : n.toFixed(1));
+
+export type CornersCheck = { ok: true; areaKm2: number } | { ok: false; error: string };
+
+/** Whether the corners make a lease-sized area: three or more, in range, not crossing, between the minimum and the cap. */
+export function checkCorners(corners: Corner[]): CornersCheck {
+  if (corners.length < 3) return { ok: false, error: "Click at least three corners to make an area." };
+  if (corners.length > MAX_DRAWN_CORNERS) return { ok: false, error: `That outline has more than ${MAX_DRAWN_CORNERS} corners. Draw it with fewer.` };
+  if (corners.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 180 || Math.abs(y) > 90)) return { ok: false, error: "A corner is outside the map." };
+  if (crossesItself(corners)) return { ok: false, error: "The outline crosses itself. Draw it again without crossing." };
+  const areaKm2 = cornersAreaKm2(corners);
+  if (areaKm2 < MIN_DRAWN_KM2) return { ok: false, error: "That area is too small. Draw a larger one." };
+  if (areaKm2 > MAX_DRAWN_KM2) return { ok: false, error: `That area is ${fmtKm2(areaKm2)} km², over the ${MAX_DRAWN_KM2} km² limit for a lease. Draw a smaller one.` };
+  return { ok: true, areaKm2 };
+}
+
+const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+
+/** `POLYGON((x y, ...))` for the corners, closed back to the first, to 6 decimals (about 10 cm). */
+export function cornersToWkt(corners: Corner[]): string {
+  const ring = [...corners, corners[0]].map(([x, y]) => `${r6(x)} ${r6(y)}`);
+  return `POLYGON((${ring.join(", ")}))`;
+}

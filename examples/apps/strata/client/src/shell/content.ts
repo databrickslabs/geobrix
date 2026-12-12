@@ -77,6 +77,7 @@ export function validateExplainers(data: unknown): string[] {
     if (e.prompt !== undefined && (typeof e.prompt !== "string" || !e.prompt.trim())) problems.push(`${key}: the prompt is empty`);
     if (e.followup !== undefined) {
       for (const f of ["label", "prompt", "note"] as const) if (typeof e.followup[f] !== "string" || !e.followup[f].trim()) problems.push(`${key}: the follow-up ${f} is empty`);
+      if (typeof e.followup.prompt === "string" && e.followup.prompt.trim() && !e.followup.prompt.includes("{lease}")) problems.push(`${key}: the follow-up prompt needs {lease}, where the lease's name goes`);
     }
     (e.claims ?? []).forEach((c, i) => {
       const where = `${key} claim ${i + 1}`;

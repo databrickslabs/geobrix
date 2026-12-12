@@ -41,6 +41,20 @@
 .aoi-opt:hover { color: var(--text); }
 .aoi-opt[aria-pressed="true"] { background: var(--panel-2); border-color: var(--accent-text); color: var(--text); }
 
+/* The draw tool next to the switch: the two buttons, and one line that says what to do or what went wrong */
+.aoi-pick { display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; min-width: 0; }
+.aoi-switch { flex-wrap: wrap; max-width: 100%; }
+.aoi-draw { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+/* On the engine panel the switch, the drawn-area buttons and the note share rows: the three engine cards need the height. */
+.aoi-pick.engine-aoi { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); row-gap: var(--space-1); }
+.aoi-pick.engine-aoi .aoi-note { max-width: none; }
+.aoi-opt-drawn { border-color: var(--border-strong); background: var(--panel); padding: 4px 12px; }
+.aoi-tool { padding: 4px 12px; white-space: nowrap; }
+.aoi-tool[aria-pressed="true"] { border-color: var(--accent-text); }
+.aoi-note { margin: 0; font-size: var(--fs-1); color: var(--text-muted); max-width: 46ch; }
+.aoi-note.is-error { color: var(--accent-text); }
+.aoi-overlay { position: absolute; top: var(--space-5); right: var(--space-5); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); max-width: min(420px, calc(100% - 48px)); }
+
 /* Raster statistics over the map */
 .aoi-stats { display: flex; flex-direction: column; gap: var(--space-3); }
 .stat-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--space-3); max-width: 920px; }

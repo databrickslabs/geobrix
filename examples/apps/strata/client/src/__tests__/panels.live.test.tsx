@@ -3,7 +3,9 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Api, ReplayStatus } from "../api";
-import { AOIS, aoiChoice } from "../aoi";
+import { AOIS, aoiChoice, chooseLease, drawnAoi } from "../aoi";
+import { drawSession } from "../draw/session";
+import { recording } from "../recording";
 import { StrataCtx, type StrataContext } from "../context";
 import { EMPTY_FRAME, nextFrame } from "../map/liveGauges";
 import { Agent, resetAgent } from "../panels/Agent";
@@ -27,6 +29,9 @@ beforeEach(() => {
   root = createRoot(container);
   engineResults.reset();
   aoiChoice.reset();
+  drawnAoi.clear();
+  drawSession.reset();
+  recording.setLive();
   resetAgent();
 });
 afterEach(() => {
@@ -331,6 +336,9 @@ describe("the engine panel", () => {
   });
 });
 
+const SQUARE: [number, number][] = [[-103.7, 31.9], [-103.65, 31.9], [-103.65, 31.95], [-103.7, 31.95]];
+const DRAWN_WKT = "POLYGON((-103.7 31.9, -103.65 31.9, -103.65 31.95, -103.7 31.95, -103.7 31.9))";
+
 describe("the agent panel", () => {
   const answer = { sql: "SELECT 1 AS a", text: "Five wells.", columns: ["well_id", "slope_pct"], rows: [["w1", "14.2"], ["w2", null]] as (string | null)[][] };
 
@@ -346,16 +354,32 @@ describe("the agent panel", () => {
     expect(container.querySelector(".agent-text")?.textContent).toBe("Five wells.");
   });
 
+  test("the lease question names the lease on the switch, and a drawn area has no button", async () => {
+    mount(<Agent overMap ask={(async () => answer) as never} />);
+    const box = container.querySelector("textarea") as HTMLTextAreaElement;
+    await click(byText("button", /Ask it for this lease/));
+    expect(box.value).toBe("Wells in Lease A (hero) on slopes over 10% inside watersheds whose gauges are falling.");
+    act(() => chooseLease("escarpment"));
+    await click(byText("button", /Ask it for this lease/));
+    expect(box.value).toBe("Wells in Lease B (escarpment) on slopes over 10% inside watersheds whose gauges are falling.");
+    act(() => drawnAoi.set({ corners: SQUARE, wkt: DRAWN_WKT, areaKm2: 24 }));
+    expect(byText("button", /Ask it for this lease/)).toBeUndefined();
+    expect(container.querySelector(".agent-followup")).toBeNull();
+    // Picking a lease again brings it back: the drawing is kept, not current.
+    act(() => chooseLease("hero"));
+    expect(byText("button", /Ask it for this lease/)).toBeTruthy();
+  });
+
   test("the lease question is one click away, goes in the box, and its note says the empty answer is right", async () => {
     const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "No wells matched.", columns: ["well_id", "slope_pct"], rows: [] as (string | null)[][] }));
     mount(<Agent overMap ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(container.querySelector(".agent-followup")?.textContent).toContain("This lease is flat, so nothing matches.");
+    expect(container.querySelector(".agent-followup")?.textContent).toContain("No falling gauge is near either lease, so nothing matches.");
     await click(byText("button", /Ask it for this lease/));
-    expect(box.value).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("Wells in Lease A (hero) on slopes over 10% inside watersheds whose gauges are falling.");
     expect(ask).not.toHaveBeenCalled();
     await click(byText("button", /^Ask$/));
-    expect(ask.mock.calls[0][0]).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(ask.mock.calls[0][0]).toBe("Wells in Lease A (hero) on slopes over 10% inside watersheds whose gauges are falling.");
     // An empty answer is said as one: not "the answer appears here", and not a blank.
     expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
     expect(container.querySelector(".panel-note")?.textContent).toBe("No rows: nothing matches.");

@@ -1,5 +1,5 @@
 import type { Layer } from "@deck.gl/core";
-import { PathLayer, ScatterplotLayer } from "@deck.gl/layers";
+import { PathLayer, PolygonLayer, ScatterplotLayer } from "@deck.gl/layers";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MlMap, RasterTileSource, VectorTileSource } from "maplibre-gl";
@@ -9,6 +9,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Protocol } from "pmtiles";
 import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
+import type { Corner, DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
@@ -19,11 +20,24 @@ import { makeEngineProtocol, timedVolumeProtocol, tileUrls } from "./pmtilesSour
 import { telemetry } from "./telemetry";
 
 /** What the map stage needs from the map: a seam, so a test can stand in a fake. */
+/** What the draw tool shows on the map, and where its mouse events go while it is on. */
+export interface DrawingView {
+  /** The tool is on: clicks add corners, a double-click does not zoom. */
+  active: boolean;
+  corners: Corner[];
+  hover: Corner | null;
+  /** The area drawn before, outlined and lightly filled. */
+  drawn: Corner[] | null;
+  send: (event: DrawEvent) => void;
+}
+
 export interface MapController {
   apply(state: LayerState, source: TileSource, theme: MapTheme): void;
   /** The live gauge dots. They show while the gauges layer is on; null clears them. */
   setGauges(frame: GaugeFrame | null): void;
   moveTo(view: View, jump: boolean): void;
+  /** The drawn area and the outline being drawn; a fake in a test may leave it out. */
+  setDrawing?(view: DrawingView): void;
   resize(): void;
   destroy(): void;
 }
@@ -75,6 +89,8 @@ export const createMapController: ControllerFactory = async (container, initial)
 
   // What deck.gl draws: the AOI outline and the wells of the step, plus the live gauge dots while the layer is on.
   let baseLayers: Layer[] = [];
+  let drawLayers: Layer[] = [];
+  let drawing: DrawingView | null = null;
   let gaugeFrame: GaugeFrame | null = null;
   let gaugesOn = false;
   let drawTheme: MapTheme = "dark";
@@ -83,7 +99,7 @@ export const createMapController: ControllerFactory = async (container, initial)
 
   function render(): void {
     const dots = gaugesOn && gaugeFrame ? gaugeLayers(gaugeFrame, performance.now(), { theme: drawTheme, reducedMotion: prefersReducedMotion() }) : [];
-    overlay.setProps({ layers: [...baseLayers, ...dots] });
+    overlay.setProps({ layers: [...baseLayers, ...drawLayers, ...dots] });
   }
 
   /** Keeps drawing while a ring is growing, and stops when none is. With reduced motion the ring is drawn once and cleared. */
@@ -169,6 +185,74 @@ export const createMapController: ControllerFactory = async (container, initial)
     schedule();
   }
 
+  // The draw tool: the map's mouse events go to it while it is on.
+  const point = (e: { lngLat: { lng: number; lat: number } }): Corner => [Math.round(e.lngLat.lng * 1e6) / 1e6, Math.round(e.lngLat.lat * 1e6) / 1e6];
+  map.on("click", (e) => {
+    if (!drawing?.active) return;
+    const first = drawing.corners[0];
+    let nearFirst = false;
+    if (first) {
+      const p = map.project(first);
+      nearFirst = Math.hypot(p.x - e.point.x, p.y - e.point.y) <= 12;
+    }
+    drawing.send({ type: "click", point: point(e), nearFirst });
+  });
+  map.on("dblclick", (e) => {
+    if (!drawing?.active) return;
+    e.preventDefault();
+    drawing.send({ type: "finish" });
+  });
+  map.on("mousemove", (e) => {
+    if (drawing?.active) drawing.send({ type: "move", point: point(e) });
+  });
+
+  function setDrawing(view: DrawingView): void {
+    const was = drawing?.active ?? false;
+    drawing = view;
+    if (view.active !== was) {
+      // A double-click finishes an outline: it must not also zoom the map.
+      if (view.active) map.doubleClickZoom.disable();
+      else map.doubleClickZoom.enable();
+      map.getCanvas().style.cursor = view.active ? "crosshair" : "";
+    }
+    const colors = PALETTE[drawTheme];
+    const layers: Layer[] = [];
+    if (view.drawn) {
+      layers.push(
+        new PolygonLayer({
+          id: "drawn-aoi",
+          data: [{ ring: view.drawn }],
+          getPolygon: (d: { ring: Corner[] }) => d.ring,
+          getFillColor: [...colors.aoi, 40],
+          getLineColor: [...colors.aoi, 235],
+          getLineWidth: drawTheme === "light" ? 3.5 : 2.5,
+          lineWidthUnits: "pixels",
+          stroked: true,
+          filled: true,
+        }),
+      );
+    }
+    if (view.active && view.corners.length > 0) {
+      const path = view.hover ? [...view.corners, view.hover] : view.corners;
+      layers.push(
+        new PathLayer({ id: "draft-path", data: [{ path }], getPath: (d: { path: Corner[] }) => d.path, getColor: [...colors.aoi, 235], getWidth: 2.5, widthUnits: "pixels", jointRounded: true, capRounded: true }),
+        new ScatterplotLayer({
+          id: "draft-corners",
+          data: view.corners.map((c, i) => ({ c, first: i === 0 })),
+          getPosition: (d: { c: Corner }) => d.c,
+          getRadius: (d: { first: boolean }) => (d.first ? 7 : 4),
+          radiusUnits: "pixels",
+          getFillColor: [...colors.well, 255],
+          getLineColor: [...colors.aoi, 255],
+          stroked: true,
+          lineWidthMinPixels: 2,
+        }),
+      );
+    }
+    drawLayers = layers;
+    render();
+  }
+
   void ready.then(() => {
     loaded = true;
     if (pending) draw(pending.state, pending.source, pending.theme);
@@ -193,6 +277,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       if (plan.method === "jumpTo") map.jumpTo(plan.options);
       else map.flyTo(plan.options);
     },
+    setDrawing,
     resize() {
       map.resize();
     },

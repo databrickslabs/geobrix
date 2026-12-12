@@ -152,11 +152,11 @@ const AOI_ANSWER: FakeGenieAnswer = {
   description: "Wells in the AOI on slopes of 10% or more, in watersheds whose gauges are falling.",
   sql: [
     "SELECT well_id, state, operator, status, round(slope_pct, 1) AS slope_pct, huc12, watershed, gauges_falling",
-    "FROM strata.wells_on_slope('<the AOI polygon>', 10)",
+    "FROM strata.wells_on_slope('<the lease polygon>', 10)",
     "WHERE gauges_falling > 0",
     "ORDER BY slope_pct DESC",
   ].join("\n"),
-  text: "No wells matched. This lease has no wells on slopes of 10% or more, which fits an area this flat.",
+  text: "No wells matched. No watershed that holds wells in this lease has a falling gauge.",
   columns: ["well_id", "state", "operator", "status", "slope_pct", "huc12", "watershed", "gauges_falling"],
   rows: [],
 };
@@ -185,9 +185,9 @@ const BASIN_ANSWER: FakeGenieAnswer = {
   ],
 };
 
-/** The question of the story is basin-wide; the one that names `this AOI` is the follow-up. */
+/** The question of the story is basin-wide; the one that names a lease ("Lease A (hero)", "Lease B (escarpment)") is the follow-up. */
 export function fakeGenieAnswer(question: string): FakeGenieAnswer {
-  return /\bthis (AOI|lease)\b/i.test(question) ? AOI_ANSWER : BASIN_ANSWER;
+  return /\b(this (AOI|lease)|Lease [AB])\b/i.test(question) ? AOI_ANSWER : BASIN_ANSWER;
 }
 
 /** The Genie plugin's route, with a canned answer to each of the two questions, streamed as server-sent events. */

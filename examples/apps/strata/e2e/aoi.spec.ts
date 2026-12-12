@@ -1,7 +1,7 @@
 // The two-lease switch, in recorded mode: the stats read the precomputed table for the chosen lease, the map flies to it,
 // and the screening report goes by the lease's name. The answers come from the committed recording.
 import { expect, test } from "@playwright/test";
-import { openApp, ready, watch } from "./helpers";
+import { openApp, overflows, ready, watch } from "./helpers";
 
 const centre = async (page: import("@playwright/test").Page) => (await page.locator(".map-layer").getAttribute("data-center"))!.split(",").map(Number);
 
@@ -23,7 +23,7 @@ test("the raster stats follow the lease: nearly flat on the basin floor, steep a
   await expect(values.first()).toHaveText("904.7 acres");
   await expect.poll(async () => (await centre(page))[0]).toBeCloseTo(-104.6, 2);
   expect((await centre(page))[1]).toBeCloseTo(31.5975, 2);
-  expect(hits.length).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => hits.length).toBeGreaterThanOrEqual(2);
 
   await page.locator('.aoi-opt[data-aoi="hero"]').click();
   await expect(values.first()).toHaveText("0.6 acres");
@@ -73,4 +73,103 @@ test("the choice carries from the stats step to the engine step", async ({ page 
   for (const hash of ["#telemetry/0", "#engines/1"]) await page.evaluate((h) => (window.location.hash = h), hash);
   await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-compare");
   await expect(page.locator('.aoi-opt[data-aoi="escarpment"]')).toHaveAttribute("aria-pressed", "true");
+});
+
+// The draw tool: click corners on the map beside the lease switch, double-click to finish. The drawn area has no recording, so
+// it needs live mode; the dev server answers live with its stand-in engines.
+test.describe("drawing an area", () => {
+  const corners = [[560, 200], [940, 200], [940, 440]] as const;
+  const last = [560, 440] as const;
+
+  async function drawLease(page: import("@playwright/test").Page) {
+    await page.locator("[data-draw]").click();
+    await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "true");
+    for (const [x, y] of corners) await page.mouse.click(x, y);
+    await page.mouse.dblclick(last[0], last[1]);
+    await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");
+  }
+
+  test("a drawn area becomes the AOI, reads live, and the arrows do not step while drawing", async ({ page }) => {
+    const w = watch(page);
+    const bodies: { url: string; body: string }[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && /\/api\/engines\/(screen|burst)$/.test(r.url())) bodies.push({ url: r.url(), body: r.postData() ?? "" });
+    });
+    await page.request.get("/dev/engine?screen=2500");
+    await openApp(page, { hash: "#raster/2" });
+    await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
+
+    // While drawing the arrows belong to the map: the step stays; Esc ends the drawing and keeps nothing.
+    await page.locator("[data-draw]").click();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("PageDown");
+    await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-stats");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveCount(0);
+
+    await drawLease(page);
+    const [lon, lat] = (await page.locator(".map-layer").getAttribute("data-center"))!.split(",").map(Number);
+    expect(lon).not.toBeCloseTo(-103.645, 2);
+    expect(Number.isFinite(lat)).toBe(true);
+    await expect(page.locator(".aoi-note")).toContainText("A drawn area needs live mode");
+    await expect(page.locator(".stat-grid")).toHaveCount(0);
+    // The leases still work in recorded mode.
+    await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
+    await expect(page.locator(".aoi-stats .stat-value").first()).toHaveText("904.7 acres");
+    await page.locator('.aoi-opt[data-aoi="drawn"]').click();
+
+    // The engine step with the longest note (recorded mode, drawn area) still fits the stage.
+    await page.evaluate(() => (window.location.hash = "#engines/1"));
+    await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-compare");
+    await ready(page);
+    await expect(page.locator(".aoi-note")).toContainText("needs live mode");
+    expect(await overflows(page)).toEqual([]);
+    await page.evaluate(() => (window.location.hash = "#raster/2"));
+    await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-stats");
+
+    // Live mode: the report reads the rasters live and says so while it runs.
+    await page.keyboard.press("r");
+    await expect(page.getByRole("switch", { name: "Live" })).toBeVisible();
+    await expect(page.locator(".aoi-note")).not.toContainText("needs live mode");
+    await page.evaluate(() => (window.location.hash = "#engines/1"));
+    await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-compare");
+    await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");
+    // The drawn area's rows fit the stage: no scrollbar.
+    await ready(page);
+    expect(await overflows(page)).toEqual([]);
+    await page.locator("button.btn", { hasText: /Run the report/ }).click();
+    await expect(page.locator(".engine-dbsql")).toContainText("Reading the rasters live for a drawn area: about 15 s");
+    await expect(page.locator(".engine-dbsql progress")).toBeVisible();
+    await expect(page.locator(".engine-dbsql .engine-big")).toContainText("Drawn area");
+    const screen = bodies.find((b) => b.url.endsWith("/screen"))!;
+    expect(JSON.parse(screen.body)).toEqual({ aoi_wkt: expect.stringMatching(/^POLYGON\(\(/) });
+
+    // The burst follows the drawn area too.
+    await expect(page.locator(".engine-rt")).toContainText("inside the drawn area");
+    await page.locator("button.btn", { hasText: /Start the burst/ }).click();
+    await expect.poll(() => bodies.some((b) => b.url.endsWith("/burst"))).toBe(true);
+    expect(JSON.parse(bodies.find((b) => b.url.endsWith("/burst"))!.body)).toMatchObject({ aoi_wkt: expect.stringMatching(/^POLYGON\(\(/) });
+    expect(JSON.parse(bodies.find((b) => b.url.endsWith("/burst"))!.body)).not.toHaveProperty("aoi_name");
+
+    // The agent's lease question has no button for a drawn area, and names the lease again once one is picked.
+    await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
+    await page.evaluate(() => (window.location.hash = "#agent/0"));
+    await expect(page.locator(".app")).toHaveAttribute("data-step", "agent-genie");
+    await page.locator("button.btn", { hasText: /Ask it for this lease/ }).click();
+    await expect(page.locator(".agent textarea")).toHaveValue("Wells in Lease B (escarpment) on slopes over 10% inside watersheds whose gauges are falling.");
+    await page.request.get("/dev/engine?screen=900");
+    expect(w.errors, "console errors").toEqual([]);
+  });
+
+  test("the engine map shows the drawn area's wells and the draw tool", async ({ page }) => {
+    await openApp(page, { hash: "#engines/2" });
+    await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
+    await expect(page.locator(".aoi-overlay [data-draw]")).toBeVisible();
+    await drawLease(page);
+    await expect(page.locator(".map-layer")).toHaveAttribute("data-zoom", "12");
+    await expect(page.locator(".aoi-overlay [data-clear]")).toBeVisible();
+    await page.locator(".aoi-overlay [data-clear]").click();
+    await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveCount(0);
+  });
 });

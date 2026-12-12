@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import { Architecture } from "./diagrams/Architecture";
 import { Agent } from "./panels/Agent";
 import { AoiStats } from "./panels/AoiStats";
+import { AoiOverlay } from "./panels/AoiSwitch";
 import { Engines } from "./panels/Engines";
 import { Payload } from "./panels/Payload";
 import { ReplayCard } from "./panels/Replay";
@@ -48,6 +49,7 @@ export const overlays: Record<string, ComponentType> = {
   "reg-monster": MonsterCard,
   "reg-zoom": MonsterCard,
   "tel-replay": ReplayCard,
+  "eng-tiles": AoiOverlay,
 };
 
 export function Coming({ what, name }: { what: "diagram" | "panel" | "map"; name: string }) {

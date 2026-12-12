@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { MAX_WKT_BYTES, aoiBounds, randomPointIn, validateAoiWkt } from "../aoi";
+import { MAX_WKT_BYTES, aoiBounds, presetAoiWkt, randomPointIn, validateAoiWkt, validateDrawnAoi } from "../aoi";
 
 const SQUARE = "POLYGON((-103.7 31.95,-103.6 31.95,-103.6 32.0,-103.7 32.0,-103.7 31.95))";
 const L_SHAPE = "POLYGON((0 0,10 0,10 2,2 2,2 10,0 10,0 0))";
@@ -62,5 +62,35 @@ describe("random points inside the AOI", () => {
 
   test("a polygon that cannot be sampled still gives a point: its bounding box centre", () => {
     expect(randomPointIn("POLYGON((0 0,1 0,2 0,0 0))", () => 0.5)).toEqual([1, 0]);
+  });
+});
+
+describe("validateDrawnAoi", () => {
+  test("accepts one lease-sized outline and reports its area; the presets pass", () => {
+    expect(validateDrawnAoi(SQUARE)).toMatchObject({ ok: true, wkt: SQUARE });
+    expect((validateDrawnAoi(SQUARE) as { areaKm2: number }).areaKm2).toBeCloseTo(52.1, 0);
+    expect(validateDrawnAoi(presetAoiWkt("hero"))).toMatchObject({ ok: true });
+    expect(validateDrawnAoi(presetAoiWkt("escarpment"))).toMatchObject({ ok: true });
+  });
+
+  test.each([
+    ["an outline over 100 km2", "POLYGON((-104 31,-103.7 31,-103.7 31.3,-104 31.3,-104 31))", /over the 100 km² limit/],
+    ["an outline that crosses itself", "POLYGON((0 0,0.04 0.04,0.04 0,0 0.04,0 0))", /crosses itself/],
+    ["a sliver", "POLYGON((0 0,0.0001 0,0.0001 0.0001,0 0))", /too small/],
+    ["a multipolygon", "MULTIPOLYGON(((0 0,0.04 0,0.04 0.04,0 0)),((1 1,1.04 1,1.04 1.04,1 1)))", /one POLYGON/],
+    ["a polygon with a hole", "POLYGON((0 0,0.05 0,0.05 0.05,0 0.05,0 0),(0.01 0.01,0.02 0.01,0.02 0.02,0.01 0.01))", /no holes/],
+    ["a point", "POINT(1 2)", /POLYGON/],
+    ["text that is not WKT", "DROP TABLE x", /POLYGON/],
+  ])("refuses %s", (_what, wkt, message) => {
+    const r = validateDrawnAoi(wkt);
+    expect(r.ok).toBe(false);
+    expect(r.ok ? "" : r.error).toMatch(message);
+  });
+
+  test("refuses a WKT of more than 200 corners and one over 16 KB", () => {
+    const ring = Array.from({ length: 201 }, (_v, i) => `${(Math.cos((i / 201) * 2 * Math.PI) * 0.02).toFixed(6)} ${(Math.sin((i / 201) * 2 * Math.PI) * 0.02).toFixed(6)}`);
+    expect(validateDrawnAoi(`POLYGON((${[...ring, ring[0]].join(",")}))`)).toMatchObject({ ok: false, error: expect.stringMatching(/more than 200 corners/) });
+    const huge = `POLYGON((0 0,${"0.00001 0.00001,".repeat(2000)}0.04 0,0.04 0.04,0 0))`;
+    expect(validateDrawnAoi(huge)).toMatchObject({ ok: false, error: expect.stringMatching(/16 KB/) });
   });
 });

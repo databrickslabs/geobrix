@@ -51,7 +51,7 @@ The URL hash (`#act/step`) follows the current step, so a link opens that step.
 
 - `content/acts.yaml`: the running order. Each step has an id, a kind, a title, an explainer key and, by kind, a diagram, a panel or a view.
 - `content/explainers.yaml`: the copy. A headline (words in asterisks take the gradient), a lead, and claims. Each claim carries a public source URL and a `reviewed` date.
-- A step with `aoi_switch: true` (the raster stats and the engine comparison) shows the two-lease switch, "Lease A: basin floor" and "Lease B: escarpment" (`config/hero_aoi.json`, `config/escarpment_aoi.json`; each is the land task's `HERO_AOI_WKT` or `ESCARPMENT_AOI_WKT`). The map flies to the lease chosen. The stats are one `SELECT` of the precomputed table `aoi_raster_stats_preset` (`config/queries/aoi_stats_preset.sql`), so they answer at once; the screening report passes the lease's name to `screen_aoi(aoi_wkt, aoi_name)`.
+- A step with `aoi_switch: true` (the raster stats and the engine comparison) shows the two-lease switch, "Lease A: basin floor" and "Lease B: escarpment" (`config/hero_aoi.json`, `config/escarpment_aoi.json`; each is the land task's `HERO_AOI_WKT` or `ESCARPMENT_AOI_WKT`). The map flies to the lease chosen, the engine map shows that lease's wells, and the burst's simulated users click inside it. The stats are one `SELECT` of the precomputed table `aoi_raster_stats_preset` (`config/queries/aoi_stats_preset.sql`), so they answer at once; the screening report passes the lease's name to `screen_aoi(aoi_wkt, aoi_name)`.
 - A step's `drawer` lists repo files to show under the hood. `scripts/extract_sources.mjs` copies the marked lines into `client/src/generated/sources.json`. A missing file or marker fails `pnpm build`.
 
 Panels that are not built yet show a small "coming" note in dev builds only.
@@ -115,9 +115,9 @@ The Tiles select in the footer switches the map between the Volume archive, DBSQ
 ## Telemetry, engines, Lakebase and the agent
 
 - **Replay.** `POST /api/replay/start`, `/stop` and `GET /status` push recorded gauge readings into Delta through Zerobus. One replay runs per process. The dots on the map follow the live readings.
-- **Engines.** `POST /api/engines/screen` runs the screening report on a SQL warehouse. `POST /api/engines/burst` sends paced lookups to Lakehouse RT and reports p50, p95 and queries per second.
+- **Engines.** `POST /api/engines/screen` runs the screening report on a SQL warehouse. `POST /api/engines/burst` sends paced lookups to Lakehouse RT and reports p50, p95 and queries per second; `aoi_name` (`hero` or `escarpment`) picks the lease the lookups fall in. A report for a drawn area, with no `aoi_name`, reads the rasters live (about 15 s warm, up to a minute cold), and the card says so while it runs.
 - **Lakebase.** `POST /api/lakebase/aoi` saves an area of interest, and `POST /api/lakebase/postgis` counts wells in it with PostGIS.
-- **Agent.** The Genie panel asks the question in `explainers.yaml` through the AppKit Genie route.
+- **Agent.** The Genie panel asks the question in `explainers.yaml` through the AppKit Genie route. It starts with a basin-wide question that has rows; the question about one lease is a follow-up button, and its empty answer is the right one (both leases are flat).
 - **Live queries.** `POST /api/live/query/:key` runs the queries that are asked every few seconds. It never caches.
 
 The times shown are measured at the app server, from request to answer. The DBSQL time includes polling and any cold start.

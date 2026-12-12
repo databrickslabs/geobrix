@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tableFromJSON, tableToIPC } from "apache-arrow";
 import express from "express";
+import { containsPoint, validateAoiWkt } from "../aoi.js";
 import { parseReplayJsonl } from "../replay/source.js";
 import { makeEngines, registerEngineRoutes } from "../routes/engines.js";
 import { makeLakebase, registerLakebaseRoutes } from "../routes/lakebase.js";
@@ -92,7 +93,10 @@ app.post("/api/analytics/query/:key", (req, res) => {
     res.status(404).json({ error: `no query ${key}` });
     return;
   }
-  const rows = JSON.parse(readFileSync(path.join(FIXTURES, "queries", `${key}.json`), "utf8")) as Record<string, unknown>[];
+  let rows = JSON.parse(readFileSync(path.join(FIXTURES, "queries", `${key}.json`), "utf8")) as Record<string, unknown>[];
+  // The wells are the ones inside the AOI asked for, as the real query returns them.
+  const aoi = (req.body as { parameters?: { aoi_wkt?: { value?: string } } } | undefined)?.parameters?.aoi_wkt?.value;
+  if (key === "aoi_wells" && aoi && validateAoiWkt(aoi).ok) rows = rows.filter((r) => containsPoint(aoi, Number(r.lon), Number(r.lat)));
   res.setHeader("Content-Type", "application/vnd.apache.arrow.stream");
   res.end(Buffer.from(tableToIPC(tableFromJSON(rows), "stream")));
 });

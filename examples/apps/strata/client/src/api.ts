@@ -98,7 +98,9 @@ export function makeApi(fetchFn: Fetch = (...a) => fetch(...a)) {
     engines: {
       // A preset area sends its name too, so the report reads its raster metrics from a table; a drawn area sends the WKT alone.
       screen: (aoi_wkt: string, aoi_name?: string) => call<ScreenResult>(fetchFn, "POST", "/api/engines/screen", aoi_name === undefined ? { aoi_wkt } : { aoi_wkt, aoi_name }),
-      burst: (users: number, seconds: number) => call<BurstResult>(fetchFn, "POST", "/api/engines/burst", { users, seconds }),
+      // The clicks fall in the preset area named (the lease chosen on the switch); with no name they fall in the hero area.
+      burst: (users: number, seconds: number, aoi_name?: string) =>
+        call<BurstResult>(fetchFn, "POST", "/api/engines/burst", aoi_name === undefined ? { users, seconds } : { users, seconds, aoi_name }),
     },
     lakebase: {
       save: (name: string, note: string, wkt: string) => call<{ id: number }>(fetchFn, "POST", "/api/lakebase/aoi", { name, note, wkt }),

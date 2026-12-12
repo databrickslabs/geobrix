@@ -12,7 +12,7 @@ It writes examples/apps/strata/fixtures/ (each file under 2 MB):
   slope.pmtiles          PNG, z8-14 around the pad and the escarpment lease
   tile_ids.json          (z, x, y, tile id) pairs from the GeoBrix Hilbert kernel, for the TypeScript port
   queries/*.json         recorded results of config/queries/*.sql
-  engines/*.json         the screening report of each preset AOI, and the wells of the escarpment lease for the fake Lakebase
+  engines/*.json         the screening report of each preset AOI (queries/aoi_wells.json holds the wells of both leases)
 
 The vector tiles follow the pipeline's level-of-detail bands: a coarser copy of the big polygon at low zoom, the
 original from zoom 14. The archives are written with the PMTiles Python writer. The tile ids are checked against the
@@ -363,19 +363,11 @@ def write_tile_ids():
     (OUT / "tile_ids.json").write_text(json.dumps(rows, indent=1) + "\n")
 
 
-ACRES_PER_M2 = 1 / 4046.8564224
-# Well pads and the lease road drawn into the imagery (see naip_webp), as lon/lat boxes and a road band.
-PADS = ((-103.645, 31.98), (-103.655, 31.972), (-103.633, 31.988))
-PAD_HALF = (0.0006, 0.0005)
-ROAD_HALF_WIDTH_DEG = 0.00012
-
-
-# What the data lane measured over the two preset AOIs (aoi_raster_stats_preset): the area over a 10% grade is the real
-# figure for each. The hero is nearly flat; the escarpment lease sits at the foot of the Delaware Mountains and a
-# quarter of it is steep. The disturbed acres and the mean slope are the fixture's own (the pads and road drawn into the
-# imagery, and the synthetic slope field).
-PRESET_SLOPE_GT_10PCT_ACRES = {"hero": 0.62, "escarpment": 904.7}
-ESCARPMENT_DISTURBED_ACRES = 9.4
+# What the data lane measured over the two preset AOIs (aoi_raster_stats_preset on the dev workspace), as it measured it:
+# (acres over a 10% grade, disturbed acres, mean slope in percent). The hero is nearly flat; the escarpment lease sits at the
+# foot of the Delaware Mountains and a quarter of it is steep. The drawn pads and road of the synthetic imagery are not
+# these numbers: the imagery is a stand-in, the statistics are the real ones.
+PRESET_STATS = {"hero": (0.62, 783.72, 1.32), "escarpment": (904.7, 37.36, 7.91)}
 
 
 def aoi_stats_rows(name, slope_acres, disturbed_acres, mean_slope):
@@ -386,39 +378,9 @@ def aoi_stats_rows(name, slope_acres, disturbed_acres, mean_slope):
     ]
 
 
-def lease_grid(ring, n=400):
-    xs = np.linspace(ring[0][0], ring[1][0], n)
-    ys = np.linspace(ring[0][1], ring[2][1], n)
-    return np.meshgrid(xs, ys)
-
-
-def hero_disturbed_acres():
-    """The pads and the lease road drawn into the imagery, inside the hero AOI, in acres."""
-    ring = [(-103.665, 31.965), (-103.625, 31.965), (-103.625, 32.0), (-103.665, 32.0)]
-    aoi = Polygon(ring)
-    m_per_deg = (111320 * math.cos(math.radians(31.98)), 110574)
-    disturbed = box(0, 0, 0, 0)
-    for cx, cy in PADS:
-        disturbed = disturbed.union(box(cx - PAD_HALF[0], cy - PAD_HALF[1], cx + PAD_HALF[0], cy + PAD_HALF[1]))
-    road = LineString([(ring[0][0], 31.98 + 0.4 * (ring[0][0] + 103.645)), (ring[1][0], 31.98 + 0.4 * (ring[1][0] + 103.645))])
-    disturbed = disturbed.union(road.buffer(ROAD_HALF_WIDTH_DEG, cap_style=2)).intersection(aoi)
-    return round(disturbed.area * m_per_deg[0] * m_per_deg[1] * ACRES_PER_M2, 1)
-
-
-def mean_slope(ring):
-    lon, lat = lease_grid(ring)
-    return round(float(slope_pct(lon, lat).mean()), 1)
-
-
-HERO_RING = [(-103.665, 31.965), (-103.625, 31.965), (-103.625, 32.0), (-103.665, 32.0)]
-ESCARPMENT_RING = [(-104.62, 31.58), (-104.58, 31.58), (-104.58, 31.615), (-104.62, 31.615)]
-
-
 def aoi_stats_preset():
     """The rows of aoi_raster_stats_preset (the three metrics the app shows) for both preset AOIs."""
-    return aoi_stats_rows("hero", PRESET_SLOPE_GT_10PCT_ACRES["hero"], hero_disturbed_acres(), mean_slope(HERO_RING)) + aoi_stats_rows(
-        "escarpment", PRESET_SLOPE_GT_10PCT_ACRES["escarpment"], ESCARPMENT_DISTURBED_ACRES, mean_slope(ESCARPMENT_RING)
-    )
+    return [row for name, vals in PRESET_STATS.items() for row in aoi_stats_rows(name, *vals)]
 
 
 def aoi_stats():
@@ -468,15 +430,20 @@ def write_queries(per_zoom):
     dump("aoi_stats", aoi_stats())
     dump("aoi_stats_preset", aoi_stats_preset())
 
+    # The wells of both leases, one file: aoi_wells.sql returns the ones inside the AOI asked for, and the fake Lakebase counts
+    # in the same file. 318 wells in the hero AOI (the real count: the screening report and PostGIS agree), 2 in the escarpment
+    # lease (the real count). A pad well is drawn from a normal spread round the pad, kept inside the AOI.
     cx, cy = -103.645, 31.9825
-    pad = [{"well_id": f"HW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(cx + dx), "lat": float(cy + dy)}
-           for i, (dx, dy) in enumerate(RNG.normal(0, 0.007, size=(38, 2)))]
-    dump("aoi_wells", pad)
-
-    # The wells inside the escarpment lease, for the Lakebase fake's PostGIS count (the 41 of engines/screen_aoi_escarpment.json).
-    esc = [{"well_id": f"EW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(x), "lat": float(y)}
-           for i, (x, y) in enumerate(RNG.uniform([-104.618, 31.582], [-104.582, 31.613], size=(41, 2)))]
-    (OUT / "engines" / "wells_escarpment.json").write_text(json.dumps(esc, indent=1) + "\n")
+    hw, hh = 0.02, 0.0175
+    spread = []
+    while len(spread) < 318:
+        dx, dy = RNG.normal(0, 0.007, size=2)
+        if abs(dx) < hw and abs(dy) < hh:
+            spread.append((dx, dy))
+    wells = [{"well_id": f"HW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(cx + dx), "lat": float(cy + dy)} for i, (dx, dy) in enumerate(spread)]
+    wells += [{"well_id": f"EW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(x), "lat": float(y)}
+              for i, (x, y) in enumerate(RNG.uniform([-104.618, 31.582], [-104.582, 31.613], size=(2, 2)))]
+    dump("aoi_wells", wells)
 
 
 def main():

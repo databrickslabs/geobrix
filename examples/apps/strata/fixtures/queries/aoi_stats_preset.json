@@ -8,13 +8,13 @@
  {
   "aoi_name": "hero",
   "metric": "disturbed_acres",
-  "value": 35.1,
+  "value": 783.72,
   "unit": "acre"
  },
  {
   "aoi_name": "hero",
   "metric": "mean_slope_pct",
-  "value": 1.6,
+  "value": 1.32,
   "unit": "pct"
  },
  {
@@ -26,13 +26,13 @@
  {
   "aoi_name": "escarpment",
   "metric": "disturbed_acres",
-  "value": 9.4,
+  "value": 37.36,
   "unit": "acre"
  },
  {
   "aoi_name": "escarpment",
   "metric": "mean_slope_pct",
-  "value": 4.8,
+  "value": 7.91,
   "unit": "pct"
  }
 ]

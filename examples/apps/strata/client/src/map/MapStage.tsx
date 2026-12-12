@@ -17,6 +17,8 @@ export interface MapStageProps {
   /** The runner's request id for the step in view. A new id cancels the load of the one before it. */
   requestId: number;
   loader: LayerLoader;
+  /** The area the wells layer asks for. Default: the hero area. */
+  wellsAoi?: string;
   /** The live gauge dots; shown while the step's layers include `gauges`. */
   gauges?: GaugeFrame | null;
   visible: boolean;
@@ -32,7 +34,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, theme = "dark", requestId, loader, gauges = null, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, theme = "dark", requestId, loader, wellsAoi, gauges = null, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -77,7 +79,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
     let live = true;
     const ids = layersKey ? layersKey.split(",") : [];
     loader
-      .load(ids)
+      .load(ids, wellsAoi)
       .then((state) => {
         if (live) {
           setApplied(state);
@@ -90,7 +92,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
     return () => {
       live = false;
     };
-  }, [loader, layersKey, requestId]);
+  }, [loader, layersKey, requestId, wellsAoi]);
 
   useEffect(() => {
     if (controller && applied) controller.apply(applied, tileSource, theme);
@@ -123,6 +125,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
       data-center={view.center.join(",")}
       data-layers={layersKey}
       data-applied={applied ? applied.ids.join(",") : ""}
+      data-wells={applied?.ids.includes("wells") ? applied.wells.length : ""}
       data-tile-source={tileSource}
       data-map-ready={controller ? "1" : "0"}
     >

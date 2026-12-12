@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { LAYER_DEFS, PALETTE, ROADS_MINZOOM, resolveLayers, sourceSpec, styleLayers, tilesetsOf } from "../map/layers";
-import { makeLayerLoader, toWells } from "../map/loader";
+import { HERO_AOI_WKT, makeLayerLoader, toWells } from "../map/loader";
 import { makeEngineProtocol, tileUrls, timedVolumeProtocol } from "../map/pmtilesSource";
 import { parseSourceHeader, TileTelemetry } from "../map/telemetry";
 import type { TilesetInfo } from "../shared";
@@ -167,6 +167,28 @@ describe("the layer loader", () => {
     await loader.load(["wells", "imagery"]);
     await loader.load(["wells", "surface"]);
     expect(asked).toBe(1);
+  });
+
+  test("the wells are asked for the area given, and kept per area", async () => {
+    const asked: unknown[] = [];
+    const perAoi: QueryClient = { run: async (_k, p) => (asked.push(p?.aoi_wkt), { source: "live", rows: [{ well_id: String(p?.aoi_wkt), operator: "o", lon: -103.6, lat: 31.9 }] }) };
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries: perAoi });
+    const hero = await loader.load(["wells"]);
+    const LEASE = "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))";
+    const lease = await loader.load(["wells"], LEASE);
+    expect(asked).toEqual([HERO_AOI_WKT, LEASE]);
+    expect(lease).not.toBe(hero);
+    expect(hero.wells[0].well_id).toBe(HERO_AOI_WKT);
+    expect(lease.wells[0].well_id).toBe(LEASE);
+    // Back to the hero area: held, not asked again.
+    expect(await loader.load(["wells"], HERO_AOI_WKT)).toBe(hero);
+    expect(asked).toHaveLength(2);
+  });
+
+  test("a layer set without the wells does not depend on the area", async () => {
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries });
+    const a = await loader.load(["imagery"], "POLYGON((0 0,1 0,1 1,0 0))");
+    expect(await loader.load(["imagery"])).toBe(a);
   });
 
   test("a layer set is loaded once and reused until the TTL passes", async () => {

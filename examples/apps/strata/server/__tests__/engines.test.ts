@@ -52,6 +52,33 @@ describe("the burst", () => {
     }
   });
 
+  test("the clicks fall in the lease the request names, and in the hero area without a name", async () => {
+    const inBox = (lease: string, c: { lon: number; lat: number }) => {
+      const xs = [...lease.matchAll(/(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)/g)].map((m) => Number(m[1]));
+      const ys = [...lease.matchAll(/(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)/g)].map((m) => Number(m[2]));
+      return c.lon >= Math.min(...xs) && c.lon <= Math.max(...xs) && c.lat >= Math.min(...ys) && c.lat <= Math.max(...ys);
+    };
+    const hero = presetAoiWkt("hero");
+    const escarpment = presetAoiWkt("escarpment");
+    for (const [name, lease, other] of [["escarpment", escarpment, hero], ["hero", hero, escarpment], [undefined, hero, escarpment]] as const) {
+      const rt = fakeRt([1]);
+      await makeEngines({ rt, sleep: instant, rng: seeded(11) }).burst({ users: 30, seconds: 1, aoi_name: name });
+      expect(rt.calls, String(name)).toHaveLength(30);
+      expect(rt.calls.every((c) => inBox(lease, c)), String(name)).toBe(true);
+      expect(rt.calls.some((c) => inBox(other, c)), String(name)).toBe(false);
+    }
+  });
+
+  test("a name in the request wins over the engine's default area, and an unknown name is a 400 that runs nothing and holds no guard", async () => {
+    const rt = fakeRt([1]);
+    const e = makeEngines({ rt, aoi: AOI, sleep: instant, rng: seeded(3) });
+    await e.burst({ users: 5, seconds: 1, aoi_name: "escarpment" });
+    expect(rt.calls.every((c) => c.lon < -104)).toBe(true);
+    for (const bad of ["mesa", "constructor", 7 as never]) await expect(e.burst({ users: 2, seconds: 1, aoi_name: bad })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/hero or escarpment/) });
+    expect(rt.calls).toHaveLength(5);
+    await expect(e.burst({ users: 2, seconds: 1 })).resolves.toBeTruthy();
+  });
+
   test("users is a whole number from 1 to the cap, and seconds from 1 to its cap: anything else is a 400 and nothing runs", async () => {
     const rt = fakeRt([1]);
     const e = makeEngines({ rt, sleep: instant });

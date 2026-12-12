@@ -73,13 +73,27 @@ export function analyticsClient(fetchFn: typeof fetch = fetch, base = ANALYTICS_
   };
 }
 
-/** The recorded results of each query, for the Recorded switch and for a live query that fails. */
+/** The wells (rows with `lon` and `lat`) inside the box of an AOI's WKT: what `aoi_wells.sql` returns for that AOI. The AOIs are rectangles. */
+export function wellsInAoi(rows: Row[], wkt: unknown): Row[] {
+  if (typeof wkt !== "string") return rows;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const m of wkt.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)) {
+    xs.push(Number(m[1]));
+    ys.push(Number(m[2]));
+  }
+  if (xs.length === 0) return rows;
+  const [w, e, s, n] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  return rows.filter((r) => Number(r.lon) >= w && Number(r.lon) <= e && Number(r.lat) >= s && Number(r.lat) <= n);
+}
+
+/** The recorded results of each query, for the Recorded switch and for a live query that fails. The wells are cut to the AOI asked for. */
 export function recordedClient(recorded: Record<string, Row[]>): QueryClient {
   return {
-    async run(key) {
+    async run(key, params) {
       const rows = recorded[key];
       if (!rows) throw new Error(`no recorded result for ${key}`);
-      return { rows, source: "recorded" };
+      return { rows: key === "aoi_wells" ? wellsInAoi(rows, params?.aoi_wkt) : rows, source: "recorded" };
     },
   };
 }

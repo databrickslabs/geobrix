@@ -69,6 +69,8 @@ export function percentile(values: number[], p: number): number {
 export interface BurstRequest {
   users?: number;
   seconds?: number;
+  /** The preset area the clicks fall in (`hero`, `escarpment`): the lease the presenter chose. Without it they fall in the hero. */
+  aoi_name?: string;
 }
 
 export interface BurstResult {
@@ -86,7 +88,7 @@ export interface BurstResult {
 export interface EnginesDeps {
   dbsql?: ScreenEngine;
   rt?: RtLookup;
-  /** The AOI the clicks fall in. Default: the hero AOI. */
+  /** The AOI the clicks fall in when the request names none. Default: the hero AOI. */
   aoi?: string;
   /** So that a misclick cannot hammer a warehouse. */
   caps?: { users: number; seconds: number };
@@ -161,9 +163,16 @@ export function makeEngines(deps: EnginesDeps): Engines {
       // A request is checked before anything runs, and before the guard: a bad one must not start or block a burst.
       const users = wholeNumber(req?.users, "users", DEFAULT_BURST.users, caps.users);
       const seconds = wholeNumber(req?.seconds, "seconds", DEFAULT_BURST.seconds, caps.seconds);
+      // The clicks fall in the lease the request names: Lease B must not be probed with points of Lease A.
+      let named: string | undefined;
+      if (req?.aoi_name !== undefined && req.aoi_name !== null) {
+        const preset = presetAoiName(req.aoi_name);
+        if (!preset) throw new EngineError("aoi_name must be hero or escarpment", 400);
+        named = presetAoiWkt(preset);
+      }
       if (bursting) throw new EngineError("a burst is already running", 409);
       const rt = deps.rt;
-      const aoi = deps.aoi ?? heroAoiWkt();
+      const aoi = named ?? deps.aoi ?? heroAoiWkt();
       const radiusM = deps.radiusM ?? DEFAULT_RADIUS_M;
       bursting = true;
       try {

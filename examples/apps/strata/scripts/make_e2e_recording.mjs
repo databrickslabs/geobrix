@@ -68,12 +68,21 @@ try {
       await page.waitForTimeout(1000);
     }
     if (p.id === "eng-compare") {
-      for (const aoi of ["hero", "escarpment", "hero"]) {
+      // Ends on the escarpment: the engine map of the next step asks for that lease's wells.
+      for (const aoi of ["hero", "escarpment", "hero", "escarpment"]) {
         await page.locator(`.aoi-opt[data-aoi="${aoi}"]`).click();
         await page.locator("button.btn", { hasText: /Run the report/ }).click();
         await page.locator(".engine-dbsql .engine-big").waitFor();
         await page.waitForTimeout(800);
       }
+    }
+    if (p.id === "eng-tiles") {
+      // The wells of the lease chosen on the last step are recorded; back for the hero's.
+      await page.keyboard.press("ArrowLeft");
+      await page.locator('.aoi-opt[data-aoi="hero"]').click();
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction(() => document.querySelector(".app")?.getAttribute("data-step") === "eng-tiles");
+      await page.waitForTimeout(1500);
     }
     if (p.id === "tel-replay") {
       // The replay's own calls, and the sequence of live readings it produces.

@@ -37,7 +37,33 @@ test("the engine step has the switch too, and the report says which lease it ran
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
   await page.locator("button.btn", { hasText: /Run the report/ }).click();
   await expect(page.locator(".engine-dbsql .engine-big")).toContainText("Lease B: escarpment");
-  await expect(page.locator(".engine-dbsql .metric-list")).toContainText("41");
+  // The escarpment lease has 2 wells: the first metric of its report is the count.
+  await expect(page.locator(".engine-dbsql .metric-list li").first()).toHaveText(/wells total\s*2$/);
+});
+
+test("the simulated users and the wells layer follow the lease", async ({ page }) => {
+  const bursts: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/engines/burst")) bursts.push(r.postData() ?? "");
+  });
+  await openApp(page, { hash: "#engines/1" });
+  await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
+  await expect(page.locator(".engine-rt")).toContainText("inside Lease B: escarpment");
+  await page.locator("button.btn", { hasText: /Start the burst/ }).click();
+  await expect.poll(() => bursts.length).toBe(1);
+  expect(JSON.parse(bursts[0])).toMatchObject({ aoi_name: "escarpment" });
+
+  // The engine map: the camera is on the lease, and the wells layer holds the lease's 2 wells (the hero area has 318).
+  await page.evaluate(() => (window.location.hash = "#engines/2"));
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-tiles");
+  await expect.poll(async () => Number((await page.locator(".map-layer").getAttribute("data-center"))!.split(",")[0])).toBeCloseTo(-104.6, 2);
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-zoom", "12");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-wells", "2");
+
+  await page.evaluate(() => (window.location.hash = "#engines/1"));
+  await page.locator('.aoi-opt[data-aoi="hero"]').click();
+  await page.evaluate(() => (window.location.hash = "#engines/2"));
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-wells", "318");
 });
 
 test("the choice carries from the stats step to the engine step", async ({ page }) => {

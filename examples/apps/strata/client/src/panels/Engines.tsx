@@ -8,6 +8,7 @@ import { useNow } from "../map/useGauges";
 import type { PanelProps } from "../registry";
 import { setLiveNote } from "../shell/liveNotes";
 import { fmtInt, fmtNum } from "./format";
+import { screenRunState } from "./screenState";
 import { SaveAoi } from "./SaveAoi";
 import { BAR_MAX_MS, BAR_MIN_MS, barWidth, engineResults, formatMs } from "./results";
 
@@ -73,24 +74,28 @@ export function LatencyBars() {
   );
 }
 
-function ScreenCard({ api }: { api: Api }) {
+function ScreenCard({ api, drawnWkt }: { api: Api; drawnWkt?: string }) {
   const r = useSyncExternalStore(engineResults.subscribe, engineResults.get).dbsql;
   const aoi = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
-  const [busy, setBusy] = useState(false);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const now = useNow(250);
+  const busy = startedAt !== null;
   async function run() {
-    setBusy(true);
+    setStartedAt(Date.now());
     setError(null);
     try {
-      // A preset area goes by name, so its raster metrics are read from a table; the app has no drawn area to send as WKT alone.
-      const out = await api.engines.screen(AOIS[aoi].wkt, aoi);
-      engineResults.set("dbsql", { ...out, at: Date.now(), aoi });
+      // A preset area goes by name, so its raster metrics are read from a table. A drawn area goes as WKT alone and the
+      // report reads the rasters live.
+      const out = drawnWkt === undefined ? await api.engines.screen(AOIS[aoi].wkt, aoi) : await api.engines.screen(drawnWkt);
+      engineResults.set("dbsql", drawnWkt === undefined ? { ...out, at: Date.now(), aoi } : { ...out, at: Date.now() });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setStartedAt(null);
     }
   }
+  const state = screenRunState(drawnWkt === undefined ? aoi : null, startedAt === null ? 0 : (now - startedAt) / 1000);
   return (
     <section className="card engine-card engine-dbsql" aria-label="SQL warehouse">
       <div className="engine-info">
@@ -100,9 +105,12 @@ function ScreenCard({ api }: { api: Api }) {
       </div>
       <div className="engine-act">
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run()}>
-          {busy ? "Running the report…" : "Run the report"}
+          {busy ? state.button : "Run the report"}
         </button>
-        <p className="engine-note">Includes polling and any warehouse cold start: run it twice.</p>
+        {busy && state.live && <progress className="burst-progress" aria-label="Reading the rasters" />}
+        <p className="engine-note" role={busy ? "status" : undefined}>
+          {busy ? state.message : "Includes polling and any warehouse cold start: run it twice."}
+        </p>
       </div>
       <div className="engine-out">
         {r && (
@@ -136,6 +144,7 @@ function ScreenCard({ api }: { api: Api }) {
 function BurstCard({ api }: { api: Api }) {
   const guard = useRecordedGuard();
   const r = useSyncExternalStore(engineResults.subscribe, engineResults.get).rt;
+  const aoi = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const [users, setUsers] = useState(50);
   const [seconds, setSeconds] = useState(10);
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -146,8 +155,9 @@ function BurstCard({ api }: { api: Api }) {
     setStartedAt(Date.now());
     setError(null);
     try {
-      const out = await api.engines.burst(users, seconds);
-      engineResults.set("rt", { ...out, at: Date.now() });
+      // The simulated users click inside the lease chosen on the switch.
+      const out = await api.engines.burst(users, seconds, aoi);
+      engineResults.set("rt", { ...out, at: Date.now(), aoi });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -179,7 +189,7 @@ function BurstCard({ api }: { api: Api }) {
           {busy ? `${users} users clicking… ${elapsed.toFixed(0)} of ${seconds} s` : "Start the burst"}
         </button>
         {busy && <progress className="burst-progress" max={seconds} value={elapsed} aria-label="Burst progress" />}
-        <p className="engine-note">Each user clicks once a second.</p>
+        <p className="engine-note">Each user clicks once a second, inside {AOIS[aoi].label}.</p>
       </div>
       <div className="engine-out">
         {r && !busy && (
@@ -238,7 +248,7 @@ function LakebaseCard({ api }: { api: Api }) {
 }
 
 /** Act 4: the same AOI on three engines, in two columns: one row per engine, and the three latencies on one axis. */
-export function Engines({ api = defaultApi }: PanelProps & { api?: Api }) {
+export function Engines({ api = defaultApi, drawnWkt }: PanelProps & { api?: Api; drawnWkt?: string }) {
   useEffect(() => {
     setLiveNote("eng-compare", "how-measured", { title: "How the times are measured", code: HOW_MEASURED, lang: "text" });
   }, []);
@@ -246,7 +256,7 @@ export function Engines({ api = defaultApi }: PanelProps & { api?: Api }) {
     <div className="engines">
       <div className="engine-list">
         <AoiSwitch className="engine-aoi" />
-        <ScreenCard api={api} />
+        <ScreenCard api={api} drawnWkt={drawnWkt} />
         <BurstCard api={api} />
         <LakebaseCard api={api} />
       </div>

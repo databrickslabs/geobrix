@@ -106,10 +106,8 @@ export function fakeEngines(delays: FakeDelays, fixtures: string): { screen: Scr
 
 /** A Postgres in memory that understands the three statements of the Lakebase routes. */
 export function fakePg(delays: FakeDelays, fixtures: string): PgLike {
-  const wells = [
-    ...readJson<{ lon: number; lat: number }[]>(path.join(fixtures, "queries/aoi_wells.json")),
-    ...readJson<{ lon: number; lat: number }[]>(path.join(fixtures, "engines/wells_escarpment.json")),
-  ];
+  // The wells of both leases: aoi_wells.json holds the pad's and the escarpment lease's.
+  const wells = readJson<{ lon: number; lat: number }[]>(path.join(fixtures, "queries/aoi_wells.json"));
   const saved: { id: number; name: string; note: string; wkt: string; created_at: string }[] = [];
   let next = 1;
   return {
@@ -135,23 +133,71 @@ export function fakePg(delays: FakeDelays, fixtures: string): PgLike {
   };
 }
 
-/** The Genie plugin's route, with a canned answer to the agent question, streamed as server-sent events. */
+/** What the fake Genie answers to the two questions of the talk. The numbers are the ones the serving layer returned on the dev workspace. */
+export interface FakeGenieAnswer {
+  title: string;
+  description: string;
+  sql: string;
+  text: string;
+  columns: string[];
+  rows: string[][];
+}
+
+/**
+ * The follow-up question (this lease, `this AOI`): both leases are flat and far from a falling gauge, so there are no rows.
+ * The SQL is the call the space wrote for it, with the polygon left out.
+ */
+const AOI_ANSWER: FakeGenieAnswer = {
+  title: "Wells on slopes over 10% in watersheds with falling gauges",
+  description: "Wells in the AOI on slopes of 10% or more, in watersheds whose gauges are falling.",
+  sql: [
+    "SELECT well_id, state, operator, status, round(slope_pct, 1) AS slope_pct, huc12, watershed, gauges_falling",
+    "FROM strata.wells_on_slope('<the AOI polygon>', 10)",
+    "WHERE gauges_falling > 0",
+    "ORDER BY slope_pct DESC",
+  ].join("\n"),
+  text: "No wells matched. This lease has no wells on slopes of 10% or more, which fits an area this flat.",
+  columns: ["well_id", "state", "operator", "status", "slope_pct", "huc12", "watershed", "gauges_falling"],
+  rows: [],
+};
+
+/**
+ * The basin-wide question: the two watersheds that have wells on slopes over 10% and a falling gauge. The watersheds, states
+ * and slopes are real (from `wells_on_slope` over each watershed). The SQL and the wording are a stand-in: capture the
+ * space's own in the live rehearsal.
+ */
+const BASIN_ANSWER: FakeGenieAnswer = {
+  title: "Watersheds with steep wells and falling gauges",
+  description: "Watersheds that have wells on slopes over 10% and a gauge whose trend is falling.",
+  sql: [
+    "-- stand-in: capture the SQL the space writes in the live rehearsal",
+    "SELECT watershed, state, huc12, count(*) AS wells, min(slope_pct) AS min_slope_pct, max(slope_pct) AS max_slope_pct",
+    "FROM strata.wells_on_slope(<the basin polygon>, 10)",
+    "WHERE gauges_falling > 0",
+    "GROUP BY watershed, state, huc12",
+    "ORDER BY wells DESC",
+  ].join("\n"),
+  text: "Two watersheds match. Chalk Bluff Draw-Pecos River, in New Mexico, has 4 wells on slopes of 10.8 to 21.4%. Hackberry Lake-Pecos River, in Texas, has 2, at 10.1 and 12.5%. Each has a falling gauge.",
+  columns: ["watershed", "state", "huc12", "wells", "min_slope_pct", "max_slope_pct"],
+  rows: [
+    ["Chalk Bluff Draw-Pecos River", "NM", "130600111001", "4", "10.8", "21.4"],
+    ["Hackberry Lake-Pecos River", "TX", "130700070903", "2", "10.1", "12.5"],
+  ],
+};
+
+/** The question of the story is basin-wide; the one that names `this AOI` is the follow-up. */
+export function fakeGenieAnswer(question: string): FakeGenieAnswer {
+  return /\bthis (AOI|lease)\b/i.test(question) ? AOI_ANSWER : BASIN_ANSWER;
+}
+
+/** The Genie plugin's route, with a canned answer to each of the two questions, streamed as server-sent events. */
 export function registerFakeGenie(app: express.Application, delayMs = 700): void {
   app.post("/api/genie/default/messages", async (req, res) => {
     const question = String((req.body as { content?: string } | undefined)?.content ?? "");
+    const a = fakeGenieAnswer(question);
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     const send = (e: object) => res.write(`data: ${JSON.stringify(e)}\n\n`);
-    const sql = [
-      "SELECT w.well_id, w.operator, round(r.slope_pct, 1) AS slope_pct, ws.name AS watershed, g.trend",
-      "FROM strata.wells w",
-      "JOIN strata.aoi_watersheds ws ON st_intersects(w.geom, ws.geom)",
-      "JOIN strata.gauges_latest g ON g.huc12 = ws.huc12 AND g.trend = 'falling'",
-      "JOIN strata.well_slope r ON r.well_id = w.well_id",
-      "WHERE r.slope_pct > 10 AND st_intersects(w.geom, st_geomfromwkt(:aoi_wkt))",
-      "ORDER BY r.slope_pct DESC",
-      "LIMIT 20",
-    ].join("\n");
     send({ type: "message_start", conversationId: "c1", messageId: "m1", spaceId: "s1" });
     await wait(delayMs);
     send({ type: "status", status: "FILTERING_CONTEXT" });
@@ -166,10 +212,7 @@ export function registerFakeGenie(app: express.Application, delayMs = 700): void
         spaceId: "s1",
         status: "COMPLETED",
         content: "",
-        attachments: [
-          { attachmentId: "a1", query: { title: "Wells on steep slopes above falling gauges", description: `Wells in the AOI on slopes over 10% inside watersheds whose gauges are falling. You asked: ${question}`, query: sql, statementId: "st1" } },
-          { text: { content: "Five wells match. All of them sit in the two watersheds whose gauges are falling." } },
-        ],
+        attachments: [{ attachmentId: "a1", query: { title: a.title, description: a.description, query: a.sql, statementId: "st1" } }, { text: { content: a.text } }],
       },
     });
     send({
@@ -177,16 +220,8 @@ export function registerFakeGenie(app: express.Application, delayMs = 700): void
       attachmentId: "a1",
       statementId: "st1",
       data: {
-        manifest: { schema: { columns: ["well_id", "operator", "slope_pct", "watershed", "trend"].map((name) => ({ name, type_name: "STRING" })) } },
-        result: {
-          data_array: [
-            ["42-475-31002", "Basin Ridge Energy", "14.2", "Salt Draw", "falling"],
-            ["42-475-31188", "Basin Ridge Energy", "12.8", "Salt Draw", "falling"],
-            ["30-015-44521", "Red Mesa Operating", "11.9", "Rustler Draw", "falling"],
-            ["42-475-30977", "Cedar Flat Oil", "11.1", "Salt Draw", "falling"],
-            ["30-015-44690", "Red Mesa Operating", "10.4", "Rustler Draw", "falling"],
-          ],
-        },
+        manifest: { schema: { columns: a.columns.map((name) => ({ name, type_name: "STRING" })) } },
+        result: { data_array: a.rows },
       },
     });
     res.end();

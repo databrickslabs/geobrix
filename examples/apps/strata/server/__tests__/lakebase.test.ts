@@ -59,9 +59,12 @@ describe("saving an AOI", () => {
     expect(pg.calls[0].values[1]).toBe("");
   });
 
-  test("a table that takes polygons only says so for a multipolygon", async () => {
-    const pg = fakePg([{ match: /INSERT/, error: { code: "22023", message: "Geometry type (MultiPolygon) does not match column type (Polygon)" } }]);
-    await expect(makeLakebase({ pg }).saveAoi({ name: "a", note: "", wkt: "MULTIPOLYGON(((0 0,1 0,1 1,0 0)))" })).rejects.toMatchObject({ status: 422 });
+  test("a MULTIPOLYGON is saved the same way: the column takes any geometry", async () => {
+    const pg = fakePg([{ match: /INSERT/, rows: [{ id: 9 }] }]);
+    const multi = "MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,6 5,6 6,5 5)))";
+    expect(await makeLakebase({ pg }).saveAoi({ name: "two pads", note: "", wkt: multi })).toEqual({ id: 9 });
+    expect(pg.calls[0].text).toMatch(/ST_GeomFromText\(\$3, 4326\)/);
+    expect(pg.calls[0].values[2]).toBe(multi);
   });
 
   test("a missing table is a 503 that names it", async () => {

@@ -43,7 +43,6 @@ function explain(e: unknown): HttpError {
   const code = (e as { code?: string } | null)?.code;
   const msg = e instanceof Error ? e.message : String(e);
   if (code === "42P01") return new HttpError(`a Lakebase table is missing: ${msg}. The serving task creates saved_aoi and the synced wells table`, 503);
-  if (code === "22023" || /does not match column type/i.test(msg)) return new HttpError("the saved_aoi table holds single polygons: save a POLYGON, not a MULTIPOLYGON", 422);
   if (code === "42501") return new HttpError(`the app is not allowed to do that in Lakebase (${msg})`, 503);
   return new HttpError(`Lakebase: ${msg}`, 502);
 }

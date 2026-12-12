@@ -57,6 +57,8 @@ export interface Explainer {
   why?: Record<string, string>;
   /** The question the agent panel starts with. */
   prompt?: string;
+  /** A second question the presenter can click to put in the box, and a note on what its answer should be. */
+  followup?: { label: string; prompt: string; note: string };
   claims?: Claim[];
 }
 

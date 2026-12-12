@@ -170,6 +170,47 @@ describe("the engine panel", () => {
     expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("Lease B: escarpment");
   });
 
+  test("the simulated users click inside the chosen lease: the burst goes with its name, and the result says which", async () => {
+    const burst = vi.fn(async () => ({ p50: 31, p95: 74, qps: 49.6, errors: 0, requests: 500, users: 50, seconds: 10, capped: false, elapsedMs: 10050 }));
+    mount(<Engines overMap={false} api={fakeApi({ engines: { burst } })} />);
+    expect(container.querySelector(".engine-rt")?.textContent).toContain("inside Lease A: basin floor");
+    await click(byText("button", /Start the burst/));
+    expect(burst).toHaveBeenLastCalledWith(50, 10, "hero");
+    await click(byText("button", /Lease B: escarpment/));
+    expect(container.querySelector(".engine-rt")?.textContent).toContain("inside Lease B: escarpment");
+    await click(byText("button", /Start the burst/));
+    expect(burst).toHaveBeenLastCalledWith(50, 10, "escarpment");
+    expect(engineResults.get().rt?.aoi).toBe("escarpment");
+  });
+
+  test("a preset report shows that it reads saved numbers, and a drawn area shows that it reads the rasters live, never a frozen card", async () => {
+    let finish!: (v: { rows: { metric: string; value: number; unit: string; detail: string }[]; ms: number }) => void;
+    const screen = vi.fn(() => new Promise<{ rows: { metric: string; value: number; unit: string; detail: string }[]; ms: number }>((r) => (finish = r)));
+    mount(<Engines overMap={false} api={fakeApi({ engines: { screen } })} />);
+    await click(byText("button", /Run the report/));
+    const card = () => container.querySelector(".engine-dbsql")!;
+    expect(card().textContent).toContain("Reading the saved raster numbers");
+    expect(card().querySelector("progress")).toBeNull();
+    await act(async () => finish({ rows: [], ms: 1 }));
+    await flush();
+    act(() => root.render(<div />));
+
+    const DRAWN = "POLYGON((-103.7 31.9,-103.6 31.9,-103.6 32,-103.7 32,-103.7 31.9))";
+    mount(<Engines overMap={false} api={fakeApi({ engines: { screen } })} drawnWkt={DRAWN} />);
+    await click(byText("button", /Run the report/));
+    expect(screen).toHaveBeenLastCalledWith(DRAWN);
+    expect(byText("button", /Reading the rasters live/)).toBeTruthy();
+    expect((byText("button", /Reading the rasters live/) as HTMLButtonElement).disabled).toBe(true);
+    expect(card().textContent).toContain("Reading the rasters live for a drawn area: about 15 s");
+    expect(card().querySelector("progress")).not.toBeNull();
+    expect(card().querySelector("[role=status]")).not.toBeNull();
+    await act(async () => finish({ rows: [{ metric: "wells_total", value: 7, unit: "wells", detail: "" }], ms: 15_300 }));
+    await flush();
+    expect(card().textContent).not.toContain("Reading the rasters live");
+    expect(card().querySelector(".engine-big")?.textContent).toContain("15 s");
+    expect(byText("button", /Run the report/)).toBeTruthy();
+  });
+
   test("the AOI that is saved to Lakebase is the chosen lease", async () => {
     const save = vi.fn(async () => ({ id: 8 }));
     mount(<Engines overMap={false} api={fakeApi({ lakebase: { save } })} />);
@@ -192,7 +233,7 @@ describe("the engine panel", () => {
       seconds.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await click(byText("button", /Start the burst/));
-    expect(burst).toHaveBeenCalledWith(20, 5);
+    expect(burst).toHaveBeenCalledWith(20, 5, "hero");
     expect(container.querySelector(".engine-rt .engine-big")?.textContent).toContain("31 ms");
     expect(container.querySelector(".engine-rt .engine-big")?.textContent).toContain("49.6 queries/s");
     expect(container.querySelector(".engine-rt [role=status]")?.textContent).toContain("1 failed");
@@ -297,12 +338,34 @@ describe("the agent panel", () => {
     const ask = vi.fn(async (_q: string) => answer);
     mount(<Agent overMap ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(box.value).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("Which watersheds have wells on slopes over 10% and gauges that are falling?");
     await click(byText("button", /^Ask$/));
     expect(ask.mock.calls[0][0]).toBe(box.value);
     expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
     expect(container.querySelector("tbody tr:nth-child(2) td:nth-child(2)")?.textContent).toBe("–");
     expect(container.querySelector(".agent-text")?.textContent).toBe("Five wells.");
+  });
+
+  test("the lease question is one click away, goes in the box, and its note says the empty answer is right", async () => {
+    const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "No wells matched.", columns: ["well_id", "slope_pct"], rows: [] as (string | null)[][] }));
+    mount(<Agent overMap ask={ask} />);
+    const box = container.querySelector("textarea") as HTMLTextAreaElement;
+    expect(container.querySelector(".agent-followup")?.textContent).toContain("This lease is flat, so nothing matches.");
+    await click(byText("button", /Ask it for this lease/));
+    expect(box.value).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(ask).not.toHaveBeenCalled();
+    await click(byText("button", /^Ask$/));
+    expect(ask.mock.calls[0][0]).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+    // An empty answer is said as one: not "the answer appears here", and not a blank.
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
+    expect(container.querySelector(".panel-note")?.textContent).toBe("No rows: nothing matches.");
+    expect(container.querySelector(".agent-text")?.textContent).toBe("No wells matched.");
+  });
+
+  test("the follow-up button is off while a question is out", async () => {
+    mount(<Agent overMap ask={(() => new Promise(() => undefined)) as never} />);
+    await click(byText("button", /^Ask$/));
+    expect((byText("button", /Ask it for this lease/) as HTMLButtonElement).disabled).toBe(true);
   });
 
   test("the SQL Genie wrote goes to the drawer of the step", async () => {
@@ -373,9 +436,11 @@ describe("the wide layout", () => {
 describe("the AOI statistics panel", () => {
   const PRESET_ROWS = [
     { aoi_name: "hero", metric: "slope_gt_10pct_acres", value: 0.62, unit: "acre" },
-    { aoi_name: "hero", metric: "mean_slope_pct", value: 1.6, unit: "pct" },
+    { aoi_name: "hero", metric: "disturbed_acres", value: 783.72, unit: "acre" },
+    { aoi_name: "hero", metric: "mean_slope_pct", value: 1.32, unit: "pct" },
     { aoi_name: "escarpment", metric: "slope_gt_10pct_acres", value: 904.7, unit: "acre" },
-    { aoi_name: "escarpment", metric: "mean_slope_pct", value: 4.8, unit: "pct" },
+    { aoi_name: "escarpment", metric: "disturbed_acres", value: 37.36, unit: "acre" },
+    { aoi_name: "escarpment", metric: "mean_slope_pct", value: 7.91, unit: "pct" },
   ];
   const asked: { key: string; params?: Record<string, string | number> }[] = [];
   const statsCtx = (): StrataContext => ({
@@ -394,13 +459,13 @@ describe("the AOI statistics panel", () => {
     mount(<AoiStats />, statsCtx());
     await flush();
     expect(asked).toEqual([{ key: "aoi_stats_preset", params: { aoi_name: "hero" } }]);
-    expect(values()).toEqual(["0.6 acres", "1.6%"]);
+    expect(values()).toEqual(["0.6 acres", "783.7 acres", "1.3%"]);
     await click(byText("button", /Lease B: escarpment/));
     expect(asked.at(-1)).toEqual({ key: "aoi_stats_preset", params: { aoi_name: "escarpment" } });
-    expect(values()).toEqual(["904.7 acres", "4.8%"]);
+    expect(values()).toEqual(["904.7 acres", "37.4 acres", "7.9%"]);
     expect(container.querySelector(".aoi-stats")?.getAttribute("data-aoi")).toBe("escarpment");
     await click(byText("button", /Lease A: basin floor/));
-    expect(values()).toEqual(["0.6 acres", "1.6%"]);
+    expect(values()).toEqual(["0.6 acres", "783.7 acres", "1.3%"]);
   });
 
   test("the switch is a two-button group with the chosen lease pressed, the hero first", async () => {

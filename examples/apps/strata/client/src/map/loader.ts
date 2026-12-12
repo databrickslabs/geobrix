@@ -5,7 +5,8 @@ import { resolveLayers, tilesetsOf } from "./layers";
 
 /** Resolves a set of layer ids to what the map needs to draw them. */
 export interface LayerLoader {
-  load(ids: string[]): Promise<LayerState>;
+  /** `aoiWkt` is the area the wells layer asks for (the hero area when left out). */
+  load(ids: string[], aoiWkt?: string): Promise<LayerState>;
 }
 
 export const HERO_AOI_WKT: string = hero.wkt;
@@ -29,7 +30,7 @@ export const LOADER_TTL_MS = 10 * 60 * 1000;
 
 /**
  * The production loader: the tileset descriptions (read once from the archive headers) and, when the wells layer
- * is on, the wells inside the hero AOI, which deck.gl draws over the tiles.
+ * is on, the wells inside the AOI of the step (the hero AOI, or the lease chosen on the switch), which deck.gl draws over the tiles.
  *
  * What it resolves is kept for the TTL: a step that keeps the layers of the step before it does not load them
  * again, and the wells query runs once per AOI, not on every key press.
@@ -64,7 +65,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       (h) => (h ? wellsByAoi.set(aoi, h) : wellsByAoi.delete(aoi)),
     );
 
-  async function resolve(ids: string[], forget: () => void): Promise<LayerState> {
+  async function resolve(ids: string[], aoiWkt: string, forget: () => void): Promise<LayerState> {
     const defs = resolveLayers(ids);
     const all = await infos();
     const tilesets: Record<string, TilesetInfo> = {};
@@ -72,7 +73,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
     let points: WellPoint[] = [];
     if (defs.some((d) => d.id === "wells")) {
       // The wells are drawn over the tiles: a failed query leaves the tiles to draw, and is asked again next time.
-      points = await wells(HERO_AOI_WKT).catch(() => {
+      points = await wells(aoiWkt).catch(() => {
         forget();
         return [];
       });
@@ -81,13 +82,13 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   }
 
   return {
-    load(ids) {
-      const key = resolveLayers(ids)
-        .map((d) => d.id)
-        .join(",");
+    load(ids, aoiWkt = HERO_AOI_WKT) {
+      const defs = resolveLayers(ids);
+      // The wells depend on the area, so a layer set with them is kept per area.
+      const key = defs.map((d) => d.id).join(",") + (defs.some((d) => d.id === "wells") ? `@${aoiWkt}` : "");
       return hold(
         layerSets.get(key),
-        () => resolve(ids, () => void Promise.resolve().then(() => layerSets.delete(key))),
+        () => resolve(ids, aoiWkt, () => void Promise.resolve().then(() => layerSets.delete(key))),
         (h) => (h ? layerSets.set(key, h) : layerSets.delete(key)),
       );
     },

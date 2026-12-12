@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AOIS, aoiChoice } from "./aoi";
+import { aoiChoice, stepView, wellsAoiWkt } from "./aoi";
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
@@ -56,9 +56,9 @@ export function App() {
   // map step never draws one render behind with the previous step's layers.
   const aoi = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const held = useRef<{ view: View; layers: string[] }>({ view: DEFAULT_VIEW, layers: [] });
-  // A step with the two-lease switch frames the lease chosen; the AOI's view object is the same each render, so the camera does not restart.
-  const stepView = step.aoi_switch ? AOIS[aoi].view : step.view;
-  if (stepView && stepView !== held.current.view) held.current = { ...held.current, view: stepView };
+  // A step with the two-lease switch frames the lease chosen (and the wells layer asks for that lease); the view object is the same each render, so the camera does not restart.
+  const view = stepView(step, aoi);
+  if (view && view !== held.current.view) held.current = { ...held.current, view };
   if (step.layers && step.layers !== held.current.layers) held.current = { ...held.current, layers: step.layers };
   const camera = held.current.view;
   const layers = held.current.layers;
@@ -133,6 +133,7 @@ export function App() {
           theme={theme}
           requestId={state.requestId}
           loader={loader}
+          wellsAoi={wellsAoiWkt(step, aoi)}
           gauges={gauges.frame}
           visible={mapVisible}
           dimmed={step.kind === "panel"}

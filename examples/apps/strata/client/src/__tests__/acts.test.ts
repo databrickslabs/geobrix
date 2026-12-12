@@ -41,9 +41,9 @@ describe("content/acts.yaml", () => {
     expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-line", "architecture-next"]);
   });
 
-  test("the two-lease switch is on the raster stats step and the engine step, and nowhere else", () => {
+  test("the two-lease switch is on the raster stats step, the engine step and the engine map, and nowhere else", () => {
     const withSwitch = acts.acts.flatMap((a: { steps: { id: string; aoi_switch?: boolean }[] }) => a.steps.filter((s) => s.aoi_switch).map((s) => s.id));
-    expect(withSwitch).toEqual(["ras-stats", "eng-compare"]);
+    expect(withSwitch).toEqual(["ras-stats", "eng-compare", "eng-tiles"]);
   });
 
   test("the hero acts open on an architecture step, then run live", () => {

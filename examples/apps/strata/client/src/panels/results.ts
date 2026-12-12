@@ -4,7 +4,7 @@ import type { AoiName } from "../aoi";
 
 export interface EngineResults {
   dbsql: (ScreenResult & { at: number; aoi?: AoiName }) | null;
-  rt: (BurstResult & { at: number }) | null;
+  rt: (BurstResult & { at: number; aoi?: AoiName }) | null;
   lakebase: { aoiId: number; name: string; count: number; ms: number; at: number } | null;
 }
 

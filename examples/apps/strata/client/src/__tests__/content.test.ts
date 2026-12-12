@@ -46,6 +46,7 @@ describe("explainer claims", () => {
       [key, e.lead] as const,
       ...Object.values(e.why ?? {}).map((w) => [key, w] as const),
       ...(e.prompt ? [[key, e.prompt] as const] : []),
+      ...(e.followup ? [[key, e.followup.prompt] as const, [key, e.followup.note] as const] : []),
       ...(e.claims ?? []).map((c) => [key, c.text] as const),
     ]);
     for (const [key, text] of prose) {
@@ -80,13 +81,23 @@ describe("the engine lines and the agent question", () => {
     expect(sources).toMatch(/real-time/);
   });
 
-  test("the agent starts with the question of the story", () => {
-    expect(explainers["agent-genie"].prompt).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+  test("the agent starts with the basin-wide question, which has an answer", () => {
+    expect(explainers["agent-genie"].prompt).toBe("Which watersheds have wells on slopes over 10% and gauges that are falling?");
+  });
+
+  test("the lease question is the follow-up, and its note says the empty answer is the right one", () => {
+    const f = explainers["agent-genie"].followup!;
+    expect(f.prompt).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(f.note).toMatch(/flat/);
+    expect(f.note).toMatch(/nothing matches/);
+    expect(f.note).toMatch(/right answer/);
+    expect(f.prompt).not.toBe(explainers["agent-genie"].prompt);
   });
 
   test("an empty line or prompt is a problem", () => {
     expect(validateExplainers({ k: { headline: "h", lead: "l", why: { rt: " " } } }).join()).toMatch(/why rt/);
     expect(validateExplainers({ k: { headline: "h", lead: "l", prompt: "" } }).join()).toMatch(/prompt/);
+    expect(validateExplainers({ k: { headline: "h", lead: "l", followup: { label: "a", prompt: "b", note: " " } } }).join()).toMatch(/follow-up note/);
   });
 });
 

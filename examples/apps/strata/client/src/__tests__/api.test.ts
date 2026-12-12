@@ -22,6 +22,7 @@ describe("the server calls", () => {
     await api.replay.status();
     await api.engines.screen("POLYGON((0 0,1 0,1 1,0 0))");
     await api.engines.burst(50, 10);
+    await api.engines.burst(50, 10, "escarpment");
     await api.lakebase.save("a", "b", "POLYGON((0 0,1 0,1 1,0 0))");
     await api.lakebase.list();
     await api.lakebase.postgis(7);
@@ -31,14 +32,16 @@ describe("the server calls", () => {
       "GET /api/replay/status",
       "POST /api/engines/screen",
       "POST /api/engines/burst",
+      "POST /api/engines/burst",
       "POST /api/lakebase/aoi",
       "GET /api/lakebase/aoi",
       "POST /api/lakebase/postgis",
     ]);
     expect(JSON.parse(String(f.calls[0].init.body))).toEqual({ speed: 2 });
     expect(JSON.parse(String(f.calls[4].init.body))).toEqual({ users: 50, seconds: 10 });
-    expect(JSON.parse(String(f.calls[5].init.body))).toEqual({ name: "a", note: "b", wkt: "POLYGON((0 0,1 0,1 1,0 0))" });
-    expect(JSON.parse(String(f.calls[7].init.body))).toEqual({ aoi_id: 7 });
+    expect(JSON.parse(String(f.calls[5].init.body))).toEqual({ users: 50, seconds: 10, aoi_name: "escarpment" });
+    expect(JSON.parse(String(f.calls[6].init.body))).toEqual({ name: "a", note: "b", wkt: "POLYGON((0 0,1 0,1 1,0 0))" });
+    expect(JSON.parse(String(f.calls[8].init.body))).toEqual({ aoi_id: 7 });
   });
 
   test("a request recorded mode did not send is said politely, for each call that changes something", async () => {

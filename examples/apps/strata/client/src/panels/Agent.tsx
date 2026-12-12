@@ -28,6 +28,7 @@ export function resetAgent(): void {
 
 /** The agent: one question across every asset class, through the AppKit Genie plugin. Its SQL is in the drawer. */
 export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }) {
+  const followup = explainers["agent-genie"]?.followup;
   const [question, setQuestion] = useState(held.question ?? explainers["agent-genie"]?.prompt ?? "");
   const [phase, setPhase] = useState<"idle" | "asking" | "done" | "error">(held.answer ? "done" : held.error ? "error" : "idle");
   const [status, setStatus] = useState<string | null>(null);
@@ -75,6 +76,14 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
           </button>
           {answer?.sql && <span className="chip" title="Press U for under the hood">SQL in the drawer (U)</span>}
         </div>
+        {followup && (
+          <div className="agent-followup">
+            <button type="button" className="btn" disabled={phase === "asking"} onClick={() => setQuestion(followup.prompt)}>
+              {followup.label}
+            </button>
+            <p className="engine-note">{followup.note}</p>
+          </div>
+        )}
         {phase === "asking" && (
           <p className="engine-note" role="status">
             {status ? statusText(status) : "Sending the question"}…
@@ -113,10 +122,10 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
                 </tbody>
               </table>
             </div>
-            <p className="panel-note">{answer.rows.length} rows</p>
+            <p className="panel-note">{answer.rows.length === 0 ? "No rows: nothing matches." : `${answer.rows.length} rows`}</p>
           </>
         ) : (
-          <p className="agent-empty">{phase === "asking" ? "Waiting for the answer…" : "The answer table appears here."}</p>
+          <p className="agent-empty">{phase === "asking" ? "Waiting for the answer…" : phase === "done" ? "No rows: nothing matches." : "The answer table appears here."}</p>
         )}
       </div>
     </div>

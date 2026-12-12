@@ -6,12 +6,12 @@
  },
  {
   "metric": "disturbed_acres",
-  "value": 35.1,
+  "value": 783.72,
   "unit": "acre"
  },
  {
   "metric": "mean_slope_pct",
-  "value": 1.6,
+  "value": 1.32,
   "unit": "pct"
  }
 ]

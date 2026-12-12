@@ -89,7 +89,7 @@ Twelve more functions run at a JVM form (L1) by default, on dedicated compute wi
 - `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_geomkring` and `gbx_custom_geomkloop`;
 - `gbx_st_transformcrs`.
 
-GeoBrix hands a `GEOMETRY` or `GEOGRAPHY` to the JVM as EWKB, which keeps its SRID. It hands WKB, EWKB, WKT and EWKT over as they are. A chip takes the same rule in its `chip` field, so a chip with a `GEOMETRY` field and a chip with a `BINARY` field both work.
+GeoBrix hands a `GEOMETRY` or `GEOGRAPHY` to the JVM as EWKB, which keeps its SRID. It hands WKB, EWKB, WKT and EWKT over as they are. A chip takes the same rule in its `chip` field, so a `GEOMETRY` chip and a `BINARY` chip both work.
 
 These forms are not SQL functions, so Spark accepts them inside a generator. `SELECT explode(gbx_bng_polyfill(g, 3))` and `LATERAL VIEW explode(gbx_bng_tessellate(g, 3, true))` work as they do in the default mode.
 

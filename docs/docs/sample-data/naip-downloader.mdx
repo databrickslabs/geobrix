@@ -101,15 +101,19 @@ meta = downloader.download(
 | `year` | `int \| "latest" \| "all" \| list[int]` | The vintages to copy. |
 | `workers` | `int` | Files fetched at once. Default `4`. |
 | `batch_size` | `int` | Files per batch. A batch is a progress line and a manifest write. Default `50`. |
-| `manifest` | `bool \| str` | `True` (default) writes `_gbx_manifest.json` in `out_dir`. A path moves it. `False` turns it off. |
+| `items` | `list \| DataFrame \| None` | `(item_id, year, href)` tuples from `items_for_aoi`, or the rows of `discover`. Nothing is searched. |
+| `part` | `(k, n) \| None` | Take part `k` of `n`, counting from 0. Run the `n` parts as separate tasks. Each keeps its own manifest file. |
+| `manifest` | `bool \| str` | `True` (default) writes one file in the `_gbx_manifest/` folder of `out_dir`. A path moves it. `False` turns it off. |
 | `force` | `bool` | `True` fetches every file again. |
 
 Files land in `out_dir/<year>/<file name>`. `discover` and `items_for_aoi(aoi, year)` list the items first, without a download.
 
 - A signed URL lasts 45 minutes. Each file is signed when its fetch starts, and again on every retry.
 - Each file goes to local disk first. It is checked as a raster and against the size the server states, then written whole to the Volume. See [Robust Volume writes](./overview.mdx#robust-volume-writes).
-- A re-run fetches only the files that are missing or fail the check. The manifest lists path, size, sha256 and status for each file.
-- A write that does not land whole raises `VolumeWriteError`. A file that could not be fetched raises `FetchFailed`. Both come after the other files are done.
+- A re-run fetches only the files that are missing or fail the check. The manifest folder lists path, size, sha256 and status for each file.
+- A write that does not land whole, or a file that could not be fetched, does not stop the other files. Every batch runs, then one error names them all: `VolumeWriteError` when a write failed, else `FetchFailed`.
+- A full local disk stops the run with a `Fix:` line. Lower `workers`, or free disk. Each worker holds one whole file on local disk.
+- Only `naipeuwest.blob.core.windows.net`, the storage account of the collection, may serve a file.
 
 ---
 

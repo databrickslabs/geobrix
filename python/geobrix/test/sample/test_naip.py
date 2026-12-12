@@ -696,8 +696,9 @@ def _whole_downloader(spark, signer=None):
 
 
 def test_whole_mode_copies_the_published_files_into_year_folders(spark, tmp_path):
-    import json
     import os
+
+    from databricks.labs.gbx.sample import _volume_io as V
 
     src = _write_cog(str(tmp_path / "src.tif"))
     out = str(tmp_path / "naip")
@@ -724,7 +725,7 @@ def test_whole_mode_copies_the_published_files_into_year_folders(spark, tmp_path
     ]
     for r in rows:  # as published: byte for byte
         assert open(r["out_file_path"], "rb").read() == open(src, "rb").read()
-    doc = json.load(open(os.path.join(out, "_gbx_manifest.json")))["entries"]
+    doc = V.load_entries(out)
     assert len(doc) == 4 and {e["status"] for e in doc.values()} == {"ok"}
     assert all(kw == {"expected_size": os.path.getsize(src)} for _, kw in blob.calls)
 
@@ -837,3 +838,107 @@ def test_the_bbox_mode_is_unchanged_by_default(spark, tmp_path):
         (-104, 32, -103, 33), str(tmp_path / "o"), spark=spark
     )
     assert len(mock.download_calls) == 1 and "bbox" in mock.download_calls[0]
+
+
+# --- fix round 1 ---------------------------------------------------------
+
+
+def test_whole_mode_goes_on_after_a_failed_write_and_raises_one_error(
+    spark, tmp_path, monkeypatch
+):
+    import os
+
+    from databricks.labs.gbx.sample import _volume_io as V
+
+    monkeypatch.setattr(V.time, "sleep", lambda s: None)
+    src = _write_cog(str(tmp_path / "src.tif"))
+    out = str(tmp_path / "naip")
+    nd, _ = _whole_downloader(spark)
+    real = V.copy_whole
+
+    def bad(s, d):
+        if d.endswith("m_301031_ne_13_2012.tif"):  # a file of the first batch
+            raise OSError(5, "Input/output error")
+        real(s, d)
+
+    monkeypatch.setattr(V, "copy_whole", bad)
+    with pytest.raises(V.VolumeWriteError, match="1 of 4 file"):
+        nd.download(
+            None,
+            out,
+            aoi=(-104, 32, -103, 33),
+            year="all",
+            whole=True,
+            workers=1,
+            batch_size=2,
+            spark=spark,
+            _fetch=_FakeBlob(src),
+        )
+    ok_files = sorted(os.listdir(os.path.join(out, "2024"))) + sorted(
+        os.listdir(os.path.join(out, "2012"))
+    )
+    assert ok_files == [
+        "m_301031_ne_13_2024.tif",
+        "m_301032_ne_13_2024.tif",
+        "m_301032_ne_13_2012.tif",
+    ]
+
+
+def test_whole_mode_takes_items_and_a_part_and_searches_nothing(spark, tmp_path):
+    import os
+
+    from databricks.labs.gbx.sample import _volume_io as V
+
+    src = _write_cog(str(tmp_path / "src.tif"))
+    out = str(tmp_path / "naip")
+    nd, mock = _whole_downloader(spark)
+    items = nd.items_for_aoi((-104, 32, -103, 33), "all", spark)
+    assert len(items) == 4
+
+    def no_search(*a, **k):
+        raise AssertionError("searched")
+
+    mock.search = no_search
+    seen = []
+    for k in range(2):
+        blob = _FakeBlob(src)
+        rows = nd.download(
+            None,
+            out,
+            whole=True,
+            items=items,
+            part=(k, 2),
+            workers=2,
+            spark=spark,
+            _fetch=blob,
+        ).collect()
+        seen += [r["item_id"] for r in rows]
+        assert len(rows) == 2
+    assert sorted(seen) == sorted(i for i, _, _ in items)
+    assert sorted(os.listdir(os.path.join(out, V.MANIFEST_DIR))) == [
+        "part-0-of-2.json",
+        "part-1-of-2.json",
+    ]
+    assert len(V.load_entries(out)) == 4
+    # a DataFrame of discover()'s shape is taken too
+    df = spark.createDataFrame(
+        [(i, y, [0.0], h) for i, y, h in items[:1]],
+        "item_id string, year int, item_bbox array<double>, href string",
+    )
+    rows = nd.download(
+        None,
+        str(tmp_path / "o2"),
+        whole=True,
+        items=df,
+        spark=spark,
+        _fetch=_FakeBlob(src),
+    ).collect()
+    assert len(rows) == 1
+    with pytest.raises(ValueError, match="aoi or items"):
+        nd.download_whole(None, str(tmp_path / "o3"), spark=spark)
+
+
+def test_the_naip_allow_list_names_the_one_storage_account():
+    from databricks.labs.gbx.sample.naip import NAIP_ALLOWED_HOSTS
+
+    assert NAIP_ALLOWED_HOSTS == ("naipeuwest.blob.core.windows.net",)

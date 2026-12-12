@@ -16,7 +16,7 @@ StacClient.download()'s spark.range fan-out.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Optional, Sequence, Tuple, Union
 
 if TYPE_CHECKING:
     from pyspark.sql import DataFrame
@@ -34,6 +34,12 @@ DEM_LIDAR_DTM_COLLECTION = "3dep-lidar-dtm"
 _DEM_ASSET = "data"
 # 3dep-seamless is a mosaic; a wide datetime bracket avoids guessing vintages.
 _DEM_DATETIME = "2000-01-01/2030-01-01"
+
+
+_DISCOVER_1M_DDL = (
+    "item_id string, project string, utm_zone int, x int, y int, publication_date string, "
+    "size_bytes long, item_bbox array<double>, href string"
+)
 
 
 def _bbox_to_geojson_polygon(bbox: Sequence[float]) -> str:
@@ -219,23 +225,29 @@ class DemDownloader:
 
     def discover_1m(
         self,
-        bbox: Sequence[float],
+        aoi: Sequence[float] = None,
         allow_incomplete: bool = False,
         spark=None,
+        s3_fallback_states: Optional[Sequence[str]] = None,
         _tnm=None,
     ) -> "DataFrame":
-        """List the 3DEP 1 m tiles over ``bbox`` from the USGS National Map (TNM) Access API.
+        """List the 3DEP 1 m tiles over an AOI from the USGS National Map (TNM) Access API.
 
-        The AOI is cut into cells (0.4 degrees), a cell that times out is retried and then cut in four, and the newest
-        project is kept for each grid square. Returns one row per tile: ``item_id``, ``project``, ``utm_zone``, ``x``,
-        ``y``, ``publication_date``, ``size_bytes`` (what the API states, which can be well over the file's size), ``item_bbox`` (array<double>) and ``href``. A cell the API never
-        answers raises ``TnmIncomplete`` unless ``allow_incomplete`` is true, which keeps the tiles found, a lower
-        bound. ``_tnm`` is a test seam.
+        ``aoi`` is a bbox ``(minx, miny, maxx, maxy)`` in EPSG:4326, or a GeoJSON polygon (a string or a dict): the API
+        is asked over its bbox and a tile whose box misses the polygon is dropped. The AOI is cut into cells (0.4
+        degrees) that run four at a time, each with a deadline; a cell that times out is retried and then cut in four,
+        and a cell still missing is asked again at the end. The newest project is kept for each grid square, and a
+        tile of the older ``USGS_one_meter`` naming joins the square of the current one. Returns one row per tile:
+        ``item_id``, ``project``, ``utm_zone``, ``x``, ``y``, ``publication_date``, ``size_bytes`` (what the API
+        states, which can be well over the file's size), ``item_bbox`` (array<double>) and ``href``. A cell the API
+        never answers raises ``TnmIncomplete`` unless ``allow_incomplete`` is true, which keeps the tiles found, a lower
+        bound; ``s3_fallback_states=("TX", "NM")`` reads those cells from the bucket's public listing instead.
+        ``_tnm`` is a test seam.
         """
         from pyspark.sql import SparkSession
 
         spark = spark or SparkSession.getActiveSession()
-        tiles = self._tnm_tiles(bbox, allow_incomplete, _tnm)
+        tiles = self._tnm_tiles(aoi, allow_incomplete, _tnm, s3_fallback_states)
         rows = [
             (
                 t.item_id,
@@ -250,52 +262,105 @@ class DemDownloader:
             )
             for t in tiles
         ]
-        return spark.createDataFrame(
-            rows,
-            "item_id string, project string, utm_zone int, x int, y int, publication_date string, "
-            "size_bytes long, item_bbox array<double>, href string",
-        )
+        return spark.createDataFrame(rows, _DISCOVER_1M_DDL)
 
     @staticmethod
-    def _tnm_tiles(bbox, allow_incomplete, tnm=None):
-        from databricks.labs.gbx.sample.tnm import TnmClient
+    def _tnm_tiles(aoi, allow_incomplete, tnm=None, s3_fallback_states=None):
+        from databricks.labs.gbx.sample import _http_assets as H
+        from databricks.labs.gbx.sample.tnm import TnmClient, tile_bounds_lonlat
 
-        res = (tnm or TnmClient()).tiles(bbox, allow_incomplete=allow_incomplete)
+        box, shape = H.aoi_box_and_shape(aoi)
+        client = tnm or TnmClient(s3_fallback_states=s3_fallback_states)
+        res = client.tiles(box, allow_incomplete=allow_incomplete)
         if res.failed_cells:
             print(
                 f"... 3DEP 1 m: {len(res.failed_cells)} cell(s) got no answer; the {len(res.tiles)} tile(s) are a lower bound"
             )
-        return res.tiles
+        tiles = res.tiles
+        if shape is not None:
+            from shapely.geometry import box as _box
+
+            def meets(t):
+                b = t.bounds or tile_bounds_lonlat(t)
+                return b is None or shape.intersects(_box(*b))
+
+            tiles = [t for t in tiles if meets(t)]
+        return tiles
+
+    @staticmethod
+    def _tiles_from_items(items):
+        """Tiles from ``items``: tiles, or the rows (or a DataFrame) ``discover_1m`` returns."""
+        from databricks.labs.gbx.sample.tnm import Tile
+
+        if hasattr(items, "collect"):
+            items = items.collect()
+        out = []
+        for it in items:
+            if isinstance(it, Tile):
+                out.append(it)
+                continue
+            g = it.__getitem__ if not hasattr(it, "get") else it.get
+            out.append(
+                Tile(
+                    name=g("item_id") + ".tif",
+                    href=g("href"),
+                    size=g("size_bytes"),
+                    project=g("project") or "",
+                    utm_zone=g("utm_zone"),
+                    x=g("x"),
+                    y=g("y"),
+                    published=g("publication_date") or "",
+                    bounds=tuple(g("item_bbox")) if g("item_bbox") else None,
+                )
+            )
+        return out
 
     def download_1m(
         self,
-        bbox: Sequence[float],
-        out_dir: str,
+        aoi: Sequence[float] = None,
+        out_dir: str = None,
         workers: int = 4,
         allow_incomplete: bool = False,
         manifest=True,
         force: bool = False,
         spark=None,
+        items=None,
+        part: Optional[Tuple[int, int]] = None,
+        remove_superseded: bool = False,
+        s3_fallback_states: Optional[Sequence[str]] = None,
         _tnm=None,
         _fetch=None,
     ) -> "DataFrame":
-        """Copy the 3DEP 1 m tiles over ``bbox`` whole from the National Map to ``out_dir``.
+        """Copy the 3DEP 1 m tiles over an AOI whole from the National Map to ``out_dir``.
 
-        Tiles are listed as in ``discover_1m`` and fetched as published (no window, no re-encode) from the public
-        ``prd-tnm`` bucket, ``workers`` at once. Each file goes to local disk, is checked as a raster and against the
-        size the file server states, then is written whole to the Volume (see the robust write path in ``fetch_files``). A
-        manifest ``_gbx_manifest.json`` in ``out_dir`` records path, size, sha256 and status, so a re-run fetches only
-        what is missing or fails its check. A write that does not land whole raises ``VolumeWriteError``; a tile that
-        could not be fetched raises ``FetchFailed``, after the rest are done.
+        ``aoi`` is a bbox or a GeoJSON polygon, as in ``discover_1m``. Or pass ``items``, the rows (or the DataFrame)
+        ``discover_1m`` returned, and nothing is listed again. ``part=(k, n)`` takes the k-th of n parts (from 0) of the
+        tiles, so n tasks can copy one AOI at once; each part keeps its own manifest file.
+
+        Tiles are fetched as published (no window, no re-encode) from the public ``prd-tnm`` bucket, ``workers`` at
+        once. Each file goes to local disk, is checked as a raster and against the size the file server states, then
+        is written whole to the Volume (see the robust write path in ``fetch_files``). The manifest folder
+        ``_gbx_manifest`` in ``out_dir`` records path, size, sha256 and status, so a re-run fetches only what is
+        missing or fails its check. A tile that a newer project now covers is marked ``superseded`` in the manifest;
+        ``remove_superseded=True`` deletes its file. A write that does not land whole raises ``VolumeWriteError``; a
+        tile that could not be fetched raises ``FetchFailed``, after the rest are done.
 
         Returns ``item_id``, ``asset_name``, ``out_file_path``, ``out_file_sz``, ``is_out_file_valid`` and
         ``last_update``, as ``download`` does.
         """
+        from databricks.labs.gbx.ds._listing import to_local_path
         from databricks.labs.gbx.sample import _http_assets as H
-        from databricks.labs.gbx.sample.tnm import TNM_ALLOWED_HOSTS
+        from databricks.labs.gbx.sample.tnm import TNM_ALLOWED_HOSTS, square_of_name
 
-        tiles = self._tnm_tiles(bbox, allow_incomplete, _tnm)
+        tiles = (
+            self._tiles_from_items(items)
+            if items is not None
+            else self._tnm_tiles(aoi, allow_incomplete, _tnm, s3_fallback_states)
+        )
+        tiles = H.select_part(tiles, part, key=lambda t: t.name)
         assets = [(t.item_id, "data", t.href, t.name) for t in tiles]
+        out_local = to_local_path(out_dir)
+        ledger = H._ledger(manifest, out_local, H.part_name(part))
         rows = H.fetch_rows(
             assets,
             out_dir,
@@ -303,13 +368,61 @@ class DemDownloader:
             TNM_ALLOWED_HOSTS,
             force=force,
             fetch=_fetch,
-            label="3DEP 1 m",
+            label="3DEP 1 m" + (f" part {part[0] + 1} of {part[1]}" if part else ""),
             workers=workers,
-            manifest=manifest,
+            manifest=ledger if ledger is not None else False,
             probe=True,  # the size to check is the file server's own: the API's sizeInBytes is not the file's size
             strict=True,
         )
+        if ledger is not None:
+            self._mark_superseded(
+                ledger, tiles, out_local, remove_superseded, square_of_name
+            )
         return H._spark(spark).createDataFrame(rows, H.RESULT_DDL)
+
+    @staticmethod
+    def _mark_superseded(ledger, tiles, out_dir, remove, square_of_name):
+        """A tile in the manifest that the same grid square's fetched tile replaces is ``superseded``: a folder of
+        both would give a mosaic two tiles for one square."""
+        import os
+
+        def sq_key(name):  # a tile of the older naming has no zone: match on x and y
+            sq = square_of_name(name)
+            return sq[1:] if len(sq) == 3 else sq
+
+        fresh = {sq_key(t.name): t.name for t in tiles}
+        changed = False
+        for key, e in list(ledger.entries.items()):
+            sq = sq_key(os.path.basename(key))
+            if (
+                sq in fresh
+                and fresh[sq] != os.path.basename(key)
+                and e.get("status") in ("ok", "superseded")
+            ):
+                dest = os.path.join(out_dir, key)
+                if e["status"] == "superseded" and not (
+                    remove and os.path.exists(dest)
+                ):
+                    continue  # already marked, and nothing to remove
+                ledger.record(
+                    dest,
+                    "superseded",
+                    e.get("size", 0),
+                    e.get("sha256"),
+                    e.get("source"),
+                )
+                if remove:
+                    try:
+                        os.remove(dest)
+                    except OSError:
+                        pass
+                print(
+                    f"... 3DEP 1 m: {key} is superseded by {fresh[sq]}"
+                    + (" (removed)" if remove else "")
+                )
+                changed = True
+        if changed:
+            ledger.flush()
 
     def read(self, out_dir: str, spark=None) -> "DataFrame":
         """Load downloaded DEM GeoTIFFs from out_dir into a raster tile DataFrame.

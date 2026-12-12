@@ -15,7 +15,7 @@ Parallelism via StacClient.download()'s spark.range fan-out.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Optional, Sequence, Tuple, Union
 
 if TYPE_CHECKING:
     from pyspark.sql import DataFrame, SparkSession
@@ -31,8 +31,8 @@ _NAIP_ASSET = "image"
 # avoids having to know the exact vintages for a given AOI.
 _NAIP_DATETIME = "2010-01-01/2030-01-01"
 
-# The hosts a signed NAIP href names: the Azure blob storage account of the collection.
-NAIP_ALLOWED_HOSTS = (".blob.core.windows.net",)
+# The host a signed NAIP href names: the one Azure storage account of the collection (``naipeuwest``).
+NAIP_ALLOWED_HOSTS = ("naipeuwest.blob.core.windows.net",)
 
 
 def _bbox_to_geojson_polygon(bbox: Sequence[float]) -> str:
@@ -161,7 +161,7 @@ class NaipDownloader:
 
     def download(
         self,
-        bbox: Sequence[float],
+        bbox: Optional[Sequence[float]],
         out_dir: str,
         year: Union[int, str] = "latest",
         bbox_crs: str = "EPSG:4326",
@@ -174,14 +174,16 @@ class NaipDownloader:
         batch_size: int = 50,
         manifest=True,
         force: bool = False,
+        items=None,
+        part: Optional[Tuple[int, int]] = None,
         _fetch=None,
     ) -> "DataFrame":
         """Search, select a vintage, and download NAIP tiles to out_dir.
 
         With ``whole=True`` the source COGs are copied as published, not cut to the bbox: see ``download_whole``.
         ``bbox`` is then the AOI unless ``aoi`` (a GeoJSON polygon) is given, ``year`` also takes ``"all"`` or a list
-        of years, and ``workers``, ``batch_size``, ``manifest`` and ``force`` apply. The other arguments are for the
-        bbox mode, which is unchanged.
+        of years, and ``workers``, ``batch_size``, ``manifest``, ``force``, ``items`` and ``part`` apply. The other
+        arguments are for the bbox mode, which is unchanged.
 
         Parameters
         ----------
@@ -221,6 +223,8 @@ class NaipDownloader:
                 manifest=manifest,
                 force=force,
                 spark=spark,
+                items=items,
+                part=part,
                 _fetch=_fetch,
             )
         from pyspark.sql import SparkSession
@@ -337,30 +341,53 @@ class NaipDownloader:
             keep = {int(year)}
         return sorted((i, y, h) for i, y, h in rows if y in keep)
 
+    @staticmethod
+    def _items_from(items) -> list:
+        """``(item_id, year, href)`` tuples from ``items``: those tuples, dicts with those keys, or the rows (or the
+        DataFrame) ``discover`` returns (which has a ``year`` column)."""
+        if hasattr(items, "collect"):
+            items = items.collect()
+        out = []
+        for it in items:
+            if hasattr(it, "asDict"):  # a Spark Row is a tuple too: read it by name
+                d = it.asDict()
+                out.append((d["item_id"], int(d["year"]), d["href"]))
+            elif isinstance(it, (tuple, list)):
+                out.append((it[0], int(it[1]), it[2]))
+            else:
+                g = it.get if hasattr(it, "get") else it.__getitem__
+                out.append((g("item_id"), int(g("year")), g("href")))
+        return out
+
     def download_whole(
         self,
-        aoi: Union[Sequence[float], str, dict],
-        out_dir: str,
+        aoi: Optional[Union[Sequence[float], str, dict]] = None,
+        out_dir: str = None,
         year: Union[int, str, Sequence[int]] = "latest",
         workers: int = 4,
         batch_size: int = 50,
         manifest=True,
         force: bool = False,
         spark=None,
+        items=None,
+        part: Optional[Tuple[int, int]] = None,
         _fetch=None,
     ) -> "DataFrame":
         """Copy the whole source COGs over an AOI, as published, to ``out_dir/<year>/<file>``.
 
         This is for a FILE table and ``mint_vrt`` mosaics at scale: no window, no re-encode. Items are found over
         ``aoi`` (a bbox, or a GeoJSON polygon) in the STAC catalog; ``year`` is ``"latest"``, ``"all"``, a year or a
-        list of years. The files are fetched ``workers`` at once, in batches of ``batch_size``. A signed URL lasts 45
-        minutes, so each file is signed again when it is fetched, and again on a retry, never from the search.
+        list of years. Or pass ``items``: ``(item_id, year, href)`` tuples from ``items_for_aoi``, or ``discover``'s
+        rows, and nothing is searched. ``part=(k, n)`` takes the k-th of n parts (from 0), so n tasks can copy one AOI
+        at once; each part keeps its own manifest file. The files are fetched ``workers`` at once, in batches of
+        ``batch_size``. A signed URL lasts 45 minutes, so each file is signed again when it is fetched, and again on a
+        retry or on a 403, never from the search.
 
         Each file goes to local disk, is checked as a raster and against the size the server states, then is written
-        whole to the Volume by the robust write path of ``fetch_files``. A manifest ``_gbx_manifest.json`` in
+        whole to the Volume by the robust write path of ``fetch_files``. The manifest folder ``_gbx_manifest`` in
         ``out_dir`` records path, size, sha256 and status, so a re-run fetches only what is missing or fails its check.
-        A write that does not land whole raises ``VolumeWriteError``; a file that could not be fetched raises
-        ``FetchFailed``, after the rest are done.
+        A write that does not land whole, or a file that could not be fetched, does not stop the other files: every
+        batch runs, then one error names them all (``VolumeWriteError`` when a write failed, else ``FetchFailed``).
 
         Returns ``item_id``, ``asset_name``, ``out_file_path``, ``out_file_sz``, ``is_out_file_valid`` and
         ``last_update``, as the bbox mode does.
@@ -372,11 +399,18 @@ class NaipDownloader:
         from databricks.labs.gbx.sample import _volume_io as V
         from databricks.labs.gbx.stac._sign import resolve_signer
 
+        if items is None and aoi is None:
+            raise ValueError("download_whole needs an aoi or items. Fix: pass one.")
         client = self._get_stac_client()
         signer = resolve_signer(getattr(client, "sign", self.sign))
-        items = self.items_for_aoi(aoi, year=year, spark=spark)
+        found = (
+            self._items_from(items)
+            if items is not None
+            else self.items_for_aoi(aoi, year=year, spark=spark)
+        )
+        found = H.select_part(found, part)
         assets = []
-        for item_id, yr, href in items:
+        for item_id, yr, href in found:
             name = urlsplit(href).path.rsplit("/", 1)[-1] or f"{item_id}.tif"
 
             def signed(h=href):
@@ -385,24 +419,35 @@ class NaipDownloader:
             signed.source = href.split("?", 1)[0]  # type: ignore[attr-defined]
             assets.append((item_id, _NAIP_ASSET, signed, f"{yr}/{name}"))
         batch_size = max(1, batch_size)
-        ledger = H._ledger(manifest, to_local_path(out_dir))
+        ledger = H._ledger(manifest, to_local_path(out_dir), H.part_name(part))
         n_batches = -(-len(assets) // batch_size)
         rows: list = []
+        write_errors: list = []
         for k in range(n_batches):
             batch = assets[k * batch_size : (k + 1) * batch_size]
-            rows += H.fetch_rows(
-                batch,
-                out_dir,
-                H.raster_valid,
-                NAIP_ALLOWED_HOSTS,
-                force=force,
-                fetch=_fetch,
-                label=f"NAIP batch {k + 1} of {n_batches}",
-                workers=workers,
-                manifest=ledger if ledger is not None else False,
-                probe=True,
+            try:
+                rows += H.fetch_rows(
+                    batch,
+                    out_dir,
+                    H.raster_valid,
+                    NAIP_ALLOWED_HOSTS,
+                    force=force,
+                    fetch=_fetch,
+                    label=f"NAIP batch {k + 1} of {n_batches}",
+                    workers=workers,
+                    manifest=ledger if ledger is not None else False,
+                    probe=True,
+                )
+            except V.VolumeWriteError as exc:  # the rest of the batches still run
+                write_errors.append(str(exc))
+                rows += getattr(exc, "rows", [])
+        failed = [(r[0], "not fetched") for r in rows if not r[4]]
+        if write_errors:
+            raise V.VolumeWriteError(
+                f"{len(failed)} of {len(assets)} file(s) not copied. "
+                + " | ".join(write_errors)
             )
-        V.raise_if_failed((r[0], "not fetched") for r in rows if not r[4])
+        V.raise_if_failed(failed)
         return H._spark(spark).createDataFrame(rows, H.RESULT_DDL)
 
     def read(self, out_dir: str, spark=None) -> "DataFrame":

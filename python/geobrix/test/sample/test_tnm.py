@@ -1,6 +1,5 @@
 """Offline tests of the National Map 1 m tile listing and of DemDownloader.download_1m (the API and the files are faked)."""
 
-import json
 import os
 
 import pytest
@@ -280,7 +279,7 @@ def test_download_1m_copies_whole_files_with_a_manifest_and_a_rerun_fetches_noth
     assert len(rows) == 3 and all(r["is_out_file_valid"] for r in rows)
     for r in rows:  # a whole copy, as published
         assert open(r["out_file_path"], "rb").read() == open(src, "rb").read()
-    doc = json.load(open(os.path.join(out, V.MANIFEST_NAME)))["entries"]
+    doc = V.load_entries(out)
     assert {e["status"] for e in doc.values()} == {"ok"} and len(doc) == 3
     again = FakeFiles(src)
     d.download_1m(
@@ -318,7 +317,7 @@ def test_download_1m_retries_a_short_file_and_a_persistent_one_raises_after_the_
             _tnm=FakeTnm(_tiles(src, 2)),
             _fetch=down,
         )
-    doc = json.load(open(tmp_path / "dem2" / V.MANIFEST_NAME))["entries"]
+    doc = V.load_entries(str(tmp_path / "dem2"))
     assert {e["status"] for e in doc.values()} == {
         "failed"
     }  # the manifest says what failed
@@ -345,3 +344,256 @@ def test_the_existing_10m_path_is_untouched():
     assert DemDownloader().collection == "3dep-seamless" and callable(
         DemDownloader().download
     )
+
+
+# --- fix round 1 ---------------------------------------------------------
+
+
+def test_cells_run_at_once_with_a_bounded_pool_and_a_progress_line_each(capsys):
+    import threading
+    import time
+
+    state = {"active": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def slow(url, params, timeout):
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        time.sleep(0.05)
+        with lock:
+            state["active"] -= 1
+        return {"total": 0, "items": []}
+
+    c = tnm.TnmClient(get_json=slow, sleep=lambda s: None, workers=3)
+    c.tiles((0, 0, 2.0, 0.8))  # 10 cells
+    assert 2 <= state["peak"] <= 3
+    out = capsys.readouterr().out
+    assert "cell 1 of 10" in out and "cell 10 of 10" in out
+
+
+def test_a_cell_asked_again_at_the_end_can_come_back():
+    cell = (0.0, 0.0, 0.4, 0.4)
+    calls = []
+
+    def flaky(url, params, timeout):
+        calls.append(1)
+        if len(calls) <= 2:  # the whole first pass (2 attempts) fails
+            raise TimeoutError("504")
+        return {"total": 1, "items": [item("P", 1, 1)]}
+
+    c = tnm.TnmClient(
+        get_json=flaky, sleep=lambda s: None, attempts=2, min_cell_deg=0.4
+    )
+    res = c.tiles(cell)
+    assert len(res.tiles) == 1 and res.failed_cells == []
+
+
+def test_a_cell_deadline_stops_the_cutting_and_the_total_deadline_stops_new_cells():
+    now = [0.0]
+
+    def down(url, params, timeout):
+        now[0] += 400.0  # every try costs 400 s
+        raise TimeoutError("504")
+
+    c = tnm.TnmClient(
+        get_json=down,
+        sleep=lambda s: None,
+        attempts=1,
+        workers=1,
+        cell_deadline_s=500.0,
+        deadline_s=1500.0,
+        clock=lambda: now[0],
+    )
+    res = c.tiles((0, 0, 1.2, 0.4), allow_incomplete=True)  # 3 cells
+    assert (
+        res.failed_cells
+    )  # not an endless cut: a handful of requests, not 21 chains per cell
+    assert now[0] <= 400.0 * 12
+
+
+def test_the_bucket_listing_gives_the_tiles_of_chosen_states_with_their_real_sizes():
+    ns = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
+    pre = tnm.S3_PROJECTS_PREFIX
+
+    def get(url, params, timeout):
+        p = params["prefix"]
+        if params.get("delimiter"):
+            names = ["TX_Pecos_Dallas_2018_D19", "NM_Lea_2018_D18", "AL_11County_B23"]
+            return (
+                f"<ListBucketResult {ns}><IsTruncated>false</IsTruncated>"
+                + "".join(
+                    f"<CommonPrefixes><Prefix>{pre}{n}/</Prefix></CommonPrefixes>"
+                    for n in names
+                )
+                + "</ListBucketResult>"
+            )
+        assert "TX_Pecos" in p  # only the chosen states' projects are listed
+        tiles = [(63, 353), (63, 355), (64, 354)]
+        return (
+            f"<ListBucketResult {ns}><IsTruncated>false</IsTruncated>"
+            + "".join(
+                f"<Contents><Key>{p}USGS_1M_13_x{x}y{y}_TX_Pecos_Dallas_2018_D19.tif</Key>"
+                f"<LastModified>2026-02-14T08:02:46.000Z</LastModified><Size>{1000 + x}</Size></Contents>"
+                for x, y in tiles
+            )
+            + "</ListBucketResult>"
+        )
+
+    idx = tnm.S3Index(("TX",), get_text=get, sleep=lambda s: None)
+    got = idx.tiles([(-103.6, 31.85, -103.45, 31.95)])
+    # x63y355 lies north of the AOI; the other two meet it; y is the north edge of its 10 km square
+    assert [(t.x, t.y, t.size) for t in got] == [(63, 353, 1063), (64, 354, 1064)]
+    assert got[0].href.startswith(tnm.S3_BASE + pre)
+
+
+def test_a_cell_the_api_never_answers_is_read_from_the_bucket_when_asked():
+    class Idx:
+        def tiles(self, boxes):
+            self.boxes = boxes
+            return [tnm._tile_of(item("TX_Pecos_Dallas_2018_D19", 63, 353, size=7))]
+
+    idx = Idx()
+
+    def down(url, params, timeout):
+        raise TimeoutError("504")
+
+    c = tnm.TnmClient(
+        get_json=down,
+        sleep=lambda s: None,
+        attempts=1,
+        min_cell_deg=0.4,
+        workers=1,
+        s3_fallback_states=("TX",),
+        s3=idx,
+    )
+    res = c.tiles((0, 0, 0.4, 0.4))
+    assert (
+        [t.x for t in res.tiles] == [63]
+        and res.failed_cells == []
+        and idx.boxes == [(0.0, 0.0, 0.4, 0.4)]
+    )
+
+
+def test_a_legacy_named_tile_joins_the_square_of_a_current_one():
+    cur = tnm._tile_of(item("TX_A_2018", 63, 353, "2019-01-01"))
+    old = tnm._tile_of(
+        {
+            "downloadURL": f"{BASE}/TX_B_2012/TIFF/USGS_one_meter_x63y353_TX_B_2012.tif",
+            "sizeInBytes": 1,
+            "publicationDate": "2013-01-01",
+        }
+    )
+    assert old.x == 63 and old.utm_zone is None and old.project == "TX_B_2012"
+    assert [t.name for t in tnm.newest_per_square([old, cur])] == [cur.name]
+    newer_old = tnm._tile_of(
+        {
+            "downloadURL": f"{BASE}/TX_C/TIFF/USGS_one_meter_x63y353_TX_C.tif",
+            "sizeInBytes": 1,
+            "publicationDate": "2021-01-01",
+        }
+    )
+    assert [t.name for t in tnm.newest_per_square([newer_old, cur])] == [newer_old.name]
+
+
+def test_a_polygon_aoi_drops_tiles_outside_it(spark, tmp_path):
+    src = write_tif(str(tmp_path / "s.tif"))
+    inside = tnm._tile_of(
+        item("P", 63, 353, bbox=(-103.6, 31.85, -103.5, 31.9), size=1)
+    )
+    outside = tnm._tile_of(
+        item("P", 64, 354, bbox=(-103.2, 32.3, -103.1, 32.4), size=1)
+    )
+    seen = {}
+
+    class T:
+        def tiles(self, box, allow_incomplete=False):
+            seen["box"] = box
+            return tnm.TnmResult([inside, outside], [])
+
+    poly = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [-103.7, 31.8],
+                [-103.4, 31.8],
+                [-103.4, 32.0],
+                [-103.7, 32.0],
+                [-103.7, 31.8],
+            ]
+        ],
+    }
+    rows = DemDownloader().discover_1m(poly, spark=spark, _tnm=T()).collect()
+    assert [r["x"] for r in rows] == [63] and seen["box"] == (
+        -103.7,
+        31.8,
+        -103.4,
+        32.0,
+    )
+    again = (
+        DemDownloader()
+        .download_1m(
+            poly, str(tmp_path / "o"), spark=spark, _tnm=T(), _fetch=FakeFiles(src)
+        )
+        .collect()
+    )
+    assert len(again) == 1
+
+
+def test_items_and_part_split_one_aoi_across_tasks_with_their_own_manifests(
+    spark, tmp_path
+):
+    src = write_tif(str(tmp_path / "s.tif"))
+    out = str(tmp_path / "dem")
+    d = DemDownloader()
+    listed = d.discover_1m((0, 0, 1, 1), spark=spark, _tnm=FakeTnm(_tiles(src, 5)))
+    got = []
+    for k in range(2):
+        fake = FakeFiles(src)
+        rows = d.download_1m(
+            None,
+            out,
+            items=listed,
+            part=(k, 2),
+            spark=spark,
+            _fetch=fake,
+            _tnm=pytest.fail,  # nothing is listed again
+        ).collect()
+        got += [r["item_id"] for r in rows]
+    assert (
+        sorted(got) == sorted(r["item_id"] for r in listed.collect()) and len(got) == 5
+    )
+    assert sorted(os.listdir(os.path.join(out, V.MANIFEST_DIR))) == [
+        "part-0-of-2.json",
+        "part-1-of-2.json",
+    ]
+    assert len(V.load_entries(out)) == 5
+
+
+def test_a_tile_a_newer_project_replaces_is_marked_superseded_and_can_be_removed(
+    spark, tmp_path
+):
+    src = write_tif(str(tmp_path / "s.tif"))
+    out = str(tmp_path / "dem")
+    size = os.path.getsize(src)
+    old = tnm._tile_of(item("TX_Old_2012", 63, 353, "2013-01-01", size))
+    new = tnm._tile_of(item("TX_New_2020", 63, 353, "2021-01-01", size))
+    d = DemDownloader()
+    d.download_1m(
+        (0, 0, 1, 1), out, spark=spark, _tnm=FakeTnm([old]), _fetch=FakeFiles(src)
+    )
+    d.download_1m(
+        (0, 0, 1, 1), out, spark=spark, _tnm=FakeTnm([new]), _fetch=FakeFiles(src)
+    )
+    ent = V.load_entries(out)
+    assert ent[old.name]["status"] == "superseded" and ent[new.name]["status"] == "ok"
+    assert os.path.exists(os.path.join(out, old.name))
+    d.download_1m(
+        (0, 0, 1, 1),
+        out,
+        spark=spark,
+        _tnm=FakeTnm([new]),
+        _fetch=FakeFiles(src),
+        remove_superseded=True,
+    )
+    assert not os.path.exists(os.path.join(out, old.name))

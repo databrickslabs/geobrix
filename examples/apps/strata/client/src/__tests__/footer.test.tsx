@@ -38,7 +38,8 @@ test("with no fallback and no tiles read yet it shows neither", () => {
 
 test("the select offers the three sources", () => {
   const { el } = render({});
-  expect([...el.querySelectorAll("option")].map((o) => o.value)).toEqual(["volume", "dbsql", "rt"]);
+  const tiles = [...el.querySelectorAll("label")].find((l) => /Tiles/.test(l.textContent ?? ""))!;
+  expect([...tiles.querySelectorAll("option")].map((o) => o.value)).toEqual(["volume", "dbsql", "rt"]);
 });
 
 const built: Act = {
@@ -121,4 +122,20 @@ test("the lighter style is a rule in the stylesheet that keeps the dots reachabl
   const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../styles/shell.css"), "utf8");
   expect(css).toMatch(/\.dot-step\.is-skim \.dot, \.dot-step\.is-skim \.minor \{ opacity: \.5; \}/);
   expect(css).not.toMatch(/is-skim[^{]*\{[^}]*(pointer-events|display:\s*none|visibility)/);
+});
+
+test("the footer has a basemap select: gray, imagery, topo; a choice is passed on", () => {
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const picked: string[] = [];
+  act(() => root.render(<Footer acts={[a]} act={a} step={0} live onLive={() => undefined} tileSource="volume" onTileSource={() => undefined} basemap="imagery" onBasemap={(b) => picked.push(b)} showTimer={false} onGoto={() => undefined} />));
+  const select = [...el.querySelectorAll("label")].find((l) => /Basemap/.test(l.textContent ?? ""))!.querySelector("select") as HTMLSelectElement;
+  expect([...select.querySelectorAll("option")].map((o) => o.value)).toEqual(["gray", "imagery", "topo"]);
+  expect([...select.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["Gray", "Imagery", "Topo"]);
+  expect(select.value).toBe("imagery");
+  act(() => {
+    select.value = "topo";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(picked).toEqual(["topo"]);
 });

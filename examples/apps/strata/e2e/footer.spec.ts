@@ -154,8 +154,9 @@ for (const theme of THEMES) {
         const dots = [...foot.querySelectorAll(".dots > .dot-step")].map((d) => Math.round(d.getBoundingClientRect().top));
         return { height: Math.round(foot.getBoundingClientRect().height), tops, dots, count: foot.querySelectorAll(".dots button").length, right: Math.round(foot.querySelector(".dots")!.getBoundingClientRect().right), width: window.innerWidth };
       });
-    const baseline = (await page.goto(`/?recorded=e2e#basin/0`).then(() => ready(page)).then(rows)).height;
-    await openApp(page, { theme, hash: `#${wide.act}/0` });
+    const baseline = (await page.goto(`/?recorded=e2e&timer=1#basin/0`).then(() => ready(page)).then(rows)).height;
+    // The timer is on, the presenter's usual state, and the tile latency is shown once a map step has read tiles.
+    await openApp(page, { theme, hash: `#${wide.act}/0`, query: "timer=1" });
     // Every step of the act, every stage: the footer keeps its height, its groups stay on one line, and nothing scrolls.
     for (let i = 0; i < wide.dots; i++) {
       const r = await rows();
@@ -166,5 +167,18 @@ for (const theme of THEMES) {
       expect(await overflows(page)).toEqual([]);
       if (i < wide.dots - 1) await press(page, "ArrowRight");
     }
+    // The last stage with the tile latency showing too (what a map step adds): still one row.
+    await page.evaluate(() => {
+      const mid = document.querySelectorAll("footer.foot > .foot-group")[1];
+      if (!mid.querySelector(".tile-lat")) {
+        const lat = document.createElement("span");
+        lat.className = "tile-lat";
+        lat.textContent = "p50 1511 ms";
+        mid.appendChild(lat);
+      }
+    });
+    const r = await rows();
+    expect(Math.max(...r.tops) - Math.min(...r.tops) <= 1, `with the tile latency: ${JSON.stringify(r)}`).toBe(true);
+    expect(r.height).toBe(baseline);
   });
 }

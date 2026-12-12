@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import { parse } from "yaml";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -60,8 +60,51 @@ export function watch(page: Page): Watch {
   return w;
 }
 
+// 1 x 1 PNGs, one colour for each basemap service: a tile the tests can tell apart, with no request leaving the machine.
+const TILES: Record<string, string> = {
+  World_Light_Gray_Base: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN49uwZAAVoArMCxcTLAAAAAElFTkSuQmCC",
+  World_Dark_Gray_Base: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQ0tICAAEAAH/YikUSAAAAAElFTkSuQmCC",
+  World_Imagery: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOwirICAAGgAM+bhY7MAAAAAElFTkSuQmCC",
+  World_Topo_Map: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4eXIxAATEAkbBGB89AAAAAElFTkSuQmCC",
+};
+
+/** The basemap provider, as the tests see it: every request to it, and whether it answers. */
+export interface Provider {
+  /** The URL of each tile the page asked for. */
+  urls: string[];
+  /** From now on the requests fail, as on a network that blocks the provider. */
+  block(): void;
+  /** From now on the requests are answered with a local tile. */
+  serve(): void;
+}
+const providers = new WeakMap<Page, Provider>();
+
+/**
+ * Keeps the real basemap provider off the network: every request to it is answered with a local tile (or fails, after
+ * `block()`), whatever the test. `openApp` calls it first, so no test reaches the internet for a map.
+ */
+export async function routeProvider(page: Page, o: { blocked?: boolean } = {}): Promise<Provider> {
+  const known = providers.get(page);
+  if (known) return known;
+  let blocked = !!o.blocked;
+  const urls: string[] = [];
+  const handle = async (route: Route) => {
+    const url = route.request().url();
+    urls.push(url);
+    if (blocked) return route.abort("failed");
+    const service = /\/services\/(?:Canvas\/)?(\w+)\/MapServer\//.exec(url)?.[1] ?? "";
+    return route.fulfill({ status: 200, contentType: "image/png", headers: { "access-control-allow-origin": "*" }, body: Buffer.from(TILES[service] ?? TILES.World_Light_Gray_Base, "base64") });
+  };
+  // On the context: the map may ask from a worker, which a page route does not see.
+  await page.context().route(/^https:\/\/[\w.-]*arcgisonline\.com\//, handle);
+  const p: Provider = { urls, block: () => (blocked = true), serve: () => (blocked = false) };
+  providers.set(page, p);
+  return p;
+}
+
 /** Opens the app in recorded mode on the committed recording, in a theme, at a step. */
-export async function openApp(page: Page, o: { theme?: Theme; hash?: string; query?: string } = {}): Promise<void> {
+export async function openApp(page: Page, o: { theme?: Theme; hash?: string; query?: string; blockProvider?: boolean } = {}): Promise<void> {
+  await routeProvider(page, { blocked: o.blockProvider });
   await page.addInitScript((theme) => {
     try {
       // Only the first visit of a page: a reload keeps the theme the presenter chose.

@@ -3,6 +3,7 @@ import { aoiChoice, currentDrawn, drawnAoi, stepView, wellsAoiWkt } from "./aoi"
 import { attachDrawKeys, drawSession, pageOverlayOpen } from "./draw/session";
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
+import type { BasemapChoice } from "./map/basemap";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
 import { gaugePolling, useGauges } from "./map/useGauges";
 import { MapStage } from "./map/MapStage";
@@ -51,6 +52,7 @@ export function App() {
   const rec = useSyncExternalStore(recording.subscribe, recording.get);
   const live = rec.mode === "live";
   const [presenterOpen, setPresenterOpen] = useState(() => new URLSearchParams(window.location.search).get("presenter") === "1");
+  const [basemap, setBasemap] = useState<BasemapChoice>("gray");
   const [skim, setSkim] = useState(false);
   const [tileSource, setTileSource] = useState<TileSource>("volume");
 
@@ -147,6 +149,7 @@ export function App() {
           layers={layers}
           tileSource={tileSource}
           theme={theme}
+          basemap={basemap}
           requestId={state.requestId}
           loader={loader}
           wellsAoi={wellsAoiWkt(step, aoi, drawn)}
@@ -173,6 +176,8 @@ export function App() {
         onLive={() => void recording.toggle()}
         tileSource={tileSource}
         onTileSource={setTileSource}
+        basemap={basemap}
+        onBasemap={setBasemap}
         tileP50={telemetry.p50(tileSource)}
         tileFallback={telemetry.fallback(tileSource)}
         showTimer={showTimer}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BASEMAP_CHOICES, type BasemapChoice } from "../map/basemap";
 import { dotLabel, dotModel, minorLabel } from "./dots";
 import { formatClock } from "./format";
 import type { Act } from "./types";
@@ -23,6 +24,9 @@ interface Props {
   onLive: () => void;
   tileSource: TileSource;
   onTileSource: (s: TileSource) => void;
+  /** The basemap under the map: gray follows the theme; imagery and topo stay through a theme change. */
+  basemap?: BasemapChoice;
+  onBasemap?: (b: BasemapChoice) => void;
   /** The median latency of the tiles the map read from the selected source, in ms. */
   tileP50?: number | null;
   /** Why the latest tile of the selected source came from the Volume instead, when it did. */
@@ -32,7 +36,7 @@ interface Props {
   onGoto: (stepIdx: number, reveal?: number) => void;
 }
 
-export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
+export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const t = window.setInterval(() => setSeconds((s) => s + 1), 1000);
@@ -44,7 +48,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
     <footer className="foot">
       <div className="foot-group" role="group" aria-label="Steps in this act">
         <span className="foot-label">
-          {act.title} · {step + 1} of {act.steps.length}
+          Step {step + 1} of {act.steps.length}
         </span>
         <span className="dots">
           {act.steps.map((s, i) => (
@@ -98,6 +102,23 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
             ))}
           </select>
         </label>
+        <label className="foot-label">
+          Basemap{" "}
+          <select
+            value={basemap}
+            title="Gray follows the theme; imagery and topo stay through a theme change"
+            onChange={(e) => {
+              onBasemap(e.target.value as BasemapChoice);
+              e.currentTarget.blur();
+            }}
+          >
+            {BASEMAP_CHOICES.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.label}
+              </option>
+            ))}
+          </select>
+        </label>
         {tileP50 !== null && (
           <span className="tile-lat" title="Median time of the tiles the map read from this source">
             p50 {tileP50 < 10 ? tileP50.toFixed(1) : Math.round(tileP50)} ms
@@ -110,8 +131,11 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
         )}
       </div>
       <div className="foot-group foot-right">
-        <span className="keys" aria-hidden="true">
-          <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step · <kbd>E</kbd> explain/live · <kbd>U</kbd> under the hood
+        <span className="keys" aria-hidden="true" title="Left and right arrows: step. E: explain or live. U: under the hood.">
+          <kbd>&larr;</kbd> <kbd>&rarr;</kbd>
+          <span className="keys-text"> step ·</span> <kbd>E</kbd>
+          <span className="keys-text"> explain/live ·</span> <kbd>U</kbd>
+          <span className="keys-text"> under the hood</span>
         </span>
         {showTimer && (
           <span className="timer" title="T shows or hides the timer">

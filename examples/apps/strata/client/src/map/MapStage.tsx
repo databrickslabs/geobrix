@@ -4,6 +4,7 @@ import { drawSession } from "../draw/session";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
+import { resolveBasemap, type BasemapChoice } from "./basemap";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController, Padding } from "./controller";
 import { PALETTE, ROADS_LEGEND, ROADS_MINZOOM, SLOPE_COLOR, SLOPE_LEGEND, type MapTheme } from "./layers";
@@ -16,6 +17,8 @@ export interface MapStageProps {
   tileSource: TileSource;
   /** The colour set: the strokes are darker on the light stage. */
   theme?: MapTheme;
+  /** The presenter's basemap: gray follows the theme, imagery and topo stay through a theme change. */
+  basemap?: BasemapChoice;
   /** The runner's request id for the step in view. A new id cancels the load of the one before it. */
   requestId: number;
   loader: LayerLoader;
@@ -51,7 +54,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, theme = "dark", requestId, loader, wellsAoi, gauges = null, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -115,6 +118,12 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
     if (controller && applied) controller.apply(applied, tileSource, theme);
   }, [controller, applied, tileSource, theme]);
 
+  // The basemap under every layer: gray is the canvas of the theme, imagery and topo are the presenter's choice.
+  const basemapId = resolveBasemap(basemap, theme);
+  useEffect(() => {
+    controller?.setBasemap?.(basemapId);
+  }, [controller, basemapId]);
+
   useEffect(() => {
     controller?.setGauges(gauges);
   }, [controller, gauges]);
@@ -154,6 +163,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
       data-applied={applied ? applied.ids.join(",") : ""}
       data-wells={applied?.ids.includes("wells") ? applied.wells.length : ""}
       data-tile-source={tileSource}
+      data-basemap={basemapId}
       data-map-ready={controller ? "1" : "0"}
     >
       <div ref={host} className="map-canvas" />

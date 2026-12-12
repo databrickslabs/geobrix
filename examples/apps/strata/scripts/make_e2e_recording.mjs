@@ -53,6 +53,9 @@ try {
 
   const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  // The basemap provider stays off the network here too: the recording holds the app server's answers, and the map's
+  // tiles from a third party are not among them. The request fails; the map shows the stage and the layers still draw.
+  await page.context().route(/^https:\/\/[\w.-]*arcgisonline\.com\//, (route) => route.abort("failed"));
   await page.goto(`${base}/#basin/0`);
   await page.locator(".app").waitFor();
   await page.waitForTimeout(1500);

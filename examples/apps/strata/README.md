@@ -45,6 +45,8 @@ No GeoBrix format is read or written in the code of this example.
 | T | Show or hide the timer (hidden at first; `?timer=1` starts it shown) |
 | R | Switch between live and recorded |
 
+The footer's dots are the steps of the act. A step that builds in parts has a smaller dot for each part after the first (click one to jump to that part), and its own dot pulses until it is fully built. The presenter menu (Shift+P) has a Skim switch: while it is on, the arrows skip the steps that `content/acts.yaml` marks `skim: true`; a dot click, E and U still reach them.
+
 The URL hash (`#act/step`) follows the current step, so a link opens that step.
 
 ## Content
@@ -112,6 +114,15 @@ The Tiles select in the footer switches the map between the Volume archive, DBSQ
 - Tiles, archive headers and resolved layers are cached for 10 minutes, so a rebuilt tileset shows up without a restart.
 - The routes are `/api/tiles/:source/:tileset/:z/:x/:y` and `/api/pmtiles/<tileset>.pmtiles`, which supports range requests.
 
+### Basemap
+
+Under the data layers the map shows a keyless Esri raster basemap: World Light Gray Base on the light theme, World Dark Gray Base on the dark one. The Basemap select in the footer switches to World Imagery or World Topo; that choice stays when the theme changes, and Gray follows the theme again.
+
+- The browser fetches the tiles straight from `services.arcgisonline.com`; they do not pass through the app server, so recorded mode does not touch them. The gray canvases stop at level 16 and the map stretches that level past it.
+- The attribution control shows "Powered by Esri" and the credit the service names. Keep it on screen: the provider's terms ask for it.
+- The app sets no Content-Security-Policy of its own, and neither does AppKit. If your workspace or proxy enforces one, allow `https://services.arcgisonline.com` in `img-src` and `connect-src`, and nothing else.
+- If the provider cannot be reached (an offline room, a blocked network), the first tile that fails raises one console warning, the map shows the plain stage background, and the data layers keep working. The provider is left alone for 30 s, then the next tile tries again.
+
 ## Telemetry, engines, Lakebase and the agent
 
 - **Replay.** `POST /api/replay/start`, `/stop` and `GET /status` push recorded gauge readings into Delta through Zerobus. One replay runs per process. The dots on the map follow the live readings.
@@ -150,6 +161,7 @@ pnpm e2e                                # builds the client, then runs Playwrigh
 
 - It walks every step forward and back at 1280x720 and 1920x1080, in both themes. It checks for no scrollbars and no console errors.
 - It runs axe with no serious or critical violations, and checks reduced motion and the theme toggle.
+- The basemap provider is never reached: `openApp` answers every request to `arcgisonline.com` with a local tile (or a failure, for the blocked-provider tests), and `pnpm e2e:fixture` makes those requests fail.
 - `pnpm e2e:run` skips the build. `pnpm e2e:fixture` rebuilds the recording in `e2e/fixtures/recording/e2e/`, which must stay under 1 MB.
 
 ## Slides

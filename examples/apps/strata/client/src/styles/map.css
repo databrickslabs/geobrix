@@ -8,6 +8,15 @@
 .maplibregl-ctrl-group button { filter: none; }
 :root[data-theme="dark"] .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
 
+/* The basemap's credit, along the bottom right: the provider's terms ask for the full line. It wraps to at most two lines and
+   stops 480 px short of the left edge, so it clears the caption (bottom left, 440 px wide); the legend sits above it. */
+.map-layer .maplibregl-ctrl-bottom-right { left: 0; right: 0; bottom: 0; display: flex; justify-content: flex-end; pointer-events: none; }
+.map-layer .maplibregl-ctrl-bottom-right .maplibregl-ctrl { float: none; margin: 0; pointer-events: auto; }
+/* MapLibre's own sheet loads with the map, after this one: the extra class keeps these rules ahead of its equal ones. */
+.map-layer .maplibregl-ctrl.maplibregl-ctrl-attrib { background: color-mix(in srgb, var(--panel) 82%, transparent); color: var(--text-muted); font: 10px/16px var(--font); padding: 0 var(--space-2); border-radius: 6px 0 0 0; max-width: calc(100% - 480px); text-align: right; }
+.map-layer .maplibregl-ctrl-attrib a { color: var(--text); text-decoration: underline; }
+.map-layer .maplibregl-ctrl-attrib-inner { display: inline; }
+
 .data-table { border-collapse: collapse; width: 100%; font-size: var(--fs-2); }
 .data-table th, .data-table td { padding: var(--space-2) var(--space-3); text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .data-table thead th { color: var(--text-faint); font-size: var(--fs-1); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
@@ -75,7 +84,7 @@
 .monster-meta .chip, .chip-recorded { cursor: default; }
 
 /* The legend for the layers that need one: a chip in the layer's own colour */
-.map-legend { position: absolute; right: var(--space-5); bottom: var(--space-5); margin: 0; display: flex; gap: var(--space-2); pointer-events: none; }
+.map-legend { position: absolute; right: var(--space-5); bottom: calc(var(--space-5) + 20px); margin: 0; display: flex; gap: var(--space-2); pointer-events: none; }
 .legend-chip { display: inline-flex; align-items: center; gap: var(--space-2); padding: 4px var(--space-3); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 600; }
 .legend-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); }
 .legend-swatch--line { width: 18px; height: 3px; border: 0; border-radius: 2px; }

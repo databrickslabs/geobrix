@@ -13,6 +13,7 @@ import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
+import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { PALETTE, resolveLayers, sourceSpec, styleLayers, type MapTheme } from "./layers";
@@ -35,6 +36,8 @@ export interface DrawingView {
 
 export interface MapController {
   apply(state: LayerState, source: TileSource, theme: MapTheme): void;
+  /** The raster basemap under every data layer; a fake in a test may leave it out. */
+  setBasemap?(id: BasemapId): void;
   /** The live gauge dots. They show while the gauges layer is on; null clears them. */
   setGauges(frame: GaugeFrame | null): void;
   /** `padding` is the room taken by what covers the map (the explainer panel on the left); a view with `fit` is framed in the rest. */
@@ -61,6 +64,8 @@ function ensureProtocols(): void {
   maplibregl.setWorkerUrl(workerUrl);
   const pm = new Protocol();
   maplibregl.addProtocol("pmtiles", timedVolumeProtocol(pm.tile as never, telemetry) as never);
+  // The provider is asked once whether it answers (see Health); a blocked network is one warning, not an error per tile.
+  maplibregl.addProtocol("basemap", makeBasemapProtocol(new Health({ onDown: (why) => console.warn(downWarning(why)) })) as never);
   maplibregl.addProtocol("strata", makeEngineProtocol(telemetry, () => window.location.origin) as never);
 }
 
@@ -79,7 +84,8 @@ export const createMapController: ControllerFactory = async (container, initial)
   ensureProtocols();
   const map: MlMap = new maplibregl.Map({
     container,
-    // No basemap: the stage gradient shows through the transparent canvas.
+    // The basemap is added once the style is loaded (setBasemap); until then, and where a tile cannot be had, the stage
+    // gradient shows through the transparent canvas.
     style: { version: 8, sources: {}, layers: [] },
     center: initial.center,
     zoom: initial.zoom,
@@ -89,6 +95,12 @@ export const createMapController: ControllerFactory = async (container, initial)
     fadeDuration: 150,
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
+  // The provider's credit stays in view (its terms ask for it): the full line, not the collapsed (i).
+  map.addControl(new maplibregl.AttributionControl({ compact: false }), "bottom-right");
+  // A basemap tile that fails is the protocol's warning. Any other error is still reported as MapLibre would.
+  map.on("error", (e) => {
+    if ((e as { sourceId?: string }).sourceId !== BASEMAP_SOURCE) console.error(e.error);
+  });
   // A handle for checking the camera in the browser while developing. The map the stage keeps is the one it
   // applies layers to, so apply() and moveTo() point the handle at their own map.
   const expose = () => {
@@ -104,6 +116,7 @@ export const createMapController: ControllerFactory = async (container, initial)
   let pending: { state: LayerState; source: TileSource; theme: MapTheme } | null = null;
   let styleTheme: MapTheme | null = null;
   let loaded = false;
+  let basemap: BasemapId | null = null;
 
   // What deck.gl draws: the AOI outline and the wells of the step, plus the live gauge dots while the layer is on.
   let baseLayers: Layer[] = [];
@@ -187,6 +200,7 @@ export const createMapController: ControllerFactory = async (container, initial)
           radiusMinPixels: 3,
         }),
     ];
+    mark();
     gaugesOn = state.ids.includes("gauges");
     drawTheme = theme;
     render();
@@ -273,8 +287,26 @@ export const createMapController: ControllerFactory = async (container, initial)
     render();
   }
 
+  /** What the map holds, in stacking order, on its container: a check in the browser reads it, and so does a person with the inspector. */
+  function mark(): void {
+    container.dataset.basemap = basemap ?? "";
+    container.dataset.styleLayers = (map.getStyle()?.layers ?? []).map((l) => l.id).join(",");
+  }
+
+  /** The basemap goes under the first data layer, so a layer added later is above it and one added before is too. */
+  function placeBasemap(): void {
+    if (!loaded || !basemap) return;
+    if (map.getLayer(BASEMAP_LAYER)) map.removeLayer(BASEMAP_LAYER);
+    if (map.getSource(BASEMAP_SOURCE)) map.removeSource(BASEMAP_SOURCE);
+    map.addSource(BASEMAP_SOURCE, basemapSource(basemap) as never);
+    const below = styleIds.find((id) => map.getLayer(id));
+    map.addLayer({ id: BASEMAP_LAYER, type: "raster", source: BASEMAP_SOURCE }, below);
+    mark();
+  }
+
   void ready.then(() => {
     loaded = true;
+    placeBasemap();
     if (pending) draw(pending.state, pending.source, pending.theme);
   });
 
@@ -283,6 +315,11 @@ export const createMapController: ControllerFactory = async (container, initial)
       expose();
       if (loaded) draw(state, source, theme);
       else pending = { state, source, theme };
+    },
+    setBasemap(id) {
+      if (id === basemap) return;
+      basemap = id;
+      placeBasemap();
     },
     setGauges(frame) {
       gaugeFrame = frame;

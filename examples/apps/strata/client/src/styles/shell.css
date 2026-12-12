@@ -63,7 +63,7 @@ html, body, #root { height: 100%; }
 .coming code { font-family: var(--mono); color: var(--text); }
 
 /* Footer */
-.foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding: var(--space-2) var(--space-5); background: var(--chrome); border-top: 1px solid var(--border); font-size: var(--fs-1); color: var(--text-muted); }
+.foot { container: foot / inline-size; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding: var(--space-2) var(--space-5); background: var(--chrome); border-top: 1px solid var(--border); font-size: var(--fs-1); color: var(--text-muted); }
 .foot-group { display: flex; align-items: center; gap: var(--space-3); }
 .foot-right { margin-left: auto; }
 .foot-label { color: var(--text-faint); }
@@ -89,7 +89,9 @@ html, body, #root { height: 100%; }
 .dot.is-building::before { animation: dot-build 1.2s ease-in-out infinite; }
 @keyframes dot-build { 0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 45%, transparent); } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--dot) 8%, transparent); } }
 .chip[role="switch"][aria-checked="true"] { border-color: var(--access-public); color: var(--text); }
-.keys { color: var(--text-faint); }
+.keys { color: var(--text-faint); white-space: nowrap; }
+/* Below a wide stage the key hint keeps its keys and drops its words, so the footer stays on one row (the title spells it out). */
+@container foot (max-width: 1500px) { .keys-text { display: none; } }
 kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
 .timer { font: var(--fs-2) var(--mono); color: var(--text); }
 

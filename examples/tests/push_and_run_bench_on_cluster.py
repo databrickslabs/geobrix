@@ -1810,6 +1810,22 @@ def _main(_stack) -> int:
         )
         return 2
 
+    # --dry-run: what the launch would do, from its arguments alone. No workspace client, no lease, no upload, no smoke and no
+    # submit (--explain-only is not this: it submits a notebook that prints plans on the compute).
+    if "--dry-run" in sys.argv:
+        target = (
+            f"Serverless environment {env_version}"
+            if serverless
+            else f"pool {pool_name}" if pool_name else f"cluster {cluster_id or '(a new job cluster)'}"
+        )
+        print("DRY RUN: nothing is leased, uploaded or submitted.")
+        print(f"  run id   : {run_id}")
+        print(f"  purpose  : {purpose or '(none)'}")
+        print(f"  compute  : {target}{' with the JAR' if with_jar else ''}")
+        print(f"  levels   : set {levels_mvp or '(none)'}, forms {', '.join(levels_forms) or 'all'}, scales {levels_scales or 'the set default'}")
+        print(f"  spark    : {spark_warmup} warmup, {spark_measured} measured; explain-only {'yes' if explain_only else 'no'}")
+        return 0
+
     try:
         import io
 

@@ -1,6 +1,8 @@
 """The NK set (`bench/levels_native.py`): the A/B of the four native-mode SQL kernels and of the sixteen JVM forms, and what the
 levels harness does for it."""
 
+import pytest
+
 from databricks.labs.gbx import manifest
 from databricks.labs.gbx.bench import levels
 from databricks.labs.gbx.bench import levels_forms as lf
@@ -159,6 +161,64 @@ def test_a_native_form_registers_in_native_mode_at_the_forced_level_and_a_mode_c
     other = next(f for f in lf.FORMS["S"] if f.level == "L3")
     levels._register_form(ctx, other)  # a wkb form: the mode goes back
     assert calls[-1]["geometry"] == "wkb" and ctx.geometry == "wkb"
+
+
+def _ctx_with_fake_register(monkeypatch, installs):
+    """A context whose `register` records its calls and records what the manager would: `installs(kw)` gives the level."""
+    from databricks.labs.gbx import _api
+
+    spark = type("S", (), {})()
+    calls = []
+
+    def fake_register(s, **kw):
+        calls.append(kw)
+        for fn, (level, variant) in (kw.get("_levels") or {}).items():
+            _api.chosen(s)[fn] = (installs(kw, level), variant)
+
+    monkeypatch.setattr("databricks.labs.gbx.register", fake_register)
+    ctx = levels._Ctx(
+        spark=spark,
+        warmup=0,
+        measured=1,
+        corpus="",
+        schema=None,
+        uc=None,
+        registered={},
+    )
+    return ctx, calls, _api.chosen(spark)
+
+
+def test_an_l3_form_registers_again_when_the_session_has_the_function_at_another_level(
+    monkeypatch,
+):
+    """The context remembers what it asked for; the function may have been registered at the JVM level since (a form of another
+    leg, a default registration). An L3 form that trusted its memory timed the JVM from the 4x rung on.
+    """
+    ctx, calls, chosen = _ctx_with_fake_register(monkeypatch, lambda kw, level: level)
+    l3 = next(
+        f for f in lf.FORMS["NK"] if f.fn == "gbx_st_transformcrs" and f.level == "L3"
+    )
+    levels._register_form(ctx, l3)
+    levels._register_form(ctx, l3)  # nothing changed: no second registration
+    assert len(calls) == 1
+    chosen["gbx_st_transformcrs"] = ("L1", "-")  # the session changed behind its back
+    levels._register_form(ctx, l3)
+    assert len(calls) == 2
+    assert calls[-1]["_levels"] == {"gbx_st_transformcrs": ("L3", "-")}
+    assert chosen["gbx_st_transformcrs"][0] == "L3"
+
+
+def test_an_l3_form_is_an_error_when_the_session_registers_the_jvm_level_instead(
+    monkeypatch,
+):
+    ctx, calls, _ = _ctx_with_fake_register(monkeypatch, lambda kw, level: "L1")
+    l3 = next(
+        f for f in lf.FORMS["NK"] if f.fn == "gbx_st_transformcrs" and f.level == "L3"
+    )
+    with pytest.raises(
+        RuntimeError, match="forces L3 and the session registered it at L1"
+    ):
+        levels._register_form(ctx, l3)
 
 
 def test_the_preflight_does_not_pretend_to_run_a_native_form_locally(

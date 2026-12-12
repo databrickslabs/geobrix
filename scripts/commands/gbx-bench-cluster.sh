@@ -155,6 +155,9 @@ Options:
   --rung-cap-min <n>    the most one rung may take; past its deadline it is interrupted and recorded over-bar (default 20)
   --setup-cap-min <n>   the most a rung's setup may take at 1x (x the scale, held to the rung cap); past it, setup-bound (default 10)
   --purpose "<why>"     REQUIRED on a launch: what the run tests and why (heads the notebook, rides on the run name; --explain-only may omit it)
+  --explain-only        Submit a notebook that prints each spark-path function's physical plan on the compute and times nothing.
+                        It does submit a job (no smoke stage): it is not a dry run.
+  --dry-run             Check the arguments, print what the launch would do and stop: no workspace call, lease, upload, smoke or submit
   --pool <name>         lease an idle cluster of the pool (gbx:bench:pool) instead of making one; --pool-wait-min <n> to wait (default 30)
   --mode isolate|explore  isolate (default): timing-grade, one run on its compute; explore: parts may share a cluster, rows flagged and never
                         compared with isolated ones. --concurrent <n> (needs explore) and --part <name> are written on the rows

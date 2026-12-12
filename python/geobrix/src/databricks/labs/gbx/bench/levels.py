@@ -1265,8 +1265,20 @@ def _ensure_setup(ctx: _Ctx, form: Form) -> None:
         ctx.registered.update(installs)
 
 
+def _installed_level(ctx: _Ctx, fn: str) -> Optional[str]:
+    """The level the manager says it installed for ``fn`` in this session, or None when it recorded none (a stand-in session)."""
+    from databricks.labs.gbx import _api
+
+    live = _api.chosen(ctx.spark).get(fn)
+    return live[0] if live else None
+
+
 def _register_form(ctx: _Ctx, form: Form) -> None:
-    """Install the function the form times at the level it times it, unless it is installed so already."""
+    """Install the function the form times at the level it times it, unless it is installed so already. What is installed is
+    read from the manager, not from this context's memory of what it asked for: a form that forces a level (the Python level
+    of a function whose default is the JVM) must run at that level, and a later registration of the name at the default must
+    never go unseen. After the call an L3 form checks the level the manager recorded, so it never times the JVM.
+    """
     from databricks.labs.gbx import register
 
     if not form.register:
@@ -1276,8 +1288,11 @@ def _register_form(ctx: _Ctx, form: Form) -> None:
     ]  # "<variant>@<label>": the label only names the input
     want = (form.level, variant if variant in _L3_VARIANTS else "-")
     mode = "native" if is_native_form(variant) else "wkb"
-    if ctx.registered.get(form.fn) != want or ctx.geometry != mode:
-        forced = {form.fn: want} if form.level in ("L0", "L1", "L2", "L3") else None
+    forces = form.level in ("L0", "L1", "L2", "L3")
+    live = _installed_level(ctx, form.fn)
+    drifted = forces and live is not None and live != form.level
+    if ctx.registered.get(form.fn) != want or ctx.geometry != mode or drifted:
+        forced = {form.fn: want} if forces else None
         register(ctx.spark, only=[form.fn], _levels=forced, geometry=mode)
         if ctx.geometry != mode:
             # a change of mode registers again every name the mode changes, at the manager's default level: what the
@@ -1285,6 +1300,12 @@ def _register_form(ctx: _Ctx, form: Form) -> None:
             ctx.registered.clear()
             ctx.geometry = mode
         ctx.registered[form.fn] = want
+        got = _installed_level(ctx, form.fn)
+        if form.level == "L3" and got is not None and got != "L3":
+            raise RuntimeError(
+                f"{form.fn}: the form forces {form.level} and the session registered it at {got}; "
+                "timing it would measure another level"
+            )
 
 
 def _iteration(

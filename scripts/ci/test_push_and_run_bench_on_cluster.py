@@ -691,6 +691,25 @@ def test_a_launch_on_compute_without_a_purpose_is_refused_with_the_fix(launch, s
     assert "--purpose" not in capsys.readouterr().err
 
 
+def test_a_dry_run_prints_the_launch_and_submits_nothing_where_explain_only_does_submit(launch, sdk, monkeypatch, capsys):
+    """`--dry-run` is the one that stops before the workspace: no client call, no upload, no submit. `--explain-only` runs a plan
+    notebook on the compute, so it submits (and skips the smoke stage)."""
+    import push_and_run_bench_on_cluster as mod
+
+    assert launch("--serverless", "--levels", "IO", "--levels-only", "--purpose", "a dry run", "--run-id", "dry1", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "DRY RUN: nothing is leased, uploaded or submitted." in out
+    assert "run id   : dry1" in out and "Serverless environment" in out and "set IO" in out
+    assert not sdk.submits and not sdk.uploads
+    # a dry run still refuses what the launch refuses
+    monkeypatch.setattr(sys, "argv", ["x", "--serverless", "--levels", "IO", "--levels-only", "--dry-run"])
+    assert mod.main() == 2 and not sdk.submits
+    # explain-only submits a job, with no smoke
+    capsys.readouterr()
+    assert launch("--serverless", "--explain-only", "--run-id", "ex1", "--no-wait") == 0
+    assert sdk.submits, "--explain-only submits"
+
+
 def test_concurrent_parts_need_explore_mode_and_the_mode_reaches_the_notebook(launch, sdk):
     assert launch("--serverless", "--levels", "IO", "--levels-only", "--concurrent", "2", "--no-wait") == 2
     assert launch("--serverless", "--levels", "IO", "--levels-only", "--mode", "fast", "--no-wait") == 2

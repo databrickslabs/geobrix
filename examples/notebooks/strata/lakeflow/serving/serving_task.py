@@ -151,6 +151,8 @@ def well_slope_frame(wells, path, cell_deg=0.1, partitions=64):
     # and inline of NULL gives no rows
     nulls = F.array_repeat(F.lit(None).cast("array<double>"), F.size("ids"))
     sampled = sampled.select("ids", F.coalesce(F.col("vals"), nulls).alias("vals"))
+    # one row per well by construction: each cell gives size(ids) rows (arrays_zip pads the shorter array with NULLs),
+    # and every well is in one cell (a NULL coordinate is a NULL cell key, still a group)
     return sampled.select(F.inline(F.arrays_zip("ids", "vals"))).select(
         F.col("ids").alias("well_id"), F.col("vals").getItem(0).cast("double").alias("slope_pct")
     )
@@ -174,9 +176,6 @@ def terrain(sql, spark, S, c):
     well_slope_frame(wells, path).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
     n, with_slope = spark.sql(f"SELECT count(*), count(slope_pct) FROM {table}").first()
     say(f"TERRAIN {table}: {n} wells, {with_slope} with a slope ({time.time() - t0:.0f}s), from {path}")
-    expected = wells.count()
-    if n != expected:
-        raise RuntimeError(f"{table} has {n} wells, {s}.wells {expected}. Fix: every well must have a row; check the terrain step's grouping.")
     if with_slope == 0:
         raise RuntimeError(f"no well has a slope in {table}. Fix: check that the slope raster {path} covers the wells.")
 

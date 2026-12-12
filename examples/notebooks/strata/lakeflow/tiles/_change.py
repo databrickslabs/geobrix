@@ -34,6 +34,20 @@ def old_tileset(year):
     return T.Tileset(f"naip_{year}", "WEBP", "tiles_webp", 12, 17, f"NAIP aerial imagery of {year} over the pad-scale window", 15, 8.0)
 
 
+CHANGE_TILES_CALL = (
+    f"vx.st_asmvt_pyramid(change_polygons.select(id, struct(id, acres, is_pad, has_well_100m), st_asbinary(geometry)), 'geom_wkb', 'attrs', "
+    f"{CHANGE_ZOOMS[0]}, {CHANGE_ZOOMS[1]}, '{CHANGE_LAYER}', {EXTENT}) -> gzip -> gbx_tiles_write(tile_compression='gzip') -> gbx_tiles_to_pmtiles"
+)
+
+
+def raster_tiles_call(ts):
+    """The GeoBrix calls of a raster tileset rendered as `tiles/_raster.py` renders them (sharded pyramid), as text."""
+    return (
+        f"for each z{ts.parent} tile and margin: rx.rst_xyzpyramid(rx.rst_fromfile(<picture>, None, <window>, 'EPSG:4326', None), {ts.zmin}..{ts.zmax}, "
+        f"'{ts.fmt}', 256, 'bilinear', 'auto'), and the zooms below z{ts.parent} from the whole picture at {ts.low_res:g} m -> gbx_tiles_write(tile_type='{ts.fmt.lower()}') -> gbx_tiles_to_pmtiles"
+    )
+
+
 def change_vector_layers():
     """The `vector_layers` of the change tileset's metadata."""
     return [{"id": CHANGE_LAYER, "fields": {p: t for p, _, t in CHANGE_ATTRS}, "minzoom": CHANGE_ZOOMS[0], "maxzoom": CHANGE_ZOOMS[1]}]

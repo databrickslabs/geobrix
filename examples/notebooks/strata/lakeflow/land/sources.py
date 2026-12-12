@@ -25,7 +25,7 @@ What each endpoint is, as checked on 2026-12-11:
   in the layer's own CRS, EPSG:3857, as GeoJSON.
 - `naip`: NAIP 4-band imagery from Planetary Computer for the pad-scale AOI (`NAIP_BBOX`), the two latest vintages, at
   native resolution (0.6 m and 0.3 m), cut to the AOI window, in UTM zone 13N (EPSG:26913). 3.8 GB for the two vintages.
-- `naip_change`: the NAIP the before/after change act needs beyond `naip`, one folder per window and year
+- `naip_change`: NAIP from Planetary Computer (`NaipDownloader`, as `naip`): what the before/after change act needs beyond `naip`, one folder per window and year
   (`<window>/<year>/`): the oldest vintage with four bands whose items cover the lease (2012 at 1 m over the pad window: the
   2011 flight has only the New Mexico quads, which cover the north half of the hero lease), and over the escarpment lease, which the pad window
   does not reach, the oldest and the newest such vintage. Native resolution, cut to the window, EPSG:26913; at most 4 GB
@@ -516,8 +516,10 @@ def covering_years(items, lease_wkt):
     return sorted(y for y, boxes in by_year.items() if unary_union(boxes).buffer(1e-9).covers(lease))
 
 
-def estimate_bytes(bbox, res_m, bands=NAIP_BANDS):
-    """An upper bound on the bytes of a window of `bbox` (EPSG:4326) at `res_m` metres, uncompressed 8-bit."""
+def approx_bytes(bbox, res_m, bands=NAIP_BANDS):
+    """About the bytes of a window of `bbox` (EPSG:4326) at `res_m` metres, uncompressed 8-bit. An estimate, not a bound: the files
+    of a flight overlap by their buffers (the pad window's 2012 flight is 461 MB against 424 MB estimated), and compression gains
+    some of it back. The cap has a wide margin over it (4 GB against well under 1 GB)."""
     import math
 
     w, s, e, n = bbox
@@ -538,7 +540,7 @@ def pick_vintage(candidates, header, bbox, budget, newest=False):
         if bands < NAIP_BANDS:
             skipped.append(f"{year}: {bands} bands")
             continue
-        est = estimate_bytes(bbox, res, bands)
+        est = approx_bytes(bbox, res, bands)
         if est > budget:
             skipped.append(f"{year}: about {est / 1e9:.1f} GB at {res:g} m, over the {budget / 1e9:.1f} GB left")
             continue
@@ -574,11 +576,15 @@ def fetch_naip_change(out_dir, dl=None, header=None):
         print(f"... naip_change {win.name}: vintages covering the lease: {years}", flush=True)
         hrefs = {}
         for r in rows:
-            hrefs.setdefault(int(r["year"]), r["href"])
+            if r["year"]:
+                hrefs.setdefault(int(r["year"]), r["href"])
         head = header or (lambda y: _naip_header(hrefs[y]))
         picks = [pick_vintage(years, head, win.bbox, budget)]
-        if win.newest:
-            picks.append(pick_vintage([y for y in years if y > picks[0][0]], head, win.bbox, budget - picks[0][3], newest=True))
+        newer = [y for y in years if y > picks[0][0]]
+        if win.newest and newer:
+            picks.append(pick_vintage(newer, head, win.bbox, budget - picks[0][3], newest=True))
+        elif win.newest:
+            notes.append(f"{win.name}: no flight newer than {picks[0][0]}, so no change there")
         for year, bands, res, _est, skipped in picks:
             got = _stac_frames(dl.download(win.bbox, os.path.join(out_dir, win.name, str(year)), year=year, max_mpp=NAIP_MAX_MPP, spark=spark))
             size = sum(os.path.getsize(f) for f in got)
@@ -965,7 +971,7 @@ SOURCES = {
         "GeoTIFF",
         fetch_naip_change,
         "EPSG:26913",
-        "The oldest 4-band NAIP over the pad window and the escarpment, and the newest over the escarpment.",
+        "Planetary Computer NAIP: the oldest 4-band flight over the pad window and the escarpment, and the newest over the escarpment.",
     ),
     "dem": SourceSpec("dem", "raster", "GeoTIFF", fetch_dem, "EPSG:4269", "3DEP seamless, finest resolution."),
     "nlcd": SourceSpec(

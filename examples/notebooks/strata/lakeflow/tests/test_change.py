@@ -11,6 +11,7 @@ import os
 import numpy as np
 import pytest
 import rasterio
+import rasterio.transform
 from rasterio.transform import from_origin
 from shapely import wkb as shp_wkb
 from shapely.geometry import box
@@ -50,7 +51,7 @@ def test_a_vintage_with_three_bands_or_over_the_budget_is_skipped_and_named():
     year, bands, res, est, skipped = sources.pick_vintage([2010, 2012, 2014], heads.get, sources.NAIP_BBOX, 4e9)
     assert (year, bands, res) == (2014, 4, 1.0)
     assert skipped[0] == "2010: 3 bands" and skipped[1].startswith("2012: about") and "over the 4.0 GB" in skipped[1]
-    assert est == sources.estimate_bytes(sources.NAIP_BBOX, 1.0)
+    assert est == sources.approx_bytes(sources.NAIP_BBOX, 1.0)
     newest = sources.pick_vintage([2012, 2014, 2024], {2012: (4, 1.0), 2014: (4, 1.0), 2024: (4, 0.6)}.get, sources.NAIP_BBOX, 4e9, newest=True)
     assert newest[0] == 2024
     with pytest.raises(OSError, match="no NAIP vintage"):
@@ -58,10 +59,10 @@ def test_a_vintage_with_three_bands_or_over_the_budget_is_skipped_and_named():
 
 
 def test_the_estimate_is_the_window_at_its_resolution():
-    # the pad window is about 10.4 km by 10.0 km: at 1 m and 4 bands about 0.42 GB
-    est = sources.estimate_bytes(sources.NAIP_BBOX, 1.0)
+    # the pad window is about 10.4 km by 10.0 km: at 1 m and 4 bands about 0.42 GB (an estimate: the 2012 flight took 461 MB)
+    est = sources.approx_bytes(sources.NAIP_BBOX, 1.0)
     assert 0.38e9 < est < 0.46e9
-    assert sources.estimate_bytes(sources.NAIP_BBOX, 0.5) == pytest.approx(4 * est, rel=1e-6)
+    assert sources.approx_bytes(sources.NAIP_BBOX, 0.5) == pytest.approx(4 * est, rel=1e-6)
 
 
 class _Frame:
@@ -105,24 +106,140 @@ def test_naip_change_stages_the_oldest_per_window_and_the_newest_over_the_escarp
 
 # --- the rule ---------------------------------------------------------------------------------------------------------------
 
-
-def test_the_rule_finds_a_new_pad_and_not_old_bare_ground_or_scrub():
-    bright_new = np.array([215.0, 215.0, 180.0, 215.0, 199.9])
-    ndvi_new_max = np.array([-0.01, -0.01, 0.25, 0.10, -0.01])  # a shrub in the fourth block: not bare
-    bright_old = np.array([170.0, 200.0, 170.0, 170.0, 170.0])
-    ndvi_old_max = np.array([0.25, -0.05, 0.25, 0.25, 0.25])  # the second was bare and bright then: an old pad
-    assert C.changed_oracle(bright_new, ndvi_new_max, bright_old, ndvi_old_max).tolist() == [True, False, False, False, False]
-    # the older flight's NDVI is offset by NDVI_SHIFT: bare ground of NDVI 0 then counts as greener than bare
-    assert not C.changed_oracle(np.array([215.0]), np.array([-0.01]), np.array([200.0]), np.array([-0.0446 + 0.029]))[0]
-    assert C.changed_oracle(np.array([215.0]), np.array([-0.01]), np.array([200.0]), np.array([-0.0446 + 0.031]))[0]
+CAL = C.Calibration("pad_window", -0.0446, 185.0, 200.0, 0.7, 100, 1000, "20120811", "20240908")
 
 
-def test_the_expressions_name_the_thresholds_and_bind_the_bands():
+def test_the_rule_finds_a_new_pad_and_not_old_bare_ground_scrub_or_missing_data():
+    bright_new = np.array([215.0, 215.0, 180.0, 215.0, 199.9, 215.0])
+    ndvi_new_max = np.array([-0.01, -0.01, 0.25, 0.10, -0.01, -0.01])  # a shrub in the fourth block: not bare
+    bright_old = np.array([170.0, 200.0, 170.0, 170.0, 170.0, np.nan])  # no older pixel under the sixth
+    ndvi_old_max = np.array([0.25, -0.05, 0.25, 0.25, 0.25, np.nan])  # the second was bare and bright then: an old pad
+    got = C.changed_oracle(bright_new, ndvi_new_max, bright_old, ndvi_old_max, CAL).tolist()
+    assert got == [True, False, False, False, False, False]
+    # the older flight's NDVI is offset by the shift: bare ground of NDVI 0 then counts as greener than bare
+    assert not C.changed_oracle(np.array([215.0]), np.array([-0.01]), np.array([200.0]), np.array([-0.0446 + 0.029]), CAL)[0]
+    assert C.changed_oracle(np.array([215.0]), np.array([-0.01]), np.array([200.0]), np.array([-0.0446 + 0.031]), CAL)[0]
+
+
+def test_the_expressions_carry_the_lease_thresholds_and_bind_the_bands():
     env = json.loads(C.brightness_expr())
     assert env == {"calc": "(A + B + C) / 3", "A_index": 0, "A_band": 1, "B_index": 0, "B_band": 2, "C_index": 0, "C_band": 3}
-    calc = json.loads(C.changed_expr())["calc"]
-    assert "(A >= 200)" in calc and "(B < 0.03)" in calc and "(C >= 185)" in calc and "((D - (-0.0446)) < 0.03)" in calc
-    assert json.loads(C.drop_expr())["calc"] == "(A - B) - (-0.0446)"
+    cal = CAL._replace(bright_old_min=187.14583, bright_new_min=210.75)
+    calc = json.loads(C.changed_expr(cal))["calc"]
+    assert "(A >= 210.75)" in calc and "(B < 0.03)" in calc and "(C >= 187.1458)" in calc and "((D - (-0.0446)) < 0.03)" in calc
+    assert json.loads(C.drop_expr(cal))["calc"] == "(A - B) - (-0.0446)"
+    assert json.loads(C.bare_expr(-0.03))["calc"] == "(A < 0.03) * ((B - (-0.03)) < 0.03)"
+
+
+def test_the_histogram_quantile_and_rank_are_the_data_s():
+    rng = np.random.default_rng(4)
+    v = rng.normal(150, 20, 200_000)
+    n, lo, hi = C.BRIGHT_HIST
+    h, _ = np.histogram(v, bins=n, range=(lo, hi))
+    for q in (0.1, 0.5, 0.75, 0.99):
+        assert C.hist_quantile(h, lo, hi, q) == pytest.approx(np.quantile(v, q), abs=0.3)
+    assert C.hist_rank(h, lo, hi, 170.0) == pytest.approx((v < 170.0).mean(), abs=0.003)
+    assert C.hist_rank(h, lo, hi, -5) == 0.0 and C.hist_rank(h, lo, hi, 999) == 1.0
+    with pytest.raises(ValueError):
+        C.hist_quantile(np.zeros(n), lo, hi, 0.5)
+
+
+def test_the_bar_is_carried_by_rank_from_the_older_to_the_newer_flight():
+    n, lo, hi = C.BRIGHT_HIST
+    rng = np.random.default_rng(5)
+    ref_old = rng.normal(170, 15, 100_000)  # the reference lease, older flight
+    old = rng.normal(150, 15, 100_000)  # another lease, same older flight
+    new = 0.8 * old + 10  # its newer flight is darker: the same ground, another scale
+
+    def hist(a):
+        return np.histogram(a, bins=n, range=(lo, hi))[0]
+
+    old_bar, new_bar, rank = C.bars(hist(ref_old), hist(old), hist(new))
+    assert old_bar == pytest.approx(np.quantile(ref_old, C.BRIGHT_QUANTILE), abs=0.3)
+    assert rank == pytest.approx((old < old_bar).mean(), abs=0.003)
+    assert new_bar == pytest.approx(0.8 * old_bar + 10, abs=0.5)  # quantile matching recovers the scale
+
+
+def test_the_flight_day_comes_from_the_file_name():
+    assert C.flight_dates(["/x/m_3110303_ne_13_1_20120811.tif", "/y/m_3110304_nw_13_1_20120811.tif"]) == ["20120811"]
+    assert C.flight_dates(["/x/a_20240908.tif", "/x/b_20240826.tif", "/x/c.tif"]) == ["20240826", "20240908", "unknown"]
+
+
+def _flight(path, x0, y0, res, w, h):
+    with rasterio.open(path, "w", driver="GTiff", width=w, height=h, count=4, dtype="uint8", crs=UTM, transform=from_origin(x0, y0, res, res)) as d:
+        d.write(np.full((4, h, w), 100, "uint8"))
+    return str(path)
+
+
+def test_the_newer_grid_is_the_finest_that_covers_the_lease_not_the_most_files(tmp_path):
+    # four 0.3 m files in the north, one 0.6 m file over the lease, one 0.3 m file over half of it
+    north = [_flight(tmp_path / f"n{i}.tif", X0 + 300 * i, Y0 + 2000, 0.3, 1000, 1000) for i in range(4)]
+    tx = _flight(tmp_path / "tx.tif", X0, Y0, 0.6, 2000, 2000)
+    half = _flight(tmp_path / "half.tif", X0, Y0, 0.3, 1000, 4000)
+    lease = (X0 + 100, Y0 - 1100, X0 + 1000, Y0 - 100)
+    assert C.lease_grid_files(north + [tx, half], lease, (X0 - 10, Y0 - 1200, X0 + 2000, Y0 + 3000)) == ([tx], 0.6)
+    # a lease across the line, that no one pixel size covers: every file that meets it, at the coarsest size (the task mosaics them)
+    across = (X0 + 100, Y0 - 100, X0 + 1000, Y0 + 2500)
+    files, res = C.lease_grid_files(north + [tx], across, across)
+    assert res == 0.6 and tx in files and set(north) & set(files)
+    with pytest.raises(RuntimeError, match="meets the lease"):
+        C.lease_grid_files(north, (X0 + 9000, Y0 - 9000, X0 + 9100, Y0 - 8900), (X0 + 9000, Y0 - 9000, X0 + 9100, Y0 - 8900))
+
+
+def test_one_older_flight_carries_one_bar_and_different_flights_get_their_own():
+    n, lo, hi = C.BRIGHT_HIST
+    rng = np.random.default_rng(6)
+
+    def hist(m):
+        return np.histogram(rng.normal(m, 10, 50_000), bins=n, range=(lo, hi))[0]
+
+    hists = {"pad_window": (hist(180), hist(200)), "escarpment": (hist(150), hist(130))}
+    bars, source = C.older_bars(hists, {"pad_window": ["20120811"], "escarpment": ["20120811"]})
+    assert bars["pad_window"] == bars["escarpment"] == pytest.approx(180 + 0.674 * 10, abs=0.5) and "one older flight" in source
+    bars, source = C.older_bars(hists, {"pad_window": ["20140510"], "escarpment": ["20140912"]})
+    assert bars["escarpment"] == pytest.approx(150 + 0.674 * 10, abs=0.5) and "differ" in source
+    bars, _ = C.older_bars(hists, {"pad_window": ["20140510", "20140512"], "escarpment": ["20140510", "20140512"]})
+    assert bars["escarpment"] != bars["pad_window"]  # a lease of two flights (across the state line) is not one flight
+
+
+def test_the_check_fails_on_missing_data_not_open():
+    nan = float("nan")
+    empty = {"flagged_share": nan, "bright_new": nan, "bright_old": nan, "ndvi_drop": nan, "blocks": 0}
+    assert C.spot_verdict(empty, 0.02, CAL)  # all NaN: fails
+    assert C.spot_verdict({**empty, "blocks": 5, "flagged_share": 1.0, "bright_new": 220.0, "bright_old": 150.0, "ndvi_drop": 0.02}, None, CAL)
+    ok = {"flagged_share": 0.99, "bright_new": 218.0, "bright_old": 146.0, "ndvi_drop": 0.0203, "blocks": 27817}
+    assert C.spot_verdict(ok, 0.0203, CAL) == []
+    assert C.spot_verdict({**ok, "flagged_share": 0.5}, 0.0203, CAL)
+    assert C.spot_verdict({**ok, "bright_new": 150.0}, 0.0203, CAL)
+    assert C.spot_verdict(ok, 0.05, CAL)
+
+
+def test_the_spot_check_of_a_polygon_with_no_older_pixel_fails(tmp_path):
+    new = _write(tmp_path / "new.tif", *_scene(0.6, [NEW_PAD], 1, soil=(190, 196), pad=(225, 221)))
+    a, tf = _scene(1.0, [], 2, soil=(165, 160), pad=(0, 0), margin=20.0)
+    old = _write(tmp_path / "old.tif", np.zeros_like(a), tf)  # the older flight has no pixel there
+    s = C.spot_check(box(*NEW_PAD).wkt, [new], [old], 0.6, CAL)
+    assert s["blocks"] == 0 and C.spot_verdict(s, 0.1, CAL)
+
+
+def test_the_recount_allows_only_borderline_differences():
+    s = {"disturbed_acres_new": 308.92, "new_pads": 49, "pads_without_well_100m": 5}
+    assert C.recount_verdict(s, {"acres": 309.02, "pads": 49, "no_well": 5, "borderline": 0}) == []
+    assert C.recount_verdict(s, {"acres": 309.02, "pads": 50, "no_well": 5, "borderline": 1}) == []
+    assert C.recount_verdict(s, {"acres": 309.02, "pads": 51, "no_well": 5, "borderline": 1})
+    assert C.recount_verdict(s, {"acres": 330.0, "pads": 49, "no_well": 5, "borderline": 0})
+
+
+def test_the_recorded_calls_are_the_ones_the_task_runs():
+    calls = C.made_by(CAL, "/v/new.vrt", "/v/old.vrt", 2.4, "/v/drop.cog")
+    assert C.changed_expr(CAL) in calls["mask"] and "rx.rst_threshold(" in calls["mask"]
+    assert calls["polygons"] == "rx.rst_polygonize(blocks.select('r', 'c', 'x0', 'x1', 'y0', 'y1', 'mask'), 'mask', 1, 4)"
+    assert C.POLYGONIZE == ("mask", 1, 4) and C.EDGES == ["r", "c", "x0", "x1", "y0", "y1"]
+    assert "rx.rst_resample_to_res(rx.rst_ndvi(<flight>, 1, 4), 2.4, 2.4, 'max')" in calls["blocks"]
+    assert C.drop_expr(CAL) in calls["drop"] and "/v/drop.cog" in calls["ndvi_drop"]
+    assert "older bar 185" in calls["calibrate"] and "newer bar 200" in calls["calibrate"]
+    text = C.made_by_text(calls)
+    assert text.startswith("tiles: rx.rst_tooverlappingtiles(rst_fromfile('/v/new.vrt'), 1024, 1024, 0)")
 
 
 def test_tile_range_covers_the_box_in_whole_tiles():
@@ -138,6 +255,8 @@ def test_the_sql_states_the_opening_the_sizes_and_the_metres():
     assert f"{0.5 * C.ACRE_M2:.1f}" in sql and "BETWEEN 1 AND 5" in sql and "('pad_window', 2012, 2024)" in sql
     s = C.summary_sql("o", "s", [C.Lease("hero", "POLYGON((0 0,1 0,1 1,0 0))", "pad_window"), C.Lease("escarpment", "POLYGON((0 0,1 0,1 1,0 0))", "escarpment")], {"pad_window": (2012, 2024)})
     assert "'escarpment', 'POLYGON((0 0,1 0,1 1,0 0))', 'escarpment', NULL, NULL, 'no NAIP of two vintages covers this lease'" in s
+    part = C.summary_sql("o", "s", [C.Lease("hero", "POLYGON((0 0,1 0,1 1,0 0))", "pad_window")], {"pad_window": (2012, 2024)}, {"pad_window": 0.58})
+    assert "both flights cover 58% of this lease; change is found only there" in part
 
 
 # --- the GeoBrix chain on two synthetic vintages (needs GDAL's osgeo: the Docker run with GBX_NATIVE_ROOT) ---------------------
@@ -187,30 +306,68 @@ def _write(path, a, tf):
     return str(path)
 
 
+# 10 m bare roads in both flights, most of the stable bare ground (the old pad is the rest): the bar sits on the roads
+ROADS = [(X0, Y0 + top - 10.0, X0 + SIDE_M, Y0 + top) for top in (-40.0, -110.0, -290.0, -520.0, -580.0, -620.0)]
+GAP = (X0 + 700.0, Y0 - 900.0, X0 + 900.0, Y0 - 700.0)  # the older flight has no pixel here; the newer has a pad
+GAP_PAD = (X0 + 750.0, Y0 - 850.0, X0 + 850.0, Y0 - 750.0)
+
+
+def _paint(a, tf, boxes, value):
+    from rasterio.transform import rowcol
+
+    for b in boxes:
+        r0, c0 = rowcol(tf, b[0], b[3])
+        r1, c1 = rowcol(tf, b[2], b[1])
+        a[:, max(r0, 0):max(r1, 0), max(c0, 0):max(c1, 0)] = np.array(value, "uint8")[:, None, None]
+    return a
+
+
 @needs_osgeo
-def test_geobrix_finds_the_new_pad_across_a_tile_seam_and_not_the_old_one(spark, tmp_path):
-    new, tf_new = _scene(0.6, [NEW_PAD, OLD_PAD], 1, soil=(190, 196), pad=(225, 221))
-    old, tf_old = _scene(1.0, [OLD_PAD], 2, soil=(165, 160), pad=(215, 195), margin=20.0)  # the older sensor: NDVI 0.05 lower
+def test_geobrix_finds_the_new_pad_across_a_tile_seam_with_thresholds_from_the_pixels(spark, tmp_path):
+    new, tf_new = _scene(0.6, [NEW_PAD, OLD_PAD, GAP_PAD], 1, soil=(190, 196), pad=(225, 221))
+    old, tf_old = _scene(1.0, [OLD_PAD], 2, soil=(165, 160), pad=(215, 195), margin=20.0)  # the older sensor: NDVI lower
+    new = _paint(new, tf_new, ROADS, (205, 205, 205, 203))
+    old = _paint(old, tf_old, ROADS, (180, 180, 180, 170))
+    old = _paint(old, tf_old, [GAP], (0, 0, 0, 0))
+    # the old pad has every other older pixel missing (black, as at the edge of a flight): a block's brightness is of its valid
+    # pixels only, so the old pad is still bright then and is not new
+    r0, c0 = rasterio.transform.rowcol(tf_old, OLD_PAD[0], OLD_PAD[3])
+    r1, c1 = rasterio.transform.rowcol(tf_old, OLD_PAD[2], OLD_PAD[1])
+    old[:, r0:r1, c0:c1:2] = 0
     new_p, old_p = _write(tmp_path / "new.tif", new, tf_new), _write(tmp_path / "old.tif", old, tf_old)
     box_utm = C.intersect(C.bounds_of(new_p), C.bounds_of(old_p))
     # the task keeps the blocks in a table and reads them back: the tiles must survive it (bytes, not a worker's temp file)
-    C.block_frame(spark, new_p, old_p, box_utm, partitions=2).select("r", "c", "x0", "x1", "y0", "y1", "mask", "drop").write.parquet(str(tmp_path / "blocks"))
+    C.block_frame(spark, new_p, old_p, box_utm, partitions=2).write.parquet(str(tmp_path / "blocks"))
     blocks = spark.read.parquet(str(tmp_path / "blocks"))
     edges = blocks.select("c", "x0", "x1").distinct().collect()
     assert sorted((e.c, round(e.x0, 1), round(e.x1, 1)) for e in edges) == [(0, X0, X0 + 614.4), (1024, X0 + 614.4, X0 + SIDE_M)]
-    pieces = [shp_wkb.loads(bytes(r.geom_wkb)) for r in C.pieces_frame(blocks).collect()]
+    # the share of a lease both flights cover: the whole scene less the gap (200 m square) of the older flight
+    from rasterio.warp import transform_geom
+    from shapely.geometry import mapping, shape
+
+    lease = shape(transform_geom(UTM, "EPSG:4326", mapping(box(X0 + 1, Y0 - SIDE_M + 1, X0 + SIDE_M - 1, Y0 - 1)))).wkt
+    share = C.lease_valid_share(blocks, lease, 2.4)
+    assert share == pytest.approx(1 - 200.0 * 200.0 / (SIDE_M - 2) ** 2, abs=0.01)
+    # the thresholds from the pixels: the shift of the scrub, the bars from the stable bare ground (roads and the old pad)
+    shift, ho, hn, stable, valid = C.calibrate_lease(blocks, "t", ["20120811"], ["20240908"])
+    assert shift == pytest.approx(-0.03, abs=0.01)
+    old_bar, new_bar, rank = C.bars(ho, ho, hn)
+    assert 175 < old_bar < 190 and 200 < new_bar < 215, (old_bar, new_bar)
+    cal = C.Calibration("t", shift, old_bar, new_bar, rank, stable, valid, "20120811", "20240908")
+    ruled = C.rule_frame(blocks, cal)
+    pieces = [shp_wkb.loads(bytes(r.geom_wkb)) for r in C.pieces_frame(ruled).collect()]
     assert pieces
     # the product's part, with shapely: dissolve, open by 6 m, keep from half an acre
     parts = unary_union(pieces)
     opened = parts.buffer(-C.OPEN_M).buffer(C.OPEN_M)
     kept = [g for g in getattr(opened, "geoms", [opened]) if g.area >= C.MIN_ACRES * C.ACRE_M2]
-    assert len(kept) == 1, [g.area for g in kept]
+    assert len(kept) == 1, [(round(g.area), g.centroid.wkt) for g in kept]
     pad = kept[0]
     assert pad.area == pytest.approx(10_000.0, rel=0.08)  # 100 m square, to the 2.4 m block
     assert pad.centroid.distance(box(*NEW_PAD).centroid) < 3.0
-    assert not pad.intersects(box(*OLD_PAD))
+    assert not pad.intersects(box(*OLD_PAD)) and not pad.intersects(box(*GAP))  # no older pixel: nothing decided
     # the NDVI drop COG: positive over the new pad (shrubs then, none now), near 0 over the old one
-    paths = C.write_block_tiles(blocks, "drop", str(tmp_path / "drop_tiles"), "drop")
+    paths = C.write_block_tiles(ruled, "drop", str(tmp_path / "drop_tiles"), "drop")
     assert len(paths) == 4
     from databricks.labs.gbx.ds._mosaic import mint_vrt
 
@@ -226,5 +383,39 @@ def test_geobrix_finds_the_new_pad_across_a_tile_seam_and_not_the_old_one(spark,
 
     assert mean_in(NEW_PAD) > 0.05 and abs(mean_in(OLD_PAD)) < 0.03
     # the numpy oracle on the same scenes agrees with GeoBrix about the new pad
-    s = C.spot_check(pad.wkt, [new_p], [old_p], 0.6)
+    s = C.spot_check(pad.wkt, [new_p], [old_p], 0.6, cal)
+    assert C.spot_verdict(s, mean_in(NEW_PAD), cal) == [] or s["flagged_share"] > 0.9
     assert s["flagged_share"] > 0.9 and s["bright_new"] > 215 and s["bright_old"] < 140
+
+
+@needs_osgeo
+def test_the_geobrix_picture_is_rgb_with_black_as_nodata_over_two_pixel_sizes(spark, tmp_path):
+    import raster as R
+
+    # a 0.6 m file and a 0.3 m file side by side; the 0.6 m one has a black corner over the 0.3 m one's ground
+    a6 = np.zeros((4, 400, 400), "uint8")
+    a6[0], a6[1], a6[2], a6[3] = 120, 130, 140, 250
+    a6[:, :100, 300:] = 0  # black corner
+    f6 = _write(tmp_path / "m_a_20240908.tif", a6, from_origin(X0, Y0, 0.6, 0.6))
+    a3 = np.zeros((4, 800, 400), "uint8")
+    a3[0], a3[1], a3[2], a3[3] = 200, 190, 180, 250
+    f3 = _write(tmp_path / "m_b_20240502.tif", a3, from_origin(X0 + 180.0, Y0, 0.3, 0.3))
+    from rasterio.warp import transform_bounds
+
+    bbox = transform_bounds(UTM, "EPSG:4326", X0 + 1, Y0 - 239, X0 + 299, Y0 - 1)
+    four = R.naip_picture(spark, [f6, f3], bbox, str(tmp_path / "cogs"), "four", str(tmp_path / "scratch"), str(tmp_path / "work4"), res=0.6, chunk=128, bands=(1, 2, 3, 4))
+    with rasterio.open(four) as d:
+        assert d.count == 4 and d.read(4)[d.index(X0 + 60, Y0 - 120)] == 250  # the mosaic of the change act keeps the near-infrared
+    out = R.naip_picture(spark, [f6, f3], bbox, str(tmp_path / "cogs"), "pic", str(tmp_path / "scratch"), str(tmp_path / "work"), res=0.6, chunk=128)
+    with rasterio.open(out) as d:
+        assert d.count == 3 and d.nodata == 0 and d.res == pytest.approx((0.6, 0.6))
+        pic = d.read()
+
+        def at(x, y):
+            r, c = d.index(x, y)
+            return pic[:, r, c].tolist()
+
+    assert at(X0 + 60, Y0 - 120) == [120, 130, 140]  # the 0.6 m flight, the NIR band left out
+    assert at(X0 + 200, Y0 - 30) == [200, 190, 180]  # the 0.3 m ground shows through the 0.6 m file's black corner
+    assert at(X0 + 200, Y0 - 150) in ([120, 130, 140], [200, 190, 180])  # both flights there: either is the same ground
+    assert (pic.max(axis=0) > 0).mean() > 0.95  # no seam of NoData between the chunks

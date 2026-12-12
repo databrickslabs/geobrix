@@ -2,40 +2,56 @@
 
 Not a pipeline source: the `change` task of the job imports it (`tiles/change_task.py`).
 
-The rule was chosen on the pixels of the hero lease (2012 at 1 m against 2024 at 0.6 m), and is stated here so a rerun gives the
-same numbers:
+The pixel work, all GeoBrix:
 
-- **One grid.** The older vintage is warped onto the newer's 0.6 m grid (`gbx_rst_align_to`, nearest neighbour: upsampling
-  from 1 m, nearest keeps the older pixel values as they were), tile by tile (`gbx_rst_tooverlappingtiles`, 1024 pixels).
+- **One grid.** The older vintage is warped onto the newer's grid (`gbx_rst_align_to`, nearest neighbour: upsampling from 1 m,
+  nearest keeps the older pixel values as they were), tile by tile (`gbx_rst_tooverlappingtiles`, 1024 pixels). The newer grid
+  is the finest pixel size among the files that cover the lease (`lease_grid_files`). Black (0) is NoData in both flights
+  (`gbx_rst_initnodata`), so where one flight has no pixel nothing is decided.
 - **NDVI and brightness of each vintage**, per pixel: `gbx_rst_ndvi(tile, 1, 4)`, and the mean of red, green and blue
   (`gbx_rst_mapalgebra`).
-- **4 by 4 blocks (2.4 m).** A pad is a bare, bright surface; the desert around it is bright soil with dark shrubs. A pixel
-  cannot tell them apart, a block can: `gbx_rst_resample_to_res(.., 2.4, 2.4, 'average')` for the brightness and NDVI,
-  `'max'` for the NDVI of the greenest pixel (a shrub). 1024 is a multiple of 4, so the blocks of adjacent tiles meet.
-- **Changed** where the newer block is a pad and the older block was not (`gbx_rst_mapalgebra`):
-  a pad now is a mean brightness of at least `BRIGHT_NEW_MIN` with no pixel greener than `NDVI_NEW_MAX` (no shrub); a pad
-  then is a mean brightness of at least `BRIGHT_OLD_MIN` with no pixel greener than `NDVI_OLD_MAX` once the scene offset
-  between the vintages (`NDVI_SHIFT`) is taken out. So the NDVI difference (a shrub then, none now) rejects bright ground that
-  was bare already, and seasonal greening never counts (it raises NDVI). The older vintage is darker overall (median brightness
-  151 against 180), hence its lower bar.
+- **4 by 4 blocks (2.4 m).** A pad is a bare, bright surface; the desert around it is soil with dark shrubs. A pixel cannot tell
+  them apart, a block can: `gbx_rst_resample_to_res(.., 2.4, 2.4, 'average')` for the brightness and NDVI, `'max'` for the NDVI
+  of the greenest pixel (a shrub). 1024 is a multiple of 4, so the blocks of adjacent tiles meet.
+- **The rule** (`changed_expr`): a block is new disturbance where it is a pad now and was not a pad then. A pad is a block with
+  no pixel greener than `NDVI_BARE` (bare: no shrub) and a mean brightness of at least the flight's bar. The older flight's
+  NDVI is first brought onto the newer's by the scene's NDVI shift.
 - **Mask and polygons**: `gbx_rst_threshold(.., '>', 0)` keeps the changed blocks, `gbx_rst_polygonize(.., 1, 4)` makes them
   polygons in EPSG:26913.
-- **The NDVI drop** of a block is its mean NDVI then minus now, less `NDVI_SHIFT`; its COG gives each polygon its mean
-  (`gbx_rst_clip` + `gbx_rst_avg`).
+- **The NDVI drop** of a block is its mean NDVI then minus now, less the shift; its COG gives each polygon its mean (`gbx_rst_clip`
+  + `gbx_rst_avg`). It is reported, not used by the rule (see below).
+
+**The thresholds come from the pixels of each lease** (`calibrate`, the `change_calibration` table), on the ground that did not
+change:
+
+- The **NDVI shift** of a lease is the median, over the blocks valid in both flights, of the block's mean NDVI then minus now:
+  the flights differ in sensor and season, and new disturbance is a few percent of the window, so the median is the scene's.
+- The **stable bare ground** of a lease is the blocks that are bare in both flights (no pixel greener than `NDVI_BARE`, after the
+  shift): roads, pads already there, bare rock and soil. Its brightness in each flight is the same ground seen twice.
+- The **brightness bar** of the older flight: when the leases' older flights are one flight (one day: NAIP Texas, 2012-08-11 for
+  both today), it is set once, the `BRIGHT_QUANTILE` quantile of the stable bare ground of the reference lease (the hero), the
+  brighter quarter of the ground that stayed bare (caliche roads and pads), and carried to the other leases as it is (one flight,
+  one radiometry). When they are not, each lease's older bar is that quantile of its own stable bare ground (`bar_source` in
+  `change_calibration` says which). For each lease, the newer flight's bar is the brightness of the lease's stable bare ground in
+  the newer flight at the same rank as the older bar (quantile matching): the bar follows each newer flight's own radiometry. All
+  of it is GeoBrix histograms (`gbx_rst_histogram`), worked out at run time for whatever lease the presets name.
+
+**The NDVI difference is not an exclusion in the rule**, on the evidence of the hero: where the rule marks a new pad (and the
+pads are visible in both flights), a third of the blocks have a mean NDVI that rose after the shift, because the pads were cut
+into scrub whose NDVI was already near zero. Excluding blocks whose NDVI rose cut the hero's new pads from 61 to 17 and its acres
+from 237 to 52, all of them real pads. Ground that greened cannot be a pad now (it fails the bare test), and ground that was
+already bare and bright is the "pad then" test; NDVI enters the rule as that bare test of each flight.
 
 Then the product: the pieces of all tiles are dissolved (`st_union_agg`, `st_dump`), made valid, opened by `OPEN_M` (a negative
 then a positive `st_buffer`, which cuts off the roads: they are under 12 m wide, a pad is about 100 m), and kept from
 `MIN_ACRES`; a pad is `PAD_ACRES`. Distances to the wells are `st_distance` in UTM zone 13N (EPSG:26913) metres: over the
 basin the grid scale is within 0.05% of the ground (945.0 m against 945.1 m by `st_distancespheroid` over a 945 m line).
-
-What the NDVI does here, measured on the hero lease: the pads were built on scrub whose NDVI was already near zero, so the mean
-NDVI over a new pad falls only a little (median +0.01 after the offset). The brightness and the shrub test (the greenest pixel of
-a block) carry the separation; the NDVI difference is what keeps out ground that greened or was bare before.
 """
 
 import json
 import math
 import os
+import re
 from collections import namedtuple
 
 ACRE_M2 = 4046.8564224
@@ -45,19 +61,99 @@ TILE = 1024  # pixels of the newer grid; a multiple of BLOCK
 BLOCK = 4  # pixels of the newer grid in one side of a block
 OLD_MARGIN_M = 3.0  # the older window reaches this far past the tile, so the warp has a pixel on every side
 
-# The rule (see the module docstring). Brightness is the mean of red, green and blue (0-255); NDVI is (nir - red) / (nir + red).
-BRIGHT_NEW_MIN = 200.0
-NDVI_NEW_MAX = 0.03
-BRIGHT_OLD_MIN = 185.0
-NDVI_OLD_MAX = 0.03
-# The median NDVI over the hero lease: 2012 -0.0532, 2024 -0.0086. Older minus newer: the offset of the older sensor and season.
-NDVI_SHIFT = -0.0446
+# A pixel greener than this is a shrub: a block is bare when none of its 16 pixels is (on the newer flight's NDVI scale).
+NDVI_BARE = 0.03
+BRIGHT_QUANTILE = 0.75  # the older flight's bar: this quantile of the reference lease's stable bare ground
+REFERENCE_WINDOW = "pad_window"  # the lease whose stable bare ground sets the bar on the older flight
+# the histograms of the calibration: (buckets, low, high)
+BRIGHT_HIST = (1024, 0.0, 256.0)
+NDVI_HIST = (4000, -1.0, 1.0)
 
 OPEN_M = 6.0  # the opening radius in metres: a road under 2 * OPEN_M wide is cut off
 MIN_ACRES = 0.5  # smaller pieces are slivers
 PAD_ACRES = (1.0, 5.0)  # a well pad is roughly 1 to 5 acres; larger polygons are joined pads or facilities
 WELL_M = 100.0  # a pad with no well within this many metres has no well record
 WELL_SEARCH_M = 5000.0  # the nearest well is looked for this far; beyond it nearest_well_m is NULL
+
+# The thresholds of one lease, as `calibrate` derives them.
+Calibration = namedtuple("Calibration", "window_name ndvi_shift bright_old_min bright_new_min quantile stable_blocks valid_blocks old_flight new_flights")
+
+
+def older_bars(hists, flights, reference=None):
+    """`({window: older bar}, source)`: one bar from the reference lease when every lease's older flight is one day, else each
+    lease's own (quantile `BRIGHT_QUANTILE` of its stable bare ground). `hists` is `{window: (old hist, new hist)}`, `flights`
+    `{window: [older flight days]}`."""
+    n, lo, hi = BRIGHT_HIST
+    reference = reference if reference in hists else REFERENCE_WINDOW if REFERENCE_WINDOW in hists else next(iter(hists))
+    days = {tuple(v) for v in flights.values()}
+    if len(days) == 1 and "unknown" not in next(iter(days)) and len(next(iter(days))) == 1:
+        bar = hist_quantile(hists[reference][0], lo, hi, BRIGHT_QUANTILE)
+        return {w: bar for w in hists}, f"one older flight ({next(iter(days))[0]}): the {reference} lease's stable bare ground"
+    return {w: hist_quantile(h[0], lo, hi, BRIGHT_QUANTILE) for w, h in hists.items()}, "older flights differ: each lease's own stable bare ground"
+
+
+def newer_bar(old_bar, old_hist, new_hist):
+    """`(bar, rank)`: the newer flight's bar at the older bar's rank in the lease's stable bare ground (quantile matching)."""
+    n, lo, hi = BRIGHT_HIST
+    rank = hist_rank(old_hist, lo, hi, old_bar)
+    return hist_quantile(new_hist, lo, hi, min(max(rank, 1e-6), 1 - 1e-6)), rank
+
+# --- the histograms (GeoBrix counts, numpy reads them) ---------------------------------------------------------------------
+
+
+def hist_quantile(counts, lo, hi, q):
+    """The value at quantile `q` of a histogram of equal buckets over `[lo, hi)`, interpolated inside its bucket."""
+    import numpy as np
+
+    c = np.asarray(counts, dtype="float64")
+    total = c.sum()
+    if total <= 0:
+        raise ValueError("an empty histogram has no quantile")
+    width = (hi - lo) / len(c)
+    cum = np.cumsum(c)
+    target = q * total
+    i = int(np.searchsorted(cum, target, side="left"))
+    i = min(i, len(c) - 1)
+    before = cum[i - 1] if i > 0 else 0.0
+    frac = (target - before) / c[i] if c[i] > 0 else 0.0
+    return float(lo + (i + frac) * width)
+
+
+def hist_rank(counts, lo, hi, x):
+    """The share of a histogram's values under `x` (the inverse of `hist_quantile`)."""
+    import numpy as np
+
+    c = np.asarray(counts, dtype="float64")
+    width = (hi - lo) / len(c)
+    pos = (x - lo) / width
+    i = int(math.floor(pos))
+    if i < 0:
+        return 0.0
+    if i >= len(c):
+        return 1.0
+    return float((c[:i].sum() + (pos - i) * c[i]) / c.sum())
+
+
+def bars(ref_old_hist, old_hist, new_hist, q=BRIGHT_QUANTILE):
+    """`(bright_old_min, bright_new_min, rank)` of one lease: the older bar (quantile `q` of `ref_old_hist`, the stable bare ground of
+    the lease that sets it) and the newer bar at its rank in this lease's stable bare ground (`newer_bar`)."""
+    n, lo, hi = BRIGHT_HIST
+    old_bar = hist_quantile(ref_old_hist, lo, hi, q)
+    new_bar, rank = newer_bar(old_bar, old_hist, new_hist)
+    return old_bar, new_bar, rank
+
+
+_FLIGHT_DATE = re.compile(r"_(\d{8})\.tiff?$")
+
+
+def flight_dates(files):
+    """The flight days in NAIP file names (`..._20120811.tif`), sorted; a name without one is `unknown`."""
+    out = set()
+    for f in files:
+        m = _FLIGHT_DATE.search(os.path.basename(f))
+        out.add(m.group(1) if m else "unknown")
+    return sorted(out)
+
 
 # --- the expressions of gbx_rst_mapalgebra ---------------------------------------------------------------------------------
 
@@ -76,37 +172,80 @@ def brightness_expr():
     return _envelope("(A + B + C) / 3", {"A": (0, 1), "B": (0, 2), "C": (0, 3)})
 
 
-def changed_expr():
+def _num(x):
+    return f"{x:.4f}".rstrip("0").rstrip(".") if isinstance(x, float) else str(x)
+
+
+def changed_expr(cal):
     """1 where the newer block is a pad and the older was not, else 0. Inputs, in order: the newer block brightness, the newer
     block's greenest NDVI, the older block brightness, the older block's greenest NDVI."""
-    now = f"(A >= {BRIGHT_NEW_MIN:g}) * (B < {NDVI_NEW_MAX:g})"
-    then = f"(C >= {BRIGHT_OLD_MIN:g}) * ((D - ({NDVI_SHIFT:g})) < {NDVI_OLD_MAX:g})"
+    now = f"(A >= {_num(cal.bright_new_min)}) * (B < {_num(NDVI_BARE)})"
+    then = f"(C >= {_num(cal.bright_old_min)}) * ((D - ({_num(cal.ndvi_shift)})) < {_num(NDVI_BARE)})"
     return _envelope(f"{now} * (1 - {then})", {})
 
 
-def drop_expr():
-    """The NDVI drop of a block: the older block NDVI minus the newer one, less the scene offset. Inputs: older, newer."""
-    return _envelope(f"(A - B) - ({NDVI_SHIFT:g})", {})
+def drop_expr(cal):
+    """The NDVI drop of a block: the older block NDVI minus the newer one, less the scene shift. Inputs: older, newer."""
+    return _envelope(f"(A - B) - ({_num(cal.ndvi_shift)})", {})
 
 
-def changed_oracle(bright_new, ndvi_new_max, bright_old, ndvi_old_max):
-    """numpy form of `changed_expr`, for the tests and the check (never the pipeline)."""
-    now = (bright_new >= BRIGHT_NEW_MIN) & (ndvi_new_max < NDVI_NEW_MAX)
-    then = (bright_old >= BRIGHT_OLD_MIN) & ((ndvi_old_max - NDVI_SHIFT) < NDVI_OLD_MAX)
-    return now & ~then
+DIFF_EXPR = _envelope("A - B", {})  # the older block NDVI minus the newer one
 
 
-# The GeoBrix calls, as the app's drawer shows them (the Python of the task is these, column for column).
-GEOBRIX_CALLS = {
-    "align": "gbx_rst_align_to(old_window, new_tile)",
-    "ndvi": "gbx_rst_ndvi(tile, 1, 4)",
-    "brightness": f"gbx_rst_mapalgebra(array(tile), '{brightness_expr()}')",
-    "blocks": "gbx_rst_resample_to_res(x, 2.4, 2.4, 'average') / gbx_rst_resample_to_res(ndvi, 2.4, 2.4, 'max')",
-    "changed": f"gbx_rst_mapalgebra(array(bright_new, ndvi_new_max, bright_old, ndvi_old_max), '{changed_expr()}')",
-    "mask": "gbx_rst_threshold(changed, '>', 0)",
-    "polygons": "SELECT p.geom_wkb FROM blocks, LATERAL gbx_rst_polygonize(mask, 1, 4) p",
-    "ndvi_drop": "gbx_rst_avg(gbx_rst_clip(gbx_rst_fromfile(drop_cog, NULL, polygon_wkt, 'EPSG:26913'), polygon_wkt, false, 'EPSG:26913'))[0]",
-}
+def bare_expr(shift):
+    """1 where a block is bare in both flights (stable bare ground), else 0. Inputs: the newer and the older greenest NDVI."""
+    return _envelope(f"(A < {_num(NDVI_BARE)}) * ((B - ({_num(shift)})) < {_num(NDVI_BARE)})", {})
+
+
+# A where the mask B (1, NoData elsewhere) is valid. The expression names B: gbx_rst_mapalgebra leaves a pixel valid where an input
+# the expression does not name is NoData (checked: '{"calc": "A"}' over [A, B] keeps A where B is NoData), so "A" alone would not mask.
+KEEP_A = _envelope("A * B", {})
+
+
+def changed_oracle(bright_new, ndvi_new_max, bright_old, ndvi_old_max, cal):
+    """numpy form of `changed_expr`, for the tests and the check (never the pipeline). A NaN block is not changed."""
+    import numpy as np
+
+    with np.errstate(invalid="ignore"):
+        now = (bright_new >= cal.bright_new_min) & (ndvi_new_max < NDVI_BARE)
+        then = (bright_old >= cal.bright_old_min) & ((ndvi_old_max - cal.ndvi_shift) < NDVI_BARE)
+    valid = np.isfinite(bright_new) & np.isfinite(ndvi_new_max) & np.isfinite(bright_old) & np.isfinite(ndvi_old_max)
+    return now & ~then & valid
+
+
+# --- the GeoBrix calls, as executed (the app's drawer and the table comments show them) ----------------------------------------
+
+
+POLYGONIZE = ("mask", 1, 4)  # the tile column, the band and the connectedness of gbx_rst_polygonize
+
+
+def made_by(cal, new_vrt, old_vrt, res, drop_cog):
+    """The GeoBrix calls that made the change of one lease, as the task runs them (Python, `rx` = `databricks.labs.gbx.rasterx.
+    functions`), with the lease's values in place: `{step: text}`. `res` is the block size in metres."""
+    r = _num(float(res))
+    return {
+        "tiles": f"rx.rst_tooverlappingtiles(rst_fromfile('{new_vrt}'), {TILE}, {TILE}, 0) -> new = rx.rst_initnodata(tile)",
+        "align": f"old = rx.rst_align_to(rx.rst_initnodata(rx.rst_fromfile('{old_vrt}', None, <tile box + {_num(OLD_MARGIN_M)} m>, '{UTM}')), new)",
+        "blocks": (
+            f"rx.rst_resample_to_res(rx.rst_mapalgebra(array(<flight>), '{brightness_expr()}'), {r}, {r}, 'average'); "
+            f"rx.rst_resample_to_res(rx.rst_ndvi(<flight>, 1, 4), {r}, {r}, 'max'); rx.rst_resample_to_res(rx.rst_ndvi(<flight>, 1, 4), {r}, {r}, 'average')"
+        ),
+        "calibrate": (
+            f"median of rx.rst_histogram(rx.rst_mapalgebra(array(ndvi_old, ndvi_new), '{DIFF_EXPR}'), {NDVI_HIST[0]}, {_num(NDVI_HIST[1])}, {_num(NDVI_HIST[2])}, False) = {_num(cal.ndvi_shift)}; "
+            f"stable bare = rx.rst_threshold(rx.rst_mapalgebra(array(ndvi_new_max, ndvi_old_max), '{bare_expr(cal.ndvi_shift)}'), '>', 0.0); "
+            f"rx.rst_histogram(rx.rst_mapalgebra(array(bright_<flight>, stable bare), '{KEEP_A}'), {BRIGHT_HIST[0]}, {_num(BRIGHT_HIST[1])}, {_num(BRIGHT_HIST[2])}, False) "
+            f"-> older bar {_num(cal.bright_old_min)} (quantile {_num(BRIGHT_QUANTILE)} of the {REFERENCE_WINDOW} lease), newer bar {_num(cal.bright_new_min)} (rank {_num(cal.quantile)})"
+        ),
+        "mask": f"rx.rst_threshold(rx.rst_mapalgebra(array(bright_new, ndvi_new_max, bright_old, ndvi_old_max), '{changed_expr(cal)}'), '>', 0.0)",
+        "polygons": f"rx.rst_polygonize(blocks.select({', '.join(repr(e) for e in EDGES)}, 'mask'), {POLYGONIZE[0]!r}, {POLYGONIZE[1]}, {POLYGONIZE[2]})",
+        "drop": f"rx.rst_mapalgebra(array(ndvi_old, ndvi_new), '{drop_expr(cal)}') -> gtiff_gbx -> mint_vrt -> prepare_cog '{drop_cog}'",
+        "ndvi_drop": f"rx.rst_avg(rx.rst_clip(rx.rst_fromfile('{drop_cog}', None, wkt_utm, '{UTM}'), wkt_utm, False, '{UTM}'))[0]",
+    }
+
+
+def made_by_text(calls):
+    """The calls of `made_by` as one line for a comment: `step: call; ...`."""
+    return " | ".join(f"{k}: {v}" for k, v in calls.items())
 
 
 # --- the grids -------------------------------------------------------------------------------------------------------------
@@ -156,31 +295,42 @@ def tile_range(grid, box, tile=TILE):
     return c0, c1, r0, r1
 
 
-def same_grid_files(files, keep_box, crs=UTM):
-    """The files that meet `keep_box`, of the pixel size most of them share (a VRT mosaic needs one pixel size)."""
+def lease_grid_files(files, lease_box, keep_box, crs=UTM):
+    """`(files, res)` of the newer grid: of the pixel sizes whose files together cover the lease's box (EPSG:26913), the finest, and
+    of those the files that meet `keep_box`; a VRT mosaic takes one pixel size. When no one pixel size covers the lease (a lease
+    across the state line: Texas 0.6 m, New Mexico 0.3 m), `(all files that meet keep_box, the coarsest size among them)`: the task
+    then mosaics them to that size with GeoBrix (`raster.naip_picture` with the four bands). No file over the lease is refused."""
     import rasterio
     from rasterio.warp import transform_bounds
+    from shapely.geometry import box
+    from shapely.ops import unary_union
 
-    meets = {}
+    by_res = {}
     for f in files:
         with rasterio.open(f) as s:
-            b = transform_bounds(s.crs, crs, *s.bounds)
-            if intersect(b, keep_box):
-                meets.setdefault(round(abs(s.res[0]), 3), []).append(f)
-    if not meets:
-        raise RuntimeError("no newer NAIP file meets the window. Fix: run the land task for naip and naip_change.")
-    return sorted(max(meets.values(), key=len))
+            by_res.setdefault(round(abs(s.res[0]), 3), []).append((f, box(*transform_bounds(s.crs, crs, *s.bounds))))
+    lease, keep = box(*lease_box), box(*keep_box)
+    covering = sorted(r for r, fs in by_res.items() if unary_union([b for _, b in fs]).covers(lease))
+    if covering:
+        return sorted(f for f, b in by_res[covering[0]] if b.intersects(keep)), covering[0]
+    meets = {r: [f for f, b in fs if b.intersects(keep)] for r, fs in by_res.items()}
+    meets = {r: fs for r, fs in meets.items() if fs}
+    if not meets or not unary_union([b for fs in by_res.values() for _, b in fs]).intersects(lease):
+        raise RuntimeError(f"no newer NAIP file meets the lease ({sorted(by_res)} m). Fix: run the land task for naip and naip_change.")
+    return sorted(f for fs in meets.values() for f in fs), max(meets)
 
 
 # --- the GeoBrix pixel work -------------------------------------------------------------------------------------------------
 
 TILE_FIELDS = ("cellid", "raster", "path", "path_mode", "window", "clip_polygon", "clip_crs", "crs", "metadata")
+EDGES = ["r", "c", "x0", "x1", "y0", "y1"]
+BLOCK_COLS = ["bright_new", "bright_old", "ndvi_new_max", "ndvi_old_max", "ndvi_new", "ndvi_old"]
 
 
 def block_frame(spark, new_vrt, old_vrt, box, partitions=64):
     """One row per tile of the newer mosaic that meets `box` (EPSG:26913): `r`, `c` (pixel offsets), the tile's edges `x0`, `x1`,
-    `y0`, `y1` (metres), `changed` (1/0 per block),
-    `mask` (the changed blocks, NoData elsewhere) and `drop` (the NDVI drop per block), all at 2.4 m, all by GeoBrix."""
+    `y0`, `y1` (metres), and the 2.4 m block rasters of `BLOCK_COLS` (brightness, greenest NDVI and mean NDVI of each flight),
+    all by GeoBrix. Black (0) is NoData in both flights."""
     from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import functions as F
 
@@ -201,16 +351,16 @@ def block_frame(spark, new_vrt, old_vrt, box, partitions=64):
     m = OLD_MARGIN_M
     x0, x1, y0, y1 = F.col("x0") - m, F.col("x1") + m, F.col("y0") - m, F.col("y1") + m
     old_wkt = F.format_string("POLYGON((%.3f %.3f, %.3f %.3f, %.3f %.3f, %.3f %.3f, %.3f %.3f))", x0, y0, x1, y0, x1, y1, x0, y1, x0, y0)
-    d = d.withColumn("old", rx.rst_align_to(rx.rst_fromfile(F.lit(old_vrt), None, old_wkt, UTM), F.col("new")))
+    d = d.withColumn("new", rx.rst_initnodata(F.col("new")))
+    d = d.withColumn("old", rx.rst_align_to(rx.rst_initnodata(rx.rst_fromfile(F.lit(old_vrt), None, old_wkt, UTM)), F.col("new")))
     res = float(g.res * BLOCK)
 
     def block(col, how):
         return rx.rst_resample_to_res(col, res, res, how)
 
     bright = F.lit(brightness_expr())
-    edges = ["r", "c", "x0", "x1", "y0", "y1"]
-    d = d.select(
-        *edges,
+    return d.select(
+        *EDGES,
         block(rx.rst_mapalgebra(F.array("new"), bright), "average").alias("bright_new"),
         block(rx.rst_mapalgebra(F.array("old"), bright), "average").alias("bright_old"),
         block(rx.rst_ndvi(F.col("new"), 1, 4), "max").alias("ndvi_new_max"),
@@ -218,12 +368,78 @@ def block_frame(spark, new_vrt, old_vrt, box, partitions=64):
         block(rx.rst_ndvi(F.col("new"), 1, 4), "average").alias("ndvi_new"),
         block(rx.rst_ndvi(F.col("old"), 1, 4), "average").alias("ndvi_old"),
     )
-    d = d.select(
-        *edges,
-        rx.rst_mapalgebra(F.array("bright_new", "ndvi_new_max", "bright_old", "ndvi_old_max"), F.lit(changed_expr())).alias("changed"),
-        rx.rst_mapalgebra(F.array("ndvi_old", "ndvi_new"), F.lit(drop_expr())).alias("drop"),
+
+
+def _summed(rows, key="h"):
+    import numpy as np
+
+    total = None
+    for r in rows:
+        h = r[key]
+        if h is None:
+            continue
+        a = np.asarray(h.get("band_1") or [], dtype="int64")
+        if a.size:
+            total = a if total is None else total + a
+    return total
+
+
+def calibrate_lease(blocks, window_name, old_flight, new_flights):
+    """The shift and the stable bare ground of one lease's blocks, by GeoBrix: `(shift, hist_old, hist_new, stable, valid)` where
+    the histograms are of the stable bare ground's brightness in each flight (`BRIGHT_HIST`) and `stable`/`valid` are block counts."""
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
+
+    nb, nlo, nhi = NDVI_HIST
+    diff = rx.rst_mapalgebra(F.array("ndvi_old", "ndvi_new"), F.lit(DIFF_EXPR))
+    rows = blocks.select(rx.rst_histogram(diff, nb, nlo, nhi, False).alias("h")).collect()
+    h = _summed(rows)
+    if h is None or h.sum() == 0:
+        raise RuntimeError(f"the {window_name} lease has no block valid in both flights. Fix: the two NAIP vintages must overlap.")
+    shift = hist_quantile(h, nlo, nhi, 0.5)
+    bare = rx.rst_threshold(rx.rst_mapalgebra(F.array("ndvi_new_max", "ndvi_old_max"), F.lit(bare_expr(shift))), ">", 0.0)
+    bb, blo, bhi = BRIGHT_HIST
+    keep = F.lit(KEEP_A)
+    rows = blocks.select(
+        rx.rst_histogram(rx.rst_mapalgebra(F.array("bright_old", bare), keep), bb, blo, bhi, False).alias("o"),
+        rx.rst_histogram(rx.rst_mapalgebra(F.array("bright_new", bare), keep), bb, blo, bhi, False).alias("n"),
+    ).collect()
+    ho, hn = _summed(rows, "o"), _summed(rows, "n")
+    if ho is None or hn is None or ho.sum() == 0:
+        raise RuntimeError(f"the {window_name} lease has no ground bare in both flights. Fix: read the NDVI of the two vintages.")
+    return shift, ho, hn, int(ho.sum()), int(h.sum())
+
+
+def lease_valid_share(blocks, lease_wkt, res):
+    """The share of the lease (WKT, EPSG:4326) where both flights have a pixel: the blocks valid in both inside it (a GeoBrix clip of
+    the NDVI difference and its histogram) over the lease's area in blocks."""
+    import pyproj
+    import shapely
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
+    from shapely.ops import transform as shp_transform
+
+    lease = shp_transform(pyproj.Transformer.from_crs("EPSG:4326", UTM, always_xy=True).transform, shapely.from_wkt(lease_wkt))
+    x0, y0, x1, y1 = lease.bounds
+    meets = blocks.where((F.col("x1") > x0) & (F.col("x0") < x1) & (F.col("y1") > y0) & (F.col("y0") < y1))
+    diff = rx.rst_mapalgebra(F.array("ndvi_old", "ndvi_new"), F.lit(DIFF_EXPR))
+    clipped = rx.rst_clip(diff, F.lit(lease.wkt), F.lit(False), UTM)
+    nb, lo, hi = NDVI_HIST
+    h = _summed(meets.select(rx.rst_histogram(clipped, nb, lo, hi, False).alias("h")).collect())
+    return 0.0 if h is None else min(1.0, float(h.sum()) / (lease.area / (res * res)))
+
+
+def rule_frame(blocks, cal):
+    """`blocks` with `mask` (the changed blocks, NoData elsewhere) and `drop` (the NDVI drop per block) under the lease's thresholds."""
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
+
+    changed = rx.rst_mapalgebra(F.array("bright_new", "ndvi_new_max", "bright_old", "ndvi_old_max"), F.lit(changed_expr(cal)))
+    return blocks.select(
+        *EDGES,
+        rx.rst_threshold(changed, ">", 0.0).alias("mask"),
+        rx.rst_mapalgebra(F.array("ndvi_old", "ndvi_new"), F.lit(drop_expr(cal))).alias("drop"),
     )
-    return d.withColumn("mask", rx.rst_threshold(F.col("changed"), ">", 0.0))
 
 
 def pieces_frame(blocks):
@@ -231,8 +447,7 @@ def pieces_frame(blocks):
     EPSG:26913, with the edges of their tile."""
     from databricks.labs.gbx.rasterx import functions as rx
 
-    cols = ["r", "c", "x0", "x1", "y0", "y1"]
-    return rx.rst_polygonize(blocks.select(*cols, "mask"), "mask", 1, 4).select(*cols, "geom_wkb")
+    return rx.rst_polygonize(blocks.select(*EDGES, "mask"), *POLYGONIZE).select(*EDGES, "geom_wkb")
 
 
 def write_block_tiles(blocks, col, out_dir, name):
@@ -302,17 +517,32 @@ FROM numbered n JOIN y ON y.window_name = n.window_name
 LEFT JOIN near ON near.id = n.id"""
 
 
+PRODUCT_CALL = (
+    f"st_union_agg(st_geomfromwkb(geom_wkb, {UTM_SRID})) -> st_dump -> st_makevalid -> st_buffer(st_buffer(g, -{OPEN_M:g}), {OPEN_M:g}) -> st_dump "
+    f"-> st_area >= {MIN_ACRES:g} acre; nearest well: min(st_distance(g, st_transform(wells.geom, {UTM_SRID}))) where st_dwithin(.., {WELL_SEARCH_M:g}); "
+    f"is_pad: st_area between {PAD_ACRES[0]:g} and {PAD_ACRES[1]:g} acres; geometry: st_transform(g, 4326)"
+)
+SUMMARY_CALL = (
+    f"per lease: sum(st_area(st_intersection(st_transform(geometry, {UTM_SRID}), st_transform(lease, {UTM_SRID})))) / acre, "
+    f"count_if(is_pad AND st_contains(lease, st_centroid(polygon))), and of those count_if(NOT has_well_100m)"
+)
+
 Lease = namedtuple("Lease", "aoi_name wkt window")
 
 
-def summary_sql(polygons, out, leases, windows):
+def summary_sql(polygons, out, leases, windows, covered=None):
     """`CREATE OR REPLACE TABLE <out>`: per lease, the new disturbed acres inside it, the new pads (centroid inside, `is_pad`)
-    and those of them with no well within `WELL_M`. A lease whose window has no imagery has a row of zeros and a note."""
+    and those of them with no well within `WELL_M`. A lease whose window has no imagery has a row of zeros and a note; a lease that
+    both flights cover only in part (`covered`: `{window: share}`) says how much, since change is found only there."""
     rows = []
+    covered = covered or {}
     for lease in leases:
         years = windows.get(lease.window)
         since, to = years if years else ("NULL", "NULL")
+        share = covered.get(lease.window)
         note = "" if years else "no NAIP of two vintages covers this lease"
+        if years and share is not None and share < 0.99:
+            note = f"both flights cover {share:.0%} of this lease; change is found only there"
         rows.append(f"('{lease.aoi_name}', '{lease.wkt}', '{lease.window}', {since}, {to}, '{note}')")
     return f"""CREATE OR REPLACE TABLE {out} AS
 WITH a AS (
@@ -330,18 +560,55 @@ FROM a LEFT JOIN p ON p.window_name = a.window_name AND st_intersects(p.g, a.g)
 GROUP BY a.aoi_name, a.since_year, a.to_year, a.note"""
 
 
-def recount_sql(polygons, leases):
-    """The summary again, another way: the acres in an equal-area CRS (EPSG:5070), a pad by its `acres` column, the centroid
-    test in lon/lat. A check of `summary_sql`: it agrees to 1% in acres and exactly in counts, or the summary is wrong."""
+RECOUNT_SRID = 32613  # UTM zone 13N on WGS 84: another CRS than the summary's NAD 83 one, for the well test
+
+
+def recount_sql(polygons, wells, leases):
+    """The summary again, from the geometry alone: the acres in an equal-area CRS (EPSG:5070) of the lon/lat intersection, a pad by
+    its area in EPSG:5070 (not the `acres` or `is_pad` column), the centroid test in lon/lat, and "no well within 100 m" by
+    `st_dwithin` in EPSG:32613 (WGS 84, not the summary's NAD 83 grid) against the wells (not `nearest_well_m`). `borderline` counts the polygons that the two forms may decide
+    differently honestly: a pad of 1 or 5 acres within 1%, a well at 100 m within 2 m. The check allows that many differences."""
     lo, hi = PAD_ACRES
     vals = ", ".join(f"('{x.aoi_name}', '{x.wkt}')" for x in leases)
-    return f"""WITH a AS (SELECT aoi_name, st_geomfromtext(wkt, 4326) AS g FROM VALUES {vals} AS v(aoi_name, wkt))
+    return f"""WITH a AS (SELECT aoi_name, st_geomfromtext(wkt, 4326) AS g FROM VALUES {vals} AS v(aoi_name, wkt)),
+p0 AS (
+  SELECT p.id, p.geometry, st_area(st_transform(p.geometry, 5070)) / {ACRE_M2} AS acres_5070, p.nearest_well_m,
+         st_transform(p.geometry, {RECOUNT_SRID}) AS g2
+  FROM {polygons} p
+),
+p AS (SELECT *, st_xmin(g2) AS x0, st_xmax(g2) AS x1, st_ymin(g2) AS y0, st_ymax(g2) AS y1 FROM p0),
+w AS (
+  SELECT g2, st_x(g2) AS x, st_y(g2) AS y FROM (SELECT st_transform(geom, {RECOUNT_SRID}) AS g2 FROM {wells}
+  WHERE st_intersects(geom, (SELECT st_buffer(st_envelope_agg(geometry), 0.01) FROM {polygons})))
+),
+-- the box test first (numbers, a range join), then st_dwithin on the few wells it leaves
+near AS (
+  SELECT p.id, count(w.g2) > 0 AS has_well FROM p LEFT JOIN w
+    ON w.x BETWEEN p.x0 - {WELL_M:g} AND p.x1 + {WELL_M:g} AND w.y BETWEEN p.y0 - {WELL_M:g} AND p.y1 + {WELL_M:g} AND st_dwithin(w.g2, p.g2, {WELL_M:g})
+  GROUP BY p.id
+)
 SELECT a.aoi_name,
        coalesce(sum(st_area(st_transform(st_intersection(p.geometry, a.g), 5070))), 0) / {ACRE_M2} AS acres,
-       count_if(p.acres BETWEEN {lo:g} AND {hi:g} AND st_contains(a.g, st_centroid(p.geometry))) AS pads,
-       count_if(p.acres BETWEEN {lo:g} AND {hi:g} AND st_contains(a.g, st_centroid(p.geometry)) AND (p.nearest_well_m IS NULL OR p.nearest_well_m > {WELL_M:g})) AS no_well
-FROM a LEFT JOIN {polygons} p ON st_intersects(p.geometry, a.g)
+       count_if(p.acres_5070 BETWEEN {lo:g} AND {hi:g} AND st_contains(a.g, st_centroid(p.geometry))) AS pads,
+       count_if(p.acres_5070 BETWEEN {lo:g} AND {hi:g} AND st_contains(a.g, st_centroid(p.geometry)) AND NOT near.has_well) AS no_well,
+       count_if(st_contains(a.g, st_centroid(p.geometry)) AND (abs(p.acres_5070 - {lo:g}) < {lo * 0.01:g} OR abs(p.acres_5070 - {hi:g}) < {hi * 0.01:g}
+                OR abs(coalesce(p.nearest_well_m, 0) - {WELL_M:g}) < 2)) AS borderline
+FROM a LEFT JOIN p ON st_intersects(p.geometry, a.g) LEFT JOIN near ON near.id = p.id
 GROUP BY a.aoi_name"""
+
+
+def recount_verdict(summary, again):
+    """The failures of the recount against the summary of one lease: `summary` and `again` are dicts of its two rows. Acres agree
+    to 1% (or 0.05 acre); pads and pads without a well differ by no more than the borderline polygons."""
+    out = []
+    s_acres, a_acres = float(summary["disturbed_acres_new"]), float(again["acres"])
+    if abs(a_acres - s_acres) > max(0.01 * s_acres, 0.05):
+        out.append(f"acres {s_acres} against {a_acres:.2f}")
+    slack = int(again["borderline"])
+    for k_s, k_a in (("new_pads", "pads"), ("pads_without_well_100m", "no_well")):
+        if abs(int(summary[k_s]) - int(again[k_a])) > slack:
+            out.append(f"{k_s} {summary[k_s]} against {again[k_a]} (borderline {slack})")
+    return out
 
 
 # --- the spot check ------------------------------------------------------------------------------------------------------------
@@ -379,9 +646,10 @@ def read_vintage(files, wkt_utm, res, pad_m=10.0):
     return out, tf
 
 
-def spot_check(polygon_wkt_utm, new_files, old_files, new_res):
+def spot_check(polygon_wkt_utm, new_files, old_files, new_res, cal):
     """What the two vintages hold under one polygon, read with rasterio and numpy: the share of its blocks that the rule
-    (`changed_oracle`) flags, the mean brightness of each vintage, and the mean NDVI drop (older less newer, less the shift)."""
+    (`changed_oracle`) flags, the mean brightness of each vintage, and the mean NDVI drop (older less newer, less the shift), over
+    the pixels valid in both flights. A polygon with no such pixel has `blocks` 0 and NaN values: `spot_verdict` fails it."""
     import numpy as np
     from rasterio.features import geometry_mask
     from shapely import wkt as shp_wkt
@@ -397,14 +665,37 @@ def spot_check(polygon_wkt_utm, new_files, old_files, new_res):
     valid = (new.max(axis=0) > 0) & (old.max(axis=0) > 0)
     nn, no = np.where(valid, ndvi(new), np.nan), np.where(valid, ndvi(old), np.nan)
     bn, bo = np.where(valid, new[:3].mean(axis=0), np.nan), np.where(valid, old[:3].mean(axis=0), np.nan)
-    flags = changed_oracle(block_mean(bn), block_mean(nn, how="max"), block_mean(bo), block_mean(no, how="max"))
-    inside_px = geometry_mask([shp_wkt.loads(polygon_wkt_utm)], out_shape=bn.shape, transform=tf, invert=True)
-    inside_blocks = block_mean(inside_px.astype("float32")) >= 0.5
-    drop = (no - nn) - NDVI_SHIFT
-    return {
-        "flagged_share": float(flags[inside_blocks].mean()),
-        "bright_new": float(np.nanmean(bn[inside_px])),
-        "bright_old": float(np.nanmean(bo[inside_px])),
-        "ndvi_drop": float(np.nanmean(drop[inside_px])),
-        "blocks": int(inside_blocks.sum()),
-    }
+    with np.errstate(invalid="ignore"), __import__("warnings").catch_warnings():
+        __import__("warnings").simplefilter("ignore")
+        flags = changed_oracle(block_mean(bn), block_mean(nn, how="max"), block_mean(bo), block_mean(no, how="max"), cal)
+        inside_px = geometry_mask([shp_wkt.loads(polygon_wkt_utm)], out_shape=bn.shape, transform=tf, invert=True) & valid
+        inside_blocks = block_mean(inside_px.astype("float32")) >= 0.5
+        drop = (no - nn) - cal.ndvi_shift
+        n = int(inside_blocks.sum())
+        return {
+            "flagged_share": float(flags[inside_blocks].mean()) if n else float("nan"),
+            "bright_new": float(np.nanmean(bn[inside_px])) if inside_px.any() else float("nan"),
+            "bright_old": float(np.nanmean(bo[inside_px])) if inside_px.any() else float("nan"),
+            "ndvi_drop": float(np.nanmean(drop[inside_px])) if inside_px.any() else float("nan"),
+            "blocks": n,
+        }
+
+
+def spot_verdict(s, ndvi_drop, cal):
+    """The failures of one polygon's spot check (empty when it passes). Every value must be finite and the polygon must have blocks
+    valid in both flights, so missing data fails the check. Then: at least 75% of its blocks meet the rule, the newer flight is at
+    least its bar less 10, and the NDVI drop agrees with GeoBrix's to 0.01."""
+    out = []
+    vals = [s["flagged_share"], s["bright_new"], s["bright_old"], s["ndvi_drop"], ndvi_drop if ndvi_drop is not None else float("nan")]
+    if s["blocks"] <= 0:
+        out.append("no block valid in both flights")
+    if not all(math.isfinite(v) for v in vals):
+        out.append("a value is not finite (no pixel valid in both flights, or no ndvi_drop)")
+        return out
+    if s["flagged_share"] < 0.75:
+        out.append(f"{s['flagged_share']:.0%} of its blocks meet the rule")
+    if s["bright_new"] < cal.bright_new_min - 10:
+        out.append(f"brightness {s['bright_new']:.0f} now, under the bar {cal.bright_new_min:.0f} less 10")
+    if abs(s["ndvi_drop"] - ndvi_drop) > 0.01:
+        out.append(f"NDVI drop {s['ndvi_drop']:.4f} against {ndvi_drop:.4f}")
+    return out

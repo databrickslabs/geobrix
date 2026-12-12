@@ -56,6 +56,11 @@ from tiles import _raster as T  # noqa: E402
 from tiles import _vector as V  # noqa: E402
 
 STEPS = ("derive", "polygons", "tiles", "publish", "check")
+GBX_FUNCTIONS = [
+    "gbx_rst_fromfile", "gbx_rst_tooverlappingtiles", "gbx_rst_align_to", "gbx_rst_initnodata", "gbx_rst_ndvi", "gbx_rst_mapalgebra",
+    "gbx_rst_resample_to_res", "gbx_rst_histogram", "gbx_rst_threshold", "gbx_rst_polygonize", "gbx_rst_clip", "gbx_rst_avg",
+    "gbx_rst_band", "gbx_rst_frombands", "gbx_rst_xyzpyramid", "gbx_st_asmvt_pyramid",
+]
 LEASES = (C.Lease("hero", HERO_AOI_WKT, "pad_window"), C.Lease("escarpment", ESCARPMENT_AOI_WKT, "escarpment"))
 ATTRIBUTION = "USDA Farm Production and Conservation Business Center, NAIP"
 POLYGONS_COMMENT = (
@@ -67,7 +72,7 @@ POLYGONS_COLUMNS = {
     "id": "chg_<window>_<n>, numbered north to south",
     "geometry": "The polygon, GEOMETRY(4326)",
     "acres": "Area in acres (computed in UTM zone 13N, EPSG:26913)",
-    "ndvi_drop": "Mean NDVI of the older flight less the newer one over the polygon, less the scene offset of -0.0446",
+    "ndvi_drop": "Mean NDVI of the older flight less the newer one over the polygon, less the lease's NDVI shift (change_calibration)",
     "first_year": "The older NAIP flight",
     "last_year": "The newer NAIP flight",
     "nearest_well_m": "Metres to the nearest well of the wells table (EPSG:26913), NULL when none is within 5 km",
@@ -148,52 +153,126 @@ def vintages(c):
 # --- 1. the pixels -------------------------------------------------------------------------------------------------------------
 
 
+CALIBRATION_COMMENT = (
+    "The thresholds of the change rule of each lease, derived from its pixels on the ground that did not change: the NDVI shift "
+    "between the flights (median over the blocks valid in both), and the brightness bars of a pad (on the older flight, shared by "
+    "both leases, the quantile of the reference lease's stable bare ground; on each newer flight, the same rank of the lease's own "
+    "stable bare ground). One row per lease."
+)
+CALIBRATION_COLUMNS = {
+    "window_name": "pad_window (around the hero lease) or escarpment",
+    "old_year": "The older NAIP flight",
+    "new_year": "The newer NAIP flight",
+    "old_flight": "The day of the older flight (from the NAIP file names)",
+    "new_flights": "The days of the newer flight",
+    "ndvi_shift": "Median of the block mean NDVI, older less newer, over the blocks valid in both flights",
+    "bright_old_min": "Brightness bar of a pad on the older flight (mean of red, green, blue, 0-255)",
+    "bright_new_min": "Brightness bar of a pad on the newer flight",
+    "rank": "The rank of the older bar in this lease's stable bare ground; the newer bar is that quantile of the newer flight",
+    "stable_blocks": "2.4 m blocks bare in both flights (stable bare ground)",
+    "valid_blocks": "2.4 m blocks valid in both flights",
+    "lease_covered": "Share of the lease where both flights have pixels: change is found only there",
+    "bar_source": "Where the older flight's bar comes from: one flight shared by the leases (the reference lease), or each lease's own",
+    "gbx_calls": "The GeoBrix calls that made this lease's change, as run, with these values",
+}
+
+
+def _windows(vint):
+    return [w for w in NAIP_CHANGE_WINDOWS if w.name in vint]
+
+
 def derive(spark, c, vint):
-    """The change pieces of each window (`change_pieces`) and the NDVI drop COG of each; returns `{window: {...}}`."""
+    """The 2.4 m blocks of each lease (by GeoBrix), the thresholds from them (`change_calibration`), then the change pieces
+    (`change_pieces`) and the NDVI drop COG of each lease. Returns `{window: Calibration}`."""
     from databricks.labs.gbx.ds._mosaic import mint_vrt
     from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 
     d = dirs(c)
     os.makedirs(d["cogs"], exist_ok=True)
-    pieces_table = fq(c, "change_pieces")
     scratch = new_local_temp_dir("strata_change_")
-    made, first = {}, True
+    info, hists = {}, {}
     try:
-        for win in NAIP_CHANGE_WINDOWS:
-            if win.name not in vint:
-                continue
+        # 1. the blocks of each lease, kept in a table so the calibration and the rule read them, not the chain
+        for win in _windows(vint):
             old_year, old_files, new_year, new_files = vint[win.name]
             t0 = time.time()
             old_vrt = mint_vrt(old_files, out=f"{d['cogs']}/{win.name}_{old_year}.vrt")
             keep = C.intersect(C.window_utm(win.bbox), C.bounds_of(old_vrt))
-            new_files = C.same_grid_files(new_files, keep)
-            new_vrt = mint_vrt(new_files, out=f"{d['cogs']}/{win.name}_{new_year}.vrt")
+            if keep is None:
+                raise RuntimeError(f"the staged {old_year} NAIP of {win.name} does not meet its window {win.bbox} (the window moved?). Fix: land naip and naip_change again (land_force=true).")
+            lease = C.window_utm(_shp_bounds(win.lease_wkt))
+            new_files, new_res = C.lease_grid_files(new_files, lease, keep)
+            if len({round(C.grid_of(f).res, 3) for f in new_files}) == 1:
+                new_vrt = mint_vrt(new_files, out=f"{d['cogs']}/{win.name}_{new_year}.vrt")
+            else:  # no one pixel size covers the lease: GeoBrix mosaics the four bands to the coarsest size first
+                say(f"WINDOW {win.name}: the {new_year} flight has pixel sizes {sorted({round(C.grid_of(f).res, 3) for f in new_files})} over the lease; mosaicking to {new_res:g} m")
+                mosaic = R.naip_picture(spark, new_files, win.bbox, d["cogs"], f"{win.name}_{new_year}_mosaic", scratch, f"{d['cogs']}/.work_{win.name}_mosaic", res=new_res, bands=(1, 2, 3, 4))
+                shutil.rmtree(f"{d['cogs']}/.work_{win.name}_mosaic", ignore_errors=True)
+                new_vrt = mint_vrt([mosaic], out=f"{d['cogs']}/{win.name}_{new_year}.vrt")
             box = C.intersect(keep, C.bounds_of(new_vrt))
             g = C.grid_of(new_vrt)
-            c0, c1, r0, r1 = C.tile_range(g, box)
-            say(f"WINDOW {win.name}: {old_year} ({len(old_files)} files, {C.grid_of(old_vrt).res:g} m) against {new_year} ({len(new_files)} files, {g.res:g} m); box {[round(v) for v in box]}; {((c1 - c0) // C.TILE + 1) * ((r1 - r0) // C.TILE + 1)} tiles at most")
-            # the blocks are written once, so the polygons and the drop COG do not run the chain twice
-            blocks_table = fq(c, "change_blocks")
-            C.block_frame(spark, new_vrt, old_vrt, box).select("r", "c", "x0", "x1", "y0", "y1", "mask", "drop").write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(blocks_table)
-            blocks = spark.table(blocks_table)
-            say(f"BLOCKS {win.name}: {blocks.count()} tiles at 2.4 m ({time.time() - t0:.0f}s)")
-            pieces = C.pieces_frame(blocks).withColumn("window_name", F.lit(win.name))
-            pieces.write.mode("overwrite" if first else "append").option("overwriteSchema", "true").saveAsTable(pieces_table)
-            first = False
-            n = spark.table(pieces_table).where(F.col("window_name") == win.name).count()
-            say(f"PIECES {win.name}: {n} polygons of changed blocks ({time.time() - t0:.0f}s)")
+            say(f"WINDOW {win.name}: {old_year} ({len(old_files)} files, {C.grid_of(old_vrt).res:g} m, flight {C.flight_dates(old_files)}) against {new_year} ({len(new_files)} files at {g.res:g} m, the finest that covers the lease, flights {C.flight_dates(new_files)}); box {[round(v) for v in box]}")
+            blocks_table = fq(c, f"change_blocks_{win.name}")
+            C.block_frame(spark, new_vrt, old_vrt, box).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(blocks_table)
+            n = spark.table(blocks_table).count()
+            say(f"BLOCKS {win.name}: {n} tiles at {g.res * C.BLOCK:g} m ({time.time() - t0:.0f}s)")
             t1 = time.time()
-            tiles_dir = f"{d['cogs']}/.tiles_drop_{win.name}"
+            shift, ho, hn, stable, valid = C.calibrate_lease(spark.table(blocks_table), win.name, C.flight_dates(old_files), C.flight_dates(new_files))
+            covered = C.lease_valid_share(spark.table(blocks_table), win.lease_wkt, g.res * C.BLOCK)
+            say(f"CALIBRATE {win.name}: NDVI shift {shift:.4f} over {valid} blocks valid in both flights; {stable} blocks bare in both ({stable / valid:.0%}); both flights cover {covered:.1%} of the lease ({time.time() - t1:.0f}s)")
+            info[win.name] = dict(old_year=old_year, new_year=new_year, old_vrt=old_vrt, new_vrt=new_vrt, res=g.res * C.BLOCK, shift=shift, stable=stable, valid=valid,
+                                  old_flight=C.flight_dates(old_files), new_flights=C.flight_dates(new_files), table=blocks_table, covered=covered)
+            hists[win.name] = (ho, hn)
+        # 2. the bars: on the older flight (one bar from the reference lease when the older flights are one), carried to each lease's
+        # newer flight by the rank of its own stable bare ground
+        old_bars, source = C.older_bars(hists, {k: v["old_flight"] for k, v in info.items()})
+        say(f"BARS: the older flight's bar from {source}")
+        cals = {}
+        for name, v in info.items():
+            new_bar, rank = C.newer_bar(old_bars[name], *hists[name])
+            cal = C.Calibration(name, v["shift"], old_bars[name], new_bar, rank, v["stable"], v["valid"], ",".join(v["old_flight"]), ",".join(v["new_flights"]))
+            cals[name] = cal
+            say(f"BARS {name}: a pad is brightness >= {old_bars[name]:.1f} in {v['old_year']} and >= {new_bar:.1f} in {v['new_year']} (rank {rank:.3f} of its own stable bare ground)")
+        # 3. the rule, the pieces and the drop COG of each lease
+        pieces_table, first, rows = fq(c, "change_pieces"), True, []
+        for name, v in info.items():
+            t0 = time.time()
+            ruled = C.rule_frame(spark.table(v["table"]), cals[name])
+            C.pieces_frame(ruled).withColumn("window_name", F.lit(name)).write.mode("overwrite" if first else "append").option("overwriteSchema", "true").saveAsTable(pieces_table)
+            first = False
+            n = spark.table(pieces_table).where(F.col("window_name") == name).count()
+            tiles_dir = f"{d['cogs']}/.tiles_drop_{name}"
             shutil.rmtree(tiles_dir, ignore_errors=True)
-            paths = C.write_block_tiles(blocks, "drop", tiles_dir, f"drop_{win.name}")
-            cog = R.mosaic_to_cog(paths, d["cogs"], f"ndvi_drop_{win.name}", scratch)
+            paths = C.write_block_tiles(ruled, "drop", tiles_dir, f"drop_{name}")
+            cog = R.mosaic_to_cog(paths, d["cogs"], f"ndvi_drop_{name}", scratch)
             shutil.rmtree(tiles_dir, ignore_errors=True)
-            say(f"COG {cog}: {len(paths)} tiles, {os.path.getsize(cog) / 1e6:.1f} MB ({time.time() - t1:.0f}s)")
-            spark.sql(f"DROP TABLE IF EXISTS {blocks_table}")
-            made[win.name] = {"old_year": old_year, "new_year": new_year, "drop_cog": cog, "old_vrt": old_vrt, "new_vrt": new_vrt}
+            say(f"PIECES {name}: {n} polygons of changed blocks; COG {cog} {os.path.getsize(cog) / 1e6:.1f} MB ({time.time() - t0:.0f}s)")
+            calls = C.made_by_text(C.made_by(cals[name], v["new_vrt"], v["old_vrt"], v["res"], cog))
+            rows.append((name, v["old_year"], v["new_year"], cals[name].old_flight, cals[name].new_flights, float(cals[name].ndvi_shift), float(cals[name].bright_old_min),
+                         float(cals[name].bright_new_min), float(cals[name].quantile), int(cals[name].stable_blocks), int(cals[name].valid_blocks), float(v["covered"]), source, calls))
+        table = fq(c, "change_calibration")
+        spark.createDataFrame(rows, "window_name string, old_year int, new_year int, old_flight string, new_flights string, ndvi_shift double, bright_old_min double, bright_new_min double, rank double, stable_blocks bigint, valid_blocks bigint, lease_covered double, bar_source string, gbx_calls string").write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+        comment(spark, table, CALIBRATION_COMMENT, CALIBRATION_COLUMNS)
+        comment(spark, pieces_table, "The polygons of the changed 2.4 m blocks of each tile, before the product dissolves them (change_polygons). Made by: rx.rst_polygonize(blocks.select('r', 'c', 'x0', 'x1', 'y0', 'y1', 'mask'), 'mask', 1, 4); the calls of each lease are in change_calibration.gbx_calls.", {})
+        for v in info.values():
+            spark.sql(f"DROP TABLE IF EXISTS {v['table']}")
+        return cals
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return made
+
+
+def _shp_bounds(wkt):
+    from shapely import wkt as shp_wkt
+
+    return shp_wkt.loads(wkt).bounds
+
+
+def read_calibration(spark, c):
+    """`{window: (Calibration, gbx_calls)}` from `change_calibration`."""
+    out = {}
+    for r in spark.table(fq(c, "change_calibration")).collect():
+        out[r.window_name] = (C.Calibration(r.window_name, r.ndvi_shift, r.bright_old_min, r.bright_new_min, r.rank, r.stable_blocks, r.valid_blocks, r.old_flight, r.new_flights), r.gbx_calls)
+    return out
 
 
 # --- 2. the product --------------------------------------------------------------------------------------------------------------
@@ -218,12 +297,15 @@ def polygons(spark, c, vint):
     final = spark.table(stage).join(drops, "id", "left").select(*cols)
     final.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(out)
     spark.sql(f"DROP TABLE IF EXISTS {stage}")
-    comment(spark, out, POLYGONS_COMMENT, POLYGONS_COLUMNS)
+    cal = read_calibration(spark, c)
+    made = " || ".join(f"{w}: {cal[w][1]}" for w in windows if w in cal)
+    comment(spark, out, f"{POLYGONS_COMMENT} Made by: {made} || product: {C.PRODUCT_CALL}", POLYGONS_COLUMNS)
     agg = spark.table(out).groupBy("window_name").agg(F.count("*").alias("n"), F.round(F.sum("acres"), 1).alias("acres"), F.sum(F.col("is_pad").cast("int")).alias("pads"), F.round(F.avg("ndvi_drop"), 4).alias("drop")).collect()
     for r in agg:
         say(f"CHANGE {r.window_name}: {r.n} polygons, {r.acres} acres, {r.pads} pad-sized, mean NDVI drop {r.drop}")
-    spark.sql(C.summary_sql(out, summary, LEASES, windows))
-    comment(spark, summary, SUMMARY_COMMENT, SUMMARY_COLUMNS)
+    covered = {r.window_name: r.lease_covered for r in spark.table(fq(c, "change_calibration")).select("window_name", "lease_covered").collect()}
+    spark.sql(C.summary_sql(out, summary, LEASES, windows, covered))
+    comment(spark, summary, f"{SUMMARY_COMMENT} Made by: {C.SUMMARY_CALL} over change_polygons, whose GeoBrix calls are in its comment and in change_calibration.gbx_calls.", SUMMARY_COLUMNS)
     for r in spark.table(summary).orderBy("aoi_name").collect():
         say(f"SUMMARY {r.aoi_name}: {r.disturbed_acres_new} acres newly disturbed since {r.since_year} (to {r.to_year}), {r.new_pads} new pads, {r.pads_without_well_100m} without a well within 100 m {r.note or ''}")
     return out
@@ -232,8 +314,8 @@ def polygons(spark, c, vint):
 # --- 3. the tiles ----------------------------------------------------------------------------------------------------------------
 
 
-def old_picture(c, vint):
-    """The RGB picture COG of the older vintage over the pad window (`R.mosaic_rgba`, as the newest's), made once."""
+def old_picture(spark, c, vint):
+    """The RGB picture COG of the older vintage over the pad window, by GeoBrix (`R.naip_picture`, as the newest's), made once."""
     from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
     from land.sources import NAIP_BBOX
 
@@ -241,27 +323,28 @@ def old_picture(c, vint):
     d = dirs(c)
     name = f"naip_{old_year}_rgb"
     path = f"{d['cogs']}/{name}.cog"
-    if os.path.exists(path):
-        return old_year, path
+    res = C.grid_of(old_files[0]).res
+    if R.picture_is_current(path, NAIP_BBOX, res):  # a picture of an earlier window (NAIP_BBOX moved) is made again
+        return old_year, path, res
     scratch = new_local_temp_dir("strata_change_pic_")
+    work = f"{d['cogs']}/.work_{name}"
     try:
         t0 = time.time()
-        local = []
-        for f in old_files:
-            dst = os.path.join(scratch, os.path.basename(f))
-            shutil.copyfile(f, dst)
-            local.append(dst)
-        res = C.grid_of(local[0]).res
-        mosaic = R.mosaic_rgba(local, os.path.join(scratch, "pic.tif"), NAIP_BBOX, res=res)
-        from databricks.labs.gbx.pyrx.core.preparer import prepare_cog
-
-        out, status = prepare_cog(mosaic, d["cogs"], blocksize=512, resampling="AVERAGE", compress="auto", bigtiff="IF_SAFER", skip_if_exists=False, out_name=name)
-        if out is None:
-            raise RuntimeError(f"COG of the {old_year} picture failed: {status}. Fix: read the message, then run the step again.")
-        say(f"PICTURE {out}: {os.path.getsize(out) / 1e6:.0f} MB at {res:g} m ({time.time() - t0:.0f}s)")
-        return old_year, out
+        out = R.naip_picture(spark, old_files, NAIP_BBOX, d["cogs"], name, scratch, work, res=res)
+        say(f"PICTURE {out}: {os.path.getsize(out) / 1e6:.0f} MB at {res:g} m ({time.time() - t0:.0f}s): {R.picture_call(res)}")
+        return old_year, out, res
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def old_meta(ts, res):
+    """The metadata of the older vintage's tileset and archive, with the GeoBrix calls that made it."""
+    return {"name": ts.name, "description": ts.description, "attribution": ATTRIBUTION, "made_by": f"{R.picture_call(res)} -> {TC.raster_tiles_call(ts)}"}
+
+
+def change_meta():
+    return {"name": TC.CHANGE_TILESET, "description": "Ground newly disturbed between two NAIP flights", "attribution": ATTRIBUTION, "vector_layers": TC.change_vector_layers(), "made_by": TC.CHANGE_TILES_CALL}
 
 
 def count_tiles(spark, table, name, path, ts):
@@ -279,19 +362,17 @@ def count_tiles(spark, table, name, path, ts):
 
 
 def build_tiles(spark, c, vint):
-    year, pic = old_picture(c, vint)
+    year, pic, res = old_picture(spark, c, vint)
     ts = TC.old_tileset(year)
     t0 = time.time()
     jobs = T.shard_jobs(pic, T.raster_bounds(pic), ts.zmin, ts.zmax, ts.parent, ts.low_res)
     frame = T.pyramid_frame(spark, jobs, fmt=ts.fmt)
-    meta = {"name": ts.name, "description": ts.description, "attribution": ATTRIBUTION}
-    T.write_raster_tileset(spark, frame, fq(c, ts.table), ts.name, "webp", metadata=meta)
+    T.write_raster_tileset(spark, frame, fq(c, ts.table), ts.name, "webp", metadata=old_meta(ts, res))
     say(f"TILESET {ts.name}: {spark.table(fq(c, ts.table)).where(F.col('tileset') == ts.name).count()} tiles in {fq(c, ts.table)} ({time.time() - t0:.0f}s)")
     count_tiles(spark, fq(c, ts.table), ts.name, pic, ts)
     t1 = time.time()
     rows = V.gzip_tiles(TC.change_tile_rows(spark.table(fq(c, "change_polygons"))))
-    meta = {"name": TC.CHANGE_TILESET, "description": "Ground newly disturbed between two NAIP flights", "attribution": ATTRIBUTION, "vector_layers": TC.change_vector_layers()}
-    V.write_tileset(spark, rows, fq(c, V.TILE_TABLE), TC.CHANGE_TILESET, metadata=meta, tile_compression=V.TILE_COMPRESSION)
+    V.write_tileset(spark, rows, fq(c, V.TILE_TABLE), TC.CHANGE_TILESET, metadata=change_meta(), tile_compression=V.TILE_COMPRESSION)
     stats = spark.table(fq(c, V.TILE_TABLE)).where(F.col("tileset") == TC.CHANGE_TILESET).agg(F.count("*").alias("n"), F.max(F.length("tile")).alias("big")).collect()[0]
     say(f"TILESET {TC.CHANGE_TILESET}: {stats.n} tiles in {fq(c, V.TILE_TABLE)}, largest {stats.big} bytes ({time.time() - t1:.0f}s)")
     if not stats.n:
@@ -309,10 +390,8 @@ def publish(spark, c, vint):
     folder = dirs(c)["tiles"]
     os.makedirs(folder, exist_ok=True)
     ts = TC.old_tileset(vint["pad_window"][0])
-    for name, table, meta in (
-        (ts.name, ts.table, {"name": ts.name, "description": ts.description, "attribution": ATTRIBUTION}),
-        (TC.CHANGE_TILESET, V.TILE_TABLE, {"name": TC.CHANGE_TILESET, "description": "Ground newly disturbed between two NAIP flights", "attribution": ATTRIBUTION, "vector_layers": TC.change_vector_layers()}),
-    ):
+    res = C.grid_of(vint["pad_window"][1][0]).res
+    for name, table, meta in ((ts.name, ts.table, old_meta(ts, res)), (TC.CHANGE_TILESET, V.TILE_TABLE, change_meta())):
         path = f"{folder}/{name}.pmtiles"
         t0 = time.time()
         gbx_tiles_to_pmtiles(spark, fq(c, table), path, tileset=name, metadata=meta)
@@ -325,26 +404,35 @@ def publish(spark, c, vint):
 
 
 def check(spark, c, vint):
-    """Fail the task when the summary or the three largest polygons disagree with an independent reading."""
-    summary = {r.aoi_name: r for r in spark.table(fq(c, "change_summary")).collect()}
-    again = {r.aoi_name: r for r in spark.sql(C.recount_sql(fq(c, "change_polygons"), LEASES)).collect()}
-    for name in summary:
-        s, a = summary[name], again[name]
-        say(f"CHECK {name}: summary {s.disturbed_acres_new} acres, {s.new_pads} pads, {s.pads_without_well_100m} without a well; recount {a.acres:.2f} acres (EPSG:5070), {a.pads} pads, {a.no_well} without a well")
-        if abs(a.acres - s.disturbed_acres_new) > max(0.01 * s.disturbed_acres_new, 0.05) or a.pads != s.new_pads or a.no_well != s.pads_without_well_100m:
-            raise RuntimeError(f"check failed: the summary of {name} is not what change_polygons gives. Fix: read the polygons step.")
-    largest = spark.table(fq(c, "change_polygons")).orderBy(F.desc("acres")).limit(3).select("id", "acres", "ndvi_drop", "window_name", F.call_function("st_astext", F.call_function("st_transform", F.col("geometry"), F.lit(C.UTM_SRID))).alias("wkt")).collect()
+    """Fail the task when the summary, or the three largest polygons and the three largest pads, disagree with an independent
+    reading. A polygon with no pixel valid in both flights fails (`C.spot_verdict`)."""
+    cals = read_calibration(spark, c)
+    summary = {r.aoi_name: r.asDict() for r in spark.table(fq(c, "change_summary")).collect()}
+    again = {r.aoi_name: r.asDict() for r in spark.sql(C.recount_sql(fq(c, "change_polygons"), fq(c, "wells"), LEASES)).collect()}
+    failures = []
+    for name, s in summary.items():
+        a = again[name]
+        say(f"CHECK {name}: summary {s['disturbed_acres_new']} acres, {s['new_pads']} pads, {s['pads_without_well_100m']} without a well; recount from the geometry {a['acres']:.2f} acres (EPSG:5070), {a['pads']} pads, {a['no_well']} without a well (EPSG:32613 buffer), {a['borderline']} borderline")
+        failures += [f"{name}: {f}" for f in C.recount_verdict(s, a)]
+    pick = ["id", "acres", "ndvi_drop", "window_name", F.call_function("st_astext", F.call_function("st_transform", F.col("geometry"), F.lit(C.UTM_SRID))).alias("wkt")]
+    t = spark.table(fq(c, "change_polygons"))
+    largest = t.orderBy(F.desc("acres")).limit(3).select(*pick).collect() + t.where("is_pad").orderBy(F.desc("acres")).limit(3).select(*pick).collect()
     if len(largest) < 3:
-        raise RuntimeError(f"check failed: {len(largest)} change polygons, fewer than 3. Fix: read the derive step.")
+        failures.append(f"{len(largest)} change polygons, fewer than 3")
     for p in largest:
         old_year, old_files, new_year, new_files = vint[p.window_name]
-        keep = C.intersect(C.bounds_of(f"{dirs(c)['cogs']}/{p.window_name}_{old_year}.vrt"), C.bounds_of(f"{dirs(c)['cogs']}/{p.window_name}_{new_year}.vrt"))
-        files = C.same_grid_files(new_files, keep)
-        s = C.spot_check(p.wkt, files, old_files, C.grid_of(files[0]).res)
-        say(f"CHECK {p.id} ({p.acres} acres): {s['flagged_share']:.0%} of its {s['blocks']} blocks meet the rule in numpy; brightness {s['bright_old']:.0f} in {old_year}, {s['bright_new']:.0f} in {new_year}; NDVI drop {s['ndvi_drop']:.4f} (numpy) against {p.ndvi_drop} (GeoBrix)")
-        if s["flagged_share"] < 0.75 or s["bright_new"] < C.BRIGHT_NEW_MIN - 10 or s["bright_new"] - s["bright_old"] < 10 or abs(s["ndvi_drop"] - p.ndvi_drop) > 0.01:
-            raise RuntimeError(f"check failed: {p.id} is not change in the two vintages read with numpy. Fix: read the derive step.")
-    say("CHECK ok: the summary is reproduced and the three largest polygons are change in both vintages")
+        cal = cals[p.window_name][0]
+        d = dirs(c)
+        lease = C.window_utm(_shp_bounds(next(w.lease_wkt for w in NAIP_CHANGE_WINDOWS if w.name == p.window_name)))
+        keep = C.intersect(C.bounds_of(f"{d['cogs']}/{p.window_name}_{old_year}.vrt"), C.bounds_of(f"{d['cogs']}/{p.window_name}_{new_year}.vrt"))
+        files, res = C.lease_grid_files(new_files, lease, keep)
+        s = C.spot_check(p.wkt, files, old_files, res, cal)
+        bad = C.spot_verdict(s, p.ndvi_drop, cal)
+        say(f"CHECK {p.id} ({p.acres} acres): {s['flagged_share']:.0%} of its {s['blocks']} blocks meet the rule in numpy; brightness {s['bright_old']:.0f} in {old_year}, {s['bright_new']:.0f} in {new_year}; NDVI drop {s['ndvi_drop']:.4f} (numpy) against {p.ndvi_drop} (GeoBrix){'; FAILS: ' + '; '.join(bad) if bad else ''}")
+        failures += [f"{p.id}: {f}" for f in bad]
+    if failures:
+        raise RuntimeError(f"check failed: {'; '.join(failures)}. Fix: read the derive and polygons steps.")
+    say("CHECK ok: the summary is reproduced from the geometry, and the largest polygons and pads are change in both vintages")
 
 
 # --- main --------------------------------------------------------------------------------------------------------------------------
@@ -371,7 +459,7 @@ def main(argv=None):
     spark.sql(f"USE SCHEMA {c['schema']}")
     from databricks.labs.gbx import register
 
-    register(spark, only=["gbx_rst_fromfile", "gbx_rst_tooverlappingtiles", "gbx_rst_align_to", "gbx_rst_ndvi", "gbx_rst_mapalgebra", "gbx_rst_resample_to_res", "gbx_rst_threshold", "gbx_rst_polygonize", "gbx_rst_clip", "gbx_rst_avg", "gbx_rst_xyzpyramid", "gbx_st_asmvt_pyramid"])
+    register(spark, only=GBX_FUNCTIONS)
     t_all = time.time()
     vint = vintages(c)
     for w, (oy, of, ny, nf) in vint.items():

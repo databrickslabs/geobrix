@@ -266,23 +266,22 @@ def _zip_vsi(path: str) -> str:
     return path
 
 
-def _gdb_folder_in_zip(path: str) -> Optional[str]:
-    """The name of the one top-level ``<name>.gdb`` folder of the zip at ``path``, else None.
+def _gdb_folders_in_zip(path: str) -> List[str]:
+    """The top-level ``<name>.gdb`` folders of the zip at ``path``, sorted (empty for a file that is not a zip).
 
-    Only the zip's central directory is read. A zip with no such folder (a ``.gdb.zip`` whose files sit at the root,
-    or a shapefile zip), or with two of them, names no single source: GDAL opens it as it does today.
+    Only the zip's central directory is read. A ``.gdb.zip`` whose files sit at the root, or a shapefile zip, has none.
+    A ``.gdb`` folder nested in another folder is not at the top and is not listed.
     """
     import zipfile
 
     if not path.lower().endswith(".zip"):
-        return None
+        return []
     try:
         with zipfile.ZipFile(path) as z:
             tops = {n.split("/", 1)[0] for n in z.namelist() if "/" in n}
     except (OSError, zipfile.BadZipFile):
-        return None
-    gdbs = sorted(t for t in tops if t.lower().endswith(".gdb"))
-    return gdbs[0] if len(gdbs) == 1 else None
+        return []
+    return sorted(t for t in tops if t.lower().endswith(".gdb"))
 
 
 # Drivers that read the same data, so a reader named for one accepts a file GDAL
@@ -1558,6 +1557,9 @@ class VectorGbxReader(DataSourceReader):
         # Per member: the driver prefix it is opened with ("" = GDAL's pick) and
         # its read_info, so schema(), the per-file check and read() open it once.
         self._prefix: Dict[str, str] = {}
+        self._gdb_folders: Dict[str, List[str]] = (
+            {}
+        )  # per staged file: its top-level .gdb folders
         self._probed: Dict[str, Dict] = {}  # read_info taken while choosing it
         self._infos: Dict[str, Dict] = {}  # ... and checked by _info_for
         # Per opened name: whether it holds nothing but empty records. The check can
@@ -1683,11 +1685,18 @@ class VectorGbxReader(DataSourceReader):
             self._prefix[path] = self._resolve_prefix(path, local)
         name = _with_prefix(local, self._prefix[path])
         if name != local and _family(self.driver)[0] == "OpenFileGDB":
-            inner = _gdb_folder_in_zip(local)
-            if inner:
+            if local not in self._gdb_folders:
+                self._gdb_folders[local] = _gdb_folders_in_zip(local)
+            folders = self._gdb_folders[local]
+            if len(folders) > 1:
+                raise ValueError(
+                    f"{path}: the zip holds {len(folders)} .gdb folders ({', '.join(folders)}), so it names no single "
+                    "File Geodatabase. Fix: pass a zip with one .gdb folder (zip the one you want, or unzip and pass the folder)."
+                )
+            if folders:
                 # GDAL detects the driver of the whole archive, and a state download with KMZ copies
                 # beside the folder opens as its first KMZ: name the folder.
-                name = f"{name}/{inner}"
+                name = f"{name}/{folders[0]}"
         return name
 
     @_sqlite_delete_journal

@@ -209,7 +209,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **[`file_gdb_gbx`](../../readers/filegdb.mdx) reads a zip that holds one `.gdb` folder beside other files.**
   - State downloads ship a `.gdb` folder with KMZ copies of each layer in the same zip.
   - Before, GDAL opened such a zip as its first KMZ, and the layer was not found.
-  - A zip with two `.gdb` folders is still left to GDAL.
+  - A zip with two `.gdb` folders is refused, with an error that names them and a `Fix:`.
 
 ## Visualization {#vizx}
 

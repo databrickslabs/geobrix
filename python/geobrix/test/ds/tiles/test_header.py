@@ -46,3 +46,52 @@ def test_build_header_info_bbox_frames_finest_zoom():
     assert info.bbox == g.tile_bbox(*fine)
     c = g.tile_bbox(*coarse)
     assert (info.bbox[2] - info.bbox[0]) < (c[2] - c[0])  # strictly tighter
+
+
+def test_build_header_info_frames_a_coarse_zoom_that_reaches_ground_the_finer_ones_do_not():
+    from databricks.labs.gbx.ds.tiles._header import leaf_tiles
+
+    g = SlippyGrid()
+    basin = [(6, x, y) for x in (32, 33) for y in (20, 21)]  # four z6 tiles
+    lease = [
+        (8, 130, 82),
+        (8, 131, 82),
+    ]  # two z8 tiles inside the first z6 tile's children (z7 (65, 41))
+    tiles = basin + lease
+    assert sorted(leaf_tiles(tiles)) == sorted(
+        lease + [(6, 33, 20), (6, 32, 21), (6, 33, 21)]
+    )
+    info = build_header_info(tiles, g, TileType.PNG, Compression.NONE, {})
+    boxes = [g.tile_bbox(*t) for t in basin]
+    assert info.bbox == (
+        min(b[0] for b in boxes),
+        min(b[1] for b in boxes),
+        max(b[2] for b in boxes),
+        max(b[3] for b in boxes),
+    )
+
+
+def test_build_header_info_of_a_nested_pyramid_is_the_top_zoom_box_whatever_the_gap_between_zooms():
+    g = SlippyGrid()
+    # z4 and z8 tiles only (no z5-7 between): the z4 tile holds the z8 one
+    tiles = [(4, 8, 5), (8, 130, 82)]
+    from databricks.labs.gbx.ds.tiles._header import leaf_tiles
+
+    assert leaf_tiles(tiles) == [(8, 130, 82)]
+    assert build_header_info(
+        tiles, g, TileType.PNG, Compression.NONE, {}
+    ).bbox == g.tile_bbox(8, 130, 82)
+
+
+def test_build_header_info_takes_a_bounds_override():
+    g = SlippyGrid()
+    info = build_header_info(
+        [(6, 32, 21)],
+        g,
+        TileType.PNG,
+        Compression.NONE,
+        {},
+        bounds=(-105.0, 31.0, -103.0, 33.0),
+    )
+    assert info.bbox == (-105.0, 31.0, -103.0, 33.0)
+    assert info.header_dict()["min_lon_e7"] == -1050000000

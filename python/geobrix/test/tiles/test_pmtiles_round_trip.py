@@ -521,3 +521,77 @@ def test_from_pmtiles_refuses_encoding_in_metadata(spark, tmp_path):
             spark, path, "default.tt_rt_enc_meta_b", metadata={"encoding": "terrarium"}
         )
     spark.sql(f"DROP TABLE {a}")
+
+
+def _header_bounds(path):
+    with open(path, "rb") as f:
+        h = Reader(MmapSource(f)).header()
+    return [
+        h["min_lon_e7"] / 1e7,
+        h["min_lat_e7"] / 1e7,
+        h["max_lon_e7"] / 1e7,
+        h["max_lat_e7"] / 1e7,
+    ]
+
+
+def test_the_archive_header_frames_the_coarse_tiles_no_finer_tile_covers(
+    spark, tmp_path
+):
+    t = "default.tt_rt_wide"
+    rows = [(1, x, y, PNG) for x in (0, 1) for y in (0, 1)] + [(3, 7, 7, PNG)]
+    gbx_tiles_write(spark.createDataFrame(rows, SCHEMA), t)
+    path = gbx_tiles_to_pmtiles(
+        spark, t, str(tmp_path / "w.pmtiles"), shardZoom="0", catalog="none"
+    )
+    west, south, east, north = _header_bounds(path)
+    assert (
+        west == pytest.approx(-180.0)
+        and east == pytest.approx(180.0)
+        and north > 80
+        and south < -80
+    )
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_the_archive_header_of_a_nested_pyramid_is_the_top_zoom_box(spark, tmp_path):
+    t = "default.tt_rt_nested"
+    rows = [(0, 0, 0, PNG), (1, 1, 0, PNG), (2, 2, 1, PNG)]
+    gbx_tiles_write(spark.createDataFrame(rows, SCHEMA), t)
+    path = gbx_tiles_to_pmtiles(
+        spark, t, str(tmp_path / "n.pmtiles"), shardZoom="0", catalog="none"
+    )
+    west, south, east, north = _header_bounds(path)
+    assert (
+        west == pytest.approx(0.0)
+        and east == pytest.approx(90.0)
+        and south == pytest.approx(0.0)
+        and 60 < north < 70
+    )
+    spark.sql(f"DROP TABLE {t}")
+
+
+def test_bounds_override_sets_the_header_and_the_metadata(spark, tmp_path):
+    t = "default.tt_rt_bounds"
+    gbx_tiles_write(spark.createDataFrame([(2, 3, 3, PNG)], SCHEMA), t)
+    path = gbx_tiles_to_pmtiles(
+        spark,
+        t,
+        str(tmp_path / "b.pmtiles"),
+        bounds=(-105.0, 31.0, -103.0, 33.0),
+        shardZoom="0",
+        catalog="none",
+    )
+    assert _header_bounds(path) == pytest.approx([-105.0, 31.0, -103.0, 33.0])
+    with open(path, "rb") as f:
+        meta = Reader(MmapSource(f)).metadata()
+    assert meta["bounds"] == [-105.0, 31.0, -103.0, 33.0]
+    with pytest.raises(TileTableError, match="bounds"):
+        gbx_tiles_to_pmtiles(
+            spark,
+            t,
+            str(tmp_path / "c.pmtiles"),
+            bounds=(5, 5, 1, 1),
+            shardZoom="0",
+            catalog="none",
+        )
+    spark.sql(f"DROP TABLE {t}")

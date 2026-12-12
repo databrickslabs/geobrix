@@ -100,7 +100,7 @@ A wrong argument or frame raises `TileTableError`. Each message ends with a `Fix
 
 ```python
 gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, tile_compression=None,
-                metadata=None, tileset_col=None, payload_col=None, encoding=None) -> str
+                metadata=None, tileset_col=None, payload_col=None, encoding=None, bounds=None) -> str
 ```
 
 | Parameter | Default | Meaning |
@@ -115,6 +115,7 @@ gbx_tiles_write(df, table, *, mode="overwrite", time_col=None, tile_type=None, t
 | `tileset_col` | none | A column that is part of the tile key, one tileset per value |
 | `payload_col` | `tile`, `bytes`, `data` or `payload` | The `BINARY` column that holds the tile bytes, when it has another name |
 | `encoding` | none | `terrain-rgb` or `terrarium`, for PNG or WebP tiles of heights made by [`gbx_rst_terrainxyz`](./raster-functions#rst_terrainxyz) or [`gbx_rst_terrainpyramid`](./raster-functions#rst_terrainpyramid). It sets the table property `gbx.tiles.encoding` and the TileJSON key `encoding`. See [Terrain tiles](../writers/terrain-tiles) |
+| `bounds` | from the tiles | `(west, south, east, north)` in degrees, for the table property `gbx.tiles.bounds` and the centre. Without it the box frames every tile that no finer tile covers. An `append` or a `merge` works the box out again over the table, so pass `bounds` on each |
 
 Returns the table name. The writer reads the frame once, through a scratch table in the schema of the target. It needs `CREATE TABLE` there. The table's columns are `NOT NULL`.
 
@@ -152,6 +153,7 @@ gbx_tiles_to_pmtiles(spark, table, path, *, time=None, tileset=None, **options) 
 | `time` | none | The value of the time column to export. Required when the table has one |
 | `tileset` | none | The value of the tileset column to export. Required when the table has one |
 | `**options` | | [PMTiles writer](../writers/pmtiles) options, such as `fileName`, `tileType`, `tileCompression` and `metadata`. They win over the table's values. `shardZoom` is always 0 |
+| `bounds` | the finest coverage | `(west, south, east, north)` in degrees for the header and the metadata, in place of the box that frames every tile no finer tile covers |
 
 Returns the path of the archive. The tiles are written in tile-id order.
 

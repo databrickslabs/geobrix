@@ -425,3 +425,45 @@ def test_encoding_with_png_webp_or_no_encoding_passes_the_type_check():
         C.check_encoding_type("terrarium", t)
     for t in C.TILE_TYPES:
         C.check_encoding_type(None, t)
+
+
+def _rect(z, xmin, xmax, ymin, ymax):
+    return {"z": z, "xmin": xmin, "xmax": xmax, "ymin": ymin, "ymax": ymax}
+
+
+def test_leaf_bounds_of_a_nested_pyramid_are_the_top_zoom_rectangle():
+    rows = [
+        _rect(0, 0, 0, 0, 0),
+        _rect(3, 4, 4, 2, 3),
+        _rect(5, 16, 17, 8, 12),
+    ]  # each zoom holds the next one's tiles
+    assert C.leaf_bounds(rows) == C.bounds_of(5, 16, 17, 8, 12)
+
+
+def test_leaf_bounds_hold_a_coarse_zoom_that_the_finer_ones_do_not_cover():
+    rows = [
+        _rect(8, 0, 255, 0, 255),
+        _rect(11, 2040, 2047, 2040, 2047),
+    ]  # z8 over the whole map; z11 in its south-east corner
+    b = C.leaf_bounds(rows)
+    assert (
+        b[0] == pytest.approx(-180.0)
+        and b[2] == pytest.approx(180.0)
+        and b[1] < -80
+        and b[3] > 80
+    )
+
+
+def test_check_bounds_takes_a_box_and_refuses_the_rest():
+    assert C.check_bounds([-105, 31, -103, 33]) == (-105.0, 31.0, -103.0, 33.0)
+    for bad in (
+        [1, 2, 3],
+        [5, 0, 1, 1],
+        [0, 0, 0, 1],
+        [-200, 0, 1, 1],
+        [0, 0, 1, 91],
+        None,
+        ["x", 0, 1, 1],
+    ):
+        with pytest.raises(TileTableError, match="bounds"):
+            C.check_bounds(bad)

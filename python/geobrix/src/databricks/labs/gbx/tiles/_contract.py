@@ -94,9 +94,12 @@ class WriteOptions:
     tileset_col: Optional[str] = None
     payload_col: Optional[str] = None
     encoding: Optional[str] = None
+    bounds: Optional[Tuple[float, float, float, float]] = None
 
     def validate(self) -> "WriteOptions":
         _one_of("mode", self.mode, MODES)
+        if self.bounds is not None:
+            check_bounds(self.bounds)
         if self.encoding is not None:
             _one_of("encoding", self.encoding, ENCODINGS)
         if self.tile_type is not None:
@@ -419,3 +422,58 @@ def bounds_of(
     west, south, _, _ = grid.tile_bbox(z, xmin, ymax)
     _, _, east, north = grid.tile_bbox(z, xmax, ymin)
     return (west, south, east, north)
+
+
+def check_bounds(bounds: Any) -> Tuple[float, float, float, float]:
+    """A ``(west, south, east, north)`` override in degrees as four finite floats, west below east and south below north."""
+    try:
+        vals = tuple(float(b) for b in bounds)
+    except (TypeError, ValueError):
+        vals = ()
+    if len(vals) != 4 or any(v != v or abs(v) == float("inf") for v in vals):
+        raise _refuse(
+            f"bounds {bounds!r} is not four numbers",
+            "pass bounds=(west, south, east, north) in degrees",
+        )
+    west, south, east, north = vals
+    if not (-180.0 <= west < east <= 180.0 and -90.0 <= south < north <= 90.0):
+        raise _refuse(
+            f"bounds {vals} is not a box inside the world (west below east, south below north)",
+            "pass bounds=(west, south, east, north) in degrees, longitudes in [-180, 180] and latitudes in [-90, 90]",
+        )
+    return vals
+
+
+def leaf_bounds(rows: List[Dict[str, Any]]) -> Tuple[float, float, float, float]:
+    """The ``(west, south, east, north)`` of the finest coverage, from the x and y extent of each zoom.
+
+    ``rows`` hold ``z``, ``xmin``, ``xmax``, ``ymin`` and ``ymax`` of each zoom. A zoom adds its rectangle when the finer zooms,
+    taken up to its level, do not already cover it. For a pyramid whose zooms all cover the same data, that is the top zoom's
+    rectangle alone: a coarse tile is larger than the data it holds, and unioning it would balloon the bounds. A zoom that covers
+    ground no finer zoom reaches (a basin at z8 to z11 with two leases at z12 to z14) adds that ground.
+    """
+    ordered = sorted(rows, key=lambda r: r["z"], reverse=True)
+    out = []
+    covers: List[Tuple[int, int, int, int]] = (
+        []
+    )  # the finer zooms' rectangles, at the level of the zoom in hand
+    z_prev = ordered[0]["z"]
+    for r in ordered:
+        shift = z_prev - r["z"]
+        covers = [
+            (a >> shift, b >> shift, c >> shift, d >> shift) for a, b, c, d in covers
+        ]
+        z_prev = r["z"]
+        rect = (r["xmin"], r["xmax"], r["ymin"], r["ymax"])
+        if not any(
+            c[0] <= rect[0] and rect[1] <= c[1] and c[2] <= rect[2] and rect[3] <= c[3]
+            for c in covers
+        ):
+            out.append(bounds_of(r["z"], *rect))
+        covers.append(rect)
+    return (
+        min(b[0] for b in out),
+        min(b[1] for b in out),
+        max(b[2] for b in out),
+        max(b[3] for b in out),
+    )

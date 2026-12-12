@@ -201,6 +201,11 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - Before, it skipped a gzipped tile it could not decode.
   - The merged tile is gzipped. Unique tiles are unchanged.
   - A layer keeps the extent of the first tile that holds it.
+- **The bounds of a tile table and of a PMTiles header frame every tile that no finer tile covers.**
+  - Before, they framed the tiles of the top zoom only.
+  - A pyramid whose zooms cover the same data gets the same box as before. A coarse tile is wider than its data, so it is not added.
+  - A pyramid with a basin at z8 to z11 and two leases at z12 to z14 now gets the basin too. Before, a client that obeys the bounds never asked for the basin tiles.
+  - [`gbx_tiles_write`](../../api/tiles-functions.mdx#gbx_tiles_write) and [`gbx_tiles_to_pmtiles`](../../api/tiles-functions.mdx#gbx_tiles_to_pmtiles) take `bounds=(west, south, east, north)` to set the box yourself.
 
 ## Vector functions {#vector}
 

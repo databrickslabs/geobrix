@@ -195,16 +195,96 @@ def test_append_extends_zoom_and_bounds(spark_delta):
     gbx_tiles_write(_frame(spark_delta, [(2, 3, 3, PNG)]), t, mode="append")
     props = table_properties(spark_delta, t)
     assert props["gbx.tiles.minzoom"] == "1" and props["gbx.tiles.maxzoom"] == "2"
-    # the new bounds are the z2 tile (3, 3): the south-east corner of the map
+    # no finer tile covers the z1 tile (0, 0) (the north-west quadrant), so the bounds hold it and the z2 tile (3, 3)
+    # (the south-east corner): the whole width of the map
     west, south, east, north = json.loads(props["gbx.tiles.bounds"])
     assert (
-        west == pytest.approx(90.0)
+        west == pytest.approx(-180.0)
         and east == pytest.approx(180.0)
-        and north < 0
+        and north > 80
         and south < -80
     )
     assert spark_delta.table(t).count() == 2
     spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_bounds_of_a_nested_pyramid_are_the_top_zoom_box(spark_delta):
+    t = "default.tt_nested"
+    # z0 root, its z1 child (1, 0), and that tile's z2 child (2, 1): every coarser tile holds a finer one
+    rows = [(0, 0, 0, PNG), (1, 1, 0, PNG), (2, 2, 1, PNG)]
+    gbx_tiles_write(_frame(spark_delta, rows), t)
+    west, south, east, north = json.loads(
+        table_properties(spark_delta, t)["gbx.tiles.bounds"]
+    )
+    # the z2 tile (2, 1) spans 0 to 90 degrees east and 0 to about 66.5 north
+    assert west == pytest.approx(0.0) and east == pytest.approx(90.0)
+    assert south == pytest.approx(0.0) and 60 < north < 70
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_bounds_include_the_coarse_tiles_that_no_finer_tile_covers(spark_delta):
+    t = "default.tt_wide"
+    # a basin at z1 (all four tiles) and one small area at z3: the z1 tiles that hold no z3 tile are data the finer zoom lacks
+    rows = [(1, x, y, PNG) for x in (0, 1) for y in (0, 1)] + [(3, 7, 7, PNG)]
+    gbx_tiles_write(_frame(spark_delta, rows), t)
+    west, south, east, north = json.loads(
+        table_properties(spark_delta, t)["gbx.tiles.bounds"]
+    )
+    assert west == pytest.approx(-180.0) and east == pytest.approx(180.0)
+    assert north > 80 and south < -80
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_bounds_override_sets_the_property_the_centre_and_the_tilejson(spark_delta):
+    t = "default.tt_override"
+    gbx_tiles_write(
+        _frame(spark_delta, [(2, 3, 3, PNG)]), t, bounds=(-105.0, 31.0, -103.0, 33.0)
+    )
+    props = table_properties(spark_delta, t)
+    assert json.loads(props["gbx.tiles.bounds"]) == [-105.0, 31.0, -103.0, 33.0]
+    assert json.loads(props["gbx.tiles.center"]) == [-104.0, 32.0, 2]
+    assert gbx_tiles_tilejson(spark_delta, t)["bounds"] == [-105.0, 31.0, -103.0, 33.0]
+    # an append works the bounds out again unless it is given them too
+    gbx_tiles_write(
+        _frame(spark_delta, [(2, 0, 0, PNG)]),
+        t,
+        mode="append",
+        bounds=(-105.0, 31.0, -103.0, 33.0),
+    )
+    assert json.loads(table_properties(spark_delta, t)["gbx.tiles.bounds"]) == [
+        -105.0,
+        31.0,
+        -103.0,
+        33.0,
+    ]
+    gbx_tiles_write(_frame(spark_delta, [(2, 1, 1, PNG)]), t, mode="append")
+    assert json.loads(table_properties(spark_delta, t)["gbx.tiles.bounds"]) != [
+        -105.0,
+        31.0,
+        -103.0,
+        33.0,
+    ]
+    spark_delta.sql(f"DROP TABLE {t}")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        (1, 2, 3),
+        (10, 0, 5, 5),
+        (0, 0, 0, 5),
+        (-181, 0, 5, 5),
+        (0, -91, 5, 5),
+        ("a", 0, 1, 1),
+        (0, 0, float("nan"), 1),
+    ],
+)
+def test_a_bounds_override_that_is_not_a_box_is_refused(spark_delta, bad):
+    with pytest.raises(TileTableError, match="bounds") as err:
+        gbx_tiles_write(
+            _frame(spark_delta, [(0, 0, 0, PNG)]), "default.tt_badbounds", bounds=bad
+        )
+    assert "Fix:" in str(err.value)
 
 
 def test_append_to_missing_table_creates_it(spark_delta):

@@ -18,7 +18,7 @@ from databricks.labs.gbx import _pyspark  # noqa: F401
 
 # isort: split
 
-from typing import Any, Dict, Mapping, Optional, Union  # noqa: F401
+from typing import Any, Dict, Mapping, Optional, Sequence, Union  # noqa: F401
 
 from pyspark.sql import Column, DataFrame, SparkSession  # noqa: F401
 from pyspark.sql import functions as f
@@ -61,6 +61,7 @@ def gbx_tiles_write(
     tileset_col: Optional[str] = None,
     payload_col: Optional[str] = None,
     encoding: Optional[str] = None,
+    bounds: Optional[Sequence[float]] = None,
 ) -> str:
     """Write a frame of ``z, x, y`` and tile bytes to a Delta tile table; returns ``table``.
 
@@ -86,6 +87,10 @@ def gbx_tiles_write(
             ``terrarium`` and carried into PMTiles archives. Only PNG and WebP tiles take it, and ``metadata`` may not
             hold an ``encoding`` key. ``append`` and ``merge`` refuse an encoding that differs from the table's (none
             differs from any); ``overwrite`` replaces it, or removes it when unset.
+        bounds: ``(west, south, east, north)`` in degrees for the ``gbx.tiles.bounds`` property and the centre, in place of
+            the bounds worked out from the tiles. Those are the tiles no finer tile covers: for a pyramid whose zooms cover
+            the same data, the top zoom's box; where a coarse zoom reaches ground the finer ones do not, that ground as well.
+            ``append`` and ``merge`` work the bounds out again over the whole table, so pass ``bounds`` on each of them to keep it.
 
     The frame is evaluated once, into a scratch table next to the target that is dropped when the call ends (a stage
     a killed job left behind is dropped by the next write after 24 hours). Duplicate tiles of one key are merged for MVT
@@ -111,6 +116,7 @@ def gbx_tiles_write(
         tileset_col=tileset_col,
         payload_col=payload_col,
         encoding=encoding,
+        bounds=tuple(bounds) if bounds is not None else None,
     )
     return _write.write(df, table, opts)
 
@@ -153,12 +159,13 @@ def gbx_tiles_to_pmtiles(
             after it, or after ``fileName``) or a stem (``.pmtiles`` is appended).
         time: The value of the time column to export; required when the table has one (an archive holds one slice).
         tileset: The value of the tileset column to export; required when the table has one.
-        **options: ``pmtiles_gbx`` writer options (``fileName``, ``tileType``, ``tileCompression``, ``metadata`` as a
+        **options: ``pmtiles_gbx`` writer options (``fileName``, ``tileType``, ``tileCompression``, ``bounds``, ``metadata`` as a
             JSON string or a dict). They win over the defaults read from the table: its tile type, compression and
             metadata (name, description, attribution, ``vector_layers``, zoom range, bounds, centre, and the ``encoding``
             of an elevation table, as ``mapbox`` or ``terrarium``). A
             ``metadata`` option replaces the default metadata but keeps the table's ``encoding``, and one that names another
-            encoding is refused. ``shardZoom`` is always 0: one archive.
+            encoding is refused. ``bounds`` is ``(west, south, east, north)`` in degrees for the header and the metadata, in
+            place of the box of the finest coverage (the tiles no finer tile covers). ``shardZoom`` is always 0: one archive.
 
     Tiles are written in tile-id order. The archive is written on the driver's file system (a UC Volume is FUSE-mounted
     on a cluster), so ``path`` must be a local or ``/Volumes`` path.

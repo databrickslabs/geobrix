@@ -216,13 +216,18 @@ def _normalise(df, cols: Columns):
     return keyed.select(*[F.col(_q(n)) for n in out_columns(cols)], _OVF, _ORIG)
 
 
-def _extent(rows, ok_key: str = "ok") -> Optional[Dict[str, Any]]:
-    """minzoom, maxzoom and the bounds of the top zoom from per-zoom aggregate rows."""
+def _extent(rows, ok_key: str = "ok", bounds=None) -> Optional[Dict[str, Any]]:
+    """minzoom, maxzoom and the bounds of the finest coverage from per-zoom aggregate rows.
+
+    The bounds are those of the tiles no finer tile covers (``C.leaf_bounds``): the top zoom's for a pyramid whose zooms cover the
+    same data, wider where a coarser zoom reaches ground the finer ones do not. ``bounds`` (a ``(west, south, east, north)``
+    given by the caller) replaces them.
+    """
     live = [r for r in rows if r[ok_key] and r["z"] is not None]
     if not live:
         return None
     top = max(live, key=lambda r: r["z"])
-    bounds = C.bounds_of(top["z"], top["xmin"], top["xmax"], top["ymin"], top["ymax"])
+    bounds = C.check_bounds(bounds) if bounds is not None else C.leaf_bounds(live)
     minzoom = min(r["z"] for r in live)
     return {
         "minzoom": minzoom,
@@ -712,6 +717,13 @@ def write(df, table: str, opts: WriteOptions) -> str:
 
 
 def _props(opts, cols, tile_type, compression, ext) -> Dict[str, str]:
+    if (
+        opts.bounds is not None
+    ):  # the caller's box replaces the one worked out from the tiles
+        b = C.check_bounds(opts.bounds)
+        ext = dict(
+            ext, bounds=b, center=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, ext["minzoom"])
+        )
     return C.properties(
         tile_type=tile_type,
         tile_compression=compression,

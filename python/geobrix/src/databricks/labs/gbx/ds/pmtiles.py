@@ -141,6 +141,15 @@ class PMTilesGbxWriter(DataSourceWriter):
             opts.get("tilecompression", "none").lower()
         ]
         self.metadata = json.loads(opts["metadata"]) if opts.get("metadata") else {}
+        self.bounds = (
+            tuple(float(v) for v in json.loads(opts["bounds"]))
+            if opts.get("bounds")
+            else None
+        )
+        if self.bounds is not None and self.shard_zoom != 0:
+            raise ValueError(
+                "bounds applies to one archive: set shardZoom=0 (gbx_tiles_to_pmtiles always does)"
+            )
         self.grid = SlippyGrid()
         # Adaptive naming: single-archive -> .pmtiles file; sharded -> directory unit.
         # fileName option (case-insensitively received as 'filename') lets callers
@@ -247,6 +256,7 @@ class PMTilesGbxWriter(DataSourceWriter):
             self._tile_type(sample),
             self.tile_compression,
             self.metadata,
+            self.bounds,
         )
         PMTilesBackend().assemble(_shard.stream_sorted(entries), info, self.path)
 

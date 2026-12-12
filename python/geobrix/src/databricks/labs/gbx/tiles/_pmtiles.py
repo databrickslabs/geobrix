@@ -132,8 +132,19 @@ def to_pmtiles(
     for cond in conds:
         frame = frame.where(cond)
     # a time or tileset slice has its own zoom range and bounds: one aggregate over the slice's rows
+    bkey = next((k for k in options if k.lower() == "bounds"), None)
+    override = C.check_bounds(options.pop(bkey)) if bkey is not None else None
+    if override is not None:
+        opts["bounds"] = json.dumps(list(override))
     extent = _extent(_per_zoom(frame)) if conds else None
     meta = _default_metadata(info, extent)
+    if override is not None:
+        meta["bounds"] = list(override)
+        meta["center"] = [
+            (override[0] + override[2]) / 2,
+            (override[1] + override[3]) / 2,
+            info["minzoom"],
+        ]
     if meta:
         opts["metadata"] = json.dumps(meta)
     by_lower = {k.lower(): k for k in opts}

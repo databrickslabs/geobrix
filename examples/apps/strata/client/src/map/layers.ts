@@ -6,6 +6,10 @@ import type { TilesetInfo } from "../shared";
 export const SLOPE_COLOR = "#ff8a73";
 export const SLOPE_LEGEND = "slope > 10%";
 
+/** The roads layer of the vector tileset starts at z9, so a legend chip for it has nothing to name below that. */
+export const ROADS_MINZOOM = 9;
+export const ROADS_LEGEND = "roads";
+
 export type MapTheme = "dark" | "light";
 
 /**
@@ -19,6 +23,8 @@ export interface Palette {
   lilac: string;
   blue: string;
   coral: string;
+  /** A muted grey-blue, for the roads: they are context, so they stay quieter than the layers the story is about. */
+  road: string;
   /** The widths grow on the light stage, where a thin line of a mid colour fades. */
   lineBoost: number;
   aoi: [number, number, number];
@@ -34,6 +40,7 @@ export const PALETTE: Record<MapTheme, Palette> = {
     lilac: "#c8b6e2",
     blue: "#4aaeea",
     coral: "#ff8a73",
+    road: "#8fa4a9",
     lineBoost: 1,
     aoi: [0xe8, 0xc4, 0x6a],
     well: [0xff, 0xf1, 0xc2],
@@ -46,6 +53,7 @@ export const PALETTE: Record<MapTheme, Palette> = {
     lilac: "#6f56a8",
     blue: "#1f6488",
     coral: "#8f2210",
+    road: "#5f6f73",
     lineBoost: 1.6,
     aoi: [0x7a, 0x5a, 0x0e],
     well: [0xff, 0xff, 0xff],
@@ -70,11 +78,20 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   hillshade: { id: "hillshade", tileset: "hillshade", kind: "raster", order: 2 },
   watersheds: { id: "watersheds", tileset: "vector_basin", kind: "vector", sourceLayer: "watersheds", order: 3 },
   surface: { id: "surface", tileset: "vector_basin", kind: "vector", sourceLayer: "federal_land", order: 4 },
-  pipelines: { id: "pipelines", tileset: "vector_basin", kind: "vector", sourceLayer: "pipelines", order: 5 },
-  wells: { id: "wells", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 6 },
+  roads: { id: "roads", tileset: "vector_basin", kind: "vector", sourceLayer: "roads", order: 5 },
+  pipelines: { id: "pipelines", tileset: "vector_basin", kind: "vector", sourceLayer: "pipelines", order: 6 },
+  wells: { id: "wells", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 7 },
   // Gauges are live dots from the telemetry replay, drawn by their own step.
-  gauges: { id: "gauges", kind: "none", order: 7 },
+  gauges: { id: "gauges", kind: "none", order: 8 },
 };
+
+/**
+ * The width of a road in pixels by its `road_class` (the Overture class the tiles carry). The big roads are the widest;
+ * a class the tiles name that is not here (a track, a path, a rail or a stream segment) gets the thinnest line.
+ */
+export function roadWidth(scale: number, zoomFactor: number): unknown[] {
+  return ["*", scale * zoomFactor, ["match", ["get", "road_class"], ["motorway", "trunk"], 1.6, "primary", 1.2, ["secondary", "tertiary"], 0.9, 0.5]];
+}
 
 /** The layers a step asks for, known ones only, in stacking order. */
 export function resolveLayers(ids: string[]): LayerDef[] {
@@ -126,6 +143,16 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
           type: "line",
           ...base,
           paint: { "line-color": ["case", hero, c.gold, c.mint], "line-opacity": theme === "light" ? 1 : 0.85, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6 * b, 12, 1.6 * b] },
+        },
+      ];
+    case "roads":
+      return [
+        {
+          id: "strata-roads",
+          type: "line",
+          ...base,
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: { "line-color": c.road, "line-opacity": theme === "light" ? 0.9 : 0.8, "line-width": ["interpolate", ["linear"], ["zoom"], ROADS_MINZOOM, roadWidth(b, 0.6), 14, roadWidth(b, 1.6)] },
         },
       ];
     case "pipelines":

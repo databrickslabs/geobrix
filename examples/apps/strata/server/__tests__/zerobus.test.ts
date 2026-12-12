@@ -58,10 +58,10 @@ describe("the SDK stream", () => {
     }
     const z = realZerobus({ endpoint: "https://1.zerobus.r.cloud.databricks.com", workspaceUrl: "https://ws", table: "c.s.telemetry_raw", clientId: "id", clientSecret: "secret" }, async () => ({ default: { ZerobusSdk: FakeSdk } }));
     const stream = await z.open();
-    await stream.send({ gauge_id: "g", ts: 1, payload: "{}" });
+    await stream.send({ gauge_id: "g", ts: 1, ingested_at: "2026-12-12T10:00:00.000Z", payload: "{}" });
     expect(seen[0]).toEqual(["https://1.zerobus.r.cloud.databricks.com", "https://ws"]);
     expect(created).toEqual([{ tableName: "c.s.telemetry_raw" }, "id", "secret", { recordType: 0 }]);
-    expect(seen[1]).toEqual({ gauge_id: "g", ts: 1, payload: "{}" });
+    expect(seen[1]).toEqual({ gauge_id: "g", ts: 1, ingested_at: "2026-12-12T10:00:00.000Z", payload: "{}" });
   });
 });
 

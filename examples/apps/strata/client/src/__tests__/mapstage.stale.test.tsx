@@ -166,6 +166,36 @@ describe("MapStage and a stale request", () => {
   });
 });
 
+describe("the roads legend", () => {
+  const stepAt = (zoom: number): Act[] => [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom }, layers: ["surface", "roads"] }] }];
+  const loader: LayerLoader = { load: async (ids) => ({ ids, tilesets: {}, wells: [] }) };
+
+  test("a roads chip is shown where the roads can be seen (z9 and up), in the road colour", async () => {
+    const { controller } = fakeController();
+    await act(async () => root.render(<Host runner={new StepRunner(stepAt(13.1))} loader={loader} controller={controller} />));
+    await flush();
+    const chips = [...container.querySelectorAll(".legend-chip")];
+    expect(chips.map((c) => c.textContent)).toEqual(["roads"]);
+    expect((chips[0].querySelector(".legend-swatch") as HTMLElement).style.background).not.toBe("");
+  });
+
+  test("and not at the basin zoom, where none are drawn", async () => {
+    const { controller } = fakeController();
+    await act(async () => root.render(<Host runner={new StepRunner(stepAt(7))} loader={loader} controller={controller} />));
+    await flush();
+    expect(container.querySelector(".legend-chip")).toBeNull();
+    expect(container.querySelector(".map-legend")).toBeNull();
+  });
+
+  test("with the slope chip, both are shown", async () => {
+    const both: Act[] = [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom: 13 }, layers: ["roads", "slope"] }] }];
+    const { controller } = fakeController();
+    await act(async () => root.render(<Host runner={new StepRunner(both)} loader={loader} controller={controller} />));
+    await flush();
+    expect([...container.querySelectorAll(".legend-chip")].map((c) => c.textContent)).toEqual(["roads", "slope > 10%"]);
+  });
+});
+
 describe("the slope legend", () => {
   test("the chip says slope > 10% when the slope layer is on, and not otherwise", async () => {
     const withSlope: Act[] = [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom: 7 }, layers: ["imagery", "slope"] }] }];

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { Binary, Table, tableToIPC, vectorFromArray } from "apache-arrow";
+import { Binary, Table, Utf8, tableToIPC, vectorFromArray } from "apache-arrow";
 import { describe, expect, test, vi } from "vitest";
 import { makeTilesRoute, registerTilesRoutes } from "../routes/tiles";
 import { Lru } from "../tiles/lru";
@@ -119,6 +119,41 @@ describe("the tile route", () => {
     const engine = countingEngine(new Uint8Array(gzipSync(raw)));
     const res = await makeTilesRoute({ engine, volume: okVolume() }).get("rt", "vector_basin", 10, 1, 1);
     expect([...res.body]).toEqual([...raw]);
+  });
+
+  test("the Content-Type follows the tile_type of the engine row, not the archive", async () => {
+    // The Volume archive of this tileset is mvt; the engine view says webp, as its naip rows are.
+    const as = (type?: "mvt" | "png" | "webp"): TileEngine => ({ getTile: async () => ({ tile: ENGINE_BYTES, type }) });
+    const types = Object.fromEntries(
+      await Promise.all(
+        (["mvt", "png", "webp"] as const).map(async (t) => [t, (await makeTilesRoute({ engine: as(t), volume: okVolume() }).get("rt", "vector_basin", 10, 1, 1)).headers["content-type"]]),
+      ),
+    );
+    expect(types).toEqual({ mvt: "application/vnd.mapbox-vector-tile", png: "image/png", webp: "image/webp" });
+    // A row with no type, or bare bytes, takes the archive's type.
+    expect((await makeTilesRoute({ engine: as(), volume: okVolume() }).get("rt", "vector_basin", 10, 1, 1)).headers["content-type"]).toBe("application/vnd.mapbox-vector-tile");
+    expect((await makeTilesRoute({ engine: countingEngine(), volume: okVolume() }).get("rt", "vector_basin", 10, 1, 1)).headers["content-type"]).toBe("application/vnd.mapbox-vector-tile");
+  });
+
+  test("a cached engine tile keeps its row type", async () => {
+    const engine: TileEngine = { getTile: async () => ({ tile: ENGINE_BYTES, type: "png" }) };
+    const route = makeTilesRoute({ engine, volume: okVolume() });
+    await route.get("rt", "vector_basin", 10, 1, 1);
+    const again = await route.get("rt", "vector_basin", 10, 1, 1);
+    expect(again.headers["x-strata-cache"]).toBe("hit");
+    expect(again.headers["content-type"]).toBe("image/png");
+  });
+
+  test("a gzip engine tile is decoded whatever its type, and is never marked as encoded", async () => {
+    const raw = new Uint8Array([0x1a, 3, 4, 5, 6, 7]);
+    const engine: TileEngine = { getTile: async () => ({ tile: new Uint8Array(gzipSync(raw)), type: "mvt" }) };
+    const res = await makeTilesRoute({ engine, volume: okVolume() }).get("rt", "vector_basin", 10, 1, 1);
+    expect([...res.body]).toEqual([...raw]);
+    expect(res.headers["content-encoding"]).toBeUndefined();
+    // Raster bytes are not gzip and pass through as they are.
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    const r2 = await makeTilesRoute({ engine: { getTile: async () => ({ tile: png, type: "png" }) }, volume: okVolume() }).get("rt", "vector_basin", 10, 2, 2);
+    expect([...r2.body]).toEqual([...png]);
   });
 
   test("an empty tile is a 204 that still names its source", async () => {
@@ -285,8 +320,8 @@ describe("the statement engine", () => {
     fetch: fetchFn,
     pollMs: [1],
   });
-  const arrowCell = (bytes: Uint8Array): string => {
-    const table = new Table({ tile: vectorFromArray([bytes], new Binary()) });
+  const arrowCell = (bytes: Uint8Array, type?: string): string => {
+    const table = new Table({ tile: vectorFromArray([bytes], new Binary()), tile_type: vectorFromArray([type ?? null], new Utf8()) });
     return Buffer.from(tableToIPC(table, "stream")).toString("base64");
   };
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -295,7 +330,7 @@ describe("the statement engine", () => {
   test("binds the id and the tileset, and never splices them into the SQL", () => {
     const e = new StatementEngine(cfg(fetch));
     const req = e.request("vector_basin'; DROP TABLE x; --", 559159n) as { statement: string; parameters: { name: string; value: string; type: string }[] };
-    expect(req.statement).toBe("SELECT tile FROM cat.strata.tiles WHERE tile_id = :tile_id AND tileset = :tileset");
+    expect(req.statement).toBe("SELECT tile, tile_type FROM cat.strata.tiles WHERE tile_id = :tile_id AND tileset = :tileset");
     expect(req.parameters).toEqual([
       { name: "tile_id", value: "559159", type: "BIGINT" },
       { name: "tileset", value: "vector_basin'; DROP TABLE x; --", type: "STRING" },
@@ -309,7 +344,7 @@ describe("the statement engine", () => {
   test("decodes the inline Arrow attachment RT returns, with no data_array", async () => {
     const f = vi.fn(ok({ attachment: arrowCell(new Uint8Array([5, 6, 7])), data_array: [] }));
     const tile = await new StatementEngine(cfg(f as never)).getTile("vector_basin", 42n, new AbortController().signal);
-    expect([...(tile as Uint8Array)]).toEqual([5, 6, 7]);
+    expect([...tile!.tile]).toEqual([5, 6, 7]);
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://example.invalid/api/2.0/sql/statements/");
     expect(JSON.parse(init.body as string)).toMatchObject({ format: "ARROW_STREAM", wait_timeout: "0s" });
@@ -327,7 +362,7 @@ describe("the statement engine", () => {
     expect(new StatementEngine({ ...cfg(fetch), mode: "sync", waitTimeout: "10s" }).request("t", 1n)).toMatchObject({ wait_timeout: "10s" });
     const f = vi.fn(ok({ attachment: arrowCell(new Uint8Array([3, 3])) }));
     const tile = await new StatementEngine({ ...cfg(f as never), mode: "sync" }).getTile("t", 1n, new AbortController().signal);
-    expect([...(tile as Uint8Array)]).toEqual([3, 3]);
+    expect([...tile!.tile]).toEqual([3, 3]);
     expect(f).toHaveBeenCalledTimes(1);
   });
 
@@ -361,7 +396,7 @@ describe("the statement engine", () => {
       return ++gets < 3 ? json({ statement_id: "s9", status: { state: "RUNNING" } }) : json({ statement_id: "s9", status: { state: "SUCCEEDED" }, result: { attachment: arrowCell(new Uint8Array([4])) } });
     }) as unknown as typeof fetch;
     const tile = await new StatementEngine({ ...cfg(f), mode: "poll" }).getTile("t", 1n, new AbortController().signal);
-    expect([...(tile as Uint8Array)]).toEqual([4]);
+    expect([...tile!.tile]).toEqual([4]);
     expect(seen).toEqual(["POST /api/2.0/sql/statements/", "GET /api/2.0/sql/statements/s9", "GET /api/2.0/sql/statements/s9", "GET /api/2.0/sql/statements/s9"]);
   });
 
@@ -399,7 +434,15 @@ describe("the statement engine", () => {
   test("reads a JSON_ARRAY reply with a base64 cell", async () => {
     const f = ok({ data_array: [[Buffer.from([8, 8]).toString("base64")]] });
     const tile = await new StatementEngine(cfg(f as never)).getTile("t", 1n, new AbortController().signal);
-    expect([...(tile as Uint8Array)]).toEqual([8, 8]);
+    expect([...tile!.tile]).toEqual([8, 8]);
+  });
+
+  test("reads tile_type from the Arrow row and from a JSON_ARRAY row, and ignores a type the route does not know", async () => {
+    const run = (result: unknown) => new StatementEngine(cfg(ok(result) as never)).getTile("t", 1n, new AbortController().signal);
+    expect((await run({ attachment: arrowCell(new Uint8Array([1]), "webp") }))?.type).toBe("webp");
+    expect((await run({ data_array: [[Buffer.from([1]).toString("base64"), "png"]] }))?.type).toBe("png");
+    expect((await run({ attachment: arrowCell(new Uint8Array([1]), "tiff") }))?.type).toBeUndefined();
+    expect((await run({ attachment: arrowCell(new Uint8Array([1])) }))?.type).toBeUndefined();
   });
 
   test("an empty result is an empty tile", async () => {

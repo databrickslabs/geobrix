@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { LAYER_DEFS, resolveLayers, sourceSpec, styleLayers, tilesetsOf } from "../map/layers";
+import { LAYER_DEFS, PALETTE, ROADS_MINZOOM, resolveLayers, sourceSpec, styleLayers, tilesetsOf } from "../map/layers";
 import { makeLayerLoader, toWells } from "../map/loader";
 import { makeEngineProtocol, tileUrls, timedVolumeProtocol } from "../map/pmtilesSource";
 import { parseSourceHeader, TileTelemetry } from "../map/telemetry";
@@ -251,6 +251,45 @@ describe("the query client", () => {
     const inner: QueryClient = { run: async (_k, p) => ((got = p ?? {}), { rows: [], source: "live" }) };
     await withDefaults(inner, async () => ({ strata_schema: "c.s", x: 1 })).run("k", { x: 2 });
     expect(got).toEqual({ strata_schema: "c.s", x: 2 });
+  });
+});
+
+describe("the roads layer", () => {
+  const style = (t: "dark" | "light") => styleLayers(LAYER_DEFS.roads, t)[0] as { id: string; type: string; source: string; "source-layer": string; paint: Record<string, unknown> };
+
+  test("is a thin line on the roads layer of the vector tiles, in the muted road colour", () => {
+    expect(styleLayers(LAYER_DEFS.roads)).toHaveLength(1);
+    expect(style("dark")).toMatchObject({ id: "strata-roads", type: "line", source: "vector_basin", "source-layer": "roads" });
+    expect(style("dark").paint["line-color"]).toBe(PALETTE.dark.road);
+    expect(style("light").paint["line-color"]).toBe(PALETTE.light.road);
+    expect(tilesetsOf(resolveLayers(["surface", "roads", "wells"]))).toEqual(["vector_basin"]);
+  });
+
+  test("is drawn over the land and under the pipelines and wells", () => {
+    expect(resolveLayers(["wells", "pipelines", "roads", "surface", "watersheds"]).map((d) => d.id)).toEqual(["watersheds", "surface", "roads", "pipelines", "wells"]);
+  });
+
+  test("the width grows with the road class and the zoom, and with the light boost", () => {
+    const width = style("dark").paint["line-width"] as [string, [string], [string], number, unknown[], number, unknown[]];
+    expect(width.slice(0, 3)).toEqual(["interpolate", ["linear"], ["zoom"]]);
+    expect(width[3]).toBe(ROADS_MINZOOM);
+    // ["*", factor, ["match", ["get", "road_class"], [motorway, trunk], 1.6, "primary", 1.2, [secondary, tertiary], 0.9, 0.5]]
+    const [mul, factor, match] = width[4] as [string, number, unknown[]];
+    expect(mul).toBe("*");
+    expect(match).toEqual(["match", ["get", "road_class"], ["motorway", "trunk"], 1.6, "primary", 1.2, ["secondary", "tertiary"], 0.9, 0.5]);
+    expect(factor).toBeCloseTo(0.6);
+    expect((width[6] as [string, number])[1]).toBeGreaterThan(factor);
+    const wide = style("light").paint["line-width"] as typeof width;
+    expect((wide[4] as [string, number])[1]).toBeGreaterThan(factor);
+    // Thin: the widest road at the highest zoom stays under 3 px on the dark stage.
+    expect((width[6] as [string, number])[1] * 1.6).toBeLessThan(3);
+  });
+
+  test("the act script shows them on the Act 1 and Act 2 map steps", () => {
+    for (const id of ["hook-map", "reg-monster", "reg-zoom"]) {
+      const m = new RegExp(`id: ${id}\\b[\\s\\S]*?layers: \\[([^\\]]*)\\]`).exec(acts);
+      expect(m?.[1].split(",").map((s) => s.trim()), id).toContain("roads");
+    }
   });
 });
 

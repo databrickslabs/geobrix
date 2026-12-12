@@ -16,7 +16,7 @@ acts:
         title: The finished picture
         explainer: hook-finished
         view: { center: [-103.6, 31.9], zoom: 7 }
-        layers: [surface, wells, pipelines, watersheds, gauges]
+        layers: [surface, roads, wells, pipelines, watersheds, gauges]
 
   - id: registration
     title: Registration
@@ -44,13 +44,13 @@ acts:
         title: Click the monster polygon
         explainer: reg-monster
         view: { center: [-103.6, 31.9], zoom: 7 }
-        layers: [surface]
+        layers: [surface, roads]
       - id: reg-zoom
         kind: map
         title: Basin to pad
         explainer: reg-zoom
         view: { center: [-103.645, 31.9825], zoom: 13.1 }
-        layers: [surface, wells]
+        layers: [surface, roads, wells]
       - id: reg-lods
         kind: architecture
         title: How the levels of detail were made

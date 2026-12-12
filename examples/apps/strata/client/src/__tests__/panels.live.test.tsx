@@ -129,6 +129,13 @@ describe("the payload panel", () => {
     expect(container.querySelector("td.num")?.textContent).toBe("4.20");
   });
 
+  test("a row with no ingested_at shows a dash in Landed, never the word null", async () => {
+    mount(<Payload />, ctx({}, [{ ...rows[0], ingested_at: null }]));
+    await flush();
+    expect(container.querySelector("tbody tr td:nth-child(2)")?.textContent).toBe("–");
+    expect(container.querySelector("tbody")?.textContent).not.toMatch(/null/);
+  });
+
   test("with nothing landed it points back to the replay", async () => {
     mount(<Payload />);
     await flush();

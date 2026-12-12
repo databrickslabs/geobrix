@@ -39,12 +39,13 @@ const delays: Record<EngineSource, number> = {
   rt: Number(process.env.STRATA_FAKE_RT_MS ?? 25),
 };
 
-/** An engine that finds the tile in the fixture archive after the source's current delay. */
+/** An engine that finds the tile in the fixture archive after the source's current delay, with the `tile_type` the strata.tiles view names. */
 function fakeEngine(source: EngineSource): TileEngine {
   return {
     async getTile(tileset, id, signal) {
       const [z, x, y] = tileZxy(id);
-      const tile = await volume.getTile(tileset, z, x, y);
+      const [bytes, info] = await Promise.all([volume.getTile(tileset, z, x, y), volume.info(tileset)]);
+      const tile = bytes && info ? { tile: bytes, type: info.type } : null;
       return delayedEngine(delays[source], () => tile).getTile(tileset, id, signal);
     },
   };

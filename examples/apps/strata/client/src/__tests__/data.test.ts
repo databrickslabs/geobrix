@@ -47,7 +47,9 @@ describe("the analytics queries", () => {
     expect(Object.keys(rowsOf("monster")[0])).toEqual(expect.arrayContaining(["layer", "format", "source_crs", "vertices_max", "band", "vertices"]));
     expect(Object.keys(rowsOf("aoi_stats")[0]).sort()).toEqual(["metric", "unit", "value"]);
     expect(Object.keys(rowsOf("aoi_wells")[0])).toEqual(expect.arrayContaining(["well_id", "operator", "lon", "lat"]));
-    expect(Object.keys(rowsOf("latest_readings")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "trend", "lon", "lat", "site_name"]));
+    expect(Object.keys(rowsOf("latest_readings")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "lon", "lat", "site_name"]));
+    // The trend is the serving table's: a second query, merged by the app.
+    expect(Object.keys(rowsOf("latest_readings")[0])).not.toContain("trend");
     expect(Object.keys(rowsOf("gauges_latest_dots")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "trend", "lon", "lat"]));
     expect(Object.keys(rowsOf("payload_sample")[0])).toEqual(expect.arrayContaining(["gauge_id", "ingested_at", "payload", "value", "site"]));
   });
@@ -64,10 +66,10 @@ describe("the analytics queries", () => {
     const sql = readFileSync(path.join(queryDir, "payload_sample.sql"), "utf8");
     expect(sql).toContain("payload:value::double AS value");
     expect(sql).toContain("payload:site_name::string AS site");
-    expect(sql).toMatch(/ORDER BY ingested_at DESC\s+LIMIT 5/);
+    expect(sql).toMatch(/ORDER BY coalesce\(ingested_at, ts\) DESC\s+LIMIT 5/);
   });
 
-  test("the telemetry act's dots come from the Zerobus table, with the trend joined on and the scan bounded", () => {
+  test("the telemetry act's dots come from the Zerobus table alone, with the scan bounded", () => {
     const sql = readFileSync(path.join(queryDir, "latest_readings.sql"), "utf8");
     const code = sql.replace(/--.*$/gm, "");
     expect(code).toMatch(/FROM IDENTIFIER\(:strata_schema \|\| '\.telemetry_raw'\)/);
@@ -75,7 +77,9 @@ describe("the analytics queries", () => {
     for (const col of ["value", "lon", "lat", "site_name"]) expect(code, col).toMatch(new RegExp(`max_by\\(payload:${col}::\\w+, ts\\) AS ${col}`));
     expect(code).toMatch(/WHERE ts >= current_timestamp\(\) - INTERVAL 1 HOUR/);
     expect(code).toMatch(/GROUP BY gauge_id/);
-    expect(code).toMatch(/LEFT JOIN IDENTIFIER\(:strata_schema \|\| '\.gauges_latest'\) g ON g\.gauge_id = n\.gauge_id/);
+    // gauges_latest may be missing or unreadable: the dots must not depend on it.
+    expect(code).not.toMatch(/gauges_latest/);
+    expect(code).not.toMatch(/\bJOIN\b/i);
     expect(sql).toMatch(/SQL warehouse/);
     expect(sql).not.toMatch(/on Lakehouse\/\/RT/);
   });

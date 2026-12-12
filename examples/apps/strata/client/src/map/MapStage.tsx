@@ -4,7 +4,7 @@ import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController } from "./controller";
-import { SLOPE_COLOR, SLOPE_LEGEND, type MapTheme } from "./layers";
+import { PALETTE, ROADS_LEGEND, ROADS_MINZOOM, SLOPE_COLOR, SLOPE_LEGEND, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
 
@@ -111,6 +111,10 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
     if (visible) controller?.resize();
   }, [controller, visible]);
 
+  const showSlope = applied?.ids.includes("slope") ?? false;
+  // The roads start at z9: a chip is shown where they can be seen.
+  const showRoads = (applied?.ids.includes("roads") ?? false) && view.zoom >= ROADS_MINZOOM;
+
   return (
     <div
       className={`map-layer${visible ? " is-visible" : ""}${dimmed ? " is-dimmed" : ""}`}
@@ -123,12 +127,20 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
       data-map-ready={controller ? "1" : "0"}
     >
       <div ref={host} className="map-canvas" />
-      {applied?.ids.includes("slope") && (
+      {(showSlope || showRoads) && (
         <p className="map-legend" aria-label="Legend">
-          <span className="legend-chip">
-            <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />
-            {SLOPE_LEGEND}
-          </span>
+          {showRoads && (
+            <span className="legend-chip">
+              <span className="legend-swatch legend-swatch--line" style={{ background: PALETTE[theme].road }} aria-hidden="true" />
+              {ROADS_LEGEND}
+            </span>
+          )}
+          {showSlope && (
+            <span className="legend-chip">
+              <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />
+              {SLOPE_LEGEND}
+            </span>
+          )}
         </p>
       )}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}

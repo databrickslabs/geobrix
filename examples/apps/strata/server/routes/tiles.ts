@@ -7,6 +7,7 @@ import {
   CONTENT_TYPES,
   TILE_SOURCES,
   type EngineSource,
+  type EngineTile,
   type TileEngine,
   type TileSourceName,
   type TileType,
@@ -51,7 +52,8 @@ function reply(status: number, headers: Record<string, string> = {}, body: Uint8
   return { status, headers, body };
 }
 
-type CacheEntry = Uint8Array | null; // null: a known-empty tile
+/** A cached tile: its bytes, and the type the engine row named (absent: the Volume's archive says). null: a known-empty tile. */
+type CacheEntry = { bytes: Uint8Array; type?: TileType } | null;
 
 type EngineResult = { ok: true; tile: CacheEntry; ms: number } | { ok: false; reason: string };
 
@@ -62,6 +64,12 @@ interface EngineState {
   probe?: Promise<EngineResult>;
   /** Until this time the engine is skipped, for the reason it was given up on. */
   penalty?: { until: number; reason: string };
+}
+
+/** An engine's answer as a cache entry. A gzip tile is served uncompressed, whatever its type. */
+function decoded(won: Uint8Array | EngineTile): CacheEntry {
+  const { tile, type } = won instanceof Uint8Array ? { tile: won, type: undefined } : won;
+  return { bytes: maybeGunzip(tile), type };
 }
 
 export function makeTilesRoute(cfg: TilesRouteConfig) {
@@ -80,7 +88,8 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
     const key = `${tileset}/${z}/${x}/${y}`;
     if (caches.volume.has(key)) return { tile: caches.volume.get(key) ?? null, ms: 0, cached: true };
     const t0 = now();
-    const tile = await cfg.volume.getTile(tileset, z, x, y);
+    const bytes = await cfg.volume.getTile(tileset, z, x, y);
+    const tile: CacheEntry = bytes ? { bytes } : null;
     const ms = now() - t0;
     caches.volume.set(key, tile);
     stats.record("volume", ms);
@@ -104,7 +113,7 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
         ac.abort();
         return { ok: false, reason: "timeout" };
       }
-      return { ok: true, tile: won === null ? null : maybeGunzip(won), ms: now() - t0 };
+      return { ok: true, tile: won === null ? null : decoded(won), ms: now() - t0 };
     } catch {
       return { ok: false, reason: "error" };
     } finally {
@@ -216,8 +225,9 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       "x-strata-ms": ms.toFixed(1),
       "access-control-expose-headers": "x-strata-source, x-strata-cache, x-strata-ms",
     };
-    if (!tile || tile.length === 0) return reply(204, headers);
-    return reply(200, { ...headers, "content-type": CONTENT_TYPES[type], "cache-control": "private, no-cache" }, tile);
+    if (!tile || tile.bytes.length === 0) return reply(204, headers);
+    // The row names its own type (the engine tiles may be webp where the archive holds jpeg); the archive says otherwise.
+    return reply(200, { ...headers, "content-type": CONTENT_TYPES[tile.type ?? type], "cache-control": "private, no-cache" }, tile.bytes);
   }
 
   return { get, stats: () => stats.snapshot(), info: (tileset: string) => cfg.volume.info(tileset) };

@@ -1,8 +1,9 @@
 -- The newest reading of every gauge that has one in the last hour, straight from the Zerobus table, so a dot lights
 -- when its record lands and not when the pipeline next runs. `ts` is the time the producer sent the record.
 -- The app asks every 2 s in the telemetry act, on the SQL warehouse (the payload is a VARIANT), through its own route:
--- the analytics route caches a result for an hour. `trend` comes from the serving table and is null until the
--- pipeline has seen the gauge. The schema comes from the server, not from the request.
+-- the analytics route caches a result for an hour. This query reads telemetry_raw alone, so the dots show whether or not
+-- the pipeline has built gauges_latest. The trend is a second query (gauges_latest_dots), and the app merges the two.
+-- The schema comes from the server, not from the request.
 WITH newest AS (
   SELECT
     gauge_id,
@@ -15,6 +16,5 @@ WITH newest AS (
   WHERE ts >= current_timestamp() - INTERVAL 1 HOUR
   GROUP BY gauge_id
 )
-SELECT n.gauge_id, n.ts, n.value, g.trend, n.lon, n.lat, n.site_name
-FROM newest n
-LEFT JOIN IDENTIFIER(:strata_schema || '.gauges_latest') g ON g.gauge_id = n.gauge_id
+SELECT gauge_id, ts, value, lon, lat, site_name
+FROM newest

@@ -22,10 +22,19 @@ export interface TileVolume {
   getTile(tileset: string, z: number, x: number, y: number): Promise<Uint8Array | null>;
 }
 
-/** An engine that looks a tile up by its id in strata.tiles. */
-export interface TileEngine {
-  getTile(tileset: string, id: bigint, signal: AbortSignal): Promise<Uint8Array | null>;
+/** A tile row of strata.tiles: the bytes and the `tile_type` column (mvt, png or webp) that says what they are. */
+export interface EngineTile {
+  tile: Uint8Array;
+  /** The row's own type, when the table says it; it decides the Content-Type, not the Volume's archive. */
+  type?: TileType;
 }
+
+/** An engine that looks a tile up by its id in strata.tiles. Bare bytes are a tile whose type the engine cannot say. */
+export interface TileEngine {
+  getTile(tileset: string, id: bigint, signal: AbortSignal): Promise<Uint8Array | EngineTile | null>;
+}
+
+export const isTileType = (v: unknown): v is TileType => typeof v === "string" && Object.prototype.hasOwnProperty.call(CONTENT_TYPES, v);
 
 export const CONTENT_TYPES: Record<TileType, string> = {
   mvt: "application/vnd.mapbox-vector-tile",

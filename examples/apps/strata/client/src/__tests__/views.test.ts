@@ -68,7 +68,7 @@ const contrast = (a: string, b: string): number => {
 describe("the map strokes keep 3:1 against the stage", () => {
   // The stage is --bg, with a tinted centre (the lightest and darkest of the gradient).
   const STAGE = { dark: ["#0f1e24", "#1d3a3d"], light: ["#f9f7f4", "#deeae6"] } as const;
-  const strokes = ["mint", "gold", "lilac", "blue", "lava"] as const;
+  const strokes = ["mint", "gold", "lilac", "blue", "lava", "road"] as const;
 
   for (const theme of ["dark", "light"] as const) {
     test.each(strokes)(`${theme}: %s`, (name) => {

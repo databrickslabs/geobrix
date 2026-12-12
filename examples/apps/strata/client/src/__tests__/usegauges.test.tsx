@@ -106,6 +106,42 @@ test("the live readings lie over the history: a gauge with a reading shows it an
   expect(by.b.value).toBe(2);
 });
 
+test("a failed trend query (gauges_latest missing or unreadable) leaves the dots visible and the trend empty", async () => {
+  // The dots are telemetry_raw alone and carry no trend; the trend comes from the serving table, which is not there.
+  const liveRows = [{ gauge_id: "a", ts: new Date(9000).toISOString(), value: 7, lon: -103, lat: 31 }, { gauge_id: "b", ts: new Date(9000).toISOString(), value: 2, lon: -104, lat: 32 }];
+  const client: QueryClient = {
+    run: async (key) => {
+      if (key === "gauges_latest_dots") throw new Error("TABLE_OR_VIEW_NOT_FOUND: gauges_latest");
+      return { rows: liveRows, source: "live" };
+    },
+  };
+  let state!: GaugeState;
+  function Probe() {
+    state = useGauges(client, { live: { key: "latest_readings", ms: 10 }, history: { key: "gauges_latest_dots", ms: 10 } });
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+  await act(async () => new Promise((r) => setTimeout(r, 80)));
+  expect(state.frame.points.map((p) => p.gauge_id).sort()).toEqual(["a", "b"]);
+  expect(state.frame.points.map((p) => p.trend)).toEqual([null, null]);
+  expect(state.frame.points.find((p) => p.gauge_id === "a")?.value).toBe(7);
+});
+
+test("the dots of the live query take their trend from the serving table when it answers", async () => {
+  const liveRows = [{ gauge_id: "a", ts: new Date(9000).toISOString(), value: 7, lon: -103, lat: 31 }];
+  const history = [{ gauge_id: "a", ts: new Date(1000).toISOString(), value: 1, trend: "rising", lon: -103, lat: 31 }];
+  const client: QueryClient = { run: async (key) => ({ rows: key === "gauges_latest_dots" ? history : liveRows, source: "live" }) };
+  let state!: GaugeState;
+  function Probe() {
+    state = useGauges(client, { live: { key: "latest_readings", ms: 10 }, history: { key: "gauges_latest_dots", ms: 10 } });
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+  await act(async () => new Promise((r) => setTimeout(r, 80)));
+  expect(state.frame.points).toHaveLength(1);
+  expect(state.frame.points[0]).toMatchObject({ value: 7, trend: "rising" });
+});
+
 test("with no live source the history is the dots, and a new source does not pulse its first answer", async () => {
   let n = 0;
   const client: QueryClient = { run: async () => ({ rows: [row("a", 1000 * ++n)], source: "live" }) };

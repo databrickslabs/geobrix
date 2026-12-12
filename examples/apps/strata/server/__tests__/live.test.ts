@@ -48,16 +48,25 @@ describe("named parameters", () => {
     expect(rt.calls[0].sql).toContain("payload:value::double");
     expect(rt.calls[0].sql).toContain("geo.strata.telemetry_raw");
   });
-  test("the real latest-readings query reads telemetry_raw, joins the trend, and needs only the schema", async () => {
+  test("the real latest-readings query reads telemetry_raw alone (no gauges_latest, so the dots do not depend on it), and needs only the schema", async () => {
     const real = path.resolve(__dirname, "../../config/queries");
     const rt = runnerOf([{ gauge_id: "g" }]);
     await makeLive({ dir: real, schema: "geo.strata", dbsql: rt }).query("latest_readings", {});
     const sql = rt.calls[0].sql;
     expect(rt.calls[0].params).toEqual([]);
     expect(sql).toContain("FROM geo.strata.telemetry_raw");
-    expect(sql).toContain("LEFT JOIN geo.strata.gauges_latest");
+    const code = sql.replace(/--.*$/gm, "");
+    expect(code).not.toContain("gauges_latest");
+    expect(code).not.toMatch(/\bJOIN\b/);
     expect(sql).toMatch(/max_by\(payload:lon::double, ts\)/);
+    expect(code).not.toMatch(/\btrend\b/);
     expect(sql).toMatch(/WHERE ts >= current_timestamp\(\) - INTERVAL 1 HOUR/);
+  });
+  test("the real payload query orders by the producer's ingested_at, or ts where it is null", async () => {
+    const real = path.resolve(__dirname, "../../config/queries");
+    const rt = runnerOf([{ payload: "{}" }]);
+    await makeLive({ dir: real, schema: "geo.strata", dbsql: rt }).query("payload_sample", {});
+    expect(rt.calls[0].sql).toMatch(/ORDER BY coalesce\(ingested_at, ts\) DESC/);
   });
   test("the serving-table dots need only the schema", async () => {
     const real = path.resolve(__dirname, "../../config/queries");

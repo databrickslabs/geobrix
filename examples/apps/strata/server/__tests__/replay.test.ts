@@ -237,6 +237,8 @@ describe("what the replay sends", () => {
     const rec = toRecord(l, new Date("2026-12-12T10:00:00.250Z").getTime());
     expect(rec.gauge_id).toBe(l.gauge_id);
     expect(rec.ts).toBe(new Date("2026-12-12T10:00:00.250Z").getTime() * 1000);
+    // Zerobus refuses column defaults, so the record carries ingested_at: the send time, as an ISO timestamp.
+    expect(rec.ingested_at).toBe("2026-12-12T10:00:00.250Z");
     expect(typeof rec.payload).toBe("string");
     expect(JSON.parse(rec.payload)).toEqual({
       value: l.value,

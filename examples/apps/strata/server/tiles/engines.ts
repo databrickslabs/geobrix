@@ -1,5 +1,5 @@
 import { tableFromIPC } from "apache-arrow";
-import type { TileEngine } from "./types.js";
+import { isTileType, type EngineTile, type TileEngine } from "./types.js";
 
 export interface StatementEngineConfig {
   /** `https://<workspace host>` */
@@ -37,14 +37,19 @@ export function fromBase64(b64: string): Uint8Array {
   return new Uint8Array(Buffer.from(b64, "base64"));
 }
 
-/** The first cell of the first row of an Arrow IPC stream, as bytes (null for no row or a null cell). */
-export function firstBinaryCell(ipc: Uint8Array): Uint8Array | null {
+/** The `tile_type` of a row, when it is one the route knows how to label. */
+function typeOf(v: unknown): EngineTile["type"] {
+  return isTileType(v) ? v : undefined;
+}
+
+/** The first row of an Arrow IPC stream as a tile: `tile` (bytes) and `tile_type` (text). Null for no row or a null tile. */
+export function firstTileRow(ipc: Uint8Array): EngineTile | null {
   const table = tableFromIPC(ipc);
   if (table.numRows === 0) return null;
-  const col = table.getChildAt(0);
-  const v = col?.get(0) as Uint8Array | string | null | undefined;
+  const v = table.getChildAt(0)?.get(0) as Uint8Array | string | null | undefined;
   if (v === null || v === undefined) return null;
-  return typeof v === "string" ? fromBase64(v) : new Uint8Array(v);
+  const type = typeOf(table.getChildAt(1)?.get(0));
+  return { tile: typeof v === "string" ? fromBase64(v) : new Uint8Array(v), type };
 }
 
 /** Waits `ms`, or rejects at once when the signal fires. */
@@ -64,7 +69,7 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Looks a tile up by key with the Statement Execution API on a SQL warehouse (DBSQL) or a Lakehouse//RT warehouse.
+ * Looks a tile up by key in `strata.tiles` (a view over the three tile tables, with a `tile_type` column) with the Statement Execution API on a SQL warehouse (DBSQL) or a Lakehouse//RT warehouse.
  * The query is one parameterised SELECT. The result is Arrow: on RT it is an inline base64 `result.attachment`
  * and `data_array` is empty, so the attachment is decoded. A JSON_ARRAY reply (base64 text cells) and an
  * external link are read as well, so a warehouse that answers differently still serves the tile.
@@ -90,7 +95,7 @@ export class StatementEngine implements TileEngine {
   request(tileset: string, id: bigint): Record<string, unknown> {
     return {
       warehouse_id: this.cfg.warehouseId,
-      statement: `SELECT tile FROM ${this.cfg.table} WHERE tile_id = :tile_id AND tileset = :tileset`,
+      statement: `SELECT tile, tile_type FROM ${this.cfg.table} WHERE tile_id = :tile_id AND tileset = :tileset`,
       parameters: [
         { name: "tile_id", value: id.toString(), type: "BIGINT" },
         { name: "tileset", value: tileset, type: "STRING" },
@@ -112,7 +117,7 @@ export class StatementEngine implements TileEngine {
       .catch(() => undefined);
   }
 
-  async getTile(tileset: string, id: bigint, signal: AbortSignal): Promise<Uint8Array | null> {
+  async getTile(tileset: string, id: bigint, signal: AbortSignal): Promise<EngineTile | null> {
     const doFetch = this.cfg.fetch ?? fetch;
     const headers = await this.cfg.authHeaders();
     headers.set("Content-Type", "application/json");
@@ -142,23 +147,23 @@ export class StatementEngine implements TileEngine {
       throw new Error(`statement ${state}${body.status?.error?.error_code ? `: ${body.status.error.error_code}` : ""}`);
     }
     const r = body.result;
-    if (r?.attachment) return firstBinaryCell(fromBase64(r.attachment));
+    if (r?.attachment) return firstTileRow(fromBase64(r.attachment));
     if (r?.data_array) {
-      const cell = r.data_array[0]?.[0];
-      return cell ? fromBase64(cell) : null;
+      const row = r.data_array[0];
+      return row?.[0] ? { tile: fromBase64(row[0]), type: typeOf(row[1]) } : null;
     }
     if (r?.external_links?.length) {
       // Pre-signed links carry their own credentials: send none of ours.
       const ext = await doFetch(r.external_links[0].external_link, { signal });
       if (!ext.ok) throw new Error(`result link ${ext.status}`);
-      return firstBinaryCell(new Uint8Array(await ext.arrayBuffer()));
+      return firstTileRow(new Uint8Array(await ext.arrayBuffer()));
     }
     return null;
   }
 }
 
 /** Waits `delayMs`, then answers with `tile` (or aborts when the signal fires). For local runs and tests. */
-export function delayedEngine(delayMs: number, tile: (tileset: string, id: bigint) => Uint8Array | null): TileEngine {
+export function delayedEngine(delayMs: number, tile: (tileset: string, id: bigint) => Uint8Array | EngineTile | null): TileEngine {
   return {
     getTile(tileset, id, signal) {
       return new Promise((resolve, reject) => {

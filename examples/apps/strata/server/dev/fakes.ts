@@ -26,10 +26,9 @@ export function defaultDelays(env: Record<string, string | undefined> = process.
   return { screen: n(env.STRATA_FAKE_SCREEN_MS, 900), rt: n(env.STRATA_FAKE_RT_LOOKUP_MS, 35), live: n(env.STRATA_FAKE_LIVE_MS, 60), postgis: n(env.STRATA_FAKE_POSTGIS_MS, 9) };
 }
 
-/** What the fake telemetry_raw holds: the records of the replay, as they arrived. */
+/** What the fake telemetry_raw holds: the records of the replay, as they arrived (`ingested_at` is the producer's, as in the table). */
 export interface Landed {
   rec: ZerobusRecord;
-  ingestedAt: string;
 }
 
 export function fakeTelemetry(delays: FakeDelays, fixtures: string) {
@@ -40,7 +39,7 @@ export function fakeTelemetry(delays: FakeDelays, fixtures: string) {
       zerobus.opened++;
       return {
         async send(rec) {
-          landed.push({ rec, ingestedAt: new Date().toISOString() });
+          landed.push({ rec });
         },
         async close() {},
       };
@@ -48,7 +47,6 @@ export function fakeTelemetry(delays: FakeDelays, fixtures: string) {
   };
   // The serving table the basin and agent dots read: the history, with its trend.
   const base = readJson<Row[]>(path.join(fixtures, "queries/gauges_latest_dots.json"));
-  const trendOf = new Map(base.map((r) => [String(r.gauge_id), r.trend ?? null]));
 
   /** A SQL runner that answers the live queries from the serving table and from what has landed. */
   const runner: SqlRunner = {
@@ -59,10 +57,10 @@ export function fakeTelemetry(delays: FakeDelays, fixtures: string) {
         const newest = new Map<string, Row>();
         for (const { rec } of landed) {
           const p = JSON.parse(rec.payload) as { value: number; lon: number; lat: number; site_name: string };
-          newest.set(rec.gauge_id, { gauge_id: rec.gauge_id, ts: new Date(rec.ts / 1000).toISOString(), value: p.value, trend: trendOf.get(rec.gauge_id) ?? null, lon: p.lon, lat: p.lat, site_name: p.site_name });
+          newest.set(rec.gauge_id, { gauge_id: rec.gauge_id, ts: new Date(rec.ts / 1000).toISOString(), value: p.value, lon: p.lon, lat: p.lat, site_name: p.site_name });
         }
         const rows = [...newest.values()];
-        return { rows, columns: ["gauge_id", "ts", "value", "trend", "lon", "lat", "site_name"] };
+        return { rows, columns: ["gauge_id", "ts", "value", "lon", "lat", "site_name"] };
       }
       if (/gauges_latest/.test(sql)) {
         const rows = base.map((r) => ({ ...r }));
@@ -72,9 +70,9 @@ export function fakeTelemetry(delays: FakeDelays, fixtures: string) {
         const rows: Row[] = landed
           .slice(-5)
           .reverse()
-          .map(({ rec, ingestedAt }) => {
+          .map(({ rec }) => {
             const p = JSON.parse(rec.payload) as { value: number; site_name: string };
-            return { gauge_id: rec.gauge_id, ingested_at: ingestedAt, payload: rec.payload, value: p.value, site: p.site_name };
+            return { gauge_id: rec.gauge_id, ingested_at: rec.ingested_at ?? null, payload: rec.payload, value: p.value, site: p.site_name };
           });
         return { rows, columns: ["gauge_id", "ingested_at", "payload", "value", "site"] };
       }

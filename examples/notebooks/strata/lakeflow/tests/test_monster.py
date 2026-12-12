@@ -1,0 +1,172 @@
+"""The monster polygons: triage, parts, H3 chips, the level-of-detail bands and the grid cells, on the host.
+
+The geometry functions are stand-ins (tests/monster_geo.py); `gbx_st_subdivide` is the real one. The product `st_simplify`,
+`st_makevalid` and `h3_tessellateaswkb` are checked by the dev run.
+"""
+
+import math
+
+import numpy as np
+import shapely
+from monster import BANDS, MIN_ZOOM, band_for_zoom, cells, lod_bands, monster_chips, monster_parts, triage, zooms_of_band
+from monster_geo import MONSTER_SHAPELY as GEO
+from pyspark.sql import functions as F
+from pyspark.sql.types import BinaryType, LongType, StringType, StructField, StructType
+
+import pytest
+
+pytestmark = pytest.mark.filterwarnings("ignore")
+
+SCHEMA = StructType([StructField("asset_id", StringType()), StructField("feature_id", StringType()), StructField("geom", BinaryType())])
+
+
+def _ring(cx, cy, r, n, seed, rough=0.03):
+    """A star-shaped ring of `n` vertices: a circle with harmonics whose size falls with the frequency (a coast)."""
+    rng = np.random.default_rng(seed)
+    t = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    k = np.arange(1, 400)
+    amp = rough / k**1.1
+    rad = r * (1 + sum(a * np.sin(kk * t + p) for a, kk, p in zip(amp, k, rng.uniform(0, 6.28, len(k)))))
+    return np.c_[cx + rad * np.cos(t), cy + rad * np.sin(t)]
+
+
+def coast(n=12_000, holes=3, seed=1):
+    """A polygon about 1 degree wide, with `n` vertices in its shell, `holes` holes and a second part."""
+    shell = _ring(-103.5, 32.0, 0.5, n, seed)
+    inner = [shapely.Polygon(_ring(-103.5 + dx, 32.0, 0.05, 600, seed + 10 + i, 0.05)) for i, dx in enumerate(np.linspace(-0.25, 0.25, holes))]
+    main = shapely.Polygon(shell, [list(h.exterior.coords) for h in inner])
+    island = shapely.Polygon(_ring(-102.4, 32.0, 0.1, 800, seed + 99))
+    assert main.is_valid and island.is_valid
+    return shapely.MultiPolygon([main, island])
+
+
+def frame(spark, rows):
+    return spark.createDataFrame([("strata.federal_land", fid, shapely.to_wkb(g)) for fid, g in rows], SCHEMA)
+
+
+@pytest.fixture(scope="module")
+def monster_fixture(spark):
+    return frame(spark, [("hero", coast())])
+
+
+def make_polys(spark, vertices):
+    t = np.linspace(0, 2 * math.pi, 100)
+    rows = []
+    for i, n in enumerate(vertices):
+        a = np.linspace(0, 2 * math.pi, n, endpoint=False)
+        rows.append((f"f{i}", shapely.Polygon(np.c_[-103 + 0.1 * np.cos(a), 32 + 0.1 * np.sin(a)])))
+    return frame(spark, rows).withColumn("vertices_expected", F.lit(0))
+
+
+def test_triage_only_takes_monsters(spark):
+    df = make_polys(spark, vertices=[10, 60000])
+    got = triage(df, 50000, geo=GEO).collect()
+    assert [r.vertices for r in got] == [60001]  # a closed ring repeats its first point
+    assert [r.feature_id for r in got] == ["f1"]
+
+
+def test_triage_threshold_is_strict(spark):
+    df = make_polys(spark, vertices=[50, 51])
+    assert [r.feature_id for r in triage(df, 51, geo=GEO).collect()] == ["f1"]
+
+
+def test_band_for_zoom():
+    assert [band_for_zoom(z) for z in (5, 7, 8, 10, 11, 13, 14, 15)] == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert band_for_zoom(20) == 3 and band_for_zoom(0) == 0
+
+
+def test_zooms_of_band_cover_the_pyramid_once():
+    zooms = [z for b in BANDS for z in zooms_of_band(b)]
+    assert zooms == list(range(MIN_ZOOM, 16))
+    assert zooms_of_band(1, lo=9) == [9, 10]
+
+
+def test_bands_reduce_vertices_monotonically(monster_fixture):
+    rows = lod_bands(monster_fixture, geo=GEO).groupBy("band").agg(F.sum(GEO.npoints(F.col("geom"))).alias("v")).orderBy("band").collect()
+    assert [r.band for r in rows] == [0, 1, 2, 3]
+    vs = [r.v for r in rows]
+    assert vs == sorted(vs) and len(set(vs)) == 4, vs
+    assert vs[0] < vs[-1] / 20, vs
+
+
+def test_band_three_is_the_original(monster_fixture):
+    orig = monster_fixture.collect()[0].geom
+    band3 = lod_bands(monster_fixture, bands=(3,), geo=GEO).collect()[0].geom
+    assert bytes(band3) == bytes(orig)
+
+
+def test_every_band_geometry_is_valid(monster_fixture):
+    out = lod_bands(monster_fixture, geo=GEO)
+    assert out.count() == 4
+    assert out.where(~GEO.isvalid(F.col("geom"))).count() == 0
+
+
+@F.udf(BinaryType())
+def _bowtie(b, tol):
+    """A simplify that breaks validity: the shapely one never does (GEOS repairs its own Douglas-Peucker)."""
+    g = shapely.from_wkb(b)
+    x0, y0, x1, y1 = g.bounds
+    return shapely.to_wkb(shapely.Polygon([(x0, y0), (x1, y1), (x1, y0), (x0, y1)]))
+
+
+class BowtieGeo(type(GEO)):
+    def simplify(self, g, tolerance):
+        return _bowtie(g, F.lit(tolerance))
+
+
+def test_a_repair_happens_where_simplify_breaks_validity(monster_fixture):
+    geo = BowtieGeo()
+    broken = monster_fixture.select(F.lit("a").alias("asset_id"), F.lit("f").alias("feature_id"), geo.simplify(F.col("geom"), 0.01).alias("geom"))
+    assert broken.where(~geo.isvalid(F.col("geom"))).count() == 1  # the premise: simplify gives an invalid bow-tie
+    out = lod_bands(monster_fixture, geo=geo)
+    assert out.where(F.col("band") < 3).count() == 3
+    assert out.where(~geo.isvalid(F.col("geom"))).count() == 0
+    assert out.where(geo.npoints(F.col("geom")) == 0).count() == 0
+
+
+def test_a_geometry_the_tolerance_removes_has_no_row_in_that_band(spark):
+    tiny = shapely.Polygon([(-103, 32), (-103.0001, 32), (-103.0001, 32.0001), (-103, 32.0001)])
+    out = lod_bands(frame(spark, [("tiny", tiny)]), geo=GEO).collect()
+    bands = {r.band for r in out}
+    assert 3 in bands and 0 not in bands
+
+
+def test_parts_are_small_and_cover_the_polygon(spark, monster_fixture):
+    parts = monster_parts(monster_fixture, 256, geo=GEO)
+    rows = parts.collect()
+    assert len(rows) > 12_000 / 256
+    assert sorted(r.part for r in rows) == list(range(1, len(rows) + 1))
+    geoms = [shapely.from_wkb(r.geom) for r in rows]
+    # a part may keep a few over the limit when a cut cannot settle: the bulk is under it
+    assert sum(shapely.get_num_coordinates(g) <= 256 for g in geoms) >= 0.95 * len(geoms)
+    whole = shapely.from_wkb(monster_fixture.collect()[0].geom)
+    assert math.isclose(sum(g.area for g in geoms), whole.area, rel_tol=1e-9)
+    assert {r.feature_id for r in rows} == {"hero"}
+
+
+def test_chips_cover_the_part_and_core_cells_are_whole(spark):
+    poly = shapely.Polygon(_ring(-103.5, 32.0, 0.12, 200, 5))
+    parts = frame(spark, [("hero", poly)]).withColumn("part", F.lit(1))
+    rows = monster_chips(parts, 8, geo=GEO).collect()
+    assert rows and len({r.cell for r in rows}) == len(rows)
+    assert {r.core for r in rows} == {True, False}
+    chips = [shapely.from_wkb(r.chip) for r in rows]
+    assert math.isclose(sum(c.area for c in chips), poly.area, rel_tol=1e-6)
+    for r, c in zip(rows, chips):
+        assert c.within(poly.buffer(1e-9)), r.cell
+    assert set(parts.columns) >= {"asset_id", "feature_id"}
+    assert monster_chips(parts, 8, geo=GEO).columns == ["asset_id", "feature_id", "cell", "core", "chip"]
+
+
+def test_cells_cut_along_the_grid_and_lose_nothing(spark, monster_fixture):
+    out = cells(monster_fixture, zoom=9, geo=GEO).collect()
+    assert len(out) > 4
+    whole = shapely.from_wkb(monster_fixture.collect()[0].geom)
+    pieces = [shapely.from_wkb(r.geom) for r in out]
+    assert math.isclose(sum(p.area for p in pieces), whole.area, rel_tol=1e-9)
+    assert math.isclose(shapely.union_all(pieces).area, whole.area, rel_tol=1e-9)
+    n = 2**9
+    for p in pieces:  # each piece sits in one cell of 360/512 degrees
+        x0, _, x1, _ = p.bounds
+        assert math.floor((x0 + 180) / 360 * n + 1e-9) == math.floor((x1 + 180) / 360 * n - 1e-9)
+    assert {r.feature_id for r in out} == {"hero"} and out[0].asset_id == "strata.federal_land"

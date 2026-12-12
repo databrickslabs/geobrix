@@ -34,6 +34,9 @@ variables:
   max_age_days: {default: "7"}
   # "true" makes the land task fetch every source it runs, whatever the age of its copy.
   land_force: {default: "false"}
+  # The tiles task's steps (lod, monster, tiles, publish) and layers, as comma lists. Empty runs every step and layer.
+  tiles_steps: {default: ""}
+  tiles_layers: {default: ""}
   # A bundle installs the wheel from a Volume: bundle dependency paths cannot hold a URL with extras.
   # Stage the wheel with the steps on the installation page: https://databrickslabs.github.io/geobrix/docs/installation
   gbx_wheel: {default: "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl"}
@@ -149,6 +152,27 @@ resources:
             - task_key: bronze
           pipeline_task:
             pipeline_id: ${resources.pipelines.strata_lf_pipeline.id}
+        # The level-of-detail bands, the monster polygons (parts and H3 chips) and the vector tiles: the tile table and the PMTiles archive.
+        - task_key: tiles
+          depends_on:
+            - task_key: pipeline
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 7200
+          spark_python_task:
+            python_file: ./tiles/tiles_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - ${var.tiles_steps}
+              - "--layers"
+              - ${var.tiles_layers}
+          environment_key: strata_env
       environments:
         - environment_key: strata_env
           spec:

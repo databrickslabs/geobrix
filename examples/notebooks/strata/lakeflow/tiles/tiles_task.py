@@ -1,0 +1,332 @@
+"""Strata's vector tiles: the `tiles` task of the strata_lf job. It runs after the silver pipeline.
+
+Steps (`--steps`, default all):
+
+1. `lod`      `lod_<layer>`: each silver geometry in four bands by `st_simplify` tolerance (`transformations/monster.py`).
+2. `monster`  the geometries with more than 50,000 vertices: `monster_parts` (`gbx_st_subdivide`, 256 vertices a part) and
+              `monster_chips` (H3 cells at resolution 8, `h3_tessellateaswkb`).
+3. `tiles`    a pyramid for each layer and band (`gbx_st_asmvt_pyramid`), with the time of each, then the tile table
+              `<catalog>.<schema>.tiles` (`gbx_tiles_write`) with the tileset `vector_basin`, and `tile_stats`.
+4. `publish`  the PMTiles archive `<volume>/tiles/vector_basin.pmtiles` (`gbx_tiles_to_pmtiles`) and a check of its header.
+
+    python tiles/tiles_task.py --catalog <catalog> --schema <schema> --volume <volume> [--steps lod,monster] [--layers roads]
+"""
+
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+
+
+def _add_bundle_dirs():
+    """Put the bundle folder and its `transformations` folder on sys.path (a job task may have no `__file__`)."""
+    here = globals().get("__file__")
+    spots = [Path(here).resolve().parent.parent] if here else []
+    for p in [*sys.path, os.getcwd()]:
+        if p:
+            spots += [Path(p), Path(p).parent]
+    for spot in spots:
+        if (spot / "tiles" / "_vector.py").is_file():
+            for d in (spot, spot / "transformations"):
+                if str(d) not in sys.path:
+                    sys.path.insert(0, str(d))
+            return
+    raise ImportError("tiles/_vector.py not found. Fix: deploy the bundle with its sync paths.")
+
+
+_add_bundle_dirs()
+import _config  # noqa: E402
+import monster  # noqa: E402
+from _bronze import fq  # noqa: E402
+from _prep import HERO_FEATURE_ID  # noqa: E402
+from pyspark.sql import functions as F  # noqa: E402
+from tiles import _vector as V  # noqa: E402
+
+STEPS = ("lod", "monster", "tiles", "publish")
+SCRATCH = "tile_rows_scratch"
+# tasks for the pyramid of each layer: Serverless runs one task for each partition
+PARTITIONS = {"wells": 64, "roads": 64, "pipelines": 16, "watersheds": 16, "federal_land": 16}
+HERO_PARTITIONS = 32
+ATTRIBUTION = "USGS WBD and PAD-US, EIA pipelines, Texas RRC and New Mexico OCD wells, Overture Maps"
+MAX_ZOOM = monster.MAX_ZOOM
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def comment(spark, table, text):
+    spark.sql(f"COMMENT ON TABLE {table} IS '{text.replace(chr(39), chr(39) * 2)}'")
+
+
+def bands_for(layer):
+    return V.bands_of(layer)
+
+
+# --- 1. the bands ---------------------------------------------------------------------------------------------------
+
+
+def build_lod(spark, c, layers):
+    for layer in layers:
+        if not layer.lod:
+            continue
+        t0 = time.time()
+        silver = spark.table(fq(c, layer.table)).select("asset_id", "feature_id", "geom")
+        out = monster.lod_bands(silver, bands=bands_for(layer))
+        target = fq(c, layer.lod)
+        out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(target)
+        comment(
+            spark,
+            target,
+            f"{layer.name} in four level-of-detail bands: band 0 for z5-7 (st_simplify 0.01 degrees), 1 for z8-10 (0.001), "
+            "2 for z11-13 (0.0001), 3 for z14 and up (the original).",
+        )
+        rows = spark.table(target).groupBy("band").agg(F.count("*").alias("rows"), F.sum(monster.MONSTER.npoints(F.col("geom"))).alias("vertices")).orderBy("band").collect()
+        say(f"LOD {target}: " + ", ".join(f"band {r.band}: {r.rows} rows {r.vertices} vertices" for r in rows) + f" ({time.time() - t0:.0f}s)")
+
+
+def hero_bands(spark, c):
+    """Vertices of the hero polygon in each band of `lod_federal_land`."""
+    lod = spark.table(fq(c, "lod_federal_land")).where(F.col("feature_id") == HERO_FEATURE_ID)
+    rows = lod.groupBy("band").agg(F.sum(monster.MONSTER.npoints(F.col("geom"))).alias("vertices")).orderBy("band").collect()
+    return {r.band: r.vertices for r in rows}
+
+
+# --- 2. the monster polygons ----------------------------------------------------------------------------------------
+
+
+def build_monster(spark, c):
+    t0 = time.time()
+    polys = [fq(c, "lod_federal_land"), fq(c, "lod_watersheds")]
+    original = None
+    for t in polys:
+        part = spark.table(t).where(F.col("band") == 3).select("asset_id", "feature_id", "geom")
+        original = part if original is None else original.unionByName(part)
+    monsters = monster.triage(original).cache()
+    qualify = monsters.select("asset_id", "feature_id", "vertices").orderBy(F.desc("vertices")).collect()
+    say(f"MONSTERS (more than {monster.MONSTER_VERTICES} vertices): " + "; ".join(f"{r.asset_id}/{r.feature_id} {r.vertices}" for r in qualify))
+    if not qualify:
+        say("MONSTERS none: monster_parts and monster_chips are written empty")
+    parts = monster.monster_parts(monsters.select("asset_id", "feature_id", "geom"))
+    ptable = fq(c, "monster_parts")
+    parts.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(ptable)
+    comment(spark, ptable, f"The monster polygons (more than {monster.MONSTER_VERTICES} vertices) cut by gbx_st_subdivide into parts of at most {monster.PART_VERTICES} vertices.")
+    stats = spark.table(ptable).agg(F.count("*").alias("n"), F.max(monster.MONSTER.npoints(F.col("geom"))).alias("maxv"), F.sum(monster.MONSTER.npoints(F.col("geom"))).alias("v")).collect()[0]
+    say(f"PARTS {ptable}: {stats.n} parts, at most {stats.maxv} vertices, {stats.v} in all ({time.time() - t0:.0f}s)")
+    t1 = time.time()
+    chips = monster.monster_chips(spark.table(ptable))
+    ctable = fq(c, "monster_chips")
+    chips.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(ctable)
+    comment(spark, ctable, f"H3 chips (resolution {monster.CHIP_RESOLUTION}) of each monster part, from h3_tessellateaswkb: core cells whole, border cells clipped.")
+    cs = spark.table(ctable).agg(F.count("*").alias("n"), F.sum(F.col("core").cast("int")).alias("core")).collect()[0]
+    say(f"CHIPS {ctable}: {cs.n} chips, {cs.core} core cells ({time.time() - t1:.0f}s)")
+    monsters.unpersist()
+
+
+# --- 3. the pyramids and the tile table -----------------------------------------------------------------------------
+
+
+def feature_frame(spark, c, layer, band):
+    """The features of a layer in a band, with their attributes: `asset_id`, `feature_id`, the silver columns and `geom`."""
+    silver = spark.table(fq(c, layer.table))
+    if layer.lod is None:
+        return silver.withColumn("asset_id", F.lit("strata.wells")).withColumn("feature_id", F.col("well_id"))
+    lod = spark.table(fq(c, layer.lod)).where(F.col("band") == band)
+    return lod.join(silver.drop("geom"), ["asset_id", "feature_id"])
+
+
+def run_jobs(spark, c, layers, max_zoom):
+    """Write the pyramid rows of every layer to the scratch table; return the timing of each job."""
+    scratch = fq(c, SCRATCH)
+    spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    timings = []
+    for layer in layers:
+        for job in V.plan(layer, max_zoom):
+            df = feature_frame(spark, c, layer, job.band)
+            if layer.name == "federal_land":
+                is_hero = F.col("feature_id") == HERO_FEATURE_ID
+                units = [("rest", df.where(~is_hero), job, PARTITIONS[layer.name])]
+                units += [("hero", df.where(is_hero), job._replace(zmin=z, zmax=z), HERO_PARTITIONS) for z in range(job.zmin, job.zmax + 1)]
+            else:
+                units = [("all", df, job, PARTITIONS[layer.name])]
+            for part, frame, j, n in units:
+                job_id = f"{layer.name}/{part}/b{j.band}" + (f"/h{j.huc_level}" if j.huc_level else "") + f"/z{j.zmin}-{j.zmax}"
+                t0 = time.time()
+                rows = V.tile_rows(frame, layer, j, partitions=n).withColumn("job_id", F.lit(job_id))
+                rows.write.mode("append").saveAsTable(scratch)
+                secs = time.time() - t0
+                timings.append((job_id, layer.name, part, j.band, j.zmin, j.zmax, secs))
+                say(f"JOB {job_id}: {secs:.1f}s")
+    return timings
+
+
+def write_stats(spark, c, timings):
+    scratch = fq(c, SCRATCH)
+    sizes = {r.job_id: (r.rows, r.bytes) for r in spark.table(scratch).groupBy("job_id").agg(F.count("*").alias("rows"), F.sum(F.length("mvt_bytes")).alias("bytes")).collect()}
+    data = [(j, lay, part, band, a, b, float(s), int(sizes.get(j, (0, 0))[0]), int(sizes.get(j, (0, 0))[1] or 0)) for j, lay, part, band, a, b, s in timings]
+    ddl = "job_id string, layer string, part string, band int, zmin int, zmax int, seconds double, tile_rows long, bytes long"
+    target = fq(c, "tile_stats")
+    spark.createDataFrame(data, ddl).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(target)
+    comment(spark, target, "Each pyramid job of the vector tiles: the layer, the band and zooms, the seconds it took, and the tile rows and bytes it made (before the rows of one tile are merged).")
+    return data
+
+
+def write_tiles(spark, c):
+    scratch = fq(c, SCRATCH)
+    table = fq(c, "tiles")
+    t0 = time.time()
+    frame = spark.table(scratch).select("z", "x", "y", "mvt_bytes")
+    V.write_tileset(spark, frame, table, V.TILESET, metadata={"name": V.TILESET, "attribution": ATTRIBUTION, "vector_layers": V.vector_layers_metadata()})
+    secs = time.time() - t0
+    comment(spark, table, "Map tiles keyed by the PMTiles tile id: one row for each tile of each tileset. The tileset vector_basin holds the basin's vector layers.")
+    say(f"TILES-WRITE {table} tileset {V.TILESET}: {secs:.1f}s")
+    spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    return table, secs
+
+
+def tile_report(spark, table):
+    rows = (
+        spark.table(table)
+        .where(F.col("tileset") == V.TILESET)
+        .groupBy("z")
+        .agg(F.count("*").alias("tiles"), F.sum(F.length("tile")).alias("bytes"), F.max(F.length("tile")).alias("largest"))
+        .orderBy("z")
+        .collect()
+    )
+    for r in rows:
+        say(f"ZOOM z{r.z}: {r.tiles} tiles, {r.bytes} bytes, largest {r.largest}")
+    total = sum(r.tiles for r in rows)
+    say(f"TILE TABLE {table}: {total} tiles of {V.TILESET}, largest {max(r.largest for r in rows)} bytes")
+    return rows
+
+
+# --- 4. the archive -------------------------------------------------------------------------------------------------
+
+
+def publish(spark, c, table):
+    from databricks.labs.gbx.pmtiles import pmtiles_info
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
+
+    folder = _config.paths_from(c)["tiles_dir"]
+    os.makedirs(folder, exist_ok=True)
+    path = f"{folder}/{V.TILESET}.pmtiles"
+    t0 = time.time()
+    meta = {"name": V.TILESET, "description": "Strata basin vector tiles", "attribution": ATTRIBUTION, "vector_layers": V.vector_layers_metadata()}
+    gbx_tiles_to_pmtiles(spark, table, path, tileset=V.TILESET, metadata=meta)
+    secs = time.time() - t0
+    info = pmtiles_info(path)
+    header = {k: info[k] for k in ("tile_type", "tile_compression", "min_zoom", "max_zoom", "bounds", "center", "tile_count")}
+    say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {secs:.1f}s; header {header}")
+    say(f"PMTILES layers: {[m['id'] for m in info['metadata'].get('vector_layers', [])]}")
+    return path, info
+
+
+# --- the encode, stage by stage (for the Rust register) --------------------------------------------------------------
+
+
+def profile_stages(spark, c, n=200, z=12):
+    """Time the three stages of one tile feature on a sample: the GEOS clip, the move into tile pixels, the MVT encode.
+
+    `hero cell` is one cell piece of the hero polygon cut at z7 (a polygon with thousands of vertices) over `n` tiles inside
+    its box. `wells` is `n` wells, each its own feature, in the tile that holds it.
+    """
+    import random
+
+    import shapely
+    from databricks.labs.gbx.pyvx import _mvt as M
+    from shapely.geometry import box
+
+    rnd = random.Random(7)
+    hero = spark.table(fq(c, "lod_federal_land")).where((F.col("feature_id") == HERO_FEATURE_ID) & (F.col("band") == 3)).select("asset_id", "feature_id", "geom")
+    piece = monster.cells(hero, zoom=monster.CELL_ZOOM).limit(1).select(V.MONSTER.to_wkb(F.col("geom")).alias("w")).collect()[0].w
+    geom = shapely.from_wkb(bytes(piece))
+    minx, miny, maxx, maxy = geom.bounds
+    cases = {"hero cell": [(geom, M._lonlat_to_tile(rnd.uniform(minx, maxx), rnd.uniform(miny, maxy), z)) for _ in range(n)]}
+    wells = spark.table(fq(c, "wells")).limit(20000).select(V.MONSTER.to_wkb(F.col("geom")).alias("w")).collect()
+    pts = [shapely.from_wkb(bytes(r.w)) for r in rnd.sample(wells, n)]
+    cases["wells"] = [(p, M._lonlat_to_tile(p.x, p.y, z)) for p in pts]
+    out = {}
+    for name, items in cases.items():
+        t_clip = t_proj = t_enc = 0.0
+        feats = 0
+        for g, (x, y) in items:
+            x0, y0, x1, y1 = M._tile_bounds(z, x, y)
+            bx, by = (x1 - x0) * 64 / 4096, (y1 - y0) * 64 / 4096
+            t = time.perf_counter()
+            clipped = g.intersection(box(x0 - bx, y0 - by, x1 + bx, y1 + by))
+            t_clip += time.perf_counter() - t
+            if clipped.is_empty:
+                continue
+            t = time.perf_counter()
+            local = M._to_tile_local(clipped, z, x, y, 4096)
+            t_proj += time.perf_counter() - t
+            t = time.perf_counter()
+            M.encode_layer([{"geometry": local, "properties": {"hero": 1}}], "federal_land", 4096)
+            t_enc += time.perf_counter() - t
+            feats += 1
+        total = t_clip + t_proj + t_enc
+        if feats:
+            out[name] = (feats, t_clip / feats * 1e3, t_proj / feats * 1e3, t_enc / feats * 1e3)
+            say(
+                f"ENCODE-STAGES {name} z{z}: {feats} tile features; ms each: clip {t_clip / feats * 1e3:.3f} ({t_clip / total:.0%}), "
+                f"to tile pixels {t_proj / feats * 1e3:.3f} ({t_proj / total:.0%}), encode {t_enc / feats * 1e3:.3f} ({t_enc / total:.0%})"
+            )
+    return out
+
+
+# --- main -----------------------------------------------------------------------------------------------------------
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    _config.add_cfg_args(ap)
+    ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs all")
+    ap.add_argument("--layers", default="", help="comma list of layers for the lod and tiles steps; empty takes all")
+    ap.add_argument("--max-zoom", type=int, default=MAX_ZOOM)
+    ap.add_argument("--profile", default="true", help="time the encode stage by stage on a sample")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    from pyspark.sql import SparkSession
+
+    ns = parse_args(argv)
+    c = _config.cfg_from_args(ns)
+    steps = [s for s in ns.steps.split(",") if s] or list(STEPS)
+    bad = [s for s in steps if s not in STEPS]
+    if bad:
+        raise SystemExit(f"unknown step {bad}. Fix: --steps takes {', '.join(STEPS)}")
+    wanted = [s for s in ns.layers.split(",") if s]
+    layers = [V.BY_NAME[n] for n in wanted] if wanted else list(V.LAYERS)
+    spark = SparkSession.builder.getOrCreate()
+    spark.sql(f"USE CATALOG {c['catalog']}")
+    spark.sql(f"USE SCHEMA {c['schema']}")
+    from databricks.labs.gbx import register
+
+    register(spark, only=["gbx_st_subdivide", "gbx_st_asmvt_pyramid"])
+    t_all = time.time()
+    if "lod" in steps:
+        build_lod(spark, c, layers)
+        say(f"HERO bands (vertices): {hero_bands(spark, c)}")
+    if "monster" in steps:
+        build_monster(spark, c)
+    table = fq(c, "tiles")
+    if "tiles" in steps:
+        timings = run_jobs(spark, c, layers, ns.max_zoom)
+        stats = write_stats(spark, c, timings)
+        say("HERO per zoom (zoom, seconds, tile rows, bytes): " + "; ".join(f"z{s[4]} {s[6]:.1f}s {s[7]} {s[8]}" for s in stats if s[2] == "hero"))
+        write_tiles(spark, c)
+        tile_report(spark, table)
+        if ns.profile.lower() in ("1", "true", "yes"):
+            try:
+                profile_stages(spark, c)
+            except Exception as exc:  # noqa: BLE001 - a measurement must not fail the build
+                say(f"ENCODE-STAGES skipped: {type(exc).__name__}: {exc}")
+    if "publish" in steps:
+        publish(spark, c, table)
+    say(f"DONE in {time.time() - t_all:.0f}s")
+
+
+if __name__ == "__main__":
+    main()

@@ -12,14 +12,18 @@ The example is a Lakeflow bundle. It prepares the data once, serves it from the 
 ### Capabilities
 
 - [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 6 Python helpers.
+- [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 1 function, 3 Python helpers.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 3 formats.
 - [GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables](https://databrickslabs.github.io/geobrix/docs/readers/geoparquet): 1 Python helper.
+- [Surfaces, subdividing large geometries and legacy geometry migration](https://databrickslabs.github.io/geobrix/docs/api/subdivide-geometries): 1 function.
 
 ### Functions called
 
-No GeoBrix function is called in the code of this example.
+2 functions, by SQL name. The Python API drops the `gbx_` prefix.
 
-Python helpers: `geoparquet.gbx_geoparquet_read`, `sample.ArcGisFeatureDownloader`, `sample.DemDownloader`, `sample.NaipDownloader`, `sample.OvertureClient`, `sample.fetch_files`, `sample.raster_valid`.
+`gbx_st_asmvt_pyramid`, `gbx_st_subdivide`
+
+Python helpers: `geoparquet.gbx_geoparquet_read`, `pmtiles.pmtiles_info`, `sample.ArcGisFeatureDownloader`, `sample.DemDownloader`, `sample.NaipDownloader`, `sample.OvertureClient`, `sample.fetch_files`, `sample.raster_valid`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`.
 
 ### Formats
 

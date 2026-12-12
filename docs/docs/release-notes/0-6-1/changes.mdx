@@ -116,6 +116,14 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A streamed warp keeps its earlier rule: it is refused only when its output tile is over the read cap.
   - The `Fix:` says to retile or use fewer inputs.
 
+### Point sampling {#raster-sampling}
+
+- **`gbx_rst_sample` returns NULL for a band on a NaN NoData.** Before, it returned NaN there, although NoData is NULL elsewhere. `gbx_rst_samplepoints` gives the same.
+- **Point reads of a virtual tile open its file once.**
+  - A Volume file that reads directly opens once, not once to check and again to read.
+  - A tile whose window must be decoded (a pending warp, a mask band, a window past the file) reads it from the file already open for the task.
+  - A file rewritten on disk is opened again.
+
 ### Memory of a full scene {#raster-scene-memory}
 
 - **A full scene takes much less memory through `gbx_rst_fromfile` with a clip geometry, `gbx_rst_clip` and the tessellate chips.**

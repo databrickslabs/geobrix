@@ -5,6 +5,7 @@ Faithful ports of the heavyweight ``gbx_rst_tryopen`` / ``gbx_rst_asformat`` /
 ``gbx_rst_buildoverviews`` / ``gbx_rst_sample`` expressions, implemented with
 rasterio's bundled GDAL (no JAR)."""
 
+import math
 import os
 import shutil
 
@@ -318,14 +319,14 @@ def sample(ds, geom, geom_crs=None) -> list:
     values = list(ds.sample([(x, y)]))[0]
     nodata = ds.nodata
     if nodata is not None:
-        return [
-            (
-                None
-                if (v is not None and float(v) == float(nodata))
-                else (float(v) if v is not None else None)
-            )
-            for v in values
-        ]
+        nd = float(nodata)
+        nan_nodata = math.isnan(nd)
+
+        def is_nodata(v) -> bool:
+            # a NaN NoData marks a NaN pixel (NaN == NaN is false, so compare by isnan)
+            return math.isnan(float(v)) if nan_nodata else float(v) == nd
+
+        return [None if (v is None or is_nodata(v)) else float(v) for v in values]
     return [float(v) for v in values]
 
 
@@ -398,9 +399,12 @@ def sample_points(ds, geoms, geom_crs=None) -> list:
 
     The pixels are read in one call for the box of the points when they are dense (at least half the blocks of the box
     hold a point) and the box is under the tile read cap (``budget.tile_read_cap``). Otherwise the points are grouped by
-    block of the raster, and each group reads the box of its points (no more than one block, so a read stays as small as
-    the decode GDAL does anyway). A block over the cap (a striped file whose one strip is the whole raster) is read a
-    pixel at a time for its points.
+    block of the source, and each group reads the box of its points (no more than one block). A block over the cap (a
+    striped file whose one strip is the whole raster) is read a pixel at a time for its points: that bounds the array
+    this code holds, not GDAL's own decode, which for a compressed strip decodes the strip, as ``sample`` does.
+
+    RUST-REVISIT: the Python per point is the CRS move setup and the list build; the pixels are GDAL's decode and
+    numpy indexing (see the register row for rst_samplepoints).
     """
     import numpy as np
     from rasterio.transform import rowcol
@@ -424,9 +428,12 @@ def sample_points(ds, geoms, geom_crs=None) -> list:
     if idx.size == 0:
         return out
 
+    # blocks of the SOURCE: a window view's rows and columns start at its offset in the file, so the block grid is
+    # shifted by it (a group is then one source block, not up to four)
     bh, bw = _block_shape(ds)
-    nbc = -(-ds.width // bw)
-    key = (rows // bh) * nbc + (cols // bw)
+    ro, co, src_w = getattr(ds, "source_offset", (0, 0, ds.width))
+    nbc = -(-src_w // bw)
+    key = ((rows + ro) // bh) * nbc + ((cols + co) // bw)
     order = np.argsort(key, kind="stable")
     idx, rows, cols, key = idx[order], rows[order], cols[order], key[order]
     starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])
@@ -440,8 +447,9 @@ def sample_points(ds, geoms, geom_crs=None) -> list:
     # the same blocks either way, but one read lets it fetch them together (a Volume or a remote file pays per request).
     r0, c0 = int(rows.min()), int(cols.min())
     h, w = int(rows.max()) - r0 + 1, int(cols.max()) - c0 + 1
-    box_blocks = ((r0 + h - 1) // bh - r0 // bh + 1) * (
-        (c0 + w - 1) // bw - c0 // bw + 1
+    sr0, sc0 = r0 + ro, c0 + co
+    box_blocks = ((sr0 + h - 1) // bh - sr0 // bh + 1) * (
+        (sc0 + w - 1) // bw - sc0 // bw + 1
     )
     if 2 * starts.size >= box_blocks and grid_bytes(w, h, dtypes) <= cap:
         data = ds.read(bands, window=Window(c0, r0, w, h))

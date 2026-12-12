@@ -35,6 +35,8 @@ CASES = [
     "pending nodata auto",
     "reprojected point",
     "pending srid",
+    "reprojected points, several",
+    "nan nodata",
     "own mask",
     "own mask + pending nodata",
     "window past the edge",
@@ -185,8 +187,18 @@ def test_a_block_over_the_read_cap_is_read_a_pixel_at_a_time(tmp_path, monkeypat
     monkeypatch.setattr(
         ops_core, "_block_shape", lambda ds: shapes.append(real(ds)) or real(ds)
     )
+    reads = []
+    real_read = ot._WindowPointView.read
+
+    def _read(self, *a, **kw):
+        reads.append(kw.get("window"))
+        return real_read(self, *a, **kw)
+
+    monkeypatch.setattr(ot._WindowPointView, "read", _read)
     assert SAMPLEPOINTS(tile, [_wkb(*_centre(c, r)) for c, r in cells]) == want
     assert shapes == [(64, 64)]
+    # the memory guard: three 1 x 1 windows, never the 64 x 64 block (or the box of the points)
+    assert [(w.width, w.height) for w in reads] == [(1, 1)] * 3
 
 
 def test_in_spark_the_registered_function_takes_an_array_of_points(spark, tmp_path):
@@ -239,3 +251,73 @@ def test_the_batch_parse_reads_each_array_form_as_parse_geom_does():
             else:
                 assert g.equals_exact(w, 0) or (g.is_empty and w.is_empty)
                 assert shapely.get_srid(g) == shapely.get_srid(w)
+
+
+def test_a_window_view_groups_points_by_the_blocks_of_the_source(
+    tmp_path, monkeypatch, in_one_task
+):
+    """A window that starts at (100, 100) of a file of 256-pixel blocks: points that share a block of the window but not
+    of the file are read apart, one read inside one source block each."""
+    import unittest.mock
+
+    data = np.arange(512 * 512, dtype="float32").reshape(1, 512, 512)
+    tile = _tile(
+        _write(tmp_path / "w.tif", data, block=256), window=(100, 100, 300, 300)
+    )
+    view_cells = [
+        (150, 10),
+        (160, 10),
+        (20, 290),
+    ]  # source columns 250, 260, 120; rows 110, 110, 390
+    want = [[float(data[0, r + 100, c + 100])] for c, r in view_cells]
+    monkeypatch.setattr(
+        budget, "tile_read_cap", lambda: 64 * 64 * 4
+    )  # no box read: block by block
+    reads = []
+    real = ot._WindowPointView.read
+
+    def _read(self, *a, **kw):
+        reads.append(kw.get("window"))
+        return real(self, *a, **kw)
+
+    # the view's own pixel centres, in the file's CRS (the window starts 100 pixels in)
+    pts = [_wkb(*_centre(c + 100, r + 100)) for c, r in view_cells]
+    with unittest.mock.patch.object(ot._WindowPointView, "read", _read):
+        assert SAMPLEPOINTS(tile, pts) == want
+    assert len(reads) == 3
+    for w in reads:  # each read stays inside one 256 x 256 block of the source
+        c0, r0 = w.col_off + 100, w.row_off + 100
+        assert (
+            c0 // 256 == (c0 + w.width - 1) // 256
+            and r0 // 256 == (r0 + w.height - 1) // 256
+        )
+
+
+def test_native_values_are_parsed_in_one_call_as_parse_geom_reads_them():
+    from databricks.labs.gbx._geom import NativeGeom, parse_geom
+
+    items = [
+        NativeGeom(shapely.to_wkb(shapely.Point(1.0, 2.0)), 4326),
+        None,
+        {"srid": 0, "wkb": shapely.to_wkb(shapely.Point(3.0, 4.0))},
+    ]
+    got = prx._parse_point_array(items, parse_geom)
+    want = [parse_geom(items[0]), None, parse_geom(items[2])]
+    assert got[1] is None
+    for g, w in ((got[0], want[0]), (got[2], want[2])):
+        assert g.equals_exact(w, 0) and shapely.get_srid(g) == shapely.get_srid(w)
+
+
+def test_an_empty_array_reads_nothing_and_is_empty_on_every_level(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.uc import tier_b
+
+    def _no_open(*a, **kw):
+        raise AssertionError("the tile was opened for an empty array")
+
+    monkeypatch.setattr(ot, "open_tile_points", _no_open)
+    monkeypatch.setattr(tier_b, "with_dataset", _no_open)
+    tile = _tile(str(tmp_path / "never.tif"))
+    assert SAMPLEPOINTS(tile, []) == []
+    assert tier_b.HANDLERS["gbx_rst_samplepoints"]({"raster": b"x"}, [], None) == []

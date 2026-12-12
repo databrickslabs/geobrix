@@ -938,28 +938,51 @@ def _task_attempt_id():
     return None if ctx is None else ctx.taskAttemptId()
 
 
+def _in_spark_worker() -> bool:
+    """Whether this process is a PySpark Python worker (``pyspark.worker`` runs its UDFs), not a driver."""
+    import sys
+
+    return "pyspark.worker" in sys.modules
+
+
+def _file_identity(path: str):
+    """``(st_size, st_mtime_ns)`` of *path*, or None when it cannot be stat'ed (a URL, a vsi path): a held source is
+    used again only while its file is the same one."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
 class _TaskSources:
     """The open sources of virtual tiles, shared by the point reads of one Spark task.
 
     A scalar UDF is called once a row, so ``rst_sample`` over N points of one file opens
     the file N times unless something outlives the call. Within one task attempt the opened
     sources are held in an ``OpenResourceLRU`` (``ds.file_gbx``: the per-partition LRU of
-    the grouped ops, with its opener, which probes a FUSE path and stages it when direct
-    reads fail), keyed by path. A new task attempt closes the last one's sources first, so
-    nothing is reused across tasks, where a file may have been rewritten. A staged copy is
-    removed from disk as soon as it is open (``unlink_staged``): the handle may be held
-    until the worker ends, and a PySpark worker ends with ``os._exit``, which runs no
-    ``atexit`` handler. Outside a task (a driver call) each read opens the source and
-    closes it.
+    the grouped ops, with its opener, which opens a FUSE path once and stages it when direct
+    reads fail), keyed by path. A new task attempt closes the last one's sources first. A
+    Python worker that sees no task context holds them for the process instead. Either way a
+    held source is used again only while its file has the same size and modification time
+    (one ``os.stat`` a call), so a rewritten file is opened again. A staged copy is removed
+    from disk as soon as it is open (``unlink_staged``): the handle may be held until the
+    worker ends, and a PySpark worker ends with ``os._exit``, which runs no ``atexit``
+    handler (the operating system then releases the handles). An eviction closes its source,
+    and ``atexit`` closes the rest at a normal exit. Outside a worker (a driver call) each
+    read opens the source and closes it.
     """
+
+    _PROCESS = "process"
 
     def __init__(self):
         self._task = None
         self._lru = None
+        self._ids = {}
 
     @contextmanager
     def source(self, path: str):
-        """Yield the open source at *path*: from the task's LRU, or opened for this call."""
+        """Yield the open source at *path*: from the held LRU, or opened for this call."""
         from databricks.labs.gbx.ds.file_gbx import (
             OpenResourceLRU,
             _lru_sizing,
@@ -967,6 +990,8 @@ class _TaskSources:
         )
 
         task = _task_attempt_id()
+        if task is None and _in_spark_worker():
+            task = self._PROCESS
         if task != self._task:
             self.reset()
         if task is None:
@@ -991,6 +1016,10 @@ class _TaskSources:
                 weigher=opener.weigh,
             )
             self._task = task
+        ident = _file_identity(path)
+        if path in self._ids and self._ids[path] != ident:
+            self._lru.discard(path)  # the file changed on disk: open it again
+        self._ids[path] = ident
         yield self._lru.get(path)
 
     def reset(self) -> None:
@@ -999,6 +1028,7 @@ class _TaskSources:
             self._lru.close_all()
         self._lru = None
         self._task = None
+        self._ids = {}
 
 
 _TASK_SOURCES = _TaskSources()
@@ -1050,6 +1080,16 @@ class _WindowPointView(_SizeEstimate, _WindowHeaderView):
         )
         self._bands = list(bands) if bands else list(src.indexes)
         self._refusal_what: Optional[str] = None
+
+    @property
+    def source_offset(self):
+        """``(row_off, col_off, source_width)``: where this view's window starts in the source, and the source's
+        width, so a reader can group pixels by the source's blocks."""
+        return (
+            int(self._window.row_off),
+            int(self._window.col_off),
+            int(self._src.width),
+        )
 
     @property
     def colorinterp(self):
@@ -1111,6 +1151,20 @@ def _point_view(tile: VirtualTile, src) -> Optional[_WindowPointView]:
     return _WindowPointView(src, Window(c, r, w, h), bands, pending_crs, nodata)
 
 
+def _held_window_bytes(vt: VirtualTile, src) -> bytes:
+    """The GTiff bytes of *vt*'s window read from the open *src*, with its pending instructions and warp, as
+    :func:`open_tile`'s local-path branch makes them (a clipped tile does not come here).
+    """
+    pending = _parse_pending(vt.metadata)
+    if vt.window is None:
+        window = Window(0, 0, src.width, src.height)
+    else:
+        c, r, w, h = vt.window
+        window = Window(c, r, w, h)
+    with refusals_named(f"the tile {vt.path}"):
+        return _tile_window_bytes(vt, src, window, pending)
+
+
 @contextmanager
 def open_tile_points(tile) -> Iterator:
     """``open_tile`` for an op that reads the pixels at a few points (``rst_sample``).
@@ -1118,8 +1172,10 @@ def open_tile_points(tile) -> Iterator:
     Yields what ``open_tile`` would, with the same pixel values at every point: for a
     virtual tile of a file (no clip; no pending reprojection), a :class:`_WindowPointView`
     of its window of the source, so a point costs the read of the block holding it, and the
-    source is opened once per Spark task (:class:`_TaskSources`); for any other tile
-    (materialized, Zarr-backed, clipped, reprojected), ``open_tile`` itself.
+    source is opened once per Spark task (:class:`_TaskSources`); for one whose window must be
+    materialised (a pending warp, an own mask band, a window past the source), that window, read
+    from the same held source; for any other tile (materialized, Zarr-backed, clipped),
+    ``open_tile`` itself.
     """
     vt = _to_virtual_tile(tile)
     if (
@@ -1136,8 +1192,10 @@ def open_tile_points(tile) -> Iterator:
         if view is not None:
             yield view
             return
-    with open_tile(vt) as ds:
-        yield ds
+        # a pending warp, an own mask band or a window past the source: the window is materialised as open_tile
+        # does it, from the held source (no second open of the file per call)
+        with ExitStack() as stack:
+            yield _open_bytes(stack, _held_window_bytes(vt, src))
 
 
 def _open_window_source(vt: VirtualTile, file_ref, stack: ExitStack):

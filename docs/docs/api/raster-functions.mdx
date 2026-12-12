@@ -6378,14 +6378,15 @@ See [Raster Sampling](./raster-sampling) for the full workflow guide.
 | `crs` | `STRING` | `STRING` | `NULL` | The CRS of a point with no SRID: `EPSG:<code>`, `ESRI:<code>`, WKT or an integer code. The raster CRS when NULL. |
 {/* END GENERATED gbx_rst_samplepoints */}
 
-Sample one tile at many points in one call. Use it in place of [`rst_sample`](#rst_sample) when a table holds many points per raster. `rst_sample` opens the tile and reads its pixels once per row. `rst_samplepoints` opens the tile once for the whole array and reads each block that holds a point once.
+Sample one tile at many points in one call. Use it in place of [`rst_sample`](#rst_sample) when a table holds many points per raster. `rst_sample` is one call per row, and each call reads the block that holds its point. `rst_samplepoints` reads the blocks that hold the array's points once, in one call.
 
 - **One array per point, in order.** Element `i` is what `rst_sample(tile, points_array[i], crs)` gives: the value of each band at the nearest pixel, NULL outside the raster, and NULL for a band on NoData.
 - **A NULL point, an empty point, or a point with coordinates that are not finite gives NULL** in its place. A geometry that is not a POINT raises.
 - **Each point moves to the raster CRS on its own.** An EWKB or EWKT SRID wins, then `crs`. With neither, the point is taken to be in the raster CRS.
-- **A NaN NoData marks a NaN pixel as NoData,** so that band is NULL.
-- **Group the points per tile in SQL.** Join the points to the tile, `GROUP BY` the tile, and pass `collect_list(struct(id, geom))` with its `geom` field. Zip the result back to the ids with `arrays_zip`. For a large raster, group the points by a coarse cell first (for example `floor(x / 0.1), floor(y / 0.1)`), so each call stays small.
-- **A virtual tile reads only the blocks that hold points.** The Python level keeps the source open for the Spark task, as `rst_sample` does.
+- **A NaN NoData marks a NaN pixel as NoData,** so that band is NULL, as in `rst_sample`.
+- **Group the points first, then join the tile.** `GROUP BY` a key of the points, for example a coarse cell (`floor(x / 0.1), floor(y / 0.1)`) or the tile's id, and collect `collect_list(struct(id, geom))`. Then join the groups to the tile, and pass the `geom` field. Do not join each point to the tile before the `GROUP BY`: that copies the tile onto every point row.
+- **Zip the result back to the ids with `arrays_zip`.** A NULL result (a NULL tile) gives no rows there. Replace it with an array of NULLs first, for example `coalesce(vals, array_repeat(CAST(NULL AS ARRAY<DOUBLE>), size(ids)))`.
+- **Dense points are read as one window, under the tile read cap.** Other points are read block by block. A virtual tile reads only the blocks it needs, and the Python level keeps the source open for the Spark task, as `rst_sample` does.
 
 <FunctionExamples
   name="rst_samplepoints"

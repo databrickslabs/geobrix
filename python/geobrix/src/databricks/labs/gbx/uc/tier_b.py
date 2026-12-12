@@ -310,6 +310,8 @@ def rst_samplepoints(tile, points_array, crs):
     fn = "gbx_rst_samplepoints"
     if tile is None or points_array is None:
         return None
+    if len(points_array) == 0:
+        return []  # nothing to read: the tile is not decoded
     source = None if crs is None else parse_uc_crs(crs, fn=fn).code
     points = [
         None if b is None else shapely.from_wkb(b) for b in _wkb_array(points_array)

@@ -166,6 +166,14 @@ def _matrix_cases(tmp_path):
     lon, lat = rasterio.warp.transform(
         "EPSG:32633", "EPSG:4326", *zip(_centre(400, 300))
     )
+    # several points in a foreign CRS (so a vectorised move of more than one point runs), mixed with native ones
+    many = [(150, 120), (420, 310), (680, 590), (5, 7), (333, 444)]
+    mlon, mlat = rasterio.warp.transform(
+        "EPSG:32633", "EPSG:4326", *zip(*[_centre(c, r) for c, r in many])
+    )
+    nanf = f32.copy()
+    nanf[0, 100, 200] = np.nan
+    nan_nodata = _write(tmp_path / "nan.tif", nanf, nodata=float("nan"))
     win = (300, 200, 400, 300)
     clip = shapely.to_wkb(shapely.box(*_centre(300, 400), *_centre(450, 250)))
     return {
@@ -197,6 +205,15 @@ def _matrix_cases(tmp_path):
         "pending srid": (
             _tile(nocrs, window=win, metadata={"pending_srid": "32633"}),
             [(lon[0], lat[0], 4326), _centre(400, 300)],
+        ),
+        "reprojected points, several": (
+            _tile(plain),
+            [(x, y, 4326) for x, y in zip(mlon, mlat)]
+            + [_centre(100, 200), _centre(500, 50)],
+        ),
+        "nan nodata": (
+            _tile(nan_nodata),
+            [_centre(200, 100), _centre(201, 100), _centre(310, 210)],
         ),
         "own mask": (_tile(str(masked)), [_centre(10, 10), _centre(200, 10)]),
         # a pending NoData on an own-mask source: the masked pixels (columns < 150) take it,
@@ -230,6 +247,8 @@ def _matrix_cases(tmp_path):
         "pending nodata auto",
         "reprojected point",
         "pending srid",
+        "reprojected points, several",
+        "nan nodata",
         "own mask",
         "own mask + pending nodata",
         "window past the edge",
@@ -260,6 +279,10 @@ def test_a_point_read_matches_the_materialized_tile(
     assert (counters["encodes"] > 0) == (case in fallbacks)
     if case == "own mask + pending nodata":
         assert want[0] == [None] and None not in want[1]  # the mask decides the value
+    if case == "nan nodata":
+        assert (
+            want[0] == [None] and None not in want[1]
+        )  # a NaN NoData marks the NaN pixel NULL
     if case != "outside the file":
         assert any(v is not None and None not in v for v in want), "a vacuous case"
 
@@ -339,6 +362,8 @@ def staged(tmp_path, monkeypatch):
     monkeypatch.setenv("GBX_LOCAL_TEMP_DIR", str(stage))
     monkeypatch.setattr(file_gbx, "_is_fuse_path", lambda p: True)
     monkeypatch.setattr(file_gbx, "_probe_direct_open", _no_direct_reads)
+    # the opener's own direct open (one open, checked) fails the same way
+    monkeypatch.setattr(file_gbx, "_open_direct_checked", lambda p, opener: None)
     return stage
 
 
@@ -380,6 +405,7 @@ def test_a_worker_that_ends_with_os_exit_leaves_no_local_copy(tmp_path, staged):
             "    raise OSError('no random access')",
             "file_gbx._is_fuse_path = lambda p: True",
             "file_gbx._probe_direct_open = _no",
+            "file_gbx._open_direct_checked = lambda p, opener: None",
             "ot._task_attempt_id = lambda: 7",
             f"tile = {_tile(path)!r}",
             "pt = shapely.to_wkb(shapely.Point(500005.0, 4999995.0))",
@@ -534,3 +560,98 @@ def test_the_sidecars_of_a_staged_copy_leave_with_it(tmp_path, staged, unlink):
     finally:
         ctx.close(ds)
     assert os.listdir(staged) == []
+
+
+def test_a_worker_without_a_task_context_holds_its_sources_for_the_process(
+    spark, tmp_path
+):
+    """A Python worker that sees no task context (TaskContext.get() is None) still opens the source once over all its
+    rows: the sources are held for the process. The values are the file's."""
+    from pyspark.sql import functions as F
+    from pyspark.sql import types as T
+
+    from databricks.labs.gbx.pyrx.core.virtual_tile import V2_TILE_SCHEMA
+
+    data = np.arange(96 * 96, dtype="float32").reshape(1, 96, 96)
+    tile = _tile(_write(tmp_path / "noctx.tif", data, block=32))
+    cells = [((5 * i) % 96, (11 * i) % 96) for i in range(30)]
+    rows = [(tile, _wkb(*_centre(c, r)), c, r) for c, r in cells]
+    schema = "tile {}, g BINARY, c INT, r INT".format(V2_TILE_SCHEMA.simpleString())
+    df = spark.createDataFrame(rows, schema).coalesce(1)
+
+    @F.udf(
+        T.StructType(
+            [T.StructField("v", T.DoubleType()), T.StructField("opens", T.LongType())]
+        )
+    )
+    def sample_without_context(t, g):
+        from pyspark import TaskContext
+
+        from databricks.labs.gbx.pyrx import functions as _prx
+        from databricks.labs.gbx.pyrx.core import open_tile as _ot
+
+        real = TaskContext.__dict__["get"]
+        TaskContext.get = classmethod(lambda cls: None)
+        try:
+            v = _prx._sample_udf.func(t, g)
+            return (v[0], _ot._TASK_SOURCES._lru.opens)
+        finally:
+            TaskContext.get = real
+
+    out = df.select("c", "r", sample_without_context("tile", "g").alias("s")).collect()
+    assert sorted((o["c"], o["r"], o["s"]["v"]) for o in out) == sorted(
+        (c, r, float(data[0, r, c])) for c, r in cells
+    )
+    assert max(o["s"]["opens"] for o in out) == 1
+
+
+def test_a_rewritten_file_is_opened_again(tmp_path, in_one_task, counters):
+    """A held source is used again only while its file has the same size and modification time."""
+    path = _write(tmp_path / "rw.tif", np.full((1, 32, 32), 1.0, "float32"), block=16)
+    tile = _tile(path)
+    pt = _wkb(*_centre(3, 3))
+    counters.update(opens=0)
+    assert SAMPLE(tile, pt) == [1.0] and SAMPLE(tile, pt) == [1.0]
+    assert counters["opens"] == 1
+    st = os.stat(path)
+    _write(tmp_path / "rw.tif", np.full((1, 32, 32), 2.0, "float32"), block=16)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    counters.update(opens=0)  # the rewrite opened the file itself
+    assert SAMPLE(tile, pt) == [2.0] and SAMPLE(tile, pt) == [2.0]
+    assert counters["opens"] == 1
+
+
+def test_a_window_that_must_be_materialised_reads_the_held_source(
+    tmp_path, in_one_task, counters
+):
+    """A pending warp (the tile's CRS is not the file's): the window is materialised per call, but from the source
+    the task holds, so the file opens once over the calls."""
+    import rasterio.warp
+
+    data = np.arange(200 * 200, dtype="float32").reshape(1, 200, 200)
+    tile = _tile(_write(tmp_path / "warp.tif", data, block=64), crs="EPSG:4326")
+    lon, lat = rasterio.warp.transform("EPSG:32633", "EPSG:4326", *zip(_centre(50, 60)))
+    pt = _wkb(lon[0], lat[0], srid=4326)
+    counters.update(opens=0)
+    got = [SAMPLE(tile, pt) for _ in range(4)]
+    assert got[0] is not None and got == [got[0]] * 4
+    assert counters["opens"] == 1
+
+
+def test_a_volume_source_that_reads_directly_is_opened_once(
+    tmp_path, monkeypatch, counters
+):
+    """On a FUSE path that reads directly, the opener keeps the dataset it checked: one open, not a probe and a
+    second open."""
+    from databricks.labs.gbx.ds import file_gbx
+
+    path = _write(tmp_path / "fuse.tif", np.ones((1, 16, 16), "float32"), block=16)
+    monkeypatch.setattr(file_gbx, "_is_fuse_path", lambda p: True)
+    counters.update(opens=0)
+    opener = file_gbx._OpenerContext()
+    ds = opener.open(path)
+    try:
+        assert ds.read(1)[0, 0] == 1.0
+    finally:
+        opener.close(ds)
+    assert counters["opens"] == 1

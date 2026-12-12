@@ -49,7 +49,7 @@ On a [virtual tile](./virtual-tiles), the Python level of `rst_sample` reads onl
 
 ### Many points in one call — `rst_samplepoints`
 
-For a table with many points per raster, use [`rst_samplepoints`](./raster-functions#rst_samplepoints). It takes the tile and an array of points, and returns one array of band values per point, in order. Each is what `rst_sample` gives for that point. Group the points per tile with `collect_list(struct(id, geom))`, then zip the result back to the ids with `arrays_zip`. For a large raster, group by a coarse cell of the points, so each call stays small. The tile opens once per call, and each block that holds a point is read once. [Performance](./performance#many-points) lists the speed-up.
+For a table with many points per raster, use [`rst_samplepoints`](./raster-functions#rst_samplepoints). It takes the tile and an array of points, and returns one array of band values per point, in order. Each is what `rst_sample` gives for that point. Group the points by a key first, such as a coarse cell of the points or the tile's id, with `collect_list(struct(id, geom))`. Then join the groups to the tile, and zip the result back to the ids with `arrays_zip`. Joining each point to the tile before the grouping copies the tile onto every point row. The blocks that hold the points are read once per call. [Performance](./performance#many-points) lists the speed-up.
 
 For `rst_sample` examples (doc-tested), see the [`rst_sample` function reference](./raster-functions#rst_sample).
 

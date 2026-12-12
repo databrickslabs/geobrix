@@ -2852,11 +2852,14 @@ def _sample_udf(tile, geom_wkb, crs=None):
 
 def _parse_point_array(points, parse_geom):
     """The geometries of an array of WKB / EWKB or of WKT / EWKT (None for a NULL or empty element), parsed in one shapely call
-    where every element is bytes, or text with no ``SRID=`` prefix; any other array (EWKT, native values, a mix) element by
-    element with ``parse_geom``. The batch call is half the time of a call per element on 200,000 points.
+    where every element is bytes, text with no ``SRID=`` prefix, or a native GEOMETRY / GEOGRAPHY value; any other array
+    (EWKT, a mix) element by element with ``parse_geom``. The batch call is half the time of a call per element on 200,000
+    points.
     """
     import numpy as np
     import shapely
+
+    from databricks.labs.gbx._geom import native_value
 
     items = list(points)
     kinds = {type(p) for p in items if p is not None}
@@ -2865,6 +2868,20 @@ def _parse_point_array(points, parse_geom):
             [None if p is None or not len(p) else bytes(p) for p in items], dtype=object
         )
         return list(shapely.from_wkb(arr))
+    if kinds and not kinds & {str, bytes, bytearray}:
+        # native GEOMETRY / GEOGRAPHY values ({srid, wkb}): one from_wkb over the WKBs, one set_srid over the SRIDs
+        native = [None if p is None else native_value(p) for p in items]
+        if all(n is not None for n, p in zip(native, items) if p is not None):
+            wkbs = np.array(
+                [None if n is None or n[0] is None else bytes(n[0]) for n in native],
+                dtype=object,
+            )
+            srids = np.array([0 if n is None else int(n[1] or 0) for n in native])
+            geoms = shapely.from_wkb(wkbs)
+            has = srids > 0
+            if has.any():
+                geoms[has] = shapely.set_srid(geoms[has], srids[has])
+            return list(geoms)
     if kinds == {str} and not any(
         p.lstrip()[:5].upper() == "SRID=" for p in items if p is not None
     ):
@@ -2878,13 +2895,15 @@ def _parse_point_array(points, parse_geom):
 @_tile_udf(returns=ArrayType(ArrayType(DoubleType())))
 def _samplepoints_udf(tile, points_array, crs=None):
     # One call for all the points of a tile: the tile is opened once (ot.open_tile_points, as rst_sample) and the
-    # pixels are read once per block that holds a point (ops_core.sample_points). Element i is what rst_sample gives
+    # pixels are read once for dense points, else once per block that holds a point (ops_core.sample_points). Element i is what rst_sample gives
     # for point i. RUST-REVISIT: the per-point Python here is the parse and the list build; the pixel work is GDAL's
     # decode and numpy indexing (see the register, rst_samplepoints).
-    if _tile_is_empty(tile) or points_array is None:
+    if tile is None or points_array is None:
         return None
     if len(points_array) == 0:
-        return []
+        return []  # nothing to read: the tile is not opened (as on Unity Catalog)
+    if _tile_is_empty(tile):
+        return None
     from databricks.labs.gbx._geom import parse_geom
     from databricks.labs.gbx.pyrx import _env
 

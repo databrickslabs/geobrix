@@ -5,8 +5,9 @@ and writes them as one GeoJSON FeatureCollection. It keeps the server's own fiel
 ``out_sr=4326`` the server reprojects to WGS84. With ``out_sr=None`` the downloader reads the layer's own CRS from
 its metadata and asks for it, so the coordinates stay as the service stores them and the file names that CRS.
 
-Pages go to a scratch file beside the destination, which replaces the destination once every page has arrived
-and the paged total matches the server's own count. A failed run leaves no partial file and keeps an earlier one.
+Pages go to a file on local disk, and a page that fails is tried again with a backoff. The file is written whole to the
+destination (with its size checked) once every page has arrived and the paged total matches the server's own count. A
+failed run leaves no partial file and keeps an earlier one.
 The default fetch goes through the same host checks as the other downloaders: ``https`` only, and no host that
 resolves to a loopback, private, link-local or cloud-metadata address. Serverless-safe: a driver-side fetch with no
 Spark-config mutation or JVM-bridge access.
@@ -16,6 +17,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import time
 import warnings
 from typing import Sequence
 from urllib.parse import urlencode, urlsplit
@@ -24,9 +27,16 @@ from databricks.labs.gbx import progress
 from databricks.labs.gbx.core import _http
 from databricks.labs.gbx.core._http import redact_urls
 from databricks.labs.gbx.ds._listing import to_local_path
-from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
+from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+from databricks.labs.gbx.sample._volume_io import is_transient, publish_file
 
 _TIMEOUT = 120
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)  # looked up at call time, so a test can replace it
+
+
 MAX_PAGES = 10_000
 # ArcGIS wkids that mean web mercator; EPSG names it 3857.
 _WEB_MERCATOR = frozenset({102100, 102113, 900913})
@@ -257,8 +267,9 @@ class ArcGisFeatureDownloader:
         dest = to_local_path(out_path)
         parent = os.path.dirname(os.path.abspath(dest))
         os.makedirs(parent, exist_ok=True)
-        scratch = new_scratch_dir(parent)
-        os.makedirs(scratch, exist_ok=True)
+        scratch = new_local_temp_dir(
+            "gbx_arcgis_"
+        )  # the pages go to local disk, never to a long-open Volume handle
         try:
             tmp = os.path.join(scratch, os.path.basename(dest))
             with progress.step(f"ArcGIS download: {self._url}") as st:
@@ -281,15 +292,37 @@ class ArcGisFeatureDownloader:
                         "strict_count=False when the server's own count is the one that is off."
                     )
                 st.rows(n_feats)
-            os.replace(tmp, dest)
+            publish_file(
+                tmp, dest
+            )  # written whole, size checked, tried again with a backoff
         finally:
-            remove_scratch_dir(scratch)
+            shutil.rmtree(scratch, ignore_errors=True)
         return {
             "path": dest,
             "features": n_feats,
             "pages": n_pages,
             "server_count": expected,
         }
+
+    def _get_page(self, params, attempts: int = 4, backoff: float = 2.0):
+        """One page, tried again with a backoff on a dropped connection, a timeout, a 5xx or a body that is not JSON:
+        a page lost at 900 of 1,400 does not cost the other 899."""
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._get(self._url, params)
+            except (OSError, ValueError) as exc:
+                refused = isinstance(exc, _http.RefusedHref)
+                if (
+                    attempt == attempts
+                    or refused
+                    or not (is_transient(exc) or isinstance(exc, ValueError))
+                ):
+                    raise
+                print(
+                    f"... ArcGIS page at offset {params.get('resultOffset')}: {type(exc).__name__}, trying again",
+                    flush=True,
+                )
+                _sleep(backoff * 2 ** (attempt - 1))
 
     def _page_to(self, tmp, base, page_size, out_sr, crs, max_pages):
         """Write each page's features to ``tmp`` as it arrives; return (features, pages)."""
@@ -312,7 +345,7 @@ class ArcGisFeatureDownloader:
                         "Fix: the server may ignore resultOffset; narrow the bbox or where, "
                         "or raise max_pages if the layer is that large."
                     )
-                gj = self._get(self._url, params)
+                gj = self._get_page(params)
                 _raise_on_error(gj, self._url)
                 page = gj.get("features", [])
                 n_pages += 1

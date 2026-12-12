@@ -579,3 +579,29 @@ def test_an_overture_basin_with_no_rows_is_a_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, "_overture_source", lambda: (pafs.LocalFileSystem(), [part], "r"))
     with pytest.raises(OSError, match="no Overture segment"):
         sources.fetch_overture_roads(str(tmp_path / "out"))
+
+
+def test_the_overture_fetch_holds_one_part_at_a_time_and_writes_the_file_whole(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+    import pyarrow.fs as pafs
+    import pyarrow.parquet as pq
+
+    from databricks.labs.gbx.sample import _volume_io as V
+
+    w, s, e, n = sources.BASIN_BBOX
+    p1, p2 = str(tmp_path / "p1.parquet"), str(tmp_path / "p2.parquet")
+    _overture_part(p1, [(w + 0.1, s + 0.1, w + 0.2, s + 0.2)], (-180, 20, -100, 31))
+    _overture_part(p2, [(e - 0.3, n - 0.3, e - 0.1, n - 0.1)], (-112, 29, -97, 35))
+    monkeypatch.setattr(sources, "_overture_source", lambda: (pafs.LocalFileSystem(), [p1, p2], "r"))
+
+    def boom(*a, **k):
+        raise AssertionError("every part was held in memory at once")
+
+    monkeypatch.setattr(pa, "concat_tables", boom)
+    wrote = []
+    real = V.copy_whole
+    monkeypatch.setattr(V, "copy_whole", lambda a, b: (wrote.append(b), real(a, b)))
+    files = sources.fetch_overture_roads(str(tmp_path / "out"))
+    assert pq.read_table(files[0]).num_rows == 2
+    assert len(wrote) == 1 and ".gbx_scratch" in wrote[0]  # the Volume copy goes through the whole-file write

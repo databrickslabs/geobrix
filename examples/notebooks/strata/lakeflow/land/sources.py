@@ -57,6 +57,7 @@ What each endpoint is, as checked on 2026-12-11:
 import json
 import os
 import re
+import shutil
 import time
 import zipfile
 from collections import namedtuple
@@ -660,40 +661,68 @@ def _overture_source():
     return pafs.S3FileSystem(anonymous=True, region="us-west-2"), paths, rows[0]["release"]
 
 
-def _rewrite_geo_bbox(table):
-    """`table` with the `geo` metadata's bbox set to the extent of its own rows (from Overture's `bbox` struct).
-
-    The published file declares its own extent; after a filter that is no longer true. `geometry_types` stays: the kept
-    rows are a subset of the published ones.
-    """
+def _extent_of(table):
+    """`[xmin, ymin, xmax, ymax]` of a table's own rows, from Overture's `bbox` struct, or None."""
     import pyarrow.compute as pc
 
-    meta = dict(table.schema.metadata or {})
-    if b"geo" not in meta or "bbox" not in table.column_names or table.num_rows == 0:
-        return table
-    geo = json.loads(meta[b"geo"])
+    if "bbox" not in table.column_names or table.num_rows == 0:
+        return None
     box = table.column("bbox")
-    extent = [
+    return [
         pc.min(pc.struct_field(box, "xmin")).as_py(),
         pc.min(pc.struct_field(box, "ymin")).as_py(),
         pc.max(pc.struct_field(box, "xmax")).as_py(),
         pc.max(pc.struct_field(box, "ymax")).as_py(),
     ]
+
+
+def _with_geo_bbox(schema, extent):
+    """`schema` with the `geo` metadata's bbox set to `extent`. `geometry_types` stays: the kept rows are a subset of the published ones."""
+    meta = dict(schema.metadata or {})
+    if b"geo" not in meta or extent is None:
+        return schema
+    geo = json.loads(meta[b"geo"])
     geo["columns"][geo.get("primary_column", "geometry")]["bbox"] = extent
     meta[b"geo"] = json.dumps(geo).encode()
-    return table.replace_schema_metadata(meta)
+    return schema.with_metadata(meta)
+
+
+def _rewrite_geo_bbox(table):
+    """`table` with the `geo` metadata's bbox set to the extent of its own rows (from Overture's `bbox` struct).
+
+    The published file declares its own extent; after a filter that is no longer true.
+    """
+    extent = _extent_of(table)
+    if extent is None:
+        return table
+    return table.replace_schema_metadata(_with_geo_bbox(table.schema, extent).metadata)
+
+
+def _merge_parts(part_files, extent, dest):
+    """Write the part files as one GeoParquet file, batch by batch (one batch in memory), with the bbox of all the rows."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    schema = _with_geo_bbox(pq.read_schema(part_files[0]), extent)
+    with pq.ParquetWriter(dest, schema, compression="zstd") as writer:
+        for path in part_files:
+            for batch in pq.ParquetFile(path).iter_batches():
+                writer.write_table(pa.Table.from_batches([batch]).replace_schema_metadata(schema.metadata))
 
 
 def fetch_overture_roads(out_dir):
     """`transportation/segment` for the basin as one GeoParquet file, `overture_roads.parquet`.
 
     `OvertureClient.discover` gives the release and the part files over the basin. Each part is read with a filter on
-    Overture's `bbox` struct (row-group pushdown), and the rows are written with the schema and the `geo` metadata of
-    the published files, with the bbox of the rows kept.
+    Overture's `bbox` struct (row-group pushdown) and written to local disk at once, so only one part is in memory. The
+    parts are then merged, batch by batch, into one file with the schema and the `geo` metadata of the published files
+    and the bbox of the rows kept. That file is written whole to the Volume and its size checked.
     """
-    import pyarrow as pa
     import pyarrow.dataset as ds
     import pyarrow.parquet as pq
+
+    from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+    from databricks.labs.gbx.sample._volume_io import publish_file
 
     fs, parts, release = _overture_source()
     w, s, e, n = BASIN_BBOX
@@ -703,23 +732,38 @@ def fetch_overture_roads(out_dir):
         & (ds.field("bbox", "ymin") <= n)
         & (ds.field("bbox", "ymax") >= s)
     )
-    tables = []
-    for i, path in enumerate(parts, start=1):
+    local = new_local_temp_dir("gbx_overture_roads_")
+    try:
+        files, rows, extent = [], 0, None
+        for i, path in enumerate(parts, start=1):
 
-        def read(path=path):
-            return ds.dataset(path, filesystem=fs, format="parquet").to_table(filter=keep)
+            def read(path=path):
+                return ds.dataset(path, filesystem=fs, format="parquet").to_table(filter=keep)
 
-        table = _retry(read, what=f"overture part {i}")
-        print(f"... overture_roads: part {i} of {len(parts)}: {table.num_rows} segments", flush=True)
-        if table.num_rows:
-            tables.append(table)
-    if not tables:
-        raise OSError("no Overture segment meets the basin")
-    out = _rewrite_geo_bbox(pa.concat_tables(tables))
-    os.makedirs(out_dir, exist_ok=True)
-    dest = os.path.join(out_dir, "overture_roads.parquet")
-    pq.write_table(out, dest, compression="zstd")
-    NOTES["overture_roads"] = f"release {release}; {out.num_rows} segments"
+            table = _retry(read, what=f"overture part {i}")
+            print(f"... overture_roads: part {i} of {len(parts)}: {table.num_rows} segments", flush=True)
+            if table.num_rows:
+                got = _extent_of(table)
+                extent = (
+                    got
+                    if extent is None
+                    else [min(extent[0], got[0]), min(extent[1], got[1]), max(extent[2], got[2]), max(extent[3], got[3])]
+                )
+                part_file = os.path.join(local, f"part{i}.parquet")
+                pq.write_table(table, part_file, compression="zstd")
+                files.append(part_file)
+                rows += table.num_rows
+            del table  # the next part is read with this one gone
+        if not files:
+            raise OSError("no Overture segment meets the basin")
+        merged = os.path.join(local, "overture_roads.parquet")
+        _merge_parts(files, extent, merged)
+        os.makedirs(out_dir, exist_ok=True)
+        dest = os.path.join(out_dir, "overture_roads.parquet")
+        publish_file(merged, dest)
+    finally:
+        shutil.rmtree(local, ignore_errors=True)
+    NOTES["overture_roads"] = f"release {release}; {rows} segments"
     return [dest]
 
 
@@ -826,6 +870,9 @@ def _rrc_file(link, pick, label):
         import requests
         from urllib.parse import urljoin, urlparse
 
+        from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+        from databricks.labs.gbx.sample._volume_io import publish_file
+
         def on_host(r):
             hosts = {urlparse(h.url).hostname for h in [*r.history, r]}
             if hosts != {RRC_HOST}:
@@ -844,6 +891,8 @@ def _rrc_file(link, pick, label):
             param = files[name]
             os.makedirs(out_dir, exist_ok=True)
             dest = os.path.join(out_dir, name)
+            local_dir = new_local_temp_dir("gbx_rrc_")
+            local = os.path.join(local_dir, name)
             with s.post(
                 urljoin(page.url, action),
                 data={"fileList_SUBMIT": "1", "javax.faces.ViewState": state, param: param},
@@ -853,11 +902,15 @@ def _rrc_file(link, pick, label):
                 r.raise_for_status()
                 on_host(r)
                 want = int(r.headers.get("content-length") or 0)
-                with open(dest, "wb") as fh:
+                with open(local, "wb") as fh:  # to local disk first: the Volume gets one whole, checked copy
                     for block in r.iter_content(1 << 20):
                         fh.write(block)
-            if want and os.path.getsize(dest) != want:
-                raise OSError(f"{label}: {name} is {os.path.getsize(dest)} bytes, the server said {want}")
+            try:
+                if want and os.path.getsize(local) != want:
+                    raise OSError(f"{label}: {name} is {os.path.getsize(local)} bytes, the server said {want}")
+                publish_file(local, dest, expected_size=want or None)
+            finally:
+                shutil.rmtree(local_dir, ignore_errors=True)
             NOTES[label] = f"{name} from {link}; licence: public data of the Railroad Commission of Texas"
             return [dest]
 

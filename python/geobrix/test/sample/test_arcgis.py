@@ -410,3 +410,71 @@ def test_wells_reuses_the_shared_helpers():
     assert arcgis._more_pages({"exceededTransferLimit": True})
     assert arcgis._more_pages({"properties": {"exceededTransferLimit": True}})
     assert not arcgis._more_pages({"properties": {}})
+
+
+def test_a_page_that_fails_is_tried_again_and_the_file_is_written_whole(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(arcgis, "_sleep", lambda s: None)
+    calls = {"n": 0}
+    seen_offsets = []
+
+    def get(url, params):
+        if params.get("returnCountOnly"):
+            return {"count": 4}
+        off = params["resultOffset"]
+        seen_offsets.append(off)
+        if (
+            off == 2 and calls["n"] < 2
+        ):  # page 2 fails twice: a dropped connection, then a 503
+            calls["n"] += 1
+            raise ConnectionError("reset")
+        return _page(2, off, more=off < 2)
+
+    r = ArcGisFeatureDownloader(SERVICE, _get=get).download(
+        BBOX, str(tmp_path / "x.geojson"), page_size=2
+    )
+    assert r["features"] == 4 and seen_offsets == [
+        0,
+        2,
+        2,
+        2,
+    ]  # page 1 was not fetched again
+    assert (tmp_path / "x.geojson").stat().st_size > 0
+    assert not (tmp_path / ".gbx_scratch").exists()
+
+
+def test_a_page_that_keeps_failing_raises_and_leaves_no_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(arcgis, "_sleep", lambda s: None)
+
+    def get(url, params):
+        if params.get("returnCountOnly"):
+            return {"count": 4}
+        raise TimeoutError("read timed out")
+
+    with pytest.raises(TimeoutError):
+        ArcGisFeatureDownloader(SERVICE, _get=get).download(
+            BBOX, str(tmp_path / "x.geojson"), page_size=2
+        )
+    assert not (tmp_path / "x.geojson").exists()
+
+
+def test_the_geojson_goes_to_the_volume_by_the_whole_file_write(tmp_path, monkeypatch):
+    from databricks.labs.gbx.sample import _volume_io as V
+
+    wrote = []
+    real = V.copy_whole
+
+    def spy(src, dst):
+        wrote.append(dst)
+        real(src, dst)
+
+    monkeypatch.setattr(V, "copy_whole", spy)
+
+    def get(url, params):
+        return _count(params, 1) or _page(1, 0, more=False)
+
+    ArcGisFeatureDownloader(SERVICE, _get=get).download(
+        BBOX, str(tmp_path / "x.geojson")
+    )
+    assert len(wrote) == 1 and ".gbx_scratch" in wrote[0]

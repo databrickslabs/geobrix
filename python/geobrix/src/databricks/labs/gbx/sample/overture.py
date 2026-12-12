@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+from databricks.labs.gbx.sample._volume_io import publish_file
 
 if TYPE_CHECKING:
     from pyspark.sql import DataFrame
@@ -394,11 +395,10 @@ class OvertureClient:
                 _run_overture_download(
                     cli, bbox_str=bbox_str, type_=type_, local_out=local_out
                 )
-                shutil.copyfile(local_out, target)
+                sz, _sha = publish_file(local_out, target)  # whole, size checked
             finally:
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
-            sz = os.path.getsize(target) if os.path.exists(target) else None
             valid = True
             if validate:
                 try:
@@ -481,8 +481,7 @@ class OvertureClient:
                     download_href(href, local, get=get_fn, allowed_hosts=allowed_hosts)
                     ok = (not validate) or _is_valid_parquet(local)
                     if ok:
-                        shutil.copyfile(local, outpath)
-                        sz = os.path.getsize(outpath)
+                        sz, _sha = publish_file(local, outpath)
                         return (
                             theme,
                             type_,

@@ -21,7 +21,7 @@ Options:
   --target <t>           Bundle target (default: the bundle's default target)
   --wheel <volpath>      The env wheel passed as --var gbx_wheel (default: the versioned staged env6
                          wheel, sample-data/geobrix/<version>/env6/); it must match the job environments
-  --var NAME=VALUE       A bundle variable, e.g. full_aoi=false (repeatable)
+  --var NAME=VALUE       A bundle variable, e.g. full_aoi=false (repeatable); a value may hold commas
   --job <key>            The job to run (default: the bundle's only job)
   --only <tasks>         Comma list of the job's task keys to run (e.g. land,pipeline)
   --pipeline-only        Start one update of the bundle's pipeline instead of the job

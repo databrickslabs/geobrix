@@ -109,12 +109,25 @@ def default_wheel(env: int = DEFAULT_WHEEL_ENV) -> str:
 # ---------------------------------------------------------------------------------------------- the CLI
 
 
+def var_arg(name: str, value: str) -> str:
+    """The `--var=...` argument for one bundle variable.
+
+    The CLI reads `--var` as a CSV list of `NAME=VALUE` pairs, so a value with a comma (`a,b`) is split into two pairs and
+    fails. A pair holding a comma, a double quote or a newline is therefore written as one CSV field: wrapped in double
+    quotes, with each inner double quote doubled.
+    """
+    pair = f"{name}={value}"
+    if any(c in pair for c in ',"\n'):
+        pair = '"' + pair.replace('"', '""') + '"'
+    return f"--var={pair}"
+
+
 def cli(sub: list[str], profile: str, target: Optional[str], variables: dict[str, str], output_json=False) -> list[str]:
     cmd = ["databricks", "bundle", *sub, "--profile", profile]
     if target:
         cmd += ["--target", target]
     for k, v in variables.items():
-        cmd.append(f"--var={k}={v}")
+        cmd.append(var_arg(k, v))
     if output_json:
         cmd += ["-o", "json"]
     return cmd

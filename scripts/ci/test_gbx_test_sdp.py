@@ -89,6 +89,23 @@ def test_the_cli_lines_carry_the_profile_target_and_vars(sdp):
                    "--var=gbx_wheel=/V/w.whl", "--var=full_aoi=false", "-o", "json"]
 
 
+@pytest.mark.parametrize("value", ["naip,dem", "a,b,c", 'say "hi", twice', "plain", "", "x=y,z"])
+def test_a_var_value_with_a_comma_stays_one_pair(sdp, value):
+    """The CLI reads --var as a CSV list of NAME=VALUE pairs: a comma in a value must not split the pair."""
+    import csv
+
+    arg = sdp.var_arg("land_sources", value)
+    assert arg.startswith("--var=")
+    pairs = next(csv.reader([arg[len("--var="):]]))  # how the CLI's flag parser reads it
+    assert pairs == [f"land_sources={value}"]
+    assert sdp.cli(["validate"], "p", None, {"land_sources": value})[-1] == arg
+
+
+def test_a_plain_var_value_is_not_quoted(sdp):
+    assert sdp.var_arg("full_aoi", "false") == "--var=full_aoi=false"
+    assert sdp.var_arg("gbx_wheel", "/V/w+env6.whl") == "--var=gbx_wheel=/V/w+env6.whl"
+
+
 @pytest.mark.parametrize("plan,gone", [
     (json.dumps({"plan": {"resources.pipelines.p": {"action": "recreate"}, "resources.jobs.j": {"action": "update"}}}),
      ["recreate resources.pipelines.p"]),

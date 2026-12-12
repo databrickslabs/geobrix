@@ -86,7 +86,10 @@ class FakeDem:
 
 SIGNED = "https://naipeuwest.blob.core.windows.net/naip/v002/tx/2024/a.tif?st=2026&sig=SECRET"
 ITEMS = [("tx_2024_a", 2024, SIGNED), ("tx_2012_b", 2012, SIGNED.replace("2024", "2012").replace("a.tif", "b.tif"))]
-TILES = [{"item_id": "USGS_1M_13_x60y350_TX_West", "href": "https://prd-tnm.s3.amazonaws.com/x/USGS_1M_13_x60y350_TX_West.tif", "size_bytes": 300}]
+TILES = [
+    {"item_id": "USGS_1M_13_x60y350_TX_West", "href": "https://prd-tnm.s3.amazonaws.com/x/USGS_1M_13_x60y350_TX_West.tif", "size_bytes": 300,
+     "project": "TX_West", "utm_zone": 13, "x": 60, "y": 350}
+]
 
 
 def _manifest(naip=None, dem=None):
@@ -102,6 +105,7 @@ def test_the_manifest_has_every_file_with_its_size_and_no_token():
     by = {(r[0], r[1]): r for r in rows}
     assert by["naip", "tx_2024_a"][2:6] == (2024, "a.tif", "https://naipeuwest.blob.core.windows.net/naip/v002/tx/2024/a.tif", 400)
     assert by["dem1m", "USGS_1M_13_x60y350_TX_West"][5:7] == (300, "tnm-api-stated")
+    assert by["dem1m", "USGS_1M_13_x60y350_TX_West"][9:] == ("TX_West", 13, 60, 350)  # the square is zone, x and y
     assert "SECRET" not in json.dumps(rows, default=str) and "sig=" not in json.dumps(rows, default=str)
     assert len(T.MANIFEST_DDL.split(", ")) == len(rows[0])
 
@@ -143,7 +147,8 @@ def test_a_naip_part_hands_its_manifest_items_and_its_part_to_the_library(monkey
 
 
 def test_a_dem_part_hands_the_tiles_back_as_discover_rows(spark, monkeypatch, tmp_path):
-    rows = [{"item_id": t["item_id"], "href": t["href"], "bytes": t["size_bytes"], "name": t["item_id"] + ".tif"} for t in TILES]
+    rows = [{"item_id": t["item_id"], "href": t["href"], "bytes": t["size_bytes"], "name": t["item_id"] + ".tif", "project": t["project"],
+             "utm_zone": t["utm_zone"], "x": t["x"], "y": t["y"]} for t in TILES]
     monkeypatch.setattr(T, "read_manifest", lambda spark_, c, source: rows)
     monkeypatch.setattr(T, "scale_dir", lambda c, *rel: str(tmp_path.joinpath(*rel)))
     dl = FakeDem([])
@@ -151,7 +156,9 @@ def test_a_dem_part_hands_the_tiles_back_as_discover_rows(spark, monkeypatch, tm
     _, aoi, out, kw = dl.calls[0]
     assert aoi is None and out.endswith("dem1m") and kw["part"] == (1, 2) and kw["workers"] == 4
     got = kw["items"].collect()
-    assert [(r["item_id"], r["href"], r["size_bytes"]) for r in got] == [(TILES[0]["item_id"], TILES[0]["href"], 300)]
+    assert [(r["item_id"], r["href"], r["size_bytes"], r["utm_zone"], r["x"], r["y"], r["project"]) for r in got] == [
+        (TILES[0]["item_id"], TILES[0]["href"], 300, 13, 60, 350, "TX_West")
+    ]
 
 
 def test_vectors_have_four_parts_and_each_part_runs_its_own_sources(monkeypatch, tmp_path):

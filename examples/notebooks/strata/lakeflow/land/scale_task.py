@@ -53,7 +53,10 @@ from transformations import _config  # noqa: E402
 STEPS = ("manifest", "naip", "dem1m", "vectors", "rasters")
 SCALES = ("hero", "core", "core_all")
 MANIFEST_TABLE = "scale_manifest"
-MANIFEST_DDL = "source STRING, item_id STRING, year INT, name STRING, href STRING, bytes BIGINT, size_basis STRING, scale STRING, built_at TIMESTAMP"
+MANIFEST_DDL = (
+    "source STRING, item_id STRING, year INT, name STRING, href STRING, bytes BIGINT, size_basis STRING, scale STRING, built_at TIMESTAMP, "
+    "project STRING, utm_zone INT, x INT, y INT"
+)
 ROOT = "raw/scale"
 
 # what a tier lands. `held` is a tier that is built in the plan and waits for the user's go.
@@ -224,11 +227,14 @@ def build_manifest(tier, scale, now, naip=None, dem=None, aoi=None, sizes=None):
     rows = []
     for item_id, year, href in items:
         name = href.split("?", 1)[0].rsplit("/", 1)[-1]
-        rows.append((("naip", item_id, int(year), name, _unsigned(href), int(sizes[item_id]), "content-length", scale, now)))
+        rows.append(("naip", item_id, int(year), name, _unsigned(href), int(sizes[item_id]), "content-length", scale, now, None, None, None, None))
     tiles = (dem or DemDownloader()).discover_1m(json.loads(geojson), s3_fallback_states=("TX", "NM")).collect()
     for t in tiles:
         name = t["href"].rsplit("/", 1)[-1]
-        rows.append(("dem1m", t["item_id"], None, name, t["href"], int(t["size_bytes"] or 0), "tnm-api-stated", scale, now))
+        # a 1 m square is its UTM zone, x and y: the part's manifest marks a tile a newer project replaced only by those
+        rows.append(
+            ("dem1m", t["item_id"], None, name, t["href"], int(t["size_bytes"] or 0), "tnm-api-stated", scale, now, t["project"], t["utm_zone"], t["x"], t["y"])
+        )
     if not tiles:
         raise RuntimeError("the National Map lists no 3DEP 1 m tile over the AOI. Fix: check the county polygons.")
     return rows, counties
@@ -320,7 +326,7 @@ def step_dem(spark, c, tier, part, parts, force=False, dl=None):
 def _dem_items(spark, rows):
     """The manifest rows as `discover_1m` rows (`download_1m` takes those, and lists nothing again)."""
     return spark.createDataFrame(
-        [(r["item_id"], None, None, None, None, None, r["bytes"], None, r["href"]) for r in rows],
+        [(r["item_id"], r["project"], r["utm_zone"], r["x"], r["y"], None, r["bytes"], None, r["href"]) for r in rows],
         "item_id string, project string, utm_zone int, x int, y int, publication_date string, size_bytes long, item_bbox array<double>, href string",
     )
 

@@ -323,7 +323,7 @@ def publish(spark, c, names):
         info = pmtiles_info(path)
         header = {k: info[k] for k in ("tile_type", "tile_compression", "min_zoom", "max_zoom", "bounds", "tile_count")}
         say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {time.time() - t0:.1f}s; header {header}")
-    tables = [t for t in T.TABLE_OF_TYPE.values() if spark.catalog.tableExists(fq(c, t))]
+    tables = [t for t in (*T.TABLE_OF_TYPE.values(), T.TERRAIN_TABLE) if spark.catalog.tableExists(fq(c, t))]
     spark.sql(T.tiles_view_sql(c["catalog"], c["schema"], tables))
     say(f"VIEW {c['catalog']}.{c['schema']}.tiles over {tables}")
 

@@ -30,6 +30,10 @@ TILESETS = (
 )
 BY_NAME = {t.name: t for t in TILESETS}
 TABLE_OF_TYPE = {"mvt": "tiles_mvt", "png": "tiles_png", "webp": "tiles_webp"}
+# Terrain tilesets (PNG terrain-RGB, written by terrain_task.py) have a table of their own: a tile table holds imagery tiles or
+# terrain tiles, not both. The view `tiles` lists it as a png table with its encoding.
+TERRAIN_TABLE = "tiles_terrain"
+TERRAIN_ENCODING = "terrain-rgb"
 
 # A job: the raster file, the zooms to render, the polygon of the window (WKT, EPSG:4326; None reads the whole raster), the
 # pixel size to read at (None reads the file's own), and the parent tile it owns (zoom, x, y; None owns every tile).
@@ -175,9 +179,13 @@ def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None)
 
 
 def tiles_view_sql(catalog, schema, tables):
-    """`CREATE OR REPLACE VIEW tiles`: the tile tables that exist, one row for each tile, with the tile type of its table."""
+    """`CREATE OR REPLACE VIEW tiles`: the tile tables that exist, one row for each tile, with the tile type of its table.
+
+    `encoding` is `terrain-rgb` for the terrain table and NULL for every other tile."""
     parts = []
     for t in tables:
-        kind = next(k for k, v in TABLE_OF_TYPE.items() if v == t)
-        parts.append(f"SELECT tileset, tile_id, z, x, y, tile, '{kind}' AS tile_type FROM `{catalog}`.`{schema}`.{t}")
+        terrain = t == TERRAIN_TABLE
+        kind = "png" if terrain else next(k for k, v in TABLE_OF_TYPE.items() if v == t)
+        enc = f"'{TERRAIN_ENCODING}'" if terrain else "CAST(NULL AS STRING)"
+        parts.append(f"SELECT tileset, tile_id, z, x, y, tile, '{kind}' AS tile_type, {enc} AS encoding FROM `{catalog}`.`{schema}`.{t}")
     return f"CREATE OR REPLACE VIEW `{catalog}`.`{schema}`.tiles AS\n" + "\nUNION ALL\n".join(parts)

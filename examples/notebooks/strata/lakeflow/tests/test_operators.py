@@ -1,7 +1,7 @@
 """The Texas operator join: the wellbore and P-5 rows, which operator a well gets, and the NULLs that remain."""
 
 import pytest
-from _operators import WELLBORE, WELLBORE_FIELDS, operator_by_api, p5_rows, wellbore_rows
+from _operators import WELLBORE, WELLBORE_FIELDS, operator_by_api, p5_rows, permit_rows, wellbore_rows
 from _prep import harmonise_wells, prep_wells_tx
 from _stats import registry_rows
 from fixtures.make_fixtures import read_fixture
@@ -10,12 +10,13 @@ from shapely_geo import SHAPELY
 pytestmark = pytest.mark.filterwarnings("ignore")
 
 
-def row(api, op_no, op_name="OP", status="", last="", well_kind="O"):
+def row(api, op_no, op_name="OP", status="", last="", well_kind="O", application=""):
     """One line of the wellbore dump: 59 quoted fields, the ones the silver layer reads at their positions."""
     f = [""] * WELLBORE_FIELDS
     f[WELLBORE["county_code"]], f[WELLBORE["api"]] = api[:3], api
     f[WELLBORE["well_kind"]], f[WELLBORE["operator_name"]], f[WELLBORE["operator_no"]] = well_kind, op_name, op_no
     f[WELLBORE["status"]], f[WELLBORE["last_production"]] = status, last
+    f[WELLBORE["application_no"]] = application
     return '"' + '","'.join(f) + '"'
 
 
@@ -112,3 +113,76 @@ def test_the_registry_counts_the_nulls_that_remain(spark, fixtures):
     assert r.fixes == "operator named from the RRC files; operator is NULL in 3 of 4 rows"
     full = registry_rows(tx.where("operator IS NOT NULL"), "strata.wells_tx", "GeoJSON", geo=SHAPELY, null_columns=("operator",)).first()
     assert full.fixes == ""  # nothing is said when nothing is NULL
+
+
+# --- the drilling permit file -----------------------------------------------------------------------------------------------
+
+
+def application(status_no, seq, op_no, op_name):
+    """A record 01 (a W-1 application) of the permit file: status number at 3, sequence at 10, operator number at 49, name at 67."""
+    f = list(" " * 212)
+    f[0:2], f[2:9], f[9:11], f[48:54], f[66:98] = "01", f"{status_no:07d}", f"{seq:02d}", f"{op_no:>06}", f"{op_name:<32}"
+    return "".join(f)
+
+
+def permit(status_no, api):
+    """A record 02 (a permit) of 510 characters: the status number at 3 and the API number at 503."""
+    f = list("0" * 510)
+    f[0:2], f[2:9], f[9:11] = "02", f"{status_no:07d}", "99"
+    f[502:510] = api
+    return "".join(f)
+
+
+def with_permits(spark, wellbore, *records, p5=()):
+    w = wellbore_rows(lines(spark, *wellbore))
+    p = p5_rows(lines(spark, *p5)) if p5 else p5_rows(lines(spark, "A 000000 x")).limit(0)
+    got = operator_by_api(w, p, permit_rows(lines(spark, *records)))
+    return {r.api: (r.operator_no, r.operator) for r in got.collect()}
+
+
+def test_permit_rows_read_applications_and_permits_by_position(spark):
+    out = permit_rows(lines(spark, application(850216, 98, 942623, "WPX ENERGY PERMIAN, LLC"), permit(870647, "30135533"),
+                            permit(1, "00000000"), "1200219870303PERMIT 324685. (BJM) 03/03/87", "03" + "0" * 100)).collect()  # fmt: skip
+    assert [r.record for r in out] == ["01", "02", "02"]
+    a, p, z = out
+    assert (a.status_no, a.seq, a.operator_no, a.operator_name, a.api) == ("0850216", "98", "942623", "WPX ENERGY PERMIAN, LLC", None)
+    assert (p.status_no, p.api, p.operator_no) == ("0870647", "30135533", None) and z.api is None  # an API of zeros is not assigned
+
+
+def test_a_well_with_no_wellbore_operator_takes_the_operator_of_its_permit_by_api(spark):
+    got = with_permits(spark, [row("30135533", "")], application(870647, 99, 942623, "WPX  ENERGY PERMIAN LLC"), permit(870647, "30135533"),
+                       p5=[p5_line("942623", "WPX ENERGY PERMIAN, LLC")])  # fmt: skip
+    assert got == {"30135533": ("942623", "WPX ENERGY PERMIAN, LLC")}
+
+
+def test_a_cancelled_application_has_no_permit_record_so_the_wellbores_application_number_links_it(spark):
+    got = with_permits(spark, [row("30131478", "", application="674404")], application(674404, 99, 714221, "RKI EXPLORATION & PRODUCTION LLC"))
+    assert got == {"30131478": ("714221", "RKI EXPLORATION & PRODUCTION LLC")}  # the permit file's own name when P-5 lacks the number
+
+
+def test_the_last_amendment_and_the_newest_application_win_and_the_wellbore_operator_comes_first(spark):
+    recs = [application(100, 99, 111111, "FIRST"), application(100, 98, 222222, "AMENDED"), permit(100, "00100001"),
+            application(200, 99, 333333, "NEWER"), permit(200, "00100001"),
+            application(300, 99, 444444, "PERMIT"), permit(300, "00100002")]  # fmt: skip
+    got = with_permits(spark, [row("00100002", "555555", "WELLBORE")], *recs)
+    assert got["00100001"][0] == "333333"  # the newest application of the API (and 100's last amendment is 222222)
+    assert got["00100002"][0] == "555555"  # the wellbore file named it: the permit does not override
+    only100 = with_permits(spark, [], *[r for r in recs if "0000100" in r[:11] or r[2:9] == "0000100"])
+    assert only100["00100001"][0] == "222222"  # the lowest sequence of an application is its last amendment
+
+
+def test_an_application_with_no_operator_names_nothing(spark):
+    got = with_permits(spark, [row("00100003", "", application="999")], application(999, 99, 0, ""), permit(999, "00100003"))
+    assert got == {}
+
+
+def test_the_texas_wells_take_a_permit_operator_and_the_registry_counts_what_is_left(spark, fixtures):
+    ops = operator_by_api(
+        wellbore_rows(lines(spark, row("38934010", "830589", "X"))),
+        p5_rows(lines(spark, p5_line("830589", "WPX ENERGY PERMIAN, LLC"))),
+        permit_rows(lines(spark, application(5, 99, 147715, "DEVON ENERGY, LP"), permit(5, "47536793"))),
+    )
+    tx = prep_wells_tx(read_fixture(spark, fixtures["wells_tx"]), SHAPELY, operators=ops)
+    assert {r.well_id: r.operator for r in tx.collect()}["TX-798930"] == "DEVON ENERGY, LP"
+    r = registry_rows(tx, "strata.wells_tx", "GeoJSON", geo=SHAPELY, null_columns=("operator",)).first()
+    assert r.fixes == "operator is NULL in 2 of 4 rows"

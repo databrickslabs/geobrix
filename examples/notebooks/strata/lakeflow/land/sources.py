@@ -45,6 +45,10 @@ What each endpoint is, as checked on 2026-12-11:
   `_operators.py` reads are named there. Public data of the Commission, from its download page.
 - `rrc_p5`: the RRC "P5 Organization" data set, `orf850.txt.gz` (about 20 MB, fixed-width text): one `A` record for each organization
   with its operator number and name. The wellbore file's names have lost their commas; these are the names as filed.
+- `rrc_permits`: the RRC "Drilling Permit Master and Trailer" data set, `daf802.txt.gz` (about 175 MB, 1.4 GB of fixed-width text,
+  510 characters a record, record id in the first two). Record 01 is a W-1 application: its status number, amendment sequence, operator
+  number and name; an application that was cancelled has only this record. Record 02 is the permit: the same status number, and the
+  8-digit API. Layout: the Commission's OGA049 guide. The wellbore file names the application of a wellbore in its field 23.
 - `usgs_water`: USGS Water Data OGC API (`api.waterdata.usgs.gov/ogcapi/v0`), `continuous` collection: the last 14 days
   of instantaneous values for the basin's active gauges and groundwater sites, one JSON file per site. The API takes an
   optional key in the `USGS_API_KEY` environment variable (a key raises the rate limit); none is needed for this volume.
@@ -240,6 +244,31 @@ def rrc_p5_valid(path):
         return False
 
 
+def rrc_permits_valid(path):
+    """True when the gzip reads to its end (its checksum holds) and starts with application and permit records of 510 characters."""
+    if not _settle(path):
+        return False
+    try:
+        import gzip
+
+        def read():
+            with gzip.open(path, "rb") as fh:
+                head = fh.read(1 << 23)
+                size = len(head)
+                while True:
+                    block = fh.read(1 << 24)
+                    if not block:
+                        return head, size
+                    size += len(block)
+
+        head, size = _read_retry(read)
+        lines = head.split(b"\n")[1:-1]
+        kinds = {ln[:2] for ln in lines}
+        return size > 1_000_000_000 and {b"01", b"02"} <= kinds and all(len(ln.rstrip(b"\r")) == 510 for ln in lines if ln[:2] == b"02")
+    except Exception:  # noqa: BLE001 - not gzip, cut short, or a file that never shows up
+        return False
+
+
 def json_valid(path):
     def read():
         with open(path) as fh:
@@ -263,6 +292,8 @@ def validator_for(spec):
         return rrc_wellbore_valid
     if spec.name == "rrc_p5":
         return rrc_p5_valid
+    if spec.name == "rrc_permits":
+        return rrc_permits_valid
     if spec.fmt == "GeoParquet":
         return geoparquet_valid
     return vector_valid
@@ -318,7 +349,7 @@ def describe(path, spec):
         if spec.kind == "table":
             import gzip
 
-            prefix = b"A " if path.endswith(".gz") else b'"'
+            prefix = {"rrc_p5": b"A ", "rrc_permits": b"02"}.get(spec.name, b'"')  # one record of the file's own kind
             with (gzip.open if path.endswith(".gz") else open)(path, "rb") as fh:
                 return {"records": sum(1 for ln in fh if ln.startswith(prefix))}
         if spec.kind == "raster":
@@ -749,6 +780,7 @@ RRC_HOST = "mft.rrc.texas.gov"
 # (https://www.rrc.texas.gov/resource-center/research/data-sets-available-for-download/).
 RRC_WELLBORE_LINK = RRC_DOWNLOADS + "650649b7-e019-4d77-a8e0-d118d6455381"
 RRC_P5_LINK = RRC_DOWNLOADS + "04652169-eed6-4396-9019-2e270e790f6c"
+RRC_PERMITS_LINK = RRC_DOWNLOADS + "beeeab0c-7d07-4111-af88-783c93677b2c"
 
 
 def newest_wellbore(names):
@@ -764,6 +796,13 @@ def p5_file(names):
     if "orf850.txt.gz" not in names:
         raise RuntimeError(f"orf850.txt.gz is not among {sorted(names)}")
     return "orf850.txt.gz"
+
+
+def permits_file(names):
+    """The gzip of the drilling permit master and trailer."""
+    if "daf802.txt.gz" not in names:
+        raise RuntimeError(f"daf802.txt.gz is not among {sorted(names)}")
+    return "daf802.txt.gz"
 
 
 def rrc_listing(html):
@@ -1015,6 +1054,14 @@ SOURCES = {
         _rrc_file(RRC_P5_LINK, p5_file, "rrc_p5"),
         "none",
         "RRC P-5 Organization file, gzip of fixed-width text: each operator number and its name.",
+    ),
+    "rrc_permits": SourceSpec(
+        "rrc_permits",
+        "table",
+        "Text",
+        _rrc_file(RRC_PERMITS_LINK, permits_file, "rrc_permits"),
+        "none",
+        "RRC Drilling Permit Master and Trailer (gzip, fixed-width text): each W-1 application with its operator, and each permit with its API.",
     ),
     "usgs_water": SourceSpec(
         "usgs_water", "telemetry", "JSON", fetch_usgs_water, "EPSG:4326", "Last 14 days of instantaneous values."

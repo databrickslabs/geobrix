@@ -6,7 +6,7 @@ Albers ESRI:102039 are all accepted) and repaired with `st_makevalid`.
 
 from _bronze import current, fq
 from _config import cfg, paths
-from _operators import operator_by_api, p5_rows, wellbore_rows
+from _operators import operator_by_api, p5_rows, permit_rows, wellbore_rows
 from _prep import harmonise_wells, prep_federal_land, prep_pipelines, prep_roads, prep_watersheds, to_silver
 from pyspark import pipelines as dp
 from pyspark.sql import SparkSession
@@ -58,6 +58,18 @@ def bronze_rrc_operators():
 
 
 @dp.materialized_view(
+    name="bronze_rrc_permits",
+    comment=(
+        "The Texas Railroad Commission drilling permit master and trailer, as published: the W-1 application records (status number, "
+        "amendment sequence, operator number and name) and the permit records (status number and API number)."
+    ),
+)
+def bronze_rrc_permits():
+    spark, c = _spark()
+    return permit_rows(_lines(spark, c, "rrc_permits", "*.gz"))
+
+
+@dp.materialized_view(
     name="silver_watersheds",
     comment="Pecos basin watersheds (USGS WBD HUC 1306 and 1307) at HU4, HU8 and HU12, as GEOMETRY(4326).",
 )
@@ -106,5 +118,7 @@ def silver_roads():
 )
 def wells():
     spark, c = _spark()
-    ops = operator_by_api(spark.read.table("bronze_rrc_wellbore"), spark.read.table("bronze_rrc_operators"))
+    ops = operator_by_api(
+        spark.read.table("bronze_rrc_wellbore"), spark.read.table("bronze_rrc_operators"), spark.read.table("bronze_rrc_permits")
+    )
     return harmonise_wells(current(spark, c, "bronze_wells_tx"), current(spark, c, "bronze_wells_nm"), operators=ops)

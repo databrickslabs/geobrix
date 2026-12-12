@@ -25,6 +25,7 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
         "usgs_water",
         "rrc_wellbore",
         "rrc_p5",
+        "rrc_permits",
     }
     for name, spec in sources.SOURCES.items():
         assert spec.name == name
@@ -111,6 +112,26 @@ def test_the_rrc_validators_take_the_published_files_and_refuse_a_cut_one(tmp_pa
     assert sources.validator_for(sources.SOURCES["rrc_wellbore"]) is sources.rrc_wellbore_valid
     assert sources.validator_for(sources.SOURCES["rrc_p5"]) is sources.rrc_p5_valid
     assert sources.summarize(sources.describe(str(p5), sources.SOURCES["rrc_p5"])) == "10999 records"
+
+
+def test_the_permit_file_validator_reads_the_gzip_to_its_end_and_checks_the_records(tmp_path):
+    import gzip
+
+    one = "01" + "0" * 508
+    two = "02" + "0" * 508
+    body = "".join(f"{one}\r\n{two}\r\n" for _ in range(1000)).encode()
+    good = tmp_path / "daf802.txt.gz"
+    with gzip.open(good, "wb") as fh:
+        fh.write(body)
+    assert not sources.rrc_permits_valid(str(good))  # a real file is over 1 GB: this one is too small
+    cut = tmp_path / "cut.gz"
+    cut.write_bytes(good.read_bytes()[:300])
+    assert not sources.rrc_permits_valid(str(cut)) and not sources.rrc_permits_valid(str(tmp_path / "missing.gz"))
+    assert sources.validator_for(sources.SOURCES["rrc_permits"]) is sources.rrc_permits_valid
+    assert sources.permits_file({"daf804.txt.gz", "daf802.txt.gz"}) == "daf802.txt.gz"
+    with pytest.raises(RuntimeError, match="daf802.txt.gz is not among"):
+        sources.permits_file({"daf804.txt.gz"})
+    assert sources.summarize(sources.describe(str(good), sources.SOURCES["rrc_permits"])) == "1000 records"  # the permit records
 
 
 def test_the_download_page_is_read_for_its_files_and_the_newest_wellbore_report_is_picked():

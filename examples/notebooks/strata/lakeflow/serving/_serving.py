@@ -79,7 +79,7 @@ COMMENTS = {
         "well_id": "Stable id: TX-<RRC unique id> or NM-<OCD global id>",
         "api": "API well number as 42-CCC-NNNNN for Texas (null when the source has a short one), the OCD API for New Mexico",
         "state": "TX or NM",
-        "operator": "Operator name; for Texas the operator of the wellbore by API number (RRC wellbore and P-5 files), null where the well has no API number",
+        "operator": "Operator name; for Texas the operator of the wellbore by API number (RRC wellbore, drilling permit and P-5 files), null where the well has no API number",
         "status": "Common status: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled or Unknown",
         "status_raw": "The regulator's own status words",
         "well_type": "The regulator's own well type words",

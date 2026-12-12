@@ -21,7 +21,9 @@ def assets():
     def bronze(table):
         return current(spark, c, table)
 
-    ops = operator_by_api(spark.read.table("bronze_rrc_wellbore"), spark.read.table("bronze_rrc_operators"))
+    ops = operator_by_api(
+        spark.read.table("bronze_rrc_wellbore"), spark.read.table("bronze_rrc_operators"), spark.read.table("bronze_rrc_permits")
+    )
     hu = [bronze(f"bronze_wbd_hu{n}") for n in (4, 8, 12)]
     rows = [
         registry_rows(
@@ -34,7 +36,7 @@ def assets():
         ),
         registry_rows(
             prep_wells_tx(bronze("bronze_wells_tx"), operators=ops), "strata.wells_tx", "GeoJSON",
-            fixes=["operator named from the RRC wellbore and P-5 files, by API"], null_columns=("operator",),
+            fixes=["operator named from the RRC wellbore, drilling permit and P-5 files, by API"], null_columns=("operator",),
             versions=versions(spark, c, "bronze_wells_tx"),
         ),
         registry_rows(

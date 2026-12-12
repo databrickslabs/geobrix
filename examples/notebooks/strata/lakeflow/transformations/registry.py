@@ -4,6 +4,7 @@ from functools import reduce
 
 from _bronze import current, versions
 from _config import cfg
+from _operators import operator_by_api
 from _prep import prep_federal_land, prep_pipelines, prep_roads, prep_watersheds, prep_wells_nm, prep_wells_tx
 from _stats import TABLE_COMMENT, registry_rows, schema_ddl
 from pyspark import pipelines as dp
@@ -20,6 +21,7 @@ def assets():
     def bronze(table):
         return current(spark, c, table)
 
+    ops = operator_by_api(spark.read.table("bronze_rrc_wellbore"), spark.read.table("bronze_rrc_operators"))
     hu = [bronze(f"bronze_wbd_hu{n}") for n in (4, 8, 12)]
     rows = [
         registry_rows(
@@ -30,8 +32,15 @@ def assets():
             prep_federal_land(bronze("bronze_padus_nm")), "strata.federal_land", "FileGDB",
             fixes=["federal land only", BLM_FIX], versions=versions(spark, c, "bronze_padus_nm"),
         ),
-        registry_rows(prep_wells_tx(bronze("bronze_wells_tx")), "strata.wells_tx", "GeoJSON", versions=versions(spark, c, "bronze_wells_tx")),
-        registry_rows(prep_wells_nm(bronze("bronze_wells_nm")), "strata.wells_nm", "Shapefile", versions=versions(spark, c, "bronze_wells_nm")),
+        registry_rows(
+            prep_wells_tx(bronze("bronze_wells_tx"), operators=ops), "strata.wells_tx", "GeoJSON",
+            fixes=["operator named from the RRC wellbore and P-5 files, by API"], null_columns=("operator",),
+            versions=versions(spark, c, "bronze_wells_tx"),
+        ),
+        registry_rows(
+            prep_wells_nm(bronze("bronze_wells_nm")), "strata.wells_nm", "Shapefile", null_columns=("operator",),
+            versions=versions(spark, c, "bronze_wells_nm"),
+        ),
         registry_rows(prep_pipelines(bronze("bronze_pipelines")), "strata.pipelines", "GeoJSON", versions=versions(spark, c, "bronze_pipelines")),
         registry_rows(prep_roads(spark.read.table("bronze_overture_roads")), "strata.roads", "GeoParquet", source_crs="OGC:CRS84"),
     ]  # fmt: skip

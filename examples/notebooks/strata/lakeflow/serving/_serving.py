@@ -79,7 +79,7 @@ COMMENTS = {
         "well_id": "Stable id: TX-<RRC unique id> or NM-<OCD global id>",
         "api": "API well number as 42-CCC-NNNNN for Texas (null when the source has a short one), the OCD API for New Mexico",
         "state": "TX or NM",
-        "operator": "Operator name; null for Texas, whose source layer has none",
+        "operator": "Operator name; for Texas the operator of the wellbore by API number (RRC wellbore and P-5 files), null where the well has no API number",
         "status": "Common status: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled or Unknown",
         "status_raw": "The regulator's own status words",
         "well_type": "The regulator's own well type words",
@@ -91,7 +91,7 @@ COMMENTS = {
         "well_id": "Stable id, as in wells", "slope_pct": "Percent grade of the ground at the well; null outside the slope raster",
     }),
     "wells_h3": ("Wells with their H3 cell at resolution 9, clustered by cell: assets_near reads the cells around a point, then measures the distance. Same rows as wells.", {
-        "well_id": "Stable id, as in wells", "state": "TX or NM", "operator": "Operator name; null for Texas",
+        "well_id": "Stable id, as in wells", "state": "TX or NM", "operator": "Operator name; null for a Texas well with no API number",
         "status": "Common status, as in wells", "well_type": "The regulator's own well type words",
         "h3": "H3 cell id at resolution 9 (edge about 174 m) of the well", "geom": "Well position, GEOMETRY(4326)",
     }),

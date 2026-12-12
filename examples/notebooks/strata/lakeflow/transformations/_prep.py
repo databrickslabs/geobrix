@@ -11,7 +11,7 @@ Wells: the two regulators publish different schemas, and `harmonise_wells` puts 
 | `well_id` | `TX-` and `UNIQID` | `NM-` and `GlobalID` without braces |
 | `api` | `42-` and the 8-digit `API` as `CCC-NNNNN`; NULL when `API` is not 8 digits | `id`, already `30-CCC-NNNNN` |
 | `state` | `TX` | `NM` |
-| `operator` | NULL (the layer carries none) | `ogrid_name` |
+| `operator` | the name of the operator of the wellbore, by `API`, from the RRC wellbore and P-5 files (`_operators.py`); NULL where the layer has no 8-digit `API` (a permitted location) or the wellbore file has no operator for it | `ogrid_name` |
 | `status` | from `GIS_SYMBOL_DESCRIPTION`: Plugged, Permitted, Cancelled, Dry Hole, Shut-in, Unknown when it is NULL, else Active | from `status`: Plugged (Plugged, Zone Plugged, Reclamation Fund), Permitted (New), Cancelled (Cancelled, Never Drilled), Shut-in (Temporary Abandonment), Dry Hole, Unknown when it is NULL, else Active |
 | `status_raw` | `GIS_SYMBOL_DESCRIPTION` | `status` |
 | `well_type` | `GIS_SYMBOL_DESCRIPTION` | `type` |
@@ -171,16 +171,23 @@ def _nm_status(s):
     )
 
 
-def prep_wells_tx(df, geo=PRODUCT, asset_id="strata.wells_tx"):
+def prep_wells_tx(df, geo=PRODUCT, asset_id="strata.wells_tx", operators=None):
+    """The Texas wells. `operators` is `operator_by_api` of the wellbore and P-5 files: without it the operator is NULL."""
     d = with_geometry(df, geo)
     api = F.col("API").cast("string")
+    api8 = F.when(F.length(api) == 8, api)
     desc = F.col("GIS_SYMBOL_DESCRIPTION")
+    if operators is None:
+        operator = F.lit(None).cast("string")
+    else:
+        d = d.join(operators.select(F.col("api").alias("_op_api"), F.col("operator").alias("_op_name")), api8 == F.col("_op_api"), "left")
+        operator = F.col("_op_name")
     return d.select(
         F.lit(asset_id).alias("asset_id"),
         F.concat(F.lit("TX-"), F.col("UNIQID").cast("string")).alias("well_id"),
         F.when(F.length(api) == 8, F.concat(F.lit("42-"), api.substr(1, 3), F.lit("-"), api.substr(4, 5))).alias("api"),
         F.lit("TX").alias("state"),
-        F.lit(None).cast("string").alias("operator"),
+        operator.alias("operator"),
         _tx_status(desc).alias("status"),
         desc.alias("status_raw"),
         desc.alias("well_type"),
@@ -226,7 +233,7 @@ def to_silver(prepared, geo=PRODUCT, keep=("asset_id",)):
     return prepared.where(has_geometry(geo)).select(*cols, geom.alias("geom"))
 
 
-def harmonise_wells(tx_df, nm_df, geo=PRODUCT):
+def harmonise_wells(tx_df, nm_df, geo=PRODUCT, operators=None):
     """One `wells` frame from the Texas and New Mexico bronze rows: see the field mapping in the module docstring."""
-    both = prep_wells_tx(tx_df, geo).unionByName(prep_wells_nm(nm_df, geo), allowMissingColumns=True)
+    both = prep_wells_tx(tx_df, geo, operators=operators).unionByName(prep_wells_nm(nm_df, geo), allowMissingColumns=True)
     return to_silver(both, geo, keep=())

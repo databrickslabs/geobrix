@@ -23,13 +23,15 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
         "dem",
         "nlcd",
         "usgs_water",
+        "rrc_wellbore",
+        "rrc_p5",
     }
     for name, spec in sources.SOURCES.items():
         assert spec.name == name
         assert callable(spec.fetch)
         assert spec.fmt in sources.ALLOWED_FORMATS
-        assert spec.kind in {"vector", "raster", "telemetry"}
-        assert spec.expected_crs and ":" in spec.expected_crs
+        assert spec.kind in {"vector", "raster", "telemetry", "table"}
+        assert spec.expected_crs and (":" in spec.expected_crs or spec.kind == "table")  # a table has no CRS
 
 
 def test_published_formats_are_kept_mixed():
@@ -84,6 +86,107 @@ def test_validator_follows_the_kind(tmp_path):
     assert sources.validator_for(sources.SOURCES["usgs_water"]) is sources.json_valid
     assert sources.validator_for(sources.SOURCES["wells_tx"]) is sources.vector_valid
     assert sources.validator_for(sources.SOURCES["overture_roads"]) is sources.geoparquet_valid
+
+
+def _wellbore_text(rows=300, footer=True):
+    row = '"' + '","'.join(["x"] * sources.WELLBORE_FIELDS) + '"'
+    return "\n".join([row] * rows) + ("\n\n1372250 rows selected.\n\nDumpinging PROD_OG_OWNR.OG_WELLBORE_EWA was successful\n" if footer else "")
+
+
+def test_the_rrc_validators_take_the_published_files_and_refuse_a_cut_one(tmp_path):
+    import gzip
+
+    good, cut, short = tmp_path / "a.csv", tmp_path / "b.csv", tmp_path / "c.csv"
+    good.write_text(_wellbore_text())
+    cut.write_text(_wellbore_text(footer=False))
+    short.write_text(_wellbore_text().replace('"x","x"', '"x"', 1))  # a row of 58 fields
+    assert sources.rrc_wellbore_valid(str(good)) and not sources.rrc_wellbore_valid(str(cut)) and not sources.rrc_wellbore_valid(str(short))
+    assert not sources.rrc_wellbore_valid(str(tmp_path / "missing.csv"))
+    p5 = tmp_path / "orf850.txt.gz"
+    with gzip.open(p5, "wt") as fh:
+        fh.write("".join(f"A {i:06d}NAME {i}\r\n" for i in range(10001, 21000)) + "P 000001a note\r\n")
+    bad = tmp_path / "bad.txt.gz"
+    bad.write_bytes(p5.read_bytes()[:2000])
+    assert sources.rrc_p5_valid(str(p5)) and not sources.rrc_p5_valid(str(bad)) and not sources.rrc_p5_valid(str(good))
+    assert sources.validator_for(sources.SOURCES["rrc_wellbore"]) is sources.rrc_wellbore_valid
+    assert sources.validator_for(sources.SOURCES["rrc_p5"]) is sources.rrc_p5_valid
+    assert sources.summarize(sources.describe(str(p5), sources.SOURCES["rrc_p5"])) == "10999 records"
+
+
+def test_the_download_page_is_read_for_its_files_and_the_newest_wellbore_report_is_picked():
+    html = (
+        '<form id="fileList" name="fileList" method="post" action="/webclient/godrive/PublicGoDrive.xhtml">'
+        "<a id=\"fileTable:0:j_id_2f\" href=\"#\" class=\"x\" onclick=\"PrimeFaces.addSubmitParam('fileList',{'fileTable:0:j_id_2f':'fileTable:0:j_id_2f'}).submit('fileList');return false;\">OG_WELLBORE_EWA_Report.csv</a>"
+        "<a id=\"fileTable:1:j_id_2f\" href=\"#\" class=\"x\" onclick=\"PrimeFaces.addSubmitParam('fileList',{'fileTable:1:j_id_2f':'fileTable:1:j_id_2f'}).submit('fileList');return false;\">OG_WELLBORE_EWA_Report_2026-11-03.csv</a>"
+        "<a id=\"fileTable:2:j_id_2f\" href=\"#\" class=\"x\" onclick=\"PrimeFaces.addSubmitParam('fileList',{'fileTable:2:j_id_2f':'fileTable:2:j_id_2f'}).submit('fileList');return false;\">OG_WELLBORE_EWA_Report_2026-12-02.csv</a>"
+        '<input type="hidden" name="javax.faces.ViewState" id="j_id__v_0:javax.faces.ViewState:1" value="STATE1" autocomplete="off" /></form>'
+    )
+    files, action, state = sources.rrc_listing(html)
+    assert action == "/webclient/godrive/PublicGoDrive.xhtml" and state == "STATE1" and files["OG_WELLBORE_EWA_Report.csv"] == "fileTable:0:j_id_2f"
+    assert sources.newest_wellbore(set(files)) == "OG_WELLBORE_EWA_Report_2026-12-02.csv"  # not the undated one
+    with pytest.raises(RuntimeError, match="no dated wellbore report"):
+        sources.newest_wellbore({"OG_WELLBORE_EWA_Report.csv"})
+    with pytest.raises(RuntimeError, match="layout changed"):
+        sources.rrc_listing("<html></html>")
+    with pytest.raises(RuntimeError, match="orf850.txt.gz is not among"):
+        sources.p5_file({"orf850.ebc"})
+
+
+class _Resp:
+    def __init__(self, url, text="", body=b"", history=()):
+        self.url, self.text, self._body, self.history = url, text, body, list(history)
+        self.headers = {"content-length": str(len(body))} if body else {}
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, n):
+        yield self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+def _fake_session(monkeypatch, post_url="https://mft.rrc.texas.gov/webclient/godrive/PublicGoDrive.xhtml", body=b"hello"):
+    import requests
+
+    page = (
+        '<form id="fileList" name="fileList" method="post" action="/webclient/godrive/PublicGoDrive.xhtml">'
+        "<a id=\"fileTable:3:j_id_2f\" href=\"#\" onclick=\"PrimeFaces.addSubmitParam('fileList',{'fileTable:3:j_id_2f':'fileTable:3:j_id_2f'}).submit('fileList');return false;\">orf850.txt.gz</a>"
+        '<input type="hidden" name="javax.faces.ViewState" value="VS" /></form>'
+    )
+    posted = {}
+
+    class Session:
+        headers = {}
+
+        def get(self, url, **kw):
+            return _Resp("https://mft.rrc.texas.gov/webclient/godrive/PublicGoDrive.xhtml", text=page)
+
+        def post(self, url, data=None, **kw):
+            posted.update(url=url, data=data)
+            return _Resp(post_url, body=body)
+
+    monkeypatch.setattr(requests, "Session", Session)
+    return posted
+
+
+def test_an_rrc_file_is_posted_for_by_its_form_parameter_and_written_whole(tmp_path, monkeypatch):
+    posted = _fake_session(monkeypatch)
+    files = sources.SOURCES["rrc_p5"].fetch(str(tmp_path))
+    assert files == [str(tmp_path / "orf850.txt.gz")] and (tmp_path / "orf850.txt.gz").read_bytes() == b"hello"
+    assert posted["data"] == {"fileList_SUBMIT": "1", "javax.faces.ViewState": "VS", "fileTable:3:j_id_2f": "fileTable:3:j_id_2f"}
+    assert "mft.rrc.texas.gov" in sources.NOTES["rrc_p5"] and "public" in sources.NOTES["rrc_p5"]
+
+
+def test_an_rrc_download_that_leaves_the_commissions_host_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    _fake_session(monkeypatch, post_url="https://elsewhere.example.com/file")
+    with pytest.raises(RuntimeError, match="left mft.rrc.texas.gov"):
+        sources.SOURCES["rrc_p5"].fetch(str(tmp_path))
 
 
 def test_json_and_zip_validators(tmp_path):

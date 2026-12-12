@@ -39,6 +39,12 @@ What each endpoint is, as checked on 2026-12-11:
   The part files are 0.4 to 0.6 GB each, so the rows are read from them with a bbox filter on Overture's own `bbox`
   column (the way the `overturemaps` CLI does, which is not installable here) and written as one GeoParquet file with the
   schema and `geo` metadata kept. About 128k segments, no class restriction needed.
+- `rrc_wellbore`: Texas Railroad Commission "Wellbore Query Data", the newest dated `OG_WELLBORE_EWA_Report_<date>.csv` (about
+  500 MB, 1.37 million rows of 59 quoted fields, a dump with a footer). The RRC well layer of `wells_tx` has no operator; this
+  file has one for each wellbore record, by the 8-digit API (county code and well number). It has no header row: the columns
+  `_operators.py` reads are named there. Public data of the Commission, from its download page.
+- `rrc_p5`: the RRC "P5 Organization" data set, `orf850.txt.gz` (about 20 MB, fixed-width text): one `A` record for each organization
+  with its operator number and name. The wellbore file's names have lost their commas; these are the names as filed.
 - `usgs_water`: USGS Water Data OGC API (`api.waterdata.usgs.gov/ogcapi/v0`), `continuous` collection: the last 14 days
   of instantaneous values for the basin's active gauges and groundwater sites, one JSON file per site. The API takes an
   optional key in the `USGS_API_KEY` environment variable (a key raises the rate limit); none is needed for this volume.
@@ -80,7 +86,7 @@ NAIP_BBOX = (-103.895, 31.955, -103.785, 32.045)
 # NAIP is staged at its native resolution (0.6 m where the vintage has it), not decimated: pad-level detail is the point.
 NAIP_MAX_MPP = None
 
-ALLOWED_FORMATS = {"FileGDB", "GPKG", "GeoJSON", "GeoParquet", "Shapefile", "COG", "GeoTIFF", "JSON"}
+ALLOWED_FORMATS = {"FileGDB", "GPKG", "GeoJSON", "GeoParquet", "Shapefile", "COG", "GeoTIFF", "JSON", "CSV", "Text"}
 
 _UA = {"User-Agent": "geobrix-strata/0.6 (+https://databrickslabs.github.io/geobrix/)"}
 
@@ -195,6 +201,45 @@ def geoparquet_valid(path):
         return False
 
 
+WELLBORE_FIELDS = 59  # the quoted fields of one row of the RRC wellbore dump
+
+
+def rrc_wellbore_valid(path):
+    """True when the file is the RRC wellbore dump: rows of 59 quoted fields, and the dump's own closing line (a cut file lacks it)."""
+    if not _settle(path):
+        return False
+    try:
+
+        def read():
+            with open(path, "rb") as fh:
+                head = fh.read(1 << 16).decode("latin-1").splitlines()
+                fh.seek(0, 2)
+                fh.seek(max(0, fh.tell() - 4096))
+                return head, fh.read().decode("latin-1")
+
+        head, tail = _read_retry(read)
+        rows = [ln for ln in head[:-1][:200] if ln.startswith('"')]  # the last line of the block is cut
+        return len(rows) >= 100 and all(len(ln[1:-1].split('","')) == WELLBORE_FIELDS for ln in rows) and "was successful" in tail
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def rrc_p5_valid(path):
+    """True when the gzip file reads to its end and holds the organization records of the P-5 file (`A ` + the operator number)."""
+    if not _settle(path):
+        return False
+    try:
+        import gzip
+
+        def count():
+            with gzip.open(path, "rb") as fh:
+                return sum(1 for ln in fh if ln.startswith(b"A ") and ln[2:8].strip().isdigit())
+
+        return _read_retry(count) > 10000
+    except Exception:  # noqa: BLE001 - not gzip, cut short, or a file that never shows up
+        return False
+
+
 def json_valid(path):
     def read():
         with open(path) as fh:
@@ -214,6 +259,10 @@ def validator_for(spec):
         return raster_valid
     if spec.fmt == "JSON":
         return json_valid
+    if spec.name == "rrc_wellbore":
+        return rrc_wellbore_valid
+    if spec.name == "rrc_p5":
+        return rrc_p5_valid
     if spec.fmt == "GeoParquet":
         return geoparquet_valid
     return vector_valid
@@ -266,6 +315,12 @@ def describe(path, spec):
                 or "PROJJSON"
             )
             return {"crs": name, "features": pf.metadata.num_rows}
+        if spec.kind == "table":
+            import gzip
+
+            prefix = b"A " if path.endswith(".gz") else b'"'
+            with (gzip.open if path.endswith(".gz") else open)(path, "rb") as fh:
+                return {"records": sum(1 for ln in fh if ln.startswith(prefix))}
         if spec.kind == "raster":
             import rasterio
 
@@ -322,6 +377,8 @@ def summarize(facts):
         parts.append(f"{len(full)} layers with rows, {sum(full.values())} features")
     if "features" in facts:
         parts.append(f"{facts['features']} features")
+    if "records" in facts:
+        parts.append(f"{facts['records']} records")
     if "shape" in facts:
         parts.append(f"{facts['shape']} px at {facts['res']:g}")
     if facts.get("inner"):
@@ -680,6 +737,90 @@ def active_series(bbox=BASIN_BBOX, days=3):
     return {k: sorted(v) for k, v in sites.items()}
 
 
+RRC_DOWNLOADS = "https://mft.rrc.texas.gov/link/"
+RRC_HOST = "mft.rrc.texas.gov"
+# The Wellbore Query Data and the P-5 Organization data sets, on the Commission's download page
+# (https://www.rrc.texas.gov/resource-center/research/data-sets-available-for-download/).
+RRC_WELLBORE_LINK = RRC_DOWNLOADS + "650649b7-e019-4d77-a8e0-d118d6455381"
+RRC_P5_LINK = RRC_DOWNLOADS + "04652169-eed6-4396-9019-2e270e790f6c"
+
+
+def newest_wellbore(names):
+    """The newest dated `OG_WELLBORE_EWA_Report_YYYY-MM-DD.csv` among the names a download page lists (the undated one is old)."""
+    dated = [n for n in names if re.fullmatch(r"OG_WELLBORE_EWA_Report_\d{4}-\d{2}-\d{2}\.csv", n)]
+    if not dated:
+        raise RuntimeError(f"no dated wellbore report among {sorted(names)[:5]}")
+    return max(dated)
+
+
+def p5_file(names):
+    """The gzip of the P-5 organization file."""
+    if "orf850.txt.gz" not in names:
+        raise RuntimeError(f"orf850.txt.gz is not among {sorted(names)}")
+    return "orf850.txt.gz"
+
+
+def rrc_listing(html):
+    """`({file name: form parameter}, form action, view state)` of a Railroad Commission download page (a JSF form)."""
+    files = {
+        name: param
+        for param, name in re.findall(r"addSubmitParam\('fileList',\{'([^']+)':'[^']+'\}\)\.submit\('fileList'\);return false;\">([^<]+)</a>", html)
+    }
+    action = re.search(r'id="fileList" name="fileList" method="post" action="([^"]+)"', html)
+    state = re.search(r'name="javax.faces.ViewState"[^>]*value="([^"]+)"', html)
+    if not (files and action and state):
+        raise RuntimeError("the download page has no file list: its layout changed")
+    return files, action.group(1), state.group(1)
+
+
+def _rrc_file(link, pick, label):
+    """`fetch(out_dir)` for one file of a Railroad Commission download page: the page lists the files, `pick(names)` names one,
+    and a form post streams it. The host is fixed and every redirect must stay on it."""
+
+    def fetch(out_dir):
+        import requests
+        from urllib.parse import urljoin, urlparse
+
+        def on_host(r):
+            hosts = {urlparse(h.url).hostname for h in [*r.history, r]}
+            if hosts != {RRC_HOST}:
+                raise RuntimeError(f"{label}: the download left {RRC_HOST} for {sorted(hosts - {RRC_HOST})}")
+
+        def go():
+            if urlparse(link).hostname != RRC_HOST or not link.startswith("https://"):
+                raise RuntimeError(f"{label}: {link} is not an https link on {RRC_HOST}")
+            s = requests.Session()
+            s.headers.update(_UA)
+            page = s.get(link, timeout=60)
+            page.raise_for_status()
+            on_host(page)
+            files, action, state = rrc_listing(page.text)
+            name = pick(set(files))
+            param = files[name]
+            os.makedirs(out_dir, exist_ok=True)
+            dest = os.path.join(out_dir, name)
+            with s.post(
+                urljoin(page.url, action),
+                data={"fileList_SUBMIT": "1", "javax.faces.ViewState": state, param: param},
+                stream=True,
+                timeout=(30, 300),
+            ) as r:
+                r.raise_for_status()
+                on_host(r)
+                want = int(r.headers.get("content-length") or 0)
+                with open(dest, "wb") as fh:
+                    for block in r.iter_content(1 << 20):
+                        fh.write(block)
+            if want and os.path.getsize(dest) != want:
+                raise OSError(f"{label}: {name} is {os.path.getsize(dest)} bytes, the server said {want}")
+            NOTES[label] = f"{name} from {link}; licence: public data of the Railroad Commission of Texas"
+            return [dest]
+
+        return _retry(go, what=label)
+
+    return fetch
+
+
 def fetch_usgs_water(out_dir):
     """One JSON per site: `{site, window, series}`, the last 14 days of the parameters in `WATER_PARAMS`."""
     os.makedirs(out_dir, exist_ok=True)
@@ -852,6 +993,22 @@ SOURCES = {
         fetch_overture_roads,
         "OGC:CRS84",
         "Overture transportation/segment over the basin.",
+    ),
+    "rrc_wellbore": SourceSpec(
+        "rrc_wellbore",
+        "table",
+        "CSV",
+        _rrc_file(RRC_WELLBORE_LINK, newest_wellbore, "rrc_wellbore"),
+        "none",
+        "RRC Wellbore Query Data: each well's API number and its operator number and name.",
+    ),
+    "rrc_p5": SourceSpec(
+        "rrc_p5",
+        "table",
+        "Text",
+        _rrc_file(RRC_P5_LINK, p5_file, "rrc_p5"),
+        "none",
+        "RRC P-5 Organization file, gzip of fixed-width text: each operator number and its name.",
     ),
     "usgs_water": SourceSpec(
         "usgs_water", "telemetry", "JSON", fetch_usgs_water, "EPSG:4326", "Last 14 days of instantaneous values."

@@ -35,6 +35,8 @@ A check is `ok`, `missing` or `unknown`. The task exits 0 unless you pass `--str
 | `naip` | GeoTIFF | NAIP imagery over the pad-scale area, the two latest vintages |
 | `dem` | GeoTIFF | 3DEP seamless elevation, 10 m, for the basin |
 | `nlcd` | GeoTIFF (zip) | Annual NLCD land cover for the conterminous US, staged whole |
+| `rrc_wellbore` | CSV | Texas Railroad Commission "Wellbore Query Data": the API, the operator number and the operator name of each wellbore record (about 500 MB, no header row) |
+| `rrc_p5` | Text | The Commission's P-5 organization file (`orf850.txt.gz`, fixed-width text): each operator number and its name as filed |
 | `usgs_water` | JSON | The last 14 days of USGS gauge and groundwater values, one file per site |
 
 Each source is fetched into a scratch folder under `raw/.tmp`, checked as a whole, and swapped in as one folder. The old folder is set aside first and removed only after the swap has worked. A source that fails to fetch keeps its last good copy and is marked `stale` in the inventory; one with no copy yet is `missing`. The last good copy is what the Volume holds, so a run that finds the inventory empty rebuilds it from the files. A valid copy younger than `max_age_days` is kept, not fetched again (`fresh`, with a note that says `kept`), unless `land_force` is `true`. The task exits 0 unless a source is `missing` or the inventory cannot be written. Set `land_sources` (for example `dem,naip`) to stage only some sources. The USGS Water Data API takes an optional key in the `USGS_API_KEY` environment variable.
@@ -56,6 +58,7 @@ Each table has `_file_events`, `_file_versions` and `_current` beside it (the ro
 | Table | What |
 |---|---|
 | `bronze_overture_roads` and `_bad_records` | The Overture GeoParquet read with `gbx_geoparquet_read`, with the lineage columns of the other bronze tables. Spark reads this file's geometry as BINARY, because the file is GeoParquet and not Parquet with the geometry type. |
+| `bronze_rrc_wellbore`, `bronze_rrc_operators` | The two Texas operator files read as text (`declare_ingest` has no text reader), with the lineage columns of the inventory row. The well layer has no operator; silver joins the wellbore operator to each well by API number and names it from the P-5 file (`transformations/_operators.py` says which record wins). A Texas well with no API number (a permitted location) keeps a NULL operator, and the registry row of `wells_tx` counts the NULLs. |
 | `assets` | The registry: one row for each vector source with its format, source CRS, rows, vertex p50, p95 and max, parts, invalid rows, fixes, bounding box, version and path, with table and column comments |
 | `silver_watersheds`, `silver_federal_land`, `silver_pipelines`, `silver_roads` | GEOMETRY(4326): `st_transform` from the source CRS, then `st_makevalid` |
 | `wells` | Texas and New Mexico wells in one schema (the field mapping is in `transformations/_prep.py`) |

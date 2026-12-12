@@ -50,6 +50,7 @@ def registry_rows(
     transform="st_transform",
     source_path=None,
     versions=None,
+    null_columns=(),
 ):
     """One-row DataFrame of the `assets` columns for the features in `df`.
 
@@ -57,7 +58,8 @@ def registry_rows(
     after the dot. `source_crs` overrides the label made from the SRID (`OGC:CRS84` for a file with no CRS of its own).
     `fixes` is a list of text; `st_makevalid` is added when there are invalid rows, and the transform that takes the source CRS
     to 4326 when the source is not already 4326. `source_path` defaults to the `_source_path` of the rows. `versions` is a
-    DataFrame with one row for each content version of the source file; without it the version is 1.
+    DataFrame with one row for each content version of the source file; without it the version is 1. For each name in
+    `null_columns` (a column of the prepared frame) the NULLs among the usable rows are counted, and `fixes` says so when there are any.
     """
     prepared = with_geometry(df, geo)
     g = F.col(GEOM)
@@ -77,12 +79,20 @@ def registry_rows(
         F.max(SRID).alias("source_srid"),
         geo.bbox_wkt_agg(F.when(usable, geo.to_wgs84(g, F.col(SRID)))).alias("bbox_wkt"),
         path.alias("source_path"),
+        *[F.sum(F.when(usable & F.col(c).isNull(), 1).otherwise(0)).cast("bigint").alias(f"null_{c}") for c in null_columns],
     )
     notes = [F.lit(f) for f in fixes]
     fixed = F.concat_ws(
         "; ",
         *notes,
         F.when(F.col("no_geometry") > 0, F.concat(F.col("no_geometry").cast("string"), F.lit(" rows without a geometry left out"))),
+        *[
+            F.when(
+                F.col(f"null_{c}") > 0,
+                F.concat(F.lit(f"{c} is NULL in "), F.col(f"null_{c}").cast("string"), F.lit(" of "), F.col("rows").cast("string"), F.lit(" rows")),
+            )
+            for c in null_columns
+        ],
         F.when(F.col("invalid_rows") > 0, F.concat(F.lit("st_makevalid ("), F.col("invalid_rows").cast("string"), F.lit(" rows)"))),
         F.when(F.col("source_srid") != 4326, F.concat(F.lit(transform + " "), F.col("source_srid").cast("string"), F.lit(" to 4326"))),
     )

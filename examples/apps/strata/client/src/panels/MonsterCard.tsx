@@ -11,7 +11,7 @@ export function barWidth(vertices: number, max: number): number {
   return Math.max(2, Math.round((Math.log10(vertices + 1) / Math.log10(max + 1)) * 100));
 }
 
-/** The hero polygon over the map: its registry row, its vertices per band, and the tile latency the map saw. */
+/** The largest polygon over the map: its registry row, its vertices per band, and the tile latency the map saw. */
 export function MonsterCard() {
   const { queries, guard, tileSource } = useStrata();
   const q = useQuery(queries, "monster", undefined, guard);
@@ -22,9 +22,9 @@ export function MonsterCard() {
   const first = bands.length ? Number(bands[0].vertices) : 0;
   const p50 = telemetry.p50(tileSource);
   return (
-    <aside className="card monster-card" aria-label="The hero polygon" data-state={q.status}>
+    <aside className="card monster-card" aria-label="The largest polygon" data-state={q.status}>
       <p className="kicker-sm">Registry row</p>
-      <h2 className="monster-title">{head ? String(head.layer).replace("_", " ") : "Hero polygon"}</h2>
+      <h2 className="monster-title">{head ? String(head.layer).replace("_", " ") : "Largest polygon"}</h2>
       {head && (
         <p className="monster-meta">
           <span className="chip">{String(head.format)}</span> <span className="chip">{String(head.source_crs)}</span>

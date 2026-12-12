@@ -20,7 +20,7 @@ import { makeEngines, registerEngineRoutes } from "../routes/engines.js";
 import { makeLakebase, registerLakebaseRoutes } from "../routes/lakebase.js";
 import { makeLive, registerLiveRoutes } from "../routes/live.js";
 import { makeReplay, registerReplayRoutes } from "../routes/replay.js";
-import { aoiWellsGuard } from "../routes/aoiWells.js";
+import { aoiQueryGuard } from "../routes/aoiQueryGuard.js";
 import { installRehearsal, makeRehearsal, mountFirst } from "../routes/rehearse.js";
 import { registerStrataRoutes } from "../routes/strata.js";
 import { localRoot } from "../recordingFs.js";
@@ -59,7 +59,7 @@ app.use(express.json());
 // Rehearsal capture and recorded playback, in front of every /api route (the same middleware the app server mounts).
 const rehearsal = makeRehearsal({ rehearsal: process.env.STRATA_REHEARSAL === "1", root: process.env.STRATA_RECORDINGS_DIR ? localRoot(process.env.STRATA_RECORDINGS_DIR) : undefined });
 installRehearsal(app, rehearsal);
-mountFirst(app, aoiWellsGuard());
+mountFirst(app, aoiQueryGuard(path.resolve(here, "../../config/queries")));
 if (process.env.STRATA_RECORD === "1" && process.env.STRATA_REHEARSAL === "1") {
   rehearsal.start(bootRecordingName({ recordName: process.env.STRATA_RECORD_NAME || "rehearsal-dev", recordOverwrite: process.env.STRATA_RECORD_OVERWRITE === "1" }), { replace: process.env.STRATA_RECORD_OVERWRITE === "1" }).catch((e: unknown) => console.error("[rehearse]", e instanceof Error ? e.message : e));
 }

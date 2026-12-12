@@ -94,6 +94,8 @@ export interface EnginesDeps {
   aoi?: string;
   /** How many drawn areas may be read live at once; one more is a 429. Default 4. */
   maxLiveScreens?: number;
+  /** A report that has not finished by then is cancelled and its place freed (a 504). Default 120 s. */
+  screenTimeoutMs?: number;
   /** So that a misclick cannot hammer a warehouse. */
   caps?: { users: number; seconds: number };
   /** How often a simulated user clicks. Default: once a second. */
@@ -118,7 +120,7 @@ function wholeNumber(v: unknown, name: string, fallback: number, cap: number): n
 
 export interface Engines {
   /** `aoiName` is a preset (`hero`, `escarpment`) and must go with that preset's own polygon; a drawn AOI has no name. */
-  screen(aoiWkt: string, aoiName?: string): Promise<{ rows: Row[]; ms: number }>;
+  screen(aoiWkt: string, aoiName?: string, signal?: AbortSignal): Promise<{ rows: Row[]; ms: number }>;
   /** Runs the burst; it stops issuing lookups when `signal` fires (the client went away). */
   burst(req: BurstRequest, signal?: AbortSignal): Promise<BurstResult>;
 }
@@ -144,11 +146,18 @@ export function makeEngines(deps: EnginesDeps): Engines {
   let bursting = false;
   // A drawn area is a raster read of about 15 s. The same area asked again while it runs (a double click, a second tab)
   // joins the read in flight instead of starting another, and only a few different areas read at once.
-  const inflight = new Map<string, Promise<{ rows: Row[]; ms: number }>>();
+  // The read is cancelled (the statement too) when it has run too long, or when every caller waiting for it has gone away.
+  interface Read {
+    promise: Promise<{ rows: Row[]; ms: number }>;
+    ac: AbortController;
+    waiting: number;
+  }
+  const inflight = new Map<string, Read>();
   const maxLive = deps.maxLiveScreens ?? 4;
+  const screenTimeoutMs = deps.screenTimeoutMs ?? 120_000;
 
   return {
-    async screen(aoiWkt, aoiName) {
+    async screen(aoiWkt, aoiName, signal) {
       // With no name the area is one the presenter drew, and the report reads its rasters live: it must be lease-sized.
       const check = aoiName === undefined || aoiName === null ? validateDrawnAoi(aoiWkt) : validateAoiWkt(aoiWkt);
       if (!check.ok) throw new EngineError(check.error, 400);
@@ -163,20 +172,56 @@ export function makeEngines(deps: EnginesDeps): Engines {
       }
       if (!deps.dbsql) throw new EngineError("no SQL warehouse is configured: set STRATA_WAREHOUSE_ID", 503);
       const dbsql = deps.dbsql;
-      const run = async () => {
+      const start = (ac: AbortController) => async () => {
         const t0 = now();
-        const rows = await dbsql.screen(check.wkt, undefined, preset);
-        return { rows, ms: Math.round(now() - t0) };
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          ac.abort();
+        }, screenTimeoutMs);
+        try {
+          const rows = await dbsql.screen(check.wkt, ac.signal, preset);
+          return { rows, ms: Math.round(now() - t0) };
+        } catch (e) {
+          if (timedOut) throw new EngineError(`the report did not finish in ${Math.round(screenTimeoutMs / 1000)} s and was cancelled`, 504);
+          throw e;
+        } finally {
+          clearTimeout(timer);
+        }
       };
       // A preset reads a table and answers at once: only a drawn area (no name) is held to one read at a time.
-      if (preset) return run();
+      if (preset) {
+        const ac = new AbortController();
+        signal?.addEventListener("abort", () => ac.abort(), { once: true });
+        return start(ac)();
+      }
       const key = check.wkt.replace(/\s*,\s*/g, ",").replace(/\s+/g, " ");
-      const running = inflight.get(key);
-      if (running) return running;
-      if (inflight.size >= maxLive) throw new EngineError(`${maxLive} drawn areas are being read already: wait for one to finish`, 429);
-      const started = run().finally(() => void inflight.delete(key));
-      inflight.set(key, started);
-      return started;
+      let read = inflight.get(key);
+      if (!read) {
+        if (inflight.size >= maxLive) throw new EngineError(`${maxLive} drawn areas are being read already: wait for one to finish`, 429);
+        const ac = new AbortController();
+        const created: Read = { ac, waiting: 0, promise: undefined as never };
+        created.promise = start(ac)().finally(() => {
+          if (inflight.get(key) === created) inflight.delete(key);
+        });
+        // Nobody may be left to hear a read that was cancelled for having no one waiting.
+        created.promise.catch(() => undefined);
+        inflight.set(key, created);
+        read = created;
+      }
+      // The read is cancelled, and its place freed at once, when the last caller waiting for it goes away.
+      const mine = read;
+      mine.waiting++;
+      signal?.addEventListener(
+        "abort",
+        () => {
+          if (--mine.waiting > 0) return;
+          if (inflight.get(key) === mine) inflight.delete(key);
+          mine.ac.abort();
+        },
+        { once: true },
+      );
+      return mine.promise;
     },
 
     async burst(req, signal) {
@@ -246,9 +291,14 @@ export function makeEngines(deps: EnginesDeps): Engines {
 
 export function registerEngineRoutes(app: express.Application, engines: Engines): void {
   app.post("/api/engines/screen", async (req, res) => {
+    // A browser that goes away stops waiting for the report: the last one to go cancels the read and frees its place.
+    const ac = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) ac.abort();
+    });
     try {
       const body = req.body as { aoi_wkt?: string; aoi_name?: string } | undefined;
-      res.json(await engines.screen(body?.aoi_wkt as string, body?.aoi_name));
+      res.json(await engines.screen(body?.aoi_wkt as string, body?.aoi_name, ac.signal));
     } catch (e) {
       sendError(res, e);
     }

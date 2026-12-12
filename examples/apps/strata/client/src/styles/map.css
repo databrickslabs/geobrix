@@ -21,7 +21,7 @@
 .panel-note { margin: var(--space-3) 0 0; color: var(--text-faint); font-size: var(--fs-1); display: flex; gap: var(--space-2); align-items: center; }
 .chip-recorded { border-style: dashed; }
 
-/* The hero polygon over the map */
+/* The largest polygon over the map */
 .monster-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(380px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
 .monster-title { margin: 0; font-size: var(--fs-4); text-transform: capitalize; }
 .monster-meta { margin: 0; display: flex; gap: var(--space-2); flex-wrap: wrap; }
@@ -57,9 +57,9 @@
 .aoi-tool[aria-pressed="true"] { border-color: var(--accent-text); }
 .aoi-note { margin: 0; font-size: var(--fs-1); color: var(--text-muted); max-width: 46ch; }
 .aoi-note.is-error { color: var(--accent-text); }
-.aoi-overlay * { pointer-events: none; }
-.aoi-overlay :is(button, input, select, a, label), .aoi-overlay :is(button, input, select, a, label) * { pointer-events: auto; }
-.aoi-overlay { position: absolute; top: var(--space-5); right: var(--space-5); pointer-events: none; background: color-mix(in srgb, var(--panel) 94%, transparent); max-width: min(420px, calc(100% - 48px)); }
+.app[data-drawing] .aoi-overlay, .app[data-drawing] .aoi-overlay * { pointer-events: none; }
+.app[data-drawing] .aoi-overlay :is(button, input, select, a, label), .app[data-drawing] .aoi-overlay :is(button, input, select, a, label) * { pointer-events: auto; }
+.aoi-overlay { position: absolute; top: var(--space-5); right: var(--space-5); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); max-width: min(420px, calc(100% - 48px)); }
 
 /* Raster statistics over the map */
 .aoi-stats { display: flex; flex-direction: column; gap: var(--space-3); }

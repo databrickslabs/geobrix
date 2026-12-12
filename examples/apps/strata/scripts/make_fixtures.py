@@ -383,11 +383,6 @@ def aoi_stats_preset():
     return [row for name, vals in PRESET_STATS.items() for row in aoi_stats_rows(name, *vals)]
 
 
-def aoi_stats():
-    """What aoi_raster_stats returns for the hero AOI: the hero rows of the preset table."""
-    return [{k: v for k, v in r.items() if k != "aoi_name"} for r in aoi_stats_preset() if r["aoi_name"] == "hero"]
-
-
 def write_queries(per_zoom):
     q = OUT / "queries"
     q.mkdir(exist_ok=True)
@@ -427,7 +422,6 @@ def write_queries(per_zoom):
         })
     dump("monster", monster)
 
-    dump("aoi_stats", aoi_stats())
     dump("aoi_stats_preset", aoi_stats_preset())
 
     # The wells of both leases, one file: aoi_wells.sql returns the ones inside the AOI asked for, and the fake Lakebase counts

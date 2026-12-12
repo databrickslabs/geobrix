@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { presetAoiWkt } from "../aoi";
 import { dbsqlScreen, makeEngines, percentile, type ScreenEngine } from "../routes/engines";
 import type { SqlParam, SqlRunner } from "../sql/runner";
@@ -285,6 +285,79 @@ describe("one live read per drawn area", () => {
     expect(reads).toHaveLength(2);
     reads[1].finish();
     await expect(retry).resolves.toMatchObject({ rows: expect.any(Array) });
+  });
+
+  /** An engine that waits until its signal fires, and says it was cancelled. */
+  function cancellable() {
+    const reads: { wkt: string; cancelled: boolean }[] = [];
+    const dbsql: ScreenEngine = {
+      screen: (wkt, signal) =>
+        new Promise((_resolve, reject) => {
+          const read = { wkt, cancelled: false };
+          reads.push(read);
+          signal?.addEventListener("abort", () => {
+            read.cancelled = true;
+            reject(new Error("aborted"));
+          });
+        }),
+    };
+    return { reads, dbsql };
+  }
+
+  test("a read that runs past the timeout is cancelled, says so in a 504, and frees its place", async () => {
+    const { reads, dbsql } = cancellable();
+    const e = makeEngines({ dbsql, maxLiveScreens: 1, screenTimeoutMs: 30 });
+    await expect(e.screen(A)).rejects.toMatchObject({ status: 504, message: expect.stringMatching(/was cancelled/) });
+    expect(reads[0].cancelled).toBe(true);
+    // The place is free: another area can be read, and so can the same one.
+    const next = e.screen(B);
+    expect(reads).toHaveLength(2);
+    await expect(next).rejects.toMatchObject({ status: 504 });
+    await expect(e.screen(A)).rejects.toMatchObject({ status: 504 });
+    expect(reads).toHaveLength(3);
+  });
+
+  test("the timeout is 120 s by default, and the message names the seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      const { reads, dbsql } = cancellable();
+      const e = makeEngines({ dbsql });
+      const out = e.screen(A);
+      const seen = out.catch((err) => err);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(reads[0].cancelled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads[0].cancelled).toBe(true);
+      expect(await seen).toMatchObject({ status: 504, message: "the report did not finish in 120 s and was cancelled" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the last caller to go away cancels the read at once and frees its place; one caller of two does not", async () => {
+    const { reads, dbsql } = cancellable();
+    const e = makeEngines({ dbsql, maxLiveScreens: 1 });
+    const one = new AbortController();
+    const two = new AbortController();
+    const first = e.screen(A, undefined, one.signal);
+    const second = e.screen(A, undefined, two.signal);
+    first.catch(() => undefined);
+    second.catch(() => undefined);
+    expect(reads).toHaveLength(1);
+    one.abort();
+    expect(reads[0].cancelled).toBe(false);
+    two.abort();
+    expect(reads[0].cancelled).toBe(true);
+    await expect(second).rejects.toThrow(/aborted/);
+    // Freed at once: another area starts without a 429, though the limit is 1.
+    const other = e.screen(B);
+    other.catch(() => undefined);
+    expect(reads).toHaveLength(2);
+    // A request for the area that was cancelled starts a new read, not a join of the dead one.
+    const ac = new AbortController();
+    const fresh = e.screen(A, undefined, ac.signal).catch((err) => err);
+    expect((await fresh).status).toBe(429);
+    ac.abort();
   });
 
   test("a preset answers at once, without the limit, and a bad area never takes a place", async () => {

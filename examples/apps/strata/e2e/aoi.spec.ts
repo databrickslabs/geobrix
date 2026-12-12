@@ -169,6 +169,9 @@ test.describe("drawing an area", () => {
     await page.locator("[data-draw]").focus();
     await page.keyboard.press("Enter");
     await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "true");
+    // The cards let the mouse through to the map only while drawing.
+    await expect(page.locator(".app")).toHaveAttribute("data-drawing", "1");
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector(".stage-panel.over-map .panel-head")!).pointerEvents)).toBe("none");
     // The drawing-in-progress state, with its hint, fits the stage.
     await page.mouse.click(700, 250);
     await expect(page.locator(".aoi-note")).toContainText("Click corners");
@@ -182,6 +185,8 @@ test.describe("drawing an area", () => {
     await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Escape");
     await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".app")).not.toHaveAttribute("data-drawing", "1");
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector(".stage-panel.over-map .panel-head")!).pointerEvents)).toBe("auto");
     // A refused outline (a bow tie) says why, and still fits.
     await page.locator("[data-draw]").click();
     await page.mouse.click(520, 200);

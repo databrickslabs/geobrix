@@ -56,6 +56,8 @@ export function App() {
   // The camera and the layers keep their last value across steps that have none. Derived while rendering, so a
   // map step never draws one render behind with the previous step's layers.
   const aoi = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
+  // While an outline is being drawn, the map takes the mouse through the cards over it (see shell.css).
+  const drawing = useSyncExternalStore(drawSession.subscribe, drawSession.get).status === "drawing";
   const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
   const held = useRef<{ view: View; layers: string[] }>({ view: DEFAULT_VIEW, layers: [] });
   // A step with the two-lease switch frames the lease chosen (or the drawn area; the wells layer asks for it); the view object is the same each render, so the camera does not restart.
@@ -131,7 +133,7 @@ export function App() {
   const mapVisible = step.kind === "map" || (step.kind === "panel" && !!step.over_map);
 
   return (
-    <div className="app" data-kind={step.kind} data-act={act.id} data-step={step.id} data-request={state.requestId}>
+    <div className="app" data-drawing={drawing ? "1" : undefined} data-kind={step.kind} data-act={act.id} data-step={step.id} data-request={state.requestId}>
       <ActTabs acts={acts} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} />
       <main className="stage-host">
         <MapStage

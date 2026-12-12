@@ -8,7 +8,7 @@ CREATE OR REPLACE FUNCTION {{function}}(
   aoi_wkt STRING COMMENT 'The area of interest as WKT in EPSG:4326, longitude first'
 )
 RETURNS TABLE (metric STRING, value DOUBLE, unit STRING)
-COMMENT 'Slope, ground disturbance and elevation over an area of interest. slope_gt_10pct_acres is the area whose slope is a 10 percent grade or more (grid area in the UTM zone of the slope raster), disturbed_acres the area of NLCD developed classes 21 to 24 plus barren class 31 (a proxy for a cleared pad), mean_slope_pct the mean grade, and min, max and mean elevation in metres. Every metric is 0 for an area the rasters do not cover. aoi_wkt is a WKT polygon in EPSG:4326. Example: SELECT * FROM aoi_raster_stats(''POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))'')'
+COMMENT 'Slope, ground disturbance and elevation over an area of interest. slope_gt_10pct_acres is the area whose slope is a 10 percent grade or more (grid area in the UTM zone of the slope raster), disturbed_acres the area of NLCD developed classes 21 to 24 plus barren class 31 (a proxy for a cleared pad), mean_slope_pct the mean grade, and min, max and mean elevation in metres. Every metric is 0 for an area the rasters do not cover. aoi_wkt is a WKT polygon in EPSG:4326. Example: SELECT * FROM aoi_raster_stats(''POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))'')'
 RETURN
 WITH aoi AS (
   SELECT {{aoi_geom}} AS g, {{aoi_area_m2}} AS area_m2

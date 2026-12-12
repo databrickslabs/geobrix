@@ -51,17 +51,22 @@ def _loving_county():
     return shape(json.load(open(path))["features"][0]["geometry"])
 
 
-def test_hero_aoi_is_in_loving_county_on_the_state_line():
+def test_hero_aoi_straddles_the_state_line_at_the_north_of_loving_county():
+    from shapely.geometry import box as _box
+
     aoi = wkt.loads(sources.HERO_AOI_WKT)
     county = _loving_county()
-    assert county.is_valid and county.contains(aoi)  # inside the county itself, not only its bounding box
-    # the Texas-New Mexico line along Loving County's north edge is the 32nd parallel: the AOI's north edge lies on it,
-    # and the county's own north edge is the same line
-    assert aoi.bounds[3] == pytest.approx(sources.TX_NM_LAT)
+    # the Texas-New Mexico line along Loving County's north edge is the 32nd parallel
+    assert county.is_valid
     assert county.bounds[3] == pytest.approx(sources.TX_NM_LAT, abs=0.001)
     assert tuple(round(v, 3) for v in county.bounds) == pytest.approx(sources.LOVING_COUNTY_BBOX, abs=0.002)
-    # lease-sized: a few km on a side
+    # the AOI crosses it: the Texas half is inside the county itself (not only its bounding box), the other half is in New Mexico
     w, s, e, n = aoi.bounds
+    assert s < sources.TX_NM_LAT < n
+    texas, new_mexico = aoi.intersection(_box(w, s, e, sources.TX_NM_LAT)), aoi.intersection(_box(w, sources.TX_NM_LAT, e, n))
+    assert county.buffer(1e-9).contains(texas) and texas.area == pytest.approx(new_mexico.area, rel=0.5)
+    assert county.intersection(new_mexico).area < 0.02 * new_mexico.area  # the county's own edge wanders a few hundred metres
+    # lease-sized: a few km on a side
     assert 2 < (e - w) * 94.0 < 6 and 2 < (n - s) * 111.0 < 6
 
 

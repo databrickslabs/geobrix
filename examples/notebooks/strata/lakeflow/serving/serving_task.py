@@ -504,7 +504,7 @@ def lakebase(w, ns, S, c, log=say):
 
 # --- 6. check ------------------------------------------------------------------------------------------------------------
 
-HERO = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))"
+HERO = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))"
 CROSS_LINE = "POLYGON((-103.15 32.1, -102.95 32.1, -102.95 32.25, -103.15 32.25, -103.15 32.1))"
 # a box over steep ground in the Chalk Bluff Draw-Pecos River watershed (NM): the checks of wells_on_slope read this window
 STEEP_BOX = "POLYGON((-104.30 32.66, -104.20 32.66, -104.20 32.78, -104.30 32.78, -104.30 32.66))"
@@ -571,7 +571,7 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
             aid = cur.fetchone()[0]
             cur.execute(
                 "INSERT INTO saved_aoi (name, note, geom) VALUES ('check multi', '', ST_GeomFromText(%s, 4326)) RETURNING id",
-                ("MULTIPOLYGON(((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 31.965)),((-103.5 31.9, -103.4 31.9, -103.4 32.0, -103.5 31.9)))",),
+                ("MULTIPOLYGON(((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 31.98)),((-103.5 31.9, -103.4 31.9, -103.4 32.0, -103.5 31.9)))",),
             )
             mid = cur.fetchone()[0]
             cur.execute(

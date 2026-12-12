@@ -252,13 +252,13 @@ def test_the_exact_polygon_of_a_preset_is_read_as_that_preset_when_there_is_no_n
     assert all(m[k] == G.PRESET_VALUE for k, _ in G.METRICS)
     assert details(spark, G.PRESETS["hero"])["mean_slope_pct"] == "precomputed for hero"
     # the same ring written from another corner is the same polygon
-    turned = "POLYGON((-103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965, -103.625 31.965))"
+    turned = "POLYGON((-103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98, -103.82 31.98))"
     assert metrics(spark, turned)["mean_slope_pct"] == G.PRESET_VALUE
     assert metrics(spark, G.PRESETS["escarpment"])["mean_slope_pct"] == G.PRESET_VALUE
 
 
 def test_a_polygon_that_is_nearly_a_preset_is_read_live(spark, world):
-    moved = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.001, -103.665 32.001, -103.665 31.965))"
+    moved = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.021, -103.86 32.021, -103.86 31.98))"
     assert metrics(spark, moved)["mean_slope_pct"] == G.RASTER_VALUE
 
 

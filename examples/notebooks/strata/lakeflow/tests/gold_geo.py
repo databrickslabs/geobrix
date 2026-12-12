@@ -55,11 +55,11 @@ READ_CAP_BYTES = 64 * 1024 * 1024
 LINE_LON = -103.064  # the Texas-New Mexico line north of 32 degrees (west of it is New Mexico)
 # the preset areas of the gold functions
 PRESETS = {
-    "hero": "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))",
+    "hero": "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))",
     "escarpment": "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))",
 }
 # the footprint of the stand-in raster: an area outside it gets zeros from the stand-in raster function, as the real one does
-RASTER_BOX = (-103.75, 31.8, -103.45, 32.2)
+RASTER_BOX = (-103.90, 31.8, -103.45, 32.2)
 RASTER_VALUE = 42.0  # what the stand-in function gives every metric for an area it covers
 PRESET_VALUE = 7.0  # what the preset table holds for every metric
 METRICS = [

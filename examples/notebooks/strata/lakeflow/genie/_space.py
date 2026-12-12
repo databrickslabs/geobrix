@@ -7,7 +7,7 @@ Everything here is text and lists (no workspace call), so a test can read it. `g
 import re
 
 # the preset areas, as the app and the screening functions know them (land/sources.py holds the same two polygons)
-HERO_AOI_WKT = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))"
+HERO_AOI_WKT = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))"
 ESCARPMENT_AOI_WKT = "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))"
 
 # the question of the agent act, as the app asks it: for each of the two leases, and for the whole basin

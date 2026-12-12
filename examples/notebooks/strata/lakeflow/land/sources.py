@@ -15,7 +15,7 @@ What each endpoint is, as checked on 2026-12-11:
 - `wells_tx`: Texas Railroad Commission public viewer, `RRC_Public_Viewer_Srvs/MapServer/1` ("Well Locations"),
   `ArcGisFeatureDownloader(out_sr=None, strict_count=False)`: GeoJSON in the layer's own CRS, EPSG:4326, with the NAD27
   and NAD83 coordinates as attributes (`GIS_LAT27`, `GIS_LONG27`, `GIS_LAT83`, `GIS_LONG83`). About 70k wells in the
-  basin (70,336 on 2026-12-11, 318 of them in the hero AOI), with full coverage there. The server's own count is low:
+  basin (70,336 on 2026-12-11, 71 of them in the hero AOI), with full coverage there. The server's own count is low:
   `returnCountOnly` said 70,286, while its pages and `returnIdsOnly` give 70,336 distinct ids. The count check only
   warns, and both numbers go into the inventory note. The
   `WellSHL` FeatureServer was dropped: it holds 28,835 wells in 22 counties, none in Reeves and none at the AOI.
@@ -27,7 +27,7 @@ What each endpoint is, as checked on 2026-12-11:
   native resolution (0.6 m and 0.3 m), cut to the AOI window, in UTM zone 13N (EPSG:26913). 3.8 GB for the two vintages.
 - `naip_change`: the NAIP the before/after change act needs beyond `naip`, one folder per window and year
   (`<window>/<year>/`): the oldest vintage with four bands whose items cover the lease (2012 at 1 m over the pad window: the
-  2011 flight has only the New Mexico quads, north of the hero lease), and over the escarpment lease, which the pad window
+  2011 flight has only the New Mexico quads, which cover the north half of the hero lease), and over the escarpment lease, which the pad window
   does not reach, the oldest and the newest such vintage. Native resolution, cut to the window, EPSG:26913; at most 4 GB
   (a vintage that would pass it is skipped and named). NAIP is public domain (USDA FSA).
 - `dem`: USGS 3DEP seamless DEM, finest resolution (10 m), from Planetary Computer, for the basin: nine 1-degree tiles, 953 MB, EPSG:4269.
@@ -63,8 +63,10 @@ TX_NM_LAT = 32.0
 # The bounding box of the Census (TIGERweb) Loving County polygon. The test suite checks the AOI against that polygon.
 LOVING_COUNTY_BBOX = (-103.984, 31.650, -103.327, 32.001)
 
-# A lease-sized polygon (about 3.7 km by 3.9 km) in the north of Loving County whose north edge is the state line.
-HERO_AOI_WKT = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))"
+# A lease-sized polygon (about 3.8 km by 4.4 km) across the state line: the south half is in Loving County, TX, the north half in
+# New Mexico. It is where the asset classes meet: wells of both states, an interstate gas pipeline, BLM surface, two HUC-12
+# watersheds and a gauge in them. `tools/lease_candidates.py` ranks the boxes of a window by those classes.
+HERO_AOI_WKT = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))"
 
 # A second lease-sized polygon (about 3.8 km by 3.9 km) at the foot of the Delaware Mountains escarpment in Culberson County, TX:
 # steep ground beside flat ground, with some well pads on the flat part. The hero is flat (a 1% mean grade); this one has relief
@@ -73,7 +75,7 @@ HERO_AOI_WKT = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.6
 ESCARPMENT_AOI_WKT = "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))"
 
 # The pad-scale imagery window: about 10 km by 10 km around the AOI, across the line.
-NAIP_BBOX = (-103.70, 31.935, -103.59, 32.025)
+NAIP_BBOX = (-103.895, 31.955, -103.785, 32.045)
 
 # NAIP is staged at its native resolution (0.6 m where the vintage has it), not decimated: pad-level detail is the point.
 NAIP_MAX_MPP = None

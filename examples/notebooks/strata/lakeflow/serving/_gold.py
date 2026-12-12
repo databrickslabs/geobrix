@@ -72,7 +72,7 @@ TABLES = {
 
 # the preset areas of `aoi_raster_stats_preset`, with their polygons (the same two as `land/sources.py`; a test pins that)
 PRESETS = {
-    "hero": "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))",
+    "hero": "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))",
     "escarpment": "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))",
 }
 PRESET_NAMES = tuple(PRESETS)

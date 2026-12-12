@@ -1,6 +1,9 @@
 import { type DiagramProps, at, Legend } from "./util";
 import { logos } from "./logos";
 
+/** The rail grows with the stages: it starts at the first layer and climbs one layer per reveal. */
+const RAIL_TOP = [430, 318, 206, 80];
+
 const TITLE = "GEOMETRY and GEOGRAPHY, native from file to function";
 const DESC = "The spatial types play a role at every layer. SQL: built-in functions. Data type: Databricks Runtime and DBSQL, with native GEOMETRY and GEOGRAPHY. Column: Delta Lake tables. Logical type: Apache Parquet. Data written once is read anywhere, with no WKB or WKT round-trips.";
 
@@ -18,6 +21,9 @@ export function OpenTypes({ reveal }: DiagramProps) {
         <desc id="dg-types-d">{DESC}</desc>
 
     <defs>
+      <clipPath id="railClip">
+        <rect x="20" y={RAIL_TOP[Math.min(reveal, 3)]} width="64" height="500" />
+      </clipPath>
       <linearGradient id="railG" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stopColor="#9fc3d6"/><stop offset=".55" stopColor="#ff8a73"/><stop offset="1" stopColor="#ff3621"/></linearGradient>
       <linearGradient id="layerG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1f3841"/><stop offset="1" stopColor="#16282f"/></linearGradient>
       <linearGradient id="dbrG" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#2c2a2a"/><stop offset=".5" stopColor="#33241f"/><stop offset="1" stopColor="#2c2a2a"/></linearGradient>
@@ -33,12 +39,12 @@ export function OpenTypes({ reveal }: DiagramProps) {
 
     
     <g>
-      <path id="railPath" d="M52,452 C 53,340 51,230 52,102" fill="none" stroke="url(#railG)" strokeWidth="2.5" strokeLinecap="round"/>
+      <path id="railPath" d="M52,452 C 53,340 51,230 52,102" fill="none" stroke="url(#railG)" strokeWidth="2.5" strokeLinecap="round" clipPath="url(#railClip)"/>
       
       <g strokeDasharray="2 5" strokeWidth="1.4" fill="none">
-        <path d="M206,102 L246,102" stroke="#ff3621" strokeOpacity=".6"/>
-        <path d="M206,230 L246,230" stroke="#ff8a73" strokeOpacity=".6"/>
-        <path d="M206,342 L246,342" stroke="#9fc3d6" strokeOpacity=".6"/>
+        <path className={at(reveal, 3)} d="M206,102 L246,102" stroke="#ff3621" strokeOpacity=".6"/>
+        <path className={at(reveal, 2)} d="M206,230 L246,230" stroke="#ff8a73" strokeOpacity=".6"/>
+        <path className={at(reveal, 1)} d="M206,342 L246,342" stroke="#9fc3d6" strokeOpacity=".6"/>
         <path d="M206,452 L246,452" stroke="#9fc3d6" strokeOpacity=".6"/>
       </g>
       
@@ -58,7 +64,7 @@ export function OpenTypes({ reveal }: DiagramProps) {
       <text x="274" y="80" fontSize="15" fontWeight="700" fill="#f9f7f4">Databricks</text>
       <text x="274" y="98" fontSize="10.5" fill="#ff8a73">Unity Catalog governed</text>
       <text x="1026" y="80" fontSize="10.5" fill="#a7b6ba" textAnchor="end">GEOMETRY <tspan fill="#98c9b8">GA</tspan> · GEOGRAPHY <tspan fill="#e8c46a">Public Preview</tspan></text>
-      <text x="1026" y="98" fontSize="10.5" fill="#a7b6ba" textAnchor="end">Lakehouse · Lakehouse//RT (Beta) · Lakebase</text>
+      <text x="1026" y="98" fontSize="10.5" fill="#a7b6ba" textAnchor="end">Lakehouse · Lakehouse//RT (Beta)</text>
       <g fontSize="11.5" fill="#f9f7f4">
         <g transform="translate(274,112)"><rect width="134" height="28" rx="14" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="67" y="18" textAnchor="middle">ST_ functions</text></g>
         <g transform="translate(416,112)"><rect width="114" height="28" rx="14" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="57" y="18" textAnchor="middle">H3 functions</text></g>
@@ -77,33 +83,33 @@ export function OpenTypes({ reveal }: DiagramProps) {
       <text x="1026" y="232" fontSize="11.5" fill="#ff8a73" textAnchor="end" fontWeight="600">Databricks Runtime 17.1 and above · DBSQL</text>
       <text x="1026" y="250" fontSize="10.5" fill="#a7b6ba" textAnchor="end">GEOMETRY also runs on Lakehouse//RT (Beta)</text>
     </g>
-    <g fill="none" stroke="#ff8a73" strokeOpacity=".55" strokeWidth="1.6" strokeDasharray="4 5"><path d="M445,274 L445,300"/><path d="M855,274 L855,300"/></g>
-    <path d="M445,296 l-4,-6 h8 z M855,296 l-4,-6 h8 z" fill="#ff8a73" opacity=".7"/>
+    <g className={at(reveal, 2)} fill="none" stroke="#ff8a73" strokeOpacity=".55" strokeWidth="1.6" strokeDasharray="4 5"><path d="M445,274 L445,300"/><path d="M855,274 L855,300"/></g>
+    <path className={at(reveal, 2)} d="M445,296 l-4,-6 h8 z M855,296 l-4,-6 h8 z" fill="#ff8a73" opacity=".7"/>
 
     
     <g className={at(reveal, 1, "reveal r2")}>
       <g className="node"><rect className="box" x="250" y="302" width="800" height="80" rx="16" fill="url(#layerG)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd3)"/>
         <a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="dark-only" href={logos.deltaDark} x="272" y="314" width="128" height="27" aria-label="Delta Lake logo"/></a><a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="light-only" href={logos.deltaLight} x="272" y="314" width="128" height="27" aria-label="Delta Lake logo"/></a>
-        <text x="272" y="357" fontSize="11" fill="#a7b6ba">GEOMETRY and GEOGRAPHY columns in the open table format</text>
+        <text x="272" y="357" fontSize="11" fill="#a7b6ba">GEOMETRY and GEOGRAPHY columns in Delta Lake tables and managed Iceberg v3 tables</text>
         <text x="272" y="373" fontSize="10" fill="#86999f">Governed by Unity Catalog</text></g>
     </g>
 
     
     <g className="reveal r1 node">
       <rect className="box" x="250" y="412" width="800" height="80" rx="16" fill="url(#layerG)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd3)"/>
-      <a href="https://parquet.apache.org/" target="_blank" rel="noopener noreferrer"><image className="dark-only" href={logos.parquetDark} x="272" y="428" width="42" height="42" aria-label="Apache Parquet logo"/></a><a href="https://parquet.apache.org/" target="_blank" rel="noopener noreferrer"><image className="light-only" href={logos.parquetLight} x="272" y="428" width="42" height="42" aria-label="Apache Parquet logo"/></a>
-      <text x="328" y="448" fontSize="15" fontWeight="700" fill="#f9f7f4">Apache Parquet</text>
-      <text x="328" y="467" fontSize="11" fill="#a7b6ba">Geospatial logical types in the file</text>
-      <text x="328" y="483" fontSize="10" fill="#86999f">the columnar foundation under Delta Lake</text>
+      
+      <text x="272" y="448" fontSize="15" fontWeight="700" fill="#f9f7f4">Apache Parquet</text>
+      <text x="272" y="467" fontSize="11" fill="#a7b6ba">GEOMETRY and GEOGRAPHY read and written in the file</text>
+      <text x="272" y="483" fontSize="10" fill="#86999f">the columnar foundation under Delta Lake</text>
       
     </g>
 
-    <g className="particles">
+    <g className="particles" clipPath="url(#railClip)">
       <circle r="4" fill="#fff" filter="url(#glow3)"><animateMotion dur="3s" repeatCount="indefinite"><mpath href="#railPath"/></animateMotion></circle>
       <circle r="3.2" fill="#ffd2c9"><animateMotion dur="3s" begin="1.5s" repeatCount="indefinite"><mpath href="#railPath"/></animateMotion></circle>
     </g>
 
-    <text x="650" y="536" fontSize="13" fill="#a7b6ba" textAnchor="middle">Logical type  →  column  →  data type  →  SQL  ·  <tspan fill="#ff8a73" fontWeight="600">standards over silos</tspan></text>
+    <text className={at(reveal, 3)} x="650" y="536" fontSize="13" fill="#a7b6ba" textAnchor="middle">Logical type  →  column  →  data type  →  SQL  ·  <tspan fill="#ff8a73" fontWeight="600">standards over silos</tspan></text>
   
       </svg>
       <Legend items={LEGEND} end="Apache Parquet is a trademark of the Apache Software Foundation. Delta Lake is a Linux Foundation project." />

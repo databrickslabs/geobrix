@@ -3,26 +3,30 @@ import { logos } from "./logos";
 
 const TITLE = "Every format into one registry";
 const DESC =
-  "Shapefile, GeoJSON, GeoPackage and FileGDB files sit in a volume as published. A declarative pipeline picks them up with Auto Loader, reads them with GeoBrix readers and cleans them with native SQL. It records one row per asset in the registry table: layer, format, source CRS, row and vertex counts and what was fixed.";
+  "FileGDB, Shapefile and GeoJSON files sit in a volume as published, each in its own CRS, next to a GeoParquet file that Databricks reads natively. A declarative pipeline picks them up with Auto Loader, reads them with GeoBrix readers and cleans them with native SQL. It records one row per asset in the registry table: layer, format, source CRS, row and vertex counts and what was fixed.";
 
-const FILES: [string, string][] = [
-  ["Shapefile", ".shp"],
-  ["GeoJSON", ".geojson"],
-  ["GeoPackage", ".gpkg"],
-  ["FileGDB", ".gdb"],
+/** Strata's own sources: layer, format, source CRS, and whether Databricks reads the format natively. */
+const FILES: { layer: string; format: string; crs: string; native?: boolean }[] = [
+  { layer: "Watersheds", format: "FileGDB", crs: "EPSG:4269" },
+  { layer: "Federal land", format: "FileGDB", crs: "ESRI:102039" },
+  { layer: "Wells, NM", format: "Shapefile", crs: "EPSG:4269" },
+  { layer: "Wells, TX", format: "GeoJSON", crs: "EPSG:4326" },
+  { layer: "Pipelines", format: "GeoJSON", crs: "EPSG:3857" },
+  { layer: "Roads", format: "GeoParquet", crs: "EPSG:4326", native: true },
 ];
 
 const ROWS: [string, string, number][] = [
-  ["surface", "GeoPackage", 110],
-  ["wells", "Shapefile", 34],
-  ["pipelines", "GeoJSON", 52],
+  ["surface", "FileGDB", 110],
   ["watersheds", "FileGDB", 74],
+  ["wells_nm", "Shapefile", 34],
+  ["wells_tx", "GeoJSON", 30],
+  ["pipelines", "GeoJSON", 52],
 ];
 
 const LEGEND = [
-  { cls: "sw-gold", text: "files as published" },
-  { cls: "sw-coral", text: "Databricks" },
-  { cls: "sw-teal", text: "GeoBrix readers" },
+  { cls: "sw-gold", text: "read with a GeoBrix reader" },
+  { cls: "sw-coral", text: "read natively by Databricks" },
+  { cls: "sw-teal", text: "GeoBrix" },
 ];
 
 export function Registry({ reveal }: DiagramProps) {
@@ -67,21 +71,26 @@ export function Registry({ reveal }: DiagramProps) {
           <text x="40" y="52" fontSize="11" fill="#86999f" letterSpacing="1.6">
             PUBLISHED FORMATS
           </text>
-          {FILES.map(([name, ext], i) => (
-            <g key={name} className="node" transform={`translate(40,${72 + i * 76})`}>
-              <rect className="box" width="270" height="62" rx="12" fill="url(#tileReg)" stroke="#e8c46a" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shdReg)" />
-              <path d="M18,16 h16 l8,8 v22 h-24 z" fill="none" stroke="#e8c46a" strokeWidth="1.5" />
-              <text x="58" y="30" fontSize="14.5" fontWeight="700" fill="#f9f7f4">{name}</text>
-              <g className="mono">
-                <text x="58" y="48" fontSize="10.5" fill="#cfe0e6">{ext}</text>
+          {FILES.map(({ layer, format, crs, native }, i) => {
+            const tone = native ? "#ff8a73" : "#e8c46a";
+            return (
+              <g key={layer} className="node" transform={`translate(40,${68 + i * 58})`}>
+                <rect className="box" width="270" height="50" rx="12" fill="url(#tileReg)" stroke={tone} strokeOpacity=".7" strokeWidth="1.4" filter="url(#shdReg)" />
+                <path d="M16,13 h13 l7,7 v18 h-20 z" fill="none" stroke={tone} strokeWidth="1.5" />
+                <text x="48" y="23" fontSize="13" fontWeight="700" fill="#f9f7f4">{layer}</text>
+                <g className="mono">
+                  <text x="48" y="39" fontSize="10.5" fill="#cfe0e6">{format}</text>
+                </g>
+                <rect x="160" y="15" width="96" height="20" rx="10" fill="#0f1e24" stroke={tone} strokeOpacity=".6" />
+                <g className="mono">
+                  <text x="208" y="29" fontSize="10" fill={tone} textAnchor="middle">{crs}</text>
+                </g>
               </g>
-              <rect x="170" y="21" width="86" height="20" rx="10" fill="#0f1e24" stroke="#e8c46a" strokeOpacity=".6" />
-              <text x="213" y="35" fontSize="10" fill="#e8c46a" textAnchor="middle">its own CRS</text>
-            </g>
-          ))}
-          <rect x="40" y="384" width="270" height="34" rx="10" fill="rgba(232,196,106,.08)" stroke="#e8c46a" strokeOpacity=".5" strokeDasharray="5 4" />
+            );
+          })}
+          <rect x="40" y="420" width="270" height="30" rx="10" fill="rgba(232,196,106,.08)" stroke="#e8c46a" strokeOpacity=".5" strokeDasharray="5 4" />
           <g className="mono">
-            <text x="175" y="406" fontSize="11" fill="#e8c46a" textAnchor="middle">Volume · raw/&lt;source&gt;/</text>
+            <text x="175" y="440" fontSize="11" fill="#e8c46a" textAnchor="middle">Volume · raw/&lt;source&gt;/</text>
           </g>
         </g>
 
@@ -104,25 +113,26 @@ export function Registry({ reveal }: DiagramProps) {
             <text x="436" y="192" fontSize="10" fill="#86999f">source path, hash and version kept with every row</text>
           </g>
           <g className="node">
-            <rect className="box" x="416" y="214" width="370" height="96" rx="12" fill="url(#tileReg)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdReg)" />
+            <rect className="box" x="416" y="214" width="370" height="112" rx="12" fill="url(#tileReg)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdReg)" />
             <circle cx="442" cy="242" r="12" fill="#98c9b8" />
             <text x="442" y="247" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">2</text>
             <image href={logos.geobrixMark} x="462" y="230" width="24" height="24" aria-label="GeoBrix mark" />
             <text x="494" y="247" fontSize="14.5" fontWeight="700" fill="#f9f7f4">GeoBrix readers</text>
-            <text x="436" y="272" fontSize="11" fill="#a7b6ba">where the product stops: spatial file formats</text>
+            <text x="436" y="272" fontSize="11" fill="#a7b6ba">where the product stops: FileGDB, Shapefile, GeoJSON</text>
             <g className="mono">
-              <text x="436" y="292" fontSize="10.5" fill="#cfe0e6">shapefile_gbx · geojson_gbx · gpkg_gbx · file_gdb_gbx</text>
+              <text x="436" y="292" fontSize="10.5" fill="#cfe0e6">file_gdb_gbx · shapefile_gbx · geojson_gbx</text>
             </g>
+            <text x="436" y="312" fontSize="10" fill="#ff8a73">GeoParquet needs no reader: Databricks reads it natively</text>
           </g>
           <g className="node">
-            <rect className="box" x="416" y="322" width="370" height="84" rx="12" fill="url(#tileReg)" stroke="#ff8a73" strokeWidth="1.5" filter="url(#shdReg)" />
-            <circle cx="442" cy="350" r="12" fill="#ff8a73" />
-            <text x="442" y="355" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">3</text>
-            <text x="464" y="355" fontSize="14.5" fontWeight="700" fill="#f9f7f4">Native SQL</text>
+            <rect className="box" x="416" y="338" width="370" height="84" rx="12" fill="url(#tileReg)" stroke="#ff8a73" strokeWidth="1.5" filter="url(#shdReg)" />
+            <circle cx="442" cy="366" r="12" fill="#ff8a73" />
+            <text x="442" y="371" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">3</text>
+            <text x="464" y="371" fontSize="14.5" fontWeight="700" fill="#f9f7f4">Native SQL</text>
             <g className="mono">
-              <text x="436" y="380" fontSize="10.5" fill="#cfe0e6">st_transform → 4326 · st_makevalid</text>
+              <text x="436" y="396" fontSize="10.5" fill="#cfe0e6">st_transform → 4326 · st_makevalid</text>
             </g>
-            <text x="436" y="396" fontSize="10" fill="#86999f">bad records are kept in their own table</text>
+            <text x="436" y="412" fontSize="10" fill="#86999f">bad records are kept in their own table</text>
           </g>
         </g>
 
@@ -154,15 +164,15 @@ export function Registry({ reveal }: DiagramProps) {
               <rect x="1080" y="6" width={bar} height="8" rx="4" fill={i === 0 ? "#ff3621" : "#ff8a73"} fillOpacity={i === 0 ? 1 : 0.55} />
             </g>
           ))}
-          <path d="M890,168 H1200 M890,212 H1200 M890,256 H1200" stroke="#2b4650" strokeWidth="1" />
+          <path d="M890,168 H1200 M890,212 H1200 M890,256 H1200 M890,300 H1200" stroke="#2b4650" strokeWidth="1" />
           <g fontSize="10" fill="#f9f7f4">
-            <rect x="900" y="332" width="124" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-            <text x="962" y="347" textAnchor="middle">source CRS · fixes</text>
-            <rect x="1032" y="332" width="158" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-            <text x="1111" y="347" textAnchor="middle">lineage · comments · tags</text>
+            <rect x="900" y="362" width="124" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
+            <text x="962" y="377" textAnchor="middle">source CRS · fixes</text>
+            <rect x="1032" y="362" width="158" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
+            <text x="1111" y="377" textAnchor="middle">lineage · comments · tags</text>
           </g>
-          <text x="900" y="388" fontSize="11" fill="#a7b6ba">One row per asset. It says what each</text>
-          <text x="900" y="404" fontSize="11" fill="#a7b6ba">file is before anyone draws it.</text>
+          <text x="900" y="404" fontSize="11" fill="#a7b6ba">One row per asset. It says what each</text>
+          <text x="900" y="420" fontSize="11" fill="#a7b6ba">file is before anyone draws it.</text>
         </g>
 
         <g className="particles">

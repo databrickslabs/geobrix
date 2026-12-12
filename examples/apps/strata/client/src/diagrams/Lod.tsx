@@ -2,7 +2,7 @@ import { type DiagramProps, at, Legend } from "./util";
 
 const TITLE = "How the levels of detail were made";
 const DESC =
-  "One polygon with a very high vertex count is found by triage. GeoBrix subdivides it into pieces with a bounded vertex count. Native ST_SIMPLIFY then makes a coarser copy for each band of zoom levels. The pieces become a vector tile pyramid, written to a tile table keyed by tile id and to a single PMTiles archive.";
+  "One polygon with a very high vertex count is found by triage. GeoBrix subdivides it into pieces with a bounded vertex count. Native ST_SIMPLIFY then makes a coarser copy for each of four bands of zoom levels, and the highest band keeps the original. The pieces become a vector tile pyramid, written to a tile table keyed by tile id and to a single PMTiles archive.";
 
 type Pt = [number, number];
 
@@ -22,10 +22,11 @@ const every = (pts: Pt[], k: number): Pt[] => pts.filter((_, i) => i % k === 0);
 const poly = (pts: Pt[]): string => pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
 
 const FULL = outline(120);
-const BANDS: { label: string; zoom: string; pts: Pt[]; tol: string }[] = [
-  { label: "coarse", zoom: "low zooms", pts: every(FULL, 20), tol: "large tolerance" },
-  { label: "medium", zoom: "mid zooms", pts: every(FULL, 8), tol: "smaller tolerance" },
-  { label: "fine", zoom: "high zooms", pts: every(FULL, 3), tol: "small tolerance" },
+const BANDS: { zoom: string; pts: Pt[]; note: string }[] = [
+  { zoom: "z ≤ 7", pts: every(FULL, 24), note: "coarsest" },
+  { zoom: "z 8–10", pts: every(FULL, 12), note: "coarse" },
+  { zoom: "z 11–13", pts: every(FULL, 5), note: "fine" },
+  { zoom: "z 14+", pts: FULL, note: "the original" },
 ];
 const CELLS = [0, 1, 2].flatMap((i) => [0, 1, 2].map((j) => ({ i, j })));
 const TINTS = ["#98c9b8", "#e8c46a", "#9fc3d6"];
@@ -124,19 +125,21 @@ export function Lod({ reveal }: DiagramProps) {
         <g className={at(reveal, 2, "reveal r1")}>
           <text x="760" y="52" fontSize="11" fill="#86999f" letterSpacing="1.6">3 · ONE COPY PER BAND OF ZOOMS</text>
           {BANDS.map((b, i) => (
-            <g key={b.label} transform={`translate(${810 + i * 150},140)`}>
-              <polygon points={poly(b.pts)} transform="scale(.42)" fill="rgba(200,182,226,.10)" stroke="#c8b6e2" strokeWidth="2.6" strokeLinejoin="round" />
-              <g fill="#c8b6e2" transform="scale(.42)">
-                {b.pts.map(([x, y], k) => (
-                  <circle key={k} cx={x} cy={y} r="3.6" />
-                ))}
-              </g>
-              <text y="68" fontSize="12" fontWeight="700" fill="#f9f7f4" textAnchor="middle">{b.zoom}</text>
-              <text y="84" fontSize="10" fill="#a7b6ba" textAnchor="middle">{b.tol}</text>
+            <g key={b.zoom} transform={`translate(${790 + i * 115},140)`}>
+              <polygon points={poly(b.pts)} transform="scale(.36)" fill="rgba(200,182,226,.10)" stroke="#c8b6e2" strokeWidth="2.8" strokeLinejoin="round" />
+              {b.pts.length <= 30 && (
+                <g fill="#c8b6e2" transform="scale(.36)">
+                  {b.pts.map(([x, y], k) => (
+                    <circle key={k} cx={x} cy={y} r="4" />
+                  ))}
+                </g>
+              )}
+              <text y="62" fontSize="12" fontWeight="700" fill="#f9f7f4" textAnchor="middle">{b.zoom}</text>
+              <text y="78" fontSize="10" fill="#a7b6ba" textAnchor="middle">{b.note}</text>
             </g>
           ))}
           <g className="mono">
-            <text x="960" y="256" fontSize="11" fill="#ff8a73" textAnchor="middle">st_simplify</text>
+            <text x="960" y="256" fontSize="11" fill="#ff8a73" textAnchor="middle">st_simplify, with a tolerance per band</text>
           </g>
 
           <path d="M960,268 V292" stroke="#a7b6ba" strokeWidth="1.6" fill="none" />

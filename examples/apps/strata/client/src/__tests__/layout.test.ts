@@ -34,6 +34,9 @@ test("an architecture diagram scales to the room under the copy, so a step shows
   expect(rule(css("shell.css"), ".stage-arch .dg")).toMatch(/height:\s*100%/);
   expect(rule(css("shell.css"), ".stage-arch .dg-body > svg")).toMatch(/flex:\s*1 1 0/);
   expect(rule(css("shell.css"), ".stage-arch .dg-body > svg")).toMatch(/min-height:\s*0/);
+  // The smallest label is 10 units of 1240, so a 1364px floor keeps it at 11px; a narrower window scrolls.
+  expect(rule(css("shell.css"), ".stage-arch .dg-body > svg")).toMatch(/min-width:\s*1364px/);
+  expect(rule(css("shell.css"), ".stage-arch .dg")).toMatch(/overflow:\s*auto/);
 });
 
 test("diagrams.css loads after hub.css and before shell.css", () => {

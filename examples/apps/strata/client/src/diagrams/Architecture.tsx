@@ -57,7 +57,7 @@ export function Architecture({ reveal }: DiagramProps) {
       
       <rect x="790" y="38" width="300" height="82" rx="20" fill="none" stroke="#a7b6ba" strokeOpacity=".6" strokeWidth="1.2" strokeDasharray="4 4"/>
       <rect x="1014" y="31" width="66" height="14" rx="7" fill="#0f1e24" stroke="#a7b6ba" strokeOpacity=".6"/>
-      <text x="1047" y="41.5" fontSize="9.5" fill="#a7b6ba" textAnchor="middle" letterSpacing="1.2">OPTIONAL</text>
+      <text x="1047" y="41.5" fontSize="10" fill="#a7b6ba" textAnchor="middle" letterSpacing="1.2">OPTIONAL</text>
       <g className="node"><rect className="box" x="800" y="46" width="280" height="66" rx="14" fill="url(#tileFill)" stroke="#c8b6e2" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd)"/>
         <path d="M816,70h20v20h-20z M840,70h8 M840,80h8 M840,90h8" stroke="#c8b6e2" strokeWidth="1.6" fill="none"/>
         <text x="860" y="75" fontSize="14.5" fontWeight="700" fill="#f9f7f4">Partner tools</text><text x="860" y="94" fontSize="11" fill="#a7b6ba">GIS desktop · BI · web maps</text></g>

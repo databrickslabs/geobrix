@@ -158,11 +158,67 @@ describe("logos", () => {
   test("only the allowed projects, each recorded with its source and brand guidance", () => {
     const files = readdirSync(dir);
     for (const f of files) {
-      expect(f, f).toMatch(/^(apache-iceberg|apache-parquet|apache-parquet-light|delta-lake|delta-lake-light|geobrix|geobrix-mark|geobrix-reverse)\.(svg|png)$/);
+      expect(f, f).toMatch(/^(apache-iceberg|delta-lake|delta-lake-light|geobrix|geobrix-mark|geobrix-reverse)\.(svg|png)$/);
       expect(notes, f).toContain(f);
     }
     expect(notes).toMatch(/https:\/\/www\.apache\.org\/foundation\/marks\//);
     expect(notes).toMatch(/https:\/\/www\.linuxfoundation\.org\/legal\/trademark-usage/);
     expect(existsSync(resolve(SRC, "assets/screens"))).toBe(false);
+  });
+});
+
+describe("the diagrams match Strata's own sources and claims", () => {
+  const read = (f: string) => readFileSync(resolve(SRC, "diagrams", f), "utf8");
+
+  test("every diagram is used by a step, and OpenTypes opens the registration act after the registry", () => {
+    const used = new Set(acts.flatMap((a) => a.steps).map((s) => s.diagram).filter(Boolean));
+    expect([...Object.keys(diagrams)].filter((d) => !used.has(d))).toEqual([]);
+    const reg = acts.find((a) => a.id === "registration")!.steps.map((s) => s.id);
+    expect(reg.indexOf("reg-types")).toBe(reg.indexOf("reg-registry") + 1);
+    const step = acts.flatMap((a) => a.steps).find((s) => s.id === "reg-types")!;
+    expect(step).toMatchObject({ kind: "architecture", diagram: "open-spatial-types", reveals: 4 });
+  });
+
+  test("the registry diagram shows the real formats and CRS codes, with Parquet read natively", () => {
+    const src = read("Registry.tsx");
+    for (const code of ["EPSG:4269", "ESRI:102039", "EPSG:4326", "EPSG:3857"]) expect(src).toContain(code);
+    expect(src).not.toMatch(/GeoPackage|gpkg|>its own CRS</i);
+    expect(src).toMatch(/format: "GeoParquet"[^}]*native: true/);
+    expect(src).toMatch(/file_gdb_gbx · shapefile_gbx · geojson_gbx/);
+    expect(explainers["reg-formats"].lead).toMatch(/Databricks reads geometry in Parquet natively/);
+    expect(explainers["reg-formats"].lead).toMatch(/GeoBrix adds the readers for FileGDB, Shapefile and GeoJSON/);
+  });
+
+  test("the raster diagram shows Strata's rasters", () => {
+    const src = read("RastersAsFiles.tsx");
+    for (const t of ["naip_2022", "naip_2024", "EPSG:26913", "EPSG:4269", "nlcd_2025", "custom Albers"]) expect(src).toContain(t);
+    expect(src).not.toMatch(/scene_|sst\.nc|A-0412/);
+  });
+
+  test("Lod shows four bands of zoom levels", () => {
+    const src = read("Lod.tsx");
+    for (const z of ["z ≤ 7", "z 8–10", "z 11–13", "z 14+"]) expect(src).toContain(z);
+  });
+
+  test("no Zerobus GA claim, and the pipeline behaviour is sourced to the GeoBrix docs", () => {
+    expect(JSON.stringify(explainers["tel-zerobus"])).not.toMatch(/generally available/i);
+    const texts = explainers["reg-formats"].claims!.filter((c) => c.source.startsWith("https://databrickslabs.github.io/geobrix/")).map((c) => c.text).join(" ");
+    expect(texts).toMatch(/source path and hash/);
+    expect(texts).toMatch(/bad-records table/);
+  });
+
+  test("OpenTypes does not put Lakebase under the GEOMETRY line", () => {
+    expect(read("OpenTypes.tsx")).not.toMatch(/Lakebase/);
+  });
+
+  test("the Parquet logo is not shipped", () => {
+    expect(readdirSync(resolve(SRC, "diagrams/logos")).join(" ")).not.toMatch(/parquet/);
+  });
+
+  test("diagram statements that need a source have one", () => {
+    const all = JSON.stringify(explainers);
+    expect(all).toMatch(/Iceberg v3 tables/);
+    expect(all).toMatch(/Snapshot, Triggered or Continuous/);
+    expect(all).toMatch(/Delta Lake or Apache Iceberg formats/);
   });
 });

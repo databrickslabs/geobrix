@@ -39,7 +39,7 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
       <g className="node"><rect className="box" x="50" y="34" width="268" height="84" rx="14" fill="url(#tile4)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4"/>
         <circle cx="74" cy="60" r="12" fill="#9fc3d6"/><text x="74" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">1</text>
         <text x="94" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="14.5" fontWeight="700" fill="#f9f7f4">Source</text><rect x="186" y="50" width="122" height="20" rx="10" fill="#0f1e24" stroke="#9fc3d6" strokeOpacity=".75"/><text x="247" y="64" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10" fontWeight="700" fill="#cfe0e6" textAnchor="middle">batch · Auto Loader</text>
-        <text x="70" y="90" fontSize="10.5" fill="#cfe0e6">COG · GeoTIFF · NetCDF · …</text>
+        <text x="70" y="90" fontSize="10.5" fill="#cfe0e6">COG · GeoTIFF · …</text>
         <text x="70" y="107" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10" fill="#a7b6ba">use as published, or optimize to COG</text></g>
       <g className="node"><rect className="box" x="340" y="34" width="268" height="84" rx="14" fill="url(#tile4)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4"/>
         <circle cx="364" cy="60" r="12" fill="#9fc3d6"/><text x="364" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">2</text>
@@ -64,29 +64,29 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
       <rect x="50" y="150" width="500" height="290" rx="16" fill="url(#tile4)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shd4)"/>
       <text x="72" y="178" fontSize="15" fontWeight="700" fill="#f9f7f4">Delta table</text>
       <text x="166" y="178" fontSize="10.5" fill="#a7b6ba">· Unity Catalog governed</text>
-      <text x="528" y="178" fontSize="10" fill="#86999f" textAnchor="end" fontFamily="ui-monospace,Menlo,monospace">geo.raster.scenes</text>
+      <text x="528" y="178" fontSize="10" fill="#86999f" textAnchor="end" fontFamily="ui-monospace,Menlo,monospace">strata.rasters</text>
       
       <rect x="50" y="194" width="500" height="28" fill="#0f1e24" clipPath="url(#cTbl)"/>
       <g fontFamily="ui-monospace,Menlo,monospace" fontSize="10.5" fill="#a7b6ba">
-        <text x="72" y="212">scene_id</text><text x="170" y="212">acquired</text><text x="336" y="212" fill="#ff8a73" fontWeight="700">tile  FILE</text>
+        <text x="72" y="212">layer</text><text x="152" y="212">crs · resolution</text><text x="336" y="212" fill="#ff8a73" fontWeight="700">tile  FILE</text>
       </g>
       
       <g fontFamily="ui-monospace,Menlo,monospace" fontSize="10.5" fill="#cfe0e6">
-        <text x="72" y="246">A-0412</text><text x="170" y="246">2026-10-02</text>
-        <text x="72" y="278">B-0413</text><text x="170" y="278">2026-10-02</text>
-        <text x="72" y="310">C-0414</text><text x="170" y="310">2026-10-03</text>
-        <text x="72" y="342">D-0415</text><text x="170" y="342">2026-10-03</text>
-        <text x="72" y="374">E-0416</text><text x="170" y="374">2026-10-04</text>
+        <text x="72" y="246">naip_2022</text><text x="152" y="246">EPSG:26913 · 0.6 m</text>
+        <text x="72" y="278">naip_2024</text><text x="152" y="278">EPSG:26913 · 0.6 m</text>
+        <text x="72" y="310">dem</text><text x="152" y="310">EPSG:4269 · 10 m</text>
+        <text x="72" y="342">slope</text><text x="152" y="342">EPSG:4269 · 10 m</text>
+        <text x="72" y="374">nlcd_2025</text><text x="152" y="374">custom Albers · 30 m</text>
       </g>
       <g stroke="#2b4650" strokeWidth="1"><path d="M60,256 H540 M60,288 H540 M60,320 H540 M60,352 H540"/></g>
       
       <rect x="322" y="198" width="214" height="190" rx="10" fill="rgba(255,54,33,.07)" stroke="#ff3621" strokeWidth="1.6"/>
       <g fontFamily="ui-monospace,Menlo,monospace" fontSize="10" fill="#ffd2c9">
-        <g transform="translate(336,236)"><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11">→ scene_A.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
-        <g transform="translate(336,268)"><rect x="-6" y="-6" width="200" height="26" rx="6" fill="rgba(255,54,33,.18)" stroke="#ff3621" strokeWidth="1.2"/><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11" fill="#fff">→ scene_B.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
-        <g transform="translate(336,300)"><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11">→ scene_C.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
-        <g transform="translate(336,332)"><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11">→ dem.cog.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
-        <g transform="translate(336,364)"><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11">→ sst.nc</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
+        <g transform="translate(336,236)"><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11">→ naip_2022.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
+        <g transform="translate(336,268)"><rect x="-6" y="-6" width="200" height="26" rx="6" fill="rgba(255,54,33,.18)" stroke="#ff3621" strokeWidth="1.2"/><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11" fill="#fff">→ naip_2024.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
+        <g transform="translate(336,300)"><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11">→ dem.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
+        <g transform="translate(336,332)"><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11">→ slope.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
+        <g transform="translate(336,364)"><rect width="12" height="14" rx="2" fill="none" stroke="#ff8a73" strokeWidth="1.3"/><text x="18" y="11">→ nlcd_2025.tif</text><text x="186" y="11" fill="#a7b6ba" textAnchor="end">≈100 B</text></g>
       </g>
       <g fontSize="10" fill="#f9f7f4"><rect x="70" y="406" width="178" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="159" y="421" textAnchor="middle">grants · row filters · column masks</text><rect x="256" y="406" width="148" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="330" y="421" textAnchor="middle">one permission model</text><text x="530" y="421" textAnchor="end" fill="#a7b6ba">pointers, not pixels</text></g>
     </g>
@@ -104,7 +104,7 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
       <text x="620" y="203" fontSize="10.5" fill="#d9c7c2">a lightweight, governed pointer to a file</text>
       <g fontFamily="ui-monospace,Menlo,monospace" fontSize="10.5">
         <g fill="#ff8a73"><text x="620" y="232">uri</text><text x="620" y="256">offset</text><text x="620" y="280">size</text><text x="620" y="304">content_type</text><text x="620" y="328">checksum</text></g>
-        <g fill="#f9f7f4" textAnchor="end"><text x="848" y="232">/Volumes/geo/raw/scene_B.tif</text><text x="848" y="256">NULL</text><text x="848" y="280">1.2 GB</text><text x="848" y="304">image/tiff</text><text x="848" y="328">ETAG:9f3c…</text></g>
+        <g fill="#f9f7f4" textAnchor="end"><text x="848" y="232">/Volumes/…/naip_2024.tif</text><text x="848" y="256">NULL</text><text x="848" y="280">≈160 MB</text><text x="848" y="304">image/tiff</text><text x="848" y="328">ETAG:9f3c…</text></g>
       </g>
       <path d="M620,344 H848" stroke="#ff8a73" strokeOpacity=".35"/>
       <image className="dark-only" href={logos.geobrixReverse} x="616" y="345" width="54" height="26" aria-label="GeoBrix logo"/><image className="light-only" href={logos.geobrix} x="616" y="345" width="54" height="26" aria-label="GeoBrix logo"/><text x="674" y="364" fontSize="11" fill="#f9f7f4" fontWeight="600">adds a read window to the FILE</text>
@@ -148,10 +148,10 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
       <text x="72" y="516" fontSize="12.5" fontWeight="700" fill="#f9f7f4">FILE MANAGED</text><text x="176" y="516" fontSize="10.5" fill="#a7b6ba">· files ingested into managed storage</text>
       <text x="642" y="516" fontSize="12.5" fontWeight="700" fill="#f9f7f4">FILE EXTERNAL</text><text x="748" y="516" fontSize="10.5" fill="#a7b6ba">· references files already in volumes</text>
       <g fontFamily="ui-monospace,Menlo,monospace" fontSize="10" fill="#cfe0e6">
-        <g transform="translate(300,536)"><path d="M0,0 h22 l8,8 v30 h-30 z" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="1.3"/><text x="40" y="18">scene_A.tif</text><text x="40" y="32" fill="#86999f">COG</text></g>
-        <g transform="translate(440,536)"><path d="M0,0 h22 l8,8 v30 h-30 z" fill="#0f1e24" stroke="#ff8a73" strokeWidth="1.6"/><text x="40" y="18" fill="#fff">scene_B.tif</text><text x="40" y="32" fill="#86999f">COG</text></g>
-        <g transform="translate(700,536)"><path d="M0,0 h22 l8,8 v30 h-30 z" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="1.3"/><text x="40" y="18">dem.cog.tif</text><text x="40" y="32" fill="#86999f">COG</text></g>
-        <g transform="translate(860,536)"><path d="M0,0 h22 l8,8 v30 h-30 z" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="1.3"/><text x="40" y="18">sst.nc</text><text x="40" y="32" fill="#86999f">NetCDF</text></g>
+        <g transform="translate(300,536)"><path d="M0,0 h22 l8,8 v30 h-30 z" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="1.3"/><text x="40" y="18">naip_2022.tif</text><text x="40" y="32" fill="#86999f">COG</text></g>
+        <g transform="translate(440,536)"><path d="M0,0 h22 l8,8 v30 h-30 z" fill="#0f1e24" stroke="#ff8a73" strokeWidth="1.6"/><text x="40" y="18" fill="#fff">naip_2024.tif</text><text x="40" y="32" fill="#86999f">COG</text></g>
+        <g transform="translate(700,536)"><path d="M0,0 h22 l8,8 v30 h-30 z" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="1.3"/><text x="40" y="18">dem.tif</text><text x="40" y="32" fill="#86999f">GeoTIFF</text></g>
+        <g transform="translate(860,536)"><path d="M0,0 h22 l8,8 v30 h-30 z" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="1.3"/><text x="40" y="18">nlcd_2025.tif</text><text x="40" y="32" fill="#86999f">GeoTIFF</text></g>
         <g transform="translate(72,536)"><text y="18" fill="#a7b6ba" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10.5">Unity Catalog</text><text y="33" fill="#a7b6ba" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10.5">Volumes</text></g>
       </g>
       <text x="1170" y="590" fontSize="10" fill="#86999f" textAnchor="end">governed by Unity Catalog, at the file</text>

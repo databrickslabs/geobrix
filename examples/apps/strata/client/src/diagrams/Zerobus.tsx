@@ -117,7 +117,7 @@ export function Zerobus({ reveal }: DiagramProps) {
               <text x="674" y="232">10:30</text>
             </g>
             <rect x="750" y="150" width="162" height="98" rx="10" fill="rgba(255,54,33,.07)" stroke="#ff3621" strokeWidth="1.6" />
-            <g className="mono" fontSize="9.5" fill="#ffd2c9">
+            <g className="mono" fontSize="10" fill="#ffd2c9">
               <text x="762" y="170">{'{"gauge_id":"…",'}</text>
               <text x="762" y="186">{' "value": 3.2 }'}</text>
               <text x="762" y="212" fill="#a7b6ba">{"{…}"}</text>

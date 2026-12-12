@@ -12,13 +12,22 @@ hook-finished:
 
 reg-formats:
   headline: "Every format, *one registry*"
-  lead: Shapefile, GeoJSON, FileGDB and GeoPackage land as published. Auto Loader and a declarative pipeline do the work. GeoBrix adds the readers for these formats.
+  lead: Files land as published, each in its own CRS. Databricks reads geometry in Parquet natively. GeoBrix adds the readers for FileGDB, Shapefile and GeoJSON.
   claims:
     - text: Spark Declarative Pipelines on Lakeflow is a declarative framework for building batch and streaming data pipelines in SQL and Python.
       source: https://docs.databricks.com/aws/en/ldp/
       reviewed: 2026-12-12
     - text: Auto Loader incrementally and efficiently processes new data files as they arrive in cloud storage.
       source: https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/
+      reviewed: 2026-12-12
+    - text: In Databricks Runtime 18, Apache Spark's native geometry and geography types support Parquet read and write.
+      source: https://docs.databricks.com/aws/en/release-notes/runtime/18
+      reviewed: 2026-12-12
+    - text: GeoBrix declare_ingest records each file's source path and hash, and keeps every version of a file.
+      source: https://databrickslabs.github.io/geobrix/docs/ingestion/auto-loader
+      reviewed: 2026-12-12
+    - text: GeoBrix declare_ingest sets data that cannot be read aside in a bad-records table.
+      source: https://databrickslabs.github.io/geobrix/docs/ingestion/auto-loader
       reviewed: 2026-12-12
 
 reg-registry:
@@ -27,6 +36,26 @@ reg-registry:
   claims:
     - text: Unity Catalog is the unified governance layer for data and AI.
       source: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
+      reviewed: 2026-12-12
+
+reg-types:
+  headline: "GEOMETRY and GEOGRAPHY, *native from file to function*"
+  lead: One spatial type runs from the Parquet file to the Delta column, the engine and SQL. There are no WKB or WKT round trips.
+  claims:
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: The ST functions apply to Databricks SQL and Databricks Runtime 17.1 and above.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: In Databricks Runtime 18, Apache Spark's native geometry and geography types support Parquet read and write.
+      source: https://docs.databricks.com/aws/en/release-notes/runtime/18
+      reviewed: 2026-12-12
+    - text: Delta Lake extends Parquet data files with a file-based transaction log.
+      source: https://docs.databricks.com/aws/en/delta/
+      reviewed: 2026-12-12
+    - text: Delta Lake tables and managed Iceberg v3 tables can hold GEOMETRY and GEOGRAPHY columns.
+      source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
       reviewed: 2026-12-12
 
 reg-monster:
@@ -78,9 +107,6 @@ tel-zerobus:
     - text: Zerobus Ingest is a push-based streaming API that writes data straight into Unity Catalog Delta tables, with no message bus to run.
       source: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
       reviewed: 2026-12-12
-    - text: Zerobus Ingest is generally available.
-      source: https://docs.databricks.com/aws/en/ingestion/zerobus-ingest
-      reviewed: 2026-12-12
 
 tel-replay:
   headline: "Live gauges, *pulsing on the map*"
@@ -106,6 +132,12 @@ eng-one-copy:
       reviewed: 2026-12-12
     - text: Lakebase is a fully managed Postgres database integrated into Databricks, with native Unity Catalog integration.
       source: https://docs.databricks.com/aws/en/oltp/projects/
+      reviewed: 2026-12-12
+    - text: Lakehouse//RT queries Unity Catalog tables that use Delta Lake or Apache Iceberg formats.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: 2026-12-12
+    - text: Synced tables keep Lakebase current from Unity Catalog, in Snapshot, Triggered or Continuous mode.
+      source: https://docs.databricks.com/aws/en/oltp/projects/sync-tables
       reviewed: 2026-12-12
     - text: Lakebase supports the PostGIS extension.
       source: https://docs.databricks.com/aws/en/oltp/projects/extensions
@@ -145,11 +177,17 @@ close-architecture:
     - text: Delta Lake is the optimized storage layer that provides the foundation for tables in a lakehouse on Databricks.
       source: https://docs.databricks.com/aws/en/delta/
       reviewed: 2026-12-12
+    - text: Databricks supports managed Apache Iceberg v3 tables, on Databricks Runtime 18 LTS and above.
+      source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
+      reviewed: 2026-12-12
 
 close-line:
   headline: "Where the product stops, *and GeoBrix helps*"
   lead: Databricks brings the types, functions, pipelines, serving and the agent. GeoBrix adds the vector file readers, raster functions over FILE, subdivide and the tile writers.
   claims:
+    - text: Databricks supports managed Apache Iceberg v3 tables, on Databricks Runtime 18 LTS and above.
+      source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
+      reviewed: 2026-12-12
     - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
       source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
       reviewed: 2026-12-12

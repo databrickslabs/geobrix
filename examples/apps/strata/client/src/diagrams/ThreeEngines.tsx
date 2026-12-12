@@ -51,7 +51,7 @@ export function ThreeEngines({ reveal }: DiagramProps) {
         <g className="node" transform="translate(202,248)"><rect className="box" width="140" height="80" rx="12" fill="#1f3841" stroke="#c8b6e2" strokeWidth="1.5" filter="url(#shd2)"/>
           <g stroke="#c8b6e2" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text x="70" y="70" fill="#e3d8f3" textAnchor="middle">Feature</text></g>
       </g>
-      <text x="195" y="372" fontSize="11" fill="#a7b6ba" textAnchor="middle">Delta tables · Iceberg tables · views &amp; materialized views</text>
+      <text x="195" y="372" fontSize="11" fill="#a7b6ba" textAnchor="middle">Delta tables · Iceberg tables</text>
     </g>
 
     
@@ -91,8 +91,8 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <text x="495" y="330" fontSize="19" fontWeight="800" fill="#f9f7f4" textAnchor="middle" letterSpacing=".5">DBSQL</text>
       <text x="495" y="348" fontSize="10.5" fill="#e8c46a" textAnchor="middle">same SQL syntax</text>
       <rect x="436" y="360" width="118" height="50" rx="8" fill="#0f1e24" stroke="#2b4650"/>
-      <text x="446" y="378" fontFamily="ui-monospace,Menlo,monospace" fontSize="9.5" fill="#f3d98f">SELECT … WHERE</text>
-      <text x="446" y="394" fontFamily="ui-monospace,Menlo,monospace" fontSize="9.5" fill="#f3d98f">ST_Within(pt, zone)</text>
+      <text x="446" y="378" fontFamily="ui-monospace,Menlo,monospace" fontSize="10" fill="#f3d98f">SELECT … WHERE</text>
+      <text x="446" y="394" fontFamily="ui-monospace,Menlo,monospace" fontSize="10" fill="#f3d98f">ST_Within(pt, zone)</text>
     </g>
 
     
@@ -126,7 +126,7 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <path d="M697,400 l-7,12 h7 l-5,10 l12,-15 h-7 l5,-7 z" fill="#ff3621"/>
       <text x="712" y="410" fontSize="15" fontWeight="700" fill="#f9f7f4">Lakehouse//RT</text>
       <rect x="712" y="416" width="40" height="15" rx="7.5" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".7"/>
-      <text x="732" y="427" fontSize="9" fill="#ff8a73" textAnchor="middle" letterSpacing=".8">BETA</text>
+      <text x="732" y="427" fontSize="10" fill="#ff8a73" textAnchor="middle" letterSpacing=".8">BETA</text>
       <text x="654" y="449" fontSize="10" fill="#d9c7c2">Real-time · high concurrency</text>
     </g>
 

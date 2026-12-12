@@ -31,6 +31,12 @@ acts:
         title: The registry table
         explainer: reg-registry
         panel: registry-table
+      - id: reg-types
+        kind: architecture
+        title: One spatial type, file to SQL
+        explainer: reg-types
+        diagram: open-spatial-types
+        reveals: 4
       - id: reg-monster
         kind: map
         title: Click the monster polygon

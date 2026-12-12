@@ -18,15 +18,17 @@ html, body, #root { height: 100%; }
 
 /* Architecture: the whole stage */
 .stage-arch { background: var(--dg-bg); }
-.stage-arch .dg { margin: 0; border-radius: 0; height: 100%; min-height: 0; padding: clamp(16px, 2.4vw, 36px) clamp(24px, 4vw, 56px); display: flex; flex-direction: column; box-shadow: none; }
+.stage-arch .dg { margin: 0; border-radius: 0; height: 100%; min-height: 0; padding: clamp(14px, 1.6vw, 26px) clamp(24px, 4vw, 56px); display: flex; flex-direction: column; box-shadow: none; overflow: auto; }
 .stage-arch .dg-kicker { font-size: var(--fs-1); }
 .stage-arch .dg-headline { font-size: clamp(26px, 3vw, 44px); margin: var(--space-1) 0; max-width: none; }
 .stage-arch .dg-lead { font-size: clamp(14px, 1.2vw, 18px); max-width: 90ch; margin-bottom: var(--space-2); }
 .dg-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* The diagram scales to the room left under the copy, so a whole step shows without scrolling. */
-.stage-arch .dg-body > svg { flex: 1 1 0; min-height: 0; width: 100%; height: 100%; }
+/* Labels stay readable: the smallest is 10 units of a 1240-unit drawing, so 1364px keeps it at 11px. A smaller window scrolls instead of shrinking it. */
+.stage-arch .dg-body > svg { flex: 1 1 0; min-height: 0; min-width: 1364px; width: 100%; height: 100%; }
 .stage-arch .dg-body > .legend { flex: none; }
 .dg-progress { margin: var(--space-4) 0 0; font-size: var(--fs-1); color: var(--dg-faint); }
+.stage-arch .dg-progress { position: absolute; top: clamp(14px, 1.6vw, 26px); right: clamp(24px, 4vw, 56px); margin: 0; }
 
 /* Live map: the caption card sits in a corner */
 .stage-map { pointer-events: none; overflow: visible; }

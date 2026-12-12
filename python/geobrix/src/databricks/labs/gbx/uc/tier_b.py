@@ -1101,7 +1101,6 @@ def rst_merge(tiles):
     agg = _agg()
     hdrs = agg._scan_headers(rasters)
     ref_crs = agg._pick_ref_crs(hdrs)
-    mixed = agg._mixed_grid(hdrs, ref_crs)
     try:
         union = agg._union_decoded_bytes(hdrs, ref_crs)
     except (MemoryError, RecursionError):
@@ -1109,14 +1108,14 @@ def rst_merge(tiles):
     except (
         Exception
     ) as exc:  # noqa: BLE001 - a mosaic of unknown size is not built in the sandbox
-        raise _Refusal(f"{fn}: {agg._merge_size_refusal(len(hdrs), mixed)}") from exc
+        raise _Refusal(f"{fn}: {agg._merge_size_refusal(len(hdrs))}") from exc
     check_array_cap(
         fn,
         hdrs,
         union,
         "retile it first (gbx_rst_retile) so each tile is smaller, or "
-        + agg._vrt_fix(agg._VRT_ROUTE, mixed),
-        agg._vrt_fix(agg._MOSAIC_ROUTE, mixed),
+        + agg._VRT_ROUTE,
+        agg._MOSAIC_ROUTE,
     )
     made = run_array_kernel(fn, lambda: agg.merge_tiles(rasters, stream=False))
     return array_row(fn, made, 0, dropped)

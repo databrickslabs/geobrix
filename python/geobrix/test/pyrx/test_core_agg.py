@@ -586,9 +586,9 @@ def test_a_merge_that_may_not_stream_is_refused_when_the_size_of_its_mosaic_is_u
         raise RuntimeError("no size")
 
     monkeypatch.setattr(agg, "_union_decoded_bytes", broken)
-    assert agg._merge_route(hdrs, ref_crs, False, 2, True) == "stream"
+    assert agg._merge_route(hdrs, ref_crs, 2, True) == "stream"
     with pytest.raises(agg.ReadCapRefused, match=r"could not be worked out.*Fix: "):
-        agg._merge_route(hdrs, ref_crs, False, 2, False)
+        agg._merge_route(hdrs, ref_crs, 2, False)
     with pytest.raises(agg.ReadCapRefused, match=r"mint_vrt\("):
         agg.merge_tiles(rasters, stream=False)
 

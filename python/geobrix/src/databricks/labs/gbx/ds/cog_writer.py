@@ -443,6 +443,7 @@ def _build_mosaic_vrt(
     windows: Optional[List[Optional[Tuple[int, int, int, int]]]] = None,
     metas: Optional[List[dict]] = None,
     nodata: Optional[float] = None,
+    refs: Optional[List[Optional[str]]] = None,
 ) -> str:
     """Build a GDAL VRT mosaic index at ``<out_dir>/mosaic.vrt``.
 
@@ -503,7 +504,11 @@ def _build_mosaic_vrt(
     nodata:
         The NoData of every band of the mosaic, where the first tile's own is not the one it should have
         (a mosaic of warped members fills outside them with it). Each tile still skips its OWN NoData when
-        compositing. ``None`` (default): the first tile's, per band.
+        compositing. The alpha band keeps its own. ``None`` (default): the first tile's, per band.
+    refs:
+        One entry per tile: ``None`` for the tile's path as *vrt_paths* writes it, else the text to write
+        for it, a path relative to the folder of the VRT (``relativeToVRT="1"``). ``None`` (default): every
+        tile as *vrt_paths* says.
 
     Returns
     -------
@@ -514,6 +519,8 @@ def _build_mosaic_vrt(
     import xml.etree.ElementTree as ET
 
     from rasterio import Affine
+
+    from databricks.labs.gbx.pyrx.core import _nodata
 
     vrt_out = os.path.join(out_dir, "mosaic.vrt")
 
@@ -569,6 +576,15 @@ def _build_mosaic_vrt(
     count = ref["count"]
     dtypes = ref["dtypes"]
     nodatavals = ref["nodatavals"]
+    alpha_band = _nodata.alpha_index(ref["colorinterp"])  # keeps its own NoData
+
+    def member_ref(idx: int, meta: dict) -> Tuple[str, str]:
+        """(text, relativeToVRT) of the path of member *idx*."""
+        if refs is not None and refs[idx] is not None:
+            return refs[idx], "1"
+        if vrt_paths == "relative":
+            return os.path.basename(meta["path"]), "1"
+        return meta["path"], "0"
 
     mosaic_left = min(m["transform"].c for m in metas)
     mosaic_top = max(m["transform"].f for m in metas)
@@ -616,7 +632,11 @@ def _build_mosaic_vrt(
         # case. (rasterio's high-level API cannot WRITE differing per-band nodata
         # without osgeo, which the light tier forbids, so only uniform nodata is
         # unit-tested.)
-        band_nodata = nodatavals[band_idx - 1] if nodata is None else nodata
+        band_nodata = (
+            nodatavals[band_idx - 1]
+            if nodata is None or band_idx - 1 == alpha_band
+            else nodata
+        )
         if band_nodata is not None:
             ET.SubElement(band_el, "NoDataValue").text = repr(float(band_nodata))
         # Colour interpretation: GDAL labels band 4 of a 4-band uint8 raster alpha when it
@@ -625,7 +645,7 @@ def _build_mosaic_vrt(
         if label is not None:
             ET.SubElement(band_el, "ColorInterp").text = label
 
-        for meta in metas:
+        for idx, meta in enumerate(metas):
             t = meta["transform"]
             tile_w = meta["width"]
             tile_h = meta["height"]
@@ -634,12 +654,7 @@ def _build_mosaic_vrt(
             dst_x = int(round((t.c - mosaic_left) / pixel_x))
             dst_y = int(round((mosaic_top - t.f) / abs(pixel_y)))
 
-            if vrt_paths == "relative":
-                fn_text = os.path.basename(meta["path"])
-                rel_attr = "1"
-            else:
-                fn_text = meta["path"]
-                rel_attr = "0"
+            fn_text, rel_attr = member_ref(idx, meta)
 
             # ComplexSource (not SimpleSource): with a <NODATA> child GDAL SKIPS
             # source pixels equal to nodata when compositing. Hex mini-COGs are
@@ -688,13 +703,10 @@ def _build_mosaic_vrt(
     if carry_mask and any(m["own_mask"] for m in metas):
         mask_el = ET.SubElement(root, "MaskBand")
         mask_band = ET.SubElement(mask_el, "VRTRasterBand", {"dataType": "Byte"})
-        for meta in metas:
+        for idx, meta in enumerate(metas):
             t = meta["transform"]
             src_el = ET.SubElement(mask_band, "ComplexSource")
-            if vrt_paths == "relative":
-                fn_text, rel_attr = os.path.basename(meta["path"]), "1"
-            else:
-                fn_text, rel_attr = meta["path"], "0"
+            fn_text, rel_attr = member_ref(idx, meta)
             ET.SubElement(
                 src_el, "SourceFilename", {"relativeToVRT": rel_attr}
             ).text = fn_text

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import xml.etree.ElementTree as ET
 from test._volume_safe import open_raster
 
@@ -28,6 +29,7 @@ from rasterio.transform import from_origin
 from rasterio.warp import reproject
 from rasterio.windows import Window
 
+from databricks.labs.gbx.ds import _mosaic as mosaic_mod
 from databricks.labs.gbx.ds._mosaic import mint_vrt, minted_vrt
 from databricks.labs.gbx.ds.cog_writer import _build_mosaic_vrt
 
@@ -164,13 +166,14 @@ def test_sample_points_match_the_analytic_ramp(pair):
     with rasterio.open(vrt) as v:
         pts_a = [(745000.0 + 1000.0 * i, 4437000.0 - 400.0 * i) for i in range(5)]
         for x, y in pts_a:  # west of B
+            cx, cy = v.xy(*v.index(x, y))  # a pixel holds the ramp at its centre
             val = next(v.sample([(x, y)]))[0]
             assert val == pytest.approx(
-                float(_ramp(np.float64(x), np.float64(y))), abs=5e-3
+                float(_ramp(np.float64(cx), np.float64(cy))), abs=5e-3
             )
         pts_b = [(756800.0 + 500.0 * i, 4437000.0 - 300.0 * i) for i in range(4)]
         for x, y in pts_b:  # east of A's 756 km edge, inside B (to ~759 km)
-            bx, by = to_b.transform(x, y)
+            bx, by = to_b.transform(*v.xy(*v.index(x, y)))
             expect = 0.001 * (bx - 240000.0) + 0.002 * (by - 4430000.0)
             val = next(v.sample([(x, y)]))[0]
             assert val == pytest.approx(expect, abs=1e-2)
@@ -513,16 +516,32 @@ def test_a_colour_table_makes_the_default_nearest(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def _warped_folder(out):
+    """The one folder of warped VRTs beside *out*: ``<stem>_warped_<token>``."""
+    stem = os.path.splitext(os.path.basename(out))[0]
+    found = [
+        d
+        for d in os.listdir(os.path.dirname(out))
+        if d.startswith(stem + "_warped_")
+        and os.path.isdir(os.path.join(os.path.dirname(out), d))
+    ]
+    assert len(found) == 1, found
+    return os.path.join(os.path.dirname(out), found[0])
+
+
 def test_out_keeps_the_warped_members_beside_it(tmp_path, pair):
     a, b = pair
     out = str(tmp_path / "keep" / "mosaic.vrt")
     assert mint_vrt([a, b], out=out) == out
-    assert os.path.isdir(tmp_path / "keep" / "mosaic_warped")
+    folder = _warped_folder(out)
+    assert [f for f in os.listdir(folder) if f.startswith("warp_")]
     with rasterio.open(out) as v, rasterio.open(mint_vrt([a, b])) as w:
         assert v.shape == w.shape
         assert v.read(1, window=Window(100, 100, 50, 50)) == pytest.approx(
             w.read(1, window=Window(100, 100, 50, 50))
         )
+    # the same inputs name the same folder; other inputs, another
+    assert _warped_folder(str(mint_vrt([a, b], out=out))) == folder
 
 
 def test_minted_vrt_removes_the_warped_members(pair):
@@ -646,3 +665,270 @@ def test_a_palette_and_a_plain_source_need_a_kind(tmp_path):
     assert _warp_alg(mint_vrt([a, b], crs="EPSG:32613", kind="categorical")) == {
         "NearestNeighbour"
     }
+
+
+# ---------------------------------------------------------------------------
+# 7. The target grid rule: native sources are never wrapped
+# ---------------------------------------------------------------------------
+
+
+def _naip_like(tmp_path, res=0.6, size=400):
+    """Two native UTM 13 tiles and one UTM 14 tile, all at the same nominal pixel size."""
+    n1 = _write(tmp_path / "n1.tif", "EPSG:32613", 753000.0, 4437000.0, res, size, size)
+    n2 = _write(
+        tmp_path / "n2.tif",
+        "EPSG:32613",
+        753000.0 + size * res,
+        4437000.0,
+        res,
+        size,
+        size,
+    )
+    f = _write(tmp_path / "f.tif", "EPSG:32614", 242000.0, 4437000.0, res, size, size)
+    return n1, n2, f
+
+
+def _member_names(vrt):
+    return {
+        os.path.basename(e.text) for e in ET.parse(vrt).getroot().iter("SourceFilename")
+    }
+
+
+@pytest.mark.parametrize("res", [0.6, 0.3, 1.0, 10.0])
+def test_native_and_foreign_at_the_same_nominal_size(tmp_path, res):
+    """Only the foreign tile is wrapped, and the mosaic has the nominal size, not its UTM scale estimate."""
+    n1, n2, f = _naip_like(tmp_path, res)
+    for order in ([n1, n2, f], [f, n1, n2]):
+        vrt = mint_vrt(order)
+        with rasterio.open(vrt) as v:
+            assert v.crs.to_epsg() == 32613
+            assert v.res == (res, res)  # exactly, not 0.59997
+        folder = os.path.dirname(vrt)
+        assert [x for x in os.listdir(folder) if x.startswith("warp_")] == [
+            next(
+                x for x in os.listdir(folder) if x.startswith("warp_") and "_f.vrt" in x
+            )
+        ]
+        assert {"n1.tif", "n2.tif"} <= _member_names(vrt)  # the natives, as they are
+
+
+def test_a_finer_foreign_source_sets_the_pixel_size(tmp_path):
+    """The finest size wins even when it is the foreign source's: the natives are then resampled."""
+    n1 = _write(tmp_path / "n1.tif", "EPSG:32613", 753000.0, 4437000.0, 0.6, 400, 400)
+    n2 = _write(tmp_path / "n2.tif", "EPSG:32613", 753240.0, 4437000.0, 0.6, 400, 400)
+    f = _write(tmp_path / "f.tif", "EPSG:32614", 242000.0, 4437000.0, 0.3, 800, 800)
+    vrt = mint_vrt([n1, n2, f])
+    with rasterio.open(vrt) as v:
+        assert v.res == (0.3, 0.3)
+    assert (
+        len([x for x in os.listdir(os.path.dirname(vrt)) if x.startswith("warp_")]) == 3
+    )
+
+
+def test_the_majority_crs_is_not_the_first_listed(pair):
+    a, b = pair
+    for order in ([a, b], [b, a]):
+        with rasterio.open(mint_vrt(order)) as v:
+            assert v.crs.to_epsg() == 32613
+
+
+def test_same_crs_sources_of_two_pixel_sizes_resample_to_the_finest(tmp_path):
+    """The change from the first tile's size: the 20 m tile is warped onto the 10 m grid."""
+    coarse = _write(
+        tmp_path / "c20.tif", "EPSG:32613", 744000.0, 4440000.0, 20.0, 300, 200
+    )
+    fine = _write(
+        tmp_path / "f10.tif", "EPSG:32613", 750000.0, 4440000.0, 10.0, 600, 400
+    )
+    vrt = mint_vrt([coarse, fine])
+    with rasterio.open(vrt) as v:
+        assert v.res == (10.0, 10.0) and v.crs.to_epsg() == 32613
+        got = v.read(1)
+    folder = os.path.dirname(vrt)
+    assert [x for x in os.listdir(folder) if x.startswith("warp_")] == [
+        next(x for x in os.listdir(folder) if "c20" in x)
+    ]
+    want = _oracle(vrt, [coarse, fine])
+    both = (got != ND) & (want != ND)
+    assert both.sum() > 1000
+    np.testing.assert_allclose(got[both][::40], want[both][::40], atol=5e-3)
+
+
+def test_the_warp_lands_on_the_grid_lines_of_a_source_off_the_lattice(tmp_path):
+    """The anchor is the native source's own origin, in x and y, not a multiple of the pixel size."""
+    ox, oy = 238003.7, 4440002.3
+    native = _write(tmp_path / "nat.tif", "EPSG:32614", ox, oy, 10.0, 600, 400)
+    foreign = _write(
+        tmp_path / "frn.tif", "EPSG:32613", 744000.0, 4440000.0, 20.0, 300, 200
+    )
+    vrt = mint_vrt([native, foreign], crs="EPSG:32614", resolution=10.0)
+    folder = os.path.dirname(vrt)
+    side = next(x for x in os.listdir(folder) if x.startswith("warp_"))
+    gt = ET.parse(os.path.join(folder, side)).getroot().find("GeoTransform").text
+    c, _, _, f, _, _ = (float(v) for v in gt.split(","))
+
+    def on_lattice(delta):
+        r = delta % 10.0
+        return min(r, 10.0 - r) < 1e-6
+
+    assert on_lattice(c - ox) and on_lattice(oy - f)
+    with rasterio.open(vrt) as v:
+        assert on_lattice(v.transform.c - ox) and on_lattice(oy - v.transform.f)
+
+
+# ---------------------------------------------------------------------------
+# 8. Relative links, a copy of the mosaic and its folder, a failed run
+# ---------------------------------------------------------------------------
+
+
+def _tiles_under(root):
+    os.makedirs(root, exist_ok=True)
+    a = _write(
+        pathlib.Path(root) / "a.tif", "EPSG:32613", 744000.0, 4440000.0, 20.0, 600, 300
+    )
+    b = _write(
+        pathlib.Path(root) / "b.tif",
+        "EPSG:32614",
+        238000.0,
+        4440000.0,
+        10.0,
+        900,
+        600,
+        fn=lambda x, y: (0.001 * (x - 240000.0) + 0.002 * (y - 4430000.0)).astype(
+            "float32"
+        ),
+    )
+    return a, b
+
+
+def test_the_mosaic_and_its_folder_copy_as_one(tmp_path):
+    root = tmp_path / "root"
+    a, b = _tiles_under(str(root))
+    out = str(root / "mosaic.vrt")
+    mint_vrt([a, b], out=out)
+    text = pathlib.Path(out).read_text()
+    assert 'relativeToVRT="0"' not in text  # every member is under the mosaic's folder
+    assert str(root) not in text
+    with rasterio.open(out) as v:
+        before = v.read(1)
+    # copy the whole root, then remove the original: nothing may point back at it
+    moved = tmp_path / "moved"
+    shutil.copytree(root, moved)
+    shutil.rmtree(root)
+    with rasterio.open(str(moved / "mosaic.vrt")) as v:
+        np.testing.assert_array_equal(v.read(1), before)
+
+
+def test_a_source_outside_the_mosaic_folder_is_named_by_its_path(tmp_path):
+    n1, n2, f = _naip_like(tmp_path, 10.0, 100)
+    out = str(tmp_path / "keep" / "m.vrt")
+    mint_vrt([n1, n2, f], out=out)
+    text = pathlib.Path(out).read_text()
+    # the natives are on the target grid and outside the folder: named by absolute path
+    assert str(tmp_path / "n1.tif") in text and 'relativeToVRT="0"' in text
+    # the warped one is named relative to the mosaic, and names its own source by absolute path
+    assert "_warped_" in text and 'relativeToVRT="1"' in text
+    folder = pathlib.Path(_warped_folder(out))
+    side = next(x for x in os.listdir(folder) if x.startswith("warp_"))
+    sidecar = (folder / side).read_text()
+    assert str(tmp_path / "f.tif") in sidecar and 'relativeToVRT="0"' in sidecar
+
+
+def test_a_failed_run_leaves_an_earlier_mosaic_as_it_was(tmp_path, pair, monkeypatch):
+    a, b = pair
+    out = str(tmp_path / "keep" / "m.vrt")
+    mint_vrt([a, b], out=out)
+    folder = _warped_folder(out)
+    stray = pathlib.Path(folder) / "keep_me.txt"
+    stray.write_text("a user's file")
+    before = {
+        "mosaic": pathlib.Path(out).read_bytes(),
+        "listing": sorted(os.listdir(folder)),
+        "parent": sorted(os.listdir(os.path.dirname(out))),
+    }
+
+    def same():
+        assert pathlib.Path(out).read_bytes() == before["mosaic"]
+        assert sorted(os.listdir(folder)) == before["listing"]
+        assert stray.read_text() == "a user's file"
+        assert sorted(os.listdir(os.path.dirname(out))) == before["parent"]
+
+    # a refusal before anything is written
+    with pytest.raises(ValueError):
+        mint_vrt([a, b], out=out, crs="EPSG:32614", resolution=1e-6)
+    same()
+    # a failure while the warped VRTs are made (the same inputs: the same folder)
+    real = mosaic_mod._write_warped
+    calls = []
+
+    def boom(*args, **kw):
+        calls.append(1)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mosaic_mod, "_write_warped", boom)
+    with pytest.raises(OSError):
+        mint_vrt([a, b], out=out)
+    same()
+    monkeypatch.setattr(mosaic_mod, "_write_warped", real)
+    # a failure while publishing, for other inputs: nothing of this call stays, the earlier mosaic is intact
+    from databricks.labs.gbx.ds import writer
+
+    def fail_publish(*args, **kw):
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(writer, "_publish_merged", fail_publish)
+    with pytest.raises(OSError):
+        mint_vrt([a, b], out=out, resolution=25.0)
+    same()
+
+
+# ---------------------------------------------------------------------------
+# 9. What a mint opens and reads
+# ---------------------------------------------------------------------------
+
+
+def test_each_header_opens_once_and_a_warped_source_twice(tmp_path, monkeypatch):
+    from databricks.labs.gbx.ds import cog_writer
+    from databricks.labs.gbx.pyrx import _env
+
+    n1, n2, f = _naip_like(tmp_path, 10.0, 100)
+    opened = []
+    for mod in (cog_writer, _env):
+        real = mod.open_raster
+
+        def spy(path, *a, _real=real, **k):
+            opened.append(os.path.basename(str(path)))
+            return _real(path, *a, **k)
+
+        monkeypatch.setattr(mod, "open_raster", spy)
+    vrt = mint_vrt([n1, n2, f])
+    counts = {name: opened.count(name) for name in set(opened)}
+    assert counts == {
+        "n1.tif": 1,
+        "n2.tif": 1,
+        "f.tif": 2,
+    }, counts  # the warped VRTs are never read back
+    assert vrt
+
+
+def test_mint_reads_no_pixel(pair, monkeypatch):
+    from rasterio.io import DatasetReader
+
+    def no_read(self, *a, **k):
+        raise AssertionError("mint_vrt read a pixel")
+
+    monkeypatch.setattr(DatasetReader, "read", no_read)
+    a, b = pair
+    assert mint_vrt([a, b])
+
+
+def test_a_mosaic_too_large_to_address_is_refused(tmp_path):
+    """Each member is small at 1e-5 degrees' worth of pixels; together they span more than 2^31."""
+    a = _write(tmp_path / "a.tif", "EPSG:32613", 744000.0, 4440000.0, 20.0, 100, 100)
+    b = _write(
+        tmp_path / "b.tif", "EPSG:32613", 744000.0 + 3.0e9, 4440000.0, 10.0, 100, 100
+    )
+    with pytest.raises(
+        ValueError, match=r"mosaic would be.*Fix: pass a coarser resolution="
+    ):
+        mint_vrt([a, b], crs="EPSG:32613", resolution=1.0)

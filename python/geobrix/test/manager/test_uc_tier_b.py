@@ -280,16 +280,15 @@ def test_members_and_result_together_over_the_cap_are_refused_before_a_pixel_is_
     assert "combine_by_key(" in str(err.value)
 
 
-def test_a_mosaic_of_tiles_in_two_crs_over_the_cap_names_the_grid_steps_before_the_vrt(
+def test_a_mosaic_of_tiles_in_two_crs_over_the_cap_names_the_vrt_route_with_no_step_first(
     tmp_path, monkeypatch
 ):
+    """mint_vrt takes tiles in any CRS and pixel size, so the Fix sends the mixed group straight to it."""
     monkeypatch.setattr(tier_b, "DECODED_CAP", 300)
     with pytest.raises(ValueError) as err:
         tier_b.HANDLERS["gbx_rst_merge"](_built("aa_mixed_crs", tmp_path))
     text = str(err.value)
-    assert "gbx_rst_transform" in text and text.index("gbx_rst_transform") < text.index(
-        "mint_vrt("
-    )
+    assert "mint_vrt(" in text and "gbx_rst_transform" not in text
 
 
 def test_a_mosaic_the_sandbox_would_have_to_stream_is_refused_with_the_vrt_route(

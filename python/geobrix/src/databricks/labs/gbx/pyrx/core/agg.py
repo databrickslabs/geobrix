@@ -368,7 +368,7 @@ _VRT_ROUTE = (
 _MOSAIC_ROUTE = (
     "keep the tiles as files on a Volume and build the mosaic over them with "
     'databricks.labs.gbx.rasterx.helpers.mint_vrt(paths, out="/Volumes/...") '
-    "(or the cog_gbx writer with vrtMosaic=true), then read the VRT"
+    "(tiles in any CRS and pixel size; or the cog_gbx writer with vrtMosaic=true), then read the VRT"
 )
 _COMBINE_ROUTE = (
     "combine the tiles per key, outside the aggregate, with "
@@ -380,12 +380,6 @@ _COMBINE_OUT_ROUTE = (
     "retile the tiles first (gbx_rst_retile) so each result is smaller (the result is then one raster per sub-tile, "
     "not one per key), or combine them per key, outside the aggregate, with "
     "databricks.labs.gbx.rasterx.helpers.combine_by_key(...) where the result fits"
-)
-# A VRT (mint_vrt, merge_by_key(method="vrt")) needs every member on one CRS and pixel size: a mixed group is brought to
-# one grid first, as merge_tiles itself does onto its reference grid.
-_ONE_GRID = (
-    "bring the tiles to one CRS and pixel size first (gbx_rst_transform to one SRID, gbx_rst_resample_to_res to one "
-    "pixel size), then "
 )
 
 
@@ -406,9 +400,10 @@ def _mixed_grid(hdrs, ref_crs) -> bool:
     )
 
 
-def _vrt_fix(route: str, mixed: bool) -> str:
-    """*route*, led by the step that gives a mixed group the one grid its VRT needs."""
-    return _ONE_GRID + route if mixed else route
+def _vrt_fix(route: str, mixed: bool = False) -> str:
+    """The Fix text of a VRT *route*. A mixed group (*mixed*) needs no step first: ``mint_vrt`` and
+    ``merge_by_key(method="vrt")`` both put it on one grid themselves."""
+    return route
 
 
 class _Hdr:

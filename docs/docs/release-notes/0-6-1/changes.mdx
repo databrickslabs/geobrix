@@ -180,6 +180,16 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A raster with no CRS at all still gives SRID 0. The default mode is unchanged.
 - **`gbx_st_legacyaswkb` returns `BINARY` WKB in native mode too,** like every `*_aswkb`. It had returned a `GEOMETRY` in a native session.
 
+### VRT mosaics from `mint_vrt` {#raster-mint-vrt}
+
+- **`mint_vrt` resamples sources of one CRS and different pixel sizes to the finest.**
+  - Before, the mosaic took the first tile's pixel size and placed the others at the wrong scale, with no error.
+  - A call over sources on one CRS and pixel size writes the same VRT as before.
+- **`mint_vrt` raises with a `Fix:` where it used to build a mosaic that looked fine.**
+  - A source with no CRS among sources that have one, and two CRSs that cover the same area.
+  - A warp with no NoData on any source, and a NoData that the dtype cannot hold.
+  - A mask band with no NoData on a source that needs a warp.
+
 ## Grid functions {#grid}
 
 - **Every BNG function accepts a resolution as digit text, such as `'3'`.**

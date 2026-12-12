@@ -24,13 +24,17 @@ Exported names
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
+import numbers
 import os
 import re
 import shutil
+import uuid
 from contextlib import contextmanager
 from typing import Iterator, List, Optional, Sequence, Tuple, Union
+from xml.sax.saxutils import escape
 
 from databricks.labs.gbx.ds.cog_writer import _build_mosaic_vrt, _tile_meta
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
@@ -61,9 +65,13 @@ _RESAMPLING = {
 _CLASS_SAFE = frozenset({"nearest", "mode"})
 _KINDS = ("continuous", "categorical")
 _MAX_DIM = 2**31 - 1
-_SAME = (
-    1e-9  # relative tolerance of "the same pixel size" (as the merge's mixed-grid test)
-)
+# Relative tolerance of "the same pixel size": float noise in a tile's header is not a different size, and a
+# call over such tiles keeps the plain (no warp) mosaic it always built.
+_SAME = 1e-6
+# A foreign source's pixel size is an estimate (the UTM scale factor moves 0.6 m to 0.59997 m): it is rounded to
+# this many significant figures, and snapped to a source's own size within _SNAP.
+_SIG = 4
+_SNAP = 1e-3
 
 
 def _fix(msg: str, fix: str) -> ValueError:
@@ -101,7 +109,7 @@ def _check_args(resolution, resampling, kind, nodata):
             else (resolution, resolution)
         )
         ok = len(vals) == 2 and all(
-            isinstance(v, (int, float))
+            isinstance(v, numbers.Real)
             and not isinstance(v, bool)
             and math.isfinite(v)
             and v > 0
@@ -133,7 +141,9 @@ def _check_args(resolution, resampling, kind, nodata):
             f"resampling {name!r} would blend class codes into values that are no class",
             "use resampling='nearest' or 'mode' for categorical data, or kind='continuous' to blend",
         )
-    if nodata is not None and not isinstance(nodata, (int, float)):
+    if nodata is not None and (
+        not isinstance(nodata, numbers.Real) or isinstance(nodata, bool)
+    ):
         raise _fix(
             f"nodata {nodata!r} is not a number",
             "pass a number such as -9999 or float('nan')",
@@ -142,8 +152,9 @@ def _check_args(resolution, resampling, kind, nodata):
 
 
 def _majority_crs(metas: List[dict]):
-    """The CRS whose sources cover the most area (square metres, whatever the CRS units): one per distinct CRS.
-    A tie raises, since no CRS is then the majority."""
+    """The CRS whose sources cover the most area: each source's planar area in its own CRS, in square metres, summed
+    per distinct CRS (overlaps count twice). A tie raises, since no CRS is then the majority.
+    """
     from shapely.geometry import box
 
     from databricks.labs.gbx.core.crs import area_m2, crs_equal, crs_to_canonical
@@ -168,11 +179,28 @@ def _majority_crs(metas: List[dict]):
     return groups[0][0]
 
 
+def _round_sig(x: float) -> float:
+    return float(f"{x:.{_SIG - 1}e}")
+
+
+def _nominal(estimate: float, native: List[float]) -> float:
+    """A foreign source's estimated pixel size as the size it was made at: the size of a source already on the
+    target when they agree within ``_SNAP`` (0.59997 -> the 0.6 of its neighbour), else rounded to ``_SIG``
+    significant figures."""
+    r = _round_sig(estimate)
+    for v in native:
+        if math.isclose(r, v, rel_tol=_SNAP):
+            return v
+    return r
+
+
 def _resolve_target(metas: List[dict], crs, res):
-    """The target ``(crs, (xres, yres))`` and which sources are not on it, or ``None`` when every source already is.
+    """The target ``(crs, (xres, yres), warp)``, or ``None`` when every source already is on it.
 
     The rule, where the caller gives neither: the CRS that covers the most area, and the finest pixel size among
-    the sources, each in the units of that CRS.
+    the sources. A source in the target CRS counts at its own size, exactly; a source in another CRS counts at the
+    size it would have in the target (see :func:`_nominal`). ``warp`` is True for each source off the target
+    grid: another CRS, or another pixel size.
     """
     from rasterio.warp import calculate_default_transform
 
@@ -200,23 +228,29 @@ def _resolve_target(metas: List[dict], crs, res):
             target = resolve_crs(crs)
         except Exception as exc:  # noqa: BLE001 - resolve_crs names its own Fix
             raise _fix(
-                f"crs {crs!r} is not a CRS ({exc})", "pass EPSG:<code>, WKT or an SRID"
+                f"crs {crs!r} is not a CRS ({exc})",
+                "pass EPSG:<code>, WKT or an SRID",
             ) from exc
     else:
         target = _majority_crs(metas)
     in_target = [crs_equal(target, m["crs"]) for m in metas]
-
-    def own_pixel(m, same):
-        if same:
-            return _pixel(m)
-        t, _, _ = calculate_default_transform(
-            m["crs"], target, m["width"], m["height"], *_bounds(m)
-        )
-        return abs(t.a), abs(t.e)
-
-    pixels = [own_pixel(m, same) for m, same in zip(metas, in_target)]
     if res is None:
-        res = (min(p[0] for p in pixels), min(p[1] for p in pixels))
+        native = [_pixel(m) for m, same in zip(metas, in_target) if same]
+        sizes = list(native)
+        for m, same in zip(metas, in_target):
+            if same:
+                continue
+            t, _, _ = calculate_default_transform(
+                m["crs"], target, m["width"], m["height"], *_bounds(m)
+            )
+            est = (abs(t.a), abs(t.e))
+            sizes.append(
+                (
+                    _nominal(est[0], [n[0] for n in native]),
+                    _nominal(est[1], [n[1] for n in native]),
+                )
+            )
+        res = (min(z[0] for z in sizes), min(z[1] for z in sizes))
     warp = [
         (not same) or (not _same_pixel(_pixel(m), res))
         for m, same in zip(metas, in_target)
@@ -251,7 +285,8 @@ def _choose_resampling(name, kind, metas, warp):
 
 def _fill_value(metas, warp, nodata):
     """``(mosaic NoData, [each source's own NoData])``. The mosaic's is the caller's, else the first source's that
-    declares one: the value the warped members fill outside their footprint with."""
+    declares one: the value the warped members fill outside their footprint with. A source's own is that of its
+    first band that has one (a warp takes one NoData for all bands)."""
     own = [next((v for v in m["nodatavals"] if v is not None), None) for m in metas]
     fill = (
         nodata if nodata is not None else next((v for v in own if v is not None), None)
@@ -262,19 +297,20 @@ def _fill_value(metas, warp, nodata):
             "footprint with (the fill would be 0, a valid value, and would paint over its neighbour)",
             "pass nodata= (for example nodata=0 for 8-bit imagery or nodata=-9999 for elevation), or set one on the sources",
         )
+    fill = float(fill)
     import numpy as np
 
     for m, w in zip(metas, warp):
         if not w:
             continue
-        dt = np.dtype(m["dtypes"][0])
-        if np.issubdtype(dt, np.integer):
-            info = np.iinfo(dt)
-            if not (float(fill).is_integer() and info.min <= fill <= info.max):
-                raise _fix(
-                    f"NoData {fill!r} cannot be stored in {_name(m)}, a {dt.name} raster",
-                    f"pass nodata= a value that {dt.name} holds ({info.min} to {info.max}), or convert the source first",
-                )
+        for dt in {np.dtype(d) for d in m["dtypes"]}:
+            if np.issubdtype(dt, np.integer):
+                info = np.iinfo(dt)
+                if not (fill.is_integer() and info.min <= fill <= info.max):
+                    raise _fix(
+                        f"NoData {fill!r} cannot be stored in {_name(m)}, a {dt.name} raster",
+                        f"pass nodata= a value that {dt.name} holds ({info.min} to {info.max}), or convert the source first",
+                    )
     return fill, own
 
 
@@ -306,33 +342,67 @@ def _grid_of(meta, target, res, anchor):
     )
 
 
-def _write_warped(path, meta, target, grid, resampling, src_nodata, fill, dest) -> None:
-    """Write the warped VRT of one source onto *grid* to *dest*. Nothing is read: GDAL reads the source only
-    when a window of the mosaic is."""
+def _under(path: str, root: str) -> Optional[str]:
+    """*path* relative to the folder *root*, with ``/``, or ``None`` when it is not under it."""
+    rel = os.path.relpath(path, root)
+    if rel.split(os.sep)[0] == os.pardir or os.path.isabs(rel):
+        return None
+    return rel.replace(os.sep, "/")
+
+
+def _write_warped(
+    path, target, grid, resampling, src_nodata, fill, dest, source_ref=None
+) -> None:
+    """Write the warped VRT of one source onto *grid* to *dest*. This opens the source once and reads no pixel:
+    GDAL reads it only when a window of the mosaic is. *source_ref*: the path of the source relative to the folder
+    the warped VRT will sit in, where it sits under the mosaic's folder (the pair then moves as one).
+    """
     from rasterio.enums import Resampling
     from rasterio.vrt import WarpedVRT
 
     from databricks.labs.gbx.pyrx._env import open_raster
 
     transform, width, height = grid
-    with open_raster(path) as src, WarpedVRT(
-        src,
-        crs=target,
-        transform=transform,
-        width=width,
-        height=height,
-        resampling=Resampling[resampling],
-        nodata=fill,
-        src_nodata=src_nodata,
-    ) as vrt:
+    with (
+        open_raster(path) as src,
+        WarpedVRT(
+            src,
+            crs=target,
+            transform=transform,
+            width=width,
+            height=height,
+            resampling=Resampling[resampling],
+            nodata=fill,
+            src_nodata=src_nodata,
+        ) as vrt,
+    ):
         xml = vrt.tags(ns="xml:VRT")["xml:VRT"]
+    if source_ref is not None:
+        xml = re.sub(
+            r'<SourceDataset relativeToVRT="0">.*?</SourceDataset>',
+            lambda _: f'<SourceDataset relativeToVRT="1">{escape(source_ref)}</SourceDataset>',
+            xml,
+            count=1,
+            flags=re.S,
+        )
     with open(dest, "w", encoding="utf-8") as fh:
         fh.write(xml)
 
 
-def _warp_members(abs_paths, metas, plan, resampling, kind, nodata, dest_dir):
-    """Replace each source that is not on the target grid by its warped VRT in *dest_dir*; return ``(paths, metas,
-    fill)`` for the mosaic builder."""
+def _warp_members(
+    abs_paths, metas, plan, resampling, kind, nodata, work_dir, root, folder_stem=None
+):
+    """Write the warped VRT of each source off the target grid into *work_dir*, and describe the mosaic over them.
+
+    *root* is the folder the mosaic will sit in. A member under it is linked by a path relative to the mosaic, so
+    the mosaic and its folder can be copied together. The warped VRTs sit in *root* (``folder_stem=None``) or in
+    ``<root>/<folder_stem>_warped_<token>``; the token names the inputs, so one set of inputs always has one folder
+    and a different set never reuses it. Each source header is opened once to decide the grid (by the caller) and
+    once more for each warped source here; nothing is read back.
+
+    Returns ``(paths, metas, fill, refs, folder)``: the member paths, headers and relative links of the mosaic
+    builder, the mosaic NoData, and the folder name (``""`` for *root*).
+    """
     target, res, warp = plan
     name = _choose_resampling(resampling, kind, metas, warp)
     fill, own = _fill_value(metas, warp, nodata)
@@ -352,17 +422,140 @@ def _warp_members(abs_paths, metas, plan, resampling, kind, nodata, dest_dir):
     anchor = (
         (t0.c, t0.f) if t0 is not None else (0.0, 0.0)
     )  # on grid lines of a source that is not resampled
-    os.makedirs(dest_dir, exist_ok=True)
-    paths, new_metas = list(abs_paths), list(metas)
-    for i, (m, w) in enumerate(zip(metas, warp)):
-        if not w:
+    grids = {
+        i: _grid_of(m, target, res, anchor)
+        for i, (m, w) in enumerate(zip(metas, warp))
+        if w
+    }
+
+    # the whole mosaic must stay addressable, not only each member
+    lefts, rights, tops, bottoms = [], [], [], []
+    for i, m in enumerate(metas):
+        if i in grids:
+            tr, w_, h_ = grids[i]
+        else:
+            tr, w_, h_ = m["transform"], m["width"], m["height"]
+        lefts.append(tr.c)
+        rights.append(tr.c + w_ * abs(tr.a))
+        tops.append(tr.f)
+        bottoms.append(tr.f - h_ * abs(tr.e))
+    cols = (max(rights) - min(lefts)) / res[0]
+    rows = (max(tops) - min(bottoms)) / res[1]
+    if cols > _MAX_DIM or rows > _MAX_DIM:
+        raise _fix(
+            f"the mosaic would be {cols:.0f} x {rows:.0f} pixels at {res[0]:g} x {res[1]:g}",
+            "pass a coarser resolution=, or mosaic the sources of one area at a time",
+        )
+
+    folder = ""
+    if folder_stem is not None:
+        from databricks.labs.gbx.core.crs import crs_to_canonical
+
+        key = repr(
+            (
+                abs_paths,
+                crs_to_canonical(target),
+                res,
+                name,
+                fill,
+                [own[i] for i in grids],
+            )
+        )
+        folder = f"{folder_stem}_warped_{hashlib.sha1(key.encode()).hexdigest()[:8]}"
+    folder_dir = os.path.join(root, folder) if folder else root
+
+    paths, new_metas, refs = list(abs_paths), list(metas), [None] * len(metas)
+    for i, m in enumerate(metas):
+        if i not in grids:
+            refs[i] = _under(
+                abs_paths[i], root
+            )  # None: not under root, linked by its path
             continue
         stem = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.splitext(_name(m))[0])[:40]
-        dest = os.path.join(dest_dir, f"warp_{i:05d}_{stem}.vrt")
-        grid = _grid_of(m, target, res, anchor)
-        _write_warped(abs_paths[i], m, target, grid, name, own[i], fill, dest)
-        paths[i], new_metas[i] = dest, _tile_meta(dest)
-    return paths, new_metas, fill
+        fname = f"warp_{i:05d}_{stem}.vrt"
+        under = _under(abs_paths[i], root)
+        _write_warped(
+            abs_paths[i],
+            target,
+            grids[i],
+            name,
+            own[i],
+            fill,
+            os.path.join(work_dir, fname),
+            None if under is None else os.path.relpath(abs_paths[i], folder_dir),
+        )
+        tr, w_, h_ = grids[i]
+        paths[i] = os.path.join(work_dir, fname)
+        refs[i] = f"{folder}/{fname}" if folder else fname
+        # the header of the warped VRT, from what is known: nothing is opened or read back
+        new_metas[i] = {
+            "path": paths[i],
+            "width": w_,
+            "height": h_,
+            "transform": tr,
+            "crs": target,
+            "dtypes": m["dtypes"],
+            "count": m["count"],
+            "nodatavals": (fill,) * m["count"],
+            "colorinterp": m["colorinterp"],
+            "own_mask": False,
+            "alpha": m["alpha"],
+        }
+    return paths, new_metas, fill, refs, folder
+
+
+def _members_in(vrt_path: str) -> int:
+    """How many distinct members a VRT file names."""
+    with open(vrt_path, encoding="utf-8") as fh:
+        return len(
+            set(re.findall(r"<SourceFilename[^>]*>(.*?)</SourceFilename>", fh.read()))
+        )
+
+
+def _publish(
+    built: str, work_dir: str, out: str, dest_dir: str, folder: str, refs, paths
+) -> None:
+    """Publish a mosaic built in *work_dir* to *out*, with its warped VRTs in ``<dest_dir>/<folder>``.
+
+    The warped VRTs go first and the mosaic last, through a file beside *out* that replaces it, so a failed call
+    leaves a mosaic written earlier as it was. A failure removes only the files and the folder this call created.
+    """
+    from databricks.labs.gbx.ds.writer import _publish_merged
+
+    os.makedirs(dest_dir, exist_ok=True)
+    folder_dir = os.path.join(dest_dir, folder)
+    made_dir = not os.path.isdir(folder_dir)
+    os.makedirs(folder_dir, exist_ok=True)
+    made, staged = [], f"{out}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        for f in sorted(os.listdir(work_dir)):
+            if f.startswith("warp_"):
+                dst = os.path.join(folder_dir, f)
+                existed = os.path.exists(dst)
+                shutil.copyfile(os.path.join(work_dir, f), dst)
+                if not existed:
+                    made.append(dst)
+        members = len({r if r is not None else p for r, p in zip(refs, paths)})
+        _publish_merged(built, staged, members, _members_in)
+        try:
+            os.replace(staged, out)
+        except OSError:  # a filesystem that cannot rename over a file: copy the bytes
+            shutil.copyfile(staged, out)
+    except Exception:
+        for f in made:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        if made_dir:
+            try:
+                os.rmdir(folder_dir)  # only if nothing else is in it
+            except OSError:
+                pass
+        raise
+    finally:
+        if os.path.exists(staged):
+            os.remove(staged)
 
 
 def mint_vrt(
@@ -390,12 +583,19 @@ def mint_vrt(
     **Sources on different grids.**  Tiles may differ in CRS and pixel size.
     The mosaic is built on one target CRS and pixel size: the *crs* and
     *resolution* given, else the CRS that covers the most area (a tie raises)
-    and the finest pixel size among the sources, in that CRS's units.  Each
-    source not on that grid is wrapped in a warped VRT written as a ``.vrt``
-    file (beside the mosaic, in its temp folder, or in ``<out stem>_warped/``
-    with *out*), and the mosaic composites those.  Nothing is read until a
-    window of the mosaic is.  Sources already on the grid are referenced as
-    they are, so a call over one CRS and pixel size gives the VRT it always did.
+    and the finest pixel size among the sources, in that CRS's units.  A
+    source already on that CRS and pixel size is referenced as it is.  Each
+    other source is wrapped in a warped VRT written as a ``.vrt`` file (in
+    the mosaic's temp folder, or in ``<out stem>_warped_<token>/`` beside
+    *out*), and the mosaic composites those.  No pixel is read until a
+    window of the mosaic is.  A call over one CRS and pixel size gives the
+    VRT it always did.
+
+    With *out*, a mosaic over warped members names the files under *out*'s
+    folder by relative paths, so the mosaic and its folders can be copied
+    together; a source elsewhere is named by its absolute path.
+
+    Cost: each source header is opened once, a warped source twice.
 
     Parameters
     ----------
@@ -407,7 +607,7 @@ def mint_vrt(
         placed in a local temp directory (see
         :func:`~databricks.labs.gbx.pyrx.core.local_temp.new_local_temp_dir`).
         The caller is responsible for cleanup when the file is no longer
-        needed.
+        needed.  A failed call leaves a mosaic written earlier to *out* as it was.
     crs:
         Target CRS (``EPSG:n``, an SRID, WKT).  ``None``: the majority CRS by area.
     resolution:
@@ -421,7 +621,8 @@ def mint_vrt(
         colour table is categorical.  Categorical data with a blending resampling raises.
     nodata:
         The NoData of the mosaic and the fill of the warped members.  ``None``: the first NoData a source
-        declares.  A mosaic that needs a warp and has none raises.
+        declares (of its first band that has one).  A mosaic that needs a warp and has none raises.  A pixel of
+        a source equal to it is transparent, so pick a value the data never takes.
 
     Returns
     -------
@@ -433,7 +634,7 @@ def mint_vrt(
     ValueError
         With a ``Fix:`` line, for a source with no CRS among sources that have one, a tie for the majority
         CRS, a resampling that does not fit the data kind, no NoData for a warped mosaic, a NoData the dtype
-        cannot hold, or a target grid too large to address.
+        cannot hold, or a mosaic too large to address.
     """
     if not tile_paths:
         raise ValueError("mint_vrt: tile_paths must not be empty")
@@ -444,20 +645,73 @@ def mint_vrt(
     metas = [_tile_meta(p) for p in abs_paths]
     plan = _resolve_target(metas, crs, res)
 
+    if plan is None:
+        return _mint_one_grid(abs_paths, metas, out, nodata)
+
+    work = new_local_temp_dir("gbx_mint_")
+    if out is None:
+        # Transient: the mosaic and the warped VRTs sit in one private temp dir, linked relative to it, so
+        # removing it removes them.
+        try:
+            paths, member_metas, fill, refs, _ = _warp_members(
+                abs_paths, metas, plan, resampling_name, kind, nodata, work, work
+            )
+            vrt_path = _build_mosaic_vrt(
+                paths,
+                work,
+                vrt_paths="absolute",
+                metas=member_metas,
+                nodata=fill,
+                refs=refs,
+            )
+        except Exception:
+            shutil.rmtree(work, ignore_errors=True)  # created by this call
+            raise
+        _logger.debug(
+            "mint_vrt: wrote %d-tile transient VRT to %s", len(abs_paths), vrt_path
+        )
+        return vrt_path
+
+    # With out: build in a local folder, then publish (see _publish). The warped VRTs are linked relative to out.
+    out_abs = os.path.abspath(out)
+    dest_dir = os.path.dirname(out_abs)
+    try:
+        paths, member_metas, fill, refs, folder = _warp_members(
+            abs_paths,
+            metas,
+            plan,
+            resampling_name,
+            kind,
+            nodata,
+            work,
+            dest_dir,
+            folder_stem=os.path.splitext(os.path.basename(out_abs))[0],
+        )
+        built = _build_mosaic_vrt(
+            paths,
+            work,
+            vrt_paths="absolute",
+            metas=member_metas,
+            nodata=fill,
+            refs=refs,
+        )
+        _publish(built, work, out_abs, dest_dir, folder, refs, paths)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)  # created by this call
+    _logger.debug("mint_vrt: wrote %d-tile VRT to %s", len(abs_paths), out)
+    return out
+
+
+def _mint_one_grid(abs_paths, metas, out, nodata) -> str:
+    """The VRT over sources already on one CRS and pixel size: the mosaic builder over them as they are."""
+    tmp_dir = new_local_temp_dir("gbx_mint_")
     if out is not None:
         # Caller supplied a destination — write into a temp dir first, then move.
-        tmp_dir = new_local_temp_dir("gbx_mint_")
-        dest_dir = os.path.dirname(os.path.abspath(out))
-        warp_dir = os.path.splitext(os.path.abspath(out))[0] + "_warped"
         try:
-            paths, member_metas, fill = abs_paths, metas, nodata
-            if plan is not None:
-                paths, member_metas, fill = _warp_members(
-                    abs_paths, metas, plan, resampling_name, kind, nodata, warp_dir
-                )
             built = _build_mosaic_vrt(
-                paths, tmp_dir, vrt_paths="absolute", metas=member_metas, nodata=fill
+                abs_paths, tmp_dir, vrt_paths="absolute", metas=metas, nodata=nodata
             )
+            dest_dir = os.path.dirname(os.path.abspath(out))
             if dest_dir:
                 os.makedirs(dest_dir, exist_ok=True)
             # Content-only copy, NOT shutil.move/copy2: the destination may be a UC
@@ -465,27 +719,16 @@ def mint_vrt(
             # "Operation not permitted". copyfile writes bytes only (no stat/mode/mtime),
             # and the VRT references tiles by absolute path so its location is irrelevant.
             shutil.copyfile(built, out)
-        except Exception:
-            if plan is not None:
-                shutil.rmtree(warp_dir, ignore_errors=True)
-            raise
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
         _logger.debug("mint_vrt: wrote %d-tile VRT to %s", len(abs_paths), out)
         return out
 
     # Transient: write into a private temp dir.  The VRT references tiles by
-    # absolute path, so the temp dir location is irrelevant to rasterio.  The
-    # warped members, if any, go in the same dir, so removing it removes them.
-    tmp_dir = new_local_temp_dir("gbx_mint_")
+    # absolute path, so the temp dir location is irrelevant to rasterio.
     try:
-        paths, member_metas, fill = abs_paths, metas, nodata
-        if plan is not None:
-            paths, member_metas, fill = _warp_members(
-                abs_paths, metas, plan, resampling_name, kind, nodata, tmp_dir
-            )
         vrt_path = _build_mosaic_vrt(
-            paths, tmp_dir, vrt_paths="absolute", metas=member_metas, nodata=fill
+            abs_paths, tmp_dir, vrt_paths="absolute", metas=metas, nodata=nodata
         )
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -497,7 +740,7 @@ def mint_vrt(
 
 
 @contextmanager
-def minted_vrt(tile_paths: List[str]) -> Iterator[str]:
+def minted_vrt(tile_paths: List[str], **grid) -> Iterator[str]:
     """Context-manager form of :func:`mint_vrt` that cleans up the temp VRT.
 
     Builds a transient VRT over *tile_paths* in a private temp directory
@@ -522,13 +765,16 @@ def minted_vrt(tile_paths: List[str]) -> Iterator[str]:
     tile_paths:
         Non-empty list of absolute paths to COG tiles (same constraints as
         :func:`mint_vrt`).
+    grid:
+        The target-grid arguments of :func:`mint_vrt` (``crs``, ``resolution``, ``resampling``, ``kind``,
+        ``nodata``).
 
     Yields
     ------
     str
         Absolute path to the transient VRT, valid only inside the ``with``.
     """
-    vrt_path = mint_vrt(tile_paths)
+    vrt_path = mint_vrt(tile_paths, **grid)
     tmp_dir = os.path.dirname(vrt_path)
     try:
         yield vrt_path

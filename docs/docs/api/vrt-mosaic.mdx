@@ -232,7 +232,9 @@ absolute member paths resolve there.
   the primary use of `mint_vrt`. Build a VRT over a dynamic tile subset. Open it
   with rasterio **in the same driver/notebook process** for a windowed read, then
   discard it. It is invisible to workers and to later sessions, and you are
-  responsible for deleting the temp file when you are done with it.
+  responsible for deleting the temp file when you are done with it. The warped
+  members of a mixed-grid mosaic sit in that temp folder too, so they are
+  driver-local as well.
 - **A `/Volumes/...` path (FUSE)** — shared across the driver, workers, and
   external clients, and it persists. Use it when the index must outlive the
   process or be read from somewhere else. Because `mint_vrt` bakes **absolute**
@@ -246,7 +248,7 @@ mosaic is the tool for the *whole tile set*.
 
 `mint_vrt` is Connect-safe — pure Python + rasterio, no Spark session, no
 `_jvm`, no `osgeo`. It can be called from a notebook driver cell or from
-any Python process. It reads each source header once.
+any Python process. It opens each source header once, and a warped source twice. It reads no pixel.
 
 **Parameters:**
 
@@ -275,14 +277,25 @@ when a window is read. Nothing is read, copied or resampled at mint time.
 
 **The target grid.** Pass `crs` and `resolution`, or let the rule choose:
 
-- The CRS is the one whose sources cover the most area, in square metres.
-- The pixel size is the finest among the sources, expressed in the units of that CRS.
-- A source already on the target CRS and pixel size is referenced as it is, with no warp. The grid lines follow
-  the first such source, so it is never resampled.
+- The CRS is the one whose sources cover the most area. The area of each source is its planar area in its own CRS,
+  and overlaps count twice.
+- The pixel size is the finest among the sources, in the units of that CRS. A source in the target CRS counts at its
+  own size. A source in another CRS counts at the size it has in the target, rounded to four figures. So 0.6 m
+  imagery in zone 14 counts as 0.6 m in zone 13, not 0.59997 m.
+- A source already on the target CRS and pixel size is referenced as it is, with no warp. The warped members follow
+  the grid lines of the first such source. Other sources of that kind keep their own origin, and the mosaic places
+  them on the nearest pixel, so a sub-pixel offset between them stays as it is in the sources.
+- `merge_by_key(method="vrt")` picks its grid by another rule: the first tile of the lowest EPSG code. `mint_vrt`
+  uses the majority CRS.
 
 **Where the warped members live.** Each one is a small `.vrt` file. With no `out`, they sit in the same temp
-folder as the mosaic, and `minted_vrt` removes them with it. With `out`, they go to `<out name>_warped/` beside it.
-The mosaic names them by absolute path, so keep that folder with the mosaic.
+folder as the mosaic, and `minted_vrt` removes them with it. With `out`, they go to
+`<out name>_warped_<token>/` beside it. The token names the inputs: the same inputs give the same folder, and
+other inputs give another, so a new mint never changes a mosaic you wrote before.
+
+**Moving a mosaic.** The mosaic names its warped members, and any source under its own folder, by a path
+relative to itself. Copy the mosaic with its folders and it still opens. A source elsewhere keeps its absolute
+path, so the new place needs the same layout for it. A failed call leaves an earlier mosaic at `out` as it was.
 
 **Resampling.** `kind="continuous"` resamples with bilinear. `kind="categorical"` resamples with nearest, so class
 codes stay class codes. Say which kind the data is: with no `kind`, only a source with a colour table counts as
@@ -290,9 +303,12 @@ categorical. An explicit `resampling` overrides the kind's default.
 
 **NoData.** A warped member is NoData outside its footprint, and the mosaic skips those pixels, so an
 overlapping source shows through. Each source keeps its own NoData. The mosaic reports `nodata`, else the first
-NoData a source declares. A pixel that a source stores as its own NoData stays transparent.
+NoData a source declares, taken from its first band that has one. A pixel equal to it is transparent in every
+source. Aerial imagery often declares none, so `nodata=0` is the usual choice. It then also skips a real 0 in the
+data, so pick a value the data never takes.
 
-A call over sources that already share one CRS and pixel size writes the same VRT as before.
+A call over sources that already share one CRS and pixel size writes the same VRT as before. Sources in one CRS
+with different pixel sizes used to take the first tile's size. They now resample to the finest.
 
 **Refusals.** Each raises `ValueError` with a `Fix:` line:
 
@@ -305,7 +321,7 @@ A call over sources that already share one CRS and pixel size writes the same VR
 | A mask band, with no NoData, on a source that needs a warp | Give the source a NoData, or apply the mask to its pixels. |
 | Colour-table and plain rasters both need a warp, with no `kind` | Pass `kind`. |
 | `kind="categorical"` with a blending `resampling` | Use `nearest` or `mode`. |
-| The target grid has more than 2^31 pixels along one side | Pass a coarser `resolution`. |
+| The target grid, or the mosaic, has more than 2^31 pixels along one side | Pass a coarser `resolution`. |
 
 ---
 

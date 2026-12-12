@@ -638,8 +638,8 @@ def test_a_member_decoded_whole_is_judged_at_its_output_size_against_the_merge_b
     with _gdal_policy.carried(None, 1500):
         with pytest.raises(agg.ReadCapRefused, match="merge_by_key") as err:
             agg._merge_tiles_streaming(sorted([ref, small_source]))
-        # the members are in two CRSs, which the VRT route needs on one first
-        assert "gbx_rst_transform" in str(err.value)
+        # the members are in two CRSs, and the VRT route takes them as they are: no step first
+        assert "gbx_rst_transform" not in str(err.value)
     with _gdal_policy.carried(None, 5000):
         assert agg._merge_tiles_streaming(sorted([ref, small_source]))
 

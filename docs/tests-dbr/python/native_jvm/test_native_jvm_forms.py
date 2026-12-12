@@ -838,3 +838,124 @@ def test_boundingbox_writes_one_canonical_ring_at_every_level_for_every_orientat
         plain[level] = bytes(spark.sql(f"SELECT gbx_rst_boundingbox({inner})").collect()[0][0])
     manager.register(spark, only=["gbx_rst_boundingbox"], geometry="native")
     assert plain["L1"] == plain["L3"] and plain["L1"][4] & 0x20 == 0, "plain WKB: the same bytes at both levels, no SRID flag"
+
+
+# ------------------------------------------------------------------------------------- calls that sit together in one query
+
+# A polygon whose edges lie 250 m inside the 1 km cells, so a metre or two of CRS-transform difference does not move a cell.
+MID = shapely.box(530250.0, 180250.0, 532750.0, 181750.0)
+
+
+def _force_all(spark, names, level):
+    for name in names:
+        _force(spark, name, level)
+
+
+def test_a_nested_call_gives_what_the_calls_one_after_the_other_give(spark):
+    """`gbx_bng_polyfill(gbx_st_transformcrs(g, 'EPSG:27700'), 3)`: the inner builder's GEOMETRY result is the outer one's argument.
+    JVM form over JVM form, Python over Python and the default all give the cells of the two statements run in turn."""
+    _need(spark, "st_transform")
+    names = ["gbx_bng_polyfill", "gbx_st_transformcrs"]
+    g = f"st_transform({_geom(MID)}, 4326)"
+    nested = f"SELECT array_sort(gbx_bng_polyfill(gbx_st_transformcrs({g}, 'EPSG:27700'), 3))"
+    two_steps = f"SELECT array_sort(gbx_bng_polyfill(t, 3)) FROM (SELECT gbx_st_transformcrs({g}, 'EPSG:27700') AS t)"
+    answers = {}
+    for level in ("L1", "L3"):
+        _force_all(spark, names, level)
+        answers[level] = _one(spark, nested), _one(spark, two_steps)
+        for got in answers[level]:
+            assert not (isinstance(got, str) and got.startswith("<error")), (level, got)
+    manager.register(spark, only=names, geometry="native")
+    assert all(manager.register(spark, only=[n], geometry="native")[n].level == "L1" for n in names)
+    default = _one(spark, nested)
+    reference = answers["L3"][1]
+    assert reference, "the polygon has cells"
+    for got in (*answers["L1"], answers["L3"][0], default):
+        assert got == reference
+
+
+def test_one_function_twice_in_a_query_gives_each_call_its_own_answer(spark):
+    """Two calls of one builder, with other arguments, in a select list, as the two sides of one expression and under two explodes."""
+    name = "gbx_bng_polyfill"
+    big, small = _geom(POLY), _geom(shapely.box(530000.0, 180000.0, 531000.0, 181000.0))
+    manager.register(spark, only=[name], geometry="native")
+    assert manager.register(spark, only=[name], geometry="native")[name].level == "L1"
+    alone_big = _one(spark, f"SELECT array_sort({name}({big}, 3))")
+    alone_small = _one(spark, f"SELECT array_sort({name}({small}, 4))")
+    assert alone_big and alone_small and alone_big != alone_small
+    both = spark.sql(f"SELECT array_sort({name}({big}, 3)), array_sort({name}({small}, 4))").collect()[0]
+    assert [list(both[0]), list(both[1])] == [alone_big, alone_small]
+    union = spark.sql(f"SELECT size(array_union({name}({big}, 3), {name}({small}, 4)))").collect()[0][0]
+    assert union == len(set(alone_big) | set(alone_small))
+    exploded = spark.sql(
+        f"SELECT explode({name}({big}, 3)) AS c UNION ALL SELECT explode({name}({small}, 4)) AS c"
+    ).count()
+    assert exploded == len(alone_big) + len(alone_small)
+
+
+@pytest.mark.parametrize("name,call", [("gbx_bng_polyfill", "array_sort(gbx_bng_polyfill({g}, 4))"), ("gbx_bng_pointascell", "gbx_bng_pointascell({g}, 4)")])
+def test_a_geography_argument_to_a_bng_function_gives_the_answer_the_geometry_gives(spark, name, call):
+    _need(spark, "st_geogfromtext", "st_geomfromtext")
+    wkt = "POINT (-0.12 51.5)" if name == "gbx_bng_pointascell" else "POLYGON ((-0.13 51.50, -0.11 51.50, -0.11 51.51, -0.13 51.51, -0.13 51.50))"
+    reference, py_ref = _both(spark, name, "SELECT " + call.format(g=f"st_geomfromtext('{wkt}', 4326)"))
+    _ok(reference, py_ref)
+    assert reference
+    jvm, py = _both(spark, name, "SELECT " + call.format(g=f"st_geogfromtext('{wkt}')"))
+    _ok(jvm, py)
+    assert jvm == py == reference == py_ref
+
+
+def test_a_chip_with_a_geography_field_goes_to_a_chip_function_at_both_levels_alike(spark):
+    """A chip whose geometry field is a GEOGRAPHY reaches the JVM as the EWKB the conversion gives (the SRID kept) and reaches the Python
+    level as it is: both give the same chips. (The coordinates are those of the 27700 chips read as longitude and latitude: the
+    check is that the type is accepted and handled alike, not a geographic answer.)"""
+    _need(spark, "st_geogfromwkb", "st_transform")
+    _chip_pairs(spark)
+    spark.sql(
+        "CREATE OR REPLACE TEMPORARY VIEW gbx_geog_chips AS SELECT cellid, "
+        "named_struct('cellid', l.cellid, 'core', l.core, 'chip', st_geogfromwkb(st_asbinary(st_transform(l.chip, 4326)))) AS l, "
+        "named_struct('cellid', r.cellid, 'core', r.core, 'chip', st_geogfromwkb(st_asbinary(st_transform(r.chip, 4326)))) AS r "
+        "FROM gbx_chip_pairs WHERE l.chip IS NOT NULL AND r.chip IS NOT NULL"
+    )
+    sql = (
+        "SELECT array_sort(collect_list(struct(cellid, gbx_bng_cellintersection(l, r))), "
+        "(x, y) -> IF(x.cellid < y.cellid, -1, IF(x.cellid > y.cellid, 1, 0))) FROM gbx_geog_chips"
+    )
+    assert spark.sql("SELECT count(*) FROM gbx_geog_chips").collect()[0][0] > 0
+    res = manager.register(spark, only=["gbx_bng_cellintersection"], geometry="native")
+    assert res["gbx_bng_cellintersection"].level == "L1"
+    at_jvm = _one(spark, sql)
+    _force(spark, "gbx_bng_cellintersection", "L3")
+    at_python = _one(spark, sql)
+    manager.register(spark, only=["gbx_bng_cellintersection"], geometry="native")
+    for got in (at_jvm, at_python):
+        assert not (isinstance(got, str) and got.startswith("<error")), got
+    assert len(at_jvm) == len(at_python) > 0
+    assert _chip_rows(at_jvm) == _chip_rows(at_python)
+
+
+# ------------------------------------------------------------------------------- an argument is evaluated once
+
+
+def test_a_non_deterministic_argument_is_evaluated_once_per_row_at_the_jvm_default(spark):
+    """A SQL function bound each argument once. The builder puts an argument into several places of the form (the condition that routes a
+    row, each JVM call), so a non-deterministic one is bound once and read by reference. `gbx_st_transformcrs` reads its target CRS in
+    the routing condition and in two JVM calls; the count of draws of the CRS must be the count of rows."""
+    from pyspark.sql import functions as F
+    from pyspark.sql.types import StringType
+
+    _need(spark, "st_transform", "st_point", "st_setsrid")
+    draws = spark.sparkContext.accumulator(0)
+
+    def draw():
+        draws.add(1)
+        return "EPSG:27700"
+
+    spark.udf.register("gbx_test_target", F.udf(draw, StringType()).asNondeterministic())
+    manager.register(spark, only=["gbx_st_transformcrs"], geometry="native")
+    assert manager.register(spark, only=["gbx_st_transformcrs"], geometry="native")["gbx_st_transformcrs"].level == "L1"
+    rows = 40
+    g = "st_setsrid(st_point(-0.12, 51.5), 4326)"
+    got = spark.sql(f"SELECT gbx_st_transformcrs({g}, gbx_test_target()) AS t FROM range({rows})").collect()
+    assert len(got) == rows and all(r["t"] is not None and r["t"].getSrid() == BNG for r in got)
+    assert draws.value == rows, f"the target CRS was drawn {draws.value} times for {rows} rows"

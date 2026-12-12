@@ -1,6 +1,8 @@
-"""Terrain from the 3DEP DEM for the 3D map: terrain-RGB tiles.
+"""Terrain from the 3DEP DEM for the 3D map: terrain-RGB tiles and a viewshed.
 
 Pure frame builders and checks over GeoBrix functions, so a host test runs them; `terrain_task.py` runs them on Databricks.
+
+Viewshed (`viewshed`): what a proposed pad can be seen from, by `gbx_rst_viewshed` on the DEM. See `PAD`.
 
 Terrain tiles (`terrain`): one tileset of PNG terrain-RGB tiles (`encoding="terrain-rgb"`, the `mapbox` encoding of a map
 client), in its own tile table `tiles_terrain`: a GeoBrix tile table holds one kind of tile, and a table of terrain tiles is not
@@ -303,4 +305,99 @@ def dem_tile_mean(path, z, x, y, max_side=1500):
 def dem_tile_has_height(path, z, x, y):
     """Whether the DEM has a valid height anywhere in web tile `(z, x, y)`: a tile with none is empty, and has no row in a tile table."""
     return bool(_dem_tile_values(path, z, x, y).size)
+
+
+# --- the viewshed ----------------------------------------------------------------------------------------------------------------
+
+# One proposed pad on the escarpment lease. It stands on the upper bench of the lease (1,522 m), where the mean grade over 130 m is 3.6%
+# (gentle enough for a pad), 0.8 km inside the lease's north edge and 0.9 km inside its west edge. Of the 31 points of the lease that were
+# tried with a mean grade under 4.5%, it is one of the three with the widest view (8.5% of the 10 km window): the ground falls away to
+# the east and many ridges close the view elsewhere. Its viewshed is a pattern, not a blob, and a point behind a ridge exists.
+PAD = {"pad_id": "escarpment_pad_1", "aoi_name": "escarpment", "lon": -104.611, "lat": 31.608}
+# 10 m: the tallest thing that stands on a producing pad, a flare stack or a tank battery (a drilling rig mast is 40 m or more and
+# sees further, so 10 m is the cautious end for "what can see this pad"). The viewer is 1.6 m above the ground: a person or a vehicle.
+OBSERVER_HEIGHT_M = 10.0
+TARGET_HEIGHT_M = 1.6
+RADIUS_KM = 10.0  # the same 10 km as the margin of the terrain tiles: the viewshed lies inside the terrain a camera can see
+# The control points of the check. The ridge point is 2.5 km north-west of the pad, 12 m lower than it, behind a ridge that stands
+# 18 m above the line of sight; the clear point is 1.5 km east on the falling ground, with the line of sight clear by 2 m.
+RIDGE_POINT = (-104.63203, 31.62160)
+CLEAR_POINT = (-104.59519, 31.60795)
+VIEWSHED_TILESET = "viewshed"
+VIEWSHED_ZOOMS = (8, 14)
+VIEWSHED_RGB = (94, 129, 255)  # one colour: blue-violet (the slope overlay is coral)
+VIEWSHED_ALPHA = 150
+AREA_TOLERANCE = 0.001  # the polygons trace the pixel edges, so their area is the pixels' to within float rounding: 0.1%
+RIDGE_MARGIN_M = 10.0  # the ridge point must be hidden by at least this much terrain above the line of sight
+
+
+def pad_wkt(pad=PAD):
+    return f"POINT({pad['lon']} {pad['lat']})"
+
+
+def pad_window_wkt(pad=PAD, radius_km=RADIUS_KM, crs=DEM_CRS, pixels=2):
+    """The window of the DEM the viewshed reads: the pad's `radius_km` square plus `pixels` of 10 m, as a polygon in EPSG:4326."""
+    import pyproj
+    from shapely.geometry import box
+    from shapely.ops import transform as shp_transform
+
+    to_utm = pyproj.Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform
+    to_ll = pyproj.Transformer.from_crs(crs, "EPSG:4326", always_xy=True).transform
+    x, y = to_utm(pad["lon"], pad["lat"])
+    r = radius_km * 1000.0 + pixels * 10.0
+    return shp_transform(to_ll, box(x - r, y - r, x + r, y + r)).wkt
+
+
+def viewshed_color_table(rgb=VIEWSHED_RGB, alpha=VIEWSHED_ALPHA):
+    """The `gdaldem` colour table of the viewshed overlay for `gbx_rst_color_relief`: 255 (visible) is one colour, 0 and NoData are clear.
+
+    The colour of a clear pixel is the same, so the resampling of a low zoom does not fringe."""
+    c = " ".join(str(v) for v in rgb)
+    return "\n".join([f"nv {c} 0", f"0 {c} 0", f"254 {c} 0", f"255 {c} {alpha}"])
+
+
+def dem_window_values(path, xs, ys):
+    """Bilinear DEM heights at UTM points `xs`, `ys` (arrays, the DEM's CRS), read as one window with rasterio and numpy."""
+    import numpy as np
+    import rasterio
+    from rasterio.windows import Window
+
+    with rasterio.open(path) as d:
+        cols, rows = (~d.transform) * (np.asarray(xs), np.asarray(ys))
+        c0, r0 = int(np.floor(cols.min() - 0.5)), int(np.floor(rows.min() - 0.5))
+        c1, r1 = int(np.floor(cols.max() - 0.5)) + 2, int(np.floor(rows.max() - 0.5)) + 2
+        a = d.read(1, window=Window(c0, r0, c1 - c0 + 1, r1 - r0 + 1), boundless=True, fill_value=np.nan).astype("float64")
+        if d.nodata is not None:
+            a[a == d.nodata] = np.nan
+    fc, fr = cols - 0.5 - c0, rows - 0.5 - r0
+    ic, ir = np.floor(fc).astype(int), np.floor(fr).astype(int)
+    wx, wy = fc - ic, fr - ir
+    return a[ir, ic] * (1 - wx) * (1 - wy) + a[ir, ic + 1] * wx * (1 - wy) + a[ir + 1, ic] * (1 - wx) * wy + a[ir + 1, ic + 1] * wx * wy
+
+
+def line_of_sight_margin(path, observer, target, observer_height, target_height, step_m=5.0, crs=DEM_CRS):
+    """How far the terrain between an observer and a target rises above (positive) or stays below (negative) the straight line of sight, in metres.
+
+    `observer` and `target` are `(lon, lat)`; the heights are above the ground. The line runs from the observer's eyes to the target's
+    top, and the terrain is the DEM sampled every `step_m` between them. Plain numpy and rasterio, nothing shared with GDAL's viewshed
+    that it checks; the earth's curvature (under 2 cm at 2.5 km) is left out. The largest margin along the line is returned.
+    """
+    import numpy as np
+    import pyproj
+
+    to_utm = pyproj.Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform
+    (x0, y0), (x1, y1) = to_utm(*observer), to_utm(*target)
+    n = max(3, int(math.hypot(x1 - x0, y1 - y0) / step_m))
+    t = np.linspace(0.0, 1.0, n + 1)
+    z = dem_window_values(path, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+    line = (z[0] + observer_height) + ((z[-1] + target_height) - (z[0] + observer_height)) * t
+    return float(np.nanmax((z - line)[1:-1]))
+
+
+def areas_agree(raster_acres, polygon_acres, tolerance=AREA_TOLERANCE):
+    """`(ok, relative difference)`: the polygons' area against the raster's visible area. Zero visible area on either side is not agreement."""
+    if raster_acres <= 0 or polygon_acres <= 0:
+        return False, float("inf")
+    diff = abs(polygon_acres - raster_acres) / raster_acres
+    return diff <= tolerance, diff
 

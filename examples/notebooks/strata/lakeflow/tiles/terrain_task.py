@@ -7,6 +7,11 @@ Steps (`--steps`, default all):
                `<volume>/tiles/terrain.pmtiles`. The step fails unless the tile counts match the DEM's outline and a sample of tiles,
                decoded with `gbx_rst_terraindecode`, gives the DEM's heights.
 
+2. `viewshed`  what the proposed pad can be seen from (`gbx_rst_viewshed` on the DEM, 10 m structure, 10 km): a PNG tileset `viewshed` in `tiles_png`
+               and `viewshed.pmtiles`, the table `viewshed_area` (the visible regions, polygonized with GeoBrix, cleaned with the product `st_*`
+               functions) and `viewshed_summary` (one row for the pad). The step fails unless the observer and a clear point are visible, a
+               point behind the ridge is not (and numpy's line of sight agrees), and the polygons' area equals the raster's.
+
     python tiles/terrain_task.py --catalog <catalog> --schema <schema> --volume <volume> --steps <one or more of the steps, comma separated>
 """
 
@@ -43,7 +48,7 @@ from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 from tiles import _terrain as X  # noqa: E402
 
-STEPS = ("terrain", "terrain_check")
+STEPS = ("terrain", "terrain_check", "viewshed")
 AOI_WKTS = {"hero": HERO_AOI_WKT, "escarpment": ESCARPMENT_AOI_WKT}
 REGISTER = [
     "gbx_rst_fromfile", "gbx_rst_terrainpyramid", "gbx_rst_terraindecode", "gbx_rst_sample", "gbx_rst_stats_partial", "gbx_rst_viewshed",
@@ -238,6 +243,193 @@ def check_published(spark, table, path, info, n_tiles):
         raise RuntimeError(f"check failed: {path} is {info['tile_type']} with {info['tile_count']} tiles, expected png with {n_tiles}.")
 
 
+# --- C. the viewshed ---------------------------------------------------------------------------------------------------------
+
+VIEWSHED_CALL = (
+    "gbx_rst_viewshed(gbx_rst_fromfile('dem_10m.cog', 'GTiff', <10 km window of the pad>, 'EPSG:4326', 10.0), 'POINT(-104.611 31.608)', 10.0, 1.6, 10000.0, 'EPSG:4326')"
+)
+VIEWSHED_TILES_CALL = "gbx_rst_xyzpyramid(gbx_rst_color_relief(<the viewshed>, '<one colour, clear elsewhere>'), 8, 14, 'PNG', 256, 'bilinear')"
+VIEWSHED_AREA_CALL = "gbx_rst_polygonize(<the viewshed>) -> st_makevalid(st_geomfromwkb(geom_wkb, 26913)) -> st_transform(., 4326)"
+
+
+def write_tif(raster_bytes, path):
+    """Write GeoTIFF bytes to `path` through a local temp file (a Volume is FUSE: sequential writes, copied in whole)."""
+    import shutil
+    import tempfile
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with tempfile.NamedTemporaryFile(suffix=".tif", delete=False) as f:
+        f.write(raster_bytes)
+        local = f.name
+    try:
+        shutil.copyfile(local, path)
+    finally:
+        os.remove(local)
+    return path
+
+
+def viewshed_tile(spark, dem, pad=X.PAD):
+    """The viewshed of the pad as a Byte tile (255 visible, 0 not), by `gbx_rst_viewshed` on a 10 km window of the DEM."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    window = rx.rst_fromfile(F.lit(dem), None, F.lit(X.pad_window_wkt(pad)), F.lit("EPSG:4326"), F.lit(10.0))
+    vs = rx.rst_viewshed(window, F.lit(X.pad_wkt(pad)), F.lit(X.OBSERVER_HEIGHT_M), F.lit(X.TARGET_HEIGHT_M), F.lit(X.RADIUS_KM * 1000.0), F.lit("EPSG:4326"))
+    return spark.range(1).select(vs.alias("vs")).collect()[0].vs
+
+
+def build_viewshed(spark, c):
+    from databricks.labs.gbx.pmtiles import pmtiles_info
+    from databricks.labs.gbx.rasterx import functions as rx
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
+
+    d = dirs(c)
+    dem = f"{d['cogs']}/dem_10m.cog"
+    pad = X.PAD
+    t0 = time.time()
+    tile = viewshed_tile(spark, dem, pad)
+    vs_path = write_tif(bytes(tile["raster"]), f"{d['cogs']}/viewshed_{pad['pad_id']}.tif")
+    say(f"VIEWSHED {pad['pad_id']} at ({pad['lon']}, {pad['lat']}): observer {X.OBSERVER_HEIGHT_M} m, target {X.TARGET_HEIGHT_M} m, radius {X.RADIUS_KM} km -> {vs_path} ({os.path.getsize(vs_path)} bytes, {time.time() - t0:.1f}s)")
+    vs = rx.rst_fromfile(F.lit(vs_path))
+    # the numbers: visible pixels and the area of a pixel, by GeoBrix
+    st = spark.range(1).select(rx.rst_stats_partial(vs)[0].alias("s"), rx.rst_pixelwidth(vs).alias("w"), rx.rst_pixelheight(vs).alias("h")).collect()[0]
+    visible_px = int(round(st.s["sum"] / 255.0))
+    pixel_m2 = float(st.w) * float(st.h)
+    acres = visible_px * pixel_m2 / R_ACRE_M2
+    say(f"VIEWSHED visible {visible_px} of {int(st.s['count'])} pixels: {acres:.1f} acres, {acres * R_ACRE_M2 / 1e6:.2f} km2 (pixel {pixel_m2:g} m2)")
+    # the tiles
+    table_png = fq(c, "tiles_png")
+    meta = {"name": X.VIEWSHED_TILESET, "description": f"Where the proposed pad {pad['pad_id']} can be seen from: ground within {X.RADIUS_KM:g} km that sees a {X.OBSERVER_HEIGHT_M:g} m structure, in one colour, clear elsewhere", "attribution": X.ATTRIBUTION}
+    t1 = time.time()
+    overlay = rx.rst_color_relief(vs, X.viewshed_color_table())
+    df = spark.range(1).select(overlay.alias("tile"), F.lit(X.VIEWSHED_ZOOMS[0]).alias("zmin"), F.lit(X.VIEWSHED_ZOOMS[1]).alias("zmax"))
+    frame = rx.rst_xyzpyramid(df, "tile", "zmin", "zmax", "PNG", 256, "bilinear", "auto").select("z", "x", "y", "bytes")
+    T.write_raster_tileset(spark, frame, table_png, X.VIEWSHED_TILESET, "png", metadata=meta)
+    rows = spark.table(table_png).where(F.col("tileset") == X.VIEWSHED_TILESET).groupBy("z").agg(F.count("*").alias("tiles"), F.sum(F.length("tile")).alias("bytes")).orderBy("z").collect()
+    for r in rows:
+        say(f"ZOOM viewshed z{r.z}: {r.tiles} tiles, {r.bytes} bytes")
+    say(f"TILESET viewshed: {sum(r.tiles for r in rows)} tiles in {table_png} ({time.time() - t1:.1f}s)")
+    check_viewshed_tiles(spark, table_png, vs_path)
+    path = f"{d['tiles']}/{X.VIEWSHED_TILESET}.pmtiles"
+    gbx_tiles_to_pmtiles(spark, table_png, path, tileset=X.VIEWSHED_TILESET, metadata=meta)
+    info = pmtiles_info(path)
+    say(f"PMTILES {path}: {os.path.getsize(path)} bytes; header { {k: info[k] for k in ('tile_type', 'tile_compression', 'min_zoom', 'max_zoom', 'bounds', 'tile_count')} }")
+    # the area polygons and the summary row
+    t2 = time.time()
+    polygons = write_viewshed_area(spark, c, vs_path, pad)
+    summary = write_viewshed_summary(spark, c, dem, pad, acres, visible_px, pixel_m2)
+    say(f"VIEWSHED tables {polygons} and {summary} ({time.time() - t2:.1f}s)")
+    check_viewshed(spark, c, dem, vs_path, polygons, summary, visible_px, pixel_m2)
+    return vs_path
+
+
+R_ACRE_M2 = 4046.8564224
+
+
+def write_viewshed_area(spark, c, vs_path, pad):
+    """`viewshed_area`: one row for each region the pad can be seen from. `gbx_rst_polygonize` traces the visible pixels (in the DEM's
+    UTM CRS), then the product `st_*` functions repair each polygon, measure its area in that CRS and move it to EPSG:4326."""
+    from _geo import PRODUCT
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import Window
+
+    df = spark.range(1).select(rx.rst_fromfile(F.lit(vs_path)).alias("vs"))
+    polys = rx.rst_polygonize(df, "vs", 1, 4).where(F.col("value") == 255)
+    g = PRODUCT.makevalid(PRODUCT.from_wkb(F.col("geom_wkb"), F.lit(26913)))
+    parts = polys.select(g.alias("g")).withColumn("area_m2", F.call_function("st_area", F.col("g")))
+    parts = parts.withColumn("part_id", F.row_number().over(Window.orderBy(F.desc("area_m2"), F.call_function("st_astext", F.col("g")))))
+    out = parts.select(
+        F.lit(pad["pad_id"]).alias("pad_id"), F.col("part_id").cast("int"), (F.col("area_m2") / R_ACRE_M2).alias("area_acres"),
+        F.call_function("st_transform", F.col("g"), F.lit(4326)).alias("geom"),
+    ).orderBy("part_id")
+    table = fq(c, "viewshed_area")
+    out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+    comment(spark, table, f"The ground from which a {X.OBSERVER_HEIGHT_M:g} m structure on the pad can be seen, within {X.RADIUS_KM:g} km, one row for each connected region: GeoBrix gbx_rst_polygonize of gbx_rst_viewshed, repaired and moved to EPSG:4326 with st_makevalid and st_transform. A plain table; Lakehouse//RT reads it.")
+    for col, text in (("pad_id", "The pad (viewshed_summary.pad_id)"), ("part_id", "Rank of the region by area, largest first"), ("area_acres", "Area of the region in acres, measured in UTM zone 13N"), ("geom", "The region as a GEOMETRY(4326) polygon")):
+        spark.sql(f"ALTER TABLE {table} ALTER COLUMN {col} COMMENT '{text}'")
+    return table
+
+
+def write_viewshed_summary(spark, c, dem, pad, acres, visible_px, pixel_m2):
+    """`viewshed_summary`: one row for the pad, with its parameters and the area it can be seen from."""
+    from _geo import PRODUCT
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    elev = spark.range(1).select(rx.rst_sample(rx.rst_fromfile(F.lit(dem), None, F.lit(X.pad_window_wkt(pad, 0.1)), F.lit("EPSG:4326"), F.lit(10.0)), F.lit(X.pad_wkt(pad)), F.lit("EPSG:4326"))[0].alias("e")).collect()[0].e
+    row = spark.range(1).select(
+        F.lit(pad["pad_id"]).alias("pad_id"), F.lit(pad["aoi_name"]).alias("aoi_name"), PRODUCT.point(F.lit(pad["lon"]), F.lit(pad["lat"]), 4326).alias("pad_geom"),
+        F.lit(float(elev)).alias("elevation_m"), F.lit(X.OBSERVER_HEIGHT_M).alias("observer_height_m"), F.lit(X.TARGET_HEIGHT_M).alias("target_height_m"),
+        F.lit(X.RADIUS_KM).alias("radius_km"), F.lit(float(acres)).alias("visible_acres"), F.lit(float(acres * R_ACRE_M2 / 1e6)).alias("visible_km2"),
+        F.lit(int(visible_px)).alias("visible_pixels"), F.lit(float(pixel_m2)).alias("pixel_m2"), F.lit(VIEWSHED_CALL).alias("gbx_call"), F.current_timestamp().alias("created_at"),
+    )
+    table = fq(c, "viewshed_summary")
+    row.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+    comment(spark, table, "What each proposed pad can be seen from: the pad, the structure and viewer heights and the radius, and the area that sees it, from GeoBrix gbx_rst_viewshed on the 10 m DEM. One row for each pad. A plain table; Lakehouse//RT reads it.")
+    cols = {
+        "pad_id": "The pad", "aoi_name": "The preset area the pad is on: hero or escarpment", "pad_geom": "The pad as a GEOMETRY(4326) point",
+        "elevation_m": "Ground height at the pad in metres", "observer_height_m": "Height of the structure on the pad above the ground, in metres",
+        "target_height_m": "Height of the viewer above the ground, in metres", "radius_km": "How far from the pad the viewshed was worked out, in km",
+        "visible_acres": "Area from which the structure can be seen, in acres", "visible_km2": "The same area in square kilometres",
+        "visible_pixels": "Visible 10 m pixels of the viewshed", "pixel_m2": "Area of one pixel in square metres", "gbx_call": "The GeoBrix call that made the viewshed",
+        "created_at": "When the row was written",
+    }
+    for col, text in cols.items():
+        spark.sql(f"ALTER TABLE {table} ALTER COLUMN {col} COMMENT '{text}'")
+    return table
+
+
+def check_viewshed_tiles(spark, table, vs_path):
+    """Every tile that meets the viewshed raster is in the table, zoom by zoom; none lies outside its box."""
+    bounds, outline = T.raster_bounds(vs_path), T.raster_footprint(vs_path)
+    present = {(r.z, r.x, r.y) for r in spark.table(table).where(F.col("tileset") == X.VIEWSHED_TILESET).select("z", "x", "y").collect()}
+    for z in range(X.VIEWSHED_ZOOMS[0], X.VIEWSHED_ZOOMS[1] + 1):
+        want = T.expected_tile_set(bounds, z, outline)
+        have = {t for t in present if t[0] == z}
+        missing, box = sorted(want - have), T.expected_tiles(bounds, z)
+        say(f"TILE-COUNT viewshed z{z}: {len(have)} written, {len(want)} meet the raster, {len(missing)} missing, {box} in its box")
+        if missing or len(have) > box:
+            raise RuntimeError(f"viewshed z{z}: {len(missing)} of {len(want)} tiles missing, {len(have)} written against {box} in the raster's box. Fix: read the step that made the tiles.")
+
+
+def check_viewshed(spark, c, dem, vs_path, polygons, summary, visible_px, pixel_m2):
+    """Fail the task unless the viewshed is right in four ways.
+
+    1. The observer's own pixel is visible (a pad sees itself).
+    2. The ridge point is NOT visible, and a line of sight cut with numpy straight from the DEM passes at least `RIDGE_MARGIN_M` below the
+       terrain there; the clear point IS visible and its line of sight is clear. So the raster agrees with a second method on both sides.
+    3. The pixels counted by rasterio are the pixels GeoBrix counted.
+    4. The area of the polygon table equals the raster's visible area to within `AREA_TOLERANCE`, and every polygon is valid.
+    """
+    import rasterio
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    pad = X.PAD
+    vs = rx.rst_fromfile(F.lit(vs_path))
+    at = lambda lon, lat: int(spark.range(1).select(rx.rst_sample(vs, F.lit(f"POINT({lon} {lat})"), F.lit("EPSG:4326"))[0].alias("v")).collect()[0].v)  # noqa: E731
+    here, ridge, clear = at(pad["lon"], pad["lat"]), at(*X.RIDGE_POINT), at(*X.CLEAR_POINT)
+    m_ridge = X.line_of_sight_margin(dem, (pad["lon"], pad["lat"]), X.RIDGE_POINT, X.OBSERVER_HEIGHT_M, X.TARGET_HEIGHT_M)
+    m_clear = X.line_of_sight_margin(dem, (pad["lon"], pad["lat"]), X.CLEAR_POINT, X.OBSERVER_HEIGHT_M, X.TARGET_HEIGHT_M)
+    say(f"CHECK viewshed observer pixel {here}, ridge point {ridge} (terrain {m_ridge:+.1f} m above the line of sight), clear point {clear} ({m_clear:+.1f} m)")
+    if here != 255:
+        raise RuntimeError(f"check failed: the observer's pixel is {here}, not visible (255). Fix: read the viewshed call.")
+    if ridge != 0 or m_ridge < X.RIDGE_MARGIN_M:
+        raise RuntimeError(f"check failed: the point behind the ridge is {ridge} in the viewshed (want 0) and numpy puts the terrain {m_ridge:+.1f} m above the line of sight (want at least {X.RIDGE_MARGIN_M} m).")
+    if clear != 255 or m_clear >= 0:
+        raise RuntimeError(f"check failed: the clear point is {clear} in the viewshed (want 255) and numpy puts the terrain {m_clear:+.1f} m above the line of sight (want below 0).")
+    with rasterio.open(vs_path) as d:
+        n255 = int((d.read(1) == 255).sum())
+    if n255 != visible_px:
+        raise RuntimeError(f"check failed: rasterio counts {n255} visible pixels, GeoBrix {visible_px}.")
+    row = spark.table(polygons).agg(F.sum("area_acres").alias("a"), F.count("*").alias("n"), F.sum(F.when(F.call_function("st_isvalid", F.col("geom")), 0).otherwise(1)).alias("bad")).collect()[0]
+    raster_acres = visible_px * pixel_m2 / R_ACRE_M2
+    ok, diff = X.areas_agree(raster_acres, float(row.a))
+    say(f"CHECK viewshed area: raster {raster_acres:.2f} acres ({visible_px} pixels), {row.n} polygons {float(row.a):.2f} acres, difference {diff:.4%} (limit {X.AREA_TOLERANCE:.2%}), {row.bad} invalid")
+    if not ok or row.bad:
+        raise RuntimeError(f"check failed: the polygons hold {float(row.a):.2f} acres against {raster_acres:.2f} in the raster (difference {diff:.4%}, limit {X.AREA_TOLERANCE:.2%}), {row.bad} invalid. Fix: read write_viewshed_area.")
+    s = spark.table(summary).collect()[0]
+    if abs(s.visible_acres - raster_acres) > 1e-6 * raster_acres:
+        raise RuntimeError(f"check failed: viewshed_summary says {s.visible_acres} acres, the raster {raster_acres}.")
+
+
 # --- main ----------------------------------------------------------------------------------------------------------------------
 
 
@@ -268,6 +460,8 @@ def main(argv=None):
         build_terrain(spark, c)
     if "terrain_check" in steps:
         check_terrain(spark, c)
+    if "viewshed" in steps:
+        build_viewshed(spark, c)
     say(f"DONE in {time.time() - t_all:.0f}s")
 
 

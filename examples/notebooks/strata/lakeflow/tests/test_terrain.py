@@ -199,3 +199,115 @@ def test_the_tiles_view_lists_the_terrain_table_as_png_with_its_encoding():
     assert "'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `c`.`s`.tiles_png" in sql
     assert "'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `c`.`s`.tiles_mvt" in sql
 
+
+# --- the viewshed ----------------------------------------------------------------------------------------------------------------
+
+
+def wall_dem(h=400, w=400, wall_col=250, wall_height=40.0):
+    """Flat ground at 1000 m with a wall across it, a ridge that runs north-south at column `wall_col`."""
+    z = np.full((h, w), 1000.0, dtype="float32")
+    z[:, wall_col : wall_col + 3] += wall_height
+    return z
+
+
+def lonlat_of(x, y):
+    import pyproj
+
+    return pyproj.Transformer.from_crs("EPSG:26913", "EPSG:4326", always_xy=True).transform(x, y)
+
+
+def test_the_pad_is_on_the_escarpment_lease_and_its_check_points_are_within_the_radius(tt):
+    X, _ = tt
+    import pyproj
+    from land.sources import ESCARPMENT_AOI_WKT
+    from shapely import wkt
+    from shapely.geometry import Point
+    from shapely.ops import transform
+
+    lease = wkt.loads(ESCARPMENT_AOI_WKT)
+    assert lease.contains(Point(X.PAD["lon"], X.PAD["lat"]))
+    to_utm = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:26913", always_xy=True).transform
+    pad = transform(to_utm, Point(X.PAD["lon"], X.PAD["lat"]))
+    for p in (X.RIDGE_POINT, X.CLEAR_POINT):
+        assert 500 < pad.distance(transform(to_utm, Point(*p))) < X.RADIUS_KM * 1000
+    assert (X.OBSERVER_HEIGHT_M, X.TARGET_HEIGHT_M, X.RADIUS_KM) == (10.0, 1.6, 10.0)
+
+
+def test_the_viewshed_window_is_the_radius_square_around_the_pad(tt):
+    X, _ = tt
+    import pyproj
+    from shapely import wkt
+    from shapely.ops import transform
+
+    w = transform(pyproj.Transformer.from_crs("EPSG:4326", "EPSG:26913", always_xy=True).transform, wkt.loads(X.pad_window_wkt())).bounds
+    assert w[2] - w[0] == pytest.approx(20040, abs=5) and w[3] - w[1] == pytest.approx(20040, abs=5)
+
+
+def test_the_viewshed_colour_table_has_one_colour_and_is_clear_below_255(tt):
+    X, _ = tt
+    lines = X.viewshed_color_table().splitlines()
+    colours = {tuple(ln.split()[1:4]) for ln in lines}
+    assert colours == {("94", "129", "255")}  # one colour, so a pixel that is clear has no other fringe
+    assert [ln.split()[-1] for ln in lines] == ["0", "0", "0", "150"]
+
+
+def test_the_line_of_sight_is_blocked_behind_a_wall_and_clear_in_front_of_it(tt, tmp_path):
+    X, _ = tt
+    dem = write_dem(tmp_path / "wall.tif", wall_dem())
+    obs = lonlat_of(X0 + 1000, Y0 - 2000)
+    behind = lonlat_of(X0 + 3600, Y0 - 2000)  # beyond the wall at column 250 (x = 2500 m)
+    before = lonlat_of(X0 + 2000, Y0 - 2000)
+    assert X.line_of_sight_margin(dem, obs, behind, 10.0, 1.6) == pytest.approx(1040.0 - (1010.0 + (1001.6 - 1010.0) * (1500 / 2600)), abs=1.0)  # the wall against the line at its distance
+    assert X.line_of_sight_margin(dem, obs, before, 10.0, 1.6) < -1.0
+
+
+def test_the_area_check_passes_equal_areas_and_fails_a_gap_or_an_empty_side(tt):
+    X, _ = tt
+    assert X.areas_agree(8446.01, 8446.01)[0]
+    assert X.areas_agree(8446.01, 8446.01 * 1.0005)[0]
+    ok, diff = X.areas_agree(8446.01, 8446.01 * 0.99)
+    assert not ok and diff == pytest.approx(0.01, rel=1e-3)
+    assert not X.areas_agree(0.0, 5.0)[0] and not X.areas_agree(5.0, 0.0)[0]
+
+
+def _gbx_viewshed_available():
+    try:
+        from databricks.labs.gbx import _osgeo
+
+        _osgeo.bindings("test")
+        return True
+    except ImportError:
+        return False
+
+
+needs_osgeo = pytest.mark.skipif(not _gbx_viewshed_available(), reason="gbx_rst_viewshed and gbx_rst_polygonize need GDAL's osgeo from the env wheel (the Docker run with GBX_NATIVE_ROOT has it)")
+
+
+@needs_osgeo
+def test_gbx_viewshed_polygons_equal_the_visible_pixels_and_agree_with_the_line_of_sight(tt, spark, tmp_path):
+    X, K = tt
+    from databricks.labs.gbx import register
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
+
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_viewshed", "gbx_rst_polygonize", "gbx_rst_stats_partial", "gbx_rst_sample"])
+    dem = write_dem(tmp_path / "wall.tif", wall_dem())
+    lon, lat = lonlat_of(X0 + 1000, Y0 - 2000)
+    tile = spark.range(1).select(rx.rst_viewshed(rx.rst_fromfile(F.lit(dem)), F.lit(f"POINT({lon} {lat})"), F.lit(10.0), F.lit(1.6), F.lit(3000.0), F.lit("EPSG:4326")).alias("vs")).collect()[0].vs
+    vs_path = K.write_tif(bytes(tile["raster"]), str(tmp_path / "out" / "vs.tif"))
+    with rasterio.open(vs_path) as d:
+        a = d.read(1)
+        assert set(np.unique(a)) == {0, 255}
+        res = d.res
+    visible = int((a == 255).sum())
+    df = spark.range(1).select(rx.rst_fromfile(F.lit(vs_path)).alias("vs"))
+    polys = rx.rst_polygonize(df, "vs", 1, 4).where(F.col("value") == 255).select("geom_wkb").collect()
+    import shapely
+
+    area = sum(shapely.from_wkb(bytes(r.geom_wkb)).area for r in polys)
+    ok, diff = X.areas_agree(visible * res[0] * res[1], area, 1e-9)
+    assert ok, diff
+    # the pad sees itself and everything in front of the wall, and nothing behind it
+    at = lambda xy: spark.range(1).select(rx.rst_sample(rx.rst_fromfile(F.lit(vs_path)), F.lit("POINT(%f %f)" % lonlat_of(*xy)), F.lit("EPSG:4326"))[0].alias("v")).collect()[0].v  # noqa: E731
+    assert at((X0 + 1000, Y0 - 2000)) == 255 and at((X0 + 2000, Y0 - 2000)) == 255 and at((X0 + 2800, Y0 - 2000)) == 0
+

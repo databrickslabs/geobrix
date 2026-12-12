@@ -271,7 +271,7 @@ def read_cap_refusal(decoded: int, cap: int) -> str:
 
 
 class WindowOverReadCap(ValueError):
-    """A window of a virtual tile would be decoded over the read cap (the reason and Fix every level gives)."""
+    """A window of a virtual tile, or a materialized tile, would be decoded over the read cap (the reason and Fix every level gives)."""
 
 
 def refuse_window_over_cap(width: int, height: int, dtypes) -> None:

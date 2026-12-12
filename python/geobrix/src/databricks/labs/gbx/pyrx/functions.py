@@ -4064,6 +4064,9 @@ def _terrainxyz_udf(
                     raise
                 raise _UnreadableTile(str(exc)) from exc
     except _UnreadableTile as exc:
+        err = _over_cap(exc, "gbx_rst_terrainxyz")
+        if err is not None:
+            raise err from exc
         _warn_terrain_unreadable("gbx_rst_terrainxyz", exc)
         return None
     _warn_terrain_clamped("gbx_rst_terrainxyz", enc, clamped)
@@ -4117,6 +4120,9 @@ class _RstTerrainPyramidUDTF:
                 ):
                     yield (z, x, y, b)
         except _UnreadableTile as exc:
+            err = _over_cap(exc, "gbx_rst_terrainpyramid")
+            if err is not None:
+                raise err from exc
             _warn_terrain_unreadable("gbx_rst_terrainpyramid", exc)
 
 

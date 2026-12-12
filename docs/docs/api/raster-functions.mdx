@@ -5355,6 +5355,8 @@ Render a single web-mercator XYZ tile from a raster as encoded image bytes (e.g.
 
 A bad argument raises an error that names the value. Bad arguments are a `format` other than `PNG`, `JPEG` or `WEBP`, a `size` outside (0, 4096], a `resampling` word that names none, or a `rescale` that is not `auto`, `none` or `min,max`. It raises also when the tile is NULL or cannot be read, because the argument is checked first; a NULL `z`, `x` or `y` gives NULL.
 
+A raster decoded over the read cap is not an unreadable one: the function raises with a `Fix:` (read a window with `gbx_rst_fromfile` and a `geom`, or cut it with `gbx_rst_retile`), and never gives a transparent image for it. The JVM level still gives a transparent image for such a materialized tile.
+
 :::note Display RGB(A) output (every level)
 The output is a display web-map tile, not the source's raw bands. **PNG and WebP** are **RGBA** (4-band); **JPEG** is **RGB** (3-band, no alpha). The alpha channel is a binary transparency mask derived from the source's valid-data footprint. A NoData pixel renders **transparent**, whether it lies outside the raster or in an internal hole. Every level agrees on which pixels are transparent. Band mapping follows the Python level:
 
@@ -5480,7 +5482,7 @@ Terrain output differs from `gbx_rst_tilexyz` in four ways:
 - **The values are heights, not display colours.** The warp resamples the heights as floating-point numbers, then packs them. There is no contrast rescale. The height is `(raw × band scale + band offset) × vertical_scale`, from band 1.
 - **There is no alpha band.** A pixel with no height takes `nodata_height`, 0 m by default. That covers a source NoData value, a NaN, a masked pixel and a pixel outside the raster.
 - **JPEG raises.** Lossy compression corrupts heights. Use `PNG` or `WEBP`.
-- **An empty tile gives NULL, never a transparent image.** A tile outside the DEM, with no valid height, or that cannot be read gives NULL. A filled image would reach a client as a real 0 m surface.
+- **An empty tile gives NULL, never a transparent image.** A tile outside the DEM, with no valid height, or that cannot be read gives NULL. A filled image would reach a client as a real 0 m surface. A DEM decoded over the read cap is not one of these: both functions raise with a `Fix:` (read a window with `gbx_rst_fromfile` and a `geom`, or cut it with `gbx_rst_retile`).
 
 A height outside the range of the encoding is clamped to its end. The session warns: `gbx_rst_terrainxyz` once on each worker, and `gbx_rst_terrainpyramid` once for each call. A Unity Catalog function is silent. A bad option raises with a `Fix:`, also for a NULL tile. A NULL `z`, `x` or `y` gives NULL.
 

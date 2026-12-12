@@ -136,10 +136,12 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ### A raster over the read cap {#raster-web-tile-cap}
 
-- **`gbx_rst_tilexyz` and `gbx_rst_xyzpyramid` refuse a raster that is decoded over the read cap.**
+- **`gbx_rst_tilexyz`, `gbx_rst_xyzpyramid`, `gbx_rst_terrainxyz` and `gbx_rst_terrainpyramid` refuse a raster that is decoded over the read cap.**
   - Before, a pyramid gave no rows and a single tile a transparent image, so a raster too big for the task looked empty.
   - The error gives the reason and a Fix: cut the raster into windows with `gbx_rst_fromfile` (a `geom`) or `gbx_rst_retile`, and render each window.
-  - A damaged source still gives no rows or a transparent tile.
+  - The two terrain functions gave NULL or no rows, with a warning whose Fix (check the tile with `gbx_rst_isvalid`) did not fit.
+  - A damaged source still gives no rows, NULL or a transparent tile, and the terrain functions still warn for it.
+  - The JVM level of `gbx_rst_tilexyz` still gives a transparent image for such a materialized tile. The session and Unity Catalog levels raise.
   - A materialized tile over the cap now raises `WindowOverReadCap`, a `ValueError` as before.
 
 ### Bounding box of a raster {#raster-boundingbox}

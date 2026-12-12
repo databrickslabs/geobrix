@@ -90,3 +90,38 @@ def test_a_materialized_tile_over_the_cap_is_refused_the_same_way(tmp_path):
         pytest.raises(WindowOverReadCap, match="gbx_rst_xyzpyramid"),
     ):
         _pyramid(tile)
+
+
+def _terrain_pyramid(tile):
+    udtf = getattr(fx._RstTerrainPyramidUDTF, "_f", fx._RstTerrainPyramidUDTF)
+    return list(udtf._cls().eval(tile, 10, 11))
+
+
+def test_the_terrain_functions_refuse_a_dem_over_the_cap_with_a_fix_that_fits(tmp_path):
+    """They warned and gave NULL or no rows, with a Fix that told the caller to check the tile."""
+    tile = _tile(_write(tmp_path / "big.tif"))
+    with _gdal_policy.carried(None, 10_000):
+        with pytest.raises(WindowOverReadCap, match="gbx_rst_terrainxyz") as one:
+            fx._terrainxyz_udf.func(tile, 10, 0, 0)
+        with pytest.raises(WindowOverReadCap, match="gbx_rst_terrainpyramid") as many:
+            _terrain_pyramid(tile)
+    for err in (one, many):
+        assert "gbx_rst_retile" in str(err.value) and "gbx_rst_fromfile" in str(
+            err.value
+        )
+        assert "gbx_rst_isvalid" not in str(err.value)
+
+
+def test_a_dem_window_under_the_cap_still_renders_terrain_tiles(tmp_path):
+    path = _write(tmp_path / "big.tif")
+    with _gdal_policy.carried(None, 20_000):
+        assert _terrain_pyramid(_tile(path, window=(0, 0, 64, 64))) is not None
+
+
+def test_a_damaged_source_still_gives_no_rows():
+    """Only the cap is refused: a truncated file is still an empty pyramid (the same case is tested in test_xyz_unreadable_source)."""
+    from databricks.labs.gbx.bench import oracles
+
+    damaged = oracles._build("tile_dem_truncated", "/unused")
+    udtf = getattr(fx._RstXyzPyramidUDTF, "_f", fx._RstXyzPyramidUDTF)
+    assert list(udtf._cls().eval(damaged, 10, 11, "PNG", 64)) == []

@@ -8,8 +8,8 @@ export interface ZerobusRecord {
   ts: number;
   /** The reading as a JSON string, which lands in the VARIANT column. */
   payload: string;
-  /** The send time as an ISO timestamp. Zerobus refuses column defaults, so the producer writes it. */
-  ingested_at: string;
+  /** The send time, in microseconds since the epoch like `ts`. Zerobus refuses column defaults, so the producer writes it. */
+  ingested_at: number;
 }
 
 export interface ZerobusStreamLike {
@@ -26,13 +26,14 @@ export interface ZerobusLike {
 /**
  * A recorded reading as a record. The reading is sent as it arrives *now*: `ts` is the send time, so the freshness
  * counter (now minus the newest `ts`) means something, and the time the gauge recorded it stays in the payload as `source_ts`.
- * `ingested_at` is the same instant as an ISO timestamp: the table cannot default it, so it is sent.
+ * `ingested_at` is the same instant, in microseconds like `ts` (a JSON record's TIMESTAMP is a number, not ISO text): the
+ * table cannot default it, so it is sent.
  */
 export function toRecord(line: ReplayLine, nowMs: number): ZerobusRecord {
   return {
     gauge_id: line.gauge_id,
     ts: Math.round(nowMs * 1000),
-    ingested_at: new Date(nowMs).toISOString(),
+    ingested_at: Math.round(nowMs * 1000),
     payload: JSON.stringify({
       value: line.value,
       unit: line.unit,

@@ -12,6 +12,7 @@ The example is a Lakeflow bundle. It prepares the data once, serves it from the 
 ### Capabilities
 
 - [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 6 Python helpers.
+- [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 3 formats.
 
 ### Functions called
 
@@ -21,7 +22,7 @@ Python helpers: `sample.ArcGisFeatureDownloader`, `sample.DemDownloader`, `sampl
 
 ### Formats
 
-No GeoBrix format is read or written in the code of this example.
+[`file_gdb_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/filegdb), [`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
 
 ### Compute and products
 

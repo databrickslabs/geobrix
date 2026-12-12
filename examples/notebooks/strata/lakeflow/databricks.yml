@@ -39,6 +39,55 @@ variables:
   gbx_wheel: {default: "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl"}
 
 resources:
+  pipelines:
+    # Bronze runs as its own update. `declare_ingest` writes each rows table from a batch sink, which is not a dataset the
+    # pipeline's graph knows, so a dataset that reads the rows table cannot wait for it in the same update. The silver
+    # pipeline starts when this one has finished.
+    strata_lf_bronze:
+      name: strata_lf_bronze
+      serverless: true
+      channel: ${var.pipeline_channel}
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      root_path: ./transformations
+      libraries:
+        - glob:
+            include: transformations/bronze.py
+      environment:
+        dependencies:
+          # PREVIEW is DBR 19, so the +env6 wheel; the CURRENT channel is DBR 18 and the +env5 wheel.
+          - ${var.gbx_wheel}
+      configuration:
+        strata.catalog: ${var.catalog}
+        strata.schema: ${var.schema}
+        strata.volume: ${var.volume}
+        # Fail fast: a failed flow or update is not retried.
+        pipelines.numUpdateRetryAttempts: "1"
+        pipelines.maxFlowRetryAttempts: "0"
+    strata_lf_pipeline:
+      name: strata_lf_pipeline
+      serverless: true
+      channel: ${var.pipeline_channel}
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      root_path: ./transformations
+      libraries:
+        - glob:
+            include: transformations/bronze_roads.py
+        - glob:
+            include: transformations/silver.py
+        - glob:
+            include: transformations/registry.py
+      environment:
+        dependencies:
+          - ${var.gbx_wheel}
+      configuration:
+        strata.catalog: ${var.catalog}
+        strata.schema: ${var.schema}
+        strata.volume: ${var.volume}
+        pipelines.numUpdateRetryAttempts: "1"
+        pipelines.maxFlowRetryAttempts: "0"
+
   jobs:
     strata_lf_job:
       name: strata_lf_job
@@ -90,6 +139,16 @@ resources:
               - "--force"
               - ${var.land_force}
           environment_key: strata_land_env
+        - task_key: bronze
+          depends_on:
+            - task_key: land
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.strata_lf_bronze.id}
+        - task_key: pipeline
+          depends_on:
+            - task_key: bronze
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.strata_lf_pipeline.id}
       environments:
         - environment_key: strata_env
           spec:

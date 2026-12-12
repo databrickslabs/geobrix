@@ -6,7 +6,7 @@ A [Lakeflow job](https://docs.databricks.com/aws/en/jobs/) built as a [Databrick
 
 ## What is in the bundle
 
-The job `strata_lf_job` holds two tasks for now.
+The job `strata_lf_job` holds four tasks: `verify`, then `land`, `bronze` and `pipeline` in that order.
 
 1. **verify** checks each workspace feature Strata uses and prints one table. It writes the same rows to `<catalog>.<schema>.verify_report`. It creates the schema and the Volume when they are missing.
 
@@ -39,6 +39,31 @@ A check is `ok`, `missing` or `unknown`. The task exits 0 unless you pass `--str
 
 Each source is fetched into a scratch folder under `raw/.tmp`, checked as a whole, and swapped in as one folder. The old folder is set aside first and removed only after the swap has worked. A source that fails to fetch keeps its last good copy and is marked `stale` in the inventory; one with no copy yet is `missing`. The last good copy is what the Volume holds, so a run that finds the inventory empty rebuilds it from the files. A valid copy younger than `max_age_days` is kept, not fetched again (`fresh`, with a note that says `kept`), unless `land_force` is `true`. The task exits 0 unless a source is `missing` or the inventory cannot be written. Set `land_sources` (for example `dem,naip`) to stage only some sources. The USGS Water Data API takes an optional key in the `USGS_API_KEY` environment variable.
 
+3. **bronze** runs the pipeline `strata_lf_bronze`: one `declare_ingest` for each vector file (and for each layer of the watershed file), so each table keeps `_source_path`, `_source_hash` and the versions of its file, and sets aside what cannot be read in `<table>_bad_records`. That table is created when the first bad record is found, so a clean run has none.
+
+| Table | Source | Reader |
+|---|---|---|
+| `bronze_wbd_hu4`, `bronze_wbd_hu8`, `bronze_wbd_hu12` | `wbd_pecos`, one layer each | `file_gdb_gbx` |
+| `bronze_padus_nm` | `padus_nm`, the fee layer | `file_gdb_gbx` |
+| `bronze_wells_tx` | `wells_tx` | `geojson_gbx` |
+| `bronze_wells_nm` | `wells_nm` | `shapefile_gbx` |
+| `bronze_pipelines` | `pipelines` | `geojson_gbx` |
+
+Each table has `_file_events`, `_file_versions` and `_current` beside it (the rows of the latest file version, which silver reads). Bronze is a pipeline of its own because `declare_ingest` writes its rows table from a batch sink, which a dataset in the same update cannot wait for.
+
+4. **pipeline** runs `strata_lf_pipeline` after bronze. It reads each bronze `_current` view and builds:
+
+| Table | What |
+|---|---|
+| `bronze_overture_roads` and `_bad_records` | The Overture GeoParquet read with `gbx_geoparquet_read`, with the lineage columns of the other bronze tables. Spark reads this file's geometry as BINARY, because the file is GeoParquet and not Parquet with the geometry type. |
+| `assets` | The registry: one row for each vector source with its format, source CRS, rows, vertex p50, p95 and max, parts, invalid rows, fixes, bounding box, version and path, with table and column comments |
+| `silver_watersheds`, `silver_federal_land`, `silver_pipelines`, `silver_roads` | GEOMETRY(4326): `st_transform` from the source CRS, then `st_makevalid` |
+| `wells` | Texas and New Mexico wells in one schema (the field mapping is in `transformations/_prep.py`) |
+
+The BLM surface of New Mexico is dissolved with `st_union_agg` into one multipolygon, `blm_surface_nm`, the largest geometry in `silver_federal_land`. The registry counts vertices, parts and invalid rows of each asset as it enters silver, in its source CRS.
+
+The transformations call the product `st_*` functions through `transformations/_geo.py`. The host tests pass shapely stand-ins for them; the dev run checks the product functions.
+
 ## Deploy and run
 
 1. Stage the env6 wheel on a Unity Catalog Volume and set `gbx_wheel`.
@@ -48,6 +73,8 @@ Each source is fetched into a scratch folder under `raw/.tmp`, checked as a whol
 ```bash
 bash scripts/commands/gbx-test-sdp.sh --bundle examples/notebooks/strata/lakeflow --profile <profile> --only verify --no-table-check
 ```
+
+Run the two pipelines on their own with `--only bronze` and `--only pipeline` (`--pipeline-only` takes a bundle with one pipeline). Pass `--allow-empty geospatial_docs.strata.bronze_overture_roads_bad_records` when the roads file has no bad segment, so the table check accepts the empty table.
 
 The target `dev` is the default. The target `run` is the workspace the demo runs from: set its profile and ids in the override file.
 

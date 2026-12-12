@@ -152,12 +152,16 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The JVM level of `gbx_rst_tilexyz` still gives a transparent image for such a materialized tile. The session and Unity Catalog levels raise.
   - A materialized tile over the cap now raises `WindowOverReadCap`, a `ValueError` as before.
 
-### A window of a file that cannot be read {#raster-fromfile-window}
+### A file that cannot be read {#raster-fromfile-window}
 
-- **`gbx_rst_fromfile` with a `geom` or a `resolution` gives NULL only for a file it cannot read.**
-  - A missing path, a file that is no raster and a block GDAL cannot read still give NULL.
-  - Before, any other failure in the window read gave NULL too, so a defect looked like a raster with nothing in it.
+- **`gbx_rst_fromfile` gives NULL only for a file it cannot read.**
+  - A missing path, a file that is no raster and a block GDAL cannot read give NULL, at the Python level and on Unity Catalog.
+  - Before, any other failure gave NULL too, so a defect looked like a raster with nothing in it.
   - Now such a failure raises, with its own message.
+- **A raster that cannot place a window gives an error tile with a `Fix:`.**
+  - That is a raster with no geotransform, or with no CRS when the `geom` has one.
+  - On Unity Catalog, which has no error tile, the call raises the same reason.
+  - Before, the Python level gave NULL.
 
 ### Bounding box of a raster {#raster-boundingbox}
 

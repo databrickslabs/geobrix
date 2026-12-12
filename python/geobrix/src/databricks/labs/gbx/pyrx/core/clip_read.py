@@ -12,8 +12,33 @@ from typing import Optional
 import numpy as np
 
 
+class UngeoreferencedRaster(ValueError):
+    """A window was asked of a raster that cannot place one: it has no geotransform, or no CRS to match the geometry's.
+
+    The file is the defect, the same every time it is read, so the answer is the reason with its Fix: an error tile at the
+    session and Python levels, a ``Fix:`` error at the Unity Catalog level (which has no error tile). It is not NULL, which
+    stays for a file that cannot be read, and not an unexplained failure of the whole job.
+    """
+
+
 def _decoded_bytes(ds, w, h) -> int:
     return int(ds.count) * int(w) * int(h) * int(np.dtype(ds.dtypes[0]).itemsize)
+
+
+def check_georeferenced(ds, geom_crs: Optional[str] = None) -> None:
+    """Raise ``UngeoreferencedRaster`` (with a Fix) when a window of *ds* cannot be placed: it has no geotransform, or it has no
+    CRS while the geometry is given in one (*geom_crs*). A raster with a geotransform and no CRS takes a geometry with no CRS in
+    its own coordinates, as it always did."""
+    if ds.transform.is_identity:
+        raise UngeoreferencedRaster(
+            "gbx_rst_fromfile: the raster has no geotransform, so a window of it cannot be placed. "
+            "Fix: write the file georeferenced, or read it without a geom."
+        )
+    if ds.crs is None and geom_crs is not None:
+        raise UngeoreferencedRaster(
+            f"gbx_rst_fromfile: the raster has no CRS, so the geometry in {geom_crs} cannot be matched to it. "
+            "Fix: give the raster a CRS (gbx_rst_setcrs or a georeferenced copy), or pass a geom with no CRS in the raster's own coordinates."
+        )
 
 
 def check_window_cap(ds, width: int, height: int, cap_bytes: Optional[int]) -> None:
@@ -61,6 +86,8 @@ def read_clip(
         from databricks.labs.gbx.pyrx.core.crs import resolve_source_crs
 
         geom_crs = resolve_source_crs(shapely.get_srid(geom), crs=geom_crs)
+    if geom is not None:
+        check_georeferenced(ds, geom_crs)
     win = (
         Window(0, 0, ds.width, ds.height)
         if geom is None

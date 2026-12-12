@@ -1646,7 +1646,11 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
     """
     from databricks.labs.gbx.ds.file_gbx import StageTooLargeError
     from databricks.labs.gbx.pyrx.core import cog_ranges as cr
-    from databricks.labs.gbx.pyrx.core.clip_read import check_window_cap
+    from databricks.labs.gbx.pyrx.core.clip_read import (
+        UngeoreferencedRaster,
+        check_georeferenced,
+        check_window_cap,
+    )
 
     if head is None or size is None:
         return None
@@ -1658,6 +1662,16 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
     if head[:4] not in _TIFF_MAGIC:
         raise _Refusal(_NOT_TIFF)
     try:
+        if cut is not None:
+            try:
+                with cr.open_ranges(int(size), [(0, head)], None) as hds:
+                    check_georeferenced(hds, cut_crs)
+            except UngeoreferencedRaster:
+                raise
+            except (
+                Exception
+            ):  # noqa: BLE001 - a header this cannot open is judged, with its own refusals, by plan_ranges below
+                pass
         plan = cr.plan_ranges(
             head,
             int(size),
@@ -1666,6 +1680,11 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
             None if resolution is None else float(resolution),
         )
         level = -1 if plan.overview_level is None else int(plan.overview_level)
+        if (
+            cut is not None
+        ):  # the header is readable here, so a raster that cannot place a window is refused with its reason
+            with cr.open_ranges(int(size), [(0, head)], None) as hds:
+                check_georeferenced(hds, cut_crs)
         if plan.window is None:
             return {**empty, "level": level}
         with cr.open_ranges(int(size), [(0, head)], plan.overview_level) as ds:
@@ -1674,11 +1693,13 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
         raise _Refusal(f"{_FROMFILE}: {exc}") from exc
     except StageTooLargeError as exc:
         raise _Refusal(str(exc)) from exc
-    except (MemoryError, RecursionError, ImportError):
-        raise
     except (
-        Exception
-    ):  # noqa: BLE001 - a TIFF that cannot be read is data a UC function cannot read: NULL
+        UngeoreferencedRaster
+    ) as exc:  # the file's defect, with its Fix: UC has no error tile, so it fails the call
+        raise _Refusal(str(exc)) from exc
+    except (
+        OSError
+    ):  # a TIFF that cannot be read is data a UC function cannot read: NULL; any other failure is a defect and raises
         return None
     _check_fetch(_FROMFILE, plan.ranges, int(size))
     offs, lens = [], []
@@ -1699,7 +1720,7 @@ def fromfile_read(head, size, offs, chunks, geom, clip_crs, level, driver):
     """
     from databricks.labs.gbx.ds.file_gbx import StageTooLargeError
     from databricks.labs.gbx.pyrx.core import cog_ranges as cr
-    from databricks.labs.gbx.pyrx.core.clip_read import read_clip
+    from databricks.labs.gbx.pyrx.core.clip_read import UngeoreferencedRaster, read_clip
 
     if head is None or size is None:
         return None
@@ -1733,11 +1754,17 @@ def fromfile_read(head, size, offs, chunks, geom, clip_crs, level, driver):
     except (MemoryError, RecursionError, ImportError, _Refusal, _Parameter):
         raise
     except (
+        UngeoreferencedRaster
+    ) as exc:  # the file's defect, with its Fix: UC has no error tile, so it fails the call
+        raise _Refusal(str(exc)) from exc
+    except (
         Exception
-    ) as exc:  # noqa: BLE001 - unreadable bytes are NULL; a miss is the plan's, so it is refused
+    ) as exc:  # noqa: BLE001 - a miss is the plan's, so it is refused; unreadable bytes are NULL; a defect raises
         if misses:
             raise unfetched from exc
-        return None
+        if isinstance(exc, OSError):
+            return None
+        raise
     if misses:  # GDAL can swallow a failed read and answer with what it has
         raise unfetched
     return tile_row(_FROMFILE, {"cellid": 0}, out, drv)

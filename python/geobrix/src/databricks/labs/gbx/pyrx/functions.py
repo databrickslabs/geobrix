@@ -1144,6 +1144,7 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
         _stage_local_if_needed,
     )
     from databricks.labs.gbx.pyrx import _env
+    from databricks.labs.gbx.pyrx.core.clip_read import UngeoreferencedRaster
 
     try:
         cutline = None if geom is None else _fromfile_cutline(geom, clip_crs)
@@ -1192,7 +1193,7 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
                 remove_staged(staged)
     except StageTooLargeError:
         raise  # an actionable, user-visible refusal, not a bad path
-    except DriverPolicyError as exc:
+    except (DriverPolicyError, UngeoreferencedRaster) as exc:
         return _serde.build_error_tile(str(exc), 0)
     except OSError:
         # a bad or missing path, a file that is no raster, an unreadable block (rasterio's RasterioIOError is an OSError) is
@@ -1509,9 +1510,9 @@ def _fromfile_impl(
         except DriverPolicyError as exc:
             # the policy refused this file's format: the reason (and its Fix) is the answer, never NULL
             return _serde.build_error_tile(str(exc), 0)
-        except (
-            Exception
-        ):  # noqa: BLE001 — a bad/missing path is NULL, matching heavyweight
+        except OSError:
+            # a bad or missing path, a file that is no raster, a block GDAL cannot read is NULL, matching heavyweight; any other
+            # failure is a defect and raises (see _fromfile_clip)
             return None
         return _serde.build_tile(new_bytes, drv, 0)
 
@@ -1529,7 +1530,9 @@ def _fromfile_impl(
     except DriverPolicyError as exc:
         # a refusal by the driver policy is the answer (reason and Fix), never NULL
         return _serde.build_error_tile(str(exc), 0)
-    except Exception:  # noqa: BLE001 — a bad/missing path is NULL, matching heavyweight
+    except (
+        OSError
+    ):  # a bad or missing path, or a file that is no raster, is NULL, matching heavyweight
         return None
     meta = {
         "sourcePath": str(path),

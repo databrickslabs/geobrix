@@ -756,6 +756,103 @@ def test_a_slice_over_the_stage_cap_is_refused(tmp_path, monkeypatch):
         _fromfile_impl(value, "GTiff", True)
 
 
+def _real_files(tmp_path):
+    """Real files, each with one thing wrong: no geotransform, no CRS, a block of data that is corrupt, a file cut short."""
+    rng = np.random.default_rng(1)
+    data = rng.integers(
+        0, 255, (1, 600, 600), dtype="uint8"
+    )  # noise: the deflate blocks are big and a corrupt one cannot decode
+    out = {}
+
+    def write(name, **kw):
+        path = tmp_path / name
+        prof = dict(
+            driver="GTiff",
+            height=600,
+            width=600,
+            count=1,
+            dtype="uint8",
+            tiled=True,
+            blockxsize=256,
+            blockysize=256,
+            compress="deflate",
+        )
+        with rasterio.open(path, "w", **prof, **kw) as d:
+            d.write(data)
+        return path
+
+    out["no_geotransform"] = write("no_geotransform.tif")
+    out["no_crs"] = write("no_crs.tif", transform=from_origin(401000, 3999000, 10, 10))
+    good = write(
+        "good.tif", crs="EPSG:32614", transform=from_origin(401000, 3999000, 10, 10)
+    )
+    raw = bytearray(good.read_bytes())
+    corrupt = tmp_path / "corrupt.tif"
+    mid = len(raw) // 2
+    raw[mid : mid + 4096] = b"\xff" * 4096
+    corrupt.write_bytes(bytes(raw))
+    truncated = tmp_path / "truncated.tif"
+    truncated.write_bytes(bytes(raw[: len(raw) // 3]))
+    out["corrupt"], out["truncated"] = corrupt, truncated
+    out["good"] = good
+    return out
+
+
+def test_a_raster_that_cannot_place_a_window_is_an_error_tile_with_a_fix(tmp_path):
+    files = _real_files(tmp_path)
+    window = sg.box(401500, 3995000, 403000, 3998000)
+    msg = _error_of(
+        _fromfile_impl(
+            str(files["no_geotransform"]),
+            "GTiff",
+            True,
+            geom=window.wkb,
+            clip_crs="EPSG:32614",
+        )
+    )
+    assert "no geotransform" in msg and "Fix:" in msg, msg
+    msg = _error_of(
+        _fromfile_impl(str(files["no_geotransform"]), "GTiff", True, geom=window.wkb)
+    )
+    assert "no geotransform" in msg and "Fix:" in msg, msg
+    msg = _error_of(
+        _fromfile_impl(
+            str(files["no_crs"]), "GTiff", True, geom=window.wkb, clip_crs="EPSG:32614"
+        )
+    )
+    assert "no CRS" in msg and "Fix:" in msg, msg
+    # with no CRS on the geom either, the window is in the raster's own coordinates, as it always was
+    got = _fromfile_impl(str(files["no_crs"]), "GTiff", True, geom=window.wkb)
+    assert got is not None and got["raster"] is not None
+    # a read with no window needs no georeference
+    assert (
+        _fromfile_impl(str(files["no_geotransform"]), "GTiff", True)["raster"]
+        is not None
+    )
+
+
+def test_a_corrupt_or_cut_short_file_is_null_at_every_read(tmp_path):
+    files = _real_files(tmp_path)
+    window = sg.box(401500, 3995000, 403000, 3998000).wkb
+    assert (
+        _fromfile_impl(
+            str(files["good"]), "GTiff", True, geom=window, clip_crs="EPSG:32614"
+        )["raster"]
+        is not None
+    )
+    for name in ("corrupt", "truncated"):
+        p = str(files[name])
+        assert (
+            _fromfile_impl(p, "GTiff", True, geom=window, clip_crs="EPSG:32614") is None
+        ), name  # the window read
+        assert _fromfile_impl(p, "GTiff", True) is None, name  # the whole-file read
+    # a virtual tile reads the header only, and a file cut short still has its header: no pixel is read, so none is refused
+    assert _fromfile_impl(str(files["truncated"]), "GTiff", False)["raster"] is None
+    assert (
+        _fromfile_impl(str(tmp_path / "missing.tif"), "GTiff", False) is None
+    )  # a path with no file is NULL
+
+
 def test_a_window_read_that_fails_for_a_reason_other_than_the_file_raises(
     tmp_path, monkeypatch
 ):

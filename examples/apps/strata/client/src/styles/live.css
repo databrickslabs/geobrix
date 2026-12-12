@@ -1,0 +1,86 @@
+/* Acts 3 to 5: the replay card, the payload table, the three engines, the agent. Colours are the Hub tokens. */
+
+/* Buttons and fields */
+.btn { font: inherit; font-size: var(--fs-2); font-weight: 600; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text); cursor: pointer; transition: border-color .15s ease, background .15s ease; }
+.btn:hover:not(:disabled) { border-color: var(--text-muted); }
+.btn:disabled { opacity: .55; cursor: default; }
+.btn-primary { background: var(--lava); border-color: var(--lava); color: #fff; }
+.btn-primary:hover:not(:disabled) { border-color: var(--accent-text); filter: brightness(1.06); }
+:root[data-theme="light"] .btn-primary { background: #c4361f; border-color: #c4361f; }
+.btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.field-label { color: var(--text-faint); font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
+.field input, .field textarea { font: inherit; font-size: var(--fs-2); color: var(--text); background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 10px; width: 100%; box-sizing: border-box; }
+.field textarea { resize: vertical; line-height: 1.4; }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.engine-note { margin: 0; color: var(--text-muted); font-size: var(--fs-2); }
+.engine-error { margin: 0; color: var(--accent-text); font-size: var(--fs-2); }
+
+/* The replay, over the map */
+.replay-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(340px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); }
+.replay-row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.replay-chip { cursor: default; text-transform: capitalize; }
+.replay-chip.is-running { border-color: var(--access-public); color: var(--text); }
+.replay-count { color: var(--text-muted); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
+.replay-fresh { margin: var(--space-2) 0 0; }
+.replay-note { margin: 0; font-size: var(--fs-1); color: var(--text-faint); }
+.replay-error { margin: 0; font-size: var(--fs-2); color: var(--accent-text); }
+
+/* The VARIANT payload */
+.payload { padding: var(--space-3) var(--space-4); }
+.payload-table .payload-json { white-space: normal; min-width: 280px; max-width: 520px; }
+.payload-table .payload-json code { color: var(--text); word-break: break-word; line-height: 1.5; }
+.payload-table thead code { text-transform: none; letter-spacing: 0; color: var(--tint-geobrix); font-size: var(--fs-1); }
+.payload-table td.faint { padding: var(--space-5) var(--space-3); }
+
+/* The three engines */
+.engines { display: flex; flex-direction: column; gap: var(--space-4); }
+.engine-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
+.engine-card { gap: var(--space-2); }
+.engine-dbsql { --card-tint: var(--b-blue); }
+.engine-rt { --card-tint: var(--lava); }
+.engine-lakebase { --card-tint: var(--tint-examples); }
+.engine-title { margin: 0; font-size: var(--fs-4); line-height: 1.25; }
+.engine-why { margin: 0; color: var(--text-muted); font-size: var(--fs-2); }
+.engine-big { margin: 0; font-size: var(--fs-5); font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.engine-big span { display: block; font-size: var(--fs-2); font-weight: 500; color: var(--text-faint); }
+.metric-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--fs-2); }
+.metric-list li { display: flex; justify-content: space-between; gap: var(--space-3); border-bottom: 1px solid var(--border); padding: 2px 0; text-transform: capitalize; color: var(--text-muted); }
+.metric-list b { color: var(--text); font-variant-numeric: tabular-nums; }
+.burst-progress { width: 100%; height: 6px; accent-color: var(--lava); }
+.save-aoi { display: flex; flex-direction: column; gap: var(--space-3); }
+
+/* The three latencies on one log axis */
+.latency { margin: 0; gap: var(--space-2); padding-top: var(--space-3); padding-bottom: var(--space-2); }
+.bars { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.bar-row { display: grid; grid-template-columns: 130px 1fr 80px 300px; grid-template-areas: "engine track value detail"; align-items: center; column-gap: var(--space-3); }
+.bar-engine { grid-area: engine; font-weight: 600; font-size: var(--fs-2); }
+.bar-track { grid-area: track; position: relative; height: 14px; border-radius: 7px; background: var(--panel-2); }
+.bar-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 7px; background: var(--bar, var(--lava)); transition: width .4s ease; }
+.bar-dbsql { --bar: var(--b-blue); }
+.bar-rt { --bar: var(--lava); }
+.bar-lakebase { --bar: var(--tint-examples); }
+.bar-p95 { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); opacity: .7; }
+.bar-value { grid-area: value; font-variant-numeric: tabular-nums; font-weight: 700; text-align: right; }
+.bar-row[data-ms=""] .bar-value { font-weight: 400; color: var(--text-faint); }
+.bar-detail { grid-area: detail; color: var(--text-faint); font-size: var(--fs-1); line-height: 1.25; }
+.bar-axis { position: relative; height: 14px; margin: 0 calc(80px + 300px + 2 * var(--space-3)) 0 calc(130px + var(--space-3)); font-size: 10px; color: var(--text-faint); }
+.bar-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.bar-axis span:last-child { transform: translateX(-100%); }
+
+/* The agent, in the left column over the map */
+.agent { gap: var(--space-3); }
+.agent-text { margin: 0; color: var(--text); font-size: var(--fs-2); }
+.agent-answer { display: flex; flex-direction: column; gap: var(--space-2); }
+.agent-table th, .agent-table td { padding: 5px 6px; font-size: var(--fs-1); }
+.agent-table thead th { font-size: 10px; letter-spacing: 0; }
+.agent-table td { font-variant-numeric: tabular-nums; }
+/* The text columns wrap, so the table fits the left column; ids and numbers stay on one line. */
+.agent-table td:not(:first-child):not(.num) { white-space: normal; }
+
+@media (max-width: 1100px) {
+  .engine-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bar-fill { transition: none; }
+}

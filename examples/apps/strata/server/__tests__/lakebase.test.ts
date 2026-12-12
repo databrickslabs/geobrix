@@ -1,0 +1,116 @@
+import { describe, expect, test } from "vitest";
+import { makeLakebase, type PgLike } from "../routes/lakebase";
+
+const SQUARE = "POLYGON((-103.7 31.95,-103.6 31.95,-103.6 32.0,-103.7 32.0,-103.7 31.95))";
+
+interface Call {
+  text: string;
+  values: unknown[];
+}
+
+/** A pg that records what it is asked and answers from a script (the first matching rule). */
+function fakePg(rules: { match: RegExp; rows?: Record<string, unknown>[]; error?: object }[] = []): PgLike & { calls: Call[] } {
+  const calls: Call[] = [];
+  return {
+    calls,
+    async query(text, values = []) {
+      calls.push({ text, values });
+      const rule = rules.find((r) => r.match.test(text));
+      if (rule?.error) throw Object.assign(new Error((rule.error as { message?: string }).message ?? "pg error"), rule.error);
+      return { rows: rule?.rows ?? [] };
+    },
+  };
+}
+
+describe("saving an AOI", () => {
+  test("the WKT, the name and the note are bind parameters, and the geometry is built in the database", async () => {
+    const pg = fakePg([{ match: /INSERT INTO saved_aoi/, rows: [{ id: 7 }] }]);
+    const out = await makeLakebase({ pg }).saveAoi({ name: "Hero AOI", note: "pad 3", wkt: SQUARE });
+    expect(out).toEqual({ id: 7 });
+    expect(pg.calls).toHaveLength(1);
+    expect(pg.calls[0].text).toMatch(/ST_GeomFromText\(\$3, 4326\)/);
+    expect(pg.calls[0].values).toEqual(["Hero AOI", "pad 3", SQUARE]);
+    expect(pg.calls[0].text).not.toContain("103.7");
+    expect(pg.calls[0].text).not.toContain("Hero");
+  });
+
+  test("a name that looks like SQL stays a value", async () => {
+    const pg = fakePg([{ match: /INSERT/, rows: [{ id: 1 }] }]);
+    await makeLakebase({ pg }).saveAoi({ name: "x'); DROP TABLE saved_aoi; --", note: "", wkt: SQUARE });
+    expect(pg.calls[0].text).not.toMatch(/DROP/);
+    expect(pg.calls[0].values[0]).toMatch(/DROP TABLE/);
+  });
+
+  test.each([
+    ["no name", { name: "", note: "", wkt: SQUARE }, /name/],
+    ["a long name", { name: "n".repeat(121), note: "", wkt: SQUARE }, /name/],
+    ["a long note", { name: "a", note: "n".repeat(2001), wkt: SQUARE }, /note/],
+    ["a point", { name: "a", note: "", wkt: "POINT(1 2)" }, /POLYGON/],
+    ["no AOI", { name: "a", note: "", wkt: "" }, /AOI/],
+  ])("refuses %s with a 400 and never reaches the database", async (_n, body, msg) => {
+    const pg = fakePg();
+    await expect(makeLakebase({ pg }).saveAoi(body as never)).rejects.toMatchObject({ status: 400, message: expect.stringMatching(msg) });
+    expect(pg.calls).toHaveLength(0);
+  });
+
+  test("a note may be left out", async () => {
+    const pg = fakePg([{ match: /INSERT/, rows: [{ id: 2 }] }]);
+    await makeLakebase({ pg }).saveAoi({ name: "a", wkt: SQUARE } as never);
+    expect(pg.calls[0].values[1]).toBe("");
+  });
+
+  test("a table that takes polygons only says so for a multipolygon", async () => {
+    const pg = fakePg([{ match: /INSERT/, error: { code: "22023", message: "Geometry type (MultiPolygon) does not match column type (Polygon)" } }]);
+    await expect(makeLakebase({ pg }).saveAoi({ name: "a", note: "", wkt: "MULTIPOLYGON(((0 0,1 0,1 1,0 0)))" })).rejects.toMatchObject({ status: 422 });
+  });
+
+  test("a missing table is a 503 that names it", async () => {
+    const pg = fakePg([{ match: /INSERT/, error: { code: "42P01", message: 'relation "saved_aoi" does not exist' } }]);
+    await expect(makeLakebase({ pg }).saveAoi({ name: "a", note: "", wkt: SQUARE })).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/saved_aoi/) });
+  });
+
+  test("without a Lakebase connection the answer is a 503", async () => {
+    await expect(makeLakebase({ pg: null }).saveAoi({ name: "a", note: "", wkt: SQUARE })).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/Lakebase/) });
+    await expect(makeLakebase({ pg: null }).listAois()).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe("listing and the PostGIS query", () => {
+  test("the saved AOIs, newest first, without their geometry", async () => {
+    const rows = [{ id: 2, name: "b", note: "", created_at: "2026-12-12T10:00:00Z" }];
+    const pg = fakePg([{ match: /FROM saved_aoi/, rows }]);
+    expect(await makeLakebase({ pg }).listAois()).toEqual(rows);
+    expect(pg.calls[0].text).toMatch(/ORDER BY created_at DESC/);
+    expect(pg.calls[0].text).not.toMatch(/\bgeom\b/);
+  });
+
+  test("the count of wells in the saved AOI is one ST_Intersects over the geometry rebuilt from WKB", async () => {
+    const pg = fakePg([{ match: /SELECT 1 FROM saved_aoi/, rows: [{ "?column?": 1 }] }, { match: /ST_Intersects/, rows: [{ count: 318 }] }]);
+    const out = await makeLakebase({ pg }).postgis({ aoi_id: 7 });
+    expect(out.count).toBe(318);
+    expect(out.ms).toBeGreaterThanOrEqual(0);
+    const q = pg.calls.find((c) => /ST_Intersects/.test(c.text))!;
+    expect(q.text).toMatch(/FROM wells_sync/);
+    expect(q.text).toMatch(/ST_SetSRID\(ST_GeomFromWKB\(w\.wkb\), 4326\)/);
+    expect(q.values).toEqual([7]);
+  });
+
+  test("the table and the WKB column can be named, and must be plain names", async () => {
+    const pg = fakePg([{ match: /SELECT 1/, rows: [{}] }, { match: /ST_Intersects/, rows: [{ count: 1 }] }]);
+    await makeLakebase({ pg, wellsTable: "public.wells_geo", wkbColumn: "geom_wkb" }).postgis({ aoi_id: 1 });
+    expect(pg.calls.find((c) => /ST_Intersects/.test(c.text))!.text).toMatch(/FROM public\.wells_geo w[\s\S]*w\.geom_wkb/);
+    expect(() => makeLakebase({ pg, wellsTable: "wells; drop table x" })).toThrow(/plain/);
+    expect(() => makeLakebase({ pg, wkbColumn: "a b" })).toThrow(/plain/);
+  });
+
+  test.each([["a string", "7; DROP"], ["zero", 0], ["a fraction", 1.5], ["nothing", undefined]])("an AOI id that is %s is a 400", async (_n, id) => {
+    const pg = fakePg();
+    await expect(makeLakebase({ pg }).postgis({ aoi_id: id as never })).rejects.toMatchObject({ status: 400 });
+    expect(pg.calls).toHaveLength(0);
+  });
+
+  test("an AOI that was never saved is a 404", async () => {
+    const pg = fakePg([{ match: /SELECT 1 FROM saved_aoi/, rows: [] }]);
+    await expect(makeLakebase({ pg }).postgis({ aoi_id: 99 })).rejects.toMatchObject({ status: 404 });
+  });
+});

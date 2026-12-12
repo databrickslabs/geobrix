@@ -1,0 +1,37 @@
+[
+ {
+  "gauge_id": "FX0008",
+  "ingested_at": "2026-12-10T10:00:00+00:00",
+  "payload": "{\"value\": 62.66, \"unit\": \"ft3/s\", \"parameter\": \"00060\", \"lon\": -103.64, \"lat\": 31.88, \"site_name\": \"Pecos River near Mentone\", \"source_ts\": \"2026-12-10T07:30:00+00:00\"}",
+  "value": 62.66,
+  "site": "Pecos River near Mentone"
+ },
+ {
+  "gauge_id": "FX0007",
+  "ingested_at": "2026-12-10T10:01:00+00:00",
+  "payload": "{\"value\": 23.02, \"unit\": \"ft3/s\", \"parameter\": \"00060\", \"lon\": -103.42, \"lat\": 31.95, \"site_name\": \"Cottonwood Creek near Mentone\", \"source_ts\": \"2026-12-10T07:30:00+00:00\"}",
+  "value": 23.02,
+  "site": "Cottonwood Creek near Mentone"
+ },
+ {
+  "gauge_id": "FX0006",
+  "ingested_at": "2026-12-10T10:02:00+00:00",
+  "payload": "{\"value\": 17.28, \"unit\": \"ft3/s\", \"parameter\": \"00060\", \"lon\": -103.72, \"lat\": 31.77, \"site_name\": \"Rustler Draw near Mentone\", \"source_ts\": \"2026-12-10T07:30:00+00:00\"}",
+  "value": 17.28,
+  "site": "Rustler Draw near Mentone"
+ },
+ {
+  "gauge_id": "FX0005",
+  "ingested_at": "2026-12-10T10:03:00+00:00",
+  "payload": "{\"value\": 8.12, \"unit\": \"ft3/s\", \"parameter\": \"00060\", \"lon\": -103.55, \"lat\": 31.7, \"site_name\": \"Screwbean Draw near Pecos\", \"source_ts\": \"2026-12-10T07:30:00+00:00\"}",
+  "value": 8.12,
+  "site": "Screwbean Draw near Pecos"
+ },
+ {
+  "gauge_id": "FX0004",
+  "ingested_at": "2026-12-10T10:04:00+00:00",
+  "payload": "{\"value\": 8.08, \"unit\": \"ft3/s\", \"parameter\": \"00060\", \"lon\": -103.78, \"lat\": 31.9, \"site_name\": \"Salt Draw near Orla\", \"source_ts\": \"2026-12-10T07:30:00+00:00\"}",
+  "value": 8.08,
+  "site": "Salt Draw near Orla"
+ }
+]

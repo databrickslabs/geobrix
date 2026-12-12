@@ -44,6 +44,7 @@ function fakeController() {
   const controller: MapController = {
     apply: (s) => void applied.push(s),
     moveTo: (v, jump) => void moves.push({ zoom: v.zoom, jump }),
+    setGauges: () => undefined,
     resize: () => undefined,
     destroy: () => undefined,
   };

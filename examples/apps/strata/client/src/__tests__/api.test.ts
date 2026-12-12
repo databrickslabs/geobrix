@@ -1,0 +1,160 @@
+import { describe, expect, test } from "vitest";
+import { makeApi } from "../api";
+import { BAR_MAX_MS, ResultsStore, barWidth, formatMs } from "../panels/results";
+import { askGenie, parseSse, summarize, type GenieEvent } from "../queries/genie";
+
+function fakeFetch(handler: (url: string, init: RequestInit) => Response | Promise<Response>) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fn = (async (url: string | URL | Request, init: RequestInit = {}) => {
+    calls.push({ url: String(url), init });
+    return handler(String(url), init);
+  }) as typeof fetch;
+  return { fn, calls };
+}
+const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+
+describe("the server calls", () => {
+  test("the paths and bodies are those the server routes take", async () => {
+    const f = fakeFetch(() => json({}));
+    const api = makeApi(f.fn);
+    await api.replay.start(2);
+    await api.replay.stop();
+    await api.replay.status();
+    await api.engines.screen("POLYGON((0 0,1 0,1 1,0 0))");
+    await api.engines.burst(50, 10);
+    await api.lakebase.save("a", "b", "POLYGON((0 0,1 0,1 1,0 0))");
+    await api.lakebase.list();
+    await api.lakebase.postgis(7);
+    expect(f.calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      "POST /api/replay/start",
+      "POST /api/replay/stop",
+      "GET /api/replay/status",
+      "POST /api/engines/screen",
+      "POST /api/engines/burst",
+      "POST /api/lakebase/aoi",
+      "GET /api/lakebase/aoi",
+      "POST /api/lakebase/postgis",
+    ]);
+    expect(JSON.parse(String(f.calls[0].init.body))).toEqual({ speed: 2 });
+    expect(JSON.parse(String(f.calls[4].init.body))).toEqual({ users: 50, seconds: 10 });
+    expect(JSON.parse(String(f.calls[5].init.body))).toEqual({ name: "a", note: "b", wkt: "POLYGON((0 0,1 0,1 1,0 0))" });
+    expect(JSON.parse(String(f.calls[7].init.body))).toEqual({ aoi_id: 7 });
+  });
+
+  test("a start with no speed sends none", async () => {
+    const f = fakeFetch(() => json({}));
+    await makeApi(f.fn).replay.start();
+    expect(JSON.parse(String(f.calls[0].init.body))).toEqual({});
+  });
+
+  test("an error answer is the server's own sentence", async () => {
+    const api = makeApi(fakeFetch(() => json({ error: "a burst is already running" }, 409)).fn);
+    await expect(api.engines.burst(50, 10)).rejects.toThrow("a burst is already running");
+  });
+
+  test("an answer that is not JSON is its status, and no answer at all is said plainly", async () => {
+    await expect(makeApi(fakeFetch(() => new Response("<html>", { status: 502 })).fn).replay.stop()).rejects.toThrow("the app server answered 502");
+    const down = makeApi((async () => {
+      throw new TypeError("failed to fetch");
+    }) as typeof fetch);
+    await expect(down.replay.status()).rejects.toThrow("the app server did not answer");
+  });
+});
+
+describe("the engine results", () => {
+  test("a store tells its subscribers, and keeps the other engines' numbers", () => {
+    const s = new ResultsStore();
+    let n = 0;
+    const off = s.subscribe(() => n++);
+    s.set("lakebase", { aoiId: 1, name: "a", count: 3, ms: 5, at: 1 });
+    s.set("dbsql", { rows: [], ms: 800, at: 2 });
+    expect(n).toBe(2);
+    expect(s.get().lakebase?.count).toBe(3);
+    expect(s.get().dbsql?.ms).toBe(800);
+    off();
+    s.reset();
+    expect(n).toBe(2);
+    expect(s.get().dbsql).toBeNull();
+  });
+
+  test("the bars are on a log scale, so 10 ms and 2 s both show, and they grow with the time", () => {
+    const w = [4, 10, 40, 300, 2400, 9000].map(barWidth);
+    expect(w).toEqual([...w].sort((a, b) => a - b));
+    expect(barWidth(0.1)).toBe(1);
+    expect(barWidth(BAR_MAX_MS * 5)).toBe(100);
+    expect(barWidth(Number.NaN)).toBe(1);
+    expect(barWidth(10)).toBe(25);
+  });
+
+  test.each([
+    [4.25, "4.3 ms"],
+    [12.4, "12 ms"],
+    [850, "850 ms"],
+    [2400, "2.4 s"],
+    [12000, "12 s"],
+  ])("%s ms reads %s", (ms, text) => {
+    expect(formatMs(ms)).toBe(text);
+  });
+});
+
+describe("the Genie stream", () => {
+  const events: GenieEvent[] = [
+    { type: "message_start", conversationId: "c", messageId: "m", spaceId: "s" },
+    { type: "status", status: "EXECUTING_QUERY" },
+    { type: "message_result", message: { status: "COMPLETED", content: "", attachments: [{ query: { title: "T", description: "D", query: "SELECT 1" } }, { text: { content: "Five wells." } }] } },
+    { type: "query_result", data: { manifest: { schema: { columns: [{ name: "well_id" }, { name: "slope" }] } }, result: { data_array: [["w1", "12.0"]] } } },
+  ];
+  const sse = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("");
+
+  test("whole events come out and a half event waits for the rest", () => {
+    const first = sse.slice(0, sse.length - 20);
+    const a = parseSse(first);
+    expect(a.events).toHaveLength(3);
+    const b = parseSse(a.rest + sse.slice(first.length));
+    expect(b.events).toHaveLength(1);
+    expect(b.rest).toBe("");
+  });
+
+  test("a malformed event is skipped, CRLF line ends are read, and comments are ignored", () => {
+    const r = parseSse(`: ping\n\ndata: {oops\n\ndata: {"type":"status","status":"A"}\r\n\r\n`);
+    expect(r.events).toEqual([{ type: "status", status: "A" }]);
+  });
+
+  test("the answer is the SQL, the words and the table", () => {
+    expect(summarize(events)).toMatchObject({ sql: "SELECT 1", description: "D", title: "T", text: "Five wells.", columns: ["well_id", "slope"], rows: [["w1", "12.0"]] });
+  });
+
+  test("an error event is the answer's error", () => {
+    expect(summarize([{ type: "error", error: "no access to the space" }]).error).toBe("no access to the space");
+    expect(summarize([{ type: "message_result", message: { status: "FAILED", content: "", error: "bad sql" } }]).error).toBe("bad sql");
+  });
+
+  test("askGenie posts the question and reads the stream in chunks, reporting each status", async () => {
+    const enc = new TextEncoder();
+    const bytes = enc.encode(sse);
+    const f = fakeFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(bytes.slice(0, 50));
+              c.enqueue(bytes.slice(50, 300));
+              c.enqueue(bytes.slice(300));
+              c.close();
+            },
+          }),
+        ),
+    );
+    const seen: string[] = [];
+    const a = await askGenie("how many wells?", { fetchFn: f.fn, onStatus: (s) => seen.push(s) });
+    expect(JSON.parse(String(f.calls[0].init.body))).toEqual({ content: "how many wells?" });
+    expect(f.calls[0].url).toBe("/api/genie/default/messages");
+    expect(a.sql).toBe("SELECT 1");
+    expect(seen).toEqual(["EXECUTING_QUERY"]);
+  });
+
+  test("a space that is not connected is said so, and a stream with nothing in it is an error", async () => {
+    await expect(askGenie("q", { fetchFn: fakeFetch(() => new Response("", { status: 404 })).fn })).rejects.toThrow(/not connected/);
+    await expect(askGenie("q", { fetchFn: fakeFetch(() => new Response("")).fn })).rejects.toThrow(/no answer/);
+  });
+});

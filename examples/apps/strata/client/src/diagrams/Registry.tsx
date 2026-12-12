@@ -3,16 +3,19 @@ import { logos } from "./logos";
 
 const TITLE = "Every format into one registry";
 const DESC =
-  "FileGDB, Shapefile and GeoJSON files sit in a volume as published, each in its own CRS, next to a GeoParquet file that Databricks reads natively. A declarative pipeline picks them up with Auto Loader, reads them with GeoBrix readers and cleans them with native SQL. It records one row per asset in the registry table: layer, format, source CRS, row and vertex counts and what was fixed.";
+  "FileGDB, Shapefile, GeoJSON and GeoParquet files sit in a volume as published, each in its own CRS. A declarative pipeline picks them up with Auto Loader, reads every one with a GeoBrix reader and cleans them with native SQL. Rows a reader rejects are quarantined in their own table. It records one row per asset in the registry table: layer, format, source CRS, row and vertex counts and what was fixed.";
 
-/** Strata's own sources: layer, format, source CRS, and whether Databricks reads the format natively. */
-const FILES: { layer: string; format: string; crs: string; native?: boolean }[] = [
+/**
+ * Strata's own sources: layer, format and source CRS. Every one is read with a GeoBrix reader: Databricks Spark reads
+ * the Overture GeoParquet (GeoParquet 1.x, WKB with `geo` metadata) as BINARY, so the roads need `gbx_geoparquet_read`.
+ */
+const FILES: { layer: string; format: string; crs: string }[] = [
   { layer: "Watersheds", format: "FileGDB", crs: "EPSG:4269" },
   { layer: "Federal land", format: "FileGDB", crs: "ESRI:102039" },
   { layer: "Wells, NM", format: "Shapefile", crs: "EPSG:4269" },
   { layer: "Wells, TX", format: "GeoJSON", crs: "EPSG:4326" },
   { layer: "Pipelines", format: "GeoJSON", crs: "EPSG:3857" },
-  { layer: "Roads", format: "GeoParquet", crs: "EPSG:4326", native: true },
+  { layer: "Roads", format: "GeoParquet", crs: "EPSG:4326" },
 ];
 
 const ROWS: [string, string, number][] = [
@@ -24,8 +27,8 @@ const ROWS: [string, string, number][] = [
 ];
 
 const LEGEND = [
-  { cls: "sw-gold", text: "read with a GeoBrix reader" },
-  { cls: "sw-coral", text: "read natively by Databricks" },
+  { cls: "sw-gold", text: "published file, read with a GeoBrix reader" },
+  { cls: "sw-coral", text: "Databricks" },
   { cls: "sw-teal", text: "GeoBrix" },
 ];
 
@@ -71,8 +74,8 @@ export function Registry({ reveal }: DiagramProps) {
           <text x="40" y="52" fontSize="11" fill="#86999f" letterSpacing="1.6">
             PUBLISHED FORMATS
           </text>
-          {FILES.map(({ layer, format, crs, native }, i) => {
-            const tone = native ? "#ff8a73" : "#e8c46a";
+          {FILES.map(({ layer, format, crs }, i) => {
+            const tone = "#e8c46a";
             return (
               <g key={layer} className="node" transform={`translate(40,${68 + i * 58})`}>
                 <rect className="box" width="270" height="50" rx="12" fill="url(#tileReg)" stroke={tone} strokeOpacity=".7" strokeWidth="1.4" filter="url(#shdReg)" />
@@ -118,11 +121,11 @@ export function Registry({ reveal }: DiagramProps) {
             <text x="442" y="247" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">2</text>
             <image href={logos.geobrixMark} x="462" y="230" width="24" height="24" aria-label="GeoBrix mark" />
             <text x="494" y="247" fontSize="14.5" fontWeight="700" fill="#f9f7f4">GeoBrix readers</text>
-            <text x="436" y="272" fontSize="11" fill="#a7b6ba">where the product stops: FileGDB, Shapefile, GeoJSON</text>
+            <text x="436" y="272" fontSize="11" fill="#a7b6ba">where the product stops: the vector file formats</text>
             <g className="mono">
               <text x="436" y="292" fontSize="10.5" fill="#cfe0e6">file_gdb_gbx · shapefile_gbx · geojson_gbx</text>
+              <text x="436" y="310" fontSize="10.5" fill="#cfe0e6">gbx_geoparquet_read · GeoParquet 1.x</text>
             </g>
-            <text x="436" y="312" fontSize="10" fill="#ff8a73">GeoParquet needs no reader: Databricks reads it natively</text>
           </g>
           <g className="node">
             <rect className="box" x="416" y="338" width="370" height="84" rx="12" fill="url(#tileReg)" stroke="#ff8a73" strokeWidth="1.5" filter="url(#shdReg)" />
@@ -132,7 +135,7 @@ export function Registry({ reveal }: DiagramProps) {
             <g className="mono">
               <text x="436" y="396" fontSize="10.5" fill="#cfe0e6">st_transform → 4326 · st_makevalid</text>
             </g>
-            <text x="436" y="412" fontSize="10" fill="#86999f">bad records are kept in their own table</text>
+            <text x="436" y="412" fontSize="10" fill="#86999f">rows a reader rejects are quarantined in their own table</text>
           </g>
         </g>
 

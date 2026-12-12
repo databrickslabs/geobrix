@@ -49,6 +49,10 @@ export interface Explainer {
   kicker?: string;
   headline: string;
   lead: string;
+  /** Why each engine does its job, by engine id (`dbsql`, `rt`, `lakebase`): the engine panel shows them. */
+  why?: Record<string, string>;
+  /** The question the agent panel starts with. */
+  prompt?: string;
   claims?: Claim[];
 }
 

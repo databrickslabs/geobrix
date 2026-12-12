@@ -1,0 +1,11 @@
+[
+  { "metric": "wells_total", "value": 318, "unit": "count", "detail": "all statuses" },
+  { "metric": "wells_tx", "value": 301, "unit": "count", "detail": "Texas" },
+  { "metric": "wells_nm", "value": 17, "unit": "count", "detail": "New Mexico" },
+  { "metric": "pipeline_km", "value": 42.6, "unit": "km", "detail": "inside the AOI" },
+  { "metric": "federal_land_pct", "value": 18.4, "unit": "pct", "detail": "of the AOI" },
+  { "metric": "watersheds", "value": 3, "unit": "count", "detail": "HUC-12 intersected" },
+  { "metric": "gauges_falling", "value": 2, "unit": "count", "detail": "in those watersheds" },
+  { "metric": "slope_gt_10pct_acres", "value": 853.3, "unit": "acre", "detail": "" },
+  { "metric": "disturbed_acres", "value": 35.1, "unit": "acre", "detail": "" }
+]

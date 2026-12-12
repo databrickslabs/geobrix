@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
+import { gaugePollMs, useGauges } from "./map/useGauges";
 import { MapStage } from "./map/MapStage";
 import { telemetry } from "./map/telemetry";
-import { analyticsClient, recordedClient, switchingClient, withDefaults } from "./queries/client";
+import { analyticsClient, LIVE_BASE, LIVE_KEYS, recordedClient, routedClient, switchingClient, withDefaults } from "./queries/client";
 import { recorded } from "./queries/recorded";
 import { ActTabs } from "./shell/ActTabs";
 import { Drawer } from "./shell/Drawer";
@@ -59,13 +60,15 @@ export function App() {
   const queries = useMemo(() => {
     let defaults: Promise<Record<string, string | number>> | null = null;
     return withDefaults(
-      switchingClient(() => liveRef.current, analyticsClient(), recordedClient(recorded)),
+      switchingClient(() => liveRef.current, routedClient(LIVE_KEYS, analyticsClient(fetch, LIVE_BASE), analyticsClient()), recordedClient(recorded)),
       () => (defaults ??= fetchDefaults()),
     );
   }, []);
   const loader = useMemo(() => makeLayerLoader({ fetchInfo: fetchTilesetInfo, queries }), [queries]);
   const guard = useMemo(() => ({ requestId: state.requestId }), [state.requestId]);
-  const strata = useMemo(() => ({ queries, guard, tileSource }), [queries, guard, tileSource]);
+  // The live gauge dots, kept across steps; polled only where the act script wants them (see gaugePollMs).
+  const gauges = useGauges(queries, gaugePollMs(act.id, layers));
+  const strata = useMemo(() => ({ queries, guard, tileSource, gauges }), [queries, guard, tileSource, gauges]);
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion);
 
   useEffect(() => {
@@ -116,6 +119,7 @@ export function App() {
           theme={theme}
           requestId={state.requestId}
           loader={loader}
+          gauges={gauges.frame}
           visible={mapVisible}
           dimmed={step.kind === "panel"}
         />

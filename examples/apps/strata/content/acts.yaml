@@ -99,12 +99,15 @@ acts:
         explainer: tel-replay
         view: { center: [-103.6, 31.9], zoom: 8 }
         layers: [gauges]
+        drawer:
+          - { file: examples/apps/strata/server/replay/zerobus.ts, start: "strata:snippet zerobus-send", end: "strata:end", lang: typescript }
       - id: tel-variant
         kind: panel
         title: The VARIANT payload
         explainer: tel-variant
         panel: variant-inspector
         drawer:
+          - { file: examples/apps/strata/config/queries/payload_sample.sql, start: "strata:snippet payload-paths", end: "strata:end", lang: sql }
           - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_zerobus", lang: python }
 
   - id: engines
@@ -123,8 +126,10 @@ acts:
         explainer: eng-compare
         panel: engine-compare
         drawer:
-          - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_rt", lang: python }
-          - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_lakebase", lang: python }
+          - { file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet screen-sql", end: "strata:end", lang: typescript }
+          - { file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet lookup-sql", end: "strata:end", lang: typescript }
+          - { file: examples/apps/strata/server/routes/lakebase.ts, start: "strata:snippet save-aoi", end: "strata:end", lang: typescript }
+          - { file: examples/apps/strata/server/routes/lakebase.ts, start: "strata:snippet postgis-count", end: "strata:end", lang: typescript }
       - id: eng-tiles
         kind: map
         title: The map served by an engine

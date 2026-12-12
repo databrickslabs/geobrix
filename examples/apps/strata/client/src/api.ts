@@ -1,0 +1,92 @@
+// The calls the Act 3 to 5 panels make to the app server. Each throws an Error with the server's own sentence.
+
+export interface ReplayStatus {
+  running: boolean;
+  starting: boolean;
+  finished: boolean;
+  sent: number;
+  total: number;
+  intervalMs: number;
+  startedAt: number | null;
+  lastSentAt: number | null;
+  error: string | null;
+  file: string | null;
+  /** False when the server has no replay set up; `reason` says what is missing. */
+  available?: boolean;
+  reason?: string;
+}
+
+export interface ScreenResult {
+  rows: { metric: string; value: number; unit: string; detail: string }[];
+  ms: number;
+}
+
+export interface BurstResult {
+  p50: number;
+  p95: number;
+  qps: number;
+  errors: number;
+  requests: number;
+  users: number;
+  seconds: number;
+  capped: boolean;
+  elapsedMs: number;
+}
+
+export interface SavedAoi {
+  id: number;
+  name: string;
+  note: string;
+  created_at: string;
+}
+
+type Fetch = typeof fetch;
+
+async function call<T>(fetchFn: Fetch, method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetchFn(path, {
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new Error("the app server did not answer");
+  }
+  const text = await res.text();
+  let json: unknown;
+  try {
+    json = text ? JSON.parse(text) : undefined;
+  } catch {
+    json = undefined;
+  }
+  if (!res.ok) {
+    const msg = (json as { error?: string } | undefined)?.error;
+    throw new Error(msg ?? `the app server answered ${res.status}`);
+  }
+  return json as T;
+}
+
+export function makeApi(fetchFn: Fetch = (...a) => fetch(...a)) {
+  return {
+    replay: {
+      status: (signal?: AbortSignal) => call<ReplayStatus>(fetchFn, "GET", "/api/replay/status", undefined, signal),
+      start: (speed?: number) => call<ReplayStatus>(fetchFn, "POST", "/api/replay/start", speed === undefined ? {} : { speed }),
+      stop: () => call<ReplayStatus>(fetchFn, "POST", "/api/replay/stop", {}),
+    },
+    engines: {
+      screen: (aoi_wkt: string) => call<ScreenResult>(fetchFn, "POST", "/api/engines/screen", { aoi_wkt }),
+      burst: (users: number, seconds: number) => call<BurstResult>(fetchFn, "POST", "/api/engines/burst", { users, seconds }),
+    },
+    lakebase: {
+      save: (name: string, note: string, wkt: string) => call<{ id: number }>(fetchFn, "POST", "/api/lakebase/aoi", { name, note, wkt }),
+      list: () => call<SavedAoi[]>(fetchFn, "GET", "/api/lakebase/aoi"),
+      postgis: (aoi_id: number) => call<{ count: number; ms: number }>(fetchFn, "POST", "/api/lakebase/postgis", { aoi_id }),
+    },
+  };
+}
+
+export type Api = ReturnType<typeof makeApi>;
+export const api: Api = makeApi();

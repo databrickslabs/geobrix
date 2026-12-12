@@ -1,4 +1,4 @@
-import type { TileSourceName } from "./types";
+import type { TileSourceName } from "./types.js";
 
 export interface SourceStats {
   n: number;

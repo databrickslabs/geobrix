@@ -44,6 +44,8 @@ describe("explainer claims", () => {
     for (const a of acts) for (const s of a.steps) if (s.explainer) expect(explainers[s.explainer], s.id).toBeDefined();
     const prose = Object.entries(explainers).flatMap(([key, e]) => [
       [key, e.lead] as const,
+      ...Object.values(e.why ?? {}).map((w) => [key, w] as const),
+      ...(e.prompt ? [[key, e.prompt] as const] : []),
       ...(e.claims ?? []).map((c) => [key, c.text] as const),
     ]);
     for (const [key, text] of prose) {
@@ -56,6 +58,8 @@ describe("explainer claims", () => {
   test("Lakehouse//RT copy says it is in Beta", () => {
     const rt = Object.entries(explainers).filter(([, e]) => `${e.lead} ${(e.claims ?? []).map((c) => c.text).join(" ")}`.includes("Lakehouse//RT") || /real-time engine/i.test(e.lead));
     expect(rt.map(([k]) => k).sort()).toEqual(["eng-compare", "eng-one-copy", "eng-tiles"]);
+    // The engine panel's line for RT says it too.
+    expect(explainers["eng-compare"].why?.rt).toMatch(/Lakehouse\/\/RT, in Beta/);
     for (const [key, e] of rt) {
       expect(e.lead, key).toMatch(/Beta/);
       expect((e.claims ?? []).some((c) => c.source.endsWith("/real-time") || c.source.endsWith("/real-time-applications") ), key).toBe(true);
@@ -64,6 +68,25 @@ describe("explainer claims", () => {
 
   test("the FILE type copy says it is in Beta", () => {
     expect(explainers["ras-file"].lead).toMatch(/FILE is in Beta/);
+  });
+});
+
+describe("the engine lines and the agent question", () => {
+  test("there is one line for each engine, and the claims of the step source what they say", () => {
+    expect(Object.keys(explainers["eng-compare"].why ?? {}).sort()).toEqual(["dbsql", "lakebase", "rt"]);
+    const sources = (explainers["eng-compare"].claims ?? []).map((c) => c.source).join(" ");
+    expect(sources).toMatch(/sql-ref-st-geospatial-functions/);
+    expect(sources).toMatch(/oltp\/projects/);
+    expect(sources).toMatch(/real-time/);
+  });
+
+  test("the agent starts with the question of the story", () => {
+    expect(explainers["agent-genie"].prompt).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+  });
+
+  test("an empty line or prompt is a problem", () => {
+    expect(validateExplainers({ k: { headline: "h", lead: "l", why: { rt: " " } } }).join()).toMatch(/why rt/);
+    expect(validateExplainers({ k: { headline: "h", lead: "l", prompt: "" } }).join()).toMatch(/prompt/);
   });
 });
 
@@ -179,14 +202,36 @@ describe("the diagrams match Strata's own sources and claims", () => {
     expect(step).toMatchObject({ kind: "architecture", diagram: "open-spatial-types", reveals: 4 });
   });
 
-  test("the registry diagram shows the real formats and CRS codes, with Parquet read natively", () => {
+  test("the registry diagram shows the real formats and CRS codes, every one read with a GeoBrix reader", () => {
     const src = read("Registry.tsx");
     for (const code of ["EPSG:4269", "ESRI:102039", "EPSG:4326", "EPSG:3857"]) expect(src).toContain(code);
     expect(src).not.toMatch(/GeoPackage|gpkg|>its own CRS</i);
-    expect(src).toMatch(/format: "GeoParquet"[^}]*native: true/);
+    // Spark reads the Overture GeoParquet as BINARY, so the roads are a GeoBrix reader tile like the rest.
+    expect(src).toMatch(/format: "GeoParquet", crs: "EPSG:4326" \}/);
+    expect(src).not.toMatch(/native: true|needs no reader|reads it natively|read natively/);
     expect(src).toMatch(/file_gdb_gbx · shapefile_gbx · geojson_gbx/);
-    expect(explainers["reg-formats"].lead).toMatch(/Databricks reads geometry in Parquet natively/);
-    expect(explainers["reg-formats"].lead).toMatch(/GeoBrix adds the readers for FileGDB, Shapefile and GeoJSON/);
+    expect(src).toContain("gbx_geoparquet_read");
+    expect(explainers["reg-formats"].lead).not.toMatch(/natively/);
+    expect(explainers["reg-formats"].lead).toMatch(/GeoBrix adds the readers for FileGDB, Shapefile, GeoJSON and GeoParquet 1\.x/);
+  });
+
+  test("the Parquet GEOMETRY type is a separate, sourced line that is not about the roads", () => {
+    const c = explainers["reg-formats"].claims!.find((x) => /Parquet read and write/.test(x.text))!;
+    expect(c.source).toBe("https://docs.databricks.com/aws/en/release-notes/runtime/18");
+    expect(`${explainers["reg-formats"].lead} ${c.text}`).not.toMatch(/roads|Overture/i);
+  });
+
+  test("a rejected row is quarantined in a table of its own; no copy says the table always exists", () => {
+    const all = JSON.stringify(explainers) + read("Registry.tsx");
+    expect(all).toMatch(/rows a reader rejects are quarantined in their own table/);
+    expect(all).not.toMatch(/bad records are kept in their own table|cannot be read aside/);
+  });
+
+  test("the hero polygon's measured numbers are in the copy", () => {
+    const e = explainers["reg-monster"];
+    expect(e.headline).toMatch(/229,791 vertices/);
+    expect(e.lead).toMatch(/4,338 parts and 2,624 holes/);
+    expect(JSON.stringify(e)).not.toMatch(/huge/);
   });
 
   test("the raster diagram shows Strata's rasters", () => {

@@ -1,0 +1,275 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { Api, ReplayStatus } from "../api";
+import { StrataCtx, type StrataContext } from "../context";
+import { EMPTY_FRAME, nextFrame } from "../map/liveGauges";
+import { Agent, resetAgent } from "../panels/Agent";
+import { Engines } from "../panels/Engines";
+import { Payload } from "../panels/Payload";
+import { ReplayCard } from "../panels/Replay";
+import { engineResults } from "../panels/results";
+import type { QueryClient } from "../queries/client";
+import { Drawer } from "../shell/Drawer";
+import { notesFor, setLiveNote } from "../shell/liveNotes";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+let container: HTMLElement;
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  engineResults.reset();
+  resetAgent();
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+const flush = async () => {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+};
+const click = async (el: Element | null | undefined) => {
+  await act(async () => {
+    (el as HTMLElement).click();
+  });
+  await flush();
+};
+const byText = (sel: string, text: RegExp) => [...container.querySelectorAll(sel)].find((e) => text.test(e.textContent ?? ""));
+
+function ctx(over: Partial<StrataContext> = {}, rows: Record<string, unknown>[] = []): StrataContext {
+  const queries: QueryClient = { run: async () => ({ rows, source: "live" }) };
+  return { queries, guard: { requestId: 1 }, tileSource: "volume", gauges: { frame: EMPTY_FRAME, error: null, source: null }, ...over };
+}
+function mount(node: ReactNode, c: StrataContext = ctx()) {
+  act(() => root.render(<StrataCtx.Provider value={c}>{node}</StrataCtx.Provider>));
+}
+
+const stopped: ReplayStatus = { running: false, starting: false, finished: false, sent: 0, total: 0, intervalMs: 300, startedAt: null, lastSentAt: null, error: null, file: null, available: true };
+
+function fakeApi(over: Partial<{ [K in keyof Api]: Partial<Api[K]> }> = {}): Api {
+  const base: Api = {
+    replay: { status: async () => stopped, start: async () => ({ ...stopped, running: true, total: 48 }), stop: async () => stopped },
+    engines: {
+      screen: async () => ({ rows: [{ metric: "wells_total", value: 318, unit: "count", detail: "" }], ms: 850 }),
+      burst: async () => ({ p50: 31, p95: 74, qps: 49.6, errors: 0, requests: 500, users: 50, seconds: 10, capped: false, elapsedMs: 10050 }),
+    },
+    lakebase: { save: async () => ({ id: 7 }), list: async () => [], postgis: async () => ({ count: 318, ms: 6.4 }) },
+  };
+  return { replay: { ...base.replay, ...over.replay }, engines: { ...base.engines, ...over.engines }, lakebase: { ...base.lakebase, ...over.lakebase } } as Api;
+}
+
+describe("the replay card", () => {
+  test("starts a stopped replay and, once it runs, the same button stops it", async () => {
+    const start = vi.fn(async () => ({ ...stopped, running: true, total: 48, sent: 3 }));
+    const stop = vi.fn(async () => stopped);
+    mount(<ReplayCard api={fakeApi({ replay: { start, stop } })} />);
+    await flush();
+    const btn = () => container.querySelector("button.btn") as HTMLButtonElement;
+    expect(btn().textContent).toBe("Start the replay");
+    await click(btn());
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(btn().textContent).toBe("Stop the replay");
+    expect(container.textContent).toContain("3 of 48 readings");
+    await click(btn());
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(btn().textContent).toBe("Start the replay");
+  });
+
+  test("a replay the server cannot run is said so, and the button is off", async () => {
+    mount(<ReplayCard api={fakeApi({ replay: { status: async () => ({ ...stopped, available: false, reason: "no catalog" }) } })} />);
+    await flush();
+    expect((container.querySelector("button.btn") as HTMLButtonElement).disabled).toBe(true);
+    expect(container.textContent).toContain("not set up here: no catalog");
+  });
+
+  test("an error from the server is shown", async () => {
+    mount(<ReplayCard api={fakeApi({ replay: { start: async () => Promise.reject(new Error("zerobus refused the stream")) } })} />);
+    await flush();
+    await click(container.querySelector("button.btn"));
+    expect(container.querySelector("[role=alert]")?.textContent).toBe("zerobus refused the stream");
+  });
+
+  test("the freshness is the time since the newest reading", async () => {
+    const frame = nextFrame(EMPTY_FRAME, [{ gauge_id: "g", ts: Date.now() - 12_000, value: 1, trend: null, lon: 1, lat: 1 }], 0);
+    mount(<ReplayCard api={fakeApi()} />, ctx({ gauges: { frame, error: null, source: "live" } }));
+    await flush();
+    expect(container.querySelector(".replay-fresh")?.textContent).toMatch(/^1[2-3] s/);
+  });
+});
+
+describe("the payload panel", () => {
+  const rows = [{ gauge_id: "FX0001", ingested_at: new Date(Date.now() - 4000).toISOString(), payload: '{"value":4.2,"site_name":"Pecos"}', value: 4.2, site: "Pecos" }];
+
+  test("shows the VARIANT and the two paths read from it", async () => {
+    mount(<Payload />, ctx({}, rows));
+    await flush();
+    expect(container.textContent).toContain("payload:value::double");
+    expect(container.textContent).toContain("payload:site_name::string");
+    expect(container.querySelector(".payload-json code")?.textContent).toBe('{ "value": 4.2, "site_name": "Pecos" }');
+    expect(container.querySelector("tbody tr td:nth-child(2)")?.textContent).toMatch(/\d s ago/);
+    expect(container.querySelector("td.num")?.textContent).toBe("4.20");
+  });
+
+  test("with nothing landed it points back to the replay", async () => {
+    mount(<Payload />);
+    await flush();
+    expect(container.textContent).toContain("Start the replay");
+  });
+});
+
+describe("the engine panel", () => {
+  test("runs the report on the warehouse and shows its time and metrics", async () => {
+    mount(<Engines overMap={false} api={fakeApi()} />);
+    await click(byText("button", /Run the report/));
+    expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("850 ms");
+    expect(container.querySelector(".engine-dbsql .metric-list")?.textContent).toContain("wells total");
+    expect(container.querySelector(".bar-dbsql")?.getAttribute("data-ms")).toBe("850");
+  });
+
+  test("runs the burst with the users and seconds asked, and shows p50, p95 and queries per second", async () => {
+    const burst = vi.fn(async () => ({ p50: 31, p95: 74, qps: 49.6, errors: 1, requests: 500, users: 20, seconds: 5, capped: false, elapsedMs: 5000 }));
+    mount(<Engines overMap={false} api={fakeApi({ engines: { burst } })} />);
+    const [users, seconds] = [...container.querySelectorAll(".engine-rt input")] as HTMLInputElement[];
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(users, "20");
+      users.dispatchEvent(new Event("input", { bubbles: true }));
+      set.call(seconds, "5");
+      seconds.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(byText("button", /Start the burst/));
+    expect(burst).toHaveBeenCalledWith(20, 5);
+    expect(container.querySelector(".engine-rt .engine-big")?.textContent).toContain("31 ms");
+    expect(container.querySelector(".engine-rt .engine-big")?.textContent).toContain("49.6 queries/s");
+    expect(container.querySelector(".engine-rt [role=status]")?.textContent).toContain("1 failed");
+  });
+
+  test("the users and seconds are held to what the server allows", async () => {
+    mount(<Engines overMap={false} api={fakeApi()} />);
+    const users = container.querySelector(".engine-rt input") as HTMLInputElement;
+    expect(users.max).toBe("100");
+    expect((container.querySelectorAll(".engine-rt input")[1] as HTMLInputElement).max).toBe("30");
+  });
+
+  test("a burst that fails says why and can be run again", async () => {
+    mount(<Engines overMap={false} api={fakeApi({ engines: { burst: async () => Promise.reject(new Error("a burst is already running")) } })} />);
+    await click(byText("button", /Start the burst/));
+    expect(container.querySelector(".engine-rt [role=alert]")?.textContent).toBe("a burst is already running");
+    expect((byText("button", /Start the burst/) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test("saves the AOI, then counts wells with PostGIS on the saved id", async () => {
+    const save = vi.fn(async () => ({ id: 7 }));
+    const postgis = vi.fn(async () => ({ count: 318, ms: 6.4 }));
+    mount(<Engines overMap={false} api={fakeApi({ lakebase: { save, postgis } })} />);
+    const count = () => byText("button", /Count wells/) as HTMLButtonElement;
+    expect(count().disabled).toBe(true);
+    await click(byText("button", /Save the AOI/));
+    expect(save).toHaveBeenCalledTimes(1);
+    const [name, note, wkt] = save.mock.calls[0] as unknown as string[];
+    expect(name).toBe("Hero AOI");
+    expect(note.length).toBeGreaterThan(0);
+    expect(wkt).toMatch(/^POLYGON/);
+    expect(container.textContent).toContain("Saved as AOI #7");
+    await click(count());
+    expect(postgis).toHaveBeenCalledWith(7);
+    expect(container.querySelector(".engine-lakebase .engine-big")?.textContent).toContain("318 wells inside AOI #7");
+    expect(container.querySelector(".bar-lakebase")?.getAttribute("data-ms")).toBe("6.4");
+  });
+
+  test("an AOI that cannot be saved shows the server's reason and offers no count", async () => {
+    mount(<Engines overMap={false} api={fakeApi({ lakebase: { save: async () => Promise.reject(new Error("Lakebase is not connected")) } })} />);
+    await click(byText("button", /Save the AOI/));
+    expect(container.querySelector(".engine-lakebase [role=alert]")?.textContent).toBe("Lakebase is not connected");
+    expect((byText("button", /Count wells/) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("each engine card carries its why line from the content", async () => {
+    mount(<Engines overMap={false} api={fakeApi()} />);
+    const lines = [...container.querySelectorAll(".engine-why")].map((e) => e.textContent);
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toMatch(/Lakehouse\/\/RT, in Beta/);
+    expect(lines.every((l) => (l ?? "").length > 20)).toBe(true);
+  });
+
+  test("the numbers survive leaving the panel and coming back", async () => {
+    mount(<Engines overMap={false} api={fakeApi()} />);
+    await click(byText("button", /Run the report/));
+    act(() => root.render(<div />));
+    mount(<Engines overMap={false} api={fakeApi()} />);
+    expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("850 ms");
+  });
+});
+
+describe("the agent panel", () => {
+  const answer = { sql: "SELECT 1 AS a", text: "Five wells.", columns: ["well_id", "slope_pct"], rows: [["w1", "14.2"], ["w2", null]] as (string | null)[][] };
+
+  test("starts with the question of the story, asks it, and shows the table", async () => {
+    const ask = vi.fn(async (_q: string) => answer);
+    mount(<Agent overMap ask={ask} />);
+    const box = container.querySelector("textarea") as HTMLTextAreaElement;
+    expect(box.value).toBe("Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.");
+    await click(byText("button", /^Ask$/));
+    expect(ask.mock.calls[0][0]).toBe(box.value);
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(container.querySelector("tbody tr:nth-child(2) td:nth-child(2)")?.textContent).toBe("–");
+    expect(container.querySelector(".agent-text")?.textContent).toBe("Five wells.");
+  });
+
+  test("the SQL Genie wrote goes to the drawer of the step", async () => {
+    mount(<Agent overMap ask={async () => answer} />);
+    await click(byText("button", /^Ask$/));
+    expect(notesFor("agent-genie").map((n) => n.code)).toEqual(["SELECT 1 AS a"]);
+    act(() =>
+      root.render(
+        <Drawer open={false} onClose={() => undefined} step={{ id: "agent-genie", kind: "panel", title: "Ask" }} sources={{}} />,
+      ),
+    );
+    expect(container.textContent).toContain("The SQL Genie wrote");
+    expect(container.querySelector("pre code")?.textContent).toBe("SELECT 1 AS a");
+    setLiveNote("agent-genie", "genie-sql", null);
+  });
+
+  test("an error from Genie is shown, and no table with it", async () => {
+    mount(<Agent overMap ask={async () => ({ columns: [], rows: [], error: "no access to the space" })} />);
+    await click(byText("button", /^Ask$/));
+    expect(container.querySelector("[role=alert]")?.textContent).toBe("no access to the space");
+    expect(container.querySelector("table")).toBeNull();
+  });
+
+  test("a question that fails to send says so", async () => {
+    mount(<Agent overMap ask={async () => Promise.reject(new Error("the Genie space is not connected to this app"))} />);
+    await click(byText("button", /^Ask$/));
+    expect(container.querySelector("[role=alert]")?.textContent).toContain("not connected");
+  });
+
+  test("the Ask button is off while a question is out", async () => {
+    const ask = vi.fn(() => new Promise<typeof answer>(() => undefined));
+    mount(<Agent overMap ask={ask as never} />);
+    await click(byText("button", /^Ask$/));
+    expect((byText("button", /^Asking/) as HTMLButtonElement).disabled).toBe(true);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  test("stepping away and back shows the same question and answer, with the SQL still in the drawer", async () => {
+    mount(<Agent overMap ask={async () => answer} />);
+    const box = container.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "How many wells?");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(byText("button", /^Ask$/));
+    act(() => root.render(<div />));
+    mount(<Agent overMap ask={async () => answer} />);
+    expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe("How many wells?");
+    expect(container.querySelector(".agent-text")?.textContent).toBe("Five wells.");
+    expect(notesFor("agent-genie")).toHaveLength(1);
+  });
+});

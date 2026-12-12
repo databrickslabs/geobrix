@@ -1,8 +1,8 @@
 import type express from "express";
-import type { PmtilesVolume } from "../tiles/pmtilesVolume";
-import type { EngineSource, TileEngine, TileType } from "../tiles/types";
-import { makeTilesRoute, registerTilesRoutes, type TilesRoute } from "./tiles";
-import { registerPmtilesRange } from "./pmtilesRange";
+import type { PmtilesVolume } from "../tiles/pmtilesVolume.js";
+import type { EngineSource, TileEngine, TileType } from "../tiles/types.js";
+import { makeTilesRoute, registerTilesRoutes, type TilesRoute } from "./tiles.js";
+import { registerPmtilesRange } from "./pmtilesRange.js";
 
 /** The tilesets the app serves: the vector pyramid and the three raster pyramids. */
 export const TILESET_TYPES: Record<string, TileType> = { vector_basin: "mvt", naip: "jpeg", hillshade: "png", slope: "png" };

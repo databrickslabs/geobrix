@@ -70,6 +70,8 @@ export function validateExplainers(data: unknown): string[] {
   if (!ex || typeof ex !== "object") return ["explainers: expected a map"];
   for (const [key, e] of Object.entries(ex)) {
     if (!e.headline || !e.lead) problems.push(`${key}: needs a headline and a lead`);
+    for (const [engine, line] of Object.entries(e.why ?? {})) if (typeof line !== "string" || !line.trim()) problems.push(`${key} why ${engine}: needs a sentence`);
+    if (e.prompt !== undefined && (typeof e.prompt !== "string" || !e.prompt.trim())) problems.push(`${key}: the prompt is empty`);
     (e.claims ?? []).forEach((c, i) => {
       const where = `${key} claim ${i + 1}`;
       if (!c.text) problems.push(`${where}: needs text`);

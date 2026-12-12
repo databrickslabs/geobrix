@@ -27,14 +27,15 @@ describe("the hero AOI", () => {
 });
 
 describe("the analytics queries", () => {
-  test("there are queries for the registry, the hero polygon, the AOI stats and the AOI wells", () => {
-    expect(sqlFiles.sort()).toEqual(["aoi_stats.sql", "aoi_wells.sql", "monster.sql", "registry.sql"]);
+  test("there are queries for the registry, the hero polygon, the AOI stats, the AOI wells, the live readings and the payloads", () => {
+    expect(sqlFiles.sort()).toEqual(["aoi_stats.sql", "aoi_wells.sql", "latest_readings.sql", "monster.sql", "payload_sample.sql", "registry.sql"]);
   });
 
   test.each(sqlFiles)("%s takes only parameters the app supplies, and has a recorded result", (file) => {
     const sql = readFileSync(path.join(queryDir, file), "utf8");
     const code = sql.replace(/--.*$/gm, "");
-    const params = new Set([...code.matchAll(/:([a-z_]+)/g)].map((m) => m[1]));
+    // A colon after a name or a colon is the VARIANT path operator or a cast, not a parameter marker.
+    const params = new Set([...code.matchAll(/(?<![\w:]):([a-z_]+)/g)].map((m) => m[1]));
     for (const p of params) expect(["strata_schema", "aoi_wkt"], `${file} :${p}`).toContain(p);
     expect(rowsOf(file.replace(/\.sql$/, "")).length).toBeGreaterThan(0);
   });
@@ -46,6 +47,24 @@ describe("the analytics queries", () => {
     expect(Object.keys(rowsOf("monster")[0])).toEqual(expect.arrayContaining(["layer", "format", "source_crs", "vertices_max", "band", "vertices"]));
     expect(Object.keys(rowsOf("aoi_stats")[0]).sort()).toEqual(["metric", "unit", "value"]);
     expect(Object.keys(rowsOf("aoi_wells")[0])).toEqual(expect.arrayContaining(["well_id", "operator", "lon", "lat"]));
+    expect(Object.keys(rowsOf("latest_readings")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "trend", "lon", "lat"]));
+    expect(Object.keys(rowsOf("payload_sample")[0])).toEqual(expect.arrayContaining(["gauge_id", "ingested_at", "payload", "value", "site"]));
+  });
+
+  test("the recorded payloads are JSON text with the two paths the panel reads", () => {
+    for (const r of rowsOf("payload_sample")) {
+      const p = JSON.parse(String(r.payload)) as Record<string, unknown>;
+      expect(p.value).toBe(r.value);
+      expect(p.site_name).toBe(r.site);
+    }
+  });
+
+  test("the live queries are the two files the live route runs, and the payload SQL has the colon paths", () => {
+    const sql = readFileSync(path.join(queryDir, "payload_sample.sql"), "utf8");
+    expect(sql).toContain("payload:value::double AS value");
+    expect(sql).toContain("payload:site_name::string AS site");
+    expect(sql).toMatch(/ORDER BY ingested_at DESC\s+LIMIT 5/);
+    expect(readFileSync(path.join(queryDir, "latest_readings.sql"), "utf8")).toContain("gauges_latest");
   });
 
   test("the AOI statistics are acres over 10% slope, disturbed acres and the mean slope in percent", () => {

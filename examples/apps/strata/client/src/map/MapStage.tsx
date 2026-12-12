@@ -5,6 +5,7 @@ import type { LayerState } from "../shared";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController } from "./controller";
 import { SLOPE_COLOR, SLOPE_LEGEND, type MapTheme } from "./layers";
+import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
 
 export interface MapStageProps {
@@ -16,6 +17,8 @@ export interface MapStageProps {
   /** The runner's request id for the step in view. A new id cancels the load of the one before it. */
   requestId: number;
   loader: LayerLoader;
+  /** The live gauge dots; shown while the step's layers include `gauges`. */
+  gauges?: GaugeFrame | null;
   visible: boolean;
   dimmed: boolean;
   /** A seam for tests; the real map is loaded on demand. */
@@ -29,7 +32,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, theme = "dark", requestId, loader, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, theme = "dark", requestId, loader, gauges = null, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -92,6 +95,10 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
   useEffect(() => {
     if (controller && applied) controller.apply(applied, tileSource, theme);
   }, [controller, applied, tileSource, theme]);
+
+  useEffect(() => {
+    controller?.setGauges(gauges);
+  }, [controller, gauges]);
 
   useEffect(() => {
     // Fly when the map is in view; otherwise take up the new view without a flight nobody sees.

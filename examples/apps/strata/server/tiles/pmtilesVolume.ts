@@ -1,7 +1,7 @@
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { PMTiles, TileType as PmTileType, type RangeResponse, type Source } from "pmtiles";
-import type { TilesetInfo, TileType, TileVolume } from "./types";
+import type { TilesetInfo, TileType, TileVolume } from "./types.js";
 
 const TILESET = /^[a-z0-9_]+$/;
 export const TTL_MS = 10 * 60 * 1000;

@@ -1,3 +1,4 @@
+import type { Layer } from "@deck.gl/core";
 import { PathLayer, ScatterplotLayer } from "@deck.gl/layers";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import * as maplibregl from "maplibre-gl";
@@ -8,7 +9,8 @@ import hero from "../../../config/hero_aoi.json";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
-import { planCamera } from "./camera";
+import { planCamera, prefersReducedMotion } from "./camera";
+import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { PALETTE, resolveLayers, sourceSpec, styleLayers, type MapTheme } from "./layers";
 import { makeEngineProtocol, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
 import { telemetry } from "./telemetry";
@@ -16,6 +18,8 @@ import { telemetry } from "./telemetry";
 /** What the map stage needs from the map: a seam, so a test can stand in a fake. */
 export interface MapController {
   apply(state: LayerState, source: TileSource, theme: MapTheme): void;
+  /** The live gauge dots. They show while the gauges layer is on; null clears them. */
+  setGauges(frame: GaugeFrame | null): void;
   moveTo(view: View, jump: boolean): void;
   resize(): void;
   destroy(): void;
@@ -64,6 +68,39 @@ export const createMapController: ControllerFactory = async (container, initial)
   let styleTheme: MapTheme | null = null;
   let loaded = false;
 
+  // What deck.gl draws: the AOI outline and the wells of the step, plus the live gauge dots while the layer is on.
+  let baseLayers: Layer[] = [];
+  let gaugeFrame: GaugeFrame | null = null;
+  let gaugesOn = false;
+  let drawTheme: MapTheme = "dark";
+  let raf = 0;
+  let timer = 0;
+
+  function render(): void {
+    const dots = gaugesOn && gaugeFrame ? gaugeLayers(gaugeFrame, performance.now(), { theme: drawTheme, reducedMotion: prefersReducedMotion() }) : [];
+    overlay.setProps({ layers: [...baseLayers, ...dots] });
+  }
+
+  /** Keeps drawing while a ring is growing, and stops when none is. With reduced motion the ring is drawn once and cleared. */
+  function schedule(): void {
+    cancelAnimationFrame(raf);
+    window.clearTimeout(timer);
+    if (!gaugesOn || !gaugeFrame || !anyPulsing(gaugeFrame, performance.now())) return;
+    if (prefersReducedMotion()) {
+      timer = window.setTimeout(() => {
+        render();
+        schedule();
+      }, PULSE_MS + 20);
+      return;
+    }
+    const tick = () => {
+      render();
+      if (gaugeFrame && anyPulsing(gaugeFrame, performance.now())) raf = requestAnimationFrame(tick);
+      else render();
+    };
+    raf = requestAnimationFrame(tick);
+  }
+
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
     const colors = PALETTE[theme];
     const defs = resolveLayers(state.ids).filter((d) => d.tileset && state.tilesets[d.tileset]);
@@ -97,8 +134,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       }
     }
 
-    overlay.setProps({
-      layers: [
+    baseLayers = [
         new PathLayer({
           id: "aoi-outline",
           data: [{ path: RING }],
@@ -121,8 +157,11 @@ export const createMapController: ControllerFactory = async (container, initial)
           stroked: true,
           radiusMinPixels: 3,
         }),
-      ],
-    });
+    ];
+    gaugesOn = state.ids.includes("gauges");
+    drawTheme = theme;
+    render();
+    schedule();
   }
 
   void ready.then(() => {
@@ -136,6 +175,11 @@ export const createMapController: ControllerFactory = async (container, initial)
       if (loaded) draw(state, source, theme);
       else pending = { state, source, theme };
     },
+    setGauges(frame) {
+      gaugeFrame = frame;
+      render();
+      schedule();
+    },
     moveTo(view, jump) {
       expose();
       const from: View = { center: [map.getCenter().lng, map.getCenter().lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() };
@@ -148,6 +192,8 @@ export const createMapController: ControllerFactory = async (container, initial)
       map.resize();
     },
     destroy() {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
       map.remove();
     },
   };

@@ -10,3 +10,5 @@ targets:
       schema: "strata"
       volume: "data"
       rt_warehouse_id: "<rt-warehouse-id>"
+      lakebase_branch: "projects/<project>/branches/<branch>"
+      lakebase_database: "projects/<project>/branches/<branch>/databases/<database>"

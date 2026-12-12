@@ -1,9 +1,11 @@
-import { createApp, getExecutionContext, server, analytics, genie } from '@databricks/appkit';
-import { ENGINE_MODES, normalizeHost, readConfig } from './config';
-import { registerStrataRoutes } from './routes/strata';
-import { StatementEngine } from './tiles/engines';
-import { PmtilesVolume } from './tiles/pmtilesVolume';
-import type { EngineSource, TileEngine } from './tiles/types';
+import { createApp, getExecutionContext, server, analytics, genie, lakebase } from '@databricks/appkit';
+import { ENGINE_MODES, normalizeHost, readConfig } from './config.js';
+import { registerStrataRoutes } from './routes/strata.js';
+import { StatementEngine } from './tiles/engines.js';
+import { PmtilesVolume } from './tiles/pmtilesVolume.js';
+import { registerLiveRoutesFor } from './wiring.js';
+import type { PgLike } from './routes/lakebase.js';
+import type { EngineSource, TileEngine } from './tiles/types.js';
 
 // DATABRICKS_APP_PORT is injected by the Databricks Apps runtime in production.
 // Fall back to PORT for local development.
@@ -47,6 +49,10 @@ function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): Tile
 
 // - /api/analytics/query/:query_key   SQL queries from config/queries/
 // - /api/genie/default/messages        Databricks AI/BI Genie (SSE)
+// - /api/replay/{start,stop,status}    recorded gauge readings pushed into Delta through Zerobus, as the app's service principal
+// - /api/engines/{screen,burst}        the screening report on a SQL warehouse; click lookups on Lakehouse//RT under a burst
+// - /api/lakebase/{aoi,postgis}        a saved AOI in Postgres and a PostGIS query on it (needs the postgres resource)
+// - /api/live/query/:key               the queries asked again every 2 seconds (never cached)
 // - /api/tiles/:source/:tileset/:z/:x/:y   a tile from the Volume, DBSQL or RT (a slow engine falls back to the Volume)
 // - /api/pmtiles/<tileset>.pmtiles     the Volume archive, with range requests
 createApp({
@@ -56,9 +62,15 @@ createApp({
     server({ port: PORT, staticPath: 'dist/client' }),
     analytics({}),
     ...(GENIE_SPACE_ID ? [genie({ spaces: { default: GENIE_SPACE_ID } })] : []),
+    // The postgres app resource injects the connection; without it the Lakebase panel says so.
+    ...(CONFIG.lakebaseEndpoint ? [lakebase()] : []),
   ],
   onPluginsReady(appkit) {
+    const pg = (appkit as unknown as { lakebase?: { query: PgLike['query'] } }).lakebase ?? null;
     appkit.server.extend((app) => {
+      const replay = registerLiveRoutesFor(app, { cfg: CONFIG, auth: workspaceAuth, pg });
+      // A stream left open would be an orphan: close it when the app is told to stop. AppKit's own handler ends the process.
+      for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => void replay?.stop());
       if (!TILES_DIR) {
         console.warn('[server] no tiles folder (STRATA_DATA_VOLUME or STRATA_TILES_DIR); the tile routes are off');
         return;

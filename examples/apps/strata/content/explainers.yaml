@@ -12,7 +12,7 @@ hook-finished:
 
 reg-formats:
   headline: "Every format, *one registry*"
-  lead: Files land as published, each in its own CRS. Databricks reads geometry in Parquet natively. GeoBrix adds the readers for FileGDB, Shapefile and GeoJSON.
+  lead: Files land as published, each in its own CRS. GeoBrix adds the readers for FileGDB, Shapefile, GeoJSON and GeoParquet 1.x.
   claims:
     - text: Spark Declarative Pipelines on Lakeflow is a declarative framework for building batch and streaming data pipelines in SQL and Python.
       source: https://docs.databricks.com/aws/en/ldp/
@@ -26,7 +26,7 @@ reg-formats:
     - text: GeoBrix declare_ingest records each file's source path and hash, and keeps every version of a file.
       source: https://databrickslabs.github.io/geobrix/docs/ingestion/auto-loader
       reviewed: 2026-12-12
-    - text: GeoBrix declare_ingest sets data that cannot be read aside in a bad-records table.
+    - text: GeoBrix declare_ingest sets rows a reader rejects aside in a bad-records table of their own.
       source: https://databrickslabs.github.io/geobrix/docs/ingestion/auto-loader
       reviewed: 2026-12-12
 
@@ -59,8 +59,8 @@ reg-types:
       reviewed: 2026-12-12
 
 reg-monster:
-  headline: "One polygon, *a huge vertex count*"
-  lead: Click the largest surface polygon. Its stats come from the registry, not from drawing it.
+  headline: "One polygon, *229,791 vertices*"
+  lead: Click the largest surface polygon. It has 4,338 parts and 2,624 holes, and it is valid. Its stats come from the registry, not from drawing it.
 
 reg-zoom:
   headline: "Basin to pad, *instant at every zoom*"
@@ -146,12 +146,26 @@ eng-one-copy:
 eng-compare:
   headline: "The same AOI, *three latencies*"
   lead: The full report runs on the warehouse. Point lookups run under load on Lakehouse//RT, which is in Beta. A saved AOI and a spatial query run on Postgres.
+  # One line per engine: why this engine does this job. The engine panel shows each under its latency.
+  why:
+    dbsql: The whole ST function set runs on a SQL warehouse, so the full screening report is one query.
+    rt: Lakehouse//RT, in Beta, is for lookups by key under load. It answers SELECT queries through the Statement Execution API.
+    lakebase: Postgres is where the app writes. A saved AOI is one row, and PostGIS answers spatial queries on it.
   claims:
     - text: Lakehouse//RT is in Beta. It supports the GEOMETRY and GEOGRAPHY types and the ST_ and H3 functions, except those listed as limitations.
       source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
       reviewed: 2026-12-12
     - text: Lakehouse//RT accepts connections only through the Statement Execution API.
       source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+      reviewed: 2026-12-12
+    - text: The ST functions apply to Databricks SQL and Databricks Runtime 17.1 and above.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: Lakebase is a fully managed Postgres database integrated into Databricks, with native Unity Catalog integration.
+      source: https://docs.databricks.com/aws/en/oltp/projects/
+      reviewed: 2026-12-12
+    - text: Lakebase supports the PostGIS extension.
+      source: https://docs.databricks.com/aws/en/oltp/projects/extensions
       reviewed: 2026-12-12
 
 eng-tiles:
@@ -165,6 +179,8 @@ eng-tiles:
 agent-genie:
   headline: "Ask across *every asset class*"
   lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
+  # The question the agent panel starts with; the presenter can edit it.
+  prompt: Wells in this AOI on slopes over 10% inside watersheds whose gauges are falling.
   claims:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
       source: https://docs.databricks.com/aws/en/genie/

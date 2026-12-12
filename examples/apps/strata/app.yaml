@@ -20,3 +20,9 @@ env:
   # or STRATA_TILES_DIR here.
   - name: STRATA_DATA_VOLUME
     valueFrom: data-volume
+  # The Lakebase endpoint of the postgres resource; the platform injects the rest of the connection.
+  - name: LAKEBASE_ENDPOINT
+    valueFrom: postgres
+  # The Zerobus producer is the app's own service principal (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET are
+  # set by Databricks Apps). The replay reads the newest usgs_*.jsonl of <volume>/replay; STRATA_REPLAY_FILE names
+  # one file instead, and STRATA_ZEROBUS_ENDPOINT names the endpoint when it cannot be asked of the workspace.

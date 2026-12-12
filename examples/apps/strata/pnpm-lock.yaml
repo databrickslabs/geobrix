@@ -11,6 +11,9 @@ importers:
       '@databricks/appkit':
         specifier: ^0.45.0
         version: 0.45.0(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)(@opentelemetry/core@2.12.1(@opentelemetry/api@1.9.0))(@types/node@22.20.7)(@types/pg@8.15.6)(esbuild@0.25.12)(tsx@4.23.15)(yaml@2.9.1)
+      '@databricks/zerobus-ingest-sdk':
+        specifier: 1.5.0
+        version: 1.5.0(apache-arrow@21.1.0)
       '@deck.gl/core':
         specifier: ^9.4.2
         version: 9.4.2(@luma.gl/webgpu@9.4.2(@luma.gl/core@9.4.3)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.3)))
@@ -254,6 +257,43 @@ packages:
   '@databricks/sdk-experimental@0.17.0':
     resolution: {integrity: sha512-dOJIt4F2nBk6HKObnv7Xbmy/qLYTy2835qhXSuW0Qw1QAXui9plmCet1KqG3yeQcMTyncWGbnhjGdQi8GEGQSA==}
     engines: {node: '>=22.0', npm: '>=10.0.0'}
+
+  '@databricks/zerobus-ingest-sdk-darwin-arm64@1.5.0':
+    resolution: {integrity: sha512-O9d7cMnkLeFNjkNM/+bXKgqch2Mlo0q51h7pLpRw5NoYoWS2YMNhK7aUkZUI9npL213ms599GiiJ8oAKQu9EJw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@databricks/zerobus-ingest-sdk-darwin-x64@1.5.0':
+    resolution: {integrity: sha512-BOo3nLVQUISuRZJOz/wDNaJkeX2yPR+hkHXFGPthLaDd8no+/Z9j0J5XtDmUB6Wyx7ReRuOs5cNbqcOSDbvCKA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@databricks/zerobus-ingest-sdk-linux-arm64-gnu@1.5.0':
+    resolution: {integrity: sha512-TIzaB/mbLQfP6XBlAzElUOE2EpZEBpsec356g6ZqyF7y4OaO+pT8DLsoLC798oQ2BSVkvlPPB59pp0memxFuGw==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@databricks/zerobus-ingest-sdk-linux-x64-gnu@1.5.0':
+    resolution: {integrity: sha512-TUAYwpaOi1+L1cVVdtaN4MAEIJHxhqEv/oG72tXBVmgoYdQ1/SmBHzocfD3+eelH6cAe9jmvW8h1FkkyIUoTJw==}
+    cpu: [x64]
+    os: [linux]
+
+  '@databricks/zerobus-ingest-sdk-win32-x64-msvc@1.5.0':
+    resolution: {integrity: sha512-m6HMQ2C2rdPlQdLCM0ASSCGolbtKj10J9kFdWiFE5PbR4v+17s+fRgIgaF0+h5K5Fwa8Exa8efVFCm128kxDHg==}
+    cpu: [x64]
+    os: [win32]
+
+  '@databricks/zerobus-ingest-sdk@1.5.0':
+    resolution: {integrity: sha512-EOQSYvnz4MJnxrqrWxKDhAWjjCTVql3Oacs6ZmhECieUpVd504uKC95kNkatDeHlqu879hFJXD/ZrYp3AqEuyQ==}
+    engines: {node: '>= 16'}
+    peerDependencies:
+      apache-arrow: ^18.0.0
+      avsc: ^5.7.9
+    peerDependenciesMeta:
+      apache-arrow:
+        optional: true
+      avsc:
+        optional: true
 
   '@deck.gl/core@9.4.2':
     resolution: {integrity: sha512-zA7X/iqxlHqMVTVM36sO9MOGrV+/pS8yHUwm4OEZVlsnqPqQLO1GEGhhiyhl6PbGUOKWGXejdWLQURsuHQLIag==}
@@ -2979,6 +3019,10 @@ packages:
     resolution: {integrity: sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==}
     engines: {node: '>=12.0.0'}
 
+  protobufjs@8.8.1:
+    resolution: {integrity: sha512-d9e9179bjXSJdpJ3+R9fP8hzXsnKLyxTjHLG1dUzje8a27pPyXCe6PrcRtgx2rjoM3IZzHd2vAs+6J/BsO1k7Q==}
+    engines: {node: '>=12.0.0'}
+
   protocol-buffers-schema@3.6.1:
     resolution: {integrity: sha512-VG2K63Igkiv9p76tk1lilczEK1cT+kCjKtkdhw1dQZV3k3IXJbd3o6Ho8b9zJZaHSnT2hKe4I+ObmX9w6m5SmQ==}
 
@@ -3839,6 +3883,32 @@ snapshots:
       semver: 7.7.3
     transitivePeerDependencies:
       - supports-color
+
+  '@databricks/zerobus-ingest-sdk-darwin-arm64@1.5.0':
+    optional: true
+
+  '@databricks/zerobus-ingest-sdk-darwin-x64@1.5.0':
+    optional: true
+
+  '@databricks/zerobus-ingest-sdk-linux-arm64-gnu@1.5.0':
+    optional: true
+
+  '@databricks/zerobus-ingest-sdk-linux-x64-gnu@1.5.0':
+    optional: true
+
+  '@databricks/zerobus-ingest-sdk-win32-x64-msvc@1.5.0':
+    optional: true
+
+  '@databricks/zerobus-ingest-sdk@1.5.0(apache-arrow@21.1.0)':
+    dependencies:
+      protobufjs: 8.8.1
+    optionalDependencies:
+      '@databricks/zerobus-ingest-sdk-darwin-arm64': 1.5.0
+      '@databricks/zerobus-ingest-sdk-darwin-x64': 1.5.0
+      '@databricks/zerobus-ingest-sdk-linux-arm64-gnu': 1.5.0
+      '@databricks/zerobus-ingest-sdk-linux-x64-gnu': 1.5.0
+      '@databricks/zerobus-ingest-sdk-win32-x64-msvc': 1.5.0
+      apache-arrow: 21.1.0
 
   '@deck.gl/core@9.4.2(@luma.gl/webgpu@9.4.2(@luma.gl/core@9.4.3)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.3)))':
     dependencies:
@@ -6654,6 +6724,10 @@ snapshots:
       '@protobufjs/pool': 1.1.0
       '@protobufjs/utf8': 1.1.2
       '@types/node': 22.20.7
+      long: 5.3.2
+
+  protobufjs@8.8.1:
+    dependencies:
       long: 5.3.2
 
   protocol-buffers-schema@3.6.1: {}

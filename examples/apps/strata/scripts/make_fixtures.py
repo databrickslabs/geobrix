@@ -381,9 +381,12 @@ def write_queries(per_zoom):
     def dump(name, rows):
         (q / f"{name}.json").write_text(json.dumps(rows, indent=1) + "\n")
 
+    # The recorded numbers of the hero polygon (blm_surface_nm) as the pipeline measured it. The polygon drawn in the
+    # fixture tiles is a smaller stand-in; the card and the registry quote the real source.
+    hero_vertices, hero_parts = 229_791, 4_338
     layers = [
         ("watersheds", "FileGDB", "EPSG:4269", 4269, 4125, 1820, 3900, 9210, 14),
-        ("federal_land", "FileGDB", "ESRI:102039", 102039, 4893, 2100, 9800, 60001, 3),
+        ("federal_land", "FileGDB", "ESRI:102039", 102039, 4893, 2100, 9800, hero_vertices, hero_parts),
         ("wells_nm", "Shapefile", "EPSG:4269", 4269, 41200, 1, 1, 1, 1),
         ("wells_tx", "GeoJSON", "EPSG:4326", 4326, 63800, 1, 1, 1, 1),
         ("pipelines", "GeoJSON", "EPSG:3857", 3857, 9340, 38, 210, 1900, 4),
@@ -398,16 +401,15 @@ def write_queries(per_zoom):
             "bbox_wkt": "POLYGON((-104.9 30.6,-102.8 30.6,-102.8 32.9,-104.9 32.9,-104.9 30.6))",
             "version": 1, "source_path": f"/Volumes/<catalog>/strata/raw/{layer}", "refreshed_at": "2026-12-11T09:00:00Z",
         })
-    # The hero polygon's vertex counts come from the real bands built above.
-    registry[1]["vertices_max"] = npoints(MONSTER)
     dump("registry", registry)
 
     monster = []
     for band in range(4):
         monster.append({
             "asset_id": "strata.federal_land", "feature_id": "blm-surface-hero", "layer": "federal_land",
-            "format": "FileGDB", "source_crs": "ESRI:102039", "vertices_max": npoints(MONSTER), "band": band,
-            "vertices": npoints(MONSTER_BANDS[band]),
+            "format": "FileGDB", "source_crs": "ESRI:102039", "vertices_max": hero_vertices, "band": band,
+            # The finest band is the source itself; the coarser ones are the bands built above.
+            "vertices": hero_vertices if band == 3 else npoints(MONSTER_BANDS[band]),
         })
     dump("monster", monster)
 

@@ -5,7 +5,7 @@ import { TILE_SOURCES } from "../shell/Footer";
 import { useQuery } from "../queries/useQuery";
 import { BAND_LABELS, fmtInt, fmtMs } from "./format";
 
-/** The vertex count of the largest band as a share of the original, on a log scale so 57 shows next to 60,001. */
+/** The vertex count of the largest band as a share of the original, on a log scale so 57 shows next to 229,791. */
 export function barWidth(vertices: number, max: number): number {
   if (!(vertices > 0) || !(max > 1)) return 0;
   return Math.max(2, Math.round((Math.log10(vertices + 1) / Math.log10(max + 1)) * 100));

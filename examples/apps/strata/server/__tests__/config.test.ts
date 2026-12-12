@@ -1,5 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { startPath } from "../../scripts/check_start_path.mjs";
@@ -41,6 +43,30 @@ describe("the server configuration", () => {
   });
 });
 
+describe("the live settings", () => {
+  test("the replay reads <volume>/replay, or the file that is named", () => {
+    expect(readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/s/v" })).toMatchObject({ volumeDir: "/Volumes/c/s/v", replayFile: undefined });
+    expect(readConfig({ STRATA_REPLAY_FILE: "/Volumes/c/s/v/replay/usgs_x.jsonl" }).replayFile).toBe("/Volumes/c/s/v/replay/usgs_x.jsonl");
+  });
+
+  test("the Zerobus producer is the app's own service principal; a setting of its own wins", () => {
+    expect(readConfig({ DATABRICKS_CLIENT_ID: "app-id", DATABRICKS_CLIENT_SECRET: "app-secret" })).toMatchObject({ zerobusClientId: "app-id", zerobusClientSecret: "app-secret" });
+    expect(readConfig({ DATABRICKS_CLIENT_ID: "a", STRATA_ZEROBUS_CLIENT_ID: "b", STRATA_ZEROBUS_CLIENT_SECRET: "s" })).toMatchObject({ zerobusClientId: "b", zerobusClientSecret: "s" });
+    expect(readConfig({}).zerobusClientId).toBeUndefined();
+  });
+
+  test("a burst is capped at 100 users and 30 seconds unless the caps are set", () => {
+    expect(readConfig({}).burstCaps).toEqual({ users: 100, seconds: 30 });
+    expect(readConfig({ STRATA_BURST_MAX_USERS: "20", STRATA_BURST_MAX_SECONDS: "5" }).burstCaps).toEqual({ users: 20, seconds: 5 });
+    expect(readConfig({ STRATA_BURST_MAX_USERS: "-1", STRATA_BURST_MAX_SECONDS: "x" }).burstCaps).toEqual({ users: 100, seconds: 30 });
+  });
+
+  test("Lakebase is on only when the app has its endpoint", () => {
+    expect(readConfig({}).lakebaseEndpoint).toBeUndefined();
+    expect(readConfig({ LAKEBASE_ENDPOINT: "projects/p/branches/b/endpoints/e" }).lakebaseEndpoint).toBe("projects/p/branches/b/endpoints/e");
+  });
+});
+
 describe("the engine modes", () => {
   test("RT runs a tile as one synchronous call and DBSQL is polled and cancelled by id", () => {
     expect(ENGINE_MODES).toEqual({ rt: "sync", dbsql: "poll" });
@@ -73,7 +99,7 @@ describe("app.yaml and the bundle", () => {
   const app = parse(read("app.yaml")) as { command: string[]; env: { name: string; valueFrom?: string; value?: string }[] };
   const bundle = parse(read("databricks.yml")) as {
     variables: Record<string, unknown>;
-    resources: { apps: { strata: { resources: { name: string; sql_warehouse?: { permission: string }; uc_securable?: { securable_type: string; permission: string } }[] } } };
+    resources: { apps: { strata: { resources: { name: string; sql_warehouse?: { permission: string }; uc_securable?: { securable_type: string; permission: string }; postgres?: { branch: string; database: string; permission: string } }[] } } };
   };
   const resources = bundle.resources.apps.strata.resources;
 
@@ -92,6 +118,18 @@ describe("app.yaml and the bundle", () => {
     expect(by["sql-warehouse-id"].sql_warehouse?.permission).toBe("CAN_USE");
     expect(by["rt-warehouse-id"].sql_warehouse?.permission).toBe("CAN_USE");
     expect(by["data-volume"].uc_securable).toMatchObject({ securable_type: "VOLUME", permission: "READ_VOLUME" });
+  });
+
+  test("the app has a Lakebase database it can connect to, and its endpoint reaches the server", () => {
+    const by = Object.fromEntries(resources.map((r) => [r.name, r]));
+    expect(by.postgres.postgres).toMatchObject({ branch: "${var.lakebase_branch}", database: "${var.lakebase_database}", permission: "CAN_CONNECT_AND_CREATE" });
+    expect(app.env.find((e) => e.name === "LAKEBASE_ENDPOINT")?.valueFrom).toBe("postgres");
+    for (const v of ["lakebase_branch", "lakebase_database"]) expect(bundle.variables, v).toHaveProperty(v);
+  });
+
+  test("the producer's credentials are not in app.yaml: Databricks Apps sets the app's own", () => {
+    expect(app.env.map((e) => e.name)).not.toContain("DATABRICKS_CLIENT_SECRET");
+    expect(read("app.yaml")).not.toMatch(/secret.*:\s*\S{16,}/i);
   });
 
   test("no workspace id or host is committed: the values are bundle variables", () => {
@@ -116,6 +154,21 @@ describe("the start path", () => {
     expect(startPath("command:\n  - node\n  - dist/server/index.js\n")).toBe("dist/server/index.js");
     expect(() => startPath("command: node x")).toThrow();
     expect(() => startPath("command:\n  - pnpm\n  - start\n")).toThrow();
+  });
+
+  // The compiled server is an ES module run by Node: a JSON import without an import attribute fails at start.
+  test("no server module imports a JSON file", () => {
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? (["__tests__", "dev"].includes(d.name) ? [] : files(path.join(dir, d.name))) : d.name.endsWith(".ts") ? [path.join(dir, d.name)] : []));
+    for (const f of files(path.join(APP, "server"))) expect(readFileSync(f, "utf8"), f).not.toMatch(/from\s+["'][^"']+\.json["']/);
+  });
+
+  test.runIf(existsSync(path.join(APP, "dist/server")))("every built server module loads in Node as an ES module", () => {
+    const mods = ["routes/engines", "routes/lakebase", "routes/replay", "routes/live", "routes/strata", "wiring", "replay/zerobus", "replay/source", "aoi", "config"];
+    for (const m of mods) {
+      const url = pathToFileURL(path.join(APP, "dist/server", `${m}.js`)).href;
+      expect(() => execFileSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)})`], { stdio: "pipe" }), m).not.toThrow();
+    }
   });
 
   // After `pnpm build` the file exists; `pnpm build` itself ends with scripts/check_start_path.mjs.

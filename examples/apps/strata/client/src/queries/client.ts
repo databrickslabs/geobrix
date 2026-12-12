@@ -7,6 +7,12 @@ export interface QueryResult {
   source: ResultSource;
 }
 
+export const ANALYTICS_BASE = "/api/analytics/query";
+/** The route for queries that are asked again every few seconds: it never caches an answer. */
+export const LIVE_BASE = "/api/live/query";
+/** The queries that run on the live route. */
+export const LIVE_KEYS: ReadonlySet<string> = new Set(["latest_readings", "payload_sample"]);
+
 /** Runs a named query of config/queries/*.sql and returns its rows. */
 export interface QueryClient {
   run(key: string, params?: Record<string, string | number>, signal?: AbortSignal): Promise<QueryResult>;
@@ -40,11 +46,11 @@ export function arrowRows(ipc: Uint8Array, columnNames?: string[]): Row[] {
  * The AppKit analytics route: POST /api/analytics/query/:key with `{ parameters, format }`.
  * ARROW_STREAM comes back as raw Arrow IPC in the response body, with no 1 MiB event cap.
  */
-export function analyticsClient(fetchFn: typeof fetch = fetch): QueryClient {
+export function analyticsClient(fetchFn: typeof fetch = fetch, base = ANALYTICS_BASE): QueryClient {
   return {
     async run(key, params = {}, signal) {
       const parameters = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, typed(v)]));
-      const res = await fetchFn(`/api/analytics/query/${encodeURIComponent(key)}`, {
+      const res = await fetchFn(`${base}/${encodeURIComponent(key)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ parameters, format: "ARROW_STREAM" }),
@@ -98,4 +104,9 @@ export function withDefaults(client: QueryClient, defaults: () => Promise<Record
       return client.run(key, { ...(await defaults()), ...params }, signal);
     },
   };
+}
+
+/** Sends the queries named in `keys` to `live` and every other to `other`. */
+export function routedClient(keys: ReadonlySet<string>, live: QueryClient, other: QueryClient): QueryClient {
+  return { run: (key, params, signal) => (keys.has(key) ? live : other).run(key, params, signal) };
 }

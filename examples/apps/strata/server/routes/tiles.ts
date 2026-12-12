@@ -1,8 +1,8 @@
 import type express from "express";
-import { maybeGunzip } from "../tiles/gzip";
-import { Lru } from "../tiles/lru";
-import { TileStats } from "../tiles/stats";
-import { tileId } from "../tiles/tileId";
+import { maybeGunzip } from "../tiles/gzip.js";
+import { Lru } from "../tiles/lru.js";
+import { TileStats } from "../tiles/stats.js";
+import { tileId } from "../tiles/tileId.js";
 import {
   CONTENT_TYPES,
   TILE_SOURCES,
@@ -12,7 +12,7 @@ import {
   type TileType,
   type TilesetInfo,
   type TileVolume,
-} from "../tiles/types";
+} from "../tiles/types.js";
 
 export const FALLBACK_TIMEOUT_MS = 1500;
 export const CACHE_TILES = 2000;

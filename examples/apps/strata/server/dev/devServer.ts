@@ -8,11 +8,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tableFromJSON, tableToIPC } from "apache-arrow";
 import express from "express";
-import { registerStrataRoutes } from "../routes/strata";
-import { delayedEngine } from "../tiles/engines";
-import { PmtilesVolume } from "../tiles/pmtilesVolume";
-import { tileZxy } from "../tiles/tileId";
-import type { EngineSource, TileEngine } from "../tiles/types";
+import { parseReplayJsonl } from "../replay/source.js";
+import { makeEngines, registerEngineRoutes } from "../routes/engines.js";
+import { makeLakebase, registerLakebaseRoutes } from "../routes/lakebase.js";
+import { makeLive, registerLiveRoutes } from "../routes/live.js";
+import { makeReplay, registerReplayRoutes } from "../routes/replay.js";
+import { registerStrataRoutes } from "../routes/strata.js";
+import { delayedEngine } from "../tiles/engines.js";
+import { PmtilesVolume } from "../tiles/pmtilesVolume.js";
+import { tileZxy } from "../tiles/tileId.js";
+import type { EngineSource, TileEngine } from "../tiles/types.js";
+import { defaultDelays, fakeEngines, fakePg, fakeTelemetry, registerFakeGenie } from "./fakes.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.resolve(here, "../../fixtures");
@@ -44,6 +50,23 @@ registerStrataRoutes(app, {
   defaults: { strata_schema: "strata" },
 });
 
+// Acts 3 to 5 against fakes: the replay lands in memory and shows up in the live queries; the engines answer after a
+// delay; Lakebase is in memory; Genie streams a canned answer. A fixed seed is not needed: the delays carry the story.
+const fakeDelays = defaultDelays();
+const telemetry = fakeTelemetry(fakeDelays, FIXTURES);
+const engines = fakeEngines(fakeDelays, FIXTURES);
+registerReplayRoutes(app, {
+  replay: makeReplay({
+    zerobus: telemetry.zerobus,
+    describe: () => "fixtures/replay/usgs_sample.jsonl",
+    lines: async () => parseReplayJsonl(readFileSync(path.join(FIXTURES, "replay/usgs_sample.jsonl"), "utf8")).lines,
+  }),
+});
+registerEngineRoutes(app, makeEngines({ dbsql: engines.screen, rt: engines.rt, caps: { users: 100, seconds: 30 } }));
+registerLakebaseRoutes(app, makeLakebase({ pg: fakePg(fakeDelays, FIXTURES) }));
+registerLiveRoutes(app, makeLive({ dir: path.resolve(here, "../../config/queries"), rt: telemetry.runner, dbsql: telemetry.runner }));
+registerFakeGenie(app);
+
 // The recorded query results, served the way the analytics route serves ARROW_STREAM.
 const queryFiles = new Set(readdirSync(path.join(FIXTURES, "queries")).map((f) => f.replace(/\.json$/, "")));
 app.post("/api/analytics/query/:key", (req, res) => {
@@ -63,7 +86,13 @@ app.get("/dev/engine", (req, res) => {
     const v = Number(req.query[s]);
     if (Number.isFinite(v) && v >= 0) delays[s] = v;
   }
-  res.json(delays);
+  // The delays of the Act 3 to 5 fakes: /dev/engine?screen=3000&lookup=300&live=500&postgis=40
+  const map = { screen: "screen", lookup: "rt", live: "live", postgis: "postgis" } as const;
+  for (const [q, k] of Object.entries(map)) {
+    const v = Number(req.query[q]);
+    if (req.query[q] !== undefined && Number.isFinite(v) && v >= 0) fakeDelays[k] = v;
+  }
+  res.json({ ...delays, ...fakeDelays });
 });
 
 app.listen(PORT, () => {

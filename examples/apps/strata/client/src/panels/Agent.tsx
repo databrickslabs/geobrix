@@ -1,0 +1,120 @@
+import { useState } from "react";
+import { explainers } from "../data";
+import type { PanelProps } from "../registry";
+import { askGenie, type GenieAnswer } from "../queries/genie";
+import { setLiveNote } from "../shell/liveNotes";
+
+const STEP = "agent-genie";
+export const STATUS_TEXT: Record<string, string> = {
+  FETCHING_METADATA: "Reading the table descriptions",
+  FILTERING_CONTEXT: "Picking the tables that matter",
+  ASKING_AI: "Writing the SQL",
+  PENDING_WAREHOUSE: "Waiting for the warehouse",
+  EXECUTING_QUERY: "Running the query",
+};
+
+export function statusText(s: string): string {
+  return STATUS_TEXT[s] ?? s.toLowerCase().replace(/_/g, " ");
+}
+
+/** The last question and its answer, kept while the app runs: stepping away and back shows the same answer, and the drawer's SQL still belongs to it. */
+const held: { question: string | null; answer: GenieAnswer | null; error: string | null } = { question: null, answer: null, error: null };
+
+/** For tests: forget the last answer. */
+export function resetAgent(): void {
+  held.question = held.answer = held.error = null;
+  setLiveNote(STEP, "genie-sql", null);
+}
+
+/** The agent: one question across every asset class, through the AppKit Genie plugin. Its SQL is in the drawer. */
+export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }) {
+  const [question, setQuestion] = useState(held.question ?? explainers["agent-genie"]?.prompt ?? "");
+  const [phase, setPhase] = useState<"idle" | "asking" | "done" | "error">(held.answer ? "done" : held.error ? "error" : "idle");
+  const [status, setStatus] = useState<string | null>(null);
+  const [answer, setAnswer] = useState<GenieAnswer | null>(held.answer);
+  const [error, setError] = useState<string | null>(held.error);
+
+  // The Ask button is off while a question is out, so there is only ever one.
+  async function submit() {
+    setPhase("asking");
+    setStatus(null);
+    setError(null);
+    setAnswer(null);
+    held.question = question;
+    held.answer = held.error = null;
+    setLiveNote(STEP, "genie-sql", null);
+    try {
+      const a = await ask(question, { onStatus: setStatus });
+      held.answer = a.error ? null : a;
+      held.error = a.error ?? null;
+      setAnswer(a);
+      if (a.error) {
+        setError(a.error);
+        setPhase("error");
+        return;
+      }
+      if (a.sql) setLiveNote(STEP, "genie-sql", { title: "The SQL Genie wrote", code: a.sql, lang: "sql" });
+      setPhase("done");
+    } catch (e) {
+      held.error = e instanceof Error ? e.message : String(e);
+      setError(held.error);
+      setPhase("error");
+    }
+  }
+
+  return (
+    <div className="agent card" data-state={phase}>
+      <label className="field">
+        <span className="field-label">Ask Genie</span>
+        <textarea rows={4} value={question} onChange={(e) => setQuestion(e.target.value)} />
+      </label>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" disabled={phase === "asking" || !question.trim()} onClick={() => void submit()}>
+          {phase === "asking" ? "Asking…" : "Ask"}
+        </button>
+        {answer?.sql && <span className="chip" title="Press U for under the hood">SQL in the drawer (U)</span>}
+      </div>
+      {phase === "asking" && (
+        <p className="engine-note" role="status">
+          {status ? statusText(status) : "Sending the question"}…
+        </p>
+      )}
+      {error && (
+        <p className="engine-error" role="alert">
+          {error}
+        </p>
+      )}
+      {answer && !answer.error && (
+        <div className="agent-answer">
+          {answer.text && <p className="agent-text">{answer.text}</p>}
+          {answer.columns.length > 0 && (
+            <div className="table-wrap">
+              <table className="data-table agent-table">
+                <caption className="visually-hidden">Genie's answer</caption>
+                <thead>
+                  <tr>
+                    {answer.columns.map((c) => (
+                      <th key={c} scope="col">
+                        {c.replace(/_/g, " ")}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {answer.rows.map((r, i) => (
+                    <tr key={i}>
+                      {r.map((v, j) => (
+                        <td key={j}>{v ?? "–"}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="panel-note">{answer.rows.length} rows</p>
+        </div>
+      )}
+    </div>
+  );
+}

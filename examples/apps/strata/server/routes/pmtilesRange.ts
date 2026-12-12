@@ -1,5 +1,5 @@
 import type express from "express";
-import type { PmtilesVolume } from "../tiles/pmtilesVolume";
+import type { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 
 const TILESET = /^[a-z0-9_]+$/;
 

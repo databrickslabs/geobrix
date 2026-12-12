@@ -1,6 +1,10 @@
 import type { ComponentType } from "react";
 import { Architecture } from "./diagrams/Architecture";
+import { Agent } from "./panels/Agent";
 import { AoiStats } from "./panels/AoiStats";
+import { Engines } from "./panels/Engines";
+import { Payload } from "./panels/Payload";
+import { ReplayCard } from "./panels/Replay";
 import { MonsterCard } from "./panels/MonsterCard";
 import { Registry as RegistryTable } from "./panels/Registry";
 import { Lod } from "./diagrams/Lod";
@@ -34,12 +38,16 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
 export const panels: Record<string, ComponentType<PanelProps>> = {
   "registry-table": RegistryTable,
   "aoi-raster-stats": AoiStats,
+  "variant-inspector": Payload,
+  "engine-compare": Engines,
+  "agent-panel": Agent,
 };
 
 /** A card drawn over the map on a map step, by step id. */
 export const overlays: Record<string, ComponentType> = {
   "reg-monster": MonsterCard,
   "reg-zoom": MonsterCard,
+  "tel-replay": ReplayCard,
 };
 
 export function Coming({ what, name }: { what: "diagram" | "panel" | "map"; name: string }) {

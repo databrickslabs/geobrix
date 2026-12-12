@@ -51,6 +51,13 @@ resources:
             securable_type: VOLUME
             securable_full_name: ${var.catalog}.${var.schema}.${var.volume}
             permission: READ_VOLUME
+        # The Lakebase database the app saves AOIs to and runs PostGIS on. The platform injects the connection
+        # (PGHOST, PGDATABASE, and the endpoint as LAKEBASE_ENDPOINT).
+        - name: postgres
+          postgres:
+            branch: ${var.lakebase_branch}
+            database: ${var.lakebase_database}
+            permission: CAN_CONNECT_AND_CREATE
         - name: genie-space-id
           genie_space:
             name: genie-space-id
@@ -68,6 +75,10 @@ variables:
     default: data
   rt_warehouse_id:
     description: "Lakehouse//RT warehouse id (injected as the rt-warehouse-id app resource)"
+  lakebase_branch:
+    description: "Lakebase branch, as projects/<project>/branches/<branch> (injected as the postgres app resource)"
+  lakebase_database:
+    description: "Lakebase database, as projects/<project>/branches/<branch>/databases/<database>"
   warehouse_id:
     description: "SQL warehouse id the app queries (injected as the sql-warehouse-id app resource)"
   genie_space_id:

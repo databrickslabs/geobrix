@@ -1,0 +1,48 @@
+{"gauge_id":"FX0001","ts":"2026-12-10T06:15:00+00:00","lon":-103.93,"lat":31.83,"parameter":"00060","unit":"ft3/s","value":58.74,"site_name":"Pecos River near Orla"}
+{"gauge_id":"FX0002","ts":"2026-12-10T06:15:00+00:00","lon":-104.03,"lat":32.04,"parameter":"00060","unit":"ft3/s","value":33.87,"site_name":"Delaware River near Red Bluff"}
+{"gauge_id":"FX0003","ts":"2026-12-10T06:15:00+00:00","lon":-103.62,"lat":31.52,"parameter":"00060","unit":"ft3/s","value":13.91,"site_name":"Toyah Creek near Pecos"}
+{"gauge_id":"FX0004","ts":"2026-12-10T06:15:00+00:00","lon":-103.78,"lat":31.9,"parameter":"00060","unit":"ft3/s","value":8.06,"site_name":"Salt Draw near Orla"}
+{"gauge_id":"FX0005","ts":"2026-12-10T06:15:00+00:00","lon":-103.55,"lat":31.7,"parameter":"00060","unit":"ft3/s","value":13.81,"site_name":"Screwbean Draw near Pecos"}
+{"gauge_id":"FX0006","ts":"2026-12-10T06:15:00+00:00","lon":-103.72,"lat":31.77,"parameter":"00060","unit":"ft3/s","value":10.5,"site_name":"Rustler Draw near Mentone"}
+{"gauge_id":"FX0007","ts":"2026-12-10T06:15:00+00:00","lon":-103.42,"lat":31.95,"parameter":"00060","unit":"ft3/s","value":21.72,"site_name":"Cottonwood Creek near Mentone"}
+{"gauge_id":"FX0008","ts":"2026-12-10T06:15:00+00:00","lon":-103.64,"lat":31.88,"parameter":"00060","unit":"ft3/s","value":68.81,"site_name":"Pecos River near Mentone"}
+{"gauge_id":"FX0001","ts":"2026-12-10T06:30:00+00:00","lon":-103.93,"lat":31.83,"parameter":"00060","unit":"ft3/s","value":57.76,"site_name":"Pecos River near Orla"}
+{"gauge_id":"FX0002","ts":"2026-12-10T06:30:00+00:00","lon":-104.03,"lat":32.04,"parameter":"00060","unit":"ft3/s","value":32.95,"site_name":"Delaware River near Red Bluff"}
+{"gauge_id":"FX0003","ts":"2026-12-10T06:30:00+00:00","lon":-103.62,"lat":31.52,"parameter":"00060","unit":"ft3/s","value":14.31,"site_name":"Toyah Creek near Pecos"}
+{"gauge_id":"FX0004","ts":"2026-12-10T06:30:00+00:00","lon":-103.78,"lat":31.9,"parameter":"00060","unit":"ft3/s","value":7.96,"site_name":"Salt Draw near Orla"}
+{"gauge_id":"FX0005","ts":"2026-12-10T06:30:00+00:00","lon":-103.55,"lat":31.7,"parameter":"00060","unit":"ft3/s","value":12.11,"site_name":"Screwbean Draw near Pecos"}
+{"gauge_id":"FX0006","ts":"2026-12-10T06:30:00+00:00","lon":-103.72,"lat":31.77,"parameter":"00060","unit":"ft3/s","value":12.17,"site_name":"Rustler Draw near Mentone"}
+{"gauge_id":"FX0007","ts":"2026-12-10T06:30:00+00:00","lon":-103.42,"lat":31.95,"parameter":"00060","unit":"ft3/s","value":22.43,"site_name":"Cottonwood Creek near Mentone"}
+{"gauge_id":"FX0008","ts":"2026-12-10T06:30:00+00:00","lon":-103.64,"lat":31.88,"parameter":"00060","unit":"ft3/s","value":67.05,"site_name":"Pecos River near Mentone"}
+{"gauge_id":"FX0001","ts":"2026-12-10T06:45:00+00:00","lon":-103.93,"lat":31.83,"parameter":"00060","unit":"ft3/s","value":56.98,"site_name":"Pecos River near Orla"}
+{"gauge_id":"FX0002","ts":"2026-12-10T06:45:00+00:00","lon":-104.03,"lat":32.04,"parameter":"00060","unit":"ft3/s","value":31.96,"site_name":"Delaware River near Red Bluff"}
+{"gauge_id":"FX0003","ts":"2026-12-10T06:45:00+00:00","lon":-103.62,"lat":31.52,"parameter":"00060","unit":"ft3/s","value":16.38,"site_name":"Toyah Creek near Pecos"}
+{"gauge_id":"FX0004","ts":"2026-12-10T06:45:00+00:00","lon":-103.78,"lat":31.9,"parameter":"00060","unit":"ft3/s","value":8.44,"site_name":"Salt Draw near Orla"}
+{"gauge_id":"FX0005","ts":"2026-12-10T06:45:00+00:00","lon":-103.55,"lat":31.7,"parameter":"00060","unit":"ft3/s","value":10.99,"site_name":"Screwbean Draw near Pecos"}
+{"gauge_id":"FX0006","ts":"2026-12-10T06:45:00+00:00","lon":-103.72,"lat":31.77,"parameter":"00060","unit":"ft3/s","value":12.62,"site_name":"Rustler Draw near Mentone"}
+{"gauge_id":"FX0007","ts":"2026-12-10T06:45:00+00:00","lon":-103.42,"lat":31.95,"parameter":"00060","unit":"ft3/s","value":22.33,"site_name":"Cottonwood Creek near Mentone"}
+{"gauge_id":"FX0008","ts":"2026-12-10T06:45:00+00:00","lon":-103.64,"lat":31.88,"parameter":"00060","unit":"ft3/s","value":65.87,"site_name":"Pecos River near Mentone"}
+{"gauge_id":"FX0001","ts":"2026-12-10T07:00:00+00:00","lon":-103.93,"lat":31.83,"parameter":"00060","unit":"ft3/s","value":54.83,"site_name":"Pecos River near Orla"}
+{"gauge_id":"FX0002","ts":"2026-12-10T07:00:00+00:00","lon":-104.03,"lat":32.04,"parameter":"00060","unit":"ft3/s","value":29.89,"site_name":"Delaware River near Red Bluff"}
+{"gauge_id":"FX0003","ts":"2026-12-10T07:00:00+00:00","lon":-103.62,"lat":31.52,"parameter":"00060","unit":"ft3/s","value":17.04,"site_name":"Toyah Creek near Pecos"}
+{"gauge_id":"FX0004","ts":"2026-12-10T07:00:00+00:00","lon":-103.78,"lat":31.9,"parameter":"00060","unit":"ft3/s","value":8.36,"site_name":"Salt Draw near Orla"}
+{"gauge_id":"FX0005","ts":"2026-12-10T07:00:00+00:00","lon":-103.55,"lat":31.7,"parameter":"00060","unit":"ft3/s","value":10.13,"site_name":"Screwbean Draw near Pecos"}
+{"gauge_id":"FX0006","ts":"2026-12-10T07:00:00+00:00","lon":-103.72,"lat":31.77,"parameter":"00060","unit":"ft3/s","value":15.01,"site_name":"Rustler Draw near Mentone"}
+{"gauge_id":"FX0007","ts":"2026-12-10T07:00:00+00:00","lon":-103.42,"lat":31.95,"parameter":"00060","unit":"ft3/s","value":22.42,"site_name":"Cottonwood Creek near Mentone"}
+{"gauge_id":"FX0008","ts":"2026-12-10T07:00:00+00:00","lon":-103.64,"lat":31.88,"parameter":"00060","unit":"ft3/s","value":65.37,"site_name":"Pecos River near Mentone"}
+{"gauge_id":"FX0001","ts":"2026-12-10T07:15:00+00:00","lon":-103.93,"lat":31.83,"parameter":"00060","unit":"ft3/s","value":54.0,"site_name":"Pecos River near Orla"}
+{"gauge_id":"FX0002","ts":"2026-12-10T07:15:00+00:00","lon":-104.03,"lat":32.04,"parameter":"00060","unit":"ft3/s","value":29.19,"site_name":"Delaware River near Red Bluff"}
+{"gauge_id":"FX0003","ts":"2026-12-10T07:15:00+00:00","lon":-103.62,"lat":31.52,"parameter":"00060","unit":"ft3/s","value":18.95,"site_name":"Toyah Creek near Pecos"}
+{"gauge_id":"FX0004","ts":"2026-12-10T07:15:00+00:00","lon":-103.78,"lat":31.9,"parameter":"00060","unit":"ft3/s","value":8.23,"site_name":"Salt Draw near Orla"}
+{"gauge_id":"FX0005","ts":"2026-12-10T07:15:00+00:00","lon":-103.55,"lat":31.7,"parameter":"00060","unit":"ft3/s","value":9.6,"site_name":"Screwbean Draw near Pecos"}
+{"gauge_id":"FX0006","ts":"2026-12-10T07:15:00+00:00","lon":-103.72,"lat":31.77,"parameter":"00060","unit":"ft3/s","value":16.59,"site_name":"Rustler Draw near Mentone"}
+{"gauge_id":"FX0007","ts":"2026-12-10T07:15:00+00:00","lon":-103.42,"lat":31.95,"parameter":"00060","unit":"ft3/s","value":22.91,"site_name":"Cottonwood Creek near Mentone"}
+{"gauge_id":"FX0008","ts":"2026-12-10T07:15:00+00:00","lon":-103.64,"lat":31.88,"parameter":"00060","unit":"ft3/s","value":64.25,"site_name":"Pecos River near Mentone"}
+{"gauge_id":"FX0001","ts":"2026-12-10T07:30:00+00:00","lon":-103.93,"lat":31.83,"parameter":"00060","unit":"ft3/s","value":52.58,"site_name":"Pecos River near Orla"}
+{"gauge_id":"FX0002","ts":"2026-12-10T07:30:00+00:00","lon":-104.03,"lat":32.04,"parameter":"00060","unit":"ft3/s","value":27.48,"site_name":"Delaware River near Red Bluff"}
+{"gauge_id":"FX0003","ts":"2026-12-10T07:30:00+00:00","lon":-103.62,"lat":31.52,"parameter":"00060","unit":"ft3/s","value":20.15,"site_name":"Toyah Creek near Pecos"}
+{"gauge_id":"FX0004","ts":"2026-12-10T07:30:00+00:00","lon":-103.78,"lat":31.9,"parameter":"00060","unit":"ft3/s","value":8.08,"site_name":"Salt Draw near Orla"}
+{"gauge_id":"FX0005","ts":"2026-12-10T07:30:00+00:00","lon":-103.55,"lat":31.7,"parameter":"00060","unit":"ft3/s","value":8.12,"site_name":"Screwbean Draw near Pecos"}
+{"gauge_id":"FX0006","ts":"2026-12-10T07:30:00+00:00","lon":-103.72,"lat":31.77,"parameter":"00060","unit":"ft3/s","value":17.28,"site_name":"Rustler Draw near Mentone"}
+{"gauge_id":"FX0007","ts":"2026-12-10T07:30:00+00:00","lon":-103.42,"lat":31.95,"parameter":"00060","unit":"ft3/s","value":23.02,"site_name":"Cottonwood Creek near Mentone"}
+{"gauge_id":"FX0008","ts":"2026-12-10T07:30:00+00:00","lon":-103.64,"lat":31.88,"parameter":"00060","unit":"ft3/s","value":62.66,"site_name":"Pecos River near Mentone"}

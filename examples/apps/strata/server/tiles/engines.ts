@@ -1,5 +1,5 @@
 import { tableFromIPC } from "apache-arrow";
-import type { TileEngine } from "./types";
+import type { TileEngine } from "./types.js";
 
 export interface StatementEngineConfig {
   /** `https://<workspace host>` */
@@ -33,7 +33,7 @@ interface StatementResponse {
 
 const RUNNING = new Set(["PENDING", "RUNNING"]);
 
-function fromBase64(b64: string): Uint8Array {
+export function fromBase64(b64: string): Uint8Array {
   return new Uint8Array(Buffer.from(b64, "base64"));
 }
 
@@ -48,7 +48,7 @@ export function firstBinaryCell(ipc: Uint8Array): Uint8Array | null {
 }
 
 /** Waits `ms`, or rejects at once when the signal fires. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error("aborted"));
     const t = setTimeout(() => {

@@ -135,6 +135,9 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **`databricks.labs.gbx.sample.fetch_files` fetches plain HTTPS files to a Volume.**
   - A valid file stays, and a re-run fetches only what is missing or broken.
   - `raster_valid`, `parquet_valid` and `netcdf_valid` check a file.
+- **[`ArcGisFeatureDownloader`](../../sample-data/arcgis-downloader.mdx) pages any ArcGIS FeatureServer or MapServer layer into one GeoJSON file.**
+  - It keeps the server's own fields. `out_sr=None` reads the layer's CRS from its metadata and keeps it, and the file names that CRS.
+  - A failed run leaves no partial file, and the paged total is checked against the server's count.
 
 ## Progress lines for long cells {#progress}
 

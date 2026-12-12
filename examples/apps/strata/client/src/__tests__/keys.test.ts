@@ -65,12 +65,18 @@ describe("attachKeys", () => {
     expect(e.preventDefault).not.toHaveBeenCalled();
   });
 
-  test("a held toggle key fires once; a held step key repeats", () => {
-    const t = fakeTarget(); const next = vi.fn(); const under = vi.fn();
-    attachKeys(t, { next, under });
-    t.fire(key("u", { repeat: true })); t.fire(key("u", { repeat: true }));
-    t.fire(key("ArrowRight", { repeat: true })); t.fire(key("ArrowRight", { repeat: true }));
-    expect(under).not.toHaveBeenCalled();
-    expect(next).toHaveBeenCalledTimes(2);
+  test.each(["u", "e", "t", "r", "ArrowRight", "ArrowLeft", "PageDown", "PageUp"])("a held %s fires once", (k) => {
+    const t = fakeTarget(); const h = vi.fn();
+    attachKeys(t, { next: h, prev: h, under: h, explain: h, timer: h, live: h });
+    t.fire(key(k));
+    t.fire(key(k, { repeat: true })); t.fire(key(k, { repeat: true }));
+    expect(h).toHaveBeenCalledTimes(1);
+  });
+
+  test("a held key is still kept from the browser", () => {
+    const t = fakeTarget(); attachKeys(t, { next: vi.fn() });
+    const e = key("ArrowRight", { repeat: true });
+    t.fire(e);
+    expect(e.preventDefault).toHaveBeenCalled();
   });
 });

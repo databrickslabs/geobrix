@@ -1,15 +1,33 @@
 import type { ComponentType } from "react";
+import { Architecture } from "./diagrams/Architecture";
+import { Lod } from "./diagrams/Lod";
+import { OpenTypes } from "./diagrams/OpenTypes";
+import { ProductAndGeoBrix } from "./diagrams/ProductAndGeoBrix";
+import { RastersAsFiles } from "./diagrams/RastersAsFiles";
+import { Registry } from "./diagrams/Registry";
+import { ThreeEngines } from "./diagrams/ThreeEngines";
+import type { DiagramProps } from "./diagrams/util";
+import { WhatWouldItTake } from "./diagrams/WhatWouldItTake";
+import { Zerobus } from "./diagrams/Zerobus";
 
-export interface DiagramProps {
-  reveal: number;
-  reveals: number;
-}
+export type { DiagramProps };
 
 export interface PanelProps {
   overMap: boolean;
 }
 
-export const diagrams: Record<string, ComponentType<DiagramProps>> = {};
+/** The diagram a step names in acts.yaml. Each takes the reveal stage and draws up to it. */
+export const diagrams: Record<string, ComponentType<DiagramProps>> = {
+  "formats-to-registry": Registry,
+  "lod-pyramid": Lod,
+  "rasters-as-file": RastersAsFiles,
+  "zerobus-to-delta": Zerobus,
+  "one-copy-three-engines": ThreeEngines,
+  "architecture-overview": Architecture,
+  "where-geobrix-helps": ProductAndGeoBrix,
+  "what-would-it-take": WhatWouldItTake,
+  "open-spatial-types": OpenTypes,
+};
 export const panels: Record<string, ComponentType<PanelProps>> = {};
 
 export function Coming({ what, name }: { what: "diagram" | "panel" | "map"; name: string }) {

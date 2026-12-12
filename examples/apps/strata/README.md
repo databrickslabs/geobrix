@@ -10,7 +10,7 @@ The presenter app for the Strata workshop: an explainer and a live demo in one. 
 
 | Key | Does |
 |---|---|
-| Left, Right | Previous and next step (PageUp and PageDown work for a clicker) |
+| Left, Right | Previous and next step (PageUp and PageDown work for a clicker). A held key fires once. |
 | E | Jump between the act's first architecture step and its first live step |
 | U | Open or close "under the hood" |
 | T | Show or hide the timer (hidden at first; `?timer=1` starts it shown) |
@@ -24,7 +24,17 @@ The URL hash (`#act/step`) follows the current step, so a link opens that step.
 - `content/explainers.yaml`: the copy. A headline (words in asterisks take the gradient), a lead, and claims. Each claim carries a public source URL and a `reviewed` date.
 - A step's `drawer` lists repo files to show under the hood. `scripts/extract_sources.mjs` copies the marked lines into `client/src/generated/sources.json`. A missing file or marker fails `pnpm build`.
 
-Diagrams and panels that are not built yet show a small "coming" note in dev builds only.
+Panels that are not built yet show a small "coming" note in dev builds only.
+
+## Diagrams
+
+`client/src/diagrams/` holds one React SVG component per architecture diagram. A step names its diagram in `acts.yaml`, and `client/src/registry.tsx` maps the name to the component.
+
+- A diagram draws up to the reveal stage it is given. Anything past that stage is `display: none`, so it animates in when the stage shows. Each step's `reveals` count must match the stages the diagram uses; a test checks that every reveal shows something.
+- The SVGs keep their dark-stage colours as attributes. `client/src/styles/diagrams.css` remaps them in the light theme, so a new colour needs a rule there.
+- Motion uses the shared classes (`reveal`, `draw`, `pulse`). Reduced motion turns them off and hides the moving dots.
+- Logos are the projects' own files, linked to the project sites. See `client/src/diagrams/LOGOS.md` before adding one.
+- `open-spatial-types` is built and registered but no step names it yet.
 
 ## Run
 

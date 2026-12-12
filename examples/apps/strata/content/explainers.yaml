@@ -1,59 +1,67 @@
 # Copy for each step. Wrap the words that take the gradient in asterisks.
-# Every claim about Databricks carries a public source; reviewed is the date it was last checked.
+# Every claim about Databricks carries a public source; reviewed is the date the page was last read.
+# Lead sentences are short, put the result first, and name the Databricks capability before what GeoBrix adds.
 
 hook-finished:
   headline: "One AOI, *every asset class*"
-  lead: A lease-sized polygon in the Permian Basin, with wells, pipelines, watersheds, gauges and imagery all in one governed place.
+  lead: A lease-sized area of interest in the Permian Basin, with wells, pipelines, watersheds, gauges and imagery in one governed place.
   claims:
-    - text: GEOMETRY and GEOGRAPHY are built-in column types.
-      source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/geometry-type
-      reviewed: null
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
 
 reg-formats:
   headline: "Every format, *one registry*"
-  lead: Shapefile, GeoJSON, FileGDB and GeoPackage land as they are published. A declarative pipeline reads them and records what each asset is.
+  lead: Shapefile, GeoJSON, FileGDB and GeoPackage land as published. Auto Loader and a declarative pipeline do the work. GeoBrix adds the readers for these formats.
   claims:
-    - text: Lakeflow Spark Declarative Pipelines build tables from declared queries.
+    - text: Spark Declarative Pipelines on Lakeflow is a declarative framework for building batch and streaming data pipelines in SQL and Python.
       source: https://docs.databricks.com/aws/en/ldp/
-      reviewed: null
-    - text: Auto Loader picks up new files incrementally.
+      reviewed: 2026-12-12
+    - text: Auto Loader incrementally and efficiently processes new data files as they arrive in cloud storage.
       source: https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/
-      reviewed: null
+      reviewed: 2026-12-12
 
 reg-registry:
   headline: "The registry says *what each asset is*"
-  lead: One row per asset, with its format, source CRS, row count, vertex counts and what was fixed on the way in.
+  lead: One row per asset, with its format, source CRS, row count, vertex counts and what was fixed on the way in. It is a governed table.
+  claims:
+    - text: Unity Catalog is the unified governance layer for data and AI.
+      source: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
+      reviewed: 2026-12-12
 
 reg-monster:
-  headline: "One polygon, *millions of vertices*"
-  lead: Click the largest surface polygon. The stats come from the registry, not from drawing it.
+  headline: "One polygon, *a huge vertex count*"
+  lead: Click the largest surface polygon. Its stats come from the registry, not from drawing it.
 
 reg-zoom:
   headline: "Basin to pad, *instant at every zoom*"
-  lead: Each zoom level reads a simplified version of the geometry, so the preview stays fast from the basin to a single pad.
+  lead: Each zoom level reads a simplified copy of the geometry. The preview stays fast from the basin down to a single pad.
   claims:
     - text: ST functions such as ST_SIMPLIFY and ST_TRANSFORM are built in.
       source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
-      reviewed: null
+      reviewed: 2026-12-12
 
 reg-lods:
   headline: "How the *levels of detail* were made"
-  lead: Triage by vertex count, subdivide the monsters, simplify per zoom band, then write a tile pyramid to a table and a single archive.
+  lead: Triage by vertex count, subdivide the largest polygons, simplify per zoom band, then write a tile pyramid to a table and one archive. GeoBrix adds subdivide and the tile writers.
   claims:
+    - text: ST_SIMPLIFY is a built-in function.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
     - text: H3 functions are built in for joins and aggregation.
       source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions
-      reviewed: null
+      reviewed: 2026-12-12
 
 ras-file:
   headline: "Rasters are *governed file references*"
-  lead: A table of COG files, each a reference into a volume, so imagery and elevation are governed like any other asset.
+  lead: Each raster is a FILE value in a Delta table, a pointer into a volume that Unity Catalog governs. FILE is in Beta. GeoBrix adds the raster functions that read the pixels.
   claims:
-    - text: The FILE type references an unstructured file and its metadata in Unity Catalog.
+    - text: FILE is in Beta. A FILE value is a reference to an unstructured file and its metadata, and it is supported for Delta Lake tables only.
       source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
-      reviewed: null
-    - text: Volumes hold files under Unity Catalog governance.
+      reviewed: 2026-12-12
+    - text: Volumes are Unity Catalog objects that govern non-tabular data of any format.
       source: https://docs.databricks.com/aws/en/volumes/
-      reviewed: null
+      reviewed: 2026-12-12
 
 ras-tiles:
   headline: "Pad-level imagery *as you zoom*"
@@ -61,15 +69,18 @@ ras-tiles:
 
 ras-stats:
   headline: "Raster stats *for this AOI*"
-  lead: Acres on slopes over 10% and disturbed acres, computed from the same governed rasters.
+  lead: Acres on slopes over 10% and disturbed acres, computed from the same governed rasters. GeoBrix raster functions do the pixel work.
 
 tel-zerobus:
   headline: "Straight into Delta, *no new system*"
   lead: Gauge readings are pushed into a table with no message bus to run. Streaming silver builds the geometry downstream.
   claims:
-    - text: Zerobus Ingest writes data straight into Unity Catalog Delta tables.
+    - text: Zerobus Ingest is a push-based streaming API that writes data straight into Unity Catalog Delta tables, with no message bus to run.
       source: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
-      reviewed: null
+      reviewed: 2026-12-12
+    - text: Zerobus Ingest is generally available.
+      source: https://docs.databricks.com/aws/en/ingestion/zerobus-ingest
+      reviewed: 2026-12-12
 
 tel-replay:
   headline: "Live gauges, *pulsing on the map*"
@@ -81,61 +92,68 @@ tel-variant:
   claims:
     - text: VARIANT stores semi-structured data and is read with variant_get or the colon operator.
       source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/variant-type
-      reviewed: null
+      reviewed: 2026-12-12
 
 eng-one-copy:
   headline: "One copy, *three engines*"
-  lead: Prepare once in the pipeline. A SQL warehouse, a real-time lookup engine and Postgres each read the same governed tables.
+  lead: Prepare once in the pipeline. A SQL warehouse, the real-time engine and Postgres each read the same governed tables. The real-time engine is in Beta.
   claims:
-    - text: Lakebase is a managed Postgres database integrated with Unity Catalog.
-      source: https://docs.databricks.com/aws/en/oltp/projects/
-      reviewed: null
-    - text: SQL warehouses run Databricks SQL.
+    - text: A SQL warehouse is a compute resource that lets you query and explore data on Databricks.
       source: https://docs.databricks.com/aws/en/compute/sql-warehouse/
-      reviewed: null
-    - text: Lakehouse//RT is a serverless SQL warehouse type for low-latency, high-concurrency reads on Unity Catalog tables.
+      reviewed: 2026-12-12
+    - text: Lakehouse//RT is in Beta. It is a serverless SQL warehouse type built for low-latency, high-concurrency workloads.
       source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
-      reviewed: null
+      reviewed: 2026-12-12
+    - text: Lakebase is a fully managed Postgres database integrated into Databricks, with native Unity Catalog integration.
+      source: https://docs.databricks.com/aws/en/oltp/projects/
+      reviewed: 2026-12-12
+    - text: Lakebase supports the PostGIS extension.
+      source: https://docs.databricks.com/aws/en/oltp/projects/extensions
+      reviewed: 2026-12-12
 
 eng-compare:
   headline: "The same AOI, *three latencies*"
-  lead: The full screening report on the warehouse, point lookups under load on the real-time engine, a saved AOI and a spatial query on Postgres.
+  lead: The full report runs on the warehouse. Point lookups run under load on Lakehouse//RT, which is in Beta. A saved AOI and a spatial query run on Postgres.
   claims:
-    - text: Lakehouse//RT is a serverless SQL warehouse type for low-latency, high-concurrency reads on Unity Catalog tables.
+    - text: Lakehouse//RT is in Beta. It supports the GEOMETRY and GEOGRAPHY types and the ST_ and H3 functions, except those listed as limitations.
       source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
-      reviewed: null
+      reviewed: 2026-12-12
+    - text: Lakehouse//RT accepts connections only through the Statement Execution API.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+      reviewed: 2026-12-12
 
 eng-tiles:
   headline: "The same map, *served by an engine*"
-  lead: Switch the tile source from the volume archive to the warehouse to the real-time engine, and watch the footer.
+  lead: Switch the tile source from the volume archive to the warehouse to Lakehouse//RT, which is in Beta. Watch the footer.
   claims:
-    - text: Lakehouse//RT queries Unity Catalog tables in place, with no separate serving copy.
+    - text: Lakehouse//RT is in Beta. Applications query the Unity Catalog tables in place, with no separate serving database.
       source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
-      reviewed: null
+      reviewed: 2026-12-12
 
 agent-genie:
   headline: "Ask across *every asset class*"
   lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
   claims:
-    - text: Genie answers questions about governed data in natural language.
+    - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
       source: https://docs.databricks.com/aws/en/genie/
-      reviewed: null
+      reviewed: 2026-12-12
 
 close-architecture:
   headline: "One governed place, *served fast*"
-  lead: Land, prepare once, serve three ways, and ask in plain language. The same tables carry all of it.
+  lead: Land the files, prepare once, serve three ways, and ask in plain language. The same governed tables carry all of it.
   claims:
-    - text: Unity Catalog is the governance layer for data and AI.
-      source: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
-      reviewed: null
-    - text: Delta Lake is the table format.
+    - text: Delta Lake is the optimized storage layer that provides the foundation for tables in a lakehouse on Databricks.
       source: https://docs.databricks.com/aws/en/delta/
-      reviewed: null
+      reviewed: 2026-12-12
 
 close-line:
   headline: "Where the product stops, *and GeoBrix helps*"
-  lead: The platform brings the types, the functions, pipelines, serving and the agent. GeoBrix adds the file-format readers, rasters, subdivision and the tile pyramid.
+  lead: Databricks brings the types, functions, pipelines, serving and the agent. GeoBrix adds the vector file readers, raster functions over FILE, subdivide and the tile writers.
+  claims:
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
 
 close-next:
   headline: "What would it take *for your data?*"
-  lead: Which formats, which asset classes, which question you want answered first.
+  lead: Which formats, which asset classes, and which question you want answered first.

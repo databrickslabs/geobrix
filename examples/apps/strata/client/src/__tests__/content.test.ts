@@ -1,0 +1,168 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, test } from "vitest";
+import { parse } from "yaml";
+import { diagrams } from "../registry";
+import { validateExplainers } from "../shell/content";
+import type { ActsFile, Explainers } from "../shell/types";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const APP = resolve(HERE, "../../..");
+const SRC = resolve(HERE, "..");
+const acts = (parse(readFileSync(resolve(APP, "content/acts.yaml"), "utf8")) as ActsFile).acts;
+const explainers = parse(readFileSync(resolve(APP, "content/explainers.yaml"), "utf8")) as Explainers;
+
+const claims = Object.entries(explainers).flatMap(([key, e]) => (e.claims ?? []).map((c) => ({ key, ...c })));
+
+function walk(dir: string, keep: (f: string) => boolean): string[] {
+  return readdirSync(dir).flatMap((n) => {
+    const p = join(dir, n);
+    return statSync(p).isDirectory() ? walk(p, keep) : keep(p) ? [p] : [];
+  });
+}
+
+describe("explainer claims", () => {
+  test("every claim has a public source and a recent review date", () => {
+    expect(claims.length).toBeGreaterThan(10);
+    for (const c of claims) {
+      expect(c.source, c.key).toMatch(/^https:\/\/(docs\.databricks\.com|www\.databricks\.com|databrickslabs\.github\.io)\//);
+      expect(typeof c.reviewed, c.key).toBe("string");
+      expect(new Date(c.reviewed as string) >= new Date("2026-12-11"), c.key).toBe(true);
+    }
+    expect(validateExplainers(explainers)).toEqual([]);
+  });
+
+  test("a missing review date is rejected", () => {
+    const bad = { k: { headline: "h", lead: "l", claims: [{ text: "t", source: "https://docs.databricks.com/x", reviewed: null }] } };
+    expect(validateExplainers(bad).join("\n")).toMatch(/YYYY-MM-DD/);
+  });
+
+  test("every step explainer has copy, and sentences stay short", () => {
+    for (const a of acts) for (const s of a.steps) if (s.explainer) expect(explainers[s.explainer], s.id).toBeDefined();
+    const prose = Object.entries(explainers).flatMap(([key, e]) => [
+      [key, e.lead] as const,
+      ...(e.claims ?? []).map((c) => [key, c.text] as const),
+    ]);
+    for (const [key, text] of prose) {
+      for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+        expect(sentence.trim().split(/\s+/).length, `${key}: ${sentence}`).toBeLessThanOrEqual(25);
+      }
+    }
+  });
+
+  test("Lakehouse//RT copy says it is in Beta", () => {
+    const rt = Object.entries(explainers).filter(([, e]) => `${e.lead} ${(e.claims ?? []).map((c) => c.text).join(" ")}`.includes("Lakehouse//RT") || /real-time engine/i.test(e.lead));
+    expect(rt.map(([k]) => k).sort()).toEqual(["eng-compare", "eng-one-copy", "eng-tiles"]);
+    for (const [key, e] of rt) {
+      expect(e.lead, key).toMatch(/Beta/);
+      expect((e.claims ?? []).some((c) => c.source.endsWith("/real-time") || c.source.endsWith("/real-time-applications") ), key).toBe(true);
+    }
+  });
+
+  test("the FILE type copy says it is in Beta", () => {
+    expect(explainers["ras-file"].lead).toMatch(/FILE is in Beta/);
+  });
+});
+
+describe("no internal or named content leaks", () => {
+  const files = [
+    ...walk(resolve(APP, "content"), () => true),
+    ...walk(resolve(SRC, "diagrams"), (f) => /\.(tsx?|md|svg)$/.test(f)),
+    resolve(SRC, "styles/diagrams.css"),
+  ];
+  const all = files.map((f) => readFileSync(f, "utf8")).join("\n");
+  const BAD: [string, RegExp][] = [
+    ["go link", /(^|[\s"'(])go\/[a-z]/i],
+    ["app host", /databricksapps\.com/],
+    ["workspace host", /fevm-|cloud\.databricks\.com|adb-\d+/],
+    ["email", /[\w.+-]+@(databricks|[\w-]+)\.com/],
+    ["slides or docs link", /docs\.google\.com|drive\.google\.com|slides\.google/],
+    ["internal tracker", /atlassian|jira|confluence|glean|sage-context|buildpad/i],
+    ["hub path", /isaac_work|\/Users\//],
+    ["partner or competitor product", /\b(ArcGIS|CARTO|FME|Felt|QGIS|Esri|Sedona|Snowflake)\b/],
+    ["roadmap", /roadmap|what'?s new|coming next/i],
+  ];
+  test.each(BAD)("no %s", (_name, re) => {
+    expect(all).not.toMatch(re);
+  });
+  test("the scan covers the diagrams and the content", () => {
+    expect(files.some((f) => f.endsWith("explainers.yaml"))).toBe(true);
+    expect(files.some((f) => f.endsWith("Architecture.tsx"))).toBe(true);
+    expect(files.length).toBeGreaterThan(12);
+  });
+});
+
+describe("diagrams", () => {
+  const archSteps = acts.flatMap((a) => a.steps).filter((s) => s.kind === "architecture");
+  const render = (name: string, reveal: number, reveals: number) =>
+    renderToStaticMarkup(createElement(diagrams[name], { reveal, reveals }));
+  const gone = (html: string) => (html.match(/\bgone\b/g) ?? []).length;
+
+  test("every architecture step names a diagram that exists", () => {
+    expect(archSteps.length).toBeGreaterThanOrEqual(8);
+    for (const s of archSteps) expect(diagrams[s.diagram!], s.id).toBeDefined();
+  });
+
+  test.each(Object.keys(diagrams))("%s has role img, a title and a description", (name) => {
+    const html = render(name, 0, 1);
+    const svg = html.match(/<svg[^>]*>/)![0];
+    expect(svg).toMatch(/role="img"/);
+    const ids = [...svg.matchAll(/aria-labelledby="([^"]+)"/g)].flatMap((m) => m[1].split(" "));
+    expect(ids).toHaveLength(2);
+    for (const id of ids) expect(html).toContain(`id="${id}"`);
+    expect(html).toMatch(/<title id="[^"]+">[^<]{8,}<\/title>/);
+    expect(html).toMatch(/<desc id="[^"]+">[^<]{40,}<\/desc>/);
+  });
+
+  test.each(archSteps.map((s) => [s.id, s.diagram!, s.reveals ?? 1] as const))("%s reveals one stage per step", (_id, name, reveals) => {
+    const counts = Array.from({ length: reveals }, (_, r) => gone(render(name, r, reveals)));
+    expect(counts[reveals - 1], "the last reveal shows everything").toBe(0);
+    for (let r = 0; r < reveals - 1; r++) expect(counts[r], `reveal ${r} hides more than reveal ${r + 1}`).toBeGreaterThan(counts[r + 1]);
+  });
+
+  test("motion is staged with the shared classes and has a reduced-motion rule", () => {
+    const css = readFileSync(resolve(SRC, "styles/hub.css"), "utf8") + readFileSync(resolve(SRC, "styles/diagrams.css"), "utf8");
+    expect(css).toMatch(/prefers-reduced-motion: reduce[\s\S]*\.dg \.reveal/);
+    expect(css).toMatch(/\.dg \.gone \{ display: none; \}/);
+    for (const name of ["formats-to-registry", "lod-pyramid", "zerobus-to-delta"]) {
+      const html = render(name, 9, 9);
+      expect(html).toMatch(/class="[^"]*\breveal\b/);
+      expect(html).toMatch(/class="[^"]*\bdraw\b/);
+    }
+    expect(render("zerobus-to-delta", 9, 9)).toMatch(/class="[^"]*\bpulse\b/);
+  });
+
+  test("light-theme remaps cover the colours the new diagrams use", () => {
+    const css = readFileSync(resolve(SRC, "styles/diagrams.css"), "utf8");
+    for (const name of Object.keys(diagrams)) {
+      const html = render(name, 9, 9);
+      const used = new Set([...html.matchAll(/(?:fill|stroke)="(#[0-9a-fA-F]{3,6})"/g)].map((m) => m[1].toLowerCase()));
+      const neutral = new Set(["#000"]);
+      for (const hex of used) {
+        if (neutral.has(hex)) continue;
+        const mapped = css.toLowerCase().includes(`"${hex}"`);
+        // Colours that read on both stages need no rule.
+        const both = new Set(["#ff3621", "#ff8a73", "#98c9b8", "#9fc3d6", "#e8c46a", "#c8b6e2"]);
+        expect(mapped || both.has(hex), `${name} ${hex}`).toBe(true);
+      }
+    }
+  });
+});
+
+describe("logos", () => {
+  const dir = resolve(SRC, "diagrams/logos");
+  const notes = readFileSync(resolve(SRC, "diagrams/LOGOS.md"), "utf8");
+  test("only the allowed projects, each recorded with its source and brand guidance", () => {
+    const files = readdirSync(dir);
+    for (const f of files) {
+      expect(f, f).toMatch(/^(apache-iceberg|apache-parquet|apache-parquet-light|delta-lake|delta-lake-light|geobrix|geobrix-mark|geobrix-reverse)\.(svg|png)$/);
+      expect(notes, f).toContain(f);
+    }
+    expect(notes).toMatch(/https:\/\/www\.apache\.org\/foundation\/marks\//);
+    expect(notes).toMatch(/https:\/\/www\.linuxfoundation\.org\/legal\/trademark-usage/);
+    expect(existsSync(resolve(SRC, "assets/screens"))).toBe(false);
+  });
+});

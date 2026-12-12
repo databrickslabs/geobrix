@@ -1,0 +1,135 @@
+/* Diagram styles. The SVGs keep their dark-stage colours as attributes; in the light theme the rules
+   below remap them (CSS beats an SVG presentation attribute), so one source renders in either theme.
+   A new colour in a diagram needs a rule here. */
+
+/* Reveal stages: a stage not yet reached is not rendered, so its animation starts when it shows. */
+.dg .gone { display: none; }
+
+/* A stage appears on its own, so the stagger inside it is short. */
+.dg-body .r1 { animation-delay: 0s; }
+.dg-body .r2 { animation-delay: .12s; }
+.dg-body .r3 { animation-delay: .24s; }
+.dg-body .r4 { animation-delay: .36s; }
+.dg-body .draw { animation-delay: .25s; }
+.dg-body .node { cursor: default; }
+
+/* Paired logos: the dark file on the dark stage, the light file on the light one. */
+.dg .light-only { display: none; }
+:root[data-theme="light"] .dg .dark-only { display: none; }
+:root[data-theme="light"] .dg .light-only { display: inline; }
+
+/* Legend swatches */
+.dg .legend .sw-gold { background: #e8c46a; }
+.dg .legend .sw-coral { background: #ff8a73; }
+.dg .legend .sw-lava { background: #ff3621; }
+.dg .legend .sw-teal { background: #98c9b8; }
+.dg .legend .sw-lilac { background: #c8b6e2; }
+.dg .legend .sw-blue { background: #9fc3d6; }
+.dg .legend .sw-sync { background: linear-gradient(90deg, #ff8a73, #ff3621, #98c9b8); }
+.dg .legend .sw-hand { background: linear-gradient(90deg, #98c9b8, #ff8a73, #ff3621); }
+.dg .legend .sw-rail { background: linear-gradient(90deg, #9fc3d6, #ff8a73, #ff3621); }
+:root[data-theme="light"] .dg .legend .sw-gold { background: #a8800f; }
+:root[data-theme="light"] .dg .legend .sw-coral { background: #c9472d; }
+:root[data-theme="light"] .dg .legend .sw-lava { background: #dc2f19; }
+:root[data-theme="light"] .dg .legend .sw-teal { background: #2c7a63; }
+:root[data-theme="light"] .dg .legend .sw-lilac { background: #6b52a3; }
+:root[data-theme="light"] .dg .legend .sw-blue { background: #3b7593; }
+:root[data-theme="light"] .dg .legend .sw-sync { background: linear-gradient(90deg, #c9472d, #dc2f19, #2c7a63); }
+:root[data-theme="light"] .dg .legend .sw-hand { background: linear-gradient(90deg, #2c7a63, #c9472d, #dc2f19); }
+:root[data-theme="light"] .dg .legend .sw-rail { background: linear-gradient(90deg, #3b7593, #c9472d, #dc2f19); }
+
+/* Light theme: ink, surfaces, accents, washes, gradient stops */
+:root[data-theme="light"] .dg [fill="#f9f7f4"],:root[data-theme="light"] .dg [fill="#fff"]{fill:#14232a}
+:root[data-theme="light"] .dg [stroke="#f9f7f4"]{stroke:#14232a}
+:root[data-theme="light"] .dg [fill="#cfe0e6"]{fill:#2b4a55}
+:root[data-theme="light"] .dg [fill="#a7b6ba"]{fill:#4e6168}
+:root[data-theme="light"] .dg [stroke="#a7b6ba"]{stroke:#6d7f85}
+:root[data-theme="light"] .dg [fill="#86999f"]{fill:#5f7177}
+:root[data-theme="light"] .dg [fill="#d9c7c2"]{fill:#6e4d44}
+:root[data-theme="light"] .dg [fill="#ffd2c9"]{fill:#a8361f}
+:root[data-theme="light"] .dg [fill="#0f1e24"]{fill:#fff}
+:root[data-theme="light"] .dg [stroke="#2b4650"]{stroke:#cbd4d4}
+:root[data-theme="light"] .dg [fill="#98c9b8"],:root[data-theme="light"] .dg [fill="#c4e4d8"]{fill:#2c7a63}
+:root[data-theme="light"] .dg [stroke="#98c9b8"]{stroke:#2c7a63}
+:root[data-theme="light"] .dg [fill="#4aaeea"]{fill:#1f6fa6}
+:root[data-theme="light"] .dg [stroke="#4aaeea"]{stroke:#1f6fa6}
+:root[data-theme="light"] .dg [fill="#9fc3d6"]{fill:#3b7593}
+:root[data-theme="light"] .dg [stroke="#9fc3d6"]{stroke:#3b7593}
+:root[data-theme="light"] .dg [fill="#ff8a73"]{fill:#c9472d}
+:root[data-theme="light"] .dg [stroke="#ff8a73"]{stroke:#c9472d}
+:root[data-theme="light"] .dg [fill="#ff3621"]{fill:#dc2f19}
+:root[data-theme="light"] .dg [stroke="#ff3621"]{stroke:#dc2f19}
+:root[data-theme="light"] .dg [fill="#e8c46a"]{fill:#8f6b0c}
+:root[data-theme="light"] .dg [stroke="#e8c46a"]{stroke:#a8800f}
+:root[data-theme="light"] .dg [fill="#f3d98f"]{fill:#c08f17}
+:root[data-theme="light"] .dg [fill="#d9c7a0"]{fill:#a8854a}
+:root[data-theme="light"] .dg [fill="#c8b6e2"]{fill:#6b52a3}
+:root[data-theme="light"] .dg [stroke="#c8b6e2"]{stroke:#6b52a3}
+:root[data-theme="light"] .dg [fill="#d08b5b"]{fill:#a65d29}
+:root[data-theme="light"] .dg [stroke="#d08b5b"]{stroke:#a65d29}
+:root[data-theme="light"] .dg [fill="#cfd8dc"]{fill:#5c6d74}
+:root[data-theme="light"] .dg [stroke="#cfd8dc"]{stroke:#6f8087}
+:root[data-theme="light"] .dg [fill="#1f3841"]{fill:#fff}
+:root[data-theme="light"] .dg [fill="#16282f"]{fill:#f2efe9}
+:root[data-theme="light"] .dg [fill="#000"]{fill:#5a4a3a;opacity:.12}
+:root[data-theme="light"] .dg [fill="#ffb3a3"]{fill:#e0583d}
+:root[data-theme="light"] .dg [fill="#e3d8f3"]{fill:#4f3a85}
+:root[data-theme="light"] .dg [fill="#e3b48f"]{fill:#8f4f22}
+:root[data-theme="light"] .dg [fill="#dbe3e6"]{fill:#33474e}
+:root[data-theme="light"] .dg [fill="#d7ece4"]{fill:#24644f}
+:root[data-theme="light"] .dg [fill="#4f9484"]{fill:#bfe0d5}
+:root[data-theme="light"] .dg [stroke="#c98a5a"]{stroke:#a65d29}
+:root[data-theme="light"] .dg [stroke="#b8c4c9"]{stroke:#6f8087}
+:root[data-theme="light"] .dg [fill="rgba(15,30,36,.35)"]{fill:rgba(20,35,42,.05)}
+:root[data-theme="light"] .dg [fill="rgba(255,138,115,.04)"]{fill:rgba(201,71,45,.035)}
+:root[data-theme="light"] .dg [fill="rgba(200,182,226,.10)"]{fill:rgba(107,82,163,.07)}
+:root[data-theme="light"] .dg [fill="rgba(152,201,184,.025)"]{fill:rgba(44,122,99,.035)}
+:root[data-theme="light"] .dg [fill="rgba(152,201,184,.06)"]{fill:rgba(44,122,99,.05)}
+:root[data-theme="light"] .dg [fill="rgba(152,201,184,.08)"]{fill:rgba(44,122,99,.06)}
+:root[data-theme="light"] .dg [fill="rgba(249,247,244,.015)"]{fill:rgba(20,35,42,.02)}
+:root[data-theme="light"] .dg [fill="rgba(232,196,106,.08)"]{fill:rgba(168,128,15,.08)}
+:root[data-theme="light"] .dg [fill="rgba(208,139,91,.08)"]{fill:rgba(166,93,41,.07)}
+:root[data-theme="light"] .dg [fill="rgba(207,216,220,.06)"]{fill:rgba(92,109,116,.06)}
+:root[data-theme="light"] .dg [fill="rgba(255,54,33,.07)"]{fill:rgba(220,47,25,.05)}
+:root[data-theme="light"] .dg [fill="rgba(255,54,33,.14)"]{fill:rgba(220,47,25,.08)}
+:root[data-theme="light"] .dg [fill="rgba(255,54,33,.18)"]{fill:rgba(220,47,25,.1)}
+:root[data-theme="light"] .dg [fill="rgba(255,138,115,.07)"]{fill:rgba(201,71,45,.05)}
+:root[data-theme="light"] .dg [stop-color="#1f3841"]{stop-color:#fff}
+:root[data-theme="light"] .dg [stop-color="#16282f"]{stop-color:#f2efe9}
+:root[data-theme="light"] .dg [stop-color="#173843"]{stop-color:#eef5f8}
+:root[data-theme="light"] .dg [stop-color="#0f2a33"]{stop-color:#e2edf2}
+:root[data-theme="light"] .dg [stop-color="#3a2420"]{stop-color:#fde7e1}
+:root[data-theme="light"] .dg [stop-color="#2a2422"]{stop-color:#f8eeea}
+:root[data-theme="light"] .dg [stop-color="#1f2628"]{stop-color:#f6f1ee}
+:root[data-theme="light"] .dg [stop-color="#98c9b8"]{stop-color:#2c7a63}
+:root[data-theme="light"] .dg [stop-color="#9fc3d6"]{stop-color:#3b7593}
+:root[data-theme="light"] .dg [stop-color="#ff8a73"]{stop-color:#c9472d}
+:root[data-theme="light"] .dg [stop-color="#ff3621"]{stop-color:#dc2f19}
+:root[data-theme="light"] .dg [stop-color="#e8c46a"]{stop-color:#a8800f}
+:root[data-theme="light"] .dg [stop-color="#1d4a57"]{stop-color:#e8f1f4}
+:root[data-theme="light"] .dg [stop-color="#2c2a2a"]{stop-color:#f8f1ee}
+:root[data-theme="light"] .dg [stop-color="#33241f"]{stop-color:#fce9e3}
+:root[data-theme="light"] .dg [stop-color="#2d2620"]{stop-color:#fbf2e8}
+:root[data-theme="light"] .dg [stop-color="#1b2326"]{stop-color:#f3f0eb}
+:root[data-theme="light"] .dg [stop-color="#2e5f57"]{stop-color:#d8ebe4}
+:root[data-theme="light"] .dg [stop-color="#3f7d70"]{stop-color:#e9f4f0}
+:root[data-theme="light"] .dg [stop-color="#244c46"]{stop-color:#cbe3db}
+:root[data-theme="light"] .dg [stop-color="#3b3320"]{stop-color:#fbf3dd}
+:root[data-theme="light"] .dg [stop-color="#211f19"]{stop-color:#f5efe3}
+:root[data-theme="light"] .dg [stop-color="#2a2a2c"]{stop-color:#fff}
+:root[data-theme="light"] .dg [stop-color="#1d2224"]{stop-color:#f1eee9}
+:root[data-theme="light"] .dg [stop-color="#22201f"]{stop-color:#f7efec}
+:root[data-theme="light"] .dg [stop-color="#173039"]{stop-color:#f3f6f7}
+:root[data-theme="light"] .dg [stop-color="#12252c"]{stop-color:#e9eff1}
+:root[data-theme="light"] .dg [stop-color="#c8b6e2"]{stop-color:#6b52a3}
+:root[data-theme="light"] .dg radialGradient [stop-opacity=".14"],:root[data-theme="light"] .dg radialGradient [stop-opacity=".16"]{stop-opacity:.07}
+:root[data-theme="light"] .dg radialGradient [stop-opacity=".12"],:root[data-theme="light"] .dg radialGradient [stop-opacity=".13"]{stop-opacity:.06}
+:root[data-theme="light"] .dg radialGradient [stop-opacity=".03"]{stop-opacity:.015}
+:root[data-theme="light"] .dg [flood-color="#000"]{flood-color:#3b2f25;flood-opacity:.1}
+:root[data-theme="light"] .dg [stroke="#ff3621"][stroke-width="16"]{stroke-opacity:.12}
+:root[data-theme="light"] .dg [stroke="#ff3621"][stroke-width="7"]{stroke-opacity:.14}
+:root[data-theme="light"] .dg circle[fill="#ff3621"] + text[fill="#fff"]{fill:#fff}
+:root[data-theme="light"] .dg path.bolt[fill="#fff"]{fill:#fff}
+:root[data-theme="light"] .dg .particles [fill="#fff"]{fill:#dc2f19}
+:root[data-theme="light"] .dg .particles [fill="#ffd2c9"]{fill:#e0583d}
+:root[data-theme="light"] .dg .particles [fill="#c4e4d8"]{fill:#2c9a78}

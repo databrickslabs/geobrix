@@ -29,3 +29,15 @@ test("every step dot has a hit area of at least 24px", () => {
   expect(rule(css("shell.css"), ".dot")).toMatch(/width:\s*24px/);
   expect(rule(css("shell.css"), ".dot")).toMatch(/height:\s*24px/);
 });
+
+test("an architecture diagram scales to the room under the copy, so a step shows whole", () => {
+  expect(rule(css("shell.css"), ".stage-arch .dg")).toMatch(/height:\s*100%/);
+  expect(rule(css("shell.css"), ".stage-arch .dg-body > svg")).toMatch(/flex:\s*1 1 0/);
+  expect(rule(css("shell.css"), ".stage-arch .dg-body > svg")).toMatch(/min-height:\s*0/);
+});
+
+test("diagrams.css loads after hub.css and before shell.css", () => {
+  const main = readFileSync(resolve(STYLES, "../main.tsx"), "utf8");
+  expect(main.indexOf("diagrams.css")).toBeGreaterThan(main.indexOf("hub.css"));
+  expect(main.indexOf("diagrams.css")).toBeLessThan(main.indexOf("shell.css"));
+});

@@ -1,7 +1,8 @@
 import type { ActsFile, Explainers } from "./types";
 
 const KINDS = ["architecture", "map", "panel"];
-const PUBLIC_SOURCE = /^https:\/\/(docs\.)?databricks\.com\//;
+const PUBLIC_SOURCE = /^https:\/\/(docs\.databricks\.com|www\.databricks\.com|databrickslabs\.github\.io)\//;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface Opts {
   explainers: Explainers;
@@ -72,8 +73,9 @@ export function validateExplainers(data: unknown): string[] {
     (e.claims ?? []).forEach((c, i) => {
       const where = `${key} claim ${i + 1}`;
       if (!c.text) problems.push(`${where}: needs text`);
-      if (!PUBLIC_SOURCE.test(c.source ?? "")) problems.push(`${where}: source must be a public docs.databricks.com or databricks.com URL`);
+      if (!PUBLIC_SOURCE.test(c.source ?? "")) problems.push(`${where}: source must be a public docs.databricks.com, www.databricks.com or databrickslabs.github.io URL`);
       if (!("reviewed" in c)) problems.push(`${where}: needs a reviewed field`);
+      else if (typeof c.reviewed !== "string" || !ISO_DATE.test(c.reviewed)) problems.push(`${where}: reviewed must be a YYYY-MM-DD date`);
     });
   }
   return problems;

@@ -54,12 +54,13 @@ html, body, #root { height: 100%; }
 .foot-right { margin-left: auto; }
 .foot-label { color: var(--text-faint); }
 .foot select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 2px 6px; }
-.dots { display: flex; gap: var(--space-2); align-items: center; }
-.dot { width: 12px; height: 12px; padding: 0; border-radius: 50%; border: 2px solid var(--dot, var(--border-strong)); background: transparent; cursor: pointer; }
+.dots { display: flex; align-items: center; }
+.dot { position: relative; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.dot::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; border: 2px solid var(--dot, var(--border-strong)); }
 .dot-architecture { --dot: var(--tint-geobrix); }
 .dot-panel { --dot: var(--tint-examples); }
 .dot-map { --dot: var(--b-blue); }
-.dot[aria-current] { background: var(--dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 30%, transparent); }
+.dot[aria-current]::before { background: var(--dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 30%, transparent); }
 .chip[role="switch"][aria-checked="true"] { border-color: var(--access-public); color: var(--text); }
 .keys { color: var(--text-faint); }
 kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }

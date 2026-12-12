@@ -29,6 +29,7 @@ describe("keyAction", () => {
   test("typing in a field is left alone", () => {
     expect(keyAction(key("e", { target: { tagName: "INPUT" } }))).toBeNull();
     expect(keyAction(key("e", { target: { tagName: "TEXTAREA" } }))).toBeNull();
+    expect(keyAction(key("ArrowRight", { target: { tagName: "SELECT" } }))).toBeNull();
     expect(keyAction(key("e", { target: { tagName: "DIV", isContentEditable: true } }))).toBeNull();
   });
 });
@@ -62,5 +63,14 @@ describe("attachKeys", () => {
     const e = key("u");
     t.fire(e);
     expect(e.preventDefault).not.toHaveBeenCalled();
+  });
+
+  test("a held toggle key fires once; a held step key repeats", () => {
+    const t = fakeTarget(); const next = vi.fn(); const under = vi.fn();
+    attachKeys(t, { next, under });
+    t.fire(key("u", { repeat: true })); t.fire(key("u", { repeat: true }));
+    t.fire(key("ArrowRight", { repeat: true })); t.fire(key("ArrowRight", { repeat: true }));
+    expect(under).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(2);
   });
 });

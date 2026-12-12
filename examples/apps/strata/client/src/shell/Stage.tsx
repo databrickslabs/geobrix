@@ -45,6 +45,7 @@ export function MapStep(p: StepProps & { view?: View }) {
   const { step, explainer, view } = p;
   return (
     <section className="stage stage-map" aria-label={step.title}>
+      <h1 className="visually-hidden">{step.title}</h1>
       <div className="card caption">
         <p className="kicker-sm">{kickerFor(p)}</p>
         <p className="caption-title">

@@ -7,6 +7,6 @@ export interface SourceEntry {
   missing?: boolean;
 }
 
-export function sourceKey(d: Pick<DrawerSource, "file" | "start">): string {
-  return `${d.file}::${d.start}`;
+export function sourceKey(d: Pick<DrawerSource, "file" | "start" | "end">): string {
+  return `${d.file}::${d.start}::${d.end ?? ""}`;
 }

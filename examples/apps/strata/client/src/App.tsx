@@ -3,6 +3,7 @@ import { acts, explainers, sources } from "./data";
 import { ActTabs } from "./shell/ActTabs";
 import { Drawer } from "./shell/Drawer";
 import { Footer, type TileSource } from "./shell/Footer";
+import { announcement, timerFromSearch } from "./shell/format";
 import { MapLayer } from "./shell/MapLayer";
 import { ArchitectureStep, MapStep, PanelStep } from "./shell/Stage";
 import { StepRunner } from "./shell/StepRunner";
@@ -25,7 +26,7 @@ export function App() {
 
   const [theme, setTheme] = useState<Theme>(() => readTheme());
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [showTimer, setShowTimer] = useState(() => new URLSearchParams(window.location.search).get("timer") !== "0");
+  const [showTimer, setShowTimer] = useState(() => timerFromSearch(window.location.search));
   const [live, setLive] = useState(true);
   const [tileSource, setTileSource] = useState<TileSource>("volume");
 
@@ -83,6 +84,9 @@ export function App() {
         {step.kind === "map" && <MapStep {...common} view={camera} />}
         {step.kind === "panel" && <PanelStep {...common} overMap={!!step.over_map} />}
       </main>
+      <div className="visually-hidden" role="status" aria-live="polite">
+        {announcement(actNumber, state.step, step.title)}
+      </div>
       <Footer
         acts={acts}
         act={act}

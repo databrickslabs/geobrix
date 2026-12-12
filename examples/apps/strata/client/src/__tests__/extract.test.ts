@@ -68,3 +68,42 @@ describe("extractAll", () => {
     expect(Object.values(out)[0].missing).toBe(true);
   });
 });
+
+describe("extractSnippet, harder cases", () => {
+  test("a signature that spans lines keeps its body", () => {
+    const code = ["def f(", "    a,", "    b,", ") -> int:", "    x = a + b", "    return x", "", "def g():", "    pass"].join("\n");
+    expect(extractSnippet(code, "def f")).toBe(["def f(", "    a,", "    b,", ") -> int:", "    x = a + b", "    return x"].join("\n"));
+  });
+
+  test("a block that runs to the end of a file with no trailing newline", () => {
+    expect(extractSnippet("def f():\n    return 1", "def f")).toBe("def f():\n    return 1");
+  });
+
+  test("a start that matches more than one line fails", () => {
+    const code = "def check_rt():\n    pass\n\ndef check_rt_helper():\n    pass\n";
+    expect(() => extractSnippet(code, "def check_rt", undefined, "p.py")).toThrow(/matches 2 lines.*p\.py/);
+  });
+
+  test("a start that is unique by a longer text works", () => {
+    const code = "def check_rt():\n    pass\n\ndef check_rt_helper():\n    pass\n";
+    expect(extractSnippet(code, "def check_rt():")).toBe("def check_rt():\n    pass");
+  });
+
+  test("two drawers with the same start and different ends get different keys", () => {
+    const a = { file: "a.py", start: "x", end: "y", lang: "python" };
+    const b = { file: "a.py", start: "x", end: "z", lang: "python" };
+    expect(sourceKey(a)).not.toBe(sourceKey(b));
+    expect(clientKey(a)).toBe(sourceKey(a));
+    expect(clientKey({ file: "a.py", start: "x" })).toBe(sourceKey({ file: "a.py", start: "x", lang: "python" }));
+  });
+
+  test("extractAll keeps both entries when only the end differs", () => {
+    const text = "# m\na\n# e1\nb\n# e2\n";
+    const acts = [{ id: "a", steps: [{ id: "s", kind: "panel", drawer: [
+      { file: "f.py", start: "# m", end: "# e1", lang: "python" },
+      { file: "f.py", start: "# m", end: "# e2", lang: "python" },
+    ] }] }];
+    const out = extractAll(acts, { root: "/r", readFile: () => text, strict: true });
+    expect(Object.values(out).map((v) => v.code)).toEqual(["a", "a\n# e1\nb"]);
+  });
+});

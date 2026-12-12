@@ -93,14 +93,25 @@ eng-one-copy:
     - text: SQL warehouses run Databricks SQL.
       source: https://docs.databricks.com/aws/en/compute/sql-warehouse/
       reviewed: null
+    - text: Lakehouse//RT is a serverless SQL warehouse type for low-latency, high-concurrency reads on Unity Catalog tables.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: null
 
 eng-compare:
   headline: "The same AOI, *three latencies*"
   lead: The full screening report on the warehouse, point lookups under load on the real-time engine, a saved AOI and a spatial query on Postgres.
+  claims:
+    - text: Lakehouse//RT is a serverless SQL warehouse type for low-latency, high-concurrency reads on Unity Catalog tables.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: null
 
 eng-tiles:
   headline: "The same map, *served by an engine*"
   lead: Switch the tile source from the volume archive to the warehouse to the real-time engine, and watch the footer.
+  claims:
+    - text: Lakehouse//RT queries Unity Catalog tables in place, with no separate serving copy.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
+      reviewed: null
 
 agent-genie:
   headline: "Ask across *every asset class*"

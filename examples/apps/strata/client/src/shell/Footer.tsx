@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { formatClock } from "./format";
 import type { Act } from "./types";
 
 export type TileSource = "volume" | "dbsql" | "rt";
@@ -8,12 +9,6 @@ export const TILE_SOURCES: { id: TileSource; label: string }[] = [
   { id: "dbsql", label: "DBSQL" },
   { id: "rt", label: "Lakehouse RT" },
 ];
-
-export function formatClock(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  const mm = Math.floor(s / 60);
-  return `${String(mm).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-}
 
 interface Props {
   acts: Act[];
@@ -60,7 +55,14 @@ export function Footer({ acts, act, step, live, onLive, tileSource, onTileSource
         </button>
         <label className="foot-label">
           Tiles{" "}
-          <select value={tileSource} onChange={(e) => onTileSource(e.target.value as TileSource)}>
+          <select
+            value={tileSource}
+            onChange={(e) => {
+              onTileSource(e.target.value as TileSource);
+              // Give the keys back to the presenter: with focus left here, the arrows would change the option.
+              e.currentTarget.blur();
+            }}
+          >
             {TILE_SOURCES.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.label}
@@ -74,7 +76,7 @@ export function Footer({ acts, act, step, live, onLive, tileSource, onTileSource
           <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step · <kbd>E</kbd> explain/live · <kbd>U</kbd> under the hood
         </span>
         {showTimer && (
-          <span className="timer" title="T hides the timer">
+          <span className="timer" title="T shows or hides the timer">
             {formatClock(seconds)} <span className="foot-label">of {budget} min</span>
           </span>
         )}

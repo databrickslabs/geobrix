@@ -5,14 +5,15 @@
 //   - start and end are text found on a line of the file, for example the markers
 //     `# strata:snippet registry-stats` and `# strata:end`. The snippet is the lines between them.
 //   - without end, start picks one line and the snippet is the block indented under it
-//     (for example `def check_file`).
+//     (for example `def check_file`). A signature that spans lines is included up to its closing bracket.
+// start must match exactly one line of the file.
 // A missing file or marker fails the build; with --dev it becomes a placeholder entry.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export function sourceKey(d) {
-  return `${d.file}::${d.start}`;
+  return `${d.file}::${d.start}::${d.end ?? ""}`;
 }
 
 function indentOf(line) {
@@ -25,17 +26,33 @@ function dedent(lines) {
   return lines.map((l) => l.slice(Math.min(n, indentOf(l)))).join("\n");
 }
 
+function bracketDelta(line) {
+  let d = 0;
+  for (const ch of line) {
+    if ("([{".includes(ch)) d++;
+    else if (")]}".includes(ch)) d--;
+  }
+  return d;
+}
+
 export function extractSnippet(text, start, end, file = "the file") {
   const lines = text.split("\n");
-  const s = lines.findIndex((l) => l.includes(start));
-  if (s < 0) throw new Error(`marker "${start}" not found in ${file}`);
+  const hits = lines.flatMap((l, i) => (l.includes(start) ? [i] : []));
+  if (hits.length === 0) throw new Error(`marker "${start}" not found in ${file}`);
+  if (hits.length > 1) {
+    throw new Error(`marker "${start}" matches ${hits.length} lines of ${file} (lines ${hits.map((i) => i + 1).join(", ")}); make it unique`);
+  }
+  const s = hits[0];
   if (end) {
     const e = lines.findIndex((l, i) => i > s && l.includes(end));
     if (e < 0) throw new Error(`end marker "${end}" not found after "${start}" in ${file}`);
     return dedent(lines.slice(s + 1, e));
   }
   const base = indentOf(lines[s]);
+  // A signature that spans lines: its continuation lines can sit at the base indent.
+  let depth = bracketDelta(lines[s]);
   let e = s + 1;
+  while (e < lines.length && depth > 0) depth += bracketDelta(lines[e++]);
   while (e < lines.length && (lines[e].trim() === "" || indentOf(lines[e]) > base)) e++;
   while (e > s + 1 && lines[e - 1].trim() === "") e--;
   return dedent(lines.slice(s, e));

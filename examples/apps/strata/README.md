@@ -13,7 +13,7 @@ The presenter app for the Strata workshop: an explainer and a live demo in one. 
 | Left, Right | Previous and next step (PageUp and PageDown work for a clicker) |
 | E | Jump between the act's first architecture step and its first live step |
 | U | Open or close "under the hood" |
-| T | Show or hide the timer (`?timer=0` starts it hidden) |
+| T | Show or hide the timer (hidden at first; `?timer=1` starts it shown) |
 | R | Switch between live and recorded |
 
 The URL hash (`#act/step`) follows the current step, so a link opens that step.

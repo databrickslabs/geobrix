@@ -53,7 +53,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) show_help ;;
     --profile) PROFILE="$2"; shift 2 ;;
-    --app) if [ -d "$PROJECT_ROOT/examples/apps/$2" ]; then APP="$2"; else APP_NAME="$2"; fi; shift 2 ;;
+    --app) [ $# -ge 2 ] || { echo "Option --app needs a value" >&2; exit 2; }
+           if [ -d "$PROJECT_ROOT/examples/apps/$2" ]; then APP="$2"; else APP_NAME="$2"; fi; shift 2 ;;
     --name) APP_NAME="$2"; shift 2 ;;
     --warehouse) WAREHOUSE_ID="$2"; shift 2 ;;
     --catalog) CATALOG="$2"; shift 2 ;;

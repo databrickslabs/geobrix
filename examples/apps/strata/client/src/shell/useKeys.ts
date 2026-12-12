@@ -7,6 +7,7 @@ export interface KeyLike {
   ctrlKey?: boolean;
   metaKey?: boolean;
   altKey?: boolean;
+  repeat?: boolean;
   target?: unknown;
   preventDefault?: () => void;
 }
@@ -48,6 +49,8 @@ export function attachKeys(target: ListenerTarget, handlers: KeyHandlers | (() =
     const fn = action && (typeof handlers === "function" ? handlers() : handlers)[action];
     if (!fn) return;
     e.preventDefault?.();
+    // Holding a toggle key must not flicker it; the step keys may repeat.
+    if (e.repeat && action !== "prev" && action !== "next") return;
     fn();
   };
   target.addEventListener("keydown", onKey);

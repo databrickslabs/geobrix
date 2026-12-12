@@ -1,23 +1,29 @@
 """Shared mechanics of the sample downloaders that fetch plain HTTP files.
 
 Each asset is fetched on the driver with ``core._http.download`` (the host is checked against the downloader's
-allow-list on every redirect) into a scratch folder beside the destination, validated, then published with
-``os.replace``: a failed or truncated fetch never leaves a partial file under the final name. A file already present
-and valid is kept unless ``force``. The result is the six-column contract of ``EarthdataClient`` and ``StacClient``.
+allow-list on every redirect) into local scratch, validated there, then written whole to the Volume by
+``_volume_io.publish_file`` (sizes checked, retried with a backoff, never a write at an offset): a failed or truncated
+fetch never leaves a partial file under the final name. A file already present and valid is kept unless ``force``, and
+a ``RunManifest`` beside the files records each one, so a re-run fetches only what is missing or fails its check. The
+result is the six-column contract of ``EarthdataClient`` and ``StacClient``.
 """
 
 import os
 import re
+import shutil
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Callable, Iterable, Optional, Sequence, Tuple
+from typing import Callable, Iterable, Mapping, Optional, Sequence, Tuple
 
 from databricks.labs.gbx import progress
 from databricks.labs.gbx.core import _http
+from databricks.labs.gbx.core._retry import _retry_transient
 from databricks.labs.gbx.ds._listing import to_local_path
-from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
 from databricks.labs.gbx.progress import format_elapsed
+from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+from databricks.labs.gbx.sample import _volume_io as V
 
 RESULT_DDL = (
     "item_id string, asset_name string, out_file_path string, out_file_sz long, "
@@ -95,40 +101,244 @@ def raster_valid(path: str) -> bool:
     return read_validate(path)
 
 
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)  # looked up at call time, so a test can replace it
+
+
 def fetch_asset(
-    href: str,
+    href,
     dest: str,
     validate: Callable[[str], bool],
     allowed_hosts: Sequence[str],
     force: bool = False,
     fetch=None,
+    expected_size: Optional[int] = None,
+    expected_sha256: Optional[str] = None,
+    ledger: Optional[V.RunManifest] = None,
+    attempts: int = 3,
+    backoff: float = 2.0,
+    sleep=None,
+    probe: bool = False,
 ) -> bool:
     """Make ``dest`` a valid copy of ``href``; return whether ``dest`` is valid. An error a downloader raises on
     purpose (not an ``OSError`` or ``ValueError``, for example a day missing from an archive) propagates.
+
+    The href is fetched whole to local disk, checked there with ``validate``, then written whole to ``dest`` by
+    ``_volume_io.publish_file`` (a Volume is never written at an offset). A transient fetch error is tried again, up
+    to ``attempts`` times with a backoff; ``href`` may be a function that returns the href, called on each try, for an
+    href that expires. ``probe`` asks the server for the file's size first, so a short read is caught and tried again.
+    A write that does not land whole raises ``VolumeWriteError``. A file the ``ledger`` (a ``RunManifest``) holds as
+    current is kept without a read.
     """
-    if not force and validate(dest):
-        return True
-    parent = os.path.dirname(dest)
-    os.makedirs(parent, exist_ok=True)
-    scratch = new_scratch_dir(parent)
-    os.makedirs(scratch, exist_ok=True)
+    sleep = sleep or _sleep
+    if not force:
+        if ledger is not None and ledger.is_current(dest):
+            return True
+        recorded = ledger is not None and ledger.key(dest) in ledger.entries
+        if not recorded and validate(
+            dest
+        ):  # a file the manifest holds that fails its check is fetched again
+            if ledger is not None:
+                ledger.record(
+                    dest, "ok", os.path.getsize(dest), None, source=_label(href)
+                )
+            return True
+    local_dir = new_local_temp_dir("gbx_fetch_")
     try:
-        tmp = os.path.join(scratch, os.path.basename(dest))
-        try:
-            (fetch or _http.download)(href, tmp, allowed_hosts=allowed_hosts)
-        except (
-            OSError,
-            ValueError,
-        ) as exc:  # an HTTP error, a refused host or a short read
-            print(f"... {href}: not fetched ({type(exc).__name__}: {exc})")
-            return validate(dest)
+        tmp = os.path.join(local_dir, os.path.basename(dest))
+        error: Optional[BaseException] = None
+        for attempt in range(1, attempts + 1):
+            try:
+                url = href() if callable(href) else href
+                size = expected_size
+                if probe and size is None:
+                    size = (getattr(fetch, "probe", None) or _http.probe_range)(
+                        url, allowed_hosts=allowed_hosts
+                    ).size
+                kw = {"expected_size": size} if size is not None else {}
+                (fetch or _http.download)(url, tmp, allowed_hosts=allowed_hosts, **kw)
+                if size is not None and os.path.getsize(tmp) != size:
+                    raise OSError(
+                        f"{url}: {os.path.getsize(tmp)} bytes, expected {size}"
+                    )
+                error = None
+                break
+            except (
+                OSError,
+                ValueError,
+            ) as exc:  # an HTTP error, a refused host or a short read
+                error = exc
+                if attempt == attempts or not V.is_transient(exc):
+                    break
+                sleep(backoff * 2 ** (attempt - 1))
+        if error is not None:
+            print(f"... {_label(href)}: not fetched ({type(error).__name__}: {error})")
+            ok = validate(dest)
+            if ledger is not None and not ok:
+                ledger.record(dest, "failed", source=_label(href), error=str(error))
+            return ok
         if not validate(tmp):
-            print(f"... {href}: fetched file is not valid; kept out of {dest}")
-            return validate(dest)
-        os.replace(tmp, dest)
+            print(f"... {_label(href)}: fetched file is not valid; kept out of {dest}")
+            ok = validate(dest)
+            if ledger is not None and not ok:
+                ledger.record(
+                    dest, "failed", source=_label(href), error="not valid after fetch"
+                )
+            return ok
+        try:
+            size, sha = V.publish_file(
+                tmp,
+                dest,
+                expected_size=expected_size,
+                expected_sha256=expected_sha256,
+                sleep=sleep,
+                backoff=backoff,
+            )
+        except V.VolumeWriteError as exc:
+            if ledger is not None:
+                ledger.record(dest, "failed", source=_label(href), error=str(exc))
+            raise
+        if ledger is not None:
+            ledger.record(dest, "ok", size, sha, source=_label(href))
         return True
     finally:
-        remove_scratch_dir(scratch)
+        shutil.rmtree(local_dir, ignore_errors=True)
+
+
+def _label(href) -> str:
+    """The href for a message or a manifest entry: a function href is named by its ``source`` attribute."""
+    if callable(href):
+        return str(getattr(href, "source", "<signed href>"))
+    return str(href).split("?", 1)[0]  # a signed href's token stays out of a log
+
+
+def fetch_rows(
+    assets: Iterable[Asset],
+    out_dir: str,
+    validate,
+    allowed_hosts,
+    force: bool = False,
+    fetch=None,
+    label: str = "download",
+    workers: int = 1,
+    manifest=True,
+    sizes: Optional[Mapping[str, int]] = None,
+    sha256s: Optional[Mapping[str, str]] = None,
+    probe: bool = False,
+    strict: bool = False,
+    attempts: int = 3,
+    backoff: float = 2.0,
+    sleep=None,
+) -> list:
+    """Fetch every asset into ``out_dir`` and return one result tuple each (the rows of ``RESULT_DDL``).
+
+    ``workers`` files are fetched at once (default 1, in order). ``manifest`` is True for the default
+    ``<out_dir>/_gbx_manifest.json``, a path, a ``RunManifest``, or False for none: a file it holds as current is not
+    fetched again. ``sizes`` and ``sha256s`` map a file name to what the source says it is. After the run every file is
+    checked by ``stat`` with a retry. A file whose write did not land raises ``VolumeWriteError`` once the others have
+    been tried and the manifest written; ``strict`` also raises ``FetchFailed`` for a file that could not be fetched.
+    """
+    out_dir = to_local_path(out_dir)
+    assets = list(assets)
+    sizes, sha256s = sizes or {}, sha256s or {}
+    ledger = _ledger(manifest, out_dir)
+    n = len(assets)
+    t0 = time.monotonic()
+    done: dict = {}
+    write_errors: list = []
+
+    def one(i: int) -> None:
+        item_id, asset_name, href, name = assets[i]
+        dest = os.path.join(out_dir, name)
+        try:
+            with progress.step(f"{label}: file {i + 1} of {n} ({name})") as st:
+                ok = fetch_asset(
+                    href,
+                    dest,
+                    validate,
+                    allowed_hosts,
+                    force=force,
+                    fetch=fetch,
+                    expected_size=sizes.get(name),
+                    expected_sha256=sha256s.get(name),
+                    ledger=ledger,
+                    attempts=attempts,
+                    backoff=backoff,
+                    sleep=sleep,
+                    probe=probe,
+                )
+                st.note(
+                    f"{os.path.getsize(dest) / 1e6:.1f} MB"
+                    if os.path.isfile(dest)
+                    else "not fetched"
+                )
+            done[i] = (item_id, asset_name, dest, ok)
+        except V.VolumeWriteError as exc:
+            write_errors.append((name, str(exc)))
+            done[i] = (item_id, asset_name, dest, False)
+
+    try:
+        if workers > 1 and n > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(one, range(n)))
+        else:  # driver-side, sequential Volume I/O
+            for i in range(n):
+                one(i)
+        # a listing can lag a write, so every file of the run is checked by its own path
+        landed = {}
+        problems = {}
+        for i in range(n):
+            if not done[i][3]:
+                continue
+            path = done[i][2]
+            entry = ledger.entries.get(ledger.key(path)) if ledger else None
+            if entry and entry.get("status") == "ok":
+                landed[path] = entry["size"]
+            else:  # a file with no entry: its size is what one retried stat reads
+                try:
+                    landed[path] = _retry_transient(
+                        lambda p=path: os.stat(p).st_size, path=path
+                    )
+                except OSError:
+                    problems[path] = "missing"
+        problems.update(V.verify_landed(landed, sleep=sleep or _sleep))
+        for path, problem in problems.items():
+            write_errors.append((os.path.basename(path), f"after the write: {problem}"))
+            if ledger is not None:
+                ledger.record(path, "failed", error=problem)
+        for i in range(n):
+            if done[i][2] in problems:
+                done[i] = done[i][:3] + (False,)
+    finally:
+        if ledger is not None:
+            ledger.flush(finished=True)
+    rows = [asset_row(*done[i]) for i in range(n)]
+    if n:
+        print(
+            f"... {label}: {n} file(s) done in {format_elapsed(time.monotonic() - t0)}",
+            flush=True,
+        )
+    if write_errors:
+        raise V.VolumeWriteError(
+            f"{len(write_errors)} file(s) did not land whole on the Volume: "
+            + "; ".join(f"{a}: {b}" for a, b in write_errors[:3])
+            + ". Fix: run it again; the manifest keeps what landed, so only these are fetched."
+        )
+    if strict:
+        V.raise_if_failed(
+            (assets[i][3], "not valid or not fetched")
+            for i in range(n)
+            if not done[i][3]
+        )
+    return rows
+
+
+def _ledger(manifest, out_dir: str):
+    if manifest is False or manifest is None:
+        return None
+    if isinstance(manifest, V.RunManifest):
+        return manifest
+    return V.RunManifest(out_dir, None if manifest is True else str(manifest))
 
 
 def fetch_all(
@@ -140,33 +350,22 @@ def fetch_all(
     fetch=None,
     spark=None,
     label: str = "download",
+    **kw,
 ):
     """Fetch every asset into ``out_dir`` and return one result row each. Prints ``... <label>: file i of n
     (<name>)`` when a file starts, a heartbeat while it downloads, and ``done in ..., <size>`` at its end.
+    ``kw`` is ``fetch_rows``'s: ``workers``, ``manifest``, ``sizes``, ``sha256s``, ``probe``, ``strict`` ...
     """
-    out_dir = to_local_path(out_dir)
-    rows = []
-    assets = list(assets)
-    t0 = time.monotonic()
-    for i, (item_id, asset_name, href, name) in enumerate(
-        assets, start=1
-    ):  # driver-side, sequential Volume I/O
-        dest = os.path.join(out_dir, name)
-        with progress.step(f"{label}: file {i} of {len(assets)} ({name})") as st:
-            ok = fetch_asset(
-                href, dest, validate, allowed_hosts, force=force, fetch=fetch
-            )
-            st.note(
-                f"{os.path.getsize(dest) / 1e6:.1f} MB"
-                if os.path.isfile(dest)
-                else "not fetched"
-            )
-        rows.append(asset_row(item_id, asset_name, dest, ok))
-    if assets:
-        print(
-            f"... {label}: {len(assets)} file(s) done in {format_elapsed(time.monotonic() - t0)}",
-            flush=True,
-        )
+    rows = fetch_rows(
+        assets,
+        out_dir,
+        validate,
+        allowed_hosts,
+        force=force,
+        fetch=fetch,
+        label=label,
+        **kw,
+    )
     return _spark(spark).createDataFrame(rows, RESULT_DDL)
 
 

@@ -19,6 +19,8 @@ from databricks.labs.gbx.sample.csb import CsbDownloader, download_csb_state
 from databricks.labs.gbx.sample.dem import DemDownloader, download_dem_aoi
 from databricks.labs.gbx.sample.emit import EmitDownloader, download_emit_aoi
 from databricks.labs.gbx.sample.fetch import (
+    FetchFailed,
+    VolumeWriteError,
     fetch_files,
     netcdf_valid,
     parquet_valid,
@@ -51,6 +53,7 @@ __all__ = [
     "CsbDownloader",
     "DemDownloader",
     "EmitDownloader",
+    "FetchFailed",
     "FirePerimeterDownloader",
     "GraceDaDownloader",
     "GridmetDownloader",
@@ -61,6 +64,7 @@ __all__ = [
     "OvertureClient",
     "StageIvDownloader",
     "TropomiDownloader",
+    "VolumeWriteError",
     "WellsDownloader",
     "WorldPopDownloader",
     "download_csb_state",

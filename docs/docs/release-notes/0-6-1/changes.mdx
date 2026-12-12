@@ -255,6 +255,10 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A 4xx still fails at once.
 - **The CSB downloader checks local disk before it fetches the national zip.** Before, a driver with too little disk fetched 3.76 GB, then failed.
 - **Two `repair` calls in one session no longer share a temporary view.** Each downloader's `repair` of a table now uses its own view.
+- **[Downloaders that use `fetch_files` write each file whole to the Volume.](../../sample-data/overview.mdx#robust-volume-writes)**
+  - Before, a file was fetched into a scratch folder on the Volume. Now it is fetched to local disk, checked, then copied front to back, so no write lands at an offset.
+  - The Volume copy is checked by size, and by sha256 for a small file. A transient error is tried again with a backoff, then raises `VolumeWriteError`.
+  - `_gbx_manifest.json` in the output folder records path, size, sha256 and status. A re-run fetches only what is missing or fails the check.
 
 ## Examples {#examples}
 

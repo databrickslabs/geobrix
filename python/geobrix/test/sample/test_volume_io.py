@@ -1,0 +1,508 @@
+"""Offline tests of the robust Volume write path (no network, no Volume): faults are injected through the seams."""
+
+import errno
+import hashlib
+import json
+import os
+import threading
+import time
+
+import pytest
+
+pyspark = pytest.importorskip("pyspark")
+from pyspark.sql import SparkSession  # noqa: E402
+
+from databricks.labs.gbx.core import _http  # noqa: E402
+from databricks.labs.gbx.sample import _http_assets as H  # noqa: E402
+from databricks.labs.gbx.sample import _volume_io as V  # noqa: E402
+
+NO_SLEEP = lambda s: None  # noqa: E731
+REAL_SLEEP = time.sleep
+
+
+@pytest.fixture(scope="module")
+def spark():
+    s = (
+        SparkSession.builder.master("local[2]")
+        .appName("volume-io-test")
+        .config("spark.sql.shuffle.partitions", "2")
+        .getOrCreate()
+    )
+    yield s
+    s.stop()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sleep(monkeypatch):
+    real = time.sleep
+    monkeypatch.setattr(time, "sleep", lambda s: real(0))  # _retry_transient's waits
+
+
+def make_src(tmp_path, name="src.bin", size=4096):
+    p = tmp_path / name
+    p.write_bytes(os.urandom(size))
+    return str(p)
+
+
+def sha(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+class Fetch:
+    """Stands in for core._http.download: copies one local file per call and records each call."""
+
+    def __init__(self, src, fail_first=0, short_first=0, error=None, delay=0.0):
+        self.src, self.calls, self.kw = src, [], []
+        self.fail_first, self.short_first, self.error = fail_first, short_first, error
+        self.delay = delay
+        self.active = self.peak = 0
+        self.lock = threading.Lock()
+
+    def __call__(self, url, outpath, allowed_hosts=None, **kw):
+        with self.lock:
+            self.calls.append(url if isinstance(url, str) else str(url))
+            self.kw.append(kw)
+            n = len(self.calls)
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        try:
+            if self.delay:
+                REAL_SLEEP(self.delay)
+            if n <= self.fail_first:
+                raise self.error or ConnectionError("reset")
+            data = open(self.src, "rb").read()
+            if n <= self.fail_first + self.short_first:
+                data = data[: len(data) // 2]
+            with open(outpath, "wb") as fh:
+                fh.write(data)
+            return outpath
+        finally:
+            with self.lock:
+                self.active -= 1
+
+
+def ok(path):
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+# --- the whole-file write -------------------------------------------------
+
+
+def test_copy_whole_is_one_sequential_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(V, "CHUNK_BYTES", 1000)
+    src = make_src(tmp_path, size=5555)
+    dst = str(tmp_path / "dst.bin")
+    seeks = []
+    real_open = open
+
+    class Strict:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def seek(self, *a):
+            seeks.append(a)
+            raise OSError(errno.EIO, "write at an offset")
+
+        def __getattr__(self, n):
+            return getattr(self.fh, n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.fh.close()
+
+    monkeypatch.setattr(
+        "builtins.open", lambda p, m="r", *a, **k: Strict(real_open(p, m, *a, **k))
+    )
+    V.copy_whole(src, dst)
+    monkeypatch.undo()
+    assert not seeks and open(dst, "rb").read() == open(src, "rb").read()
+
+
+def test_offset_write_failure_is_retried_with_backoff_then_lands(tmp_path):
+    src = make_src(tmp_path)
+    dest = str(tmp_path / "vol" / "a.bin")
+    tries, sleeps = [], []
+
+    def flaky(s, d):
+        tries.append(d)
+        if len(tries) <= 2:  # the FUSE mount refuses a write at an offset
+            with open(d, "wb") as fh:
+                fh.write(b"x")
+            raise OSError(errno.EIO, "Input/output error")
+        V.copy_whole(s, d)
+
+    size, digest = V.publish_file(
+        src, dest, copy=flaky, sleep=sleeps.append, backoff=2.0
+    )
+    assert (size, digest) == (4096, sha(src))
+    assert open(dest, "rb").read() == open(src, "rb").read()
+    assert len(tries) == 3 and sleeps == [2.0, 4.0]  # doubling backoff
+    assert os.listdir(tmp_path / "vol") == ["a.bin"]  # no scratch left behind
+
+
+def test_write_failure_after_every_try_raises(tmp_path):
+    src = make_src(tmp_path)
+    dest = str(tmp_path / "vol" / "a.bin")
+
+    def always(s, d):
+        raise OSError(errno.EIO, "Input/output error")
+
+    with pytest.raises(V.VolumeWriteError, match="not written whole after 3 tries"):
+        V.publish_file(src, dest, copy=always, attempts=3, sleep=NO_SLEEP)
+    assert not os.path.exists(dest)  # nothing under the final name
+    assert not os.path.exists(tmp_path / "vol" / ".gbx_scratch")
+
+
+def test_short_file_on_the_volume_is_caught_and_rewritten(tmp_path):
+    src = make_src(tmp_path)
+    dest = str(tmp_path / "vol" / "a.bin")
+    n = []
+
+    def short_once(s, d):
+        n.append(1)
+        if len(n) == 1:
+            with open(d, "wb") as fh:
+                fh.write(open(s, "rb").read()[:1000])
+        else:
+            V.copy_whole(s, d)
+
+    V.publish_file(src, dest, copy=short_once, sleep=NO_SLEEP)
+    assert len(n) == 2 and os.path.getsize(dest) == 4096
+
+    def always_short(s, d):
+        with open(d, "wb") as fh:
+            fh.write(b"abc")
+
+    with pytest.raises(V.VolumeWriteError):
+        V.publish_file(
+            src,
+            str(tmp_path / "vol" / "b.bin"),
+            copy=always_short,
+            attempts=2,
+            sleep=NO_SLEEP,
+        )
+    assert not os.path.exists(tmp_path / "vol" / "b.bin")
+
+
+def test_a_bad_hash_on_the_volume_is_caught(tmp_path):
+    src = make_src(tmp_path)
+    dest = str(tmp_path / "vol" / "a.bin")
+    n = []
+
+    def flip(s, d):  # same size, other bytes
+        n.append(1)
+        V.copy_whole(s, d)
+        if len(n) == 1:
+            with open(d, "r+b") as fh:
+                fh.write(b"\x00\x01")
+
+    V.publish_file(src, dest, copy=flip, sleep=NO_SLEEP)
+    assert len(n) == 2 and sha(dest) == sha(src)
+
+
+def test_the_source_must_match_the_size_and_hash_it_published(tmp_path):
+    src = make_src(tmp_path)
+    with pytest.raises(V.VolumeWriteError, match="the source says 5000"):
+        V.publish_file(
+            src, str(tmp_path / "v" / "a"), expected_size=5000, sleep=NO_SLEEP
+        )
+    with pytest.raises(V.VolumeWriteError, match="source publishes"):
+        V.publish_file(
+            src, str(tmp_path / "v" / "a"), expected_sha256="0" * 64, sleep=NO_SLEEP
+        )
+    size, digest = V.publish_file(
+        src,
+        str(tmp_path / "v" / "a"),
+        expected_size=4096,
+        expected_sha256=sha(src).upper(),
+    )
+    assert digest == sha(src)
+
+
+def test_a_large_file_is_checked_by_size_only(tmp_path):
+    src = make_src(tmp_path, size=2048)
+    dest = str(tmp_path / "v" / "big.bin")
+    hashed = []
+    real = V.sha256_of
+    V.sha256_of = lambda p: (hashed.append(p), real(p))[1]
+    try:
+        V.publish_file(src, dest, hash_max_bytes=100, sleep=NO_SLEEP)
+    finally:
+        V.sha256_of = real
+    assert hashed == [src]  # the local file only; the Volume copy was not read back
+
+
+# --- the listing does not lie ---------------------------------------------
+
+
+def test_a_file_missing_from_a_listing_is_found_by_stat_with_a_retry(tmp_path):
+    p = tmp_path / "late.bin"
+    p.write_bytes(b"x" * 10)
+    calls = []
+
+    def lagging_stat(path):
+        calls.append(path)
+        if len(calls) <= 3:
+            raise FileNotFoundError(path)  # the mount does not show it yet
+        return os.stat(path)
+
+    assert V.verify_landed({str(p): 10}, stat=lagging_stat, sleep=NO_SLEEP) == {}
+    assert len(calls) == 4
+    assert os.listdir(tmp_path) == ["late.bin"]
+
+
+def test_a_missing_or_short_file_is_reported_after_the_retries(tmp_path):
+    short = tmp_path / "short.bin"
+    short.write_bytes(b"x" * 5)
+    got = V.verify_landed(
+        {str(short): 10, str(tmp_path / "gone.bin"): 3}, attempts=3, sleep=NO_SLEEP
+    )
+    assert got == {
+        str(short): "5 bytes, expected 10",
+        str(tmp_path / "gone.bin"): "missing",
+    }
+
+
+def test_fetch_rows_marks_a_file_that_never_lands_and_raises(tmp_path, monkeypatch):
+    src = make_src(tmp_path)
+    out = str(tmp_path / "out")
+    monkeypatch.setattr(
+        V, "verify_landed", lambda expected, **kw: {p: "missing" for p in expected}
+    )
+    with pytest.raises(V.VolumeWriteError, match="did not land whole"):
+        H.fetch_rows(
+            [("a", "x", "https://h/a.bin", "a.bin")],
+            out,
+            ok,
+            ("h",),
+            fetch=Fetch(src),
+            sleep=NO_SLEEP,
+        )
+    entry = json.load(open(os.path.join(out, V.MANIFEST_NAME)))["entries"]["a.bin"]
+    assert entry["status"] == "failed"
+
+
+# --- the manifest and the re-run ------------------------------------------
+
+
+def test_manifest_records_path_size_sha_status_and_a_rerun_skips_verified_files(
+    tmp_path,
+):
+    src = make_src(tmp_path)
+    out = str(tmp_path / "out")
+    assets = [(f"i{k}", "x", f"https://h/{k}.bin", f"sub/{k}.bin") for k in range(3)]
+    f = Fetch(src)
+    rows = H.fetch_rows(assets, out, ok, ("h",), fetch=f, sleep=NO_SLEEP)
+    assert [r[4] for r in rows] == [True] * 3 and len(f.calls) == 3
+    doc = json.load(open(os.path.join(out, V.MANIFEST_NAME)))
+    e = doc["entries"]["sub/1.bin"]
+    assert e["path"] == os.path.join(out, "sub", "1.bin")
+    assert (e["size"], e["sha256"], e["status"]) == (4096, sha(src), "ok")
+    assert doc["runs"] and all(r["finished"] for r in doc["runs"].values())
+
+    f2 = Fetch(src)
+    H.fetch_rows(assets, out, ok, ("h",), fetch=f2, sleep=NO_SLEEP)
+    assert f2.calls == []  # every file is current: nothing fetched
+
+    os.remove(os.path.join(out, "sub", "0.bin"))  # missing
+    with open(
+        os.path.join(out, "sub", "2.bin"), "wb"
+    ) as fh:  # short: fails the size check
+        fh.write(b"cut")
+    f3 = Fetch(src)
+    rows = H.fetch_rows(assets, out, ok, ("h",), fetch=f3, sleep=NO_SLEEP)
+    assert sorted(f3.calls) == ["https://h/0.bin", "https://h/2.bin"]
+    assert all(r[4] for r in rows) and sha(os.path.join(out, "sub", "2.bin")) == sha(
+        src
+    )
+
+
+def test_a_file_with_no_entry_is_adopted_by_the_validator(tmp_path):
+    src = make_src(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a.bin").write_bytes(open(src, "rb").read())
+    f = Fetch(src)
+    H.fetch_rows(
+        [("a", "x", "https://h/a.bin", "a.bin")], str(out), ok, ("h",), fetch=f
+    )
+    assert f.calls == []
+    assert json.load(open(out / V.MANIFEST_NAME))["entries"]["a.bin"]["status"] == "ok"
+
+
+def test_manifest_off_writes_no_file_and_force_refetches(tmp_path):
+    src = make_src(tmp_path)
+    out = str(tmp_path / "out")
+    a = [("a", "x", "https://h/a.bin", "a.bin")]
+    f = Fetch(src)
+    H.fetch_rows(a, out, ok, ("h",), fetch=f, manifest=False)
+    assert not os.path.exists(os.path.join(out, V.MANIFEST_NAME))
+    H.fetch_rows(a, out, ok, ("h",), fetch=f, manifest=False, force=True)
+    assert len(f.calls) == 2
+
+
+def test_an_unreadable_manifest_is_a_new_manifest(tmp_path, capsys):
+    src = make_src(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / V.MANIFEST_NAME).write_text("{not json")
+    f = Fetch(src)
+    H.fetch_rows(
+        [("a", "x", "https://h/a.bin", "a.bin")], str(out), ok, ("h",), fetch=f
+    )
+    assert len(f.calls) == 1 and "not read" in capsys.readouterr().out
+    assert json.load(open(out / V.MANIFEST_NAME))["entries"]["a.bin"]["status"] == "ok"
+
+
+# --- fetch retries --------------------------------------------------------
+
+
+def test_a_transient_fetch_error_is_retried_then_succeeds(tmp_path):
+    src = make_src(tmp_path)
+    sleeps = []
+    f = Fetch(src, fail_first=2)
+    rows = H.fetch_rows(
+        [("a", "x", "https://h/a.bin", "a.bin")],
+        str(tmp_path / "o"),
+        ok,
+        ("h",),
+        fetch=f,
+        sleep=sleeps.append,
+        backoff=1.5,
+    )
+    assert rows[0][4] and len(f.calls) == 3 and sleeps[:2] == [1.5, 3.0]
+
+
+def test_a_transient_error_that_never_clears_gives_an_invalid_row_or_raises_when_strict(
+    tmp_path,
+):
+    src = make_src(tmp_path)
+    a = [("a", "x", "https://h/a.bin", "a.bin")]
+    f = Fetch(src, fail_first=99)
+    rows = H.fetch_rows(a, str(tmp_path / "o"), ok, ("h",), fetch=f, sleep=NO_SLEEP)
+    assert len(f.calls) == 3 and rows[0][4] is False
+    with pytest.raises(V.FetchFailed, match="1 file"):
+        H.fetch_rows(
+            a,
+            str(tmp_path / "o"),
+            ok,
+            ("h",),
+            fetch=Fetch(src, fail_first=99),
+            sleep=NO_SLEEP,
+            strict=True,
+        )
+
+
+def test_a_refused_href_and_a_404_are_not_retried(tmp_path):
+    import requests
+
+    src = make_src(tmp_path)
+    a = [("a", "x", "https://h/a.bin", "a.bin")]
+    refused = Fetch(src, fail_first=9, error=_http.RefusedHref("no"))
+    H.fetch_rows(a, str(tmp_path / "o"), ok, ("h",), fetch=refused, sleep=NO_SLEEP)
+    assert len(refused.calls) == 1
+    resp = requests.Response()
+    resp.status_code = 404
+    nf = Fetch(src, fail_first=9, error=requests.HTTPError("404", response=resp))
+    H.fetch_rows(a, str(tmp_path / "o2"), ok, ("h",), fetch=nf, sleep=NO_SLEEP)
+    assert len(nf.calls) == 1
+    resp.status_code = 503
+    sv = Fetch(src, fail_first=1, error=requests.HTTPError("503", response=resp))
+    H.fetch_rows(a, str(tmp_path / "o3"), ok, ("h",), fetch=sv, sleep=NO_SLEEP)
+    assert len(sv.calls) == 2
+
+
+def test_a_short_download_with_a_known_size_is_retried(tmp_path):
+    src = make_src(tmp_path)
+    f = Fetch(src, short_first=1)
+    rows = H.fetch_rows(
+        [("a", "x", "https://h/a.bin", "a.bin")],
+        str(tmp_path / "o"),
+        ok,
+        ("h",),
+        fetch=f,
+        sizes={"a.bin": 4096},
+        sleep=NO_SLEEP,
+    )
+    assert rows[0][4] and len(f.calls) == 2
+    assert f.kw[0] == {"expected_size": 4096}
+
+
+def test_a_function_href_is_called_again_on_each_try(tmp_path):
+    src = make_src(tmp_path)
+    n = []
+
+    def href():
+        n.append(1)
+        return f"https://h/a.bin?token={len(n)}"
+
+    f = Fetch(src, fail_first=1)
+    H.fetch_rows(
+        [("a", "x", href, "a.bin")],
+        str(tmp_path / "o"),
+        ok,
+        ("h",),
+        fetch=f,
+        sleep=NO_SLEEP,
+    )
+    assert f.calls == ["https://h/a.bin?token=1", "https://h/a.bin?token=2"]
+
+
+# --- concurrency ----------------------------------------------------------
+
+
+def test_workers_bound_the_concurrency_and_run_files_at_once(tmp_path):
+    src = make_src(tmp_path)
+    assets = [(f"i{k}", "x", f"https://h/{k}.bin", f"{k}.bin") for k in range(8)]
+    f = Fetch(src, delay=0.05)
+    rows = H.fetch_rows(assets, str(tmp_path / "o"), ok, ("h",), fetch=f, workers=3)
+    assert all(r[4] for r in rows) and [r[0] for r in rows] == [a[0] for a in assets]
+    assert 2 <= f.peak <= 3
+    seq = Fetch(src, delay=0.01)
+    H.fetch_rows(assets, str(tmp_path / "o2"), ok, ("h",), fetch=seq)
+    assert seq.peak == 1  # the default is one at a time
+
+
+def test_a_failed_write_does_not_stop_the_other_files(tmp_path, monkeypatch):
+    src = make_src(tmp_path)
+    assets = [(f"i{k}", "x", f"https://h/{k}.bin", f"{k}.bin") for k in range(3)]
+    real = V.copy_whole
+
+    def bad_for_one(s, d):
+        if d.endswith("1.bin"):
+            raise OSError(errno.EIO, "Input/output error")
+        real(s, d)
+
+    monkeypatch.setattr(V, "copy_whole", bad_for_one)
+    out = str(tmp_path / "o")
+    with pytest.raises(V.VolumeWriteError, match="1.bin"):
+        H.fetch_rows(assets, out, ok, ("h",), fetch=Fetch(src), sleep=NO_SLEEP)
+    assert os.path.exists(os.path.join(out, "0.bin")) and os.path.exists(
+        os.path.join(out, "2.bin")
+    )
+    assert not os.path.exists(os.path.join(out, "1.bin"))
+    doc = json.load(open(os.path.join(out, V.MANIFEST_NAME)))["entries"]
+    assert [doc[k]["status"] for k in ("0.bin", "1.bin", "2.bin")] == [
+        "ok",
+        "failed",
+        "ok",
+    ]
+
+
+# --- fetch_files keeps its contract ---------------------------------------
+
+
+def test_fetch_all_still_returns_the_six_column_frame(tmp_path, spark):
+    src = make_src(tmp_path)
+    df = H.fetch_all(
+        [("a", "x", "https://h/a.bin", "a.bin")],
+        str(tmp_path / "o"),
+        ok,
+        ("h",),
+        fetch=Fetch(src),
+        spark=spark,
+    )
+    r = df.collect()[0]
+    assert r["is_out_file_valid"] and r["out_file_sz"] == 4096

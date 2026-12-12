@@ -133,6 +133,14 @@ Under the data layers the map shows a keyless Esri raster basemap: World Light G
 
 The times shown are measured at the app server, from request to answer. The DBSQL time includes polling and any cold start.
 
+## Under the hood, per component
+
+U opens the drawer at the step as a whole, and so does the "Under the hood" button in the step's heading. Each component that has code behind it also has its own marker (a small `</>` chip) that opens the drawer at that component's entry; the drawer lists the step's components to move between them.
+
+- A drawer entry in `content/acts.yaml` with a `target` and a `label` is one component's. An entry with neither is the step-level view. Several entries may share a target. No entry for a component, no marker.
+- The target is an architecture diagram node (the node carries `data-target="<id>"`; the marker sits on its corner and a click on the node opens it too), a map layer (the layer's id, for the layer list at the bottom right) or a panel figure (an AOI statistic: its metric name; a panel figure renders `<HoodMark id="<id>" />`). Markers show on hover or focus on a map or panel step, and always on a diagram.
+- Adding an entry for a component that is already tagged is a change to the YAML alone. The code is pulled from the repo at build time (`start`, and `end` if given, are text on a line of the file), so it cannot drift.
+
 ## Timing the talk
 
 Each step in `content/acts.yaml` has `seconds`, the honest time to land it (what is said, plus any wait the app makes). An act's minutes are derived from its steps, so the script does not write them; `pnpm build` and `pnpm check:acts` fail when a step has no seconds or an act still writes minutes that disagree.

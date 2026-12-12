@@ -93,6 +93,19 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
   return ["*", scale * zoomFactor, ["match", ["get", "road_class"], ["motorway", "trunk"], 1.6, "primary", 1.2, ["secondary", "tertiary"], 0.9, 0.5]];
 }
 
+/** What a layer is called in the layer list, where it has a marker. */
+export const LAYER_LABELS: Record<string, string> = {
+  imagery: "Imagery",
+  hillshade: "Hillshade",
+  slope: SLOPE_LEGEND,
+  watersheds: "Watersheds",
+  surface: "Federal land",
+  roads: ROADS_LEGEND,
+  pipelines: "Pipelines",
+  wells: "Wells",
+  gauges: "Gauges",
+};
+
 /** The layers a step asks for, known ones only, in stacking order. */
 export function resolveLayers(ids: string[]): LayerDef[] {
   const seen = new Set<string>();

@@ -7,7 +7,8 @@ import type { LayerState } from "../shared";
 import { resolveBasemap, type BasemapChoice } from "./basemap";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController, Padding } from "./controller";
-import { PALETTE, ROADS_LEGEND, ROADS_MINZOOM, SLOPE_COLOR, SLOPE_LEGEND, type MapTheme } from "./layers";
+import { HoodMark, useHood } from "../shell/hood";
+import { LAYER_DEFS, LAYER_LABELS, PALETTE, ROADS_MINZOOM, SLOPE_COLOR, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
 
@@ -152,6 +153,12 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
   const showSlope = applied?.ids.includes("slope") ?? false;
   // The roads start at z9: a chip is shown where they can be seen.
   const showRoads = (applied?.ids.includes("roads") ?? false) && view.zoom >= ROADS_MINZOOM;
+  // The layer list: a chip for each layer that needs a legend, and for each that has an under-the-hood entry (it carries the marker).
+  const hood = useHood();
+  const chips = (applied?.ids ?? [])
+    .filter((id) => LAYER_DEFS[id] && ((id === "slope" && showSlope) || (id === "roads" && showRoads) || hood.has(id)))
+    // The roads chip stays first, as it was; the others follow in the stacking order of the layers.
+    .sort((a, b) => (a === "roads" ? -1 : LAYER_DEFS[a].order) - (b === "roads" ? -1 : LAYER_DEFS[b].order));
 
   return (
     <div
@@ -167,20 +174,16 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
       data-map-ready={controller ? "1" : "0"}
     >
       <div ref={host} className="map-canvas" />
-      {(showSlope || showRoads) && (
+      {chips.length > 0 && (
         <p className="map-legend" aria-label="Legend">
-          {showRoads && (
-            <span className="legend-chip">
-              <span className="legend-swatch legend-swatch--line" style={{ background: PALETTE[theme].road }} aria-hidden="true" />
-              {ROADS_LEGEND}
+          {chips.map((id) => (
+            <span key={id} className="legend-chip hood-host" data-layer={id}>
+              {id === "roads" && <span className="legend-swatch legend-swatch--line" style={{ background: PALETTE[theme].road }} aria-hidden="true" />}
+              {id === "slope" && <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />}
+              {LAYER_LABELS[id] ?? id}
+              <HoodMark id={id} className="is-chip" />
             </span>
-          )}
-          {showSlope && (
-            <span className="legend-chip">
-              <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />
-              {SLOPE_LEGEND}
-            </span>
-          )}
+          ))}
         </p>
       )}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}

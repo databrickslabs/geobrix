@@ -23,6 +23,7 @@ import type { View } from "./shell/types";
 import { readBasemap, readSkim, saveBasemap, saveSkim } from "./shell/prefs";
 import { criticalLeft, totalSeconds } from "../../server/timing";
 import { rehearseApi } from "./api";
+import { HoodCtx, makeHood } from "./shell/hood";
 import { useKeys } from "./shell/useKeys";
 
 const DEFAULT_VIEW: View = { center: [-103.6, 31.9], zoom: 7 };
@@ -51,6 +52,8 @@ export function App() {
 
   const [theme, setTheme] = useState<Theme>(() => readTheme());
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // The component the drawer opens at (a marker's), or null for the step as a whole (the U key, the header button).
+  const [drawerTarget, setDrawerTarget] = useState<string | null>(null);
   const [showTimer, setShowTimer] = useState(() => timerFromSearch(window.location.search));
   const rec = useSyncExternalStore(recording.subscribe, recording.get);
   const live = rec.mode === "live";
@@ -142,11 +145,24 @@ export function App() {
     prev: whenIdle(whenClosed(() => runner.prev())),
     next: whenIdle(whenClosed(() => runner.next())),
     explain: whenClosed(() => runner.toggleExplainLive()),
-    under: () => setDrawerOpen((o) => !o),
+    under: () => {
+      setDrawerTarget(null);
+      setDrawerOpen((o) => !o);
+    },
     timer: whenClosed(() => setShowTimer((t) => !t)),
     live: whenClosed(() => void recording.toggle()),
     presenter: () => setPresenterOpen((o) => !o),
   });
+
+  // The markers of the step's components: only the components the act script gives an entry have one.
+  const hood = useMemo(
+    () =>
+      makeHood(step, (id) => {
+        setDrawerTarget(id ?? null);
+        setDrawerOpen(true);
+      }),
+    [step],
+  );
 
   const actNumber = acts.findIndex((a) => a.id === act.id);
   const common = { act, actNumber, stepIdx: state.step, step, explainer, reveal: state.reveal };
@@ -155,6 +171,7 @@ export function App() {
   return (
     <div className="app" data-drawing={drawing ? "1" : undefined} data-kind={step.kind} data-act={act.id} data-step={step.id} data-request={state.requestId}>
       <ActTabs acts={acts} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} />
+      <HoodCtx.Provider value={hood}>
       <main className="stage-host">
         <MapStage
           view={camera}
@@ -175,6 +192,7 @@ export function App() {
           {step.kind === "panel" && <PanelStep {...common} overMap={!!step.over_map} />}
         </StrataCtx.Provider>
       </main>
+      </HoodCtx.Provider>
       <div className="visually-hidden" role="status" aria-live="polite">
         {announcement(actNumber, state.step, step.title)}
       </div>
@@ -208,7 +226,7 @@ export function App() {
         onSkim={() => setSkim((k) => !k)}
         pace={{ ...totalSeconds(acts), left: criticalLeft(acts, act.id, state.step) }}
       />
-      <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} />
+      <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} target={drawerTarget} />
     </div>
   );
 }

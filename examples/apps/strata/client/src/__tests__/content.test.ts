@@ -297,3 +297,30 @@ describe("the diagrams match Strata's own sources and claims", () => {
     expect(all).toMatch(/Delta Lake or Apache Iceberg formats/);
   });
 });
+
+describe("the under-the-hood targets of the act script", () => {
+  const steps = acts.flatMap((a) => a.steps);
+  const targeted = steps.filter((s) => (s.drawer ?? []).some((d) => d.target));
+
+  test("the raster steps are wired: the pipeline nodes, the three layers and the AOI statistics", () => {
+    const targetsOf = (id: string) => [...new Set((steps.find((s) => s.id === id)?.drawer ?? []).flatMap((d) => (d.target ? [d.target] : [])))];
+    expect(targetsOf("ras-file")).toEqual(["load", "operate", "table", "file"]);
+    expect(targetsOf("ras-tiles")).toEqual(["imagery", "hillshade", "slope"]);
+    expect(targetsOf("ras-stats")).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct", "min_elevation_m", "max_elevation_m", "mean_elevation_m"]);
+  });
+
+  test("a diagram's target is a node the diagram draws, so an entry cannot name a node that is not there", () => {
+    for (const s of targeted.filter((x) => x.kind === "architecture")) {
+      const html = renderToStaticMarkup(createElement(diagrams[s.diagram!], { reveal: (s.reveals ?? 1) - 1, reveals: s.reveals ?? 1 }));
+      for (const d of s.drawer ?? []) if (d.target) expect(html, `${s.id}: ${d.target}`).toContain(`data-target="${d.target}"`);
+    }
+  });
+
+  test("a map step's target is a layer the step shows", () => {
+    for (const s of targeted.filter((x) => x.kind === "map")) for (const d of s.drawer ?? []) if (d.target) expect(s.layers, `${s.id}: ${d.target}`).toContain(d.target);
+  });
+
+  test("every entry of a target names GeoBrix code or the SQL that calls it (the raster ones)", () => {
+    for (const s of targeted) for (const d of s.drawer ?? []) if (d.target) expect(d.file, s.id).toMatch(/^examples\/notebooks\/strata\/lakeflow\//);
+  });
+});

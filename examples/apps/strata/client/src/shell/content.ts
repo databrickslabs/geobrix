@@ -3,6 +3,7 @@ import type { ActsFile, Explainers } from "./types";
 
 const KINDS = ["architecture", "map", "panel"];
 const PUBLIC_SOURCE = /^https:\/\/(docs\.databricks\.com|www\.databricks\.com|databrickslabs\.github\.io)\//;
+const TARGET = /^[a-z0-9][a-z0-9_-]*$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface Opts {
@@ -60,9 +61,25 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
       if (s.aoi_switch !== undefined && typeof s.aoi_switch !== "boolean") problems.push(`${where}: aoi_switch must be true or false`);
       if (s.skim !== undefined && typeof s.skim !== "boolean") problems.push(`${where}: skim must be true or false`);
       if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => typeof l === "string"))) problems.push(`${where}: layers must be a list of ids`);
+      const labels = new Map<string, string>();
       for (const d of s.drawer ?? []) {
         if (!d.file || !d.start || !d.lang) problems.push(`${where}: a drawer entry needs file, start and lang`);
         else if (!fileExists(d.file)) problems.push(`${where}: drawer file ${d.file} does not exist`);
+        if (d.target === undefined) {
+          if (d.label !== undefined) problems.push(`${where}: a drawer entry with a label needs a target`);
+          continue;
+        }
+        if (typeof d.target !== "string" || !TARGET.test(d.target)) {
+          problems.push(`${where}: a drawer target is lower-case letters, digits, - and _ (got ${JSON.stringify(d.target)})`);
+          continue;
+        }
+        if (typeof d.label !== "string" || !d.label.trim()) {
+          problems.push(`${where}: the drawer target "${d.target}" needs a label, the name of the component`);
+          continue;
+        }
+        const had = labels.get(d.target);
+        if (had !== undefined && had !== d.label) problems.push(`${where}: the drawer target "${d.target}" has two labels ("${had}" and "${d.label}")`);
+        labels.set(d.target, d.label);
       }
     }
   }

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { Coming, diagrams, overlays, panels } from "../registry";
+import { DiagramMarks } from "./DiagramMarks";
 import { Headline } from "./Headline";
+import { HoodButton } from "./HoodButton";
 import type { Act, Explainer, Step, View } from "./types";
 
 interface StepProps {
@@ -28,9 +30,10 @@ export function ArchitectureStep(p: StepProps) {
           <Headline text={explainer?.headline ?? step.title} />
         </h1>
         {explainer && <p className="dg-lead">{explainer.lead}</p>}
-        <div className="dg-body" data-reveal={reveal}>
+        <HoodButton step={step} explainer={explainer} />
+        <DiagramMarks reveal={reveal}>
           {Diagram ? <Diagram reveal={reveal} reveals={reveals} /> : step.diagram && <Coming what="diagram" name={step.diagram} />}
-        </div>
+        </DiagramMarks>
         {reveals > 1 && (
           <p className="dg-progress">
             reveal {reveal + 1} of {reveals}
@@ -48,6 +51,7 @@ export function MapStep(p: StepProps & { view?: View }) {
     <section className="stage stage-map" aria-label={step.title}>
       <h1 className="visually-hidden">{step.title}</h1>
       <div className="card caption">
+        <HoodButton step={step} explainer={explainer} />
         <p className="kicker-sm">{kickerFor(p)}</p>
         <p className="caption-title">
           <Headline text={explainer?.headline ?? step.title} />
@@ -70,7 +74,10 @@ export function PanelStep(p: StepProps & { overMap: boolean; children?: ReactNod
   return (
     <section className={`stage stage-panel${overMap ? " over-map" : ""}${step.layout === "wide" ? " is-wide" : ""}`} aria-label={step.title}>
       <div className="panel-head">
-        <p className="kicker-sm">{kickerFor(p)}</p>
+        <div className="kicker-row">
+          <p className="kicker-sm">{kickerFor(p)}</p>
+          <HoodButton step={step} explainer={explainer} />
+        </div>
         <h1 className="panel-title">
           <Headline text={explainer?.headline ?? step.title} />
         </h1>

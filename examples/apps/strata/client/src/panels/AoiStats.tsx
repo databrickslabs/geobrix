@@ -3,6 +3,7 @@ import { aoiChoice, currentDrawn, drawnAoi } from "../aoi";
 import { useStrata } from "../context";
 import type { Row } from "../queries/client";
 import { useQuery } from "../queries/useQuery";
+import { HoodMark } from "../shell/hood";
 import { AoiSwitch } from "./AoiSwitch";
 import { fmtNum } from "./format";
 
@@ -57,9 +58,10 @@ export function AoiStats() {
       <AoiSwitch />
       <ul className="stat-grid">
         {ordered(forAoi(q.rows, name)).map((r) => (
-          <li key={String(r.metric)} className="card stat">
+          <li key={String(r.metric)} className="card stat hood-host">
             <span className="stat-label">{METRICS.find((m) => m.metric === r.metric)?.label ?? String(r.metric).replace(/_/g, " ")}</span>
             <span className="stat-value">{show(Number(r.value), String(r.unit))}</span>
+            <HoodMark id={String(r.metric)} />
           </li>
         ))}
       </ul>

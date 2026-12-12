@@ -13,6 +13,10 @@
 # A step with skim: true is one the presenter can pass over quickly: its footer dots are lighter, and while Skim is on in the
 # presenter menu the arrow keys (and PageUp, PageDown) skip it. A dot click, E and U still reach it.
 # drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
+# A drawer entry may name a target (with a label): a component of the step that gets its own marker, and its own entry in the drawer.
+# The target is an architecture diagram node (the node carries data-target="<id>"), a map layer (the layer's id: imagery, hillshade,
+# slope, ...), or a panel figure (an AOI statistic: its metric name). An entry with no target is the step-level view that U opens.
+# Entries with the same target are one component's. No entry for a component, no marker on it.
 
 acts:
   - id: basin
@@ -81,6 +85,11 @@ acts:
         title: Rasters as governed file references
         seconds: 60
         explainer: ras-file
+        drawer:
+          - { target: load, label: "Distributed load: tiles and the writer", file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def terrain_tiles", lang: python }
+          - { target: operate, label: "Operate: gbx_rst_slope, hillshade, color_relief", file: examples/notebooks/strata/lakeflow/tiles/raster_task.py, start: "for name, source, overlap, op in (", lang: python }
+          - { target: table, label: "Delta table: the rasters registry", file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "RASTERS_COLUMNS = [", lang: python }
+          - { target: file, label: "FILE column: gbx_file_write", file: examples/notebooks/strata/lakeflow/tiles/raster_task.py, start: "def write_rasters", lang: python }
         diagram: rasters-as-file
         reveals: 2
       - id: ras-tiles
@@ -88,6 +97,12 @@ acts:
         title: Imagery and elevation under the AOI
         seconds: 45
         explainer: ras-tiles
+        drawer:
+          - { target: imagery, label: "Imagery: NAIP web tiles by gbx_rst_xyzpyramid", file: examples/notebooks/strata/lakeflow/tiles/_raster.py, start: "def pyramid_frame", lang: python }
+          - { target: hillshade, label: "Hillshade: gbx_rst_hillshade on overlapping tiles", file: examples/notebooks/strata/lakeflow/tiles/raster_task.py, start: "for name, source, overlap, op in (", lang: python }
+          - { target: hillshade, label: "Hillshade: gbx_rst_hillshade on overlapping tiles", file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def terrain_tiles", lang: python }
+          - { target: slope, label: "Slope: gbx_rst_slope and the coral overlay", file: examples/notebooks/strata/lakeflow/tiles/raster_task.py, start: "for name, source, overlap, op in (", lang: python }
+          - { target: slope, label: "Slope: gbx_rst_slope and the coral overlay", file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def slope_color_table", lang: python }
         view: { center: [-103.645, 31.9825], zoom: 13.1 }
         layers: [imagery, hillshade, slope]
       - id: ras-stats
@@ -95,6 +110,19 @@ acts:
         title: AOI raster stats
         seconds: 65
         explainer: ras-stats
+        drawer:
+          - { target: slope_gt_10pct_acres, label: "Acres over 10% slope: gbx_rst_fromfile and gbx_rst_histogram", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope_tile AS (", lang: sql }
+          - { target: slope_gt_10pct_acres, label: "Acres over 10% slope: gbx_rst_fromfile and gbx_rst_histogram", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope AS (", lang: sql }
+          - { target: disturbed_acres, label: "Disturbed acres: the land-cover histogram", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "cover_tile AS (", lang: sql }
+          - { target: disturbed_acres, label: "Disturbed acres: the land-cover histogram", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "cover AS (", lang: sql }
+          - { target: mean_slope_pct, label: "Mean slope: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope_tile AS (", lang: sql }
+          - { target: mean_slope_pct, label: "Mean slope: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope AS (", lang: sql }
+          - { target: min_elevation_m, label: "Min elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev_tile AS (", lang: sql }
+          - { target: min_elevation_m, label: "Min elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev AS (", lang: sql }
+          - { target: max_elevation_m, label: "Max elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev_tile AS (", lang: sql }
+          - { target: max_elevation_m, label: "Max elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev AS (", lang: sql }
+          - { target: mean_elevation_m, label: "Mean elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev_tile AS (", lang: sql }
+          - { target: mean_elevation_m, label: "Mean elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev AS (", lang: sql }
         panel: aoi-raster-stats
         over_map: true
         aoi_switch: true

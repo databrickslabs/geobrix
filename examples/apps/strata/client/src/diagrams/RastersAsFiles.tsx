@@ -41,12 +41,12 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
         <text x="94" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="14.5" fontWeight="700" fill="#f9f7f4">Source</text><rect x="186" y="50" width="122" height="20" rx="10" fill="#0f1e24" stroke="#9fc3d6" strokeOpacity=".75"/><text x="247" y="64" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10" fontWeight="700" fill="#cfe0e6" textAnchor="middle">batch · Auto Loader</text>
         <text x="70" y="90" fontSize="10.5" fill="#cfe0e6">COG · GeoTIFF · …</text>
         <text x="70" y="107" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10" fill="#a7b6ba">use as published, or optimize to COG</text></g>
-      <g className="node"><rect className="box" x="340" y="34" width="268" height="84" rx="14" fill="url(#tile4)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4"/>
+      <g className="node" data-target="load"><rect className="box" x="340" y="34" width="268" height="84" rx="14" fill="url(#tile4)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4"/>
         <circle cx="364" cy="60" r="12" fill="#9fc3d6"/><text x="364" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">2</text>
         <text x="384" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="14.5" fontWeight="700" fill="#f9f7f4">Distributed load</text>
         <text x="360" y="90" fontSize="10.5" fill="#cfe0e6">cog_gbx · gtiff_gbx · netcdf_gbx · <tspan fill="#9fc3d6" fontWeight="700">…</tspan></text><rect x="514" y="50" width="82" height="20" rx="10" fill="#9fc3d6"/><text x="555" y="64" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10.5" fontWeight="800" fill="#0f1e24" textAnchor="middle">readers</text>
         <text x="360" y="107" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10" fill="#a7b6ba">fan out across executors, one window per tile</text></g>
-      <g className="node"><rect className="box" x="630" y="34" width="268" height="84" rx="14" fill="url(#tile4)" stroke="#ff8a73" strokeOpacity=".7" strokeWidth="1.4"/>
+      <g className="node" data-target="operate"><rect className="box" x="630" y="34" width="268" height="84" rx="14" fill="url(#tile4)" stroke="#ff8a73" strokeOpacity=".7" strokeWidth="1.4"/>
         <circle cx="654" cy="60" r="12" fill="#ff8a73"/><text x="654" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">3</text>
         <text x="674" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="14.5" fontWeight="700" fill="#f9f7f4">Operate</text><rect x="752" y="50" width="136" height="20" rx="10" fill="#ff8a73"/><text x="820" y="64" fontFamily="-apple-system,system-ui,sans-serif" fontSize="10.5" fontWeight="800" fill="#0f1e24" textAnchor="middle">raster functions</text>
         <text x="650" y="90" fontSize="10.5" fill="#ffd2c9">rst_clip · rst_transform · rst_merge</text>
@@ -60,7 +60,7 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
     </g>
 
     
-    <g className="reveal r2">
+    <g className="reveal r2" data-target="table">
       <rect x="50" y="150" width="500" height="290" rx="16" fill="url(#tile4)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shd4)"/>
       <text x="72" y="178" fontSize="15" fontWeight="700" fill="#f9f7f4">Delta table</text>
       <text x="166" y="178" fontSize="10.5" fill="#a7b6ba">· Unity Catalog governed</text>
@@ -95,7 +95,7 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
     <path className={at(reveal, 1)} id="pCell" d="M538,281 C 560,281 566,262 596,262" fill="none" stroke="#ff3621" strokeWidth="2.2" strokeOpacity=".85"/>
 
     
-    <g className={at(reveal, 1, "reveal r3 node")}>
+    <g className={at(reveal, 1, "reveal r3 node")} data-target="file">
       <rect className="box" x="598" y="150" width="270" height="290" rx="16" fill="url(#fileCard)" stroke="#ff3621" strokeWidth="2" filter="url(#shd4)"/>
       <rect x="598" y="150" width="270" height="290" rx="16" fill="none" stroke="#ff3621" strokeOpacity=".35" strokeWidth="7" filter="url(#glow4)"/>
       <text x="620" y="184" fontSize="24" fontWeight="800" fill="#ff3621" letterSpacing="1">FILE</text>

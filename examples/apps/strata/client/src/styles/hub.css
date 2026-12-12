@@ -88,3 +88,45 @@ a { color: var(--accent-text); }
 .hl-sections h3 { margin: 0 0 var(--space-1); font-size: var(--fs-2); }
 .hl-sections p, .hl-sections ul { margin: 0; color: var(--text-muted); }
 .hl-sections ul { padding-left: 1.2em; }
+
+/* Under the hood, per component: a marker on each component that has code behind it, and a button in the step's heading. */
+.hood-host { position: relative; }
+.hood-mark { position: absolute; top: 2px; right: 2px; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; display: inline-grid; place-items: center; color: var(--text-muted); cursor: pointer; opacity: 0; transition: opacity .15s ease; z-index: 1; }
+/* The drawn chip is 20 px inside the 24 px target. */
+.hood-mark::before { content: ""; position: absolute; inset: 2px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--border-strong); }
+.hood-mark svg { position: relative; }
+.hood-host:hover > .hood-mark, .hood-host:focus-within > .hood-mark, .hood-mark:focus-visible { opacity: 1; }
+.hood-mark:hover { color: var(--text); }
+.hood-mark:hover::before { border-color: var(--accent-text); }
+/* In a chip of the layer list the marker is part of the row. */
+.hood-mark.is-chip { position: static; margin: 0 -8px 0 0; }
+/* On a diagram it is always there (the explain steps), over the node it belongs to; the layer takes no mouse of its own. */
+.hood-layer { position: absolute; inset: 0; pointer-events: none; }
+.hood-layer .hood-mark { opacity: 1; pointer-events: auto; }
+.dg .hood-mark { color: var(--dg-muted); }
+.dg .hood-mark::before { background: var(--dg-bg); border-color: var(--dg-faint); }
+.dg .hood-mark:hover { color: var(--dg-text); }
+.dg [data-hood] { cursor: pointer; }
+.dg [data-hood]:hover .box, .dg [data-hood]:hover > rect:first-child { stroke-opacity: 1; }
+
+.hood-button { position: absolute; top: 8px; right: 8px; z-index: 1; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; font: inherit; font-size: var(--fs-1); border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.hood-button:hover { color: var(--text); border-color: var(--accent-text); }
+.dg .hood-button { background: transparent; border-color: var(--dg-faint); color: var(--dg-muted); }
+.dg .hood-button:hover { color: var(--dg-text); }
+.panel-head { position: relative; }
+
+/* The drawer's list of the step's components. */
+.hood-list ul { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-3); padding: 0; }
+.hood-item { font: inherit; font-size: var(--fs-1); padding: 4px 12px; min-height: 24px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text-muted); cursor: pointer; }
+.hood-item:hover { color: var(--text); }
+.hood-item[aria-current="true"] { color: var(--text); border-color: var(--accent-text); }
+.hood-entry-title { margin: 0 0 var(--space-2); font-size: var(--fs-3); }
+.hood-entry-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.dg-body { position: relative; }
+/* On an explain step the reveal counter takes the top right corner; the button sits under it. */
+.stage-arch .hood-button { top: calc(clamp(14px, 1.6vw, 26px) + 24px); right: clamp(16px, 2vw, 56px); }
+/* In a panel's heading the button sits on the kicker's line and reaches up into the room above it, so the heading is the size it was
+   without the button and the button meets none of its text. */
+.kicker-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); height: 15px; }
+.kicker-row .kicker-sm { margin: 0; line-height: 15px; }
+.kicker-row .hood-button { position: static; flex: none; margin-top: -11px; }

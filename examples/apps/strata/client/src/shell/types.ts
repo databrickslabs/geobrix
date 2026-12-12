@@ -13,6 +13,14 @@ export interface View {
 }
 
 export interface DrawerSource {
+  /**
+   * The component of the step this entry is about: an architecture diagram node (`data-target` on it), a map layer (the layer's id),
+   * or a panel figure (a `HoodMark` with this id). Without it the entry is the step-level view that U opens. Entries with the same
+   * target are one component's.
+   */
+  target?: string;
+  /** What the component is called, in the marker's label and the drawer's list. Needed with `target`. */
+  label?: string;
   file: string;
   start: string;
   end?: string;

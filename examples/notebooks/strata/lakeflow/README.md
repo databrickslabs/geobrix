@@ -37,7 +37,7 @@ A check is `ok`, `missing` or `unknown`. The task exits 0 unless you pass `--str
 | `nlcd` | GeoTIFF (zip) | Annual NLCD land cover for the conterminous US, staged whole |
 | `usgs_water` | JSON | The last 14 days of USGS gauge and groundwater values, one file per site |
 
-A source that fails to fetch keeps its last good copy and is marked `stale` in the inventory; one with no copy yet is `missing`. The task exits 0 unless a source is `missing`. Set `land_sources` (for example `dem,naip`) to stage only some sources. The USGS Water Data API takes an optional key in the `USGS_API_KEY` environment variable.
+Each source is fetched into a scratch folder under `raw/.tmp`, checked as a whole, and swapped in as one folder. The old folder is set aside first and removed only after the swap has worked. A source that fails to fetch keeps its last good copy and is marked `stale` in the inventory; one with no copy yet is `missing`. The last good copy is what the Volume holds, so a run that finds the inventory empty rebuilds it from the files. A valid copy younger than `max_age_days` is kept, not fetched again (`fresh`, with a note that says `kept`), unless `land_force` is `true`. The task exits 0 unless a source is `missing` or the inventory cannot be written. Set `land_sources` (for example `dem,naip`) to stage only some sources. The USGS Water Data API takes an optional key in the `USGS_API_KEY` environment variable.
 
 ## Deploy and run
 
@@ -65,6 +65,8 @@ The target `dev` is the default. The target `run` is the workspace the demo runs
 | `region` | empty | Cloud region for the Zerobus endpoint; empty uses the metastore region |
 | `zerobus_endpoint` | empty | Full Zerobus host; empty builds it from the workspace id and the region |
 | `land_sources` | empty | Comma list of sources the land task stages; empty stages all |
+| `max_age_days` | `7` | A valid copy younger than this is kept, not fetched again |
+| `land_force` | `false` | `true` fetches every source the land task runs, whatever its copy's age |
 | `gbx_wheel` | the staged env6 wheel | The GeoBrix wheel the tasks install |
 
 ## Tests

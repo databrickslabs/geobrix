@@ -19,8 +19,8 @@ What each endpoint is, as checked on 2026-12-11:
   `returnCountOnly` said 70,286, while its pages and `returnIdsOnly` give 70,336 distinct ids. The count check only
   warns, and both numbers go into the inventory note. The
   `WellSHL` FeatureServer was dropped: it holds 28,835 wells in 22 counties, none in Reeves and none at the AOI.
-- `wells_nm`: New Mexico OCD "Oil and Gas Wells", the shapefile the OCD data hub publishes (`New_Mexico_Oil_and_Gas_
-  Wells.zip`, statewide). CRS EPSG:4269.
+- `wells_nm`: New Mexico OCD "Oil and Gas Wells", the shapefile the OCD data hub publishes (`New_Mexico_Oil_and_Gas_Wells.zip`,
+  statewide). CRS EPSG:4269.
 - `pipelines`: natural gas interstate and intrastate pipelines (EIA data) from the Esri federal-data FeatureServer, kept
   in the layer's own CRS, EPSG:3857, as GeoJSON.
 - `naip`: NAIP 4-band imagery from Planetary Computer for the pad-scale AOI (`NAIP_BBOX`), the two latest vintages, at
@@ -54,6 +54,7 @@ BASIN_BBOX = (-104.9, 30.6, -102.8, 32.9)
 # The Texas-New Mexico line along the north edge of Loving County, TX is the 32nd parallel. The line's eastern leg
 # (the meridian near -103.06) runs north from it, 0.26 degrees east of Loving County, so it is not the line to test.
 TX_NM_LAT = 32.0
+# The bounding box of the Census (TIGERweb) Loving County polygon. The test suite checks the AOI against that polygon.
 LOVING_COUNTY_BBOX = (-103.984, 31.650, -103.327, 32.001)
 
 # A lease-sized polygon (about 3.7 km by 3.9 km) in the north of Loving County whose north edge is the state line.
@@ -86,6 +87,38 @@ class SourceSpec:
 
 # --- validators ----------------------------------------------------------------------------------------------------
 
+# A file written to a Volume can fail to open for a moment, on a worker most of all: read it again before saying no.
+READ_TRIES = 10
+READ_WAIT = 3.0
+
+
+def _read_retry(fn, tries=None, wait=None):
+    """`fn()`, tried again while it raises `OSError` (a file not there yet, a read that lags on a Volume)."""
+    tries = READ_TRIES if tries is None else tries
+    wait = READ_WAIT if wait is None else wait
+    for attempt in range(tries):
+        try:
+            return fn()
+        except OSError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(wait)
+
+
+def _settle(path):
+    """True once `path` exists, looking again for a while: a library that reports a missing file as a bad format
+    (GDAL, pyarrow) would otherwise say the file is invalid when only the Volume is slow."""
+
+    def check():
+        if not os.path.exists(path):
+            raise FileNotFoundError(path)
+        return True
+
+    try:
+        return _read_retry(check)
+    except OSError:
+        return False
+
 
 def _gdb_member(path):
     """The `.gdb` folder inside a zip, as the path GDAL opens, or None."""
@@ -102,9 +135,11 @@ def vector_valid(path):
     import databricks.labs.gbx  # noqa: F401 - before pyogrio, for the driver policy
     import pyogrio
 
+    if not _settle(path):
+        return False
     try:
         if path.lower().endswith(".zip"):
-            gdb = _gdb_member(path)
+            gdb = _read_retry(lambda: _gdb_member(path))
             if gdb:
                 return len(pyogrio.list_layers(gdb)) > 0
             return pyogrio.read_info(f"zip://{path}")["features"] > 0
@@ -116,20 +151,26 @@ def vector_valid(path):
 def raster_valid(path):
     from databricks.labs.gbx.sample import raster_valid as _rv
 
-    return _rv(path)
+    return _settle(path) and _rv(path)
 
 
 def zip_tif_valid(path):
     """True when the zip's central directory lists a non-empty `.tif`."""
-    try:
+
+    def read():
         with zipfile.ZipFile(path) as zf:
             return any(i.filename.lower().endswith(".tif") and i.file_size > 0 for i in zf.infolist())
-    except Exception:  # noqa: BLE001
+
+    try:
+        return _read_retry(read)
+    except Exception:  # noqa: BLE001 - a bad zip, or a file that never shows up
         return False
 
 
 def geoparquet_valid(path):
     """True when the file is a Parquet file with rows, a `geometry` column and `geo` metadata."""
+    if not _settle(path):
+        return False
     try:
         import pyarrow.parquet as pq
 
@@ -141,10 +182,13 @@ def geoparquet_valid(path):
 
 
 def json_valid(path):
-    try:
+    def read():
         with open(path) as fh:
-            return isinstance(json.load(fh), (dict, list))
-    except Exception:  # noqa: BLE001
+            return json.load(fh)
+
+    try:
+        return isinstance(_read_retry(read), (dict, list))
+    except Exception:  # noqa: BLE001 - not JSON, or a file that never shows up
         return False
 
 
@@ -331,7 +375,12 @@ def _arcgis(service_url, layer, name, bbox=BASIN_BBOX, page_size=1000, strict_co
 
         got = _retry(go, what=name)
         if not strict_count:
-            NOTES[name] = f"server counted {got['server_count']}, paged {got['features']}"
+            counted = got["server_count"]
+            NOTES[name] = (
+                f"server counted {counted}, paged {got['features']}"
+                if counted is not None
+                else f"server gave no count, paged {got['features']}"
+            )
         return [got["path"]]
 
     return fetch
@@ -376,17 +425,12 @@ def fetch_dem(out_dir):
 OVERTURE_S3_HOST = "overturemaps-us-west-2.s3.us-west-2.amazonaws.com"
 
 
-def fetch_overture_roads(out_dir):
-    """`transportation/segment` for the basin as one GeoParquet file, `overture_roads.parquet`.
+def _overture_source():
+    """`(filesystem, [part path], release)` for the Overture `transportation/segment` parts over the basin.
 
-    `OvertureClient.discover` gives the release and the part files over the basin. Each part is read from the public
-    S3 bucket with a filter on Overture's `bbox` struct (row-group pushdown), and the rows are written with the
-    schema and the `geo` metadata of the published files.
+    `OvertureClient.discover` names the release and the parts. The paths are in the public S3 bucket, read anonymously.
     """
-    import pyarrow as pa
-    import pyarrow.dataset as ds
     import pyarrow.fs as pafs
-    import pyarrow.parquet as pq
 
     from databricks.labs.gbx.sample import OvertureClient
 
@@ -399,7 +443,46 @@ def fetch_overture_roads(out_dir):
         return rows
 
     rows = _retry(discover, what="overture discover")
-    release = rows[0]["release"]
+    paths = ["overturemaps-us-west-2/" + r["href"].split(".amazonaws.com/", 1)[1].split("?")[0] for r in rows]
+    return pafs.S3FileSystem(anonymous=True, region="us-west-2"), paths, rows[0]["release"]
+
+
+def _rewrite_geo_bbox(table):
+    """`table` with the `geo` metadata's bbox set to the extent of its own rows (from Overture's `bbox` struct).
+
+    The published file declares its own extent; after a filter that is no longer true. `geometry_types` stays: the kept
+    rows are a subset of the published ones.
+    """
+    import pyarrow.compute as pc
+
+    meta = dict(table.schema.metadata or {})
+    if b"geo" not in meta or "bbox" not in table.column_names or table.num_rows == 0:
+        return table
+    geo = json.loads(meta[b"geo"])
+    box = table.column("bbox")
+    extent = [
+        pc.min(pc.struct_field(box, "xmin")).as_py(),
+        pc.min(pc.struct_field(box, "ymin")).as_py(),
+        pc.max(pc.struct_field(box, "xmax")).as_py(),
+        pc.max(pc.struct_field(box, "ymax")).as_py(),
+    ]
+    geo["columns"][geo.get("primary_column", "geometry")]["bbox"] = extent
+    meta[b"geo"] = json.dumps(geo).encode()
+    return table.replace_schema_metadata(meta)
+
+
+def fetch_overture_roads(out_dir):
+    """`transportation/segment` for the basin as one GeoParquet file, `overture_roads.parquet`.
+
+    `OvertureClient.discover` gives the release and the part files over the basin. Each part is read with a filter on
+    Overture's `bbox` struct (row-group pushdown), and the rows are written with the schema and the `geo` metadata of
+    the published files, with the bbox of the rows kept.
+    """
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+
+    fs, parts, release = _overture_source()
     w, s, e, n = BASIN_BBOX
     keep = (
         (ds.field("bbox", "xmin") <= e)
@@ -407,22 +490,19 @@ def fetch_overture_roads(out_dir):
         & (ds.field("bbox", "ymin") <= n)
         & (ds.field("bbox", "ymax") >= s)
     )
-    s3 = pafs.S3FileSystem(anonymous=True, region="us-west-2")
     tables = []
-    for i, r in enumerate(rows, start=1):
-        key = r["href"].split(".amazonaws.com/", 1)[1].split("?")[0]
-        path = f"overturemaps-us-west-2/{key}"
+    for i, path in enumerate(parts, start=1):
 
         def read(path=path):
-            return ds.dataset(path, filesystem=s3, format="parquet").to_table(filter=keep)
+            return ds.dataset(path, filesystem=fs, format="parquet").to_table(filter=keep)
 
         table = _retry(read, what=f"overture part {i}")
-        print(f"... overture_roads: part {i} of {len(rows)}: {table.num_rows} segments", flush=True)
+        print(f"... overture_roads: part {i} of {len(parts)}: {table.num_rows} segments", flush=True)
         if table.num_rows:
             tables.append(table)
     if not tables:
         raise OSError("no Overture segment meets the basin")
-    out = pa.concat_tables(tables)
+    out = _rewrite_geo_bbox(pa.concat_tables(tables))
     os.makedirs(out_dir, exist_ok=True)
     dest = os.path.join(out_dir, "overture_roads.parquet")
     pq.write_table(out, dest, compression="zstd")

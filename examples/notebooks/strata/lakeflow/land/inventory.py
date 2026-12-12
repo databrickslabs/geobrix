@@ -8,6 +8,7 @@ bytes and one sha256 over the files' names and hashes.
 
 import hashlib
 import os
+import re
 from datetime import datetime, timezone
 
 INVENTORY_DDL = (
@@ -41,6 +42,40 @@ def _combine(files):
     return root, digest.hexdigest(), sum(int(f["bytes"]) for f in files)
 
 
+combine = _combine
+
+
+class Kept:
+    """The result for a source whose current copy was valid and young enough, so it was not fetched again.
+
+    `path`, `sha256` and `bytes` are the copy's inventory values, `fetched_at` is when it was fetched, `note` is the
+    earlier note.
+    """
+
+    def __init__(self, path, sha256, bytes, fetched_at, note=None, age_days=None, max_age_days=None):
+        self.path = path
+        self.sha256 = sha256
+        self.bytes = bytes
+        self.fetched_at = fetched_at
+        self.note = note
+        self.age_days = age_days
+        self.max_age_days = max_age_days
+
+    def text(self):
+        base = re.sub(r"; kept: .*$", "", self.note or "")
+        kept = f"kept: copy is {self.age_days:.1f} days old, under the {self.max_age_days} day limit"
+        return "; ".join(x for x in (base, kept) if x)
+
+
+def age_days(fetched_at, now):
+    """Days from `fetched_at` to `now`; a time with no zone is UTC."""
+    if fetched_at is None:
+        return None
+    if fetched_at.tzinfo is None:
+        fetched_at = fetched_at.replace(tzinfo=timezone.utc)
+    return (now - fetched_at).total_seconds() / 86400.0
+
+
 def _message(exc):
     text = (str(exc).splitlines() or [""])[0]
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
@@ -68,7 +103,16 @@ def plan_rows(prev, results, formats=None, now=None):
             "note": None,
             "files": [],
         }
-        if isinstance(result, BaseException) or not result:
+        if isinstance(result, Kept):
+            row.update(
+                path=result.path,
+                bytes=result.bytes,
+                sha256=result.sha256,
+                status="fresh",
+                fetched_at=result.fetched_at,
+                note=result.text(),
+            )
+        elif isinstance(result, BaseException) or not result:
             error = _message(result) if isinstance(result, BaseException) else "no files fetched"
             if before.get("path") and before.get("status") in ("fresh", "stale"):
                 row.update(

@@ -42,11 +42,23 @@ def test_hero_aoi_is_valid_and_inside_the_basin():
     assert box(*sources.BASIN_BBOX).contains(aoi)
 
 
+def _loving_county():
+    """The Census (TIGERweb) Loving County polygon, public domain, from the test fixtures."""
+    from shapely.geometry import shape
+
+    path = os.path.join(os.path.dirname(__file__), "fixtures", "loving_county.geojson")
+    return shape(json.load(open(path))["features"][0]["geometry"])
+
+
 def test_hero_aoi_is_in_loving_county_on_the_state_line():
     aoi = wkt.loads(sources.HERO_AOI_WKT)
-    assert box(*sources.LOVING_COUNTY_BBOX).contains(aoi)
-    # the Texas-New Mexico line along Loving County's north edge is the 32nd parallel: the AOI's north edge lies on it
+    county = _loving_county()
+    assert county.is_valid and county.contains(aoi)  # inside the county itself, not only its bounding box
+    # the Texas-New Mexico line along Loving County's north edge is the 32nd parallel: the AOI's north edge lies on it,
+    # and the county's own north edge is the same line
     assert aoi.bounds[3] == pytest.approx(sources.TX_NM_LAT)
+    assert county.bounds[3] == pytest.approx(sources.TX_NM_LAT, abs=0.001)
+    assert tuple(round(v, 3) for v in county.bounds) == pytest.approx(sources.LOVING_COUNTY_BBOX, abs=0.002)
     # lease-sized: a few km on a side
     w, s, e, n = aoi.bounds
     assert 2 < (e - w) * 94.0 < 6 and 2 < (n - s) * 111.0 < 6
@@ -324,3 +336,116 @@ def test_a_strict_arcgis_source_keeps_the_strict_default(tmp_path, monkeypatch):
     monkeypatch.setattr(sample, "ArcGisFeatureDownloader", Fake)
     sources.SOURCES["pipelines"].fetch(str(tmp_path))
     assert seen["strict"] is True and "pipelines" not in sources.NOTES
+
+
+def test_a_validator_waits_for_a_file_a_slow_volume_shows_late(tmp_path, monkeypatch):
+    path = tmp_path / "late.json"
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            path.write_text('{"a": 1}')  # the Volume shows the file on the third look
+
+    monkeypatch.setattr(sources.time, "sleep", sleep)
+    assert sources.json_valid(str(path)) and len(sleeps) == 2
+
+
+def test_a_validator_gives_up_on_a_file_that_never_shows_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    for check in (sources.json_valid, sources.zip_tif_valid, sources.vector_valid, sources.geoparquet_valid):
+        assert check(str(tmp_path / "never")) is False
+
+
+def test_a_validator_does_not_retry_a_file_that_is_simply_bad(tmp_path, monkeypatch):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{broken")
+    sleeps = []
+    monkeypatch.setattr(sources.time, "sleep", sleeps.append)
+    assert sources.json_valid(str(bad)) is False and sleeps == []
+
+
+def test_an_arcgis_server_with_no_count_is_noted_as_such(tmp_path, monkeypatch):
+    class Fake:
+        def __init__(self, url, layer, out_sr=4326):
+            pass
+
+        def download(self, bbox, out_path, page_size=1000, strict_count=True):
+            open(out_path, "w").write("{}")
+            return {"path": out_path, "features": 7, "pages": 1, "server_count": None}
+
+    import databricks.labs.gbx.sample as sample
+
+    monkeypatch.setattr(sample, "ArcGisFeatureDownloader", Fake)
+    sources.SOURCES["wells_tx"].fetch(str(tmp_path))
+    assert sources.NOTES["wells_tx"] == "server gave no count, paged 7"
+
+
+# --- Overture: the bbox read and the metadata, on synthetic parts ----------------------------------------------------
+
+
+def _overture_part(path, boxes, geo_bbox):
+    """A parquet part shaped like Overture's: an id, a `bbox` struct, a geometry and `geo` metadata."""
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    table = pa.table(
+        {
+            "id": [f"r{i}" for i in range(len(boxes))],
+            "bbox": pa.array(
+                [{"xmin": b[0], "ymin": b[1], "xmax": b[2], "ymax": b[3]} for b in boxes],
+                pa.struct(
+                    [("xmin", pa.float64()), ("ymin", pa.float64()), ("xmax", pa.float64()), ("ymax", pa.float64())]
+                ),
+            ),
+            "geometry": [b"\x01"] * len(boxes),
+        }
+    )
+    geo = {
+        "version": "1.1.0",
+        "primary_column": "geometry",
+        "columns": {"geometry": {"encoding": "WKB", "geometry_types": ["LineString"], "bbox": list(geo_bbox)}},
+    }
+    pq.write_table(table.replace_schema_metadata({"geo": json.dumps(geo)}), path, row_group_size=2)
+
+
+def test_the_overture_fetch_keeps_rows_in_the_basin_and_declares_their_bbox(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    import pyarrow.fs as pafs
+    import pyarrow.parquet as pq
+
+    w, s, e, n = sources.BASIN_BBOX
+    inside_a = (w + 0.1, s + 0.1, w + 0.2, s + 0.2)
+    inside_b = (e - 0.3, n - 0.3, e - 0.1, n - 0.1)
+    touching = (w - 1.0, s + 0.5, w + 0.05, s + 0.6)  # crosses the west edge: meets the basin
+    outside = (w - 5.0, s - 5.0, w - 4.0, s - 4.0)
+    part1, part2 = str(tmp_path / "p1.parquet"), str(tmp_path / "p2.parquet")
+    _overture_part(part1, [outside, inside_a, touching], (-180, 20, -100, 31))
+    _overture_part(part2, [inside_b, outside], (-112, 29, -97, 35))
+    monkeypatch.setattr(sources, "_overture_source", lambda: (pafs.LocalFileSystem(), [part1, part2], "2026-10-21.0"))
+    sources.NOTES.pop("overture_roads", None)
+
+    files = sources.fetch_overture_roads(str(tmp_path / "out"))
+
+    assert files == [str(tmp_path / "out" / "overture_roads.parquet")]  # one file
+    table = pq.read_table(files[0])
+    assert sorted(table.column("id").to_pylist()) == [
+        "r0",
+        "r1",
+        "r2",
+    ]  # inside_b, inside_a, touching: not the outside ones
+    geo = json.loads(table.schema.metadata[b"geo"])["columns"]["geometry"]
+    assert geo["bbox"] == [touching[0], inside_a[1], inside_b[2], inside_b[3]]  # the kept rows' extent, not the part's
+    assert geo["geometry_types"] == ["LineString"] and geo["encoding"] == "WKB"
+    assert sources.geoparquet_valid(files[0])
+    assert sources.NOTES["overture_roads"] == "release 2026-10-21.0; 3 segments"
+
+
+def test_an_overture_basin_with_no_rows_is_a_failure(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    import pyarrow.fs as pafs
+
+    part = str(tmp_path / "p.parquet")
+    _overture_part(part, [(-120.0, 10.0, -119.0, 11.0)], (-120, 10, -119, 11))
+    monkeypatch.setattr(sources, "_overture_source", lambda: (pafs.LocalFileSystem(), [part], "r"))
+    with pytest.raises(OSError, match="no Overture segment"):
+        sources.fetch_overture_roads(str(tmp_path / "out"))

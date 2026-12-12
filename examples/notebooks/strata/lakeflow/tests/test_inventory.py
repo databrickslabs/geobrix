@@ -58,3 +58,38 @@ def test_fetched_at_and_format():
 def test_only_the_sources_in_results_are_planned():
     prev = {"a": {"path": "/a", "sha256": "x", "status": "fresh"}}
     assert set(plan_rows(prev, {"b": IOError("x")})) == {"b"}
+
+
+def test_a_kept_source_is_fresh_with_its_old_fetch_time_and_a_note():
+    from land.inventory import Kept
+
+    then = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    kept = Kept("/raw/dem", "ab", 10, then, note="9 files; EPSG:4269", age_days=3.0, max_age_days=7)
+    r = plan_rows({}, {"dem": kept}, now=datetime(2026, 12, 11, tzinfo=timezone.utc))["dem"]
+    assert r["status"] == "fresh" and r["fetched_at"] == then and r["path"] == "/raw/dem" and r["bytes"] == 10
+    assert r["note"] == "9 files; EPSG:4269; kept: copy is 3.0 days old, under the 7 day limit"
+
+
+def test_the_kept_note_replaces_an_earlier_kept_note():
+    from land.inventory import Kept
+
+    then = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    kept = Kept(
+        "/p",
+        "x",
+        1,
+        then,
+        note="facts; kept: copy is 1.0 days old, under the 7 day limit",
+        age_days=2.0,
+        max_age_days=7,
+    )
+    assert kept.text() == "facts; kept: copy is 2.0 days old, under the 7 day limit"
+
+
+def test_age_days_treats_a_naive_time_as_utc():
+    from land.inventory import age_days
+
+    now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+    assert age_days(datetime(2026, 12, 10, 12), now) == 1.0
+    assert age_days(datetime(2026, 12, 10, 12, tzinfo=timezone.utc), now) == 1.0
+    assert age_days(None, now) is None

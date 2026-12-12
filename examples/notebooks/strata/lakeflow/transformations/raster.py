@@ -8,13 +8,16 @@ Slope is a percent grade: rise over run times 100, so a 15% slope climbs 15 m in
 
 What is here:
 
-- `mosaic_warp` joins the DEM tiles (EPSG:4269 degrees) into one grid in UTM zone 13N (EPSG:26913) at 10 m, block by block.
+- `mosaic_warp` joins the DEM tiles (EPSG:4269 degrees) into one grid in UTM zone 13N (EPSG:26913) at 10 m, block by block. It
+  stays rasterio: it is a bilinear warp of nine files onto one fixed grid, `gbx_rst_transformcrs` is nearest-neighbour and cuts
+  no fixed grid, and no GeoBrix function warps a mosaic of files to a target grid.
 - `terrain_tiles` and `mosaic_to_cog` make the slope and the hillshade with GeoBrix: the DEM is cut into overlapping tiles
   (`gbx_rst_tooverlappingtiles`, a margin wider than the 3x3 kernel needs), `gbx_rst_slope` and `gbx_rst_hillshade` run on
   each tile, each is written with the `gtiff_gbx` writer, and the tiles are joined by a VRT (`mint_vrt`) and made a COG.
   The edge pixels of a tile are NoData and the VRT skips NoData, so the neighbour's pixels fill the overlap. The numpy form
-  of the same method is `tests/terrain_oracle.py`, which checks the result.
-- `overlay_from_slope` colours the slope (coral over a 10% grade): a style, so plain numpy over blocks.
+  of the same method, and of the overlay, is `tests/terrain_oracle.py`, which checks the result.
+- The slope overlay (coral from a 10% grade, clear below) is `gbx_rst_color_relief` with `slope_color_table()`, run on the tiles of
+  the slope COG by the same `terrain_tiles` and `mosaic_to_cog`; a pointwise colouring needs no overlap, so it is cut with none.
 - `mosaic_rgba` joins the NAIP files of one vintage into a 3-band picture with an alpha band: a GeoBrix web tile maps a
   fourth band to alpha, so the near-infrared band must not reach the renderer.
 - `window_nlcd` cuts the basin out of the CONUS land-cover file through `/vsizip/` and gives it an authority code.
@@ -48,7 +51,7 @@ RASTERS_COLUMNS = [
     ("kind", "naip (aerial imagery), dem (elevation in metres), slope (percent grade) or nlcd (land cover classes)"),
     ("vintage", "The year of a NAIP flight; NULL for the other kinds"),
     ("file", "FILE EXTERNAL reference to the raster; pass it to gbx_rst_fromfile"),
-    ("footprint", "Extent of the raster as a GEOMETRY(4326)"),
+    ("footprint", "Bounding box of the raster as a GEOMETRY(4326); a raster in a projected CRS has no-data corners inside it"),
     ("crs", "Coordinate reference system of the raster, as an authority code"),
     ("res_m", "Pixel size in metres"),
     ("path", "Volume path of the raster"),
@@ -61,25 +64,24 @@ RASTERS_COMMENT = (
 )
 
 
-# --- the slope overlay -----------------------------------------------------------------------------------------------------
+# --- the slope overlay: a colour table for gbx_rst_color_relief ---------------------------------------------------------------
+
+# Coral from a 10 percent grade (inclusive: 10 itself is coral), clear below, the alpha growing with the grade to 236 at 19 percent.
+# The colour of a clear pixel is coral too, so the tiles' resampling at a low zoom does not fringe. A NoData pixel is clear.
+OVERLAY_ALPHA = ((SLOPE_THRESHOLD_PCT, 110), (19, 236), (100, 236))
 
 
-def slope_overlay_rgba(slope, nodata=NODATA):
-    """The slope as a `(4, h, w)` uint8 picture: coral where the grade is over 10%, clear below, stronger as it steepens.
+def slope_color_table():
+    """The `gdaldem` colour table text of the slope overlay, for `gbx_rst_color_relief(tile, table)`.
 
-    The alpha steps in 32s, so a flat colour compresses well and the map shows a few readable shades.
+    The entry just under the threshold is clear and the entry at it has alpha 110, so GDAL's linear interpolation between
+    entries makes a step at `SLOPE_THRESHOLD_PCT` (over 0.00001 of a percentage point, far below a float32 grade): a grade of 10 or
+    more is coral, and the one comparison is `>=`.
     """
-    s = np.asarray(slope, dtype="float64")
-    over = (s >= SLOPE_THRESHOLD_PCT) & (s != nodata) & np.isfinite(s)
-    alpha = np.where(over, np.clip(110 + (s - SLOPE_THRESHOLD_PCT) * 14, 0, 235), 0)
-    alpha = (np.round(alpha / 32) * 32).clip(0, 255).astype("uint8")
-    alpha = np.where(over & (alpha == 0), 32, alpha).astype("uint8")
-    out = np.zeros((4,) + s.shape, dtype="uint8")
-    out[0], out[1], out[2], out[3] = CORAL[0], CORAL[1], CORAL[2], alpha
-    return out
-
-
-# --- block-wise raster work -----------------------------------------------------------------------------------------------
+    coral = " ".join(str(c) for c in CORAL)
+    lines = [f"nv {coral} 0", f"0 {coral} 0", f"{SLOPE_THRESHOLD_PCT - 0.00001:g} {coral} 0"]
+    lines += [f"{grade} {coral} {alpha}" for grade, alpha in OVERLAY_ALPHA]
+    return "\n".join(lines)
 
 
 def _profile(width, height, count, dtype, crs, transform, nodata, tile):
@@ -88,38 +90,6 @@ def _profile(width, height, count, dtype, crs, transform, nodata, tile):
         tiled=True, blockxsize=tile, blockysize=tile, compress="deflate", predictor=3 if "float" in str(dtype) else 2,
         BIGTIFF="IF_SAFER",
     )
-
-
-def map_blocks(src_path, dst_path, fn, count, dtype, nodata, halo=1, block=2048, tile=512):
-    """Write `fn(block)` of every block of the first band of `src_path` to `dst_path`, never holding more than a block.
-
-    Each block is read with `halo` extra pixels on every side (NoData past the edge of the raster); `fn` gets that padded
-    array and gives back an array of the same shape, `(h, w)` or `(count, h, w)`; the halo is cut off before the write.
-    """
-    import rasterio
-    from rasterio.windows import Window
-
-    with rasterio.open(src_path) as s:
-        height, width = s.height, s.width
-        fill = s.nodata if s.nodata is not None else nodata
-        with rasterio.open(dst_path, "w", **_profile(width, height, count, dtype, s.crs, s.transform, nodata, tile)) as d:
-            for r0 in range(0, height, block):
-                for c0 in range(0, width, block):
-                    h, w = min(block, height - r0), min(block, width - c0)
-                    ra, rb = max(r0 - halo, 0), min(r0 + h + halo, height)
-                    ca, cb = max(c0 - halo, 0), min(c0 + w + halo, width)
-                    arr = s.read(1, window=Window(ca, ra, cb - ca, rb - ra))
-                    pad = ((halo - (r0 - ra), halo - (rb - (r0 + h))), (halo - (c0 - ca), halo - (cb - (c0 + w))))
-                    arr = np.pad(arr, pad, mode="constant", constant_values=fill)
-                    out = np.asarray(fn(arr))
-                    core = out[..., halo : out.shape[-2] - halo, halo : out.shape[-1] - halo]
-                    d.write(core.astype(dtype), window=Window(c0, r0, w, h), indexes=None if core.ndim == 3 else 1)
-
-
-def overlay_from_slope(slope_path, dst_path, block=2048, tile=512):
-    """The 4-band coral overlay of a slope grid."""
-    map_blocks(slope_path, dst_path, slope_overlay_rgba, count=4, dtype="uint8", nodata=None, halo=0, block=block, tile=tile)
-    return dst_path
 
 
 TILE_FIELDS = ("cellid", "raster", "path", "path_mode", "window", "clip_polygon", "clip_crs", "crs", "metadata")

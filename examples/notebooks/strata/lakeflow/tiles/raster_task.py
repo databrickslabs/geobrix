@@ -3,17 +3,19 @@
 Steps (`--steps`, default all):
 
 1. `derive`   COGs on the Volume under `<volume>/cogs/`: the basin DEM (10 m, EPSG:26913) from the nine 3DEP tiles, its slope
-              as a percent grade and its hillshade (`gbx_rst_slope` and `gbx_rst_hillshade` on overlapping tiles), the slope overlay (coral over 10%), the basin window of the NLCD land cover
-              (EPSG:5070) and the NAIP picture of the latest flight. NAIP files that are not tiled are made into COGs.
+              as a percent grade and its hillshade (`gbx_rst_slope` and `gbx_rst_hillshade` on overlapping tiles), the slope
+              overlay (`gbx_rst_color_relief`: coral from a 10% grade), the basin window of the NLCD land cover (EPSG:5070)
+              and the NAIP picture of the latest flight. NAIP files that are not tiled are made into COGs.
 2. `rasters`  `<catalog>.<schema>.rasters`: one row for each NAIP file (every vintage), the DEM, the slope and the NLCD
               window, with a FILE EXTERNAL column (`gbx_file_write`).
-3. `tiles`    the raster tilesets `naip` (WebP, z12-17), `hillshade` and `slope` (PNG, z8-14): `gbx_rst_xyzpyramid`, then a
-              tile table for each tile type (`tiles_webp`, `tiles_png`) with `gbx_tiles_write`.
+3. `tiles`    the raster tilesets `naip` (lossy WebP, z12-17), `hillshade` (lossy grey WebP, z8-14) and `slope` (RGBA PNG, z8-14):
+              `gbx_rst_xyzpyramid`, then a tile table for each tile type (`tiles_webp`, `tiles_png`) with `gbx_tiles_write`.
 4. `publish`  one PMTiles archive for each tileset under `<volume>/tiles/`, and the view `tiles` over the tile tables.
 5. `serving`  the Unity Catalog functions the statistics need, the function `aoi_raster_stats`, its latency (one first and three warm
               calls) and the table `aoi_raster_stats_preset` (the hero and escarpment AOIs), all on a SQL warehouse (a job session cannot create a function that reads FILE).
-6. `check`    the slope and hillshade COGs against `gbx_rst_slope` and `gbx_rst_hillshade` on the same window of the DEM, and
-              the AOI statistics against the slope COG read with numpy (it runs before `serving`).
+6. `check`    fails the task unless the slope and hillshade COGs agree with `gbx_rst_slope` and `gbx_rst_hillshade` run whole on a
+              window of the DEM, and the preset statistics agree with the slope COG read with numpy (both within 1%; it runs
+              after `serving`, which makes the preset table).
 
     python tiles/raster_task.py --catalog <catalog> --schema <schema> --volume <volume> --gbx-wheel <volume path of the wheel>
 """
@@ -103,10 +105,15 @@ def stage(src, scratch):
 
 
 def naip_files(raw):
-    """`{vintage: [files]}` of the NAIP files under `raw/naip`."""
+    """`{vintage: [files]}` of the NAIP files under `raw/naip/<year>/`; a file outside a year folder is refused."""
     out = {}
     for f in tifs(f"{raw}/naip"):
-        out.setdefault(R.vintage_of(f) or "unknown", []).append(f)
+        year = R.vintage_of(f)
+        if year is None:
+            raise RuntimeError(f"the NAIP file {f} is not in a year folder. Fix: land NAIP files under {raw}/naip/<year>/ (the land task does).")
+        out.setdefault(year, []).append(f)
+    if not out:
+        raise RuntimeError(f"no NAIP file under {raw}/naip. Fix: run the land task for the naip source.")
     return out
 
 
@@ -141,27 +148,24 @@ def derive(spark, c, force=False):
             to_cog(dem, d["cogs"], "dem_10m")
             os.remove(dem)
         dem_cog = f"{d['cogs']}/dem_10m.cog"
-        # the slope (percent grade) and the hillshade, by GeoBrix, on overlapping tiles of the DEM
-        for name, op in (
-            ("slope_pct_10m", lambda col: rx.rst_slope(col, "percent", 1.0, 1.0)),
-            ("hillshade_10m", lambda col: rx.rst_hillshade(col, 315.0, 45.0, 1.0, 1.0, 1.0)),
+        # the slope (percent grade) and the hillshade, by GeoBrix, on overlapping tiles of the DEM, and the overlay (coral from a
+        # 10% grade) by gbx_rst_color_relief on the tiles of the slope COG, which needs no overlap
+        table = R.slope_color_table()
+        for name, source, overlap, op in (
+            ("slope_pct_10m", dem_cog, R.TERRAIN_OVERLAP_PCT, lambda col: rx.rst_slope(col, "percent", 1.0, 1.0)),
+            ("hillshade_10m", dem_cog, R.TERRAIN_OVERLAP_PCT, lambda col: rx.rst_hillshade(col, 315.0, 45.0, 1.0, 1.0, 1.0)),
+            ("slope_overlay_10m", f"{d['cogs']}/slope_pct_10m.cog", 0, lambda col: rx.rst_color_relief(col, table)),
         ):
             if have(name):
                 continue
             t0 = time.time()
             tiles_dir = f"{d['cogs']}/.tiles_{name}"
             shutil.rmtree(tiles_dir, ignore_errors=True)
-            paths = R.terrain_tiles(spark, dem_cog, tiles_dir, name, op)
-            say(f"{name}: {len(paths)} overlapping tiles written ({time.time() - t0:.0f}s)")
+            paths = R.terrain_tiles(spark, source, tiles_dir, name, op, overlap=overlap)
+            say(f"{name}: {len(paths)} tiles written ({time.time() - t0:.0f}s)")
             out = R.mosaic_to_cog(paths, d["cogs"], name, scratch)
             say(f"COG {out}: {os.path.getsize(out) / 1e6:.0f} MB ({time.time() - t0:.0f}s)")
             shutil.rmtree(tiles_dir, ignore_errors=True)
-        # the overlay (a style: coral over a 10% grade) from the slope COG
-        if not have("slope_overlay_10m"):
-            t0 = time.time()
-            ov = R.overlay_from_slope(f"{d['cogs']}/slope_pct_10m.cog", os.path.join(scratch, "overlay.tif"))
-            to_cog(ov, d["cogs"], "slope_overlay_10m")
-            os.remove(ov)
         made["dem_10m"] = {"path": dem_cog, "kind": "dem", "note": "3DEP seamless 10 m tiles (EPSG:4269) mosaicked to UTM 13N at 10 m, bilinear"}
         made["slope_pct_10m"] = {"path": f"{d['cogs']}/slope_pct_10m.cog", "kind": "slope", "note": "Percent grade from dem_10m by gbx_rst_slope on overlapping 1024-pixel tiles; the outer pixels of the DEM are NoData (-9999)"}
         # NLCD
@@ -184,7 +188,7 @@ def derive(spark, c, force=False):
             made["nlcd_basin_5070"] = {"path": have("nlcd_basin_5070"), "kind": "nlcd", "source_crs": declared[:200], "note": note}
         # NAIP: the files of each vintage; the picture of the latest one
         by_year = naip_files(d["raw"])
-        latest = max(y for y in by_year if y != "unknown")
+        latest = max(by_year)
         for year, files in sorted(by_year.items()):
             for f in files:
                 if R.is_tiled(f):
@@ -244,6 +248,38 @@ def source_of(tileset, made, cogs):
     return f"{cogs}/{'hillshade_10m' if tileset == 'hillshade' else 'slope_overlay_10m'}.cog"
 
 
+def check_counts(spark, table, name, path, bounds, ts):
+    """Compare the tiles written with the tiles that meet the raster, zoom by zoom, naming what differs.
+
+    A pyramid of the whole raster would render every tile that meets its bounding box, and that box has no-data corners (a
+    raster in a projected CRS is a slanted shape in lon/lat); the shards render the tiles that meet the raster itself. So the
+    expected set is the tiles that meet the raster's outline. A tile of it that is missing is listed, and more than 0.1% of a
+    zoom missing fails the task. A tile written that is not in the set is a sliver at an edge, which a window cut a pixel
+    too far (counted, never more than the bounding box allows).
+    """
+    outline = T.raster_footprint(path)
+    present = {(r.z, r.x, r.y) for r in spark.table(table).where(F.col("tileset") == name).select("z", "x", "y").collect()}
+    for z in range(ts.zmin, ts.zmax + 1):
+        want = T.expected_tile_set(bounds, z, outline)
+        have = {t for t in present if t[0] == z}
+        missing, extra = sorted(want - have), have - want
+        box = T.expected_tiles(bounds, z)
+        say(f"TILE-COUNT {name} z{z}: {len(have)} written, {len(want)} meet the raster, {len(extra)} extra at an edge, {len(missing)} missing, {box} in its box")
+        if missing:
+            say(f"MISSING {name} z{z}: {missing[:20]}")
+        if len(missing) > 0.001 * len(want) or len(have) > box:
+            raise RuntimeError(f"tileset {name} z{z}: {len(missing)} of {len(want)} tiles missing (limit 0.1%), {len(have)} written against {box} in the raster's box. Fix: read the job log for a window that gave no tiles.")
+
+
+def drop_stale(spark, c, name, keep_table):
+    """Delete the tileset from the other raster tile tables: a tileset that changed tile type (the hillshade went from PNG to
+    WebP) must not stay in the table of its old type, where the view `tiles` would find it twice."""
+    for t in T.TABLE_OF_TYPE.values():
+        full = fq(c, t)
+        if t not in (keep_table, "tiles_mvt") and spark.catalog.tableExists(full):
+            spark.sql(f"DELETE FROM {full} WHERE tileset = '{name}'")
+
+
 def build_tiles(spark, c, made, names):
     d = dirs(c)
     report = []
@@ -258,20 +294,14 @@ def build_tiles(spark, c, made, names):
         frame = T.pyramid_frame(spark, jobs, fmt=ts.fmt)
         meta = {"name": name, "description": ts.description, "attribution": ATTRIBUTION[name]}
         T.write_raster_tileset(spark, frame, table, name, ts.fmt.lower(), metadata=meta)
+        drop_stale(spark, c, name, ts.table)
         secs = time.time() - t0
         comment(spark, table, f"Raster web tiles ({ts.fmt}) keyed by the PMTiles tile id, one row per tile of each tileset; tilesets here: see column tileset. A tile table holds one tile type: vector tiles are in tiles_mvt.")
         rows = spark.table(table).where(F.col("tileset") == name).groupBy("z").agg(F.count("*").alias("tiles"), F.sum(F.length("tile")).alias("bytes"), F.max(F.length("tile")).alias("largest")).orderBy("z").collect()
         for r in rows:
             say(f"ZOOM {name} z{r.z}: {r.tiles} tiles, {r.bytes} bytes, largest {r.largest}")
         say(f"TILESET {name}: {sum(r.tiles for r in rows)} tiles in {table} ({secs:.0f}s)")
-        outline = T.raster_footprint(path)
-        low = {z: T.expected_tiles(bounds, z, outline) for z in range(ts.zmin, ts.zmax + 1)}
-        high = {z: T.expected_tiles(bounds, z) for z in range(ts.zmin, ts.zmax + 1)}
-        got = {r.z: r.tiles for r in rows}
-        # every tile that meets the raster, and none that is outside its box; a few slivers at the edge may differ by a window
-        if any(not (low[z] * 0.995 <= got.get(z, 0) <= high[z]) for z in low):
-            raise RuntimeError(f"tileset {name}: tiles per zoom {got} are not between the {low} that meet the raster and the {high} in its box. Fix: read the job log for a window that gave no tiles.")
-        say(f"TILE-COUNT {name}: {got}; meeting the raster {low}; in its box {high}")
+        check_counts(spark, table, name, path, bounds, ts)
         report.append((name, rows, secs))
     return report
 
@@ -378,15 +408,26 @@ def presets(c, warehouse_id):
         raise RuntimeError(f"the escarpment AOI has {share:.0%} of its area over a 10% grade, under the 15% it needs. Fix: move ESCARPMENT_AOI_WKT in land/sources.py.")
 
 
-# --- 6. the derived terrain against the product functions ---------------------------------------------------------------
+# --- 6. the checks ---------------------------------------------------------------------------------------------------------
+
+CHECK_TOLERANCE = 0.01  # 1%
 
 
-def check(spark, c):
-    """Compare the block-wise slope and hillshade with `gbx_rst_slope` and `gbx_rst_hillshade` on a window of the DEM.
+def close(what, got, want, floor=0.0):
+    """Fail unless `got` is within 1% of `want` (or within `floor`, for a value of a few pixels): the one tolerance of the checks."""
+    if abs(got - want) > max(CHECK_TOLERANCE * abs(want), floor):
+        raise RuntimeError(f"check failed: {what} is {got:.4f}, not within {CHECK_TOLERANCE:.0%} of {want:.4f}. Fix: read the step that made it.")
+    say(f"CHECK ok: {what} {got:.4f} against {want:.4f}")
 
-    The window is the hero AOI plus a margin, read at the DEM's own pixel size. The two edge rows and columns differ (the
-    functions give NoData there, as the block loop does with a halo only inside the file), so the comparison is of the
-    interior mean, and of the share of pixels that differ by more than 1 percentage point of slope.
+
+def check(spark, c, warehouse_id):
+    """Fail the task when the derived rasters and the AOI statistics disagree with an independent reading.
+
+    1. The slope and hillshade COGs (GeoBrix functions on overlapping tiles joined by a VRT) against `gbx_rst_slope` and
+       `gbx_rst_hillshade` run whole on one window of the DEM (the hero AOI and a margin): the means are within 1%.
+    2. For each preset AOI, the slope read straight from the slope COG with rasterio and numpy against the metrics of
+       `aoi_raster_stats_preset`: the area of a grade of 10 or more (within 1%, or one pixel) and the mean grade (within 1%).
+       The comparison is `>=` here as in the SQL, the colour table and the oracle: a grade of 10 itself counts.
     """
     from shapely import wkt as shp_wkt
 
@@ -408,13 +449,26 @@ def check(spark, c):
     r = spark.sql(q).collect()[0]
     for k in ("slope", "hill"):
         p, m = r[f"prod_{k}"], r[f"mine_{k}"]
-        say(f"CHECK {k}: product mean {p['sum'] / p['count']:.3f} over {int(p['count'])} pixels; derived mean {m['sum'] / m['count']:.3f} over {int(m['count'])} pixels")
-    say("CHECK aoi: " + independent_stats(slope, HERO_AOI_WKT))
+        say(f"CHECK {k}: product {int(p['count'])} pixels, derived {int(m['count'])} pixels (the product has NoData on the window's edge)")
+        close(f"{k} mean, derived against the product function", m["sum"] / m["count"], p["sum"] / p["count"])
+    if not warehouse_id:
+        raise SystemExit("the check step needs --warehouse-id for the preset table. Fix: pass the SQL warehouse of the bundle (variable warehouse_id).")
+    table = f"{c['catalog']}.{c['schema']}.{R.PRESET_TABLE}"
+    rows = on_warehouse(warehouse_id, f"SELECT aoi_name, metric, value FROM {table}")
+    got = {(n, m): float(v) for n, m, v in rows}
+    for name, wkt in (("hero", HERO_AOI_WKT), ("escarpment", ESCARPMENT_AOI_WKT)):
+        mine = independent_stats(slope, wkt)
+        say(f"CHECK {name}: {mine['acres']:.3f} acres of a grade of {R.SLOPE_THRESHOLD_PCT} or more, mean {mine['mean']:.3f}% over {mine['pixels']} pixels")
+        close(f"{name} acres of a grade of 10 or more, numpy against the SQL", mine["acres"], got[(name, "slope_gt_10pct_acres")], floor=mine["pixel_acres"])
+        close(f"{name} mean slope, numpy against the SQL", mine["mean"], got[(name, "mean_slope_pct")], floor=0.005)
 
 
 def independent_stats(slope_path, aoi_wkt):
-    """The slope statistics of an AOI read straight from the slope COG with rasterio and numpy: the check of `aoi_raster_stats`."""
-    import numpy as np
+    """The slope statistics of an AOI read straight from the slope COG with rasterio and numpy: the check of `aoi_raster_stats`.
+
+    Returns the acres of a grade of `SLOPE_THRESHOLD_PCT` or more (`>=`), the mean grade, the pixel count and the area of a pixel.
+    """
+    import numpy as np  # noqa: F401
     import rasterio
     from rasterio.features import geometry_mask
     from rasterio.warp import transform_geom
@@ -429,7 +483,7 @@ def independent_stats(slope_path, aoi_wkt):
         inside = geometry_mask([mapping(g)], out_shape=a.shape, transform=s.window_transform(win), invert=True)
         v = a[inside & (a != R.NODATA)].astype("float64")
         px = abs(s.res[0] * s.res[1])
-    return f"{(v > R.SLOPE_THRESHOLD_PCT).sum() * px / R.ACRE_M2:.3f} acres over {R.SLOPE_THRESHOLD_PCT}%, mean {v.mean():.3f}% over {v.size} pixels"
+    return {"acres": float((v >= R.SLOPE_THRESHOLD_PCT).sum() * px / R.ACRE_M2), "mean": float(v.mean()), "pixels": int(v.size), "pixel_acres": px / R.ACRE_M2}
 
 
 # --- main ----------------------------------------------------------------------------------------------------------------
@@ -462,7 +516,7 @@ def main(argv=None):
     spark.sql(f"USE SCHEMA {c['schema']}")
     from databricks.labs.gbx import register
 
-    register(spark, only=["gbx_rst_fromfile", "gbx_rst_xyzpyramid", "gbx_rst_tooverlappingtiles", "gbx_rst_slope", "gbx_rst_hillshade", "gbx_rst_stats_partial"])
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_xyzpyramid", "gbx_rst_tooverlappingtiles", "gbx_rst_slope", "gbx_rst_hillshade", "gbx_rst_color_relief", "gbx_rst_stats_partial"])
     t_all = time.time()
     made = derive(spark, c, force=ns.force.lower() in ("1", "true", "yes")) if {"derive", "rasters", "tiles"} & set(steps) else {}
     if "rasters" in steps:
@@ -471,10 +525,10 @@ def main(argv=None):
         build_tiles(spark, c, made, names)
     if "publish" in steps:
         publish(spark, c, names)
-    if "check" in steps:
-        check(spark, c)
     if "serving" in steps:
         install_uc(c, ns.gbx_wheel, ns.warehouse_id, ns.gbx_uc_schema)
+    if "check" in steps:
+        check(spark, c, ns.warehouse_id)
     say(f"DONE in {time.time() - t_all:.0f}s")
 
 

@@ -5,13 +5,13 @@ Pure frame builders over the GeoBrix pyramid function, so a host test runs them;
 | tileset | source | zooms | tiles | table |
 |---|---|---|---|---|
 | `naip` | the latest vintage of NAIP, RGB, over the pad-scale window | 12-17 | lossy WebP | `tiles_webp` |
-| `hillshade` | the hillshade of the 10 m DEM | 8-14 | PNG | `tiles_png` |
-| `slope` | the slope overlay: coral over a 10% grade, clear below | 8-14 | RGBA PNG | `tiles_png` |
+| `hillshade` | the hillshade of the 10 m DEM | 8-14 | lossy WebP (grey) | `tiles_webp` |
+| `slope` | the slope overlay: coral from a 10% grade, clear below | 8-14 | RGBA PNG | `tiles_png` |
 
 A GeoBrix tile table holds one tile type, so each type has its own table (`tiles_mvt` is the vector tiles' one, written by
 `tiles_task.py`), and the view `tiles` joins them for a reader that asks by tileset. A pyramid renders a tile through
-rio-tiler. A Serverless task decodes at most 64 MiB of a virtual tile, and a source of the basin's size is far over it, so the
-work is split by tile: one job for each tile of a parent zoom reads its window and renders the zooms from the parent up,
+rio-tiler. A Serverless task decodes at most 64 MiB of a virtual tile, and the renderer refuses a larger one with a Fix (it
+used to give no rows). A source of the basin's size is far over it, so it is rendered from windows, split by tile: one job for each tile of a parent zoom reads its window and renders the zooms from the parent up,
 and one job reads the whole raster from an overview and renders the zooms above the parent.
 """
 
@@ -25,8 +25,8 @@ Tileset = namedtuple("Tileset", "name fmt table zmin zmax description parent low
 # low_res: the pixel size in metres the zooms above the parent are read at (one job reads the whole raster, from an overview)
 TILESETS = (
     Tileset("naip", "WEBP", "tiles_webp", 12, 17, "NAIP aerial imagery, the latest flight, over the pad-scale window", 15, 8.0),
-    Tileset("hillshade", "PNG", "tiles_png", 8, 14, "Hillshade of the 10 m elevation of the basin", 11, 100.0),
-    Tileset("slope", "PNG", "tiles_png", 8, 14, "Slope over a 10 percent grade, in coral, over the basin", 11, 100.0),
+    Tileset("hillshade", "WEBP", "tiles_webp", 8, 14, "Hillshade of the 10 m elevation of the basin", 11, 100.0),
+    Tileset("slope", "PNG", "tiles_png", 8, 14, "Slope of 10 percent or more, in coral, over the basin", 11, 100.0),
 )
 BY_NAME = {t.name: t for t in TILESETS}
 TABLE_OF_TYPE = {"mvt": "tiles_mvt", "png": "tiles_png", "webp": "tiles_webp"}
@@ -51,6 +51,15 @@ def expected_tiles(bounds_4326, z, footprint=None):
     if footprint is None:
         return sum(1 for _ in tiles)
     return sum(1 for t in tiles if box(*tms.bounds(t)).intersects(footprint))
+
+
+def expected_tile_set(bounds_4326, z, footprint):
+    """The `(z, x, y)` of the zoom `z` tiles that meet the raster itself (its `footprint`), as a set."""
+    import morecantile
+    from shapely.geometry import box
+
+    tms = morecantile.tms.get("WebMercatorQuad")
+    return {(t.z, t.x, t.y) for t in tms.tiles(*bounds_4326, [int(z)]) if box(*tms.bounds(t)).intersects(footprint)}
 
 
 def raster_footprint(path):
@@ -99,12 +108,29 @@ def shard_jobs(path, bounds_4326, zmin, zmax, parent, low_res, buffer_zoom=None)
     return jobs
 
 
+# the first bytes of each format: the renderer gives a transparent PNG for a tile outside the raster, whatever format was asked
+_MAGIC_HEX = {"PNG": "89504E47", "WEBP": "52494646", "JPEG": "FFD8FF"}
+
+
+def only_format(frame, fmt, col="bytes"):
+    """`frame` without the rows whose payload is not `fmt`.
+
+    A tile that lies outside the raster (the corner of a window's box, beside a slanted raster) is a transparent PNG
+    whatever the format asked for, and a tile table holds one type. Such a tile is an empty tile, and a missing row means an
+    empty tile, so it is left out. A tile that failed to render for another reason is not told from it here: the task's count
+    of the tiles that meet the raster names any tile that is missing.
+    """
+    magic = _MAGIC_HEX[fmt.upper()]
+    return frame.where(F.hex(F.substring(F.col(col), 1, len(magic) // 2)) == magic)
+
+
 def pyramid_frame(spark, jobs, fmt="PNG", size=256, resampling="bilinear", rescale="auto"):
     """`(z, x, y, bytes)` for each job (`Job`, or a `(path, zmin, zmax)` tuple that reads the whole file).
 
     Each job is a row and the rows are spread by a column (the only way to get a task for each on Serverless). A window is
-    opened as a virtual tile, so only its blocks are read; a whole raster over 64 MiB decoded is refused by the renderer and
-    gives no rows, which is why large rasters go through `shard_jobs`.
+    opened as a virtual tile, so only its blocks are read. A whole raster over the read cap (64 MiB decoded on Serverless) is
+    refused by the renderer with a Fix that names the windows: `shard_jobs` makes them, which is how a source the size of
+    the basin is rendered.
     """
     from databricks.labs.gbx.rasterx import functions as rx
 
@@ -125,7 +151,7 @@ def pyramid_frame(spark, jobs, fmt="PNG", size=256, resampling="bilinear", resca
     frame = parts[0]
     for p in parts[1:]:
         frame = frame.unionByName(p)
-    return frame
+    return only_format(frame, fmt)
 
 
 def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None):

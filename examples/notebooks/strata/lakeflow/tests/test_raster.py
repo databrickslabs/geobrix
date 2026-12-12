@@ -86,23 +86,22 @@ def test_hillshade_is_brighter_facing_the_sun():
     assert a > b
 
 
-def test_overlay_is_coral_over_ten_percent_and_clear_below(tmp_path):
-    s = np.array([[5.0, 9.9, 10.5, 15.0, 40.0, R.NODATA]], dtype="float32")
-    rgba = R.slope_overlay_rgba(s)
+def test_the_oracle_overlay_is_coral_from_ten_percent_and_clear_below():
+    s = np.array([[5.0, 9.99, 10.0, 15.0, 40.0, O.NODATA]], dtype="float32")
+    rgba = O.slope_overlay_rgba(s)
     assert rgba.shape == (4, 1, 6) and rgba.dtype == np.uint8
-    assert list(rgba[3, 0][:2]) == [0, 0] and rgba[3, 0, 5] == 0
-    assert (rgba[3, 0, 2:5] > 0).all() and rgba[3, 0, 4] >= rgba[3, 0, 3] >= rgba[3, 0, 2]
+    assert list(rgba[3, 0]) == [0, 0, 110, 180, 236, 0]  # 10 itself is coral: one comparison, >=, in SQL, overlay and check
     assert list(rgba[:3, 0, 3]) == list(R.CORAL)
 
 
-def test_blocks_give_the_same_answer_as_the_whole_array(tmp_path):
-    z = ramp(h=37, w=53, grade=0.12) + np.random.default_rng(1).normal(0, 0.4, (37, 53)).astype("float32")
-    src = write_tif(tmp_path / "dem.tif", z, from_origin(X0, Y0, 10, 10), nodata=R.NODATA)
-    dst = str(tmp_path / "slope.tif")
-    R.map_blocks(src, dst, lambda a: O.horn_slope_pct(a, 10.0, 10.0)[None], count=1, dtype="float32", nodata=R.NODATA, halo=1, block=16, tile=16)
-    with rasterio.open(dst) as d:
-        got = d.read(1)
-    assert np.allclose(got, O.horn_slope_pct(z, 10.0, 10.0), atol=1e-4)
+def test_the_colour_table_steps_at_the_threshold_and_names_nodata():
+    lines = R.slope_color_table().splitlines()
+    coral = "255 138 115"
+    assert lines[0] == f"nv {coral} 0" and lines[1] == f"0 {coral} 0"
+    assert lines[2] == f"9.99999 {coral} 0" and lines[3] == f"10 {coral} 110"
+    assert lines[-1] == f"100 {coral} 236"
+    values = [float(x.split()[0]) for x in lines[1:]]
+    assert values == sorted(values)  # gdaldem takes them in order
 
 
 def test_mosaic_warps_two_geographic_tiles_into_one_metric_grid(tmp_path):
@@ -177,7 +176,7 @@ def test_gbx_slope_on_overlapping_tiles_equals_the_oracle_with_no_seam(spark, tm
     assert (got[1:-1, 1:-1] != O.NODATA).all()
     assert np.allclose(got[1:-1, 1:-1], want[1:-1, 1:-1], atol=5e-3)
     inner = want[1:-1, 1:-1]
-    assert (got[1:-1, 1:-1] > 10).sum() == (inner > 10).sum()  # the area over a 10% grade
+    assert (got[1:-1, 1:-1] >= 10).sum() == (inner >= 10).sum()  # the area of a grade of 10 or more
 
 
 @needs_osgeo
@@ -191,6 +190,36 @@ def test_gbx_hillshade_on_overlapping_tiles_matches_the_oracle(spark, tmp_path):
         got = d.read(1).astype("float64")
     a, b = got[1:-1, 1:-1], want[1:-1, 1:-1].astype("float64")
     assert abs(a.mean() - b.mean()) < 1.0 and np.abs(a - b).max() <= 2
+
+
+def test_pointwise_tiles_need_no_overlap(spark, tmp_path):
+    """The overlay is cut with no overlap (a colour is a pointwise function): the tiles join with no gap or repeat."""
+    z, dem = _dem(tmp_path)
+    paths, cog = _tiles_back(spark, tmp_path, dem, lambda c: c, name="p", overlap=0)
+    with rasterio.open(cog) as d:
+        assert np.array_equal(d.read(1), z)
+
+
+@needs_osgeo
+def test_gbx_color_relief_on_slope_tiles_equals_the_oracle_overlay(spark, tmp_path):
+    rng = np.random.default_rng(5)
+    slope = rng.uniform(0, 30, (300, 330)).astype("float32")
+    slope[:5, :5] = 10.0  # a grade of exactly 10 is coral
+    slope[10, :4] = [9.9995, 9.99, 10.0, 10.5]
+    slope[20, :3] = O.NODATA
+    path = write_tif(tmp_path / "slope.tif", slope, from_origin(X0, Y0, 10, 10), nodata=O.NODATA)
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    table = R.slope_color_table()
+    paths, cog = _tiles_back(spark, tmp_path, path, lambda c: rx.rst_color_relief(c, table), name="overlay", overlap=0)
+    want = O.slope_overlay_rgba(slope)
+    with rasterio.open(cog) as d:
+        got = d.read()
+    assert got.shape == want.shape
+    assert ((got[3] > 0) == (want[3] > 0)).all()  # the same pixels are coral: the one comparison, >=
+    on = want[3] > 0
+    assert (got[:3][:, on] == np.array(R.CORAL)[:, None]).all()
+    assert np.abs(got[3].astype(int) - want[3].astype(int)).max() <= 2
 
 
 # --- NLCD ----------------------------------------------------------------------------------------------------------------
@@ -361,6 +390,24 @@ def test_a_large_aoi_reads_a_coarser_window_instead_of_failing(spark, synthetic_
     assert (R.read_resolution(10.0, 1e11) ** 2) * R.WINDOW_PIXELS >= 1e11 * 0.99
 
 
+def test_a_grade_past_the_last_histogram_bucket_still_counts_as_ten_or_more(spark, tmp_path):
+    """Buckets are one percent wide up to 1000: the pixels of a grade of 10 or more are the valid ones less the lower buckets."""
+    slope = np.full((100, 100), 5.0, dtype="float32")
+    slope[:, :25] = 15.0
+    slope[:, 25:50] = 2500.0  # a near-vertical face: outside the histogram, still over 10
+    path = write_tif(tmp_path / "steep.tif", slope, from_origin(X0, Y0, 10, 10), nodata=O.NODATA)
+    import shapely
+    from pyspark.sql import functions as F
+
+    foot = box(*transform_bounds(UTM13, "EPSG:4326", X0, Y0 - 1000, X0 + 1000, Y0))
+    df = spark.createDataFrame([("slope", path, 10.0, bytes(shapely.to_wkb(foot)))], "kind string, file string, res_m double, wkb binary")
+    df.select("kind", "file", "res_m", F.expr("st_geomfromwkb(wkb, 4326)").alias("footprint")).createOrReplaceTempView("steep_t")
+    aoi = lonlat_polygon(X0 + 100, Y0 - 900, X0 + 900, Y0 - 100)
+    got = {r.metric: r.value for r in R.aoi_raster_stats(spark, aoi.wkt, "steep_t").collect()}
+    # across x 100..900 m: 150 m of 15%, 250 m of 2500% and 400 m of 5%, so 400 m of the 800 m width is a grade of 10 or more
+    assert got["slope_gt_10pct_acres"] == pytest.approx(400 * 800 / R.ACRE_M2, rel=0.02)
+
+
 def test_the_sql_file_has_no_placeholder_left_after_the_uc_fill():
     ddl = R.aoi_function_ddl("cat", "strata", "cat.gbx")
     assert "{{" not in ddl and "}}" not in ddl
@@ -378,8 +425,8 @@ def test_the_tilesets_and_their_tables():
     by = {t.name: t for t in T.TILESETS}
     assert (by["naip"].zmin, by["naip"].zmax, by["naip"].fmt, by["naip"].table) == (12, 17, "WEBP", "tiles_webp")
     assert all(t.zmin < t.parent <= t.zmax for t in T.TILESETS)
-    assert (by["hillshade"].zmin, by["hillshade"].zmax, by["hillshade"].fmt, by["hillshade"].table) == (8, 14, "PNG", "tiles_png")
-    assert (by["slope"].zmin, by["slope"].zmax, by["slope"].table) == (8, 14, "tiles_png")
+    assert (by["hillshade"].zmin, by["hillshade"].zmax, by["hillshade"].fmt, by["hillshade"].table) == (8, 14, "WEBP", "tiles_webp")
+    assert (by["slope"].zmin, by["slope"].zmax, by["slope"].fmt, by["slope"].table) == (8, 14, "PNG", "tiles_png")  # alpha must be exact
     assert T.TABLE_OF_TYPE == {"mvt": "tiles_mvt", "png": "tiles_png", "webp": "tiles_webp"}
 
 
@@ -415,13 +462,12 @@ def test_expected_tile_count_matches_a_rendered_pyramid(spark, tmp_path):
     assert im.mode == "RGBA"
 
 
-def test_slope_tiles_are_coral_above_ten_percent_and_clear_below(spark, tmp_path):
+def test_slope_tiles_are_coral_from_ten_percent_and_clear_below(spark, tmp_path):
     from tiles import _raster as T
 
     slope = np.full((256, 256), 5.0, dtype="float32")
     slope[:, 128:] = 15.0
-    sp = write_tif(tmp_path / "slope.tif", slope, from_origin(500000, 3540000, 8, 8), nodata=R.NODATA)
-    out = R.overlay_from_slope(sp, str(tmp_path / "overlay.tif"), block=128, tile=64)
+    out = write_tif(tmp_path / "overlay.tif", O.slope_overlay_rgba(slope), from_origin(500000, 3540000, 8, 8))
     jobs = T.shard_jobs(out, T.raster_bounds(out), 14, 14, parent=14, low_res=64.0)
     frame = T.pyramid_frame(spark, jobs, fmt="PNG")
     import io
@@ -460,3 +506,54 @@ def test_the_preset_table_has_one_row_per_area_and_metric_and_is_documented():
     assert sql.startswith("CREATE OR REPLACE TABLE c.s.aoi_raster_stats_preset AS")
     assert "SELECT 'hero' AS aoi_name, metric, value, unit FROM c.s.aoi_raster_stats('POLYGON" in sql and "'escarpment'" in sql
     assert list(R.PRESET_COLUMNS) == ["aoi_name", "metric", "value", "unit"]
+
+
+# --- the task's own rules ------------------------------------------------------------------------------------------------
+
+
+def test_naip_with_no_year_folder_is_refused_with_a_fix(tmp_path):
+    from tiles import raster_task as task
+
+    (tmp_path / "naip" / "2024").mkdir(parents=True)
+    (tmp_path / "naip" / "2024" / "a.tif").write_bytes(b"x")
+    assert list(task.naip_files(str(tmp_path))) == ["2024"]
+    (tmp_path / "naip" / "loose.tif").write_bytes(b"x")
+    with pytest.raises(RuntimeError, match="not in a year folder.*Fix:"):
+        task.naip_files(str(tmp_path))
+
+
+def test_the_check_tolerance_is_one_percent_with_a_floor_for_a_few_pixels():
+    from tiles import raster_task as task
+
+    task.close("a mean", 1.339, 1.34)  # within 1%
+    task.close("a few pixels", 0.60, 0.62, floor=0.0247)  # 0.02 acres apart is under one pixel
+    with pytest.raises(RuntimeError, match="not within 1%"):
+        task.close("a mean", 1.2, 1.34)
+    with pytest.raises(RuntimeError, match="not within 1%"):
+        task.close("an area", 900.0, 904.68 * 1.02)
+
+
+def test_the_tiles_that_meet_a_raster_are_listed_by_zoom(tmp_path):
+    from tiles import _raster as T
+
+    path = write_tif(tmp_path / "x.tif", np.zeros((64, 64), "uint8"), from_origin(500000, 3540000, 100, 100))
+    bounds, outline = T.raster_bounds(path), T.raster_footprint(path)
+    for z in (10, 12):
+        got = T.expected_tile_set(bounds, z, outline)
+        assert len(got) == T.expected_tiles(bounds, z, outline) and all(t[0] == z for t in got)
+
+
+def test_a_transparent_png_for_a_tile_outside_the_raster_is_not_a_webp_tile(spark):
+    from PIL import Image
+    from tiles import _raster as T
+
+    def encode(fmt):
+        import io
+
+        buf = io.BytesIO()
+        Image.new("RGBA", (8, 8), (0, 0, 0, 0)).save(buf, fmt)
+        return buf.getvalue()
+
+    df = spark.createDataFrame([(1, encode("PNG")), (2, encode("WEBP"))], "z int, bytes binary")
+    assert [r.z for r in T.only_format(df, "WEBP").collect()] == [2]
+    assert [r.z for r in T.only_format(df, "PNG").collect()] == [1]

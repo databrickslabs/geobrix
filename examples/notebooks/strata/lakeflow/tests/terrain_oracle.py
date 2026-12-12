@@ -10,6 +10,8 @@ import math
 import numpy as np
 
 NODATA = -9999.0
+CORAL = (255, 138, 115)
+THRESHOLD = 10  # percent: a grade of 10 or more is coral, the one comparison (>=) everywhere
 
 
 def _bad(z, nodata):
@@ -54,4 +56,19 @@ def horn_hillshade(z, xres, yres, nodata=NODATA, azimuth=315.0, altitude=45.0, z
     inner[_any3x3(_bad(z, nodata))] = 0
     out = np.zeros(z.shape, dtype="uint8")
     out[1:-1, 1:-1] = inner
+    return out
+
+
+def slope_overlay_rgba(slope, nodata=NODATA):
+    """The slope as a `(4, h, w)` uint8 picture, the oracle of `gbx_rst_color_relief` with `raster.slope_color_table()`.
+
+    Clear below a grade of 10; coral from 10 (`>=`) with an alpha of 110 that grows 14 for each percent to 236 at 19. A
+    NoData pixel is clear. The colour is coral everywhere, so only the alpha varies.
+    """
+    s = np.asarray(slope, dtype="float64")
+    valid = (s != nodata) & np.isfinite(s)
+    alpha = np.where(valid & (s >= THRESHOLD), np.clip(110 + (s - THRESHOLD) * 14, 110, 236), 0)
+    out = np.zeros((4,) + s.shape, dtype="uint8")
+    out[0], out[1], out[2] = CORAL
+    out[3] = np.round(alpha).astype("uint8")
     return out

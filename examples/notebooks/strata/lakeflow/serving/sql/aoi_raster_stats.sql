@@ -7,7 +7,7 @@ CREATE OR REPLACE FUNCTION {{function}}(
   aoi_wkt STRING COMMENT 'The area of interest as WKT in EPSG:4326, longitude first'
 )
 RETURNS TABLE (metric STRING, value DOUBLE, unit STRING)
-COMMENT 'Slope, ground disturbance and elevation over an area of interest. slope_gt_10pct_acres is the area whose slope is over a 10 percent grade, disturbed_acres the area of NLCD developed classes 21 to 24 plus barren class 31 (a proxy for a cleared pad), mean_slope_pct the mean grade, and min, max and mean elevation in metres. Every metric is 0 for an area the rasters do not cover. aoi_wkt is a WKT polygon in EPSG:4326. Example: SELECT * FROM aoi_raster_stats(''POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))'')'
+COMMENT 'Slope, ground disturbance and elevation over an area of interest. slope_gt_10pct_acres is the area whose slope is a 10 percent grade or more (grid area in the UTM zone of the slope raster), disturbed_acres the area of NLCD developed classes 21 to 24 plus barren class 31 (a proxy for a cleared pad), mean_slope_pct the mean grade, and min, max and mean elevation in metres. Every metric is 0 for an area the rasters do not cover. aoi_wkt is a WKT polygon in EPSG:4326. Example: SELECT * FROM aoi_raster_stats(''POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))'')'
 RETURN
 WITH aoi AS (
   SELECT {{aoi_geom}} AS g, {{aoi_area_m2}} AS area_m2
@@ -44,8 +44,9 @@ elev AS (
 ),
 summary AS (
   SELECT
-    -- buckets are one percent wide: bucket n holds grades from n to n + 1, so slice from the 11th (index 10) is a grade of 10 or more
-    (SELECT coalesce(sum(aggregate(slice(h, 11, greatest(size(h) - 10, 0)), CAST(0 AS BIGINT), (a, x) -> a + x) * px_m2), 0.0) / 4046.8564224 FROM slope) AS slope_gt_10pct_acres,
+    -- buckets are one percent wide: bucket n holds grades from n to n + 1, so the first ten hold a grade under 10. The pixels
+    -- of a grade of 10 or more are the valid ones less those, so a grade past the last bucket (1000 or more) counts too.
+    (SELECT coalesce(sum((p.count - aggregate(slice(h, 1, 10), CAST(0 AS DOUBLE), (a, x) -> a + x)) * px_m2), 0.0) / 4046.8564224 FROM slope) AS slope_gt_10pct_acres,
     -- NLCD classes are bucket indexes: 21, 22, 23, 24 and 31 are the 22nd, 23rd, 24th, 25th and 32nd elements
     (SELECT coalesce(sum((coalesce(try_element_at(h, 22), 0) + coalesce(try_element_at(h, 23), 0) + coalesce(try_element_at(h, 24), 0)
                           + coalesce(try_element_at(h, 25), 0) + coalesce(try_element_at(h, 32), 0)) * px_m2), 0.0) / 4046.8564224 FROM cover) AS disturbed_acres,

@@ -14,9 +14,9 @@ The example is a Lakeflow bundle. It prepares the data once, serves it from the 
 - [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 6 Python helpers.
 - [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 2 functions, 3 Python helpers.
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 3 functions.
+- [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 3 formats.
 - [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 2 functions.
-- [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 2 functions.
 - [GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables](https://databrickslabs.github.io/geobrix/docs/readers/geoparquet): 1 Python helper.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
@@ -26,9 +26,9 @@ The example is a Lakeflow bundle. It prepares the data once, serves it from the 
 
 ### Functions called
 
-12 functions, by SQL name. The Python API drops the `gbx_` prefix.
+13 functions, by SQL name. The Python API drops the `gbx_` prefix.
 
-`gbx_rst_fromfile`, `gbx_rst_hillshade`, `gbx_rst_histogram`, `gbx_rst_pixelheight`, `gbx_rst_pixelwidth`, `gbx_rst_slope`, `gbx_rst_stats_partial`, `gbx_rst_tooverlappingtiles`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`, `gbx_st_subdivide`, `gbx_tile_id`
+`gbx_rst_color_relief`, `gbx_rst_fromfile`, `gbx_rst_hillshade`, `gbx_rst_histogram`, `gbx_rst_pixelheight`, `gbx_rst_pixelwidth`, `gbx_rst_slope`, `gbx_rst_stats_partial`, `gbx_rst_tooverlappingtiles`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`, `gbx_st_subdivide`, `gbx_tile_id`
 
 Python helpers: `geoparquet.gbx_geoparquet_read`, `pmtiles.pmtiles_info`, `sample.ArcGisFeatureDownloader`, `sample.DemDownloader`, `sample.NaipDownloader`, `sample.OvertureClient`, `sample.fetch_files`, `sample.raster_valid`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`.
 

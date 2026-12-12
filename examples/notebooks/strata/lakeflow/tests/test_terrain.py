@@ -420,3 +420,124 @@ def test_gbx_contours_and_bands_of_a_cone_agree_with_the_dem(tt, spark, tmp_path
     want = X.band_area_acres(dem, zone.wkt, X.LEASE_BREAKS)
     assert abs(x_area - want) <= 0.01 * want, (x_area, want)
 
+
+# --- the area products -----------------------------------------------------------------------------------------------------------
+
+
+def write_naip(path, x0, y0, w, h, res=0.6, value=120, count=4):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    a = np.full((count, h, w), value, dtype="uint8")
+    a[3] = 200  # the near-infrared band
+    a[0] += (np.arange(w)[None, :] % 50).astype("uint8")  # something to see
+    with rasterio.open(path, "w", driver="GTiff", height=h, width=w, count=count, dtype="uint8", crs=UTM13, transform=from_origin(x0, y0, res, res), tiled=True, blockxsize=256, blockysize=256) as d:
+        d.write(a)
+    return str(path)
+
+
+def synthetic_lease(tmp_path):
+    """Two NAIP files side by side (2024) and one older (2022), and a lease polygon over the seam, in EPSG:4326."""
+    root = tmp_path / "naip"
+    a24 = write_naip(root / "2024" / "a.tif", X0, Y0, 3000, 3000)
+    b24 = write_naip(root / "2024" / "b.tif", X0 + 1800, Y0, 3000, 3000)  # adjoins a: 1,800 m from its left edge
+    a22 = write_naip(root / "2022" / "a.tif", X0, Y0, 3000, 3000, value=80)
+    far = write_naip(root / "2024" / "far.tif", X0 + 20000, Y0, 500, 500)  # 20 km east: not over the lease
+    lease = lonlat_box(X0 + 1200, Y0 - 1000, X0 + 2400, Y0 - 300)  # 1,200 m by 700 m across the seam
+    return [a24, b24, a22, far], lease
+
+
+def test_the_newest_flight_over_the_lease_is_chosen_and_a_far_file_is_left_out(tt, tmp_path):
+    X, _ = tt
+    files, lease = synthetic_lease(tmp_path)
+    year, kept, note = X.naip_choice(files, lease.wkt)
+    assert year == 2024 and [Path(f).name for f in kept] == ["a.tif", "b.tif"] and "2024 flight, 2 file(s) at 0.6 m" in note
+    assert X.naip_choice(files[2:3], lease.wkt)[0] == 2022  # only the old flight: it is what there is
+    assert X.naip_choice(files[3:], lease.wkt)[0] is None  # nothing over the lease
+
+
+def test_files_of_two_pixel_sizes_keep_the_size_that_covers_more_of_the_lease(tt, tmp_path):
+    X, _ = tt
+    root = tmp_path / "naip" / "2024"
+    coarse = write_naip(root / "c.tif", X0, Y0, 3000, 3000)  # 0.6 m, over the whole lease
+    fine = write_naip(root / "f.tif", X0 + 2300, Y0, 3000, 5000, res=0.3)  # 0.3 m, over a corner of it
+    lease = lonlat_box(X0 + 1200, Y0 - 1000, X0 + 2400, Y0 - 300)
+    year, kept, note = X.naip_choice([coarse, fine], lease.wkt)
+    assert [Path(f).name for f in kept] == ["c.tif"] and "1 file(s) at another pixel size left out" in note
+
+
+def test_chunks_cover_the_lease_box_on_the_pixel_grid_and_meet_on_pixel_edges(tt, tmp_path):
+    X, _ = tt
+    from shapely import wkt
+
+    files, lease = synthetic_lease(tmp_path)
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    vrt = mint_vrt(files[:2], out=str(tmp_path / "n.vrt"))
+    chunks = X.chunk_windows(vrt, lease.wkt, "EPSG:4326", chunk_px=500)
+    boxes = [wkt.loads(w) for _, _, w in chunks]
+    import pyproj
+    from shapely.ops import transform, unary_union
+
+    union = unary_union(boxes)
+    box_utm = transform(pyproj.Transformer.from_crs("EPSG:4326", "EPSG:26913", always_xy=True).transform, lease)
+    assert union.contains(box(*box_utm.bounds)) and len(chunks) > 1
+    assert sum(b.area for b in boxes) == pytest.approx(union.area, rel=1e-9)  # no overlap
+    for b in boxes:  # every edge on a 0.6 m pixel edge of the raster, counted from its corner
+        assert all(abs(((v - (X0 if i % 2 == 0 else Y0)) / 0.6) - round((v - (X0 if i % 2 == 0 else Y0)) / 0.6)) < 1e-6 for i, v in enumerate(b.bounds))
+
+
+@pytest.fixture()
+def products(tt, spark, tmp_path, monkeypatch):
+    X, K = tt
+    from databricks.labs.gbx import register
+
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_clip", "gbx_rst_cog_convert"])
+    root = tmp_path / "vol"
+    (root / "cogs").mkdir(parents=True)
+    monkeypatch.setattr(K, "products_root", lambda c: str(root / "products"))
+    monkeypatch.setattr(K, "dirs", lambda c: {"raw": str(root / "raw"), "cogs": str(root / "cogs"), "tiles": str(root / "tiles")})
+    return X, K, root
+
+
+@needs_osgeo
+def test_the_dem_product_is_a_cog_that_covers_the_lease(products, spark, tmp_path):
+    X, K, root = products
+    z = bumpy(h=800, w=800)
+    dem = write_dem(root / "cogs" / "dem_10m.cog", z)
+    lease = lonlat_box(X0 + 1500, Y0 - 3500, X0 + 3500, Y0 - 1500)
+    out = K.dem_product(spark, {}, "lease", lease.wkt)
+    assert out.endswith("/products/lease/dem.tif")
+    problems, facts = X.product_check(out, lease.wkt, "EPSG:26913", 10.0)
+    assert problems == [] and facts["res"] == (10.0, 10.0) and facts["filled"] > 0.99
+    with rasterio.open(out) as d, rasterio.open(dem) as s:  # the heights are the DEM's
+        win = rasterio.windows.from_bounds(*d.bounds, s.transform).round_offsets().round_lengths()
+        a, b = d.read(1), s.read(1, window=win)
+        both = (a != d.nodata) & (b != s.nodata)
+        assert np.array_equal(a[both], b[both])
+
+
+@needs_osgeo
+def test_the_naip_product_is_a_cog_made_of_chunks_that_covers_the_lease(products, spark, tmp_path):
+    X, K, root = products
+    files, lease = synthetic_lease(tmp_path)
+    _, kept, _ = X.naip_choice(files, lease.wkt)
+    import unittest.mock as mock
+
+    with mock.patch.object(X, "PRODUCT_CHUNK_PX", 600):
+        out = K.naip_product(spark, {}, "lease", lease.wkt, kept)
+    assert out.endswith("/products/lease/naip.tif")
+    problems, facts = X.product_check(out, lease.wkt, "EPSG:26913", 0.6)
+    assert problems == [] and facts["count"] == 4 and facts["filled"] > 0.99
+    assert not (root / "products" / ".work_lease").exists()  # the scratch is gone
+
+
+@needs_osgeo
+def test_a_product_that_is_not_a_cog_or_misses_the_lease_or_has_the_wrong_pixel_size_fails_the_check(tt, tmp_path):
+    X, _ = tt
+    files, lease = synthetic_lease(tmp_path)
+    plain = files[0]  # a tiled GeoTIFF with no overviews: a valid COG only if it has the right layout
+    problems, _ = X.product_check(plain, lease.wkt, "EPSG:26913", 0.3)  # wrong stated pixel size
+    assert any("pixel size" in p for p in problems)
+    problems, _ = X.product_check(plain, lonlat_box(X0 + 9000, Y0 - 9000, X0 + 9500, Y0 - 8500).wkt, "EPSG:26913", 0.6)  # a lease it does not cover
+    assert any("do not cover" in p for p in problems)
+    problems, _ = X.product_check(plain, lease.wkt, "EPSG:32613", 0.6)  # wrong stated CRS
+    assert any("CRS" in p for p in problems)

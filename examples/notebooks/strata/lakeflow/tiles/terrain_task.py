@@ -48,7 +48,7 @@ from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 from tiles import _terrain as X  # noqa: E402
 
-STEPS = ("terrain", "terrain_check", "viewshed", "contours")
+STEPS = ("terrain", "terrain_check", "viewshed", "contours", "products")
 AOI_WKTS = {"hero": HERO_AOI_WKT, "escarpment": ESCARPMENT_AOI_WKT}
 REGISTER = [
     "gbx_rst_fromfile", "gbx_rst_terrainpyramid", "gbx_rst_terraindecode", "gbx_rst_sample", "gbx_rst_stats_partial", "gbx_rst_viewshed",
@@ -651,6 +651,170 @@ def check_contour_tiles(spark, table, info, n_tiles):
         raise RuntimeError(f"check failed: the sampled tiles hold layers {sorted(seen)}, expected {sorted(want)}.")
 
 
+# --- F. area products ----------------------------------------------------------------------------------------------------------
+
+DEM_PRODUCT_CALL = "gbx_rst_cog_convert(gbx_rst_clip(gbx_rst_fromfile('dem_10m.cog', NULL, <lease>, 'EPSG:4326', 10.0), <lease>, true, 'EPSG:4326'))"
+NAIP_PRODUCT_CALL = (
+    "mint_vrt(<NAIP files of the newest flight>) -> for each 2048-pixel chunk gbx_rst_clip(gbx_rst_fromfile(<vrt>, NULL, <chunk>, 'EPSG:26913', NULL), <lease>, true, 'EPSG:4326') "
+    "-> gtiff_gbx -> mint_vrt -> prepare_cog (the COG of the cog_gbx writer)"
+)
+PRODUCT_REGISTER = ["gbx_rst_clip", "gbx_rst_cog_convert", "gbx_rst_fromfile"]
+
+
+def products_root(c):
+    return f"/Volumes/{c['catalog']}/{c['schema']}/{X.PRODUCTS_VOLUME}"
+
+
+def ensure_products_volume(spark, c):
+    """The managed Volume `products` of the schema, made when it is not there."""
+    spark.sql(f"CREATE VOLUME IF NOT EXISTS `{c['catalog']}`.`{c['schema']}`.`{X.PRODUCTS_VOLUME}` COMMENT 'Raster products clipped to an area of interest, one COG for each file: <aoi_name>/naip.tif and <aoi_name>/dem.tif'")
+    if not os.path.isdir(products_root(c)):
+        raise RuntimeError(f"{products_root(c)} is not there after CREATE VOLUME. Fix: check the privileges on the schema.")
+
+
+def naip_for(spark, c, name, wkt):
+    """`(year, files, note)`: the newest NAIP flight over the lease and its files. From the landed `raw/naip/<year>/` and the change act's
+    `raw/naip_change/<window>/<year>/`, else from `raw/naip_aoi/<name>/<year>/`, else fetched there (`naip` was landed over the hero area only)."""
+    from databricks.labs.gbx.ds._listing import list_files
+
+    d = dirs(c)
+    files = []
+    window = "pad_window" if name == "hero" else name  # the change act's folder of the lease
+    for folder in (f"{d['raw']}/naip", f"{d['raw']}/naip_change/{window}", f"{d['raw']}/naip_aoi/{name}"):
+        if os.path.isdir(folder):
+            files += list_files(folder, r".*\.tiff?$", recursive=True, raise_on_empty=False)
+    year, kept, note = X.naip_choice(files, wkt)
+    if kept:
+        return year, kept, note
+    from databricks.labs.gbx.sample import NaipDownloader
+    from shapely import wkt as shp_wkt
+
+    x0, y0, x1, y1 = shp_wkt.loads(wkt).buffer(0.002).bounds
+    dl = NaipDownloader()
+    years = sorted({r["year"] for r in dl.discover((x0, y0, x1, y1), spark=spark).select("year").distinct().collect() if r["year"]})
+    if not years:
+        raise RuntimeError(f"no NAIP item over the {name} lease. Fix: NAIP has no flight there; leave the product out.")
+    out = f"{d['raw']}/naip_aoi/{name}/{years[-1]}"
+    say(f"NAIP {name}: none landed over the lease; fetching the {years[-1]} flight (flights: {years}) to {out}")
+    rows = dl.download((x0, y0, x1, y1), out, year=years[-1], max_mpp=None, spark=spark).collect()
+    bad = [r for r in rows if not r.is_out_file_valid]
+    if bad or not rows:
+        raise RuntimeError(f"{len(bad)} of {len(rows)} NAIP files did not download as valid files. Fix: run the step again.")
+    files = list_files(f"{d['raw']}/naip_aoi/{name}", r".*\.tiff?$", recursive=True)
+    year, kept, note = X.naip_choice(files, wkt)
+    if not kept:
+        raise RuntimeError(f"the NAIP files fetched for the {name} lease do not cover it. Fix: read the fetch.")
+    return year, kept, note + " (fetched for this lease)"
+
+
+def dem_product(spark, c, name, wkt):
+    """The DEM clipped to the lease as a COG: `gbx_rst_clip` of a window, `gbx_rst_cog_convert`. A lease of 10 m pixels is far under the tile cap."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    dem = f"{dirs(c)['cogs']}/dem_10m.cog"
+    tile = rx.rst_fromfile(F.lit(dem), None, F.lit(wkt), F.lit("EPSG:4326"), F.lit(10.0))
+    cog = rx.rst_cog_convert(rx.rst_clip(tile, F.lit(wkt), F.lit(True), F.lit("EPSG:4326")))
+    row = spark.range(1).select(cog.alias("t")).collect()[0].t
+    if row is None:
+        raise RuntimeError(f"the DEM clip of the {name} lease came back empty. Fix: the lease must lie inside the DEM.")
+    return write_tif(bytes(row["raster"]), f"{products_root(c)}/{name}/dem.tif")
+
+
+def naip_product(spark, c, name, wkt, files):
+    """The NAIP of the lease as a COG. The lease is 6,000+ pixels square with 4 bands, over the 64 MiB a task decodes, so it is cut into
+    2,048-pixel chunks: each is read from a VRT of the files, clipped by the lease and written as a GeoTIFF; a VRT joins the chunks and
+    the preparer makes the COG."""
+    import shutil
+
+    from databricks.labs.gbx import manager
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+    from databricks.labs.gbx.rasterx import functions as rx
+    from databricks.labs.gbx.ds._listing import list_files
+
+    work = f"{products_root(c)}/.work_{name}"
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work, exist_ok=True)
+    scratch = new_local_temp_dir("strata_products_")
+    try:
+        vrt = mint_vrt(files, out=f"{work}/naip.vrt")
+        chunks = X.chunk_windows(vrt, wkt, "EPSG:4326")
+        say(f"NAIP {name}: {len(files)} files -> {vrt}; {len(chunks)} chunk(s) of up to {X.PRODUCT_CHUNK_PX} pixels")
+        manager.register_sources(spark, only=["gtiff_gbx"])
+        rows = [(f"naip_r{r:03d}_c{cc:03d}", g) for r, cc, g in chunks]
+        df = spark.createDataFrame(rows, "source string, geom string").repartition(len(rows), "source")
+        tile = rx.rst_fromfile(F.lit(vrt), None, F.col("geom"), F.lit(X.DEM_CRS), None)
+        clipped = rx.rst_clip(tile, F.lit(wkt), F.lit(True), F.lit("EPSG:4326"))
+        df.select("source", clipped.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").mode("overwrite").save(f"{work}/chunks")
+        pieces = list_files(f"{work}/chunks", r".*\.tiff?$")
+        say(f"NAIP {name}: {len(pieces)} chunk(s) written")
+        out_dir = f"{products_root(c)}/{name}"
+        os.makedirs(out_dir, exist_ok=True)
+        cog = R.mosaic_to_cog(pieces, out_dir, "naip", scratch, resampling="AVERAGE")
+        target = f"{out_dir}/naip.tif"
+        os.replace(cog, target)
+        return target
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def build_products(spark, c):
+    ensure_products_volume(spark, c)
+    rows = []
+    for name, wkt in AOI_WKTS.items():
+        t0 = time.time()
+        dem = dem_product(spark, c, name, wkt)
+        say(f"PRODUCT {name} dem: {dem} {os.path.getsize(dem)} bytes ({time.time() - t0:.1f}s)")
+        rows.append((name, "dem", dem, None, None, DEM_PRODUCT_CALL))
+        t0 = time.time()
+        year, files, note = naip_for(spark, c, name, wkt)
+        say(f"PRODUCT {name} naip: {note}")
+        naip = naip_product(spark, c, name, wkt, files)
+        say(f"PRODUCT {name} naip: {naip} {os.path.getsize(naip)} bytes ({time.time() - t0:.1f}s)")
+        rows.append((name, "naip", naip, year, note, NAIP_PRODUCT_CALL))
+    table = write_products_table(spark, c, rows)
+    check_products(spark, c, table)
+    return table
+
+
+def write_products_table(spark, c, rows):
+    """`aoi_products`: one row for each product file."""
+    from _geo import PRODUCT
+
+    data = []
+    for name, kind, path, vintage, note, call in rows:
+        f = X.raster_facts(path)
+        data.append((name, kind, path, int(os.path.getsize(path)), f["crs"], float(f["res"][0]), int(f["width"]), int(f["height"]), f["bbox_wkb"], int(vintage) if vintage else None, note, call))
+    df = spark.createDataFrame(data, "aoi_name string, kind string, path string, bytes long, crs string, pixel_size_m double, width int, height int, bbox_wkb binary, vintage int, note string, gbx_call string")
+    df = df.select("aoi_name", "kind", "path", "bytes", "crs", "pixel_size_m", "width", "height", PRODUCT.from_wkb(F.col("bbox_wkb"), F.lit(4326)).alias("bbox"), "vintage", "note", "gbx_call", F.current_timestamp().alias("created_at"))
+    table = fq(c, "aoi_products")
+    df.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+    comment(spark, table, "Raster products clipped to the preset areas of interest, each one a Cloud Optimized GeoTIFF in the Volume products: the newest NAIP flight (naip) and the 10 m DEM (dem) of each lease. One row for each file; the Files API serves path. A plain table, Lakehouse//RT reads it.")
+    cols = {
+        "aoi_name": "hero or escarpment", "kind": "naip (aerial imagery, 4 bands) or dem (elevation in metres)", "path": "Volume path of the COG", "bytes": "Size of the file in bytes",
+        "crs": "Coordinate reference system of the file", "pixel_size_m": "Pixel size in metres", "width": "Width in pixels", "height": "Height in pixels",
+        "bbox": "Bounding box of the file as a GEOMETRY(4326)", "vintage": "Year of the NAIP flight; NULL for the DEM", "note": "Which files the product was made from",
+        "gbx_call": "The GeoBrix calls that made the file", "created_at": "When the row was written",
+    }
+    for col, text in cols.items():
+        column_comment(spark, table, col, text)
+    say(f"PRODUCTS {table}: {len(data)} rows")
+    return table
+
+
+def check_products(spark, c, table):
+    """Fail the task unless every product file is a valid COG that covers its lease, says the CRS and pixel size the table states, and holds data."""
+    rows = spark.table(table).select("aoi_name", "kind", "path", "bytes", "crs", "pixel_size_m").collect()
+    if len(rows) != 2 * len(AOI_WKTS):
+        raise RuntimeError(f"check failed: {len(rows)} product rows, expected {2 * len(AOI_WKTS)}.")
+    for r in rows:
+        problems, facts = X.product_check(r.path, AOI_WKTS[r.aoi_name], r.crs, r.pixel_size_m)
+        say(f"CHECK product {r.aoi_name} {r.kind}: {r.bytes} bytes, {facts['width']}x{facts['height']} px, {facts['count']} band(s), {facts['crs']}, pixel {facts['res'][0]:g} m, {facts['filled']:.1%} filled, problems: {problems or 'none'}")
+        if problems or os.path.getsize(r.path) != r.bytes:
+            raise RuntimeError(f"check failed: product {r.path}: {problems or 'the size differs from the table'}. Fix: read the product step.")
+
+
 # --- main ----------------------------------------------------------------------------------------------------------------------
 
 
@@ -685,6 +849,8 @@ def main(argv=None):
         build_viewshed(spark, c)
     if "contours" in steps:
         build_contours(spark, c)
+    if "products" in steps:
+        build_products(spark, c)
     say(f"DONE in {time.time() - t_all:.0f}s")
 
 

@@ -1,4 +1,4 @@
-"""Terrain from the 3DEP DEM for the 3D map: terrain-RGB tiles, a viewshed and contours and bands.
+"""Terrain from the 3DEP DEM for the 3D map: terrain-RGB tiles, a viewshed, contours and bands, and the area products.
 
 Pure frame builders and checks over GeoBrix functions, so a host test runs them; `terrain_task.py` runs them on Databricks.
 
@@ -661,3 +661,149 @@ def band_area_acres(path, zone_wkt, breaks, crs="EPSG:4326"):
             valid &= a != d.nodata
         return float(valid.sum() * abs(d.transform.a * d.transform.e) / 4046.8564224)
 
+
+# --- the area products ---------------------------------------------------------------------------------------------------------
+
+# For each preset lease, one COG of the newest NAIP flight and one of the DEM, clipped to the lease, in a managed Volume of the schema:
+# /Volumes/<catalog>/<schema>/products/<aoi_name>/naip.tif and dem.tif. A governed raster product that leaves the lakehouse as a file.
+PRODUCTS_VOLUME = "products"
+PRODUCT_CHUNK_PX = 2048  # a chunk of NAIP is 2,048 pixels square, 4 bands: 16 MB, far under the 64 MiB a Serverless task decodes
+COVER_TOLERANCE_M = 1.0  # the COG's bounds may stop this far inside the lease (a pixel is 0.6 m for NAIP, 10 m for the DEM: all-touched keeps the edge pixels)
+FILLED_MIN_SHARE = 0.98  # of the pixels inside the lease must hold data
+
+
+def raster_facts(path):
+    """What a product file says about itself: `{crs, res, width, height, bounds, bbox_wkb}` (bounds in the file's CRS, the box in EPSG:4326)."""
+    import rasterio
+    import shapely
+    from databricks.labs.gbx.core.crs import crs_to_canonical
+    from rasterio.warp import transform_bounds
+
+    with rasterio.open(path) as d:
+        w, s, e, n = transform_bounds(d.crs, "EPSG:4326", *d.bounds, densify_pts=21)
+        return {
+            "crs": crs_to_canonical(d.crs), "res": (abs(d.res[0]), abs(d.res[1])), "width": d.width, "height": d.height,
+            "bounds": tuple(d.bounds), "bbox_wkb": bytes(shapely.to_wkb(shapely.box(w, s, e, n))), "count": d.count,
+        }
+
+
+def naip_choice(files, lease_wkt):
+    """`(year, files, note)`: the newest vintage that has NAIP over the lease, and the files of it that cover it.
+
+    `files` are paths in a year folder (`.../naip/<year>/x.tif`). A file counts when it meets the lease in more than a line. Files of
+    one flight can differ in pixel size (0.6 m and 0.3 m files side by side), and a mosaic needs one: the pixel size that covers the
+    most of the lease is kept, and the note names it and what was left out.
+    """
+    import rasterio
+    from pathlib import Path
+
+    import pyproj
+    from shapely import wkt as shp_wkt
+    from shapely.geometry import box
+    from shapely.ops import transform as shp_transform
+
+    lease = shp_wkt.loads(lease_wkt)
+    by_year = {}
+    for f in files:
+        try:
+            year = int(Path(f).parent.name)
+        except ValueError:
+            continue
+        with rasterio.open(f) as d:
+            foot = shp_transform(pyproj.Transformer.from_crs(d.crs, "EPSG:4326", always_xy=True).transform, box(*d.bounds))
+            share = foot.intersection(lease).area / lease.area
+            if share > 1e-6:
+                by_year.setdefault(year, []).append((f, share, round(abs(d.res[0]), 3)))
+    if not by_year:
+        return None, [], "no NAIP file meets the lease"
+    year = max(by_year)
+    groups = {}
+    for f, share, res in by_year[year]:
+        groups.setdefault(res, []).append((f, share))
+    res = max(groups, key=lambda r: sum(s for _, s in groups[r]))
+    kept = [f for f, _ in groups[res]]
+    left = sum(len(v) for r, v in groups.items() if r != res)
+    note = f"{year} flight, {len(kept)} file(s) at {res:g} m" + (f"; {left} file(s) at another pixel size left out" if left else "")
+    return year, sorted(kept), note
+
+
+def chunk_windows(path, aoi_wkt, crs, chunk_px=PRODUCT_CHUNK_PX):
+    """`[(row, col, wkt)]`: windows of at most `chunk_px` pixels, on the pixel grid of the raster `path`, that cover the box of the AOI.
+
+    `aoi_wkt` is in `crs`; the windows are polygons in the raster's own CRS. They meet on pixel edges, so the pieces join with no overlap.
+    """
+    import pyproj
+    import rasterio
+    from rasterio.windows import Window, bounds as win_bounds, from_bounds
+    from shapely import wkt as shp_wkt
+    from shapely.geometry import box
+    from shapely.ops import transform as shp_transform
+
+    with rasterio.open(path) as d:
+        g = shp_transform(pyproj.Transformer.from_crs(crs, d.crs, always_xy=True).transform, shp_wkt.loads(aoi_wkt))
+        win = from_bounds(*g.bounds, d.transform)
+        c0, r0 = max(0, int(math.floor(win.col_off))), max(0, int(math.floor(win.row_off)))
+        c1, r1 = min(d.width, int(math.ceil(win.col_off + win.width))), min(d.height, int(math.ceil(win.row_off + win.height)))
+        out = []
+        for ri, r in enumerate(range(r0, r1, chunk_px)):
+            for ci, c in enumerate(range(c0, c1, chunk_px)):
+                w = Window(c, r, min(chunk_px, c1 - c), min(chunk_px, r1 - r))
+                out.append((ri, ci, box(*win_bounds(w, d.transform)).wkt))
+    return out
+
+
+def cog_errors(path):
+    """The errors of GDAL's COG validator for `path` (empty for a valid COG); raises `OsgeoUnavailable` where GDAL's bindings are missing."""
+    from databricks.labs.gbx import _osgeo
+
+    validator = _osgeo.utils("samples.validate_cloud_optimized_geotiff", "the COG check", same_libgdal=False)
+    _warnings, errors, _details = validator.validate(str(path), full_check=True)
+    return list(errors)
+
+
+def product_check(path, lease_wkt, crs, res, tolerance_m=COVER_TOLERANCE_M, min_filled=FILLED_MIN_SHARE):
+    """`(problems, facts)`: what is wrong with a product file, as a list of sentences (empty when it is right).
+
+    It must validate as a COG, say the CRS and pixel size that were stated, cover the lease with its bounds (to within `tolerance_m`),
+    and hold data (not NoData, not zero in every band) in at least `min_filled` of the pixels inside the lease.
+    """
+    import numpy as np
+    import pyproj
+    import rasterio
+    from rasterio.features import geometry_mask
+    from rasterio.windows import Window, from_bounds
+    from shapely import wkt as shp_wkt
+    from shapely.geometry import box
+    from shapely.ops import transform as shp_transform
+
+    problems = []
+    facts = raster_facts(path)
+    errs = cog_errors(path)
+    if errs:
+        problems.append(f"not a valid COG: {errs[:3]}")
+    if facts["crs"] != crs:
+        problems.append(f"CRS is {facts['crs']}, stated {crs}")
+    if abs(facts["res"][0] - res) > 1e-6 or abs(facts["res"][1] - res) > 1e-6:
+        problems.append(f"pixel size is {facts['res']}, stated {res}")
+    with rasterio.open(path) as d:
+        lease = shp_transform(pyproj.Transformer.from_crs("EPSG:4326", d.crs, always_xy=True).transform, shp_wkt.loads(lease_wkt))
+        if not box(*d.bounds).buffer(tolerance_m).contains(lease):
+            problems.append(f"bounds {tuple(round(b, 1) for b in d.bounds)} do not cover the lease {tuple(round(b, 1) for b in lease.bounds)}")
+        try:
+            win = from_bounds(*lease.bounds, d.transform).round_offsets().round_lengths().intersection(Window(0, 0, d.width, d.height))
+        except rasterio.errors.WindowError:
+            problems.append("no pixel of the file lies in the lease")
+            facts["filled"] = 0.0
+            return problems, facts
+        scale = max(1.0, max(win.width, win.height) / 2000.0)
+        shape = (max(1, int(win.height / scale)), max(1, int(win.width / scale)))
+        a = d.read(window=win, out_shape=shape, resampling=rasterio.enums.Resampling.nearest).astype("float64")
+        inside = geometry_mask([lease], out_shape=shape, transform=d.window_transform(win) * rasterio.Affine.scale(win.width / shape[1], win.height / shape[0]), invert=True)
+        has = ~np.all(a == (d.nodata if d.nodata is not None else 0), axis=0) if d.nodata is not None else ~np.all(a == 0, axis=0)
+        if d.nodata is not None:
+            has &= ~np.isnan(a).any(axis=0)
+        share = float(has[inside].mean()) if inside.any() else 0.0
+        facts["filled"] = share
+        if share < min_filled:
+            problems.append(f"only {share:.1%} of the pixels inside the lease hold data (need {min_filled:.0%})")
+    return problems, facts

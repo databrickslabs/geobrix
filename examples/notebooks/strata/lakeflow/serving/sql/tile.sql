@@ -3,13 +3,13 @@
 -- Lakehouse//RT runs it. A zoom outside 0 to 31 or a column or row outside the zoom gives NULL.
 -- The tile id is the zoom's first id, (4^z - 1) / 3, plus the position on the Hilbert curve of its 2^z by 2^z square.
 CREATE OR REPLACE FUNCTION {{function}}(
-  tileset STRING COMMENT 'The tileset: vector_basin, naip, hillshade or slope',
+  tileset STRING COMMENT 'The tileset: vector_basin, contours, naip, hillshade, slope, terrain or viewshed',
   z INT COMMENT 'Zoom level, 0 to 31',
   x INT COMMENT 'Tile column from the west, 0 to 2^z - 1',
   y INT COMMENT 'Tile row from the north, 0 to 2^z - 1'
 )
 RETURNS BINARY
-COMMENT 'The bytes of one web tile: a gzip-compressed Mapbox vector tile for vector_basin, a PNG for hillshade and slope, a WebP for naip. NULL when the tile does not exist or the address is outside the zoom. Looks the tile up by its PMTiles tile id, the key of the tiles view. Runs on Lakehouse//RT. Example: SELECT tile(''vector_basin'', 13, 1717, 3263)'
+COMMENT 'The bytes of one web tile: a gzip-compressed Mapbox vector tile for vector_basin and contours, a PNG for slope, viewshed and terrain (terrain tiles hold heights in their colour bytes), a WebP for naip and hillshade. NULL when the tile does not exist or the address is outside the zoom. Looks the tile up by its PMTiles tile id, the key of the tiles view. Runs on Lakehouse//RT. Example: SELECT tile(''vector_basin'', 13, 1717, 3263)'
 RETURN
 -- the view's columns are renamed so that none is called `tile`, the name of this function, which qualifies its parameters
 SELECT t.bytes

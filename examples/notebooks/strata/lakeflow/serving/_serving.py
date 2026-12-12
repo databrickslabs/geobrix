@@ -139,18 +139,19 @@ COMMENTS = {
         "gauge_id": "The gauge", "ts": "When the producer sent the reading", "payload": "The reading as sent, VARIANT",
         "ingested_at": "When the reading landed", "reason": "The payload fields that were wrong, comma-joined",
     }),
-    "tiles": ("Every web tile of Strata in one view: the vector tiles (tiles_mvt), and the PNG and WebP raster tiles. Look a tile up by tile_id and tileset.", {
-        "tileset": "vector_basin, naip, hillshade or slope", "tile_id": "PMTiles tile id: zooms in order, a Hilbert curve inside each zoom (gbx_tile_id of z, x, y)",
+    "tiles": ("Every web tile of Strata in one view: the vector tiles (tiles_mvt), the PNG and WebP raster tiles (tiles_png, tiles_webp) and the terrain tiles (tiles_terrain). Look a tile up by tile_id and tileset.", {
+        "tileset": "vector_basin, contours, naip, hillshade, slope, terrain or viewshed, and the tilesets of the change act", "tile_id": "PMTiles tile id: zooms in order, a Hilbert curve inside each zoom (gbx_tile_id of z, x, y)",
         "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "The tile bytes: gzip MVT, PNG or WebP", "tile_type": "mvt, png or webp",
+        "encoding": "terrain-rgb for the terrain tiles (heights packed in the colour bytes, the mapbox encoding); NULL for every other tile",
     }),
     "tiles_mvt": (None, {
-        "tileset": "vector_basin", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "Gzip-compressed Mapbox vector tile",
+        "tileset": "vector_basin or contours", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "Gzip-compressed Mapbox vector tile",
     }),
     "tiles_png": (None, {
-        "tileset": "hillshade or slope", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "PNG image",
+        "tileset": "slope or viewshed", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "PNG image",
     }),
     "tiles_webp": (None, {
-        "tileset": "naip", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "WebP image",
+        "tileset": "naip or hillshade", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "WebP image",
     }),
 }
 # the WKB sources carry the columns of the table they copy, with the geometry as `wkb`

@@ -553,6 +553,46 @@ def inside_box(bounds, box, tolerance=0.5):
     return bounds[0] >= box[0] - tolerance and bounds[1] >= box[1] - tolerance and bounds[2] <= box[2] + tolerance and bounds[3] <= box[3] + tolerance
 
 
+def join_strips(boxes, width):
+    """`[(x0, y0, x1, y1)]`: the strip of `width` metres on each side of every join between two cells of `boxes` (`{area: (x0, y0, x1, y1)}`)."""
+    out = []
+    items = list(boxes.items())
+    for i, (_, a) in enumerate(items):
+        for _, b in items[i + 1 :]:
+            if abs(a[2] - b[0]) < 1e-6 or abs(b[2] - a[0]) < 1e-6:  # side by side: a vertical join
+                lo, hi = max(a[1], b[1]), min(a[3], b[3])
+                if hi > lo:
+                    x = a[2] if abs(a[2] - b[0]) < 1e-6 else a[0]
+                    out.append((x - width, lo, x + width, hi))
+            if abs(a[3] - b[1]) < 1e-6 or abs(b[3] - a[1]) < 1e-6:  # one above the other: a horizontal join
+                lo, hi = max(a[0], b[0]), min(a[2], b[2])
+                if hi > lo:
+                    y = a[3] if abs(a[3] - b[1]) < 1e-6 else a[1]
+                    out.append((lo, y - width, hi, y + width))
+    return out
+
+
+def stretch_overlap_m(pieces):
+    """The total length, in metres, in which stretches of different cells of the same height lie on one another.
+
+    `pieces` is `[(area, elev, shapely line in the DEM's CRS)]`. Two cells that both draw a stretch give a length here; cells that
+    meet at a join give none (they share a point). Pure shapely."""
+    import shapely
+    from shapely.strtree import STRtree
+
+    total = 0.0
+    by_elev = {}
+    for k, (area, elev, g) in enumerate(pieces):
+        by_elev.setdefault(elev, []).append((area, g))
+    for items in by_elev.values():
+        tree = STRtree([g for _, g in items])
+        for i, (area, g) in enumerate(items):
+            for j in tree.query(g):
+                if j > i and items[j][0] != area:
+                    total += shapely.intersection(g, items[j][1]).length
+    return total
+
+
 def contour_rows(spark, cells):
     """`(area, scope, interval_m, elev_m, geom_wkb)`: the contour lines of every cell, by `gbx_rst_contour` (WKB in the DEM's CRS).
 

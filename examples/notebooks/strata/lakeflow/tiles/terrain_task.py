@@ -646,17 +646,7 @@ def check_contours(spark, c, dem, zones, contours, isobands, cells=()):
                 say(f"CHECK contours {set_name} control: levels shifted by one interval, {bad['share']:.2%} within tolerance (must fail)")
                 if bad_ok:
                     raise RuntimeError("check failed: the vertex comparison passed for levels shifted by a whole interval, so it cannot fail.")
-    boxes = {k.area: [float(v) for v in k.clip.split(",")] for k in cells if k.clip}
-    if boxes:
-        import pyproj
-        from shapely.ops import transform as shp_transform
-
-        to_utm = pyproj.Transformer.from_crs("EPSG:4326", X.DEM_CRS, always_xy=True).transform
-        rows = spark.table(contours).where(F.col("scope") == "basin").orderBy(F.xxhash64("contour_id")).limit(X.VERTEX_SAMPLE).select("area", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).collect()
-        outside = [r.area for r in rows if not X.inside_box(shp_transform(to_utm, shapely.from_wkb(bytes(r.wkb))).bounds, boxes[r.area])]
-        say(f"CHECK contours cells: {len(rows)} sampled basin lines, {len(outside)} outside their own cell's box")
-        if outside:
-            raise RuntimeError(f"check failed: {len(outside)} basin contour lines reach outside their cell's own box (for example in {outside[0]}), so a stretch may be drawn by two cells. Fix: read contour_rows.")
+    check_cells(spark, contours, cells)
     # isobands: a point inside each sampled patch lies in its band
     for set_name, level in (("lease", None), ("basin", 2)):
         rows = spark.table(isobands).where(F.col("scope") == set_name).orderBy(F.xxhash64("band_id")).limit(X.VERTEX_SAMPLE).select("lower_m", "upper_m", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).collect()
@@ -675,6 +665,40 @@ def check_contours(spark, c, dem, zones, contours, isobands, cells=()):
         say(f"CHECK isobands {area}: patches cover {got:.1f} acres, DEM pixels in the breaks {want:.1f} acres, difference {abs(got - want) / want:.3%}")
         if abs(got - want) > 0.01 * want:
             raise RuntimeError(f"check failed: the {area} isoband patches cover {got:.1f} acres, the DEM pixels in the breaks {want:.1f} (limit 1%). Fix: read write_isobands.")
+
+
+def check_cells(spark, contours, cells, max_lines=20000):
+    """Every basin line that meets a join between two cells (the strip of two overview pixels on each side) lies inside its own cell's box,
+    and no two cells draw the same stretch: the length in which stretches of different cells lie on one another is nil."""
+    import functools
+    import operator
+
+    import pyproj
+    import shapely
+    from shapely.geometry import box as shp_box
+    from shapely.ops import transform as shp_transform
+
+    boxes = {k.area: tuple(float(v) for v in k.clip.split(",")) for k in cells if k.clip}
+    strips = X.join_strips(boxes, 2 * X.BASIN_CONTOUR_RES_M)
+    if not strips:
+        return
+    to_ll = pyproj.Transformer.from_crs(X.DEM_CRS, "EPSG:4326", always_xy=True).transform
+    to_utm = pyproj.Transformer.from_crs("EPSG:4326", X.DEM_CRS, always_xy=True).transform
+    hit = functools.reduce(
+        operator.or_,
+        [F.call_function("st_intersects", F.col("geom"), F.call_function("st_geomfromwkt", F.lit(shp_transform(to_ll, shp_box(*sb)).wkt), F.lit(4326))) for sb in strips],
+    )
+    rows = spark.table(contours).where((F.col("scope") == "basin") & hit).select("area", "elev_m", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).limit(max_lines + 1).collect()
+    if len(rows) > max_lines:
+        raise RuntimeError(f"check failed: more than {max_lines} basin lines meet a join. Fix: raise max_lines of check_cells.")
+    pieces = [(r.area, r.elev_m, shp_transform(to_utm, shapely.from_wkb(bytes(r.wkb)))) for r in rows]
+    outside = [a for a, _, g in pieces if not X.inside_box(g.bounds, boxes[a])]
+    overlap = X.stretch_overlap_m(pieces)
+    say(f"CHECK contours cells: {len(pieces)} lines meet a join ({len(strips)} strips), {len(outside)} outside their own cell's box, {overlap:.2f} m of stretch drawn by two cells")
+    if not pieces:
+        raise RuntimeError("check failed: no basin line meets a join, so the check looked at nothing. Fix: read contour_cells.")
+    if outside or overlap > 1.0:
+        raise RuntimeError(f"check failed: {len(outside)} basin contour lines reach outside their cell's own box and {overlap:.1f} m of stretch is drawn by two cells. Fix: read contour_rows.")
 
 
 def check_contour_tiles(spark, table, info, n_tiles):

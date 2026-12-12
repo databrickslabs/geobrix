@@ -663,3 +663,45 @@ def test_contours_across_a_cell_join_are_in_one_cell_only(tt, spark, tmp_path):
         assert bx0 >= x0 - 1e-6 and by0 >= y0 - 1e-6 and bx1 <= x1 + 1e-6 and by1 <= y1 + 1e-6
     # the pieces of a line that crosses a join meet at the join: cut features end on a cell box edge
     assert len(cut) > len(single)
+
+
+def test_join_strips_and_the_overlap_of_two_cells_are_measured(tt):
+    X, _ = tt
+    import shapely
+
+    boxes = {"a": (0.0, 0.0, 100.0, 100.0), "b": (100.0, 0.0, 200.0, 100.0), "c": (0.0, -100.0, 100.0, 0.0)}
+    strips = X.join_strips(boxes, 10.0)
+    assert (90.0, 0.0, 110.0, 100.0) in strips and (0.0, -10.0, 100.0, 10.0) in strips and len(strips) == 2  # a|b and c under a; b and c only touch at a corner
+    line = shapely.LineString([(80, 50), (120, 50)])
+    twice = [("a", 1250.0, line), ("b", 1250.0, shapely.LineString([(95, 50), (120, 50)]))]  # both cells draw 95 to 100... and past it
+    assert X.stretch_overlap_m(twice) == pytest.approx(25.0)
+    cut = [("a", 1250.0, shapely.LineString([(80, 50), (100, 50)])), ("b", 1250.0, shapely.LineString([(100, 50), (120, 50)]))]
+    assert X.stretch_overlap_m(cut) == 0.0  # pieces that meet at the join share a point, not a stretch
+    assert X.stretch_overlap_m([("a", 1250.0, line), ("b", 1300.0, line)]) == 0.0  # another height is another line
+
+
+@needs_osgeo
+def test_the_join_check_sees_the_uncut_trace_and_passes_the_cut_one(tt, spark, tmp_path):
+    X, _ = tt
+    import shapely
+    from databricks.labs.gbx import register
+
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_contour"])
+    dem = write_dem(tmp_path / "cone.tif", cone_dem(h=400, w=400))
+    cells = X.contour_cells(dem, {}, cell_m=2000.0)
+    boxes = {c.area: tuple(float(v) for v in c.clip.split(",")) for c in cells}
+    strips = X.join_strips(boxes, 2 * X.BASIN_CONTOUR_RES_M)
+    assert len(strips) == 4
+
+    def pieces(cs):
+        out = []
+        for r in X.contour_rows(spark, cs).collect():
+            g = shapely.from_wkb(bytes(r.geom_wkb))
+            if any(g.intersects(shapely.box(*sb)) for sb in strips):
+                out.append((r.area, r.elev_m, g))
+        return out
+
+    cut, uncut = pieces(cells), pieces([c._replace(clip=None) for c in cells])
+    assert cut and X.stretch_overlap_m(cut) < 1.0 and all(X.inside_box(g.bounds, boxes[a]) for a, _, g in cut)
+    assert X.stretch_overlap_m(uncut) > 100.0  # the overlap strips of the uncut trace are drawn by both cells: the check can fail
+    assert not all(X.inside_box(g.bounds, boxes[a]) for a, _, g in uncut)

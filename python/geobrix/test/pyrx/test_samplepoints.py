@@ -142,6 +142,34 @@ def test_one_open_and_one_read_per_block_with_points(tmp_path, in_one_task, coun
     assert len(reads) == len(blocks)
 
 
+def test_dense_points_under_the_cap_are_read_in_one_call(
+    tmp_path, in_one_task, counters
+):
+    """Points in 3 of the 4 blocks of their box: one read of the box (GDAL fetches the blocks together), the same values;
+    the same points under a cap smaller than the box go block by block."""
+    import unittest.mock
+
+    rng = np.random.default_rng(12)
+    data = rng.normal(100, 5, (1, 512, 512)).astype("float32")
+    tile = _tile(_write(tmp_path / "d.tif", data, block=256))
+    cells = [(10, 20), (300, 40), (20, 400), (260, 30), (5, 270)]
+    reads = []
+    real = ot._WindowPointView.read
+
+    def _read(self, *a, **kw):
+        reads.append(kw.get("window"))
+        return real(self, *a, **kw)
+
+    want = [[float(data[0, r, c])] for c, r in cells]
+    with unittest.mock.patch.object(ot._WindowPointView, "read", _read):
+        assert SAMPLEPOINTS(tile, [_wkb(*_centre(c, r)) for c, r in cells]) == want
+        assert len(reads) == 1
+        reads.clear()
+        with unittest.mock.patch.object(budget, "tile_read_cap", lambda: 256 * 256 * 4):
+            assert SAMPLEPOINTS(tile, [_wkb(*_centre(c, r)) for c, r in cells]) == want
+        assert len(reads) == 3
+
+
 def test_a_block_over_the_read_cap_is_read_a_pixel_at_a_time(tmp_path, monkeypatch):
     """A block larger than the tile read cap (a striped file of one strip) is not read whole: its points read one pixel
     each, with the same values."""

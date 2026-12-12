@@ -396,10 +396,11 @@ def sample_points(ds, geoms, geom_crs=None) -> list:
     empty point and for one whose coordinates are not finite. A NaN NoData marks a NaN pixel as NoData too. A
     geometry that is not a POINT raises.
 
-    The pixels are read once per block of the raster that holds a point: the points are grouped by block, and each
-    group reads the box of its points (no more than one block, so a read stays as small as the decode GDAL does
-    anyway). A block over the tile read cap (``budget.tile_read_cap``: a striped file whose one strip is the whole
-    raster) is read a pixel at a time for its points.
+    The pixels are read in one call for the box of the points when they are dense (at least half the blocks of the box
+    hold a point) and the box is under the tile read cap (``budget.tile_read_cap``). Otherwise the points are grouped by
+    block of the raster, and each group reads the box of its points (no more than one block, so a read stays as small as
+    the decode GDAL does anyway). A block over the cap (a striped file whose one strip is the whole raster) is read a
+    pixel at a time for its points.
     """
     import numpy as np
     from rasterio.transform import rowcol
@@ -435,6 +436,17 @@ def sample_points(ds, geoms, geom_crs=None) -> list:
     dtypes = [ds.dtypes[b - 1] for b in bands]
     values = np.empty((len(bands), idx.size), dtype="float64")
     cap = tile_read_cap()
+    # Dense points (at least half the blocks of their box hold one) under the cap: one read of the box. GDAL decodes
+    # the same blocks either way, but one read lets it fetch them together (a Volume or a remote file pays per request).
+    r0, c0 = int(rows.min()), int(cols.min())
+    h, w = int(rows.max()) - r0 + 1, int(cols.max()) - c0 + 1
+    box_blocks = ((r0 + h - 1) // bh - r0 // bh + 1) * (
+        (c0 + w - 1) // bw - c0 // bw + 1
+    )
+    if 2 * starts.size >= box_blocks and grid_bytes(w, h, dtypes) <= cap:
+        data = ds.read(bands, window=Window(c0, r0, w, h))
+        values[:, :] = data[:, rows - r0, cols - c0]
+        starts = ends = ()
     for s, e in zip(starts, ends):
         r, c = rows[s:e], cols[s:e]
         r0, c0 = int(r.min()), int(c.min())

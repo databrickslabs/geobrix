@@ -341,21 +341,20 @@ def _wkb_view(served):
     return served.replace("st_asbinary(geom)", "gbx__wkb(geom)")
 
 
-def test_transformcrs_serves_only_the_targets_and_dimensions_the_sql_kernel_serves_and_sends_the_rest_to_python():
-    """A target with no integer SRID (WKT, a +proj string, a non-EPSG authority) or an ESRI-only or out-of-range code, and any
-    geometry with Z or M, is the Python level's: it refuses a result with no SRID (with its Fix), keeps or refuses Z and drops M
-    where the JVM would write plain WKB or keep them. The row declares the helpers of its served test itself (it has no SQL
-    kernel: the built-in transform ignores the target's area of use).
+def test_transformcrs_serves_only_the_targets_the_sql_kernel_serves_and_sends_the_rest_to_python():
+    """A target with no integer SRID (WKT, a +proj string, a non-EPSG authority) or an ESRI-only or out-of-range code is the Python
+    level's: it refuses a result with no SRID (with its Fix) or returns the ESRI code. The geometry is never tested: the JVM
+    transforms Z and M as the Python level does (`test_parity_transformcrs_zm.py`), so a row of any dimension is the JVM's. The row
+    declares the helpers of its served test itself (it has no SQL kernel: the built-in transform ignores the target's area of use).
     """
     from databricks.labs.gbx.uc import sqlbody
 
     fn = F["gbx_st_transformcrs"]
     serves = fn.levels["L1"]["native_serves"]
-    assert serves == (
-        "{q}gbx__crs_epsg(target_crs) IS NOT NULL AND {q}gbx__wkb_class(st_asbinary(geom)) = 0"
-    )
+    assert serves == "{q}gbx__crs_epsg(target_crs) IS NOT NULL"
     assert "L0" not in fn.levels
-    served = _wkb_view(sqlbody.inlined(serves, fn.levels["L1"]["native_helpers"]))
+    served = sqlbody.inlined(serves, fn.levels["L1"]["native_helpers"])
+    assert "geom" not in served and "gbx__wkb" not in served, served
     _, _, template = _form("gbx_st_transformcrs")
     assert template.startswith(
         "CASE WHEN " + served + " THEN CAST(CASE WHEN source_crs IS NULL THEN "
@@ -381,7 +380,7 @@ def test_a_served_test_reads_the_wkb_of_a_geometry_parameter_only():
 
 def test_tessellate_serves_only_two_dimensional_geometries_and_sends_the_rest_to_python():
     """The Python level keeps the Z or M of a chip where the JVM function writes plain 2D chips, so a form that served such a geometry
-    would not be the Python level's. The row declares the dimension helper itself (it has no SQL kernel), spelled as transformcrs's.
+    would not be the Python level's. The row declares the dimension helper itself (it has no SQL kernel), spelled as the SQL kernels'.
     """
     from databricks.labs.gbx.uc import sqlbody
 
@@ -390,7 +389,7 @@ def test_tessellate_serves_only_two_dimensional_geometries_and_sends_the_rest_to
     assert spec["native_serves"] == "{q}gbx__wkb_class(st_asbinary(geom)) = 0"
     kernel_helper = next(
         h
-        for h in F["gbx_st_transformcrs"].levels["L1"]["native_helpers"]
+        for h in F["gbx_st_setcrs"].levels["L0"]["sql_helpers"]
         if h["name"] == "gbx__wkb_class"
     )
     (own,) = spec["native_helpers"]
@@ -408,8 +407,9 @@ def test_tessellate_serves_only_two_dimensional_geometries_and_sends_the_rest_to
 
 
 def test_a_form_that_reads_z_and_m_as_the_python_level_does_has_no_routing():
-    """Cells and the legacy decode agree with the Python level for every dimension (integration tests); only the tessellation's chips
-    and the CRS transform differ, and they are the two rows that route."""
+    """Cells, the legacy decode and the CRS transform agree with the Python level for every dimension (integration tests); only the
+    tessellation's chips differ by dimension. Both rows still route: the tessellation by the dimension of the geometry, the CRS
+    transform by the target CRS."""
     routed = sorted(
         f.sql_name for f in F.values() if "native_serves" in f.levels.get("L1", {})
     )

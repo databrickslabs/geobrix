@@ -303,15 +303,14 @@ def test_transformcrs_has_no_sql_kernel_because_the_built_in_ignores_the_area_of
     assert levels.l0_modes(fn) == ()
     chosen = levels.select(fn, _caps(), prefer="L0", geometry="native")
     assert chosen.level != "L0"
-    # the JVM form's served test carries the helpers it calls
+    # the JVM form's served test is about the target CRS alone (the JVM transforms Z and M as the Python level does) and carries the
+    # helpers it calls
     jvm = fn.levels["L1"]
     assert {h["name"] for h in jvm["native_helpers"]} == {
         "gbx__srid_is_epsg",
         "gbx__crs_epsg",
-        "gbx__wkb_class",
     }
-    for cond in ("gbx__crs_epsg(target_crs)", "gbx__wkb_class(st_asbinary(geom)) = 0"):
-        assert cond in jvm["native_serves"]
+    assert jvm["native_serves"] == "{q}gbx__crs_epsg(target_crs) IS NOT NULL"
 
 
 def test_the_epsg_range_pattern_has_every_epsg_code_of_the_range_and_no_esri_only_code():

@@ -27,14 +27,16 @@ The JVM form must give the same answer as the Python level, so there is no known
 - A resolution as `3`, `'3'`, `'1km'` or `'100m'`: the form passes it on as written and the JVM function reads index digits and
   size names as the Python level does.
 - A raster with no CRS: both JVM companions return the box in the raster's own coordinates with no SRID, as the Python level does.
-- A geometry with Z or M: the form answers as the Python level does; the rows where the JVM would differ (the chips of a tessellation,
-  the CRS transform) are the Python level's (`native_serves`).
+- A geometry with Z or M: the form answers as the Python level does; the rows where the JVM would differ (the chips of a tessellation)
+  are the Python level's (`native_serves`). The CRS transform needs no such routing: the JVM keeps Z, drops M and reprojects a 3D
+  pair as the Python level does, and a literal EPSG target leaves no Python node in the plan.
 - The vertices of a box start where the Python level starts them, so the EWKB bytes are equal, not just the polygons.
 
 Skipped where the JAR is not on the session or a built-in is missing.
 """
 
 import io
+import re
 
 import pytest
 import shapely
@@ -416,13 +418,95 @@ def test_a_geometry_with_z_or_m_gives_the_python_levels_answer(spark, call, cls)
     assert jvm == py or (not isinstance(jvm, str) and not isinstance(py, str) and _same(jvm, py)), (name, cls, jvm, py)
 
 
-@pytest.mark.parametrize("cls", [1000, 2000, 3000], ids=["z", "m", "zm"])
+@pytest.mark.parametrize("cls", [0, 1000, 2000, 3000], ids=["xy", "z", "m", "zm"])
 def test_transformcrs_of_a_geometry_with_z_or_m_is_the_python_levels(spark, cls):
-    """The form serves 2D geometries only (the kernel's own dimension test): a Z or M geometry is the Python level's, which keeps or
-    refuses Z and drops M as it does alone."""
+    """The JVM form answers every dimension itself (no routing): it keeps a Z, drops an M and gives the Python level's coordinates."""
     sql = f"SELECT gbx_st_transformcrs({_native(spark, 3, cls)}, 'EPSG:3857', 'EPSG:27700')"
     jvm, py = _both(spark, "gbx_st_transformcrs", sql)
+    _ok(jvm, py)
     assert jvm == py or (not isinstance(jvm, str) and not isinstance(py, str) and _same(jvm, py, SAME_DATUM_M)), (cls, jvm, py)
+
+
+def _lonlat(spark, cls, srid):
+    """A native GEOMETRY polygon in degrees of the class (0, 1000, 2000, 3000), or a skip where the runtime cannot make it."""
+    extra = {0: (), 1000: (100.0,), 2000: (1.0,), 3000: (100.0, 1.0)}[cls]
+    ring = [(x, y) + extra for x, y in ((13.0, 47.0), (15.0, 47.0), (15.0, 48.0), (13.0, 48.0), (13.0, 47.0))]
+    expr = f"st_setsrid(st_geomfromwkb(X'{_iso(3, cls, [ring]).hex()}'), {srid})"
+    try:
+        spark.sql(f"SELECT {expr}").collect()
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"this runtime's GEOMETRY cannot be made from a class {cls} WKB: {str(exc)[:120]}")
+    return expr
+
+
+@pytest.mark.parametrize("cls", [0, 1000, 2000, 3000], ids=["xy", "z", "m", "zm"])
+@pytest.mark.parametrize(
+    "source,target,tolerance",
+    [
+        (4326, "'EPSG:32633'", SAME_DATUM_M),  # 2D CRS to 2D CRS
+        (4326, "'EPSG:4978'", SAME_DATUM_M),  # to a geocentric CRS: Z moves X and Y
+        (4979, "'EPSG:4978'", SAME_DATUM_M),  # 3D to 3D
+        (4979, "'EPSG:32633'", SAME_DATUM_M),
+    ],
+)
+def test_transformcrs_over_a_3d_pair_is_the_python_levels_for_each_dimension(spark, cls, source, target, tolerance):
+    sql = f"SELECT gbx_st_transformcrs({_lonlat(spark, cls, source)}, {target})"
+    jvm, py = _both(spark, "gbx_st_transformcrs", sql)
+    _ok(jvm, py)
+    assert jvm == py or (not isinstance(jvm, str) and not isinstance(py, str) and jvm[0] == py[0] and _same(jvm, py, tolerance)), (
+        cls,
+        source,
+        target,
+        jvm,
+        py,
+    )
+
+
+def _plan(spark, sql):
+    """The optimized logical plan text of a query."""
+    text = "\n".join(r[0] for r in spark.sql("EXPLAIN EXTENDED " + sql).collect())
+    return text.split("== Optimized Logical Plan ==")[1].split("== Physical Plan ==")[0]
+
+
+_PYTHON_NODE = ("ArrowEvalPython", "BatchEvalPython", "PythonUDF", "gbx__l3_st_transformcrs")
+
+
+def test_transformcrs_with_a_literal_epsg_target_runs_no_python_node_and_parses_once(spark):
+    """The routing of the form folds away for a literal EPSG target: no CASE and no Python node in the plan, one geometry built per row."""
+    _force(spark, "gbx_st_transformcrs", "L1")
+    plan = _plan(spark, "SELECT gbx_st_transformcrs(st_setsrid(st_point(CAST(id AS DOUBLE), 47.0), 4326), 'EPSG:32633') AS g FROM range(10)")
+    assert not any(n in plan for n in _PYTHON_NODE), plan
+    assert "CASE WHEN" not in plan.upper(), plan
+    assert len(re.findall(r"(?i)st_?point", plan)) == 1, plan
+
+
+def test_transformcrs_with_a_target_column_keeps_its_routing_and_still_parses_once(spark):
+    _force(spark, "gbx_st_transformcrs", "L1")
+    plan = _plan(
+        spark,
+        "SELECT gbx_st_transformcrs(st_setsrid(st_point(CAST(id AS DOUBLE), 47.0), 4326), CONCAT('EPSG:', CAST(32633 + id AS STRING))) AS g FROM range(10)",
+    )
+    assert any(n in plan for n in _PYTHON_NODE), plan
+    assert len(re.findall(r"(?i)st_?point", plan)) == 1, plan
+
+
+def test_transformcrs_in_a_wkb_session_runs_the_jvm_with_no_python_node_and_gives_the_python_levels_z_and_m(spark):
+    """In `wkb` mode the JVM function is the default level: BINARY in, BINARY out, no routing, no Python node."""
+    import shapely
+
+    manager.register(spark, only=["gbx_st_transformcrs"], geometry="wkb")
+    plan = _plan(spark, "SELECT gbx_st_transformcrs(st_asbinary(st_setsrid(st_point(CAST(id AS DOUBLE), 47.0), 4326)), 'EPSG:32633') AS g FROM range(10)")
+    assert not any(n in plan for n in _PYTHON_NODE), plan
+    for cls in (1000, 2000, 3000):
+        ring = [(x, y) + {1000: (5.0,), 2000: (5.0,), 3000: (5.0, 1.0)}[cls] for x, y in ((13.0, 47.0), (15.0, 47.0), (15.0, 48.0), (13.0, 47.0))]
+        iso = _iso(3, cls, [ring])
+        sql = f"SELECT gbx_st_transformcrs(X'{iso.hex()}', 'EPSG:32633', 'EPSG:4326') AS g"
+        out = {}
+        for level in ("L3", "L1"):
+            manager.register_family(spark, ("gbx_",), only=["gbx_st_transformcrs"], level=level, geometry="wkb")
+            out[level] = bytes(spark.sql(sql).collect()[0][0])
+        a, b = (shapely.from_wkb(out[k]) for k in ("L1", "L3"))
+        assert a.has_z == b.has_z and shapely.equals_exact(a, b, SAME_DATUM_M), (cls, a.wkt, b.wkt)
 
 
 def test_transformcrs_of_a_source_srid_that_is_esri_only_is_the_python_levels(spark):

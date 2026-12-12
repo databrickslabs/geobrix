@@ -2,8 +2,9 @@
 -- watershed each sits in and how many gauges of that watershed are falling. A Unity Catalog SQL table function, run on a SQL
 -- warehouse (it reads the slope raster through a FILE column). The slope is read as a window of the area (`gbx_rst_fromfile`) at
 -- the size `read_res_sql` gives (the box of the area, in powers of two of the raster's own size, so the window stays under 8 million
--- pixels) and sampled at each well with
--- `gbx_rst_sample`. This is the table behind the question "wells on slopes over 10% inside watersheds whose gauges are falling".
+-- pixels) and sampled at every well of the area in one call of `gbx_rst_samplepoints`. A small area (a lease) reads the raster's
+-- own 10 m pixels, the size `wells_slope` holds; a wide one reads an overview, so its slopes can differ from `wells_slope` there.
+-- This is the table behind the question "wells on slopes over 10% inside watersheds whose gauges are falling".
 CREATE OR REPLACE FUNCTION {{function}}(
   aoi_wkt STRING COMMENT 'The area of interest as WKT in EPSG:4326, longitude first',
   min_slope_pct DOUBLE DEFAULT 10.0 COMMENT 'The least slope, as a percent grade (rise over run times 100). Default 10.'
@@ -27,10 +28,19 @@ wells_in AS (
   FROM {{wells}} w CROSS JOIN aoi
   WHERE {{st_intersects}}(w.geom, aoi.g)
 ),
+-- the wells of the area as one array, sampled in one call: the window is decoded once, not once for each well
+pts AS (
+  SELECT collect_list(named_struct('well_id', well_id, 'state', state, 'operator', operator, 'status', status, 'geom', geom)) AS w
+  FROM wells_in
+),
+vals AS (
+  SELECT p.w, {{gbx}}gbx_rst_samplepoints(s.t, transform(p.w, x -> x.geom), 'EPSG:4326') AS v
+  FROM pts p CROSS JOIN slope_tile s
+),
 sampled AS (
-  SELECT w.well_id, w.state, w.operator, w.status, w.geom,
-         try_element_at({{gbx}}gbx_rst_sample(s.t, w.geom, 'EPSG:4326'), 1) AS slope_pct
-  FROM wells_in w CROSS JOIN slope_tile s
+  SELECT z.w.well_id AS well_id, z.w.state AS state, z.w.operator AS operator, z.w.status AS status, z.w.geom AS geom,
+         try_element_at(z.v, 1) AS slope_pct
+  FROM vals LATERAL VIEW inline(arrays_zip(vals.w, vals.v)) z AS w, v
 ),
 steep AS (
   SELECT * FROM sampled WHERE slope_pct >= wells_on_slope.min_slope_pct

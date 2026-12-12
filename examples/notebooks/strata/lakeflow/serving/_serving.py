@@ -56,7 +56,7 @@ READ_TABLES = [
 ]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats"]
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
-GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample"]
+GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample", "gbx_rst_samplepoints"]
 # what Lakehouse//RT reads: no FILE column, no Python function with a Volume dependency
 RT_TABLES = ["tiles", "tiles_mvt", "tiles_png", "tiles_webp", "assets", "wells", "wells_h3", "gauges_latest", "aoi_raster_stats_preset"]
 RT_FUNCTIONS = ["assets_near", "latest_readings", "tile"]
@@ -87,7 +87,7 @@ COMMENTS = {
         "source": "Which regulator layer the row came from",
         "geom": "Well position, GEOMETRY(4326)",
     }),
-    "wells_slope": ("The ground slope at each well, as a percent grade (rise over run times 100), read from the 10 m slope raster, one window for each 0.1 degree cell of wells. A well outside the raster, or on no-data, has a null slope. The slope of the terrain does not change, so this is made once; wells_on_slope reads the raster itself.", {
+    "wells_slope": ("The ground slope at each well, as a percent grade (rise over run times 100), sampled from the 10 m slope raster at its own resolution with GeoBrix gbx_rst_samplepoints, one call for the wells of each 0.1 degree cell. A well outside the raster, or on no-data, has a null slope. The slope of the terrain does not change, so this is made once. wells_on_slope reads the raster itself: over a small area (a lease) it reads the same 10 m pixels, over a wide one a coarser overview, so its slopes can differ from these there.", {
         "well_id": "Stable id, as in wells", "slope_pct": "Percent grade of the ground at the well; null outside the slope raster",
     }),
     "wells_h3": ("Wells with their H3 cell at resolution 9, clustered by cell: assets_near reads the cells around a point, then measures the distance. Same rows as wells.", {

@@ -4,7 +4,8 @@ Steps (`--steps`, default all but `measure`):
 
 1. `gold`       the tables the engines read: `wells_h3` (the wells clustered by H3 cell, for `assets_near`) and the WKB copies that
                 feed the Lakebase synced tables. On a SQL warehouse.
-2. `terrain`    `wells_slope`: the ground slope at each well, read once from the slope raster, a window for each 0.1 degree cell of wells.
+2. `terrain`    `wells_slope`: the ground slope at each well, sampled from the slope raster with GeoBrix `gbx_rst_samplepoints`, one
+                call for the wells of each 0.1 degree cell, at the raster's own 10 m.
                 The terrain does not change, so the basin-wide function reads this table and not the raster.
 3. `functions`  the GeoBrix function `gbx_rst_sample` in the GeoBrix schema, and the gold functions `screen_aoi`, `wells_on_slope`,
                 `assets_near`, `latest_readings` and `tile` in the Strata schema. On a SQL warehouse: a job session cannot create
@@ -122,51 +123,33 @@ def gold(sql, S, c):
 # --- 2. terrain ---------------------------------------------------------------------------------------------------------
 
 
-NODATA_BELOW = -1000.0  # the slope raster's no-data is -9999
+def well_slope_frame(wells, path, cell_deg=0.1, partitions=64):
+    """`(well_id, slope_pct)` for a frame of wells with `well_id`, `lon` and `lat` (EPSG:4326), sampled with GeoBrix.
 
-
-def slopes_at(path, lon, lat):
-    """The percent grade of the raster at each point (arrays of longitude and latitude in EPSG:4326): a list of floats and None.
-
-    One window of the file covers all the points: it is read once and the points are looked up in it. A point outside the raster, or
-    on no-data, is None. (GeoBrix `rst_sample` is one point for each call, so a table of 200,000 wells would open the file that
-    many times; the `check` step compares this with `wells_on_slope`, which samples with GeoBrix, well for well.)
+    The wells are grouped by cell of `cell_deg` degrees (0.1 is about 10 km) and each group is one call of
+    `gbx_rst_samplepoints` on a virtual tile of the slope raster: the file is opened once per task and only the blocks that
+    hold a well are read, at the raster's own 10 m. A well outside the raster, or on its NoData, has a NULL slope (the NoData
+    value of the file decides, whatever its sign); a well with no finite coordinates too. The `check` step compares this with
+    `gbx_rst_sample` of each well, one call per well.
     """
-    import numpy as np
-    import pyproj
-    import rasterio
-    from rasterio.windows import Window
-
-    out = [None] * len(lon)
-    with rasterio.open(path) as src:
-        x, y = pyproj.Transformer.from_crs("EPSG:4326", src.crs, always_xy=True).transform(np.asarray(lon, float), np.asarray(lat, float))
-        rows, cols = rasterio.transform.rowcol(src.transform, x, y)
-        rows, cols = np.asarray(rows), np.asarray(cols)
-        inside = (rows >= 0) & (rows < src.height) & (cols >= 0) & (cols < src.width)
-        if not inside.any():
-            return out
-        r0, r1, c0, c1 = rows[inside].min(), rows[inside].max(), cols[inside].min(), cols[inside].max()
-        window = src.read(1, window=Window(c0, r0, c1 - c0 + 1, r1 - r0 + 1))
-        for i in np.flatnonzero(inside):
-            v = float(window[rows[i] - r0, cols[i] - c0])
-            out[i] = v if v > NODATA_BELOW and v == v else None
-    return out
-
-
-def well_slope_frame(wells, path, cell_deg=0.1):
-    """`(well_id, slope_pct)` for a frame of wells with `well_id`, `lon` and `lat` (EPSG:4326).
-
-    The wells are grouped by cell of `cell_deg` degrees (0.1 is about 10 km): each group reads its own small window of the raster,
-    so no task opens the file once for each well.
-    """
-    import pandas as pd
+    from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import functions as F
 
-    def per_cell(pdf):
-        return pd.DataFrame({"well_id": pdf["well_id"], "slope_pct": slopes_at(path, pdf["lon"].values, pdf["lat"].values)}).astype({"slope_pct": "float64"})
-
-    keyed = wells.select("well_id", "lon", "lat", F.floor(F.col("lon") / cell_deg).alias("cx"), F.floor(F.col("lat") / cell_deg).alias("cy"))
-    return keyed.groupBy("cx", "cy").applyInPandas(per_cell, schema="well_id string, slope_pct double")
+    tile = wells.sparkSession.range(1).select(rx.rst_fromfile(F.lit(path)).alias("tile"))
+    # WKT text, longitude first: the point is in EPSG:4326 (named by the crs argument)
+    text = F.concat(F.lit("POINT("), F.col("lon").cast("string"), F.lit(" "), F.col("lat").cast("string"), F.lit(")"))
+    # a well with no finite coordinates (NaN, infinite, NULL) is a NULL point: its slope is NULL and its cell still samples
+    geom = F.when(F.col("lon").between(-180.0, 180.0) & F.col("lat").between(-90.0, 90.0), text)
+    keyed = wells.select("well_id", geom.alias("geom"), F.floor(F.col("lon") / cell_deg).alias("cx"), F.floor(F.col("lat") / cell_deg).alias("cy"))
+    # the cells spread over `partitions` tasks by cell (a small table of arrays would otherwise sit in one task); each task
+    # opens the file once
+    grouped = (
+        keyed.groupBy("cx", "cy").agg(F.collect_list(F.struct("well_id", "geom")).alias("w")).repartition(partitions, "cx", "cy").crossJoin(tile)
+    )
+    sampled = grouped.select(F.col("w.well_id").alias("ids"), rx.rst_samplepoints("tile", F.col("w.geom"), F.lit("EPSG:4326")).alias("vals"))
+    return sampled.select(F.inline(F.arrays_zip("ids", "vals"))).select(
+        F.col("ids").alias("well_id"), F.col("vals").getItem(0).cast("double").alias("slope_pct")
+    )
 
 
 def terrain(sql, spark, S, c):
@@ -178,6 +161,9 @@ def terrain(sql, spark, S, c):
     if not rows:
         raise SystemExit(f"{s}.rasters has no slope raster. Fix: run the raster_tiles task first.")
     path = rows[0]["path"]
+    from databricks.labs import gbx
+
+    gbx.register(spark)
     t0 = time.time()
     wells = spark.table(f"{s}.wells").where("geom IS NOT NULL").select("well_id", F.expr("st_x(geom)").alias("lon"), F.expr("st_y(geom)").alias("lat"))
     table = f"{s}.{S.WELLS_SLOPE}"
@@ -534,8 +520,9 @@ def screen(sql, s, wkt, name=None):
     return {r["metric"]: float(r["value"]) for r in rows}, {r["metric"]: r["detail"] for r in rows}, ms
 
 
-def check(sql, rt, lb, S, c):
+def check(sql, rt, lb, S, c, gbx_schema=None):
     s = S.schema_fq(c)
+    gbx = gbx_schema or f"{c['catalog']}.{c['schema']}_gbx"
     problems = []
 
     def expect(ok, what):
@@ -574,7 +561,7 @@ def check(sql, rt, lb, S, c):
     b, _ = (rt or sql).run(f"SELECT length({s}.tile('vector_basin', {t['z']}, {t['x']}, {t['y']})) AS n")
     # a classic warehouse answers in JSON (text) and RT in Arrow (numbers)
     expect(bool(a) and bool(b) and int(a[0]["n"]) == int(b[0]["n"]), f"tile(z, x, y) returns the tile the view holds by tile_id ({a[0]['n'] if a else None} bytes)")
-    check_wells_on_slope(sql, s, expect, int(hero["wells_total"]))
+    check_wells_on_slope(sql, s, expect, int(hero["wells_total"]), gbx)
     if lb is not None:
         gone = lb.missing_geometry_objects()
         expect(not gone, "the Postgres geometry views and expression indexes are in place" + ("" if not gone else f", missing {gone}: run the lakebase step, which makes them again"))
@@ -598,8 +585,25 @@ def check(sql, rt, lb, S, c):
         raise SystemExit(f"{len(problems)} checks failed: {problems}")
 
 
-def check_wells_on_slope(sql, s, expect, hero_wells):
+def check_wells_on_slope(sql, s, expect, hero_wells, gbx=None):
     """`wells_on_slope` and `steep_wells_by_watershed` against what a plain query says. Floors and agreements, not exact counts (the data moves)."""
+    gbx = gbx or s + "_gbx"
+    # the slope table (gbx_rst_samplepoints, one call per cell of wells) against gbx_rst_sample of each well, one call per well, on a
+    # window of the raster at its own 10 m (no resolution: full resolution), so both read the same pixel
+    one, ms = sql.run(
+        f"WITH box AS (SELECT st_setsrid(try_to_geometry('{STEEP_BOX}'), 4326) AS g), "
+        f"t AS (SELECT {gbx}.gbx_rst_fromfile(r.file, 'GTiff', box.g, 'EPSG:4326') AS t "
+        f"FROM (SELECT * FROM {s}.rasters WHERE kind = 'slope' ORDER BY res_m, name LIMIT 1) r CROSS JOIN box) "
+        f"SELECT w.well_id, try_element_at({gbx}.gbx_rst_sample(t.t, w.geom, 'EPSG:4326'), 1) AS live, b.slope_pct AS stored "
+        f"FROM {s}.wells w CROSS JOIN box CROSS JOIN t LEFT JOIN {s}.wells_slope b ON b.well_id = w.well_id WHERE st_intersects(w.geom, box.g)"
+    )
+    # a well in an edge pixel of the window whose centre is outside the box reads NoData there: only the wells the window holds count
+    pairs = [r for r in one if r["live"] is not None]
+    gap = max((abs(float(r["live"]) - float(r["stored"])) for r in pairs if r["stored"] is not None), default=None)
+    expect(
+        len(pairs) >= 100 and gap is not None and gap <= 1e-6 and all(r["stored"] is not None for r in pairs),
+        f"wells_slope equals gbx_rst_sample of each well at the raster's own resolution ({len(pairs)} wells, largest gap {gap}, {ms / 1000:.1f}s)",
+    )
     # count(DISTINCT ...), not SELECT DISTINCT well_id: the warehouse refuses that bare form of this query (a Python function in a semi join)
     rows, ms = sql.run(f"SELECT count(DISTINCT well_id) AS n FROM {s}.wells_on_slope('{HERO}', 0)")
     got = int(rows[0]["n"])
@@ -812,7 +816,7 @@ def main(argv=None):
     if {"lakebase", "check", "measure", "grants"} & set(steps):
         lb = lakebase(w, ns, S, c) if "lakebase" in steps else _attach(w, ns, S, c)
     if "check" in steps:
-        check(sql, rt, lb, S, c)
+        check(sql, rt, lb, S, c, gbx_schema)
     if "measure" in steps:
         rows = measure(sql, rt, lb, S, c, ns.runs)
         save_measurements(sql, S, c, rows)

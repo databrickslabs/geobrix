@@ -587,6 +587,10 @@ class CheckEngine:
                 return [{"metric": m, "value": v(0.0), "unit": "x", "detail": ""} for m in names], 1.0
             rows = {"wells_total": 1990.0, "wells_tx": 835.0, "wells_nm": 1155.0, "federal_land_pct": self.fed, "slope_gt_10pct_acres": 0.62}
             return [{"metric": m, "value": v(x), "unit": "x", "detail": "precomputed for hero" if "'hero'" in statement else ""} for m, x in rows.items()], 1.0
+        if "gbx_rst_sample(" in statement:
+            # the per-well oracle over the steep box: 120 wells the window holds, one in an edge pixel it masks
+            rows = [{"well_id": f"o{i}", "live": v(12.5), "stored": v(self.stored)} for i in range(120)]
+            return rows + [{"well_id": "edge", "live": None, "stored": v(3.0)}], 1.0
         if "wells_slope b ON" in statement:
             return [{"well_id": "w1", "live": v(12.5), "stored": v(self.stored)}, {"well_id": "w2", "live": v(30.0), "stored": v(30.0)}], 1.0
         if "wells_on_slope(" in statement:
@@ -615,7 +619,7 @@ class CheckEngine:
 def test_check_passes_when_the_engines_agree(capsys):
     T.check(CheckEngine(), CheckEngine(realtime=True), None, S, C)
     out = capsys.readouterr().out
-    assert out.count("CHECK ok") == 14 and "FAIL" not in out
+    assert out.count("CHECK ok") == 15 and "FAIL" not in out
 
 
 def test_check_compares_the_tile_bytes_of_a_text_answer_with_a_numeric_one():
@@ -870,6 +874,24 @@ def test_check_fails_when_the_stored_slope_differs_from_the_raster_read():
     with pytest.raises(SystemExit) as e:
         T.check(CheckEngine(stored=11.0), CheckEngine(realtime=True), None, S, C)
     assert "wells_slope holds the slope wells_on_slope reads" in str(e.value)
+    assert "wells_slope equals gbx_rst_sample of each well at the raster's own resolution" in str(e.value)
+
+
+def test_check_reads_the_per_well_oracle_at_full_resolution_through_the_gbx_schema(capsys):
+    """The oracle reads the window with no resolution (full resolution, the 10 m wells_slope holds) through the GeoBrix schema,
+    and calls gbx_rst_sample once per well."""
+    seen = []
+
+    class Spy(CheckEngine):
+        def run(self, statement, params=None, limit_s=0):
+            if "gbx_rst_sample(" in statement:
+                seen.append(statement)
+            return super().run(statement, params, limit_s)
+
+    T.check(Spy(), CheckEngine(realtime=True), None, S, C, "cat.gbx")
+    (q,) = seen
+    assert "cat.gbx.gbx_rst_fromfile(r.file, 'GTiff', box.g, 'EPSG:4326')" in q and "cat.gbx.gbx_rst_sample(t.t, w.geom" in q
+    assert "CHECK ok   wells_slope equals gbx_rst_sample of each well" in capsys.readouterr().out
 
 
 # --- terrain: the slope at each well -------------------------------------------------------------------------------------------------------
@@ -900,34 +922,76 @@ def lonlat_of_pixel(tf, row, col):
     return lon, lat
 
 
-def test_slopes_at_reads_the_pixel_under_each_point_and_none_for_no_data_and_outside(tmp_path):
-    path, tf = slope_raster(tmp_path, nodata_at=(5, 7))
-    points = [lonlat_of_pixel(tf, 0, 3), lonlat_of_pixel(tf, 12, 25), lonlat_of_pixel(tf, 5, 7), (-110.0, 40.0), lonlat_of_pixel(tf, 39, 39)]
-    got = T.slopes_at(path, [p[0] for p in points], [p[1] for p in points])
-    assert got == [3.0, 25.0, None, None, 39.0], "the column number is the grade; no-data and a point outside the file are None"
-    assert T.slopes_at(path, [], []) == []
-
-
 def wells_frame(spark, points):
     rows = [(f"w{i}", x, y) for i, (x, y) in enumerate(points)]
     return spark.createDataFrame(rows, "well_id string, lon double, lat double")
 
 
-def test_the_slope_frame_gives_each_well_its_slope_across_cells(spark, tmp_path):
-    path, tf = slope_raster(tmp_path)
-    inside = [lonlat_of_pixel(tf, r, c) for r, c in [(1, 2), (20, 30), (39, 0), (10, 10)]]
-    # cells of 0.002 degrees (about 200 m): the wells fall in several groups, each reads its own window
-    frame = T.well_slope_frame(wells_frame(spark, inside + [(-110.0, 40.0)]), path, cell_deg=0.002)
+@pytest.fixture(scope="module")
+def gbx_spark(spark):
+    """The test session with the GeoBrix SQL functions registered, as the terrain step registers them on its job session."""
+    from databricks.labs import gbx
+
+    gbx.register(spark)
+    return spark
+
+
+def test_the_slope_frame_gives_each_well_its_slope_across_cells(gbx_spark, tmp_path):
+    path, tf = slope_raster(tmp_path, nodata_at=(5, 7))
+    inside = [lonlat_of_pixel(tf, r, c) for r, c in [(1, 2), (20, 30), (39, 0), (10, 10), (5, 7)]]
+    # cells of 0.002 degrees (about 200 m): the wells fall in several groups, each one call of gbx_rst_samplepoints
+    frame = T.well_slope_frame(wells_frame(gbx_spark, inside + [(-110.0, 40.0)]), path, cell_deg=0.002)
     got = {r.well_id: r.slope_pct for r in frame.collect()}
-    assert got == {"w0": 2.0, "w1": 30.0, "w2": 0.0, "w3": 10.0, "w4": None}
+    assert got == {"w0": 2.0, "w1": 30.0, "w2": 0.0, "w3": 10.0, "w4": None, "w5": None}, "the column number is the grade; NoData and a well outside the file are NULL"
     assert frame.columns == ["well_id", "slope_pct"]
 
 
-def test_the_slope_frame_keeps_every_well_once(spark, tmp_path):
+def test_the_slope_frame_keeps_every_well_once(gbx_spark, tmp_path):
     path, tf = slope_raster(tmp_path)
     pts = [lonlat_of_pixel(tf, r, c) for r in range(0, 40, 3) for c in range(0, 40, 3)]
-    got = sorted(r.well_id for r in T.well_slope_frame(wells_frame(spark, pts), path).collect())
+    got = sorted(r.well_id for r in T.well_slope_frame(wells_frame(gbx_spark, pts), path).collect())
     assert got == sorted(f"w{i}" for i in range(len(pts)))
+
+
+def test_the_slope_frame_equals_gbx_rst_sample_well_for_well(gbx_spark, tmp_path):
+    """The grouped call gives each well what one gbx_rst_sample call per well gives (the equality the check step proves on the
+    workspace)."""
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
+
+    path, tf = slope_raster(tmp_path, nodata_at=(12, 25))
+    pts = [lonlat_of_pixel(tf, r, c) for r in range(0, 40, 4) for c in range(1, 40, 6)] + [(-110.0, 40.0)]
+    wells = wells_frame(gbx_spark, pts)
+    grouped = {r.well_id: r.slope_pct for r in T.well_slope_frame(wells, path, cell_deg=0.001).collect()}
+    tile = rx.rst_fromfile(F.lit(path))
+    geom = F.concat(F.lit("POINT("), F.col("lon").cast("string"), F.lit(" "), F.col("lat").cast("string"), F.lit(")"))
+    one = {r.well_id: r.v for r in wells.select("well_id", rx.rst_sample(tile, geom, F.lit("EPSG:4326")).getItem(0).alias("v")).collect()}
+    assert grouped == one and sum(v is not None for v in one.values()) == len(pts) - 2, "all but the NoData pixel and the well outside"
+
+
+@pytest.mark.parametrize("lon,lat", [(float("nan"), 32.0), (-104.0, float("inf")), (None, 32.0)])
+def test_a_well_without_finite_coordinates_has_a_null_slope_and_does_not_fail_its_cell(gbx_spark, tmp_path, lon, lat):
+    path, tf = slope_raster(tmp_path)
+    good = lonlat_of_pixel(tf, 3, 4)
+    frame = T.well_slope_frame(wells_frame(gbx_spark, [good, (lon, lat)]), path, cell_deg=10.0)
+    assert {r.well_id: r.slope_pct for r in frame.collect()} == {"w0": 4.0, "w1": None}
+
+
+def test_a_positive_nodata_value_is_null_not_a_slope(gbx_spark, tmp_path):
+    """The raster's own NoData decides, whatever its sign: a positive 9999 is NULL, not a 9999 percent grade."""
+    import numpy as np
+    import rasterio
+    from rasterio.crs import CRS
+    from rasterio.transform import from_origin
+
+    data = np.tile(np.arange(40, dtype="float32"), (40, 1))
+    data[6, 9] = 9999.0
+    tf = from_origin(500000.0, 3540000.0, 10.0, 10.0)
+    path = str(tmp_path / "pos_nodata.tif")
+    with rasterio.open(path, "w", driver="GTiff", height=40, width=40, count=1, dtype="float32", crs=CRS.from_epsg(32613), transform=tf, nodata=9999.0) as d:
+        d.write(data, 1)
+    frame = T.well_slope_frame(wells_frame(gbx_spark, [lonlat_of_pixel(tf, 6, 9), lonlat_of_pixel(tf, 6, 10)]), path)
+    assert {r.well_id: r.slope_pct for r in frame.collect()} == {"w0": None, "w1": 10.0}
 
 
 class FakeTerrainSql:

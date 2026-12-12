@@ -264,6 +264,13 @@ def register(spark, slopes=None):
             return None
         return [slopes.get((round(g.x, 5), round(g.y, 5)))]
 
+    def samplepoints(tile, geoms, crs=None):
+        # element i is `sample` of point i, as gbx_rst_samplepoints is gbx_rst_sample of each point
+        if tile is None or geoms is None:
+            return None
+        _note("samplepoints", str(len(geoms)))
+        return [sample(tile, g, crs) for g in geoms]
+
     # merging the scalar subqueries of the body trips over a Python aggregate (UnevaluableAggregateFunc): leave that rule out
     spark.conf.set("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.MergeScalarSubqueries,org.apache.spark.sql.catalyst.optimizer.MergeSubplans")
     u = spark.udf.register
@@ -278,6 +285,7 @@ def register(spark, slopes=None):
     u("h_st_envelope", _envelope, BinaryType())
     u("h_gbx_rst_fromfile", _fromfile, StringType())
     u("h_gbx_rst_sample", sample, ArrayType(DoubleType()))
+    u("h_gbx_rst_samplepoints", samplepoints, ArrayType(ArrayType(DoubleType())))
     u("h_st_asbinary", _identity, BinaryType())
     u("h_st_geomfromwkb", _identity, BinaryType())
     u("h_st_point", _point, BinaryType())

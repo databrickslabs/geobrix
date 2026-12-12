@@ -8,9 +8,9 @@ Slope is a percent grade: rise over run times 100, so a 15% slope climbs 15 m in
 
 What is here:
 
-- `mosaic_warp` joins the DEM tiles (EPSG:4269 degrees) into one grid in UTM zone 13N (EPSG:26913) at 10 m, block by block. It
-  stays rasterio: it is a bilinear warp of nine files onto one fixed grid, `gbx_rst_transformcrs` is nearest-neighbour and cuts
-  no fixed grid, and no GeoBrix function warps a mosaic of files to a target grid.
+- `grid_warp` warps a raster or a VRT of rasters onto one fixed grid with GeoBrix, chunk by chunk (`gbx_rst_fromfile` windows,
+  `gbx_rst_gdal` with GDAL's `reproject --bbox --resolution`): the DEM tiles (EPSG:4269 degrees) into one 10 m grid in UTM zone 13N
+  (EPSG:26913) with bilinear resampling, and the land-cover window into EPSG:5070 with nearest neighbour.
 - `terrain_tiles` and `mosaic_to_cog` make the slope and the hillshade with GeoBrix: the DEM is cut into overlapping tiles
   (`gbx_rst_tooverlappingtiles`, a margin wider than the 3x3 kernel needs), `gbx_rst_slope` and `gbx_rst_hillshade` run on
   each tile, each is written with the `gtiff_gbx` writer, and the tiles are joined by a VRT (`mint_vrt`) and made a COG.
@@ -21,7 +21,7 @@ What is here:
 - `naip_picture` joins the NAIP files of one flight into an RGB picture COG with GeoBrix (`gbx_rst_band`, `gbx_rst_frombands`,
   `gbx_rst_initnodata`, `mint_vrt`): a GeoBrix web tile maps a fourth band to alpha, so the near-infrared band must not reach the
   renderer, and black is NoData so the corners of a file are transparent.
-- `window_nlcd` cuts the basin out of the CONUS land-cover file through `/vsizip/` and gives it an authority code.
+- `window_nlcd` cuts the basin out of the CONUS land-cover file through `/vsizip/` and warps it to EPSG:5070 (`grid_warp`).
 - `raster_row` is one row of the `rasters` table.
 - `aoi_raster_stats` is the host form of the UC function `aoi_raster_stats` (serving/sql/aoi_raster_stats.sql).
 """
@@ -30,8 +30,6 @@ import math
 import os
 import re
 from pathlib import Path
-
-import numpy as np
 
 ACRE_M2 = 4046.8564224
 SLOPE_THRESHOLD_PCT = 10
@@ -85,14 +83,6 @@ def slope_color_table():
     return "\n".join(lines)
 
 
-def _profile(width, height, count, dtype, crs, transform, nodata, tile):
-    return dict(
-        driver="GTiff", width=width, height=height, count=count, dtype=dtype, crs=crs, transform=transform, nodata=nodata,
-        tiled=True, blockxsize=tile, blockysize=tile, compress="deflate", predictor=3 if "float" in str(dtype) else 2,
-        BIGTIFF="IF_SAFER",
-    )
-
-
 TILE_FIELDS = ("cellid", "raster", "path", "path_mode", "window", "clip_polygon", "clip_crs", "crs", "metadata")
 TERRAIN_TILE = 1024  # pixels: a float32 tile of this size with its margin is about 4 MiB, far under the 64 MiB of a Serverless task
 TERRAIN_OVERLAP_PCT = 1  # each edge overlaps by ceil(1024 * 1 / 100) = 11 pixels; a 3x3 kernel needs 1
@@ -121,7 +111,7 @@ def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap
         .repartition(partitions, "r", "c")
         .select(F.format_string(f"{name}_r%05d_c%05d", F.col("r"), F.col("c")).alias("source"), op(F.col("piece")).alias("tile"))
     )
-    out.write.format("gtiff_gbx").mode("overwrite").save(out_dir)
+    out.write.format("gtiff_gbx").option("nameCol", "source").mode("overwrite").save(out_dir)
     return list_files(out_dir, r".*\.tiff?$")
 
 
@@ -150,58 +140,59 @@ def _grid(bounds_4326, crs, res):
     return from_origin(left, top, res, res), width, height
 
 
-def _src_bounds(files, crs):
-    import rasterio
-    from rasterio.warp import transform_bounds
-
-    out = []
-    for f in files:
-        with rasterio.open(f) as s:
-            out.append(transform_bounds(s.crs, crs, *s.bounds, densify_pts=21))
-    return out
+WARP_CHUNK = 2048  # pixels of the target grid per chunk of a warp: a float32 chunk and its source window are a few MiB each
+WARP_MARGIN_PX = 16  # source pixels of margin around a chunk
 
 
-def _block_bounds(transform, r0, c0, h, w):
-    return (transform.c + c0 * transform.a, transform.f + (r0 + h) * transform.e, transform.c + (c0 + w) * transform.a, transform.f + r0 * transform.e)
+def warp_call(crs, res, resampling, as_float):
+    """The GeoBrix calls of `grid_warp`, as text, for a table comment."""
+    tail = " -> rx.rst_mapalgebra(array(t), '{\"calc\": \"A\"}') (Float32, NoData -9999)" if as_float else ""
+    return (
+        f"for each {WARP_CHUNK}-pixel chunk of the {float(res):g} m grid in {crs}: t = rx.rst_gdal(rx.rst_fromfile(<source>, None, <chunk + margin>, '{crs}'), "
+        f"'reproject --output-crs={crs} --resampling={resampling} --resolution={float(res):g},{float(res):g} --bbox=<chunk> --bbox-crs={crs}')"
+        f"{tail} -> gtiff_gbx -> mint_vrt -> prepare_cog"
+    )
 
 
-def _hit(a, b):
-    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+def grid_warp(spark, source, bounds_4326, cog_dir, name, scratch, work_dir, res, crs=UTM, resampling="bilinear", as_float=False,
+              overview="AVERAGE", chunk=WARP_CHUNK):
+    """Warp `source` (a raster or a VRT of rasters in any CRS) onto the north-up grid of `bounds_4326` in `crs` at `res`, with
+    GeoBrix, and make the COG `<cog_dir>/<name>.cog` (`warp_call`). Returns its path.
 
-
-def mosaic_warp(files, dst_path, bounds_4326, res=DEM_RES_M, crs=UTM, nodata=NODATA, resampling="bilinear", block=2048, tile=512):
-    """Join the elevation `files` (any CRS) into one float32 grid in `crs` at `res`, over `bounds_4326`.
-
-    Each block is warped from every file that meets it; a file never overwrites a value an earlier file gave, so the
-    overlap of two tiles keeps one of them and the seam has no hole.
+    The grid is cut into chunks; each chunk's window of the source (with a margin of four pixels, so a bilinear warp has its
+    neighbours) is read as a virtual tile and warped by GDAL's `reproject` (`gbx_rst_gdal`) onto exactly that chunk of the grid
+    (`--bbox` and `--resolution`), so the chunks meet with no seam and no overlap. `as_float` makes each chunk Float32 with NoData
+    -9999 (`gbx_rst_mapalgebra`), the NoData of the terrain rasters. The chunks are joined by `mint_vrt` and made a COG.
     """
-    import rasterio
-    from rasterio.enums import Resampling
-    from rasterio.warp import reproject
-    from rasterio.windows import Window
+    import shutil
+
+    from databricks.labs.gbx import manager
+    from databricks.labs.gbx.ds._listing import list_files
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
 
     transform, width, height = _grid(bounds_4326, crs, res)
-    meets = _src_bounds(files, crs)
-    srcs = [rasterio.open(f) for f in files]
-    try:
-        with rasterio.open(dst_path, "w", **_profile(width, height, 1, "float32", crs, transform, nodata, tile)) as d:
-            for r0 in range(0, height, block):
-                for c0 in range(0, width, block):
-                    h, w = min(block, height - r0), min(block, width - c0)
-                    bb = _block_bounds(transform, r0, c0, h, w)
-                    arr = np.full((h, w), nodata, dtype="float32")
-                    blk_tf = transform * rasterio.Affine.translation(c0, r0)
-                    for s, sb in zip(srcs, meets):
-                        if _hit(sb, bb):
-                            reproject(
-                                rasterio.band(s, 1), arr, dst_transform=blk_tf, dst_crs=crs, dst_nodata=nodata, src_nodata=s.nodata,
-                                resampling=getattr(Resampling, resampling), init_dest_nodata=False,
-                            )
-                    d.write(arr, 1, window=Window(c0, r0, w, h))
-    finally:
-        for s in srcs:
-            s.close()
-    return dst_path
+    margin = WARP_MARGIN_PX * res
+    rows = []
+    for r0 in range(0, height, chunk):
+        for c0 in range(0, width, chunk):
+            x0, x1 = transform.c + c0 * res, transform.c + min(c0 + chunk, width) * res
+            y1, y0 = transform.f - r0 * res, transform.f - min(r0 + chunk, height) * res
+            wkt = f"POLYGON(({x0 - margin} {y0 - margin}, {x1 + margin} {y0 - margin}, {x1 + margin} {y1 + margin}, {x0 - margin} {y1 + margin}, {x0 - margin} {y0 - margin}))"
+            cmd = f"reproject --output-crs={crs} --resampling={resampling} --resolution={float(res):g},{float(res):g} --bbox={x0:.6f},{y0:.6f},{x1:.6f},{y1:.6f} --bbox-crs={crs}"
+            rows.append((f"{name}_r{r0:06d}_c{c0:06d}", wkt, cmd))
+    os.makedirs(work_dir, exist_ok=True)
+    out_dir = os.path.join(work_dir, "chunks")
+    shutil.rmtree(out_dir, ignore_errors=True)
+    manager.register_sources(spark, only=["gtiff_gbx"])
+    df = spark.createDataFrame(rows, "source string, geom string, cmd string").repartition(max(1, min(len(rows), 128)), "source")
+    t = rx.rst_gdal(rx.rst_fromfile(F.lit(source), None, F.col("geom"), crs), F.col("cmd"))
+    if as_float:
+        t = rx.rst_mapalgebra(F.array(t), F.lit('{"calc": "A"}'))
+    df.select("source", t.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").option("nameCol", "source").mode("overwrite").save(out_dir)
+    written = list_files(out_dir, r".*\.tiff?$", raise_on_empty=False)
+    check_chunks(rows, written)
+    return mosaic_to_cog(written, cog_dir, name, scratch, resampling=overview)
 
 
 PICTURE_CHUNK = 1024  # pixels of the picture per chunk: a chunk of a 0.3 m file read for a 0.6 m picture is 2048 pixels, 16 MiB with 4 bands
@@ -217,6 +208,17 @@ def picture_call(res, bands=(1, 2, 3)):
         f"rx.rst_resample_to_res(w, {r}, {r}, 'average' finer, 'bilinear' coarser) where the pixel size is not {r} m, "
         f"rx.rst_initnodata(rx.rst_frombands(array({picked}))) -> gtiff_gbx -> mint_vrt -> prepare_cog"
     )
+
+
+def check_chunks(rows, written):
+    """Fail unless every chunk of a picture was written: a chunk that gave no tile would leave NoData inside the picture, which
+    the tile count (tiles that meet the picture's outline) cannot see. `rows` are the chunks asked for (`source` first),
+    `written` the files the writer left."""
+    want = {r[0] for r in rows}
+    have = {os.path.basename(p).rsplit(".", 1)[0] for p in written}
+    missing = sorted(want - have)
+    if missing or len(have) != len(want):
+        raise RuntimeError(f"{len(missing)} of {len(want)} picture chunks were not written ({missing[:5]}), {len(have)} files. Fix: read the job log for the chunk's error tile.")
 
 
 def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM):
@@ -282,8 +284,10 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
         if gres != res:
             w = rx.rst_resample_to_res(w, res, res, "average" if gres < res else "bilinear")
         rgb = rx.rst_initnodata(rx.rst_frombands(F.array(*[rx.rst_band(F.col("w"), b) for b in bands])))
-        df.select("source", w.alias("w")).select("source", rgb.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").mode("append").save(out_dir)
-    return mosaic_to_cog(list_files(out_dir, r".*\.tiff?$"), cog_dir, name, scratch)
+        df.select("source", w.alias("w")).select("source", rgb.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").option("nameCol", "source").mode("append").save(out_dir)
+    written = list_files(out_dir, r".*\.tiff?$", raise_on_empty=False)
+    check_chunks(rows, written)
+    return mosaic_to_cog(written, cog_dir, name, scratch)
 
 
 # --- NLCD -----------------------------------------------------------------------------------------------------------------
@@ -297,7 +301,7 @@ def nlcd_note(srid, declared, same, px, target=ALBERS):
         else f"The source file's CRS is {declared}. "
     )
     if same:
-        return found + f"It equals {target}, so the window was relabelled and no pixel moved."
+        return found + f"It equals {target}; the window was cut onto the {px:g} m grid of {target} with nearest-neighbour."
     return found + f"It is Albers equal-area on the WGS 84 datum like {target} (NAD 83), so the window was warped to {target} with nearest-neighbour at {px:g} m."
 
 
@@ -312,51 +316,20 @@ def nlcd_crs(zip_path, inner, target=ALBERS):
     return declared, srid, nlcd_note(srid, declared, same, px, target)
 
 
-def window_nlcd(zip_path, inner, bounds_4326, dst_path, target=ALBERS):
-    """Cut `bounds_4326` out of the land-cover file `inner` of the zip, through `/vsizip/`, into `dst_path` in `target`.
+NLCD_RES_M = 30.0
 
-    The CONUS file is in an Albers equal-area CRS on the WGS 84 datum that has no authority code. GeoBrix's CRS helpers read
-    it as WKT: `authority_srid_of` gives no SRID. When it equals `target` the window is relabelled; otherwise it is warped
-    to `target` with nearest-neighbour (classes must not blend) at the same pixel size. Returns what was found and done.
+
+def window_nlcd(spark, zip_path, inner, bounds_4326, cog_dir, name, scratch, work_dir, target=ALBERS):
+    """Cut `bounds_4326` out of the land-cover file `inner` of the zip (read through `/vsizip/`, as a virtual tile) and warp it to
+    `target` at 30 m with nearest neighbour (classes must not blend), with GeoBrix (`grid_warp`), as the COG `<cog_dir>/<name>.cog`.
+
+    The CONUS file is in an Albers equal-area CRS on the WGS 84 datum that has no authority code. GeoBrix's CRS helpers read it as
+    WKT: `authority_srid_of` gives no SRID. Returns what was found and done, with the COG's path.
     """
-    import rasterio
-    from databricks.labs.gbx.core.crs import authority_srid_of, crs_equal, crs_to_canonical
-    from rasterio.crs import CRS
-    from rasterio.warp import Resampling, calculate_default_transform, reproject, transform_bounds
-    from rasterio.windows import Window, from_bounds
-
     src_path = f"/vsizip/{zip_path}/{inner}" if str(zip_path).lower().endswith(".zip") else zip_path
-    with rasterio.open(src_path) as s:
-        srid = authority_srid_of(s.crs)
-        declared = crs_to_canonical(s.crs)
-        same = crs_equal(s.crs, target)
-        minx, miny, maxx, maxy = transform_bounds("EPSG:4326", s.crs, *bounds_4326, densify_pts=21)
-        win = from_bounds(minx, miny, maxx, maxy, s.transform).round_offsets().round_lengths()
-        win = win.intersection(Window(0, 0, s.width, s.height))
-        data = s.read(1, window=win)
-        transform = s.window_transform(win)
-        nodata = s.nodata
-        px = abs(s.res[0])
-        crs = s.crs
-    tgt = CRS.from_user_input(target) if not isinstance(target, CRS) else target
-    note = nlcd_note(srid, declared, same, px, target)
-    if same:
-        out, out_tf = data, transform
-    else:
-        h, w = data.shape
-        left, bottom = transform.c, transform.f + h * transform.e
-        out_tf, ow, oh = calculate_default_transform(crs, tgt, w, h, left, bottom, left + w * transform.a, transform.f, resolution=px)
-        out = np.full((oh, ow), nodata if nodata is not None else 0, dtype=data.dtype)
-        reproject(
-            data, out, src_transform=transform, src_crs=crs, dst_transform=out_tf, dst_crs=tgt, src_nodata=nodata, dst_nodata=nodata,
-            resampling=Resampling.nearest,
-        )
-    with rasterio.open(
-        dst_path, "w", driver="GTiff", height=out.shape[0], width=out.shape[1], count=1, dtype=out.dtype, crs=tgt, transform=out_tf,
-        nodata=nodata, tiled=True, blockxsize=256, blockysize=256, compress="deflate",
-    ) as d:
-        d.write(out, 1)
-    return {"source_crs": declared, "source_srid": srid, "target": target, "equal": bool(same), "note": note, "path": dst_path}
+    declared, srid, note = nlcd_crs(zip_path, inner, target)
+    out = grid_warp(spark, src_path, bounds_4326, cog_dir, name, scratch, work_dir, NLCD_RES_M, crs=target, resampling="nearest", overview="NEAREST")
+    return {"source_crs": declared, "source_srid": srid, "target": target, "note": note, "path": out}
 
 
 # --- the FILE rows ---------------------------------------------------------------------------------------------------------

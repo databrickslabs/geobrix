@@ -107,27 +107,6 @@ def test_the_colour_table_steps_at_the_threshold_and_names_nodata():
     assert values == sorted(values)  # gdaldem takes them in order
 
 
-def test_mosaic_warps_two_geographic_tiles_into_one_metric_grid(tmp_path):
-    # a plane that rises 0.15 m per metre eastward, cut into two one-degree-wide pieces in EPSG:4269 (degrees)
-    lon0, lat1, d = -105.0, 32.05, 1 / 3600 * 3
-    w = 60
-    cols = np.arange(2 * w)
-    x_m = (cols - w) * d * 111320 * np.cos(np.radians(32.0))
-    z = np.tile((1000 + 0.15 * x_m).astype("float32"), (60, 1))
-    left = write_tif(tmp_path / "a.tif", z[:, :w + 2], from_origin(lon0 - w * d, lat1, d, d), crs=CRS.from_epsg(4269), nodata=-999999.0)
-    right = write_tif(tmp_path / "b.tif", z[:, w - 2:], from_origin(lon0 - 2 * d, lat1, d, d), crs=CRS.from_epsg(4269), nodata=-999999.0)
-    dst = str(tmp_path / "dem.tif")
-    bounds = (lon0 - 40 * d, lat1 - 50 * d, lon0 + 40 * d, lat1 - 5 * d)
-    R.mosaic_warp([left, right], dst, bounds, res=10.0, block=64)
-    with rasterio.open(dst) as m:
-        assert m.crs == CRS.from_epsg(26913) and m.res == (10.0, 10.0) and m.nodata == R.NODATA
-        a = m.read(1)
-    inside = a[10:-10, 10:-10]
-    assert (inside != R.NODATA).all()  # the seam is filled
-    s = O.horn_slope_pct(a, 10.0, 10.0)[10:-10, 10:-10]
-    assert np.median(s) == pytest.approx(15.0, abs=1.0)
-
-
 def _gbx_terrain_available():
     try:
         from databricks.labs.gbx import _osgeo
@@ -139,6 +118,33 @@ def _gbx_terrain_available():
 
 
 needs_osgeo = pytest.mark.skipif(not _gbx_terrain_available(), reason="gbx_rst_slope and gbx_rst_hillshade need GDAL's osgeo from the env wheel (the Docker run with GBX_NATIVE_ROOT has it)")
+
+
+@needs_osgeo
+def test_geobrix_warps_two_geographic_tiles_onto_one_metric_grid_with_no_seam(spark, tmp_path):
+    # a plane that rises 0.15 m per metre eastward, cut into two pieces in EPSG:4269 (degrees) that overlap by four pixels
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    lon0, lat1, d = -105.0, 32.05, 1 / 3600 * 3
+    w = 60
+    cols = np.arange(2 * w)
+    x_m = (cols - w) * d * 111320 * np.cos(np.radians(32.0))
+    z = np.tile((1000 + 0.15 * x_m).astype("float32"), (60, 1))
+    left = write_tif(tmp_path / "a.tif", z[:, :w + 2], from_origin(lon0 - w * d, lat1, d, d), crs="EPSG:4269", nodata=-999999.0)
+    right = write_tif(tmp_path / "b.tif", z[:, w - 2:], from_origin(lon0 - 2 * d, lat1, d, d), crs="EPSG:4269", nodata=-999999.0)
+    vrt = mint_vrt([left, right], out=str(tmp_path / "dem.vrt"))
+    bounds = (lon0 - 40 * d, lat1 - 50 * d, lon0 + 40 * d, lat1 - 5 * d)
+    out = R.grid_warp(spark, vrt, bounds, str(tmp_path / "cogs"), "dem", str(tmp_path / "s"), str(tmp_path / "w"), 10.0, resampling="bilinear", as_float=True, chunk=64)
+    transform, width, height = R._grid(bounds, R.UTM, 10.0)
+    with rasterio.open(out) as m:
+        assert m.crs.to_epsg() == 26913 and m.res == (10.0, 10.0) and m.nodata == R.NODATA and m.dtypes[0] == "float32"
+        assert (m.width, m.height) == (width, height) and m.transform.c == transform.c and m.transform.f == transform.f
+        a = m.read(1)
+    inside = a[10:-10, 10:-10]
+    assert (inside != R.NODATA).all()  # the seam of the two files, and of the 64-pixel chunks, is filled
+    s = O.horn_slope_pct(a, 10.0, 10.0)[10:-10, 10:-10]
+    assert np.median(s) == pytest.approx(15.0, abs=1.0)
+    assert np.abs(s - 15.0).max() < 1.5  # no step at a chunk edge
 
 
 def _dem(tmp_path, h=300, w=330, seed=3):
@@ -253,13 +259,13 @@ def nlcd_zip(tmp_path):
     return str(z), inner.name, classes
 
 
-def test_nlcd_window_is_cut_through_vsizip_and_keeps_its_classes(tmp_path):
+@needs_osgeo
+def test_nlcd_window_is_cut_through_vsizip_by_geobrix_and_keeps_its_classes(spark, tmp_path):
     z, inner, classes = nlcd_zip(tmp_path)
-    dst = str(tmp_path / "nlcd_basin.tif")
-    info = R.window_nlcd(z, inner, (-103.99, 32.20, -103.92, 32.29), dst)
-    with rasterio.open(dst) as d:
+    info = R.window_nlcd(spark, z, inner, (-103.99, 32.20, -103.92, 32.29), str(tmp_path / "cogs"), "nlcd", str(tmp_path / "s"), str(tmp_path / "w"))
+    with rasterio.open(info["path"]) as d:
         a = d.read(1)
-        assert d.crs == CRS.from_epsg(5070)
+        assert d.crs.to_epsg() == 5070
         assert set(np.unique(a)) <= {22, 31, 41, 250, 0}
         assert 22 in a and 31 in a and 41 in a
         assert d.res == (30.0, 30.0)

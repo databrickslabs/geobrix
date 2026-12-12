@@ -136,17 +136,16 @@ def derive(spark, c, force=False):
         return p if (os.path.exists(p) and not force) else None
 
     try:
-        # the DEM: the nine 3DEP tiles joined and warped to UTM 13N
+        # the DEM: the nine 3DEP tiles in one VRT, warped onto the 10 m UTM 13N grid of the basin by GeoBrix (bilinear)
         if not have("dem_10m"):
+            from databricks.labs.gbx.ds._mosaic import mint_vrt
+
             t0 = time.time()
-            local = [stage(f, scratch) for f in tifs(f"{d['raw']}/dem")]
-            say(f"DEM: {len(local)} tiles staged ({time.time() - t0:.0f}s)")
-            dem = R.mosaic_warp(local, os.path.join(scratch, "dem.tif"), BASIN_BBOX)
-            for f in local:
-                os.remove(f)
-            say(f"DEM mosaic {dem}: {os.path.getsize(dem) / 1e6:.0f} MB ({time.time() - t0:.0f}s)")
-            to_cog(dem, d["cogs"], "dem_10m")
-            os.remove(dem)
+            work = f"{d['cogs']}/.work_dem"
+            vrt = mint_vrt(tifs(f"{d['raw']}/dem"), out=f"{work}/dem_4269.vrt")
+            out = R.grid_warp(spark, vrt, BASIN_BBOX, d["cogs"], "dem_10m", scratch, work, R.DEM_RES_M, resampling="bilinear", as_float=True)
+            shutil.rmtree(work, ignore_errors=True)
+            say(f"DEM {out}: {os.path.getsize(out) / 1e6:.0f} MB ({time.time() - t0:.0f}s), {R.warp_call(R.UTM, R.DEM_RES_M, 'bilinear', True)}")
         dem_cog = f"{d['cogs']}/dem_10m.cog"
         # the slope (percent grade) and the hillshade, by GeoBrix, on overlapping tiles of the DEM, and the overlay (coral from a
         # 10% grade) by gbx_rst_color_relief on the tiles of the slope COG, which needs no overlap
@@ -166,7 +165,7 @@ def derive(spark, c, force=False):
             out = R.mosaic_to_cog(paths, d["cogs"], name, scratch)
             say(f"COG {out}: {os.path.getsize(out) / 1e6:.0f} MB ({time.time() - t0:.0f}s)")
             shutil.rmtree(tiles_dir, ignore_errors=True)
-        made["dem_10m"] = {"path": dem_cog, "kind": "dem", "note": "3DEP seamless 10 m tiles (EPSG:4269) mosaicked to UTM 13N at 10 m, bilinear"}
+        made["dem_10m"] = {"path": dem_cog, "kind": "dem", "note": "3DEP seamless 10 m tiles (EPSG:4269) warped onto UTM 13N at 10 m, bilinear, by GeoBrix: " + R.warp_call(R.UTM, R.DEM_RES_M, "bilinear", True)}
         made["slope_pct_10m"] = {"path": f"{d['cogs']}/slope_pct_10m.cog", "kind": "slope", "note": "Percent grade from dem_10m by gbx_rst_slope on overlapping 1024-pixel tiles; the outer pixels of the DEM are NoData (-9999)"}
         # NLCD
         if not have("nlcd_basin_5070"):
@@ -175,10 +174,10 @@ def derive(spark, c, force=False):
             zip_path = list_files(f"{d['raw']}/nlcd", r".*\.zip$")[0]
             inner = os.path.basename(zip_path).replace(".zip", ".tif")
             t0 = time.time()
-            info = R.window_nlcd(zip_path, inner, BASIN_BBOX, os.path.join(scratch, "nlcd.tif"))
-            say(f"NLCD window ({time.time() - t0:.0f}s): {info['note']}")
-            to_cog(info["path"], d["cogs"], "nlcd_basin_5070", resampling="NEAREST")
-            os.remove(info["path"])
+            work = f"{d['cogs']}/.work_nlcd"
+            info = R.window_nlcd(spark, zip_path, inner, BASIN_BBOX, d["cogs"], "nlcd_basin_5070", scratch, work)
+            shutil.rmtree(work, ignore_errors=True)
+            say(f"NLCD {info['path']} ({time.time() - t0:.0f}s): {info['note']} {R.warp_call(R.ALBERS, R.NLCD_RES_M, 'nearest', False)}")
             made["nlcd_basin_5070"] = {"path": f"{d['cogs']}/nlcd_basin_5070.cog", "kind": "nlcd", "source_crs": info["source_crs"][:200], "note": info["note"]}
         else:
             from databricks.labs.gbx.ds._listing import list_files
@@ -197,7 +196,7 @@ def derive(spark, c, force=False):
                     name = f"naip_{year}_{os.path.basename(f).rsplit('.', 1)[0]}"
                     p = have(name) or to_cog(stage(f, scratch), f"{d['cogs']}/naip", name)
                     made[name] = {"path": p, "kind": "naip", "vintage": year, "note": "COG of the striped source file"}
-        # the RGB picture of the latest flight, by GeoBrix (R.naip_picture); `_rgb` is its name since it is no longer made by rasterio
+        # the RGB picture of the latest flight, by GeoBrix (R.naip_picture), made again when NAIP_BBOX moves
         pic = f"naip_{latest}_rgb"
         if force or not R.picture_is_current(f"{d['cogs']}/{pic}.cog", NAIP_BBOX):  # a picture of an earlier window is made again
             t0 = time.time()
@@ -521,7 +520,7 @@ def main(argv=None):
     spark.sql(f"USE SCHEMA {c['schema']}")
     from databricks.labs.gbx import register
 
-    register(spark, only=["gbx_rst_fromfile", "gbx_rst_xyzpyramid", "gbx_rst_initnodata", "gbx_rst_band", "gbx_rst_frombands", "gbx_rst_resample_to_res", "gbx_rst_tooverlappingtiles", "gbx_rst_slope", "gbx_rst_hillshade", "gbx_rst_color_relief", "gbx_rst_stats_partial"])
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_xyzpyramid", "gbx_rst_gdal", "gbx_rst_mapalgebra", "gbx_rst_initnodata", "gbx_rst_band", "gbx_rst_frombands", "gbx_rst_resample_to_res", "gbx_rst_tooverlappingtiles", "gbx_rst_slope", "gbx_rst_hillshade", "gbx_rst_color_relief", "gbx_rst_stats_partial"])
     t_all = time.time()
     made = derive(spark, c, force=ns.force.lower() in ("1", "true", "yes")) if {"derive", "rasters", "tiles"} & set(steps) else {}
     if "rasters" in steps:

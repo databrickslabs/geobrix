@@ -40,7 +40,12 @@ html, body, #root { height: 100%; }
 
 /* Live panel: a data view, over a dimmed map when it is about the map */
 .stage-panel { padding: clamp(20px, 3vw, 40px) clamp(20px, 4vw, 56px); display: flex; flex-direction: column; gap: var(--space-4); }
-.stage-panel.over-map { background: color-mix(in srgb, var(--bg) 78%, transparent); }
+/* Over the map the data sits in a column on the left, on a scrim that fades out, so the AOI in the middle stays clear. */
+.stage-panel.over-map {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bg) 92%, transparent) 0, color-mix(in srgb, var(--bg) 92%, transparent) 30%, color-mix(in srgb, var(--bg) 25%, transparent) 36%, transparent 42%);
+}
+.stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body { max-width: min(470px, 29%); }
+.stage-panel.over-map .panel-title { font-size: clamp(24px, 2.4vw, 34px); }
 .panel-title { margin: var(--space-1) 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.15; max-width: 24ch; }
 .panel-lead { margin: 0; color: var(--text-muted); font-size: var(--fs-3); max-width: 70ch; }
 .panel-body { flex: 1; min-height: 0; }

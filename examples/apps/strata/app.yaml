@@ -9,3 +9,14 @@ env:
     valueFrom: sql-warehouse-id
   - name: DATABRICKS_GENIE_SPACE_ID
     valueFrom: genie-space-id
+  # The same SQL warehouse, by the name the tile route reads.
+  - name: STRATA_WAREHOUSE_ID
+    valueFrom: sql-warehouse-id
+  # The Lakehouse//RT warehouse the tile route can read tiles from.
+  - name: STRATA_RT_WAREHOUSE_ID
+    valueFrom: rt-warehouse-id
+  # The data volume (an app resource). The server takes the catalog, the schema and the tiles
+  # folder (<volume>/tiles) from it. To name them directly, add STRATA_CATALOG, STRATA_SCHEMA
+  # or STRATA_TILES_DIR here.
+  - name: STRATA_DATA_VOLUME
+    valueFrom: data-volume

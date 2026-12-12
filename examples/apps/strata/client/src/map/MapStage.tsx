@@ -4,12 +4,15 @@ import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController } from "./controller";
+import type { MapTheme } from "./layers";
 import type { LayerLoader } from "./loader";
 
 export interface MapStageProps {
   view: View;
   layers: string[];
   tileSource: TileSource;
+  /** The colour set: the strokes are darker on the light stage. */
+  theme?: MapTheme;
   /** The runner's request id for the step in view; a load that finishes under an older one is dropped. */
   requestId: number;
   isCurrent: (requestId: number) => boolean;
@@ -27,7 +30,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, requestId, isCurrent, loader, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, theme = "dark", requestId, isCurrent, loader, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -86,8 +89,8 @@ export function MapStage({ view, layers, tileSource, requestId, isCurrent, loade
   }, [loader, layersKey, requestId, isCurrent]);
 
   useEffect(() => {
-    if (controller && applied) controller.apply(applied, tileSource);
-  }, [controller, applied, tileSource]);
+    if (controller && applied) controller.apply(applied, tileSource, theme);
+  }, [controller, applied, tileSource, theme]);
 
   useEffect(() => {
     // Fly when the map is in view; otherwise take up the new view without a flight nobody sees.

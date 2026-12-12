@@ -9,13 +9,13 @@ import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { planCamera } from "./camera";
-import { AOI_COLOR, resolveLayers, sourceSpec, styleLayers, WELL_COLOR } from "./layers";
+import { PALETTE, resolveLayers, sourceSpec, styleLayers, type MapTheme } from "./layers";
 import { makeEngineProtocol, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
 import { telemetry } from "./telemetry";
 
 /** What the map stage needs from the map: a seam, so a test can stand in a fake. */
 export interface MapController {
-  apply(state: LayerState, source: TileSource): void;
+  apply(state: LayerState, source: TileSource, theme: MapTheme): void;
   moveTo(view: View, jump: boolean): void;
   resize(): void;
   destroy(): void;
@@ -48,24 +48,30 @@ export const createMapController: ControllerFactory = async (container, initial)
     fadeDuration: 150,
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
-  // A handle for checking the camera in the browser while developing.
-  if (import.meta.env.DEV) (window as unknown as { __strataMap?: MlMap }).__strataMap = map;
+  // A handle for checking the camera in the browser while developing. The map the stage keeps is the one it
+  // applies layers to, so apply() and moveTo() point the handle at their own map.
+  const expose = () => {
+    if (import.meta.env.DEV) (window as unknown as { __strataMap?: MlMap }).__strataMap = map;
+  };
+  expose();
   const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
   map.addControl(overlay);
 
   const ready = new Promise<void>((resolve) => map.once("load", () => resolve()));
   let styleIds: string[] = [];
   const sourceMode = new Map<string, TileSource>();
-  let pending: { state: LayerState; source: TileSource } | null = null;
+  let pending: { state: LayerState; source: TileSource; theme: MapTheme } | null = null;
+  let styleTheme: MapTheme | null = null;
   let loaded = false;
 
-  function draw(state: LayerState, source: TileSource): void {
+  function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
+    const colors = PALETTE[theme];
     const defs = resolveLayers(state.ids).filter((d) => d.tileset && state.tilesets[d.tileset]);
-    const wantLayers = defs.flatMap((d) => styleLayers(d));
+    const wantLayers = defs.flatMap((d) => styleLayers(d, theme));
     const wantIds = wantLayers.map((l) => l.id as string);
     const wantSources = new Set(defs.map((d) => d.tileset as string));
 
-    if (wantIds.join("|") !== styleIds.join("|")) {
+    if (wantIds.join("|") !== styleIds.join("|") || styleTheme !== theme) {
       for (const id of styleIds) if (map.getLayer(id)) map.removeLayer(id);
       for (const id of [...sourceMode.keys()]) {
         if (!wantSources.has(id)) {
@@ -81,6 +87,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       }
       for (const l of wantLayers) map.addLayer(l as never);
       styleIds = wantIds;
+      styleTheme = theme;
     }
     // A change of tile source repoints the sources that are already there.
     for (const t of wantSources) {
@@ -96,8 +103,8 @@ export const createMapController: ControllerFactory = async (container, initial)
           id: "aoi-outline",
           data: [{ path: RING }],
           getPath: (d: { path: [number, number][] }) => d.path,
-          getColor: [...AOI_COLOR, 235],
-          getWidth: 2.5,
+          getColor: [...colors.aoi, 235],
+          getWidth: theme === "light" ? 3.5 : 2.5,
           widthUnits: "pixels",
           capRounded: true,
           jointRounded: true,
@@ -108,8 +115,8 @@ export const createMapController: ControllerFactory = async (container, initial)
           getPosition: (d: { lon: number; lat: number }) => [d.lon, d.lat],
           getRadius: 4,
           radiusUnits: "pixels",
-          getFillColor: [...WELL_COLOR, 235],
-          getLineColor: [255, 54, 33, 255],
+          getFillColor: [...colors.well, 235],
+          getLineColor: [...colors.wellEdge, 255],
           lineWidthMinPixels: 1.5,
           stroked: true,
           radiusMinPixels: 3,
@@ -120,15 +127,17 @@ export const createMapController: ControllerFactory = async (container, initial)
 
   void ready.then(() => {
     loaded = true;
-    if (pending) draw(pending.state, pending.source);
+    if (pending) draw(pending.state, pending.source, pending.theme);
   });
 
   return {
-    apply(state, source) {
-      if (loaded) draw(state, source);
-      else pending = { state, source };
+    apply(state, source, theme) {
+      expose();
+      if (loaded) draw(state, source, theme);
+      else pending = { state, source, theme };
     },
     moveTo(view, jump) {
+      expose();
       const from: View = { center: [map.getCenter().lng, map.getCenter().lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() };
       const plan = planCamera(from, view, jump);
       if (plan.method === "none") return;
@@ -139,7 +148,6 @@ export const createMapController: ControllerFactory = async (container, initial)
       map.resize();
     },
     destroy() {
-      if (import.meta.env.DEV && (window as unknown as { __strataMap?: MlMap }).__strataMap === map) delete (window as unknown as { __strataMap?: MlMap }).__strataMap;
       map.remove();
     },
   };

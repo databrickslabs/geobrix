@@ -1,4 +1,5 @@
 import { createApp, getExecutionContext, server, analytics, genie } from '@databricks/appkit';
+import { readConfig } from './config';
 import { registerStrataRoutes } from './routes/strata';
 import { StatementEngine } from './tiles/engines';
 import { PmtilesVolume } from './tiles/pmtilesVolume';
@@ -13,13 +14,12 @@ if (!GENIE_SPACE_ID) {
   console.warn('[server] DATABRICKS_GENIE_SPACE_ID is not set; the genie plugin is disabled');
 }
 
-// Where the tiles are:
-//   STRATA_CATALOG, STRATA_SCHEMA  the Unity Catalog schema with the tile table (strata.tiles) and the assets
-//   STRATA_TILES_DIR               the Volume folder of <tileset>.pmtiles archives (the reference copy)
-//   DATABRICKS_WAREHOUSE_ID        the DBSQL warehouse; STRATA_RT_WAREHOUSE_ID the Lakehouse//RT warehouse
-const CATALOG = process.env.STRATA_CATALOG;
-const SCHEMA = process.env.STRATA_SCHEMA || 'strata';
-const TILES_DIR = process.env.STRATA_TILES_DIR;
+// Where the tiles are (see config.ts): the data volume and the warehouses are app resources in app.yaml.
+//   STRATA_DATA_VOLUME             the Volume resource; the catalog, the schema and <volume>/tiles follow from it
+//   STRATA_CATALOG, STRATA_SCHEMA, STRATA_TILES_DIR   set any of these to override
+//   STRATA_WAREHOUSE_ID            the DBSQL warehouse; STRATA_RT_WAREHOUSE_ID the Lakehouse//RT warehouse
+const CONFIG = readConfig(process.env);
+const TILES_DIR = CONFIG.tilesDir;
 
 /** The app's identity (the service principal on Databricks Apps), as request headers and the workspace host. */
 function workspaceAuth() {
@@ -35,11 +35,11 @@ function workspaceAuth() {
 }
 
 function engineFor(warehouseId: string | undefined): TileEngine | undefined {
-  if (!warehouseId || !CATALOG) return undefined;
+  if (!warehouseId || !CONFIG.catalog) return undefined;
   return new StatementEngine({
     ...workspaceAuth(),
     warehouseId,
-    table: `${CATALOG}.${SCHEMA}.tiles`,
+    table: `${CONFIG.schemaFqn}.tiles`,
   });
 }
 
@@ -58,18 +58,18 @@ createApp({
   onPluginsReady(appkit) {
     appkit.server.extend((app) => {
       if (!TILES_DIR) {
-        console.warn('[server] STRATA_TILES_DIR is not set; the tile routes are off');
+        console.warn('[server] no tiles folder (STRATA_DATA_VOLUME or STRATA_TILES_DIR); the tile routes are off');
         return;
       }
       const engines: Partial<Record<EngineSource, TileEngine>> = {};
-      const dbsql = engineFor(process.env.DATABRICKS_WAREHOUSE_ID);
-      const rt = engineFor(process.env.STRATA_RT_WAREHOUSE_ID);
+      const dbsql = engineFor(CONFIG.warehouseId);
+      const rt = engineFor(CONFIG.rtWarehouseId);
       if (dbsql) engines.dbsql = dbsql;
       if (rt) engines.rt = rt;
       registerStrataRoutes(app, {
         volume: PmtilesVolume.fromVolume(workspaceAuth(), TILES_DIR),
         engines,
-        defaults: { strata_schema: CATALOG ? `${CATALOG}.${SCHEMA}` : SCHEMA },
+        defaults: { strata_schema: CONFIG.schemaFqn },
       });
     });
   },

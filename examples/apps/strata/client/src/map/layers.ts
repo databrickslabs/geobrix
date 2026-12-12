@@ -2,13 +2,52 @@ import type { TileSource } from "../shell/Footer";
 import { tileUrls } from "./pmtilesSource";
 import type { TilesetInfo } from "../shared";
 
-// The colours are the Hub tokens (tokens.css) written out: a map paint cannot read a CSS variable.
-const LAVA = "#ff3621";
-const GOLD = "#e8c46a";
-const MINT = "#98c9b8";
-const LILAC = "#c8b6e2";
-const BLUE = "#4aaeea";
-const CORAL = "#ff8a73";
+export type MapTheme = "dark" | "light";
+
+/**
+ * The colours are the Hub tokens (tokens.css) written out: a map paint cannot read a CSS variable.
+ * The light set is the darker tint of each token, so a stroke keeps 3:1 against the light stage.
+ */
+export interface Palette {
+  lava: string;
+  gold: string;
+  mint: string;
+  lilac: string;
+  blue: string;
+  coral: string;
+  /** The widths grow on the light stage, where a thin line of a mid colour fades. */
+  lineBoost: number;
+  aoi: [number, number, number];
+  well: [number, number, number];
+  wellEdge: [number, number, number];
+}
+
+export const PALETTE: Record<MapTheme, Palette> = {
+  dark: {
+    lava: "#ff3621",
+    gold: "#e8c46a",
+    mint: "#98c9b8",
+    lilac: "#c8b6e2",
+    blue: "#4aaeea",
+    coral: "#ff8a73",
+    lineBoost: 1,
+    aoi: [0xe8, 0xc4, 0x6a],
+    well: [0xff, 0xf1, 0xc2],
+    wellEdge: [0xff, 0x36, 0x21],
+  },
+  light: {
+    lava: "#b42a14",
+    gold: "#7a5a0e",
+    mint: "#2f7d68",
+    lilac: "#6f56a8",
+    blue: "#1f6488",
+    coral: "#8f2210",
+    lineBoost: 1.6,
+    aoi: [0x7a, 0x5a, 0x0e],
+    well: [0xff, 0xff, 0xff],
+    wellEdge: [0xb4, 0x2a, 0x14],
+  },
+};
 
 /** A layer the act script names: where its tiles are, and how they are drawn. */
 export interface LayerDef {
@@ -56,9 +95,12 @@ export function sourceSpec(source: TileSource, info: TilesetInfo) {
 }
 
 /** The MapLibre style layers for a layer def. Ids are `strata-<id>[-part]`. */
-export function styleLayers(def: LayerDef): Record<string, unknown>[] {
+export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<string, unknown>[] {
+  const c = PALETTE[theme];
+  const b = c.lineBoost;
   const source = def.tileset as string;
   const base = { source, ...(def.sourceLayer ? { "source-layer": def.sourceLayer } : {}) };
+  const hero = ["==", ["get", "hero"], 1];
   switch (def.id) {
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
@@ -68,16 +110,21 @@ export function styleLayers(def: LayerDef): Record<string, unknown>[] {
       return [{ id: "strata-hillshade", type: "raster", source, paint: { "raster-opacity": 0.55, "raster-fade-duration": 150 } }];
     case "watersheds":
       return [
-        { id: "strata-watersheds-fill", type: "fill", ...base, paint: { "fill-color": LILAC, "fill-opacity": 0.07 } },
-        { id: "strata-watersheds-line", type: "line", ...base, paint: { "line-color": LILAC, "line-opacity": 0.6, "line-width": 1, "line-dasharray": [3, 2] } },
+        { id: "strata-watersheds-fill", type: "fill", ...base, paint: { "fill-color": c.lilac, "fill-opacity": theme === "light" ? 0.1 : 0.07 } },
+        { id: "strata-watersheds-line", type: "line", ...base, paint: { "line-color": c.lilac, "line-opacity": theme === "light" ? 0.95 : 0.6, "line-width": 1 * b, "line-dasharray": [3, 2] } },
       ];
     case "surface":
       return [
-        { id: "strata-surface-fill", type: "fill", ...base, paint: { "fill-color": ["case", ["==", ["get", "hero"], 1], GOLD, MINT], "fill-opacity": ["case", ["==", ["get", "hero"], 1], 0.2, 0.14] } },
-        { id: "strata-surface-line", type: "line", ...base, paint: { "line-color": ["case", ["==", ["get", "hero"], 1], GOLD, MINT], "line-opacity": 0.85, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6, 12, 1.6] } },
+        { id: "strata-surface-fill", type: "fill", ...base, paint: { "fill-color": ["case", hero, c.gold, c.mint], "fill-opacity": ["case", hero, 0.2, 0.14] } },
+        {
+          id: "strata-surface-line",
+          type: "line",
+          ...base,
+          paint: { "line-color": ["case", hero, c.gold, c.mint], "line-opacity": theme === "light" ? 1 : 0.85, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6 * b, 12, 1.6 * b] },
+        },
       ];
     case "pipelines":
-      return [{ id: "strata-pipelines", type: "line", ...base, paint: { "line-color": BLUE, "line-opacity": 0.9, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.8, 12, 2.2] } }];
+      return [{ id: "strata-pipelines", type: "line", ...base, paint: { "line-color": c.blue, "line-opacity": 0.95, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.8 * b, 12, 2.2 * b] } }];
     case "wells":
       return [
         {
@@ -85,11 +132,11 @@ export function styleLayers(def: LayerDef): Record<string, unknown>[] {
           type: "circle",
           ...base,
           paint: {
-            "circle-color": LAVA,
-            "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 1.4, 10, 2.6, 15, 5],
-            "circle-stroke-color": CORAL,
-            "circle-stroke-width": 0.6,
-            "circle-opacity": 0.9,
+            "circle-color": c.lava,
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 1.4 * (theme === "light" ? 1.3 : 1), 10, 2.6 * (theme === "light" ? 1.3 : 1), 15, 5],
+            "circle-stroke-color": c.coral,
+            "circle-stroke-width": theme === "light" ? 0.8 : 0.6,
+            "circle-opacity": 0.95,
           },
         },
       ];
@@ -98,5 +145,3 @@ export function styleLayers(def: LayerDef): Record<string, unknown>[] {
   }
 }
 
-export const AOI_COLOR: [number, number, number] = [0xe8, 0xc4, 0x6a];
-export const WELL_COLOR: [number, number, number] = [0xff, 0xf1, 0xc2];

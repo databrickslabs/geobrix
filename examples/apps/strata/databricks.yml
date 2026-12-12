@@ -39,6 +39,18 @@ resources:
           sql_warehouse:
             id: ${var.warehouse_id}
             permission: CAN_USE
+        # The Lakehouse//RT warehouse the tile route can read tiles from.
+        - name: rt-warehouse-id
+          sql_warehouse:
+            id: ${var.rt_warehouse_id}
+            permission: CAN_USE
+        # The volume that holds the PMTiles archives (<volume>/tiles/<tileset>.pmtiles). It also
+        # tells the server which catalog and schema to read.
+        - name: data-volume
+          uc_securable:
+            securable_type: VOLUME
+            securable_full_name: ${var.catalog}.${var.schema}.${var.volume}
+            permission: READ_VOLUME
         - name: genie-space-id
           genie_space:
             name: genie-space-id
@@ -46,6 +58,16 @@ resources:
             permission: CAN_RUN
 
 variables:
+  catalog:
+    description: "Unity Catalog catalog of the Strata schema"
+  schema:
+    description: "Schema that holds the Strata tables and the data volume"
+    default: strata
+  volume:
+    description: "Volume in that schema with the PMTiles archives under tiles/"
+    default: data
+  rt_warehouse_id:
+    description: "Lakehouse//RT warehouse id (injected as the rt-warehouse-id app resource)"
   warehouse_id:
     description: "SQL warehouse id the app queries (injected as the sql-warehouse-id app resource)"
   genie_space_id:

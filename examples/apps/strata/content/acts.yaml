@@ -2,6 +2,8 @@
 #   architecture  the whole stage, no map; each reveal counts as a step
 #   map           the map is on; the explainer shrinks to a caption; the camera flies to the view
 #   panel         a data view; over_map puts it over a dimmed map
+# The AOI views (the pad flight, the raster steps, the engine tiles) are centred on the hero AOI in config/hero_aoi.json;
+# a test keeps them framing it with 15% padding (MapLibre zoom: 512 px tiles).
 # drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
 
 acts:
@@ -47,7 +49,7 @@ acts:
         kind: map
         title: Basin to pad
         explainer: reg-zoom
-        view: { center: [-103.55, 31.85], zoom: 15 }
+        view: { center: [-103.645, 31.9825], zoom: 13.1 }
         layers: [surface, wells]
       - id: reg-lods
         kind: architecture
@@ -70,7 +72,7 @@ acts:
         kind: map
         title: Imagery and elevation under the AOI
         explainer: ras-tiles
-        view: { center: [-103.55, 31.85], zoom: 14 }
+        view: { center: [-103.645, 31.9825], zoom: 13.1 }
         layers: [imagery, hillshade]
       - id: ras-stats
         kind: panel
@@ -78,7 +80,7 @@ acts:
         explainer: ras-stats
         panel: aoi-raster-stats
         over_map: true
-        view: { center: [-103.55, 31.85], zoom: 14 }
+        view: { center: [-103.645, 31.9825], zoom: 13.1 }
         layers: [imagery, hillshade]
 
   - id: telemetry
@@ -127,7 +129,7 @@ acts:
         kind: map
         title: The map served by an engine
         explainer: eng-tiles
-        view: { center: [-103.55, 31.85], zoom: 12 }
+        view: { center: [-103.645, 31.9825], zoom: 12 }
         layers: [surface, wells]
 
   - id: agent

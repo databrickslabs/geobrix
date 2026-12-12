@@ -215,3 +215,14 @@ describe("the query client", () => {
     expect(got).toEqual({ strata_schema: "c.s", x: 2 });
   });
 });
+
+describe("the style by theme", () => {
+  test("the light theme draws with its darker colours and wider lines", async () => {
+    const { PALETTE } = await import("../map/layers");
+    const wells = (t: "dark" | "light") => styleLayers(LAYER_DEFS.wells, t)[0] as { paint: Record<string, unknown> };
+    expect(wells("light").paint["circle-color"]).toBe(PALETTE.light.lava);
+    expect(wells("dark").paint["circle-color"]).toBe(PALETTE.dark.lava);
+    const line = (t: "dark" | "light") => (styleLayers(LAYER_DEFS.pipelines, t)[0] as { paint: { "line-width": unknown[] } }).paint["line-width"];
+    expect(line("light")[line("light").length - 1]).toBeGreaterThan(line("dark")[line("dark").length - 1] as number);
+  });
+});

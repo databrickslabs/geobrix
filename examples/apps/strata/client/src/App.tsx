@@ -114,6 +114,7 @@ export function App() {
           view={camera}
           layers={layers}
           tileSource={tileSource}
+          theme={theme}
           requestId={state.requestId}
           isCurrent={isCurrent}
           loader={loader}

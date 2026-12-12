@@ -11,7 +11,7 @@
     "dev:server": "NODE_ENV=development tsx watch server/index.ts",
     "dev:client": "vite",
     "dev:fixtures": "tsx watch server/dev/devServer.ts",
-    "build": "npm run build:server && npm run build:client",
+    "build": "npm run build:server && npm run build:client && node scripts/check_start_path.mjs",
     "build:client": "node scripts/extract_sources.mjs && vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "extract": "node scripts/extract_sources.mjs",
@@ -21,7 +21,8 @@
     "preview": "vite preview",
     "test": "vitest",
     "start": "node dist/server/index.js",
-    "build-and-start": "pnpm build && node dist/server/index.js"
+    "build-and-start": "pnpm build && node dist/server/index.js",
+    "check:start": "node scripts/check_start_path.mjs"
   },
   "dependencies": {
     "@databricks/appkit": "^0.45.0",

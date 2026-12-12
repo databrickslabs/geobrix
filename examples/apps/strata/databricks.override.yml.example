@@ -6,3 +6,7 @@ targets:
     variables:
       warehouse_id: "<sql-warehouse-id>"
       genie_space_id: "<genie-space-id>"
+      catalog: "<catalog>"
+      schema: "strata"
+      volume: "data"
+      rt_warehouse_id: "<rt-warehouse-id>"

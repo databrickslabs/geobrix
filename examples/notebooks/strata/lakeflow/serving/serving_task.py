@@ -4,9 +4,9 @@ Steps (`--steps`, default all but `measure`):
 
 1. `gold`       the tables the engines read: `wells_h3` (the wells clustered by H3 cell, for `assets_near`) and the WKB copies that
                 feed the Lakebase synced tables. On a SQL warehouse.
-2. `terrain`    `wells_slope`: the ground slope at each well, sampled from the slope raster with GeoBrix `gbx_rst_samplepoints`, one
+2. `wells_slope` `wells_slope`: the ground slope at each well, sampled from the slope raster with GeoBrix `gbx_rst_samplepoints`, one
                 call for the wells of each 0.1 degree cell, at the raster's own 10 m.
-                The terrain does not change, so the basin-wide function reads this table and not the raster.
+                The ground does not change, so the basin-wide function reads this table and not the raster.
 3. `functions`  the GeoBrix functions `gbx_rst_sample` and `gbx_rst_samplepoints` in the GeoBrix schema, and the gold functions `screen_aoi`, `wells_on_slope`,
                 `assets_near`, `latest_readings` and `tile` in the Strata schema. On a SQL warehouse: a job session cannot create
                 a function that reads a FILE column.
@@ -31,8 +31,8 @@ import sys
 import time
 from pathlib import Path
 
-STEPS = ("gold", "terrain", "functions", "comments", "rt", "lakebase", "check", "measure", "grants")
-DEFAULT_STEPS = ("gold", "terrain", "functions", "comments", "rt", "lakebase", "check")
+STEPS = ("gold", "wells_slope", "functions", "comments", "rt", "lakebase", "check", "measure", "grants")
+DEFAULT_STEPS = ("gold", "wells_slope", "functions", "comments", "rt", "lakebase", "check")
 
 
 def say(msg):
@@ -120,7 +120,7 @@ def gold(sql, S, c):
         say(f"GOLD {S.schema_fq(c)}.{table}: {n} rows ({time.time() - t0:.0f}s)")
 
 
-# --- 2. terrain ---------------------------------------------------------------------------------------------------------
+# --- 2. wells_slope ---------------------------------------------------------------------------------------------------------
 
 
 def well_slope_frame(wells, path, cell_deg=0.1, partitions=64):
@@ -158,7 +158,7 @@ def well_slope_frame(wells, path, cell_deg=0.1, partitions=64):
     )
 
 
-def terrain(sql, spark, S, c):
+def wells_slope(sql, spark, S, c):
     """Make `wells_slope`. Raises when no well has a slope: the slope raster is missing or the wells are outside it."""
     from pyspark.sql import functions as F
 
@@ -713,8 +713,49 @@ def privileges_of(rows):
     return {str(r.get("ActionType", "")).upper() for r in rows}
 
 
-def grants(sql, lb, S, c, application_id, gbx_schema, log=say):
-    """Grant the app's service principal what it reads and runs. Raises, naming everything that is missing, before it grants any of it."""
+def wheel_volume(gbx_wheel):
+    """`(catalog, schema, volume)` of the Volume that holds the GeoBrix wheel (`/Volumes/<c>/<s>/<v>/...`), or None for no wheel path."""
+    parts = [p for p in (gbx_wheel or "").split("/") if p]
+    return tuple(parts[1:4]) if len(parts) >= 5 and parts[0] == "Volumes" else None
+
+
+def volume_grants(S, application_id, gbx_wheel):
+    """`[(securable description, statement)]`: what the app's service principal needs to read the GeoBrix wheel's Volume.
+
+    A drawn-area `screen_aoi` runs a GeoBrix function whose wheel is installed from that Volume, so the caller needs `READ VOLUME` on
+    it (and the `USE` privileges above it); without it the query fails.
+    """
+    vol = wheel_volume(gbx_wheel)
+    if not vol:
+        return []
+    cat, sch, name = vol
+    to = S.principal(application_id)
+    return [
+        (f"catalog {cat}", f"GRANT USE CATALOG ON CATALOG {cat} TO {to}"),
+        (f"schema {cat}.{sch}", f"GRANT USE SCHEMA ON SCHEMA {cat}.{sch} TO {to}"),
+        (f"volume {cat}.{sch}.`{name}`", f"GRANT READ VOLUME ON VOLUME {cat}.{sch}.`{name}` TO {to}"),
+    ]
+
+
+SCALE_TABLES = ("scale_stats", "scale_summary", "bigger_runs")
+
+
+def scale_table_grants(sql, S, c, application_id):
+    """`SELECT` on the scale tables that exist (the scale_stats task makes them, and it may not have run yet)."""
+    s = S.schema_fq(c)
+    cat, sch = s.split(".")
+    rows, _ = sql.run(f"SELECT table_name AS n FROM {cat}.information_schema.tables WHERE table_schema = '{sch}'")
+    have = {r["n"] for r in rows}
+    to = S.principal(application_id)
+    return [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in SCALE_TABLES if t in have]
+
+
+def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
+    """Grant the app's service principal what it reads and runs. Raises, naming everything that is missing, before it grants any of it.
+
+    With `gbx_wheel` (the Volume path of the GeoBrix wheel) it also grants `READ VOLUME` on the wheel's Volume. It grants `SELECT` on the
+    scale tables that exist.
+    """
     S.principal(application_id)  # a UUID, or nothing is run
     needs = S.securables(c, gbx_schema)
     present = {}
@@ -733,7 +774,8 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say):
     if lb is not None:
         # the Postgres role and tables are checked before any Unity Catalog grant, so a missing role leaves nothing half granted
         lb.verify_grant_targets(S, application_id)
-    for what, statement in S.grant_statements(c, application_id, gbx_schema):
+    extra = volume_grants(S, application_id, gbx_wheel) + scale_table_grants(sql, S, c, application_id)
+    for what, statement in S.grant_statements(c, application_id, gbx_schema) + extra:
         try:
             sql.run(statement)
         except RuntimeError as exc:
@@ -753,9 +795,15 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say):
         rows, _ = sql.run(f"SHOW GRANTS {p} ON {securable} {name}")
         if not ({want, "ALL PRIVILEGES"} & privileges_of(rows)):
             absent.append(what)
+    for what, statement in extra:
+        kind, name = what.split(" ", 1)
+        if kind in ("volume", "table"):
+            rows, _ = sql.run(f"SHOW GRANTS {p} ON {kind.upper()} {name}")
+            if not ({"READ VOLUME" if kind == "volume" else "SELECT", "ALL PRIVILEGES"} & privileges_of(rows)):
+                absent.append(what)
     if absent:
         raise RuntimeError(f"the grants ran but the principal does not hold them on: {absent}")
-    log(f"GRANTS for {application_id}: {len(S.grant_statements(c, application_id, gbx_schema))} statements, checked")
+    log(f"GRANTS for {application_id}: {len(S.grant_statements(c, application_id, gbx_schema)) + len(extra)} statements, checked")
     if lb is not None:
         lb.grant(S, application_id)
 
@@ -806,10 +854,10 @@ def main(argv=None):
     t0 = time.time()
     if "gold" in steps:
         gold(sql, S, c)
-    if "terrain" in steps:
+    if "wells_slope" in steps:
         from pyspark.sql import SparkSession
 
-        terrain(sql, SparkSession.builder.getOrCreate(), S, c)
+        wells_slope(sql, SparkSession.builder.getOrCreate(), S, c)
     if "functions" in steps:
         functions(sql, G, S, c, gbx_schema, ns.gbx_wheel)
     if "comments" in steps:
@@ -834,7 +882,7 @@ def main(argv=None):
             target = app_application_id(ns.grant_app)
         if not target:
             raise SystemExit("the grants step needs --grant-app <app name> or --grant-to <application id>.")
-        grants(sql, lb, S, c, target, gbx_schema)
+        grants(sql, lb, S, c, target, gbx_schema, gbx_wheel=ns.gbx_wheel)
     say(f"serving task done in {time.time() - t0:.0f}s: {', '.join(steps)}")
 
 

@@ -162,6 +162,43 @@ def test_grants_run_when_everything_exists_and_are_checked():
     assert any(s.startswith("SHOW GRANTS") for s in sql.log)
 
 
+WHEEL = "/Volumes/cat/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl"
+
+
+def test_the_wheel_volume_is_read_from_the_wheel_path():
+    assert T.wheel_volume(WHEEL) == ("cat", "geobrix", "sample-data")
+    assert T.wheel_volume("") is None and T.wheel_volume("/tmp/x.whl") is None
+
+
+def test_grants_with_a_wheel_path_grant_read_volume_on_its_volume_and_check_it():
+    class Vol(FakeSql):
+        def run(self, statement, params=None, limit_s=0):
+            if " ON VOLUME " in statement and statement.startswith("SHOW GRANTS"):
+                self.log.append(statement)
+                return ([{"ActionType": "READ VOLUME"}] if self.granted else []), 1.0
+            return super().run(statement, params, limit_s)
+
+    n = S.securables(C, "cat.sch_gbx")
+    sql = Vol(n["table"], n["function"])
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None, gbx_wheel=WHEEL)
+    assert f"GRANT READ VOLUME ON VOLUME cat.geobrix.`sample-data` TO `{APP_ID}`" in sql.log
+    assert any(s.startswith("SHOW GRANTS") and "ON VOLUME cat.geobrix.`sample-data`" in s for s in sql.log)
+    sql = Vol(n["table"], n["function"])
+    sql.granted = False
+    with pytest.raises(RuntimeError, match="does not hold"):
+        T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None, gbx_wheel=WHEEL)
+
+
+def test_the_scale_tables_are_granted_when_they_exist_and_left_alone_when_they_do_not():
+    n = S.securables(C, "cat.sch_gbx")
+    sql = FakeSql([*n["table"], "cat.sch.scale_stats", "cat.sch.bigger_runs"], n["function"])
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+    ran = [s for s in sql.log if s.startswith("GRANT SELECT ON TABLE cat.sch.s") or "bigger_runs" in s and s.startswith("GRANT")]
+    assert f"GRANT SELECT ON TABLE cat.sch.scale_stats TO `{APP_ID}`" in sql.log and f"GRANT SELECT ON TABLE cat.sch.bigger_runs TO `{APP_ID}`" in sql.log
+    assert not any("scale_summary" in s and s.startswith("GRANT") for s in sql.log) and ran
+    assert any(s.startswith("SHOW GRANTS") and "scale_stats" in s for s in sql.log)
+
+
 def test_grants_fail_naming_what_is_missing_before_granting_any():
     n = S.securables(C, "cat.sch_gbx")
     sql = FakeSql([t for t in n["table"] if not t.endswith("gauges_latest")], [f for f in n["function"] if not f.endswith("screen_aoi")])
@@ -894,7 +931,7 @@ def test_check_reads_the_per_well_oracle_at_full_resolution_through_the_gbx_sche
     assert "CHECK ok   wells_slope equals gbx_rst_sample of each well" in capsys.readouterr().out
 
 
-# --- terrain: the slope at each well -------------------------------------------------------------------------------------------------------
+# --- wells_slope: the slope at each well -------------------------------------------------------------------------------------------------------
 
 
 def slope_raster(tmp_path, name="slope.tif", nodata_at=None):
@@ -929,7 +966,7 @@ def wells_frame(spark, points):
 
 @pytest.fixture(scope="module")
 def gbx_spark(spark):
-    """The test session with the GeoBrix SQL functions registered, as the terrain step registers them on its job session."""
+    """The test session with the GeoBrix SQL functions registered, as the wells_slope step registers them on its job session."""
     from databricks.labs import gbx
 
     gbx.register(spark)
@@ -1011,12 +1048,12 @@ class FakeTerrainSql:
         return self.rows, 1.0
 
 
-def test_terrain_without_a_slope_raster_says_which_task_to_run(spark):
+def test_wells_slope_without_a_slope_raster_says_which_task_to_run(spark):
     with pytest.raises(SystemExit, match="raster_tiles"):
-        T.terrain(FakeTerrainSql([]), spark, S, C)
+        T.wells_slope(FakeTerrainSql([]), spark, S, C)
 
 
-def test_the_terrain_step_is_a_default_step_that_follows_the_gold_tables_and_precedes_the_functions():
+def test_the_wells_slope_step_is_a_default_step_that_follows_the_gold_tables_and_precedes_the_functions():
     steps = list(T.DEFAULT_STEPS)
-    assert steps.index("gold") < steps.index("terrain") < steps.index("functions")
+    assert steps.index("gold") < steps.index("wells_slope") < steps.index("functions")
     assert "wells_slope" in S.READ_TABLES and S.TAGS["wells_slope"] == "vector" and "wells_slope" in S.COMMENTS

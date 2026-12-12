@@ -1,5 +1,5 @@
 import { createApp, getExecutionContext, server, analytics, genie, lakebase } from '@databricks/appkit';
-import { ENGINE_MODES, normalizeHost, readConfig } from './config.js';
+import { bootRecordingName, ENGINE_MODES, normalizeHost, readConfig } from './config.js';
 import { registerStrataRoutes } from './routes/strata.js';
 import { StatementEngine } from './tiles/engines.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
@@ -77,8 +77,10 @@ createApp({
       const rehearsal = buildRehearsal(CONFIG, workspaceAuth);
       console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal)}; recordings in ${rehearsal.status().root ?? '(not set)'}`);
       if (CONFIG.record && !CONFIG.rehearsal) console.warn('[rehearse] STRATA_RECORD=1 is ignored: the rehearsal is off (set STRATA_REHEARSAL=1)');
+      if (CONFIG.recordingsDirProblem) console.error(`[rehearse] ${CONFIG.recordingsDirProblem}`);
       if (CONFIG.record && CONFIG.rehearsal) {
-        rehearsal.start(CONFIG.recordName, { replace: true }).catch((e: unknown) => console.error('[rehearse] cannot start:', e instanceof Error ? e.message : e));
+        // A restart must not wipe a good recording: a new dated name, unless STRATA_RECORD_OVERWRITE=1 asks for the exact one.
+        rehearsal.start(bootRecordingName(CONFIG), { replace: CONFIG.recordOverwrite }).catch((e: unknown) => console.error('[rehearse] cannot start:', e instanceof Error ? e.message : e));
       }
       const replay = registerLiveRoutesFor(app, { cfg: CONFIG, auth: workspaceAuth, pg });
       // A stream left open would be an orphan: on SIGTERM the stop runs first, and the exit AppKit's handler asks for waits

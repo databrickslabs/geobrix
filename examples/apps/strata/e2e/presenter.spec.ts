@@ -1,7 +1,7 @@
 // The whole presenter path, in recorded mode: every step of every act with the right arrow, then back with the left.
 // Each step draws its kind, and none of them needs a scrollbar, at both stage sizes and in both themes.
 import { expect, test, type Page } from "@playwright/test";
-import { openApp, overflows, positions, press, requestOf, THEMES, VIEWPORTS, watch, type Position } from "./helpers";
+import { openApp, overflows, positions, press, ready, requestOf, THEMES, VIEWPORTS, watch, type Position } from "./helpers";
 
 const all = positions();
 
@@ -42,7 +42,6 @@ for (const theme of THEMES) {
       await page.setViewportSize(viewport);
       const w = watch(page);
       await openApp(page, { theme });
-      await page.waitForTimeout(400);
       await expect(page.locator("footer.foot")).toContainText(/recorded/i);
 
       await expectKind(page, all[0]);
@@ -75,16 +74,16 @@ function steps(p: Position): number {
 
 test("the right arrow stops at the end and the left arrow at the start", async ({ page }) => {
   await openApp(page, { hash: `#${all[all.length - 1].act}/${steps(all[all.length - 1])}` });
-  await page.waitForTimeout(500);
-  const before = await requestOf(page);
-  // the last step has one reveal left to show at most; pressing past the end changes nothing
+  // the last step has a few reveals; pressing past them changes nothing
   for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowRight");
-  await page.waitForTimeout(300);
+  await ready(page);
   const at = new URL(page.url()).hash;
+  const request = await requestOf(page);
   await page.keyboard.press("ArrowRight");
-  await page.waitForTimeout(200);
+  // two frames: the key has been handled, whatever it would have done
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   expect(new URL(page.url()).hash).toBe(at);
-  expect(Number(await requestOf(page))).toBeGreaterThanOrEqual(Number(before));
+  expect(await requestOf(page)).toBe(request);
 });
 
 test("in recorded mode the answers come from the recording, and the footer says so", async ({ page }) => {
@@ -116,11 +115,10 @@ test("a Volume tile stays live in recorded mode, and an engine tile that was not
     if (/\/api\/tiles\/(volume|dbsql|rt)\//.test(r.url())) sources.push(`${new URL(r.url()).pathname.split("/")[3]}:${r.headers()["x-strata-recorded"] ?? "-"}`);
   });
   await openApp(page, { hash: "#hook/0" });
-  await page.waitForTimeout(1500);
-  const res = await page.request.get("/api/tiles/rt/vector_basin/7/26/54", { headers: { "x-strata-recorded": "e2e", "x-strata-session": "t" } });
+  const res = await page.request.get("/api/tiles/rt/vector_basin/7/26/54", { headers: { "x-strata-recorded": "1", "x-strata-recording": "e2e", "x-strata-session": "t" } });
   expect(res.headers()["x-strata-recorded"]).toBe("miss");
   expect(res.headers()["x-strata-source"]).toBe("volume;fallback=not-recorded");
-  const vol = await page.request.get("/api/tiles/volume/vector_basin/7/26/54", { headers: { "x-strata-recorded": "e2e" } });
+  const vol = await page.request.get("/api/tiles/volume/vector_basin/7/26/54", { headers: { "x-strata-recorded": "1", "x-strata-recording": "e2e" } });
   expect(vol.headers()["x-strata-source"]).toMatch(/^volume/);
   expect(sources.every((s) => !s.endsWith(":hit"))).toBe(true);
 });
@@ -173,12 +171,20 @@ test("in recorded mode the menu cannot start a rehearsal: the server says it was
 });
 
 test("in recorded mode a call that changes something is refused, not sent live, when the recording lacks it", async ({ page }) => {
-  const headers = { "x-strata-recorded": "e2e", "x-strata-session": "t", "content-type": "application/json" };
+  const headers = { "x-strata-recorded": "1", "x-strata-recording": "e2e", "x-strata-session": "t", "content-type": "application/json" };
   for (const route of ["/api/engines/burst", "/api/lakebase/aoi"]) {
     const res = await page.request.post(route, { headers, data: { users: 5, seconds: 1 } });
     expect(res.status(), route).toBe(409);
     expect(await res.json(), route).toEqual({ recorded: true, sent: false, message: "recorded mode: not sent" });
   }
+  // typed another way it is the same route to Express, and the same refusal
+  for (const route of ["/api/engines/burst/", "/api/Engines/Burst", "/api/lakebase/aoi/", "/api/new/route"]) {
+    const res = await page.request.post(route, { headers, data: {} });
+    expect(res.status(), route).toBe(409);
+  }
+  // a variant of a call the recording has is answered from it
+  const stop = await page.request.post("/api/Replay/Stop/", { headers, data: {} });
+  expect(stop.headers()["x-strata-recorded"]).toBe("hit");
   // the replay's start is in the recording
   const start = await page.request.post("/api/replay/start", { headers, data: {} });
   expect(start.status()).toBe(200);

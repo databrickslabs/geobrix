@@ -21,9 +21,25 @@ sync:
 include:
   - "*.override.yml"
 
+# Two targets. dev is where the talk is rehearsed: it turns the rehearsal on (STRATA_REHEARSAL=1: capture, the /api/rehearse
+# routes, the presenter menu's rehearsal controls) and lets the app write recordings to the data volume. run is the talk
+# itself: no rehearsal, and the volume is read only. The rest of the app's environment is in app.yaml; the env set here
+# for dev is added to it (the bundle's env overrides a variable of the same name).
 targets:
   dev:
     default: true
+    variables:
+      volume_permission: WRITE_VOLUME
+    resources:
+      apps:
+        strata:
+          config:
+            env:
+              - name: STRATA_REHEARSAL
+                value: "1"
+  run:
+    variables:
+      volume_permission: READ_VOLUME
 
 resources:
   apps:
@@ -50,7 +66,8 @@ resources:
           uc_securable:
             securable_type: VOLUME
             securable_full_name: ${var.catalog}.${var.schema}.${var.volume}
-            permission: READ_VOLUME
+            # READ_VOLUME for the tiles and the replay file; dev also writes rehearsal recordings to <volume>/recordings.
+            permission: ${var.volume_permission}
         # The Lakebase database the app saves AOIs to and runs PostGIS on. The platform injects the connection
         # (PGHOST, PGDATABASE, and the endpoint as LAKEBASE_ENDPOINT).
         - name: postgres
@@ -65,6 +82,9 @@ resources:
             permission: CAN_RUN
 
 variables:
+  volume_permission:
+    description: "Permission the app has on the data volume: READ_VOLUME, or WRITE_VOLUME where it records rehearsals (the dev target)"
+    default: READ_VOLUME
   catalog:
     description: "Unity Catalog catalog of the Strata schema"
   schema:

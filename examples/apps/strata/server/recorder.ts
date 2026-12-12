@@ -1,9 +1,9 @@
 // The recorder: every /api response of a rehearsal, kept as small JSON files, and served back with the time it took.
 //
-// A recording is a folder of files named `<seq>-<hash>[.b].json`, one per response:
+// A recording is a folder of files named `<seq>-<hash>[.b|.s|.p].json`, one per response:
 //   { route, params, status, headers, body (base64), ms }
-// `seq` orders the captures, `hash` is the route plus its parameters, and `.b` marks a barrier (the replay's start and
-// stop). The same request asked again gets the next capture of it, so the polled live queries replay the sequence the
+// `seq` orders the captures, `hash` is the route plus its parameters, and the tag marks a barrier (`.b`, the replay's
+// start and stop), a saved AOI (`.s`) or a PostGIS count (`.p`). The same request asked again gets the next capture of it, so the polled live queries replay the sequence the
 // rehearsal saw. A barrier moves the playback to the next phase: what was polled before the replay started cannot
 // answer after it, however long the presenter waited.
 import { createHash } from "node:crypto";
@@ -14,6 +14,17 @@ export const MAX_RECORDING_BYTES = 50 * 1024 * 1024;
 export const MAX_WAIT_MS = 120_000;
 /** Routes that move the playback to its next phase when served. */
 export const BARRIER_ROUTES: readonly string[] = ["/api/replay/start", "/api/replay/stop"];
+/** A saved AOI and the PostGIS count that follows it are a pair: see `serveFollowing`. */
+export const SAVE_ROUTE = "/api/lakebase/aoi";
+export const COUNT_ROUTE = "/api/lakebase/postgis";
+
+type Kind = "b" | "s" | "p" | "";
+function kindOf(route: string): Kind {
+  if (BARRIER_ROUTES.includes(route)) return "b";
+  if (route === SAVE_ROUTE) return "s";
+  if (route === COUNT_ROUTE) return "p";
+  return "";
+}
 
 export interface RecEntry {
   route: string;
@@ -95,11 +106,13 @@ export function requestHash(route: string, params: unknown): string {
     .slice(0, 12);
 }
 
-const FILE = /^(\d{6})-([0-9a-f]{12})(\.b)?\.json$/;
+const FILE = /^(\d{6})-([0-9a-f]{12})(?:\.([bsp]))?\.json$/;
 
 interface Indexed {
   seq: number;
   hash: string;
+  kind: Kind;
+  /** A barrier: the replay's start or stop. */
   barrier: boolean;
   file: string;
 }
@@ -181,7 +194,8 @@ export function makeRecorder(fs: RecFs, opts: RecorderOptions = {}) {
         const m = FILE.exec(f.name);
         if (!m) continue;
         bytes += f.size;
-        list.push({ seq: Number(m[1]), hash: m[2], barrier: m[3] === ".b", file: f.name });
+        const kind = (m[3] ?? "") as Kind;
+        list.push({ seq: Number(m[1]), hash: m[2], kind, barrier: kind === "b", file: f.name });
       }
       index(list);
     })();
@@ -195,8 +209,8 @@ export function makeRecorder(fs: RecFs, opts: RecorderOptions = {}) {
     if (bytes + size > maxBytes) throw new RecordingFull(maxBytes);
     const seq = nextSeq++;
     const hash = requestHash(entry.route, entry.params);
-    const barrier = BARRIER_ROUTES.includes(entry.route);
-    const file = `${String(seq).padStart(6, "0")}-${hash}${barrier ? ".b" : ""}.json`;
+    const kind = kindOf(entry.route);
+    const file = `${String(seq).padStart(6, "0")}-${hash}${kind ? `.${kind}` : ""}.json`;
     bytes += size;
     try {
       await fs.write(file, data);
@@ -204,7 +218,7 @@ export function makeRecorder(fs: RecFs, opts: RecorderOptions = {}) {
       bytes -= size;
       throw e;
     }
-    index([...entries, { seq, hash, barrier, file }]);
+    index([...entries, { seq, hash, kind, barrier: kind === "b", file }]);
   }
 
   function session(id: string): Session {
@@ -237,6 +251,30 @@ export function makeRecorder(fs: RecFs, opts: RecorderOptions = {}) {
     return before.length ? before[before.length - 1] : all[0];
   }
 
+  /** Reads a capture and answers it: a stream in its pieces, anything else after the time it took, less the time to read it. */
+  async function play(hit: Indexed, s: Session, o: { signal?: AbortSignal }): Promise<RecordedResponse | null> {
+    const t0 = Date.now();
+    const raw = await fs.read(hit.file);
+    if (raw === null) return null;
+    const rec = JSON.parse(raw) as RecEntry;
+    if (hit.barrier) s.phase = barriers.indexOf(hit.seq) + 1;
+    const body = Buffer.from(rec.body, "base64");
+    if (rec.chunks && rec.chunks.length > 1) {
+      // A stream: the caller writes each piece at its own time, so nothing is waited for here.
+      let at = 0;
+      const chunks = rec.chunks.map((c) => {
+        const data = body.subarray(at, at + c.length);
+        at += c.length;
+        return { at: Math.min(Math.max(0, c.at), MAX_WAIT_MS), data };
+      });
+      return { status: rec.status, headers: rec.headers, body, ms: rec.ms, chunks };
+    }
+    // The recorded time is the whole answer: what reading it from the Volume took is part of it, not on top of it.
+    const wait = Math.min(Math.max(0, rec.ms), MAX_WAIT_MS) - (Date.now() - t0);
+    if (wait > 0) await sleep(wait, o.signal);
+    return { status: rec.status, headers: rec.headers, body, ms: rec.ms };
+  }
+
   return {
     /** Keeps a response. Refused (RecordingFull) when it would take the recording past its cap. */
     capture(entry: RecEntry): Promise<void> {
@@ -252,26 +290,32 @@ export function makeRecorder(fs: RecFs, opts: RecorderOptions = {}) {
     async serve(route: string, params: unknown, o: { session?: string; signal?: AbortSignal } = {}): Promise<RecordedResponse | null> {
       await load();
       const s = session(o.session ?? "default");
-      const hash = requestHash(route, params);
-      const hit = pick(hash, s);
-      if (!hit) return null;
-      const raw = await fs.read(hit.file);
-      if (raw === null) return null;
-      const rec = JSON.parse(raw) as RecEntry;
-      if (hit.barrier) s.phase = barriers.indexOf(hit.seq) + 1;
-      const body = Buffer.from(rec.body, "base64");
-      if (rec.chunks && rec.chunks.length > 1) {
-        // A stream: the caller writes each piece at its own time, so nothing is waited for here.
-        let at = 0;
-        const chunks = rec.chunks.map((c) => {
-          const data = body.subarray(at, at + c.length);
-          at += c.length;
-          return { at: Math.min(Math.max(0, c.at), MAX_WAIT_MS), data };
-        });
-        return { status: rec.status, headers: rec.headers, body, ms: rec.ms, chunks };
+      const hit = pick(requestHash(route, params), s);
+      return hit ? play(hit, s, o) : null;
+    },
+
+    /**
+     * The answer recorded for `to` after the saved AOI whose answer `match` accepts, for a request the recording does not
+     * hold as asked: the PostGIS count of an AOI the live database never saved. The save and its count then play from
+     * the recording as the pair they were. Null when the recording has no such pair.
+     */
+    async serveFollowing(match: (savedBody: unknown) => boolean, o: { session?: string; signal?: AbortSignal } = {}): Promise<RecordedResponse | null> {
+      await load();
+      for (const e of entries) {
+        if (e.kind !== "s") continue;
+        const raw = await fs.read(e.file);
+        if (raw === null) continue;
+        let saved: unknown;
+        try {
+          saved = JSON.parse(Buffer.from((JSON.parse(raw) as RecEntry).body, "base64").toString("utf8"));
+        } catch {
+          continue;
+        }
+        if (!match(saved)) continue;
+        const next = entries.find((x) => x.kind === "p" && x.seq > e.seq);
+        if (next) return play(next, session(o.session ?? "default"), o);
       }
-      await sleep(Math.min(Math.max(0, rec.ms), MAX_WAIT_MS), o.signal);
-      return { status: rec.status, headers: rec.headers, body, ms: rec.ms };
+      return null;
     },
 
     async has(route: string, params: unknown): Promise<boolean> {

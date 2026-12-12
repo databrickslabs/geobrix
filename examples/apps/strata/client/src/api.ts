@@ -47,7 +47,10 @@ export interface RehearsalStatus {
   root: string | null;
   recording: string | null;
   captured: number;
+  /** Responses left out because the recording was full. */
   skipped: number;
+  /** Responses that could not be written; `error` says why. */
+  failed: number;
   bytes: number;
   maxBytes: number;
   full: boolean;

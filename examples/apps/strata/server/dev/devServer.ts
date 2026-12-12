@@ -7,7 +7,8 @@
 //   STRATA_STATIC=dist/client                      also serve the built client (the end-to-end tests run against it)
 //   STRATA_RECORDINGS_DIR=<folder>                 where recordings are kept (played back whenever it is set)
 //   STRATA_REHEARSAL=1                             switch the rehearsal on (capture, /api/rehearse); STRATA_RECORD=1 starts one
-//                                                  at boot (STRATA_RECORD_NAME, default rehearsal-dev)
+//                                                  at boot (STRATA_RECORD_NAME, default rehearsal-dev, plus the date and time
+//                                                  unless STRATA_RECORD_OVERWRITE=1)
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +22,7 @@ import { makeReplay, registerReplayRoutes } from "../routes/replay.js";
 import { installRehearsal, makeRehearsal } from "../routes/rehearse.js";
 import { registerStrataRoutes } from "../routes/strata.js";
 import { localRoot } from "../recordingFs.js";
+import { bootRecordingName } from "../config.js";
 import { delayedEngine } from "../tiles/engines.js";
 import { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import { tileZxy } from "../tiles/tileId.js";
@@ -55,7 +57,7 @@ app.use(express.json());
 const rehearsal = makeRehearsal({ rehearsal: process.env.STRATA_REHEARSAL === "1", root: process.env.STRATA_RECORDINGS_DIR ? localRoot(process.env.STRATA_RECORDINGS_DIR) : undefined });
 installRehearsal(app, rehearsal);
 if (process.env.STRATA_RECORD === "1" && process.env.STRATA_REHEARSAL === "1") {
-  rehearsal.start(process.env.STRATA_RECORD_NAME || "rehearsal-dev", { replace: true }).catch((e: unknown) => console.error("[rehearse]", e instanceof Error ? e.message : e));
+  rehearsal.start(bootRecordingName({ recordName: process.env.STRATA_RECORD_NAME || "rehearsal-dev", recordOverwrite: process.env.STRATA_RECORD_OVERWRITE === "1" }), { replace: process.env.STRATA_RECORD_OVERWRITE === "1" }).catch((e: unknown) => console.error("[rehearse]", e instanceof Error ? e.message : e));
 }
 
 registerStrataRoutes(app, {

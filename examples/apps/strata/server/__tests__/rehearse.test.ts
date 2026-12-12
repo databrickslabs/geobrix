@@ -4,7 +4,7 @@ import express from "express";
 import { afterEach, expect, test } from "vitest";
 import { memFs, type RecFs } from "../recorder";
 import type { RecRoot } from "../recordingFs";
-import { installRehearsal, isMutating, makeRehearsal, mountFirst, recordingMiddleware, registerRehearseRoutes, type Rehearsal } from "../routes/rehearse";
+import { installRehearsal, makeRehearsal, mountFirst, mustNotSend, normalisePath, READ_POSTS, recordingMiddleware, registerRehearseRoutes, type Rehearsal } from "../routes/rehearse";
 
 function memRoot(): RecRoot & { fs: Map<string, ReturnType<typeof memFs>> } {
   const fs = new Map<string, ReturnType<typeof memFs>>();
@@ -58,6 +58,18 @@ async function start(rehearsal: Rehearsal): Promise<{ url: string; live: Live }>
       res.json({ live: true, route });
     });
   }
+  app.post("/api/live/query/:key", (req, res) => {
+    live.calls.push(`POST ${req.path}`);
+    res.json({ live: true });
+  });
+  app.post("/api/analytics/query/:key", (req, res) => {
+    live.calls.push(`POST ${req.path}`);
+    res.json({ live: true });
+  });
+  app.post("/api/new/thing", (_req, res) => {
+    live.calls.push("POST /api/new/thing");
+    res.json({ live: true });
+  });
   // A Genie stream: three pieces, 70 ms apart.
   app.post("/api/genie/default/messages", async (_req, res) => {
     live.calls.push("genie");
@@ -337,14 +349,155 @@ test("a call that only reads still goes live when the recording lacks it, marked
   expect(live.calls).toEqual(READING.map((r) => `POST ${r}`));
 });
 
-test("isMutating names the routes, and only for a call that is not a read", () => {
-  for (const r of MUTATING) expect(isMutating("POST", r)).toBe(true);
-  expect(isMutating("POST", "/api/rehearse/start")).toBe(true);
-  expect(isMutating("POST", "/api/rehearse/stop")).toBe(true);
-  for (const r of READING) expect(isMutating("POST", r)).toBe(false);
-  expect(isMutating("GET", "/api/lakebase/aoi")).toBe(false);
-  expect(isMutating("GET", "/api/replay/status")).toBe(false);
-  expect(isMutating("POST", "/api/analytics/query/x")).toBe(false);
+test("mustNotSend refuses every method but GET and HEAD unless it is a read POST", () => {
+  for (const r of MUTATING) expect(mustNotSend("POST", r)).toBe(true);
+  expect(mustNotSend("POST", "/api/rehearse/start")).toBe(true);
+  expect(mustNotSend("POST", "/api/rehearse/stop")).toBe(true);
+  expect(mustNotSend("POST", "/api/new/thing")).toBe(true);
+  for (const r of READING) expect(mustNotSend("POST", r)).toBe(false);
+  for (const r of ["/api/analytics/query/x", "/api/live/query/latest_readings", "/api/genie/default/messages"]) expect(mustNotSend("POST", r)).toBe(false);
+  for (const m of ["GET", "HEAD", "get"]) expect(mustNotSend(m, "/api/lakebase/aoi")).toBe(false);
+  // a read POST is a POST only
+  for (const m of ["PUT", "DELETE", "PATCH", "OPTIONS"]) expect(mustNotSend(m, "/api/engines/screen")).toBe(true);
+  expect(READ_POSTS.length).toBe(5);
+});
+
+test("a path is read as the routes read it: case, a trailing slash, a double slash and an escape change nothing", () => {
+  for (const p of ["/api/engines/burst/", "/api/Engines/Burst", "/API/engines/burst", "//api//engines//burst", "/api/engines/%62urst", "/api/engines/burst//"]) {
+    expect(normalisePath(p), p).toBe("/api/engines/burst");
+    expect(mustNotSend("POST", p), p).toBe(true);
+  }
+  expect(mustNotSend("POST", "/API/Engines/Screen/")).toBe(false);
+  expect(normalisePath("/")).toBe("/");
+});
+
+test("variants of a mutating path are refused as not sent, and nothing reaches the live route", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  const variants = ["/api/engines/burst/", "/api/Engines/Burst", "/API/engines/burst", "//api//engines//burst", "/api/engines/%62urst", "/api/replay/start/", "/api/REPLAY/stop", "/api/lakebase/aoi/", "/api/Lakebase/AOI"];
+  for (const v of variants) {
+    const res = await fetch(`${url}${v}`, { method: "POST", headers: { "content-type": "application/json", "x-strata-recorded": "1", "x-strata-recording": "e2e" }, body: "{}" });
+    expect(res.status, v).toBe(409);
+    expect((await res.json()).sent, v).toBe(false);
+  }
+  expect(live.calls).toEqual([]);
+});
+
+test("a POST route nobody listed is refused, and so is any other method on a listed read", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  const h = { "content-type": "application/json", "x-strata-recorded": "1" };
+  expect((await fetch(`${url}/api/new/thing`, { method: "POST", headers: h, body: "{}" })).status).toBe(409);
+  for (const m of ["PUT", "DELETE", "PATCH"]) expect((await fetch(`${url}/api/engines/screen`, { method: m, headers: h, body: "{}" })).status, m).toBe(409);
+  expect(live.calls).toEqual([]);
+});
+
+test("each read POST on the list goes live when the recording lacks it, marked, with or without a recording named", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  const reads = ["/api/engines/screen", "/api/analytics/query/aoi_stats", "/api/live/query/latest_readings", "/api/lakebase/postgis", "/api/genie/default/messages"];
+  const variants: Record<string, string>[] = [{}, { "x-strata-recording": "nothing-here" }];
+  for (const named of variants) {
+    for (const r of reads) {
+      const res = await fetch(`${url}${r}`, { method: "POST", headers: { "content-type": "application/json", "x-strata-recorded": "1", ...named }, body: "{}" });
+      expect(res.status, r).toBe(200);
+      expect(res.headers.get("x-strata-recorded"), r).toBe("miss");
+      await res.text();
+    }
+  }
+  expect(live.calls.length).toBe(reads.length * 2);
+});
+
+test("recorded mode with no recording named still refuses what changes something", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  for (const route of MUTATING) {
+    const res = await fetch(`${url}${route}`, { method: "POST", headers: { "content-type": "application/json", "x-strata-recorded": "1" }, body: "{}" });
+    expect(res.status, route).toBe(409);
+  }
+  expect(live.calls).toEqual([]);
+});
+
+test("the recording's name rides in x-strata-recording while x-strata-recorded says 1", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  await rh.start("r");
+  await fetch(`${url}/api/data/a`);
+  await rh.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  live.calls.length = 0;
+  const res = await fetch(`${url}/api/data/a`, { headers: { "x-strata-recorded": "1", "x-strata-recording": "r" } });
+  expect(res.headers.get("x-strata-recorded")).toBe("hit");
+  expect(live.calls).toEqual([]);
+});
+
+test("the save of an AOI and its count play from the recording as a pair when the count is asked another way", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  const { makeRecorder } = await import("../recorder");
+  const rec = makeRecorder(root.open("r"));
+  const json = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64");
+  await rec.capture({ route: "/api/lakebase/aoi", params: { name: "a" }, status: 200, headers: { "content-type": "application/json" }, body: json({ id: 7 }), ms: 0 });
+  await rec.capture({ route: "/api/lakebase/postgis", params: { aoi_id: 7, extra: 1 }, status: 200, headers: { "content-type": "application/json" }, body: json({ count: 318, ms: 6.4 }), ms: 0 });
+  const res = await post(`${url}/api/lakebase/postgis`, { aoi_id: 7 }, { "x-strata-recorded": "1", "x-strata-recording": "r" });
+  expect(res.headers.get("x-strata-recorded")).toBe("hit");
+  expect(await res.json()).toEqual({ count: 318, ms: 6.4 });
+  // an AOI the recording never saved goes live, marked
+  const other = await post(`${url}/api/lakebase/postgis`, { aoi_id: 99 }, { "x-strata-recorded": "1", "x-strata-recording": "r" });
+  expect(other.headers.get("x-strata-recorded")).toBe("miss");
+  expect(live.calls).toEqual(["POST /api/lakebase/postgis"]);
+});
+
+test("a recording is read again after a while, and the ones kept in memory are few", async () => {
+  const root = memRoot();
+  let t = 0;
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined, now: () => t });
+  const { makeRecorder } = await import("../recorder");
+  expect(await rh.playback("late")).toBeNull();
+  await makeRecorder(root.open("late")).capture({ route: "/q", params: {}, status: 200, headers: {}, body: "e30=", ms: 0 });
+  // written by another instance after the first look: found as soon as it is asked for again, since a miss is not kept
+  expect(await rh.playback("late")).not.toBeNull();
+  await makeRecorder(root.open("late")).capture({ route: "/r", params: {}, status: 200, headers: {}, body: "e30=", ms: 0 });
+  const first = await rh.playback("late");
+  expect((await first!.stats()).count).toBe(1);
+  t += 31_000;
+  expect((await (await rh.playback("late"))!.stats()).count).toBe(2);
+  // names that are no recordings are never kept
+  for (let i = 0; i < 40; i++) await rh.playback(`ghost-${i}`);
+  expect(root.fs.size).toBeLessThan(60);
+});
+
+test("when the list of recordings changes the recorders kept for playback are dropped", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { makeRecorder } = await import("../recorder");
+  await makeRecorder(root.open("one")).capture({ route: "/q", params: {}, status: 200, headers: {}, body: "e30=", ms: 0 });
+  expect(await rh.names()).toEqual(["one"]);
+  const kept = await rh.playback("one");
+  await makeRecorder(root.open("one")).capture({ route: "/r", params: {}, status: 200, headers: {}, body: "e30=", ms: 0 });
+  await makeRecorder(root.open("two")).capture({ route: "/q", params: {}, status: 200, headers: {}, body: "e30=", ms: 0 });
+  expect(await rh.names()).toEqual(["one", "two"]);
+  const fresh = await rh.playback("one");
+  expect(fresh).not.toBe(kept);
+  expect((await fresh!.stats()).count).toBe(2);
+});
+
+test("a write the Volume refuses is an error the menu can show, not a response left out", async () => {
+  const root = memRoot();
+  const base = root.open("r");
+  const refusing = { ...root, open: () => ({ ...base, write: async () => Promise.reject(new Error("Files API 403 for /Volumes/c/s/v/recordings/r/000000.json")) }) };
+  const rh = makeRehearsal({ rehearsal: true, root: refusing, log: () => undefined });
+  const { url } = await start(rh);
+  await rh.start("r");
+  await fetch(`${url}/api/data/a`);
+  await new Promise((r) => setTimeout(r, 40));
+  expect(rh.status()).toMatchObject({ captured: 0, skipped: 0, failed: 1, error: expect.stringContaining("403") });
 });
 
 test("in recorded mode the rehearsal's controls are refused as not sent, and no rehearsal starts", async () => {

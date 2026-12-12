@@ -9,7 +9,7 @@ import type { Act } from "../shell/types";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const idle: RehearsalStatus = { enabled: true, root: "/r", recording: null, captured: 0, skipped: 0, bytes: 0, maxBytes: 50 * 1024 * 1024, full: false, error: null };
+const idle: RehearsalStatus = { enabled: true, root: "/r", recording: null, captured: 0, skipped: 0, failed: 0, bytes: 0, maxBytes: 50 * 1024 * 1024, full: false, error: null };
 let container: HTMLElement;
 let root: Root;
 beforeEach(() => {
@@ -116,6 +116,15 @@ test("the rehearsal line reports the count and size, a full recording and what w
   expect(rehearsalLine({ ...idle, recording: "r", skipped: 3 })).toContain("3 not kept");
   expect(rehearsalLine(idle)).toBe("Not recording.");
   expect(megabytes(60 * 1024 * 1024)).toBe("60 MB");
+});
+
+test("a write the Volume refused shows as an error in the menu, not as a response left out", async () => {
+  const refused = { ...idle, recording: "r", captured: 2, failed: 3, error: "Files API 403 for /Volumes/c/s/v/recordings/r/x.json" };
+  expect(rehearsalLine(refused)).toBe("Recording r: 2 responses, 0.0 MB of 50 MB. 3 could not be written: Files API 403 for /Volumes/c/s/v/recordings/r/x.json");
+  mount({ api: fakeApi({ status: async () => refused }) });
+  await flush();
+  expect(container.querySelector(".engine-error")?.textContent).toContain("could not be written");
+  expect(container.querySelector('[role="alert"]')).not.toBeNull();
 });
 
 test("a rehearsal name carries the date and the minute", () => {

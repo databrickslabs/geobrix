@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api as defaultApi, type Api, type ReplayStatus } from "../api";
 import { useStrata } from "../context";
+import { useRecordedGuard } from "./recordedGuard";
 import { formatAge, freshnessSeconds } from "../map/liveGauges";
 import { useNow } from "../map/useGauges";
 import { startPolling } from "../queries/poll";
@@ -69,6 +70,7 @@ export function replayLabel(s: ReplayStatus | null): string {
 export function ReplayCard({ api = defaultApi }: { api?: Api }) {
   const { gauges } = useStrata();
   const { status, busy, error, start, stop } = useReplay(api);
+  const guard = useRecordedGuard();
   const now = useNow();
   const running = !!status && (status.running || status.starting);
   const unavailable = status?.available === false;
@@ -84,7 +86,7 @@ export function ReplayCard({ api = defaultApi }: { api?: Api }) {
           </span>
         )}
       </div>
-      <button type="button" className="btn btn-primary" disabled={busy || unavailable || !status} onClick={() => void (running ? stop() : start())}>
+      <button type="button" className="btn btn-primary" disabled={busy || unavailable || !status || guard.disabled} title={guard.title} onClick={() => void (running ? stop() : start())}>
         {running ? "Stop the replay" : "Start the replay"}
       </button>
       <p className="monster-big replay-fresh" aria-live="off">

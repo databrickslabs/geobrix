@@ -38,8 +38,12 @@ export interface StrataConfig {
   rehearsal: boolean;
   /** STRATA_RECORD=1: the rehearsal is recording from the start (only where the rehearsal is on). */
   record: boolean;
-  /** The recording that rehearsal writes; a name already in use is replaced. */
+  /** The name STRATA_RECORD=1 records under; see `bootRecordingName`. */
   recordName: string;
+  /** STRATA_RECORD_OVERWRITE=1: STRATA_RECORD=1 records under exactly `recordName`, replacing a recording of that name. */
+  recordOverwrite: boolean;
+  /** Set when STRATA_RECORDINGS_DIR was given and is not under /Volumes/: it is ignored, and this says why. */
+  recordingsDirProblem?: string;
 }
 
 function positiveInt(v: string | undefined, fallback: number): number {
@@ -57,11 +61,31 @@ export function parseVolume(value: string | undefined): { catalog: string; schem
   return { catalog, schema, volume, path: `/Volumes/${catalog}/${schema}/${volume}` };
 }
 
+/** Recordings live on a Volume: a folder anywhere else would be the app's own disk, which is gone at the next start. */
+export function recordingsDirOf(given: string | undefined, volumePath: string | undefined): { dir?: string; problem?: string } {
+  const d = given?.trim();
+  if (d) {
+    return d.startsWith("/Volumes/") ? { dir: d.replace(/\/+$/, "") } : { problem: `STRATA_RECORDINGS_DIR must be a Volume path (/Volumes/<catalog>/<schema>/<volume>/...), not ${d}` };
+  }
+  return volumePath ? { dir: `${volumePath}/recordings` } : {};
+}
+
+/**
+ * The name a boot-time rehearsal (STRATA_RECORD=1) records under. A recording that exists is never replaced by a restart:
+ * the name gets the date and time, unless STRATA_RECORD_OVERWRITE=1 asks for the exact name.
+ */
+export function bootRecordingName(cfg: { recordName: string; recordOverwrite: boolean }, at: Date = new Date()): string {
+  if (cfg.recordOverwrite) return cfg.recordName;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${cfg.recordName}-${at.getFullYear()}${p(at.getMonth() + 1)}${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}${p(at.getSeconds())}`;
+}
+
 export function readConfig(env: Record<string, string | undefined>): StrataConfig {
   const vol = parseVolume(env.STRATA_DATA_VOLUME);
   const catalog = env.STRATA_CATALOG || vol?.catalog;
   const schema = env.STRATA_SCHEMA || vol?.schema || "strata";
   const tilesDir = env.STRATA_TILES_DIR || (vol ? `${vol.path}/tiles` : catalog ? `/Volumes/${catalog}/${schema}/data/tiles` : undefined);
+  const recordingsDir = recordingsDirOf(env.STRATA_RECORDINGS_DIR, vol?.path);
   return {
     catalog,
     schema,
@@ -79,10 +103,12 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     lakebaseWkbColumn: env.STRATA_LAKEBASE_WKB_COLUMN || undefined,
     burstCaps: { users: positiveInt(env.STRATA_BURST_MAX_USERS, 100), seconds: positiveInt(env.STRATA_BURST_MAX_SECONDS, 30) },
     queriesDir: env.STRATA_QUERIES_DIR || "config/queries",
-    recordingsDir: env.STRATA_RECORDINGS_DIR || (vol ? `${vol.path}/recordings` : undefined),
+    recordingsDir: recordingsDir.dir,
+    recordingsDirProblem: recordingsDir.problem,
     rehearsal: env.STRATA_REHEARSAL === "1",
     record: env.STRATA_RECORD === "1",
     recordName: env.STRATA_RECORD_NAME || "rehearsal-dev",
+    recordOverwrite: env.STRATA_RECORD_OVERWRITE === "1",
   };
 }
 

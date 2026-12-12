@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api as defaultApi, type Api, type BurstResult } from "../api";
+import { useRecordedGuard } from "./recordedGuard";
 import { explainers } from "../data";
 import { HERO_AOI_WKT } from "../map/loader";
 import { useNow } from "../map/useGauges";
@@ -128,6 +129,7 @@ function ScreenCard({ api }: { api: Api }) {
 }
 
 function BurstCard({ api }: { api: Api }) {
+  const guard = useRecordedGuard();
   const r = useSyncExternalStore(engineResults.subscribe, engineResults.get).rt;
   const [users, setUsers] = useState(50);
   const [seconds, setSeconds] = useState(10);
@@ -168,7 +170,7 @@ function BurstCard({ api }: { api: Api }) {
             <input type="number" min={1} max={30} value={seconds} disabled={busy} onChange={(e) => setSeconds(Math.max(1, Math.min(30, Math.round(Number(e.target.value)) || 1)))} />
           </label>
         </div>
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run()}>
+        <button type="button" className="btn btn-primary" disabled={busy || guard.disabled} title={guard.title} onClick={() => void run()}>
           {busy ? `${users} users clicking… ${elapsed.toFixed(0)} of ${seconds} s` : "Start the burst"}
         </button>
         {busy && <progress className="burst-progress" max={seconds} value={elapsed} aria-label="Burst progress" />}

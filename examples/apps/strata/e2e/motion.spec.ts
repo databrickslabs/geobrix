@@ -1,6 +1,6 @@
 // With reduced motion on, nothing runs: no CSS animation or transition, and the map flies without animating.
 import { expect, test, type Page } from "@playwright/test";
-import { openApp, positions, press } from "./helpers";
+import { openApp, positions, press, ready } from "./helpers";
 
 const running = (page: Page) =>
   page.evaluate(() =>
@@ -14,12 +14,10 @@ test.use({ reducedMotion: "reduce" });
 
 test("with reduced motion on, no animation is running on any step", async ({ page }) => {
   await openApp(page);
-  await page.waitForTimeout(600);
   expect(await running(page)).toEqual([]);
   // one position of each step, the diagrams' reveals included
   for (const p of positions().slice(1)) {
     await press(page, "ArrowRight");
-    await page.waitForTimeout(200);
     expect(await running(page), `${p.act}/${p.id} reveal ${p.reveal}`).toEqual([]);
   }
 });
@@ -29,7 +27,7 @@ test("the theme switch and the drawer do not animate either", async ({ page }) =
   await page.getByRole("button", { name: "Switch to light theme" }).click();
   await page.keyboard.press("u");
   await expect(page.locator("dialog.hl-panel")).toBeVisible();
-  await page.waitForTimeout(400);
+  await ready(page);
   expect(await running(page)).toEqual([]);
 });
 

@@ -12,3 +12,16 @@ targets:
       rt_warehouse_id: "<rt-warehouse-id>"
       lakebase_branch: "projects/<project>/branches/<branch>"
       lakebase_database: "projects/<project>/branches/<branch>/databases/<database>"
+  # The target the talk runs on: no rehearsal, the volume read only (see databricks.yml).
+  run:
+    workspace:
+      host: https://<your-run-workspace-host>
+    variables:
+      warehouse_id: "<sql-warehouse-id>"
+      genie_space_id: "<genie-space-id>"
+      catalog: "<catalog>"
+      schema: "strata"
+      volume: "data"
+      rt_warehouse_id: "<rt-warehouse-id>"
+      lakebase_branch: "projects/<project>/branches/<branch>"
+      lakebase_database: "projects/<project>/branches/<branch>/databases/<database>"

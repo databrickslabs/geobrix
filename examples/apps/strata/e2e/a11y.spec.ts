@@ -16,7 +16,6 @@ for (const theme of THEMES) {
     test(`axe: ${s.kind} step, ${theme} theme`, async ({ page }) => {
       await openApp(page, { theme, hash: s.hash });
       await expect(page.locator(".app")).toHaveAttribute("data-step", s.id);
-      await page.waitForTimeout(900);
       const results = await new AxeBuilder({ page }).analyze();
       const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
       expect(
@@ -30,7 +29,6 @@ for (const theme of THEMES) {
   test(`axe: the under the hood drawer and the presenter menu, ${theme} theme`, async ({ page }) => {
     await openApp(page, { theme, hash: "#registration/1", query: "presenter=1" });
     await expect(page.getByRole("dialog", { name: "Presenter menu" })).toBeVisible();
-    await page.waitForTimeout(600);
     let results = await new AxeBuilder({ page }).analyze();
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)).toEqual([]);
     await page.keyboard.press("Escape");

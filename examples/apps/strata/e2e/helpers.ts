@@ -72,17 +72,37 @@ export async function openApp(page: Page, o: { theme?: Theme; hash?: string; que
   }, o.theme ?? "dark");
   await page.goto(`/?recorded=${RECORDING}${o.query ? `&${o.query}` : ""}${o.hash ?? "#hook/0"}`);
   await page.locator(".app").waitFor();
+  await ready(page);
 }
 
 /** The `data-request` of the app: it counts steps taken, so a change says the next step is drawn. */
 export const requestOf = (page: Page) => page.locator(".app").getAttribute("data-request");
 
-/** Presses a key and waits for the step to change and the entrance animation (250 ms) to finish. */
+/**
+ * The step has what it shows: no panel in the stage is still loading (`data-state="loading"`), and a map step has drawn
+ * its layers (`data-applied`). Waits on the page, not on the clock.
+ */
+export async function dataReady(page: Page): Promise<void> {
+  await page.waitForFunction(() => {
+    if (document.querySelectorAll('.stage [data-state="loading"]').length > 0) return false;
+    const layer = document.querySelector<HTMLElement>(".map-layer");
+    if (layer?.classList.contains("is-visible") && layer.dataset.layers) return (layer.dataset.applied ?? "") !== "";
+    return true;
+  });
+}
+
+/** The step is drawn and still: its data is in and its entrance animation (250 ms) is over. */
+export async function ready(page: Page): Promise<void> {
+  await dataReady(page);
+  await settled(page);
+}
+
+/** Presses a key and waits for the step to change and be ready. */
 export async function press(page: Page, key: string): Promise<void> {
   const before = await requestOf(page);
   await page.keyboard.press(key);
   await page.waitForFunction((b) => document.querySelector(".app")?.getAttribute("data-request") !== b, before);
-  await page.waitForTimeout(320);
+  await ready(page);
 }
 
 /** The step's entrance animation is over: a card still sliding in sits a few pixels low and would read as overflow. */

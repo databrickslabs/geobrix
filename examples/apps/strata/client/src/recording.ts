@@ -1,7 +1,11 @@
-// Live or recorded, and which recording. In recorded mode every call to the app server names the recording in a header,
-// and the server answers from it (see server/routes/rehearse.ts). With no recording to name, the results bundled with the
-// client answer the queries, as before.
+// Live or recorded, and which recording. In recorded mode every call to the app server says so in a header, and names the
+// recording in another when there is one; the server answers from it, and never sends a change live (see
+// server/routes/rehearse.ts). With no recording to name, the results bundled with the client answer the queries, and the
+// header still goes, so a change is refused rather than made.
+/** `1` on every call to /api in recorded mode, with a recording named or not: the server then never sends a change live. */
 export const RECORDED_HEADER = "x-strata-recorded";
+/** The recording that answers, when there is one. */
+export const RECORDING_HEADER = "x-strata-recording";
 export const SESSION_HEADER = "x-strata-session";
 export const RECORDING_KEY = "strata-recording";
 
@@ -122,9 +126,10 @@ export function recordedFetch(inner: typeof fetch, store: Pick<RecordingStore, "
     const path = apiPath(input);
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const reads = method === "GET" || method === "HEAD";
-    if (s.mode !== "recorded" || !s.name || !path || NOT_RECORDED.test(path) || (REHEARSE.test(path) && reads)) return inner(input, init);
+    if (s.mode !== "recorded" || !path || NOT_RECORDED.test(path) || (REHEARSE.test(path) && reads)) return inner(input, init);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    headers.set(RECORDED_HEADER, s.name);
+    headers.set(RECORDED_HEADER, "1");
+    if (s.name) headers.set(RECORDING_HEADER, s.name);
     headers.set(SESSION_HEADER, store.session());
     return inner(input, { ...init, headers });
   }) as typeof fetch;

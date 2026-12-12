@@ -6,16 +6,20 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { builtModules, startPath } from "../../scripts/check_start_path.mjs";
-import { ENGINE_MODES, normalizeHost, parseVolume, readConfig } from "../config";
+import { bootRecordingName, ENGINE_MODES, normalizeHost, parseVolume, readConfig, recordingsDirOf } from "../config";
 
 const APP = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(APP, f), "utf8");
 
 describe("the built client", () => {
-  test.runIf(existsSync(path.join(APP, "dist/client/assets")))("ships the MapLibre worker as a file, so the map can parse tiles", () => {
-    const assets = readdirSync(path.join(APP, "dist/client/assets"));
+  // A light build of the client into a temporary folder, so this never depends on a `dist` that may not be there.
+  test("ships the MapLibre worker as a file, so the map can parse tiles", () => {
+    const out = mkdtempSync(path.join(os.tmpdir(), "strata-client-"));
+    execFileSync("node", ["scripts/extract_sources.mjs"], { cwd: APP, stdio: "pipe" });
+    execFileSync("pnpm", ["exec", "vite", "build", "--outDir", out, "--emptyOutDir"], { cwd: APP, stdio: "pipe" });
+    const assets = readdirSync(path.join(out, "assets"));
     expect(assets.filter((f) => /^maplibre-gl-worker.*\.mjs$/.test(f))).not.toEqual([]);
-  });
+  }, 180_000);
 });
 
 describe("the server configuration", () => {
@@ -28,12 +32,30 @@ describe("the server configuration", () => {
     expect(readConfig({}).rehearsal).toBe(false);
     expect(readConfig({ STRATA_REHEARSAL: "0" }).rehearsal).toBe(false);
     expect(readConfig({ STRATA_REHEARSAL: "1" }).rehearsal).toBe(true);
-    expect(read("app.yaml")).not.toMatch(/STRATA_REHEARSAL\s*\n?\s*value:\s*["']?1/);
+    expect(read("app.yaml")).not.toMatch(/name:\s*STRATA_REHEARSAL/);
+  });
+
+  test("STRATA_RECORD=1 records under a dated name, and replaces a recording only when STRATA_RECORD_OVERWRITE=1", () => {
+    const at = new Date(2026, 11, 12, 9, 5, 7);
+    expect(bootRecordingName({ recordName: "rehearsal-dev", recordOverwrite: false }, at)).toBe("rehearsal-dev-20261212-090507");
+    expect(bootRecordingName({ recordName: "rehearsal-dev", recordOverwrite: true }, at)).toBe("rehearsal-dev");
+    expect(readConfig({ STRATA_RECORD_OVERWRITE: "1" }).recordOverwrite).toBe(true);
+    expect(readConfig({}).recordOverwrite).toBe(false);
+  });
+
+  test("STRATA_RECORDINGS_DIR must be a Volume path; any other folder is ignored and the reason is kept", () => {
+    expect(recordingsDirOf("/Volumes/c/s/v/rec/", undefined)).toEqual({ dir: "/Volumes/c/s/v/rec" });
+    expect(recordingsDirOf("/tmp/rec", "/Volumes/c/s/v")).toEqual({ problem: expect.stringContaining("must be a Volume path") });
+    expect(recordingsDirOf(undefined, "/Volumes/c/s/v")).toEqual({ dir: "/Volumes/c/s/v/recordings" });
+    expect(recordingsDirOf("", undefined)).toEqual({});
+    const c = readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/s/v", STRATA_RECORDINGS_DIR: "/tmp/x" });
+    expect(c.recordingsDir).toBeUndefined();
+    expect(c.recordingsDirProblem).toContain("/tmp/x");
   });
 
   test("recordings go to <volume>/recordings, or where STRATA_RECORDINGS_DIR says; STRATA_RECORD=1 starts a rehearsal", () => {
     expect(readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/strata/data" })).toMatchObject({ recordingsDir: "/Volumes/c/strata/data/recordings", record: false, recordName: "rehearsal-dev" });
-    expect(readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/strata/data", STRATA_RECORDINGS_DIR: "/tmp/r", STRATA_RECORD: "1", STRATA_RECORD_NAME: "run" })).toMatchObject({ recordingsDir: "/tmp/r", record: true, recordName: "run" });
+    expect(readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/strata/data", STRATA_RECORDINGS_DIR: "/Volumes/c/strata/other/rec", STRATA_RECORD: "1", STRATA_RECORD_NAME: "run" })).toMatchObject({ recordingsDir: "/Volumes/c/strata/other/rec", record: true, recordName: "run" });
     expect(readConfig({}).recordingsDir).toBeUndefined();
   });
 
@@ -138,7 +160,19 @@ describe("app.yaml and the bundle", () => {
     const by = Object.fromEntries(resources.map((r) => [r.name, r]));
     expect(by["sql-warehouse-id"].sql_warehouse?.permission).toBe("CAN_USE");
     expect(by["rt-warehouse-id"].sql_warehouse?.permission).toBe("CAN_USE");
-    expect(by["data-volume"].uc_securable).toMatchObject({ securable_type: "VOLUME", permission: "READ_VOLUME" });
+    expect(by["data-volume"].uc_securable).toMatchObject({ securable_type: "VOLUME", permission: "${var.volume_permission}" });
+  });
+
+  test("dev rehearses and writes recordings; run reads the volume and does not rehearse", () => {
+    type Target = { variables?: Record<string, string>; resources?: { apps?: { strata?: { config?: { env?: { name: string; value: string }[] } } } } };
+    const targets = (bundle as unknown as { targets: Record<string, Target> }).targets;
+    expect((bundle.variables as Record<string, { default?: string }>).volume_permission.default).toBe("READ_VOLUME");
+    expect(targets.dev.variables?.volume_permission).toBe("WRITE_VOLUME");
+    expect(targets.dev.resources?.apps?.strata?.config?.env).toEqual([{ name: "STRATA_REHEARSAL", value: "1" }]);
+    expect(targets.run.variables?.volume_permission).toBe("READ_VOLUME");
+    expect(targets.run.resources).toBeUndefined();
+    // the rehearsal is not switched on in the file every target shares
+    expect(app.env.map((e) => e.name)).not.toContain("STRATA_REHEARSAL");
   });
 
   test("the app has a Lakebase database it can connect to, and its endpoint reaches the server", () => {

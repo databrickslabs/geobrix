@@ -160,3 +160,23 @@ test("playChunks writes each piece at its time and stops when the viewer goes", 
   await playChunks([{ at: 0, data: Buffer.from("a") }, { at: 50, data: Buffer.from("b") }], (d) => some.push(d.toString()), { signal: ac.signal, sleep: async () => ac.abort() });
   expect(some).toEqual(["a"]);
 });
+
+test("the time to read a recording from the Volume is part of the recorded time, not on top of it", async () => {
+  const fs = memFs();
+  await makeRecorder(fs).capture({ route: "/q", params: {}, status: 200, headers: {}, body: "e30=", ms: 150 });
+  const slowRead = (ms: number) => ({ ...fs, read: async (n: string) => (await new Promise((r) => setTimeout(r, ms)), fs.read(n)) });
+  const t0 = Date.now();
+  await makeRecorder(slowRead(100)).serve("/q", {});
+  const took = Date.now() - t0;
+  expect(took).toBeGreaterThanOrEqual(140);
+  expect(took).toBeLessThan(230);
+});
+
+test("a read slower than the recorded time waits for nothing more", async () => {
+  const fs = memFs();
+  await makeRecorder(fs).capture({ route: "/q", params: {}, status: 200, headers: {}, body: "e30=", ms: 20 });
+  const waits: number[] = [];
+  const rec = makeRecorder({ ...fs, read: async (n: string) => (await new Promise((r) => setTimeout(r, 60)), fs.read(n)) }, { sleep: async (ms) => void waits.push(ms) });
+  expect((await rec.serve("/q", {}))?.status).toBe(200);
+  expect(waits).toEqual([]);
+});

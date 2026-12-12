@@ -30,6 +30,8 @@ export function rehearsalLine(s: RehearsalStatus | null): string {
   if (!s.enabled) return s.reason ?? "No place for recordings is set up.";
   if (!s.recording) return "Not recording.";
   const base = `Recording ${s.recording}: ${s.captured} responses, ${megabytes(s.bytes)} of ${megabytes(s.maxBytes)}.`;
+  // A write that failed is an error, not a response left out: the rehearsal is not being kept.
+  if (s.error) return `${base} ${s.failed} could not be written: ${s.error}`;
   if (s.full) return `${base} The recording is full: nothing more is kept.`;
   return s.skipped > 0 ? `${base} ${s.skipped} not kept.` : base;
 }
@@ -146,7 +148,7 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
             </button>
           )}
         </div>
-        <p className="engine-note" role="status">
+        <p className={status?.error ? "engine-error" : "engine-note"} role={status?.error ? "alert" : "status"}>
           {rehearsalLine(status)}
         </p>
         {error && <p className="engine-error">{error}</p>}

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { makeRecordingStore, newest, recordedFetch, RECORDED_HEADER, SESSION_HEADER, stateFromSearch } from "../recording";
+import { makeRecordingStore, newest, recordedFetch, RECORDED_HEADER, RECORDING_HEADER, SESSION_HEADER, stateFromSearch } from "../recording";
 
 test("?recorded=<name> opens in recorded mode; anything else is live", () => {
   expect(stateFromSearch("?recorded=rehearsal-dev")).toEqual({ mode: "recorded", name: "rehearsal-dev" });
@@ -61,7 +61,8 @@ test("in recorded mode a call to /api names the recording and the session; nothi
   await f("/api/pmtiles/naip.pmtiles");
   await f("/somewhere/else");
   await f("https://elsewhere.example/api/x");
-  expect(seen[0].headers.get(RECORDED_HEADER)).toBe("r");
+  expect(seen[0].headers.get(RECORDED_HEADER)).toBe("1");
+  expect(seen[0].headers.get(RECORDING_HEADER)).toBe("r");
   expect(seen[0].headers.get(SESSION_HEADER)).toBe("sess");
   expect(seen[0].headers.get("content-type")).toBe("application/json");
   for (const s of seen.slice(1)) expect(s.headers.has(RECORDED_HEADER)).toBe(false);
@@ -73,16 +74,27 @@ test("in recorded mode the rehearsal's controls carry the name too, so the serve
   await f("/api/rehearse/start", { method: "POST" });
   await f("/api/rehearse/status");
   await f("/api/recordings");
-  expect(seen[0].headers.get(RECORDED_HEADER)).toBe("r");
+  expect(seen[0].headers.get(RECORDED_HEADER)).toBe("1");
   expect(seen[1].headers.has(RECORDED_HEADER)).toBe(false);
   expect(seen[2].headers.has(RECORDED_HEADER)).toBe(false);
 });
 
-test("in live mode, or recorded with no recording named, the call is left alone", async () => {
+test("in recorded mode with no recording named the header still goes, so a change is refused and not made", async () => {
+  const { seen, inner } = spy();
+  const f = recordedFetch(inner, { get: () => ({ mode: "recorded", name: null }), session: () => "s" });
+  for (const path of ["/api/replay/start", "/api/engines/burst", "/api/lakebase/aoi"]) await f(path, { method: "POST" });
+  await f("/api/analytics/query/x", { method: "POST" });
+  expect(seen).toHaveLength(4);
+  for (const s of seen) {
+    expect(s.headers.get(RECORDED_HEADER), s.url).toBe("1");
+    expect(s.headers.has(RECORDING_HEADER), s.url).toBe(false);
+  }
+});
+
+test("in live mode the call is left alone", async () => {
   const { seen, inner } = spy();
   await recordedFetch(inner, { get: () => ({ mode: "live", name: "r" }), session: () => "s" })("/api/x");
-  await recordedFetch(inner, { get: () => ({ mode: "recorded", name: null }), session: () => "s" })("/api/x");
-  expect(seen.every((s) => !s.headers.has(RECORDED_HEADER))).toBe(true);
+  expect(seen[0].headers.has(RECORDED_HEADER)).toBe(false);
 });
 
 test("newest picks the last name", () => {

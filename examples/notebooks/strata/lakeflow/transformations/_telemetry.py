@@ -1,10 +1,14 @@
 """Telemetry: the streaming silver from the Zerobus table, and the latest reading and trend of every gauge.
 
-`telemetry_raw` holds what the producer sends: `gauge_id`, `ts` (the time it was sent) and a VARIANT `payload`; `ingested_at` is
-null (Zerobus takes no column default) and is filled here from the time the row's file landed.
+`telemetry_raw` holds what the producer sends: `gauge_id`, `ts` (the time it was sent), a VARIANT `payload` and `ingested_at`.
+Zerobus takes no column default, so the producer sends `ingested_at` itself (the send time); a row without it gets the time the
+row's file landed.
 The payload is the reading as JSON: `value`, `unit`, `parameter`, `lon`, `lat`, `site_name` and `source_ts` (the time the
-gauge recorded it). `parse_readings` reads those paths into columns and builds the point. `trend_by_gauge` is the slope of
-the last 24 hours of each gauge. Each function takes the `geo` stand-in of `_geo.py`, so the logic runs on the host.
+gauge recorded it). `parse_readings` reads those paths into columns and builds the point. A row whose payload has a field of the
+wrong type (a text `value`, a nested `lon`, a `source_ts` that is no time, a position off the globe) does not stop the stream:
+`reject_readings` gives those rows, with the field names, for the table `telemetry_rejects`. A field that is missing, or
+JSON null, is not wrong: it is null in the silver row. `trend_by_gauge` is the slope of the last 24 hours of each gauge.
+Each function takes the `geo` stand-in of `_geo.py`, so the logic runs on the host.
 """
 
 from _geo import PRODUCT, WGS84
@@ -31,44 +35,80 @@ def read_raw(spark, catalog, schema):
     return raw.select("*", F.col("_metadata.file_modification_time").alias(LANDED))
 
 
-def _path(name, kind):
-    """`payload:<name>::<kind>`: a path into the VARIANT, null when the key is not there."""
-    return F.expr(f"payload:{name}::{kind}")
+def _present(name):
+    """The payload has the key, and its value is not JSON null."""
+    v = f"try_variant_get(payload, '$.{name}', 'variant')"
+    return F.expr(f"{v} IS NOT NULL AND NOT is_variant_null({v})")
+
+
+def _try(name, kind):
+    """The payload key as a `kind`; null when the key is missing or its value cannot be that type (a nested value, text)."""
+    return F.expr(f"try_variant_get(payload, '$.{name}', '{kind}')")
+
+
+def _source_ts():
+    return F.try_to_timestamp(_try("source_ts", "string"))
+
+
+def _reason():
+    """The names of the fields that are present but wrong, joined by commas; an empty string for a good row."""
+    value, lon, lat = _try("value", "double"), _try("lon", "double"), _try("lat", "double")
+    checks = {
+        "gauge_id": F.col("gauge_id").isNull(),
+        "value": _present("value") & (value.isNull() | F.isnan(value) | (F.abs(value) == F.lit(float("inf")))),
+        "lon": _present("lon") & (lon.isNull() | F.isnan(lon) | (F.abs(lon) > 180)),
+        "lat": _present("lat") & (lat.isNull() | F.isnan(lat) | (F.abs(lat) > 90)),
+        "source_ts": _present("source_ts") & _source_ts().isNull(),
+    }
+    return F.concat_ws(",", *[F.when(c, F.lit(name)) for name, c in checks.items()])
+
+
+def _ingested_at(raw):
+    # a producer that does not send it (Zerobus takes no column default): the time the row's file landed
+    return (F.coalesce("ingested_at", LANDED) if LANDED in raw.columns else F.col("ingested_at")).alias("ingested_at")
 
 
 def parse_readings(raw, geo=PRODUCT):
-    """The silver rows of `telemetry_raw` rows: the payload paths as typed columns and the position as GEOMETRY(4326)."""
-    lon, lat = _path("lon", "double"), _path("lat", "double")
-    source_ts = F.to_timestamp(_path("source_ts", "string"))
-    return raw.select(
+    """The silver rows of `telemetry_raw` rows: the payload paths as typed columns and the position as GEOMETRY(4326).
+
+    A row with a wrong field (see `reject_readings`) is left out.
+    """
+    lon, lat = _try("lon", "double"), _try("lat", "double")
+    return raw.where(_reason() == "").select(
         "gauge_id",
         "ts",
         # the gauge's own time; a reading that does not carry it counts from when it was sent
-        F.coalesce(source_ts, F.col("ts")).alias("source_ts"),
-        _path("value", "double").alias("value"),
-        _path("unit", "string").alias("unit"),
-        _path("parameter", "string").alias("parameter"),
-        _path("site_name", "string").alias("site_name"),
+        F.coalesce(_source_ts(), F.col("ts")).alias("source_ts"),
+        _try("value", "double").alias("value"),
+        _try("unit", "string").alias("unit"),
+        _try("parameter", "string").alias("parameter"),
+        _try("site_name", "string").alias("site_name"),
         F.when(lon.isNotNull() & lat.isNotNull(), geo.point(lon, lat, WGS84)).alias("geom"),
         "payload",
-        # the producer does not send it (Zerobus takes no column default): the time the row's file landed
-        (F.coalesce("ingested_at", LANDED) if LANDED in raw.columns else F.col("ingested_at")).alias("ingested_at"),
+        _ingested_at(raw),
     )
 
 
-def trend_by_gauge(readings, hours=WINDOW_HOURS, band=DEAD_BAND):
+def reject_readings(raw):
+    """`gauge_id, ts, payload, ingested_at, reason`: the rows `parse_readings` leaves out, and the fields that are wrong."""
+    return raw.withColumn("reason", _reason()).where(F.col("reason") != "").select("gauge_id", "ts", "payload", _ingested_at(raw), "reason")
+
+
+def trend_by_gauge(readings, hours=WINDOW_HOURS, band=DEAD_BAND, anchors=None):
     """`gauge_id, trend` from rows of `gauge_id, t, value`.
 
-    Each gauge is judged over the `hours` before its own newest reading. The slope is a least-squares line of value on time
-    (per day). `flat` when |slope| is within `band` of |mean|, else `rising` or `falling` by the sign. A gauge with fewer
-    than two readings at different times has no slope: its trend is null.
+    Each gauge is judged over the `hours` up to its anchor time: its newest reading, or the `t_max` of the `anchors` rows
+    (`gauge_id, t_max`) when they are given. The slope is a least-squares line of value on time (per day). `flat` when |slope|
+    is within `band` of |mean|, else `rising` or `falling` by the sign. A gauge with fewer than two readings at different
+    times has no slope: its trend is null.
     """
-    w = Window.partitionBy("gauge_id")
-    d = (
-        readings.where(F.col("value").isNotNull() & F.col("t").isNotNull())
-        .withColumn("t_max", F.max("t").over(w))
-        .where(F.col("t") >= F.expr(f"t_max - INTERVAL {int(hours)} HOURS"))
-        .withColumn("days", (F.col("t").cast("double") - F.col("t_max").cast("double")) / 86400.0)
+    d = readings.where(F.col("value").isNotNull() & F.col("t").isNotNull())
+    if anchors is None:
+        d = d.withColumn("t_max", F.max("t").over(Window.partitionBy("gauge_id")))
+    else:
+        d = d.join(anchors, "gauge_id")
+    d = d.withColumn("days", (F.col("t").cast("double") - F.col("t_max").cast("double")) / 86400.0).where(
+        (F.col("days") <= 0) & (F.col("days") >= -hours / 24.0 - 1e-9)
     )
     g = d.groupBy("gauge_id").agg(F.regr_slope("value", "days").alias("slope"), F.avg("value").alias("mean"))
     trend = (
@@ -81,8 +121,20 @@ def trend_by_gauge(readings, hours=WINDOW_HOURS, band=DEAD_BAND):
 
 
 def gauges_latest(telemetry):
-    """`gauge_id, ts, value, trend, geom`: the newest reading of each gauge (by send time) and its 24 h trend."""
-    newest = Window.partitionBy("gauge_id").orderBy(F.col("ts").desc(), F.col("source_ts").desc())
-    last = telemetry.withColumn("_rn", F.row_number().over(newest)).where(F.col("_rn") == 1).select("gauge_id", "ts", "value", "geom")
-    trend = trend_by_gauge(telemetry.select("gauge_id", F.col("source_ts").alias("t"), "value"))
+    """`gauge_id, ts, value, trend, geom`: the newest reading of each gauge (by send time) and its 24 h trend.
+
+    The trend window ends at the gauge time of that newest row, so a replay that starts again shows the trend of its own
+    first readings, not of the end of the run before.
+    """
+    # ties on both times are the same reading sent twice: the value makes the pick the same on every run
+    newest = Window.partitionBy("gauge_id").orderBy(F.col("ts").desc(), F.col("source_ts").desc(), F.col("value").desc())
+    last = (
+        telemetry.withColumn("_rn", F.row_number().over(newest))
+        .where(F.col("_rn") == 1)
+        .select("gauge_id", "ts", "source_ts", "value", "geom")
+    )
+    trend = trend_by_gauge(
+        telemetry.select("gauge_id", F.col("source_ts").alias("t"), "value"),
+        anchors=last.select("gauge_id", F.col("source_ts").alias("t_max")),
+    )
     return last.join(trend, "gauge_id", "left").select("gauge_id", "ts", "value", "trend", "geom")

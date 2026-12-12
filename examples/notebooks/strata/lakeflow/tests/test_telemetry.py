@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from _telemetry import gauges_latest, parse_readings, read_raw, trend_by_gauge
+from _telemetry import gauges_latest, parse_readings, read_raw, reject_readings, trend_by_gauge
 from pyspark.sql import functions as F
 from shapely_geo import SHAPELY
 
@@ -120,6 +120,49 @@ def test_ingested_at_falls_back_to_the_landing_time(spark):
     assert parse_readings(sent, geo=SHAPELY).collect()[0].ingested_at.timestamp() == T0.timestamp()
 
 
+# --- a payload with a wrong field does not stop the stream ----------------------------------------------------------
+
+
+BAD = {
+    "text_value": ({"value": "abc", "lon": -104.0, "lat": 32.0}, "value"),
+    "nested_value": ({"value": {"a": 1}, "lon": -104.0, "lat": 32.0}, "value"),
+    "text_lon": ({"value": 1.0, "lon": "x", "lat": 32.0}, "lon"),
+    "nested_lat": ({"value": 1.0, "lon": -104.0, "lat": [1, 2]}, "lat"),
+    "bad_source_ts": ({"value": 1.0, "lon": -104.0, "lat": 32.0, "source_ts": "garbage"}, "source_ts"),
+    "lon_off_the_globe": ({"value": 1.0, "lon": 500.0, "lat": 32.0}, "lon"),
+    "lat_off_the_globe": ({"value": 1.0, "lon": -104.0, "lat": -91.0}, "lat"),
+    "nan_value": ({"value": "NaN", "lon": -104.0, "lat": 32.0}, "value"),
+    "two_wrong": ({"value": "abc", "lon": "x"}, "value,lon"),
+}
+
+
+def test_a_wrong_field_goes_to_the_rejects_and_not_to_the_silver(spark):
+    good = ("good", T0, reading(5.0))
+    rows = [good] + [(name, T0, payload) for name, (payload, _) in BAD.items()]
+    raw = raw_df(spark, rows)
+    silver = {r.gauge_id for r in parse_readings(raw, geo=SHAPELY).collect()}
+    assert silver == {"good"}
+    rejects = {r.gauge_id: r for r in reject_readings(raw).collect()}
+    assert set(rejects) == set(BAD)
+    for name, (_, reason) in BAD.items():
+        assert rejects[name].reason == reason, name
+    assert rejects["text_value"].payload is not None  # the raw row is kept as it was sent
+    assert list(reject_readings(raw).columns) == ["gauge_id", "ts", "payload", "ingested_at", "reason"]
+
+
+def test_a_missing_or_null_field_is_not_wrong(spark):
+    rows = [("a", T0, {"value": 3.0}), ("b", T0, {"value": None, "lon": None, "lat": None, "source_ts": None}), ("c", T0, {})]
+    raw = raw_df(spark, rows)
+    assert {r.gauge_id for r in parse_readings(raw, geo=SHAPELY).collect()} == {"a", "b", "c"}
+    assert reject_readings(raw).count() == 0
+
+
+def test_a_null_gauge_id_is_rejected(spark):
+    raw = raw_df(spark, [(None, T0, reading(1.0))])
+    assert parse_readings(raw, geo=SHAPELY).count() == 0
+    assert [r.reason for r in reject_readings(raw).collect()] == ["gauge_id"]
+
+
 # --- the trend --------------------------------------------------------------------------------------------------------
 
 
@@ -202,6 +245,24 @@ def test_gauges_latest_geometry_comes_from_the_newest_reading(spark):
     assert [r.x for r in out] == [-101.0]
 
 
+def test_the_trend_ends_at_the_gauge_time_of_the_newest_row(spark):
+    # A replay runs a second time with the same values. The gauge falls and then rises, so the end of the first run is "rising".
+    # While the second run is at gauge time 12 h, its trend is that of its own first readings: falling.
+    values = [10, 6, 4, 8, 14]
+    sent = T0 + timedelta(days=3)
+    first = [("g", sent + timedelta(minutes=i), reading(v, hours=i * 6)) for i, v in enumerate(values)]
+    assert gauges_latest(parse_readings(raw_df(spark, first), geo=SHAPELY)).collect()[0].trend == "rising"
+    second = [("g", sent + timedelta(minutes=10 + i), reading(values[i], hours=i * 6)) for i in range(3)]
+    out = gauges_latest(parse_readings(raw_df(spark, first + second), geo=SHAPELY)).collect()[0]
+    assert out.value == 4 and out.trend == "falling"
+
+
+def test_gauges_latest_tie_is_the_same_on_every_run(spark):
+    rows = [("g", T0, reading(1.0, hours=1)), ("g", T0, reading(2.0, hours=1))]  # the same send and gauge time
+    tele = parse_readings(raw_df(spark, rows), geo=SHAPELY)
+    assert {gauges_latest(tele).collect()[0].value for _ in range(3)} == {2.0}
+
+
 # --- the replay fixture ---------------------------------------------------------------------------------------------
 
 from replay.build_replay import FIELDS, build_replay  # noqa: E402
@@ -269,6 +330,15 @@ def test_replay_window_and_thinning(tmp_path):
     assert ts[-1] == "2026-12-12T03:00:00Z"  # the newest reading is kept
 
 
+def test_replay_falls_back_to_the_next_parameter_when_the_first_is_out_of_the_window(tmp_path):
+    docs = sample_usgs_json()
+    old = "2026-12-08T03:00:00+00:00"  # four days before the newest reading of the other sites
+    new = "2026-12-12T03:00:00+00:00"
+    docs.append(site_doc("USGS-004", "STOPPED DISCHARGE", -104.0, 32.0, [(old, "00060", "9", "ft^3/s"), (new, "00065", "4.5", "ft")]))
+    lines = [x for x in read_lines(build_replay(docs, tmp_path / "r.jsonl")) if x["gauge_id"] == "USGS-004"]
+    assert [(x["parameter"], x["unit"], x["value"]) for x in lines] == [("gage height", "ft", 4.5)]
+
+
 def test_replay_ts_is_utc_iso_and_ties_order_by_gauge(tmp_path):
     lines = read_lines(build_replay(sample_usgs_json(), tmp_path / "r.jsonl"))
     assert all(x["ts"].endswith("Z") and len(x["ts"]) == 20 for x in lines)
@@ -334,20 +404,65 @@ def test_raw_table_ddl_has_the_four_columns_and_no_default():
     assert "DEFAULT" not in ddl.upper() and "allowColumnDefaults" not in ddl
 
 
-def test_raw_table_grants_name_the_service_principal_by_application_id():
-    sql = raw_table.grant_sql("c", "s", "11111111-2222-3333-4444-555555555555")
-    assert sql == [
-        "GRANT USE CATALOG ON CATALOG c TO `11111111-2222-3333-4444-555555555555`",
-        "GRANT USE SCHEMA ON SCHEMA c.s TO `11111111-2222-3333-4444-555555555555`",
-        "GRANT MODIFY, SELECT ON TABLE c.s.telemetry_raw TO `11111111-2222-3333-4444-555555555555`",
-        "GRANT SELECT ON TABLE c.s.gauges_latest TO `11111111-2222-3333-4444-555555555555`",
-        "GRANT SELECT ON TABLE c.s.telemetry TO `11111111-2222-3333-4444-555555555555`",
+APP = "11111111-2222-3333-4444-555555555555"
+
+
+class FakeSpark:
+    """Records the SQL; `tables` is what exists; `deny` is a substring of a statement that fails."""
+
+    def __init__(self, tables, deny=""):
+        self.sql_log, self.tables, self.deny = [], set(tables), deny
+        self.catalog = self
+
+    def tableExists(self, name):
+        return name in self.tables
+
+    def sql(self, statement):
+        if self.deny and self.deny in statement:
+            raise RuntimeError("PERMISSION_DENIED: not allowed")
+        self.sql_log.append(statement)
+
+
+def test_raw_table_usage_and_table_grants():
+    assert raw_table.usage_sql("c", "s", APP) == [
+        f"GRANT USE CATALOG ON CATALOG c TO `{APP}`",
+        f"GRANT USE SCHEMA ON SCHEMA c.s TO `{APP}`",
     ]
+    assert raw_table.table_grants("c", "s") == [("c.s.telemetry_raw", "MODIFY, SELECT"), ("c.s.gauges_latest", "SELECT")]
 
 
 def test_raw_table_grant_refuses_something_that_is_not_an_application_id():
     with pytest.raises(ValueError):
-        raw_table.grant_sql("c", "s", "x`; DROP TABLE t; --")
+        raw_table.usage_sql("c", "s", "x`; DROP TABLE t; --")
+    with pytest.raises(ValueError):
+        raw_table.grant_all(FakeSpark([]), "c", "s", "x`; DROP TABLE t; --")
+
+
+def test_grant_all_grants_what_exists_and_fails_naming_the_table_that_does_not():
+    spark = FakeSpark(["c.s.telemetry_raw"])
+    with pytest.raises(RuntimeError, match="c.s.gauges_latest"):
+        raw_table.grant_all(spark, "c", "s", APP)
+    assert f"GRANT MODIFY, SELECT ON TABLE c.s.telemetry_raw TO `{APP}`" in spark.sql_log  # what could be granted was granted
+    assert not any("gauges_latest" in x for x in spark.sql_log)
+
+
+def test_grant_all_succeeds_when_both_tables_exist_and_does_not_grant_the_silver():
+    spark = FakeSpark(["c.s.telemetry_raw", "c.s.gauges_latest"])
+    raw_table.grant_all(spark, "c", "s", APP)
+    assert spark.sql_log[-2:] == [
+        f"GRANT MODIFY, SELECT ON TABLE c.s.telemetry_raw TO `{APP}`",
+        f"GRANT SELECT ON TABLE c.s.gauges_latest TO `{APP}`",
+    ]
+    assert not any("telemetry`" in x or "TABLE c.s.telemetry " in x for x in spark.sql_log)
+
+
+def test_grant_all_skips_the_usage_grants_a_deployer_may_not_make():
+    spark = FakeSpark(["c.s.telemetry_raw", "c.s.gauges_latest"], deny="GRANT USE")
+    raw_table.grant_all(spark, "c", "s", APP)  # no error
+    assert len(spark.sql_log) == 2  # the two table grants
+    # a failure of a table grant is not hidden
+    with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
+        raw_table.grant_all(FakeSpark(["c.s.telemetry_raw", "c.s.gauges_latest"], deny="ON TABLE"), "c", "s", APP)
 
 
 def test_the_app_service_principal_is_asked_of_the_app(monkeypatch):

@@ -1,8 +1,8 @@
 """The replay fixture: recorded USGS readings as JSON lines, in time order, for the app to send through Zerobus.
 
 The land task keeps one JSON file for each monitoring site in `raw/usgs_water/`. A site has several parameters; the replay
-takes one for each site (discharge, else gage height, and so on) so a gauge is one series. It keeps the last `--hours` of
-readings, thins them to one every `--step-minutes`, and sorts them by time.
+takes one for each site so a gauge is one series: discharge, else gage height, and so on, the first of them that has a reading
+in the window. It keeps the last `--hours` of readings, thins them to one every `--step-minutes`, and sorts them by time.
 
     python replay/build_replay.py --catalog <catalog> --schema <schema> [--hours 24] [--step-minutes 30]
 
@@ -84,7 +84,7 @@ def load_docs(src):
 
 
 def _site_series(doc):
-    """`(site, parameter name, unit, [(time, value)])` of the site's preferred parameter, or None."""
+    """`(site, {parameter code: (unit, [(time, value)])})`, or None when the site has no position or no reading."""
     site = doc.get("site") or {}
     coords = (site.get("geometry") or {}).get("coordinates") or []
     if not site.get("id") or len(coords) < 2 or _number(coords[0]) is None or _number(coords[1]) is None:
@@ -93,12 +93,9 @@ def _site_series(doc):
     for r in doc.get("series") or []:
         code, t, v = r.get("parameter_code"), _utc(r.get("time")), _number(r.get("value"))
         if code in PARAMETERS and t is not None and v is not None:
-            by_code.setdefault(code, []).append((t, v, r.get("unit_of_measure") or ""))
-    if not by_code:
-        return None
-    code = min(by_code, key=lambda c: PARAMETERS[c][1])
-    rows = by_code[code]
-    return site, PARAMETERS[code][0], rows[0][2], [(t, v) for t, v, _ in rows]
+            unit, rows = by_code.setdefault(code, (r.get("unit_of_measure") or "", []))
+            rows.append((t, v))
+    return (site, by_code) if by_code else None
 
 
 def _thin(rows, step):
@@ -115,24 +112,30 @@ def readings(docs, hours=24, step_minutes=30):
     series = [s for s in map(_site_series, docs) if s]
     if not series:
         raise ValueError("no readings: no site has a position and a number for a known parameter")
-    end = max(t for _, _, _, rows in series for t, _ in rows)
+    end = max(t for _, by_code in series for _, rows in by_code.values() for t, _ in rows)
     start = end - timedelta(hours=hours)
     step = timedelta(minutes=step_minutes)
     out = []
-    for site, name, unit, rows in series:
+    for site, by_code in series:
+        # the preferred parameter that has a reading in the window: a site whose discharge stopped still shows its gage height
+        live = {c: (u, [r for r in rows if r[0] >= start]) for c, (u, rows) in by_code.items()}
+        live = {c: v for c, v in live.items() if v[1]}
+        if not live:
+            continue
+        code = min(live, key=lambda c: PARAMETERS[c][1])
+        unit, rows = live[code]
         lon, lat = (float(c) for c in site["geometry"]["coordinates"][:2])
         label = site.get("monitoring_location_name") or site["id"]
-        for t, v in _thin([r for r in rows if r[0] >= start], step):
+        for t, v in _thin(rows, step):
             stamp = t.strftime("%Y-%m-%dT%H:%M:%SZ")
-            out.append(dict(zip(FIELDS, (site["id"], stamp, lon, lat, name, unit, v, label))))
+            out.append(dict(zip(FIELDS, (site["id"], stamp, lon, lat, PARAMETERS[code][0], unit, v, label))))
     out.sort(key=lambda x: (x["ts"], x["gauge_id"]))
     return out
 
 
-def replay_name(src, hours=24):
+def replay_name(src):
     """`usgs_<date of the newest reading>.jsonl`."""
-    docs = load_docs(src)
-    newest = max(t for s in map(_site_series, docs) if s for t, _ in s[3])
+    newest = max(t for s in map(_site_series, load_docs(src)) if s for _, rows in s[1].values() for t, _ in rows)
     return f"usgs_{newest:%Y-%m-%d}.jsonl"
 
 

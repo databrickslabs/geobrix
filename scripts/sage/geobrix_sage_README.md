@@ -1,7 +1,7 @@
 # GeoBrix catalog listings
 
 This repository holds the catalog listings of [GeoBrix](https://github.com/databrickslabs/geobrix): one report and one
-field file for each of 36 listings. Do not edit them by hand. The GeoBrix repository generates them from its capability
+field file for each of 37 listings. Do not edit them by hand. The GeoBrix repository generates them from its capability
 inventory, its example manifest and its function manifest.
 
 ## Layout
@@ -10,7 +10,7 @@ inventory, its example manifest and its function manifest.
 - `listings/<id>.json`: the title, the links, the `client_ref` (the same as the id), the fields and, for a Silver
   listing, the level.
 
-The listings are the library (`geobrix-library`), ten example series (`geobrix-example-<series>`) and 25 capability
+The listings are the library (`geobrix-library`), eleven example series (`geobrix-example-<series>`) and 25 capability
 guides (`geobrix-guide-<topic>`).
 
 ## Regenerate

@@ -1,6 +1,6 @@
 """The catalog listings: one report and one field set per listing, written from the repository alone.
 
-There are 36 listings: the library, ten example series and the 25 capability guides. A series that is part of another
+There are 37 listings: the library, eleven example series and the 25 capability guides. A series that is part of another
 (`part_of` in resources/examples.yaml) is folded into the listing of that series and has none of its own.
 
 Each report follows the four headings of the catalog's submission guide (What it is, Who it's for, How to use it,
@@ -666,7 +666,7 @@ def build_all(
     caps: Optional[capabilities.Capabilities] = None,
     text: Optional[dict] = None,
 ) -> List[Listing]:
-    """The 36 listings, in order: the library, the example series (file order), the guides (inventory order)."""
+    """The 37 listings, in order: the library, the example series (file order), the guides (inventory order)."""
     repo = Path(repo) if repo else REPO
     if man is None:
         from databricks.labs.gbx import manifest

@@ -1,6 +1,6 @@
-"""The catalog listings: 36 reports and field files written by `gbx:sage:gen --out`, and the command's `--check` gate.
+"""The catalog listings: 37 reports and field files written by `gbx:sage:gen --out`, and the command's `--check` gate.
 
-The listings are the library, ten example series and the 25 capability guides. A report holds only facts of the
+The listings are the library, eleven example series and the 25 capability guides. A report holds only facts of the
 repository: every name comes from the manifest and the capability inventory, every link resolves to a docs page or a
 repository path, and nothing internal appears. These tests pin the headings, the fields, the tiers and the drift gate.
 """
@@ -148,12 +148,12 @@ def _resolves(url):
 
 
 def test_every_listing_has_a_unique_client_ref(built):
-    assert len(built) == 36
+    assert len(built) == 37
     refs = [x.client_ref for x in built]
-    assert len(set(refs)) == 36
+    assert len(set(refs)) == 37
     assert all(x.client_ref == x.id for x in built)
     assert sum(1 for x in built if x.id == "geobrix-library") == 1
-    assert sum(1 for x in built if x.id.startswith("geobrix-example-")) == 10
+    assert sum(1 for x in built if x.id.startswith("geobrix-example-")) == 11
     assert sum(1 for x in built if x.id.startswith("geobrix-guide-")) == 25
 
 

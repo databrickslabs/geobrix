@@ -1,0 +1,42 @@
+# strata: a geospatial workshop on the Databricks platform
+
+A workshop example that shows how far the Databricks platform takes you on geospatial work, and uses [GeoBrix](https://databrickslabs.github.io/geobrix/) where the product stops. It is a work in progress: only the workspace check exists so far.
+
+The example is a Lakeflow bundle. It prepares the data once, serves it from the engine that fits each question, and checks that the workspace has every feature it needs.
+
+> **Runs on Serverless.** The job tasks run on Serverless environment 6 with the GeoBrix env6 wheel and no JAR.
+
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+### Capabilities
+
+No GeoBrix capability is called in the code of this example.
+
+### Functions called
+
+No GeoBrix function is called in the code of this example.
+
+### Formats
+
+No GeoBrix format is read or written in the code of this example.
+
+### Compute and products
+
+- Compute: Serverless environment 6, with no JAR.
+- Products: Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles, Genie
+
+### How to run
+
+1. Stage the GeoBrix env6 wheel on a Unity Catalog Volume.
+2. Copy `lakeflow/databricks.override.yml.example` to `lakeflow/databricks.override.yml` and fill in your values.
+3. Deploy the Lakeflow bundle in `lakeflow/` and run its `verify` task to check the workspace.
+<!-- END GENERATED what-this-shows -->
+
+## What is here
+
+- [`lakeflow/`](lakeflow/README.md) holds the bundle. Its `verify` task checks the workspace features (a Lakehouse//RT warehouse, FILE columns, Lakebase, Zerobus, Genie and the managed MCP server) and writes a report table.
+
+See [`lakeflow/README.md`](lakeflow/README.md) to deploy and run it.
+
+---

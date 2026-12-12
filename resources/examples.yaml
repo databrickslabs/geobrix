@@ -234,6 +234,23 @@ series:
     screenshot: resources/images/diagrams/zarr-weather-features/zarr-weather-features.png
     links: [api/zarr-stores, installation]
 
+  - id: strata
+    title: "Strata: a geospatial workshop on the Databricks platform"
+    path: examples/notebooks/strata
+    docs_page: notebooks/strata
+    type: notebook-series
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog, Lakeflow Declarative Pipelines, Databricks Asset Bundles, Genie]
+    run:
+      - Stage the GeoBrix env6 wheel on a Unity Catalog Volume.
+      - Copy `lakeflow/databricks.override.yml.example` to `lakeflow/databricks.override.yml` and fill in your values.
+      - Deploy the Lakeflow bundle in `lakeflow/` and run its `verify` task to check the workspace.
+    compute: Serverless environment 6, with no JAR.
+    tier: bronze
+    screenshot: resources/images/diagrams/installation/installation-paths.png
+    links: [installation, api/execution-tiers]
+
   - id: uc-functions
     title: "GeoBrix Unity Catalog SQL examples"
     path: examples/uc-functions

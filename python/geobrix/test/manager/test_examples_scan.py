@@ -264,6 +264,7 @@ LISTINGS = {
     "orthomosaic",
     "xview",
     "zarr-weather-features",
+    "strata",
     "uc-functions",
 }
 

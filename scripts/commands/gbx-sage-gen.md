@@ -1,6 +1,6 @@
 # gbx:sage:gen
 
-Writes or checks what GeoBrix generates for AI discovery. It writes the "What this shows" block of each example series. It also writes the `functions.md` and `recipes.md` of each skill of the GeoBrix skills plugin in `skills/geobrix`. It also writes the 36 catalog listing reports (the library, ten example series and 25 capability guides) to a folder outside this repository. It runs on the host in the curated venv (`gbx:venv:sync`), with no Docker.
+Writes or checks what GeoBrix generates for AI discovery. It writes the "What this shows" block of each example series. It also writes the `functions.md` and `recipes.md` of each skill of the GeoBrix skills plugin in `skills/geobrix`. It also writes the 37 catalog listing reports (the library, eleven example series and 25 capability guides) to a folder outside this repository. It runs on the host in the curated venv (`gbx:venv:sync`), with no Docker.
 
 ## Usage
 

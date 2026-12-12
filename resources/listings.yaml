@@ -127,6 +127,23 @@ examples:
       - "Genie spaces, for the last step only: create them with `genie/seed_agent.py` (live, and precomputed for the second), then set their ids in `GENIE_SPACE_ID` and `GENIE_SPACE_ID_PRECOMPUTED` in `config_nb`. They need a SQL warehouse."
       - "Network access over HTTPS to Planetary Computer, NIFC, WorldPop and Census. The first run downloads the national WorldPop file (about 0.5 GB) and the Sentinel-2 windows (a few GB)."
     tags: [genie, raster, sql-warehouse, file-column, sentinel-2, wildfire, unity-catalog-functions, lakeflow]
+  strata:
+    tagline: "See what Databricks covers for geospatial work, and where GeoBrix fills the gaps"
+    what:
+      - >-
+        A workshop example built as a Lakeflow bundle. It prepares geospatial data once and serves it from the engine
+        that fits each question.
+      - >-
+        It is a work in progress. Only the task that checks the workspace for the features it needs exists so far.
+    reuse: needs adaptation
+    reuse_note: Point the bundle at your catalog, schema and warehouses with the override file.
+    business_user: No. A data engineer deploys the bundle and runs its tasks.
+    prerequisites:
+      - Serverless environment 6 (or Databricks Runtime 19), Python 3.12, with no JAR.
+      - "GeoBrix 0.6.1 or newer: stage the env6 wheel on a Unity Catalog Volume and set `gbx_wheel`."
+      - "`CREATE SCHEMA` and `CREATE VOLUME` on the catalog: the `verify` task creates the schema and a Volume named `data`."
+      - "A SQL warehouse. A Lakehouse//RT warehouse, a Lakebase project and a Zerobus endpoint are checked, and reported when missing."
+    tags: [lakeflow, workshop, lakebase, zerobus, genie, unity-catalog]
   eo-series:
     tagline: "Go from a STAC search to gridded satellite rasters on H3 cells in four notebooks"
     what:

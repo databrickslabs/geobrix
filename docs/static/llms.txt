@@ -91,6 +91,7 @@ To find a function, read the function index. To use a function, read its package
 - [Helios — Tiling to PMTiles](https://databrickslabs.github.io/geobrix/docs/notebooks/helios)
 - [Orthomosaic Photogrammetry](https://databrickslabs.github.io/geobrix/docs/notebooks/orthomosaic)
 - [Raster Genie — Smokehouse Creek Fire](https://databrickslabs.github.io/geobrix/docs/notebooks/raster-genie)
+- [Strata — A Geospatial Workshop on the Databricks Platform](https://databrickslabs.github.io/geobrix/docs/notebooks/strata)
 - [Vapor-Eyes — Permian Methane Monitoring](https://databrickslabs.github.io/geobrix/docs/notebooks/vapor-eyes)
 - [Wireless Coverage](https://databrickslabs.github.io/geobrix/docs/notebooks/wireless-coverage)
 - [Clipping - xView](https://databrickslabs.github.io/geobrix/docs/notebooks/xview)

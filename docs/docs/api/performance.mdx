@@ -245,22 +245,24 @@ These times were measured before the Python aggregates streamed their groups, an
 
 `gbx_rst_samplepoints` samples one tile at an array of points in one call. `gbx_rst_sample` makes one call per point. Group the points per tile, or per coarse cell of a large raster, with `collect_list`.
 
-- **The call opens the tile once and reads each block that holds a point once.** A read is never larger than one block, so the memory does not grow with the raster.
+- **The call opens the tile once and reads each block that holds a point once.** Dense points (at least half the blocks of their box hold one) are read as one window, up to the tile read cap: 64 MiB decoded on Serverless. Other points are read block by block, so the memory does not grow with the raster.
 - **The points cross to Python in one row,** so the per-row boundary cost is paid once per group.
 
-Measured locally on `local[8]`, a 8192 x 8192 Float32 COG with 512-pixel blocks and points in EPSG:4326, grouped by 0.1 degree cells (81 groups):
+Measured locally on `local[8]` with the dense-window read, a 8192 x 8192 Float32 COG with 512-pixel blocks and points in EPSG:4326, grouped by 0.1 degree cells (81 groups):
 
 {/* refresh: the measured performance matrix */}
 
 | Points | `gbx_rst_sample`, one row per point | `gbx_rst_samplepoints`, grouped | Speed-up |
 |---|---|---|---|
-| 10,000 | 9.1 s | 1.96 s | 4.7x |
-| 50,000 | 9.8 s | 2.42 s | 4.1x |
-| 200,000 | 14.0 s | 1.47 s | 9.5x |
+| 10,000 | 4.27 s | 1.04 s | 4.1x |
+| 50,000 | 5.46 s | 0.85 s | 6.4x |
+| 200,000 | 14.13 s | 0.68 s | 20.8x |
 
 The values are equal point for point. In one Python call, 200,000 points take 0.76 s, against about 29 s for 200,000 calls of the per-point function. The rest of the grouped time is Spark's shuffle and task start.
 
-On Serverless (environment 6), 213,057 points on a 10 m slope COG of the Permian Basin took 74 s. That is one call per 0.1 degree cell, with the cells spread over 64 tasks by `repartition(64, cx, cy)`. A window read per cell with rasterio alone took 119 s.
+On Serverless (environment 6), 213,057 points on a 10 m slope COG of the Permian Basin took 74 to 81 s over three runs. That is one call per 0.1 degree cell, with the cells spread over 64 tasks by `repartition(64, cx, cy)`. A window read per cell with rasterio alone took 119 s.
+
+On the same COG, `gbx_rst_sample` with the tile joined once takes about 40 ms a point in one task: 2,000 points in 71 to 84 s. The task keeps the file open, so the time is the fetch of the block that holds each point. Building the tile in the same expression, `rst_sample(rst_fromfile(path), point)`, reads the file's header on every row, about 0.23 s a row. Join the tile once instead.
 
 ### Aggregates by compute
 

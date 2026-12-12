@@ -61,3 +61,18 @@ def test_never_reads_content(tmp_path):
     r = FileGbxReader({"path": str(tmp_path)})
     rows = [row for part in r.partitions() for row in r.read(part)]
     assert rows[0][1] == "notaraster.tif"  # listed, never opened/decoded
+
+
+def test_a_downloader_manifest_and_scratch_leftovers_are_not_data(tmp_path):
+    """The manifest folder and an orphaned scratch copy that a download leaves beside its files are not listed."""
+    _touch(str(tmp_path / "a.tif"))
+    (tmp_path / "sub").mkdir()
+    _touch(str(tmp_path / "sub" / "b.tif"))
+    (tmp_path / "_gbx_manifest").mkdir()
+    _touch(str(tmp_path / "_gbx_manifest" / "part-0-of-2.json"))
+    _touch(str(tmp_path / "_gbx_manifest.json"))
+    (tmp_path / ".gbx_scratch" / "dead").mkdir(parents=True)
+    _touch(str(tmp_path / ".gbx_scratch" / "dead" / "a.tif"))
+    r = FileGbxReader({"path": str(tmp_path)})
+    rows = [row for part in r.partitions() for row in r.read(part)]
+    assert sorted(row[1] for row in rows) == ["a.tif", "b.tif"]

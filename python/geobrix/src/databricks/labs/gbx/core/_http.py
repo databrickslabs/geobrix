@@ -85,10 +85,16 @@ def redact_urls(text: object) -> str:
             url and url[-1] in ".,;:)]}"
         ):  # punctuation after a URL in a sentence is not part of it
             tail, url = url[-1] + tail, url[:-1]
-        parts = urlsplit(url)
-        host = parts.netloc.rpartition("@")[2]
-        query = "?<redacted>" if parts.query else ""
-        return f"{parts.scheme}://{host}{parts.path}{query}{tail}"
+        try:
+            parts = urlsplit(url)
+            host = parts.netloc.rpartition("@")[2]
+            query = "?<redacted>" if parts.query else ""
+            return f"{parts.scheme}://{host}{parts.path}{query}{tail}"
+        except (
+            ValueError
+        ):  # a URL that does not parse (a stray "[" in the host): cut at the query or the fragment
+            cut = re.split(r"[?#]", url, maxsplit=1)
+            return cut[0] + ("?<redacted>" if len(cut) > 1 else "") + tail
 
     out = _URL_IN_TEXT.sub(one, str(text))
     out = _PATH_QUERY.sub(r"\1?<redacted>", out)
@@ -103,6 +109,7 @@ def _redacted_errors(fn):
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        raised = None
         try:
             return fn(*args, **kwargs)
         except Exception as exc:
@@ -110,8 +117,9 @@ def _redacted_errors(fn):
             red = redact_urls(text)
             if red == text and exc.__cause__ is None and exc.__context__ is None:
                 raise
-            new = _rebuilt(exc, red)
-            raise new from None
+            raised = _rebuilt(exc, red)
+        # raised outside the except block, so the original (and its URL) is not this error's __context__
+        raise raised from None
 
     return wrapper
 
@@ -127,6 +135,20 @@ def _rebuilt(exc: Exception, text: str) -> Exception:
     new.__cause__ = None
     new.__context__ = None
     new.__suppress_context__ = True
+    if getattr(new, "request", None) is not None:
+        new.request = None  # the prepared request holds the full URL
+    resp = getattr(new, "response", None)
+    if (
+        resp is not None
+    ):  # keep what a caller reads (status, headers); drop the URL it came from
+        try:
+            stub = type(resp)()
+            stub.status_code = resp.status_code
+            stub.headers = resp.headers
+            stub.url = redact_urls(getattr(resp, "url", "") or "")
+            new.response = stub
+        except Exception:  # noqa: BLE001
+            new.response = None
     return new
 
 

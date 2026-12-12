@@ -30,7 +30,7 @@ class NetcdfVectorReader(DataSourceReader):
         self.filter_regex = options.get("filterRegex", ".*")
 
     def _members(self) -> List[str]:
-        return _listing.list_files(self.path, self.filter_regex)
+        return _listing.list_files(self.path, self.filter_regex, skip_hidden=True)
 
     def _variables(self, ds) -> List[str]:
         return _netcdf.select_variables(ds, self.options, "vector")

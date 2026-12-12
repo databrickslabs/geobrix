@@ -9,21 +9,24 @@ or a ``stat`` for a moment, and a copy can end short. So a file is always writte
    final name and checked again with ``stat``;
 4. a transient error repeats steps 2 and 3 after a backoff; when the tries run out, ``VolumeWriteError`` is raised.
 
-``RunManifest`` records path, size, sha256 and status for each file of a run, in a JSON file next to the files, so a
+``RunManifest`` records path, size, sha256 and status for each file of a run, in a JSON file of its own (one per part)
+in a folder next to the files, so parts that run at once never overwrite each other and a
 re-run fetches only a file that is missing or that fails the check. ``verify_landed`` checks files by path ``stat`` with
 a retry instead of trusting a directory listing, which can lag behind a write.
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 from databricks.labs.gbx.core._http import redact_urls
@@ -35,16 +38,29 @@ CHUNK_BYTES = 8 * 1024 * 1024
 HASH_READBACK_MAX_BYTES = (
     64 * 1024 * 1024
 )  # a file this small has its Volume copy read back and hashed
-MANIFEST_NAME = "_gbx_manifest.json"
+MANIFEST_NAME = (
+    "_gbx_manifest.json"  # the single-file manifest of an earlier build: still read
+)
+MANIFEST_DIR = "_gbx_manifest"  # one file per part (or run) inside, read as a union
 _MANIFEST_RUNS_KEPT = 20
+_RECENT_S = 600  # a file written this recently may not show on the mount yet: its stat is retried
+LOCAL_MARGIN_BYTES = 512 * 1024 * 1024
+UNKNOWN_SIZE_BYTES = 1024 * 1024 * 1024
 
 
 class VolumeWriteError(OSError):
-    """A file did not land whole on the Volume after every try."""
+    """A file did not land whole on the Volume after every try. When it comes from a run of several files, ``rows``
+    holds the result row of every file of that run."""
+
+    rows: list = []
 
 
 class FetchFailed(OSError):
     """One or more files of a strict run were not fetched."""
+
+
+class LocalDiskFull(OSError):
+    """The local disk that holds a download has too little room, or filled up. Retrying does not help."""
 
 
 # ---------------------------------------------------------------------------
@@ -77,13 +93,57 @@ def is_transient(exc: BaseException) -> bool:
 
     A refused href (``ValueError``) and any other 4xx are not: the same request fails the same way.
     """
-    if isinstance(exc, ValueError):
+    if isinstance(exc, (ValueError, LocalDiskFull)):
         return False
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return False  # a full disk stays full
+    if isinstance(exc, FileNotFoundError):
+        return False  # a local path that is not there
     resp = getattr(exc, "response", None)
     status = getattr(resp, "status_code", None)
     if isinstance(status, int):
         return status in (408, 425, 429) or status >= 500
     return isinstance(exc, OSError)
+
+
+# ---------------------------------------------------------------------------
+# local disk
+# ---------------------------------------------------------------------------
+
+
+def is_disk_full(exc: BaseException) -> bool:
+    return isinstance(exc, LocalDiskFull) or (
+        isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)
+    )
+
+
+def wait_for_space(
+    need_bytes: int,
+    wait_s: float = 120.0,
+    sleep: Callable[[float], None] = time.sleep,
+    root: Optional[str] = None,
+) -> None:
+    """Return when the local temp disk has ``need_bytes`` free. Other downloads give their room back when they end, so
+    it polls for up to ``wait_s``; then it raises ``LocalDiskFull`` with a Fix."""
+    from databricks.labs.gbx.pyrx.core.local_temp import local_temp_root
+
+    where = root or local_temp_root()
+    waited = 0.0
+    while True:
+        free = shutil.disk_usage(where).free
+        if free >= need_bytes:
+            return
+        if waited >= wait_s:
+            raise LocalDiskFull(
+                f"{where}: {free / 1e9:.1f} GB free, a download needs {need_bytes / 1e9:.1f} GB. "
+                "Fix: lower workers, free local disk, or set GBX_LOCAL_TEMP_DIR to a bigger disk."
+            )
+        sleep(5.0)
+        waited += 5.0
+
+
+def space_needed(size: Optional[int]) -> int:
+    return int((size if size else UNKNOWN_SIZE_BYTES) * 1.1) + LOCAL_MARGIN_BYTES
 
 
 # ---------------------------------------------------------------------------
@@ -191,16 +251,54 @@ def verify_landed(
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _read_json(path: str) -> Optional[dict]:
+    try:
+        with open(path) as fh:
+            doc = json.load(fh)
+        return doc if isinstance(doc, dict) else None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:  # an unreadable manifest holds nothing
+        print(
+            f"... manifest {path}: not read ({type(exc).__name__}: {redact_urls(exc)}); skipped"
+        )
+        return None
+
+
+def load_entries(out_dir: str) -> Dict[str, dict]:
+    """The union of every manifest file of ``out_dir`` (``_gbx_manifest/*.json`` and an earlier single
+    ``_gbx_manifest.json``): for a file named twice, the newest entry wins."""
+    docs = [os.path.join(out_dir, MANIFEST_NAME)]
+    try:
+        docs += [
+            os.path.join(out_dir, MANIFEST_DIR, n)
+            for n in sorted(os.listdir(os.path.join(out_dir, MANIFEST_DIR)))
+            if n.endswith(".json")
+        ]
+    except OSError:
+        pass
+    out: Dict[str, dict] = {}
+    for path in docs:
+        doc = _read_json(path)
+        for k, e in ((doc or {}).get("entries") or {}).items():
+            if k not in out or e.get("updated", "") >= out[k].get("updated", ""):
+                out[k] = e
+    return out
 
 
 class RunManifest:
     """The record of what a run wrote: one entry per file (path, size, sha256, status, source) and one per run.
 
-    The file is JSON, written whole through ``publish_file`` like any other file. It is flushed every ``flush_every``
-    entries and at the end of a run, so a run that dies keeps most of what it learned; a file with no entry is judged
-    by the validator, as before. An entry is *current* when its status is ``ok`` and the file on the Volume still has
-    the recorded size, by ``stat``."""
+    Each run, or each ``part``, writes its own file ``<out_dir>/_gbx_manifest/<part or run id>.json``, and a manifest
+    is read as the union of every file in that folder, so parts that run at once in one folder never overwrite each
+    other. Name a part with a stable ``part`` (for example ``"part-3-of-8"``) and a re-run of it updates the same
+    file. ``path`` names one file instead, for a single writer. The file is JSON, written whole through
+    ``publish_file``. It is flushed every ``flush_every`` entries and at the end of a run; a file with no entry is
+    judged by the validator. An entry is *current* when its status is ``ok`` and the file on the Volume still has the
+    recorded size, by ``stat``."""
 
     def __init__(
         self,
@@ -208,34 +306,24 @@ class RunManifest:
         path: Optional[str] = None,
         flush_every: int = 25,
         sleep: Callable[[float], None] = time.sleep,
+        part: Optional[str] = None,
     ):
         self.out_dir = out_dir
-        self.path = path or os.path.join(out_dir, MANIFEST_NAME)
         self.run_id = uuid.uuid4().hex[:12]
+        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", part) if part else self.run_id
+        self.path = path or os.path.join(out_dir, MANIFEST_DIR, f"{stem}.json")
         self.flush_every = flush_every
         self._sleep = sleep
         self._lock = threading.Lock()
+        self._publish_lock = threading.Lock()  # two flushes never land out of order
         self._dirty = 0
-        self.entries: Dict[str, dict] = {}
-        self.runs: Dict[str, dict] = {}
-        self._load()
+        own = _read_json(self.path) or {}
+        self._own: Dict[str, dict] = dict(own.get("entries") or {})
+        self.runs: Dict[str, dict] = dict(own.get("runs") or {})
+        self.entries: Dict[str, dict] = (
+            dict(self._own) if path else load_entries(out_dir)
+        )
         self.runs[self.run_id] = {"started": _now(), "finished": None}
-
-    def _load(self) -> None:
-        try:
-            with open(self.path) as fh:
-                doc = json.load(fh)
-            self.entries = dict(doc.get("entries", {}))
-            self.runs = dict(doc.get("runs", {}))
-        except FileNotFoundError:
-            pass
-        except (
-            OSError,
-            ValueError,
-        ) as exc:  # an unreadable manifest is a manifest with nothing in it
-            print(
-                f"... manifest {self.path}: not read ({type(exc).__name__}: {exc}); starting a new one"
-            )
 
     def key(self, dest: str) -> str:
         return os.path.relpath(dest, self.out_dir)
@@ -245,10 +333,17 @@ class RunManifest:
         if not entry or entry.get("status") != "ok":
             return False
         try:
-            return (
-                _retry_transient(lambda: os.stat(dest).st_size, path=dest)
-                == entry["size"]
-            )
+            try:
+                got = os.stat(
+                    dest
+                ).st_size  # a file that is not there is not waited for ...
+            except FileNotFoundError:
+                if entry.get("updated", "") < _ago(_RECENT_S):
+                    return False
+                got = _retry_transient(
+                    lambda: os.stat(dest).st_size, path=dest
+                )  # ... unless it landed minutes ago and the mount may lag
+            return got == entry["size"]
         except OSError:
             return False
 
@@ -274,6 +369,7 @@ class RunManifest:
             entry["error"] = redact_urls(error)[:500]
         with self._lock:
             self.entries[self.key(dest)] = entry
+            self._own[self.key(dest)] = entry
             self._dirty += 1
             due = self._dirty >= self.flush_every
         if due:
@@ -281,37 +377,48 @@ class RunManifest:
 
     def flush(self, finished: bool = False) -> None:
         """Write the manifest. A failure to write it is printed, not raised: the files are already safe."""
-        with self._lock:
-            if finished:
-                self.runs[self.run_id]["finished"] = _now()
-                self.runs[self.run_id].update(self._counts())
-            kept = sorted(self.runs)[-_MANIFEST_RUNS_KEPT:]
-            doc = {
-                "version": 1,
-                "runs": {k: self.runs[k] for k in kept},
-                "entries": dict(self.entries),
-            }
-            self._dirty = 0
-        local_dir = new_local_temp_dir("gbx_manifest_")
-        try:
-            local = os.path.join(local_dir, MANIFEST_NAME)
-            with open(local, "w") as fh:
-                json.dump(doc, fh, indent=1, sort_keys=True)
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            publish_file(local, self.path, sleep=self._sleep)
-        except OSError as exc:
-            print(
-                f"... manifest {self.path}: not written ({type(exc).__name__}: {exc})"
-            )
-        finally:
-            shutil.rmtree(local_dir, ignore_errors=True)
+        with self._publish_lock:
+            with self._lock:
+                if finished:
+                    self.runs[self.run_id]["finished"] = _now()
+                    self.runs[self.run_id].update(self._counts())
+                kept = sorted(self.runs, key=lambda k: self.runs[k].get("started", ""))[
+                    -_MANIFEST_RUNS_KEPT:
+                ]
+                if self.run_id not in kept:  # the current run is never pruned
+                    kept = kept[1:] + [self.run_id]
+                doc = {
+                    "version": 2,
+                    "runs": {k: self.runs[k] for k in kept},
+                    "entries": dict(self._own),
+                }
+                self._dirty = 0
+            local_dir = new_local_temp_dir("gbx_manifest_")
+            try:
+                local = os.path.join(local_dir, "manifest.json")
+                with open(local, "w") as fh:
+                    json.dump(doc, fh, indent=1, sort_keys=True)
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                publish_file(local, self.path, sleep=self._sleep)
+            except OSError as exc:
+                print(
+                    f"... manifest {self.path}: not written ({type(exc).__name__}: {redact_urls(exc)})"
+                )
+            finally:
+                shutil.rmtree(local_dir, ignore_errors=True)
 
     def _counts(self) -> Dict[str, int]:
         out: Dict[str, int] = {}
-        for e in self.entries.values():
+        for e in self._own.values():
             if e.get("run_id") == self.run_id:
                 out[e["status"]] = out.get(e["status"], 0) + 1
         return out
+
+
+def _ago(seconds: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime(
+        "%Y-%m-%dT%H:%M:%S.%fZ"
+    )
 
 
 def raise_if_failed(failed: Iterable[Tuple[str, str]]) -> None:

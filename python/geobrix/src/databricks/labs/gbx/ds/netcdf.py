@@ -400,7 +400,7 @@ class NetcdfRasterReader(RasterGbxReader):
         # window. The tile-window planning in RasterGbxReader.partitions() does not
         # apply here — return one legacy _FilePartition per file so read() receives
         # a file-scoped partition and can iterate over variables itself.
-        files = _listing.list_files(self.path, self.filter_regex)
+        files = _listing.list_files(self.path, self.filter_regex, skip_hidden=True)
         return [_FilePartition(f, self.size_mib) for f in files]
 
     def read(self, partition: "_FilePartition") -> Iterator[Tuple]:

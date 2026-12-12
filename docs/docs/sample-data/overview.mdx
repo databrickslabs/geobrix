@@ -171,10 +171,25 @@ The validators `raster_valid`, `parquet_valid` and `netcdf_valid` say what valid
 
 A Volume is a FUSE mount. A write at an offset can fail with `EIO`, and a listing can miss a file that was just written. So the downloaders that use `fetch_files` write each file whole:
 
-1. The file is fetched to local disk and checked there.
+1. The file is fetched to local disk and checked there. Free local disk is checked first, and a full disk stops the run with a `Fix:` line instead of a retry.
 2. It is copied front to back to a scratch folder beside its name, then moved to its name. Nothing is written at an offset.
 3. The Volume copy is checked by size, and by sha256 when the source publishes one or the file is at most 64 MB. A server's stated size is checked too.
-4. A transient error is tried again with a backoff. When the tries run out, `VolumeWriteError` is raised.
+4. A transient error is tried again with a backoff. A 403 on a signed link is signed again once. When the tries run out, `VolumeWriteError` is raised.
 5. After the run, every file is checked by its own path, not by a listing, with a retry.
 
-`_gbx_manifest.json` in the output folder records path, size, sha256 and status for each file. A re-run fetches only the files that are missing or fail the check. `fetch_files(..., manifest=False)` turns it off, `workers=` fetches files at once, `sizes=` and `sha256s=` pass what the source says each file is, and `strict=True` raises `FetchFailed` for a file that could not be fetched.
+The folder `_gbx_manifest/` in the output folder records path, size, sha256 and status for each file. A re-run fetches only the files that are missing or fail the check. Each run, or each `part=`, writes its own file in that folder, and a re-run reads them all as one. So parts that run at once into one folder never overwrite each other.
+
+The folder `_gbx_manifest/` and a scratch folder `.gbx_scratch/` begin with `_` or `.`, so Spark and `file_gbx` skip them. A scratch folder that a killed run left behind is removed by the next run when it is over 6 hours old.
+
+`fetch_files` takes these options:
+
+| Option | Meaning |
+|--------|---------|
+| `workers` | Files fetched at once. Default `1`. |
+| `manifest` | `True` (default) for the `_gbx_manifest/` folder, a path for one file, `False` for none. |
+| `part` | A name for this run's manifest file, for example `"part-3-of-8"`. |
+| `sizes`, `sha256s` | What the source says each file is, by file name. |
+| `probe` | `True` asks the file server for each file's size and checks the download against it. |
+| `strict` | `True` raises `FetchFailed` for a file that could not be fetched. |
+
+`ArcGisFeatureDownloader` and `OvertureClient` write their files the same way. ArcGIS pages go to local disk, and a page that fails is tried again.

@@ -27,12 +27,15 @@ def fetch_files(
     sizes: Optional[Mapping[str, int]] = None,
     sha256s: Optional[Mapping[str, str]] = None,
     strict: bool = False,
+    probe: bool = False,
+    part: Optional[str] = None,
 ):
     """Fetch each asset into ``out_dir`` and return one result row per file.
 
-    Each asset is ``(item_id, asset_name, href, file name)``. A file is fetched into a scratch folder beside its
-    destination, checked with ``validate`` and then published, so a failed or cut-short fetch never leaves a partial
-    file under the final name. A valid file already there is kept unless ``force`` is true.
+    Each asset is ``(item_id, asset_name, href, file name)``, and ``href`` may be a function that returns the href,
+    called again on each try (for a signed href that expires). A file is fetched to local disk, checked with
+    ``validate`` and then written whole to the Volume, so a failed or cut-short fetch never leaves a partial file
+    under the final name. A valid file already there is kept unless ``force`` is true.
 
     ``allowed_hosts`` lists the hosts an href may name (``"example.com"`` is that host, ``".example.com"`` it and every
     host under it). A host that resolves to a private address is refused whatever the list says, at every redirect.
@@ -42,8 +45,10 @@ def fetch_files(
     64 MB), then moved to its name and checked with ``stat``. A transient fetch error or write error is tried again with
     a backoff. A write that does not land whole raises ``VolumeWriteError``, after the other files are tried.
     ``sizes`` and ``sha256s`` map a file name to what the source says it is. ``workers`` files are fetched at once.
-    ``manifest`` is True for ``<out_dir>/_gbx_manifest.json``, a path, or False for none: a file it holds as current is
-    not fetched again, so a re-run fetches only what is missing or fails its check. ``strict`` raises ``FetchFailed``
+    ``manifest`` is True for one file in ``<out_dir>/_gbx_manifest/`` (named by ``part``, so parts that run at once in
+    one folder each keep their own), a path, or False for none: a file it holds as current is not fetched again, so a
+    re-run fetches only what is missing or fails its check. ``probe`` asks the file server for each file's size and
+    checks the download against it. Free local disk is checked before each download. ``strict`` raises ``FetchFailed``
     when a file could not be fetched, instead of returning it with ``is_out_file_valid`` false.
 
     The result has the columns ``item_id``, ``asset_name``, ``out_file_path``, ``out_file_sz``, ``is_out_file_valid``
@@ -63,6 +68,8 @@ def fetch_files(
         sizes=sizes,
         sha256s=sha256s,
         strict=strict,
+        probe=probe,
+        part=part,
     )
 
 

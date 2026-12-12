@@ -81,6 +81,20 @@ class Fetch:
                 self.active -= 1
 
 
+def manifest_text(out):
+    """Every manifest file of a folder, as one text."""
+    d = os.path.join(out, V.MANIFEST_DIR)
+    return "".join(open(os.path.join(d, n)).read() for n in sorted(os.listdir(d)))
+
+
+def manifest_runs(out):
+    d = os.path.join(out, V.MANIFEST_DIR)
+    runs = {}
+    for n in sorted(os.listdir(d)):
+        runs.update(json.load(open(os.path.join(d, n)))["runs"])
+    return runs
+
+
 def ok(path):
     return os.path.isfile(path) and os.path.getsize(path) > 0
 
@@ -280,7 +294,7 @@ def test_fetch_rows_marks_a_file_that_never_lands_and_raises(tmp_path, monkeypat
             fetch=Fetch(src),
             sleep=NO_SLEEP,
         )
-    entry = json.load(open(os.path.join(out, V.MANIFEST_NAME)))["entries"]["a.bin"]
+    entry = V.load_entries(out)["a.bin"]
     assert entry["status"] == "failed"
 
 
@@ -296,7 +310,7 @@ def test_manifest_records_path_size_sha_status_and_a_rerun_skips_verified_files(
     f = Fetch(src)
     rows = H.fetch_rows(assets, out, ok, ("h",), fetch=f, sleep=NO_SLEEP)
     assert [r[4] for r in rows] == [True] * 3 and len(f.calls) == 3
-    doc = json.load(open(os.path.join(out, V.MANIFEST_NAME)))
+    doc = {"entries": V.load_entries(out), "runs": manifest_runs(out)}
     e = doc["entries"]["sub/1.bin"]
     assert e["path"] == os.path.join(out, "sub", "1.bin")
     assert (e["size"], e["sha256"], e["status"]) == (4096, sha(src), "ok")
@@ -329,7 +343,7 @@ def test_a_file_with_no_entry_is_adopted_by_the_validator(tmp_path):
         [("a", "x", "https://h/a.bin", "a.bin")], str(out), ok, ("h",), fetch=f
     )
     assert f.calls == []
-    assert json.load(open(out / V.MANIFEST_NAME))["entries"]["a.bin"]["status"] == "ok"
+    assert V.load_entries(str(out))["a.bin"]["status"] == "ok"
 
 
 def test_manifest_off_writes_no_file_and_force_refetches(tmp_path):
@@ -338,7 +352,7 @@ def test_manifest_off_writes_no_file_and_force_refetches(tmp_path):
     a = [("a", "x", "https://h/a.bin", "a.bin")]
     f = Fetch(src)
     H.fetch_rows(a, out, ok, ("h",), fetch=f, manifest=False)
-    assert not os.path.exists(os.path.join(out, V.MANIFEST_NAME))
+    assert not os.path.exists(os.path.join(out, V.MANIFEST_DIR))
     H.fetch_rows(a, out, ok, ("h",), fetch=f, manifest=False, force=True)
     assert len(f.calls) == 2
 
@@ -353,7 +367,7 @@ def test_an_unreadable_manifest_is_a_new_manifest(tmp_path, capsys):
         [("a", "x", "https://h/a.bin", "a.bin")], str(out), ok, ("h",), fetch=f
     )
     assert len(f.calls) == 1 and "not read" in capsys.readouterr().out
-    assert json.load(open(out / V.MANIFEST_NAME))["entries"]["a.bin"]["status"] == "ok"
+    assert V.load_entries(str(out))["a.bin"]["status"] == "ok"
 
 
 # --- fetch retries --------------------------------------------------------
@@ -483,7 +497,7 @@ def test_a_failed_write_does_not_stop_the_other_files(tmp_path, monkeypatch):
         os.path.join(out, "2.bin")
     )
     assert not os.path.exists(os.path.join(out, "1.bin"))
-    doc = json.load(open(os.path.join(out, V.MANIFEST_NAME)))["entries"]
+    doc = V.load_entries(out)
     assert [doc[k]["status"] for k in ("0.bin", "1.bin", "2.bin")] == [
         "ok",
         "failed",
@@ -551,7 +565,7 @@ def test_a_signed_url_in_a_failure_reaches_no_print_no_manifest_and_no_error(
             strict=True,
         )
     printed = capsys.readouterr().out
-    manifest = open(os.path.join(out, V.MANIFEST_NAME)).read()
+    manifest = manifest_text(out)
     for text in (printed, manifest, str(ei.value)):
         assert "TOPSECRETTOKEN" not in text and "sig=" not in text
     assert (
@@ -573,9 +587,7 @@ def test_a_signed_url_in_a_short_read_error_is_redacted(tmp_path, capsys):
     )
     out = capsys.readouterr().out
     assert "TOPSECRETTOKEN" not in out and "a.tif" in out
-    assert "TOPSECRETTOKEN" not in json.dumps(
-        json.load(open(tmp_path / "o" / V.MANIFEST_NAME))
-    )
+    assert "TOPSECRETTOKEN" not in manifest_text(str(tmp_path / "o"))
 
 
 def test_a_signed_source_is_redacted_in_the_manifest_of_a_good_file(tmp_path):
@@ -588,7 +600,7 @@ def test_a_signed_source_is_redacted_in_the_manifest_of_a_good_file(tmp_path):
         ("h",),
         fetch=Fetch(src),
     )
-    text = open(tmp_path / "o" / V.MANIFEST_NAME).read()
+    text = manifest_text(str(tmp_path / "o"))
     assert "TOPSECRETTOKEN" not in text and "h.blob.core.windows.net/a.tif" in text
 
 
@@ -680,7 +692,9 @@ def test_an_http_error_keeps_its_response_when_redacted(monkeypatch):
     monkeypatch.setattr(_http, "_follow", boom)
     with pytest.raises(requests.HTTPError) as ei:
         _http.probe_range(f"https://h/a.tif?{SECRET}")
-    assert ei.value.response is resp and "TOPSECRETTOKEN" not in str(ei.value)
+    assert ei.value.response.status_code == 503 and "TOPSECRETTOKEN" not in str(
+        ei.value
+    )
     assert V.is_transient(ei.value)  # the retry rule still sees the status
 
 
@@ -702,3 +716,224 @@ def test_label_never_holds_a_query_or_a_fragment(href):
             h.source = href
         label = H._label(h)
         assert "TOPSECRETTOKEN" not in label and "?" not in label and "#" not in label
+
+
+# --- fix round 1 ---------------------------------------------------------
+
+
+def test_two_parts_writing_at_once_keep_every_entry(tmp_path):
+    out = str(tmp_path / "out")
+    os.makedirs(out)
+    a = V.RunManifest(out, part="part-0-of-2", flush_every=7)
+    b = V.RunManifest(out, part="part-1-of-2", flush_every=5)
+
+    def go(m, tag):
+        for k in range(40):
+            m.record(os.path.join(out, f"{tag}{k}.tif"), "ok", 10 + k, "ab")
+        m.flush(finished=True)
+
+    ts = [
+        threading.Thread(target=go, args=(a, "a")),
+        threading.Thread(target=go, args=(b, "b")),
+    ]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    seen = V.load_entries(out)
+    assert len(seen) == 80 and sorted(
+        os.listdir(os.path.join(out, V.MANIFEST_DIR))
+    ) == [
+        "part-0-of-2.json",
+        "part-1-of-2.json",
+    ]
+    # a third manifest sees both; the same part again keeps its own entries when it flushes
+    c = V.RunManifest(out, part="part-0-of-2")
+    assert len(c.entries) == 80 and len(c._own) == 40
+    c.record(os.path.join(out, "a99.tif"), "ok", 1)
+    c.flush()
+    assert len(V.load_entries(out)) == 81
+
+
+def test_parts_fetching_at_once_into_one_folder_are_all_current_afterwards(tmp_path):
+    src = make_src(tmp_path)
+    out = str(tmp_path / "out")
+    assets = [(f"i{k}", "x", f"https://h/{k}.bin", f"{k}.bin") for k in range(8)]
+    halves = [H.select_part(assets, (k, 2)) for k in range(2)]
+    assert sorted(a[3] for h in halves for a in h) == sorted(a[3] for a in assets)
+    fetches = [Fetch(src), Fetch(src)]
+    ts = [
+        threading.Thread(
+            target=H.fetch_rows,
+            args=(halves[k], out, ok, ("h",)),
+            kwargs={
+                "fetch": fetches[k],
+                "part": H.part_name((k, 2)),
+                "sleep": NO_SLEEP,
+            },
+        )
+        for k in range(2)
+    ]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    again = Fetch(src)
+    H.fetch_rows(assets, out, ok, ("h",), fetch=again, sleep=NO_SLEEP)
+    assert (
+        again.calls == []
+    )  # one run over the whole set finds every part's entries current
+    with pytest.raises(ValueError):
+        H.part_name((3, 3))
+
+
+def test_the_current_run_is_never_pruned_from_the_manifest(tmp_path):
+    out = str(tmp_path / "out")
+    m = V.RunManifest(out, part="p")
+    m.runs[m.run_id]["started"] = "2020-01-01T00:00:00.000000Z"  # the oldest of 26
+    for k in range(25):
+        m.runs[f"old{k:02d}"] = {"started": f"2026-01-{k + 1:02d}T00:00:00.000000Z"}
+    m.record(os.path.join(out, "a.tif"), "ok", 1)
+    m.flush(finished=True)
+    runs = manifest_runs(out)
+    assert m.run_id in runs and runs[m.run_id]["finished"] and len(runs) == 20
+    assert "old00" not in runs and "old24" in runs  # the oldest others go, by time
+
+
+def test_a_recorded_file_that_is_gone_is_not_waited_for(tmp_path, monkeypatch):
+    out = str(tmp_path / "out")
+    m = V.RunManifest(out, part="p")
+    dest = os.path.join(out, "a.tif")
+    m.record(dest, "ok", 5)
+    m.entries["a.tif"]["updated"] = "2020-01-01T00:00:00.000000Z"  # long ago
+    monkeypatch.setattr(V, "_retry_transient", lambda *a, **k: pytest.fail("waited"))
+    assert m.is_current(dest) is False
+    m.entries["a.tif"][
+        "updated"
+    ] = V._now()  # just now: the mount may lag, so it is retried
+    monkeypatch.setattr(V, "_retry_transient", lambda *a, **k: 5)
+    assert m.is_current(dest) is True
+
+
+def test_scratch_left_by_a_killed_run_is_collected_and_a_live_one_is_not(tmp_path):
+    src = make_src(tmp_path)
+    out = tmp_path / "out"
+    old = out / ".gbx_scratch" / "dead" / "x.bin"
+    live = out / ".gbx_scratch" / "live" / "y.bin"
+    for p in (old, live):
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b"partial")
+    long_ago = time.time() - 8 * 3600
+    os.utime(old.parent, (long_ago, long_ago))
+    H.fetch_rows(
+        [("a", "x", "https://h/a.bin", "a.bin")], str(out), ok, ("h",), fetch=Fetch(src)
+    )
+    assert not old.parent.exists() and live.parent.exists()
+
+
+def test_a_full_local_disk_stops_the_run_with_a_fix(tmp_path, monkeypatch):
+    import collections
+
+    src = make_src(tmp_path)
+    Usage = collections.namedtuple("Usage", "total used free")
+    monkeypatch.setattr("shutil.disk_usage", lambda p: Usage(10**9, 10**9 - 100, 100))
+    f = Fetch(src)
+    with pytest.raises(V.LocalDiskFull, match="Fix: lower workers"):
+        H.fetch_rows(
+            [("a", "x", "https://h/a.bin", "a.bin")],
+            str(tmp_path / "o"),
+            ok,
+            ("h",),
+            fetch=f,
+            sleep=NO_SLEEP,
+        )
+    assert f.calls == []  # checked before the download
+
+
+def test_enospc_during_a_download_is_not_retried(tmp_path):
+    src = make_src(tmp_path)
+    f = Fetch(src, fail_first=9, error=OSError(errno.ENOSPC, "No space left on device"))
+    with pytest.raises(V.LocalDiskFull):
+        H.fetch_rows(
+            [("a", "x", "https://h/a.bin", "a.bin")],
+            str(tmp_path / "o"),
+            ok,
+            ("h",),
+            fetch=f,
+            sleep=NO_SLEEP,
+        )
+    assert len(f.calls) == 1
+    assert not V.is_transient(OSError(errno.EDQUOT, "quota")) and not V.is_transient(
+        FileNotFoundError("x")
+    )
+
+
+def test_a_403_on_a_signed_href_is_signed_again_once(tmp_path):
+    import requests
+
+    src = make_src(tmp_path)
+    resp = requests.Response()
+    resp.status_code = 403
+    err = requests.HTTPError("403", response=resp)
+    n = []
+
+    def href():
+        n.append(1)
+        return f"https://h/a.bin?t={len(n)}"
+
+    f = Fetch(src, fail_first=1, error=err)
+    rows = H.fetch_rows(
+        [("a", "x", href, "a.bin")],
+        str(tmp_path / "o"),
+        ok,
+        ("h",),
+        fetch=f,
+        sleep=NO_SLEEP,
+    )
+    assert rows[0][4] and len(f.calls) == 2 and len(n) == 2
+    g = Fetch(
+        src, fail_first=9, error=err
+    )  # a plain href cannot be signed again; a second 403 stops
+    H.fetch_rows(
+        [("b", "x", href, "b.bin")],
+        str(tmp_path / "o2"),
+        ok,
+        ("h",),
+        fetch=g,
+        sleep=NO_SLEEP,
+    )
+    assert len(g.calls) == 2
+
+
+def test_retry_after_is_honoured(tmp_path):
+    import requests
+
+    src = make_src(tmp_path)
+    resp = requests.Response()
+    resp.status_code = 429
+    resp.headers["Retry-After"] = "30"
+    sleeps = []
+    H.fetch_rows(
+        [("a", "x", "https://h/a.bin", "a.bin")],
+        str(tmp_path / "o"),
+        ok,
+        ("h",),
+        fetch=Fetch(src, fail_first=1, error=requests.HTTPError("429", response=resp)),
+        sleep=sleeps.append,
+    )
+    assert 30.0 in sleeps
+
+
+def test_redact_urls_never_raises_and_the_wrapper_leaves_no_context(monkeypatch):
+    bad = f"failed https://host[/a.tif?{SECRET}"
+    assert "TOPSECRETTOKEN" not in _http.redact_urls(bad)
+
+    def boom(*a, **k):
+        raise ConnectionError(bad)
+
+    monkeypatch.setattr(_http, "_follow", boom)
+    with pytest.raises(ConnectionError) as ei:
+        _http.final_url("https://h/a")
+    e = ei.value
+    assert (
+        e.__context__ is None and e.__cause__ is None and "TOPSECRETTOKEN" not in str(e)
+    )
+    import traceback
+
+    assert "TOPSECRETTOKEN" not in "".join(traceback.format_exception(e))

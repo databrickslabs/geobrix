@@ -21,6 +21,7 @@ from databricks.labs.gbx import progress
 from databricks.labs.gbx.core import _http
 from databricks.labs.gbx.core._retry import _retry_transient
 from databricks.labs.gbx.ds._listing import to_local_path
+from databricks.labs.gbx.ds._scratch import gc_stale_scratch
 from databricks.labs.gbx.progress import format_elapsed
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 from databricks.labs.gbx.sample import _volume_io as V
@@ -30,6 +31,7 @@ RESULT_DDL = (
     "is_out_file_valid boolean, last_update timestamp"
 )
 FLOOR_BYTES = 1024
+SCRATCH_TTL_S = 6 * 3600  # a scratch folder this old was left by a run that was killed
 Asset = Tuple[
     str, str, str, str
 ]  # (item_id, asset_name, href, file name under out_dir)
@@ -105,6 +107,53 @@ def _sleep(seconds: float) -> None:
     time.sleep(seconds)  # looked up at call time, so a test can replace it
 
 
+def _fetch_to_local(
+    href, tmp, allowed_hosts, fetch, expected_size, probe, attempts, backoff, sleep
+) -> Optional[BaseException]:
+    """Fetch ``href`` to the local file ``tmp``, trying again on a transient error. Returns None when it landed, else
+    the last error. A full local disk raises ``LocalDiskFull`` at once."""
+    error: Optional[BaseException] = None
+    resigned = False
+    for attempt in range(1, attempts + 1):
+        try:
+            url = href() if callable(href) else href
+            size = expected_size
+            if probe and size is None:
+                size = (getattr(fetch, "probe", None) or _http.probe_range)(
+                    url, allowed_hosts=allowed_hosts
+                ).size
+            V.wait_for_space(V.space_needed(size), sleep=sleep)
+            kw = {"expected_size": size} if size is not None else {}
+            (fetch or _http.download)(url, tmp, allowed_hosts=allowed_hosts, **kw)
+            if size is not None and os.path.getsize(tmp) != size:
+                raise OSError(
+                    f"{_label(url)}: {os.path.getsize(tmp)} bytes, expected {size}"
+                )
+            return None
+        except (
+            OSError,
+            ValueError,
+        ) as exc:  # an HTTP error, a refused host or a short read
+            if V.is_disk_full(
+                exc
+            ):  # a full disk stays full: stop the run, do not retry
+                if isinstance(exc, V.LocalDiskFull):
+                    raise
+                raise V.LocalDiskFull(
+                    f"{_label(href)}: the local disk is full ({exc.__class__.__name__}). "
+                    "Fix: lower workers, free local disk, or set GBX_LOCAL_TEMP_DIR to a bigger disk."
+                ) from None
+            error = exc
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if callable(href) and status in (401, 403) and not resigned:
+                resigned = True  # a signed href that expired: sign it again, once
+                continue
+            if attempt == attempts or not V.is_transient(exc):
+                break
+            sleep(max(backoff * 2 ** (attempt - 1), _retry_after(exc)))
+    return error
+
+
 def fetch_asset(
     href,
     dest: str,
@@ -146,31 +195,17 @@ def fetch_asset(
     local_dir = new_local_temp_dir("gbx_fetch_")
     try:
         tmp = os.path.join(local_dir, os.path.basename(dest))
-        error: Optional[BaseException] = None
-        for attempt in range(1, attempts + 1):
-            try:
-                url = href() if callable(href) else href
-                size = expected_size
-                if probe and size is None:
-                    size = (getattr(fetch, "probe", None) or _http.probe_range)(
-                        url, allowed_hosts=allowed_hosts
-                    ).size
-                kw = {"expected_size": size} if size is not None else {}
-                (fetch or _http.download)(url, tmp, allowed_hosts=allowed_hosts, **kw)
-                if size is not None and os.path.getsize(tmp) != size:
-                    raise OSError(
-                        f"{url}: {os.path.getsize(tmp)} bytes, expected {size}"
-                    )
-                error = None
-                break
-            except (
-                OSError,
-                ValueError,
-            ) as exc:  # an HTTP error, a refused host or a short read
-                error = exc
-                if attempt == attempts or not V.is_transient(exc):
-                    break
-                sleep(backoff * 2 ** (attempt - 1))
+        error = _fetch_to_local(
+            href,
+            tmp,
+            allowed_hosts,
+            fetch,
+            expected_size,
+            probe,
+            attempts,
+            backoff,
+            sleep,
+        )
         if error is not None:
             print(
                 f"... {_label(href)}: not fetched ({type(error).__name__}: {_http.redact_urls(error)})"
@@ -209,6 +244,50 @@ def fetch_asset(
         shutil.rmtree(local_dir, ignore_errors=True)
 
 
+def part_name(part: Optional[Tuple[int, int]]) -> Optional[str]:
+    """``(k, n)`` (the k-th of n parts, from 0) as the name of its manifest file, or None."""
+    if part is None:
+        return None
+    k, n = part
+    if not (isinstance(k, int) and isinstance(n, int) and 0 <= k < n):
+        raise ValueError(f"part must be (k, n) with 0 <= k < n, got {part!r}")
+    return f"part-{k}-of-{n}"
+
+
+def select_part(items: Sequence, part: Optional[Tuple[int, int]], key=None) -> list:
+    """The items of part ``(k, n)``: sorted by ``key`` and dealt out round robin, so n parts together are every item
+    once, whatever order the caller built the list in."""
+    items = sorted(items, key=key) if key else sorted(items)
+    if part is None:
+        return items
+    part_name(part)  # validates
+    k, n = part
+    return items[k::n]
+
+
+def aoi_box_and_shape(aoi):
+    """``(bbox, shape)`` of an AOI that is a bbox ``(minx, miny, maxx, maxy)``, a GeoJSON polygon string or a GeoJSON
+    dict (a Feature too). ``shape`` is a shapely geometry, or None for a bbox."""
+    import json
+
+    if isinstance(aoi, (list, tuple)):
+        return tuple(float(v) for v in aoi), None
+    from shapely.geometry import shape as _shape
+
+    doc = json.loads(aoi) if isinstance(aoi, str) else aoi
+    geom = doc.get("geometry", doc) if isinstance(doc, dict) else doc
+    shp = _shape(geom)
+    return tuple(shp.bounds), shp
+
+
+def _retry_after(exc) -> float:
+    """The seconds a server asked to wait (``Retry-After``, at most 2 minutes), or 0."""
+    try:
+        return min(120.0, float(exc.response.headers.get("Retry-After")))
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
 def _label(href) -> str:
     """The href for a message or a manifest entry: a function href is named by its ``source`` attribute. Never a query
     string or a fragment, which can hold a signed token."""
@@ -235,19 +314,23 @@ def fetch_rows(
     attempts: int = 3,
     backoff: float = 2.0,
     sleep=None,
+    part: Optional[str] = None,
 ) -> list:
     """Fetch every asset into ``out_dir`` and return one result tuple each (the rows of ``RESULT_DDL``).
 
-    ``workers`` files are fetched at once (default 1, in order). ``manifest`` is True for the default
-    ``<out_dir>/_gbx_manifest.json``, a path, a ``RunManifest``, or False for none: a file it holds as current is not
-    fetched again. ``sizes`` and ``sha256s`` map a file name to what the source says it is. After the run every file is
+    ``workers`` files are fetched at once (default 1, in order). ``manifest`` is True for the default, one file in
+    ``<out_dir>/_gbx_manifest/`` (named by ``part`` when given, so parts that run at once in one folder each keep
+    their own), a path, a ``RunManifest``, or False for none: a file it holds as current is not fetched again. Scratch
+    folders older than ``SCRATCH_TTL_S`` that an earlier, killed run left beside the files are removed first. ``sizes`` and ``sha256s`` map a file name to what the source says it is. After the run every file is
     checked by ``stat`` with a retry. A file whose write did not land raises ``VolumeWriteError`` once the others have
     been tried and the manifest written; ``strict`` also raises ``FetchFailed`` for a file that could not be fetched.
     """
     out_dir = to_local_path(out_dir)
     assets = list(assets)
     sizes, sha256s = sizes or {}, sha256s or {}
-    ledger = _ledger(manifest, out_dir)
+    ledger = _ledger(manifest, out_dir, part)
+    for parent in {os.path.dirname(os.path.join(out_dir, a[3])) for a in assets}:
+        gc_stale_scratch(parent, ttl_seconds=SCRATCH_TTL_S)
     n = len(assets)
     t0 = time.monotonic()
     done: dict = {}
@@ -325,11 +408,13 @@ def fetch_rows(
             flush=True,
         )
     if write_errors:
-        raise V.VolumeWriteError(
+        err = V.VolumeWriteError(
             f"{len(write_errors)} file(s) did not land whole on the Volume: "
             + "; ".join(f"{a}: {b}" for a, b in write_errors[:3])
             + ". Fix: run it again; the manifest keeps what landed, so only these are fetched."
         )
+        err.rows = rows  # the result of every file of the run, for a caller that goes on with the next batch
+        raise err
     if strict:
         V.raise_if_failed(
             (assets[i][3], "not valid or not fetched")
@@ -339,12 +424,14 @@ def fetch_rows(
     return rows
 
 
-def _ledger(manifest, out_dir: str):
+def _ledger(manifest, out_dir: str, part: Optional[str] = None):
     if manifest is False or manifest is None:
         return None
     if isinstance(manifest, V.RunManifest):
         return manifest
-    return V.RunManifest(out_dir, None if manifest is True else str(manifest))
+    return V.RunManifest(
+        out_dir, None if manifest is True else str(manifest), part=part
+    )
 
 
 def fetch_all(

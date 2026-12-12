@@ -181,7 +181,7 @@ class PMtilesRasterReader(DataSourceReader):
         import morecantile
         from rasterio.warp import transform_bounds
 
-        sources = _listing.list_files(self.path, self.filter_regex)
+        sources = _listing.list_files(self.path, self.filter_regex, skip_hidden=True)
         if not sources:
             raise ValueError(f"pmtiles_gbx raster reader: no rasters under {self.path}")
         bbox = self.bbox or _xyz_mosaic.source_bounds_union(sources)

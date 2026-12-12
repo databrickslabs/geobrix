@@ -78,7 +78,8 @@ createApp({
       const rehearsal = buildRehearsal(CONFIG, workspaceAuth);
       console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal)}; recordings in ${rehearsal.status().root ?? '(not set)'}`);
       // An analytics query that takes an AOI gets the same bounds as every other path that takes one, ahead of AppKit's analytics route and the recording.
-      mountFirst(app, aoiQueryGuard(CONFIG.queriesDir));
+      // It must sit after the JSON parser: before it, req.body is empty and every AOI query is refused.
+      console.log(`[aoi-guard] mounted ${mountFirst(app, aoiQueryGuard(CONFIG.queriesDir))}`);
       if (CONFIG.record && !CONFIG.rehearsal) console.warn('[rehearse] STRATA_RECORD=1 is ignored: the rehearsal is off (set STRATA_REHEARSAL=1)');
       if (CONFIG.recordingsDirProblem) console.error(`[rehearse] ${CONFIG.recordingsDirProblem}`);
       if (CONFIG.record && CONFIG.rehearsal) {

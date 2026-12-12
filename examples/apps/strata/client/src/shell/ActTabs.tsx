@@ -1,0 +1,35 @@
+import type { Act } from "./types";
+import { type Theme } from "./Theme";
+
+interface Props {
+  acts: Act[];
+  active: string;
+  theme: Theme;
+  onToggleTheme: () => void;
+}
+
+export function ActTabs({ acts, active, theme, onToggleTheme }: Props) {
+  return (
+    <header className="chrome">
+      <div className="chrome-row wrap">
+        <a className="brand" href={`#${acts[0].id}/0`}>
+          <span className="brand-mark">&#9670;</span> Strata
+        </a>
+        <nav className="tabs" aria-label="Acts">
+          <ul>
+            {acts.map((a) => (
+              <li key={a.id}>
+                <a href={`#${a.id}/0`} aria-current={a.id === active ? "page" : undefined}>
+                  {a.title}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <button type="button" className="theme-toggle" onClick={onToggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
+          {theme === "dark" ? "Light" : "Dark"}
+        </button>
+      </div>
+    </header>
+  );
+}

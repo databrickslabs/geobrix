@@ -1,0 +1,161 @@
+# The presenter path: acts, each a sequence of architecture, map and panel steps.
+#   architecture  the whole stage, no map; each reveal counts as a step
+#   map           the map is on; the explainer shrinks to a caption; the camera flies to the view
+#   panel         a data view; over_map puts it over a dimmed map
+# drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
+
+acts:
+  - id: hook
+    title: Hook
+    minutes: 2
+    steps:
+      - id: hook-map
+        kind: map
+        title: The finished picture
+        explainer: hook-finished
+        view: { center: [-103.6, 31.9], zoom: 7 }
+        layers: [surface, wells, pipelines, watersheds, gauges]
+
+  - id: registration
+    title: Registration
+    minutes: 7
+    steps:
+      - id: reg-formats
+        kind: architecture
+        title: Formats, pipeline, registry
+        explainer: reg-formats
+        diagram: formats-to-registry
+        reveals: 3
+      - id: reg-registry
+        kind: panel
+        title: The registry table
+        explainer: reg-registry
+        panel: registry-table
+      - id: reg-monster
+        kind: map
+        title: Click the monster polygon
+        explainer: reg-monster
+        view: { center: [-103.6, 31.9], zoom: 7 }
+        layers: [surface]
+      - id: reg-zoom
+        kind: map
+        title: Basin to pad
+        explainer: reg-zoom
+        view: { center: [-103.55, 31.85], zoom: 15 }
+        layers: [surface, wells]
+      - id: reg-lods
+        kind: architecture
+        title: How the levels of detail were made
+        explainer: reg-lods
+        diagram: lod-pyramid
+        reveals: 3
+
+  - id: raster
+    title: Raster
+    minutes: 4
+    steps:
+      - id: ras-file
+        kind: architecture
+        title: Rasters as governed file references
+        explainer: ras-file
+        diagram: rasters-as-file
+        reveals: 2
+      - id: ras-tiles
+        kind: map
+        title: Imagery and elevation under the AOI
+        explainer: ras-tiles
+        view: { center: [-103.55, 31.85], zoom: 14 }
+        layers: [imagery, hillshade]
+      - id: ras-stats
+        kind: panel
+        title: AOI raster stats
+        explainer: ras-stats
+        panel: aoi-raster-stats
+        over_map: true
+        view: { center: [-103.55, 31.85], zoom: 14 }
+        layers: [imagery, hillshade]
+
+  - id: telemetry
+    title: Telemetry
+    minutes: 4
+    steps:
+      - id: tel-zerobus
+        kind: architecture
+        title: Zerobus straight into Delta
+        explainer: tel-zerobus
+        diagram: zerobus-to-delta
+        reveals: 3
+      - id: tel-replay
+        kind: map
+        title: Start the replay
+        explainer: tel-replay
+        view: { center: [-103.6, 31.9], zoom: 8 }
+        layers: [gauges]
+      - id: tel-variant
+        kind: panel
+        title: The VARIANT payload
+        explainer: tel-variant
+        panel: variant-inspector
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_zerobus", lang: python }
+
+  - id: engines
+    title: Three engines
+    minutes: 6
+    steps:
+      - id: eng-one-copy
+        kind: architecture
+        title: One copy, three engines
+        explainer: eng-one-copy
+        diagram: one-copy-three-engines
+        reveals: 3
+      - id: eng-compare
+        kind: panel
+        title: The same AOI on three engines
+        explainer: eng-compare
+        panel: engine-compare
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_rt", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_lakebase", lang: python }
+      - id: eng-tiles
+        kind: map
+        title: The map served by an engine
+        explainer: eng-tiles
+        view: { center: [-103.55, 31.85], zoom: 12 }
+        layers: [surface, wells]
+
+  - id: agent
+    title: Agent
+    minutes: 2
+    steps:
+      - id: agent-genie
+        kind: panel
+        title: Ask across every asset class
+        explainer: agent-genie
+        panel: agent-panel
+        over_map: true
+        view: { center: [-103.6, 31.9], zoom: 9 }
+        layers: [surface, wells, watersheds, gauges]
+
+  - id: close
+    title: Close
+    minutes: 0
+    steps:
+      - id: close-architecture
+        kind: architecture
+        title: The whole architecture
+        explainer: close-architecture
+        diagram: architecture-overview
+        reveals: 4
+      - id: close-line
+        kind: architecture
+        title: Where the product stops and GeoBrix helps
+        explainer: close-line
+        diagram: where-geobrix-helps
+        reveals: 3
+      - id: close-next
+        kind: architecture
+        title: What would it take for your data?
+        explainer: close-next
+        diagram: what-would-it-take
+        reveals: 1

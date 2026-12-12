@@ -1,0 +1,80 @@
+:root {
+  --radius: 12px;
+  --maxw: 1200px;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px; --space-7: 48px;
+  --fs-1: 12px; --fs-2: 13px; --fs-3: 15px; --fs-4: 19px; --fs-5: 24px; --fs-6: 32px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0f1e24;
+  --chrome: #1b3139;
+  --panel: #16282f;
+  --panel-2: #1f3841;
+  --border: #2b4650;
+  --border-strong: #5e838e;
+  --text: #f9f7f4;
+  --text-muted: #b5c3c7;
+  --text-faint: #93a6ab;
+  --lava: #ff3621;
+  --accent-text: #ff8a73;
+  --focus: #ffb3a3;
+  --tint-spatial: #ff8a73;
+  --tint-geobrix: #e8c46a;
+  --tint-examples: #98c9b8;
+  --tint-spokes: #c8b6e2;
+  --tint-partners: #9fc3d6;
+  --tint-stories: #f2b84b;
+  --access-public: #5fbf8f;
+  --access-login: #e8c46a;
+  --logo-bg: #f9f7f4;
+  --logo-ink: #1b3139;
+  --dg-bg: #0f1e24;
+  --dg-text: #f9f7f4;
+  --dg-muted: #a7b6ba;
+  --dg-faint: #86999f;
+  --dg-coral: #ff8a73;
+  --dg-gold: #e8c46a;
+  --dg-lava: #ff3621;
+  --b-lava: #ff3621;
+  --b-blue: #4aaeea;
+  --b-cyan: #19c8e8;
+  --b-gold: #e8c46a;
+}
+
+:root[data-theme="light"] {
+  --bg: #f9f7f4;
+  --chrome: #ffffff;
+  --panel: #ffffff;
+  --panel-2: #eeede9;
+  --border: #dcd9d2;
+  --border-strong: #7d878a;
+  --text: #1b3139;
+  --text-muted: #4a5b60;
+  --text-faint: #5a6a6f;
+  --lava: #ff3621;
+  --accent-text: #b42a14;
+  --focus: #b42a14;
+  --tint-spatial: #c4361f;
+  --tint-geobrix: #8a6410;
+  --tint-examples: #2f7d68;
+  --tint-spokes: #6f56a8;
+  --tint-partners: #2c6d8c;
+  --tint-stories: #9a5b00;
+  --access-public: #2f7d68;
+  --access-login: #8a6410;
+  --logo-bg: #ffffff;
+  --logo-ink: #1b3139;
+  --dg-bg: #f8f6f2;
+  --dg-text: #14232a;
+  --dg-muted: #4e6168;
+  --dg-faint: #5f7177;
+  --dg-coral: #c9472d;
+  --dg-gold: #94700e;
+  --dg-lava: #dc2f19;
+  --b-lava: #dc2f19;
+  --b-blue: #0079c1;
+  --b-cyan: #0a8fb0;
+  --b-gold: #94700e;
+}

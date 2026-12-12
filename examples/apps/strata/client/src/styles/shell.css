@@ -1,0 +1,75 @@
+html, body, #root { height: 100%; }
+#root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.app { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
+.chrome-row.wrap { max-width: none; padding: 0 var(--space-5); }
+
+/* The stage: the map layer stays mounted under every step; each step draws over it. */
+.stage-host { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); }
+.map-layer {
+  position: absolute; inset: 0; visibility: hidden;
+  background:
+    repeating-linear-gradient(0deg, transparent 0 63px, color-mix(in srgb, var(--border) 45%, transparent) 63px 64px),
+    repeating-linear-gradient(90deg, transparent 0 63px, color-mix(in srgb, var(--border) 45%, transparent) 63px 64px),
+    radial-gradient(ellipse at 60% 40%, color-mix(in srgb, var(--tint-examples) 16%, var(--panel)) 0, var(--bg) 72%);
+}
+.map-layer.is-visible { visibility: visible; }
+.stage { position: absolute; inset: 0; overflow: auto; animation: step-in .25s ease both; }
+@keyframes step-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* Architecture: the whole stage */
+.stage-arch { background: var(--dg-bg); }
+.stage-arch .dg { margin: 0; border-radius: 0; min-height: 100%; padding: clamp(24px, 4vw, 56px); display: flex; flex-direction: column; box-shadow: none; }
+.stage-arch .dg-kicker { font-size: var(--fs-1); }
+.stage-arch .dg-headline { font-size: clamp(30px, 4vw, 56px); margin: var(--space-2) 0; max-width: 18ch; }
+.stage-arch .dg-lead { font-size: clamp(16px, 1.5vw, 21px); max-width: 60ch; }
+.dg-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dg-progress { margin: var(--space-4) 0 0; font-size: var(--fs-1); color: var(--dg-faint); }
+
+/* Live map: the caption card sits in a corner */
+.stage-map { pointer-events: none; overflow: visible; }
+.caption { position: absolute; left: var(--space-5); bottom: var(--space-5); width: min(440px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); }
+.kicker-sm { margin: 0; font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--text-faint); font-weight: 600; }
+.caption-title { margin: 0; font-weight: 700; font-size: 20px; line-height: 1.2; }
+.caption-lead { margin: 0; color: var(--text-muted); font-size: var(--fs-2); }
+.camera-readout { position: absolute; right: var(--space-4); bottom: var(--space-4); margin: 0; font: var(--fs-1) var(--mono); color: var(--text-faint); }
+
+/* Live panel: a data view, over a dimmed map when it is about the map */
+.stage-panel { padding: clamp(20px, 3vw, 40px) clamp(20px, 4vw, 56px); display: flex; flex-direction: column; gap: var(--space-4); }
+.stage-panel.over-map { background: color-mix(in srgb, var(--bg) 78%, transparent); }
+.panel-title { margin: var(--space-1) 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.15; max-width: 24ch; }
+.panel-lead { margin: 0; color: var(--text-muted); font-size: var(--fs-3); max-width: 70ch; }
+.panel-body { flex: 1; min-height: 0; }
+.panel-title span, .caption-title span {
+  background: linear-gradient(90deg, var(--lava), var(--accent-text) 55%, var(--tint-geobrix));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+
+.coming { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-5); padding: var(--space-4); border: 1px dashed var(--border-strong); border-radius: var(--radius); color: var(--text-muted); max-width: 640px; }
+.coming-what { color: var(--text-faint); text-transform: uppercase; letter-spacing: .8px; font-size: var(--fs-1); }
+.coming code { font-family: var(--mono); color: var(--text); }
+
+/* Footer */
+.foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding: var(--space-2) var(--space-5); background: var(--chrome); border-top: 1px solid var(--border); font-size: var(--fs-1); color: var(--text-muted); }
+.foot-group { display: flex; align-items: center; gap: var(--space-3); }
+.foot-right { margin-left: auto; }
+.foot-label { color: var(--text-faint); }
+.foot select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 2px 6px; }
+.dots { display: flex; gap: var(--space-2); align-items: center; }
+.dot { width: 12px; height: 12px; padding: 0; border-radius: 50%; border: 2px solid var(--dot, var(--border-strong)); background: transparent; cursor: pointer; }
+.dot-architecture { --dot: var(--tint-geobrix); }
+.dot-panel { --dot: var(--tint-examples); }
+.dot-map { --dot: var(--b-blue); }
+.dot[aria-current] { background: var(--dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 30%, transparent); }
+.chip[role="switch"][aria-checked="true"] { border-color: var(--access-public); color: var(--text); }
+.keys { color: var(--text-faint); }
+kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
+.timer { font: var(--fs-2) var(--mono); color: var(--text); }
+
+/* Drawer */
+.hl-panel .code { margin: 0; padding: var(--space-3); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; overflow: auto; font: var(--fs-1)/1.5 var(--mono); color: var(--text); }
+.hl-panel h3 code { font-family: var(--mono); color: var(--text-muted); font-weight: 400; }
+.reviewed { color: var(--text-faint); }
+
+@media (prefers-reduced-motion: reduce) {
+  .stage { animation: none; }
+}

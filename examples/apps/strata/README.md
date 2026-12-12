@@ -1,0 +1,44 @@
+# Strata app
+
+The presenter app for the Strata workshop: an explainer and a live demo in one. A path of acts, each a sequence of three kinds of step:
+
+- **Architecture**: the whole stage, no map. Reveals inside the step count as steps.
+- **Live map**: the map is on, the explainer shrinks to a caption, and the camera flies to the step's view. The camera keeps its last view across other steps.
+- **Live panel**: a data view. It sits over a dimmed map when `over_map` is set.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| Left, Right | Previous and next step (PageUp and PageDown work for a clicker) |
+| E | Jump between the act's first architecture step and its first live step |
+| U | Open or close "under the hood" |
+| T | Show or hide the timer (`?timer=0` starts it hidden) |
+| R | Switch between live and recorded |
+
+The URL hash (`#act/step`) follows the current step, so a link opens that step.
+
+## Content
+
+- `content/acts.yaml`: the running order. Each step has an id, a kind, a title, an explainer key and, by kind, a diagram, a panel or a view.
+- `content/explainers.yaml`: the copy. A headline (words in asterisks take the gradient), a lead, and claims. Each claim carries a public source URL and a `reviewed` date.
+- A step's `drawer` lists repo files to show under the hood. `scripts/extract_sources.mjs` copies the marked lines into `client/src/generated/sources.json`. A missing file or marker fails `pnpm build`.
+
+Diagrams and panels that are not built yet show a small "coming" note in dev builds only.
+
+## Run
+
+```bash
+bash scripts/commands/gbx-app-dev.sh --app strata --client-only   # the shell alone, no workspace
+bash scripts/commands/gbx-app-dev.sh --app strata                 # with the server, needs databricks.env
+```
+
+Copy `databricks.env.example` to `databricks.env` for the full run. Deploy with `gbx:app:deploy --app strata --profile <profile>`, after filling in `databricks.override.yml` from its example.
+
+## Test
+
+```bash
+pnpm test --run
+pnpm lint
+pnpm typecheck
+```

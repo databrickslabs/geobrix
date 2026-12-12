@@ -1,0 +1,52 @@
+# Databricks Asset Bundle for the Strata app.
+#
+# Deploy with gbx:app:deploy --app strata --profile <profile>. The bundle sits at the
+# app root so the app source is inside the sync root.
+
+bundle:
+  name: strata
+
+# The platform builds on compute, so only source is uploaded. The generated source
+# snippets are git-ignored but must travel: the build on compute cannot see the repo.
+sync:
+  include:
+    - client/src/generated/sources.json
+  exclude:
+    - node_modules
+    - dist
+    - client/src/**/__tests__/**
+
+# Workspace-specific values come from a git-ignored databricks.override.yml
+# (see databricks.override.yml.example).
+include:
+  - "*.override.yml"
+
+targets:
+  dev:
+    default: true
+
+resources:
+  apps:
+    strata:
+      name: strata
+      description: "Strata: energy AOI screening on Databricks"
+      source_code_path: .
+      user_api_scopes:
+        - genie
+        - sql
+      resources:
+        - name: sql-warehouse-id
+          sql_warehouse:
+            id: ${var.warehouse_id}
+            permission: CAN_USE
+        - name: genie-space-id
+          genie_space:
+            name: genie-space-id
+            space_id: ${var.genie_space_id}
+            permission: CAN_RUN
+
+variables:
+  warehouse_id:
+    description: "SQL warehouse id the app queries (injected as the sql-warehouse-id app resource)"
+  genie_space_id:
+    description: "Genie space id the agent panel asks (injected as the genie-space-id app resource)"

@@ -1,0 +1,130 @@
+# Copy for each step. Wrap the words that take the gradient in asterisks.
+# Every claim about Databricks carries a public source; reviewed is the date it was last checked.
+
+hook-finished:
+  headline: "One AOI, *every asset class*"
+  lead: A lease-sized polygon in the Permian Basin, with wells, pipelines, watersheds, gauges and imagery all in one governed place.
+  claims:
+    - text: GEOMETRY and GEOGRAPHY are built-in column types.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/geometry-type
+      reviewed: null
+
+reg-formats:
+  headline: "Every format, *one registry*"
+  lead: Shapefile, GeoJSON, FileGDB and GeoPackage land as they are published. A declarative pipeline reads them and records what each asset is.
+  claims:
+    - text: Lakeflow Spark Declarative Pipelines build tables from declared queries.
+      source: https://docs.databricks.com/aws/en/ldp/
+      reviewed: null
+    - text: Auto Loader picks up new files incrementally.
+      source: https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/
+      reviewed: null
+
+reg-registry:
+  headline: "The registry says *what each asset is*"
+  lead: One row per asset, with its format, source CRS, row count, vertex counts and what was fixed on the way in.
+
+reg-monster:
+  headline: "One polygon, *millions of vertices*"
+  lead: Click the largest surface polygon. The stats come from the registry, not from drawing it.
+
+reg-zoom:
+  headline: "Basin to pad, *instant at every zoom*"
+  lead: Each zoom level reads a simplified version of the geometry, so the preview stays fast from the basin to a single pad.
+  claims:
+    - text: ST functions such as ST_SIMPLIFY and ST_TRANSFORM are built in.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: null
+
+reg-lods:
+  headline: "How the *levels of detail* were made"
+  lead: Triage by vertex count, subdivide the monsters, simplify per zoom band, then write a tile pyramid to a table and a single archive.
+  claims:
+    - text: H3 functions are built in for joins and aggregation.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions
+      reviewed: null
+
+ras-file:
+  headline: "Rasters are *governed file references*"
+  lead: A table of COG files, each a reference into a volume, so imagery and elevation are governed like any other asset.
+  claims:
+    - text: The FILE type references an unstructured file and its metadata in Unity Catalog.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
+      reviewed: null
+    - text: Volumes hold files under Unity Catalog governance.
+      source: https://docs.databricks.com/aws/en/volumes/
+      reviewed: null
+
+ras-tiles:
+  headline: "Pad-level imagery *as you zoom*"
+  lead: Imagery and hillshade tiles sit under the AOI and sharpen as the camera drops to the pad.
+
+ras-stats:
+  headline: "Raster stats *for this AOI*"
+  lead: Acres on slopes over 10% and disturbed acres, computed from the same governed rasters.
+
+tel-zerobus:
+  headline: "Straight into Delta, *no new system*"
+  lead: Gauge readings are pushed into a table with no message bus to run. Streaming silver builds the geometry downstream.
+  claims:
+    - text: Zerobus Ingest writes data straight into Unity Catalog Delta tables.
+      source: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
+      reviewed: null
+
+tel-replay:
+  headline: "Live gauges, *pulsing on the map*"
+  lead: Start the replay and each reading lights its gauge. The freshness counter shows how current the table is.
+
+tel-variant:
+  headline: "Semi-structured, *queried in place*"
+  lead: The payload lands as a VARIANT column. Paths with the colon operator reach into it, with no schema to define first.
+  claims:
+    - text: VARIANT stores semi-structured data and is read with variant_get or the colon operator.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/variant-type
+      reviewed: null
+
+eng-one-copy:
+  headline: "One copy, *three engines*"
+  lead: Prepare once in the pipeline. A SQL warehouse, a real-time lookup engine and Postgres each read the same governed tables.
+  claims:
+    - text: Lakebase is a managed Postgres database integrated with Unity Catalog.
+      source: https://docs.databricks.com/aws/en/oltp/projects/
+      reviewed: null
+    - text: SQL warehouses run Databricks SQL.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/
+      reviewed: null
+
+eng-compare:
+  headline: "The same AOI, *three latencies*"
+  lead: The full screening report on the warehouse, point lookups under load on the real-time engine, a saved AOI and a spatial query on Postgres.
+
+eng-tiles:
+  headline: "The same map, *served by an engine*"
+  lead: Switch the tile source from the volume archive to the warehouse to the real-time engine, and watch the footer.
+
+agent-genie:
+  headline: "Ask across *every asset class*"
+  lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
+  claims:
+    - text: Genie answers questions about governed data in natural language.
+      source: https://docs.databricks.com/aws/en/genie/
+      reviewed: null
+
+close-architecture:
+  headline: "One governed place, *served fast*"
+  lead: Land, prepare once, serve three ways, and ask in plain language. The same tables carry all of it.
+  claims:
+    - text: Unity Catalog is the governance layer for data and AI.
+      source: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
+      reviewed: null
+    - text: Delta Lake is the table format.
+      source: https://docs.databricks.com/aws/en/delta/
+      reviewed: null
+
+close-line:
+  headline: "Where the product stops, *and GeoBrix helps*"
+  lead: The platform brings the types, the functions, pipelines, serving and the agent. GeoBrix adds the file-format readers, rasters, subdivision and the tile pyramid.
+
+close-next:
+  headline: "What would it take *for your data?*"
+  lead: Which formats, which asset classes, which question you want answered first.

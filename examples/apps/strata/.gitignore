@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+.env.local
+databricks.env
+databricks.override.yml
+client/src/generated/
+*.log
+.DS_Store
+.vscode/
+coverage/

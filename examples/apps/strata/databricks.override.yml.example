@@ -1,0 +1,8 @@
+# Copy to databricks.override.yml (git-ignored) and fill in the workspace values.
+targets:
+  dev:
+    workspace:
+      host: https://<your-workspace-host>
+    variables:
+      warehouse_id: "<sql-warehouse-id>"
+      genie_space_id: "<genie-space-id>"

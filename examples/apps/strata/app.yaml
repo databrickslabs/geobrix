@@ -1,0 +1,11 @@
+# Databricks Apps runs `pnpm install` and then the package.json `build` script,
+# which writes dist/. This command only starts the server.
+command:
+  - node
+  - dist/server/index.js
+
+env:
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql-warehouse-id
+  - name: DATABRICKS_GENIE_SPACE_ID
+    valueFrom: genie-space-id

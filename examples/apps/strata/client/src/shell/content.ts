@@ -1,0 +1,80 @@
+import type { ActsFile, Explainers } from "./types";
+
+const KINDS = ["architecture", "map", "panel"];
+const PUBLIC_SOURCE = /^https:\/\/(docs\.)?databricks\.com\//;
+
+interface Opts {
+  explainers: Explainers;
+  fileExists: (repoRelativePath: string) => boolean;
+}
+
+function isNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+export function validateActs(data: unknown, { explainers, fileExists }: Opts): string[] {
+  const problems: string[] = [];
+  const acts = (data as ActsFile | undefined)?.acts;
+  if (!Array.isArray(acts) || acts.length === 0) return ["acts: expected a non-empty list"];
+  const ids = new Set<string>();
+  const dup = (kind: string, id: string): boolean => {
+    const k = `${kind}:${id}`;
+    if (ids.has(k)) {
+      problems.push(`${kind} ${id}: duplicate id`);
+      return true;
+    }
+    ids.add(k);
+    return false;
+  };
+  for (const act of acts) {
+    if (!act.id || !act.title || !isNum(act.minutes) || !Array.isArray(act.steps) || act.steps.length === 0) {
+      problems.push(`act ${act.id ?? "?"}: needs id, title, minutes and steps`);
+      continue;
+    }
+    dup("act", act.id);
+    for (const s of act.steps) {
+      const where = `step ${s.id ?? "?"}`;
+      if (!s.id || !s.title) problems.push(`${where}: needs id and title`);
+      else dup("step", s.id);
+      if (!KINDS.includes(s.kind)) {
+        problems.push(`${where}: kind must be one of ${KINDS.join(", ")}`);
+        continue;
+      }
+      if (s.explainer && !(s.explainer in explainers)) problems.push(`${where}: explainer "${s.explainer}" is not in explainers.yaml`);
+      if (s.kind === "architecture") {
+        if (!s.diagram) problems.push(`${where}: an architecture step needs a diagram`);
+        if (s.reveals !== undefined && !(Number.isInteger(s.reveals) && s.reveals >= 1)) problems.push(`${where}: reveals must be an integer of 1 or more`);
+      }
+      if (s.kind === "panel" && !s.panel) problems.push(`${where}: a panel step needs a panel`);
+      if (s.kind === "map" && !s.view) problems.push(`${where}: a map step needs a view`);
+      if (s.view) {
+        const v = s.view;
+        if (!Array.isArray(v.center) || v.center.length !== 2 || !v.center.every(isNum)) problems.push(`${where}: view.center must be [lon, lat]`);
+        else if (Math.abs(v.center[0]) > 180 || Math.abs(v.center[1]) > 90) problems.push(`${where}: view.center is out of range`);
+        if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: view.zoom must be between 0 and 22`);
+      }
+      if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => typeof l === "string"))) problems.push(`${where}: layers must be a list of ids`);
+      for (const d of s.drawer ?? []) {
+        if (!d.file || !d.start || !d.lang) problems.push(`${where}: a drawer entry needs file, start and lang`);
+        else if (!fileExists(d.file)) problems.push(`${where}: drawer file ${d.file} does not exist`);
+      }
+    }
+  }
+  return problems;
+}
+
+export function validateExplainers(data: unknown): string[] {
+  const problems: string[] = [];
+  const ex = data as Explainers | undefined;
+  if (!ex || typeof ex !== "object") return ["explainers: expected a map"];
+  for (const [key, e] of Object.entries(ex)) {
+    if (!e.headline || !e.lead) problems.push(`${key}: needs a headline and a lead`);
+    (e.claims ?? []).forEach((c, i) => {
+      const where = `${key} claim ${i + 1}`;
+      if (!c.text) problems.push(`${where}: needs text`);
+      if (!PUBLIC_SOURCE.test(c.source ?? "")) problems.push(`${where}: source must be a public docs.databricks.com or databricks.com URL`);
+      if (!("reviewed" in c)) problems.push(`${where}: needs a reviewed field`);
+    });
+  }
+  return problems;
+}

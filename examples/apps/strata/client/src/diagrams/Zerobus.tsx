@@ -64,35 +64,35 @@ export function Zerobus({ reveal }: DiagramProps) {
 
         {/* stage 0: sensor and Zerobus */}
         <g className="reveal r1">
-          <text x="40" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">IN THE FIELD</text>
+          <text data-keep="1" x="40" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">IN THE FIELD</text>
           <g className="node">
             <rect className="box" x="40" y="72" width="230" height="170" rx="14" fill="url(#tileZb)" stroke="#e8c46a" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shdZb)" />
             <g transform="translate(76,128)">
               <circle r="4" fill="#e8c46a" />
               <path d="M-10,-8a14,14 0 0,0 0,16M10,-8a14,14 0 0,1 0,16M-16,-13a22,22 0 0,0 0,26M16,-13a22,22 0 0,1 0,26" fill="none" stroke="#e8c46a" strokeWidth="1.5" />
             </g>
-            <text x="116" y="124" fontSize="16" fontWeight="700" fill="#f9f7f4">Gauge</text>
-            <text x="116" y="142" fontSize="14" fill="#a7b6ba">sends readings</text>
+            <text data-keep="1" x="116" y="124" fontSize="16" fontWeight="700" fill="#f9f7f4">Gauge</text>
+            <text data-keep="1" x="116" y="142" fontSize="14" fill="#a7b6ba">sends readings</text>
             <rect x="58" y="164" width="194" height="58" rx="8" fill="#0f1e24" stroke="#2b4650" />
             <g className="mono" fontSize="13" fill="#f3d98f">
-              <text x="68" y="182">{'{ "gauge_id": "…",'}</text>
+              <text data-keep="1" x="68" y="182">{'{ "gauge_id": "…",'}</text>
               <text x="68" y="196">{'  "ts": "…", "value": 3.2,'}</text>
-              <text x="68" y="210">{'  "unit": "ft" }'}</text>
+              <text data-keep="1" x="68" y="210">{'  "unit": "ft" }'}</text>
             </g>
           </g>
           <path id="pZbA" className="draw" pathLength="1" d="M274,156 C 292,148 318,164 336,156" fill="none" stroke="url(#flowZb)" strokeWidth="5" strokeLinecap="round" />
           <g className="node">
             <rect className="box" x="340" y="72" width="250" height="170" rx="16" fill="url(#tileZb)" stroke="#ff8a73" strokeWidth="1.7" filter="url(#shdZb)" />
-            <text x="360" y="108" fontSize="18.5" fontWeight="800" fill="#f9f7f4">Zerobus Ingest</text>
-            <text x="360" y="128" fontSize="14" fill="#ff8a73">writes straight into Delta tables</text>
-            <text x="360" y="150" fontSize="14" fill="#a7b6ba">no message bus to run</text>
+            <text data-keep="1" x="360" y="108" fontSize="18.5" fontWeight="800" fill="#f9f7f4">Zerobus Ingest</text>
+            <text data-keep="1" x="360" y="128" fontSize="14" fill="#ff8a73">writes straight into Delta tables</text>
+            <text data-keep="1" x="360" y="150" fontSize="14" fill="#a7b6ba">no message bus to run</text>
             <g fontSize="13.5" fill="#f9f7f4">
               <rect x="360" y="172" width="64" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-              <text x="392" y="187" textAnchor="middle">SDK</text>
+              <text data-keep="1" x="392" y="187" textAnchor="middle">SDK</text>
               <rect x="432" y="172" width="64" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-              <text x="464" y="187" textAnchor="middle">REST</text>
+              <text data-keep="1" x="464" y="187" textAnchor="middle">REST</text>
               <rect x="360" y="202" width="200" height="22" rx="11" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6" />
-              <text x="460" y="217" textAnchor="middle">service-principal OAuth</text>
+              <text data-keep="1" x="460" y="217" textAnchor="middle">service-principal OAuth</text>
             </g>
           </g>
         </g>
@@ -104,24 +104,24 @@ export function Zerobus({ reveal }: DiagramProps) {
         <g className={at(reveal, 1, "reveal r1")}>
           <g className="node">
             <rect className="box" x="654" y="72" width="270" height="250" rx="16" fill="url(#tileZb)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdZb)" />
-            <text x="674" y="102" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Delta table</text>
+            <text data-keep="1" x="674" y="102" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Delta table</text>
             <text x="760" y="102" fontSize="13.5" fill="#a7b6ba">· Unity Catalog governed</text>
             <rect x="654" y="118" width="270" height="26" fill="#0f1e24" />
             <g className="mono" fontSize="13.5" fill="#a7b6ba">
-              <text x="674" y="136">ts</text>
-              <text x="760" y="136" fill="#ff8a73" fontWeight="700">payload  VARIANT</text>
+              <text data-keep="1" x="674" y="136">ts</text>
+              <text data-keep="1" x="760" y="136" fill="#ff8a73" fontWeight="700">payload  VARIANT</text>
             </g>
             <g className="mono" fontSize="13" fill="#cfe0e6">
-              <text x="674" y="168">10:00</text>
-              <text x="674" y="200">10:15</text>
-              <text x="674" y="232">10:30</text>
+              <text data-keep="1" x="674" y="168">10:00</text>
+              <text data-keep="1" x="674" y="200">10:15</text>
+              <text data-keep="1" x="674" y="232">10:30</text>
             </g>
             <rect x="750" y="150" width="162" height="98" rx="10" fill="rgba(255,54,33,.07)" stroke="#ff3621" strokeWidth="1.6" />
             <g className="mono" fontSize="13" fill="#ffd2c9">
-              <text x="762" y="170">{'{"gauge_id":"…",'}</text>
+              <text data-keep="1" x="762" y="170">{'{"gauge_id":"…",'}</text>
               <text x="762" y="186">{' "value": 3.2 }'}</text>
-              <text x="762" y="212" fill="#a7b6ba">{"{…}"}</text>
-              <text x="762" y="236" fill="#a7b6ba">{"{…}"}</text>
+              <text data-keep="1" x="762" y="212" fill="#a7b6ba">{"{…}"}</text>
+              <text data-keep="1" x="762" y="236" fill="#a7b6ba">{"{…}"}</text>
             </g>
             <path d="M664,178 H914 M664,210 H914" stroke="#2b4650" strokeWidth="1" />
             <rect x="674" y="262" width="230" height="40" rx="8" fill="#0f1e24" stroke="#2b4650" />
@@ -130,7 +130,7 @@ export function Zerobus({ reveal }: DiagramProps) {
               <text x="686" y="294">FROM telemetry_raw</text>
             </g>
           </g>
-          <text x="789" y="346" fontSize="14" fill="#a7b6ba" textAnchor="middle">semi-structured, queried in place</text>
+          <text data-keep="1" x="789" y="346" fontSize="14" fill="#a7b6ba" textAnchor="middle">semi-structured, queried in place</text>
         </g>
 
         {/* stage 2: streaming silver and the map */}
@@ -140,9 +140,9 @@ export function Zerobus({ reveal }: DiagramProps) {
         <g className={at(reveal, 2, "reveal r1")}>
           <g className="node">
             <rect className="box" x="976" y="72" width="234" height="84" rx="14" fill="url(#tileZb)" stroke="#ff8a73" strokeWidth="1.6" filter="url(#shdZb)" />
-            <text x="994" y="102" fontSize="15.5" fontWeight="700" fill="#f9f7f4">Streaming silver</text>
+            <text data-keep="1" x="994" y="102" fontSize="15.5" fontWeight="700" fill="#f9f7f4">Streaming silver</text>
             <text x="994" y="122" fontSize="13.5" fill="#ff8a73">builds the GEOMETRY downstream</text>
-            <text x="994" y="140" fontSize="13.5" fill="#a7b6ba">latest reading per gauge</text>
+            <text data-keep="1" x="994" y="140" fontSize="13.5" fill="#a7b6ba">latest reading per gauge</text>
           </g>
           <path d="M1093,156 V176" stroke="#a7b6ba" strokeWidth="1.6" fill="none" />
           <g className="node">
@@ -157,7 +157,7 @@ export function Zerobus({ reveal }: DiagramProps) {
               </g>
             ))}
           </g>
-          <text x="1093" y="410" fontSize="14" fill="#a7b6ba" textAnchor="middle">each reading lights its gauge</text>
+          <text data-keep="1" x="1093" y="410" fontSize="14" fill="#a7b6ba" textAnchor="middle">each reading lights its gauge</text>
         </g>
 
         <g className="particles">

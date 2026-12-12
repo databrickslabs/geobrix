@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { StrataCtx } from "../context";
+import { addDescribed, removeDescribed } from "../shell/TipLayer";
 import { ago, DASH, NO_OPERATOR, defOfStyleLayer, gaugeCard, show, tileCard, wellCard } from "../map/featureCards";
 import { liveCamera } from "../map/liveCamera";
 import type { FeatureEvents, MapController } from "../map/controller";
@@ -79,7 +83,13 @@ describe("the card of a thing on the map", () => {
     // A dry hole with no operator on record: the operator line says so and the status is the second line.
     const dry = wellCard({ well_id: "TX-692687", operator: "", state: "TX", status: "Dry Hole", spud_year: null, lon: 0, lat: 0 });
     expect(dry.rows.slice(0, 2)).toEqual([{ l: "Operator", v: "not on file" }, { l: "Status", v: "Dry Hole" }]);
-    expect(tileCard("wells", { status: "Dry Hole" })!.rows).toEqual([{ l: "Operator", v: "not on file" }, { l: "Status", v: "Dry Hole" }]);
+    // A tile leaves out a property with no value: no operator property is an operator not on file, and no spud year is not shown. The well id is
+    // there from z12 up, so a lower zoom says "Well".
+    expect(tileCard("wells", { status: "Dry Hole" })).toMatchObject({ title: "Well", rows: [{ l: "Operator", v: "not on file" }, { l: "Status", v: "Dry Hole" }] });
+    expect(tileCard("wells", { well_id: "TX-1", status: "Active", operator: "WPX ENERGY PERMIAN, LLC", spud_year: 2019 })).toMatchObject({
+      title: "TX-1",
+      rows: [{ l: "Operator", v: "WPX ENERGY PERMIAN, LLC" }, { l: "Status", v: "Active" }, { l: "Spud year", v: "2019" }],
+    });
   });
 
   test("a gauge says its latest value, how long ago, and its trend", () => {
@@ -230,5 +240,62 @@ describe("the legend follows the live zoom", () => {
       act(() => liveCamera.set({ zoom, center: [0, 0] }));
       expect(live(), `z${zoom}`).toEqual([label]);
     }
+  });
+});
+
+describe("the cards read the fields the real tiles have", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const app = resolve(here, "../../..");
+  const builder = readFileSync(resolve(app, "../../notebooks/strata/lakeflow/tiles/_vector.py"), "utf8");
+  // LAYERS of the tile builder: the tile property of each attribute (the first of each pair), and `hero` on the federal land.
+  const real: Record<string, string[]> = {};
+  for (const m of builder.slice(builder.indexOf("LAYERS = ("), builder.indexOf("BY_NAME")).matchAll(/Layer\("(\w+)",[^\n]*?\((\(.*?\),?)\)\)/g)) {
+    real[m[1]] = [...m[2].matchAll(/\("(\w+)",\s*"\w+"\)/g)].map((x) => x[1]);
+  }
+  real.federal_land.push("hero");
+
+  test("the tile builder has the five layers the app draws", () => {
+    expect(Object.keys(real).sort()).toEqual(["federal_land", "pipelines", "roads", "watersheds", "wells"]);
+  });
+
+  test("the fixture tiles have exactly the fields of the real tiles, and the card of a layer reads no other", () => {
+    const fixture = JSON.parse(readFileSync(resolve(app, "fixtures/vector_fields.json"), "utf8")) as Record<string, string[]>;
+    expect(fixture).toEqual(real);
+    const cardSrc = readFileSync(resolve(here, "../map/featureCards.ts"), "utf8");
+    const tile = cardSrc.slice(cardSrc.indexOf("export function tileCard"), cardSrc.indexOf("/** A raster layer under the mouse"));
+    for (const block of tile.split(/\n {4}case /).slice(1)) {
+      const layer = /^"(\w+)"/.exec(block)![1];
+      const read = new Set([...block.matchAll(/\bp\.(\w+)/g), ...block.matchAll(/has\("(\w+)"\)/g)].map((m) => m[1]));
+      expect(read.size, layer).toBeGreaterThan(0);
+      for (const f of read) expect(real[layer], `the ${layer} card reads "${f}", which the ${layer} tile does not carry`).toContain(f);
+    }
+  });
+});
+
+describe("small fixes of the shared state", () => {
+  test("a map that is torn down clears only the camera it published, not a newer map's", () => {
+    const a = {};
+    const b = {};
+    liveCamera.set({ zoom: 5, center: [0, 0] }, a);
+    liveCamera.set({ zoom: 6, center: [1, 1] }, b);
+    liveCamera.release(a);
+    expect(liveCamera.get()?.zoom).toBe(6);
+    liveCamera.release(b);
+    expect(liveCamera.get()).toBeNull();
+  });
+
+  test("the tooltip is added to a control's own description and only it is taken away", () => {
+    const el = document.createElement("button");
+    el.setAttribute("aria-describedby", "own-help");
+    addDescribed(el, "strata-tip");
+    expect(el.getAttribute("aria-describedby")).toBe("own-help strata-tip");
+    addDescribed(el, "strata-tip");
+    expect(el.getAttribute("aria-describedby")).toBe("own-help strata-tip");
+    removeDescribed(el, "strata-tip");
+    expect(el.getAttribute("aria-describedby")).toBe("own-help");
+    const bare = document.createElement("button");
+    addDescribed(bare, "strata-tip");
+    removeDescribed(bare, "strata-tip");
+    expect(bare.hasAttribute("aria-describedby")).toBe(false);
   });
 });

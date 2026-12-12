@@ -118,13 +118,14 @@ export const createMapController: ControllerFactory = async (container, initial)
   readout.innerHTML = '<span>z</span><b data-live-zoom></b>';
   map.addControl({ onAdd: () => readout, onRemove: () => readout.remove() }, "top-left");
   const zoomEl = readout.querySelector<HTMLElement>("[data-live-zoom]")!;
+  const cameraOwner = {};
   let publishRaf = 0;
   const publish = () => {
     publishRaf = 0;
     const c = map.getCenter();
     const zoom = Math.round(map.getZoom() * 100) / 100;
     zoomEl.textContent = zoomText(zoom);
-    liveCamera.set({ zoom, center: [Math.round(c.lng * 1e5) / 1e5, Math.round(c.lat * 1e5) / 1e5] });
+    liveCamera.set({ zoom, center: [Math.round(c.lng * 1e5) / 1e5, Math.round(c.lat * 1e5) / 1e5] }, cameraOwner);
   };
   // Once a frame at most, whatever the number of move events.
   const schedulePublish = () => {
@@ -435,7 +436,8 @@ export const createMapController: ControllerFactory = async (container, initial)
     },
     destroy() {
       cancelAnimationFrame(publishRaf);
-      liveCamera.set(null);
+      cancelAnimationFrame(hoverRaf);
+      liveCamera.release(cameraOwner);
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
       map.remove();

@@ -99,8 +99,9 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
     }
   }, [open, current]);
 
-  // On an explain step the sheet covers the right of the stage: the drawing pans (and, for a wide component, scales) so the component
-  // the sheet is about stays in view to the left of it.
+  // On an explain step the sheet covers the right of the stage: the drawing pans so the component the sheet is about stays in view to the
+  // left of it. It is never scaled: the text of a drawing is at its floor, and a smaller drawing would put it under. A component wider than
+  // the room starts at the left margin.
   useEffect(() => {
     const body = document.querySelector<HTMLElement>(".stage-arch .dg-body");
     if (!body) return;
@@ -120,20 +121,15 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
       // Measured as the drawing is, not part way through a move: no transition while it is put back and read.
       reset(true);
       const r = el.getBoundingClientRect();
-      const b = body.getBoundingClientRect();
       const MARGIN = 16;
       const room = dlg.getBoundingClientRect().left - MARGIN * 1.5;
       if (r.width === 0 || (r.right <= room && r.left >= MARGIN)) {
         body.style.transition = "";
         return;
       }
-      const k = Math.min(1, (room - MARGIN) / r.width);
-      // Scaled about the body's top left corner, then moved so the component ends at the sheet's edge (or at the left margin).
-      const left = b.left + k * (r.left - b.left);
-      const dx = k < 1 ? MARGIN - left : Math.min(0, room - (left + k * r.width));
-      body.style.transformOrigin = "0 0";
-      body.style.transform = `translate(${Math.round(dx)}px, 0) scale(${k})`;
-      body.setAttribute("data-panned", k < 1 ? "scaled" : "moved");
+      const dx = r.right > room ? Math.max(MARGIN - r.left, room - r.right) : MARGIN - r.left;
+      body.style.transform = `translate(${Math.round(dx)}px, 0)`;
+      body.setAttribute("data-panned", "moved");
       void body.offsetWidth;
       body.style.transition = "";
     };

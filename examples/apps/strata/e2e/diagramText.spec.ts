@@ -4,6 +4,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openApp, positions, press, VIEWPORTS, watch } from "./helpers";
 
+/** The words that name a product, a function, a concept or a badge in the last part of each redesigned drawing: every one is drawn, whole. */
+const MUST_SHOW: Record<string, string[]> = {
+  "architecture-overview": ["GIS & Maps", "Genie · agents", "Partner tools", "OPTIONAL", "UNITY CATALOG · one governed copy", "Lakeflow", "Spatial ETL · streaming", "Declarative pipelines (SDP)", "Connectors · Zerobus", "Lakehouse", "+ //RT · Public Preview", "GEOMETRY · GEOGRAPHY", "ST_ and H3 functions", "Lakebase", "Managed Postgres + PostGIS", "Synced tables", "DELTA LAKE  ·  ICEBERG", "GeoBrix readers & writers", "Shapefile", "GeoJSON", "GeoPackage", "GeoTIFF · COG", "GeoParquet", "LiDAR · LAZ", "PMTiles", "FileGDB"],
+  "architecture-line": ["RasterX", "GridX", "VectorX", "UC-friendly expressions", "Readers & writers", "Virtual tiles", "≈100 B / row", "Recipes + examples", "GDAL", "rasterio", "xarray", "GeoPandas", "Shapely", "H3", "Lakeflow", "Spatial SQL", "AI & agents", "GEOMETRY · GEOGRAPHY", "GEOGRAPHY: Public Preview", "GEOMETRY", "H3 · grid cells", "FILE", "BETA", "Bronze", "Silver", "Gold", "Classic", "Serverless", "Databricks SQL"],
+  "ras-file": ["Source", "Distributed load", "readers", "Operate", "raster functions", "Write", "Delta table", "strata.rasters", "FILE", "BETA", "uri", "offset", "size", "content_type", "checksum", "VIRTUAL", "MATERIALIZED", "materialize ↓", "↑ virtualize_dir", "FILE MANAGED", "FILE EXTERNAL", "COG", "GeoTIFF", "range / stream · selective bytes", "FUSE · path-based, lazy access"],
+};
 const FLOOR = { 1280: 13, 1920: 16 } as const;
 
 interface Report {
@@ -11,6 +17,10 @@ interface Report {
   small: string[];
   overlaps: string[];
   hanging: string[];
+  /** Words marked `data-keep` (a product, a function, a concept, a badge) that were cut: there must be none. */
+  keptCut: string[];
+  /** Every `data-keep` word that is drawn at this part (not in a part still to come), and is on screen. */
+  keptShown: string[];
   cut: number;
   shown: number;
 }
@@ -45,7 +55,9 @@ async function measure(page: Page, floor: number): Promise<Report> {
       const h = holders.filter((o) => cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom).sort((a, b) => a.width * a.height - b.width * b.height)[0];
       if (h && (r.right > h.right + 1.5 || r.bottom > h.bottom + 1.5)) hanging.push(t.textContent!.trim());
     }
-    return { step, small, overlaps, hanging, cut: Number(svg.dataset.cut ?? 0), shown: texts.length };
+    const keptCut = [...svg.querySelectorAll<SVGTextElement>('text[data-keep][data-cut="1"]')].filter((t) => !t.closest(".gone")).map((t) => t.textContent!.trim());
+    const keptShown = [...svg.querySelectorAll<SVGTextElement>("text[data-keep]")].filter((t) => !t.closest(".gone") && getComputedStyle(t).display !== "none" && t.getBoundingClientRect().width > 0).map((t) => t.textContent!.trim());
+    return { step, small, overlaps, hanging, keptCut, keptShown, cut: Number(svg.dataset.cut ?? 0), shown: texts.length };
   }, floor);
 }
 
@@ -71,7 +83,14 @@ for (const vp of VIEWPORTS) {
           expect(r.small, `${where}: words under the floor`).toEqual([]);
           expect(r.overlaps, `${where}: words on top of each other`).toEqual([]);
           expect(r.hanging, `${where}: words hanging out of their card`).toEqual([]);
+          expect(r.keptCut, `${where}: a word that names a product, function or concept was cut`).toEqual([]);
           expect(r.shown, `${where}: words shown`).toBeGreaterThan(3);
+          // The last part of a redesigned drawing shows every word that names something, whole (the exact words, not a count).
+          if (here.reveal === here.reveals - 1 && MUST_SHOW[here.id]) {
+            const shown = new Set(r.keptShown.map((x) => x.replace(/\s+/g, " ")));
+            const missing = MUST_SHOW[here.id].filter((w) => !shown.has(w.replace(/\s+/g, " ")));
+            expect(missing, `${where}: words that name a product, function or concept are not drawn`).toEqual([]);
+          }
           cuts.push(`${here.id}#${here.reveal + 1}: ${r.shown} shown, ${r.cut} cut`);
         }
         if (i < inAct.length - 1) await press(page, "ArrowRight");

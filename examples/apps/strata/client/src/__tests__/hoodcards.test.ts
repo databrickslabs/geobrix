@@ -75,8 +75,8 @@ describe("the copy says what the real data says", () => {
   ]);
 
   test("no card states what a lease holds: the counts of wells, the state split, the pipelines and the operators come from the data, which the lease follows", () => {
-    // The first live deploy found a lease with no pipeline, no federal land, wells in one state and no operator; the lease then moved.
-    // A card names no lease's numbers, so it stays true when the lease moves again.
+    // A lease may hold no pipeline, no federal land, wells in one state or no operator, and the lease can move: a card names no lease's
+    // numbers, so it stays true for any lease.
     const bad = /pipeline operators?|new mexico|\bNM\b|\bTX\b|federal land in (the|this|each) (lease|AOI)|wells? (by|per) operator|operators? of|Lease A/i;
     for (const [key, text] of prose) expect(text, key).not.toMatch(bad);
   });

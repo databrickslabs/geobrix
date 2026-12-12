@@ -163,21 +163,53 @@ OTHER_LAND, WATERSHEDS, PIPELINES, WELLS, ROADS = build_features()
 OPERATORS = ["Permian Ridge", "Delaware Basin Energy", "Red Bluff Oil", "Pecos Valley Resources", "Mesa Verde Petroleum"]
 
 
+def _real_tile_fields():
+    """The tile properties of each vector layer, read from the tile builder (`lakeflow/tiles/_vector.py`), so the fixture carries the real
+    tiles' fields and no others. Federal land also carries `hero` (1 for the hero polygon)."""
+    import re
+
+    src = (Path(__file__).resolve().parents[4] / "examples/notebooks/strata/lakeflow/tiles/_vector.py").read_text()
+    block = src[src.index("LAYERS = ("): src.index("BY_NAME")]
+    out = {}
+    for m in re.finditer(r'Layer\("(\w+)",[^\n]*?\((\(.*?\),?)\)\)', block):
+        out[m.group(1)] = re.findall(r'\("(\w+)",\s*"\w+"\)', m.group(2))
+    out["federal_land"].append("hero")
+    assert set(out) == {"watersheds", "federal_land", "pipelines", "roads", "wells"}, out
+    return out
+
+
+TILE_FIELDS = _real_tile_fields()
+
+
+def _props(layer: str, **values):
+    """The values of a feature, keeping only the fields the real tile of this layer has (a field with no value is left out, as in a tile)."""
+    return {k: v for k, v in values.items() if k in TILE_FIELDS[layer] and v is not None}
+
+
 def layers_for_zoom(z: int):
     band = band_for_zoom(z)
-    # The properties are the real tiles' own field names.
-    land = [{"geom": MONSTER_BANDS[band], "props": {"name": "BLM surface (hero)", "hero": 1, "mang_name": "Bureau of Land Management", "acres": 31250.5}}]
+    land = [{"geom": MONSTER_BANDS[band], "props": _props("federal_land", name="BLM surface (hero)", hero=1, mang_name="Bureau of Land Management", acres=31250.5)}]
     land += [
-        {"geom": banded(g, band), "props": {"name": f"Federal parcel {i + 1}", "hero": 0, "mang_name": ("Bureau of Land Management", "Forest Service")[i % 2], "acres": 1800.0 + 410.5 * i}}
+        {"geom": banded(g, band), "props": _props("federal_land", name=f"Federal parcel {i + 1}", hero=0, mang_name=("Bureau of Land Management", "Forest Service")[i % 2], acres=1800.0 + 410.5 * i)}
         for i, g in enumerate(OTHER_LAND)
     ]
     return {
         "federal_land": land,
-        "watersheds": [{"geom": banded(g, band), "props": {"name": f"HUC {i + 1}", "huc": f"13070001{i + 1:04d}", "huc_level": 12}} for i, g in enumerate(WATERSHEDS)],
-        "pipelines": [{"geom": g, "props": {"name": f"Line {i + 1}", "operator": OPERATORS[i % len(OPERATORS)], "pipeline_type": ("gas_transmission", "gas_gathering")[i % 2]}} for i, g in enumerate(PIPELINES)],
-        "roads": [{"geom": g, "props": {"road_class": c}} for g, c in ROADS],
+        "watersheds": [{"geom": banded(g, band), "props": _props("watersheds", name=f"HUC {i + 1}", huc=f"13070001{i + 1:04d}", huc_level=12)} for i, g in enumerate(WATERSHEDS)],
+        "pipelines": [{"geom": g, "props": _props("pipelines", operator=OPERATORS[i % len(OPERATORS)], pipeline_type=("gas_transmission", "gas_gathering")[i % 2])} for i, g in enumerate(PIPELINES)],
+        "roads": [{"geom": g, "props": _props("roads", road_class=c)} for g, c in ROADS],
         "wells": [
-            {"geom": g, "props": {"well_id": f"W{i:04d}", "operator": OPERATORS[i % len(OPERATORS)], "status": ("Active", "Permitted", "Plugged")[i % 3]}}
+            {
+                "geom": g,
+                "props": _props(
+                    "wells",
+                    well_id=f"W{i:04d}" if z >= 12 else None,  # the real tile carries the id from z12 up
+                    operator=OPERATORS[i % len(OPERATORS)] if i % 7 else None,
+                    status=("Active", "Permitted", "Plugged")[i % 3],
+                    spud_year=2012 + i % 12 if i % 3 == 0 else None,
+                    state=("NM", "TX")[i % 2],
+                ),
+            }
             for i, g in enumerate(WELLS)
         ],
     }
@@ -256,6 +288,7 @@ def build_vector():
         "format": "pbf",
         "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", "federal_land", "pipelines", "roads", "wells")],
     }
+    (OUT / "vector_fields.json").write_text(json.dumps(TILE_FIELDS, indent=1) + "\n")
     size = write_archive(OUT / "vector_basin.pmtiles", tiles, TileType.MVT, Compression.GZIP, min(VECTOR_ZOOMS), max(VECTOR_ZOOMS), BASIN, meta)
     print(f"vector_basin.pmtiles {size} bytes, {len(tiles)} tiles")
     return per_zoom

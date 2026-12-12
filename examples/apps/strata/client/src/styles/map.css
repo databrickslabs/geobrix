@@ -98,8 +98,8 @@
 .app[data-drawing] .map-legend .legend-chip, .app[data-drawing] .map-legend .legend-chip * { pointer-events: none; }
 
 /* The zoom of the map now, under the zoom buttons. */
-.map-layer .maplibregl-ctrl-group.zoom-readout { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 29px; padding: 3px 0 4px; font: 600 10px/1.15 var(--mono); color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.zoom-readout b { font-size: 11px; color: var(--text); }
+.map-layer .maplibregl-ctrl-group.zoom-readout { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 42px; padding: 3px 0 4px; font: 600 12px/1.15 var(--mono); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.zoom-readout b { font-size: 13px; color: var(--text); }
 
 /* What the map says about the thing under the mouse (hover) or pinned by a click. The hub's card, the sheet's type scale: a title and up to three rows. */
 .map-tip { position: absolute; z-index: 3; width: 240px; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); box-shadow: 0 10px 30px rgba(0, 0, 0, .3); pointer-events: none; }

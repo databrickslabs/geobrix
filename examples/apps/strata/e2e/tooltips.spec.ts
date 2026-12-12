@@ -128,6 +128,8 @@ for (const v of VECTOR) {
     // The tooltip takes no mouse: the map under it stays the map's.
     expect(await card.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
     if (v.layer === "federal_land") await expect(card).toContainText("follow the survey grid");
+    // A tile well with no operator property has none on file; one with it says it.
+    if (v.layer === "wells") await expect(card.locator("dt").first()).toHaveText("Operator");
     // A click pins the same card.
     const o = await origin(page);
     await page.mouse.click(o.x + at.x, o.y + at.y);

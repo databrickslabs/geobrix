@@ -95,6 +95,8 @@ describe("the schema of a target", () => {
     expect(check([card({ facts: [{ v: "1", l: "one" }] })])).toMatch(/needs 2 to 4 facts/);
     expect(check([card({ facts: Array.from({ length: 5 }, () => ({ v: "1", l: "x" })) })])).toMatch(/needs 2 to 4 facts/);
     expect(check([card({ facts: [{ v: "1", l: "one" }, { v: "27", l: "COGs of the basin today" }] })])).toMatch(/fact 2 .* is over 4 words/);
+    // A value of three words is over its own limit of two, though the whole fact is four words.
+    expect(check([card({ facts: [{ v: "1", l: "one" }, { v: "a b c", l: "d" }] })])).toMatch(/fact 2 .* is over 4 words \(its value over 2\)/);
     expect(check([card({ facts: [{ v: "1", l: "one" }, { v: "27 big", l: "ok" }, { v: "", l: "x" }] })])).toMatch(/fact 3 needs a value \(v\) and a label \(l\)/);
   });
   test("the side is databricks or geobrix, the docs a public page, the icon a known picture", () => {

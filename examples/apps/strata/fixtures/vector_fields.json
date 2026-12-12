@@ -1,0 +1,27 @@
+{
+ "watersheds": [
+  "huc_level",
+  "huc",
+  "name"
+ ],
+ "federal_land": [
+  "name",
+  "mang_name",
+  "acres",
+  "hero"
+ ],
+ "pipelines": [
+  "pipeline_type",
+  "operator"
+ ],
+ "roads": [
+  "road_class"
+ ],
+ "wells": [
+  "status",
+  "operator",
+  "spud_year",
+  "state",
+  "well_id"
+ ]
+}

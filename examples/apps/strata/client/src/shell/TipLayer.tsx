@@ -32,6 +32,17 @@ function describer(el: Element): Element {
   return el.matches(FOCUSABLE) ? el : (el.querySelector(FOCUSABLE) ?? el);
 }
 
+/** `aria-describedby` is a list of ids: the tooltip is added to what the control already says, and only it is taken away. */
+export function addDescribed(el: Element, id: string): void {
+  const have = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+  if (!have.includes(id)) el.setAttribute("aria-describedby", [...have, id].join(" "));
+}
+export function removeDescribed(el: Element, id: string): void {
+  const left = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((x) => x && x !== id);
+  if (left.length) el.setAttribute("aria-describedby", left.join(" "));
+  else el.removeAttribute("aria-describedby");
+}
+
 /** The nearest element at or above `target` that has something to say. */
 export function tipTarget(target: EventTarget | null): { el: Element; text: string } | null {
   let el = target instanceof Element ? target.closest(SELECTOR) : null;
@@ -59,17 +70,17 @@ export function TipLayer() {
   useEffect(() => {
     const hide = () => {
       window.clearTimeout(timer.current);
-      described.current?.removeAttribute("aria-describedby");
+      if (described.current) removeDescribed(described.current, TIP_ID);
       described.current = null;
       current.current = null;
       setShown(null);
     };
     const show = (el: Element, text: string) => {
       const r = el.getBoundingClientRect();
-      described.current?.removeAttribute("aria-describedby");
+      if (described.current) removeDescribed(described.current, TIP_ID);
       current.current = el;
       described.current = describer(el);
-      described.current.setAttribute("aria-describedby", TIP_ID);
+      addDescribed(described.current, TIP_ID);
       // Below the element; above it when there is no room. The width is the tooltip's own (see tip.css), 260 at most.
       const below = r.bottom + 8 + 90 < window.innerHeight;
       setShown({ text, left: Math.min(Math.max(8, r.left + r.width / 2 - 130), window.innerWidth - 268), top: below ? r.bottom + 8 : Math.max(8, r.top - 8 - 70) });

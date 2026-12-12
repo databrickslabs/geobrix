@@ -40,18 +40,18 @@ export function ThreeEngines({ reveal }: DiagramProps) {
     <g className="reveal r1">
       <rect x="30" y="96" width="330" height="300" rx="18" fill="rgba(255,138,115,.04)" stroke="#ff8a73" strokeOpacity=".6" strokeWidth="1.4" strokeDasharray="7 6"/>
       <path d="M52,132 L66,118 L80,132 M56,129v9h20v-9" fill="none" stroke="#ff8a73" strokeWidth="2" strokeLinejoin="round"/>
-      <text x="90" y="135" fontSize="17.5" fontWeight="700" fill="#f9f7f4">Lakehouse tables</text>
+      <text data-keep="1" x="90" y="135" fontSize="17.5" fontWeight="700" fill="#f9f7f4">Lakehouse tables</text>
       <g fontSize="15.5" fontWeight="600">
         <g className="node" transform="translate(54,158)"><rect className="box" width="140" height="80" rx="12" fill="#1f3841" stroke="#c98a5a" strokeWidth="1.5" filter="url(#shd2)"/>
-          <g stroke="#c98a5a" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text x="70" y="70" fill="#e3b48f" textAnchor="middle">Bronze</text></g>
+          <g stroke="#c98a5a" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text data-keep="1" x="70" y="70" fill="#e3b48f" textAnchor="middle">Bronze</text></g>
         <g className="node" transform="translate(202,158)"><rect className="box" width="140" height="80" rx="12" fill="#1f3841" stroke="#b8c4c9" strokeWidth="1.5" filter="url(#shd2)"/>
-          <g stroke="#b8c4c9" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text x="70" y="70" fill="#dbe3e6" textAnchor="middle">Silver</text></g>
+          <g stroke="#b8c4c9" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text data-keep="1" x="70" y="70" fill="#dbe3e6" textAnchor="middle">Silver</text></g>
         <g className="node" transform="translate(54,248)"><rect className="box" width="140" height="80" rx="12" fill="#1f3841" stroke="#e8c46a" strokeWidth="1.5" filter="url(#shd2)"/>
-          <g stroke="#e8c46a" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text x="70" y="70" fill="#f3d98f" textAnchor="middle">Gold</text></g>
+          <g stroke="#e8c46a" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text data-keep="1" x="70" y="70" fill="#f3d98f" textAnchor="middle">Gold</text></g>
         <g className="node" transform="translate(202,248)"><rect className="box" width="140" height="80" rx="12" fill="#1f3841" stroke="#c8b6e2" strokeWidth="1.5" filter="url(#shd2)"/>
-          <g stroke="#c8b6e2" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text x="70" y="70" fill="#e3d8f3" textAnchor="middle">Feature</text></g>
+          <g stroke="#c8b6e2" strokeWidth="1" opacity=".8"><path d="M16,18h108M16,32h108M16,46h108M52,12v42M88,12v42"/></g><text data-keep="1" x="70" y="70" fill="#e3d8f3" textAnchor="middle">Feature</text></g>
       </g>
-      <text x="195" y="372" fontSize="14" fill="#a7b6ba" textAnchor="middle">Delta tables · Iceberg tables</text>
+      <text data-keep="1" x="195" y="372" fontSize="14" fill="#a7b6ba" textAnchor="middle">Delta tables · Iceberg tables</text>
     </g>
 
     
@@ -61,34 +61,34 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <path className={at(reveal, 2)} id="lnT" d="M361,166 C 470,154 560,178 648,166" stroke="url(#pipeG)" strokeWidth="3.5" strokeDasharray="2 9" opacity=".8"/>
     </g>
     <g className={at(reveal, 2, "reveal r2")}>
-      <text x="510" y="84" fontSize="16.5" fontWeight="700" fill="#ff8a73" textAnchor="middle">Synced tables</text>
-      <text x="510" y="102" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">governed copy kept current</text>
-      <text x="510" y="152" fontSize="13.5" fill="#f9f7f4" textAnchor="middle">continuous</text>
-      <text x="510" y="190" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">triggered</text>
+      <text data-keep="1" x="510" y="84" fontSize="16.5" fontWeight="700" fill="#ff8a73" textAnchor="middle">Synced tables</text>
+      <text data-keep="1" x="510" y="102" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">governed copy kept current</text>
+      <text data-keep="1" x="510" y="152" fontSize="13.5" fill="#f9f7f4" textAnchor="middle">continuous</text>
+      <text data-keep="1" x="510" y="190" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">triggered</text>
     </g>
     <g className={at(reveal, 2, "reveal r3 node")}>
       <ellipse cx="730" cy="212" rx="92" ry="11" fill="#000" opacity=".3"/>
       <path className="box" d="M646,68 v128 a84,20 0 0,0 168,0 v-128" fill="url(#cylG)" stroke="#98c9b8" strokeWidth="1.6"/>
       <ellipse cx="730" cy="68" rx="84" ry="20" fill="#4f9484" stroke="#98c9b8" strokeWidth="1.6"/>
       <path d="M646,112 a84,20 0 0,0 168,0 M646,156 a84,20 0 0,0 168,0" fill="none" stroke="#98c9b8" strokeOpacity=".5" strokeWidth="1.2"/>
-      <text x="730" y="126" fontSize="18.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">Lakebase</text>
-      <text x="730" y="145" fontSize="14" fill="#d7ece4" textAnchor="middle">Operational Postgres</text>
+      <text data-keep="1" x="730" y="126" fontSize="18.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">Lakebase</text>
+      <text data-keep="1" x="730" y="145" fontSize="14" fill="#d7ece4" textAnchor="middle">Operational Postgres</text>
       <rect x="684" y="164" width="92" height="20" rx="10" fill="#0f1e24" stroke="#98c9b8" strokeOpacity=".7"/>
-      <text x="730" y="178" fontSize="13.5" fill="#98c9b8" textAnchor="middle">+ PostGIS</text>
+      <text data-keep="1" x="730" y="178" fontSize="13.5" fill="#98c9b8" textAnchor="middle">+ PostGIS</text>
     </g>
 
     
     <g fill="none" strokeLinecap="round">
       <path className={at(reveal, 1, "draw")} id="lnSQL" pathLength="1" d="M361,362 C 385,357 400,367 418,362" stroke="url(#sqlG)" strokeWidth="4"/>
     </g>
-    <text className={at(reveal, 1)} x="495" y="282" fontSize="17.5" fontWeight="700" fill="#e8c46a" textAnchor="middle">Query in place <tspan fontSize="13" fontWeight="400" fill="#a7b6ba">· no copy</tspan></text>
+    <text data-keep="1" className={at(reveal, 1)} x="495" y="282" fontSize="17.5" fontWeight="700" fill="#e8c46a" textAnchor="middle">Query in place <tspan fontSize="13" fontWeight="400" fill="#a7b6ba">· no copy</tspan></text>
     
 
     
     <g className={at(reveal, 1, "reveal r2 node")}>
       <rect className="box" x="420" y="296" width="150" height="130" rx="16" fill="url(#dbsqlFill)" stroke="#e8c46a" strokeWidth="1.7" filter="url(#shd2)"/>
       <rect x="420" y="296" width="150" height="5" fill="#e8c46a" clipPath="url(#cSQL)"/>
-      <text x="495" y="330" fontSize="21" fontWeight="800" fill="#f9f7f4" textAnchor="middle" letterSpacing=".5">DBSQL</text>
+      <text data-keep="1" x="495" y="330" fontSize="21" fontWeight="800" fill="#f9f7f4" textAnchor="middle" letterSpacing=".5">DBSQL</text>
       <text x="495" y="348" fontSize="13.5" fill="#e8c46a" textAnchor="middle">same SQL syntax</text>
       <rect x="436" y="360" width="118" height="50" rx="8" fill="#0f1e24" stroke="#2b4650"/>
       <text x="446" y="378" fontFamily="ui-monospace,Menlo,monospace" fontSize="13" fill="#f3d98f">SELECT … WHERE</text>
@@ -106,7 +106,7 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <rect className="box" x="636" y="276" width="220" height="74" rx="14" fill="url(#whFill)" stroke="#e8c46a" strokeOpacity=".8" strokeWidth="1.5" filter="url(#shd2)"/>
       <rect x="636" y="276" width="220" height="4" fill="#e8c46a" clipPath="url(#cWH)"/>
       <path d="M654,312 L668,298 L682,312 M658,309v9h20v-9" fill="none" stroke="#e8c46a" strokeWidth="2" strokeLinejoin="round"/>
-      <text x="694" y="307" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Lakehouse</text>
+      <text data-keep="1" x="694" y="307" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Lakehouse</text>
       <text x="694" y="324" fontSize="13.5" fill="#e8c46a">SQL warehouse</text>
       <text x="654" y="342" fontSize="13" fill="#a7b6ba">Warehouse queries · analytics at scale</text>
     </g>
@@ -115,7 +115,7 @@ export function ThreeEngines({ reveal }: DiagramProps) {
     <g className={at(reveal, 1, "reveal r3")}>
       <rect x="685" y="353" width="122" height="22" rx="11" fill="#0f1e24" stroke="#f9f7f4" strokeOpacity=".35"/>
       <path d="M697,360 h14 l-4,-4 M711,368 h-14 l4,4" fill="none" stroke="#f9f7f4" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-      <text x="755" y="368" fontSize="13" fill="#f9f7f4" textAnchor="middle">engine swap</text>
+      <text data-keep="1" x="755" y="368" fontSize="13" fill="#f9f7f4" textAnchor="middle">engine swap</text>
     </g>
 
     
@@ -124,10 +124,10 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <rect x="636" y="378" width="220" height="4" fill="#ff8a73" clipPath="url(#cRT)"/>
       <path d="M654,414 L668,400 L682,414 M658,411v9h20v-9" fill="none" stroke="#ff8a73" strokeWidth="2" strokeLinejoin="round"/>
       <path d="M697,400 l-7,12 h7 l-5,10 l12,-15 h-7 l5,-7 z" fill="#ff3621"/>
-      <text x="712" y="410" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Lakehouse//RT</text>
-      <rect x="712" y="416" width="40" height="15" rx="7.5" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".7"/>
-      <text x="732" y="427" fontSize="13" fill="#ff8a73" textAnchor="middle" letterSpacing=".8">BETA</text>
-      <text x="654" y="449" fontSize="13" fill="#d9c7c2">Real-time · high concurrency</text>
+      <text data-keep="1" x="712" y="410" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Lakehouse//RT</text>
+      <rect x="712" y="415" width="118" height="19" rx="9.5" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".7"/>
+      <text data-keep="1" x="771" y="428.5" fontSize="13" fill="#ff8a73" textAnchor="middle">Public Preview</text>
+      <text data-keep="1" x="654" y="449" fontSize="13" fill="#d9c7c2">Real-time · high concurrency</text>
     </g>
 
     
@@ -136,14 +136,14 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <path className={at(reveal, 2)} id="lnApp2" d="M858,313 C 890,313 890,268 918,268" stroke="#e8c46a" strokeWidth="2.4" strokeOpacity=".6" strokeDasharray="5 7"/>
       <path className={at(reveal, 2)} id="lnApp3" d="M858,418 C 896,418 890,346 918,346" stroke="#ff8a73" strokeWidth="3" strokeOpacity=".8" strokeDasharray="5 6"/>
     </g>
-    <text className={at(reveal, 2)} x="730" y="238" fontSize="13.5" fill="#98c9b8" textAnchor="middle">high-concurrency · low-latency</text>
+    <text data-keep="1" className={at(reveal, 2)} x="730" y="238" fontSize="13.5" fill="#98c9b8" textAnchor="middle">high-concurrency · low-latency</text>
     <text className={at(reveal, 2)} x="730" y="252" fontSize="13.5" fill="#98c9b8" textAnchor="middle">transactions + PostGIS</text>
 
     
     <g className={at(reveal, 2, "reveal r4 node")}>
       <rect className="box" x="922" y="70" width="290" height="330" rx="16" fill="#16282f" stroke="#c8b6e2" strokeOpacity=".75" strokeWidth="1.5" filter="url(#shd2)"/>
       <circle cx="942" cy="88" r="4" fill="#ff3621"/><circle cx="956" cy="88" r="4" fill="#e8c46a"/><circle cx="970" cy="88" r="4" fill="#98c9b8"/>
-      <text x="1196" y="92" fontSize="14" fill="#a7b6ba" textAnchor="end">Application layer</text>
+      <text data-keep="1" x="1196" y="92" fontSize="14" fill="#a7b6ba" textAnchor="end">Application layer</text>
       <rect x="936" y="104" width="176" height="230" rx="10" fill="url(#mapG)"/><rect x="936" y="104" width="176" height="230" rx="10" fill="url(#mapgrid)" opacity=".8"/>
       <path d="M940,270 C 970,240 1000,276 1030,246 S 1085,220 1108,236" fill="none" stroke="#9fc3d6" strokeOpacity=".5" strokeWidth="1.5"/>
       <path d="M966,136 L1006,168 L1050,156 L1090,190 L1072,244 L1012,266 L970,234 Z" fill="rgba(200,182,226,.10)" stroke="#c8b6e2" strokeOpacity=".6"/>
@@ -152,8 +152,8 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <g><circle className="pulse p3" cx="984" cy="218" r="11" fill="#ff3621" opacity=".35"/><circle cx="984" cy="218" r="4.5" fill="#ff3621"/></g>
       <g><rect x="1120" y="104" width="78" height="22" rx="6" fill="#1f3841"/><rect x="1120" y="132" width="78" height="22" rx="6" fill="#1f3841"/><rect x="1120" y="160" width="78" height="22" rx="6" fill="#1f3841"/>
         <rect x="1128" y="112" width="44" height="6" rx="3" fill="#86999f"/><rect x="1128" y="140" width="56" height="6" rx="3" fill="#86999f"/><rect x="1128" y="168" width="36" height="6" rx="3" fill="#86999f"/></g>
-      <text x="1067" y="362" fontSize="16" fontWeight="600" fill="#f9f7f4" textAnchor="middle">Applications</text>
-      <text x="1067" y="380" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">backed by any of the three engines</text>
+      <text data-keep="1" x="1067" y="362" fontSize="16" fontWeight="600" fill="#f9f7f4" textAnchor="middle">Applications</text>
+      <text data-keep="1" x="1067" y="380" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">backed by any of the three engines</text>
     </g>
 
     

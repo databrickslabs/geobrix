@@ -79,7 +79,7 @@ export function Lod({ reveal }: DiagramProps) {
 
         {/* stage 0: the polygon and its triage */}
         <g className="reveal r1">
-          <text x="40" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">1 · TRIAGE</text>
+          <text data-keep="1" x="40" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">1 · TRIAGE</text>
           <g transform="translate(180,236)">
             <polygon points={poly(FULL)} fill="rgba(200,182,226,.10)" stroke="#c8b6e2" strokeWidth="1.4" strokeLinejoin="round" />
             <g fill="#c8b6e2" opacity=".85">
@@ -88,10 +88,10 @@ export function Lod({ reveal }: DiagramProps) {
               ))}
             </g>
           </g>
-          <text x="180" y="378" fontSize="16.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">One polygon, every vertex</text>
-          <text x="180" y="396" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">the registry counts vertices per asset</text>
+          <text data-keep="1" x="180" y="378" fontSize="16.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">One polygon, every vertex</text>
+          <text data-keep="1" x="180" y="396" fontSize="13.5" fill="#a7b6ba" textAnchor="middle">the registry counts vertices per asset</text>
           <rect x="70" y="414" width="220" height="24" rx="12" fill="#0f1e24" stroke="#c8b6e2" strokeOpacity=".7" />
-          <text x="180" y="430" fontSize="13.5" fill="#cfe0e6" textAnchor="middle">over the threshold → subdivide</text>
+          <text data-keep="1" x="180" y="430" fontSize="13.5" fill="#cfe0e6" textAnchor="middle">over the threshold → subdivide</text>
         </g>
 
         {/* stage 1: subdivide */}
@@ -99,7 +99,7 @@ export function Lod({ reveal }: DiagramProps) {
           <path id="pLodA" className="draw" pathLength="1" d="M310,236 C 336,224 364,248 392,236" fill="none" stroke="url(#flowLod)" strokeWidth="5" strokeLinecap="round" />
         </g>
         <g className={at(reveal, 1, "reveal r1")}>
-          <text x="420" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">2 · SUBDIVIDE</text>
+          <text data-keep="1" x="420" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">2 · SUBDIVIDE</text>
           <g transform="translate(540,236) scale(.9)">
             <g clipPath="url(#clipLodShape)">
               {CELLS.map(({ i, j }) => (
@@ -111,7 +111,7 @@ export function Lod({ reveal }: DiagramProps) {
           <g className="node">
             <rect className="box" x="430" y="352" width="220" height="64" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
             <g className="mono">
-              <text x="446" y="376" fontSize="15.5" fontWeight="700" fill="#f9f7f4">gbx_st_subdivide</text>
+              <text data-keep="1" x="446" y="376" fontSize="15.5" fontWeight="700" fill="#f9f7f4">gbx_st_subdivide</text>
             </g>
             <text x="446" y="395" fontSize="13.5" fill="#a7b6ba">pieces with a bounded vertex count</text>
             <text x="446" y="408" fontSize="13" fill="#86999f">where the product stops</text>
@@ -123,7 +123,7 @@ export function Lod({ reveal }: DiagramProps) {
           <path id="pLodB" className="draw" pathLength="1" d="M662,236 C 686,224 708,248 732,236" fill="none" stroke="url(#flowLod)" strokeWidth="5" strokeLinecap="round" />
         </g>
         <g className={at(reveal, 2, "reveal r1")}>
-          <text x="760" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">3 · ONE COPY PER BAND OF ZOOMS</text>
+          <text data-keep="1" x="760" y="52" fontSize="14" fill="#86999f" letterSpacing="1.6">3 · ONE COPY PER BAND OF ZOOMS</text>
           {BANDS.map((b, i) => (
             <g key={b.zoom} transform={`translate(${790 + i * 115},140)`}>
               <polygon points={poly(b.pts)} transform="scale(.36)" fill="rgba(200,182,226,.10)" stroke="#c8b6e2" strokeWidth="2.8" strokeLinejoin="round" />
@@ -134,19 +134,19 @@ export function Lod({ reveal }: DiagramProps) {
                   ))}
                 </g>
               )}
-              <text y="62" fontSize="15.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">{b.zoom}</text>
+              <text data-keep="1" y="62" fontSize="15.5" fontWeight="700" fill="#f9f7f4" textAnchor="middle">{b.zoom}</text>
               <text y="78" fontSize="13" fill="#a7b6ba" textAnchor="middle">{b.note}</text>
             </g>
           ))}
           <g className="mono">
-            <text x="960" y="256" fontSize="14" fill="#ff8a73" textAnchor="middle">st_simplify, with a tolerance per band</text>
+            <text data-keep="1" x="960" y="256" fontSize="14" fill="#ff8a73" textAnchor="middle">st_simplify, with a tolerance per band</text>
           </g>
 
           <path d="M960,268 V292" stroke="#a7b6ba" strokeWidth="1.6" fill="none" />
           <g className="node">
             <rect className="box" x="760" y="296" width="400" height="56" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
             <g className="mono">
-              <text x="776" y="320" fontSize="15.5" fontWeight="700" fill="#f9f7f4">gbx_st_asmvt_pyramid</text>
+              <text data-keep="1" x="776" y="320" fontSize="15.5" fontWeight="700" fill="#f9f7f4">gbx_st_asmvt_pyramid</text>
             </g>
             <text x="776" y="339" fontSize="13.5" fill="#a7b6ba">vector tiles for every zoom, from the right copy</text>
           </g>
@@ -154,17 +154,17 @@ export function Lod({ reveal }: DiagramProps) {
           <g className="node">
             <rect className="box" x="760" y="378" width="196" height="64" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
             <g className="mono">
-              <text x="776" y="402" fontSize="14.5" fontWeight="700" fill="#f9f7f4">gbx_tiles_write</text>
+              <text data-keep="1" x="776" y="402" fontSize="14.5" fontWeight="700" fill="#f9f7f4">gbx_tiles_write</text>
             </g>
-            <text x="776" y="420" fontSize="13.5" fill="#a7b6ba">a tile table, keyed by tile_id</text>
+            <text data-keep="1" x="776" y="420" fontSize="13.5" fill="#a7b6ba">a tile table, keyed by tile_id</text>
             <text x="776" y="434" fontSize="13" fill="#86999f">served by any engine</text>
           </g>
           <g className="node">
             <rect className="box" x="964" y="378" width="196" height="64" rx="12" fill="url(#tileLod)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdLod)" />
             <g className="mono">
-              <text x="980" y="402" fontSize="14.5" fontWeight="700" fill="#f9f7f4">gbx_tiles_to_pmtiles</text>
+              <text data-keep="1" x="980" y="402" fontSize="14.5" fontWeight="700" fill="#f9f7f4">gbx_tiles_to_pmtiles</text>
             </g>
-            <text x="980" y="420" fontSize="13.5" fill="#a7b6ba">one archive on a Volume</text>
+            <text data-keep="1" x="980" y="420" fontSize="13.5" fill="#a7b6ba">one archive on a Volume</text>
             <text x="980" y="434" fontSize="13" fill="#86999f">range reads, no server</text>
           </g>
         </g>

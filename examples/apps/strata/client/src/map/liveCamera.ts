@@ -9,6 +9,8 @@ export interface LiveCamera {
 class LiveCameraStore {
   private value: LiveCamera | null = null;
   private listeners = new Set<() => void>();
+  /** Who published the value now: a map that is torn down clears only what it published, not what a newer map has since said. */
+  private owner: object | null = null;
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
@@ -17,7 +19,16 @@ class LiveCameraStore {
 
   get = (): LiveCamera | null => this.value;
 
-  set(next: LiveCamera | null): void {
+  /** Clears the camera if `owner` published it. */
+  release(owner: object): void {
+    if (this.owner === owner) {
+      this.owner = null;
+      this.set(null);
+    }
+  }
+
+  set(next: LiveCamera | null, owner: object | null = null): void {
+    if (next) this.owner = owner;
     const v = this.value;
     if (v === next || (v && next && v.zoom === next.zoom && v.center[0] === next.center[0] && v.center[1] === next.center[1])) return;
     this.value = next;

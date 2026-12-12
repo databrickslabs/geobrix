@@ -26,7 +26,7 @@ const num = (v: unknown, digits = 0): string => {
   return v === null || v === undefined || v === "" || !Number.isFinite(n) ? DASH : n.toLocaleString("en-US", { maximumFractionDigits: digits });
 };
 
-/** A well's operator as the card says it: a well with no operator on record says so, in words, never a dash. */
+/** The operator of a well from a query row, where the column is always there: a well with none on record says so, in words, never a dash. */
 export const NO_OPERATOR = "not on file";
 const operatorOf = (v: unknown): string => {
   const s = show(v);
@@ -61,8 +61,13 @@ export function tileCard(sourceLayer: string, props: Props): FeatureCard | null 
       return { layer: "pipelines", title: p.pipeline_type ? words(show(p.pipeline_type)) : "Pipeline", rows: [{ l: "Operator", v: show(p.operator) }] };
     case "roads":
       return { layer: "roads", title: p.road_class ? `${words(show(p.road_class))} road` : "Road", rows: [{ l: "Class", v: show(p.road_class) }] };
-    case "wells":
-      return { layer: "wells", title: "Well", rows: [{ l: "Operator", v: operatorOf(p.operator) }, { l: "Status", v: show(p.status) }] };
+    case "wells": {
+      // The wells tile carries `status`, `state`, and `operator` and `spud_year` when the well has them (a property with no value is left out
+      // of a tile), and `well_id` from z12 up. So a well with no operator property has none on file, and a missing spud year is not shown.
+      const has = (k: string) => show(p[k]) !== DASH;
+      const rows = [{ l: "Operator", v: operatorOf(p.operator) }, { l: "Status", v: show(p.status) }, ...(has("spud_year") ? [{ l: "Spud year", v: show(p.spud_year) }] : [])];
+      return { layer: "wells", title: has("well_id") ? show(p.well_id) : "Well", rows };
+    }
     default:
       return null;
   }

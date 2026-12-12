@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { describe, expect, test } from "vitest";
-import { extractSnippet, extractAll, renderSql, sourceKey, SQL_TOKENS } from "../../../scripts/extract_sources.mjs";
+import { extractSnippet, extractAll, loadHighlighter, renderSql, sourceKey, SQL_TOKENS } from "../../../scripts/extract_sources.mjs";
 import { sourceKey as clientKey } from "../shell/sources";
 
 const py = [
@@ -139,5 +140,24 @@ describe("SQL templates", () => {
   test("every token the real raster SQL uses has a rendering", () => {
     const names = Object.keys(SQL_TOKENS);
     for (const n of ["gbx", "rasters", "read_res", "footprint_hit", "aoi_geom", "aoi_area_m2", "function"]) expect(names).toContain(n);
+  });
+});
+
+describe("the highlighted code the sheet injects is escaped", () => {
+  // The sheet puts the extracted `html` in the page as markup, so a snippet that holds markup must come out as text.
+  const hostile: [string, string][] = [
+    ["python", '# </code><img src=x onerror="alert(1)">\nx = "<script>alert(1)</script>"'],
+    ["sql", "SELECT '</code><img src=x onerror=alert(1)>' AS a, \"<script>alert(2)</script>\" AS b -- <svg onload=alert(3)>"],
+    ["typescript", "const a = `</code><img src=x onerror=alert(1)>`; // <script>alert(2)</script>"],
+  ];
+  test.each(hostile)("%s: no tag but span survives, and nothing can run", async (lang, code) => {
+    const html = (await loadHighlighter())(code, lang)!;
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    expect([...host.querySelectorAll("*")].filter((e) => e.tagName !== "SPAN")).toEqual([]);
+    expect(html).not.toMatch(/<(script|img|svg|iframe)/i);
+    expect(host.textContent).toContain("alert(");
+    // Inert: no attribute that is an event handler on any element.
+    for (const e of host.querySelectorAll("*")) for (const a of e.getAttributeNames()) expect(a).toMatch(/^class$/);
   });
 });

@@ -1,4 +1,4 @@
-// The sheet covers the right of the stage; on an explain step the drawing moves (or, for a wide component, shrinks) so the component
+// The sheet covers the right of the stage; on an explain step the drawing moves so the component
 // the sheet is about stays in view to the left of it, for every component with an entry, and goes back when the sheet closes.
 import { expect, test } from "@playwright/test";
 import { hashOf, openApp, VIEWPORTS, watch } from "./helpers";
@@ -47,6 +47,14 @@ for (const vp of VIEWPORTS) {
       const r = await read();
       expect(r.right, `${where}: the component ends before the sheet (${JSON.stringify(r)})`).toBeLessThanOrEqual(r.sheetLeft - 8);
       expect(r.left, `${where}: the component starts inside the window`).toBeGreaterThanOrEqual(8);
+      // Never scaled: the text of the drawing is still at the floor with the sheet open.
+      expect(r.panned, `${where}: the drawing moves, it does not shrink`).not.toBe("scaled");
+      const smallest = await page.evaluate(() => {
+        const svg = document.querySelector<SVGSVGElement>(".dg-body > svg")!;
+        const scale = svg.getScreenCTM()!.a;
+        return Math.min(...[...svg.querySelectorAll<SVGTextElement>("text")].filter((t) => !t.closest(".gone") && getComputedStyle(t).display !== "none" && t.getBoundingClientRect().width > 0).map((t) => parseFloat(getComputedStyle(t).fontSize) * scale));
+      });
+      expect(smallest, `${where}: the smallest word with the sheet open`).toBeGreaterThanOrEqual((vp.width >= 1800 ? 16 : 13) - 0.06);
       if (r.panned) moved.push(`${where}: ${r.panned}`);
       await page.keyboard.press("Escape");
       await expect(sheet).toBeHidden();

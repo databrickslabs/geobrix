@@ -19,6 +19,9 @@ targets:
       # The Lakehouse//RT warehouse (type REALTIME), when the workspace has one.
       rt_warehouse_id: <your RT warehouse id>
       lakebase_project: strata
+      # The branch and database the app's postgres resource uses; empty takes the project's default branch and its first database.
+      lakebase_branch: projects/<project>/branches/<branch>
+      lakebase_database: projects/<project>/branches/<branch>/databases/<database>
       region: <cloud region, for example us-west-2>
   run:
     workspace:
@@ -27,4 +30,6 @@ targets:
       warehouse_id: <your warehouse id>
       rt_warehouse_id: <your RT warehouse id, once the workspace has one>
       lakebase_project: strata
+      lakebase_branch: projects/<project>/branches/<branch>
+      lakebase_database: projects/<project>/branches/<branch>/databases/<database>
       region: <cloud region>

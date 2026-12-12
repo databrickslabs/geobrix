@@ -18,6 +18,13 @@ variables:
   rt_warehouse_id: {default: ""}
   # The Lakebase project that holds the synced tables and the saved areas of interest.
   lakebase_project: {default: strata}
+  # The Lakebase branch and database, as resource names (projects/<project>/branches/<branch>[/databases/<database>]). Empty uses
+  # the project's `production` branch and its only database. The app's postgres resource reads the same two values.
+  lakebase_branch: {default: ""}
+  lakebase_database: {default: ""}
+  # The Unity Catalog catalog that registers the Lakebase database; the synced tables are made in it. Empty means `<schema>_lb`.
+  # The serving task makes the project and the catalog when they are missing and reuses them when they are there.
+  lakebase_catalog: {default: ""}
   # The Genie space over the Strata tables. Empty until the genie task has seeded one.
   genie_space_id: {default: ""}
   # The cloud region of the Zerobus endpoint. Empty uses the metastore's region.
@@ -47,6 +54,17 @@ variables:
   # A bundle installs the wheel from a Volume: bundle dependency paths cannot hold a URL with extras.
   # Stage the wheel with the steps on the installation page: https://databrickslabs.github.io/geobrix/docs/installation
   gbx_wheel: {default: "/Volumes/geospatial_docs/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl"}
+  # "true" runs the telemetry pipeline continuously (a row is in telemetry a few seconds after Zerobus lands it); otherwise an update runs when you start one.
+  telemetry_continuous: {default: "false"}
+  # The replay file holds this many hours of readings, back from the newest, and one reading of a gauge in each replay_step_minutes.
+  replay_hours: {default: "24"}
+  replay_step_minutes: {default: "30"}
+  # The Databricks App whose service principal the grant jobs grant.
+  app_name: {default: strata}
+  # The serving task's steps (gold, functions, comments, rt, lakebase, check, measure), as a comma list. Empty runs all but measure.
+  serving_steps: {default: ""}
+  # The genie task's steps (seed, ask), as a comma list. Empty runs both.
+  genie_steps: {default: ""}
 
 resources:
   pipelines:
@@ -91,6 +109,27 @@ resources:
       environment:
         dependencies:
           - ${var.gbx_wheel}
+      configuration:
+        strata.catalog: ${var.catalog}
+        strata.schema: ${var.schema}
+        strata.volume: ${var.volume}
+        pipelines.numUpdateRetryAttempts: "1"
+        pipelines.maxFlowRetryAttempts: "0"
+
+    # Telemetry runs on its own: Zerobus keeps writing telemetry_raw, so the pipeline is short, and continuous in the run target.
+    # Start it with `databricks bundle run strata_lf_telemetry`. A continuous pipeline starts at deploy: make telemetry_raw first (telemetry_setup).
+    # It is not a job task: a job task fails on a continuous pipeline with `Pipeline update already in progress`. No wheel is needed (product `st_*` only).
+    strata_lf_telemetry:
+      name: strata_lf_telemetry
+      serverless: true
+      channel: ${var.pipeline_channel}
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      continuous: ${var.telemetry_continuous}
+      root_path: ./transformations
+      libraries:
+        - glob:
+            include: transformations/telemetry.py
       configuration:
         strata.catalog: ${var.catalog}
         strata.schema: ${var.schema}
@@ -209,6 +248,103 @@ resources:
               - "--force"
               - ${var.raster_force}
           environment_key: strata_env
+        # The Zerobus target table telemetry_raw. Run it before the first update of the telemetry pipeline.
+        - task_key: telemetry_setup
+          depends_on:
+            - task_key: verify
+          max_retries: 0
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./ingest/raw_table.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+          environment_key: strata_env
+        # The replay file of the app: <volume>/replay/usgs_<date>.jsonl, from the staged USGS readings.
+        - task_key: replay_fixture
+          depends_on:
+            - task_key: land
+          max_retries: 0
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./replay/build_replay.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--hours"
+              - ${var.replay_hours}
+              - "--step-minutes"
+              - ${var.replay_step_minutes}
+          environment_key: strata_env
+        # The gold layer: the lookup tables, the functions (screen_aoi, wells_on_slope, assets_near, latest_readings, tile), comments and
+        # tags, the Lakehouse//RT check, Lakebase (project, catalog, synced tables, PostGIS) and the checks of each against an oracle.
+        # Needs the telemetry pipeline to have run once (gauges_latest): `databricks bundle run strata_lf_telemetry`.
+        - task_key: serving
+          depends_on:
+            - task_key: tiles
+            - task_key: raster_tiles
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 5400
+          spark_python_task:
+            python_file: ./serving/serving_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - ${var.serving_steps}
+              - "--warehouse-id"
+              - ${var.warehouse_id}
+              - "--rt-warehouse-id"
+              - ${var.rt_warehouse_id}
+              - "--gbx-wheel"
+              - ${var.gbx_wheel}
+              - "--gbx-uc-schema"
+              - ${var.gbx_uc_schema}
+              - "--lakebase-project"
+              - ${var.lakebase_project}
+              - "--lakebase-branch"
+              - ${var.lakebase_branch}
+              - "--lakebase-database"
+              - ${var.lakebase_database}
+              - "--lakebase-catalog"
+              - ${var.lakebase_catalog}
+          environment_key: serving_env
+        # The Genie space over the Strata tables and functions, and the agent question asked of it for both preset areas.
+        - task_key: genie
+          depends_on:
+            - task_key: serving
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3600
+          spark_python_task:
+            python_file: ./genie/genie_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - ${var.genie_steps}
+              - "--warehouse-id"
+              - ${var.warehouse_id}
+              - "--gbx-uc-schema"
+              - ${var.gbx_uc_schema}
+          environment_key: strata_env
       environments:
         - environment_key: strata_env
           spec:
@@ -218,6 +354,13 @@ resources:
             dependencies:
               # Single-pass wheel+extras install. `databricks` is the SDK the verify task calls the workspace APIs with.
               - ${var.gbx_wheel}[databricks]
+        # The serving task also connects to Lakebase over Postgres: `psycopg`.
+        - environment_key: serving_env
+          spec:
+            environment_version: "6"
+            dependencies:
+              - ${var.gbx_wheel}[databricks]
+              - "psycopg[binary]>=3.2,<4"
         # The land task also reads the STAC catalog (imagery and elevation): the `stac` extra.
         - environment_key: strata_land_env
           spec:
@@ -228,6 +371,76 @@ resources:
         quartz_cron_expression: "0 0 7 * * ?"
         timezone_id: "America/Chicago"
         pause_status: PAUSED
+
+    # Run once after the app is deployed, and after one update of the telemetry pipeline: `databricks bundle run strata_lf_telemetry_grant`.
+    # It fails, naming the table, when gauges_latest does not exist yet.
+    strata_lf_telemetry_grant:
+      name: strata_lf_telemetry_grant
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: grant
+          max_retries: 0
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./ingest/raw_table.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--grant-app"
+              - ${var.app_name}
+          environment_key: grant_env
+      environments:
+        - environment_key: grant_env
+          spec:
+            environment_version: "6"
+
+    # Run once after the app is deployed, after the telemetry pipeline and the serving task: `databricks bundle run strata_lf_serving_grant`.
+    # It grants the app's service principal what the gold functions, the tiles and the Lakebase tables need, and fails, naming
+    # everything that is missing (a table, a function, the Postgres role the app's postgres resource makes), before it grants any of it.
+    strata_lf_serving_grant:
+      name: strata_lf_serving_grant
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: grant
+          max_retries: 0
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./serving/serving_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - "grants"
+              - "--grant-app"
+              - ${var.app_name}
+              - "--warehouse-id"
+              - ${var.warehouse_id}
+              - "--gbx-uc-schema"
+              - ${var.gbx_uc_schema}
+              - "--lakebase-project"
+              - ${var.lakebase_project}
+              - "--lakebase-branch"
+              - ${var.lakebase_branch}
+              - "--lakebase-database"
+              - ${var.lakebase_database}
+              - "--lakebase-catalog"
+              - ${var.lakebase_catalog}
+          environment_key: serving_env
+      environments:
+        - environment_key: serving_env
+          spec:
+            environment_version: "6"
+            dependencies:
+              - ${var.gbx_wheel}[databricks]
+              - "psycopg[binary]>=3.2,<4"
 
 targets:
   # No `mode: development` on purpose: dev mode force-prefixes every resource with

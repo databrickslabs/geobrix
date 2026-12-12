@@ -1,0 +1,51 @@
+-- wells_on_slope(aoi_wkt, min_slope_pct): the wells inside an area whose ground slope is at least a grade, with the HUC-12
+-- watershed each sits in and how many gauges of that watershed are falling. A Unity Catalog SQL table function, run on a SQL
+-- warehouse (it reads the slope raster through a FILE column). The slope is read as a window of the area (`gbx_rst_fromfile`,
+-- at its own pixel size, or coarser when the area would hold more than 8 million pixels) and sampled at each well with
+-- `gbx_rst_sample`. This is the table behind the question "wells on slopes over 10% inside watersheds whose gauges are falling".
+CREATE OR REPLACE FUNCTION {{function}}(
+  aoi_wkt STRING COMMENT 'The area of interest as WKT in EPSG:4326, longitude first',
+  min_slope_pct DOUBLE DEFAULT 10.0 COMMENT 'The least slope, as a percent grade (rise over run times 100). Default 10.'
+)
+RETURNS TABLE (well_id STRING, state STRING, operator STRING, status STRING, lon DOUBLE, lat DOUBLE, slope_pct DOUBLE, huc12 STRING, watershed STRING, gauges_falling INT)
+COMMENT 'The wells inside an area of interest whose ground slope is at least min_slope_pct percent (default 10), with their slope_pct, the HUC-12 watershed they sit in (huc12 and watershed) and gauges_falling, the number of stream gauges in that watershed whose trend is falling. Filter gauges_falling > 0 for wells in watersheds whose gauges are falling. A well on the line between two watersheds appears once for each. An area outside the slope raster or without wells gives no rows. Runs on a SQL warehouse; the slope read takes about 10 to 30 s. aoi_wkt is a WKT polygon in EPSG:4326. Example: SELECT * FROM wells_on_slope(''POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))'', 10)'
+RETURN
+WITH aoi AS (
+  SELECT g, coalesce({{st_area}}({{st_transform}}(g, 5070)), 0.0) AS area_m2
+  FROM (SELECT {{aoi_geom}} AS g)
+),
+slope_tile AS (
+  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', greatest(r.res_m, sqrt(aoi.area_m2 / {{window_pixels}}))) AS t
+  FROM {{rasters}} r CROSS JOIN aoi
+  WHERE r.kind = 'slope' AND aoi.area_m2 > 0 AND {{st_intersects}}(r.footprint, aoi.g)
+),
+wells_in AS (
+  SELECT w.well_id, w.state, w.operator, w.status, w.geom
+  FROM {{wells}} w CROSS JOIN aoi
+  WHERE {{st_intersects}}(w.geom, aoi.g)
+),
+sampled AS (
+  SELECT w.well_id, w.state, w.operator, w.status, w.geom,
+         try_element_at({{gbx}}gbx_rst_sample(s.t, w.geom, 'EPSG:4326'), 1) AS slope_pct
+  FROM wells_in w CROSS JOIN slope_tile s
+),
+steep AS (
+  SELECT * FROM sampled WHERE slope_pct >= wells_on_slope.min_slope_pct
+),
+ws AS (
+  SELECT s.huc, s.name, s.geom
+  FROM {{watersheds}} s CROSS JOIN aoi
+  WHERE s.huc_level = 12 AND {{st_intersects}}(s.geom, aoi.g)
+),
+falling AS (
+  SELECT ws.huc, count(DISTINCT g.gauge_id) AS n
+  FROM ws JOIN {{gauges}} g ON {{st_intersects}}(ws.geom, g.geom) AND g.trend = 'falling'
+  GROUP BY ws.huc
+)
+SELECT st.well_id, st.state, st.operator, st.status, {{st_x}}(st.geom) AS lon, {{st_y}}(st.geom) AS lat,
+       CAST(st.slope_pct AS DOUBLE) AS slope_pct, ws.huc AS huc12, ws.name AS watershed,
+       CAST(coalesce(f.n, 0) AS INT) AS gauges_falling
+FROM steep st
+LEFT JOIN ws ON {{st_intersects}}(ws.geom, st.geom)
+LEFT JOIN falling f ON f.huc = ws.huc
+ORDER BY st.slope_pct DESC, st.well_id

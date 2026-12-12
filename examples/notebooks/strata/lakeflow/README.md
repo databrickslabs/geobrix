@@ -138,6 +138,33 @@ databricks pipelines stop <pipeline id> --profile <profile>
 
 A job task cannot start an update of a continuous pipeline, so the pipeline is not a task of `strata_lf_job`. A later `bundle deploy` without the variable sets the pipeline back to triggered and does not start it (checked: state `IDLE`, not continuous). The app's dots do not need the pipeline (only the trend and the history do), so a stopped pipeline does not break the act.
 
+8. **serving** runs `serving/serving_task.py` after `tiles` and `raster_tiles`. It needs `gauges_latest`, so run one telemetry update first. The same functions are served by three engines. Each step can run alone (`--var serving_steps=comments,check`).
+
+| Engine | What it serves | How the app calls it |
+|---|---|---|
+| DBSQL | `screen_aoi(aoi_wkt, aoi_name)` and `wells_on_slope(aoi_wkt, min_slope_pct)`: joins, tessellation and a raster read | `SELECT metric, value, unit, detail FROM <catalog>.<schema>.screen_aoi(:aoi_wkt)` |
+| Lakehouse//RT | The lookups: `assets_near(lon, lat, radius_m)`, `latest_readings(aoi_wkt)`, `tile(tileset, z, x, y)`, and the `tiles` view by `tile_id` | `SELECT * FROM <catalog>.<schema>.assets_near(:lon, :lat, :radius_m)` |
+| Lakebase | WKB copies of the wells, the federal land and the HUC-12 watersheds (synced tables `wells_sync`, `federal_land_sync`, `aoi_watersheds_sync`) and the native tables `saved_aoi` and `annotation` | `ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.wkb), 4326), a.geom)` |
+
+- **`serving/sql/*.sql` are the function bodies.** Each is one `CREATE OR REPLACE FUNCTION` with double-brace names that `serving/_gold.py` fills: the tables, and the product spatial functions. A host test fills the same file with shapely stand-ins and compares every number with an oracle computed in Python from the same rows (`tests/test_screening.py`); the `check` step does the same on the workspace. The file `screen_aoi.sql` has the join rules in its header.
+- **`screen_aoi` joins the monster polygon through its H3 cells.** The area is tessellated to resolution 8, the cells are joined to `monster_chips` on the cell id, and only a cell that is an edge cell of both gets an `st_intersection`. The rest of the federal land is intersected directly. The metrics are `wells_total`, `wells_tx`, `wells_nm`, `wells_<status>` (with the Texas and New Mexico split in `detail`), `pipeline_km`, `federal_land_pct`, `roads_km`, `watersheds_hu12`, `gauges_in_watersheds`, `gauges_falling` and the six raster metrics. An area that is outside the data, has no area, or is not valid WKT gives 0 for each: it never raises. A bowtie is repaired with `st_makevalid`.
+- **The raster metrics of a preset come from a table.** `aoi_name` `hero` or `escarpment` reads `aoi_raster_stats_preset`, so the call returns in about 2 s. With no name, the exact polygon of a preset (`st_equals`) is read as that preset too. Any other area calls `aoi_raster_stats` (13 to 15 s warm, 30 to 55 s cold). The function's argument is NULL for a preset, so the raster function returns at once. A name always wins over the polygon: pass the name only with that preset's own polygon.
+- **The raster read is sized from the box of the area, in powers of two of the pixel size.** The read window is the box of the area, so a bowtie or a long diagonal needs the box's pixel size. A request between two overviews of a COG is served from the finer one, so the size is rounded up to the next power of two of the raster's own. An area of a few thousand square kilometres therefore reads at an overview and answers, and never trips the read cap.
+- **`wells_on_slope` is the table behind the agent question** ("wells on slopes over 10% inside watersheds whose gauges are falling"): it samples the slope raster at each well in the area (`gbx_rst_sample`) and gives the HUC-12 watershed and the number of falling gauges in it.
+- **`assets_near` and `tile` run on RT:** H3 cells first (`wells_h3`, clustered by cell, resolution 9), then `st_distancesphere`; the tile id is the PMTiles Hilbert id worked out in plain SQL (equal to `gbx_tile_id` at every zoom, tested), so no Python function is called. Lakehouse//RT can read the `tiles` view (a `UNION ALL` of the three tile tables), so the app looks tiles up on the view by `tile_id` and needs no per-table fallback.
+- **Lakebase carries WKB and rebuilds the geometry in Postgres.** A synced table cannot hold GEOMETRY, and a generated column is dropped when the table is synced again, so each synced table has a view (`wells_geo`, `federal_land_geo`, `aoi_watersheds_geo`) and an expression GiST index on `ST_SetSRID(ST_GeomFromWKB(wkb), 4326)`, which is the expression the app queries. `saved_aoi.geom` is `geometry(Geometry, 4326)`: a polygon or a multipolygon.
+- **The project and its catalog are made when missing.** The `lakebase` step creates the Lakebase project (`lakebase_project`) and the Unity Catalog catalog over its database (`lakebase_catalog`, default `<schema>_lb`), or reuses them, and prints which. Some workspaces tag new catalogs for removal; a redeploy recreates the Lakebase catalog.
+- **Comments and tags.** Every table and column the functions and the agent use has a comment, and each table has the tag `strata_asset_class` (`vector`, `raster`, `telemetry` or `semi_structured`; Unity Catalog does not allow a dot in a tag key).
+- **`measure`** runs each engine 5 times, warm, and keeps the medians in `<schema>.engine_latency`.
+
+9. **genie** runs `genie/genie_task.py` after `serving`: it creates or updates the Genie space (`genie/_space.py`: the tables, the functions, the instructions and five example queries, among them the agent question for the hero and the escarpment area), asks it that question for both areas, and keeps what it wrote and answered in `<schema>.genie_answers`. It prints the space id: set `genie_space_id` to it for the app.
+
+Runbook for the gold layer, after the telemetry runbook above and the app deploy:
+
+1. `bash scripts/commands/gbx-test-sdp.sh --bundle examples/notebooks/strata/lakeflow --profile <profile> --job strata_lf_job --only serving,genie --no-table-check` (`serving_steps=measure` adds the latency run).
+2. Deploy the app with `lakebase_branch`, `lakebase_database` and `genie_space_id` in the override.
+3. **Grant:** `databricks bundle run strata_lf_serving_grant --profile <profile>`. It looks for everything it grants first (tables, functions, the Postgres role and tables) and fails, naming what is missing, before it grants any of it. It grants `SELECT` and `EXECUTE` in Unity Catalog, then the Postgres privileges, and checks each. The Postgres role of the app exists after the app is deployed with its `postgres` resource.
+
 The transformations call the product `st_*` functions through `transformations/_geo.py`. The host tests pass shapely stand-ins for them; the dev run checks the product functions.
 
 ## Deploy and run
@@ -163,7 +190,12 @@ The target `dev` is the default. The target `run` is the workspace the demo runs
 | `volume` | `data` | Volume for raw files and tile archives |
 | `warehouse_id` | empty | SQL warehouse; empty runs the check's SQL on the task |
 | `rt_warehouse_id` | empty | The Lakehouse//RT warehouse |
-| `lakebase_project` | `strata` | Lakebase project |
+| `lakebase_project` | `strata` | Lakebase project; the serving task makes it when it is missing |
+| `lakebase_branch` | empty | Lakebase branch (`projects/<project>/branches/<branch>`); empty is the project's default branch |
+| `lakebase_database` | empty | Lakebase database (`.../databases/<database>`); empty is the branch's first |
+| `lakebase_catalog` | empty | Unity Catalog catalog over the Lakebase database; empty is `<schema>_lb` |
+| `serving_steps` | empty | Steps of `serving` (`gold`, `functions`, `comments`, `rt`, `lakebase`, `check`, `measure`); empty runs all but `measure` |
+| `genie_steps` | empty | Steps of `genie` (`seed`, `ask`); empty runs both |
 | `genie_space_id` | empty | Genie space over the Strata tables |
 | `region` | empty | Cloud region for the Zerobus endpoint; empty uses the metastore region |
 | `zerobus_endpoint` | empty | Full Zerobus host; empty builds it from the workspace id and the region |

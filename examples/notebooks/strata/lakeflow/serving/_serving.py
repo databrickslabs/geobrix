@@ -1,0 +1,329 @@
+"""The pure parts of the serving task: names, SQL text, comments, tags, grants and the Lakebase statements.
+
+Nothing here talks to a workspace, so the tests run it as it is. `serving_task.py` runs the statements.
+
+What the three engines serve:
+
+- DBSQL runs `screen_aoi` and `wells_on_slope` (joins, tessellation, a raster read) and the registry.
+- Lakehouse//RT runs the lookups: `assets_near`, `latest_readings`, `tile` and the `tiles` view by key.
+- Lakebase holds WKB copies of the wells, the federal land and the HUC-12 watersheds (a synced table cannot carry GEOMETRY), a view and an
+  expression index that rebuild the PostGIS geometry, and two native tables: `saved_aoi` and `annotation`.
+"""
+
+import re
+
+# --- names ---------------------------------------------------------------------------------------------------------------
+
+# the Delta tables behind the Lakebase synced tables: the same rows as the silver tables, with the geometry as WKB
+LAKEBASE_SOURCES = {
+    "wells_sync": {
+        "source": "wells_wkb",
+        "key": "well_id",
+        "ddl": (
+            "SELECT well_id, api, state, operator, status, well_type, spud_date, st_asbinary(geom) AS wkb "
+            "FROM {schema}.wells WHERE geom IS NOT NULL"
+        ),
+        "comment": "The wells of Texas and New Mexico with the position as WKB (EPSG:4326): the source of the Lakebase synced table wells_sync, which cannot carry GEOMETRY",
+    },
+    "federal_land_sync": {
+        "source": "federal_land_wkb",
+        "key": "feature_id",
+        "ddl": (
+            "SELECT feature_id, own_type, own_name, mang_type, mang_name, unit_name, des_type, gap_status, gis_acres, state, "
+            "st_asbinary(geom) AS wkb FROM {schema}.silver_federal_land WHERE geom IS NOT NULL"
+        ),
+        "comment": "Federal land features with the outline as WKB (EPSG:4326): the source of the Lakebase synced table federal_land_sync",
+    },
+    "aoi_watersheds_sync": {
+        "source": "aoi_watersheds_wkb",
+        "key": "feature_id",
+        "ddl": (
+            "SELECT feature_id, huc_level, huc, name, states, area_sqkm, st_asbinary(geom) AS wkb "
+            "FROM {schema}.silver_watersheds WHERE geom IS NOT NULL AND huc_level = 12"
+        ),
+        "comment": "The HUC-12 watersheds with the outline as WKB (EPSG:4326): the source of the Lakebase synced table aoi_watersheds_sync",
+    },
+}
+WELLS_H3 = "wells_h3"
+WELLS_H3_RES = 9
+
+# the tables and views the app's service principal reads, and the functions it calls
+READ_TABLES = [
+    "assets", "wells", "wells_h3", "silver_federal_land", "silver_pipelines", "silver_roads", "silver_watersheds", "monster_chips",
+    "lod_federal_land", "lod_pipelines", "lod_roads", "lod_watersheds", "rasters", "aoi_raster_stats_preset", "tiles", "tiles_mvt", "tiles_png",
+    "tiles_webp", "gauges_latest", "telemetry", "telemetry_raw",
+]
+FUNCTIONS = ["screen_aoi", "wells_on_slope", "assets_near", "latest_readings", "tile", "aoi_raster_stats"]
+# `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
+GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample"]
+# what Lakehouse//RT reads: no FILE column, no Python function with a Volume dependency
+RT_TABLES = ["tiles", "tiles_mvt", "tiles_png", "tiles_webp", "assets", "wells", "wells_h3", "gauges_latest", "aoi_raster_stats_preset"]
+RT_FUNCTIONS = ["assets_near", "latest_readings", "tile"]
+
+# the tag of every table: vector, raster, telemetry or semi_structured. The key has no dot (Unity Catalog refuses a dot in a tag key).
+TAG_KEY = "strata_asset_class"
+TAGS = {
+    **{t: "vector" for t in (
+        "assets", "wells", "wells_h3", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_pipelines",
+        "silver_roads", "silver_watersheds", "monster_chips", "monster_parts", "lod_federal_land", "lod_pipelines", "lod_roads",
+        "lod_watersheds", "tiles_mvt")},
+    **{t: "raster" for t in ("rasters", "aoi_raster_stats_preset", "tiles_png", "tiles_webp")},
+    **{t: "telemetry" for t in ("telemetry", "gauges_latest", "telemetry_rejects")},
+    "telemetry_raw": "semi_structured",
+}
+
+# (table comment or None, {column: comment}) for the tables that were made without them. A comment that is there is not touched.
+COMMENTS = {
+    "wells": (None, {
+        "well_id": "Stable id: TX-<RRC unique id> or NM-<OCD global id>",
+        "api": "API well number as 42-CCC-NNNNN for Texas (null when the source has a short one), the OCD API for New Mexico",
+        "state": "TX or NM",
+        "operator": "Operator name; null for Texas, whose source layer has none",
+        "status": "Common status: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled or Unknown",
+        "status_raw": "The regulator's own status words",
+        "well_type": "The regulator's own well type words",
+        "spud_date": "Date drilling began; null for Texas and for placeholder dates",
+        "source": "Which regulator layer the row came from",
+        "geom": "Well position, GEOMETRY(4326)",
+    }),
+    "wells_h3": ("Wells with their H3 cell at resolution 9, clustered by cell: assets_near reads the cells around a point, then measures the distance. Same rows as wells.", {
+        "well_id": "Stable id, as in wells", "state": "TX or NM", "operator": "Operator name; null for Texas",
+        "status": "Common status, as in wells", "well_type": "The regulator's own well type words",
+        "h3": "H3 cell id at resolution 9 (edge about 174 m) of the well", "geom": "Well position, GEOMETRY(4326)",
+    }),
+    "silver_federal_land": (None, {
+        "asset_id": "Registry id of the source, strata.federal_land", "feature_id": "Id of the feature in the source; the BLM surface of New Mexico is one dissolved feature, blm_surface_nm",
+        "own_type": "Owner type", "own_name": "Owner name", "mang_type": "Manager type", "mang_name": "Managing agency, for example BLM",
+        "unit_name": "Name of the unit", "des_type": "Designation type", "gap_status": "GAP status code of protection",
+        "gis_acres": "Area in acres from the source", "state": "State", "geom": "Outline, GEOMETRY(4326)",
+    }),
+    "silver_pipelines": (None, {
+        "asset_id": "Registry id of the source, strata.pipelines", "feature_id": "Id of the feature in the source", "pipeline_type": "Type of pipeline",
+        "operator": "Operator name", "status": "Status in the source", "geom": "Line, GEOMETRY(4326)",
+    }),
+    "silver_roads": (None, {
+        "asset_id": "Registry id of the source, strata.roads", "feature_id": "Id of the feature in the source", "subtype": "road, rail or water",
+        "road_class": "Road class: motorway, primary, secondary, tertiary, residential, track and so on", "subclass": "Finer class",
+        "name": "Name, when there is one", "geom": "Line, GEOMETRY(4326)",
+    }),
+    "silver_watersheds": (None, {
+        "asset_id": "Registry id of the source, strata.watersheds", "feature_id": "Id of the feature in the source",
+        "huc_level": "Hydrologic unit level: 4, 8 or 12 digits of the code", "huc": "Hydrologic unit code", "name": "Name of the watershed",
+        "states": "States the watershed touches", "area_sqkm": "Area in square kilometres from the source", "geom": "Outline, GEOMETRY(4326)",
+    }),
+    "monster_chips": (None, {
+        "asset_id": "Registry id of the source", "feature_id": "The feature that was cut", "cell": "H3 cell id at resolution 8",
+        "core": "True when the cell lies wholly inside the feature (chip is then the whole cell)", "chip": "The part of the feature inside the cell, GEOMETRY(4326)",
+    }),
+    "monster_parts": (None, {
+        "asset_id": "Registry id of the source", "feature_id": "The feature that was split", "part": "Number of the part", "geom": "The part, at most 256 vertices, GEOMETRY(4326)",
+    }),
+    **{f"lod_{layer}": (None, {
+        "asset_id": "Registry id of the source", "feature_id": "Id of the feature in the source",
+        "band": "Level of detail, 0 (coarsest, zoom 5 to 7) to 3 (the original, zoom 14 and up)", "geom": "The feature simplified for the band, GEOMETRY(4326)",
+    }) for layer in ("federal_land", "pipelines", "roads", "watersheds")},
+    "gauges_latest": (None, {
+        "value": "The newest value, in the unit of the gauge's parameter", "trend": "rising, falling or flat over the 24 hours before the newest reading; null with fewer than two readings",
+        "geom": "Gauge position, GEOMETRY(4326)",
+    }),
+    "telemetry": (None, {
+        "gauge_id": "The gauge: a USGS monitoring location id", "ts": "When the producer sent the reading", "source_ts": "The gauge's own time of the reading",
+        "value": "The value", "unit": "Unit of the value", "parameter": "What is measured, for example discharge or gage height",
+        "site_name": "Name of the site", "geom": "Gauge position, GEOMETRY(4326)", "payload": "The reading as sent, VARIANT", "ingested_at": "When the reading landed",
+    }),
+    "telemetry_rejects": (None, {
+        "gauge_id": "The gauge", "ts": "When the producer sent the reading", "payload": "The reading as sent, VARIANT",
+        "ingested_at": "When the reading landed", "reason": "The payload fields that were wrong, comma-joined",
+    }),
+    "tiles": ("Every web tile of Strata in one view: the vector tiles (tiles_mvt), and the PNG and WebP raster tiles. Look a tile up by tile_id and tileset.", {
+        "tileset": "vector_basin, naip, hillshade or slope", "tile_id": "PMTiles tile id: zooms in order, a Hilbert curve inside each zoom (gbx_tile_id of z, x, y)",
+        "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "The tile bytes: gzip MVT, PNG or WebP", "tile_type": "mvt, png or webp",
+    }),
+    "tiles_mvt": (None, {
+        "tileset": "vector_basin", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "Gzip-compressed Mapbox vector tile",
+    }),
+    "tiles_png": (None, {
+        "tileset": "hillshade or slope", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "PNG image",
+    }),
+    "tiles_webp": (None, {
+        "tileset": "naip", "tile_id": "PMTiles tile id", "z": "Zoom level", "x": "Tile column from the west", "y": "Tile row from the north", "tile": "WebP image",
+    }),
+}
+# the WKB sources carry the columns of the table they copy, with the geometry as `wkb`
+_ORIGIN = {"wells_sync": "wells", "federal_land_sync": "silver_federal_land", "aoi_watersheds_sync": "silver_watersheds"}
+for _name, _meta in LAKEBASE_SOURCES.items():
+    _cols = {k: v for k, v in COMMENTS[_ORIGIN[_name]][1].items() if k not in ("geom", "asset_id")}
+    _cols["wkb"] = "Geometry as WKB in EPSG:4326: ST_SetSRID(ST_GeomFromWKB(wkb), 4326) in PostGIS, st_geomfromwkb(wkb, 4326) in SQL"
+    COMMENTS[_meta["source"]] = (_meta["comment"], _cols)
+
+
+# --- identifiers and statements ------------------------------------------------------------------------------------------
+
+
+def q(text):
+    """A SQL string literal."""
+    return "'" + str(text).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def schema_fq(c):
+    return f"{c['catalog']}.{c['schema']}"
+
+
+def table_ddl(c):
+    """`[(table, statement)]`: the clustered wells table of `assets_near` and the WKB sources of the Lakebase synced tables."""
+    s = schema_fq(c)
+    out = [
+        (
+            WELLS_H3,
+            f"CREATE OR REPLACE TABLE {s}.{WELLS_H3} CLUSTER BY (h3) AS SELECT well_id, state, operator, status, well_type, "
+            f"h3_longlatash3(st_x(geom), st_y(geom), {WELLS_H3_RES}) AS h3, geom FROM {s}.wells WHERE geom IS NOT NULL",
+        )
+    ]
+    for meta in LAKEBASE_SOURCES.values():
+        out.append((meta["source"], f"CREATE OR REPLACE TABLE {s}.{meta['source']} AS " + meta["ddl"].format(schema=s)))
+    return out
+
+
+def comment_statements(c, tables, columns):
+    """The `COMMENT ON` statements for what has none yet.
+
+    `tables` is `{name: comment or None}` and `columns` is `{table: {column: comment or None}}`, as the catalog reports them. A table or
+    column that is not there is left out (a pipeline may not have made it yet); one with a comment keeps it.
+    """
+    s = schema_fq(c)
+    out = []
+    for table, (text, cols) in COMMENTS.items():
+        if table not in tables:
+            continue
+        if text and not tables[table]:
+            out.append(f"COMMENT ON TABLE {s}.{table} IS {q(text)}")
+        for col, ctext in cols.items():
+            if col in columns.get(table, {}) and not columns[table][col]:
+                out.append(f"COMMENT ON COLUMN {s}.{table}.`{col}` IS {q(ctext)}")
+    return out
+
+
+def tag_statements(c, kinds):
+    """`ALTER ... SET TAGS` for each table that exists. `kinds` is `{name: TABLE|VIEW|MATERIALIZED_VIEW|STREAMING_TABLE|MANAGED...}`."""
+    s = schema_fq(c)
+    out = []
+    for table, value in TAGS.items():
+        kind = kinds.get(table)
+        if kind is None:
+            continue
+        noun = {"VIEW": "VIEW", "MATERIALIZED_VIEW": "MATERIALIZED VIEW", "STREAMING_TABLE": "STREAMING TABLE"}.get(kind, "TABLE")
+        out.append(f"ALTER {noun} {s}.{table} SET TAGS ('{TAG_KEY}' = '{value}')")
+    return out
+
+
+APPLICATION_ID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+
+
+def principal(application_id):
+    """The quoted principal of a service principal's application id, which must be a UUID."""
+    if not APPLICATION_ID.match(application_id or ""):
+        raise ValueError(f"not an application id (a UUID): {application_id!r}")
+    return f"`{application_id}`"
+
+
+def grant_statements(c, application_id, gbx_schema):
+    """`[(securable description, statement)]`: what the app's service principal needs in Unity Catalog.
+
+    Read on the tables and views, `EXECUTE` on the functions, `EXECUTE` on the GeoBrix schema `gbx_schema` (a `catalog.schema`) for
+    the functions they call and those functions' helpers, and the `USE` privileges on both schemas, first.
+    """
+    to = principal(application_id)
+    s = schema_fq(c)
+    out = [
+        (f"catalog {c['catalog']}", f"GRANT USE CATALOG ON CATALOG {c['catalog']} TO {to}"),
+        (f"schema {s}", f"GRANT USE SCHEMA ON SCHEMA {s} TO {to}"),
+        (f"schema {gbx_schema}", f"GRANT USE SCHEMA ON SCHEMA {gbx_schema} TO {to}"),
+    ]
+    for t in READ_TABLES:
+        out.append((f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}"))
+    for f in FUNCTIONS:
+        out.append((f"function {s}.{f}", f"GRANT EXECUTE ON FUNCTION {s}.{f} TO {to}"))
+    # the GeoBrix schema holds the functions and their private helpers (gbx__*): EXECUTE on the schema covers all of them
+    out.append((f"schema-execute {gbx_schema}", f"GRANT EXECUTE ON SCHEMA {gbx_schema} TO {to}"))
+    return out
+
+
+def securables(c, gbx_schema):
+    """`{kind: [full names]}` that must exist before a grant: the tables and the functions the grants name."""
+    s = schema_fq(c)
+    return {
+        "table": [f"{s}.{t}" for t in READ_TABLES],
+        "function": [f"{s}.{f}" for f in FUNCTIONS] + [f"{gbx_schema}.{f}" for f in GBX_FUNCTIONS],
+    }
+
+
+# --- Lakebase (Postgres) -------------------------------------------------------------------------------------------------
+
+PG_SCHEMA = "public"
+
+
+def pg_geometry_sql(table, columns):
+    """The view that rebuilds the PostGIS geometry over a synced WKB table, and the expression index the view's filters use.
+
+    A synced table is swapped on every sync, which drops a generated column and not a view or an index on the expression: this is
+    why the geometry is a view and not a column (checked in the Lakebase probe).
+    """
+    expr = "ST_SetSRID(ST_GeomFromWKB(wkb), 4326)"
+    cols = ", ".join(columns)
+    return [
+        f"CREATE INDEX IF NOT EXISTS {table}_geom_gix ON {PG_SCHEMA}.{table} USING gist (({expr}))",
+        f"CREATE OR REPLACE VIEW {PG_SCHEMA}.{table.removesuffix('_sync')}_geo AS SELECT {cols}, {expr} AS geom FROM {PG_SCHEMA}.{table}",
+    ]
+
+
+def pg_statements():
+    """The Postgres DDL, in order: PostGIS, the geometry views and indexes of the synced tables, `saved_aoi` and `annotation`."""
+    out = ["CREATE EXTENSION IF NOT EXISTS postgis"]
+    out += pg_geometry_sql("wells_sync", ["well_id", "api", "state", "operator", "status", "well_type", "wkb"])
+    out += pg_geometry_sql("federal_land_sync", ["feature_id", "own_type", "own_name", "mang_type", "mang_name", "unit_name", "des_type", "gap_status", "gis_acres", "state", "wkb"])
+    out += pg_geometry_sql("aoi_watersheds_sync", ["feature_id", "huc_level", "huc", "name", "states", "area_sqkm", "wkb"])
+    out += [
+        # a polygon or a multipolygon (a drawn area is either): the column type is Geometry, which holds both
+        f"CREATE TABLE IF NOT EXISTS {PG_SCHEMA}.saved_aoi ("
+        "id serial PRIMARY KEY, name text NOT NULL, note text, "
+        "geom geometry(Geometry, 4326) NOT NULL, "
+        "created_at timestamptz NOT NULL DEFAULT now())",
+        f"CREATE INDEX IF NOT EXISTS saved_aoi_geom_gix ON {PG_SCHEMA}.saved_aoi USING gist (geom)",
+        f"CREATE TABLE IF NOT EXISTS {PG_SCHEMA}.annotation ("
+        f"id serial PRIMARY KEY, aoi_id int REFERENCES {PG_SCHEMA}.saved_aoi (id) ON DELETE CASCADE, text text NOT NULL, "
+        "geom geometry(Geometry, 4326), created_at timestamptz NOT NULL DEFAULT now())",
+        f"CREATE INDEX IF NOT EXISTS annotation_aoi_idx ON {PG_SCHEMA}.annotation (aoi_id)",
+    ]
+    return out
+
+
+PG_READ = ["wells_sync", "federal_land_sync", "aoi_watersheds_sync", "wells_geo", "federal_land_geo", "aoi_watersheds_geo"]
+PG_WRITE = ["saved_aoi", "annotation"]
+PG_SEQUENCES = ["saved_aoi_id_seq", "annotation_id_seq"]
+
+
+def pg_grants(role):
+    """`[statement]` for the app's Postgres role: read the synced tables and the views, read and write the two native tables."""
+    if not APPLICATION_ID.match(role or ""):
+        raise ValueError(f"not an application id (a UUID): {role!r}")
+    r = f'"{role}"'
+    out = [f"GRANT USAGE ON SCHEMA {PG_SCHEMA} TO {r}"]
+    out += [f"GRANT SELECT ON {PG_SCHEMA}.{t} TO {r}" for t in PG_READ]
+    out += [f"GRANT SELECT, INSERT, UPDATE, DELETE ON {PG_SCHEMA}.{t} TO {r}" for t in PG_WRITE]
+    out += [f"GRANT USAGE, SELECT ON SEQUENCE {PG_SCHEMA}.{t} TO {r}" for t in PG_SEQUENCES]
+    return out
+
+
+def pg_objects():
+    """Every table and view the Postgres grants name: the check that they exist comes before the grants."""
+    return PG_READ + PG_WRITE
+
+
+def lakebase_catalog_name(c, configured=""):
+    """The Unity Catalog catalog of the Lakebase database: the variable, else `<schema>_lb`."""
+    return configured or f"{c['schema']}_lb"
+
+
+def branch_name(project, configured=""):
+    """The branch resource name: the variable, else the project's `production` branch."""
+    return configured or f"projects/{project}/branches/production"

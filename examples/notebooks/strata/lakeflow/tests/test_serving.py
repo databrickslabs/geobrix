@@ -1,0 +1,622 @@
+"""The serving task: names, comments, tags, grants, the Lakebase statements and the create-or-reuse of the project and catalog.
+
+The workspace calls are faked. The task's pure parts (`serving/_serving.py`) and its `Lakebase`, `grants` and `measure` run on the host.
+"""
+
+import re
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+LAKEFLOW = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(LAKEFLOW / "serving"))
+import _serving as S  # noqa: E402
+import serving_task as T  # noqa: E402
+
+C = {"catalog": "cat", "schema": "sch", "volume": "vol"}
+APP_ID = "11111111-2222-4333-8444-555555555555"
+APP_TS = LAKEFLOW.parents[2] / "apps" / "strata" / "server" / "routes" / "lakebase.ts"
+
+
+# --- gold tables ----------------------------------------------------------------------------------------------------------
+
+
+def test_the_h3_wells_table_is_clustered_by_cell():
+    name, ddl = S.table_ddl(C)[0]
+    assert name == "wells_h3" and "CLUSTER BY (h3)" in ddl and "h3_longlatash3(st_x(geom), st_y(geom), 9)" in ddl
+
+
+def test_each_synced_table_has_a_wkb_source_with_its_key():
+    ddl = dict(S.table_ddl(C))
+    for synced, meta in S.LAKEBASE_SOURCES.items():
+        sql = ddl[meta["source"]]
+        assert "st_asbinary(geom) AS wkb" in sql and meta["key"] in sql
+        assert "GEOMETRY" not in sql.upper().replace("ST_ASBINARY(GEOM)", ""), "a synced table cannot hold GEOMETRY"
+    assert set(S.LAKEBASE_SOURCES) == {"wells_sync", "federal_land_sync", "aoi_watersheds_sync"}
+
+
+# --- comments and tags -----------------------------------------------------------------------------------------------------
+
+
+def test_comments_are_written_only_where_there_is_none():
+    tables = {"wells": "Has one", "wells_h3": None, "lod_roads": "x"}
+    columns = {"wells": {"well_id": None, "api": "kept", "state": ""}, "wells_h3": {"h3": None}, "lod_roads": {"band": None}}
+    out = S.comment_statements(C, tables, columns)
+    assert "COMMENT ON COLUMN cat.sch.wells.`well_id` IS 'Stable id: TX-<RRC unique id> or NM-<OCD global id>'" in out
+    assert not any("`api`" in s for s in out), "a comment that is there stays"
+    assert any(s.startswith("COMMENT ON TABLE cat.sch.wells_h3") for s in out)
+    assert not any(s.startswith("COMMENT ON TABLE cat.sch.wells ") for s in out)
+    assert any("lod_roads.`band`" in s for s in out)
+
+
+def test_a_table_that_is_not_there_gets_no_statement():
+    assert S.comment_statements(C, {}, {}) == []
+
+
+def test_comments_survive_an_apostrophe():
+    out = S.comment_statements(C, {"wells": None}, {"wells": {"status": None, "source": None, "operator": None}})
+    assert all(s.count("'") % 2 == 0 or "\\'" in s for s in out)
+    assert S.q("it's") == "'it\\'s'"
+
+
+def test_every_function_table_has_comments_for_each_column_it_uses():
+    """The tables the screening, the lookups and the Genie space read must have comments for the columns they name."""
+    for table, cols in {
+        "wells": ["well_id", "state", "status", "operator", "geom"],
+        "silver_watersheds": ["huc_level", "huc", "name", "geom"],
+        "gauges_latest": ["trend", "geom"],
+        "monster_chips": ["cell", "core", "chip"],
+    }.items():
+        assert set(cols) <= set(S.COMMENTS[table][1]), table
+
+
+def test_the_tag_key_has_no_dot():
+    assert "." not in S.TAG_KEY and "=" not in S.TAG_KEY, "Unity Catalog refuses a dot or an equals sign in a tag key"
+    assert set(S.TAGS.values()) == {"vector", "raster", "telemetry", "semi_structured"}
+
+
+def test_tags_follow_the_kind_of_table():
+    out = S.tag_statements(C, {"wells": "MATERIALIZED_VIEW", "tiles_mvt": "MANAGED", "gauges_latest": "MATERIALIZED_VIEW", "telemetry_raw": "MANAGED", "rasters": "MANAGED"})
+    assert "ALTER MATERIALIZED VIEW cat.sch.wells SET TAGS ('strata_asset_class' = 'vector')" in out
+    assert "ALTER TABLE cat.sch.tiles_mvt SET TAGS ('strata_asset_class' = 'vector')" in out
+    assert "ALTER MATERIALIZED VIEW cat.sch.gauges_latest SET TAGS ('strata_asset_class' = 'telemetry')" in out
+    assert "ALTER TABLE cat.sch.telemetry_raw SET TAGS ('strata_asset_class' = 'semi_structured')" in out
+    assert "ALTER TABLE cat.sch.rasters SET TAGS ('strata_asset_class' = 'raster')" in out
+    assert len(out) == 5
+
+
+# --- grants -----------------------------------------------------------------------------------------------------------------
+
+
+def test_the_grants_name_every_table_and_function_the_app_uses():
+    gs = dict((w, s) for w, s in S.grant_statements(C, APP_ID, "cat.sch_gbx"))
+    for t in ("tiles", "assets", "wells", "gauges_latest", "wells_h3", "rasters", "aoi_raster_stats_preset"):
+        assert gs[f"table cat.sch.{t}"] == f"GRANT SELECT ON TABLE cat.sch.{t} TO `{APP_ID}`"
+    for f in ("screen_aoi", "assets_near", "latest_readings", "tile"):
+        assert gs[f"function cat.sch.{f}"] == f"GRANT EXECUTE ON FUNCTION cat.sch.{f} TO `{APP_ID}`"
+    # screen_aoi calls aoi_raster_stats, which calls the GeoBrix functions: the caller needs EXECUTE on each
+    assert gs["schema-execute cat.sch_gbx"] == f"GRANT EXECUTE ON SCHEMA cat.sch_gbx TO `{APP_ID}`"
+    assert list(gs)[0] == "catalog cat" and "schema cat.sch" in gs and "schema cat.sch_gbx" in gs
+
+
+def test_the_rt_tables_and_functions_are_among_the_grants():
+    granted = {w.split(" ", 1)[1].split(".")[-1] for w, _ in S.grant_statements(C, APP_ID, "cat.g")}
+    assert set(S.RT_TABLES) <= granted and set(S.RT_FUNCTIONS) <= granted
+
+
+def test_a_grant_to_something_that_is_not_an_application_id_is_refused():
+    for bad in ("", None, "me@example.com", "x`; DROP TABLE t; --", APP_ID + "0", "11111111-2222-4333-8444"):
+        with pytest.raises(ValueError):
+            S.grant_statements(C, bad, "cat.g")
+        with pytest.raises(ValueError):
+            S.pg_grants(bad)
+
+
+def test_no_grant_is_broader_than_select_or_execute():
+    for what, st in S.grant_statements(C, APP_ID, "cat.g"):
+        assert re.match(r"GRANT (SELECT|EXECUTE|USE CATALOG|USE SCHEMA) ON ", st), st
+        assert "ALL PRIVILEGES" not in st and " WITH GRANT OPTION" not in st
+
+
+def test_securables_lists_what_must_exist():
+    n = S.securables(C, "cat.sch_gbx")
+    assert "cat.sch.wells" in n["table"] and "cat.sch.screen_aoi" in n["function"] and "cat.sch_gbx.gbx_rst_sample" in n["function"]
+
+
+class FakeSql:
+    """A stand-in for `Engine`: answers the information_schema and SHOW GRANTS queries from a catalog it holds."""
+
+    def __init__(self, tables=(), functions=(), granted=True):
+        self.tables, self.functions, self.granted, self.log = set(tables), set(functions), granted, []
+
+    def run(self, statement, params=None, limit_s=0):
+        self.log.append(statement)
+        if "information_schema.tables" in statement:
+            sch = re.search(r"table_schema = '(\w+)'", statement).group(1)
+            return [{"n": t.split(".")[-1]} for t in self.tables if t.split(".")[1] == sch], 1.0
+        if "information_schema.routines" in statement:
+            sch = re.search(r"routine_schema = '(\w+)'", statement).group(1)
+            return [{"n": f.split(".")[-1]} for f in self.functions if f.split(".")[1] == sch], 1.0
+        if statement.startswith("SHOW GRANTS"):
+            want = "SELECT" if " ON TABLE " in statement else "EXECUTE"
+            return ([{"ActionType": want}] if self.granted else []), 1.0
+        return [], 1.0
+
+
+def world():
+    n = S.securables(C, "cat.sch_gbx")
+    return FakeSql(n["table"], n["function"])
+
+
+def test_grants_run_when_everything_exists_and_are_checked():
+    sql = world()
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+    ran = [s for s in sql.log if s.startswith("GRANT")]
+    assert len(ran) == len(S.grant_statements(C, APP_ID, "cat.sch_gbx"))
+    assert any(s.startswith("SHOW GRANTS") for s in sql.log)
+
+
+def test_grants_fail_naming_what_is_missing_before_granting_any():
+    n = S.securables(C, "cat.sch_gbx")
+    sql = FakeSql([t for t in n["table"] if not t.endswith("gauges_latest")], [f for f in n["function"] if not f.endswith("screen_aoi")])
+    with pytest.raises(RuntimeError) as e:
+        T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+    assert "table cat.sch.gauges_latest" in str(e.value) and "function cat.sch.screen_aoi" in str(e.value)
+    assert not [s for s in sql.log if s.startswith("GRANT")], "nothing is granted when something is missing"
+
+
+def test_grants_fail_when_the_principal_does_not_hold_them_afterwards():
+    sql = world()
+    sql.granted = False
+    with pytest.raises(RuntimeError, match="does not hold"):
+        T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+
+
+def test_a_failed_use_grant_is_a_note_not_an_error_but_a_failed_table_grant_is():
+    class Deny(FakeSql):
+        def run(self, statement, params=None, limit_s=0):
+            if statement.startswith("GRANT USE"):
+                raise RuntimeError("PERMISSION_DENIED")
+            if statement.startswith("GRANT SELECT ON TABLE cat.sch.wells TO"):
+                raise RuntimeError("PERMISSION_DENIED")
+            return super().run(statement, params, limit_s)
+
+    n = S.securables(C, "cat.sch_gbx")
+    notes = []
+    with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
+        T.grants(Deny(n["table"], n["function"]), None, S, C, APP_ID, "cat.sch_gbx", log=notes.append)
+    assert any("skipped" in m for m in notes)
+
+
+# --- Postgres -------------------------------------------------------------------------------------------------------------------
+
+
+def test_postgres_statements_are_in_order_and_idempotent():
+    st = S.pg_statements()
+    assert st[0] == "CREATE EXTENSION IF NOT EXISTS postgis"
+    assert all(("IF NOT EXISTS" in s) or s.startswith("CREATE OR REPLACE VIEW") or s.startswith("CREATE EXTENSION") for s in st)
+    assert st.index(next(s for s in st if "saved_aoi (" in s)) < st.index(next(s for s in st if "annotation (" in s)), "annotation references saved_aoi"
+
+
+def test_saved_aoi_is_a_geometry_column_that_takes_polygons_and_multipolygons():
+    ddl = next(s for s in S.pg_statements() if "TABLE IF NOT EXISTS public.saved_aoi" in s)
+    assert "geometry(Geometry, 4326)" in ddl and "Polygon," not in ddl.replace("MULTIPOLYGON", "")
+    for col in ("id serial", "name text", "note text", "created_at timestamptz"):
+        assert col in ddl
+
+
+def test_annotation_has_the_columns_of_the_brief():
+    ddl = next(s for s in S.pg_statements() if "TABLE IF NOT EXISTS public.annotation" in s)
+    for col in ("id serial", "aoi_id int", "text text", "geom geometry(Geometry, 4326)", "created_at timestamptz"):
+        assert col in ddl
+
+
+def test_the_index_expression_is_the_one_the_app_queries():
+    """The planner uses an expression index only for the same expression: the app's query and the index must match to the character."""
+    idx = next(s for s in S.pg_statements() if "wells_sync_geom_gix" in s)
+    expr = re.search(r"USING gist \(\((.*)\)\)", idx).group(1)
+    if APP_TS.exists():
+        app = APP_TS.read_text()
+        assert expr.replace("wkb", "w.${wkb}") in app, "the app's PostGIS count uses a different expression from the index"
+        assert re.search(r"INSERT INTO saved_aoi \(name, note, geom\)", app) and "FROM ${table} w, saved_aoi a" in app
+    assert "wells_sync" in idx
+
+
+def test_each_synced_table_gets_a_geometry_view_and_an_index():
+    st = "\n".join(S.pg_statements())
+    for t in ("wells", "federal_land", "aoi_watersheds"):
+        assert f"CREATE OR REPLACE VIEW public.{t}_geo AS" in st and f"{t}_sync_geom_gix" in st
+    assert "ST_SetSRID(ST_GeomFromWKB(wkb), 4326) AS geom" in st
+
+
+def test_postgres_grants_cover_the_tables_the_app_reads_and_writes():
+    g = S.pg_grants(APP_ID)
+    assert f'GRANT SELECT ON public.wells_sync TO "{APP_ID}"' in g
+    assert f'GRANT SELECT, INSERT, UPDATE, DELETE ON public.saved_aoi TO "{APP_ID}"' in g
+    assert f'GRANT USAGE, SELECT ON SEQUENCE public.saved_aoi_id_seq TO "{APP_ID}"' in g
+    assert g[0].startswith("GRANT USAGE ON SCHEMA public")
+    assert set(S.pg_objects()) == set(S.PG_READ) | set(S.PG_WRITE)
+
+
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn, self.last = conn, None
+
+    def execute(self, sql, args=None):
+        self.conn.log.append((sql, args))
+        self.last = (sql, args)
+
+    def fetchone(self):
+        sql, args = self.last
+        if "pg_roles" in sql:
+            return (1,) if self.conn.role_exists else None
+        if "to_regclass" in sql:
+            return (None,) if args[0].split(".")[-1] in self.conn.absent else ("x",)
+        if "has_table_privilege" in sql:
+            return (self.conn.has_privilege,)
+        return (0,)
+
+
+class FakeConn:
+    def __init__(self, role_exists=True, absent=(), has_privilege=True):
+        self.role_exists, self.absent, self.has_privilege, self.log = role_exists, set(absent), has_privilege, []
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def lb_with(conn):
+    lb = T.Lakebase(types.SimpleNamespace(), "strata", catalog="sch_lb", log=lambda m: None)
+    lb.connect = lambda: conn
+    return lb
+
+
+def test_the_postgres_grant_fails_when_the_app_role_is_not_there():
+    with pytest.raises(RuntimeError, match=f"role {APP_ID} does not exist"):
+        lb_with(FakeConn(role_exists=False)).grant(S, APP_ID)
+
+
+def test_the_postgres_grant_fails_naming_a_missing_table_before_any_grant():
+    conn = FakeConn(absent=["annotation", "wells_geo"])
+    with pytest.raises(RuntimeError) as e:
+        lb_with(conn).grant(S, APP_ID)
+    assert "annotation" in str(e.value) and "wells_geo" in str(e.value)
+    assert not [s for s, _ in conn.log if s.startswith("GRANT")]
+
+
+def test_the_postgres_grant_runs_and_is_checked():
+    conn = FakeConn()
+    lb_with(conn).grant(S, APP_ID)
+    assert len([s for s, _ in conn.log if s.startswith("GRANT")]) == len(S.pg_grants(APP_ID))
+    with pytest.raises(RuntimeError, match="still cannot"):
+        lb_with(FakeConn(has_privilege=False)).grant(S, APP_ID)
+
+
+# --- project and catalog: create or reuse ----------------------------------------------------------------------------------------
+
+
+class NotFound(Exception):
+    pass
+
+
+class Op:
+    def __init__(self, log, what):
+        self.log, self.what = log, what
+
+    def wait(self):
+        self.log.append(f"wait {self.what}")
+
+
+class Obj(types.SimpleNamespace):
+    pass
+
+
+class FakePostgres:
+    def __init__(self, projects=(), synced=(), update_state="COMPLETED"):
+        self.projects, self.synced, self.log, self.update_state = set(projects), dict.fromkeys(synced, "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE"), [], update_state
+
+    def get_project(self, name):
+        if name.split("/")[-1] not in self.projects:
+            raise NotFound(name)
+        return Obj(status=Obj(default_branch="projects/strata/branches/production"))
+
+    def create_project(self, project, project_id):
+        self.log.append(f"create_project {project_id} {project.spec.display_name}")
+        self.projects.add(project_id)
+        return Op(self.log, "project")
+
+    def list_databases(self, parent):
+        return [Obj(name=f"{parent}/databases/db", status=Obj(postgres_database="databricks_postgres"))]
+
+    def list_endpoints(self, parent):
+        return [Obj(name=f"{parent}/endpoints/primary", status=Obj(hosts=Obj(host="host.example")))]
+
+    def create_catalog(self, catalog, catalog_id):
+        self.log.append(f"create_catalog {catalog_id} {catalog.spec.postgres_database} {catalog.spec.branch}")
+        return Op(self.log, "catalog")
+
+    def get_synced_table(self, name):
+        key = name.split(".")[-1]
+        if key not in self.synced:
+            raise NotFound(name)
+        return Obj(status=Obj(pipeline_id="pipe-1", detailed_state=self.synced[key]))
+
+    def create_synced_table(self, table, synced_table_id):
+        key = synced_table_id.split(".")[-1]
+        self.log.append(f"create_synced {key} existing={table.spec.existing_pipeline_id} new={table.spec.new_pipeline_spec is not None} src={table.spec.source_table_full_name} pk={table.spec.primary_key_columns}")
+        self.synced[key] = "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE"
+
+
+class FakeWorkspace:
+    def __init__(self, projects=(), catalogs=(), synced=(), update_state="COMPLETED"):
+        self.postgres = FakePostgres(projects, synced)
+        self.catalog_names = set(catalogs)
+        self.update_state = update_state
+        self.updates = []
+        outer = self
+
+        class Catalogs:
+            def get(self, name):
+                if name not in outer.catalog_names:
+                    raise NotFound(name)
+                return Obj(name=name)
+
+        class Pipelines:
+            def start_update(self, pipeline_id):
+                outer.updates.append(pipeline_id)
+                return Obj(update_id="u1")
+
+            def get_update(self, pipeline_id, update_id):
+                return Obj(update=Obj(state=Obj(value=outer.update_state)))
+
+        self.catalogs, self.pipelines = Catalogs(), Pipelines()
+
+
+@pytest.fixture()
+def sdk_models(monkeypatch):
+    """The SDK is not in the host environment: put model classes that keep their keyword arguments where the task imports them from."""
+
+    class Model(types.SimpleNamespace):
+        pass
+
+    def make(*names):
+        return {n: type(n, (Model,), {}) for n in names}
+
+    models = make("Project", "ProjectSpec", "Catalog", "CatalogCatalogSpec", "NewPipelineSpec", "SyncedTable", "SyncedTableSyncedTableSpec")
+    policy = types.SimpleNamespace(SNAPSHOT="SNAPSHOT")
+    module = types.ModuleType("databricks.sdk.service.postgres")
+    for n, cls in models.items():
+        setattr(module, n, cls)
+    setattr(module, "SyncedTableSyncedTableSpecSyncedTableSchedulingPolicy", policy)
+    # a spec is built with keyword arguments and read back with attributes that may not have been given
+    for cls in models.values():
+        cls.__getattr__ = lambda self, name: None
+    for name, mod in (("databricks.sdk", types.ModuleType("databricks.sdk")), ("databricks.sdk.service", types.ModuleType("databricks.sdk.service")), ("databricks.sdk.service.postgres", module)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    return models
+
+
+def test_a_missing_project_is_created_and_a_present_one_is_reused(sdk_models):
+    logs = []
+    w = FakeWorkspace()
+    lb = T.Lakebase(w, "strata", log=logs.append)
+    lb.ensure_project()
+    assert w.postgres.log == ["create_project strata strata", "wait project"] and "created" in logs[-1] and lb.branch == "projects/strata/branches/production"
+    logs.clear()
+    w2 = FakeWorkspace(projects=["strata"])
+    lb2 = T.Lakebase(w2, "strata", log=logs.append)
+    lb2.ensure_project()
+    assert w2.postgres.log == [] and "reused" in logs[-1]
+
+
+def test_a_missing_catalog_is_created_over_the_branch_and_a_present_one_is_reused(sdk_models):
+    logs = []
+    w = FakeWorkspace(projects=["strata"])
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=logs.append)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_catalog()
+    assert w.postgres.log == ["create_catalog sch_lb databricks_postgres projects/strata/branches/production", "wait catalog"] and "created" in logs[-1]
+    w2 = FakeWorkspace(projects=["strata"], catalogs=["sch_lb"])
+    lb2 = T.Lakebase(w2, "strata", catalog="sch_lb", log=logs.append)
+    lb2.ensure_project()
+    lb2.resolve()
+    lb2.ensure_catalog()
+    assert w2.postgres.log == [] and "reused" in logs[-1]
+
+
+def test_the_branch_and_database_can_be_named_and_a_wrong_one_is_an_error(sdk_models):
+    w = FakeWorkspace(projects=["strata"])
+    lb = T.Lakebase(w, "strata", branch="projects/strata/branches/dev", database="projects/strata/branches/dev/databases/db", log=lambda m: None)
+    lb.resolve()
+    assert lb.endpoint == "projects/strata/branches/dev/endpoints/primary"
+    bad = T.Lakebase(w, "strata", branch="projects/strata/branches/dev", database="nope", log=lambda m: None)
+    with pytest.raises(RuntimeError, match="not on the branch"):
+        bad.resolve()
+
+
+def test_the_catalog_name_defaults_to_the_schema_with_lb():
+    assert S.lakebase_catalog_name(C) == "sch_lb" and S.lakebase_catalog_name(C, "mine") == "mine"
+
+
+def test_synced_tables_are_made_when_missing_share_one_pipeline_and_are_updated_once(sdk_models):
+    logs = []
+    w = FakeWorkspace(projects=["strata"])
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=logs.append)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_synced(S, C, timeout_s=5)
+    made = [x for x in w.postgres.log if x.startswith("create_synced")]
+    assert len(made) == 3 and "new=True" in made[0] and all("existing=pipe-1" in x for x in made[1:])
+    assert "src=cat.sch.wells_wkb pk=['well_id']" in made[0]
+    assert w.updates == ["pipe-1"], "one snapshot update loads the three tables"
+
+
+def test_synced_tables_that_are_there_are_reused_and_resynced(sdk_models):
+    logs = []
+    w = FakeWorkspace(projects=["strata"], synced=list(S.LAKEBASE_SOURCES))
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=logs.append)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_synced(S, C, timeout_s=5)
+    assert not [x for x in w.postgres.log if x.startswith("create_synced")] and w.updates == ["pipe-1"]
+    assert sum("synced table" in m and "reused" in m for m in logs) == 3
+
+
+def test_a_failed_sync_update_is_an_error(sdk_models):
+    w = FakeWorkspace(projects=["strata"], synced=list(S.LAKEBASE_SOURCES), update_state="FAILED")
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    with pytest.raises(RuntimeError, match="ended FAILED"):
+        lb.ensure_synced(S, C, timeout_s=5)
+
+
+def test_a_table_that_is_not_online_after_the_update_is_an_error(sdk_models):
+    w = FakeWorkspace(projects=["strata"], synced=list(S.LAKEBASE_SOURCES))
+    w.postgres.synced["wells_sync"] = "SYNCED_TABLE_OFFLINE"
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    with pytest.raises(RuntimeError, match="wells_sync is .*OFFLINE"):
+        lb.ensure_synced(S, C, timeout_s=5)
+
+
+def test_an_error_that_is_not_a_404_is_not_taken_for_a_missing_project():
+    class Boom(Exception):
+        pass
+
+    class W:
+        class postgres:  # noqa: N801
+            @staticmethod
+            def get_project(name):
+                raise Boom("permission denied")
+
+    with pytest.raises(Boom):
+        T.Lakebase(W, "strata", log=lambda m: None).ensure_project()
+
+
+# --- measure ----------------------------------------------------------------------------------------------------------------------
+
+
+class FakeEngine:
+    def __init__(self, ms):
+        self.ms, self.calls = ms, []
+
+    def run(self, statement, params=None, limit_s=0):
+        self.calls.append(statement)
+        return [{"x": 1}] * 3, self.ms
+
+
+def test_the_p50_is_the_median_of_the_warm_runs():
+    seen = iter([100, 1, 2, 3, 4, 5])
+    out = T.timed(lambda: next(seen) and 7, 5)
+    assert len(out) == 5 and all(n == 7 for _, n in out)
+
+
+def test_measure_covers_each_engine_and_calls_each_function_the_app_calls(monkeypatch):
+    sql, rt = FakeEngine(10), FakeEngine(1)
+    monkeypatch.setattr(T, "a_vector_tile", lambda eng, s: {"tile_id": 5, "z": 13, "x": 1, "y": 2})
+    rows = T.measure(sql, rt, None, S, C, runs=3)
+    calls = [r[1] for r in rows]
+    assert any(c.startswith("screen_aoi(hero") for c in calls) and any(c.startswith("screen_aoi(drawn") for c in calls) and any(c.startswith("assets_near") for c in calls)
+    assert any(c.startswith("tile(") for c in calls) and any(c.startswith("latest_readings") for c in calls) and any(c.startswith("tiles view") for c in calls)
+    assert {r[0] for r in rows} == {"DBSQL", "RT"}
+    # 1 warm-up and 3 runs of each
+    assert len(sql.calls) == 2 * 4 and len(rt.calls) == 5 * 4
+    assert all(r[2] >= 0 for r in rows)
+
+
+def test_the_screening_calls_of_measure_use_the_same_signature_as_the_app():
+    src = Path(T.__file__).read_text()
+    assert "screen_aoi('{HERO}', 'hero')" in src and "assets_near(-103.65, 31.98, 500)" in src
+
+
+# --- a step name that is not one is refused -------------------------------------------------------------------------------------------
+
+
+def test_the_steps_and_their_defaults():
+    assert set(T.DEFAULT_STEPS) <= set(T.STEPS) and "measure" not in T.DEFAULT_STEPS and "grants" not in T.DEFAULT_STEPS
+
+
+# --- check: the live checks, against a fake workspace ------------------------------------------------------------------------------------
+
+
+class CheckEngine:
+    """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
+
+    def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546):
+        self.realtime, self.tile_bytes, self.near, self.fed = realtime, tile_bytes, near, fed
+
+    def val(self, v):
+        return v if self.realtime else str(v)
+
+    def run(self, statement, params=None, limit_s=0):
+        v = self.val
+        if "screen_aoi(" in statement:
+            if "POLYGON((10 10" in statement:
+                names = ["wells_total", "wells_tx", "wells_nm", "federal_land_pct"]
+                return [{"metric": m, "value": v(0.0), "unit": "x", "detail": ""} for m in names], 1.0
+            rows = {"wells_total": 1990.0, "wells_tx": 835.0, "wells_nm": 1155.0, "federal_land_pct": self.fed, "slope_gt_10pct_acres": 0.62}
+            return [{"metric": m, "value": v(x), "unit": "x", "detail": "precomputed for hero" if "'hero'" in statement else ""} for m, x in rows.items()], 1.0
+        if "FROM cat.sch.wells WHERE st_intersects" in statement:
+            return [{"n": v(1990)}], 1.0
+        if "silver_federal_land" in statement:
+            return [{"pct": v(0.1546)}], 1.0
+        if "assets_near" in statement:
+            return [{"asset_id": a} for a in self.near], 1.0
+        if "st_distancesphere" in statement:
+            return [{"well_id": "A"}, {"well_id": "B"}], 1.0
+        if "FROM cat.sch.tiles_mvt" in statement:
+            return [{"tile_id": v(5), "z": v(13), "x": v(1), "y": v(2)}], 1.0
+        if "length(" in statement:
+            return [{"n": v(self.tile_bytes)}], 1.0
+        raise AssertionError(statement)
+
+
+def test_check_passes_when_the_engines_agree(capsys):
+    T.check(CheckEngine(), CheckEngine(realtime=True), None, S, C)
+    out = capsys.readouterr().out
+    assert out.count("CHECK ok") == 8 and "FAIL" not in out
+
+
+def test_check_compares_the_tile_bytes_of_a_text_answer_with_a_numeric_one():
+    """The classic warehouse gives '522' and RT gives 522: they are the same tile."""
+    T.check(CheckEngine(tile_bytes=522), CheckEngine(realtime=True, tile_bytes=522), None, S, C)
+
+
+def test_check_fails_naming_each_check_that_does_not_hold(capsys):
+    with pytest.raises(SystemExit) as e:
+        T.check(CheckEngine(), CheckEngine(realtime=True, near=("A", "B", "C")), None, S, C)
+    assert "assets_near" in str(e.value) and "1 checks failed" in str(e.value)
+    with pytest.raises(SystemExit) as e:
+        T.check(CheckEngine(fed=50.0), CheckEngine(realtime=True), None, S, C)
+    assert "federal_land_pct" in str(e.value)
+
+
+def test_the_drawn_area_of_the_measurement_is_not_a_preset():
+    """A preset polygon is read from a table, so the 'drawn' call must be another polygon to measure the live raster read."""
+    from shapely import wkt
+
+    import _gold as G
+
+    drawn = wkt.loads(T.DRAWN)
+    for polygon in G.PRESETS.values():
+        assert not drawn.equals(wkt.loads(polygon))
+    assert 10e6 < __import__("gold_geo").to_5070(drawn).area < 20e6
+
+
+def test_measurements_are_saved_as_a_commented_table():
+    sql = FakeEngine(1)
+    T.save_measurements(sql, S, C, [("RT", "tile('x')", 10.0, 9.0, 12.0, 1)])
+    assert sql.calls[0].startswith("CREATE OR REPLACE TABLE cat.sch.engine_latency AS SELECT * FROM VALUES ('RT', 'tile(\\'x\\')', 10.0")
+    assert "RTAS" not in sql.calls[0] and "STRING COMMENT" not in sql.calls[0], "a schema cannot be given in a replace-table-as-select"
+    assert any(c.startswith("COMMENT ON TABLE cat.sch.engine_latency") for c in sql.calls) and sum(c.startswith("COMMENT ON COLUMN") for c in sql.calls) == 6

@@ -1,0 +1,662 @@
+"""Strata's gold layer and its three serving engines: the `serving` task of the strata_lf job, and the grant step that follows the app.
+
+Steps (`--steps`, default all but `measure`):
+
+1. `gold`       the tables the engines read: `wells_h3` (the wells clustered by H3 cell, for `assets_near`) and the WKB copies that
+                feed the Lakebase synced tables. On a SQL warehouse.
+2. `functions`  the GeoBrix function `gbx_rst_sample` in the GeoBrix schema, and the gold functions `screen_aoi`, `wells_on_slope`,
+                `assets_near`, `latest_readings` and `tile` in the Strata schema. On a SQL warehouse: a job session cannot create
+                a function that reads a FILE column.
+3. `comments`   a comment on every table and column the functions and the agent use, and the `strata_asset_class` tag.
+4. `rt`         what Lakehouse//RT can read and run: the tiles view by key and the three lookup functions. Skipped with a line
+                when there is no RT warehouse.
+5. `lakebase`   the project and its Unity Catalog catalog (made when missing, reused when there), the synced tables, and in
+                Postgres the geometry views, the expression indexes, `saved_aoi` and `annotation`.
+6. `check`      the functions against an oracle on the workspace: an area outside the data, a bowtie, an area across the state line,
+                the nearest wells against a brute-force distance, a tile against the view, PostGIS against the SQL count.
+7. `measure`    5 warm runs of each: `screen_aoi` on DBSQL, the three lookups on RT and the PostGIS count on Lakebase.
+8. `grants`     after the app is deployed (its service principal exists): Unity Catalog grants and Postgres grants. It fails, naming
+                what is missing. Run it with `--steps grants --grant-app <app>` (the `strata_lf_serving_grant` job).
+
+    python serving/serving_task.py --catalog <c> --schema <s> --warehouse-id <id> --rt-warehouse-id <id> --gbx-wheel <volume path>
+"""
+
+import argparse
+import os
+import statistics
+import sys
+import time
+from pathlib import Path
+
+STEPS = ("gold", "functions", "comments", "rt", "lakebase", "check", "measure", "grants")
+DEFAULT_STEPS = ("gold", "functions", "comments", "rt", "lakebase", "check")
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def _add_bundle_dirs():
+    """Put the bundle folder and its `serving` and `transformations` folders on sys.path (a job task may have no `__file__`)."""
+    here = globals().get("__file__")
+    spots = [Path(here).resolve().parent.parent] if here else []
+    for p in [*sys.path, os.getcwd()]:
+        if p:
+            spots += [Path(p), Path(p).parent]
+    for spot in spots:
+        if (spot / "serving" / "_gold.py").is_file():
+            for d in (spot, spot / "serving", spot / "transformations"):
+                if str(d) not in sys.path:
+                    sys.path.insert(0, str(d))
+            return
+    raise ImportError("serving/_gold.py not found. Fix: deploy the bundle with its sync paths.")
+
+
+# --- running statements -------------------------------------------------------------------------------------------------
+
+
+class Engine:
+    """One SQL warehouse (a classic one or Lakehouse//RT), run through the Statement Execution API.
+
+    A classic warehouse is polled; an RT warehouse answers in one call, as Arrow in `result.attachment`. `run` returns the rows as
+    dicts and the milliseconds the call took.
+    """
+
+    def __init__(self, client, warehouse_id, realtime=False):
+        self.w, self.warehouse_id, self.realtime = client, warehouse_id, realtime
+
+    def run(self, statement, params=None, limit_s=900):
+        body = {"statement": statement, "warehouse_id": self.warehouse_id, "disposition": "INLINE"}
+        if self.realtime:
+            body.update({"format": "ARROW_STREAM", "wait_timeout": "30s", "on_wait_timeout": "CANCEL"})
+        else:
+            body.update({"format": "JSON_ARRAY", "wait_timeout": "50s", "on_wait_timeout": "CONTINUE"})
+        if params:
+            body["parameters"] = params
+        t0 = time.perf_counter()
+        r = self.w.api_client.do("POST", "/api/2.0/sql/statements", body=body)
+        sid = r.get("statement_id")
+        while r["status"]["state"] in ("PENDING", "RUNNING"):
+            if time.perf_counter() - t0 > limit_s:
+                self.w.api_client.do("POST", f"/api/2.0/sql/statements/{sid}/cancel")
+                raise RuntimeError(f"statement still running after {limit_s}s on {self.warehouse_id}: {statement[:80]}")
+            time.sleep(0.25)
+            r = self.w.api_client.do("GET", f"/api/2.0/sql/statements/{sid}")
+        ms = (time.perf_counter() - t0) * 1000
+        if r["status"]["state"] != "SUCCEEDED":
+            err = (r["status"].get("error") or {}).get("message", r["status"]["state"])
+            raise RuntimeError(f"statement failed on {self.warehouse_id}: {err}. Statement: {statement[:200]}")
+        return _rows(r), ms
+
+
+def _rows(response):
+    result = response.get("result") or {}
+    if result.get("attachment"):
+        import base64
+
+        import pyarrow.ipc as ipc
+
+        return ipc.open_stream(base64.b64decode(result["attachment"])).read_all().to_pylist()
+    columns = [c["name"] for c in (response.get("manifest") or {}).get("schema", {}).get("columns", [])]
+    return [dict(zip(columns, row)) for row in result.get("data_array") or []]
+
+
+def not_found(exc):
+    """Whether an SDK error is a 404: checked by name so that this module imports without the SDK (a host test has none)."""
+    return type(exc).__name__ in ("NotFound", "ResourceDoesNotExist")
+
+
+# --- 1. gold tables -----------------------------------------------------------------------------------------------------
+
+
+def gold(sql, S, c):
+    for table, statement in S.table_ddl(c):
+        t0 = time.time()
+        sql.run(statement)
+        n = sql.run(f"SELECT count(*) AS n FROM {S.schema_fq(c)}.{table}")[0][0]["n"]
+        say(f"GOLD {S.schema_fq(c)}.{table}: {n} rows ({time.time() - t0:.0f}s)")
+
+
+# --- 2. functions --------------------------------------------------------------------------------------------------------
+
+
+def existing_functions(sql, schema):
+    cat, sch = schema.split(".")
+    rows, _ = sql.run(f"SELECT routine_name AS n FROM {cat}.information_schema.routines WHERE routine_schema = '{sch}'")
+    return {r["n"] for r in rows}
+
+
+def install_gbx(sql, c, wheel, gbx_schema, S):
+    """Make sure the GeoBrix functions the gold functions call are in `gbx_schema` (the raster task installs most of them)."""
+    from databricks.labs.gbx import uc
+
+    have = existing_functions(sql, gbx_schema)
+    need = [f for f in S.GBX_FUNCTIONS if f not in have]
+    if not need:
+        say(f"GBX functions: all {len(S.GBX_FUNCTIONS)} are in {gbx_schema}")
+        return
+    if not wheel:
+        raise SystemExit(f"the GeoBrix functions {need} are not in {gbx_schema}. Fix: pass --gbx-wheel (the Volume path of the env wheel), or run the raster_tiles task first.")
+    cat, sch = gbx_schema.split(".")
+    sql.run(f"CREATE SCHEMA IF NOT EXISTS `{cat}`.`{sch}`")
+    for statement in uc.install(cat, sch, os.path.dirname(wheel), only=need, dry_run=True):
+        sql.run(statement)
+    say(f"GBX functions installed in {gbx_schema}: {need}")
+
+
+def functions(sql, G, S, c, gbx_schema, wheel):
+    schema = S.schema_fq(c)
+    if "aoi_raster_stats" not in existing_functions(sql, schema):
+        raise SystemExit(f"{schema}.aoi_raster_stats does not exist. Fix: run the raster_tiles task first (it creates the function).")
+    install_gbx(sql, c, wheel, gbx_schema, S)
+    for name in G.FUNCTIONS:
+        t0 = time.time()
+        sql.run(G.function_ddl(name, c["catalog"], c["schema"], gbx_schema=gbx_schema))
+        say(f"FUNCTION {schema}.{name} ({G.FUNCTIONS[name][2]}): created in {time.time() - t0:.1f}s")
+
+
+# --- 3. comments and tags ------------------------------------------------------------------------------------------------
+
+
+def catalog_state(sql, c):
+    """`({table: comment}, {table: {column: comment}}, {table: type})` of the Strata schema."""
+    cat, sch = c["catalog"], c["schema"]
+    t_rows, _ = sql.run(f"SELECT table_name, table_type, comment FROM {cat}.information_schema.tables WHERE table_schema = '{sch}'")
+    c_rows, _ = sql.run(f"SELECT table_name, column_name, comment FROM {cat}.information_schema.columns WHERE table_schema = '{sch}'")
+    tables = {r["table_name"]: r["comment"] for r in t_rows}
+    kinds = {r["table_name"]: r["table_type"] for r in t_rows}
+    columns = {}
+    for r in c_rows:
+        columns.setdefault(r["table_name"], {})[r["column_name"]] = r["comment"]
+    return tables, columns, kinds
+
+
+def comments(sql, S, c):
+    tables, columns, kinds = catalog_state(sql, c)
+    statements = S.comment_statements(c, tables, columns)
+    for st in statements:
+        sql.run(st)
+    say(f"COMMENTS: {len(statements)} set")
+    tags = S.tag_statements(c, kinds)
+    for st in tags:
+        sql.run(st)
+    say(f"TAGS: {len(tags)} tables tagged {S.TAG_KEY}")
+    tables, columns, _ = catalog_state(sql, c)
+    bare = [f"{t}" for t in S.COMMENTS if t in tables and not tables[t]]
+    bare_cols = [f"{t}.{col}" for t in S.COMMENTS if t in columns for col, text in columns[t].items() if not text]
+    # a table or column without a comment is a gap the agent will trip over: say which (a pipeline's own columns are the author's)
+    if bare or bare_cols:
+        say(f"COMMENTS missing on {len(bare)} tables and {len(bare_cols)} columns: {(bare + bare_cols)[:12]}")
+
+
+# --- 4. Lakehouse//RT ----------------------------------------------------------------------------------------------------
+
+
+RT_CALLS = {
+    "tiles view by key": "SELECT tile, tile_type FROM {s}.tiles WHERE tile_id = {tile_id} AND tileset = 'vector_basin'",
+    "assets_near": "SELECT * FROM {s}.assets_near(-103.65, 31.98, 500)",
+    "latest_readings": "SELECT * FROM {s}.latest_readings('{aoi}')",
+    "tile": "SELECT {s}.tile('vector_basin', {z}, {x}, {y}) AS tile",
+    "preset": "SELECT metric, value, unit FROM {s}.aoi_raster_stats_preset WHERE aoi_name = 'hero'",
+}
+
+
+def a_vector_tile(rt, s):
+    rows, _ = rt.run(f"SELECT tile_id, z, x, y FROM {s}.tiles_mvt WHERE z = 13 LIMIT 1")
+    return rows[0]
+
+
+def rt_check(rt, S, c, aoi):
+    s = S.schema_fq(c)
+    t = a_vector_tile(rt, s)
+    for name, template in RT_CALLS.items():
+        statement = template.format(s=s, aoi=aoi, **t)
+        rows, ms = rt.run(statement)
+        say(f"RT {name}: {len(rows)} rows in {ms:.0f} ms")
+    say(f"RT: the tiles view is readable on RT; a view needs no per-table fallback ({', '.join(S.RT_TABLES)} read, {', '.join(S.RT_FUNCTIONS)} run)")
+
+
+# --- 5. Lakebase ---------------------------------------------------------------------------------------------------------
+
+
+class Lakebase:
+    """The project, its catalog, the synced tables and the Postgres objects. `w` is a WorkspaceClient (or a fake)."""
+
+    def __init__(self, w, project, branch="", database="", catalog="", log=say):
+        self.w, self.project, self.catalog, self.log = w, project, catalog, log
+        self.branch, self.database = branch, database
+        self.endpoint = ""
+        self.host = ""
+
+    def ensure_project(self):
+        name = f"projects/{self.project}"
+        try:
+            p = self.w.postgres.get_project(name)
+            self.log(f"LAKEBASE project {name}: reused")
+        except Exception as exc:  # noqa: BLE001 - only a 404 means "make it"
+            if not not_found(exc):
+                raise
+            from databricks.sdk.service.postgres import Project, ProjectSpec
+
+            self.w.postgres.create_project(Project(spec=ProjectSpec(display_name=self.project)), project_id=self.project).wait()
+            p = self.w.postgres.get_project(name)
+            self.log(f"LAKEBASE project {name}: created")
+        self.branch = self.branch or p.status.default_branch
+        return p
+
+    def resolve(self):
+        """The database and the endpoint of the branch: the configured names, else the branch's own."""
+        dbs = list(self.w.postgres.list_databases(self.branch))
+        if not dbs:
+            raise RuntimeError(f"the branch {self.branch} has no database. Fix: create one in the project, or pass lakebase_database.")
+        db = next((d for d in dbs if d.name == self.database), None) if self.database else dbs[0]
+        if db is None:
+            raise RuntimeError(f"database {self.database} is not on the branch {self.branch}: {[d.name for d in dbs]}")
+        self.database = db.name
+        self.pg_database = db.status.postgres_database
+        eps = list(self.w.postgres.list_endpoints(self.branch))
+        if not eps:
+            raise RuntimeError(f"the branch {self.branch} has no endpoint (compute). Fix: create one in the project.")
+        self.endpoint = eps[0].name
+        self.host = eps[0].status.hosts.host
+        self.log(f"LAKEBASE branch {self.branch}, database {self.pg_database}, endpoint {self.endpoint}")
+
+    def ensure_catalog(self):
+        try:
+            self.w.catalogs.get(self.catalog)
+            self.log(f"LAKEBASE catalog {self.catalog}: reused")
+        except Exception as exc:  # noqa: BLE001 - only a 404 means "make it"
+            if not not_found(exc):
+                raise
+            from databricks.sdk.service.postgres import Catalog, CatalogCatalogSpec
+
+            spec = CatalogCatalogSpec(postgres_database=self.pg_database, branch=self.branch, create_database_if_missing=False)
+            self.w.postgres.create_catalog(Catalog(spec=spec), catalog_id=self.catalog).wait()
+            self.log(f"LAKEBASE catalog {self.catalog}: created over {self.branch}")
+
+    def synced_table(self, name):
+        try:
+            return self.w.postgres.get_synced_table(f"synced_tables/{self.catalog}.public.{name}")
+        except Exception as exc:  # noqa: BLE001
+            if not not_found(exc):
+                raise
+            return None
+
+    def ensure_synced(self, S, c, resync=True, timeout_s=900):
+        """Create each synced table that is missing (all share one pipeline), then run one update of that pipeline and wait for ONLINE."""
+        from databricks.sdk.service.postgres import NewPipelineSpec, SyncedTable, SyncedTableSyncedTableSpec
+        from databricks.sdk.service.postgres import SyncedTableSyncedTableSpecSyncedTableSchedulingPolicy as Policy
+
+        pipeline = ""
+        created = []
+        for name, meta in S.LAKEBASE_SOURCES.items():
+            have = self.synced_table(name)
+            if have is not None:
+                pipeline = pipeline or have.status.pipeline_id
+                self.log(f"LAKEBASE synced table {name}: reused")
+                continue
+            spec = SyncedTableSyncedTableSpec(
+                branch=self.branch, postgres_database=self.pg_database, primary_key_columns=[meta["key"]],
+                scheduling_policy=Policy.SNAPSHOT, source_table_full_name=f"{S.schema_fq(c)}.{meta['source']}",
+            )
+            if pipeline:
+                spec.existing_pipeline_id = pipeline
+            else:
+                spec.new_pipeline_spec = NewPipelineSpec(storage_catalog=c["catalog"], storage_schema=c["schema"])
+            self.w.postgres.create_synced_table(SyncedTable(spec=spec), synced_table_id=f"{self.catalog}.public.{name}")
+            pipeline = pipeline or self.synced_table(name).status.pipeline_id
+            created.append(name)
+            self.log(f"LAKEBASE synced table {name}: created from {S.schema_fq(c)}.{meta['source']}")
+        if resync or created:
+            # a table added to a pipeline that has run stays offline until the pipeline runs again: a snapshot update loads them all
+            u = self.w.pipelines.start_update(pipeline_id=pipeline)
+            t0 = time.time()
+            while True:
+                state = self.w.pipelines.get_update(pipeline_id=pipeline, update_id=u.update_id).update.state.value
+                if state in ("COMPLETED", "FAILED", "CANCELED"):
+                    break
+                if time.time() - t0 > timeout_s:
+                    raise RuntimeError(f"the sync pipeline {pipeline} is still {state} after {timeout_s}s")
+                time.sleep(5)
+            if state != "COMPLETED":
+                raise RuntimeError(f"the sync update of pipeline {pipeline} ended {state}. Fix: open the pipeline's update and read its error.")
+            self.log(f"LAKEBASE sync update {state} in {time.time() - t0:.0f}s")
+        for name in S.LAKEBASE_SOURCES:
+            st = self.synced_table(name).status.detailed_state
+            if "ONLINE" not in str(st):
+                raise RuntimeError(f"synced table {name} is {st}, not online. Fix: read the message of the table in Catalog Explorer.")
+
+    def connect(self):
+        import psycopg
+
+        token = self.w.postgres.generate_database_credential(endpoint=self.endpoint).token
+        user = self.w.current_user.me().user_name
+        return psycopg.connect(host=self.host, user=user, password=token, dbname=self.pg_database, sslmode="require", autocommit=True)
+
+    def setup_postgres(self, S):
+        with self.connect() as conn:
+            cur = conn.cursor()
+            for st in S.pg_statements():
+                cur.execute(st)
+            for table in ("wells_sync", "federal_land_sync", "aoi_watersheds_sync"):
+                cur.execute(f"SELECT count(*) FROM public.{table}")
+                self.log(f"LAKEBASE postgres public.{table}: {cur.fetchone()[0]} rows")
+            self.log(f"LAKEBASE postgres: {len(S.pg_statements())} statements (PostGIS, views, expression indexes, saved_aoi, annotation)")
+
+    def grant(self, S, role):
+        """Postgres grants for the app's role. Raises, naming what is missing: the role, or a table or view."""
+        with self.connect() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
+            if cur.fetchone() is None:
+                raise RuntimeError(
+                    f"the Postgres role {role} does not exist. Fix: deploy the app with its postgres resource first (the platform makes the role), then run this step again."
+                )
+            missing = []
+            for obj in S.pg_objects():
+                cur.execute("SELECT to_regclass(%s)", (f"public.{obj}",))
+                if cur.fetchone()[0] is None:
+                    missing.append(obj)
+            if missing:
+                raise RuntimeError(f"not granted, these do not exist in Postgres yet: {missing}. Fix: run the serving task's lakebase step first.")
+            for st in S.pg_grants(role):
+                cur.execute(st)
+            cur.execute(
+                "SELECT has_table_privilege(%s, 'public.saved_aoi', 'INSERT') AND has_table_privilege(%s, 'public.wells_sync', 'SELECT')", (role, role)
+            )
+            if not cur.fetchone()[0]:
+                raise RuntimeError(f"the grants ran but the role {role} still cannot insert into saved_aoi or read wells_sync")
+            self.log(f"LAKEBASE postgres grants for {role}: {len(S.pg_grants(role))} statements, checked")
+
+
+def lakebase(w, ns, S, c, log=say):
+    lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog), log=log)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_catalog()
+    lb.ensure_synced(S, c)
+    lb.setup_postgres(S)
+    return lb
+
+
+# --- 6. check ------------------------------------------------------------------------------------------------------------
+
+HERO = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))"
+CROSS_LINE = "POLYGON((-103.15 32.1, -102.95 32.1, -102.95 32.25, -103.15 32.25, -103.15 32.1))"
+# a lease-sized area beside the hero one, about 14 km2: the same size as a preset, and not one of them
+DRAWN = "POLYGON((-103.655 31.955, -103.615 31.955, -103.615 31.99, -103.655 31.99, -103.655 31.955))"
+BOWTIE = "POLYGON((-103.5 31.5, -103.0 32.0, -103.0 31.5, -103.5 32.0, -103.5 31.5))"
+OUTSIDE = "POLYGON((10 10, 10 11, 11 11, 11 10, 10 10))"
+
+
+def screen(sql, s, wkt, name=None):
+    n = "NULL" if name is None else f"'{name}'"
+    rows, ms = sql.run(f"SELECT metric, value, unit, detail FROM {s}.screen_aoi('{wkt}', {n})")
+    return {r["metric"]: float(r["value"]) for r in rows}, {r["metric"]: r["detail"] for r in rows}, ms
+
+
+def check(sql, rt, lb, S, c):
+    s = S.schema_fq(c)
+    problems = []
+
+    def expect(ok, what):
+        say(f"CHECK {'ok  ' if ok else 'FAIL'} {what}")
+        if not ok:
+            problems.append(what)
+
+    m, _, ms = screen(sql, s, OUTSIDE)
+    expect(all(v == 0 for v in m.values()), f"an area outside the data is all zero ({len(m)} metrics, {ms / 1000:.1f}s)")
+    m, _, _ = screen(sql, s, BOWTIE)
+    expect("wells_total" in m, "a bowtie is repaired, not raised")
+    m, d, ms = screen(sql, s, CROSS_LINE)
+    expect(m["wells_tx"] > 0 and m["wells_nm"] > 0 and m["wells_total"] == m["wells_tx"] + m["wells_nm"], f"an area across the state line counts both states (TX {m['wells_tx']:.0f}, NM {m['wells_nm']:.0f}, {ms / 1000:.1f}s)")
+    brute, _ = sql.run(
+        f"SELECT count(*) AS n FROM {s}.wells WHERE st_intersects(geom, st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)))"
+    )
+    expect(m["wells_total"] == float(brute[0]["n"]), f"wells_total equals a plain st_intersects count ({brute[0]['n']})")
+    brute, _ = sql.run(
+        f"WITH a AS (SELECT st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)) g) "
+        f"SELECT 100 * sum(st_area(st_transform(st_intersection(f.geom, a.g), 5070))) / (SELECT st_area(st_transform(g, 5070)) FROM a) AS pct "
+        f"FROM {s}.silver_federal_land f, a WHERE st_intersects(f.geom, a.g)"
+    )
+    want = float(brute[0]["pct"] or 0)
+    expect(abs(m["federal_land_pct"] - want) <= max(0.05, 0.01 * want), f"federal_land_pct through the cells ({m['federal_land_pct']:.4f}) equals the whole-geometry intersection ({want:.4f})")
+    hero, hd, ms = screen(sql, s, HERO, "hero")
+    expect(abs(hero["slope_gt_10pct_acres"] - 0.62) < 0.05 and "precomputed" in hd["slope_gt_10pct_acres"], f"the hero area reads its preset raster rows ({ms / 1000:.1f}s)")
+    # the nearest wells of a point against the sphere distance of every well
+    near, _ = rt.run(f"SELECT asset_id FROM {s}.assets_near(-103.65, 31.98, 1500) ORDER BY distance_m, asset_id") if rt else sql.run(f"SELECT asset_id FROM {s}.assets_near(-103.65, 31.98, 1500) ORDER BY distance_m, asset_id")
+    allw, _ = sql.run(
+        f"SELECT well_id FROM {s}.wells WHERE st_distancesphere(geom, st_point(-103.65, 31.98, 4326)) <= 1500 "
+        f"ORDER BY st_distancesphere(geom, st_point(-103.65, 31.98, 4326)), well_id"
+    )
+    expect({r["asset_id"] for r in near} == {r["well_id"] for r in allw} and len(allw) > 0, f"assets_near finds the {len(allw)} wells within 1.5 km that a full scan finds")
+    t = a_vector_tile(sql, s)
+    a, _ = sql.run(f"SELECT length(tile) AS n FROM {s}.tiles WHERE tile_id = {t['tile_id']} AND tileset = 'vector_basin'")
+    b, _ = (rt or sql).run(f"SELECT length({s}.tile('vector_basin', {t['z']}, {t['x']}, {t['y']})) AS n")
+    # a classic warehouse answers in JSON (text) and RT in Arrow (numbers)
+    expect(bool(a) and bool(b) and int(a[0]["n"]) == int(b[0]["n"]), f"tile(z, x, y) returns the tile the view holds by tile_id ({a[0]['n'] if a else None} bytes)")
+    if lb is not None:
+        with lb.connect() as conn:
+            cur = conn.cursor()
+            cur.execute("INSERT INTO saved_aoi (name, note, geom) VALUES ('check', '', ST_GeomFromText(%s, 4326)) RETURNING id", (HERO,))
+            aid = cur.fetchone()[0]
+            cur.execute(
+                "INSERT INTO saved_aoi (name, note, geom) VALUES ('check multi', '', ST_GeomFromText(%s, 4326)) RETURNING id",
+                ("MULTIPOLYGON(((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 31.965)),((-103.5 31.9, -103.4 31.9, -103.4 32.0, -103.5 31.9)))",),
+            )
+            mid = cur.fetchone()[0]
+            cur.execute(
+                "SELECT count(*)::int FROM wells_sync w, saved_aoi a WHERE a.id = %s AND ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.wkb), 4326), a.geom)", (aid,)
+            )
+            pg = cur.fetchone()[0]
+            cur.execute("DELETE FROM saved_aoi WHERE id IN (%s, %s)", (aid, mid))
+        sql_n, _ = sql.run(f"SELECT count(*) AS n FROM {s}.wells WHERE st_intersects(geom, st_geomfromwkt('{HERO}', 4326))")
+        expect(pg == int(sql_n[0]["n"]), f"PostGIS counts the same wells in the hero area as SQL ({pg}), and saved_aoi takes a polygon and a multipolygon")
+    if problems:
+        raise SystemExit(f"{len(problems)} checks failed: {problems}")
+
+
+# --- 7. measure ---------------------------------------------------------------------------------------------------------
+
+
+def timed(fn, runs):
+    """Run `fn` once to warm it, then `runs` times; return the milliseconds of each."""
+    fn()
+    out = []
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        n = fn()
+        out.append(((time.perf_counter() - t0) * 1000, n))
+    return out
+
+
+def measure(sql, rt, lb, S, c, runs=5):
+    """Warm medians of each engine. Returns `[(engine, call, p50_ms, min_ms, max_ms, rows)]` and prints a table."""
+    s = S.schema_fq(c)
+    out = []
+
+    def add(engine, call, results):
+        ms = [m for m, _ in results]
+        out.append((engine, call, statistics.median(ms), min(ms), max(ms), results[-1][1]))
+        say(f"MEASURE {engine:9} {call:34} p50 {statistics.median(ms):8.0f} ms  min {min(ms):8.0f}  max {max(ms):8.0f}  rows {results[-1][1]}")
+
+    add("DBSQL", "screen_aoi(hero wkt, 'hero')", timed(lambda: len(sql.run(f"SELECT * FROM {s}.screen_aoi('{HERO}', 'hero')")[0]), runs))
+    # a drawn area: not a preset polygon (a preset is recognised and read from a table), so the rasters are read now
+    add("DBSQL", "screen_aoi(drawn wkt, live raster read)", timed(lambda: len(sql.run(f"SELECT * FROM {s}.screen_aoi('{DRAWN}', NULL)")[0]), runs))
+    if rt is not None:
+        t = a_vector_tile(rt, s)
+        add("RT", "assets_near(hero point, 500 m)", timed(lambda: len(rt.run(f"SELECT * FROM {s}.assets_near(-103.65, 31.98, 500)")[0]), runs))
+        add("RT", "tiles view by tile_id", timed(lambda: len(rt.run(f"SELECT tile, tile_type FROM {s}.tiles WHERE tile_id = {t['tile_id']} AND tileset = 'vector_basin'")[0]), runs))
+        add("RT", "tile(vector_basin, z, x, y)", timed(lambda: len(rt.run(f"SELECT {s}.tile('vector_basin', {t['z']}, {t['x']}, {t['y']}) AS tile")[0]), runs))
+        add("RT", "latest_readings(hero wkt)", timed(lambda: len(rt.run(f"SELECT * FROM {s}.latest_readings('{HERO}')")[0]), runs))
+        add("RT", "latest_readings(NULL: all gauges)", timed(lambda: len(rt.run(f"SELECT * FROM {s}.latest_readings(NULL)")[0]), runs))
+    if lb is not None:
+        with lb.connect() as conn:
+            cur = conn.cursor()
+            cur.execute("INSERT INTO saved_aoi (name, note, geom) VALUES ('measure', '', ST_GeomFromText(%s, 4326)) RETURNING id", (HERO,))
+            aid = cur.fetchone()[0]
+
+            def count():
+                cur.execute(
+                    "SELECT count(*)::int FROM wells_sync w, saved_aoi a WHERE a.id = %s AND ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.wkb), 4326), a.geom)", (aid,)
+                )
+                return cur.fetchone()[0]
+
+            add("Lakebase", "PostGIS ST_Intersects count (hero)", [(ms, n) for ms, n in timed(count, runs)])
+            cur.execute("DELETE FROM saved_aoi WHERE id = %s", (aid,))
+    return out
+
+
+def save_measurements(sql, S, c, rows):
+    """Keep the table the app's engine panel can read: one row for each call."""
+    values = ", ".join(f"({S.q(e)}, {S.q(call)}, {p50:.1f}, {lo:.1f}, {hi:.1f}, {n})" for e, call, p50, lo, hi, n in rows)
+    table = f"{S.schema_fq(c)}.engine_latency"
+    sql.run(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM VALUES {values} AS t(engine, call, p50_ms, min_ms, max_ms, result_rows)")
+    sql.run(f"COMMENT ON TABLE {table} IS 'Warm latency of each engine for the hero area, measured by the serving task: the median, least and greatest of 5 runs after a warm-up'")
+    for col, text in {
+        "engine": "DBSQL, RT or Lakebase",
+        "call": "What was called",
+        "p50_ms": "Median of the warm runs, in milliseconds, measured by the job that called it (a call from the app adds its own network)",
+        "min_ms": "The fastest run",
+        "max_ms": "The slowest run",
+        "result_rows": "Rows of the last run",
+    }.items():
+        sql.run(f"COMMENT ON COLUMN {table}.{col} IS {S.q(text)}")
+    say(f"MEASURE saved in {table}: {len(rows)} rows")
+
+
+# --- 8. grants -----------------------------------------------------------------------------------------------------------
+
+
+def privileges_of(rows):
+    """The privilege names a `SHOW GRANTS` result holds, upper case."""
+    return {str(r.get("ActionType", "")).upper() for r in rows}
+
+
+def grants(sql, lb, S, c, application_id, gbx_schema, log=say):
+    """Grant the app's service principal what it reads and runs. Raises, naming everything that is missing, before it grants any of it."""
+    needs = S.securables(c, gbx_schema)
+    present = {}
+    missing = []
+    for kind, names in needs.items():
+        for name in names:
+            cat, sch, obj = name.split(".")
+            if (kind, cat, sch) not in present:
+                view, col, scol = ("tables", "table_name", "table_schema") if kind == "table" else ("routines", "routine_name", "routine_schema")
+                rows, _ = sql.run(f"SELECT {col} AS n FROM {cat}.information_schema.{view} WHERE {scol} = '{sch}'")
+                present[(kind, cat, sch)] = {r["n"] for r in rows}
+            if obj not in present[(kind, cat, sch)]:
+                missing.append(f"{kind} {name}")
+    if missing:
+        raise RuntimeError(f"not granted, these do not exist yet: {missing}. Fix: run the pipeline, the telemetry pipeline and the serving task, then this step again.")
+    for what, statement in S.grant_statements(c, application_id, gbx_schema):
+        try:
+            sql.run(statement)
+        except RuntimeError as exc:
+            if what.startswith(("catalog ", "schema ")):
+                log(f"skipped (the deployer cannot grant it; an owner of the catalog or schema must): {what}: {str(exc)[:160]}")
+                continue
+            raise
+    # check what was granted, from the catalog's own view of the principal
+    p = S.principal(application_id)
+    absent = []
+    for what, statement in S.grant_statements(c, application_id, gbx_schema):
+        kind, name = what.split(" ", 1)
+        if kind in ("catalog", "schema"):
+            continue  # the USE grants are best effort
+        want = "SELECT" if kind == "table" else "EXECUTE"
+        securable = "SCHEMA" if kind == "schema-execute" else kind.upper()
+        rows, _ = sql.run(f"SHOW GRANTS {p} ON {securable} {name}")
+        if not ({want, "ALL PRIVILEGES"} & privileges_of(rows)):
+            absent.append(what)
+    if absent:
+        raise RuntimeError(f"the grants ran but the principal does not hold them on: {absent}")
+    log(f"GRANTS for {application_id}: {len(S.grant_statements(c, application_id, gbx_schema))} statements, checked")
+    if lb is not None:
+        lb.grant(S, application_id)
+
+
+# --- main ---------------------------------------------------------------------------------------------------------------
+
+
+def parse_args(argv=None):
+    _add_bundle_dirs()
+    import _config
+
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    _config.add_cfg_args(ap)
+    ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs {', '.join(DEFAULT_STEPS)}")
+    ap.add_argument("--warehouse-id", default="")
+    ap.add_argument("--rt-warehouse-id", default="")
+    ap.add_argument("--gbx-wheel", default="")
+    ap.add_argument("--gbx-uc-schema", default="", help="catalog.schema that already holds the GeoBrix functions; empty means <schema>_gbx")
+    ap.add_argument("--lakebase-project", default="strata")
+    ap.add_argument("--lakebase-branch", default="")
+    ap.add_argument("--lakebase-database", default="")
+    ap.add_argument("--lakebase-catalog", default="")
+    ap.add_argument("--grant-app", default="")
+    ap.add_argument("--grant-to", default="")
+    ap.add_argument("--runs", type=int, default=5)
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    ns = parse_args(argv)
+    import _config
+    import _gold as G
+    import _serving as S
+    from databricks.sdk import WorkspaceClient
+
+    c = _config.cfg_from_args(ns)
+    steps = [x.strip() for x in ns.steps.split(",") if x.strip()] or list(DEFAULT_STEPS)
+    bad = [x for x in steps if x not in STEPS]
+    if bad:
+        raise SystemExit(f"unknown steps {bad}. Fix: use {', '.join(STEPS)}.")
+    w = WorkspaceClient()
+    if not ns.warehouse_id:
+        raise SystemExit("the serving task needs --warehouse-id. Fix: pass the SQL warehouse of the bundle (variable warehouse_id).")
+    sql = Engine(w, ns.warehouse_id)
+    rt = Engine(w, ns.rt_warehouse_id, realtime=True) if ns.rt_warehouse_id else None
+    gbx_schema = ns.gbx_uc_schema or f"{c['catalog']}.{c['schema']}_gbx"
+    lb = None
+    t0 = time.time()
+    if "gold" in steps:
+        gold(sql, S, c)
+    if "functions" in steps:
+        functions(sql, G, S, c, gbx_schema, ns.gbx_wheel)
+    if "comments" in steps:
+        comments(sql, S, c)
+    if "rt" in steps:
+        if rt:
+            rt_check(rt, S, c, HERO)
+        else:
+            say("RT: skipped, no --rt-warehouse-id (the lookup functions run on a SQL warehouse as well)")
+    if {"lakebase", "check", "measure", "grants"} & set(steps):
+        lb = lakebase(w, ns, S, c) if "lakebase" in steps else _attach(w, ns, S, c)
+    if "check" in steps:
+        check(sql, rt, lb, S, c)
+    if "measure" in steps:
+        rows = measure(sql, rt, lb, S, c, ns.runs)
+        save_measurements(sql, S, c, rows)
+    if "grants" in steps:
+        target = ns.grant_to
+        if not target and ns.grant_app:
+            from ingest.raw_table import app_application_id
+
+            target = app_application_id(ns.grant_app)
+        if not target:
+            raise SystemExit("the grants step needs --grant-app <app name> or --grant-to <application id>.")
+        grants(sql, lb, S, c, target, gbx_schema)
+    say(f"serving task done in {time.time() - t0:.0f}s: {', '.join(steps)}")
+
+
+def _attach(w, ns, S, c):
+    """A Lakebase handle for a step that needs only the connection (the project and the catalog must already be there)."""
+    lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog))
+    lb.ensure_project()
+    lb.resolve()
+    return lb
+
+
+if __name__ == "__main__":
+    main()

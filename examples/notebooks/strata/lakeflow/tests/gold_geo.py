@@ -1,0 +1,322 @@
+"""Host stand-ins for the product functions the gold functions call, and a small fixture world around the Texas-New Mexico line.
+
+Open-source Spark has none of the `st_*` and `h3_*` functions the gold SQL uses, so each is a shapely or h3 function registered under
+`h_<name>` (the name `serving/_gold.py` writes into a host body). Geometry is WKB (BINARY) everywhere and the coordinates of a
+geometry that went through `h_st_transform` are in the target CRS, as the product's are.
+
+The fixture world (`build_world`): wells on both sides of the line at longitude -103.064 north of 32 degrees, a pipeline and a road
+across it, one federal polygon that is whole (a rectangle) and one that was cut into H3 cells (the "monster": a big ring-and-hole
+polygon with its cells in `monster_chips`), two HUC-12 watersheds, five gauges, the two preset areas, and the `tiles` view of a
+few tiles.
+"""
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import h3
+import numpy as np
+import pandas as pd
+import shapely
+from pyproj import Transformer
+from pyspark import cloudpickle
+from pyspark.sql.functions import pandas_udf, udtf
+from pyspark.sql.types import ArrayType, BinaryType, BooleanType, DoubleType, LongType, StringType, StructField, StructType
+
+cloudpickle.register_pickle_by_value(sys.modules[__name__])
+
+EARTH_RADIUS_M = 6371008.8
+LINE_LON = -103.064  # the Texas-New Mexico line north of 32 degrees (west of it is New Mexico)
+# the preset areas of the gold functions
+PRESETS = {
+    "hero": "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))",
+    "escarpment": "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))",
+}
+# the footprint of the stand-in raster: an area outside it gets zeros from the stand-in raster function, as the real one does
+RASTER_BOX = (-103.75, 31.8, -103.45, 32.2)
+RASTER_VALUE = 42.0  # what the stand-in function gives every metric for an area it covers
+PRESET_VALUE = 7.0  # what the preset table holds for every metric
+METRICS = [
+    ("slope_gt_10pct_acres", "acre"),
+    ("disturbed_acres", "acre"),
+    ("mean_slope_pct", "pct"),
+    ("min_elevation_m", "m"),
+    ("max_elevation_m", "m"),
+    ("mean_elevation_m", "m"),
+]
+
+_TO_5070 = Transformer.from_crs("EPSG:4326", "EPSG:5070", always_xy=True)
+
+
+def _geom(b):
+    return None if b is None else shapely.from_wkb(bytes(b))
+
+
+def _wkb(g):
+    return None if g is None else shapely.to_wkb(g)
+
+
+def parse_aoi(wkt):
+    """The area as a valid geometry (None for NULL, unparseable or empty text), as `st_makevalid(try_to_geometry(...))`."""
+    if wkt is None or not str(wkt).strip():
+        return None
+    try:
+        g = shapely.from_wkt(wkt)
+    except Exception:  # noqa: BLE001 - invalid WKT is NULL, as try_to_geometry gives
+        return None
+    return shapely.make_valid(g)
+
+
+def to_5070(g):
+    if g is None:
+        return None
+    return shapely.transform(g, lambda xy: np.column_stack(_TO_5070.transform(xy[:, 0], xy[:, 1])))
+
+
+def haversine_m(lon1, lat1, lon2, lat2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(a))
+
+
+# --- the stand-in functions ----------------------------------------------------------------------------------------------
+
+
+def _aoi(wkt):
+    return _wkb(parse_aoi(wkt))
+
+
+def _transform(b, srid):
+    g = _geom(b)
+    return None if g is None else _wkb(to_5070(g))
+
+
+def _area(b):
+    g = _geom(b)
+    return None if g is None else float(g.area)
+
+
+def _length(b):
+    g = _geom(b)
+    return None if g is None else float(g.length)
+
+
+def _intersects(a, b):
+    ga, gb = _geom(a), _geom(b)
+    return None if ga is None or gb is None else bool(shapely.intersects(ga, gb))
+
+
+def _intersection(a, b):
+    ga, gb = _geom(a), _geom(b)
+    return None if ga is None or gb is None else _wkb(shapely.intersection(ga, gb))
+
+
+def _identity(b, *rest):
+    return b
+
+
+def _point(lon, lat, srid=4326):
+    return None if lon is None or lat is None else _wkb(shapely.Point(lon, lat))
+
+
+def _x(b):
+    g = _geom(b)
+    return None if g is None else float(g.x)
+
+
+def _y(b):
+    g = _geom(b)
+    return None if g is None else float(g.y)
+
+
+def _distancesphere(a, b):
+    ga, gb = _geom(a), _geom(b)
+    return None if ga is None or gb is None else haversine_m(ga.x, ga.y, gb.x, gb.y)
+
+
+def _longlatash3(lon, lat, res):
+    return None if lon is None or lat is None else h3.str_to_int(h3.latlng_to_cell(lat, lon, res))
+
+
+def _kring(cell, k):
+    return None if cell is None or k is None else [h3.str_to_int(c) for c in h3.grid_disk(h3.int_to_str(cell), k)]
+
+
+_CHIPS = ArrayType(StructType([StructField("cellid", LongType()), StructField("core", BooleanType()), StructField("chip", BinaryType())]))
+
+
+def tessellate(b, res):
+    """The chips of a polygon in H3 cells: a cell whose polygon is within it is core (the whole cell), the rest are clipped."""
+    if b is None:
+        return None
+    geom = shapely.from_wkb(bytes(b))
+    polys = list(geom.geoms) if hasattr(geom, "geoms") else [geom]
+    cells = set()
+    for p in polys:
+        if p.geom_type != "Polygon":
+            continue
+        for c in h3.geo_to_cells(p.__geo_interface__, res):
+            cells.update(h3.grid_disk(c, 1))
+    out = []
+    for c in sorted(cells):
+        cell = shapely.Polygon([(lng, lat) for lat, lng in h3.cell_to_boundary(c)])
+        if cell.within(geom):
+            out.append((h3.str_to_int(c), True, shapely.to_wkb(cell)))
+            continue
+        chip = shapely.intersection(cell, geom)
+        if not chip.is_empty and chip.area > 0:
+            out.append((h3.str_to_int(c), False, shapely.to_wkb(chip)))
+    return out
+
+
+@pandas_udf(BinaryType())
+def _union_agg(s: pd.Series) -> bytes:
+    geoms = [shapely.from_wkb(bytes(b)) for b in s if b is not None]
+    return shapely.to_wkb(shapely.union_all(geoms)) if geoms else None
+
+
+@udtf(returnType="metric string, value double, unit string")
+class _RasterStats:
+    """The stand-in for `aoi_raster_stats`: every metric RASTER_VALUE for an area that meets the raster, else 0; 0 for NULL."""
+
+    def eval(self, wkt):
+        g = parse_aoi(wkt)
+        hit = g is not None and shapely.intersects(g, shapely.box(*RASTER_BOX))
+        for name, unit in METRICS:
+            yield name, RASTER_VALUE if hit else 0.0, unit
+
+
+def _preset_of(wkt):
+    """The name of the preset area whose polygon equals the given one (None when it is none of them), as `st_equals` finds it."""
+    g = parse_aoi(wkt)
+    if g is None:
+        return None
+    for name, text in PRESETS.items():
+        if shapely.equals(g, shapely.from_wkt(text)):
+            return name
+    return None
+
+
+def register(spark):
+    """Register every stand-in under `h_<name>`."""
+    # merging the scalar subqueries of the body trips over a Python aggregate (UnevaluableAggregateFunc): leave that rule out
+    spark.conf.set("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.MergeScalarSubqueries,org.apache.spark.sql.catalyst.optimizer.MergeSubplans")
+    u = spark.udf.register
+    u("h_aoi", _aoi, BinaryType())
+    u("h_preset_of", _preset_of, StringType())
+    u("h_st_transform", _transform, BinaryType())
+    u("h_st_area", _area, DoubleType())
+    u("h_st_length", _length, DoubleType())
+    u("h_st_intersects", _intersects, BooleanType())
+    u("h_st_intersection", _intersection, BinaryType())
+    u("h_st_asbinary", _identity, BinaryType())
+    u("h_st_geomfromwkb", _identity, BinaryType())
+    u("h_st_point", _point, BinaryType())
+    u("h_st_x", _x, DoubleType())
+    u("h_st_y", _y, DoubleType())
+    u("h_st_distancesphere", _distancesphere, DoubleType())
+    u("h_h3_longlatash3", _longlatash3, LongType())
+    u("h_h3_kring", _kring, ArrayType(LongType()))
+    u("h_h3_tessellateaswkb", tessellate, _CHIPS)
+    u("h_st_union_agg", _union_agg)
+    spark.udtf.register("h_raster_stats", _RasterStats)
+
+
+# --- the world -----------------------------------------------------------------------------------------------------------
+
+# one feature the pipeline cut into cells: a ring (a square with a square hole), about 0.5 degrees across
+MONSTER_FEATURE = "fl-monster"
+MONSTER_RING = shapely.Polygon(
+    [(-103.30, 32.05), (-102.80, 32.05), (-102.80, 32.45), (-103.30, 32.45)],
+    [[(-103.12, 32.18), (-102.95, 32.18), (-102.95, 32.32), (-103.12, 32.32)]],
+)
+WHOLE_FEATURE = "fl-whole"
+WHOLE_BOX = shapely.box(-103.65, 31.9, -103.5, 32.0)
+
+CROSS_LINE_AOI = "POLYGON((-103.20 32.10, -102.95 32.10, -102.95 32.40, -103.20 32.40, -103.20 32.10))"
+INSIDE_MONSTER_AOI = "POLYGON((-103.28 32.07, -103.20 32.07, -103.20 32.15, -103.28 32.15, -103.28 32.07))"
+WHOLE_AOI = "POLYGON((-103.62 31.92, -103.55 31.92, -103.55 31.98, -103.62 31.98, -103.62 31.92))"
+OUTSIDE_AOI = "POLYGON((10 10, 10 11, 11 11, 11 10, 10 10))"
+BOWTIE_AOI = "POLYGON((-103.5 31.5, -103.0 32.0, -103.0 31.5, -103.5 32.0, -103.5 31.5))"
+
+STATUSES = ["Active", "Permitted", "Shut-in", "Plugged", "Dry Hole", "Cancelled"]
+
+
+class World:
+    """The fixture rows as Python lists (so a test can compute an oracle from them) and the temp views over them."""
+
+    def __init__(self):
+        rng = np.random.default_rng(8)
+        self.wells = []
+        # a grid of wells across the line, 0.02 degrees apart; the state follows the line; the status cycles
+        i = 0
+        for lon in np.arange(-103.40, -102.80, 0.02):
+            for lat in np.arange(32.02, 32.46, 0.02):
+                state = "NM" if lon < LINE_LON else "TX"
+                self.wells.append((f"{state}-{i}", state, None if state == "TX" else f"op{i % 3}", STATUSES[i % len(STATUSES)], "Oil", float(lon), float(lat)))
+                i += 1
+        # some wells far from the line, near the whole federal feature, and one with a status outside the vocabulary
+        for lon in np.arange(-103.70, -103.45, 0.03):
+            for lat in np.arange(31.85, 32.05, 0.03):
+                self.wells.append((f"TX-{i}", "TX", None, STATUSES[i % len(STATUSES)], "Gas", float(lon), float(lat)))
+                i += 1
+        self.wells.append((f"TX-{i}", "TX", None, "Orphaned", "Oil", -103.58, 31.95))
+        self.pipelines = [
+            ("pl-1", "Acme Pipe", shapely.LineString([(-103.40, 32.20), (-102.90, 32.20)])),
+            ("pl-2", "Beta Gas", shapely.LineString([(-103.30, 32.10), (-103.10, 32.40)])),
+            ("pl-3", None, shapely.LineString([(-103.60, 31.95), (-103.50, 31.95)])),
+        ]
+        self.roads = [
+            ("rd-1", shapely.LineString([(-103.40, 32.15), (-102.90, 32.15)])),
+            ("rd-2", shapely.LineString([(-103.10, 32.0), (-103.10, 32.5)])),
+        ]
+        self.federal = [
+            (WHOLE_FEATURE, WHOLE_BOX),
+            (MONSTER_FEATURE, MONSTER_RING),
+        ]
+        self.chips = [(MONSTER_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER_RING), 8)]
+        self.watersheds = [
+            ("w-a", 12, "130700000001", "Draw A", shapely.box(-103.45, 31.95, -103.10, 32.30)),
+            ("w-b", 12, "130700000002", "Draw B", shapely.box(-103.10, 32.0, -102.75, 32.5)),
+            ("w-c", 8, "13070000", "Higher level", shapely.box(-104.0, 31.0, -102.0, 33.0)),
+        ]
+        self.gauges = [
+            ("G1", "falling", -103.3, 32.2),  # in Draw A
+            ("G2", "rising", -103.25, 32.1),  # in Draw A
+            ("G3", "falling", -102.9, 32.3),  # in Draw B
+            ("G4", "flat", -102.85, 32.05),  # in Draw B
+            ("G5", None, -104.5, 31.5),  # in no HUC-12
+        ]
+        self.rng = rng
+
+    def register_views(self, spark):
+        register(spark)
+
+        def view(name, rows, schema):
+            spark.createDataFrame(rows, schema).createOrReplaceTempView(name)
+
+        view("wells", [(w[0], w[1], w[2], w[3], w[4], _wkb(shapely.Point(w[5], w[6]))) for w in self.wells],
+             "well_id string, state string, operator string, status string, well_type string, geom binary")
+        h = [(w[0], w[1], w[2], w[3], w[4], h3.str_to_int(h3.latlng_to_cell(w[6], w[5], 9)), _wkb(shapely.Point(w[5], w[6]))) for w in self.wells]
+        view("wells_h3", h, "well_id string, state string, operator string, status string, well_type string, h3 long, geom binary")
+        view("silver_pipelines", [(p[0], p[1], _wkb(p[2])) for p in self.pipelines], "feature_id string, operator string, geom binary")
+        view("silver_roads", [(r[0], _wkb(r[1])) for r in self.roads], "feature_id string, geom binary")
+        view("silver_federal_land", [(f[0], _wkb(f[1])) for f in self.federal], "feature_id string, geom binary")
+        view("monster_chips", [(c[0], c[1], c[2], _wkb(c[3]) if not isinstance(c[3], bytes) else c[3]) for c in self.chips], "feature_id string, cell long, core boolean, chip binary")
+        view("silver_watersheds", [(w[0], w[1], w[2], w[3], _wkb(w[4])) for w in self.watersheds], "feature_id string, huc_level int, huc string, name string, geom binary")
+        view("gauges_latest", [(g[0], None, 1.0, g[1], _wkb(shapely.Point(g[2], g[3]))) for g in self.gauges],
+             "gauge_id string, ts timestamp, value double, trend string, geom binary")
+        preset = [(n, m, PRESET_VALUE, u) for n in ("hero", "escarpment") for m, u in METRICS]
+        view("aoi_raster_stats_preset", preset, "aoi_name string, metric string, value double, unit string")
+
+    def register_tiles(self, spark, rows):
+        """The `tiles` view of `rows`: `(tileset, tile_id, z, x, y, tile bytes, tile_type)`."""
+        spark.createDataFrame(rows, "tileset string, tile_id long, z int, x int, y int, tile binary, tile_type string").createOrReplaceTempView("tiles")
+
+
+def tile_id_cases():
+    """The tile ids of the app's fixture (values from the GeoBrix kernel), as `(z, x, y, id)`."""
+    path = Path(__file__).resolve().parents[5] / "examples" / "apps" / "strata" / "fixtures" / "tile_ids.json"
+    return [(c["z"], c["x"], c["y"], int(c["id"])) for c in json.loads(path.read_text())]

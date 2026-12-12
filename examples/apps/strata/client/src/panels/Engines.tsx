@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api as defaultApi, type Api, type BurstResult } from "../api";
+import { AOIS, aoiChoice } from "../aoi";
+import { AoiSwitch } from "./AoiSwitch";
 import { useRecordedGuard } from "./recordedGuard";
 import { explainers } from "../data";
-import { HERO_AOI_WKT } from "../map/loader";
 import { useNow } from "../map/useGauges";
 import type { PanelProps } from "../registry";
 import { setLiveNote } from "../shell/liveNotes";
@@ -74,14 +75,16 @@ export function LatencyBars() {
 
 function ScreenCard({ api }: { api: Api }) {
   const r = useSyncExternalStore(engineResults.subscribe, engineResults.get).dbsql;
+  const aoi = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function run() {
     setBusy(true);
     setError(null);
     try {
-      const out = await api.engines.screen(HERO_AOI_WKT);
-      engineResults.set("dbsql", { ...out, at: Date.now() });
+      // A preset area goes by name, so its raster metrics are read from a table; the app has no drawn area to send as WKT alone.
+      const out = await api.engines.screen(AOIS[aoi].wkt, aoi);
+      engineResults.set("dbsql", { ...out, at: Date.now(), aoi });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -106,7 +109,9 @@ function ScreenCard({ api }: { api: Api }) {
           <>
             <p className="engine-big">
               {formatMs(r.ms)}
-              <span>for {r.rows.length} metrics</span>
+              <span>
+                for {r.rows.length} metrics{r.aoi ? ` · ${AOIS[r.aoi].label}` : ""}
+              </span>
             </p>
             <ul className="metric-list">
               {r.rows.slice(0, 3).map((m) => (
@@ -209,6 +214,7 @@ function BurstCard({ api }: { api: Api }) {
 
 function LakebaseCard({ api }: { api: Api }) {
   const r = useSyncExternalStore(engineResults.subscribe, engineResults.get).lakebase;
+  const aoi = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   return (
     <section className="card engine-card engine-lakebase" aria-label="Lakebase">
       <div className="engine-info">
@@ -216,7 +222,7 @@ function LakebaseCard({ api }: { api: Api }) {
         <h2 className="engine-title">Save the AOI, then ask PostGIS</h2>
         <p className="engine-why">{why("lakebase")}</p>
       </div>
-      <SaveAoi wkt={HERO_AOI_WKT} api={api} className="engine-act" />
+      <SaveAoi key={aoi} wkt={AOIS[aoi].wkt} defaultName={aoi === "hero" ? "Hero AOI" : "Escarpment AOI"} api={api} className="engine-act" />
       <div className="engine-out">
         {r && (
           <p className="engine-big">
@@ -239,6 +245,7 @@ export function Engines({ api = defaultApi }: PanelProps & { api?: Api }) {
   return (
     <div className="engines">
       <div className="engine-list">
+        <AoiSwitch className="engine-aoi" />
         <ScreenCard api={api} />
         <BurstCard api={api} />
         <LakebaseCard api={api} />

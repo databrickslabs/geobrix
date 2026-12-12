@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AOIS, aoiChoice } from "./aoi";
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
@@ -53,8 +54,11 @@ export function App() {
 
   // The camera and the layers keep their last value across steps that have none. Derived while rendering, so a
   // map step never draws one render behind with the previous step's layers.
+  const aoi = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const held = useRef<{ view: View; layers: string[] }>({ view: DEFAULT_VIEW, layers: [] });
-  if (step.view && step.view !== held.current.view) held.current = { ...held.current, view: step.view };
+  // A step with the two-lease switch frames the lease chosen; the AOI's view object is the same each render, so the camera does not restart.
+  const stepView = step.aoi_switch ? AOIS[aoi].view : step.view;
+  if (stepView && stepView !== held.current.view) held.current = { ...held.current, view: stepView };
   if (step.layers && step.layers !== held.current.layers) held.current = { ...held.current, layers: step.layers };
   const camera = held.current.view;
   const layers = held.current.layers;

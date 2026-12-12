@@ -7,11 +7,12 @@ Run it on the host from the repo root, with the spatial venv:
 It writes examples/apps/strata/fixtures/ (each file under 2 MB):
 
   vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, wells, over the basin
-  naip.pmtiles           JPEG, z12-14 around the pad
-  hillshade.pmtiles      PNG, z8-14 around the pad
-  slope.pmtiles          PNG, z8-14 around the pad
+  naip.pmtiles           WebP, z12-14 around the pad and the escarpment lease
+  hillshade.pmtiles      WebP, z8-14 around the pad and the escarpment lease
+  slope.pmtiles          PNG, z8-14 around the pad and the escarpment lease
   tile_ids.json          (z, x, y, tile id) pairs from the GeoBrix Hilbert kernel, for the TypeScript port
   queries/*.json         recorded results of config/queries/*.sql
+  engines/*.json         the screening report of each preset AOI, and the wells of the escarpment lease for the fake Lakebase
 
 The vector tiles follow the pipeline's level-of-detail bands: a coarser copy of the big polygon at low zoom, the
 original from zoom 14. The archives are written with the PMTiles Python writer. The tile ids are checked against the
@@ -54,8 +55,11 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "fixtures"
 
 BASIN = (-104.9, 30.6, -102.8, 32.9)
-# The pad the Act 1 flight lands on (acts.yaml) and the hero AOI, as one raster window.
+# The pad the Act 1 flight lands on (acts.yaml) and the hero AOI, as one raster window; and the escarpment lease (the
+# second preset AOI, config/escarpment_aoi.json) with some margin, as another.
 RASTER_BBOX = (-103.70, 31.82, -103.50, 32.02)
+ESCARPMENT_BBOX = (-104.65, 31.55, -104.55, 31.65)
+RASTER_BBOXES = (RASTER_BBOX, ESCARPMENT_BBOX)
 VECTOR_ZOOMS = range(5, 13)
 EXTENT = 4096
 RNG = np.random.default_rng(20261211)
@@ -236,9 +240,18 @@ def build_vector():
 # ---------- raster pyramids ----------
 
 
+def escarpment_ramp(lon, lat):
+    """0 on the basin floor, up to 1 along the foot of the mountains in the north-east corner of the escarpment lease.
+    About a quarter of the lease sits on the ramp, which is the share the data lane measures over a 10% grade."""
+    u = (lon + 104.62) / 0.04
+    v = (lat - 31.58) / 0.035
+    ramp = np.clip((u + v - 1.25) * 2.5, 0, 1)
+    return np.where((u > -1.0) & (u < 2.0) & (v > -1.0) & (v < 2.0), ramp, 0.0)
+
+
 def dem(lon, lat, fine=True):
     """A smooth synthetic terrain, in metres. `fine=False` leaves out the small-scale texture."""
-    h = 900 + 80 * np.sin(lon * 55 + 1.3) * np.cos(lat * 47) + 35 * np.sin(lon * 190 + lat * 160)
+    h = 900 + 80 * np.sin(lon * 55 + 1.3) * np.cos(lat * 47) + 35 * np.sin(lon * 190 + lat * 160) + 260 * escarpment_ramp(lon, lat)
     if fine:
         h = h + 12 * np.sin(lon * 620 - lat * 480) + 4 * np.sin(lon * 2100 + lat * 1700)
     return h
@@ -269,9 +282,17 @@ def png_bytes(arr, mode):
     return buf.getvalue()
 
 
-def hillshade_png(t):
+def webp_bytes(arr, mode, quality):
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode).save(buf, "WEBP", quality=quality, method=6)
+    return buf.getvalue()
+
+
+def hillshade_webp(t):
+    """The hillshade, grey, as lossy WebP (the data lane writes it so)."""
     shade, _ = hillshade_array(t)
-    return png_bytes((np.round(shade * 31) * 8).astype(np.uint8), "L")
+    grey = (np.clip(shade, 0, 1) * 255).astype(np.uint8)
+    return webp_bytes(np.stack([grey] * 3, axis=-1), "RGB", 55)
 
 
 SLOPE_THRESHOLD_PCT = 10.0
@@ -279,8 +300,9 @@ CORAL = (255, 138, 115)
 
 
 def slope_pct(lon, lat):
-    """A smooth synthetic slope field as a percent grade (rise over run x 100), 0 to about 20."""
-    v = 6.5 + 7 * np.sin(lon * 180 + 1.1) * np.cos(lat * 150) + 5 * np.sin(lon * 420 - lat * 260)
+    """A smooth synthetic slope field as a percent grade (rise over run x 100): the basin floor is nearly flat (the hero
+    AOI), and the foot of the mountains climbs to about 22% (the escarpment AOI)."""
+    v = 1.6 + 0.9 * np.sin(lon * 420 - lat * 260) + 20 * escarpment_ramp(lon, lat)
     return np.clip(v, 0, None)
 
 
@@ -295,7 +317,7 @@ def slope_png(t):
     return png_bytes(rgba, "RGBA")
 
 
-def naip_jpeg(t):
+def naip_webp(t):
     lon, lat = tile_grid(t)
     h = dem(lon, lat)
     shade, _ = hillshade_array(t)
@@ -310,19 +332,18 @@ def naip_jpeg(t):
         rgb[mask] = [0.78, 0.74, 0.68]
     road = abs(lat - (31.98 + 0.4 * (lon + 103.645))) < 0.00012
     rgb[road] = [0.82, 0.8, 0.76]
-    img = Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB")
-    buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=42, optimize=True)
-    return buf.getvalue()
+    return webp_bytes((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB", 40)
 
 
 def build_raster(name, zooms, tile_type, render):
     tiles = {}
     for z in zooms:
-        for t in mercantile.tiles(*RASTER_BBOX, [z]):
-            tiles[zxy_to_tileid(t.z, t.x, t.y)] = render(t)
-    meta = {"name": name, "format": "jpg" if tile_type == TileType.JPEG else "png"}
-    size = write_archive(OUT / f"{name}.pmtiles", tiles, tile_type, Compression.NONE, min(zooms), max(zooms), RASTER_BBOX, meta)
+        for bbox in RASTER_BBOXES:
+            for t in mercantile.tiles(*bbox, [z]):
+                tiles[zxy_to_tileid(t.z, t.x, t.y)] = render(t)
+    meta = {"name": name, "format": "webp" if tile_type == TileType.WEBP else "png"}
+    union = (min(b[0] for b in RASTER_BBOXES), min(b[1] for b in RASTER_BBOXES), max(b[2] for b in RASTER_BBOXES), max(b[3] for b in RASTER_BBOXES))
+    size = write_archive(OUT / f"{name}.pmtiles", tiles, tile_type, Compression.NONE, min(zooms), max(zooms), union, meta)
     print(f"{name}.pmtiles {size} bytes, {len(tiles)} tiles")
 
 
@@ -343,35 +364,66 @@ def write_tile_ids():
 
 
 ACRES_PER_M2 = 1 / 4046.8564224
-# Well pads and the lease road drawn into the imagery (see naip_jpeg), as lon/lat boxes and a road band.
+# Well pads and the lease road drawn into the imagery (see naip_webp), as lon/lat boxes and a road band.
 PADS = ((-103.645, 31.98), (-103.655, 31.972), (-103.633, 31.988))
 PAD_HALF = (0.0006, 0.0005)
 ROAD_HALF_WIDTH_DEG = 0.00012
 
 
-def aoi_stats():
-    """What aoi_raster_stats returns for the hero AOI, from the synthetic slope field and the drawn pads and road."""
+# What the data lane measured over the two preset AOIs (aoi_raster_stats_preset): the area over a 10% grade is the real
+# figure for each. The hero is nearly flat; the escarpment lease sits at the foot of the Delaware Mountains and a
+# quarter of it is steep. The disturbed acres and the mean slope are the fixture's own (the pads and road drawn into the
+# imagery, and the synthetic slope field).
+PRESET_SLOPE_GT_10PCT_ACRES = {"hero": 0.62, "escarpment": 904.7}
+ESCARPMENT_DISTURBED_ACRES = 9.4
+
+
+def aoi_stats_rows(name, slope_acres, disturbed_acres, mean_slope):
+    return [
+        {"aoi_name": name, "metric": "slope_gt_10pct_acres", "value": slope_acres, "unit": "acre"},
+        {"aoi_name": name, "metric": "disturbed_acres", "value": disturbed_acres, "unit": "acre"},
+        {"aoi_name": name, "metric": "mean_slope_pct", "value": mean_slope, "unit": "pct"},
+    ]
+
+
+def lease_grid(ring, n=400):
+    xs = np.linspace(ring[0][0], ring[1][0], n)
+    ys = np.linspace(ring[0][1], ring[2][1], n)
+    return np.meshgrid(xs, ys)
+
+
+def hero_disturbed_acres():
+    """The pads and the lease road drawn into the imagery, inside the hero AOI, in acres."""
     ring = [(-103.665, 31.965), (-103.625, 31.965), (-103.625, 32.0), (-103.665, 32.0)]
     aoi = Polygon(ring)
-    lat0 = math.radians(31.98)
-    m_per_deg = (111320 * math.cos(lat0), 110574)
-    area_m2 = aoi.area * m_per_deg[0] * m_per_deg[1]
-    xs = np.linspace(ring[0][0], ring[1][0], 400)
-    ys = np.linspace(ring[0][1], ring[2][1], 400)
-    lon, lat = np.meshgrid(xs, ys)
-    pct = slope_pct(lon, lat)
-    over = float((pct >= SLOPE_THRESHOLD_PCT).mean())
+    m_per_deg = (111320 * math.cos(math.radians(31.98)), 110574)
     disturbed = box(0, 0, 0, 0)
     for cx, cy in PADS:
         disturbed = disturbed.union(box(cx - PAD_HALF[0], cy - PAD_HALF[1], cx + PAD_HALF[0], cy + PAD_HALF[1]))
     road = LineString([(ring[0][0], 31.98 + 0.4 * (ring[0][0] + 103.645)), (ring[1][0], 31.98 + 0.4 * (ring[1][0] + 103.645))])
     disturbed = disturbed.union(road.buffer(ROAD_HALF_WIDTH_DEG, cap_style=2)).intersection(aoi)
-    disturbed_m2 = disturbed.area * m_per_deg[0] * m_per_deg[1]
-    return [
-        {"metric": "slope_gt_10pct_acres", "value": round(over * area_m2 * ACRES_PER_M2, 1), "unit": "acre"},
-        {"metric": "disturbed_acres", "value": round(disturbed_m2 * ACRES_PER_M2, 1), "unit": "acre"},
-        {"metric": "mean_slope_pct", "value": round(float(pct.mean()), 1), "unit": "pct"},
-    ]
+    return round(disturbed.area * m_per_deg[0] * m_per_deg[1] * ACRES_PER_M2, 1)
+
+
+def mean_slope(ring):
+    lon, lat = lease_grid(ring)
+    return round(float(slope_pct(lon, lat).mean()), 1)
+
+
+HERO_RING = [(-103.665, 31.965), (-103.625, 31.965), (-103.625, 32.0), (-103.665, 32.0)]
+ESCARPMENT_RING = [(-104.62, 31.58), (-104.58, 31.58), (-104.58, 31.615), (-104.62, 31.615)]
+
+
+def aoi_stats_preset():
+    """The rows of aoi_raster_stats_preset (the three metrics the app shows) for both preset AOIs."""
+    return aoi_stats_rows("hero", PRESET_SLOPE_GT_10PCT_ACRES["hero"], hero_disturbed_acres(), mean_slope(HERO_RING)) + aoi_stats_rows(
+        "escarpment", PRESET_SLOPE_GT_10PCT_ACRES["escarpment"], ESCARPMENT_DISTURBED_ACRES, mean_slope(ESCARPMENT_RING)
+    )
+
+
+def aoi_stats():
+    """What aoi_raster_stats returns for the hero AOI: the hero rows of the preset table."""
+    return [{k: v for k, v in r.items() if k != "aoi_name"} for r in aoi_stats_preset() if r["aoi_name"] == "hero"]
 
 
 def write_queries(per_zoom):
@@ -414,19 +466,25 @@ def write_queries(per_zoom):
     dump("monster", monster)
 
     dump("aoi_stats", aoi_stats())
+    dump("aoi_stats_preset", aoi_stats_preset())
 
     cx, cy = -103.645, 31.9825
     pad = [{"well_id": f"HW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(cx + dx), "lat": float(cy + dy)}
            for i, (dx, dy) in enumerate(RNG.normal(0, 0.007, size=(38, 2)))]
     dump("aoi_wells", pad)
 
+    # The wells inside the escarpment lease, for the Lakebase fake's PostGIS count (the 41 of engines/screen_aoi_escarpment.json).
+    esc = [{"well_id": f"EW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(x), "lat": float(y)}
+           for i, (x, y) in enumerate(RNG.uniform([-104.618, 31.582], [-104.582, 31.613], size=(41, 2)))]
+    (OUT / "engines" / "wells_escarpment.json").write_text(json.dumps(esc, indent=1) + "\n")
+
 
 def main():
     OUT.mkdir(exist_ok=True)
     per_zoom = build_vector()
-    build_raster("hillshade", range(8, 15), TileType.PNG, hillshade_png)
+    build_raster("hillshade", range(8, 15), TileType.WEBP, hillshade_webp)
     build_raster("slope", range(8, 15), TileType.PNG, slope_png)
-    build_raster("naip", range(12, 15), TileType.JPEG, naip_jpeg)
+    build_raster("naip", range(12, 15), TileType.WEBP, naip_webp)
     write_tile_ids()
     write_queries(per_zoom)
     print("vertices per band of the hero polygon:", [npoints(g) for g in MONSTER_BANDS])

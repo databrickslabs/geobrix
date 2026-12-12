@@ -1,7 +1,7 @@
 [
  {
   "metric": "slope_gt_10pct_acres",
-  "value": 853.3,
+  "value": 0.62,
   "unit": "acre"
  },
  {
@@ -11,7 +11,7 @@
  },
  {
   "metric": "mean_slope_pct",
-  "value": 6.5,
+  "value": 1.6,
   "unit": "pct"
  }
 ]

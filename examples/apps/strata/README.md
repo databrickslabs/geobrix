@@ -51,6 +51,7 @@ The URL hash (`#act/step`) follows the current step, so a link opens that step.
 
 - `content/acts.yaml`: the running order. Each step has an id, a kind, a title, an explainer key and, by kind, a diagram, a panel or a view.
 - `content/explainers.yaml`: the copy. A headline (words in asterisks take the gradient), a lead, and claims. Each claim carries a public source URL and a `reviewed` date.
+- A step with `aoi_switch: true` (the raster stats and the engine comparison) shows the two-lease switch, "Lease A: basin floor" and "Lease B: escarpment" (`config/hero_aoi.json`, `config/escarpment_aoi.json`; each is the land task's `HERO_AOI_WKT` or `ESCARPMENT_AOI_WKT`). The map flies to the lease chosen. The stats are one `SELECT` of the precomputed table `aoi_raster_stats_preset` (`config/queries/aoi_stats_preset.sql`), so they answer at once; the screening report passes the lease's name to `screen_aoi(aoi_wkt, aoi_name)`.
 - A step's `drawer` lists repo files to show under the hood. `scripts/extract_sources.mjs` copies the marked lines into `client/src/generated/sources.json`. A missing file or marker fails `pnpm build`.
 
 Panels that are not built yet show a small "coming" note in dev builds only.
@@ -153,7 +154,7 @@ pnpm e2e                                # builds the client, then runs Playwrigh
 
 ## Slides
 
-`pnpm build:client && pnpm slides` writes 2560x1440 PNGs of the Hook's first step and each Close step to `slides/`, which git ignores. The options are `--theme light`, `--out <folder>`, `--chrome` and `--url <origin>`.
+`pnpm build:client && pnpm slides` writes 2560x1440 PNGs of the Basin act's first step and each Architecture step to `slides/`, which git ignores. The options are `--theme light`, `--out <folder>`, `--chrome` and `--url <origin>`.
 
 ## Notices
 

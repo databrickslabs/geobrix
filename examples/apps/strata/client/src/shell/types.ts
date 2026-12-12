@@ -28,6 +28,8 @@ export interface Step {
   /** `wide`: the panel uses the whole stage, two columns, with a compact heading (the engines and the agent). */
   layout?: "wide";
   drawer?: DrawerSource[];
+  /** The step has the two-lease switch: while it is in view the camera frames the chosen AOI, whatever `view` says. */
+  aoi_switch?: boolean;
 }
 
 export interface Act {

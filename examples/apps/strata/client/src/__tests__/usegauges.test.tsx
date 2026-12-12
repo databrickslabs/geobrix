@@ -23,7 +23,7 @@ const row = (id: string, ts: number) => ({ gauge_id: id, ts: new Date(ts).toISOS
 
 test("the telemetry act reads the Zerobus table every 2 s over the history; the basin reads the history; the engine act reads nothing", () => {
   expect(gaugePolling("telemetry", ["gauges"])).toEqual({ live: { key: "latest_readings", ms: 2000 }, history: { key: "gauges_latest_dots", ms: 15_000 } });
-  expect(gaugePolling("hook", ["surface", "gauges"])).toEqual({ history: { key: "gauges_latest_dots", ms: 15_000 } });
+  expect(gaugePolling("basin", ["surface", "gauges"])).toEqual({ history: { key: "gauges_latest_dots", ms: 15_000 } });
   // The engine act measures latency: nothing else may share a warehouse with it. The agent step has no map.
   expect(gaugePolling("engines", ["gauges"])).toBeNull();
   expect(gaugePolling("agent", ["gauges"])).toBeNull();

@@ -1,7 +1,9 @@
+import { useSyncExternalStore } from "react";
+import { aoiChoice } from "../aoi";
 import { useStrata } from "../context";
-import { HERO_AOI_WKT } from "../map/loader";
 import type { Row } from "../queries/client";
 import { useQuery } from "../queries/useQuery";
+import { AoiSwitch } from "./AoiSwitch";
 import { fmtNum } from "./format";
 
 /** The statistics the step is about, in the order they are shown: slope is a percent grade, the threshold is 10%. */
@@ -27,14 +29,24 @@ export function ordered(rows: Row[]): Row[] {
   return [...rows].sort((a, b) => rank(a.metric) - rank(b.metric));
 }
 
-/** Slope and disturbance over the hero AOI, shown beside the imagery, hillshade and slope layers. */
+/**
+ * The rows of the chosen AOI. The query already asks for one AOI; a result that carries the name of another (a recording
+ * made for both) is cut to the chosen one, so a stale answer never shows the other lease's numbers.
+ */
+export function forAoi(rows: Row[], name: string): Row[] {
+  return rows.filter((r) => r.aoi_name === undefined || r.aoi_name === name);
+}
+
+/** Slope and disturbance over the chosen preset AOI, shown beside the imagery, hillshade and slope layers. Read from a table: instant. */
 export function AoiStats() {
   const { queries, guard } = useStrata();
-  const q = useQuery(queries, "aoi_stats", { aoi_wkt: HERO_AOI_WKT }, guard);
+  const name = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
+  const q = useQuery(queries, "aoi_stats_preset", { aoi_name: name }, guard);
   return (
-    <div className="aoi-stats" data-state={q.status}>
+    <div className="aoi-stats" data-state={q.status} data-aoi={name}>
+      <AoiSwitch />
       <ul className="stat-grid">
-        {ordered(q.rows).map((r) => (
+        {ordered(forAoi(q.rows, name)).map((r) => (
           <li key={String(r.metric)} className="card stat">
             <span className="stat-label">{METRICS.find((m) => m.metric === r.metric)?.label ?? String(r.metric).replace(/_/g, " ")}</span>
             <span className="stat-value">{show(Number(r.value), String(r.unit))}</span>

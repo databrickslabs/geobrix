@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
+import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
 
 const APP = path.resolve(__dirname, "../../..");
@@ -10,25 +11,33 @@ const fixtureDir = path.join(APP, "fixtures/queries");
 const sqlFiles = readdirSync(queryDir).filter((f) => f.endsWith(".sql"));
 const rowsOf = (key: string): Record<string, unknown>[] => JSON.parse(readFileSync(path.join(fixtureDir, `${key}.json`), "utf8"));
 
-describe("the hero AOI", () => {
-  test("config/hero_aoi.json is the land task's HERO_AOI_WKT", () => {
-    const src = readFileSync(path.join(REPO, "examples/notebooks/strata/lakeflow/land/sources.py"), "utf8");
-    const m = /^HERO_AOI_WKT\s*=\s*"([^"]+)"/m.exec(src);
-    expect(m, "HERO_AOI_WKT not found in sources.py").not.toBeNull();
-    const norm = (s: string) => s.replace(/\s+/g, " ").trim();
-    expect(norm(hero.wkt)).toBe(norm(m![1]));
+const SOURCES = readFileSync(path.join(REPO, "examples/notebooks/strata/lakeflow/land/sources.py"), "utf8");
+const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+
+describe.each([
+  ["hero", "HERO_AOI_WKT", hero],
+  ["escarpment", "ESCARPMENT_AOI_WKT", escarpment],
+])("the %s AOI", (_name, constant, aoi) => {
+  test(`its config file is the land task's ${constant}`, () => {
+    const m = new RegExp(`^${constant}\\s*=\\s*"([^"]+)"`, "m").exec(SOURCES);
+    expect(m, `${constant} not found in sources.py`).not.toBeNull();
+    expect(norm(aoi.wkt)).toBe(norm(m![1]));
   });
 
   test("the coordinates are the WKT's ring", () => {
-    const pairs = [...hero.wkt.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((p) => [Number(p[1]), Number(p[2])]);
-    expect(hero.coordinates[0]).toEqual(pairs);
+    const pairs = [...aoi.wkt.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((p) => [Number(p[1]), Number(p[2])]);
+    expect(aoi.coordinates[0]).toEqual(pairs);
     expect(pairs[0]).toEqual(pairs[pairs.length - 1]);
   });
 });
 
+test("the escarpment is the lease at the foot of the Delaware Mountains", () => {
+  expect(norm(escarpment.wkt)).toBe("POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))");
+});
+
 describe("the analytics queries", () => {
-  test("there are queries for the registry, the hero polygon, the AOI stats, the AOI wells, the live readings, the dots and the payloads", () => {
-    expect(sqlFiles.sort()).toEqual(["aoi_stats.sql", "aoi_wells.sql", "gauges_latest_dots.sql", "latest_readings.sql", "monster.sql", "payload_sample.sql", "registry.sql"]);
+  test("there are queries for the registry, the hero polygon, the AOI stats (drawn and preset), the AOI wells, the live readings, the dots and the payloads", () => {
+    expect(sqlFiles.sort()).toEqual(["aoi_stats.sql", "aoi_stats_preset.sql", "aoi_wells.sql", "gauges_latest_dots.sql", "latest_readings.sql", "monster.sql", "payload_sample.sql", "registry.sql"]);
   });
 
   test.each(sqlFiles)("%s takes only parameters the app supplies, and has a recorded result", (file) => {
@@ -36,7 +45,7 @@ describe("the analytics queries", () => {
     const code = sql.replace(/--.*$/gm, "");
     // A colon after a name or a colon is the VARIANT path operator or a cast, not a parameter marker.
     const params = new Set([...code.matchAll(/(?<![\w:]):([a-z_]+)/g)].map((m) => m[1]));
-    for (const p of params) expect(["strata_schema", "aoi_wkt"], `${file} :${p}`).toContain(p);
+    for (const p of params) expect(["strata_schema", "aoi_wkt", "aoi_name"], `${file} :${p}`).toContain(p);
     expect(rowsOf(file.replace(/\.sql$/, "")).length).toBeGreaterThan(0);
   });
 
@@ -46,6 +55,7 @@ describe("the analytics queries", () => {
     );
     expect(Object.keys(rowsOf("monster")[0])).toEqual(expect.arrayContaining(["layer", "format", "source_crs", "vertices_max", "band", "vertices"]));
     expect(Object.keys(rowsOf("aoi_stats")[0]).sort()).toEqual(["metric", "unit", "value"]);
+    expect(Object.keys(rowsOf("aoi_stats_preset")[0]).sort()).toEqual(["aoi_name", "metric", "unit", "value"]);
     expect(Object.keys(rowsOf("aoi_wells")[0])).toEqual(expect.arrayContaining(["well_id", "operator", "lon", "lat"]));
     expect(Object.keys(rowsOf("latest_readings")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "lon", "lat", "site_name"]));
     // The trend is the serving table's: a second query, merged by the app.
@@ -103,9 +113,33 @@ describe("the analytics queries", () => {
     expect(rows.map((r) => r.unit)).toEqual(["acre", "acre", "pct"]);
     const by = Object.fromEntries(rows.map((r) => [r.metric, Number(r.value)]));
     expect(by.disturbed_acres).toBeGreaterThan(0);
-    expect(by.slope_gt_10pct_acres).toBeGreaterThan(by.disturbed_acres);
     expect(by.mean_slope_pct).toBeGreaterThan(0);
     expect(by.mean_slope_pct).toBeLessThan(100);
+  });
+
+  test("the preset statistics are the data lane's: the hero is nearly flat, the escarpment is steep, and both have the metrics and units of aoi_stats", () => {
+    const rows = rowsOf("aoi_stats_preset");
+    const of = (name: string) => rows.filter((r) => r.aoi_name === name);
+    expect(new Set(rows.map((r) => r.aoi_name))).toEqual(new Set(["hero", "escarpment"]));
+    for (const name of ["hero", "escarpment"]) {
+      expect(of(name).map((r) => [r.metric, r.unit])).toEqual(rowsOf("aoi_stats").map((r) => [r.metric, r.unit]));
+    }
+    const steep = (name: string) => Number(of(name).find((r) => r.metric === "slope_gt_10pct_acres")!.value);
+    expect(steep("hero")).toBe(0.62);
+    expect(steep("escarpment")).toBe(904.7);
+    // A quarter of a lease of about 3,600 acres.
+    expect(steep("escarpment") / 3620).toBeCloseTo(0.25, 1);
+    // The drawn-AOI fixture is the hero's rows of the preset table.
+    expect(rowsOf("aoi_stats")).toEqual(of("hero").map(({ aoi_name: _n, ...rest }) => rest));
+  });
+
+  test("aoi_stats_preset.sql reads the preset table for one AOI, with the same three metrics in the same order", () => {
+    const sql = readFileSync(path.join(queryDir, "aoi_stats_preset.sql"), "utf8").replace(/--.*$/gm, "");
+    expect(sql).toMatch(/aoi_raster_stats_preset/);
+    expect(sql).toMatch(/WHERE aoi_name = :aoi_name/);
+    expect(sql).not.toMatch(/aoi_wkt/);
+    expect([...sql.matchAll(/'([a-z_0-9]+)'/g)].map((m) => m[1]).slice(0, 3)).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]);
+    expect(sql).toMatch(/ORDER BY CASE metric/);
   });
 
   test("aoi_stats.sql asks for exactly those metrics, in that order", () => {

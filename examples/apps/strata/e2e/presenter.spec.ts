@@ -61,7 +61,7 @@ for (const theme of THEMES) {
         await expectKind(page, p);
         await expectNoScroll(page, p);
       }
-      expect(new URL(page.url()).hash).toBe("#hook/0");
+      expect(new URL(page.url()).hash).toBe("#basin/0");
       expect(w.errors, "console errors").toEqual([]);
     });
   }
@@ -114,7 +114,7 @@ test("a Volume tile stays live in recorded mode, and an engine tile that was not
   page.on("response", (r) => {
     if (/\/api\/tiles\/(volume|dbsql|rt)\//.test(r.url())) sources.push(`${new URL(r.url()).pathname.split("/")[3]}:${r.headers()["x-strata-recorded"] ?? "-"}`);
   });
-  await openApp(page, { hash: "#hook/0" });
+  await openApp(page, { hash: "#basin/0" });
   const res = await page.request.get("/api/tiles/rt/vector_basin/7/26/54", { headers: { "x-strata-recorded": "1", "x-strata-recording": "e2e", "x-strata-session": "t" } });
   expect(res.headers()["x-strata-recorded"]).toBe("miss");
   expect(res.headers()["x-strata-source"]).toBe("volume;fallback=not-recorded");

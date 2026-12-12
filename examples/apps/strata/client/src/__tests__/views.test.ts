@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
+import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
+import { AOIS } from "../aoi";
 import { PALETTE } from "../map/layers";
 import type { ActsFile, Step } from "../shell/types";
 
@@ -78,5 +80,39 @@ describe("the map strokes keep 3:1 against the stage", () => {
 
   test("the strokes are wider on the light stage", () => {
     expect(PALETTE.light.lineBoost).toBeGreaterThan(PALETTE.dark.lineBoost);
+  });
+});
+
+describe("the escarpment lease", () => {
+  const eRing = escarpment.coordinates[0] as [number, number][];
+  const eLons = eRing.map((p) => p[0]);
+  const eLats = eRing.map((p) => p[1]);
+  const E = { w: Math.min(...eLons), e: Math.max(...eLons), s: Math.min(...eLats), n: Math.max(...eLats) };
+
+  test("each preset's view is centred on its own AOI and frames it with about 15% padding on a 1600 x 750 stage", () => {
+    for (const [name, box] of [["hero", BBOX], ["escarpment", E]] as const) {
+      const v = AOIS[name].view;
+      expect(v.center[0]).toBeCloseTo((box.w + box.e) / 2, 5);
+      expect(v.center[1]).toBeCloseTo((box.s + box.n) / 2, 5);
+      const world = 512 * 2 ** v.zoom;
+      const w = ((box.e - box.w) / 360) * world;
+      const h = ((mercY(box.n) - mercY(box.s)) / (2 * Math.PI)) * world;
+      expect(Math.abs(v.zoom - fitZoom(1600, 750, 0.15))).toBeLessThan(0.1);
+      expect((750 - h) / 2 / 750).toBeGreaterThan(0.14);
+      expect((1600 - w) / 2 / 1600).toBeGreaterThan(0.14);
+    }
+  });
+
+  test("the steps with the switch keep the hero's own view in the script, so the default is the hero", () => {
+    for (const id of ["ras-stats"]) {
+      expect(steps.get(id)!.view!.center).toEqual(AOIS.hero.view.center);
+      expect(steps.get(id)!.view!.zoom).toBe(AOIS.hero.view.zoom);
+    }
+  });
+
+  test("the escarpment lease is a different place from the hero, in the basin", () => {
+    expect(AOIS.escarpment.view.center[0]).toBeLessThan(AOIS.hero.view.center[0] - 0.5);
+    expect(AOIS.escarpment.label).toBe("Lease B: escarpment");
+    expect(AOIS.hero.label).toBe("Lease A: basin floor");
   });
 });

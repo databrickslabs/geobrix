@@ -56,6 +56,7 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
         else if (Math.abs(v.center[0]) > 180 || Math.abs(v.center[1]) > 90) problems.push(`${where}: view.center is out of range`);
         if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: view.zoom must be between 0 and 22`);
       }
+      if (s.aoi_switch !== undefined && typeof s.aoi_switch !== "boolean") problems.push(`${where}: aoi_switch must be true or false`);
       if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => typeof l === "string"))) problems.push(`${where}: layers must be a list of ids`);
       for (const d of s.drawer ?? []) {
         if (!d.file || !d.start || !d.lang) problems.push(`${where}: a drawer entry needs file, start and lang`);

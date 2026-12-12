@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { METRICS, ordered, show } from "../panels/AoiStats";
+import { METRICS, forAoi, ordered, show } from "../panels/AoiStats";
 
 describe("the AOI statistics panel", () => {
   test("leads with acres over 10% slope and disturbed acres, then the mean slope", () => {
@@ -15,5 +15,11 @@ describe("the AOI statistics panel", () => {
     expect(show(853.34, "acre")).toBe("853.3 acres");
     expect(show(6.54, "pct")).toBe("6.5%");
     expect(show(6.54, "%")).toBe("6.5%");
+  });
+
+  test("a result that names another AOI is cut to the chosen one, and a result with no name is kept", () => {
+    const rows = [{ aoi_name: "hero", metric: "a" }, { aoi_name: "escarpment", metric: "b" }, { metric: "c" }];
+    expect(forAoi(rows, "escarpment").map((r) => r.metric)).toEqual(["b", "c"]);
+    expect(forAoi(rows, "hero").map((r) => r.metric)).toEqual(["a", "c"]);
   });
 });

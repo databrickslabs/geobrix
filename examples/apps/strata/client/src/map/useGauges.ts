@@ -18,7 +18,7 @@ export interface GaugeSource {
 export function gaugePolling(actId: string, layers: string[]): { live?: GaugeSource; history?: GaugeSource } | null {
   if (!layers.includes("gauges")) return null;
   if (actId === "telemetry") return { live: { key: "latest_readings", ms: 2000 }, history: { key: "gauges_latest_dots", ms: 15_000 } };
-  if (actId === "hook") return { history: { key: "gauges_latest_dots", ms: 15_000 } };
+  if (actId === "basin") return { history: { key: "gauges_latest_dots", ms: 15_000 } };
   return null;
 }
 

@@ -3,18 +3,19 @@
 #   map           the map is on; the explainer shrinks to a caption; the camera flies to the view
 #   panel         a data view; over_map puts it over a dimmed map
 # The AOI views (the pad flight, the raster steps, the engine tiles) are centred on the hero AOI in config/hero_aoi.json;
-# a test keeps them framing it with 15% padding (MapLibre zoom: 512 px tiles).
+# a test keeps them framing it with 15% padding (MapLibre zoom: 512 px tiles). A step with aoi_switch has the two-lease switch
+# (the hero, and the escarpment of config/escarpment_aoi.json): the camera frames the lease chosen, which is the hero by default.
 # drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
 
 acts:
-  - id: hook
-    title: Hook
+  - id: basin
+    title: Basin
     minutes: 2
     steps:
-      - id: hook-map
+      - id: basin-map
         kind: map
         title: The finished picture
-        explainer: hook-finished
+        explainer: basin-finished
         view: { center: [-103.6, 31.9], zoom: 7 }
         layers: [surface, roads, wells, pipelines, watersheds, gauges]
 
@@ -80,6 +81,7 @@ acts:
         explainer: ras-stats
         panel: aoi-raster-stats
         over_map: true
+        aoi_switch: true
         view: { center: [-103.645, 31.9825], zoom: 13.1 }
         layers: [imagery, hillshade, slope]
 
@@ -126,6 +128,7 @@ acts:
         explainer: eng-compare
         panel: engine-compare
         layout: wide
+        aoi_switch: true
         drawer:
           - { file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet screen-sql", end: "strata:end", lang: typescript }
           - { file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet lookup-sql", end: "strata:end", lang: typescript }
@@ -149,25 +152,25 @@ acts:
         panel: agent-panel
         layout: wide
 
-  - id: close
-    title: Close
-    minutes: 0
+  - id: architecture
+    title: Architecture
+    minutes: 3
     steps:
-      - id: close-architecture
+      - id: architecture-overview
         kind: architecture
         title: The whole architecture
-        explainer: close-architecture
+        explainer: architecture-overview
         diagram: architecture-overview
         reveals: 4
-      - id: close-line
+      - id: architecture-line
         kind: architecture
         title: Where the product stops and GeoBrix helps
-        explainer: close-line
+        explainer: architecture-line
         diagram: where-geobrix-helps
         reveals: 3
-      - id: close-next
+      - id: architecture-next
         kind: architecture
         title: What would it take for your data?
-        explainer: close-next
+        explainer: architecture-next
         diagram: what-would-it-take
         reveals: 1

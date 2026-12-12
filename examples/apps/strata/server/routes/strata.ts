@@ -4,8 +4,12 @@ import type { EngineSource, TileEngine, TileType } from "../tiles/types.js";
 import { makeTilesRoute, registerTilesRoutes, type TilesRoute } from "./tiles.js";
 import { registerPmtilesRange } from "./pmtilesRange.js";
 
-/** The tilesets the app serves: the vector pyramid and the three raster pyramids. */
-export const TILESET_TYPES: Record<string, TileType> = { vector_basin: "mvt", naip: "jpeg", hillshade: "png", slope: "png" };
+/**
+ * The tilesets the app serves, with the tile type the data lane writes each as: the vector pyramid is gzip MVT, the imagery and
+ * the hillshade are lossy WebP, and the slope overlay is PNG (its alpha must be exact). The Volume archive's header is the
+ * authority; these are what an engine tile is typed with when the header cannot be read.
+ */
+export const TILESET_TYPES: Record<string, TileType> = { vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png" };
 export const TILESETS = Object.keys(TILESET_TYPES);
 
 export interface StrataDeps {

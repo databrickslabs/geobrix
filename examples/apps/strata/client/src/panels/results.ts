@@ -1,8 +1,9 @@
 // What the engine panel has measured, kept for the session: stepping to the map and back does not lose the numbers.
 import type { BurstResult, ScreenResult } from "../api";
+import type { AoiName } from "../aoi";
 
 export interface EngineResults {
-  dbsql: (ScreenResult & { at: number }) | null;
+  dbsql: (ScreenResult & { at: number; aoi?: AoiName }) | null;
   rt: (BurstResult & { at: number }) | null;
   lakebase: { aoiId: number; name: string; count: number; ms: number; at: number } | null;
 }

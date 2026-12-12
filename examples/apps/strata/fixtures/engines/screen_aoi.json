@@ -6,6 +6,6 @@
   { "metric": "federal_land_pct", "value": 18.4, "unit": "pct", "detail": "of the AOI" },
   { "metric": "watersheds", "value": 3, "unit": "count", "detail": "HUC-12 intersected" },
   { "metric": "gauges_falling", "value": 2, "unit": "count", "detail": "in those watersheds" },
-  { "metric": "slope_gt_10pct_acres", "value": 853.3, "unit": "acre", "detail": "" },
-  { "metric": "disturbed_acres", "value": 35.1, "unit": "acre", "detail": "" }
+  { "metric": "slope_gt_10pct_acres", "value": 0.62, "unit": "acre", "detail": "precomputed for hero" },
+  { "metric": "disturbed_acres", "value": 35.1, "unit": "acre", "detail": "precomputed for hero" }
 ]

@@ -8,6 +8,28 @@ import path from "node:path";
 
 export const MAX_WKT_BYTES = 100 * 1024;
 
+/** The two preset AOIs the app offers, by the `aoi_name` the data lane keys its precomputed tables with. */
+export const PRESET_AOI_FILES = { hero: "hero_aoi.json", escarpment: "escarpment_aoi.json" } as const;
+export type PresetAoiName = keyof typeof PRESET_AOI_FILES;
+
+const presets = new Map<string, string>();
+
+/** `name` as a preset AOI name, or undefined when it is not one (own keys only: "constructor" is not a preset). */
+export function presetAoiName(name: unknown): PresetAoiName | undefined {
+  return typeof name === "string" && Object.prototype.hasOwnProperty.call(PRESET_AOI_FILES, name) ? (name as PresetAoiName) : undefined;
+}
+
+/** The WKT of a preset AOI, from config/<file>.json. Read with fs for the reason given at `heroAoiWkt`. */
+export function presetAoiWkt(name: PresetAoiName, dir = process.env.STRATA_CONFIG_DIR || path.join(process.cwd(), "config")): string {
+  const key = `${dir}\0${name}`;
+  let wkt = presets.get(key);
+  if (wkt === undefined) {
+    wkt = (JSON.parse(readFileSync(path.join(dir, PRESET_AOI_FILES[name]), "utf8")) as { wkt: string }).wkt;
+    presets.set(key, wkt);
+  }
+  return wkt;
+}
+
 let hero: string | undefined;
 
 /**

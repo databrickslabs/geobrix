@@ -35,6 +35,12 @@
 .monster-latency .lat.is-active b { color: var(--text); }
 .monster-latency .lat.is-active { color: var(--text); }
 
+/* The two preset leases: a pair of buttons, the chosen one marked */
+.aoi-switch { display: inline-flex; gap: var(--space-1); padding: 3px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel); width: fit-content; }
+.aoi-opt { font: inherit; font-size: var(--fs-2); font-weight: 600; padding: 5px 14px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.aoi-opt:hover { color: var(--text); }
+.aoi-opt[aria-pressed="true"] { background: var(--panel-2); border-color: var(--accent-text); color: var(--text); }
+
 /* Raster statistics over the map */
 .aoi-stats { display: flex; flex-direction: column; gap: var(--space-3); }
 .stat-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--space-3); max-width: 920px; }

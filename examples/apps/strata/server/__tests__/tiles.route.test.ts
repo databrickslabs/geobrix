@@ -3,6 +3,7 @@ import { gzipSync } from "node:zlib";
 import { Binary, Table, Utf8, tableToIPC, vectorFromArray } from "apache-arrow";
 import { describe, expect, test, vi } from "vitest";
 import { makeTilesRoute, registerTilesRoutes } from "../routes/tiles";
+import { TILESET_TYPES, TILESETS } from "../routes/strata";
 import { Lru } from "../tiles/lru";
 import { delayedEngine, StatementEngine } from "../tiles/engines";
 import { FileSource, FilesApiSource, PmtilesVolume } from "../tiles/pmtilesVolume";
@@ -519,8 +520,9 @@ describe("the fixture archives", () => {
   });
 
   test("the raster archives report their types", async () => {
-    expect((await volume.info("naip"))?.type).toBe("jpeg");
-    expect((await volume.info("hillshade"))?.type).toBe("png");
+    expect((await volume.info("naip"))?.type).toBe("webp");
+    expect((await volume.info("hillshade"))?.type).toBe("webp");
+    expect((await volume.info("slope"))?.type).toBe("png");
     expect(await volume.info("missing")).toBeNull();
   });
 
@@ -532,5 +534,39 @@ describe("the fixture archives", () => {
     expect(res.body.length).toBeGreaterThan(50);
     // Uncompressed MVT begins with a layer field (tag 0x1a), not the gzip magic.
     expect(res.body[0]).toBe(0x1a);
+  });
+});
+
+
+describe("the types of the Strata tilesets", () => {
+  const CONTENT_TYPE: Record<string, string> = { mvt: "application/vnd.mapbox-vector-tile", webp: "image/webp", png: "image/png" };
+
+  test("the data lane writes the imagery and the hillshade as WebP, the slope overlay as PNG and the vector pyramid as MVT", () => {
+    expect(TILESET_TYPES).toEqual({ vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png" });
+    expect(TILESETS).toEqual(["vector_basin", "naip", "hillshade", "slope"]);
+  });
+
+  test.each(Object.entries(TILESET_TYPES))("%s: the Volume path answers with the content type of its archive (%s)", async (tileset, type) => {
+    const volume: TileVolume = {
+      info: async (t) => ({ tileset: t, type, minzoom: 0, maxzoom: 14, bounds: [-105, 30, -102, 33], center: [-103.6, 31.9, 7] }),
+      getTile: async () => VOLUME_BYTES,
+    };
+    const res = await makeTilesRoute({ volume, typeHints: TILESET_TYPES }).get("volume", tileset, 10, 1, 1);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe(CONTENT_TYPE[type]);
+  });
+
+  test.each(Object.entries(TILESET_TYPES))("%s: an engine tile is typed from the hint when the archive cannot be read (%s)", async (tileset, type) => {
+    const volume: TileVolume = { info: async () => Promise.reject(new Error("volume down")), getTile: async () => Promise.reject(new Error("volume down")) };
+    const res = await makeTilesRoute({ engine: countingEngine(), volume, typeHints: TILESET_TYPES }).get("rt", tileset, 10, 1, 1);
+    expect(res.status).toBe(200);
+    expect(res.headers["x-strata-source"]).toBe("rt");
+    expect(res.headers["content-type"]).toBe(CONTENT_TYPE[type]);
+  });
+
+  test("the fixture archives are the types the data lane writes", async () => {
+    const volume = new PmtilesVolume((name) => new FileSource(path.join(FIXTURES, `${name}.pmtiles`)));
+    const types = Object.fromEntries(await Promise.all(TILESETS.map(async (t) => [t, (await volume.info(t))?.type])));
+    expect(types).toEqual(TILESET_TYPES);
   });
 });

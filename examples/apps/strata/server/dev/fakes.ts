@@ -83,12 +83,14 @@ export function fakeTelemetry(delays: FakeDelays, fixtures: string) {
 }
 
 export function fakeEngines(delays: FakeDelays, fixtures: string): { screen: ScreenEngine; rt: RtLookup } {
-  const rows = readJson<Row[]>(path.join(fixtures, "engines/screen_aoi.json"));
+  const hero = readJson<Row[]>(path.join(fixtures, "engines/screen_aoi.json"));
+  const escarpment = readJson<Row[]>(path.join(fixtures, "engines/screen_aoi_escarpment.json"));
   return {
     screen: {
-      async screen() {
+      // The report of a preset AOI is the one recorded for it; a drawn AOI (no name) gets the hero's rows.
+      async screen(_aoiWkt, _signal, aoiName) {
         await wait(delays.screen);
-        return rows;
+        return aoiName === "escarpment" ? escarpment : hero;
       },
     },
     rt: {
@@ -104,7 +106,10 @@ export function fakeEngines(delays: FakeDelays, fixtures: string): { screen: Scr
 
 /** A Postgres in memory that understands the three statements of the Lakebase routes. */
 export function fakePg(delays: FakeDelays, fixtures: string): PgLike {
-  const wells = readJson<{ lon: number; lat: number }[]>(path.join(fixtures, "queries/aoi_wells.json"));
+  const wells = [
+    ...readJson<{ lon: number; lat: number }[]>(path.join(fixtures, "queries/aoi_wells.json")),
+    ...readJson<{ lon: number; lat: number }[]>(path.join(fixtures, "engines/wells_escarpment.json")),
+  ];
   const saved: { id: number; name: string; note: string; wkt: string; created_at: string }[] = [];
   let next = 1;
   return {

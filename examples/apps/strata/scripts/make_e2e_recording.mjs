@@ -53,13 +53,28 @@ try {
 
   const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-  await page.goto(`${base}/#hook/0`);
+  await page.goto(`${base}/#basin/0`);
   await page.locator(".app").waitFor();
   await page.waitForTimeout(1500);
   for (const p of positions.slice(1)) {
     await page.keyboard.press("ArrowRight");
     await page.waitForFunction(([a, s]) => document.querySelector(".app")?.getAttribute("data-act") === a && document.querySelector(".app")?.getAttribute("data-step") === s, [p.act, p.id]);
     await page.waitForTimeout(1500);
+    // Both preset leases: the stats read for the escarpment, and the screening report for each, are recorded as well as the hero's.
+    if (p.id === "ras-stats") {
+      await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
+      await page.waitForTimeout(1500);
+      await page.locator('.aoi-opt[data-aoi="hero"]').click();
+      await page.waitForTimeout(1000);
+    }
+    if (p.id === "eng-compare") {
+      for (const aoi of ["hero", "escarpment", "hero"]) {
+        await page.locator(`.aoi-opt[data-aoi="${aoi}"]`).click();
+        await page.locator("button.btn", { hasText: /Run the report/ }).click();
+        await page.locator(".engine-dbsql .engine-big").waitFor();
+        await page.waitForTimeout(800);
+      }
+    }
     if (p.id === "tel-replay") {
       // The replay's own calls, and the sequence of live readings it produces.
       const start = page.locator("button.btn", { hasText: /Start the replay/ });

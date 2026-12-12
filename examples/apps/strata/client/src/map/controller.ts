@@ -7,6 +7,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 // The worker as an asset of the build: left to find it next to its own module, the built app asks for a file the build never wrote.
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Protocol } from "pmtiles";
+import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
@@ -39,7 +40,8 @@ function ensureProtocols(): void {
   maplibregl.addProtocol("strata", makeEngineProtocol(telemetry, () => window.location.origin) as never);
 }
 
-const RING = hero.coordinates[0] as [number, number][];
+/** The outlines of the two preset leases: both are drawn, far apart, so the lease the switch picks is always outlined where the map flies. */
+const RINGS = [hero, escarpment].map((a) => ({ path: a.coordinates[0] as [number, number][] }));
 
 export const createMapController: ControllerFactory = async (container, initial) => {
   ensureProtocols();
@@ -140,7 +142,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     baseLayers = [
         new PathLayer({
           id: "aoi-outline",
-          data: [{ path: RING }],
+          data: RINGS,
           getPath: (d: { path: [number, number][] }) => d.path,
           getColor: [...colors.aoi, 235],
           getWidth: theme === "light" ? 3.5 : 2.5,

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { percentile } from "../routes/engines";
-import { makeEngines, type ScreenEngine } from "../routes/engines";
+import { presetAoiWkt } from "../aoi";
+import { dbsqlScreen, makeEngines, percentile, type ScreenEngine } from "../routes/engines";
+import type { SqlParam, SqlRunner } from "../sql/runner";
 import { fakeRt } from "./helpers";
 
 const AOI = "POLYGON((-103.7 31.95,-103.6 31.95,-103.6 32.0,-103.7 32.0,-103.7 31.95))";
@@ -162,6 +163,65 @@ describe("the screening report", () => {
 
   test("without a warehouse the report says so", async () => {
     await expect(makeEngines({}).screen(AOI)).rejects.toThrow(/warehouse/);
+  });
+});
+
+describe("the screening report of a preset AOI", () => {
+  const HERO = presetAoiWkt("hero");
+  const ESCARPMENT = presetAoiWkt("escarpment");
+
+  function seen() {
+    const calls: { wkt: string; name: string | undefined }[] = [];
+    const dbsql: ScreenEngine = {
+      async screen(wkt, _signal, name) {
+        calls.push({ wkt, name });
+        return [];
+      },
+    };
+    return { calls, engines: makeEngines({ dbsql }) };
+  }
+
+  test("a preset name reaches the engine with its own polygon", async () => {
+    const { calls, engines } = seen();
+    await engines.screen(ESCARPMENT, "escarpment");
+    await engines.screen(HERO, "hero");
+    expect(calls).toEqual([{ wkt: ESCARPMENT, name: "escarpment" }, { wkt: HERO, name: "hero" }]);
+  });
+
+  test("a drawn AOI has no name, and the engine is called with the WKT alone", async () => {
+    const { calls, engines } = seen();
+    await engines.screen(AOI);
+    expect(calls).toEqual([{ wkt: AOI, name: undefined }]);
+  });
+
+  test.each([["an unknown name", "mesa"], ["a name from the object prototype", "constructor"], ["a name that is not text", 7 as never]])("%s is refused before the warehouse", async (_t, name) => {
+    const { calls, engines } = seen();
+    await expect(engines.screen(HERO, name)).rejects.toThrow(/hero or escarpment/);
+    expect(calls).toEqual([]);
+  });
+
+  test("a preset name with the other lease's polygon is refused: the name cannot pass one area's numbers off for another's", async () => {
+    const { calls, engines } = seen();
+    await expect(engines.screen(HERO, "escarpment")).rejects.toThrow(/not the escarpment area/);
+    await expect(engines.screen(AOI, "hero")).rejects.toThrow(/not the hero area/);
+    expect(calls).toEqual([]);
+  });
+
+  test("the warehouse call passes the name to screen_aoi for a preset, and the WKT alone for a drawn AOI", async () => {
+    const asked: { sql: string; params: SqlParam[] }[] = [];
+    const runner: SqlRunner = {
+      async run(sql, params) {
+        asked.push({ sql, params });
+        return { rows: [], columns: [] };
+      },
+    };
+    const screen = dbsqlScreen(runner, "c.s");
+    await screen.screen(ESCARPMENT, undefined, "escarpment");
+    await screen.screen(AOI);
+    expect(asked[0].sql).toBe("SELECT metric, value, unit, detail FROM c.s.screen_aoi(:aoi_wkt, :aoi_name)");
+    expect(asked[0].params).toEqual([{ name: "aoi_wkt", value: ESCARPMENT, type: "STRING" }, { name: "aoi_name", value: "escarpment", type: "STRING" }]);
+    expect(asked[1].sql).toBe("SELECT metric, value, unit, detail FROM c.s.screen_aoi(:aoi_wkt)");
+    expect(asked[1].params).toEqual([{ name: "aoi_wkt", value: AOI, type: "STRING" }]);
   });
 });
 

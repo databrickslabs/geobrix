@@ -3,9 +3,11 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Api, ReplayStatus } from "../api";
+import { AOIS, aoiChoice } from "../aoi";
 import { StrataCtx, type StrataContext } from "../context";
 import { EMPTY_FRAME, nextFrame } from "../map/liveGauges";
 import { Agent, resetAgent } from "../panels/Agent";
+import { AoiStats } from "../panels/AoiStats";
 import { Engines } from "../panels/Engines";
 import { Payload } from "../panels/Payload";
 import { ReplayCard } from "../panels/Replay";
@@ -24,6 +26,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   engineResults.reset();
+  aoiChoice.reset();
   resetAgent();
 });
 afterEach(() => {
@@ -150,6 +153,31 @@ describe("the engine panel", () => {
     expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("850 ms");
     expect(container.querySelector(".engine-dbsql .metric-list")?.textContent).toContain("wells total");
     expect(container.querySelector(".bar-dbsql")?.getAttribute("data-ms")).toBe("850");
+  });
+
+  test("the report of a preset lease goes by its name and its own polygon, and the result says which lease it is for", async () => {
+    const screen = vi.fn(async () => ({ rows: [{ metric: "wells_total", value: 41, unit: "count", detail: "" }], ms: 120 }));
+    mount(<Engines overMap={false} api={fakeApi({ engines: { screen } })} />);
+    const pressed = () => [...container.querySelectorAll(".engine-aoi .aoi-opt")].map((b) => b.getAttribute("aria-pressed"));
+    expect(pressed()).toEqual(["true", "false"]);
+    await click(byText("button", /Run the report/));
+    expect(screen).toHaveBeenLastCalledWith(AOIS.hero.wkt, "hero");
+    expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("Lease A: basin floor");
+    await click(byText("button", /Lease B: escarpment/));
+    expect(pressed()).toEqual(["false", "true"]);
+    await click(byText("button", /Run the report/));
+    expect(screen).toHaveBeenLastCalledWith(AOIS.escarpment.wkt, "escarpment");
+    expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("Lease B: escarpment");
+  });
+
+  test("the AOI that is saved to Lakebase is the chosen lease", async () => {
+    const save = vi.fn(async () => ({ id: 8 }));
+    mount(<Engines overMap={false} api={fakeApi({ lakebase: { save } })} />);
+    await click(byText("button", /Lease B: escarpment/));
+    await click(byText("button", /Save the AOI/));
+    const [name, , wkt] = save.mock.calls[0] as unknown as string[];
+    expect(name).toBe("Escarpment AOI");
+    expect(wkt).toBe(AOIS.escarpment.wkt);
   });
 
   test("runs the burst with the users and seconds asked, and shows p50, p95 and queries per second", async () => {
@@ -339,5 +367,49 @@ describe("the wide layout", () => {
     act(() => root.render(<div />));
     render();
     expect(container.querySelector(".stage-panel")?.classList.contains("is-wide")).toBe(false);
+  });
+});
+
+describe("the AOI statistics panel", () => {
+  const PRESET_ROWS = [
+    { aoi_name: "hero", metric: "slope_gt_10pct_acres", value: 0.62, unit: "acre" },
+    { aoi_name: "hero", metric: "mean_slope_pct", value: 1.6, unit: "pct" },
+    { aoi_name: "escarpment", metric: "slope_gt_10pct_acres", value: 904.7, unit: "acre" },
+    { aoi_name: "escarpment", metric: "mean_slope_pct", value: 4.8, unit: "pct" },
+  ];
+  const asked: { key: string; params?: Record<string, string | number> }[] = [];
+  const statsCtx = (): StrataContext => ({
+    ...ctx(),
+    queries: {
+      run: async (key, params) => {
+        asked.push({ key, params });
+        return { rows: PRESET_ROWS, source: "live" };
+      },
+    },
+  });
+  const values = () => [...container.querySelectorAll(".stat-value")].map((e) => e.textContent);
+
+  test("reads the precomputed table for the hero first, and for the escarpment when it is chosen", async () => {
+    asked.length = 0;
+    mount(<AoiStats />, statsCtx());
+    await flush();
+    expect(asked).toEqual([{ key: "aoi_stats_preset", params: { aoi_name: "hero" } }]);
+    expect(values()).toEqual(["0.6 acres", "1.6%"]);
+    await click(byText("button", /Lease B: escarpment/));
+    expect(asked.at(-1)).toEqual({ key: "aoi_stats_preset", params: { aoi_name: "escarpment" } });
+    expect(values()).toEqual(["904.7 acres", "4.8%"]);
+    expect(container.querySelector(".aoi-stats")?.getAttribute("data-aoi")).toBe("escarpment");
+    await click(byText("button", /Lease A: basin floor/));
+    expect(values()).toEqual(["0.6 acres", "1.6%"]);
+  });
+
+  test("the switch is a two-button group with the chosen lease pressed, the hero first", async () => {
+    mount(<AoiStats />, statsCtx());
+    await flush();
+    const group = container.querySelector('[role="group"][aria-label="Area of interest"]');
+    expect([...group!.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
+      ["Lease A: basin floor", "true"],
+      ["Lease B: escarpment", "false"],
+    ]);
   });
 });

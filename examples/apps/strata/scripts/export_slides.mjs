@@ -1,10 +1,10 @@
 /* global document, window -- the page functions below run in the browser */
-// Exports the opening and closing steps as slides: the Hook's first step and every Close step (each at its last
+// Exports the opening and closing steps as slides: the Basin act's first step and every Architecture step (each at its last
 // reveal), as 2560 x 1440 PNGs, into `slides/` (git-ignored). The stage is drawn at 1280 x 720 at twice the pixel density,
 // so a slide looks like the talk, sharper.
 //
 //   pnpm slides                          from the built client and the committed e2e recording (run `pnpm build:client` first)
-//   pnpm slides --url http://localhost:3101/#hook/0   from a running app instead (its origin; the step is set here)
+//   pnpm slides --url http://localhost:3101/#basin/0   from a running app instead (its origin; the step is set here)
 //   pnpm slides --theme light            the light theme (default dark)
 //   pnpm slides --out some/folder        another folder (default slides)
 //   pnpm slides --chrome                 keep the act tabs and the footer
@@ -30,12 +30,12 @@ const SCALE = 2;
 
 const acts = parse(readFileSync(path.join(app, "content/acts.yaml"), "utf8")).acts;
 const reveals = (s) => (s.kind === "architecture" ? Math.max(1, s.reveals ?? 1) : 1);
-const hook = acts.find((a) => a.id === "hook");
-const close = acts.find((a) => a.id === "close");
+const basin = acts.find((a) => a.id === "basin");
+const architecture = acts.find((a) => a.id === "architecture");
 // [file name, act, step index, key presses to reach the last reveal]
 const slides = [
-  [`01-${hook.steps[0].id}`, hook.id, 0, 0],
-  ...close.steps.map((s, i) => [`${String(i + 2).padStart(2, "0")}-${s.id}`, close.id, i, reveals(s) - 1]),
+  [`01-${basin.steps[0].id}`, basin.id, 0, 0],
+  ...architecture.steps.map((s, i) => [`${String(i + 2).padStart(2, "0")}-${s.id}`, architecture.id, i, reveals(s) - 1]),
 ];
 
 let server;
@@ -79,7 +79,7 @@ try {
       await page.waitForFunction((b) => document.querySelector(".app")?.getAttribute("data-request") !== b, before);
     }
     if (!keepChrome) await page.addStyleTag({ content: "header.chrome, footer.foot, .maplibregl-ctrl-top-left, .camera-readout { display: none !important; }" });
-    if (act === "hook") {
+    if (act === "basin") {
       // The map draws its tiles in the background: wait until its layers are on and the tiles have been read.
       await page.waitForFunction(() => (document.querySelector(".map-layer")?.getAttribute("data-applied") ?? "") !== "");
       await page.waitForTimeout(6000);

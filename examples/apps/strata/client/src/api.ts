@@ -96,7 +96,8 @@ export function makeApi(fetchFn: Fetch = (...a) => fetch(...a)) {
       stop: () => call<ReplayStatus>(fetchFn, "POST", "/api/replay/stop", {}),
     },
     engines: {
-      screen: (aoi_wkt: string) => call<ScreenResult>(fetchFn, "POST", "/api/engines/screen", { aoi_wkt }),
+      // A preset area sends its name too, so the report reads its raster metrics from a table; a drawn area sends the WKT alone.
+      screen: (aoi_wkt: string, aoi_name?: string) => call<ScreenResult>(fetchFn, "POST", "/api/engines/screen", aoi_name === undefined ? { aoi_wkt } : { aoi_wkt, aoi_name }),
       burst: (users: number, seconds: number) => call<BurstResult>(fetchFn, "POST", "/api/engines/burst", { users, seconds }),
     },
     lakebase: {

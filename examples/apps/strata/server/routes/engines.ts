@@ -2,7 +2,7 @@
 // the full screening report on a SQL warehouse, and point lookups under a burst of simulated users on Lakehouse//RT.
 // The third engine, Lakebase, is in lakebase.ts.
 import type express from "express";
-import { heroAoiWkt, randomPointIn, validateAoiWkt } from "../aoi.js";
+import { heroAoiWkt, presetAoiName, presetAoiWkt, randomPointIn, validateAoiWkt, type PresetAoiName } from "../aoi.js";
 import { HttpError as EngineError, sendError } from "../http.js";
 import type { Row, SqlRunner } from "../sql/runner.js";
 
@@ -10,7 +10,8 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/;
 
 /** Runs the screening report for an AOI and returns its rows. */
 export interface ScreenEngine {
-  screen(aoiWkt: string, signal?: AbortSignal): Promise<Row[]>;
+  /** `aoiName` names a preset AOI (`hero`, `escarpment`): the report then reads its raster metrics from a table and returns at once. */
+  screen(aoiWkt: string, signal?: AbortSignal, aoiName?: string): Promise<Row[]>;
 }
 
 /** One click lookup: the assets near a point. It reports its own latency, which is the number the panel is about. */
@@ -22,10 +23,13 @@ export interface RtLookup {
 export function dbsqlScreen(runner: SqlRunner, schema: string): ScreenEngine {
   if (!IDENT.test(schema)) throw new Error(`schema "${schema}" is not a plain name`);
   return {
-    async screen(aoiWkt, signal) {
+    async screen(aoiWkt, signal, aoiName) {
       // strata:snippet screen-sql
-      const statement = `SELECT metric, value, unit, detail FROM ${schema}.screen_aoi(:aoi_wkt)`;
-      const { rows } = await runner.run(statement, [{ name: "aoi_wkt", value: aoiWkt, type: "STRING" }], signal);
+      // A preset area passes its name, so the raster metrics come from a precomputed table; a drawn area passes the WKT alone.
+      const params = [{ name: "aoi_wkt", value: aoiWkt, type: "STRING" as const }];
+      if (aoiName) params.push({ name: "aoi_name", value: aoiName, type: "STRING" as const });
+      const call = aoiName ? "screen_aoi(:aoi_wkt, :aoi_name)" : "screen_aoi(:aoi_wkt)";
+      const { rows } = await runner.run(`SELECT metric, value, unit, detail FROM ${schema}.${call}`, params, signal);
       // strata:end
       return rows;
     },
@@ -107,7 +111,8 @@ function wholeNumber(v: unknown, name: string, fallback: number, cap: number): n
 }
 
 export interface Engines {
-  screen(aoiWkt: string): Promise<{ rows: Row[]; ms: number }>;
+  /** `aoiName` is a preset (`hero`, `escarpment`) and must go with that preset's own polygon; a drawn AOI has no name. */
+  screen(aoiWkt: string, aoiName?: string): Promise<{ rows: Row[]; ms: number }>;
   /** Runs the burst; it stops issuing lookups when `signal` fires (the client went away). */
   burst(req: BurstRequest, signal?: AbortSignal): Promise<BurstResult>;
 }
@@ -133,12 +138,21 @@ export function makeEngines(deps: EnginesDeps): Engines {
   let bursting = false;
 
   return {
-    async screen(aoiWkt) {
+    async screen(aoiWkt, aoiName) {
       const check = validateAoiWkt(aoiWkt);
       if (!check.ok) throw new EngineError(check.error, 400);
+      // A name is only a way to read a table: it must be a preset, and the polygon must be that preset's, so a name cannot
+      // pass the numbers of one area off for another.
+      let preset: string | undefined;
+      if (aoiName !== undefined && aoiName !== null) {
+        preset = presetAoiName(aoiName);
+        if (!preset) throw new EngineError("aoi_name must be hero or escarpment", 400);
+        const norm = (w: string) => w.replace(/\s+/g, " ").trim();
+        if (norm(check.wkt) !== norm(presetAoiWkt(preset as PresetAoiName))) throw new EngineError(`aoi_wkt is not the ${preset} area`, 400);
+      }
       if (!deps.dbsql) throw new EngineError("no SQL warehouse is configured: set STRATA_WAREHOUSE_ID", 503);
       const t0 = now();
-      const rows = await deps.dbsql.screen(check.wkt);
+      const rows = await deps.dbsql.screen(check.wkt, undefined, preset);
       return { rows, ms: Math.round(now() - t0) };
     },
 
@@ -196,7 +210,8 @@ export function makeEngines(deps: EnginesDeps): Engines {
 export function registerEngineRoutes(app: express.Application, engines: Engines): void {
   app.post("/api/engines/screen", async (req, res) => {
     try {
-      res.json(await engines.screen((req.body as { aoi_wkt?: string } | undefined)?.aoi_wkt as string));
+      const body = req.body as { aoi_wkt?: string; aoi_name?: string } | undefined;
+      res.json(await engines.screen(body?.aoi_wkt as string, body?.aoi_name));
     } catch (e) {
       sendError(res, e);
     }

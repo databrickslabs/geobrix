@@ -16,13 +16,34 @@ describe("content/acts.yaml", () => {
     expect(validateActs(acts, { explainers, fileExists })).toEqual([]);
   });
 
-  test("has the running order: hook, five acts, close", () => {
+  test("has the running order: basin, five acts, architecture", () => {
     expect(acts.acts.map((a: { id: string }) => a.id)).toEqual(
-      ["hook", "registration", "raster", "telemetry", "engines", "agent", "close"]);
+      ["basin", "registration", "raster", "telemetry", "engines", "agent", "architecture"]);
   });
 
-  test("the timed acts add up to 25 minutes", () => {
-    expect(acts.acts.reduce((n: number, a: { minutes: number }) => n + a.minutes, 0)).toBe(25);
+  test("the acts add up to the spec's 28 minutes, act by act", () => {
+    expect(acts.acts.map((a: { id: string; minutes: number }) => [a.id, a.minutes])).toEqual(
+      [["basin", 2], ["registration", 7], ["raster", 4], ["telemetry", 4], ["engines", 6], ["agent", 2], ["architecture", 3]]);
+    expect(acts.acts.reduce((n: number, a: { minutes: number }) => n + a.minutes, 0)).toBe(28);
+  });
+
+  test("the tabs are plain subject names, with no Hook and no Close", () => {
+    expect(acts.acts.map((a: { title: string }) => a.title)).toEqual(["Basin", "Registration", "Raster", "Telemetry", "Three engines", "Agent", "Architecture"]);
+    for (const a of acts.acts) {
+      expect(a.id).not.toMatch(/hook|close/);
+      for (const s of a.steps) expect(`${s.id} ${s.explainer ?? ""}`).not.toMatch(/hook|close/);
+    }
+  });
+
+  test("each step id starts with its act's own prefix", () => {
+    const first = (a: { steps: { id: string }[] }) => a.steps[0].id;
+    expect(first(acts.acts[0])).toBe("basin-map");
+    expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-line", "architecture-next"]);
+  });
+
+  test("the two-lease switch is on the raster stats step and the engine step, and nowhere else", () => {
+    const withSwitch = acts.acts.flatMap((a: { steps: { id: string; aoi_switch?: boolean }[] }) => a.steps.filter((s) => s.aoi_switch).map((s) => s.id));
+    expect(withSwitch).toEqual(["ras-stats", "eng-compare"]);
   });
 
   test("the hero acts open on an architecture step, then run live", () => {
@@ -49,6 +70,7 @@ describe("validateActs", () => {
     ["an architecture step with no diagram", { kind: "architecture" }, /diagram/],
     ["a panel step with no panel", { kind: "panel" }, /panel/],
     ["a zoom out of range", { view: { center: [0, 0], zoom: 40 }, }, /zoom/],
+    ["an AOI switch that is not a flag", { aoi_switch: "yes" }, /aoi_switch/],
   ];
 
   test.each(patches)("rejects %s", (_name, patch, re) => {

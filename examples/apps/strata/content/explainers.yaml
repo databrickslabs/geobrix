@@ -2,7 +2,7 @@
 # Every claim about Databricks carries a public source; reviewed is the date the page was last read.
 # Lead sentences are short, put the result first, and name the Databricks capability before what GeoBrix adds.
 
-hook-finished:
+basin-finished:
   headline: "One AOI, *every asset class*"
   lead: A lease-sized area of interest in the Permian Basin, with wells, pipelines, watersheds, gauges and imagery in one governed place.
   claims:
@@ -186,7 +186,7 @@ agent-genie:
       source: https://docs.databricks.com/aws/en/genie/
       reviewed: 2026-12-12
 
-close-architecture:
+architecture-overview:
   headline: "One governed place, *served fast*"
   lead: Land the files, prepare once, serve three ways, and ask in plain language. The same governed tables carry all of it.
   claims:
@@ -197,7 +197,7 @@ close-architecture:
       source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
       reviewed: 2026-12-12
 
-close-line:
+architecture-line:
   headline: "Where the product stops, *and GeoBrix helps*"
   lead: Databricks brings the types, functions, pipelines, serving and the agent. GeoBrix adds the vector file readers, raster functions over FILE, subdivide and the tile writers.
   claims:
@@ -208,6 +208,6 @@ close-line:
       source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
       reviewed: 2026-12-12
 
-close-next:
+architecture-next:
   headline: "What would it take *for your data?*"
   lead: Which formats, which asset classes, and which question you want answered first.

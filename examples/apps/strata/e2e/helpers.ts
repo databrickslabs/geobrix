@@ -206,3 +206,36 @@ export async function overflows(page: Page): Promise<Overflow[]> {
     return out;
   });
 }
+
+/**
+ * What the two preset AOIs are, from the files that define them: the polygon's centre (config/*_aoi.json) and the numbers of the
+ * screening report (fixtures/engines), which the recorded answers repeat. Nothing here is a number written into a test.
+ */
+export function aoiFacts(name: "hero" | "escarpment") {
+  const app = path.resolve(here, "..");
+  const ring = (JSON.parse(readFileSync(path.join(app, "config", `${name}_aoi.json`), "utf8")) as { coordinates: number[][][] }).coordinates[0];
+  const xs = ring.map((p) => p[0]);
+  const ys = ring.map((p) => p[1]);
+  const report = JSON.parse(readFileSync(path.join(app, "fixtures", "engines", name === "hero" ? "screen_aoi.json" : "screen_aoi_escarpment.json"), "utf8")) as { metric: string; value: number }[];
+  const by = (m: string) => report.find((r) => r.metric === m)!.value;
+  const acres = (v: number) => `${v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} acres`;
+  return {
+    centre: [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2] as [number, number],
+    wells: by("wells_total"),
+    /** The first stat card: acres over a 10% slope, as the card writes it. */
+    steepAcres: acres(by("slope_gt_10pct_acres")),
+  };
+}
+
+/** The hash of a step by its id: `#<act>/<index within the act>`. */
+export function hashOf(id: string): string {
+  const all = steps();
+  const s = all.find((x) => x.id === id);
+  if (!s) throw new Error(`no step ${id}`);
+  return `#${s.act}/${all.filter((x) => x.act === s.act).findIndex((x) => x.id === id)}`;
+}
+
+/** The map steps of the script, with their hash. */
+export function mapSteps(): { id: string; hash: string }[] {
+  return steps().filter((s) => s.kind === "map").map((s) => ({ id: s.id, hash: hashOf(s.id) }));
+}

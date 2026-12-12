@@ -1,0 +1,5 @@
+/* The page's tooltip: the sheet's type scale, a label and up to three values, never a paragraph. */
+.tip { position: fixed; inset: auto; margin: 0; width: max-content; max-width: 260px; box-sizing: border-box; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); box-shadow: 0 10px 28px rgba(0, 0, 0, .32); pointer-events: none; display: none; flex-direction: column; gap: 2px; font-size: var(--fs-2); line-height: 1.35; }
+.tip[data-open] { display: flex; }
+.tip-label { font-weight: 700; font-size: var(--fs-3); }
+.tip-value { color: var(--text-muted); }

@@ -15,6 +15,8 @@ import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
+import { DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, rasterCard, tileCard, wellCard, type FeatureCard } from "./featureCards";
+import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { PALETTE, resolveLayers, sourceSpec, styleLayers, type MapTheme } from "./layers";
 import { makeEngineProtocol, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
@@ -34,7 +36,21 @@ export interface DrawingView {
   send: (event: DrawEvent) => void;
 }
 
+/** Where the mouse is on the map, in pixels of the map's own box. */
+export interface MapPoint {
+  x: number;
+  y: number;
+}
+
+/** What the map says about the thing under the mouse: the tooltip on hover, the pinned popup on a click. */
+export interface FeatureEvents {
+  hover(card: FeatureCard | null, at: MapPoint): void;
+  pick(card: FeatureCard | null, at: MapPoint): void;
+}
+
 export interface MapController {
+  /** The tooltip and popup of the things on the map; a fake in a test may leave it out. */
+  setFeatureEvents?(events: FeatureEvents | null): void;
   apply(state: LayerState, source: TileSource, theme: MapTheme): void;
   /** The raster basemap under every data layer; a fake in a test may leave it out. */
   setBasemap?(id: BasemapId): void;
@@ -95,6 +111,28 @@ export const createMapController: ControllerFactory = async (container, initial)
     fadeDuration: 150,
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
+  // The zoom now, under the buttons: it follows the map (wheel, drag, buttons, a flight), never the step's starting view.
+  const readout = document.createElement("div");
+  readout.className = "maplibregl-ctrl maplibregl-ctrl-group zoom-readout";
+  readout.dataset.tip = "Zoom level of the map now\nThe level-of-detail legend follows it";
+  readout.innerHTML = '<span>z</span><b data-live-zoom></b>';
+  map.addControl({ onAdd: () => readout, onRemove: () => readout.remove() }, "top-left");
+  const zoomEl = readout.querySelector<HTMLElement>("[data-live-zoom]")!;
+  let publishRaf = 0;
+  const publish = () => {
+    publishRaf = 0;
+    const c = map.getCenter();
+    const zoom = Math.round(map.getZoom() * 100) / 100;
+    zoomEl.textContent = zoomText(zoom);
+    liveCamera.set({ zoom, center: [Math.round(c.lng * 1e5) / 1e5, Math.round(c.lat * 1e5) / 1e5] });
+  };
+  // Once a frame at most, whatever the number of move events.
+  const schedulePublish = () => {
+    if (!publishRaf) publishRaf = requestAnimationFrame(publish);
+  };
+  map.on("move", schedulePublish);
+  map.on("zoom", schedulePublish);
+  publish();
   // The provider's credit stays in view (its terms ask for it): the full line, not the collapsed (i).
   map.addControl(new maplibregl.AttributionControl({ compact: false }), "bottom-right");
   // A basemap tile that fails is the protocol's warning. Any other error is still reported as MapLibre would.
@@ -104,10 +142,10 @@ export const createMapController: ControllerFactory = async (container, initial)
   // A handle for checking the camera in the browser while developing. The map the stage keeps is the one it
   // applies layers to, so apply() and moveTo() point the handle at their own map.
   const expose = () => {
-    if (import.meta.env.DEV) (window as unknown as { __strataMap?: MlMap }).__strataMap = map;
+    if (import.meta.env.DEV || /[?&]e2e=1\b/.test(window.location.search)) (window as unknown as { __strataMap?: MlMap }).__strataMap = map;
   };
   expose();
-  const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
+  const overlay = new MapboxOverlay({ interleaved: false, layers: [], pickingRadius: 6 });
   map.addControl(overlay);
 
   const ready = new Promise<void>((resolve) => map.once("load", () => resolve()));
@@ -190,6 +228,7 @@ export const createMapController: ControllerFactory = async (container, initial)
         new ScatterplotLayer({
           id: "aoi-wells",
           data: state.wells,
+          pickable: true,
           getPosition: (d: { lon: number; lat: number }) => [d.lon, d.lat],
           getRadius: 4,
           radiusUnits: "pixels",
@@ -221,6 +260,49 @@ export const createMapController: ControllerFactory = async (container, initial)
   });
   map.on("mousemove", (e) => {
     if (drawing?.active) drawing.send({ type: "move", point: point(e) });
+  });
+
+  // What is under the mouse: a deck.gl dot (a well, a gauge) first, else the top vector-tile feature. Once a frame at most.
+  let events: FeatureEvents | null = null;
+  const vectorLayers = (): string[] => styleIds.filter((id) => map.getLayer(id) && map.getLayer(id)!.type !== "raster");
+  function thingAt(point: MapPoint): FeatureCard | null {
+    const hit = overlay.pickObject({ x: point.x, y: point.y, radius: 6 });
+    if (hit?.object && hit.layer) {
+      if (hit.layer.id === "aoi-wells") return wellCard(hit.object as never);
+      if (hit.layer.id === "gauge-dots") return gaugeCard(hit.object as never, Date.now());
+    }
+    const ids = vectorLayers();
+    // The topmost feature of the layers that draw something to point at: the filled and stroked ones.
+    if (ids.length > 0) {
+      for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: ids })) {
+        const card = tileCard(f.sourceLayer ?? "", f.properties);
+        if (card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""]) return card;
+      }
+    }
+    // Over nothing but a picture: the name of the raster on top. The tiles are images, not values, so it says what they show.
+    const rasters = styleIds.filter((id) => map.getLayer(id)?.type === "raster" && !id.endsWith("basemap"));
+    const top = rasters[rasters.length - 1];
+    return top ? rasterCard(defOfStyleLayer(top)) : null;
+  }
+  let hoverRaf = 0;
+  let lastMove: MapPoint | null = null;
+  map.on("mousemove", (e) => {
+    if (!events || drawing?.active) return;
+    lastMove = { x: e.point.x, y: e.point.y };
+    if (hoverRaf) return;
+    hoverRaf = requestAnimationFrame(() => {
+      hoverRaf = 0;
+      if (!events || !lastMove || drawing?.active) return;
+      const card = thingAt(lastMove);
+      map.getCanvas().style.cursor = card ? "pointer" : "";
+      events.hover(card, lastMove);
+    });
+  });
+  map.on("mouseout", () => events?.hover(null, { x: 0, y: 0 }));
+  map.on("movestart", () => events?.hover(null, { x: 0, y: 0 }));
+  map.on("click", (e) => {
+    if (!events || drawing?.active) return;
+    events.pick(thingAt({ x: e.point.x, y: e.point.y }), { x: e.point.x, y: e.point.y });
   });
 
   function setDrawing(view: DrawingView): void {
@@ -345,10 +427,15 @@ export const createMapController: ControllerFactory = async (container, initial)
       else map.flyTo(plan.options);
     },
     setDrawing,
+    setFeatureEvents(next) {
+      events = next;
+    },
     resize() {
       map.resize();
     },
     destroy() {
+      cancelAnimationFrame(publishRaf);
+      liveCamera.set(null);
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
       map.remove();

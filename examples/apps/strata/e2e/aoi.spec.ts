@@ -1,11 +1,14 @@
 // The two-lease switch, in recorded mode: the stats read the precomputed table for the chosen lease, the map flies to it,
 // and the screening report goes by the lease's name. The answers come from the committed recording.
 import { expect, test } from "@playwright/test";
-import { openApp, overflows, ready, watch } from "./helpers";
+import { aoiFacts, openApp, overflows, ready, watch } from "./helpers";
+
+const HERO = aoiFacts("hero");
+const LEASE_B = aoiFacts("escarpment");
 
 const centre = async (page: import("@playwright/test").Page) => (await page.locator(".map-layer").getAttribute("data-center"))!.split(",").map(Number);
 
-test("the raster stats follow the lease: nearly flat on the basin floor, steep at the escarpment, and the map flies there", async ({ page }) => {
+test("the raster stats open on the steep lease, follow the lease chosen, and the map flies there", async ({ page }) => {
   const w = watch(page);
   const hits: string[] = [];
   page.on("response", (r) => {
@@ -13,20 +16,21 @@ test("the raster stats follow the lease: nearly flat on the basin floor, steep a
   });
   await openApp(page, { hash: "#raster/2" });
   const values = page.locator(".aoi-stats .stat-value");
-  await expect(values.first()).toHaveText("0.6 acres");
-  const [lon0, lat0] = await centre(page);
-  expect(lon0).toBeCloseTo(-103.645, 3);
-  expect(lat0).toBeCloseTo(31.9825, 3);
-
-  await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
+  // The step is about the escarpment, where the ground is steep: it comes up on Lease B.
   await expect(page.locator('.aoi-opt[data-aoi="escarpment"]')).toHaveAttribute("aria-pressed", "true");
-  await expect(values.first()).toHaveText("904.7 acres");
-  await expect.poll(async () => (await centre(page))[0]).toBeCloseTo(-104.6, 2);
-  expect((await centre(page))[1]).toBeCloseTo(31.5975, 2);
-  await expect.poll(() => hits.length).toBeGreaterThanOrEqual(2);
+  await expect(values.first()).toHaveText(LEASE_B.steepAcres);
+  await expect.poll(async () => (await centre(page))[0]).toBeCloseTo(LEASE_B.centre[0], 2);
+  expect((await centre(page))[1]).toBeCloseTo(LEASE_B.centre[1], 2);
 
   await page.locator('.aoi-opt[data-aoi="hero"]').click();
-  await expect(values.first()).toHaveText("0.6 acres");
+  await expect(page.locator('.aoi-opt[data-aoi="hero"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(values.first()).toHaveText(HERO.steepAcres);
+  await expect.poll(async () => (await centre(page))[0]).toBeCloseTo(HERO.centre[0], 2);
+  expect((await centre(page))[1]).toBeCloseTo(HERO.centre[1], 2);
+  await expect.poll(() => hits.length).toBeGreaterThanOrEqual(2);
+
+  await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
+  await expect(values.first()).toHaveText(LEASE_B.steepAcres);
   await ready(page);
   expect(w.errors, "console errors").toEqual([]);
 });
@@ -37,8 +41,8 @@ test("the engine step has the switch too, and the report says which lease it ran
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
   await page.locator("button.btn", { hasText: /Run the report/ }).click();
   await expect(page.locator(".engine-dbsql .engine-big")).toContainText("Lease B: escarpment");
-  // The escarpment lease has 2 wells: the first metric of its report is the count.
-  await expect(page.locator(".engine-dbsql .metric-list li").first()).toHaveText(/wells total\s*2$/);
+  // The first metric of the report is the count of wells in the lease.
+  await expect(page.locator(".engine-dbsql .metric-list li").first()).toHaveText(new RegExp(`wells total\\s*${LEASE_B.wells.toLocaleString("en-US")}$`));
 });
 
 test("the simulated users and the wells layer follow the lease", async ({ page }) => {
@@ -53,23 +57,23 @@ test("the simulated users and the wells layer follow the lease", async ({ page }
   await expect.poll(() => bursts.length).toBe(1);
   expect(JSON.parse(bursts[0])).toMatchObject({ aoi_name: "escarpment" });
 
-  // The engine map: the camera is on the lease, and the wells layer holds the lease's 2 wells (the hero area has 318).
+  // The engine map: the camera is on the lease, and the wells layer holds the lease's wells.
   await page.evaluate(() => (window.location.hash = "#engines/2"));
   await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-tiles");
-  await expect.poll(async () => Number((await page.locator(".map-layer").getAttribute("data-center"))!.split(",")[0])).toBeCloseTo(-104.6, 2);
+  await expect.poll(async () => Number((await page.locator(".map-layer").getAttribute("data-center"))!.split(",")[0])).toBeCloseTo(LEASE_B.centre[0], 2);
   await expect(page.locator(".map-layer")).toHaveAttribute("data-zoom", "12");
-  await expect(page.locator(".map-layer")).toHaveAttribute("data-wells", "2");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-wells", String(LEASE_B.wells));
 
   await page.evaluate(() => (window.location.hash = "#engines/1"));
   await page.locator('.aoi-opt[data-aoi="hero"]').click();
   await page.evaluate(() => (window.location.hash = "#engines/2"));
-  await expect(page.locator(".map-layer")).toHaveAttribute("data-wells", "318");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-wells", String(HERO.wells));
 });
 
 test("the choice carries from the stats step to the engine step", async ({ page }) => {
   await openApp(page, { hash: "#raster/2" });
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
-  await expect(page.locator(".aoi-stats .stat-value").first()).toHaveText("904.7 acres");
+  await expect(page.locator(".aoi-stats .stat-value").first()).toHaveText(LEASE_B.steepAcres);
   for (const hash of ["#telemetry/0", "#engines/1"]) await page.evaluate((h) => (window.location.hash = h), hash);
   await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-compare");
   await expect(page.locator('.aoi-opt[data-aoi="escarpment"]')).toHaveAttribute("aria-pressed", "true");
@@ -110,13 +114,13 @@ test.describe("drawing an area", () => {
 
     await drawLease(page);
     const [lon, lat] = (await page.locator(".map-layer").getAttribute("data-center"))!.split(",").map(Number);
-    expect(lon).not.toBeCloseTo(-103.645, 2);
+    expect(lon).not.toBeCloseTo(HERO.centre[0], 2);
     expect(Number.isFinite(lat)).toBe(true);
     await expect(page.locator(".aoi-note")).toContainText("A drawn area needs live mode");
     await expect(page.locator(".stat-grid")).toHaveCount(0);
     // The leases still work in recorded mode.
     await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
-    await expect(page.locator(".aoi-stats .stat-value").first()).toHaveText("904.7 acres");
+    await expect(page.locator(".aoi-stats .stat-value").first()).toHaveText(LEASE_B.steepAcres);
     await page.locator('.aoi-opt[data-aoi="drawn"]').click();
 
     // The engine step with the longest note (recorded mode, drawn area) still fits the stage.
@@ -131,7 +135,7 @@ test.describe("drawing an area", () => {
     // Live mode: the report reads the rasters live and says so while it runs.
     await page.keyboard.press("r");
     await expect(page.getByRole("switch", { name: "Live" })).toBeVisible();
-    await expect(page.locator(".aoi-note")).not.toContainText("needs live mode");
+    await expect(page.locator(".aoi-note", { hasText: "needs live mode" })).toHaveCount(0);
     await page.evaluate(() => (window.location.hash = "#engines/1"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", "eng-compare");
     await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");

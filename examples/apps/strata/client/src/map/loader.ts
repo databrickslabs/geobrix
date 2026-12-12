@@ -15,7 +15,18 @@ export const HERO_AOI_WKT: string = hero.wkt;
 export function toWells(rows: Row[]): WellPoint[] {
   return rows
     .filter((r) => Number.isFinite(Number(r.lon)) && Number.isFinite(Number(r.lat)))
-    .map((r) => ({ well_id: String(r.well_id ?? ""), operator: String(r.operator ?? ""), lon: Number(r.lon), lat: Number(r.lat) }));
+    .map((r) => {
+      const year = r.spud_year == null || r.spud_year === "" ? NaN : Number(r.spud_year);
+      return {
+        well_id: String(r.well_id ?? ""),
+        operator: r.operator == null ? "" : String(r.operator),
+        state: r.state == null ? "" : String(r.state),
+        status: r.status == null ? "" : String(r.status),
+        spud_year: Number.isFinite(year) ? year : null,
+        lon: Number(r.lon),
+        lat: Number(r.lat),
+      };
+    });
 }
 
 export interface LoaderDeps {

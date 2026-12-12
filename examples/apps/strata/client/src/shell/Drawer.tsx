@@ -24,6 +24,14 @@ export function shortPath(file: string): string {
   return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : file;
 }
 
+/** What a code tab says: the file, or where two entries share a file, the function or block in it (`def monster_parts` is `monster_parts`). */
+export function tabOf(d: { file: string; start: string }, all: { file: string; start: string }[]): string {
+  const name = d.file.split("/").pop() ?? d.file;
+  if (all.filter((o) => o.file === d.file).length < 2) return name;
+  const word = /^(?:def|class|function|const)\s+(\w+)/.exec(d.start.trim())?.[1] ?? d.start.replace(/^strata:snippet\s+/, "").replace(/[^\w -]/g, "").trim().slice(0, 24);
+  return word || name;
+}
+
 function SideBadge({ side }: { side: HoodCard["side"] }) {
   return (
     <span className="side-badge" data-side={side} title={side === "databricks" ? "On the Databricks side of the line" : "On the GeoBrix side of the line"}>
@@ -78,7 +86,7 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
   // The code of the card: what the app made while it ran (Genie's SQL), then the entries' files. One shows at a time, so it has the room.
   const blocks = [
     ...live.map((n) => ({ key: `live:${n.title}`, tab: "Genie SQL", title: n.title, file: "", lang: n.lang, code: n.code, html: undefined as string | undefined, ok: true })),
-    ...entries.map(({ d, src }) => ({ key: sourceKey(d), tab: d.file.split("/").pop() ?? d.file, title: d.file, file: d.file, lang: d.lang, code: src?.code ?? "", html: src?.html, ok: !!src && !src.missing })),
+    ...entries.map(({ d, src }) => ({ key: sourceKey(d), tab: tabOf(d, entries.map((e) => e.d)), title: d.file, file: d.file, lang: d.lang, code: src?.code ?? "", html: src?.html, ok: !!src && !src.missing })),
   ];
   const [codeAt, setCodeAt] = useState(0);
   useEffect(() => setCodeAt(0), [view, open]);
@@ -90,6 +98,53 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
       focusEntry.current = false;
     }
   }, [open, current]);
+
+  // On an explain step the sheet covers the right of the stage: the drawing pans (and, for a wide component, scales) so the component
+  // the sheet is about stays in view to the left of it.
+  useEffect(() => {
+    const body = document.querySelector<HTMLElement>(".stage-arch .dg-body");
+    if (!body) return;
+    // Put the drawing back, at once (`now`) or sliding.
+    const reset = (now = false) => {
+      body.style.transition = now ? "none" : "";
+      body.style.transform = "";
+      body.style.transformOrigin = "";
+      body.removeAttribute("data-panned");
+    };
+    reset();
+    if (!open || !view) return;
+    const dlg = ref.current;
+    const el = body.querySelector<Element>(`[data-target="${view}"]`);
+    if (!dlg || !el) return;
+    const fit = () => {
+      // Measured as the drawing is, not part way through a move: no transition while it is put back and read.
+      reset(true);
+      const r = el.getBoundingClientRect();
+      const b = body.getBoundingClientRect();
+      const MARGIN = 16;
+      const room = dlg.getBoundingClientRect().left - MARGIN * 1.5;
+      if (r.width === 0 || (r.right <= room && r.left >= MARGIN)) {
+        body.style.transition = "";
+        return;
+      }
+      const k = Math.min(1, (room - MARGIN) / r.width);
+      // Scaled about the body's top left corner, then moved so the component ends at the sheet's edge (or at the left margin).
+      const left = b.left + k * (r.left - b.left);
+      const dx = k < 1 ? MARGIN - left : Math.min(0, room - (left + k * r.width));
+      body.style.transformOrigin = "0 0";
+      body.style.transform = `translate(${Math.round(dx)}px, 0) scale(${k})`;
+      body.setAttribute("data-panned", k < 1 ? "scaled" : "moved");
+      void body.offsetWidth;
+      body.style.transition = "";
+    };
+    // The sheet slides in: its edge is where it ends only when it has arrived.
+    const t = window.setTimeout(fit, 230);
+    fit();
+    return () => {
+      window.clearTimeout(t);
+      reset();
+    };
+  }, [open, view]);
 
   const title = card?.headline ?? step.title;
   return (
@@ -134,7 +189,7 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
             </ul>
           </nav>
         )}
-        <div className="sheet-card">
+        <div className={`sheet-card${blocks.length === 0 ? " no-code" : ""}`}>
           <div className="sheet-head">
             {card?.icon && (
               <span className="sheet-icon">

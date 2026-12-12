@@ -5,6 +5,7 @@
 //   curl 'localhost:3101/dev/engine?rt=3000'       make the RT engine slow, to see the fallback
 //
 //   STRATA_STATIC=dist/client                      also serve the built client (the end-to-end tests run against it)
+//   STRATA_PMTILES_DIR=<folder>                    serve the Volume's PMTiles archives from this folder instead of fixtures/
 //   STRATA_RECORDINGS_DIR=<folder>                 where recordings are kept (played back whenever it is set)
 //   STRATA_REHEARSAL=1                             switch the rehearsal on (capture, /api/rehearse); STRATA_RECORD=1 starts one
 //                                                  at boot (STRATA_RECORD_NAME, default rehearsal-dev, plus the date and time
@@ -35,7 +36,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.resolve(here, "../../fixtures");
 const PORT = Number(process.env.PORT) || 3101;
 
-const volume = PmtilesVolume.fromDir(FIXTURES);
+// STRATA_PMTILES_DIR points the Volume at another folder of archives (for example a copy of the real ones, downloaded read-only): never committed.
+const volume = PmtilesVolume.fromDir(process.env.STRATA_PMTILES_DIR ? path.resolve(process.env.STRATA_PMTILES_DIR) : FIXTURES);
 const delays: Record<EngineSource, number> = {
   dbsql: Number(process.env.STRATA_FAKE_DBSQL_MS ?? 120),
   rt: Number(process.env.STRATA_FAKE_RT_MS ?? 25),

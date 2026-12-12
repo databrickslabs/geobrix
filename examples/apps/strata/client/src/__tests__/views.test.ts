@@ -18,43 +18,70 @@ const BBOX = { w: Math.min(...lons), e: Math.max(...lons), s: Math.min(...lats),
 const CENTROID: [number, number] = [(BBOX.w + BBOX.e) / 2, (BBOX.s + BBOX.n) / 2];
 
 const mercY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
-/** The AOI size in CSS pixels at a zoom, in Web Mercator. MapLibre zoom counts 512 px tiles. */
-function aoiPixels(zoom: number): { w: number; h: number } {
+/** The box and centre of one preset AOI's own polygon. */
+function boxOf(coordinates: number[][][]) {
+  const xs = coordinates[0].map((p) => p[0]);
+  const ys = coordinates[0].map((p) => p[1]);
+  const box = { w: Math.min(...xs), e: Math.max(...xs), s: Math.min(...ys), n: Math.max(...ys) };
+  return { ...box, centre: [(box.w + box.e) / 2, (box.s + box.n) / 2] as [number, number] };
+}
+const BOXES = { hero: boxOf(hero.coordinates), escarpment: boxOf(escarpment.coordinates) } as const;
+const pixelsOf = (box: (typeof BOXES)["hero"], zoom: number) => {
   const world = 512 * 2 ** zoom;
-  return { w: ((BBOX.e - BBOX.w) / 360) * world, h: ((mercY(BBOX.n) - mercY(BBOX.s)) / (2 * Math.PI)) * world };
-}
-/** The zoom at which the AOI fills (1 - 2 * pad) of the smaller dimension of a stage. */
-function fitZoom(width: number, height: number, pad: number): number {
-  const at0 = aoiPixels(0);
+  return { w: ((box.e - box.w) / 360) * world, h: ((mercY(box.n) - mercY(box.s)) / (2 * Math.PI)) * world };
+};
+const fitOf = (box: (typeof BOXES)["hero"], width: number, height: number, pad: number) => {
+  const at0 = pixelsOf(box, 0);
   return Math.min(Math.log2((width * (1 - 2 * pad)) / at0.w), Math.log2((height * (1 - 2 * pad)) / at0.h));
-}
+};
+
+// Each raster beat is about the lease where its subject is: the ground is flat on Lease A (the hero), which holds every asset class
+// and the operators, and the change detection; the steep ground (the slope, the terrain, the viewshed) is Lease B (the escarpment).
+const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-stats": "escarpment", "eng-tiles": "hero" };
 
 describe("the views that show the AOI", () => {
-  const AOI_STEPS = ["reg-zoom", "ras-tiles", "ras-stats", "eng-tiles"];
+  const AOI_STEPS = Object.keys(STEP_LEASE);
+  const FLIGHT_STEPS = ["reg-zoom", "ras-tiles", "ras-stats"];
 
-  test.each(AOI_STEPS)("%s is centred on the hero AOI", (id) => {
+  test.each(AOI_STEPS)("%s is centred on the lease it is about", (id) => {
     const v = steps.get(id)!.view!;
-    expect(v.center[0]).toBeCloseTo(CENTROID[0], 5);
-    expect(v.center[1]).toBeCloseTo(CENTROID[1], 5);
+    const box = BOXES[STEP_LEASE[id]];
+    expect(v.center[0]).toBeCloseTo(box.centre[0], 3);
+    expect(v.center[1]).toBeCloseTo(box.centre[1], 3);
   });
 
-  test.each(["reg-zoom", "ras-tiles", "ras-stats"])("%s frames the whole AOI with about 15% padding on a 1600 x 750 stage", (id) => {
+  test("a step that names a lease in the script is a step the test maps to that lease, and the raster steps all name theirs", () => {
+    for (const [id, step] of steps) if (step.lease) expect(STEP_LEASE[id], id).toBe(step.lease);
+    for (const id of ["ras-tiles", "ras-stats"]) expect(steps.get(id)!.lease, id).toBe("escarpment");
+  });
+
+  test("no raster step is about Lease A's slope: the slope, terrain and viewshed beats are on the steep lease", () => {
+    for (const s of steps.values()) {
+      if (!s.id.startsWith("ras-") || s.kind === "architecture") continue;
+      expect(s.lease, s.id).toBe("escarpment");
+      expect(JSON.stringify(s.view?.center), s.id).toBe(JSON.stringify([BOXES.escarpment.centre[0], BOXES.escarpment.centre[1]].map((n) => Math.round(n * 1e4) / 1e4)));
+    }
+  });
+
+  test.each(FLIGHT_STEPS)("%s frames the whole lease with about 15% padding on a 1600 x 750 stage", (id) => {
     const { zoom } = steps.get(id)!.view!;
-    expect(Math.abs(zoom - fitZoom(1600, 750, 0.15))).toBeLessThan(0.1);
-    const px = aoiPixels(zoom);
+    const box = BOXES[STEP_LEASE[id]];
+    expect(Math.abs(zoom - fitOf(box, 1600, 750, 0.15))).toBeLessThan(0.1);
+    const px = pixelsOf(box, zoom);
     expect((750 - px.h) / 2 / 750).toBeGreaterThan(0.14);
     expect((1600 - px.w) / 2 / 1600).toBeGreaterThan(0.14);
   });
 
-  test.each(["reg-zoom", "ras-tiles", "ras-stats"])("%s still shows the whole AOI on a smaller 1280 x 600 stage", (id) => {
-    const px = aoiPixels(steps.get(id)!.view!.zoom);
+  test.each(FLIGHT_STEPS)("%s still shows the whole lease on a smaller 1280 x 600 stage", (id) => {
+    const px = pixelsOf(BOXES[STEP_LEASE[id]], steps.get(id)!.view!.zoom);
     expect(px.h).toBeLessThan(600);
     expect(px.w).toBeLessThan(1280);
   });
 
   test("the AOI is centred in the middle of its own bbox", () => {
-    expect(CENTROID[0]).toBeCloseTo(-103.645, 6);
-    expect(CENTROID[1]).toBeCloseTo(31.9825, 6);
+    // The centre is the middle of the config polygon's box, to a millionth of a degree: the view in the code is that, not a number.
+    expect(AOIS.hero.view.center[0]).toBeCloseTo(CENTROID[0], 6);
+    expect(AOIS.hero.view.center[1]).toBeCloseTo(CENTROID[1], 6);
   });
 });
 
@@ -97,17 +124,17 @@ describe("the escarpment lease", () => {
       const world = 512 * 2 ** v.zoom;
       const w = ((box.e - box.w) / 360) * world;
       const h = ((mercY(box.n) - mercY(box.s)) / (2 * Math.PI)) * world;
-      expect(Math.abs(v.zoom - fitZoom(1600, 750, 0.15))).toBeLessThan(0.1);
+      const own = Math.min(Math.log2((1600 * 0.7) / (((box.e - box.w) / 360) * 512)), Math.log2((750 * 0.7) / (((mercY(box.n) - mercY(box.s)) / (2 * Math.PI)) * 512)));
+      expect(Math.abs(v.zoom - own)).toBeLessThan(0.01);
       expect((750 - h) / 2 / 750).toBeGreaterThan(0.14);
       expect((1600 - w) / 2 / 1600).toBeGreaterThan(0.14);
     }
   });
 
-  test("the steps with the switch keep the hero's own view in the script, so the default is the hero", () => {
-    for (const id of ["ras-stats"]) {
-      expect(steps.get(id)!.view!.center).toEqual(AOIS.hero.view.center);
-      expect(steps.get(id)!.view!.zoom).toBe(AOIS.hero.view.zoom);
-    }
+  test("the stats step carries Lease B's own view, so entering it frames that lease, and the default lease there is B", () => {
+    expect(steps.get("ras-stats")!.view!.zoom).toBe(AOIS.escarpment.view.zoom);
+    expect(steps.get("ras-stats")!.lease).toBe("escarpment");
+    expect(steps.get("ras-stats")!.aoi_switch).toBe(true);
   });
 
   test("the escarpment lease is a different place from the hero, in the basin", () => {

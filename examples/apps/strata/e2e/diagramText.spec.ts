@@ -1,0 +1,83 @@
+// A diagram is read from the back of a room: its text is at least 13 px rendered at 1280 wide and 16 px at 1920, in every reveal of
+// every architecture step. Where larger words do not fit, the drawing cuts the least important ones (see diagrams/fitText.ts); this
+// checks the result: no word under the floor, no two words on top of each other, none hanging out of the card it sits in.
+import { expect, test, type Page } from "@playwright/test";
+import { openApp, positions, press, VIEWPORTS, watch } from "./helpers";
+
+const FLOOR = { 1280: 13, 1920: 16 } as const;
+
+interface Report {
+  step: string;
+  small: string[];
+  overlaps: string[];
+  hanging: string[];
+  cut: number;
+  shown: number;
+}
+
+async function measure(page: Page, floor: number): Promise<Report> {
+  return page.evaluate((floor) => {
+    const step = document.querySelector(".app")!.getAttribute("data-step") ?? "";
+    const svg = document.querySelector<SVGSVGElement>(".stage svg[role]")!;
+    const scale = svg.getScreenCTM()!.a;
+    const texts = [...svg.querySelectorAll<SVGTextElement>("text")].filter((t) => !t.closest(".gone, defs") && t.getAttribute("data-cut") !== "1" && getComputedStyle(t).display !== "none" && t.getBoundingClientRect().width > 0);
+    const small = texts.filter((t) => parseFloat(getComputedStyle(t).fontSize) * scale < floor - 0.06).map((t) => `${t.textContent!.trim()} (${(parseFloat(getComputedStyle(t).fontSize) * scale).toFixed(1)} px)`);
+    // The text outside the drawing (the legend, a credit) is in the same room.
+    for (const el of document.querySelectorAll<HTMLElement>(".stage .dg-body > .legend, .stage .dg-body > .legend *")) {
+      if (el.childNodes.length && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()) && parseFloat(getComputedStyle(el).fontSize) < floor - 0.06) small.push(`${el.textContent!.trim().slice(0, 30)} (${getComputedStyle(el).fontSize})`);
+    }
+    const boxes = texts.map((t) => ({ t, r: t.getBoundingClientRect() }));
+    const overlaps: string[] = [];
+    for (let i = 0; i < boxes.length; i++)
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i].r;
+        const b = boxes[j].r;
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) overlaps.push(`${boxes[i].t.textContent!.trim()} / ${boxes[j].t.textContent!.trim()}`);
+      }
+    const holders = [...svg.querySelectorAll<SVGRectElement>("rect")]
+      .filter((r) => !r.closest(".gone, defs, clipPath, pattern, mask") && getComputedStyle(r).display !== "none")
+      .map((r) => r.getBoundingClientRect())
+      .filter((r) => r.width > 20 * scale && r.height > 10 * scale && r.width < 420 * scale && r.height < 260 * scale);
+    const hanging: string[] = [];
+    for (const { t, r } of boxes) {
+      const cx = r.left + 3;
+      const cy = r.top + r.height / 2;
+      const h = holders.filter((o) => cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom).sort((a, b) => a.width * a.height - b.width * b.height)[0];
+      if (h && (r.right > h.right + 1.5 || r.bottom > h.bottom + 1.5)) hanging.push(t.textContent!.trim());
+    }
+    return { step, small, overlaps, hanging, cut: Number(svg.dataset.cut ?? 0), shown: texts.length };
+  }, floor);
+}
+
+for (const vp of VIEWPORTS) {
+  test(`diagram text is at least ${FLOOR[vp.width]} px at ${vp.width} wide, in every reveal of every diagram`, async ({ page }) => {
+    test.setTimeout(240_000);
+    const w = watch(page);
+    await page.setViewportSize(vp);
+    const arch = positions().filter((p) => p.kind === "architecture");
+    const acts = [...new Set(arch.map((p) => p.act))];
+    const cuts: string[] = [];
+    for (const act of acts) {
+      const inAct = positions().filter((p) => p.act === act);
+      await openApp(page, { hash: `#${act}/0`, query: "reduce=1" });
+      for (let i = 0; i < inAct.length; i++) {
+        const here = inAct[i];
+        await expect(page.locator(".app")).toHaveAttribute("data-step", here.id);
+        if (here.kind === "architecture") {
+          // The drawing has been fitted after its last reveal settled.
+          await page.waitForTimeout(1900);
+          const r = await measure(page, FLOOR[vp.width]);
+          const where = `${here.id} part ${here.reveal + 1} of ${here.reveals} at ${vp.width}`;
+          expect(r.small, `${where}: words under the floor`).toEqual([]);
+          expect(r.overlaps, `${where}: words on top of each other`).toEqual([]);
+          expect(r.hanging, `${where}: words hanging out of their card`).toEqual([]);
+          expect(r.shown, `${where}: words shown`).toBeGreaterThan(3);
+          cuts.push(`${here.id}#${here.reveal + 1}: ${r.shown} shown, ${r.cut} cut`);
+        }
+        if (i < inAct.length - 1) await press(page, "ArrowRight");
+      }
+    }
+    test.info().annotations.push({ type: "cuts", description: cuts.join("; ") });
+    expect(w.errors).toEqual([]);
+  });
+}

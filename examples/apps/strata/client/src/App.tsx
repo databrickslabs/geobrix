@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { aoiChoice, currentDrawn, drawnAoi, stepView, wellsAoiWkt } from "./aoi";
+import { aoiChoice, chooseLease, currentDrawn, drawnAoi, stepView, wellsAoiWkt } from "./aoi";
 import { attachDrawKeys, drawSession, pageOverlayOpen } from "./draw/session";
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
@@ -24,6 +24,7 @@ import { readBasemap, readSkim, saveBasemap, saveSkim } from "./shell/prefs";
 import { criticalLeft, totalSeconds } from "../../server/timing";
 import { useStepReport } from "./shell/stepReport";
 import { HoodCtx, makeHood } from "./shell/hood";
+import { TipLayer } from "./shell/TipLayer";
 import { useKeys } from "./shell/useKeys";
 
 const DEFAULT_VIEW: View = { center: [-103.6, 31.9], zoom: 7 };
@@ -112,6 +113,11 @@ export function App() {
 
   // A rehearsal keeps how long each step was on screen: the server is told which step is in view (live mode only).
   useStepReport(live, state.act, act.steps[state.step].id);
+
+  // A step that is about one lease puts that lease on the switch as it comes into view; an area the presenter drew stays the choice.
+  useEffect(() => {
+    if (step.lease && !currentDrawn(drawnAoi.get())) chooseLease(step.lease);
+  }, [step.id, step.lease]);
 
   useEffect(() => {
     const want = `#${state.act}/${state.step}`;
@@ -224,6 +230,7 @@ export function App() {
         onSkim={() => setSkim((k) => !k)}
         pace={{ ...totalSeconds(acts), left: criticalLeft(acts, act.id, state.step) }}
       />
+      <TipLayer />
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} target={drawerTarget} />
     </div>
   );

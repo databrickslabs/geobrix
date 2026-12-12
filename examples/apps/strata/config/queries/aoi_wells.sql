@@ -6,6 +6,9 @@
 SELECT
   well_id,
   operator,
+  state,
+  status,
+  year(spud_date) AS spud_year,
   st_x(geom) AS lon,
   st_y(geom) AS lat
 FROM IDENTIFIER(:strata_schema || '.wells')

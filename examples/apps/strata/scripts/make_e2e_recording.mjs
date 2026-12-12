@@ -56,6 +56,8 @@ try {
   // The basemap provider stays off the network here too: the recording holds the app server's answers, and the map's
   // tiles from a third party are not among them. The request fails; the map shows the stage and the layers still draw.
   await page.context().route(/^https:\/\/[\w.-]*arcgisonline\.com\//, (route) => route.abort("failed"));
+  // The app tells the server which step is in view so a rehearsal can time the steps; a committed recording holds no times.
+  await page.context().route("**/api/rehearse/step", (route) => route.fulfill({ status: 204 }));
   await page.goto(`${base}/#basin/0`);
   await page.locator(".app").waitFor();
   await page.waitForTimeout(1500);

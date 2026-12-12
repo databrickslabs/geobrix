@@ -40,7 +40,8 @@ async function problems(page: Page, where: string): Promise<string[]> {
       if (r.height > 0 && (r.bottom > sb.bottom - 20 || r.right > sb.right - 20 || r.left < sb.left + 20)) out.push(`${where}: ${el.className} reaches the sheet's edge`);
     }
     // A fact is one line, whole: its value and label sit on one row and none of it is cut off.
-    for (const f of dlg.querySelectorAll<HTMLElement>(".fact")) {
+    const tiles = !!dlg.querySelector(".sheet-card.no-code") && innerWidth >= 1800;
+    for (const f of tiles ? [] : [...dlg.querySelectorAll<HTMLElement>(".fact")]) {
       const b = f.querySelector("b")!.getBoundingClientRect();
       const s = f.querySelector("span")!;
       const sr = s.getBoundingClientRect();
@@ -55,6 +56,24 @@ async function problems(page: Page, where: string): Promise<string[]> {
     const pres = [...dlg.querySelectorAll<HTMLElement>("pre.code")];
     // (A short snippet is as tall as it is; one that is cut off has room for at least a few lines.)
     if (pres.length === 1 && pres[0].scrollHeight > pres[0].clientHeight + 1 && pres[0].getBoundingClientRect().height < 110) out.push(`${where}: the code has only ${Math.round(pres[0].getBoundingClientRect().height)} px`);
+    // A long line scrolls sideways in its block, and the bar is there to see (a styled, always-on one: 12 px).
+    for (const pre of pres) {
+      if (pre.scrollWidth > pre.clientWidth + 1) {
+        if (getComputedStyle(pre).overflowX !== "auto" && getComputedStyle(pre).overflowX !== "scroll") out.push(`${where}: a long line of code is cut off, with no way to scroll to it`);
+        if (getComputedStyle(pre, "::-webkit-scrollbar").height !== "12px") out.push(`${where}: the sideways scrollbar of the code is not the always-visible one`);
+      }
+    }
+    // No sparse sheet on a projector: no gap between two things on the card is more than a fifth of the sheet.
+    if (innerWidth >= 1800) {
+      const card = dlg.querySelector<HTMLElement>(".sheet-card")!;
+      const kids = [...card.children].map((c) => c.getBoundingClientRect()).filter((r) => r.height > 0).sort((a, b) => a.top - b.top);
+      for (let i = 1; i < kids.length; i++) {
+        const gap = kids[i].top - kids[i - 1].bottom;
+        if (gap > box.height * 0.2) out.push(`${where}: a gap of ${Math.round(gap)} px on the sheet (${Math.round((100 * gap) / box.height)}%)`);
+      }
+      const last = kids[kids.length - 1];
+      if (last && sb.bottom - last.bottom > box.height * 0.2) out.push(`${where}: the card ends ${Math.round(sb.bottom - last.bottom)} px above the bottom of the sheet`);
+    }
     // A bullet list is not part of a card: the only lists are the tabs and the facts.
     for (const li of dlg.querySelectorAll("li")) if (!li.closest(".hood-list") && !li.classList.contains("fact")) out.push(`${where}: a list item "${li.textContent}"`);
     return out;
@@ -76,8 +95,9 @@ for (const viewport of VIEWPORTS) {
         await expect(sheet(page)).toBeVisible();
         await settled(page);
         const width = (await sheet(page).boundingBox())!.width;
-        // 40% of the window, at least 520 px and at most 720.
-        expect(Math.round(width), `${s.id} sheet width`).toBe(Math.round(Math.min(720, Math.max(520, viewport.width * 0.4))));
+        // 40% of the window, at least 520 px and at most 720; on a projector (1800 and up) 44%, at least 780 and at most 900.
+        const want = viewport.width >= 1800 ? Math.min(900, Math.max(780, viewport.width * 0.44)) : Math.min(720, Math.max(520, viewport.width * 0.4));
+        expect(Math.round(width), `${s.id} sheet width`).toBe(Math.round(want));
         const tabs = sheet(page).locator(".hood-item");
         const n = await tabs.count();
         for (let i = 0; i < Math.max(n, 1); i++) {

@@ -93,13 +93,13 @@ reg-types:
 
 reg-monster:
   headline: "One polygon, *about 230,000 vertices*"
-  lead: Click the largest surface polygon. It has about 230,000 vertices in more than 4,300 parts. Its stats come from the registry, not from drawing it.
+  lead: Click the largest surface polygon. It has about 230,000 vertices in more than 4,300 parts. Its edges follow the survey grid. Its stats come from the registry, not from drawing it.
   hood:
     headline: "One polygon, 230,000 vertices"
     sentence: "GeoBrix cuts the largest federal polygon into 256-vertex parts along H3 cells for tiling."
     side: geobrix
     icon: polygon
-    facts: [{ v: "229,791", l: "vertices" }, { v: "4,338", l: "source parts" }, { v: "1,027", l: "pieces" }, { v: "113,030", l: "H3 chips" }]
+    facts: [{ v: "229,791", l: "vertices" }, { v: "4,338", l: "parts in source" }, { v: "1,027", l: "subdivided parts" }, { v: "113,030", l: "H3 chips" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
 
 reg-zoom:
@@ -155,24 +155,24 @@ ras-file:
 
 ras-tiles:
   headline: "Pad-level imagery *as you zoom*"
-  lead: Imagery, hillshade and slope tiles sit under the AOI, with coral where the grade is over 10%. They sharpen as the camera drops to the pad.
+  lead: Imagery, hillshade and slope tiles sit under Lease B, where the ground climbs. Coral marks a grade over 10%, and the tiles sharpen as the camera drops in.
   hood:
     headline: "Imagery, hillshade, slope tiles"
     sentence: "GeoBrix pyramids render each raster into web tiles, with coral where the grade reaches 10%."
     side: geobrix
     icon: image
-    facts: [{ v: "z12-17", l: "NAIP" }, { v: "z8-14", l: "hillshade" }, { v: "z8-14", l: "slope" }, { v: "3", l: "tilesets" }]
+    facts: [{ v: "z12-17", l: "NAIP zooms" }, { v: "z8-14", l: "hillshade zooms" }, { v: "z8-14", l: "slope zooms" }, { v: "3", l: "tilesets" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 ras-stats:
   headline: "Raster stats *for this AOI*"
-  lead: Acres on slopes over 10% and disturbed acres, computed from the same governed rasters. GeoBrix raster functions do the pixel work.
+  lead: Acres on slopes over 10% and disturbed acres, computed from the same governed rasters. It opens on Lease B, the escarpment.
   hood:
     headline: "Raster stats for any AOI"
     sentence: "One SQL function reads each raster's AOI window and counts slope and land-cover pixels."
     side: geobrix
     icon: sigma
-    facts: [{ v: "10 m", l: "DEM pixel" }, { v: "30 m", l: "land cover" }, { v: "2.0 s", l: "preset report" }, { v: "15 s", l: "drawn area" }]
+    facts: [{ v: "10 m", l: "DEM pixel" }, { v: "30 m", l: "land-cover pixel" }, { v: "2.0 s", l: "preset-lease report" }, { v: "15 s", l: "drawn-area report" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 tel-zerobus:
@@ -183,7 +183,7 @@ tel-zerobus:
     sentence: "Gauges push readings to Zerobus Ingest, which writes a Delta table with no message bus to run."
     side: databricks
     icon: stream
-    facts: [{ v: "1-10 s", l: "to visible" }, { v: "5 s", l: "average" }, { v: "35", l: "gauges" }]
+    facts: [{ v: "1-10 s", l: "to visible" }, { v: "5 s", l: "average delay" }, { v: "35", l: "gauges" }]
     docs: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
   claims:
     - text: Zerobus Ingest is a push-based streaming API that writes data straight into Unity Catalog Delta tables, with no message bus to run.
@@ -224,7 +224,7 @@ eng-one-copy:
     sentence: "The pipeline prepares tables once; a warehouse, Lakehouse//RT and Postgres each read the same data."
     side: databricks
     icon: engines
-    facts: [{ v: "2.0 s", l: "report" }, { v: "85 ms", l: "RT lookup" }, { v: "5 ms", l: "PostGIS count" }]
+    facts: [{ v: "2.0 s", l: "preset-lease report" }, { v: "85 ms", l: "RT lookup" }, { v: "5 ms", l: "PostGIS count" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
   claims:
     - text: A SQL warehouse is a compute resource that lets you query and explore data on Databricks.
@@ -259,7 +259,7 @@ eng-compare:
   # One line per engine: why this engine does this job. The engine panel shows each under its latency.
   why:
     dbsql: The whole ST function set runs on a SQL warehouse, so the full screening report is one query.
-    rt: Lakehouse//RT, in Public Preview, is for lookups by key under load. It answers SELECT queries through the Statement Execution API.
+    rt: Lakehouse//RT, in Public Preview, serves lookups by key under load with SELECT queries.
     lakebase: Postgres is where the app writes. A saved AOI is one row, and PostGIS answers spatial queries on it.
   claims:
     - text: Lakehouse//RT is in Public Preview. It supports the GEOMETRY and GEOGRAPHY types and the ST_ and H3 functions, except those listed as limitations.

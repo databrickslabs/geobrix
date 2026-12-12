@@ -190,7 +190,7 @@ function BurstCard({ api }: { api: Api }) {
     <section className="card engine-card engine-rt hood-host" aria-label="Lakehouse//RT">
       <HoodMark id="rt" />
       <div className="engine-info">
-        <p className="kicker-sm">{ENGINE_LABELS.rt} · Public Preview</p>
+        <p className="kicker-sm">{ENGINE_LABELS.rt} · Preview</p>
         <h2 className="engine-title">Click lookups under load</h2>
         <p className="engine-why">{why("rt")}</p>
       </div>

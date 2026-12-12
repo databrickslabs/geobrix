@@ -45,7 +45,7 @@ export function ArchitectureStep(p: StepProps) {
 }
 
 export function MapStep(p: StepProps & { view?: View }) {
-  const { step, explainer, view } = p;
+  const { step, explainer } = p;
   const Overlay = overlays[step.id];
   return (
     <section className="stage stage-map" aria-label={step.title}>
@@ -59,11 +59,6 @@ export function MapStep(p: StepProps & { view?: View }) {
         {explainer && <p className="caption-lead">{explainer.lead}</p>}
       </div>
       {Overlay && <Overlay />}
-      {import.meta.env.DEV && view && (
-        <p className="camera-readout" aria-hidden="true">
-          camera {view.center[0].toFixed(2)}, {view.center[1].toFixed(2)} · z{view.zoom}
-        </p>
-      )}
     </section>
   );
 }

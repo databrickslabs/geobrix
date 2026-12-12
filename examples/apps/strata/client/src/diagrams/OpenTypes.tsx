@@ -48,24 +48,24 @@ export function OpenTypes({ reveal }: DiagramProps) {
         <path d="M206,452 L246,452" stroke="#9fc3d6" strokeOpacity=".6"/>
       </g>
       
-      <g className={at(reveal, 3, "reveal r4")}><circle cx="52" cy="102" r="15" fill="#0f1e24" stroke="#ff3621" strokeWidth="2.2"/><text x="52" y="107" fontSize="12" fontWeight="800" fill="#ff3621" textAnchor="middle">4</text>
-        <text x="80" y="100" fontSize="19" fontWeight="800" fill="#ff3621">SQL</text><text x="80" y="118" fontSize="10" fill="#86999f" letterSpacing="1.3">BUILT IN</text></g>
-      <g className={at(reveal, 2, "reveal r3")}><circle cx="52" cy="230" r="15" fill="#0f1e24" stroke="#ff8a73" strokeWidth="2.2"/><text x="52" y="235" fontSize="12" fontWeight="800" fill="#ff8a73" textAnchor="middle">3</text>
-        <text x="80" y="221" fontSize="17" fontWeight="800" fill="#ff8a73">Data type</text><text x="80" y="240" fontSize="14" fontWeight="700" fill="#ff8a73">+ optimization</text><text x="80" y="257" fontSize="10" fill="#86999f" letterSpacing="1.3">ENGINE</text></g>
-      <g className={at(reveal, 1, "reveal r2")}><circle cx="52" cy="342" r="15" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="2.2"/><text x="52" y="347" fontSize="12" fontWeight="800" fill="#9fc3d6" textAnchor="middle">2</text>
-        <text x="80" y="340" fontSize="19" fontWeight="800" fill="#cfe0e6">Column</text><text x="80" y="358" fontSize="10" fill="#86999f" letterSpacing="1.3">TABLE FORMATS</text></g>
-      <g className="reveal r1"><circle cx="52" cy="452" r="15" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="2.2"/><text x="52" y="457" fontSize="12" fontWeight="800" fill="#9fc3d6" textAnchor="middle">1</text>
-        <text x="80" y="450" fontSize="19" fontWeight="800" fill="#cfe0e6">Logical type</text><text x="80" y="468" fontSize="10" fill="#86999f" letterSpacing="1.3">FILE FORMAT</text></g>
+      <g className={at(reveal, 3, "reveal r4")}><circle cx="52" cy="102" r="15" fill="#0f1e24" stroke="#ff3621" strokeWidth="2.2"/><text x="52" y="107" fontSize="15.5" fontWeight="800" fill="#ff3621" textAnchor="middle">4</text>
+        <text x="80" y="100" fontSize="21" fontWeight="800" fill="#ff3621">SQL</text><text x="80" y="118" fontSize="13" fill="#86999f" letterSpacing="1.3">BUILT IN</text></g>
+      <g className={at(reveal, 2, "reveal r3")}><circle cx="52" cy="230" r="15" fill="#0f1e24" stroke="#ff8a73" strokeWidth="2.2"/><text x="52" y="235" fontSize="15.5" fontWeight="800" fill="#ff8a73" textAnchor="middle">3</text>
+        <text x="80" y="221" fontSize="18.5" fontWeight="800" fill="#ff8a73">Data type</text><text x="80" y="240" fontSize="15.5" fontWeight="700" fill="#ff8a73">+ optimization</text><text x="80" y="257" fontSize="13" fill="#86999f" letterSpacing="1.3">ENGINE</text></g>
+      <g className={at(reveal, 1, "reveal r2")}><circle cx="52" cy="342" r="15" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="2.2"/><text x="52" y="347" fontSize="15.5" fontWeight="800" fill="#9fc3d6" textAnchor="middle">2</text>
+        <text x="80" y="340" fontSize="21" fontWeight="800" fill="#cfe0e6">Column</text><text x="80" y="358" fontSize="13" fill="#86999f" letterSpacing="1.3">TABLE FORMATS</text></g>
+      <g className="reveal r1"><circle cx="52" cy="452" r="15" fill="#0f1e24" stroke="#9fc3d6" strokeWidth="2.2"/><text x="52" y="457" fontSize="15.5" fontWeight="800" fill="#9fc3d6" textAnchor="middle">1</text>
+        <text x="80" y="450" fontSize="21" fontWeight="800" fill="#cfe0e6">Logical type</text><text x="80" y="468" fontSize="13" fill="#86999f" letterSpacing="1.3">FILE FORMAT</text></g>
     </g>
 
     
     <g className={at(reveal, 3, "reveal r4")}>
       <rect x="250" y="50" width="800" height="104" rx="18" fill="url(#dbxG)" stroke="#ff3621" strokeOpacity=".75" strokeWidth="1.6" filter="url(#shd3)"/>
-      <text x="274" y="80" fontSize="15" fontWeight="700" fill="#f9f7f4">Databricks</text>
-      <text x="274" y="98" fontSize="10.5" fill="#ff8a73">Unity Catalog governed</text>
-      <text x="1026" y="80" fontSize="10.5" fill="#a7b6ba" textAnchor="end">GEOMETRY <tspan fill="#98c9b8">GA</tspan> · GEOGRAPHY <tspan fill="#e8c46a">Public Preview</tspan></text>
-      <text x="1026" y="98" fontSize="10.5" fill="#a7b6ba" textAnchor="end">Lakehouse · Lakehouse//RT (Public Preview)</text>
-      <g fontSize="11.5" fill="#f9f7f4">
+      <text x="274" y="80" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Databricks</text>
+      <text x="274" y="98" fontSize="13.5" fill="#ff8a73">Unity Catalog governed</text>
+      <text x="1026" y="80" fontSize="13.5" fill="#a7b6ba" textAnchor="end">GEOMETRY <tspan fill="#98c9b8">GA</tspan> · GEOGRAPHY <tspan fill="#e8c46a">Public Preview</tspan></text>
+      <text x="1026" y="98" fontSize="13.5" fill="#a7b6ba" textAnchor="end">Lakehouse · Lakehouse//RT (Public Preview)</text>
+      <g fontSize="14.5" fill="#f9f7f4">
         <g transform="translate(274,112)"><rect width="134" height="28" rx="14" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="67" y="18" textAnchor="middle">ST_ functions</text></g>
         <g transform="translate(416,112)"><rect width="114" height="28" rx="14" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="57" y="18" textAnchor="middle">H3 functions</text></g>
         <g transform="translate(538,112)"><rect width="100" height="28" rx="14" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="50" y="18" textAnchor="middle">Spatial joins</text></g>
@@ -77,11 +77,11 @@ export function OpenTypes({ reveal }: DiagramProps) {
     <g className={at(reveal, 2, "reveal r3 node")}>
       <rect className="box" x="250" y="186" width="800" height="88" rx="16" fill="url(#dbrG)" stroke="#ff8a73" strokeOpacity=".85" strokeWidth="1.6" filter="url(#shd3)"/>
       <path d="M276,218 l12,-7 l12,7 l-12,7 z M276,228 l12,7 l12,-7 M276,238 l12,7 l12,-7" fill="none" stroke="#ff3621" strokeWidth="1.8" strokeLinejoin="round"/>
-      <text x="314" y="222" fontSize="16" fontWeight="700" fill="#f9f7f4">Databricks Runtime · DBSQL</text>
-      <text x="314" y="241" fontSize="11" fill="#a7b6ba">Native GEOMETRY / GEOGRAPHY data types</text>
-      <text x="314" y="257" fontSize="11" fill="#a7b6ba">Built-in ST_ and H3 functions · spatial joins</text>
-      <text x="1026" y="232" fontSize="11.5" fill="#ff8a73" textAnchor="end" fontWeight="600">Databricks Runtime 17.1 and above · DBSQL</text>
-      <text x="1026" y="250" fontSize="10.5" fill="#a7b6ba" textAnchor="end">GEOMETRY also runs on Lakehouse//RT (Public Preview)</text>
+      <text x="314" y="222" fontSize="17.5" fontWeight="700" fill="#f9f7f4">Databricks Runtime · DBSQL</text>
+      <text x="314" y="241" fontSize="14" fill="#a7b6ba">Native GEOMETRY / GEOGRAPHY data types</text>
+      <text x="314" y="257" fontSize="14" fill="#a7b6ba">Built-in ST_ and H3 functions · spatial joins</text>
+      <text x="1026" y="232" fontSize="14.5" fill="#ff8a73" textAnchor="end" fontWeight="600">Databricks Runtime 17.1 and above · DBSQL</text>
+      <text x="1026" y="250" fontSize="13.5" fill="#a7b6ba" textAnchor="end">GEOMETRY also runs on Lakehouse//RT (Public Preview)</text>
     </g>
     <g className={at(reveal, 2)} fill="none" stroke="#ff8a73" strokeOpacity=".55" strokeWidth="1.6" strokeDasharray="4 5"><path d="M445,274 L445,300"/><path d="M855,274 L855,300"/></g>
     <path className={at(reveal, 2)} d="M445,296 l-4,-6 h8 z M855,296 l-4,-6 h8 z" fill="#ff8a73" opacity=".7"/>
@@ -90,17 +90,17 @@ export function OpenTypes({ reveal }: DiagramProps) {
     <g className={at(reveal, 1, "reveal r2")}>
       <g className="node"><rect className="box" x="250" y="302" width="800" height="80" rx="16" fill="url(#layerG)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd3)"/>
         <a href="https://delta.io/" target="_blank" rel="noopener noreferrer" aria-label="Delta Lake"><image className="dark-only" href={logos.deltaDark} x="272" y="314" width="128" height="27" aria-hidden="true"/><image className="light-only" href={logos.deltaLight} x="272" y="314" width="128" height="27" aria-hidden="true"/></a>
-        <text x="272" y="357" fontSize="11" fill="#a7b6ba">GEOMETRY and GEOGRAPHY columns in Delta Lake tables and managed Iceberg v3 tables</text>
-        <text x="272" y="373" fontSize="10" fill="#86999f">Governed by Unity Catalog</text></g>
+        <text x="272" y="357" fontSize="14" fill="#a7b6ba">GEOMETRY and GEOGRAPHY columns in Delta Lake tables and managed Iceberg v3 tables</text>
+        <text x="272" y="373" fontSize="13" fill="#86999f">Governed by Unity Catalog</text></g>
     </g>
 
     
     <g className="reveal r1 node">
       <rect className="box" x="250" y="412" width="800" height="80" rx="16" fill="url(#layerG)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4" filter="url(#shd3)"/>
       
-      <text x="272" y="448" fontSize="15" fontWeight="700" fill="#f9f7f4">Apache Parquet</text>
-      <text x="272" y="467" fontSize="11" fill="#a7b6ba">GEOMETRY and GEOGRAPHY read and written in the file</text>
-      <text x="272" y="483" fontSize="10" fill="#86999f">the columnar foundation under Delta Lake</text>
+      <text x="272" y="448" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Apache Parquet</text>
+      <text x="272" y="467" fontSize="14" fill="#a7b6ba">GEOMETRY and GEOGRAPHY read and written in the file</text>
+      <text x="272" y="483" fontSize="13" fill="#86999f">the columnar foundation under Delta Lake</text>
       
     </g>
 
@@ -109,7 +109,7 @@ export function OpenTypes({ reveal }: DiagramProps) {
       <circle r="3.2" fill="#ffd2c9"><animateMotion dur="3s" begin="1.5s" repeatCount="indefinite"><mpath href="#railPath"/></animateMotion></circle>
     </g>
 
-    <text className={at(reveal, 3)} x="650" y="536" fontSize="13" fill="#a7b6ba" textAnchor="middle">Logical type  →  column  →  data type  →  SQL  ·  <tspan fill="#ff8a73" fontWeight="600">standards over silos</tspan></text>
+    <text className={at(reveal, 3)} x="650" y="536" fontSize="16.5" fill="#a7b6ba" textAnchor="middle">Logical type  →  column  →  data type  →  SQL  ·  <tspan fill="#ff8a73" fontWeight="600">standards over silos</tspan></text>
   
       </svg>
       <Legend items={LEGEND} end="Apache Parquet is a trademark of the Apache Software Foundation. Delta Lake is a Linux Foundation project." />

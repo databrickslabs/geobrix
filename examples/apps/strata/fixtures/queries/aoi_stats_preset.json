@@ -2,37 +2,37 @@
  {
   "aoi_name": "hero",
   "metric": "slope_gt_10pct_acres",
-  "value": 0.62,
+  "value": 0.6177634536679133,
   "unit": "acre"
  },
  {
   "aoi_name": "hero",
   "metric": "disturbed_acres",
-  "value": 783.72,
+  "value": 783.7194278612616,
   "unit": "acre"
  },
  {
   "aoi_name": "hero",
   "metric": "mean_slope_pct",
-  "value": 1.32,
+  "value": 1.316644159790134,
   "unit": "pct"
  },
  {
   "aoi_name": "escarpment",
   "metric": "slope_gt_10pct_acres",
-  "value": 904.7,
+  "value": 904.677512089439,
   "unit": "acre"
  },
  {
   "aoi_name": "escarpment",
   "metric": "disturbed_acres",
-  "value": 37.36,
+  "value": 37.3623336778354,
   "unit": "acre"
  },
  {
   "aoi_name": "escarpment",
   "metric": "mean_slope_pct",
-  "value": 7.91,
+  "value": 7.9059727143278105,
   "unit": "pct"
  }
 ]

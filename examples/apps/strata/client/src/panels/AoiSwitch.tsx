@@ -40,7 +40,7 @@ export function AoiSwitch({ className, canDraw = true }: { className?: string; c
     <div className={`aoi-pick${className ? ` ${className}` : ""}`}>
       <div className="aoi-switch" role="group" aria-label="Area of interest">
         {AOI_NAMES.map((n) => (
-          <button key={n} type="button" className="aoi-opt" data-aoi={n} aria-pressed={!active && chosen === n} onClick={() => {
+          <button key={n} type="button" className="aoi-opt" data-aoi={n} data-tip={`${AOIS[n].label}\nThe map and every number follow this lease`} aria-pressed={!active && chosen === n} onClick={() => {
               drawSession.dispatch({ type: "dismiss" });
               chooseLease(n);
             }}>
@@ -51,7 +51,7 @@ export function AoiSwitch({ className, canDraw = true }: { className?: string; c
       {(canDraw || drawn) && (
         <div className="aoi-draw" role="group" aria-label="Drawn area">
           {drawn && (
-            <button type="button" className="aoi-opt aoi-opt-drawn" data-aoi="drawn" aria-pressed={active} onClick={() => drawnAoi.use()}>
+            <button type="button" className="aoi-opt aoi-opt-drawn" data-aoi="drawn" data-tip={"Drawn area\nYour outline is the AOI"} aria-pressed={active} onClick={() => drawnAoi.use()}>
               Drawn area
             </button>
           )}
@@ -59,6 +59,7 @@ export function AoiSwitch({ className, canDraw = true }: { className?: string; c
             <button
               type="button"
               className="btn aoi-tool"
+              data-tip={"Draw an area\nClick corners, double-click to finish"}
               data-draw=""
               aria-pressed={drawing}
               onClick={() => drawSession.dispatch({ type: drawing ? "cancel" : "start" })}

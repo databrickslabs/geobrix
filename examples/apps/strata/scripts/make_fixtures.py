@@ -6,7 +6,7 @@ Run it on the host from the repo root, with the spatial venv:
 
 It writes examples/apps/strata/fixtures/ (each file under 2 MB):
 
-  vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, wells, over the basin
+  vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, roads, wells, over the basin
   naip.pmtiles           WebP, z12-14 around the pad and the escarpment lease
   hillshade.pmtiles      WebP, z8-14 around the pad and the escarpment lease
   slope.pmtiles          PNG, z8-14 around the pad and the escarpment lease
@@ -54,11 +54,21 @@ gzip.compress = _gzip_compress_fixed
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "fixtures"
 
+def _box(name):
+    """The bounding box (west, south, east, north) and the centre of a preset AOI, read from config/<name>_aoi.json: the fixtures follow the lease."""
+    ring = json.loads((ROOT / "config" / f"{name}_aoi.json").read_text())["coordinates"][0]
+    xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+    return (min(xs), min(ys), max(xs), max(ys)), ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+
+
+HERO_BOX, HERO_C = _box("hero")
+ESC_BOX, ESC_C = _box("escarpment")
+
 BASIN = (-104.9, 30.6, -102.8, 32.9)
 # The pad the Act 1 flight lands on (acts.yaml) and the hero AOI, as one raster window; and the escarpment lease (the
 # second preset AOI, config/escarpment_aoi.json) with some margin, as another.
-RASTER_BBOX = (-103.70, 31.82, -103.50, 32.02)
-ESCARPMENT_BBOX = (-104.65, 31.55, -104.55, 31.65)
+RASTER_BBOX = (HERO_BOX[0] - 0.1, HERO_BOX[1] - 0.1, HERO_BOX[2] + 0.1, HERO_BOX[3] + 0.1)
+ESCARPMENT_BBOX = (ESC_BOX[0] - 0.03, ESC_BOX[1] - 0.03, ESC_BOX[2] + 0.03, ESC_BOX[3] + 0.03)
 RASTER_BBOXES = (RASTER_BBOX, ESCARPMENT_BBOX)
 VECTOR_ZOOMS = range(5, 13)
 EXTENT = 4096
@@ -129,31 +139,45 @@ def build_features():
         x0, y0 = -104.8 + i * 0.3, 30.7 + i * 0.12
         pts = [(x0 + k * 0.18, y0 + math.sin(k * 0.7 + i) * 0.08 + k * 0.05) for k in range(11)]
         pipelines.append(LineString(pts))
-    pipelines.append(LineString([(-103.75, 31.9), (-103.62, 31.97), (-103.5, 31.93), (-103.3, 31.8)]))
+    # One line crosses the hero AOI, as the real gas pipeline does.
+    hx, hy = HERO_C
+    pipelines.append(LineString([(hx - 0.2, hy - 0.06), (hx - 0.05, hy - 0.01), (hx + 0.06, hy + 0.01), (hx + 0.3, hy - 0.05)]))
     # Wells: clustered pads near the hero AOI and the landing pad, plus a scatter over the basin.
     wells = []
-    for cx, cy, n, s in ((-103.645, 31.98, 70, 0.012), (-103.55, 31.85, 60, 0.015), (-103.8, 31.7, 40, 0.05)):
+    for cx, cy, n, s in ((hx, hy, 70, 0.012), (hx + 0.1, hy - 0.13, 60, 0.015), (hx - 0.1, hy - 0.3, 40, 0.05)):
         for p in RNG.normal([cx, cy], s, size=(n, 2)):
             wells.append(Point(*p))
     for p in RNG.uniform([BASIN[0], BASIN[1]], [BASIN[2], BASIN[3]], size=(260, 2)):
         wells.append(Point(*p))
-    return other_land, watersheds, pipelines, wells
+    # Roads: a few through the hero AOI and across the basin, with the Overture classes the real tiles carry.
+    roads = [
+        (LineString([(hx - 0.35, hy - 0.04), (hx - 0.1, hy + 0.02), (hx + 0.12, hy - 0.01), (hx + 0.4, hy + 0.05)]), "secondary"),
+        (LineString([(hx - 0.02, hy - 0.3), (hx + 0.01, hy - 0.1), (hx - 0.01, hy + 0.12), (hx + 0.03, hy + 0.3)]), "tertiary"),
+        (LineString([(-104.7, 31.3), (-104.2, 31.6), (-103.7, 31.8), (-103.2, 32.1), (-102.9, 32.3)]), "primary"),
+        (LineString([(hx + 0.02, hy + 0.01), (hx + 0.05, hy - 0.05), (hx + 0.09, hy - 0.06)]), "track"),
+    ]
+    return other_land, watersheds, pipelines, wells, roads
 
 
-OTHER_LAND, WATERSHEDS, PIPELINES, WELLS = build_features()
+OTHER_LAND, WATERSHEDS, PIPELINES, WELLS, ROADS = build_features()
 OPERATORS = ["Permian Ridge", "Delaware Basin Energy", "Red Bluff Oil", "Pecos Valley Resources", "Mesa Verde Petroleum"]
 
 
 def layers_for_zoom(z: int):
     band = band_for_zoom(z)
-    land = [{"geom": MONSTER_BANDS[band], "props": {"name": "BLM surface (hero)", "hero": 1}}]
-    land += [{"geom": banded(g, band), "props": {"name": f"Federal parcel {i + 1}", "hero": 0}} for i, g in enumerate(OTHER_LAND)]
+    # The properties are the real tiles' own field names.
+    land = [{"geom": MONSTER_BANDS[band], "props": {"name": "BLM surface (hero)", "hero": 1, "mang_name": "Bureau of Land Management", "acres": 31250.5}}]
+    land += [
+        {"geom": banded(g, band), "props": {"name": f"Federal parcel {i + 1}", "hero": 0, "mang_name": ("Bureau of Land Management", "Forest Service")[i % 2], "acres": 1800.0 + 410.5 * i}}
+        for i, g in enumerate(OTHER_LAND)
+    ]
     return {
         "federal_land": land,
-        "watersheds": [{"geom": banded(g, band), "props": {"name": f"HUC {i + 1}"}} for i, g in enumerate(WATERSHEDS)],
-        "pipelines": [{"geom": g, "props": {"name": f"Line {i + 1}"}} for i, g in enumerate(PIPELINES)],
+        "watersheds": [{"geom": banded(g, band), "props": {"name": f"HUC {i + 1}", "huc": f"13070001{i + 1:04d}", "huc_level": 12}} for i, g in enumerate(WATERSHEDS)],
+        "pipelines": [{"geom": g, "props": {"name": f"Line {i + 1}", "operator": OPERATORS[i % len(OPERATORS)], "pipeline_type": ("gas_transmission", "gas_gathering")[i % 2]}} for i, g in enumerate(PIPELINES)],
+        "roads": [{"geom": g, "props": {"road_class": c}} for g, c in ROADS],
         "wells": [
-            {"geom": g, "props": {"well_id": f"W{i:04d}", "operator": OPERATORS[i % len(OPERATORS)]}}
+            {"geom": g, "props": {"well_id": f"W{i:04d}", "operator": OPERATORS[i % len(OPERATORS)], "status": ("Active", "Permitted", "Plugged")[i % 3]}}
             for i, g in enumerate(WELLS)
         ],
     }
@@ -230,7 +254,7 @@ def build_vector():
     meta = {
         "name": "vector_basin",
         "format": "pbf",
-        "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", "federal_land", "pipelines", "wells")],
+        "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", "federal_land", "pipelines", "roads", "wells")],
     }
     size = write_archive(OUT / "vector_basin.pmtiles", tiles, TileType.MVT, Compression.GZIP, min(VECTOR_ZOOMS), max(VECTOR_ZOOMS), BASIN, meta)
     print(f"vector_basin.pmtiles {size} bytes, {len(tiles)} tiles")
@@ -243,8 +267,8 @@ def build_vector():
 def escarpment_ramp(lon, lat):
     """0 on the basin floor, up to 1 along the foot of the mountains in the north-east corner of the escarpment lease.
     About a quarter of the lease sits on the ramp, which is the share the data lane measures over a 10% grade."""
-    u = (lon + 104.62) / 0.04
-    v = (lat - 31.58) / 0.035
+    u = (lon - ESC_BOX[0]) / (ESC_BOX[2] - ESC_BOX[0])
+    v = (lat - ESC_BOX[1]) / (ESC_BOX[3] - ESC_BOX[1])
     ramp = np.clip((u + v - 1.25) * 2.5, 0, 1)
     return np.where((u > -1.0) & (u < 2.0) & (v > -1.0) & (v < 2.0), ramp, 0.0)
 
@@ -327,10 +351,11 @@ def naip_webp(t):
     b = 0.38 - 0.08 * veg
     rgb = np.stack([r, g, b], axis=-1) * (0.65 + 0.45 * shade[..., None])
     # Well pads and lease roads near the hero AOI read as pale rectangles and lines.
-    for cx, cy in ((-103.645, 31.98), (-103.655, 31.972), (-103.633, 31.988), (-103.55, 31.85), (-103.56, 31.858)):
+    hx, hy = HERO_C
+    for cx, cy in ((hx, hy), (hx - 0.01, hy - 0.008), (hx + 0.012, hy + 0.008), (hx + 0.1, hy - 0.13), (hx + 0.09, hy - 0.122)):
         mask = (abs(lon - cx) < 0.0006) & (abs(lat - cy) < 0.0005)
         rgb[mask] = [0.78, 0.74, 0.68]
-    road = abs(lat - (31.98 + 0.4 * (lon + 103.645))) < 0.00012
+    road = abs(lat - (hy + 0.4 * (lon - hx))) < 0.00012
     rgb[road] = [0.82, 0.8, 0.76]
     return webp_bytes((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB", 40)
 
@@ -363,11 +388,12 @@ def write_tile_ids():
     (OUT / "tile_ids.json").write_text(json.dumps(rows, indent=1) + "\n")
 
 
-# What the data lane measured over the two preset AOIs (aoi_raster_stats_preset on the dev workspace), as it measured it:
-# (acres over a 10% grade, disturbed acres, mean slope in percent). The hero is nearly flat; the escarpment lease sits at the
-# foot of the Delaware Mountains and a quarter of it is steep. The drawn pads and road of the synthetic imagery are not
-# these numbers: the imagery is a stand-in, the statistics are the real ones.
-PRESET_STATS = {"hero": (0.62, 783.72, 1.32), "escarpment": (904.7, 37.36, 7.91)}
+# The three raster metrics of each preset AOI come from the screening report fixtures (fixtures/engines, written by
+# fixtures_from_dev.py from the dev workspace), so the card and the report agree. The imagery here is a stand-in; these numbers are not.
+def _raster_metrics(name):
+    f = OUT / "engines" / ("screen_aoi.json" if name == "hero" else "screen_aoi_escarpment.json")
+    by = {r["metric"]: r["value"] for r in json.loads(f.read_text())}
+    return by["slope_gt_10pct_acres"], by["disturbed_acres"], by["mean_slope_pct"]
 
 
 def aoi_stats_rows(name, slope_acres, disturbed_acres, mean_slope):
@@ -380,7 +406,7 @@ def aoi_stats_rows(name, slope_acres, disturbed_acres, mean_slope):
 
 def aoi_stats_preset():
     """The rows of aoi_raster_stats_preset (the three metrics the app shows) for both preset AOIs."""
-    return [row for name, vals in PRESET_STATS.items() for row in aoi_stats_rows(name, *vals)]
+    return [row for name in ("hero", "escarpment") for row in aoi_stats_rows(name, *_raster_metrics(name))]
 
 
 def write_queries(per_zoom):
@@ -425,8 +451,8 @@ def write_queries(per_zoom):
     dump("aoi_stats_preset", aoi_stats_preset())
 
     # The wells of both leases, one file: aoi_wells.sql returns the ones inside the AOI asked for, and the fake Lakebase counts
-    # in the same file. They are the real wells, as aoi_wells returned them on a workspace: 318 in the hero AOI (the screening
-    # report and PostGIS agree) and 2 in the escarpment lease (fixture_wells.json, beside this script).
+    # in the same file. They are the real wells, as aoi_wells returned them on a workspace (fixture_wells.json, written by
+    # fixtures_from_dev.py); the screening report counts the same wells.
     wells = json.loads((Path(__file__).parent / "fixture_wells.json").read_text())
     dump("aoi_wells", wells)
 

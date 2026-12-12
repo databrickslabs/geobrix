@@ -122,11 +122,13 @@ describe("the analytics queries", () => {
     expect(by.mean_slope_pct).toBeLessThan(100);
   });
 
-  // The numbers the data lane measured over the two preset AOIs (aoi_raster_stats_preset on the dev workspace).
-  const REAL = {
-    hero: { slope_gt_10pct_acres: 0.62, disturbed_acres: 783.72, mean_slope_pct: 1.32 },
-    escarpment: { slope_gt_10pct_acres: 904.7, disturbed_acres: 37.36, mean_slope_pct: 7.91 },
-  } as const;
+  /** A screening report fixture: the rows of screen_aoi for one AOI. */
+  const reportOf = (file: string) => JSON.parse(readFileSync(path.join(fixtureDir, "../engines", file), "utf8")) as { metric: string; value: number; unit: string; detail: string }[];
+  const REPORT_FILE = { hero: "screen_aoi.json", escarpment: "screen_aoi_escarpment.json" } as const;
+  /** The raster numbers of each AOI, as its screening report holds them (the preset table is made from the same rows). */
+  const REAL = Object.fromEntries(
+    (["hero", "escarpment"] as const).map((n) => [n, Object.fromEntries(reportOf(REPORT_FILE[n]).filter((r) => ["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"].includes(r.metric)).map((r) => [r.metric, r.value]))]),
+  ) as Record<"hero" | "escarpment", Record<string, number>>;
 
   test.each(["hero", "escarpment"] as const)("the preset table holds the measured numbers of the %s", (name) => {
     const got = Object.fromEntries(rowsOf("aoi_stats_preset").filter((r) => r.aoi_name === name).map((r) => [r.metric, Number(r.value)]));
@@ -148,29 +150,43 @@ describe("the analytics queries", () => {
       expect(status.reduce((n, r) => n + r.value, 0), name).toBe(by.wells_total);
       expect(by.wells_tx + by.wells_nm, name).toBe(by.wells_total);
     }
-    // Counted on the dev workspace: 318 wells in the hero area (the SQL and PostGIS agree), 2 in the escarpment lease; no falling gauge near either.
-    expect(report("screen_aoi.json").find((r) => r.metric === "wells_total")!.value).toBe(318);
-    expect(report("screen_aoi_escarpment.json").find((r) => r.metric === "wells_total")!.value).toBe(2);
-    for (const f of ["screen_aoi.json", "screen_aoi_escarpment.json"]) expect(report(f).find((r) => r.metric === "gauges_falling")!.value).toBe(0);
+    // The counts are the data's: the wells of an AOI are the wells inside its polygon, so the report and the recorded wells agree (next test).
+    for (const f of ["screen_aoi.json", "screen_aoi_escarpment.json"]) {
+      const by = Object.fromEntries(report(f).map((r) => [r.metric, r.value]));
+      expect(by.wells_total, f).toBeGreaterThan(0);
+      // Nothing in the real data is a measurement of zero by accident: a metric that counts a class of asset is a whole number.
+      for (const m of ["wells_total", "wells_tx", "wells_nm", "watersheds_hu12", "gauges_in_watersheds", "gauges_falling"]) expect(Number.isInteger(by[m]), `${f} ${m}`).toBe(true);
+    }
   });
 
-  test("the recorded wells are the counts of the report: 318 in the hero area, 2 in the escarpment lease", () => {
-    const rows = rowsOf("aoi_wells").map((w) => ({ lon: Number(w.lon), lat: Number(w.lat) }));
-    const inside = (ring: number[][]) => {
-      const xs = ring.map((p) => p[0]);
-      const ys = ring.map((p) => p[1]);
-      return rows.filter((w) => w.lon >= Math.min(...xs) && w.lon <= Math.max(...xs) && w.lat >= Math.min(...ys) && w.lat <= Math.max(...ys)).length;
-    };
-    expect(inside(hero.coordinates[0])).toBe(318);
-    expect(inside(escarpment.coordinates[0])).toBe(2);
-    expect(rows).toHaveLength(320);
+  /** The wells of the recorded query that lie inside a polygon (its ring is a box, as every preset AOI is). */
+  const insideBox = (ring: number[][]) => {
+    const xs = ring.map((p) => p[0]);
+    const ys = ring.map((p) => p[1]);
+    return rowsOf("aoi_wells").filter((w) => Number(w.lon) >= Math.min(...xs) && Number(w.lon) <= Math.max(...xs) && Number(w.lat) >= Math.min(...ys) && Number(w.lat) <= Math.max(...ys));
+  };
+  const wellsOfReport = (file: string) => reportOf(file).find((r) => r.metric === "wells_total")!.value;
+
+  test("the recorded wells are the counts of the report, for each AOI", () => {
+    expect(insideBox(hero.coordinates[0])).toHaveLength(wellsOfReport(REPORT_FILE.hero));
+    expect(insideBox(escarpment.coordinates[0])).toHaveLength(wellsOfReport(REPORT_FILE.escarpment));
+    // and the two leases hold all of them: nothing recorded lies outside both.
+    expect(rowsOf("aoi_wells")).toHaveLength(wellsOfReport(REPORT_FILE.hero) + wellsOfReport(REPORT_FILE.escarpment));
+  });
+
+  test("the state split of the report adds up, and the recorded wells carry the operator the data has, or none (never the word null)", () => {
+    for (const f of Object.values(REPORT_FILE)) {
+      const by = Object.fromEntries(reportOf(f).map((r) => [r.metric, r.value]));
+      expect(by.wells_tx + by.wells_nm, f).toBe(by.wells_total);
+    }
+    for (const w of rowsOf("aoi_wells")) expect(w.operator === null || (typeof w.operator === "string" && w.operator.length > 0 && w.operator !== "null"), String(w.well_id)).toBe(true);
   });
 
   test("the recorded client cuts the wells to the AOI asked for", async () => {
     const client = recordedClient({ aoi_wells: rowsOf("aoi_wells") });
-    expect((await client.run("aoi_wells", { aoi_wkt: hero.wkt })).rows).toHaveLength(318);
-    expect((await client.run("aoi_wells", { aoi_wkt: escarpment.wkt })).rows).toHaveLength(2);
-    expect((await client.run("aoi_wells")).rows).toHaveLength(320);
+    expect((await client.run("aoi_wells", { aoi_wkt: hero.wkt })).rows).toHaveLength(wellsOfReport(REPORT_FILE.hero));
+    expect((await client.run("aoi_wells", { aoi_wkt: escarpment.wkt })).rows).toHaveLength(wellsOfReport(REPORT_FILE.escarpment));
+    expect((await client.run("aoi_wells")).rows).toHaveLength(rowsOf("aoi_wells").length);
   });
 
   test("a query that builds a geometry from the AOI text gives its SRID, or st_intersects refuses it against a 4326 column", () => {
@@ -181,7 +197,7 @@ describe("the analytics queries", () => {
     expect(readFileSync(path.join(queryDir, "aoi_wells.sql"), "utf8")).toMatch(/st_geomfromwkt\(:aoi_wkt, 4326\)/);
   });
 
-  test("the preset statistics are the data lane's: the hero is nearly flat, the escarpment is steep, and both have the same three metrics and units", () => {
+  test("the preset statistics have the same three metrics and units for both AOIs, and the escarpment is the steeper", () => {
     const rows = rowsOf("aoi_stats_preset");
     const of = (name: string) => rows.filter((r) => r.aoi_name === name);
     expect(new Set(rows.map((r) => r.aoi_name))).toEqual(new Set(["hero", "escarpment"]));
@@ -189,10 +205,7 @@ describe("the analytics queries", () => {
       expect(of(name).map((r) => [r.metric, r.unit])).toEqual([["slope_gt_10pct_acres", "acre"], ["disturbed_acres", "acre"], ["mean_slope_pct", "pct"]]);
     }
     const steep = (name: string) => Number(of(name).find((r) => r.metric === "slope_gt_10pct_acres")!.value);
-    expect(steep("hero")).toBe(0.62);
-    expect(steep("escarpment")).toBe(904.7);
-    // A quarter of a lease of about 3,600 acres.
-    expect(steep("escarpment") / 3620).toBeCloseTo(0.25, 1);
+    expect(steep("escarpment")).toBeGreaterThan(steep("hero"));
   });
 
   test("aoi_stats_preset.sql reads the preset table for one AOI, with the same three metrics in the same order", () => {

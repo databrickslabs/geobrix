@@ -12,7 +12,13 @@ export interface TilesetInfo {
 
 export interface WellPoint {
   well_id: string;
+  /** The operator as the data holds it; empty when it holds none. */
   operator: string;
+  /** TX or NM; empty when unknown. */
+  state: string;
+  status: string;
+  /** The year the well was spudded; null when the data has none. */
+  spud_year: number | null;
   lon: number;
   lat: number;
 }

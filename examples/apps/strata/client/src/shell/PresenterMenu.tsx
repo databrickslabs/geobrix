@@ -121,10 +121,10 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
       </div>
 
       <section aria-label="Live or recorded" className="presenter-row">
-        <button type="button" className="chip" role="switch" aria-checked={recording.mode === "recorded"} onClick={recording.mode === "recorded" ? onLive : onRecorded}>
+        <button type="button" className="chip" role="switch" data-tip={"Live or recorded\nRecorded plays answers back; R toggles"} aria-checked={recording.mode === "recorded"} onClick={recording.mode === "recorded" ? onLive : onRecorded}>
           {recording.mode === "recorded" ? "Recorded" : "Live"}
         </button>
-        <label className="foot-label presenter-field">
+        <label className="foot-label presenter-field" data-tip={"Recording\nThe rehearsal that answers in recorded mode"}>
           Recording{" "}
           <select value={recording.name ?? ""} onChange={(e) => onChoose(e.target.value)} disabled={names.length === 0}>
             {recording.name === null && <option value="">{names.length ? "(built-in results)" : "(none yet)"}</option>}
@@ -140,15 +140,15 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
 
       {canRehearse && (
       <section aria-label="Rehearsal" className="presenter-col">
-        <label className="field">
+        <label className="field" data-tip={"Rehearsal name\nThe recording is kept under it"}>
           <span className="field-label">Rehearsal name</span>
           <input value={name} onChange={(e) => setName(e.target.value)} disabled={recordingNow} spellCheck={false} />
         </label>
         <div className="btn-row">
-          <button type="button" className="btn btn-primary" disabled={busy || recordingNow || status?.enabled === false} onClick={() => act(() => api.start(name))}>
+          <button type="button" className="btn btn-primary" data-tip={"Start rehearsal\nKeeps every answer and each step's time"} disabled={busy || recordingNow || status?.enabled === false} onClick={() => act(() => api.start(name))}>
             Start rehearsal
           </button>
-          <button type="button" className="btn" disabled={busy || !recordingNow} onClick={() => act(() => api.stop())}>
+          <button type="button" className="btn" data-tip={"Stop\nEnds the rehearsal and keeps it"} disabled={busy || !recordingNow} onClick={() => act(() => api.stop())}>
             Stop
           </button>
           {recordingNow && (
@@ -179,7 +179,7 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
       )}
 
       <section aria-label="Timer" className="presenter-row">
-        <label className="foot-label presenter-field">
+        <label className="foot-label presenter-field" data-tip={"Timer\nCounts against the critical path"}>
           <input type="checkbox" checked={showTimer} onChange={onTimer} /> Show the timer (T)
         </label>
         <label className="foot-label presenter-field" title="The arrow keys, PageUp and PageDown skip the steps marked as quick ones. A dot click still goes to them.">

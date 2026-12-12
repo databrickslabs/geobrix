@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { useStrata } from "../context";
+import { liveCamera } from "../map/liveCamera";
 import { telemetry } from "../map/telemetry";
 import { TILE_SOURCES } from "../shell/Footer";
 import { useQuery } from "../queries/useQuery";
-import { BAND_LABELS, fmtInt, fmtMs } from "./format";
+import { BAND_LABELS, bandOf, fmtInt, fmtMs } from "./format";
 
 /** The vertex count of the largest band as a share of the original, on a log scale so 57 shows next to 229,791. */
 export function barWidth(vertices: number, max: number): number {
@@ -16,6 +17,9 @@ export function MonsterCard() {
   const { queries, guard, tileSource } = useStrata();
   const q = useQuery(queries, "monster", undefined, guard);
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion);
+  // The band the map is drawing from now: it follows the live zoom, not the step's starting view.
+  const camera = useSyncExternalStore(liveCamera.subscribe, liveCamera.get);
+  const live = camera ? bandOf(camera.zoom) : null;
   const head = q.rows[0];
   const bands = [...q.rows].sort((a, b) => Number(a.band) - Number(b.band));
   const max = Math.max(1, ...bands.map((b) => Number(b.vertices)));
@@ -34,12 +38,12 @@ export function MonsterCard() {
         {head ? fmtInt(head.vertices_max) : "–"} <span>vertices in the source</span>
       </p>
       <table className="data-table bands">
-        <caption className="visually-hidden">Vertices per level of detail</caption>
+        <caption className="visually-hidden">Vertices per level of detail{camera ? `. The map is at zoom ${camera.zoom.toFixed(1)}.` : ""}</caption>
         <tbody>
           {bands.map((b) => {
             const v = Number(b.vertices);
             return (
-              <tr key={String(b.band)}>
+              <tr key={String(b.band)} className={Number(b.band) === live ? "is-live" : undefined} aria-current={Number(b.band) === live ? "true" : undefined}>
                 <th scope="row">{BAND_LABELS[Number(b.band)] ?? `band ${b.band}`}</th>
                 <td className="bar-cell">
                   <span className="bar" style={{ width: `${barWidth(v, max)}%` }} />

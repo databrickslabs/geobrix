@@ -15,7 +15,7 @@ export interface PresetAoi {
   view: View;
 }
 
-/** The centre of a polygon's own box: the AOIs are lease-sized rectangles, 0.04 by 0.035 degrees. */
+/** The centre of a polygon's own box: the AOIs are lease-sized rectangles. */
 function centreOf(coordinates: number[][][]): [number, number] {
   const ring = coordinates[0];
   const xs = ring.map((p) => p[0]);
@@ -23,12 +23,24 @@ function centreOf(coordinates: number[][][]): [number, number] {
   return [Math.round(((Math.min(...xs) + Math.max(...xs)) / 2) * 1e6) / 1e6, Math.round(((Math.min(...ys) + Math.max(...ys)) / 2) * 1e6) / 1e6];
 }
 
-/** Both are 0.04 by 0.035 degrees, so one zoom frames either with the same padding on a 1600 x 750 stage. */
-const AOI_ZOOM = 13.1;
+const mercY = (lat: number): number => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+
+/**
+ * The zoom at which a polygon's box fills 70% of the smaller side of a 1600 x 750 stage (15% padding all round), to two decimals.
+ * MapLibre zoom counts 512 px tiles. The act script's views of the AOI carry the same numbers; a test keeps them equal.
+ */
+export function fitZoom(coordinates: number[][][]): number {
+  const ring = coordinates[0];
+  const xs = ring.map((p) => p[0]);
+  const ys = ring.map((p) => p[1]);
+  const w = ((Math.max(...xs) - Math.min(...xs)) / 360) * 512;
+  const h = ((mercY(Math.max(...ys)) - mercY(Math.min(...ys))) / (2 * Math.PI)) * 512;
+  return Math.round(Math.min(Math.log2((1600 * 0.7) / w), Math.log2((750 * 0.7) / h)) * 100) / 100;
+}
 
 export const AOIS: Record<AoiName, PresetAoi> = {
-  hero: { name: "hero", label: "Lease A: basin floor", wkt: hero.wkt, view: { center: centreOf(hero.coordinates), zoom: AOI_ZOOM } },
-  escarpment: { name: "escarpment", label: "Lease B: escarpment", wkt: escarpment.wkt, view: { center: centreOf(escarpment.coordinates), zoom: AOI_ZOOM } },
+  hero: { name: "hero", label: "Lease A: basin floor", wkt: hero.wkt, view: { center: centreOf(hero.coordinates), zoom: fitZoom(hero.coordinates) } },
+  escarpment: { name: "escarpment", label: "Lease B: escarpment", wkt: escarpment.wkt, view: { center: centreOf(escarpment.coordinates), zoom: fitZoom(escarpment.coordinates) } },
 };
 
 export const AOI_NAMES: readonly AoiName[] = ["hero", "escarpment"];
@@ -148,8 +160,8 @@ export function stepView(step: Pick<Step, "id" | "view" | "aoi_switch">, aoi: Ao
   if (!step.aoi_switch) return step.view;
   const base = drawn ? drawn.view : AOIS[aoi].view;
   const zoom = step.view?.zoom ?? base.zoom;
-  // The lease flight steps carry the lease zoom: they frame whatever is current at the zoom that frames it.
-  if (zoom === AOI_ZOOM) return base;
+  // The lease flight steps carry a lease's fitting zoom: they frame whatever is current at the zoom that frames it.
+  if (zoom === AOIS.hero.view.zoom || zoom === AOIS.escarpment.view.zoom) return base;
   const key = `${step.id}|${drawn ? drawn.wkt : aoi}`;
   let v = viewCache.get(key);
   // A drawn area is framed whole at that zoom or further out: it can be longer than the step's zoom shows.

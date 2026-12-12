@@ -46,7 +46,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
   return (
     <footer className="foot">
       <div className="foot-group" role="group" aria-label="Steps in this act">
-        <span className="foot-label">
+        <span className="foot-label" data-tip={`${act.steps[step].title}\nStep ${step + 1} of ${act.steps.length} in ${act.title}`}>
           Step {step + 1} of {act.steps.length}
         </span>
         <span className="dots">
@@ -57,7 +57,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
                 className={`dot dot-${s.kind}${dots[i].pulse ? " is-building" : ""}`}
                 aria-label={dotLabel(s, dots[i])}
                 aria-current={i === step ? "step" : undefined}
-                title={s.title}
+                data-tip={`${s.title}\nStep ${i + 1} of ${act.steps.length}${s.skim ? ", quick" : ""}`}
                 onClick={() => onGoto(i)}
               />
               {dots[i].minors.map((on, k) => (
@@ -67,7 +67,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
                   className={`minor dot-${s.kind}${on ? " is-on" : ""}`}
                   aria-label={minorLabel(s, dots[i], k)}
                   aria-current={i === step && reveal === k + 1 ? "true" : undefined}
-                  title={`${s.title}, part ${k + 2} of ${dots[i].parts}`}
+                  data-tip={`${s.title}\nPart ${k + 2} of ${dots[i].parts}`}
                   onClick={() => onGoto(i, k + 1)}
                 />
               ))}
@@ -84,7 +84,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
             recorded{recordingName ? ` · ${recordingName}` : ""}
           </span>
         )}
-        <label className="foot-label">
+        <label className="foot-label" data-tip={"Tiles\nWhere the map reads its tiles: the Volume archive, the SQL warehouse or Lakehouse//RT"}>
           Tiles{" "}
           <select
             value={tileSource}

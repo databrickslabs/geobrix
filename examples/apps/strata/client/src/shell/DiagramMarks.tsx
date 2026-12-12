@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { fitText, floorFor } from "../diagrams/fitText";
 import { HoodMark, useHood } from "./hood";
 
 interface Placed {
@@ -19,9 +20,18 @@ export function DiagramMarks({ reveal, children }: { reveal: number; children: R
   const ref = useRef<HTMLDivElement>(null);
   const [placed, setPlaced] = useState<Placed[]>([]);
 
+  // The text of the drawing is at least the floor, whatever scale the stage shows it at (see fitText).
+  const fit = useCallback(() => {
+    const svg = ref.current?.querySelector<SVGSVGElement>(":scope > svg");
+    if (!svg) return;
+    const { cut } = fitText(svg, floorFor(window.innerWidth));
+    svg.dataset.cut = String(cut);
+  }, []);
+
   const measure = useCallback(() => {
     const body = ref.current;
     if (!body) return;
+    fit();
     const box = body.getBoundingClientRect();
     const next: Placed[] = [];
     for (const el of body.querySelectorAll<Element>("[data-target]")) {
@@ -37,7 +47,7 @@ export function DiagramMarks({ reveal, children }: { reveal: number; children: R
       next.push({ id, left: Math.round(r.right - box.left - MARK / 2 - 2), top: Math.round(r.top - box.top - MARK / 2) });
     }
     setPlaced((prev) => (prev.length === next.length && prev.every((p, i) => p.id === next[i].id && p.left === next[i].left && p.top === next[i].top) ? prev : next));
-  }, [hood]);
+  }, [hood, fit]);
 
   useLayoutEffect(() => {
     measure();

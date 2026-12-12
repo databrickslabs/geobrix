@@ -60,8 +60,14 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
         if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: view.zoom must be between 0 and 22`);
       }
       if (s.aoi_switch !== undefined && typeof s.aoi_switch !== "boolean") problems.push(`${where}: aoi_switch must be true or false`);
+      if (s.lease !== undefined && s.lease !== "hero" && s.lease !== "escarpment") problems.push(`${where}: lease must be hero or escarpment`);
       if (s.skim !== undefined && typeof s.skim !== "boolean") problems.push(`${where}: skim must be true or false`);
       if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => typeof l === "string"))) problems.push(`${where}: layers must be a list of ids`);
+      // A card on the GeoBrix side shows the GeoBrix call it stands for: the step's own view needs code behind it.
+      const stepHood = s.explainer ? (explainers[s.explainer] as { hood?: { side?: string } } | undefined)?.hood : undefined;
+      if (stepHood?.side === "geobrix" && !(s.drawer ?? []).some((d) => d.target === undefined)) {
+        problems.push(`${where}: its card is on the GeoBrix side, so it shows the GeoBrix call: add a drawer entry with no target (file, start, lang) for the code the card stands for`);
+      }
       const carded = new Set<string>();
       for (const d of s.drawer ?? []) {
         if (!d.file || !d.start || !d.lang) problems.push(`${where}: a drawer entry needs file, start and lang`);

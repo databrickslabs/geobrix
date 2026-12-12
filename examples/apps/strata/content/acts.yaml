@@ -10,6 +10,9 @@
 # steps, so they are not written here; the build fails if a step has no seconds or an act still writes minutes that disagree.
 # The critical path is every step that is not skim; the full run adds the skim steps. `pnpm timing <recording>` sets a rehearsal's
 # time on screen against these numbers.
+# A step with lease: names the lease it is about (hero or escarpment). Entering the step chooses that lease on the switch, and its
+# view frames it. Lease A (hero) is flat and holds every asset class; the steep ground, and so the slope, the terrain and the
+# viewshed, are Lease B (escarpment); the change detection and the operators are on Lease A.
 # A step with skim: true is one the presenter can pass over quickly: its footer dots are lighter, and while Skim is on in the
 # presenter menu the arrow keys (and PageUp, PageDown) skip it. A dot click, E and U still reach it.
 # drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
@@ -38,6 +41,8 @@ acts:
         title: Formats, pipeline, registry
         seconds: 85
         explainer: reg-formats
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
         diagram: formats-to-registry
         reveals: 3
       - id: reg-registry
@@ -59,6 +64,10 @@ acts:
         title: Click the monster polygon
         seconds: 50
         explainer: reg-monster
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def monster_parts", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def monster_chips", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def tessellate(self, wkb: Column, resolution: int)", lang: python }
         view: { center: [-103.6, 31.9], zoom: 7 }
         layers: [surface, roads]
       - id: reg-zoom
@@ -66,13 +75,16 @@ acts:
         title: Basin to pad
         seconds: 45
         explainer: reg-zoom
-        view: { center: [-103.645, 31.9825], zoom: 13.1 }
+        view: { center: [-103.84, 32], zoom: 12.93 }
         layers: [surface, roads, wells]
       - id: reg-lods
         kind: architecture
         title: How the levels of detail were made
         seconds: 85
         explainer: reg-lods
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def simplify(self, g: Column, tolerance: float)", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/monster.py, start: "def lod_bands", lang: python }
         diagram: lod-pyramid
         reveals: 3
         skim: true
@@ -103,7 +115,7 @@ acts:
             sentence: "gbx_rst_slope and gbx_rst_hillshade run per tile; gbx_rst_color_relief paints the coral overlay."
             side: geobrix
             icon: function
-            facts: [{ v: "percent", l: "slope grade" }, { v: "315 deg", l: "sun azimuth" }, { v: "45 deg", l: "sun altitude" }, { v: "10 %", l: "coral from" }]
+            facts: [{ v: "Percent", l: "slope grade unit" }, { v: "315 deg", l: "sun azimuth" }, { v: "45 deg", l: "sun altitude" }, { v: "10 %", l: "coral threshold" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
             start: "for name, source, overlap, op in ("
@@ -138,6 +150,7 @@ acts:
         seconds: 45
         explainer: ras-tiles
         drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_raster.py, start: "def pyramid_frame", lang: python }
           - target: imagery
             tab: Imagery
             headline: "Aerial tiles from NAIP"
@@ -173,7 +186,8 @@ acts:
             start: "for name, source, overlap, op in ("
             lang: python
           - { target: slope, file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def slope_color_table", lang: python }
-        view: { center: [-103.645, 31.9825], zoom: 13.1 }
+        lease: escarpment
+        view: { center: [-104.6, 31.5975], zoom: 13.13 }
         layers: [imagery, hillshade, slope]
       - id: ras-stats
         kind: panel
@@ -181,6 +195,7 @@ acts:
         seconds: 65
         explainer: ras-stats
         drawer:
+          - { file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope_tile AS (", end: "cover_tile AS (", lang: sql }
           - target: slope_gt_10pct_acres
             tab: Steep acres
             headline: "Steep acres from pixels"
@@ -200,7 +215,7 @@ acts:
             sentence: "NLCD classes 21 to 24 plus barren land stand in for a cleared pad, summed from a histogram."
             side: geobrix
             icon: sigma
-            facts: [{ v: "5", l: "classes counted" }, { v: "30 m", l: "land-cover pixel" }, { v: "5 MB", l: "NLCD window" }, { v: "EPSG:5070", l: "NLCD CRS" }]
+            facts: [{ v: "5", l: "land-cover classes" }, { v: "30 m", l: "land-cover pixel" }, { v: "5 MB", l: "NLCD window" }, { v: "EPSG:5070", l: "NLCD CRS" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
             start: "cover_tile AS ("
@@ -213,7 +228,7 @@ acts:
             sentence: "gbx_rst_stats_partial returns a sum and a count per tile, so the mean combines exactly across tiles."
             side: geobrix
             icon: sigma
-            facts: [{ v: "sum, count", l: "per tile" }, { v: "1", l: "pass over pixels" }, { v: "7.9 %", l: "Lease B" }]
+            facts: [{ v: "2", l: "values per tile" }, { v: "1", l: "pass over pixels" }, { v: "7.9%", l: "Lease B mean" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
             start: "slope_tile AS ("
@@ -223,7 +238,8 @@ acts:
         panel: aoi-raster-stats
         over_map: true
         aoi_switch: true
-        view: { center: [-103.645, 31.9825], zoom: 13.1 }
+        lease: escarpment
+        view: { center: [-104.6, 31.5975], zoom: 13.13 }
         layers: [imagery, hillshade, slope]
 
   - id: telemetry
@@ -281,7 +297,7 @@ acts:
             sentence: "screen_aoi joins wells, roads, watersheds and gauges with ST functions, rasters from a table."
             side: databricks
             icon: report
-            facts: [{ v: "22", l: "metrics" }, { v: "2.0 s", l: "in region" }, { v: "15 s", l: "drawn area" }]
+            facts: [{ v: "22", l: "metrics" }, { v: "2.0 s", l: "preset-lease report" }, { v: "15 s", l: "drawn-area report" }]
             docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
             file: examples/apps/strata/server/routes/engines.ts
             start: "strata:snippet screen-sql"
@@ -318,7 +334,7 @@ acts:
         seconds: 65
         explainer: eng-tiles
         aoi_switch: true
-        view: { center: [-103.645, 31.9825], zoom: 12 }
+        view: { center: [-103.84, 32], zoom: 12 }
         layers: [surface, wells]
 
   - id: agent
@@ -347,6 +363,8 @@ acts:
         title: Where the product stops and GeoBrix helps
         seconds: 85
         explainer: architecture-line
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_vector.py, start: "def tile_rows", lang: python }
         diagram: where-geobrix-helps
         reveals: 3
       - id: architecture-next
@@ -354,5 +372,7 @@ acts:
         title: What would it take for your data?
         seconds: 45
         explainer: architecture-next
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
         diagram: what-would-it-take
         reveals: 1

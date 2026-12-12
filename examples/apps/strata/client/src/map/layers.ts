@@ -106,6 +106,19 @@ export const LAYER_LABELS: Record<string, string> = {
   gauges: "Gauges",
 };
 
+/** What a layer is, for its chip's tooltip: a label and a line. */
+export const LAYER_TIPS: Record<string, string> = {
+  imagery: "Imagery\nNAIP aerial photos, the latest flight",
+  hillshade: "Hillshade\nShaded relief of the 10 m elevation",
+  slope: "Slope over 10%\nCoral where the grade is 10% or more",
+  watersheds: "Watersheds\nHUC-12 boundaries",
+  surface: "Federal land\nEdges follow the survey grid",
+  roads: "Roads\nShown from zoom 9",
+  pipelines: "Pipelines\nLines in the pipeline layer",
+  wells: "Wells\nOne dot for each well",
+  gauges: "Gauges\nLatest stream and reservoir readings",
+};
+
 /** The layers a step asks for, known ones only, in stacking order. */
 export function resolveLayers(ids: string[]): LayerDef[] {
   const seen = new Set<string>();

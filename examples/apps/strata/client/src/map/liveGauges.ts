@@ -142,6 +142,7 @@ export function gaugeLayers(frame: GaugeFrame, now: number, { theme, reducedMoti
     new ScatterplotLayer<GaugePoint>({
       id: "gauge-dots",
       data: frame.points,
+      pickable: true,
       getPosition: (d) => [d.lon, d.lat],
       getRadius: 6,
       radiusUnits: "pixels",

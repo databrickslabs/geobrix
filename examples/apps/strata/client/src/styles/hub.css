@@ -64,9 +64,10 @@ a { color: var(--accent-text); }
 .dg .p2 { animation-delay: .8s; } .dg .p3 { animation-delay: 1.6s; }
 .dg .draw-v { animation: dg-rv 1s ease .3s both; }
 @keyframes dg-pl { 0%, 100% { opacity: .35; transform: scale(1); } 50% { opacity: .9; transform: scale(1.35); } }
-.dg .legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--dg-faint); font-size: 11px; margin-top: 6px; }
+.dg .legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--dg-faint); font-size: 13px; margin-top: 2px; }
 .dg .legend .sw { display: inline-block; width: 18px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 .dg .legend-end { margin-left: auto; }
+@media (min-width: 1800px) { .dg .legend { font-size: 16px; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
@@ -106,7 +107,8 @@ a { color: var(--accent-text); }
 .dg .hood-button:hover { color: var(--dg-text); }
 .panel-head { position: relative; }
 
-.dg-body { position: relative; }
+.dg-body { position: relative; transition: transform .2s ease; }
+@media (prefers-reduced-motion: reduce) { .dg-body { transition: none; } }
 /* On an explain step the reveal counter takes the top right corner; the button sits under it. */
 .stage-arch .hood-button { top: calc(clamp(14px, 1.6vw, 26px) + 24px); right: clamp(16px, 2vw, 56px); }
 /* In a panel's heading the button sits on the kicker's line and reaches up into the room above it, so the heading is the size it was

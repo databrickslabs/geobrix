@@ -12,21 +12,21 @@ export function ActTabs({ acts, active, theme, onToggleTheme }: Props) {
   return (
     <header className="chrome">
       <div className="chrome-row wrap">
-        <a className="brand" href={`#${acts[0].id}/0`}>
+        <a className="brand" href={`#${acts[0].id}/0`} data-tip={"Strata\nBack to the first step"}>
           <span className="brand-mark">&#9670;</span> Strata
         </a>
         <nav className="tabs" aria-label="Acts">
           <ul>
             {acts.map((a) => (
               <li key={a.id}>
-                <a href={`#${a.id}/0`} aria-current={a.id === active ? "page" : undefined}>
+                <a href={`#${a.id}/0`} aria-current={a.id === active ? "page" : undefined} data-tip={`${a.title}\n${a.steps.length} ${a.steps.length === 1 ? "step" : "steps"}`}>
                   {a.title}
                 </a>
               </li>
             ))}
           </ul>
         </nav>
-        <button type="button" className="theme-toggle" onClick={onToggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
+        <button type="button" className="theme-toggle" data-tip={"Light or dark\nThe map and the sheet follow"} onClick={onToggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
           {theme === "dark" ? "Light" : "Dark"}
         </button>
       </div>

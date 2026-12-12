@@ -56,13 +56,17 @@ The URL hash (`#act/step`) follows the current step, so a link opens that step.
 - A step with `aoi_switch: true` (the raster stats and the engine comparison) shows the two-lease switch, "Lease A: basin floor" and "Lease B: escarpment" (`config/hero_aoi.json`, `config/escarpment_aoi.json`; each is the land task's `HERO_AOI_WKT` or `ESCARPMENT_AOI_WKT`). The map flies to the lease chosen, the engine map shows that lease's wells, and the burst's simulated users click inside it. **Draw an area** (beside the switch, on the raster-stats step and the engine map step) lets the presenter draw their own lease: click corners, double-click or click the first corner to finish, Backspace takes back a corner, Esc cancels, and the arrows do not change steps while drawing. A drawn outline must not cross itself, must be under 100 km², and no side of its box may be over 0.25 degrees (about 25 km: the raster read covers the box); it is checked on the map and again on the server (`validateDrawnAoi`, also for a Lakebase save that is not one of the two leases). Only the current AOI is outlined bright; the other lease and a drawn area that is not current are thin and dim, and the draft is blue. The map frames a drawn area in the room the explainer panel leaves. It becomes the current AOI: the screening report runs `screen_aoi(aoi_wkt)` with no name and reads the rasters live (about 15 s), the burst takes it as `aoi_wkt`, the wells layer follows it, and it can be saved to Lakebase. A drawn area has no recording, so in recorded mode the app says it needs live mode (R) and the leases keep working. The stats are one `SELECT` of the precomputed table `aoi_raster_stats_preset` (`config/queries/aoi_stats_preset.sql`), so they answer at once; the screening report passes the lease's name to `screen_aoi(aoi_wkt, aoi_name)`.
 - A step's `drawer` lists repo files to show under the hood. `scripts/extract_sources.mjs` copies the marked lines into `client/src/generated/sources.json`. A missing file or marker fails `pnpm build`. The Apps build runs on compute that has the app folder and nothing above it, so it reads the drawer's code from the shipped `sources.json`, never from repo paths: `gbx:app:deploy` runs `pnpm build` on the developer machine (which extracts), and the bundle syncs the generated file. The build checks `content/acts.yaml` (seconds, minutes, targets, a snippet for every drawer entry) against it, and a missing file stops the build with a message that names `pnpm extract`.
 
+- A step with `lease: hero` or `lease: escarpment` is about that lease: entering it chooses the lease on the switch, and its view frames it. The ground is steep on Lease B (the escarpment), so the terrain, slope and viewshed beats name it; Lease A (the hero) is flat, and the change detection and the operators are on it. A test maps every raster step to its lease and checks the copy.
+- A card on the GeoBrix side shows the GeoBrix call it stands for: its step needs a drawer entry with no target (file, start, lang), and the build fails without one. Fact tiles read on their own (`2.0 s preset-lease report`, not `2.0 s report`).
+
 Panels that are not built yet show a small "coming" note in dev builds only.
 
 ## Diagrams
 
 `client/src/diagrams/` holds one React SVG component per architecture diagram. A step names its diagram in `acts.yaml`, and `client/src/registry.tsx` maps the name to the component.
 
-- An architecture step scales to fit down to a 1280 px wide window, where the smallest label is about 10 px. A narrower window scrolls.
+- An architecture step scales to fit down to a 1280 px wide window. A narrower window scrolls.
+- Diagram text is at least 13 px rendered at 1280 wide and 16 px at 1920 (in between on a line). `diagrams/fitText.ts` lifts every label to that floor when the drawing is shown and, where the larger words no longer fit beside each other or in their card, cuts the least important (a bold name outlasts a plain detail; `data-keep` on a `<text>` keeps it). Mark the words that must never go with `data-keep`; `e2e/diagramText.spec.ts` measures every reveal of every diagram.
 - A diagram draws up to the reveal stage it is given. Anything past that stage is `display: none`, so it animates in when the stage shows. Each step's `reveals` count must match the stages the diagram uses; a test checks that every reveal shows something.
 - The SVGs keep their dark-stage colours as attributes. `client/src/styles/diagrams.css` remaps them in the light theme, so a new colour needs a rule there.
 - Motion uses the shared classes (`reveal`, `draw`, `pulse`). Reduced motion turns them off and hides the moving dots.
@@ -77,7 +81,7 @@ bash scripts/commands/gbx-app-dev.sh --app strata                 # with the ser
 pnpm dev:fixtures                                                 # a fixture server on 3101: tiles, engines, replay, Lakebase, Genie
 ```
 
-`pnpm dev:fixtures` serves fakes with set delays. `curl 'localhost:3101/dev/engine?rt=3000&screen=3000&lookup=300'` changes them. Run the client against it with `PORT=3101 gbx-app-dev.sh --app strata --client-only`. `scripts/make_fixtures.py` rebuilds the fixtures.
+`pnpm dev:fixtures` serves fakes with set delays. `curl 'localhost:3101/dev/engine?rt=3000&screen=3000&lookup=300'` changes them. Run the client against it with `PORT=3101 gbx-app-dev.sh --app strata --client-only`. `scripts/make_fixtures.py` rebuilds the fixtures (from `config/*_aoi.json` and `scripts/fixture_wells.json`); `scripts/fixtures_from_dev.py` re-pulls the wells and the screening reports with read-only SELECTs. `fixtures/README.md` says which numbers wait for the integration rerun.
 
 Copy `databricks.env.example` to `databricks.env` for the full run. Fill in `databricks.override.yml` from its example, then deploy:
 
@@ -114,6 +118,14 @@ The Tiles select in the footer switches the map between the Volume archive, DBSQ
 - Tiles, archive headers and resolved layers are cached for 10 minutes, so a rebuilt tileset shows up without a restart.
 - The routes are `/api/tiles/:source/:tileset/:z/:x/:y` and `/api/pmtiles/<tileset>.pmtiles`, which supports range requests.
 
+### Zoom, legend and tooltips
+
+- The zoom readout under the zoom buttons and the level-of-detail legend follow the live camera (`map/liveCamera.ts`, published once a frame from the map's move events), not the step's starting view; the legend highlights the band the map draws from (whole zoom levels: 13.99 is level 13). Moving the map never snaps either back.
+- A feature on the map has a tooltip on hover (`map/featureCards.ts`: a title and at most three rows from the tile's own fields; a missing value reads "—", a well with no operator on record reads "not on file") and a pinned popup on click, with the under-the-hood marker of its layer where it has an entry. Wells and gauges drawn by deck.gl are picked the same way. A raster layer says which layer it is and what it shows.
+- Every control with a `data-tip` (or a `title`, which is taken over) has one tooltip for the whole page (`shell/TipLayer.tsx`): the same words on hover and on keyboard focus, `aria-describedby` on the control while it shows, never in the way of the mouse. The first line is the label, the next lines (up to three) are values.
+- `?e2e=1` puts the map on `window.__strataMap` (as the dev server does); the tests read it.
+- `STRATA_PMTILES_DIR` serves the vector archive from another folder (a real `vector_basin.pmtiles`) in the dev server, for checks against real tiles. The committed `fixtures/*.pmtiles` are small synthetic copies with the real tiles' field names; never commit the real archive.
+
 ### Basemap
 
 Under the data layers the map shows a keyless Esri raster basemap: World Light Gray Base on the light theme, World Dark Gray Base on the dark one. The Basemap select in the footer switches to World Imagery or World Topo; that choice stays when the theme changes, and across a reload (it is kept in the browser's local storage); Gray follows the theme again.
@@ -139,6 +151,7 @@ U opens the drawer at the step as a whole, and so does the "Under the hood" butt
 
 - A drawer entry in `content/acts.yaml` with a `target` and a `label` is one component's. An entry with neither is the step-level view. Several entries may share a target. No entry for a component, no marker.
 - The target is an architecture diagram node (the node carries `data-target="<id>"`; the marker sits on its corner and a click on the node opens it too), a map layer (the layer's id, for the layer list at the bottom right) or a panel figure (an AOI statistic: its metric name; a panel figure renders `<HoodMark id="<id>" />`). Markers rest faint on a map or panel step and come up on hover or focus; on a diagram they are always on. SQL snippets are shown as the deployed function reads (`{{...}}` filled with the bundle's default names, `strata` and `strata_gbx`), with a note in the drawer.
+- On an explain step the sheet covers the right of the stage, so the drawing moves left (or shrinks, for a wide component) while the sheet is open, and the component it is about stays in view beside it. Long lines of code scroll sideways in their block, under an always-visible bar. At 1920 the sheet is wider, its type steps up, the code takes the room that is left, and a card with no code shows its facts as large tiles.
 - Adding an entry for a component that is already tagged is a change to the YAML alone. The code is pulled from the repo at build time (`start`, and `end` if given, are text on a line of the file), so it cannot drift.
 
 ## Timing the talk
@@ -180,6 +193,7 @@ pnpm e2e                                # builds the client, then runs Playwrigh
 - It walks every step forward and back at 1280x720 and 1920x1080, in both themes. It checks for no scrollbars and no console errors.
 - It runs axe with no serious or critical violations, and checks reduced motion and the theme toggle.
 - The basemap provider is never reached: `openApp` answers every request to `arcgisonline.com` with a local tile (or a failure, for the blocked-provider tests), and `pnpm e2e:fixture` makes those requests fail.
+- It also walks every map step zooming 13 to 15 (readout and legend band), hovers and clicks one feature of every layer, checks the chrome tooltips on hover and focus, samples pixels along a tile edge of the federal land for a seam (and plants one, so the check is known to see it), and measures the text of every diagram reveal.
 - `pnpm e2e:run` skips the build. `pnpm e2e:fixture` rebuilds the recording in `e2e/fixtures/recording/e2e/`, which must stay under 1 MB.
 
 ## Slides

@@ -1,0 +1,84 @@
+"""Write the fixtures that are real measurements of the two preset AOIs, from a workspace, read-only.
+
+    .venv-spatial/bin/python examples/apps/strata/scripts/fixtures_from_dev.py --profile <cli profile> --warehouse <sql warehouse id> \
+        [--schema geospatial_docs.strata]
+
+It runs SELECTs only (the Statement Execution API, through the Databricks CLI profile you name) and writes:
+
+  scripts/fixture_wells.json          the wells inside each AOI: well_id, operator, state, status, spud_year, lon, lat (queries/aoi_wells.json is made from it)
+  fixtures/engines/screen_aoi.json    the screening report of the hero AOI: screen_aoi(wkt)
+  fixtures/engines/screen_aoi_escarpment.json   the same for the escarpment lease
+
+The AOI polygons are read from config/hero_aoi.json and config/escarpment_aoi.json, so a moved lease is one rerun of this script
+and then make_fixtures.py. The raster rows of a report are the function's own answer for the polygon (a live read), as the
+preset table will hold after the pipeline is rerun: refresh them at integration (see fixtures/README.md).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RASTER = {"slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct", "min_elevation_m", "max_elevation_m", "mean_elevation_m"}
+
+
+def run(profile: str, warehouse: str, statement: str) -> list[dict]:
+    body = json.dumps({"warehouse_id": warehouse, "statement": statement, "wait_timeout": "50s", "on_wait_timeout": "CONTINUE", "format": "JSON_ARRAY", "disposition": "INLINE"})
+
+    def call(*args):
+        out = subprocess.run(["databricks", "api", *args, "--profile", profile], check=True, capture_output=True, text=True).stdout
+        return json.loads(out)
+
+    r = call("post", "/api/2.0/sql/statements", "--json", body)
+    for _ in range(120):
+        if r["status"]["state"] in ("SUCCEEDED", "FAILED", "CANCELED", "CLOSED"):
+            break
+        time.sleep(5)
+        r = call("get", f"/api/2.0/sql/statements/{r['statement_id']}")
+    if r["status"]["state"] != "SUCCEEDED":
+        raise SystemExit(f"statement did not succeed: {r['status']}")
+    cols = [c["name"] for c in r["manifest"]["schema"]["columns"]]
+    return [dict(zip(cols, row)) for row in r.get("result", {}).get("data_array", [])]
+
+
+def number(v: str) -> float | int:
+    f = float(v)
+    return int(f) if f.is_integer() else f
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--profile", required=True)
+    ap.add_argument("--warehouse", required=True)
+    ap.add_argument("--schema", default="geospatial_docs.strata")
+    a = ap.parse_args()
+
+    wells_out, reports = [], {}
+    for name, report_file in (("hero", "screen_aoi.json"), ("escarpment", "screen_aoi_escarpment.json")):
+        wkt = json.loads((ROOT / "config" / f"{name}_aoi.json").read_text())["wkt"]
+        rows = run(a.profile, a.warehouse, f"SELECT well_id, operator, state, status, year(spud_date) AS spud_year, st_x(geom) AS lon, st_y(geom) AS lat FROM {a.schema}.wells WHERE st_intersects(geom, st_geomfromwkt('{wkt}', 4326)) ORDER BY well_id")
+        wells_out += [
+            {"well_id": r["well_id"], "operator": r["operator"], "state": r["state"], "status": r["status"], "spud_year": int(r["spud_year"]) if r["spud_year"] else None, "lon": float(r["lon"]), "lat": float(r["lat"])}
+            for r in rows
+        ]
+        call_name = "'escarpment'" if name == "escarpment" else ""
+        report = run(a.profile, a.warehouse, f"SELECT * FROM {a.schema}.screen_aoi('{wkt}'{', ' + call_name if call_name else ''})")
+        out = []
+        for r in report:
+            detail = f"precomputed for {name}" if r["metric"] in RASTER else (r["detail"] or "")
+            out.append({"metric": r["metric"], "value": number(r["value"]), "unit": r["unit"], "detail": detail})
+        reports[report_file] = out
+        total = next(r["value"] for r in out if r["metric"] == "wells_total")
+        assert total == len(rows), f"{name}: the report counts {total} wells and the wells query {len(rows)}"
+    (ROOT / "scripts" / "fixture_wells.json").write_text(json.dumps(wells_out, indent=1) + "\n")
+    for f, out in reports.items():
+        (ROOT / "fixtures" / "engines" / f).write_text("[\n" + ",\n".join("  { " + ", ".join(f"{json.dumps(k)}: {json.dumps(v)}" for k, v in r.items()) + " }" for r in out) + "\n]\n")
+    print(f"wells: {len(wells_out)}; reports: {', '.join(reports)}")
+
+
+if __name__ == "__main__":
+    main()

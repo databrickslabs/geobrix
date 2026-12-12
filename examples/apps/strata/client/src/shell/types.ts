@@ -51,6 +51,8 @@ export interface Step {
   drawer?: DrawerSource[];
   /** The step has the two-lease switch: while it is in view the camera frames the chosen AOI, whatever `view` says. */
   aoi_switch?: boolean;
+  /** The lease the step is about: entering it chooses that lease on the switch (hero is Lease A, escarpment Lease B). */
+  lease?: "hero" | "escarpment";
   /** A step the presenter can pass over quickly: lighter in the footer, and skipped by the arrows while Skim is on. */
   skim?: boolean;
   /** The honest time to land the step, in seconds. The act script must give one; the critical path and the act's minutes come from it. */

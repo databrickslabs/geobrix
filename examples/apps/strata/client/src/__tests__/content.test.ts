@@ -8,7 +8,8 @@ import { parse } from "yaml";
 import { AOIS } from "../aoi";
 import { leaseQuestion } from "../panels/Agent";
 import { diagrams } from "../registry";
-import { validateExplainers } from "../shell/content";
+import { validateActs, validateExplainers } from "../shell/content";
+import { extractSnippet } from "../../../scripts/extract_sources.mjs";
 import type { ActsFile, Explainers } from "../shell/types";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -279,7 +280,8 @@ describe("the diagrams match Strata's own sources and claims", () => {
     const e = explainers["reg-monster"];
     expect(e.headline).toMatch(/about 230,000 vertices/);
     expect(e.lead).toMatch(/about 230,000 vertices in more than 4,300 parts/);
-    expect(JSON.stringify(e)).not.toMatch(/huge|229,791|4,338|2,624/);
+    // The stage copy rounds; the exact figures are the registry's, and the drawer card (hood) quotes them.
+    expect(JSON.stringify({ headline: e.headline, lead: e.lead })).not.toMatch(/huge|229,791|4,338|2,624/);
   });
 
   test("the raster diagram shows Strata's rasters", () => {
@@ -341,5 +343,85 @@ describe("the under-the-hood targets of the act script", () => {
 
   test("every entry of a raster target names the code that makes it: the lakeflow bundle's, in the repo", () => {
     for (const s of targeted.filter((x) => x.id.startsWith("ras-"))) for (const d of s.drawer ?? []) if (d.target) expect(d.file, s.id).toMatch(/^examples\/notebooks\/strata\/lakeflow\//);
+  });
+});
+
+describe("a card on the GeoBrix side shows its GeoBrix call", () => {
+  const repo = resolve(APP, "../../..");
+  const code = (entries: { file: string; start: string; end?: string; inclusive?: boolean }[]) =>
+    entries.map((d) => extractSnippet(readFileSync(resolve(repo, d.file), "utf8"), d.start, d.end, d.file, d.inclusive)).join("\n");
+  // The GeoBrix surfaces: a gbx_ SQL function or reader name, or the vectorx / rasterx Python modules (`vx.`, `rx.`).
+  const GEOBRIX = /\bgbx_|_gbx\b|\b(vx|rx)\.\w+/;
+
+  const cards: { where: string; entries: { file: string; start: string; end?: string; inclusive?: boolean }[] }[] = [];
+  for (const s of acts.flatMap((a) => a.steps)) {
+    const hood = s.explainer ? explainers[s.explainer]?.hood : undefined;
+    if (hood?.side === "geobrix") cards.push({ where: `${s.id}: the step's card`, entries: (s.drawer ?? []).filter((d) => d.target === undefined) });
+    for (const target of new Set((s.drawer ?? []).flatMap((d) => (d.target ? [d.target] : [])))) {
+      const own = (s.drawer ?? []).filter((d) => d.target === target);
+      if (own[0].side === "geobrix") cards.push({ where: `${s.id}: ${target}`, entries: own });
+    }
+  }
+
+  test("there are GeoBrix cards to check", () => {
+    expect(cards.length).toBeGreaterThan(10);
+  });
+
+  test.each(cards.map((c) => [c.where, c] as const))("%s has code, and the code is a GeoBrix call", (_where, c) => {
+    expect(c.entries.length).toBeGreaterThan(0);
+    expect(code(c.entries)).toMatch(GEOBRIX);
+  });
+
+  test("the registration card of the largest polygon shows the subdivide and the chip calls", () => {
+    const step = acts.flatMap((a) => a.steps).find((s) => s.id === "reg-monster")!;
+    const text = code((step.drawer ?? []).filter((d) => d.target === undefined));
+    expect(text).toContain("gbx_st_subdivide");
+    expect(text).toContain("h3_tessellateaswkb");
+  });
+
+  test("the build fails on a GeoBrix card with no code", () => {
+    const step = { id: "x", title: "X", kind: "map", seconds: 10, view: { center: [0, 0], zoom: 5 }, explainer: "e" };
+    const ex = { e: { headline: "h", lead: "l", hood: { headline: "h", sentence: "s", side: "geobrix", facts: [] } } };
+    const run = (drawer: unknown[] | undefined) => validateActs({ acts: [{ id: "a", title: "A", steps: [{ ...step, drawer }] }] }, { explainers: ex as never, fileExists: () => true }).join("\n");
+    expect(run(undefined)).toMatch(/GeoBrix side, so it shows the GeoBrix call/);
+    expect(run([{ file: "f.py", start: "def f", lang: "python" }])).not.toMatch(/GeoBrix call/);
+  });
+});
+
+describe("each raster step points at the lease its subject is on", () => {
+  const rasterSteps = acts.flatMap((a) => a.steps).filter((s) => s.id.startsWith("ras-") && s.kind !== "architecture");
+  // The ground is steep on Lease B (the escarpment); Lease A (the hero) is the flat basin floor, with the wells, the operators and the change.
+  const STEEP = /\b(steep|climbs?|escarpment|slopes?|terrain|viewshed|hillshade|grade)\b/i;
+
+  test("every raster step names its lease, and the terrain, slope and viewshed beats are on Lease B", () => {
+    expect(rasterSteps.map((s) => s.id)).toEqual(["ras-tiles", "ras-stats"]);
+    for (const s of rasterSteps) expect(s.lease, s.id).toBe("escarpment");
+  });
+
+  test("the copy of a raster step says Lease B where it speaks of steep ground, and never gives that to Lease A", () => {
+    for (const s of rasterSteps) {
+      const e = explainers[s.explainer!];
+      const text = [e.headline, e.lead, e.hood!.headline, e.hood!.sentence, ...(s.drawer ?? []).flatMap((d) => [d.headline ?? "", d.sentence ?? ""])].join(" . ");
+      expect(text, s.id).toMatch(/Lease B/);
+      // A sentence that names Lease A and steep ground together would put the slope on the flat lease.
+      for (const sentence of text.split(/(?<=[.!?;])\s+/)) {
+        if (/Lease A/.test(sentence) && STEEP.test(sentence)) expect(sentence, `${s.id}: Lease A is the flat lease`).toMatch(/\b(flat|floor)\b/i);
+      }
+      expect(text, s.id).not.toMatch(/Lease A[^.;]*(climbs?|steep|escarpment)/i);
+    }
+  });
+});
+
+describe("a fact tile reads on its own, without the sentence next to it", () => {
+  const cards = [
+    ...Object.entries(explainers).map(([k, e]) => ({ where: k, facts: e.hood!.facts })),
+    ...acts.flatMap((a) => a.steps).flatMap((s) => (s.drawer ?? []).filter((d) => d.facts).map((d) => ({ where: `${s.id}/${d.target}`, facts: d.facts! }))),
+  ];
+  // Labels that only mean something beside the sentence (what was measured, of what): each needs the noun it counts.
+  const NEEDS_THE_SENTENCE = /^(in region|drawn area|preset report|report|pieces|source parts|average|coral from|classes counted|per tile|parts)$/i;
+
+  test("no label is one that needs the sentence", () => {
+    expect(cards.length).toBeGreaterThan(30);
+    for (const c of cards) for (const f of c.facts) expect(f.l, `${c.where}: ${f.v} ${f.l}`).not.toMatch(NEEDS_THE_SENTENCE);
   });
 });

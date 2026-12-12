@@ -1,4 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
+import escarpment from "../../../config/escarpment_aoi.json";
+import hero from "../../../config/hero_aoi.json";
 import { AOI_NAMES, AoiChoice, AOIS, DEFAULT_AOI, stepView, wellsAoiWkt } from "../aoi";
 
 test("the hero is the default and the two presets are named as the data lane names them", () => {
@@ -6,8 +8,9 @@ test("the hero is the default and the two presets are named as the data lane nam
   expect(AOI_NAMES).toEqual(["hero", "escarpment"]);
   expect(AOIS.hero.name).toBe("hero");
   expect(AOIS.escarpment.name).toBe("escarpment");
-  expect(AOIS.hero.wkt).toMatch(/^POLYGON\(\(-103\.665 31\.965/);
-  expect(AOIS.escarpment.wkt).toMatch(/^POLYGON\(\(-104\.62 31\.58/);
+  // The polygons are the config files', not numbers written here.
+  expect(AOIS.hero.wkt).toBe(hero.wkt);
+  expect(AOIS.escarpment.wkt).toBe(escarpment.wkt);
 });
 
 test("the choice tells its listeners once per change, and not for the same choice again", () => {

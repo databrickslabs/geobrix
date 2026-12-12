@@ -7,6 +7,8 @@ html, body, #root { height: 100%; }
 .stage-host { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); }
 .map-layer {
   position: absolute; inset: 0; visibility: hidden;
+  /* The map's own z-indexes (the overlay canvas, the tooltips) stay inside it: the cards of the step are above all of it. */
+  isolation: isolate;
   background:
     repeating-linear-gradient(0deg, transparent 0 63px, color-mix(in srgb, var(--border) 45%, transparent) 63px 64px),
     repeating-linear-gradient(90deg, transparent 0 63px, color-mix(in srgb, var(--border) 45%, transparent) 63px 64px),
@@ -18,10 +20,10 @@ html, body, #root { height: 100%; }
 
 /* Architecture: the whole stage */
 .stage-arch { background: var(--dg-bg); }
-.stage-arch .dg { margin: 0; border-radius: 0; height: 100%; min-height: 0; padding: clamp(14px, 1.6vw, 26px) clamp(16px, 2vw, 56px); display: flex; flex-direction: column; box-shadow: none; overflow: auto; }
+.stage-arch .dg { margin: 0; border-radius: 0; height: 100%; min-height: 0; padding: clamp(10px, 1.1vw, 22px) clamp(16px, 2vw, 56px) clamp(6px, .6vw, 12px); display: flex; flex-direction: column; box-shadow: none; overflow: auto; }
 .stage-arch .dg-kicker { font-size: var(--fs-1); }
-.stage-arch .dg-headline { font-size: clamp(26px, 3vw, 44px); margin: var(--space-1) 0; max-width: none; }
-.stage-arch .dg-lead { font-size: clamp(14px, 1.2vw, 18px); max-width: 90ch; margin-bottom: var(--space-2); }
+.stage-arch .dg-headline { font-size: clamp(24px, 2.2vw, 36px); margin: 2px 0; max-width: none; }
+.stage-arch .dg-lead { font-size: clamp(14px, 1.1vw, 18px); max-width: none; margin-bottom: 2px; }
 .dg-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* The diagram scales to the room left under the copy, so a whole step shows without scrolling. */
 /* The drawing scales to fit down to a 1280 px wide window (1228 px of drawing: the smallest label, 10 units of a 1240-unit drawing, is then 9.9 px). A narrower window scrolls instead of shrinking it further. */
@@ -37,7 +39,6 @@ html, body, #root { height: 100%; }
 .kicker-sm { margin: 0; font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--text-faint); font-weight: 600; }
 .caption-title { margin: 0; font-weight: 700; font-size: 20px; line-height: 1.2; }
 .caption-lead { margin: 0; color: var(--text-muted); font-size: var(--fs-2); }
-.camera-readout { position: absolute; right: var(--space-4); bottom: var(--space-4); margin: 0; font: var(--fs-1) var(--mono); color: var(--text-faint); }
 
 /* Live panel: a data view, over a dimmed map when it is about the map */
 .stage-panel { padding: clamp(20px, 3vw, 40px) clamp(20px, 4vw, 56px); display: flex; flex-direction: column; gap: var(--space-4); }

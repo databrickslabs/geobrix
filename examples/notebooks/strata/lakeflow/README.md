@@ -28,9 +28,10 @@ A check is `ok`, `missing` or `unknown`. The task exits 0 unless you pass `--str
 |---|---|---|
 | `wbd_pecos` | FileGDB | USGS watershed boundaries, region 13 (holds the Pecos HUC 1306 and 1307) |
 | `padus_nm` | FileGDB | PAD-US 4.1 protected and federal land, New Mexico |
-| `wells_tx` | GeoJSON | Texas Railroad Commission wells, layer CRS kept |
+| `wells_tx` | GeoJSON | Texas Railroad Commission well locations (about 70k in the basin), layer CRS kept |
 | `wells_nm` | Shapefile | New Mexico OCD wells, the published shapefile |
 | `pipelines` | GeoJSON | Natural gas interstate and intrastate pipelines, layer CRS kept |
+| `overture_roads` | GeoParquet | Overture Maps `transportation/segment` for the basin, as published |
 | `naip` | GeoTIFF | NAIP imagery over the pad-scale area, the two latest vintages |
 | `dem` | GeoTIFF | 3DEP seamless elevation, 10 m, for the basin |
 | `nlcd` | GeoTIFF (zip) | Annual NLCD land cover for the conterminous US, staged whole |

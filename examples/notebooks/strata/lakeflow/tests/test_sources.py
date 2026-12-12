@@ -1,3 +1,4 @@
+import json
 import os
 import zipfile
 
@@ -16,6 +17,7 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
         "wells_tx",
         "wells_nm",
         "pipelines",
+        "overture_roads",
         "naip",
         "dem",
         "nlcd",
@@ -31,7 +33,7 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
 
 def test_published_formats_are_kept_mixed():
     fmts = {s.fmt for s in sources.SOURCES.values()}
-    assert {"FileGDB", "GeoJSON", "Shapefile", "GeoTIFF", "JSON"} <= fmts
+    assert {"FileGDB", "GeoJSON", "GeoParquet", "Shapefile", "GeoTIFF", "JSON"} <= fmts
 
 
 def test_hero_aoi_is_valid_and_inside_the_basin():
@@ -63,6 +65,7 @@ def test_validator_follows_the_kind(tmp_path):
     assert sources.validator_for(sources.SOURCES["dem"]) is sources.raster_valid
     assert sources.validator_for(sources.SOURCES["usgs_water"]) is sources.json_valid
     assert sources.validator_for(sources.SOURCES["wells_tx"]) is sources.vector_valid
+    assert sources.validator_for(sources.SOURCES["overture_roads"]) is sources.geoparquet_valid
 
 
 def test_json_and_zip_validators(tmp_path):
@@ -251,3 +254,73 @@ def test_describe_names_a_crs_that_has_no_authority_code(tmp_path):
     facts = sources.describe(path, sources.SOURCES["dem"])
     assert facts["crs"] == "WKT:AEA WGS84" and facts["shape"] == "2x2" and facts["res"] == 30
     assert sources.summarize(facts) == "WKT:AEA WGS84; 2x2 px at 30"
+
+
+def _write_parquet(path, with_geo=True, rows=2):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    table = pa.table({"id": [str(i) for i in range(rows)], "geometry": [b"\x01"] * rows})
+    if with_geo:
+        geo = {"version": "1.1.0", "primary_column": "geometry", "columns": {"geometry": {"encoding": "WKB"}}}
+        table = table.replace_schema_metadata({"geo": json.dumps(geo)})
+    pq.write_table(table, path)
+
+
+def test_geoparquet_valid_needs_rows_a_geometry_column_and_geo_metadata(tmp_path):
+    ok, no_geo, empty = (str(tmp_path / n) for n in ("ok.parquet", "plain.parquet", "empty.parquet"))
+    _write_parquet(ok)
+    _write_parquet(no_geo, with_geo=False)
+    _write_parquet(empty, rows=0)
+    assert sources.geoparquet_valid(ok)
+    assert not sources.geoparquet_valid(no_geo) and not sources.geoparquet_valid(empty)
+    assert not sources.geoparquet_valid(str(tmp_path / "missing.parquet"))
+
+
+def test_describe_geoparquet_without_a_crs_is_crs84(tmp_path):
+    path = str(tmp_path / "ok.parquet")
+    _write_parquet(path)
+    facts = sources.describe(path, sources.SOURCES["overture_roads"])
+    assert facts == {"crs": "OGC:CRS84", "features": 2}
+    assert sources.summarize(facts) == "OGC:CRS84; 2 features"
+
+
+def test_a_non_strict_arcgis_source_notes_both_counts(tmp_path, monkeypatch):
+    calls = {}
+
+    class Fake:
+        def __init__(self, url, layer, out_sr=4326):
+            calls["init"] = (url, layer, out_sr)
+
+        def download(self, bbox, out_path, page_size=1000, strict_count=True):
+            calls["download"] = (bbox, page_size, strict_count)
+            open(out_path, "w").write("{}")
+            return {"path": out_path, "features": 4132, "pages": 5, "server_count": 4131}
+
+    import databricks.labs.gbx.sample as sample
+
+    monkeypatch.setattr(sample, "ArcGisFeatureDownloader", Fake)
+    sources.NOTES.pop("wells_tx", None)
+    files = sources.SOURCES["wells_tx"].fetch(str(tmp_path))
+    assert files == [str(tmp_path / "wells_tx.geojson")]
+    assert calls["init"][2] is None and calls["download"][2] is False  # layer CRS kept, count not strict
+    assert sources.NOTES["wells_tx"] == "server counted 4131, paged 4132"
+    assert "MapServer" in calls["init"][0] and calls["init"][1] == 1
+
+
+def test_a_strict_arcgis_source_keeps_the_strict_default(tmp_path, monkeypatch):
+    seen = {}
+
+    class Fake:
+        def __init__(self, url, layer, out_sr=4326):
+            pass
+
+        def download(self, bbox, out_path, page_size=1000, strict_count=True):
+            seen["strict"] = strict_count
+            open(out_path, "w").write("{}")
+            return {"path": out_path, "features": 1, "pages": 1, "server_count": 1}
+
+    import databricks.labs.gbx.sample as sample
+
+    monkeypatch.setattr(sample, "ArcGisFeatureDownloader", Fake)
+    sources.SOURCES["pipelines"].fetch(str(tmp_path))
+    assert seen["strict"] is True and "pipelines" not in sources.NOTES

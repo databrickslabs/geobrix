@@ -12,9 +12,13 @@ What each endpoint is, as checked on 2026-12-11:
 - `padus_nm`: PAD-US 4.1, the New Mexico state download (`PADUS4_1_State_NM_GDB_KMZ.zip`) from ScienceBase. 4.1 has no
   GeoPackage; its state download is a FileGDB (with KMZ copies). The CRS is USA Contiguous Albers (ESRI:102039). The
   BLM surface is the `PADUS4_1Fee_State_NM` layer filtered to `Mang_Name = 'BLM'`.
-- `wells_tx`: Texas Railroad Commission `WellSHL` FeatureServer, `ArcGisFeatureDownloader(out_sr=None)`, so GeoJSON in
-  the layer's own CRS, EPSG:2277 (Texas Central, US feet). The layer is a subset: 22 counties, none of them Reeves, and
-  no wells in the north of Loving County.
+- `wells_tx`: Texas Railroad Commission public viewer, `RRC_Public_Viewer_Srvs/MapServer/1` ("Well Locations"),
+  `ArcGisFeatureDownloader(out_sr=None, strict_count=False)`: GeoJSON in the layer's own CRS, EPSG:4326, with the NAD27
+  and NAD83 coordinates as attributes (`GIS_LAT27`, `GIS_LONG27`, `GIS_LAT83`, `GIS_LONG83`). About 70k wells in the
+  basin (70,336 on 2026-12-11, 318 of them in the hero AOI), with full coverage there. The server's own count is low:
+  `returnCountOnly` said 70,286, while its pages and `returnIdsOnly` give 70,336 distinct ids. The count check only
+  warns, and both numbers go into the inventory note. The
+  `WellSHL` FeatureServer was dropped: it holds 28,835 wells in 22 counties, none in Reeves and none at the AOI.
 - `wells_nm`: New Mexico OCD "Oil and Gas Wells", the shapefile the OCD data hub publishes (`New_Mexico_Oil_and_Gas_
   Wells.zip`, statewide). CRS EPSG:4269.
 - `pipelines`: natural gas interstate and intrastate pipelines (EIA data) from the Esri federal-data FeatureServer, kept
@@ -25,6 +29,11 @@ What each endpoint is, as checked on 2026-12-11:
 - `nlcd`: Annual NLCD land cover, the latest year (2025, collection 1 version 2), the CONUS zip from MRLC (1.46 GB, one
   deflate GeoTIFF of 160000 by 105000 pixels at 30 m). It is staged whole; the basin window is cut later. Its CRS is a
   custom Albers equal-area on the WGS 84 datum, named `AEA WGS84`, with no authority code.
+- `overture_roads`: Overture Maps `transportation/segment` (roads, rails, waterways) for the basin, as published GeoParquet
+  (WGS 84 lon/lat, OGC:CRS84). `OvertureClient.discover` names the release and the part files that meet the basin.
+  The part files are 0.4 to 0.6 GB each, so the rows are read from them with a bbox filter on Overture's own `bbox`
+  column (the way the `overturemaps` CLI does, which is not installable here) and written as one GeoParquet file with the
+  schema and `geo` metadata kept. About 128k segments, no class restriction needed.
 - `usgs_water`: USGS Water Data OGC API (`api.waterdata.usgs.gov/ogcapi/v0`), `continuous` collection: the last 14 days
   of instantaneous values for the basin's active gauges and groundwater sites, one JSON file per site. The API takes an
   optional key in the `USGS_API_KEY` environment variable (a key raises the rate limit); none is needed for this volume.
@@ -56,9 +65,13 @@ NAIP_BBOX = (-103.70, 31.935, -103.59, 32.025)
 # NAIP is staged at its native resolution (0.6 m where the vintage has it), not decimated: pad-level detail is the point.
 NAIP_MAX_MPP = None
 
-ALLOWED_FORMATS = {"FileGDB", "GPKG", "GeoJSON", "Shapefile", "COG", "GeoTIFF", "JSON"}
+ALLOWED_FORMATS = {"FileGDB", "GPKG", "GeoJSON", "GeoParquet", "Shapefile", "COG", "GeoTIFF", "JSON"}
 
 _UA = {"User-Agent": "geobrix-strata/0.6 (+https://databrickslabs.github.io/geobrix/)"}
+
+
+# What a fetch learned that belongs in the inventory note: `{source: text}`, set by the fetcher in this process.
+NOTES = {}
 
 
 @dataclass(frozen=True)
@@ -115,6 +128,18 @@ def zip_tif_valid(path):
         return False
 
 
+def geoparquet_valid(path):
+    """True when the file is a Parquet file with rows, a `geometry` column and `geo` metadata."""
+    try:
+        import pyarrow.parquet as pq
+
+        pf = pq.ParquetFile(path)
+        meta = pf.schema_arrow.metadata or {}
+        return pf.metadata.num_rows > 0 and "geometry" in pf.schema_arrow.names and b"geo" in meta
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def json_valid(path):
     try:
         with open(path) as fh:
@@ -131,6 +156,8 @@ def validator_for(spec):
         return raster_valid
     if spec.fmt == "JSON":
         return json_valid
+    if spec.fmt == "GeoParquet":
+        return geoparquet_valid
     return vector_valid
 
 
@@ -165,7 +192,22 @@ def describe(path, spec):
                     "crs": canon(ds.crs.to_wkt() if ds.crs else None),
                     "shape": f"{ds.width}x{ds.height}",
                     "res": ds.res[0],
+                    "inner": tif,
                 }
+        if spec.fmt == "GeoParquet":
+            import pyarrow.parquet as pq
+
+            pf = pq.ParquetFile(path)
+            geo = json.loads(pf.schema_arrow.metadata[b"geo"])
+            col = geo["columns"][geo.get("primary_column", "geometry")]
+            crs = col.get("crs")
+            name = (
+                "OGC:CRS84"
+                if crs is None
+                else (crs.get("id", {}).get("authority", "") + ":" + str(crs.get("id", {}).get("code", ""))).strip(":")
+                or "PROJJSON"
+            )
+            return {"crs": name, "features": pf.metadata.num_rows}
         if spec.kind == "raster":
             import rasterio
 
@@ -224,6 +266,8 @@ def summarize(facts):
         parts.append(f"{facts['features']} features")
     if "shape" in facts:
         parts.append(f"{facts['shape']} px at {facts['res']:g}")
+    if facts.get("inner"):
+        parts.append(f"inner file {facts['inner']} (open as /vsizip/<zip>/{facts['inner']})")
     return "; ".join(parts)
 
 
@@ -270,17 +314,25 @@ def _http_files(items, hosts, check, label):
     return fetch
 
 
-def _arcgis(service_url, layer, name, bbox=BASIN_BBOX, page_size=1000):
-    """`fetch(out_dir)` for an ArcGIS layer: one GeoJSON in the layer's own CRS."""
+def _arcgis(service_url, layer, name, bbox=BASIN_BBOX, page_size=1000, strict_count=True):
+    """`fetch(out_dir)` for an ArcGIS layer: one GeoJSON in the layer's own CRS.
+
+    With `strict_count=False` a server whose count disagrees with its pages still stages; both numbers go to `NOTES`.
+    """
 
     def fetch(out_dir):
         from databricks.labs.gbx.sample import ArcGisFeatureDownloader
 
         def go():
             dl = ArcGisFeatureDownloader(service_url, layer, out_sr=None)
-            return dl.download(bbox, os.path.join(out_dir, f"{name}.geojson"), page_size=page_size)["path"]
+            return dl.download(
+                bbox, os.path.join(out_dir, f"{name}.geojson"), page_size=page_size, strict_count=strict_count
+            )
 
-        return [_retry(go, what=name)]
+        got = _retry(go, what=name)
+        if not strict_count:
+            NOTES[name] = f"server counted {got['server_count']}, paged {got['features']}"
+        return [got["path"]]
 
     return fetch
 
@@ -319,6 +371,63 @@ def fetch_dem(out_dir):
     from databricks.labs.gbx.sample import DemDownloader
 
     return _stac_frames(DemDownloader().download(BASIN_BBOX, out_dir, resolution="finest", spark=_spark()))
+
+
+OVERTURE_S3_HOST = "overturemaps-us-west-2.s3.us-west-2.amazonaws.com"
+
+
+def fetch_overture_roads(out_dir):
+    """`transportation/segment` for the basin as one GeoParquet file, `overture_roads.parquet`.
+
+    `OvertureClient.discover` gives the release and the part files over the basin. Each part is read from the public
+    S3 bucket with a filter on Overture's `bbox` struct (row-group pushdown), and the rows are written with the
+    schema and the `geo` metadata of the published files.
+    """
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+    import pyarrow.fs as pafs
+    import pyarrow.parquet as pq
+
+    from databricks.labs.gbx.sample import OvertureClient
+
+    def discover():
+        _spark()  # discover builds a DataFrame on the active session
+        frame = OvertureClient().discover(BASIN_BBOX, themes=["transportation"])
+        rows = [r for r in frame.collect() if r["type"] == "segment" and OVERTURE_S3_HOST in r["href"]]
+        if not rows:
+            raise OSError("Overture lists no transportation/segment part over the basin")
+        return rows
+
+    rows = _retry(discover, what="overture discover")
+    release = rows[0]["release"]
+    w, s, e, n = BASIN_BBOX
+    keep = (
+        (ds.field("bbox", "xmin") <= e)
+        & (ds.field("bbox", "xmax") >= w)
+        & (ds.field("bbox", "ymin") <= n)
+        & (ds.field("bbox", "ymax") >= s)
+    )
+    s3 = pafs.S3FileSystem(anonymous=True, region="us-west-2")
+    tables = []
+    for i, r in enumerate(rows, start=1):
+        key = r["href"].split(".amazonaws.com/", 1)[1].split("?")[0]
+        path = f"overturemaps-us-west-2/{key}"
+
+        def read(path=path):
+            return ds.dataset(path, filesystem=s3, format="parquet").to_table(filter=keep)
+
+        table = _retry(read, what=f"overture part {i}")
+        print(f"... overture_roads: part {i} of {len(rows)}: {table.num_rows} segments", flush=True)
+        if table.num_rows:
+            tables.append(table)
+    if not tables:
+        raise OSError("no Overture segment meets the basin")
+    out = pa.concat_tables(tables)
+    os.makedirs(out_dir, exist_ok=True)
+    dest = os.path.join(out_dir, "overture_roads.parquet")
+    pq.write_table(out, dest, compression="zstd")
+    NOTES["overture_roads"] = f"release {release}; {out.num_rows} segments"
+    return [dest]
 
 
 WATER_API = "https://api.waterdata.usgs.gov/ogcapi/v0"
@@ -471,13 +580,13 @@ SOURCES = {
         "vector",
         "GeoJSON",
         _arcgis(
-            "https://services3.arcgis.com/8jYUORGmDUL39WkJ/arcgis/rest/services/WellSHL/FeatureServer",
-            0,
+            "https://gis.rrc.texas.gov/server/rest/services/rrc_public/RRC_Public_Viewer_Srvs/MapServer",
+            1,
             "wells_tx",
-            page_size=2000,
+            strict_count=False,
         ),
-        "EPSG:2277",
-        "Layer CRS kept.",
+        "EPSG:4326",
+        "RRC viewer Well Locations; NAD27 and NAD83 coordinates are attributes. The server's own count is low.",
     ),
     "wells_nm": SourceSpec(
         "wells_nm",
@@ -528,6 +637,14 @@ SOURCES = {
         ),
         "WKT:AEA WGS84",
         "The CONUS zip, staged whole. Albers equal area on the WGS 84 datum, with no authority code.",
+    ),
+    "overture_roads": SourceSpec(
+        "overture_roads",
+        "vector",
+        "GeoParquet",
+        fetch_overture_roads,
+        "OGC:CRS84",
+        "Overture transportation/segment over the basin.",
     ),
     "usgs_water": SourceSpec(
         "usgs_water", "telemetry", "JSON", fetch_usgs_water, "EPSG:4326", "Last 14 days of instantaneous values."

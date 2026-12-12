@@ -174,7 +174,7 @@ def main(argv=None):
                     print(extra, flush=True)
                 except Exception as exc:  # noqa: BLE001 - a report line, not a gate
                     extra = f"BLM stats failed: {type(exc).__name__}: {exc}"
-            row["note"] = "; ".join(x for x in (summary, extra, row["note"]) if x)
+            row["note"] = "; ".join(x for x in (summary, sources.NOTES.get(name), extra, row["note"]) if x)
     kept = [dict(v) for k, v in prev.items() if k not in planned]
     rows = kept + list(planned.values())
 

@@ -268,6 +268,28 @@ def _read_json(path: str) -> Optional[dict]:
         return None
 
 
+def safe_key(key: object) -> bool:
+    """A manifest key is a path under the output folder: relative, with no ``..`` and no empty or drive part. A key that
+    is not (a corrupt or a tampered manifest) is dropped on load, so nothing built from a key leaves the folder.
+    """
+    if (
+        not isinstance(key, str)
+        or not key
+        or key.startswith(("/", "\\"))
+        or ":" in key.split("/")[0]
+    ):
+        return False
+    return ".." not in re.split(r"[/\\]", key)
+
+
+def _safe_entries(doc: Optional[dict]) -> Dict[str, dict]:
+    return {
+        k: e
+        for k, e in ((doc or {}).get("entries") or {}).items()
+        if safe_key(k) and isinstance(e, dict)
+    }
+
+
 def load_entries(out_dir: str) -> Dict[str, dict]:
     """The union of every manifest file of ``out_dir`` (``_gbx_manifest/*.json`` and an earlier single
     ``_gbx_manifest.json``): for a file named twice, the newest entry wins."""
@@ -283,7 +305,7 @@ def load_entries(out_dir: str) -> Dict[str, dict]:
     out: Dict[str, dict] = {}
     for path in docs:
         doc = _read_json(path)
-        for k, e in ((doc or {}).get("entries") or {}).items():
+        for k, e in _safe_entries(doc).items():
             if k not in out or e.get("updated", "") >= out[k].get("updated", ""):
                 out[k] = e
     return out
@@ -318,7 +340,7 @@ class RunManifest:
         self._publish_lock = threading.Lock()  # two flushes never land out of order
         self._dirty = 0
         own = _read_json(self.path) or {}
-        self._own: Dict[str, dict] = dict(own.get("entries") or {})
+        self._own: Dict[str, dict] = _safe_entries(own)
         self.runs: Dict[str, dict] = dict(own.get("runs") or {})
         self.entries: Dict[str, dict] = (
             dict(self._own) if path else load_entries(out_dir)

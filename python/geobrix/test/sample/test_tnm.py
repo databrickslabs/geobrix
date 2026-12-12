@@ -597,3 +597,90 @@ def test_a_tile_a_newer_project_replaces_is_marked_superseded_and_can_be_removed
         remove_superseded=True,
     )
     assert not os.path.exists(os.path.join(out, old.name))
+
+
+# --- a tampered manifest never removes anything outside the folder ----------
+
+
+def _tamper(out, entries):
+    d = os.path.join(out, V.MANIFEST_DIR)
+    os.makedirs(d, exist_ok=True)
+    import json as _json
+
+    doc = {
+        "entries": {
+            k: {
+                "path": k,
+                "size": 1,
+                "sha256": None,
+                "status": "ok",
+                "updated": "2026-01-01T00:00:00.000000Z",
+            }
+            for k in entries
+        },
+        "runs": {},
+    }
+    with open(os.path.join(d, "evil.json"), "w") as fh:
+        _json.dump(doc, fh)
+
+
+def test_manifest_keys_that_leave_the_folder_are_dropped_on_load(tmp_path):
+    out = str(tmp_path / "dem")
+    _tamper(
+        out,
+        [
+            "/etc/passwd",
+            "../outside.tif",
+            "a/../../b.tif",
+            "ok/USGS_1M_13_x1y2_P.tif",
+            "",
+        ],
+    )
+    assert list(V.load_entries(out)) == ["ok/USGS_1M_13_x1y2_P.tif"]
+    assert (
+        not V.safe_key("C:/x.tif")
+        and not V.safe_key("\\evil")
+        and V.safe_key("2024/a.tif")
+    )
+
+
+def test_superseded_removal_cannot_reach_outside_the_folder(spark, tmp_path):
+    src = write_tif(str(tmp_path / "s.tif"))
+    out = tmp_path / "dem"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim_abs = outside / "USGS_1M_13_x63y353_TX_Abs_2012.tif"
+    victim_dots = outside / "USGS_1M_13_x63y353_TX_Dots_2012.tif"
+    victim_link = outside / "USGS_1M_13_x63y353_TX_Link_2012.tif"
+    for v in (victim_abs, victim_dots, victim_link):
+        v.write_bytes(b"precious")
+    out.mkdir()
+    os.symlink(
+        victim_link, out / "USGS_1M_13_x63y353_TX_Link_2012.tif"
+    )  # inside the folder, points outside
+    _tamper(
+        str(out),
+        [
+            str(victim_abs),
+            "../outside/USGS_1M_13_x63y353_TX_Dots_2012.tif",
+            "USGS_1M_13_x63y353_TX_Link_2012.tif",
+        ],
+    )
+    new = tnm._tile_of(
+        item("TX_New_2020", 63, 353, "2021-01-01", int(os.path.getsize(src) * 1.2))
+    )
+    DemDownloader().download_1m(
+        (0, 0, 1, 1),
+        str(out),
+        spark=spark,
+        _tnm=FakeTnm([new]),
+        _fetch=FakeFiles(src),
+        remove_superseded=True,
+    )
+    assert all(
+        v.read_bytes() == b"precious" for v in (victim_abs, victim_dots, victim_link)
+    )
+    assert os.path.islink(
+        out / "USGS_1M_13_x63y353_TX_Link_2012.tif"
+    )  # the link itself stays too
+    assert os.path.exists(out / new.name)

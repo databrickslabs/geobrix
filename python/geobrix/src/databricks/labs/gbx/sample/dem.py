@@ -16,6 +16,7 @@ StacClient.download()'s spark.range fan-out.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Optional, Sequence, Tuple, Union
 
 if TYPE_CHECKING:
@@ -40,6 +41,29 @@ _DISCOVER_1M_DDL = (
     "item_id string, project string, utm_zone int, x int, y int, publication_date string, "
     "size_bytes long, item_bbox array<double>, href string"
 )
+
+
+def _remove_tile(dest: str, out_dir: str) -> bool:
+    """Delete ``dest`` only when it is a 3DEP 1 m tile file of this tool's naming that sits inside ``out_dir`` once
+    every link is resolved, and is not itself a link. A manifest key never reaches outside the folder.
+    """
+    from databricks.labs.gbx.sample.tnm import _TILE
+
+    real_dir = os.path.realpath(out_dir)
+    if (
+        not _TILE.match(os.path.basename(dest))
+        or os.path.islink(dest)
+        or os.path.commonpath([os.path.realpath(dest), real_dir]) != real_dir
+    ):
+        print(
+            f"... 3DEP 1 m: not removing {os.path.basename(dest)}: it is not a tile of this folder"
+        )
+        return False
+    try:
+        os.remove(dest)
+        return True
+    except OSError:
+        return False
 
 
 def _bbox_to_geojson_polygon(bbox: Sequence[float]) -> str:
@@ -384,7 +408,6 @@ class DemDownloader:
     def _mark_superseded(ledger, tiles, out_dir, remove, square_of_name):
         """A tile in the manifest that the same grid square's fetched tile replaces is ``superseded``: a folder of
         both would give a mosaic two tiles for one square."""
-        import os
 
         def sq_key(name):  # a tile of the older naming has no zone: match on x and y
             sq = square_of_name(name)
@@ -412,10 +435,7 @@ class DemDownloader:
                     e.get("source"),
                 )
                 if remove:
-                    try:
-                        os.remove(dest)
-                    except OSError:
-                        pass
+                    _remove_tile(dest, out_dir)
                 print(
                     f"... 3DEP 1 m: {key} is superseded by {fresh[sq]}"
                     + (" (removed)" if remove else "")

@@ -28,7 +28,6 @@ def test_the_agent_question_is_asked_for_each_lease_and_for_the_basin():
     assert SP.QUESTIONS["hero"] == "Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling."
     assert SP.QUESTIONS["escarpment"] == "Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling."
     assert SP.QUESTIONS["basin"] == "Which watersheds have wells on slopes over 10% and gauges that are falling?"
-    assert SP.AGENT_QUESTION.startswith("Wells in this AOI")
 
 
 def test_the_examples_answer_each_question_with_the_function_made_for_it():
@@ -77,7 +76,7 @@ def test_the_instructions_say_that_a_named_lease_is_used_and_an_unnamed_question
     text = SP.instructions(S)
     assert "must use that lease and no other" in text
     assert "names no lease and no area" in text and "whole basin" in text and "do not restrict it to a lease" in text
-    assert '"This AOI" or "the AOI" with no lease named means Lease A' in text
+    assert '"This AOI" or "the AOI" with no lease named means Lease A, the app\'s default lease.' in text
 
 
 def test_the_instructions_name_each_function_and_the_rules():

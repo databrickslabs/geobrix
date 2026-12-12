@@ -381,12 +381,17 @@ def test_wells_on_slope_reads_a_window_under_the_read_cap_for_a_wide_or_sparse_a
         assert sizes and all(x in (20.0, 40.0, 80.0) for x in sizes), sizes
 
 
-def test_wells_on_slope_and_the_raster_statistics_size_their_window_with_the_same_expression():
-    """One helper (`read_res_sql`) fills both, so the two cannot drift apart again."""
+def test_every_sql_file_that_reads_a_raster_window_sizes_it_with_the_shared_expression():
+    """One helper (`read_res_sql`) fills every file that calls `gbx_rst_fromfile`, so the sizes cannot drift apart again."""
     import raster
 
-    assert GOLD.sql_file("wells_on_slope.sql").count("{{read_res}}") == 1
-    assert GOLD.sql_file("aoi_raster_stats.sql").count("{{read_res}}") == 3
+    readers = [p for p in sorted((LAKEFLOW / "serving" / "sql").glob("*.sql")) if "gbx_rst_fromfile" in p.read_text()]
+    assert {p.name for p in readers} >= {"aoi_raster_stats.sql", "wells_on_slope.sql"}
+    for path in readers:
+        text = path.read_text()
+        calls = text.count("gbx_rst_fromfile(")
+        assert text.count("{{read_res}}") == calls, f"{path.name} reads {calls} windows and sizes {text.count('{{read_res}}')} with the shared expression"
+        assert "greatest(r.res_m" not in text and "sqrt(" not in text.replace("sqrt({", ""), f"{path.name} sizes a window by hand"
     assert raster.read_res_sql() in GOLD.function_ddl("wells_on_slope", "c", "s", "c.g")
     assert raster.read_res_sql() in raster.aoi_function_ddl("c", "s", "c.g")
     assert "st_envelope" in GOLD.function_ddl("wells_on_slope", "c", "s", "c.g")

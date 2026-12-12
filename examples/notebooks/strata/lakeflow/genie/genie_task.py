@@ -5,7 +5,7 @@ Steps (`--steps`, default both):
 1. `seed`  create the space, or update it when one of that title is already in the folder, from `genie/_space.py`
            (`build_serialized_space`, `apply_space` of `databricks.labs.gbx.genie`). Prints its id: set it as the bundle variable
            `genie_space_id` for the app.
-2. `ask`   ask the space the question of the talk for Lease A: basin floor (hero) and Lease B: escarpment, and the basin-wide form, and print
+2. `ask`   ask the space the agent question for Lease A: basin floor (hero) and Lease B: escarpment, and the basin-wide form, and print
            the SQL it wrote and its answer. The answers are kept in `<schema>.genie_answers`. A question that does not come back COMPLETED fails the task.
 
     python genie/genie_task.py --catalog <c> --schema <s> --warehouse-id <id>

@@ -39,14 +39,16 @@ export function SaveAoi({ wkt, api = defaultApi, className }: { wkt: string; api
 
   return (
     <div className={`save-aoi${className ? ` ${className}` : ""}`}>
-      <label className="field">
-        <span className="field-label">Name</span>
-        <input type="text" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
-      </label>
-      <label className="field">
-        <span className="field-label">Note</span>
-        <input type="text" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
-      </label>
+      <div className="field-row">
+        <label className="field">
+          <span className="field-label">Name</span>
+          <input type="text" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="field">
+          <span className="field-label">Note</span>
+          <input type="text" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
+        </label>
+      </div>
       <div className="btn-row">
         <button type="button" className="btn" disabled={busy !== null || !name.trim()} onClick={() => void save()}>
           {busy === "save" ? "Saving…" : "Save the AOI"}

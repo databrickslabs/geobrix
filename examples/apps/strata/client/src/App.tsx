@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
-import { gaugePollMs, useGauges } from "./map/useGauges";
+import { gaugePolling, useGauges } from "./map/useGauges";
 import { MapStage } from "./map/MapStage";
 import { telemetry } from "./map/telemetry";
 import { analyticsClient, LIVE_BASE, LIVE_KEYS, recordedClient, routedClient, switchingClient, withDefaults } from "./queries/client";
@@ -66,8 +66,10 @@ export function App() {
   }, []);
   const loader = useMemo(() => makeLayerLoader({ fetchInfo: fetchTilesetInfo, queries }), [queries]);
   const guard = useMemo(() => ({ requestId: state.requestId }), [state.requestId]);
-  // The live gauge dots, kept across steps; polled only where the act script wants them (see gaugePollMs).
-  const gauges = useGauges(queries, gaugePollMs(act.id, layers));
+  // The live gauge dots, kept across steps; polled only where the act script wants them (see gaugePolling).
+  const polling = gaugePolling(act.id, layers);
+  // A new object each render would restart the polling: it is keyed by the sources it names.
+  const gauges = useGauges(queries, polling);
   const strata = useMemo(() => ({ queries, guard, tileSource, gauges }), [queries, guard, tileSource, gauges]);
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion);
 

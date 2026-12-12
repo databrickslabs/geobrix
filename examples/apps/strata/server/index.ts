@@ -3,6 +3,7 @@ import { ENGINE_MODES, normalizeHost, readConfig } from './config.js';
 import { registerStrataRoutes } from './routes/strata.js';
 import { StatementEngine } from './tiles/engines.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
+import { stopBeforeExit } from './shutdown.js';
 import { registerLiveRoutesFor } from './wiring.js';
 import type { PgLike } from './routes/lakebase.js';
 import type { EngineSource, TileEngine } from './tiles/types.js';
@@ -69,8 +70,9 @@ createApp({
     const pg = (appkit as unknown as { lakebase?: { query: PgLike['query'] } }).lakebase ?? null;
     appkit.server.extend((app) => {
       const replay = registerLiveRoutesFor(app, { cfg: CONFIG, auth: workspaceAuth, pg });
-      // A stream left open would be an orphan: close it when the app is told to stop. AppKit's own handler ends the process.
-      for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => void replay?.stop());
+      // A stream left open would be an orphan: on SIGTERM the stop runs first, and the exit AppKit's handler asks for waits
+      // for it (at most 5 s), so the last records are acknowledged.
+      if (replay) stopBeforeExit(process, () => replay.stop(), 5000);
       if (!TILES_DIR) {
         console.warn('[server] no tiles folder (STRATA_DATA_VOLUME or STRATA_TILES_DIR); the tile routes are off');
         return;

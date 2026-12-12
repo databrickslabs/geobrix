@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
-import { startPath } from "../../scripts/check_start_path.mjs";
+import { builtModules, startPath } from "../../scripts/check_start_path.mjs";
 import { ENGINE_MODES, normalizeHost, parseVolume, readConfig } from "../config";
 
 const APP = path.resolve(__dirname, "../..");
@@ -156,19 +157,48 @@ describe("the start path", () => {
     expect(() => startPath("command:\n  - pnpm\n  - start\n")).toThrow();
   });
 
-  // The compiled server is an ES module run by Node: a JSON import without an import attribute fails at start.
-  test("no server module imports a JSON file", () => {
-    const files = (dir: string): string[] =>
-      readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? (["__tests__", "dev"].includes(d.name) ? [] : files(path.join(dir, d.name))) : d.name.endsWith(".ts") ? [path.join(dir, d.name)] : []));
-    for (const f of files(path.join(APP, "server"))) expect(readFileSync(f, "utf8"), f).not.toMatch(/from\s+["'][^"']+\.json["']/);
+  // The compiled server is an ES module run by Node: a relative import without its extension, or a JSON import
+  // without an import attribute, fails at start. These are checked from the source, with no build needed.
+  const serverSources = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? (d.name === "__tests__" ? [] : serverSources(path.join(dir, d.name))) : d.name.endsWith(".ts") ? [path.join(dir, d.name)] : []));
+  const specifiers = (text: string): string[] => [...text.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)["']([^"']+)["']/g)].map((m) => m[1]);
+
+  test("every relative import under server/ ends in .js", () => {
+    const files = serverSources(path.join(APP, "server"));
+    expect(files.length).toBeGreaterThan(15);
+    for (const f of files) {
+      for (const spec of specifiers(readFileSync(f, "utf8")).filter((x) => x.startsWith("."))) expect(spec, `${path.relative(APP, f)}`).toMatch(/\.js$/);
+    }
   });
 
-  test.runIf(existsSync(path.join(APP, "dist/server")))("every built server module loads in Node as an ES module", () => {
-    const mods = ["routes/engines", "routes/lakebase", "routes/replay", "routes/live", "routes/strata", "wiring", "replay/zerobus", "replay/source", "aoi", "config"];
-    for (const m of mods) {
-      const url = pathToFileURL(path.join(APP, "dist/server", `${m}.js`)).href;
-      expect(() => execFileSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)})`], { stdio: "pipe" }), m).not.toThrow();
-    }
+  test("the check sees a relative import without its extension", () => {
+    expect(specifiers("import { a } from './x';\nimport b from '../y.js';\nconst m = await import('./z');")).toEqual(["./x", "../y.js", "./z"]);
+  });
+
+  test("no server module imports a JSON file", () => {
+    for (const f of serverSources(path.join(APP, "server"))) expect(specifiers(readFileSync(f, "utf8")).filter((x) => x.endsWith(".json")), f).toEqual([]);
+  });
+
+  test("the build check lists every built module but the entry point, and reports one Node cannot load", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "strata-dist-"));
+    mkdirSync(path.join(dir, "routes"));
+    mkdirSync(path.join(dir, "dev"));
+    writeFileSync(path.join(dir, "index.js"), "throw new Error('would start the app');");
+    writeFileSync(path.join(dir, "dev", "fake.js"), "throw new Error('dev only');");
+    writeFileSync(path.join(dir, "good.js"), "export const a = 1;");
+    writeFileSync(path.join(dir, "routes", "bad.js"), "import { a } from '../good';\nexport const b = a;");
+    expect(builtModules(dir).map((p) => path.relative(dir, p)).sort()).toEqual(["good.js", path.join("routes", "bad.js")]);
+    // In a plain Node process, not in vitest (whose loader would resolve the missing extension for us).
+    const script = pathToFileURL(path.join(APP, "scripts/check_start_path.mjs")).href;
+    const out = execFileSync(process.execPath, ["--input-type=module", "-e", `const m = await import(${JSON.stringify(script)}); console.log(JSON.stringify(await m.loadBuiltModules(${JSON.stringify(dir)})));`], { encoding: "utf8" });
+    const failures = JSON.parse(out) as string[];
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatch(/^routes\/bad\.js: .*Cannot find module/);
+  });
+
+  // `pnpm build` ends with this script: when a build exists, the script passes on it.
+  test.runIf(existsSync(path.join(APP, "dist/server")))("the built server passes the build check", () => {
+    expect(() => execFileSync(process.execPath, [path.join(APP, "scripts/check_start_path.mjs")], { stdio: "pipe" })).not.toThrow();
   });
 
   // After `pnpm build` the file exists; `pnpm build` itself ends with scripts/check_start_path.mjs.

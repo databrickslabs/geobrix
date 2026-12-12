@@ -79,3 +79,20 @@ describe("content/explainers.yaml", () => {
     expect(validateExplainers(bad).join("\n")).toMatch(/reviewed/);
   });
 });
+
+describe("the wide panels", () => {
+  const steps = Object.fromEntries((acts as { acts: { steps: { id: string; layout?: string; over_map?: boolean }[] }[] }).acts.flatMap((a) => a.steps).map((s) => [s.id, s]));
+  const fe = () => true;
+  const base = (step: object) => ({ acts: [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "panel", title: "S", panel: "p", ...step }] }] });
+
+  test("the engines and the agent use the whole stage, not the left column over the map", () => {
+    for (const id of ["eng-compare", "agent-genie"]) expect(steps[id], id).toMatchObject({ layout: "wide" });
+    for (const id of ["eng-compare", "agent-genie"]) expect(steps[id].over_map, id).toBeFalsy();
+  });
+
+  test("a layout that is not wide, or a wide panel over the map, is a problem", () => {
+    expect(validateActs(base({ layout: "narrow" }), { explainers: {}, fileExists: fe }).join()).toMatch(/layout must be "wide"/);
+    expect(validateActs(base({ layout: "wide", over_map: true }), { explainers: {}, fileExists: fe }).join()).toMatch(/not over the map/);
+    expect(validateActs(base({ layout: "wide" }), { explainers: {}, fileExists: fe })).toEqual([]);
+  });
+});

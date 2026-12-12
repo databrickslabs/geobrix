@@ -51,26 +51,65 @@ describe("the burst", () => {
     }
   });
 
-  test("the caps hold: at most 100 users and 30 seconds, and the answer says it was capped", async () => {
-    let t = 0;
+  test("users is a whole number from 1 to the cap, and seconds from 1 to its cap: anything else is a 400 and nothing runs", async () => {
     const rt = fakeRt([1]);
-    const res = await makeEngines({ rt, sleep: async (ms) => void (t += Math.max(0, ms)), now: () => t }).burst({ users: 5000, seconds: 600 });
-    expect(res.users).toBe(100);
-    expect(res.seconds).toBe(30);
-    expect(res.capped).toBe(true);
-    expect(rt.calls).toHaveLength(100 * 30);
+    const e = makeEngines({ rt, sleep: instant });
+    for (const bad of [{ users: 0 }, { users: 0.5 }, { users: 101 }, { users: -3 }, { users: "50" }, { users: null }, { users: Number.NaN }, { seconds: 0 }, { seconds: 31 }, { seconds: 2.5 }, { seconds: "10" }]) {
+      await expect(e.burst(bad as never), JSON.stringify(bad)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(rt.calls).toHaveLength(0);
+    // The edges are fine.
+    await expect(e.burst({ users: 1, seconds: 1 })).resolves.toMatchObject({ users: 1, seconds: 1 });
+    await expect(e.burst({ users: 100, seconds: 30 })).resolves.toMatchObject({ users: 100, seconds: 30 });
   });
 
-  test("the caps can be set", async () => {
-    const res = await makeEngines({ rt: fakeRt([1]), sleep: instant, caps: { users: 4, seconds: 2 } }).burst({ users: 50, seconds: 10 });
-    expect(res).toMatchObject({ users: 4, seconds: 2, capped: true });
+  test("a bad request does not hold the one-at-a-time guard", async () => {
+    const e = makeEngines({ rt: fakeRt([1]), sleep: instant });
+    await expect(e.burst({ users: 0 })).rejects.toMatchObject({ status: 400 });
+    await expect(e.burst({ users: 2, seconds: 1 })).resolves.toBeTruthy();
   });
 
-  test("a missing or odd request gets the defaults of 50 users for 10 seconds", async () => {
+  test("the caps can be set, and the message names them", async () => {
+    const e = makeEngines({ rt: fakeRt([1]), sleep: instant, caps: { users: 4, seconds: 2 } });
+    await expect(e.burst({ users: 50, seconds: 1 })).rejects.toThrow(/users must be a whole number from 1 to 4/);
+    await expect(e.burst({ users: 4, seconds: 3 })).rejects.toThrow(/seconds must be a whole number from 1 to 2/);
+    await expect(e.burst({ users: 4, seconds: 2 })).resolves.toMatchObject({ users: 4, seconds: 2 });
+  });
+
+  test("a missing request gets the defaults of 50 users for 10 seconds", async () => {
     const res = await makeEngines({ rt: fakeRt([1]), sleep: instant }).burst({} as never);
-    expect(res).toMatchObject({ users: 50, seconds: 10, capped: false });
-    const odd = await makeEngines({ rt: fakeRt([1]), sleep: instant }).burst({ users: Number.NaN, seconds: -3 });
-    expect(odd).toMatchObject({ users: 50, seconds: 10 });
+    expect(res).toMatchObject({ users: 50, seconds: 10 });
+  });
+
+  test("a client that goes away stops the burst: no lookup is issued after the signal", async () => {
+    const ac = new AbortController();
+    const inner = fakeRt([1]);
+    // The browser closes while the 7th lookup is out.
+    const rt = {
+      calls: inner.calls,
+      async lookup(p: { lon: number; lat: number; radiusM: number }) {
+        const r = await inner.lookup(p);
+        if (inner.calls.length >= 7) ac.abort();
+        return r;
+      },
+    };
+    const res = await makeEngines({ rt, sleep: instant }).burst({ users: 5, seconds: 10 }, ac.signal);
+    expect(rt.calls.length).toBeGreaterThanOrEqual(7);
+    expect(rt.calls.length).toBeLessThan(15);
+    expect(res.requests).toBe(rt.calls.length);
+  });
+
+  test("an already closed connection runs nothing", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const rt = fakeRt([1]);
+    await makeEngines({ rt }).burst({ users: 3, seconds: 2 }, ac.signal);
+    expect(rt.calls).toHaveLength(0);
+  });
+
+  test("when every lookup fails there are no percentiles, not zeros", async () => {
+    const res = await makeEngines({ rt: fakeRt([1], [0, 1, 2, 3]), sleep: instant }).burst({ users: 4, seconds: 1 });
+    expect(res).toMatchObject({ p50: null, p95: null, errors: 4, requests: 4 });
   });
 
   test("a second burst while one runs is refused", async () => {

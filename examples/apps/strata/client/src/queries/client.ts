@@ -11,7 +11,7 @@ export const ANALYTICS_BASE = "/api/analytics/query";
 /** The route for queries that are asked again every few seconds: it never caches an answer. */
 export const LIVE_BASE = "/api/live/query";
 /** The queries that run on the live route. */
-export const LIVE_KEYS: ReadonlySet<string> = new Set(["latest_readings", "payload_sample"]);
+export const LIVE_KEYS: ReadonlySet<string> = new Set(["latest_readings", "gauges_latest_dots", "payload_sample"]);
 
 /** Runs a named query of config/queries/*.sql and returns its rows. */
 export interface QueryClient {

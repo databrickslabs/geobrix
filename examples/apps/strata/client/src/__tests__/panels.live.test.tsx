@@ -12,6 +12,7 @@ import { ReplayCard } from "../panels/Replay";
 import { engineResults } from "../panels/results";
 import type { QueryClient } from "../queries/client";
 import { Drawer } from "../shell/Drawer";
+import { PanelStep } from "../shell/Stage";
 import { notesFor, setLiveNote } from "../shell/liveNotes";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -76,10 +77,21 @@ describe("the replay card", () => {
     await click(btn());
     expect(start).toHaveBeenCalledTimes(1);
     expect(btn().textContent).toBe("Stop the replay");
-    expect(container.textContent).toContain("3 of 48 readings");
+    expect(container.textContent).toContain("3 of 48 readings queued");
     await click(btn());
     expect(stop).toHaveBeenCalledTimes(1);
     expect(btn().textContent).toBe("Start the replay");
+  });
+
+  test("a replay that ended cleanly says its readings were acknowledged; one that lost records does not", async () => {
+    mount(<ReplayCard api={fakeApi({ replay: { status: async () => ({ ...stopped, finished: true, sent: 48, total: 48 }) } })} />);
+    await flush();
+    expect(container.textContent).toContain("48 readings sent and acknowledged");
+    act(() => root.render(<div />));
+    mount(<ReplayCard api={fakeApi({ replay: { status: async () => ({ ...stopped, finished: false, sent: 48, total: 48, error: "record 7 was refused" }) } })} />);
+    await flush();
+    expect(container.textContent).not.toContain("acknowledged");
+    expect(container.querySelector("[role=alert]")?.textContent).toBe("record 7 was refused");
   });
 
   test("a replay the server cannot run is said so, and the button is off", async () => {
@@ -191,6 +203,41 @@ describe("the engine panel", () => {
     expect((byText("button", /Count wells/) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  test("when every lookup fails there is no 0.0 ms: the card and the chart say so, and the chart draws no bar", async () => {
+    const burst = async () => ({ p50: null, p95: null, qps: 49.8, errors: 500, requests: 500, users: 50, seconds: 10, elapsedMs: 10000 });
+    mount(<Engines overMap={false} api={fakeApi({ engines: { burst } })} />);
+    await click(byText("button", /Start the burst/));
+    expect(container.querySelector(".engine-rt .engine-big")?.textContent).toContain("No successful queries");
+    expect(container.querySelector(".engine-rt .engine-big")?.textContent).toContain("all 500 lookups failed");
+    expect(container.querySelector(".engine-rt .engine-big")?.textContent).not.toMatch(/0\.0 ms/);
+    expect(container.querySelector(".bar-rt .bar-value")?.textContent).toBe("all failed");
+    expect(container.querySelector(".bar-rt .bar-fill")).toBeNull();
+  });
+
+  test("a burst with many failures warns that the percentiles cover the rest; a few failures do not", async () => {
+    const mk = (errors: number) => async () => ({ p50: 30, p95: 60, qps: 48, errors, requests: 500, users: 50, seconds: 10, elapsedMs: 10000 });
+    mount(<Engines overMap={false} api={fakeApi({ engines: { burst: mk(100) } })} />);
+    await click(byText("button", /Start the burst/));
+    expect(container.querySelector(".engine-warn")?.textContent).toContain("percentiles cover the rest");
+    engineResults.reset();
+    mount(<Engines overMap={false} api={fakeApi({ engines: { burst: mk(3) } })} />);
+    await click(byText("button", /Start the burst/));
+    expect(container.querySelector(".engine-warn")).toBeNull();
+  });
+
+  test("the times say what they are: measured at the app server, with the warehouse's polling and cold start named", async () => {
+    mount(<Engines overMap={false} api={fakeApi()} />);
+    expect(container.querySelector(".latency")?.textContent).toContain("Server-side query time");
+    expect(container.querySelector(".latency")?.textContent).toContain("Measured at the app server, from request to answer");
+    expect(container.querySelector(".engine-dbsql")?.textContent).toContain("Includes polling and any warehouse cold start");
+    expect(container.querySelector(".engine-rt")?.textContent).toContain("Each user clicks once a second");
+    // The drawer says it too.
+    const note = notesFor("eng-compare").find((n) => n.title === "How the times are measured");
+    expect(note?.code).toMatch(/polling/);
+    expect(note?.code).toMatch(/cold start/);
+    expect(note?.code).toMatch(/not a limit/);
+  });
+
   test("each engine card carries its why line from the content", async () => {
     mount(<Engines overMap={false} api={fakeApi()} />);
     const lines = [...container.querySelectorAll(".engine-why")].map((e) => e.textContent);
@@ -271,5 +318,19 @@ describe("the agent panel", () => {
     expect((container.querySelector("textarea") as HTMLTextAreaElement).value).toBe("How many wells?");
     expect(container.querySelector(".agent-text")?.textContent).toBe("Five wells.");
     expect(notesFor("agent-genie")).toHaveLength(1);
+  });
+});
+
+describe("the wide layout", () => {
+  const theAct = { id: "a", title: "A", minutes: 1, steps: [] };
+  const render = (layout?: "wide") =>
+    mount(<PanelStep act={theAct} actNumber={1} stepIdx={0} step={{ id: "s", kind: "panel", title: "S", panel: "none", layout }} reveal={0} overMap={false} />);
+
+  test("a step that asks for it uses the whole stage; others keep the usual panel", () => {
+    render("wide");
+    expect(container.querySelector(".stage-panel")?.classList.contains("is-wide")).toBe(true);
+    act(() => root.render(<div />));
+    render();
+    expect(container.querySelector(".stage-panel")?.classList.contains("is-wide")).toBe(false);
   });
 });

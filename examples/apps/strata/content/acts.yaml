@@ -125,6 +125,7 @@ acts:
         title: The same AOI on three engines
         explainer: eng-compare
         panel: engine-compare
+        layout: wide
         drawer:
           - { file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet screen-sql", end: "strata:end", lang: typescript }
           - { file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet lookup-sql", end: "strata:end", lang: typescript }
@@ -146,9 +147,7 @@ acts:
         title: Ask across every asset class
         explainer: agent-genie
         panel: agent-panel
-        over_map: true
-        view: { center: [-103.6, 31.9], zoom: 9 }
-        layers: [surface, wells, watersheds, gauges]
+        layout: wide
 
   - id: close
     title: Close

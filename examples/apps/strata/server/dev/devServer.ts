@@ -64,7 +64,7 @@ registerReplayRoutes(app, {
 });
 registerEngineRoutes(app, makeEngines({ dbsql: engines.screen, rt: engines.rt, caps: { users: 100, seconds: 30 } }));
 registerLakebaseRoutes(app, makeLakebase({ pg: fakePg(fakeDelays, FIXTURES) }));
-registerLiveRoutes(app, makeLive({ dir: path.resolve(here, "../../config/queries"), rt: telemetry.runner, dbsql: telemetry.runner }));
+registerLiveRoutes(app, makeLive({ dir: path.resolve(here, "../../config/queries"), schema: "strata", rt: telemetry.runner, dbsql: telemetry.runner }));
 registerFakeGenie(app);
 
 // The recorded query results, served the way the analytics route serves ARROW_STREAM.

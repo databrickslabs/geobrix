@@ -22,14 +22,14 @@ export interface ScreenResult {
 }
 
 export interface BurstResult {
-  p50: number;
-  p95: number;
+  /** Of the lookups that answered; null when none did. */
+  p50: number | null;
+  p95: number | null;
   qps: number;
   errors: number;
   requests: number;
   users: number;
   seconds: number;
-  capped: boolean;
   elapsedMs: number;
 }
 

@@ -68,15 +68,14 @@ export interface BurstRequest {
 }
 
 export interface BurstResult {
-  p50: number;
-  p95: number;
+  /** Of the lookups that answered; null when none did. */
+  p50: number | null;
+  p95: number | null;
   qps: number;
   errors: number;
   requests: number;
   users: number;
   seconds: number;
-  /** The request asked for more than the caps allow. */
-  capped: boolean;
   elapsedMs: number;
 }
 
@@ -91,7 +90,8 @@ export interface EnginesDeps {
   intervalMs?: number;
   radiusM?: number;
   rng?: () => number;
-  sleep?: (ms: number) => Promise<void>;
+  /** Waits `ms`, or ends early when the signal fires. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   now?: () => number;
 }
 
@@ -99,20 +99,36 @@ export const DEFAULT_BURST = { users: 50, seconds: 10 };
 export const DEFAULT_CAPS = { users: 100, seconds: 30 };
 const DEFAULT_RADIUS_M = 500;
 
-function pick(v: unknown, fallback: number): number {
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+/** A request value: missing is the default, anything else must be a whole number from 1 to the cap. */
+function wholeNumber(v: unknown, name: string, fallback: number, cap: number): number {
+  if (v === undefined) return fallback;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > cap) throw new EngineError(`${name} must be a whole number from 1 to ${cap}`, 400);
+  return v;
 }
 
 export interface Engines {
   screen(aoiWkt: string): Promise<{ rows: Row[]; ms: number }>;
-  burst(req: BurstRequest): Promise<BurstResult>;
+  /** Runs the burst; it stops issuing lookups when `signal` fires (the client went away). */
+  burst(req: BurstRequest, signal?: AbortSignal): Promise<BurstResult>;
 }
 
 export function makeEngines(deps: EnginesDeps): Engines {
   const caps = deps.caps ?? DEFAULT_CAPS;
   const interval = deps.intervalMs ?? 1000;
   const rng = deps.rng ?? Math.random;
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep =
+    deps.sleep ??
+    ((ms: number, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted) return resolve();
+        const t = setTimeout(done, ms);
+        function done() {
+          clearTimeout(t);
+          signal?.removeEventListener("abort", done);
+          resolve();
+        }
+        signal?.addEventListener("abort", done, { once: true });
+      }));
   const now = deps.now ?? (() => performance.now());
   let bursting = false;
 
@@ -126,13 +142,12 @@ export function makeEngines(deps: EnginesDeps): Engines {
       return { rows, ms: Math.round(now() - t0) };
     },
 
-    async burst(req) {
+    async burst(req, signal) {
       if (!deps.rt) throw new EngineError("Lakehouse//RT is not configured: set STRATA_RT_WAREHOUSE_ID", 503);
+      // A request is checked before anything runs, and before the guard: a bad one must not start or block a burst.
+      const users = wholeNumber(req?.users, "users", DEFAULT_BURST.users, caps.users);
+      const seconds = wholeNumber(req?.seconds, "seconds", DEFAULT_BURST.seconds, caps.seconds);
       if (bursting) throw new EngineError("a burst is already running", 409);
-      const askedUsers = pick(req?.users, DEFAULT_BURST.users);
-      const askedSeconds = pick(req?.seconds, DEFAULT_BURST.seconds);
-      const users = Math.min(askedUsers, caps.users);
-      const seconds = Math.min(askedSeconds, caps.seconds);
       const rt = deps.rt;
       const aoi = deps.aoi ?? heroAoiWkt();
       const radiusM = deps.radiusM ?? DEFAULT_RADIUS_M;
@@ -148,11 +163,12 @@ export function makeEngines(deps: EnginesDeps): Engines {
           const offset = (u / users) * interval;
           for (let at = offset; at < horizon; at += interval) {
             const wait = at - (now() - t0);
-            if (wait > 0) await sleep(wait);
+            if (wait > 0) await sleep(wait, signal);
+            if (signal?.aborted) return;
             const [lon, lat] = randomPointIn(aoi, rng);
             requests++;
             try {
-              latencies.push((await rt.lookup({ lon, lat, radiusM })).ms);
+              latencies.push((await rt.lookup({ lon, lat, radiusM }, signal)).ms);
             } catch {
               errors++;
             }
@@ -161,14 +177,13 @@ export function makeEngines(deps: EnginesDeps): Engines {
         await Promise.all(Array.from({ length: users }, (_v, u) => user(u)));
         const elapsedMs = Math.max(1, now() - t0);
         return {
-          p50: percentile(latencies, 50),
-          p95: percentile(latencies, 95),
+          p50: latencies.length ? percentile(latencies, 50) : null,
+          p95: latencies.length ? percentile(latencies, 95) : null,
           qps: Math.round((requests / (elapsedMs / 1000)) * 10) / 10,
           errors,
           requests,
           users,
           seconds,
-          capped: askedUsers > users || askedSeconds > seconds,
           elapsedMs: Math.round(elapsedMs),
         };
       } finally {
@@ -187,8 +202,13 @@ export function registerEngineRoutes(app: express.Application, engines: Engines)
     }
   });
   app.post("/api/engines/burst", async (req, res) => {
+    // A browser that goes away stops the burst: nobody is waiting for its numbers.
+    const ac = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) ac.abort();
+    });
     try {
-      res.json(await engines.burst((req.body as BurstRequest | undefined) ?? {}));
+      res.json(await engines.burst((req.body as BurstRequest | undefined) ?? {}, ac.signal));
     } catch (e) {
       sendError(res, e);
     }

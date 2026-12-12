@@ -61,6 +61,16 @@ export function toReadings(rows: Row[]): GaugeReading[] {
   return out;
 }
 
+/**
+ * The history (the serving table) under the live readings (the Zerobus table): a gauge with a live reading shows it,
+ * keeping the history's trend when the live row has none yet; a gauge with none shows its history.
+ */
+export function mergeReadings(history: GaugeReading[], live: GaugeReading[]): GaugeReading[] {
+  const byId = new Map(history.map((r) => [r.gauge_id, r]));
+  for (const r of live) byId.set(r.gauge_id, { ...r, trend: r.trend ?? byId.get(r.gauge_id)?.trend ?? null });
+  return [...byId.values()];
+}
+
 /** Folds a poll into the frame: a gauge whose reading time moved pulses at `now`; the others keep their pulse. */
 export function nextFrame(prev: GaugeFrame, readings: GaugeReading[], now: number): GaugeFrame {
   const before = new Map(prev.points.map((p) => [p.gauge_id, p]));

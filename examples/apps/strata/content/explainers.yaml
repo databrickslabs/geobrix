@@ -59,8 +59,8 @@ reg-types:
       reviewed: 2026-12-12
 
 reg-monster:
-  headline: "One polygon, *229,791 vertices*"
-  lead: Click the largest surface polygon. It has 4,338 parts and 2,624 holes, and it is valid. Its stats come from the registry, not from drawing it.
+  headline: "One polygon, *about 230,000 vertices*"
+  lead: Click the largest surface polygon. It has about 230,000 vertices in more than 4,300 parts. Its stats come from the registry, not from drawing it.
 
 reg-zoom:
   headline: "Basin to pad, *instant at every zoom*"

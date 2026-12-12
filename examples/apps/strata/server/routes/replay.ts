@@ -49,7 +49,8 @@ export interface Replay {
 interface Run {
   stream: ZerobusStreamLike;
   abort: AbortController;
-  closed: boolean;
+  /** The loop is over and the stream is being closed: a new start may begin once `loop` settles. */
+  ended: boolean;
   loop: Promise<void>;
 }
 
@@ -78,12 +79,11 @@ export function makeReplay(deps: ReplayDeps): Replay {
   const sleep = deps.sleep ?? abortableSleep;
   const now = deps.now ?? (() => Date.now());
   const st = { sent: 0, total: 0, intervalMs: DEFAULT_INTERVAL_MS, startedAt: null as number | null, lastSentAt: null as number | null, error: null as string | null, finished: false };
-  let generation = 0;
   let opening: Promise<ReplayStatus> | null = null;
   let run: Run | null = null;
 
   const snapshot = (): ReplayStatus => ({
-    running: run !== null && !run.closed,
+    running: run !== null && !run.ended,
     starting: opening !== null,
     finished: st.finished,
     sent: st.sent,
@@ -95,44 +95,56 @@ export function makeReplay(deps: ReplayDeps): Replay {
     file: deps.describe?.() ?? null,
   });
 
-  /** Flushes and closes the stream, once. A failure to close is of no use to anyone: the stream is gone either way. */
-  async function closeRun(r: Run): Promise<void> {
-    if (r.closed) return;
-    r.closed = true;
-    await r.stream.flush?.().catch(() => undefined);
-    await r.stream.close().catch(() => undefined);
+  /**
+   * Flushes and closes the stream. A send is queued, not acknowledged: the acknowledgements, and the errors of
+   * records the table refused, come with flush and close. At the end of a replay they are the replay's error;
+   * after a stop nobody is waiting for them.
+   */
+  async function closeRun(r: Run, reportFailure: boolean): Promise<void> {
+    let failure: unknown;
+    try {
+      await r.stream.flush?.();
+    } catch (e) {
+      failure = e;
+    }
+    try {
+      await r.stream.close();
+    } catch (e) {
+      failure ??= e;
+    }
+    if (reportFailure && failure) st.error = message(failure);
+    st.finished = reportFailure && !failure;
   }
 
   async function play(r: Run, all: ReplayLine[], intervalMs: number): Promise<void> {
+    let reachedEnd = false;
     try {
       for (let i = 0; i < all.length; i++) {
-        if (r.abort.signal.aborted) return;
+        if (r.abort.signal.aborted) break;
         await r.stream.send(toRecord(all[i], now()));
         st.sent++;
         st.lastSentAt = now();
         if (i < all.length - 1) await sleep(intervalMs, r.abort.signal);
       }
-      st.finished = !r.abort.signal.aborted;
+      reachedEnd = !r.abort.signal.aborted;
     } catch (e) {
       st.error = message(e);
     } finally {
-      await closeRun(r);
+      r.ended = true;
+      await closeRun(r, reachedEnd);
     }
   }
 
-  async function begin(gen: number, speed: unknown): Promise<void> {
+  async function begin(speed: unknown): Promise<void> {
+    // A replay that has just ended may still be closing its stream: let it finish, so two streams never overlap.
+    await run?.loop;
     st.error = null;
     st.finished = false;
     try {
       const all = typeof deps.lines === "function" ? await deps.lines() : deps.lines;
       if (all.length === 0) throw new Error("the replay file has no readings");
       const stream = await deps.zerobus.open();
-      if (gen !== generation) {
-        // A stop came in while the stream was opening: close it, there is nothing to play.
-        await stream.close().catch(() => undefined);
-        return;
-      }
-      const r: Run = { stream, abort: new AbortController(), closed: false, loop: Promise.resolve() };
+      const r: Run = { stream, abort: new AbortController(), ended: false, loop: Promise.resolve() };
       st.sent = 0;
       st.total = all.length;
       st.intervalMs = intervalFor(speed);
@@ -151,10 +163,9 @@ export function makeReplay(deps: ReplayDeps): Replay {
   return {
     async start(opts) {
       if (opening) return opening;
-      if (run) return snapshot();
-      const gen = ++generation;
+      if (run && !run.ended) return snapshot();
       // The status is read once `opening` is cleared, so a stream that is up does not report "starting".
-      const p = begin(gen, opts?.speed)
+      const p = begin(opts?.speed)
         .finally(() => {
           opening = null;
         })
@@ -163,7 +174,7 @@ export function makeReplay(deps: ReplayDeps): Replay {
       return p;
     },
     async stop() {
-      generation++;
+      // A stop that lands while the stream is opening waits for it, then stops the replay it started.
       if (opening) await opening.catch(() => undefined);
       const r = run;
       if (r) {

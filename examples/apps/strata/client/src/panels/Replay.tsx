@@ -80,7 +80,7 @@ export function ReplayCard({ api = defaultApi }: { api?: Api }) {
         <span className={`chip replay-chip${running ? " is-running" : ""}`}>{replayLabel(status)}</span>
         {status && !unavailable && (
           <span className="replay-count">
-            {status.sent} of {status.total || "–"} readings
+            {status.finished && !status.error ? `${status.sent} readings sent and acknowledged` : `${status.sent} of ${status.total || "–"} readings queued`}
           </span>
         )}
       </div>

@@ -9,9 +9,14 @@ export interface FakeZerobus extends ZerobusLike {
   sent: ZerobusRecord[];
   failAfter?: number;
   openDelayMs?: number;
+  /** The flush rejects: a record the table refused, found at the end. */
+  flushError?: string;
+  /** The close takes this long. */
+  closeDelayMs?: number;
 }
 
-export function fakeZerobus(init: Partial<Pick<FakeZerobus, "failAfter" | "openDelayMs">> = {}): FakeZerobus {
+/** `streamsClosed` counts every call to close(): a stream closed twice shows as 2, so a double close cannot hide. */
+export function fakeZerobus(init: Partial<Pick<FakeZerobus, "failAfter" | "openDelayMs" | "flushError" | "closeDelayMs">> = {}): FakeZerobus {
   const z: FakeZerobus = {
     ...init,
     streamsOpened: 0,
@@ -27,9 +32,11 @@ export function fakeZerobus(init: Partial<Pick<FakeZerobus, "failAfter" | "openD
           if (z.failAfter !== undefined && z.sent.length >= z.failAfter) throw new Error("zerobus refused the record");
           z.sent.push(rec);
         },
-        async flush() {},
+        async flush() {
+          if (z.flushError) throw new Error(z.flushError);
+        },
         async close() {
-          if (closed) return;
+          if (z.closeDelayMs) await new Promise((r) => setTimeout(r, z.closeDelayMs));
           closed = true;
           z.streamsClosed++;
         },

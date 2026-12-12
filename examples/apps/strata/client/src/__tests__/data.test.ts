@@ -27,8 +27,8 @@ describe("the hero AOI", () => {
 });
 
 describe("the analytics queries", () => {
-  test("there are queries for the registry, the hero polygon, the AOI stats, the AOI wells, the live readings and the payloads", () => {
-    expect(sqlFiles.sort()).toEqual(["aoi_stats.sql", "aoi_wells.sql", "latest_readings.sql", "monster.sql", "payload_sample.sql", "registry.sql"]);
+  test("there are queries for the registry, the hero polygon, the AOI stats, the AOI wells, the live readings, the dots and the payloads", () => {
+    expect(sqlFiles.sort()).toEqual(["aoi_stats.sql", "aoi_wells.sql", "gauges_latest_dots.sql", "latest_readings.sql", "monster.sql", "payload_sample.sql", "registry.sql"]);
   });
 
   test.each(sqlFiles)("%s takes only parameters the app supplies, and has a recorded result", (file) => {
@@ -47,7 +47,8 @@ describe("the analytics queries", () => {
     expect(Object.keys(rowsOf("monster")[0])).toEqual(expect.arrayContaining(["layer", "format", "source_crs", "vertices_max", "band", "vertices"]));
     expect(Object.keys(rowsOf("aoi_stats")[0]).sort()).toEqual(["metric", "unit", "value"]);
     expect(Object.keys(rowsOf("aoi_wells")[0])).toEqual(expect.arrayContaining(["well_id", "operator", "lon", "lat"]));
-    expect(Object.keys(rowsOf("latest_readings")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "trend", "lon", "lat"]));
+    expect(Object.keys(rowsOf("latest_readings")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "trend", "lon", "lat", "site_name"]));
+    expect(Object.keys(rowsOf("gauges_latest_dots")[0])).toEqual(expect.arrayContaining(["gauge_id", "ts", "value", "trend", "lon", "lat"]));
     expect(Object.keys(rowsOf("payload_sample")[0])).toEqual(expect.arrayContaining(["gauge_id", "ingested_at", "payload", "value", "site"]));
   });
 
@@ -64,7 +65,32 @@ describe("the analytics queries", () => {
     expect(sql).toContain("payload:value::double AS value");
     expect(sql).toContain("payload:site_name::string AS site");
     expect(sql).toMatch(/ORDER BY ingested_at DESC\s+LIMIT 5/);
-    expect(readFileSync(path.join(queryDir, "latest_readings.sql"), "utf8")).toContain("gauges_latest");
+  });
+
+  test("the telemetry act's dots come from the Zerobus table, with the trend joined on and the scan bounded", () => {
+    const sql = readFileSync(path.join(queryDir, "latest_readings.sql"), "utf8");
+    const code = sql.replace(/--.*$/gm, "");
+    expect(code).toMatch(/FROM IDENTIFIER\(:strata_schema \|\| '\.telemetry_raw'\)/);
+    expect(code).toMatch(/max\(ts\) AS ts/);
+    for (const col of ["value", "lon", "lat", "site_name"]) expect(code, col).toMatch(new RegExp(`max_by\\(payload:${col}::\\w+, ts\\) AS ${col}`));
+    expect(code).toMatch(/WHERE ts >= current_timestamp\(\) - INTERVAL 1 HOUR/);
+    expect(code).toMatch(/GROUP BY gauge_id/);
+    expect(code).toMatch(/LEFT JOIN IDENTIFIER\(:strata_schema \|\| '\.gauges_latest'\) g ON g\.gauge_id = n\.gauge_id/);
+    expect(sql).toMatch(/SQL warehouse/);
+    expect(sql).not.toMatch(/on Lakehouse\/\/RT/);
+  });
+
+  test("the basin and agent dots come from the serving table", () => {
+    const code = readFileSync(path.join(queryDir, "gauges_latest_dots.sql"), "utf8").replace(/--.*$/gm, "");
+    expect(code).toMatch(/FROM IDENTIFIER\(:strata_schema \|\| '\.gauges_latest'\)/);
+    expect(code).toMatch(/st_x\(geom\) AS lon/);
+  });
+
+  test("the recorded live readings are newer than the history, for the same gauges", () => {
+    const hist = rowsOf("gauges_latest_dots");
+    const live = rowsOf("latest_readings");
+    expect(live.map((r) => r.gauge_id).sort()).toEqual(hist.map((r) => r.gauge_id).sort());
+    for (const r of live) expect(Date.parse(String(r.ts))).toBeGreaterThan(Date.parse(String(hist.find((h) => h.gauge_id === r.gauge_id)!.ts)));
   });
 
   test("the AOI statistics are acres over 10% slope, disturbed acres and the mean slope in percent", () => {

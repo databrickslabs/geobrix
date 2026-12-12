@@ -85,6 +85,6 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
     }),
   );
   registerLakebaseRoutes(app, makeLakebase({ pg: d.pg ?? null, wellsTable: cfg.lakebaseWellsTable, wkbColumn: cfg.lakebaseWkbColumn }));
-  registerLiveRoutes(app, makeLive({ dir: cfg.queriesDir, rt, dbsql }));
+  registerLiveRoutes(app, makeLive({ dir: cfg.queriesDir, schema: cfg.schemaFqn, rt, dbsql }));
   return replay;
 }

@@ -68,7 +68,7 @@ export function PanelStep(p: StepProps & { overMap: boolean; children?: ReactNod
   const { step, explainer, overMap } = p;
   const Panel = step.panel ? panels[step.panel] : undefined;
   return (
-    <section className={`stage stage-panel${overMap ? " over-map" : ""}`} aria-label={step.title}>
+    <section className={`stage stage-panel${overMap ? " over-map" : ""}${step.layout === "wide" ? " is-wide" : ""}`} aria-label={step.title}>
       <div className="panel-head">
         <p className="kicker-sm">{kickerFor(p)}</p>
         <h1 className="panel-title">

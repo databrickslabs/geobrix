@@ -25,6 +25,8 @@ export interface Step {
   layers?: string[];
   panel?: string;
   over_map?: boolean;
+  /** `wide`: the panel uses the whole stage, two columns, with a compact heading (the engines and the agent). */
+  layout?: "wide";
   drawer?: DrawerSource[];
 }
 

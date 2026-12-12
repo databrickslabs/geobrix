@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { EMPTY_FRAME, PULSE_MS, anyPulsing, formatAge, freshnessSeconds, gaugeLayers, nextFrame, pulseProgress, toReadings, trendColor } from "../map/liveGauges";
+import { EMPTY_FRAME, PULSE_MS, mergeReadings, anyPulsing, formatAge, freshnessSeconds, gaugeLayers, nextFrame, pulseProgress, toReadings, trendColor } from "../map/liveGauges";
 
 const row = (id: string, ts: string, extra: object = {}) => ({ gauge_id: id, ts, value: 4.2, trend: "falling", lon: -103.6, lat: 31.9, ...extra });
 const T0 = Date.parse("2026-12-10T06:00:00Z");
@@ -122,5 +122,18 @@ describe("the layers", () => {
       expect(trendColor("flat", theme)).not.toEqual(trendColor("falling", theme));
       expect(trendColor(null, theme)).toEqual(trendColor("flat", theme));
     }
+  });
+});
+
+describe("the live readings over the history", () => {
+  const r = (id: string, ts: number, trend: string | null = null, value = 1) => ({ gauge_id: id, ts, value, trend, lon: 1, lat: 1 });
+  test("a live reading wins and a gauge with none keeps its history", () => {
+    const out = mergeReadings([r("a", 1, "falling", 1), r("b", 1, "rising", 2)], [r("a", 9, null, 7)]);
+    expect(out.map((x) => [x.gauge_id, x.ts, x.value, x.trend])).toEqual([["a", 9, 7, "falling"], ["b", 1, 2, "rising"]]);
+  });
+  test("a live trend wins over the history's, and a gauge only the live table has is kept", () => {
+    const out = mergeReadings([r("a", 1, "falling")], [r("a", 9, "rising"), r("c", 9, null)]);
+    expect(out.find((x) => x.gauge_id === "a")?.trend).toBe("rising");
+    expect(out.map((x) => x.gauge_id).sort()).toEqual(["a", "c"]);
   });
 });

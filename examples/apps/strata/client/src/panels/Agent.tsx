@@ -63,31 +63,33 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   }
 
   return (
-    <div className="agent card" data-state={phase}>
-      <label className="field">
-        <span className="field-label">Ask Genie</span>
-        <textarea rows={4} value={question} onChange={(e) => setQuestion(e.target.value)} />
-      </label>
-      <div className="btn-row">
-        <button type="button" className="btn btn-primary" disabled={phase === "asking" || !question.trim()} onClick={() => void submit()}>
-          {phase === "asking" ? "Asking…" : "Ask"}
-        </button>
-        {answer?.sql && <span className="chip" title="Press U for under the hood">SQL in the drawer (U)</span>}
+    <div className="agent" data-state={phase}>
+      <div className="card agent-ask">
+        <label className="field">
+          <span className="field-label">Ask Genie</span>
+          <textarea rows={4} value={question} onChange={(e) => setQuestion(e.target.value)} />
+        </label>
+        <div className="btn-row">
+          <button type="button" className="btn btn-primary" disabled={phase === "asking" || !question.trim()} onClick={() => void submit()}>
+            {phase === "asking" ? "Asking…" : "Ask"}
+          </button>
+          {answer?.sql && <span className="chip" title="Press U for under the hood">SQL in the drawer (U)</span>}
+        </div>
+        {phase === "asking" && (
+          <p className="engine-note" role="status">
+            {status ? statusText(status) : "Sending the question"}…
+          </p>
+        )}
+        {error && (
+          <p className="engine-error" role="alert">
+            {error}
+          </p>
+        )}
+        {answer && !answer.error && answer.text && <p className="agent-text">{answer.text}</p>}
       </div>
-      {phase === "asking" && (
-        <p className="engine-note" role="status">
-          {status ? statusText(status) : "Sending the question"}…
-        </p>
-      )}
-      {error && (
-        <p className="engine-error" role="alert">
-          {error}
-        </p>
-      )}
-      {answer && !answer.error && (
-        <div className="agent-answer">
-          {answer.text && <p className="agent-text">{answer.text}</p>}
-          {answer.columns.length > 0 && (
+      <div className="card agent-result" aria-live="polite">
+        {answer && !answer.error && answer.columns.length > 0 ? (
+          <>
             <div className="table-wrap">
               <table className="data-table agent-table">
                 <caption className="visually-hidden">Genie's answer</caption>
@@ -111,10 +113,12 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
                 </tbody>
               </table>
             </div>
-          )}
-          <p className="panel-note">{answer.rows.length} rows</p>
-        </div>
-      )}
+            <p className="panel-note">{answer.rows.length} rows</p>
+          </>
+        ) : (
+          <p className="agent-empty">{phase === "asking" ? "Waiting for the answer…" : "The answer table appears here."}</p>
+        )}
+      </div>
     </div>
   );
 }

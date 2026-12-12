@@ -1,6 +1,8 @@
-// The queries the screen asks again and again while an act is live: the latest reading of every gauge and the newest
-// payloads. They run on their own route because the analytics route keeps a result for an hour, and a dot that pulses
-// has to come from the last two seconds. The SQL is the file in config/queries, so the drawer shows what runs.
+// The queries the screen asks again and again while an act is live: the latest reading of every gauge (from the Zerobus
+// table in the telemetry act, from the serving table on the basin and agent steps) and the newest payloads. They run on
+// their own route because the analytics route keeps a result for an hour, and a dot that pulses has to come from the
+// last two seconds. The SQL is the file in config/queries, so the drawer shows what runs. The schema is the server's:
+// a request cannot choose which schema is read.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { tableFromJSON, tableToIPC } from "apache-arrow";
@@ -10,9 +12,13 @@ import type { Row, SqlParam, SqlRunner } from "../sql/runner.js";
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/;
 
-/** The queries that run here, and where each runs first. The VARIANT paths go to the SQL warehouse; RT is for lookups. */
+/**
+ * The queries that run here, and where each runs first. Anything with a VARIANT path goes to the SQL warehouse first:
+ * whether RT accepts VARIANT is not confirmed. The serving-table dots have no VARIANT and are an RT lookup.
+ */
 const LIVE: Record<string, ("rt" | "dbsql")[]> = {
-  latest_readings: ["rt", "dbsql"],
+  latest_readings: ["dbsql", "rt"],
+  gauges_latest_dots: ["rt", "dbsql"],
   payload_sample: ["dbsql", "rt"],
 };
 
@@ -38,6 +44,8 @@ export function toArrow(rows: Row[]): Uint8Array {
 export interface LiveDeps {
   /** The folder of the .sql files (config/queries). */
   dir: string;
+  /** `catalog.schema` of the Strata tables: the server's setting. A `strata_schema` in a request is ignored. */
+  schema: string;
   rt?: SqlRunner;
   dbsql?: SqlRunner;
 }
@@ -57,6 +65,8 @@ function valueOf(p: unknown): string | undefined {
 }
 
 export function makeLive(deps: LiveDeps) {
+  // Checked once, here: a schema that is not a plain name is a configuration error, not a request error.
+  inlineSchema("", deps.schema);
   const files = new Map<string, string>();
   const sqlOf = (key: string): string => {
     let sql = files.get(key);
@@ -74,10 +84,7 @@ export function makeLive(deps: LiveDeps) {
       const engines = order.flatMap((e) => (deps[e] ? [{ name: e, runner: deps[e] as SqlRunner }] : []));
       if (engines.length === 0) throw new HttpError("no warehouse is configured for the live queries", 503);
 
-      const raw = sqlOf(key);
-      const schema = valueOf(parameters?.strata_schema);
-      if (schema === undefined) throw new HttpError("the query needs strata_schema", 400);
-      const sql = inlineSchema(raw, schema);
+      const sql = inlineSchema(sqlOf(key), deps.schema);
       const params: SqlParam[] = namedParameters(sql).map((name) => {
         const value = valueOf(parameters?.[name]);
         if (value === undefined) throw new HttpError(`the query needs ${name}`, 400);

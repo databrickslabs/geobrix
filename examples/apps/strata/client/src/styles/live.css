@@ -33,30 +33,44 @@
 .payload-table thead code { text-transform: none; letter-spacing: 0; color: var(--tint-geobrix); font-size: var(--fs-1); }
 .payload-table td.faint { padding: var(--space-5) var(--space-3); }
 
-/* The three engines */
-.engines { display: flex; flex-direction: column; gap: var(--space-4); }
-.engine-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
-.engine-card { gap: var(--space-2); }
+/* A wide panel: the whole stage, two columns, a compact heading, so the step fits at 1280 x 720 without scrolling. */
+.stage-panel.is-wide { padding: clamp(14px, 1.6vw, 24px) clamp(20px, 4vw, 56px); gap: var(--space-3); }
+.stage-panel.is-wide .panel-title { font-size: clamp(22px, 2.2vw, 32px); max-width: none; margin: 2px 0; }
+.stage-panel.is-wide .panel-lead { font-size: var(--fs-2); max-width: none; }
+.stage-panel.is-wide .panel-body { overflow: visible; }
+
+/* The three engines: one row each on the left, the three latencies on one axis on the right */
+.engines { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
+.engine-list { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.engine-card { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.4fr) minmax(0, .8fr); gap: var(--space-2) var(--space-4); align-items: start; padding: var(--space-2) var(--space-4) var(--space-3); }
 .engine-dbsql { --card-tint: var(--b-blue); }
 .engine-rt { --card-tint: var(--lava); }
 .engine-lakebase { --card-tint: var(--tint-examples); }
-.engine-title { margin: 0; font-size: var(--fs-4); line-height: 1.25; }
-.engine-why { margin: 0; color: var(--text-muted); font-size: var(--fs-2); }
+.engine-info, .engine-act, .engine-out { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.engine-title { margin: 0; font-size: var(--fs-3); line-height: 1.25; }
+.engine-why { margin: 0; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.4; }
 .engine-big { margin: 0; font-size: var(--fs-5); font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.engine-big span { display: block; font-size: var(--fs-2); font-weight: 500; color: var(--text-faint); }
-.metric-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--fs-2); }
-.metric-list li { display: flex; justify-content: space-between; gap: var(--space-3); border-bottom: 1px solid var(--border); padding: 2px 0; text-transform: capitalize; color: var(--text-muted); }
+.engine-big span { display: block; font-size: var(--fs-1); font-weight: 500; color: var(--text-faint); }
+.engine-big-bad { color: var(--accent-text); font-size: var(--fs-4); }
+.engine-warn { margin: 0; color: var(--accent-text); font-size: var(--fs-1); }
+.engine-note { font-size: var(--fs-1); }
+.metric-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--fs-1); }
+.metric-list li { display: flex; justify-content: space-between; gap: var(--space-3); border-bottom: 1px solid var(--border); padding: 1px 0; text-transform: capitalize; color: var(--text-muted); }
 .metric-list b { color: var(--text); font-variant-numeric: tabular-nums; }
 .burst-progress { width: 100%; height: 6px; accent-color: var(--lava); }
-.save-aoi { display: flex; flex-direction: column; gap: var(--space-3); }
+.save-aoi { display: flex; flex-direction: column; gap: var(--space-2); }
+.engine-card .btn { padding: 5px 12px; white-space: nowrap; }
+.engine-card .btn-row { flex-wrap: nowrap; }
+.engine-card .field input { padding: 4px 8px; }
+.engine-card .field-label { font-size: 10px; }
 
-/* The three latencies on one log axis */
-.latency { margin: 0; gap: var(--space-2); padding-top: var(--space-3); padding-bottom: var(--space-2); }
-.bars { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
-.bar-row { display: grid; grid-template-columns: 130px 1fr 80px 300px; grid-template-areas: "engine track value detail"; align-items: center; column-gap: var(--space-3); }
+/* The three latencies on one log axis: name and value above, the bar, the detail below */
+.latency { margin: 0; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
+.bars { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
+.bar-row { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "engine value" "track track" "detail detail"; align-items: baseline; column-gap: var(--space-3); row-gap: 3px; }
 .bar-engine { grid-area: engine; font-weight: 600; font-size: var(--fs-2); }
-.bar-track { grid-area: track; position: relative; height: 14px; border-radius: 7px; background: var(--panel-2); }
-.bar-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 7px; background: var(--bar, var(--lava)); transition: width .4s ease; }
+.bar-track { grid-area: track; position: relative; height: 12px; border-radius: 6px; background: var(--panel-2); }
+.bar-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: var(--bar, var(--lava)); transition: width .4s ease; }
 .bar-dbsql { --bar: var(--b-blue); }
 .bar-rt { --bar: var(--lava); }
 .bar-lakebase { --bar: var(--tint-examples); }
@@ -64,22 +78,24 @@
 .bar-value { grid-area: value; font-variant-numeric: tabular-nums; font-weight: 700; text-align: right; }
 .bar-row[data-ms=""] .bar-value { font-weight: 400; color: var(--text-faint); }
 .bar-detail { grid-area: detail; color: var(--text-faint); font-size: var(--fs-1); line-height: 1.25; }
-.bar-axis { position: relative; height: 14px; margin: 0 calc(80px + 300px + 2 * var(--space-3)) 0 calc(130px + var(--space-3)); font-size: 10px; color: var(--text-faint); }
+.bar-axis { position: relative; height: 14px; margin: 0 12px 0 0; font-size: 10px; color: var(--text-faint); }
 .bar-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.bar-axis span:first-child { transform: none; }
 .bar-axis span:last-child { transform: translateX(-100%); }
 
-/* The agent, in the left column over the map */
-.agent { gap: var(--space-3); }
+/* The agent: the question on the left, the answer table on the right */
+.agent { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(0, 1.9fr); gap: var(--space-4); align-items: start; }
+.agent-ask { gap: var(--space-3); }
 .agent-text { margin: 0; color: var(--text); font-size: var(--fs-2); }
-.agent-answer { display: flex; flex-direction: column; gap: var(--space-2); }
-.agent-table th, .agent-table td { padding: 5px 6px; font-size: var(--fs-1); }
-.agent-table thead th { font-size: 10px; letter-spacing: 0; }
+.agent-result { min-height: 160px; }
+.agent-empty { margin: auto; color: var(--text-faint); font-size: var(--fs-2); }
+.agent-table th, .agent-table td { padding: 6px var(--space-3); word-break: normal; overflow-wrap: normal; }
+.agent-table thead th { white-space: nowrap; }
 .agent-table td { font-variant-numeric: tabular-nums; }
-/* The text columns wrap, so the table fits the left column; ids and numbers stay on one line. */
-.agent-table td:not(:first-child):not(.num) { white-space: normal; }
 
 @media (max-width: 1100px) {
-  .engine-grid { grid-template-columns: 1fr; }
+  .engines, .agent { grid-template-columns: 1fr; }
+  .engine-card { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bar-fill { transition: none; }

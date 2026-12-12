@@ -79,6 +79,73 @@ describe("the replay is one stream per process", () => {
   });
 });
 
+describe("closing the stream", () => {
+  test("a stream that was closed once is not closed again by a stop that follows the end", async () => {
+    const z = fakeZerobus();
+    const r = makeReplay({ zerobus: z, lines: lines(3), sleep: quickSleep().sleep });
+    await r.start();
+    await r.done();
+    await r.stop();
+    await r.stop();
+    expect(z.streamsClosed).toBe(1);
+  });
+
+  test("records the table refused are found when the stream is flushed at the end, and are the replay's error", async () => {
+    const z = fakeZerobus({ flushError: "record 7 was refused: no MODIFY on telemetry_raw" });
+    const r = makeReplay({ zerobus: z, lines: lines(5), sleep: quickSleep().sleep });
+    await r.start();
+    await r.done();
+    const st = await r.status();
+    expect(st.running).toBe(false);
+    expect(st.finished).toBe(false);
+    expect(st.error).toMatch(/refused: no MODIFY/);
+    expect(st.sent).toBe(5);
+    expect(z.streamsClosed).toBe(1);
+  });
+
+  test("a failure to flush after a stop is not an error: nobody is waiting for those records", async () => {
+    const z = fakeZerobus({ flushError: "late" });
+    const r = makeReplay({ zerobus: z, lines: lines(10) });
+    await r.start();
+    await r.stop();
+    expect((await r.status()).error).toBeNull();
+    expect(z.streamsClosed).toBe(1);
+  });
+
+  test("a clean end says finished", async () => {
+    const r = makeReplay({ zerobus: fakeZerobus(), lines: lines(3), sleep: quickSleep().sleep });
+    await r.start();
+    await r.done();
+    expect(await r.status()).toMatchObject({ finished: true, error: null });
+  });
+
+  test("a start while the last stream is still closing waits for it, so two streams never overlap", async () => {
+    const z = fakeZerobus({ closeDelayMs: 40 });
+    const r = makeReplay({ zerobus: z, lines: lines(2), sleep: quickSleep().sleep });
+    await r.start();
+    // The loop ends at once, and the close takes 40 ms: start now.
+    await new Promise((res) => setTimeout(res, 10));
+    expect(z.streamsClosed).toBe(0);
+    const second = await r.start();
+    expect(z.streamsOpened).toBe(2);
+    expect(z.streamsClosed).toBe(1);
+    expect(second.running || second.finished || z.sent.length >= 2).toBe(true);
+    await r.stop();
+    expect(z.streamsClosed).toBe(2);
+  });
+
+  test("a stop that lands while the stream is opening closes exactly the stream that opened", async () => {
+    const z = fakeZerobus({ openDelayMs: 30 });
+    const r = makeReplay({ zerobus: z, lines: lines(10) });
+    const started = r.start();
+    await r.stop();
+    await started;
+    expect([z.streamsOpened, z.streamsClosed]).toEqual([1, 1]);
+    // The loop sends its first record before the stop can reach it; nothing follows.
+    expect(z.sent.length).toBeLessThanOrEqual(1);
+  });
+});
+
 describe("what the replay sends", () => {
   test("every line goes out once, in order, then the stream closes by itself", async () => {
     const z = fakeZerobus();

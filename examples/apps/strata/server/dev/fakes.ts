@@ -46,19 +46,26 @@ export function fakeTelemetry(delays: FakeDelays, fixtures: string) {
       };
     },
   };
-  const base = readJson<Row[]>(path.join(fixtures, "queries/latest_readings.json"));
+  // The serving table the basin and agent dots read: the history, with its trend.
+  const base = readJson<Row[]>(path.join(fixtures, "queries/gauges_latest_dots.json"));
+  const trendOf = new Map(base.map((r) => [String(r.gauge_id), r.trend ?? null]));
 
-  /** A SQL runner that answers the two live queries from the base table and what has landed. */
+  /** A SQL runner that answers the live queries from the serving table and from what has landed. */
   const runner: SqlRunner = {
     async run(sql) {
       await wait(delays.live);
-      if (/gauges_latest/.test(sql)) {
-        const newest = new Map<string, Row>(base.map((r) => [String(r.gauge_id), { ...r }]));
+      // The telemetry act: the newest record of each gauge that has landed (nothing before the replay starts).
+      if (/max_by\(/.test(sql)) {
+        const newest = new Map<string, Row>();
         for (const { rec } of landed) {
-          const p = JSON.parse(rec.payload) as { value: number; lon: number; lat: number };
-          newest.set(rec.gauge_id, { gauge_id: rec.gauge_id, ts: new Date(rec.ts / 1000).toISOString(), value: p.value, trend: newest.get(rec.gauge_id)?.trend ?? "flat", lon: p.lon, lat: p.lat });
+          const p = JSON.parse(rec.payload) as { value: number; lon: number; lat: number; site_name: string };
+          newest.set(rec.gauge_id, { gauge_id: rec.gauge_id, ts: new Date(rec.ts / 1000).toISOString(), value: p.value, trend: trendOf.get(rec.gauge_id) ?? null, lon: p.lon, lat: p.lat, site_name: p.site_name });
         }
         const rows = [...newest.values()];
+        return { rows, columns: ["gauge_id", "ts", "value", "trend", "lon", "lat", "site_name"] };
+      }
+      if (/gauges_latest/.test(sql)) {
+        const rows = base.map((r) => ({ ...r }));
         return { rows, columns: Object.keys(rows[0] ?? {}) };
       }
       if (/telemetry_raw/.test(sql)) {

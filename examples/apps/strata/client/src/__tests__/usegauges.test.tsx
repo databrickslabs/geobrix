@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { gaugePollMs, useGauges, type GaugeState } from "../map/useGauges";
+import { gaugePolling, useGauges, type GaugeState } from "../map/useGauges";
 import type { QueryClient, QueryResult } from "../queries/client";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,14 +21,14 @@ afterEach(() => {
 
 const row = (id: string, ts: number) => ({ gauge_id: id, ts: new Date(ts).toISOString(), value: 1, trend: "flat", lon: -103.6, lat: 31.9 });
 
-test("the dots are polled in the telemetry act every 2 s, slowly on the basin and agent steps, and not elsewhere", () => {
-  expect(gaugePollMs("telemetry", ["gauges"])).toBe(2000);
-  expect(gaugePollMs("hook", ["surface", "gauges"])).toBe(15_000);
-  expect(gaugePollMs("agent", ["gauges"])).toBe(15_000);
-  // The engine act measures latency: nothing else may share the warehouse with it.
-  expect(gaugePollMs("engines", ["gauges"])).toBeNull();
-  expect(gaugePollMs("telemetry", ["surface"])).toBeNull();
-  expect(gaugePollMs("raster", [])).toBeNull();
+test("the telemetry act reads the Zerobus table every 2 s over the history; the basin reads the history; the engine act reads nothing", () => {
+  expect(gaugePolling("telemetry", ["gauges"])).toEqual({ live: { key: "latest_readings", ms: 2000 }, history: { key: "gauges_latest_dots", ms: 15_000 } });
+  expect(gaugePolling("hook", ["surface", "gauges"])).toEqual({ history: { key: "gauges_latest_dots", ms: 15_000 } });
+  // The engine act measures latency: nothing else may share a warehouse with it. The agent step has no map.
+  expect(gaugePolling("engines", ["gauges"])).toBeNull();
+  expect(gaugePolling("agent", ["gauges"])).toBeNull();
+  expect(gaugePolling("telemetry", ["surface"])).toBeNull();
+  expect(gaugePolling("raster", [])).toBeNull();
 });
 
 test("a poll draws the dots, and the next poll pulses the gauge whose reading moved", async () => {
@@ -40,7 +40,7 @@ test("a poll draws the dots, and the next poll pulses the gauge whose reading mo
   const client: QueryClient = { run: async () => answers[Math.min(n++, answers.length - 1)] };
   let state!: GaugeState;
   function Probe({ ms }: { ms: number | null }) {
-    state = useGauges(client, ms);
+    state = useGauges(client, ms === null ? null : { live: { key: "latest_readings", ms } });
     return null;
   }
   await act(async () => root.render(<Probe ms={20} />));
@@ -57,7 +57,7 @@ test("polling stops when the step does not want the dots, and the frame is kept"
   const client: QueryClient = { run: async () => ({ rows: [row("a", ++n * 1000)], source: "live" }) };
   let state!: GaugeState;
   function Probe({ ms }: { ms: number | null }) {
-    state = useGauges(client, ms);
+    state = useGauges(client, ms === null ? null : { live: { key: "latest_readings", ms } });
     return null;
   }
   await act(async () => root.render(<Probe ms={10} />));
@@ -79,11 +79,46 @@ test("a failed poll keeps the dots and says what went wrong", async () => {
   };
   let state!: GaugeState;
   function Probe() {
-    state = useGauges(client, 10);
+    state = useGauges(client, { live: { key: "latest_readings", ms: 10 } });
     return null;
   }
   await act(async () => root.render(<Probe />));
   await act(async () => new Promise((r) => setTimeout(r, 60)));
   expect(state.frame.points).toHaveLength(1);
   expect(state.error).toBe("the warehouse is starting");
+});
+
+test("the live readings lie over the history: a gauge with a reading shows it and keeps the trend, the others show their history", async () => {
+  const history = [{ gauge_id: "a", ts: new Date(1000).toISOString(), value: 1, trend: "falling", lon: -103, lat: 31 }, { gauge_id: "b", ts: new Date(1000).toISOString(), value: 2, trend: "rising", lon: -104, lat: 32 }];
+  const liveRows = [{ gauge_id: "a", ts: new Date(9000).toISOString(), value: 7, trend: null, lon: -103, lat: 31 }];
+  const client: QueryClient = { run: async (key) => ({ rows: key === "gauges_latest_dots" ? history : liveRows, source: "live" }) };
+  let state!: GaugeState;
+  function Probe() {
+    state = useGauges(client, { live: { key: "latest_readings", ms: 10 }, history: { key: "gauges_latest_dots", ms: 10 } });
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+  await act(async () => new Promise((r) => setTimeout(r, 80)));
+  const by = Object.fromEntries(state.frame.points.map((p) => [p.gauge_id, p]));
+  expect(Object.keys(by).sort()).toEqual(["a", "b"]);
+  expect(by.a.value).toBe(7);
+  expect(by.a.trend).toBe("falling");
+  expect(by.b.value).toBe(2);
+});
+
+test("with no live source the history is the dots, and a new source does not pulse its first answer", async () => {
+  let n = 0;
+  const client: QueryClient = { run: async () => ({ rows: [row("a", 1000 * ++n)], source: "live" }) };
+  let state!: GaugeState;
+  function Probe({ source }: { source: "hist" | "live" }) {
+    state = useGauges(client, source === "hist" ? { history: { key: "gauges_latest_dots", ms: 1000 } } : { live: { key: "latest_readings", ms: 1000 } });
+    return null;
+  }
+  await act(async () => root.render(<Probe source="hist" />));
+  await act(async () => new Promise((r) => setTimeout(r, 30)));
+  expect(state.frame.points).toHaveLength(1);
+  await act(async () => root.render(<Probe source="live" />));
+  await act(async () => new Promise((r) => setTimeout(r, 30)));
+  // The reading changed, but the answer came from a new source: the dot is not lit.
+  expect(state.frame.points[0].pulseAt).toBeNull();
 });

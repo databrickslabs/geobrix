@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { makeApi } from "../api";
 import { BAR_MAX_MS, ResultsStore, barWidth, formatMs } from "../panels/results";
-import { askGenie, parseSse, summarize, type GenieEvent } from "../queries/genie";
+import { askGenie, summarize, type ConnectSse, type GenieEvent } from "../queries/genie";
 
 function fakeFetch(handler: (url: string, init: RequestInit) => Response | Promise<Response>) {
   const calls: { url: string; init: RequestInit }[] = [];
@@ -104,21 +104,6 @@ describe("the Genie stream", () => {
     { type: "message_result", message: { status: "COMPLETED", content: "", attachments: [{ query: { title: "T", description: "D", query: "SELECT 1" } }, { text: { content: "Five wells." } }] } },
     { type: "query_result", data: { manifest: { schema: { columns: [{ name: "well_id" }, { name: "slope" }] } }, result: { data_array: [["w1", "12.0"]] } } },
   ];
-  const sse = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("");
-
-  test("whole events come out and a half event waits for the rest", () => {
-    const first = sse.slice(0, sse.length - 20);
-    const a = parseSse(first);
-    expect(a.events).toHaveLength(3);
-    const b = parseSse(a.rest + sse.slice(first.length));
-    expect(b.events).toHaveLength(1);
-    expect(b.rest).toBe("");
-  });
-
-  test("a malformed event is skipped, CRLF line ends are read, and comments are ignored", () => {
-    const r = parseSse(`: ping\n\ndata: {oops\n\ndata: {"type":"status","status":"A"}\r\n\r\n`);
-    expect(r.events).toEqual([{ type: "status", status: "A" }]);
-  });
 
   test("the answer is the SQL, the words and the table", () => {
     expect(summarize(events)).toMatchObject({ sql: "SELECT 1", description: "D", title: "T", text: "Five wells.", columns: ["well_id", "slope"], rows: [["w1", "12.0"]] });
@@ -129,32 +114,42 @@ describe("the Genie stream", () => {
     expect(summarize([{ type: "message_result", message: { status: "FAILED", content: "", error: "bad sql" } }]).error).toBe("bad sql");
   });
 
-  test("askGenie posts the question and reads the stream in chunks, reporting each status", async () => {
-    const enc = new TextEncoder();
-    const bytes = enc.encode(sse);
-    const f = fakeFetch(
-      () =>
-        new Response(
-          new ReadableStream({
-            start(c) {
-              c.enqueue(bytes.slice(0, 50));
-              c.enqueue(bytes.slice(50, 300));
-              c.enqueue(bytes.slice(300));
-              c.close();
-            },
-          }),
-        ),
-    );
+  /** A connectSSE that plays the given raw messages, then ends (or fails). */
+  function connectOf(messages: string[], failWith?: Error): { connect: ConnectSse; calls: Parameters<ConnectSse>[0][] } {
+    const calls: Parameters<ConnectSse>[0][] = [];
+    const connect: ConnectSse = async (o) => {
+      calls.push(o);
+      for (const data of messages) await o.onMessage({ id: "", data });
+      if (failWith) o.onError(failWith);
+    };
+    return { connect, calls };
+  }
+
+  test("askGenie posts the question once, without retries, and reports each status", async () => {
+    const { connect, calls } = connectOf(events.map((e) => JSON.stringify(e)));
     const seen: string[] = [];
-    const a = await askGenie("how many wells?", { fetchFn: f.fn, onStatus: (s) => seen.push(s) });
-    expect(JSON.parse(String(f.calls[0].init.body))).toEqual({ content: "how many wells?" });
-    expect(f.calls[0].url).toBe("/api/genie/default/messages");
+    const a = await askGenie("how many wells?", { connect, onStatus: (s) => seen.push(s) });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ url: "/api/genie/default/messages", payload: { content: "how many wells?" }, maxRetries: 0 });
     expect(a.sql).toBe("SELECT 1");
+    expect(a.rows).toEqual([["w1", "12.0"]]);
     expect(seen).toEqual(["EXECUTING_QUERY"]);
   });
 
-  test("a space that is not connected is said so, and a stream with nothing in it is an error", async () => {
-    await expect(askGenie("q", { fetchFn: fakeFetch(() => new Response("", { status: 404 })).fn })).rejects.toThrow(/not connected/);
-    await expect(askGenie("q", { fetchFn: fakeFetch(() => new Response("")).fn })).rejects.toThrow(/no answer/);
+  test("a malformed message and an empty one are skipped", async () => {
+    const { connect } = connectOf(["", "{oops", JSON.stringify(events[2]), JSON.stringify(events[3])]);
+    expect((await askGenie("q", { connect })).sql).toBe("SELECT 1");
+  });
+
+  test("a space that is not connected, another HTTP error and a dropped connection each say what happened", async () => {
+    await expect(askGenie("q", { connect: connectOf([], new Error("HTTP 404")).connect })).rejects.toThrow(/not connected/);
+    await expect(askGenie("q", { connect: connectOf([], new Error("HTTP 502")).connect })).rejects.toThrow("Genie answered 502");
+    await expect(askGenie("q", { connect: connectOf([], new TypeError("network error")).connect })).rejects.toThrow("network error");
+  });
+
+  test("a stream with nothing in it is an error, and a connection lost after the answer is still the answer", async () => {
+    await expect(askGenie("q", { connect: connectOf([]).connect })).rejects.toThrow(/no answer/);
+    const late = await askGenie("q", { connect: connectOf(events.map((e) => JSON.stringify(e)), new Error("socket closed")).connect });
+    expect(late.sql).toBe("SELECT 1");
   });
 });

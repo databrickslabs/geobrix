@@ -1,4 +1,6 @@
-// Asking the Genie space through the AppKit genie plugin: POST /api/genie/default/messages answers with server-sent events.
+// Asking the Genie space through the AppKit genie plugin: POST /api/genie/default/messages answers with server-sent
+// events, read with `connectSSE` of `@databricks/appkit-ui`, the same call genie_map makes.
+import { connectSSE } from "@databricks/appkit-ui/js";
 
 /** The events of the plugin's stream, as far as the agent panel reads them. */
 export type GenieEvent =
@@ -30,27 +32,6 @@ export interface GenieAnswer {
   error?: string;
 }
 
-/** Splits the text read so far into whole events and what is left over. Each event is one or more `data:` lines. */
-export function parseSse(buffer: string): { events: GenieEvent[]; rest: string } {
-  const parts = buffer.replace(/\r\n/g, "\n").split("\n\n");
-  const rest = parts.pop() ?? "";
-  const events: GenieEvent[] = [];
-  for (const part of parts) {
-    const data = part
-      .split("\n")
-      .filter((l) => l.startsWith("data:"))
-      .map((l) => l.slice(5).replace(/^ /, ""))
-      .join("\n");
-    if (!data) continue;
-    try {
-      events.push(JSON.parse(data) as GenieEvent);
-    } catch {
-      // A malformed event is skipped, as the AppKit client does.
-    }
-  }
-  return { events, rest };
-}
-
 /** Folds the stream into one answer: the SQL, the words, and the table. */
 export function summarize(events: GenieEvent[]): GenieAnswer {
   const err = events.find((e): e is Extract<GenieEvent, { type: "error" }> => e.type === "error");
@@ -70,36 +51,54 @@ export function summarize(events: GenieEvent[]): GenieAnswer {
   };
 }
 
+/** The stream reader of `@databricks/appkit-ui`, as far as the panel uses it: a seam, so a test can stand in a fake. */
+export type ConnectSse = (options: {
+  url: string;
+  payload: { content: string };
+  onMessage: (message: { id: string; data: string }) => Promise<void>;
+  onError: (error: unknown) => void;
+  signal?: AbortSignal;
+  maxRetries: number;
+}) => Promise<void>;
+
 export interface AskOptions {
-  fetchFn?: typeof fetch;
+  connect?: ConnectSse;
   signal?: AbortSignal;
   /** Called with each status the stream reports, such as EXECUTING_QUERY. */
   onStatus?: (status: string) => void;
 }
 
-/** Sends the question and reads the stream to its end. */
-export async function askGenie(question: string, { fetchFn = (...a) => fetch(...a), signal, onStatus }: AskOptions = {}): Promise<GenieAnswer> {
-  const res = await fetchFn("/api/genie/default/messages", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify({ content: question }),
-    signal,
-  });
-  if (!res.ok || !res.body) throw new Error(res.status === 404 ? "the Genie space is not connected to this app" : `Genie answered ${res.status}`);
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
+/**
+ * Sends the question and reads the stream to its end, with AppKit's `connectSSE` as genie_map does (no retry: asking
+ * twice would be a second question). It reports a connection that failed, such as a space that is not connected.
+ */
+export async function askGenie(question: string, { connect = connectSSE as ConnectSse, signal, onStatus }: AskOptions = {}): Promise<GenieAnswer> {
   const events: GenieEvent[] = [];
-  let buffer = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
-    const parsed = parseSse(done ? `${buffer}\n\n` : buffer);
-    buffer = parsed.rest;
-    for (const e of parsed.events) {
-      events.push(e);
-      if (e.type === "status" && "status" in e) onStatus?.(String(e.status));
-    }
-    if (done) break;
+  let failure: unknown;
+  await connect({
+    url: "/api/genie/default/messages",
+    payload: { content: question },
+    maxRetries: 0,
+    signal,
+    onMessage: async (m) => {
+      if (!m.data) return;
+      try {
+        const e = JSON.parse(m.data) as GenieEvent;
+        events.push(e);
+        if (e.type === "status" && "status" in e) onStatus?.(String(e.status));
+      } catch {
+        // A malformed event is skipped, as in genie_map.
+      }
+    },
+    onError: (e) => {
+      failure = e;
+    },
+  });
+  // A stream that ended early after an answer is still an answer; one that never gave one is the failure.
+  const answered = events.some((e) => e.type === "message_result" || e.type === "error");
+  if (failure && !answered) {
+    const msg = failure instanceof Error ? failure.message : String(failure);
+    throw new Error(/HTTP 404/.test(msg) ? "the Genie space is not connected to this app" : /HTTP \d+/.test(msg) ? `Genie answered ${msg.replace("HTTP ", "")}` : msg);
   }
   if (events.length === 0) throw new Error("Genie sent no answer");
   return summarize(events);

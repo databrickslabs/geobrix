@@ -47,6 +47,8 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
         if (s.reveals !== undefined && !(Number.isInteger(s.reveals) && s.reveals >= 1)) problems.push(`${where}: reveals must be an integer of 1 or more`);
       }
       if (s.kind === "panel" && !s.panel) problems.push(`${where}: a panel step needs a panel`);
+      if (s.layout !== undefined && s.layout !== "wide") problems.push(`${where}: layout must be "wide"`);
+      if (s.layout === "wide" && s.over_map) problems.push(`${where}: a wide panel is not over the map`);
       if (s.kind === "map" && !s.view) problems.push(`${where}: a map step needs a view`);
       if (s.view) {
         const v = s.view;

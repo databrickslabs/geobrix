@@ -227,11 +227,11 @@ describe("the diagrams match Strata's own sources and claims", () => {
     expect(all).not.toMatch(/bad records are kept in their own table|cannot be read aside/);
   });
 
-  test("the hero polygon's measured numbers are in the copy", () => {
+  test("the hero polygon's size is in the copy as rounded figures; the card shows the registry's own", () => {
     const e = explainers["reg-monster"];
-    expect(e.headline).toMatch(/229,791 vertices/);
-    expect(e.lead).toMatch(/4,338 parts and 2,624 holes/);
-    expect(JSON.stringify(e)).not.toMatch(/huge/);
+    expect(e.headline).toMatch(/about 230,000 vertices/);
+    expect(e.lead).toMatch(/about 230,000 vertices in more than 4,300 parts/);
+    expect(JSON.stringify(e)).not.toMatch(/huge|229,791|4,338|2,624/);
   });
 
   test("the raster diagram shows Strata's rasters", () => {

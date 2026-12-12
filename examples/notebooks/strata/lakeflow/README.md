@@ -6,7 +6,7 @@ A [Lakeflow job](https://docs.databricks.com/aws/en/jobs/) built as a [Databrick
 
 ## What is in the bundle
 
-The job `strata_lf_job` holds six tasks: `verify`, then `land`, `bronze`, `pipeline` and `tiles` in that order, and `raster_tiles`, which follows `land`.
+The job `strata_lf_job` holds eight tasks: `verify`, then `land`, `bronze`, `pipeline` and `tiles` in that order, and `raster_tiles` and `replay_fixture`, which follow `land`, and `telemetry_setup`, which has no predecessor. The telemetry pipeline `strata_lf_telemetry` and the job `strata_lf_telemetry_grant` are separate resources (item 7).
 
 1. **verify** checks each workspace feature Strata uses and prints one table. It writes the same rows to `<catalog>.<schema>.verify_report`. It creates the schema and the Volume when they are missing.
 
@@ -99,6 +99,22 @@ Choices that shape the rasters:
 - **A pyramid is split by tile.** The renderer decodes the window of a virtual tile, and a Serverless task allows 64 MiB, so one job for each tile of z11 (z15 for NAIP) reads its window and renders the zooms from there up, keeping only the tiles inside its parent. One job reads the whole raster from an overview for the zooms above. A source that is too big gives no rows, and the task checks the tile counts against the raster's extent.
 - **`aoi_raster_stats` is a UC SQL function** (`serving/sql/aoi_raster_stats.sql`) with `slope_gt_10pct_acres`, `disturbed_acres` (NLCD classes 21 to 24 plus barren class 31, as a proxy for a cleared pad), `mean_slope_pct` and three elevation metrics. It reads a window of each raster with `gbx_rst_fromfile`, at a coarser resolution when the AOI is large, and returns 0 for an AOI the rasters do not cover. It runs on a SQL warehouse. Lakehouse//RT cannot run it: RT refuses a table with a FILE column, and a Python UDF that reads a Volume.
 
+7. **Telemetry** is the live gauge feed. The app sends recorded USGS readings through Zerobus into a Delta table; a small pipeline turns them into a silver table with a GEOMETRY and a table of the latest reading of each gauge.
+
+| Piece | What it does |
+|---|---|
+| `telemetry_setup` (task) | `ingest/raw_table.py` creates `telemetry_raw(gauge_id STRING, ts TIMESTAMP, payload VARIANT, ingested_at TIMESTAMP)`, the Zerobus target. It is not a dataset of the pipeline, because Zerobus writes into it directly. Run it before the first update of the pipeline |
+| `replay_fixture` (task) | `replay/build_replay.py` reads `raw/usgs_water/` and writes `<volume>/replay/usgs_<date>.jsonl`: one JSON line `{gauge_id, ts, lon, lat, parameter, unit, value, site_name}` for each reading, sorted by `ts`. Each site gives one parameter (discharge, else gage height, and so on), the last `replay_hours` hours, one reading in each `replay_step_minutes`. The app replays this file |
+| `strata_lf_telemetry` (pipeline) | `transformations/telemetry.py`. The streaming table `telemetry` reads `telemetry_raw` and has `value`, `unit`, `parameter` and `site_name` from the VARIANT payload (`payload:value::double`), and `geom` as `GEOMETRY(4326)` from `payload:lon` and `payload:lat`. `gauges_latest(gauge_id, ts, value, trend, geom)` is a materialized view of the newest reading of each gauge. The pipeline needs no wheel |
+| `strata_lf_telemetry_grant` (job) | Run once after the app is deployed: it grants the app's service principal `MODIFY` and `SELECT` on `telemetry_raw` and `SELECT` on `telemetry` and `gauges_latest`. The application id is asked of the app (`app_name`), so it is not in the bundle |
+
+- **`ts` is the time the producer sent the reading;** `source_ts` is the time the gauge recorded it, from `payload:source_ts`. A reading without `source_ts` counts from `ts`.
+- **`trend` is rising, falling or flat over the 24 hours before the gauge's newest reading.** It is the sign of the least-squares slope of the gauge time. The slope counts as flat when it is under 1 percent of the 24 hour mean in a day. A gauge with fewer than two readings has no trend (null).
+- **`telemetry_raw` has no column default.** Zerobus refuses a table that has one, so `ingested_at` is not filled when the row lands. `telemetry.ingested_at` is the time the Delta file of the row landed (`_metadata.file_modification_time`, to the second), and it is the time the arrival latency starts from.
+- **Resetting the demo:** `DELETE FROM telemetry_raw` does not stop the stream (the pipeline reads with `skipChangeCommits`). `telemetry` keeps its old rows until a full refresh of that table.
+- **Triggered or continuous:** `telemetry_continuous=false` (the default) runs an update when you start one, about 90 seconds on Serverless, most of it start-up. `true` runs the pipeline continuously: a row is in `telemetry` a few seconds after Zerobus lands it, and `gauges_latest` follows within a minute or two. A job task cannot start an update of a continuous pipeline, so the pipeline is not a task of `strata_lf_job`: start it with `databricks bundle run strata_lf_telemetry`. A continuous pipeline starts at deploy, so create the table first (`--only telemetry_setup`) and start the pipeline again if its first update failed for the missing table.
+- **A table made earlier with a column default** must be dropped and made again: `CREATE TABLE IF NOT EXISTS` does not change it.
+
 The transformations call the product `st_*` functions through `transformations/_geo.py`. The host tests pass shapely stand-ins for them; the dev run checks the product functions.
 
 ## Deploy and run
@@ -134,6 +150,10 @@ The target `dev` is the default. The target `run` is the workspace the demo runs
 | `raster_steps` | empty | Steps of `raster_tiles` (`derive`, `rasters`, `tiles`, `publish`, `serving`, `check`); empty runs every step |
 | `raster_tilesets` | empty | Tilesets of `raster_tiles` (`naip`, `hillshade`, `slope`); empty takes all |
 | `raster_force` | `false` | `true` makes the raster COGs again, whatever is on the Volume |
+| `telemetry_continuous` | `false` | `true` runs the telemetry pipeline continuously; otherwise it runs an update when you start one |
+| `replay_hours` | `24` | Hours of readings, back from the newest, that the replay file holds |
+| `replay_step_minutes` | `30` | The replay file keeps one reading of a gauge in this many minutes |
+| `app_name` | `strata` | The Databricks App whose service principal the grant job grants |
 | `gbx_uc_schema` | empty | The `catalog.schema` that already has the GeoBrix UC functions; empty installs them in `<schema>_gbx` |
 | `gbx_wheel` | the staged env6 wheel | The GeoBrix wheel the tasks install |
 

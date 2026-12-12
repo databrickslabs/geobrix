@@ -80,6 +80,8 @@ def _stack(t, xy):
 
 @F.udf(BinaryType())
 def _point(x, y):
+    if x is None or y is None:  # st_point of a null coordinate is null
+        return None
     return shapely.to_wkb(shapely.Point(x, y))
 
 

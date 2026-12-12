@@ -754,3 +754,33 @@ def test_a_slice_over_the_stage_cap_is_refused(tmp_path, monkeypatch):
     )
     with pytest.raises(StageTooLargeError, match="GBX_STAGE_MAX_BYTES"):
         _fromfile_impl(value, "GTiff", True)
+
+
+def test_a_window_read_that_fails_for_a_reason_other_than_the_file_raises(
+    tmp_path, monkeypatch
+):
+    """A bad or missing file is NULL, as the whole-file read gives; a defect in the read is not hidden as a NULL tile."""
+    p = tmp_path / "ok.tif"
+    p.write_bytes(_cog_bytes())
+    geom = sg.box(0, 0, 1, 1).wkb
+
+    def boom(exc):
+        def fail(*args, **kwargs):
+            raise exc
+
+        return fail
+
+    monkeypatch.setattr(
+        prx,
+        "_fromfile_clip_target",
+        boom(rasterio.errors.RasterioIOError("not a raster")),
+    )
+    assert (
+        _fromfile_impl(str(p), "GTiff", True, geom=geom) is None
+    )  # an I/O failure is NULL
+    monkeypatch.setattr(prx, "_fromfile_clip_target", boom(FileNotFoundError("gone")))
+    assert _fromfile_impl(str(p), "GTiff", True, geom=geom) is None
+    for exc in (ValueError("a defect"), KeyError("k"), MemoryError()):
+        monkeypatch.setattr(prx, "_fromfile_clip_target", boom(exc))
+        with pytest.raises(type(exc)):
+            _fromfile_impl(str(p), "GTiff", True, geom=geom)

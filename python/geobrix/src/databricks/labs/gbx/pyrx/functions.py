@@ -1194,9 +1194,10 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
         raise  # an actionable, user-visible refusal, not a bad path
     except DriverPolicyError as exc:
         return _serde.build_error_tile(str(exc), 0)
-    except (
-        Exception
-    ):  # noqa: BLE001 - a bad/missing path is NULL, matching the whole-file read
+    except OSError:
+        # a bad or missing path, a file that is no raster, an unreadable block (rasterio's RasterioIOError is an OSError) is
+        # NULL, matching the whole-file read. Any other failure is a defect and raises with its own message: a NULL tile would
+        # look like a raster with nothing in it.
         return None
 
 
@@ -1352,9 +1353,10 @@ def _fromfile_slice(path, local, drv, materialize, cap_bytes, span):
         raise  # an actionable, user-visible refusal, not a bad path
     except DriverPolicyError as exc:
         return _serde.build_error_tile(str(exc), 0)
-    except (
-        Exception
-    ):  # noqa: BLE001 - a bad/missing path is NULL, matching the whole-file read
+    except OSError:
+        # a bad or missing path, a file that is no raster, an unreadable block (rasterio's RasterioIOError is an OSError) is
+        # NULL, matching the whole-file read. Any other failure is a defect and raises with its own message: a NULL tile would
+        # look like a raster with nothing in it.
         return None
 
 

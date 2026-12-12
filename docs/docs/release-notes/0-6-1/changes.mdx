@@ -144,6 +144,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The JVM level of `gbx_rst_tilexyz` still gives a transparent image for such a materialized tile. The session and Unity Catalog levels raise.
   - A materialized tile over the cap now raises `WindowOverReadCap`, a `ValueError` as before.
 
+### A window of a file that cannot be read {#raster-fromfile-window}
+
+- **`gbx_rst_fromfile` with a `geom` or a `resolution` gives NULL only for a file it cannot read.**
+  - A missing path, a file that is no raster and a block GDAL cannot read still give NULL.
+  - Before, any other failure in the window read gave NULL too, so a defect looked like a raster with nothing in it.
+  - Now such a failure raises, with its own message.
+
 ### Bounding box of a raster {#raster-boundingbox}
 
 - **`gbx_rst_boundingbox` returns the same ring at every level, for every raster orientation.**

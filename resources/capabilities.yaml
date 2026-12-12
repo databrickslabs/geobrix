@@ -169,11 +169,12 @@ guides:
     summary: >-
       Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. The sample
       downloaders fetch open datasets for the examples: Overture buildings, NAIP, 3DEP elevation, LiDAR, Sentinel-5P,
-      EMIT, HLS, WorldPop, gridded weather and Texas wells. The sample data bundles are in the get-started guide.
+      EMIT, HLS, WorldPop, gridded weather, Texas wells and any ArcGIS feature layer. The sample data bundles are in the
+      get-started guide.
     docs:
       - api/stac
     packages: [stac, earthdata, sample]
-    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, naip, hls, sample, downloader, overture, dem, open-data]
+    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, naip, hls, sample, downloader, overture, dem, open-data, arcgis, featureserver]
     skill: geobrix
 
   - id: geobrix-guide-zarr-data-cubes

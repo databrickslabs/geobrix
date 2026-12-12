@@ -14,6 +14,7 @@ from databricks.labs.gbx.sample._bundle import (
     run_complete_bundle,
     run_essential_bundle,
 )
+from databricks.labs.gbx.sample.arcgis import ArcGisFeatureDownloader
 from databricks.labs.gbx.sample.csb import CsbDownloader, download_csb_state
 from databricks.labs.gbx.sample.dem import DemDownloader, download_dem_aoi
 from databricks.labs.gbx.sample.emit import EmitDownloader, download_emit_aoi
@@ -46,6 +47,7 @@ from databricks.labs.gbx.sample.worldpop import (
 )
 
 __all__ = [
+    "ArcGisFeatureDownloader",
     "CsbDownloader",
     "DemDownloader",
     "EmitDownloader",

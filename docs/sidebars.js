@@ -121,6 +121,7 @@ const sidebars = {
         'sample-data/grace-da-downloader',
         'sample-data/hls-downloader',
         'sample-data/csb-downloader',
+        'sample-data/arcgis-downloader',
       ],
     },
     {

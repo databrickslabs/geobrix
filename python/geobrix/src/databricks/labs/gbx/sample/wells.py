@@ -16,33 +16,13 @@ import warnings
 from datetime import datetime
 from typing import Sequence
 
+from databricks.labs.gbx.sample.arcgis import _default_get, _more_pages
+
 WELLSHL_URL = (
     "https://services3.arcgis.com/8jYUORGmDUL39WkJ/arcgis/rest/"
     "services/WellSHL/FeatureServer/0/query"
 )
 _FLOOR = 1024
-
-
-def _default_get(url, params):
-    import requests
-
-    r = requests.get(url, params=params, timeout=120)
-    r.raise_for_status()
-    return r.json()
-
-
-def _more_pages(gj) -> bool:
-    """True when the server says more rows follow this page.
-
-    ArcGIS reports ``exceededTransferLimit`` at the top level of an ``f=json`` response
-    but under the ``properties`` member of an ``f=geojson`` FeatureCollection, e.g.
-    ``{"type": "FeatureCollection", "properties": {"exceededTransferLimit": true},
-    "features": [...]}``. Read both; reading only the top level stops after page 1.
-    """
-    if gj.get("exceededTransferLimit"):
-        return True
-    props = gj.get("properties")
-    return bool(isinstance(props, dict) and props.get("exceededTransferLimit"))
 
 
 class WellsDownloader:

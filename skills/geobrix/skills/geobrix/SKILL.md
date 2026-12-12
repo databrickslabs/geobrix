@@ -62,7 +62,7 @@ A name without `gbx_` is not a GeoBrix SQL function. There are no aliases: one c
 
 - `from databricks.labs.gbx.stac import StacClient` (needs the `stac` extra) searches a STAC catalog and downloads assets
   across the cluster. The default catalog is Planetary Computer.
-- `databricks.labs.gbx.sample` has downloaders: `OvertureClient`, `NaipDownloader`, `DemDownloader`, `EmitDownloader` and more.
+- `databricks.labs.gbx.sample` has downloaders: `OvertureClient`, `NaipDownloader`, `DemDownloader`, `EmitDownloader`, `ArcGisFeatureDownloader` (any ArcGIS FeatureServer or MapServer layer) and more.
   EMIT and other Earthdata products need `%pip install "earthaccess>=0.11,<1" "botocore<1.44.0"` as a separate step.
 - Sample data bundles for the examples: https://databrickslabs.github.io/geobrix/docs/sample-data/overview
 

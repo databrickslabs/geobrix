@@ -1,0 +1,132 @@
+---
+sidebar_position: 20
+title: ArcGIS Feature Service Downloader
+---
+
+## ArcGIS Feature Service Downloader
+
+`ArcGisFeatureDownloader` fetches the features of **any ArcGIS FeatureServer or MapServer layer** that meet a bounding-box AOI. It writes them as one GeoJSON FeatureCollection file, for example in a Unity Catalog Volume.
+
+Use it for public layers from agencies and utilities that publish through ArcGIS REST. It keeps every field the server holds. It does not reproject unless you ask.
+
+:::note Prerequisites
+- GeoBrix installed (the wheel includes `databricks.labs.gbx.sample`)
+- A Unity Catalog Volume that already exists at `/Volumes/{catalog}/{schema}/{volume}/...`, or a local folder
+- `requests` installed (standard with most Python environments)
+- A public layer. The downloader sends no credentials.
+:::
+
+---
+
+## How It Works
+
+1. **`discover(bbox)`** asks the server how many features meet the AOI (`returnCountOnly`). No file is written.
+2. **`download(bbox, out_path)`** pages the layer's `query` endpoint (`resultOffset` and `resultRecordCount`) until the server stops reporting `exceededTransferLimit`. It writes each page to a scratch file as it arrives, so memory stays flat.
+3. After the last page, the downloader compares the paged total with the server's count. A mismatch fails the run.
+4. The scratch file then replaces `out_path` in one rename. A failed run leaves no partial file and keeps any earlier file at `out_path`.
+
+The request uses `f=geojson`, an envelope `geometry` in EPSG:4326, `spatialRel=esriSpatialRelIntersects` and `outFields=*`.
+
+The default fetch accepts `https` URLs only. It refuses a host that resolves to a loopback, private, link-local or cloud-metadata address, at every redirect.
+
+---
+
+## API Reference
+
+### `ArcGisFeatureDownloader`
+
+```python
+from databricks.labs.gbx.sample import ArcGisFeatureDownloader
+
+downloader = ArcGisFeatureDownloader(
+    "https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/"
+    "WFIGS_Interagency_Perimeters_Current/FeatureServer"
+)
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `service_url` | `str` | The `https` root of the service, ending in `FeatureServer` or `MapServer`. A full `.../<layer>/query` URL also works. |
+| `layer` | `int` | The layer number. Default `0`. |
+| `out_sr` | `int \| None` | The EPSG code the server reprojects to. Default `4326`. `None` sends no `outSR` and keeps the service's own CRS. |
+| `where` | `str` | The layer's SQL filter. Default `"1=1"`. |
+| `_get` | injectable | A replacement for the fetch, `(url, params) -> dict`, for offline tests. It skips the host checks. |
+
+When `out_sr` is not 4326, the file carries a GeoJSON `crs` member that names it, so GDAL reads the right CRS.
+
+#### `discover(bbox, page_size=1000) → int`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `bbox` | `(minx, miny, maxx, maxy)` | AOI in EPSG:4326 (WGS84 longitude/latitude) |
+| `page_size` | `int` | Accepted for parity with `download`. Unused. |
+
+Returns the server's count as an `int`. It raises `RuntimeError` when the layer does not answer a count.
+
+#### `download(bbox, out_path, *, page_size=1000, fmt="geojson") → dict`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `bbox` | `(minx, miny, maxx, maxy)` | AOI in EPSG:4326 |
+| `out_path` | `str` | The GeoJSON file to write. The parent folder is created when it is missing. |
+| `page_size` | `int` | `resultRecordCount` per request. Keep it at or below the service's `maxRecordCount`. Default `1000`. |
+| `fmt` | `str` | Only `"geojson"` is supported. |
+
+Returns `{"path": ..., "features": ..., "pages": ...}`.
+
+The server can answer a bad query with HTTP 200 and an `error` member. The downloader raises that error as a `RuntimeError`.
+
+---
+
+## Copy-Paste Example
+
+The example counts and downloads the current wildfire perimeters (NIFC WFIGS) in California.
+
+```python
+from databricks.labs.gbx.sample import ArcGisFeatureDownloader
+
+SERVICE = (
+    "https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/"
+    "WFIGS_Interagency_Perimeters_Current/FeatureServer"
+)
+AOI_BBOX = (-125.0, 32.0, -114.0, 42.0)  # lon/lat, EPSG:4326
+OUT = "/Volumes/main/default/geobrix_samples/arcgis/perimeters.geojson"
+
+downloader = ArcGisFeatureDownloader(SERVICE, layer=0)
+
+# Step 1 - discover: the server's count (no file written)
+print(f"... {downloader.discover(AOI_BBOX):,} features meet the AOI")
+
+# Step 2 - download: page and write one GeoJSON file
+result = downloader.download(AOI_BBOX, OUT, page_size=500)
+print(result)
+# {'path': '/Volumes/main/default/geobrix_samples/arcgis/perimeters.geojson', 'features': 2, 'pages': 1}
+
+# Step 3 - read it with the GeoJSON reader
+df = spark.read.format("geojson_gbx").load(OUT)
+df.show(3)
+```
+
+### Keep the service's CRS
+
+Pass `out_sr=None` to keep the CRS the service stores. The GeoJSON then holds the server's own coordinates.
+
+```python
+downloader = ArcGisFeatureDownloader(SERVICE, out_sr=None)
+```
+
+### Filter by attribute
+
+```python
+downloader = ArcGisFeatureDownloader(SERVICE, where="poly_GISAcres > 1000")
+```
+
+:::tip A layer URL from a catalog
+A catalog lists a layer as `.../FeatureServer/<n>`. Pass the part before `<n>` as `service_url`, and `<n>` as `layer`.
+:::
+
+---
+
+## Related
+
+[`WellsDownloader`](./wells-downloader) and [`FirePerimeterDownloader`](./fire-perimeter-downloader) page one fixed layer each and return a DataFrame. `ArcGisFeatureDownloader` takes any layer and writes one GeoJSON file.

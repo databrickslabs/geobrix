@@ -161,6 +161,7 @@ Beyond the curated NYC/London bundles, GeoBrix ships downloader clients. They fe
 | [GRACE-DA](./grace-da-downloader) | NASA GES DISC | Weekly groundwater and soil-moisture percentiles at 0.125° (NetCDF-4). |
 | [HLS](./hls-downloader) | NASA LP DAAC | Harmonized Landsat and Sentinel-2 red, NIR and Fmask COGs at 30 m. |
 | [Crop Sequence Boundaries](./csb-downloader) | USDA NASS (HTTPS zip) | Field polys with a crop code per year (2018-2025), clipped to one state. |
+| [ArcGIS Feature Service](./arcgis-downloader) | Any public ArcGIS FeatureServer or MapServer layer | The features that meet an AOI, paged into one GeoJSON file with the server's own fields. |
 
 For a file that no downloader covers, `databricks.labs.gbx.sample.fetch_files` fetches plain HTTPS files to a Volume the same way.
 A valid file stays, and a re-run fetches only what is missing or broken.

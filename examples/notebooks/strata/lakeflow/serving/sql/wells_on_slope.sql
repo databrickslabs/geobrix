@@ -55,15 +55,24 @@ falling AS (
   FROM ws JOIN {{gauges}} g ON {{st_intersects}}(ws.geom, g.geom) AND g.trend = 'falling'
   GROUP BY ws.huc
 ),
+-- the watershed of each well of the area, from wells_in (not from the sampled wells): the sampled wells are then read once, by the
+-- final SELECT, so Spark calls gbx_rst_samplepoints once per query (a CTE read twice is inlined and computed twice)
 well_ws AS (
-  SELECT st.well_id, ws.huc, ws.name
-  FROM steep st CROSS JOIN ws
-  WHERE {{st_intersects}}(ws.geom, st.geom)
+  SELECT wi.well_id, ws.huc, ws.name
+  FROM wells_in wi CROSS JOIN ws
+  WHERE {{st_intersects}}(ws.geom, wi.geom)
+),
+-- the rows sorted as one array (steepest first, then by well id), not by ORDER BY: a global sort samples its input in a job of its
+-- own, which would call gbx_rst_samplepoints a second time
+picked AS (
+  SELECT named_struct(
+           'k', -CAST(st.slope_pct AS DOUBLE), 'id', st.well_id, 'huc', x.huc,
+           'well_id', st.well_id, 'state', st.state, 'operator', st.operator, 'status', st.status,
+           'lon', {{st_x}}(st.geom), 'lat', {{st_y}}(st.geom), 'slope_pct', CAST(st.slope_pct AS DOUBLE),
+           'huc12', x.huc, 'watershed', x.name, 'gauges_falling', CAST(coalesce(f.n, 0) AS INT)) AS r
+  FROM steep st
+  LEFT JOIN well_ws x ON x.well_id = st.well_id
+  LEFT JOIN falling f ON f.huc = x.huc
 )
-SELECT st.well_id, st.state, st.operator, st.status, {{st_x}}(st.geom) AS lon, {{st_y}}(st.geom) AS lat,
-       CAST(st.slope_pct AS DOUBLE) AS slope_pct, x.huc AS huc12, x.name AS watershed,
-       CAST(coalesce(f.n, 0) AS INT) AS gauges_falling
-FROM steep st
-LEFT JOIN well_ws x ON x.well_id = st.well_id
-LEFT JOIN falling f ON f.huc = x.huc
-ORDER BY st.slope_pct DESC, st.well_id
+SELECT o.well_id, o.state, o.operator, o.status, o.lon, o.lat, o.slope_pct, o.huc12, o.watershed, o.gauges_falling
+FROM (SELECT array_sort(collect_list(r)) AS a FROM picked) LATERAL VIEW inline(a) o

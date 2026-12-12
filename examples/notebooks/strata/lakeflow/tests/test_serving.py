@@ -969,6 +969,14 @@ def test_the_slope_frame_equals_gbx_rst_sample_well_for_well(gbx_spark, tmp_path
     assert grouped == one and sum(v is not None for v in one.values()) == len(pts) - 2, "all but the NoData pixel and the well outside"
 
 
+def test_a_cell_whose_tile_does_not_open_keeps_its_wells_with_a_null_slope(gbx_spark, tmp_path):
+    """gbx_rst_samplepoints of a NULL tile is NULL; arrays_zip of it would drop the cell's wells. They stay, each NULL."""
+    path, tf = slope_raster(tmp_path)
+    pts = [lonlat_of_pixel(tf, r, c) for r, c in [(1, 1), (5, 9), (30, 30)]]
+    frame = T.well_slope_frame(wells_frame(gbx_spark, pts), str(tmp_path / "missing.tif"), partitions=2)
+    assert {r.well_id: r.slope_pct for r in frame.collect()} == {"w0": None, "w1": None, "w2": None}
+
+
 @pytest.mark.parametrize("lon,lat", [(float("nan"), 32.0), (-104.0, float("inf")), (None, 32.0)])
 def test_a_well_without_finite_coordinates_has_a_null_slope_and_does_not_fail_its_cell(gbx_spark, tmp_path, lon, lat):
     path, tf = slope_raster(tmp_path)

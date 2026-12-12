@@ -7,7 +7,7 @@ Steps (`--steps`, default all but `measure`):
 2. `terrain`    `wells_slope`: the ground slope at each well, sampled from the slope raster with GeoBrix `gbx_rst_samplepoints`, one
                 call for the wells of each 0.1 degree cell, at the raster's own 10 m.
                 The terrain does not change, so the basin-wide function reads this table and not the raster.
-3. `functions`  the GeoBrix function `gbx_rst_sample` in the GeoBrix schema, and the gold functions `screen_aoi`, `wells_on_slope`,
+3. `functions`  the GeoBrix functions `gbx_rst_sample` and `gbx_rst_samplepoints` in the GeoBrix schema, and the gold functions `screen_aoi`, `wells_on_slope`,
                 `assets_near`, `latest_readings` and `tile` in the Strata schema. On a SQL warehouse: a job session cannot create
                 a function that reads a FILE column.
 4. `comments`   a comment on every table and column the functions and the agent use, and the `strata_asset_class` tag.
@@ -147,6 +147,10 @@ def well_slope_frame(wells, path, cell_deg=0.1, partitions=64):
         keyed.groupBy("cx", "cy").agg(F.collect_list(F.struct("well_id", "geom")).alias("w")).repartition(partitions, "cx", "cy").crossJoin(tile)
     )
     sampled = grouped.select(F.col("w.well_id").alias("ids"), rx.rst_samplepoints("tile", F.col("w.geom"), F.lit("EPSG:4326")).alias("vals"))
+    # a NULL result (the tile did not open) keeps its cell's wells, each with a NULL slope: arrays_zip of a NULL array is NULL,
+    # and inline of NULL gives no rows
+    nulls = F.array_repeat(F.lit(None).cast("array<double>"), F.size("ids"))
+    sampled = sampled.select("ids", F.coalesce(F.col("vals"), nulls).alias("vals"))
     return sampled.select(F.inline(F.arrays_zip("ids", "vals"))).select(
         F.col("ids").alias("well_id"), F.col("vals").getItem(0).cast("double").alias("slope_pct")
     )
@@ -170,6 +174,9 @@ def terrain(sql, spark, S, c):
     well_slope_frame(wells, path).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
     n, with_slope = spark.sql(f"SELECT count(*), count(slope_pct) FROM {table}").first()
     say(f"TERRAIN {table}: {n} wells, {with_slope} with a slope ({time.time() - t0:.0f}s), from {path}")
+    expected = wells.count()
+    if n != expected:
+        raise RuntimeError(f"{table} has {n} wells, {s}.wells {expected}. Fix: every well must have a row; check the terrain step's grouping.")
     if with_slope == 0:
         raise RuntimeError(f"no well has a slope in {table}. Fix: check that the slope raster {path} covers the wells.")
 

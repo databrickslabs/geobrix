@@ -398,14 +398,13 @@ def test_every_sql_file_that_reads_a_raster_window_sizes_it_with_the_shared_expr
 
 
 def test_wells_on_slope_samples_every_well_of_the_area_in_one_call(spark, world):
-    """The wells of the area go to gbx_rst_samplepoints as one array, not one call per well. Spark inlines the CTE and the plan
-    uses the sampled wells twice (the steep wells and their watersheds), so it may call the function twice: each call holds
-    every well of the area."""
+    """The wells of the area go to gbx_rst_samplepoints as one array, in one call per query (the sampled wells are read once by
+    the plan, so the inlined CTE is computed once), not one call per well."""
     G.reset_calls()
     got = steep(spark, floor=0.0)
     n = len({r.well_id for r in got})
     sampled = G.calls("samplepoints")
-    assert 1 <= len(sampled) <= 2 and n > 2
+    assert len(sampled) == 1 and n > 2
     assert all(int(k) >= n for k in sampled)
     assert "gbx_rst_samplepoints(" in GOLD.function_ddl("wells_on_slope", "c", "s", "c.g")
     assert "gbx_rst_sample(" not in GOLD.function_ddl("wells_on_slope", "c", "s", "c.g")

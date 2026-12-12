@@ -48,20 +48,13 @@ from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 from tiles import _terrain as X  # noqa: E402
 
-STEPS = ("terrain", "terrain_publish", "terrain_check", "viewshed", "contours", "products", "view")
+STEPS = ("terrain", "terrain_check", "viewshed", "contours", "products", "view")
 AOI_WKTS = {"hero": HERO_AOI_WKT, "escarpment": ESCARPMENT_AOI_WKT}
 REGISTER = [
     "gbx_rst_fromfile", "gbx_rst_terrainpyramid", "gbx_rst_terraindecode", "gbx_rst_sample", "gbx_rst_stats_partial", "gbx_rst_viewshed",
     "gbx_rst_color_relief", "gbx_rst_xyzpyramid", "gbx_rst_polygonize", "gbx_rst_pixelwidth", "gbx_rst_pixelheight",
     "gbx_rst_contour", "gbx_rst_isoband", "gbx_rst_clip", "gbx_rst_cog_convert", "gbx_st_asmvt_pyramid",
 ]
-
-# the GeoBrix call that makes each output, as text (the app's under-the-hood drawer shows it, and the table comment carries it)
-TERRAIN_CALL = (
-    "gbx_rst_terrainpyramid(gbx_rst_fromfile(dem_10m, NULL, window, 'EPSG:4326', res), min_z, max_z, 'terrain-rgb', 'PNG', 256, 'bilinear') "
-    "-> gbx_tiles_write(..., tile_type='png', encoding='terrain-rgb')"
-)
-
 
 def say(msg):
     print(msg, flush=True)
@@ -97,7 +90,7 @@ def terrain_inputs(c):
 def build_terrain(spark, c):
     """Render, write and publish the terrain tileset, one zoom at a time (each zoom is its own Spark job, so each has its own time)."""
     dem, table, bounds, _outline, zone, keys = terrain_inputs(c)
-    meta = terrain_metadata()
+    meta = terrain_metadata(dem)
     say(f"TERRAIN dem {dem} bounds {tuple(round(b, 4) for b in bounds)}; zone tiles z12-14: {len(keys)} in {len(zone)} boxes")
     timing = []
     for z in range(X.BASIN_ZOOMS[0], X.LEASE_ZOOMS[1] + 1):
@@ -109,38 +102,30 @@ def build_terrain(spark, c):
         r = spark.table(table).where((F.col("tileset") == X.TERRAIN_TILESET) & (F.col("z") == z)).agg(F.count("*").alias("n"), F.sum(F.length("tile")).alias("bytes"), F.max(F.length("tile")).alias("largest")).collect()[0]
         say(f"ZOOM terrain z{z}: {r.n} tiles, {r.bytes} bytes, largest {r.largest}, {len(jobs)} jobs, {secs:.1f}s")
         timing.append((z, r.n, r.bytes, len(jobs), secs))
-    comment(spark, table, f"Terrain-RGB web tiles (PNG, encoding terrain-rgb, 0.1 m steps; the MapLibre raster-dem encoding mapbox) of the 3DEP 10 m DEM, keyed by the PMTiles tile id: z8-11 over the basin, z12-14 over each preset lease and 10 km around it. Made by {TERRAIN_CALL}")
+    comment(spark, table, f"Terrain-RGB web tiles (PNG, encoding terrain-rgb, 0.1 m steps; the MapLibre raster-dem encoding mapbox) of the 3DEP 10 m DEM, keyed by the PMTiles tile id: z8-11 over the basin, z12-14 over each preset lease and 10 km around it. Made by {X.terrain_call(dem)}")
     say(f"TERRAIN {table}: {sum(t[1] for t in timing)} tiles in {sum(t[4] for t in timing):.0f}s")
     publish_terrain(spark, c, meta)
     check_terrain(spark, c)
     return timing
 
 
-def terrain_metadata():
-    return {"name": X.TERRAIN_TILESET, "description": "Terrain-RGB (Mapbox encoding, 0.1 m steps) tiles of the 3DEP 10 m DEM: the basin at z8-11, each lease and 10 km around it at z12-14", "attribution": X.ATTRIBUTION}
+def terrain_metadata(dem):
+    return {
+        "name": X.TERRAIN_TILESET, "description": "Terrain-RGB (Mapbox encoding, 0.1 m steps) tiles of the 3DEP 10 m DEM: the basin at z8-11, each lease and 10 km around it at z12-14",
+        "attribution": X.ATTRIBUTION, "gbx_call": X.terrain_call(dem),
+    }
 
 
 def publish_terrain(spark, c, meta=None):
-    """Set the bounds of the terrain table to the DEM's, then export `terrain.pmtiles`.
-
-    `gbx_tiles_write` takes the bounds from the tiles of the top zoom, which here are the leases' (z12-14); the basin tiles of z8-11 reach
-    beyond them, and a client that honours the TileJSON bounds would never ask for those. The DEM's own extent is the extent of the
-    terrain, so the table property (what `gbx_tiles_tilejson` reports) is set to it. The PMTiles writer frames the header with the tiles of
-    the top zoom whatever the table says, so the archive's header bounds stay the leases': a client of the archive gives the source its
-    own `bounds` (a MapLibre source option wins over the TileJSON).
-    """
+    """Export `terrain.pmtiles` from the table (once: `gbx_tiles_to_pmtiles` frames the header with the finest coverage, the basin included)."""
     from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
 
-    d = dirs(c)
-    _dem, table, bounds, _outline, _zone, _keys = terrain_inputs(c)
-    west, south, east, north = X.rounded_bounds(bounds)
-    centre = [(west + east) / 2, (south + north) / 2, X.BASIN_ZOOMS[0]]
-    spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('gbx.tiles.bounds' = '[{west}, {south}, {east}, {north}]', 'gbx.tiles.center' = '{centre}')")
-    path = f"{d['tiles']}/terrain.pmtiles"
-    os.makedirs(d["tiles"], exist_ok=True)
+    dem, table = terrain_inputs(c)[:2]
+    path = f"{dirs(c)['tiles']}/terrain.pmtiles"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     t0 = time.time()
-    gbx_tiles_to_pmtiles(spark, table, path, tileset=X.TERRAIN_TILESET, metadata=meta or terrain_metadata())
-    say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {time.time() - t0:.1f}s; table bounds set to the DEM's {[west, south, east, north]}")
+    gbx_tiles_to_pmtiles(spark, table, path, tileset=X.TERRAIN_TILESET, metadata=meta or terrain_metadata(dem))
+    say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {time.time() - t0:.1f}s")
 
 
 def check_terrain(spark, c):
@@ -267,23 +252,20 @@ def check_published(spark, table, path, info, n_tiles, bounds=None):
     if info["tile_type"] != "png" or info["tile_count"] != n_tiles:
         raise RuntimeError(f"check failed: {path} is {info['tile_type']} with {info['tile_count']} tiles, expected png with {n_tiles}.")
     if bounds is not None:
-        want = X.rounded_bounds(bounds)
         import json
 
-        got_table = json.loads(props["gbx.tiles.bounds"])
-        say(f"CHECK terrain bounds: DEM {list(want)}, table {got_table}; the archive header frames the z14 tiles only: {list(info['bounds'])}")
-        if any(abs(a - b) > 1e-6 for a, b in zip(got_table, want)):
-            raise RuntimeError(f"check failed: the bounds of the table {got_table} are not the DEM's {list(want)}, so a client that reads the TileJSON would not ask for the basin tiles. Fix: run publish_terrain.")
+        table_bounds = json.loads(props["gbx.tiles.bounds"])
+        tj_bounds = tj["bounds"]
+        say(f"CHECK terrain bounds: DEM {[round(v, 4) for v in bounds]}, table {[round(v, 4) for v in table_bounds]}, TileJSON {[round(v, 4) for v in tj_bounds]}, archive header {[round(v, 4) for v in info['bounds']]}")
+        for name, got in (("TileJSON", tj_bounds), ("archive header", info["bounds"])):
+            if any(abs(a - b) > 1e-6 for a, b in zip(got, table_bounds)):
+                raise RuntimeError(f"check failed: the {name} bounds {list(got)} differ from the table's {table_bounds}. Fix: read gbx_tiles_to_pmtiles.")
+        west, south, east, north = table_bounds
+        if west > bounds[0] or south > bounds[1] or east < bounds[2] or north < bounds[3]:
+            raise RuntimeError(f"check failed: the bounds {table_bounds} do not hold the DEM {list(bounds)}, so a client would not ask for the basin tiles. Fix: the writer frames every tile that no finer tile covers.")
 
 
 # --- C. the viewshed ---------------------------------------------------------------------------------------------------------
-
-VIEWSHED_CALL = (
-    "gbx_rst_viewshed(gbx_rst_fromfile('dem_10m.cog', 'GTiff', <10 km window of the pad>, 'EPSG:4326', 10.0), 'POINT(-104.611 31.608)', 10.0, 1.6, 10000.0, 'EPSG:4326')"
-)
-VIEWSHED_TILES_CALL = "gbx_rst_xyzpyramid(gbx_rst_color_relief(<the viewshed>, '<one colour, clear elsewhere>'), 8, 14, 'PNG', 256, 'bilinear')"
-VIEWSHED_AREA_CALL = "gbx_rst_polygonize(<the viewshed>) -> st_makevalid(st_geomfromwkb(geom_wkb, 26913)) -> st_transform(., 4326)"
-
 
 def write_tif(raster_bytes, path):
     """Write GeoTIFF bytes to `path` through a local temp file (a Volume is FUSE: sequential writes, copied in whole)."""
@@ -301,13 +283,26 @@ def write_tif(raster_bytes, path):
     return path
 
 
-def viewshed_tile(spark, dem, pad=X.PAD):
-    """The viewshed of the pad as a Byte tile (255 visible, 0 not), by `gbx_rst_viewshed` on a 10 km window of the DEM."""
+def viewshed_column(dem, pad=X.PAD, observer_height=X.OBSERVER_HEIGHT_M):
+    """The column of the viewshed of the pad (a Byte tile, 255 visible, 0 not): `gbx_rst_viewshed` on a 10 km window of the DEM.
+    `X.viewshed_call` is the text of this call."""
     from databricks.labs.gbx.rasterx import functions as rx
 
     window = rx.rst_fromfile(F.lit(dem), None, F.lit(X.pad_window_wkt(pad)), F.lit("EPSG:4326"), F.lit(10.0))
-    vs = rx.rst_viewshed(window, F.lit(X.pad_wkt(pad)), F.lit(X.OBSERVER_HEIGHT_M), F.lit(X.TARGET_HEIGHT_M), F.lit(X.RADIUS_KM * 1000.0), F.lit("EPSG:4326"))
-    return spark.range(1).select(vs.alias("vs")).collect()[0].vs
+    return rx.rst_viewshed(window, F.lit(X.pad_wkt(pad)), F.lit(observer_height), F.lit(X.TARGET_HEIGHT_M), F.lit(X.RADIUS_KM * 1000.0), F.lit("EPSG:4326"))
+
+
+def viewshed_tile(spark, dem, pad=X.PAD):
+    """The viewshed of the pad as a tile, collected to the driver (the Byte raster is 4 MB)."""
+    return spark.range(1).select(viewshed_column(dem, pad).alias("vs")).collect()[0].vs
+
+
+def visible_pixels_at(spark, dem, observer_height, pad=X.PAD):
+    """The number of visible pixels of the viewshed with a structure of `observer_height` metres on the pad, counted by GeoBrix."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    s = spark.range(1).select(rx.rst_stats_partial(viewshed_column(dem, pad, observer_height))[0].alias("s")).collect()[0].s
+    return int(round(s["sum"] / 255.0))
 
 
 def build_viewshed(spark, c):
@@ -327,11 +322,14 @@ def build_viewshed(spark, c):
     st = spark.range(1).select(rx.rst_stats_partial(vs)[0].alias("s"), rx.rst_pixelwidth(vs).alias("w"), rx.rst_pixelheight(vs).alias("h")).collect()[0]
     visible_px = int(round(st.s["sum"] / 255.0))
     pixel_m2 = float(st.w) * float(st.h)
-    acres = visible_px * pixel_m2 / R_ACRE_M2
-    say(f"VIEWSHED visible {visible_px} of {int(st.s['count'])} pixels: {acres:.1f} acres, {acres * R_ACRE_M2 / 1e6:.2f} km2 (pixel {pixel_m2:g} m2)")
+    acres = visible_px * pixel_m2 / R_ACRE_M2  # projected (UTM): the check compares it with the polygons measured the same way
+    say(f"VIEWSHED visible {visible_px} of {int(st.s['count'])} pixels: {acres:.1f} acres in UTM 13N pixels (pixel {pixel_m2:g} m2)")
     # the tiles
     table_png = fq(c, "tiles_png")
-    meta = {"name": X.VIEWSHED_TILESET, "description": f"Where the proposed pad {pad['pad_id']} can be seen from: ground within {X.RADIUS_KM:g} km that sees a {X.OBSERVER_HEIGHT_M:g} m structure, in one colour, clear elsewhere", "attribution": X.ATTRIBUTION}
+    meta = {
+        "name": X.VIEWSHED_TILESET, "description": f"Where the proposed pad {pad['pad_id']} can be seen from: ground within {X.RADIUS_KM:g} km that sees a {X.OBSERVER_HEIGHT_M:g} m structure, in one colour, clear elsewhere",
+        "attribution": X.ATTRIBUTION, "gbx_call": f"{X.viewshed_call(dem, pad)} -> {X.viewshed_tiles_call(vs_path)}",
+    }
     t1 = time.time()
     overlay = rx.rst_color_relief(vs, X.viewshed_color_table())
     df = spark.range(1).select(overlay.alias("tile"), F.lit(X.VIEWSHED_ZOOMS[0]).alias("zmin"), F.lit(X.VIEWSHED_ZOOMS[1]).alias("zmax"))
@@ -349,18 +347,21 @@ def build_viewshed(spark, c):
     # the area polygons and the summary row
     t2 = time.time()
     polygons = write_viewshed_area(spark, c, vs_path, pad)
-    summary = write_viewshed_summary(spark, c, dem, pad, acres, visible_px, pixel_m2)
+    equal_area_acres = float(spark.table(polygons).agg(F.sum("area_acres")).collect()[0][0])
+    summary = write_viewshed_summary(spark, c, dem, pad, equal_area_acres, visible_px, pixel_m2)
     say(f"VIEWSHED tables {polygons} and {summary} ({time.time() - t2:.1f}s)")
     check_viewshed(spark, c, dem, vs_path, polygons, summary, visible_px, pixel_m2)
     return vs_path
 
 
 R_ACRE_M2 = 4046.8564224
+AREA_CRS = 5070  # the equal-area CRS the acres of the viewshed and the isobands are measured on (NAD83 / Conus Albers)
 
 
 def write_viewshed_area(spark, c, vs_path, pad):
     """`viewshed_area`: one row for each region the pad can be seen from. `gbx_rst_polygonize` traces the visible pixels (in the DEM's
-    UTM CRS), then the product `st_*` functions repair each polygon, measure its area in that CRS and move it to EPSG:4326."""
+    UTM CRS), then the product `st_*` functions repair each polygon, move it to EPSG:4326 and measure its area on the equal-area
+    EPSG:5070 (a UTM pixel count is projected: about 0.08% short of the ground here)."""
     from _geo import PRODUCT
     from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import Window
@@ -368,7 +369,7 @@ def write_viewshed_area(spark, c, vs_path, pad):
     df = spark.range(1).select(rx.rst_fromfile(F.lit(vs_path)).alias("vs"))
     polys = rx.rst_polygonize(df, "vs", 1, 4).where(F.col("value") == 255)
     g = PRODUCT.makevalid(PRODUCT.from_wkb(F.col("geom_wkb"), F.lit(26913)))
-    parts = polys.select(g.alias("g")).withColumn("area_m2", F.call_function("st_area", F.col("g")))
+    parts = polys.select(g.alias("g")).withColumn("area_m2", F.call_function("st_area", F.call_function("st_transform", F.col("g"), F.lit(AREA_CRS))))
     parts = parts.withColumn("part_id", F.row_number().over(Window.orderBy(F.desc("area_m2"), F.call_function("st_astext", F.col("g")))))
     out = parts.select(
         F.lit(pad["pad_id"]).alias("pad_id"), F.col("part_id").cast("int"), (F.col("area_m2") / R_ACRE_M2).alias("area_acres"),
@@ -376,14 +377,15 @@ def write_viewshed_area(spark, c, vs_path, pad):
     ).orderBy("part_id")
     table = fq(c, "viewshed_area")
     out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
-    comment(spark, table, f"The ground from which a {X.OBSERVER_HEIGHT_M:g} m structure on the pad can be seen, within {X.RADIUS_KM:g} km, one row for each connected region: GeoBrix gbx_rst_polygonize of gbx_rst_viewshed, repaired and moved to EPSG:4326 with st_makevalid and st_transform. A plain table; Lakehouse//RT reads it.")
-    for col, text in (("pad_id", "The pad (viewshed_summary.pad_id)"), ("part_id", "Rank of the region by area, largest first"), ("area_acres", "Area of the region in acres, measured in UTM zone 13N"), ("geom", "The region as a GEOMETRY(4326) polygon")):
+    comment(spark, table, f"The ground from which a {X.OBSERVER_HEIGHT_M:g} m structure on the pad can be seen, within {X.RADIUS_KM:g} km, one row for each connected region: GeoBrix gbx_rst_polygonize of gbx_rst_viewshed, repaired and moved to EPSG:4326 with st_makevalid and st_transform, acres on EPSG:5070 (equal-area). A plain table; Lakehouse//RT reads it. Made by {X.viewshed_area_call(vs_path)}")
+    for col, text in (("pad_id", "The pad (viewshed_summary.pad_id)"), ("part_id", "Rank of the region by area, largest first"), ("area_acres", "Area of the region in acres, measured on the equal-area CRS EPSG:5070"), ("geom", "The region as a GEOMETRY(4326) polygon")):
         column_comment(spark, table, col, text)
     return table
 
 
 def write_viewshed_summary(spark, c, dem, pad, acres, visible_px, pixel_m2):
-    """`viewshed_summary`: one row for the pad, with its parameters and the area it can be seen from."""
+    """`viewshed_summary`: one row for the pad, with its parameters and the area it can be seen from. `acres` is the area on the
+    equal-area EPSG:5070; `visible_pixels` and `pixel_m2` are the pixels of the UTM raster."""
     from _geo import PRODUCT
     from databricks.labs.gbx.rasterx import functions as rx
 
@@ -392,7 +394,7 @@ def write_viewshed_summary(spark, c, dem, pad, acres, visible_px, pixel_m2):
         F.lit(pad["pad_id"]).alias("pad_id"), F.lit(pad["aoi_name"]).alias("aoi_name"), PRODUCT.point(F.lit(pad["lon"]), F.lit(pad["lat"]), 4326).alias("pad_geom"),
         F.lit(float(elev)).alias("elevation_m"), F.lit(X.OBSERVER_HEIGHT_M).alias("observer_height_m"), F.lit(X.TARGET_HEIGHT_M).alias("target_height_m"),
         F.lit(X.RADIUS_KM).alias("radius_km"), F.lit(float(acres)).alias("visible_acres"), F.lit(float(acres * R_ACRE_M2 / 1e6)).alias("visible_km2"),
-        F.lit(int(visible_px)).alias("visible_pixels"), F.lit(float(pixel_m2)).alias("pixel_m2"), F.lit(VIEWSHED_CALL).alias("gbx_call"), F.current_timestamp().alias("created_at"),
+        F.lit(int(visible_px)).alias("visible_pixels"), F.lit(float(pixel_m2)).alias("pixel_m2"), F.lit(str(X.viewshed_call(dem, pad))).alias("gbx_call"), F.current_timestamp().alias("created_at"),
     )
     table = fq(c, "viewshed_summary")
     row.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
@@ -401,8 +403,8 @@ def write_viewshed_summary(spark, c, dem, pad, acres, visible_px, pixel_m2):
         "pad_id": "The pad", "aoi_name": "The preset area the pad is on: hero or escarpment", "pad_geom": "The pad as a GEOMETRY(4326) point",
         "elevation_m": "Ground height at the pad in metres", "observer_height_m": "Height of the structure on the pad above the ground, in metres",
         "target_height_m": "Height of the viewer above the ground, in metres", "radius_km": "How far from the pad the viewshed was worked out, in km",
-        "visible_acres": "Area from which the structure can be seen, in acres", "visible_km2": "The same area in square kilometres",
-        "visible_pixels": "Visible 10 m pixels of the viewshed", "pixel_m2": "Area of one pixel in square metres", "gbx_call": "The GeoBrix call that made the viewshed",
+        "visible_acres": "Area from which the structure can be seen, in acres, on the equal-area CRS EPSG:5070", "visible_km2": "The same area in square kilometres",
+        "visible_pixels": "Visible 10 m pixels of the viewshed in UTM zone 13N", "pixel_m2": "Area of one UTM pixel in square metres", "gbx_call": "The GeoBrix call that made the viewshed",
         "created_at": "When the row was written",
     }
     for col, text in cols.items():
@@ -424,13 +426,15 @@ def check_viewshed_tiles(spark, table, vs_path):
 
 
 def check_viewshed(spark, c, dem, vs_path, polygons, summary, visible_px, pixel_m2):
-    """Fail the task unless the viewshed is right in four ways.
+    """Fail the task unless the viewshed is right in five ways.
 
-    1. The observer's own pixel is visible (a pad sees itself).
-    2. The ridge point is NOT visible, and a line of sight cut with numpy straight from the DEM passes at least `RIDGE_MARGIN_M` below the
+    1. The ridge point is NOT visible, and a line of sight cut with numpy straight from the DEM passes at least `RIDGE_MARGIN_M` below the
        terrain there; the clear point IS visible and its line of sight is clear. So the raster agrees with a second method on both sides.
+       (The observer's own pixel is visible too, though GDAL gives that by construction.)
+    2. The height of the structure matters: a 2 m structure is seen from fewer pixels than the 10 m one.
     3. The pixels counted by rasterio are the pixels GeoBrix counted.
-    4. The area of the polygon table equals the raster's visible area to within `AREA_TOLERANCE`, and every polygon is valid.
+    4. The polygons, measured on the UTM raster's own CRS, equal the raster's visible area to within `AREA_TOLERANCE`, and every polygon is valid.
+    5. `viewshed_summary` holds the equal-area acres of the polygons, within 0.5% of the UTM pixels' (a UTM pixel is about 0.08% small here).
     """
     import rasterio
     from databricks.labs.gbx.rasterx import functions as rx
@@ -448,28 +452,27 @@ def check_viewshed(spark, c, dem, vs_path, polygons, summary, visible_px, pixel_
         raise RuntimeError(f"check failed: the point behind the ridge is {ridge} in the viewshed (want 0) and numpy puts the terrain {m_ridge:+.1f} m above the line of sight (want at least {X.RIDGE_MARGIN_M} m).")
     if clear != 255 or m_clear >= 0:
         raise RuntimeError(f"check failed: the clear point is {clear} in the viewshed (want 255) and numpy puts the terrain {m_clear:+.1f} m above the line of sight (want below 0).")
+    low = visible_pixels_at(spark, dem, X.OBSERVER_CONTROL_HEIGHT_M)
+    say(f"CHECK viewshed observer height: {low} visible pixels with a {X.OBSERVER_CONTROL_HEIGHT_M:g} m structure, {visible_px} with {X.OBSERVER_HEIGHT_M:g} m")
+    if not low < visible_px:
+        raise RuntimeError(f"check failed: a {X.OBSERVER_CONTROL_HEIGHT_M:g} m structure is seen from {low} pixels and a {X.OBSERVER_HEIGHT_M:g} m one from {visible_px}: the height does not change the viewshed. Fix: read the viewshed call.")
     with rasterio.open(vs_path) as d:
         n255 = int((d.read(1) == 255).sum())
     if n255 != visible_px:
         raise RuntimeError(f"check failed: rasterio counts {n255} visible pixels, GeoBrix {visible_px}.")
-    row = spark.table(polygons).agg(F.sum("area_acres").alias("a"), F.count("*").alias("n"), F.sum(F.when(F.call_function("st_isvalid", F.col("geom")), 0).otherwise(1)).alias("bad")).collect()[0]
+    utm = F.call_function("st_area", F.call_function("st_transform", F.col("geom"), F.lit(26913))) / R_ACRE_M2
+    row = spark.table(polygons).agg(F.sum(utm).alias("a"), F.sum("area_acres").alias("ea"), F.count("*").alias("n"), F.sum(F.when(F.call_function("st_isvalid", F.col("geom")), 0).otherwise(1)).alias("bad")).collect()[0]
     raster_acres = visible_px * pixel_m2 / R_ACRE_M2
     ok, diff = X.areas_agree(raster_acres, float(row.a))
-    say(f"CHECK viewshed area: raster {raster_acres:.2f} acres ({visible_px} pixels), {row.n} polygons {float(row.a):.2f} acres, difference {diff:.4%} (limit {X.AREA_TOLERANCE:.2%}), {row.bad} invalid")
+    say(f"CHECK viewshed area: raster {raster_acres:.2f} acres ({visible_px} UTM pixels), {row.n} polygons {float(row.a):.2f} acres in UTM ({float(row.ea):.2f} equal-area), difference {diff:.4%} (limit {X.AREA_TOLERANCE:.2%}), {row.bad} invalid")
     if not ok or row.bad:
         raise RuntimeError(f"check failed: the polygons hold {float(row.a):.2f} acres against {raster_acres:.2f} in the raster (difference {diff:.4%}, limit {X.AREA_TOLERANCE:.2%}), {row.bad} invalid. Fix: read write_viewshed_area.")
     s = spark.table(summary).collect()[0]
-    if abs(s.visible_acres - raster_acres) > 1e-6 * raster_acres:
-        raise RuntimeError(f"check failed: viewshed_summary says {s.visible_acres} acres, the raster {raster_acres}.")
+    if abs(s.visible_acres - float(row.ea)) > 1e-6 * float(row.ea) or abs(float(row.ea) - raster_acres) > 0.005 * raster_acres:
+        raise RuntimeError(f"check failed: viewshed_summary says {s.visible_acres} acres, the polygons hold {float(row.ea)} on the equal-area CRS and the UTM raster {raster_acres}.")
 
 
 # --- E. contours and isobands ------------------------------------------------------------------------------------------------
-
-CONTOURS_CALL = "gbx_rst_contour(gbx_rst_fromfile('dem_10m.cog', NULL, <window>, <crs>, <res>), array(), <interval>, 0.0)"
-ISOBANDS_CALL = "gbx_rst_isoband(gbx_rst_fromfile('dem_10m.cog', NULL, <window>, <crs>, <res>), array(<breaks>))"
-CONTOURS_TILES_CALL = "gbx_st_asmvt_pyramid(st_asbinary(st_simplify(geom, <tolerance by zoom>)), struct(...), <zmin>, <zmax>, <layer>, 4096) -> gbx_tiles_write(tile_compression='gzip')"
-REGISTER_VECTOR = ["gbx_rst_contour", "gbx_rst_isoband"]
-
 
 def geometry_columns(frame, geom_col="geom_wkb"):
     """`frame` with the UTM WKB turned into a GEOMETRY(4326) column `geom` (made valid first) and the UTM length or area, by the product `st_*` functions."""
@@ -479,7 +482,7 @@ def geometry_columns(frame, geom_col="geom_wkb"):
     return frame.withColumn("g_utm", g).drop(geom_col)
 
 
-def write_contours(spark, c, cells):
+def write_contours(spark, c, cells, dem):
     """`contours`: one row for each contour line, GEOMETRY(4326), with its height, the interval of its set and whether it is a major line."""
     table = fq(c, "contours")
     t0 = time.time()
@@ -491,7 +494,7 @@ def write_contours(spark, c, cells):
         major.alias("major"), F.call_function("st_length", F.col("g_utm")).alias("length_m"), F.call_function("st_transform", F.col("g_utm"), F.lit(4326)).alias("geom"),
     )
     out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
-    comment(spark, table, "Elevation contour lines of the 3DEP 10 m DEM, from GeoBrix gbx_rst_contour: the set lease has a line every 10 m over each preset lease and 10 km around it, the set basin a line every 50 m over the whole DEM (traced in 40 km cells from the 40 m overview, so a line is cut at a cell edge and a cell overlaps its neighbours by one pixel). GEOMETRY(4326) lines; a plain table, Lakehouse//RT reads it.")
+    comment(spark, table, f"Elevation contour lines of the 3DEP 10 m DEM, from GeoBrix gbx_rst_contour: the set lease has a line every 10 m over each preset lease and 10 km around it, the set basin a line every 50 m over the whole DEM (traced in 40 km cells from the 40 m overview, so a line is cut at a cell edge and a cell overlaps its neighbours by one pixel, which draws a line twice there). GEOMETRY(4326) lines; a plain table, Lakehouse//RT reads it. Made by {X.contours_call(dem)}")
     cols = {
         "contour_id": "Row id", "area": "hero or escarpment for the lease set; basin_<column>_<row> for the 40 km cell of the basin set", "scope": "lease or basin",
         "interval_m": "Spacing of the lines of the set in metres", "elev_m": "Height of the line in metres", "major": "True for every 5th line of the set (an index contour)",
@@ -504,21 +507,21 @@ def write_contours(spark, c, cells):
     return table
 
 
-def write_isobands(spark, c, cells):
+def write_isobands(spark, c, cells, dem):
     """`isobands`: one row for each contiguous patch of an elevation band, GEOMETRY(4326)."""
     table = fq(c, "isobands")
     t0 = time.time()
     df = geometry_columns(X.isoband_rows(spark, cells))
     out = df.select(
         F.monotonically_increasing_id().alias("band_id"), "area", "scope", F.col("band").cast("int").alias("band"), F.col("lower_m").cast("int").alias("lower_m"), F.col("upper_m").cast("int").alias("upper_m"),
-        (F.call_function("st_area", F.col("g_utm")) / R_ACRE_M2).alias("area_acres"), F.call_function("st_transform", F.col("g_utm"), F.lit(4326)).alias("geom"),
+        (F.call_function("st_area", F.call_function("st_transform", F.col("g_utm"), F.lit(AREA_CRS))) / R_ACRE_M2).alias("area_acres"), F.call_function("st_transform", F.col("g_utm"), F.lit(4326)).alias("geom"),
     )
     out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
-    comment(spark, table, "Elevation bands of the 3DEP 10 m DEM, from GeoBrix gbx_rst_isoband, one polygon for each contiguous patch of a band, for a hypsometric tint: the set lease has 50 m bands (800 to 2000 m) over each preset lease and 10 km around it, the set basin 200 m bands (600 to 2800 m) over the whole DEM (in 40 km cells from the 80 m overview, so a patch is cut at a cell edge). GEOMETRY(4326) polygons; a plain table, Lakehouse//RT reads it.")
+    comment(spark, table, f"Elevation bands of the 3DEP 10 m DEM, from GeoBrix gbx_rst_isoband, one polygon for each contiguous patch of a band, for a hypsometric tint: the set lease has 50 m bands (800 to 2000 m) over each preset lease and 10 km around it, the set basin 200 m bands (600 to 2800 m) over the whole DEM (in 40 km cells from the 80 m overview, so a patch is cut at a cell edge). GEOMETRY(4326) polygons, acres on the equal-area EPSG:5070; a plain table, Lakehouse//RT reads it. Made by {X.isobands_call(dem)}")
     cols = {
         "band_id": "Row id", "area": "hero or escarpment for the lease set; basin_<column>_<row> for the 40 km cell of the basin set", "scope": "lease or basin",
         "band": "Index of the band among the breaks of its scope, from 0", "lower_m": "Lowest height of the band in metres (included)", "upper_m": "Height the band stops below, in metres (excluded)",
-        "area_acres": "Area of the patch in acres, in UTM zone 13N", "geom": "The patch as a GEOMETRY(4326) polygon",
+        "area_acres": "Area of the patch in acres, measured on the equal-area CRS EPSG:5070", "geom": "The patch as a GEOMETRY(4326) polygon",
     }
     for col, text in cols.items():
         column_comment(spark, table, col, text)
@@ -555,11 +558,11 @@ def build_contours(spark, c):
     zones = dict(zip(AOI_WKTS, X.lease_zone(list(AOI_WKTS.values()))))
     cells_c, cells_i = X.contour_cells(dem, zones), X.isoband_cells(dem, zones)
     say(f"CONTOURS windows: {len(cells_c)} for the lines ({sum(1 for k in cells_c if k.scope == 'lease')} lease, {sum(1 for k in cells_c if k.scope == 'basin')} basin cells), {len(cells_i)} for the bands")
-    contours = write_contours(spark, c, cells_c)
-    isobands = write_isobands(spark, c, cells_i)
+    contours = write_contours(spark, c, cells_c, dem)
+    isobands = write_isobands(spark, c, cells_i, dem)
     check_contours(spark, c, dem, zones, contours, isobands)
     table = fq(c, TILE_TABLE)
-    meta = {"name": X.CONTOURS_TILESET, "description": "Contour lines and elevation bands of the 3DEP 10 m DEM: lines every 50 m over the basin and every 10 m over each lease and 10 km around it; 200 m bands over the basin and 50 m bands over the leases", "attribution": X.ATTRIBUTION, "vector_layers": X.vector_layers_metadata()}
+    meta = {"name": X.CONTOURS_TILESET, "description": "Contour lines and elevation bands of the 3DEP 10 m DEM: lines every 50 m over the basin and every 10 m over each lease and 10 km around it; 200 m bands over the basin and 50 m bands over the leases", "attribution": X.ATTRIBUTION, "vector_layers": X.vector_layers_metadata(), "gbx_call": f"{X.contours_call(dem)}; {X.isobands_call(dem)} -> {X.contours_tiles_call()}"}
     t0 = time.time()
     frames = []
     for layer in X.MVT_LAYERS:
@@ -571,10 +574,12 @@ def build_contours(spark, c):
         out = out.unionByName(f)
     scratch = fq(c, "contours_tiles_scratch")
     spark.sql(f"DROP TABLE IF EXISTS {scratch}")
-    out.write.mode("overwrite").saveAsTable(scratch)
-    say(f"MVT pyramid rows: {spark.table(scratch).count()} ({time.time() - t0:.0f}s)")
-    write_tileset(spark, gzip_tiles(spark.table(scratch).select("z", "x", "y", "mvt_bytes")), table, X.CONTOURS_TILESET, metadata=meta, tile_compression=TILE_COMPRESSION)
-    spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    try:
+        out.write.mode("overwrite").saveAsTable(scratch)
+        say(f"MVT pyramid rows: {spark.table(scratch).count()} ({time.time() - t0:.0f}s)")
+        write_tileset(spark, gzip_tiles(spark.table(scratch).select("z", "x", "y", "mvt_bytes")), table, X.CONTOURS_TILESET, metadata=meta, tile_compression=TILE_COMPRESSION)
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {scratch}")
     rows = spark.table(table).where(F.col("tileset") == X.CONTOURS_TILESET).groupBy("z").agg(F.count("*").alias("tiles"), F.sum(F.length("tile")).alias("bytes"), F.max(F.length("tile")).alias("largest")).orderBy("z").collect()
     for r in rows:
         say(f"ZOOM contours z{r.z}: {r.tiles} tiles, {r.bytes} bytes, largest {r.largest}")
@@ -598,9 +603,10 @@ def check_contours(spark, c, dem, zones, contours, isobands):
 
     1. Levels: for each set and area the heights are multiples of the interval with none missing, filling the DEM's range over the
        window (within one level at each end, for the pixel at a window's edge).
-    2. Vertices: a sample of vertices of the lines; the DEM at each must be within half an interval of the line's height (the
-       10 m set against the DEM, the 50 m set against the overview it was traced from). The same vertices against a height shifted by
-       a whole interval must FAIL, so the comparison can fail.
+    2. Vertices: a sample of vertices of the lines, read against the DEM (the 10 m set) or the overview it was traced from (the 50 m
+       set). An interior vertex lies on a cell edge, so its DEM height is the line's to within `VERTEX_TOLERANCE_M` (99% of them, and
+       every one within half an interval); a line's two ends run half a pixel past the window's outermost centres, so they are
+       held to half an interval. The interior vertices against a height shifted by a whole interval must FAIL, so the comparison can fail.
     3. Isobands: a point inside each sampled patch has a DEM height inside the patch's band; and, for each lease, the area of the
        patches is the area of the DEM pixels that fall in the breaks, within 1%.
     """
@@ -622,20 +628,22 @@ def check_contours(spark, c, dem, zones, contours, isobands):
         raise RuntimeError(f"check failed: contour levels of the basin: {why}. Fix: read write_contours.")
     for set_name, interval, level in (("lease", X.LEASE_CONTOUR_INTERVAL_M, None), ("basin", X.BASIN_CONTOUR_INTERVAL_M, 1)):
         sample = line_sample(spark, contours, set_name)
-        elev, pts = [], []
-        for e, wkb in sample:
-            vs = X.sample_vertices([wkb], per_line=2)
-            elev += [e] * len(vs)
-            pts += vs
-        heights = X.dem_bilinear(dem, pts, crs="EPSG:4326", overview_level=level)
-        ok, rep = X.vertex_check(elev, heights, interval)
-        say(f"CHECK contours {set_name} vertices: {rep['n']} vertices of {len(sample)} lines, {rep['share']:.2%} within {interval / 2:g} m of their level, median {rep['median']:.3f} m, max {rep['max']:.2f} m")
-        if not ok:
-            raise RuntimeError(f"check failed: only {rep['share']:.2%} of {rep['n']} {set_name} contour vertices are within {interval / 2:g} m of their level (max {rep['max']:.1f} m). Fix: read the contour step.")
-        bad_ok, bad = X.vertex_check([e + interval for e in elev], heights, interval)
-        say(f"CHECK contours {set_name} control: levels shifted by one interval, {bad['share']:.2%} within tolerance (must fail)")
-        if bad_ok:
-            raise RuntimeError("check failed: the vertex comparison passed for levels shifted by a whole interval, so it cannot fail.")
+        for part, p99_max in (("interior", X.VERTEX_TOLERANCE_M), ("ends", None)):
+            elev, pts = [], []
+            for e, wkb in sample:
+                vs = X.sample_vertices([wkb], per_line=2, part=part)
+                elev += [e] * len(vs)
+                pts += vs
+            heights = X.dem_bilinear(dem, pts, crs="EPSG:4326", overview_level=level)
+            ok, rep = X.vertex_check(elev, heights, interval, p99_max=p99_max)
+            say(f"CHECK contours {set_name} {part} vertices: {rep['n']} of {len(sample)} lines, {rep['share']:.2%} within {interval / 2:g} m of their level, median {rep['median']:.4f} m, p99 {rep['p99']:.3f} m, max {rep['max']:.2f} m")
+            if not ok:
+                raise RuntimeError(f"check failed: {set_name} contour {part} vertices: {rep['share']:.2%} of {rep['n']} within {interval / 2:g} m of their level, p99 {rep['p99']:.3f} m (limit {p99_max}), max {rep['max']:.1f} m. Fix: read the contour step.")
+            if part == "interior":
+                bad_ok, bad = X.vertex_check([e + interval for e in elev], heights, interval, p99_max=p99_max)
+                say(f"CHECK contours {set_name} control: levels shifted by one interval, {bad['share']:.2%} within tolerance (must fail)")
+                if bad_ok:
+                    raise RuntimeError("check failed: the vertex comparison passed for levels shifted by a whole interval, so it cannot fail.")
     # isobands: a point inside each sampled patch lies in its band
     for set_name, level in (("lease", None), ("basin", 2)):
         rows = spark.table(isobands).where(F.col("scope") == set_name).orderBy(F.xxhash64("band_id")).limit(X.VERTEX_SAMPLE).select("lower_m", "upper_m", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).collect()
@@ -681,14 +689,6 @@ def check_contour_tiles(spark, table, info, n_tiles):
 
 
 # --- F. area products ----------------------------------------------------------------------------------------------------------
-
-DEM_PRODUCT_CALL = "gbx_rst_cog_convert(gbx_rst_clip(gbx_rst_fromfile('dem_10m.cog', NULL, <lease>, 'EPSG:4326', 10.0), <lease>, true, 'EPSG:4326'))"
-NAIP_PRODUCT_CALL = (
-    "mint_vrt(<NAIP files of the newest flight>) -> for each 2048-pixel chunk gbx_rst_clip(gbx_rst_fromfile(<vrt>, NULL, <chunk>, 'EPSG:26913', NULL), <lease>, true, 'EPSG:4326') "
-    "-> gtiff_gbx -> mint_vrt -> prepare_cog (the COG of the cog_gbx writer)"
-)
-PRODUCT_REGISTER = ["gbx_rst_clip", "gbx_rst_cog_convert", "gbx_rst_fromfile"]
-
 
 def products_root(c):
     return f"/Volumes/{c['catalog']}/{c['schema']}/{X.PRODUCTS_VOLUME}"
@@ -790,20 +790,24 @@ def naip_product(spark, c, name, wkt, files):
 
 def build_products(spark, c):
     ensure_products_volume(spark, c)
-    rows = []
+    dem_src = f"{dirs(c)['cogs']}/dem_10m.cog"
+    dem_facts = X.raster_facts(dem_src)
+    rows, expected = [], {}
     for name, wkt in AOI_WKTS.items():
         t0 = time.time()
         dem = dem_product(spark, c, name, wkt)
         say(f"PRODUCT {name} dem: {dem} {os.path.getsize(dem)} bytes ({time.time() - t0:.1f}s)")
-        rows.append((name, "dem", dem, None, None, DEM_PRODUCT_CALL))
+        rows.append((name, "dem", dem, None, None, str(X.dem_product_call(dem_src, wkt))))
+        expected[(name, "dem")] = (dem_facts["crs"], X.LEASE_RES_M)  # the DEM's own CRS, at the pixel size asked of the window
         t0 = time.time()
         year, files, note = naip_for(spark, c, name, wkt)
         say(f"PRODUCT {name} naip: {note}")
         naip = naip_product(spark, c, name, wkt, files)
         say(f"PRODUCT {name} naip: {naip} {os.path.getsize(naip)} bytes ({time.time() - t0:.1f}s)")
-        rows.append((name, "naip", naip, year, note, NAIP_PRODUCT_CALL))
+        rows.append((name, "naip", naip, year, note, str(X.naip_product_call(files, wkt))))
+        expected[(name, "naip")] = X.naip_source_facts(files)  # the CRS and pixel size of the NAIP files it was cut from
     table = write_products_table(spark, c, rows)
-    check_products(spark, c, table)
+    check_products(spark, c, table, expected)
     return table
 
 
@@ -832,31 +836,38 @@ def write_products_table(spark, c, rows):
     return table
 
 
-def check_products(spark, c, table):
-    """Fail the task unless every product file is a valid COG that covers its lease, says the CRS and pixel size the table states, and holds data."""
-    rows = spark.table(table).select("aoi_name", "kind", "path", "bytes", "crs", "pixel_size_m").collect()
+def check_products(spark, c, table, expected):
+    """Fail the task unless every product file is a valid COG that covers its lease, has the CRS and pixel size of its sources, and holds data.
+
+    `expected` is `{(aoi_name, kind): (crs, pixel size)}` from the source rasters, not from the products or the table, so a product made
+    at the wrong pixel size or in the wrong CRS fails here. The table's own `crs`, `pixel_size_m` and `bytes` are checked against the file.
+    """
+    rows = [r.asDict() for r in spark.table(table).select("aoi_name", "kind", "path", "bytes", "crs", "pixel_size_m").collect()]
     if len(rows) != 2 * len(AOI_WKTS):
         raise RuntimeError(f"check failed: {len(rows)} product rows, expected {2 * len(AOI_WKTS)}.")
-    for r in rows:
-        problems, facts = X.product_check(r.path, AOI_WKTS[r.aoi_name], r.crs, r.pixel_size_m)
-        say(f"CHECK product {r.aoi_name} {r.kind}: {r.bytes} bytes, {facts['width']}x{facts['height']} px, {facts['count']} band(s), {facts['crs']}, pixel {facts['res'][0]:g} m, {facts['filled']:.1%} filled, problems: {problems or 'none'}")
-        if problems or os.path.getsize(r.path) != r.bytes:
-            raise RuntimeError(f"check failed: product {r.path}: {problems or 'the size differs from the table'}. Fix: read the product step.")
+    for r, (aoi, kind, problems, facts) in zip(rows, X.products_problems(rows, AOI_WKTS, expected)):
+        if facts and (r["crs"] != facts["crs"] or abs(r["pixel_size_m"] - facts["res"][0]) > 1e-9):
+            problems.append(f"the table says {r['crs']} at {r['pixel_size_m']} m, the file {facts['crs']} at {facts['res'][0]} m")
+        want = expected.get((aoi, kind))
+        say(f"CHECK product {aoi} {kind}: {r['bytes']} bytes, {facts.get('width')}x{facts.get('height')} px, {facts.get('count')} band(s), {facts.get('crs')} at {facts.get('res', (0,))[0]:g} m (sources: {want}), {facts.get('filled', 0):.1%} filled, problems: {problems or 'none'}")
+        if problems:
+            raise RuntimeError(f"check failed: product {r['path']}: {problems}. Fix: read the product step.")
 
 
 # --- the view of the tile tables ------------------------------------------------------------------------------------------------
 
 
-def publish_view(spark, c):
+def publish_view(spark, c, expect=()):
     """`CREATE OR REPLACE VIEW tiles` over every tile table that exists (the raster task's view, with the terrain table added), so the
-    view lists the terrain, viewshed and contour tilesets as soon as they are written."""
+    view lists the terrain, viewshed and contour tilesets as soon as they are written. It fails when a tileset in `expect` is missing."""
     tables = [t for t in (*T.TABLE_OF_TYPE.values(), T.TERRAIN_TABLE) if spark.catalog.tableExists(fq(c, t))]
     spark.sql(T.tiles_view_sql(c["catalog"], c["schema"], tables))
     rows = spark.table(f"{c['catalog']}.{c['schema']}.tiles").groupBy("tileset", "tile_type", "encoding").count().orderBy("tileset").collect()
     for r in rows:
         say(f"VIEW tiles: {r.tileset} {r.tile_type} {r.encoding or '-'} {r['count']} tiles")
-    if not {"terrain", "viewshed", "contours"} <= {r.tileset for r in rows}:
-        raise RuntimeError(f"check failed: the view tiles lists {[r.tileset for r in rows]}, expected terrain, viewshed and contours among them. Fix: run the terrain, viewshed and contours steps.")
+    missing = sorted(set(expect) - {r.tileset for r in rows})
+    if missing:
+        raise RuntimeError(f"check failed: the view tiles lists {[r.tileset for r in rows]}, without {missing}. Fix: run the step that writes them.")
 
 
 # --- main ----------------------------------------------------------------------------------------------------------------------
@@ -865,7 +876,7 @@ def publish_view(spark, c):
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     _config.add_cfg_args(ap)
-    ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs all but terrain_publish and terrain_check (the table bounds and archive, and the checks, of terrain alone)")
+    ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs all but terrain_check (the checks of terrain alone)")
     return ap.parse_args(argv)
 
 
@@ -887,8 +898,6 @@ def main(argv=None):
     t_all = time.time()
     if "terrain" in steps:
         build_terrain(spark, c)
-    if "terrain_publish" in steps:
-        publish_terrain(spark, c)
     if "terrain_check" in steps:
         check_terrain(spark, c)
     if "viewshed" in steps:
@@ -897,8 +906,9 @@ def main(argv=None):
         build_contours(spark, c)
     if "products" in steps:
         build_products(spark, c)
-    if "view" in steps or {"terrain", "viewshed", "contours"} & set(steps):
-        publish_view(spark, c)
+    tilesets = [t for t in ("terrain", "viewshed", "contours") if t in steps]
+    if "view" in steps or tilesets:
+        publish_view(spark, c, expect=tilesets)
     say(f"DONE in {time.time() - t_all:.0f}s")
 
 

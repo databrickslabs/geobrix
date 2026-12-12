@@ -167,11 +167,10 @@ def write_terrain(spark, frame, table, first, tileset=TERRAIN_TILESET, metadata=
 
 # Terrain-RGB packs a height in 0.1 m steps, so a decoded height is within 0.05 m of the height that was encoded. On top of that
 # the tile pixel is a bilinear warp of the DEM, which GDAL works out with an approximate transformer (0.125 px): a few mm on
-# the ground of the leases. 0.1 m is two half-steps; the dev run's largest difference of 96 points was 0.057 m (median 0.027 m).
-# A point that disagrees by more than this is a defect, not noise.
+# the ground of the leases. 0.1 m is two half-steps: a point that disagrees by more than this is a defect, not noise.
 HEIGHT_TOLERANCE_M = 0.1
 # A tile of a zoom coarser than the DEM is an average of a patch of it: its mean agrees with the DEM's mean over the same ground
-# to within this many metres (sampling a patch with a grid is not averaging it; the dev run's largest difference of 12 tiles was 0.15 m).
+# to within this many metres (sampling a patch with a grid is not averaging it).
 COARSE_MEAN_TOLERANCE_M = 0.5
 DECODE_MIN_SHARE = 0.99  # of the sampled pixels within HEIGHT_TOLERANCE_M
 
@@ -227,13 +226,6 @@ def dem_bilinear(path, points, crs="EPSG:3857", overview_level=None):
 def dem_nearest(path, points, crs="EPSG:4326", overview_level=None):
     """The height of the DEM pixel that holds each `(x, y)` of `points` (in `crs`)."""
     return _read_points(path, points, crs, overview_level, "nearest")
-
-
-def rounded_bounds(bounds, places=7):
-    """`(west, south, east, north)` rounded to `places` decimals (a PMTiles header holds a degree in 1e-7 steps), the box grown by the rounding so it still holds the data."""
-    w, s, e, n = bounds
-    f = 10**places
-    return (math.floor(w * f) / f, math.floor(s * f) / f, math.ceil(e * f) / f, math.ceil(n * f) / f)
 
 
 def compare_heights(decoded, truth, tolerance=HEIGHT_TOLERANCE_M, min_share=DECODE_MIN_SHARE):
@@ -325,6 +317,7 @@ PAD = {"pad_id": "escarpment_pad_1", "aoi_name": "escarpment", "lon": -104.611, 
 # sees further, so 10 m is the cautious end for "what can see this pad"). The viewer is 1.6 m above the ground: a person or a vehicle.
 OBSERVER_HEIGHT_M = 10.0
 TARGET_HEIGHT_M = 1.6
+OBSERVER_CONTROL_HEIGHT_M = 2.0  # a lower structure: the check that the height changes the viewshed
 RADIUS_KM = 10.0  # the same 10 km as the margin of the terrain tiles: the viewshed lies inside the terrain a camera can see
 # The control points of the check. The ridge point is 2.5 km north-west of the pad, 12 m lower than it, behind a ridge that stands
 # 18 m above the line of sight; the clear point is 1.5 km east on the falling ground, with the line of sight clear by 2 m.
@@ -382,12 +375,18 @@ def dem_window_values(path, xs, ys):
     return a[ir, ic] * (1 - wx) * (1 - wy) + a[ir, ic + 1] * wx * (1 - wy) + a[ir + 1, ic] * (1 - wx) * wy + a[ir + 1, ic + 1] * wx * wy
 
 
+EARTH_RADIUS_M = 6378137.0
+CURVATURE_COEFF = 0.85714  # GDAL's viewshed: ground at distance d from the observer is lowered by CURVATURE_COEFF * d^2 / (2 R)
+
+
 def line_of_sight_margin(path, observer, target, observer_height, target_height, step_m=5.0, crs=DEM_CRS):
     """How far the terrain between an observer and a target rises above (positive) or stays below (negative) the straight line of sight, in metres.
 
     `observer` and `target` are `(lon, lat)`; the heights are above the ground. The line runs from the observer's eyes to the target's
     top, and the terrain is the DEM sampled every `step_m` between them. Plain numpy and rasterio, nothing shared with GDAL's viewshed
-    that it checks; the earth's curvature (under 2 cm at 2.5 km) is left out. The largest margin along the line is returned.
+    that it checks. The ground at distance d from the observer is lowered by `CURVATURE_COEFF * d^2 / (2 R)`, the correction GDAL's
+    viewshed applies (0.42 m at 2.5 km, 0.15 m at 1.5 km), so the two methods judge the same ground. The largest margin along the line
+    is returned.
     """
     import numpy as np
     import pyproj
@@ -397,6 +396,8 @@ def line_of_sight_margin(path, observer, target, observer_height, target_height,
     n = max(3, int(math.hypot(x1 - x0, y1 - y0) / step_m))
     t = np.linspace(0.0, 1.0, n + 1)
     z = dem_window_values(path, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+    dist = math.hypot(x1 - x0, y1 - y0) * t
+    z = z - CURVATURE_COEFF * dist**2 / (2 * EARTH_RADIUS_M)
     line = (z[0] + observer_height) + ((z[-1] + target_height) - (z[0] + observer_height)) * t
     return float(np.nanmax((z - line)[1:-1]))
 
@@ -431,6 +432,7 @@ LEASE_BREAKS = tuple(float(v) for v in range(800, 2001, 50))
 BASIN_BREAKS = tuple(float(v) for v in range(600, 2801, 200))
 CONTOURS_TILESET = "contours"
 VERTEX_SAMPLE = 300  # contour lines sampled by the check of each set
+VERTEX_TOLERANCE_M = 0.5  # an interior vertex lies on a cell edge, where the DEM's bilinear surface is the line's level to within rounding
 
 # A window of the DEM to trace: the area it belongs to, the scope (`lease` or `basin`), the DEM file, the window polygon (WKT) with its CRS,
 # and the pixel size to read it at.
@@ -586,8 +588,12 @@ def dem_min_max(path, geom_wkt, crs, res):
         return float(a.min()), float(a.max())
 
 
-def sample_vertices(wkbs, per_line=2, seed=11):
-    """`[(lon, lat)]`: up to `per_line` vertices from each line of `wkbs` (WKB, EPSG:4326), chosen by a seeded draw. Pure shapely."""
+def sample_vertices(wkbs, per_line=2, seed=11, part="interior"):
+    """`[(lon, lat)]`: up to `per_line` vertices from each line of `wkbs` (WKB, EPSG:4326), chosen by a seeded draw. Pure shapely.
+
+    `part` is `interior` (any vertex but the two ends of a line) or `ends` (the first and the last). A contour runs to the edge of its
+    window, half a pixel past the outermost pixel centres, so its two ends lie where the DEM has no centre to interpolate between.
+    """
     import random
 
     import shapely
@@ -596,16 +602,18 @@ def sample_vertices(wkbs, per_line=2, seed=11):
     out = []
     for b in wkbs:
         coords = list(shapely.from_wkb(bytes(b)).coords)
-        for k in rng.sample(range(len(coords)), min(per_line, len(coords))):
+        pool = list(range(1, len(coords) - 1)) if part == "interior" else sorted({0, len(coords) - 1})
+        for k in rng.sample(pool, min(per_line, len(pool))):
             out.append((coords[k][0], coords[k][1]))
     return out
 
 
-def vertex_check(elevations, heights, interval, min_share=0.999):
+def vertex_check(elevations, heights, interval, min_share=0.999, p99_max=None):
     """`(ok, report)`: the DEM height at each sampled vertex against the level of its line; each must be within half an `interval`.
 
-    At least `min_share` of the vertices (those with a DEM value) must be. The report has the count, the share, the median and the
-    largest difference. Pure, so a test can hand it vertices that must fail.
+    At least `min_share` of the vertices (those with a DEM value) must be, and, with `p99_max`, 99% of them within that many metres
+    (a vertex of a contour lies on a cell edge, where the DEM's bilinear surface is the level to within rounding). The report has the
+    count, the share, the median, the 99th percentile and the largest difference. Pure, so a test can hand it vertices that must fail.
     """
     import numpy as np
 
@@ -613,9 +621,10 @@ def vertex_check(elevations, heights, interval, min_share=0.999):
     keep = ~(np.isnan(e) | np.isnan(h))
     diff = np.abs(h[keep] - e[keep])
     if diff.size == 0:
-        return False, {"n": 0, "share": 0.0, "median": float("nan"), "max": float("nan")}
+        return False, {"n": 0, "share": 0.0, "median": float("nan"), "p99": float("nan"), "max": float("nan")}
     share = float((diff <= interval / 2.0).mean())
-    return share >= min_share, {"n": int(diff.size), "share": share, "median": float(np.median(diff)), "max": float(diff.max())}
+    ok = share >= min_share and (p99_max is None or float(np.quantile(diff, 0.99)) <= p99_max)
+    return ok, {"n": int(diff.size), "share": share, "median": float(np.median(diff)), "p99": float(np.quantile(diff, 0.99)), "max": float(diff.max())}
 
 
 def band_check(lowers, uppers, heights, slack=0.0, min_share=0.999):
@@ -814,3 +823,123 @@ def product_check(path, lease_wkt, crs, res, tolerance_m=COVER_TOLERANCE_M, min_
         if share < min_filled:
             problems.append(f"only {share:.1%} of the pixels inside the lease hold data (need {min_filled:.0%})")
     return problems, facts
+
+
+# --- the text of the GeoBrix call that made each output ------------------------------------------------------------------------------
+
+
+class Raw(str):
+    """SQL text that is already text (a nested call, a name): `lit` leaves it as it is."""
+
+
+def lit(v):
+    """A Python value as SQL text: None is NULL, a string is quoted, a bool is true or false, a list is `array(...)`."""
+    if isinstance(v, Raw):
+        return str(v)
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return "'" + v.replace("'", "''").replace("\n", "\\n") + "'"
+    if isinstance(v, (list, tuple)):
+        return "array(" + ", ".join(lit(x) for x in v) + ")"
+    return repr(v)
+
+
+def call(name, *args):
+    """The SQL text of `name(args)`, an argument that is a `Raw` (a nested call) as it is and any other value as `lit` gives it."""
+    return Raw(f"{name}({', '.join(lit(a) for a in args)})")
+
+
+def window_placeholder(what):
+    return Raw(f"<{what}>")
+
+
+def terrain_call(dem_path):
+    """The call that renders the terrain tiles: the DEM window of each job is the one of its z11 tile, read at the pixel size of the zoom."""
+    src = call("gbx_rst_fromfile", dem_path, None, window_placeholder("window of the z11 tile"), "EPSG:4326", window_placeholder("pixel size of the zoom, m"))
+    pyramid = call("gbx_rst_terrainpyramid", src, window_placeholder("first zoom"), window_placeholder("last zoom"), ENCODING, "PNG", TILE_SIZE, "bilinear")
+    return f"{pyramid} -> gbx_tiles_write(..., tile_type='png', encoding={lit(ENCODING)}) -> gbx_tiles_to_pmtiles(...)"
+
+
+def viewshed_call(dem_path, pad=None):
+    pad = pad or PAD
+    src = call("gbx_rst_fromfile", dem_path, None, pad_window_wkt(pad), "EPSG:4326", 10.0)
+    return call("gbx_rst_viewshed", src, pad_wkt(pad), OBSERVER_HEIGHT_M, TARGET_HEIGHT_M, RADIUS_KM * 1000.0, "EPSG:4326")
+
+
+def viewshed_tiles_call(viewshed_path):
+    src = call("gbx_rst_color_relief", call("gbx_rst_fromfile", viewshed_path), viewshed_color_table())
+    return f"{call('gbx_rst_xyzpyramid', src, VIEWSHED_ZOOMS[0], VIEWSHED_ZOOMS[1], 'PNG', 256, 'bilinear', 'auto')} -> gbx_tiles_write(..., tile_type='png')"
+
+
+def viewshed_area_call(viewshed_path):
+    poly = call("gbx_rst_polygonize", call("gbx_rst_fromfile", viewshed_path), 1, 4)
+    return f"{poly} WHERE value = 255 -> st_transform(st_makevalid(st_geomfromwkb(geom_wkb, 26913)), 4326), area by st_area(st_transform(g, 5070))"
+
+
+def contours_call(dem_path):
+    out = []
+    for scope, crs, res, interval in (("lease", "EPSG:4326", LEASE_RES_M, LEASE_CONTOUR_INTERVAL_M), ("basin", DEM_CRS, BASIN_CONTOUR_RES_M, BASIN_CONTOUR_INTERVAL_M)):
+        src = call("gbx_rst_fromfile", dem_path, None, window_placeholder(f"{scope} window"), crs, res)
+        out.append(f"{scope}: {call('gbx_rst_contour', src, Raw('array()'), interval, 0.0)}")
+    return "; ".join(out) + " -> st_transform(st_makevalid(st_geomfromwkb(geom_wkb, 26913)), 4326)"
+
+
+def isobands_call(dem_path):
+    out = []
+    for scope, crs, res, breaks in (("lease", "EPSG:4326", LEASE_RES_M, LEASE_BREAKS), ("basin", DEM_CRS, BASIN_ISOBAND_RES_M, BASIN_BREAKS)):
+        src = call("gbx_rst_fromfile", dem_path, None, window_placeholder(f"{scope} window"), crs, res)
+        out.append(f"{scope}: {call('gbx_rst_isoband', src, list(breaks))}")
+    return "; ".join(out) + " -> st_transform(st_makevalid(st_geomfromwkb(geom_wkb, 26913)), 4326)"
+
+
+def contours_tiles_call():
+    out = []
+    for layer in MVT_LAYERS:
+        for zmin, zmax, tol in layer.bands:
+            geom = f"st_asbinary(st_simplify(geom, {tol:g}))" if layer.kind == "line" else f"st_asbinary(st_makevalid(st_simplify(geom, {tol:g})))"
+            out.append(call("gbx_st_asmvt_pyramid", Raw(geom), Raw("attrs"), zmin, zmax, layer.name, 4096))
+    return "; ".join(out) + " -> gbx_tiles_write(..., tile_compression='gzip')"
+
+
+def dem_product_call(dem_path, lease_wkt):
+    src = call("gbx_rst_fromfile", dem_path, None, lease_wkt, "EPSG:4326", LEASE_RES_M)
+    return call("gbx_rst_cog_convert", call("gbx_rst_clip", src, lease_wkt, True, "EPSG:4326"))
+
+
+def naip_product_call(files, lease_wkt, vrt="<vrt of the files>"):
+    src = call("gbx_rst_fromfile", vrt, None, window_placeholder("chunk window"), DEM_CRS, None)
+    clip = call("gbx_rst_clip", src, lease_wkt, True, "EPSG:4326")
+    return f"mint_vrt({lit(list(files))}) -> each chunk of {PRODUCT_CHUNK_PX} pixels: {clip} -> gtiff_gbx -> mint_vrt -> prepare_cog(blocksize=512, compress='auto')"
+
+
+def naip_source_facts(files):
+    """`(crs, pixel size)` the NAIP files agree on: what the product must say, read from the sources and not from the product."""
+    facts = {(f["crs"], round(f["res"][0], 6)) for f in (raster_facts(p) for p in files)}
+    if len(facts) != 1:
+        raise ValueError(f"the NAIP files differ in CRS or pixel size: {sorted(facts)}. Fix: keep the files of one pixel size and CRS (naip_choice does).")
+    return facts.pop()
+
+
+def products_problems(rows, leases, expected):
+    """`[(aoi, kind, problems, facts)]` for each product file in `rows` (dicts with `aoi_name`, `kind`, `path`, `bytes`).
+
+    `leases` is `{aoi_name: lease WKT}` and `expected` is `{(aoi_name, kind): (crs, pixel size)}`: the CRS and pixel size the product was
+    asked for, taken from its sources and not from the product, so a file made at the wrong pixel size or in the wrong CRS fails. A
+    product with no expectation, or a size that differs from the table's, is a problem too.
+    """
+    import os
+
+    out = []
+    for r in rows:
+        want = expected.get((r["aoi_name"], r["kind"]))
+        if want is None:
+            out.append((r["aoi_name"], r["kind"], ["no stated CRS and pixel size to check it against"], {}))
+            continue
+        problems, facts = product_check(r["path"], leases[r["aoi_name"]], want[0], want[1])
+        if os.path.getsize(r["path"]) != r["bytes"]:
+            problems.append("the size differs from the table's")
+        out.append((r["aoi_name"], r["kind"], problems, facts))
+    return out

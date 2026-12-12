@@ -185,10 +185,24 @@ def test_the_dem_read_is_exact_on_a_plane(tt, tmp_path):
     assert got == pytest.approx(want, abs=1e-3)
 
 
-def test_the_check_reports_its_own_help_text(tt):
-    _, K = tt
-    assert K.TERRAIN_CALL.startswith("gbx_rst_terrainpyramid(") and "terrain-rgb" in K.TERRAIN_CALL
-    assert Path(K.__file__).name == "terrain_task.py"
+def test_the_call_texts_are_built_from_what_the_code_passes(tt, monkeypatch):
+    X, _ = tt
+    text = str(X.viewshed_call("/V/dem_10m.cog"))
+    assert text.startswith("gbx_rst_viewshed(gbx_rst_fromfile('/V/dem_10m.cog', NULL, 'POLYGON") and "'GTiff'" not in text  # no driver is passed: NULL
+    assert "'POINT(-104.611 31.608)', 10.0, 1.6, 10000.0, 'EPSG:4326')" in text
+    monkeypatch.setattr(X, "OBSERVER_HEIGHT_M", 12.5)
+    assert "'POINT(-104.611 31.608)', 12.5, 1.6, 10000.0" in str(X.viewshed_call("/V/dem_10m.cog"))  # the text follows the constant
+    assert "'terrain-rgb', 'PNG', 256, 'bilinear')" in str(X.terrain_call("/V/dem_10m.cog")) and "gbx_tiles_write" in X.terrain_call("/V/dem_10m.cog")
+    tiles = X.viewshed_tiles_call("/V/vs.tif")
+    assert "gbx_rst_xyzpyramid(gbx_rst_color_relief(gbx_rst_fromfile('/V/vs.tif'), 'nv 94 129 255 0\\n0" in tiles and "8, 14, 'PNG', 256, 'bilinear', 'auto')" in tiles
+    assert "gbx_rst_polygonize(gbx_rst_fromfile('/V/vs.tif'), 1, 4)" in X.viewshed_area_call("/V/vs.tif") and "st_transform(g, 5070)" in X.viewshed_area_call("/V/vs.tif")
+    c = X.contours_call("/V/dem.cog")
+    assert "gbx_rst_contour(gbx_rst_fromfile('/V/dem.cog', NULL, <lease window>, 'EPSG:4326', 10.0), array(), 10.0, 0.0)" in c and "'EPSG:26913', 40.0), array(), 50.0, 0.0)" in c
+    assert "array(800.0, 850.0," in X.isobands_call("/V/dem.cog") and "array(600.0, 800.0," in X.isobands_call("/V/dem.cog")
+    mvt = X.contours_tiles_call()
+    assert "gbx_st_asmvt_pyramid(st_asbinary(st_simplify(geom, 0.002)), attrs, 8, 9, 'contour_50m', 4096)" in mvt and "st_makevalid(st_simplify(geom, 0.0001))" in mvt
+    assert X.lit("it's") == "'it''s'" and X.lit(None) == "NULL" and X.lit(True) == "true" and X.lit([1.0, 2.0]) == "array(1.0, 2.0)"
+    assert str(X.dem_product_call("/V/dem.cog", "POLYGON((0 0, 1 0, 1 1, 0 0))")).startswith("gbx_rst_cog_convert(gbx_rst_clip(gbx_rst_fromfile('/V/dem.cog', NULL, 'POLYGON")
 
 
 def test_the_tiles_view_lists_the_terrain_table_as_png_with_its_encoding():
@@ -259,6 +273,20 @@ def test_the_line_of_sight_is_blocked_behind_a_wall_and_clear_in_front_of_it(tt,
     before = lonlat_of(X0 + 2000, Y0 - 2000)
     assert X.line_of_sight_margin(dem, obs, behind, 10.0, 1.6) == pytest.approx(1040.0 - (1010.0 + (1001.6 - 1010.0) * (1500 / 2600)), abs=1.0)  # the wall against the line at its distance
     assert X.line_of_sight_margin(dem, obs, before, 10.0, 1.6) < -1.0
+
+
+def test_the_line_of_sight_lowers_the_ground_by_gdals_curvature(tt, tmp_path):
+    X, _ = tt
+    dem = write_dem(tmp_path / "flat.tif", np.full((600, 600), 1000.0, dtype="float32"))
+    obs, tgt = lonlat_of(X0 + 500, Y0 - 3000), lonlat_of(X0 + 5500, Y0 - 3000)
+    d = 5000.0
+    t = np.linspace(0, 1, 1001)
+    s_ = d * t
+    k, r = X.CURVATURE_COEFF, X.EARTH_RADIUS_M
+    line = 1010.0 + ((1001.6 - k * d**2 / (2 * r)) - 1010.0) * t
+    want = float(np.max((1000.0 - k * s_**2 / (2 * r) - line)[1:-1]))
+    assert X.line_of_sight_margin(dem, obs, tgt, 10.0, 1.6) == pytest.approx(want, abs=0.05)
+    assert X.CURVATURE_COEFF * 2500.0**2 / (2 * X.EARTH_RADIUS_M) == pytest.approx(0.42, abs=0.01)  # the figure the docstring gives at 2.5 km
 
 
 def test_the_area_check_passes_equal_areas_and_fails_a_gap_or_an_empty_side(tt):
@@ -334,6 +362,9 @@ def test_vertices_pass_within_half_an_interval_and_fail_when_the_levels_move(tt)
     ok, rep = X.vertex_check(elev, far, 10.0)
     assert not ok and rep["share"] == 0.0
     assert not X.vertex_check(elev, np.full(elev.shape, np.nan), 10.0)[0]  # no DEM value is not a pass
+    # inside half an interval everywhere, but not on the line: the 99th percentile holds a vertex to the line's own height
+    ok, rep = X.vertex_check(elev, elev + 3.0, 10.0, p99_max=0.5)
+    assert not ok and rep["p99"] == pytest.approx(3.0) and X.vertex_check(elev, elev + 3.0, 10.0)[0]
     assert X.band_check([100, 200], [200, 300], [150.0, 250.0])[0] and not X.band_check([100, 200], [200, 300], [250.0, 150.0])[0]
 
 
@@ -363,8 +394,10 @@ def test_the_sampled_vertices_are_vertices_of_the_lines(tt):
     import shapely
 
     line = shapely.LineString([(-104.6, 31.6), (-104.59, 31.61), (-104.58, 31.6)])
-    pts = X.sample_vertices([shapely.to_wkb(line)] * 3, per_line=2)
-    assert len(pts) == 6 and set(pts) <= set(line.coords)
+    inner = X.sample_vertices([shapely.to_wkb(line)] * 3, per_line=2)
+    assert inner == [(-104.59, 31.61)] * 3  # one interior vertex of a three-vertex line
+    ends = X.sample_vertices([shapely.to_wkb(line)] * 3, per_line=2, part="ends")
+    assert len(ends) == 6 and set(ends) == {(-104.6, 31.6), (-104.58, 31.6)}
 
 
 def cone_dem(h=300, w=300, res=10.0):
@@ -531,13 +564,59 @@ def test_the_naip_product_is_a_cog_made_of_chunks_that_covers_the_lease(products
 
 
 @needs_osgeo
-def test_a_product_that_is_not_a_cog_or_misses_the_lease_or_has_the_wrong_pixel_size_fails_the_check(tt, tmp_path):
+def test_a_product_with_the_wrong_pixel_size_crs_or_lease_fails_the_check(tt, tmp_path):
     X, _ = tt
     files, lease = synthetic_lease(tmp_path)
-    plain = files[0]  # a tiled GeoTIFF with no overviews: a valid COG only if it has the right layout
-    problems, _ = X.product_check(plain, lease.wkt, "EPSG:26913", 0.3)  # wrong stated pixel size
+    ok_file = files[0]
+    problems, _ = X.product_check(ok_file, lease.wkt, "EPSG:26913", 0.3)  # wrong stated pixel size
     assert any("pixel size" in p for p in problems)
-    problems, _ = X.product_check(plain, lonlat_box(X0 + 9000, Y0 - 9000, X0 + 9500, Y0 - 8500).wkt, "EPSG:26913", 0.6)  # a lease it does not cover
+    problems, _ = X.product_check(ok_file, lonlat_box(X0 + 9000, Y0 - 9000, X0 + 9500, Y0 - 8500).wkt, "EPSG:26913", 0.6)  # a lease it does not cover
     assert any("do not cover" in p for p in problems)
-    problems, _ = X.product_check(plain, lease.wkt, "EPSG:32613", 0.6)  # wrong stated CRS
+    problems, _ = X.product_check(ok_file, lease.wkt, "EPSG:32613", 0.6)  # wrong stated CRS
     assert any("CRS" in p for p in problems)
+
+
+@needs_osgeo
+def test_the_validator_rejects_a_striped_geotiff_and_the_check_names_it(tt, tmp_path):
+    X, _ = tt
+    path = tmp_path / "striped.tif"
+    a = np.full((2000, 2000), 7, dtype="uint8")
+    with rasterio.open(path, "w", driver="GTiff", height=2000, width=2000, count=1, dtype="uint8", crs=UTM13, transform=from_origin(X0, Y0, 0.6, 0.6), tiled=False) as d:
+        d.write(a, 1)  # untiled, no overviews: not a Cloud Optimized GeoTIFF
+    assert X.cog_errors(str(path))  # GDAL's validator refuses it
+    lease = lonlat_box(X0 + 100, Y0 - 800, X0 + 700, Y0 - 200)
+    problems, _ = X.product_check(str(path), lease.wkt, "EPSG:26913", 0.6)
+    assert any(p.startswith("not a valid COG") for p in problems)
+
+
+@needs_osgeo
+def test_the_product_check_compares_with_the_sources_not_the_file(products, spark, tmp_path):
+    X, K, root = products
+    z = bumpy(h=800, w=800)
+    src = write_dem(root / "cogs" / "dem_10m.cog", z)
+    lease = lonlat_box(X0 + 1500, Y0 - 3500, X0 + 3500, Y0 - 1500)
+    out = K.dem_product(spark, {}, "lease", lease.wkt)
+    rows = [{"aoi_name": "lease", "kind": "dem", "path": out, "bytes": Path(out).stat().st_size}]
+    facts = X.raster_facts(src)
+    right = {("lease", "dem"): (facts["crs"], 10.0)}
+    assert X.products_problems(rows, {"lease": lease.wkt}, right)[0][2] == []
+    for wrong in ((facts["crs"], 5.0), ("EPSG:32613", 10.0)):  # a product asked for at another pixel size or in another CRS
+        problems = X.products_problems(rows, {"lease": lease.wkt}, {("lease", "dem"): wrong})[0][2]
+        assert problems and any("pixel size" in p or "CRS" in p for p in problems)
+    assert X.products_problems(rows, {"lease": lease.wkt}, {})[0][2]  # nothing to check against is a problem, not a pass
+    assert X.naip_source_facts(synthetic_lease(tmp_path)[0][:2]) == ("EPSG:26913", 0.6)
+    with pytest.raises(ValueError, match="differ"):
+        X.naip_source_facts([write_naip(tmp_path / "x" / "a.tif", X0, Y0, 300, 300), write_naip(tmp_path / "x" / "b.tif", X0, Y0, 300, 300, res=0.3)])
+
+
+@needs_osgeo
+def test_a_taller_structure_is_seen_from_more_ground(tt, spark, tmp_path):
+    X, K = tt
+    from databricks.labs.gbx import register
+
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_viewshed", "gbx_rst_stats_partial"])
+    dem = write_dem(tmp_path / "wall.tif", wall_dem(h=400, w=400, wall_height=40.0))
+    lon, lat = lonlat_of(X0 + 1000, Y0 - 2000)
+    pad = {"pad_id": "t", "aoi_name": "t", "lon": lon, "lat": lat}
+    low, tall = K.visible_pixels_at(spark, dem, 2.0, pad), K.visible_pixels_at(spark, dem, 200.0, pad)
+    assert tall > low  # from 200 m the ground behind a 40 m wall comes into view, as it does not from 2 m

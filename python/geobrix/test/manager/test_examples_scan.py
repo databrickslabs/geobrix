@@ -183,6 +183,18 @@ def test_only_public_callables_of_the_package_are_helpers(scan, tmp_path):
     assert u.python_calls == ("sample.CsbDownloader", "sample.fetch_files")
 
 
+def test_a_function_a_package_exports_lazily_through_a_named_module_is_a_helper(scan, tmp_path):
+    """`geoparquet` lists its exports as `_EXPORTS = {name: (_FUNCTIONS, name)}`, with the module in a constant."""
+    (tmp_path / "nb.py").write_text(
+        "from databricks.labs.gbx.geoparquet import gbx_geoparquet_read, GeoParquetError\n"
+        "gbx_geoparquet_read(spark, path)\n"
+        "raise GeoParquetError('x')\n"
+    )
+    u = scan.scan_series(tmp_path)
+    assert u.helpers == ("geoparquet.GeoParquetError", "geoparquet.gbx_geoparquet_read")
+    assert u.packages == ("geoparquet",)
+
+
 def test_the_committed_series_name_no_constant_or_unknown_helper(scan):
     """Every helper the example series list resolves to a callable of the package source."""
     for series in (REPO / "examples" / "notebooks").iterdir():

@@ -107,6 +107,24 @@ def _symbol_kind(module: str, name: str, depth: int = 0) -> Optional[str]:
             for a in node.names:
                 if (a.asname or a.name) == name and node.module.startswith(ROOT_MODULE):
                     return _symbol_kind(node.module, a.name, depth + 1)
+    # A string constant of the module (`_FUNCTIONS = "pkg.functions"`): an `_EXPORTS` entry may name its module by it.
+    consts = {
+        t.id: n.value.value
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        and isinstance(n.value, ast.Constant)
+        and isinstance(n.value.value, str)
+        for t in n.targets
+        if isinstance(t, ast.Name)
+    }
+
+    def text(e):
+        if isinstance(e, ast.Constant):
+            return e.value
+        if isinstance(e, ast.Name):
+            return consts.get(e.id)
+        return None
+
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if node.name == name:
@@ -129,10 +147,10 @@ def _symbol_kind(module: str, name: str, depth: int = 0) -> Optional[str]:
                             and k.value == name
                             and isinstance(v, ast.Tuple)
                             and len(v.elts) == 2
-                            and all(isinstance(e, ast.Constant) for e in v.elts)
+                            and all(text(e) is not None for e in v.elts)
                         ):
                             return _symbol_kind(
-                                v.elts[0].value, v.elts[1].value, depth + 1
+                                text(v.elts[0]), text(v.elts[1]), depth + 1
                             )
     return None
 

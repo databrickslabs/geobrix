@@ -122,14 +122,19 @@ def install_l1(spark, fn, caps) -> Optional[str]:
                 served=served,
                 l3_name=light,
             )
-            r = str(
-                inst.installNative(
-                    spark._jsparkSession,
-                    fn.sql_name,
-                    fqn,
-                    sqlwrap.native_form_spec(fn, template),
+            try:
+                r = str(
+                    inst.installNative(
+                        spark._jsparkSession,
+                        fn.sql_name,
+                        fqn,
+                        sqlwrap.native_form_spec(fn, template),
+                    )
                 )
-            )
+            except Exception as exc:  # noqa: BLE001 - told apart below
+                if _jar_lacks_native_builder(exc):
+                    return f"{fn.sql_name}: {NO_NATIVE_BUILDER}"
+                raise
             return None if r == "ok" else r
         r = str(inst.install(spark._jsparkSession, _priv(fn, "L1"), fqn))
         if r != "ok":
@@ -141,8 +146,25 @@ def install_l1(spark, fn, caps) -> Optional[str]:
         return f"{fn.sql_name}: JVM level install failed ({type(exc).__name__}: {str(exc)[:160]})"
 
 
+# Why a native session runs a JVM form at the Python level when the JAR on the classpath is older than the builder (its installer has
+# no `installNative`): said plainly, not as the Py4J text of the missing method.
+NO_NATIVE_BUILDER = "the JAR has no native builder; using the Python level"
+
+
+def _jar_lacks_native_builder(exc: Exception) -> bool:
+    """True when ``exc`` says the installer has no ``installNative``: an ``AttributeError`` (a stand-in installer) or the Py4J
+    message of a method the JVM class does not have (``Method installNative([...]) does not exist``).
+    """
+    if isinstance(exc, AttributeError):
+        return "installNative" in str(exc)
+    text = str(exc)
+    return "installNative" in text and (
+        "does not exist" in text or "not found" in text.lower()
+    )
+
+
 def _native_route(spark, fn, spec):
-    """``(served, l3_name)`` of a native JVM wrapper whose row says under what condition the JVM answers (``native_serves``): the
+    """``(served, l3_name)`` of a native JVM form whose row says under what condition the JVM answers (``native_serves``): the
     condition as SQL, with the row's L0 helpers inlined, and the Python level registered under its private name for the rows that
     fall outside it. ``("", "")`` for a row with no such condition."""
     cond = spec.get("native_serves")

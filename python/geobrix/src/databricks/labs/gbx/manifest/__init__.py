@@ -268,8 +268,8 @@ class Param:
     # of those, or GEOMETRY is a geometry without it.
     geometry: bool = False
     # The struct fields (of this parameter's struct, or of each struct of its array) that hold a geometry as BINARY, such as the `chip`
-    # of a BNG chip. A native session passes a GEOMETRY there; the JVM takes bytes, so its SQL wrapper types the field GEOMETRY and
-    # hands the JVM `st_asewkb(<field>)`. The gate checks that each name is a binary field of the declared type.
+    # of a BNG chip. A native session passes a GEOMETRY there; the JVM takes bytes, so the builder of its native JVM form
+    # rebuilds the chip and hands the JVM `st_asewkb(<field>)`. The gate checks that each name is a binary field of the declared type.
     geometry_fields: Tuple[str, ...] = ()
 
     @property

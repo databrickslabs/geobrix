@@ -1371,3 +1371,63 @@ def test_the_jvm_refusal_of_a_crs_with_no_integer_srid_is_the_python_levels_text
             / "src/main/scala/com/databricks/labs/gbx/rasterx/util/RST_ErrorHandler.scala"
         ).read_text()
     )  # safeEval rethrows it: it is a Fix, not data to swallow as NULL
+
+
+# ------------------------------------------------------------------------------------------------- a JAR older than the builder
+
+
+def _without_native_builder(stub, error):
+    """``stub`` whose installer has no `installNative`: `error` is what its absence raises (an AttributeError on a stand-in; a Py4J
+    error on a real JVM)."""
+    installer = stub._jvm.com.databricks.labs.gbx.kernels.L1Installer
+
+    def missing(*_):
+        raise error
+
+    installer.installNative = missing
+    return stub
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AttributeError("'L1Installer' object has no attribute 'installNative'"),
+        RuntimeError(
+            "An error occurred while calling z:com.databricks.labs.gbx.kernels.L1Installer.installNative. Trace:\n"
+            "py4j.Py4JException: Method installNative([class org.apache.spark.sql.classic.SparkSession, class java.lang.String, "
+            "class java.lang.String, class java.lang.String]) does not exist"
+        ),
+    ],
+    ids=["stand-in installer", "py4j method missing"],
+)
+def test_a_jar_without_the_native_builder_gives_a_plain_reason_not_the_py4j_message(
+    error,
+):
+    stub = _without_native_builder(JvmStub("native"), error)
+    why = jvm.install_l1(stub, F["gbx_bng_polyfill"], _caps())
+    assert why == (
+        "gbx_bng_polyfill: the JAR has no native builder; using the Python level"
+    )
+    assert "Py4J" not in why and "installNative" not in why
+    assert stub.natives == [] and stub.installs == []
+
+
+def test_another_install_failure_keeps_its_own_text():
+    stub = JvmStub("native")
+    installer = stub._jvm.com.databricks.labs.gbx.kernels.L1Installer
+
+    def boom(*_):
+        raise RuntimeError("the template reads `resolution` inside a lambda")
+
+    installer.installNative = boom
+    why = jvm.install_l1(stub, F["gbx_bng_polyfill"], _caps())
+    assert "JVM level install failed" in why and "inside a lambda" in why
+    assert "no native builder" not in why
+
+
+def test_the_register_line_for_an_old_jar_says_the_python_level_runs_the_function():
+    """Through `register`: the function falls back to the Python level and the choice carries the plain reason."""
+    stub = JvmStub("native")
+    _without_native_builder(stub, AttributeError("no attribute 'installNative'"))
+    why = jvm.install_l1(stub, F["gbx_bng_polyfill"], _caps())
+    assert why.endswith("the JAR has no native builder; using the Python level")

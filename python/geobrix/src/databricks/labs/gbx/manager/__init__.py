@@ -144,9 +144,11 @@ def register(
     session has. In ``"native"`` mode every geometry input takes a native GEOMETRY or GEOGRAPHY value, besides WKB, EWKB,
     WKT and EWKT, at the Python level, and a function with a geometry input registers with no SQL wrapper that would type
     the geometry. Two kinds of function run a faster form by default instead (``levels.NATIVE_PREFERENCE``): a SQL kernel
-    (``gbx_st_crs``, ``gbx_st_setcrs``, ``gbx_st_makevalid`` and ``gbx_h3_cell_bbox``) and a JVM form, a SQL function that
-    hands the JVM ``st_asewkb(<geometry>)`` and wraps a geometry result. A default that has a geometry input takes a
-    GEOMETRY alone; convert WKB and WKT first. Without the JAR a JVM form runs at the Python level, which takes every form.
+    (``gbx_st_crs``, ``gbx_st_setcrs``, ``gbx_st_makevalid`` and ``gbx_h3_cell_bbox``) and a JVM form, a builder the JAR
+    installs under the SQL name (no SQL function stands in front of it, so ``explode`` takes it) that hands the JVM the EWKB
+    of a GEOMETRY or GEOGRAPHY argument and returns a native geometry. The JVM defaults take every geometry form (GEOMETRY,
+    GEOGRAPHY, WKB, EWKB, WKT, EWKT); the three SQL kernels that take a geometry take a GEOMETRY alone, so convert WKB and WKT
+    first. Without the JAR a JVM form runs at the Python level, which takes every form.
     The other scalar functions have a JVM form too, installed only where the level is forced (``_levels``, the ``native-l1``
     bench forms). One function is the exception: ``gbx_rst_viewshed`` keeps a SQL wrapper where the session supports FILE
     (the FILE reference of its tile is minted in SQL), and that wrapper takes a GEOMETRY observer only.

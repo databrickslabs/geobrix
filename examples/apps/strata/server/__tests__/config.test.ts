@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { startPath } from "../../scripts/check_start_path.mjs";
-import { normalizeHost, parseVolume, readConfig } from "../config";
+import { ENGINE_MODES, normalizeHost, parseVolume, readConfig } from "../config";
 
 const APP = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(APP, f), "utf8");
@@ -38,6 +38,12 @@ describe("the server configuration", () => {
   test("the warehouses: STRATA_WAREHOUSE_ID wins over the AppKit one, RT is its own", () => {
     expect(readConfig({ DATABRICKS_WAREHOUSE_ID: "a" }).warehouseId).toBe("a");
     expect(readConfig({ DATABRICKS_WAREHOUSE_ID: "a", STRATA_WAREHOUSE_ID: "b", STRATA_RT_WAREHOUSE_ID: "r" })).toMatchObject({ warehouseId: "b", rtWarehouseId: "r" });
+  });
+});
+
+describe("the engine modes", () => {
+  test("RT runs a tile as one synchronous call and DBSQL is polled and cancelled by id", () => {
+    expect(ENGINE_MODES).toEqual({ rt: "sync", dbsql: "poll" });
   });
 });
 

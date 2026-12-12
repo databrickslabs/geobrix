@@ -316,6 +316,42 @@ describe("the statement engine", () => {
     expect((init.headers as Headers).get("Authorization")).toBe("Bearer t");
   });
 
+  test("poll mode (a SQL warehouse) starts the statement with no wait and cancels what is left to the server never", () => {
+    const req = new StatementEngine({ ...cfg(fetch), mode: "poll" }).request("t", 1n);
+    expect(req).toMatchObject({ wait_timeout: "0s", on_wait_timeout: "CONTINUE" });
+  });
+
+  test("sync mode (RT) is one call that waits, and the server cancels what is still running", async () => {
+    const req = new StatementEngine({ ...cfg(fetch), mode: "sync" }).request("t", 1n);
+    expect(req).toMatchObject({ wait_timeout: "5s", on_wait_timeout: "CANCEL", format: "ARROW_STREAM" });
+    expect(new StatementEngine({ ...cfg(fetch), mode: "sync", waitTimeout: "10s" }).request("t", 1n)).toMatchObject({ wait_timeout: "10s" });
+    const f = vi.fn(ok({ attachment: arrowCell(new Uint8Array([3, 3])) }));
+    const tile = await new StatementEngine({ ...cfg(f as never), mode: "sync" }).getTile("t", 1n, new AbortController().signal);
+    expect([...(tile as Uint8Array)]).toEqual([3, 3]);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  test("sync mode never polls or cancels by id: a give-up drops the call, a still-running reply is an error", async () => {
+    const seen: string[] = [];
+    const running = (async (url: string, init: RequestInit) => {
+      seen.push(`${init?.method ?? "GET"} ${url}`);
+      return json({ statement_id: "s2", status: { state: "RUNNING" } });
+    }) as unknown as typeof fetch;
+    await expect(new StatementEngine({ ...cfg(running), mode: "sync" }).getTile("t", 1n, new AbortController().signal)).rejects.toThrow(/RUNNING/);
+    expect(seen).toHaveLength(1);
+
+    // Like fetch: a signal that is already aborted rejects at once.
+    const hang = (async (_u: string, init: RequestInit) =>
+      new Promise<Response>((_r, reject) => {
+        if (init.signal?.aborted) return reject(new Error("aborted"));
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      })) as unknown as typeof fetch;
+    const ac = new AbortController();
+    const pending = new StatementEngine({ ...cfg(hang), mode: "sync" }).getTile("t", 1n, ac.signal);
+    ac.abort();
+    await expect(pending).rejects.toThrow("aborted");
+  });
+
   test("starts the statement without waiting and polls it until it is done", async () => {
     const seen: string[] = [];
     let gets = 0;
@@ -324,7 +360,7 @@ describe("the statement engine", () => {
       if (init?.method === "POST") return json({ statement_id: "s9", status: { state: "PENDING" } });
       return ++gets < 3 ? json({ statement_id: "s9", status: { state: "RUNNING" } }) : json({ statement_id: "s9", status: { state: "SUCCEEDED" }, result: { attachment: arrowCell(new Uint8Array([4])) } });
     }) as unknown as typeof fetch;
-    const tile = await new StatementEngine(cfg(f)).getTile("t", 1n, new AbortController().signal);
+    const tile = await new StatementEngine({ ...cfg(f), mode: "poll" }).getTile("t", 1n, new AbortController().signal);
     expect([...(tile as Uint8Array)]).toEqual([4]);
     expect(seen).toEqual(["POST /api/2.0/sql/statements/", "GET /api/2.0/sql/statements/s9", "GET /api/2.0/sql/statements/s9", "GET /api/2.0/sql/statements/s9"]);
   });
@@ -338,7 +374,7 @@ describe("the statement engine", () => {
       return json({ statement_id: "s7", status: { state: "RUNNING" } });
     }) as unknown as typeof fetch;
     const ac = new AbortController();
-    const pending = new StatementEngine(cfg(f)).getTile("t", 1n, ac.signal);
+    const pending = new StatementEngine({ ...cfg(f), mode: "poll" }).getTile("t", 1n, ac.signal);
     pending.catch(() => undefined);
     await new Promise((r) => setTimeout(r, 15));
     ac.abort();

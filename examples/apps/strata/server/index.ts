@@ -1,5 +1,5 @@
 import { createApp, getExecutionContext, server, analytics, genie } from '@databricks/appkit';
-import { normalizeHost, readConfig } from './config';
+import { ENGINE_MODES, normalizeHost, readConfig } from './config';
 import { registerStrataRoutes } from './routes/strata';
 import { StatementEngine } from './tiles/engines';
 import { PmtilesVolume } from './tiles/pmtilesVolume';
@@ -34,11 +34,13 @@ function workspaceAuth() {
   return { host, authHeaders };
 }
 
-function engineFor(warehouseId: string | undefined): TileEngine | undefined {
+/** RT answers a tile in one call (its latency is the point); a SQL warehouse is polled so an abandoned statement is cancelled by id. */
+function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): TileEngine | undefined {
   if (!warehouseId || !CONFIG.catalog) return undefined;
   return new StatementEngine({
     ...workspaceAuth(),
     warehouseId,
+    mode,
     table: `${CONFIG.schemaFqn}.tiles`,
   });
 }
@@ -62,8 +64,8 @@ createApp({
         return;
       }
       const engines: Partial<Record<EngineSource, TileEngine>> = {};
-      const dbsql = engineFor(CONFIG.warehouseId);
-      const rt = engineFor(CONFIG.rtWarehouseId);
+      const dbsql = engineFor(CONFIG.warehouseId, ENGINE_MODES.dbsql);
+      const rt = engineFor(CONFIG.rtWarehouseId, ENGINE_MODES.rt);
       if (dbsql) engines.dbsql = dbsql;
       if (rt) engines.rt = rt;
       registerStrataRoutes(app, {

@@ -10,10 +10,13 @@ export interface StatementEngineConfig {
   authHeaders: () => Promise<Headers>;
   fetch?: typeof fetch;
   /**
-   * How long the first call waits for the result. The default, "0s", returns the statement id at once and the
-   * engine polls, so an abandoned statement can be cancelled by id. A longer wait ("5s" is the least the API
-   * takes besides 0) saves a round trip, but an abandoned statement then runs until that wait ends.
+   * How a tile is run. `sync` (Lakehouse//RT): one call that waits for the result, so a lookup costs one round trip;
+   * the server cancels a statement still running after `waitTimeout` (`on_wait_timeout: CANCEL`), so nothing is polled
+   * or cancelled by hand. `poll` (SQL warehouses): the call returns the statement id at once and the result is
+   * polled, so a statement the caller gives up on is cancelled by id at that moment, not when the wait ends.
    */
+  mode?: "sync" | "poll";
+  /** The wait of a `sync` call: 5s to 50s, or 0s for none (the API takes nothing between). Default "5s". */
   waitTimeout?: string;
   /** The gaps between polls, in ms; the last one repeats. */
   pollMs?: number[];
@@ -66,12 +69,17 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * and `data_array` is empty, so the attachment is decoded. A JSON_ARRAY reply (base64 text cells) and an
  * external link are read as well, so a warehouse that answers differently still serves the tile.
  *
- * The statement is started without waiting, then polled. When the caller gives up (the route's timeout aborts the
- * signal) the statement is cancelled by id, so a cold warehouse is not left with a queue of tile lookups nobody wants.
+ * In `poll` mode the statement is started without waiting, then polled. When the caller gives up (the route's timeout
+ * aborts the signal) the statement is cancelled by id, so a cold warehouse is not left with a queue of tile lookups
+ * nobody wants. In `sync` mode (the RT default of the app) it is one call and the server cancels on its own.
  */
 export class StatementEngine implements TileEngine {
   constructor(private cfg: StatementEngineConfig) {
     if (!IDENT.test(cfg.table)) throw new Error(`tiles table "${cfg.table}" is not a plain table name`);
+  }
+
+  private get sync(): boolean {
+    return this.cfg.mode === "sync";
   }
 
   private get base(): string {
@@ -87,8 +95,9 @@ export class StatementEngine implements TileEngine {
         { name: "tile_id", value: id.toString(), type: "BIGINT" },
         { name: "tileset", value: tileset, type: "STRING" },
       ],
-      wait_timeout: this.cfg.waitTimeout ?? "0s",
-      on_wait_timeout: "CONTINUE",
+      // `sync`: the server waits, then cancels what is still running. `poll`: no wait, the statement id comes back at once.
+      wait_timeout: this.sync ? (this.cfg.waitTimeout ?? "5s") : "0s",
+      on_wait_timeout: this.sync ? "CANCEL" : "CONTINUE",
       disposition: "INLINE",
       format: "ARROW_STREAM",
     };
@@ -114,7 +123,7 @@ export class StatementEngine implements TileEngine {
     const gaps = this.cfg.pollMs?.length ? this.cfg.pollMs : [25, 50, 100];
     let polls = 0;
     try {
-      while (body.status?.state && RUNNING.has(body.status.state)) {
+      while (!this.sync && body.status?.state && RUNNING.has(body.status.state)) {
         if (!statementId) throw new Error("statement has no id to poll");
         await sleep(gaps[Math.min(polls++, gaps.length - 1)], signal);
         const res = await doFetch(`${this.base}/${encodeURIComponent(statementId)}`, { headers: await this.cfg.authHeaders(), signal });
@@ -128,6 +137,7 @@ export class StatementEngine implements TileEngine {
       throw e;
     }
     const state = body.status?.state;
+    // A sync call that comes back still running was cancelled by the server's wait: it is not a result.
     if (state && state !== "SUCCEEDED") {
       throw new Error(`statement ${state}${body.status?.error?.error_code ? `: ${body.status.error.error_code}` : ""}`);
     }

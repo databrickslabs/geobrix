@@ -47,3 +47,9 @@ export function normalizeHost(host: string | undefined): string | undefined {
   if (!h) return undefined;
   return (/^https?:\/\//i.test(h) ? h : `https://${h}`).replace(/\/+$/, "");
 }
+
+/**
+ * How each engine runs a tile. RT answers in one call, so its latency is one round trip and the server cancels what
+ * it waited on. A SQL warehouse is polled, so a statement the route gave up on is cancelled by id at once.
+ */
+export const ENGINE_MODES = { rt: "sync", dbsql: "poll" } as const;

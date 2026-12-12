@@ -112,11 +112,14 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
               </pre>
             </section>
           ))}
-          {entries.map(({ d, src }) => (
+          {entries.map(({ d, src }, i) => (
             <section key={sourceKey(d)}>
               <h3>
                 <code>{d.file}</code>
               </h3>
+              {src?.rendered && entries.findIndex((e) => e.src?.rendered) === i && (
+                <p className="hood-note">Shown as deployed. The names are the bundle's defaults: the schema <code>strata</code> and the GeoBrix functions in <code>strata_gbx</code>; a deployment sets them with the bundle variables <code>catalog</code> and <code>schema</code>.</p>
+              )}
               {src && !src.missing ? (
                 <pre className="code" data-lang={d.lang} tabIndex={0} role="region" aria-label={`Code from ${d.file}`}>
                   <code>{src.code}</code>

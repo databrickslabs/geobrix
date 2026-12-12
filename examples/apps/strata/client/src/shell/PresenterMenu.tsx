@@ -3,6 +3,7 @@ import { rehearseApi, type RehearseApi, type RehearsalStatus } from "../api";
 import type { RecordingState } from "../recording";
 import { formatDuration } from "../../../server/timing";
 import { clock } from "./clock";
+import { paceWords } from "./pace";
 
 interface Props {
   open: boolean;
@@ -171,7 +172,7 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
           {showTimer && (
             <p className="engine-note" role="status">
               Used <b>{formatDuration(used)}</b> · critical path left <b>{formatDuration(pace.left)}</b>
-              {used > pace.critical - pace.left ? <span> · {formatDuration(used - (pace.critical - pace.left))} behind</span> : <span> · {formatDuration(pace.critical - pace.left - used)} ahead</span>}
+              <span data-pace> · {paceWords(used, pace.critical, pace.left)}</span>
             </p>
           )}
         </section>

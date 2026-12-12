@@ -22,7 +22,7 @@ import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
 import type { View } from "./shell/types";
 import { readBasemap, readSkim, saveBasemap, saveSkim } from "./shell/prefs";
 import { criticalLeft, totalSeconds } from "../../server/timing";
-import { rehearseApi } from "./api";
+import { useStepReport } from "./shell/stepReport";
 import { HoodCtx, makeHood } from "./shell/hood";
 import { useKeys } from "./shell/useKeys";
 
@@ -110,10 +110,8 @@ export function App() {
     applyTheme(theme);
   }, [theme]);
 
-  // A rehearsal keeps how long each step was on screen: the server is told which step is in view (live mode only; recorded mode sends nothing that changes anything).
-  useEffect(() => {
-    if (live) void rehearseApi.step(state.act, act.steps[state.step].id);
-  }, [live, state.act, state.step, act]);
+  // A rehearsal keeps how long each step was on screen: the server is told which step is in view (live mode only).
+  useStepReport(live, state.act, act.steps[state.step].id);
 
   useEffect(() => {
     const want = `#${state.act}/${state.step}`;

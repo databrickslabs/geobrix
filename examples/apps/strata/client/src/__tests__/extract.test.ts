@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { extractSnippet, extractAll, sourceKey } from "../../../scripts/extract_sources.mjs";
+import { extractSnippet, extractAll, renderSql, sourceKey, SQL_TOKENS } from "../../../scripts/extract_sources.mjs";
 import { sourceKey as clientKey } from "../shell/sources";
 
 const py = [
@@ -105,5 +105,34 @@ describe("extractSnippet, harder cases", () => {
     ] }] }];
     const out = extractAll(acts, { root: "/r", readFile: () => text, strict: true });
     expect(Object.values(out).map((v) => v.code)).toEqual(["a", "a\n# e1\nb"]);
+  });
+});
+
+describe("SQL templates", () => {
+  test("a template is shown as the deployed function reads, with the bundle's default names", () => {
+    const out = renderSql("SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', {{read_res}}) FROM {{rasters}} r WHERE {{footprint_hit}}");
+    expect(out).toBe(
+      "SELECT strata_gbx.gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / 8000000.0) / r.res_m))))) FROM strata.rasters r WHERE st_intersects(r.footprint, aoi.g)",
+    );
+    expect(out).not.toContain("{{");
+  });
+
+  test("a token with no rendering fails the build, so it is never shown raw", () => {
+    expect(() => renderSql("SELECT {{surprise}}", "q.sql")).toThrow(/{{surprise}}.*q\.sql.*SQL_TOKENS/);
+  });
+
+  test("extractAll renders a SQL snippet and marks it; a snippet with no token is as it was", () => {
+    const sql = "-- a\nWITH t AS (\n  SELECT {{gbx}}f() FROM {{rasters}}\n),\nx AS (\n  SELECT 1\n)\n";
+    const acts = [{ id: "a", steps: [{ id: "s", kind: "panel", drawer: [{ file: "q.sql", start: "t AS (", lang: "sql" }, { file: "q.sql", start: "x AS (", lang: "sql" }] }] }];
+    const out = extractAll(acts, { root: "/r", readFile: () => sql, strict: true });
+    const [a, b] = Object.values(out) as { code: string; rendered?: boolean }[];
+    expect(a.code).toBe("WITH t AS (\n  SELECT strata_gbx.f() FROM strata.rasters\n),");
+    expect(a.rendered).toBe(true);
+    expect(b.rendered).toBeUndefined();
+  });
+
+  test("every token the real raster SQL uses has a rendering", () => {
+    const names = Object.keys(SQL_TOKENS);
+    for (const n of ["gbx", "rasters", "read_res", "footprint_hit", "aoi_geom", "aoi_area_m2", "function"]) expect(names).toContain(n);
   });
 });

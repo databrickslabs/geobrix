@@ -75,6 +75,8 @@ describe("the check", () => {
       const app = path.join(dir, "examples", "apps", "x");
       mkdirSync(path.join(app, "content"), { recursive: true });
       writeFileSync(path.join(app, "content", "explainers.yaml"), "{}\n");
+      mkdirSync(path.join(app, "client", "src", "generated"), { recursive: true });
+      writeFileSync(path.join(app, "client", "src", "generated", "sources.json"), "{}\n");
       writeFileSync(path.join(app, "content", "acts.yaml"), "acts:\n  - id: a\n    title: A\n    minutes: 3\n    steps:\n      - id: s\n        kind: map\n        title: S\n        view: { center: [0, 0], zoom: 5 }\n");
       const problems = actsProblems(app);
       expect(problems.join("\n")).toMatch(/step s: needs seconds/);

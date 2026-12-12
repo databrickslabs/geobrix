@@ -106,6 +106,19 @@ describe("the marker", () => {
     act(() => container.querySelector<HTMLButtonElement>("button.hood-mark")!.click());
     expect(open).toHaveBeenCalledWith("operate");
   });
+  test("a layer chip's marker stays positioned, so its drawn chip is the marker's size and does not cover the layer's name", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${process.cwd()}/client/src/styles/hub.css`, "utf8");
+    expect(css).toMatch(/\.hood-mark\.is-chip \{[^}]*position: relative;/);
+    expect(css).not.toMatch(/\.hood-mark\.is-chip \{[^}]*position: static/);
+  });
+  test("at rest a marker is faint but there, and a diagram's is full", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${process.cwd()}/client/src/styles/hub.css`, "utf8");
+    expect(css).toMatch(/\.hood-mark \{[^}]*opacity: \.55;/);
+    expect(css).toMatch(/\.hood-host:hover > \.hood-mark[^{]*\{ opacity: 1; \}/);
+    expect(css).toMatch(/\.hood-layer \.hood-mark \{ opacity: 1;/);
+  });
   test("the target is 24 px, the size of the hit area (the stylesheet says so)", async () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(`${process.cwd()}/client/src/styles/hub.css`, "utf8");
@@ -223,6 +236,20 @@ describe("the drawer", () => {
     const only: Step = { ...step, drawer: step.drawer!.slice(1) };
     render(<Drawer open onClose={() => undefined} step={only} sources={sources} target={null} />);
     expect(container.textContent).toContain("pick one above");
+  });
+
+  test("a SQL snippet shown as deployed says where its names come from", () => {
+    const withSql: Step = { ...step, drawer: [{ ...step.drawer![1], lang: "sql" }] };
+    const key = sourceKey(withSql.drawer![0]);
+    render(<Drawer open onClose={() => undefined} step={withSql} sources={{ [key]: { file: "b.py", lang: "sql", code: "select 1", rendered: true } }} target="load" />);
+    expect(container.querySelector(".hood-note")?.textContent).toMatch(/Shown as deployed.*strata.*strata_gbx.*bundle variables/);
+    render(<Drawer open onClose={() => undefined} step={withSql} sources={{ [key]: { file: "b.py", lang: "sql", code: "select 1" } }} target="load" />);
+    expect(container.querySelector(".hood-note")).toBeNull();
+    // Two entries of one component: one note.
+    const two: Step = { ...step, drawer: [step.drawer![2], step.drawer![3]] };
+    const both = Object.fromEntries(two.drawer!.map((d) => [sourceKey(d), { file: d.file, lang: "sql", code: "select 1", rendered: true }]));
+    render(<Drawer open onClose={() => undefined} step={two} sources={both} target="operate" />);
+    expect(container.querySelectorAll(".hood-note")).toHaveLength(1);
   });
 
   test("a step with no components has no list, as before", () => {

@@ -58,6 +58,29 @@ export function extractSnippet(text, start, end, file = "the file") {
   return dedent(lines.slice(s, e));
 }
 
+/**
+ * The SQL of the raster functions is a template: `{{name}}` is filled when the function is made (transformations/raster.py,
+ * `aoi_function_ddl`). The drawer shows it as the deployed function reads, with the bundle's default names: the schema `strata`
+ * (the bundle variable `schema`) and the GeoBrix functions in `strata_gbx` (`<schema>_gbx`). A token not listed here fails the
+ * build, so a new one is added with its rendering rather than shown raw.
+ */
+export const SQL_TOKENS = {
+  gbx: "strata_gbx.",
+  rasters: "strata.rasters",
+  function: "strata.aoi_raster_stats",
+  aoi_geom: "st_makevalid(st_geomfromwkt(aoi_wkt, 4326))",
+  aoi_area_m2: "st_area(st_transform(st_envelope(st_makevalid(st_geomfromwkt(aoi_wkt, 4326))), 5070))",
+  footprint_hit: "st_intersects(r.footprint, aoi.g)",
+  read_res: "r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / 8000000.0) / r.res_m))))",
+};
+
+export function renderSql(code, file = "the file") {
+  return code.replace(/\{\{(\w+)\}\}/g, (_m, name) => {
+    if (!(name in SQL_TOKENS)) throw new Error(`the SQL token {{${name}}} in ${file} has no rendering: add it to SQL_TOKENS in scripts/extract_sources.mjs`);
+    return SQL_TOKENS[name];
+  });
+}
+
 export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8"), strict = true }) {
   const out = {};
   for (const act of acts) {
@@ -66,7 +89,9 @@ export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8
         const key = sourceKey(d);
         if (key in out) continue;
         try {
-          out[key] = { file: d.file, lang: d.lang, code: extractSnippet(readFile(join(root, d.file)), d.start, d.end, d.file) };
+          const code = extractSnippet(readFile(join(root, d.file)), d.start, d.end, d.file);
+          // A SQL template is shown as the deployed function reads; `rendered` lets the drawer say where the names come from.
+          out[key] = d.lang === "sql" && /\{\{\w+\}\}/.test(code) ? { file: d.file, lang: d.lang, code: renderSql(code, d.file), rendered: true } : { file: d.file, lang: d.lang, code };
         } catch (err) {
           if (strict) throw new Error(`step ${step.id}: ${err.code === "ENOENT" ? `file ${d.file} does not exist` : err.message}`);
           out[key] = { file: d.file, lang: d.lang, code: "", missing: true };
@@ -87,7 +112,7 @@ async function main(argv) {
       console.log("extract_sources: building outside the repo, using the shipped sources.json");
       return 0;
     }
-    console.error("extract_sources: outside the repo and no sources.json shipped; run pnpm extract in the repo first");
+    console.error('extract_sources: outside the repo and no client/src/generated/sources.json shipped. The drawer\'s code is copied out of the repo before the app is uploaded: run "pnpm extract" in the repo checkout, then deploy again (gbx:app:deploy runs it as part of pnpm build)');
     return 1;
   }
   const { parse } = await import("yaml");

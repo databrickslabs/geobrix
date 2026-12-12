@@ -64,10 +64,27 @@ test("a map layer in the layer list has a marker on hover or focus, which opens 
   await openApp(page, { hash: "#raster/1" });
   const chip = page.locator('.legend-chip[data-layer="hillshade"]');
   await expect(chip).toBeVisible();
-  // Out of sight until the chip is hovered.
-  await expect(mark(page, "hillshade")).toHaveCSS("opacity", "0");
+  // Faint at rest, there to be found; full on hover.
+  await expect(mark(page, "hillshade")).toHaveCSS("opacity", "0.55");
   await chip.hover();
   await expect(mark(page, "hillshade")).toHaveCSS("opacity", "1");
+  // The chip keeps its name while its marker is up: the marker's drawn chip is its own 20 px, not the legend chip's size, and the two
+  // do not overlap.
+  const drawn = await mark(page, "hillshade").evaluate((el) => {
+    const cs = getComputedStyle(el, "::before");
+    return { w: parseFloat(cs.width), h: parseFloat(cs.height) };
+  });
+  expect(drawn).toEqual({ w: 20, h: 20 });
+  const overlap = await chip.evaluate((el) => {
+    const range = document.createRange();
+    const label = [...el.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim() !== "")!;
+    range.selectNodeContents(label);
+    const t = range.getBoundingClientRect();
+    const m = el.querySelector(".hood-mark")!.getBoundingClientRect();
+    return { text: t.width, hit: t.left < m.right && t.right > m.left && t.top < m.bottom && t.bottom > m.top };
+  });
+  expect(overlap.text).toBeGreaterThan(30);
+  expect(overlap.hit).toBe(false);
   await mark(page, "hillshade").click();
   await expect(dialog(page)).toBeVisible();
   await expect(current(page)).toContainText("Hillshade");
@@ -88,7 +105,7 @@ test("a panel figure has a marker on hover, which opens the SQL behind that numb
   const stat = page.locator(".stat").first();
   await expect(stat).toBeVisible();
   const m = stat.locator(".hood-mark");
-  await expect(m).toHaveCSS("opacity", "0");
+  await expect(m).toHaveCSS("opacity", "0.55");
   await stat.hover();
   await expect(m).toHaveCSS("opacity", "1");
   await expect(m).toHaveAttribute("aria-label", /Under the hood: Acres over 10% slope/);
@@ -177,3 +194,20 @@ for (const theme of THEMES) {
     }
   });
 }
+
+test("recorded mode sends no step report; going live sends them", async ({ page }) => {
+  const reports: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/rehearse/step")) reports.push(r.postData() ?? "");
+  });
+  await openApp(page, { hash: "#raster/0" });
+  await press(page, "ArrowRight");
+  await press(page, "ArrowRight");
+  await press(page, "ArrowRight");
+  expect(reports).toEqual([]);
+  await page.keyboard.press("r");
+  await expect(page.locator("footer.foot")).not.toContainText("recorded ·");
+  await press(page, "ArrowRight");
+  await expect.poll(() => reports.length).toBeGreaterThan(0);
+  expect(JSON.parse(reports[reports.length - 1])).toMatchObject({ act: expect.any(String), step: expect.any(String) });
+});

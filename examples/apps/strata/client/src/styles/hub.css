@@ -91,15 +91,16 @@ a { color: var(--accent-text); }
 
 /* Under the hood, per component: a marker on each component that has code behind it, and a button in the step's heading. */
 .hood-host { position: relative; }
-.hood-mark { position: absolute; top: 2px; right: 2px; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; display: inline-grid; place-items: center; color: var(--text-muted); cursor: pointer; opacity: 0; transition: opacity .15s ease; z-index: 1; }
-/* The drawn chip is 20 px inside the 24 px target. */
+.hood-mark { position: absolute; top: 2px; right: 2px; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; display: inline-grid; place-items: center; color: var(--text-muted); cursor: pointer; opacity: .55; transition: opacity .15s ease; z-index: 1; }
+/* The drawn chip is 20 px inside the 24 px target. On a map or panel step it rests faint and comes up on hover or focus. */
 .hood-mark::before { content: ""; position: absolute; inset: 2px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--border-strong); }
 .hood-mark svg { position: relative; }
 .hood-host:hover > .hood-mark, .hood-host:focus-within > .hood-mark, .hood-mark:focus-visible { opacity: 1; }
 .hood-mark:hover { color: var(--text); }
 .hood-mark:hover::before { border-color: var(--accent-text); }
-/* In a chip of the layer list the marker is part of the row. */
-.hood-mark.is-chip { position: static; margin: 0 -8px 0 0; }
+/* In a chip of the layer list the marker is part of the row. It stays positioned (relative), so its drawn chip is sized by the marker
+   and not by the whole legend chip, which would hide the layer's name. */
+.hood-mark.is-chip { position: relative; top: auto; right: auto; margin: 0 -8px 0 0; }
 /* On a diagram it is always there (the explain steps), over the node it belongs to; the layer takes no mouse of its own. */
 .hood-layer { position: absolute; inset: 0; pointer-events: none; }
 .hood-layer .hood-mark { opacity: 1; pointer-events: auto; }
@@ -130,3 +131,4 @@ a { color: var(--accent-text); }
 .kicker-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); height: 15px; }
 .kicker-row .kicker-sm { margin: 0; line-height: 15px; }
 .kicker-row .hood-button { position: static; flex: none; margin-top: -11px; }
+.hood-note { margin: 0 0 var(--space-2); font-size: var(--fs-1); color: var(--text-muted); }

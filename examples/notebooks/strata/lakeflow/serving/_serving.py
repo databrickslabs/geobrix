@@ -45,15 +45,16 @@ LAKEBASE_SOURCES = {
     },
 }
 WELLS_H3 = "wells_h3"
+WELLS_SLOPE = "wells_slope"
 WELLS_H3_RES = 9
 
 # the tables and views the app's service principal reads, and the functions it calls
 READ_TABLES = [
-    "assets", "wells", "wells_h3", "silver_federal_land", "silver_pipelines", "silver_roads", "silver_watersheds", "monster_chips",
+    "assets", "wells", "wells_h3", "wells_slope", "silver_federal_land", "silver_pipelines", "silver_roads", "silver_watersheds", "monster_chips",
     "lod_federal_land", "lod_pipelines", "lod_roads", "lod_watersheds", "rasters", "aoi_raster_stats_preset", "tiles", "tiles_mvt", "tiles_png",
     "tiles_webp", "gauges_latest", "telemetry", "telemetry_raw",
 ]
-FUNCTIONS = ["screen_aoi", "wells_on_slope", "assets_near", "latest_readings", "tile", "aoi_raster_stats"]
+FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats"]
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
 GBX_FUNCTIONS = ["gbx_rst_fromfile", "gbx_rst_stats_partial", "gbx_rst_histogram", "gbx_rst_pixelwidth", "gbx_rst_pixelheight", "gbx_rst_sample"]
 # what Lakehouse//RT reads: no FILE column, no Python function with a Volume dependency
@@ -64,7 +65,7 @@ RT_FUNCTIONS = ["assets_near", "latest_readings", "tile"]
 TAG_KEY = "strata_asset_class"
 TAGS = {
     **{t: "vector" for t in (
-        "assets", "wells", "wells_h3", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_pipelines",
+        "assets", "wells", "wells_h3", "wells_slope", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_pipelines",
         "silver_roads", "silver_watersheds", "monster_chips", "monster_parts", "lod_federal_land", "lod_pipelines", "lod_roads",
         "lod_watersheds", "tiles_mvt")},
     **{t: "raster" for t in ("rasters", "aoi_raster_stats_preset", "tiles_png", "tiles_webp")},
@@ -85,6 +86,9 @@ COMMENTS = {
         "spud_date": "Date drilling began; null for Texas and for placeholder dates",
         "source": "Which regulator layer the row came from",
         "geom": "Well position, GEOMETRY(4326)",
+    }),
+    "wells_slope": ("The ground slope at each well, as a percent grade (rise over run times 100), read from the 10 m slope raster, one window for each 0.1 degree cell of wells. A well outside the raster, or on no-data, has a null slope. The slope of the terrain does not change, so this is made once; wells_on_slope reads the raster itself.", {
+        "well_id": "Stable id, as in wells", "slope_pct": "Percent grade of the ground at the well; null outside the slope raster",
     }),
     "wells_h3": ("Wells with their H3 cell at resolution 9, clustered by cell: assets_near reads the cells around a point, then measures the distance. Same rows as wells.", {
         "well_id": "Stable id, as in wells", "state": "TX or NM", "operator": "Operator name; null for Texas",
@@ -265,8 +269,9 @@ PG_SCHEMA = "public"
 def pg_geometry_sql(table, columns):
     """The view that rebuilds the PostGIS geometry over a synced WKB table, and the expression index the view's filters use.
 
-    A synced table is swapped on every sync, which drops a generated column and not a view or an index on the expression: this is
-    why the geometry is a view and not a column (checked in the Lakebase probe).
+    A synced table is swapped on every sync, which drops a generated column, so the geometry is a view and not a column. An index
+    on the expression can be dropped by a sync as well: the serving task makes the views and indexes again on every run, and its
+    check fails when one is missing.
     """
     expr = "ST_SetSRID(ST_GeomFromWKB(wkb), 4326)"
     cols = ", ".join(columns)

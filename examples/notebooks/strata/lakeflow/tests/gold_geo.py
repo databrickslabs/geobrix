@@ -12,7 +12,9 @@ few tiles.
 
 import json
 import math
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import h3
@@ -26,7 +28,30 @@ from pyspark.sql.types import ArrayType, BinaryType, BooleanType, DoubleType, Lo
 
 cloudpickle.register_pickle_by_value(sys.modules[__name__])
 
+# the stand-ins that a test wants to count append a line here: the Python workers cannot share memory with the test
+CALL_LOG = os.path.join(tempfile.mkdtemp(prefix="gold_geo_"), "calls.log")
+
+
+def _note(kind, detail=""):
+    with open(CALL_LOG, "a") as f:
+        f.write(f"{kind}\t{detail}\n")
+
+
+def reset_calls():
+    open(CALL_LOG, "w").close()
+
+
+def calls(kind):
+    """The `detail` of each call of a kind since `reset_calls`."""
+    if not os.path.exists(CALL_LOG):
+        return []
+    return [line.rstrip("\n").split("\t", 1)[1] for line in open(CALL_LOG) if line.startswith(kind + "\t")]
+
+
 EARTH_RADIUS_M = 6371008.8
+# the native pixel size and the read cap of the stand-in slope raster (the real cap is 64 MiB of decoded float32)
+NATIVE_RES_M = 10.0
+READ_CAP_BYTES = 64 * 1024 * 1024
 LINE_LON = -103.064  # the Texas-New Mexico line north of 32 degrees (west of it is New Mexico)
 # the preset areas of the gold functions
 PRESETS = {
@@ -109,8 +134,37 @@ def _intersects(a, b):
 
 
 def _intersection(a, b):
+    _note("intersection")
     ga, gb = _geom(a), _geom(b)
     return None if ga is None or gb is None else _wkb(shapely.intersection(ga, gb))
+
+
+def _difference(a, b):
+    ga, gb = _geom(a), _geom(b)
+    return None if ga is None or gb is None else _wkb(shapely.difference(ga, gb))
+
+
+def _envelope(b):
+    g = _geom(b)
+    return None if g is None else _wkb(shapely.envelope(g))
+
+
+def _fromfile(file, driver, geom, crs, res):
+    """The stand-in for `gbx_rst_fromfile` on a raster of NATIVE_RES_M: it refuses a window over the read cap, as the real one does.
+
+    The real function serves a request between two overviews from the finer one, so the size it reads at is the native size times
+    the largest power of two that does not pass the request.
+    """
+    g = _geom(geom)
+    if g is None:
+        return None
+    effective = NATIVE_RES_M * 2.0 ** math.floor(math.log2(max(res, NATIVE_RES_M) / NATIVE_RES_M))
+    box_m2 = to_5070(shapely.envelope(g)).area
+    nbytes = box_m2 / effective**2 * 4
+    _note("fromfile", f"{effective:g}")
+    if nbytes > READ_CAP_BYTES:
+        raise ValueError(f"gbx_rst_fromfile: the window is {int(nbytes)} bytes decoded, over the {READ_CAP_BYTES}-byte cap")
+    return f"{file}|{effective:g}"
 
 
 def _identity(b, *rest):
@@ -182,6 +236,7 @@ class _RasterStats:
     """The stand-in for `aoi_raster_stats`: every metric RASTER_VALUE for an area that meets the raster, else 0; 0 for NULL."""
 
     def eval(self, wkt):
+        _note("raster_stats", "NULL" if wkt is None else wkt)
         g = parse_aoi(wkt)
         hit = g is not None and shapely.intersects(g, shapely.box(*RASTER_BOX))
         for name, unit in METRICS:
@@ -199,8 +254,16 @@ def _preset_of(wkt):
     return None
 
 
-def register(spark):
-    """Register every stand-in under `h_<name>`."""
+def register(spark, slopes=None):
+    """Register every stand-in under `h_<name>`. `slopes` is `{(lon, lat): percent grade}` of the stand-in slope raster."""
+    slopes = dict(slopes or {})
+
+    def sample(tile, geom, crs=None):
+        g = _geom(geom)
+        if tile is None or g is None:
+            return None
+        return [slopes.get((round(g.x, 5), round(g.y, 5)))]
+
     # merging the scalar subqueries of the body trips over a Python aggregate (UnevaluableAggregateFunc): leave that rule out
     spark.conf.set("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.MergeScalarSubqueries,org.apache.spark.sql.catalyst.optimizer.MergeSubplans")
     u = spark.udf.register
@@ -211,6 +274,10 @@ def register(spark):
     u("h_st_length", _length, DoubleType())
     u("h_st_intersects", _intersects, BooleanType())
     u("h_st_intersection", _intersection, BinaryType())
+    u("h_st_difference", _difference, BinaryType())
+    u("h_st_envelope", _envelope, BinaryType())
+    u("h_gbx_rst_fromfile", _fromfile, StringType())
+    u("h_gbx_rst_sample", sample, ArrayType(DoubleType()))
     u("h_st_asbinary", _identity, BinaryType())
     u("h_st_geomfromwkb", _identity, BinaryType())
     u("h_st_point", _point, BinaryType())
@@ -232,6 +299,14 @@ MONSTER_RING = shapely.Polygon(
     [(-103.30, 32.05), (-102.80, 32.05), (-102.80, 32.45), (-103.30, 32.45)],
     [[(-103.12, 32.18), (-102.95, 32.18), (-102.95, 32.32), (-103.12, 32.32)]],
 )
+# features that overlap the two above: a second cut one over the south strip of the ring, a whole one over its north strip, and
+# another whole one over that
+MONSTER2_FEATURE = "fl-monster2"
+MONSTER2_BOX = shapely.box(-103.25, 32.08, -103.0, 32.16)
+WHOLE2_FEATURE = "fl-whole2"
+WHOLE2_BOX = shapely.box(-103.2, 32.34, -102.95, 32.44)
+WHOLE3_FEATURE = "fl-whole3"
+WHOLE3_BOX = shapely.box(-103.1, 32.40, -102.9, 32.50)
 WHOLE_FEATURE = "fl-whole"
 WHOLE_BOX = shapely.box(-103.65, 31.9, -103.5, 32.0)
 
@@ -263,6 +338,20 @@ class World:
                 self.wells.append((f"TX-{i}", "TX", None, STATUSES[i % len(STATUSES)], "Gas", float(lon), float(lat)))
                 i += 1
         self.wells.append((f"TX-{i}", "TX", None, "Orphaned", "Oil", -103.58, 31.95))
+        # wells with a known slope: just under, at and just over 10 percent in Draw A (one falling and one rising gauge), a steep one
+        # in Draw B, one in no HUC-12, one on the line between the two draws, and one with no slope (outside the raster)
+        self.slopes = {}
+        for well_id, state, lon, lat, slope in [
+            ("SL-a-999", "NM", -103.33, 32.0, 9.99),
+            ("SL-a-1000", "NM", -103.32, 32.0, 10.0),
+            ("SL-a-1001", "NM", -103.31, 32.0, 10.01),
+            ("SL-b-steep", "TX", -102.80, 32.45, 30.0),
+            ("SL-none", "TX", -103.60, 32.08, 15.0),
+            ("SL-line", "NM", -103.10, 32.105, 12.0),
+            ("SL-nodata", "NM", -103.09, 32.05, None),
+        ]:
+            self.wells.append((well_id, state, "slope-op", "Active", "Oil", lon, lat))
+            self.slopes[(round(lon, 5), round(lat, 5))] = slope
         self.pipelines = [
             ("pl-1", "Acme Pipe", shapely.LineString([(-103.40, 32.20), (-102.90, 32.20)])),
             ("pl-2", "Beta Gas", shapely.LineString([(-103.30, 32.10), (-103.10, 32.40)])),
@@ -275,8 +364,14 @@ class World:
         self.federal = [
             (WHOLE_FEATURE, WHOLE_BOX),
             (MONSTER_FEATURE, MONSTER_RING),
+            (MONSTER2_FEATURE, MONSTER2_BOX),
+            (WHOLE2_FEATURE, WHOLE2_BOX),
+            (WHOLE3_FEATURE, WHOLE3_BOX),
         ]
         self.chips = [(MONSTER_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER_RING), 8)]
+        self.chips += [(MONSTER2_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER2_BOX), 8)]
+        # a chip row with no feature id, far from everything: it must not hide the whole features from the screening
+        self.chips.append((None, h3.str_to_int(h3.latlng_to_cell(35.0, -110.0, 8)), True, shapely.to_wkb(shapely.box(-110.01, 34.99, -109.99, 35.01))))
         self.watersheds = [
             ("w-a", 12, "130700000001", "Draw A", shapely.box(-103.45, 31.95, -103.10, 32.30)),
             ("w-b", 12, "130700000002", "Draw B", shapely.box(-103.10, 32.0, -102.75, 32.5)),
@@ -292,7 +387,7 @@ class World:
         self.rng = rng
 
     def register_views(self, spark):
-        register(spark)
+        register(spark, self.slopes)
 
         def view(name, rows, schema):
             spark.createDataFrame(rows, schema).createOrReplaceTempView(name)
@@ -308,6 +403,11 @@ class World:
         view("silver_watersheds", [(w[0], w[1], w[2], w[3], _wkb(w[4])) for w in self.watersheds], "feature_id string, huc_level int, huc string, name string, geom binary")
         view("gauges_latest", [(g[0], None, 1.0, g[1], _wkb(shapely.Point(g[2], g[3]))) for g in self.gauges],
              "gauge_id string, ts timestamp, value double, trend string, geom binary")
+        # the slope of each well, sampled once (a null for a well outside the raster)
+        view("wells_slope", [(w[0], self.slopes.get((round(w[5], 5), round(w[6], 5)))) for w in self.wells], "well_id string, slope_pct double")
+        # the slope raster: one row, a FILE in the real table (a path here)
+        view("rasters", [("slope", "slope.cog", NATIVE_RES_M, _wkb(shapely.box(-104.0, 31.0, -102.0, 33.0)), "slope_pct_10m")],
+             "kind string, file string, res_m double, footprint binary, name string")
         preset = [(n, m, PRESET_VALUE, u) for n in ("hero", "escarpment") for m, u in METRICS]
         view("aoi_raster_stats_preset", preset, "aoi_name string, metric string, value double, unit string")
 

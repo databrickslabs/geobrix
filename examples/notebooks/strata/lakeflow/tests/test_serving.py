@@ -14,6 +14,10 @@ LAKEFLOW = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(LAKEFLOW / "serving"))
 import _serving as S  # noqa: E402
 import serving_task as T  # noqa: E402
+from pyspark import cloudpickle  # noqa: E402
+
+# the Python workers cannot import the task module: ship its functions by value
+cloudpickle.register_pickle_by_value(T)
 
 C = {"catalog": "cat", "schema": "sch", "volume": "vol"}
 APP_ID = "11111111-2222-4333-8444-555555555555"
@@ -207,7 +211,7 @@ def test_saved_aoi_is_a_geometry_column_that_takes_polygons_and_multipolygons():
         assert col in ddl
 
 
-def test_annotation_has_the_columns_of_the_brief():
+def test_annotation_has_its_columns():
     ddl = next(s for s in S.pg_statements() if "TABLE IF NOT EXISTS public.annotation" in s)
     for col in ("id serial", "aoi_id int", "text text", "geom geometry(Geometry, 4326)", "created_at timestamptz"):
         assert col in ddl
@@ -322,6 +326,7 @@ class Obj(types.SimpleNamespace):
 class FakePostgres:
     def __init__(self, projects=(), synced=(), update_state="COMPLETED"):
         self.projects, self.synced, self.log, self.update_state = set(projects), dict.fromkeys(synced, "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE"), [], update_state
+        self.lakebase_catalogs = {}
 
     def get_project(self, name):
         if name.split("/")[-1] not in self.projects:
@@ -337,7 +342,18 @@ class FakePostgres:
         return [Obj(name=f"{parent}/databases/db", status=Obj(postgres_database="databricks_postgres"))]
 
     def list_endpoints(self, parent):
-        return [Obj(name=f"{parent}/endpoints/primary", status=Obj(hosts=Obj(host="host.example")))]
+        # a read replica listed first: the task must pick the read-write endpoint
+        return [
+            Obj(name=f"{parent}/endpoints/replica", status=Obj(endpoint_type="EndpointType.ENDPOINT_TYPE_READ_ONLY", hosts=Obj(host="replica.example"))),
+            Obj(name=f"{parent}/endpoints/primary", status=Obj(endpoint_type="EndpointType.ENDPOINT_TYPE_READ_WRITE", hosts=Obj(host="host.example"))),
+        ]
+
+    def get_catalog(self, name):
+        key = name.split("/")[-1]
+        if key not in self.lakebase_catalogs:
+            raise NotFound(name)
+        branch, database = self.lakebase_catalogs[key]
+        return Obj(status=Obj(branch=branch, postgres_database=database))
 
     def create_catalog(self, catalog, catalog_id):
         self.log.append(f"create_catalog {catalog_id} {catalog.spec.postgres_database} {catalog.spec.branch}")
@@ -356,9 +372,12 @@ class FakePostgres:
 
 
 class FakeWorkspace:
-    def __init__(self, projects=(), catalogs=(), synced=(), update_state="COMPLETED"):
+    def __init__(self, projects=(), catalogs=(), synced=(), update_state="COMPLETED", other_catalogs=()):
+        """`catalogs` are Lakebase catalogs over the default branch; `other_catalogs` are Unity Catalog catalogs that are not Lakebase ones."""
         self.postgres = FakePostgres(projects, synced)
-        self.catalog_names = set(catalogs)
+        for name in catalogs:
+            self.postgres.lakebase_catalogs[name] = ("projects/strata/branches/production", "databricks_postgres")
+        self.catalog_names = set(catalogs) | set(other_catalogs)
         self.update_state = update_state
         self.updates = []
         outer = self
@@ -553,8 +572,9 @@ def test_the_steps_and_their_defaults():
 class CheckEngine:
     """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
 
-    def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546):
+    def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5):
         self.realtime, self.tile_bytes, self.near, self.fed = realtime, tile_bytes, near, fed
+        self.steep, self.hero_wells, self.basin_hucs, self.stored = steep, hero_wells, basin_hucs, stored
 
     def val(self, v):
         return v if self.realtime else str(v)
@@ -567,6 +587,16 @@ class CheckEngine:
                 return [{"metric": m, "value": v(0.0), "unit": "x", "detail": ""} for m in names], 1.0
             rows = {"wells_total": 1990.0, "wells_tx": 835.0, "wells_nm": 1155.0, "federal_land_pct": self.fed, "slope_gt_10pct_acres": 0.62}
             return [{"metric": m, "value": v(x), "unit": "x", "detail": "precomputed for hero" if "'hero'" in statement else ""} for m, x in rows.items()], 1.0
+        if "wells_slope b ON" in statement:
+            return [{"well_id": "w1", "live": v(12.5), "stored": v(self.stored)}, {"well_id": "w2", "live": v(30.0), "stored": v(30.0)}], 1.0
+        if "wells_on_slope(" in statement:
+            if ", 0)" in statement:
+                return [{"n": v(self.hero_wells)}], 1.0
+            return [{"well_id": "w1", "slope_pct": v(self.steep), "huc12": "H1", "gauges_falling": v(1)}, {"well_id": "w2", "slope_pct": v(30.0), "huc12": "H1", "gauges_falling": v(1)}], 1.0
+        if "steep_wells_by_watershed(" in statement:
+            return [{"huc12": h, "gauges_falling": v(1), "wells_total": v(9), "wells_steep": v(2), "max_slope_pct": v(30.0)} for h in self.basin_hucs], 1.0
+        if "JOIN cat.sch.gauges_latest g" in statement:
+            return [{"huc": "H1", "n": v(1)}], 1.0
         if "FROM cat.sch.wells WHERE st_intersects" in statement:
             return [{"n": v(1990)}], 1.0
         if "silver_federal_land" in statement:
@@ -585,7 +615,7 @@ class CheckEngine:
 def test_check_passes_when_the_engines_agree(capsys):
     T.check(CheckEngine(), CheckEngine(realtime=True), None, S, C)
     out = capsys.readouterr().out
-    assert out.count("CHECK ok") == 8 and "FAIL" not in out
+    assert out.count("CHECK ok") == 14 and "FAIL" not in out
 
 
 def test_check_compares_the_tile_bytes_of_a_text_answer_with_a_numeric_one():
@@ -620,3 +650,301 @@ def test_measurements_are_saved_as_a_commented_table():
     assert sql.calls[0].startswith("CREATE OR REPLACE TABLE cat.sch.engine_latency AS SELECT * FROM VALUES ('RT', 'tile(\\'x\\')', 10.0")
     assert "RTAS" not in sql.calls[0] and "STRING COMMENT" not in sql.calls[0], "a schema cannot be given in a replace-table-as-select"
     assert any(c.startswith("COMMENT ON TABLE cat.sch.engine_latency") for c in sql.calls) and sum(c.startswith("COMMENT ON COLUMN") for c in sql.calls) == 6
+
+
+# --- the project and the catalog: what a step that only reads may do ----------------------------------------------------------------------
+
+
+def lakebase_ns(**kw):
+    ns = dict(lakebase_project="strata", lakebase_branch="", lakebase_database="", lakebase_catalog="")
+    ns.update(kw)
+    return types.SimpleNamespace(**ns)
+
+
+def test_attach_uses_the_project_that_is_there_and_makes_nothing(sdk_models):
+    w = FakeWorkspace(projects=["strata"])
+    lb = T._attach(w, lakebase_ns(), S, C)
+    assert lb.branch == "projects/strata/branches/production" and lb.endpoint.endswith("/endpoints/primary") and lb.host == "host.example"
+    assert w.postgres.log == [], "a step that only reads makes no project, catalog or table"
+
+
+def test_attach_to_a_project_that_does_not_exist_fails_naming_the_variable_and_makes_nothing(sdk_models):
+    w = FakeWorkspace(projects=["strata"])
+    with pytest.raises(RuntimeError) as e:
+        T._attach(w, lakebase_ns(lakebase_project="strat"), S, C)  # a typo
+    assert "projects/strat does not exist" in str(e.value) and "lakebase_project" in str(e.value) and "Fix:" in str(e.value)
+    assert w.postgres.log == [] and w.postgres.projects == {"strata"}, "nothing was created for the typo"
+
+
+def test_the_setup_step_makes_the_project_the_catalog_and_the_tables_and_a_second_run_reuses_them(sdk_models, monkeypatch):
+    ran = []
+    monkeypatch.setattr(T.Lakebase, "setup_postgres", lambda self, S_: ran.append("postgres"))
+    w = FakeWorkspace()
+    lb = T.lakebase(w, lakebase_ns(), S, C, log=lambda m: None)
+    assert w.postgres.projects == {"strata"} and "create_project strata strata" in w.postgres.log
+    assert any(x.startswith("create_catalog sch_lb") for x in w.postgres.log) and sum(x.startswith("create_synced") for x in w.postgres.log) == 3
+    assert lb.catalog == "sch_lb" and ran == ["postgres"]
+    again = FakeWorkspace(projects=["strata"], catalogs=["sch_lb"], synced=list(S.LAKEBASE_SOURCES))
+    T.lakebase(again, lakebase_ns(), S, C, log=lambda m: None)
+    assert not [x for x in again.postgres.log if x.startswith(("create_project", "create_catalog", "create_synced"))]
+    assert ran == ["postgres", "postgres"], "the views and indexes are made again on every run: a sync can drop them"
+
+
+def test_the_endpoint_is_the_read_write_one_even_when_a_replica_is_listed_first(sdk_models):
+    lb = T.Lakebase(FakeWorkspace(projects=["strata"]), "strata", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    assert lb.endpoint.endswith("/endpoints/primary") and lb.host == "host.example"
+
+
+def test_a_branch_with_only_a_read_replica_is_an_error(sdk_models):
+    w = FakeWorkspace(projects=["strata"])
+    w.postgres.list_endpoints = lambda parent: [Obj(name=f"{parent}/endpoints/r", status=Obj(endpoint_type="EndpointType.ENDPOINT_TYPE_READ_ONLY", hosts=Obj(host="r")))]
+    lb = T.Lakebase(w, "strata", log=lambda m: None)
+    lb.ensure_project()
+    with pytest.raises(RuntimeError, match="no read-write endpoint"):
+        lb.resolve()
+
+
+def test_a_catalog_that_points_at_another_branch_or_database_is_not_reused(sdk_models):
+    w = FakeWorkspace(projects=["strata"], catalogs=["sch_lb"])
+    w.postgres.lakebase_catalogs["sch_lb"] = ("projects/other/branches/production", "databricks_postgres")
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    with pytest.raises(RuntimeError) as e:
+        lb.ensure_catalog()
+    assert "projects/other/branches/production" in str(e.value) and "lakebase_catalog" in str(e.value)
+    w.postgres.lakebase_catalogs["sch_lb"] = ("projects/strata/branches/production", "another_db")
+    with pytest.raises(RuntimeError, match="another_db"):
+        lb.ensure_catalog()
+    assert not [x for x in w.postgres.log if x.startswith("create_catalog")]
+
+
+def test_a_catalog_of_that_name_that_is_not_a_lakebase_catalog_is_not_taken_over(sdk_models):
+    w = FakeWorkspace(projects=["strata"], other_catalogs=["sch_lb"])
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    with pytest.raises(RuntimeError, match="is not a Lakebase catalog"):
+        lb.ensure_catalog()
+    assert w.postgres.log == []
+
+
+# --- the grant step checks the Postgres side before it grants anything in Unity Catalog ---------------------------------------------
+
+
+class Grantee:
+    """A Lakebase stand-in for `grants()`: records the order of its calls; the role may be missing."""
+
+    def __init__(self, order, role_exists=True):
+        self.order, self.role_exists = order, role_exists
+
+    def verify_grant_targets(self, S_, role):
+        self.order.append("verify postgres")
+        if not self.role_exists:
+            raise RuntimeError(f"the Postgres role {role} does not exist")
+
+    def grant(self, S_, role):
+        self.order.append("grant postgres")
+
+
+class OrderedSql(FakeSql):
+    def __init__(self, order, *a, **k):
+        super().__init__(*a, **k)
+        self.order = order
+
+    def run(self, statement, params=None, limit_s=0):
+        if statement.startswith("GRANT"):
+            self.order.append("grant unity catalog")
+        return super().run(statement, params, limit_s)
+
+
+def test_a_missing_postgres_role_stops_the_grant_before_any_unity_catalog_grant():
+    n = S.securables(C, "cat.sch_gbx")
+    order = []
+    sql = OrderedSql(order, n["table"], n["function"])
+    with pytest.raises(RuntimeError, match="role .* does not exist"):
+        T.grants(sql, Grantee(order, role_exists=False), S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+    assert order == ["verify postgres"], "nothing was granted"
+    assert not [s for s in sql.log if s.startswith("GRANT")]
+
+
+def test_the_grant_checks_postgres_first_then_grants_in_unity_catalog_then_in_postgres():
+    n = S.securables(C, "cat.sch_gbx")
+    order = []
+    T.grants(OrderedSql(order, n["table"], n["function"]), Grantee(order), S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+    assert order[0] == "verify postgres" and order[-1] == "grant postgres" and "grant unity catalog" in order[1:-1]
+
+
+def test_a_service_principal_that_is_not_an_application_id_runs_nothing():
+    n = S.securables(C, "cat.sch_gbx")
+    sql = FakeSql(n["table"], n["function"])
+    with pytest.raises(ValueError):
+        T.grants(sql, None, S, C, "not-a-uuid", "cat.sch_gbx", log=lambda m: None)
+    assert sql.log == []
+
+
+# --- the geometry views and indexes a sync can drop ----------------------------------------------------------------------------------
+
+
+class IndexConn(FakeConn):
+    def __init__(self, indexes=(), views=()):
+        super().__init__()
+        self.indexes, self.views = set(indexes), set(views)
+
+
+class IndexCursor(FakeCursor):
+    def fetchone(self):
+        sql, args = self.last
+        if "pg_indexes" in sql:
+            return (1,) if args[0] in self.conn.indexes else None
+        if "to_regclass" in sql:
+            return ("x",) if args[0].split(".")[-1] in self.conn.views else (None,)
+        return super().fetchone()
+
+
+IndexConn.cursor = lambda self: IndexCursor(self)
+ALL_INDEXES = ["wells_sync_geom_gix", "federal_land_sync_geom_gix", "aoi_watersheds_sync_geom_gix"]
+ALL_VIEWS = ["wells_geo", "federal_land_geo", "aoi_watersheds_geo"]
+
+
+def test_the_geometry_objects_are_reported_missing_when_a_sync_dropped_an_index():
+    assert lb_with(IndexConn(ALL_INDEXES, ALL_VIEWS)).missing_geometry_objects() == []
+    got = lb_with(IndexConn(ALL_INDEXES[1:], ALL_VIEWS[:2])).missing_geometry_objects()
+    assert got == ["index wells_sync_geom_gix", "view aoi_watersheds_geo"]
+
+
+def test_the_names_the_check_looks_for_are_the_ones_the_statements_create():
+    made = " ".join(S.pg_statements())
+    for name in ALL_INDEXES + ALL_VIEWS:
+        assert name in made, name
+
+
+def test_postgres_setup_is_idempotent_and_runs_the_geometry_statements_again():
+    conn = FakeConn()
+    lb = lb_with(conn)
+    lb.setup_postgres(S)
+    lb.setup_postgres(S)
+    ran = [sql for sql, _ in conn.log]
+    assert ran.count("CREATE EXTENSION IF NOT EXISTS postgis") == 2
+    assert sum("wells_sync_geom_gix" in x for x in ran) == 2
+    assert all("IF NOT EXISTS" in x or x.startswith(("CREATE OR REPLACE VIEW", "SELECT")) for x in ran)
+
+
+def test_check_fails_when_wells_on_slope_returns_a_well_under_the_floor():
+    with pytest.raises(SystemExit) as e:
+        T.check(CheckEngine(steep=9.99), CheckEngine(realtime=True), None, S, C)
+    assert "none under the floor" in str(e.value) and "1 checks failed" in str(e.value)
+
+
+def test_check_fails_when_the_hero_area_loses_wells_in_wells_on_slope():
+    with pytest.raises(SystemExit) as e:
+        T.check(CheckEngine(hero_wells=1989), CheckEngine(realtime=True), None, S, C)
+    assert "wells_on_slope(hero, 0)" in str(e.value)
+
+
+def test_check_fails_when_the_basin_wide_list_is_not_the_watersheds_with_a_falling_gauge():
+    with pytest.raises(SystemExit) as e:
+        T.check(CheckEngine(basin_hucs=("H1", "H2")), CheckEngine(realtime=True), None, S, C)
+    assert "steep_wells_by_watershed lists the watersheds with a falling gauge" in str(e.value)
+
+
+class IndexlessLakebase:
+    def missing_geometry_objects(self):
+        return ["index wells_sync_geom_gix"]
+
+    def connect(self):
+        raise RuntimeError("stop after the index check")
+
+
+def test_check_fails_naming_an_index_that_a_sync_dropped(capsys):
+    with pytest.raises(RuntimeError, match="stop after"):
+        T.check(CheckEngine(), CheckEngine(realtime=True), IndexlessLakebase(), S, C)
+    out = capsys.readouterr().out
+    assert "CHECK FAIL the Postgres geometry views and expression indexes are in place, missing ['index wells_sync_geom_gix']" in out
+    assert "run the lakebase step" in out
+
+
+def test_check_fails_when_the_stored_slope_differs_from_the_raster_read():
+    with pytest.raises(SystemExit) as e:
+        T.check(CheckEngine(stored=11.0), CheckEngine(realtime=True), None, S, C)
+    assert "wells_slope holds the slope wells_on_slope reads" in str(e.value)
+
+
+# --- terrain: the slope at each well -------------------------------------------------------------------------------------------------------
+
+
+def slope_raster(tmp_path, name="slope.tif", nodata_at=None):
+    """A 40 x 40 slope raster in UTM 13N at 10 m whose value is its column number, so the grade at a point is known."""
+    import numpy as np
+    import rasterio
+    from rasterio.crs import CRS
+    from rasterio.transform import from_origin
+
+    data = np.tile(np.arange(40, dtype="float32"), (40, 1))
+    if nodata_at:
+        data[nodata_at] = -9999.0
+    tf = from_origin(500000.0, 3540000.0, 10.0, 10.0)
+    path = str(tmp_path / name)
+    with rasterio.open(path, "w", driver="GTiff", height=40, width=40, count=1, dtype="float32", crs=CRS.from_epsg(32613), transform=tf, nodata=-9999.0) as d:
+        d.write(data, 1)
+    return path, tf
+
+
+def lonlat_of_pixel(tf, row, col):
+    import pyproj
+
+    x, y = tf * (col + 0.5, row + 0.5)
+    lon, lat = pyproj.Transformer.from_crs("EPSG:32613", "EPSG:4326", always_xy=True).transform(x, y)
+    return lon, lat
+
+
+def test_slopes_at_reads_the_pixel_under_each_point_and_none_for_no_data_and_outside(tmp_path):
+    path, tf = slope_raster(tmp_path, nodata_at=(5, 7))
+    points = [lonlat_of_pixel(tf, 0, 3), lonlat_of_pixel(tf, 12, 25), lonlat_of_pixel(tf, 5, 7), (-110.0, 40.0), lonlat_of_pixel(tf, 39, 39)]
+    got = T.slopes_at(path, [p[0] for p in points], [p[1] for p in points])
+    assert got == [3.0, 25.0, None, None, 39.0], "the column number is the grade; no-data and a point outside the file are None"
+    assert T.slopes_at(path, [], []) == []
+
+
+def wells_frame(spark, points):
+    rows = [(f"w{i}", x, y) for i, (x, y) in enumerate(points)]
+    return spark.createDataFrame(rows, "well_id string, lon double, lat double")
+
+
+def test_the_slope_frame_gives_each_well_its_slope_across_cells(spark, tmp_path):
+    path, tf = slope_raster(tmp_path)
+    inside = [lonlat_of_pixel(tf, r, c) for r, c in [(1, 2), (20, 30), (39, 0), (10, 10)]]
+    # cells of 0.002 degrees (about 200 m): the wells fall in several groups, each reads its own window
+    frame = T.well_slope_frame(wells_frame(spark, inside + [(-110.0, 40.0)]), path, cell_deg=0.002)
+    got = {r.well_id: r.slope_pct for r in frame.collect()}
+    assert got == {"w0": 2.0, "w1": 30.0, "w2": 0.0, "w3": 10.0, "w4": None}
+    assert frame.columns == ["well_id", "slope_pct"]
+
+
+def test_the_slope_frame_keeps_every_well_once(spark, tmp_path):
+    path, tf = slope_raster(tmp_path)
+    pts = [lonlat_of_pixel(tf, r, c) for r in range(0, 40, 3) for c in range(0, 40, 3)]
+    got = sorted(r.well_id for r in T.well_slope_frame(wells_frame(spark, pts), path).collect())
+    assert got == sorted(f"w{i}" for i in range(len(pts)))
+
+
+class FakeTerrainSql:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def run(self, statement, params=None, limit_s=0):
+        assert "kind = 'slope'" in statement and "cat.sch.rasters" in statement
+        return self.rows, 1.0
+
+
+def test_terrain_without_a_slope_raster_says_which_task_to_run(spark):
+    with pytest.raises(SystemExit, match="raster_tiles"):
+        T.terrain(FakeTerrainSql([]), spark, S, C)
+
+
+def test_the_terrain_step_is_a_default_step_that_follows_the_gold_tables_and_precedes_the_functions():
+    steps = list(T.DEFAULT_STEPS)
+    assert steps.index("gold") < steps.index("terrain") < steps.index("functions")
+    assert "wells_slope" in S.READ_TABLES and S.TAGS["wells_slope"] == "vector" and "wells_slope" in S.COMMENTS

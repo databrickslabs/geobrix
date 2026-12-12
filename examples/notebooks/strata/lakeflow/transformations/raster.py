@@ -394,6 +394,19 @@ def read_resolution(res_m, area_m2, pixels=WINDOW_PIXELS):
     return res * 2.0 ** math.ceil(math.log2(max(1.0, math.sqrt(float(area_m2) / pixels) / res)))
 
 
+# The SQL of the read size and of the area it follows, shared by every function that reads a window through `gbx_rst_fromfile`
+# (`aoi_raster_stats` here, `wells_on_slope` in serving/_gold.py) so that they cannot drift apart. The window is the bounding box of
+# the area, so the size follows the box; and a COG serves a request between two overviews from the finer one, so the size is the
+# raster's own, times a power of two.
+BOX_AREA_SQL = "st_area(st_transform(st_envelope({geom}), 5070))"
+READ_RES_SQL = "{res} * power(2.0, ceil(log2(greatest(1.0, sqrt({area} / {pixels}) / {res}))))"
+
+
+def read_res_sql(res="r.res_m", area="aoi.area_m2", pixels=None):
+    """The SQL expression of the pixel size to read a window at: `res` is the raster's own size, `area` the box of the area in m2."""
+    return READ_RES_SQL.format(res=res, area=area, pixels=f"{float(pixels or WINDOW_PIXELS)}")
+
+
 def _fill(sql, values):
     for k, v in values.items():
         sql = sql.replace("{{" + k + "}}", v)
@@ -416,9 +429,9 @@ def aoi_function_ddl(catalog, schema, gbx_schema):
             "aoi_geom": "st_makevalid(st_geomfromwkt(aoi_wkt, 4326))",
             # the window read is the bounding box of the area, so the pixel size follows the box: an area that is mostly empty (a bowtie,
             # a long diagonal, two far parts) would otherwise ask for a window over the 64 MiB read cap
-            "aoi_area_m2": "st_area(st_transform(st_envelope(st_makevalid(st_geomfromwkt(aoi_wkt, 4326))), 5070))",
+            "aoi_area_m2": BOX_AREA_SQL.format(geom="st_makevalid(st_geomfromwkt(aoi_wkt, 4326))"),
             "footprint_hit": "st_intersects(r.footprint, aoi.g)",
-            "window_pixels": f"{float(WINDOW_PIXELS)}",
+            "read_res": read_res_sql(),
         },
     )
 
@@ -457,7 +470,7 @@ def aoi_raster_stats(spark, aoi_wkt, table):
         body,
         {
             "rasters": table, "gbx": "", "aoi_geom": "aoi_wkt", "aoi_area_m2": "strata_aoi_area_m2(aoi_wkt)",
-            "footprint_hit": "strata_hit(st_asbinary(r.footprint), aoi.g)", "window_pixels": f"{float(WINDOW_PIXELS)}",
+            "footprint_hit": "strata_hit(st_asbinary(r.footprint), aoi.g)", "read_res": read_res_sql(),
         },
     )
     literal = "'" + aoi_wkt.replace("'", "''") + "'"

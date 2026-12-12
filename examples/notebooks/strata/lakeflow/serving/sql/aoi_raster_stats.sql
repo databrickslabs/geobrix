@@ -14,7 +14,7 @@ WITH aoi AS (
   SELECT {{aoi_geom}} AS g, {{aoi_area_m2}} AS area_m2
 ),
 slope_tile AS (
-  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / {{window_pixels}}) / r.res_m))))) AS t
+  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', {{read_res}}) AS t
   FROM {{rasters}} r CROSS JOIN aoi
   WHERE r.kind = 'slope' AND {{footprint_hit}}
 ),
@@ -25,7 +25,7 @@ slope AS (
   FROM slope_tile
 ),
 cover_tile AS (
-  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / {{window_pixels}}) / r.res_m))))) AS t
+  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', {{read_res}}) AS t
   FROM {{rasters}} r CROSS JOIN aoi
   WHERE r.kind = 'nlcd' AND {{footprint_hit}}
 ),
@@ -35,7 +35,7 @@ cover AS (
   FROM cover_tile
 ),
 elev_tile AS (
-  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / {{window_pixels}}) / r.res_m))))) AS t
+  SELECT {{gbx}}gbx_rst_fromfile(r.file, 'GTiff', aoi.g, 'EPSG:4326', {{read_res}}) AS t
   FROM {{rasters}} r CROSS JOIN aoi
   WHERE r.kind = 'dem' AND {{footprint_hit}}
 ),

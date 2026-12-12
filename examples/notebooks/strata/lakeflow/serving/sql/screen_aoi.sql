@@ -7,7 +7,8 @@
 --   wells, pipelines, roads, watersheds and gauges: `st_intersects` against the area, then exact lengths and counts.
 --   the federal land the pipeline cut into H3 cells (the monster polygon): the area is tessellated to the same cells, the two
 --   are joined on the cell id, and only a cell that is an edge cell of both gets an `st_intersection`. A cell that is whole in
---   the area counts as the chip's area, a cell that is whole in the land counts as the area's piece.
+--   the area counts as the chip's area, a cell that is whole in the land counts as the area's piece. Features that overlap
+--   (a designation laid over an owner) are dissolved before the area is measured, so no ground counts twice.
 --   the raster metrics: the precomputed rows of `aoi_raster_stats_preset` when `aoi_name` names one, or when `aoi_name` is NULL and
 --   the area is one of the preset polygons (`st_equals`), else `aoi_raster_stats`.
 -- An area that is NULL, not valid WKT, outside the data or without an area gives every count and length as 0, never an error.
@@ -59,9 +60,15 @@ cut AS (
   SELECT DISTINCT feature_id FROM {{chips}}
 ),
 fed_whole AS (
-  SELECT {{st_area}}({{st_transform}}({{st_union_agg}}({{st_intersection}}(f.geom, aoi.g)), 5070)) AS m2
-  FROM {{federal}} f CROSS JOIN aoi
-  WHERE f.feature_id NOT IN (SELECT feature_id FROM cut) AND {{st_intersects}}(f.geom, aoi.g)
+  -- the whole features, dissolved: two overlapping features count once
+  SELECT {{st_union_agg}}(p.geom) AS g
+  FROM (
+    SELECT {{st_intersection}}(f.geom, aoi.g) AS geom
+    FROM {{federal}} f CROSS JOIN aoi
+    -- an anti join, not NOT IN (one NULL id would empty it) and not a correlated NOT EXISTS (a function parameter cannot sit in one)
+    LEFT ANTI JOIN cut ON cut.feature_id = f.feature_id
+    WHERE {{st_intersects}}(f.geom, aoi.g)
+  ) p
 ),
 aoi_cells AS (
   SELECT c.cellid AS cell, c.core AS aoi_core, {{st_geomfromwkb}}(c.chip, 4326) AS piece
@@ -69,14 +76,24 @@ aoi_cells AS (
     SELECT explode({{h3_tessellateaswkb}}(CASE WHEN aoi.area_m2 > 0 THEN {{st_asbinary}}(aoi.g) END, 8)) AS c FROM aoi
   )
 ),
-fed_cut AS (
-  SELECT sum(CASE
-           WHEN ac.aoi_core THEN {{st_area}}({{st_transform}}(m.chip, 5070))
-           WHEN m.core THEN {{st_area}}({{st_transform}}(ac.piece, 5070))
-           ELSE {{st_area}}({{st_transform}}({{st_intersection}}(ac.piece, m.chip), 5070))
-         END) AS m2
+fed_cell_pieces AS (
+  SELECT ac.cell,
+         CASE WHEN ac.aoi_core THEN m.chip
+              WHEN m.core THEN ac.piece
+              ELSE {{st_intersection}}(ac.piece, m.chip)
+         END AS geom
   FROM aoi_cells ac JOIN {{chips}} m ON m.cell = ac.cell
   WHERE ac.aoi_core OR m.core OR {{st_intersects}}(ac.piece, m.chip)
+),
+-- the dissolved whole features as one row (a NULL geometry when there are none)
+fed_whole_one AS (
+  SELECT (SELECT g FROM fed_whole) AS g
+),
+fed_cut AS (
+  -- the cut features, dissolved in each cell (cells do not overlap, so the cells add up), less what the whole features already cover
+  SELECT sum({{st_area}}({{st_transform}}(CASE WHEN w.g IS NULL THEN u.g ELSE {{st_difference}}(u.g, w.g) END, 5070))) AS m2
+  FROM (SELECT cell, {{st_union_agg}}(geom) AS g FROM fed_cell_pieces GROUP BY cell) u
+  CROSS JOIN fed_whole_one w
 ),
 -- watersheds and the gauges in them
 ws AS (
@@ -100,15 +117,23 @@ live_rows AS (
   ) r
   WHERE {{preset_name}} IS NULL OR {{preset_name}} NOT IN ({{preset_names}})
 ),
-raster AS (
+raster_found AS (
   SELECT metric, value, unit, 'precomputed for ' || {{preset_name}} AS detail FROM preset_rows
   UNION ALL
   SELECT metric, value, unit, 'read from the rasters now' AS detail FROM live_rows
 ),
+-- every raster metric is a row: one that has no statistics (a preset whose table rows are missing) is an explicit 0
+raster AS (
+  SELECT e.metric, coalesce(f.value, 0.0) AS value, coalesce(f.unit, e.unit) AS unit, coalesce(f.detail, 'no statistics for this area') AS detail
+  FROM (
+    SELECT * FROM VALUES ('slope_gt_10pct_acres', 'acre'), ('disturbed_acres', 'acre'), ('mean_slope_pct', 'pct'),
+                         ('min_elevation_m', 'm'), ('max_elevation_m', 'm'), ('mean_elevation_m', 'm') AS e(metric, unit)
+  ) e LEFT JOIN raster_found f ON f.metric = e.metric
+),
 m AS (
   SELECT
     (SELECT area_m2 FROM aoi) AS area_m2,
-    coalesce((SELECT m2 FROM fed_whole), 0.0) + coalesce((SELECT m2 FROM fed_cut), 0.0) AS fed_m2,
+    coalesce((SELECT {{st_area}}({{st_transform}}(g, 5070)) FROM fed_whole_one), 0.0) + coalesce((SELECT m2 FROM fed_cut), 0.0) AS fed_m2,
     coalesce((SELECT sum(len_m) FROM pl), 0.0) AS pipe_m,
     coalesce((SELECT sum(len_m) FROM rd), 0.0) AS road_m
 )
@@ -129,7 +154,7 @@ SELECT metric, value, unit, detail FROM (
   UNION ALL SELECT 24, 'gauges_in_watersheds', CAST(count(*) AS DOUBLE), 'gauges', '' FROM gauges
   UNION ALL SELECT 25, 'gauges_falling', CAST(count_if(trend = 'falling') AS DOUBLE), 'gauges',
                    coalesce(array_join(slice(sort_array(collect_list(CASE WHEN trend = 'falling' THEN gauge_id END)), 1, 10), ', '), '') FROM gauges
-  UNION ALL SELECT 30 + coalesce(array_position(array('slope_gt_10pct_acres', 'disturbed_acres', 'mean_slope_pct', 'min_elevation_m', 'max_elevation_m', 'mean_elevation_m'), metric), 9),
+  UNION ALL SELECT 30 + coalesce(array_position(array('slope_gt_10pct_acres', 'disturbed_acres', 'mean_slope_pct', 'min_elevation_m', 'max_elevation_m', 'mean_elevation_m'), metric), 99),
                    metric, CAST(value AS DOUBLE), unit, detail FROM raster
 )
 ORDER BY seq

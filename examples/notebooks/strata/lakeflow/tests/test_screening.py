@@ -1,4 +1,4 @@
-"""The gold functions: screen_aoi, wells_on_slope's contract, assets_near, latest_readings and tile, and the files that serve them.
+"""The gold functions: screen_aoi, wells_on_slope, assets_near, latest_readings and tile, and the files that serve them.
 
 The SQL of each function is run on a local Spark through `serving/_gold.py` (`host_body`): the tables are temp views over the fixture
 world of `gold_geo.py`, the product spatial functions are shapely and h3 stand-ins, and every number is compared with an oracle
@@ -46,7 +46,7 @@ def km(g_5070):
     return g_5070.length / 1000.0
 
 
-# --- the brief's cases: outside, bowtie, across the line ------------------------------------------------------------------
+# --- outside the data, a bowtie, across the state line ------------------------------------------------------------------
 
 
 def test_screen_aoi_outside_extent_is_all_zero(spark, world):
@@ -100,7 +100,12 @@ def oracle(world, wkt):
     return out
 
 
-@pytest.mark.parametrize("wkt", [G.CROSS_LINE_AOI, G.WHOLE_AOI, G.INSIDE_MONSTER_AOI])
+# overlapping federal features: two cut ones over the south strip of the ring, a whole one over its north strip
+OVERLAP_CUT_AOI = "POLYGON((-103.25 32.0, -103.0 32.0, -103.0 32.16, -103.25 32.16, -103.25 32.0))"
+OVERLAP_WHOLE_AOI = "POLYGON((-103.2 32.30, -102.95 32.30, -102.95 32.5, -103.2 32.5, -103.2 32.30))"
+
+
+@pytest.mark.parametrize("wkt", [G.CROSS_LINE_AOI, G.WHOLE_AOI, G.INSIDE_MONSTER_AOI, OVERLAP_CUT_AOI, OVERLAP_WHOLE_AOI])
 def test_screen_aoi_numbers_equal_the_oracle(spark, world, wkt):
     got, want = metrics(spark, wkt), oracle(world, wkt)
     for k, v in want.items():
@@ -109,6 +114,22 @@ def test_screen_aoi_numbers_equal_the_oracle(spark, world, wkt):
             assert got[k] == pytest.approx(v, rel=0.01, abs=0.05), (k, got[k], v)
         else:
             assert got[k] == pytest.approx(v, rel=1e-6, abs=1e-6), (k, got[k], v)
+
+
+@pytest.mark.parametrize("wkt", [OVERLAP_CUT_AOI, OVERLAP_WHOLE_AOI])
+def test_overlapping_federal_features_count_the_ground_once(spark, world, wkt):
+    """Two cut features, or a whole one and a cut one, over the same ground: the share is of the ground, not the sum of the features."""
+    want = oracle(world, wkt)["federal_land_pct"]
+    assert 20 < want < 95, "the area must be only partly covered, or the clamp at 100 hides a double count"
+    assert metrics(spark, wkt)["federal_land_pct"] == pytest.approx(want, rel=0.01, abs=0.05)
+    summed = sum(100.0 * G.to_5070(shapely.intersection(f[1], G.parse_aoi(wkt))).area / G.to_5070(G.parse_aoi(wkt)).area for f in world.federal)
+    assert summed > want + 5, "the features of the fixture do overlap here"
+
+
+def test_a_chip_without_a_feature_id_does_not_hide_the_whole_features(spark, world):
+    """A NOT IN over ids with a NULL is never true: the whole features would silently count as zero."""
+    assert any(c[0] is None for c in world.chips)
+    assert metrics(spark, G.WHOLE_AOI)["federal_land_pct"] == pytest.approx(100.0, abs=0.01)
 
 
 def test_the_cross_line_area_exercises_every_part(spark, world):
@@ -155,13 +176,16 @@ def test_the_whole_feature_is_read_directly(spark, world):
     assert metrics(spark, G.WHOLE_AOI)["federal_land_pct"] == pytest.approx(100.0, abs=0.01)
 
 
-def test_the_cell_join_uses_the_cell_id_before_any_geometry():
-    """The SQL joins the area's cells to the chips on the cell id, and intersects only where both are edge cells."""
-    sql = GOLD.sql_file("screen_aoi.sql")
-    assert re.search(r"JOIN \{\{chips\}\} m ON m\.cell = ac\.cell", sql)
-    # the intersection is the last branch of the CASE: after the whole-cell cases
-    case = sql[sql.index("WHEN ac.aoi_core") : sql.index("END) AS m2")]
-    assert case.index("WHEN ac.aoi_core") < case.index("WHEN m.core") < case.index("{{st_intersection}}")
+# an area wholly inside the cut polygon, and one across its west edge; clear of every line and whole feature of the fixture
+INSIDE_CORE_CELLS = "POLYGON((-103.27 32.34, -103.22 32.34, -103.22 32.38, -103.27 32.38, -103.27 32.34))"
+ACROSS_RING_EDGE = "POLYGON((-103.34 32.34, -103.27 32.34, -103.27 32.38, -103.34 32.38, -103.34 32.34))"
+
+
+def test_an_edge_cell_of_both_the_area_and_the_polygon_is_cut_exactly(spark, world):
+    """Where the area and the polygon are both edge cells the share needs the real intersection: a cell's area, or its piece's, is wrong."""
+    got = metrics(spark, ACROSS_RING_EDGE)["federal_land_pct"]
+    assert 20 < got < 80 and got == pytest.approx(oracle(world, ACROSS_RING_EDGE)["federal_land_pct"], rel=0.01, abs=0.05)
+    assert metrics(spark, INSIDE_CORE_CELLS)["federal_land_pct"] == pytest.approx(100.0, abs=0.5)
 
 
 # --- degenerate and bad areas never raise ---------------------------------------------------------------------------------
@@ -265,14 +289,155 @@ def test_the_function_gives_zeros_for_an_area_the_rasters_do_not_cover(spark, wo
     assert all(m[k] == 0 for k, _ in G.METRICS)
 
 
-def test_the_raster_function_is_not_called_for_a_preset_or_an_empty_area():
-    """The function's argument is NULL (so the function returns at once) for a preset name and for an area without an area."""
-    sql = GOLD.sql_file("screen_aoi.sql")
-    arg = sql[sql.index("{{raster_stats}}(") : sql.index(") r\n")]
-    assert "{{preset_name}} IN ({{preset_names}})" in arg
-    assert "= 0 THEN NULL" in arg and "ELSE screen_aoi.aoi_wkt" in arg
-    # a subquery cannot be an argument of a table function, so the condition is made of the parameters alone
-    assert "SELECT" not in arg.upper().replace("SCREEN_AOI", "")
+def test_the_raster_function_is_asked_nothing_for_a_preset_or_an_area_without_area(spark, world):
+    """Its argument is NULL (so the real function returns at once) for a preset name, a preset polygon and an area with no area."""
+    for wkt, name in [(G.CROSS_LINE_AOI, "hero"), (G.PRESETS["hero"], None), (G.PRESETS["escarpment"], None), ("POLYGON((1 1, 1 1, 1 1, 1 1))", None), (None, None)]:
+        G.reset_calls()
+        metrics(spark, wkt, name)
+        assert set(G.calls("raster_stats")) <= {"NULL"}, (wkt, name)
+    G.reset_calls()
+    metrics(spark, G.CROSS_LINE_AOI)
+    assert G.calls("raster_stats") == [G.CROSS_LINE_AOI], "a drawn area is passed to the function as it is"
+
+
+def test_a_preset_whose_table_rows_are_missing_gives_explicit_zeros_not_missing_metrics(spark, world):
+    spark.sql("CREATE OR REPLACE TEMP VIEW aoi_raster_stats_preset AS SELECT * FROM VALUES ('x', 'm', 1.0D, 'u') AS t(aoi_name, metric, value, unit) WHERE false")
+    try:
+        got = rows(spark, "screen_aoi", aoi_wkt=G.CROSS_LINE_AOI, aoi_name="hero")
+        by = {r.metric: r for r in got}
+        assert all(k in by for k, _ in G.METRICS) and len(got) == 22
+        assert all(by[k].value == 0 and by[k].detail == "no statistics for this area" and by[k].unit for k, _ in G.METRICS)
+    finally:
+        world.register_views(spark)
+
+
+# --- wells_on_slope ---------------------------------------------------------------------------------------------------------
+
+SLOPE_AOI = "POLYGON((-103.7 31.9, -102.7 31.9, -102.7 32.6, -103.7 32.6, -103.7 31.9))"
+SLOPE_BOWTIE = "POLYGON((-103.7 31.9, -102.7 32.6, -102.7 31.9, -103.7 32.6, -103.7 31.9))"
+
+
+def steep(spark, wkt=SLOPE_AOI, floor=10.0):
+    return rows(spark, "wells_on_slope", aoi_wkt=wkt, min_slope_pct=floor)
+
+
+def test_wells_on_slope_includes_a_well_at_exactly_the_floor_and_not_below_it(spark, world):
+    got = {r.well_id: r.slope_pct for r in steep(spark)}
+    assert "SL-a-999" not in got, "9.99 is under a 10 percent floor"
+    assert got["SL-a-1000"] == 10.0, "10.0 is on it"
+    assert got["SL-a-1001"] == pytest.approx(10.01)
+    assert "SL-nodata" not in got and not any(i.startswith(("NM-", "TX-")) for i in got), "a well with no slope is not on a slope"
+    assert set(got) == {"SL-a-1000", "SL-a-1001", "SL-b-steep", "SL-none", "SL-line"}
+
+
+def test_wells_on_slope_floor_is_a_parameter(spark, world):
+    assert {r.well_id for r in steep(spark, floor=9.99)} >= {"SL-a-999", "SL-a-1000"}
+    assert {r.well_id for r in steep(spark, floor=25.0)} == {"SL-b-steep"}
+    assert [r.slope_pct for r in steep(spark, floor=0.0)] == sorted((r.slope_pct for r in steep(spark, floor=0.0)), reverse=True)
+
+
+def test_wells_on_slope_counts_only_the_falling_gauges_of_the_watershed_of_each_well(spark, world):
+    by = {}
+    for r in steep(spark):
+        by.setdefault(r.well_id, []).append((r.huc12, r.gauges_falling))
+    # Draw A holds a falling gauge (G1) and a rising one (G2): one falling. Draw B holds a falling (G3) and a flat one (G4): one.
+    assert by["SL-a-1000"] == [("130700000001", 1)] and by["SL-a-1001"] == [("130700000001", 1)]
+    assert by["SL-b-steep"] == [("130700000002", 1)]
+    # a well in no HUC-12 has no watershed and no falling gauges; a well on the line between two draws appears once for each
+    assert by["SL-none"] == [(None, 0)]
+    assert sorted(by["SL-line"]) == [("130700000001", 1), ("130700000002", 1)]
+
+
+def test_wells_on_slope_with_the_gauge_condition_answers_the_agent_question(spark, world):
+    got = {r.well_id for r in steep(spark) if r.gauges_falling > 0}
+    assert got == {"SL-a-1000", "SL-a-1001", "SL-b-steep", "SL-line"}
+
+
+def test_wells_on_slope_gives_the_well_and_its_watershed_columns(spark, world):
+    r = next(r for r in steep(spark) if r.well_id == "SL-b-steep")
+    assert r.asDict() == {"well_id": "SL-b-steep", "state": "TX", "operator": "slope-op", "status": "Active", "lon": -102.8, "lat": 32.45, "slope_pct": 30.0,
+                          "huc12": "130700000002", "watershed": "Draw B", "gauges_falling": 1}
+
+
+def test_a_rising_gauge_alone_is_not_a_falling_gauge(spark, world):
+    kept = spark.table("gauges_latest").where("trend <> 'falling' OR trend IS NULL")
+    spark.createDataFrame(kept.collect(), kept.schema).createOrReplaceTempView("gauges_latest")
+    try:
+        assert {r.gauges_falling for r in steep(spark)} == {0}
+    finally:
+        world.register_views(spark)
+
+
+@pytest.mark.parametrize("wkt", [SLOPE_AOI, SLOPE_BOWTIE, G.BOWTIE_AOI])
+def test_wells_on_slope_reads_a_window_under_the_read_cap_for_a_wide_or_sparse_area(spark, world, wkt):
+    """The stand-in refuses a window over the cap as the real function does, and serves a request between overviews from the finer.
+
+    A bowtie has half the area of its box: sizing the window from the polygon's area asks for a window over the cap.
+    """
+    G.reset_calls()
+    steep(spark, wkt)
+    sizes = [float(x) for x in G.calls("fromfile")]
+    if wkt != G.BOWTIE_AOI:  # the first bowtie meets no well of the fixture, so no slope read happens
+        assert sizes and all(x in (20.0, 40.0, 80.0) for x in sizes), sizes
+
+
+def test_wells_on_slope_and_the_raster_statistics_size_their_window_with_the_same_expression():
+    """One helper (`read_res_sql`) fills both, so the two cannot drift apart again."""
+    import raster
+
+    assert GOLD.sql_file("wells_on_slope.sql").count("{{read_res}}") == 1
+    assert GOLD.sql_file("aoi_raster_stats.sql").count("{{read_res}}") == 3
+    assert raster.read_res_sql() in GOLD.function_ddl("wells_on_slope", "c", "s", "c.g")
+    assert raster.read_res_sql() in raster.aoi_function_ddl("c", "s", "c.g")
+    assert "st_envelope" in GOLD.function_ddl("wells_on_slope", "c", "s", "c.g")
+
+
+def test_a_second_slope_raster_does_not_give_a_well_two_slopes(spark, world):
+    both = [*spark.table("rasters").collect(), ("slope", "other.cog", 20.0, spark.table("rasters").first().footprint, "slope_other")]
+    spark.createDataFrame(both, spark.table("rasters").schema).createOrReplaceTempView("rasters")
+    try:
+        ids = [r.well_id for r in steep(spark) if r.well_id != "SL-line"]
+        assert len(ids) == len(set(ids))
+    finally:
+        world.register_views(spark)
+
+
+@pytest.mark.parametrize("wkt", [None, "", "garbage", "POLYGON EMPTY", "POINT(-103.3 32.0)", OUTSIDE_AOI if "OUTSIDE_AOI" in globals() else G.OUTSIDE_AOI])
+def test_wells_on_slope_of_a_bad_or_empty_area_is_empty_not_an_error(spark, world, wkt):
+    assert steep(spark, wkt) == []
+
+
+# --- steep_wells_by_watershed: the basin-wide form -------------------------------------------------------------------------------
+
+
+def by_watershed(spark, floor=10.0):
+    return {r.huc12: r for r in rows(spark, "steep_wells_by_watershed", min_slope_pct=floor)}
+
+
+def test_steep_wells_by_watershed_lists_the_watersheds_with_a_falling_gauge_and_their_steep_wells(spark, world):
+    got = by_watershed(spark)
+    assert set(got) == {"130700000001", "130700000002"}, "only HUC-12 watersheds with a falling gauge (the HUC-8 and the empty ones are out)"
+    a, b = got["130700000001"], got["130700000002"]
+    assert (a.watershed, a.gauges_falling, a.wells_steep, a.max_slope_pct) == ("Draw A", 1, 3, 12.0)
+    assert (b.watershed, b.gauges_falling, b.wells_steep, b.max_slope_pct) == ("Draw B", 1, 2, 30.0)
+    inside_a = sum(1 for w in world.wells if shapely.box(-103.45, 31.95, -103.10, 32.30).intersects(shapely.Point(w[5], w[6])))
+    assert a.wells_total == inside_a > a.wells_steep
+
+
+def test_steep_wells_by_watershed_floor_is_at_least_and_a_parameter(spark, world):
+    assert by_watershed(spark, 10.0)["130700000001"].wells_steep == 3, "the well at exactly 10 counts"
+    assert by_watershed(spark, 10.01)["130700000001"].wells_steep == 2
+    high = by_watershed(spark, 25.0)
+    assert high["130700000001"].wells_steep == 0 and high["130700000001"].max_slope_pct is None and high["130700000002"].wells_steep == 1
+
+
+def test_steep_wells_by_watershed_ignores_gauges_that_are_not_falling(spark, world):
+    kept = spark.table("gauges_latest").where("trend <> 'falling' OR trend IS NULL")
+    spark.createDataFrame(kept.collect(), kept.schema).createOrReplaceTempView("gauges_latest")
+    try:
+        assert rows(spark, "steep_wells_by_watershed", min_slope_pct=10.0) == []
+    finally:
+        world.register_views(spark)
 
 
 # --- assets_near ----------------------------------------------------------------------------------------------------------
@@ -409,23 +574,23 @@ def test_every_sql_file_says_which_engine_runs_it():
 @pytest.mark.parametrize("name", sorted(n for n, e in GOLD.ENGINES.items() if e == "rt"))
 def test_a_file_that_runs_on_rt_uses_no_function_rt_refuses(name):
     """Every serving/sql file that Lakehouse//RT runs: assets_near, latest_readings and tile."""
-    text = GOLD.sql_file(name)
-    code = "\n".join(line.split("--")[0] for line in text.splitlines())  # a comment may name a function it avoids
-    used = set(re.findall(r"[a-z0-9_]+(?=\s*\()", code.lower())) | {n for n in GOLD.names_in(code)}
-    bad = [f for f in GOLD.RT_FORBIDDEN if f in used or "{{" + f + "}}" in code]
-    assert not bad, f"{name} calls {bad}, which Lakehouse//RT refuses"
-    assert "gbx_" not in code.lower().replace("{{gbx}}", ""), f"{name} calls a GeoBrix function: a Python function with a Volume dependency cannot run on RT"
+    assert GOLD.rt_violations(GOLD.sql_file(name)) == [], f"{name} uses what Lakehouse//RT refuses"
 
 
-def test_the_forbidden_check_would_catch_a_buffer():
-    code = "SELECT st_buffer(geom, 1) FROM t"
-    used = set(re.findall(r"[a-z0-9_]+(?=\s*\()", code.lower()))
-    assert "st_buffer" in used and "st_buffer" in GOLD.RT_FORBIDDEN
-
-
-def test_the_rt_files_read_no_table_with_a_file_column():
-    for name in (n for n, e in GOLD.ENGINES.items() if e == "rt"):
-        assert "{{rasters}}" not in GOLD.sql_file(name), f"{name} reads rasters, which has a FILE column that RT cannot read"
+@pytest.mark.parametrize(
+    "text, bad",
+    [
+        ("SELECT st_buffer(geom, 1) FROM t", ["st_buffer"]),
+        ("SELECT {{st_union_agg}}(g) FROM t", ["st_union_agg"]),
+        ("SELECT h3_tessellateaswkb(g, 8) FROM t", ["h3_tessellateaswkb"]),
+        ("SELECT {{gbx}}gbx_rst_fromfile(f, 'GTiff') FROM t", ["a GeoBrix function"]),
+        ("SELECT file FROM {{rasters}}", ["a FILE table"]),
+        ("-- st_buffer is not used here\nSELECT 1", []),
+        ("SELECT st_distancesphere(a, b) FROM {{wells_h3}}", []),
+    ],
+)
+def test_the_rt_check_catches_each_thing_rt_refuses_and_only_those(text, bad):
+    assert GOLD.rt_violations(text) == bad
 
 
 @pytest.mark.parametrize("function", sorted(GOLD.FUNCTIONS))

@@ -1,12 +1,12 @@
-"""Seed the Genie space of Strata and ask it the agent question for both preset areas: the `genie` task of the strata_lf job.
+"""Seed the Genie space of Strata and ask it the agent question for each lease and the basin: the `genie` task of the strata_lf job.
 
 Steps (`--steps`, default both):
 
 1. `seed`  create the space, or update it when one of that title is already in the folder, from `genie/_space.py`
            (`build_serialized_space`, `apply_space` of `databricks.labs.gbx.genie`). Prints its id: set it as the bundle variable
            `genie_space_id` for the app.
-2. `ask`   ask the space the question of the talk for the hero and for the escarpment area, and print the SQL it wrote and its
-           answer. The answers are kept in `<schema>.genie_answers`. A question that does not come back COMPLETED fails the task.
+2. `ask`   ask the space the question of the talk for Lease A: basin floor (hero) and Lease B: escarpment, and the basin-wide form, and print
+           the SQL it wrote and its answer. The answers are kept in `<schema>.genie_answers`. A question that does not come back COMPLETED fails the task.
 
     python genie/genie_task.py --catalog <c> --schema <s> --warehouse-id <id>
 """
@@ -14,7 +14,6 @@ Steps (`--steps`, default both):
 import argparse
 import os
 import sys
-import time
 from pathlib import Path
 
 STEPS = ("seed", "ask")
@@ -71,7 +70,6 @@ def seed(client, ns, c, space, say=say):
 
     s = f"{c['catalog']}.{c['schema']}"
     tables, functions = space.names(c["catalog"], c["schema"])
-    gbx = ns.gbx_uc_schema or f"{c['catalog']}.{c['schema']}_gbx"
     serialized = build_serialized_space(tables, functions, space.instructions(s), space.examples(s))
     folder = parent_path(client)
     t = space.title(c["schema"])
@@ -88,7 +86,6 @@ def ask_all(space_id, space, client, say=say):
 
     answers = []
     for area, question in space.QUESTIONS.items():
-        t0 = time.time()
         a = ask(space_id, question, client=client)
         say(f"GENIE {area}: {a['status']} in {a['seconds']} s")
         say(f"GENIE {area} question: {question}")
@@ -139,7 +136,7 @@ def main(argv=None):
     _config.add_cfg_args(ap)
     ap.add_argument("--steps", default="")
     ap.add_argument("--warehouse-id", default="")
-    ap.add_argument("--gbx-uc-schema", default="")
+    ap.add_argument("--gbx-uc-schema", default="", help="accepted for the bundle's parameters; the space reads the Strata schema only")
     ap.add_argument("--space-id", default="", help="ask this space instead of the one the seed step made")
     ns = ap.parse_args(argv)
     c = _config.cfg_from_args(ns)

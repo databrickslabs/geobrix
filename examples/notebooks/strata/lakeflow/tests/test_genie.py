@@ -23,21 +23,22 @@ def test_the_preset_areas_are_the_ones_of_the_land_task():
     assert SP.HERO_AOI_WKT == sources.HERO_AOI_WKT and SP.ESCARPMENT_AOI_WKT == sources.ESCARPMENT_AOI_WKT
 
 
-def test_the_question_of_the_talk_is_asked_for_both_areas():
-    assert set(SP.QUESTIONS) == {"hero", "escarpment"}
-    for q in SP.QUESTIONS.values():
-        assert "slopes over 10%" in q and "watersheds whose gauges are falling" in q
+def test_the_agent_question_is_asked_for_each_lease_and_for_the_basin():
+    assert set(SP.QUESTIONS) == {"hero", "escarpment", "basin"}
+    assert SP.QUESTIONS["hero"] == "Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling."
+    assert SP.QUESTIONS["escarpment"] == "Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling."
+    assert SP.QUESTIONS["basin"] == "Which watersheds have wells on slopes over 10% and gauges that are falling?"
     assert SP.AGENT_QUESTION.startswith("Wells in this AOI")
 
 
-def test_there_are_five_examples_and_the_agent_question_is_among_them_for_both_areas():
-    ex = SP.examples(S)
-    assert len(ex) == 5
-    qs = [q for q, _ in ex]
-    assert SP.QUESTIONS["hero"] in qs and SP.QUESTIONS["escarpment"] in qs
-    hero = dict(ex)[SP.QUESTIONS["hero"]]
-    assert SP.HERO_AOI_WKT in hero and "wells_on_slope" in hero and "gauges_falling > 0" in hero
-    assert SP.ESCARPMENT_AOI_WKT in dict(ex)[SP.QUESTIONS["escarpment"]]
+def test_the_examples_answer_each_question_with_the_function_made_for_it():
+    ex = dict(SP.examples(S))
+    assert len(ex) == 6
+    hero, esc, basin = ex[SP.QUESTIONS["hero"]], ex[SP.QUESTIONS["escarpment"]], ex[SP.QUESTIONS["basin"]]
+    assert SP.HERO_AOI_WKT in hero and "wells_on_slope" in hero and "gauges_falling > 0" in hero and SP.ESCARPMENT_AOI_WKT not in hero
+    assert SP.ESCARPMENT_AOI_WKT in esc and "wells_on_slope" in esc and SP.HERO_AOI_WKT not in esc
+    # the basin question names no lease: no polygon, and the basin-wide function
+    assert "steep_wells_by_watershed(10)" in basin and "wells_steep > 0" in basin and "POLYGON" not in basin
 
 
 def test_every_name_in_an_example_is_a_table_or_function_of_the_space():
@@ -61,18 +62,36 @@ def test_every_function_call_in_an_example_has_the_right_number_of_arguments():
                 assert arity[fn] - defaults <= n <= arity[fn], (fn, args)
 
 
-def test_the_instructions_tell_the_space_what_this_aoi_is_and_to_use_the_functions():
+def test_the_instructions_define_each_lease_by_every_name_the_app_uses_for_it():
     text = SP.instructions(S)
-    assert SP.HERO_AOI_WKT in text and SP.ESCARPMENT_AOI_WKT in text and '"this AOI"' in text
-    for f in ("wells_on_slope", "screen_aoi", "assets_near", "latest_readings"):
-        assert f"{S}.{f}(" in text
-    assert "never select the file column" in text
-    assert "(" in text and "full name" in text
+    a, b = text.index("- Lease A"), text.index("- Lease B")
+    lease_a, lease_b = text[a:b], text[b : text.index("A question that names a lease")]
+    for name in ("Lease A", "Lease A: basin floor", "the hero", "'hero'"):
+        assert name in lease_a
+    for name in ("Lease B", "Lease B: escarpment", "the escarpment", "'escarpment'"):
+        assert name in lease_b
+    assert SP.HERO_AOI_WKT in lease_a and SP.ESCARPMENT_AOI_WKT in lease_b and SP.ESCARPMENT_AOI_WKT not in lease_a
+
+
+def test_the_instructions_say_that_a_named_lease_is_used_and_an_unnamed_question_is_basin_wide():
+    text = SP.instructions(S)
+    assert "must use that lease and no other" in text
+    assert "names no lease and no area" in text and "whole basin" in text and "do not restrict it to a lease" in text
+    assert '"This AOI" or "the AOI" with no lease named means Lease A' in text
+
+
+def test_the_instructions_name_each_function_and_the_rules():
+    text = SP.instructions(S)
+    for f in SP.FUNCTIONS:
+        if f != "aoi_raster_stats":
+            assert f"{S}.{f}(" in text, f
+    assert "never select the file column" in text and "full name" in text
 
 
 def test_the_space_stays_under_the_genie_instruction_limit():
     tables, functions = SP.names("cat", "sch")
-    assert len(functions) + len(SP.examples(S)) + 1 <= 100
+    assert SP.instruction_count(S) == len(functions) + len(SP.examples(S)) + 1 == 13
+    assert SP.instruction_count(S) <= SP.INSTRUCTION_LIMIT
 
 
 def test_the_serialized_space_holds_everything():
@@ -137,7 +156,7 @@ def test_seed_updates_a_space_that_is_there_and_creates_one_that_is_not(monkeypa
     assert calls[-1][3] == "sp1" and "updated" in out[-2]
 
 
-def test_ask_asks_both_questions_and_fails_on_an_answer_that_is_not_completed(monkeypatch):
+def test_ask_asks_every_question_and_fails_on_an_answer_that_is_not_completed(monkeypatch):
     asked = []
 
     def ask(space_id, question, client=None):
@@ -148,7 +167,7 @@ def test_ask_asks_both_questions_and_fails_on_an_answer_that_is_not_completed(mo
     mod.ask = ask
     monkeypatch.setitem(sys.modules, "databricks.labs.gbx.genie.agent", mod)
     got = GT.ask_all("sid", SP, None, say=lambda m: None)
-    assert asked == list(SP.QUESTIONS.values()) and [g[0] for g in got] == ["hero", "escarpment"] and got[0][2] == "SELECT 1"
+    assert asked == list(SP.QUESTIONS.values()) and [g[0] for g in got] == ["hero", "escarpment", "basin"] and got[0][2] == "SELECT 1"
     mod.ask = lambda *a, **k: {"status": "FAILED", "seconds": 1, "sql": [], "text": [], "error": "boom"}
     with pytest.raises(RuntimeError, match="did not answer the hero question: boom"):
         GT.ask_all("sid", SP, None, say=lambda m: None)

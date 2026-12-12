@@ -565,7 +565,7 @@ def test_a_transparent_png_for_a_tile_outside_the_raster_is_not_a_webp_tile(spar
 def test_the_window_pixel_size_follows_the_box_of_the_area_not_its_area():
     """A bowtie or a long diagonal has half the area of its box: the read is the box, so the box sets the pixel size."""
     ddl = R.aoi_function_ddl("c", "s", "c.g")
-    assert "st_area(st_transform(st_envelope(st_makevalid(st_geomfromwkt(aoi_wkt, 4326))), 5070))" in ddl
+    assert "st_area(st_transform(st_envelope(st_makevalid(st_geomfromwkt(aoi_wkt, 4326))), 5070))" in ddl and R.read_res_sql() in ddl
     bowtie = "POLYGON((-103.5 31.5, -103.0 32.0, -103.0 31.5, -103.5 32.0, -103.5 31.5))"
     import pyproj
     import shapely
@@ -586,4 +586,6 @@ def test_the_read_size_is_a_power_of_two_of_the_native_one_so_that_an_overview_s
         assert area_km2 * 1e6 / res**2 <= R.WINDOW_PIXELS * 1.0001
     assert R.read_resolution(10.0, 2626e6) == 20.0 and R.read_resolution(30.0, 2626e6) == 30.0
     sql = (LAKEFLOW / "serving" / "sql" / "aoi_raster_stats.sql").read_text()
-    assert sql.count("r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / {{window_pixels}}) / r.res_m))))") == 3
+    # the three reads share one expression with wells_on_slope (serving/_gold.py), made by `read_res_sql`
+    assert sql.count("{{read_res}}") == 3 and "greatest(r.res_m" not in sql
+    assert R.read_res_sql() == "r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / 8000000.0) / r.res_m))))"

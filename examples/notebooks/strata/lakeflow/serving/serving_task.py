@@ -4,18 +4,20 @@ Steps (`--steps`, default all but `measure`):
 
 1. `gold`       the tables the engines read: `wells_h3` (the wells clustered by H3 cell, for `assets_near`) and the WKB copies that
                 feed the Lakebase synced tables. On a SQL warehouse.
-2. `functions`  the GeoBrix function `gbx_rst_sample` in the GeoBrix schema, and the gold functions `screen_aoi`, `wells_on_slope`,
+2. `terrain`    `wells_slope`: the ground slope at each well, read once from the slope raster, a window for each 0.1 degree cell of wells.
+                The terrain does not change, so the basin-wide function reads this table and not the raster.
+3. `functions`  the GeoBrix function `gbx_rst_sample` in the GeoBrix schema, and the gold functions `screen_aoi`, `wells_on_slope`,
                 `assets_near`, `latest_readings` and `tile` in the Strata schema. On a SQL warehouse: a job session cannot create
                 a function that reads a FILE column.
-3. `comments`   a comment on every table and column the functions and the agent use, and the `strata_asset_class` tag.
-4. `rt`         what Lakehouse//RT can read and run: the tiles view by key and the three lookup functions. Skipped with a line
+4. `comments`   a comment on every table and column the functions and the agent use, and the `strata_asset_class` tag.
+5. `rt`         what Lakehouse//RT can read and run: the tiles view by key and the three lookup functions. Skipped with a line
                 when there is no RT warehouse.
-5. `lakebase`   the project and its Unity Catalog catalog (made when missing, reused when there), the synced tables, and in
+6. `lakebase`   the project and its Unity Catalog catalog (made when missing, reused when there), the synced tables, and in
                 Postgres the geometry views, the expression indexes, `saved_aoi` and `annotation`.
-6. `check`      the functions against an oracle on the workspace: an area outside the data, a bowtie, an area across the state line,
+7. `check`      the functions against an oracle on the workspace: an area outside the data, a bowtie, an area across the state line,
                 the nearest wells against a brute-force distance, a tile against the view, PostGIS against the SQL count.
-7. `measure`    5 warm runs of each: `screen_aoi` on DBSQL, the three lookups on RT and the PostGIS count on Lakebase.
-8. `grants`     after the app is deployed (its service principal exists): Unity Catalog grants and Postgres grants. It fails, naming
+8. `measure`    5 warm runs of each: `screen_aoi` on DBSQL, the three lookups on RT and the PostGIS count on Lakebase.
+9. `grants`     after the app is deployed (its service principal exists): Unity Catalog grants and Postgres grants. It fails, naming
                 what is missing. Run it with `--steps grants --grant-app <app>` (the `strata_lf_serving_grant` job).
 
     python serving/serving_task.py --catalog <c> --schema <s> --warehouse-id <id> --rt-warehouse-id <id> --gbx-wheel <volume path>
@@ -28,8 +30,8 @@ import sys
 import time
 from pathlib import Path
 
-STEPS = ("gold", "functions", "comments", "rt", "lakebase", "check", "measure", "grants")
-DEFAULT_STEPS = ("gold", "functions", "comments", "rt", "lakebase", "check")
+STEPS = ("gold", "terrain", "functions", "comments", "rt", "lakebase", "check", "measure", "grants")
+DEFAULT_STEPS = ("gold", "terrain", "functions", "comments", "rt", "lakebase", "check")
 
 
 def say(msg):
@@ -117,7 +119,76 @@ def gold(sql, S, c):
         say(f"GOLD {S.schema_fq(c)}.{table}: {n} rows ({time.time() - t0:.0f}s)")
 
 
-# --- 2. functions --------------------------------------------------------------------------------------------------------
+# --- 2. terrain ---------------------------------------------------------------------------------------------------------
+
+
+NODATA_BELOW = -1000.0  # the slope raster's no-data is -9999
+
+
+def slopes_at(path, lon, lat):
+    """The percent grade of the raster at each point (arrays of longitude and latitude in EPSG:4326): a list of floats and None.
+
+    One window of the file covers all the points: it is read once and the points are looked up in it. A point outside the raster, or
+    on no-data, is None. (GeoBrix `rst_sample` is one point for each call, so a table of 200,000 wells would open the file that
+    many times; the `check` step compares this with `wells_on_slope`, which samples with GeoBrix, well for well.)
+    """
+    import numpy as np
+    import pyproj
+    import rasterio
+    from rasterio.windows import Window
+
+    out = [None] * len(lon)
+    with rasterio.open(path) as src:
+        x, y = pyproj.Transformer.from_crs("EPSG:4326", src.crs, always_xy=True).transform(np.asarray(lon, float), np.asarray(lat, float))
+        rows, cols = rasterio.transform.rowcol(src.transform, x, y)
+        rows, cols = np.asarray(rows), np.asarray(cols)
+        inside = (rows >= 0) & (rows < src.height) & (cols >= 0) & (cols < src.width)
+        if not inside.any():
+            return out
+        r0, r1, c0, c1 = rows[inside].min(), rows[inside].max(), cols[inside].min(), cols[inside].max()
+        window = src.read(1, window=Window(c0, r0, c1 - c0 + 1, r1 - r0 + 1))
+        for i in np.flatnonzero(inside):
+            v = float(window[rows[i] - r0, cols[i] - c0])
+            out[i] = v if v > NODATA_BELOW and v == v else None
+    return out
+
+
+def well_slope_frame(wells, path, cell_deg=0.1):
+    """`(well_id, slope_pct)` for a frame of wells with `well_id`, `lon` and `lat` (EPSG:4326).
+
+    The wells are grouped by cell of `cell_deg` degrees (0.1 is about 10 km): each group reads its own small window of the raster,
+    so no task opens the file once for each well.
+    """
+    import pandas as pd
+    from pyspark.sql import functions as F
+
+    def per_cell(pdf):
+        return pd.DataFrame({"well_id": pdf["well_id"], "slope_pct": slopes_at(path, pdf["lon"].values, pdf["lat"].values)}).astype({"slope_pct": "float64"})
+
+    keyed = wells.select("well_id", "lon", "lat", F.floor(F.col("lon") / cell_deg).alias("cx"), F.floor(F.col("lat") / cell_deg).alias("cy"))
+    return keyed.groupBy("cx", "cy").applyInPandas(per_cell, schema="well_id string, slope_pct double")
+
+
+def terrain(sql, spark, S, c):
+    """Make `wells_slope`. Raises when no well has a slope: the slope raster is missing or the wells are outside it."""
+    from pyspark.sql import functions as F
+
+    s = S.schema_fq(c)
+    rows, _ = sql.run(f"SELECT path FROM {s}.rasters WHERE kind = 'slope' ORDER BY res_m, name LIMIT 1")
+    if not rows:
+        raise SystemExit(f"{s}.rasters has no slope raster. Fix: run the raster_tiles task first.")
+    path = rows[0]["path"]
+    t0 = time.time()
+    wells = spark.table(f"{s}.wells").where("geom IS NOT NULL").select("well_id", F.expr("st_x(geom)").alias("lon"), F.expr("st_y(geom)").alias("lat"))
+    table = f"{s}.{S.WELLS_SLOPE}"
+    well_slope_frame(wells, path).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+    n, with_slope = spark.sql(f"SELECT count(*), count(slope_pct) FROM {table}").first()
+    say(f"TERRAIN {table}: {n} wells, {with_slope} with a slope ({time.time() - t0:.0f}s), from {path}")
+    if with_slope == 0:
+        raise RuntimeError(f"no well has a slope in {table}. Fix: check that the slope raster {path} covers the wells.")
+
+
+# --- 3. functions --------------------------------------------------------------------------------------------------------
 
 
 def existing_functions(sql, schema):
@@ -244,6 +315,21 @@ class Lakebase:
         self.branch = self.branch or p.status.default_branch
         return p
 
+    def require_project(self):
+        """The project, which must exist: the steps that only read (check, measure, grants) never make one."""
+        name = f"projects/{self.project}"
+        try:
+            p = self.w.postgres.get_project(name)
+        except Exception as exc:  # noqa: BLE001 - only a 404 is "does not exist"
+            if not not_found(exc):
+                raise
+            raise RuntimeError(
+                f"the Lakebase project {name} does not exist. Fix: set the bundle variable lakebase_project to the project that holds the "
+                "synced tables, or run the serving task's lakebase step, which makes it."
+            ) from exc
+        self.branch = self.branch or p.status.default_branch
+        return p
+
     def resolve(self):
         """The database and the endpoint of the branch: the configured names, else the branch's own."""
         dbs = list(self.w.postgres.list_databases(self.branch))
@@ -257,22 +343,49 @@ class Lakebase:
         eps = list(self.w.postgres.list_endpoints(self.branch))
         if not eps:
             raise RuntimeError(f"the branch {self.branch} has no endpoint (compute). Fix: create one in the project.")
-        self.endpoint = eps[0].name
-        self.host = eps[0].status.hosts.host
+        # the synced tables and the saved areas are written, so the compute must be the read-write one
+        writers = [e for e in eps if "READ_WRITE" in str(e.status.endpoint_type)]
+        if not writers:
+            raise RuntimeError(f"the branch {self.branch} has no read-write endpoint (found {[e.name for e in eps]}). Fix: add a read-write compute to the branch.")
+        self.endpoint = writers[0].name
+        self.host = writers[0].status.hosts.host
         self.log(f"LAKEBASE branch {self.branch}, database {self.pg_database}, endpoint {self.endpoint}")
 
     def ensure_catalog(self):
+        """The Unity Catalog catalog over the branch's database: made when there is none, reused when it is this branch's.
+
+        A catalog of that name that points at another project, branch or database (or that is not a Lakebase catalog) is an error:
+        the synced tables would be made in the wrong database.
+        """
         try:
-            self.w.catalogs.get(self.catalog)
-            self.log(f"LAKEBASE catalog {self.catalog}: reused")
-        except Exception as exc:  # noqa: BLE001 - only a 404 means "make it"
+            have = self.w.postgres.get_catalog(f"catalogs/{self.catalog}")
+        except Exception as exc:  # noqa: BLE001 - only a 404 means "there is no Lakebase catalog of this name"
             if not not_found(exc):
                 raise
+            have = None
+        if have is None:
+            try:
+                self.w.catalogs.get(self.catalog)
+            except Exception as exc:  # noqa: BLE001
+                if not not_found(exc):
+                    raise
+            else:
+                raise RuntimeError(
+                    f"the catalog {self.catalog} exists but is not a Lakebase catalog. Fix: set the bundle variable lakebase_catalog to another name."
+                )
             from databricks.sdk.service.postgres import Catalog, CatalogCatalogSpec
 
             spec = CatalogCatalogSpec(postgres_database=self.pg_database, branch=self.branch, create_database_if_missing=False)
             self.w.postgres.create_catalog(Catalog(spec=spec), catalog_id=self.catalog).wait()
             self.log(f"LAKEBASE catalog {self.catalog}: created over {self.branch}")
+            return
+        st = have.status
+        if st.branch != self.branch or st.postgres_database != self.pg_database:
+            raise RuntimeError(
+                f"the catalog {self.catalog} points at {st.branch} database {st.postgres_database}, not {self.branch} database {self.pg_database}. "
+                "Fix: set the bundle variable lakebase_catalog to another name, or lakebase_branch and lakebase_database to what the catalog holds."
+            )
+        self.log(f"LAKEBASE catalog {self.catalog}: reused (over {self.branch})")
 
     def synced_table(self, name):
         try:
@@ -343,8 +456,8 @@ class Lakebase:
                 self.log(f"LAKEBASE postgres public.{table}: {cur.fetchone()[0]} rows")
             self.log(f"LAKEBASE postgres: {len(S.pg_statements())} statements (PostGIS, views, expression indexes, saved_aoi, annotation)")
 
-    def grant(self, S, role):
-        """Postgres grants for the app's role. Raises, naming what is missing: the role, or a table or view."""
+    def verify_grant_targets(self, S, role):
+        """The Postgres role and every table and view the grants name must exist. Raises, naming what is missing; changes nothing."""
         with self.connect() as conn:
             cur = conn.cursor()
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
@@ -359,6 +472,12 @@ class Lakebase:
                     missing.append(obj)
             if missing:
                 raise RuntimeError(f"not granted, these do not exist in Postgres yet: {missing}. Fix: run the serving task's lakebase step first.")
+
+    def grant(self, S, role):
+        """Postgres grants for the app's role, then a check that they hold. Raises, naming what is missing, before it grants anything."""
+        self.verify_grant_targets(S, role)
+        with self.connect() as conn:
+            cur = conn.cursor()
             for st in S.pg_grants(role):
                 cur.execute(st)
             cur.execute(
@@ -368,6 +487,23 @@ class Lakebase:
                 raise RuntimeError(f"the grants ran but the role {role} still cannot insert into saved_aoi or read wells_sync")
             self.log(f"LAKEBASE postgres grants for {role}: {len(S.pg_grants(role))} statements, checked")
 
+    def missing_geometry_objects(self):
+        """The geometry views and expression indexes of the synced tables that are not in Postgres (a re-sync can drop an index)."""
+        want_indexes = ["wells_sync_geom_gix", "federal_land_sync_geom_gix", "aoi_watersheds_sync_geom_gix"]
+        want_views = ["wells_geo", "federal_land_geo", "aoi_watersheds_geo"]
+        out = []
+        with self.connect() as conn:
+            cur = conn.cursor()
+            for name in want_indexes:
+                cur.execute("SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = %s", (name,))
+                if cur.fetchone() is None:
+                    out.append(f"index {name}")
+            for name in want_views:
+                cur.execute("SELECT to_regclass(%s)", (f"public.{name}",))
+                if cur.fetchone()[0] is None:
+                    out.append(f"view {name}")
+        return out
+
 
 def lakebase(w, ns, S, c, log=say):
     lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog), log=log)
@@ -375,6 +511,7 @@ def lakebase(w, ns, S, c, log=say):
     lb.resolve()
     lb.ensure_catalog()
     lb.ensure_synced(S, c)
+    # a sync swaps the Postgres table and can drop what was made on it: the views and indexes are made again on every run
     lb.setup_postgres(S)
     return lb
 
@@ -383,6 +520,8 @@ def lakebase(w, ns, S, c, log=say):
 
 HERO = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))"
 CROSS_LINE = "POLYGON((-103.15 32.1, -102.95 32.1, -102.95 32.25, -103.15 32.25, -103.15 32.1))"
+# a box over steep ground in the Chalk Bluff Draw-Pecos River watershed (NM): the checks of wells_on_slope read this window
+STEEP_BOX = "POLYGON((-104.30 32.66, -104.20 32.66, -104.20 32.78, -104.30 32.78, -104.30 32.66))"
 # a lease-sized area beside the hero one, about 14 km2: the same size as a preset, and not one of them
 DRAWN = "POLYGON((-103.655 31.955, -103.615 31.955, -103.615 31.99, -103.655 31.99, -103.655 31.955))"
 BOWTIE = "POLYGON((-103.5 31.5, -103.0 32.0, -103.0 31.5, -103.5 32.0, -103.5 31.5))"
@@ -416,11 +555,11 @@ def check(sql, rt, lb, S, c):
     expect(m["wells_total"] == float(brute[0]["n"]), f"wells_total equals a plain st_intersects count ({brute[0]['n']})")
     brute, _ = sql.run(
         f"WITH a AS (SELECT st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)) g) "
-        f"SELECT 100 * sum(st_area(st_transform(st_intersection(f.geom, a.g), 5070))) / (SELECT st_area(st_transform(g, 5070)) FROM a) AS pct "
+        f"SELECT 100 * st_area(st_transform(st_union_agg(st_intersection(f.geom, a.g)), 5070)) / (SELECT st_area(st_transform(g, 5070)) FROM a) AS pct "
         f"FROM {s}.silver_federal_land f, a WHERE st_intersects(f.geom, a.g)"
     )
     want = float(brute[0]["pct"] or 0)
-    expect(abs(m["federal_land_pct"] - want) <= max(0.05, 0.01 * want), f"federal_land_pct through the cells ({m['federal_land_pct']:.4f}) equals the whole-geometry intersection ({want:.4f})")
+    expect(abs(m["federal_land_pct"] - want) <= max(0.05, 0.01 * want), f"federal_land_pct through the cells ({m['federal_land_pct']:.4f}) equals the area of the dissolved whole-geometry intersection ({want:.4f})")
     hero, hd, ms = screen(sql, s, HERO, "hero")
     expect(abs(hero["slope_gt_10pct_acres"] - 0.62) < 0.05 and "precomputed" in hd["slope_gt_10pct_acres"], f"the hero area reads its preset raster rows ({ms / 1000:.1f}s)")
     # the nearest wells of a point against the sphere distance of every well
@@ -435,7 +574,10 @@ def check(sql, rt, lb, S, c):
     b, _ = (rt or sql).run(f"SELECT length({s}.tile('vector_basin', {t['z']}, {t['x']}, {t['y']})) AS n")
     # a classic warehouse answers in JSON (text) and RT in Arrow (numbers)
     expect(bool(a) and bool(b) and int(a[0]["n"]) == int(b[0]["n"]), f"tile(z, x, y) returns the tile the view holds by tile_id ({a[0]['n'] if a else None} bytes)")
+    check_wells_on_slope(sql, s, expect, int(hero["wells_total"]))
     if lb is not None:
+        gone = lb.missing_geometry_objects()
+        expect(not gone, "the Postgres geometry views and expression indexes are in place" + ("" if not gone else f", missing {gone}: run the lakebase step, which makes them again"))
         with lb.connect() as conn:
             cur = conn.cursor()
             cur.execute("INSERT INTO saved_aoi (name, note, geom) VALUES ('check', '', ST_GeomFromText(%s, 4326)) RETURNING id", (HERO,))
@@ -454,6 +596,34 @@ def check(sql, rt, lb, S, c):
         expect(pg == int(sql_n[0]["n"]), f"PostGIS counts the same wells in the hero area as SQL ({pg}), and saved_aoi takes a polygon and a multipolygon")
     if problems:
         raise SystemExit(f"{len(problems)} checks failed: {problems}")
+
+
+def check_wells_on_slope(sql, s, expect, hero_wells):
+    """`wells_on_slope` and `steep_wells_by_watershed` against what a plain query says. Floors and agreements, not exact counts (the data moves)."""
+    # count(DISTINCT ...), not SELECT DISTINCT well_id: the warehouse refuses that bare form of this query (a Python function in a semi join)
+    rows, ms = sql.run(f"SELECT count(DISTINCT well_id) AS n FROM {s}.wells_on_slope('{HERO}', 0)")
+    got = int(rows[0]["n"])
+    expect(got == hero_wells, f"wells_on_slope(hero, 0) gives every well of the hero area ({got} of {hero_wells}, {ms / 1000:.1f}s)")
+    # the slope table is the raster sampled once: it must say what the live read says, well for well
+    live, ms = sql.run(f"SELECT a.well_id, a.slope_pct AS live, b.slope_pct AS stored FROM {s}.wells_on_slope('{STEEP_BOX}', 0) a LEFT JOIN {s}.wells_slope b ON a.well_id = b.well_id")
+    gap = max((abs(float(r["live"]) - float(r["stored"])) for r in live if r["stored"] is not None), default=None)
+    expect(bool(live) and gap is not None and gap < 0.01 and all(r["stored"] is not None for r in live), f"wells_slope holds the slope wells_on_slope reads, well for well ({len(live)} wells, largest gap {gap}, {ms / 1000:.1f}s)")
+    steep_rows, ms = sql.run(f"SELECT well_id, slope_pct, huc12, gauges_falling FROM {s}.wells_on_slope('{STEEP_BOX}', 10)")
+    expect(bool(steep_rows) and all(float(r["slope_pct"]) >= 10.0 for r in steep_rows), f"wells_on_slope finds wells on steep ground, none under the floor ({len(steep_rows)} wells, {ms / 1000:.1f}s)")
+    falling, _ = sql.run(
+        f"SELECT w.huc, count(DISTINCT g.gauge_id) AS n FROM {s}.silver_watersheds w JOIN {s}.gauges_latest g "
+        f"ON st_intersects(w.geom, g.geom) AND g.trend = 'falling' WHERE w.huc_level = 12 GROUP BY w.huc"
+    )
+    by_huc = {r["huc"]: int(r["n"]) for r in falling}
+    expect(all(int(r["gauges_falling"]) == by_huc.get(r["huc12"], 0) for r in steep_rows), "gauges_falling of each well's watershed equals a direct count of the falling gauges in it")
+    basin, ms = sql.run(f"SELECT huc12, gauges_falling, wells_total, wells_steep, max_slope_pct FROM {s}.steep_wells_by_watershed(10)")
+    expect(
+        bool(basin) and all(int(r["gauges_falling"]) >= 1 and int(r["wells_steep"]) <= int(r["wells_total"]) for r in basin) and {r["huc12"] for r in basin} == set(by_huc),
+        f"steep_wells_by_watershed lists the watersheds with a falling gauge and no others ({len(basin)}, {ms / 1000:.1f}s)",
+    )
+    own = {r["huc12"] for r in steep_rows if int(r["gauges_falling"]) > 0}
+    seen = {r["huc12"] for r in basin if int(r["wells_steep"]) > 0}
+    expect(own <= seen, "every watershed with a steep well and a falling gauge in the Chalk Bluff window is among the basin-wide answers")
 
 
 # --- 7. measure ---------------------------------------------------------------------------------------------------------
@@ -535,6 +705,7 @@ def privileges_of(rows):
 
 def grants(sql, lb, S, c, application_id, gbx_schema, log=say):
     """Grant the app's service principal what it reads and runs. Raises, naming everything that is missing, before it grants any of it."""
+    S.principal(application_id)  # a UUID, or nothing is run
     needs = S.securables(c, gbx_schema)
     present = {}
     missing = []
@@ -549,6 +720,9 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say):
                 missing.append(f"{kind} {name}")
     if missing:
         raise RuntimeError(f"not granted, these do not exist yet: {missing}. Fix: run the pipeline, the telemetry pipeline and the serving task, then this step again.")
+    if lb is not None:
+        # the Postgres role and tables are checked before any Unity Catalog grant, so a missing role leaves nothing half granted
+        lb.verify_grant_targets(S, application_id)
     for what, statement in S.grant_statements(c, application_id, gbx_schema):
         try:
             sql.run(statement)
@@ -622,6 +796,10 @@ def main(argv=None):
     t0 = time.time()
     if "gold" in steps:
         gold(sql, S, c)
+    if "terrain" in steps:
+        from pyspark.sql import SparkSession
+
+        terrain(sql, SparkSession.builder.getOrCreate(), S, c)
     if "functions" in steps:
         functions(sql, G, S, c, gbx_schema, ns.gbx_wheel)
     if "comments" in steps:
@@ -651,9 +829,10 @@ def main(argv=None):
 
 
 def _attach(w, ns, S, c):
-    """A Lakebase handle for a step that needs only the connection (the project and the catalog must already be there)."""
+    """A Lakebase handle for the steps that only read (check, measure, grants). The project must already be there: a name that does not
+    exist (a typo in `lakebase_project`) is an error with a Fix, and nothing is made."""
     lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog))
-    lb.ensure_project()
+    lb.require_project()
     lb.resolve()
     return lb
 

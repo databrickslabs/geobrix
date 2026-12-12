@@ -18,6 +18,7 @@ Options:
   --profile <name>   Databricks config profile of the app's workspace (required; never chosen for you)
   --app <name>       App folder under examples/apps (default: genie_map). A name that is not a folder is read as --name
   --name <name>      The deployed app name (default: the bundle's)
+  --target <t>       Bundle target for --deploy (default: the bundle's default target)
   --deploy           Run gbx:app:deploy --profile <name> first (build, bundle deploy, run, Genie re-seed)
   --local-checks     Run pnpm lint and pnpm test --run in examples/apps/<app> first (host)
   --path <path>      The URL path to GET (default /)
@@ -39,7 +40,7 @@ while [[ $# -gt 0 ]]; do case $1 in
     --help|-h) show_help; exit 0 ;;
     --log) [[ $# -ge 2 ]] || { echo "Option --log needs a value" >&2; exit 2; }
         LOG_PATH=$(resolve_log_path "$2"); shift 2 ;;
-    --profile|--app|--name|--path|--wait-min|--poll-secs)
+    --profile|--app|--name|--target|--path|--wait-min|--poll-secs)
         [[ $# -ge 2 ]] || { echo "Option $1 needs a value" >&2; exit 2; }
         ARGS+=("$1" "$2"); shift 2 ;;
     --deploy|--local-checks) ARGS+=("$1"); shift ;;

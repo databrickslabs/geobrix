@@ -92,3 +92,14 @@ def test_the_app_folder_and_the_deployed_name(va):
 
 def test_the_bundle_name_of_another_app(va):
     assert va.bundle_app_name(va.APP_DIR.parent / "strata") == "strata"
+
+
+def test_deploy_is_called_with_the_target_when_one_is_named(va):
+    cmd = va.deploy_command("strata", "p", "run")
+    assert cmd[-2:] == ["--target", "run"] and "--app" in cmd
+    assert "--target" not in va.deploy_command("strata", "p", None)
+
+
+def test_verify_takes_a_target():
+    res = subprocess.run(["bash", str(SH), "--help"], capture_output=True, text=True)
+    assert "--target" in res.stdout

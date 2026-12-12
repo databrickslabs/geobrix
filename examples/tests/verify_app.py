@@ -104,11 +104,17 @@ def local_checks(app_dir: pathlib.Path, run=subprocess.run, say=print) -> list[s
     return problems
 
 
+def deploy_command(folder: str, profile: str, target: Optional[str]) -> list[str]:
+    """The gbx:app:deploy call --deploy makes; the target goes through when one is named."""
+    return ["bash", str(DEPLOY_SH), "--app", folder, "--profile", profile, *(["--target", target] if target else [])]
+
+
 def main(argv=None, workspace_client=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--profile", default=None, help="Databricks CLI profile (required)")
     p.add_argument("--app", default=None, help="the app folder under examples/apps (default: genie_map)")
     p.add_argument("--name", default=None, help="the deployed app name (default: the bundle's)")
+    p.add_argument("--target", default=None, help="the bundle target --deploy uses (default: the bundle's default)")
     p.add_argument("--deploy", action="store_true", help="run gbx:app:deploy first")
     p.add_argument("--local-checks", action="store_true", help="run pnpm lint and pnpm test first")
     p.add_argument("--path", default="/", help="the URL path to GET (default /)")
@@ -132,7 +138,7 @@ def main(argv=None, workspace_client=None) -> int:
             print("!!! " + "; ".join(problems))
             return 1
     if args.deploy:
-        res = subprocess.run(["bash", str(DEPLOY_SH), "--app", folder, "--profile", args.profile])
+        res = subprocess.run(deploy_command(folder, args.profile, args.target))
         if res.returncode != 0:
             print(f"!!! gbx:app:deploy failed (exit {res.returncode})")
             return 1

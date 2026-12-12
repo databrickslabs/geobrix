@@ -18,6 +18,7 @@ APP="genie_map"
 # required unless --dry-run (which workspace to talk to); --space-id / --warehouse
 # override the bundle-resolved values if ever needed.
 PROFILE=""
+TARGET=""
 SPACE_ID=""
 WAREHOUSE_ID=""
 DRY_RUN=""
@@ -39,6 +40,7 @@ USAGE:
 OPTIONS:
     --profile <p>       CLI profile of the workspace you deployed to (required unless --dry-run)
     --app <name>        App folder under examples/apps (default: genie_map); needs docs/GENIE-SPACE.md
+    --target <t>        Bundle target to read the space from (default: the bundle's default target)
     --space-id <id>     Genie Space id (default: resolved from 'bundle summary')
     --warehouse <id>    SQL warehouse id (default: resolved from 'bundle summary')
     --dry-run           Parse + print the payload that would be written; never writes.
@@ -64,6 +66,7 @@ while [[ $# -gt 0 ]]; do
     --help|-h) show_help ;;
     --profile) PROFILE="$2"; shift 2 ;;
     --app) [ $# -ge 2 ] || { echo "Option --app needs a value" >&2; exit 2; }; APP="$2"; shift 2 ;;
+    --target) [ $# -ge 2 ] || { echo "Option --target needs a value" >&2; exit 2; }; TARGET="$2"; shift 2 ;;
     --space-id) SPACE_ID="$2"; shift 2 ;;
     --warehouse) WAREHOUSE_ID="$2"; shift 2 ;;
     --dry-run) DRY_RUN="--dry-run"; shift ;;
@@ -104,7 +107,7 @@ fi
 # caller pinned them. `bundle summary` reflects the space THIS bundle deployed
 # to THIS workspace, so seeding always targets the right space per-environment.
 if [ -z "$SPACE_ID" ] || [ -z "$WAREHOUSE_ID" ]; then
-  SUMMARY="$(cd "$APP_DIR" && databricks bundle summary --profile "$PROFILE" -o json 2>/dev/null)"
+  SUMMARY="$(cd "$APP_DIR" && databricks bundle summary --profile "$PROFILE" ${TARGET:+--target "$TARGET"} -o json 2>/dev/null)"
   if [ -z "$SUMMARY" ]; then
     echo "❌ Could not read 'databricks bundle summary' for profile '$PROFILE'."
     echo "   Deploy first (gbx:app:deploy), or pass --space-id and --warehouse explicitly."

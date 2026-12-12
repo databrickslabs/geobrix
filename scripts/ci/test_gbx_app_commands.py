@@ -121,3 +121,67 @@ def test_dev_without_client_only_needs_the_env_file(tmp_path):
     assert res.returncode == 1
     assert "--client-only" in res.stdout
     assert not any(c.endswith(" dev") for c in calls)
+
+
+def _deploy_tree(tmp_path, app="strata"):
+    """A copy of the deploy command beside a fake app folder with an env file, so a deploy can run on stubs."""
+    import shutil
+
+    cmds = tmp_path / "tree" / "scripts" / "commands"
+    cmds.mkdir(parents=True)
+    for f in ("gbx-app-deploy.sh", "common.sh", "gbx-app-seed-genie.sh"):
+        shutil.copy(COMMANDS / f, cmds / f)
+    docker = tmp_path / "tree" / "scripts" / "docker"
+    docker.mkdir(parents=True)
+    for f in (REPO_ROOT / "scripts" / "docker").glob("*.sh"):
+        shutil.copy(f, docker / f.name)
+    app_dir = tmp_path / "tree" / "examples" / "apps" / app
+    (app_dir / "node_modules").mkdir(parents=True)
+    (app_dir / "databricks.env").write_text("FOO=bar\n")
+    return cmds / "gbx-app-deploy.sh", app_dir
+
+
+def _run_deploy(tmp_path, args, app="strata"):
+    import os
+
+    script, app_dir = _deploy_tree(tmp_path, app)
+    log = tmp_path / "calls.log"
+    log.write_text("")
+    bin_dir = _stub_bin(tmp_path, log, ["pnpm", "databricks"])
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    res = subprocess.run(["bash", str(script), *args], capture_output=True, text=True, env=env)
+    return res, log.read_text().splitlines()
+
+
+def test_deploy_passes_the_target_to_the_bundle_deploy_and_the_run(tmp_path):
+    res, calls = _run_deploy(tmp_path, ["--app", "strata", "--profile", "p", "--target", "run"])
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert any(c.startswith("databricks ") and c.endswith("bundle deploy --profile p --target run") for c in calls), calls
+    assert any(c.startswith("databricks ") and c.endswith("bundle run strata --profile p --target run") for c in calls), calls
+    assert "Bundle target: run" in res.stdout
+
+
+def test_deploy_without_a_target_keeps_the_old_calls(tmp_path):
+    res, calls = _run_deploy(tmp_path, ["--app", "strata", "--profile", "p"])
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert any(c.endswith("bundle deploy --profile p") for c in calls), calls
+    assert any(c.endswith("bundle run strata --profile p") for c in calls), calls
+    assert not any("--target" in c for c in calls)
+
+
+def test_deploy_target_without_a_value_fails():
+    res = _run("deploy", "--profile", "p", "--target")
+    assert res.returncode == 2
+    assert "--target needs a value" in res.stderr
+
+
+@pytest.mark.parametrize("name", ["deploy", "verify", "seed-genie"])
+def test_target_is_documented(name):
+    assert "--target" in _run(name, "--help").stdout
+    assert "--target" in (COMMANDS / f"gbx-app-{name}.md").read_text(encoding="utf-8")
+
+
+def test_seed_genie_reads_the_summary_of_the_target(tmp_path):
+    res, calls = _run_stubbed(tmp_path, "seed-genie", ["--profile", "p", "--target", "run"], ["databricks"],
+                              {"databricks": "echo '{}'"})
+    assert any("bundle summary --profile p --target run" in c for c in calls), calls + [res.stdout, res.stderr]

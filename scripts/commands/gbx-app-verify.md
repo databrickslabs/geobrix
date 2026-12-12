@@ -13,6 +13,7 @@ bash scripts/commands/gbx-app-verify.sh --profile <name> [OPTIONS]
 - `--profile <name>` – Databricks config profile of the app's workspace (required; never chosen for you).
 - `--app <name>` – App folder under `examples/apps` (default `genie_map`). A name that is not a folder is read as `--name`.
 - `--name <name>` – The deployed app name (default: the bundle's).
+- `--target <t>` – Bundle target for `--deploy` (default: the bundle's default target).
 - `--deploy` – Run `gbx:app:deploy --app <app> --profile <name>` first: build, `bundle deploy`, run, Genie re-seed.
 - `--local-checks` – Run `pnpm lint` and `pnpm test --run` in `examples/apps/<app>` first (host).
 - `--path <path>` – The URL path to GET (default `/`).

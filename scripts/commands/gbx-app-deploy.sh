@@ -12,6 +12,7 @@ APP="genie_map"
 
 # --profile is required: no workspace is picked for you.
 PROFILE=""
+TARGET=""
 LOG_ARG=""
 
 # Help message
@@ -27,6 +28,8 @@ USAGE:
 OPTIONS:
     --profile <p>    Databricks CLI profile of the target workspace (required)
     --app <name>     App folder under examples/apps (default: genie_map)
+    --target <t>     Bundle target to deploy and run (e.g. dev or run for strata). Without it the bundle's
+                     default target is used, as before: genie_map has no targets.
     --log <path>     Tee output to a log file (filename → test-logs/<name>)
     --help, -h       Display this help message
 
@@ -40,7 +43,7 @@ NOTES:
 EXAMPLES:
     bash scripts/commands/gbx-app-deploy.sh --profile <profile>
     bash scripts/commands/gbx-app-deploy.sh --profile <profile> --log deploy.log
-    bash scripts/commands/gbx-app-deploy.sh --app strata --profile <profile>
+    bash scripts/commands/gbx-app-deploy.sh --app strata --profile <profile> --target run
 EOF
     exit 0
 }
@@ -58,6 +61,11 @@ while [[ $# -gt 0 ]]; do
         --app)
             [ $# -ge 2 ] || { echo "Option --app needs a value" >&2; exit 2; }
             APP="$2"
+            shift 2
+            ;;
+        --target)
+            [ $# -ge 2 ] || { echo "Option --target needs a value" >&2; exit 2; }
+            TARGET="$2"
             shift 2
             ;;
         --log)
@@ -102,8 +110,12 @@ pnpm build || exit 1
 
 # Deploy + run the bundle (databricks.yml lives at the app root)
 cd "$APP_DIR" || exit 1
-databricks bundle deploy --profile "$PROFILE" || exit 1
-databricks bundle run "$APP" --profile "$PROFILE"
+# --target goes to both the deploy and the run; without it the bundle's default target is used.
+TARGET_ARGS=()
+[ -n "$TARGET" ] && TARGET_ARGS=(--target "$TARGET")
+echo "Bundle target: ${TARGET:-(default)}"
+databricks bundle deploy --profile "$PROFILE" ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} || exit 1
+databricks bundle run "$APP" --profile "$PROFILE" ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"}
 RUN_RC=$?
 
 # Only an app with a Genie-space source of truth has anything to re-seed.
@@ -118,5 +130,5 @@ fi
 # so it targets whatever workspace we just deployed to (no profile assumptions).
 echo ""
 echo "Re-seeding Genie Space instructions + examples (DAB wipes these on deploy)..."
-bash "$SCRIPT_DIR/gbx-app-seed-genie.sh" --app "$APP" --profile "$PROFILE" \
+bash "$SCRIPT_DIR/gbx-app-seed-genie.sh" --app "$APP" --profile "$PROFILE" ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} \
     || echo "⚠️  Genie-space seed failed — run 'gbx:app:seed-genie --profile $PROFILE' manually (see docs/GENIE-SPACE.md)."

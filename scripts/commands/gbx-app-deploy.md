@@ -12,6 +12,7 @@ bash scripts/commands/gbx-app-deploy.sh [OPTIONS]
 
 - `--profile <p>` - Databricks CLI profile of the target workspace (required)
 - `--app <name>` - App folder under `examples/apps` (default `genie_map`).
+- `--target <t>` - Bundle target to deploy and run (for `strata`: `dev` rehearses and writes recordings, `run` is the talk). Without it the bundle's default target is used, as before.
 - `--log <path>` - Tee output to a log file (filename → `test-logs/<name>`)
 - `--help`, `-h` - Display help message
 
@@ -25,7 +26,7 @@ bash scripts/commands/gbx-app-deploy.sh --profile <profile>
 bash scripts/commands/gbx-app-deploy.sh --profile <profile> --log deploy.log
 
 # Another app
-bash scripts/commands/gbx-app-deploy.sh --app strata --profile <profile>
+bash scripts/commands/gbx-app-deploy.sh --app strata --profile <profile> --target run
 ```
 
 ## Notes

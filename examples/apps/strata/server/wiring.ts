@@ -9,6 +9,8 @@ import { makeLakebase, registerLakebaseRoutes, type PgLike } from "./routes/lake
 import { makeLive, registerLiveRoutes } from "./routes/live.js";
 import { makeReplay, registerReplayRoutes, type Replay } from "./routes/replay.js";
 import { StatementRunner, type SqlRunner } from "./sql/runner.js";
+import { filesApiRoot, localRoot } from "./recordingFs.js";
+import { makeRehearsal, type Rehearsal } from "./routes/rehearse.js";
 
 /** The app's own identity: the workspace host and the headers that sign a call. */
 export interface WorkspaceAuth {
@@ -87,4 +89,18 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
   registerLakebaseRoutes(app, makeLakebase({ pg: d.pg ?? null, wellsTable: cfg.lakebaseWellsTable, wkbColumn: cfg.lakebaseWkbColumn }));
   registerLiveRoutes(app, makeLive({ dir: cfg.queriesDir, schema: cfg.schemaFqn, rt, dbsql }));
   return replay;
+}
+
+/**
+ * The rehearsal: recordings on a Volume (the Files API, as the app's own identity) or in a local folder. Without a place
+ * for them it still exists, and its status says what to set.
+ */
+export function buildRehearsal(cfg: StrataConfig, auth?: () => WorkspaceAuth): Rehearsal {
+  const dir = cfg.recordingsDir;
+  let root;
+  if (dir) {
+    if (dir.startsWith("/Volumes/")) root = auth ? filesApiRoot(auth(), dir) : undefined;
+    else root = localRoot(dir);
+  }
+  return makeRehearsal({ root });
 }

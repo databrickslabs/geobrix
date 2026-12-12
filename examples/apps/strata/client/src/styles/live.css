@@ -4,9 +4,9 @@
 .btn { font: inherit; font-size: var(--fs-2); font-weight: 600; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text); cursor: pointer; transition: border-color .15s ease, background .15s ease; }
 .btn:hover:not(:disabled) { border-color: var(--text-muted); }
 .btn:disabled { opacity: .55; cursor: default; }
-.btn-primary { background: var(--lava); border-color: var(--lava); color: #fff; }
+/* White text needs 4.5:1: the brand lava (#ff3621) gives 3.6:1, so the button uses the darker red in both themes. */
+.btn-primary { background: #c4361f; border-color: #c4361f; color: #fff; }
 .btn-primary:hover:not(:disabled) { border-color: var(--accent-text); filter: brightness(1.06); }
-:root[data-theme="light"] .btn-primary { background: #c4361f; border-color: #c4361f; }
 .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .field-label { color: var(--text-faint); font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
@@ -28,8 +28,10 @@
 
 /* The VARIANT payload */
 .payload { padding: var(--space-3) var(--space-4); }
-.payload-table .payload-json { white-space: normal; min-width: 280px; max-width: 520px; }
-.payload-table .payload-json code { color: var(--text); word-break: break-word; line-height: 1.5; }
+/* Compact rows, so the five newest fit under the heading at 1280 x 720 without a scrollbar. */
+.payload-table th, .payload-table td { padding: 5px var(--space-3); }
+.payload-table .payload-json { white-space: normal; min-width: 300px; max-width: 660px; }
+.payload-table .payload-json code { color: var(--text); word-break: break-word; line-height: 1.4; }
 .payload-table thead code { text-transform: none; letter-spacing: 0; color: var(--tint-geobrix); font-size: var(--fs-1); }
 .payload-table td.faint { padding: var(--space-5) var(--space-3); }
 

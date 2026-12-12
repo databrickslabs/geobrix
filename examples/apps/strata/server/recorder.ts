@@ -1,0 +1,264 @@
+// The recorder: every /api response of a rehearsal, kept as small JSON files, and served back with the time it took.
+//
+// A recording is a folder of files named `<seq>-<hash>[.b].json`, one per response:
+//   { route, params, status, headers, body (base64), ms }
+// `seq` orders the captures, `hash` is the route plus its parameters, and `.b` marks a barrier (the replay's start and
+// stop). The same request asked again gets the next capture of it, so the polled live queries replay the sequence the
+// rehearsal saw. A barrier moves the playback to the next phase: what was polled before the replay started cannot
+// answer after it, however long the presenter waited.
+import { createHash } from "node:crypto";
+
+/** The most a recording may hold; a capture that would pass it is refused. */
+export const MAX_RECORDING_BYTES = 50 * 1024 * 1024;
+/** A recorded wait longer than this is cut, so a stuck rehearsal call cannot stall a talk. */
+export const MAX_WAIT_MS = 120_000;
+/** Routes that move the playback to its next phase when served. */
+export const BARRIER_ROUTES: readonly string[] = ["/api/replay/start", "/api/replay/stop"];
+
+export interface RecEntry {
+  route: string;
+  params: unknown;
+  status: number;
+  headers: Record<string, string>;
+  /** The response body, base64. */
+  body: string;
+  /** How long the answer took, in ms. */
+  ms: number;
+}
+
+export interface RecordedResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: Buffer;
+  ms: number;
+}
+
+/** A folder of files: a recording on a Volume, on a local disk, or in memory for a test. */
+export interface RecFs {
+  list(): Promise<{ name: string; size: number }[]>;
+  read(name: string): Promise<string | null>;
+  write(name: string, data: string): Promise<void>;
+  /** Removes every file (a recording started again under the same name replaces the old one). */
+  clear(): Promise<void>;
+}
+
+export function memFs(): RecFs & { files: Map<string, string> } {
+  const files = new Map<string, string>();
+  return {
+    files,
+    async list() {
+      return [...files].map(([name, data]) => ({ name, size: Buffer.byteLength(data) }));
+    },
+    async read(name) {
+      return files.get(name) ?? null;
+    },
+    async write(name, data) {
+      files.set(name, data);
+    },
+    async clear() {
+      files.clear();
+    },
+  };
+}
+
+export class RecordingFull extends Error {
+  constructor(readonly maxBytes: number) {
+    super(`the recording is full (${Math.round(maxBytes / 1024 / 1024)} MB): nothing more is captured`);
+  }
+}
+
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === "object") {
+    return Object.fromEntries(
+      Object.entries(v as Record<string, unknown>)
+        .filter(([, x]) => x !== undefined)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, x]) => [k, canonical(x)]),
+    );
+  }
+  return v;
+}
+
+/** The same request gives the same key, whatever order its parameters came in. */
+export function requestHash(route: string, params: unknown): string {
+  return createHash("sha1")
+    .update(`${route}\n${JSON.stringify(canonical(params ?? {}))}`)
+    .digest("hex")
+    .slice(0, 12);
+}
+
+const FILE = /^(\d{6})-([0-9a-f]{12})(\.b)?\.json$/;
+
+interface Indexed {
+  seq: number;
+  hash: string;
+  barrier: boolean;
+  file: string;
+}
+
+interface Session {
+  phase: number;
+  cursors: Map<string, number>;
+}
+
+export interface RecorderOptions {
+  maxBytes?: number;
+  /** Waits `ms`; ends early when the signal fires. Replaceable for tests. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+function realSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const t = setTimeout(done, ms);
+    function done() {
+      clearTimeout(t);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+const MAX_SESSIONS = 50;
+
+export function makeRecorder(fs: RecFs, opts: RecorderOptions = {}) {
+  const maxBytes = opts.maxBytes ?? MAX_RECORDING_BYTES;
+  const sleep = opts.sleep ?? realSleep;
+  let loaded: Promise<void> | undefined;
+  let entries: Indexed[] = [];
+  let byHash = new Map<string, Indexed[]>();
+  let barriers: number[] = [];
+  let bytes = 0;
+  let nextSeq = 0;
+  const sessions = new Map<string, Session>();
+
+  /** The writes in flight, so a capture that follows another sees the size the first added. */
+  let chain: Promise<unknown> = Promise.resolve();
+
+  function index(list: Indexed[]) {
+    entries = list.sort((a, b) => a.seq - b.seq);
+    byHash = new Map();
+    for (const e of entries) byHash.set(e.hash, [...(byHash.get(e.hash) ?? []), e]);
+    barriers = entries.filter((e) => e.barrier).map((e) => e.seq);
+    nextSeq = entries.length ? entries[entries.length - 1].seq + 1 : 0;
+  }
+
+  function load(): Promise<void> {
+    loaded ??= (async () => {
+      const files = await fs.list();
+      const list: Indexed[] = [];
+      bytes = 0;
+      for (const f of files) {
+        const m = FILE.exec(f.name);
+        if (!m) continue;
+        bytes += f.size;
+        list.push({ seq: Number(m[1]), hash: m[2], barrier: m[3] === ".b", file: f.name });
+      }
+      index(list);
+    })();
+    return loaded;
+  }
+
+  async function captureNow(entry: RecEntry): Promise<void> {
+    await load();
+    const data = JSON.stringify(entry);
+    const size = Buffer.byteLength(data);
+    if (bytes + size > maxBytes) throw new RecordingFull(maxBytes);
+    const seq = nextSeq++;
+    const hash = requestHash(entry.route, entry.params);
+    const barrier = BARRIER_ROUTES.includes(entry.route);
+    const file = `${String(seq).padStart(6, "0")}-${hash}${barrier ? ".b" : ""}.json`;
+    bytes += size;
+    try {
+      await fs.write(file, data);
+    } catch (e) {
+      bytes -= size;
+      throw e;
+    }
+    index([...entries, { seq, hash, barrier, file }]);
+  }
+
+  function session(id: string): Session {
+    let s = sessions.get(id);
+    if (!s) {
+      if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
+      s = { phase: 0, cursors: new Map() };
+      sessions.set(id, s);
+    }
+    return s;
+  }
+
+  /** The capture of this request that this session is due, and the barrier it is, if it is one. */
+  function pick(hash: string, s: Session): Indexed | undefined {
+    const all = byHash.get(hash);
+    if (!all?.length) return undefined;
+    const take = (list: Indexed[], cursorKey: string): Indexed => {
+      const n = s.cursors.get(cursorKey) ?? 0;
+      s.cursors.set(cursorKey, n + 1);
+      return list[Math.min(n, list.length - 1)];
+    };
+    // A barrier is asked in order, whatever the phase.
+    if (all[0].barrier) return take(all, `all:${hash}`);
+    const lo = s.phase > 0 ? barriers[s.phase - 1] : -1;
+    const hi = barriers[s.phase] ?? Infinity;
+    const here = all.filter((e) => e.seq > lo && e.seq < hi);
+    if (here.length) return take(here, `${s.phase}:${hash}`);
+    // Not asked in this phase of the rehearsal: the nearest earlier answer, else the first later one.
+    const before = all.filter((e) => e.seq <= lo);
+    return before.length ? before[before.length - 1] : all[0];
+  }
+
+  return {
+    /** Keeps a response. Refused (RecordingFull) when it would take the recording past its cap. */
+    capture(entry: RecEntry): Promise<void> {
+      const run = chain.then(() => captureNow(entry));
+      chain = run.catch(() => undefined);
+      return run;
+    },
+
+    /**
+     * The recorded answer to this request, after the time it took, or null when it was not recorded (the caller
+     * then goes to the live route). `session` keeps one viewer's place in the sequences apart from another's.
+     */
+    async serve(route: string, params: unknown, o: { session?: string; signal?: AbortSignal } = {}): Promise<RecordedResponse | null> {
+      await load();
+      const s = session(o.session ?? "default");
+      const hash = requestHash(route, params);
+      const hit = pick(hash, s);
+      if (!hit) return null;
+      const raw = await fs.read(hit.file);
+      if (raw === null) return null;
+      const rec = JSON.parse(raw) as RecEntry;
+      if (hit.barrier) s.phase = barriers.indexOf(hit.seq) + 1;
+      await sleep(Math.min(Math.max(0, rec.ms), MAX_WAIT_MS), o.signal);
+      return { status: rec.status, headers: rec.headers, body: Buffer.from(rec.body, "base64"), ms: rec.ms };
+    },
+
+    async has(route: string, params: unknown): Promise<boolean> {
+      await load();
+      return byHash.has(requestHash(route, params));
+    },
+
+    async stats(): Promise<{ count: number; bytes: number; maxBytes: number }> {
+      await load();
+      return { count: entries.length, bytes, maxBytes };
+    },
+
+    /** Removes the recording's files, so the same name can be recorded again. */
+    async clear(): Promise<void> {
+      await chain;
+      await fs.clear();
+      loaded = undefined;
+      sessions.clear();
+      entries = [];
+      byHash = new Map();
+      barriers = [];
+      bytes = 0;
+      nextSeq = 0;
+    },
+  };
+}
+
+export type Recorder = ReturnType<typeof makeRecorder>;

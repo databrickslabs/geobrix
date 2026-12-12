@@ -25,7 +25,7 @@ export default tseslint.config(
     rules: { '@typescript-eslint/no-explicit-any': 'off' },
   },
   {
-    files: ['server/**/*.ts', 'scripts/**/*.{js,mjs,ts}', '*.{js,ts}', 'client/src/__tests__/**/*.ts'],
+    files: ['server/**/*.ts', 'e2e/**/*.ts', 'scripts/**/*.{js,mjs,ts}', '*.{js,ts}', 'client/src/__tests__/**/*.ts'],
     languageOptions: { globals: globals.node },
   },
   {

@@ -3,6 +3,10 @@
 //
 //   pnpm dev:fixtures                              (PORT, default 3101)
 //   curl 'localhost:3101/dev/engine?rt=3000'       make the RT engine slow, to see the fallback
+//
+//   STRATA_STATIC=dist/client                      also serve the built client (the end-to-end tests run against it)
+//   STRATA_RECORDINGS_DIR=<folder>                 where rehearsal recordings are kept; STRATA_RECORD=1 starts one at boot
+//                                                  (STRATA_RECORD_NAME, default rehearsal-dev)
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +17,9 @@ import { makeEngines, registerEngineRoutes } from "../routes/engines.js";
 import { makeLakebase, registerLakebaseRoutes } from "../routes/lakebase.js";
 import { makeLive, registerLiveRoutes } from "../routes/live.js";
 import { makeReplay, registerReplayRoutes } from "../routes/replay.js";
+import { installRehearsal, makeRehearsal } from "../routes/rehearse.js";
 import { registerStrataRoutes } from "../routes/strata.js";
+import { localRoot } from "../recordingFs.js";
 import { delayedEngine } from "../tiles/engines.js";
 import { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import { tileZxy } from "../tiles/tileId.js";
@@ -43,6 +49,13 @@ function fakeEngine(source: EngineSource): TileEngine {
 
 const app = express();
 app.use(express.json());
+
+// Rehearsal capture and recorded playback, in front of every /api route (the same middleware the app server mounts).
+const rehearsal = makeRehearsal({ root: process.env.STRATA_RECORDINGS_DIR ? localRoot(process.env.STRATA_RECORDINGS_DIR) : undefined });
+installRehearsal(app, rehearsal);
+if (process.env.STRATA_RECORD === "1") {
+  rehearsal.start(process.env.STRATA_RECORD_NAME || "rehearsal-dev", { replace: true }).catch((e: unknown) => console.error("[rehearse]", e instanceof Error ? e.message : e));
+}
 
 registerStrataRoutes(app, {
   volume,
@@ -94,6 +107,8 @@ app.get("/dev/engine", (req, res) => {
   }
   res.json({ ...delays, ...fakeDelays });
 });
+
+if (process.env.STRATA_STATIC) app.use(express.static(path.resolve(process.env.STRATA_STATIC)));
 
 app.listen(PORT, () => {
   console.log(`Strata fixture server on http://localhost:${PORT}`);

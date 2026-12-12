@@ -1,0 +1,290 @@
+// Rehearsal and recorded mode.
+//
+// Rehearsal: every /api response is captured into a recording while the presenter runs the talk (STRATA_RECORD=1, or
+// the presenter menu through /api/rehearse/start). Recorded mode: a request that names a recording in the
+// `x-strata-recorded` header is answered from it, after the time it took. A request the recording lacks goes to the live
+// route and the answer says `x-strata-recorded: miss`. The tiles of the Volume are never recorded, and in recorded mode a
+// tile of an engine that was not recorded comes from the Volume, marked.
+import type express from "express";
+import { HttpError, sendError } from "../http.js";
+import type { RecRoot } from "../recordingFs.js";
+import { makeRecorder, RecordingFull, MAX_RECORDING_BYTES, type Recorder } from "../recorder.js";
+
+export const RECORDED_HEADER = "x-strata-recorded";
+export const SESSION_HEADER = "x-strata-session";
+const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+/** The response headers worth keeping: the rest (cookies, lengths, encodings, dates) belong to the connection. */
+const KEEP_HEADER = /^(content-type|cache-control|x-strata-.+|x-appkit-.+|access-control-expose-headers)$/;
+/** Not recorded: the Volume's bytes stay live, the tile counters are the current process's, and the menu is the app's own. */
+const SKIP = /^\/api\/(rehearse(\/|$)|pmtiles\/|tiles\/(volume\/|stats))/;
+const ENGINE_TILE = /^\/api\/tiles\/(dbsql|rt)\//;
+
+export interface RehearsalStatus {
+  /** There is a place to keep recordings. */
+  enabled: boolean;
+  reason?: string;
+  root: string | null;
+  recording: string | null;
+  captured: number;
+  /** Responses not kept because the recording was full or a write failed. */
+  skipped: number;
+  bytes: number;
+  maxBytes: number;
+  full: boolean;
+  error: string | null;
+}
+
+export interface RehearsalDeps {
+  /** Where recordings are kept; undefined when nothing is set up. */
+  root?: RecRoot;
+  maxBytes?: number;
+  log?: (msg: string) => void;
+}
+
+export function makeRehearsal(deps: RehearsalDeps) {
+  const maxBytes = deps.maxBytes ?? MAX_RECORDING_BYTES;
+  const log = deps.log ?? ((m: string) => console.log(`[rehearse] ${m}`));
+  const recorders = new Map<string, Recorder>();
+  let active: { name: string; recorder: Recorder } | null = null;
+  let captured = 0;
+  let skipped = 0;
+  let bytes = 0;
+  let full = false;
+  let error: string | null = null;
+
+  const need = (): RecRoot => {
+    if (!deps.root) throw new HttpError("no place for recordings: set STRATA_RECORDINGS_DIR (or STRATA_DATA_VOLUME)", 503);
+    return deps.root;
+  };
+  const checked = (name: unknown): string => {
+    if (typeof name !== "string" || !NAME.test(name)) throw new HttpError("a recording name is letters, digits, - and _ (up to 64)", 400);
+    return name;
+  };
+
+  function recorderFor(name: string): Recorder {
+    let r = recorders.get(name);
+    if (!r) {
+      r = makeRecorder(need().open(name), { maxBytes });
+      recorders.set(name, r);
+    }
+    return r;
+  }
+
+  return {
+    status(): RehearsalStatus {
+      return {
+        enabled: !!deps.root,
+        reason: deps.root ? undefined : "no place for recordings: set STRATA_RECORDINGS_DIR (or STRATA_DATA_VOLUME)",
+        root: deps.root?.describe() ?? null,
+        recording: active?.name ?? null,
+        captured,
+        skipped,
+        bytes,
+        maxBytes,
+        full,
+        error,
+      };
+    },
+
+    /** Starts capturing into `name`. A name that holds a recording is refused unless `replace` says to start it again. */
+    async start(nameIn: unknown, o: { replace?: boolean } = {}): Promise<RehearsalStatus> {
+      const name = checked(nameIn);
+      if (active) throw new HttpError(`already recording ${active.name}: stop it first`, 409);
+      const recorder = recorderFor(name);
+      const have = await recorder.stats();
+      if (have.count > 0) {
+        if (!o.replace) throw new HttpError(`the recording ${name} exists: choose another name`, 409);
+        await recorder.clear();
+      }
+      active = { name, recorder };
+      captured = 0;
+      skipped = 0;
+      bytes = 0;
+      full = false;
+      error = null;
+      log(`recording ${name} into ${need().describe()}`);
+      return this.status();
+    },
+
+    async stop(): Promise<RehearsalStatus> {
+      if (active) {
+        log(`stopped ${active.name}: ${captured} responses, ${(bytes / 1024).toFixed(0)} KB${skipped ? `, ${skipped} not kept` : ""}`);
+        active = null;
+      }
+      return this.status();
+    },
+
+    async names(): Promise<string[]> {
+      return need().names();
+    },
+
+    /** The recorder of an existing recording, or null when the name is not a recording. */
+    async playback(nameIn: unknown): Promise<Recorder | null> {
+      if (typeof nameIn !== "string" || !NAME.test(nameIn) || !deps.root) return null;
+      const r = recorderFor(nameIn);
+      return (await r.stats()).count > 0 ? r : null;
+    },
+
+    active: () => active,
+
+    async keep(route: string, params: unknown, status: number, headers: Record<string, string>, body: Buffer, ms: number): Promise<void> {
+      const a = active;
+      if (!a) return;
+      try {
+        await a.recorder.capture({ route, params, status, headers, body: body.toString("base64"), ms });
+        captured++;
+        bytes = (await a.recorder.stats()).bytes;
+      } catch (e) {
+        skipped++;
+        if (e instanceof RecordingFull) {
+          if (!full) log(e.message);
+          full = true;
+        } else {
+          error = e instanceof Error ? e.message : String(e);
+          log(`could not keep ${route}: ${error}`);
+        }
+      }
+    },
+  };
+}
+
+export type Rehearsal = ReturnType<typeof makeRehearsal>;
+
+/** The request's own parameters: its query and, for a POST, its JSON body. */
+export function paramsOf(req: express.Request): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(req.query as Record<string, unknown>) };
+  const body = req.body as unknown;
+  if (body && typeof body === "object" && !Array.isArray(body)) Object.assign(out, body);
+  else if (body !== undefined && body !== null && !(typeof body === "object" && Object.keys(body).length === 0)) out._body = body;
+  return out;
+}
+
+function keptHeaders(res: express.Response): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(res.getHeaders())) {
+    if (v !== undefined && KEEP_HEADER.test(k.toLowerCase())) out[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
+  }
+  return out;
+}
+
+/** Collects what the route writes, without changing it. */
+function tee(res: express.Response): () => Buffer {
+  const chunks: Buffer[] = [];
+  const add = (c: unknown, enc?: unknown) => {
+    if (c === undefined || c === null || typeof c === "function") return;
+    chunks.push(Buffer.isBuffer(c) ? Buffer.from(c) : typeof c === "string" ? Buffer.from(c, typeof enc === "string" ? (enc as BufferEncoding) : "utf8") : Buffer.from(c as Uint8Array));
+  };
+  const write = res.write.bind(res) as (...a: unknown[]) => boolean;
+  const end = res.end.bind(res) as (...a: unknown[]) => express.Response;
+  res.write = ((c: unknown, enc?: unknown, ...rest: unknown[]) => {
+    add(c, enc);
+    return write(c, enc, ...rest);
+  }) as typeof res.write;
+  res.end = ((c?: unknown, enc?: unknown, ...rest: unknown[]) => {
+    add(c, enc);
+    return end(c, enc, ...rest);
+  }) as typeof res.end;
+  return () => Buffer.concat(chunks);
+}
+
+export function recordingMiddleware(rehearsal: Rehearsal): express.RequestHandler {
+  return async (req, res, next) => {
+    try {
+      const route = req.path;
+      if (!route.startsWith("/api/") || SKIP.test(route)) return next();
+      const named = req.get(RECORDED_HEADER);
+
+      if (named) {
+        const playback = await rehearsal.playback(named);
+        if (playback) {
+          const ac = new AbortController();
+          res.on("close", () => ac.abort());
+          const hit = await playback.serve(route, paramsOf(req), { session: req.get(SESSION_HEADER) ?? undefined, signal: ac.signal });
+          if (res.destroyed || ac.signal.aborted) return;
+          if (hit) {
+            res.status(hit.status);
+            for (const [k, v] of Object.entries(hit.headers)) res.setHeader(k, v);
+            res.setHeader(RECORDED_HEADER, "hit");
+            res.setHeader("access-control-expose-headers", [res.getHeader("access-control-expose-headers"), RECORDED_HEADER].filter(Boolean).join(", "));
+            res.end(hit.status === 204 || hit.status === 304 ? undefined : hit.body);
+            return;
+          }
+        }
+        // Not in the recording: the live route answers, and says so. An engine tile then comes from the Volume.
+        res.setHeader(RECORDED_HEADER, "miss");
+        if (ENGINE_TILE.test(route)) {
+          req.url = req.url.replace(ENGINE_TILE, "/api/tiles/volume/");
+          const set = res.setHeader.bind(res);
+          res.setHeader = ((k: string, v: unknown) => set(k, k.toLowerCase() === "x-strata-source" ? "volume;fallback=not-recorded" : (v as string))) as typeof res.setHeader;
+        }
+        return next();
+      }
+
+      if (!rehearsal.active()) return next();
+      // A 304 has no body to play back: a rehearsal asks for the whole answer every time.
+      delete req.headers["if-none-match"];
+      delete req.headers["if-modified-since"];
+      const t0 = Date.now();
+      const body = tee(res);
+      res.on("finish", () => {
+        void rehearsal.keep(route, paramsOf(req), res.statusCode, keptHeaders(res), body(), Date.now() - t0);
+      });
+      next();
+    } catch (e) {
+      next(e);
+    }
+  };
+}
+
+/**
+ * Mounts `mw` in front of the routes already on the app, just after the JSON body parser. AppKit mounts its own routes
+ * (the analytics and Genie routers) before an extension runs, so a plain `app.use` would never see their requests.
+ * Returns where it went, for the log. Works on Express 4 (`_router`) and 5 (`router`).
+ */
+export function mountFirst(app: express.Application, mw: express.RequestHandler): string {
+  app.use(mw);
+  const a = app as unknown as { _router?: { stack: { name?: string; handle?: unknown }[] }; router?: { stack: { name?: string; handle?: unknown }[] } };
+  const stack = (a._router ?? a.router)?.stack;
+  if (!stack) return "end of the stack";
+  const layer = stack.pop() as { name?: string };
+  let at = stack.map((l) => l.name).lastIndexOf("jsonParser");
+  let where = "after the JSON parser";
+  if (at < 0) {
+    at = stack.map((l) => l.name).lastIndexOf("expressInit");
+    where = at < 0 ? "first" : "after the request setup";
+  }
+  stack.splice(at + 1, 0, layer as never);
+  return where;
+}
+
+export function registerRehearseRoutes(app: express.Application, rehearsal: Rehearsal): void {
+  app.get("/api/rehearse/status", (_req, res) => {
+    res.json(rehearsal.status());
+  });
+  app.get("/api/rehearse/recordings", async (_req, res) => {
+    try {
+      res.json({ names: await rehearsal.names() });
+    } catch (e) {
+      // No place for recordings is not an error of the menu: it just has none to offer.
+      if (e instanceof HttpError && e.status === 503) res.json({ names: [], reason: e.message });
+      else sendError(res, e);
+    }
+  });
+  app.post("/api/rehearse/start", async (req, res) => {
+    try {
+      const b = (req.body ?? {}) as { name?: unknown; replace?: unknown };
+      res.json(await rehearsal.start(b.name, { replace: b.replace === true }));
+    } catch (e) {
+      sendError(res, e, 500);
+    }
+  });
+  app.post("/api/rehearse/stop", async (_req, res) => {
+    res.json(await rehearsal.stop());
+  });
+}
+
+/** Mounts the capture and playback middleware and the menu's routes. */
+export function installRehearsal(app: express.Application, rehearsal: Rehearsal): string {
+  registerRehearseRoutes(app, rehearsal);
+  return mountFirst(app, recordingMiddleware(rehearsal));
+}

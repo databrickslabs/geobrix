@@ -32,6 +32,12 @@ export interface StrataConfig {
   burstCaps: { users: number; seconds: number };
   /** The folder of the SQL files the live route runs. */
   queriesDir: string;
+  /** Where recordings are kept: `<volume>/recordings` on the data volume, or STRATA_RECORDINGS_DIR (a Volume path or a local folder). */
+  recordingsDir?: string;
+  /** STRATA_RECORD=1: the rehearsal is recording from the start. */
+  record: boolean;
+  /** The recording that rehearsal writes; a name already in use is replaced. */
+  recordName: string;
 }
 
 function positiveInt(v: string | undefined, fallback: number): number {
@@ -71,6 +77,9 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     lakebaseWkbColumn: env.STRATA_LAKEBASE_WKB_COLUMN || undefined,
     burstCaps: { users: positiveInt(env.STRATA_BURST_MAX_USERS, 100), seconds: positiveInt(env.STRATA_BURST_MAX_SECONDS, 30) },
     queriesDir: env.STRATA_QUERIES_DIR || "config/queries",
+    recordingsDir: env.STRATA_RECORDINGS_DIR || (vol ? `${vol.path}/recordings` : undefined),
+    record: env.STRATA_RECORD === "1",
+    recordName: env.STRATA_RECORD_NAME || "rehearsal-dev",
   };
 }
 

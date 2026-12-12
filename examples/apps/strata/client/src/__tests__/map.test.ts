@@ -222,6 +222,12 @@ describe("the query client", () => {
     void Binary; void makeVector;
   });
 
+  test("a result the server took from a recording is marked recorded", async () => {
+    const t = new Table({ n: vectorFromArray([1n], new Int64()) });
+    const fake = (async () => new Response(tableToIPC(t, "stream") as BodyInit, { status: 200, headers: { "x-strata-recorded": "hit" } })) as unknown as typeof fetch;
+    expect((await analyticsClient(fake).run("registry")).source).toBe("recorded");
+  });
+
   test("a failed live query is answered from the recording and marked recorded", async () => {
     const live: QueryClient = { run: async () => Promise.reject(new Error("down")) };
     const rec: QueryClient = { run: async () => ({ rows: [{ a: 1 }], source: "recorded" }) };

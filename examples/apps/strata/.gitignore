@@ -9,3 +9,6 @@ client/src/generated/
 .DS_Store
 .vscode/
 coverage/
+slides/
+test-results/
+playwright-report/

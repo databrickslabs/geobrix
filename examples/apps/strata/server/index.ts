@@ -4,7 +4,8 @@ import { registerStrataRoutes } from './routes/strata.js';
 import { StatementEngine } from './tiles/engines.js';
 import { PmtilesVolume } from './tiles/pmtilesVolume.js';
 import { stopBeforeExit } from './shutdown.js';
-import { registerLiveRoutesFor } from './wiring.js';
+import { buildRehearsal, registerLiveRoutesFor } from './wiring.js';
+import { installRehearsal } from './routes/rehearse.js';
 import type { PgLike } from './routes/lakebase.js';
 import type { EngineSource, TileEngine } from './tiles/types.js';
 
@@ -53,6 +54,8 @@ function engineFor(warehouseId: string | undefined, mode: 'sync' | 'poll'): Tile
 // - /api/replay/{start,stop,status}    recorded gauge readings pushed into Delta through Zerobus, as the app's service principal
 // - /api/engines/{screen,burst}        the screening report on a SQL warehouse; click lookups on Lakehouse//RT under a burst
 // - /api/lakebase/{aoi,postgis}        a saved AOI in Postgres and a PostGIS query on it (needs the postgres resource)
+// - /api/rehearse/{status,start,stop,recordings}   capture every /api response of a rehearsal; STRATA_RECORD=1 starts one at boot
+// - any /api route with the x-strata-recorded header   answered from that recording, after the recorded time
 // - /api/live/query/:key               the queries asked again every 2 seconds (never cached)
 // - /api/tiles/:source/:tileset/:z/:x/:y   a tile from the Volume, DBSQL or RT (a slow engine falls back to the Volume)
 // - /api/pmtiles/<tileset>.pmtiles     the Volume archive, with range requests
@@ -69,6 +72,12 @@ createApp({
   onPluginsReady(appkit) {
     const pg = (appkit as unknown as { lakebase?: { query: PgLike['query'] } }).lakebase ?? null;
     appkit.server.extend((app) => {
+      // Rehearsal recording and recorded playback sit in front of every /api route, AppKit's own included.
+      const rehearsal = buildRehearsal(CONFIG, workspaceAuth);
+      console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal)}; recordings in ${rehearsal.status().root ?? '(not set)'}`);
+      if (CONFIG.record) {
+        rehearsal.start(CONFIG.recordName, { replace: true }).catch((e: unknown) => console.error('[rehearse] cannot start:', e instanceof Error ? e.message : e));
+      }
       const replay = registerLiveRoutesFor(app, { cfg: CONFIG, auth: workspaceAuth, pg });
       // A stream left open would be an orphan: on SIGTERM the stop runs first, and the exit AppKit's handler asks for waits
       // for it (at most 5 s), so the last records are acknowledged.

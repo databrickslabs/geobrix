@@ -1,0 +1,132 @@
+// Live or recorded, and which recording. In recorded mode every call to the app server names the recording in a header,
+// and the server answers from it (see server/routes/rehearse.ts). With no recording to name, the results bundled with the
+// client answer the queries, as before.
+export const RECORDED_HEADER = "x-strata-recorded";
+export const SESSION_HEADER = "x-strata-session";
+export const RECORDING_KEY = "strata-recording";
+
+export interface RecordingState {
+  mode: "live" | "recorded";
+  /** The recording that answers in recorded mode; null when there is none and the bundled results stand in. */
+  name: string | null;
+}
+
+interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** `?recorded=<name>` opens in recorded mode on that recording. */
+export function stateFromSearch(search: string, remembered: string | null = null): RecordingState {
+  const asked = new URLSearchParams(search).get("recorded");
+  if (asked !== null && NAME.test(asked)) return { mode: "recorded", name: asked };
+  return { mode: "live", name: remembered && NAME.test(remembered) ? remembered : null };
+}
+
+function safeStorage(): StorageLike | undefined {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+export type Recordings = () => Promise<string[]>;
+
+/** The recording the R key turns on: the newest by name (the names carry their date), none when there are none. */
+export function newest(names: string[]): string | null {
+  return [...names].sort().pop() ?? null;
+}
+
+export function makeRecordingStore(init: RecordingState, opts: { storage?: StorageLike; names?: Recordings } = {}) {
+  let state = init;
+  let session = newSession();
+  const listeners = new Set<() => void>();
+  const set = (next: RecordingState) => {
+    state = next;
+    // A new choice starts the recording over: the polled sequences begin again.
+    session = newSession();
+    if (next.name) {
+      try {
+        opts.storage?.setItem(RECORDING_KEY, next.name);
+      } catch {
+        // Storage is blocked: the choice lasts for this page only.
+      }
+    }
+    for (const l of listeners) l();
+  };
+  return {
+    get: () => state,
+    subscribe: (cb: () => void) => {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
+    session: () => session,
+    /** The recording is named, or the bundled results are used when `name` is null. */
+    setRecorded: (name: string | null) => set({ mode: "recorded", name }),
+    setLive: () => set({ mode: "live", name: state.name }),
+    /** Picks the recording to play without leaving live mode. */
+    choose: (name: string) => set({ mode: state.mode, name }),
+    /** The R key: live to recorded on the chosen recording (else the newest on the server), recorded to live. */
+    async toggle(): Promise<void> {
+      if (state.mode === "recorded") return set({ mode: "live", name: state.name });
+      let name = state.name;
+      if (!name && opts.names) name = newest(await opts.names().catch(() => []));
+      set({ mode: "recorded", name });
+    },
+  };
+}
+
+export type RecordingStore = ReturnType<typeof makeRecordingStore>;
+
+function newSession(): string {
+  return Math.random().toString(36).slice(2, 12);
+}
+
+async function listNames(): Promise<string[]> {
+  const res = await fetch("/api/rehearse/recordings");
+  if (!res.ok) return [];
+  return ((await res.json()) as { names?: string[] }).names ?? [];
+}
+
+export const recording = makeRecordingStore(
+  stateFromSearch(typeof window === "undefined" ? "" : window.location.search, null),
+  typeof window === "undefined" ? {} : { storage: safeStorage(), names: listNames },
+);
+
+/** The path of a request, when it is a call to the app server. */
+function apiPath(input: RequestInfo | URL): string | null {
+  const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  try {
+    const u = new URL(raw, "http://x");
+    if (u.origin !== "http://x" && (typeof window === "undefined" || u.origin !== window.location.origin)) return null;
+    return u.pathname.startsWith("/api/") ? u.pathname : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Not asked of a recording: the menu is the app's own, and the Volume's archives stay live. */
+const NOT_RECORDED = /^\/api\/(rehearse\/|pmtiles\/)/;
+
+/** Wraps `fetch` so that, in recorded mode, a call to /api carries the recording's name and this page's session. */
+export function recordedFetch(inner: typeof fetch, store: Pick<RecordingStore, "get" | "session"> = recording): typeof fetch {
+  return ((input: RequestInfo | URL, init?: RequestInit) => {
+    const s = store.get();
+    const path = apiPath(input);
+    if (s.mode !== "recorded" || !s.name || !path || NOT_RECORDED.test(path)) return inner(input, init);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    headers.set(RECORDED_HEADER, s.name);
+    headers.set(SESSION_HEADER, store.session());
+    return inner(input, { ...init, headers });
+  }) as typeof fetch;
+}
+
+/** Called once, before the app renders. */
+export function installRecordedFetch(target: { fetch: typeof fetch } = window): void {
+  target.fetch = recordedFetch(target.fetch.bind(target));
+}

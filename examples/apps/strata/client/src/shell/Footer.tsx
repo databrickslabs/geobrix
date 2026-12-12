@@ -15,6 +15,8 @@ interface Props {
   act: Act;
   step: number;
   live: boolean;
+  /** The recording that answers in recorded mode; null when the built-in results do. */
+  recordingName?: string | null;
   onLive: () => void;
   tileSource: TileSource;
   onTileSource: (s: TileSource) => void;
@@ -26,7 +28,7 @@ interface Props {
   onGoto: (stepIdx: number) => void;
 }
 
-export function Footer({ acts, act, step, live, onLive, tileSource, onTileSource, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
+export function Footer({ acts, act, step, live, recordingName = null, onLive, tileSource, onTileSource, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const t = window.setInterval(() => setSeconds((s) => s + 1), 1000);
@@ -57,6 +59,11 @@ export function Footer({ acts, act, step, live, onLive, tileSource, onTileSource
         <button type="button" className="chip" role="switch" aria-checked={live} onClick={onLive} title="R toggles live or recorded">
           {live ? "Live" : "Recorded"}
         </button>
+        {!live && (
+          <span className="badge-recorded" role="status" title={recordingName ? `Answers come from the recording ${recordingName}` : "Answers come from the results built into the app"}>
+            recorded{recordingName ? ` · ${recordingName}` : ""}
+          </span>
+        )}
         <label className="foot-label">
           Tiles{" "}
           <select
@@ -80,7 +87,7 @@ export function Footer({ acts, act, step, live, onLive, tileSource, onTileSource
           </span>
         )}
         {tileFallback && (
-          <span className="badge-fallback" role="status" title="The engine did not answer in time, so the tile came from the Volume">
+          <span className="badge-fallback" role="status" title={tileFallback === "not-recorded" ? "That tile is not in the recording, so it came from the Volume" : "The engine did not answer in time, so the tile came from the Volume"}>
             served from Volume · {tileFallback}
           </span>
         )}

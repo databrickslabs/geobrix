@@ -40,6 +40,20 @@ export interface SavedAoi {
   created_at: string;
 }
 
+export interface RehearsalStatus {
+  /** There is a place to keep recordings. */
+  enabled: boolean;
+  reason?: string;
+  root: string | null;
+  recording: string | null;
+  captured: number;
+  skipped: number;
+  bytes: number;
+  maxBytes: number;
+  full: boolean;
+  error: string | null;
+}
+
 type Fetch = typeof fetch;
 
 async function call<T>(fetchFn: Fetch, method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -90,3 +104,16 @@ export function makeApi(fetchFn: Fetch = (...a) => fetch(...a)) {
 
 export type Api = ReturnType<typeof makeApi>;
 export const api: Api = makeApi();
+
+/** The presenter menu's calls: kept apart from the panels' `Api`, because only the menu makes them. */
+export function makeRehearseApi(fetchFn: Fetch = (...a) => fetch(...a)) {
+  return {
+    status: (signal?: AbortSignal) => call<RehearsalStatus>(fetchFn, "GET", "/api/rehearse/status", undefined, signal),
+    start: (name: string, replace = false) => call<RehearsalStatus>(fetchFn, "POST", "/api/rehearse/start", { name, replace }),
+    stop: () => call<RehearsalStatus>(fetchFn, "POST", "/api/rehearse/stop", {}),
+    recordings: (signal?: AbortSignal) => call<{ names: string[]; reason?: string }>(fetchFn, "GET", "/api/rehearse/recordings", undefined, signal),
+  };
+}
+
+export type RehearseApi = ReturnType<typeof makeRehearseApi>;
+export const rehearseApi: RehearseApi = makeRehearseApi();

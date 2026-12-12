@@ -16,13 +16,17 @@
     "build:server": "tsc -p tsconfig.server.json",
     "extract": "node scripts/extract_sources.mjs",
     "typegen": "appkit typegen",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node scripts/extract_sources.mjs && tsc --noEmit",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
-    "test": "vitest",
+    "test": "node scripts/extract_sources.mjs && vitest",
     "start": "node dist/server/index.js",
     "build-and-start": "pnpm build && node dist/server/index.js",
-    "check:start": "node scripts/check_start_path.mjs"
+    "check:start": "node scripts/check_start_path.mjs",
+    "e2e": "npm run build:client && playwright test -c e2e/playwright.config.ts",
+    "e2e:run": "playwright test -c e2e/playwright.config.ts",
+    "e2e:fixture": "node scripts/make_e2e_recording.mjs",
+    "slides": "node scripts/export_slides.mjs"
   },
   "dependencies": {
     "@databricks/appkit": "^0.45.0",
@@ -46,7 +50,9 @@
     "yaml": "^2.8.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^9.39.5",
+    "@playwright/test": "1.65.2",
     "concurrently": "^9.1.2",
     "eslint": "^9.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",

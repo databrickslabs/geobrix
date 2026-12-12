@@ -1,12 +1,13 @@
 import { useEffect, useRef } from "react";
 
-export type KeyAction = "prev" | "next" | "explain" | "under" | "timer" | "live";
+export type KeyAction = "prev" | "next" | "explain" | "under" | "timer" | "live" | "presenter";
 
 export interface KeyLike {
   key: string;
   ctrlKey?: boolean;
   metaKey?: boolean;
   altKey?: boolean;
+  shiftKey?: boolean;
   repeat?: boolean;
   target?: unknown;
   preventDefault?: () => void;
@@ -21,6 +22,7 @@ const MAP: Record<string, KeyAction> = {
   u: "under",
   t: "timer",
   r: "live",
+  p: "presenter",
 };
 
 function isTyping(target: unknown): boolean {
@@ -33,7 +35,10 @@ function isTyping(target: unknown): boolean {
 export function keyAction(e: KeyLike): KeyAction | null {
   if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return null;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-  return MAP[k] ?? null;
+  const action = MAP[k] ?? null;
+  // The presenter menu is for the presenter: it takes Shift+P, so a stray P cannot open it.
+  if (action === "presenter" && !e.shiftKey) return null;
+  return action;
 }
 
 export type KeyHandlers = Partial<Record<KeyAction, () => void>>;

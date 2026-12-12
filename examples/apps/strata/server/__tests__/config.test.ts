@@ -11,10 +11,23 @@ import { ENGINE_MODES, normalizeHost, parseVolume, readConfig } from "../config"
 const APP = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(APP, f), "utf8");
 
+describe("the built client", () => {
+  test.runIf(existsSync(path.join(APP, "dist/client/assets")))("ships the MapLibre worker as a file, so the map can parse tiles", () => {
+    const assets = readdirSync(path.join(APP, "dist/client/assets"));
+    expect(assets.filter((f) => /^maplibre-gl-worker.*\.mjs$/.test(f))).not.toEqual([]);
+  });
+});
+
 describe("the server configuration", () => {
   test("a volume path gives the catalog, the schema and the tiles folder", () => {
     const c = readConfig({ STRATA_DATA_VOLUME: "/Volumes/geospatial_catalog/strata/data" });
     expect(c).toMatchObject({ catalog: "geospatial_catalog", schema: "strata", schemaFqn: "geospatial_catalog.strata", tilesDir: "/Volumes/geospatial_catalog/strata/data/tiles" });
+  });
+
+  test("recordings go to <volume>/recordings, or where STRATA_RECORDINGS_DIR says; STRATA_RECORD=1 starts a rehearsal", () => {
+    expect(readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/strata/data" })).toMatchObject({ recordingsDir: "/Volumes/c/strata/data/recordings", record: false, recordName: "rehearsal-dev" });
+    expect(readConfig({ STRATA_DATA_VOLUME: "/Volumes/c/strata/data", STRATA_RECORDINGS_DIR: "/tmp/r", STRATA_RECORD: "1", STRATA_RECORD_NAME: "run" })).toMatchObject({ recordingsDir: "/tmp/r", record: true, recordName: "run" });
+    expect(readConfig({}).recordingsDir).toBeUndefined();
   });
 
   test("a three-part volume name works the same", () => {

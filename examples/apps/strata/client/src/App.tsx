@@ -7,7 +7,9 @@ import { MapStage } from "./map/MapStage";
 import { telemetry } from "./map/telemetry";
 import { analyticsClient, LIVE_BASE, LIVE_KEYS, recordedClient, routedClient, switchingClient, withDefaults } from "./queries/client";
 import { recorded } from "./queries/recorded";
+import { recording } from "./recording";
 import { ActTabs } from "./shell/ActTabs";
+import { PresenterMenu } from "./shell/PresenterMenu";
 import { Drawer } from "./shell/Drawer";
 import { Footer, type TileSource } from "./shell/Footer";
 import { announcement, timerFromSearch } from "./shell/format";
@@ -44,7 +46,9 @@ export function App() {
   const [theme, setTheme] = useState<Theme>(() => readTheme());
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showTimer, setShowTimer] = useState(() => timerFromSearch(window.location.search));
-  const [live, setLive] = useState(true);
+  const rec = useSyncExternalStore(recording.subscribe, recording.get);
+  const live = rec.mode === "live";
+  const [presenterOpen, setPresenterOpen] = useState(() => new URLSearchParams(window.location.search).get("presenter") === "1");
   const [tileSource, setTileSource] = useState<TileSource>("volume");
 
   // The camera and the layers keep their last value across steps that have none. Derived while rendering, so a
@@ -55,8 +59,11 @@ export function App() {
   const camera = held.current.view;
   const layers = held.current.layers;
 
-  const liveRef = useRef(live);
-  liveRef.current = live;
+  // With a recording named, the server answers from it (the fetch carries its name), so the queries still go to the server;
+  // with none, the results bundled with the client stand in.
+  const serverAnswers = live || rec.name !== null;
+  const liveRef = useRef(serverAnswers);
+  liveRef.current = serverAnswers;
   const queries = useMemo(() => {
     let defaults: Promise<Record<string, string | number>> | null = null;
     return withDefaults(
@@ -103,7 +110,8 @@ export function App() {
     explain: whenClosed(() => runner.toggleExplainLive()),
     under: () => setDrawerOpen((o) => !o),
     timer: whenClosed(() => setShowTimer((t) => !t)),
-    live: whenClosed(() => setLive((l) => !l)),
+    live: whenClosed(() => void recording.toggle()),
+    presenter: () => setPresenterOpen((o) => !o),
   });
 
   const actNumber = acts.findIndex((a) => a.id === act.id);
@@ -139,13 +147,24 @@ export function App() {
         act={act}
         step={state.step}
         live={live}
-        onLive={() => setLive((l) => !l)}
+        recordingName={rec.name}
+        onLive={() => void recording.toggle()}
         tileSource={tileSource}
         onTileSource={setTileSource}
         tileP50={telemetry.p50(tileSource)}
         tileFallback={telemetry.fallback(tileSource)}
         showTimer={showTimer}
         onGoto={(i) => runner.goto(act.id, i)}
+      />
+      <PresenterMenu
+        open={presenterOpen}
+        onClose={() => setPresenterOpen(false)}
+        recording={rec}
+        onLive={() => recording.setLive()}
+        onRecorded={() => void recording.toggle()}
+        onChoose={(n) => recording.choose(n)}
+        showTimer={showTimer}
+        onTimer={() => setShowTimer((t) => !t)}
       />
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} />
     </div>

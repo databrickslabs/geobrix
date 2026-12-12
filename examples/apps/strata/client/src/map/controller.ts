@@ -4,6 +4,8 @@ import { MapboxOverlay } from "@deck.gl/mapbox";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MlMap, RasterTileSource, VectorTileSource } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+// The worker as an asset of the build: left to find it next to its own module, the built app asks for a file the build never wrote.
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Protocol } from "pmtiles";
 import hero from "../../../config/hero_aoi.json";
 import type { TileSource } from "../shell/Footer";
@@ -31,6 +33,7 @@ let protocolsReady = false;
 function ensureProtocols(): void {
   if (protocolsReady) return;
   protocolsReady = true;
+  maplibregl.setWorkerUrl(workerUrl);
   const pm = new Protocol();
   maplibregl.addProtocol("pmtiles", timedVolumeProtocol(pm.tile as never, telemetry) as never);
   maplibregl.addProtocol("strata", makeEngineProtocol(telemetry, () => window.location.origin) as never);

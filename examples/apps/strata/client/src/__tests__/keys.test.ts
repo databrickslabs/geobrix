@@ -15,6 +15,12 @@ describe("keyAction", () => {
     expect(keyAction(key(k))).toBe(action);
   });
 
+  test("the presenter menu opens on Shift+P only", () => {
+    expect(keyAction(key("P", { shiftKey: true }))).toBe("presenter");
+    expect(keyAction(key("p"))).toBeNull();
+    expect(keyAction(key("P", { shiftKey: true, target: { tagName: "INPUT" } }))).toBeNull();
+  });
+
   test("other keys map to nothing", () => {
     expect(keyAction(key("x"))).toBeNull();
     expect(keyAction(key("Enter"))).toBeNull();

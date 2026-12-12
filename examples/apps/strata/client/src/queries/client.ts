@@ -66,7 +66,9 @@ export function analyticsClient(fetchFn: typeof fetch = fetch, base = ANALYTICS_
           names = undefined;
         }
       }
-      return { rows: arrowRows(new Uint8Array(await res.arrayBuffer()), names), source: "live" };
+      // A server in recorded mode says the answer came from the recording.
+      const source: ResultSource = res.headers.get("x-strata-recorded") === "hit" ? "recorded" : "live";
+      return { rows: arrowRows(new Uint8Array(await res.arrayBuffer()), names), source };
     },
   };
 }

@@ -620,3 +620,46 @@ def test_a_taller_structure_is_seen_from_more_ground(tt, spark, tmp_path):
     pad = {"pad_id": "t", "aoi_name": "t", "lon": lon, "lat": lat}
     low, tall = K.visible_pixels_at(spark, dem, 2.0, pad), K.visible_pixels_at(spark, dem, 200.0, pad)
     assert tall > low  # from 200 m the ground behind a 40 m wall comes into view, as it does not from 2 m
+
+
+def test_a_line_is_cut_to_its_cells_box_and_a_line_with_no_box_is_kept(tt):
+    X, _ = tt
+    import shapely
+
+    line = shapely.to_wkb(shapely.LineString([(0, 0), (10, 0), (10, 10), (20, 10)]))
+    assert X.clip_line(line, None) == [bytes(line)]
+    pieces = X.clip_line(line, "0.0,-1.0,10.5,11.0")  # the box ends 0.5 past the turn: the rest of the line is out
+    assert [shapely.from_wkb(b).length for b in pieces] == [pytest.approx(20.5)]
+    two = X.clip_line(shapely.to_wkb(shapely.LineString([(0, 0), (30, 0), (30, 5), (0, 5)])), "10.0,-1.0,20.0,6.0")
+    assert sorted(shapely.from_wkb(b).length for b in two) == [pytest.approx(10.0), pytest.approx(10.0)]  # in at the bottom, in at the top
+    assert X.clip_line(line, "100.0,100.0,200.0,200.0") == []  # wholly outside
+
+
+@needs_osgeo
+def test_contours_across_a_cell_join_are_in_one_cell_only(tt, spark, tmp_path):
+    X, _ = tt
+    import shapely
+    from databricks.labs.gbx import register
+
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_contour"])
+    dem = write_dem(tmp_path / "cone.tif", cone_dem(h=400, w=400))  # 4 km square
+    cells = X.contour_cells(dem, {}, cell_m=2000.0)  # a 2 x 2 grid of cells, traced with an overlap of one pixel
+    assert len(cells) == 4 and all(c.clip for c in cells)
+    boxes = {c.area: [float(v) for v in c.clip.split(",")] for c in cells}
+    whole = X.Cell("one", "basin", dem, shapely.box(X0, Y0 - 4000, X0 + 4000, Y0).wkt, "EPSG:26913", 40.0)
+    single = X.contour_rows(spark, [whole]).collect()
+    cut = X.contour_rows(spark, cells).collect()
+    uncut = X.contour_rows(spark, [c._replace(clip=None) for c in cells]).collect()
+
+    def length(rows):
+        return sum(shapely.from_wkb(bytes(r.geom_wkb)).length for r in rows)
+
+    assert {r.elev_m for r in cut} == {r.elev_m for r in single}
+    assert length(cut) == pytest.approx(length(single), rel=0.005)  # no stretch counted twice
+    assert length(uncut) > length(single) * 1.01  # without the cut the overlap strips are drawn by both cells: the test can fail
+    for r in cut:  # every stretch lies in its own cell
+        x0, y0, x1, y1 = boxes[r.area]
+        bx0, by0, bx1, by1 = shapely.from_wkb(bytes(r.geom_wkb)).bounds
+        assert bx0 >= x0 - 1e-6 and by0 >= y0 - 1e-6 and bx1 <= x1 + 1e-6 and by1 <= y1 + 1e-6
+    # the pieces of a line that crosses a join meet at the join: cut features end on a cell box edge
+    assert len(cut) > len(single)

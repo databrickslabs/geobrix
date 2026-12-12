@@ -494,7 +494,7 @@ def write_contours(spark, c, cells, dem):
         major.alias("major"), F.call_function("st_length", F.col("g_utm")).alias("length_m"), F.call_function("st_transform", F.col("g_utm"), F.lit(4326)).alias("geom"),
     )
     out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
-    comment(spark, table, f"Elevation contour lines of the 3DEP 10 m DEM, from GeoBrix gbx_rst_contour: the set lease has a line every 10 m over each preset lease and 10 km around it, the set basin a line every 50 m over the whole DEM (traced in 40 km cells from the 40 m overview, so a line is cut at a cell edge and a cell overlaps its neighbours by one pixel, which draws a line twice there). GEOMETRY(4326) lines; a plain table, Lakehouse//RT reads it. Made by {X.contours_call(dem)}")
+    comment(spark, table, f"Elevation contour lines of the 3DEP 10 m DEM, from GeoBrix gbx_rst_contour: the set lease has a line every 10 m over each preset lease and 10 km around it, the set basin a line every 50 m over the whole DEM (traced in 40 km cells from the 40 m overview, so a line is cut at a cell edge: each cell is traced with one pixel of overlap and its lines are cut to its own box, so no stretch is in two cells). GEOMETRY(4326) lines; a plain table, Lakehouse//RT reads it. Made by {X.contours_call(dem)}")
     cols = {
         "contour_id": "Row id", "area": "hero or escarpment for the lease set; basin_<column>_<row> for the 40 km cell of the basin set", "scope": "lease or basin",
         "interval_m": "Spacing of the lines of the set in metres", "elev_m": "Height of the line in metres", "major": "True for every 5th line of the set (an index contour)",
@@ -560,7 +560,7 @@ def build_contours(spark, c):
     say(f"CONTOURS windows: {len(cells_c)} for the lines ({sum(1 for k in cells_c if k.scope == 'lease')} lease, {sum(1 for k in cells_c if k.scope == 'basin')} basin cells), {len(cells_i)} for the bands")
     contours = write_contours(spark, c, cells_c, dem)
     isobands = write_isobands(spark, c, cells_i, dem)
-    check_contours(spark, c, dem, zones, contours, isobands)
+    check_contours(spark, c, dem, zones, contours, isobands, cells_c)
     table = fq(c, TILE_TABLE)
     meta = {"name": X.CONTOURS_TILESET, "description": "Contour lines and elevation bands of the 3DEP 10 m DEM: lines every 50 m over the basin and every 10 m over each lease and 10 km around it; 200 m bands over the basin and 50 m bands over the leases", "attribution": X.ATTRIBUTION, "vector_layers": X.vector_layers_metadata(), "gbx_call": f"{X.contours_call(dem)}; {X.isobands_call(dem)} -> {X.contours_tiles_call()}"}
     t0 = time.time()
@@ -598,7 +598,7 @@ def line_sample(spark, table, set_name, n=X.VERTEX_SAMPLE):
     return [(float(r.elev_m), bytes(r.wkb)) for r in rows]
 
 
-def check_contours(spark, c, dem, zones, contours, isobands):
+def check_contours(spark, c, dem, zones, contours, isobands, cells=()):
     """Fail the task unless the contours and bands agree with the DEM, read independently with rasterio.
 
     1. Levels: for each set and area the heights are multiples of the interval with none missing, filling the DEM's range over the
@@ -607,7 +607,9 @@ def check_contours(spark, c, dem, zones, contours, isobands):
        set). An interior vertex lies on a cell edge, so its DEM height is the line's to within `VERTEX_TOLERANCE_M` (99% of them, and
        every one within half an interval); a line's two ends run half a pixel past the window's outermost centres, so they are
        held to half an interval. The interior vertices against a height shifted by a whole interval must FAIL, so the comparison can fail.
-    3. Isobands: a point inside each sampled patch has a DEM height inside the patch's band; and, for each lease, the area of the
+    3. Cells: each sampled basin line lies inside the box of its own cell (the cells overlap for the trace and are cut to their own
+       boxes, so no stretch is drawn twice).
+    4. Isobands: a point inside each sampled patch has a DEM height inside the patch's band; and, for each lease, the area of the
        patches is the area of the DEM pixels that fall in the breaks, within 1%.
     """
     import shapely
@@ -644,6 +646,17 @@ def check_contours(spark, c, dem, zones, contours, isobands):
                 say(f"CHECK contours {set_name} control: levels shifted by one interval, {bad['share']:.2%} within tolerance (must fail)")
                 if bad_ok:
                     raise RuntimeError("check failed: the vertex comparison passed for levels shifted by a whole interval, so it cannot fail.")
+    boxes = {k.area: [float(v) for v in k.clip.split(",")] for k in cells if k.clip}
+    if boxes:
+        import pyproj
+        from shapely.ops import transform as shp_transform
+
+        to_utm = pyproj.Transformer.from_crs("EPSG:4326", X.DEM_CRS, always_xy=True).transform
+        rows = spark.table(contours).where(F.col("scope") == "basin").orderBy(F.xxhash64("contour_id")).limit(X.VERTEX_SAMPLE).select("area", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).collect()
+        outside = [r.area for r in rows if not X.inside_box(shp_transform(to_utm, shapely.from_wkb(bytes(r.wkb))).bounds, boxes[r.area])]
+        say(f"CHECK contours cells: {len(rows)} sampled basin lines, {len(outside)} outside their own cell's box")
+        if outside:
+            raise RuntimeError(f"check failed: {len(outside)} basin contour lines reach outside their cell's own box (for example in {outside[0]}), so a stretch may be drawn by two cells. Fix: read contour_rows.")
     # isobands: a point inside each sampled patch lies in its band
     for set_name, level in (("lease", None), ("basin", 2)):
         rows = spark.table(isobands).where(F.col("scope") == set_name).orderBy(F.xxhash64("band_id")).limit(X.VERTEX_SAMPLE).select("lower_m", "upper_m", F.call_function("st_asbinary", F.col("geom")).alias("wkb")).collect()

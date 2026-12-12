@@ -436,7 +436,8 @@ VERTEX_TOLERANCE_M = 0.5  # an interior vertex lies on a cell edge, where the DE
 
 # A window of the DEM to trace: the area it belongs to, the scope (`lease` or `basin`), the DEM file, the window polygon (WKT) with its CRS,
 # and the pixel size to read it at.
-Cell = namedtuple("Cell", "area scope path geom crs res")
+# `clip` is `"x0,y0,x1,y1"`, the cell's own box in the DEM's CRS: the contour lines of a window are cut to it (None: not cut).
+Cell = namedtuple("Cell", "area scope path geom crs res clip", defaults=(None,))
 
 # The MVT layers of the `contours` tileset. `bands`: (first zoom, last zoom, st_simplify tolerance in degrees). A tolerance is half
 # a pixel of the band's lowest zoom or less: 0.002 degrees is 190 m (a z9 pixel is 260 m), 0.0006 is 55 m (z11: 65 m), 0.0001 is 9 m (z14: 8 m).
@@ -476,13 +477,22 @@ def basin_cells(path, cell_m=BASIN_CELL_M, overlap_m=0.0):
     return out
 
 
-def contour_cells(path, zones):
-    """The windows the contours are traced in: one for each lease zone at 10 m, and the basin's cells at 40 m (one pixel of overlap).
+def _box_text(wkt):
+    from shapely import wkt as shp_wkt
 
-    `zones` is `{area: polygon in EPSG:4326}`.
+    return ",".join(repr(float(v)) for v in shp_wkt.loads(wkt).bounds)
+
+
+def contour_cells(path, zones, cell_m=BASIN_CELL_M):
+    """The windows the contours are traced in: one for each lease zone at 10 m, and the basin's cells at 40 m.
+
+    A basin cell is traced with one pixel of overlap, so a line can cross a join, and its lines are then cut to the cell's own
+    box, which the cells share with no overlap: each stretch of a line is in one cell only. `zones` is `{area: polygon in EPSG:4326}`.
     """
     cells = [Cell(area, "lease", path, poly.wkt, "EPSG:4326", LEASE_RES_M) for area, poly in zones.items()]
-    cells += [Cell(f"basin_{i}_{j}", "basin", path, wkt, DEM_CRS, BASIN_CONTOUR_RES_M) for i, j, wkt in basin_cells(path, overlap_m=BASIN_CONTOUR_RES_M)]
+    grown = basin_cells(path, cell_m=cell_m, overlap_m=BASIN_CONTOUR_RES_M)
+    own = {(i, j): wkt for i, j, wkt in basin_cells(path, cell_m=cell_m)}
+    cells += [Cell(f"basin_{i}_{j}", "basin", path, wkt, DEM_CRS, BASIN_CONTOUR_RES_M, _box_text(own[(i, j)])) for i, j, wkt in grown]
     return cells
 
 
@@ -499,24 +509,64 @@ def _cells_frame(spark, cells, make):
 
     out = None
     for crs, res in sorted({(c.crs, c.res) for c in cells}):
-        rows = [(f"{c.area}", c.scope, c.path, c.geom) for c in cells if (c.crs, c.res) == (crs, res)]
-        df = spark.createDataFrame(rows, "area string, scope string, path string, geom string").repartition(len(rows), "area")
+        rows = [(f"{c.area}", c.scope, c.path, c.geom, c.clip) for c in cells if (c.crs, c.res) == (crs, res)]
+        df = spark.createDataFrame(rows, "area string, scope string, path string, geom string, clip string").repartition(len(rows), "area")
         df = df.withColumn("tile", rx.rst_fromfile(F.col("path"), None, F.col("geom"), crs, res))
         part = make(df)
         out = part if out is None else out.unionByName(part)
     return out
 
 
+def clip_lines_udf():
+    """A pandas UDF `(line WKB, "x0,y0,x1,y1" or NULL) -> array<WKB>`: the line cut to the box (`shapely.clip_by_rect`), as the
+    line strings of the stretches inside it; a line with no box is kept whole."""
+    import types
+
+    import pandas as pd
+    from pyspark.sql.functions import pandas_udf
+    from pyspark.sql.types import ArrayType, BinaryType
+
+    # a worker has no `tiles` module: ship the function's code with its own imports, not a reference to this module
+    clip_one = types.FunctionType(clip_line.__code__, {"__builtins__": __builtins__}, "clip_line")
+
+    @pandas_udf(ArrayType(BinaryType()))
+    def clip(wkb: pd.Series, box: pd.Series) -> pd.Series:
+        return pd.Series([clip_one(b, w) for b, w in zip(wkb, box)])
+
+    return clip
+
+
+def clip_line(wkb, box):
+    """`[WKB]` of the stretches of the line `wkb` inside `box` (`"x0,y0,x1,y1"`; None keeps the line whole). Pure shapely."""
+    import shapely
+
+    if box is None:
+        return [bytes(wkb)]
+    x0, y0, x1, y1 = (float(v) for v in box.split(","))
+    cut = shapely.clip_by_rect(shapely.from_wkb(bytes(wkb)), x0, y0, x1, y1)
+    parts = list(getattr(cut, "geoms", [cut]))
+    return [bytes(shapely.to_wkb(g)) for g in parts if g.geom_type == "LineString" and g.length > 0]
+
+
+def inside_box(bounds, box, tolerance=0.5):
+    """Whether `bounds` (minx, miny, maxx, maxy) lies inside `box` (x0, y0, x1, y1), to within `tolerance` (the 4326 round trip)."""
+    return bounds[0] >= box[0] - tolerance and bounds[1] >= box[1] - tolerance and bounds[2] <= box[2] + tolerance and bounds[3] <= box[3] + tolerance
+
+
 def contour_rows(spark, cells):
-    """`(area, scope, interval_m, elev_m, geom_wkb)`: the contour lines of every cell, by `gbx_rst_contour` (WKB in the DEM's CRS)."""
+    """`(area, scope, interval_m, elev_m, geom_wkb)`: the contour lines of every cell, by `gbx_rst_contour` (WKB in the DEM's CRS).
+
+    A cell with a `clip` box has its lines cut to it, each stretch a row, so a line that crosses a join of two cells is in each
+    cell for its own part only.
+    """
     from databricks.labs.gbx.rasterx import functions as rx
 
     def make(df):
         interval = F.when(F.col("scope") == "lease", F.lit(LEASE_CONTOUR_INTERVAL_M)).otherwise(F.lit(BASIN_CONTOUR_INTERVAL_M))
         lines = rx.rst_contour(F.col("tile"), F.array().cast("array<double>"), interval, F.lit(0.0))
-        return df.select("area", "scope", interval.alias("interval_m"), F.explode(lines).alias("l")).select(
-            "area", "scope", "interval_m", F.col("l.value").alias("elev_m"), F.col("l.geom_wkb").alias("geom_wkb")
-        )
+        raw = df.select("area", "scope", "clip", interval.alias("interval_m"), F.explode(lines).alias("l"))
+        cut = raw.select("area", "scope", "interval_m", F.col("l.value").alias("elev_m"), F.explode(clip_lines_udf()(F.col("l.geom_wkb"), F.col("clip"))).alias("geom_wkb"))
+        return cut
 
     return _cells_frame(spark, cells, make)
 

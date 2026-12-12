@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test } from "vitest";
@@ -36,4 +39,86 @@ test("with no fallback and no tiles read yet it shows neither", () => {
 test("the select offers the three sources", () => {
   const { el } = render({});
   expect([...el.querySelectorAll("option")].map((o) => o.value)).toEqual(["volume", "dbsql", "rt"]);
+});
+
+const built: Act = {
+  id: "b",
+  title: "B",
+  minutes: 1,
+  steps: [
+    { id: "a1", kind: "architecture", title: "First", reveals: 3 },
+    { id: "m1", kind: "map", title: "Map" },
+    { id: "a2", kind: "architecture", title: "Second", reveals: 2 },
+  ],
+};
+
+function renderBuilt(step: number, reveal: number) {
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const went: [number, number | undefined][] = [];
+  act(() =>
+    root.render(
+      <Footer acts={[built]} act={built} step={step} reveal={reveal} live onLive={() => undefined} tileSource="volume" onTileSource={() => undefined} showTimer={false} onGoto={(i, r) => went.push([i, r])} />,
+    ),
+  );
+  return { el, went };
+}
+
+test("a step that builds in stages has smaller dots after its dot, before the next step's, and the pulse follows the stages left", () => {
+  const { el } = renderBuilt(0, 1);
+  const kids = [...el.querySelectorAll(".dots button")].map((b) => b.className.split(" ").slice(0, 1)[0]);
+  expect(kids).toEqual(["dot", "minor", "minor", "dot", "dot", "minor"]);
+  expect([...el.querySelectorAll(".minor")].map((m) => m.classList.contains("is-on"))).toEqual([true, false, false]);
+  expect(el.querySelectorAll(".dot.is-building").length).toBe(1);
+  expect(el.querySelector(".dot")?.classList.contains("is-building")).toBe(true);
+});
+
+test("fully built, or on another step, no dot pulses", () => {
+  expect(renderBuilt(0, 2).el.querySelector(".is-building")).toBeNull();
+  expect(renderBuilt(1, 0).el.querySelector(".is-building")).toBeNull();
+});
+
+test("the labels name the parts; the shown part is current; the dots are buttons, in tab order", () => {
+  const { el } = renderBuilt(0, 1);
+  const labels = [...el.querySelectorAll(".dots button")].map((b) => b.getAttribute("aria-label"));
+  expect(labels).toEqual([
+    "First (architecture), builds in 3 parts, 2 shown",
+    "First, part 2 of 3",
+    "First, part 3 of 3",
+    "Map (map)",
+    "Second (architecture), builds in 2 parts, 0 shown",
+    "Second, part 2 of 2",
+  ]);
+  expect([...el.querySelectorAll(".minor")].map((m) => m.getAttribute("aria-current"))).toEqual(["true", null, null]);
+  for (const b of el.querySelectorAll(".dots button")) {
+    expect(b.getAttribute("tabindex")).toBeNull();
+    expect(b.getAttribute("aria-hidden")).toBeNull();
+  }
+});
+
+test("a major dot goes to its step; a minor dot goes to its step at its stage", () => {
+  const { el, went } = renderBuilt(1, 0);
+  const buttons = el.querySelectorAll<HTMLButtonElement>(".dots button");
+  act(() => buttons[0].click());
+  act(() => buttons[2].click());
+  act(() => buttons[5].click());
+  expect(went).toEqual([[0, undefined], [0, 2], [2, 1]]);
+});
+
+test("a skim step's dots, major and minor, carry the lighter style; the others do not", () => {
+  const skimmed: Act = { ...built, steps: [built.steps[0], { ...built.steps[1], skim: true }, { ...built.steps[2], skim: true }] };
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  act(() => root.render(<Footer acts={[skimmed]} act={skimmed} step={0} live onLive={() => undefined} tileSource="volume" onTileSource={() => undefined} showTimer={false} onGoto={() => undefined} />));
+  const groups = [...el.querySelectorAll(".dot-step")];
+  expect(groups.map((g) => g.classList.contains("is-skim"))).toEqual([false, true, true]);
+  expect(groups[2].querySelectorAll(".minor").length).toBe(1);
+  // Still buttons in the path, still clickable.
+  expect(groups[1].querySelector("button")?.getAttribute("aria-label")).toBe("Map (map, skim)");
+});
+
+test("the lighter style is a rule in the stylesheet that keeps the dots reachable", () => {
+  const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../styles/shell.css"), "utf8");
+  expect(css).toMatch(/\.dot-step\.is-skim \.dot, \.dot-step\.is-skim \.minor \{ opacity: \.5; \}/);
+  expect(css).not.toMatch(/is-skim[^{]*\{[^}]*(pointer-events|display:\s*none|visibility)/);
 });

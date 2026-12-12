@@ -119,7 +119,7 @@ export function Registry({ reveal }: DiagramProps) {
             <rect className="box" x="416" y="214" width="370" height="112" rx="12" fill="url(#tileReg)" stroke="#98c9b8" strokeWidth="1.5" filter="url(#shdReg)" />
             <circle cx="442" cy="242" r="12" fill="#98c9b8" />
             <text x="442" y="247" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">2</text>
-            <image href={logos.geobrixMark} x="462" y="230" width="24" height="24" aria-label="GeoBrix mark" />
+            <image href={logos.geobrixMark} x="462" y="230" width="24" height="24" role="img" aria-label="GeoBrix mark" />
             <text x="494" y="247" fontSize="14.5" fontWeight="700" fill="#f9f7f4">GeoBrix readers</text>
             <text x="436" y="272" fontSize="11" fill="#a7b6ba">where the product stops: the vector file formats</text>
             <g className="mono">

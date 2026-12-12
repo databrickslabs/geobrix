@@ -46,7 +46,7 @@ export function ProductAndGeoBrix({ reveal }: DiagramProps) {
     
     <g className={at(reveal, 1, "reveal r1")}>
       <rect x="20" y="20" width="580" height="456" rx="22" fill="rgba(152,201,184,.025)" stroke="#98c9b8" strokeOpacity=".55" strokeWidth="1.5" strokeDasharray="1 6" strokeLinecap="round"/>
-      <image className="dark-only" href={logos.geobrixReverse} x="38" y="30" width="80" height="38" aria-label="GeoBrix logo"/><image className="light-only" href={logos.geobrix} x="38" y="30" width="80" height="38" aria-label="GeoBrix logo"/>
+      <image className="dark-only" href={logos.geobrixReverse} x="38" y="30" width="80" height="38" role="img" aria-label="GeoBrix logo"/><image className="light-only" href={logos.geobrix} x="38" y="30" width="80" height="38" role="img" aria-label="GeoBrix logo"/>
       <text x="132" y="47" fontSize="13.5" fontWeight="700" fill="#f9f7f4">Spatial functions, readers &amp; writers for Spark</text>
       <text x="132" y="64" fontSize="10.5" fill="#a7b6ba">Databricks Labs · open source · Spark SQL + Python</text>
       <text x="40" y="92" fontSize="11" fill="#86999f" letterSpacing="1.6">PACKAGES</text>
@@ -196,9 +196,9 @@ export function ProductAndGeoBrix({ reveal }: DiagramProps) {
     
     <g className="reveal r4">
       <g className="node"><rect className="box" x="696" y="296" width="508" height="166" rx="16" fill="url(#store5)" stroke="#9fc3d6" strokeOpacity=".5" strokeWidth="1.3"/>
-        <a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="dark-only" href={logos.deltaDark} x="714" y="309" width="114" height="24" aria-label="Delta Lake logo"/></a><a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="light-only" href={logos.deltaLight} x="714" y="309" width="114" height="24" aria-label="Delta Lake logo"/></a>
+        <a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="dark-only" href={logos.deltaDark} x="714" y="309" width="114" height="24" role="img" aria-label="Delta Lake logo"/></a><a href="https://delta.io/" target="_blank" rel="noopener noreferrer"><image className="light-only" href={logos.deltaLight} x="714" y="309" width="114" height="24" role="img" aria-label="Delta Lake logo"/></a>
         <text x="840" y="327" fontSize="14" fill="#9fc3d6" textAnchor="middle">+</text>
-        <a href="https://iceberg.apache.org/" target="_blank" rel="noopener noreferrer"><image href={logos.iceberg} x="852" y="307" width="96" height="26" aria-label="Apache Iceberg logo"/></a>
+        <a href="https://iceberg.apache.org/" target="_blank" rel="noopener noreferrer"><image href={logos.iceberg} x="852" y="307" width="96" height="26" role="img" aria-label="Apache Iceberg logo"/></a>
         <rect x="1038" y="310" width="152" height="22" rx="11" fill="#0f1e24" stroke="#ff3621" strokeOpacity=".75"/>
         <text x="1114" y="325" fontSize="10.5" fill="#ffd2c9" textAnchor="middle">FILE (Beta) · raster files</text>
       </g>

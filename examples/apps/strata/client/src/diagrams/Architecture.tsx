@@ -162,7 +162,7 @@ export function Architecture({ reveal }: DiagramProps) {
       <text x="626" y="508" fontSize="17" fontWeight="800" fill="#f9f7f4" textAnchor="middle" letterSpacing="2">DELTA LAKE  ·  ICEBERG</text>
       <text x="626" y="527" fontSize="12" fill="#9fc3d6" textAnchor="middle">Open-format tables for all spatial and business data, in one governed copy</text>
       <rect x="214" y="552" width="776" height="46" rx="12" fill="rgba(15,30,36,.35)" stroke="#9fc3d6" strokeOpacity=".55" strokeWidth="1.2" strokeDasharray="5 5"/>
-      <rect x="230" y="542" width="214" height="20" rx="10" fill="#0f1e24" stroke="#9fc3d6" strokeOpacity=".75"/><image href={logos.geobrixMark} x="236" y="544" width="16" height="16" aria-label="GeoBrix mark"/><text x="345" y="556" fontSize="10.5" fontWeight="700" fill="#cfe0e6" textAnchor="middle">GeoBrix readers &amp; writers</text>
+      <rect x="230" y="542" width="214" height="20" rx="10" fill="#0f1e24" stroke="#9fc3d6" strokeOpacity=".75"/><image href={logos.geobrixMark} x="236" y="544" width="16" height="16" role="img" aria-label="GeoBrix mark"/><text x="345" y="556" fontSize="10.5" fontWeight="700" fill="#cfe0e6" textAnchor="middle">GeoBrix readers &amp; writers</text>
       <g fontFamily="ui-monospace,Menlo,monospace" fontSize="10.5" fill="#cfe0e6">
         <g transform="translate(232,568)"><rect width="78" height="22" rx="6" fill="#0f1e24" stroke="#2b4650"/><text x="39" y="15" textAnchor="middle">Shapefile</text></g>
         <g transform="translate(318,568)"><rect width="74" height="22" rx="6" fill="#0f1e24" stroke="#2b4650"/><text x="37" y="15" textAnchor="middle">GeoJSON</text></g>

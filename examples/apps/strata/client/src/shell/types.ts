@@ -35,6 +35,8 @@ export interface Step {
   drawer?: DrawerSource[];
   /** The step has the two-lease switch: while it is in view the camera frames the chosen AOI, whatever `view` says. */
   aoi_switch?: boolean;
+  /** A step the presenter can pass over quickly: lighter in the footer, and skipped by the arrows while Skim is on. */
+  skim?: boolean;
 }
 
 export interface Act {

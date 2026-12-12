@@ -6,6 +6,8 @@
 # a test keeps them framing it with 15% padding (MapLibre zoom: 512 px tiles). A step with aoi_switch has the two-lease switch
 # (the hero, and the escarpment of config/escarpment_aoi.json): the camera centres on the lease chosen (the hero by default), at the
 # step's own zoom, and the wells layer shows that lease's wells.
+# A step with skim: true is one the presenter can pass over quickly: its footer dots are lighter, and while Skim is on in the
+# presenter menu the arrow keys (and PageUp, PageDown) skip it. A dot click, E and U still reach it. The budget in minutes is unchanged.
 # drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
 
 acts:
@@ -41,6 +43,7 @@ acts:
         explainer: reg-types
         diagram: open-spatial-types
         reveals: 4
+        skim: true
       - id: reg-monster
         kind: map
         title: Click the monster polygon
@@ -59,6 +62,7 @@ acts:
         explainer: reg-lods
         diagram: lod-pyramid
         reveals: 3
+        skim: true
 
   - id: raster
     title: Raster

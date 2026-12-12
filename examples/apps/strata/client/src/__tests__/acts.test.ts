@@ -71,6 +71,8 @@ describe("validateActs", () => {
     ["a panel step with no panel", { kind: "panel" }, /panel/],
     ["a zoom out of range", { view: { center: [0, 0], zoom: 40 }, }, /zoom/],
     ["an AOI switch that is not a flag", { aoi_switch: "yes" }, /aoi_switch/],
+    ["a skim that is not a flag", { skim: "yes" }, /skim must be true or false/],
+    ["a skim that is a number", { skim: 1 }, /skim/],
   ];
 
   test.each(patches)("rejects %s", (_name, patch, re) => {
@@ -79,10 +81,32 @@ describe("validateActs", () => {
     expect(problems.join("\n")).toMatch(re);
   });
 
+  test("accepts a skim flag, true or false", () => {
+    for (const skim of [true, false]) {
+      const good = { acts: [{ ...ok.acts[0], steps: [{ ...ok.acts[0].steps[0], skim }] }] };
+      expect(validateActs(good, { explainers: {}, fileExists: () => true })).toEqual([]);
+    }
+  });
+
   test("rejects a duplicate step id", () => {
     const step = ok.acts[0].steps[0];
     const bad = { acts: [{ ...ok.acts[0], steps: [step, { ...step }] }] };
     expect(validateActs(bad, { explainers: {}, fileExists: () => true }).join("\n")).toMatch(/duplicate/);
+  });
+});
+
+describe("skim steps in the act script", () => {
+  const list = acts.acts as { id: string; minutes: number; steps: { id: string; kind: string; skim?: boolean }[] }[];
+  const all = list.flatMap((a) => a.steps);
+  test("the deep-dive architecture builds are marked, and no step the story needs is", () => {
+    expect(all.filter((s) => s.skim).map((s) => s.id)).toEqual(["reg-types", "reg-lods"]);
+    expect(all.filter((s) => s.skim).every((s) => s.kind === "architecture")).toBe(true);
+  });
+  test("every act keeps a step that is not skim, so the arrows always have somewhere to stop", () => {
+    for (const a of list) expect(a.steps.some((s) => !s.skim), a.id).toBe(true);
+  });
+  test("the budget is the full budget: skim changes no minutes", () => {
+    expect(list.reduce((n, a) => n + a.minutes, 0)).toBe(28);
   });
 });
 

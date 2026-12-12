@@ -34,7 +34,7 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
     <rect width="1240" height="640" fill="url(#g4a)"/>
 
     
-    <image className="dark-only" href={logos.geobrixReverse} x="50" y="3" width="58" height="28" aria-label="GeoBrix logo"/><image className="light-only" href={logos.geobrix} x="50" y="3" width="58" height="28" aria-label="GeoBrix logo"/><text x="114" y="23" fontSize="11" fill="#a7b6ba" letterSpacing="1.2">VIRTUAL-TILE LIFECYCLE</text>
+    <image className="dark-only" href={logos.geobrixReverse} x="50" y="3" width="58" height="28" role="img" aria-label="GeoBrix logo"/><image className="light-only" href={logos.geobrix} x="50" y="3" width="58" height="28" role="img" aria-label="GeoBrix logo"/><text x="114" y="23" fontSize="11" fill="#a7b6ba" letterSpacing="1.2">VIRTUAL-TILE LIFECYCLE</text>
     <g className="reveal r1" fontFamily="ui-monospace,Menlo,monospace">
       <g className="node"><rect className="box" x="50" y="34" width="268" height="84" rx="14" fill="url(#tile4)" stroke="#9fc3d6" strokeOpacity=".7" strokeWidth="1.4"/>
         <circle cx="74" cy="60" r="12" fill="#9fc3d6"/><text x="74" y="65" fontFamily="-apple-system,system-ui,sans-serif" fontSize="13" fontWeight="800" fill="#0f1e24" textAnchor="middle">1</text>
@@ -107,7 +107,7 @@ export function RastersAsFiles({ reveal }: DiagramProps) {
         <g fill="#f9f7f4" textAnchor="end"><text x="848" y="232">/Volumes/…/naip_2024.tif</text><text x="848" y="256">NULL</text><text x="848" y="280">≈160 MB</text><text x="848" y="304">image/tiff</text><text x="848" y="328">ETAG:9f3c…</text></g>
       </g>
       <path d="M620,344 H848" stroke="#ff8a73" strokeOpacity=".35"/>
-      <image className="dark-only" href={logos.geobrixReverse} x="616" y="345" width="54" height="26" aria-label="GeoBrix logo"/><image className="light-only" href={logos.geobrix} x="616" y="345" width="54" height="26" aria-label="GeoBrix logo"/><text x="674" y="364" fontSize="11" fill="#f9f7f4" fontWeight="600">adds a read window to the FILE</text>
+      <image className="dark-only" href={logos.geobrixReverse} x="616" y="345" width="54" height="26" role="img" aria-label="GeoBrix logo"/><image className="light-only" href={logos.geobrix} x="616" y="345" width="54" height="26" role="img" aria-label="GeoBrix logo"/><text x="674" y="364" fontSize="11" fill="#f9f7f4" fontWeight="600">adds a read window to the FILE</text>
       <g fontFamily="ui-monospace,Menlo,monospace" fontSize="10.5"><text x="620" y="388" fill="#f9f7f4">window</text><text x="848" y="388" fill="#f9f7f4" textAnchor="end">0,0,512,512</text></g>
       <text x="620" y="422" fontSize="11" fill="#f9f7f4" fontWeight="700">≈100 bytes per row</text>
       

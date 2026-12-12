@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { dotLabel, dotModel, minorLabel } from "./dots";
 import { formatClock } from "./format";
 import type { Act } from "./types";
 
@@ -14,6 +15,8 @@ interface Props {
   acts: Act[];
   act: Act;
   step: number;
+  /** How far the current step is built (0 is its first stage); only an architecture step has more than one. */
+  reveal?: number;
   live: boolean;
   /** The recording that answers in recorded mode; null when the built-in results do. */
   recordingName?: string | null;
@@ -25,16 +28,18 @@ interface Props {
   /** Why the latest tile of the selected source came from the Volume instead, when it did. */
   tileFallback?: string | null;
   showTimer: boolean;
-  onGoto: (stepIdx: number) => void;
+  /** Go to a step; a minor dot asks for the stage of it too. */
+  onGoto: (stepIdx: number, reveal?: number) => void;
 }
 
-export function Footer({ acts, act, step, live, recordingName = null, onLive, tileSource, onTileSource, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
+export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const t = window.setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => window.clearInterval(t);
   }, []);
   const budget = acts.reduce((n, a) => n + a.minutes, 0);
+  const dots = dotModel(act.steps, step, reveal);
   return (
     <footer className="foot">
       <div className="foot-group" role="group" aria-label="Steps in this act">
@@ -43,15 +48,27 @@ export function Footer({ acts, act, step, live, recordingName = null, onLive, ti
         </span>
         <span className="dots">
           {act.steps.map((s, i) => (
-            <button
-              key={s.id}
-              type="button"
-              className={`dot dot-${s.kind}`}
-              aria-label={`${s.title} (${s.kind})`}
-              aria-current={i === step ? "step" : undefined}
-              title={s.title}
-              onClick={() => onGoto(i)}
-            />
+            <span key={s.id} className={`dot-step${dots[i].skim ? " is-skim" : ""}`}>
+              <button
+                type="button"
+                className={`dot dot-${s.kind}${dots[i].pulse ? " is-building" : ""}`}
+                aria-label={dotLabel(s, dots[i])}
+                aria-current={i === step ? "step" : undefined}
+                title={s.title}
+                onClick={() => onGoto(i)}
+              />
+              {dots[i].minors.map((on, k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`minor dot-${s.kind}${on ? " is-on" : ""}`}
+                  aria-label={minorLabel(s, dots[i], k)}
+                  aria-current={i === step && reveal === k + 1 ? "true" : undefined}
+                  title={`${s.title}, part ${k + 2} of ${dots[i].parts}`}
+                  onClick={() => onGoto(i, k + 1)}
+                />
+              ))}
+            </span>
           ))}
         </span>
       </div>

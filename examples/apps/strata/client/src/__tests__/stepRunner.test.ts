@@ -78,3 +78,142 @@ describe("edges", () => {
     expect(r.current().act.id).toBe("a1");
   });
 });
+
+describe("goto with a stage", () => {
+  const r = () => new StepRunner(acts as any);
+  test("lands on the stage asked for and counts as a new request", () => {
+    const runner = r();
+    const id = runner.state.requestId;
+    runner.goto("a1", 0, 1);
+    expect([runner.state.step, runner.state.reveal]).toEqual([0, 1]);
+    expect(runner.state.requestId).toBe(id + 1);
+    expect(runner.isCurrent(id)).toBe(false);
+  });
+  test("with no stage it goes to the first, as before", () => {
+    const runner = r();
+    runner.goto("a1", 0, 1);
+    runner.goto("a1", 0);
+    expect(runner.state.reveal).toBe(0);
+  });
+  test("a stage past the last is the last; a negative or odd one is the first; a step with one stage has only the first", () => {
+    const runner = r();
+    runner.goto("a1", 0, 9);
+    expect(runner.state.reveal).toBe(1);
+    runner.goto("a1", 0, -2);
+    expect(runner.state.reveal).toBe(0);
+    runner.goto("a1", 0, 0.5);
+    expect(runner.state.reveal).toBe(0);
+    runner.goto("a1", 1, 3);
+    expect([runner.state.step, runner.state.reveal]).toEqual([1, 0]);
+  });
+  test("an act or step that is not there is ignored, with the stage or without", () => {
+    const runner = r();
+    const id = runner.state.requestId;
+    runner.goto("nope", 0, 1);
+    runner.goto("a1", 7, 1);
+    runner.goto("a1", -1, 0);
+    expect(runner.state.requestId).toBe(id);
+  });
+});
+
+describe("skim", () => {
+  const S = (id: string, skim = false, extra: object = {}) => ({ id, kind: "map", skim, ...extra });
+  const where = (r: StepRunner) => `${r.state.act}.${r.state.step}.${r.state.reveal}`;
+  const script = [
+    { id: "a", steps: [S("a0"), S("a1", true), { id: "a2", kind: "architecture", reveals: 2 }, S("a3", true)] },
+    { id: "b", steps: [S("b0", true), S("b1", true)] },
+    { id: "c", steps: [S("c0", true), S("c1"), S("c2", true)] },
+    { id: "d", steps: [S("d0")] },
+  ] as any;
+  const walk = (r: StepRunner, n: number, dir: "next" | "prev") => {
+    const out: string[] = [where(r)];
+    for (let i = 0; i < n; i++) {
+      r[dir]();
+      out.push(where(r));
+    }
+    return out;
+  };
+
+  test("with skim off every step is visited, as before", () => {
+    const r = new StepRunner(script);
+    expect(walk(r, 12, "next")).toEqual(["a.0.0", "a.1.0", "a.2.0", "a.2.1", "a.3.0", "b.0.0", "b.1.0", "c.0.0", "c.1.0", "c.2.0", "d.0.0", "d.0.0", "d.0.0"]);
+  });
+
+  test("with skim on the arrows pass the skim steps, build through the stages of the others, and pass an act that is all skim", () => {
+    const r = new StepRunner(script);
+    r.setSkim(true);
+    expect(walk(r, 8, "next")).toEqual(["a.0.0", "a.2.0", "a.2.1", "c.1.0", "d.0.0", "d.0.0", "d.0.0", "d.0.0", "d.0.0"]);
+  });
+
+  test("going back is the same path in reverse, landing on the last stage of a step that builds", () => {
+    const r = new StepRunner(script);
+    r.setSkim(true);
+    r.goto("d", 0);
+    expect(walk(r, 6, "prev")).toEqual(["d.0.0", "c.1.0", "a.2.1", "a.2.0", "a.0.0", "a.0.0", "a.0.0"]);
+  });
+
+  test("a skim step that is the last of an act moves on to the next act's first step that is not skim", () => {
+    const r = new StepRunner(script);
+    r.setSkim(true);
+    r.goto("a", 3);
+    r.next();
+    expect(where(r)).toBe("c.1.0");
+    r.goto("c", 2);
+    r.next();
+    expect(where(r)).toBe("d.0.0");
+    r.goto("c", 0);
+    r.prev();
+    expect(where(r)).toBe("a.2.1");
+  });
+
+  test("a dot click, E and U still reach a skim step, and the arrows go on from it", () => {
+    const r = new StepRunner(script);
+    r.setSkim(true);
+    r.goto("a", 1);
+    expect(where(r)).toBe("a.1.0");
+    r.next();
+    expect(where(r)).toBe("a.2.0");
+    r.goto("a", 1);
+    r.prev();
+    expect(where(r)).toBe("a.0.0");
+    r.goto("c", 0);
+    r.toggleExplainLive();
+    expect(r.current().step.id).toBe("c0");
+  });
+
+  test("a skim step that builds in stages is built through when you are on it", () => {
+    const own = [{ id: "x", steps: [S("x0"), { id: "x1", kind: "architecture", reveals: 3, skim: true }, S("x2")] }] as any;
+    const r = new StepRunner(own);
+    r.setSkim(true);
+    r.goto("x", 1);
+    expect(walk(r, 3, "next")).toEqual(["x.1.0", "x.1.1", "x.1.2", "x.2.0"]);
+  });
+
+  test("with every step after this one skim, next stays; with every step before it skim, prev stays; neither moves the request", () => {
+    const r = new StepRunner([{ id: "z", steps: [S("z0"), S("z1", true)] }] as any);
+    r.setSkim(true);
+    const id = r.state.requestId;
+    r.next();
+    expect(where(r)).toBe("z.0.0");
+    expect(r.state.requestId).toBe(id);
+    r.goto("z", 1);
+    r.prev();
+    expect(where(r)).toBe("z.0.0");
+  });
+
+  test("turning skim off puts the steps back", () => {
+    const r = new StepRunner(script);
+    r.setSkim(true);
+    r.setSkim(false);
+    r.next();
+    expect(where(r)).toBe("a.1.0");
+  });
+
+  test("every move, skim or not, is a new request, so a late answer for the step before is dropped", () => {
+    const r = new StepRunner(script);
+    r.setSkim(true);
+    const id = r.state.requestId;
+    r.next();
+    expect(r.isCurrent(id)).toBe(false);
+  });
+});

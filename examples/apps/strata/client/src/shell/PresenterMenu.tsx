@@ -11,6 +11,9 @@ interface Props {
   onChoose: (name: string) => void;
   showTimer: boolean;
   onTimer: () => void;
+  /** Skim: the arrow keys skip the steps the act script marks as quick ones. */
+  skim: boolean;
+  onSkim: () => void;
   api?: RehearseApi;
 }
 
@@ -40,7 +43,7 @@ export function rehearsalLine(s: RehearsalStatus | null): string {
  * The presenter's menu, hidden until `?presenter=1` or Shift+P: start and stop a rehearsal, choose the recording that
  * answers in recorded mode, switch live and recorded, and show or hide the timer.
  */
-export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, onChoose, showTimer, onTimer, api = rehearseApi }: Props) {
+export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, onChoose, showTimer, onTimer, skim, onSkim, api = rehearseApi }: Props) {
   const [names, setNames] = useState<string[]>([]);
   const [status, setStatus] = useState<RehearsalStatus | null>(null);
   // Whether this app can rehearse at all (STRATA_REHEARSAL=1): without it the controls are not drawn.
@@ -158,6 +161,9 @@ export function PresenterMenu({ open, onClose, recording, onLive, onRecorded, on
       <section aria-label="Timer" className="presenter-row">
         <label className="foot-label presenter-field">
           <input type="checkbox" checked={showTimer} onChange={onTimer} /> Show the timer (T)
+        </label>
+        <label className="foot-label presenter-field" title="The arrow keys, PageUp and PageDown skip the steps marked as quick ones. A dot click still goes to them.">
+          <input type="checkbox" checked={skim} onChange={onSkim} /> Skim
         </label>
       </section>
     </aside>

@@ -75,6 +75,19 @@ html, body, #root { height: 100%; }
 .dot-panel { --dot: var(--tint-examples); }
 .dot-map { --dot: var(--b-blue); }
 .dot[aria-current]::before { background: var(--dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 30%, transparent); }
+/* A step that builds in stages: a smaller dot per stage after the first, filled as each is shown. Each is a button
+   with a 24 px target (the padding); the dot drawn in it is 6 px. */
+.dot-step { display: inline-flex; align-items: center; }
+/* A skim step: lighter dots, still in the path and clickable; full strength under the pointer or the keyboard. */
+.dot-step.is-skim .dot, .dot-step.is-skim .minor { opacity: .5; }
+.dot-step.is-skim .dot:hover, .dot-step.is-skim .minor:hover, .dot-step.is-skim .dot:focus-visible, .dot-step.is-skim .minor:focus-visible, .dot-step.is-skim .dot[aria-current] { opacity: 1; }
+.minor { position: relative; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; flex: none; }
+.minor::before { content: ""; position: absolute; left: 9px; top: 9px; width: 6px; height: 6px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--dot, var(--border-strong)); }
+.minor.is-on::before { background: var(--dot); }
+.minor[aria-current]::before { box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 30%, transparent); }
+/* While stages are left to build, the dot's ring breathes once every 1.2 s: press next to build. */
+.dot.is-building::before { animation: dot-build 1.2s ease-in-out infinite; }
+@keyframes dot-build { 0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 45%, transparent); } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--dot) 8%, transparent); } }
 .chip[role="switch"][aria-checked="true"] { border-color: var(--access-public); color: var(--text); }
 .keys { color: var(--text-faint); }
 kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
@@ -87,6 +100,8 @@ kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--te
 
 @media (prefers-reduced-motion: reduce) {
   .stage { animation: none; }
+  /* A static ring in place of the pulse. */
+  .dot.is-building::before { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 45%, transparent); }
 }
 
 /* The presenter menu: hidden until ?presenter=1 or Shift+P */

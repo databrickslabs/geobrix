@@ -17,6 +17,18 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
 });
+test("Skim is a switch in the menu, off by default, and it calls back", async () => {
+  const onSkim = vi.fn();
+  mount({ onSkim });
+  await flush();
+  const box = [...container.querySelectorAll("label")].find((l) => /Skim/.test(l.textContent ?? ""))!.querySelector("input") as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  await act(async () => box.click());
+  expect(onSkim).toHaveBeenCalled();
+  mount({ skim: true });
+  expect(([...container.querySelectorAll("label")].find((l) => /Skim/.test(l.textContent ?? ""))!.querySelector("input") as HTMLInputElement).checked).toBe(true);
+});
+
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
@@ -27,7 +39,7 @@ function fakeApi(over: Partial<RehearseApi> = {}): RehearseApi {
   return { status: async () => idle, start: async () => ({ ...idle, recording: "x" }), stop: async () => idle, recordings: async () => ({ names: ["a", "b"], rehearsal: true }), ...over };
 }
 function mount(props: Partial<Parameters<typeof PresenterMenu>[0]> = {}) {
-  const p = { open: true, onClose: () => undefined, recording: { mode: "live" as const, name: null }, onLive: () => undefined, onRecorded: () => undefined, onChoose: () => undefined, showTimer: false, onTimer: () => undefined, api: fakeApi(), ...props };
+  const p = { open: true, onClose: () => undefined, recording: { mode: "live" as const, name: null }, onLive: () => undefined, onRecorded: () => undefined, onChoose: () => undefined, showTimer: false, onTimer: () => undefined, skim: false, onSkim: () => undefined, api: fakeApi(), ...props };
   act(() => root.render(<PresenterMenu {...p} />));
 }
 const btn = (text: RegExp) => [...container.querySelectorAll("button")].find((b) => text.test(b.textContent ?? "")) as HTMLButtonElement;

@@ -51,6 +51,7 @@ export function App() {
   const rec = useSyncExternalStore(recording.subscribe, recording.get);
   const live = rec.mode === "live";
   const [presenterOpen, setPresenterOpen] = useState(() => new URLSearchParams(window.location.search).get("presenter") === "1");
+  const [skim, setSkim] = useState(false);
   const [tileSource, setTileSource] = useState<TileSource>("volume");
 
   // The camera and the layers keep their last value across steps that have none. Derived while rendering, so a
@@ -87,6 +88,11 @@ export function App() {
   const gauges = useGauges(queries, polling);
   const strata = useMemo(() => ({ queries, guard, tileSource, gauges }), [queries, guard, tileSource, gauges]);
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion);
+
+  // The arrows read the flag when pressed, so it is set as it changes.
+  useEffect(() => {
+    runner.setSkim(skim);
+  }, [runner, skim]);
 
   useEffect(() => {
     applyTheme(theme);
@@ -161,6 +167,7 @@ export function App() {
         acts={acts}
         act={act}
         step={state.step}
+        reveal={state.reveal}
         live={live}
         recordingName={rec.name}
         onLive={() => void recording.toggle()}
@@ -169,7 +176,7 @@ export function App() {
         tileP50={telemetry.p50(tileSource)}
         tileFallback={telemetry.fallback(tileSource)}
         showTimer={showTimer}
-        onGoto={(i) => runner.goto(act.id, i)}
+        onGoto={(i, r) => runner.goto(act.id, i, r)}
       />
       <PresenterMenu
         open={presenterOpen}
@@ -180,6 +187,8 @@ export function App() {
         onChoose={(n) => recording.choose(n)}
         showTimer={showTimer}
         onTimer={() => setShowTimer((t) => !t)}
+        skim={skim}
+        onSkim={() => setSkim((k) => !k)}
       />
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} />
     </div>

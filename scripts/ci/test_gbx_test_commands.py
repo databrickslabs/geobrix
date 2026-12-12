@@ -1308,9 +1308,32 @@ class _Files:
     def get_metadata(self, path):
         return type("M", (), {"content_length": self.size})()
 class WorkspaceClient:
-    def __init__(self, **kw):
+    def __init__(self, config=None, **kw):
+        log = os.environ.get("FAKE_CONFIG_LOG")
+        if log:
+            import json
+            open(log, "w").write(json.dumps(getattr(config, "kw", None)))
         self.files = _Files()
 """
+
+# `databricks.sdk.core`: the script builds a Config (with a short retry budget) and hands it to the client
+_SDK_CORE = """
+class Config:
+    def __init__(self, **kw):
+        self.kw = kw
+"""
+
+
+def _write_stub_sdk(stub, source):
+    """The package `databricks` with a stub `databricks.sdk` (`source`) and its `core.Config` under ``stub``."""
+    (stub / "databricks" / "sdk").mkdir(parents=True)
+    (stub / "databricks" / "__init__.py").write_text("")
+    (stub / "databricks" / "sdk" / "__init__.py").write_text(source)
+    (stub / "databricks" / "sdk" / "core.py").write_text(_SDK_CORE)
+
+
+# what the script gives the client: a short retry budget, so a failing probe of the host gives up instead of holding the stage
+_RETRY_BUDGET = {"profile": "p", "retry_timeout_seconds": 60}
 
 
 @pytest.mark.parametrize("log_args", [[], ["--log", "stage.log"]], ids=["no-log", "tee-log"])
@@ -1319,9 +1342,7 @@ def test_stage_wheel_exits_nonzero_when_the_upload_raises(sandbox, tmp_path, log
     # swallows it. The real script runs on a stub SDK whose upload raises; with and without the
     # `| tee` of --log the command's own status is the script's, never tee's.
     stub = tmp_path / "stub"
-    (stub / "databricks" / "sdk").mkdir(parents=True)
-    (stub / "databricks" / "__init__.py").write_text("")
-    (stub / "databricks" / "sdk" / "__init__.py").write_text(_FAILING_SDK)
+    _write_stub_sdk(stub, _FAILING_SDK)
     python, _ = _venv_python(sandbox, sdk=True)
     # A venv python that has the stub SDK. The command probes a venv with `-c` (version, SDK import); this one
     # answers those itself, so the run does not depend on the interpreter running pytest (a host python older
@@ -1345,9 +1366,11 @@ def test_stage_wheel_exits_nonzero_when_the_upload_raises(sandbox, tmp_path, log
     assert "NotFound: Volume" in res.output and "does not exist" in res.output, res.output
     assert "Done:" not in res.output
 
-    res = sandbox.run("gbx-data-stage-wheel.sh", *args)  # the same run with a working upload
+    config_log = tmp_path / "config.json"
+    res = sandbox.run("gbx-data-stage-wheel.sh", *args, FAKE_CONFIG_LOG=str(config_log))  # the same run with a working upload
 
     assert res.returncode == 0, res.output
+    assert json.loads(config_log.read_text()) == _RETRY_BUDGET, "the client is built on a Config with retry_timeout_seconds=60"
     assert "Done: /Volumes/main/default/geobrix_samples/geobrix-0.6.0+env6-py3-none-any.whl" in res.output
 
 
@@ -1358,9 +1381,7 @@ def test_stage_wheel_dest_stages_one_env_wheel_to_the_folder_and_refuses_the_res
     # exactly one --env and no --versioned, and says so with exit 2 before anything is uploaded. The
     # script runs on a stub SDK, so the launcher's interpreter choice is not part of this test.
     stub = tmp_path / "stub"
-    (stub / "databricks" / "sdk").mkdir(parents=True)
-    (stub / "databricks" / "__init__.py").write_text("")
-    (stub / "databricks" / "sdk" / "__init__.py").write_text(_FAILING_SDK)
+    _write_stub_sdk(stub, _FAILING_SDK)
     tests = tmp_path / "root" / "examples" / "tests"
     tests.mkdir(parents=True)
     for name in ("stage_wheel_to_volume.py", "_artifact_volume.py", "_cli.py", "_cluster_config.py"):
@@ -1383,8 +1404,11 @@ def test_stage_wheel_dest_stages_one_env_wheel_to_the_folder_and_refuses_the_res
         )
 
     dest = "/Volumes/c/s/v/uc-env6"
+    config_log = tmp_path / "config.json"
+    env["FAKE_CONFIG_LOG"] = str(config_log)
     res = stage("--env", "6", "--dest", dest)
     assert res.returncode == 0, res.stderr
+    assert json.loads(config_log.read_text()) == _RETRY_BUDGET
     assert f"Done: {dest}/geobrix-0.6.0+env6-py3-none-any.whl" in res.stdout
     for args in (
         ["--dest", dest],
@@ -1422,9 +1446,7 @@ _PRUNING_SDK = _FAILING_SDK.replace(
 
 def test_stage_wheel_dest_removes_the_other_wheels_only_after_the_upload_landed(tmp_path):
     stub = tmp_path / "stub"
-    (stub / "databricks" / "sdk").mkdir(parents=True)
-    (stub / "databricks" / "__init__.py").write_text("")
-    (stub / "databricks" / "sdk" / "__init__.py").write_text(_PRUNING_SDK)
+    _write_stub_sdk(stub, _PRUNING_SDK)
     tests = tmp_path / "root" / "examples" / "tests"
     tests.mkdir(parents=True)
     for name in ("stage_wheel_to_volume.py", "_artifact_volume.py", "_cli.py", "_cluster_config.py"):
@@ -2906,6 +2928,25 @@ def test_the_warehouse_runner_counts_the_rows_a_statement_returned(monkeypatch):
         assert info["rows"] == want
 
 
+def _fake_sdk(monkeypatch, files):
+    """A stub `databricks.sdk` (a `WorkspaceClient` that takes `config=` and a `core.Config` that keeps its keywords) in
+    ``sys.modules``. Returns the list of configs the clients were built with."""
+    built = []
+    core = type(sys)("databricks.sdk.core")
+    core.Config = type("Config", (), {"__init__": lambda self, **kw: setattr(self, "kw", kw)})
+    sdk = type(sys)("databricks.sdk")
+
+    def client(config=None, **kw):
+        built.append(config)
+        return type("W", (), {"files": files})()
+
+    sdk.WorkspaceClient = client
+    sdk.core = core
+    monkeypatch.setitem(sys.modules, "databricks.sdk", sdk)
+    monkeypatch.setitem(sys.modules, "databricks.sdk.core", core)
+    return built
+
+
 class _FakeFiles:
     def __init__(self, listing):
         self.calls, self.listing, self.sizes = [], listing, {}
@@ -2937,9 +2978,7 @@ def test_stage_wheel_env_puts_each_env_wheel_on_the_bundle_volroot_by_its_own_na
     # The artifact Volume dir's plain wheel (another lane's) is never listed, pruned or overwritten.
     stage = _launcher("stage_wheel_to_volume", monkeypatch)
     files = _FakeFiles(["geobrix-0.6.1-py3-none-any.whl"])
-    sdk = type(sys)("databricks.sdk")
-    sdk.WorkspaceClient = lambda **kw: type("W", (), {"files": files})()
-    monkeypatch.setitem(sys.modules, "databricks.sdk", sdk)
+    built = _fake_sdk(monkeypatch, files)
     project = tmp_path / "repo"
     for env in (5, 6):
         (project / "dist" / f"env{env}").mkdir(parents=True)
@@ -2953,6 +2992,7 @@ def test_stage_wheel_env_puts_each_env_wheel_on_the_bundle_volroot_by_its_own_na
     monkeypatch.setattr(sys, "argv", ["stage_wheel_to_volume.py", *args])
 
     assert stage.main() == 0
+    assert [c.kw for c in built] == [_RETRY_BUDGET], "one client, on a Config with retry_timeout_seconds=60"
     envs = (5, 6) if "both" in args else (6,)
     uploads = [c[1] for c in files.calls if c[0] == "upload"]
     assert uploads == [f"/Volumes/c/s/v/geobrix-0.6.0+env{e}-py3-none-any.whl" for e in envs]
@@ -2963,9 +3003,7 @@ def test_stage_wheel_env_puts_each_env_wheel_on_the_bundle_volroot_by_its_own_na
 def _stage_env_wheels(tmp_path, monkeypatch, files, args, short=()):
     """main() of stage_wheel_to_volume for ``args`` against a scratch project with both env wheels built."""
     stage = _launcher("stage_wheel_to_volume", monkeypatch)
-    sdk = type(sys)("databricks.sdk")
-    sdk.WorkspaceClient = lambda **kw: type("W", (), {"files": files})()
-    monkeypatch.setitem(sys.modules, "databricks.sdk", sdk)
+    built = _fake_sdk(monkeypatch, files)
     project = tmp_path / "repo"
     for env in (5, 6):
         (project / "dist" / f"env{env}").mkdir(parents=True)
@@ -2977,6 +3015,7 @@ def _stage_env_wheels(tmp_path, monkeypatch, files, args, short=()):
     monkeypatch.delenv("GBX_ARTIFACT_VOLUME", raising=False)
     monkeypatch.delenv("GBX_BUNDLE_SKIP_WHEEL_UPLOAD", raising=False)
     monkeypatch.setattr(sys, "argv", ["stage_wheel_to_volume.py", *args])
+    stage.built = built
     return stage
 
 
@@ -2992,6 +3031,7 @@ def test_stage_wheel_env_versioned_gives_each_env_its_own_folder_and_keeps_only_
     stage = _stage_env_wheels(tmp_path, monkeypatch, files, ["--env", "both", "--versioned"])
 
     assert stage.main() == 0
+    assert [c.kw for c in stage.built] == [_RETRY_BUDGET], "the client is built on a Config with retry_timeout_seconds=60"
     calls = files.calls
     assert [c for c in calls if c[0] == "upload"] == [
         ("upload", f"{root}/env5/geobrix-0.6.0+env5-py3-none-any.whl"),

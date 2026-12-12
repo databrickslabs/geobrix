@@ -144,44 +144,40 @@ export interface FakeGenieAnswer {
 }
 
 /**
- * The follow-up question (this lease, `this AOI`): both leases are flat and far from a falling gauge, so there are no rows.
- * The SQL is the call the space wrote for it, with the polygon left out.
+ * The follow-up question (a lease by name, or `this AOI`): no falling gauge is near either lease, so there are no rows.
+ * The SQL is the call the space wrote for "Wells in Lease A: basin floor ...", with the lease polygon left out.
  */
 const AOI_ANSWER: FakeGenieAnswer = {
   title: "Wells on slopes over 10% in watersheds with falling gauges",
-  description: "Wells in the AOI on slopes of 10% or more, in watersheds whose gauges are falling.",
+  description: "Wells in the lease on slopes steeper than 10%, in watersheds where stream gauges show a falling trend, steepest first.",
   sql: [
-    "SELECT well_id, state, operator, status, round(slope_pct, 1) AS slope_pct, huc12, watershed, gauges_falling",
+    "SELECT `well_id`, `state`, `operator`, `status`, ROUND(`slope_pct`, 1) AS `slope_pct`, `huc12`, `watershed`, `gauges_falling`",
     "FROM strata.wells_on_slope('<the lease polygon>', 10)",
-    "WHERE gauges_falling > 0",
-    "ORDER BY slope_pct DESC",
+    "WHERE `gauges_falling` > 0",
+    "ORDER BY `slope_pct` DESC",
   ].join("\n"),
-  text: "No wells matched. No watershed that holds wells in this lease has a falling gauge.",
+  text: "There were no wells returned for this lease that are on slopes over 10% and located in watersheds with falling gauges. Nothing matched those conditions.",
   columns: ["well_id", "state", "operator", "status", "slope_pct", "huc12", "watershed", "gauges_falling"],
   rows: [],
 };
 
 /**
- * The basin-wide question: the two watersheds that have wells on slopes over 10% and a falling gauge. The watersheds, states
- * and slopes are real (from `wells_on_slope` over each watershed). The SQL and the wording are a stand-in: capture the
- * space's own in the live rehearsal.
+ * The basin-wide question: the watersheds that have a falling gauge, with their wells on slopes over 10%. The SQL is the
+ * one the space wrote, and the rows are its answer after a replay of the recorded readings (which gauges fall follows the
+ * replay). The space gave the table with no text, so the text here says what the table says.
  */
 const BASIN_ANSWER: FakeGenieAnswer = {
   title: "Watersheds with steep wells and falling gauges",
-  description: "Watersheds that have wells on slopes over 10% and a gauge whose trend is falling.",
-  sql: [
-    "-- stand-in: capture the SQL the space writes in the live rehearsal",
-    "SELECT watershed, state, huc12, count(*) AS wells, min(slope_pct) AS min_slope_pct, max(slope_pct) AS max_slope_pct",
-    "FROM strata.wells_on_slope(<the basin polygon>, 10)",
-    "WHERE gauges_falling > 0",
-    "GROUP BY watershed, state, huc12",
-    "ORDER BY wells DESC",
-  ].join("\n"),
-  text: "Two watersheds match. Chalk Bluff Draw-Pecos River, in New Mexico, has 4 wells on slopes of 10.8 to 21.4%. Hackberry Lake-Pecos River, in Texas, has 2, at 10.1 and 12.5%. Each has a falling gauge.",
-  columns: ["watershed", "state", "huc12", "wells", "min_slope_pct", "max_slope_pct"],
+  description: "Watersheds that have a gauge whose trend is falling, with their wells and the wells on slopes over 10%.",
+  sql: "SELECT * FROM strata.steep_wells_by_watershed(min_slope_pct => 10)",
+  text: "Five watersheds have a falling gauge. Four of them have wells on slopes over 10%: San Solomon Creek-Toyah Creek has 2, and Logan Draw, Outlet Black River and Pierce Canyon on the Pecos have 1 each.",
+  columns: ["huc12", "watershed", "gauges_falling", "wells_total", "wells_steep", "max_slope_pct"],
   rows: [
-    ["Chalk Bluff Draw-Pecos River", "NM", "130600111001", "4", "10.8", "21.4"],
-    ["Hackberry Lake-Pecos River", "TX", "130700070903", "2", "10.1", "12.5"],
+    ["130700030201", "San Solomon Creek-Toyah Creek", "1", "44", "2", "87.05"],
+    ["130600071403", "Logan Draw-Pecos River", "1", "659", "1", "11.59"],
+    ["130600111109", "Outlet Black River", "1", "490", "1", "10.87"],
+    ["130600111403", "Pierce Canyon-Pecos River", "1", "1019", "1", "10.69"],
+    ["130600111407", "Coad Tank-Pecos River", "1", "339", "0", ""],
   ],
 };
 

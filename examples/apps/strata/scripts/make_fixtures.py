@@ -425,18 +425,9 @@ def write_queries(per_zoom):
     dump("aoi_stats_preset", aoi_stats_preset())
 
     # The wells of both leases, one file: aoi_wells.sql returns the ones inside the AOI asked for, and the fake Lakebase counts
-    # in the same file. 318 wells in the hero AOI (the real count: the screening report and PostGIS agree), 2 in the escarpment
-    # lease (the real count). A pad well is drawn from a normal spread round the pad, kept inside the AOI.
-    cx, cy = -103.645, 31.9825
-    hw, hh = 0.02, 0.0175
-    spread = []
-    while len(spread) < 318:
-        dx, dy = RNG.normal(0, 0.007, size=2)
-        if abs(dx) < hw and abs(dy) < hh:
-            spread.append((dx, dy))
-    wells = [{"well_id": f"HW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(cx + dx), "lat": float(cy + dy)} for i, (dx, dy) in enumerate(spread)]
-    wells += [{"well_id": f"EW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(x), "lat": float(y)}
-              for i, (x, y) in enumerate(RNG.uniform([-104.618, 31.582], [-104.582, 31.613], size=(2, 2)))]
+    # in the same file. They are the real wells, as aoi_wells returned them on a workspace: 318 in the hero AOI (the screening
+    # report and PostGIS agree) and 2 in the escarpment lease (fixture_wells.json, beside this script).
+    wells = json.loads((Path(__file__).parent / "fixture_wells.json").read_text())
     dump("aoi_wells", wells)
 
 

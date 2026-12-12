@@ -141,7 +141,7 @@ def test_a_row_that_points_at_nothing_falls_back_to_the_volume(tmp_path, monkeyp
 
 
 def test_fresh_stale_and_missing_in_one_run(tmp_path, monkeypatch):
-    prev = {"b": {"source": "b", "path": str(tmp_path / "b" / "x.json"), "sha256": "ab", "bytes": 3, "status": "fresh"}}
+    prev = {"b": {"source": "b", "path": str(tmp_path / "b" / "x.json"), "sha256": "ab", "bytes": 2, "status": "fresh"}}
     (tmp_path / "b").mkdir()
     (tmp_path / "b" / "x.json").write_text("{}")
     table = FakeTable(prev=prev).install(monkeypatch)
@@ -268,12 +268,29 @@ def test_a_young_copy_that_no_longer_validates_is_fetched_again(tmp_path, monkey
     assert sorted(os.listdir(tmp_path / "usgs_water")) == ["new.json"]
 
 
-def test_a_copy_whose_size_differs_from_the_inventory_is_fetched_again(tmp_path, monkeypatch):
+def test_a_row_whose_bytes_differ_from_the_files_is_rebuilt_from_the_volume(tmp_path, monkeypatch):
+    prev = _fresh_copy(tmp_path, 1)
+    prev["usgs_water"]["bytes"] = 999  # a run swapped, then died before it wrote the table
+    prev["usgs_water"]["sha256"] = "old-sha"
+    table = FakeTable(prev=prev).install(monkeypatch)
+    _run(tmp_path, {"usgs_water": _spec("usgs_water", _boom())}, force=True)
+    row = _by_source(table)["usgs_water"]
+    assert row["status"] == "stale" and row["bytes"] == 8 and row["sha256"] != "old-sha" and len(row["sha256"]) == 64
+
+
+def test_a_row_that_disagrees_with_files_that_do_not_validate_is_dropped(tmp_path, monkeypatch):
     prev = _fresh_copy(tmp_path, 1)
     prev["usgs_water"]["bytes"] = 999
-    FakeTable(prev=prev).install(monkeypatch)
-    _run(tmp_path, {"usgs_water": _spec("usgs_water", _json_files("new.json"))})
-    assert sorted(os.listdir(tmp_path / "usgs_water")) == ["new.json"]
+    (tmp_path / "usgs_water" / "s1.json").write_text("{broken")
+    table = FakeTable(prev=prev).install(monkeypatch)
+    rc = _run(tmp_path, {"usgs_water": _spec("usgs_water", _boom())}, force=True)
+    assert _by_source(table)["usgs_water"]["status"] == "missing" and rc == 1
+
+
+def test_a_row_that_agrees_with_the_files_is_trusted_without_a_hash(tmp_path):
+    prev = _fresh_copy(tmp_path, 1)
+    spec = _spec("usgs_water", _boom())
+    assert land_task.reconcile(prev, [spec], str(tmp_path))["usgs_water"]["sha256"] == "keepme"
 
 
 def test_a_stale_row_is_never_kept(tmp_path, monkeypatch):
@@ -425,3 +442,85 @@ def test_a_failed_run_leaves_no_scratch(tmp_path):
     with pytest.raises(IOError):
         land_task.stage_source(_spec("usgs_water", _boom()), str(tmp_path))
     assert os.listdir(tmp_path / ".tmp") == []
+
+
+# --- the empty fetch, the sweep's check, the describe guard, a forced bad fetch ----------------------------------------
+
+
+def test_an_empty_fetch_never_swaps_over_a_good_folder(tmp_path):
+    dest = _old_folder(tmp_path)
+    with pytest.raises(ValueError, match="usgs_water: the fetch returned no files"):
+        land_task.stage_source(_spec("usgs_water", lambda out_dir: []), str(tmp_path))
+    assert sorted(os.listdir(dest)) == ["o1.json", "o2.json"]
+    assert os.listdir(tmp_path / ".tmp") == []
+
+
+def test_an_empty_fetch_leaves_the_copy_stale_in_a_run(tmp_path, monkeypatch):
+    prev = _fresh_copy(tmp_path, 9)
+    table = FakeTable(prev=prev).install(monkeypatch)
+    rc = _run(tmp_path, {"usgs_water": _spec("usgs_water", lambda out_dir: [])})
+    row = _by_source(table)["usgs_water"]
+    assert row["status"] == "stale" and "no files" in row["note"] and rc == 0
+    assert os.listdir(tmp_path / "usgs_water") == ["s1.json"]
+
+
+def _aside(tmp_path, name="dem-cccc3333.old", body="good"):
+    aside = tmp_path / ".tmp" / name
+    aside.mkdir(parents=True)
+    (aside / "a.json").write_text(f'{{"v": "{body}"}}')
+    return aside
+
+
+def test_the_sweep_drops_a_set_aside_copy_only_when_the_current_folder_validates(tmp_path):
+    spec = _spec("dem", _boom())
+    (tmp_path / "dem").mkdir()
+    (tmp_path / "dem" / "a.json").write_text('{"v": "new"}')
+    aside = _aside(tmp_path)
+    os.utime(aside, (time.time() - 8 * 3600,) * 2)
+    restored, removed = land_task.sweep_tmp(str(tmp_path), specs={"dem": spec})
+    assert restored == [] and removed == ["dem-cccc3333.old"]
+    assert (tmp_path / "dem" / "a.json").read_text() == '{"v": "new"}'
+
+
+def test_the_sweep_restores_a_set_aside_copy_when_the_current_folder_is_bad(tmp_path):
+    spec = _spec("dem", _boom())
+    (tmp_path / "dem").mkdir()
+    (tmp_path / "dem" / "a.json").write_text("{half a copy")  # a swap that died part way
+    aside = _aside(tmp_path)
+    os.utime(aside, (time.time() - 8 * 3600,) * 2)  # old enough to be dropped if the folder were good
+    restored, removed = land_task.sweep_tmp(str(tmp_path), specs={"dem": spec})
+    assert restored == ["dem-cccc3333.old"]
+    assert (tmp_path / "dem" / "a.json").read_text() == '{"v": "good"}'
+    assert any(n.endswith(".bad") for n in os.listdir(tmp_path / ".tmp"))  # the bad folder is kept aside, not deleted
+
+
+def test_the_sweep_restores_when_the_current_folder_is_empty(tmp_path):
+    spec = _spec("dem", _boom())
+    (tmp_path / "dem").mkdir()
+    _aside(tmp_path)
+    restored, _ = land_task.sweep_tmp(str(tmp_path), specs={"dem": spec})
+    assert restored == ["dem-cccc3333.old"] and os.listdir(tmp_path / "dem") == ["a.json"]
+
+
+def test_a_describe_error_becomes_a_note_not_a_crash(tmp_path, monkeypatch):
+    table = FakeTable().install(monkeypatch)
+
+    def broken(path, spec):
+        raise RuntimeError("gdal exploded")
+
+    monkeypatch.setattr(sources, "describe", broken)
+    rc = _run(tmp_path, {"a": _spec("a", _json_files("a.json"))})
+    row = _by_source(table)["a"]
+    assert rc == 0 and row["status"] == "fresh"
+    assert "describe failed: RuntimeError: gdal exploded" in row["note"]
+    assert os.path.exists(tmp_path / "a" / "a.json")  # the copy was swapped in; the table still got written
+
+
+def test_a_forced_run_whose_fetch_fails_validation_keeps_the_old_folder(tmp_path, monkeypatch):
+    prev = _fresh_copy(tmp_path, 0.1, files=("s1.json", "s2.json"))
+    table = FakeTable(prev=prev).install(monkeypatch)
+    rc = _run(tmp_path, {"usgs_water": _spec("usgs_water", _json_files("n1.json", body="{broken"))}, force=True)
+    row = _by_source(table)["usgs_water"]
+    assert row["status"] == "stale" and "not a valid JSON file" in row["note"] and rc == 0
+    assert sorted(os.listdir(tmp_path / "usgs_water")) == ["s1.json", "s2.json"]
+    assert row["sha256"] == "keepme" and row["path"] == prev["usgs_water"]["path"]

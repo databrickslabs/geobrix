@@ -88,11 +88,13 @@ def rmtree_retry(path, tries=5, wait=2.0):
     return False
 
 
-def sweep_tmp(raw_dir, now=None, max_age_s=TMP_MAX_AGE_S):
+def sweep_tmp(raw_dir, now=None, max_age_s=TMP_MAX_AGE_S, specs=None):
     """Tidy `raw/.tmp` at the start of a run; return `(restored, removed)` names.
 
-    A `<source>-<run>.old` folder is a copy a swap set aside: when `raw/<source>` is missing (the run died between the two
-    renames) it goes back, whatever its age. Any other entry older than `max_age_s` is left over from a run that died.
+    A `<source>-<run>.old` folder is a copy a swap set aside. It goes back, whatever its age, when `raw/<source>` is missing
+    (the run died between the two renames) or, with `specs`, does not validate: the bad folder is set aside as
+    `<source>-<run>.bad`. It is dropped only when the current folder is there and valid. Any other entry older than
+    `max_age_s` is left over from a run that died.
     """
     root = os.path.join(raw_dir, TMP_DIR)
     restored, removed = [], []
@@ -102,8 +104,13 @@ def sweep_tmp(raw_dir, now=None, max_age_s=TMP_MAX_AGE_S):
     for name in sorted(os.listdir(root)):
         path = os.path.join(root, name)
         if name.endswith(OLD_SUFFIX):
-            dest = os.path.join(raw_dir, name[: -len(OLD_SUFFIX)].rsplit("-", 1)[0])
-            if not os.path.exists(dest):
+            source = name[: -len(OLD_SUFFIX)].rsplit("-", 1)[0]
+            dest = os.path.join(raw_dir, source)
+            spec = (specs or {}).get(source)
+            good = os.path.exists(dest) and (spec is None or scan_volume(spec, raw_dir, hash_files=False) is not None)
+            if not good:
+                if os.path.exists(dest):
+                    os.replace(dest, os.path.join(root, f"{source}-{uuid.uuid4().hex[:8]}.bad"))
                 os.replace(path, dest)
                 restored.append(name)
                 print(f"... restored {dest} from {name}", flush=True)
@@ -143,6 +150,8 @@ def publish(spec, files, stage, dest, old):
     Every file must pass the source's validator before anything changes under `dest`. The rows (path, sha256, bytes) name
     the files at their final place.
     """
+    if not files:
+        raise ValueError(f"{spec.name}: the fetch returned no files, so the copy on the Volume is left as it is")
     check = sources.validator_for(spec)
     wanted = {os.path.abspath(f) for f in files}
     for f in sorted(wanted):
@@ -237,17 +246,30 @@ def write_inventory(spark, fq, rows):
     ).saveAsTable(fq)
 
 
+def _disk_bytes(path):
+    """The bytes under `path` (a file or a folder)."""
+    if os.path.isdir(path):
+        return sum(os.path.getsize(f) for f in _walk(path))
+    return os.path.getsize(path)
+
+
 def reconcile(prev, specs, raw_dir):
     """`prev` with a row rebuilt from the Volume for each source whose row is missing or points at nothing.
 
     The Volume is the truth and the inventory is a report of it: files from a run that died before it wrote the table,
-    or a table that is empty or gone, still make the last good copy.
+    or a table that is empty or gone, still make the last good copy. A row whose path holds a different number of bytes
+    than the row says (a run that swapped and died before it wrote the table) is rebuilt too.
     """
     out = dict(prev)
     for spec in specs:
         row = out.get(spec.name) or {}
         if row.get("path") and row.get("status") in ("fresh", "stale") and os.path.exists(row["path"]):
-            continue
+            if row.get("bytes") is None or _disk_bytes(row["path"]) == row["bytes"]:
+                continue
+            print(
+                f"... {spec.name}: the files differ from the inventory row; rebuilding it from the Volume", flush=True
+            )
+            out.pop(spec.name)
         found = scan_volume(spec, raw_dir)
         if found is None:
             continue
@@ -313,16 +335,18 @@ def _annotate(planned, specs):
     for name, row in planned.items():
         if row["status"] != "fresh" or not row["files"]:
             continue
-        facts = sources.describe(row["files"][0]["path"], specs[name])
         extra = ""
-        if name == "padus_nm":
-            try:
+        try:
+            facts = sources.describe(row["files"][0]["path"], specs[name])
+            summary = sources.summarize(facts)
+            if name == "padus_nm":
                 extra = sources.blm_surface_stats(row["files"][0]["path"])
                 print(extra, flush=True)
-            except Exception as exc:  # noqa: BLE001 - a report line, not a gate
-                extra = f"BLM stats failed: {type(exc).__name__}: {exc}"
+        except Exception as exc:  # noqa: BLE001 - a report line, not a gate: the row still gets written
+            facts = {"error": f"{type(exc).__name__}: {exc}"}
+            summary = f"describe failed: {facts['error']}"
         row["facts"] = facts
-        row["note"] = "; ".join(x for x in (sources.summarize(facts), sources.NOTES.get(name), extra, row["note"]) if x)
+        row["note"] = "; ".join(x for x in (summary, sources.NOTES.get(name), extra, row["note"]) if x)
 
 
 def report_line(row, fmt, facts):
@@ -334,7 +358,7 @@ def run_land(spark, fq, raw_dir, wanted, specs, force=False, max_age_days=7.0, n
     """Stage `wanted` sources, write the inventory, print the report; return the exit code."""
     now = now or datetime.now(timezone.utc)
     os.makedirs(raw_dir, exist_ok=True)
-    sweep_tmp(raw_dir)
+    sweep_tmp(raw_dir, specs=specs)
     prev = read_prev(spark, f"{fq}.inventory")
     prev = reconcile(prev, [specs[n] for n in wanted], raw_dir)
 

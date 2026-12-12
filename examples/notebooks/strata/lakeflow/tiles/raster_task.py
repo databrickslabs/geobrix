@@ -197,16 +197,13 @@ def derive(spark, c, force=False):
                     name = f"naip_{year}_{os.path.basename(f).rsplit('.', 1)[0]}"
                     p = have(name) or to_cog(stage(f, scratch), f"{d['cogs']}/naip", name)
                     made[name] = {"path": p, "kind": "naip", "vintage": year, "note": "COG of the striped source file"}
-        pic = f"naip_{latest}_rgb_0p6m"
-        if not have(pic):
+        # the RGB picture of the latest flight, by GeoBrix (R.naip_picture); `_rgb` is its name since it is no longer made by rasterio
+        pic = f"naip_{latest}_rgb"
+        if force or not R.picture_is_current(f"{d['cogs']}/{pic}.cog", NAIP_BBOX):  # a picture of an earlier window is made again
             t0 = time.time()
-            local = [stage(f, scratch) for f in by_year[latest]]
-            mosaic = R.mosaic_rgba(local, os.path.join(scratch, "naip.tif"), NAIP_BBOX)
-            say(f"NAIP {latest} picture: {os.path.getsize(mosaic) / 1e6:.0f} MB ({time.time() - t0:.0f}s)")
-            for f in local:
-                os.remove(f)
-            to_cog(mosaic, d["cogs"], pic)
-            os.remove(mosaic)
+            out = R.naip_picture(spark, by_year[latest], NAIP_BBOX, d["cogs"], pic, scratch, f"{d['cogs']}/.work_{pic}")
+            shutil.rmtree(f"{d['cogs']}/.work_{pic}", ignore_errors=True)
+            say(f"NAIP {latest} picture {out}: {os.path.getsize(out) / 1e6:.0f} MB ({time.time() - t0:.0f}s), {R.picture_call(R.NAIP_RES_M)}")
         made["_naip_picture"] = {"path": f"{d['cogs']}/{pic}.cog", "year": latest}
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -246,6 +243,14 @@ def source_of(tileset, made, cogs):
     if tileset == "naip":
         return made["_naip_picture"]["path"]
     return f"{cogs}/{'hillshade_10m' if tileset == 'hillshade' else 'slope_overlay_10m'}.cog"
+
+
+def tileset_meta(name, ts):
+    """The metadata of a raster tileset and its archive; the NAIP one names the GeoBrix calls of its picture."""
+    meta = {"name": name, "description": ts.description, "attribution": ATTRIBUTION[name]}
+    if name == "naip":
+        meta["made_by"] = f"{R.picture_call(R.NAIP_RES_M)} -> sharded rx.rst_xyzpyramid(.., {ts.zmin}..{ts.zmax}, '{ts.fmt}', 256, 'bilinear', 'auto') -> gbx_tiles_write"
+    return meta
 
 
 def check_counts(spark, table, name, path, bounds, ts):
@@ -292,7 +297,7 @@ def build_tiles(spark, c, made, names):
         t0 = time.time()
         table = fq(c, ts.table)
         frame = T.pyramid_frame(spark, jobs, fmt=ts.fmt)
-        meta = {"name": name, "description": ts.description, "attribution": ATTRIBUTION[name]}
+        meta = tileset_meta(name, ts)
         T.write_raster_tileset(spark, frame, table, name, ts.fmt.lower(), metadata=meta)
         drop_stale(spark, c, name, ts.table)
         secs = time.time() - t0
@@ -319,7 +324,7 @@ def publish(spark, c, names):
         ts = T.BY_NAME[name]
         path = f"{folder}/{name}.pmtiles"
         t0 = time.time()
-        gbx_tiles_to_pmtiles(spark, fq(c, ts.table), path, tileset=name, metadata={"name": name, "description": ts.description, "attribution": ATTRIBUTION[name]})
+        gbx_tiles_to_pmtiles(spark, fq(c, ts.table), path, tileset=name, metadata=tileset_meta(name, ts))
         info = pmtiles_info(path)
         header = {k: info[k] for k in ("tile_type", "tile_compression", "min_zoom", "max_zoom", "bounds", "tile_count")}
         say(f"PMTILES {path}: {os.path.getsize(path)} bytes in {time.time() - t0:.1f}s; header {header}")
@@ -516,7 +521,7 @@ def main(argv=None):
     spark.sql(f"USE SCHEMA {c['schema']}")
     from databricks.labs.gbx import register
 
-    register(spark, only=["gbx_rst_fromfile", "gbx_rst_xyzpyramid", "gbx_rst_tooverlappingtiles", "gbx_rst_slope", "gbx_rst_hillshade", "gbx_rst_color_relief", "gbx_rst_stats_partial"])
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_xyzpyramid", "gbx_rst_initnodata", "gbx_rst_band", "gbx_rst_frombands", "gbx_rst_resample_to_res", "gbx_rst_tooverlappingtiles", "gbx_rst_slope", "gbx_rst_hillshade", "gbx_rst_color_relief", "gbx_rst_stats_partial"])
     t_all = time.time()
     made = derive(spark, c, force=ns.force.lower() in ("1", "true", "yes")) if {"derive", "rasters", "tiles"} & set(steps) else {}
     if "rasters" in steps:

@@ -18,8 +18,9 @@ What is here:
   of the same method, and of the overlay, is `tests/terrain_oracle.py`, which checks the result.
 - The slope overlay (coral from a 10% grade, clear below) is `gbx_rst_color_relief` with `slope_color_table()`, run on the tiles of
   the slope COG by the same `terrain_tiles` and `mosaic_to_cog`; a pointwise colouring needs no overlap, so it is cut with none.
-- `mosaic_rgba` joins the NAIP files of one vintage into a 3-band picture with an alpha band: a GeoBrix web tile maps a
-  fourth band to alpha, so the near-infrared band must not reach the renderer.
+- `naip_picture` joins the NAIP files of one flight into an RGB picture COG with GeoBrix (`gbx_rst_band`, `gbx_rst_frombands`,
+  `gbx_rst_initnodata`, `mint_vrt`): a GeoBrix web tile maps a fourth band to alpha, so the near-infrared band must not reach the
+  renderer, and black is NoData so the corners of a file are transparent.
 - `window_nlcd` cuts the basin out of the CONUS land-cover file through `/vsizip/` and gives it an authority code.
 - `raster_row` is one row of the `rasters` table.
 - `aoi_raster_stats` is the host form of the UC function `aoi_raster_stats` (serving/sql/aoi_raster_stats.sql).
@@ -203,41 +204,86 @@ def mosaic_warp(files, dst_path, bounds_4326, res=DEM_RES_M, crs=UTM, nodata=NOD
     return dst_path
 
 
-def mosaic_rgba(files, dst_path, bounds_4326, res=NAIP_RES_M, crs=UTM, block=2048, tile=512):
-    """Join imagery `files` into a 4-band uint8 grid: the first three bands, and an alpha band that is 255 where a file has
-    a pixel that is not black (the NoData collar of a NAIP file is black). An earlier file wins where two overlap."""
-    import rasterio
-    from rasterio.enums import Resampling
-    from rasterio.warp import reproject
-    from rasterio.windows import Window
+PICTURE_CHUNK = 1024  # pixels of the picture per chunk: a chunk of a 0.3 m file read for a 0.6 m picture is 2048 pixels, 16 MiB with 4 bands
 
+
+def picture_call(res, bands=(1, 2, 3)):
+    """The GeoBrix calls that make a NAIP picture (`naip_picture`), as text, for a table comment and a tileset's metadata."""
+    r = f"{float(res):g}"
+    picked = ", ".join(f"rx.rst_band(w, {b})" for b in bands)
+    return (
+        "for each pixel size of the flight: mint_vrt(<its files>); for each 1024-pixel chunk of the picture: "
+        f"w = rx.rst_initnodata(rx.rst_fromfile(<vrt>, None, <chunk + 1 pixel>, 'EPSG:26913')), "
+        f"rx.rst_resample_to_res(w, {r}, {r}, 'average' finer, 'bilinear' coarser) where the pixel size is not {r} m, "
+        f"rx.rst_initnodata(rx.rst_frombands(array({picked}))) -> gtiff_gbx -> mint_vrt -> prepare_cog"
+    )
+
+
+def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM):
+    """Whether the picture COG at `path` is the one `naip_picture` makes now: there, and on the grid of `bounds_4326` at `res` (a
+    picture of an earlier window, after `NAIP_BBOX` moved, is not)."""
+    import rasterio
+
+    if not os.path.exists(path):
+        return False
     transform, width, height = _grid(bounds_4326, crs, res)
-    meets = _src_bounds(files, crs)
-    srcs = [rasterio.open(f) for f in files]
-    try:
-        with rasterio.open(dst_path, "w", **_profile(width, height, 4, "uint8", crs, transform, None, tile)) as d:
-            for r0 in range(0, height, block):
-                for c0 in range(0, width, block):
-                    h, w = min(block, height - r0), min(block, width - c0)
-                    bb = _block_bounds(transform, r0, c0, h, w)
-                    blk_tf = transform * rasterio.Affine.translation(c0, r0)
-                    out = np.zeros((4, h, w), dtype="uint8")
-                    for s, sb in zip(srcs, meets):
-                        if not _hit(sb, bb):
-                            continue
-                        tmp = np.zeros((3, h, w), dtype="uint8")
-                        reproject(
-                            rasterio.band(s, [1, 2, 3]), tmp, dst_transform=blk_tf, dst_crs=crs, dst_nodata=0, src_nodata=0,
-                            resampling=Resampling.average if s.res[0] < res else Resampling.bilinear, init_dest_nodata=True,
-                        )
-                        fresh = (tmp.max(axis=0) > 0) & (out[3] == 0)
-                        out[:3, fresh] = tmp[:, fresh]
-                        out[3, fresh] = 255
-                    d.write(out, window=Window(c0, r0, w, h))
-    finally:
-        for s in srcs:
-            s.close()
-    return dst_path
+    with rasterio.open(path) as s:
+        t = s.transform
+        return abs(t.c - transform.c) < res and abs(t.f - transform.f) < res and abs(s.width - width) <= 1 and abs(s.height - height) <= 1 and abs(t.a - res) < 1e-6
+
+
+def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, res=NAIP_RES_M, crs=UTM, chunk=PICTURE_CHUNK, bands=(1, 2, 3)):
+    """The RGB picture COG of one NAIP flight over `bounds_4326`, `<cog_dir>/<name>.cog`, made by GeoBrix (`picture_call`).
+    `bands=(1, 2, 3, 4)` keeps the near-infrared too: a mosaic of one pixel size of a flight of two, for the change act.
+
+    A NAIP file's fourth band is near-infrared, and a GeoBrix web tile maps a fourth band to alpha, so the picture keeps bands
+    1-3. Black (0) is NoData (`gbx_rst_initnodata`), so the black corners of a file are transparent and a neighbour's pixels show
+    through them in the mosaic. A flight of two pixel sizes (Texas 0.6 m, New Mexico 0.3 m) has a VRT for each; a chunk of the
+    other size is resampled to `res`. Each chunk reaches one pixel past its edge, so the chunks overlap and leave no seam.
+    Returns the COG path.
+    """
+    import rasterio
+    from databricks.labs.gbx import manager
+    from databricks.labs.gbx.ds._listing import list_files
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
+    from rasterio.warp import transform_bounds
+
+    by_res = {}
+    for f in files:
+        with rasterio.open(f) as s:
+            by_res.setdefault(round(abs(s.res[0]), 3), []).append(f)
+    transform, width, height = _grid(bounds_4326, crs, res)
+    os.makedirs(work_dir, exist_ok=True)
+    manager.register_sources(spark, only=["gtiff_gbx"])
+    rows = []
+    for i, (gres, group) in enumerate(sorted(by_res.items())):
+        vrt = mint_vrt(sorted(group), out=os.path.join(work_dir, f"{name}_{gres:g}m.vrt"))
+        with rasterio.open(vrt) as s:
+            vb = transform_bounds(s.crs, crs, *s.bounds)
+        for r0 in range(0, height, chunk):
+            for c0 in range(0, width, chunk):
+                x0 = transform.c + (c0 - 1) * res
+                x1 = transform.c + (min(c0 + chunk, width) + 1) * res
+                y1 = transform.f - (r0 - 1) * res
+                y0 = transform.f - (min(r0 + chunk, height) + 1) * res
+                if x0 < vb[2] and x1 > vb[0] and y0 < vb[3] and y1 > vb[1]:
+                    wkt = f"POLYGON(({x0} {y0}, {x1} {y0}, {x1} {y1}, {x0} {y1}, {x0} {y0}))"
+                    rows.append((f"{name}_g{i}_r{r0:06d}_c{c0:06d}", vrt, wkt, float(gres)))
+    import shutil
+
+    out_dir = os.path.join(work_dir, "chunks")
+    shutil.rmtree(out_dir, ignore_errors=True)
+    for gres in sorted({r[3] for r in rows}):
+        part = [r for r in rows if r[3] == gres]
+        df = spark.createDataFrame(part, "source string, vrt string, geom string, gres double").repartition(max(1, min(len(part), 128)), "source")
+        w = rx.rst_initnodata(rx.rst_fromfile(F.col("vrt"), None, F.col("geom"), crs))
+        if gres != res:
+            w = rx.rst_resample_to_res(w, res, res, "average" if gres < res else "bilinear")
+        rgb = rx.rst_initnodata(rx.rst_frombands(F.array(*[rx.rst_band(F.col("w"), b) for b in bands])))
+        df.select("source", w.alias("w")).select("source", rgb.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").mode("append").save(out_dir)
+    return mosaic_to_cog(list_files(out_dir, r".*\.tiff?$"), cog_dir, name, scratch)
 
 
 # --- NLCD -----------------------------------------------------------------------------------------------------------------

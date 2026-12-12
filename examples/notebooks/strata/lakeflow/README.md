@@ -78,9 +78,10 @@ The BLM surface of New Mexico is dissolved with `st_union_agg` into one multipol
 The tileset `vector_basin` has five layers: `watersheds`, `federal_land`, `pipelines`, `roads` and `wells`. `federal_land` carries the tile property `hero` (1 for the BLM surface, which the map draws in gold). Choices that shape the tiles:
 
 - **The watershed levels draw in their own zooms:** HU4 at z5-7, HU8 at z8-10 and HU12 at z11-15. The three levels are nested, so drawn together they would lie on top of each other.
+- **A well carries `status`, `operator`, `spud_year` (a number; the Texas wells have none), `state` and `well_id`, the id only from z12:** the id is different for each well and does not compress; in the densest z9 tile (14,000 wells) it would be 340 KB of a 545 KB tile, and the other four properties are 33 KB.
 - **The wells are thinned at the low zooms:** one in 16 at z5-7, one in 8 at z8, one in 2 at z9 and all of them from z10, chosen by a hash of the well id, so a well drawn at a low zoom is drawn at every higher one. With all 213,057 wells the largest tile was 2.4 MB at z5.
 - **A monster polygon is cut along the z7 grid before its pyramid.** A pyramid clips the whole geometry once for each tile in its box, which is about 26 minutes for the BLM surface at z14 and z15. Each piece reaches a tile buffer past its cell and keeps only the tiles of its own cell, so no outline shows at the cut.
-- **The tiles are gzipped,** in the table and in the archive: the largest tile is about 190 KB (500 KB uncompressed) and the archive 86 MB (110 MB before).
+- **The tiles are gzipped,** in the table and in the archive: the largest tile is about 220 KB (500 KB uncompressed) and the archive 86 MB (110 MB before).
 - **There is one tile table for each tile type,** because a GeoBrix tile table holds one type. The vector tiles are in `tiles_mvt`, the only tile table this task writes. Raster tilesets get a table of their own for each type. The serving step adds a view `tiles` over the per-type tables, with a `tile_type` column; until it exists the map reads the tiles from the PMTiles archive on the Volume.
 - **These tables are written by the task, not by the pipeline,** so the pipeline update stays short and each step can run again alone.
 

@@ -67,7 +67,7 @@ def test_each_zoom_reads_its_band_and_the_roads_have_no_band_0():
     fed = V.plan(V.BY_NAME["federal_land"])
     assert [(j.band, j.zmin, j.zmax) for j in fed] == [(0, 5, 7), (1, 8, 10), (2, 11, 13), (3, 14, 15)]
     assert [(j.band, j.zmin, j.zmax) for j in V.plan(V.BY_NAME["roads"])] == [(1, 9, 10), (2, 11, 13), (3, 14, 15)]
-    assert [(j.band, j.zmin, j.zmax, j.keep_every) for j in V.plan(V.BY_NAME["wells"])] == [(None, 5, 7, 16), (None, 8, 8, 8), (None, 9, 9, 2), (None, 10, 15, 1)]
+    assert [(j.band, j.zmin, j.zmax, j.keep_every) for j in V.plan(V.BY_NAME["wells"])] == [(None, 5, 7, 16), (None, 8, 8, 8), (None, 9, 9, 2), (None, 10, 11, 1), (None, 12, 15, 1)]
 
 
 def test_each_watershed_level_draws_in_its_own_zooms():
@@ -156,11 +156,41 @@ def test_wells_are_thinned_at_the_low_zooms_and_each_zoom_holds_the_one_before(s
         tiles = V.tile_rows(wells, layer, job._replace(zmax=job.zmin), geo=GEO).collect()
         drawn[job.zmin] = {f["properties"]["status"] for t in tiles for f in decode(t.mvt_bytes)["wells"]["features"]}
     zooms = sorted(drawn)
-    assert zooms == [5, 8, 9, 10]
-    assert 4000 / 16 * 0.7 < len(drawn[5]) < 4000 / 16 * 1.3 and len(drawn[10]) == 4000, {z: len(v) for z, v in drawn.items()}
+    assert zooms == [5, 8, 9, 10, 12]
+    assert 4000 / 16 * 0.7 < len(drawn[5]) < 4000 / 16 * 1.3 and len(drawn[10]) == 4000 == len(drawn[12]), {z: len(v) for z, v in drawn.items()}
     for lower, higher in zip(zooms, zooms[1:]):
         assert drawn[lower] <= drawn[higher], (lower, higher)  # a well drawn at a low zoom is drawn at every higher one
-    assert [j.keep_every for j in V.plan(layer)] == [16, 8, 2, 1]
+    assert [j.keep_every for j in V.plan(layer)] == [16, 8, 2, 1, 1]
+
+
+def test_a_well_carries_its_status_operator_spud_year_state_and_id_from_z12(spark):
+    """The tooltips read these. A Texas well has no spud date, so it has no `spud_year`; a NULL operator is left out of the tile.
+    The id is a different string for each well and does not compress, so it is only in the tiles from z12."""
+    import datetime
+
+    pt = lambda x: shapely.to_wkb(shapely.Point(-103.5 + x, 32.0))  # noqa: E731
+    rows = [
+        ("TX-1", "TX-1", "producing", "ACME OIL", None, "TX", pt(0.0)),
+        ("NM-2", "NM-2", "plugged", None, datetime.date(1987, 5, 17), "NM", pt(0.001)),
+    ]
+    wells = spark.createDataFrame(rows, "feature_id string, well_id string, status string, operator string, spud_date date, state string, geom binary").withColumn("asset_id", F.lit("strata.wells"))
+    layer = V.BY_NAME["wells"]
+
+    def props(job):
+        tiles = V.tile_rows(wells, layer, job._replace(zmax=job.zmin), geo=GEO).collect()
+        return {f["properties"]["state"]: f["properties"] for t in tiles for f in decode(t.mvt_bytes)["wells"]["features"]}
+
+    jobs = {j.zmin: j for j in V.plan(layer)}
+    high = props(jobs[12])
+    assert high == {
+        "TX": {"status": "producing", "operator": "ACME OIL", "state": "TX", "well_id": "TX-1"},
+        "NM": {"status": "plugged", "spud_year": 1987, "state": "NM", "well_id": "NM-2"},
+    }
+    low = props(jobs[10])
+    assert low == {s: {k: v for k, v in p.items() if k != "well_id"} for s, p in high.items()}
+    assert jobs[10].omit == ("well_id",) and jobs[12].omit == () and jobs[5].omit == ("well_id",)
+    fields = [m for m in V.vector_layers_metadata() if m["id"] == "wells"][0]["fields"]
+    assert fields == {"status": "String", "operator": "String", "spud_year": "Number", "state": "String", "well_id": "String"}
 
 
 def test_the_watershed_levels_of_each_band():

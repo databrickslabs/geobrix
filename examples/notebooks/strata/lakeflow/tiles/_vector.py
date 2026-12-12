@@ -10,6 +10,8 @@ Choices that shape the tiles (each is also in the bundle README):
 
 - **The watershed levels draw in their own zooms** (HU4 at z5-7, HU8 at z8-10, HU12 at z11-15). They are nested, so drawn
   together they would lie on top of each other.
+- **A well carries its status, operator, spud year, state and id; the id only from z12** (`WELL_ID_ZOOM`): it is unique for each well, so it
+  does not compress, and in the densest z9 tile it is most of the tile.
 - **The wells are thinned at the low zooms** (`WELL_THINNING`): one in 16 at z5-7, one in 8 at z8, one in 2 at z9, all from z10.
   With all 213,057 wells the largest tile was 2.4 MB at z5. A well drawn at a low zoom is drawn at every higher one.
 - **A monster polygon is cut along the z7 grid** before its pyramid. A pyramid clips the whole geometry once for each tile in
@@ -46,20 +48,31 @@ LAYERS = (
     Layer("federal_land", "silver_federal_land", "lod_federal_land", 5, (("name", "unit_name"), ("mang_name", "mang_name"), ("acres", "gis_acres"))),
     Layer("pipelines", "silver_pipelines", "lod_pipelines", 5, (("pipeline_type", "pipeline_type"), ("operator", "operator"))),
     Layer("roads", "silver_roads", "lod_roads", 9, (("road_class", "road_class"),)),
-    Layer("wells", "wells", None, 5, (("status", "status"),)),
+    Layer("wells", "wells", None, 5, (("status", "status"), ("operator", "operator"), ("spud_year", "spud_date"), ("state", "state"), ("well_id", "well_id"))),
 )
 BY_NAME = {layer.name: layer for layer in LAYERS}
+
+# Tile properties that are a function of the silver column: the spud year is the year of `spud_date` (a Number; NULL for the Texas wells, which
+# carry no spud date, and a NULL property is left out of the tile).
+DERIVED_ATTRS = {"spud_year": F.year}
+NUMBER_ATTRS = ("huc_level", "hero", "acres", "spud_year")
 
 # The watershed levels are nested, so each level draws in its own run of zooms: the basin (HU4), the sub-basins (HU8), the
 # small watersheds (HU12). They line up with the bands.
 WATERSHED_LEVEL_ZOOMS = {4: (5, 7), 8: (8, 10), 12: (11, 15)}
 
 # keep_every: a job draws one feature in `keep_every`, chosen by a hash of its id (the wells at the low zooms; see WELL_THINNING)
-Job = namedtuple("Job", "layer band zmin zmax huc_level monsters keep_every", defaults=(1,))
+# omit: tile properties the job leaves out (the well id below `WELL_ID_ZOOM`)
+Job = namedtuple("Job", "layer band zmin zmax huc_level monsters keep_every omit", defaults=(1, ()))
 
 # 213,000 wells in one tile are a 2.4 MB tile at z5 and a blob on the map. A well drawn at a low zoom is drawn at every higher
 # one (each divisor divides the one before), so the dots only fill in as the map zooms. (first zoom, last zoom, keep one in n.)
-WELL_THINNING = ((5, 7, 16), (8, 8, 8), (9, 9, 2), (10, 15, 1))
+WELL_THINNING = ((5, 7, 16), (8, 8, 8), (9, 9, 2), (10, 11, 1), (12, 15, 1))
+
+# A well carries its status, operator, spud year, state and id. The id is a different string for every well, so it does not compress:
+# in the densest tile (z9, 14,000 wells) it is 340 KB of a 545 KB tile, and the other four properties together are 33 KB. So the tiles
+# carry the id only from this zoom, where a tile holds a few thousand wells at most; below it a well is told apart by its position.
+WELL_ID_ZOOM = 12
 
 
 def lod_layers():
@@ -79,7 +92,7 @@ def plan(layer: Layer, zmax: int = MAX_ZOOM):
     watersheds, in whose band the feature with the most vertices is tiled by `cells`. A watershed job also names its HUC level.
     """
     if layer.lod is None:
-        return [Job(layer.name, None, max(a, layer.first_zoom), min(b, zmax), None, False, n) for a, b, n in WELL_THINNING if a <= zmax]
+        return [Job(layer.name, None, max(a, layer.first_zoom), min(b, zmax), None, False, n, ("well_id",) if b < WELL_ID_ZOOM else ()) for a, b, n in WELL_THINNING if a <= zmax]
     jobs = []
     for band in bands_of(layer):
         zooms = zooms_of_band(band, lo=layer.first_zoom, hi=zmax)
@@ -107,9 +120,9 @@ def zoom_of_layer(layer: Layer, z: int) -> bool:
     return any(j.zmin <= z <= j.zmax for j in plan(layer))
 
 
-def attrs_column(layer: Layer, df, feature_col: str = "feature_id"):
-    """`df` with an `attrs` struct: the layer's tile properties. Federal land adds `hero` (1 for the hero polygon, else 0)."""
-    cols = [F.col(src).alias(prop) for prop, src in layer.attrs if src in df.columns]
+def attrs_column(layer: Layer, df, feature_col: str = "feature_id", omit=()):
+    """`df` with an `attrs` struct: the layer's tile properties, less those named in `omit`. Federal land adds `hero` (1 for the hero polygon, else 0)."""
+    cols = [DERIVED_ATTRS.get(prop, lambda c: c)(F.col(src)).alias(prop) for prop, src in layer.attrs if src in df.columns and prop not in omit]
     if layer.name == "federal_land":
         cols.append(F.when(F.col(feature_col) == HERO_FEATURE_ID, 1).otherwise(0).alias("hero"))
     return df.withColumn("attrs", F.struct(*cols))
@@ -140,7 +153,7 @@ def tile_rows(df, layer: Layer, job: Job, geo=MONSTER, cell_zoom=None, monsters=
     # RUST-REVISIT: the per-feature, per-tile loop is `pyvx/_mvt.py::pyramid_tiles` (GEOS clip, move to tile pixels, MVT encode in
     # Python). `tiles_task.profile_stages` times the three stages; the register row is in section 7 of the Rust register.
     cz = CELL_ZOOM if cell_zoom is None else cell_zoom
-    d = attrs_column(layer, df)
+    d = attrs_column(layer, df, omit=job.omit)
     if job.huc_level is not None:
         d = d.where(F.col("huc_level") == job.huc_level)
     if job.keep_every > 1:
@@ -164,7 +177,7 @@ def vector_layers_metadata():
     """The `vector_layers` list of the PMTiles/TileJSON metadata: each layer's id, zoom range and tile properties."""
     out = []
     for layer in LAYERS:
-        fields = {prop: ("Number" if prop in ("huc_level", "hero", "acres") else "String") for prop, _ in layer.attrs}
+        fields = {prop: ("Number" if prop in NUMBER_ATTRS else "String") for prop, _ in layer.attrs}
         if layer.name == "federal_land":
             fields["hero"] = "Number"
         zooms = sorted(z for j in plan(layer) for z in range(j.zmin, j.zmax + 1))

@@ -32,14 +32,15 @@ export const NOT_SENT = { recorded: true, sent: false, message: "recorded mode: 
 
 /**
  * The POSTs that only read, and so may go live from recorded mode when the recording lacks them: the screening, the
- * analytics and live queries, the PostGIS count and Genie. Every other request that is not a GET or HEAD is refused.
+ * analytics and live queries and the PostGIS count. Every other request that is not a GET or HEAD is refused. Genie is
+ * not on the list: a question it is asked live starts a new conversation in the space, which is a write, so a question
+ * the recording lacks is refused ("not sent"), and one it holds plays back.
  */
 export const READ_POSTS: readonly RegExp[] = [
   /^\/api\/engines\/screen$/,
   /^\/api\/analytics\/query\/[^/]+$/,
   /^\/api\/live\/query\/[^/]+$/,
   /^\/api\/lakebase\/postgis$/,
-  /^\/api\/genie\/.+$/,
 ];
 
 /** A path as the routes see it: decoded, lower-cased, `//` collapsed, no trailing slash. Express matches case-insensitively and ignores a trailing slash. */
@@ -54,7 +55,12 @@ export function normalisePath(path: string): string {
   return p.length > 1 ? p.replace(/\/+$/, "") : p;
 }
 
-/** Whether recorded mode refuses this request unless the recording holds it: anything that is not a GET or HEAD, bar the read POSTs. */
+/**
+ * Whether recorded mode refuses this request unless the recording holds it: anything that is not a GET or HEAD, bar the
+ * read POSTs. The guarantee is for the client this app ships, which sends `x-strata-recorded` on every call in recorded
+ * mode. The server reads that header and nothing else (not a query parameter, not a cookie), so a request made without
+ * it is not in recorded mode, and nothing here stops it.
+ */
 export function mustNotSend(method: string, path: string): boolean {
   const m = method.toUpperCase();
   if (m === "GET" || m === "HEAD") return false;

@@ -150,6 +150,8 @@ describe("the Genie stream", () => {
 
   test("a space that is not connected, another HTTP error and a dropped connection each say what happened", async () => {
     await expect(askGenie("q", { connect: connectOf([], new Error("HTTP 404")).connect })).rejects.toThrow(/not connected/);
+    // recorded mode refuses a question the recording lacks: said plainly, not as a failure of Genie
+    await expect(askGenie("q", { connect: connectOf([], new Error("HTTP 409")).connect })).rejects.toThrow("Recorded mode: this question was not sent. Press R to go live.");
     await expect(askGenie("q", { connect: connectOf([], new Error("HTTP 502")).connect })).rejects.toThrow("Genie answered 502");
     await expect(askGenie("q", { connect: connectOf([], new TypeError("network error")).connect })).rejects.toThrow("network error");
   });

@@ -98,7 +98,7 @@ export async function askGenie(question: string, { connect = connectSSE as Conne
   const answered = events.some((e) => e.type === "message_result" || e.type === "error");
   if (failure && !answered) {
     const msg = failure instanceof Error ? failure.message : String(failure);
-    throw new Error(/HTTP 404/.test(msg) ? "the Genie space is not connected to this app" : /HTTP \d+/.test(msg) ? `Genie answered ${msg.replace("HTTP ", "")}` : msg);
+    throw new Error(/HTTP 404/.test(msg) ? "the Genie space is not connected to this app" : /HTTP 409/.test(msg) ? "Recorded mode: this question was not sent. Press R to go live." : /HTTP \d+/.test(msg) ? `Genie answered ${msg.replace("HTTP ", "")}` : msg);
   }
   if (events.length === 0) throw new Error("Genie sent no answer");
   return summarize(events);

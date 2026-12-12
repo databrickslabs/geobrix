@@ -59,25 +59,102 @@ Panels that are not built yet show a small "coming" note in dev builds only.
 
 `client/src/diagrams/` holds one React SVG component per architecture diagram. A step names its diagram in `acts.yaml`, and `client/src/registry.tsx` maps the name to the component.
 
+- An architecture step scales to fit down to a 1280 px wide window, where the smallest label is about 10 px. A narrower window scrolls.
 - A diagram draws up to the reveal stage it is given. Anything past that stage is `display: none`, so it animates in when the stage shows. Each step's `reveals` count must match the stages the diagram uses; a test checks that every reveal shows something.
 - The SVGs keep their dark-stage colours as attributes. `client/src/styles/diagrams.css` remaps them in the light theme, so a new colour needs a rule there.
 - Motion uses the shared classes (`reveal`, `draw`, `pulse`). Reduced motion turns them off and hides the moving dots.
 - Logos are the projects' own files, linked to the project sites. See `client/src/diagrams/LOGOS.md` before adding one.
-- `open-spatial-types` is built and registered but no step names it yet.
+- `open-spatial-types` is the diagram of the `reg-types` step.
 
 ## Run
 
 ```bash
 bash scripts/commands/gbx-app-dev.sh --app strata --client-only   # the shell alone, no workspace
 bash scripts/commands/gbx-app-dev.sh --app strata                 # with the server, needs databricks.env
+pnpm dev:fixtures                                                 # a fixture server on 3101: tiles, engines, replay, Lakebase, Genie
 ```
 
-Copy `databricks.env.example` to `databricks.env` for the full run. Deploy with `gbx:app:deploy --app strata --profile <profile>`, after filling in `databricks.override.yml` from its example.
+`pnpm dev:fixtures` serves fakes with set delays. `curl 'localhost:3101/dev/engine?rt=3000&screen=3000&lookup=300'` changes them. Run the client against it with `PORT=3101 gbx-app-dev.sh --app strata --client-only`. `scripts/make_fixtures.py` rebuilds the fixtures.
 
-## Test
+Copy `databricks.env.example` to `databricks.env` for the full run. Fill in `databricks.override.yml` from its example, then deploy:
 
 ```bash
-pnpm test --run
+gbx:app:deploy --app strata --profile <profile> --target dev   # rehearses, and may write recordings
+gbx:app:deploy --app strata --profile <profile> --target run   # the talk: no rehearsal, the volume read only
+```
+
+## Configuration
+
+The app reads its resources from `app.yaml`, and the bundle in `databricks.yml` supplies them.
+
+- `STRATA_DATA_VOLUME` is the data-volume resource. The catalog, the schema and `<volume>/tiles` follow from its path. `STRATA_CATALOG`, `STRATA_SCHEMA` and `STRATA_TILES_DIR` override them.
+- `STRATA_WAREHOUSE_ID` and `STRATA_RT_WAREHOUSE_ID` are the SQL warehouse and the Lakehouse RT warehouse.
+- Bundle variables in `databricks.override.yml`: `catalog`, `schema`, `volume`, `warehouse_id`, `rt_warehouse_id`, `genie_space_id`, `lakebase_branch` and `lakebase_database`.
+- `STRATA_REPLAY_FILE` names the replay file. By default it is the newest `usgs_*.jsonl` in `<volume>/replay`. `STRATA_ZEROBUS_ENDPOINT` is needed only when the workspace cannot supply it.
+- `STRATA_BURST_MAX_USERS` and `STRATA_BURST_MAX_SECONDS` cap the burst (100 and 30 by default).
+- `STRATA_LAKEBASE_WELLS_TABLE` and `STRATA_LAKEBASE_WKB_COLUMN` name the synced wells table and its WKB column. `LAKEBASE_ENDPOINT` comes from the `postgres` resource.
+
+The app's service principal needs these grants. The bundle's resources give the first two when it deploys.
+
+- `CAN USE` on both warehouses, and `READ VOLUME` on the data volume.
+- `USE CATALOG` and `USE SCHEMA` on the Strata schema, and `SELECT` on its tables, including `telemetry_raw`.
+- `MODIFY` on `telemetry_raw`, because the replay signs in as the app's own service principal.
+- `EXECUTE` on `aoi_raster_stats`, `screen_aoi`, `assets_near` and `latest_readings`.
+- In Lakebase, `SELECT` and `INSERT` on `saved_aoi`, `USAGE` on its id sequence, and `SELECT` on the synced wells table.
+
+## Map and tiles
+
+The Tiles select in the footer switches the map between the Volume archive, DBSQL and Lakehouse RT.
+
+- An engine that takes over 1.5 s is skipped for 5 s. The Volume serves instead, and the footer shows a badge.
+- An engine tile missing from `strata.tiles` is served from the Volume (`x-strata-source: volume;fallback=missing`). Rebuild the two copies together.
+- Tiles, archive headers and resolved layers are cached for 10 minutes, so a rebuilt tileset shows up without a restart.
+- The routes are `/api/tiles/:source/:tileset/:z/:x/:y` and `/api/pmtiles/<tileset>.pmtiles`, which supports range requests.
+
+## Telemetry, engines, Lakebase and the agent
+
+- **Replay.** `POST /api/replay/start`, `/stop` and `GET /status` push recorded gauge readings into Delta through Zerobus. One replay runs per process. The dots on the map follow the live readings.
+- **Engines.** `POST /api/engines/screen` runs the screening report on a SQL warehouse. `POST /api/engines/burst` sends paced lookups to Lakehouse RT and reports p50, p95 and queries per second.
+- **Lakebase.** `POST /api/lakebase/aoi` saves an area of interest, and `POST /api/lakebase/postgis` counts wells in it with PostGIS.
+- **Agent.** The Genie panel asks the question in `explainers.yaml` through the AppKit Genie route.
+- **Live queries.** `POST /api/live/query/:key` runs the queries that are asked every few seconds. It never caches.
+
+The times shown are measured at the app server, from request to answer. The DBSQL time includes polling and any cold start.
+
+## Rehearsal and recorded mode
+
+A rehearsal records every `/api` response with the time it took, so the talk can run without the warehouses.
+
+- The rehearsal is off unless `STRATA_REHEARSAL=1`. The bundle's `dev` target sets it, and `run` does not.
+- Open the presenter menu with Shift+P, or `?presenter=1`. It starts and stops a rehearsal, picks the recording and shows the timer.
+- `STRATA_RECORD=1` starts a rehearsal at boot, under `<STRATA_RECORD_NAME>-<date>-<time>`. `STRATA_RECORD_OVERWRITE=1` uses and replaces the exact name.
+- Recordings go to `STRATA_RECORDINGS_DIR`, a Volume path (default `<data volume>/recordings`). Each recording is capped at 50 MB. The app writes with the Files API, so it needs `WRITE_VOLUME`. A write that fails shows in the menu as an error.
+- Play one back with `?recorded=<name>` or the R key. This needs no switch. Answers come after their recorded time, and a Genie stream plays with its recorded timing.
+- The footer shows `recorded`. Volume tiles stay live. An engine tile that was not recorded comes from the Volume and is marked.
+- Recorded mode never sends a change. The server answers a 409 to every request that is not a GET or HEAD, unless the recording holds it or it is a read-only POST. The read-only POSTs are the screening, the queries and the PostGIS count. A Genie question the recording lacks is refused too, because it would start a conversation.
+- The replay, burst and save buttons are off when there is no recording to play.
+- That guarantee covers the client this app ships, which sends the recorded header on every call. A request without the header is not recorded mode.
+
+## Tests
+
+```bash
+pnpm test --run     # Vitest; runs pnpm extract first, and builds the client to check that the map worker ships
 pnpm lint
 pnpm typecheck
+pnpm exec playwright install chromium   # once
+pnpm e2e                                # builds the client, then runs Playwright
 ```
+
+`pnpm e2e` serves the built client from the fixture server in recorded mode. It needs no workspace.
+
+- It walks every step forward and back at 1280x720 and 1920x1080, in both themes. It checks for no scrollbars and no console errors.
+- It runs axe with no serious or critical violations, and checks reduced motion and the theme toggle.
+- `pnpm e2e:run` skips the build. `pnpm e2e:fixture` rebuilds the recording in `e2e/fixtures/recording/e2e/`, which must stay under 1 MB.
+
+## Slides
+
+`pnpm build:client && pnpm slides` writes 2560x1440 PNGs of the Hook's first step and each Close step to `slides/`, which git ignores. The options are `--theme light`, `--out <folder>`, `--chrome` and `--url <origin>`.
+
+## Notices
+
+The accessibility checks use `@axe-core/playwright` and `axe-core`, which are licensed under the Mozilla Public License 2.0. They are development dependencies installed from npm. They are not copied into this repository or shipped in the app. Playwright is Apache-2.0.

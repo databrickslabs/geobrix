@@ -355,11 +355,13 @@ test("mustNotSend refuses every method but GET and HEAD unless it is a read POST
   expect(mustNotSend("POST", "/api/rehearse/stop")).toBe(true);
   expect(mustNotSend("POST", "/api/new/thing")).toBe(true);
   for (const r of READING) expect(mustNotSend("POST", r)).toBe(false);
-  for (const r of ["/api/analytics/query/x", "/api/live/query/latest_readings", "/api/genie/default/messages"]) expect(mustNotSend("POST", r)).toBe(false);
+  for (const r of ["/api/analytics/query/x", "/api/live/query/latest_readings"]) expect(mustNotSend("POST", r)).toBe(false);
+  // a Genie question starts a conversation: it is not a read
+  for (const r of ["/api/genie/default/messages", "/api/Genie/default/messages/"]) expect(mustNotSend("POST", r), r).toBe(true);
   for (const m of ["GET", "HEAD", "get"]) expect(mustNotSend(m, "/api/lakebase/aoi")).toBe(false);
   // a read POST is a POST only
   for (const m of ["PUT", "DELETE", "PATCH", "OPTIONS"]) expect(mustNotSend(m, "/api/engines/screen")).toBe(true);
-  expect(READ_POSTS.length).toBe(5);
+  expect(READ_POSTS.length).toBe(4);
 });
 
 test("a path is read as the routes read it: case, a trailing slash, a double slash and an escape change nothing", () => {
@@ -398,7 +400,7 @@ test("each read POST on the list goes live when the recording lacks it, marked, 
   const root = memRoot();
   const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
   const { url, live } = await start(rh);
-  const reads = ["/api/engines/screen", "/api/analytics/query/aoi_stats", "/api/live/query/latest_readings", "/api/lakebase/postgis", "/api/genie/default/messages"];
+  const reads = ["/api/engines/screen", "/api/analytics/query/aoi_stats", "/api/live/query/latest_readings", "/api/lakebase/postgis"];
   const variants: Record<string, string>[] = [{}, { "x-strata-recording": "nothing-here" }];
   for (const named of variants) {
     for (const r of reads) {
@@ -532,6 +534,30 @@ test("where the rehearsal is not switched on its routes are 404, nothing is capt
   const played = await fetch(`${url}/api/data/a`, { headers: { "x-strata-recorded": "r" } });
   expect(await played.json()).toEqual({ from: "recording" });
   expect(live.calls.filter((c) => c === "/api/data/a").length).toBe(1);
+});
+
+test("a Genie question the recording lacks is refused as not sent, never asked live; one it holds plays back", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  const h = { "x-strata-recorded": "1", "x-strata-recording": "r" };
+  // no recording at all, then a recording that holds a different question
+  for (const name of ["nothing-here", "r"]) {
+    const res = await post(`${url}/api/genie/default/messages`, { content: "asked live?" }, { ...h, "x-strata-recording": name });
+    expect(res.status, name).toBe(409);
+    expect(await res.json()).toEqual({ recorded: true, sent: false, message: "recorded mode: not sent" });
+  }
+  await rh.start("r");
+  await (await post(`${url}/api/genie/default/messages`, { content: "held" })).text();
+  await rh.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  live.calls.length = 0;
+  expect((await post(`${url}/api/genie/default/messages`, { content: "other" }, h)).status).toBe(409);
+  const held = await post(`${url}/api/genie/default/messages`, { content: "held" }, h);
+  expect(held.status).toBe(200);
+  expect(held.headers.get("x-strata-recorded")).toBe("hit");
+  await held.text();
+  expect(live.calls).toEqual([]);
 });
 
 test("a Genie stream is recorded with the time of each piece and played back as a timed stream", async () => {

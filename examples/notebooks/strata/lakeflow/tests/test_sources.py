@@ -19,6 +19,7 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
         "pipelines",
         "overture_roads",
         "naip",
+        "naip_change",
         "dem",
         "nlcd",
         "usgs_water",

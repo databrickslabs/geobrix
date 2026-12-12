@@ -25,6 +25,11 @@ What each endpoint is, as checked on 2026-12-11:
   in the layer's own CRS, EPSG:3857, as GeoJSON.
 - `naip`: NAIP 4-band imagery from Planetary Computer for the pad-scale AOI (`NAIP_BBOX`), the two latest vintages, at
   native resolution (0.6 m and 0.3 m), cut to the AOI window, in UTM zone 13N (EPSG:26913). 3.8 GB for the two vintages.
+- `naip_change`: the NAIP the before/after change act needs beyond `naip`, one folder per window and year
+  (`<window>/<year>/`): the oldest vintage with four bands whose items cover the lease (2012 at 1 m over the pad window: the
+  2011 flight has only the New Mexico quads, north of the hero lease), and over the escarpment lease, which the pad window
+  does not reach, the oldest and the newest such vintage. Native resolution, cut to the window, EPSG:26913; at most 4 GB
+  (a vintage that would pass it is skipped and named). NAIP is public domain (USDA FSA).
 - `dem`: USGS 3DEP seamless DEM, finest resolution (10 m), from Planetary Computer, for the basin: nine 1-degree tiles, 953 MB, EPSG:4269.
 - `nlcd`: Annual NLCD land cover, the latest year (2025, collection 1 version 2), the CONUS zip from MRLC (1.46 GB, one
   deflate GeoTIFF of 160000 by 105000 pixels at 30 m). It is staged whole; the basin window is cut later. Its CRS is a
@@ -44,6 +49,7 @@ import os
 import re
 import time
 import zipfile
+from collections import namedtuple
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -421,6 +427,111 @@ def fetch_naip(out_dir):
     return files
 
 
+# --- the NAIP of the change act --------------------------------------------------------------------------------------------
+
+# The escarpment lease and a margin of about 500 m: the pad window does not reach it, so its imagery is staged on its own.
+ESCARPMENT_NAIP_BBOX = (-104.625, 31.575, -104.575, 31.62)
+# The window of the imagery, the lease whose box the vintage must cover, and whether the newest vintage is staged here too (the
+# newest over the pad window is already in `raw/naip/<year>/`).
+ChangeWindow = namedtuple("ChangeWindow", "name bbox lease_wkt newest")
+NAIP_CHANGE_WINDOWS = (
+    ChangeWindow("pad_window", NAIP_BBOX, HERO_AOI_WKT, False),
+    ChangeWindow("escarpment", ESCARPMENT_NAIP_BBOX, ESCARPMENT_AOI_WKT, True),
+)
+NAIP_CHANGE_MAX_BYTES = 4_000_000_000  # the most the change act may add to the Volume
+NAIP_BANDS = 4  # red, green, blue, near-infrared: NDVI needs the near-infrared band
+NAIP_LICENCE = "public domain (USDA FSA: NAIP imagery has been in the public domain since the program began in 2003)"
+
+
+def covering_years(items, lease_wkt):
+    """The years whose items, together, cover the box of the lease: `items` are `(year, (w, s, e, n))` pairs, oldest first."""
+    from shapely import wkt as shp_wkt
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    lease = box(*shp_wkt.loads(lease_wkt).bounds)
+    by_year = {}
+    for year, bb in items:
+        if year:
+            by_year.setdefault(int(year), []).append(box(*bb))
+    return sorted(y for y, boxes in by_year.items() if unary_union(boxes).buffer(1e-9).covers(lease))
+
+
+def estimate_bytes(bbox, res_m, bands=NAIP_BANDS):
+    """An upper bound on the bytes of a window of `bbox` (EPSG:4326) at `res_m` metres, uncompressed 8-bit."""
+    import math
+
+    w, s, e, n = bbox
+    lat = math.radians((s + n) / 2)
+    width_m, height_m = (e - w) * 111_320 * math.cos(lat), (n - s) * 110_574
+    return int(width_m / res_m * height_m / res_m * bands)
+
+
+def pick_vintage(candidates, header, bbox, budget, newest=False):
+    """`(year, bands, res, estimate, skipped)`: the oldest (or newest) candidate year with 4 bands whose window fits `budget`.
+
+    `candidates` are the covering years, `header(year)` gives `(band count, pixel size in metres)` of one of its items. A year
+    with fewer bands, or whose window would pass the budget, is skipped and named in `skipped` with the reason.
+    """
+    skipped = []
+    for year in sorted(candidates, reverse=newest):
+        bands, res = header(year)
+        if bands < NAIP_BANDS:
+            skipped.append(f"{year}: {bands} bands")
+            continue
+        est = estimate_bytes(bbox, res, bands)
+        if est > budget:
+            skipped.append(f"{year}: about {est / 1e9:.1f} GB at {res:g} m, over the {budget / 1e9:.1f} GB left")
+            continue
+        return year, bands, res, est, skipped
+    raise OSError(f"no NAIP vintage with {NAIP_BANDS} bands fits ({'; '.join(skipped) or 'no vintage covers the lease'})")
+
+
+def _naip_header(href):
+    """`(band count, pixel size in metres)` of a NAIP item, from its header only."""
+    import rasterio
+
+    with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"):
+        with rasterio.open(href) as s:
+            return s.count, abs(s.res[0])
+
+
+def fetch_naip_change(out_dir, dl=None, header=None):
+    """The NAIP of the change act, `<window>/<year>/` under `out_dir`: the oldest 4-band vintage that covers the lease of each
+    window, and over the escarpment the newest too (the newest over the pad window is the `naip` source).
+
+    Each vintage is staged at its native resolution, cut to the window. The year, pixel size, band count, file count, bytes
+    and licence of each go into the inventory note.
+    """
+    from databricks.labs.gbx.sample import NaipDownloader
+
+    spark = _spark()
+    dl = dl or NaipDownloader()
+    budget, files, notes = NAIP_CHANGE_MAX_BYTES, [], []
+    for win in NAIP_CHANGE_WINDOWS:
+        rows = dl.discover(win.bbox, spark=spark).collect()
+        items = [(r["year"], tuple(r["item_bbox"])) for r in rows]
+        years = covering_years(items, win.lease_wkt)
+        print(f"... naip_change {win.name}: vintages covering the lease: {years}", flush=True)
+        hrefs = {}
+        for r in rows:
+            hrefs.setdefault(int(r["year"]), r["href"])
+        head = header or (lambda y: _naip_header(hrefs[y]))
+        picks = [pick_vintage(years, head, win.bbox, budget)]
+        if win.newest:
+            picks.append(pick_vintage([y for y in years if y > picks[0][0]], head, win.bbox, budget - picks[0][3], newest=True))
+        for year, bands, res, _est, skipped in picks:
+            got = _stac_frames(dl.download(win.bbox, os.path.join(out_dir, win.name, str(year)), year=year, max_mpp=NAIP_MAX_MPP, spark=spark))
+            size = sum(os.path.getsize(f) for f in got)
+            budget -= size
+            files += got
+            extra = f" (skipped {'; '.join(skipped)})" if skipped else ""
+            notes.append(f"{win.name} {year}: {res:g} m, {bands} bands, {len(got)} files, {size / 1e6:.0f} MB{extra}")
+            print(f"... naip_change {win.name} {year}: {len(got)} files, {size / 1e6:.0f} MB", flush=True)
+    NOTES["naip_change"] = "; ".join(notes) + f"; {NAIP_LICENCE}"
+    return files
+
+
 def fetch_dem(out_dir):
     """The finest 3DEP seamless DEM (10 m) over the basin."""
     from databricks.labs.gbx.sample import DemDownloader
@@ -705,6 +816,14 @@ SOURCES = {
         "Layer CRS kept.",
     ),
     "naip": SourceSpec("naip", "raster", "GeoTIFF", fetch_naip, "EPSG:26913", "Two vintages over the pad-scale AOI."),
+    "naip_change": SourceSpec(
+        "naip_change",
+        "raster",
+        "GeoTIFF",
+        fetch_naip_change,
+        "EPSG:26913",
+        "The oldest 4-band NAIP over the pad window and the escarpment, and the newest over the escarpment.",
+    ),
     "dem": SourceSpec("dem", "raster", "GeoTIFF", fetch_dem, "EPSG:4269", "3DEP seamless, finest resolution."),
     "nlcd": SourceSpec(
         "nlcd",

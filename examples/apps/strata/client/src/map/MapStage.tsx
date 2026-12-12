@@ -1,0 +1,118 @@
+import { useEffect, useRef, useState } from "react";
+import type { TileSource } from "../shell/Footer";
+import type { View } from "../shell/types";
+import type { LayerState } from "../shared";
+import { prefersReducedMotion } from "./camera";
+import type { ControllerFactory, MapController } from "./controller";
+import type { LayerLoader } from "./loader";
+
+export interface MapStageProps {
+  view: View;
+  layers: string[];
+  tileSource: TileSource;
+  /** The runner's request id for the step in view; a load that finishes under an older one is dropped. */
+  requestId: number;
+  isCurrent: (requestId: number) => boolean;
+  loader: LayerLoader;
+  visible: boolean;
+  dimmed: boolean;
+  /** A seam for tests; the real map is loaded on demand. */
+  createController?: ControllerFactory;
+  reducedMotion?: () => boolean;
+}
+
+const realController: ControllerFactory = (container, initial) => import("./controller").then((m) => m.createMapController(container, initial));
+
+/**
+ * The map under every step. It loads the layers a step names, and applies them only if that step is still the
+ * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
+ */
+export function MapStage({ view, layers, tileSource, requestId, isCurrent, loader, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const [controller, setController] = useState<MapController | null>(null);
+  const [applied, setApplied] = useState<LayerState | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const layersKey = layers.join(",");
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+
+  useEffect(() => {
+    const parent = host.current;
+    if (!parent) return;
+    // Each run gets its own container: React runs an effect twice in development, and two maps must not share one.
+    const el = document.createElement("div");
+    el.className = "map-surface";
+    parent.appendChild(el);
+    let dead = false;
+    let made: MapController | null = null;
+    createController(el, viewRef.current)
+      .then((c) => {
+        if (dead) c.destroy();
+        else {
+          made = c;
+          setController(c);
+        }
+      })
+      .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      dead = true;
+      made?.destroy();
+      // A map that is still being made is destroyed when it arrives (above); its container goes with it.
+      el.remove();
+      setController(null);
+    };
+  }, [createController]);
+
+  // Load the layers of the current step. A result for a step that is no longer current is dropped.
+  useEffect(() => {
+    let live = true;
+    const ids = layersKey ? layersKey.split(",") : [];
+    loader
+      .load(ids)
+      .then((state) => {
+        if (live && isCurrent(requestId)) {
+          setApplied(state);
+          setLoadError(null);
+        }
+      })
+      .catch((e: unknown) => {
+        if (live && isCurrent(requestId)) setLoadError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [loader, layersKey, requestId, isCurrent]);
+
+  useEffect(() => {
+    if (controller && applied) controller.apply(applied, tileSource);
+  }, [controller, applied, tileSource]);
+
+  useEffect(() => {
+    // Fly when the map is in view; otherwise take up the new view without a flight nobody sees.
+    controller?.moveTo(view, reducedMotion() || !visibleRef.current);
+    // The camera follows the view's numbers, not the object identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controller, view.center[0], view.center[1], view.zoom, view.pitch, view.bearing]);
+
+  useEffect(() => {
+    if (visible) controller?.resize();
+  }, [controller, visible]);
+
+  return (
+    <div
+      className={`map-layer${visible ? " is-visible" : ""}${dimmed ? " is-dimmed" : ""}`}
+      aria-hidden={!visible}
+      data-zoom={view.zoom}
+      data-center={view.center.join(",")}
+      data-layers={layersKey}
+      data-applied={applied ? applied.ids.join(",") : ""}
+      data-tile-source={tileSource}
+      data-map-ready={controller ? "1" : "0"}
+    >
+      <div ref={host} className="map-canvas" />
+      {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}
+    </div>
+  );
+}

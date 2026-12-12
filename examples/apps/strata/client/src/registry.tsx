@@ -1,5 +1,8 @@
 import type { ComponentType } from "react";
 import { Architecture } from "./diagrams/Architecture";
+import { AoiStats } from "./panels/AoiStats";
+import { MonsterCard } from "./panels/MonsterCard";
+import { Registry as RegistryTable } from "./panels/Registry";
 import { Lod } from "./diagrams/Lod";
 import { OpenTypes } from "./diagrams/OpenTypes";
 import { ProductAndGeoBrix } from "./diagrams/ProductAndGeoBrix";
@@ -28,7 +31,16 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "what-would-it-take": WhatWouldItTake,
   "open-spatial-types": OpenTypes,
 };
-export const panels: Record<string, ComponentType<PanelProps>> = {};
+export const panels: Record<string, ComponentType<PanelProps>> = {
+  "registry-table": RegistryTable,
+  "aoi-raster-stats": AoiStats,
+};
+
+/** A card drawn over the map on a map step, by step id. */
+export const overlays: Record<string, ComponentType> = {
+  "reg-monster": MonsterCard,
+  "reg-zoom": MonsterCard,
+};
 
 export function Coming({ what, name }: { what: "diagram" | "panel" | "map"; name: string }) {
   if (!import.meta.env.DEV) return null;

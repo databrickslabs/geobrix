@@ -1,0 +1,49 @@
+/* The map and the data views drawn over it. Colours are the Hub tokens. */
+/* MapLibre sets position: relative on its container; the child selector keeps it filling the stage. */
+.map-canvas { position: absolute; inset: 0; }
+.map-canvas > .map-surface { position: absolute; inset: 0; }
+.map-surface .maplibregl-canvas { outline: none; }
+.map-error { position: absolute; left: var(--space-4); top: var(--space-4); margin: 0; padding: var(--space-2) var(--space-3); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: var(--fs-1); color: var(--text-muted); }
+.maplibregl-ctrl-group { background: var(--panel); border: 1px solid var(--border); }
+.maplibregl-ctrl-group button { filter: none; }
+:root[data-theme="dark"] .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+
+.data-table { border-collapse: collapse; width: 100%; font-size: var(--fs-2); }
+.data-table th, .data-table td { padding: var(--space-2) var(--space-3); text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.data-table thead th { color: var(--text-faint); font-size: var(--fs-1); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
+.data-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.data-table tbody th { font-weight: 600; color: var(--text); }
+.data-table .faint { color: var(--text-faint); }
+.data-table code { font-family: var(--mono); font-size: var(--fs-1); color: var(--text-muted); }
+.registry { padding: var(--space-3) var(--space-4); }
+.table-wrap { overflow: auto; }
+.registry .is-monster th, .registry .is-monster td { background: color-mix(in srgb, var(--tint-geobrix) 14%, transparent); }
+.panel-note { margin: var(--space-3) 0 0; color: var(--text-faint); font-size: var(--fs-1); display: flex; gap: var(--space-2); align-items: center; }
+.chip-recorded { border-style: dashed; }
+
+/* The hero polygon over the map */
+.monster-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(380px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.monster-title { margin: 0; font-size: var(--fs-4); text-transform: capitalize; }
+.monster-meta { margin: 0; display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.monster-big { margin: 0; font-size: var(--fs-6); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; color: var(--tint-geobrix); }
+.monster-big span { display: block; font-size: var(--fs-1); font-weight: 500; color: var(--text-faint); }
+.monster-card .bands th { width: 1%; }
+.monster-card .bar-cell { width: 100%; padding-left: 0; padding-right: 0; }
+.monster-card .bar { display: block; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--tint-geobrix), var(--lava)); }
+.monster-latency { margin: var(--space-2) 0 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); font-size: var(--fs-1); color: var(--text-faint); }
+.monster-latency .lat b { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.monster-latency .lat.is-active b { color: var(--text); }
+.monster-latency .lat.is-active { color: var(--text); }
+
+/* Raster statistics over the map */
+.aoi-stats { display: flex; flex-direction: column; gap: var(--space-3); }
+.stat-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--space-3); max-width: 920px; }
+.stat { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); }
+.stat-label { color: var(--text-faint); font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
+.stat-value { font-size: var(--fs-5); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* The footer's tile source: the latency and the fallback badge */
+.tile-lat { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.badge-fallback { border: 1px solid var(--lava); color: var(--accent-text); border-radius: 999px; padding: 1px var(--space-2); font-size: var(--fs-1); font-weight: 600; }
+.badge-monster { color: var(--tint-geobrix); border-color: var(--tint-geobrix); }
+.monster-meta .chip, .chip-recorded { cursor: default; }

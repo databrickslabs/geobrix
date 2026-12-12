@@ -18,11 +18,15 @@ interface Props {
   onLive: () => void;
   tileSource: TileSource;
   onTileSource: (s: TileSource) => void;
+  /** The median latency of the tiles the map read from the selected source, in ms. */
+  tileP50?: number | null;
+  /** Why the latest tile of the selected source came from the Volume instead, when it did. */
+  tileFallback?: string | null;
   showTimer: boolean;
   onGoto: (stepIdx: number) => void;
 }
 
-export function Footer({ acts, act, step, live, onLive, tileSource, onTileSource, showTimer, onGoto }: Props) {
+export function Footer({ acts, act, step, live, onLive, tileSource, onTileSource, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const t = window.setInterval(() => setSeconds((s) => s + 1), 1000);
@@ -70,6 +74,16 @@ export function Footer({ acts, act, step, live, onLive, tileSource, onTileSource
             ))}
           </select>
         </label>
+        {tileP50 !== null && (
+          <span className="tile-lat" title="Median time of the tiles the map read from this source">
+            p50 {tileP50 < 10 ? tileP50.toFixed(1) : Math.round(tileP50)} ms
+          </span>
+        )}
+        {tileFallback && (
+          <span className="badge-fallback" role="status" title="The engine did not answer in time, so the tile came from the Volume">
+            served from Volume · {tileFallback}
+          </span>
+        )}
       </div>
       <div className="foot-group foot-right">
         <span className="keys" aria-hidden="true">

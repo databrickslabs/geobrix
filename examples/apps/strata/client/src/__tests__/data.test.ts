@@ -1,0 +1,74 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, test } from "vitest";
+import hero from "../../../config/hero_aoi.json";
+
+const APP = path.resolve(__dirname, "../../..");
+const REPO = path.resolve(APP, "../../..");
+const queryDir = path.join(APP, "config/queries");
+const fixtureDir = path.join(APP, "fixtures/queries");
+const sqlFiles = readdirSync(queryDir).filter((f) => f.endsWith(".sql"));
+const rowsOf = (key: string): Record<string, unknown>[] => JSON.parse(readFileSync(path.join(fixtureDir, `${key}.json`), "utf8"));
+
+describe("the hero AOI", () => {
+  test("config/hero_aoi.json is the land task's HERO_AOI_WKT", () => {
+    const src = readFileSync(path.join(REPO, "examples/notebooks/strata/lakeflow/land/sources.py"), "utf8");
+    const m = /^HERO_AOI_WKT\s*=\s*"([^"]+)"/m.exec(src);
+    expect(m, "HERO_AOI_WKT not found in sources.py").not.toBeNull();
+    const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+    expect(norm(hero.wkt)).toBe(norm(m![1]));
+  });
+
+  test("the coordinates are the WKT's ring", () => {
+    const pairs = [...hero.wkt.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((p) => [Number(p[1]), Number(p[2])]);
+    expect(hero.coordinates[0]).toEqual(pairs);
+    expect(pairs[0]).toEqual(pairs[pairs.length - 1]);
+  });
+});
+
+describe("the analytics queries", () => {
+  test("there are queries for the registry, the hero polygon, the AOI stats and the AOI wells", () => {
+    expect(sqlFiles.sort()).toEqual(["aoi_stats.sql", "aoi_wells.sql", "monster.sql", "registry.sql"]);
+  });
+
+  test.each(sqlFiles)("%s takes only parameters the app supplies, and has a recorded result", (file) => {
+    const sql = readFileSync(path.join(queryDir, file), "utf8");
+    const code = sql.replace(/--.*$/gm, "");
+    const params = new Set([...code.matchAll(/:([a-z_]+)/g)].map((m) => m[1]));
+    for (const p of params) expect(["strata_schema", "aoi_wkt"], `${file} :${p}`).toContain(p);
+    expect(rowsOf(file.replace(/\.sql$/, "")).length).toBeGreaterThan(0);
+  });
+
+  test("a recorded result has the columns the panels read", () => {
+    expect(Object.keys(rowsOf("registry")[0])).toEqual(
+      expect.arrayContaining(["asset_id", "layer", "format", "source_crs", "rows", "vertices_p50", "vertices_p95", "vertices_max", "parts_max", "invalid_rows", "fixes"]),
+    );
+    expect(Object.keys(rowsOf("monster")[0])).toEqual(expect.arrayContaining(["layer", "format", "source_crs", "vertices_max", "band", "vertices"]));
+    expect(Object.keys(rowsOf("aoi_stats")[0]).sort()).toEqual(["metric", "unit", "value"]);
+    expect(Object.keys(rowsOf("aoi_wells")[0])).toEqual(expect.arrayContaining(["well_id", "operator", "lon", "lat"]));
+  });
+
+  test("the registry has one monster, and the bands only grow", () => {
+    expect(rowsOf("registry").filter((r) => Number(r.vertices_max) >= 50_000)).toHaveLength(1);
+    const v = rowsOf("monster").sort((a, b) => Number(a.band) - Number(b.band)).map((r) => Number(r.vertices));
+    expect(v).toEqual([...v].sort((a, b) => a - b));
+    expect(v[v.length - 1]).toBe(Number(rowsOf("registry").find((r) => r.layer === "federal_land")!.vertices_max));
+  });
+
+  test("the recorded wells lie inside the AOI", () => {
+    const [[x0, y0], , [x1, y1]] = hero.coordinates[0];
+    for (const w of rowsOf("aoi_wells")) {
+      expect(Number(w.lon)).toBeGreaterThan(x0 - 0.005);
+      expect(Number(w.lon)).toBeLessThan(x1 + 0.005);
+      expect(Number(w.lat)).toBeGreaterThan(y0 - 0.005);
+      expect(Number(w.lat)).toBeLessThan(y1 + 0.005);
+    }
+  });
+});
+
+describe("the fixtures", () => {
+  test.each(["vector_basin", "naip", "hillshade", "slope"])("%s.pmtiles is under 2 MB", (name) => {
+    const size = readFileSync(path.join(APP, "fixtures", `${name}.pmtiles`)).length;
+    expect(size).toBeLessThan(2_000_000);
+  });
+});

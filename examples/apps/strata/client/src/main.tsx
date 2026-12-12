@@ -4,6 +4,7 @@ import "./styles/tokens.css";
 import "./styles/hub.css";
 import "./styles/diagrams.css";
 import "./styles/shell.css";
+import "./styles/map.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

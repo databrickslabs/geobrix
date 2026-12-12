@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
+import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
+import { MapStage } from "./map/MapStage";
+import { telemetry } from "./map/telemetry";
+import { analyticsClient, recordedClient, switchingClient, withDefaults } from "./queries/client";
+import { recorded } from "./queries/recorded";
 import { ActTabs } from "./shell/ActTabs";
 import { Drawer } from "./shell/Drawer";
 import { Footer, type TileSource } from "./shell/Footer";
 import { announcement, timerFromSearch } from "./shell/format";
-import { MapLayer } from "./shell/MapLayer";
 import { ArchitectureStep, MapStep, PanelStep } from "./shell/Stage";
 import { StepRunner } from "./shell/StepRunner";
 import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
@@ -12,6 +17,17 @@ import type { View } from "./shell/types";
 import { useKeys } from "./shell/useKeys";
 
 const DEFAULT_VIEW: View = { center: [-103.6, 31.9], zoom: 7 };
+
+/** The schema the queries read, from the server; a server that is not there leaves the recorded results to answer. */
+async function fetchDefaults(): Promise<Record<string, string | number>> {
+  try {
+    const res = await fetch("/api/strata/config");
+    if (res.ok) return (await res.json()) as Record<string, string | number>;
+  } catch {
+    // fall through
+  }
+  return { strata_schema: "strata" };
+}
 
 function parseHash(hash: string): { act: string; step: number } | undefined {
   const m = /^#([\w-]+)\/(\d+)$/.exec(hash);
@@ -30,13 +46,28 @@ export function App() {
   const [live, setLive] = useState(true);
   const [tileSource, setTileSource] = useState<TileSource>("volume");
 
-  // The camera keeps its last view across steps that have none.
-  const [camera, setCamera] = useState<View>(DEFAULT_VIEW);
-  const [layers, setLayers] = useState<string[]>([]);
-  useEffect(() => {
-    if (step.view) setCamera(step.view);
-    if (step.layers) setLayers(step.layers);
-  }, [step]);
+  // The camera and the layers keep their last value across steps that have none. Derived while rendering, so a
+  // map step never draws one render behind with the previous step's layers.
+  const held = useRef<{ view: View; layers: string[] }>({ view: DEFAULT_VIEW, layers: [] });
+  if (step.view && step.view !== held.current.view) held.current = { ...held.current, view: step.view };
+  if (step.layers && step.layers !== held.current.layers) held.current = { ...held.current, layers: step.layers };
+  const camera = held.current.view;
+  const layers = held.current.layers;
+
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const queries = useMemo(() => {
+    let defaults: Promise<Record<string, string | number>> | null = null;
+    return withDefaults(
+      switchingClient(() => liveRef.current, analyticsClient(), recordedClient(recorded)),
+      () => (defaults ??= fetchDefaults()),
+    );
+  }, []);
+  const loader = useMemo(() => makeLayerLoader({ fetchInfo: fetchTilesetInfo, queries }), [queries]);
+  const isCurrent = useCallback((id: number) => runner.isCurrent(id), [runner]);
+  const guard = useMemo(() => ({ requestId: state.requestId, isCurrent }), [state.requestId, isCurrent]);
+  const strata = useMemo(() => ({ queries, guard, tileSource }), [queries, guard, tileSource]);
+  useSyncExternalStore(telemetry.subscribe, telemetry.getVersion);
 
   useEffect(() => {
     applyTheme(theme);
@@ -79,10 +110,21 @@ export function App() {
     <div className="app" data-kind={step.kind} data-act={act.id} data-step={step.id} data-request={state.requestId}>
       <ActTabs acts={acts} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} />
       <main className="stage-host">
-        <MapLayer view={camera} layers={layers} visible={mapVisible} dimmed={step.kind === "panel"} />
-        {step.kind === "architecture" && <ArchitectureStep {...common} />}
-        {step.kind === "map" && <MapStep {...common} view={camera} />}
-        {step.kind === "panel" && <PanelStep {...common} overMap={!!step.over_map} />}
+        <MapStage
+          view={camera}
+          layers={layers}
+          tileSource={tileSource}
+          requestId={state.requestId}
+          isCurrent={isCurrent}
+          loader={loader}
+          visible={mapVisible}
+          dimmed={step.kind === "panel"}
+        />
+        <StrataCtx.Provider value={strata}>
+          {step.kind === "architecture" && <ArchitectureStep {...common} />}
+          {step.kind === "map" && <MapStep {...common} view={camera} />}
+          {step.kind === "panel" && <PanelStep {...common} overMap={!!step.over_map} />}
+        </StrataCtx.Provider>
       </main>
       <div className="visually-hidden" role="status" aria-live="polite">
         {announcement(actNumber, state.step, step.title)}
@@ -95,6 +137,8 @@ export function App() {
         onLive={() => setLive((l) => !l)}
         tileSource={tileSource}
         onTileSource={setTileSource}
+        tileP50={telemetry.p50(tileSource)}
+        tileFallback={telemetry.fallback(tileSource)}
         showTimer={showTimer}
         onGoto={(i) => runner.goto(act.id, i)}
       />

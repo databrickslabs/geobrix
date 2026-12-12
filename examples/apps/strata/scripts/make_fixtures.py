@@ -1,0 +1,384 @@
+"""Build the map fixtures the workshop app develops against: small PMTiles archives and their query results.
+
+Run it on the host from the repo root, with the spatial venv:
+
+    .venv-spatial/bin/python examples/apps/strata/scripts/make_fixtures.py
+
+It writes examples/apps/strata/fixtures/ (each file under 2 MB):
+
+  vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, wells, over the basin
+  naip.pmtiles           JPEG, z12-14 around the pad
+  hillshade.pmtiles      PNG, z8-14 around the pad
+  slope.pmtiles          PNG, z8-14 around the pad
+  tile_ids.json          (z, x, y, tile id) pairs from the GeoBrix Hilbert kernel, for the TypeScript port
+  queries/*.json         recorded results of config/queries/*.sql
+
+The vector tiles follow the pipeline's level-of-detail bands: a coarser copy of the big polygon at low zoom, the
+original from zoom 14. The archives are written with the PMTiles Python writer. The tile ids are checked against the
+GeoBrix kernel (databricks.labs.gbx.tiles._hilbert) while writing.
+"""
+
+from __future__ import annotations
+
+import gzip
+import warnings
+import io
+import json
+import math
+import sys
+from pathlib import Path
+
+import mapbox_vector_tile
+import mercantile
+import numpy as np
+from PIL import Image
+from pmtiles.tile import Compression, TileType, zxy_to_tileid
+from pmtiles.writer import Writer
+from shapely import affinity
+from shapely.geometry import LineString, Point, Polygon, box, mapping
+from shapely.ops import transform
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "fixtures"
+
+BASIN = (-104.9, 30.6, -102.8, 32.9)
+# The pad the Act 1 flight lands on (acts.yaml) and the hero AOI, as one raster window.
+RASTER_BBOX = (-103.70, 31.82, -103.50, 32.02)
+VECTOR_ZOOMS = range(5, 13)
+EXTENT = 4096
+RNG = np.random.default_rng(20261211)
+
+
+# ---------- geometry ----------
+
+
+def mercator(lon, lat, z=None):
+    x = np.asarray(lon) * 20037508.342789244 / 180.0
+    y = np.log(np.tan((90.0 + np.asarray(lat)) * math.pi / 360.0)) * 20037508.342789244 / math.pi
+    return x, y
+
+
+def to_merc(geom):
+    return transform(mercator, geom)
+
+
+def wobbly_ring(cx, cy, rx, ry, n, seed, roughness=0.18):
+    """A closed outline with detail at several scales, so simplification at each band removes real vertices."""
+    rng = np.random.default_rng(seed)
+    t = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    r = np.ones(n)
+    for octave, amp in ((3, 0.18), (7, 0.08), (19, 0.035), (53, 0.012), (151, 0.004)):
+        r += amp * roughness / 0.18 * np.sin(octave * t + rng.uniform(0, 6.28))
+    r += rng.normal(0, 0.0008, n)
+    xs = cx + rx * r * np.cos(t)
+    ys = cy + ry * r * np.sin(t)
+    return Polygon(np.column_stack([xs, ys])).buffer(0)
+
+
+# Level-of-detail bands: z<=7, 8-10, 11-13, 14+ (the original), as the pipeline cuts them.
+BAND_TOLERANCE = (0.01, 0.001, 0.0001, None)
+
+
+def band_for_zoom(z: int) -> int:
+    return 0 if z <= 7 else 1 if z <= 10 else 2 if z <= 13 else 3
+
+
+def banded(geom, band):
+    tol = BAND_TOLERANCE[band]
+    return geom if tol is None else geom.simplify(tol, preserve_topology=True)
+
+
+def npoints(geom) -> int:
+    if geom.geom_type == "Polygon":
+        return len(geom.exterior.coords) + sum(len(r.coords) for r in geom.interiors)
+    return sum(npoints(g) for g in geom.geoms)
+
+
+MONSTER = wobbly_ring(-103.62, 31.86, 0.55, 0.42, 60000, seed=7)
+MONSTER_BANDS = [banded(MONSTER, b) for b in range(4)]
+
+
+def build_features():
+    other_land = [
+        wobbly_ring(-104.45, 32.35, 0.22, 0.17, 400, seed=11),
+        wobbly_ring(-103.15, 32.55, 0.18, 0.14, 300, seed=12),
+    ]
+    watersheds = [
+        wobbly_ring(-103.9, 31.55, 0.5, 0.35, 900, seed=21),
+        wobbly_ring(-103.2, 32.2, 0.4, 0.4, 700, seed=22),
+        wobbly_ring(-104.4, 31.2, 0.35, 0.3, 500, seed=23),
+    ]
+    pipelines = []
+    for i in range(6):
+        x0, y0 = -104.8 + i * 0.3, 30.7 + i * 0.12
+        pts = [(x0 + k * 0.18, y0 + math.sin(k * 0.7 + i) * 0.08 + k * 0.05) for k in range(11)]
+        pipelines.append(LineString(pts))
+    pipelines.append(LineString([(-103.75, 31.9), (-103.62, 31.97), (-103.5, 31.93), (-103.3, 31.8)]))
+    # Wells: clustered pads near the hero AOI and the landing pad, plus a scatter over the basin.
+    wells = []
+    for cx, cy, n, s in ((-103.645, 31.98, 70, 0.012), (-103.55, 31.85, 60, 0.015), (-103.8, 31.7, 40, 0.05)):
+        for p in RNG.normal([cx, cy], s, size=(n, 2)):
+            wells.append(Point(*p))
+    for p in RNG.uniform([BASIN[0], BASIN[1]], [BASIN[2], BASIN[3]], size=(260, 2)):
+        wells.append(Point(*p))
+    return other_land, watersheds, pipelines, wells
+
+
+OTHER_LAND, WATERSHEDS, PIPELINES, WELLS = build_features()
+OPERATORS = ["Permian Ridge", "Delaware Basin Energy", "Red Bluff Oil", "Pecos Valley Resources", "Mesa Verde Petroleum"]
+
+
+def layers_for_zoom(z: int):
+    band = band_for_zoom(z)
+    land = [{"geom": MONSTER_BANDS[band], "props": {"name": "BLM surface (hero)", "hero": 1}}]
+    land += [{"geom": banded(g, band), "props": {"name": f"Federal parcel {i + 1}", "hero": 0}} for i, g in enumerate(OTHER_LAND)]
+    return {
+        "federal_land": land,
+        "watersheds": [{"geom": banded(g, band), "props": {"name": f"HUC {i + 1}"}} for i, g in enumerate(WATERSHEDS)],
+        "pipelines": [{"geom": g, "props": {"name": f"Line {i + 1}"}} for i, g in enumerate(PIPELINES)],
+        "wells": [
+            {"geom": g, "props": {"well_id": f"W{i:04d}", "operator": OPERATORS[i % len(OPERATORS)]}}
+            for i, g in enumerate(WELLS)
+        ],
+    }
+
+
+# ---------- vector pyramid ----------
+
+
+def mvt_tile(z, x, y, layers_merc):
+    bounds = mercantile.xy_bounds(x, y, z)
+    pad = (bounds.right - bounds.left) * 64 / EXTENT
+    clip = box(bounds.left - pad, bounds.bottom - pad, bounds.right + pad, bounds.top + pad)
+    out = []
+    for name, feats in layers_merc.items():
+        items = []
+        for f in feats:
+            g = f["geom"]
+            if not g.intersects(clip):
+                continue
+            g = g.intersection(clip)
+            if g.is_empty:
+                continue
+            items.append({"geometry": g, "properties": f["props"]})
+        if items:
+            out.append({"name": name, "features": items})
+    if not out:
+        return None
+    return mapbox_vector_tile.encode(
+        out,
+        quantize_bounds=(bounds.left, bounds.bottom, bounds.right, bounds.top),
+        default_options={"extents": EXTENT, "y_coord_down": False},
+    )
+
+
+def write_archive(path: Path, tiles: dict, tile_type, compression, minzoom, maxzoom, bbox, metadata):
+    with path.open("wb") as f:
+        w = Writer(f)
+        for tid in sorted(tiles):
+            w.write_tile(tid, tiles[tid])
+        lon0, lat0, lon1, lat1 = bbox
+        header = {
+            "version": 3,
+            "tile_type": tile_type,
+            "tile_compression": compression,
+            "min_lon_e7": int(lon0 * 1e7),
+            "min_lat_e7": int(lat0 * 1e7),
+            "max_lon_e7": int(lon1 * 1e7),
+            "max_lat_e7": int(lat1 * 1e7),
+            "center_zoom": minzoom,
+            "center_lon_e7": int((lon0 + lon1) / 2 * 1e7),
+            "center_lat_e7": int((lat0 + lat1) / 2 * 1e7),
+        }
+        w.finalize(header, {**metadata, "minzoom": str(minzoom), "maxzoom": str(maxzoom)})
+    size = path.stat().st_size
+    assert size < 2_000_000, f"{path.name} is {size} bytes, over the 2 MB budget"
+    return size
+
+
+def build_vector():
+    tiles = {}
+    per_zoom = {}
+    for z in VECTOR_ZOOMS:
+        layers = layers_for_zoom(z)
+        merc = {n: [{"geom": to_merc(f["geom"]), "props": f["props"]} for f in fs] for n, fs in layers.items()}
+        count = 0
+        for t in mercantile.tiles(BASIN[0], BASIN[1], BASIN[2], BASIN[3], [z]):
+            data = mvt_tile(t.z, t.x, t.y, merc)
+            if data is None:
+                continue
+            tiles[zxy_to_tileid(t.z, t.x, t.y)] = gzip.compress(data, 9)
+            count += 1
+        per_zoom[z] = count
+        print(f"  vector z{z}: {count} tiles")
+    meta = {
+        "name": "vector_basin",
+        "format": "pbf",
+        "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", "federal_land", "pipelines", "wells")],
+    }
+    size = write_archive(OUT / "vector_basin.pmtiles", tiles, TileType.MVT, Compression.GZIP, min(VECTOR_ZOOMS), max(VECTOR_ZOOMS), BASIN, meta)
+    print(f"vector_basin.pmtiles {size} bytes, {len(tiles)} tiles")
+    return per_zoom
+
+
+# ---------- raster pyramids ----------
+
+
+def dem(lon, lat, fine=True):
+    """A smooth synthetic terrain, in metres. `fine=False` leaves out the small-scale texture."""
+    h = 900 + 80 * np.sin(lon * 55 + 1.3) * np.cos(lat * 47) + 35 * np.sin(lon * 190 + lat * 160)
+    if fine:
+        h = h + 12 * np.sin(lon * 620 - lat * 480) + 4 * np.sin(lon * 2100 + lat * 1700)
+    return h
+
+
+def tile_grid(t, size=256):
+    b = mercantile.bounds(t)
+    lons = np.linspace(b.west, b.east, size)
+    lats = np.linspace(b.north, b.south, size)
+    return np.meshgrid(lons, lats)
+
+
+def hillshade_array(t, fine=True):
+    lon, lat = tile_grid(t)
+    h = dem(lon, lat, fine)
+    res = 156543.03 * math.cos(math.radians(lat.mean())) / (2 ** t.z) * (256 / 256)
+    gy, gx = np.gradient(h, res)
+    slope = np.arctan(np.hypot(gx, gy))
+    aspect = np.arctan2(-gx, gy)
+    az, alt = math.radians(315), math.radians(45)
+    shade = np.sin(alt) * np.cos(slope) + np.cos(alt) * np.sin(slope) * np.cos(az - aspect)
+    return np.clip(shade, 0, 1), slope
+
+
+def png_bytes(arr, mode):
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode).save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def hillshade_png(t):
+    shade, _ = hillshade_array(t)
+    return png_bytes((np.round(shade * 31) * 8).astype(np.uint8), "L")
+
+
+def slope_png(t):
+    _, slope = hillshade_array(t, fine=False)
+    v = np.clip(np.degrees(slope) / 12.0, 0, 1)
+    return png_bytes((np.round(v * 15) * 17).astype(np.uint8), "L")
+
+
+def naip_jpeg(t):
+    lon, lat = tile_grid(t)
+    h = dem(lon, lat)
+    shade, _ = hillshade_array(t)
+    veg = 0.5 + 0.5 * np.sin(lon * 700 + lat * 330) * np.sin(lon * 430 - lat * 610)
+    r = 0.55 + 0.20 * veg - 0.10 * (h - 900) / 100
+    g = 0.50 + 0.12 * veg
+    b = 0.38 - 0.08 * veg
+    rgb = np.stack([r, g, b], axis=-1) * (0.65 + 0.45 * shade[..., None])
+    # Well pads and lease roads near the hero AOI read as pale rectangles and lines.
+    for cx, cy in ((-103.645, 31.98), (-103.655, 31.972), (-103.633, 31.988), (-103.55, 31.85), (-103.56, 31.858)):
+        mask = (abs(lon - cx) < 0.0006) & (abs(lat - cy) < 0.0005)
+        rgb[mask] = [0.78, 0.74, 0.68]
+    road = abs(lat - (31.98 + 0.4 * (lon + 103.645))) < 0.00012
+    rgb[road] = [0.82, 0.8, 0.76]
+    img = Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=42, optimize=True)
+    return buf.getvalue()
+
+
+def build_raster(name, zooms, tile_type, render):
+    tiles = {}
+    for z in zooms:
+        for t in mercantile.tiles(*RASTER_BBOX, [z]):
+            tiles[zxy_to_tileid(t.z, t.x, t.y)] = render(t)
+    meta = {"name": name, "format": "jpg" if tile_type == TileType.JPEG else "png"}
+    size = write_archive(OUT / f"{name}.pmtiles", tiles, tile_type, Compression.NONE, min(zooms), max(zooms), RASTER_BBOX, meta)
+    print(f"{name}.pmtiles {size} bytes, {len(tiles)} tiles")
+
+
+# ---------- the tile-id check and the recorded query results ----------
+
+
+def write_tile_ids():
+    sys.path.insert(0, str(ROOT.parents[2] / "python" / "geobrix" / "src"))
+    from databricks.labs.gbx.tiles import _hilbert as H
+
+    rows = []
+    for z, x, y in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1), (2, 1, 1), (3, 5, 2), (10, 210, 410), (12, 840, 1650), (15, 6700, 13300), (20, 524288, 524288), (31, 2147483647, 1)):
+        ours = int(H.tile_id(z, x, y))
+        theirs = zxy_to_tileid(z, x, y)
+        assert ours == theirs, (z, x, y, ours, theirs)
+        rows.append({"z": z, "x": x, "y": y, "id": str(ours)})
+    (OUT / "tile_ids.json").write_text(json.dumps(rows, indent=1) + "\n")
+
+
+def write_queries(per_zoom):
+    q = OUT / "queries"
+    q.mkdir(exist_ok=True)
+
+    def dump(name, rows):
+        (q / f"{name}.json").write_text(json.dumps(rows, indent=1) + "\n")
+
+    layers = [
+        ("watersheds", "FileGDB", "EPSG:4269", 4269, 4125, 1820, 3900, 9210, 14),
+        ("federal_land", "FileGDB", "ESRI:102039", 102039, 4893, 2100, 9800, 60001, 3),
+        ("wells_nm", "Shapefile", "EPSG:4269", 4269, 41200, 1, 1, 1, 1),
+        ("wells_tx", "GeoJSON", "EPSG:4326", 4326, 63800, 1, 1, 1, 1),
+        ("pipelines", "GeoJSON", "EPSG:3857", 3857, 9340, 38, 210, 1900, 4),
+    ]
+    registry = []
+    for i, (layer, fmt, crs, srid, rows, p50, p95, vmax, parts) in enumerate(layers):
+        registry.append({
+            "asset_id": f"strata.{layer}", "layer": layer, "format": fmt, "source_crs": crs, "source_srid": srid,
+            "rows": rows, "vertices_p50": p50, "vertices_p95": p95, "vertices_max": vmax, "parts_max": parts,
+            "invalid_rows": 12 if layer == "federal_land" else 0,
+            "fixes": "st_makevalid" if layer == "federal_land" else "",
+            "bbox_wkt": "POLYGON((-104.9 30.6,-102.8 30.6,-102.8 32.9,-104.9 32.9,-104.9 30.6))",
+            "version": 1, "source_path": f"/Volumes/<catalog>/strata/raw/{layer}", "refreshed_at": "2026-12-11T09:00:00Z",
+        })
+    # The hero polygon's vertex counts come from the real bands built above.
+    registry[1]["vertices_max"] = npoints(MONSTER)
+    dump("registry", registry)
+
+    monster = []
+    for band in range(4):
+        monster.append({
+            "asset_id": "strata.federal_land", "feature_id": "blm-surface-hero", "layer": "federal_land",
+            "format": "FileGDB", "source_crs": "ESRI:102039", "vertices_max": npoints(MONSTER), "band": band,
+            "vertices": npoints(MONSTER_BANDS[band]),
+        })
+    dump("monster", monster)
+
+    dump("aoi_stats", [
+        {"metric": "area_ha", "value": round(0.04 * 94.4 * 0.035 * 110.9 * 100), "unit": "ha"},
+        {"metric": "elevation_mean_m", "value": 905.4, "unit": "m"},
+        {"metric": "elevation_min_m", "value": 871.2, "unit": "m"},
+        {"metric": "elevation_max_m", "value": 948.9, "unit": "m"},
+        {"metric": "slope_mean_deg", "value": 1.8, "unit": "deg"},
+        {"metric": "slope_p95_deg", "value": 4.6, "unit": "deg"},
+        {"metric": "naip_pixels", "value": 3.1e6, "unit": "px"},
+    ])
+
+    cx, cy = -103.645, 31.9825
+    pad = [{"well_id": f"HW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(cx + dx), "lat": float(cy + dy)}
+           for i, (dx, dy) in enumerate(RNG.normal(0, 0.007, size=(38, 2)))]
+    dump("aoi_wells", pad)
+
+
+def main():
+    OUT.mkdir(exist_ok=True)
+    per_zoom = build_vector()
+    build_raster("hillshade", range(8, 15), TileType.PNG, hillshade_png)
+    build_raster("slope", range(8, 15), TileType.PNG, slope_png)
+    build_raster("naip", range(12, 15), TileType.JPEG, naip_jpeg)
+    write_tile_ids()
+    write_queries(per_zoom)
+    print("vertices per band of the hero polygon:", [npoints(g) for g in MONSTER_BANDS])
+
+
+if __name__ == "__main__":
+    main()

@@ -25,13 +25,15 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
+    // MapLibre 6 starts its worker from a URL inside the package; the dependency optimizer would drop that file.
+    optimizeDeps: { exclude: ['maplibre-gl'] },
     build: {
       outDir: '../dist/client',
       emptyOutDir: true,
     },
     test: {
       root: __dirname,
-      include: ['client/src/**/*.test.ts'],
+      include: ['client/src/**/*.test.{ts,tsx}', 'server/**/*.test.ts'],
       environment: 'node',
     },
   };

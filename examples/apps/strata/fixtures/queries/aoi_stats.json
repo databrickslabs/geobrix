@@ -1,0 +1,37 @@
+[
+ {
+  "metric": "area_ha",
+  "value": 1466,
+  "unit": "ha"
+ },
+ {
+  "metric": "elevation_mean_m",
+  "value": 905.4,
+  "unit": "m"
+ },
+ {
+  "metric": "elevation_min_m",
+  "value": 871.2,
+  "unit": "m"
+ },
+ {
+  "metric": "elevation_max_m",
+  "value": 948.9,
+  "unit": "m"
+ },
+ {
+  "metric": "slope_mean_deg",
+  "value": 1.8,
+  "unit": "deg"
+ },
+ {
+  "metric": "slope_p95_deg",
+  "value": 4.6,
+  "unit": "deg"
+ },
+ {
+  "metric": "naip_pixels",
+  "value": 3100000.0,
+  "unit": "px"
+ }
+]

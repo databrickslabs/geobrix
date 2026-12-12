@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Coming, diagrams, panels } from "../registry";
+import { Coming, diagrams, overlays, panels } from "../registry";
 import { Headline } from "./Headline";
 import type { Act, Explainer, Step, View } from "./types";
 
@@ -43,6 +43,7 @@ export function ArchitectureStep(p: StepProps) {
 
 export function MapStep(p: StepProps & { view?: View }) {
   const { step, explainer, view } = p;
+  const Overlay = overlays[step.id];
   return (
     <section className="stage stage-map" aria-label={step.title}>
       <h1 className="visually-hidden">{step.title}</h1>
@@ -53,6 +54,7 @@ export function MapStep(p: StepProps & { view?: View }) {
         </p>
         {explainer && <p className="caption-lead">{explainer.lead}</p>}
       </div>
+      {Overlay && <Overlay />}
       {import.meta.env.DEV && view && (
         <p className="camera-readout" aria-hidden="true">
           camera {view.center[0].toFixed(2)}, {view.center[1].toFixed(2)} · z{view.zoom}

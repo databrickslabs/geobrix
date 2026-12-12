@@ -1,0 +1,19 @@
+import { createContext, useContext } from "react";
+import type { TileSource } from "./shell/Footer";
+import type { QueryClient } from "./queries/client";
+import type { Guard } from "./queries/useQuery";
+
+/** What the panels need from the app: the query client, the stale-request guard and the tile source in force. */
+export interface StrataContext {
+  queries: QueryClient;
+  guard: Guard;
+  tileSource: TileSource;
+}
+
+export const StrataCtx = createContext<StrataContext | null>(null);
+
+export function useStrata(): StrataContext {
+  const v = useContext(StrataCtx);
+  if (!v) throw new Error("useStrata needs a StrataCtx provider");
+  return v;
+}

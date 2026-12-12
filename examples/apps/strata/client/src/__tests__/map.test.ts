@@ -1,0 +1,217 @@
+import { describe, expect, test } from "vitest";
+import { LAYER_DEFS, resolveLayers, sourceSpec, styleLayers, tilesetsOf } from "../map/layers";
+import { makeLayerLoader, toWells } from "../map/loader";
+import { makeEngineProtocol, tileUrls, timedVolumeProtocol } from "../map/pmtilesSource";
+import { parseSourceHeader, TileTelemetry } from "../map/telemetry";
+import type { TilesetInfo } from "../shared";
+import { arrowRows, analyticsClient, switchingClient, typed, withDefaults, type QueryClient } from "../queries/client";
+import { Binary, Float64, Int64, Table, makeVector, tableToIPC, vectorFromArray } from "apache-arrow";
+import acts from "../../../content/acts.yaml?raw";
+
+const INFO: Record<string, TilesetInfo> = {
+  vector_basin: { tileset: "vector_basin", type: "mvt", minzoom: 5, maxzoom: 12, bounds: [-105, 30, -102, 33], center: [-103.6, 31.9, 7] },
+  naip: { tileset: "naip", type: "jpeg", minzoom: 12, maxzoom: 14, bounds: [-103.7, 31.8, -103.5, 32], center: [-103.6, 31.9, 12] },
+  hillshade: { tileset: "hillshade", type: "png", minzoom: 8, maxzoom: 14, bounds: [-103.7, 31.8, -103.5, 32], center: [-103.6, 31.9, 10] },
+};
+
+describe("layers", () => {
+  test("every layer the act script names is known", () => {
+    const named = new Set([...acts.matchAll(/layers:\s*\[([^\]]*)\]/g)].flatMap((m) => m[1].split(",").map((s) => s.trim())));
+    expect(named.size).toBeGreaterThan(4);
+    for (const id of named) expect(LAYER_DEFS[id], id).toBeDefined();
+  });
+
+  test("layers stack bottom to top, whatever the order a step names them", () => {
+    expect(resolveLayers(["wells", "imagery", "surface", "hillshade"]).map((d) => d.id)).toEqual(["imagery", "hillshade", "surface", "wells"]);
+    expect(resolveLayers(["nope", "wells", "wells"]).map((d) => d.id)).toEqual(["wells"]);
+  });
+
+  test("layers of one pyramid share one source", () => {
+    expect(tilesetsOf(resolveLayers(["surface", "wells", "pipelines"]))).toEqual(["vector_basin"]);
+  });
+
+  test("a vector source and a raster source are specified from the archive header", () => {
+    expect(sourceSpec("volume", INFO.vector_basin)).toMatchObject({ type: "vector", minzoom: 5, maxzoom: 12, tiles: ["pmtiles:///api/pmtiles/vector_basin.pmtiles/{z}/{x}/{y}"] });
+    expect(sourceSpec("rt", INFO.naip)).toMatchObject({ type: "raster", tileSize: 256, tiles: ["strata://rt/naip/{z}/{x}/{y}"] });
+  });
+
+  test("each drawn layer has style layers on its own source", () => {
+    for (const def of Object.values(LAYER_DEFS)) {
+      if (def.kind === "none") continue;
+      const ls = styleLayers(def);
+      expect(ls.length, def.id).toBeGreaterThan(0);
+      for (const l of ls) expect(l.source).toBe(def.tileset);
+    }
+  });
+
+  test("the tile urls differ by source", () => {
+    expect(tileUrls("volume", "naip")[0].startsWith("pmtiles://")).toBe(true);
+    expect(tileUrls("dbsql", "naip")).toEqual(["strata://dbsql/naip/{z}/{x}/{y}"]);
+  });
+});
+
+describe("telemetry", () => {
+  test("the header names the source and any fallback", () => {
+    expect(parseSourceHeader("rt")).toEqual({ servedBy: "rt", fallback: null });
+    expect(parseSourceHeader("volume;fallback=timeout")).toEqual({ servedBy: "volume", fallback: "timeout" });
+    expect(parseSourceHeader(null).servedBy).toBe("unknown");
+  });
+
+  test("p50 is the median per source", () => {
+    const t = new TileTelemetry();
+    expect(t.p50("rt")).toBeNull();
+    for (const ms of [30, 10, 20]) t.record({ requested: "rt", servedBy: "rt", fallback: null, ms });
+    t.record({ requested: "rt", servedBy: "rt", fallback: null, ms: 40 });
+    expect(t.p50("rt")).toBe(25);
+    expect(t.p50("volume")).toBeNull();
+  });
+
+  test("the fallback of the latest tile shows, and clears when an engine answers again", () => {
+    const t = new TileTelemetry();
+    t.record({ requested: "rt", servedBy: "volume", fallback: "timeout", ms: 1500 });
+    expect(t.fallback("rt")).toBe("timeout");
+    t.record({ requested: "rt", servedBy: "rt", fallback: null, ms: 20 });
+    expect(t.fallback("rt")).toBeNull();
+  });
+
+  test("a subscriber hears each sample", () => {
+    const t = new TileTelemetry();
+    let n = 0;
+    const off = t.subscribe(() => n++);
+    t.record({ requested: "dbsql", servedBy: "dbsql", fallback: null, ms: 1 });
+    off();
+    t.record({ requested: "dbsql", servedBy: "dbsql", fallback: null, ms: 1 });
+    expect(n).toBe(1);
+  });
+});
+
+describe("the engine protocol", () => {
+  test("reads the route, records the latency and the fallback", async () => {
+    const t = new TileTelemetry();
+    const calls: string[] = [];
+    const fake = (async (url: string) => {
+      calls.push(url);
+      return new Response(new Uint8Array([1, 2]), { status: 200, headers: { "x-strata-source": "volume;fallback=timeout" } });
+    }) as unknown as typeof fetch;
+    const p = makeEngineProtocol(t, () => "http://h", fake);
+    const out = await p({ url: "strata://rt/vector_basin/10/210/410" });
+    expect(calls).toEqual(["http://h/api/tiles/rt/vector_basin/10/210/410"]);
+    expect(new Uint8Array(out.data as ArrayBuffer)).toEqual(new Uint8Array([1, 2]));
+    expect(t.fallback("rt")).toBe("timeout");
+    expect(t.count("rt")).toBe(1);
+  });
+
+  test("an empty tile is empty bytes for vectors and a clear image for rasters", async () => {
+    const t = new TileTelemetry();
+    const fake = (async () => new Response(null, { status: 204, headers: { "x-strata-source": "rt" } })) as unknown as typeof fetch;
+    const p = makeEngineProtocol(t, () => "", fake);
+    expect(new Uint8Array((await p({ url: "strata://rt/vector_basin/1/0/0" })).data as Uint8Array).length).toBe(0);
+    expect(new Uint8Array((await p({ url: "strata://rt/naip/1/0/0" })).data as Uint8Array).length).toBeGreaterThan(20);
+  });
+
+  test("a failing route is an error the map can show", async () => {
+    const fake = (async () => new Response("", { status: 502 })) as unknown as typeof fetch;
+    await expect(makeEngineProtocol(new TileTelemetry(), () => "", fake)({ url: "strata://rt/naip/1/0/0" })).rejects.toThrow(/502/);
+  });
+
+  test("the volume protocol times tiles but not the archive header", async () => {
+    const t = new TileTelemetry();
+    const inner = async () => ({ data: new Uint8Array(1) });
+    const p = timedVolumeProtocol(inner, t);
+    await p({ url: "pmtiles:///api/pmtiles/naip.pmtiles" }, new AbortController());
+    expect(t.count("volume")).toBe(0);
+    await p({ url: "pmtiles:///api/pmtiles/naip.pmtiles/12/840/1650" }, new AbortController());
+    expect(t.count("volume")).toBe(1);
+  });
+});
+
+describe("the layer loader", () => {
+  const queries: QueryClient = {
+    run: async (key) => ({ source: "live", rows: key === "aoi_wells" ? [{ well_id: "a", operator: "o", lon: -103.6, lat: 31.9 }, { well_id: "bad", lon: NaN, lat: 1 }] : [] }),
+  };
+
+  test("resolves the tilesets a layer set needs and the wells inside the AOI", async () => {
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries });
+    const s = await loader.load(["wells", "surface", "imagery"]);
+    expect(s.ids).toEqual(["imagery", "surface", "wells"]);
+    expect(Object.keys(s.tilesets).sort()).toEqual(["naip", "vector_basin"]);
+    expect(s.wells).toHaveLength(1);
+  });
+
+  test("without the wells layer no well query runs", async () => {
+    let asked = 0;
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries: { run: async () => (asked++, { source: "live", rows: [] }) } });
+    await loader.load(["imagery"]);
+    expect(asked).toBe(0);
+  });
+
+  test("a well query that fails leaves the tiles to draw", async () => {
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries: { run: async () => Promise.reject(new Error("x")) } });
+    expect((await loader.load(["wells"])).wells).toEqual([]);
+  });
+
+  test("the tileset description is read once, and a failure is retried", async () => {
+    let n = 0;
+    const loader = makeLayerLoader({ fetchInfo: async () => (++n === 1 ? Promise.reject(new Error("down")) : INFO), queries });
+    await expect(loader.load(["imagery"])).rejects.toThrow("down");
+    await loader.load(["imagery"]);
+    await loader.load(["hillshade"]);
+    expect(n).toBe(2);
+  });
+
+  test("wells with no position are dropped", () => {
+    expect(toWells([{ lon: "x", lat: 1 }, { lon: -103, lat: 31, well_id: "k" }])).toHaveLength(1);
+  });
+});
+
+describe("the query client", () => {
+  test("parameters are typed the way the analytics route reads them", () => {
+    expect(typed("abc")).toEqual({ __sql_type: "STRING", value: "abc" });
+    expect(typed(3)).toEqual({ __sql_type: "INT", value: "3" });
+    expect(typed(1.5)).toEqual({ __sql_type: "DOUBLE", value: "1.5" });
+    expect(() => typed(Infinity)).toThrow();
+  });
+
+  test("an Arrow reply becomes rows, with BIGINT as a number", () => {
+    const t = new Table({ n: vectorFromArray([5n, 7n], new Int64()), v: vectorFromArray([1.5, 2.5], new Float64()) });
+    expect(arrowRows(tableToIPC(t, "stream"))).toEqual([{ n: 5, v: 1.5 }, { n: 7, v: 2.5 }]);
+  });
+
+  test("posts the query key, the typed parameters and ARROW_STREAM", async () => {
+    let seen: { url: string; body: unknown } | null = null;
+    const t = new Table({ n: vectorFromArray([1n], new Int64()) });
+    const fake = (async (url: string, init: RequestInit) => {
+      seen = { url, body: JSON.parse(init.body as string) };
+      return new Response(tableToIPC(t, "stream") as BodyInit, { status: 200 });
+    }) as unknown as typeof fetch;
+    const r = await analyticsClient(fake).run("registry", { strata_schema: "c.s" });
+    expect(r).toEqual({ source: "live", rows: [{ n: 1 }] });
+    expect(seen).toEqual({ url: "/api/analytics/query/registry", body: { parameters: { strata_schema: { __sql_type: "STRING", value: "c.s" } }, format: "ARROW_STREAM" } });
+    void Binary; void makeVector;
+  });
+
+  test("a failed live query is answered from the recording and marked recorded", async () => {
+    const live: QueryClient = { run: async () => Promise.reject(new Error("down")) };
+    const rec: QueryClient = { run: async () => ({ rows: [{ a: 1 }], source: "recorded" }) };
+    expect(await switchingClient(() => true, live, rec).run("k")).toEqual({ rows: [{ a: 1 }], source: "recorded" });
+    let liveCalls = 0;
+    const counting: QueryClient = { run: async () => (liveCalls++, { rows: [], source: "live" }) };
+    await switchingClient(() => false, counting, rec).run("k");
+    expect(liveCalls).toBe(0);
+  });
+
+  test("an aborted live query is not answered from the recording", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const live: QueryClient = { run: async () => Promise.reject(new Error("aborted")) };
+    const rec: QueryClient = { run: async () => ({ rows: [], source: "recorded" }) };
+    await expect(switchingClient(() => true, live, rec).run("k", {}, ac.signal)).rejects.toThrow("aborted");
+  });
+
+  test("defaults are added to every query and the caller's values win", async () => {
+    let got: Record<string, unknown> = {};
+    const inner: QueryClient = { run: async (_k, p) => ((got = p ?? {}), { rows: [], source: "live" }) };
+    await withDefaults(inner, async () => ({ strata_schema: "c.s", x: 1 })).run("k", { x: 2 });
+    expect(got).toEqual({ strata_schema: "c.s", x: 2 });
+  });
+});

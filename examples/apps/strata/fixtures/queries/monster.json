@@ -1,0 +1,42 @@
+[
+ {
+  "asset_id": "strata.federal_land",
+  "feature_id": "blm-surface-hero",
+  "layer": "federal_land",
+  "format": "FileGDB",
+  "source_crs": "ESRI:102039",
+  "vertices_max": 60001,
+  "band": 0,
+  "vertices": 57
+ },
+ {
+  "asset_id": "strata.federal_land",
+  "feature_id": "blm-surface-hero",
+  "layer": "federal_land",
+  "format": "FileGDB",
+  "source_crs": "ESRI:102039",
+  "vertices_max": 60001,
+  "band": 1,
+  "vertices": 2389
+ },
+ {
+  "asset_id": "strata.federal_land",
+  "feature_id": "blm-surface-hero",
+  "layer": "federal_land",
+  "format": "FileGDB",
+  "source_crs": "ESRI:102039",
+  "vertices_max": 60001,
+  "band": 2,
+  "vertices": 30181
+ },
+ {
+  "asset_id": "strata.federal_land",
+  "feature_id": "blm-surface-hero",
+  "layer": "federal_land",
+  "format": "FileGDB",
+  "source_crs": "ESRI:102039",
+  "vertices_max": 60001,
+  "band": 3,
+  "vertices": 60001
+ }
+]

@@ -4,7 +4,16 @@
     "noEmit": false,
     "allowImportingTsExtensions": false,
     "outDir": "./dist",
-    "types": ["node"]
+    "types": [
+      "node"
+    ],
+    "rootDir": "."
   },
-  "include": ["server/**/*"]
+  "include": [
+    "server/**/*"
+  ],
+  "exclude": [
+    "server/__tests__/**",
+    "server/dev/**"
+  ]
 }

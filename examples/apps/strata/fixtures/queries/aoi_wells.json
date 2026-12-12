@@ -1,0 +1,230 @@
+[
+ {
+  "well_id": "HW000",
+  "operator": "Permian Ridge",
+  "lon": -103.63959951378004,
+  "lat": 31.987262214098198
+ },
+ {
+  "well_id": "HW001",
+  "operator": "Delaware Basin Energy",
+  "lon": -103.63955994138817,
+  "lat": 31.982069807352413
+ },
+ {
+  "well_id": "HW002",
+  "operator": "Red Bluff Oil",
+  "lon": -103.64400025659234,
+  "lat": 31.97639955410441
+ },
+ {
+  "well_id": "HW003",
+  "operator": "Pecos Valley Resources",
+  "lon": -103.63698275933568,
+  "lat": 31.97987249445037
+ },
+ {
+  "well_id": "HW004",
+  "operator": "Mesa Verde Petroleum",
+  "lon": -103.64676996239528,
+  "lat": 31.976038496157916
+ },
+ {
+  "well_id": "HW005",
+  "operator": "Permian Ridge",
+  "lon": -103.65900337960869,
+  "lat": 31.982382525914904
+ },
+ {
+  "well_id": "HW006",
+  "operator": "Delaware Basin Energy",
+  "lon": -103.65005136348798,
+  "lat": 31.98894325832891
+ },
+ {
+  "well_id": "HW007",
+  "operator": "Red Bluff Oil",
+  "lon": -103.64738145324296,
+  "lat": 31.971392051672076
+ },
+ {
+  "well_id": "HW008",
+  "operator": "Pecos Valley Resources",
+  "lon": -103.64278818727955,
+  "lat": 31.99189234790155
+ },
+ {
+  "well_id": "HW009",
+  "operator": "Mesa Verde Petroleum",
+  "lon": -103.64324696402815,
+  "lat": 31.985756294018948
+ },
+ {
+  "well_id": "HW010",
+  "operator": "Permian Ridge",
+  "lon": -103.64091120579542,
+  "lat": 31.967549380149332
+ },
+ {
+  "well_id": "HW011",
+  "operator": "Delaware Basin Energy",
+  "lon": -103.63399112524425,
+  "lat": 31.988965911765415
+ },
+ {
+  "well_id": "HW012",
+  "operator": "Red Bluff Oil",
+  "lon": -103.64891007653523,
+  "lat": 31.98275532085344
+ },
+ {
+  "well_id": "HW013",
+  "operator": "Pecos Valley Resources",
+  "lon": -103.63833784667632,
+  "lat": 31.97865664551409
+ },
+ {
+  "well_id": "HW014",
+  "operator": "Mesa Verde Petroleum",
+  "lon": -103.66104571815504,
+  "lat": 31.983889277362746
+ },
+ {
+  "well_id": "HW015",
+  "operator": "Permian Ridge",
+  "lon": -103.64954018958846,
+  "lat": 31.968358323395993
+ },
+ {
+  "well_id": "HW016",
+  "operator": "Delaware Basin Energy",
+  "lon": -103.63450243033398,
+  "lat": 31.980447007638993
+ },
+ {
+  "well_id": "HW017",
+  "operator": "Red Bluff Oil",
+  "lon": -103.6395976405969,
+  "lat": 31.96231788818556
+ },
+ {
+  "well_id": "HW018",
+  "operator": "Pecos Valley Resources",
+  "lon": -103.64332553945306,
+  "lat": 31.98992140327523
+ },
+ {
+  "well_id": "HW019",
+  "operator": "Mesa Verde Petroleum",
+  "lon": -103.64222063821923,
+  "lat": 31.990759381608207
+ },
+ {
+  "well_id": "HW020",
+  "operator": "Permian Ridge",
+  "lon": -103.6398627748818,
+  "lat": 31.983828655399392
+ },
+ {
+  "well_id": "HW021",
+  "operator": "Delaware Basin Energy",
+  "lon": -103.63734741690116,
+  "lat": 31.997880379954346
+ },
+ {
+  "well_id": "HW022",
+  "operator": "Red Bluff Oil",
+  "lon": -103.65593202016144,
+  "lat": 31.98683726205082
+ },
+ {
+  "well_id": "HW023",
+  "operator": "Pecos Valley Resources",
+  "lon": -103.64355234882974,
+  "lat": 31.97692593724562
+ },
+ {
+  "well_id": "HW024",
+  "operator": "Mesa Verde Petroleum",
+  "lon": -103.6377822363977,
+  "lat": 31.993157899395932
+ },
+ {
+  "well_id": "HW025",
+  "operator": "Permian Ridge",
+  "lon": -103.64551803195346,
+  "lat": 31.99203507194164
+ },
+ {
+  "well_id": "HW026",
+  "operator": "Delaware Basin Energy",
+  "lon": -103.64292519801427,
+  "lat": 31.966638183455466
+ },
+ {
+  "well_id": "HW027",
+  "operator": "Red Bluff Oil",
+  "lon": -103.64107639808924,
+  "lat": 31.978317867778536
+ },
+ {
+  "well_id": "HW028",
+  "operator": "Pecos Valley Resources",
+  "lon": -103.64941687881802,
+  "lat": 31.97670003398143
+ },
+ {
+  "well_id": "HW029",
+  "operator": "Mesa Verde Petroleum",
+  "lon": -103.64313672973361,
+  "lat": 31.985734004607906
+ },
+ {
+  "well_id": "HW030",
+  "operator": "Permian Ridge",
+  "lon": -103.64255236401442,
+  "lat": 31.99314897824742
+ },
+ {
+  "well_id": "HW031",
+  "operator": "Delaware Basin Energy",
+  "lon": -103.63986855773838,
+  "lat": 31.972896018776726
+ },
+ {
+  "well_id": "HW032",
+  "operator": "Red Bluff Oil",
+  "lon": -103.64509275235719,
+  "lat": 31.984130592023817
+ },
+ {
+  "well_id": "HW033",
+  "operator": "Pecos Valley Resources",
+  "lon": -103.64320695389083,
+  "lat": 31.98543402348003
+ },
+ {
+  "well_id": "HW034",
+  "operator": "Mesa Verde Petroleum",
+  "lon": -103.64906699109127,
+  "lat": 31.97022128194589
+ },
+ {
+  "well_id": "HW035",
+  "operator": "Permian Ridge",
+  "lon": -103.65181747808025,
+  "lat": 31.984436117140095
+ },
+ {
+  "well_id": "HW036",
+  "operator": "Delaware Basin Energy",
+  "lon": -103.643885607408,
+  "lat": 31.98713314695197
+ },
+ {
+  "well_id": "HW037",
+  "operator": "Red Bluff Oil",
+  "lon": -103.64789619616649,
+  "lat": 31.99024158282257
+ }
+]

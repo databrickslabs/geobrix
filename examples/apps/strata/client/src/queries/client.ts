@@ -1,0 +1,101 @@
+import { tableFromIPC } from "apache-arrow";
+
+export type Row = Record<string, unknown>;
+export type ResultSource = "live" | "recorded";
+export interface QueryResult {
+  rows: Row[];
+  source: ResultSource;
+}
+
+/** Runs a named query of config/queries/*.sql and returns its rows. */
+export interface QueryClient {
+  run(key: string, params?: Record<string, string | number>, signal?: AbortSignal): Promise<QueryResult>;
+}
+
+/** The typed parameter AppKit's analytics route expects (what `sql.string` and `sql.number` build). */
+export function typed(value: string | number): { __sql_type: string; value: string } {
+  if (typeof value === "string") return { __sql_type: "STRING", value };
+  if (!Number.isFinite(value)) throw new Error(`parameter is not finite: ${value}`);
+  return { __sql_type: Number.isInteger(value) ? "INT" : "DOUBLE", value: String(value) };
+}
+
+/** Arrow cells to plain values: BIGINT to number, Date to ISO text, nulls kept. */
+export function arrowRows(ipc: Uint8Array, columnNames?: string[]): Row[] {
+  const table = tableFromIPC(ipc);
+  const names = columnNames && columnNames.length === table.schema.fields.length ? columnNames : table.schema.fields.map((f) => f.name);
+  const cols = table.schema.fields.map((_f, i) => table.getChildAt(i));
+  const rows: Row[] = [];
+  for (let r = 0; r < table.numRows; r++) {
+    const row: Row = {};
+    names.forEach((n, i) => {
+      const v = cols[i]?.get(r);
+      row[n] = typeof v === "bigint" ? Number(v) : v instanceof Date ? v.toISOString() : (v ?? null);
+    });
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
+ * The AppKit analytics route: POST /api/analytics/query/:key with `{ parameters, format }`.
+ * ARROW_STREAM comes back as raw Arrow IPC in the response body, with no 1 MiB event cap.
+ */
+export function analyticsClient(fetchFn: typeof fetch = fetch): QueryClient {
+  return {
+    async run(key, params = {}, signal) {
+      const parameters = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, typed(v)]));
+      const res = await fetchFn(`/api/analytics/query/${encodeURIComponent(key)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ parameters, format: "ARROW_STREAM" }),
+        signal,
+      });
+      if (!res.ok) throw new Error(`query ${key} failed: ${res.status}`);
+      let names: string[] | undefined;
+      const header = res.headers.get("X-Appkit-Arrow-Columns");
+      if (header) {
+        try {
+          names = JSON.parse(decodeURIComponent(header));
+        } catch {
+          names = undefined;
+        }
+      }
+      return { rows: arrowRows(new Uint8Array(await res.arrayBuffer()), names), source: "live" };
+    },
+  };
+}
+
+/** The recorded results of each query, for the Recorded switch and for a live query that fails. */
+export function recordedClient(recorded: Record<string, Row[]>): QueryClient {
+  return {
+    async run(key) {
+      const rows = recorded[key];
+      if (!rows) throw new Error(`no recorded result for ${key}`);
+      return { rows, source: "recorded" };
+    },
+  };
+}
+
+/** Live when the switch says so; a failed live query is answered from the recording, marked as recorded. */
+export function switchingClient(isLive: () => boolean, live: QueryClient, recorded: QueryClient): QueryClient {
+  return {
+    async run(key, params, signal) {
+      if (!isLive()) return recorded.run(key, params, signal);
+      try {
+        return await live.run(key, params, signal);
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        return recorded.run(key, params, signal);
+      }
+    },
+  };
+}
+
+/** Adds parameters every query takes (the schema), resolved once and shared. */
+export function withDefaults(client: QueryClient, defaults: () => Promise<Record<string, string | number>>): QueryClient {
+  return {
+    async run(key, params, signal) {
+      return client.run(key, { ...(await defaults()), ...params }, signal);
+    },
+  };
+}

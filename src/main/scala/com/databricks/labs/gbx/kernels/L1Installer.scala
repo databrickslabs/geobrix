@@ -75,6 +75,7 @@ object L1Installer {
         } else {
             val spec = NativeForm.parseSpec(specJson)
             val parser = spark.sessionState.sqlParser
+            NativeForm.checkTemplate(sqlName, spec, parser.parseExpression(spec.template))
             val build = NativeForm.builder(sqlName, spec, c.builder(), parser.parseExpression)
             spark.sessionState.functionRegistry.registerFunction(sessionFunctionId(sqlName), c.info(), build)
             "ok"

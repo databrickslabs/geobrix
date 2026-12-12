@@ -4,9 +4,10 @@ import com.databricks.labs.gbx.vectorx.jts.JTS
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedExtractValue, UnresolvedFunction}
-import org.apache.spark.sql.catalyst.expressions.{Alias, CreateArray, CreateNamedStruct, Expression, ExpressionInfo, Literal, UnresolvedNamedLambdaVariable}
+import org.apache.spark.sql.catalyst.expressions.{Alias, CommonExpressionRef, CreateArray, CreateNamedStruct, Expression, ExpressionInfo, LeafExpression, Literal, Rand, Unevaluable, UnresolvedNamedLambdaVariable, With}
 import org.apache.spark.sql.catalyst.plans.logical.{OneRowRelation, Project}
 import org.apache.spark.sql.catalyst.plans.PlanTest
+import org.apache.spark.sql.functions
 import org.apache.spark.sql.test.SilentSparkSession
 import org.apache.spark.sql.types._
 
@@ -259,4 +260,179 @@ class NativeFormTest extends PlanTest with SilentSparkSession {
         assert(L1Installer.installNative(spark, "gbx_other", "com.databricks.labs.gbx.gridx.bng.BNG_Polyfill", geomRes)
             .startsWith("name-mismatch:"))
     }
+
+    // ----------------------------------------------------------------------- an argument is bound once, as a SQL function bound it
+
+    private val twice = json(
+      "IF(resolution > 0, gbx__jvm(geom, resolution), gbx__jvm(geom, resolution))",
+      """{"name": "geom", "kind": "geometry"}, {"name": "resolution", "kind": "plain"}""",
+      2,
+      2
+    )
+
+    test("a non-deterministic argument is bound once with a common expression; a deterministic one is copied as it is") {
+        val seen = scala.collection.mutable.Buffer.empty[Seq[Expression]]
+        val bytes = Literal(Array[Byte](1), BinaryType)
+        val random = Rand(Literal(7L))
+        val out = build(twice, seen)(Seq(bytes, random))
+        val bound = out.asInstanceOf[With]
+        assert(bound.defs.size == 1 && (bound.defs.head.child eq random), "the argument is defined once")
+        assert(seen.forall(_(1).isInstanceOf[CommonExpressionRef]), "every use of it is a reference")
+        assert(out.collect { case r: Rand => r }.size == 1, "the argument itself is in the tree once")
+        seen.clear()
+        val fixed = Literal(3)
+        val plain = build(twice, seen)(Seq(bytes, fixed))
+        assert(!plain.isInstanceOf[With] && !plain.exists(_.isInstanceOf[CommonExpressionRef]), "a deterministic argument is not bound")
+        assert(seen.forall(_(1) eq fixed))
+    }
+
+    test("a non-deterministic geometry is bound once, a GEOGRAPHY read twice included") {
+        val geography = new FakeGeometry { override def catalogString: String = "geography(4326)" }
+        val seen = scala.collection.mutable.Buffer.empty[Seq[Expression]]
+        val spec = json(
+          "IF(gbx__wkb(geom) IS NULL, NULL, gbx__jvm(geom, resolution))",
+          """{"name": "geom", "kind": "geometry"}, {"name": "resolution", "kind": "plain"}""",
+          2,
+          2
+        )
+        val g = Drawn(BinaryType)
+        val out = build(spec, seen)(Seq(g, Literal(3)))
+        assert(out.asInstanceOf[With].child.collect { case d: Drawn => d }.isEmpty, "a BINARY argument is a reference wherever the template names it")
+        assert(out.asInstanceOf[With].defs.head.child eq g)
+        // a non-deterministic GEOGRAPHY: the conversion reads it twice, and both reads are the one reference
+        val ng = Drawn(geography)
+        val geo = build(spec, scala.collection.mutable.Buffer.empty[Seq[Expression]])(Seq(ng, Literal(3)))
+        assert(geo.asInstanceOf[With].child.collect { case d: Drawn => d }.isEmpty)
+        assert(geo.collect { case r: CommonExpressionRef => r }.size >= 3, "each read of the geometry is the reference")
+    }
+
+    /** An expression that gives another value on each evaluation. */
+    private case class Drawn(dataType: DataType) extends LeafExpression with Unevaluable {
+        override def nullable: Boolean = true
+        override lazy val deterministic: Boolean = false
+    }
+
+    /** `gbx_bng_polyfill` under a template that reads the resolution three times, so a copy would evaluate it three times. */
+    private def installTwice(): java.util.concurrent.atomic.AtomicInteger = {
+        val calls = NativeFormTest.calls
+        calls.set(0)
+        val polyfill = "com.databricks.labs.gbx.gridx.bng.BNG_Polyfill"
+        assert(L1Installer.installNative(spark, "gbx_bng_polyfill", polyfill, twice) == "ok")
+        spark.udf.register("gbx_test_res", functions.udf(() => { NativeFormTest.calls.incrementAndGet(); 3 }).asNondeterministic())
+        calls
+    }
+
+    private val wkt = "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))"
+
+    test("an argument that is not deterministic is evaluated once per row, where the template reads it three times") {
+        val calls = installTwice()
+        try {
+            val rows = spark.sql(s"SELECT gbx_bng_polyfill('$wkt', gbx_test_res()) AS cells FROM range(5)").collect()
+            assert(rows.length == 5 && rows.forall(_.getSeq[String](0).nonEmpty))
+            assert(calls.get() == 5, s"one evaluation per row, saw ${calls.get()}")
+            calls.set(0)
+            val exploded = spark.sql(s"SELECT explode(gbx_bng_polyfill('$wkt', gbx_test_res())) AS cell FROM range(2)").collect()
+            assert(exploded.nonEmpty)
+            assert(calls.get() == 2, s"one evaluation per row under explode, saw ${calls.get()}")
+            calls.set(0)
+            // rand() itself: every row of the result reads one draw, so resolution (>= 0 by the template) takes the one branch
+            val draws = spark.sql(s"SELECT gbx_bng_polyfill('$wkt', CAST(rand(11) * 0 + 3 AS INT)) AS cells FROM range(50)").collect()
+            assert(draws.forall(_.getSeq[String](0).nonEmpty))
+        } finally {
+            spark.sql("DROP TEMPORARY FUNCTION IF EXISTS gbx_test_res")
+            L1Installer.installNative(
+              spark,
+              "gbx_bng_polyfill",
+              "com.databricks.labs.gbx.gridx.bng.BNG_Polyfill",
+              json("gbx__jvm(geom, resolution)", """{"name": "geom", "kind": "geometry"}, {"name": "resolution", "kind": "plain"}""", 2, 2)
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------------------------ a parameter the builder cannot reach
+
+    test("a template that reads a parameter inside a lambda is refused when it is installed, naming the function and the parameter") {
+        val spec = json(
+          "transform(array(1, 2), x -> x + resolution) IS NULL OR gbx__jvm(geom, resolution) IS NULL",
+          """{"name": "geom", "kind": "geometry"}, {"name": "resolution", "kind": "plain"}""",
+          2,
+          2
+        )
+        val e = intercept[IllegalArgumentException](
+          L1Installer.installNative(spark, "gbx_bng_polyfill", "com.databricks.labs.gbx.gridx.bng.BNG_Polyfill", spec)
+        )
+        assert(e.getMessage.contains("gbx_bng_polyfill") && e.getMessage.contains("`resolution`") && e.getMessage.contains("lambda"), e.getMessage)
+        // the builder refuses it too, for a caller that skips the installer
+        intercept[IllegalArgumentException](build(spec)(Seq(Literal(Array[Byte](1), BinaryType), Literal(3))))
+    }
+
+    test("a lambda that names its own variable, or reads no parameter, is accepted") {
+        val spec = json(
+          "IF(size(transform(array(1, 2), gbx_e -> gbx_e + 1)) > 0, gbx__jvm(geom, resolution), NULL)",
+          """{"name": "geom", "kind": "geometry"}, {"name": "resolution", "kind": "plain"}""",
+          2,
+          2
+        )
+        val out = build(spec)(Seq(Literal(Array[Byte](1), BinaryType), Literal(3)))
+        assert(out.collect { case v: UnresolvedNamedLambdaVariable => v.name }.contains("gbx_e"))
+    }
+
+    // ------------------------------------------------------------------- calls that sit together in one query
+
+    test("two builders in one query, a builder inside a builder and one function twice analyze together and give each call its own answer") {
+        val fqn = "com.databricks.labs.gbx.gridx.bng.BNG_Polyfill"
+        val spec = json(
+          "gbx__jvm(geom, resolution)",
+          """{"name": "geom", "kind": "geometry"}, {"name": "resolution", "kind": "plain"}""",
+          2,
+          2
+        )
+        assert(L1Installer.installNative(spark, "gbx_bng_polyfill", fqn, spec) == "ok")
+        val aswkb = "com.databricks.labs.gbx.gridx.bng.BNG_AsWKB"
+        assert(L1Installer.install(spark, "gbx_bng_aswkb", aswkb) == "ok")
+        val big = "POLYGON ((530000 180000, 534000 180000, 534000 184000, 530000 184000, 530000 180000))"
+        val small = "POLYGON ((530000 180000, 531000 180000, 531000 181000, 530000 181000, 530000 180000))"
+        def cells(g: String, r: Int): Seq[String] =
+            spark.sql(s"SELECT array_sort(gbx_bng_polyfill('$g', $r))").head.getSeq[String](0)
+        val onlyBig = cells(big, 3)
+        val onlySmall = cells(small, 4)
+        assert(onlyBig.nonEmpty && onlySmall.nonEmpty && onlyBig != onlySmall)
+        // the same function twice in one query, with different arguments
+        val both = spark.sql(s"SELECT array_sort(gbx_bng_polyfill('$big', 3)) AS a, array_sort(gbx_bng_polyfill('$small', 4)) AS b").head
+        assert(both.getSeq[String](0) == onlyBig && both.getSeq[String](1) == onlySmall)
+        // ... and as the two sides of one expression
+        val union = spark.sql(s"SELECT array_size(array_union(gbx_bng_polyfill('$big', 3), gbx_bng_polyfill('$small', 4)))").head.getInt(0)
+        assert(union == (onlyBig ++ onlySmall).distinct.size)
+        // a builder inside a builder: a cell as a polygon (BINARY) fills at a finer resolution
+        val cell = onlyBig.head
+        val nested = spark.sql(s"SELECT array_sort(gbx_bng_polyfill(gbx_bng_aswkb('$cell'), 4))").head.getSeq[String](0)
+        val hex = spark.sql(s"SELECT hex(gbx_bng_aswkb('$cell'))").head.getString(0)
+        val flat = spark.sql(s"SELECT array_sort(gbx_bng_polyfill(unhex('$hex'), 4))").head.getSeq[String](0)
+        assert(nested.nonEmpty && nested == flat)
+        // a builder over a builder's result under explode, with a second explode of the same function in the same query
+        val twiceExploded = spark
+            .sql(s"SELECT explode(gbx_bng_polyfill('$small', 4)) AS c UNION ALL SELECT explode(gbx_bng_polyfill('$small', 4)) AS c")
+            .count()
+        assert(twiceExploded == 2L * onlySmall.size)
+    }
+
+    test("a GEOGRAPHY argument and a chip with a GEOGRAPHY field read each geometry through the conversion that keeps its SRID") {
+        val geography = new FakeGeometry { override def catalogString: String = "geography(4326)" }
+        val seen = scala.collection.mutable.Buffer.empty[Seq[Expression]]
+        build(geomRes, seen)(Seq(Literal(null, geography), Literal(3)))
+        assert(functionsOf(seen.head.head).sorted == Seq("st_asbinary", "st_asewkb", "st_geomfromwkb", "st_srid"))
+        val chip = StructType(Seq(StructField("cellid", StringType), StructField("core", BooleanType), StructField("chip", geography)))
+        val chipSeen = scala.collection.mutable.Buffer.empty[Seq[Expression]]
+        build(chipSpec, chipSeen)(Seq(Literal(null, chip), Literal(null, ArrayType(chip))))
+        for (rebuilt <- chipSeen.head) {
+            assert(functionsOf(rebuilt).count(_ == "st_geomfromwkb") == 1, "the chip field is converted")
+            assert(names(rebuilt) == Seq("cellid", "core", "chip"))
+            assert(functionsOf(rebuilt).toSet.subsetOf(Set("st_asewkb", "st_geomfromwkb", "st_asbinary", "st_srid", "transform", "array")))
+        }
+    }
+}
+
+/** The count of evaluations of a test function: a field of an object, so the task closure does not carry a copy of it. */
+object NativeFormTest {
+    val calls = new java.util.concurrent.atomic.AtomicInteger(0)
 }

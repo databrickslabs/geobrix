@@ -2,7 +2,7 @@ package com.databricks.labs.gbx.kernels
 
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import org.apache.spark.sql.catalyst.analysis.{UnresolvedAttribute, UnresolvedExtractValue, UnresolvedFunction}
-import org.apache.spark.sql.catalyst.expressions.{CreateNamedStruct, Expression, If, IsNull, Literal, UnresolvedNamedLambdaVariable}
+import org.apache.spark.sql.catalyst.expressions.{CommonExpressionDef, CommonExpressionRef, CreateNamedStruct, Expression, If, IsNull, LambdaFunction, Literal, UnresolvedNamedLambdaVariable, With}
 import org.apache.spark.sql.types.{ArrayType, DataType, StructType}
 
 import scala.jdk.CollectionConverters._
@@ -18,7 +18,18 @@ import scala.jdk.CollectionConverters._
   *     way field by field.
   *   - `gbx__wkb(g)` is the plain WKB of a geometry argument: `st_asbinary(g)` for a GEOMETRY or a GEOGRAPHY, `g` itself otherwise.
   * Every other name in the template that is a parameter name stands for that argument. A parameter the call leaves out takes its
-  * `default`. */
+  * `default`.
+  *
+  * A SQL function bound each argument once. The template mentions a parameter in several places (the condition of a routing
+  * `CASE`, each branch), so an argument that is not deterministic (`rand()`) would be evaluated once per place. Such an argument
+  * is bound once with Catalyst's `With` (a `CommonExpressionDef` for the argument, a `CommonExpressionRef` at each use), which
+  * the optimizer's `RewriteWithExpression` turns into one evaluation in a projection under the call. A deterministic argument is
+  * copied as it is: common subexpression elimination covers it, and the plan stays what it was. Spark inlines a `With` that
+  * sits in a conditional expression (`coalesce(f(rand()), ...)`, `CASE`, `IF`) of the user's query, so there the argument is
+  * evaluated per use again.
+  *
+  * A parameter inside a lambda of the template cannot be replaced (the parser reads each name in a lambda body as a lambda
+  * variable), so [[checkTemplate]] refuses such a template when the form is installed. */
 object NativeForm {
 
     /** One parameter. `kind` is `plain`, `geometry` or `chips` (a struct, or an array of structs, with the geometry `fields`). */
@@ -53,6 +64,27 @@ object NativeForm {
         name.startsWith("geometry") || name.startsWith("geography")
     }
 
+    /** Refuses a template whose lambda body names a parameter (see above): the name would stay a lambda variable that nothing binds,
+      * and the call would fail at analysis with an unresolved variable. Raised when the form is installed, naming the function and
+      * the parameter. */
+    def checkTemplate(sqlName: String, spec: Spec, template: Expression): Unit = {
+        val names = spec.params.map(_.name).toSet
+        template.foreach {
+            case l: LambdaFunction =>
+                val own = l.arguments.collect { case v: UnresolvedNamedLambdaVariable => v.nameParts.head }.toSet
+                val hit = l.function.collect { case v: UnresolvedNamedLambdaVariable => v.nameParts.head }.find(n =>
+                    names.contains(n) && !own.contains(n)
+                )
+                hit.foreach { n =>
+                    throw new IllegalArgumentException(
+                      s"$sqlName: the template reads parameter `$n` inside a lambda, where the builder cannot replace it; " +
+                          s"compute it outside the lambda"
+                    )
+                }
+            case _ =>
+        }
+    }
+
     /** The builder of a native form. `jvm` builds the JVM expression, `parse` reads SQL text as an expression. */
     def builder(
         sqlName: String,
@@ -69,8 +101,17 @@ object NativeForm {
         val args: Seq[Expression] = children ++ spec.params.drop(children.size).map { p =>
             parse(p.default.getOrElse(throw new IllegalArgumentException(s"$sqlName: ${p.name} has no default")))
         }
-        val byName = spec.params.map(_.name).zip(args).toMap
-        parse(spec.template).transformUp {
+        // An argument that is not deterministic is bound once; the template reads its reference wherever it names the parameter.
+        val bound = args.map { a =>
+            if (a.deterministic) None else Some(CommonExpressionDef(a))
+        }
+        val byName = spec.params.map(_.name).zip(args.zip(bound)).map {
+            case (n, (_, Some(d))) => n -> (new CommonExpressionRef(d): Expression)
+            case (n, (a, None)) => n -> a
+        }.toMap
+        val template = parse(spec.template)
+        checkTemplate(sqlName, spec, template)
+        val built = template.transformUp {
             // a parameter, or a field of one (`grid.srid`: the parser reads it as one multi-part name)
             case a: UnresolvedAttribute if byName.contains(a.nameParts.head) =>
                 a.nameParts.tail.foldLeft(byName(a.nameParts.head))((e, field) => UnresolvedExtractValue(e, Literal(field)))
@@ -79,6 +120,8 @@ object NativeForm {
             case f: UnresolvedFunction if f.nameParts == Seq(Jvm) =>
                 jvm(f.arguments.zipWithIndex.map { case (e, i) => forJvm(spec.params(i), e, parse) })
         }
+        val defs = bound.flatten
+        if (defs.isEmpty) built else With(built, defs)
     }
 
     /** `e` the way the JVM reads it: the geometry parameter as EWKB where `e` is a GEOMETRY or a GEOGRAPHY, a chip with each

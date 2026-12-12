@@ -11,11 +11,13 @@ The example is a Lakeflow bundle. It prepares the data once, serves it from the 
 
 ### Capabilities
 
-No GeoBrix capability is called in the code of this example.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 5 Python helpers.
 
 ### Functions called
 
 No GeoBrix function is called in the code of this example.
+
+Python helpers: `sample.ArcGisFeatureDownloader`, `sample.DemDownloader`, `sample.NaipDownloader`, `sample.fetch_files`, `sample.raster_valid`.
 
 ### Formats
 

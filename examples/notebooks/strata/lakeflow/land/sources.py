@@ -1,0 +1,535 @@
+"""The sources Strata stages, each in the format and CRS its publisher serves.
+
+`SOURCES` maps a source name to a `SourceSpec`. `spec.fetch(out_dir)` fetches the source into `out_dir` and returns the
+files it wrote. Nothing here reprojects or converts: the point of the first act is that the sources arrive in mixed
+formats and mixed CRSs. Where a service offers only GeoJSON the source stays GeoJSON.
+
+What each endpoint is, as checked on 2026-12-11:
+
+- `wbd_pecos`: USGS Watershed Boundary Dataset, FileGDB of hydrologic region 13 (Rio Grande), `WBD_13_HU2_GDB.zip` from
+  the National Map staged products. It holds HUC 2, 4, 6, 8, 10 and 12 (HUC 1306 and 1307, the Pecos, are in it). The
+  per-HUC-4 files the first plan named are no longer published; the HU2 package is the nearest. CRS EPSG:4269.
+- `padus_nm`: PAD-US 4.1, the New Mexico state download (`PADUS4_1_State_NM_GDB_KMZ.zip`) from ScienceBase. 4.1 has no
+  GeoPackage; its state download is a FileGDB (with KMZ copies). The CRS is USA Contiguous Albers (ESRI:102039). The
+  BLM surface is the `PADUS4_1Fee_State_NM` layer filtered to `Mang_Name = 'BLM'`.
+- `wells_tx`: Texas Railroad Commission `WellSHL` FeatureServer, `ArcGisFeatureDownloader(out_sr=None)`, so GeoJSON in
+  the layer's own CRS, EPSG:2277 (Texas Central, US feet). The layer is a subset: 22 counties, none of them Reeves, and
+  no wells in the north of Loving County.
+- `wells_nm`: New Mexico OCD "Oil and Gas Wells", the shapefile the OCD data hub publishes (`New_Mexico_Oil_and_Gas_
+  Wells.zip`, statewide). CRS EPSG:4269.
+- `pipelines`: natural gas interstate and intrastate pipelines (EIA data) from the Esri federal-data FeatureServer, kept
+  in the layer's own CRS, EPSG:3857, as GeoJSON.
+- `naip`: NAIP 4-band imagery from Planetary Computer for the pad-scale AOI (`NAIP_BBOX`), the two latest vintages, at
+  native resolution (0.6 m and 0.3 m), cut to the AOI window, in UTM zone 13N (EPSG:26913). 3.8 GB for the two vintages.
+- `dem`: USGS 3DEP seamless DEM, finest resolution (10 m), from Planetary Computer, for the basin: nine 1-degree tiles, 953 MB, EPSG:4269.
+- `nlcd`: Annual NLCD land cover, the latest year (2025, collection 1 version 2), the CONUS zip from MRLC (1.46 GB, one
+  deflate GeoTIFF of 160000 by 105000 pixels at 30 m). It is staged whole; the basin window is cut later. Its CRS is a
+  custom Albers equal-area on the WGS 84 datum, named `AEA WGS84`, with no authority code.
+- `usgs_water`: USGS Water Data OGC API (`api.waterdata.usgs.gov/ogcapi/v0`), `continuous` collection: the last 14 days
+  of instantaneous values for the basin's active gauges and groundwater sites, one JSON file per site. The API takes an
+  optional key in the `USGS_API_KEY` environment variable (a key raises the rate limit); none is needed for this volume.
+"""
+
+import json
+import os
+import re
+import time
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Callable
+
+# The Delaware Basin window, (minx, miny, maxx, maxy) in WGS84.
+BASIN_BBOX = (-104.9, 30.6, -102.8, 32.9)
+
+# The Texas-New Mexico line along the north edge of Loving County, TX is the 32nd parallel. The line's eastern leg
+# (the meridian near -103.06) runs north from it, 0.26 degrees east of Loving County, so it is not the line to test.
+TX_NM_LAT = 32.0
+LOVING_COUNTY_BBOX = (-103.984, 31.650, -103.327, 32.001)
+
+# A lease-sized polygon (about 3.7 km by 3.9 km) in the north of Loving County whose north edge is the state line.
+HERO_AOI_WKT = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))"
+
+# The pad-scale imagery window: about 10 km by 10 km around the AOI, across the line.
+NAIP_BBOX = (-103.70, 31.935, -103.59, 32.025)
+
+# NAIP is staged at its native resolution (0.6 m where the vintage has it), not decimated: pad-level detail is the point.
+NAIP_MAX_MPP = None
+
+ALLOWED_FORMATS = {"FileGDB", "GPKG", "GeoJSON", "Shapefile", "COG", "GeoTIFF", "JSON"}
+
+_UA = {"User-Agent": "geobrix-strata/0.6 (+https://databrickslabs.github.io/geobrix/)"}
+
+
+@dataclass(frozen=True)
+class SourceSpec:
+    name: str
+    kind: str  # vector | raster | telemetry
+    fmt: str
+    fetch: Callable[[str], list]
+    expected_crs: str
+    note: str = ""
+
+
+# --- validators ----------------------------------------------------------------------------------------------------
+
+
+def _gdb_member(path):
+    """The `.gdb` folder inside a zip, as the path GDAL opens, or None."""
+    with zipfile.ZipFile(path) as zf:
+        for name in zf.namelist():
+            head = name.split("/")[0]
+            if head.lower().endswith(".gdb"):
+                return f"zip://{path}/{head}"
+    return None
+
+
+def vector_valid(path):
+    """True when GDAL opens the file (or the `.gdb` inside a zip) and it holds a layer with rows."""
+    import databricks.labs.gbx  # noqa: F401 - before pyogrio, for the driver policy
+    import pyogrio
+
+    try:
+        if path.lower().endswith(".zip"):
+            gdb = _gdb_member(path)
+            if gdb:
+                return len(pyogrio.list_layers(gdb)) > 0
+            return pyogrio.read_info(f"zip://{path}")["features"] > 0
+        return pyogrio.read_info(path)["features"] > 0
+    except Exception:  # noqa: BLE001 - any open error means not valid
+        return False
+
+
+def raster_valid(path):
+    from databricks.labs.gbx.sample import raster_valid as _rv
+
+    return _rv(path)
+
+
+def zip_tif_valid(path):
+    """True when the zip's central directory lists a non-empty `.tif`."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return any(i.filename.lower().endswith(".tif") and i.file_size > 0 for i in zf.infolist())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def json_valid(path):
+    try:
+        with open(path) as fh:
+            return isinstance(json.load(fh), (dict, list))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def validator_for(spec):
+    """The validator for the files a source stages."""
+    if spec.name == "nlcd":
+        return zip_tif_valid
+    if spec.kind == "raster":
+        return raster_valid
+    if spec.fmt == "JSON":
+        return json_valid
+    return vector_valid
+
+
+# --- what a staged file is (for the report) ------------------------------------------------------------------------
+
+
+def describe(path, spec):
+    """`{crs, layers, features}` for a staged file, best effort. A raster gives `{crs, shape, res}`."""
+    import databricks.labs.gbx  # noqa: F401
+    from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+
+    def canon(wkt_or_code):
+        if not wkt_or_code:
+            return None
+        try:
+            out = crs_to_canonical(resolve_crs(wkt_or_code))
+        except Exception:  # noqa: BLE001
+            out = str(wkt_or_code)
+        if "[" in out:  # a WKT with no authority code: name it
+            m = re.search(r'\w+CS\["([^"]+)"', out)
+            return "WKT:" + (" ".join(m.group(1).split()) if m else "custom")
+        return out
+
+    try:
+        if spec.name == "nlcd":
+            import rasterio
+
+            with zipfile.ZipFile(path) as zf:
+                tif = next(i.filename for i in zf.infolist() if i.filename.lower().endswith(".tif"))
+            with rasterio.open(f"/vsizip/{path}/{tif}") as ds:
+                return {
+                    "crs": canon(ds.crs.to_wkt() if ds.crs else None),
+                    "shape": f"{ds.width}x{ds.height}",
+                    "res": ds.res[0],
+                }
+        if spec.kind == "raster":
+            import rasterio
+
+            with rasterio.open(path) as ds:
+                return {
+                    "crs": canon(ds.crs.to_wkt() if ds.crs else None),
+                    "shape": f"{ds.width}x{ds.height}",
+                    "res": ds.res[0],
+                }
+        if spec.fmt in ("FileGDB", "Shapefile") and path.lower().endswith(".zip"):
+            import pyogrio
+
+            target = _gdb_member(path) or f"zip://{path}"
+            layers = {name: gt for name, gt in pyogrio.list_layers(target).tolist() if gt}
+            out = {}
+            for name in layers:
+                info = pyogrio.read_info(target, layer=name)
+                out[name] = (info["features"], canon(info["crs"]))
+            first = next(iter(out.values()), (None, None))
+            return {"crs": first[1], "layers": out}
+        if spec.fmt in ("GeoJSON", "GPKG"):
+            import pyogrio
+
+            info = pyogrio.read_info(path)
+            return {"crs": canon(info["crs"]), "features": info["features"]}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    return {}
+
+
+def blm_surface_stats(path):
+    """The vertex and part count of the largest BLM surface feature in the PAD-US NM fee layer, as a text."""
+    import databricks.labs.gbx  # noqa: F401
+    import pyogrio
+    import shapely
+
+    df = pyogrio.read_dataframe(_gdb_member(path), layer="PADUS4_1Fee_State_NM", where="Mang_Name = 'BLM'")
+    verts = shapely.get_num_coordinates(df.geometry.values)
+    parts = shapely.get_num_geometries(df.geometry.values)
+    i = int(verts.argmax())
+    return (
+        f"BLM surface: {len(df)} features, {int(verts.sum())} vertices; largest {df['Unit_Nm'].iloc[i]} "
+        f"has {int(verts[i])} vertices in {int(parts[i])} parts"
+    )
+
+
+def summarize(facts):
+    """A short text for the inventory note from `describe`."""
+    if not facts or "error" in facts:
+        return (facts or {}).get("error", "")
+    parts = [facts["crs"]] if facts.get("crs") else []
+    if "layers" in facts:
+        full = {k: v[0] for k, v in facts["layers"].items() if v[0]}
+        parts.append(f"{len(full)} layers with rows, {sum(full.values())} features")
+    if "features" in facts:
+        parts.append(f"{facts['features']} features")
+    if "shape" in facts:
+        parts.append(f"{facts['shape']} px at {facts['res']:g}")
+    return "; ".join(parts)
+
+
+# --- fetchers ------------------------------------------------------------------------------------------------------
+
+
+def _retry(fn, tries=3, wait=20, what="fetch"):
+    last = None
+    for attempt in range(1, tries + 1):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            print(
+                f"... {what}: attempt {attempt} of {tries} failed: {type(exc).__name__}: {str(exc)[:200]}", flush=True
+            )
+            if attempt < tries:
+                time.sleep(wait)
+    raise last
+
+
+def _spark():
+    from pyspark.sql import SparkSession
+
+    return SparkSession.getActiveSession() or SparkSession.builder.getOrCreate()
+
+
+def _http_files(items, hosts, check, label):
+    """Fetch `(name, url)` pairs into a folder: `fetch(out_dir)`, files returned, an invalid fetch an error."""
+    from databricks.labs.gbx.sample import fetch_files
+
+    def fetch(out_dir):
+        assets = [(name, "file", url, name) for name, url in items]
+
+        def go():
+            rows = fetch_files(assets, out_dir, check, hosts, spark=_spark(), label=label).collect()
+            bad = [r.item_id for r in rows if not r.is_out_file_valid]
+            if bad:
+                raise OSError(f"{', '.join(bad)} did not fetch as a valid file")
+            return [r.out_file_path for r in rows]
+
+        return _retry(go, what=label)
+
+    return fetch
+
+
+def _arcgis(service_url, layer, name, bbox=BASIN_BBOX, page_size=1000):
+    """`fetch(out_dir)` for an ArcGIS layer: one GeoJSON in the layer's own CRS."""
+
+    def fetch(out_dir):
+        from databricks.labs.gbx.sample import ArcGisFeatureDownloader
+
+        def go():
+            dl = ArcGisFeatureDownloader(service_url, layer, out_sr=None)
+            return dl.download(bbox, os.path.join(out_dir, f"{name}.geojson"), page_size=page_size)["path"]
+
+        return [_retry(go, what=name)]
+
+    return fetch
+
+
+def _stac_frames(df):
+    rows = df.collect()
+    bad = [r for r in rows if not r.is_out_file_valid]
+    if bad or not rows:
+        raise OSError(f"{len(bad)} of {len(rows)} tiles did not download as valid files")
+    return [r.out_file_path for r in rows]
+
+
+def fetch_naip(out_dir):
+    """The two latest NAIP vintages over `NAIP_BBOX`, one folder per year."""
+    from databricks.labs.gbx.sample import NaipDownloader
+
+    spark = _spark()
+    dl = NaipDownloader()
+    years = sorted(
+        {r["year"] for r in dl.discover(NAIP_BBOX, spark=spark).select("year").distinct().collect() if r["year"]},
+        reverse=True,
+    )
+    print(f"... naip: vintages over the AOI: {years}", flush=True)
+    if not years:
+        raise OSError("no NAIP item over the AOI")
+    files = []
+    for year in years[:2]:
+        files += _stac_frames(
+            dl.download(NAIP_BBOX, os.path.join(out_dir, str(year)), year=year, max_mpp=NAIP_MAX_MPP, spark=spark)
+        )
+    return files
+
+
+def fetch_dem(out_dir):
+    """The finest 3DEP seamless DEM (10 m) over the basin."""
+    from databricks.labs.gbx.sample import DemDownloader
+
+    return _stac_frames(DemDownloader().download(BASIN_BBOX, out_dir, resolution="finest", spark=_spark()))
+
+
+WATER_API = "https://api.waterdata.usgs.gov/ogcapi/v0"
+# discharge, gage height, depth to water, groundwater elevation, reservoir elevation, temperature, specific conductance
+WATER_PARAMS = {"00060", "00065", "72019", "62610", "62611", "62614", "62615", "00010", "00095"}
+WATER_DAYS = 14
+
+
+def _water_get(url, params=None):
+    import requests
+
+    headers = dict(_UA)
+    key = os.environ.get("USGS_API_KEY")
+    if key:
+        headers["X-Api-Key"] = key
+    for attempt in range(5):
+        resp = requests.get(url, params=params, headers=headers, timeout=90)
+        if resp.status_code in (429, 502, 503, 504):
+            time.sleep(10 * (attempt + 1))
+            continue
+        resp.raise_for_status()
+        return resp.json()
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _water_pages(url, params):
+    """Every feature of an OGC API items request, following `next` links."""
+    out = []
+    page = _water_get(url, params)
+    while True:
+        out += page.get("features", [])
+        nxt = next((link["href"] for link in page.get("links", []) if link.get("rel") == "next"), None)
+        if not nxt or not page.get("features"):
+            return out
+        page = _water_get(nxt)
+
+
+def active_series(bbox=BASIN_BBOX, days=3):
+    """`{monitoring_location_id: [parameter codes]}` of instantaneous series that reported in the last `days`."""
+    cut = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    feats = _water_pages(
+        f"{WATER_API}/collections/time-series-metadata/items",
+        {"f": "json", "bbox": ",".join(str(v) for v in bbox), "computation_identifier": "Instantaneous", "limit": 1000},
+    )
+    sites = {}
+    for f in feats:
+        p = f["properties"]
+        if p.get("parameter_code") in WATER_PARAMS and (p.get("end_utc") or "") >= cut:
+            sites.setdefault(p["monitoring_location_id"], set()).add(p["parameter_code"])
+    return {k: sorted(v) for k, v in sites.items()}
+
+
+def fetch_usgs_water(out_dir):
+    """One JSON per site: `{site, window, series}`, the last 14 days of the parameters in `WATER_PARAMS`."""
+    os.makedirs(out_dir, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    t0, t1 = (now - timedelta(days=WATER_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"), now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    sites = _retry(active_series, what="usgs_water sites")
+    print(f"... usgs_water: {len(sites)} active sites", flush=True)
+    if not sites:
+        raise OSError("no active site in the basin")
+    files = []
+    for i, (site_id, codes) in enumerate(sorted(sites.items()), start=1):
+
+        def go(site_id=site_id, codes=codes):
+            meta = _water_get(f"{WATER_API}/collections/monitoring-locations/items/{site_id}", {"f": "json"})
+            rows = _water_pages(
+                f"{WATER_API}/collections/continuous/items",
+                {"f": "json", "monitoring_location_id": site_id, "time": f"{t0}/{t1}", "limit": 10000},
+            )
+            series = [
+                {
+                    k: r["properties"].get(k)
+                    for k in ("time", "parameter_code", "value", "unit_of_measure", "approval_status")
+                }
+                for r in rows
+                if r["properties"].get("parameter_code") in codes
+            ]
+            return {
+                "site": {
+                    "id": site_id,
+                    "geometry": meta.get("geometry"),
+                    **{
+                        k: meta["properties"].get(k)
+                        for k in (
+                            "monitoring_location_name",
+                            "site_type_code",
+                            "site_type",
+                            "county_name",
+                            "state_name",
+                            "original_horizontal_datum",
+                            "altitude",
+                        )
+                    },
+                },
+                "window": [t0, t1],
+                "parameters": codes,
+                "series": series,
+            }
+
+        doc = _retry(go, what=f"usgs_water {site_id}")
+        path = os.path.join(out_dir, f"{site_id}.json")
+        with open(path, "w") as fh:
+            json.dump(doc, fh)
+        files.append(path)
+        print(f"... usgs_water: site {i} of {len(sites)} ({site_id}, {len(doc['series'])} values)", flush=True)
+    return files
+
+
+SOURCES = {
+    "wbd_pecos": SourceSpec(
+        "wbd_pecos",
+        "vector",
+        "FileGDB",
+        _http_files(
+            [
+                (
+                    "WBD_13_HU2_GDB.zip",
+                    "https://prd-tnm.s3.amazonaws.com/StagedProducts/Hydrography/WBD/HU2/GDB/WBD_13_HU2_GDB.zip",
+                )
+            ],
+            ["prd-tnm.s3.amazonaws.com"],
+            vector_valid,
+            "wbd_pecos",
+        ),
+        "EPSG:4269",
+        "Region 13 holds HUC 1306 and 1307.",
+    ),
+    "padus_nm": SourceSpec(
+        "padus_nm",
+        "vector",
+        "FileGDB",
+        _http_files(
+            [
+                (
+                    "PADUS4_1_State_NM_GDB_KMZ.zip",
+                    "https://www.sciencebase.gov/catalog/file/get/6759abcfd34edfeb8710a004?name=PADUS4_1_State_NM_GDB_KMZ.zip",
+                )
+            ],
+            ["www.sciencebase.gov"],
+            vector_valid,
+            "padus_nm",
+        ),
+        "ESRI:102039",
+        "PAD-US 4.1 publishes states as FileGDB.",
+    ),
+    "wells_tx": SourceSpec(
+        "wells_tx",
+        "vector",
+        "GeoJSON",
+        _arcgis(
+            "https://services3.arcgis.com/8jYUORGmDUL39WkJ/arcgis/rest/services/WellSHL/FeatureServer",
+            0,
+            "wells_tx",
+            page_size=2000,
+        ),
+        "EPSG:2277",
+        "Layer CRS kept.",
+    ),
+    "wells_nm": SourceSpec(
+        "wells_nm",
+        "vector",
+        "Shapefile",
+        _http_files(
+            [
+                (
+                    "New_Mexico_Oil_and_Gas_Wells.zip",
+                    "https://ocd-hub-nm-emnrd.hub.arcgis.com/api/download/v1/items/387f397ebf164c7aa6a752aac7d22b17/shapefile?layers=0",
+                )
+            ],
+            [".arcgis.com"],
+            vector_valid,
+            "wells_nm",
+        ),
+        "EPSG:4269",
+        "The OCD data hub's shapefile download.",
+    ),
+    "pipelines": SourceSpec(
+        "pipelines",
+        "vector",
+        "GeoJSON",
+        _arcgis(
+            "https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/Natural_Gas_Interstate_and_Intrastate_Pipelines_1/FeatureServer",
+            0,
+            "pipelines",
+        ),
+        "EPSG:3857",
+        "Layer CRS kept.",
+    ),
+    "naip": SourceSpec("naip", "raster", "GeoTIFF", fetch_naip, "EPSG:26913", "Two vintages over the pad-scale AOI."),
+    "dem": SourceSpec("dem", "raster", "GeoTIFF", fetch_dem, "EPSG:4269", "3DEP seamless, finest resolution."),
+    "nlcd": SourceSpec(
+        "nlcd",
+        "raster",
+        "GeoTIFF",
+        _http_files(
+            [
+                (
+                    "Annual_NLCD_LndCov_2025_CU_C1V2.zip",
+                    "https://www.mrlc.gov/downloads/sciweb1/shared/mrlc/data-bundles/Annual_NLCD_LndCov_2025_CU_C1V2.zip",
+                )
+            ],
+            ["www.mrlc.gov"],
+            zip_tif_valid,
+            "nlcd",
+        ),
+        "WKT:AEA WGS84",
+        "The CONUS zip, staged whole. Albers equal area on the WGS 84 datum, with no authority code.",
+    ),
+    "usgs_water": SourceSpec(
+        "usgs_water", "telemetry", "JSON", fetch_usgs_water, "EPSG:4326", "Last 14 days of instantaneous values."
+    ),
+}

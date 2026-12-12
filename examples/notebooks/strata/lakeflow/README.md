@@ -6,7 +6,7 @@ A [Lakeflow job](https://docs.databricks.com/aws/en/jobs/) built as a [Databrick
 
 ## What is in the bundle
 
-The job `strata_lf_job` holds one task for now.
+The job `strata_lf_job` holds two tasks for now.
 
 1. **verify** checks each workspace feature Strata uses and prints one table. It writes the same rows to `<catalog>.<schema>.verify_report`. It creates the schema and the Volume when they are missing.
 
@@ -21,6 +21,22 @@ The job `strata_lf_job` holds one task for now.
 | `freshness` | The latest `refreshed_at` of the `assets` table, once it exists |
 
 A check is `ok`, `missing` or `unknown`. The task exits 0 unless you pass `--strict` and a check is `missing`.
+
+2. **land** stages every source on the Volume under `raw/<source>/`, each in the format and CRS its publisher serves. It writes `<catalog>.<schema>.inventory`, one row per source with its path, format, bytes, sha256 and a status.
+
+| Source | Format | What |
+|---|---|---|
+| `wbd_pecos` | FileGDB | USGS watershed boundaries, region 13 (holds the Pecos HUC 1306 and 1307) |
+| `padus_nm` | FileGDB | PAD-US 4.1 protected and federal land, New Mexico |
+| `wells_tx` | GeoJSON | Texas Railroad Commission wells, layer CRS kept |
+| `wells_nm` | Shapefile | New Mexico OCD wells, the published shapefile |
+| `pipelines` | GeoJSON | Natural gas interstate and intrastate pipelines, layer CRS kept |
+| `naip` | GeoTIFF | NAIP imagery over the pad-scale area, the two latest vintages |
+| `dem` | GeoTIFF | 3DEP seamless elevation, 10 m, for the basin |
+| `nlcd` | GeoTIFF (zip) | Annual NLCD land cover for the conterminous US, staged whole |
+| `usgs_water` | JSON | The last 14 days of USGS gauge and groundwater values, one file per site |
+
+A source that fails to fetch keeps its last good copy and is marked `stale` in the inventory; one with no copy yet is `missing`. The task exits 0 unless a source is `missing`. Set `land_sources` (for example `dem,naip`) to stage only some sources. The USGS Water Data API takes an optional key in the `USGS_API_KEY` environment variable.
 
 ## Deploy and run
 
@@ -47,6 +63,7 @@ The target `dev` is the default. The target `run` is the workspace the demo runs
 | `genie_space_id` | empty | Genie space over the Strata tables |
 | `region` | empty | Cloud region for the Zerobus endpoint; empty uses the metastore region |
 | `zerobus_endpoint` | empty | Full Zerobus host; empty builds it from the workspace id and the region |
+| `land_sources` | empty | Comma list of sources the land task stages; empty stages all |
 | `gbx_wheel` | the staged env6 wheel | The GeoBrix wheel the tasks install |
 
 ## Tests

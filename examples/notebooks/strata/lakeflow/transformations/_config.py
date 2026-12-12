@@ -38,7 +38,11 @@ def cfg_from_args(ns):
 
 def paths(spark):
     """`dict(catalog, schema, volume, raw_dir, tiles_dir)`: the Volume root, the raw files and the tile archives."""
-    c = cfg(spark)
+    return paths_from(cfg(spark))
+
+
+def paths_from(c):
+    """`paths` for a config dict, as `cfg` or `cfg_from_args` gives it."""
     root = f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}"
     return {
         "catalog": c["catalog"],

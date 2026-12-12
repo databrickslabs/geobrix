@@ -95,6 +95,13 @@ def plan(layer: Layer, zmax: int = MAX_ZOOM):
     return jobs
 
 
+def levels_of_band(layer: Layer, band: int):
+    """The HU levels of a watershed layer that draw from `band` (HU4 from band 0, HU8 from 1, HU12 from 2 and 3); None for other layers."""
+    if layer.name != "watersheds":
+        return None
+    return sorted({j.huc_level for j in plan(layer) if j.band == band})
+
+
 def zoom_of_layer(layer: Layer, z: int) -> bool:
     """Whether the layer has tiles at zoom `z`."""
     return any(j.zmin <= z <= j.zmax for j in plan(layer))
@@ -184,13 +191,42 @@ def gzip_tiles(frame, col: str = "mvt_bytes"):
     return frame.withColumn(col, _gz(F.col(col)))
 
 
+PROP = "gbx.tiles."
+
+
+def _props(spark, table: str) -> dict:
+    return {r.key: r.value for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()}
+
+
+def _refresh_props(spark, table: str, stage: str, tileset: str) -> None:
+    """After a replace, set the zoom range, bounds, centre and metadata of `table` from its replacement.
+
+    A table that holds only this tileset takes the stage's properties as they are. With other tilesets in it the zoom range and
+    the bounds are widened to hold both (a replace that shrinks the tileset leaves a wider range until the next write).
+    """
+    import json
+
+    new, old = _props(spark, stage), _props(spark, table)
+    out = {k: v for k, v in new.items() if k.startswith(PROP) and k not in (PROP + "version",)}
+    others = spark.sql(f"SELECT 1 FROM {table} WHERE tileset <> '{tileset}' LIMIT 1").collect()
+    if others:
+        out[PROP + "minzoom"] = str(min(int(new[PROP + "minzoom"]), int(old.get(PROP + "minzoom", new[PROP + "minzoom"]))))
+        out[PROP + "maxzoom"] = str(max(int(new[PROP + "maxzoom"]), int(old.get(PROP + "maxzoom", new[PROP + "maxzoom"]))))
+        a, b = json.loads(new[PROP + "bounds"]), json.loads(old.get(PROP + "bounds", new[PROP + "bounds"]))
+        out[PROP + "bounds"] = json.dumps([min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])])
+    kv = ", ".join("'" + k.replace("'", "''") + "' = '" + v.replace("'", "''") + "'" for k, v in out.items())
+    spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")
+
+
 def write_tileset(spark, frame, table: str, tileset: str, metadata=None, tile_compression=None):
     """Write `frame` (`z`, `x`, `y`, `mvt_bytes`) to the tile table as one tileset; the other tilesets stay as they are.
 
-    A new table is created. In an existing tile table the tileset's old tiles are deleted first, then the new ones appended
-    (an `append` refuses a key that exists, so a tile of the old tileset cannot survive). `tile_compression` is stated to the
-    writer ("gzip" for payloads from `gzip_tiles`). A tile table holds one tile type: write only MVT tilesets to it. Returns the
-    table name.
+    A new table is created. In an existing tile table the tileset is replaced in one Delta commit: the frame goes to a
+    replacement table first (`gbx_tiles_write` merges the rows of a tile and refuses a payload that is not MVT, so a bad frame
+    stops here and `table` is untouched), then one `MERGE` updates the changed tiles, adds the new ones and deletes the tiles
+    of this tileset that are not in the replacement. A failure at any step leaves the old tileset whole, never empty, and a
+    rerun gives the same table. `tile_compression` is stated to the writer ("gzip" for payloads from `gzip_tiles`). A tile
+    table holds one tile type: write only MVT tilesets to it. Returns the table name.
     """
     import re
 
@@ -199,13 +235,33 @@ def write_tileset(spark, frame, table: str, tileset: str, metadata=None, tile_co
     if not re.fullmatch(r"[a-z0-9_]+", tileset):
         raise ValueError(f"tileset {tileset!r} is not a plain name. Fix: use lower-case letters, digits and underscores.")
     df = frame.withColumn("tileset", F.lit(tileset))
-    mode = "overwrite"
-    if spark.catalog.tableExists(table):
-        spark.sql(f"DELETE FROM {table} WHERE tileset = '{tileset}'")
-        mode = "append"
-    return gbx_tiles_write(df, table, mode=mode, tileset_col="tileset", payload_col="mvt_bytes", metadata=metadata, tile_compression=tile_compression)
+    kw = {"tileset_col": "tileset", "payload_col": "mvt_bytes", "metadata": metadata, "tile_compression": tile_compression}
+    if not spark.catalog.tableExists(table):
+        return gbx_tiles_write(df, table, mode="overwrite", **kw)
+    stage = f"{table}_next"
+    spark.sql(f"DROP TABLE IF EXISTS {stage}")
+    try:
+        gbx_tiles_write(df, stage, mode="overwrite", **kw)
+        have, want = _props(spark, table), _props(spark, stage)
+        for key in ("tile_type", "tile_compression", "tileset_col"):
+            if have.get(PROP + key) != want.get(PROP + key):
+                raise ValueError(
+                    f"{PROP}{key} is {want.get(PROP + key)!r} in the new tiles and {have.get(PROP + key)!r} in {table}. "
+                    "Fix: write the same kind of tiles, or write to another tile table."
+                )
+        spark.sql(
+            f"MERGE INTO {table} t USING {stage} s ON t.tileset = s.tileset AND t.tile_id = s.tile_id "
+            "WHEN MATCHED AND t.tile <> s.tile THEN UPDATE SET * "
+            "WHEN NOT MATCHED THEN INSERT * "
+            f"WHEN NOT MATCHED BY SOURCE AND t.tileset = '{tileset}' THEN DELETE"
+        )
+        _refresh_props(spark, table, stage, tileset)
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {stage}")
+    return table
 
 
+TILE_COMPRESSION = "gzip"  # the tile payloads of the MVT tile table
 TILE_TABLE = "tiles_mvt"  # the tile table of the MVT tilesets; raster tilesets have `tiles_png`, `tiles_jpeg`, `tiles_webp`
 
-__all__ = ["LAYERS", "TILESET", "TILE_TABLE", "plan", "tile_rows", "gzip_tiles", "write_tileset", "band_for_zoom", "MIN_ZOOM", "MAX_ZOOM"]
+__all__ = ["LAYERS", "TILESET", "TILE_TABLE", "TILE_COMPRESSION", "plan", "tile_rows", "gzip_tiles", "write_tileset", "band_for_zoom", "MIN_ZOOM", "MAX_ZOOM"]

@@ -62,13 +62,13 @@ Each table has `_file_events`, `_file_versions` and `_current` beside it (the ro
 
 The BLM surface of New Mexico is dissolved with `st_union_agg` into one multipolygon, `blm_surface_nm`, the largest geometry in `silver_federal_land`. The registry counts vertices and parts of each asset as it enters silver, in its source CRS. Invalid rows are counted in the source before any repair or dissolve, so the BLM features the dissolve repaired show. A feature with no geometry is left out of silver and counted in `fixes`.
 
-5. **tiles** runs `tiles/tiles_task.py` after the pipeline. It writes Delta tables, and each step can run alone (`--var tiles_steps=lod,monster`, and `tiles_layers` for some layers).
+5. **tiles** runs `tiles/tiles_task.py` after the pipeline. It writes Delta tables, and each step can run alone (`--var tiles_steps=lod,monster`). `tiles_layers` limits the `lod` step to some layers; the `tiles` step always rebuilds the whole tileset and refuses `tiles_layers`.
 
 | Step | Output |
 |---|---|
-| `lod` | `lod_watersheds`, `lod_federal_land`, `lod_pipelines`, `lod_roads`: each geometry in four bands (z5-7 `st_simplify` at 0.01 degrees, z8-10 at 0.001, z11-13 at 0.0001, z14 and up the original), repaired with `st_makevalid` where the simplified shape is not valid. Roads have no band 0 (they start at z9). Wells are points and have no bands |
-| `monster` | `monster_parts`: each geometry of more than 50,000 vertices (the BLM surface) cut by `gbx_st_subdivide` into parts of at most 256 vertices. `monster_chips`: the H3 cells of resolution 8 that cover each part, from `h3_tessellateaswkb`, with a chip in each border cell |
-| `tiles` | The tile table `tiles_mvt` (tileset `vector_basin`, gzipped MVT, key `tile_id`) from `gbx_st_asmvt_pyramid` and `gbx_tiles_write`, and `tile_stats`: the seconds, tile rows and bytes of each pyramid job |
+| `lod` | `lod_watersheds`, `lod_federal_land`, `lod_pipelines`, `lod_roads`: each geometry in four bands (z5-7 `st_simplify` at 0.01 degrees, z8-10 at 0.001, z11-13 at 0.0001, z14 and up the original), repaired with `st_makevalid` where the simplified shape is not valid. Roads have no band 0 (they start at z9). `lod_watersheds` holds in each band only the HU level that draws from it. Wells are points and have no bands. The step prints, for each band, the geometries repaired and those reduced to nothing |
+| `monster` | `monster_parts`: each geometry of more than 50,000 vertices (the BLM surface; the step looks at every layer of lines and polygons) cut by `gbx_st_subdivide` into parts of at most 256 vertices. `monster_chips`: the H3 cells of resolution 8 that cover each part, from `h3_tessellateaswkb`, with a chip in each border cell |
+| `tiles` | The tile table `tiles_mvt` (tileset `vector_basin`, gzipped MVT, key `tile_id`) from `gbx_st_asmvt_pyramid` and `gbx_tiles_write`, and `tile_stats`: the seconds, tile rows and bytes of each pyramid job. A rerun replaces the tileset in one Delta commit, so a failed run leaves the old tiles |
 | `publish` | `<volume>/tiles/vector_basin.pmtiles` from `gbx_tiles_to_pmtiles`, with a check of its header |
 
 The tileset `vector_basin` has five layers: `watersheds`, `federal_land`, `pipelines`, `roads` and `wells`. `federal_land` carries the tile property `hero` (1 for the BLM surface, which the map draws in gold). Choices that shape the tiles:
@@ -77,7 +77,7 @@ The tileset `vector_basin` has five layers: `watersheds`, `federal_land`, `pipel
 - **The wells are thinned at the low zooms:** one in 16 at z5-7, one in 8 at z8, one in 2 at z9 and all of them from z10, chosen by a hash of the well id, so a well drawn at a low zoom is drawn at every higher one. With all 213,057 wells the largest tile was 2.4 MB at z5.
 - **A monster polygon is cut along the z7 grid before its pyramid.** A pyramid clips the whole geometry once for each tile in its box, which is about 26 minutes for the BLM surface at z14 and z15. Each piece reaches a tile buffer past its cell and keeps only the tiles of its own cell, so no outline shows at the cut.
 - **The tiles are gzipped,** in the table and in the archive: the largest tile is 165 KB (500 KB before) and the archive 86 MB (110 MB before).
-- **There is one tile table for each tile type,** because a GeoBrix tile table holds one type. The vector tiles are in `tiles_mvt`. The raster tilesets go to `tiles_png` and `tiles_jpeg` or `tiles_webp`, and a view `tiles` unions them with a `tile_type` column.
+- **There is one tile table for each tile type,** because a GeoBrix tile table holds one type. The vector tiles are in `tiles_mvt`, the only tile table this task writes. Raster tilesets get a table of their own for each type. The serving step adds a view `tiles` over the per-type tables, with a `tile_type` column; until it exists the map reads the tiles from the PMTiles archive on the Volume.
 - **These tables are written by the task, not by the pipeline,** so the pipeline update stays short and each step can run again alone.
 
 The transformations call the product `st_*` functions through `transformations/_geo.py`. The host tests pass shapely stand-ins for them; the dev run checks the product functions.

@@ -170,3 +170,30 @@ def test_cells_cut_along_the_grid_and_lose_nothing(spark, monster_fixture):
         x0, _, x1, _ = p.bounds
         assert math.floor((x0 + 180) / 360 * n + 1e-9) == math.floor((x1 + 180) / 360 * n - 1e-9)
     assert {r.feature_id for r in out} == {"hero"} and out[0].asset_id == "strata.federal_land"
+
+
+def test_a_piece_that_is_a_geometry_collection_keeps_its_polygons(spark):
+    """A part that only touches a cell edge makes a line there: the intersection is a polygon and a line. Only the polygon stays."""
+    west = shapely.box(-103.8, 31.5, -103.5, 31.7)  # inside the cell [-104.0625, -103.359375] at z9
+    touching = shapely.box(-103.359375, 31.5, -103.2, 31.7)  # shares the cell's east edge
+    both = shapely.MultiPolygon([west, touching])
+    raw = shapely.intersection(both, shapely.box(-104.0625, 31.0, -103.359375, 32.0))
+    assert raw.geom_type == "GeometryCollection"  # the premise
+    out = cells(frame(spark, [("f", both)]), zoom=9, geo=GEO).collect()
+    pieces = {(r.cell_x, r.cell_y): shapely.from_wkb(r.geom) for r in out}
+    assert all(g.geom_type in ("Polygon", "MultiPolygon") for g in pieces.values()), {k: g.geom_type for k, g in pieces.items()}
+    assert math.isclose(sum(g.area for g in pieces.values()), both.area, rel_tol=1e-9)
+    mine = [g for k, g in pieces.items() if g.intersects(west)]
+    assert mine and math.isclose(mine[0].area, west.area, rel_tol=1e-9)
+
+
+def test_band_report_counts_the_repairs_and_the_vanished(spark, monster_fixture):
+    from monster import band_report
+
+    geo = BowtieGeo()
+    rows = {b: (n, rep, gone) for b, n, rep, gone in band_report(monster_fixture, geo=geo)}
+    assert rows[0] == (1, 1, 0) and rows[1] == (1, 1, 0) and rows[2] == (1, 1, 0)  # the bow-tie is invalid: one repair each
+    assert rows[3] == (1, 0, 0)  # the original is valid
+    tiny = frame(spark, [("tiny", shapely.Polygon([(-103, 32), (-103.0001, 32), (-103.0001, 32.0001), (-103, 32.0001)]))])
+    plain = {b: (n, rep, gone) for b, n, rep, gone in band_report(tiny, geo=GEO)}
+    assert plain[0][2] == 1 and plain[3] == (1, 0, 0)

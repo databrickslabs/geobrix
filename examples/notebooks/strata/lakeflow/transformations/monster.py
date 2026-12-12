@@ -86,6 +86,14 @@ class MonsterGeo(ProductGeo):
     def intersection(self, a: Column, b: Column) -> Column:
         return F.call_function("st_intersection", a, b)
 
+    def polygonal(self, name: str) -> Column:
+        """The column `name` with a geometry collection (a polygon and a line where the polygon only touches the box) cut down
+        to its polygons: `st_collectionextract` is not a product function, so the parts are picked and joined by hand."""
+        g = f"`{name}`"
+        parts = f"filter(transform(sequence(1, st_numgeometries({g})), i -> st_geometryn({g}, i)), p -> st_dimension(p) = 2)"
+        union = f"aggregate({parts}, CAST(NULL AS GEOMETRY(ANY)), (acc, p) -> CASE WHEN acc IS NULL THEN p ELSE st_union(acc, p) END)"
+        return F.expr(f"CASE WHEN st_geometrytype({g}) = 'ST_GeometryCollection' THEN {union} ELSE {g} END")
+
     def tessellate(self, wkb: Column, resolution: int) -> Column:
         """`ARRAY<STRUCT<cellid BIGINT, core BOOLEAN, chip BINARY>>`: the cells that cover the geometry, with their chips."""
         return F.call_function("h3_tessellateaswkb", wkb, F.lit(resolution))
@@ -173,6 +181,24 @@ def _lat_of(y: Column, n: int) -> Column:
     return F.degrees(F.atan(F.sinh(F.lit(3.141592653589793) * (F.lit(1.0) - 2.0 * y / F.lit(float(n))))))
 
 
+def band_report(df, bands=BANDS, geo=MONSTER):
+    """`[(band, rows, repaired, dropped)]`: for each band, the rows of `df`, those whose simplified geometry was not valid and
+    needed `st_makevalid`, and those the tolerance reduced to nothing. Band 3 is the original: `repaired` counts the invalid rows."""
+    out = []
+    for band in bands:
+        tol = BAND_TOLERANCE[band]
+        g = F.col("geom") if tol is None else geo.simplify(F.col("geom"), tol)
+        s = df.select(g.alias("s"))
+        gone = F.col("s").isNull() | ~(geo.npoints(F.col("s")) > 0)
+        row = s.agg(
+            F.count("*").alias("rows"),
+            F.sum(F.when(~gone & ~geo.isvalid(F.col("s")), 1).otherwise(0)).alias("repaired"),
+            F.sum(F.when(gone, 1).otherwise(0)).alias("dropped"),
+        ).collect()[0]
+        out.append((band, row.rows, row.repaired or 0, row.dropped or 0))
+    return out
+
+
 def tile_margin(zoom: int, buffer: int = 64, extent: int = 4096) -> float:
     """The width in degrees of the buffer a tile of `zoom` keeps beyond its edge, a little over (the pyramid's clip box)."""
     return 360.0 / 2**zoom * buffer / extent * 1.05
@@ -200,7 +226,8 @@ def cells(df, zoom: int = CELL_ZOOM, geo=MONSTER, margin: float = 0.0):
     west, east = _lon_of(F.col("cell_x"), n) - m, _lon_of(F.col("cell_x") + 1, n) + m
     north, south = _lat_of(F.col("cell_y"), n) + m, _lat_of(F.col("cell_y") + 1, n) - m
     piece = geo.intersection(g, geo.box(west, south, east, north))
-    cut = grid.withColumn("_piece", piece).where(F.col("_piece").isNotNull() & (geo.npoints(F.col("_piece")) > 0))
+    # a polygon that only touches the box gives a collection of its part inside and a line: keep the polygons
+    cut = grid.withColumn("_raw", piece).withColumn("_piece", geo.polygonal("_raw")).where(F.col("_piece").isNotNull() & (geo.npoints(F.col("_piece")) > 0))
     keep = [c for c in df.columns if c != "geom"]
     return cut.select(*keep, F.col("_piece").alias("geom"), "cell_x", "cell_y")
 

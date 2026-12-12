@@ -41,6 +41,17 @@ def _intersection(a, b):
     return None if out.is_empty else shapely.to_wkb(out)
 
 
+@F.udf(BinaryType())
+def _polygonal(b):
+    if b is None:
+        return None
+    g = shapely.from_wkb(b)
+    if g.geom_type != "GeometryCollection":
+        return b
+    polys = [p for p in g.geoms if p.geom_type in ("Polygon", "MultiPolygon")]
+    return shapely.to_wkb(shapely.union_all(polys)) if polys else None
+
+
 _CHIPS = ArrayType(StructType([StructField("cellid", LongType()), StructField("core", BooleanType()), StructField("chip", BinaryType())]))
 
 
@@ -99,6 +110,9 @@ class MonsterShapely(ShapelyGeo):
 
     def intersection(self, a, b):
         return _intersection(a, b)
+
+    def polygonal(self, name):
+        return _polygonal(F.col(name))
 
     def tessellate(self, wkb, resolution):
         return _tessellate(wkb, F.lit(resolution))

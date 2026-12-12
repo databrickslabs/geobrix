@@ -72,23 +72,51 @@ def bands_for(layer):
 # --- 1. the bands ---------------------------------------------------------------------------------------------------
 
 
+def lod_input(spark, c, layer, band):
+    """The silver rows a band is made from: all of them, except for the watersheds, where a band holds only the HU level that draws from it."""
+    silver = spark.table(fq(c, layer.table))
+    levels = V.levels_of_band(layer, band)
+    if levels is not None:
+        silver = silver.where(F.col("huc_level").isin(levels))
+    return silver.select("asset_id", "feature_id", "geom")
+
+
 def build_lod(spark, c, layers):
+    G = monster.MONSTER
     for layer in layers:
         if not layer.lod:
             continue
         t0 = time.time()
-        silver = spark.table(fq(c, layer.table)).select("asset_id", "feature_id", "geom")
-        out = monster.lod_bands(silver, bands=bands_for(layer))
+        out = None
+        report = []
+        for band in bands_for(layer):
+            src = lod_input(spark, c, layer, band)
+            part = monster.lod_bands(src, bands=(band,))
+            out = part if out is None else out.unionByName(part)
+            report += monster.band_report(src, bands=(band,))
         target = fq(c, layer.lod)
         out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(target)
         comment(
             spark,
             target,
             f"{layer.name} in four level-of-detail bands: band 0 for z5-7 (st_simplify 0.01 degrees), 1 for z8-10 (0.001), "
-            "2 for z11-13 (0.0001), 3 for z14 and up (the original).",
+            "2 for z11-13 (0.0001), 3 for z14 and up (the original). "
+            + ("Each band holds only the HU level that draws from it (HU4, HU8, HU12, HU12)." if layer.name == "watersheds" else ""),
         )
-        rows = spark.table(target).groupBy("band").agg(F.count("*").alias("rows"), F.sum(monster.MONSTER.npoints(F.col("geom"))).alias("vertices")).orderBy("band").collect()
+        lod = spark.table(target)
+        rows = (
+            lod.groupBy("band")
+            .agg(F.count("*").alias("rows"), F.sum(G.npoints(F.col("geom"))).alias("vertices"), F.sum(F.when(~G.isvalid(F.col("geom")), 1).otherwise(0)).alias("invalid"))
+            .orderBy("band")
+            .collect()
+        )
         say(f"LOD {target}: " + ", ".join(f"band {r.band}: {r.rows} rows {r.vertices} vertices" for r in rows) + f" ({time.time() - t0:.0f}s)")
+        fixed = {band: (n, rep, gone) for band, n, rep, gone in report}
+        for r in rows:
+            n, rep, gone = fixed[r.band]
+            say(f"LOD-VALIDITY {layer.name} band {r.band}: {n} in, {rep} repaired by st_makevalid, {gone} reduced to nothing, {r.invalid} invalid after")
+        if any(r.invalid for r in rows):
+            raise SystemExit(f"{target} holds invalid geometries after st_makevalid. Fix: see the LOD-VALIDITY lines above.")
 
 
 def hero_bands(spark, c):
@@ -103,14 +131,19 @@ def hero_bands(spark, c):
 
 def build_monster(spark, c):
     t0 = time.time()
-    polys = [fq(c, "lod_federal_land"), fq(c, "lod_watersheds")]
+    # triage over the silver rows of every layer that has lines or polygons (wells are points)
     original = None
-    for t in polys:
-        part = spark.table(t).where(F.col("band") == 3).select("asset_id", "feature_id", "geom")
+    for layer in V.lod_layers():
+        part = spark.table(fq(c, layer.table)).select("asset_id", "feature_id", "geom")
         original = part if original is None else original.unionByName(part)
+    original = original.withColumn("layer", F.regexp_extract(F.col("asset_id"), r"strata\.(.*)", 1))
+    G = monster.MONSTER
+    top = original.groupBy("layer").agg(F.max(G.npoints(F.col("geom"))).alias("max_vertices")).collect()
+    say("MOST VERTICES in a feature, by layer: " + ", ".join(f"{r.layer} {r.max_vertices}" for r in sorted(top, key=lambda r: r.layer)))
     monsters = monster.triage(original).cache()
-    qualify = monsters.select("asset_id", "feature_id", "vertices").orderBy(F.desc("vertices")).collect()
+    qualify = monsters.select("layer", "asset_id", "feature_id", "vertices").orderBy(F.desc("vertices")).collect()
     say(f"MONSTERS (more than {monster.MONSTER_VERTICES} vertices): " + "; ".join(f"{r.asset_id}/{r.feature_id} {r.vertices}" for r in qualify))
+    say("MONSTERS by layer: " + ", ".join(f"{r.layer} {sum(1 for q in qualify if q.layer == r.layer)}" for r in sorted(top, key=lambda r: r.layer)))
     if not qualify:
         say("MONSTERS none: monster_parts and monster_chips are written empty")
     parts = monster.monster_parts(monsters.select("asset_id", "feature_id", "geom"))
@@ -177,13 +210,33 @@ def write_stats(spark, c, timings):
     return data
 
 
+def time_tile_id(spark, scratch):
+    """The share of the tile write that is the tile-id kernel (spec 9a): `gbx_tile_id` over every pyramid row, against the same
+    scan with a plain sum of the three columns as the floor."""
+    from databricks.labs.gbx.tiles import functions as tx
+
+    rows = spark.table(scratch).select("z", "x", "y")
+    t0 = time.time()
+    n = rows.count()
+    t_scan = time.time() - t0
+    t0 = time.time()
+    rows.agg(F.sum(F.col("z") + F.col("x") + F.col("y"))).collect()
+    t_floor = time.time() - t0
+    t0 = time.time()
+    rows.agg(F.sum(tx.tile_id("z", "x", "y"))).collect()
+    t_kernel = time.time() - t0
+    say(f"TILE-ID gbx_tile_id over {n} rows: {t_kernel:.1f}s with the kernel, {t_floor:.1f}s floor (a plain sum), {t_scan:.1f}s a count; kernel minus floor {t_kernel - t_floor:.1f}s")
+    return n, t_kernel, t_floor
+
+
 def write_tiles(spark, c):
     scratch = fq(c, SCRATCH)
+    time_tile_id(spark, scratch)
     table = fq(c, V.TILE_TABLE)
     t0 = time.time()
     frame = V.gzip_tiles(spark.table(scratch).select("z", "x", "y", "mvt_bytes"))
     meta = {"name": V.TILESET, "attribution": ATTRIBUTION, "vector_layers": V.vector_layers_metadata()}
-    V.write_tileset(spark, frame, table, V.TILESET, metadata=meta, tile_compression="gzip")
+    V.write_tileset(spark, frame, table, V.TILESET, metadata=meta, tile_compression=V.TILE_COMPRESSION)
     secs = time.time() - t0
     comment(spark, table, "Vector tiles (MVT, gzip) keyed by the PMTiles tile id: one row for each tile of each tileset. The tileset vector_basin holds the basin's vector layers. A tile table holds one tile type; the raster tilesets are in tiles_png, tiles_jpeg and tiles_webp.")
     say(f"TILES-WRITE {table} tileset {V.TILESET}: {secs:.1f}s")
@@ -245,7 +298,7 @@ def profile_stages(spark, c, n=200, z=12):
 
     rnd = random.Random(7)
     hero = spark.table(fq(c, "lod_federal_land")).where((F.col("feature_id") == HERO_FEATURE_ID) & (F.col("band") == 3)).select("asset_id", "feature_id", "geom")
-    piece = monster.cells(hero, zoom=monster.CELL_ZOOM).limit(1).select(V.MONSTER.to_wkb(F.col("geom")).alias("w")).collect()[0].w
+    piece = monster.cells(hero, zoom=monster.CELL_ZOOM).orderBy("cell_x", "cell_y").limit(1).select(V.MONSTER.to_wkb(F.col("geom")).alias("w")).collect()[0].w
     geom = shapely.from_wkb(bytes(piece))
     minx, miny, maxx, maxy = geom.bounds
     cases = {"hero cell": [(geom, M._lonlat_to_tile(rnd.uniform(minx, maxx), rnd.uniform(miny, maxy), z)) for _ in range(n)]}
@@ -288,7 +341,7 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     _config.add_cfg_args(ap)
     ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs all")
-    ap.add_argument("--layers", default="", help="comma list of layers for the lod and tiles steps; empty takes all")
+    ap.add_argument("--layers", default="", help="comma list of layers for the lod step; refused with the tiles step (it replaces the whole tileset); empty takes all")
     ap.add_argument("--max-zoom", type=int, default=MAX_ZOOM)
     ap.add_argument("--profile", default="true", help="time the encode stage by stage on a sample")
     return ap.parse_args(argv)
@@ -304,6 +357,11 @@ def main(argv=None):
     if bad:
         raise SystemExit(f"unknown step {bad}. Fix: --steps takes {', '.join(STEPS)}")
     wanted = [s for s in ns.layers.split(",") if s]
+    if wanted and "tiles" in steps:
+        raise SystemExit(
+            "--layers (tiles_layers) cannot be used with the `tiles` step: it replaces the whole tileset vector_basin, and a tileset "
+            "built from some layers would drop the others. Fix: run `tiles` for all layers, or pass --steps lod (or monster, publish) with --layers."
+        )
     layers = [V.BY_NAME[n] for n in wanted] if wanted else list(V.LAYERS)
     spark = SparkSession.builder.getOrCreate()
     spark.sql(f"USE CATALOG {c['catalog']}")

@@ -147,26 +147,54 @@ def test_a_cut_polygon_has_no_edge_on_the_cell_line(spark):
     assert reach and all(r > 4096 for r in reach), reach
 
 
-def test_wells_are_thinned_at_the_low_zooms_and_each_well_stays_once_drawn(spark):
-    rows = [(f"w{i}", "Active", shapely.to_wkb(shapely.Point(-103.5 + (i % 100) * 0.001, 32.0 + (i // 100) * 0.001))) for i in range(4000)]
+def test_wells_are_thinned_at_the_low_zooms_and_each_zoom_holds_the_one_before(spark):
+    rows = [(f"w{i}", f"w{i}", shapely.to_wkb(shapely.Point(-103.5 + (i % 100) * 0.001, 32.0 + (i // 100) * 0.001))) for i in range(4000)]
     wells = spark.createDataFrame(rows, "feature_id string, status string, geom binary").withColumn("asset_id", F.lit("strata.wells"))
     layer = V.BY_NAME["wells"]
-    counts = {}
+    drawn = {}
     for job in V.plan(layer):
-        z = job.zmin
-        tiles = V.tile_rows(wells, layer, job._replace(zmax=z), geo=GEO).collect()
-        counts[z] = sum(len(decode(t.mvt_bytes)["wells"]["features"]) for t in tiles)
-    assert counts[5] < 4000 / 16 * 1.3 and counts[5] > 4000 / 16 * 0.7, counts
-    assert counts[5] <= counts[8] <= counts[9] <= counts[10] == 4000, counts
+        tiles = V.tile_rows(wells, layer, job._replace(zmax=job.zmin), geo=GEO).collect()
+        drawn[job.zmin] = {f["properties"]["status"] for t in tiles for f in decode(t.mvt_bytes)["wells"]["features"]}
+    zooms = sorted(drawn)
+    assert zooms == [5, 8, 9, 10]
+    assert 4000 / 16 * 0.7 < len(drawn[5]) < 4000 / 16 * 1.3 and len(drawn[10]) == 4000, {z: len(v) for z, v in drawn.items()}
+    for lower, higher in zip(zooms, zooms[1:]):
+        assert drawn[lower] <= drawn[higher], (lower, higher)  # a well drawn at a low zoom is drawn at every higher one
+    assert [j.keep_every for j in V.plan(layer)] == [16, 8, 2, 1]
 
 
-def test_only_monsters_are_cut(spark):
-    small = shapely.box(-103.5, 32.0, -103.4, 32.1)
-    df = federal(spark, [("fl-1", "Park", small)])
-    out = V.split_monsters(df.select("asset_id", "feature_id", "geom"), geo=GEO, threshold=50_000)
-    assert out.count() == 1
-    forced = V.split_monsters(df.select("asset_id", "feature_id", "geom"), geo=GEO, threshold=2, zoom=12)
-    assert forced.count() > 1
+def test_the_watershed_levels_of_each_band():
+    ws = V.BY_NAME["watersheds"]
+    assert [V.levels_of_band(ws, b) for b in (0, 1, 2, 3)] == [[4], [8], [12], [12]]
+    assert V.levels_of_band(V.BY_NAME["roads"], 1) is None
+
+
+def test_the_tiles_step_refuses_layers():
+    from tiles import tiles_task
+
+    with pytest.raises(SystemExit, match="cannot be used with the `tiles` step"):
+        tiles_task.main(["--layers", "roads", "--steps", "tiles"])
+    with pytest.raises(SystemExit, match="cannot be used with the `tiles` step"):
+        tiles_task.main(["--layers", "roads"])  # no steps: all, and tiles is one
+
+
+def test_the_tile_write_states_gzip_to_the_writer(spark, monkeypatch):
+    """The table property gbx.tiles.tile_compression follows the `tile_compression` the task passes; the property builder of the
+    tile writer turns what it was given into the property (the Delta run asserts the stored table)."""
+    from databricks.labs.gbx.tiles import _contract as C
+    from databricks.labs.gbx.tiles import functions as tf
+
+    seen = {}
+    monkeypatch.setattr(tf, "gbx_tiles_write", lambda df, table, **kw: seen.update(table=table, **kw) or table)
+    frame = spark.createDataFrame([(5, 1, 1, b"x")], "z int, x int, y int, mvt_bytes binary")
+    V.write_tileset(spark, frame, "tiles_mvt_probe", "vector_basin", tile_compression="gzip")
+    assert (seen["mode"], seen["tileset_col"], seen["tile_compression"]) == ("overwrite", "tileset", "gzip")
+    props = C.properties(
+        tile_type="mvt", tile_compression=seen["tile_compression"], minzoom=5, maxzoom=15, bounds=(0, 0, 1, 1), center=None,
+        metadata={}, time_col=None, tileset_col=seen["tileset_col"],
+    )  # fmt: skip
+    assert props["gbx.tiles.tile_compression"] == "gzip"
+    assert V.TILE_COMPRESSION == "gzip"
 
 
 # --- the PMTiles round trip --------------------------------------------------------------------------------------------
@@ -252,6 +280,8 @@ def test_pyramid_tiles_round_trip_through_pmtiles(tmp_path, delta_spark):
     info = pmtiles_info(archive)
     assert info["tile_type"] == "mvt" and info["tile_compression"] == "gzip"
     assert (info["min_zoom"], info["max_zoom"]) == (5, 7) and info["tile_count"] == len(before)
+    props = {r.key: r.value for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()}
+    assert props["gbx.tiles.tile_compression"] == "gzip" and props["gbx.tiles.tile_type"] == "mvt"
     stored = [bytes(r.tile) for r in spark.table(table).select("tile").collect()]
     assert all(b[:2] == b"\x1f\x8b" for b in stored)  # every merged tile is gzip
     assert {f["properties"]["hero"] for b in stored for f in decode(b)["federal_land"]["features"]} == {0, 1}
@@ -275,16 +305,85 @@ def test_the_mvt_tilesets_have_their_own_tile_table():
     assert V.TILE_TABLE == "tiles_mvt"
 
 
-def test_writing_a_tileset_again_replaces_it_and_keeps_the_others(delta_spark):
+def _mvt(x):
+    return bytes(mapbox_vector_tile.encode({"name": "federal_land", "features": [{"geometry": f"POINT({x} {x})", "properties": {"hero": x % 2}}]}))
+
+
+def _tiles(spark, keys):
+    """A pyramid-like frame (gzipped) of one tile for each `(z, x, y, n)` in `keys`, the payload a point at `n`."""
+    df = spark.createDataFrame([(z, x, y, _mvt(n)) for z, x, y, n in keys], "z int, x int, y int, mvt_bytes binary")
+    return V.gzip_tiles(df)
+
+
+def _stored(spark, table, tileset):
+    return sorted((r.z, r.x, r.y, gzip.decompress(bytes(r.tile))) for r in spark.table(table).where(F.col("tileset") == tileset).collect())
+
+
+def test_writing_a_tileset_again_replaces_it_whole_and_keeps_the_others(delta_spark):
     spark = delta_spark
     table = "strata_rt.tiles_two"
-    one = delta_spark.createDataFrame([(5, 1, 1, bytes(mapbox_vector_tile.encode({"name": "l", "features": [{"geometry": "POINT(1 1)", "properties": {}}]})))], "z int, x int, y int, mvt_bytes binary")
-    two = delta_spark.createDataFrame([(5, 2, 2, bytes(mapbox_vector_tile.encode({"name": "l", "features": [{"geometry": "POINT(2 2)", "properties": {}}]})))], "z int, x int, y int, mvt_bytes binary")
-    V.write_tileset(spark, one, table, "vector_basin")
-    V.write_tileset(spark, one, table, "other")
-    V.write_tileset(spark, two, table, "vector_basin")
-    got = {(r.tileset, r.x) for r in spark.table(table).collect()}
-    assert got == {("vector_basin", 2), ("other", 1)}
+    first = [(5, 1, 1, 1), (6, 2, 2, 2), (7, 3, 3, 3)]
+    second = [(6, 2, 2, 20), (7, 3, 3, 3), (8, 4, 4, 4)]  # one changed, one kept, one gone, one new
+    V.write_tileset(spark, _tiles(spark, first), table, "vector_basin", tile_compression="gzip")
+    V.write_tileset(spark, _tiles(spark, [(5, 9, 9, 9)]), table, "other", tile_compression="gzip")
+    V.write_tileset(spark, _tiles(spark, second), table, "vector_basin", tile_compression="gzip")
+    assert _stored(spark, table, "vector_basin") == sorted((z, x, y, _mvt(n)) for z, x, y, n in second)
+    assert _stored(spark, table, "other") == [(5, 9, 9, _mvt(9))]
+    rows = spark.table(table)
+    assert rows.count() == 4 and rows.select("tileset", "tile_id").distinct().count() == 4  # no duplicates
+    props = {r.key: r.value for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()}
+    assert props["gbx.tiles.tile_compression"] == "gzip" and props["gbx.tiles.tile_type"] == "mvt"
+    assert (props["gbx.tiles.minzoom"], props["gbx.tiles.maxzoom"]) == ("5", "8")  # widened to the other tileset's z5
+    assert not spark.catalog.tableExists(f"{table}_next")
+    V.write_tileset(spark, _tiles(spark, second), table, "vector_basin", tile_compression="gzip")  # again: the same
+    assert _stored(spark, table, "vector_basin") == sorted((z, x, y, _mvt(n)) for z, x, y, n in second) and spark.table(table).count() == 4
+
+
+def test_a_replace_that_the_only_tileset_shrinks_takes_its_zoom_range(delta_spark):
+    spark = delta_spark
+    table = "strata_rt.tiles_shrink"
+    V.write_tileset(spark, _tiles(spark, [(5, 1, 1, 1), (9, 2, 2, 2)]), table, "vector_basin", tile_compression="gzip")
+    V.write_tileset(spark, _tiles(spark, [(6, 1, 1, 1), (7, 2, 2, 2)]), table, "vector_basin", tile_compression="gzip")
+    props = {r.key: r.value for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()}
+    assert (props["gbx.tiles.minzoom"], props["gbx.tiles.maxzoom"]) == ("6", "7")
+
+
+class _FailsOn:
+    """A session that raises when a statement starts with `prefix`, and is the real session otherwise."""
+
+    def __init__(self, spark, prefix):
+        self._spark, self._prefix = spark, prefix
+
+    def sql(self, query, *a, **kw):
+        if query.lstrip().startswith(self._prefix):
+            raise RuntimeError("simulated failure")
+        return self._spark.sql(query, *a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._spark, name)
+
+
+def test_a_failed_replace_leaves_the_old_tileset_whole(delta_spark):
+    spark = delta_spark
+    table = "strata_rt.tiles_fail"
+    first = [(5, 1, 1, 1), (6, 2, 2, 2)]
+    V.write_tileset(spark, _tiles(spark, first), table, "vector_basin", tile_compression="gzip")
+    want = sorted((z, x, y, _mvt(n)) for z, x, y, n in first)
+    # the merge fails: the replacement was written, the table has not been touched, and the replacement is dropped
+    with pytest.raises(RuntimeError, match="simulated"):
+        V.write_tileset(_FailsOn(spark, "MERGE"), _tiles(spark, [(8, 4, 4, 4)]), table, "vector_basin", tile_compression="gzip")
+    assert _stored(spark, table, "vector_basin") == want and not spark.catalog.tableExists(f"{table}_next")
+    # a payload that is not MVT: the replacement is refused before the table is touched
+    # (a payload is decoded when the rows of a tile are merged, so the tile has two rows)
+    bad = V.gzip_tiles(spark.createDataFrame([(8, 4, 4, b"not a tile"), (8, 4, 4, _mvt(4))], "z int, x int, y int, mvt_bytes binary"))
+    with pytest.raises(Exception):
+        V.write_tileset(spark, bad, table, "vector_basin", tile_compression="gzip")
+    assert _stored(spark, table, "vector_basin") == want and not spark.catalog.tableExists(f"{table}_next")
+    # a replacement of another tile kind is refused
+    plain = spark.createDataFrame([(8, 4, 4, _mvt(4))], "z int, x int, y int, mvt_bytes binary")
+    with pytest.raises(Exception, match="tile_compression"):
+        V.write_tileset(spark, plain, table, "vector_basin", tile_compression="none")
+    assert _stored(spark, table, "vector_basin") == want
 
 
 def test_a_tileset_name_that_is_not_plain_is_refused(spark):

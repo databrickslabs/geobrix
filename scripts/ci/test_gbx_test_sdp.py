@@ -89,7 +89,7 @@ def test_the_cli_lines_carry_the_profile_target_and_vars(sdp):
                    "--var=gbx_wheel=/V/w.whl", "--var=full_aoi=false", "-o", "json"]
 
 
-@pytest.mark.parametrize("value", ["naip,dem", "a,b,c", 'say "hi", twice', "plain", "", "x=y,z"])
+@pytest.mark.parametrize("value", ["naip,dem", "a,b,c", 'say "hi", twice', "plain", "", "x=y,z", "a\nb", "a,\nb"])
 def test_a_var_value_with_a_comma_stays_one_pair(sdp, value):
     """The CLI reads --var as a CSV list of NAME=VALUE pairs: a comma in a value must not split the pair."""
     import csv

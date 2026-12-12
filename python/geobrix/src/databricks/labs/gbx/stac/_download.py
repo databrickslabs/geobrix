@@ -219,7 +219,9 @@ def windowed_download(
         with open_data(href, remote_ok=True) as src:
             win = window_for_bbox(src, bbox, bbox_crs)
             if win is None:
-                raise ValueError(f"bbox {bbox} does not overlap the asset {href!r}")
+                raise ValueError(
+                    f"bbox {bbox} does not overlap the asset {_http.redact_urls(href)!r}"
+                )
 
             # Decimation: compute output shape from max_mpp vs native pixel size.
             native = abs(src.transform.a)  # source pixel size in source-CRS units

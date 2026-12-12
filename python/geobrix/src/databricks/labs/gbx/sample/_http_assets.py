@@ -182,6 +182,7 @@ def fetch_asset(
     sleep = sleep or _sleep
     if not force:
         if ledger is not None and ledger.is_current(dest):
+            ledger.touch(dest)
             return True
         recorded = ledger is not None and ledger.key(dest) in ledger.entries
         if not recorded and validate(
@@ -258,6 +259,12 @@ def select_part(items: Sequence, part: Optional[Tuple[int, int]], key=None) -> l
     """The items of part ``(k, n)``: sorted by ``key`` and dealt out round robin, so n parts together are every item
     once, whatever order the caller built the list in."""
     items = sorted(items, key=key) if key else sorted(items)
+    seen = set()
+    items = [  # a duplicate would land in two parts and be fetched twice at once
+        i
+        for i in items
+        if (k := (key(i) if key else i)) not in seen and not seen.add(k)
+    ]
     if part is None:
         return items
     part_name(part)  # validates
@@ -297,6 +304,28 @@ def _label(href) -> str:
     return _http.redact_urls(text).split("?", 1)[0].split("#", 1)[0]
 
 
+def _check_landed(done: dict, n: int, ledger, sleep) -> dict:
+    """``{path: problem}`` for each file of the run that is claimed valid and is not whole on the Volume, by ``stat``."""
+    landed: dict = {}
+    problems: dict = {}
+    for i in range(n):
+        if not done[i][3]:
+            continue
+        path = done[i][2]
+        entry = ledger.entries.get(ledger.key(path)) if ledger else None
+        if entry and entry.get("status") == "ok" and isinstance(entry.get("size"), int):
+            landed[path] = entry["size"]
+        else:  # a file with no entry: its size is what one retried stat reads
+            try:
+                landed[path] = _retry_transient(
+                    lambda p=path: os.stat(p).st_size, path=path
+                )
+            except OSError:
+                problems[path] = "missing"
+    problems.update(V.verify_landed(landed, sleep=sleep or _sleep))
+    return problems
+
+
 def fetch_rows(
     assets: Iterable[Asset],
     out_dir: str,
@@ -327,6 +356,11 @@ def fetch_rows(
     """
     out_dir = to_local_path(out_dir)
     assets = list(assets)
+    for a in assets:  # a name comes from a caller's rows: it stays inside the folder
+        if not V.safe_key(a[3]):
+            raise ValueError(
+                f"{a[3]!r} is not a path inside {out_dir}. Fix: a file name is relative and has no '..'."
+            )
     sizes, sha256s = sizes or {}, sha256s or {}
     ledger = _ledger(manifest, out_dir, part)
     for parent in {os.path.dirname(os.path.join(out_dir, a[3])) for a in assets}:
@@ -374,23 +408,7 @@ def fetch_rows(
             for i in range(n):
                 one(i)
         # a listing can lag a write, so every file of the run is checked by its own path
-        landed = {}
-        problems = {}
-        for i in range(n):
-            if not done[i][3]:
-                continue
-            path = done[i][2]
-            entry = ledger.entries.get(ledger.key(path)) if ledger else None
-            if entry and entry.get("status") == "ok":
-                landed[path] = entry["size"]
-            else:  # a file with no entry: its size is what one retried stat reads
-                try:
-                    landed[path] = _retry_transient(
-                        lambda p=path: os.stat(p).st_size, path=path
-                    )
-                except OSError:
-                    problems[path] = "missing"
-        problems.update(V.verify_landed(landed, sleep=sleep or _sleep))
+        problems = _check_landed(done, n, ledger, sleep)
         for path, problem in problems.items():
             write_errors.append((os.path.basename(path), f"after the write: {problem}"))
             if ledger is not None:
@@ -400,7 +418,10 @@ def fetch_rows(
                 done[i] = done[i][:3] + (False,)
     finally:
         if ledger is not None:
-            ledger.flush(finished=True)
+            if ledger.flush(
+                finished=True
+            ):  # only once this run's file is on the Volume
+                ledger.prune_redundant()
     rows = [asset_row(*done[i]) for i in range(n)]
     if n:
         print(

@@ -937,3 +937,166 @@ def test_redact_urls_never_raises_and_the_wrapper_leaves_no_context(monkeypatch)
     import traceback
 
     assert "TOPSECRETTOKEN" not in "".join(traceback.format_exception(e))
+
+
+# --- fix round 2 ---------------------------------------------------------
+
+
+def test_a_url_with_userinfo_that_does_not_parse_keeps_no_credentials():
+    red = _http.redact_urls("https://user:pw@host[/a?sig=X")
+    assert (
+        "user" not in red and "pw" not in red and "sig=X" not in red and "host" in red
+    )
+
+
+def test_authorization_and_bearer_pairs_lose_both_words():
+    r = _http.redact_urls
+    assert "SECRET123" not in r(
+        "Authorization=Bearer SECRET123abc"
+    ) and "Bearer" not in r("Authorization=Bearer SECRET123abc")
+    assert "SECRET123" not in r("authorization: Basic SECRET123abc==")
+    out = r("failed with Bearer eyJhbGciOiJIUzI1NiJ9.SECRET123 on retry")
+    assert "SECRET123" not in out and "failed with" in out and "on retry" in out
+
+
+def test_redaction_is_linear_on_slash_heavy_text():
+    import time as _t
+
+    for text in (
+        "a/" * 200_000,
+        "/?" * 200_000,
+        ("/x" * 50 + "?") * 4_000,
+        "http://" + "/" * 400_000,
+        "?" * 400_000,
+    ):
+        t0 = _t.monotonic()
+        _http.redact_urls(text)
+        assert _t.monotonic() - t0 < 1.0, text[:12]
+
+
+def test_the_etag_warning_names_no_token(monkeypatch):
+    import warnings
+
+    class Resp:
+        status_code = 200
+        headers = {"Content-Length": "3", "ETag": '"zzz"'}
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, n):
+            yield b"abc"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(_http, "_follow", lambda *a, **k: (Resp(), None))
+    url = f"https://h.blob.core.windows.net/a.tif?{SECRET}"
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        _http.download(
+            url, "/tmp/gbx_etag_probe.bin", expected_size=3, expected_etag='"aaa"'
+        )
+    text = " ".join(str(x.message) for x in w)
+    assert "ETag" in text and "TOPSECRETTOKEN" not in text and "sig=" not in text
+
+
+def test_check_href_and_the_stac_overlap_error_name_no_token():
+    with pytest.raises(_http.RefusedHref) as ei:
+        _http.check_href(f"ftp://h.example/a.tif?{SECRET}")
+    assert "TOPSECRETTOKEN" not in str(ei.value)
+    from databricks.labs.gbx.stac import _download as D
+
+    src = inspect_source(D.windowed_download)
+    assert "redact_urls(href)" in src  # the overlap error redacts the href it names
+
+
+def inspect_source(fn):
+    import inspect
+
+    return inspect.getsource(fn)
+
+
+def test_a_stub_response_drops_a_location_header():
+    import requests
+
+    resp = requests.Response()
+    resp.status_code = 502
+    resp.headers.update({"Location": f"https://h/a?{SECRET}", "Retry-After": "7"})
+    resp.url = f"https://h/a?{SECRET}"
+    err = requests.HTTPError("502", response=resp)
+    new = _http._rebuilt(err, "502")
+    assert (
+        new.response.headers.get("Retry-After") == "7"
+        and "Location" not in new.response.headers
+    )
+    assert "TOPSECRETTOKEN" not in new.response.url
+
+
+def test_an_entry_with_no_size_is_not_current_and_a_bad_updated_does_not_raise(
+    tmp_path,
+):
+    out = str(tmp_path / "out")
+    d = os.path.join(out, V.MANIFEST_DIR)
+    os.makedirs(d)
+    (tmp_path / "out" / "a.tif").write_bytes(b"abc")
+    json.dump(
+        {
+            "entries": {
+                "a.tif": {"status": "ok", "updated": 5},
+                "b.tif": {"status": "ok", "size": 3, "updated": None},
+            }
+        },
+        open(os.path.join(d, "x.json"), "w"),
+    )
+    m = V.RunManifest(out, part="p")
+    assert m.is_current(os.path.join(out, "a.tif")) is False  # no size: no KeyError
+    assert set(V.load_entries(out)) == {"a.tif", "b.tif"}
+
+
+def test_a_file_name_outside_the_folder_is_refused(tmp_path):
+    src = make_src(tmp_path)
+    for bad in ("../x.bin", "/abs/x.bin", "a/../../x.bin"):
+        with pytest.raises(ValueError, match="not a path inside"):
+            H.fetch_rows(
+                [("a", "x", "https://h/a", bad)],
+                str(tmp_path / "o"),
+                ok,
+                ("h",),
+                fetch=Fetch(src),
+            )
+
+
+def test_a_duplicate_item_lands_in_one_part_only():
+    items = [("a", 1), ("b", 2), ("b", 2), ("c", 3), ("c", 3)]
+    got = [H.select_part(items, (k, 2)) for k in range(2)]
+    flat = [i for g in got for i in g]
+    assert sorted(flat) == [("a", 1), ("b", 2), ("c", 3)]
+
+
+def test_runs_with_no_part_prune_the_files_of_earlier_runs(tmp_path):
+    src = make_src(tmp_path)
+    out = str(tmp_path / "out")
+    assets = [(f"i{k}", "x", f"https://h/{k}.bin", f"{k}.bin") for k in range(3)]
+    for _ in range(4):  # a first run and three re-runs, each with its own run id
+        H.fetch_rows(assets, out, ok, ("h",), fetch=Fetch(src), sleep=NO_SLEEP)
+    assert len(os.listdir(os.path.join(out, V.MANIFEST_DIR))) == 1  # one file, not four
+    assert len(V.load_entries(out)) == 3
+    again = Fetch(src)
+    H.fetch_rows(assets, out, ok, ("h",), fetch=again, sleep=NO_SLEEP)
+    assert again.calls == []
+    # a part file is never pruned
+    H.fetch_rows(
+        assets[:1],
+        out,
+        ok,
+        ("h",),
+        fetch=Fetch(src),
+        part="part-0-of-1",
+        sleep=NO_SLEEP,
+    )
+    H.fetch_rows(assets, out, ok, ("h",), fetch=Fetch(src), sleep=NO_SLEEP)
+    assert "part-0-of-1.json" in os.listdir(os.path.join(out, V.MANIFEST_DIR))

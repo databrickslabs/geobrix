@@ -268,6 +268,11 @@ def _read_json(path: str) -> Optional[dict]:
         return None
 
 
+def _upd(entry: dict) -> str:
+    u = entry.get("updated")
+    return u if isinstance(u, str) else ""
+
+
 def safe_key(key: object) -> bool:
     """A manifest key is a path under the output folder: relative, with no ``..`` and no empty or drive part. A key that
     is not (a corrupt or a tampered manifest) is dropped on load, so nothing built from a key leaves the folder.
@@ -306,7 +311,7 @@ def load_entries(out_dir: str) -> Dict[str, dict]:
     for path in docs:
         doc = _read_json(path)
         for k, e in _safe_entries(doc).items():
-            if k not in out or e.get("updated", "") >= out[k].get("updated", ""):
+            if k not in out or _upd(e) >= _upd(out[k]):
                 out[k] = e
     return out
 
@@ -352,7 +357,13 @@ class RunManifest:
 
     def is_current(self, dest: str) -> bool:
         entry = self.entries.get(self.key(dest))
-        if not entry or entry.get("status") != "ok":
+        if (
+            not entry
+            or entry.get("status") != "ok"
+            or not isinstance(
+                entry.get("size"), int
+            )  # an entry with no size cannot be checked
+        ):
             return False
         try:
             try:
@@ -360,7 +371,7 @@ class RunManifest:
                     dest
                 ).st_size  # a file that is not there is not waited for ...
             except FileNotFoundError:
-                if entry.get("updated", "") < _ago(_RECENT_S):
+                if _upd(entry) < _ago(_RECENT_S):
                     return False
                 got = _retry_transient(
                     lambda: os.stat(dest).st_size, path=dest
@@ -397,8 +408,60 @@ class RunManifest:
         if due:
             self.flush()
 
-    def flush(self, finished: bool = False) -> None:
-        """Write the manifest. A failure to write it is printed, not raised: the files are already safe."""
+    def touch(self, dest: str) -> None:
+        """Keep a file that this run found current in this run's own file, with its entry as it was. A run (or part) then
+        holds the entry of every file it handles, so ``prune_redundant`` can drop the files of earlier runs.
+        """
+        e = self.entries.get(self.key(dest))
+        if e is None:
+            return
+        with self._lock:
+            if self.key(dest) in self._own:
+                return
+            self._own[self.key(dest)] = e
+            self._dirty += 1
+
+    def owned(self) -> Dict[str, dict]:
+        """The entries of this run's (or part's) own file: what it, or an earlier run of the same part, wrote."""
+        with self._lock:
+            return dict(self._own)
+
+    _RUN_FILE = re.compile(r"^[0-9a-f]{12}\.json$")
+
+    def prune_redundant(self) -> int:
+        """For a run with no ``part``: delete the files of earlier runs (named by their run id) in which every entry is
+        also in this run's file, as new or newer. Returns how many files went. A part's file is never deleted.
+        """
+        if os.path.dirname(self.path) != os.path.join(
+            self.out_dir, MANIFEST_DIR
+        ) or not self._RUN_FILE.match(os.path.basename(self.path)):
+            return 0
+        gone = 0
+        folder = os.path.dirname(self.path)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return 0
+        with self._lock:
+            mine = dict(self._own)
+        for n in names:
+            path = os.path.join(folder, n)
+            if path == self.path or not self._RUN_FILE.match(n):
+                continue
+            theirs = _safe_entries(_read_json(path))
+            if theirs and all(
+                k in mine and _upd(mine[k]) >= _upd(e) for k, e in theirs.items()
+            ):
+                try:
+                    os.remove(path)
+                    gone += 1
+                except OSError:
+                    pass
+        return gone
+
+    def flush(self, finished: bool = False) -> bool:
+        """Write the manifest; True when it landed. A failure to write it is printed, not raised: the files are already
+        safe."""
         with self._publish_lock:
             with self._lock:
                 if finished:
@@ -422,10 +485,12 @@ class RunManifest:
                     json.dump(doc, fh, indent=1, sort_keys=True)
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 publish_file(local, self.path, sleep=self._sleep)
+                return True
             except OSError as exc:
                 print(
                     f"... manifest {self.path}: not written ({type(exc).__name__}: {redact_urls(exc)})"
                 )
+                return False
             finally:
                 shutil.rmtree(local_dir, ignore_errors=True)
 

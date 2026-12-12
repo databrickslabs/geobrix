@@ -36,7 +36,7 @@ import re
 import socket
 import warnings
 from dataclasses import dataclass
-from typing import Iterable, Optional, Union
+from typing import Iterable, List, Optional, Union
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 MAX_REDIRECTS = 5
@@ -62,21 +62,48 @@ _LISTABLE = {
 
 
 _URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
-# A request path with a query and no scheme, as urllib3's MaxRetryError prints it: "with url: /a/b.tif?sig=...".
-_PATH_QUERY = re.compile(r"(/[^\s'\"<>?]*)\?(?!<redacted>)[^\s'\"<>)]*")
-# A credential in a query string or a header-like pair that is left outside a URL.
+# A "?" and what follows it to the end of a token. A token with a "/" before the "?" is a request path with a query,
+# as urllib3's MaxRetryError prints it ("with url: /a/b.tif?sig=..."): it is found by scanning back from each "?",
+# so the work is linear in the text (a regex with the path in front backtracks without end on slash-heavy text).
+_QUERY = re.compile(r"\?(?!<redacted>)[^\s'\"<>)]*")
+_TOKEN_BREAK = frozenset(" \t\r\n'\"<>?")
+# A credential in a query string or a pair that is left outside a URL.
 _SECRET_PAIR = re.compile(
     r"(?i)\b(sig|signature|token|access_token|sas|apikey|api_key|x-amz-signature|x-amz-credential|"
-    r"x-amz-security-token|authorization)=[^\s&'\"<>)]+"
+    r"x-amz-security-token)=[^\s&'\"<>)]+"
 )
+# An Authorization header or pair, with its scheme word ("Bearer", "Basic", "Token") and the credential after it.
+_AUTH = re.compile(
+    r"(?i)\bauthorization\b\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?[^\s&'\"<>)]+"
+)
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+
+
+def _strip_path_queries(text: str) -> str:
+    out: List[str] = []
+    pos = 0
+    for m in _QUERY.finditer(text):
+        a = m.start()
+        if a < pos:
+            continue
+        i = a
+        while i > pos and text[i - 1] not in _TOKEN_BREAK:
+            i -= 1
+        if "/" in text[i:a]:
+            out.append(text[pos:a])
+            out.append("?<redacted>")
+            pos = m.end()
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def redact_urls(text: object) -> str:
     """``text`` with what can be a secret stripped from each URL in it: its query string (a signed URL's token), its
     fragment and its ``user:password@``. It also strips the query from a bare request path, as urllib3 prints it in
-    ``MaxRetryError`` ("with url: /a/b.tif?sig=..."), and a ``sig=``, ``token=`` or similar pair left outside a URL.
-    Use it on any message that is printed, logged, recorded or raised and can carry a URL, for example the text of a
-    failed request."""
+    ``MaxRetryError`` ("with url: /a/b.tif?sig=..."), a ``sig=``, ``token=`` or similar pair left outside a URL, an
+    ``Authorization=`` pair with its scheme word and a ``Bearer <token>``. It never raises, and its work is linear in
+    the text. Use it on any message that is printed, logged, recorded or raised and can carry a URL, for example the
+    text of a failed request."""
 
     def one(m: "re.Match") -> str:
         url = m.group(0)
@@ -90,14 +117,16 @@ def redact_urls(text: object) -> str:
             host = parts.netloc.rpartition("@")[2]
             query = "?<redacted>" if parts.query else ""
             return f"{parts.scheme}://{host}{parts.path}{query}{tail}"
-        except (
-            ValueError
-        ):  # a URL that does not parse (a stray "[" in the host): cut at the query or the fragment
+        except ValueError:
+            # a URL that does not parse (a stray "[" in the host): drop user:password@, cut at the query or the fragment
+            url = re.sub(r"^(https?://)[^/?#]*@", r"\1", url, flags=re.IGNORECASE)
             cut = re.split(r"[?#]", url, maxsplit=1)
             return cut[0] + ("?<redacted>" if len(cut) > 1 else "") + tail
 
     out = _URL_IN_TEXT.sub(one, str(text))
-    out = _PATH_QUERY.sub(r"\1?<redacted>", out)
+    out = _strip_path_queries(out)
+    out = _AUTH.sub("Authorization=<redacted>", out)
+    out = _BEARER.sub(r"\1 <redacted>", out)
     return _SECRET_PAIR.sub(r"\1=<redacted>", out)
 
 
@@ -144,7 +173,14 @@ def _rebuilt(exc: Exception, text: str) -> Exception:
         try:
             stub = type(resp)()
             stub.status_code = resp.status_code
-            stub.headers = resp.headers
+            stub.headers.update(  # a Location or Content-Location header can hold a signed URL
+                {
+                    k: v
+                    for k, v in resp.headers.items()
+                    if k.lower()
+                    in ("retry-after", "content-length", "content-type", "etag", "date")
+                }
+            )
             stub.url = redact_urls(getattr(resp, "url", "") or "")
             new.response = stub
         except Exception:  # noqa: BLE001
@@ -322,6 +358,7 @@ def _target(url: str, allowed_hosts) -> _Target:
     return _Target(prepared, scheme, host, port, tuple(addrs))
 
 
+@_redacted_errors
 def check_href(url: str, allowed_hosts: Union[None, str, Iterable[str]] = None) -> None:
     """``RefusedHref`` unless ``url`` is an http(s) URL whose host may be fetched (see the module docstring)."""
     _target(url, allowed_hosts)
@@ -521,7 +558,7 @@ def download(
                             "the file. Fix: the file changed since it was probed; run the download again."
                         )
                     warnings.warn(
-                        f"{url!r}: the ETag is {got!r}, the probe saw {expected_etag!r}; the size "
+                        f"{redact_urls(url)!r}: the ETag is {got!r}, the probe saw {expected_etag!r}; the size "
                         f"({written} bytes) matches, so the file is kept.",
                         stacklevel=2,
                     )

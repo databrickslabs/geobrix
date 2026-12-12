@@ -21,6 +21,7 @@ FILE, PNG_FILE, GARBAGE_FILE, OVERVIEW_FILE = (
     Build("rc_garbage_file"),
     Build("rc_overview_file"),
 )
+NOGEO_FILE, NOCRS_FILE = Build("rc_nogeo_file"), Build("rc_nocrs_file")
 # the rc_file raster is 64 x 48 pixels of 0.01 degrees from (-1, 52): x -1..-0.36, y 51.52..52
 # a quarter pixel inside the pixel edges, so no edge falls on a pixel boundary, where rounding would decide: columns
 # 10..49 and rows 10..39, 40 x 30 pixels
@@ -113,6 +114,54 @@ def _rc_png_file(tmpdir):
 @builder("rc_garbage_file")
 def _rc_garbage_file(tmpdir):
     return _write(tmpdir, "rc_oracle_garbage.tif", b"II*\x00not-a-real-tiff")
+
+
+def unplaceable_bytes(crs=None, transform=None):
+    """A 600 x 600 tiled GeoTIFF that cannot place a window: no geotransform (`transform` None) or no CRS (`crs` None, a transform).
+
+    The UC gate stages the same two files (`examples/tests/uc_fixtures.py`), so a window of either is refused at every level.
+    """
+    import numpy as np
+    from rasterio.io import MemoryFile
+
+    with MemoryFile() as mf:
+        kw = {
+            k: v for k, v in (("crs", crs), ("transform", transform)) if v is not None
+        }
+        with mf.open(
+            driver="GTiff",
+            width=600,
+            height=600,
+            count=1,
+            dtype="uint8",
+            tiled=True,
+            blockxsize=256,
+            blockysize=256,
+            **kw,
+        ) as ds:
+            ds.write(np.ones((1, 600, 600), "uint8"))
+        return mf.read()
+
+
+NOCRS_TRANSFORM = (10.0, 0.0, 400000.0, 0.0, -10.0, 4000000.0)
+
+
+def _nocrs_transform():
+    from rasterio.transform import Affine
+
+    return Affine(*NOCRS_TRANSFORM)
+
+
+@builder("rc_nogeo_file")
+def _rc_nogeo_file(tmpdir):
+    return _write(tmpdir, "rc_oracle_nogeo.tif", unplaceable_bytes())
+
+
+@builder("rc_nocrs_file")
+def _rc_nocrs_file(tmpdir):
+    return _write(
+        tmpdir, "rc_oracle_nocrs.tif", unplaceable_bytes(transform=_nocrs_transform())
+    )
 
 
 _SESSION_ROWS = (
@@ -281,6 +330,24 @@ _SESSION_ROWS = (
     ),
     Case("fromfile_corrupt_file", FF, (GARBAGE_FILE, "GTiff"), "null", None, ONLY),
     Case("fromfile_null_path", FF, (None, "GTiff"), "null", None, ONLY),
+    # a raster that cannot place a window is the file's defect, not a miss: an error tile with its reason and a Fix
+    # (UC has no error tile: its rows below raise the same reason)
+    Case(
+        "fromfile_no_geotransform",
+        FF,
+        (NOGEO_FILE, "GTiff", BOX_IN, None, None),
+        "error_tile_has",
+        "no geotransform",
+        ONLY,
+    ),
+    Case(
+        "fromfile_no_crs",
+        FF,
+        (NOCRS_FILE, "GTiff", "SRID=4326;" + BOX_IN, None, None),
+        "error_tile_has",
+        "no CRS",
+        ONLY,
+    ),
     Case(
         "fromfile_bad_driver",
         FF,
@@ -309,6 +376,7 @@ _SESSION_ROWS = (
 #   cog_prefixed.tif  FIXTURE_PREFIX_BYTES of other bytes, then cog.tif: a FILE with that offset reads as cog.tif.
 #   striped.tif       a 600 x 600 GeoTIFF in strips, which a windowed read refuses.
 #   notiff.bin        bytes that are no TIFF.
+#   nogeo.tif         a 600 x 600 tiled GeoTIFF with no geotransform; nocrs.tif has a geotransform and no CRS.
 FIXTURE_PREFIX_BYTES = 12345
 COG_SHAPE = (3, 1500, 2000)
 _CLIP_WKT = "POLYGON((405000 3990000,412000 3990000,412000 3996000,405000 3996000,405000 3990000))"
@@ -487,6 +555,21 @@ _UC_FROMFILE = (
         "SELECT " + _read(_file("striped.tif")) + " AS out",
         "raises",
         "the GeoTIFF is striped. Fix: write it as a COG",
+    ),
+    # a raster that cannot place a window is refused with its reason, where the session answers an error tile
+    recipe(
+        "uc_fromfile_no_geotransform_refused",
+        FF,
+        "SELECT " + _read(_file("nogeo.tif"), _geom(_CLIP_WKT, 32614)) + " AS out",
+        "raises",
+        "the raster has no geotransform",
+    ),
+    recipe(
+        "uc_fromfile_no_crs_refused",
+        FF,
+        "SELECT " + _read(_file("nocrs.tif"), _geom(_CLIP_WKT, 32614)) + " AS out",
+        "raises",
+        "the raster has no CRS",
     ),
     # bytes that are no TIFF are refused, not NULL
     recipe(

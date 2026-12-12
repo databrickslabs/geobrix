@@ -21,6 +21,7 @@ import rasterxTerrainLightCode from '!!raw-loader!../../tests/python/api/rasterx
 import rasterxTransformsLightCode from '!!raw-loader!../../tests/python/api/rasterx_transforms_python_light.py';
 import rasterxGeneratorsLightCode from '!!raw-loader!../../tests/python/api/rasterx_generators_python_light.py';
 import rasterxGridaggLightCode from '!!raw-loader!../../tests/python/api/rasterx_gridagg_python_light.py';
+import ucFunctionExamples from '!!raw-loader!../../tests/python/api/uc_functions_examples.py';
 import FunctionExamples from '@site/src/components/FunctionExamples';
 import VirtualTileOverrides from '../_partials/_virtual-tile-overrides.mdx';
 
@@ -2121,6 +2122,11 @@ The Unity Catalog function takes a FILE value as `path`. A path string is not ac
 | A header over 4 MiB | Write smaller COGs with `cog_gbx`, with a smaller raster per file. |
 | A block table that names bytes outside the file | Write the file again as a COG with `cog_gbx`. |
 | A fetch over 256 MiB | Pass a coarser `resolution` or a smaller `geom`, or run the function in a notebook or job session. |
+| A raster with no geotransform, or with no CRS when the `geom` has one | The file is the defect, and the call fails for it. Screen the files in a session first, as below, and call the function over the files that place a window. |
+
+**One bad file fails the statement, so screen the files first.** A session gives an error tile for a raster that cannot place a window, one row with its reason in `metadata['last_error']`, and the rows around it are unharmed. Unity Catalog has no error tile, so it raises, as it does for the other refusals above. Read the window of each file in a session, keep the paths whose tile has pixels, and run the Unity Catalog call over those paths. The files left out come with their reasons.
+
+<CodeFromTest code={ucFunctionExamples} language="python" functionName="screen_files" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
 [Query FILE columns from Unity Catalog](../readers/file#query-file-columns-from-unity-catalog) lists the steps from a Volume of files to a query.
 

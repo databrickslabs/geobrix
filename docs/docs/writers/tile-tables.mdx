@@ -51,6 +51,7 @@ Each write sets table properties that describe the tiles. A server reads them to
 | `gbx.tiles.tile_compression` | `none`, `gzip`, `brotli` or `zstd`. A server sets `Content-Encoding` from it |
 | `gbx.tiles.minzoom`, `gbx.tiles.maxzoom` | The zoom range. Every write recomputes it |
 | `gbx.tiles.bounds` | `[west, south, east, north]` in degrees. It frames every tile that no finer tile covers, or is the `bounds=` you passed. Every write recomputes it, and keeps a `bounds=` the table was given |
+| `gbx.tiles.bounds_override` | `[west, south, east, north]` in degrees, present only when you passed `bounds=` to `gbx_tiles_write`. An `append` or a `merge` that gives no `bounds` keeps it, and an `overwrite` drops it. It is not a metadata key |
 | `gbx.tiles.center` | `[longitude, latitude, zoom]` |
 | `gbx.tiles.time_col`, `gbx.tiles.tileset_col` | The names of the key columns, when the table has them |
 | `gbx.tiles.encoding` | `terrain-rgb` or `terrarium`, for a table of [terrain tiles](./terrain-tiles). Absent for imagery and vector tiles |

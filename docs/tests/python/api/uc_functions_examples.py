@@ -558,3 +558,27 @@ def read_on_the_fly(spark):
     # gbx_rst_fromfile takes the FILE value of each row directly.
     band_means = files.selectExpr("path", "gbx_rst_avg(gbx_rst_fromfile(file, 'GTiff')) AS band_means")
     return band_means
+
+
+def screen_files(spark, paths, window_wkt, window_crs=None):
+    """Keep one file that cannot place a window from failing a Unity Catalog query.
+
+    A session turns such a file (no geotransform, or no CRS) into an error tile, one row, with its reason in
+    `metadata['last_error']`. Unity Catalog has no error tile and raises. So read each file's window in a session first, keep the paths
+    whose tile has pixels, and give the quarantined ones their reason. Run the Unity Catalog call over the kept paths.
+    """
+    from pyspark.sql import functions as f
+
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    files = spark.createDataFrame([(p,) for p in paths], ["path"])
+    tiles = files.select("path", rx.rst_fromfile(f.col("path"), None, f.lit(window_wkt), window_crs).alias("tile"))
+    good = [r.path for r in tiles.where(f.col("tile.raster").isNotNull()).select("path").collect()]
+    quarantined = {
+        r.path: r.why
+        for r in tiles.where(f.col("tile.raster").isNull())
+        .select("path", f.col("tile.metadata")["last_error"].alias("why"))
+        .where(f.col("why").isNotNull())
+        .collect()
+    }
+    return good, quarantined

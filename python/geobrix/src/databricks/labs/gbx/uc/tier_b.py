@@ -1665,12 +1665,8 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
             try:
                 with cr.open_ranges(int(size), [(0, head)], None) as hds:
                     check_georeferenced(hds, cut_crs)
-            except UngeoreferencedRaster:
-                raise
-            except (
-                Exception
-            ):  # noqa: BLE001 - a header this cannot open is judged, with its own refusals, by plan_ranges below
-                pass
+            except (OSError, cr.HeaderTooLargeError, cr.NotTiledError):
+                pass  # a header this cannot open or read is judged, with its own refusals, by plan_ranges below
         plan = cr.plan_ranges(
             head,
             int(size),
@@ -1679,11 +1675,6 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
             None if resolution is None else float(resolution),
         )
         level = -1 if plan.overview_level is None else int(plan.overview_level)
-        if (
-            cut is not None
-        ):  # the header is readable here, so a raster that cannot place a window is refused with its reason
-            with cr.open_ranges(int(size), [(0, head)], None) as hds:
-                check_georeferenced(hds, cut_crs)
         if plan.window is None:
             return {**empty, "level": level}
         with cr.open_ranges(int(size), [(0, head)], plan.overview_level) as ds:

@@ -682,3 +682,25 @@ def test_the_on_the_fly_read_runs_in_a_session(spark):
         with rasterio.open(r["path"]) as ds:
             want = [ds.read(b, masked=True).mean() for b in range(1, ds.count + 1)]
         assert r["band_means"] is not None and np.allclose(r["band_means"], [float(w) for w in want], rtol=1e-6)
+
+
+@pytest.mark.filterwarnings("ignore::rasterio.errors.NotGeoreferencedWarning")  # the file that cannot place a window is the point
+def test_screening_keeps_a_file_that_cannot_place_a_window_out_of_the_uc_call(spark, tmp_path):
+    import rasterio
+    from shapely.geometry import box
+
+    from databricks.labs.gbx import manager as gbx_manager
+
+    from ._fixtures import single_band_path
+
+    gbx_manager.register_family(spark, ("gbx_rst_",), level="L3")
+    good_path = str(single_band_path())
+    with rasterio.open(good_path) as d:
+        window = box(*d.bounds).buffer(-200).wkt  # inside the raster, in its own CRS
+        crs = str(d.crs)
+    bad = tmp_path / "no_geotransform.tif"
+    with rasterio.open(bad, "w", driver="GTiff", height=50, width=50, count=1, dtype="uint8") as d:
+        d.write(rasterio.open(good_path).read(1)[:50, :50].astype("uint8"), 1)
+    keep, quarantined = ex.screen_files(spark, [good_path, str(bad)], window, crs)
+    assert keep == [good_path]
+    assert list(quarantined) == [str(bad)] and "no geotransform" in quarantined[str(bad)] and "Fix:" in quarantined[str(bad)]

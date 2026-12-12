@@ -33,6 +33,7 @@ def test_the_rows_are_uc_recipes_of_fromfile_in_the_slice():
         "uc_fromfile_clip", "uc_fromfile_clip_pixels", "uc_fromfile_clip_ranges", "uc_fromfile_full_pixels",
         "uc_fromfile_resolution", "uc_fromfile_outside_null", "uc_fromfile_geom4326", "uc_fromfile_offset_file",
         "uc_fromfile_striped_refused", "uc_fromfile_not_tiff_refused",
+        "uc_fromfile_no_geotransform_refused", "uc_fromfile_no_crs_refused",
     }  # fmt: skip
     in_slice = {c.cid for c in probes.uc_slice_cases(("RASTER_CONSTRUCTOR",))}
     assert set(UC_ROWS) <= in_slice
@@ -69,7 +70,14 @@ def test_the_pixel_expectations_come_from_the_fixtures_generator():
 
 def test_the_fixture_files_have_the_layout_the_rows_assume(tmp_path):
     sizes = _fixtures_module().build(tmp_path)
-    assert set(sizes) == {"cog.tif", "cog_prefixed.tif", "striped.tif", "notiff.bin"}
+    assert set(sizes) == {
+        "cog.tif",
+        "cog_prefixed.tif",
+        "striped.tif",
+        "notiff.bin",
+        "nogeo.tif",
+        "nocrs.tif",
+    }
     cog = (tmp_path / "cog.tif").read_bytes()
     assert (tmp_path / "cog_prefixed.tif").read_bytes()[
         rc.FIXTURE_PREFIX_BYTES :
@@ -166,3 +174,36 @@ def test_the_refusal_rows_pin_the_wording_the_function_raises(tmp_path):
             oracles.check_error(row, RuntimeError("some other error. Fix: do x"))
             is not None
         )
+
+
+def test_the_unplaceable_rows_pin_the_wording_and_the_levels_agree(tmp_path):
+    """No geotransform and no CRS: UC raises the reason the session gives as an error tile, and the fixtures are such files."""
+    from test.manager.test_uc_fromfile import _Geom
+
+    import pytest
+    import shapely.geometry as sg
+
+    from databricks.labs.gbx.pyrx.functions import _fromfile_impl
+    from databricks.labs.gbx.uc import tier_b
+
+    _fixtures_module().build(tmp_path)
+    poly = sg.box(405000, 3990000, 412000, 3996000)
+    for cid, name, why in (
+        ("uc_fromfile_no_geotransform_refused", "nogeo.tif", "no geotransform"),
+        ("uc_fromfile_no_crs_refused", "nocrs.tif", "no CRS"),
+    ):
+        row = UC_ROWS[cid]
+        assert row.kind == "raises" and why in row.expect
+        blob = (tmp_path / name).read_bytes()
+        with pytest.raises(ValueError) as exc:
+            tier_b.fromfile_plan(
+                blob[: cr.HEAD_BYTES], len(blob), _Geom(poly, 32614), None, None
+            )
+        assert row.expect in str(exc.value) and "Fix:" in str(exc.value)
+        assert oracles.check_error(row, RuntimeError(str(exc.value))) is None
+        tile = _fromfile_impl(
+            str(tmp_path / name), "GTiff", True, geom=poly.wkb, clip_crs="EPSG:32614"
+        )
+        assert (
+            why in tile["metadata"]["last_error"]
+        )  # the session's error tile says the same thing

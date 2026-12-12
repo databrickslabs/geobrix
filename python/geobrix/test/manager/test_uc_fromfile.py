@@ -558,3 +558,42 @@ def test_uc_a_corrupt_or_cut_short_file_is_null_as_at_the_python_level(tmp_path)
     blob[mid : mid + 4096] = b"\xff" * 4096
     poly = sg.box(401500, 3995000, 403000, 3998000)
     assert _simulate(bytes(blob), poly, srid=32614) is None
+
+
+def test_uc_the_plan_checks_the_georeference_once_per_header_and_lets_a_defect_surface(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.pyrx.core import clip_read
+
+    blob = _cog_bytes()
+    poly = sg.box(405000, 3990000, 412000, 3996000)
+    calls = []
+    real = clip_read.check_georeferenced
+
+    def counting(ds, geom_crs=None):
+        calls.append(geom_crs)
+        return real(ds, geom_crs)
+
+    monkeypatch.setattr(clip_read, "check_georeferenced", counting)
+    assert (
+        tier_b.fromfile_plan(
+            blob[: cr.HEAD_BYTES], len(blob), _Geom(poly, 32614), None, None
+        )["empty"]
+        is False
+    )
+    assert len(calls) == 1  # once for the header, not again after the plan
+
+    def broken(ds, geom_crs=None):
+        raise MemoryError("a defect, not a header that cannot be opened")
+
+    monkeypatch.setattr(clip_read, "check_georeferenced", broken)
+    with pytest.raises(MemoryError):
+        tier_b.fromfile_plan(
+            blob[: cr.HEAD_BYTES], len(blob), _Geom(poly, 32614), None, None
+        )
+    # a header this cannot open is still judged by the plan, with its own refusals
+    monkeypatch.undo()
+    with pytest.raises(Exception, match="Fix:"):
+        tier_b.fromfile_plan(
+            b"II*\x00" + bytes(100), 100000, _Geom(poly, 32614), None, None
+        )

@@ -88,29 +88,144 @@ def test_request_parameters(tmp_path):
     assert p["outSR"] == 4326
 
 
-def test_out_sr_none_keeps_service_crs(tmp_path):
-    seen = {}
+def _crs_get(meta, seen):
+    """A fake service whose layer metadata is ``meta``; ``seen`` records every request."""
 
     def get(url, params):
-        seen.update(params)
+        seen.append((url, dict(params)))
+        if not url.endswith("/query"):
+            return meta
         return _count(params, 1) or _page(1, 0, more=False)
 
-    ArcGisFeatureDownloader(SERVICE, out_sr=None, _get=get).download(
+    return get
+
+
+def _page_requests(seen):
+    return [p for u, p in seen if u.endswith("/query") and "resultOffset" in p]
+
+
+def test_out_sr_none_reads_the_layer_crs_and_asks_for_it(tmp_path):
+    seen = []
+    meta = {"sourceSpatialReference": {"wkid": 26913, "latestWkid": 26913}}
+    out = tmp_path / "a.geojson"
+    ArcGisFeatureDownloader(
+        SERVICE, layer=2, out_sr=None, _get=_crs_get(meta, seen)
+    ).download((0, 0, 1, 1), str(out))
+    assert seen[0] == (SERVICE + "/2", {"f": "json"})  # the metadata, first
+    assert _page_requests(seen)[0]["outSR"] == 26913
+    crs = json.loads(out.read_text())["crs"]
+    assert crs["properties"]["name"] == "urn:ogc:def:crs:EPSG::26913"
+
+
+def test_out_sr_none_prefers_latest_wkid_then_the_extent(tmp_path):
+    seen = []
+    meta = {"sourceSpatialReference": {"wkid": 102100, "latestWkid": 3857}}
+    ArcGisFeatureDownloader(SERVICE, out_sr=None, _get=_crs_get(meta, seen)).download(
         (0, 0, 1, 1), str(tmp_path / "a.geojson")
     )
-    assert "outSR" not in seen
-
-
-def test_out_sr_is_named_in_the_file(tmp_path):
-    def get(url, params):
-        return _count(params, 1) or _page(1, 0, more=False)
-
-    out = tmp_path / "a.geojson"
-    ArcGisFeatureDownloader(SERVICE, out_sr=3857, _get=get).download(
+    assert _page_requests(seen)[0]["outSR"] == 3857
+    seen.clear()
+    meta = {"extent": {"spatialReference": {"wkid": 2277}}}
+    out = tmp_path / "b.geojson"
+    ArcGisFeatureDownloader(SERVICE, out_sr=None, _get=_crs_get(meta, seen)).download(
         (0, 0, 1, 1), str(out)
     )
+    assert _page_requests(seen)[0]["outSR"] == 2277
+    assert json.loads(out.read_text())["crs"]["properties"]["name"].endswith(
+        "EPSG::2277"
+    )
+
+
+def test_web_mercator_wkids_become_3857(tmp_path):
+    for wkid in (102100, 102113, 900913):
+        seen = []
+        out = tmp_path / f"{wkid}.geojson"
+        meta = {"extent": {"spatialReference": {"wkid": wkid}}}
+        ArcGisFeatureDownloader(
+            SERVICE, out_sr=None, _get=_crs_get(meta, seen)
+        ).download((0, 0, 1, 1), str(out))
+        assert _page_requests(seen)[0]["outSR"] == 3857
+        assert json.loads(out.read_text())["crs"]["properties"]["name"] == (
+            "urn:ogc:def:crs:EPSG::3857"
+        )
+
+
+def test_an_esri_only_wkid_is_named_esri(tmp_path):
+    seen = []
+    out = tmp_path / "e.geojson"
+    meta = {"sourceSpatialReference": {"wkid": 102003}}  # USA Contiguous Albers (Esri)
+    ArcGisFeatureDownloader(SERVICE, out_sr=None, _get=_crs_get(meta, seen)).download(
+        (0, 0, 1, 1), str(out)
+    )
+    assert _page_requests(seen)[0]["outSR"] == 102003
+    assert json.loads(out.read_text())["crs"]["properties"]["name"] == (
+        "urn:ogc:def:crs:ESRI::102003"
+    )
+
+
+def test_out_sr_none_without_a_wkid_raises(tmp_path):
+    get = _crs_get({"extent": {"spatialReference": {"wkt": "PROJCS[...]"}}}, [])
+    with pytest.raises(RuntimeError, match="Fix: pass out_sr"):
+        ArcGisFeatureDownloader(SERVICE, out_sr=None, _get=get).download(
+            (0, 0, 1, 1), str(tmp_path / "x.geojson")
+        )
+    assert not (tmp_path / "x.geojson").exists()
+
+
+def test_out_sr_4326_reads_no_metadata_and_writes_no_crs(tmp_path):
+    seen = []
+    out = tmp_path / "w.geojson"
+    ArcGisFeatureDownloader(SERVICE, _get=_crs_get({}, seen)).download(
+        (0, 0, 1, 1), str(out)
+    )
+    assert all(u.endswith("/query") for u, _ in seen)
+    assert "crs" not in json.loads(out.read_text())
+
+
+def test_explicit_out_sr_is_named_in_the_file(tmp_path):
+    seen = []
+    out = tmp_path / "a.geojson"
+    ArcGisFeatureDownloader(SERVICE, out_sr=102100, _get=_crs_get({}, seen)).download(
+        (0, 0, 1, 1), str(out)
+    )
+    assert _page_requests(seen)[0]["outSR"] == 3857
     crs = json.loads(out.read_text())["crs"]
     assert crs["properties"]["name"] == "urn:ogc:def:crs:EPSG::3857"
+
+
+def test_a_3857_file_reads_back_with_its_crs(tmp_path):
+    """The crs member the downloader writes is one GDAL reads: EPSG:3857, metres."""
+    pyogrio = pytest.importorskip("pyogrio")
+    out = tmp_path / "m.geojson"
+
+    def get(url, params):
+        if params.get("returnCountOnly"):
+            return {"count": 1}
+        gj = _page(1, 0, more=False)
+        gj["features"][0]["geometry"]["coordinates"] = [-11534000.0, 3940000.0]
+        return gj
+
+    ArcGisFeatureDownloader(SERVICE, out_sr=102100, _get=get).download(
+        (0, 0, 1, 1), str(out)
+    )
+    assert pyogrio.read_info(str(out))["crs"] == "EPSG:3857"
+
+
+def test_the_page_cap_stops_a_server_that_ignores_the_offset(tmp_path):
+    calls = []
+
+    def get(url, params):
+        if params.get("returnCountOnly"):
+            return {"count": 2}
+        calls.append(params["resultOffset"])
+        return _page(2, 0, more=True)
+
+    out = tmp_path / "x.geojson"
+    with pytest.raises(RuntimeError, match="after 3 pages"):
+        ArcGisFeatureDownloader(SERVICE, _get=get).download(
+            (0, 0, 1, 1), str(out), page_size=2, max_pages=3
+        )
+    assert len(calls) == 3 and not out.exists()
 
 
 def test_failed_page_leaves_no_partial_file(tmp_path):
@@ -239,9 +354,11 @@ def test_rejects_unknown_format(tmp_path):
         )
 
 
-def test_query_url_forms():
-    assert arcgis._query_url(SERVICE + "/", 2) == SERVICE + "/2/query"
-    assert arcgis._query_url(SERVICE + "/5/query", 0) == SERVICE + "/5/query"
+def test_refuses_a_service_url_that_ends_in_query():
+    with pytest.raises(ValueError, match="Fix: pass the service root"):
+        ArcGisFeatureDownloader(SERVICE + "/0/query", _get=lambda u, p: {})
+    d = ArcGisFeatureDownloader(SERVICE + "/", layer=2, _get=lambda u, p: {})
+    assert d._url == SERVICE + "/2/query"
 
 
 def test_wells_reuses_the_shared_helpers():

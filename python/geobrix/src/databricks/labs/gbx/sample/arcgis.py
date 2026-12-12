@@ -1,8 +1,9 @@
 """ArcGisFeatureDownloader: page any ArcGIS FeatureServer or MapServer layer into one GeoJSON file.
 
 The downloader asks a layer's ``query`` endpoint for the features that meet an envelope, one page at a time,
-and writes them as one GeoJSON FeatureCollection. It keeps the server's own fields. It never changes the
-server's CRS unless you pass ``out_sr``.
+and writes them as one GeoJSON FeatureCollection. It keeps the server's own fields. With the default
+``out_sr=4326`` the server reprojects to WGS84. With ``out_sr=None`` the downloader reads the layer's own CRS from
+its metadata and asks for it, so the coordinates stay as the service stores them and the file names that CRS.
 
 Pages go to a scratch file beside the destination, which replaces the destination once every page has arrived
 and the paged total matches the server's own count. A failed run leaves no partial file and keeps an earlier one.
@@ -25,8 +26,14 @@ from databricks.labs.gbx.ds._listing import to_local_path
 from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir
 
 _TIMEOUT = 120
+MAX_PAGES = 10_000
+# ArcGIS wkids that mean web mercator; EPSG names it 3857.
+_WEB_MERCATOR = frozenset({102100, 102113, 900913})
 
 
+# Unguarded on purpose: no scheme or host check, and redirects are followed freely. It is kept byte-identical
+# for WellsDownloader and FirePerimeterDownloader, which fetch fixed public endpoints. ArcGisFeatureDownloader
+# takes any caller URL and uses ``_guarded_get`` instead.
 def _default_get(url, params):
     import requests
 
@@ -63,9 +70,42 @@ def _more_pages(gj) -> bool:
     return bool(isinstance(props, dict) and props.get("exceededTransferLimit"))
 
 
-def _query_url(service_url: str, layer: int) -> str:
+def _layer_url(service_url: str, layer: int) -> str:
     base = service_url.rstrip("/")
-    return base if base.endswith("/query") else f"{base}/{int(layer)}/query"
+    if base.endswith("/query"):
+        raise ValueError(
+            f"service_url {service_url!r} ends in /query. "
+            "Fix: pass the service root (.../FeatureServer or .../MapServer) and set layer."
+        )
+    return f"{base}/{int(layer)}"
+
+
+def _authority_of(wkid: int):
+    """(authority, code, outSR to send) for an ArcGIS wkid.
+
+    Web mercator wkids (102100, 102113, 900913) are EPSG 3857. Any other code comes from the PROJ registries:
+    an EPSG code stays EPSG, an Esri-only code is ``ESRI``. A code in neither registry raises.
+    """
+    wkid = int(wkid)
+    if wkid in _WEB_MERCATOR:
+        return "EPSG", 3857, 3857
+    from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+
+    try:
+        auth, _, code = crs_to_canonical(resolve_crs(wkid)).partition(":")
+    except Exception as exc:
+        raise ValueError(
+            f"wkid {wkid} is in neither the EPSG nor the ESRI registry ({exc}). "
+            "Fix: pass out_sr as an EPSG code."
+        ) from None
+    return auth, int(code), wkid
+
+
+def _wkid_of(sr):
+    """The wkid of an ArcGIS spatialReference dict: ``latestWkid``, else ``wkid``, else None."""
+    if isinstance(sr, dict):
+        return sr.get("latestWkid") or sr.get("wkid")
+    return None
 
 
 def _raise_on_error(gj, url):
@@ -86,8 +126,10 @@ class ArcGisFeatureDownloader:
     """Download one ArcGIS layer's features for an envelope as a GeoJSON file.
 
     ``service_url`` is the service root (``.../FeatureServer`` or ``.../MapServer``) and ``layer`` picks the
-    layer. ``where`` is the layer's SQL filter. ``out_sr`` is the EPSG code the server reprojects to
-    (``None`` keeps the service's own CRS). ``_get`` replaces the fetch, ``(url, params) -> dict``, for offline
+    layer. ``where`` is the layer's SQL filter. ``out_sr`` is the wkid the server reprojects to. ``None``
+    reads the layer's own CRS from ``<service_url>/<layer>?f=json`` (``sourceSpatialReference``, else the
+    extent's spatial reference) and asks for that, so the coordinates keep the service's CRS. A CRS with an Esri
+    authority is named ``urn:ogc:def:crs:ESRI::<wkid>``. A layer with no wkid (a custom CRS) raises: pass an EPSG ``out_sr``. ``_get`` replaces the fetch, ``(url, params) -> dict``, for offline
     tests; it skips the host checks.
     """
 
@@ -111,7 +153,30 @@ class ArcGisFeatureDownloader:
         self.out_sr = out_sr
         self.where = where
         self._get = _get or _guarded_get
-        self._url = _query_url(service_url, layer)
+        self._layer_url = _layer_url(service_url, layer)
+        self._url = f"{self._layer_url}/query"
+
+    def _resolve_out_sr(self):
+        """(outSR to send or None, GeoJSON crs member or None) for this download."""
+        wkid = self.out_sr
+        if wkid is None:
+            meta = self._get(self._layer_url, {"f": "json"})
+            _raise_on_error(meta, self._layer_url)
+            wkid = _wkid_of(meta.get("sourceSpatialReference")) or _wkid_of(
+                (meta.get("extent") or {}).get("spatialReference")
+            )
+            if wkid is None:
+                raise RuntimeError(
+                    f"{self._layer_url} names no spatial reference wkid in its metadata. "
+                    "Fix: pass out_sr as the EPSG code the data should have."
+                )
+        auth, code, send = _authority_of(wkid)
+        if (auth, code) == ("EPSG", 4326):
+            return send, None
+        return send, {
+            "type": "name",
+            "properties": {"name": f"urn:ogc:def:crs:{auth}::{code}"},
+        }
 
     def _query_params(self, bbox):
         if len(tuple(bbox)) != 4:
@@ -174,15 +239,17 @@ class ArcGisFeatureDownloader:
         *,
         page_size: int = 1000,
         fmt: str = "geojson",
+        max_pages: int = MAX_PAGES,
     ) -> dict:
         """Page the layer for ``bbox`` into one GeoJSON file at ``out_path``.
 
         Returns ``{"path", "features", "pages"}``. The file replaces ``out_path`` only after every page has
-        arrived and the total matches the server's count.
+        arrived and the total matches the server's count. ``max_pages`` stops a server that never stops paging.
         """
         if fmt != "geojson":
             raise ValueError(f"fmt {fmt!r} is not supported. Fix: use fmt='geojson'.")
         base = self._query_params(bbox)
+        out_sr, crs = self._resolve_out_sr()
         dest = to_local_path(out_path)
         parent = os.path.dirname(os.path.abspath(dest))
         os.makedirs(parent, exist_ok=True)
@@ -191,7 +258,9 @@ class ArcGisFeatureDownloader:
         try:
             tmp = os.path.join(scratch, os.path.basename(dest))
             with progress.step(f"ArcGIS download: {self._url}") as st:
-                n_feats, n_pages = self._page_to(tmp, base, page_size)
+                n_feats, n_pages = self._page_to(
+                    tmp, base, page_size, out_sr, crs, max_pages
+                )
                 expected = self._server_count(bbox)
                 if expected is not None and expected != n_feats:
                     raise RuntimeError(
@@ -206,7 +275,7 @@ class ArcGisFeatureDownloader:
             remove_scratch_dir(scratch)
         return {"path": dest, "features": n_feats, "pages": n_pages}
 
-    def _page_to(self, tmp, base, page_size):
+    def _page_to(self, tmp, base, page_size, out_sr, crs, max_pages):
         """Write each page's features to ``tmp`` as it arrives; return (features, pages)."""
         n_feats = n_pages = offset = 0
         fh = None
@@ -219,8 +288,14 @@ class ArcGisFeatureDownloader:
                     "resultOffset": offset,
                     "resultRecordCount": page_size,
                 }
-                if self.out_sr is not None:
-                    params["outSR"] = self.out_sr
+                if out_sr is not None:
+                    params["outSR"] = out_sr
+                if n_pages >= max_pages:
+                    raise RuntimeError(
+                        f"{self._url} still reports more rows after {max_pages} pages. "
+                        "Fix: the server may ignore resultOffset; narrow the bbox or where, "
+                        "or raise max_pages if the layer is that large."
+                    )
                 gj = self._get(self._url, params)
                 _raise_on_error(gj, self._url)
                 page = gj.get("features", [])
@@ -228,9 +303,9 @@ class ArcGisFeatureDownloader:
                 if fh is None:
                     fh = open(tmp, "w")
                     fh.write('{"type": "FeatureCollection"')
-                    crs = gj.get("crs") or self._crs_member()
-                    if crs:
-                        fh.write(', "crs": ' + json.dumps(crs))
+                    named = crs or gj.get("crs")
+                    if named:
+                        fh.write(', "crs": ' + json.dumps(named))
                     fh.write(', "features": [')
                 for feat in page:
                     fh.write((", " if n_feats else "") + json.dumps(feat))
@@ -243,12 +318,3 @@ class ArcGisFeatureDownloader:
             if fh is not None:
                 fh.close()
         return n_feats, n_pages
-
-    def _crs_member(self):
-        """A GeoJSON ``crs`` member naming ``out_sr`` when it is not WGS84, so GDAL reads the right CRS."""
-        if self.out_sr in (None, 4326):
-            return None
-        return {
-            "type": "name",
-            "properties": {"name": f"urn:ogc:def:crs:EPSG::{int(self.out_sr)}"},
-        }

@@ -7,7 +7,7 @@ title: ArcGIS Feature Service Downloader
 
 `ArcGisFeatureDownloader` fetches the features of **any ArcGIS FeatureServer or MapServer layer** that meet a bounding-box AOI. It writes them as one GeoJSON FeatureCollection file, for example in a Unity Catalog Volume.
 
-Use it for public layers from agencies and utilities that publish through ArcGIS REST. It keeps every field the server holds. It does not reproject unless you ask.
+Use it for public layers from agencies and utilities that publish through ArcGIS REST. It keeps every field the server holds. By default the server reprojects to WGS84. Pass `out_sr=None` to keep the CRS the layer stores.
 
 :::note Prerequisites
 - GeoBrix installed (the wheel includes `databricks.labs.gbx.sample`)
@@ -46,13 +46,14 @@ downloader = ArcGisFeatureDownloader(
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `service_url` | `str` | The `https` root of the service, ending in `FeatureServer` or `MapServer`. A full `.../<layer>/query` URL also works. |
+| `service_url` | `str` | The `https` root of the service, ending in `FeatureServer` or `MapServer`. A URL that ends in `/query` is refused. |
 | `layer` | `int` | The layer number. Default `0`. |
-| `out_sr` | `int \| None` | The EPSG code the server reprojects to. Default `4326`. `None` sends no `outSR` and keeps the service's own CRS. |
+| `out_sr` | `int \| None` | The wkid the server reprojects to. Default `4326`. `None` reads the layer's own CRS from its metadata and asks for it, so the coordinates stay as the service stores them. |
 | `where` | `str` | The layer's SQL filter. Default `"1=1"`. |
 | `_get` | injectable | A replacement for the fetch, `(url, params) -> dict`, for offline tests. It skips the host checks. |
 
-When `out_sr` is not 4326, the file carries a GeoJSON `crs` member that names it, so GDAL reads the right CRS.
+When the CRS is not 4326, the file carries a GeoJSON `crs` member that names it, so GDAL reads the right CRS.
+The wkids 102100, 102113 and 900913 become EPSG 3857. An Esri-only wkid is named `urn:ogc:def:crs:ESRI::<wkid>`.
 
 #### `discover(bbox, page_size=1000) → int`
 
@@ -71,6 +72,7 @@ Returns the server's count as an `int`. It raises `RuntimeError` when the layer 
 | `out_path` | `str` | The GeoJSON file to write. The parent folder is created when it is missing. |
 | `page_size` | `int` | `resultRecordCount` per request. Keep it at or below the service's `maxRecordCount`. Default `1000`. |
 | `fmt` | `str` | Only `"geojson"` is supported. |
+| `max_pages` | `int` | The most pages one download may fetch. Default `10000`. A server that ignores `resultOffset` stops the run with an error. |
 
 Returns `{"path": ..., "features": ..., "pages": ...}`.
 
@@ -100,7 +102,7 @@ print(f"... {downloader.discover(AOI_BBOX):,} features meet the AOI")
 # Step 2 - download: page and write one GeoJSON file
 result = downloader.download(AOI_BBOX, OUT, page_size=500)
 print(result)
-# {'path': '/Volumes/main/default/geobrix_samples/arcgis/perimeters.geojson', 'features': 2, 'pages': 1}
+# {'path': '/Volumes/main/default/geobrix_samples/arcgis/perimeters.geojson', 'features': ..., 'pages': ...}
 
 # Step 3 - read it with the GeoJSON reader
 df = spark.read.format("geojson_gbx").load(OUT)
@@ -109,11 +111,22 @@ df.show(3)
 
 ### Keep the service's CRS
 
-Pass `out_sr=None` to keep the CRS the service stores. The GeoJSON then holds the server's own coordinates.
+Pass `out_sr=None` to keep the CRS the layer stores. The downloader reads it from the layer metadata, asks the server for it and names it in the file.
 
 ```python
-downloader = ArcGisFeatureDownloader(SERVICE, out_sr=None)
+# The Texas well layer is stored in State Plane Texas Central (EPSG:2277), in feet
+wells = ArcGisFeatureDownloader(
+    "https://services3.arcgis.com/8jYUORGmDUL39WkJ/arcgis/rest/services/WellSHL/FeatureServer",
+    out_sr=None,
+)
 ```
+
+The file then holds feet, and its `crs` member names `EPSG:2277`.
+
+:::note Esri-only and custom CRS
+A layer in an Esri-only CRS is named `ESRI:<wkid>`. GDAL reads it, and the GeoBrix readers give it the Esri code as its SRID.
+A layer with no wkid, such as a custom CRS, stops the run with an error. Pass an EPSG `out_sr` for it.
+:::
 
 ### Filter by attribute
 
@@ -122,7 +135,7 @@ downloader = ArcGisFeatureDownloader(SERVICE, where="poly_GISAcres > 1000")
 ```
 
 :::tip A layer URL from a catalog
-A catalog lists a layer as `.../FeatureServer/<n>`. Pass the part before `<n>` as `service_url`, and `<n>` as `layer`.
+A catalog lists a layer as `.../FeatureServer/<n>`. Pass the part before `<n>` as `service_url`, and `<n>` as `layer`. Do not add `/query`.
 :::
 
 ---

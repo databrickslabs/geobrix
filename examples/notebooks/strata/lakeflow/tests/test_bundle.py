@@ -84,9 +84,9 @@ def test_the_telemetry_pipeline_is_not_a_job_task_and_its_setup_follows_verify()
     assert BUNDLE["variables"]["telemetry_continuous"]["default"] == "false"
 
 
-def test_serving_follows_the_tiles_and_the_rasters_and_genie_follows_serving():
+def test_serving_follows_the_tiles_the_rasters_the_terrain_and_the_change_and_genie_follows_serving():
     tasks = {t["task_key"]: t for t in BUNDLE["resources"]["jobs"]["strata_lf_job"]["tasks"]}
-    assert {d["task_key"] for d in tasks["serving"]["depends_on"]} == {"tiles", "raster_tiles"}
+    assert {d["task_key"] for d in tasks["serving"]["depends_on"]} == {"tiles", "raster_tiles", "terrain_tiles", "change"}
     assert [d["task_key"] for d in tasks["genie"]["depends_on"]] == ["serving"]
     for key, path in (("serving", "./serving/serving_task.py"), ("genie", "./genie/genie_task.py")):
         assert tasks[key]["spark_python_task"]["python_file"] == path and (LAKEFLOW / path[2:]).is_file()
@@ -101,6 +101,8 @@ def test_the_grant_jobs_need_no_wheel_for_telemetry_and_a_driver_for_postgres():
     assert any(d.startswith("psycopg") for d in serving) and "${var.gbx_wheel}[databricks]" in serving
     params = jobs["strata_lf_serving_grant"]["tasks"][0]["spark_python_task"]["parameters"]
     assert params[params.index("--steps") + 1] == "grants" and "--grant-app" in params
+    # the app's service principal needs READ VOLUME on the Volume of the wheel: the grant step reads it from the wheel path
+    assert params[params.index("--gbx-wheel") + 1] == "${var.gbx_wheel}"
 
 
 def test_the_lakebase_variables_are_in_the_bundle_with_no_workspace_values():
@@ -109,3 +111,91 @@ def test_the_lakebase_variables_are_in_the_bundle_with_no_workspace_values():
         assert name in v
     # the branch, the database and the catalog default to empty: the task derives them, and the override names a workspace's own
     assert v["lakebase_branch"]["default"] == "" and v["lakebase_database"]["default"] == "" and v["lakebase_catalog"]["default"] == ""
+
+
+def _job_tasks(job):
+    return {t["task_key"]: t for t in BUNDLE["resources"]["jobs"][job]["tasks"]}
+
+
+def _param(task, flag):
+    params = task["spark_python_task"]["parameters"]
+    return params[params.index(flag) + 1]
+
+
+def test_terrain_and_change_are_tasks_of_the_job_with_their_variables_and_environments():
+    tasks = _job_tasks("strata_lf_job")
+    t, c = tasks["terrain_tiles"], tasks["change"]
+    assert [d["task_key"] for d in t["depends_on"]] == ["raster_tiles"]
+    # the products step fetches a NAIP the land task did not stage: it needs the `stac` extra
+    assert t["environment_key"] == "strata_land_env" and _param(t, "--steps") == "${var.terrain_steps}"
+    assert {d["task_key"] for d in c["depends_on"]} == {"land", "pipeline"}
+    assert c["environment_key"] == "strata_env" and _param(c, "--steps") == "${var.change_steps}"
+    for key, script in (("terrain_tiles", "tiles/terrain_task.py"), ("change", "tiles/change_task.py")):
+        assert tasks[key]["spark_python_task"]["python_file"] == f"./{script}" and (LAKEFLOW / script).is_file()
+        assert tasks[key]["max_retries"] == 0 and tasks[key]["disable_auto_optimization"] is True
+    env = {e["environment_key"]: e["spec"] for e in BUNDLE["resources"]["jobs"]["strata_lf_job"]["environments"]}
+    assert "${var.gbx_wheel}[databricks,stac]" in env["strata_land_env"]["dependencies"]
+    assert BUNDLE["variables"]["terrain_steps"]["default"] == "" and BUNDLE["variables"]["change_steps"]["default"] == ""
+
+
+def test_no_serving_step_is_named_for_the_terrain_tiles_task():
+    """The step that makes wells_slope was called `terrain`, the name of the terrain tiles work: it is wells_slope."""
+    src = (LAKEFLOW / "serving" / "serving_task.py").read_text()
+    assert 'STEPS = ("gold", "wells_slope",' in src and '"terrain"' not in src
+
+
+def test_every_task_script_in_the_bundle_exists_and_every_dependency_is_a_task():
+    for name, job in BUNDLE["resources"]["jobs"].items():
+        tasks = {t["task_key"] for t in job["tasks"]}
+        for t in job["tasks"]:
+            assert {d["task_key"] for d in t.get("depends_on", [])} <= tasks, (name, t["task_key"])
+            if "spark_python_task" in t:
+                assert (LAKEFLOW / t["spark_python_task"]["python_file"][2:]).is_file(), (name, t["task_key"])
+            envs = {e["environment_key"] for e in job.get("environments", [])}
+            if "environment_key" in t:
+                assert t["environment_key"] in envs, (name, t["task_key"])
+
+
+def test_the_scale_variable_defaults_to_hero_and_every_scale_task_passes_it_on():
+    v = BUNDLE["variables"]
+    assert v["scale"]["default"] == "hero" and v["scale_force"]["default"] == "false"
+    job = BUNDLE["resources"]["jobs"]["strata_lf_scale"]
+    # every scale job carries the tag that the billing report reads
+    assert job["tags"] == {"strata_scale": "a"} and job["max_concurrent_runs"] == 1
+    for key, t in _job_tasks("strata_lf_scale").items():
+        if key != "scale_stats":
+            assert _param(t, "--scale") == "${var.scale}", key
+        assert t["max_retries"] == 0 and t["disable_auto_optimization"] is True and t["timeout_seconds"] <= 3000, key
+        assert t["environment_key"] == "scale_env"
+    env = job["environments"][0]
+    assert env["environment_key"] == "scale_env" and "${var.gbx_wheel}[databricks,stac]" in env["spec"]["dependencies"]
+    assert "scale" not in BUNDLE["resources"]["jobs"]["strata_lf_job"].get("tags", {}), "the main job is not a scale job"
+
+
+def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
+    from land import scale_task
+
+    tasks = _job_tasks("strata_lf_scale")
+    tier = scale_task.TIERS["core"]
+    naip = sorted(k for k in tasks if k.startswith("scale_naip_p"))
+    dem = sorted(k for k in tasks if k.startswith("scale_dem_p"))
+    vec = sorted(k for k in tasks if k.startswith("scale_vectors_p"))
+    assert len(naip) == tier["naip_parts"] and len(dem) == tier["dem_parts"] and len(vec) == scale_task.VECTOR_PARTS
+    for group, step, count in ((naip, "naip", len(naip)), (dem, "dem1m", len(dem)), (vec, "vectors", len(vec))):
+        assert [int(_param(tasks[k], "--part")) for k in group] == list(range(1, count + 1))
+        assert {_param(tasks[k], "--parts") for k in group} == {str(count)} and {_param(tasks[k], "--step") for k in group} == {step}
+    for k in naip + dem:
+        assert [d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_manifest"]
+    assert all("depends_on" not in tasks[k] for k in vec + ["scale_manifest"])
+    assert {d["task_key"] for d in tasks["scale_rasters"]["depends_on"]} == set(naip + dem)
+    assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {"scale_rasters", *vec}
+    assert _param(tasks["scale_manifest"], "--step") == "manifest" and _param(tasks["scale_rasters"], "--step") == "rasters"
+
+
+def test_the_scale_stats_task_is_in_the_main_job_after_genie_and_in_the_scale_job_for_both_steps():
+    main = _job_tasks("strata_lf_job")["scale_stats"]
+    assert [d["task_key"] for d in main["depends_on"]] == ["genie"] and _param(main, "--steps") == "${var.scale_steps}"
+    assert _param(main, "--rt-warehouse-id") == "${var.rt_warehouse_id}"
+    part = _job_tasks("strata_lf_scale")["scale_stats"]
+    assert _param(part, "--steps") == "stats,runs" and part["spark_python_task"]["python_file"] == "./serving/scale_stats.py"
+    assert BUNDLE["variables"]["scale_steps"]["default"] == ""

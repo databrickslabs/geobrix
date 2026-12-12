@@ -65,6 +65,19 @@ variables:
   serving_steps: {default: ""}
   # The genie task's steps (seed, ask), as a comma list. Empty runs both.
   genie_steps: {default: ""}
+  # The terrain_tiles task's steps (terrain, terrain_publish, terrain_check, viewshed, contours, products, view), as a comma list.
+  # Empty runs terrain, viewshed, contours, products and view (terrain_publish and terrain_check run alone).
+  terrain_steps: {default: ""}
+  # The change task's steps (derive, polygons, tiles, publish, check), as a comma list. Empty runs all.
+  change_steps: {default: ""}
+  # The scale_stats task's steps (stats, runs), as a comma list. Empty runs both.
+  scale_steps: {default: ""}
+  # The data tier. hero (the default) is one lease-sized window: about 4 GB of imagery, a few dollars, about 30 minutes. core adds Loving and Ward
+  # counties: NAIP 2012 and 2024, 3DEP 1 m terrain, Overture for Texas and New Mexico, the statewide wells and pipelines, and the federal and
+  # state leases, landed by the strata_lf_scale job. core_all (every NAIP vintage) is held and refused. The scale tasks do nothing at hero.
+  scale: {default: hero}
+  # "true" makes a scale part fetch every file again, whatever is on the Volume; otherwise it fetches what is missing or fails its check.
+  scale_force: {default: "false"}
 
 resources:
   pipelines:
@@ -248,6 +261,47 @@ resources:
               - "--force"
               - ${var.raster_force}
           environment_key: strata_env
+        # Terrain for the 3D map: terrain-RGB tiles, the pad's viewshed, contours and bands, and a NAIP and DEM COG for each lease.
+        # It needs `strata_land_env` (the `stac` extra): the products step fetches the NAIP of a lease that `land` did not stage.
+        - task_key: terrain_tiles
+          depends_on:
+            - task_key: raster_tiles
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 7200
+          spark_python_task:
+            python_file: ./tiles/terrain_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - ${var.terrain_steps}
+          environment_key: strata_land_env
+        # New disturbance between the oldest 4-band NAIP and the newest: change_polygons, change_summary, the naip_<year> and change tilesets and their PMTiles.
+        # It reads the NAIP from `land` and the `wells` table from `pipeline`.
+        - task_key: change
+          depends_on:
+            - task_key: land
+            - task_key: pipeline
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 5400
+          spark_python_task:
+            python_file: ./tiles/change_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - ${var.change_steps}
+          environment_key: strata_env
         # The Zerobus target table telemetry_raw. Run it before the first update of the telemetry pipeline.
         - task_key: telemetry_setup
           depends_on:
@@ -291,6 +345,8 @@ resources:
           depends_on:
             - task_key: tiles
             - task_key: raster_tiles
+            - task_key: terrain_tiles
+            - task_key: change
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 5400
@@ -345,6 +401,27 @@ resources:
               - "--gbx-uc-schema"
               - ${var.gbx_uc_schema}
           environment_key: strata_env
+        # How big the data is, measured: the scale_stats and scale_summary tables and the biggest run of each task (bigger_runs). The app reads them.
+        - task_key: scale_stats
+          depends_on:
+            - task_key: genie
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./serving/scale_stats.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - ${var.scale_steps}
+              - "--rt-warehouse-id"
+              - ${var.rt_warehouse_id}
+          environment_key: strata_env
       environments:
         - environment_key: strata_env
           spec:
@@ -371,6 +448,355 @@ resources:
         quartz_cron_expression: "0 0 7 * * ?"
         timezone_id: "America/Chicago"
         pause_status: PAUSED
+
+    # The scale tier (variable `scale`): the parts that land and mosaic the Loving and Ward data. Every task prints that it adds nothing at the default
+    # scale: hero, so `databricks bundle run strata_lf_scale` is safe on a fresh deploy. The job's tag strata_scale=a puts its bill in
+    # system.billing.usage by tag. Run it with `--var scale=core`; core_all is held (the task refuses it).
+    strata_lf_scale:
+      name: strata_lf_scale
+      max_concurrent_runs: 1
+      tags:
+        strata_scale: a
+      tasks:
+        # Prepared once: the AOI, the NAIP files over it (content length of each) and the 3DEP 1 m tiles: the table scale_manifest. Every part reads it.
+        - task_key: scale_manifest
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 900
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - manifest
+              - "--scale"
+              - ${var.scale}
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # NAIP, whole COGs, 16 files at once; part k of 4 is every 4th file of the sorted manifest. Parts share nothing and each resumes.
+        - task_key: scale_naip_p1
+          depends_on:
+            - task_key: scale_manifest
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - naip
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "1"
+              - "--parts"
+              - "4"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        - task_key: scale_naip_p2
+          depends_on:
+            - task_key: scale_manifest
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - naip
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "2"
+              - "--parts"
+              - "4"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        - task_key: scale_naip_p3
+          depends_on:
+            - task_key: scale_manifest
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - naip
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "3"
+              - "--parts"
+              - "4"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        - task_key: scale_naip_p4
+          depends_on:
+            - task_key: scale_manifest
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - naip
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "4"
+              - "--parts"
+              - "4"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # 3DEP 1 m tiles from the public prd-tnm bucket; part k of 2.
+        - task_key: scale_dem_p1
+          depends_on:
+            - task_key: scale_manifest
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - dem1m
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "1"
+              - "--parts"
+              - "2"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        - task_key: scale_dem_p2
+          depends_on:
+            - task_key: scale_manifest
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - dem1m
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "2"
+              - "--parts"
+              - "2"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 1 of 4: Overture buildings, roads, connectors, places, infrastructure and water for Texas and New Mexico.
+        - task_key: scale_vectors_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "1"
+              - "--parts"
+              - "4"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 2 of 4: the Texas wells (RRC, 1.4 million).
+        - task_key: scale_vectors_p2
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "2"
+              - "--parts"
+              - "4"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 3 of 4: the Texas pipelines (RRC layers 13 and 14), the New Mexico wells (OCD) and the EIA pipelines.
+        - task_key: scale_vectors_p3
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "3"
+              - "--parts"
+              - "4"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # Vectors, part 4 of 4: the federal (BLM) and state (GLO) leases and the RRC survey abstracts.
+        - task_key: scale_vectors_p4
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - vectors
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "4"
+              - "--parts"
+              - "4"
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # The FILE table scale_rasters and one mint_vrt mosaic for each NAIP vintage and for the 1 m DEM, in cogs/scale/.
+        - task_key: scale_rasters
+          depends_on:
+            - task_key: scale_naip_p1
+            - task_key: scale_naip_p2
+            - task_key: scale_naip_p3
+            - task_key: scale_naip_p4
+            - task_key: scale_dem_p1
+            - task_key: scale_dem_p2
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./land/scale_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - rasters
+              - "--scale"
+              - ${var.scale}
+              - "--force"
+              - ${var.scale_force}
+          environment_key: scale_env
+        # What the tier made, measured: scale_stats, scale_summary and bigger_runs.
+        - task_key: scale_stats
+          depends_on:
+            - task_key: scale_rasters
+            - task_key: scale_vectors_p1
+            - task_key: scale_vectors_p2
+            - task_key: scale_vectors_p3
+            - task_key: scale_vectors_p4
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./serving/scale_stats.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - "stats,runs"
+              - "--rt-warehouse-id"
+              - ${var.rt_warehouse_id}
+          environment_key: scale_env
+      environments:
+        - environment_key: scale_env
+          spec:
+            environment_version: "6"
+            dependencies:
+              # the STAC and ArcGIS downloaders and the Overture reader: the `stac` extra
+              - ${var.gbx_wheel}[databricks,stac]
 
     # Run once after the app is deployed, and after one update of the telemetry pipeline: `databricks bundle run strata_lf_telemetry_grant`.
     # It fails, naming the table, when gauges_latest does not exist yet.
@@ -399,7 +825,8 @@ resources:
             environment_version: "6"
 
     # Run once after the app is deployed, after the telemetry pipeline and the serving task: `databricks bundle run strata_lf_serving_grant`.
-    # It grants the app's service principal what the gold functions, the tiles and the Lakebase tables need, and fails, naming
+    # It grants the app's service principal what the gold functions, the tiles and the Lakebase tables need, READ VOLUME on the GeoBrix wheel's
+    # Volume, and SELECT on the scale tables, and fails, naming
     # everything that is missing (a table, a function, the Postgres role the app's postgres resource makes), before it grants any of it.
     strata_lf_serving_grant:
       name: strata_lf_serving_grant
@@ -421,6 +848,9 @@ resources:
               - "grants"
               - "--grant-app"
               - ${var.app_name}
+              # the Volume of the wheel: the app's service principal needs READ VOLUME on it for a drawn-area screen_aoi
+              - "--gbx-wheel"
+              - ${var.gbx_wheel}
               - "--warehouse-id"
               - ${var.warehouse_id}
               - "--gbx-uc-schema"

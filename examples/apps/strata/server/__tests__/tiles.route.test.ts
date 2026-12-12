@@ -3,8 +3,9 @@ import { gzipSync } from "node:zlib";
 import { Binary, Table, tableToIPC, vectorFromArray } from "apache-arrow";
 import { describe, expect, test, vi } from "vitest";
 import { makeTilesRoute, registerTilesRoutes } from "../routes/tiles";
+import { Lru } from "../tiles/lru";
 import { delayedEngine, StatementEngine } from "../tiles/engines";
-import { FilesApiSource, PmtilesVolume } from "../tiles/pmtilesVolume";
+import { FileSource, FilesApiSource, PmtilesVolume } from "../tiles/pmtilesVolume";
 import type { TileEngine, TilesetInfo, TileVolume } from "../tiles/types";
 
 const FIXTURES = path.resolve(__dirname, "../../fixtures");
@@ -136,6 +137,98 @@ describe("the tile route", () => {
     expect((await route.get("volume", "vector_basin", 1, 0.5, 0)).status).toBe(400);
   });
 
+  test("a cold engine is asked once: the tiles that arrive meanwhile wait for the one probe", async () => {
+    let calls = 0;
+    const engine: TileEngine = { getTile: async () => (calls++, new Promise<Uint8Array>((r) => setTimeout(() => r(ENGINE_BYTES), 30))) };
+    const route = makeTilesRoute({ engine, volume: okVolume(), timeoutMs: 500 });
+    const rs = await Promise.all(Array.from({ length: 8 }, (_, i) => route.get("rt", "vector_basin", 10, i, 1)));
+    // One probe, then each waiting tile asks for itself: 8 calls in all, and none was sent while the probe was out.
+    expect(calls).toBe(8);
+    expect(rs.every((r) => r.headers["x-strata-source"] === "rt")).toBe(true);
+  });
+
+  test("while the probe is out the other tiles send nothing; a slow probe sends the whole view to the Volume once", async () => {
+    let calls = 0;
+    const engine: TileEngine = { getTile: (_t, _i, signal) => (calls++, slowEngine(5000).getTile("t", 0n, signal)) };
+    const route = makeTilesRoute({ engine, volume: okVolume(), timeoutMs: 30, cooldownMs: 1000 });
+    const rs = await Promise.all(Array.from({ length: 10 }, (_, i) => route.get("rt", "vector_basin", 10, i, 1)));
+    expect(calls).toBe(1);
+    expect(rs.every((r) => r.headers["x-strata-source"] === "volume;fallback=timeout")).toBe(true);
+  });
+
+  test("a warm engine is not probed again: its tiles go out in parallel", async () => {
+    let calls = 0;
+    let inflight = 0;
+    let peak = 0;
+    const engine: TileEngine = {
+      getTile: async () => {
+        calls++;
+        peak = Math.max(peak, ++inflight);
+        await new Promise((r) => setTimeout(r, 20));
+        inflight--;
+        return ENGINE_BYTES;
+      },
+    };
+    const route = makeTilesRoute({ engine, volume: okVolume() });
+    await route.get("rt", "vector_basin", 10, 0, 0); // the probe
+    await Promise.all(Array.from({ length: 6 }, (_, i) => route.get("rt", "vector_basin", 10, i + 1, 0)));
+    expect(calls).toBe(7);
+    expect(peak).toBe(6);
+  });
+
+  test("an engine that goes quiet is probed again after the warm time", async () => {
+    let t = 0;
+    const engine = countingEngine();
+    const route = makeTilesRoute({ engine, volume: okVolume(), now: () => t, warmMs: 1000 });
+    await route.get("rt", "vector_basin", 10, 0, 0);
+    t = 500;
+    await route.get("rt", "vector_basin", 10, 1, 0);
+    t = 5000;
+    const rs = await Promise.all([route.get("rt", "vector_basin", 10, 2, 0), route.get("rt", "vector_basin", 10, 3, 0)]);
+    expect(engine.calls).toBe(4);
+    expect(rs.map((r) => r.headers["x-strata-source"])).toEqual(["rt", "rt"]);
+  });
+
+  test("a tile the engine has no row for comes from the Volume, not as an empty tile", async () => {
+    const route = makeTilesRoute({ engine: countingEngine(null), volume: okVolume() });
+    const res = await route.get("rt", "vector_basin", 10, 210, 410);
+    expect(res.status).toBe(200);
+    expect(res.headers["x-strata-source"]).toBe("volume;fallback=missing");
+    expect([...res.body]).toEqual([...VOLUME_BYTES]);
+  });
+
+  test("a tile empty in both the engine and the Volume is an empty tile the engine confirmed", async () => {
+    const res = await makeTilesRoute({ engine: countingEngine(null), volume: okVolume(null) }).get("rt", "vector_basin", 10, 210, 410);
+    expect(res.status).toBe(204);
+    expect(res.headers["x-strata-source"]).toBe("rt");
+  });
+
+  test("an engine tile is served when the Volume's archive header cannot be read", async () => {
+    const volume: TileVolume = { info: async () => Promise.reject(new Error("volume down")), getTile: async () => Promise.reject(new Error("volume down")) };
+    const route = makeTilesRoute({ engine: countingEngine(), volume, typeHints: { vector_basin: "mvt" } });
+    const res = await route.get("rt", "vector_basin", 10, 1, 1);
+    expect(res.status).toBe(200);
+    expect(res.headers["x-strata-source"]).toBe("rt");
+    expect(res.headers["content-type"]).toBe("application/vnd.mapbox-vector-tile");
+    // The Volume source itself cannot answer without the header.
+    await expect(route.get("volume", "vector_basin", 10, 1, 1)).rejects.toThrow("volume down");
+    // A tileset it was not told about cannot be typed.
+    await expect(route.get("rt", "naip", 10, 1, 1)).rejects.toThrow("volume down");
+  });
+
+  test("a cached tile is dropped after the TTL", async () => {
+    let t = 0;
+    const engine = countingEngine();
+    const route = makeTilesRoute({ engine, volume: okVolume(), now: () => t, cacheTtlMs: 1000 });
+    await route.get("rt", "vector_basin", 10, 1, 1);
+    t = 900;
+    await route.get("rt", "vector_basin", 10, 1, 1);
+    expect(engine.calls).toBe(1);
+    t = 1100;
+    await route.get("rt", "vector_basin", 10, 1, 1);
+    expect(engine.calls).toBe(2);
+  });
+
   test("the stats report the p50 per source and count the fallbacks", async () => {
     const route = makeTilesRoute({ engine: slowEngine(500), volume: okVolume(), timeoutMs: 10 });
     await route.get("volume", "vector_basin", 10, 1, 1);
@@ -145,6 +238,19 @@ describe("the tile route", () => {
     expect(s.rt.fallbacks).toBe(1);
     expect(s.rt.n).toBe(0);
     expect(s.dbsql.p50).toBeNull();
+  });
+});
+
+describe("the LRU", () => {
+  test("an entry expires after the TTL, and a hit before it does not extend it", () => {
+    let t = 0;
+    const l = new Lru<number>(10, 100, () => t);
+    l.set("a", 1);
+    t = 60;
+    expect(l.get("a")).toBe(1);
+    t = 101;
+    expect(l.has("a")).toBe(false);
+    expect(l.get("a")).toBeUndefined();
   });
 });
 
@@ -177,12 +283,14 @@ describe("the statement engine", () => {
     table: "cat.strata.tiles",
     authHeaders: async () => new Headers({ Authorization: "Bearer t" }),
     fetch: fetchFn,
+    pollMs: [1],
   });
   const arrowCell = (bytes: Uint8Array): string => {
     const table = new Table({ tile: vectorFromArray([bytes], new Binary()) });
     return Buffer.from(tableToIPC(table, "stream")).toString("base64");
   };
-  const ok = (result: unknown) => async () => new Response(JSON.stringify({ status: { state: "SUCCEEDED" }, result }), { status: 200 });
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const ok = (result: unknown) => async () => json({ statement_id: "s1", status: { state: "SUCCEEDED" }, result });
 
   test("binds the id and the tileset, and never splices them into the SQL", () => {
     const e = new StatementEngine(cfg(fetch));
@@ -204,8 +312,52 @@ describe("the statement engine", () => {
     expect([...(tile as Uint8Array)]).toEqual([5, 6, 7]);
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://example.invalid/api/2.0/sql/statements/");
-    expect(JSON.parse(init.body as string).format).toBe("ARROW_STREAM");
+    expect(JSON.parse(init.body as string)).toMatchObject({ format: "ARROW_STREAM", wait_timeout: "0s" });
     expect((init.headers as Headers).get("Authorization")).toBe("Bearer t");
+  });
+
+  test("starts the statement without waiting and polls it until it is done", async () => {
+    const seen: string[] = [];
+    let gets = 0;
+    const f = (async (url: string, init: RequestInit) => {
+      seen.push(`${init?.method ?? "GET"} ${url.replace("https://example.invalid", "")}`);
+      if (init?.method === "POST") return json({ statement_id: "s9", status: { state: "PENDING" } });
+      return ++gets < 3 ? json({ statement_id: "s9", status: { state: "RUNNING" } }) : json({ statement_id: "s9", status: { state: "SUCCEEDED" }, result: { attachment: arrowCell(new Uint8Array([4])) } });
+    }) as unknown as typeof fetch;
+    const tile = await new StatementEngine(cfg(f)).getTile("t", 1n, new AbortController().signal);
+    expect([...(tile as Uint8Array)]).toEqual([4]);
+    expect(seen).toEqual(["POST /api/2.0/sql/statements/", "GET /api/2.0/sql/statements/s9", "GET /api/2.0/sql/statements/s9", "GET /api/2.0/sql/statements/s9"]);
+  });
+
+  test("a statement the caller gives up on is cancelled by its id", async () => {
+    const seen: string[] = [];
+    const f = (async (url: string, init: RequestInit) => {
+      seen.push(`${init?.method ?? "GET"} ${url.replace("https://example.invalid", "")}`);
+      if (init?.method === "POST" && url.endsWith("/cancel")) return json({});
+      if (init?.method === "POST") return json({ statement_id: "s7", status: { state: "PENDING" } });
+      return json({ statement_id: "s7", status: { state: "RUNNING" } });
+    }) as unknown as typeof fetch;
+    const ac = new AbortController();
+    const pending = new StatementEngine(cfg(f)).getTile("t", 1n, ac.signal);
+    pending.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 15));
+    ac.abort();
+    await expect(pending).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(seen).toContain("POST /api/2.0/sql/statements/s7/cancel");
+    const gets = seen.filter((x) => x.startsWith("GET")).length;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen.filter((x) => x.startsWith("GET")).length).toBe(gets); // polling stopped
+  });
+
+  test("a statement that finishes is not cancelled", async () => {
+    const seen: string[] = [];
+    const f = (async (url: string, init: RequestInit) => {
+      seen.push(`${init?.method ?? "GET"} ${url}`);
+      return json({ statement_id: "s1", status: { state: "SUCCEEDED" }, result: { data_array: [] } });
+    }) as unknown as typeof fetch;
+    await new StatementEngine(cfg(f)).getTile("t", 1n, new AbortController().signal);
+    expect(seen.some((x) => x.includes("cancel"))).toBe(false);
   });
 
   test("reads a JSON_ARRAY reply with a base64 cell", async () => {
@@ -220,7 +372,7 @@ describe("the statement engine", () => {
   });
 
   test("a failed statement is an error, so the route can fall back", async () => {
-    const f = async () => new Response(JSON.stringify({ status: { state: "FAILED", error: { error_code: "UNSUPPORTED_FEATURE" } } }), { status: 200 });
+    const f = async () => json({ statement_id: "s1", status: { state: "FAILED", error: { error_code: "UNSUPPORTED_FEATURE" } } });
     await expect(new StatementEngine(cfg(f as never)).getTile("t", 1n, new AbortController().signal)).rejects.toThrow(/FAILED/);
     const g = async () => new Response("no", { status: 503 });
     await expect(new StatementEngine(cfg(g as never)).getTile("t", 1n, new AbortController().signal)).rejects.toThrow(/503/);
@@ -259,6 +411,28 @@ describe("the fixture archives", () => {
     const y = Math.floor(((1 - Math.log(Math.tan((lat * Math.PI) / 180) + 1 / Math.cos((lat * Math.PI) / 180)) / Math.PI) / 2) * n);
     return [x, y];
   };
+
+  test("an archive's header is read again after the TTL, so a rebuilt tileset shows up", async () => {
+    let t = 0;
+    let reads = 0;
+    const counting = new PmtilesVolume(
+      (name) => {
+        const inner = new FileSource(path.join(FIXTURES, `${name}.pmtiles`));
+        return { getKey: () => inner.getKey(), getBytes: (...a) => (reads++, inner.getBytes(a[0], a[1])) };
+      },
+      1000,
+      () => t,
+    );
+    await counting.info("vector_basin");
+    const first = reads;
+    expect(first).toBeGreaterThan(0);
+    t = 900;
+    await counting.info("vector_basin");
+    expect(reads).toBe(first);
+    t = 1500;
+    await counting.info("vector_basin");
+    expect(reads).toBeGreaterThan(first);
+  });
 
   test("the vector archive reports its type and zoom range", async () => {
     const info = await volume.info("vector_basin");

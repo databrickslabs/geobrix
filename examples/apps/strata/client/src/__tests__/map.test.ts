@@ -159,6 +159,38 @@ describe("the layer loader", () => {
     expect(n).toBe(2);
   });
 
+  test("the wells query runs once for the AOI, whatever steps ask for the wells layer", async () => {
+    let asked = 0;
+    const counting: QueryClient = { run: async () => (asked++, { source: "live", rows: [{ well_id: "a", operator: "o", lon: -103.6, lat: 31.9 }] }) };
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries: counting });
+    await loader.load(["surface", "wells"]);
+    await loader.load(["wells", "imagery"]);
+    await loader.load(["wells", "surface"]);
+    expect(asked).toBe(1);
+  });
+
+  test("a layer set is loaded once and reused until the TTL passes", async () => {
+    let infoCalls = 0;
+    let clock = 0;
+    const loader = makeLayerLoader({ fetchInfo: async () => (infoCalls++, INFO), queries, ttlMs: 1000, now: () => clock });
+    const a = await loader.load(["imagery"]);
+    expect(await loader.load(["imagery"])).toBe(a);
+    clock = 999;
+    expect(await loader.load(["imagery"])).toBe(a);
+    clock = 1500;
+    expect(await loader.load(["imagery"])).not.toBe(a);
+    expect(infoCalls).toBe(2);
+  });
+
+  test("a failed wells query is asked again on the next step", async () => {
+    let n = 0;
+    const flaky: QueryClient = { run: async () => (++n === 1 ? Promise.reject(new Error("x")) : { source: "live", rows: [{ well_id: "a", operator: "o", lon: -103.6, lat: 31.9 }] }) };
+    const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries: flaky });
+    expect((await loader.load(["wells"])).wells).toEqual([]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect((await loader.load(["wells"])).wells).toHaveLength(1);
+  });
+
   test("wells with no position are dropped", () => {
     expect(toWells([{ lon: "x", lat: 1 }, { lon: -103, lat: 31, well_id: "k" }])).toHaveLength(1);
   });

@@ -4,6 +4,7 @@ import { PMTiles, TileType as PmTileType, type RangeResponse, type Source } from
 import type { TilesetInfo, TileType, TileVolume } from "./types";
 
 const TILESET = /^[a-z0-9_]+$/;
+export const TTL_MS = 10 * 60 * 1000;
 
 /** The archive does not exist: the tileset is unknown, which is not an error of the source. */
 export class ArchiveMissing extends Error {}
@@ -70,10 +71,18 @@ const TYPE_NAMES: Record<number, TileType | undefined> = {
 
 /** A folder of `<tileset>.pmtiles` archives, one source per tileset. */
 export class PmtilesVolume implements TileVolume {
-  private archives = new Map<string, PMTiles>();
-  private infos = new Map<string, Promise<TilesetInfo | null>>();
+  private archives = new Map<string, { at: number; archive: PMTiles }>();
+  private infos = new Map<string, { at: number; info: Promise<TilesetInfo | null> }>();
 
-  constructor(private sourceFor: (tileset: string) => Source | null) {}
+  /**
+   * An archive's header and directories are kept for `ttlMs`, then read again, so a tileset that the pipeline
+   * rebuilt is picked up without a restart.
+   */
+  constructor(
+    private sourceFor: (tileset: string) => Source | null,
+    private ttlMs = TTL_MS,
+    private now: () => number = () => Date.now(),
+  ) {}
 
   /** Archives in a local folder. */
   static fromDir(dir: string): PmtilesVolume {
@@ -93,24 +102,22 @@ export class PmtilesVolume implements TileVolume {
 
   private archive(tileset: string): PMTiles | null {
     if (!TILESET.test(tileset)) return null;
-    let a = this.archives.get(tileset);
-    if (!a) {
-      const src = this.sourceFor(tileset);
-      if (!src) return null;
-      a = new PMTiles(src);
-      this.archives.set(tileset, a);
-    }
-    return a;
+    const held = this.archives.get(tileset);
+    if (held && this.now() - held.at < this.ttlMs) return held.archive;
+    const src = this.sourceFor(tileset);
+    if (!src) return null;
+    const archive = new PMTiles(src);
+    this.archives.set(tileset, { at: this.now(), archive });
+    return archive;
   }
 
   info(tileset: string): Promise<TilesetInfo | null> {
-    let p = this.infos.get(tileset);
-    if (!p) {
-      p = this.readInfo(tileset);
-      this.infos.set(tileset, p);
-      // A failed read is retried on the next request instead of being cached.
-      p.then((v) => v ?? this.infos.delete(tileset), () => this.infos.delete(tileset));
-    }
+    const held = this.infos.get(tileset);
+    if (held && this.now() - held.at < this.ttlMs) return held.info;
+    const p = this.readInfo(tileset);
+    this.infos.set(tileset, { at: this.now(), info: p });
+    // A failed read is retried on the next request instead of being cached.
+    p.then((v) => v ?? this.infos.delete(tileset), () => this.infos.delete(tileset));
     return p;
   }
 

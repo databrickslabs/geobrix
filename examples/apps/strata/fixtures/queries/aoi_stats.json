@@ -1,37 +1,17 @@
 [
  {
-  "metric": "area_ha",
-  "value": 1466,
-  "unit": "ha"
+  "metric": "slope_gt_10pct_acres",
+  "value": 853.3,
+  "unit": "acre"
  },
  {
-  "metric": "elevation_mean_m",
-  "value": 905.4,
-  "unit": "m"
+  "metric": "disturbed_acres",
+  "value": 35.1,
+  "unit": "acre"
  },
  {
-  "metric": "elevation_min_m",
-  "value": 871.2,
-  "unit": "m"
- },
- {
-  "metric": "elevation_max_m",
-  "value": 948.9,
-  "unit": "m"
- },
- {
-  "metric": "slope_mean_deg",
-  "value": 1.8,
-  "unit": "deg"
- },
- {
-  "metric": "slope_p95_deg",
-  "value": 4.6,
-  "unit": "deg"
- },
- {
-  "metric": "naip_pixels",
-  "value": 3100000.0,
-  "unit": "px"
+  "metric": "mean_slope_pct",
+  "value": 6.5,
+  "unit": "pct"
  }
 ]

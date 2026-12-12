@@ -2,6 +2,10 @@ import type { TileSource } from "../shell/Footer";
 import { tileUrls } from "./pmtilesSource";
 import type { TilesetInfo } from "../shared";
 
+/** The colour of the slope tiles (coral) and its legend chip. */
+export const SLOPE_COLOR = "#ff8a73";
+export const SLOPE_LEGEND = "slope > 10%";
+
 export type MapTheme = "dark" | "light";
 
 /**
@@ -105,7 +109,8 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "slope":
-      return [{ id: "strata-slope", type: "raster", source, paint: { "raster-opacity": 0.55, "raster-fade-duration": 150 } }];
+      // The slope tiles are drawn in coral where the grade is over 10% and are clear below it.
+      return [{ id: "strata-slope", type: "raster", source, paint: { "raster-opacity": 0.85, "raster-fade-duration": 150 } }];
     case "hillshade":
       return [{ id: "strata-hillshade", type: "raster", source, paint: { "raster-opacity": 0.55, "raster-fade-duration": 150 } }];
     case "watersheds":

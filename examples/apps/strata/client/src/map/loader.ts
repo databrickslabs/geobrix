@@ -20,51 +20,76 @@ export interface LoaderDeps {
   /** GET /api/tiles/info: the tilesets the Volume holds. */
   fetchInfo: () => Promise<Record<string, TilesetInfo>>;
   queries: QueryClient;
+  /** How long a resolved result is reused. A rerun of the pipeline shows up after this. */
+  ttlMs?: number;
+  now?: () => number;
 }
+
+export const LOADER_TTL_MS = 10 * 60 * 1000;
 
 /**
  * The production loader: the tileset descriptions (read once from the archive headers) and, when the wells layer
  * is on, the wells inside the hero AOI, which deck.gl draws over the tiles.
+ *
+ * What it resolves is kept for the TTL: a step that keeps the layers of the step before it does not load them
+ * again, and the wells query runs once per AOI, not on every key press.
  */
-export function makeLayerLoader({ fetchInfo, queries }: LoaderDeps): LayerLoader {
-  let info: Promise<Record<string, TilesetInfo>> | null = null;
-  const inflight = new Map<string, Promise<LayerState>>();
+export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now = () => Date.now() }: LoaderDeps): LayerLoader {
+  type Held<T> = { at: number; value: Promise<T> };
+  let info: Held<Record<string, TilesetInfo>> | null = null;
+  const wellsByAoi = new Map<string, Held<WellPoint[]>>();
+  const layerSets = new Map<string, Held<LayerState>>();
 
-  const infos = () => {
-    if (!info) {
-      info = fetchInfo();
-      // Do not keep a failure: the next request asks again.
-      info.catch(() => {
-        info = null;
-      });
-    }
-    return info;
-  };
+  /** A held promise while it is pending or fresh; a failure is dropped so the next call asks again. */
+  function hold<T>(held: Held<T> | null | undefined, make: () => Promise<T>, set: (h: Held<T> | null) => void): Promise<T> {
+    if (held && now() - held.at < ttlMs) return held.value;
+    const value = make();
+    const entry: Held<T> = { at: now(), value };
+    set(entry);
+    value.catch(() => {
+      set(null);
+    });
+    return value;
+  }
 
-  async function resolve(ids: string[]): Promise<LayerState> {
+  const infos = () =>
+    hold(info, fetchInfo, (h) => {
+      info = h;
+    });
+
+  const wells = (aoi: string) =>
+    hold(
+      wellsByAoi.get(aoi),
+      () => queries.run("aoi_wells", { aoi_wkt: aoi }).then((r) => toWells(r.rows)),
+      (h) => (h ? wellsByAoi.set(aoi, h) : wellsByAoi.delete(aoi)),
+    );
+
+  async function resolve(ids: string[], forget: () => void): Promise<LayerState> {
     const defs = resolveLayers(ids);
     const all = await infos();
     const tilesets: Record<string, TilesetInfo> = {};
     for (const t of tilesetsOf(defs)) if (all[t]) tilesets[t] = all[t];
-    let wells: WellPoint[] = [];
+    let points: WellPoint[] = [];
     if (defs.some((d) => d.id === "wells")) {
-      wells = await queries
-        .run("aoi_wells", { aoi_wkt: HERO_AOI_WKT })
-        .then((r) => toWells(r.rows))
-        .catch(() => []);
+      // The wells are drawn over the tiles: a failed query leaves the tiles to draw, and is asked again next time.
+      points = await wells(HERO_AOI_WKT).catch(() => {
+        forget();
+        return [];
+      });
     }
-    return { ids: defs.map((d) => d.id), tilesets, wells };
+    return { ids: defs.map((d) => d.id), tilesets, wells: points };
   }
 
   return {
     load(ids) {
-      const key = [...ids].sort().join(",");
-      let p = inflight.get(key);
-      if (!p) {
-        p = resolve(ids).finally(() => inflight.delete(key));
-        inflight.set(key, p);
-      }
-      return p;
+      const key = resolveLayers(ids)
+        .map((d) => d.id)
+        .join(",");
+      return hold(
+        layerSets.get(key),
+        () => resolve(ids, () => void Promise.resolve().then(() => layerSets.delete(key))),
+        (h) => (h ? layerSets.set(key, h) : layerSets.delete(key)),
+      );
     },
   };
 }

@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { startPath } from "../../scripts/check_start_path.mjs";
-import { parseVolume, readConfig } from "../config";
+import { normalizeHost, parseVolume, readConfig } from "../config";
 
 const APP = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(APP, f), "utf8");
@@ -38,6 +38,28 @@ describe("the server configuration", () => {
   test("the warehouses: STRATA_WAREHOUSE_ID wins over the AppKit one, RT is its own", () => {
     expect(readConfig({ DATABRICKS_WAREHOUSE_ID: "a" }).warehouseId).toBe("a");
     expect(readConfig({ DATABRICKS_WAREHOUSE_ID: "a", STRATA_WAREHOUSE_ID: "b", STRATA_RT_WAREHOUSE_ID: "r" })).toMatchObject({ warehouseId: "b", rtWarehouseId: "r" });
+  });
+});
+
+describe("the workspace host", () => {
+  test("a bare host name gets https://", () => {
+    expect(normalizeHost("dbc-1234.cloud.databricks.com")).toBe("https://dbc-1234.cloud.databricks.com");
+  });
+
+  test("a host with its scheme is kept, without the trailing slash", () => {
+    expect(normalizeHost("https://adb-1.azuredatabricks.net/")).toBe("https://adb-1.azuredatabricks.net");
+    expect(normalizeHost("http://localhost:8080")).toBe("http://localhost:8080");
+    expect(normalizeHost("  https://h.example.com//  ")).toBe("https://h.example.com");
+  });
+
+  test("an empty host is undefined", () => {
+    expect(normalizeHost(undefined)).toBeUndefined();
+    expect(normalizeHost("  ")).toBeUndefined();
+  });
+
+  test("a bare host builds a URL that fetch accepts", () => {
+    expect(() => new URL(`${normalizeHost("h.example.com")}/api/2.0/sql/statements/`)).not.toThrow();
+    expect(() => new URL("h.example.com/api/2.0/sql/statements/")).toThrow();
   });
 });
 

@@ -73,7 +73,7 @@ acts:
         title: Imagery and elevation under the AOI
         explainer: ras-tiles
         view: { center: [-103.645, 31.9825], zoom: 13.1 }
-        layers: [imagery, hillshade]
+        layers: [imagery, hillshade, slope]
       - id: ras-stats
         kind: panel
         title: AOI raster stats
@@ -81,7 +81,7 @@ acts:
         panel: aoi-raster-stats
         over_map: true
         view: { center: [-103.645, 31.9825], zoom: 13.1 }
-        layers: [imagery, hillshade]
+        layers: [imagery, hillshade, slope]
 
   - id: telemetry
     title: Telemetry

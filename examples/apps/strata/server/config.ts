@@ -40,3 +40,10 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     rtWarehouseId: env.STRATA_RT_WAREHOUSE_ID,
   };
 }
+
+/** A workspace host with its scheme and no trailing slash: DATABRICKS_HOST can be a bare host name on Databricks Apps. */
+export function normalizeHost(host: string | undefined): string | undefined {
+  const h = host?.trim();
+  if (!h) return undefined;
+  return (/^https?:\/\//i.test(h) ? h : `https://${h}`).replace(/\/+$/, "");
+}

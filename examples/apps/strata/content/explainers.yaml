@@ -94,7 +94,7 @@ ras-file:
 
 ras-tiles:
   headline: "Pad-level imagery *as you zoom*"
-  lead: Imagery and hillshade tiles sit under the AOI and sharpen as the camera drops to the pad.
+  lead: Imagery, hillshade and slope tiles sit under the AOI, with coral where the grade is over 10%. They sharpen as the camera drops to the pad.
 
 ras-stats:
   headline: "Raster stats *for this AOI*"

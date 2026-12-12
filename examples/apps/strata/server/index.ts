@@ -1,5 +1,5 @@
 import { createApp, getExecutionContext, server, analytics, genie } from '@databricks/appkit';
-import { readConfig } from './config';
+import { normalizeHost, readConfig } from './config';
 import { registerStrataRoutes } from './routes/strata';
 import { StatementEngine } from './tiles/engines';
 import { PmtilesVolume } from './tiles/pmtilesVolume';
@@ -24,7 +24,7 @@ const TILES_DIR = CONFIG.tilesDir;
 /** The app's identity (the service principal on Databricks Apps), as request headers and the workspace host. */
 function workspaceAuth() {
   const { client } = getExecutionContext();
-  const host = client.config.host?.replace(/\/$/, '');
+  const host = normalizeHost(client.config.host);
   if (!host) throw new Error('the workspace host is not set');
   const authHeaders = async () => {
     const h = new Headers();

@@ -39,6 +39,17 @@ from shapely.geometry import LineString, Point, Polygon, box, mapping
 from shapely.ops import transform
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+# The PMTiles writer gzips its directories and metadata with the current time in the gzip header. Fix the time at 0
+# so that a rerun writes the same bytes.
+_gzip_compress = gzip.compress
+
+
+def _gzip_compress_fixed(data, compresslevel=9, *, mtime=None):
+    return _gzip_compress(data, compresslevel, mtime=0)
+
+
+gzip.compress = _gzip_compress_fixed
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "fixtures"
 
@@ -263,10 +274,25 @@ def hillshade_png(t):
     return png_bytes((np.round(shade * 31) * 8).astype(np.uint8), "L")
 
 
+SLOPE_THRESHOLD_PCT = 10.0
+CORAL = (255, 138, 115)
+
+
+def slope_pct(lon, lat):
+    """A smooth synthetic slope field as a percent grade (rise over run x 100), 0 to about 20."""
+    v = 6.5 + 7 * np.sin(lon * 180 + 1.1) * np.cos(lat * 150) + 5 * np.sin(lon * 420 - lat * 260)
+    return np.clip(v, 0, None)
+
+
 def slope_png(t):
-    _, slope = hillshade_array(t, fine=False)
-    v = np.clip(np.degrees(slope) / 12.0, 0, 1)
-    return png_bytes((np.round(v * 15) * 17).astype(np.uint8), "L")
+    """The slope tile: coral where the grade is over 10%, clear below, stronger as it steepens."""
+    lon, lat = tile_grid(t)
+    pct = slope_pct(lon, lat)
+    alpha = np.where(pct >= SLOPE_THRESHOLD_PCT, np.clip(110 + (pct - SLOPE_THRESHOLD_PCT) * 14, 0, 235), 0)
+    alpha = (np.round(alpha / 32) * 32).clip(0, 255).astype(np.uint8)
+    rgba = np.zeros(pct.shape + (4,), dtype=np.uint8)
+    rgba[..., 0], rgba[..., 1], rgba[..., 2], rgba[..., 3] = CORAL[0], CORAL[1], CORAL[2], alpha
+    return png_bytes(rgba, "RGBA")
 
 
 def naip_jpeg(t):
@@ -316,6 +342,38 @@ def write_tile_ids():
     (OUT / "tile_ids.json").write_text(json.dumps(rows, indent=1) + "\n")
 
 
+ACRES_PER_M2 = 1 / 4046.8564224
+# Well pads and the lease road drawn into the imagery (see naip_jpeg), as lon/lat boxes and a road band.
+PADS = ((-103.645, 31.98), (-103.655, 31.972), (-103.633, 31.988))
+PAD_HALF = (0.0006, 0.0005)
+ROAD_HALF_WIDTH_DEG = 0.00012
+
+
+def aoi_stats():
+    """What aoi_raster_stats returns for the hero AOI, from the synthetic slope field and the drawn pads and road."""
+    ring = [(-103.665, 31.965), (-103.625, 31.965), (-103.625, 32.0), (-103.665, 32.0)]
+    aoi = Polygon(ring)
+    lat0 = math.radians(31.98)
+    m_per_deg = (111320 * math.cos(lat0), 110574)
+    area_m2 = aoi.area * m_per_deg[0] * m_per_deg[1]
+    xs = np.linspace(ring[0][0], ring[1][0], 400)
+    ys = np.linspace(ring[0][1], ring[2][1], 400)
+    lon, lat = np.meshgrid(xs, ys)
+    pct = slope_pct(lon, lat)
+    over = float((pct >= SLOPE_THRESHOLD_PCT).mean())
+    disturbed = box(0, 0, 0, 0)
+    for cx, cy in PADS:
+        disturbed = disturbed.union(box(cx - PAD_HALF[0], cy - PAD_HALF[1], cx + PAD_HALF[0], cy + PAD_HALF[1]))
+    road = LineString([(ring[0][0], 31.98 + 0.4 * (ring[0][0] + 103.645)), (ring[1][0], 31.98 + 0.4 * (ring[1][0] + 103.645))])
+    disturbed = disturbed.union(road.buffer(ROAD_HALF_WIDTH_DEG, cap_style=2)).intersection(aoi)
+    disturbed_m2 = disturbed.area * m_per_deg[0] * m_per_deg[1]
+    return [
+        {"metric": "slope_gt_10pct_acres", "value": round(over * area_m2 * ACRES_PER_M2, 1), "unit": "acre"},
+        {"metric": "disturbed_acres", "value": round(disturbed_m2 * ACRES_PER_M2, 1), "unit": "acre"},
+        {"metric": "mean_slope_pct", "value": round(float(pct.mean()), 1), "unit": "pct"},
+    ]
+
+
 def write_queries(per_zoom):
     q = OUT / "queries"
     q.mkdir(exist_ok=True)
@@ -353,15 +411,7 @@ def write_queries(per_zoom):
         })
     dump("monster", monster)
 
-    dump("aoi_stats", [
-        {"metric": "area_ha", "value": round(0.04 * 94.4 * 0.035 * 110.9 * 100), "unit": "ha"},
-        {"metric": "elevation_mean_m", "value": 905.4, "unit": "m"},
-        {"metric": "elevation_min_m", "value": 871.2, "unit": "m"},
-        {"metric": "elevation_max_m", "value": 948.9, "unit": "m"},
-        {"metric": "slope_mean_deg", "value": 1.8, "unit": "deg"},
-        {"metric": "slope_p95_deg", "value": 4.6, "unit": "deg"},
-        {"metric": "naip_pixels", "value": 3.1e6, "unit": "px"},
-    ])
+    dump("aoi_stats", aoi_stats())
 
     cx, cy = -103.645, 31.9825
     pad = [{"well_id": f"HW{i:03d}", "operator": OPERATORS[i % 5], "lon": float(cx + dx), "lat": float(cy + dy)}

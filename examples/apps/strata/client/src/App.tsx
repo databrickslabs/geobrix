@@ -64,8 +64,7 @@ export function App() {
     );
   }, []);
   const loader = useMemo(() => makeLayerLoader({ fetchInfo: fetchTilesetInfo, queries }), [queries]);
-  const isCurrent = useCallback((id: number) => runner.isCurrent(id), [runner]);
-  const guard = useMemo(() => ({ requestId: state.requestId, isCurrent }), [state.requestId, isCurrent]);
+  const guard = useMemo(() => ({ requestId: state.requestId }), [state.requestId]);
   const strata = useMemo(() => ({ queries, guard, tileSource }), [queries, guard, tileSource]);
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion);
 
@@ -116,7 +115,6 @@ export function App() {
           tileSource={tileSource}
           theme={theme}
           requestId={state.requestId}
-          isCurrent={isCurrent}
           loader={loader}
           visible={mapVisible}
           dimmed={step.kind === "panel"}

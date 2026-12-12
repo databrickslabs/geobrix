@@ -47,3 +47,8 @@
 .badge-fallback { border: 1px solid var(--lava); color: var(--accent-text); border-radius: 999px; padding: 1px var(--space-2); font-size: var(--fs-1); font-weight: 600; }
 .badge-monster { color: var(--tint-geobrix); border-color: var(--tint-geobrix); }
 .monster-meta .chip, .chip-recorded { cursor: default; }
+
+/* The legend for the layers that need one: a chip in the layer's own colour */
+.map-legend { position: absolute; right: var(--space-5); bottom: var(--space-5); margin: 0; display: flex; gap: var(--space-2); pointer-events: none; }
+.legend-chip { display: inline-flex; align-items: center; gap: var(--space-2); padding: 4px var(--space-3); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 600; }
+.legend-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); }

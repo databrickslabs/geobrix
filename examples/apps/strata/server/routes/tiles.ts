@@ -9,12 +9,14 @@ import {
   type EngineSource,
   type TileEngine,
   type TileSourceName,
+  type TileType,
   type TilesetInfo,
   type TileVolume,
 } from "../tiles/types";
 
 export const FALLBACK_TIMEOUT_MS = 1500;
 export const CACHE_TILES = 2000;
+export const CACHE_TTL_MS = 10 * 60 * 1000;
 const TILESET = /^[a-z0-9_]+$/;
 
 export interface TilesRouteConfig {
@@ -26,7 +28,13 @@ export interface TilesRouteConfig {
   timeoutMs?: number;
   /** After an engine fails or times out, skip it for this long so a cold warehouse cannot stall every tile. */
   cooldownMs?: number;
+  /** An engine that answered stays "warm" for this long; after it, the next request is a probe again. */
+  warmMs?: number;
   cacheTiles?: number;
+  /** A cached tile is dropped after this long, so a rebuilt tile table shows up without a restart. */
+  cacheTtlMs?: number;
+  /** The tile type of a tileset, for when the Volume cannot say (its archive header cannot be read). */
+  typeHints?: Record<string, TileType>;
   now?: () => number;
   stats?: TileStats;
 }
@@ -45,18 +53,28 @@ function reply(status: number, headers: Record<string, string> = {}, body: Uint8
 
 type CacheEntry = Uint8Array | null; // null: a known-empty tile
 
+type EngineResult = { ok: true; tile: CacheEntry; ms: number } | { ok: false; reason: string };
+
+interface EngineState {
+  /** Until this time the engine is known to answer, so tiles go straight to it. */
+  warmUntil: number;
+  /** The one call in flight while the engine is cold: the other tiles wait for it instead of each sending their own. */
+  probe?: Promise<EngineResult>;
+  /** Until this time the engine is skipped, for the reason it was given up on. */
+  penalty?: { until: number; reason: string };
+}
+
 export function makeTilesRoute(cfg: TilesRouteConfig) {
   const timeoutMs = cfg.timeoutMs ?? FALLBACK_TIMEOUT_MS;
   const cooldownMs = cfg.cooldownMs ?? 5000;
+  const warmMs = cfg.warmMs ?? 120_000;
   const now = cfg.now ?? (() => performance.now());
+  const wall = cfg.now ?? (() => Date.now());
   const stats = cfg.stats ?? new TileStats();
-  const caches: Record<TileSourceName, Lru<CacheEntry>> = {
-    volume: new Lru(cfg.cacheTiles ?? CACHE_TILES),
-    dbsql: new Lru(cfg.cacheTiles ?? CACHE_TILES),
-    rt: new Lru(cfg.cacheTiles ?? CACHE_TILES),
-  };
+  const lru = (): Lru<CacheEntry> => new Lru<CacheEntry>(cfg.cacheTiles ?? CACHE_TILES, cfg.cacheTtlMs ?? CACHE_TTL_MS, wall);
+  const caches: Record<TileSourceName, Lru<CacheEntry>> = { volume: lru(), dbsql: lru(), rt: lru() };
   const engineFor = (s: EngineSource): TileEngine | undefined => cfg.engines?.[s] ?? cfg.engine;
-  const penalty: Partial<Record<EngineSource, { until: number; reason: string }>> = {};
+  const state: Record<EngineSource, EngineState> = { dbsql: { warmUntil: 0 }, rt: { warmUntil: 0 } };
 
   async function fromVolume(tileset: string, z: number, x: number, y: number): Promise<{ tile: CacheEntry; ms: number; cached: boolean }> {
     const key = `${tileset}/${z}/${x}/${y}`;
@@ -69,18 +87,8 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
     return { tile, ms, cached: false };
   }
 
-  /** The engine's answer, or the reason it was given up on. */
-  async function fromEngine(
-    source: EngineSource,
-    tileset: string,
-    z: number,
-    x: number,
-    y: number,
-  ): Promise<{ ok: true; tile: CacheEntry; ms: number } | { ok: false; reason: string }> {
-    const engine = engineFor(source);
-    if (!engine) return { ok: false, reason: "unconfigured" };
-    const p = penalty[source];
-    if (p && now() < p.until) return { ok: false, reason: p.reason };
+  /** One engine call, raced against the timeout. A call that loses is aborted. */
+  async function attempt(engine: TileEngine, tileset: string, z: number, x: number, y: number): Promise<EngineResult> {
     const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const t0 = now();
@@ -94,15 +102,56 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       const won = await Promise.race([call, timeout]);
       if (won === "timeout") {
         ac.abort();
-        penalty[source] = { until: now() + cooldownMs, reason: "timeout" };
         return { ok: false, reason: "timeout" };
       }
       return { ok: true, tile: won === null ? null : maybeGunzip(won), ms: now() - t0 };
     } catch {
-      penalty[source] = { until: now() + cooldownMs, reason: "error" };
       return { ok: false, reason: "error" };
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The engine's answer, or the reason it was given up on.
+   * A cold engine gets one probe at a time: the tiles that arrive meanwhile wait for it, then go to the engine if it
+   * answered or to the Volume if not. So a cold warehouse is asked once, not once for every tile of a view.
+   */
+  async function fromEngine(source: EngineSource, tileset: string, z: number, x: number, y: number): Promise<EngineResult> {
+    const engine = engineFor(source);
+    if (!engine) return { ok: false, reason: "unconfigured" };
+    const st = state[source];
+    const t = now();
+    if (st.penalty && t < st.penalty.until) return { ok: false, reason: st.penalty.reason };
+
+    const fail = (r: { ok: false; reason: string }): EngineResult => {
+      st.penalty = { until: now() + cooldownMs, reason: r.reason };
+      st.warmUntil = 0;
+      return r;
+    };
+
+    if (t < st.warmUntil) {
+      const r = await attempt(engine, tileset, z, x, y);
+      if (r.ok) st.warmUntil = now() + warmMs;
+      return r.ok ? r : fail(r);
+    }
+
+    if (st.probe) {
+      const probed = await st.probe;
+      if (!probed.ok) return { ok: false, reason: probed.reason };
+      // The engine answered the probe: this tile asks for itself.
+      const r = await attempt(engine, tileset, z, x, y);
+      return r.ok ? r : fail(r);
+    }
+
+    const probe = attempt(engine, tileset, z, x, y);
+    st.probe = probe;
+    try {
+      const r = await probe;
+      if (r.ok) st.warmUntil = now() + warmMs;
+      return r.ok ? r : fail(r);
+    } finally {
+      st.probe = undefined;
     }
   }
 
@@ -111,8 +160,17 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
     if (!TILESET.test(tileset)) return reply(400);
     if (![z, x, y].every(Number.isInteger) || z < 0 || z > 24 || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) return reply(400);
     const src = source as TileSourceName;
-    const info: TilesetInfo | null = await cfg.volume.info(tileset);
-    if (!info) return reply(404, { "x-strata-source": "none" });
+
+    // The Volume says what a tileset is. When it cannot be read, an engine can still serve with the type it was told.
+    let type: TileType | undefined;
+    try {
+      const info: TilesetInfo | null = await cfg.volume.info(tileset);
+      if (!info) return reply(404, { "x-strata-source": "none" });
+      type = info.type;
+    } catch (e) {
+      type = src === "volume" ? undefined : cfg.typeHints?.[tileset];
+      if (!type) throw e;
+    }
 
     let served: TileSourceName = src;
     let fallback: string | null = null;
@@ -128,16 +186,27 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       cached = true;
     } else {
       const r = await fromEngine(src, tileset, z, x, y);
-      if (r.ok) {
+      if (r.ok && r.tile !== null) {
         tile = r.tile;
         ms = r.ms;
         caches[src].set(key, tile);
         stats.record(src, ms);
       } else {
+        // The engine did not answer, or has no row for the tile: the Volume has it, or says it is empty.
+        const reason = r.ok ? "missing" : r.reason;
         stats.fallback(src);
-        served = "volume";
-        fallback = r.reason;
-        ({ tile, ms, cached } = await fromVolume(tileset, z, x, y));
+        const v = await fromVolume(tileset, z, x, y);
+        if (r.ok && v.tile === null) {
+          // Empty in both places: an empty tile the engine confirmed.
+          served = src;
+          tile = null;
+          ms = r.ms;
+          caches[src].set(key, null);
+        } else {
+          served = "volume";
+          fallback = reason;
+          ({ tile, ms, cached } = v);
+        }
       }
     }
 
@@ -148,7 +217,7 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       "access-control-expose-headers": "x-strata-source, x-strata-cache, x-strata-ms",
     };
     if (!tile || tile.length === 0) return reply(204, headers);
-    return reply(200, { ...headers, "content-type": CONTENT_TYPES[info.type], "cache-control": "private, max-age=60" }, tile);
+    return reply(200, { ...headers, "content-type": CONTENT_TYPES[type], "cache-control": "private, no-cache" }, tile);
   }
 
   return { get, stats: () => stats.snapshot(), info: (tileset: string) => cfg.volume.info(tileset) };

@@ -4,7 +4,7 @@ import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController } from "./controller";
-import type { MapTheme } from "./layers";
+import { SLOPE_COLOR, SLOPE_LEGEND, type MapTheme } from "./layers";
 import type { LayerLoader } from "./loader";
 
 export interface MapStageProps {
@@ -13,9 +13,8 @@ export interface MapStageProps {
   tileSource: TileSource;
   /** The colour set: the strokes are darker on the light stage. */
   theme?: MapTheme;
-  /** The runner's request id for the step in view; a load that finishes under an older one is dropped. */
+  /** The runner's request id for the step in view. A new id cancels the load of the one before it. */
   requestId: number;
-  isCurrent: (requestId: number) => boolean;
   loader: LayerLoader;
   visible: boolean;
   dimmed: boolean;
@@ -30,7 +29,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, theme = "dark", requestId, isCurrent, loader, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, theme = "dark", requestId, loader, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -68,25 +67,27 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
     };
   }, [createController]);
 
-  // Load the layers of the current step. A result for a step that is no longer current is dropped.
+  // Load the layers of the current step. A new request id (the presenter moved on) runs the cleanup below, which
+  // sets `live` to false: the result of the load before it is dropped, whatever order the loads finish in.
+  // The loader keeps what it has resolved, so a step that keeps its layers does not load them again.
   useEffect(() => {
     let live = true;
     const ids = layersKey ? layersKey.split(",") : [];
     loader
       .load(ids)
       .then((state) => {
-        if (live && isCurrent(requestId)) {
+        if (live) {
           setApplied(state);
           setLoadError(null);
         }
       })
       .catch((e: unknown) => {
-        if (live && isCurrent(requestId)) setLoadError(e instanceof Error ? e.message : String(e));
+        if (live) setLoadError(e instanceof Error ? e.message : String(e));
       });
     return () => {
       live = false;
     };
-  }, [loader, layersKey, requestId, isCurrent]);
+  }, [loader, layersKey, requestId]);
 
   useEffect(() => {
     if (controller && applied) controller.apply(applied, tileSource, theme);
@@ -115,6 +116,14 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
       data-map-ready={controller ? "1" : "0"}
     >
       <div ref={host} className="map-canvas" />
+      {applied?.ids.includes("slope") && (
+        <p className="map-legend" aria-label="Legend">
+          <span className="legend-chip">
+            <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />
+            {SLOPE_LEGEND}
+          </span>
+        </p>
+      )}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}
     </div>
   );

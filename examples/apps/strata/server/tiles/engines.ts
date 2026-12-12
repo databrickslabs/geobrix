@@ -9,6 +9,14 @@ export interface StatementEngineConfig {
   table: string;
   authHeaders: () => Promise<Headers>;
   fetch?: typeof fetch;
+  /**
+   * How long the first call waits for the result. The default, "0s", returns the statement id at once and the
+   * engine polls, so an abandoned statement can be cancelled by id. A longer wait ("5s" is the least the API
+   * takes besides 0) saves a round trip, but an abandoned statement then runs until that wait ends.
+   */
+  waitTimeout?: string;
+  /** The gaps between polls, in ms; the last one repeats. */
+  pollMs?: number[];
 }
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/;
@@ -19,6 +27,8 @@ interface StatementResponse {
   manifest?: { schema?: { columns?: { name: string; type_name?: string }[] } };
   result?: { attachment?: string; data_array?: (string | null)[][]; external_links?: { external_link: string }[] };
 }
+
+const RUNNING = new Set(["PENDING", "RUNNING"]);
 
 function fromBase64(b64: string): Uint8Array {
   return new Uint8Array(Buffer.from(b64, "base64"));
@@ -34,15 +44,38 @@ export function firstBinaryCell(ipc: Uint8Array): Uint8Array | null {
   return typeof v === "string" ? fromBase64(v) : new Uint8Array(v);
 }
 
+/** Waits `ms`, or rejects at once when the signal fires. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error("aborted"));
+    const t = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error("aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Looks a tile up by key with the Statement Execution API on a SQL warehouse (DBSQL) or a Lakehouse//RT warehouse.
  * The query is one parameterised SELECT. The result is Arrow: on RT it is an inline base64 `result.attachment`
  * and `data_array` is empty, so the attachment is decoded. A JSON_ARRAY reply (base64 text cells) and an
  * external link are read as well, so a warehouse that answers differently still serves the tile.
+ *
+ * The statement is started without waiting, then polled. When the caller gives up (the route's timeout aborts the
+ * signal) the statement is cancelled by id, so a cold warehouse is not left with a queue of tile lookups nobody wants.
  */
 export class StatementEngine implements TileEngine {
   constructor(private cfg: StatementEngineConfig) {
     if (!IDENT.test(cfg.table)) throw new Error(`tiles table "${cfg.table}" is not a plain table name`);
+  }
+
+  private get base(): string {
+    return `${this.cfg.host.replace(/\/$/, "")}/api/2.0/sql/statements`;
   }
 
   /** The statement and parameters for one tile. The id and tileset are bound, never spliced into the text. */
@@ -54,25 +87,46 @@ export class StatementEngine implements TileEngine {
         { name: "tile_id", value: id.toString(), type: "BIGINT" },
         { name: "tileset", value: tileset, type: "STRING" },
       ],
-      wait_timeout: "5s",
-      on_wait_timeout: "CANCEL",
+      wait_timeout: this.cfg.waitTimeout ?? "0s",
+      on_wait_timeout: "CONTINUE",
       disposition: "INLINE",
       format: "ARROW_STREAM",
     };
+  }
+
+  /** Best effort: a statement that is already done, or a request that fails, is of no concern. */
+  private cancel(id: string): void {
+    const doFetch = this.cfg.fetch ?? fetch;
+    void this.cfg
+      .authHeaders()
+      .then((headers) => doFetch(`${this.base}/${encodeURIComponent(id)}/cancel`, { method: "POST", headers }))
+      .catch(() => undefined);
   }
 
   async getTile(tileset: string, id: bigint, signal: AbortSignal): Promise<Uint8Array | null> {
     const doFetch = this.cfg.fetch ?? fetch;
     const headers = await this.cfg.authHeaders();
     headers.set("Content-Type", "application/json");
-    const res = await doFetch(`${this.cfg.host.replace(/\/$/, "")}/api/2.0/sql/statements/`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(this.request(tileset, id)),
-      signal,
-    });
-    if (!res.ok) throw new Error(`statement API ${res.status}`);
-    const body = (await res.json()) as StatementResponse;
+    const first = await doFetch(`${this.base}/`, { method: "POST", headers, body: JSON.stringify(this.request(tileset, id)), signal });
+    if (!first.ok) throw new Error(`statement API ${first.status}`);
+    let body = (await first.json()) as StatementResponse;
+    const statementId = body.statement_id;
+    const gaps = this.cfg.pollMs?.length ? this.cfg.pollMs : [25, 50, 100];
+    let polls = 0;
+    try {
+      while (body.status?.state && RUNNING.has(body.status.state)) {
+        if (!statementId) throw new Error("statement has no id to poll");
+        await sleep(gaps[Math.min(polls++, gaps.length - 1)], signal);
+        const res = await doFetch(`${this.base}/${encodeURIComponent(statementId)}`, { headers: await this.cfg.authHeaders(), signal });
+        if (!res.ok) throw new Error(`statement API ${res.status}`);
+        body = (await res.json()) as StatementResponse;
+      }
+      if (signal.aborted) throw new Error("aborted");
+    } catch (e) {
+      // The caller gave up, or the poll failed: stop the statement on the warehouse.
+      if (statementId) this.cancel(statementId);
+      throw e;
+    }
     const state = body.status?.state;
     if (state && state !== "SUCCEEDED") {
       throw new Error(`statement ${state}${body.status?.error?.error_code ? `: ${body.status.error.error_code}` : ""}`);

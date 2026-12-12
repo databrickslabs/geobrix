@@ -48,6 +48,23 @@ describe("the analytics queries", () => {
     expect(Object.keys(rowsOf("aoi_wells")[0])).toEqual(expect.arrayContaining(["well_id", "operator", "lon", "lat"]));
   });
 
+  test("the AOI statistics are acres over 10% slope, disturbed acres and the mean slope in percent", () => {
+    const rows = rowsOf("aoi_stats");
+    expect(rows.map((r) => r.metric)).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]);
+    expect(rows.map((r) => r.unit)).toEqual(["acre", "acre", "pct"]);
+    const by = Object.fromEntries(rows.map((r) => [r.metric, Number(r.value)]));
+    expect(by.disturbed_acres).toBeGreaterThan(0);
+    expect(by.slope_gt_10pct_acres).toBeGreaterThan(by.disturbed_acres);
+    expect(by.mean_slope_pct).toBeGreaterThan(0);
+    expect(by.mean_slope_pct).toBeLessThan(100);
+  });
+
+  test("aoi_stats.sql asks for exactly those metrics, in that order", () => {
+    const sql = readFileSync(path.join(queryDir, "aoi_stats.sql"), "utf8").replace(/--.*$/gm, "");
+    expect([...sql.matchAll(/'([a-z_0-9]+)'/g)].map((m) => m[1]).slice(0, 3)).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]);
+    expect(sql).toMatch(/ORDER BY CASE metric/);
+  });
+
   test("the registry has one monster, and the bands only grow", () => {
     expect(rowsOf("registry").filter((r) => Number(r.vertices_max) >= 50_000)).toHaveLength(1);
     const v = rowsOf("monster").sort((a, b) => Number(a.band) - Number(b.band)).map((r) => Number(r.vertices));
@@ -63,6 +80,15 @@ describe("the analytics queries", () => {
       expect(Number(w.lat)).toBeGreaterThan(y0 - 0.005);
       expect(Number(w.lat)).toBeLessThan(y1 + 0.005);
     }
+  });
+});
+
+describe("the act script", () => {
+  test("Act 2 shows the slope layer on the map steps", async () => {
+    const { parse } = await import("yaml");
+    const acts = (parse(readFileSync(path.join(APP, "content/acts.yaml"), "utf8")) as { acts: { id: string; steps: { id: string; layers?: string[] }[] }[] }).acts;
+    const steps = Object.fromEntries(acts.flatMap((a) => a.steps).map((s) => [s.id, s]));
+    for (const id of ["ras-tiles", "ras-stats"]) expect(steps[id].layers, id).toEqual(expect.arrayContaining(["imagery", "hillshade", "slope"]));
   });
 });
 

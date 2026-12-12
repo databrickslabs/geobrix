@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import type { QueryClient, ResultSource, Row } from "./client";
 
+/** The runner's request id for the step in view. */
 export interface Guard {
   requestId: number;
-  isCurrent: (requestId: number) => boolean;
 }
 
 export type QueryState =
@@ -12,23 +12,23 @@ export type QueryState =
   | { status: "error"; rows: Row[]; source: null; error: string };
 
 /**
- * Runs a query for the step in view. A result that arrives after the presenter moved on (its request id is no
- * longer current) is dropped, so a slow query can never paint over the newer step.
+ * Runs a query for the step in view. A new request id (the presenter moved on) runs the effect's cleanup, which
+ * stops the older query from setting state, so a slow query can never paint over the newer step.
  */
 export function useQuery(client: QueryClient, key: string, params: Record<string, string | number> | undefined, guard: Guard): QueryState {
   const [state, setState] = useState<QueryState>({ status: "loading", rows: [], source: null });
   const paramsKey = JSON.stringify(params ?? {});
-  const { requestId, isCurrent } = guard;
+  const { requestId } = guard;
   useEffect(() => {
     const ac = new AbortController();
     let live = true;
     client
       .run(key, params, ac.signal)
       .then((r) => {
-        if (live && isCurrent(requestId)) setState({ status: "ready", rows: r.rows, source: r.source });
+        if (live) setState({ status: "ready", rows: r.rows, source: r.source });
       })
       .catch((e: unknown) => {
-        if (live && isCurrent(requestId)) setState({ status: "error", rows: [], source: null, error: e instanceof Error ? e.message : String(e) });
+        if (live) setState({ status: "error", rows: [], source: null, error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       live = false;
@@ -36,6 +36,6 @@ export function useQuery(client: QueryClient, key: string, params: Record<string
     };
     // `params` is covered by `paramsKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, key, paramsKey, requestId, isCurrent]);
+  }, [client, key, paramsKey, requestId]);
   return state;
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useCallback, useMemo, useSyncExternalStore } from "react";
+import { act, useMemo, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { MapController } from "../map/controller";
@@ -65,7 +65,6 @@ afterEach(() => {
 /** The map stage wired to a real StepRunner the way App wires it. */
 function Host({ runner, loader, controller, reduced = false }: { runner: StepRunner; loader: LayerLoader; controller: MapController; reduced?: boolean }) {
   const s = useSyncExternalStore(runner.onChange, () => runner.state);
-  const isCurrent = useCallback((id: number) => runner.isCurrent(id), [runner]);
   const factory = useMemo(() => async () => controller, [controller]);
   const { step } = runner.current();
   // The camera and the layers keep their last value across steps that have none.
@@ -78,7 +77,6 @@ function Host({ runner, loader, controller, reduced = false }: { runner: StepRun
       layers={held.layers}
       tileSource="volume"
       requestId={s.requestId}
-      isCurrent={isCurrent}
       loader={loader}
       visible
       dimmed={false}
@@ -91,6 +89,8 @@ function Host({ runner, loader, controller, reduced = false }: { runner: StepRun
 const flush = () => act(async () => { await Promise.resolve(); });
 const stage = () => container.querySelector(".map-layer") as HTMLElement;
 
+// The one mechanism: the load effect depends on the request id, so a new id runs its cleanup and the load before it
+// can no longer apply. Removing `live = false` from that cleanup makes the first, second and third test fail.
 describe("MapStage and a stale request", () => {
   test("a stale request's layers are not applied, whatever order the loads finish in", async () => {
     const runner = new StepRunner(acts);
@@ -128,7 +128,7 @@ describe("MapStage and a stale request", () => {
     expect(applied.map((s) => s.ids.join(","))).toEqual(["imagery,hillshade"]);
   });
 
-  test("a new request for the same layers still lands: the older load is dropped, the newer one applies", async () => {
+  test("a new request for the same layers: the older load is dropped, the newer one applies", async () => {
     const runner = new StepRunner(acts);
     const { loader, calls } = deferredLoader();
     const { controller } = fakeController();
@@ -162,5 +162,23 @@ describe("MapStage and a stale request", () => {
     await flush();
     await act(async () => r2.next());
     expect(still.moves.at(-1)).toEqual({ zoom: 15, jump: true });
+  });
+});
+
+describe("the slope legend", () => {
+  test("the chip says slope > 10% when the slope layer is on, and not otherwise", async () => {
+    const withSlope: Act[] = [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom: 7 }, layers: ["imagery", "slope"] }] }];
+    const runner = new StepRunner(withSlope);
+    const loader: LayerLoader = { load: async (ids) => ({ ids: ids.filter((i) => ["imagery", "slope"].includes(i)), tilesets: {}, wells: [] }) };
+    const { controller } = fakeController();
+    await act(async () => root.render(<Host runner={runner} loader={loader} controller={controller} />));
+    await flush();
+    expect(container.querySelector(".legend-chip")?.textContent).toBe("slope > 10%");
+
+    const without = new StepRunner([{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom: 7 }, layers: ["imagery"] }] }]);
+    act(() => root.render(<div />));
+    await act(async () => root.render(<Host runner={without} loader={loader} controller={controller} />));
+    await flush();
+    expect(container.querySelector(".legend-chip")).toBeNull();
   });
 });

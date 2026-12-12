@@ -33,7 +33,7 @@ export function Payload() {
               <tr key={`${String(r.gauge_id)}-${String(r.ingested_at)}-${i}`}>
                 <th scope="row">{String(r.gauge_id)}</th>
                 <td>{agoText(r.ingested_at, now)}</td>
-                <td className="payload-json">
+                <td className="payload-json" title={payloadText(r.payload)}>
                   <code>{payloadText(r.payload)}</code>
                 </td>
                 <td className="num">{fmtNum(r.value, 2)}</td>

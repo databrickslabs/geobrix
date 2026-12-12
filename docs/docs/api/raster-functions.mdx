@@ -4770,7 +4770,7 @@ _Examples use the multiband fixture (`rgb_nir_small.tif`, 3 bands with real pixe
 {/* END GENERATED gbx_rst_mapalgebra */}
 
 :::note Implementation
-Runs GDAL's own `raster calc` with its muparser grammar, in the worker. Bands map to `A`, `B`, `C`, …; the output is single-band Float32 with NoData -9999. A pixel is NoData where any input pixel is NoData.
+Runs GDAL's own `raster calc` with its muparser grammar, in the worker. Bands map to `A`, `B`, `C`, …; the output is single-band Float32 with NoData -9999. A pixel is NoData where any band of any input is NoData, whether the expression names that input or band or not.
 :::
 
 :::note Python-only keywords

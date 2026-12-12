@@ -544,7 +544,42 @@ def _calc_binding(fn, arg, value, inputs: Sequence[RasterProps]) -> _Calc:
             f"{fn.sql_name}: the expression uses {', '.join(unbound)}, which no raster is bound to"
         )
     expr = _VAR.sub(lambda m: f"{m.group(1)}[{resolved[m.group(1)][1]}]", s)
+    expr, resolved = _guard_every_band(expr, resolved, inputs)
     return _Calc(expr, tuple((v, i) for v, (i, _) in sorted(resolved.items())))
+
+
+_REF = re.compile(r"(?<![A-Za-z0-9_])([A-Z]|NDV[0-9]+)\[([0-9]+)\]")
+
+
+def _guard_every_band(
+    expr: str, resolved: Dict[str, Tuple[int, int]], inputs: Sequence[RasterProps]
+):
+    """`(expr, resolved)` with every band of every input named, so a pixel that is NoData in any input band is NoData in
+    the output, as the function's docs say.
+
+    GDAL's `raster calc --propagate-nodata` propagates the NoData of the bands the expression names only, so an input the
+    expression leaves out (``"A"`` over two tiles), or a band it does not use (bands 1 and 2 of a 4-band tile read as
+    ``A[4]`` and ``B[3]``), would leave a pixel valid where that input is NoData. Each band not named is added as a term
+    ``0 * V[b]``; an input with no variable of its own (its ordinal letter rebound to another input) gets one, ``NDV<i>``.
+    """
+    named = {(resolved[v][0], int(b)) for v, b in _REF.findall(expr) if v in resolved}
+    var_of: Dict[int, str] = {}
+    for v, (i, _) in sorted(resolved.items()):
+        var_of.setdefault(i, v)
+    out = dict(resolved)
+    terms = []
+    for i, props in enumerate(inputs):
+        missing = [b for b in range(1, props.bands + 1) if (i, b) not in named]
+        if not missing:
+            continue
+        v = var_of.get(i)
+        if v is None:
+            v = f"NDV{i}"
+            out[v] = (i, 1)
+        terms += [f"{v}[{b}]" for b in missing]
+    if not terms:
+        return expr, resolved
+    return f"({expr}) + 0 * ({' + '.join(terms)})", out
 
 
 def _as_list(value) -> Optional[List[float]]:

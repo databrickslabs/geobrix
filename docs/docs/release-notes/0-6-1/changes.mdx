@@ -115,6 +115,9 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - Where the worker cannot read that limit, the bound is 768 MiB, half the classic budget.
   - A streamed warp keeps its earlier rule: it is refused only when its output tile is over the read cap.
   - The `Fix:` says to retile or use fewer inputs.
+- **[`gbx_rst_mapalgebra`](../../api/raster-functions.mdx#rst_mapalgebra) makes a pixel NoData where any band of any input is NoData,** as its docs say.
+  - Before, only the bands the expression named counted: `"A"` over two tiles kept `A` where `B` was NoData, and a 4-band tile read as `A_band` 4 and `B_band` 3 ignored the NoData of bands 1 and 2.
+  - The same on every level, in a session and on Unity Catalog.
 
 ### Point sampling {#raster-sampling}
 

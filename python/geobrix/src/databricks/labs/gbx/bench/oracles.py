@@ -1552,6 +1552,16 @@ SPEC_SE: Tuple[Case, ...] = (
         "norm_diff",
         ("session", "uc"),
     ),
+    # An input the expression does not name still makes its NoData pixels NoData: "A" over the pair is A, NoData where A or
+    # B is (B's NoData patch included).
+    Case(
+        "se_ma_unnamed_input_nodata",
+        MALG,
+        (Build("se_pair"), "A"),
+        "ref",
+        "a_alone",
+        ("session", "uc"),
+    ),
     Case(
         "se_ma_multiband",
         MALG,
@@ -3023,14 +3033,24 @@ def _ref_gdaldem_slope(args, slope_format="degree", compute_edges=False):
 
 
 def _ref_bands(args, pairs):
-    """[(tile index, band)] of the map-algebra inputs as float64 arrays and their union NoData mask."""
+    """[(tile index, band)] of the map-algebra inputs as float64 arrays, and the union NoData mask of every band of every
+    input tile: a pixel is NoData where any input band is, named by the expression or not.
+    """
     import numpy as np
+    from rasterio.io import MemoryFile
 
     bands = [_masked_band(_raster_of(args[0][i]), b) for i, b in pairs]
     mask = np.zeros(bands[0].shape, dtype=bool)
-    for m in bands:
-        mask |= np.ma.getmaskarray(m)
+    for t in args[0]:
+        with MemoryFile(bytes(_raster_of(t))) as mf, mf.open() as ds:
+            for b in range(1, ds.count + 1):
+                mask |= np.ma.getmaskarray(ds.read(b, masked=True))
     return [m.data.astype("float64") for m in bands], mask
+
+
+def _ref_a_alone(args):
+    (a,), mask = _ref_bands(args, ((0, 1),))
+    return a, mask
 
 
 def _ref_norm_diff(args, pairs=((0, 1), (1, 1))):
@@ -3893,6 +3913,7 @@ _REFS = {
     "times2": _ref_times2,
     "sum_ab": _ref_sum_ab,
     "nd_bands_4_3": lambda args: _ref_norm_diff(args, ((0, 4), (0, 3))),
+    "a_alone": _ref_a_alone,
     "aspect": _ref_terrain("aspect"),
     "hillshade": _ref_terrain("hillshade"),
     "tri": _ref_window("riley_tri"),

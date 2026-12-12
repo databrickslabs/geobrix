@@ -60,6 +60,12 @@ LOVING_COUNTY_BBOX = (-103.984, 31.650, -103.327, 32.001)
 # A lease-sized polygon (about 3.7 km by 3.9 km) in the north of Loving County whose north edge is the state line.
 HERO_AOI_WKT = "POLYGON((-103.665 31.965, -103.625 31.965, -103.625 32.0, -103.665 32.0, -103.665 31.965))"
 
+# A second lease-sized polygon (about 3.8 km by 3.9 km) at the foot of the Delaware Mountains escarpment in Culberson County, TX:
+# steep ground beside flat ground, with some well pads on the flat part. The hero is flat (a 1% mean grade); this one has relief
+# (about a quarter of it is over a 10% grade, a mean grade of 8%). It is inside the DEM, slope and land-cover windows and outside
+# the NAIP window.
+ESCARPMENT_AOI_WKT = "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))"
+
 # The pad-scale imagery window: about 10 km by 10 km around the AOI, across the line.
 NAIP_BBOX = (-103.70, 31.935, -103.59, 32.025)
 

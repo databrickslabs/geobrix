@@ -18,21 +18,23 @@ The example is a Lakeflow bundle. It prepares the data once, serves it from the 
 - [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 2 functions.
 - [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 2 functions.
 - [GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables](https://databrickslabs.github.io/geobrix/docs/readers/geoparquet): 1 Python helper.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 1 format.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
 - [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles): 1 function.
 - [GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie](https://databrickslabs.github.io/geobrix/docs/api/uc-functions): 1 Python helper.
 - [Surfaces, subdividing large geometries and legacy geometry migration](https://databrickslabs.github.io/geobrix/docs/api/subdivide-geometries): 1 function.
 
 ### Functions called
 
-11 functions, by SQL name. The Python API drops the `gbx_` prefix.
+12 functions, by SQL name. The Python API drops the `gbx_` prefix.
 
-`gbx_rst_fromfile`, `gbx_rst_hillshade`, `gbx_rst_histogram`, `gbx_rst_pixelheight`, `gbx_rst_pixelwidth`, `gbx_rst_slope`, `gbx_rst_stats_partial`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`, `gbx_st_subdivide`, `gbx_tile_id`
+`gbx_rst_fromfile`, `gbx_rst_hillshade`, `gbx_rst_histogram`, `gbx_rst_pixelheight`, `gbx_rst_pixelwidth`, `gbx_rst_slope`, `gbx_rst_stats_partial`, `gbx_rst_tooverlappingtiles`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`, `gbx_st_subdivide`, `gbx_tile_id`
 
 Python helpers: `geoparquet.gbx_geoparquet_read`, `pmtiles.pmtiles_info`, `sample.ArcGisFeatureDownloader`, `sample.DemDownloader`, `sample.NaipDownloader`, `sample.OvertureClient`, `sample.fetch_files`, `sample.raster_valid`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`.
 
 ### Formats
 
-[`file_gdb_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/filegdb), [`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
+[`file_gdb_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/filegdb), [`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson), [`gtiff_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geotiff), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
 
 ### Compute and products
 

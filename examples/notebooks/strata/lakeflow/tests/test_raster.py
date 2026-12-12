@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import rasterio
 import raster as R
+import terrain_oracle as O
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
 from rasterio.warp import transform_bounds
@@ -53,15 +54,15 @@ def ramp(h=40, w=40, grade=0.15, res=10.0, axis="x"):
 
 def test_slope_of_a_plane_is_its_grade_in_percent():
     z = ramp(grade=0.15)
-    s = R.horn_slope_pct(z, 10.0, 10.0)
+    s = O.horn_slope_pct(z, 10.0, 10.0)
     assert np.allclose(s[1:-1, 1:-1], 15.0, atol=1e-3)
-    assert np.allclose(R.horn_slope_pct(ramp(grade=0.05, axis="y"), 10.0, 10.0)[1:-1, 1:-1], 5.0, atol=1e-3)
+    assert np.allclose(O.horn_slope_pct(ramp(grade=0.05, axis="y"), 10.0, 10.0)[1:-1, 1:-1], 5.0, atol=1e-3)
 
 
 def test_slope_edges_and_the_neighbours_of_nodata_are_nodata():
     z = ramp()
     z[20, 20] = R.NODATA
-    s = R.horn_slope_pct(z, 10.0, 10.0)
+    s = O.horn_slope_pct(z, 10.0, 10.0)
     assert (s[0] == R.NODATA).all() and (s[:, -1] == R.NODATA).all()
     assert (s[19:22, 19:22] == R.NODATA).all()
     assert s[18, 18] == pytest.approx(15.0, abs=1e-3)
@@ -69,7 +70,7 @@ def test_slope_edges_and_the_neighbours_of_nodata_are_nodata():
 
 def test_hillshade_of_flat_ground_is_the_sine_of_the_sun_altitude():
     flat = np.full((10, 10), 500.0, dtype="float32")
-    hs = R.horn_hillshade(flat, 10.0, 10.0, altitude=45.0)
+    hs = O.horn_hillshade(flat, 10.0, 10.0, altitude=45.0)
     assert hs.dtype == np.uint8
     assert (hs[1:-1, 1:-1] == int(1 + 254 * np.sin(np.radians(45)))).all()
     assert (hs[0] == 0).all()
@@ -80,8 +81,8 @@ def test_hillshade_is_brighter_facing_the_sun():
     j, i = np.meshgrid(np.arange(30), np.arange(30))
     toward = ((j + i) * 2.0).astype("float32") + 500.0
     away = (-(j + i) * 2.0).astype("float32") + 500.0
-    a = R.horn_hillshade(toward, 10.0, 10.0)[15, 15]
-    b = R.horn_hillshade(away, 10.0, 10.0)[15, 15]
+    a = O.horn_hillshade(toward, 10.0, 10.0)[15, 15]
+    b = O.horn_hillshade(away, 10.0, 10.0)[15, 15]
     assert a > b
 
 
@@ -98,10 +99,10 @@ def test_blocks_give_the_same_answer_as_the_whole_array(tmp_path):
     z = ramp(h=37, w=53, grade=0.12) + np.random.default_rng(1).normal(0, 0.4, (37, 53)).astype("float32")
     src = write_tif(tmp_path / "dem.tif", z, from_origin(X0, Y0, 10, 10), nodata=R.NODATA)
     dst = str(tmp_path / "slope.tif")
-    R.map_blocks(src, dst, lambda a: R.horn_slope_pct(a, 10.0, 10.0)[None], count=1, dtype="float32", nodata=R.NODATA, halo=1, block=16, tile=16)
+    R.map_blocks(src, dst, lambda a: O.horn_slope_pct(a, 10.0, 10.0)[None], count=1, dtype="float32", nodata=R.NODATA, halo=1, block=16, tile=16)
     with rasterio.open(dst) as d:
         got = d.read(1)
-    assert np.allclose(got, R.horn_slope_pct(z, 10.0, 10.0), atol=1e-4)
+    assert np.allclose(got, O.horn_slope_pct(z, 10.0, 10.0), atol=1e-4)
 
 
 def test_mosaic_warps_two_geographic_tiles_into_one_metric_grid(tmp_path):
@@ -121,20 +122,75 @@ def test_mosaic_warps_two_geographic_tiles_into_one_metric_grid(tmp_path):
         a = m.read(1)
     inside = a[10:-10, 10:-10]
     assert (inside != R.NODATA).all()  # the seam is filled
-    s = R.horn_slope_pct(a, 10.0, 10.0)[10:-10, 10:-10]
+    s = O.horn_slope_pct(a, 10.0, 10.0)[10:-10, 10:-10]
     assert np.median(s) == pytest.approx(15.0, abs=1.0)
 
 
-def test_derive_terrain_writes_the_slope_the_hillshade_and_the_overlay(tmp_path):
-    z = ramp(h=64, w=64, grade=0.15)
-    dem = write_tif(tmp_path / "dem.tif", z, from_origin(X0, Y0, 10, 10), nodata=R.NODATA)
-    out = R.derive_terrain(dem, str(tmp_path / "work"), block=32, tile=16)
-    with rasterio.open(out["slope"]) as s, rasterio.open(out["hillshade"]) as h, rasterio.open(out["overlay"]) as o:
-        assert s.dtypes == ("float32",) and h.dtypes == ("uint8",) and o.count == 4
-        sv = s.read(1)
-        assert np.allclose(sv[1:-1, 1:-1], 15.0, atol=1e-3)
-        assert (o.read(4)[1:-1, 1:-1] > 0).all()
-        assert s.crs == h.crs == o.crs == UTM13
+def _gbx_terrain_available():
+    try:
+        from databricks.labs.gbx import _osgeo
+
+        _osgeo.bindings("test")
+        return True
+    except ImportError:
+        return False
+
+
+needs_osgeo = pytest.mark.skipif(not _gbx_terrain_available(), reason="gbx_rst_slope and gbx_rst_hillshade need GDAL's osgeo from the env wheel (the Docker run with GBX_NATIVE_ROOT has it)")
+
+
+def _dem(tmp_path, h=300, w=330, seed=3):
+    rng = np.random.default_rng(seed)
+    j, i = np.meshgrid(np.arange(w), np.arange(h))
+    z = (1000 + 0.12 * 10.0 * j + 40 * np.sin(i / 17.0) + rng.normal(0, 0.3, (h, w))).astype("float32")
+    return z, write_tif(tmp_path / "dem.tif", z, from_origin(X0, Y0, 10, 10), nodata=O.NODATA)
+
+
+def _tiles_back(spark, tmp_path, dem, op, name="t", tile=128, overlap=10):
+    out = R.terrain_tiles(spark, dem, str(tmp_path / f"{name}_tiles"), name, op, tile=tile, overlap=overlap, partitions=4)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(exist_ok=True)
+    return out, R.mosaic_to_cog(out, str(tmp_path / "cogs"), name, str(scratch))
+
+
+def test_overlapping_tiles_written_and_joined_give_back_the_dem(spark, tmp_path):
+    """The plumbing, with no terrain function: cut with overlap, write each tile, join with the VRT, make the COG."""
+    z, dem = _dem(tmp_path)
+    paths, cog = _tiles_back(spark, tmp_path, dem, lambda c: c)
+    assert len(paths) > 6  # the 330 x 300 DEM is cut into 128-pixel tiles that overlap
+    with rasterio.open(cog) as d:
+        assert d.crs.to_epsg() == 32613 and d.profile["tiled"] and d.profile["blockxsize"] == 512
+        assert np.array_equal(d.read(1), z)
+
+
+@needs_osgeo
+def test_gbx_slope_on_overlapping_tiles_equals_the_oracle_with_no_seam(spark, tmp_path):
+    z, dem = _dem(tmp_path)
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    paths, cog = _tiles_back(spark, tmp_path, dem, lambda c: rx.rst_slope(c, "percent", 1.0, 1.0), name="slope")
+    want = O.horn_slope_pct(z, 10.0, 10.0)
+    with rasterio.open(cog) as d:
+        got = d.read(1)
+    assert got.shape == want.shape and d.nodata == O.NODATA
+    # the tile seams (every 128 - 2 * 11 pixels) have values: only the outer edge of the whole DEM is NoData
+    assert (got[1:-1, 1:-1] != O.NODATA).all()
+    assert np.allclose(got[1:-1, 1:-1], want[1:-1, 1:-1], atol=5e-3)
+    inner = want[1:-1, 1:-1]
+    assert (got[1:-1, 1:-1] > 10).sum() == (inner > 10).sum()  # the area over a 10% grade
+
+
+@needs_osgeo
+def test_gbx_hillshade_on_overlapping_tiles_matches_the_oracle(spark, tmp_path):
+    z, dem = _dem(tmp_path)
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    paths, cog = _tiles_back(spark, tmp_path, dem, lambda c: rx.rst_hillshade(c, 315.0, 45.0, 1.0, 1.0, 1.0), name="hill")
+    want = O.horn_hillshade(z, 10.0, 10.0)
+    with rasterio.open(cog) as d:
+        got = d.read(1).astype("float64")
+    a, b = got[1:-1, 1:-1], want[1:-1, 1:-1].astype("float64")
+    assert abs(a.mean() - b.mean()) < 1.0 and np.abs(a - b).max() <= 2
 
 
 # --- NLCD ----------------------------------------------------------------------------------------------------------------
@@ -380,3 +436,27 @@ def test_slope_tiles_are_coral_above_ten_percent_and_clear_below(spark, tmp_path
     visible = allpx[allpx[:, 3] > 0]
     assert len(visible) > 0 and (allpx[:, 3] == 0).any()
     assert abs(int(visible[:, 0].mean()) - R.CORAL[0]) <= 2 and abs(int(visible[:, 1].mean()) - R.CORAL[1]) <= 2
+
+
+# --- the AOI presets -----------------------------------------------------------------------------------------------------
+
+
+def test_the_escarpment_aoi_is_a_lease_sized_valid_polygon_inside_the_basin():
+    import shapely
+    from land.sources import BASIN_BBOX, ESCARPMENT_AOI_WKT, HERO_AOI_WKT, LOVING_COUNTY_BBOX
+
+    esc, hero = shapely.from_wkt(ESCARPMENT_AOI_WKT), shapely.from_wkt(HERO_AOI_WKT)
+    assert esc.is_valid and esc.geom_type == "Polygon"
+    assert box(*BASIN_BBOX).contains(esc)  # inside the DEM, slope and land-cover windows
+    assert not esc.intersects(hero) and not esc.intersects(box(*LOVING_COUNTY_BBOX))
+    assert R.aoi_acres(ESCARPMENT_AOI_WKT) == pytest.approx(R.aoi_acres(HERO_AOI_WKT), rel=0.15)  # lease-sized, as the hero is
+    assert 3000 < R.aoi_acres(HERO_AOI_WKT) < 4500
+
+
+def test_the_preset_table_has_one_row_per_area_and_metric_and_is_documented():
+    from land.sources import ESCARPMENT_AOI_WKT, HERO_AOI_WKT
+
+    sql = R.preset_sql("c.s.aoi_raster_stats_preset", "c.s.aoi_raster_stats", {"hero": HERO_AOI_WKT, "escarpment": ESCARPMENT_AOI_WKT})
+    assert sql.startswith("CREATE OR REPLACE TABLE c.s.aoi_raster_stats_preset AS")
+    assert "SELECT 'hero' AS aoi_name, metric, value, unit FROM c.s.aoi_raster_stats('POLYGON" in sql and "'escarpment'" in sql
+    assert list(R.PRESET_COLUMNS) == ["aoi_name", "metric", "value", "unit"]

@@ -6,12 +6,15 @@ job task, as in the raster-genie bundle.
 
 Slope is a percent grade: rise over run times 100, so a 15% slope climbs 15 m in 100 m.
 
-What is here, each a plain function over files (rasterio and numpy, no Spark), so a host test runs it:
+What is here:
 
 - `mosaic_warp` joins the DEM tiles (EPSG:4269 degrees) into one grid in UTM zone 13N (EPSG:26913) at 10 m, block by block.
-- `derive_terrain` makes the slope (percent), the hillshade and the slope overlay from that DEM, block by block with a
-  one-pixel halo (Horn's 3x3 method, as GDAL's slope and hillshade). `gbx_rst_slope` refuses a tile as large as the basin
-  (a Serverless worker holds 64 MiB), so a block loop does what the function does, at a size the function cannot take.
+- `terrain_tiles` and `mosaic_to_cog` make the slope and the hillshade with GeoBrix: the DEM is cut into overlapping tiles
+  (`gbx_rst_tooverlappingtiles`, a margin wider than the 3x3 kernel needs), `gbx_rst_slope` and `gbx_rst_hillshade` run on
+  each tile, each is written with the `gtiff_gbx` writer, and the tiles are joined by a VRT (`mint_vrt`) and made a COG.
+  The edge pixels of a tile are NoData and the VRT skips NoData, so the neighbour's pixels fill the overlap. The numpy form
+  of the same method is `tests/terrain_oracle.py`, which checks the result.
+- `overlay_from_slope` colours the slope (coral over a 10% grade): a style, so plain numpy over blocks.
 - `mosaic_rgba` joins the NAIP files of one vintage into a 3-band picture with an alpha band: a GeoBrix web tile maps a
   fourth band to alpha, so the near-infrared band must not reach the renderer.
 - `window_nlcd` cuts the basin out of the CONUS land-cover file through `/vsizip/` and gives it an authority code.
@@ -58,52 +61,7 @@ RASTERS_COMMENT = (
 )
 
 
-# --- the arithmetic of a 3x3 window ---------------------------------------------------------------------------------------
-
-
-def _bad(z, nodata):
-    return (z == nodata) | ~np.isfinite(z)
-
-
-def _any3x3(bad):
-    rows = bad[:-2] | bad[1:-1] | bad[2:]
-    return rows[:, :-2] | rows[:, 1:-1] | rows[:, 2:]
-
-
-def _gradients(z, xres, yres):
-    """Horn's `dz/dx` (east minus west) and `dz/dy` (south minus north) of the interior of `z`, in rise per run."""
-    z = z.astype("float64")
-    a, b, c = z[:-2, :-2], z[:-2, 1:-1], z[:-2, 2:]
-    d, f = z[1:-1, :-2], z[1:-1, 2:]
-    g, h, i = z[2:, :-2], z[2:, 1:-1], z[2:, 2:]
-    dzdx = ((c + 2 * f + i) - (a + 2 * d + g)) / (8 * xres)
-    dzdy = ((g + 2 * h + i) - (a + 2 * b + c)) / (8 * yres)
-    return dzdx, dzdy
-
-
-def horn_slope_pct(z, xres, yres, nodata=NODATA):
-    """The slope of `z` as a percent grade (float32). The edge pixels and the neighbours of a NoData pixel are NoData."""
-    dzdx, dzdy = _gradients(z, xres, yres)
-    out = np.full(z.shape, nodata, dtype="float32")
-    inner = (100.0 * np.hypot(dzdx, dzdy)).astype("float32")
-    inner[_any3x3(_bad(z, nodata))] = nodata
-    out[1:-1, 1:-1] = inner
-    return out
-
-
-def horn_hillshade(z, xres, yres, nodata=NODATA, azimuth=315.0, altitude=45.0, z_factor=1.0):
-    """The hillshade of `z` as uint8, 1 to 255, with GDAL's scale; 0 on the edge and next to NoData."""
-    dzdx, dzdy = _gradients(z, xres, yres)
-    slope = np.arctan(z_factor * np.hypot(dzdx, dzdy))
-    aspect = np.arctan2(dzdy, -dzdx)  # the direction the ground faces, as a maths angle
-    az = math.radians((360.0 - azimuth + 90.0) % 360.0)
-    zen = math.radians(90.0 - altitude)
-    light = math.cos(zen) * np.cos(slope) + math.sin(zen) * np.sin(slope) * np.cos(az - aspect)
-    inner = np.where(light <= 0, 1.0, 1.0 + 254.0 * light).clip(1, 255).astype("uint8")
-    inner[_any3x3(_bad(z, nodata))] = 0
-    out = np.zeros(z.shape, dtype="uint8")
-    out[1:-1, 1:-1] = inner
-    return out
+# --- the slope overlay -----------------------------------------------------------------------------------------------------
 
 
 def slope_overlay_rgba(slope, nodata=NODATA):
@@ -164,21 +122,49 @@ def overlay_from_slope(slope_path, dst_path, block=2048, tile=512):
     return dst_path
 
 
-def derive_terrain(dem_path, work_dir, block=2048, tile=512):
-    """The slope (float32, percent), the hillshade (uint8) and the slope overlay (RGBA uint8) of a metric DEM.
+TILE_FIELDS = ("cellid", "raster", "path", "path_mode", "window", "clip_polygon", "clip_crs", "crs", "metadata")
+TERRAIN_TILE = 1024  # pixels: a float32 tile of this size with its margin is about 4 MiB, far under the 64 MiB of a Serverless task
+TERRAIN_OVERLAP_PCT = 1  # each edge overlaps by ceil(1024 * 1 / 100) = 11 pixels; a 3x3 kernel needs 1
 
-    They go to `work_dir`, as `slope.tif`, `hillshade.tif` and `overlay.tif`, on the DEM's grid. Returns their paths.
+
+def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap=TERRAIN_OVERLAP_PCT, partitions=64):
+    """Run a GeoBrix terrain function on every overlapping tile of a DEM and write the results as GeoTIFFs under `out_dir`.
+
+    The DEM (a file, as a virtual tile: nothing is decoded whole) is cut by `gbx_rst_tooverlappingtiles` into `tile` pixel
+    tiles that overlap by `overlap` percent, so the 3x3 kernel of slope or hillshade has the pixels around the edge of each
+    tile. `op(column)` is the GeoBrix function of the tile column (`rst_slope(c, 'percent', 1.0, 1.0)`). Each result is
+    written by the `gtiff_gbx` writer as `<name>_r<row>_c<col>.tif`. Returns the sorted paths.
     """
-    import rasterio
+    from databricks.labs.gbx import manager
+    from databricks.labs.gbx.ds._listing import list_files
+    from databricks.labs.gbx.rasterx import functions as rx
+    from pyspark.sql import functions as F
 
-    os.makedirs(work_dir, exist_ok=True)
-    with rasterio.open(dem_path) as s:
-        xres, yres = abs(s.res[0]), abs(s.res[1])
-        nodata = s.nodata if s.nodata is not None else NODATA
-    out = {k: os.path.join(work_dir, f"{k}.tif") for k in ("slope", "hillshade", "overlay")}
-    map_blocks(dem_path, out["slope"], lambda a: horn_slope_pct(a, xres, yres, nodata), 1, "float32", NODATA, 1, block, tile)
-    map_blocks(dem_path, out["hillshade"], lambda a: horn_hillshade(a, xres, yres, nodata), 1, "uint8", 0, 1, block, tile)
-    overlay_from_slope(out["slope"], out["overlay"], block, tile)
+    os.makedirs(out_dir, exist_ok=True)
+    manager.register_sources(spark, only=["gtiff_gbx"])
+    df = spark.createDataFrame([(dem_path,)], "src string").withColumn("dem", rx.rst_fromfile(F.col("src")))
+    pieces = rx.rst_tooverlappingtiles(df, "dem", tile, tile, overlap)
+    piece = F.struct(*[F.col(c) for c in TILE_FIELDS])
+    out = (
+        pieces.select(piece.alias("piece"), F.col("window.row_off").alias("r"), F.col("window.col_off").alias("c"))
+        .repartition(partitions, "r", "c")
+        .select(F.format_string(f"{name}_r%05d_c%05d", F.col("r"), F.col("c")).alias("source"), op(F.col("piece")).alias("tile"))
+    )
+    out.write.format("gtiff_gbx").mode("overwrite").save(out_dir)
+    return list_files(out_dir, r".*\.tiff?$")
+
+
+def mosaic_to_cog(tile_paths, cog_dir, name, scratch, resampling="AVERAGE"):
+    """Join tiles with a VRT (`mint_vrt`: each tile's NoData is skipped, so overlapping tiles fill each other's edges) and make
+    the COG `<cog_dir>/<name>.cog` from it (512-pixel blocks, overviews, size-adaptive compression). Returns its path."""
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from databricks.labs.gbx.pyrx.core.preparer import prepare_cog
+
+    os.makedirs(cog_dir, exist_ok=True)
+    vrt = mint_vrt(list(tile_paths), out=os.path.join(scratch, f"{name}.vrt"))
+    out, status = prepare_cog(vrt, cog_dir, blocksize=512, resampling=resampling, compress="auto", bigtiff="IF_SAFER", skip_if_exists=False, out_name=name)
+    if out is None:
+        raise RuntimeError(f"COG of {name} failed: {status}. Fix: read the message, then run the step again.")
     return out
 
 
@@ -398,6 +384,36 @@ def is_tiled(path):
 
 
 # --- the AOI statistics ---------------------------------------------------------------------------------------------------
+
+
+def aoi_acres(aoi_wkt):
+    """The area of an AOI (WKT, EPSG:4326) in acres, on the equal-area CRS the rasters' land cover uses (EPSG:5070)."""
+    import pyproj
+    import shapely
+    from shapely.ops import transform as shp_transform
+
+    to_albers = pyproj.Transformer.from_crs("EPSG:4326", ALBERS, always_xy=True).transform
+    return float(shp_transform(to_albers, shapely.from_wkt(aoi_wkt)).area) / ACRE_M2
+
+
+PRESET_TABLE = "aoi_raster_stats_preset"
+PRESET_COMMENT = (
+    "The aoi_raster_stats metrics of the two preset areas of interest, worked out once: hero (a lease on the Texas-New Mexico line, "
+    "flat) and escarpment (the foot of the Delaware Mountains, with relief). One row for each area and metric: aoi_name, metric, "
+    "value and unit. A plain table with no FILE column, so a lookup (Lakehouse//RT, an app) reads it directly."
+)
+PRESET_COLUMNS = {
+    "aoi_name": "hero or escarpment",
+    "metric": "slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m or mean_elevation_m",
+    "value": "The value of the metric",
+    "unit": "acre, pct or m",
+}
+
+
+def preset_sql(table, function, presets):
+    """`CREATE OR REPLACE TABLE <table> AS` the function called for each preset: `presets` is `{name: wkt}`."""
+    parts = [f"SELECT '{name}' AS aoi_name, metric, value, unit FROM {function}('{wkt}')" for name, wkt in presets.items()]
+    return f"CREATE OR REPLACE TABLE {table} AS\n" + "\nUNION ALL\n".join(parts)
 
 
 def read_resolution(res_m, area_m2, pixels=WINDOW_PIXELS):

@@ -3,14 +3,15 @@
 Steps (`--steps`, default all):
 
 1. `derive`   COGs on the Volume under `<volume>/cogs/`: the basin DEM (10 m, EPSG:26913) from the nine 3DEP tiles, its slope
-              as a percent grade, its hillshade, the slope overlay (coral over 10%), the basin window of the NLCD land cover
+              as a percent grade and its hillshade (`gbx_rst_slope` and `gbx_rst_hillshade` on overlapping tiles), the slope overlay (coral over 10%), the basin window of the NLCD land cover
               (EPSG:5070) and the NAIP picture of the latest flight. NAIP files that are not tiled are made into COGs.
 2. `rasters`  `<catalog>.<schema>.rasters`: one row for each NAIP file (every vintage), the DEM, the slope and the NLCD
               window, with a FILE EXTERNAL column (`gbx_file_write`).
 3. `tiles`    the raster tilesets `naip` (WebP, z12-17), `hillshade` and `slope` (PNG, z8-14): `gbx_rst_xyzpyramid`, then a
               tile table for each tile type (`tiles_webp`, `tiles_png`) with `gbx_tiles_write`.
 4. `publish`  one PMTiles archive for each tileset under `<volume>/tiles/`, and the view `tiles` over the tile tables.
-5. `serving`  the Unity Catalog functions the statistics need and the function `aoi_raster_stats`, then a call of it, all on a SQL warehouse (a job session cannot create a function that reads FILE).
+5. `serving`  the Unity Catalog functions the statistics need, the function `aoi_raster_stats`, its latency (one first and three warm
+              calls) and the table `aoi_raster_stats_preset` (the hero and escarpment AOIs), all on a SQL warehouse (a job session cannot create a function that reads FILE).
 6. `check`    the slope and hillshade COGs against `gbx_rst_slope` and `gbx_rst_hillshade` on the same window of the DEM, and
               the AOI statistics against the slope COG read with numpy (it runs before `serving`).
 
@@ -46,7 +47,7 @@ import _config  # noqa: E402
 import raster as R  # noqa: E402
 from _bronze import fq  # noqa: E402
 from _geo import PRODUCT  # noqa: E402
-from land.sources import BASIN_BBOX, HERO_AOI_WKT, NAIP_BBOX  # noqa: E402
+from land.sources import BASIN_BBOX, ESCARPMENT_AOI_WKT, HERO_AOI_WKT, NAIP_BBOX  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 
@@ -109,9 +110,14 @@ def naip_files(raw):
     return out
 
 
-def derive(c, force=False):
-    """Make the derived COGs; return `{name: {...}}` of the files the rasters step registers (path, kind, vintage, notes)."""
+def derive(spark, c, force=False):
+    """Make the derived COGs; return `{name: {...}}` of the files the rasters step registers (path, kind, vintage, notes).
+
+    The slope and the hillshade are GeoBrix's: the DEM COG is cut into overlapping tiles, `gbx_rst_slope` and
+    `gbx_rst_hillshade` run on each, and the tiles are joined by a VRT and made a COG (`R.terrain_tiles`, `R.mosaic_to_cog`).
+    """
     from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+    from databricks.labs.gbx.rasterx import functions as rx
 
     d = dirs(c)
     os.makedirs(d["cogs"], exist_ok=True)
@@ -123,9 +129,8 @@ def derive(c, force=False):
         return p if (os.path.exists(p) and not force) else None
 
     try:
-        # the DEM, its slope and hillshade
-        need = [n for n in ("dem_10m", "slope_pct_10m", "hillshade_10m", "slope_overlay_10m") if not have(n)]
-        if need:
+        # the DEM: the nine 3DEP tiles joined and warped to UTM 13N
+        if not have("dem_10m"):
             t0 = time.time()
             local = [stage(f, scratch) for f in tifs(f"{d['raw']}/dem")]
             say(f"DEM: {len(local)} tiles staged ({time.time() - t0:.0f}s)")
@@ -133,15 +138,32 @@ def derive(c, force=False):
             for f in local:
                 os.remove(f)
             say(f"DEM mosaic {dem}: {os.path.getsize(dem) / 1e6:.0f} MB ({time.time() - t0:.0f}s)")
-            work = R.derive_terrain(dem, os.path.join(scratch, "terrain"))
-            say(f"terrain derived ({time.time() - t0:.0f}s)")
             to_cog(dem, d["cogs"], "dem_10m")
             os.remove(dem)
-            for key, name in (("slope", "slope_pct_10m"), ("hillshade", "hillshade_10m"), ("overlay", "slope_overlay_10m")):
-                to_cog(work[key], d["cogs"], name)
-                os.remove(work[key])
-        made["dem_10m"] = {"path": f"{d['cogs']}/dem_10m.cog", "kind": "dem", "note": "3DEP seamless 10 m tiles (EPSG:4269) mosaicked to UTM 13N at 10 m, bilinear"}
-        made["slope_pct_10m"] = {"path": f"{d['cogs']}/slope_pct_10m.cog", "kind": "slope", "note": "Percent grade from dem_10m by Horn's 3x3 method; edge pixels are NoData (-9999)"}
+        dem_cog = f"{d['cogs']}/dem_10m.cog"
+        # the slope (percent grade) and the hillshade, by GeoBrix, on overlapping tiles of the DEM
+        for name, op in (
+            ("slope_pct_10m", lambda col: rx.rst_slope(col, "percent", 1.0, 1.0)),
+            ("hillshade_10m", lambda col: rx.rst_hillshade(col, 315.0, 45.0, 1.0, 1.0, 1.0)),
+        ):
+            if have(name):
+                continue
+            t0 = time.time()
+            tiles_dir = f"{d['cogs']}/.tiles_{name}"
+            shutil.rmtree(tiles_dir, ignore_errors=True)
+            paths = R.terrain_tiles(spark, dem_cog, tiles_dir, name, op)
+            say(f"{name}: {len(paths)} overlapping tiles written ({time.time() - t0:.0f}s)")
+            out = R.mosaic_to_cog(paths, d["cogs"], name, scratch)
+            say(f"COG {out}: {os.path.getsize(out) / 1e6:.0f} MB ({time.time() - t0:.0f}s)")
+            shutil.rmtree(tiles_dir, ignore_errors=True)
+        # the overlay (a style: coral over a 10% grade) from the slope COG
+        if not have("slope_overlay_10m"):
+            t0 = time.time()
+            ov = R.overlay_from_slope(f"{d['cogs']}/slope_pct_10m.cog", os.path.join(scratch, "overlay.tif"))
+            to_cog(ov, d["cogs"], "slope_overlay_10m")
+            os.remove(ov)
+        made["dem_10m"] = {"path": dem_cog, "kind": "dem", "note": "3DEP seamless 10 m tiles (EPSG:4269) mosaicked to UTM 13N at 10 m, bilinear"}
+        made["slope_pct_10m"] = {"path": f"{d['cogs']}/slope_pct_10m.cog", "kind": "slope", "note": "Percent grade from dem_10m by gbx_rst_slope on overlapping 1024-pixel tiles; the outer pixels of the DEM are NoData (-9999)"}
         # NLCD
         if not have("nlcd_basin_5070"):
             from databricks.labs.gbx.ds._listing import list_files
@@ -325,10 +347,35 @@ def install_uc(c, wheel, warehouse_id, gbx_schema=""):
         gbx_schema = f"{c['catalog']}.{own}"
     on_warehouse(warehouse_id, R.aoi_function_ddl(c["catalog"], c["schema"], gbx_schema))
     say(f"FUNCTION {schema}.aoi_raster_stats created")
+    fn = f"{schema}.aoi_raster_stats"
+    for i in range(4):  # the first call after the create starts the Python sandbox; the next three are warm
+        t0 = time.time()
+        rows = on_warehouse(warehouse_id, f"SELECT * FROM {fn}('{HERO_AOI_WKT}')")
+        say(f"AOI-STATS latency {'first' if i == 0 else 'warm'} call {i + 1}: {time.time() - t0:.1f}s")
+    for metric, value, unit in rows:
+        say(f"AOI-STATS hero {metric} = {float(value):.2f} {unit}")
+    presets(c, warehouse_id)
+
+
+def presets(c, warehouse_id):
+    """`aoi_raster_stats_preset`: the metrics of the hero and the escarpment AOI, worked out once and kept in a plain table."""
+    schema = f"{c['catalog']}.{c['schema']}"
+    table = f"{schema}.{R.PRESET_TABLE}"
     t0 = time.time()
-    for metric, value, unit in on_warehouse(warehouse_id, f"SELECT * FROM {schema}.aoi_raster_stats('{HERO_AOI_WKT}')"):
-        say(f"AOI-STATS {metric} = {float(value):.2f} {unit}")
-    say(f"AOI-STATS call on warehouse {warehouse_id}: {time.time() - t0:.0f}s")
+    on_warehouse(warehouse_id, R.preset_sql(table, f"{schema}.aoi_raster_stats", {"hero": HERO_AOI_WKT, "escarpment": ESCARPMENT_AOI_WKT}))
+    on_warehouse(warehouse_id, f"COMMENT ON TABLE {table} IS '{R.PRESET_COMMENT.replace(chr(39), chr(39) * 2)}'")
+    for col, text in R.PRESET_COLUMNS.items():
+        on_warehouse(warehouse_id, f"ALTER TABLE {table} ALTER COLUMN {col} COMMENT '{text}'")
+    rows = on_warehouse(warehouse_id, f"SELECT aoi_name, metric, value, unit FROM {table} ORDER BY aoi_name, metric")
+    for name, metric, value, unit in rows:
+        say(f"PRESET {name} {metric} = {float(value):.2f} {unit}")
+    say(f"PRESET {table}: {len(rows)} rows ({time.time() - t0:.0f}s)")
+    # the escarpment is the preset with relief: at least 15% of it must be over a 10% grade
+    got = {(n, m): float(v) for n, m, v, _ in rows}
+    share = got[("escarpment", "slope_gt_10pct_acres")] / R.aoi_acres(ESCARPMENT_AOI_WKT)
+    say(f"PRESET escarpment: {share:.0%} of {R.aoi_acres(ESCARPMENT_AOI_WKT):.0f} acres is over a {R.SLOPE_THRESHOLD_PCT}% grade; hero {got[('hero', 'slope_gt_10pct_acres')] / R.aoi_acres(HERO_AOI_WKT):.2%}")
+    if share < 0.15:
+        raise RuntimeError(f"the escarpment AOI has {share:.0%} of its area over a 10% grade, under the 15% it needs. Fix: move ESCARPMENT_AOI_WKT in land/sources.py.")
 
 
 # --- 6. the derived terrain against the product functions ---------------------------------------------------------------
@@ -415,9 +462,9 @@ def main(argv=None):
     spark.sql(f"USE SCHEMA {c['schema']}")
     from databricks.labs.gbx import register
 
-    register(spark, only=["gbx_rst_fromfile", "gbx_rst_xyzpyramid", "gbx_rst_slope", "gbx_rst_hillshade", "gbx_rst_stats_partial"])
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_xyzpyramid", "gbx_rst_tooverlappingtiles", "gbx_rst_slope", "gbx_rst_hillshade", "gbx_rst_stats_partial"])
     t_all = time.time()
-    made = derive(c, force=ns.force.lower() in ("1", "true", "yes")) if {"derive", "rasters", "tiles"} & set(steps) else {}
+    made = derive(spark, c, force=ns.force.lower() in ("1", "true", "yes")) if {"derive", "rasters", "tiles"} & set(steps) else {}
     if "rasters" in steps:
         write_rasters(spark, c, made)
     if "tiles" in steps:

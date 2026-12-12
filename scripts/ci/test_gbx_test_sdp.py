@@ -300,6 +300,45 @@ def test_a_full_run_deploys_runs_the_job_and_checks_the_tables(sdp, monkeypatch)
     assert w.sql == [("SELECT count(*) FROM c.s.gold", "wh")]
 
 
+def _job_only_summary():
+    return subprocess.CompletedProcess([], 0, json.dumps({"resources": {"jobs": {"j": {"id": "42"}}}}), "")
+
+
+def test_a_job_only_bundle_runs_its_named_tasks(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [])
+    started = []
+    w.jobs.run_now = lambda **kw: started.append(kw) or NS(run_id=5)
+    code, calls = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--only", "verify",
+                                           "--no-table-check", "--poll-secs", "0"], {"summary": _job_only_summary()}, w=w)
+    assert code == 0 and calls == ["validate", "plan", "deploy", "summary"]
+    assert started[0]["job_id"] == 42 and started[0]["only"] == ["verify"]
+    assert "SUCCEEDED" in capsys.readouterr().out
+
+
+def test_a_job_only_run_with_a_table_check_says_no_tables_were_checked(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [])
+    w.jobs.run_now = lambda **kw: NS(run_id=5)
+    code, _ = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--only", "verify",
+                                       "--warehouse-id", "wh", "--poll-secs", "0"], {"summary": _job_only_summary()}, w=w)
+    out = capsys.readouterr().out
+    assert code == 0 and "no pipeline: no tables checked" in out and "TABLES OK" not in out
+
+
+def test_a_job_only_bundle_without_only_is_refused(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [])
+    w.jobs.run_now = lambda **kw: pytest.fail("the job must not start")
+    code, _ = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--no-table-check"],
+                    {"summary": _job_only_summary()}, w=w)
+    assert code == 1 and "deployed no pipeline" in capsys.readouterr().out
+
+
+def test_pipeline_only_needs_a_pipeline_even_with_only(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [])
+    code, _ = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--pipeline-only",
+                                       "--only", "verify", "--no-table-check"], {"summary": _job_only_summary()}, w=w)
+    assert code == 1 and "deployed no pipeline" in capsys.readouterr().out
+
+
 def test_the_profiles_own_warehouse_key_beats_the_shared_one(sdp, tmp_path):
     cfg = tmp_path / "databricks_cluster_config.env"
     cfg.write_text("GBX_UC_WAREHOUSE_ID=shared\nGBX_UC_GATE_WAREHOUSE_ID__fevm_geo=own\n")

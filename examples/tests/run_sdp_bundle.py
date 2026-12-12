@@ -540,6 +540,9 @@ def main(argv=None) -> int:
     print("    the run SUCCEEDED")
     if args.no_table_check:
         return 0
+    if not pipelines:
+        print("=== SDP RUN OK (no pipeline: no tables checked) ===")
+        return 0
     problems = []
     for key, pid in pipelines.items():
         print(f"    tables of pipeline {key}:")

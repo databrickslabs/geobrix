@@ -269,6 +269,47 @@ def test_short_download_fails_against_server_count(tmp_path):
     assert not out.exists()
 
 
+def test_strict_count_is_the_default_and_refuses_a_longer_page_total(tmp_path):
+    def get(url, params):
+        return _count(params, 1) or _page(2, 0, more=False)
+
+    out = tmp_path / "x.geojson"
+    with pytest.raises(RuntimeError, match="server reports 1") as exc:
+        ArcGisFeatureDownloader(SERVICE, _get=get).download((0, 0, 1, 1), str(out))
+    assert "strict_count=False" in str(exc.value)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("server_count", [1, 9])
+def test_strict_count_false_warns_with_both_numbers_and_writes_the_file(
+    tmp_path, server_count
+):
+    def get(url, params):
+        return _count(params, server_count) or _page(2, 0, more=False)
+
+    out = tmp_path / "x.geojson"
+    with pytest.warns(UserWarning, match=rf"paged 2 features.*counts {server_count}"):
+        r = ArcGisFeatureDownloader(SERVICE, _get=get).download(
+            (0, 0, 1, 1), str(out), strict_count=False
+        )
+    assert r["features"] == 2 and r["server_count"] == server_count
+    assert len(json.loads(out.read_text())["features"]) == 2
+
+
+def test_strict_count_false_stays_quiet_when_the_counts_agree(tmp_path):
+    import warnings
+
+    def get(url, params):
+        return _count(params, 2) or _page(2, 0, more=False)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        r = ArcGisFeatureDownloader(SERVICE, _get=get).download(
+            (0, 0, 1, 1), str(tmp_path / "x.geojson"), strict_count=False
+        )
+    assert r["server_count"] == 2
+
+
 def test_service_error_is_raised(tmp_path):
     def get(url, params):
         return {"error": {"code": 400, "message": "Invalid query"}}

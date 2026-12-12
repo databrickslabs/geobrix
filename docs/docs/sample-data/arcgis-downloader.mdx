@@ -22,7 +22,7 @@ Use it for public layers from agencies and utilities that publish through ArcGIS
 
 1. **`discover(bbox)`** asks the server how many features meet the AOI (`returnCountOnly`). No file is written.
 2. **`download(bbox, out_path)`** pages the layer's `query` endpoint (`resultOffset` and `resultRecordCount`) until the server stops reporting `exceededTransferLimit`. It writes each page to a scratch file as it arrives, so memory stays flat.
-3. After the last page, the downloader compares the paged total with the server's count. A mismatch fails the run.
+3. After the last page, the downloader compares the paged total with the server's count. A mismatch fails the run, unless you pass `strict_count=False`.
 4. The scratch file then replaces `out_path` in one rename. A failed run leaves no partial file and keeps any earlier file at `out_path`.
 
 The request uses `f=geojson`, an envelope `geometry` in EPSG:4326, `spatialRel=esriSpatialRelIntersects` and `outFields=*`.
@@ -64,7 +64,7 @@ The wkids 102100, 102113 and 900913 become EPSG 3857. An Esri-only wkid is named
 
 Returns the server's count as an `int`. It raises `RuntimeError` when the layer does not answer a count.
 
-#### `download(bbox, out_path, *, page_size=1000, fmt="geojson") → dict`
+#### `download(bbox, out_path, *, page_size=1000, fmt="geojson", max_pages=10000, strict_count=True) → dict`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -73,8 +73,9 @@ Returns the server's count as an `int`. It raises `RuntimeError` when the layer 
 | `page_size` | `int` | `resultRecordCount` per request. Keep it at or below the service's `maxRecordCount`. Default `1000`. |
 | `fmt` | `str` | Only `"geojson"` is supported. |
 | `max_pages` | `int` | The most pages one download may fetch. Default `10000`. A server that ignores `resultOffset` stops the run with an error. |
+| `strict_count` | `bool` | Default `True`: a paged total that differs from the server's count fails the run. `False` warns with both numbers and still writes the file. Use it for a server whose own count is off. |
 
-Returns `{"path": ..., "features": ..., "pages": ...}`.
+Returns `{"path": ..., "features": ..., "pages": ..., "server_count": ...}`. `server_count` is `None` when the server gave no count.
 
 The server can answer a bad query with HTTP 200 and an `error` member. The downloader raises that error as a `RuntimeError`.
 

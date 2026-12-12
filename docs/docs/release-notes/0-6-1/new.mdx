@@ -138,6 +138,7 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **[`ArcGisFeatureDownloader`](../../sample-data/arcgis-downloader.mdx) pages any ArcGIS FeatureServer or MapServer layer into one GeoJSON file.**
   - It keeps the server's own fields. `out_sr=None` reads the layer's CRS from its metadata and keeps it, and the file names that CRS.
   - A failed run leaves no partial file, and the paged total is checked against the server's count.
+  - `strict_count=False` turns a count mismatch into a warning, for a server whose own count is off.
 
 ## Progress lines for long cells {#progress}
 

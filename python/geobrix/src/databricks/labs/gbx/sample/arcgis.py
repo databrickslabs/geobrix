@@ -240,11 +240,14 @@ class ArcGisFeatureDownloader:
         page_size: int = 1000,
         fmt: str = "geojson",
         max_pages: int = MAX_PAGES,
+        strict_count: bool = True,
     ) -> dict:
         """Page the layer for ``bbox`` into one GeoJSON file at ``out_path``.
 
-        Returns ``{"path", "features", "pages"}``. The file replaces ``out_path`` only after every page has
-        arrived and the total matches the server's count. ``max_pages`` stops a server that never stops paging.
+        Returns ``{"path", "features", "pages", "server_count"}``. The file replaces ``out_path`` only after every
+        page has arrived and the total matches the server's count. ``max_pages`` stops a server that never stops
+        paging. With ``strict_count=False`` a mismatch warns with both numbers and the file is still written. Use it
+        for a server whose own count disagrees with its pages.
         """
         if fmt != "geojson":
             raise ValueError(f"fmt {fmt!r} is not supported. Fix: use fmt='geojson'.")
@@ -262,18 +265,30 @@ class ArcGisFeatureDownloader:
                     tmp, base, page_size, out_sr, crs, max_pages
                 )
                 expected = self._server_count(bbox)
-                if expected is not None and expected != n_feats:
+                if expected is not None and expected != n_feats and not strict_count:
+                    warnings.warn(
+                        f"{self._url} paged {n_feats} features but the server counts {expected} for "
+                        f"bbox {tuple(bbox)}. The file is written because strict_count is False.",
+                        stacklevel=2,
+                    )
+                elif expected is not None and expected != n_feats:
                     raise RuntimeError(
                         f"Paged {n_feats} features but the server reports {expected} for this "
                         f"bbox {tuple(bbox)}. The download would be incomplete. "
                         "Fix: re-run it (the data may have changed while paging); if it "
-                        "persists, lower page_size to the service's maxRecordCount."
+                        "persists, lower page_size to the service's maxRecordCount, or pass "
+                        "strict_count=False when the server's own count is the one that is off."
                     )
                 st.rows(n_feats)
             os.replace(tmp, dest)
         finally:
             remove_scratch_dir(scratch)
-        return {"path": dest, "features": n_feats, "pages": n_pages}
+        return {
+            "path": dest,
+            "features": n_feats,
+            "pages": n_pages,
+            "server_count": expected,
+        }
 
     def _page_to(self, tmp, base, page_size, out_sr, crs, max_pages):
         """Write each page's features to ``tmp`` as it arrives; return (features, pages)."""

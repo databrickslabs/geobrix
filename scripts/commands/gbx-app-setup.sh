@@ -1,5 +1,5 @@
 #!/bin/bash
-# gbx:app:setup - One-time, idempotent setup for the Genie Map app that the DAB
+# gbx:app:setup - One-time, idempotent setup for an app in examples/apps (default genie_map) that the DAB
 # bundle can't express: grant the app's service principal access to the gold
 # catalog/schema and verify the required UC secrets exist. Run AFTER `gbx:app:deploy` has created the app.
 
@@ -7,13 +7,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
-APP_DIR="$PROJECT_ROOT/examples/apps/genie_map"
+APP="genie_map"
 
 # --profile is required (no workspace is picked for you). The warehouse, catalog and schema
 # default to the app's own local env file (databricks.env, gitignored), else flags are required.
-ENV_FILE="$APP_DIR/databricks.env"
 PROFILE=""
-APP_NAME="genie-map"
+APP_NAME=""
 WAREHOUSE_ID=""
 CATALOG=""
 SCHEMA=""
@@ -36,7 +35,9 @@ USAGE:
 
 OPTIONS:
     --profile <p>       CLI profile of the app's workspace (required)
-    --app <name>        App name (default: $APP_NAME)
+    --app <name>        App folder under examples/apps (default: genie_map). A name that is not a folder
+                        is read as --name, as before.
+    --name <name>       The deployed app name (default: the folder name with - for _)
     --warehouse <id>    SQL warehouse id (default: DATABRICKS_WAREHOUSE_ID in databricks.env)
     --catalog <c>       Gold catalog (default: VITE_GOLD_CATALOG in databricks.env)
     --schema <s>        Gold schema (default: VITE_GOLD_SCHEMA in databricks.env, else vapor_eyes_lf)
@@ -52,7 +53,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) show_help ;;
     --profile) PROFILE="$2"; shift 2 ;;
-    --app) APP_NAME="$2"; shift 2 ;;
+    --app) if [ -d "$PROJECT_ROOT/examples/apps/$2" ]; then APP="$2"; else APP_NAME="$2"; fi; shift 2 ;;
+    --name) APP_NAME="$2"; shift 2 ;;
     --warehouse) WAREHOUSE_ID="$2"; shift 2 ;;
     --catalog) CATALOG="$2"; shift 2 ;;
     --schema) SCHEMA="$2"; shift 2 ;;
@@ -60,10 +62,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+APP_DIR="$PROJECT_ROOT/examples/apps/$APP"
+ENV_FILE="$APP_DIR/databricks.env"
+[ -d "$APP_DIR" ] || { echo "❌ examples/apps/$APP does not exist" >&2; exit 2; }
+[ -n "$APP_NAME" ] || APP_NAME="${APP//_/-}"
 [ -n "$WAREHOUSE_ID" ] || WAREHOUSE_ID="$(env_value DATABRICKS_WAREHOUSE_ID)"
 [ -n "$CATALOG" ] || CATALOG="$(env_value VITE_GOLD_CATALOG)"
 [ -n "$SCHEMA" ] || SCHEMA="$(env_value VITE_GOLD_SCHEMA)"
-[ -n "$SCHEMA" ] || SCHEMA="vapor_eyes_lf"
+if [ -z "$SCHEMA" ]; then
+  if [ "$APP" = "genie_map" ]; then SCHEMA="vapor_eyes_lf"; else SCHEMA="$APP"; fi
+fi
 if [ -z "$PROFILE" ]; then
   echo "❌ --profile is required (the CLI profile of the app's workspace). Use --help for usage." >&2
   exit 2
@@ -74,7 +82,7 @@ if [ -z "$WAREHOUSE_ID" ] || [ -z "$CATALOG" ]; then
 fi
 
 set -e
-print_banner "🛠️  Genie Map setup (profile=$PROFILE, ${CATALOG}.${SCHEMA})"
+print_banner "🛠️  $APP setup (profile=$PROFILE, ${CATALOG}.${SCHEMA})"
 
 # --- 1. Resolve the app's service principal ---------------------------------
 echo "→ Resolving app service principal for '$APP_NAME'..."
@@ -98,6 +106,7 @@ run_sql "GRANT USE SCHEMA ON SCHEMA $CATALOG.$SCHEMA TO \`$SP\`"
 run_sql "GRANT SELECT ON SCHEMA $CATALOG.$SCHEMA TO \`$SP\`"
 
 # --- 3. Verify the UC secrets exist -----------------------------------------
+if [ "$APP" = "genie_map" ]; then
 echo "→ Checking UC secrets in $CATALOG.$SCHEMA..."
 SECRETS=$(databricks secrets-uc list-secrets --catalog-name "$CATALOG" --schema-name "$SCHEMA" -p "$PROFILE" -o json 2>/dev/null \
   | python3 -c "import sys,json;
@@ -110,14 +119,17 @@ for want in earthdata_token carbon_mapper_token; do
     echo "     databricks secrets-uc create-secret $want $CATALOG $SCHEMA \"<TOKEN>\" -p $PROFILE"
   fi
 done
+fi
 
 set +e
 # --- 4. Point at the Genie-space seeding step ------------------------------
+if [ -f "$APP_DIR/docs/GENIE-SPACE.md" ]; then
 cat <<EOF
 
 Next: the Genie Space instructions + example SQL are written by
-  bash scripts/commands/gbx-app-seed-genie.sh --profile $PROFILE
-(gbx:app:deploy runs it after every deploy; source: examples/apps/genie_map/docs/GENIE-SPACE.md).
+  bash scripts/commands/gbx-app-seed-genie.sh --app $APP --profile $PROFILE
+(gbx:app:deploy runs it after every deploy; source: examples/apps/$APP/docs/GENIE-SPACE.md).
 See docs/SETUP.md for the full runbook.
 EOF
+fi
 echo "✅ Setup complete."

@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
-APP_DIR="$PROJECT_ROOT/examples/apps/genie_map"
+APP="genie_map"
 
 # The Genie Space id + warehouse are resolved per-environment from `databricks
 # bundle summary` (the space the bundle actually deployed), so this works for
@@ -38,6 +38,7 @@ USAGE:
 
 OPTIONS:
     --profile <p>       CLI profile of the workspace you deployed to (required unless --dry-run)
+    --app <name>        App folder under examples/apps (default: genie_map); needs docs/GENIE-SPACE.md
     --space-id <id>     Genie Space id (default: resolved from 'bundle summary')
     --warehouse <id>    SQL warehouse id (default: resolved from 'bundle summary')
     --dry-run           Parse + print the payload that would be written; never writes.
@@ -62,6 +63,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --help|-h) show_help ;;
     --profile) PROFILE="$2"; shift 2 ;;
+    --app) [ $# -ge 2 ] || { echo "Option --app needs a value" >&2; exit 2; }; APP="$2"; shift 2 ;;
     --space-id) SPACE_ID="$2"; shift 2 ;;
     --warehouse) WAREHOUSE_ID="$2"; shift 2 ;;
     --dry-run) DRY_RUN="--dry-run"; shift ;;
@@ -69,6 +71,12 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1"; echo "Use --help for usage information"; exit 1 ;;
   esac
 done
+
+APP_DIR="$PROJECT_ROOT/examples/apps/$APP"
+if [ ! -f "$APP_DIR/docs/GENIE-SPACE.md" ]; then
+  echo "❌ examples/apps/$APP has no docs/GENIE-SPACE.md: nothing to seed for this app." >&2
+  exit 2
+fi
 
 if [ -z "$PROFILE" ] && [ -z "$DRY_RUN" ]; then
   echo "❌ --profile is required unless --dry-run (the CLI profile of the workspace you deployed to)."

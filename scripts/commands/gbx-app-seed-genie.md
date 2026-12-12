@@ -30,6 +30,7 @@ that the text-instruction and example ids the space returns are exactly the ids 
 ## Options
 
 - `--profile <p>` — CLI profile of the workspace you deployed to (**required** unless `--dry-run`)
+- `--app <name>` — app folder under `examples/apps` (default `genie_map`). It must have `docs/GENIE-SPACE.md`.
 - `--space-id <id>` — Genie Space id (default: resolved from `databricks bundle summary`)
 - `--warehouse <id>` — SQL warehouse id (default: resolved from `databricks bundle summary`)
 - `--dry-run` — parse and print the payload that would be written (when applied, the merge keeps the space's tables and version); never writes. Alone it makes no workspace call. With `--profile` and `--space-id` it does one read-only GET and prints the text/example ids that would be added and removed.

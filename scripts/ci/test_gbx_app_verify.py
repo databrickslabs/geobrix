@@ -81,3 +81,14 @@ def test_the_root_must_answer_2xx(va, monkeypatch, status, code):
     monkeypatch.setattr(va, "probe", lambda url, headers: seen.append((url, headers)) or (status, 10, ""))
     assert va.main(["--profile", "p", "--poll-secs", "0"], workspace_client=lambda profile: _w(_app())) == code
     assert seen == [("https://genie-map-1.aws.databricksapps.com/", {"Authorization": "Bearer t"})]
+
+
+def test_the_app_folder_and_the_deployed_name(va):
+    assert va.resolve_app(None) == ("genie_map", None)
+    assert va.resolve_app("strata") == ("strata", None)
+    assert va.resolve_app("genie_map") == ("genie_map", None)
+    assert va.resolve_app("genie-map") == ("genie_map", "genie-map")  # a name that is not a folder: the deployed name
+
+
+def test_the_bundle_name_of_another_app(va):
+    assert va.bundle_app_name(va.APP_DIR.parent / "strata") == "strata"

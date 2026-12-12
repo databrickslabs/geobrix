@@ -8,7 +8,8 @@
 4. One GET of ``<app url><--path>`` with the profile's OAuth token (an app accepts the workspace OAuth token, not a
    PAT). A 2xx answer passes; anything else, a redirect to a login page included, fails.
 
-The app name defaults to the bundle's (``resources.apps.<key>.name`` in ``examples/apps/genie_map/databricks.yml``).
+The app folder is ``--app`` (default ``genie_map``); the deployed app name defaults to the bundle's
+(``resources.apps.<key>.name`` in ``examples/apps/<app>/databricks.yml``) and ``--name`` overrides it.
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ from typing import Callable, Optional
 
 _SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 PROJECT_ROOT = (_SCRIPT_DIR / ".." / "..").resolve()
-APP_DIR = PROJECT_ROOT / "examples" / "apps" / "genie_map"
+DEFAULT_APP = "genie_map"
+APP_DIR = PROJECT_ROOT / "examples" / "apps" / DEFAULT_APP
 DEPLOY_SH = PROJECT_ROOT / "scripts" / "commands" / "gbx-app-deploy.sh"
 _FAILED_APP = {"CRASHED"}
 _FAILED_COMPUTE = {"ERROR", "STOPPED", "DELETING"}
@@ -36,6 +38,15 @@ def bundle_app_name(app_dir: pathlib.Path = APP_DIR) -> Optional[str]:
     text = (app_dir / "databricks.yml").read_text(encoding="utf-8")
     m = re.search(r"^\s+apps:\s*\n(?:\s*#.*\n)*\s+[\w-]+:\s*\n(?:\s*#.*\n)*\s+name:\s*['\"]?([\w-]+)", text, re.M)
     return m.group(1) if m else None
+
+
+def resolve_app(arg: Optional[str], apps_dir: pathlib.Path = APP_DIR.parent) -> tuple[str, Optional[str]]:
+    """(app folder, deployed name or None): ``--app`` names a folder; a value that is not one is the deployed name."""
+    if not arg:
+        return DEFAULT_APP, None
+    if (apps_dir / arg).is_dir():
+        return arg, None
+    return DEFAULT_APP, arg
 
 
 def _v(obj, *names):
@@ -96,7 +107,8 @@ def local_checks(app_dir: pathlib.Path, run=subprocess.run, say=print) -> list[s
 def main(argv=None, workspace_client=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--profile", default=None, help="Databricks CLI profile (required)")
-    p.add_argument("--app", default=None, help="the app name (default: the bundle's)")
+    p.add_argument("--app", default=None, help="the app folder under examples/apps (default: genie_map)")
+    p.add_argument("--name", default=None, help="the deployed app name (default: the bundle's)")
     p.add_argument("--deploy", action="store_true", help="run gbx:app:deploy first")
     p.add_argument("--local-checks", action="store_true", help="run pnpm lint and pnpm test first")
     p.add_argument("--path", default="/", help="the URL path to GET (default /)")
@@ -105,20 +117,22 @@ def main(argv=None, workspace_client=None) -> int:
     args = p.parse_args(argv)
     if not args.profile:
         p.error("--profile is required: no profile is picked for you")
-    name = args.app or bundle_app_name()
+    folder, legacy_name = resolve_app(args.app)
+    app_dir = APP_DIR.parent / folder
+    name = args.name or legacy_name or bundle_app_name(app_dir)
     if not name:
-        p.error("no app name in the bundle: pass --app")
+        p.error("no app name in the bundle: pass --name")
     print(f"=== gbx:app:verify {name} ===")
     print(f"    profile: {args.profile}; checks: {'local lint+test, ' if args.local_checks else ''}"
           f"{'deploy, ' if args.deploy else ''}RUNNING within {args.wait_min} min, GET {args.path} answers 2xx")
 
     if args.local_checks:
-        problems = local_checks(APP_DIR)
+        problems = local_checks(app_dir)
         if problems:
             print("!!! " + "; ".join(problems))
             return 1
     if args.deploy:
-        res = subprocess.run(["bash", str(DEPLOY_SH), "--profile", args.profile])
+        res = subprocess.run(["bash", str(DEPLOY_SH), "--app", folder, "--profile", args.profile])
         if res.returncode != 0:
             print(f"!!! gbx:app:deploy failed (exit {res.returncode})")
             return 1

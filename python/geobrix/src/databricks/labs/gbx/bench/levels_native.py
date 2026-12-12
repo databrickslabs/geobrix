@@ -129,6 +129,14 @@ JVM_SPECS = (
     ("gbx_bng_cellunion", _CHIPFP, "jv_bng_chips", f"gbx_bng_cellunion({_CHIP_L}, {_CHIP_R})", ""),
     ("gbx_bng_cellintersection", _CHIPFP, "jv_bng_chips", f"gbx_bng_cellintersection({_CHIP_L}, {_CHIP_R})", ""),
 )  # fmt: skip
+# The same call over plain ISO WKB (BINARY) in the native session: the builder passes BINARY through, a GEOMETRY goes in as EWKB. Label `wkb-`:
+# the forms are `native-wkb-l1` and `native-wkb-l3`, over the input of the GEOMETRY pair. `gbx_st_transformcrs` names the CRS of the
+# plain WKB (it carries no SRID); the JVM serves plain WKB only.
+_WKB_G27700 = "st_asbinary(st_geomfromwkt(wkt, 27700))"
+WKB_SPECS = (
+    ("gbx_bng_polyfill", _ARRAY, "bng_polys", "gbx_bng_polyfill(" + _WKB_G27700 + ", 3)", "wkb-"),
+    ("gbx_st_transformcrs", _BYTES, "nk_wgs84_polys", "gbx_st_transformcrs(st_asbinary(st_geomfromwkt(wkt, 4326)), 'EPSG:32633', 'EPSG:4326')", "wkb-"),
+)  # fmt: skip
 # the pairs of `SPECS` that also have a JVM form
 JVM_ALSO = ("gbx_st_transformcrs",)
 # the pairs of `SPECS` with no SQL kernel
@@ -154,6 +162,10 @@ def forms() -> List[Form]:
         if fn in JVM_ALSO:
             out.append(_form(fn, "L1", "l1", label, inp, sql, _L1_COMPUTES))
     for fn, shape, inp, call, label in JVM_SPECS:
+        sql = shape.format(call=call)
+        out.append(_form(fn, "L3", "l3", label, inp, sql, _ALL_COMPUTES))
+        out.append(_form(fn, "L1", "l1", label, inp, sql, _L1_COMPUTES))
+    for fn, shape, inp, call, label in WKB_SPECS:
         sql = shape.format(call=call)
         out.append(_form(fn, "L3", "l3", label, inp, sql, _ALL_COMPUTES))
         out.append(_form(fn, "L1", "l1", label, inp, sql, _L1_COMPUTES))

@@ -73,6 +73,18 @@ def test_the_jvm_forms_are_named_native_l1_and_pair_with_native_l3():
     )
 
 
+def test_the_plain_wkb_legs_pair_l1_with_l3_over_binary_in_a_native_session():
+    ids = {lf.form_id(f): f for f in lf.FORMS["NK"]}
+    for fn in ("gbx_bng_polyfill", "gbx_st_transformcrs"):
+        l1, l3 = ids[f"{fn}:native-wkb-l1"], ids[f"{fn}:native-wkb-l3"]
+        assert (l1.level, l3.level) == ("L1", "L3")
+        assert l1.sql == l3.sql and l1.input == l3.input
+        assert "st_asbinary(" in l1.sql and "AS GEOMETRY" not in l1.sql
+        assert levels.is_native_form(l1)
+        # the GEOMETRY pair of the function is still there, with a different SQL
+        assert ids[f"{fn}:native-l1"].sql != l1.sql
+
+
 def test_a_jvm_form_runs_on_dedicated_compute_only_and_needs_the_jar():
     for f in lf.FORMS["NK"]:
         if f.level == "L1":

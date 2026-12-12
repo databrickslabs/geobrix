@@ -6,8 +6,13 @@ Steps (`--steps`, default all):
 2. `monster`  the geometries with more than 50,000 vertices: `monster_parts` (`gbx_st_subdivide`, 256 vertices a part) and
               `monster_chips` (H3 cells at resolution 8, `h3_tessellateaswkb`).
 3. `tiles`    a pyramid for each layer and band (`gbx_st_asmvt_pyramid`), with the time of each, then the tile table
-              `<catalog>.<schema>.tiles` (`gbx_tiles_write`) with the tileset `vector_basin`, and `tile_stats`.
-4. `publish`  the PMTiles archive `<volume>/tiles/vector_basin.pmtiles` (`gbx_tiles_to_pmtiles`) and a check of its header.
+              `<catalog>.<schema>.tiles_mvt` (`gbx_tiles_write`, gzipped tiles) with the tileset `vector_basin`, and `tile_stats`.
+4. `publish`  the PMTiles archive `<volume>/tiles/vector_basin.pmtiles` (`gbx_tiles_to_pmtiles`, gzip in its header) and a check of it.
+
+Choices (the bundle README lists them): the `lod_*`, `monster_*`, `tile_stats` and tile tables are Delta tables this task writes,
+not pipeline datasets; the watershed levels draw in their own zooms; the wells are thinned at z5-9; a geometry of more than
+50,000 vertices is cut along the z7 grid before its pyramid (with a buffer margin, keeping only its own cell's tiles); the tiles are
+gzipped; and the MVT tilesets have a tile table of their own (`tiles_mvt`), because a tile table holds one tile type.
 
     python tiles/tiles_task.py --catalog <catalog> --schema <schema> --volume <volume> [--steps lod,monster] [--layers roads]
 """
@@ -174,12 +179,13 @@ def write_stats(spark, c, timings):
 
 def write_tiles(spark, c):
     scratch = fq(c, SCRATCH)
-    table = fq(c, "tiles")
+    table = fq(c, V.TILE_TABLE)
     t0 = time.time()
-    frame = spark.table(scratch).select("z", "x", "y", "mvt_bytes")
-    V.write_tileset(spark, frame, table, V.TILESET, metadata={"name": V.TILESET, "attribution": ATTRIBUTION, "vector_layers": V.vector_layers_metadata()})
+    frame = V.gzip_tiles(spark.table(scratch).select("z", "x", "y", "mvt_bytes"))
+    meta = {"name": V.TILESET, "attribution": ATTRIBUTION, "vector_layers": V.vector_layers_metadata()}
+    V.write_tileset(spark, frame, table, V.TILESET, metadata=meta, tile_compression="gzip")
     secs = time.time() - t0
-    comment(spark, table, "Map tiles keyed by the PMTiles tile id: one row for each tile of each tileset. The tileset vector_basin holds the basin's vector layers.")
+    comment(spark, table, "Vector tiles (MVT, gzip) keyed by the PMTiles tile id: one row for each tile of each tileset. The tileset vector_basin holds the basin's vector layers. A tile table holds one tile type; the raster tilesets are in tiles_png, tiles_jpeg and tiles_webp.")
     say(f"TILES-WRITE {table} tileset {V.TILESET}: {secs:.1f}s")
     spark.sql(f"DROP TABLE IF EXISTS {scratch}")
     return table, secs
@@ -311,7 +317,7 @@ def main(argv=None):
         say(f"HERO bands (vertices): {hero_bands(spark, c)}")
     if "monster" in steps:
         build_monster(spark, c)
-    table = fq(c, "tiles")
+    table = fq(c, V.TILE_TABLE)
     if "tiles" in steps:
         timings = run_jobs(spark, c, layers, ns.max_zoom)
         stats = write_stats(spark, c, timings)

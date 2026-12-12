@@ -6,9 +6,20 @@ A tileset `vector_basin` has five layers. Each draws from a level-of-detail band
 `lod_<layer>` holds the simplified geometries and the original (band 3). Wells are points, so they have no bands and are
 tiled from the `wells` table. The layers start at z5, and the roads at z9, so the basin zooms are not full of roads.
 
-A pyramid clips a geometry once for each tile its box covers. A geometry with more than `MONSTER_VERTICES` vertices is cut into
-the cells of one zoom level first (`monster.cells`), and each cell gets its own pyramid. A piece reaches a tile buffer
-past its cell and keeps only the tiles of its own cell, so a tile has the pieces of one cell and no outline at the cut.
+Choices that shape the tiles (each is also in the bundle README):
+
+- **The watershed levels draw in their own zooms** (HU4 at z5-7, HU8 at z8-10, HU12 at z11-15). They are nested, so drawn
+  together they would lie on top of each other.
+- **The wells are thinned at the low zooms** (`WELL_THINNING`): one in 16 at z5-7, one in 8 at z8, one in 2 at z9, all from z10.
+  With all 213,057 wells the largest tile was 2.4 MB at z5. A well drawn at a low zoom is drawn at every higher one.
+- **A monster polygon is cut along the z7 grid** before its pyramid. A pyramid clips the whole geometry once for each tile in
+  its box: 3.9 ms for each of about 390,000 tiles of the hero at z14-15, about 26 minutes in one task. Each cut piece reaches a
+  tile buffer past its cell and keeps only the tiles of its own cell (`monster.owned`), so a tile has the pieces of one cell
+  and no outline shows at the cut. Only geometries of more than `MONSTER_VERTICES` vertices are cut.
+- **The tiles are gzipped** (`gzip_tiles`) and the table and the archive say so: the largest tile is 3 times smaller and the
+  archive 22%.
+- **The tile table is one for the MVT type**: `tiles_mvt`. A GeoBrix tile table holds one tile type, so the raster tilesets
+  have their own tables, and a view unions them.
 """
 
 import os
@@ -154,11 +165,32 @@ def vector_layers_metadata():
     return out
 
 
-def write_tileset(spark, frame, table: str, tileset: str, metadata=None):
+def gzip_tiles(frame, col: str = "mvt_bytes"):
+    """`frame` with the tile bytes of `col` gzipped (level 6, no timestamp, so the same tile gives the same bytes).
+
+    `gbx_tiles_write` merges the gzipped tiles of one key and writes the merged tile gzipped, and the table property
+    `gbx.tiles.tile_compression` and the PMTiles header then say `gzip`.
+    """
+    import gzip
+
+    import pandas as pd
+    from pyspark.sql.functions import pandas_udf
+    from pyspark.sql.types import BinaryType
+
+    @pandas_udf(BinaryType())
+    def _gz(blobs: pd.Series) -> pd.Series:
+        return blobs.map(lambda b: None if b is None else gzip.compress(bytes(b), 6, mtime=0))
+
+    return frame.withColumn(col, _gz(F.col(col)))
+
+
+def write_tileset(spark, frame, table: str, tileset: str, metadata=None, tile_compression=None):
     """Write `frame` (`z`, `x`, `y`, `mvt_bytes`) to the tile table as one tileset; the other tilesets stay as they are.
 
     A new table is created. In an existing tile table the tileset's old tiles are deleted first, then the new ones appended
-    (an `append` refuses a key that exists, so a tile of the old tileset cannot survive). Returns the table name.
+    (an `append` refuses a key that exists, so a tile of the old tileset cannot survive). `tile_compression` is stated to the
+    writer ("gzip" for payloads from `gzip_tiles`). A tile table holds one tile type: write only MVT tilesets to it. Returns the
+    table name.
     """
     import re
 
@@ -171,7 +203,9 @@ def write_tileset(spark, frame, table: str, tileset: str, metadata=None):
     if spark.catalog.tableExists(table):
         spark.sql(f"DELETE FROM {table} WHERE tileset = '{tileset}'")
         mode = "append"
-    return gbx_tiles_write(df, table, mode=mode, tileset_col="tileset", payload_col="mvt_bytes", metadata=metadata)
+    return gbx_tiles_write(df, table, mode=mode, tileset_col="tileset", payload_col="mvt_bytes", metadata=metadata, tile_compression=tile_compression)
 
 
-__all__ = ["LAYERS", "TILESET", "plan", "tile_rows", "write_tileset", "band_for_zoom", "MIN_ZOOM", "MAX_ZOOM"]
+TILE_TABLE = "tiles_mvt"  # the tile table of the MVT tilesets; raster tilesets have `tiles_png`, `tiles_jpeg`, `tiles_webp`
+
+__all__ = ["LAYERS", "TILESET", "TILE_TABLE", "plan", "tile_rows", "gzip_tiles", "write_tileset", "band_for_zoom", "MIN_ZOOM", "MAX_ZOOM"]

@@ -30,6 +30,7 @@ BAND_TOLERANCE = {0: 0.01, 1: 0.001, 2: 0.0001, 3: None}
 
 # A pyramid clips the geometry once for each tile in its box, so a geometry with this many vertices is cut into cells of
 # `CELL_ZOOM` first and each cell gets its own pyramid: 4 ms for each of the 390,000 tiles of the hero at z14 and z15 is 26 min.
+# Each piece reaches a tile buffer past its cell (`tile_margin`) and keeps only the tiles of its cell (`owned`), so no outline shows at a cut.
 CELL_ZOOM = 7
 
 

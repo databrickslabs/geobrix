@@ -239,8 +239,8 @@ def test_pyramid_tiles_round_trip_through_pmtiles(tmp_path, delta_spark):
     from databricks.labs.gbx.vectorx import functions as vx
 
     pyramid = vx.st_asmvt_pyramid(small_layer, "geom_wkb", "attrs", 5, 7, "federal_land", 4096).select("z", "x", "y", "mvt_bytes")
-    table = "strata_rt.tiles"
-    V.write_tileset(spark, pyramid, table, "vector_basin", metadata={"name": "vector_basin", "vector_layers": V.vector_layers_metadata()})
+    table = f"strata_rt.{V.TILE_TABLE}"
+    V.write_tileset(spark, V.gzip_tiles(pyramid), table, "vector_basin", metadata={"name": "vector_basin", "vector_layers": V.vector_layers_metadata()}, tile_compression="gzip")
     before = _signature(spark, table, "vector_basin")
     assert before and {z for z, *_ in before} == {5, 6, 7}
 
@@ -250,12 +250,29 @@ def test_pyramid_tiles_round_trip_through_pmtiles(tmp_path, delta_spark):
     from databricks.labs.gbx.pmtiles import pmtiles_info
 
     info = pmtiles_info(archive)
-    assert info["tile_type"] == "mvt" and (info["min_zoom"], info["max_zoom"]) == (5, 7) and info["tile_count"] == len(before)
+    assert info["tile_type"] == "mvt" and info["tile_compression"] == "gzip"
+    assert (info["min_zoom"], info["max_zoom"]) == (5, 7) and info["tile_count"] == len(before)
+    stored = [bytes(r.tile) for r in spark.table(table).select("tile").collect()]
+    assert all(b[:2] == b"\x1f\x8b" for b in stored)  # every merged tile is gzip
+    assert {f["properties"]["hero"] for b in stored for f in decode(b)["federal_land"]["features"]} == {0, 1}
     assert {m["id"] for m in info["metadata"]["vector_layers"]} == {"watersheds", "federal_land", "pipelines", "roads", "wells"}
 
     back = "strata_rt.tiles_back"
     gbx_tiles_from_pmtiles(spark, archive, back, tileset="vector_basin", tileset_col="tileset")
     assert _signature(spark, back, "vector_basin") == before
+
+
+def test_gzip_tiles_are_gzip_the_same_mvt_and_stable(spark):
+    tile = bytes(mapbox_vector_tile.encode({"name": "l", "features": [{"geometry": "POINT(1 1)", "properties": {"hero": 1}}]}))
+    df = spark.createDataFrame([(5, 1, 1, tile), (5, 2, 2, tile)], "z int, x int, y int, mvt_bytes binary")
+    rows = V.gzip_tiles(df).collect()
+    assert len(rows) == 2 and all(bytes(r.mvt_bytes)[:2] == b"\x1f\x8b" for r in rows)
+    assert all(gzip.decompress(bytes(r.mvt_bytes)) == tile for r in rows)
+    assert bytes(rows[0].mvt_bytes) == bytes(rows[1].mvt_bytes)  # no timestamp in the header
+
+
+def test_the_mvt_tilesets_have_their_own_tile_table():
+    assert V.TILE_TABLE == "tiles_mvt"
 
 
 def test_writing_a_tileset_again_replaces_it_and_keeps_the_others(delta_spark):

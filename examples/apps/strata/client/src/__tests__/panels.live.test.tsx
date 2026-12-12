@@ -222,7 +222,7 @@ describe("the engine panel", () => {
     await click(byText("button", /Lease B: escarpment/));
     await click(byText("button", /Save the AOI/));
     const [name, , wkt] = save.mock.calls[0] as unknown as string[];
-    expect(name).toBe("Escarpment AOI");
+    expect(name).toBe("Lease B: escarpment");
     expect(wkt).toBe(AOIS.escarpment.wkt);
   });
 
@@ -267,7 +267,7 @@ describe("the engine panel", () => {
     await click(byText("button", /Save the AOI/));
     expect(save).toHaveBeenCalledTimes(1);
     const [name, note, wkt] = save.mock.calls[0] as unknown as string[];
-    expect(name).toBe("Hero AOI");
+    expect(name).toBe("Lease A: basin floor");
     expect(note.length).toBeGreaterThan(0);
     expect(wkt).toMatch(/^POLYGON/);
     expect(container.textContent).toContain("Saved as AOI #7");
@@ -358,10 +358,10 @@ describe("the agent panel", () => {
     mount(<Agent overMap ask={(async () => answer) as never} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     await click(byText("button", /Ask it for this lease/));
-    expect(box.value).toBe("Wells in Lease A (hero) on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
     act(() => chooseLease("escarpment"));
     await click(byText("button", /Ask it for this lease/));
-    expect(box.value).toBe("Wells in Lease B (escarpment) on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.");
     act(() => drawnAoi.set({ corners: SQUARE, wkt: DRAWN_WKT, areaKm2: 24 }));
     expect(byText("button", /Ask it for this lease/)).toBeUndefined();
     expect(container.querySelector(".agent-followup")).toBeNull();
@@ -376,10 +376,10 @@ describe("the agent panel", () => {
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
     expect(container.querySelector(".agent-followup")?.textContent).toContain("No falling gauge is near either lease, so nothing matches.");
     await click(byText("button", /Ask it for this lease/));
-    expect(box.value).toBe("Wells in Lease A (hero) on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
     expect(ask).not.toHaveBeenCalled();
     await click(byText("button", /^Ask$/));
-    expect(ask.mock.calls[0][0]).toBe("Wells in Lease A (hero) on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(ask.mock.calls[0][0]).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
     // An empty answer is said as one: not "the answer appears here", and not a blank.
     expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
     expect(container.querySelector(".panel-note")?.textContent).toBe("No rows: nothing matches.");

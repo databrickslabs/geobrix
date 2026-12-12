@@ -24,7 +24,9 @@ export type DrawEvent =
   /** Backspace: take back the last corner. */
   | { type: "undo" }
   /** Escape: stop, keeping nothing. */
-  | { type: "cancel" };
+  | { type: "cancel" }
+  /** Forget a message left by an outline that was refused (a lease was picked, or the area cleared). */
+  | { type: "dismiss" };
 
 export interface DrawnOutline {
   corners: Corner[];
@@ -33,14 +35,23 @@ export interface DrawnOutline {
 }
 
 export const IDLE: DrawState = { status: "idle", corners: [], hover: null, message: null };
-export const HINT = "Click to add corners. Double-click or click the first corner to finish. Esc cancels.";
+export const HINT = "Click corners. Double-click to finish. Esc cancels.";
 const NEEDS_THREE = "Click at least three corners, then double-click to finish.";
+
+/** How close, in screen pixels, a click must be to the first corner to close the outline. */
+export const CLOSE_RADIUS_PX = 12;
+
+/** Whether a click at `at` is on the first corner `first` (both in screen pixels). */
+export function isNearFirst(first: { x: number; y: number } | null | undefined, at: { x: number; y: number }): boolean {
+  return !!first && Math.hypot(first.x - at.x, first.y - at.y) <= CLOSE_RADIUS_PX;
+}
 
 const same = (a: Corner, b: Corner): boolean => a[0] === b[0] && a[1] === b[1];
 
 /** One step of the machine. `done` is set when the outline was closed and passed the checks: the caller keeps it. */
 export function step(state: DrawState, event: DrawEvent): { state: DrawState; done?: DrawnOutline } {
   if (event.type === "start") return { state: { status: "drawing", corners: [], hover: null, message: HINT } };
+  if (event.type === "dismiss") return { state: state.status === "idle" && state.message ? IDLE : state };
   if (state.status !== "drawing") return { state };
   switch (event.type) {
     case "move":

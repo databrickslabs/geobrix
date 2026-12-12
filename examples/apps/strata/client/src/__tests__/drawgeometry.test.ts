@@ -1,7 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { AOIS, DrawnAoiStore, chooseLease, aoiChoice, drawnAoi, stepView, viewForCorners, wellsAoiWkt, currentDrawn } from "../aoi";
 import type { Corner } from "../draw/machine";
-import { MAX_DRAWN_KM2, checkCorners, cornersAreaKm2, cornersToWkt, crossesItself } from "../../../server/aoiGeometry";
+import { MAX_DRAWN_KM2, MAX_DRAWN_SPAN_DEG, checkCorners, cornersAreaKm2, cornersToWkt, crossesItself, inRings, wktRings } from "../../../server/aoiGeometry";
+import { recordedClient, wellsInAoi } from "../queries/client";
 
 const SQUARE: Corner[] = [[-103.7, 31.9], [-103.66, 31.9], [-103.66, 31.94], [-103.7, 31.94]];
 
@@ -61,6 +62,29 @@ describe("the checks on a drawn outline", () => {
     expect(checkCorners(many.slice(0, 200))).toMatchObject({ ok: true });
   });
 
+  test("the box around the outline is capped too: a long thin strip under the area cap, and one that wraps the globe, are refused", () => {
+    expect(MAX_DRAWN_SPAN_DEG).toBe(0.25);
+    // About 1000 km by 90 m: 92 km2.
+    const strip = checkCorners([[-110, 32], [-99, 32], [-99, 32.0008], [-110, 32.0008]]);
+    expect(strip).toEqual({ ok: false, error: "That outline is too long. Keep it within about 25 km from end to end." });
+    // 360 degrees round, 75 km2.
+    const world = checkCorners([[-179.9, 32], [179.9, 32], [179.9, 32.00002], [-179.9, 32.00002]]);
+    expect(world).toMatchObject({ ok: false, error: expect.stringMatching(/too long/) });
+    // The same on the other axis, and a thin diagonal.
+    expect(checkCorners([[0, 0], [0.002, 0], [0.002, 0.3], [0, 0.3]])).toMatchObject({ ok: false, error: expect.stringMatching(/too long/) });
+    expect(checkCorners([[0, 0], [0.26, 0.26], [0.2601, 0.2599]])).toMatchObject({ ok: false });
+    // Just inside the span is fine when the area is small.
+    expect(checkCorners([[0, 0], [0.249, 0], [0.249, 0.0005], [0, 0.0005]])).toMatchObject({ ok: true });
+  });
+
+  test("the 100 km2 boundary: 99.9 is fine, 100.4 is not (at the equator a side of 0.0899 degrees is 99.9 km2)", () => {
+    const box = (d: number): Corner[] => [[0, 0], [d, 0], [d, d], [0, d]];
+    expect(checkCorners(box(0.0899))).toMatchObject({ ok: true });
+    expect(cornersAreaKm2(box(0.0899))).toBeCloseTo(99.9, 0);
+    expect(checkCorners(box(0.0901))).toMatchObject({ ok: false, error: expect.stringMatching(/over the 100 km² limit/) });
+    expect(checkCorners(box(0.1))).toMatchObject({ ok: false });
+  });
+
   test("the WKT is closed, rounded to six decimals, and read back to the same corners", () => {
     const wkt = cornersToWkt([[-103.7000004, 31.9], [-103.66, 31.9], [-103.66, 31.94]]);
     expect(wkt).toBe("POLYGON((-103.7 31.9, -103.66 31.9, -103.66 31.94, -103.7 31.9))");
@@ -114,11 +138,43 @@ describe("the drawn area is the current AOI", () => {
     const wide = { id: "eng-tiles", aoi_switch: true, view: { center: AOIS.hero.view.center, zoom: 12 } };
     const plain = { id: "p", view: { center: [-103.6, 31.9] as [number, number], zoom: 7 } };
     expect(stepView(flight, "hero", d)).toBe(d.view);
-    expect(stepView(wide, "hero", d)).toEqual({ center: d.view.center, zoom: 12 });
+    // The engine map keeps its own zoom, but a drawn area longer than it shows is framed whole (never zoomed in past it).
+    expect(stepView(wide, "hero", d)).toEqual({ center: d.view.center, zoom: 12, fit: { bounds: d.view.fit!.bounds, maxZoom: 12 } });
     expect(stepView(wide, "hero", d)).toBe(stepView(wide, "hero", d));
     expect(stepView(plain, "hero", d)).toBe(plain.view);
     expect(wellsAoiWkt(flight, "hero", d)).toBe(outline.wkt);
     expect(wellsAoiWkt({ aoi_switch: false }, "hero", d)).toBe(AOIS.hero.wkt);
     drawnAoi.clear();
+  });
+});
+
+describe("recorded wells are cut to the polygon, not its box", () => {
+  const L = "POLYGON((0 0, 10 0, 10 2, 2 2, 2 10, 0 10, 0 0))";
+  const wells = [
+    { well_id: "a", lon: 1, lat: 1 },
+    { well_id: "b", lon: 9, lat: 1 },
+    { well_id: "c", lon: 1, lat: 9 },
+    { well_id: "notch", lon: 8, lat: 8 },
+    { well_id: "out", lon: 20, lat: 20 },
+  ];
+
+  test("a point in the notch of an L-shape is out; a hole is out; a multipolygon keeps both parts", () => {
+    expect(wellsInAoi(wells, L).map((r) => r.well_id)).toEqual(["a", "b", "c"]);
+    expect(wktRings("POLYGON((0 0,10 0,10 10,0 10,0 0),(3 3,7 3,7 7,3 7,3 3))")).toHaveLength(2);
+    const holed = wktRings("POLYGON((0 0,10 0,10 10,0 10,0 0),(3 3,7 3,7 7,3 7,3 3))");
+    expect(inRings(holed, 5, 5)).toBe(false);
+    expect(inRings(holed, 1, 1)).toBe(true);
+    const two = wktRings("MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,6 5,6 6,5 5)))");
+    expect(inRings(two, 0.8, 0.2)).toBe(true);
+    expect(inRings(two, 5.8, 5.2)).toBe(true);
+    expect(inRings(two, 3, 3)).toBe(false);
+  });
+
+  test("the recorded client answers the wells of the area asked for, by polygon", async () => {
+    const out = await recordedClient({ aoi_wells: wells }).run("aoi_wells", { aoi_wkt: L });
+    expect(out.rows.map((r) => r.well_id)).toEqual(["a", "b", "c"]);
+    // No WKT, or text with no ring, leaves the rows alone.
+    expect(wellsInAoi(wells, undefined)).toHaveLength(5);
+    expect(wellsInAoi(wells, "nothing")).toHaveLength(5);
   });
 });

@@ -1,4 +1,5 @@
 import { tableFromIPC } from "apache-arrow";
+import { inRings, wktRings } from "../../../server/aoiGeometry";
 
 export type Row = Record<string, unknown>;
 export type ResultSource = "live" | "recorded";
@@ -73,18 +74,12 @@ export function analyticsClient(fetchFn: typeof fetch = fetch, base = ANALYTICS_
   };
 }
 
-/** The wells (rows with `lon` and `lat`) inside the box of an AOI's WKT: what `aoi_wells.sql` returns for that AOI. The AOIs are rectangles. */
+/** The wells (rows with `lon` and `lat`) inside the polygon of an AOI's WKT: what `aoi_wells.sql` returns for that AOI. */
 export function wellsInAoi(rows: Row[], wkt: unknown): Row[] {
   if (typeof wkt !== "string") return rows;
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (const m of wkt.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)) {
-    xs.push(Number(m[1]));
-    ys.push(Number(m[2]));
-  }
-  if (xs.length === 0) return rows;
-  const [w, e, s, n] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  return rows.filter((r) => Number(r.lon) >= w && Number(r.lon) <= e && Number(r.lat) >= s && Number(r.lat) <= n);
+  const rings = wktRings(wkt);
+  if (rings.length === 0) return rows;
+  return rows.filter((r) => inRings(rings, Number(r.lon), Number(r.lat)));
 }
 
 /** The recorded results of each query, for the Recorded switch and for a live query that fails. The wells are cut to the AOI asked for. */

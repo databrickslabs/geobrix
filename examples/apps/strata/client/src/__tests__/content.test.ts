@@ -91,8 +91,8 @@ describe("the engine lines and the agent question", () => {
     const f = explainers["agent-genie"].followup!;
     expect(f.prompt).toBe("Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.");
     // {lease} becomes the name of the lease on the switch, so the question reads as the story says it.
-    expect(leaseQuestion(f.prompt, AOIS.hero.askName)).toBe("Wells in Lease A (hero) on slopes over 10% inside watersheds whose gauges are falling.");
-    expect(leaseQuestion(f.prompt, AOIS.escarpment.askName)).toBe("Wells in Lease B (escarpment) on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(leaseQuestion(f.prompt, AOIS.hero.label)).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(leaseQuestion(f.prompt, AOIS.escarpment.label)).toBe("Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.");
     expect(f.note).toMatch(/No falling gauge/);
     expect(f.note).toMatch(/nothing matches/);
     expect(f.note).toMatch(/right answer/);

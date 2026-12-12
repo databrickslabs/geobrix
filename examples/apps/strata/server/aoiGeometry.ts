@@ -8,6 +8,12 @@ export const MAX_DRAWN_KM2 = 100;
 /** Below this the outline is a sliver, not an area. */
 export const MIN_DRAWN_KM2 = 0.01;
 export const MAX_DRAWN_CORNERS = 200;
+/**
+ * The longest side of the box around a drawn area, in degrees (about 25 km at 32 N). The raster read of the screening report
+ * covers the box, not the shape, so a thin strip under the area cap could still be a very long read. A span that wraps the
+ * globe is far over this.
+ */
+export const MAX_DRAWN_SPAN_DEG = 0.25;
 
 /** Kilometres in a degree of latitude (a sphere of the mean Earth radius). */
 const KM_PER_DEG = 111.195;
@@ -71,6 +77,11 @@ export function checkCorners(corners: Corner[]): CornersCheck {
   const areaKm2 = cornersAreaKm2(corners);
   if (areaKm2 < MIN_DRAWN_KM2) return { ok: false, error: "That area is too small. Draw a larger one." };
   if (areaKm2 > MAX_DRAWN_KM2) return { ok: false, error: `That area is ${fmtKm2(areaKm2)} km², over the ${MAX_DRAWN_KM2} km² limit for a lease. Draw a smaller one.` };
+  const xs = corners.map((c) => c[0]);
+  const ys = corners.map((c) => c[1]);
+  if (Math.max(...xs) - Math.min(...xs) > MAX_DRAWN_SPAN_DEG || Math.max(...ys) - Math.min(...ys) > MAX_DRAWN_SPAN_DEG) {
+    return { ok: false, error: "That outline is too long. Keep it within about 25 km from end to end." };
+  }
   return { ok: true, areaKm2 };
 }
 
@@ -80,4 +91,31 @@ const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 export function cornersToWkt(corners: Corner[]): string {
   const ring = [...corners, corners[0]].map(([x, y]) => `${r6(x)} ${r6(y)}`);
   return `POLYGON((${ring.join(", ")}))`;
+}
+
+/** The rings of a POLYGON or MULTIPOLYGON in WKT: every innermost parenthesis group, as corners. For a point-in-area test with `inRings`. */
+export function wktRings(wkt: string): Corner[][] {
+  const rings: Corner[][] = [];
+  for (const m of wkt.matchAll(/\(([^()]+)\)/g)) {
+    const ring: Corner[] = [];
+    for (const pair of m[1].split(",")) {
+      const [x, y] = pair.trim().split(/\s+/).map(Number);
+      if (Number.isFinite(x) && Number.isFinite(y)) ring.push([x, y]);
+    }
+    if (ring.length >= 3) rings.push(ring);
+  }
+  return rings;
+}
+
+/** Even-odd test across every ring: a hole is outside, and so is a notch. */
+export function inRings(rings: Corner[][], x: number, y: number): boolean {
+  let hit = false;
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i];
+      const [xj, yj] = ring[j];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+    }
+  }
+  return hit;
 }

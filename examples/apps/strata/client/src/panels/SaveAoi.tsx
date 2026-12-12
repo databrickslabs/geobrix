@@ -4,7 +4,7 @@ import { useRecordedGuard } from "./recordedGuard";
 import { engineResults } from "./results";
 
 /** The Lakebase half of Act 4: save the AOI with a note as a row, then ask PostGIS how many wells fall inside it. */
-export function SaveAoi({ wkt, defaultName = "Hero AOI", api = defaultApi, className, blocked }: { wkt: string; defaultName?: string; api?: Api; className?: string; blocked?: string }) {
+export function SaveAoi({ wkt, defaultName = "My area", api = defaultApi, className, blocked }: { wkt: string; defaultName?: string; api?: Api; className?: string; blocked?: string }) {
   const guard = useRecordedGuard();
   const [name, setName] = useState(defaultName);
   const [note, setNote] = useState("Pad 3, north of the ridge");

@@ -6,7 +6,7 @@ import type { Api } from "../api";
 import { AOIS, aoiChoice, drawnAoi } from "../aoi";
 import type { DrawingView, MapController } from "../map/controller";
 import type { LayerLoader } from "../map/loader";
-import { MapStage } from "../map/MapStage";
+import { MapStage, framePadding } from "../map/MapStage";
 import { AoiStats } from "../panels/AoiStats";
 import { AoiSwitch } from "../panels/AoiSwitch";
 import { Engines } from "../panels/Engines";
@@ -73,7 +73,7 @@ describe("the draw tool beside the lease switch", () => {
     await click(container.querySelector("[data-draw]"));
     expect(drawSession.isDrawing()).toBe(true);
     expect(container.querySelector("[data-draw]")?.textContent).toBe("Cancel drawing");
-    expect(container.querySelector(".aoi-note")?.textContent).toContain("Click to add corners. Double-click or click the first corner to finish. Esc cancels.");
+    expect(container.querySelector(".aoi-note")?.textContent).toContain("Click corners. Double-click to finish. Esc cancels.");
 
     await draw(...SQUARE);
     act(() => drawSession.dispatch({ type: "finish" }));
@@ -248,5 +248,33 @@ describe("the map stage and the draw tool", () => {
     });
     expect(seen.at(-1)).toMatchObject({ active: false, corners: [] });
     expect(seen.at(-1)?.drawn).toEqual(SQUARE);
+  });
+});
+
+describe("the room the explainer panel leaves", () => {
+  const rect = (left: number, right: number) => ({ left, right, width: right - left, top: 0, bottom: 100, height: 100, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+  test("a margin all round, and on the left the right edge of the panel over the map plus the margin", () => {
+    document.body.innerHTML = `<main class="stage-host"><div class="map-canvas"></div><section class="stage-panel over-map"><div class="panel-head"></div><div class="panel-body"></div></section></main>`;
+    const host = document.querySelector(".stage-host") as HTMLElement;
+    host.getBoundingClientRect = () => rect(0, 1280);
+    (document.querySelector(".panel-head") as HTMLElement).getBoundingClientRect = () => rect(51, 422);
+    (document.querySelector(".panel-body") as HTMLElement).getBoundingClientRect = () => rect(51, 380);
+    expect(framePadding(document.querySelector(".map-canvas"))).toEqual({ top: 28, right: 28, bottom: 28, left: 450 });
+    // A step with no panel over the map keeps the margin only; so does no element at all.
+    document.body.innerHTML = `<main class="stage-host"><div class="map-canvas"></div></main>`;
+    expect(framePadding(document.querySelector(".map-canvas"))).toEqual({ top: 28, right: 28, bottom: 28, left: 28 });
+    expect(framePadding(null)).toEqual({ top: 28, right: 28, bottom: 28, left: 28 });
+    document.body.innerHTML = "";
+  });
+
+  test("the map is asked to frame a view in that room", async () => {
+    const moves: (unknown | undefined)[] = [];
+    const controller: MapController = { apply: () => undefined, moveTo: (_v, _j, padding) => void moves.push(padding), setGauges: () => undefined, resize: () => undefined, destroy: () => undefined };
+    const loader: LayerLoader = { load: async () => ({ ids: [], tilesets: {}, wells: [] }) };
+    container.innerHTML = "";
+    mount(<MapStage view={{ center: [-103.6, 31.9], zoom: 7 }} layers={[]} tileSource="volume" requestId={1} loader={loader} visible dimmed={false} createController={async () => controller} />);
+    await flush();
+    expect(moves.at(-1)).toEqual({ top: 28, right: 28, bottom: 28, left: 28 });
   });
 });

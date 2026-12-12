@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { presetAoiWkt } from "../aoi";
 import { makeLakebase, type PgLike } from "../routes/lakebase";
 
 const SQUARE = "POLYGON((-103.7 31.95,-103.6 31.95,-103.6 32.0,-103.7 32.0,-103.7 31.95))";
@@ -39,6 +40,20 @@ describe("saving an AOI", () => {
     await makeLakebase({ pg }).saveAoi({ name: "x'); DROP TABLE saved_aoi; --", note: "", wkt: SQUARE });
     expect(pg.calls[0].text).not.toMatch(/DROP/);
     expect(pg.calls[0].values[0]).toMatch(/DROP TABLE/);
+  });
+
+  test("a drawn area is checked like one: a crossing, an over-size or a very long outline is refused before the insert; the presets are kept", async () => {
+    const pg = fakePg([{ match: /INSERT/, rows: [{ id: 5 }] }]);
+    const lake = makeLakebase({ pg });
+    const bad = [
+      ["a crossing outline", "POLYGON((0 0,0.04 0.04,0.04 0,0 0.04,0 0))", /crosses itself/],
+      ["over 100 km2", "POLYGON((-104 31,-103.7 31,-103.7 31.3,-104 31.3,-104 31))", /100 km²/],
+      ["a long thin strip", "POLYGON((-110 32,-99 32,-99 32.0008,-110 32.0008,-110 32))", /too long/],
+    ] as const;
+    for (const [what, wkt, message] of bad) await expect(lake.saveAoi({ name: "a", note: "", wkt }), what).rejects.toMatchObject({ status: 400, message: expect.stringMatching(message) });
+    expect(pg.calls).toHaveLength(0);
+    await expect(lake.saveAoi({ name: "hero", note: "", wkt: presetAoiWkt("hero") })).resolves.toMatchObject({ id: expect.any(Number) });
+    await expect(lake.saveAoi({ name: "esc", note: "", wkt: presetAoiWkt("escarpment") })).resolves.toMatchObject({ id: expect.any(Number) });
   });
 
   test.each([

@@ -134,6 +134,24 @@ export function validateDrawnAoi(wkt: unknown): DrawnCheck {
   return { ok: true, wkt: base.wkt, areaKm2: check.areaKm2 };
 }
 
+const normalWkt = (w: string): string => w.replace(/\s+/g, " ").trim();
+
+/**
+ * An AOI to keep: a preset lease as it is, any other POLYGON must pass the checks of a drawn area (a saved row is read back by
+ * later queries, so a self-crossing or enormous outline has no business in the table).
+ */
+export function validateSavedAoi(wkt: unknown, dir?: string): AoiCheck {
+  const base = validateAoiWkt(wkt);
+  if (!base.ok) return base;
+  for (const name of Object.keys(PRESET_AOI_FILES) as PresetAoiName[]) {
+    if (normalWkt(base.wkt) === normalWkt(presetAoiWkt(name, dir))) return base;
+  }
+  // A MULTIPOLYGON is not something the draw tool makes: it keeps the general checks only (as before).
+  if (base.type === "MULTIPOLYGON") return base;
+  const drawn = validateDrawnAoi(base.wkt);
+  return drawn.ok ? base : drawn;
+}
+
 export interface Bounds {
   minLon: number;
   minLat: number;

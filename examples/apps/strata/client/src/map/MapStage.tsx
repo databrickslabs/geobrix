@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { drawnAoi } from "../aoi";
+import { aoiChoice, drawnAoi } from "../aoi";
 import { drawSession } from "../draw/session";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { prefersReducedMotion } from "./camera";
-import type { ControllerFactory, MapController } from "./controller";
+import type { ControllerFactory, MapController, Padding } from "./controller";
 import { PALETTE, ROADS_LEGEND, ROADS_MINZOOM, SLOPE_COLOR, SLOPE_LEGEND, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
@@ -28,6 +28,21 @@ export interface MapStageProps {
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
+}
+
+/** The room the map's frame keeps clear: a margin all round, and on the left the explainer panel when one is over the map. */
+export function framePadding(el: Element | null): Padding {
+  const margin = 28;
+  const stage = el?.closest(".stage-host");
+  let left = margin;
+  if (stage) {
+    const edge = stage.getBoundingClientRect().left;
+    for (const part of stage.querySelectorAll(".stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body")) {
+      const r = part.getBoundingClientRect();
+      if (r.width > 0) left = Math.max(left, r.right - edge + margin);
+    }
+  }
+  return { top: margin, right: margin, bottom: margin, left };
 }
 
 const realController: ControllerFactory = (container, initial) => import("./controller").then((m) => m.createMapController(container, initial));
@@ -106,7 +121,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
 
   useEffect(() => {
     // Fly when the map is in view; otherwise take up the new view without a flight nobody sees.
-    controller?.moveTo(view, reducedMotion() || !visibleRef.current);
+    controller?.moveTo(view, reducedMotion() || !visibleRef.current, framePadding(host.current));
     // The camera follows the view's numbers, not the object identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller, view.center[0], view.center[1], view.zoom, view.pitch, view.bearing]);
@@ -117,11 +132,13 @@ export function MapStage({ view, layers, tileSource, theme = "dark", requestId, 
 
   // The draw tool: the outline being drawn and the area drawn before, on the map; the map's mouse events go to the tool.
   const draft = useSyncExternalStore(drawSession.subscribe, drawSession.get);
-  const drawn = useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get).drawn;
-  const drawnCorners = drawn ? drawn.corners : null;
+  const drawnState = useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get);
+  const lease = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
+  const drawnCorners = drawnState.drawn ? drawnState.drawn.corners : null;
+  const current = drawnState.active ? "drawn" : lease;
   useEffect(() => {
-    controller?.setDrawing?.({ active: draft.status === "drawing", corners: draft.corners, hover: draft.hover, drawn: drawnCorners, send: (e) => drawSession.dispatch(e) });
-  }, [controller, draft, drawnCorners, theme]);
+    controller?.setDrawing?.({ active: draft.status === "drawing", corners: draft.corners, hover: draft.hover, drawn: drawnCorners, current, send: (e) => drawSession.dispatch(e) });
+  }, [controller, draft, drawnCorners, current, theme]);
 
   const showSlope = applied?.ids.includes("slope") ?? false;
   // The roads start at z9: a chip is shown where they can be seen.

@@ -45,9 +45,9 @@ html, body, #root { height: 100%; }
   background: linear-gradient(90deg, color-mix(in srgb, var(--bg) 92%, transparent) 0, color-mix(in srgb, var(--bg) 92%, transparent) 30%, color-mix(in srgb, var(--bg) 25%, transparent) 36%, transparent 42%);
 }
 .stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body { max-width: min(470px, 29%); }
-/* The map shows through, so the right of the stage takes the mouse: that is where an area is drawn. */
-.stage-panel.over-map { pointer-events: none; }
-.stage-panel.over-map .panel-head, .stage-panel.over-map .panel-body { pointer-events: auto; }
+/* The map shows through, so the whole stage takes the mouse (an area can be drawn anywhere on the visible map, under the panel's text too): only the controls in the panel keep it. */
+.stage-panel.over-map, .stage-panel.over-map * { pointer-events: none; }
+.stage-panel.over-map :is(button, input, select, textarea, a, label) { pointer-events: auto; }
 .stage-panel.over-map .panel-title { font-size: clamp(24px, 2.4vw, 34px); }
 .panel-title { margin: var(--space-1) 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.15; max-width: 24ch; }
 .panel-lead { margin: 0; color: var(--text-muted); font-size: var(--fs-3); max-width: 70ch; }

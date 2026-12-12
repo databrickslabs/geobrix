@@ -243,7 +243,7 @@ function LakebaseCard({ api }: { api: Api }) {
       {drawn ? (
         <SaveAoi key={drawn.wkt} wkt={drawn.wkt} defaultName={`Drawn AOI, ${showKm2(drawn.areaKm2)}`} api={api} className="engine-act" blocked={needsLive ? DRAWN_NEEDS_LIVE_SHORT : undefined} />
       ) : (
-        <SaveAoi key={aoi} wkt={AOIS[aoi].wkt} defaultName={aoi === "hero" ? "Hero AOI" : "Escarpment AOI"} api={api} className="engine-act" />
+        <SaveAoi key={aoi} wkt={AOIS[aoi].wkt} defaultName={AOIS[aoi].label} api={api} className="engine-act" />
       )}
       <div className="engine-out">
         {r && (

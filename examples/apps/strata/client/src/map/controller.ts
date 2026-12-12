@@ -9,7 +9,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Protocol } from "pmtiles";
 import escarpment from "../../../config/escarpment_aoi.json";
 import hero from "../../../config/hero_aoi.json";
-import type { Corner, DrawEvent } from "../draw/machine";
+import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
@@ -26,8 +26,10 @@ export interface DrawingView {
   active: boolean;
   corners: Corner[];
   hover: Corner | null;
-  /** The area drawn before, outlined and lightly filled. */
+  /** The area drawn before: bright with a light fill when it is the current AOI, thin and dim when a lease is. */
   drawn: Corner[] | null;
+  /** The current AOI: only it is outlined bright; the other lease, and a drawn area that is not current, are thin and dim. */
+  current: "hero" | "escarpment" | "drawn";
   send: (event: DrawEvent) => void;
 }
 
@@ -35,11 +37,19 @@ export interface MapController {
   apply(state: LayerState, source: TileSource, theme: MapTheme): void;
   /** The live gauge dots. They show while the gauges layer is on; null clears them. */
   setGauges(frame: GaugeFrame | null): void;
-  moveTo(view: View, jump: boolean): void;
+  /** `padding` is the room taken by what covers the map (the explainer panel on the left); a view with `fit` is framed in the rest. */
+  moveTo(view: View, jump: boolean, padding?: Padding): void;
   /** The drawn area and the outline being drawn; a fake in a test may leave it out. */
   setDrawing?(view: DrawingView): void;
   resize(): void;
   destroy(): void;
+}
+
+export interface Padding {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
 }
 
 export type ControllerFactory = (container: HTMLElement, initial: View) => Promise<MapController>;
@@ -54,8 +64,16 @@ function ensureProtocols(): void {
   maplibregl.addProtocol("strata", makeEngineProtocol(telemetry, () => window.location.origin) as never);
 }
 
-/** The outlines of the two preset leases: both are drawn, far apart, so the lease the switch picks is always outlined where the map flies. */
-const RINGS = [hero, escarpment].map((a) => ({ path: a.coordinates[0] as [number, number][] }));
+/** The outlines of the two preset leases, far apart, so the lease the switch picks is outlined where the map flies. The current one is bright, the other dim. */
+const RINGS = [
+  { name: "hero", path: hero.coordinates[0] as [number, number][] },
+  { name: "escarpment", path: escarpment.coordinates[0] as [number, number][] },
+];
+
+/** The outline of an area that is not current: a quiet grey-blue, thin, and not the colour of the current AOI or of the drawing in progress. */
+const DIM: Record<MapTheme, [number, number, number]> = { dark: [150, 165, 182], light: [88, 100, 116] };
+
+const rgb = (hex: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
 
 export const createMapController: ControllerFactory = async (container, initial) => {
   ensureProtocols();
@@ -156,16 +174,6 @@ export const createMapController: ControllerFactory = async (container, initial)
     }
 
     baseLayers = [
-        new PathLayer({
-          id: "aoi-outline",
-          data: RINGS,
-          getPath: (d: { path: [number, number][] }) => d.path,
-          getColor: [...colors.aoi, 235],
-          getWidth: theme === "light" ? 3.5 : 2.5,
-          widthUnits: "pixels",
-          capRounded: true,
-          jointRounded: true,
-        }),
         new ScatterplotLayer({
           id: "aoi-wells",
           data: state.wells,
@@ -190,12 +198,7 @@ export const createMapController: ControllerFactory = async (container, initial)
   map.on("click", (e) => {
     if (!drawing?.active) return;
     const first = drawing.corners[0];
-    let nearFirst = false;
-    if (first) {
-      const p = map.project(first);
-      nearFirst = Math.hypot(p.x - e.point.x, p.y - e.point.y) <= 12;
-    }
-    drawing.send({ type: "click", point: point(e), nearFirst });
+    drawing.send({ type: "click", point: point(e), nearFirst: isNearFirst(first ? map.project(first) : null, e.point) });
   });
   map.on("dblclick", (e) => {
     if (!drawing?.active) return;
@@ -216,34 +219,51 @@ export const createMapController: ControllerFactory = async (container, initial)
       map.getCanvas().style.cursor = view.active ? "crosshair" : "";
     }
     const colors = PALETTE[drawTheme];
-    const layers: Layer[] = [];
+    const dim = DIM[drawTheme];
+    const width = drawTheme === "light" ? 3.5 : 2.5;
+    const layers: Layer[] = [
+      // The ids carry what the colours and widths depend on: deck.gl does not see a changed accessor on its own.
+      new PathLayer({
+        id: `aoi-outline-${view.current}-${drawTheme}`,
+        data: RINGS.map((r) => ({ path: r.path, current: r.name === view.current })),
+        getPath: (d: { path: Corner[] }) => d.path,
+        getColor: (d: { current: boolean }) => (d.current ? [...colors.aoi, 235] : [...dim, 120]),
+        getWidth: (d: { current: boolean }) => (d.current ? width : 1),
+        widthUnits: "pixels",
+        capRounded: true,
+        jointRounded: true,
+      }),
+    ];
     if (view.drawn) {
+      const current = view.current === "drawn";
       layers.push(
         new PolygonLayer({
-          id: "drawn-aoi",
+          id: `drawn-aoi-${current ? "current" : "other"}-${drawTheme}`,
           data: [{ ring: view.drawn }],
           getPolygon: (d: { ring: Corner[] }) => d.ring,
-          getFillColor: [...colors.aoi, 40],
-          getLineColor: [...colors.aoi, 235],
-          getLineWidth: drawTheme === "light" ? 3.5 : 2.5,
+          getFillColor: current ? [...colors.aoi, 40] : [0, 0, 0, 0],
+          getLineColor: current ? [...colors.aoi, 235] : [...dim, 120],
+          getLineWidth: current ? width : 1,
           lineWidthUnits: "pixels",
           stroked: true,
-          filled: true,
+          filled: current,
         }),
       );
     }
     if (view.active && view.corners.length > 0) {
+      // The outline being drawn is blue: it is neither the current AOI nor a dim one.
+      const draft = rgb(colors.blue);
       const path = view.hover ? [...view.corners, view.hover] : view.corners;
       layers.push(
-        new PathLayer({ id: "draft-path", data: [{ path }], getPath: (d: { path: Corner[] }) => d.path, getColor: [...colors.aoi, 235], getWidth: 2.5, widthUnits: "pixels", jointRounded: true, capRounded: true }),
+        new PathLayer({ id: `draft-path-${drawTheme}`, data: [{ path }], getPath: (d: { path: Corner[] }) => d.path, getColor: [...draft, 245], getWidth: 2.5, widthUnits: "pixels", jointRounded: true, capRounded: true }),
         new ScatterplotLayer({
-          id: "draft-corners",
+          id: `draft-corners-${drawTheme}`,
           data: view.corners.map((c, i) => ({ c, first: i === 0 })),
           getPosition: (d: { c: Corner }) => d.c,
           getRadius: (d: { first: boolean }) => (d.first ? 7 : 4),
           radiusUnits: "pixels",
           getFillColor: [...colors.well, 255],
-          getLineColor: [...colors.aoi, 255],
+          getLineColor: [...draft, 255],
           stroked: true,
           lineWidthMinPixels: 2,
         }),
@@ -269,10 +289,20 @@ export const createMapController: ControllerFactory = async (container, initial)
       render();
       schedule();
     },
-    moveTo(view, jump) {
+    moveTo(view, jump, padding) {
       expose();
       const from: View = { center: [map.getCenter().lng, map.getCenter().lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() };
-      const plan = planCamera(from, view, jump);
+      // A view with a box is framed in the room the panels leave: the box fits whole, inside the padding.
+      let target = view;
+      if (view.fit) {
+        const [w, s, e, n] = view.fit.bounds;
+        const cam = map.cameraForBounds([[w, s], [e, n]], { padding: padding ?? { top: 28, right: 28, bottom: 28, left: 28 }, maxZoom: view.fit.maxZoom ?? 15 });
+        if (cam?.center && typeof cam.zoom === "number") {
+          const c = maplibregl.LngLat.convert(cam.center as never);
+          target = { ...view, center: [c.lng, c.lat], zoom: cam.zoom };
+        }
+      }
+      const plan = planCamera(from, target, jump);
       if (plan.method === "none") return;
       if (plan.method === "jumpTo") map.jumpTo(plan.options);
       else map.flyTo(plan.options);

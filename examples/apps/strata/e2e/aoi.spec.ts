@@ -157,9 +157,43 @@ test.describe("drawing an area", () => {
     await page.evaluate(() => (window.location.hash = "#agent/0"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", "agent-genie");
     await page.locator("button.btn", { hasText: /Ask it for this lease/ }).click();
-    await expect(page.locator(".agent textarea")).toHaveValue("Wells in Lease B (escarpment) on slopes over 10% inside watersheds whose gauges are falling.");
+    await expect(page.locator(".agent textarea")).toHaveValue("Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.");
     await page.request.get("/dev/engine?screen=900");
     expect(w.errors, "console errors").toEqual([]);
+  });
+
+  test("the keys: Enter on the focused button is the button's, the drawer keeps its Esc, and the states fit the stage", async ({ page }) => {
+    await openApp(page, { hash: "#raster/2" });
+    await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
+    // From the keyboard: Enter on the button starts the tool, and Enter again is the button's (it stops), not "finish".
+    await page.locator("[data-draw]").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "true");
+    // The drawing-in-progress state, with its hint, fits the stage.
+    await page.mouse.click(700, 250);
+    await expect(page.locator(".aoi-note")).toContainText("Click corners");
+    await ready(page);
+    expect(await overflows(page)).toEqual([]);
+    // The drawer takes the first Esc; the drawing is still on; the next Esc cancels it.
+    await page.keyboard.press("u");
+    await expect(page.locator("dialog.hl-panel")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("dialog.hl-panel")).not.toBeVisible();
+    await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "false");
+    // A refused outline (a bow tie) says why, and still fits.
+    await page.locator("[data-draw]").click();
+    await page.mouse.click(520, 200);
+    await page.mouse.click(920, 420);
+    await page.mouse.click(920, 200);
+    await page.mouse.dblclick(520, 420);
+    await expect(page.locator(".aoi-note")).toContainText("The outline crosses itself");
+    await ready(page);
+    expect(await overflows(page)).toEqual([]);
+    // Picking a lease forgets the refusal.
+    await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
+    await expect(page.locator(".aoi-note")).toHaveCount(0);
   });
 
   test("the engine map shows the drawn area's wells and the draw tool", async ({ page }) => {

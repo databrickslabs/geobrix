@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { aoiChoice, currentDrawn, drawnAoi, stepView, wellsAoiWkt } from "./aoi";
-import { drawKeyEvent, drawSession } from "./draw/session";
+import { attachDrawKeys, drawSession, pageOverlayOpen } from "./draw/session";
 import { StrataCtx } from "./context";
 import { acts, explainers, sources } from "./data";
 import { fetchTilesetInfo, makeLayerLoader } from "./map/loader";
@@ -114,19 +114,7 @@ export function App() {
   const whenIdle = useCallback((fn: () => void) => () => {
     if (!drawSession.isDrawing()) fn();
   }, []);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!drawSession.isDrawing() || e.ctrlKey || e.metaKey || e.altKey) return;
-      const t = e.target as HTMLElement | null;
-      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
-      const ev = drawKeyEvent(e.key, typing);
-      if (!ev) return;
-      e.preventDefault();
-      if (!e.repeat) drawSession.dispatch(ev);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  useEffect(() => attachDrawKeys(window as unknown as Parameters<typeof attachDrawKeys>[0], drawSession, () => pageOverlayOpen()), []);
 
   useKeys({
     prev: whenIdle(whenClosed(() => runner.prev())),

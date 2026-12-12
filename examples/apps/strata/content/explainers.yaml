@@ -181,8 +181,8 @@ agent-genie:
   lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.
   # The question the agent panel starts with; the presenter can edit it. It covers the whole basin, where the answer has rows.
   prompt: Which watersheds have wells on slopes over 10% and gauges that are falling?
-  # A second question the presenter can click to put in the box. {lease} is the lease on the switch ("Lease A (hero)" or
-  # "Lease B (escarpment)"). No falling gauge is near either lease, so the answer is empty. The note says that is the right answer.
+  # A second question the presenter can click to put in the box. {lease} is the lease on the switch, named as the switch names it
+  # ("Lease A: basin floor" or "Lease B: escarpment"). No falling gauge is near either lease, so the answer is empty. The note says that is the right answer.
   followup:
     label: Ask it for this lease
     prompt: Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.

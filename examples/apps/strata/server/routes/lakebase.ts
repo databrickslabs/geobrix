@@ -3,7 +3,7 @@
 // The synced wells table carries WKB (a synced table cannot hold GEOMETRY), so the geometry is rebuilt in the query
 // with the same expression the table's GiST index is built on. Every value goes in as a bind parameter.
 import type express from "express";
-import { validateAoiWkt } from "../aoi.js";
+import { validateSavedAoi } from "../aoi.js";
 import { HttpError, sendError } from "../http.js";
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
@@ -66,7 +66,7 @@ export function makeLakebase(deps: LakebaseDeps): Lakebase {
       if (!name) throw new HttpError("give the AOI a name", 400);
       if (name.length > MAX_NAME) throw new HttpError(`the name is over ${MAX_NAME} characters`, 400);
       if (note.length > MAX_NOTE) throw new HttpError(`the note is over ${MAX_NOTE} characters`, 400);
-      const check = validateAoiWkt(req?.wkt);
+      const check = validateSavedAoi(req?.wkt);
       if (!check.ok) throw new HttpError(check.error, 400);
       const pg = need();
       try {

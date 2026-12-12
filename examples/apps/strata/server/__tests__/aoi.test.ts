@@ -66,6 +66,10 @@ describe("random points inside the AOI", () => {
 });
 
 describe("validateDrawnAoi", () => {
+  test("just under 100 km2 is accepted", () => {
+    expect(validateDrawnAoi("POLYGON((0 0,0.0899 0,0.0899 0.0899,0 0.0899,0 0))")).toMatchObject({ ok: true });
+  });
+
   test("accepts one lease-sized outline and reports its area; the presets pass", () => {
     expect(validateDrawnAoi(SQUARE)).toMatchObject({ ok: true, wkt: SQUARE });
     expect((validateDrawnAoi(SQUARE) as { areaKm2: number }).areaKm2).toBeCloseTo(52.1, 0);
@@ -76,6 +80,9 @@ describe("validateDrawnAoi", () => {
   test.each([
     ["an outline over 100 km2", "POLYGON((-104 31,-103.7 31,-103.7 31.3,-104 31.3,-104 31))", /over the 100 km² limit/],
     ["an outline that crosses itself", "POLYGON((0 0,0.04 0.04,0.04 0,0 0.04,0 0))", /crosses itself/],
+    ["a strip 1000 km long", "POLYGON((-110 32,-99 32,-99 32.0008,-110 32.0008,-110 32))", /too long/],
+    ["a strip round the globe", "POLYGON((-179.9 32,179.9 32,179.9 32.00002,-179.9 32.00002,-179.9 32))", /too long/],
+    ["just over 100 km2", "POLYGON((0 0,0.0901 0,0.0901 0.0901,0 0.0901,0 0))", /over the 100 km² limit/],
     ["a sliver", "POLYGON((0 0,0.0001 0,0.0001 0.0001,0 0))", /too small/],
     ["a multipolygon", "MULTIPOLYGON(((0 0,0.04 0,0.04 0.04,0 0)),((1 1,1.04 1,1.04 1.04,1 1)))", /one POLYGON/],
     ["a polygon with a hole", "POLYGON((0 0,0.05 0,0.05 0.05,0 0.05,0 0),(0.01 0.01,0.02 0.01,0.02 0.02,0.01 0.01))", /no holes/],

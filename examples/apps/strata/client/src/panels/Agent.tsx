@@ -27,9 +27,9 @@ export function resetAgent(): void {
   setLiveNote(STEP, "genie-sql", null);
 }
 
-/** The follow-up question for a lease: the template's `{lease}` is the lease's name. */
-export function leaseQuestion(template: string, askName: string): string {
-  return template.replace("{lease}", askName);
+/** The follow-up question for a lease: the template's `{lease}` is the name the switch shows, such as "Lease B: escarpment". */
+export function leaseQuestion(template: string, leaseName: string): string {
+  return template.replace("{lease}", leaseName);
 }
 
 /** The agent: one question across every asset class, through the AppKit Genie plugin. Its SQL is in the drawer. */
@@ -38,7 +38,7 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
   // The follow-up names the lease on the switch. A drawn area is not a lease the agent's tables know, so it has no button.
   const lease = useSyncExternalStore(aoiChoice.subscribe, aoiChoice.get);
   const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
-  const followupPrompt = followup ? leaseQuestion(followup.prompt, AOIS[lease].askName) : "";
+  const followupPrompt = followup ? leaseQuestion(followup.prompt, AOIS[lease].label) : "";
   const [question, setQuestion] = useState(held.question ?? explainers["agent-genie"]?.prompt ?? "");
   const [phase, setPhase] = useState<"idle" | "asking" | "done" | "error">(held.answer ? "done" : held.error ? "error" : "idle");
   const [status, setStatus] = useState<string | null>(null);

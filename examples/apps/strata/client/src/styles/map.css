@@ -41,6 +41,10 @@
 .aoi-opt:hover { color: var(--text); }
 .aoi-opt[aria-pressed="true"] { background: var(--panel-2); border-color: var(--accent-text); color: var(--text); }
 
+/* Over the map the column is short: the cards sit closer, so a note under the draw buttons still fits at 1280 x 720. */
+.stage-panel.over-map .stat-grid { gap: var(--space-2); }
+.stage-panel.over-map .stat { padding: var(--space-2) var(--space-4); }
+
 /* The draw tool next to the switch: the two buttons, and one line that says what to do or what went wrong */
 .aoi-pick { display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; min-width: 0; }
 .aoi-switch { flex-wrap: wrap; max-width: 100%; }

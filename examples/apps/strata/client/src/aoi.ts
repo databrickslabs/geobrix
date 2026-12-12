@@ -11,8 +11,6 @@ export interface PresetAoi {
   name: AoiName;
   /** The words on the switch. */
   label: string;
-  /** How a question to the agent names the lease. */
-  askName: string;
   wkt: string;
   view: View;
 }
@@ -29,8 +27,8 @@ function centreOf(coordinates: number[][][]): [number, number] {
 const AOI_ZOOM = 13.1;
 
 export const AOIS: Record<AoiName, PresetAoi> = {
-  hero: { name: "hero", label: "Lease A: basin floor", askName: "Lease A (hero)", wkt: hero.wkt, view: { center: centreOf(hero.coordinates), zoom: AOI_ZOOM } },
-  escarpment: { name: "escarpment", label: "Lease B: escarpment", askName: "Lease B (escarpment)", wkt: escarpment.wkt, view: { center: centreOf(escarpment.coordinates), zoom: AOI_ZOOM } },
+  hero: { name: "hero", label: "Lease A: basin floor", wkt: hero.wkt, view: { center: centreOf(hero.coordinates), zoom: AOI_ZOOM } },
+  escarpment: { name: "escarpment", label: "Lease B: escarpment", wkt: escarpment.wkt, view: { center: centreOf(escarpment.coordinates), zoom: AOI_ZOOM } },
 };
 
 export const AOI_NAMES: readonly AoiName[] = ["hero", "escarpment"];
@@ -78,8 +76,9 @@ export interface DrawnState {
 const NO_DRAWN: DrawnState = { drawn: null, active: false };
 
 /**
- * The camera that frames a drawn area: its centre, and the zoom at which it fills about 70% of a 750 px tall stage
- * (the same padding as the preset leases), or of 700 px of width when it is wide. Kept between 9 and 15.
+ * The camera that frames a drawn area. `fit` has the map frame the box in the room the panels leave (see `View.fit`); `center`
+ * and `zoom` are the estimate: the zoom at which the area fills about 70% of a 750 px tall stage (the same padding as the
+ * preset leases), or of 560 px of width when it is wide, kept between 9 and 15.
  */
 export function viewForCorners(corners: Corner[]): View {
   const xs = corners.map((c) => c[0]);
@@ -88,8 +87,8 @@ export function viewForCorners(corners: Corner[]): View {
   const lat = (s + n) / 2;
   const cos = Math.cos((lat * Math.PI) / 180);
   const zoomFor = (px: number, spanDeg: number, scale: number) => Math.log2((360 * px * scale) / (512 * Math.max(spanDeg, 1e-6)));
-  const zoom = Math.min(zoomFor(750 * 0.7, n - s, cos), zoomFor(700, e - w, 1));
-  return { center: [Math.round(((w + e) / 2) * 1e6) / 1e6, Math.round(lat * 1e6) / 1e6], zoom: Math.round(Math.max(9, Math.min(15, zoom)) * 10) / 10 };
+  const zoom = Math.min(zoomFor(750 * 0.7, n - s, cos), zoomFor(560, e - w, 1));
+  return { center: [Math.round(((w + e) / 2) * 1e6) / 1e6, Math.round(lat * 1e6) / 1e6], zoom: Math.round(Math.max(9, Math.min(15, zoom)) * 10) / 10, fit: { bounds: [w, s, e, n], maxZoom: 15 } };
 }
 
 /** The area drawn on the map, kept for the session. It is the current AOI while `active`; a lease button makes the lease current again and keeps the drawing. */
@@ -153,7 +152,8 @@ export function stepView(step: Pick<Step, "id" | "view" | "aoi_switch">, aoi: Ao
   if (zoom === AOI_ZOOM) return base;
   const key = `${step.id}|${drawn ? drawn.wkt : aoi}`;
   let v = viewCache.get(key);
-  if (!v) viewCache.set(key, (v = { center: base.center, zoom }));
+  // A drawn area is framed whole at that zoom or further out: it can be longer than the step's zoom shows.
+  if (!v) viewCache.set(key, (v = drawn?.view.fit ? { center: base.center, zoom, fit: { bounds: drawn.view.fit.bounds, maxZoom: zoom } } : { center: base.center, zoom }));
   return v;
 }
 

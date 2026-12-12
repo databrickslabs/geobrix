@@ -185,7 +185,7 @@ const BASIN_ANSWER: FakeGenieAnswer = {
   ],
 };
 
-/** The question of the story is basin-wide; the one that names a lease ("Lease A (hero)", "Lease B (escarpment)") is the follow-up. */
+/** The question of the story is basin-wide; the one that names a lease ("Lease A: basin floor", "Lease B: escarpment") is the follow-up. */
 export function fakeGenieAnswer(question: string): FakeGenieAnswer {
   return /\b(this (AOI|lease)|Lease [AB])\b/i.test(question) ? AOI_ANSWER : BASIN_ANSWER;
 }

@@ -40,7 +40,10 @@ export function AoiSwitch({ className, canDraw = true }: { className?: string; c
     <div className={`aoi-pick${className ? ` ${className}` : ""}`}>
       <div className="aoi-switch" role="group" aria-label="Area of interest">
         {AOI_NAMES.map((n) => (
-          <button key={n} type="button" className="aoi-opt" data-aoi={n} aria-pressed={!active && chosen === n} onClick={() => chooseLease(n)}>
+          <button key={n} type="button" className="aoi-opt" data-aoi={n} aria-pressed={!active && chosen === n} onClick={() => {
+              drawSession.dispatch({ type: "dismiss" });
+              chooseLease(n);
+            }}>
             {AOIS[n].label}
           </button>
         ))}
@@ -64,7 +67,10 @@ export function AoiSwitch({ className, canDraw = true }: { className?: string; c
             </button>
           )}
           {drawn && (
-            <button type="button" className="btn aoi-tool" data-clear="" aria-label="Clear the drawn area" onClick={() => drawnAoi.clear()}>
+            <button type="button" className="btn aoi-tool" data-clear="" aria-label="Clear the drawn area" onClick={() => {
+                drawSession.dispatch({ type: "dismiss" });
+                drawnAoi.clear();
+              }}>
               Clear
             </button>
           )}

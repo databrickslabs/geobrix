@@ -5,6 +5,11 @@ export interface View {
   zoom: number;
   pitch?: number;
   bearing?: number;
+  /**
+   * Frame this box [west, south, east, north] in the part of the map the panels leave free, instead of centring on `center` at
+   * `zoom`. `center` and `zoom` stay as the answer when the map cannot measure; `maxZoom` stops a small box zooming in too far.
+   */
+  fit?: { bounds: [number, number, number, number]; maxZoom?: number };
 }
 
 export interface DrawerSource {

@@ -166,6 +166,9 @@ def pyramid_tiles(
             raise ValueError(
                 f"pyramid would emit > {MAX_TILES} tiles; narrow the zoom range"
             )
+    # RUST-REVISIT: this per-feature, per-tile loop is the Python/GEOS boundary of the pyramid. Measured (Strata vector tiles, z12,
+    # per tile feature): GEOS clip about a third, `_to_tile_local` about a quarter to a half, `encode_layer` the rest. See the MVT encode
+    # row in section 7 of the Rust register. Batch the three stages for a feature before any Rust.
     for z in range(min_z, max_z + 1):
         xr, yr = spans[z]
         for x in xr:

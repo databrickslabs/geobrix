@@ -48,7 +48,7 @@ from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 from tiles import _terrain as X  # noqa: E402
 
-STEPS = ("terrain", "terrain_check", "viewshed", "contours", "products")
+STEPS = ("terrain", "terrain_check", "viewshed", "contours", "products", "view")
 AOI_WKTS = {"hero": HERO_AOI_WKT, "escarpment": ESCARPMENT_AOI_WKT}
 REGISTER = [
     "gbx_rst_fromfile", "gbx_rst_terrainpyramid", "gbx_rst_terraindecode", "gbx_rst_sample", "gbx_rst_stats_partial", "gbx_rst_viewshed",
@@ -815,6 +815,21 @@ def check_products(spark, c, table):
             raise RuntimeError(f"check failed: product {r.path}: {problems or 'the size differs from the table'}. Fix: read the product step.")
 
 
+# --- the view of the tile tables ------------------------------------------------------------------------------------------------
+
+
+def publish_view(spark, c):
+    """`CREATE OR REPLACE VIEW tiles` over every tile table that exists (the raster task's view, with the terrain table added), so the
+    view lists the terrain, viewshed and contour tilesets as soon as they are written."""
+    tables = [t for t in (*T.TABLE_OF_TYPE.values(), T.TERRAIN_TABLE) if spark.catalog.tableExists(fq(c, t))]
+    spark.sql(T.tiles_view_sql(c["catalog"], c["schema"], tables))
+    rows = spark.table(f"{c['catalog']}.{c['schema']}.tiles").groupBy("tileset", "tile_type", "encoding").count().orderBy("tileset").collect()
+    for r in rows:
+        say(f"VIEW tiles: {r.tileset} {r.tile_type} {r.encoding or '-'} {r['count']} tiles")
+    if not {"terrain", "viewshed", "contours"} <= {r.tileset for r in rows}:
+        raise RuntimeError(f"check failed: the view tiles lists {[r.tileset for r in rows]}, expected terrain, viewshed and contours among them. Fix: run the terrain, viewshed and contours steps.")
+
+
 # --- main ----------------------------------------------------------------------------------------------------------------------
 
 
@@ -851,6 +866,8 @@ def main(argv=None):
         build_contours(spark, c)
     if "products" in steps:
         build_products(spark, c)
+    if "view" in steps or {"terrain", "viewshed", "contours"} & set(steps):
+        publish_view(spark, c)
     say(f"DONE in {time.time() - t_all:.0f}s")
 
 

@@ -413,12 +413,36 @@ def _vrt_color_interp(colorinterp, index: int):
     return None if label is None else _VRT_COLOR_INTERP.get(label.name)
 
 
+def _tile_meta(path: str) -> dict:
+    """The header facts of one mosaic member that ``_build_mosaic_vrt`` reads (no pixel is read)."""
+    from databricks.labs.gbx.pyrx.core import _nodata
+
+    with open_raster(
+        path
+    ) as ds:  # the folder's sidecar look-up chosen per file (pyrx._env.readdir_mode)
+        return {
+            "path": path,
+            "width": ds.width,
+            "height": ds.height,
+            "transform": ds.transform,
+            "crs": ds.crs,
+            "dtypes": ds.dtypes,  # tuple, one per band
+            "count": ds.count,
+            "nodatavals": ds.nodatavals,  # tuple, one per band (None where unset)
+            "colorinterp": list(ds.colorinterp),
+            "own_mask": _nodata.has_own_mask(ds),
+            "alpha": _nodata.has_alpha(ds),
+        }
+
+
 def _build_mosaic_vrt(
     tile_paths: List[str],
     out_dir: str,
     vrt_paths: str = "relative",
     carry_mask: bool = True,
     windows: Optional[List[Optional[Tuple[int, int, int, int]]]] = None,
+    metas: Optional[List[dict]] = None,
+    nodata: Optional[float] = None,
 ) -> str:
     """Build a GDAL VRT mosaic index at ``<out_dir>/mosaic.vrt``.
 
@@ -473,6 +497,13 @@ def _build_mosaic_vrt(
         One entry per tile: ``None`` for the whole file, else the ``(col_off, row_off, width, height)``
         window of it the mosaic takes (the source rectangle of its ``ComplexSource``; nothing is read
         or copied to cut it). ``None`` (default): every tile whole.
+    metas:
+        The :func:`_tile_meta` of each tile, when the caller has read them already (``mint_vrt`` reads each
+        header once, to decide whether a source needs a warp). ``None`` (default): read them here.
+    nodata:
+        The NoData of every band of the mosaic, where the first tile's own is not the one it should have
+        (a mosaic of warped members fills outside them with it). Each tile still skips its OWN NoData when
+        compositing. ``None`` (default): the first tile's, per band.
 
     Returns
     -------
@@ -484,31 +515,11 @@ def _build_mosaic_vrt(
 
     from rasterio import Affine
 
-    from databricks.labs.gbx.pyrx.core import _nodata
-
     vrt_out = os.path.join(out_dir, "mosaic.vrt")
 
     # ── Step 1: collect tile metadata ─────────────────────────────────────
-    metas = []
-    for path in tile_paths:
-        with open_raster(
-            path
-        ) as ds:  # the folder's sidecar look-up chosen per file (pyrx._env.readdir_mode)
-            metas.append(
-                {
-                    "path": path,
-                    "width": ds.width,
-                    "height": ds.height,
-                    "transform": ds.transform,
-                    "crs": ds.crs,
-                    "dtypes": ds.dtypes,  # tuple, one per band
-                    "count": ds.count,
-                    "nodatavals": ds.nodatavals,  # tuple, one per band (None where unset)
-                    "colorinterp": list(ds.colorinterp),
-                    "own_mask": _nodata.has_own_mask(ds),
-                    "alpha": _nodata.has_alpha(ds),
-                }
-            )
+    if metas is None:
+        metas = [_tile_meta(path) for path in tile_paths]
 
     if not metas:
         _logger.warning("_build_mosaic_vrt: no tile paths supplied; VRT not written.")
@@ -605,7 +616,7 @@ def _build_mosaic_vrt(
         # case. (rasterio's high-level API cannot WRITE differing per-band nodata
         # without osgeo, which the light tier forbids, so only uniform nodata is
         # unit-tested.)
-        band_nodata = nodatavals[band_idx - 1]
+        band_nodata = nodatavals[band_idx - 1] if nodata is None else nodata
         if band_nodata is not None:
             ET.SubElement(band_el, "NoDataValue").text = repr(float(band_nodata))
         # Colour interpretation: GDAL labels band 4 of a 4-band uint8 raster alpha when it

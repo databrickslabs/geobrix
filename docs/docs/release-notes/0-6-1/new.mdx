@@ -77,6 +77,14 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
   - The tile opens once, and each block that holds a point is read once. Group the points per tile with `collect_list`.
   - It runs in a session and on Unity Catalog, where the points are an `ARRAY<GEOMETRY>`.
 
+## VRT mosaics {#vrt-mosaics}
+
+- **[`mint_vrt`](../../api/vrt-mosaic.mdx#mixed-grids) mosaics sources in different CRSs and pixel sizes.**
+  - It builds one mosaic on a target CRS and pixel size that you pass, or on the CRS that covers the most area and the finest pixel size.
+  - Each source off that grid is wrapped in a warped VRT. No pixel is read until a window is requested.
+  - `resampling` or `kind` sets the resampling (bilinear for continuous data, nearest for categorical), and `nodata` keeps NoData across sources.
+  - An ambiguous or unsafe case raises with a `Fix:` line. Sources on one CRS and pixel size give the VRT they always did.
+
 ## Unity Catalog {#unity-catalog}
 
 - **`gbx.uc.genie_surface` writes Genie-ready table functions over a FILE raster table.**

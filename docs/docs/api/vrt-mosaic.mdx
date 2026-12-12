@@ -246,16 +246,66 @@ mosaic is the tool for the *whole tile set*.
 
 `mint_vrt` is Connect-safe — pure Python + rasterio, no Spark session, no
 `_jvm`, no `osgeo`. It can be called from a notebook driver cell or from
-any Python process.
+any Python process. It reads each source header once.
 
 **Parameters:**
 
 | Parameter | Required | Description |
 |---|---|---|
-| `tile_paths` | Yes | Non-empty list of absolute paths to COG tiles. All tiles must share the same CRS, pixel size, band count, and dtype. |
+| `tile_paths` | Yes | Non-empty list of absolute paths to tiles. All tiles must share the same band count and dtype. CRS and pixel size may differ; see [Sources on different grids](#mixed-grids). |
 | `out` | No | Optional destination path for the VRT. When omitted, the VRT goes to a private temp directory (driver-local, transient). Put it on a Volume (`/Volumes/...`) if it must be reopened later or read from workers or other clients — see the reachability note above. |
+| `crs` | No | Target CRS of the mosaic: `"EPSG:32613"`, an SRID or WKT. Default: the CRS that covers the most area. |
+| `resolution` | No | Target pixel size in the units of the target CRS: one number, or `(x_size, y_size)`. Default: the finest pixel size among the sources. |
+| `resampling` | No | `nearest`, `bilinear`, `cubic`, `cubic_spline`, `lanczos`, `average`, `mode`, `max`, `min`, `med`, `q1`, `q3`, `sum` or `rms`. Default: set by `kind`. |
+| `kind` | No | `"continuous"` (default, bilinear) or `"categorical"` (nearest). A source with a colour table counts as categorical when `kind` is not given. |
+| `nodata` | No | NoData of the mosaic, and the fill outside each warped source. Default: the first NoData a source declares. |
 
 **Returns:** absolute path (`str`) to the written VRT file.
+
+### Sources on different grids {#mixed-grids}
+
+Tiles often arrive in several UTM zones and pixel sizes. Examples are aerial imagery at 0.6 m
+and 0.3 m, or elevation tiles in zones 13 and 14. `mint_vrt` builds one mosaic on one target
+grid. It wraps each source that is not on that grid in a warped VRT, which GDAL evaluates only
+when a window is read. Nothing is read, copied or resampled at mint time.
+
+<CodeFromTest code={vrtExamples} language="python" functionName="VRT_MINT_MIXED"
+  source="docs/tests/python/readers/vrt_mosaic_examples.py"
+  testFile="docs/tests/python/readers/test_vrt_mosaic_examples.py" />
+
+**The target grid.** Pass `crs` and `resolution`, or let the rule choose:
+
+- The CRS is the one whose sources cover the most area, in square metres.
+- The pixel size is the finest among the sources, expressed in the units of that CRS.
+- A source already on the target CRS and pixel size is referenced as it is, with no warp. The grid lines follow
+  the first such source, so it is never resampled.
+
+**Where the warped members live.** Each one is a small `.vrt` file. With no `out`, they sit in the same temp
+folder as the mosaic, and `minted_vrt` removes them with it. With `out`, they go to `<out name>_warped/` beside it.
+The mosaic names them by absolute path, so keep that folder with the mosaic.
+
+**Resampling.** `kind="continuous"` resamples with bilinear. `kind="categorical"` resamples with nearest, so class
+codes stay class codes. Say which kind the data is: with no `kind`, only a source with a colour table counts as
+categorical. An explicit `resampling` overrides the kind's default.
+
+**NoData.** A warped member is NoData outside its footprint, and the mosaic skips those pixels, so an
+overlapping source shows through. Each source keeps its own NoData. The mosaic reports `nodata`, else the first
+NoData a source declares. A pixel that a source stores as its own NoData stays transparent.
+
+A call over sources that already share one CRS and pixel size writes the same VRT as before.
+
+**Refusals.** Each raises `ValueError` with a `Fix:` line:
+
+| Case | Fix |
+|---|---|
+| A source has no CRS, among sources that have one | Assign the CRS to the source. |
+| Two CRSs cover the same area, so none is the majority | Pass `crs`. |
+| No source declares a NoData, and a warp is needed | Pass `nodata`, since the fill outside a member cannot be 0 by default. |
+| The NoData does not fit the dtype, such as `-9999` on `uint8` | Pass a NoData the dtype holds. |
+| A mask band, with no NoData, on a source that needs a warp | Give the source a NoData, or apply the mask to its pixels. |
+| Colour-table and plain rasters both need a warp, with no `kind` | Pass `kind`. |
+| `kind="categorical"` with a blending `resampling` | Use `nearest` or `mode`. |
+| The target grid has more than 2^31 pixels along one side | Pass a coarser `resolution`. |
 
 ---
 

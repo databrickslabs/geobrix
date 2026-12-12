@@ -170,6 +170,27 @@ with rasterio.open(vrt_path) as vrt_ds:
     data = vrt_ds.read(window=viewport)
     # Only the tiles that intersect the viewport are read"""
 
+VRT_MINT_MIXED = r"""from databricks.labs.gbx.rasterx.helpers import mint_vrt
+
+# Sources in two UTM zones and two pixel sizes (for example 0.6 m and 0.3 m aerial imagery)
+tile_paths = [
+    "/Volumes/catalog/schema/vol/naip/m_4010201_zone13.tif",
+    "/Volumes/catalog/schema/vol/naip/m_4010302_zone14.tif",
+]
+
+# No arguments: the mosaic takes the CRS that covers the most area
+# and the finest pixel size among the sources.
+vrt_path = mint_vrt(tile_paths)
+
+# Or name the grid. Each source off that grid is warped lazily when a window is read.
+vrt_path = mint_vrt(
+    tile_paths,
+    crs="EPSG:32613",
+    resolution=0.3,
+    kind="continuous",  # bilinear; kind="categorical" resamples with nearest
+    nodata=0,  # the fill outside a warped source, when no source declares a NoData
+)"""
+
 # ---------------------------------------------------------------------------
 # Test functions (real assertions against real sample data)
 # ---------------------------------------------------------------------------
@@ -564,4 +585,52 @@ def vrt_mint_windowed(spark, src_path=None):
             ctx_dir = os.path.dirname(ctx_vrt)
         assert not os.path.exists(ctx_dir), "minted_vrt must remove its temp dir on exit"
 
+    return True
+
+
+def vrt_mint_mixed_grids(tmp_dir=None):
+    """mint_vrt mosaics sources in two UTM zones and two pixel sizes onto one grid, lazily."""
+    import shutil
+
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    from rasterio.windows import Window
+
+    from databricks.labs.gbx.rasterx.helpers import mint_vrt
+
+    def write(path, crs, left, top, res, width, height):
+        profile = dict(
+            driver="GTiff", width=width, height=height, count=1, dtype="float32",
+            crs=crs, transform=from_origin(left, top, res, res), nodata=-9999.0,
+        )
+        with rasterio.open(path, "w", **profile) as ds:
+            ds.write(np.full((height, width), 5.0, dtype="float32"), 1)
+        return path
+
+    work = tmp_dir or tempfile.mkdtemp()
+    try:
+        # Zone 13 at 20 m and zone 14 at 10 m, overlapping either side of lon -102.
+        a = write(os.path.join(work, "zone13.tif"), "EPSG:32613", 744000.0, 4440000.0, 20.0, 600, 300)
+        b = write(os.path.join(work, "zone14.tif"), "EPSG:32614", 238000.0, 4440000.0, 10.0, 900, 600)
+
+        vrt_path = mint_vrt([a, b])
+        try:
+            with rasterio.open(vrt_path) as ds:
+                assert ds.crs.to_epsg() == 32613  # the CRS that covers the most area
+                assert 9.9 < ds.res[0] < 10.1  # the finest pixel size
+                window = Window(col_off=300, row_off=300, width=64, height=64)
+                assert (ds.read(1, window=window) == 5.0).all()
+        finally:
+            shutil.rmtree(os.path.dirname(vrt_path), ignore_errors=True)
+
+        vrt_path = mint_vrt([a, b], crs="EPSG:32614", resolution=25.0, kind="continuous")
+        try:
+            with rasterio.open(vrt_path) as ds:
+                assert ds.crs.to_epsg() == 32614 and ds.res == (25.0, 25.0)
+        finally:
+            shutil.rmtree(os.path.dirname(vrt_path), ignore_errors=True)
+    finally:
+        if tmp_dir is None:
+            shutil.rmtree(work, ignore_errors=True)
     return True

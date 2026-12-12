@@ -10,14 +10,18 @@ from databricks.labs.gbx.ds.paths import default_glob
 
 LAKEFLOW = Path(__file__).resolve().parent.parent
 BUNDLE = yaml.safe_load((LAKEFLOW / "databricks.yml").read_text())
-# what land/sources.py names the staged file of each source (see the inventory table)
-STAGED = {
-    "wbd_pecos": "WBD_13_HU2_GDB.zip",
-    "padus_nm": "PADUS4_1_State_NM_GDB_KMZ.zip",
-    "wells_tx": "wells_tx.geojson",
-    "wells_nm": "New_Mexico_Oil_and_Gas_Wells.zip",
-    "pipelines": "pipelines.geojson",
-}
+SOURCES_PY = (LAKEFLOW / "land" / "sources.py").read_text()
+
+
+def staged_name(source):
+    """The file the land task stages for a source, read from its `SourceSpec` in land/sources.py: the first file name of
+    an HTTP download (`("X.zip", url)`), or `<source>.geojson` for an ArcGIS service."""
+    block = re.search(rf'"{source}": SourceSpec\((.*?)\n    \),', SOURCES_PY, re.S).group(1)
+    named = re.search(r'\(\s*"([^"/]+\.(?:zip|geojson|parquet))",', block)
+    if named:
+        return named.group(1)
+    assert "_arcgis(" in block, source
+    return f"{source}.geojson"
 
 
 def _expand(pattern):
@@ -31,7 +35,13 @@ def _expand(pattern):
 def test_every_bronze_pattern_matches_the_staged_file_and_only_it():
     for s in SPECS:
         pattern = s.glob or default_glob(s.fmt, s.options or None)
-        assert any(fnmatch.fnmatchcase(STAGED[s.source], p) for p in _expand(pattern)), (s.table, pattern)
+        assert any(fnmatch.fnmatchcase(staged_name(s.source), p) for p in _expand(pattern)), (s.table, pattern)
+
+
+def test_the_staged_names_are_read_from_the_land_task():
+    assert staged_name("padus_nm") == "PADUS4_1_State_NM_GDB_KMZ.zip"
+    assert staged_name("wells_tx") == "wells_tx.geojson"
+    assert staged_name("wells_nm").endswith(".zip") and staged_name("wbd_pecos").endswith(".zip")
 
 
 def test_bronze_tables_are_unique_and_a_layer_names_its_feature_class():

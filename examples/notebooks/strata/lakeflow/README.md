@@ -60,7 +60,7 @@ Each table has `_file_events`, `_file_versions` and `_current` beside it (the ro
 | `silver_watersheds`, `silver_federal_land`, `silver_pipelines`, `silver_roads` | GEOMETRY(4326): `st_transform` from the source CRS, then `st_makevalid` |
 | `wells` | Texas and New Mexico wells in one schema (the field mapping is in `transformations/_prep.py`) |
 
-The BLM surface of New Mexico is dissolved with `st_union_agg` into one multipolygon, `blm_surface_nm`, the largest geometry in `silver_federal_land`. The registry counts vertices, parts and invalid rows of each asset as it enters silver, in its source CRS.
+The BLM surface of New Mexico is dissolved with `st_union_agg` into one multipolygon, `blm_surface_nm`, the largest geometry in `silver_federal_land`. The registry counts vertices and parts of each asset as it enters silver, in its source CRS. Invalid rows are counted in the source before any repair or dissolve, so the BLM features the dissolve repaired show. A feature with no geometry is left out of silver and counted in `fixes`.
 
 The transformations call the product `st_*` functions through `transformations/_geo.py`. The host tests pass shapely stand-ins for them; the dev run checks the product functions.
 

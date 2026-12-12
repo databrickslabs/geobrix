@@ -5,7 +5,7 @@ one row. The statistics are the product's `st_npoints`, `st_numgeometries` and `
 so they say what the file holds before anything is repaired. The bounding box is in WGS 84 lon/lat.
 """
 
-from _geo import GEOM, PRODUCT, SRID, crs_label, source_columns, with_geometry
+from _geo import GEOM, PRODUCT, SRC_INVALID, SRID, crs_label, has_geometry, invalid_flag, source_columns, with_geometry
 from pyspark.sql import functions as F
 
 # name, type, comment: the `assets` schema, with the comments Unity Catalog and the agent read.
@@ -15,12 +15,12 @@ COLUMNS = [
     ("format", "STRING", "The format the source was published in (FileGDB, Shapefile, GeoJSON or GeoParquet)."),
     ("source_crs", "STRING", "The CRS of the source file as authority:code, before any transform to 4326."),
     ("source_srid", "INT", "The numeric SRID of the source CRS."),
-    ("rows", "BIGINT", "The features in the asset as it enters silver, after the filter and any dissolve in `fixes`."),
+    ("rows", "BIGINT", "The features in the asset as it enters silver: after the filter and any dissolve in `fixes`, without features that have no geometry."),
     ("vertices_p50", "BIGINT", "The median vertex count of a feature (st_npoints)."),
     ("vertices_p95", "BIGINT", "The 95th percentile of the vertex count of a feature."),
     ("vertices_max", "BIGINT", "The vertex count of the largest feature. Above 50,000 the feature is a monster polygon."),
     ("parts_max", "INT", "The most parts (st_numgeometries) in one feature."),
-    ("invalid_rows", "BIGINT", "The features that are not valid geometries (st_isvalid) in the source, before repair."),
+    ("invalid_rows", "BIGINT", "The source features that are not valid geometries (st_isvalid), counted before any dissolve or repair."),
     ("fixes", "STRING", "What was done to the asset on the way to silver, separated by semicolons."),
     ("bbox_wkt", "STRING", "The bounding box of the asset in WGS 84 lon/lat, as WKT."),
     ("version", "BIGINT", "How many content versions of the source file have been ingested."),
@@ -61,24 +61,28 @@ def registry_rows(
     """
     prepared = with_geometry(df, geo)
     g = F.col(GEOM)
-    nv = geo.npoints(g)
+    usable = has_geometry(geo, g)  # a NULL or empty geometry is left out of silver, so out of the statistics too
+    nv = F.when(usable, geo.npoints(g))
     has_path = "_source_path" in source_columns(prepared)
     path = F.lit(source_path) if source_path else (F.first("_source_path") if has_path else F.lit(None).cast("string"))
+    invalid = F.col(SRC_INVALID) if SRC_INVALID in prepared.columns else invalid_flag(geo, g)
     stats = prepared.agg(
-        F.count(F.lit(1)).alias("rows"),
+        F.sum(F.when(usable, 1).otherwise(0)).cast("bigint").alias("rows"),
+        F.sum(F.when(usable, 0).otherwise(1)).cast("bigint").alias("no_geometry"),
         F.percentile_approx(nv, 0.5).cast("bigint").alias("vertices_p50"),
         F.percentile_approx(nv, 0.95).cast("bigint").alias("vertices_p95"),
         F.max(nv).cast("bigint").alias("vertices_max"),
-        F.max(geo.numgeometries(g)).cast("int").alias("parts_max"),
-        F.sum(F.when(F.coalesce(geo.isvalid(g), F.lit(False)), 0).otherwise(1)).cast("bigint").alias("invalid_rows"),
+        F.max(F.when(usable, geo.numgeometries(g))).cast("int").alias("parts_max"),
+        F.sum(F.when(usable, invalid).otherwise(0)).cast("bigint").alias("invalid_rows"),
         F.max(SRID).alias("source_srid"),
-        geo.bbox_wkt_agg(geo.to_wgs84(g, F.col(SRID))).alias("bbox_wkt"),
+        geo.bbox_wkt_agg(F.when(usable, geo.to_wgs84(g, F.col(SRID)))).alias("bbox_wkt"),
         path.alias("source_path"),
     )
     notes = [F.lit(f) for f in fixes]
     fixed = F.concat_ws(
         "; ",
         *notes,
+        F.when(F.col("no_geometry") > 0, F.concat(F.col("no_geometry").cast("string"), F.lit(" rows without a geometry left out"))),
         F.when(F.col("invalid_rows") > 0, F.concat(F.lit("st_makevalid ("), F.col("invalid_rows").cast("string"), F.lit(" rows)"))),
         F.when(F.col("source_srid") != 4326, F.concat(F.lit(transform + " "), F.col("source_srid").cast("string"), F.lit(" to 4326"))),
     )

@@ -1,8 +1,8 @@
 """Silver on fixtures: the CRS move, the repair, the merged wells and the NAD27 datum shift."""
 
 import shapely
-from _geo import shift_distance_m
-from _prep import harmonise_wells, prep_federal_land, prep_watersheds, to_silver
+from _geo import GEOM, shift_distance_m
+from _prep import harmonise_wells, prep_federal_land, prep_watersheds, prep_wells_tx, to_silver
 from fixtures.make_fixtures import read_fixture
 from pyspark.sql import functions as F
 from shapely_geo import SHAPELY
@@ -68,3 +68,26 @@ def test_nad27_point_moves_by_datum_shift(spark):
     moved = shift_distance_m(spark, lon=-103.5, lat=31.8, src=4267, geo=SHAPELY)
     assert 5 < moved < 100
     assert shift_distance_m(spark, lon=-103.5, lat=31.8, src=4269, geo=SHAPELY) < 1
+
+
+def test_wells_without_a_geometry_are_left_out_of_silver(spark, fixtures):
+    tx = read_fixture(spark, fixtures["wells_tx"]).withColumn(
+        "geom_0", F.when(F.col("UNIQID") == 849731, F.lit(None).cast("binary")).otherwise(F.col("geom_0"))
+    )
+    nm = read_fixture(spark, fixtures["wells_nm"])
+    w = harmonise_wells(tx, nm, geo=SHAPELY)
+    assert w.count() == 7 and "TX-849731" not in {r.well_id for r in w.collect()}
+    prepared = prep_wells_tx(tx, SHAPELY).withColumn(GEOM, F.when(F.col("well_id") == "TX-699787", F.lit(bytearray(shapely.to_wkb(shapely.Polygon())))).otherwise(F.col(GEOM)))
+    assert to_silver(prepared, SHAPELY).count() == 2  # one NULL geometry and one empty one
+
+
+def test_a_null_status_is_unknown_not_active(spark, fixtures):
+    tx = read_fixture(spark, fixtures["wells_tx"]).withColumn(
+        "GIS_SYMBOL_DESCRIPTION", F.when(F.col("UNIQID") == 849731, F.lit(None).cast("string")).otherwise(F.col("GIS_SYMBOL_DESCRIPTION"))
+    )
+    nm = read_fixture(spark, fixtures["wells_nm"]).withColumn(
+        "status", F.when(F.col("id") == "30-025-00001", F.lit(None).cast("string")).otherwise(F.col("status"))
+    )
+    by_id = {r.well_id: r for r in harmonise_wells(tx, nm, geo=SHAPELY).collect()}
+    assert by_id["TX-849731"].status == "Unknown" and by_id["NM-AAAA-1"].status == "Unknown"
+    assert by_id["TX-699787"].status == "Plugged"

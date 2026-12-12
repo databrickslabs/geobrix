@@ -2,6 +2,7 @@
 shapely_geo.py, so these tests check the logic of the transforms; the dev run checks the product functions)."""
 
 import shapely
+from _geo import GEOM
 from _prep import HERO_FEATURE_ID, prep_federal_land, prep_pipelines, prep_roads, prep_watersheds, prep_wells_nm, prep_wells_tx
 from _stats import COLUMNS, registry_rows
 from fixtures.make_fixtures import read_fixture
@@ -129,3 +130,30 @@ def test_the_schema_ddl_parses_with_its_comments(spark):
     df = spark.createDataFrame([], schema_ddl())
     assert df.columns == [name for name, _, _ in COLUMNS]
     assert df.schema["asset_id"].metadata.get("comment", "").startswith("The asset")
+
+
+def test_an_invalid_blm_input_is_repaired_before_the_union_and_counted_in_the_registry(spark, fixtures):
+    """A third BLM feature is a bowtie: it is repaired (two triangles), unioned with the rest, and counted as invalid."""
+    prepared = prep_federal_land(read_fixture(spark, fixtures["padus_nm_invalid_blm"]), SHAPELY)
+    hero = {r.feature_id: r for r in prepared.collect()}[HERO_FEATURE_ID]
+    g = shapely.from_wkb(hero.geom_src)
+    assert g.is_valid and shapely.get_num_geometries(g) == 3  # the merged squares and the two triangles of the bowtie
+    assert hero._source_invalid == 1
+    row = one(registry_rows(prepared, "strata.federal_land", "FileGDB", geo=SHAPELY))
+    assert row.rows == 2 and row.invalid_rows == 2  # the BLM bowtie the dissolve repaired, and the NPS bowtie
+    assert "st_makevalid (2 rows)" in row.fixes
+
+
+def test_features_without_a_geometry_are_left_out_and_counted_in_fixes(spark, fixtures):
+    prepared = prep_wells_tx(read_fixture(spark, fixtures["wells_tx"]), SHAPELY)
+    empty = bytearray(shapely.to_wkb(shapely.Polygon()))
+    broken = prepared.withColumn(
+        GEOM,
+        F.when(F.col("well_id") == "TX-849731", F.lit(None).cast("binary"))
+        .when(F.col("well_id") == "TX-699787", F.lit(empty))
+        .otherwise(F.col(GEOM)),
+    )
+    row = one(registry_rows(broken, "strata.wells_tx", "GeoJSON", geo=SHAPELY))
+    assert row.rows == 2 and row.invalid_rows == 0 and row.vertices_max == 1
+    assert row.fixes == "2 rows without a geometry left out"
+    assert one(registry_rows(prepared, "strata.wells_tx", "GeoJSON", geo=SHAPELY)).fixes == ""

@@ -53,8 +53,10 @@ def _edge_square(x, y, size, n):
     return Polygon(pts + [pts[0]])
 
 
-def make_padus_nm(root: Path):
-    """BLM A and BLM B share an edge (union gives one polygon), an NPS bowtie is invalid, a local park is not federal."""
+def make_padus_nm(root: Path, invalid_blm=False, folder_name="padus_nm"):
+    """BLM A and BLM B share an edge (union gives one polygon), an NPS bowtie is invalid, a local park is not federal.
+
+    With `invalid_blm` a third BLM feature is a bowtie too: the dissolve must repair it before the union."""
     a = _edge_square(X0, Y0, 10_000, 3)
     b = _edge_square(X0 + 10_000, Y0, 10_000, 3)
     bowtie = Polygon([(X0, Y0 + 30_000), (X0 + 5_000, Y0 + 35_000), (X0 + 5_000, Y0 + 30_000), (X0, Y0 + 35_000)])
@@ -65,13 +67,16 @@ def make_padus_nm(root: Path):
         ("FED", "NPS", "FED", "NPS", "Bowtie Monument", "NM", "1", 40, "NM", bowtie),
         ("LOC", "CITY", "LOC", "CITY", "Town Park", "LP", "4", 2, "NM", local),
     ]
+    if invalid_blm:
+        far = Polygon([(X0 + 80_000, Y0), (X0 + 85_000, Y0 + 5_000), (X0 + 85_000, Y0), (X0 + 80_000, Y0 + 5_000)])
+        rows.append(("FED", "BLM", "FED", "BLM", "Gamma District", "REA", "3", 30, "NM", far))
     gdf = gpd.GeoDataFrame(
         rows,
         columns=["Own_Type", "Own_Name", "Mang_Type", "Mang_Name", "Unit_Nm", "Des_Tp", "GAP_Sts", "GIS_Acres", "State_Nm", "geometry"],
         crs="ESRI:102039",
     )
     gdf["geometry"] = [MultiPolygon([g]) for g in gdf.geometry]
-    folder = root / "padus_nm"
+    folder = root / folder_name
     folder.mkdir(parents=True)
     gdb = folder / "PADUS4_1_StateNM.gdb"
     gdf.to_file(gdb, layer=PADUS_LAYER, driver="OpenFileGDB")
@@ -172,6 +177,7 @@ def make_overture_roads(root: Path):
 
 MAKERS = {
     "padus_nm": make_padus_nm,
+    "padus_nm_invalid_blm": lambda root: make_padus_nm(root, invalid_blm=True, folder_name="padus_nm_invalid_blm"),
     "wbd_pecos": make_wbd_pecos,
     "wells_nm": make_wells_nm,
     "wells_tx": make_wells_tx,

@@ -12,7 +12,7 @@ Wells: the two regulators publish different schemas, and `harmonise_wells` puts 
 | `api` | `42-` and the 8-digit `API` as `CCC-NNNNN`; NULL when `API` is not 8 digits | `id`, already `30-CCC-NNNNN` |
 | `state` | `TX` | `NM` |
 | `operator` | NULL (the layer carries none) | `ogrid_name` |
-| `status` | from `GIS_SYMBOL_DESCRIPTION`: Plugged, Permitted, Cancelled, Dry Hole, Shut-in, else Active | from `status`: Plugged (Plugged, Zone Plugged, Reclamation Fund), Permitted (New), Cancelled (Cancelled, Never Drilled), Shut-in (Temporary Abandonment), Dry Hole, else Active |
+| `status` | from `GIS_SYMBOL_DESCRIPTION`: Plugged, Permitted, Cancelled, Dry Hole, Shut-in, Unknown when it is NULL, else Active | from `status`: Plugged (Plugged, Zone Plugged, Reclamation Fund), Permitted (New), Cancelled (Cancelled, Never Drilled), Shut-in (Temporary Abandonment), Dry Hole, Unknown when it is NULL, else Active |
 | `status_raw` | `GIS_SYMBOL_DESCRIPTION` | `status` |
 | `well_type` | `GIS_SYMBOL_DESCRIPTION` | `type` |
 | `spud_date` | NULL (the layer carries none) | `spud_date` as a date; NULL for the 1900 and 9999 placeholders (any year outside 1901-2100) |
@@ -20,7 +20,7 @@ Wells: the two regulators publish different schemas, and `harmonise_wells` puts 
 | `geom` | point, EPSG:4326 as published | point, EPSG:4269 as published, moved to 4326 |
 """
 
-from _geo import GEOM, PRODUCT, SRID, feature_hash, with_geometry
+from _geo import GEOM, PRODUCT, SRC_INVALID, SRID, feature_hash, has_geometry, invalid_flag, with_geometry
 from pyspark.sql import functions as F
 
 HERO_FEATURE_ID = "blm_surface_nm"
@@ -49,6 +49,7 @@ def prep_watersheds(hu4, hu8, hu12, geo=PRODUCT, asset_id="strata.watersheds"):
             F.col("states"),
             F.col("areasqkm").alias("area_sqkm"),
             *_lineage(d),
+            invalid_flag(geo).alias(SRC_INVALID),
             F.col(GEOM),
             F.col(SRID),
         )
@@ -59,8 +60,10 @@ def prep_watersheds(hu4, hu8, hu12, geo=PRODUCT, asset_id="strata.watersheds"):
 def prep_federal_land(df, geo=PRODUCT, asset_id="strata.federal_land"):
     """Federally managed PAD-US fee land in New Mexico, with the BLM surface dissolved into one feature.
 
-    The 15 BLM features overlap in no area but touch along their edges, and one is 1,000+ parts. `st_union_agg` merges them in
-    the source CRS (an equal-area projection) into one multipolygon, `blm_surface_nm`: the monster polygon.
+    The 15 BLM features overlap in no area but touch along their edges, and one is 1,000+ parts. Each is repaired with
+    `st_makevalid` (a few are not valid as published), then `st_union_agg` merges them in the source CRS (an equal-area
+    projection) into one multipolygon, `blm_surface_nm`: the monster polygon. The count of invalid source features is kept in
+    `_source_invalid`, so the registry shows the ones the dissolve repaired.
     """
     d = with_geometry(df.withColumn("_fid", feature_hash(df, "fl-")), geo)
     fed = d.where(F.col("Mang_Type") == FEDERAL)
@@ -81,13 +84,15 @@ def prep_federal_land(df, geo=PRODUCT, asset_id="strata.federal_land"):
             F.col("GIS_Acres").cast("double").alias("gis_acres"),
             F.col("State_Nm").alias("state"),
             *[F.col(c) for c in lineage],
+            invalid_flag(geo).alias(SRC_INVALID),
             F.col(GEOM),
             F.col(SRID),
         )
 
     rest = attrs(fed.where(~blm | blm.isNull()))
-    hero = fed.where(blm & F.col(GEOM).isNotNull()).groupBy().agg(
-        geo.union_agg(F.col(GEOM)).alias(GEOM),
+    hero = fed.where(blm & has_geometry(geo)).groupBy().agg(
+        geo.union_agg(geo.makevalid(F.col(GEOM))).alias(GEOM),
+        F.sum(invalid_flag(geo)).alias(SRC_INVALID),
         F.max(SRID).alias(SRID),
         F.sum(F.col("GIS_Acres").cast("double")).alias("gis_acres"),
         *[F.first(c).alias(c) for c in lineage],
@@ -105,6 +110,7 @@ def prep_federal_land(df, geo=PRODUCT, asset_id="strata.federal_land"):
         "gis_acres",
         F.lit("NM").alias("state"),
         *[F.col(c) for c in lineage],
+        F.col(SRC_INVALID),
         F.col(GEOM),
         F.col(SRID),
     )
@@ -120,6 +126,7 @@ def prep_pipelines(df, geo=PRODUCT, asset_id="strata.pipelines"):
         F.col("Operator").alias("operator"),
         F.col("Status").alias("status"),
         *_lineage(d),
+        invalid_flag(geo).alias(SRC_INVALID),
         F.col(GEOM),
         F.col(SRID),
     )
@@ -137,12 +144,13 @@ def prep_roads(df, geo=PRODUCT, asset_id="strata.roads"):
         *_lineage(df),
         geo.from_native(F.col("geometry")).alias(GEOM),
         F.lit(4326).alias(SRID),
-    )
+    ).withColumn(SRC_INVALID, invalid_flag(geo))
 
 
 def _tx_status(d):
     return (
-        F.when(d.contains("Plugged"), "Plugged")
+        F.when(d.isNull(), "Unknown")
+        .when(d.contains("Plugged"), "Plugged")
         .when(d == "Permitted Location", "Permitted")
         .when(d.startswith("Canceled"), "Cancelled")
         .when(d == "Dry Hole", "Dry Hole")
@@ -153,7 +161,8 @@ def _tx_status(d):
 
 def _nm_status(s):
     return (
-        F.when(s.startswith("Plugged") | s.startswith("Zone Plugged") | s.startswith("Reclamation"), "Plugged")
+        F.when(s.isNull(), "Unknown")
+        .when(s.startswith("Plugged") | s.startswith("Zone Plugged") | s.startswith("Reclamation"), "Plugged")
         .when(s == "New", "Permitted")
         .when(s.isin("Cancelled", "Never Drilled"), "Cancelled")
         .when(s.startswith("Temporary Abandonment"), "Shut-in")
@@ -178,6 +187,7 @@ def prep_wells_tx(df, geo=PRODUCT, asset_id="strata.wells_tx"):
         F.lit(None).cast("date").alias("spud_date"),
         F.lit("TX RRC public viewer").alias("source"),
         *_lineage(d),
+        invalid_flag(geo).alias(SRC_INVALID),
         F.col(GEOM),
         F.col(SRID),
     )
@@ -199,17 +209,21 @@ def prep_wells_nm(df, geo=PRODUCT, asset_id="strata.wells_nm"):
         F.when(year.between(1901, 2100), F.try_to_timestamp(spud, F.lit("yyyy-MM-dd")).cast("date")).alias("spud_date"),
         F.lit("NM OCD data hub").alias("source"),
         *_lineage(d),
+        invalid_flag(geo).alias(SRC_INVALID),
         F.col(GEOM),
         F.col(SRID),
     )
 
 
 def to_silver(prepared, geo=PRODUCT, keep=("asset_id",)):
-    """Prepared rows in WGS 84 lon/lat: `st_transform` to 4326, then `st_makevalid`, as `geom`. Lineage columns are dropped."""
+    """Prepared rows in WGS 84 lon/lat: `st_transform` to 4326, then `st_makevalid`, as `geom`. Lineage columns are dropped.
+
+    A feature with a NULL or empty geometry has nothing to transform and is left out; the registry counts it in `fixes`.
+    """
     cols = [c for c in prepared.columns if c not in (GEOM, SRID) and not c.startswith("_source")]
     cols = [c for c in cols if c not in ("asset_id",) or "asset_id" in keep]
     geom = geo.makevalid(geo.to_wgs84(F.col(GEOM), F.col(SRID)))
-    return prepared.select(*cols, geom.alias("geom"))
+    return prepared.where(has_geometry(geo)).select(*cols, geom.alias("geom"))
 
 
 def harmonise_wells(tx_df, nm_df, geo=PRODUCT):

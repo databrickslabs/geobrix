@@ -9,7 +9,7 @@ from _stats import TABLE_COMMENT, registry_rows, schema_ddl
 from pyspark import pipelines as dp
 from pyspark.sql import SparkSession
 
-BLM_FIX = "BLM surface dissolved into feature blm_surface_nm (st_union_agg)"
+BLM_FIX = "BLM surface repaired and dissolved into feature blm_surface_nm (st_makevalid, st_union_agg)"
 
 
 @dp.materialized_view(name="assets", comment=TABLE_COMMENT, schema=schema_ddl())

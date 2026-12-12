@@ -100,6 +100,21 @@ def crs_label(srid: Column) -> Column:
     return F.when(esri, F.concat(F.lit("ESRI:"), srid.cast("string"))).otherwise(F.concat(F.lit("EPSG:"), srid.cast("string")))
 
 
+SRC_INVALID = "_source_invalid"  # 1 for a source feature that is not a valid geometry, counted before any repair or dissolve
+
+
+def invalid_flag(geo, g=None):
+    """1 for a geometry that is not valid (`st_isvalid`), else 0. A missing geometry is not invalid: it is left out of silver."""
+    g = F.col(GEOM) if g is None else g
+    return F.when(~geo.isvalid(g), 1).otherwise(0)
+
+
+def has_geometry(geo, g=None):
+    """True for a geometry with at least one point: not NULL and not empty (`st_npoints` counts non-empty points)."""
+    g = F.col(GEOM) if g is None else g
+    return F.coalesce(geo.npoints(g) > 0, F.lit(False))
+
+
 def source_columns(df):
     """The lineage columns a bronze table carries (`_source_path`, `_source_hash`, ...), in df order."""
     return [c for c in df.columns if c.startswith("_source")]

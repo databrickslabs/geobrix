@@ -1,4 +1,5 @@
 import type { Act } from "./types";
+import { DataChip } from "../scale/ScaleViews";
 import { type Theme } from "./Theme";
 
 interface Props {
@@ -26,6 +27,7 @@ export function ActTabs({ acts, active, theme, onToggleTheme }: Props) {
             ))}
           </ul>
         </nav>
+        <DataChip act={active} />
         <button type="button" className="theme-toggle" data-tip={"Light or dark\nThe map and the sheet follow"} onClick={onToggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
           {theme === "dark" ? "Light" : "Dark"}
         </button>

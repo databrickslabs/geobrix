@@ -154,6 +154,12 @@ U opens the drawer at the step as a whole, and so does the "Under the hood" butt
 - On an explain step the sheet covers the right of the stage, so the drawing moves left (or shrinks, for a wide component) while the sheet is open, and the component it is about stays in view beside it. Long lines of code scroll sideways in their block, under an always-visible bar. At 1920 the sheet is wider, its type steps up, the code takes the room that is left, and a card with no code shows its facts as large tiles.
 - Adding an entry for a component that is already tagged is a change to the YAML alone. The code is pulled from the repo at build time (`start`, and `end` if given, are text on a line of the file), so it cannot drift.
 
+## Scale
+
+- The top bar has a "Data in play" chip for the act in view: its total size, rows and files, and a click opens a breakdown by asset class. The basin map has a scale card, and the architecture act has a step with the same plus the biggest single run of each pipeline step. A cost the billing table could not give reads "not measured", never 0.
+- The numbers come from three plain tables that the serving job's `scale_stats` step writes: `scale_stats` (one row per table, volume or tile archive: `act`, `asset_class`, `object`, `kind`, `bytes`, `rows`, `files`, `measured_at`), `scale_summary` (the totals per act and asset class) and `bigger_runs` (the biggest run of each step: `input_bytes`, `rows`, `seconds`, `dbu`, `cost_usd`, `cost_reason`). The queries are in `config/queries/`; `scripts/make_scale_fixtures.py` writes stand-ins with the same columns, marked **refresh at integration**. A test ties each fixture to the columns its query selects.
+- Every performance number states the size of the data it ran over, from those tables and never typed (`client/src/scale/model.ts`, `SIZE_KEYS`): the footer tile time and the tile card ("1 of 314,514 tiles"), the engine latencies, the burst and the lakebase count, and every fact tile that is a time (`size:` on the fact in the YAML; the build fails on a time with no size). Where a table has no row the size reads "size not measured".
+
 ## Timing the talk
 
 Each step in `content/acts.yaml` has `seconds`, the honest time to land it (what is said, plus any wait the app makes). An act's minutes are derived from its steps, so the script does not write them; `pnpm build` and `pnpm check:acts` fail when a step has no seconds or an act still writes minutes that disagree.

@@ -1,0 +1,47 @@
+[
+ {
+  "step": "tiles_vector",
+  "input_bytes": 2540000000,
+  "rows": 314514,
+  "seconds": 1090,
+  "dbu": null,
+  "cost_usd": null,
+  "cost_reason": "system.billing.usage was not readable"
+ },
+ {
+  "step": "tiles_raster",
+  "input_bytes": 7600000000,
+  "rows": 262144,
+  "seconds": 840,
+  "dbu": null,
+  "cost_usd": null,
+  "cost_reason": "system.billing.usage was not readable"
+ },
+ {
+  "step": "silver",
+  "input_bytes": 2480000000,
+  "rows": 2400000,
+  "seconds": 410,
+  "dbu": null,
+  "cost_usd": null,
+  "cost_reason": "system.billing.usage was not readable"
+ },
+ {
+  "step": "land",
+  "input_bytes": 9100000000,
+  "rows": null,
+  "seconds": 620,
+  "dbu": 12.3,
+  "cost_usd": 1.84,
+  "cost_reason": null
+ },
+ {
+  "step": "serving",
+  "input_bytes": 52000000,
+  "rows": 213057,
+  "seconds": 95,
+  "dbu": null,
+  "cost_usd": null,
+  "cost_reason": "system.billing.usage was not readable"
+ }
+]

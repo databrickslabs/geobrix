@@ -125,7 +125,7 @@ reg-lods:
     sentence: "Triage by vertex count, subdivide giants, simplify per band, then write tiles and one archive."
     side: geobrix
     icon: layers
-    facts: [{ v: "314,514", l: "tiles" }, { v: "110 MB", l: "PMTiles archive" }, { v: "z5-15", l: "zoom range" }, { v: "1,090 s", l: "build time" }]
+    facts: [{ v: "314,514", l: "tiles" }, { v: "110 MB", l: "PMTiles archive" }, { v: "z5-15", l: "zoom range" }, { v: "1,090 s", l: "build time", size: "build" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
   claims:
     - text: ST_SIMPLIFY is a built-in function.
@@ -172,7 +172,7 @@ ras-stats:
     sentence: "One SQL function reads each raster's AOI window and counts slope and land-cover pixels."
     side: geobrix
     icon: sigma
-    facts: [{ v: "10 m", l: "DEM pixel" }, { v: "30 m", l: "land-cover pixel" }, { v: "2.0 s", l: "preset-lease report" }, { v: "15 s", l: "drawn-area report" }]
+    facts: [{ v: "10 m", l: "DEM pixel" }, { v: "30 m", l: "land-cover pixel" }, { v: "2.0 s", l: "preset-lease report", size: "screening" }, { v: "15 s", l: "drawn-area report", size: "screening" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 tel-zerobus:
@@ -183,7 +183,7 @@ tel-zerobus:
     sentence: "Gauges push readings to Zerobus Ingest, which writes a Delta table with no message bus to run."
     side: databricks
     icon: stream
-    facts: [{ v: "1-10 s", l: "to visible" }, { v: "5 s", l: "average delay" }, { v: "35", l: "gauges" }]
+    facts: [{ v: "1-10 s", l: "to visible", size: "readings" }, { v: "5 s", l: "average delay", size: "readings" }, { v: "35", l: "gauges" }]
     docs: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
   claims:
     - text: Zerobus Ingest is a push-based streaming API that writes data straight into Unity Catalog Delta tables, with no message bus to run.
@@ -198,7 +198,7 @@ tel-replay:
     sentence: "Each reading lights its gauge on the map, and the freshness counter shows how current the table is."
     side: databricks
     icon: stream
-    facts: [{ v: "35", l: "gauges" }, { v: "1,647", l: "readings replayed" }, { v: "300 ms", l: "between sends" }]
+    facts: [{ v: "35", l: "gauges" }, { v: "1,647", l: "readings replayed" }, { v: "300 ms", l: "between sends", size: "readings" }]
     docs: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
 
 tel-variant:
@@ -209,7 +209,7 @@ tel-variant:
     sentence: "The payload lands as VARIANT, and colon paths read fields with no schema defined first."
     side: databricks
     icon: table
-    facts: [{ v: "VARIANT", l: "column type" }, { v: "~200", l: "chars per payload" }, { v: "440 ms", l: "DBSQL p50" }, { v: "189 ms", l: "RT p50" }]
+    facts: [{ v: "VARIANT", l: "column type" }, { v: "~200", l: "chars per payload" }, { v: "440 ms", l: "DBSQL p50", size: "readings" }, { v: "189 ms", l: "RT p50", size: "readings" }]
     docs: https://docs.databricks.com/aws/en/sql/language-manual/data-types/variant-type
   claims:
     - text: VARIANT stores semi-structured data and is read with variant_get or the colon operator.
@@ -224,7 +224,7 @@ eng-one-copy:
     sentence: "The pipeline prepares tables once; a warehouse, Lakehouse//RT and Postgres each read the same data."
     side: databricks
     icon: engines
-    facts: [{ v: "2.0 s", l: "preset-lease report" }, { v: "85 ms", l: "RT lookup" }, { v: "5 ms", l: "PostGIS count" }]
+    facts: [{ v: "2.0 s", l: "preset-lease report", size: "screening" }, { v: "85 ms", l: "RT lookup", size: "wells" }, { v: "5 ms", l: "PostGIS count", size: "wells" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
   claims:
     - text: A SQL warehouse is a compute resource that lets you query and explore data on Databricks.
@@ -254,7 +254,7 @@ eng-compare:
     sentence: "The report runs on the warehouse, lookups under load on Lakehouse//RT, and saved AOIs on Postgres."
     side: databricks
     icon: engines
-    facts: [{ v: "22", l: "metrics" }, { v: "83 ms", l: "RT p50" }, { v: "5 ms", l: "PostGIS count" }]
+    facts: [{ v: "22", l: "metrics" }, { v: "83 ms", l: "RT p50", size: "wells" }, { v: "5 ms", l: "PostGIS count", size: "wells" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
   # One line per engine: why this engine does this job. The engine panel shows each under its latency.
   why:
@@ -286,7 +286,7 @@ eng-tiles:
     sentence: "The footer switches tile source; the bytes are identical from the Volume, the warehouse and RT."
     side: databricks
     icon: layers
-    facts: [{ v: "153 ms", l: "Volume p50" }, { v: "528 ms", l: "warehouse p50" }, { v: "40 ms", l: "RT p50" }, { v: "26,842 B", l: "same tile" }]
+    facts: [{ v: "153 ms", l: "Volume p50", size: "tile" }, { v: "528 ms", l: "warehouse p50", size: "tile" }, { v: "40 ms", l: "RT p50", size: "tile" }, { v: "26,842 B", l: "same tile" }]
     docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
   claims:
     - text: Lakehouse//RT is in Public Preview. Applications query the Unity Catalog tables in place, with no separate serving database.
@@ -301,7 +301,7 @@ agent-genie:
     sentence: "Genie writes the SQL over typed, commented tables and shows its query beside the answer."
     side: databricks
     icon: chat
-    facts: [{ v: "121", l: "comments set" }, { v: "5", l: "functions served" }, { v: "13.6 s", l: "basin question" }, { v: "26 s", l: "lease question" }]
+    facts: [{ v: "121", l: "comments set" }, { v: "5", l: "functions served" }, { v: "13.6 s", l: "basin question", size: "wells" }, { v: "26 s", l: "lease question", size: "wells" }]
     docs: https://docs.databricks.com/aws/en/genie/
   # The question the agent panel starts with; the presenter can edit it. It covers the whole basin, where the answer has rows.
   prompt: Which watersheds have wells on slopes over 10% and gauges that are falling?
@@ -333,6 +333,17 @@ architecture-overview:
     - text: Databricks supports managed Apache Iceberg v3 tables, on Databricks Runtime 18 LTS and above.
       source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
       reviewed: 2026-12-12
+
+architecture-scale:
+  headline: "How much data *is in play*"
+  lead: Size, rows and files for each asset class, what the pipeline took to build it, and the biggest single run of each step. The numbers are read from the scale tables, not typed.
+  hood:
+    headline: "Scale, measured not typed"
+    sentence: "A job writes the size of every table, volume and archive into three plain tables that the app reads."
+    side: databricks
+    icon: database
+    facts: [{ v: "3", l: "scale tables" }, { v: "Plain", l: "RT-readable columns" }]
+    docs: https://docs.databricks.com/aws/en/delta/
 
 architecture-line:
   headline: "Where the product stops, *and GeoBrix helps*"

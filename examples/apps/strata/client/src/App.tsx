@@ -11,6 +11,7 @@ import { telemetry } from "./map/telemetry";
 import { analyticsClient, LIVE_BASE, LIVE_KEYS, recordedClient, routedClient, switchingClient, withDefaults } from "./queries/client";
 import { recorded } from "./queries/recorded";
 import { recording } from "./recording";
+import { ScaleProvider } from "./scale/context";
 import { ActTabs } from "./shell/ActTabs";
 import { PresenterMenu } from "./shell/PresenterMenu";
 import { Drawer } from "./shell/Drawer";
@@ -173,6 +174,7 @@ export function App() {
   const mapVisible = step.kind === "map" || (step.kind === "panel" && !!step.over_map);
 
   return (
+    <ScaleProvider queries={queries}>
     <div className="app" data-drawing={drawing ? "1" : undefined} data-kind={step.kind} data-act={act.id} data-step={step.id} data-request={state.requestId}>
       <ActTabs acts={acts} active={act.id} theme={theme} onToggleTheme={() => setTheme(otherTheme(theme))} />
       <HoodCtx.Provider value={hood}>
@@ -233,5 +235,6 @@ export function App() {
       <TipLayer />
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} step={step} explainer={explainer} sources={sources} target={drawerTarget} />
     </div>
+    </ScaleProvider>
   );
 }

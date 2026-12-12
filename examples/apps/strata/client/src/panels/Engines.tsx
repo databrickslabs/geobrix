@@ -7,6 +7,8 @@ import { useRecordedGuard } from "./recordedGuard";
 import { explainers } from "../data";
 import { useNow } from "../map/useGauges";
 import type { PanelProps } from "../registry";
+import { Size } from "../scale/ScaleViews";
+import { useSize } from "../scale/context";
 import { HoodMark } from "../shell/hood";
 import { setLiveNote } from "../shell/liveNotes";
 import { fmtInt, fmtNum } from "./format";
@@ -52,10 +54,12 @@ export function burstFailed(r: Pick<BurstResult, "requests" | "errors">): boolea
 export function LatencyBars() {
   const r = useSyncExternalStore(engineResults.subscribe, engineResults.get);
   const rtFailed = r.rt ? burstFailed(r.rt) : false;
+  const screeningSize = useSize("screening");
+  const wellsSize = useSize("wells");
   const bars: { id: EngineId; label: string; ms: number | null; detail: string; p95?: number | null; failed?: boolean }[] = [
-    { id: "dbsql", label: "Full screening report", ms: r.dbsql?.ms ?? null, detail: r.dbsql ? `${r.dbsql.rows.length} metrics` : "" },
-    { id: "rt", label: "Click lookup, p50 under load", ms: rtFailed ? null : (r.rt?.p50 ?? null), detail: r.rt && !rtFailed ? `p95 ${formatMs(r.rt.p95 ?? 0)} · ${r.rt.qps} queries/s` : "", p95: rtFailed ? null : r.rt?.p95, failed: rtFailed },
-    { id: "lakebase", label: "PostGIS count", ms: r.lakebase?.ms ?? null, detail: r.lakebase ? `${fmtInt(r.lakebase.count)} wells` : "" },
+    { id: "dbsql", label: "Full screening report", ms: r.dbsql?.ms ?? null, detail: r.dbsql ? `${r.dbsql.rows.length} metrics · ${screeningSize}` : "" },
+    { id: "rt", label: "Click lookup, p50 under load", ms: rtFailed ? null : (r.rt?.p50 ?? null), detail: r.rt && !rtFailed ? `p95 ${formatMs(r.rt.p95 ?? 0)} · ${r.rt.qps} queries/s · ${wellsSize}` : "", p95: rtFailed ? null : r.rt?.p95, failed: rtFailed },
+    { id: "lakebase", label: "PostGIS count", ms: r.lakebase?.ms ?? null, detail: r.lakebase ? `${fmtInt(r.lakebase.count)} wells inside · ${wellsSize}` : "" },
   ];
   const ticks = [1, 10, 100, 1000, 10_000];
   return (
@@ -135,7 +139,7 @@ function ScreenCard({ api, drawnWkt }: { api: Api; drawnWkt?: string }) {
             <p className="engine-big">
               {formatMs(r.ms)}
               <span>
-                for {r.rows.length} metrics{r.aoi ? ` · ${AOIS[r.aoi].label}` : r.drawn ? " · Drawn area" : ""}
+                for {r.rows.length} metrics{r.aoi ? ` · ${AOIS[r.aoi].label}` : r.drawn ? " · Drawn area" : ""} · <Size k="screening" />
               </span>
             </p>
             <ul className="metric-list">
@@ -223,7 +227,7 @@ function BurstCard({ api }: { api: Api }) {
               <p className="engine-big">
                 {formatMs(r.p50 ?? 0)}
                 <span>
-                  p50 · p95 {formatMs(r.p95 ?? 0)} · {r.qps} queries/s
+                  p50 · p95 {formatMs(r.p95 ?? 0)} · {r.qps} queries/s · <Size k="wells" />
                 </span>
               </p>
             )}
@@ -265,7 +269,7 @@ function LakebaseCard({ api }: { api: Api }) {
           <p className="engine-big">
             {formatMs(r.ms)}
             <span>
-              {fmtInt(r.count)} wells inside AOI #{r.aoiId}
+              {fmtInt(r.count)} wells inside AOI #{r.aoiId} · <Size k="wells" />
             </span>
           </p>
         )}

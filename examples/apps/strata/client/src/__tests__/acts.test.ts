@@ -32,7 +32,7 @@ describe("content/acts.yaml", () => {
       ["telemetry", 210, 210, 4],
       ["engines", 255, 255, 4],
       ["agent", 105, 105, 2],
-      ["architecture", 240, 240, 4],
+      ["architecture", 280, 280, 5],
     ]);
   });
 
@@ -47,7 +47,7 @@ describe("content/acts.yaml", () => {
   test("each step id starts with its act's own prefix", () => {
     const first = (a: { steps: { id: string }[] }) => a.steps[0].id;
     expect(first(acts.acts[0])).toBe("basin-map");
-    expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-line", "architecture-next"]);
+    expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-scale", "architecture-line", "architecture-next"]);
   });
 
   test("the two-lease switch is on the raster stats step, the engine step and the engine map, and nowhere else", () => {
@@ -139,8 +139,8 @@ describe("skim steps in the act script", () => {
     const skim = (list as unknown as TimedAct[]).flatMap((a) => a.steps).filter((s) => s.skim).reduce((n, s) => n + (s.seconds ?? 0), 0);
     expect(t.full - t.critical).toBe(skim);
     expect(skim).toBeGreaterThan(0);
-    expect(t.critical).toBe(1275);
-    expect(t.full).toBe(1470);
+    expect(t.critical).toBe(1315);
+    expect(t.full).toBe(1510);
   });
 });
 

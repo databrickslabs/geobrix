@@ -102,7 +102,7 @@
 .zoom-readout b { font-size: 13px; color: var(--text); }
 
 /* What the map says about the thing under the mouse (hover) or pinned by a click. The hub's card, the sheet's type scale: a title and up to three rows. */
-.map-tip { position: absolute; z-index: 3; width: 240px; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); box-shadow: 0 10px 30px rgba(0, 0, 0, .3); pointer-events: none; }
+.map-tip { position: absolute; z-index: 6; width: 240px; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); box-shadow: 0 10px 30px rgba(0, 0, 0, .3); pointer-events: none; }
 .map-tip .tip-title { margin: 0 0 6px; font-size: var(--fs-3); font-weight: 750; line-height: 1.2; text-transform: capitalize; overflow-wrap: anywhere; }
 .tip-rows { margin: 0; display: grid; gap: 3px; }
 .tip-rows div { display: flex; justify-content: space-between; gap: 12px; font-size: var(--fs-2); }

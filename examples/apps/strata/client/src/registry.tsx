@@ -7,6 +7,7 @@ import { Engines } from "./panels/Engines";
 import { Payload } from "./panels/Payload";
 import { ReplayCard } from "./panels/Replay";
 import { MonsterCard } from "./panels/MonsterCard";
+import { ScaleCard, ScalePanel } from "./scale/ScaleViews";
 import { Registry as RegistryTable } from "./panels/Registry";
 import { Lod } from "./diagrams/Lod";
 import { OpenTypes } from "./diagrams/OpenTypes";
@@ -42,10 +43,12 @@ export const panels: Record<string, ComponentType<PanelProps>> = {
   "variant-inspector": Payload,
   "engine-compare": Engines,
   "agent-panel": Agent,
+  "scale-panel": ScalePanel,
 };
 
 /** A card drawn over the map on a map step, by step id. */
 export const overlays: Record<string, ComponentType> = {
+  "basin-map": ScaleCard,
   "reg-monster": MonsterCard,
   "reg-zoom": MonsterCard,
   "tel-replay": ReplayCard,

@@ -1,0 +1,154 @@
+[
+ {
+  "act": "agent",
+  "asset_class": "serving",
+  "bytes": 90000,
+  "rows": 56,
+  "files": 1,
+  "objects": 1
+ },
+ {
+  "act": "agent",
+  "asset_class": "vector",
+  "bytes": 52000000,
+  "rows": 213057,
+  "files": 38,
+  "objects": 1
+ },
+ {
+  "act": "architecture",
+  "asset_class": "raster",
+  "bytes": 7600120000,
+  "rows": 5,
+  "files": 10,
+  "objects": 2
+ },
+ {
+  "act": "architecture",
+  "asset_class": "serving",
+  "bytes": 90000,
+  "rows": 56,
+  "files": 1,
+  "objects": 1
+ },
+ {
+  "act": "architecture",
+  "asset_class": "telemetry",
+  "bytes": 480000,
+  "rows": 1647,
+  "files": 2,
+  "objects": 1
+ },
+ {
+  "act": "architecture",
+  "asset_class": "tiles",
+  "bytes": 3128000000,
+  "rows": 314514,
+  "files": 45,
+  "objects": 3
+ },
+ {
+  "act": "architecture",
+  "asset_class": "vector",
+  "bytes": 2479000000,
+  "rows": 2375557,
+  "files": 87,
+  "objects": 5
+ },
+ {
+  "act": "basin",
+  "asset_class": "raster",
+  "bytes": 7600120000,
+  "rows": 5,
+  "files": 10,
+  "objects": 2
+ },
+ {
+  "act": "basin",
+  "asset_class": "telemetry",
+  "bytes": 480000,
+  "rows": 1647,
+  "files": 2,
+  "objects": 1
+ },
+ {
+  "act": "basin",
+  "asset_class": "tiles",
+  "bytes": 3018000000,
+  "rows": 314514,
+  "files": 44,
+  "objects": 2
+ },
+ {
+  "act": "basin",
+  "asset_class": "vector",
+  "bytes": 2479000000,
+  "rows": 2375557,
+  "files": 87,
+  "objects": 5
+ },
+ {
+  "act": "engines",
+  "asset_class": "serving",
+  "bytes": 90000,
+  "rows": 56,
+  "files": 1,
+  "objects": 1
+ },
+ {
+  "act": "engines",
+  "asset_class": "tiles",
+  "bytes": 228000000,
+  "rows": 314514,
+  "files": 42,
+  "objects": 2
+ },
+ {
+  "act": "engines",
+  "asset_class": "vector",
+  "bytes": 52000000,
+  "rows": 213057,
+  "files": 38,
+  "objects": 1
+ },
+ {
+  "act": "raster",
+  "asset_class": "raster",
+  "bytes": 7600120000,
+  "rows": 5,
+  "files": 10,
+  "objects": 2
+ },
+ {
+  "act": "raster",
+  "asset_class": "tiles",
+  "bytes": 3018000000,
+  "rows": 314514,
+  "files": 44,
+  "objects": 2
+ },
+ {
+  "act": "registration",
+  "asset_class": "tiles",
+  "bytes": 228000000,
+  "rows": 314514,
+  "files": 42,
+  "objects": 2
+ },
+ {
+  "act": "registration",
+  "asset_class": "vector",
+  "bytes": 2479000000,
+  "rows": 2375557,
+  "files": 87,
+  "objects": 5
+ },
+ {
+  "act": "telemetry",
+  "asset_class": "telemetry",
+  "bytes": 480000,
+  "rows": 1647,
+  "files": 2,
+  "objects": 1
+ }
+]

@@ -24,7 +24,7 @@ export interface DrawerSource {
   headline?: string;
   sentence?: string;
   side?: "databricks" | "geobrix";
-  facts?: { v: string; l: string }[];
+  facts?: { v: string; l: string; size?: string }[];
   docs?: string;
   icon?: string;
   file: string;
@@ -89,7 +89,7 @@ export interface Explainer {
   followup?: { label: string; prompt: string; note: string };
   claims?: Claim[];
   /** The step's own card in the under-the-hood drawer (see hoodCard.ts). */
-  hood?: { headline: string; sentence: string; side: "databricks" | "geobrix"; facts: { v: string; l: string }[]; docs?: string; icon?: string };
+  hood?: { headline: string; sentence: string; side: "databricks" | "geobrix"; facts: { v: string; l: string; size?: string }[]; docs?: string; icon?: string };
 }
 
 export type Explainers = Record<string, Explainer>;

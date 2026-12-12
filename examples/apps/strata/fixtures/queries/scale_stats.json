@@ -1,0 +1,122 @@
+[
+ {
+  "act": "basin,registration,engines,agent,architecture",
+  "asset_class": "vector",
+  "object": "strata.wells",
+  "kind": "table",
+  "bytes": 52000000,
+  "rows": 213057,
+  "files": 38,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,registration,architecture",
+  "asset_class": "vector",
+  "object": "strata.silver_federal_land",
+  "kind": "table",
+  "bytes": 410000000,
+  "rows": 14880,
+  "files": 12,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,registration,architecture",
+  "asset_class": "vector",
+  "object": "strata.silver_watersheds",
+  "kind": "table",
+  "bytes": 96000000,
+  "rows": 38520,
+  "files": 6,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,registration,architecture",
+  "asset_class": "vector",
+  "object": "strata.silver_pipelines",
+  "kind": "table",
+  "bytes": 21000000,
+  "rows": 9100,
+  "files": 4,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,registration,architecture",
+  "asset_class": "vector",
+  "object": "strata.silver_roads",
+  "kind": "table",
+  "bytes": 1900000000,
+  "rows": 2100000,
+  "files": 27,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,raster,architecture",
+  "asset_class": "raster",
+  "object": "strata.rasters",
+  "kind": "table",
+  "bytes": 120000,
+  "rows": 5,
+  "files": 1,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,raster,architecture",
+  "asset_class": "raster",
+  "object": "raster files",
+  "kind": "volume",
+  "bytes": 7600000000,
+  "rows": null,
+  "files": 9,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,registration,raster,engines,architecture",
+  "asset_class": "tiles",
+  "object": "strata.tiles_mvt",
+  "kind": "table",
+  "bytes": 118000000,
+  "rows": 314514,
+  "files": 41,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "registration,engines,architecture",
+  "asset_class": "tiles",
+  "object": "vector_basin.pmtiles",
+  "kind": "archive",
+  "bytes": 110000000,
+  "rows": null,
+  "files": 1,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,raster,architecture",
+  "asset_class": "tiles",
+  "object": "imagery and terrain tile archives",
+  "kind": "archive",
+  "bytes": 2900000000,
+  "rows": null,
+  "files": 3,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "basin,telemetry,architecture",
+  "asset_class": "telemetry",
+  "object": "strata.telemetry_raw",
+  "kind": "table",
+  "bytes": 480000,
+  "rows": 1647,
+  "files": 2,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ },
+ {
+  "act": "engines,agent,architecture",
+  "asset_class": "serving",
+  "object": "strata.aoi_raster_stats_preset",
+  "kind": "table",
+  "bytes": 90000,
+  "rows": 56,
+  "files": 1,
+  "measured_at": "2026-12-12T09:00:00+00:00"
+ }
+]

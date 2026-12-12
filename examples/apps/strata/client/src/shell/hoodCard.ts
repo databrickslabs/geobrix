@@ -6,6 +6,8 @@
 // then the code (pulled from the repo at build time), a docs link, and a link to the source file. The act script and the explainer
 // copy are checked against these limits when the app is built.
 
+import { isSizeKey } from "../scale/model";
+
 export type Side = "databricks" | "geobrix";
 export const SIDES: Record<Side, string> = { databricks: "Databricks", geobrix: "GeoBrix" };
 
@@ -14,7 +16,12 @@ export interface Fact {
   v: string;
   /** What it is, up to 3 words. */
   l: string;
+  /** A time or a rate says how big the data was: a key of the scale tables' size words (scale/model.ts), never a typed number. */
+  size?: string;
 }
+
+/** A value that is a time: `85 ms`, `2.0 s`, `1-10 s`, `~200 ms`. */
+export const isTime = (v: string): boolean => /^[~≈]?\s*\d[\d.,]*(\s*[-–]\s*\d[\d.,]*)?\s*(ms|s)$/i.test(v.trim());
 
 /** The small pictures an entry may carry (drawn in `HoodIcon`). */
 export const ICONS = ["file", "table", "fanout", "function", "image", "mountain", "slope", "sigma", "bolt", "database", "report", "layers", "stream", "chat", "polygon", "engines"] as const;
@@ -65,6 +72,8 @@ export function cardProblems(card: Partial<Record<keyof HoodCard | "tab", unknow
         out.push(`${where}: fact ${i + 1} needs a value (v) and a label (l)`);
         return;
       }
+      if (isTime(f.v) && !f.size) out.push(`${where}: fact ${i + 1} ("${f.v} ${f.l}") is a time with no size: give it a size key, so the data it ran over is beside it`);
+      if (f.size !== undefined && !isSizeKey(f.size)) out.push(`${where}: fact ${i + 1} has the size "${f.size}", which is not one of the scale tables' size words`);
       const n = wordCount(f.v) + wordCount(f.l);
       if (n > LIMITS.fact || wordCount(f.v) > LIMITS.factValue) out.push(`${where}: fact ${i + 1} ("${f.v} ${f.l}") is over ${LIMITS.fact} words (its value over ${LIMITS.factValue})`);
     });

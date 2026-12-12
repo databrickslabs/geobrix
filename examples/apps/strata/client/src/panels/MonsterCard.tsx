@@ -4,6 +4,7 @@ import { liveCamera } from "../map/liveCamera";
 import { telemetry } from "../map/telemetry";
 import { TILE_SOURCES } from "../shell/Footer";
 import { useQuery } from "../queries/useQuery";
+import { Size } from "../scale/ScaleViews";
 import { BAND_LABELS, bandOf, fmtInt, fmtMs } from "./format";
 
 /** The vertex count of the largest band as a share of the original, on a log scale so 57 shows next to 229,791. */
@@ -62,6 +63,7 @@ export function MonsterCard() {
             {s.label.split(" ")[0]} <b>{fmtMs(telemetry.p50(s.id))}</b>
           </span>
         ))}
+        <Size k="tile" />
         <span className="visually-hidden">Selected source median {fmtMs(p50)}</span>
       </p>
       {q.status === "error" && <p className="panel-note">The registry row could not be read: {q.error}</p>}

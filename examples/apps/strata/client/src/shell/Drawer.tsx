@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Size } from "../scale/ScaleViews";
 import { HoodIcon } from "./HoodIcon";
 import { componentsOf, entriesFor } from "./hood";
 import { SIDES, type HoodCard } from "./hoodCard";
@@ -122,7 +123,7 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
       reset(true);
       const r = el.getBoundingClientRect();
       const MARGIN = 16;
-      const room = dlg.getBoundingClientRect().left - MARGIN * 1.5;
+      const room = dlg.getBoundingClientRect().left - MARGIN * 2.5;
       if (r.width === 0 || (r.right <= room && r.left >= MARGIN)) {
         body.style.transition = "";
         return;
@@ -135,9 +136,11 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
     };
     // The sheet slides in: its edge is where it ends only when it has arrived.
     const t = window.setTimeout(fit, 230);
+    const t2 = window.setTimeout(fit, 700);
     fit();
     return () => {
       window.clearTimeout(t);
+      window.clearTimeout(t2);
       reset();
     };
   }, [open, view]);
@@ -203,6 +206,11 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
                 <li key={`${f.v} ${f.l}`} className="fact">
                   <b>{f.v}</b>
                   <span>{f.l}</span>
+                  {f.size && (
+                    <i className="fact-size">
+                      <Size k={f.size} />
+                    </i>
+                  )}
                 </li>
               ))}
             </ul>

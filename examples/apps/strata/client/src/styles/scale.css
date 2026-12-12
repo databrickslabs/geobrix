@@ -1,0 +1,33 @@
+/* Data in play (the chip in the top bar), the scale card and panel, and the size words beside a number. */
+.data-chip-wrap { position: relative; flex: none; }
+.data-chip { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text-muted); cursor: pointer; }
+.data-chip:hover { color: var(--text); border-color: var(--accent-text); }
+.data-chip b { color: var(--text); font-variant-numeric: tabular-nums; }
+.data-chip .data-chip-label { color: var(--text-faint); }
+.data-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.data-pop { position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; width: 340px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); }
+.data-pop .data-table { width: 100%; font-size: 13px; }
+
+.scale-body { display: flex; flex-direction: column; gap: var(--space-3); }
+.scale-body .data-table { width: 100%; }
+.scale-body .scale-total th, .scale-body .scale-total td { font-weight: 700; border-top: 1px solid var(--border-strong); }
+.scale-compute { margin: 0; font-size: var(--fs-2); color: var(--text-muted); }
+.scale-compute b { color: var(--text); }
+.scale-why { color: var(--text-faint); }
+.scale-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(380px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.scale-card .scale-body { font-size: var(--fs-2); }
+.scale-panel { max-width: none; }
+.scale-body.is-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--space-4) var(--space-6); align-items: start; }
+.scale-body.is-wide .scale-compute { grid-column: 1; }
+.scale-body.is-wide .scale-runs { grid-column: 2; grid-row: 1 / span 2; }
+.scale-body.is-wide .panel-note { grid-column: 1 / -1; }
+
+/* The words that say how big the thing under a number was. */
+.size { color: var(--text-muted); font-weight: 400; }
+.fact { flex-wrap: wrap; }
+.fact .fact-size { flex-basis: 100%; font-size: 13px; color: var(--text-muted); font-style: normal; white-space: normal; overflow: hidden; text-overflow: ellipsis; }
+
+@media (min-width: 1800px) { .sheet-card.no-code .fact .fact-size { flex-basis: auto; font-size: 18px; } }
+.foot { column-gap: var(--space-3); padding-inline: var(--space-4); }
+.tile-lat { display: inline-flex; flex-direction: column; justify-content: center; line-height: 1.15; }
+.tile-lat .size { margin-left: 0; font-size: 10.5px; white-space: nowrap; }

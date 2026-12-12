@@ -27,7 +27,7 @@ function render(props: { tileFallback?: string | null; tileP50?: number | null; 
 test("the footer shows the fallback badge when the route served the Volume instead", () => {
   const { el } = render({ tileSource: "rt", tileFallback: "timeout", tileP50: 1511 });
   expect(el.querySelector(".badge-fallback")?.textContent).toBe("served from Volume · timeout");
-  expect(el.querySelector(".tile-lat")?.textContent).toBe("p50 1511 ms");
+  expect(el.querySelector(".tile-lat")?.textContent).toMatch(/^p50 1511 ms/);
 });
 
 test("with no fallback and no tiles read yet it shows neither", () => {

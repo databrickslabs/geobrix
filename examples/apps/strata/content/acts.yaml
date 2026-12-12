@@ -297,7 +297,7 @@ acts:
             sentence: "screen_aoi joins wells, roads, watersheds and gauges with ST functions, rasters from a table."
             side: databricks
             icon: report
-            facts: [{ v: "22", l: "metrics" }, { v: "2.0 s", l: "preset-lease report" }, { v: "15 s", l: "drawn-area report" }]
+            facts: [{ v: "22", l: "metrics" }, { v: "2.0 s", l: "preset-lease report", size: "screening" }, { v: "15 s", l: "drawn-area report", size: "screening" }]
             docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
             file: examples/apps/strata/server/routes/engines.ts
             start: "strata:snippet screen-sql"
@@ -309,7 +309,7 @@ acts:
             sentence: "One keyed lookup per click through the Statement Execution API, on Lakehouse//RT (Public Preview)."
             side: databricks
             icon: bolt
-            facts: [{ v: "85 ms", l: "lookup p50" }, { v: "83 ms", l: "burst p50" }, { v: "1,000", l: "lookups, 0 errors" }]
+            facts: [{ v: "85 ms", l: "lookup p50", size: "wells" }, { v: "83 ms", l: "burst p50", size: "wells" }, { v: "1,000", l: "lookups, 0 errors" }]
             docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
             file: examples/apps/strata/server/routes/engines.ts
             start: "strata:snippet lookup-sql"
@@ -321,7 +321,7 @@ acts:
             sentence: "A saved AOI is one Postgres row, and PostGIS counts the wells inside it from a synced table."
             side: databricks
             icon: database
-            facts: [{ v: "5 ms", l: "PostGIS count" }, { v: "3", l: "synced tables" }, { v: "3.5", l: "PostGIS version" }]
+            facts: [{ v: "5 ms", l: "PostGIS count", size: "wells" }, { v: "3", l: "synced tables" }, { v: "3.5", l: "PostGIS version" }]
             docs: https://docs.databricks.com/aws/en/oltp/projects/extensions
             file: examples/apps/strata/server/routes/lakebase.ts
             start: "strata:snippet save-aoi"
@@ -358,6 +358,13 @@ acts:
         explainer: architecture-overview
         diagram: architecture-overview
         reveals: 4
+      - id: architecture-scale
+        kind: panel
+        title: How much data it is
+        seconds: 40
+        explainer: architecture-scale
+        panel: scale-panel
+        layout: wide
       - id: architecture-line
         kind: architecture
         title: Where the product stops and GeoBrix helps

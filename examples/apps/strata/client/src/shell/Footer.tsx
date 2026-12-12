@@ -1,3 +1,4 @@
+import { useSize } from "../scale/context";
 import { useSyncExternalStore } from "react";
 import { totalSeconds } from "../../../server/timing";
 import { clock } from "./clock";
@@ -40,6 +41,7 @@ interface Props {
 
 export function Footer({ acts, act, step, reveal = 0, live, recordingName = null, onLive, tileSource, onTileSource, basemap = "gray", onBasemap = () => undefined, tileP50 = null, tileFallback = null, showTimer, onGoto }: Props) {
   const seconds = useSyncExternalStore(clock.subscribe, clock.get);
+  const tileSize = useSize("tile");
   // The timer paces against the critical path: every step that is not skim.
   const budget = Math.round(totalSeconds(acts).critical / 60);
   const dots = dotModel(act.steps, step, reveal);
@@ -121,6 +123,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
         {tileP50 !== null && (
           <span className="tile-lat" title="Median time of the tiles the map read from this source">
             p50 {tileP50 < 10 ? tileP50.toFixed(1) : Math.round(tileP50)} ms
+            <span className="size" data-size="tile">{tileSize}</span>
           </span>
         )}
         {tileFallback && (

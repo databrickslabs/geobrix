@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { aoiChoice, drawnAoi } from "../aoi";
 import { drawSession } from "../draw/session";
 import type { TileSource } from "../shell/Footer";
@@ -205,8 +206,10 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
       data-map-ready={controller ? "1" : "0"}
     >
       <div ref={host} className="map-canvas" />
-      {hover && !pinned && <MapTip card={hover.card} at={hover.at} host={host.current} />}
-      {pinned && <MapPopup card={pinned.card} at={pinned.at} host={host.current} onClose={() => setPinned(null)} />}
+      <AboveCards>
+        {hover && !pinned && <MapTip card={hover.card} at={hover.at} host={host.current} />}
+        {pinned && <MapPopup card={pinned.card} at={pinned.at} host={host.current} onClose={() => setPinned(null)} />}
+      </AboveCards>
       {chips.length > 0 && (
         <p className="map-legend" aria-label="Legend">
           {chips.map((id) => (
@@ -222,6 +225,12 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}
     </div>
   );
+}
+
+/** The map's tooltips are drawn in the stage, above the cards of the step: a card over the map must not hide what a click pinned. */
+function AboveCards({ children }: { children: ReactNode }) {
+  const stage = typeof document === "undefined" ? null : document.querySelector(".stage-host");
+  return stage ? createPortal(children, stage) : <>{children}</>;
 }
 
 const TIP_W = 240;

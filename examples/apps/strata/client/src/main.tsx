@@ -8,6 +8,7 @@ import "./styles/map.css";
 import "./styles/live.css";
 import "./styles/sheet.css";
 import "./styles/tip.css";
+import "./styles/scale.css";
 import { App } from "./App";
 import { installRecordedFetch } from "./recording";
 

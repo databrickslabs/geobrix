@@ -260,6 +260,8 @@ Measured locally on `local[8]`, a 8192 x 8192 Float32 COG with 512-pixel blocks 
 
 The values are equal point for point. In one Python call, 200,000 points take 0.76 s, against about 29 s for 200,000 calls of the per-point function. The rest of the grouped time is Spark's shuffle and task start.
 
+On Serverless (environment 6), 213,057 points on a 10 m slope COG of the Permian Basin took 74 s. That is one call per 0.1 degree cell, with the cells spread over 64 tasks by `repartition(64, cx, cy)`. A window read per cell with rasterio alone took 119 s.
+
 ### Aggregates by compute
 
 The default is the same on every compute: the grouped aggregate. On a dedicated cluster with the JAR, `gbx_rst_bng_rasterize_agg` runs its JVM form, which is the fastest route measured. For large groups, a different route worked best on each compute. The measured columns are ratios to the Python grouped aggregate on the same compute. Lower is faster. Do not compare a ratio from one compute with another.

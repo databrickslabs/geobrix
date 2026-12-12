@@ -134,6 +134,14 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - The words `max`, `min`, `med`, `q1` and `q3` gave a transparent image for every source before. They now render a tile for every source, in any CRS.
   - With the default `rescale`, a source with no valid pixel gives transparent tiles, and an unreadable source gives a transparent tile or no pyramid rows. Before, the task failed.
 
+### A raster over the read cap {#raster-web-tile-cap}
+
+- **`gbx_rst_tilexyz` and `gbx_rst_xyzpyramid` refuse a raster that is decoded over the read cap.**
+  - Before, a pyramid gave no rows and a single tile a transparent image, so a raster too big for the task looked empty.
+  - The error gives the reason and a Fix: cut the raster into windows with `gbx_rst_fromfile` (a `geom`) or `gbx_rst_retile`, and render each window.
+  - A damaged source still gives no rows or a transparent tile.
+  - A materialized tile over the cap now raises `WindowOverReadCap`, a `ValueError` as before.
+
 ### Bounding box of a raster {#raster-boundingbox}
 
 - **`gbx_rst_boundingbox` returns the same ring at every level, for every raster orientation.**

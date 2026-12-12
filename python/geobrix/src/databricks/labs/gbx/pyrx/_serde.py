@@ -38,6 +38,7 @@ from rasterio.io import DatasetReader, MemoryFile
 
 from databricks.labs.gbx._gdal_policy import open_bytes
 from databricks.labs.gbx.pyrx.core.budget import (  # noqa: F401  (over_read_cap re-exported)
+    WindowOverReadCap,
     decoded_bytes,
     over_read_cap,
 )
@@ -70,7 +71,7 @@ def open_tile(raster_bytes: bytes, gate: bool = True) -> Iterator[DatasetReader]
             if gate:
                 reason = over_read_cap(ds)
                 if reason is not None:
-                    raise ValueError(reason)
+                    raise WindowOverReadCap(reason)
             yield ds
 
 

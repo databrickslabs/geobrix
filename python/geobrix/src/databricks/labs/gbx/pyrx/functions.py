@@ -84,6 +84,7 @@ from databricks.labs.gbx.pyrx.core import tiling
 from databricks.labs.gbx.pyrx.core import tin as tin_core
 from databricks.labs.gbx.pyrx.core import warp, xyz
 from databricks.labs.gbx.pyrx.core._util import check_grid as _check_grid
+from databricks.labs.gbx.pyrx.core.budget import WindowOverReadCap
 from databricks.labs.gbx.pyrx.core.compression import (
     internal_mask_env,
     match_alpha,
@@ -152,6 +153,23 @@ def _open_op(tile, file_ref=None, source=False, header=False):
         ) as exc:  # noqa: BLE001 - what GDAL or the policy says is the tile's reason
             raise _UnreadableTile(str(exc)) from exc
         yield ds
+
+
+def _over_cap(exc, fn):
+    """The error to raise for an :class:`_UnreadableTile` that is a tile decoded over the read cap, else None.
+
+    A tile too big to decode is neither damaged nor outside the raster, so a function that renders web tiles must not
+    take it for an empty one: a pyramid would give no rows and a single tile a transparent image, and the caller would
+    see a blank map instead of the reason. The refusal is the one every level gives (the reason and its Fix), with the
+    way to render a raster that big: cut it into windows first.
+    """
+    cause = exc.__cause__
+    if isinstance(cause, WindowOverReadCap):
+        return WindowOverReadCap(
+            f"{fn}: {cause}, or read a window of the file with "
+            "gbx_rst_fromfile(path, 'GTiff', geom, clip_crs) and render each window"
+        )
+    return None
 
 
 def _tile_op(*required, check=None, tiles=()):
@@ -3913,7 +3931,10 @@ def _tilexyz_udf(
             return xyz.render_tile(
                 ds, int(z), int(x), int(y), fmt, sz, resamp, rescale=rsc
             )
-    except _UnreadableTile:
+    except _UnreadableTile as exc:
+        err = _over_cap(exc, "gbx_rst_tilexyz")
+        if err is not None:
+            raise err from exc
         return xyz.transparent_png(sz)
 
 
@@ -3962,7 +3983,10 @@ class _RstXyzPyramidUDTF:
                     ds, int(min_z), int(max_z), fmt, sz, resamp, rsc
                 ):
                     yield (z, x, y, b)
-        except _UnreadableTile:
+        except _UnreadableTile as exc:
+            err = _over_cap(exc, "gbx_rst_xyzpyramid")
+            if err is not None:
+                raise err from exc
             return
 
 

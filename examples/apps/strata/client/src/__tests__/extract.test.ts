@@ -22,6 +22,11 @@ describe("extractSnippet", () => {
     expect(code).toBe("def stats(df):\n    return df.count()");
   });
 
+  test("with inclusive the snippet keeps the start line, so a block that begins at its marker is whole", () => {
+    expect(extractSnippet("a\nWITH t AS (\n  SELECT 1\n),\nu AS (\n", "t AS (", "u AS (", "q.sql", true)).toBe("WITH t AS (\n  SELECT 1\n),");
+    expect(extractSnippet("a\nWITH t AS (\n  SELECT 1\n),\nu AS (\n", "t AS (", "u AS (", "q.sql")).toBe("  SELECT 1\n),");
+  });
+
   test("a missing start marker throws", () => {
     expect(() => extractSnippet(py, "strata:snippet nope", "strata:end", "a.py")).toThrow(/nope/);
   });

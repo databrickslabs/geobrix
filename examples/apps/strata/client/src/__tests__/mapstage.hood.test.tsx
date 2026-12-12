@@ -29,7 +29,7 @@ const step = (targets: string[]): Step => ({
   id: "s",
   kind: "map",
   title: "S",
-  drawer: targets.map((t) => ({ target: t, label: `The ${t} layer`, file: "f.py", start: "x", lang: "python" })),
+  drawer: targets.map((t) => ({ target: t, tab: t, headline: `The ${t} layer`, sentence: "One sentence.", side: "geobrix" as const, facts: [{ v: "1", l: "a" }, { v: "2", l: "b" }], file: "f.py", start: "x", lang: "python" })),
 });
 
 async function show(ids: string[], targets: string[], open = vi.fn()) {

@@ -33,7 +33,9 @@ for (const theme of THEMES) {
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)).toEqual([]);
     await page.keyboard.press("Escape");
     await page.keyboard.press("u");
-    await expect(page.locator("dialog.hl-panel")).toBeVisible();
+    await expect(page.locator("dialog.hood-sheet")).toBeVisible();
+    // Let the sheet finish sliding in: axe reads the colours of what is on screen, not of a fade.
+    await page.evaluate(() => Promise.all((document.querySelector("dialog.hood-sheet")?.getAnimations() ?? []).map((a) => a.finished.catch(() => undefined))));
     results = await new AxeBuilder({ page }).analyze();
     expect(results.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)).toEqual([]);
   });

@@ -13,6 +13,9 @@ import { sourceKey } from "../shell/sources";
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const E = (file: string, start: string, extra: object = {}) => ({ file, start, lang: "python", ...extra });
+/** An entry that carries a component's card. */
+const C = (file: string, start: string, target: string, headline: string, extra: object = {}) =>
+  E(file, start, { target, tab: headline.split(" ")[0], headline, sentence: `${headline} in one sentence.`, side: "geobrix", facts: [{ v: "1", l: "one" }, { v: "2", l: "two" }], icon: "file", docs: "https://docs.databricks.com/aws/en/volumes/", ...extra });
 const step: Step = {
   id: "s",
   kind: "architecture",
@@ -20,9 +23,9 @@ const step: Step = {
   diagram: "d",
   drawer: [
     E("a.py", "def whole"),
-    E("b.py", "def load", { target: "load", label: "Load: the readers" }),
-    E("c.py", "def op", { target: "operate", label: "Operate: the gbx_rst stage" }),
-    E("d.py", "def op2", { target: "operate", label: "Operate: the gbx_rst stage" }),
+    C("b.py", "def load", "load", "Load: the readers"),
+    C("c.py", "def op", "operate", "Operate: the gbx_rst stage", { side: "databricks" }),
+    E("d.py", "def op2", { target: "operate" }),
   ],
 };
 
@@ -46,10 +49,10 @@ afterEach(() => {
 const render = (ui: ReactNode) => act(() => root.render(ui));
 
 describe("the components of a step", () => {
-  test("are the targets of its drawer entries, once each, in the order the script names them, with their labels", () => {
-    expect(componentsOf(step)).toEqual([
-      { id: "load", label: "Load: the readers" },
-      { id: "operate", label: "Operate: the gbx_rst stage" },
+  test("are the targets of its drawer entries, once each, in the order the script names them, with their headline and tab", () => {
+    expect(componentsOf(step).map((c) => [c.id, c.label, c.tab, c.card.side])).toEqual([
+      ["load", "Load: the readers", "Load:", "geobrix"],
+      ["operate", "Operate: the gbx_rst stage", "Operate:", "databricks"],
     ]);
     expect(componentsOf({ drawer: undefined })).toEqual([]);
     expect(componentsOf(undefined)).toEqual([]);
@@ -66,22 +69,38 @@ describe("the schema of a target", () => {
   const act = (drawer: object[]) => ({ acts: [{ id: "a", title: "A", steps: [{ id: "s", kind: "map", title: "S", seconds: 60, view: { center: [0, 0], zoom: 5 }, drawer }] }] });
   const check = (drawer: object[]) => validateActs(act(drawer), { explainers: {}, fileExists: () => true }).join("\n");
   const base = { file: "f.py", start: "x", lang: "python" };
-  test("a target with a label is valid, and an entry with neither is the step's", () => {
-    expect(check([{ ...base, target: "load", label: "Load" }, { ...base, target: "load", label: "Load" }, base])).toBe("");
+  const card = (extra: object = {}) => ({ ...base, target: "load", tab: "Load", headline: "Load the tiles", sentence: "Tiles are loaded in one pass.", side: "geobrix", facts: [{ v: "1", l: "tile" }, { v: "2", l: "tiles" }], ...extra });
+  test("a target with a card is valid, later entries of it carry no card, and an entry with no target is the step's", () => {
+    expect(check([card(), { ...base, target: "load" }, base])).toBe("");
   });
-  test("a target needs a label", () => {
-    expect(check([{ ...base, target: "load" }])).toMatch(/target "load" needs a label/);
-    expect(check([{ ...base, target: "load", label: "  " }])).toMatch(/needs a label/);
+  test("a target needs a whole card", () => {
+    expect(check([{ ...base, target: "load" }])).toMatch(/target load: needs a headline[\s\S]*needs a sentence[\s\S]*needs a tab[\s\S]*side must be[\s\S]*needs 2 to 4 facts/);
   });
-  test("a label needs a target", () => {
-    expect(check([{ ...base, label: "Load" }])).toMatch(/a label needs a target/);
+  test("the old label is refused: it is the headline now", () => {
+    expect(check([card(), { ...base, target: "load", label: "Load" }])).toMatch(/label is now its headline/);
+  });
+  test("a card with no target, and a second card on one target, are refused", () => {
+    expect(check([{ ...base, headline: "Orphan" }])).toMatch(/no target/);
+    expect(check([card(), card()])).toMatch(/only the first entry of the target "load" carries its card/);
   });
   test("a target is a plain id", () => {
-    for (const t of ["Load", "a b", "", "x/y", 5]) expect(check([{ ...base, target: t, label: "L" }]), String(t)).toMatch(/target is lower-case letters/);
-    expect(check([{ ...base, target: "slope_gt_10pct_acres", label: "L" }])).toBe("");
+    for (const t of ["Load", "a b", "", "x/y", 5]) expect(check([card({ target: t })]), String(t)).toMatch(/target is lower-case letters/);
+    expect(check([card({ target: "slope_gt_10pct_acres" })])).toBe("");
   });
-  test("the entries of a target agree on its label", () => {
-    expect(check([{ ...base, target: "t", label: "One" }, { ...base, target: "t", label: "Two" }])).toMatch(/has two labels/);
+  test("the limits: 6 words in a headline, 20 in a sentence, 3 in a tab, 4 facts of 4 words, one sentence", () => {
+    expect(check([card({ headline: "one two three four five six seven" })])).toMatch(/headline is 7 words, over the 6 allowed/);
+    expect(check([card({ sentence: Array.from({ length: 21 }, (_, i) => `w${i}`).join(" ") + "." })])).toMatch(/sentence is 21 words, over the 20 allowed/);
+    expect(check([card({ sentence: "One thing. Another thing." })])).toMatch(/more than one sentence/);
+    expect(check([card({ tab: "a b c d" })])).toMatch(/tab is 4 words, over the 3 allowed/);
+    expect(check([card({ facts: [{ v: "1", l: "one" }] })])).toMatch(/needs 2 to 4 facts/);
+    expect(check([card({ facts: Array.from({ length: 5 }, () => ({ v: "1", l: "x" })) })])).toMatch(/needs 2 to 4 facts/);
+    expect(check([card({ facts: [{ v: "1", l: "one" }, { v: "27", l: "COGs of the basin today" }] })])).toMatch(/fact 2 .* is over 4 words/);
+    expect(check([card({ facts: [{ v: "1", l: "one" }, { v: "27 big", l: "ok" }, { v: "", l: "x" }] })])).toMatch(/fact 3 needs a value \(v\) and a label \(l\)/);
+  });
+  test("the side is databricks or geobrix, the docs a public page, the icon a known picture", () => {
+    expect(check([card({ side: "other" })])).toMatch(/side must be databricks or geobrix/);
+    expect(check([card({ docs: "https://example.com/x" })])).toMatch(/docs must be a public/);
+    expect(check([card({ icon: "rocket" })])).toMatch(/icon must be one of/);
   });
 });
 
@@ -124,7 +143,8 @@ describe("the marker", () => {
     const css = readFileSync(`${process.cwd()}/client/src/styles/hub.css`, "utf8");
     expect(css).toMatch(/\.hood-mark \{[^}]*width: 24px; height: 24px;/);
     expect(css).toMatch(/\.hood-button \{[^}]*height: 24px;/);
-    expect(css).toMatch(/\.hood-item \{[^}]*min-height: 24px;/);
+    const sheet = readFileSync(`${process.cwd()}/client/src/styles/sheet.css`, "utf8");
+    expect(sheet).toMatch(/\.hood-item \{[^}]*min-height: 28px;/);
   });
 });
 
@@ -194,37 +214,78 @@ describe("the diagram's markers", () => {
 });
 
 describe("the drawer", () => {
-  const sources = Object.fromEntries(
-    (step.drawer ?? []).map((d) => [sourceKey(d), { file: d.file, lang: d.lang, code: `code of ${d.file}` }]),
-  );
-  const drawer = (target: string | null, open = true) => (
-    <Drawer open={open} onClose={() => undefined} step={step} sources={sources} target={target} />
+  const hood = { headline: "The step in short", sentence: "What this step shows, in one sentence.", side: "databricks" as const, facts: [{ v: "7", l: "things" }, { v: "9 s", l: "to wait" }], docs: "https://docs.databricks.com/aws/en/delta/", icon: "layers" };
+  const explainer = { headline: "H", lead: "L", hood };
+  const sources = Object.fromEntries((step.drawer ?? []).map((d) => [sourceKey(d), { file: d.file, lang: d.lang, code: `code of ${d.file}` }]));
+  const drawer = (target: string | null, st: Step = step, src: Record<string, never> | typeof sources = sources) => (
+    <Drawer open onClose={() => undefined} step={st} explainer={explainer} sources={src as never} target={target} />
   );
   const items = () => [...container.querySelectorAll<HTMLElement>(".hood-item")];
   const code = () => [...container.querySelectorAll("pre code")].map((c) => c.textContent);
+  const text = (sel: string) => container.querySelector(sel)?.textContent;
 
-  test("lists the step and each component, and opens at the step as a whole with no target", () => {
+  test("lists the step and each component by its tab, and opens at the step with the step's own card", () => {
     render(drawer(null));
-    expect(items().map((i) => i.textContent)).toEqual(["This step", "Load: the readers", "Operate: the gbx_rst stage"]);
+    expect(items().map((i) => i.textContent)).toEqual(["This step", "Load:", "Operate:"]);
     expect(items()[0].getAttribute("aria-current")).toBe("true");
+    expect(text(".hood-entry-title")).toBe("The step in short");
     expect(code()).toEqual(["code of a.py"]);
   });
 
-  test("opens at a component's entries, and focuses its heading", () => {
+  test("a card has the same shape every time: side, headline, sentence, facts, code, a source link and a docs link", () => {
+    render(drawer(null));
+    expect(text(".side-badge")).toBe("Databricks");
+    expect(container.querySelector(".hood-sheet")?.getAttribute("data-side")).toBe("databricks");
+    expect(text(".sheet-sentence")).toBe("What this step shows, in one sentence.");
+    expect([...container.querySelectorAll(".fact")].map((f) => [f.querySelector("b")?.textContent, f.querySelector("span")?.textContent])).toEqual([["7", "things"], ["9 s", "to wait"]]);
+    const links = [...container.querySelectorAll<HTMLAnchorElement>("a")].map((a) => [a.textContent, a.getAttribute("href")]);
+    expect(links).toEqual([["Source a.py", "https://github.com/databrickslabs/geobrix/blob/main/a.py"], ["Docs", "https://docs.databricks.com/aws/en/delta/"]]);
+    expect(container.querySelector(".sheet-icon svg")).not.toBeNull();
+    // No bullet lists: the facts are tiles, and nothing else is a list but the tabs.
+    expect(container.querySelectorAll("ul li:not(.fact)").length).toBe(3);
+  });
+
+  test("a component has its own side and card; GeoBrix and Databricks are told apart", () => {
+    render(drawer("load"));
+    expect(text(".side-badge")).toBe("GeoBrix");
+    expect(container.querySelector(".hood-sheet")?.getAttribute("data-side")).toBe("geobrix");
+    expect(text(".hood-entry-title")).toBe("Load: the readers");
     render(drawer("operate"));
-    expect(code()).toEqual(["code of c.py", "code of d.py"]);
+    expect(text(".side-badge")).toBe("Databricks");
+  });
+
+  test("a card with several files shows one at a time, with a switch between them", () => {
+    render(drawer("operate"));
+    const tabs = () => [...container.querySelectorAll<HTMLElement>(".code-tab")];
+    expect(tabs().map((t) => [t.textContent, t.getAttribute("aria-pressed")])).toEqual([["c.py", "true"], ["d.py", "false"]]);
+    expect(code()).toEqual(["code of c.py"]);
+    act(() => tabs()[1].click());
+    expect(code()).toEqual(["code of d.py"]);
+    expect(tabs()[1].getAttribute("aria-pressed")).toBe("true");
+    // Another card starts at its first file again, and a card with one file has no switch.
+    act(() => items()[1].click());
+    expect(container.querySelector(".code-switch")).toBeNull();
+    act(() => items()[2].click());
+    expect(code()).toEqual(["code of c.py"]);
+  });
+
+  test("opens at a component's entries, and focuses its headline", () => {
+    render(drawer("operate"));
+    expect(code()).toEqual(["code of c.py"]);
     expect(items()[2].getAttribute("aria-current")).toBe("true");
     const h = container.querySelector<HTMLElement>(".hood-entry-title")!;
     expect(h.textContent).toBe("Operate: the gbx_rst stage");
     expect(document.activeElement).toBe(h);
   });
 
-  test("a click on another component in the list moves to its entry", () => {
+  test("a click on another component in the list moves to its card", () => {
     render(drawer("operate"));
     act(() => items()[1].click());
     expect(code()).toEqual(["code of b.py"]);
+    expect(text(".hood-entry-title")).toBe("Load: the readers");
     act(() => items()[0].click());
     expect(code()).toEqual(["code of a.py"]);
+    expect(text(".hood-entry-title")).toBe("The step in short");
   });
 
   test("a target the step has no entry for opens the step as a whole", () => {
@@ -232,29 +293,34 @@ describe("the drawer", () => {
     expect(code()).toEqual(["code of a.py"]);
   });
 
-  test("a step with components and no step-level entry says to pick one", () => {
+  test("a step with components and no step-level code says to pick one", () => {
     const only: Step = { ...step, drawer: step.drawer!.slice(1) };
-    render(<Drawer open onClose={() => undefined} step={only} sources={sources} target={null} />);
+    render(drawer(null, only));
     expect(container.textContent).toContain("pick one above");
   });
 
-  test("a SQL snippet shown as deployed says where its names come from", () => {
-    const withSql: Step = { ...step, drawer: [{ ...step.drawer![1], lang: "sql" }] };
-    const key = sourceKey(withSql.drawer![0]);
-    render(<Drawer open onClose={() => undefined} step={withSql} sources={{ [key]: { file: "b.py", lang: "sql", code: "select 1", rendered: true } }} target="load" />);
-    expect(container.querySelector(".hood-note")?.textContent).toMatch(/Shown as deployed.*strata.*strata_gbx.*bundle variables/);
-    render(<Drawer open onClose={() => undefined} step={withSql} sources={{ [key]: { file: "b.py", lang: "sql", code: "select 1" } }} target="load" />);
-    expect(container.querySelector(".hood-note")).toBeNull();
-    // Two entries of one component: one note.
-    const two: Step = { ...step, drawer: [step.drawer![2], step.drawer![3]] };
-    const both = Object.fromEntries(two.drawer!.map((d) => [sourceKey(d), { file: d.file, lang: "sql", code: "select 1", rendered: true }]));
-    render(<Drawer open onClose={() => undefined} step={two} sources={both} target="operate" />);
-    expect(container.querySelectorAll(".hood-note")).toHaveLength(1);
+  test("code is shown highlighted when the build highlighted it, and plain when it did not", () => {
+    const key = sourceKey(step.drawer![0]);
+    render(drawer(null, step, { [key]: { file: "a.py", lang: "python", code: "def x(): pass", html: '<span class="hljs-keyword">def</span> x(): pass' } } as never));
+    expect(container.querySelector("pre code .hljs-keyword")?.textContent).toBe("def");
+    render(drawer(null, step, { [key]: { file: "a.py", lang: "python", code: "<b>not html</b>" } } as never));
+    expect(container.querySelector("pre code")?.textContent).toBe("<b>not html</b>");
+    expect(container.querySelector("pre code b")).toBeNull();
   });
 
-  test("a step with no components has no list, as before", () => {
+  test("a SQL snippet shown as deployed says where its names come from, once", () => {
+    const withSql: Step = { ...step, drawer: [step.drawer![1], { ...step.drawer![1], target: "load" }] };
+    const key = sourceKey(withSql.drawer![0]);
+    render(drawer("load", withSql, { [key]: { file: "b.py", lang: "sql", code: "select 1", rendered: true } } as never));
+    expect(container.querySelectorAll(".hood-note")).toHaveLength(1);
+    expect(text(".hood-note")).toMatch(/Shown as deployed.*strata.*strata_gbx.*bundle variables/);
+    render(drawer("load", withSql, { [key]: { file: "b.py", lang: "sql", code: "select 1" } } as never));
+    expect(container.querySelector(".hood-note")).toBeNull();
+  });
+
+  test("a step with no components has no list", () => {
     const plain: Step = { ...step, drawer: [step.drawer![0]] };
-    render(<Drawer open onClose={() => undefined} step={plain} sources={sources} target={null} />);
+    render(drawer(null, plain));
     expect(container.querySelector(".hood-list")).toBeNull();
     expect(code()).toEqual(["code of a.py"]);
   });

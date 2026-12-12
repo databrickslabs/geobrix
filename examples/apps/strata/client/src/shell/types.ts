@@ -16,14 +16,22 @@ export interface DrawerSource {
   /**
    * The component of the step this entry is about: an architecture diagram node (`data-target` on it), a map layer (the layer's id),
    * or a panel figure (a `HoodMark` with this id). Without it the entry is the step-level view that U opens. Entries with the same
-   * target are one component's.
+   * target are one component's; the first of them carries the card (`headline`, `sentence`, `side`, `facts`, `tab`, `docs`, `icon`).
    */
   target?: string;
-  /** What the component is called, in the marker's label and the drawer's list. Needed with `target`. */
-  label?: string;
+  /** What the component is called in the drawer's tabs: up to 3 words. */
+  tab?: string;
+  headline?: string;
+  sentence?: string;
+  side?: "databricks" | "geobrix";
+  facts?: { v: string; l: string }[];
+  docs?: string;
+  icon?: string;
   file: string;
   start: string;
   end?: string;
+  /** With `end`, keep the line `start` matches as the first line of the snippet (otherwise the snippet is the lines between). */
+  inclusive?: boolean;
   lang: string;
 }
 
@@ -78,6 +86,8 @@ export interface Explainer {
   /** A second question the presenter can click to put in the box, and a note on what its answer should be. `{lease}` in the prompt is the name of the lease on the switch. */
   followup?: { label: string; prompt: string; note: string };
   claims?: Claim[];
+  /** The step's own card in the under-the-hood drawer (see hoodCard.ts). */
+  hood?: { headline: string; sentence: string; side: "databricks" | "geobrix"; facts: { v: string; l: string }[]; docs?: string; icon?: string };
 }
 
 export type Explainers = Record<string, Explainer>;

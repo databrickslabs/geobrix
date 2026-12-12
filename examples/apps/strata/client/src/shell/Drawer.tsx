@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { componentsOf, entriesFor, markerLabel } from "./hood";
+import { HoodIcon } from "./HoodIcon";
+import { componentsOf, entriesFor } from "./hood";
+import { SIDES, type HoodCard } from "./hoodCard";
 import { useLiveNotes } from "./liveNotes";
 import { sourceKey, type SourceEntry } from "./sources";
 import type { Explainer, Step } from "./types";
@@ -14,6 +16,35 @@ interface Props {
   target?: string | null;
 }
 
+const REPO = "https://github.com/databrickslabs/geobrix/blob/main/";
+
+/** A repo path as it reads in the drawer: its last three parts. */
+export function shortPath(file: string): string {
+  const parts = file.split("/");
+  return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : file;
+}
+
+function SideBadge({ side }: { side: HoodCard["side"] }) {
+  return (
+    <span className="side-badge" data-side={side} title={side === "databricks" ? "On the Databricks side of the line" : "On the GeoBrix side of the line"}>
+      <i aria-hidden="true" />
+      {SIDES[side]}
+    </span>
+  );
+}
+
+function ExternalIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+      <path d="M9 2h5v5 M14 2L7.5 8.5 M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
+ * "Under the hood": a side sheet over the stage. One card at a time, the same shape for every component: which side of the line
+ * it is on, a headline, one sentence, a few measured facts, then the code the app runs, with its source file and a docs page.
+ */
 export function Drawer({ open, onClose, step, explainer, sources, target = null }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [shown, setShown] = useState<string | null>(target);
@@ -38,21 +69,34 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
   const components = componentsOf(step);
   // A target the step has no entry for is the step as a whole.
   const view = shown !== null && components.some((c) => c.id === shown) ? shown : null;
-  const entries = entriesFor(step, view).map((d) => ({ d, src: sources[sourceKey(d)] }));
   const current = components.find((c) => c.id === view);
+  const card: HoodCard | null = current ? current.card : explainer?.hood ? (explainer.hood as HoodCard) : null;
+  const entries = entriesFor(step, view).map((d) => ({ d, src: sources[sourceKey(d)] }));
+  const notes = useLiveNotes(step.id);
+  const live = view === null ? notes : [];
+  const rendered = entries.some((e) => e.src?.rendered);
+  // The code of the card: what the app made while it ran (Genie's SQL), then the entries' files. One shows at a time, so it has the room.
+  const blocks = [
+    ...live.map((n) => ({ key: `live:${n.title}`, tab: "Genie SQL", title: n.title, file: "", lang: n.lang, code: n.code, html: undefined as string | undefined, ok: true })),
+    ...entries.map(({ d, src }) => ({ key: sourceKey(d), tab: d.file.split("/").pop() ?? d.file, title: d.file, file: d.file, lang: d.lang, code: src?.code ?? "", html: src?.html, ok: !!src && !src.missing })),
+  ];
+  const [codeAt, setCodeAt] = useState(0);
+  useEffect(() => setCodeAt(0), [view, open]);
+  const shownBlock = blocks[Math.min(codeAt, Math.max(0, blocks.length - 1))];
+
   useEffect(() => {
     if (open && focusEntry.current && current) {
       heading.current?.focus();
       focusEntry.current = false;
     }
   }, [open, current]);
-  const claims = explainer?.claims ?? [];
-  const notes = useLiveNotes(step.id);
 
+  const title = card?.headline ?? step.title;
   return (
     <dialog
       ref={ref}
-      className="hl-panel"
+      className="hood-sheet"
+      data-side={card?.side}
       aria-labelledby="drawer-title"
       // Escape asks to cancel first: the app knows the drawer is closing at once, not when the close event comes.
       onCancel={onClose}
@@ -64,12 +108,14 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
         if (e.target === ref.current) onClose();
       }}
     >
-      <div className="hl-body">
-        <button type="button" className="hl-close" aria-label="Close" onClick={onClose}>
-          &times;
-        </button>
-        <p className="kicker">Under the hood</p>
-        <h2 id="drawer-title">{step.title}</h2>
+      <div className="sheet">
+        <div className="sheet-top">
+          {card ? <SideBadge side={card.side} /> : <span />}
+          <span className="sheet-step">{step.title}</span>
+          <button type="button" className="hl-close" aria-label="Close" onClick={onClose}>
+            &times;
+          </button>
+        </div>
         {components.length > 0 && (
           <nav className="hood-list" aria-label="Components of this step">
             <ul>
@@ -80,70 +126,78 @@ export function Drawer({ open, onClose, step, explainer, sources, target = null 
               </li>
               {components.map((c) => (
                 <li key={c.id}>
-                  <button type="button" className="hood-item" data-target-of={c.id} aria-current={view === c.id ? "true" : undefined} aria-label={markerLabel(c.label)} onClick={() => setShown(c.id)}>
-                    {c.label}
+                  <button type="button" className="hood-item" data-target-of={c.id} aria-current={view === c.id ? "true" : undefined} title={c.label} onClick={() => setShown(c.id)}>
+                    {c.tab}
                   </button>
                 </li>
               ))}
             </ul>
           </nav>
         )}
-        <div className="hl-sections">
-          {current && (
-            <h3 ref={heading} tabIndex={-1} className="hood-entry-title">
-              {current.label}
-            </h3>
+        <div className="sheet-card">
+          <div className="sheet-head">
+            {card?.icon && (
+              <span className="sheet-icon">
+                <HoodIcon name={card.icon} size={30} />
+              </span>
+            )}
+            <h2 id="drawer-title" ref={heading} tabIndex={-1} className="hood-entry-title">
+              {title}
+            </h2>
+          </div>
+          {card?.sentence && <p className="sheet-sentence">{card.sentence}</p>}
+          {card && card.facts.length > 0 && (
+            <ul className="sheet-facts" aria-label="Facts">
+              {card.facts.map((f) => (
+                <li key={`${f.v} ${f.l}`} className="fact">
+                  <b>{f.v}</b>
+                  <span>{f.l}</span>
+                </li>
+              ))}
+            </ul>
           )}
-          {view === null && entries.length === 0 && claims.length === 0 && notes.length === 0 && components.length === 0 && (
-            <section>
-              <p>Nothing to show for this step yet.</p>
-            </section>
-          )}
-          {view === null && entries.length === 0 && components.length > 0 && (
-            <section>
-              <p>The code is by component: pick one above, or click the marker on it.</p>
-            </section>
-          )}
-          {view === null && notes.map((n) => (
-            <section key={n.title}>
-              <h3>{n.title}</h3>
-              <pre className="code" data-lang={n.lang} tabIndex={0} role="region" aria-label={n.title}>
-                <code>{n.code}</code>
-              </pre>
-            </section>
-          ))}
-          {entries.map(({ d, src }, i) => (
-            <section key={sourceKey(d)}>
-              <h3>
-                <code>{d.file}</code>
-              </h3>
-              {src?.rendered && entries.findIndex((e) => e.src?.rendered) === i && (
-                <p className="hood-note">Shown as deployed. The names are the bundle's defaults: the schema <code>strata</code> and the GeoBrix functions in <code>strata_gbx</code>; a deployment sets them with the bundle variables <code>catalog</code> and <code>schema</code>.</p>
+          {blocks.length > 0 && (
+            <div className="sheet-code">
+              {blocks.length > 1 && (
+                <div className="code-switch" role="group" aria-label="Code of this component">
+                  {blocks.map((b, i) => (
+                    <button key={b.key} type="button" className="code-tab" aria-pressed={i === codeAt} title={b.title} onClick={() => setCodeAt(i)}>
+                      {b.tab}
+                    </button>
+                  ))}
+                </div>
               )}
-              {src && !src.missing ? (
-                <pre className="code" data-lang={d.lang} tabIndex={0} role="region" aria-label={`Code from ${d.file}`}>
-                  <code>{src.code}</code>
-                </pre>
-              ) : (
-                <p>The source is not available in this build.</p>
-              )}
-            </section>
-          ))}
-          {view === null && claims.length > 0 && (
-            <section>
-              <h3>Sources</h3>
-              <ul>
-                {claims.map((c) => (
-                  <li key={c.source}>
-                    {c.text}{" "}
-                    <a href={c.source} target="_blank" rel="noreferrer">
-                      docs
+              <figure className="code-block" key={shownBlock.key}>
+                <figcaption>
+                  {shownBlock.file ? (
+                    <a href={REPO + shownBlock.file} target="_blank" rel="noreferrer" title={shownBlock.file}>
+                      Source <code>{shortPath(shownBlock.file)}</code>
+                      <ExternalIcon />
                     </a>
-                    {c.reviewed ? <span className="reviewed"> · reviewed {c.reviewed}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            </section>
+                  ) : (
+                    shownBlock.title
+                  )}
+                </figcaption>
+                {shownBlock.ok ? (
+                  <pre className="code" data-lang={shownBlock.lang} tabIndex={0} role="region" aria-label={shownBlock.file ? `Code from ${shownBlock.file}` : shownBlock.title}>
+                    {shownBlock.html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: shownBlock.html }} /> : <code className="hljs">{shownBlock.code}</code>}
+                  </pre>
+                ) : (
+                  <p className="sheet-missing">The source is not available in this build.</p>
+                )}
+              </figure>
+            </div>
+          )}
+          {view === null && entries.length === 0 && live.length === 0 && components.length > 0 && <p className="sheet-hint">The code is by component: pick one above, or click the marker on it.</p>}
+          {rendered && (
+            <p className="hood-note">Shown as deployed. The names are the bundle's defaults: the schema <code>strata</code> and the GeoBrix functions in <code>strata_gbx</code>; a deployment sets them with the bundle variables <code>catalog</code> and <code>schema</code>.</p>
+          )}
+          {card?.docs && (
+            <p className="sheet-links">
+              <a href={card.docs} target="_blank" rel="noreferrer">
+                Docs<ExternalIcon />
+              </a>
+            </p>
           )}
         </div>
       </div>

@@ -74,20 +74,10 @@ a { color: var(--accent-text); }
   .dg .particles { display: none; }
 }
 
-/* Under-the-hood drawer */
-.hl-panel { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; padding: 0;
-  background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); border-radius: 12px; }
-.hl-panel:not([open]) { display: none; }
-.hl-body { padding: var(--space-4); }
-.hl-panel::backdrop { background: rgba(0, 0, 0, .55); }
-.hl-panel h2 { margin: 0 0 var(--space-3); font-size: var(--fs-4, 1.4rem); }
-.hl-panel .kicker { margin: 0 0 var(--space-1); }
-.hl-close { position: absolute; top: 10px; right: 12px; background: none; border: 0; color: var(--text-muted); font-size: 22px; cursor: pointer; }
+/* The close button of a sheet or menu */
+.hl-close { background: none; border: 0; color: var(--text-muted); font-size: 26px; line-height: 1; width: 32px; height: 32px; border-radius: 8px; cursor: pointer; }
+.hl-close:hover { color: var(--text); background: var(--panel-2); }
 .hl-close:focus-visible { outline: 2px solid var(--focus); }
-.hl-sections section { margin: 0 0 var(--space-3); }
-.hl-sections h3 { margin: 0 0 var(--space-1); font-size: var(--fs-2); }
-.hl-sections p, .hl-sections ul { margin: 0; color: var(--text-muted); }
-.hl-sections ul { padding-left: 1.2em; }
 
 /* Under the hood, per component: a marker on each component that has code behind it, and a button in the step's heading. */
 .hood-host { position: relative; }
@@ -116,13 +106,6 @@ a { color: var(--accent-text); }
 .dg .hood-button:hover { color: var(--dg-text); }
 .panel-head { position: relative; }
 
-/* The drawer's list of the step's components. */
-.hood-list ul { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-3); padding: 0; }
-.hood-item { font: inherit; font-size: var(--fs-1); padding: 4px 12px; min-height: 24px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text-muted); cursor: pointer; }
-.hood-item:hover { color: var(--text); }
-.hood-item[aria-current="true"] { color: var(--text); border-color: var(--accent-text); }
-.hood-entry-title { margin: 0 0 var(--space-2); font-size: var(--fs-3); }
-.hood-entry-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .dg-body { position: relative; }
 /* On an explain step the reveal counter takes the top right corner; the button sits under it. */
 .stage-arch .hood-button { top: calc(clamp(14px, 1.6vw, 26px) + 24px); right: clamp(16px, 2vw, 56px); }
@@ -131,4 +114,3 @@ a { color: var(--accent-text); }
 .kicker-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); height: 15px; }
 .kicker-row .kicker-sm { margin: 0; line-height: 15px; }
 .kicker-row .hood-button { position: static; flex: none; margin-top: -11px; }
-.hood-note { margin: 0 0 var(--space-2); font-size: var(--fs-1); color: var(--text-muted); }

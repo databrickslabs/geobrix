@@ -3,17 +3,32 @@
 // its entry. No entry, no marker. Adding a component's entry is a change to the YAML alone, when the component is already
 // tagged: a diagram node carries `data-target="<id>"`, a map layer is its layer id, a panel figure renders `<HoodMark id="<id>" />`.
 import { createContext, useContext, type ReactNode } from "react";
+import type { HoodCard } from "./hoodCard";
 import type { DrawerSource, Step } from "./types";
 
 export interface HoodComponent {
   id: string;
+  /** The component's headline: the marker's name and the drawer's title. */
   label: string;
+  /** The short name on the drawer's tab. */
+  tab: string;
+  card: HoodCard;
+}
+
+/** The card an entry carries, when it carries a whole one. */
+function cardOfEntry(d: DrawerSource): HoodCard | null {
+  if (!d.headline || !d.sentence || !d.side || !d.facts) return null;
+  return { headline: d.headline, sentence: d.sentence, side: d.side, facts: d.facts, docs: d.docs, icon: d.icon as HoodCard["icon"] };
 }
 
 /** The components of a step that have an entry, in the order the script first names them. */
 export function componentsOf(step: Pick<Step, "drawer"> | undefined): HoodComponent[] {
   const seen = new Map<string, HoodComponent>();
-  for (const d of step?.drawer ?? []) if (d.target && !seen.has(d.target)) seen.set(d.target, { id: d.target, label: d.label ?? d.target });
+  for (const d of step?.drawer ?? []) {
+    if (!d.target || seen.has(d.target)) continue;
+    const card = cardOfEntry(d);
+    seen.set(d.target, { id: d.target, label: card?.headline ?? d.target, tab: d.tab ?? card?.headline ?? d.target, card: card ?? { headline: d.target, sentence: "", side: "databricks", facts: [] } });
+  }
   return [...seen.values()];
 }
 

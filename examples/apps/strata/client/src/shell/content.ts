@@ -1,5 +1,6 @@
 import { checkTiming } from "../../../server/timing";
-import type { ActsFile, Explainers } from "./types";
+import { cardProblems } from "./hoodCard";
+import type { ActsFile, DrawerSource, Explainers } from "./types";
 
 const KINDS = ["architecture", "map", "panel"];
 const PUBLIC_SOURCE = /^https:\/\/(docs\.databricks\.com|www\.databricks\.com|databrickslabs\.github\.io)\//;
@@ -61,25 +62,28 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
       if (s.aoi_switch !== undefined && typeof s.aoi_switch !== "boolean") problems.push(`${where}: aoi_switch must be true or false`);
       if (s.skim !== undefined && typeof s.skim !== "boolean") problems.push(`${where}: skim must be true or false`);
       if (s.layers !== undefined && !(Array.isArray(s.layers) && s.layers.every((l) => typeof l === "string"))) problems.push(`${where}: layers must be a list of ids`);
-      const labels = new Map<string, string>();
+      const carded = new Set<string>();
       for (const d of s.drawer ?? []) {
         if (!d.file || !d.start || !d.lang) problems.push(`${where}: a drawer entry needs file, start and lang`);
         else if (!fileExists(d.file)) problems.push(`${where}: drawer file ${d.file} does not exist`);
+        if (d.inclusive !== undefined && (typeof d.inclusive !== "boolean" || !d.end)) problems.push(`${where}: inclusive is true or false, and goes with an end`);
+        const dd = d as DrawerSource & { label?: unknown };
+        if (dd.label !== undefined) problems.push(`${where}: a drawer entry's label is now its headline`);
+        const hasCard = ["headline", "sentence", "side", "facts", "docs", "icon", "tab"].some((k) => (d as unknown as Record<string, unknown>)[k] !== undefined);
         if (d.target === undefined) {
-          if (d.label !== undefined) problems.push(`${where}: a drawer entry with a label needs a target`);
+          if (hasCard) problems.push(`${where}: an entry with no target is the step's own view, which has its card in explainers.yaml; give the entry a target to give it a card`);
           continue;
         }
         if (typeof d.target !== "string" || !TARGET.test(d.target)) {
           problems.push(`${where}: a drawer target is lower-case letters, digits, - and _ (got ${JSON.stringify(d.target)})`);
           continue;
         }
-        if (typeof d.label !== "string" || !d.label.trim()) {
-          problems.push(`${where}: the drawer target "${d.target}" needs a label, the name of the component`);
-          continue;
+        if (!carded.has(d.target)) {
+          carded.add(d.target);
+          problems.push(...cardProblems(d as never, `${where}, target ${d.target}`, { tab: true }));
+        } else if (hasCard) {
+          problems.push(`${where}: only the first entry of the target "${d.target}" carries its card`);
         }
-        const had = labels.get(d.target);
-        if (had !== undefined && had !== d.label) problems.push(`${where}: the drawer target "${d.target}" has two labels ("${had}" and "${d.label}")`);
-        labels.set(d.target, d.label);
       }
     }
   }
@@ -94,6 +98,8 @@ export function validateExplainers(data: unknown): string[] {
   if (!ex || typeof ex !== "object") return ["explainers: expected a map"];
   for (const [key, e] of Object.entries(ex)) {
     if (!e.headline || !e.lead) problems.push(`${key}: needs a headline and a lead`);
+    if (!e.hood) problems.push(`${key}: needs a hood, the step's card in the under-the-hood drawer`);
+    else problems.push(...cardProblems(e.hood as never, `${key} hood`));
     for (const [engine, line] of Object.entries(e.why ?? {})) if (typeof line !== "string" || !line.trim()) problems.push(`${key} why ${engine}: needs a sentence`);
     if (e.prompt !== undefined && (typeof e.prompt !== "string" || !e.prompt.trim())) problems.push(`${key}: the prompt is empty`);
     if (e.followup !== undefined) {

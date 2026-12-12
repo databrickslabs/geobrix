@@ -179,9 +179,9 @@ test.describe("drawing an area", () => {
     expect(await overflows(page)).toEqual([]);
     // The drawer takes the first Esc; the drawing is still on; the next Esc cancels it.
     await page.keyboard.press("u");
-    await expect(page.locator("dialog.hl-panel")).toBeVisible();
+    await expect(page.locator("dialog.hood-sheet")).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(page.locator("dialog.hl-panel")).not.toBeVisible();
+    await expect(page.locator("dialog.hood-sheet")).not.toBeVisible();
     await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Escape");
     await expect(page.locator("[data-draw]")).toHaveAttribute("aria-pressed", "false");

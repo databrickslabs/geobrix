@@ -6,6 +6,7 @@ import "./styles/diagrams.css";
 import "./styles/shell.css";
 import "./styles/map.css";
 import "./styles/live.css";
+import "./styles/sheet.css";
 import { App } from "./App";
 import { installRecordedFetch } from "./recording";
 

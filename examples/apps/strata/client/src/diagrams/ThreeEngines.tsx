@@ -1,7 +1,7 @@
 import { type DiagramProps, at, Legend } from "./util";
 
 const TITLE = "One copy of the tables, three engines";
-const DESC = "Lakehouse tables serve applications through three engines. Synced tables keep Lakebase, a managed Postgres database with PostGIS, current for low-latency serving. Databricks SQL queries the same tables in place, on either a Lakehouse SQL warehouse or Lakehouse//RT (Beta) for low-latency, high-concurrency reads, with the same SQL. All three serve applications.";
+const DESC = "Lakehouse tables serve applications through three engines. Synced tables keep Lakebase, a managed Postgres database with PostGIS, current for low-latency serving. Databricks SQL queries the same tables in place, on either a Lakehouse SQL warehouse or Lakehouse//RT (Public Preview) for low-latency, high-concurrency reads, with the same SQL. All three serve applications.";
 
 const LEGEND = [
         { cls: "sw-sync", text: "synced tables to Lakebase" },
@@ -182,7 +182,7 @@ export function ThreeEngines({ reveal }: DiagramProps) {
     <text className={at(reveal, 2)} x="620" y="496" fontSize="13" fill="#a7b6ba" textAnchor="middle">Analyze at scale  ·  serve in real time  ·  <tspan fill="#ff8a73" fontWeight="600">one governed source of truth</tspan></text>
   
       </svg>
-      <Legend items={LEGEND} end="Docs: synced tables, Lakehouse//RT (Beta)" />
+      <Legend items={LEGEND} end="Docs: synced tables, Lakehouse//RT (Public Preview)" />
     </>
   );
 }

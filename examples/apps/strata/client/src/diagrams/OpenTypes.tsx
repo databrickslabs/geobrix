@@ -64,7 +64,7 @@ export function OpenTypes({ reveal }: DiagramProps) {
       <text x="274" y="80" fontSize="15" fontWeight="700" fill="#f9f7f4">Databricks</text>
       <text x="274" y="98" fontSize="10.5" fill="#ff8a73">Unity Catalog governed</text>
       <text x="1026" y="80" fontSize="10.5" fill="#a7b6ba" textAnchor="end">GEOMETRY <tspan fill="#98c9b8">GA</tspan> · GEOGRAPHY <tspan fill="#e8c46a">Public Preview</tspan></text>
-      <text x="1026" y="98" fontSize="10.5" fill="#a7b6ba" textAnchor="end">Lakehouse · Lakehouse//RT (Beta)</text>
+      <text x="1026" y="98" fontSize="10.5" fill="#a7b6ba" textAnchor="end">Lakehouse · Lakehouse//RT (Public Preview)</text>
       <g fontSize="11.5" fill="#f9f7f4">
         <g transform="translate(274,112)"><rect width="134" height="28" rx="14" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="67" y="18" textAnchor="middle">ST_ functions</text></g>
         <g transform="translate(416,112)"><rect width="114" height="28" rx="14" fill="#0f1e24" stroke="#ff8a73" strokeOpacity=".6"/><text x="57" y="18" textAnchor="middle">H3 functions</text></g>
@@ -81,7 +81,7 @@ export function OpenTypes({ reveal }: DiagramProps) {
       <text x="314" y="241" fontSize="11" fill="#a7b6ba">Native GEOMETRY / GEOGRAPHY data types</text>
       <text x="314" y="257" fontSize="11" fill="#a7b6ba">Built-in ST_ and H3 functions · spatial joins</text>
       <text x="1026" y="232" fontSize="11.5" fill="#ff8a73" textAnchor="end" fontWeight="600">Databricks Runtime 17.1 and above · DBSQL</text>
-      <text x="1026" y="250" fontSize="10.5" fill="#a7b6ba" textAnchor="end">GEOMETRY also runs on Lakehouse//RT (Beta)</text>
+      <text x="1026" y="250" fontSize="10.5" fill="#a7b6ba" textAnchor="end">GEOMETRY also runs on Lakehouse//RT (Public Preview)</text>
     </g>
     <g className={at(reveal, 2)} fill="none" stroke="#ff8a73" strokeOpacity=".55" strokeWidth="1.6" strokeDasharray="4 5"><path d="M445,274 L445,300"/><path d="M855,274 L855,300"/></g>
     <path className={at(reveal, 2)} d="M445,296 l-4,-6 h8 z M855,296 l-4,-6 h8 z" fill="#ff8a73" opacity=".7"/>

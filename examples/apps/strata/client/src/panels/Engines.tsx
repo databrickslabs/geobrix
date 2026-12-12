@@ -7,6 +7,7 @@ import { useRecordedGuard } from "./recordedGuard";
 import { explainers } from "../data";
 import { useNow } from "../map/useGauges";
 import type { PanelProps } from "../registry";
+import { HoodMark } from "../shell/hood";
 import { setLiveNote } from "../shell/liveNotes";
 import { fmtInt, fmtNum } from "./format";
 import { screenRunState } from "./screenState";
@@ -18,6 +19,17 @@ type EngineId = keyof typeof ENGINE_LABELS;
 
 /** A whole number as it is, anything else to one decimal. */
 const fmtMetric = (v: number): string => (Number.isInteger(v) ? fmtInt(v) : fmtNum(v, 1));
+
+/** What the report card shows: the count of wells, the roads and the watersheds, which every area has. The state split is left to the report: a zero there reads as a measurement of Texas against New Mexico. */
+const SHOWN_METRICS = ["wells_total", "roads_km", "watersheds_hu12"];
+export function shownMetrics<T extends { metric: string }>(rows: T[]): T[] {
+  const picked = SHOWN_METRICS.flatMap((k) => rows.filter((r) => r.metric === k));
+  const rest = rows.filter((r) => !SHOWN_METRICS.includes(r.metric) && !/^wells_(tx|nm)$/.test(r.metric));
+  return [...picked, ...rest].slice(0, 3);
+}
+
+/** A value of nothing is said as nothing: an area with no pipeline has "none", not a 0 that reads as a measurement. */
+export const fmtShown = (v: number): string => (v === 0 ? "none" : fmtMetric(v));
 
 const why = (id: EngineId): string => explainers["eng-compare"]?.why?.[id] ?? "";
 
@@ -101,7 +113,8 @@ function ScreenCard({ api, drawnWkt }: { api: Api; drawnWkt?: string }) {
   }
   const state = screenRunState(area === undefined ? aoi : null, startedAt === null ? 0 : (now - startedAt) / 1000);
   return (
-    <section className="card engine-card engine-dbsql" aria-label="SQL warehouse">
+    <section className="card engine-card engine-dbsql hood-host" aria-label="SQL warehouse">
+      <HoodMark id="dbsql" />
       <div className="engine-info">
         <p className="kicker-sm">{ENGINE_LABELS.dbsql}</p>
         <h2 className="engine-title">Full screening report</h2>
@@ -126,10 +139,10 @@ function ScreenCard({ api, drawnWkt }: { api: Api; drawnWkt?: string }) {
               </span>
             </p>
             <ul className="metric-list">
-              {r.rows.slice(0, 3).map((m) => (
+              {shownMetrics(r.rows).map((m) => (
                 <li key={m.metric}>
                   <span>{m.metric.replace(/_/g, " ")}</span>
-                  <b>{fmtMetric(m.value)}</b>
+                  <b>{fmtShown(m.value)}</b>
                 </li>
               ))}
             </ul>
@@ -174,9 +187,10 @@ function BurstCard({ api }: { api: Api }) {
   const failed = r ? burstFailed(r) : false;
   const manyErrors = r ? r.errors / Math.max(1, r.requests) > WARN_ERROR_SHARE : false;
   return (
-    <section className="card engine-card engine-rt" aria-label="Lakehouse//RT">
+    <section className="card engine-card engine-rt hood-host" aria-label="Lakehouse//RT">
+      <HoodMark id="rt" />
       <div className="engine-info">
-        <p className="kicker-sm">{ENGINE_LABELS.rt} · Beta</p>
+        <p className="kicker-sm">{ENGINE_LABELS.rt} · Public Preview</p>
         <h2 className="engine-title">Click lookups under load</h2>
         <p className="engine-why">{why("rt")}</p>
       </div>
@@ -234,7 +248,8 @@ function LakebaseCard({ api }: { api: Api }) {
   const drawn = currentDrawn(useSyncExternalStore(drawnAoi.subscribe, drawnAoi.get));
   const needsLive = useDrawnNeedsLive();
   return (
-    <section className="card engine-card engine-lakebase" aria-label="Lakebase">
+    <section className="card engine-card engine-lakebase hood-host" aria-label="Lakebase">
+      <HoodMark id="lakebase" />
       <div className="engine-info">
         <p className="kicker-sm">{ENGINE_LABELS.lakebase}</p>
         <h2 className="engine-title">Save the AOI, then ask PostGIS</h2>

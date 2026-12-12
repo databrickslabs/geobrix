@@ -58,15 +58,33 @@ describe("explainer claims", () => {
     }
   });
 
-  test("Lakehouse//RT copy says it is in Beta", () => {
+  test("Lakehouse//RT copy says it is in Public Preview", () => {
     const rt = Object.entries(explainers).filter(([, e]) => `${e.lead} ${(e.claims ?? []).map((c) => c.text).join(" ")}`.includes("Lakehouse//RT") || /real-time engine/i.test(e.lead));
     expect(rt.map(([k]) => k).sort()).toEqual(["eng-compare", "eng-one-copy", "eng-tiles"]);
     // The engine panel's line for RT says it too.
-    expect(explainers["eng-compare"].why?.rt).toMatch(/Lakehouse\/\/RT, in Beta/);
+    expect(explainers["eng-compare"].why?.rt).toMatch(/Lakehouse\/\/RT, in Public Preview/);
     for (const [key, e] of rt) {
-      expect(e.lead, key).toMatch(/Beta/);
+      expect(e.lead, key).toMatch(/Public Preview/);
       expect((e.claims ?? []).some((c) => c.source.endsWith("/real-time") || c.source.endsWith("/real-time-applications") ), key).toBe(true);
     }
+  });
+
+  test("nothing in the copy, the diagrams or the panels calls Lakehouse//RT Beta: it is in Public Preview", () => {
+    const files = [
+      resolve(APP, "content/acts.yaml"),
+      resolve(APP, "content/explainers.yaml"),
+      ...walk(resolve(SRC, "diagrams"), (f) => f.endsWith(".tsx")),
+      ...walk(resolve(SRC, "panels"), (f) => f.endsWith(".tsx")),
+      ...walk(resolve(SRC, "shell"), (f) => f.endsWith(".tsx") || f.endsWith(".ts")),
+    ];
+    const hits: string[] = [];
+    for (const f of files) {
+      readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+        // RT and Beta on one line, in either order, or the real-time engine and Beta.
+        if (/(\/\/RT|\bRT\b|real-time)[^\n]{0,80}\bBeta\b|\bBeta\b[^\n]{0,80}(\/\/RT|\bRT\b|real-time)/i.test(line)) hits.push(`${f.split("/strata/")[1]}:${i + 1}: ${line.trim().slice(0, 100)}`);
+      });
+    }
+    expect(hits).toEqual([]);
   });
 
   test("the FILE type copy says it is in Beta", () => {
@@ -87,15 +105,15 @@ describe("the engine lines and the agent question", () => {
     expect(explainers["agent-genie"].prompt).toBe("Which watersheds have wells on slopes over 10% and gauges that are falling?");
   });
 
-  test("the lease question is the follow-up, and its note says the empty answer is the right one", () => {
+  test("the lease question is the follow-up, and its note says an empty answer is a valid one", () => {
     const f = explainers["agent-genie"].followup!;
     expect(f.prompt).toBe("Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.");
     // {lease} becomes the name of the lease on the switch, so the question reads as the story says it.
     expect(leaseQuestion(f.prompt, AOIS.hero.label)).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
     expect(leaseQuestion(f.prompt, AOIS.escarpment.label)).toBe("Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.");
-    expect(f.note).toMatch(/No falling gauge/);
-    expect(f.note).toMatch(/nothing matches/);
-    expect(f.note).toMatch(/right answer/);
+    // The note does not say which leases have a falling gauge near them: that follows the telemetry, not the copy.
+    expect(f.note).toBe("Which gauges are falling changes with the telemetry. An empty table is a valid answer, and the agent says so.");
+    expect(f.note).not.toMatch(/either lease/);
     expect(f.prompt).not.toBe(explainers["agent-genie"].prompt);
   });
 
@@ -306,7 +324,8 @@ describe("the under-the-hood targets of the act script", () => {
     const targetsOf = (id: string) => [...new Set((steps.find((s) => s.id === id)?.drawer ?? []).flatMap((d) => (d.target ? [d.target] : [])))];
     expect(targetsOf("ras-file")).toEqual(["load", "operate", "table", "file"]);
     expect(targetsOf("ras-tiles")).toEqual(["imagery", "hillshade", "slope"]);
-    expect(targetsOf("ras-stats")).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct", "min_elevation_m", "max_elevation_m", "mean_elevation_m"]);
+    expect(targetsOf("ras-stats")).toEqual(["slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct"]);
+    expect(targetsOf("eng-compare")).toEqual(["dbsql", "rt", "lakebase"]);
   });
 
   test("a diagram's target is a node the diagram draws, so an entry cannot name a node that is not there", () => {
@@ -320,7 +339,7 @@ describe("the under-the-hood targets of the act script", () => {
     for (const s of targeted.filter((x) => x.kind === "map")) for (const d of s.drawer ?? []) if (d.target) expect(s.layers, `${s.id}: ${d.target}`).toContain(d.target);
   });
 
-  test("every entry of a target names GeoBrix code or the SQL that calls it (the raster ones)", () => {
-    for (const s of targeted) for (const d of s.drawer ?? []) if (d.target) expect(d.file, s.id).toMatch(/^examples\/notebooks\/strata\/lakeflow\//);
+  test("every entry of a raster target names the code that makes it: the lakeflow bundle's, in the repo", () => {
+    for (const s of targeted.filter((x) => x.id.startsWith("ras-"))) for (const d of s.drawer ?? []) if (d.target) expect(d.file, s.id).toMatch(/^examples\/notebooks\/strata\/lakeflow\//);
   });
 });

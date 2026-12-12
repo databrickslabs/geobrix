@@ -86,10 +86,50 @@ acts:
         seconds: 60
         explainer: ras-file
         drawer:
-          - { target: load, label: "Distributed load: tiles and the writer", file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def terrain_tiles", lang: python }
-          - { target: operate, label: "Operate: gbx_rst_slope, hillshade, color_relief", file: examples/notebooks/strata/lakeflow/tiles/raster_task.py, start: "for name, source, overlap, op in (", lang: python }
-          - { target: table, label: "Delta table: the rasters registry", file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "RASTERS_COLUMNS = [", lang: python }
-          - { target: file, label: "FILE column: gbx_file_write", file: examples/notebooks/strata/lakeflow/tiles/raster_task.py, start: "def write_rasters", lang: python }
+          - target: load
+            tab: Load
+            headline: "Tiles cut with overlap"
+            sentence: "gbx_rst_tooverlappingtiles cuts the DEM with overlap so each 3x3 kernel sees its neighbours."
+            side: geobrix
+            icon: fanout
+            facts: [{ v: "1,024 px", l: "tile size" }, { v: "1 %", l: "overlap" }, { v: "64", l: "partitions" }, { v: "gtiff_gbx", l: "writer" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/transformations/raster.py
+            start: "def terrain_tiles"
+            lang: python
+          - target: operate
+            tab: Operate
+            headline: "Slope and hillshade per tile"
+            sentence: "gbx_rst_slope and gbx_rst_hillshade run per tile; gbx_rst_color_relief paints the coral overlay."
+            side: geobrix
+            icon: function
+            facts: [{ v: "percent", l: "slope grade" }, { v: "315 deg", l: "sun azimuth" }, { v: "45 deg", l: "sun altitude" }, { v: "10 %", l: "coral from" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
+            start: "for name, source, overlap, op in ("
+            lang: python
+          - target: table
+            tab: Table
+            headline: "The rasters registry table"
+            sentence: "One row per raster: kind, CRS, resolution, footprint and a FILE reference."
+            side: databricks
+            icon: table
+            facts: [{ v: "10", l: "columns" }, { v: "4", l: "raster kinds" }, { v: "1", l: "FILE column" }]
+            docs: https://docs.databricks.com/aws/en/volumes/
+            file: examples/notebooks/strata/lakeflow/transformations/raster.py
+            start: "RASTERS_COLUMNS = ["
+            lang: python
+          - target: file
+            tab: FILE
+            headline: "FILE rows point, not copy"
+            sentence: "gbx_file_write registers each COG as an external FILE; no pixels are copied into the table."
+            side: databricks
+            icon: file
+            facts: [{ v: "100 B", l: "per row" }, { v: "EXTERNAL", l: "FILE mode" }, { v: "2,087 MB", l: "slope COG" }, { v: "Beta", l: "FILE type" }]
+            docs: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
+            file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
+            start: "def write_rasters"
+            lang: python
         diagram: rasters-as-file
         reveals: 2
       - id: ras-tiles
@@ -98,11 +138,41 @@ acts:
         seconds: 45
         explainer: ras-tiles
         drawer:
-          - { target: imagery, label: "Imagery: NAIP web tiles by gbx_rst_xyzpyramid", file: examples/notebooks/strata/lakeflow/tiles/_raster.py, start: "def pyramid_frame", lang: python }
-          - { target: hillshade, label: "Hillshade: gbx_rst_hillshade on overlapping tiles", file: examples/notebooks/strata/lakeflow/tiles/raster_task.py, start: "for name, source, overlap, op in (", lang: python }
-          - { target: hillshade, label: "Hillshade: gbx_rst_hillshade on overlapping tiles", file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def terrain_tiles", lang: python }
-          - { target: slope, label: "Slope: gbx_rst_slope and the coral overlay", file: examples/notebooks/strata/lakeflow/tiles/raster_task.py, start: "for name, source, overlap, op in (", lang: python }
-          - { target: slope, label: "Slope: gbx_rst_slope and the coral overlay", file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def slope_color_table", lang: python }
+          - target: imagery
+            tab: Imagery
+            headline: "Aerial tiles from NAIP"
+            sentence: "gbx_rst_xyzpyramid renders the NAIP mosaic into WebP web tiles from zoom 12 to 17."
+            side: geobrix
+            icon: image
+            facts: [{ v: "2", l: "NAIP vintages" }, { v: "0.3-0.6 m", l: "pixel size" }, { v: "z12-17", l: "zoom range" }, { v: "WebP", l: "tile format" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_raster.py
+            start: "def pyramid_frame"
+            lang: python
+          - target: hillshade
+            tab: Hillshade
+            headline: "Hillshade from the 10 m DEM"
+            sentence: "gbx_rst_hillshade shades the elevation grid, and the result is tiled to WebP from zoom 8 to 14."
+            side: geobrix
+            icon: mountain
+            facts: [{ v: "10 m", l: "DEM pixel" }, { v: "211 MB", l: "hillshade COG" }, { v: "z8-14", l: "zoom range" }, { v: "315 deg", l: "sun azimuth" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
+            start: "for name, source, overlap, op in ("
+            lang: python
+          - { target: hillshade, file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def terrain_tiles", lang: python }
+          - target: slope
+            tab: Slope
+            headline: "Slope, coral from 10%"
+            sentence: "gbx_rst_slope gives percent grade, and a colour table turns grades of 10% or more coral."
+            side: geobrix
+            icon: slope
+            facts: [{ v: "10 %", l: "coral threshold" }, { v: "2,087 MB", l: "slope COG" }, { v: "46 MB", l: "overlay COG" }, { v: "z8-14", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/raster_task.py
+            start: "for name, source, overlap, op in ("
+            lang: python
+          - { target: slope, file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def slope_color_table", lang: python }
         view: { center: [-103.645, 31.9825], zoom: 13.1 }
         layers: [imagery, hillshade, slope]
       - id: ras-stats
@@ -111,18 +181,45 @@ acts:
         seconds: 65
         explainer: ras-stats
         drawer:
-          - { target: slope_gt_10pct_acres, label: "Acres over 10% slope: gbx_rst_fromfile and gbx_rst_histogram", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope_tile AS (", lang: sql }
-          - { target: slope_gt_10pct_acres, label: "Acres over 10% slope: gbx_rst_fromfile and gbx_rst_histogram", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope AS (", lang: sql }
-          - { target: disturbed_acres, label: "Disturbed acres: the land-cover histogram", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "cover_tile AS (", lang: sql }
-          - { target: disturbed_acres, label: "Disturbed acres: the land-cover histogram", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "cover AS (", lang: sql }
-          - { target: mean_slope_pct, label: "Mean slope: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope_tile AS (", lang: sql }
-          - { target: mean_slope_pct, label: "Mean slope: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "slope AS (", lang: sql }
-          - { target: min_elevation_m, label: "Min elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev_tile AS (", lang: sql }
-          - { target: min_elevation_m, label: "Min elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev AS (", lang: sql }
-          - { target: max_elevation_m, label: "Max elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev_tile AS (", lang: sql }
-          - { target: max_elevation_m, label: "Max elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev AS (", lang: sql }
-          - { target: mean_elevation_m, label: "Mean elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev_tile AS (", lang: sql }
-          - { target: mean_elevation_m, label: "Mean elevation: gbx_rst_stats_partial", file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql, start: "elev AS (", lang: sql }
+          - target: slope_gt_10pct_acres
+            tab: Steep acres
+            headline: "Steep acres from pixels"
+            sentence: "gbx_rst_fromfile reads only the AOI window, and a slope histogram counts pixels at 10% or more."
+            side: geobrix
+            icon: sigma
+            facts: [{ v: "10 %", l: "slope threshold" }, { v: "1 %", l: "histogram bucket" }, { v: "8 M", l: "pixel cap" }, { v: "64 MiB", l: "largest read" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
+            start: "slope_tile AS ("
+            end: "cover_tile AS ("
+            inclusive: true
+            lang: sql
+          - target: disturbed_acres
+            tab: Disturbed
+            headline: "Disturbed acres from land cover"
+            sentence: "NLCD classes 21 to 24 plus barren land stand in for a cleared pad, summed from a histogram."
+            side: geobrix
+            icon: sigma
+            facts: [{ v: "5", l: "classes counted" }, { v: "30 m", l: "land-cover pixel" }, { v: "5 MB", l: "NLCD window" }, { v: "EPSG:5070", l: "NLCD CRS" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
+            start: "cover_tile AS ("
+            end: "elev_tile AS ("
+            inclusive: true
+            lang: sql
+          - target: mean_slope_pct
+            tab: Mean slope
+            headline: "Mean slope in one pass"
+            sentence: "gbx_rst_stats_partial returns a sum and a count per tile, so the mean combines exactly across tiles."
+            side: geobrix
+            icon: sigma
+            facts: [{ v: "sum, count", l: "per tile" }, { v: "1", l: "pass over pixels" }, { v: "7.9 %", l: "Lease B" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
+            start: "slope_tile AS ("
+            end: "cover_tile AS ("
+            inclusive: true
+            lang: sql
         panel: aoi-raster-stats
         over_map: true
         aoi_switch: true
@@ -137,6 +234,8 @@ acts:
         title: Zerobus straight into Delta
         seconds: 85
         explainer: tel-zerobus
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_zerobus", lang: python }
         diagram: zerobus-to-delta
         reveals: 3
       - id: tel-replay
@@ -156,7 +255,6 @@ acts:
         panel: variant-inspector
         drawer:
           - { file: examples/apps/strata/config/queries/payload_sample.sql, start: "strata:snippet payload-paths", end: "strata:end", lang: sql }
-          - { file: examples/notebooks/strata/lakeflow/verify/probes.py, start: "def check_zerobus", lang: python }
 
   - id: engines
     title: Three engines
@@ -177,10 +275,43 @@ acts:
         layout: wide
         aoi_switch: true
         drawer:
-          - { file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet screen-sql", end: "strata:end", lang: typescript }
-          - { file: examples/apps/strata/server/routes/engines.ts, start: "strata:snippet lookup-sql", end: "strata:end", lang: typescript }
-          - { file: examples/apps/strata/server/routes/lakebase.ts, start: "strata:snippet save-aoi", end: "strata:end", lang: typescript }
-          - { file: examples/apps/strata/server/routes/lakebase.ts, start: "strata:snippet postgis-count", end: "strata:end", lang: typescript }
+          - target: dbsql
+            tab: Report
+            headline: "One query, 22 metrics"
+            sentence: "screen_aoi joins wells, roads, watersheds and gauges with ST functions, rasters from a table."
+            side: databricks
+            icon: report
+            facts: [{ v: "22", l: "metrics" }, { v: "2.0 s", l: "in region" }, { v: "15 s", l: "drawn area" }]
+            docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+            file: examples/apps/strata/server/routes/engines.ts
+            start: "strata:snippet screen-sql"
+            end: "strata:end"
+            lang: typescript
+          - target: rt
+            tab: Lookups
+            headline: "Lookups under load"
+            sentence: "One keyed lookup per click through the Statement Execution API, on Lakehouse//RT (Public Preview)."
+            side: databricks
+            icon: bolt
+            facts: [{ v: "85 ms", l: "lookup p50" }, { v: "83 ms", l: "burst p50" }, { v: "1,000", l: "lookups, 0 errors" }]
+            docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+            file: examples/apps/strata/server/routes/engines.ts
+            start: "strata:snippet lookup-sql"
+            end: "strata:end"
+            lang: typescript
+          - target: lakebase
+            tab: Postgres
+            headline: "Save, then ask PostGIS"
+            sentence: "A saved AOI is one Postgres row, and PostGIS counts the wells inside it from a synced table."
+            side: databricks
+            icon: database
+            facts: [{ v: "5 ms", l: "PostGIS count" }, { v: "3", l: "synced tables" }, { v: "3.5", l: "PostGIS version" }]
+            docs: https://docs.databricks.com/aws/en/oltp/projects/extensions
+            file: examples/apps/strata/server/routes/lakebase.ts
+            start: "strata:snippet save-aoi"
+            end: "strata:end"
+            lang: typescript
+          - { target: lakebase, file: examples/apps/strata/server/routes/lakebase.ts, start: "strata:snippet postgis-count", end: "strata:end", lang: typescript }
       - id: eng-tiles
         kind: map
         title: The map served by an engine

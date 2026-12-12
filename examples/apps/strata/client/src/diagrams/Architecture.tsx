@@ -141,7 +141,7 @@ export function Architecture({ reveal }: DiagramProps) {
         <rect x="448" y="208" width="250" height="5" fill="#ff8a73" clipPath="url(#cLH)"/>
         <path d="M468,258 L484,240 L500,258 M472,254v10h24v-10" fill="none" stroke="#ff8a73" strokeWidth="2" strokeLinejoin="round"/>
         <text x="512" y="252" fontSize="18" fontWeight="700" fill="#f9f7f4">Lakehouse</text>
-        <rect x="612" y="238" width="80" height="18" rx="9" fill="none" stroke="#ff8a73" strokeOpacity=".6"/><text x="652" y="251" fontSize="10" fill="#ff8a73" textAnchor="middle">+ //RT · Beta</text>
+        <rect x="612" y="238" width="136" height="18" rx="9" fill="none" stroke="#ff8a73" strokeOpacity=".6"/><text x="680" y="251" fontSize="10" fill="#ff8a73" textAnchor="middle">+ //RT · Public Preview</text>
         <text x="468" y="286" fontSize="12" fill="#ff8a73" fontWeight="600">GEOMETRY · GEOGRAPHY</text>
         <text x="468" y="304" fontSize="11.5" fill="#a7b6ba">ST_ and H3 functions</text>
         <text x="468" y="321" fontSize="11.5" fill="#a7b6ba">Spatial SQL at scale</text></g>

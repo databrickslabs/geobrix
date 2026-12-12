@@ -26,7 +26,7 @@ test("the theme switch and the drawer do not animate either", async ({ page }) =
   await openApp(page, { hash: "#registration/1" });
   await page.getByRole("button", { name: "Switch to light theme" }).click();
   await page.keyboard.press("u");
-  await expect(page.locator("dialog.hl-panel")).toBeVisible();
+  await expect(page.locator("dialog.hood-sheet")).toBeVisible();
   await ready(page);
   expect(await running(page)).toEqual([]);
 });

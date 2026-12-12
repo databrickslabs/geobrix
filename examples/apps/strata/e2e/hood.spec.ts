@@ -5,8 +5,13 @@ import { expect, test, type Page } from "@playwright/test";
 import { openApp, overflows, press, ready, THEMES, VIEWPORTS } from "./helpers";
 
 const mark = (page: Page, id: string) => page.locator(`.hood-mark[data-target-of="${id}"]`);
-const dialog = (page: Page) => page.locator("dialog.hl-panel");
+const dialog = (page: Page) => page.locator("dialog.hood-sheet");
 const current = (page: Page) => dialog(page).locator('.hood-item[aria-current="true"]');
+
+/** The sheet has finished sliding in: axe reads the colours of what is on screen, not of a fade. */
+async function settledSheet(page: Page) {
+  await page.evaluate(() => Promise.all((document.querySelector("dialog.hood-sheet")?.getAnimations() ?? []).map((a) => a.finished.catch(() => undefined))));
+}
 
 async function axeClean(page: Page, label: string) {
   const results = await new AxeBuilder({ page }).analyze();
@@ -27,7 +32,7 @@ test("a diagram node has a marker on it, always, where it has an entry, and one 
   const box = (await mark(page, "operate").boundingBox())!;
   expect(box.width).toBeGreaterThanOrEqual(24);
   expect(box.height).toBeGreaterThanOrEqual(24);
-  await expect(mark(page, "operate")).toHaveAttribute("aria-label", "Under the hood: Operate: gbx_rst_slope, hillshade, color_relief");
+  await expect(mark(page, "operate")).toHaveAttribute("aria-label", "Under the hood: Slope and hillshade per tile");
   expect(await mark(page, "operate").evaluate((el) => el.tagName)).toBe("BUTTON");
   // Nothing else on the diagram is marked.
   await expect(page.locator(".hood-layer .hood-mark")).toHaveCount(4);
@@ -39,12 +44,12 @@ test("the marker opens the drawer at the node's entry, with the focus on it; the
   await expect(mark(page, "operate")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog(page)).toBeVisible();
-  await expect(current(page)).toHaveText("Operate: gbx_rst_slope, hillshade, color_relief");
+  await expect(current(page)).toHaveText("Operate");
   await expect(dialog(page).locator(".hood-entry-title")).toBeFocused();
   await expect(dialog(page).locator("pre code")).toContainText("rx.rst_slope(col");
   await expect(dialog(page).locator("pre code")).toContainText("rx.rst_hillshade(col");
   // The list: another component, and the step as a whole.
-  await dialog(page).getByRole("button", { name: /Distributed load/ }).click();
+  await dialog(page).getByRole("button", { name: "Load", exact: true }).click();
   await expect(dialog(page).locator("pre code")).toContainText("rst_tooverlappingtiles");
   await dialog(page).getByRole("button", { name: "This step" }).click();
   await expect(dialog(page)).toContainText("pick one above");
@@ -56,7 +61,7 @@ test("a click on the node itself opens its entry too", async ({ page }) => {
   await openApp(page, { hash: "#raster/0" });
   await page.locator('[data-target="table"] rect').first().click();
   await expect(dialog(page)).toBeVisible();
-  await expect(current(page)).toContainText("Delta table");
+  await expect(current(page)).toHaveText("Table");
   await expect(dialog(page).locator("pre code")).toContainText("RASTERS_COLUMNS");
 });
 
@@ -87,14 +92,14 @@ test("a map layer in the layer list has a marker on hover or focus, which opens 
   expect(overlap.hit).toBe(false);
   await mark(page, "hillshade").click();
   await expect(dialog(page)).toBeVisible();
-  await expect(current(page)).toContainText("Hillshade");
+  await expect(current(page)).toHaveText("Hillshade");
   await expect(dialog(page).locator("pre code").first()).toContainText("rst_hillshade");
   await page.keyboard.press("Escape");
   // By keyboard: focus shows it.
   await mark(page, "imagery").focus();
   await expect(mark(page, "imagery")).toHaveCSS("opacity", "1");
   await page.keyboard.press("Enter");
-  await expect(current(page)).toContainText("Imagery");
+  await expect(current(page)).toHaveText("Imagery");
   await expect(dialog(page).locator("pre code")).toContainText("rst_xyzpyramid");
   // A layer with no entry is not in the list (the vector layers of the basin step have none yet).
   await page.keyboard.press("Escape");
@@ -108,18 +113,18 @@ test("a panel figure has a marker on hover, which opens the SQL behind that numb
   await expect(m).toHaveCSS("opacity", "0.55");
   await stat.hover();
   await expect(m).toHaveCSS("opacity", "1");
-  await expect(m).toHaveAttribute("aria-label", /Under the hood: Acres over 10% slope/);
+  await expect(m).toHaveAttribute("aria-label", /Under the hood: Steep acres from pixels/);
   await m.click();
   await expect(dialog(page)).toBeVisible();
   await expect(dialog(page).locator("pre code").first()).toContainText("gbx_rst_fromfile");
-  await expect(dialog(page).locator("pre code").nth(1)).toContainText("gbx_rst_stats_partial");
+  await expect(dialog(page).locator("pre code").first()).toContainText("gbx_rst_stats_partial");
   // Another number, another entry.
   await page.keyboard.press("Escape");
   const second = page.locator(".stat").nth(1);
   await second.hover();
   await second.locator(".hood-mark").click();
-  await expect(current(page)).toContainText("Disturbed acres");
-  await expect(dialog(page).locator("pre code").nth(1)).toContainText("gbx_rst_histogram");
+  await expect(current(page)).toHaveText("Disturbed");
+  await expect(dialog(page).locator("pre code").first()).toContainText("gbx_rst_histogram");
 });
 
 test("the header button opens the drawer at the step, as U does", async ({ page }) => {
@@ -184,6 +189,7 @@ for (const theme of THEMES) {
     await axeClean(page, "diagram with markers");
     await mark(page, "operate").click();
     await expect(dialog(page)).toBeVisible();
+    await settledSheet(page);
     await axeClean(page, "drawer at a component");
     await page.keyboard.press("Escape");
     for (const hash of ["#raster/1", "#raster/2"]) {

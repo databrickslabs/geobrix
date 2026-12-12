@@ -95,10 +95,6 @@ html, body, #root { height: 100%; }
 kbd { font: var(--fs-1) var(--mono); background: var(--panel-2); color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
 .timer { font: var(--fs-2) var(--mono); color: var(--text); }
 
-/* Drawer */
-.hl-panel .code { margin: 0; padding: var(--space-3); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; overflow: auto; font: var(--fs-1)/1.5 var(--mono); color: var(--text); }
-.hl-panel h3 code { font-family: var(--mono); color: var(--text-muted); font-weight: 400; }
-.reviewed { color: var(--text-faint); }
 
 @media (prefers-reduced-motion: reduce) {
   .stage { animation: none; }

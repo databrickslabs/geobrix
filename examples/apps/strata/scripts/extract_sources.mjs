@@ -3,7 +3,7 @@
 //
 // A drawer entry in content/acts.yaml is { file, start, end?, lang }:
 //   - start and end are text found on a line of the file, for example the markers
-//     `# strata:snippet registry-stats` and `# strata:end`. The snippet is the lines between them.
+//     `# strata:snippet registry-stats` and `# strata:end`. The snippet is the lines between them (`inclusive: true` keeps the start line).
 //   - without end, start picks one line and the snippet is the block indented under it
 //     (for example `def check_file`). A signature that spans lines is included up to its closing bracket.
 // start must match exactly one line of the file.
@@ -35,7 +35,7 @@ function bracketDelta(line) {
   return d;
 }
 
-export function extractSnippet(text, start, end, file = "the file") {
+export function extractSnippet(text, start, end, file = "the file", inclusive = false) {
   const lines = text.split("\n");
   const hits = lines.flatMap((l, i) => (l.includes(start) ? [i] : []));
   if (hits.length === 0) throw new Error(`marker "${start}" not found in ${file}`);
@@ -46,7 +46,8 @@ export function extractSnippet(text, start, end, file = "the file") {
   if (end) {
     const e = lines.findIndex((l, i) => i > s && l.includes(end));
     if (e < 0) throw new Error(`end marker "${end}" not found after "${start}" in ${file}`);
-    return dedent(lines.slice(s + 1, e));
+    // The lines between the two, or with `inclusive` from the start line itself.
+    return dedent(lines.slice(inclusive ? s : s + 1, e));
   }
   const base = indentOf(lines[s]);
   // A signature that spans lines: its continuation lines can sit at the base indent.
@@ -81,7 +82,26 @@ export function renderSql(code, file = "the file") {
   });
 }
 
-export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8"), strict = true }) {
+/**
+ * The code is highlighted here, when the sources are extracted, and shipped as HTML: the app bundles no highlighter, so the
+ * Apps build needs none (highlight.js is a dependency of this step only, and this step does not run on the compute build).
+ * highlight.js escapes the text; the HTML is spans of `hljs-*` classes and nothing else.
+ */
+export async function loadHighlighter() {
+  const { default: hljs } = await import("highlight.js/lib/core");
+  const { default: python } = await import("highlight.js/lib/languages/python");
+  const { default: sql } = await import("highlight.js/lib/languages/sql");
+  const { default: typescript } = await import("highlight.js/lib/languages/typescript");
+  hljs.registerLanguage("python", python);
+  hljs.registerLanguage("sql", sql);
+  hljs.registerLanguage("typescript", typescript);
+  return (code, lang) => {
+    if (!hljs.getLanguage(lang)) return undefined;
+    return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+  };
+}
+
+export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8"), strict = true, highlight }) {
   const out = {};
   for (const act of acts) {
     for (const step of act.steps) {
@@ -89,9 +109,11 @@ export function extractAll(acts, { root, readFile = (p) => readFileSync(p, "utf8
         const key = sourceKey(d);
         if (key in out) continue;
         try {
-          const code = extractSnippet(readFile(join(root, d.file)), d.start, d.end, d.file);
+          const code = extractSnippet(readFile(join(root, d.file)), d.start, d.end, d.file, d.inclusive === true);
           // A SQL template is shown as the deployed function reads; `rendered` lets the drawer say where the names come from.
-          out[key] = d.lang === "sql" && /\{\{\w+\}\}/.test(code) ? { file: d.file, lang: d.lang, code: renderSql(code, d.file), rendered: true } : { file: d.file, lang: d.lang, code };
+          const shown = d.lang === "sql" && /\{\{\w+\}\}/.test(code) ? renderSql(code, d.file) : code;
+          const html = highlight?.(shown, d.lang);
+          out[key] = { file: d.file, lang: d.lang, code: shown, ...(shown !== code ? { rendered: true } : {}), ...(html !== undefined ? { html } : {}) };
         } catch (err) {
           if (strict) throw new Error(`step ${step.id}: ${err.code === "ENOENT" ? `file ${d.file} does not exist` : err.message}`);
           out[key] = { file: d.file, lang: d.lang, code: "", missing: true };
@@ -117,7 +139,7 @@ async function main(argv) {
   }
   const { parse } = await import("yaml");
   const acts = parse(readFileSync(join(appDir, "content/acts.yaml"), "utf8")).acts;
-  const out = extractAll(acts, { root: repoRoot, strict: !dev });
+  const out = extractAll(acts, { root: repoRoot, strict: !dev, highlight: await loadHighlighter() });
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, JSON.stringify(out, null, 2) + "\n");
   const missing = Object.values(out).filter((v) => v.missing).length;

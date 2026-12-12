@@ -323,7 +323,7 @@ describe("the engine panel", () => {
     mount(<Engines overMap={false} api={fakeApi()} />);
     const lines = [...container.querySelectorAll(".engine-why")].map((e) => e.textContent);
     expect(lines).toHaveLength(3);
-    expect(lines[1]).toMatch(/Lakehouse\/\/RT, in Beta/);
+    expect(lines[1]).toMatch(/Lakehouse\/\/RT, in Public Preview/);
     expect(lines.every((l) => (l ?? "").length > 20)).toBe(true);
   });
 
@@ -374,7 +374,7 @@ describe("the agent panel", () => {
     const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "No wells matched.", columns: ["well_id", "slope_pct"], rows: [] as (string | null)[][] }));
     mount(<Agent overMap ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(container.querySelector(".agent-followup")?.textContent).toContain("No falling gauge is near either lease, so nothing matches.");
+    expect(container.querySelector(".agent-followup")?.textContent).toContain("An empty table is a valid answer, and the agent says so.");
     await click(byText("button", /Ask it for this lease/));
     expect(box.value).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
     expect(ask).not.toHaveBeenCalled();

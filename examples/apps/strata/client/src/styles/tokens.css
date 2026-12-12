@@ -41,6 +41,10 @@
   --b-blue: #4aaeea;
   --b-cyan: #19c8e8;
   --b-gold: #e8c46a;
+  /* Code in the under-the-hood sheet: highlight.js classes on the code background, each at 4.5:1 or more (a test checks). */
+  --code-bg: #0c181d; --hl-base: #e6eef0; --hl-keyword: #ff8a73; --hl-string: #98c9b8; --hl-number: #e8c46a; --hl-comment: #8fa3a8; --hl-title: #7cc4f0; --hl-builtin: #c8b6e2; --hl-params: #cfe0e6;
+  /* Which side of the line: Databricks takes the lava tint, GeoBrix the teal. */
+  --side-databricks: var(--accent-text); --side-geobrix: #98c9b8;
 }
 
 :root[data-theme="light"] {
@@ -77,4 +81,6 @@
   --b-blue: #0079c1;
   --b-cyan: #0a8fb0;
   --b-gold: #94700e;
+  --code-bg: #f3f1ec; --hl-base: #1b3139; --hl-keyword: #b42a14; --hl-string: #2a6f5c; --hl-number: #7a5a0e; --hl-comment: #586a6f; --hl-title: #1f6488; --hl-builtin: #6f56a8; --hl-params: #33474d;
+  --side-databricks: var(--accent-text); --side-geobrix: #25695a;
 }

@@ -9,7 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parse } from "yaml";
-import { validateActs } from "../client/src/shell/content";
+import { validateActs, validateExplainers } from "../client/src/shell/content";
 import { sourceKey, type SourceEntry } from "../client/src/shell/sources";
 import type { ActsFile } from "../client/src/shell/types";
 
@@ -29,7 +29,7 @@ export function actsProblems(appDir: string): string[] {
   const acts = parse(readFileSync(path.join(appDir, "content", "acts.yaml"), "utf8")) as ActsFile;
   const explainers = parse(readFileSync(path.join(appDir, "content", "explainers.yaml"), "utf8"));
   // The file of a drawer entry is the repo's, which is not here: the snippet in sources.json stands for it.
-  const problems = validateActs(acts, { explainers, fileExists: () => true });
+  const problems = [...validateActs(acts, { explainers, fileExists: () => true }), ...validateExplainers(explainers)];
   for (const act of acts.acts ?? []) {
     for (const step of act.steps ?? []) {
       for (const d of step.drawer ?? []) {

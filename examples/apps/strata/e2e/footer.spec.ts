@@ -182,3 +182,28 @@ for (const theme of THEMES) {
     expect(r.height).toBe(baseline);
   });
 }
+
+test("the basemap choice and Skim are still there after a reload", async ({ page }) => {
+  await openApp(page, { hash: "#registration/4", query: "presenter=1" });
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Basemap").selectOption("topo");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "topo");
+  await page.keyboard.press("Shift+P");
+  await page.getByRole("checkbox", { name: "Skim" }).check();
+  await page.reload();
+  await page.locator(".app").waitFor();
+  await ready(page);
+  await expect(page.getByLabel("Basemap")).toHaveValue("topo");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-basemap", "topo");
+  // The URL still says presenter=1, so the menu opens by itself.
+  await expect(page.getByRole("checkbox", { name: "Skim" })).toBeChecked();
+  await page.keyboard.press("Escape");
+  // And it works: the skim step is passed.
+  await press(page, "ArrowRight");
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-file");
+  // Turning them off is kept too.
+  await page.getByLabel("Basemap").selectOption("gray");
+  await page.reload();
+  await page.locator(".app").waitFor();
+  await expect(page.getByLabel("Basemap")).toHaveValue("gray");
+});

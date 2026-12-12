@@ -45,7 +45,7 @@ No GeoBrix format is read or written in the code of this example.
 | T | Show or hide the timer (hidden at first; `?timer=1` starts it shown) |
 | R | Switch between live and recorded |
 
-The footer's dots are the steps of the act. A step that builds in parts has a smaller dot for each part after the first (click one to jump to that part), and its own dot pulses until it is fully built. The presenter menu (Shift+P) has a Skim switch: while it is on, the arrows skip the steps that `content/acts.yaml` marks `skim: true`; a dot click, E and U still reach them.
+The footer's dots are the steps of the act. A step that builds in parts has a smaller dot for each part after the first (click one to jump to that part), and its own dot pulses until it is fully built. The presenter menu (Shift+P) has a Skim switch (kept in the browser across a reload): while it is on, the arrows skip the steps that `content/acts.yaml` marks `skim: true`; a dot click, E and U still reach them.
 
 The URL hash (`#act/step`) follows the current step, so a link opens that step.
 
@@ -116,7 +116,7 @@ The Tiles select in the footer switches the map between the Volume archive, DBSQ
 
 ### Basemap
 
-Under the data layers the map shows a keyless Esri raster basemap: World Light Gray Base on the light theme, World Dark Gray Base on the dark one. The Basemap select in the footer switches to World Imagery or World Topo; that choice stays when the theme changes, and Gray follows the theme again.
+Under the data layers the map shows a keyless Esri raster basemap: World Light Gray Base on the light theme, World Dark Gray Base on the dark one. The Basemap select in the footer switches to World Imagery or World Topo; that choice stays when the theme changes, and across a reload (it is kept in the browser's local storage); Gray follows the theme again.
 
 - The browser fetches the tiles straight from `services.arcgisonline.com`; they do not pass through the app server, so recorded mode does not touch them. The gray canvases stop at level 16 and the map stretches that level past it.
 - The attribution control shows "Powered by Esri" and the credit the service names. Keep it on screen: the provider's terms ask for it.

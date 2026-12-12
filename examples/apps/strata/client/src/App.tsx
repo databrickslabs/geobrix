@@ -20,6 +20,7 @@ import { ArchitectureStep, MapStep, PanelStep } from "./shell/Stage";
 import { StepRunner } from "./shell/StepRunner";
 import { applyTheme, otherTheme, readTheme, type Theme } from "./shell/Theme";
 import type { View } from "./shell/types";
+import { readBasemap, readSkim, saveBasemap, saveSkim } from "./shell/prefs";
 import { useKeys } from "./shell/useKeys";
 
 const DEFAULT_VIEW: View = { center: [-103.6, 31.9], zoom: 7 };
@@ -52,8 +53,8 @@ export function App() {
   const rec = useSyncExternalStore(recording.subscribe, recording.get);
   const live = rec.mode === "live";
   const [presenterOpen, setPresenterOpen] = useState(() => new URLSearchParams(window.location.search).get("presenter") === "1");
-  const [basemap, setBasemap] = useState<BasemapChoice>("gray");
-  const [skim, setSkim] = useState(false);
+  const [basemap, setBasemap] = useState<BasemapChoice>(() => readBasemap());
+  const [skim, setSkim] = useState(() => readSkim());
   const [tileSource, setTileSource] = useState<TileSource>("volume");
 
   // The camera and the layers keep their last value across steps that have none. Derived while rendering, so a
@@ -91,10 +92,14 @@ export function App() {
   const strata = useMemo(() => ({ queries, guard, tileSource, gauges }), [queries, guard, tileSource, gauges]);
   useSyncExternalStore(telemetry.subscribe, telemetry.getVersion);
 
-  // The arrows read the flag when pressed, so it is set as it changes.
+  // The arrows read the flag when pressed, so it is set as it changes; the presenter's settings are kept for the next load.
   useEffect(() => {
     runner.setSkim(skim);
+    saveSkim(skim);
   }, [runner, skim]);
+  useEffect(() => {
+    saveBasemap(basemap);
+  }, [basemap]);
 
   useEffect(() => {
     applyTheme(theme);

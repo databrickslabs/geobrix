@@ -277,7 +277,7 @@ def examples(blocks):
 def test_the_manifest_lists_every_example_once(examples):
     ids = [s.id for s in examples]
     assert len(ids) == len(set(ids))
-    assert set(ids) == LISTINGS | {"genie-map", "h3-rasterize"}
+    assert set(ids) == LISTINGS | {"genie-map", "h3-rasterize", "strata-app"}
     rows = {s.path for s in examples}
     hint = (
         "add a row to resources/examples.yaml (and a README.md for a notebook folder)"
@@ -304,6 +304,7 @@ def test_the_extras_belong_to_their_listing(examples):
     by_id = {s.id: s for s in examples}
     assert by_id["h3-rasterize"].part_of == "wireless-coverage"
     assert by_id["genie-map"].part_of == "vapor-eyes"
+    assert by_id["strata-app"].part_of == "strata"
     assert {s.id for s in examples if not s.part_of} == LISTINGS
 
 

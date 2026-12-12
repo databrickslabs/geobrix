@@ -1,0 +1,46 @@
+---
+sidebar_position: 3
+title: Strata App — The Presenter App for the Strata Workshop
+sidebar_label: Strata App
+---
+
+# Strata App
+
+The Strata app is the presenter app for the [Strata](../notebooks/strata) workshop. It is a work in progress.
+
+It joins an explainer and a live demo in one Databricks App. The workshop is a path of acts, and each act is a sequence of steps. A step is an architecture view, a live map or a live data panel.
+
+The app reads the tables that the Strata Lakeflow bundle prepares. The client is React and the server is Databricks [AppKit](https://github.com/databricks-solutions/databricks-appkit).
+
+:::tip View on GitHub
+**[examples/apps/strata](https://github.com/databrickslabs/geobrix/tree/main/examples/apps/strata)** holds the client, the server and the README with the keys and the content files.
+:::
+
+{/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
+## What this shows
+
+This example is part of the [Strata: a geospatial workshop on the Databricks platform](../notebooks/strata) example.
+
+### Capabilities
+
+No GeoBrix capability is called in the code of this example.
+
+### Functions called
+
+No GeoBrix function is called in the code of this example.
+
+### Formats
+
+No GeoBrix format is read or written in the code of this example.
+
+### Compute and products
+
+- Compute: A Databricks App and a SQL warehouse.
+- Products: Databricks Apps, Unity Catalog
+
+### How to run
+
+1. Run the Strata Lakeflow bundle so that its tables exist.
+2. Copy `databricks.env.example` to `databricks.env` and fill in your values.
+3. Deploy the app with the bundle in `examples/apps/strata`.
+{/* END GENERATED what-this-shows */}

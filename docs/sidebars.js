@@ -91,6 +91,7 @@ const sidebars = {
           collapsed: true,
           items: [
             'examples/genie-map',
+            'examples/strata-app',
           ],
         },
         'examples/uc-functions',

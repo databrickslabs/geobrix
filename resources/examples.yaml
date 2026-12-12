@@ -251,6 +251,24 @@ series:
     screenshot: resources/images/diagrams/installation/installation-paths.png
     links: [installation, api/execution-tiers]
 
+  - id: strata-app
+    title: "Strata App: the presenter app for the Strata workshop"
+    path: examples/apps/strata
+    docs_page: examples/strata-app
+    type: app
+    industry: horizontals
+    other_industries: []
+    products: [Databricks Apps, Unity Catalog]
+    run:
+      - Run the Strata Lakeflow bundle so that its tables exist.
+      - Copy `databricks.env.example` to `databricks.env` and fill in your values.
+      - Deploy the app with the bundle in `examples/apps/strata`.
+    compute: A Databricks App and a SQL warehouse.
+    tier: bronze
+    screenshot: resources/images/diagrams/installation/installation-paths.png
+    links: [installation]
+    part_of: strata
+
   - id: uc-functions
     title: "GeoBrix Unity Catalog SQL examples"
     path: examples/uc-functions

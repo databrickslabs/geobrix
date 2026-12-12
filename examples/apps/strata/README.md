@@ -6,6 +6,35 @@ The presenter app for the Strata workshop: an explainer and a live demo in one. 
 - **Live map**: the map is on, the explainer shrinks to a caption, and the camera flies to the step's view. The camera keeps its last view across other steps.
 - **Live panel**: a data view. It sits over a dimmed map when `over_map` is set.
 
+<!-- BEGIN GENERATED what-this-shows -->
+## What this shows
+
+This example is part of the [Strata: a geospatial workshop on the Databricks platform](https://databrickslabs.github.io/geobrix/docs/notebooks/strata) example.
+
+### Capabilities
+
+No GeoBrix capability is called in the code of this example.
+
+### Functions called
+
+No GeoBrix function is called in the code of this example.
+
+### Formats
+
+No GeoBrix format is read or written in the code of this example.
+
+### Compute and products
+
+- Compute: A Databricks App and a SQL warehouse.
+- Products: Databricks Apps, Unity Catalog
+
+### How to run
+
+1. Run the Strata Lakeflow bundle so that its tables exist.
+2. Copy `databricks.env.example` to `databricks.env` and fill in your values.
+3. Deploy the app with the bundle in `examples/apps/strata`.
+<!-- END GENERATED what-this-shows -->
+
 ## Keys
 
 | Key | Does |

@@ -210,6 +210,44 @@ def test_a_file_with_an_aux_xml_sidecar_clips_with_its_nodata(tmp_path):
         assert np.array_equal(ds.read(), want)
 
 
+def test_a_window_read_looks_up_sidecars_in_the_folder_listing_not_by_name(
+    tmp_path, monkeypatch
+):
+    """A Volume answers a stat of a name that is not there in tens of ms, and a window read made about fifty of them each time."""
+    import os
+
+    p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
+    stats = []
+    real = os.stat
+
+    def counting(path, *a, **k):
+        stats.append(str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "stat", counting)
+    for _ in range(3):
+        got = _fromfile_impl(p, "GTiff", True, geom=BOX.wkb)
+        assert got is not None
+    by_name = [
+        s
+        for s in stats
+        if s.startswith(str(tmp_path))
+        and any(x in s for x in (".aux.xml", ".msk", ".ovr", ".prj", ".hdr"))
+    ]
+    assert by_name == [], by_name
+
+
+def test_a_sidecar_beside_a_listed_file_is_still_read_by_a_window_read(tmp_path):
+    p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
+    (tmp_path / "scene.tif.aux.xml").write_text(
+        '<PAMDataset><PAMRasterBand band="1"><NoDataValue>7</NoDataValue></PAMRasterBand></PAMDataset>'
+    )
+    for _ in range(2):  # the second read takes the held listing
+        got = _fromfile_impl(p, "GTiff", True, geom=BOX.wkb)
+        with MemoryFile(got["raster"]) as mf, mf.open() as ds:
+            assert ds.nodata == 7.0
+
+
 def test_an_unreadable_geom_is_an_error_tile_with_a_fix(tmp_path):
     p = _write(tmp_path, _cog_bytes(width=600, height=500))
     for bad in ("not a geometry", b"\x00\x01\x02"):

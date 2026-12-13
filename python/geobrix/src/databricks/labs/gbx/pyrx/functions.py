@@ -1209,12 +1209,14 @@ def _fromfile_clip(path, local, drv, cap_bytes, geom, clip_crs, resolution, span
             return _fromfile_clip_target(
                 local, drv, cutline, clip_crs, resolution, cap_bytes
             )
-        sides = _env.copied_sidecar_files(local)
+        # a window read asks for the same file's sidecars at every job of a worker: they come from the folder's listing, held
+        # for the process, not from about fifty stats of names that are not there (1.6 s of a 2 s read on a Serverless Volume)
+        sides = _env.copied_sidecar_files(local, listed=True)
         if sides:
             if (
                 resolution is not None
             ):  # a coarser read needs the external overviews too
-                sides = _env.sidecar_files(local)
+                sides = _env.sidecar_files(local, listed=True)
             with _sidecar_folder(local, sides) as copied:
                 return _fromfile_clip_target(
                     copied, drv, cutline, clip_crs, resolution, cap_bytes

@@ -1,0 +1,672 @@
+"""The remote-path gate of raster reads, against a local HTTP server that counts every request it gets.
+
+With remote paths off (the default) a read must send GDAL to no location but the cloud-store objects it names. Each
+crafted file below is one way a file can name a URL; each test shows the server got no request, from the planning
+open, the partition read, or a later read of the virtual tile. The legitimate cases (local mosaics, warped and
+relative members, a cloud-store mosaic) are read and their pixels compared.
+"""
+
+import json
+import os
+import sys
+import uuid
+import zipfile
+from test._http_counter import CountingServer
+
+import numpy as np
+import pytest
+import rasterio
+from rasterio.env import get_gdal_config
+from rasterio.transform import from_origin
+
+from databricks.labs.gbx import _gdal_policy
+from databricks.labs.gbx._gdal_policy import RemotePathError, VrtRefused
+from databricks.labs.gbx.ds.raster import RasterGbxReader
+from databricks.labs.gbx.pyrx.core import open_tile as ot
+from databricks.labs.gbx.pyrx.core.virtual_tile import VirtualTile
+
+BARRIER = "CPL_VSIL_CURL_ALLOWED_FILENAME"
+
+
+@pytest.fixture(autouse=True)
+def _remote_off(monkeypatch):
+    monkeypatch.delenv(_gdal_policy.REMOTE_ENV, raising=False)
+
+
+@pytest.fixture
+def server(tmp_path):
+    srv = CountingServer(tmp_path / "served")
+    yield srv
+    srv.close()
+
+
+def _tif(
+    path, x0=10.0, size=100, value=None, crs="EPSG:4326", res=0.001, nodata=-9999.0
+):
+    r, c = np.mgrid[0:size, 0:size]
+    data = (
+        (r * 1000 + c).astype("float32")
+        if value is None
+        else np.full((size, size), value, "float32")
+    )
+    prof = dict(
+        driver="GTiff",
+        width=size,
+        height=size,
+        count=1,
+        dtype="float32",
+        crs=crs,
+        transform=from_origin(x0, 50.0, res, res),
+        nodata=nodata,
+    )
+    with rasterio.open(str(path), "w", **prof) as ds:
+        ds.write(data, 1)
+    return str(path)
+
+
+def _source(name, rel="0", tag="SourceFilename", x=0):
+    return (
+        f'<SimpleSource><{tag} relativeToVRT="{rel}">{name}</{tag}><SourceBand>1</SourceBand>'
+        f'<SrcRect xOff="0" yOff="0" xSize="100" ySize="100"/><DstRect xOff="{x}" yOff="0" xSize="100" ySize="100"/>'
+        "</SimpleSource>"
+    )
+
+
+def _vrt(sources, w=100, h=100, band="VRTRasterBand", root="VRTDataset"):
+    return (
+        f'<{root} rasterXSize="{w}" rasterYSize="{h}"><SRS>EPSG:4326</SRS>'
+        "<GeoTransform>10, 0.001, 0, 50, 0, -0.001</GeoTransform>"
+        f'<{band} dataType="Float32" band="1">{sources}</{band}></{root}>'
+    )
+
+
+def _write(path, text):
+    with open(path, "w") as fh:
+        fh.write(text)
+    return str(path)
+
+
+def _reads(path, windows=((0, 0, 10, 10),)):
+    """Every way a raster_gbx read of `path` opens it: the planning and partition reads (virtual and materialized)
+    and the later read of each virtual tile. The outcome of each, as text."""
+    out = []
+    for virtual in ("false", "true"):
+        r = RasterGbxReader(
+            {
+                "path": str(path),
+                "windows": json.dumps([list(w) for w in windows]),
+                "virtualTiles": virtual,
+            }
+        )
+        try:
+            parts = r.partitions()
+            rows = [row for p in parts for row in r.read(p)]
+            out.append(f"virtual={virtual}: {len(rows)} rows")
+        except Exception as exc:  # noqa: BLE001 - the outcome is the result
+            out.append(f"virtual={virtual}: {type(exc).__name__}")
+    vt = VirtualTile(
+        cellid=0,
+        raster=None,
+        path=str(path),
+        window=tuple(windows[0]),
+        clip_polygon=None,
+        clip_crs=None,
+        crs=None,
+        metadata={},
+        path_mode=None,
+    )
+    try:
+        with ot.open_tile(vt) as ds:
+            ds.read(1)
+        out.append("later read: ok")
+    except Exception as exc:  # noqa: BLE001
+        out.append(f"later read: {type(exc).__name__}")
+    return out
+
+
+def _osgeo_full() -> bool:
+    return _gdal_policy.state().get("mode") == "full"
+
+
+# --- each crafted VRT: refused, and no request reaches the server -------------------------------------------------
+
+
+def _crafted(kind, d, url):
+    evil = f"/vsicurl/{url}/x.tif"
+    enc = url.replace(":", "%3A").replace("/", "%2F")
+    if kind == "nested_named_dat":  # B1: a nested VRT whose name does not end in .vrt
+        _write(d / "inner.dat", _vrt(_source(evil)))
+        return _write(d / "outer.vrt", _vrt(_source("inner.dat", rel="1")))
+    if kind == "nested_lower_case_tag":  # B1: GDAL reads tags without case
+        _write(d / "inner.vrt", _vrt(_source(evil)))
+        return _write(
+            d / "outer.vrt", _vrt(_source("inner.vrt", rel="1", tag="sourcefilename"))
+        )
+    if kind == "nested_upper_case_everything":
+        _write(
+            d / "inner.vrt",
+            _vrt(
+                _source(evil, tag="SOURCEFILENAME"),
+                band="VRTRASTERBAND",
+                root="VRTDATASET",
+            ),
+        )
+        return _write(
+            d / "outer.vrt",
+            _vrt(
+                _source("inner.vrt", rel="1").replace("relativeToVRT", "RELATIVETOVRT")
+            ),
+        )
+    if kind == "nested_in_zip":  # B1: a nested VRT inside an archive
+        _write(d / "inner.vrt", _vrt(_source(evil)))
+        with zipfile.ZipFile(d / "z.zip", "w") as z:
+            z.write(d / "inner.vrt", "inner.vrt")
+        os.remove(d / "inner.vrt")
+        return _write(d / "outer.vrt", _vrt(_source(f"/vsizip/{d}/z.zip/inner.vrt")))
+    if kind == "zip_url_percent_encoded":  # B2
+        return _write(
+            d / "outer.vrt", _vrt(_source(f"/vsizip/vsicurl?url={enc}%2Fa.zip/x.tif"))
+        )
+    if kind == "tar_url_percent_encoded":  # B2
+        return _write(
+            d / "outer.vrt", _vrt(_source(f"/vsitar/vsicurl?url={enc}%2Fa.tar/x.tif"))
+        )
+    if kind == "vrt_named_dat":  # B6: the load path itself is a VRT not named .vrt
+        return _write(d / "evil.dat", _vrt(_source(evil)))
+    if kind == "inline_vrt_source":  # a source whose name is a VRT written inline
+        inline = _vrt(_source(evil)).replace("<", "&lt;").replace(">", "&gt;")
+        return _write(d / "outer.vrt", _vrt(_source(inline)))
+    if kind == "overview_url":
+        ov = f'<Overview><SourceFilename relativeToVRT="0">{evil}</SourceFilename><SourceBand>1</SourceBand></Overview>'
+        return _write(d / "outer.vrt", _vrt(_source(str(d / "real.tif")) + ov))
+    raise AssertionError(kind)
+
+
+_CRAFTED = [
+    "nested_named_dat",
+    "nested_lower_case_tag",
+    "nested_upper_case_everything",
+    "nested_in_zip",
+    "zip_url_percent_encoded",
+    "tar_url_percent_encoded",
+    "vrt_named_dat",
+    "inline_vrt_source",
+    "overview_url",
+]
+
+
+@pytest.mark.parametrize("kind", _CRAFTED)
+def test_a_crafted_vrt_sends_no_request_on_any_read(kind, tmp_path, server):
+    _tif(tmp_path / "real.tif")
+    path = _crafted(kind, tmp_path, server.url)
+    outcomes = _reads(path)
+    assert server.hits() == [], outcomes
+    assert "later read: ok" not in outcomes, outcomes
+    if kind != "nested_in_zip" or _osgeo_full():
+        # the walk refuses it (a zip member is read through osgeo, where it shares rasterio's GDAL)
+        with pytest.raises(RemotePathError):
+            _gdal_policy.check_vrt_tree(path)
+
+
+def test_the_gate_judges_a_url_option_string_inside_an_archive_wrapper(server):
+    enc = server.url.replace(":", "%3A").replace("/", "%2F")
+    for name in (
+        f"/vsizip/vsicurl?url={enc}%2Fa.zip/x.tif",
+        f"/vsitar/vsicurl?url={enc}%2Fa.tar/x.tif",
+    ):
+        with pytest.raises(RemotePathError, match=r"\(/vsicurl/\)"):
+            _gdal_policy.data_path(name)
+    # a local folder whose name starts with "vsi" is no GDAL prefix
+    assert _gdal_policy.remote_location("/Volumes/c/s/v/vsi_cache/a.tif") is None
+
+
+def test_a_member_that_is_a_vrt_naming_a_url_sends_no_request(tmp_path, server):
+    """B6: a .vrt load path without windows (its members expanded) whose member is itself a VRT with a URL source."""
+    _write(tmp_path / "inner.vrt", _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    outer = _write(tmp_path / "outer.vrt", _vrt(_source(str(tmp_path / "inner.vrt"))))
+    for virtual in ("false", "true"):
+        r = RasterGbxReader({"path": outer, "virtualTiles": virtual})
+        try:
+            parts = r.partitions()
+            for p in parts:
+                list(r.read(p))
+                if virtual == "true":
+                    vt = VirtualTile(
+                        cellid=0,
+                        raster=None,
+                        path=p.file_path,
+                        window=None,
+                        clip_polygon=None,
+                        clip_crs=None,
+                        crs=None,
+                        metadata={},
+                        path_mode=None,
+                    )
+                    with pytest.raises(RemotePathError):
+                        with ot.open_tile(vt) as ds:
+                            ds.read(1)
+        except RemotePathError:
+            pass
+    assert server.hits() == []
+
+
+def test_a_manifest_row_naming_a_crafted_vrt_sends_no_request(tmp_path, server):
+    """B6: a tile index row whose path is a VRT (named .dat) with a URL source."""
+    evil = _write(tmp_path / "evil.dat", _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    manifest = _write(
+        tmp_path / "m.json", json.dumps([{"path": evil, "window": [0, 0, 10, 10]}])
+    )
+    for virtual in ("false", "true"):
+        r = RasterGbxReader(
+            {"path": str(tmp_path), "manifest": manifest, "virtualTiles": virtual}
+        )
+        try:
+            for p in r.partitions():
+                list(r.read(p))
+        except (
+            Exception
+        ):  # noqa: BLE001 - refused at the plan or the read; the count is what is judged
+            pass
+        vt = VirtualTile(
+            cellid=0,
+            raster=None,
+            path=evil,
+            window=(0, 0, 10, 10),
+            clip_polygon=None,
+            clip_crs=None,
+            crs=None,
+            metadata={},
+            path_mode=None,
+        )
+        with pytest.raises(RemotePathError):
+            with ot.open_tile(vt) as ds:
+                ds.read(1)
+    assert server.hits() == []
+
+
+def test_a_relative_name_is_resolved_from_the_working_directory_as_gdal_does(
+    tmp_path, server, monkeypatch
+):
+    """B7: relativeToVRT="0" with a relative name: GDAL opens it from the working directory, so the walk does too."""
+    vdir, cwd = tmp_path / "v", tmp_path / "cwd"
+    vdir.mkdir()
+    cwd.mkdir()
+    _tif(vdir / "inner.vrt")  # beside the VRT: a plain GeoTIFF of that name
+    _write(cwd / "inner.vrt", _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    outer = _write(vdir / "outer.vrt", _vrt(_source("inner.vrt", rel="0")))
+    monkeypatch.chdir(cwd)
+    with pytest.raises(RemotePathError):
+        _gdal_policy.check_vrt_tree(outer)
+    _reads(outer)
+    assert server.hits() == []
+
+
+@pytest.mark.parametrize(
+    "dataset,band",
+    [
+        ('SUBCLASS="VRTPansharpenedDataset"', ""),
+        ('subclass="VRTProcessedDataset"', ""),
+        ("", 'SUBCLASS="VRTPansharpenedRasterBand"'),
+    ],
+)
+def test_a_vrt_kind_geobrix_does_not_read_is_refused_whatever_the_case(
+    tmp_path, dataset, band
+):
+    """B5."""
+    p = _write(
+        tmp_path / "k.vrt",
+        f'<VRTDataset {dataset} rasterXSize="1" rasterYSize="1"><vrtrasterband {band} band="1"/></VRTDataset>',
+    )
+    with pytest.raises(VrtRefused, match="Fix"):
+        _gdal_policy.check_vrt_tree(p)
+
+
+def test_the_walk_is_capped_and_fails_closed(tmp_path, monkeypatch):
+    """B8: a VRT over the size cap, XML nested too deep, and a process without defusedxml are refused with a Fix."""
+    big = _write(tmp_path / "big.vrt", _vrt(_source("a.tif") * 50))
+    monkeypatch.setattr(_gdal_policy, "VRT_MAX_BYTES", 1000)
+    with pytest.raises(VrtRefused, match="Fix: split the mosaic"):
+        _gdal_policy.check_vrt_tree(big)
+    monkeypatch.undo()
+    deep = _write(
+        tmp_path / "deep.vrt",
+        "<VRTDataset>" + "<a>" * 300 + "</a>" * 300 + "</VRTDataset>",
+    )
+    with pytest.raises(VrtRefused, match="Fix"):
+        _gdal_policy.check_vrt_tree(deep)
+    ok = _write(tmp_path / "ok.vrt", _vrt(_source("a.tif")))
+    monkeypatch.setitem(sys.modules, "defusedxml.ElementTree", None)
+    with pytest.raises(_gdal_policy.DriverPolicyError, match="defusedxml"):
+        _gdal_policy.check_vrt_tree(ok)
+
+
+def test_xml_the_check_cannot_parse_is_refused_not_passed(tmp_path):
+    p = _write(
+        tmp_path / "bad.vrt",
+        '<VRTDataset rasterXSize="1"><VRTRasterBand band="1"><x a="1" a="2"/>',
+    )
+    with pytest.raises(VrtRefused, match="not XML GeoBrix can check"):
+        _gdal_policy.check_vrt_tree(p)
+
+
+# --- the barrier holds where the walk does not see ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "/vsicurl/{url}/x.gbx-no-network",
+        "/vsicurl?url={enc}%2Fx.tif",
+        "/vsicurl?proxy=&url={enc}%2Fx.tif",
+        "/vsicurl_streaming/{url}/x.tif",
+        "/vsizip/vsicurl?url={enc}%2Fa.zip/x.tif",
+        "/vsicurl/ftp://{host}/x.tif",
+    ],
+)
+def test_the_gdal_barrier_stops_a_reference_the_walk_missed_whatever_no_proxy_says(
+    name, tmp_path, server, monkeypatch
+):
+    """B3, B4: the walk is replaced by one that finds nothing, as for a format GeoBrix does not walk; the open and the
+    reads still send no request, with NO_PROXY exempting every host."""
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(_gdal_policy, "check_vrt_tree", lambda path: frozenset())
+    enc = server.url.replace(":", "%3A").replace("/", "%2F")
+    ref = name.format(url=server.url, enc=enc, host=server.host)
+    vrt = _write(tmp_path / "m.vrt", _vrt(_source(ref)))
+    with pytest.raises(Exception):
+        with _gdal_policy.open_data(vrt) as ds:
+            ds.read(1)
+    assert server.hits() == []
+    with _gdal_policy.no_network():
+        with pytest.raises(Exception):
+            rasterio.open(ref.replace("x.tif", "y.tif"))
+    assert server.hits() == []
+
+
+def test_the_barrier_lasts_while_a_dataset_is_open_and_is_released_in_any_order(
+    tmp_path,
+):
+    a, b = _tif(tmp_path / "a.tif"), _tif(tmp_path / "b.tif")
+    before = get_gdal_config(BARRIER)
+    da = _gdal_policy.open_data(a)
+    db = _gdal_policy.open_data(b)
+    assert get_gdal_config(BARRIER) == _gdal_policy.CLOSED[BARRIER]
+    da.close()
+    assert get_gdal_config(BARRIER) == _gdal_policy.CLOSED[BARRIER]  # b is still open
+    db.close()
+    assert get_gdal_config(BARRIER) == before
+    with _gdal_policy.carried(True):  # the switch on: no barrier
+        with _gdal_policy.open_data(a):
+            assert get_gdal_config(BARRIER) == before
+
+
+def test_a_read_with_the_switch_on_reaches_the_server(tmp_path, server):
+    """The control: the same server is reached once remote paths are allowed (so the zero counts above mean a block)."""
+    _tif(tmp_path / "served" / "x.tif")
+    vrt = _write(tmp_path / "m.vrt", _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    with _gdal_policy.carried(True):
+        with _gdal_policy.open_data(vrt) as ds:
+            assert float(ds.read(1)[0, 1]) == 1.0
+    assert server.hits() != []
+
+
+# --- the legitimate reads ------------------------------------------------------------------------------------------
+
+
+def _mixed_mosaic(d):
+    """mint_vrt over a EPSG:4326 member and an EPSG:3857 one: a warped member, named relative to the mosaic."""
+    from rasterio.warp import transform_bounds
+
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    a = _tif(d / "a.tif")
+    left, bottom, right, top = transform_bounds(
+        "EPSG:4326", "EPSG:3857", 10.1, 49.9, 10.2, 50.0
+    )
+    b = str(d / "b.tif")
+    with rasterio.open(
+        b,
+        "w",
+        driver="GTiff",
+        width=100,
+        height=100,
+        count=1,
+        dtype="float32",
+        crs="EPSG:3857",
+        transform=from_origin(left, top, (right - left) / 100, (top - bottom) / 100),
+        nodata=-9999.0,
+    ) as ds:
+        ds.write(np.full((100, 100), 7, "float32"), 1)
+    vrt = mint_vrt([a, b], out=str(d / "mixed.vrt"))
+    assert 'relativeToVRT="1"' in open(vrt).read()
+    return vrt
+
+
+def _tile_pixels(row):
+    """The band-1 pixels of a materialized row's tile bytes."""
+    stack = [row]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, (bytes, bytearray)) and len(v) > 8:
+            with _gdal_policy.open_bytes(bytes(v)) as ds:
+                return ds.read(1)
+        if isinstance(v, (tuple, list)):
+            stack.extend(v)
+        elif hasattr(v, "asDict"):
+            stack.extend(v.asDict().values())
+        elif isinstance(v, dict):
+            stack.extend(v.values())
+    raise AssertionError("no tile bytes in the row")
+
+
+@pytest.mark.parametrize("virtual", ["false", "true"])
+def test_windows_on_a_mosaic_with_warped_relative_members_read_its_pixels(
+    virtual, tmp_path
+):
+    """A2: materialized and virtual windows of a mint_vrt mosaic whose warped member is named relative to it."""
+    vrt = _mixed_mosaic(tmp_path)
+    with rasterio.open(vrt) as ds:
+        w, h = ds.width, ds.height
+    windows = [(80, 10, 60, 40), (0, 0, w, h)]
+    r = RasterGbxReader(
+        {
+            "path": vrt,
+            "windows": json.dumps([list(x) for x in windows]),
+            "virtualTiles": virtual,
+        }
+    )
+    parts = r.partitions()
+    assert [p.window for p in parts] == windows
+    for p in parts:
+        rows = list(r.read(p))
+        assert len(rows) == 1
+        with rasterio.open(vrt) as ds:
+            want = ds.read(1, window=rasterio.windows.Window(*p.window))
+        if virtual == "false":
+            got = _tile_pixels(rows[0])
+        else:
+            vt = VirtualTile(
+                cellid=0,
+                raster=None,
+                path=vrt,
+                window=p.window,
+                clip_polygon=None,
+                clip_crs=None,
+                crs=None,
+                metadata={},
+                path_mode=None,
+            )
+            with ot.open_tile(vt) as ds:
+                got = ds.read(1)
+        np.testing.assert_array_equal(got, want)
+        assert (got == 7).any()  # the warped member's pixels are in it
+
+
+def _s3(monkeypatch, server, bucket):
+    monkeypatch.setenv("AWS_S3_ENDPOINT", server.host)
+    monkeypatch.setenv("AWS_HTTPS", "NO")
+    monkeypatch.setenv("AWS_VIRTUAL_HOSTING", "FALSE")
+    monkeypatch.setenv("AWS_NO_SIGN_REQUEST", "YES")
+    os.makedirs(os.path.join(server.root, bucket), exist_ok=True)
+
+
+@pytest.mark.parametrize("virtual", ["false", "true"])
+def test_a_mosaic_of_cloud_store_members_reads_and_only_its_objects_are_fetched(
+    virtual, tmp_path, server, monkeypatch
+):
+    """A3: a local VRT of /vsis3/ members (a local S3 endpoint) reads with windows, materialized and virtual, and an
+    unlisted URL beside it (a reference the walk missed) still gets no request."""
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    _tif(os.path.join(server.root, bucket, "a.tif"))
+    with open(os.path.join(server.root, bucket, "a.tif.aux.xml"), "w") as fh:
+        fh.write(
+            '<PAMDataset><PAMRasterBand band="1"><Description>from the sidecar</Description></PAMRasterBand></PAMDataset>'
+        )
+    vrt = _write(tmp_path / "s3.vrt", _vrt(_source(f"/vsis3/{bucket}/a.tif")))
+    assert _gdal_policy.check_vrt_tree(vrt) == {f"{bucket}/a.tif"}
+    r = RasterGbxReader(
+        {"path": vrt, "windows": json.dumps([[0, 0, 50, 50]]), "virtualTiles": virtual}
+    )
+    parts = r.partitions()
+    rows = [row for p in parts for row in r.read(p)]
+    assert len(rows) == 1
+    if virtual == "false":
+        got = _tile_pixels(rows[0])
+    else:
+        vt = VirtualTile(
+            cellid=0,
+            raster=None,
+            path=vrt,
+            window=(0, 0, 50, 50),
+            clip_polygon=None,
+            clip_crs=None,
+            crs=None,
+            metadata={},
+            path_mode=None,
+        )
+        with ot.open_tile(vt) as ds:
+            got = ds.read(1)
+    r_, c_ = np.mgrid[0:50, 0:50]
+    np.testing.assert_array_equal(got, (r_ * 1000 + c_).astype("float32"))
+    hits = server.hits()
+    assert hits and all(f"/{bucket}/" in h for h in hits), hits
+    # the object's sidecar is read under the allow list
+    from rasterio.session import DummySession
+
+    with _gdal_policy.network_scope(vrt), rasterio.Env(session=DummySession()):
+        with rasterio.open(f"/vsis3/{bucket}/a.tif") as ds:
+            assert ds.descriptions[0] == "from the sidecar"
+    server.hits()
+    # a URL the walk did not see, in a tree that names the cloud object: no request
+    monkeypatch.setattr(
+        _gdal_policy, "check_vrt_tree", lambda path: frozenset({f"{bucket}/a.tif"})
+    )
+    both = _write(
+        tmp_path / "both.vrt",
+        _vrt(
+            _source(f"/vsis3/{bucket}/a.tif")
+            + _source(f"/vsicurl/{server.url}/z.tif", x=0)
+        ),
+    )
+    with pytest.raises(Exception):
+        with _gdal_policy.open_data(both) as ds:
+            ds.read(1)
+    assert not any("z.tif" in h for h in server.hits())
+
+
+def test_the_scale_runs_path_windows_on_a_mint_vrt_mosaic_read_through_held_virtual_tiles(
+    tmp_path, monkeypatch
+):
+    """raster_gbx windows on a mint_vrt mosaic, read as virtual tiles through the worker's held source: every tile's
+    pixels are the mosaic's, and no barrier is left in force after the reads."""
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    members = [_tif(tmp_path / f"m{i}.tif", x0=10.0 + 0.1 * i) for i in range(4)]
+    vrt = mint_vrt(members, out=str(tmp_path / "mosaic.vrt"))
+    with rasterio.open(vrt) as ds:
+        full = ds.read(1)
+    monkeypatch.setattr(ot, "_holds_vrts", lambda: True)
+    monkeypatch.setattr(ot, "_in_spark_worker", lambda: True)
+    monkeypatch.setattr(ot, "_task_attempt_id", lambda: None)
+    before = get_gdal_config(BARRIER)
+    try:
+        windows = [[x, 0, 60, 50] for x in range(0, 340, 60)]
+        r = RasterGbxReader(
+            {"path": vrt, "windows": json.dumps(windows), "virtualTiles": "true"}
+        )
+        parts = r.partitions()
+        assert len(parts) == len(windows)
+        for p in parts:
+            list(r.read(p))
+            vt = VirtualTile(
+                cellid=0,
+                raster=None,
+                path=vrt,
+                window=p.window,
+                clip_polygon=None,
+                clip_crs=None,
+                crs=None,
+                metadata={},
+                path_mode=None,
+            )
+            with ot.open_tile(vt) as ds:
+                got = ds.read(1)
+                assert get_gdal_config(BARRIER) == _gdal_policy.CLOSED[BARRIER]
+            c, row, w, h = p.window
+            np.testing.assert_array_equal(
+                got, full[row : row + h, c : c + w][: got.shape[0], : got.shape[1]]
+            )
+        # the held source stays open for the task, but its barrier was only each read's
+        assert get_gdal_config(BARRIER) == before
+    finally:
+        ot._TASK_SOURCES.reset()
+
+
+def test_a_walk_passed_with_the_switch_on_is_walked_again_with_it_off(tmp_path, server):
+    """The walk is cached per file and per switch: a VRT that passed while remote paths were allowed is refused once
+    they are not, and a read of it then sends no request."""
+    vrt = _write(tmp_path / "m.vrt", _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    with _gdal_policy.carried(True):
+        assert _gdal_policy.check_vrt_tree(vrt) == frozenset()
+    with pytest.raises(RemotePathError):
+        _gdal_policy.check_vrt_tree(vrt)
+    with pytest.raises(RemotePathError):
+        _gdal_policy.open_data(vrt)
+    assert server.hits() == []
+
+
+def _engine():
+    from databricks.labs.gbx.engine import run as engine
+
+    why = engine.unavailable_reason()
+    if why is not None:
+        pytest.skip(f"the GDAL engine does not run here: {why}")
+    return engine
+
+
+def test_the_engines_check_of_a_virtual_tiles_file_walks_it_and_sends_no_request(
+    tmp_path, server
+):
+    """The engine's own check of a tile's file (virtual_source) refuses a VRT named .dat whose source is a URL."""
+    engine = _engine()
+    evil = _write(tmp_path / "evil.dat", _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    with pytest.raises(RemotePathError):
+        engine.virtual_source("gbx_rst_test", evil)
+    assert server.hits() == []
+
+
+def test_the_engines_check_cached_with_the_switch_on_is_judged_again_with_it_off(
+    tmp_path, server
+):
+    """A file the engine's check passed while remote paths were allowed is judged again once they are not."""
+    engine = _engine()
+    _tif(tmp_path / "served" / "x.tif")
+    vrt = _write(tmp_path / "m.dat", _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    with _gdal_policy.carried(True):
+        engine.virtual_source("gbx_rst_test", vrt)
+    server.hits()
+    with pytest.raises(RemotePathError):
+        engine.virtual_source("gbx_rst_test", vrt)
+    assert server.hits() == []

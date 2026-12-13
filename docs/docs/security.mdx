@@ -320,9 +320,46 @@ environment before
 functions and readers that `register()` installs, `rst_fromfile` and `vector_file_read` take the
 driver's value to them, so it works on Serverless too. After you change it, call `register()`
 again. The other Python column functions, called without the SQL functions, do not carry it: on a
-worker they refuse a remote path. The sources GDAL opens by itself are outside this check. These are the
-sources of a VRT that a virtual tile's path names, and the netCDF CRS URL below. A VRT held as tile
-bytes is refused, as listed above.
+worker they refuse a remote path. A VRT held as tile bytes is refused, as listed above.
+
+**What a raster file names, and GDAL's network setting.** The path check judges the name GeoBrix opens. GDAL can then
+open more files that the file names, such as a VRT's sources. Two more checks apply to every raster read while remote
+paths are off. They cover the reader's planning and partition reads, each later read of a virtual tile by a
+`gbx_rst_*` function, and the rows of a manifest or a tile index.
+
+- **The VRT check.** GeoBrix finds a VRT by its content, whatever its name. It reads the VRT before GDAL opens it,
+  with element and attribute names read without case, as GDAL reads them. It then reads each VRT that the file names,
+  at any depth: a file with another extension, a VRT written inline, and, where the process has GeoBrix's GDAL
+  bindings, a VRT inside a `/vsizip/` or `/vsitar/` archive. A relative name with `relativeToVRT="0"` is resolved from
+  the working directory, as GDAL does, and from the VRT's folder.
+  - Text or an attribute that names a remote location is refused, a source or not.
+  - A VRT kind other than a plain or warped mosaic is refused, whatever the case of its `subClass`.
+  - A VRT over 64 MiB, XML nested over 256 elements deep, or text that GeoBrix cannot parse as XML is refused.
+  - Each error has a `Fix:`.
+- **GDAL's network setting.** While the dataset is open, GeoBrix sets GDAL's `CPL_VSIL_CURL_ALLOWED_FILENAME` or
+  `CPL_VSIL_CURL_ALLOWED_EXTENSIONS`. Every GDAL file system that uses the network reads these options before a
+  request. This covers `/vsicurl/` and its `?url=` form, the streaming forms, the cloud stores, and an archive around
+  any of them. It also covers a file that no GeoBrix check reads.
+  - A read of local files only: GDAL sends no request. The environment's `NO_PROXY` does not change it.
+  - A read that names cloud-store objects (a VRT of `/vsis3/` members): GDAL may fetch only those objects and their
+    sidecars (`.aux.xml`, `.ovr`, `.msk` and the like).
+
+The limits of these checks:
+
+- GDAL has no form of the option for one file system only, so it cannot tell a cloud store from any other URL. The
+  allow list matches the end of a name: an object's bucket and key. A URL that ends in the bucket and key of an
+  object the read names passes it. Only a file that no GeoBrix check reads can name such a URL.
+- A read that names over 4096 cloud-store objects runs without the allow list, and GeoBrix warns once. The VRT check
+  still applies. Split the mosaic to keep it.
+- GeoBrix reads a VRT in a cloud store only when its name ends in `.vrt` and the process has GeoBrix's GDAL bindings.
+  Any other cloud-store VRT is not read by the check, and GDAL may fetch none of the files it names.
+- A fetch that GDAL makes with its HTTP client, not through a file system, is outside the option. Examples are a CRS
+  given as a URL and the netCDF CRS URL below. GeoBrix sets a closed proxy for it, which the environment's `NO_PROXY`
+  can exempt. The VRT check refuses such a URL in a VRT.
+- The option is a GDAL config option, set as `rasterio.Env` sets one. On the main thread it applies to the whole
+  process while the dataset is open. A dataset closed on another thread keeps its setting until its own thread's next
+  read.
+- Your own code that opens rasters through rasterio or GDAL directly is not covered.
 
 **Hrefs that come from data.** `StacClient.download` and `repair`, and the Overture downloader's HTTP
 fallback, fetch hrefs that a catalog or a table names. Each href must be an `http(s)` URL whose host resolves only to

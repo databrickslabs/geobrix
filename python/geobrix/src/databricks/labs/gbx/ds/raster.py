@@ -59,6 +59,7 @@ reader; tracked as a follow-up.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -75,9 +76,10 @@ from pyspark.sql.types import BinaryType, StringType, StructField, StructType
 
 from databricks.labs.gbx._gdal_policy import (
     carried,
+    check_vrt_tree,
     data_path,
     driver_switch,
-    no_network,
+    is_vrt,
     open_bytes,
 )
 from databricks.labs.gbx.ds import _encode, _listing
@@ -110,6 +112,18 @@ _MAX_TILE_BYTES = 1932735283  # ~1.8 GiB
 _RASTER_STAGE = StageCache(
     "gbx_stage_", copy_source_with_sidecars, retried_raster_source_signature
 )
+
+
+@contextlib.contextmanager
+def _staged_source(path: str):
+    """A local copy of ``path`` (``_RASTER_STAGE``), except for a VRT (by content), which is read where it is: its
+    ``relativeToVRT="1"`` references (mint_vrt's warped members) name files beside it that a copy would not have, and
+    GDAL reads the XML whole and opens each member by its own path either way."""
+    if is_vrt(path):
+        yield _listing.to_local_path(path)
+        return
+    with _RASTER_STAGE.use(path) as local_path:
+        yield local_path
 
 
 def _is_transient_miss(e: BaseException) -> bool:
@@ -992,14 +1006,18 @@ def _parse_vrt_members(vrt_path: str) -> list:
 
     seen: set = set()
     paths: list = []
-    for sf in tree.getroot().iter("SourceFilename"):
+    # GDAL reads the VRT's element and attribute names without case: so are they read here
+    for sf in tree.getroot().iter():
+        if str(sf.tag).rsplit("}", 1)[-1].lower() != "sourcefilename":
+            continue
         text = (sf.text or "").strip()
         if not text:
             continue
         # the name as GDAL reads it is judged first: normalising can make "/vsicurl/http://..." look like a local path
         data_path(text, f"raster_gbx: a source of the VRT {vrt_path}")
-        rel = sf.get("relativeToVRT", "0")
-        if rel == "1":
+        attrs = {str(k).lower(): v for k, v in sf.attrib.items()}
+        rel = attrs.get("relativetovrt", "0").strip()
+        if rel.lstrip("+-").isdigit() and int(rel) != 0:
             abs_path = os.path.normpath(os.path.join(vrt_dir, text))
         elif os.path.isabs(text):
             abs_path = text
@@ -1018,69 +1036,13 @@ def _parse_vrt_members(vrt_path: str) -> list:
     return paths
 
 
-# The VRT kinds GeoBrix reads as one raster: a plain mosaic and a warped member (mint_vrt writes both). Any other
-# subclass (pansharpened, processed, ...) can name inputs this check does not know, so it is refused.
-_VRT_DATASETS = {None, "VRTWarpedDataset"}
-_VRT_BANDS = {
-    None,
-    "VRTSourcedRasterBand",
-    "VRTWarpedRasterBand",
-    "VRTDerivedRasterBand",
-}
-_VRT_REFERENCES = ("SourceFilename", "SourceDataset")
-_VRT_MAX_DEPTH = 8
-
-
-def _check_vrt_tree(vrt_path: str, depth: int = 0, seen: Optional[set] = None) -> None:
-    """Refuse a VRT read as one raster unless every reference GDAL would follow is a local file: every ``SourceFilename``
-    and ``SourceDataset`` (sources, overviews, mask and derived bands, a warp's source), judged raw and resolved, a
-    nested ``.vrt`` walked the same way; any text or attribute naming a remote location; and a dataset or band subclass
-    GeoBrix does not know. ``RemotePathError`` (remote) or ``ValueError`` (a subclass) with a ``Fix:``. Defence in
-    depth: the open itself runs under ``no_network``."""
-    try:
-        import defusedxml.ElementTree as _ET
-    except ImportError:
-        import xml.etree.ElementTree as _ET  # type: ignore[no-redef]
-
-    if depth > _VRT_MAX_DEPTH:
-        raise ValueError(
-            f"raster_gbx: the VRT {vrt_path!r} nests VRTs over {_VRT_MAX_DEPTH} deep. Fix: flatten the mosaic."
-        )
-    seen = set() if seen is None else seen
-    local_vrt = os.path.abspath(_listing.to_local_path(vrt_path))
-    if local_vrt in seen:
-        return
-    seen.add(local_vrt)
-    root = _ET.parse(local_vrt).getroot()
-    vrt_dir = os.path.dirname(local_vrt)
-    what = f"raster_gbx: a reference in the VRT {vrt_path}"
-    for el in root.iter():
-        for value in [el.text or "", *el.attrib.values()]:
-            if value.strip():
-                data_path(value.strip(), what)
-        if el.tag == "VRTDataset" and el.get("subClass") not in _VRT_DATASETS:
-            raise ValueError(
-                f"raster_gbx: the VRT {vrt_path!r} is a {el.get('subClass')}, which GeoBrix does not read as one raster. "
-                "Fix: read its sources, or make a plain mosaic with mint_vrt."
-            )
-        if el.tag == "VRTRasterBand" and el.get("subClass") not in _VRT_BANDS:
-            raise ValueError(
-                f"raster_gbx: a band of the VRT {vrt_path!r} is a {el.get('subClass')}, which GeoBrix does not read. "
-                "Fix: make a plain mosaic with mint_vrt."
-            )
-        if el.tag in _VRT_REFERENCES:
-            text = (el.text or "").strip()
-            if not text:
-                continue
-            rel = el.get("relativeToVRT", "0") == "1"
-            ref = (
-                os.path.normpath(os.path.join(vrt_dir, text))
-                if rel or not os.path.isabs(text)
-                else text
-            )
-            data_path(ref, what)
-            if ref.lower().endswith(".vrt") and os.path.exists(ref):
-                _check_vrt_tree(ref, depth + 1, seen)
+def _check_vrt_tree(vrt_path: str) -> frozenset:
+    """Refuse a VRT read as one raster unless the remote-path gate's walk of its tree passes
+    (``_gdal_policy.check_vrt_tree``: found by content, tags read without case, every reference judged raw and resolved,
+    nested VRTs too); the cloud-store objects it names are returned. Every open of it runs under GDAL's own network
+    barrier too (``_gdal_policy.open_data``), which is what holds where the walk cannot see.
+    """
+    return check_vrt_tree(vrt_path)
 
 
 def _read_gbx_member_tags(member_path: str) -> dict:
@@ -1449,16 +1411,17 @@ class RasterGbxReader(DataSourceReader):
                 # above; expanding them would read each offset in each member's
                 # own pixel space (a window past the first member was dropped).
                 with carried(getattr(self, "_gbx_remote_allowed", None)):
+                    # refused at the plan, not first at a read; the planning open runs under the barrier
+                    # (open_data), as every later read of the tiles does
                     _check_vrt_tree(self.path)
-                    with no_network():
-                        parts = _plan_partitions_for_file(
-                            file_path=_listing.to_local_path(self.path),
-                            budget_bytes=resolved_budget,
-                            windows=self.windows,
-                            tile_size=self.tile_size,
-                            overlap_percent=self.overlap_percent,
-                            emit_virtual=self.emit_virtual,
-                        )
+                    parts = _plan_partitions_for_file(
+                        file_path=_listing.to_local_path(self.path),
+                        budget_bytes=resolved_budget,
+                        windows=self.windows,
+                        tile_size=self.tile_size,
+                        overlap_percent=self.overlap_percent,
+                        emit_virtual=self.emit_virtual,
+                    )
                 return (
                     parts
                     if self.skip_ordering
@@ -1536,13 +1499,8 @@ class RasterGbxReader(DataSourceReader):
         return sorted(result, key=lambda p: (p.file_path is None, p.file_path or ""))
 
     def read(self, partition: "_TilePartition") -> Iterator[Tuple]:
-        # a .vrt partition (a mosaic read as one raster) is read with GDAL kept off the network: its file can name
-        # more files than the remote-path gate walks (overviews, masks, nested VRTs)
-        path = getattr(partition, "file_path", None)
-        if isinstance(path, str) and path.lower().endswith(".vrt"):
-            with no_network():
-                yield from self._read_partition(partition)
-            return
+        # every open below is open_data's, which holds GDAL's network barrier for what the file names (a VRT's
+        # sources, overviews and masks, nested VRTs) while remote paths are off
         yield from self._read_partition(partition)
 
     def _read_partition(self, partition: "_TilePartition") -> Iterator[Tuple]:
@@ -1686,7 +1644,7 @@ class RasterGbxReader(DataSourceReader):
             from databricks.labs.gbx.pyrx.core import _clip
             from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
 
-            with _RASTER_STAGE.use(partition.file_path) as local_path:
+            with _staged_source(partition.file_path) as local_path:
                 with _env.capped_block_cache(budget.block_cache_bytes(self.strategy)):
                     with open_raster(local_path) as ds:
                         tile_crs = crs_to_canonical(ds.crs)
@@ -1772,7 +1730,7 @@ class RasterGbxReader(DataSourceReader):
         # ------------------------------------------------------------------
         from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
 
-        with _RASTER_STAGE.use(partition.file_path) as local_path:
+        with _staged_source(partition.file_path) as local_path:
             with _env.capped_block_cache(budget.block_cache_bytes(self.strategy)):
                 with open_raster(local_path) as ds:
                     tile_crs = crs_to_canonical(ds.crs)
@@ -1914,7 +1872,7 @@ class RasterGbxReader(DataSourceReader):
                 compression=compression,
             )
         else:
-            with _RASTER_STAGE.use(path) as local_path:
+            with _staged_source(path) as local_path:
                 with _env.capped_block_cache(budget.block_cache_bytes(self.strategy)):
                     with open_raster(local_path) as ds:
                         cellid, raster_bytes, meta = _encode.encode_tile(

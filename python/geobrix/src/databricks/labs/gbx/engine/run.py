@@ -217,11 +217,15 @@ def virtual_source(sql_name: str, path: str) -> None:
     apply_driver_policy()
     key = _identity_key(path)
     if key is not None:
+        # the same file under the same driver policy (on or off, and its driver lists) and the same remote-path switch:
+        # a pass with remote paths allowed, or with the policy off, is no pass without them
         key = (
             key,
+            _gdal_policy.enabled(),
             virtual_drivers(),
             refused_drivers(),
-        )  # the same file under the same driver policy
+            _gdal_policy.remote_paths_allowed(),
+        )
     if key is not None and key in _PASSED_SOURCES:
         return  # the same file passed already in this process: a mosaic's many tiles are judged once
     _judge_virtual_source(sql_name, path)
@@ -250,8 +254,9 @@ def _identity_key(path: str):
 
 
 def _judge_virtual_source(sql_name: str, path: str) -> None:
-    """The driver check of :func:`virtual_source`, which raises for a file it refuses."""
-    with engine_settings(), _gdal_status() as gdal:
+    """The driver check of :func:`virtual_source`, which raises for a file it refuses. A VRT's tree is walked, and the
+    open runs under GDAL's network barrier (``_gdal_policy.network_scope``)."""
+    with _gdal_policy.network_scope(path), engine_settings(), _gdal_status() as gdal:
         drv = gdal.IdentifyDriverEx(
             path, gdal.OF_RASTER, allowed_drivers=list(virtual_drivers())
         )
@@ -2076,7 +2081,9 @@ def run(
     )
     shown = {**dict(zip(names, placeholders)), out: "<output>"}
     command = None
-    with engine_settings(), _gdal_status() as gdal:
+    # a virtual tile's file is read by GDAL by its path (and what it names): under the network barrier for it
+    files = [r.path for r in rasters if isinstance(r, PathSource)]
+    with _gdal_policy.network_scope(*files), engine_settings(), _gdal_status() as gdal:
         try:
             sources, drivers, props = _stage(
                 gdal, fn, rasters, names, prefix, shown, section, src_sizes

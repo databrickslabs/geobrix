@@ -23,6 +23,11 @@ where GeoBrix first touches GDAL, not per call:
   identified, so identify and open cannot disagree. A file no allowed driver reads is refused with the policy's
   reason; a missing file stays the binding's own I/O error.
 - ``pyogrio()`` returns pyogrio after ``activate()``: GeoBrix's vector reads take it from there.
+- While remote paths are off, each ``open_data`` read (and so every raster read: the reader's planning and partition
+  reads, a virtual tile's later reads, the engine's reads of a tile's file) holds GDAL's own network barrier until the
+  dataset is closed (``CLOSED``, ``read_scope``): a VRT, found by its content, is walked first (``check_vrt_tree``),
+  and GDAL is then allowed no request but to the cloud-store objects the read names. This is what holds for any file
+  GDAL opens that GeoBrix did not walk.
 
 One switch turns the whole defence off: ``GBX_GDAL_DRIVER_POLICY=off`` in the environment, which this module reads
 (a Python process reads no Spark conf); the JVM's ``GDALManager`` reads the same variable, or
@@ -171,8 +176,27 @@ _BINDING_SCHEMES = frozenset(
         "webhdfs",
     }
 )
-# a GDAL virtual file system prefix where a file name starts: the start, or after a wrapper's / { " ' : , or a space
-_VSI = re.compile(r"(?:^|(?<=[/{\"':,\s]))/vsi([a-z0-9_]+)", re.IGNORECASE)
+# a GDAL virtual file system prefix: "/vsi<name>" ending at "/", "?" or "{" (or the end), where a file name starts (the
+# start, or after a wrapper's / { " ' : , < > or a space), and a "vsi<name>" right after another prefix, with or
+# without its own slash: GDAL reads "/vsizip/vsicurl?url=..." as a /vsicurl/ name inside the archive handler. A folder
+# whose name starts with "vsi" inside a plain path ("/data/vsi_cache/a.tif") is no prefix.
+_VSI_TOKEN = re.compile(r"(?<![a-z0-9_])vsi([a-z0-9_]+)(?=[/?{]|$)", re.IGNORECASE)
+_VSI_CHAINED = re.compile(r"/vsi[a-z0-9_]+/*$", re.IGNORECASE)
+_NAME_STARTS = "/{\"':,<> \t\r\n"
+
+
+def _vsi_names(text: str):
+    """The lower-case names of the GDAL file system prefixes in ``text`` (``curl`` for ``/vsicurl/``)."""
+    for m in _VSI_TOKEN.finditer(text):
+        before = text[: m.start()]
+        if (
+            before == ""
+            or before[-1] in _NAME_STARTS[1:]
+            or _VSI_CHAINED.search(before)
+        ):
+            yield m.group(1).lower()
+        elif before.endswith("/") and (len(before) == 1 or before[-2] in _NAME_STARTS):
+            yield m.group(1).lower()
 
 
 # The switch as the driver read it, carried into a worker by the UDF, the reader or the closure that runs there (see
@@ -521,9 +545,9 @@ def remote_location(path) -> Optional[str]:
     A wrapper is judged by every path it wraps (``/vsizip//vsicurl/...`` names ``/vsicurl/``).
     """
     text = path if isinstance(path, str) else os.fspath(path)
-    for m in _VSI.finditer(text):
-        if m.group(1).lower() not in _DATA_VSI:
-            return f"/vsi{m.group(1).lower()}/"
+    for name in _vsi_names(text):
+        if name not in _DATA_VSI:
+            return f"/vsi{name}/"
     for m in _SCHEME.finditer(text):
         scheme = m.group(1).lower()
         if any(part not in _DATA_SCHEMES for part in scheme.split("+")):
@@ -558,31 +582,624 @@ def data_path(path, what: str = "a path from data"):
     )
 
 
-# GDAL settings under which no curl-based handler (/vsicurl/, /vsis3/, /vsigs/, the HTTP driver ...) reaches a network:
-# every name is refused by its extension before a request, and a request that got past that goes to a closed local port
-# with no retry. For an open that lets GDAL resolve references the gate does not walk itself (a VRT read as one raster).
-NO_NETWORK = {
-    "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".gbx-no-network",
-    "GDAL_HTTP_PROXY": "127.0.0.1:9",
-    "GDAL_HTTPS_PROXY": "127.0.0.1:9",
-    "GDAL_HTTP_MAX_RETRY": "0",
-    "GDAL_HTTP_TIMEOUT": "2",
-    "GDAL_HTTP_CONNECTTIMEOUT": "2",
+# ---------------------------------------------------------------------------------------------------------------------
+# The network barrier: GDAL's own control, for every GeoBrix read while remote paths are off
+# ---------------------------------------------------------------------------------------------------------------------
+# Every GDAL file system that reaches a network through libcurl (/vsicurl/ and its ?url= form, /vsicurl_streaming/, the
+# cloud stores /vsis3/, /vsigs/, /vsiaz/, /vsiadls/ and their streaming forms, /vsioss/, /vsiswift/, /vsiwebhdfs/, and
+# an archive wrapper around any of them) asks GDAL's CPL_VSIL_CURL_ALLOWED_FILENAME, then CPL_VSIL_CURL_ALLOWED_EXTENSIONS,
+# before it sends a request (verified on GDAL 3.12.2 and 3.13.3). Set to a name no file has, the first refuses every
+# request, whatever the proxy settings of the environment (NO_PROXY) say. GDAL has no per-handler or per-path form of
+# either option (a path-specific value of them is ignored, also verified), so it cannot tell an allowed cloud store from
+# any other URL. The gate therefore decides per read:
+#   - every file the read names is local: the read runs with every request refused (``CLOSED``);
+#   - it names objects of an allowed cloud store: only those objects and their sidecars are allowed
+#     (CPL_VSIL_CURL_ALLOWED_EXTENSIONS lists them). That option matches the tail of a name (a cloud object's
+#     ``bucket/key``), so a URL that ends in a listed object's bucket and key passes it too.
+# The proxy settings in ``CLOSED`` also stop a fetch GDAL makes with its HTTP client rather than through a file system
+# (a CRS given as a URL), except where the environment's NO_PROXY exempts the host. The settings are GDAL config options
+# set the way rasterio.Env sets them: on the main thread for the process, on another thread for that thread.
+_BARRIER_NAME = f"/gbx-no-network-{uuid.uuid4().hex}"
+_DEAD_PROXY = "127.0.0.1:9"
+CLOSED = {
+    "CPL_VSIL_CURL_ALLOWED_FILENAME": _BARRIER_NAME,
+    "GDAL_HTTP_PROXY": _DEAD_PROXY,
+    "GDAL_HTTPS_PROXY": _DEAD_PROXY,
 }
+# kept for callers of the earlier name
+NO_NETWORK = CLOSED
+_ALLOW_KEY = "CPL_VSIL_CURL_ALLOWED_EXTENSIONS"
+_MANAGED = (*CLOSED, _ALLOW_KEY)
+# The most cloud objects one read may name for the allow list (each with its sidecars is one GDAL option value, read at
+# every request): over it the read runs without the barrier, the VRT walk alone judging it, and a warning says so.
+ALLOW_LIST_MAX = 4096
+# The sidecars GDAL looks for beside a file it opens: appended to the name, and in place of its extension.
+_SIDECARS_AFTER = (".ovr", ".msk", ".aux.xml", ".ovr.aux.xml")
+_SIDECARS_STEM = (
+    ".aux.xml",
+    ".aux",
+    ".tfw",
+    ".tifw",
+    ".wld",
+    ".tab",
+    ".rpb",
+    "_rpc.txt",
+    ".imd",
+    ".hdr",
+    ".prj",
+)
+# The allowed cloud stores' GDAL prefixes (``_DATA_VSI`` less the local wrappers) and their URI schemes (rasterio's).
+_CLOUD_VSI = re.compile(
+    r"(?<![a-z0-9_])vsi(?:s3|s3_streaming|gs|gs_streaming|az|az_streaming|adls)/+([^\s\"'{}|,<>]+)",
+    re.IGNORECASE,
+)
+_CLOUD_SCHEME = re.compile(
+    r"(?<![a-z0-9+.\-])(?:s3|gs|az|adls)://([^\s\"'{}|,<>]+)", re.IGNORECASE
+)
+_ARCHIVE_PART = re.compile(r"\.(?:zip|kmz|tar|tgz|tar\.gz|gz|7z)(?=/|$)", re.IGNORECASE)
+_PRODUCED: "collections.OrderedDict[str, None]" = collections.OrderedDict()
+_WARNED_OVER_CAP = False
+
+
+def cloud_keys(text: str) -> set:
+    """The ``bucket/key`` of each allowed cloud-store object ``text`` names (``/vsis3/b/k``, ``s3://b/k``, inside a
+    wrapper too), with each archive in it on its own (``b/a.zip`` for ``/vsizip//vsis3/b/a.zip/x.tif``): the names the
+    store's handler judges by CPL_VSIL_CURL_ALLOWED_EXTENSIONS."""
+    keys = set()
+    for rx in (_CLOUD_VSI, _CLOUD_SCHEME):
+        for m in rx.finditer(text):
+            key = m.group(1)
+            keys.add(key)
+            for a in _ARCHIVE_PART.finditer(key):
+                keys.add(key[: a.end()])
+    return keys
+
+
+def _allow_tokens(keys) -> str:
+    """CPL_VSIL_CURL_ALLOWED_EXTENSIONS for ``keys``: each and its sidecars. GDAL splits the value at spaces and commas,
+    so a key holding one is listed by its tail after the last."""
+    out = []
+    for key in sorted(keys):
+        stem = (
+            key[: -len(os.path.splitext(key)[1])] if os.path.splitext(key)[1] else key
+        )
+        for name in (
+            key,
+            *(key + s for s in _SIDECARS_AFTER),
+            *(stem + s for s in _SIDECARS_STEM),
+        ):
+            out.append(re.split(r"[\s,]", name)[-1])
+    value = " ".join(dict.fromkeys(t for t in out if t))
+    _PRODUCED[value] = None
+    while len(_PRODUCED) > 64:
+        _PRODUCED.popitem(last=False)
+    return value
+
+
+def _ours(key: str, value) -> bool:
+    """Whether ``value`` of ``key`` is one the barrier set (another thread's, seen through the process's config)."""
+    if value is None:
+        return False
+    if key == _ALLOW_KEY:
+        return value in _PRODUCED
+    return value == CLOSED.get(key)
+
+
+def _config_get(key: str):
+    from rasterio.env import get_gdal_config
+
+    value = get_gdal_config(key, normalize=False)
+    # a value from the environment (GDAL reads it there too) or one the barrier set is not restored as a config option
+    if value is None or os.environ.get(key) == value or _ours(key, value):
+        return None
+    return value
+
+
+def _config_set(key: str, value) -> None:
+    from rasterio._env import del_gdal_config
+    from rasterio.env import set_gdal_config
+
+    if value is None:
+        del_gdal_config(key)
+    else:
+        set_gdal_config(key, value, normalize=False)
+    gdal = sys.modules.get("osgeo.gdal")
+    if gdal is not None and state_now_mode() == "partial":
+        # an osgeo on a GDAL of its own (the engine never runs there, but a caller's osgeo might): the same option there
+        main = threading.current_thread() is threading.main_thread()
+        (gdal.SetConfigOption if main else gdal.SetThreadLocalConfigOption)(key, value)
+
+
+def state_now_mode() -> Optional[str]:
+    return None if _STATE is None else _STATE.get("mode")
+
+
+class _Barrier(threading.local):
+    """The scopes of the reads open on this thread (an id each) and the config values the barrier replaced."""
+
+    def __init__(self):
+        self.scopes: Dict[int, Optional[frozenset]] = {}
+        self.saved: Optional[Dict[str, Optional[str]]] = None
+        self.next = 0
+
+
+_BARRIER = _Barrier()
+
+
+def _apply_barrier() -> None:
+    """Set GDAL's options for the reads open on this thread: none (as the caller had them) when one of them may reach
+    any location; ``CLOSED`` when none names a cloud object; else the allow list of the objects they name.
+    """
+    b = _BARRIER
+    scopes = list(b.scopes.values())
+    if not scopes or any(s is None for s in scopes):
+        if b.saved is not None:
+            for key, value in b.saved.items():
+                _config_set(key, value)
+            b.saved = None
+        return
+    keys = frozenset().union(*scopes)
+    if b.saved is None:
+        b.saved = {key: _config_get(key) for key in _MANAGED}
+    want = dict(CLOSED) if not keys else {_ALLOW_KEY: _allow_tokens(keys)}
+    for key in _MANAGED:
+        _config_set(key, want.get(key, b.saved[key]))
+
+
+def _grant(scope: Optional[frozenset]):
+    """Put the barrier for ``scope`` (None: any location; a set of cloud keys, empty for local files only) in force on
+    this thread until the returned release is called (once; a second call does nothing).
+    """
+    b = _BARRIER
+    b.next += 1
+    token = b.next
+    b.scopes[token] = scope
+    _apply_barrier()
+    owner = threading.get_ident()
+
+    def release() -> None:
+        if b.scopes.pop(token, "gone") == "gone":
+            return
+        if threading.get_ident() == owner:
+            _apply_barrier()
+        # else: a dataset closed on another thread: only the owner can change its thread's options, so they stay until
+        # the owner's next grant or release (a close on another thread is not a GeoBrix pattern)
+
+    return release
 
 
 @contextlib.contextmanager
 def no_network():
-    """The block runs with GDAL kept off the network (``NO_NETWORK``) unless remote paths are allowed here
-    (``remote_paths_allowed``): the guard for an open whose file can name more files than the gate checks.
+    """The block runs with every GDAL request refused (``CLOSED``) unless remote paths are allowed here
+    (``remote_paths_allowed``)."""
+    release = _grant(None if remote_paths_allowed() else frozenset())
+    try:
+        yield
+    finally:
+        release()
+
+
+@contextlib.contextmanager
+def network_scope(*paths):
+    """The block runs under the barrier for a read of ``paths`` (each judged by ``read_scope``: a remote one or a VRT
+    the walk refuses raises first)."""
+    release = _grant(_union_scope(read_scope(p) for p in paths if p is not None))
+    try:
+        yield
+    finally:
+        release()
+
+
+def _union_scope(scopes) -> Optional[frozenset]:
+    out: set = set()
+    for s in scopes:
+        if s is None:
+            return None
+        out |= s
+    return _capped(frozenset(out))
+
+
+def _capped(keys: frozenset) -> Optional[frozenset]:
+    global _WARNED_OVER_CAP
+    if len(keys) <= ALLOW_LIST_MAX:
+        return keys
+    if not _WARNED_OVER_CAP:
+        _WARNED_OVER_CAP = True
+        warnings.warn(
+            f"GeoBrix: a read names {len(keys)} cloud-store objects, over the {ALLOW_LIST_MAX} its GDAL allow list holds: "
+            "it runs without that list, its VRT checked by GeoBrix's walk only. Fix: split the mosaic (mint_vrt per "
+            "region) so that each VRT names fewer objects.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+    return None
+
+
+# Datasets GeoBrix opened (``open_data``) and the release of the barrier each holds while open.
+_DS_GRANTS: Dict[int, object] = {}
+
+
+def _hold_for(ds, release) -> None:
+    env = getattr(ds, "_env", None)
+    if env is None:  # no close hook to hang it on: the barrier covered the open only
+        release()
+        return
+    _DS_GRANTS[id(ds)] = release
+
+    def done():
+        _DS_GRANTS.pop(id(ds), None)
+        release()
+
+    env.callback(done)
+
+
+def detach_barrier(ds) -> None:
+    """Release now the barrier ``open_data`` holds for ``ds`` while it is open: for a dataset kept open past one read
+    (a held source), whose every use runs in its own ``network_scope`` instead."""
+    release = _DS_GRANTS.pop(id(ds), None)
+    if release is not None:
+        release()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What a read names: a VRT, found by its content, and every file its tree names
+# ---------------------------------------------------------------------------------------------------------------------
+_VRT_MARK = b"<vrtdataset"
+_VRT_MAX_DEPTH = 8
+# a VRT file over this size, a tree of more elements, or XML nested deeper is refused (a crafted file costs the check
+# time and memory; mint_vrt writes about 500 bytes a member, so the size is over 100 000 members)
+VRT_MAX_BYTES = 64 << 20
+_VRT_MAX_ELEMENTS = 4_000_000
+_VRT_MAX_NESTING = 256
+_VRT_DATASETS = {"", "vrtwarpeddataset"}
+# a raw band (its file's bytes read as pixels) is left to the driver policy, which refuses it with its own reason
+# (GDAL_VRT_ENABLE_RAWRASTERBAND=NO); its SourceFilename is judged like any other
+_VRT_BANDS = {
+    "",
+    "vrtsourcedrasterband",
+    "vrtwarpedrasterband",
+    "vrtderivedrasterband",
+    "vrtrawrasterband",
+}
+_VRT_REFERENCES = frozenset({"sourcefilename", "sourcedataset"})
+_TREE_CACHE: "collections.OrderedDict" = collections.OrderedDict()
+_HEAD_CACHE: "collections.OrderedDict" = collections.OrderedDict()
+_CACHE_MAX = 512
+
+
+def _cache_put(cache, key, value) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > _CACHE_MAX:
+        cache.popitem(last=False)
+
+
+def _identity(path: str):
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def head_is_vrt(head: bytes) -> bool:
+    """Whether bytes are a VRT's: GDAL's VRT driver identifies one by ``<VRTDataset`` in its first bytes, whatever the
+    file's name. Read without case, and not in a binary format's bytes (a GeoTIFF can carry the text in a tag).
+    """
+    if not head or head.startswith(_BINARY_MAGICS):
+        return False
+    return (
+        _xml_root_at_start(head).lower().startswith(_VRT_MARK)
+        or _VRT_MARK in head[:4096].lower()
+    )
+
+
+def _gdal_spelling(text: str) -> str:
+    """``text`` as rasterio hands it to GDAL (``s3://b/k`` is ``/vsis3/b/k``)."""
+    try:
+        from rasterio._path import _parse_path
+
+        return _parse_path(text).as_vsi()
+    except (
+        Exception
+    ):  # noqa: BLE001 - a name rasterio cannot parse goes to GDAL as written
+        return text
+
+
+def _local_name(name: str) -> Optional[str]:
+    """The local (or FUSE) path ``name`` is, not checked on disk; None for a /vsi name or a URL."""
+    if name.lower().startswith("/vsi") or "://" in name:
+        return None
+    from databricks.labs.gbx.ds._listing import to_local_path
+
+    return to_local_path(name)
+
+
+def _vsi_bytes(name: str, limit: int, keys: frozenset) -> Optional[bytes]:
+    """Up to ``limit`` bytes of the GDAL file ``name`` (an archive member, a cloud object), read through GDAL with the
+    barrier allowing ``keys`` only; None where this process has no osgeo on rasterio's GDAL, or GDAL cannot read it.
+    """
+    if state().get("mode") != "full":
+        return None
+    try:
+        from osgeo import gdal
+    except ImportError:
+        return None
+    release = _grant(keys)
+    try:
+        with gdal.ExceptionMgr(useExceptions=False):
+            fh = gdal.VSIFOpenL(name, "rb")
+            if fh is None:
+                return None
+            try:
+                data = gdal.VSIFReadL(1, limit, fh)
+            finally:
+                gdal.VSIFCloseL(fh)
+        return bytes(data) if data is not None else None
+    finally:
+        release()
+
+
+def _head_of(name: str, keys: frozenset) -> bytes:
+    """The first 4096 bytes of ``name`` (b"" when it is no readable file), cached per file identity."""
+    local = _local_name(name)
+    if local is None:
+        return _vsi_bytes(name, 4096, keys) or b""
+    ident = _identity(local)
+    if ident is None:
+        return b""
+    key = (local, ident)
+    if key in _HEAD_CACHE:
+        return _HEAD_CACHE[key]
+    try:
+        with open(local, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:  # a folder, a file gone since the stat
+        head = b""
+    _cache_put(_HEAD_CACHE, key, head)
+    return head
+
+
+def is_vrt(path) -> bool:
+    """Whether ``path`` is a VRT by its content (its first bytes), whatever its name. A cloud-store object is read for
+    it only when its name ends in ``.vrt`` (a request each): any other is a leaf, and the allow list stops what it
+    names."""
+    text = _gdal_spelling(os.fspath(path))
+    if text.lstrip()[:11].lower() == "<vrtdataset":
+        return True
+    keys = frozenset(cloud_keys(text))
+    if keys and not text.lower().rstrip("/").endswith(".vrt"):
+        return False
+    return head_is_vrt(_head_of(text, keys))
+
+
+class VrtRefused(ValueError):
+    """A VRT the walk refuses (its kind, its size, XML it cannot check, nesting): the message has a ``Fix:``."""
+
+
+def _vrt_refusal(path: str, why: str) -> VrtRefused:
+    return VrtRefused(f"raster_gbx: the VRT {path!r} {why}")
+
+
+def _vrt_bytes(name: str, keys: frozenset) -> Optional[bytes]:
+    """The whole VRT ``name`` (capped), or None where it cannot be read here."""
+    local = _local_name(name)
+    if local is None:
+        data = _vsi_bytes(name, VRT_MAX_BYTES + 1, keys)
+    else:
+        try:
+            with open(local, "rb") as fh:
+                data = fh.read(VRT_MAX_BYTES + 1)
+        except OSError:
+            return None  # gone since its head was read: GDAL finds no file either
+    if data is not None and len(data) > VRT_MAX_BYTES:
+        raise _vrt_refusal(
+            name,
+            f"is over {VRT_MAX_BYTES >> 20} MiB, more than GeoBrix checks for a VRT it reads. Fix: split the mosaic "
+            "(mint_vrt per region), or, for data you trust, set "
+            f"{REMOTE_ENV}=true in the driver's environment before register()",
+        )
+    return data
+
+
+def _relative(base: str, ref: str) -> str:
+    """``ref`` relative to the folder ``base``, as GDAL joins them (a /vsi folder by its text)."""
+    if base.lower().startswith("/vsi"):
+        return base.rstrip("/") + "/" + ref
+    return os.path.normpath(os.path.join(base, ref))
+
+
+def _is_absolute(ref: str) -> bool:
+    return ref.startswith(("/", "\\")) or bool(re.match(r"^[A-Za-z]:[\\/]", ref))
+
+
+class _Walk:
+    """One walk of a VRT tree: the cloud keys it names, the files seen, the elements counted."""
+
+    def __init__(self, top: str):
+        self.top = top
+        self.keys: set = set()
+        self.seen: set = set()
+        self.elements = 0
+
+    def file(self, name: str, depth: int) -> None:
+        if name in self.seen:
+            return
+        self.seen.add(name)
+        if depth > _VRT_MAX_DEPTH:
+            raise _vrt_refusal(
+                self.top,
+                f"nests VRTs over {_VRT_MAX_DEPTH} deep. Fix: flatten the mosaic.",
+            )
+        data = _vrt_bytes(name, frozenset(self.keys))
+        if data is None:
+            return  # a VRT this process cannot read (an archive member without osgeo): the barrier alone holds
+        local = _local_name(name)
+        base = (
+            os.path.dirname(os.path.abspath(local)) if local else name.rsplit("/", 1)[0]
+        )
+        self.text(data, name, base, depth)
+
+    def text(self, data: bytes, name: str, base: str, depth: int) -> None:
+        try:
+            import defusedxml.ElementTree as _DET
+        except ImportError as exc:  # a security check fails closed
+            raise DriverPolicyError(
+                f"raster_gbx: the VRT {name!r} cannot be checked: defusedxml is not installed ({exc}). Fix: install "
+                "GeoBrix with its dependencies (defusedxml is one)."
+            ) from None
+        import io
+
+        what = f"raster_gbx: a reference in the VRT {name}"
+        stack: list = []
+        try:
+            for event, el in _DET.iterparse(io.BytesIO(data), events=("start", "end")):
+                if event == "start":
+                    stack.append(el)
+                    self.elements += 1
+                    if (
+                        len(stack) > _VRT_MAX_NESTING
+                        or self.elements > _VRT_MAX_ELEMENTS
+                    ):
+                        raise _vrt_refusal(
+                            name,
+                            f"is nested over {_VRT_MAX_NESTING} elements deep or holds over {_VRT_MAX_ELEMENTS} "
+                            "elements, more than GeoBrix checks. Fix: split the mosaic (mint_vrt per region).",
+                        )
+                    continue
+                stack.pop()
+                self.element(el, name, base, depth, what)
+                el.clear()
+                if stack:
+                    del stack[-1][
+                        -1
+                    ]  # the element just ended is its parent's last child: memory stays bounded
+        except (VrtRefused, DriverPolicyError):
+            raise
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - XML that GDAL's lenient parser may still read as a VRT, a DTD
+            raise _vrt_refusal(
+                name,
+                f"is not XML GeoBrix can check ({type(exc).__name__}: {exc}), so its references are unknown. Fix: "
+                "write it again with mint_vrt or gdalbuildvrt.",
+            ) from None
+
+    def element(self, el, name: str, base: str, depth: int, what: str) -> None:
+        tag = str(el.tag).rsplit("}", 1)[-1].lower()
+        attrs = {str(k).lower(): v for k, v in el.attrib.items()}
+        for value in (el.text, *attrs.values()):
+            # any text naming a remote location is refused, a reference or not (a CRS given as a URL is fetched); a
+            # location needs a ":" (a scheme) or "vsi" (a GDAL file system), so text with neither is skipped fast
+            if value and (":" in value or "vsi" in value.lower()):
+                data_path(value, what)
+                if value.strip() != value:
+                    data_path(value.strip(), what)
+        kind = (attrs.get("subclass") or "").strip().lower()
+        if tag == "vrtdataset" and kind not in _VRT_DATASETS:
+            raise _vrt_refusal(
+                name,
+                f"is a {attrs.get('subclass')}, which GeoBrix does not read as one raster. Fix: read its sources, or "
+                "make a plain mosaic with mint_vrt.",
+            )
+        if tag == "vrtrasterband" and kind not in _VRT_BANDS:
+            raise VrtRefused(
+                f"raster_gbx: a band of the VRT {name!r} is a {attrs.get('subclass')}, which GeoBrix does not read. "
+                "Fix: make a plain mosaic with mint_vrt."
+            )
+        if tag not in _VRT_REFERENCES:
+            return
+        raw = el.text or ""
+        # the allow list takes the cloud objects the references name, not any text that mentions one
+        self.keys |= cloud_keys(raw)
+        rel_text = re.match(r"\s*[+-]?\d+", attrs.get("relativetovrt", "0") or "")
+        relative = bool(
+            rel_text and int(rel_text.group(0)) != 0
+        )  # GDAL reads it with atoi
+        for ref in dict.fromkeys((raw, raw.strip())):
+            if not ref:
+                continue
+            if _VRT_MARK in ref.lower().encode("utf-8", "replace"):
+                # an inline VRT as the source's name: GDAL parses the text itself
+                self.text(ref.encode("utf-8"), name, base, depth + 1)
+                continue
+            if _is_absolute(ref):
+                targets = [ref]
+            elif relative:
+                targets = [_relative(base, ref)]
+            else:
+                # GDAL opens a relativeToVRT="0" relative name from the working directory (verified); the VRT's folder
+                # is walked too
+                targets = [_relative(os.getcwd(), ref), _relative(base, ref)]
+            for target in dict.fromkeys(targets):
+                data_path(target, what)
+                self.keys |= cloud_keys(target)
+                if target in self.seen:
+                    continue
+                cloud = bool(cloud_keys(target))
+                if cloud and not target.lower().rstrip("/").endswith(".vrt"):
+                    continue  # a cloud object read as a leaf: the allow list stops whatever it names that is not listed
+                if head_is_vrt(_head_of(target, frozenset(self.keys))):
+                    self.file(target, depth + 1)
+
+
+def check_vrt_tree(path) -> frozenset:
+    """Walk the VRT at ``path`` (found by content: ``is_vrt``) and every VRT it names, at any depth (by content too:
+    a nested VRT named ``.dat``, inside a /vsizip/ or /vsitar/ archive where this process can read one, or written
+    inline), with tags and attributes read without case, as GDAL reads them. Refused, with a ``Fix:``: any text or
+    attribute that names a remote location (``RemotePathError``); a dataset or band subclass GeoBrix does not read; a
+    file over ``VRT_MAX_BYTES``, XML nested too deep, too many elements, or text GeoBrix cannot parse as XML
+    (``ValueError``). A relative ``relativeToVRT="0"`` name is resolved from the working directory, as GDAL does, and
+    from the VRT's folder. Returns the ``bucket/key`` of every cloud-store object the tree names (the read's allow
+    list). Cached per file identity: a rewritten VRT is walked again."""
+    text = os.fspath(path)
+    if not isinstance(text, str):
+        text = text.decode()
+    if text.lstrip()[:11].lower() == "<vrtdataset":
+        w = _Walk("an inline VRT")
+        w.text(text.encode("utf-8"), "an inline VRT", os.getcwd(), 0)
+        return frozenset(w.keys)
+    name = _gdal_spelling(text)
+    local = _local_name(name)
+    # the switch decides what the walk refuses: a pass under it is no pass without it
+    ident = (name, _identity(local), remote_paths_allowed()) if local else None
+    if ident is not None and ident[1] is not None and ident in _TREE_CACHE:
+        cached = _TREE_CACHE[ident]
+        if isinstance(cached, BaseException):
+            raise type(cached)(*cached.args)
+        return cached
+    w = _Walk(text)
+    w.keys |= cloud_keys(name)
+    try:
+        w.file(name, 0)
+        result = frozenset(w.keys)
+    except (VrtRefused, DriverPolicyError) as exc:
+        if ident is not None and ident[1] is not None:
+            _cache_put(_TREE_CACHE, ident, exc)
+        raise
+    if ident is not None and ident[1] is not None:
+        _cache_put(_TREE_CACHE, ident, result)
+    return result
+
+
+def read_scope(path, vrt: Optional[bool] = None) -> Optional[frozenset]:
+    """What a read of ``path`` may fetch while remote paths are off: None (any location: the switch allows remote paths
+    here), else the ``bucket/key`` of each cloud-store object it names (empty for local files only). The path is judged
+    by the remote-path gate (``data_path``), and a VRT (``vrt``, else ``is_vrt``) by ``check_vrt_tree``.
     """
     if remote_paths_allowed():
-        yield
-        return
-    import rasterio
-
-    with rasterio.Env(**NO_NETWORK):
-        yield
+        return None
+    if path is None:
+        return frozenset()
+    text = os.fspath(path)
+    data_path(text, "a raster")
+    name = _gdal_spelling(text)
+    keys = set(cloud_keys(name))
+    if vrt is None:
+        vrt = is_vrt(text)
+    if vrt:
+        keys |= check_vrt_tree(text)
+    return _capped(frozenset(keys))
 
 
 def enabled() -> bool:
@@ -1051,35 +1668,72 @@ def open_data(fp, mode: str = "r", *, remote_ok: bool = False, **kwargs):
     if mode.startswith("r") and path is not None and not remote_ok:
         data_path(path, "a raster")
     state_now = activate()
-    if not mode.startswith("r") or state_now["mode"] == "off":
+    if not mode.startswith("r"):
         return rasterio.open(fp, mode, **kwargs)
+    if state_now["mode"] == "off":
+        return _with_barrier(
+            _open_scope(path, remote_ok, None),
+            lambda: rasterio.open(fp, mode, **kwargs),
+        )
     what = path or "the raster bytes"
     explicit = kwargs.pop("driver", None)
     drivers = _requested_drivers(explicit, what)
+    identified = None
     if explicit is None and path is not None and state_now["mode"] == "full":
         name = _identify(path)
         if name is not None:
             drivers = [name]
+            identified = name == "VRT"
         elif _exists(path):
             driver = _refused_format(_head(None, path))
             if driver is not None:
                 raise DriverPolicyError(_not_a_raster(what, driver))
             # no allowed driver identifies it, and it is no refused driver's: the open below gives GDAL's own error
+    if explicit is not None and path is not None:
+        identified = None if "VRT" in drivers else False
+
+    def opened():
+        try:
+            ds = _open_restricted(fp, mode, drivers, kwargs)
+        except DriverPolicyError:
+            raise
+        except Exception as exc:
+            refusal = _refusal(what, path, exc, fp)
+            if refusal is not None:
+                raise refusal from None
+            raise
+        if ds.driver not in allowed_names():
+            # defence in depth: an open restricted to the allowed drivers reports one of them
+            ds.close()
+            raise DriverPolicyError(
+                f"{what}: opened by driver {ds.driver}, {REFUSED_PHRASE}"
+            )
+        return ds
+
+    return _with_barrier(_open_scope(path, remote_ok, identified), opened)
+
+
+def _open_scope(path: Optional[str], remote_ok: bool, vrt: Optional[bool]):
+    """The barrier scope of a read open (``read_scope``): bytes and file-likes name no file (local only); a path the
+    caller vouched for (``remote_ok``) that names a remote location may reach it."""
+    if path is None:
+        return None if remote_paths_allowed() else frozenset()
+    if remote_ok and remote_location(path) is not None:
+        return None
+    return read_scope(path, vrt)
+
+
+def _with_barrier(scope, open_fn):
+    """``open_fn()`` under the barrier for ``scope``, which the dataset holds until it is closed (``detach_barrier``
+    ends it sooner): GDAL opens what a VRT names, its overviews and masks, when the pixels are read, not at the open.
+    """
+    release = _grant(scope)
     try:
-        ds = _open_restricted(fp, mode, drivers, kwargs)
-    except DriverPolicyError:
+        ds = open_fn()
+    except BaseException:
+        release()
         raise
-    except Exception as exc:
-        refusal = _refusal(what, path, exc, fp)
-        if refusal is not None:
-            raise refusal from None
-        raise
-    if ds.driver not in allowed_names():
-        # defence in depth: an open restricted to the allowed drivers reports one of them
-        ds.close()
-        raise DriverPolicyError(
-            f"{what}: opened by driver {ds.driver}, {REFUSED_PHRASE}"
-        )
+    _hold_for(ds, release)
     return ds
 
 

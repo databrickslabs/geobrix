@@ -285,8 +285,13 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A read of a county-sized mosaic by its windows now spreads over the tasks: each row is a window, and its pixels are read where it is used.
   - With a `.vrt` path, `windows` and `tileSize` are pixels of the mosaic: the VRT is read as one raster. Before, they were applied to each member in the member's own pixels, so a window past the first member was dropped and another came back once per member.
   - A window of a VRT smaller than 128 pixels a side is written as a GeoTIFF again: the VRT's block size is no longer carried into the tile.
-  - A VRT read as one raster is checked first: every source, overview, mask and warp source it names (nested VRTs too) must be local, unless remote paths are allowed, and a VRT kind other than a plain or warped mosaic is refused with a `Fix:`. Its open and reads run with GDAL kept off the network.
+  - A VRT read as one raster is checked first, unless remote paths are allowed. GeoBrix finds a VRT by its content, not its name, and reads its element names without case, as GDAL does. A source, overview, mask or warp source that names a remote location is refused, at any depth of nested VRTs. A VRT kind other than a plain or warped mosaic is refused, and so is a VRT over 64 MiB or one GeoBrix cannot parse. Each error has a `Fix:`.
+  - Windows and tiles of a mosaic whose members are named relative to it (mint_vrt's warped members) read again with `virtualTiles=false`. A mosaic of `/vsis3/`, `/vsigs/`, `/vsiaz/` or `/vsiadls/` members reads with `windows` and `tileSize` too.
   - Documented: a directory gives files × windows, duplicate windows are kept, a negative offset is clipped to 0, and `manifest` / `tilesTable` rows keep their own windows.
+- **Raster reads keep GDAL off the network while remote paths are off.** This covers every raster read, not only `raster_gbx`: the planning open, each partition read, each later read of a virtual tile by a `gbx_rst_*` function, and a tile index row.
+  - GDAL may send a request only to the cloud-store objects that the read names, and their sidecars. It sends no request for a read of local files. GeoBrix uses GDAL's own setting for this, so it also covers a file GeoBrix does not check, such as a VRT inside an archive. The environment's `NO_PROXY` does not change it.
+  - A path from data that names a URL inside an archive wrapper (`/vsizip/vsicurl?url=…`) is now refused, like the other remote forms.
+  - See [Security § 7](../../security.mdx#7-raster-data-other-principals-can-write) for the limits.
 
 ## Writers {#writers}
 

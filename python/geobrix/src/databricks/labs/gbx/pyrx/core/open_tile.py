@@ -37,7 +37,13 @@ from rasterio.transform import TransformMethodsMixin
 from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window
 
-from databricks.labs.gbx._gdal_policy import open_bytes, open_data, refusals_named
+from databricks.labs.gbx._gdal_policy import (
+    detach_barrier,
+    network_scope,
+    open_bytes,
+    open_data,
+    refusals_named,
+)
 from databricks.labs.gbx.ds._listing import to_local_path
 from databricks.labs.gbx.pyrx import _serde
 from databricks.labs.gbx.pyrx._env import note_tile_hints, open_raster
@@ -1014,10 +1020,14 @@ class _TaskSources:
 
     @contextmanager
     def source(self, path: str):
-        """Yield the open source at *path*: from the held LRU, or opened for this call."""
+        """Yield the open source at *path*: from the held LRU, or opened for this call. A held source outlives the
+        read, so GDAL's network barrier is this read's (``network_scope``), not one the open held for the source's
+        life (``detach_barrier``)."""
         with self._lock:
             with self._source(path) as src:
-                yield src
+                detach_barrier(src)
+                with network_scope(path):
+                    yield src
 
     @contextmanager
     def _source(self, path: str):

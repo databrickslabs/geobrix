@@ -1562,6 +1562,24 @@ SPEC_SE: Tuple[Case, ...] = (
         "a_alone",
         ("session", "uc"),
     ),
+    # A NaN in a band whose NoData is NaN is NoData there too, named or not.
+    Case(
+        "se_ma_unnamed_nan_nodata",
+        MALG,
+        (Build("se_pair_nan"), "A"),
+        "ref",
+        "a_alone",
+        ("session", "uc"),
+    ),
+    # A band with no NoData cannot be NoData: an infinity or a NaN in an unnamed one is data and leaves the pixel as A gives it.
+    Case(
+        "se_ma_unnamed_inf_is_data",
+        MALG,
+        (Build("se_pair_inf"), "A"),
+        "ref",
+        "a_alone",
+        ("session", "uc"),
+    ),
     Case(
         "se_ma_multiband",
         MALG,
@@ -2190,6 +2208,27 @@ def _se_build(name: str, tmpdir: Optional[str] = None):
         ]
     if name == "se_one":
         return [_tile(_gtiff(a[np.newaxis], "EPSG:3857"))]
+    if (
+        name == "se_pair_nan"
+    ):  # float32 tiles whose NoData is NaN: B holds NaN at its patch
+        an, bn = a.copy(), b.copy()
+        an[an == -9999.0] = np.nan
+        bn[bn == -9999.0] = np.nan
+        return [
+            _tile(_gtiff(an[np.newaxis], "EPSG:3857", nodata=np.nan)),
+            _tile(_gtiff(bn[np.newaxis], "EPSG:3857", nodata=np.nan)),
+        ]
+    if (
+        name == "se_pair_inf"
+    ):  # no NoData on either tile: B holds an infinity and a NaN, which are data there
+        ai, bi = a.copy(), b.copy()
+        ai[ai == -9999.0] = 1.0
+        bi[bi == -9999.0] = 1.0
+        bi[10, 10], bi[20, 20] = np.inf, np.nan
+        return [
+            _tile(_gtiff(ai[np.newaxis], "EPSG:3857", nodata=None)),
+            _tile(_gtiff(bi[np.newaxis], "EPSG:3857", nodata=None)),
+        ]
     if (
         name == "dem_png_bytes"
     ):  # a materialized PNG of a smooth Byte surface (a PNG holds no georeferencing)

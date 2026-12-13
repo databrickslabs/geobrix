@@ -1878,6 +1878,85 @@ def _output_in(folder: str, tokens, out: str, shown) -> tuple:
     return [f"--output={moved}" if t == f"--output={out}" else t for t in tokens], moved
 
 
+def _mask_unnamed(gdal, fn, tokens, names, props, out: str, budget: int) -> None:
+    """Map algebra: make the output NoData where a band its expression does not name is NoData.
+
+    GDAL's `raster calc --propagate-nodata` propagates the NoData of the bands the expression names only. The others are
+    read here after GDAL has run and compared with their own NoData value, all the bands of an input in one read and one
+    vectorised test per band of rows (``_mask_rows`` of the decoded budget): a pixel is NoData where any band of any input
+    is. A band with no NoData value cannot be NoData, so it is not read (a NaN or an infinity in it is data, as GDAL reads
+    it); a band whose NoData is NaN is NoData where it holds NaN. An input whose size differs from the output's (GDAL reads it
+    onto the output's grid) is read the same way through GDAL's own resampling to the output size.
+    """
+    if fn.gdal.alg != "raster calc" or not any(
+        a.type == "calc_envelope" for a in fn.gdal.args
+    ):
+        return
+    todo = argv_mod.unnamed_bands(tokens, names, [p.bands for p in props])
+    if not todo:
+        return
+    import numpy as np
+
+    sources = []
+    for i, bands in todo.items():
+        ds = gdal.OpenEx(names[i], gdal.OF_RASTER | gdal.OF_READONLY)
+        if ds is None:
+            raise DataError(
+                gdal.GetLastErrorMsg() or f"cannot read input {i} for its NoData"
+            )
+        keep = []
+        for b in bands:
+            nd = ds.GetRasterBand(b).GetNoDataValue()
+            if nd is not None:
+                keep.append((b, float(nd)))
+        if keep:
+            sources.append((ds, keep))
+        else:
+            ds = None
+    if not sources:
+        return
+    dst = _open_geotiff(gdal, out, update=True)
+    try:
+        band = dst.GetRasterBand(1)
+        fill = band.GetNoDataValue()
+        w, h = dst.RasterXSize, dst.RasterYSize
+        for row, n in _bands_of_rows(h, _mask_rows(w, h, budget)):
+            mask = np.zeros((n, w), dtype=bool)
+            for ds, keep in sources:
+                sx, sy = ds.RasterXSize / w, ds.RasterYSize / h
+                win = (
+                    0,
+                    int(round(row * sy)),
+                    ds.RasterXSize,
+                    max(1, int(round(n * sy))),
+                )
+                arr = (
+                    ds.ReadAsArray(
+                        *win, buf_xsize=w, buf_ysize=n, band_list=[b for b, _ in keep]
+                    )
+                    if (sx, sy) != (1.0, 1.0)
+                    else ds.ReadAsArray(0, row, w, n, band_list=[b for b, _ in keep])
+                )
+                arr = np.asarray(arr).reshape(len(keep), n, w)
+                nds = np.array([nd for _, nd in keep], dtype="float64")
+                nan = np.isnan(nds)
+                if (~nan).any():
+                    mask |= (arr[~nan] == nds[~nan][:, None, None]).any(axis=0)
+                if nan.any():
+                    mask |= np.isnan(arr[nan]).any(axis=0)
+            if mask.any():
+                data = band.ReadAsArray(0, row, w, n)
+                data[mask] = fill
+                if band.WriteArray(data, 0, row) != 0:
+                    raise DataError(
+                        gdal.GetLastErrorMsg() or "the NoData mask could not be written"
+                    )
+        band.FlushCache()
+    finally:
+        dst = None
+        sources = None
+
+
 def _carry_output_mask(
     gdal, block, tokens, src: str, out: str, prefix: str, shown, budget: int
 ) -> None:
@@ -2082,6 +2161,7 @@ def run(
                 _carry_output_mask(
                     gdal, block, tokens, names[0], out, work, shown, budget
                 )
+                _mask_unnamed(gdal, fn, tokens, names, props, out, budget)
             if block.per_band and props[0].bands > 1:
                 _fill_bands(
                     gdal,

@@ -87,6 +87,14 @@ def test_the_instructions_name_each_function_and_the_rules():
     assert "never select the file column" in text and "full name" in text
 
 
+def test_an_empty_answer_is_an_empty_table_never_a_message_row():
+    # a sentinel row ('nothing matched') counts as one row in the app
+    text = SP.instructions(S)
+    assert "never add a row of your own (no UNION ALL of a message row" in text and "an empty answer is an empty table" in text
+    for _, sql in SP.examples(S):
+        assert "UNION" not in sql.upper() and "nothing matched" not in sql.lower()
+
+
 def test_the_space_stays_under_the_genie_instruction_limit():
     tables, functions = SP.names("cat", "sch")
     assert SP.instruction_count(S) == len(functions) + len(SP.examples(S)) + 1 == 13

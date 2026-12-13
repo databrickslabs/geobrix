@@ -48,7 +48,7 @@ Use the functions before the tables. They do the spatial work and return plain c
 
 Tables: wells (Texas and New Mexico, one row each, status in a common vocabulary: Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown), assets (the registry: one row for each source layer, with its format, CRS and vertex counts), silver_federal_land, silver_pipelines, silver_roads, silver_watersheds (huc_level 4, 8 or 12), gauges_latest (one row for each stream gauge, with trend rising, falling or flat) and rasters (one row for each raster file: kind naip, dem, slope or nlcd, with its footprint; never select the file column).
 
-Rules: geometry columns are GEOMETRY(4326). Use st_intersects, st_distancesphere or the functions, and never compare geometry with =. A trend is falling only when gauges_latest.trend = 'falling'. Round areas and lengths to two decimals. When a function returns no rows, say that nothing matched; do not invent numbers."""
+Rules: geometry columns are GEOMETRY(4326). Use st_intersects, st_distancesphere or the functions, and never compare geometry with =. A trend is falling only when gauges_latest.trend = 'falling'. Round areas and lengths to two decimals. When a function returns no rows, say that nothing matched; do not invent numbers. Return the rows the query gives and nothing else: never add a row of your own (no UNION ALL of a message row such as 'nothing matched'), so an empty answer is an empty table."""
 
 
 def examples(s):

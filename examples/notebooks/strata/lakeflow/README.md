@@ -199,6 +199,53 @@ Run the two pipelines on their own with `--only bronze` and `--only pipeline` (`
 
 The target `dev` is the default. The target `run` is the workspace the demo runs from: set its profile and ids in the override file.
 
+### A workspace from nothing: the run target
+
+The `run` target brings the whole demo up on an empty workspace with one deploy and one job run. [`../PRESENTER.md`](../PRESENTER.md) is the runbook around it.
+
+```bash
+# once per wheel: stage the env6 wheel on a Volume of the workspace, and point gbx_wheel at it in the override
+bash scripts/commands/gbx-data-stage-wheel.sh --env 6 --dest /Volumes/<catalog>/geobrix/sample-data/<folder> --profile <profile>
+# once per change of the app's drawer sources: they are built from the repo, and are not committed
+pnpm --dir examples/apps/strata install && pnpm --dir examples/apps/strata extract
+cd examples/notebooks/strata/lakeflow
+databricks bundle deploy -t run
+databricks bundle run strata_lf_setup -t run
+```
+
+| Made by | What |
+|---|---|
+| the deploy | The SQL warehouse `strata-sql` (serverless, 2X-Small, auto-stop 10 minutes), the jobs and pipelines, and a copy of the app's source (`sync.paths` takes `examples/apps/strata` along) |
+| `strata_lf_setup` | `objects`: the schema and the Volume. `uc_deps` (with `gbx_uc_deps: volume`, the run target's): the wheels the GeoBrix UC functions install from, staged beside the env wheel, for a SQL warehouse sandbox that cannot reach PyPI. `telemetry_setup` and `telemetry_first`: `telemetry_raw` and an empty `gauges_latest`, which the gold functions read. `data`: all of `strata_lf_job` (land, both pipelines, tiles, rasters, terrain, change, serving with the Lakebase project and catalog, Genie, scale_stats). `seed`: the replay file's readings in `telemetry_raw` at the times they were recorded, so the gauges have their trends (the app's dots read the last hour and stay dark). `telemetry` and `genie_ask`: the gauges and the agent's answers again. `app`: the app, created or updated from `examples/apps/strata/databricks.yml` with the ids the run made, deployed and running. `serving_grant` and `telemetry_grant`: the grant jobs. `preshow`: the pre-show check |
+
+Every step is idempotent, so a second run reuses what is there; a Lakebase catalog that a workspace cleanup removed is made again by the same run. A step the run cannot do is named, with its Fix, by the pre-show check:
+
+- **`CREATE CATALOG`, once.** The serving task's first run makes the Lakebase catalog over the project, which needs `CREATE CATALOG` on the metastore. A presenter without it asks a metastore admin (the pre-show check names it). Later setup runs reuse the catalog; the reset and the checks only read it.
+- **The wheel.** A job's environment installs the wheel from a Volume before the job's first task runs, so the wheel is staged first, from the presenter's machine.
+- **The recordings.** A recording made on another workspace is copied to `<volume>/recordings/<name>`. A job runs inside one workspace and cannot read another's Volume.
+- **A publisher the workspace cannot reach.** The land task fails, naming each source it could not fetch (a server that is down, or one that refuses the workspace's network: on 2026-12-13 ScienceBase answered 502 and the Railroad Commission's download host closed the TLS connection from one workspace while it answered another). Copy that source's `raw/<source>/` folder from a workspace that has it (`databricks fs cp`, as for a recording) and run the setup again: the Volume is the record, so the land task adopts a valid copy it finds there. When the copy is older than `max_age_days` the task tries the publisher again, and a fetch that fails then keeps the copy as `stale` and does not fail the run.
+- **Lakehouse//RT.** Where the workspace offers the `REALTIME` warehouse type, add the warehouse to the run target of the override (its id is then known at deploy, as the SQL warehouse's is):
+
+```yaml
+targets:
+  run:
+    resources:
+      sql_warehouses:
+        strata_rt: {name: strata-rt, warehouse_type: REALTIME, enable_serverless_compute: true, cluster_size: Small, auto_stop_mins: 10}
+    variables:
+      rt_warehouse_id: ${resources.sql_warehouses.strata_rt.id}
+      rt_recording: ""
+```
+
+Where it does not, set `rt_recording` to a recording made where RT runs. The app then answers the RT calls (the lookup burst, the RT tiles, an RT screening read) from that recording, and every other step stays live. An RT tile the recording lacks is read from the Volume and marked as a fallback.
+
+Two more jobs, both without the wheel so they start in seconds:
+
+- `strata_lf_preshow`: one line per dependency (the SQL warehouse, which it starts and waits for, RT or its recording, Lakebase, Zerobus, the app, the Genie space, the tile archives, the recordings, the gauges, the age of the data), `GREEN` or `RED`, a `Fix:` line under each red. It fails while anything is red. Managed MCP is listed as `INFO`: the talk does not use it.
+- `strata_lf_reset`: back to the opening state. It deletes the readings the app sent (`telemetry_raw` rows with `ingested_at`; the seeded history stays), every saved area and annotation in Lakebase, and stops the app's replay so the next start sends the file from its first line.
+
+**What a cleanup can remove, and how it comes back.** Everything lives under the run catalog's `strata` schema (tables, the `data` Volume, the `strata_gbx` functions) and the Lakebase project `strata` with its catalog `strata_lb`. A cleanup that drops the Lakebase catalog, the app or the warehouse is undone by `databricks bundle deploy -t run` and a run of `strata_lf_setup`. The land task keeps a valid copy of each source, so a second setup run skips the downloads.
+
 ## Variables
 
 | Variable | Default | Meaning |
@@ -237,6 +284,10 @@ The target `dev` is the default. The target `run` is the workspace the demo runs
 | `scale_steps` | empty | Steps of `scale_stats` (`stats`, `runs`); empty runs both |
 | `scale` | `hero` | The data tier: `hero`, `core` or `core_all` (held). See Scale tiers |
 | `scale_force` | `false` | `true` makes a scale part fetch every file again, whatever is on the Volume |
+| `app_source_path` | empty | The workspace folder the setup job deploys the app from; the run target sets it to the bundle's copy of the app |
+| `rt_recording` | empty | A recording that answers the app's Lakehouse//RT calls on a workspace without RT; empty runs RT live |
+| `show_recordings` | empty | Comma list of the recordings the pre-show check looks for in `<volume>/recordings` |
+| `private_content` | `0` | `1` serves the app's optional private content file; only a git-ignored override sets it |
 
 ## Scale tiers
 

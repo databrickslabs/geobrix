@@ -10,7 +10,8 @@ The same GeoBrix calls as the raster and terrain tasks, run over the 3DEP 1 m mo
    `mosaic` one `mint_vrt` of every part's COGs of one product (`--product`): `cogs/scale/slope_1m.vrt` or `cogs/scale/slope_overlay_1m.vrt`,
             and its row in the FILE table `scale_rasters`. A COG that does not open (cut short when its part ran out of time) is made again
             first. Each product is its own task: the header scan of 11,500 COGs on the Volume takes about 23 min.
-2. `tiles`  web tiles to z14 over AOI-S: terrain-RGB of the 1 m DEM (`gbx_rst_terrainpyramid`, tileset `terrain_aoi_s` in
+2. `tiles`  web tiles to z14 over AOI-S: terrain-RGB of the 1 m DEM (its 64 tiles made COGs with overviews first, `dem1m_cog.vrt`:
+            the tiles as published have none, and a coarse web tile would read 1 m pixels over the read cap) (`gbx_rst_terrainpyramid`, tileset `terrain_aoi_s` in
             `scale_tiles_terrain`) and the slope overlay (`gbx_rst_xyzpyramid`, PNG, tileset `slope_aoi_s` in `scale_tiles_png`): z8-10 from
             the whole mosaic read at 100 m, z11-14 one job per z11 tile, each read at its zoom's pixel size. Each tileset is published as
             `<volume>/tiles/<tileset>.pmtiles`.
@@ -310,7 +311,9 @@ def tiles(spark, c):
     fq = f"{c['catalog']}.{c['schema']}"
     os.makedirs(p["tiles"], exist_ok=True)
     t0 = time.time()
-    frame = terrain_frame_all(spark, jobs_for(p["dem"], aoi), aoi)
+    dem = dem_cogs(spark, c)
+    say(f"DEM {dem}: the 1 m tiles as COGs with overviews ({time.time() - t0:.0f}s)")
+    frame = terrain_frame_all(spark, jobs_for(dem, aoi), aoi)
     meta = {"name": TERRAIN_TILESET, "description": "Terrain-RGB of the 3DEP 1 m DEM over Loving and Ward counties", "attribution": X.ATTRIBUTION}
     X.write_terrain(spark, frame, f"{fq}.{TERRAIN_TABLE}", True, tileset=TERRAIN_TILESET, metadata=meta)
     n = spark.table(f"{fq}.{TERRAIN_TABLE}").where(f"tileset = '{TERRAIN_TILESET}'").count()
@@ -327,6 +330,31 @@ def tiles(spark, c):
         path = f"{p['tiles']}/{name}.pmtiles"
         say(f"PMTILES {path}: {os.path.getsize(path) / 1e6:.1f} MB")
     return n, n2
+
+
+def dem_cogs(spark, c):
+    """`cogs/scale/dem1m_cog.vrt`: the 64 3DEP 1 m tiles made COGs with overviews (the `cog_gbx` writer, one task each) and one
+    `mint_vrt` of them. The tiles as published have no overviews, so a web tile of z14 or coarser would read its window at 1 m: over
+    the read cap (a z11 window at 1 m is 1.8 GB decoded; refused). COGs already made are kept."""
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    p = paths(c)
+    out_dir = f"{os.path.dirname(p['dem'])}/dem1m_cog"
+    vrt = f"{os.path.dirname(p['dem'])}/dem1m_cog.vrt"
+    files = [r["path"] for r in spark.table(f"{c['catalog']}.{c['schema']}.scale_rasters").where("kind = 'dem1m'").select("path").collect()]
+    if not files:
+        raise SystemExit("scale_rasters has no dem1m row. Fix: run the scale_rasters task first.")
+    have = {Path(f).stem for f in _cogs(out_dir)}
+    todo = [f for f in files if Path(f).stem not in have]
+    if todo:
+        to_cogs(spark, todo, out_dir)
+    cogs = _cogs(out_dir)
+    bad = unreadable(cogs)
+    if bad or len(cogs) != len(files):
+        raise RuntimeError(f"{len(cogs)} DEM COGs for {len(files)} tiles, {len(bad)} that do not open. Fix: remove them and run the tiles step again.")
+    if vrt_sources(vrt) != len(cogs):
+        mint_vrt(cogs, out=vrt)
+    return vrt
 
 
 def terrain_frame_all(spark, jobs, aoi):

@@ -1159,3 +1159,22 @@ def test_with_a_schema_no_catalog_is_made_the_uc_schema_is_and_the_synced_tables
     lb.ensure_synced(S, C, timeout_s=5)
     assert seen and all(x.startswith("geospatial_catalog.strata_lb.") for x in seen)
     assert lb.pg_schema == "strata_lb"
+
+
+def test_a_sync_pipeline_that_is_already_running_its_first_update_is_waited_for(sdk_models):
+    """A pipeline made with a new synced table starts its own first update; starting another is a conflict, not a failure."""
+    logs = []
+    w = FakeWorkspace(projects=["strata"])
+
+    class ResourceConflict(Exception):
+        pass
+
+    def busy(pipeline_id):
+        raise ResourceConflict(f"An active update 'u0' already exists for pipeline '{pipeline_id}'.")
+
+    w.pipelines.start_update = busy
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=logs.append)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_synced(S, C, timeout_s=5)
+    assert any("already running" in x for x in logs) and any("online" in x for x in logs)

@@ -439,22 +439,45 @@ class Lakebase:
             self.log(f"LAKEBASE synced table {name}: created from {S.schema_fq(c)}.{meta['source']}")
         if resync or created:
             # a table added to a pipeline that has run stays offline until the pipeline runs again: a snapshot update loads them all
-            u = self.w.pipelines.start_update(pipeline_id=pipeline)
             t0 = time.time()
-            while True:
+            try:
+                u = self.w.pipelines.start_update(pipeline_id=pipeline)
+            except Exception as exc:  # noqa: BLE001 - a new pipeline starts its own first update: wait for the tables instead
+                if "already exists" not in str(exc) and type(exc).__name__ != "ResourceConflict":
+                    raise
+                self.log(f"LAKEBASE the sync pipeline {pipeline} is already running its update ({type(exc).__name__}): waiting for the tables")
+                self.wait_online(S, timeout_s)
+                u = None
+            while u is not None:
                 state = self.w.pipelines.get_update(pipeline_id=pipeline, update_id=u.update_id).update.state.value
                 if state in ("COMPLETED", "FAILED", "CANCELED"):
                     break
                 if time.time() - t0 > timeout_s:
                     raise RuntimeError(f"the sync pipeline {pipeline} is still {state} after {timeout_s}s")
                 time.sleep(5)
-            if state != "COMPLETED":
+            if u is not None and state != "COMPLETED":
                 raise RuntimeError(f"the sync update of pipeline {pipeline} ended {state}. Fix: open the pipeline's update and read its error.")
-            self.log(f"LAKEBASE sync update {state} in {time.time() - t0:.0f}s")
+            if u is not None:
+                self.log(f"LAKEBASE sync update {state} in {time.time() - t0:.0f}s")
         for name in S.LAKEBASE_SOURCES:
             st = self.synced_table(name).status.detailed_state
             if "ONLINE" not in str(st):
                 raise RuntimeError(f"synced table {name} is {st}, not online. Fix: read the message of the table in Catalog Explorer.")
+
+    def wait_online(self, S, timeout_s=900, poll_s=10):
+        """Wait until every synced table of `S.LAKEBASE_SOURCES` is ONLINE; a FAILED one, or the time limit, raises with a Fix."""
+        t0 = time.time()
+        while True:
+            states = {n: str(self.synced_table(n).status.detailed_state) for n in S.LAKEBASE_SOURCES}
+            if all("ONLINE" in v for v in states.values()):
+                self.log(f"LAKEBASE synced tables online in {time.time() - t0:.0f}s")
+                return states
+            bad = {n: v for n, v in states.items() if "FAILED" in v}
+            if bad:
+                raise RuntimeError(f"synced tables failed: {bad}. Fix: read the message of the table in Catalog Explorer.")
+            if time.time() - t0 > timeout_s:
+                raise RuntimeError(f"synced tables not online after {timeout_s}s: {states}. Fix: open the sync pipeline's update.")
+            time.sleep(poll_s)
 
     def connect(self):
         import psycopg

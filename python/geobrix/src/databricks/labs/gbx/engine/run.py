@@ -215,6 +215,42 @@ def virtual_source(sql_name: str, path: str) -> None:
     """
     _gdal_policy.data_path(path, f"{sql_name}: the virtual tile's file")
     apply_driver_policy()
+    key = _identity_key(path)
+    if key is not None:
+        key = (
+            key,
+            virtual_drivers(),
+            refused_drivers(),
+        )  # the same file under the same driver policy
+    if key is not None and key in _PASSED_SOURCES:
+        return  # the same file passed already in this process: a mosaic's many tiles are judged once
+    _judge_virtual_source(sql_name, path)
+    if key is not None:
+        with _PASSED_LOCK:
+            if len(_PASSED_SOURCES) >= _PASSED_MAX:
+                _PASSED_SOURCES.clear()
+            _PASSED_SOURCES.add(key)
+
+
+# The files that passed virtual_source in this process, by path, identity and driver policy: a rewritten file is
+# judged again.
+_PASSED_SOURCES: set = set()
+_PASSED_MAX = 4096
+_PASSED_LOCK = threading.Lock()
+
+
+def _identity_key(path: str):
+    """``(path, inode, size, mtime_ns, ctime_ns)`` of a local file, or None when it cannot be stat'ed (a URL, a vsi
+    path): such a path is judged at every call."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError, TypeError):
+        return None
+    return path, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _judge_virtual_source(sql_name: str, path: str) -> None:
+    """The driver check of :func:`virtual_source`, which raises for a file it refuses."""
     with engine_settings(), _gdal_status() as gdal:
         drv = gdal.IdentifyDriverEx(
             path, gdal.OF_RASTER, allowed_drivers=list(virtual_drivers())

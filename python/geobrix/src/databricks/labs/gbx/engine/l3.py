@@ -234,8 +234,11 @@ def _virtual_raster(
                 # dbfs:/ and file:/ spellings, /Volumes staging, which retries a Volume file on its own); the
                 # policy and the reads below judge that path
                 vt = dataclasses.replace(
-                    vt, path=ot._resolve_local_or_windowed(vt, file_ref, held)
-                )
+                    vt,
+                    path=ot._resolve_local_or_windowed(
+                        vt, file_ref, held, held_ok=file_ref is None
+                    ),
+                )  # a VRT is then read through the task's held source (``open_tile._held_vrt``)
 
             def attempt() -> bytes:
                 try:

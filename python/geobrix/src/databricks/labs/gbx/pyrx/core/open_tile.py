@@ -507,9 +507,14 @@ def open_tile(
 
         # Local-path branch: shared helper handles file_ref degradation
         # (as_local_file → tile.path) and today's plain tile.path read (file_ref=None).
-        local_path = _resolve_local_or_windowed(tile, file_ref, stack)
+        local_path = _resolve_local_or_windowed(
+            tile, file_ref, stack, held_ok=file_ref is None
+        )
 
-        with open_raster(local_path) as src:
+        # a VRT in a Spark worker is the task's held source (_held_vrt): its header and the members GDAL opened stay
+        # open for the next tile of the same mosaic
+        held = _held_vrt(local_path) if file_ref is None else None
+        with held if held is not None else open_raster(local_path) as src:
             # Resolve window=None → full extent, mirroring open_header() semantics.
             if tile.window is None:
                 window = Window(0, 0, src.width, src.height)
@@ -536,7 +541,9 @@ def open_tile(
             yield _open_bytes(stack, clipped)
 
 
-def _resolve_local_or_windowed(tile: VirtualTile, file_ref, stack: ExitStack) -> str:
+def _resolve_local_or_windowed(
+    tile: VirtualTile, file_ref, stack: ExitStack, held_ok: bool = False
+) -> str:
     """Shared local-path resolver for open_tile, _open, and open_header.
 
     Returns a staged local path ready for rasterio.open, registering cleanup on
@@ -550,6 +557,9 @@ def _resolve_local_or_windowed(tile: VirtualTile, file_ref, stack: ExitStack) ->
     read (``open_windowed_via_fileref``) is handled inline by ``open_tile`` before
     this helper is called; if the FILE attempt succeeds, this helper is never
     reached.
+
+    ``held_ok``: the caller opens a VRT through its held source (:func:`_held_vrt`), so a VRT path is returned as it
+    is, without the probe a Volume path gets here.
     """
     raw = None
     # the reader's count of files in the tile's folder: lets open_raster skip listing a
@@ -564,6 +574,10 @@ def _resolve_local_or_windowed(tile: VirtualTile, file_ref, stack: ExitStack) ->
         # the dbfs:/ and file:/ spellings name the local (FUSE) path GDAL opens; the path is data, so the opener
         # (open_raster -> open_data, or the engine's virtual_source) judges it with the remote-path gate
         raw = to_local_path(tile.path)
+    if held_ok and _is_vrt_path(raw) and _holds_vrts():
+        # the caller reads a VRT here through its held source (_held_vrt), whose opener checks it (and stages it
+        # where it must) once: no probe a call
+        return raw
     local_path, is_temp = _stage_local_if_needed(raw)
     if is_temp:
         stack.callback(remove_staged, local_path)
@@ -880,8 +894,13 @@ def open_header(tile, file_ref=None) -> Iterator[DatasetReader]:
             # vt.window below picks the tile's part of it, as for a file
             src = _zarr_tiles.zarr_tile_header_view(vt)
         else:
-            local_path = _resolve_local_or_windowed(vt, file_ref, stack)
-            src = stack.enter_context(open_raster(local_path))
+            local_path = _resolve_local_or_windowed(
+                vt, file_ref, stack, held_ok=file_ref is None
+            )
+            held = _held_vrt(local_path) if file_ref is None else None
+            src = stack.enter_context(
+                held if held is not None else open_raster(local_path)
+            )
 
         # Parse pending instructions to reflect band-select / setsrid / nodata in header.
         bands, pending_crs, pending_nodata = _header_pending(vt.metadata)
@@ -1064,6 +1083,31 @@ class _TaskSources:
 
 _TASK_SOURCES = _TaskSources()
 atexit.register(_TASK_SOURCES.reset)
+
+
+def _is_vrt_path(path) -> bool:
+    return isinstance(path, str) and path.lower().endswith(".vrt")
+
+
+def _holds_vrts() -> bool:
+    """Whether a VRT read here is held (:func:`_held_vrt`): in a Spark task, or in a PySpark worker outside one."""
+    return _task_attempt_id() is not None or _in_spark_worker()
+
+
+def _held_vrt(local_path):
+    """The held open source of the VRT at *local_path* (``_TASK_SOURCES.source``), or None to open it per call.
+
+    A mosaic VRT names many files. Opened per call, each tile of it parses the XML again and opens again the members
+    its window reads (their headers and overviews, over FUSE on a Volume): a cost per tile that is not the tile's. A
+    VRT read in a Spark task is held for the task instead (for the worker process where there is no task context), as
+    the point reads hold their sources, so the next tile of the same mosaic reads from the open dataset: the members
+    GDAL opened stay open in its dataset pool. The held source is used again only while the VRT file has the same
+    inode, size, modification time and change time (``_file_identity``); a new task opens it again, so a member
+    rewritten in place is read anew by the next task. Outside a worker (a driver call) it is None: opened per call.
+    """
+    if not _is_vrt_path(local_path) or not _holds_vrts():
+        return None
+    return _TASK_SOURCES.source(local_path)
 
 
 class _SizeEstimate:

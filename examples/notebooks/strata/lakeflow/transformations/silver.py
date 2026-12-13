@@ -7,7 +7,18 @@ Albers ESRI:102039 are all accepted) and repaired with `st_makevalid`.
 from _bronze import current, fq
 from _config import cfg, paths
 from _operators import operator_by_api, p5_rows, permit_rows, wellbore_rows
-from _prep import harmonise_wells, prep_federal_land, prep_pipelines, prep_roads, prep_watersheds, to_silver
+from _prep import (
+    harmonise_wells,
+    prep_federal_land,
+    prep_nm_trust,
+    prep_pipelines,
+    prep_roads,
+    prep_tx_psf,
+    prep_ul_sections,
+    prep_watersheds,
+    public_land,
+    to_silver,
+)
 from pyspark import pipelines as dp
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
@@ -88,6 +99,26 @@ def silver_watersheds():
 def silver_federal_land():
     spark, c = _spark()
     return to_silver(prep_federal_land(current(spark, c, "bronze_padus_nm")))
+
+
+@dp.materialized_view(
+    name="silver_public_land",
+    comment=(
+        "Public and trust land of the basin as GEOMETRY(4326), one table for every owner: the federal land of silver_federal_land (BLM, with its "
+        "surface dissolved into feature blm_surface_nm, and other federal agencies), the New Mexico State Land Office trust surface "
+        "(NM State Trust), the Texas General Land Office Permanent School Fund tracts whose surface the State owns (TX PSF (GLO)) and the "
+        "University Lands sections (University Lands). owner_class says which; acres are the published ones for the federal and New Mexico "
+        "rows and measured on the ground (EPSG:5070) for the Texas ones."
+    ),
+)
+def silver_public_land():
+    spark, c = _spark()
+    return public_land(
+        spark.read.table("silver_federal_land"),
+        prep_nm_trust(current(spark, c, "bronze_nmslo_trust")),
+        prep_tx_psf(current(spark, c, "bronze_glo_psf")),
+        prep_ul_sections(current(spark, c, "bronze_ul_sections")),
+    )
 
 
 @dp.materialized_view(

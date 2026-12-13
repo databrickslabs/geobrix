@@ -54,9 +54,12 @@ from tiles import _vector as V  # noqa: E402
 STEPS = ("lod", "monster", "tiles", "publish")
 SCRATCH = "tile_rows_scratch"
 # tasks for the pyramid of each layer: Serverless runs one task for each partition
-PARTITIONS = {"wells": 64, "roads": 64, "pipelines": 16, "watersheds": 16, "federal_land": 16}
+PARTITIONS = {"wells": 64, "roads": 64, "pipelines": 16, "watersheds": 16, "public_land": 16}
 HERO_PARTITIONS = 32
-ATTRIBUTION = "USGS WBD and PAD-US, EIA pipelines, Texas RRC and New Mexico OCD wells, Overture Maps"
+ATTRIBUTION = (
+    "USGS WBD and PAD-US, New Mexico State Land Office, Texas General Land Office, University Lands (The University of Texas System), "
+    "EIA pipelines, Texas RRC and New Mexico OCD wells, Overture Maps"
+)
 MAX_ZOOM = monster.MAX_ZOOM
 
 
@@ -130,8 +133,8 @@ def build_lod(spark, c, layers):
 
 
 def hero_bands(spark, c):
-    """Vertices of the hero polygon in each band of `lod_federal_land`."""
-    lod = spark.table(fq(c, "lod_federal_land")).where(F.col("feature_id") == HERO_FEATURE_ID)
+    """Vertices of the hero polygon in each band of `lod_public_land`."""
+    lod = spark.table(fq(c, "lod_public_land")).where(F.col("feature_id") == HERO_FEATURE_ID)
     rows = lod.groupBy("band").agg(F.sum(monster.MONSTER.npoints(F.col("geom"))).alias("vertices")).orderBy("band").collect()
     return {r.band: r.vertices for r in rows}
 
@@ -192,7 +195,7 @@ def run_jobs(spark, c, layers, max_zoom):
     for layer in layers:
         for job in V.plan(layer, max_zoom):
             df = feature_frame(spark, c, layer, job.band)
-            if layer.name == "federal_land":
+            if layer.name == "public_land":
                 is_hero = F.col("feature_id") == HERO_FEATURE_ID
                 units = [("rest", df.where(~is_hero), job, PARTITIONS[layer.name])]
                 units += [("hero", df.where(is_hero), job._replace(zmin=z, zmax=z), HERO_PARTITIONS) for z in range(job.zmin, job.zmax + 1)]
@@ -312,7 +315,7 @@ def profile_stages(spark, c, n=200, z=12):
     from shapely.geometry import box
 
     rnd = random.Random(7)
-    hero = spark.table(fq(c, "lod_federal_land")).where((F.col("feature_id") == HERO_FEATURE_ID) & (F.col("band") == 3)).select("asset_id", "feature_id", "geom")
+    hero = spark.table(fq(c, "lod_public_land")).where((F.col("feature_id") == HERO_FEATURE_ID) & (F.col("band") == 3)).select("asset_id", "feature_id", "geom")
     piece = monster.cells(hero, zoom=monster.CELL_ZOOM).orderBy("cell_x", "cell_y").limit(1).select(V.MONSTER.to_wkb(F.col("geom")).alias("w")).collect()[0].w
     geom = shapely.from_wkb(bytes(piece))
     minx, miny, maxx, maxy = geom.bounds
@@ -336,7 +339,7 @@ def profile_stages(spark, c, n=200, z=12):
             local = M._to_tile_local(clipped, z, x, y, 4096)
             t_proj += time.perf_counter() - t
             t = time.perf_counter()
-            M.encode_layer([{"geometry": local, "properties": {"hero": 1}}], "federal_land", 4096)
+            M.encode_layer([{"geometry": local, "properties": {"hero": 1}}], "public_land", 4096)
             t_enc += time.perf_counter() - t
             feats += 1
         total = t_clip + t_proj + t_enc

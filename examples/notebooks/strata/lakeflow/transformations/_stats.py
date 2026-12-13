@@ -11,7 +11,7 @@ from pyspark.sql import functions as F
 # name, type, comment: the `assets` schema, with the comments Unity Catalog and the agent read.
 COLUMNS = [
     ("asset_id", "STRING", "The asset's key, strata.<layer>. One row per vector source."),
-    ("layer", "STRING", "The map layer the asset feeds: watersheds, federal_land, wells_tx, wells_nm, pipelines or roads."),
+    ("layer", "STRING", "The source layer of the asset: watersheds, federal_land, nm_trust, tx_psf, ul_sections, wells_tx, wells_nm, pipelines or roads. The four land layers are drawn together as the map layer public_land."),
     ("format", "STRING", "The format the source was published in (FileGDB, Shapefile, GeoJSON or GeoParquet)."),
     ("source_crs", "STRING", "The CRS of the source file as authority:code, before any transform to 4326."),
     ("source_srid", "INT", "The numeric SRID of the source CRS."),

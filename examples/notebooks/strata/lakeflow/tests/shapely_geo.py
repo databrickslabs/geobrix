@@ -106,6 +106,32 @@ def _union_list(items):
     return shapely.to_wkb(shapely.union_all(geoms)) if geoms else None
 
 
+_BASIN = shapely.box(-104.9, 30.6, -102.8, 32.9)
+
+
+@F.udf(BooleanType())
+def _in_basin(b, srid):
+    if b is None:
+        return None
+    g = shapely.from_wkb(b)
+    if int(srid) != 4326:
+        t = _transformer(int(srid))
+        g = shapely.transform(g, lambda xy: _stack(t, xy))
+    return bool(shapely.intersects(g, _BASIN))
+
+
+@F.udf(DoubleType())
+def _area_acres(b, srid):
+    if b is None:
+        return None
+    g = shapely.from_wkb(b)
+    key = ("area", int(srid))
+    if key not in _TRANSFORMERS:
+        _TRANSFORMERS[key] = Transformer.from_crs(_label(int(srid)), "EPSG:5070", always_xy=True)
+    t = _TRANSFORMERS[key]
+    return float(shapely.transform(g, lambda xy: _stack(t, xy)).area / 4046.8564224)
+
+
 @F.udf(DoubleType())
 def _bound(b, i):
     return None if b is None else float(shapely.from_wkb(b).bounds[i])
@@ -140,6 +166,12 @@ class ShapelyGeo:
 
     def union_agg(self, g):
         return _union_list(F.collect_list(g))
+
+    def in_basin(self, g, srid):
+        return _in_basin(g, srid)
+
+    def area_acres(self, g, srid):
+        return _area_acres(g, srid)
 
     def bbox_wkt_agg(self, g):
         x0, y0 = F.min(_bound(g, F.lit(0))), F.min(_bound(g, F.lit(1)))

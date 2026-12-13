@@ -2,7 +2,7 @@
 
 Pure frame builders, so a host test runs them; `tiles_task.py` runs them on Databricks.
 
-A tileset `vector_basin` has five layers. Each draws from a level-of-detail band by zoom level (`monster.band_for_zoom`):
+A tileset `vector_basin` has five layers (the land layer is `public_land`: federal, state trust and university land, each feature with its `owner_class`). Each draws from a level-of-detail band by zoom level (`monster.band_for_zoom`):
 `lod_<layer>` holds the simplified geometries and the original (band 3). Wells are points, so they have no bands and are
 tiled from the `wells` table. The layers start at z5, and the roads at z9, so the basin zooms are not full of roads.
 
@@ -41,11 +41,11 @@ TILESET = "vector_basin"
 EXTENT = 4096
 
 # name: the MVT layer; table: the silver table; lod: its level-of-detail table (None for points); first_zoom: its lowest zoom;
-# attrs: (tile property, silver column) pairs; the tile properties the map reads are `hero` (federal land) only.
+# attrs: (tile property, silver column) pairs; the tile properties the map reads are `owner_class` and `hero` (the BLM surface polygon) of the land layer.
 Layer = namedtuple("Layer", "name table lod first_zoom attrs")
 LAYERS = (
     Layer("watersheds", "silver_watersheds", "lod_watersheds", 5, (("huc_level", "huc_level"), ("huc", "huc"), ("name", "name"))),
-    Layer("federal_land", "silver_federal_land", "lod_federal_land", 5, (("name", "unit_name"), ("mang_name", "mang_name"), ("acres", "gis_acres"))),
+    Layer("public_land", "silver_public_land", "lod_public_land", 5, (("name", "name"), ("owner_class", "owner_class"), ("owner_name", "owner_name"), ("acres", "acres"))),
     Layer("pipelines", "silver_pipelines", "lod_pipelines", 5, (("pipeline_type", "pipeline_type"), ("operator", "operator"))),
     Layer("roads", "silver_roads", "lod_roads", 9, (("road_class", "road_class"),)),
     Layer("wells", "wells", None, 5, (("status", "status"), ("operator", "operator"), ("spud_year", "spud_date"), ("state", "state"), ("well_id", "well_id"))),
@@ -88,7 +88,7 @@ def bands_of(layer: Layer):
 def plan(layer: Layer, zmax: int = MAX_ZOOM):
     """The pyramid jobs of a layer: one for each band (for wells, one in all), with the zooms it covers.
 
-    `monsters` is True on a job that draws a band of a layer that may hold a monster polygon: the federal land and the
+    `monsters` is True on a job that draws a band of a layer that may hold a monster polygon: the public land and the
     watersheds, in whose band the feature with the most vertices is tiled by `cells`. A watershed job also names its HUC level.
     """
     if layer.lod is None:
@@ -104,7 +104,7 @@ def plan(layer: Layer, zmax: int = MAX_ZOOM):
                 if a <= b:
                     jobs.append(Job(layer.name, band, a, b, level, True))
         else:
-            jobs.append(Job(layer.name, band, zooms[0], zooms[-1], None, layer.name == "federal_land"))
+            jobs.append(Job(layer.name, band, zooms[0], zooms[-1], None, layer.name == "public_land"))
     return jobs
 
 
@@ -121,9 +121,9 @@ def zoom_of_layer(layer: Layer, z: int) -> bool:
 
 
 def attrs_column(layer: Layer, df, feature_col: str = "feature_id", omit=()):
-    """`df` with an `attrs` struct: the layer's tile properties, less those named in `omit`. Federal land adds `hero` (1 for the hero polygon, else 0)."""
+    """`df` with an `attrs` struct: the layer's tile properties, less those named in `omit`. The land layer adds `hero` (1 for the hero polygon, else 0)."""
     cols = [DERIVED_ATTRS.get(prop, lambda c: c)(F.col(src)).alias(prop) for prop, src in layer.attrs if src in df.columns and prop not in omit]
-    if layer.name == "federal_land":
+    if layer.name == "public_land":
         cols.append(F.when(F.col(feature_col) == HERO_FEATURE_ID, 1).otherwise(0).alias("hero"))
     return df.withColumn("attrs", F.struct(*cols))
 
@@ -178,7 +178,7 @@ def vector_layers_metadata():
     out = []
     for layer in LAYERS:
         fields = {prop: ("Number" if prop in NUMBER_ATTRS else "String") for prop, _ in layer.attrs}
-        if layer.name == "federal_land":
+        if layer.name == "public_land":
             fields["hero"] = "Number"
         zooms = sorted(z for j in plan(layer) for z in range(j.zmin, j.zmax + 1))
         out.append({"id": layer.name, "fields": fields, "minzoom": zooms[0], "maxzoom": zooms[-1]})

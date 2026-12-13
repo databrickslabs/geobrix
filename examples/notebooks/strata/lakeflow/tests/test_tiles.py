@@ -11,7 +11,7 @@ import shapely
 from monster import BANDS
 from monster_geo import MONSTER_SHAPELY as GEO
 from pyspark.sql import functions as F
-from pyspark.sql.types import BinaryType, StringType, StructField, StructType
+from pyspark.sql.types import BinaryType, DoubleType, StringType, StructField, StructType
 
 import pytest
 
@@ -26,8 +26,10 @@ SCHEMA = StructType(
     [
         StructField("asset_id", StringType()),
         StructField("feature_id", StringType()),
-        StructField("unit_name", StringType()),
-        StructField("mang_name", StringType()),
+        StructField("name", StringType()),
+        StructField("owner_class", StringType()),
+        StructField("owner_name", StringType()),
+        StructField("acres", DoubleType()),
         StructField("geom", BinaryType()),
     ]
 )
@@ -39,14 +41,14 @@ def decode(blob):
 
 
 def federal(spark, rows):
-    return spark.createDataFrame([("strata.federal_land", fid, name, "BLM", shapely.to_wkb(g)) for fid, name, g in rows], SCHEMA)
+    return spark.createDataFrame([("strata.federal_land", fid, name, "BLM", "BLM", 100.0, shapely.to_wkb(g)) for fid, name, g in rows], SCHEMA)
 
 
 # --- the plan ----------------------------------------------------------------------------------------------------------
 
 
 def test_the_layers_are_the_ones_the_map_reads():
-    assert [layer.name for layer in V.LAYERS] == ["watersheds", "federal_land", "pipelines", "roads", "wells"]
+    assert [layer.name for layer in V.LAYERS] == ["watersheds", "public_land", "pipelines", "roads", "wells"]
     assert V.TILESET == "vector_basin"
 
 
@@ -59,12 +61,12 @@ def test_every_layer_covers_its_zooms_once():
 
 def test_roads_start_at_z9_and_the_others_at_z5():
     assert min(j.zmin for j in V.plan(V.BY_NAME["roads"])) == 9
-    assert [min(j.zmin for j in V.plan(V.BY_NAME[n])) for n in ("watersheds", "federal_land", "pipelines", "wells")] == [5] * 4
+    assert [min(j.zmin for j in V.plan(V.BY_NAME[n])) for n in ("watersheds", "public_land", "pipelines", "wells")] == [5] * 4
     assert not V.zoom_of_layer(V.BY_NAME["roads"], 8) and V.zoom_of_layer(V.BY_NAME["roads"], 9)
 
 
 def test_each_zoom_reads_its_band_and_the_roads_have_no_band_0():
-    fed = V.plan(V.BY_NAME["federal_land"])
+    fed = V.plan(V.BY_NAME["public_land"])
     assert [(j.band, j.zmin, j.zmax) for j in fed] == [(0, 5, 7), (1, 8, 10), (2, 11, 13), (3, 14, 15)]
     assert [(j.band, j.zmin, j.zmax) for j in V.plan(V.BY_NAME["roads"])] == [(1, 9, 10), (2, 11, 13), (3, 14, 15)]
     assert [(j.band, j.zmin, j.zmax, j.keep_every) for j in V.plan(V.BY_NAME["wells"])] == [(None, 5, 7, 16), (None, 8, 8, 8), (None, 9, 9, 2), (None, 10, 11, 1), (None, 12, 15, 1)]
@@ -76,15 +78,15 @@ def test_each_watershed_level_draws_in_its_own_zooms():
 
 
 def test_lod_layers_are_the_layers_with_bands():
-    assert [layer.name for layer in V.lod_layers()] == ["watersheds", "federal_land", "pipelines", "roads"]
+    assert [layer.name for layer in V.lod_layers()] == ["watersheds", "public_land", "pipelines", "roads"]
     assert len(BANDS) == 4
 
 
 def test_vector_layers_metadata_names_each_layer_and_its_zooms():
     meta = {m["id"]: m for m in V.vector_layers_metadata()}
-    assert set(meta) == {"watersheds", "federal_land", "pipelines", "roads", "wells"}
+    assert set(meta) == {"watersheds", "public_land", "pipelines", "roads", "wells"}
     assert (meta["roads"]["minzoom"], meta["roads"]["maxzoom"]) == (9, 15)
-    assert meta["federal_land"]["fields"]["hero"] == "Number"
+    assert meta["public_land"]["fields"]["hero"] == "Number"
 
 
 # --- the tiles ---------------------------------------------------------------------------------------------------------
@@ -94,24 +96,40 @@ def test_the_hero_polygon_carries_hero_1_and_the_rest_hero_0(spark):
     hero = shapely.box(-103.7, 31.8, -103.3, 32.2)
     other = shapely.box(-103.1, 31.8, -102.9, 32.0)
     df = federal(spark, [("blm_surface_nm", "BLM surface", hero), ("fl-1", "Park", other)])
-    job = [j for j in V.plan(V.BY_NAME["federal_land"]) if j.band == 0][0]
-    tiles = V.tile_rows(df, V.BY_NAME["federal_land"], job, geo=GEO).collect()
+    job = [j for j in V.plan(V.BY_NAME["public_land"]) if j.band == 0][0]
+    tiles = V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO).collect()
     assert {t.z for t in tiles} == {5, 6, 7}
     seen = {}
     for t in tiles:
         layers = decode(t.mvt_bytes)
-        assert set(layers) == {"federal_land"}
-        for f in layers["federal_land"]["features"]:
+        assert set(layers) == {"public_land"}
+        for f in layers["public_land"]["features"]:
             seen.setdefault(f["properties"]["name"], set()).add(f["properties"]["hero"])
-            assert f["properties"]["mang_name"] == "BLM"
+            assert (f["properties"]["owner_class"], f["properties"]["owner_name"], f["properties"]["acres"]) == ("BLM", "BLM", 100.0)
     assert seen == {"BLM surface": {1}, "Park": {0}}
 
 
+def test_a_state_or_university_feature_carries_its_owner_class_and_is_not_the_hero(spark):
+    rows = [
+        ("strata.tx_psf", "psf-1", "School land 04-1", "TX PSF (GLO)", "Permanent School Fund", 640.0, shapely.box(-103.9, 31.5, -103.88, 31.52)),
+        ("strata.ul_sections", "ul-1", "Block 13, Section 5, Andrews County", "University Lands", "University of Texas System (Permanent University Fund)", 459.5, shapely.box(-102.9, 32.3, -102.88, 32.32)),
+        ("strata.nm_trust", "nm-1", "State trust land, T19S R30E", "NM State Trust", "Common Schools", 160.0, shapely.box(-103.5, 32.2, -103.48, 32.22)),
+    ]
+    df = spark.createDataFrame([(a, f, n, c, o, ac, shapely.to_wkb(g)) for a, f, n, c, o, ac, g in rows], SCHEMA)
+    job = [j for j in V.plan(V.BY_NAME["public_land"]) if j.band == 3][0]
+    got = {}
+    for t in V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO).collect():
+        for f in decode(t.mvt_bytes)["public_land"]["features"]:
+            p = f["properties"]
+            got[p["name"]] = (p["owner_class"], p["owner_name"], p["acres"], p["hero"])
+    assert got == {r[2]: (r[3], r[4], r[5], 0) for r in rows}
+
+
 def _per_tile(tiles):
-    """`{(z, x, y): (features, area in tile pixels)}` of the federal_land layer."""
+    """`{(z, x, y): (features, area in tile pixels)}` of the public_land layer."""
     out = {}
     for t in tiles:
-        feats = decode(t.mvt_bytes)["federal_land"]["features"]
+        feats = decode(t.mvt_bytes)["public_land"]["features"]
         n, a = out.get((t.z, t.x, t.y), (0, 0.0))
         out[(t.z, t.x, t.y)] = (n + len(feats), a + sum(shapely.geometry.shape(f["geometry"]).area for f in feats))
     return out
@@ -122,9 +140,9 @@ def test_a_monster_cut_into_cells_gives_the_same_tiles(spark):
     without the cut: a tile at the cell edge has no outline there."""
     big = shapely.box(-104.6, 31.5, -102.8, 32.5)
     df = federal(spark, [("blm_surface_nm", "BLM surface", big)])
-    job = V.Job("federal_land", 3, 9, 11, None, True)
-    whole = _per_tile(V.tile_rows(df, V.BY_NAME["federal_land"], job, geo=GEO, monsters=False).collect())
-    cut = _per_tile(V.tile_rows(df, V.BY_NAME["federal_land"], job, geo=GEO, monsters=True, cell_zoom=7, threshold=2).collect())
+    job = V.Job("public_land", 3, 9, 11, None, True)
+    whole = _per_tile(V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, monsters=False).collect())
+    cut = _per_tile(V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, monsters=True, cell_zoom=7, threshold=2).collect())
     assert set(whole) == set(cut) and len(whole) > 50
     assert all(n == 1 for n, _ in whole.values())
     assert all(n == 1 for n, _ in cut.values()), {k: v for k, v in cut.items() if v[0] != 1}
@@ -136,13 +154,13 @@ def test_a_cut_polygon_has_no_edge_on_the_cell_line(spark):
     """In the tile just west of the cell line (x 215 at z10), the polygon runs on into the buffer: it reaches past x = 4096."""
     big = shapely.box(-104.6, 31.5, -102.8, 32.5)
     df = federal(spark, [("blm_surface_nm", "BLM surface", big)])
-    job = V.Job("federal_land", 3, 10, 10, None, True)
-    tiles = V.tile_rows(df, V.BY_NAME["federal_land"], job, geo=GEO, monsters=True, cell_zoom=7, threshold=2).collect()
+    job = V.Job("public_land", 3, 10, 10, None, True)
+    tiles = V.tile_rows(df, V.BY_NAME["public_land"], job, geo=GEO, monsters=True, cell_zoom=7, threshold=2).collect()
     west = [t for t in tiles if t.x == 215]
     assert west
     reach = []
     for t in west:
-        for f in decode(t.mvt_bytes)["federal_land"]["features"]:
+        for f in decode(t.mvt_bytes)["public_land"]["features"]:
             reach.append(max(c[0] for c in shapely.geometry.shape(f["geometry"]).exterior.coords))
     assert reach and all(r > 4096 for r in reach), reach
 
@@ -296,7 +314,7 @@ def test_pyramid_tiles_round_trip_through_pmtiles(tmp_path, delta_spark):
     small_layer = small_layer.withColumn("attrs", F.struct("name", "hero"))
     from databricks.labs.gbx.vectorx import functions as vx
 
-    pyramid = vx.st_asmvt_pyramid(small_layer, "geom_wkb", "attrs", 5, 7, "federal_land", 4096).select("z", "x", "y", "mvt_bytes")
+    pyramid = vx.st_asmvt_pyramid(small_layer, "geom_wkb", "attrs", 5, 7, "public_land", 4096).select("z", "x", "y", "mvt_bytes")
     table = f"strata_rt.{V.TILE_TABLE}"
     V.write_tileset(spark, V.gzip_tiles(pyramid), table, "vector_basin", metadata={"name": "vector_basin", "vector_layers": V.vector_layers_metadata()}, tile_compression="gzip")
     before = _signature(spark, table, "vector_basin")
@@ -314,8 +332,8 @@ def test_pyramid_tiles_round_trip_through_pmtiles(tmp_path, delta_spark):
     assert props["gbx.tiles.tile_compression"] == "gzip" and props["gbx.tiles.tile_type"] == "mvt"
     stored = [bytes(r.tile) for r in spark.table(table).select("tile").collect()]
     assert all(b[:2] == b"\x1f\x8b" for b in stored)  # every merged tile is gzip
-    assert {f["properties"]["hero"] for b in stored for f in decode(b)["federal_land"]["features"]} == {0, 1}
-    assert {m["id"] for m in info["metadata"]["vector_layers"]} == {"watersheds", "federal_land", "pipelines", "roads", "wells"}
+    assert {f["properties"]["hero"] for b in stored for f in decode(b)["public_land"]["features"]} == {0, 1}
+    assert {m["id"] for m in info["metadata"]["vector_layers"]} == {"watersheds", "public_land", "pipelines", "roads", "wells"}
 
     assert V.check_archive_matches_table(spark, table, archive, "vector_basin", n=64) == len(before)  # every tile of this small set is sampled
 
@@ -341,7 +359,7 @@ def _archive(tmp_path, tiles):
 
 def test_the_archive_check_finds_a_tile_whose_bytes_differ_or_that_is_missing(tmp_path):
     """The table and the archive are meant to hold identical bytes (the engines serve one, the file route the other)."""
-    blob = lambda n: gzip.compress(mapbox_vector_tile.encode({"name": "federal_land", "features": [{"geometry": f"POINT({n} {n})", "properties": {"hero": 1}}]}), 6, mtime=0)  # noqa: E731
+    blob = lambda n: gzip.compress(mapbox_vector_tile.encode({"name": "public_land", "features": [{"geometry": f"POINT({n} {n})", "properties": {"hero": 1}}]}), 6, mtime=0)  # noqa: E731
     table = {(5, 6, 12): blob(1), (6, 13, 25): blob(2), (7, 27, 51): blob(3)}
     raw = _archive(tmp_path, table)
     assert V.archive_mismatches(table, raw) == []
@@ -366,7 +384,7 @@ def test_the_mvt_tilesets_have_their_own_tile_table():
 
 
 def _mvt(x):
-    return bytes(mapbox_vector_tile.encode({"name": "federal_land", "features": [{"geometry": f"POINT({x} {x})", "properties": {"hero": x % 2}}]}))
+    return bytes(mapbox_vector_tile.encode({"name": "public_land", "features": [{"geometry": f"POINT({x} {x})", "properties": {"hero": x % 2}}]}))
 
 
 def _tiles(spark, keys):

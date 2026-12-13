@@ -17,6 +17,11 @@ from pyspark.sql.types import BinaryType
 GEOM = "geom_src"  # the geometry in its source CRS
 SRID = "srid"  # its SRID, an int
 WGS84 = 4326
+# The Delaware Basin window, (minx, miny, maxx, maxy) in WGS 84 lon/lat: the same box as `land/sources.py` `BASIN_BBOX` (a test pins that).
+BASIN_BBOX = (-104.9, 30.6, -102.8, 32.9)
+BASIN_WKT = "POLYGON((-104.9 30.6, -102.8 30.6, -102.8 32.9, -104.9 32.9, -104.9 30.6))"
+ACRE_M2 = 4046.8564224  # square metres in an acre
+EQUAL_AREA = 5070  # NAD83 / Conus Albers: the CRS an area is measured in
 
 
 class ProductGeo:
@@ -52,6 +57,15 @@ class ProductGeo:
 
     def union_agg(self, g: Column) -> Column:
         return F.call_function("st_union_agg", g)
+
+    def in_basin(self, g: Column, srid: Column) -> Column:
+        """True when the geometry (in its source CRS) meets the basin window. `st_transform` reads the source CRS from the geometry."""
+        window = F.call_function("st_setsrid", F.call_function("try_to_geometry", F.lit(BASIN_WKT)), F.lit(WGS84))
+        return F.call_function("st_intersects", F.call_function("st_transform", g, F.lit(WGS84)), window)
+
+    def area_acres(self, g: Column, srid: Column = None) -> Column:
+        """The area of a geometry in its source CRS, in acres, measured on the equal-area CRS EPSG:5070 (`srid` is read from the geometry here)."""
+        return F.call_function("st_area", F.call_function("st_transform", g, F.lit(EQUAL_AREA))) / F.lit(ACRE_M2)
 
     def bbox_wkt_agg(self, g: Column) -> Column:
         return F.call_function("st_astext", F.call_function("st_envelope_agg", g))

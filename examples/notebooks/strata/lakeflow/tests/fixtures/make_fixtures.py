@@ -8,6 +8,9 @@
 | `wells_tx` | GeoJSON | EPSG:4326 | four wells in the RRC schema |
 | `pipelines` | GeoJSON | EPSG:3857 | two lines |
 | `overture_roads` | GeoParquet with no CRS in its metadata | OGC:CRS84 | two segments |
+| `nmslo_trust` | Shapefile in a zip | EPSG:26913 | State Land Office subdivisions: four touching surface ones, a subsurface-only one, one in another township, one outside the basin |
+| `glo_psf` | GeoJSON | EPSG:3857 | GLO Permanent School Fund tracts: two the State owns the surface of, one with `DeedAcres` 0, two with the surface sold |
+| `ul_sections` | GeoJSON | EPSG:3857 | two University Lands sections |
 
 Each `make_*` returns what `read_fixture` needs: `(format, path, options)`.
 """
@@ -22,6 +25,7 @@ import geopandas as gpd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
+import shapely.affinity
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 
 # New Mexico in USA Contiguous Albers (ESRI:102039), metres
@@ -175,6 +179,73 @@ def make_overture_roads(root: Path):
     return "geoparquet", str(folder / "overture_roads.parquet"), {}
 
 
+def _projected(lon, lat, size_m, srid):
+    """A square of `size_m` metres whose south-west corner is at lon/lat (WGS 84), in the CRS `srid`."""
+    from pyproj import Transformer
+
+    t = Transformer.from_crs("EPSG:4326", f"EPSG:{srid}", always_xy=True)
+    x, y = t.transform(lon, lat)
+    return box(x, y, x + size_m, y + size_m)
+
+
+def make_nmslo_trust(root: Path):
+    """Four 40-acre subdivisions of T19S R30E that touch (two surface, two surface and subsurface, all beneficiary 01) are one polygon after the
+    dissolve. A subsurface-only one is not trust surface. One of T20S R30E (beneficiary 02) is its own. One at Albuquerque is outside the basin."""
+    side = 402.34  # a quarter-quarter section is 1/16 of a square mile
+    cols = ["Meridian", "Township", "Range", "Section", "SurveyType", "Aliquot", "Benef_Surf", "Benef_SubS", "Acres_Surf", "Acres_SubS", "OwnCode", "geometry"]
+    x0, y0 = -103.5, 32.2
+    rows = []
+    for i, (code, aliquot) in enumerate([(0, "NWNW"), (2, "NENW"), (0, "SWNW"), (2, "SENW")]):
+        g = _projected(x0, y0, side, 26913)
+        dx, dy = (i % 2) * side, (i // 2) * side
+        rows.append(("23", "0190S", "0300E", "05", "A", aliquot, "01", "01" if code == 2 else None, 40.0, 40.0 if code == 2 else 0.0, code, shapely.affinity.translate(g, dx, dy)))
+    rows.append(("23", "0190S", "0300E", "06", "A", "NWNW", None, "01", 0.0, 40.0, 1, shapely.affinity.translate(_projected(x0, y0, side, 26913), 5000, 0)))
+    rows.append(("23", "0200S", "0300E", "05", "A", "NWNW", "02", None, 40.0, 0.0, 0, shapely.affinity.translate(_projected(x0, y0, side, 26913), 0, -9000)))
+    rows.append(("23", "0100N", "0030E", "05", "A", "NWNW", "01", None, 40.0, 0.0, 0, _projected(-106.6, 35.1, side, 26913)))
+    gdf = gpd.GeoDataFrame(rows, columns=cols, crs="EPSG:26913")
+    folder = root / "nmslo_trust"
+    folder.mkdir(parents=True)
+    gdf.to_file(folder / "slo_STLStatus_Combined.shp", driver="ESRI Shapefile")
+    with zipfile.ZipFile(folder / "slo_STLStatusCombined.zip", "w") as z:
+        for f in sorted(folder.glob("slo_STLStatus_Combined.*")):
+            z.write(f, f.name)
+            f.unlink()
+    return "shapefile_gbx", str(folder / "slo_STLStatusCombined.zip"), {}
+
+
+def make_glo_psf(root: Path):
+    """School land (04) and surface-only acquired land (17) are the State's surface; 07 (Relinquishment Act) and 28 (hard minerals) are not.
+    One 04 tract is a part of a larger tract and carries `DeedAcres` 0."""
+    one_mile = 1609.344
+    cols = ["OBJECTID", "Grantee", "ControlNumber", "County", "DeedAcres", "LandType", "GlobalID", "geometry"]
+    rows = [
+        (1, "", "04-020099", "Reeves", 640.0, "04", "g-1", _projected(-103.9, 31.5, one_mile, 3857)),
+        (2, "", "04-020099", "Reeves", 0.0, "04", "g-2", _projected(-103.85, 31.5, one_mile / 2, 3857)),
+        (3, "TX GRANTEE", "17-000123", "Loving", 320.0, "17", "g-3", _projected(-103.8, 31.9, one_mile, 3857)),
+        (4, "QUAID", "07-034773", "Culberson", 626.0, "07", "g-4", _projected(-104.5, 31.6, one_mile, 3857)),
+        (5, "MINES", "28-000009", "Pecos", 80.0, "28", "g-5", _projected(-103.2, 31.3, one_mile, 3857)),
+    ]
+    gdf = gpd.GeoDataFrame(rows, columns=cols, crs="EPSG:3857")
+    folder = root / "glo_psf"
+    folder.mkdir(parents=True)
+    gdf.to_file(folder / "glo_psf.geojson", driver="GeoJSON")
+    return "geojson_gbx", str(folder / "glo_psf.geojson"), {}
+
+
+def make_ul_sections(root: Path):
+    one_mile = 1609.344
+    cols = ["OBJECTID", "sectionnum", "blocknum", "region", "county", "globalid", "geometry"]
+    rows = [
+        (1, "5", "13", "North", "ANDREWS", "{9A42A818-0001}", _projected(-102.9, 32.3, one_mile, 3857)),
+        (2, "38", "B4", "South", "WARD", "{D2F8BA80-0002}", _projected(-103.1, 31.6, one_mile, 3857)),
+    ]
+    gdf = gpd.GeoDataFrame(rows, columns=cols, crs="EPSG:3857")
+    folder = root / "ul_sections"
+    folder.mkdir(parents=True)
+    gdf.to_file(folder / "ul_sections.geojson", driver="GeoJSON")
+    return "geojson_gbx", str(folder / "ul_sections.geojson"), {}
+
+
 MAKERS = {
     "padus_nm": make_padus_nm,
     "padus_nm_invalid_blm": lambda root: make_padus_nm(root, invalid_blm=True, folder_name="padus_nm_invalid_blm"),
@@ -183,6 +254,9 @@ MAKERS = {
     "wells_tx": make_wells_tx,
     "pipelines": make_pipelines,
     "overture_roads": make_overture_roads,
+    "nmslo_trust": make_nmslo_trust,
+    "glo_psf": make_glo_psf,
+    "ul_sections": make_ul_sections,
 }
 
 

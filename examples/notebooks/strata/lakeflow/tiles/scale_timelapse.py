@@ -197,11 +197,14 @@ def tiles(spark, c):
             frame = frame.unionByName(f)
         meta = {"name": TILESET, "description": "NAIP aerial imagery of every Texas flight 2012-2024 over the hero lease's window, one slice a year",
                 "attribution": "USDA Farm Production and Conservation Business Center, NAIP"}  # fmt: skip
-        t1 = time.time()
-        gbx_tiles_write(frame.withColumn("tileset", F.lit(TILESET)), table, mode="overwrite", time_col=TIME_COL, tileset_col="tileset",
-                        payload_col="bytes", tile_type="webp", metadata=meta)  # fmt: skip
+        def write(df):
+            return gbx_tiles_write(df, table, mode="overwrite", time_col=TIME_COL, tileset_col="tileset", payload_col="bytes",
+                                   tile_type="webp", metadata=meta)  # fmt: skip
+
+        done = T.render_then_write(spark, frame.withColumn("tileset", F.lit(TILESET)), f"{table}_render", write)
+        say(f"RENDER {done.tiles:,} tiles in {done.render_s:.0f}s ({done.render_s_per_tile:.3f} s/tile); WRITE {done.write_s:.0f}s")
         counts = {r[TIME_COL]: r["n"] for r in spark.table(table).groupBy(TIME_COL).agg(F.count("*").alias("n")).collect()}
-        say(f"TILES {TILESET}: {sum(counts.values()):,} WebP tiles z{ZOOMS[0]}-{ZOOMS[1]} in {table}, per year {dict(sorted(counts.items()))} ({time.time() - t1:.0f}s)")
+        say(f"TILES {TILESET}: {sum(counts.values()):,} WebP tiles z{ZOOMS[0]}-{ZOOMS[1]} in {table}, per year {dict(sorted(counts.items()))}")
         for year in groups:
             path = f"{p['tiles']}/{TILESET}_{year}.pmtiles"
             gbx_tiles_to_pmtiles(spark, table, path, time=int(year), tileset=TILESET, metadata={**meta, "name": f"{TILESET}_{year}"})

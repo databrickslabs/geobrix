@@ -46,3 +46,29 @@ def test_a_picture_two_pixels_wider_than_the_grid_is_the_windows_picture(tmp_pat
             d.write(np.zeros((1, 1, 1), "uint8"), window=rasterio.windows.Window(0, 0, 1, 1))
         assert S.picture_ok(str(cog), NAIP_BBOX) is ok
     assert not S.picture_ok(str(tmp_path / "none.cog"), NAIP_BBOX)
+
+
+def test_the_render_lands_in_a_plain_table_once_before_the_tile_writer_reads_it(spark):
+    from pyspark.sql import functions as F
+    from tiles import _raster as T
+
+    renders = spark.sparkContext.accumulator(0)
+
+    @F.udf("binary")
+    def render(i):
+        renders.add(1)
+        return bytes([i])
+
+    frame = spark.range(5).select(F.lit(12).alias("z"), F.col("id").cast("int").alias("x"), F.lit(0).alias("y"), render(F.col("id").cast("int")).alias("bytes"))
+    seen = {}
+
+    def write(df):
+        seen["plan"] = df._jdf.queryExecution().optimizedPlan().toString()
+        seen["rows"] = df.count()
+        return "written"
+
+    got = T.render_then_write(spark, frame, "default.tl_render_probe", write)
+    assert got.out == "written" and got.tiles == 5 and renders.value == 5  # rendered once, into the table
+    assert seen["rows"] == 5 and "tl_render_probe" in seen["plan"] and renders.value == 5  # the writer reads the table, not the render
+    assert got.render_s >= 0 and got.write_s >= 0 and got.render_s_per_tile == pytest.approx(got.render_s / 5)
+    assert not spark.catalog.tableExists("default.tl_render_probe")

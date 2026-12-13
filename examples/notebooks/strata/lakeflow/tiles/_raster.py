@@ -182,6 +182,30 @@ def pyramid_frame(spark, jobs, fmt="PNG", size=256, resampling="bilinear", resca
     return only_format(frame, fmt)
 
 
+Rendered = namedtuple("Rendered", "out tiles render_s write_s render_s_per_tile")
+
+
+def render_then_write(spark, frame, scratch_table, write):
+    """Render the lazy tile `frame` into the plain Delta table `scratch_table`, then `write(df)` from that table: `Rendered`.
+
+    A tile writer evaluates its source once, inside its own stage write, so a timer around it counts the render (the
+    `gbx_rst_fromfile` reads and the pyramid) as writing. Here each has its own clock: `render_s` is the render, `write_s` the
+    tile writer from rows already made. The scratch table is dropped after a write that succeeds and kept after one that
+    fails, so the tiles can be looked at.
+    """
+    import time
+
+    t0 = time.time()
+    frame.write.mode("overwrite").saveAsTable(scratch_table)
+    render_s = time.time() - t0
+    tiles = spark.table(scratch_table).count()
+    t1 = time.time()
+    out = write(spark.table(scratch_table))
+    write_s = time.time() - t1
+    spark.sql(f"DROP TABLE IF EXISTS {scratch_table}")
+    return Rendered(out, tiles, render_s, write_s, render_s / tiles if tiles else 0.0)
+
+
 def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None):
     """Write `frame` (`z`, `x`, `y`, `bytes`) to the tile table as one tileset; the other tilesets stay as they are.
 

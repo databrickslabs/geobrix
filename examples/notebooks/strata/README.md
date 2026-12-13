@@ -11,31 +11,33 @@ The example is a Lakeflow bundle. It prepares the data once, serves it from the 
 
 ### Capabilities
 
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 9 functions.
 - [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 6 Python helpers.
-- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 6 functions.
 - [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 2 functions, 4 Python helpers.
 - [Raster statistics, sampling and zonal statistics](https://databrickslabs.github.io/geobrix/docs/api/raster-sampling): 5 functions.
 - [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 5 functions.
 - [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 4 functions.
 - [GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie](https://databrickslabs.github.io/geobrix/docs/api/uc-functions): 4 Python helpers.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 3 formats.
 - [Convert rasters to vectors and vectors to rasters (rasterize, polygonize, contour)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
 - [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles): 3 functions.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 3 formats.
-- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers/overview): 2 formats.
+- [Advanced raster work: run GDAL, rasterio and your own code on tiles](https://databrickslabs.github.io/geobrix/docs/advanced/overview): 1 function.
+- [Geometry validity, cleaning and coverage checks](https://databrickslabs.github.io/geobrix/docs/api/geometry-validity): 1 function.
 - [GeoParquet, Databricks spatial types and Delta, Iceberg and Parquet tables](https://databrickslabs.github.io/geobrix/docs/readers/geoparquet): 1 Python helper.
 - [Surfaces, subdividing large geometries and legacy geometry migration](https://databrickslabs.github.io/geobrix/docs/api/subdivide-geometries): 1 function.
 
 ### Functions called
 
-29 functions, by SQL name. The Python API drops the `gbx_` prefix.
+34 functions, by SQL name. The Python API drops the `gbx_` prefix.
 
-`gbx_rst_align_to`, `gbx_rst_avg`, `gbx_rst_clip`, `gbx_rst_cog_convert`, `gbx_rst_color_relief`, `gbx_rst_contour`, `gbx_rst_fromfile`, `gbx_rst_hillshade`, `gbx_rst_histogram`, `gbx_rst_isoband`, `gbx_rst_mapalgebra`, `gbx_rst_ndvi`, `gbx_rst_pixelheight`, `gbx_rst_pixelwidth`, `gbx_rst_polygonize`, `gbx_rst_resample_to_res`, `gbx_rst_sample`, `gbx_rst_samplepoints`, `gbx_rst_slope`, `gbx_rst_stats_partial`, `gbx_rst_terraindecode`, `gbx_rst_terrainpyramid`, `gbx_rst_threshold`, `gbx_rst_tooverlappingtiles`, `gbx_rst_viewshed`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`, `gbx_st_subdivide`, `gbx_tile_id`
+`gbx_rst_align_to`, `gbx_rst_avg`, `gbx_rst_band`, `gbx_rst_clip`, `gbx_rst_cog_convert`, `gbx_rst_color_relief`, `gbx_rst_contour`, `gbx_rst_frombands`, `gbx_rst_fromfile`, `gbx_rst_gdal`, `gbx_rst_hillshade`, `gbx_rst_histogram`, `gbx_rst_initnodata`, `gbx_rst_isoband`, `gbx_rst_mapalgebra`, `gbx_rst_ndvi`, `gbx_rst_pixelheight`, `gbx_rst_pixelwidth`, `gbx_rst_polygonize`, `gbx_rst_resample_to_res`, `gbx_rst_sample`, `gbx_rst_samplepoints`, `gbx_rst_slope`, `gbx_rst_stats_partial`, `gbx_rst_terraindecode`, `gbx_rst_terrainpyramid`, `gbx_rst_threshold`, `gbx_rst_tooverlappingtiles`, `gbx_rst_viewshed`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`, `gbx_st_simplifypreservetopology`, `gbx_st_subdivide`, `gbx_tile_id`
 
 Python helpers: `genie.agent.ask`, `genie.space.apply_space`, `genie.space.build_serialized_space`, `geoparquet.gbx_geoparquet_read`, `pmtiles.pmtiles_info`, `sample.ArcGisFeatureDownloader`, `sample.DemDownloader`, `sample.NaipDownloader`, `sample.OvertureClient`, `sample.fetch_files`, `sample.raster_valid`, `tiles.functions.gbx_tiles_tilejson`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`.
 
 ### Formats
 
-[`cog_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/cog), [`file_gdb_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/filegdb), [`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson), [`gtiff_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geotiff), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
+[`cog_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/cog), [`file_gdb_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/filegdb), [`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson), [`gtiff_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geotiff), [`raster_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/raster), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
 
 ### Compute and products
 

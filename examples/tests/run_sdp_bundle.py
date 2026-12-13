@@ -8,8 +8,11 @@ Steps, each stopping the command on a failure:
    ``--var``. The wheel's environment must be the bundle's ``environment_version``.
 2. ``databricks bundle plan``: a plan that deletes or recreates a resource stops here. Deleting a pipeline drops its
    tables, so this command never does it; it prints one line for the orchestrator.
-3. ``databricks bundle deploy`` (no ``--auto-approve``), then ``bundle summary`` for the job and pipeline ids.
-4. The run: the bundle's job (``run_now``, one idempotency token; ``--only`` for some tasks), or with
+3. ``databricks bundle deploy`` (no ``--auto-approve``), then ``bundle summary`` for the job and pipeline ids. The
+   deployment is stamped there (``deploy_stamp``).
+4. The run: first the job must be idle: while it is busy the command waits up to ``--max-wait-min`` (default 10), then
+   exits non-zero without starting anything. Then the deployment is stamped again; if it differs (another deploy
+   landed) the command refuses. Only then the bundle's job (``run_now``, one idempotency token; ``--only`` for some tasks), or with
    ``--pipeline-only`` one pipeline update. It is polled to its end within ``--timeout-min``; on time-out it is
    cancelled. A failed flow or update of the bundle's pipeline (an ERROR event of this run) stops it at once.
    A pipeline whose update failed is stopped: outside development mode Lakeflow retries a failed update by itself.
@@ -25,12 +28,14 @@ Usage: see scripts/commands/gbx-test-sdp.md.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import pathlib
 import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 from typing import Callable, Optional
 
@@ -45,6 +50,9 @@ BUNDLES = {
 }
 DEFAULT_TIMEOUT_MIN = 30
 DEFAULT_POLL_SECS = 30
+DEFAULT_MAX_WAIT_MIN = 10
+_clock = time.time  # the wait reads these two names, so a test can swap them
+_nap = time.sleep
 _DESTRUCTIVE = ("delete", "recreate")
 
 
@@ -198,6 +206,80 @@ def drop_hint(message: str) -> Optional[str]:
             "this command drops nothing: the orchestrator decides")
 
 
+# ---------------------------------------------------------------------------------------------- the guards
+
+
+def run_path(url: Optional[str], job_id=None, run_id=None) -> str:
+    """The URL path of a run page without scheme, host or query: logs may be committed, and the host names a workspace."""
+    if url:
+        u = urllib.parse.urlparse(url)
+        path = u.path + (f"#{u.fragment}" if u.fragment else "")
+        if u.path.strip("/") or u.fragment:
+            return path
+    return f"/jobs/{job_id}/runs/{run_id}"
+
+
+def active_run(w, job_id: int) -> Optional[int]:
+    """The id of a run of the job that has not ended, or None."""
+    for r in w.jobs.list_runs(job_id=job_id, active_only=True):
+        return getattr(r, "run_id", None)
+    return None
+
+
+def wait_until_idle(w, job_id: int, max_wait_min: int, poll_s: int, say=print, now=None, sleep=None) -> Optional[int]:
+    """Wait up to ``max_wait_min`` for the job to have no active run. None once it is idle, else the active run's id
+    (the caller gives up). ``max_wait_min`` 0 looks once and does not wait."""
+    now, sleep = now or _clock, sleep or _nap
+    start, seen = now(), None
+    while True:
+        active = active_run(w, job_id)
+        if active is None:
+            return None
+        left = max_wait_min * 60 - (now() - start)
+        if left <= 0:
+            return active
+        if active != seen:
+            say(f"    job {job_id} is busy (active run {active}): waiting up to {max_wait_min} min")
+            seen = active
+        sleep(max(1, min(poll_s, left)))
+
+
+def _fingerprint(obj) -> str:
+    data = obj.as_dict() if hasattr(obj, "as_dict") else obj
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _deployment_state(w, state_path: Optional[str]) -> str:
+    """``seq`` and ``timestamp`` of the bundle's ``deployment.json`` in the workspace: every deploy by anyone moves them."""
+    if not state_path:
+        return "(no state path)"
+    try:
+        raw = w.workspace.download(state_path.rstrip("/") + "/deployment.json").read()
+        data = json.loads(raw)
+        return f"seq={data.get('seq')} timestamp={data.get('timestamp')}"
+    except Exception as exc:  # noqa: BLE001 - the job and pipeline definitions below still stamp the deployment
+        return f"(unreadable: {type(exc).__name__})"
+
+
+def deploy_stamp(w, summary: dict, jobs_: dict, pipelines: dict) -> dict:
+    """What the deployed bundle looks like now: the workspace's deployment state (``deployment.json``: ``seq`` and
+    ``timestamp`` move on every deploy, even of identical content) and a hash of each job's and pipeline's deployed
+    definition (the wheel path and every task move it). The state file alone would miss a CLI that keeps its state
+    elsewhere; the definitions alone would miss a redeploy that changed only synced files. Together, any redeploy
+    since this run was prepared shows."""
+    def one(read):
+        try:
+            return _fingerprint(read())
+        except Exception as exc:  # noqa: BLE001
+            return f"(unreadable: {type(exc).__name__})"
+
+    return {
+        "state": _deployment_state(w, (summary.get("workspace") or {}).get("state_path")),
+        "jobs": {k: one(lambda i=i: w.jobs.get(job_id=int(i)).settings) for k, i in sorted(jobs_.items())},
+        "pipelines": {k: one(lambda i=i: w.pipelines.get(pipeline_id=i).spec) for k, i in sorted(pipelines.items())},
+    }
+
+
 # ---------------------------------------------------------------------------------------------- the run
 
 
@@ -281,7 +363,7 @@ def poll(
                     for t in r.tasks or []:
                         if _state(t, "state", "result_state") not in (None, "SUCCESS"):
                             problems.append(f"task {t.task_key}: {_state(t, 'state', 'result_state')} "
-                                            f"{(_state(t, 'state', 'state_message') or '')[:300]} page={t.run_page_url}")
+                                            f"{(_state(t, 'state', 'state_message') or '')[:300]} page={run_path(t.run_page_url)}")
         for key, pid in pipeline_ids.items():
             if update is not None and pid != update[0]:
                 continue
@@ -417,12 +499,16 @@ def main(argv=None) -> int:
     p.add_argument("--allow-empty", action="append", default=[], metavar="TABLE", help="a table that may be empty")
     p.add_argument("--timeout-min", type=int, default=DEFAULT_TIMEOUT_MIN, help="the run's limit; cancelled after it")
     p.add_argument("--poll-secs", type=int, default=DEFAULT_POLL_SECS)
+    p.add_argument("--max-wait-min", type=int, default=DEFAULT_MAX_WAIT_MIN,
+                   help="how long to wait for a busy job before giving up without starting a run (0: do not wait)")
     args = p.parse_args(argv)
 
     if not args.profile:
         p.error("--profile is required: no profile is picked for you")
     if args.timeout_min < 1:
         p.error("--timeout-min must be at least 1")
+    if args.max_wait_min < 0:
+        p.error("--max-wait-min must be 0 or more")
     bundle_dir = resolve_bundle(args.bundle)
     text = bundle_text(bundle_dir)
     variables = {}
@@ -505,7 +591,8 @@ def main(argv=None) -> int:
     if res.returncode != 0:
         print(f"!!! bundle summary failed:\n{(res.stderr or res.stdout)[-2000:]}")
         return 1
-    jobs_, pipelines = summary_ids(json.loads(res.stdout))
+    summary = json.loads(res.stdout)
+    jobs_, pipelines = summary_ids(summary)
     print(f"    deployed: jobs {jobs_ or '{}'}  pipelines {pipelines or '{}'}")
     if args.no_run:
         print("=== DEPLOYED ===")
@@ -517,6 +604,19 @@ def main(argv=None) -> int:
 
     from databricks.sdk.service import jobs as jobs_api
 
+    prepared = deploy_stamp(w, summary, jobs_, pipelines)  # what this invocation deployed
+
+    def bundle_changed() -> bool:
+        now_stamp = deploy_stamp(w, summary, jobs_, pipelines)
+        if now_stamp == prepared:
+            return False
+        print("!!! the deployed bundle changed since this run was prepared: another deploy landed. Nothing was started; "
+              "deploy and run again.")
+        for k in ("state", "jobs", "pipelines"):
+            if now_stamp[k] != prepared[k]:
+                print(f"    {k}: was {prepared[k]}, now {now_stamp[k]}")
+        return True
+
     since_ms = int(time.time() * 1000) - 5_000
     run_id, update = None, None
     if args.pipeline_only:
@@ -524,6 +624,8 @@ def main(argv=None) -> int:
             print(f"!!! --pipeline-only needs one pipeline; the bundle has {sorted(pipelines)}")
             return 1
         pid = next(iter(pipelines.values()))
+        if bundle_changed():
+            return 1
         up = w.pipelines.start_update(pipeline_id=pid, full_refresh=args.full_refresh)
         update = (pid, up.update_id)
         print(f"    started pipeline update {up.update_id} of {pid}")
@@ -532,13 +634,20 @@ def main(argv=None) -> int:
         if key not in jobs_:
             print(f"!!! --job: the bundle's jobs are {sorted(jobs_)}")
             return 1
+        busy = wait_until_idle(w, int(jobs_[key]), args.max_wait_min, args.poll_secs)
+        if busy is not None:
+            print(f"!!! gave up waiting for {key}: still busy after {args.max_wait_min} min (active run {busy}). "
+                  "No run was started.")
+            return 1
+        if bundle_changed():
+            return 1
         kw = {"job_id": int(jobs_[key]), "idempotency_token": uuid.uuid4().hex}
         if args.only:
             kw["only"] = [t.strip() for t in args.only.split(",") if t.strip()]
         if args.full_refresh:
             kw["pipeline_params"] = jobs_api.PipelineParams(full_refresh=True)
         run_id = w.jobs.run_now(**kw).run_id
-        print(f"    job run {run_id}: {w.jobs.get_run(run_id=run_id).run_page_url}")
+        print(f"    started job run {run_id}: {run_path(w.jobs.get_run(run_id=run_id).run_page_url, jobs_[key], run_id)}")
 
     ok, problems = poll(w, pipeline_ids=pipelines, run_id=run_id, update=update, since_ms=since_ms,
                         timeout_s=args.timeout_min * 60, poll_s=args.poll_secs)

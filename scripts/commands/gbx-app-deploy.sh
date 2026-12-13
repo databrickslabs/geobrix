@@ -2,6 +2,9 @@
 # gbx:app:deploy - Build + deploy an app from examples/apps to Databricks Apps via DAB (default genie_map)
 
 # Get the directory where this script is located
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -132,3 +135,5 @@ echo ""
 echo "Re-seeding Genie Space instructions + examples (DAB wipes these on deploy)..."
 bash "$SCRIPT_DIR/gbx-app-seed-genie.sh" --app "$APP" --profile "$PROFILE" ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} \
     || echo "⚠️  Genie-space seed failed — run 'gbx:app:seed-genie --profile $PROFILE' manually (see docs/GENIE-SPACE.md)."
+exit $?
+}

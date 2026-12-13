@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:bench:uc-probes - write the notebooks and statement files of the batched workspace pass, print the command of each run
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -62,3 +65,5 @@ QUOTED=""
 [[ ${#ARGS[@]} -gt 0 ]] && QUOTED="$(printf '%q ' "${ARGS[@]}")"   # printf with no words would print an empty argument
 run_in_pyrx_venv "cd '$PROJECT_ROOT' && python -W ignore -m databricks.labs.gbx.bench.t28 $QUOTED"
 exit $?
+exit $?
+}

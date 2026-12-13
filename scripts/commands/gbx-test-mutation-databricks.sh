@@ -1,6 +1,9 @@
 #!/bin/bash
 # gbx:test:mutation-databricks - Run every mutant of some kernel modules on a large Databricks node (guidance, never a gate).
 
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -100,3 +103,5 @@ else
 fi
 "${GBX_SDK_PYTHON[@]}" "$PROJECT_ROOT/examples/tests/push_and_run_mutation_on_cluster.py" "${PASS_ARGS[@]}"
 exit $?
+exit $?
+}

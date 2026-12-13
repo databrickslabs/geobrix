@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:test:lakeflow-connector - Run the GeoBrix Lakeflow connector end to end on Databricks and write its evidence file
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -73,3 +76,5 @@ gbx_export_cluster_config && CONFIG="$GBX_CLUSTER_CONFIG_ENV"
 gbx_python_with_sdk || exit 1
 "${GBX_SDK_PYTHON[@]}" examples/tests/lakeflow_connector_it.py "${ARGS[@]}"
 exit $?
+exit $?
+}

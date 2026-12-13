@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:test:sdp - Validate, deploy and run a Lakeflow SDP example bundle, then check the tables its pipeline published
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -35,8 +38,12 @@ Options:
   --allow-empty TABLE    A table that may be empty (repeatable)
   --timeout-min N        The run's limit in minutes (default 30); the run is cancelled after it
   --poll-secs N          Poll interval (default 30)
+  --max-wait-min N       Wait this long for a busy job, then exit 1 without starting a run (default 10; 0 = do not wait)
   --log <path>           Write output to a log file (filename -> test-logs/<name>)
   --help, -h             Show this help
+
+Before it starts the job it checks that the job is idle and that the deployed bundle is still the one it
+deployed; if either fails it exits 1 and starts nothing.
 
 Exit code: 0 when the run succeeded and every table holds rows, 1 on a failure, 2 for bad options.
 
@@ -54,7 +61,7 @@ while [[ $# -gt 0 ]]; do case $1 in
         LOG_PATH=$(resolve_log_path "$2"); shift 2 ;;
     --warehouse-id) [[ $# -ge 2 ]] || { echo "Option --warehouse-id needs a value" >&2; exit 2; }
         ARGS+=("$1" "$2"); shift 2 ;;
-    --bundle|--profile|--target|--wheel|--var|--job|--only|--allow-empty|--timeout-min|--poll-secs)
+    --bundle|--profile|--target|--wheel|--var|--job|--only|--allow-empty|--timeout-min|--poll-secs|--max-wait-min)
         [[ $# -ge 2 ]] || { echo "Option $1 needs a value" >&2; exit 2; }
         ARGS+=("$1" "$2"); shift 2 ;;
     --validate-only|--no-run|--no-table-check) ARGS+=("$1"); shift ;;
@@ -73,3 +80,5 @@ gbx_export_cluster_config
 gbx_python_with_sdk || exit 1
 "${GBX_SDK_PYTHON[@]}" examples/tests/run_sdp_bundle.py "${ARGS[@]}"
 exit $?
+exit $?
+}

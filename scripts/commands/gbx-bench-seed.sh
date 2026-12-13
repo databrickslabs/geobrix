@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:bench:seed — bootstrap/rebuild the authoritative store from a full (or core) run.
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
@@ -99,3 +102,5 @@ echo -e "${GREEN}✅ bench:seed complete${NC}"
 echo "   records written: $N_RECORDS"
 echo "   store dir: $STORE_DIR"
 exit 0
+exit $?
+}

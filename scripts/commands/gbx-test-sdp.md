@@ -26,6 +26,7 @@ bash scripts/commands/gbx-test-sdp.sh --bundle <name|dir> --profile <name> [OPTI
 - `--allow-empty TABLE` – A table that may be empty (repeatable).
 - `--timeout-min N` – The run's limit in minutes (default 30). The run is cancelled after it.
 - `--poll-secs N` – Poll interval in seconds (default 30).
+- `--max-wait-min N` – How long to wait for a busy job (default 10). After it the command exits 1 and starts no run. `0` looks once and does not wait.
 - `--log <path>` – Write output to a log file (filename → `test-logs/<name>`).
 - `--help`, `-h` – Show the help.
 
@@ -46,14 +47,27 @@ bash scripts/commands/gbx-test-sdp.sh --bundle vapor_eyes_lf --profile oauth-fe 
 2. `databricks bundle plan`. A plan that deletes or recreates a resource stops here, with one `DESTRUCTIVE PLAN:` line. Deleting a pipeline drops its tables.
 3. The SQL warehouse is looked up. A deleted warehouse stops the command before the deploy.
 4. `databricks bundle deploy` (no `--auto-approve`), then `bundle summary` for the job and pipeline ids.
-5. The run: `run_now` of the job (one idempotency token), or one pipeline update with `--pipeline-only`.
+5. The run guards, then the start:
+   - The job must have no active run. If it is busy, the command waits up to `--max-wait-min`. After that it exits 1 with `gave up waiting for <job>: still busy after N min (active run <id>)`. It never calls `run_now` then.
+   - The deployment is stamped after the deploy and checked again just before the start. If it moved, the command exits 1 with `the deployed bundle changed since this run was prepared` and starts nothing. See "Deployment stamp".
+   - Then `run_now` of the job (one idempotency token), or one pipeline update with `--pipeline-only`.
+   - It prints one line for the start: `started job run <id>: <url path>`. The path has no host and no query, so a log can be committed.
 6. The poll prints a line on each change of the job tasks and the pipeline update.
    - An ERROR event of this update (a failed flow) cancels the run at once.
    - At `--timeout-min` the run is cancelled.
    - A pipeline whose update failed is stopped. Outside development mode, Lakeflow retries a failed update by itself.
 7. The table check: each Unity Catalog table whose `pipeline_id` is the bundle's pipeline is counted with `SELECT count(*)`. An empty table fails, unless `--allow-empty` names it.
 
+## Deployment stamp
+
+- The stamp is the bundle's `deployment.json` in the workspace (`seq` and `timestamp`) plus a hash of each deployed job and pipeline definition.
+- `seq` and `timestamp` move on every deploy by anyone, even of identical content.
+- The job definition holds the wheel path and every task, so a changed wheel or task moves its hash. It still shows when the state file cannot be read.
+- Another agent's redeploy between your deploy and the start therefore stops the run.
+
 ## Limits
+
+- Edit-safe: the script body is one `{ ...; exit; }` block, so bash parses it all before it runs. Editing the file during a run cannot make a running copy read shifted lines and start the runner a second time.
 
 - The command drops nothing. A failure that only a DROP fixes prints one `DROP NEEDED: DROP <kind> <table>` line for the orchestrator. Example: `wc_lidar_pts`, a materialized view in an older deployment, is a streaming table now.
 - A bundle's own validation runs inside its job: wireless coverage has a `validate` task (`validate/validate_wc_lf.ipynb`). The vapor-eyes `tests/validate/*.sql` queries are not run; the table check covers existence and rows.

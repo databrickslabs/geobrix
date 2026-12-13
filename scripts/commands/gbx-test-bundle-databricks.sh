@@ -1,6 +1,9 @@
 #!/bin/bash
 # gbx:test:bundle-databricks - Push runner notebook to Databricks and run Essential bundle ON the cluster (default). Use --local to run on host.
 
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -79,3 +82,5 @@ PYTEST_OPTS="-s -v"
 [[ -n "$DEBUG" ]] && PYTEST_OPTS="-s -vv"
 "${GBX_SDK_PYTHON[@]}" -m pytest examples/tests/test_bundle_on_databricks.py $PYTEST_OPTS
 exit $?
+exit $?
+}

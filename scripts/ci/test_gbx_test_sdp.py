@@ -26,7 +26,7 @@ def test_help_names_the_options_and_an_unknown_option_exits_2():
     res = subprocess.run(["bash", str(SH), "--help"], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     for opt in ("--bundle", "--profile", "--wheel", "--var", "--only", "--pipeline-only", "--warehouse-id",
-                "--timeout-min", "--log"):
+                "--timeout-min", "--max-wait-min", "--log"):
         assert opt in res.stdout
     assert subprocess.run(["bash", str(SH), "--nope"], capture_output=True, text=True).returncode == 2
 
@@ -150,10 +150,14 @@ def _run(life, result=None, tasks=()):
 
 
 class FakeW:
-    def __init__(self, runs, updates, errors=(), tables=(), counts=None):
+    def __init__(self, runs, updates, errors=(), tables=(), counts=None, busy=(), change_after_gets=None):
         self.runs, self.updates, self.errors = list(runs), list(updates), list(errors)
         self.cancelled, self.stopped, self.sql = [], [], []
-        self.jobs = NS(get_run=self._get_run, cancel_run=lambda run_id: self.cancelled.append(run_id))
+        self.busy = list(busy)  # per list_runs call: the active run ids (the last entry repeats); none = idle
+        self.list_calls, self.gets, self.change_after_gets = 0, 0, change_after_gets
+        self.jobs = NS(get_run=self._get_run, cancel_run=lambda run_id: self.cancelled.append(run_id),
+                       list_runs=self._list_runs, get=self._get_job)
+        self.workspace = NS(download=lambda path: NS(read=lambda: json.dumps({"seq": 3, "timestamp": 7}).encode()))
         self.pipelines = NS(
             list_updates=lambda pipeline_id, max_results: NS(updates=[NS(update_id="u1", creation_time=10**13)]),
             get_update=lambda pipeline_id, update_id: NS(update=NS(state=self._update())),
@@ -171,6 +175,16 @@ class FakeW:
             return NS(status=NS(state="SUCCEEDED"), result=NS(data_array=[[str(n)]]), statement_id="s")
 
         self.statement_execution = NS(execute_statement=execute)
+
+    def _list_runs(self, job_id, active_only):
+        self.list_calls += 1
+        ids = self.busy[min(self.list_calls, len(self.busy)) - 1] if self.busy else []
+        return iter([NS(run_id=i) for i in ids])
+
+    def _get_job(self, job_id):
+        self.gets += 1
+        late = self.change_after_gets is not None and self.gets > self.change_after_gets
+        return NS(settings={"wheel": "/Volumes/other.whl" if late else "/Volumes/mine.whl"})
 
     def _get_run(self, run_id):
         return self.runs.pop(0) if len(self.runs) > 1 else self.runs[0]
@@ -368,3 +382,126 @@ def test_a_run_needs_a_warehouse_for_the_table_check(sdp, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p"], {})
     assert exc.value.code == 2
+
+
+# ---------------------------------------------------------------------------------------------- the start guards
+
+
+def _guarded_main(sdp, monkeypatch, extra, w, clock=None):
+    clock = clock or Clock()
+    monkeypatch.setattr(sdp, "_clock", clock.now)
+    monkeypatch.setattr(sdp, "_nap", clock.sleep)
+    started = []
+    w.jobs.run_now = lambda **kw: started.append(kw) or NS(run_id=5)
+    code, calls = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--only", "verify",
+                                           "--no-table-check", "--poll-secs", "30", *extra],
+                        {"summary": subprocess.CompletedProcess([], 0, json.dumps(
+                            {"workspace": {"state_path": "/Workspace/Users/me/.bundle/b/dev/state"},
+                             "resources": {"jobs": {"j": {"id": "42"}}}}), "")}, w=w)
+    return code, started, clock
+
+
+def test_a_job_that_stays_busy_is_given_up_on_without_run_now(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [], busy=[[777]])
+    code, started, clock = _guarded_main(sdp, monkeypatch, ["--max-wait-min", "2"], w)
+    out = capsys.readouterr().out
+    assert code == 1 and started == []
+    assert "gave up waiting for j: still busy after 2 min (active run 777)" in out
+    assert 120 <= clock.t - 1000.0 < 160  # it waited the two minutes, not the 75 of the old queue
+
+
+def test_a_job_that_frees_up_in_time_is_started(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [], busy=[[777], [777], []])
+    code, started, clock = _guarded_main(sdp, monkeypatch, ["--max-wait-min", "5"], w)
+    assert code == 0 and len(started) == 1 and "busy (active run 777): waiting up to 5 min" in capsys.readouterr().out
+    assert clock.t - 1000.0 == 60
+
+
+def test_a_changed_bundle_is_refused_without_run_now(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [], change_after_gets=1)  # the job definition moves after our stamp
+    code, started, _ = _guarded_main(sdp, monkeypatch, [], w)
+    out = capsys.readouterr().out
+    assert code == 1 and started == []
+    assert "the deployed bundle changed since this run was prepared" in out and "/Volumes/other.whl" not in out
+
+
+def test_a_bundle_redeployed_while_waiting_is_refused(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [], busy=[[777], []])
+    idle_next = w.jobs.list_runs
+
+    def list_runs(job_id, active_only):  # the other agent deploys during our wait: the state file moves on
+        w.workspace = NS(download=lambda path: NS(read=lambda: json.dumps({"seq": 4, "timestamp": 9}).encode()))
+        return idle_next(job_id, active_only)
+    w.jobs.list_runs = list_runs
+    code, started, _ = _guarded_main(sdp, monkeypatch, ["--max-wait-min", "5"], w)
+    out = capsys.readouterr().out
+    assert code == 1 and started == [] and "the deployed bundle changed" in out and "seq=3" in out and "seq=4" in out
+
+
+def test_the_normal_path_prints_one_start_line_with_the_run_id_and_no_host(sdp, monkeypatch, capsys):
+    run = _run("TERMINATED", "SUCCESS")
+    run.run_page_url = "https://adb-123.45.azuredatabricks.net/jobs/42/runs/5?o=99"
+    w = FakeW([run], [])
+    code, started, _ = _guarded_main(sdp, monkeypatch, [], w)
+    out = capsys.readouterr().out
+    assert code == 0 and len(started) == 1
+    assert [ln.strip() for ln in out.splitlines() if "started job run" in ln] == ["started job run 5: /jobs/42/runs/5"]
+    assert "azuredatabricks" not in out and "o=99" not in out
+
+
+def test_a_fragment_run_url_keeps_its_path_and_loses_the_host(sdp):
+    assert sdp.run_path("https://adb-1.net/?o=9#job/42/run/5") == "/#job/42/run/5"
+    assert sdp.run_path(None, 42, 5) == "/jobs/42/runs/5"
+
+
+def test_max_wait_zero_does_not_wait(sdp, monkeypatch, capsys):
+    busy = FakeW([_run("TERMINATED", "SUCCESS")], [], busy=[[777]])
+    code, started, clock = _guarded_main(sdp, monkeypatch, ["--max-wait-min", "0"], busy)
+    assert code == 1 and started == [] and clock.t == 1000.0 and busy.list_calls == 1
+    assert "gave up waiting for j: still busy after 0 min (active run 777)" in capsys.readouterr().out
+    idle = FakeW([_run("TERMINATED", "SUCCESS")], [])
+    code, started, clock = _guarded_main(sdp, monkeypatch, ["--max-wait-min", "0"], idle)
+    assert code == 0 and len(started) == 1 and clock.t == 1000.0
+
+
+def test_a_negative_max_wait_is_refused(sdp, monkeypatch):
+    with pytest.raises(SystemExit) as exc:
+        _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--max-wait-min", "-1"], {})
+    assert exc.value.code == 2
+
+
+# ---------------------------------------------------------------------------------------------- edit-safe scripts
+
+GUARDED = ("gbx-test-sdp gbx-app-deploy gbx-bench-cluster gbx-bench-pool gbx-bench-all gbx-bench-changed "
+           "gbx-bench-heavyweight gbx-bench-lightweight gbx-bench-readers gbx-bench-seed gbx-bench-gen-data "
+           "gbx-bench-uc-probes gbx-test-notebooks-serverless gbx-uc-tests gbx-test-lakeflow-connector "
+           "gbx-test-databricks gbx-test-bundle-databricks gbx-test-mutation-databricks "
+           "gbx-test-primitive-databricks").split()
+
+
+@pytest.mark.parametrize("name", GUARDED)
+def test_a_workspace_launching_command_is_one_block_ending_in_exit(name):
+    """Bash reads a script while it runs; an edit mid-run made a running copy read shifted lines and start the runner twice."""
+    path = REPO_ROOT / "scripts" / "commands" / f"{name}.sh"
+    lines = path.read_text().split("\n")
+    start = lines.index("{")
+    assert all(not ln.strip() or ln.lstrip().startswith("#") for ln in lines[1:start]), "code before the block"
+    tail = [ln for ln in lines if ln.strip()]
+    assert tail[-2:] == ["exit $?", "}"], "nothing may follow the block"
+    assert subprocess.run(["bash", "-n", str(path)], capture_output=True).returncode == 0
+
+
+def test_a_script_edited_while_it_runs_still_does_what_it_was_read_as(tmp_path):
+    """The block form: rewrite the file (shifting every byte) after bash started it; it must not run a line twice."""
+    import time as _time
+
+    marker, flag, log = tmp_path / "marker", tmp_path / "go", tmp_path / "log"
+    script = tmp_path / "s.sh"
+    body = ("# Edit-safe\n{\nwhile [ ! -e %s ]; do sleep 0.05; done\necho launched >> %s\nexit 0\n}\n" % (flag, log))
+    script.write_text("#!/bin/bash\n" + body)
+    proc = subprocess.Popen(["bash", str(script)])
+    _time.sleep(0.3)
+    script.write_text("#!/bin/bash\n# a comment that moves every later byte by a lot ..............\n" + body + "echo extra >> %s\n" % marker)
+    flag.write_text("")
+    assert proc.wait(timeout=20) == 0
+    assert log.read_text() == "launched\n" and not marker.exists()

@@ -1,6 +1,9 @@
 #!/bin/bash
 # gbx:test:primitive-databricks - Push primitive Volume-test notebook to Databricks and run it on the cluster.
 
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -30,3 +33,5 @@ gbx_export_cluster_config
 gbx_python_with_sdk || exit 1
 "${GBX_SDK_PYTHON[@]}" examples/tests/push_and_run_primitive_on_cluster.py $NO_WAIT
 exit $?
+exit $?
+}

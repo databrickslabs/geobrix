@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:bench:gen-data — generate the seeded benchmark corpus (in the pyrx venv).
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
@@ -156,3 +159,5 @@ run_in_pyrx_venv "python -m databricks.labs.gbx.bench.datagen \
     --seed '$SEED'$ROW_OPTS"
 EXIT_CODE=$?
 exit $EXIT_CODE
+exit $?
+}

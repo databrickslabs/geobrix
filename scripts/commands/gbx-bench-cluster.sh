@@ -1,5 +1,8 @@
 #!/bin/bash
 # gbx:bench:cluster — submit the heavy-vs-light benchmark as a one-off job to a Databricks cluster.
+# Edit-safe: bash reads a script as it runs, so an edit during a run shifts what it reads next and can start the
+# launcher twice. The body is one block that bash parses whole first; it ends in exit and nothing follows it.
+{
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
@@ -208,3 +211,5 @@ echo "Submitting benchmark job (this runs on a real cluster and costs compute)..
 gbx_python_with_sdk || exit 1
 "${GBX_SDK_PYTHON[@]}" "$SNAP_ROOT/examples/tests/push_and_run_bench_on_cluster.py" "${PASS_ARGS[@]}"
 exit $?
+exit $?
+}

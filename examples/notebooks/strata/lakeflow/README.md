@@ -241,7 +241,7 @@ Where it does not, set `rt_recording` to a recording made where RT runs. The app
 
 Two more jobs, both without the wheel so they start in seconds:
 
-- `strata_lf_preshow`: one line per dependency (the SQL warehouse, which it starts and waits for, RT or its recording, Lakebase, Zerobus, the app, the Genie space, the tile archives, the recordings, the gauges, the age of the data), `GREEN` or `RED`, a `Fix:` line under each red. It fails while anything is red. Managed MCP is listed as `INFO`: the talk does not use it.
+- `strata_lf_preshow`: one line per dependency (the SQL warehouse, which it starts and waits for, RT or its recording, Lakebase, Zerobus, the app, the grants of its service principal, the Genie space, the tile archives, the recordings, the gauges, the age of the data), `GREEN` or `RED`, a `Fix:` line under each red. It fails while anything is red. Managed MCP is listed as `INFO`: the talk does not use it.
 - `strata_lf_reset`: back to the opening state. It deletes the readings the app sent (`telemetry_raw` rows with `ingested_at`; the seeded history stays), every saved area and annotation in Lakebase, and stops the app's replay so the next start sends the file from its first line.
 
 **What a cleanup can remove, and how it comes back.** Everything lives under the run catalog's `strata` schema (tables, the `data` Volume, the `strata_gbx` functions) and the Lakebase project `strata` with its catalog `strata_lb`. A cleanup that drops the Lakebase catalog, the app or the warehouse is undone by `databricks bundle deploy -t run` and a run of `strata_lf_setup`. The land task keeps a valid copy of each source, so a second setup run skips the downloads.

@@ -29,7 +29,7 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 
 **An hour before:**
 
-1. `databricks bundle run strata_lf_preshow -t run`. Every line must read `GREEN`; a `RED` line has a `Fix:` line under it. It also starts the SQL warehouse.
+1. `databricks bundle run strata_lf_preshow -t run`. Every line must read `GREEN`; a `RED` line has a `Fix:` line under it. It also starts the SQL warehouse and reports how long that took (7 seconds from stopped, measured).
 2. Open the app. Walk the basin and the raster acts once, so the tiles of each view are in the browser's cache.
 
 **Fifteen minutes before:**

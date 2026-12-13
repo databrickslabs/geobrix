@@ -710,6 +710,27 @@ def read_old_runs(spark, fq):
     return read_old(spark, fq, RUNS_TABLE)
 
 
+def old_run_ids(old):
+    """The run ids of old rows that have no cost and whose run was a task alone (a row from before `cost_scope`, or one billed late): billing still knows them."""
+    return [r["run_id"] for r in old if r.get("cost_usd") is None and r.get("run_id") and not str(r.get("cost_note") or "").startswith(("the run holds", "billing is for the whole run"))
+            and r.get("cost_scope") in (None, "task")]
+
+
+def refill_old(old, run_bills, state, now):
+    """`old` rows with their cost filled from billing when it is posted now, `cost_scope` set, and the note that no longer holds dropped."""
+    out = []
+    for r in old:
+        r = dict(r)
+        bill = run_bills.get(str(r.get("run_id")))
+        if bill and r["run_id"] in old_run_ids([r]):
+            r.update(dbus=_f(bill[0]), cost_usd=_f(bill[1]), run_dbus=_f(bill[0]), run_cost_usd=_f(bill[1]), cost_note=None)
+        if r.get("cost_scope") is None and r.get("cost_usd") is not None:
+            r.update(cost_scope="task", run_tasks=1, run_dbus=r.get("dbus"), run_cost_usd=r.get("cost_usd"), cost_note=None)
+        r["usage_through"] = state["through"]
+        out.append(r)
+    return out
+
+
 def cost_line(kind, name, bill, now, note=None):
     dbus, usd, n, t0, t1 = bill if bill else (None, None, 0, None, None)
     return {"line": f"{kind}: {name}", "kind": kind, "name": name, "dbus": _f(dbus), "cost_usd": _f(usd), "usage_records": int(n or 0),
@@ -838,10 +859,13 @@ def main(argv=None):
                 if c_.get("pipeline_id"):
                     updates[step] = update_of(w, c_["pipeline_id"], c_["task_start"], c_["task_end"])
             update_bills = usage_by(spark, "u.usage_metadata.dlt_update_id", updates.values())
-        rows = keep_biggest(read_old_runs(spark, fq), run_rows(best, stats, run_bills, update_bills, updates, state, now))
+        old = read_old_runs(spark, fq)
+        if state["ok"]:
+            run_bills.update(usage_by(spark, "u.usage_metadata.job_run_id", old_run_ids(old)))
+        rows = keep_biggest(refill_old(old, run_bills, state, now), run_rows(best, stats, run_bills, update_bills, updates, state, now))
         write_table(spark, fq, RUNS_TABLE, rows, RUNS_DDL)
         for r in rows:
-            say(f"RUN {r['step']:<16} {r['seconds']:>8.0f}s {r['input_bytes'] or 0:>16,} B in  cost={r['cost_usd']} ({r['cost_scope']}; run {r['run_cost_usd']})  {r['cost_note'] or ''}")
+            say(f"RUN {r['step']:<16} {r['seconds']:>8.0f}s {r['input_bytes'] or 0:>16,} B in  cost={r['cost_usd']} ({r.get('cost_scope')}; run {r.get('run_cost_usd')})  {r['cost_note'] or ''}")
         lines = cost_lines(spark, w, state, now, read_old(spark, fq, COST_TABLE))
         write_table(spark, fq, COST_TABLE, lines, COST_DDL)
         for r in lines:

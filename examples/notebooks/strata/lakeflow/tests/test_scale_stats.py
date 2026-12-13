@@ -343,6 +343,19 @@ def test_a_task_that_is_not_in_the_jobs_has_no_row_and_raster_tiles_reads_only_i
     assert X.step_inputs("raster_tiles", stats)[0] == 17 and X.step_inputs("bronze", stats)[0] == 5
 
 
+def test_an_old_row_without_a_cost_gets_it_from_billing_when_its_run_was_a_task_alone():
+    gone = {"step": "land", "run_id": 5, "seconds": 999.0, "cost_usd": None, "dbus": None, "cost_note": "no billing record"}
+    shared = {"step": "tiles", "run_id": 6, "seconds": 9.0, "cost_usd": None, "cost_note": "the run holds 3 tasks and billing is for the whole run"}
+    paid = {"step": "serving", "run_id": 7, "seconds": 9.0, "cost_usd": 1.3, "dbus": 2.9, "cost_note": "the run's whole bill"}
+    old = [gone, shared, paid]
+    assert X.old_run_ids(old) == [5]
+    got = {r["step"]: r for r in X.refill_old(old, {"5": (2.3, 1.04, 1, None, None)}, OK, NOW)}
+    assert got["land"]["cost_usd"] == 1.04 and got["land"]["cost_scope"] == "task" and got["land"]["run_dbus"] == 2.3
+    assert got["land"]["cost_note"] is None and got["tiles"]["cost_usd"] is None
+    assert got["serving"]["cost_scope"] == "task" and got["serving"]["run_cost_usd"] == 1.3 and got["serving"]["cost_note"] is None
+    assert all(r["usage_through"] == OK["through"] for r in got.values())
+
+
 def test_the_biggest_run_ever_seen_stays_when_its_run_is_gone():
     old = [{"step": "change", "seconds": 1833.0, "run_id": 1}, {"step": "tiles", "seconds": 10.0, "run_id": 2}]
     new = [{"step": "tiles", "seconds": 400.0, "run_id": 3}, {"step": "land", "seconds": 70.0, "run_id": 4}]

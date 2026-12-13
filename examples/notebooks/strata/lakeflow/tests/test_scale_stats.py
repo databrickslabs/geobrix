@@ -176,6 +176,8 @@ def test_a_run_row_has_the_cost_of_a_run_that_ran_one_task_a_pipeline_task_has_i
     land = rows["land"]
     assert land["cost_usd"] is None and land["run_cost_usd"] == 4.0 and land["run_dbus"] == 9.0 and land["cost_scope"] == "run" and land["run_tasks"] == 3
     assert "whole run" in land["cost_note"] and "raster_tiles" in land["cost_note"]
+    unposted = {r["step"]: r for r in X.run_rows(best, stats, {}, {}, {}, {"ok": True, "through": datetime(2026, 12, 11, tzinfo=timezone.utc), "error": None}, NOW)}
+    assert "whole run" in unposted["land"]["cost_note"] and "not posted yet" in unposted["land"]["cost_note"] and unposted["land"]["run_cost_usd"] is None
 
 
 def test_a_missing_bill_is_a_note_only_when_billing_has_not_posted_that_far_or_cannot_be_read():

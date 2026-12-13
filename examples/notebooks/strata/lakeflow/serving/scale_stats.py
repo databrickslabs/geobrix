@@ -628,6 +628,16 @@ def _f(x):
     return None if x is None else float(x)
 
 
+def _missing_bill_note(c, state):
+    """Why a run has no bill: billing cannot be read (and which grants it needs), it is not posted that far yet, or it holds no record."""
+    if not state["ok"]:
+        return state["error"]
+    ended = (c["started_at"].timestamp() + c["seconds"]) if c.get("started_at") else None
+    if state["through"] is not None and ended and state["through"].timestamp() < ended + 3600:
+        return f"billing is posted through {state['through']:%Y-%m-%d %H:%M} UTC; this run ended after it, so its bill is not posted yet"
+    return "billing is posted past the run's end but holds no record for it"
+
+
 def run_rows(best, stats, run_bills, update_bills, updates, state, now):
     """The `bigger_runs` rows for the biggest run of each step.
 
@@ -653,14 +663,10 @@ def run_rows(best, stats, run_bills, update_bills, updates, state, now):
             dbus, usd = run_bill[0], run_bill[1]
         elif scope == "run":
             note = f"billing is for the whole run, not its tasks: the run ran {', '.join(c['task_names'])}; run_cost_usd is all of them"
+            if not run_bill:
+                note += "; " + _missing_bill_note(c, state)
         if scope != "run" and dbus is None and note is None:
-            ended = (c["started_at"].timestamp() + c["seconds"]) if c.get("started_at") else None
-            if not state["ok"]:
-                note = state["error"]
-            elif state["through"] is not None and ended and state["through"].timestamp() < ended + 3600:
-                note = f"billing is posted through {state['through']:%Y-%m-%d %H:%M} UTC; this run ended after it, so its bill is not posted yet"
-            else:
-                note = "billing is posted past the run's end but holds no record for it"
+            note = _missing_bill_note(c, state)
         if not state["ok"] and note is None:
             note = state["error"]
         out.append(

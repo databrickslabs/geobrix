@@ -334,7 +334,11 @@ def check_lakebase_preshow(w, spark, cfg):
     try:
         w.api_client.do("GET", f"/api/2.0/postgres/catalogs/{catalog}")
     except Exception as exc:  # noqa: BLE001
-        return Check("lakebase", "missing", f"project {project} ok; catalog {catalog}: {_err(exc)}")
+        return Check(
+            "lakebase", "missing", f"project {project} ok; catalog {catalog}: {_err(exc)}",
+            "run strata_lf_setup: its serving task makes the catalog, which needs CREATE CATALOG on the metastore (a metastore admin grants "
+            "it; it is needed for that one create only, not to reset or check)",
+        )
     return Check("lakebase", "ok", f"project {project} ({(p.get('status') or {}).get('default_branch', 'branch ?')}), catalog {catalog}")
 
 

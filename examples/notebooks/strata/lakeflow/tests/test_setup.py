@@ -206,7 +206,8 @@ def test_the_reset_and_the_checks_never_create_or_drop_a_catalog():
 
     for f in ("setup/reset_task.py", "setup/app_task.py", "verify/probes.py", "verify/verify_task.py"):
         src = (LAKEFLOW / f).read_text()
-        assert not re.search(r"(CREATE|DROP)\s+CATALOG|create_catalog|delete_catalog|ensure_catalog|ensure_project|ensure_synced", src, re.I), f
+        # a statement (CREATE CATALOG IF ..., DROP CATALOG `x`, an f-string name) or an SDK call; prose that names the privilege is fine
+        assert not re.search(r"(CREATE|DROP)\s+CATALOG\s+(IF\b|`|\{|[a-z_]+\b(?<!on)\s*(CASCADE|;|\"|')|$)|DROP\s+CATALOG|create_catalog|delete_catalog|ensure_catalog|ensure_project|ensure_synced", src), f
     # the reset attaches to the project it finds and never makes one
     src = (LAKEFLOW / "setup" / "reset_task.py").read_text()
     assert "require_project()" in src and all(st.startswith("DELETE FROM") for st in reset_task.PG_RESET)

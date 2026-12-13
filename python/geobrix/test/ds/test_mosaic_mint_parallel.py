@@ -405,3 +405,122 @@ def test_no_thread_is_left_running(members):
     mint_vrt(z13[:40], workers=8)
     after = {t.name for t in threading.enumerate() if t.name.startswith("gbx-mint")}
     assert not (after - before)
+
+
+# ---------------------------------------------------------------------------
+# 5. An unreadable member: a Fix naming it, the first in order, on every path
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("workers", [1, 8])
+def test_an_unreadable_member_raises_a_fix_naming_it(tmp_path, members, workers):
+    from rasterio.errors import RasterioIOError
+
+    z13, _ = members
+    bad = _corrupt(tmp_path, ["cut_short.tif"])[0]
+    err = _raised(z13[:40] + [bad] + z13[40:60], workers=workers)
+    assert isinstance(
+        err, RasterioIOError
+    )  # still an OSError for callers that catch it
+    text = str(err)
+    assert f"the member {bad}" in text
+    assert "Fix: re-write or remove this member; it may be cut short" in text
+
+
+def test_a_cut_short_tiff_is_a_fix_too(tmp_path, members):
+    z13, _ = members
+    whole = open(z13[0], "rb").read()
+    cut = tmp_path / "cut.tif"
+    cut.write_bytes(whole[: len(whole) // 3])
+    serial = _raised([z13[1], str(cut)], workers=1)
+    parallel = _raised([z13[1], str(cut)], workers=4)
+    assert "Fix:" in str(serial) and str(serial) == str(parallel)
+
+
+def test_the_first_unreadable_member_in_order_is_named(tmp_path, members, monkeypatch):
+    z13, _ = members
+    first, second = _corrupt(tmp_path, ["first_bad.tif", "second_bad.tif"])
+    paths = z13[:20] + [first] + z13[20:80] + [second]
+    real = mosaic_mod._tile_meta
+
+    def slow_first(path):
+        if path == first:
+            time.sleep(0.3)
+        return real(path)
+
+    monkeypatch.setattr(mosaic_mod, "_tile_meta", slow_first)
+    for w in (1, 16):
+        err = _raised(paths, workers=w)
+        assert "first_bad.tif" in str(err) and "second_bad.tif" not in str(err)
+
+
+# ---------------------------------------------------------------------------
+# 6. The pool is used where it helps
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    monkeypatch.delenv(mosaic_mod.WORKERS_ENV, raising=False)
+    monkeypatch.setattr(mosaic_mod, "_cpus", lambda: 4)  # default pool: 16
+
+
+def test_a_few_local_files_are_read_serially_by_default(clean_env):
+    local = [
+        f"/tmp/gbx_local/t{i}.tif" for i in range(mosaic_mod._POOL_MIN_MEMBERS - 1)
+    ]
+    assert mosaic_mod._scan_workers(None, local) == 1
+
+
+def test_many_local_files_use_the_pool_by_default(clean_env):
+    local = [f"/tmp/gbx_local/t{i}.tif" for i in range(mosaic_mod._POOL_MIN_MEMBERS)]
+    assert mosaic_mod._scan_workers(None, local) == 16
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Volumes/c/s/v/a.tif",
+        "/dbfs/mnt/a.tif",
+        "/vsis3/bucket/a.tif",
+        "/vsicurl/https://h/a.tif",
+        "dbfs:/Volumes/c/s/v/a.tif",
+        "s3://bucket/a.tif",
+        "abfss://c@a.dfs.core.windows.net/a.tif",
+    ],
+)
+def test_a_waiting_path_uses_the_pool_whatever_the_count(clean_env, path):
+    assert mosaic_mod._scan_workers(None, [path]) == 16
+    assert mosaic_mod._scan_workers(None, ["/tmp/a.tif", path]) == 16
+
+
+def test_a_setting_is_used_as_given(clean_env, monkeypatch):
+    assert mosaic_mod._scan_workers(8, ["/tmp/a.tif"]) == 8
+    assert mosaic_mod._scan_workers(1, ["/Volumes/c/s/v/a.tif"]) == 1
+    monkeypatch.setenv(mosaic_mod.WORKERS_ENV, "5")
+    assert mosaic_mod._scan_workers(None, ["/tmp/a.tif"]) == 5
+    assert mosaic_mod._scan_workers(2, ["/tmp/a.tif"]) == 2
+
+
+def test_a_default_call_over_a_few_local_files_starts_no_pool(
+    members, monkeypatch, clean_env
+):
+    z13, _ = members
+
+    def no_pool(*a, **k):
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(mosaic_mod, "ThreadPoolExecutor", no_pool)
+    assert mint_vrt(z13[:20])
+
+
+def test_a_default_call_over_many_local_files_starts_the_pool(
+    members, monkeypatch, clean_env
+):
+    z13, z14 = members
+    gauge = _Gauge(mosaic_mod._tile_meta, nap=0.005)
+    monkeypatch.setattr(mosaic_mod, "_tile_meta", gauge)
+    paths = (z13 + z14)[: mosaic_mod._POOL_MIN_MEMBERS + 4]
+    assert len(paths) >= mosaic_mod._POOL_MIN_MEMBERS
+    mint_vrt(paths, crs="EPSG:32613")
+    assert 1 < gauge.peak <= 16

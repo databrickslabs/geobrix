@@ -255,10 +255,11 @@ any Python process. It opens each source header once, and a warped source twice.
 The header opens run on a bounded pool of threads, because on a UC Volume each open is a round trip of about 100 ms
 and a serial scan of thousands of members is minutes of waiting. The VRT is the same, byte for byte, as a serial
 scan writes, with the members in the order of `tile_paths`. A member that cannot be opened raises the error of the
-first such member in that order, whatever the timing of the threads.
+first such member in that order, whatever the timing of the threads, with a `Fix:` that names it.
 
 Set the pool with `workers=` on the call, or `GBX_MINT_VRT_WORKERS` in the driver's environment. The default is four
-threads per CPU, up to 32. `workers=1` reads the headers one by one. The most it takes is 128. On a 4-CPU Serverless
+threads per CPU, up to 32, for sources on a Volume, DBFS or a remote name, or 256 sources or more; a few local
+files are read one by one. `workers=1` reads the headers one by one. The most it takes is 128. On a 4-CPU Serverless
 driver, 11,481 one-metre COGs on a Volume took 23 minutes to scan serially and under 2 minutes on the default pool;
 `workers=32` was about 15 percent faster there than the default 16.
 

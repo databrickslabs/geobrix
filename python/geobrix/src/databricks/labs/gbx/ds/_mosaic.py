@@ -85,6 +85,11 @@ WORKERS_ENV = "GBX_MINT_VRT_WORKERS"
 _WORKERS_PER_CPU = 4
 _WORKERS_DEFAULT_CAP = 32
 _WORKERS_MAX = 128
+# With no workers= and no environment setting, the pool is used where an open waits (a Volume, DBFS, a remote or
+# /vsi name) or the call has many members; a few local files are read one by one (a thread costs more than a local
+# open, measured 1.5x slower on 3,000 files of a local disk).
+_POOL_MIN_MEMBERS = 256
+_WAITING_PREFIXES = ("/volumes/", "/dbfs/", "/vsi", "dbfs:", "file:/volumes/")
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -121,6 +126,37 @@ def _worker_count(workers: Optional[int]) -> int:
             f"pass workers=<n> or set {WORKERS_ENV} (1 reads the headers one by one)",
         )
     return n
+
+
+def _waits_on_open(path) -> bool:
+    """Whether opening *path* is a round trip: a UC Volume or DBFS path, a ``/vsi`` name or any URL."""
+    p = os.fspath(path).lower()
+    return p.startswith(_WAITING_PREFIXES) or "://" in p
+
+
+def _scan_workers(workers: Optional[int], paths: Sequence[str]) -> int:
+    """The threads a call uses. A *workers* of the call or ``GBX_MINT_VRT_WORKERS`` is used as given. Otherwise the
+    default pool where a member is on a Volume, DBFS or a remote name, or there are ``_POOL_MIN_MEMBERS`` members or
+    more; a few local files are read serially (1)."""
+    n = _worker_count(workers)
+    if workers is not None or os.environ.get(WORKERS_ENV, "").strip():
+        return n
+    if len(paths) >= _POOL_MIN_MEMBERS or any(_waits_on_open(p) for p in paths):
+        return n
+    return 1
+
+
+def _read_header(path: str) -> dict:
+    """``_tile_meta`` of one member; a file GDAL cannot read raises the same kind of error with a ``Fix:``."""
+    from rasterio.errors import RasterioIOError
+
+    try:
+        return _tile_meta(path)
+    except RasterioIOError as exc:
+        raise type(exc)(
+            f"mint_vrt: cannot read the member {path} ({exc}). Fix: re-write or remove this member; "
+            "it may be cut short"
+        ) from exc
 
 
 @contextlib.contextmanager
@@ -745,7 +781,7 @@ def mint_vrt(
     Cost: each source header is opened once, a warped source twice. The opens run on a bounded pool of threads
     (see *workers*), because on a UC Volume each is a round trip of about 100 ms. The VRT is the same, byte for
     byte, whatever the number of threads, and a source that cannot be opened raises the error of the first such
-    source in *tile_paths* order.
+    source in *tile_paths* order, with a ``Fix:`` that names it.
 
     Parameters
     ----------
@@ -775,7 +811,8 @@ def mint_vrt(
         a source equal to it is transparent, so pick a value the data never takes.
     workers:
         Threads that open the source headers: ``1`` reads them one by one, up to 128. ``None``: the
-        ``GBX_MINT_VRT_WORKERS`` environment variable, else four per CPU up to 32.
+        ``GBX_MINT_VRT_WORKERS`` environment variable, else four per CPU up to 32 where a source is on a Volume,
+        DBFS or a remote name or there are 256 sources or more, else one (a few local files).
 
     Returns
     -------
@@ -792,11 +829,13 @@ def mint_vrt(
     if not tile_paths:
         raise ValueError("mint_vrt: tile_paths must not be empty")
     res, resampling_name = _check_args(resolution, resampling, kind, nodata)
-    _worker_count(workers)  # a bad value is refused before any file is opened
 
     # Normalise to absolute paths so that VRT member references survive a cwd change.
     abs_paths = [os.path.abspath(p) for p in tile_paths]
-    metas = _parallel_map(_tile_meta, abs_paths, workers)
+    workers = _scan_workers(
+        workers, tile_paths
+    )  # a bad value is refused before any file is opened
+    metas = _parallel_map(_read_header, abs_paths, workers)
     plan = _resolve_target(metas, crs, res)
 
     if plan is None:

@@ -276,6 +276,20 @@ def _pyramid(min_z, max_z, bounds=BOUNDS):
     return out
 
 
+def _under_root(min_z, max_z):
+    """The tiles of `_pyramid(min_z, max_z)` at or below the root tile `_ROOT` (the first tile of the lowest zoom)."""
+    all_tiles = _pyramid(min_z, max_z)
+    rz, rx, ry = _ROOT
+    return [
+        (z, x, y)
+        for z, x, y in all_tiles
+        if z >= rz and x >> (z - rz) == rx and y >> (z - rz) == ry
+    ]
+
+
+_ROOT = _pyramid(8, 8)[0]
+
+
 def _payload(magic: bytes, n: int) -> bytes:
     return magic + b"tile-%d" % n
 
@@ -429,6 +443,31 @@ _SESSION_ROWS = (
             ("corrupt_tile", CORRUPT),
             ("truncated_dem", TRUNCATED),  # opens, but its statistics cannot be read
         )
+    ),
+    # a root keeps the tiles at or below one tile: the z8 tile west of the raster's middle and its z9 children
+    Case(
+        "xyzpyramid_root",
+        PYR,
+        (TILE, 8, 9, "PNG", 256, "bilinear", "auto", *_ROOT),
+        "xyz_tiles",
+        {"tiles": _under_root(8, 9), "size": 256},
+        ONLY,
+    ),
+    Case(
+        "xyzpyramid_root_above_range",
+        PYR,
+        (TILE, 8, 9, "PNG", 256, "bilinear", "auto", 10, 0, 0),
+        "no_rows",
+        None,
+        ONLY,
+    ),
+    Case(
+        "xyzpyramid_bad_root",
+        PYR,
+        (TILE, 8, 9, "PNG", 256, "bilinear", "auto", 8, 256, 0),
+        "raises",
+        "not a tile of the grid",
+        ONLY,
     ),
     Case("xyzpyramid_bad_zoom_range", PYR, (TILE, 9, 8), "raises", "max_z", ONLY),
     Case("xyzpyramid_bad_format", PYR, (TILE, 8, 9, "TIFF"), "raises", "TIFF", ONLY),

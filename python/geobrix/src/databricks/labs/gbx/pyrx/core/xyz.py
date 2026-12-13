@@ -534,8 +534,77 @@ def _wgs84_bounds(ds) -> tuple:
     return transform_bounds(ds.crs, "EPSG:4326", *ds.bounds)
 
 
-def _zoom_tile_count(west, south, east, north, z) -> int:
-    return sum(1 for _ in _TMS.tiles(west, south, east, north, [int(z)]))
+def parse_root(root, fn="rst_xyzpyramid"):
+    """``(z, x, y)`` of the ``root`` argument of a pyramid, or None for no root.
+
+    A root is the tile whose subtree is rendered: ``'z/x/y'`` (the web-tile address), or a ``(z, x, y)`` triple. ValueError,
+    ending with a Fix, for anything else, and for a tile outside the grid of its zoom. The SQL function takes it as three
+    integers (:func:`root_of`).
+    """
+    if root is None:
+        return None
+    fix = f"Fix: pass root_z, root_x and root_y of one tile (for example 15, 6932, 13306), with 0 <= z <= {MAX_ZOOM} and x, y inside the grid of z, or none for the whole pyramid"
+    try:
+        parts = (
+            [int(p) for p in str(root).strip().split("/")]
+            if isinstance(root, str)
+            else [int(p) for p in root]
+        )
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{fn}: root must be a tile 'z/x/y'; got {root!r}. {fix}"
+        ) from None
+    if len(parts) != 3:
+        raise ValueError(f"{fn}: root must be a tile 'z/x/y'; got {root!r}. {fix}")
+    z, x, y = parts
+    if not (0 <= z <= MAX_ZOOM and 0 <= x < 2**z and 0 <= y < 2**z):
+        raise ValueError(f"{fn}: root {z}/{x}/{y} is not a tile of the grid. {fix}")
+    return z, x, y
+
+
+def root_of(root_z, root_x, root_y, fn="rst_xyzpyramid"):
+    """``(z, x, y)`` of the three ``root_*`` arguments of a pyramid, or None when all three are NULL. ValueError, with a
+    Fix, for some NULL and some not, and for a tile outside the grid (:func:`parse_root`).
+    """
+    parts = (root_z, root_x, root_y)
+    if all(p is None for p in parts):
+        return None
+    if any(p is None for p in parts):
+        raise ValueError(
+            f"{fn}: root_z, root_x and root_y go together; got {parts}. Fix: pass all three, or none for the whole pyramid"
+        )
+    return parse_root(tuple(int(p) for p in parts), fn)
+
+
+def _zoom_tiles(west, south, east, north, z, root=None):
+    """The tiles of zoom ``z`` that meet the box, in the order of the grid; with a ``root`` (z, x, y), only those at or below it.
+
+    A root keeps the search to the root's own box, so a pyramid under one tile never walks the tiles beside it.
+    """
+    z = int(z)
+    if root is None:
+        yield from _TMS.tiles(west, south, east, north, [z])
+        return
+    rz, rx, ry = root
+    if z < rz:
+        return
+    b = _TMS.bounds(morecantile.Tile(rx, ry, rz))
+    w, s, e, n = (
+        max(west, b.left),
+        max(south, b.bottom),
+        min(east, b.right),
+        min(north, b.top),
+    )
+    if w > e or s > n:
+        return
+    shift = z - rz
+    for t in _TMS.tiles(w, s, e, n, [z]):
+        if (t.x >> shift) == rx and (t.y >> shift) == ry:
+            yield t
+
+
+def _zoom_tile_count(west, south, east, north, z, root=None) -> int:
+    return sum(1 for _ in _zoom_tiles(west, south, east, north, z, root))
 
 
 def tile_count(ds, min_z, max_z) -> int:
@@ -562,9 +631,19 @@ def intersecting_tiles(ds, min_z, max_z) -> list:
 
 
 def iter_pyramid(
-    ds, min_z, max_z, fmt="PNG", size=256, resampling="bilinear", rescale="auto"
+    ds,
+    min_z,
+    max_z,
+    fmt="PNG",
+    size=256,
+    resampling="bilinear",
+    rescale="auto",
+    root=None,
 ):
     """Render every intersecting (z, x, y) tile across [min_z, max_z], streaming.
+
+    ``root`` (``'z/x/y'`` or a triple) restricts the pyramid to the tiles at or below that tile: a window read with a
+    margin (so its edge tiles have the pixels around them) renders only the tiles it owns, not the margin's.
 
     Yields ``(z, x, y, bytes)`` tuples one tile at a time — never buffers the full
     pyramid (large-fan-out OOM guard). Validates zoom guards, the render args, the
@@ -575,6 +654,7 @@ def iter_pyramid(
     lo, hi = _validate_zoom_range(min_z, max_z)
     # Validate render args up front (so bad format/size fails fast, not per-tile).
     _validate(fmt, size, resampling)
+    root = parse_root(root)
     in_range = _resolve_or_outcome(ds, rescale)  # once; also validates rescale
     # _resolve_in_range returns None for both "none" (no scaling) and uint8-auto
     # (pass-through). To distinguish "no scaling by design" from "not yet computed",
@@ -586,7 +666,7 @@ def iter_pyramid(
     # Count guard first — never materialize a giant list to count.
     total = 0
     for z in range(lo, hi + 1):
-        total += _zoom_tile_count(west, south, east, north, z)
+        total += _zoom_tile_count(west, south, east, north, z, root)
         if total > MAX_TILE_COUNT:
             _raise_count(lo, hi)
 
@@ -594,7 +674,7 @@ def iter_pyramid(
         return  # a source whose pixels cannot be read has no tiles to render
     blank = transparent_png(int(size)) if in_range is _BLANK else None
     for z in range(lo, hi + 1):
-        for t in _TMS.tiles(west, south, east, north, [z]):
+        for t in _zoom_tiles(west, south, east, north, z, root):
             if blank is not None:
                 # no valid pixel: every tile that would render is transparent, as a tile with no valid pixel is
                 yield (t.z, t.x, t.y, blank)
@@ -604,7 +684,14 @@ def iter_pyramid(
 
 
 def pyramid(
-    ds, min_z, max_z, fmt="PNG", size=256, resampling="bilinear", rescale="auto"
+    ds,
+    min_z,
+    max_z,
+    fmt="PNG",
+    size=256,
+    resampling="bilinear",
+    rescale="auto",
+    root=None,
 ) -> list:
     """Render every intersecting (z, x, y) tile across [min_z, max_z].
 
@@ -613,7 +700,9 @@ def pyramid(
     """
     return [
         {"z": z, "x": x, "y": y, "bytes": b}
-        for z, x, y, b in iter_pyramid(ds, min_z, max_z, fmt, size, resampling, rescale)
+        for z, x, y, b in iter_pyramid(
+            ds, min_z, max_z, fmt, size, resampling, rescale, root
+        )
     ]
 
 

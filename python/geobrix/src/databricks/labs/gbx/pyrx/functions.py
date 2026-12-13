@@ -4141,13 +4141,23 @@ class _RstXyzPyramidUDTF:
 
     Uses ``xyz.iter_pyramid`` (a lazy generator over the zoom range) — never
     buffers the full pyramid (large-fan-out OOM guard). The zoom / render-arg /
-    tile-count guards fire up front before any tile is rendered or yielded.
+    root / tile-count guards fire up front before any tile is rendered or yielded.
     """
 
     def eval(
-        self, tile, min_z, max_z, format=None, size=None, resampling=None, rescale=None
+        self,
+        tile,
+        min_z,
+        max_z,
+        format=None,
+        size=None,
+        resampling=None,
+        rescale=None,
+        root_z=None,
+        root_x=None,
+        root_y=None,
     ):
-        # Defaults make format/size/resampling/rescale optional in the SQL UDTF call
+        # Defaults make format/size/resampling/rescale/root optional in the SQL UDTF call
         # (gbx_rst_xyzpyramid(tile, min_z, max_z)). None maps to PNG/256/bilinear/auto.
         # A NULL tile, an error tile and a tile that cannot be read have no tiles to render: no rows. A bad argument
         # raises, also for such a tile.
@@ -4159,6 +4169,7 @@ class _RstXyzPyramidUDTF:
         rsc = rescale if rescale is not None else "auto"
         xyz.validate_render_args(fmt, sz, resamp, rsc)
         xyz._validate_zoom_range(min_z, max_z)
+        root = xyz.root_of(root_z, root_x, root_y)
         if _tile_is_empty(tile):
             return
         from databricks.labs.gbx.pyrx import _env
@@ -4167,7 +4178,7 @@ class _RstXyzPyramidUDTF:
         try:
             with _open_op(tile) as ds:
                 for z, x, y, b in xyz.iter_pyramid(
-                    ds, int(min_z), int(max_z), fmt, sz, resamp, rsc
+                    ds, int(min_z), int(max_z), fmt, sz, resamp, rsc, root
                 ):
                     yield (z, x, y, b)
         except _UnreadableTile as exc:

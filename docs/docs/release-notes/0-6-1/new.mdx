@@ -85,6 +85,12 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
   - `resampling` or `kind` sets the resampling (bilinear for continuous data, nearest for categorical), and `nodata` keeps NoData across sources.
   - An ambiguous or unsafe case raises with a `Fix:` line. Sources on one CRS and pixel size give the VRT they always did.
 
+## Web tiles {#web-tiles}
+
+- **[`gbx_rst_xyzpyramid`](../../api/raster-functions.mdx#rst_xyzpyramid) takes a root tile, `root_z`, `root_x` and `root_y`, and renders only the tiles at or below it.**
+  - A window read with a margin no longer renders the tiles of the margin. One z15 tile and its z16 children, with a margin of one z16 tile, rendered 45 tiles and kept 5.
+  - The tiles are the same bytes as in the whole pyramid, and the tile-count guard counts only the tiles under the root. NULL, the default, renders every tile the raster touches.
+
 ## Chains of raster functions {#tile-chain}
 
 - **[`rasterx.helpers.tile_chain`](../../api/raster-functions.mdx#tile_chain) runs a chain of raster functions on each row in one Python call.**

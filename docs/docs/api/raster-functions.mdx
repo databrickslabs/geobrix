@@ -5430,9 +5430,9 @@ Reproject a raster to EPSG:3857 (Web Mercator) using bilinear resampling by defa
 
 | Surface | Call | Returns |
 |---|---|---|
-| SQL (session) | `gbx_rst_xyzpyramid(tile, min_z, max_z, [format], [size], [resampling], [rescale])` | rows |
-| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_xyzpyramid(tile, min_z, max_z, [format], [size], [resampling], [rescale])` | rows |
-| Python | `rasterx.functions.rst_xyzpyramid(df, tile, min_z, max_z, format=None, size=None, resampling=None, rescale=None)` | DataFrame |
+| SQL (session) | `gbx_rst_xyzpyramid(tile, min_z, max_z, [format], [size], [resampling], [rescale], [root_z], [root_x], [root_y])` | rows |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_xyzpyramid(tile, min_z, max_z, [format], [size], [resampling], [rescale], [root_z], [root_x], [root_y])` | rows |
+| Python | `rasterx.functions.rst_xyzpyramid(df, tile, min_z, max_z, format=None, size=None, resampling=None, rescale=None, root_z=None, root_x=None, root_y=None)` | DataFrame |
 
 Rows: `z` `INT`, `x` `INT`, `y` `INT`, `bytes` `BINARY`.
 
@@ -5445,6 +5445,9 @@ Rows: `z` `INT`, `x` `INT`, `y` `INT`, `bytes` `BINARY`.
 | `size` | `INT` | `INT` | `256` | The side of each output tile in pixels, in (0, 4096]. Any other value raises. |
 | `resampling` | `STRING` | `STRING` | `'bilinear'` | The GDAL warp resampling, as for `gbx_rst_tilexyz`. Any other word raises. |
 | `rescale` | `STRING` | `STRING` | `'auto'` | The 8-bit contrast, as for `gbx_rst_tilexyz`. |
+| `root_z` | `INT` | `INT` | `NULL` | The zoom of the root tile. With `root_x` and `root_y` it names one tile, and only the tiles at or below it are rendered: a window read with a margin renders the tiles it owns and not the margin's. All three NULL render every tile the raster touches; one or two of them raise, as does a tile outside the grid. |
+| `root_x` | `INT` | `INT` | `NULL` | The column of the root tile, from 0 to 2^`root_z` - 1. |
+| `root_y` | `INT` | `INT` | `NULL` | The row of the root tile (north-down slippy-map order), from 0 to 2^`root_z` - 1. |
 {/* END GENERATED gbx_rst_xyzpyramid */}
 
 <Impl udtf/>
@@ -5456,6 +5459,10 @@ Powered by **rio-tiler** + **morecantile**. Streams one XYZ tile row per interse
 Generator: explode a raster into one row per intersecting `(z, x, y)` tile across a zoom range, producing PNG bytes per tile. Call it as a table function, `FROM t, LATERAL gbx_rst_xyzpyramid(...)`; the output columns are `z`, `x`, `y`, and `bytes`. Each tile is rendered by `rst_tilexyz`, so the per-tile PNG is display **RGBA** with the same band mapping and binary NoData alpha described above.
 
 A raster decoded over the read cap raises with a `Fix:`, as `gbx_rst_tilexyz` does, so it never looks like an empty one. Read a window of the file with `gbx_rst_fromfile` and a `geom`, or cut it with `gbx_rst_retile`, and render each window.
+
+**Render a window's own tiles with `root`.** A window read with a margin, so that the tiles at its edge have the pixels around them, also meets the tiles beside it, and a pyramid renders those too (one z15 tile and its z16 children, with a margin of one z16 tile, render 45 tiles and keep 5). Pass the tile the window is cut for as `root_z`, `root_x` and `root_y` (columns of the row in Python, by name), and only the tiles at or below it are rendered. The tiles are the same bytes as in the whole pyramid, and the 1,000,000 tile guard counts only the tiles under the root.
+
+Read the window at the pixel size of the finest zoom, with the `resolution` of `gbx_rst_fromfile`. A COG with overviews then gives the coarsest overview that is still that fine, and the window carries no pixels the tiles throw away. A window of a COG has no overviews of its own, so a pyramid of one warps from the pixels it was given.
 
 <FunctionExamples
   name="rst_xyzpyramid"

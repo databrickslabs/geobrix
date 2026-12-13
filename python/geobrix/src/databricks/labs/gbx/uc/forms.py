@@ -1175,7 +1175,18 @@ def rst_custom_tessellate_tiles(tile, grid, resolution, assignment, coverage):
 # cap, so it keeps both. The tile count is not known to be small: the tiles are counted as they are rendered and the
 # running total is held to the cap, so a pyramid over it stops there (the session's own guard, 1,000,000 tiles, still
 # applies first).
-def rst_xyzpyramid_tiles(tile, min_z, max_z, format, size, resampling, rescale):
+def rst_xyzpyramid_tiles(
+    tile,
+    min_z,
+    max_z,
+    format,
+    size,
+    resampling,
+    rescale,
+    root_z=None,
+    root_x=None,
+    root_y=None,
+):
     """gbx__rst_xyzpyramid_tiles: the ``(z, x, y, bytes)`` of every web tile the tile touches across the zoom range, as an
     array, in the session's order. A NULL, error or unreadable tile has no tiles; a virtual tile is refused.
     """
@@ -1193,10 +1204,11 @@ def rst_xyzpyramid_tiles(tile, min_z, max_z, format, size, resampling, rescale):
     try:
         fmt, sz, resamp, rsc = xyzc.render_args(format, size, resampling, rescale)
         lo, hi = xyzc._validate_zoom_range(min_z, max_z)
+        root = xyzc.root_of(root_z, root_x, root_y)
     except ValueError as exc:
         raise _Parameter(
             f"{exc}. Fix: use a format of PNG, JPEG or WEBP, a size in (0, 4096], a GDAL resampling word, a rescale of "
-            "'auto', 'none' or 'min,max', and 0 <= min_z <= max_z <= 20"
+            "'auto', 'none' or 'min,max', 0 <= min_z <= max_z <= 20, and root_z, root_x and root_y of one tile or all NULL"
         ) from exc
     if tile is None:
         return None
@@ -1230,7 +1242,7 @@ def rst_xyzpyramid_tiles(tile, min_z, max_z, format, size, resampling, rescale):
             ask="a smaller size",
         )
         out, total = [], 0
-        for z, x, y, blob in xyzc.iter_pyramid(ds, lo, hi, fmt, sz, resamp, rsc):
+        for z, x, y, blob in xyzc.iter_pyramid(ds, lo, hi, fmt, sz, resamp, rsc, root):
             total += len(blob) + _TILE_OVERHEAD
             if total > DECODED_CAP:
                 raise _Refusal(

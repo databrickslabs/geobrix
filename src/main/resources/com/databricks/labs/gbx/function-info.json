@@ -1865,7 +1865,7 @@
     },
     "gbx_rst_xyzpyramid": {
       "examples": "Examples:\n      > SELECT path, t.z, t.x, t.y, t.bytes AS png_bytes FROM rasters, LATERAL gbx_rst_xyzpyramid(tile, 4, 6) t;",
-      "usage_args": "tile, min_z, max_z, [format], [size], [resampling], [rescale]",
+      "usage_args": "tile, min_z, max_z, [format], [size], [resampling], [rescale], [root_z], [root_x], [root_y]",
       "description": "Render every web-mercator XYZ tile that the raster touches, across a range of zoom levels.",
       "surfaces": [
         "session",

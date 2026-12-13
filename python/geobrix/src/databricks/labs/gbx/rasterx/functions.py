@@ -6493,6 +6493,9 @@ def rst_xyzpyramid(
     size: ColLike = None,
     resampling: ColLike = None,
     rescale: ColLike = None,
+    root_z: ColLike = None,
+    root_x: ColLike = None,
+    root_y: ColLike = None,
 ) -> DataFrame:
     """Render every web-mercator XYZ tile that the raster touches, across a range of zoom levels.
 
@@ -6508,13 +6511,22 @@ def rst_xyzpyramid(
         resampling: The GDAL warp resampling, as for `gbx_rst_tilexyz`. Any other word
             raises. SQL default: ``'bilinear'``.
         rescale: The 8-bit contrast, as for `gbx_rst_tilexyz`. SQL default: ``'auto'``.
+        root_z: The zoom of the root tile. With `root_x` and `root_y` it names one tile,
+            and only the tiles at or below it are rendered: a window read with a margin
+            renders the tiles it owns and not the margin's. All three NULL render every tile
+            the raster touches; one or two of them raise, as does a tile outside the grid.
+            SQL default: ``NULL``.
+        root_x: The column of the root tile, from 0 to 2^`root_z` - 1. SQL default:
+            ``NULL``.
+        root_y: The row of the root tile (north-down slippy-map order), from 0 to
+            2^`root_z` - 1. SQL default: ``NULL``.
 
     Returns:
         One row per tile: `z`, `x`, `y` and the image `bytes`. A NULL tile, an error
         tile and a tile that cannot be read give no rows. A pyramid of more than
         1,000,000 candidate tiles raises.
 
-    SQL: ``gbx_rst_xyzpyramid(tile, min_z, max_z, [format], [size], [resampling], [rescale])``
+    SQL: ``gbx_rst_xyzpyramid(tile, min_z, max_z, [format], [size], [resampling], [rescale], [root_z], [root_x], [root_y])``
     """
     return _api.table(
         df,
@@ -6526,6 +6538,9 @@ def rst_xyzpyramid(
         size,
         resampling,
         rescale,
+        root_z,
+        root_x,
+        root_y,
     )
 
 

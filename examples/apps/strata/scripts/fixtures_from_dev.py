@@ -75,7 +75,7 @@ def scale_fixtures(profile: str, warehouse: str, schema: str) -> None:
         print(f"{table}: {len(out)} rows")
 
 
-def raster_fixtures(profile: str, warehouse: str, schema: str) -> None:
+def raster_fixtures(profile: str, warehouse: str, schema: str, names: tuple[str, ...] | None = None) -> None:
     """fixtures/queries/change_summary.json, change_polygons.json (every column but the geometry), viewshed_summary.json and aoi_products.json:
     the raster act's tables as they are today."""
     queries = {
@@ -85,6 +85,8 @@ def raster_fixtures(profile: str, warehouse: str, schema: str) -> None:
         "aoi_products": f"SELECT aoi_name, kind, bytes, crs, pixel_size_m, width, height, vintage, note FROM {schema}.aoi_products ORDER BY aoi_name, kind",
     }
     for name, sql in queries.items():
+        if names is not None and name not in names:
+            continue
         rows = run(profile, warehouse, sql, typed=True)
         (ROOT / "fixtures" / "queries" / f"{name}.json").write_text(json.dumps(rows, indent=1) + "\n")
         print(f"{name}: {len(rows)} rows")
@@ -142,7 +144,7 @@ def registry_fixtures(profile: str, warehouse: str, schema: str) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change", "registry"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
+    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change", "registry", "leases"], default="all", help="leases: only the wells and the screening report of each preset lease; scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--schema", default="geospatial_docs.strata")
@@ -159,12 +161,20 @@ def main() -> None:
     if a.only == "screening":
         screening_fixtures(a.profile, a.warehouse, a.schema)
         return
-    scale_fixtures(a.profile, a.warehouse, a.schema)
-    if a.only == "scale":
-        return
-    raster_fixtures(a.profile, a.warehouse, a.schema)
-    screening_fixtures(a.profile, a.warehouse, a.schema)
+    if a.only != "leases":
+        scale_fixtures(a.profile, a.warehouse, a.schema)
+        if a.only == "scale":
+            return
+        raster_fixtures(a.profile, a.warehouse, a.schema)
+        screening_fixtures(a.profile, a.warehouse, a.schema)
+    lease_fixtures(a)
 
+
+def lease_fixtures(a) -> None:
+    """The wells inside each preset lease and the screening report of each, read from the polygons of `config/*_aoi.json`; with `--only leases`
+    also the two tables that follow a lease (the viewshed of its pad and its products)."""
+    if a.only == "leases":
+        raster_fixtures(a.profile, a.warehouse, a.schema, ("viewshed_summary", "aoi_products"))
     wells_out, reports = [], {}
     for name, report_file in (("hero", "screen_aoi.json"), ("escarpment", "screen_aoi_escarpment.json")):
         wkt = json.loads((ROOT / "config" / f"{name}_aoi.json").read_text())["wkt"]

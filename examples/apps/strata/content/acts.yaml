@@ -254,8 +254,8 @@ acts:
         explainer: ras-terrain
         lease: escarpment
         layers: [imagery, terrain]
-        # Opens tilted to about 60 degrees, looking north, so the breaks that rise from the river are in front of the camera.
-        view: { center: [-103.84, 31.9], zoom: 12.4, pitch: 60, bearing: 0 }
+        # Opens tilted to about 60 degrees, turned north-north-east, so the breaks that rise from the river are in front of the camera.
+        view: { center: [-103.84, 31.9], zoom: 12.4, pitch: 60, bearing: 25 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
           - target: terrain
@@ -308,7 +308,7 @@ acts:
             sentence: "gbx_rst_stats_partial returns a sum and a count per tile, so the mean combines exactly across tiles."
             side: geobrix
             icon: sigma
-            facts: [{ v: "2", l: "values per tile" }, { v: "1", l: "pass over pixels" }, { v: "7.9%", l: "Lease B mean" }]
+            facts: [{ v: "2", l: "values per tile" }, { v: "1", l: "pass over pixels" }, { v: "4.2%", l: "Lease B mean" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/serving/sql/aoi_raster_stats.sql
             start: "slope_tile AS ("

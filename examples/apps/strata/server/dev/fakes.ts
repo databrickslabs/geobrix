@@ -105,7 +105,7 @@ export function fakeEngines(delays: FakeDelays, fixtures: string): { screen: Scr
   };
 }
 
-/** The three ways of reading one screened cell, from the recorded cells. They answer at once: the time shown is the one measured on the dev workspace (`fixtures/screening_reads.json`), told by the route. */
+/** The three ways of reading one screened cell, from the recorded cells. They answer at once: the time shown is the one measured on the dev workspace (`fixtures/queries/screening_reads.json`), told by the route. */
 export function fakeCellReaders(fixtures: string): Record<"dbsql" | "rt" | "lakebase", CellReader> {
   const cells = readJson<{ i: number; j: number; [k: string]: unknown }[]>(path.join(fixtures, "queries/scale_screening_cells.json"));
   const byId = new Map(cells.map((c) => [`c${c.i}_${c.j}`, { cell_id: `c${c.i}_${c.j}`, ...c }]));

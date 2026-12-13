@@ -37,6 +37,19 @@ export interface ChangeRow {
   is_pad: boolean;
 }
 
+/** The proposed pad's viewshed as `viewshed_summary` holds it: where the pad is, what looks from it, and the area it can be seen from. */
+export interface ViewshedRow {
+  pad_id: string;
+  pad_lon: number;
+  pad_lat: number;
+  elevation_m: number;
+  observer_height_m: number;
+  target_height_m: number;
+  radius_km: number;
+  visible_acres: number;
+  visible_km2: number;
+}
+
 /** One screened cell of the basin (a `scale_screening` row): a square of the grid with the counts of what is in it. */
 export interface ScreeningCell {
   cell_id: string;
@@ -66,4 +79,6 @@ export interface LayerState {
   changes?: ChangeRow[];
   /** The screened cells of the basin, while the screening layer is on. */
   cells?: ScreeningCell[];
+  /** The pad's viewshed row, while the viewshed layer is on: the tooltip and the marker of the pad read it. */
+  viewshed?: ViewshedRow;
 }

@@ -9,6 +9,8 @@ It writes examples/apps/strata/fixtures/ (each file under 2 MB):
   vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, roads, wells, over the basin
   naip.pmtiles           WebP, z12-14 around the pad and the escarpment lease
   naip_2012.pmtiles      WebP, z12-14 around the pad: the older flight, without the new pads (synthetic: refresh at integration)
+  viewshed.pmtiles       PNG, z8-12: where a 10 m structure on the proposed pad can be seen, by line of sight over the synthetic DEM (a stand-in for
+                         gbx_rst_viewshed on the real DEM: **refresh at integration**)
   change.pmtiles         MVT, z10-16, layer change: one polygon for each row of queries/change_polygons.json, placed around the hero lease
                          (synthetic geometry, the real ids and acres: refresh at integration)
   hillshade.pmtiles      WebP, z8-14 around the pad and the escarpment lease
@@ -482,6 +484,60 @@ def build_change():
     print(f"change.pmtiles {size} bytes, {len(tiles)} tiles")
 
 
+# The viewshed: the pad of queries/viewshed_summary.json, a 10 m structure on it, a 1.6 m target, 10 km. Line of sight over the synthetic DEM, on a grid of
+# 0.0005 degrees (about 50 m), looked up for each pixel of a tile. The colour is the real tiles' (blue-violet, 150 of 255).
+VIEWSHED_RGB, VIEWSHED_ALPHA = (94, 129, 255), 150
+VIEWSHED_ZOOMS = range(8, 13)
+
+
+def viewshed_grid():
+    row = json.loads((OUT / "queries" / "viewshed_summary.json").read_text())[0]
+    plon, plat = float(row["pad_lon"]), float(row["pad_lat"])
+    obs_h, tgt_h, radius_m = float(row["observer_height_m"]), float(row["target_height_m"]), float(row["radius_km"]) * 1000
+    step = 0.0005
+    dlat = radius_m / 110574
+    dlon = radius_m / (111320 * math.cos(math.radians(plat)))
+    lons = np.arange(plon - dlon, plon + dlon + step, step)
+    lats = np.arange(plat - dlat, plat + dlat + step, step)
+    lon, lat = np.meshgrid(lons, lats)
+    ground = dem(lon, lat, fine=False)
+    eye = float(dem(np.array(plon), np.array(plat), fine=False)) + obs_h
+    dist = np.hypot((lon - plon) * 111320 * math.cos(math.radians(plat)), (lat - plat) * 110574)
+    target = ground + tgt_h
+    visible = dist <= radius_m
+    n = 48
+    for k in range(1, n):
+        f = k / n
+        h = dem(plon + (lon - plon) * f, plat + (lat - plat) * f, fine=False)
+        line = eye + (target - eye) * f
+        visible &= h <= line
+    return (plon - dlon, plat - dlat, step), visible, (plon - dlon, plat - dlat, plon + dlon, plat + dlat)
+
+
+def viewshed_png(t, grid):
+    (west, south, step), visible, _ = grid
+    lon, lat = tile_grid(t)
+    i = np.clip(np.round((lon - west) / step).astype(int), 0, visible.shape[1] - 1)
+    j = np.clip(np.round((lat - south) / step).astype(int), 0, visible.shape[0] - 1)
+    inside = (lon >= west) & (lon <= west + step * (visible.shape[1] - 1)) & (lat >= south) & (lat <= south + step * (visible.shape[0] - 1))
+    on = visible[j, i] & inside
+    rgba = np.zeros(on.shape + (4,), dtype=np.uint8)
+    rgba[..., 0], rgba[..., 1], rgba[..., 2] = VIEWSHED_RGB
+    rgba[..., 3] = np.where(on, VIEWSHED_ALPHA, 0)
+    return png_bytes(rgba, "RGBA")
+
+
+def build_viewshed():
+    grid = viewshed_grid()
+    bbox = grid[2]
+    tiles = {}
+    for z in VIEWSHED_ZOOMS:
+        for t in mercantile.tiles(*bbox, [z]):
+            tiles[zxy_to_tileid(t.z, t.x, t.y)] = viewshed_png(t, grid)
+    size = write_archive(OUT / "viewshed.pmtiles", tiles, TileType.PNG, Compression.NONE, min(VIEWSHED_ZOOMS), max(VIEWSHED_ZOOMS), bbox, {"name": "viewshed", "format": "png"})
+    print(f"viewshed.pmtiles {size} bytes, {len(tiles)} tiles, {int(grid[1].sum())} of {grid[1].size} cells visible")
+
+
 def build_raster(name, zooms, tile_type, render, bboxes=RASTER_BBOXES):
     tiles = {}
     for z in zooms:
@@ -587,6 +643,7 @@ def main():
     build_raster("naip", range(12, 15), TileType.WEBP, naip_webp)
     build_raster("naip_2012", range(12, 15), TileType.WEBP, lambda t: naip_webp(t, 2012), (RASTER_BBOX,))
     build_change()
+    build_viewshed()
     build_terrain()
     write_tile_ids()
     write_queries(per_zoom)

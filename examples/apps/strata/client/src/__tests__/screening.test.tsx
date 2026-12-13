@@ -15,7 +15,8 @@ import { flyRequests } from "../map/flyRequests";
 import { EMPTY_FRAME } from "../map/liveGauges";
 import { toCells } from "../map/loader";
 import { LAYER_DEFS, resolveLayers, styleLayers } from "../map/layers";
-import { ScreeningCard, screeningHeadline } from "../panels/ScreeningCard";
+import { recordedReads, ScreeningCard, screeningHeadline } from "../panels/ScreeningCard";
+import { recording } from "../recording";
 import type { QueryClient, Row } from "../queries/client";
 import { ScaleProvider } from "../scale/context";
 
@@ -106,6 +107,7 @@ describe("the card", () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    recording.setLive();
   });
   const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
   const queries: QueryClient = { run: async (key) => ({ rows: fx(key), source: "recorded" }) };
@@ -127,13 +129,48 @@ describe("the card", () => {
     await flush();
   };
 
-  test("shows the headline, the ten best cells in rank order, and the size one cell was read from", async () => {
+  test("in recorded mode the three measured times are there at once, each with its size, and nothing is sent", async () => {
+    recording.setRecorded(null);
+    const read = vi.fn();
+    mount(read);
+    await ready();
+    const measured = fx("screening_reads");
+    expect(measured.map((m) => m.engine)).toEqual(["dbsql", "rt", "lakebase"]);
+    const say = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`);
+    for (const m of measured) {
+      expect(container.querySelector(`[data-engine="${m.engine}"] [data-ms]`)?.textContent, String(m.engine)).toBe(say(Number(m.ms)));
+      expect(container.querySelector(`[data-engine="${m.engine}"] [data-size="screenedRow"]`)?.textContent).toMatch(/^3,485 cells, .*B$/);
+    }
+    expect(container.querySelector("[data-note]")?.textContent).toMatch(/measured on the dev workspace/);
+    expect([...container.querySelectorAll("button")].some((b) => /three ways/.test(b.textContent ?? ""))).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("a time with no measurement says live only", () => {
+    expect(recordedReads([{ engine: "dbsql", ms: 500, note: "n" }, { engine: "rt", ms: null, note: "n" }]).reads).toEqual({ dbsql: { ms: 500 }, rt: { ms: null } });
+  });
+
+  test("the list shows the keys it is ranked by, in that order: classes, then active wells", async () => {
+    mount(vi.fn());
+    await ready();
+    const wells = [...container.querySelectorAll(".screening-row .wells")].map((e) => Number(e.textContent));
+    expect(wells).toEqual(top.map((t) => Number(t.wells_active)));
+    expect(top.every((t) => t.classes_hit === top[0].classes_hit)).toBe(true);
+    // Within the same classes the rank follows the active wells (the first key that tells them apart) and, on a tie, the pipeline km.
+    for (let i = 1; i < top.length; i++) {
+      const a = top[i - 1], b = top[i];
+      expect(Number(a.wells_active) > Number(b.wells_active) || (Number(a.wells_active) === Number(b.wells_active) && Number(a.pipeline_km) >= Number(b.pipeline_km)), `rank ${i} before ${i + 1}`).toBe(true);
+    }
+    expect(container.querySelector(".screening-head")?.textContent).toContain("Active wells");
+  });
+
+  test("live, shows the headline, the ten best cells in rank order, and the size one cell was read from", async () => {
     mount(vi.fn());
     await ready();
     expect(container.querySelector("[data-headline]")?.textContent).toBe("Screened 3,485 lease-sized areas over 4.4 GB (36.3 M rows) in 16.2 s on DBSQL");
     const rows = [...container.querySelectorAll<HTMLElement>(".screening-row")];
     expect(rows.map((r) => r.dataset.cell)).toEqual(top.map((t) => String(t.cell_id)));
-    expect(container.querySelector('[data-size="screened"]')?.textContent).toMatch(/^3,485 screened cells \(.*\)$/);
+    expect(container.querySelector('[data-size="screenedRow"]')?.textContent).toMatch(/^3,485 cells, .*B$/);
   });
 
   test("a click on a cell asks the map to frame the cell with its neighbours, and to outline it", async () => {

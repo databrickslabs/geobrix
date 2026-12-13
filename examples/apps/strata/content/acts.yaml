@@ -462,10 +462,10 @@ acts:
           - target: scale_screened
             tab: Best cells
             headline: "A table function ranks the cells"
-            sentence: "scale_screened(aoi, n) returns the best n cells of an area, most classes first, then the most active wells."
+            sentence: "scale_screened(aoi, n) ranks by classes hit, then active wells, then pipeline km; the list shows the first two keys."
             side: databricks
             icon: table
-            facts: [{ v: "10", l: "cells listed" }, { v: "246", l: "cells in AOI-S" }, { v: "3", l: "ranking keys" }]
+            facts: [{ v: "10", l: "cells listed" }, { v: "246", l: "cells in AOI-S" }, { v: "3", l: "ranking keys" }, { v: "8", l: "classes in each" }]
             docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-create-sql-function
             file: examples/notebooks/strata/lakeflow/serving/scale_screening.py
             start: "def function_sql(fq):"

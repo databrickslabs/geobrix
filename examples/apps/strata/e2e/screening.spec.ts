@@ -81,15 +81,25 @@ test("hovering a cell says its county, its classes and its counts", async ({ pag
   await expect(tip).toContainText("Wells");
 });
 
-test("the best cell is read three ways, each with its own time", async ({ page }) => {
+test("in recorded mode the best cell's three times are there, measured, each with its size", async ({ page }) => {
   await openApp(page, { hash: hashOf("eng-screening"), query: "e2e=1" });
   await expect(page.locator(".screening-row")).toHaveCount(10);
-  for (const e of ["dbsql", "rt", "lakebase"]) await expect(page.locator(`[data-engine="${e}"] [data-ms]`)).toHaveText("–");
-  await page.getByRole("button", { name: "Read the top cell three ways" }).click();
-  // The times are the measured ones of the recording (scripts/measure_screening.py), not times of the fakes.
-  const measured = JSON.parse(readFileSync(path.resolve(here, "../fixtures/screening_reads.json"), "utf8")).ms as Record<string, number>;
+  // The times are the ones measured on the dev workspace (scripts/measure_screening.py), bundled with the client: nothing is sent, and nothing needs a click.
+  const measured = fx<{ engine: string; ms: number }[]>("screening_reads.json");
   const say = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
-  for (const e of ["dbsql", "rt", "lakebase"]) await expect(page.locator(`[data-engine="${e}"] [data-ms]`)).toHaveText(say(measured[e]));
+  expect(measured.map((m) => m.engine)).toEqual(["dbsql", "rt", "lakebase"]);
+  for (const m of measured) {
+    const li = page.locator(`[data-engine="${m.engine}"]`);
+    await expect(li.locator("[data-ms]")).toHaveText(say(m.ms));
+    await expect(li.locator('[data-size="screenedRow"]')).toContainText("3,485 cells");
+  }
   await expect(page.locator("[data-note]")).toContainText("measured on the dev workspace");
-  await expect(page.locator('[data-size="screened"]')).toContainText("screened cells");
+  await expect(page.getByRole("button", { name: "Read the top cell three ways" })).toHaveCount(0);
+});
+
+test("the list says what it is ranked by: classes, then active wells, in that order", async ({ page }) => {
+  await openApp(page, { hash: hashOf("eng-screening"), query: "e2e=1" });
+  await expect(page.locator(".screening-head")).toContainText("Active wells");
+  const wells = await page.locator(".screening-row .wells").allInnerTexts();
+  expect(wells.map(Number)).toEqual(top.map((t) => Number((t as unknown as { wells_active: number }).wells_active)));
 });

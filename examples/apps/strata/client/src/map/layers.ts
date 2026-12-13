@@ -89,6 +89,8 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // The older flight, drawn by a second map over this one and cut at the swipe handle.
   naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
+  // The ground a structure on the proposed pad can be seen from: one colour, clear elsewhere.
+  viewshed: { id: "viewshed", tileset: "viewshed", kind: "raster", order: 1.5 },
   hillshade: { id: "hillshade", tileset: "hillshade", kind: "raster", order: 2 },
   watersheds: { id: "watersheds", tileset: "vector_basin", kind: "vector", sourceLayer: "watersheds", order: 3 },
   surface: { id: "surface", tileset: "vector_basin", kind: "vector", sourceLayer: "federal_land", order: 4 },
@@ -116,6 +118,7 @@ export const LAYER_LABELS: Record<string, string> = {
   terrain: "3D terrain",
   imagery: "Imagery",
   naip2012: "Older flight",
+  viewshed: "Viewshed",
   screening: "Classes hit, of 8",
   change: "New ground",
   hillshade: "Hillshade",
@@ -132,6 +135,7 @@ export const LAYER_LABELS: Record<string, string> = {
 export const LAYER_TIPS: Record<string, string> = {
   terrain: "3D terrain\nThe 10 m elevation, lifted: tilt and turn the map",
   imagery: "Imagery\nNAIP aerial photos, the latest flight",
+  viewshed: "Viewshed\nThe ground a structure on the pad can be seen from",
   naip2012: "Older flight\nThe NAIP flight before, on the left of the handle",
   screening: "Screened cells\nEach square holds how many of eight classes of asset: wells, pipelines, tanks, power lines, buildings, roads, leases",
   change: "New ground\nWhere the newer flight shows ground the older one did not",
@@ -197,10 +201,13 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       // Semi-transparent, so the basemap and the layers under show through; the outlines keep the squares apart. The picked cell has its own bright outline.
       return [
         { id: "strata-screening-fill", type: "fill", source: "screening", paint: { "fill-color": ["interpolate", ["linear"], hits, 0, r.low, 4, r.mid, 8, r.high], "fill-opacity": ["interpolate", ["linear"], hits, 0, 0.06, 8, 0.35] } },
-        { id: "strata-screening-line", type: "line", source: "screening", paint: { "line-color": theme === "light" ? "#3a3a44" : "#ffffff", "line-opacity": theme === "light" ? 0.4 : 0.3, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.3, 10, 1] } },
+        { id: "strata-screening-line", type: "line", source: "screening", paint: { "line-color": theme === "light" ? "#3a3a44" : "#ffffff", "line-opacity": ["interpolate", ["linear"], ["zoom"], 7, 0, 8, theme === "light" ? 0.15 : 0.1, 10, theme === "light" ? 0.4 : 0.3], "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.3, 10, 1] } },
         { id: "strata-screening-pick", type: "line", source: "screening-pick", layout: { "line-join": "round" }, paint: { "line-color": theme === "light" ? "#111418" : "#fff6c9", "line-width": 3.5, "line-opacity": 1 } },
       ];
     }
+    case "viewshed":
+      // The tiles carry the one colour and are clear where the pad cannot be seen.
+      return [{ id: "strata-viewshed", type: "raster", source, paint: { "raster-opacity": 0.9, "raster-fade-duration": 150 } }];
     case "slope":
       // The slope tiles are drawn in coral where the grade is over 10% and are clear below it.
       return [{ id: "strata-slope", type: "raster", source, paint: { "raster-opacity": 0.85, "raster-fade-duration": 150 } }];

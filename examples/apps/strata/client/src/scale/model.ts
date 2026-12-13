@@ -242,6 +242,11 @@ export const SIZE_KEYS: Record<string, (m: ScaleModel) => string | null> = {
     const t = find(m, "scale_screening");
     return t?.rows && t.bytes ? `${fmtCount(t.rows)} screened cells (${fmtBytes(t.bytes)})` : null;
   },
+  /** The screening table, in the words of a row of the three reads. */
+  screenedRow: (m) => {
+    const t = find(m, "scale_screening");
+    return t?.rows && t.bytes ? `${fmtCount(t.rows)} cells, ${fmtBytes(t.bytes)}` : null;
+  },
   /** What the change is found in: the older flight's pixels, and what the comparison made of them. */
   change: (m) => {
     const old = find(m, "raw/naip_change");

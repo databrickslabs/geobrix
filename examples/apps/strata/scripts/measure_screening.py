@@ -1,4 +1,4 @@
-"""Reads one screened cell three ways, read-only, and writes the warm medians to fixtures/screening_reads.json.
+"""Reads one screened cell three ways, read-only, and writes the warm medians to fixtures/queries/screening_reads.json, the result recorded mode plays.
 
     uv run --with databricks-sdk --with 'psycopg[binary]' python examples/apps/strata/scripts/measure_screening.py \\
         --profile <cli profile> --warehouse <sql warehouse id> --rt-warehouse <rt warehouse id> [--schema geospatial_docs.strata] [--branch projects/strata/branches/production]
@@ -80,14 +80,13 @@ try:
         result["lakebase"] = runs(lb)
 except Exception as e:
     result["lakebase"] = {"error": f"{type(e).__name__}: {str(e)[:300]}"}
-ms = {k: (result[k].get("p50") if isinstance(result.get(k), dict) else None) for k in ("dbsql", "rt", "lakebase")}
-out = {
-    "cell_id": CELL,
-    "measured_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "short": "Medians of 5 warm reads, measured on the dev workspace from a laptop (network included).",
-    "how": "Recorded times, measured on the dev workspace: the median of 5 warm reads (after one warm-up) of the best cell of AOI-S by its key, from a laptop, so each time includes the network to the workspace and a call from the app is quicker.",
-    "ms": ms,
-    "detail": {k: result[k] for k in ("dbsql", "rt", "lakebase")},
-}
-(ROOT / "fixtures" / "screening_reads.json").write_text(json.dumps(out, indent=1) + "\n")
-print(json.dumps(out, indent=1))
+when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+short = "Medians of 5 warm reads, measured on the dev workspace from a laptop (network included)."
+rows = []
+for k in ("dbsql", "rt", "lakebase"):
+    r = result[k] if isinstance(result.get(k), dict) else {}
+    rows.append({"engine": k, "ms": r.get("p50"), "min_ms": r.get("min"), "max_ms": r.get("max"), "runs": len(r.get("runs", [])), "cell_id": CELL, "measured_at": when, "note": short})
+# What recorded mode plays when it cannot read live: bundled with the client as the recorded result of the `screening_reads` query. An engine that could not be
+# reached has a null time, and the card says "live only" for it.
+(ROOT / "fixtures" / "queries" / "screening_reads.json").write_text(json.dumps(rows, indent=1) + "\n")
+print(json.dumps({"rows": rows, "detail": {k: result[k] for k in ("dbsql", "rt", "lakebase")}}, indent=1))

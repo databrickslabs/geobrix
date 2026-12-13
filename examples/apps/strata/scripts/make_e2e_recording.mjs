@@ -89,12 +89,6 @@ try {
       await page.waitForFunction(() => document.querySelector(".app")?.getAttribute("data-step") === "eng-tiles");
       await page.waitForTimeout(1500);
     }
-    if (p.id === "eng-screening") {
-      // The best cell read three ways: the three reads are recorded.
-      await page.locator("button.btn", { hasText: /Read the top cell three ways/ }).click();
-      await page.locator('[data-engine="lakebase"] [data-ms]').filter({ hasNotText: "–" }).waitFor();
-      await page.waitForTimeout(800);
-    }
     if (p.id === "tel-replay") {
       // The replay's own calls, and the sequence of live readings it produces.
       const start = page.locator("button.btn", { hasText: /Start the replay/ });

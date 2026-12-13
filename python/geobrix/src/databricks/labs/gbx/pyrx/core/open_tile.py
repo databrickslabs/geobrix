@@ -38,8 +38,8 @@ from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window
 
 from databricks.labs.gbx._gdal_policy import (
+    dataset_barrier,
     detach_barrier,
-    network_scope,
     open_bytes,
     open_data,
     refusals_named,
@@ -1021,12 +1021,12 @@ class _TaskSources:
     @contextmanager
     def source(self, path: str):
         """Yield the open source at *path*: from the held LRU, or opened for this call. A held source outlives the
-        read, so GDAL's network barrier is this read's (``network_scope``), not one the open held for the source's
-        life (``detach_barrier``)."""
+        read, so GDAL's network barrier (the scope judged at its open) is this read's (``dataset_barrier``), not one
+        the open held for the source's life (``detach_barrier``)."""
         with self._lock:
             with self._source(path) as src:
                 detach_barrier(src)
-                with network_scope(path):
+                with dataset_barrier(src):
                     yield src
 
     @contextmanager

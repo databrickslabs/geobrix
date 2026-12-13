@@ -525,7 +525,7 @@ def test_a_mosaic_of_cloud_store_members_reads_and_only_its_objects_are_fetched(
             '<PAMDataset><PAMRasterBand band="1"><Description>from the sidecar</Description></PAMRasterBand></PAMDataset>'
         )
     vrt = _write(tmp_path / "s3.vrt", _vrt(_source(f"/vsis3/{bucket}/a.tif")))
-    assert _gdal_policy.check_vrt_tree(vrt) == {f"{bucket}/a.tif"}
+    assert _gdal_policy.check_vrt_tree(vrt) == {f"vsis3/{bucket}/a.tif"}
     r = RasterGbxReader(
         {"path": vrt, "windows": json.dumps([[0, 0, 50, 50]]), "virtualTiles": virtual}
     )
@@ -561,7 +561,9 @@ def test_a_mosaic_of_cloud_store_members_reads_and_only_its_objects_are_fetched(
     server.hits()
     # a URL the walk did not see, in a tree that names the cloud object: no request
     monkeypatch.setattr(
-        _gdal_policy, "check_vrt_tree", lambda path: frozenset({f"{bucket}/a.tif"})
+        _gdal_policy,
+        "check_vrt_tree",
+        lambda path: frozenset({f"vsis3/{bucket}/a.tif"}),
     )
     both = _write(
         tmp_path / "both.vrt",
@@ -670,3 +672,235 @@ def test_the_engines_check_cached_with_the_switch_on_is_judged_again_with_it_off
     with pytest.raises(RemotePathError):
         engine.virtual_source("gbx_rst_test", vrt)
     assert server.hits() == []
+
+
+# --- the allow list of a read that names cloud objects ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("no_proxy", [False, True])
+def test_a_url_ending_in_an_allowed_object_gets_no_request(
+    no_proxy, tmp_path, server, monkeypatch
+):
+    """The allow list is anchored at the store's handler (vsis3/<bucket>/<key>), so a /vsicurl/ URL (here to a second
+    server) that ends in the object's bucket and key is not on it; one that ends in the handler too gets the closed
+    proxy of the non-cloud file systems (without NO_PROXY). The walk is replaced by one that sees only the cloud
+    object, as for a file GeoBrix does not walk."""
+    if no_proxy:
+        monkeypatch.setenv("NO_PROXY", "*")
+        monkeypatch.setenv("no_proxy", "*")
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    _tif(os.path.join(server.root, bucket, "a.tif"))
+    other = CountingServer(tmp_path / "other")
+    try:
+        os.makedirs(os.path.join(other.root, bucket), exist_ok=True)
+        _tif(os.path.join(other.root, bucket, "a.tif"))
+        os.makedirs(os.path.join(other.root, "x", "vsis3", bucket), exist_ok=True)
+        _tif(os.path.join(other.root, "x", "vsis3", bucket, "a.tif"))
+        enc = other.url.replace(":", "%3A").replace("/", "%2F")
+        spoofs = [
+            f"/vsicurl/{other.url}/{bucket}/a.tif",
+            f"/vsicurl?url={enc}%2F{bucket}%2Fa.tif",
+        ]
+        if not no_proxy:
+            spoofs.append(f"/vsicurl/{other.url}/x/vsis3/{bucket}/a.tif")
+        monkeypatch.setattr(
+            _gdal_policy,
+            "check_vrt_tree",
+            lambda path: frozenset({f"vsis3/{bucket}/a.tif"}),
+        )
+        for spoof in spoofs:
+            vrt = _write(
+                tmp_path / f"s{uuid.uuid4().hex[:6]}.vrt",
+                _vrt(_source(f"/vsis3/{bucket}/a.tif") + _source(spoof)),
+            )
+            try:
+                with _gdal_policy.open_data(vrt) as ds:
+                    ds.read(1)
+            except (
+                Exception
+            ):  # noqa: BLE001 - a refused source fails the read; the requests are what is judged
+                pass
+            assert other.hits() == [], spoof
+        assert (
+            server.hits() != []
+        )  # the cloud object itself was read: the allow list let it through
+    finally:
+        other.close()
+    assert _gdal_policy._NON_CLOUD_HOLDERS == 0
+
+
+def test_a_cloud_object_name_the_allow_list_cannot_hold_in_full_is_refused(tmp_path):
+    for name in (
+        "/vsis3/ab/a.tif",
+        "/vsis3/bucket/.tif",
+        "/vsis3/bucket/",
+        "s3://ab/x.tif",
+    ):
+        with pytest.raises(
+            RemotePathError, match="Fix: name each object by its full path"
+        ):
+            _gdal_policy.read_scope(name, vrt=False)
+
+
+def test_a_read_over_the_allow_list_cap_is_refused_not_widened(
+    tmp_path, server, monkeypatch
+):
+    """Over ALLOW_LIST_MAX cloud objects the read is refused with a Fix; it never runs without the barrier."""
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    for i in range(3):
+        _tif(os.path.join(server.root, bucket, f"m{i}.tif"))
+    vrt = _write(
+        tmp_path / "many.vrt",
+        _vrt("".join(_source(f"/vsis3/{bucket}/m{i}.tif") for i in range(3))),
+    )
+    monkeypatch.setattr(_gdal_policy, "ALLOW_LIST_MAX", 2)
+    with pytest.raises(RemotePathError, match="Fix: split the mosaic"):
+        _gdal_policy.open_data(vrt)
+    with pytest.raises(RemotePathError, match="Fix: split the mosaic"):
+        with _gdal_policy.network_scope(vrt):
+            pass
+    assert get_gdal_config(BARRIER) is None
+
+
+def test_a_vrt_stored_in_a_cloud_store_under_another_name_is_walked(
+    tmp_path, server, monkeypatch
+):
+    """A cloud object is read for its content whatever its name (here through a local S3 endpoint, the same GDAL
+    handler GeoBrix reads through): a VRT stored as mosaic.dat whose source is a URL is refused, by a local VRT that
+    names it and as the read's own path, and no request reaches the URL."""
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    with open(os.path.join(server.root, bucket, "mosaic.dat"), "w") as fh:
+        fh.write(_vrt(_source(f"/vsicurl/{server.url}/evil.tif")))
+    outer = _write(tmp_path / "outer.vrt", _vrt(_source(f"/vsis3/{bucket}/mosaic.dat")))
+    with pytest.raises(RemotePathError):
+        _gdal_policy.check_vrt_tree(outer)
+    with pytest.raises(RemotePathError):
+        _gdal_policy.read_scope(f"/vsis3/{bucket}/mosaic.dat")
+    assert not any("evil" in h for h in server.hits())
+
+
+def test_a_cloud_object_the_walk_cannot_read_is_refused_not_passed_as_a_leaf(
+    tmp_path, server, monkeypatch
+):
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    vrt = _write(tmp_path / "gone.vrt", _vrt(_source(f"/vsis3/{bucket}/missing.tif")))
+    with pytest.raises(VrtRefused, match="could not read"):
+        _gdal_policy.check_vrt_tree(vrt)
+
+
+# --- the walk's cache ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("member", ["inner.vrt", "leaf.tif"])
+def test_a_rewritten_nested_member_is_walked_again(member, tmp_path, server):
+    """A cached walk is reused only while every file it read keeps its identity: a nested VRT, or a leaf, rewritten
+    after the walk into a VRT whose source is a URL is walked again and refused."""
+    if member == "inner.vrt":
+        _tif(tmp_path / "a.tif")
+        _write(tmp_path / member, _vrt(_source("a.tif", rel="1")))
+    else:
+        _tif(tmp_path / member)
+    outer = _write(tmp_path / "outer.vrt", _vrt(_source(member, rel="1")))
+    assert _gdal_policy.check_vrt_tree(outer) == frozenset()
+    os.remove(
+        tmp_path / member
+    )  # a new file (a new inode), as a writer that replaces it makes
+    _write(tmp_path / member, _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    with pytest.raises(RemotePathError):
+        _gdal_policy.check_vrt_tree(outer)
+    assert server.hits() == []
+
+
+# --- GDAL's own HTTP client ----------------------------------------------------------------------------------------
+
+
+def _netcdf_with_crs_url(path, url):
+    netCDF4 = pytest.importorskip("netCDF4")
+    with netCDF4.Dataset(str(path), "w") as nc:
+        nc.createDimension("y", 4)
+        nc.createDimension("x", 4)
+        y = nc.createVariable("y", "f8", ("y",))
+        y[:] = [3, 2, 1, 0]
+        y.standard_name, y.units = "latitude", "degrees_north"
+        x = nc.createVariable("x", "f8", ("x",))
+        x[:] = [0, 1, 2, 3]
+        x.standard_name, x.units = "longitude", "degrees_east"
+        gm = nc.createVariable("gm", "i4")
+        gm.grid_mapping_name = "latitude_longitude"
+        gm.crs = gm.spatial_ref = url
+        v = nc.createVariable("v", "f4", ("y", "x"))
+        v[:] = np.ones((4, 4))
+        v.grid_mapping = "gm"
+        v.crs = url
+    return str(path)
+
+
+def _open_nc(path):
+    try:
+        with _gdal_policy.open_data(path) as ds:
+            ds.read(1)
+    except Exception:  # noqa: BLE001 - the requests are what is judged
+        pass
+
+
+def test_gdals_http_client_is_refused_under_the_barrier_whatever_no_proxy_says(
+    tmp_path, server, monkeypatch
+):
+    """The netCDF driver fetches a crs attribute that is a URL through GDAL's HTTP client, which no file-system option
+    stops: the fetch callback refuses it, in a local read and in a read that names cloud objects, with NO_PROXY
+    exempting every host. The control (remote paths allowed) shows the file does fetch.
+    """
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    with open(os.path.join(server.root, "EPSG:4326"), "w") as fh:
+        fh.write('GEOGCS["WGS 84"]')
+    nc = _netcdf_with_crs_url(tmp_path / "a.nc", f"http://{server.host}/EPSG:4326")
+    _gdal_policy.REFUSED_FETCHES.clear()
+    _open_nc(nc)
+    assert server.hits() == []
+    assert any("EPSG:4326" in u for u in _gdal_policy.REFUSED_FETCHES)
+    release = _gdal_policy._grant(
+        frozenset({"vsis3/bucket/a.tif"})
+    )  # a read that names a cloud object, open
+    try:
+        _open_nc(nc)
+    finally:
+        release()
+    assert server.hits() == []
+    with _gdal_policy.carried(True):
+        _open_nc(nc)
+    assert server.hits() != []
+
+
+def test_a_cloud_credential_fetch_passes_only_in_a_read_that_names_cloud_objects(
+    tmp_path, server, monkeypatch
+):
+    """GDAL signs a cloud store's requests with credentials its HTTP client fetches: the callback steps aside for a
+    credential endpoint in a read that names cloud objects, and refuses it in a local read (here the local server
+    stands in for the endpoint)."""
+    import re
+
+    monkeypatch.setenv(
+        "NO_PROXY", "*"
+    )  # the closed proxy would stop the local read too: the callback is judged alone
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(
+        _gdal_policy,
+        "_CREDENTIAL_URL",
+        re.compile(rf"^http://{re.escape(server.host)}/"),
+    )
+    with open(os.path.join(server.root, "EPSG:4326"), "w") as fh:
+        fh.write('GEOGCS["WGS 84"]')
+    nc = _netcdf_with_crs_url(tmp_path / "a.nc", f"http://{server.host}/EPSG:4326")
+    _open_nc(nc)  # a local read: refused
+    assert server.hits() == []
+    release = _gdal_policy._grant(frozenset({"vsis3/bucket/a.tif"}))
+    try:
+        _open_nc(nc)
+    finally:
+        release()
+    assert server.hits() != []

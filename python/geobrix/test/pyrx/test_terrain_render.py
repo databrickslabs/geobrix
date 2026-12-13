@@ -348,6 +348,90 @@ def test_pyramid_tile_set_matches_xyzpyramid(backend, tmp_path, which):
         )
 
 
+def test_pyramid_without_a_root_is_every_tile_of_every_zoom_byte_for_byte(
+    backend, tmp_path
+):
+    """The call without the root arguments gives what it gave before them: each tile the DEM touches that holds a height, as
+    a single-tile render gives it."""
+    with rasterio.open(_partial(tmp_path)) as ds:
+        got = list(
+            T.iter_terrain_pyramid(
+                ds, 8, 11, "terrain-rgb", "PNG", 64, "bilinear", 0.0, 1.0
+            )
+        )
+        assert sorted(g[:3] for g in got) == sorted(
+            g[:3] for g in got if g[3] is not None
+        )
+        zooms = {z for z, _, _, _ in got}
+        assert zooms == {8, 9, 10, 11}
+        for z, x, y, b in got:
+            assert (
+                b
+                == T.render_terrain_tile(
+                    ds, z, x, y, "terrain-rgb", "PNG", 64, "bilinear", 0.0, 1.0
+                )[0]
+            )
+        expected = {
+            t
+            for t in xyz.intersecting_tiles(ds, 8, 11)
+            if T.render_heights(ds, t[0], t[1], t[2], 64, "bilinear") is not None
+        }
+        assert {g[:3] for g in got} == expected
+        assert (
+            list(
+                T.iter_terrain_pyramid(
+                    ds, 8, 11, "terrain-rgb", "PNG", 64, "bilinear", 0.0, 1.0, root=None
+                )
+            )
+            == got
+        )
+
+
+def test_pyramid_under_a_root_is_that_subtree_of_the_whole_pyramid(backend, tmp_path):
+    with rasterio.open(_partial(tmp_path)) as ds:
+        args = ("terrain-rgb", "PNG", 64, "bilinear", 0.0, 1.0)
+        whole = {
+            (z, x, y): b for z, x, y, b in T.iter_terrain_pyramid(ds, 8, 11, *args)
+        }
+        roots = sorted({(9, x >> (z - 9), y >> (z - 9)) for z, x, y in whole if z >= 9})
+        assert len(roots) >= 2
+        seen = {}
+        for rz, rx, ry in roots:
+            part = {
+                (z, x, y): b
+                for z, x, y, b in T.iter_terrain_pyramid(
+                    ds, 8, 11, *args, root=f"{rz}/{rx}/{ry}"
+                )
+            }
+            want = {
+                k: b
+                for k, b in whole.items()
+                if k[0] >= rz
+                and k[1] >> (k[0] - rz) == rx
+                and k[2] >> (k[0] - rz) == ry
+            }
+            assert part == want and part
+            assert not seen.keys() & part.keys()
+            seen.update(part)
+        assert seen == {
+            k: b for k, b in whole.items() if k[0] >= 9
+        }  # the z9 subtrees are every tile of z9 and above
+        with pytest.raises(ValueError, match="not a tile of the grid"):
+            list(T.iter_terrain_pyramid(ds, 8, 11, *args, root="9/512/0"))
+
+
+def test_pyramid_root_counts_only_its_tiles_against_the_guard(backend, tmp_path):
+    import morecantile
+
+    with rasterio.open(_partial(tmp_path)) as ds:
+        args = ("terrain-rgb", "PNG", 16, "bilinear", 0.0, 1.0)
+        with pytest.raises(ValueError, match="tile-count"):
+            next(T.iter_terrain_pyramid(ds, 0, 20, *args))
+        t = morecantile.tms.get("WebMercatorQuad").tile(-0.03, 51.4, 12)
+        got = next(T.iter_terrain_pyramid(ds, 12, 13, *args, root=f"12/{t.x}/{t.y}"))
+        assert got[0] == 12
+
+
 @pytest.mark.parametrize(
     "lo,hi",
     [(-1, 3), (0, 21), (5, 4)],

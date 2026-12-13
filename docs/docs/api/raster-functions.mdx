@@ -5521,9 +5521,9 @@ A height outside the range of the encoding is clamped to its end. The session wa
 
 | Surface | Call | Returns |
 |---|---|---|
-| SQL (session) | `gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])` | rows |
-| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])` | rows |
-| Python | `rasterx.functions.rst_terrainpyramid(df, tile, min_z, max_z, encoding=None, format=None, size=None, resampling=None, nodata_height=None, vertical_scale=None)` | DataFrame |
+| SQL (session) | `gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale], [root_z], [root_x], [root_y])` | rows |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale], [root_z], [root_x], [root_y])` | rows |
+| Python | `rasterx.functions.rst_terrainpyramid(df, tile, min_z, max_z, encoding=None, format=None, size=None, resampling=None, nodata_height=None, vertical_scale=None, root_z=None, root_x=None, root_y=None)` | DataFrame |
 
 Rows: `z` `INT`, `x` `INT`, `y` `INT`, `bytes` `BINARY`.
 
@@ -5538,11 +5538,16 @@ Rows: `z` `INT`, `x` `INT`, `y` `INT`, `bytes` `BINARY`.
 | `resampling` | `STRING` | `STRING` | `'bilinear'` | The GDAL warp resampling of the heights, as for `gbx_rst_tilexyz`. Any other word raises. |
 | `nodata_height` | `DOUBLE` | `DOUBLE` | `0.0` | The height written where the source has none (NoData, NaN or outside the raster). It is not scaled by `vertical_scale`. |
 | `vertical_scale` | `DOUBLE` | `DOUBLE` | `1.0` | A factor applied to every height, for example 0.3048 to turn feet into metres. It must be finite and not 0. |
+| `root_z` | `INT` | `INT` | `NULL` | The zoom of the root tile. With `root_x` and `root_y` it names one tile, and only the tiles at or below it are rendered: a window read with a margin renders the tiles it owns and not the margin's. All three NULL render every tile the DEM touches; one or two of them raise, as does a tile outside the grid. |
+| `root_x` | `INT` | `INT` | `NULL` | The column of the root tile, from 0 to 2^`root_z` - 1. |
+| `root_y` | `INT` | `INT` | `NULL` | The row of the root tile (north-down slippy-map order), from 0 to 2^`root_z` - 1. |
 {/* END GENERATED gbx_rst_terrainpyramid */}
 
 Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images. Call it as a table function: `FROM t, LATERAL gbx_rst_terrainpyramid(...)`. The columns are `z`, `x`, `y` and `bytes`, the shape that [`gbx_tiles_write`](./tiles-functions#gbx_tiles_write) takes. Each tile is rendered as `gbx_rst_terrainxyz` renders it.
 
 A tile with no height gives no row. In a [tile table](../writers/tile-tables), a missing row means an empty tile. A zoom range above 20 or more than 1,000,000 candidate tiles raises with a `Fix:`.
+
+Pass `root_z`, `root_x` and `root_y` to render only the tiles at or below one tile, as for [`gbx_rst_xyzpyramid`](#rst_xyzpyramid): a DEM window read with a margin then renders the tiles it owns and not the margin's. The tiles are the same bytes as in the whole pyramid, and the tile-count guard counts only the tiles under the root.
 
 <FunctionExamples
   name="rst_terrainpyramid"

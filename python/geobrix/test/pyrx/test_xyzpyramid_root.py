@@ -74,6 +74,18 @@ def test_a_root_gives_the_same_bytes_as_the_whole_pyramid(raster):
         assert b == whole[(z, x, y)]
 
 
+def test_a_call_without_a_root_gives_every_tile_of_every_zoom_as_a_single_tile_render(
+    raster,
+):
+    got = _run(raster, 3, 7)
+    assert {z for z, _, _, _ in got} == {3, 4, 5, 6, 7}
+    with MemoryFile(raster) as mf, mf.open() as ds:
+        want = {t[:3] for t in map(tuple, xyz.intersecting_tiles(ds, 3, 7))}
+        assert {k for k in _keys(got)} == want and len(got) == len(want)
+        for z, x, y, b in got:
+            assert b == xyz.render_tile(ds, z, x, y, "PNG", 32, "bilinear", "auto")
+
+
 def test_a_root_may_be_a_triple_and_none_means_no_root(raster):
     assert _keys(_run(raster, 4, 6, (4, 8, 5))) == _keys(_run(raster, 4, 6, "4/8/5"))
     assert _keys(_run(raster, 4, 6, None)) == _keys(_run(raster, 4, 6))

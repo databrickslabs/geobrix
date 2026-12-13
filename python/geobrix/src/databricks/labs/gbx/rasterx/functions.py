@@ -5812,6 +5812,9 @@ def rst_terrainpyramid(
     resampling: ColLike = None,
     nodata_height: ColLike = None,
     vertical_scale: ColLike = None,
+    root_z: ColLike = None,
+    root_x: ColLike = None,
+    root_y: ColLike = None,
 ) -> DataFrame:
     """Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images.
 
@@ -5832,6 +5835,15 @@ def rst_terrainpyramid(
             outside the raster). It is not scaled by `vertical_scale`. SQL default: ``0.0``.
         vertical_scale: A factor applied to every height, for example 0.3048 to turn
             feet into metres. It must be finite and not 0. SQL default: ``1.0``.
+        root_z: The zoom of the root tile. With `root_x` and `root_y` it names one tile,
+            and only the tiles at or below it are rendered: a window read with a margin
+            renders the tiles it owns and not the margin's. All three NULL render every tile
+            the DEM touches; one or two of them raise, as does a tile outside the grid. SQL
+            default: ``NULL``.
+        root_x: The column of the root tile, from 0 to 2^`root_z` - 1. SQL default:
+            ``NULL``.
+        root_y: The row of the root tile (north-down slippy-map order), from 0 to
+            2^`root_z` - 1. SQL default: ``NULL``.
 
     Returns:
         One row per tile that holds a height: `z`, `x`, `y` and the terrain image
@@ -5839,7 +5851,7 @@ def rst_terrainpyramid(
         cannot be read give no rows. A pyramid of more than 1,000,000 candidate tiles
         raises.
 
-    SQL: ``gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale])``
+    SQL: ``gbx_rst_terrainpyramid(tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale], [root_z], [root_x], [root_y])``
     """
     return _api.table(
         df,
@@ -5853,6 +5865,9 @@ def rst_terrainpyramid(
         resampling,
         nodata_height,
         vertical_scale,
+        root_z,
+        root_x,
+        root_y,
     )
 
 

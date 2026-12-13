@@ -413,6 +413,7 @@ def iter_terrain_pyramid(
     nodata_height,
     vertical_scale,
     on_unreadable=None,
+    root=None,
 ) -> Iterator[Tuple[int, int, int, bytes]]:
     """Render every tile of ``ds`` across ``[min_z, max_z]``, streaming ``(z, x, y, bytes)``.
 
@@ -422,8 +423,11 @@ def iter_terrain_pyramid(
     rendered. One ``UserWarning`` at the end (or when the consumer closes the generator early) gives the number of
     clamped pixels rendered, when it is above zero.
     A source with no CRS yields nothing. Arguments are as ``terrain_args`` returns them.
+    ``root`` (``'z/x/y'`` or a triple) restricts the pyramid to the tiles at or below that tile, as for
+    ``xyz.iter_pyramid``.
     """
     lo, hi = xyz._validate_zoom_range(min_z, max_z, fn=_PYRAMID, fix=True)
+    root = xyz.parse_root(root, fn=_PYRAMID)
     _check_encoding(encoding)
     if str(fmt).upper() not in TERRAIN_FORMATS:
         raise ValueError(
@@ -434,13 +438,13 @@ def iter_terrain_pyramid(
     west, south, east, north = xyz._wgs84_bounds(ds)
     total = 0
     for z in range(lo, hi + 1):
-        total += xyz._zoom_tile_count(west, south, east, north, z)
+        total += xyz._zoom_tile_count(west, south, east, north, z, root)
         if total > xyz.MAX_TILE_COUNT:
             xyz._raise_count(lo, hi, fn=_PYRAMID, fix=True)
     clamped_total = 0
     try:
         for z in range(lo, hi + 1):
-            for t in xyz._TMS.tiles(west, south, east, north, [z]):
+            for t in xyz._zoom_tiles(west, south, east, north, z, root):
                 try:
                     data, clamped = render_terrain_tile(
                         ds,

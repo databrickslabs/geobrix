@@ -628,6 +628,35 @@ _SESSION_ROWS = (
         None,
         ONLY,
     ),
+    # a root keeps the tiles at or below one tile: the z10 tile of the plane, and not the z9 tile above it
+    Case(
+        "terrainpyramid_root",
+        TERP,
+        (PLANE, 9, 10, "terrain-rgb", "PNG", 256, "bilinear", 0.0, 1.0, *TILE_ZXY),
+        "terrain_tiles",
+        _heights(
+            tiles=[t for t in _plane_pyramid(9, 10) if t == TILE_ZXY],
+            plane_at=TILE_ZXY,
+            nodata=0.0,
+        ),
+        ONLY,
+    ),
+    Case(
+        "terrainpyramid_root_beside_the_dem",
+        TERP,
+        (PLANE, 9, 10, "terrain-rgb", "PNG", 256, "bilinear", 0.0, 1.0, 10, 0, 0),
+        "no_rows",
+        None,
+        ONLY,
+    ),
+    Case(
+        "terrainpyramid_bad_root",
+        TERP,
+        (PLANE, 9, 10, "terrain-rgb", "PNG", 256, "bilinear", 0.0, 1.0, 10, 1024, 0),
+        "raises",
+        "not a tile of the grid",
+        ONLY,
+    ),
     Case("terrainpyramid_null_zoom", TERP, (PLANE, None, 10), "no_rows", None, ONLY),
     Case(
         "terrainpyramid_bad_zoom_range", TERP, (PLANE, 10, 9), "raises", "max_z", ONLY

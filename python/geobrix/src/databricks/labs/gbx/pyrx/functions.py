@@ -4292,6 +4292,9 @@ class _RstTerrainPyramidUDTF:
         resampling=None,
         nodata_height=None,
         vertical_scale=None,
+        root_z=None,
+        root_x=None,
+        root_y=None,
     ):
         # None is the default of each optional argument. A NULL zoom, a NULL tile, an error tile and a tile that
         # cannot be read have no tiles to render: no rows. A bad argument raises, also for such a tile.
@@ -4301,6 +4304,7 @@ class _RstTerrainPyramidUDTF:
         if min_z is None or max_z is None:
             return
         xyz._validate_zoom_range(min_z, max_z, fn="gbx_rst_terrainpyramid", fix=True)
+        root = xyz.root_of(root_z, root_x, root_y, fn="gbx_rst_terrainpyramid")
         if _tile_is_empty(tile):
             return
         from databricks.labs.gbx.pyrx import _env
@@ -4317,6 +4321,7 @@ class _RstTerrainPyramidUDTF:
                     on_unreadable=lambda exc: _warn_terrain_unreadable(
                         "gbx_rst_terrainpyramid", exc
                     ),
+                    root=root,
                 ):
                     yield (z, x, y, b)
         except _UnreadableTile as exc:

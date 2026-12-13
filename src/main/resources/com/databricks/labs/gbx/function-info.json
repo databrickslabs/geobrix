@@ -1643,7 +1643,7 @@
     },
     "gbx_rst_terrainpyramid": {
       "examples": "Examples:\n      > SELECT path, t.z, t.x, t.y, t.bytes AS terrain_png FROM dem_rasters, LATERAL gbx_rst_terrainpyramid(tile, 12, 13, 'terrarium') t;",
-      "usage_args": "tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale]",
+      "usage_args": "tile, min_z, max_z, [encoding], [format], [size], [resampling], [nodata_height], [vertical_scale], [root_z], [root_x], [root_y]",
       "description": "Render every web-mercator XYZ tile that a DEM touches, across a range of zoom levels, as terrain images.",
       "surfaces": [
         "session",

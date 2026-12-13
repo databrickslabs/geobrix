@@ -1267,6 +1267,9 @@ def rst_terrainpyramid_tiles(
     resampling,
     nodata_height,
     vertical_scale,
+    root_z=None,
+    root_x=None,
+    root_y=None,
 ):
     """gbx__rst_terrainpyramid_tiles: the ``(z, x, y, bytes)`` of every web tile of the DEM that holds a height across
     the zoom range, as an array, in the session's order. A NULL, error or unreadable tile has no tiles; a virtual
@@ -1289,6 +1292,7 @@ def rst_terrainpyramid_tiles(
         return None
     try:
         lo, hi = xyzc._validate_zoom_range(min_z, max_z, fn=fn, fix=True)
+        root = xyzc.root_of(root_z, root_x, root_y, fn=fn)
     except ValueError as exc:  # the core's text already ends in its Fix
         raise _Parameter(str(exc)) from exc
     raster = raster_of(fn, tile)
@@ -1324,7 +1328,7 @@ def rst_terrainpyramid_tiles(
         out, total = [], 0
         # a tile whose pixels cannot be read (a truncated file that opened) is no row, as the session
         for z, x, y, blob in terrain.iter_terrain_pyramid(
-            ds, lo, hi, *args, on_unreadable=lambda _exc: None
+            ds, lo, hi, *args, on_unreadable=lambda _exc: None, root=root
         ):
             total += len(blob) + _TILE_OVERHEAD
             if total > DECODED_CAP:

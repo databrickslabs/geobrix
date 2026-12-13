@@ -42,6 +42,7 @@ def test_the_scale_tier_tables_count_in_the_act_that_shows_them():
     # the scale_stats task's own tables are still skipped, and no other table matches a scale rule by accident
     assert X.SKIP_TABLE.search("scale_stats") and X.SKIP_TABLE.search("scale_summary")
     assert X.classify_table("scale_wellsx") == (("engines", "agent"), "serving")
+    assert all(X.known_step(k) for k in ("scale_change_p7", "scale_change_polygons", "scale_terrain_slope_p3", "scale_terrain_mosaic", "scale_terrain_tiles"))
     assert X.step_inputs("scale_screening", [{"object": "scale_wells", "bytes": 5, "rows": 2}, {"object": "scale_rasters", "bytes": 9, "rows": 1}]) == (5, 2, 1)
 
 

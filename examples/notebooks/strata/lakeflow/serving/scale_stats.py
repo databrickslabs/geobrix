@@ -525,6 +525,11 @@ STEP_INPUTS = {
     "scale_dem": ("raw/scale/dem1m",),
     "scale_vectors": ("raw/scale/vectors",),
     "scale_load": ("raw/scale/vectors",),
+    "scale_change": ("raw/scale/naip",),
+    "scale_change_polygons": ("scale_change_pieces", "scale_wells"),
+    "scale_terrain_slope": ("raw/scale/dem1m",),
+    "scale_terrain_mosaic": ("cogs/scale",),
+    "scale_terrain_tiles": ("raw/scale/dem1m", "cogs/scale"),
     "scale_screening": tuple(
         f"scale_{t}" for t in ("aoi", "wells", "buildings", "infrastructure", "places", "pipelines", "roads", "leases", "surveys")
     ),

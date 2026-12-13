@@ -332,6 +332,17 @@ def tiles(spark, c):
     return n, n2
 
 
+def wait_for(paths_, tries=12, wait=5.0, exists=os.path.exists, sleep=time.sleep):
+    """The paths of `paths_` still not there after `tries` checks: a file a worker wrote can show late on the driver's mount."""
+    missing = list(paths_)
+    for attempt in range(tries):
+        missing = [p for p in missing if not exists(p)]
+        if not missing or attempt == tries - 1:
+            break
+        sleep(wait)
+    return missing
+
+
 def dem_cogs(spark, c):
     """`cogs/scale/dem1m_cog.vrt`: the 64 3DEP 1 m tiles made COGs with overviews (the `cog_gbx` writer, one task each) and one
     `mint_vrt` of them. The tiles as published have no overviews, so a web tile of z14 or coarser would read its window at 1 m: over
@@ -348,10 +359,13 @@ def dem_cogs(spark, c):
     todo = [f for f in files if Path(f).stem not in have]
     if todo:
         to_cogs(spark, todo, out_dir)
-    cogs = _cogs(out_dir)
+    # each COG by its own name, waited for: a listing on the driver lags the workers' writes (51 of 64 seen at once on dev)
+    want = [os.path.join(out_dir, f"{Path(f).stem}.tif") for f in files]
+    late = wait_for(want)
+    cogs = [w for w in want if w not in late]
     bad = unreadable(cogs)
-    if bad or len(cogs) != len(files):
-        raise RuntimeError(f"{len(cogs)} DEM COGs for {len(files)} tiles, {len(bad)} that do not open. Fix: remove them and run the tiles step again.")
+    if bad or late:
+        raise RuntimeError(f"{len(cogs)} DEM COGs for {len(files)} tiles, {len(late)} not on the Volume after a minute, {len(bad)} that do not open. Fix: remove those and run the tiles step again.")
     if vrt_sources(vrt) != len(cogs):
         mint_vrt(cogs, out=vrt)
     return vrt

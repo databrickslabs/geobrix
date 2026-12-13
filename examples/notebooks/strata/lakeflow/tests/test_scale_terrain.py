@@ -91,3 +91,14 @@ def test_a_re_registered_mosaic_replaces_its_own_row_and_keeps_the_others():
     old = [{"name": "naip_2012", "x": 1}, {"name": "slope_1m", "x": 2}]
     got = S.merged_rows(old, [{"name": "slope_1m", "x": 3}])
     assert got == [{"name": "naip_2012", "x": 1}, {"name": "slope_1m", "x": 3}]
+
+
+def test_a_file_that_shows_late_on_the_driver_is_waited_for():
+    seen = {"a": 0, "b": 0}
+
+    def exists(p):
+        seen[p] += 1
+        return p == "a" or seen[p] >= 3  # b shows on the third look
+
+    assert S.wait_for(["a", "b"], exists=exists, sleep=lambda s: None) == []
+    assert S.wait_for(["c"], tries=3, exists=lambda p: False, sleep=lambda s: None) == ["c"]

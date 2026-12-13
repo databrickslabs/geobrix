@@ -187,6 +187,10 @@ def test_the_reader_cuts_the_same_overlapping_tiles_and_a_part_keeps_only_its_ro
     part = R.terrain_tiles(spark, dem, str(tmp_path / "part"), "t", lambda c: c, tile=128, overlap=10, partitions=4, by_reader=True,
                            keep=lambda r, c: r < F.lit(100))  # fmt: skip
     assert [os.path.basename(p) for p in part] == [os.path.basename(p) for p in cut if "_r00000_" in os.path.basename(p)]
+    # the same part named by its windows of the grid
+    first_row = [w for w in R.grid_windows(330, 300, tile=128, overlap=10) if w[1] == 0]
+    by_window = R.terrain_tiles(spark, dem, str(tmp_path / "win"), "t", lambda c: c, tile=128, overlap=10, partitions=4, by_reader=True, windows=first_row)
+    assert [os.path.basename(p) for p in by_window] == [os.path.basename(p) for p in part]
 
 
 @needs_osgeo

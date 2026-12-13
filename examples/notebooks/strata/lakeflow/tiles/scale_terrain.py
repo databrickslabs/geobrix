@@ -107,7 +107,6 @@ def part_rows(height, part, parts, tile=R.TERRAIN_TILE):
 def slope(spark, c, part=1, parts=1, partitions=256):
     """Part `part` of `parts` of the slope step: the grade and the overlay of the tile rows of the part, each tile a COG in `<product>/p<part>/`."""
     import rasterio
-    from pyspark.sql import functions as F
 
     p = paths(c)
     if not os.path.exists(p["dem"]):
@@ -121,7 +120,9 @@ def slope(spark, c, part=1, parts=1, partitions=256):
         t0 = time.time()
         work = f"{os.path.dirname(p['dem'])}/.tiles_{name}_p{part}"
         shutil.rmtree(work, ignore_errors=True)
-        tiles = R.terrain_tiles(spark, p["dem"], work, name, op, overlap=overlap, partitions=partitions, keep=lambda r, _c: (r >= F.lit(r0)) & (r < F.lit(r1)), by_reader=True)
+        # the part's tiles of the grid, by window: the reader plans only these (a tileSize read plans every tile of the mosaic)
+        wins = [w for w in R.grid_windows(width, height, overlap=overlap) if r0 <= w[1] < r1]
+        tiles = R.terrain_tiles(spark, p["dem"], work, name, op, overlap=overlap, partitions=partitions, by_reader=True, windows=wins)
         say(f"{name} part {part}: {len(tiles)} tiles of the 1 m mosaic ({time.time() - t0:.0f}s)")
         out_dir = f"{p['slope_dir'] if name == 'slope_1m' else p['overlay_dir']}/p{part}"
         cogs = to_cogs(spark, tiles, out_dir)

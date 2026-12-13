@@ -26,6 +26,7 @@ What is here:
 - `aoi_raster_stats` is the host form of the UC function `aoi_raster_stats` (serving/sql/aoi_raster_stats.sql).
 """
 
+import json
 import math
 import os
 import re
@@ -88,7 +89,7 @@ TERRAIN_TILE = 1024  # pixels: a float32 tile of this size with its margin is ab
 TERRAIN_OVERLAP_PCT = 1  # each edge overlaps by ceil(1024 * 1 / 100) = 11 pixels; a 3x3 kernel needs 1
 
 
-def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap=TERRAIN_OVERLAP_PCT, partitions=64, keep=None, by_reader=False):
+def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap=TERRAIN_OVERLAP_PCT, partitions=64, keep=None, by_reader=False, windows=None):
     """Run a GeoBrix terrain function on every overlapping tile of a DEM and write the results as GeoTIFFs under `out_dir`.
 
     The DEM (a file, as a virtual tile: nothing is decoded whole) is cut by `gbx_rst_tooverlappingtiles` into `tile` pixel
@@ -99,7 +100,8 @@ def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap
 
     `by_reader=True` cuts the same grid with the `raster_gbx` reader (`tileSize`, `overlapPercent`) as virtual tiles, one row each, so
     the cutting is spread over the tasks. `gbx_rst_tooverlappingtiles` reads every piece of its input on the one task that holds it,
-    which for a DEM of billions of pixels (the scale tier's 1 m mosaic) is the whole of it on one task.
+    which for a DEM of billions of pixels (the scale tier's 1 m mosaic) is the whole of it on one task. `windows`, with `by_reader`, names
+    the `(col, row, width, height)` tiles to read (a part of the grid of `grid_windows`): the reader then plans only those.
     """
     from databricks.labs.gbx import manager
     from databricks.labs.gbx.ds._listing import list_files
@@ -110,9 +112,12 @@ def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap
     manager.register_sources(spark, only=["gtiff_gbx"])
     if by_reader:
         manager.register_sources(spark, only=["raster_gbx"])
-        src = (
-            spark.read.format("raster_gbx").option("tileSize", str(tile)).option("overlapPercent", str(overlap)).option("virtualTiles", "true").load(dem_path)
-        )
+        reader = spark.read.format("raster_gbx").option("virtualTiles", "true")
+        if windows is not None:
+            reader = reader.option("windows", json.dumps([[int(v) for v in w] for w in windows]))
+        else:
+            reader = reader.option("tileSize", str(tile)).option("overlapPercent", str(overlap))
+        src = reader.load(dem_path)
         out = src.select(F.col("tile").alias("piece"), F.col("tile.window.row_off").alias("r"), F.col("tile.window.col_off").alias("c"))
     else:
         df = spark.createDataFrame([(dem_path,)], "src string").withColumn("dem", rx.rst_fromfile(F.col("src")))
@@ -127,6 +132,14 @@ def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap
     )
     out.write.format("gtiff_gbx").option("nameCol", "source").mode("overwrite").save(out_dir)
     return list_files(out_dir, r".*\.tiff?$")
+
+
+def grid_windows(width, height, tile=TERRAIN_TILE, overlap=TERRAIN_OVERLAP_PCT):
+    """`[(col, row, width, height)]` of the overlapping tile grid `terrain_tiles` cuts (`gbx_rst_tooverlappingtiles` and the reader's
+    `tileSize` grid are the same grid)."""
+    from databricks.labs.gbx.pyrx.core.tiling import plan_grid_windows
+
+    return list(plan_grid_windows(width, height, tile, tile, overlap))
 
 
 def mosaic_to_cog(tile_paths, cog_dir, name, scratch, resampling="AVERAGE"):

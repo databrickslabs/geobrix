@@ -113,6 +113,10 @@ def scale_change_fixtures(profile: str, warehouse: str, schema: str) -> None:
     queries = {
         "scale_change_summary": f"SELECT * FROM {schema}.scale_change_summary WHERE aoi_name = 'aoi_s'",
         "scale_aoi_s_outline": f"SELECT name, st_asgeojson(st_simplify(geom, 0.003)) AS geojson FROM {schema}.scale_aoi WHERE in_aoi_s AND kind = 'county' ORDER BY name",
+        "scale_change_counts": f"""WITH a AS (SELECT st_union_agg(geom) AS g FROM {schema}.scale_aoi WHERE in_aoi_s)
+SELECT count(*) AS total, count_if(st_intersects(p.geometry, a.g)) AS in_counties, count_if(NOT st_intersects(p.geometry, a.g)) AS outside,
+       count_if(p.is_pad) AS pads_total, count_if(p.is_pad AND st_contains(a.g, st_centroid(p.geometry))) AS pads_in_counties
+FROM {schema}.scale_change_polygons p CROSS JOIN a""",
         "scale_change_centroids": f"SELECT round(st_x(st_centroid(geometry)), 3) AS lon, round(st_y(st_centroid(geometry)), 3) AS lat, CAST(round(acres) AS INT) AS acres FROM {schema}.scale_change_polygons ORDER BY id",
         "scale_change_polygons_meta": f"SELECT id, first_year, last_year, nearest_well_m FROM {schema}.scale_change_polygons WHERE st_intersects(geometry, st_geomfromtext('{box}', 4326)) ORDER BY id",
     }

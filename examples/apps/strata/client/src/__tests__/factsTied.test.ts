@@ -60,7 +60,7 @@ describe("the numbers a card states are the tables'", () => {
 
   test("the counties' change: the NAIP files of the scale tier and the polygons of the summary", () => {
     expect(said("ras-scale-change", "NAIP files")).toEqual(new Set([n(stat("raw/scale/naip").files)]));
-    expect(said("ras-scale-change", "polygons")).toEqual(new Set([n(fx("scale_change_summary")[0].polygons)]));
+    expect(said("ras-scale-change", "county polygons")).toEqual(new Set([n(fx("scale_change_summary")[0].polygons), n(fx("scale_change_counts")[0].in_counties)]));
   });
 
   test("terrain: the tiles of the terrain archive", () => {

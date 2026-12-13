@@ -26,6 +26,10 @@ test("the headline is the table's row, and the overview has the outlines and the
   await expect(page.locator("[data-headline]")).toContainText(`${Number(summary.new_pads).toLocaleString("en-US")} new pads`);
   await expect(page.locator("[data-headline]")).toContainText(`${(Number(summary.input_bytes) / 1e9).toFixed(1)} GB of NAIP (${summary.since_year} + ${summary.to_year})`);
   await expect(page.locator("[data-took]")).toContainText("of wall-clock time");
+  const counts = fx<Record<string, number>[]>("queries/scale_change_counts.json")[0];
+  await expect(page.locator("[data-polygons]")).toHaveText(`${counts.in_counties.toLocaleString("en-US")} polygons in the two counties, and ${counts.outside.toLocaleString("en-US")} just outside them (${counts.total.toLocaleString("en-US")} drawn)`);
+  // The yellow square is Lease A, and both leases are named while the map is far out.
+  await expect(page.locator(".map-surface")).toHaveAttribute("data-lease-labels", "Lease A,Lease B");
   await expect(page.locator(".map-layer")).toHaveAttribute("data-applied", /scale_change,change_aoi_s/);
   await page.waitForFunction(() => !(window as unknown as { __strataMap: Mlmap }).__strataMap.isMoving());
   // The slope and the terrain of the counties have no tiles yet: they are not drawn, and nothing is wrong.
@@ -44,6 +48,8 @@ test("past the first zoom the tiles take over from the dots, and a polygon says 
   const [west, south, east, north] = window_;
   await page.evaluate(([lng, lat]) => (window as unknown as { __strataMap: Mlmap }).__strataMap.jumpTo({ center: [lng, lat], zoom: 11.6 }), [(west + east) / 2, (south + north) / 2]);
   await expect(page.locator(".map-surface")).toHaveAttribute("data-overview", "outline");
+  // Close in, the outlines need no name.
+  await expect(page.locator(".map-surface")).toHaveAttribute("data-lease-labels", "");
   await page.waitForFunction(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.queryRenderedFeatures(undefined, { layers: ["strata-changeaois-fill"] }).length > 0);
   const where = await page.evaluate(() => {
     const m = (window as unknown as { __strataMap: Mlmap }).__strataMap;

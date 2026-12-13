@@ -359,7 +359,7 @@ acts:
             sentence: "The change chain runs in parts over the whole NAIP mosaic, and the product joins the parts into polygons."
             side: geobrix
             icon: function
-            facts: [{ v: "282", l: "NAIP files" }, { v: "2.4 m", l: "change block" }, { v: "6,836", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
+            facts: [{ v: "282", l: "NAIP files" }, { v: "2.4 m", l: "change block" }, { v: "6,836", l: "county polygons" }, { v: "z10-16", l: "zoom range" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/transformations/change.py
             start: "def made_by(cal,"

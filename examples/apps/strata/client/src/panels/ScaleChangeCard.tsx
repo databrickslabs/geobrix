@@ -33,11 +33,25 @@ export function changeTook(r: Row | undefined): string | null {
   return `computed in ${fmtDuration(wall * 60)} of wall-clock time, ${fmtDuration(machine * 60)} of compute`;
 }
 
+/**
+ * What the polygons are, counted from the same table as the dots: those in the two counties (the summary's own count), and those the table holds just outside
+ * them, because its shards run past the county lines. Null until the counts are there.
+ */
+export function polygonsLine(counts: Row | undefined): string | null {
+  const total = num(counts?.total);
+  const inside = num(counts?.in_counties);
+  const outside = num(counts?.outside);
+  if (total === null || inside === null || outside === null) return null;
+  return outside > 0 ? `${whole(inside)} polygons in the two counties, and ${whole(outside)} just outside them (${whole(total)} drawn)` : `${whole(inside)} polygons in the two counties`;
+}
+
 /** The change over the two counties of AOI-S, in one headline, with the time it took and the size of what it read. */
 export function ScaleChangeCard() {
   const { queries, guard } = useStrata();
   const q = useQuery(queries, "scale_change_summary", undefined, guard);
+  const counts = useQuery(queries, "scale_change_counts", undefined, guard);
   const row = q.rows[0];
+  const polygons = polygonsLine(counts.rows[0]);
   const headline = changeHeadline(row);
   const took = changeTook(row);
   return (
@@ -52,9 +66,9 @@ export function ScaleChangeCard() {
           {took}
         </p>
       )}
-      {row && num(row.polygons) !== null && (
+      {polygons && (
         <p className="monster-latency" data-polygons>
-          {whole(Number(row.polygons))} polygons, each a place the newer flight shows bare ground the older one does not
+          {polygons}
         </p>
       )}
       {q.status === "error" && <p className="panel-note">The summary could not be read: {q.error}</p>}

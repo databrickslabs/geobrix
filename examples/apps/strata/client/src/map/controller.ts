@@ -1,5 +1,5 @@
 import type { Layer } from "@deck.gl/core";
-import { PathLayer, PolygonLayer, ScatterplotLayer } from "@deck.gl/layers";
+import { PathLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MlMap, RasterTileSource, VectorTileSource } from "maplibre-gl";
@@ -224,13 +224,43 @@ export const createMapController: ControllerFactory = async (container, initial)
       }),
     ];
   }
-  map.on("zoom", () => {
-    if (scaleChange) render();
-  });
+  /** The names of the two leases, beside their outlines while the map is far enough out that an outline is a mark with no name: "Lease A" and "Lease B". */
+  const LEASE_NAMES: Record<string, string> = { hero: "Lease A", escarpment: "Lease B" };
+  const LABELS_BELOW_ZOOM = 11.5;
+  function leaseLabels(): Layer[] {
+    const c = PALETTE[drawTheme];
+    return [
+      new TextLayer({
+        id: `lease-labels-${drawTheme}`,
+        data: RINGS.map((r) => {
+          const xs = r.path.map((p) => p[0]);
+          const ys = r.path.map((p) => p[1]);
+          return { text: LEASE_NAMES[r.name] ?? r.name, position: [Math.max(...xs), Math.max(...ys)] as [number, number] };
+        }),
+        visible: map.getZoom() < LABELS_BELOW_ZOOM,
+        getPosition: (d: { position: [number, number] }) => d.position,
+        getText: (d: { text: string }) => d.text,
+        getSize: 13,
+        sizeUnits: "pixels",
+        getColor: [...rgb(c.gold), 255],
+        getTextAnchor: "start",
+        getAlignmentBaseline: "bottom",
+        getPixelOffset: [5, -3],
+        fontFamily: "-apple-system, system-ui, sans-serif",
+        fontWeight: 700,
+        outlineWidth: 3,
+        outlineColor: drawTheme === "light" ? [244, 241, 236, 235] : [15, 30, 36, 235],
+        fontSettings: { sdf: true },
+        pickable: false,
+      }),
+    ];
+  }
+  map.on("zoom", () => render());
 
   function render(): void {
     const dots = gaugesOn && gaugeFrame ? gaugeLayers(gaugeFrame, performance.now(), { theme: drawTheme, reducedMotion: prefersReducedMotion() }) : [];
-    const overview = overviewLayers();
+    const overview = [...overviewLayers(), ...leaseLabels()];
+    container.dataset.leaseLabels = map.getZoom() < LABELS_BELOW_ZOOM ? Object.values(LEASE_NAMES).join(",") : "";
     // What the overview shows now, for a check in the browser: the outlines always, the dots until the tiles take over.
     if (scaleChange) container.dataset.overview = overview.some((l) => l.id.startsWith("aois-dots") && l.props.visible) ? "outline,dots" : "outline";
     else delete container.dataset.overview;

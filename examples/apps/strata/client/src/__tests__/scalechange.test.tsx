@@ -11,7 +11,7 @@ import { tileCard } from "../map/featureCards";
 import { LAYER_DEFS, resolveLayers, styleLayers } from "../map/layers";
 import { EMPTY_FRAME } from "../map/liveGauges";
 import { toChanges, toDots, toRings } from "../map/loader";
-import { changeHeadline, changeTook, ScaleChangeCard } from "../panels/ScaleChangeCard";
+import { changeHeadline, changeTook, polygonsLine, ScaleChangeCard } from "../panels/ScaleChangeCard";
 import type { QueryClient, Row } from "../queries/client";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,6 +33,29 @@ describe("the headline", () => {
     expect(changeTook({ ...row, wall_minutes: null })).toBeNull();
     expect(changeHeadline(undefined)).toBeNull();
     expect(changeHeadline({ ...row, input_bytes: null })).toBeNull();
+  });
+});
+
+describe("the card and the dots count the same table", () => {
+  const counts = fx("scale_change_counts")[0];
+  const dots = fx("scale_change_centroids");
+
+  test("the dots are every polygon of the table, the summary counts those in the two counties, and the rest lie just outside them", () => {
+    expect(dots.length).toBe(Number(counts.total));
+    expect(Number(counts.in_counties)).toBe(Number(row.polygons));
+    expect(Number(counts.in_counties) + Number(counts.outside)).toBe(Number(counts.total));
+    // The summary's pads are counted by their centre in the counties, as the table's are.
+    expect(Number(counts.pads_in_counties)).toBe(Number(row.new_pads));
+    expect(Number(counts.pads_total)).toBeGreaterThanOrEqual(Number(counts.pads_in_counties));
+  });
+
+  test("the line names exactly what each number counts, with both numbers read from the table", () => {
+    const line = polygonsLine(counts)!;
+    expect(line).toBe(`${Number(counts.in_counties).toLocaleString("en-US")} polygons in the two counties, and ${Number(counts.outside).toLocaleString("en-US")} just outside them (${Number(counts.total).toLocaleString("en-US")} drawn)`);
+    expect(line).toContain(`${Number(row.polygons).toLocaleString("en-US")} polygons in the two counties`);
+    expect(polygonsLine({ total: 10, in_counties: 10, outside: 0 })).toBe("10 polygons in the two counties");
+    expect(polygonsLine({ total: 10 })).toBeNull();
+    expect(polygonsLine(undefined)).toBeNull();
   });
 });
 
@@ -97,6 +120,6 @@ describe("the card", () => {
     await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
     expect(container.querySelector("[data-headline]")?.textContent).toBe(changeHeadline(row));
     expect(container.querySelector("[data-took]")?.textContent).toBe(changeTook(row));
-    expect(container.querySelector("[data-polygons]")?.textContent).toContain(Number(row.polygons).toLocaleString("en-US"));
+    expect(container.querySelector("[data-polygons]")?.textContent).toBe(polygonsLine(fx("scale_change_counts")[0]));
   });
 });

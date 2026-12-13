@@ -205,7 +205,7 @@ ras-scale-change:
     sentence: "GeoBrix runs the same chain over every flight file of two counties, in parts, and tiles the polygons."
     side: geobrix
     icon: function
-    facts: [{ v: "282", l: "NAIP files" }, { v: "2.4 m", l: "change block" }, { v: "6,836", l: "polygons" }]
+    facts: [{ v: "282", l: "NAIP files" }, { v: "2.4 m", l: "change block" }, { v: "6,836", l: "county polygons" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 ras-viewshed:

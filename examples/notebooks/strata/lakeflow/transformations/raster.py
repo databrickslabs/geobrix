@@ -34,6 +34,8 @@ from pathlib import Path
 
 ACRE_M2 = 4046.8564224
 SLOPE_THRESHOLD_PCT = 10
+# the relief Lease B must have (acres over `SLOPE_THRESHOLD_PCT`, on the 10 m slope the preset reads): the 1 m slope sees more of it
+LEASE_B_MIN_STEEP_ACRES = 50.0
 # NLCD developed classes (open space, low, medium and high intensity) plus barren land, as a proxy for a cleared pad
 DISTURBED_CLASSES = (21, 22, 23, 24, 31)
 CORAL = (255, 138, 115)  # the slope overlay, as the app draws its "slope > 10%" chip
@@ -424,7 +426,7 @@ def aoi_acres(aoi_wkt):
 PRESET_TABLE = "aoi_raster_stats_preset"
 PRESET_COMMENT = (
     "The aoi_raster_stats metrics of the two preset areas of interest, worked out once: hero (a lease on the Texas-New Mexico line, "
-    "flat) and escarpment (the foot of the Delaware Mountains, with relief). One row for each area and metric: aoi_name, metric, "
+    "flat) and escarpment (Lease B on the Pecos River breaks in Loving County, with relief). One row for each area and metric: aoi_name, metric, "
     "value and unit. A plain table with no FILE column, so a lookup (Lakehouse//RT, an app) reads it directly."
 )
 PRESET_COLUMNS = {

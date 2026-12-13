@@ -94,7 +94,7 @@ class _FakeNaip:
 def test_naip_change_stages_the_oldest_per_window_and_the_newest_over_the_escarpment(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, "_spark", lambda: None)
     hero = _quads(2011, -104.0, -103.75, 32.0, 32.0625) + _quads(2012, -104.0, -103.75, 31.875, 32.0625) + _quads(2024, -104.0, -103.75, 31.875, 32.0625)
-    esc = _quads(2012, -104.6875, -104.5, 31.5, 31.6875) + _quads(2020, -104.6875, -104.5, 31.5, 31.6875) + _quads(2024, -104.6875, -104.5, 31.5, 31.6875)
+    esc = _quads(2012, -104.0, -103.6875, 31.75, 31.9375) + _quads(2020, -104.0, -103.6875, 31.75, 31.9375) + _quads(2024, -104.0, -103.6875, 31.75, 31.9375)
     dl = _FakeNaip(hero + esc)
     files = sources.fetch_naip_change(str(tmp_path), dl=dl, header=lambda y: (4, 1.0 if y < 2018 else 0.6))
     got = sorted(os.path.relpath(f, tmp_path) for f in files)

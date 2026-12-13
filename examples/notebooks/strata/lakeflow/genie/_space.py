@@ -8,12 +8,12 @@ import re
 
 # the preset areas, as the app and the screening functions know them (land/sources.py holds the same two polygons)
 HERO_AOI_WKT = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))"
-ESCARPMENT_AOI_WKT = "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))"
+ESCARPMENT_AOI_WKT = "POLYGON((-103.86 31.88, -103.82 31.88, -103.82 31.92, -103.86 31.92, -103.86 31.88))"
 
 # the question of the agent act, as the app asks it: for each of the two leases, and for the whole basin
 QUESTIONS = {
     "hero": "Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.",
-    "escarpment": "Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.",
+    "escarpment": "Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling.",
     "basin": "Which watersheds have wells on slopes over 10% and gauges that are falling?",
 }
 # Genie takes at most this many instructions: each attached function, each example and the text block count
@@ -54,8 +54,8 @@ def _hero_instructions(s):
 
 Leases: the two preset areas have names.
 - Lease A, also written "Lease A: basin floor", "the hero" or "the hero AOI": preset name 'hero', polygon {HERO_AOI_WKT}. It is flat.
-- Lease B, also written "Lease B: escarpment", "the escarpment" or "the escarpment AOI": preset name 'escarpment', polygon {ESCARPMENT_AOI_WKT}. It is at the foot of the Delaware Mountains and has relief.
-A question that names a lease (Lease A, Lease A: basin floor, Lease B, Lease B: escarpment, hero or escarpment) must use that lease and no other: pass its polygon, and its preset name where a function takes one. "This AOI" or "the AOI" with no lease named means Lease A, the app's default lease. A question that names no lease and no area ("which watersheds ...", "how many wells ...") is about the whole basin: do not restrict it to a lease. For any other area the user gives, use the WKT polygon they give, in EPSG:4326 with longitude first.
+- Lease B, also written "Lease B: Pecos breaks", "the Pecos breaks" or "the escarpment AOI": preset name 'escarpment', polygon {ESCARPMENT_AOI_WKT}. It is on the breaks of the Pecos River in Loving County and has relief.
+A question that names a lease (Lease A, Lease A: basin floor, Lease B, Lease B: Pecos breaks, hero or escarpment) must use that lease and no other: pass its polygon, and its preset name where a function takes one. "This AOI" or "the AOI" with no lease named means Lease A, the app's default lease. A question that names no lease and no area ("which watersheds ...", "how many wells ...") is about the whole basin: do not restrict it to a lease. For any other area the user gives, use the WKT polygon they give, in EPSG:4326 with longitude first.
 
 Use the functions before the tables. They do the spatial work and return plain columns:
 - {s}.wells_on_slope(aoi_wkt, min_slope_pct): the wells inside an area whose ground slope is at least min_slope_pct percent, with slope_pct, the HUC-12 watershed (huc12, watershed) and gauges_falling, the number of falling stream gauges in that watershed. For "wells on slopes over 10% inside watersheds whose gauges are falling" call it with 10 and filter gauges_falling > 0. Slope is a percent grade: rise over run times 100.
@@ -94,7 +94,7 @@ def _hero_examples(s):
             f"FROM {s}.steep_wells_by_watershed(10) WHERE wells_steep > 0 ORDER BY wells_steep DESC",
         ),
         (
-            "Screen Lease B: escarpment, with wells, pipelines, federal land, roads, watersheds, falling gauges and slope.",
+            "Screen Lease B: Pecos breaks, with wells, pipelines, federal land, roads, watersheds, falling gauges and slope.",
             f"SELECT metric, value, unit, detail FROM {s}.screen_aoi('{ESCARPMENT_AOI_WKT}', 'escarpment')",
         ),
         (

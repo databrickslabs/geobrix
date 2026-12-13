@@ -79,11 +79,13 @@ LOVING_COUNTY_BBOX = (-103.984, 31.650, -103.327, 32.001)
 # watersheds and a gauge in them. `tools/lease_candidates.py` ranks the boxes of a window by those classes.
 HERO_AOI_WKT = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))"
 
-# A second lease-sized polygon (about 3.8 km by 3.9 km) at the foot of the Delaware Mountains escarpment in Culberson County, TX:
-# steep ground beside flat ground, with some well pads on the flat part. The hero is flat (a 1% mean grade); this one has relief
-# (about a quarter of it is over a 10% grade, a mean grade of 8%). It is inside the DEM, slope and land-cover windows and outside
-# the NAIP window.
-ESCARPMENT_AOI_WKT = "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))"
+# A second lease-sized polygon (the same 0.04 degree box as the hero, 3.8 km by 4.4 km) on the Pecos River breaks in Loving County, TX,
+# 10 km south of the hero: the river bends through the south half and the ground climbs 57 m to a dissected bench in the north half.
+# The 1 m DEM has 934 acres over a 10% grade (a quarter of the lease; 458 acres on the 10 m slope the presets read), where the hero is
+# flat (a 1% mean grade). It is also an active field: 71 active wells (240 in all), 199 storage tanks, an interstate gas pipeline (4.5 km)
+# and 53 km of roads. `tools/lease_rank.sql` picked it: of the boxes inside AOI-S (Loving and Ward counties, where the 1 m terrain
+# is) that have steep ground and active wells, it has the most of both. It is inside the DEM, slope and land-cover windows.
+ESCARPMENT_AOI_WKT = "POLYGON((-103.86 31.88, -103.82 31.88, -103.82 31.92, -103.86 31.92, -103.86 31.88))"
 
 # The pad-scale imagery window: about 10 km by 10 km around the AOI, across the line.
 NAIP_BBOX = (-103.895, 31.955, -103.785, 32.045)
@@ -520,10 +522,12 @@ def fetch_naip(out_dir):
 
 # --- the NAIP of the change act --------------------------------------------------------------------------------------------
 
-# The escarpment lease and the ground the 3D terrain step shows around it: the 10 km ring of the viewshed of its pad (-104.611,
-# 31.608) and about 1 km more, so the imagery has no edge inside the ring. The pad window does not reach it, so its imagery is staged
-# on its own; the change act reads the same window.
-ESCARPMENT_NAIP_BBOX = (-104.73, 31.505, -104.49, 31.71)
+# The escarpment lease and the ground the 3D terrain step shows around it: the 10 km ring of the viewshed of its pad (-103.8507,
+# 31.9011) and about 1 km more, so the imagery has no edge inside the ring. The pad window does not reach it, so its imagery is staged
+# on its own; the change act reads the same window. The window stops at 31.94, below the row of z12 web tiles (31.952 and up) that the
+# pad window's imagery begins on, so the `naip` tileset's two windows never render the same tile: a tile of one would be written
+# twice. The ground north of that line is the pad window's. A test keeps the two windows apart.
+ESCARPMENT_NAIP_BBOX = (-103.97, 31.80, -103.73, 31.94)
 # The window of the imagery, the lease whose box the vintage must cover, and whether the newest vintage is staged here too (the
 # newest over the pad window is already in `raw/naip/<year>/`).
 ChangeWindow = namedtuple("ChangeWindow", "name bbox lease_wkt newest")
@@ -531,8 +535,8 @@ NAIP_CHANGE_WINDOWS = (
     ChangeWindow("pad_window", NAIP_BBOX, HERO_AOI_WKT, False),
     ChangeWindow("escarpment", ESCARPMENT_NAIP_BBOX, ESCARPMENT_AOI_WKT, True),
 )
-# the most the change act may add to the Volume, against `approx_bytes`: the escarpment window's two flights are about 2.1 GB (2012,
-# 1 m) and 5.7 GB (2024, 0.6 m), the pad window's 2012 flight 0.4 GB
+# the most the change act may add to the Volume, against `approx_bytes`: the escarpment window's two flights are about 1.5 GB (2012,
+# 1 m) and 4.2 GB (0.6 m), the pad window's 2012 flight 0.4 GB
 NAIP_CHANGE_MAX_BYTES = 10_000_000_000
 NAIP_BANDS = 4  # red, green, blue, near-infrared: NDVI needs the near-infrared band
 NAIP_LICENCE = "public domain (USDA FSA: NAIP imagery has been in the public domain since the program began in 2003)"

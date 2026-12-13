@@ -56,7 +56,7 @@ LINE_LON = -103.064  # the Texas-New Mexico line north of 32 degrees (west of it
 # the preset areas of the gold functions
 PRESETS = {
     "hero": "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))",
-    "escarpment": "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))",
+    "escarpment": "POLYGON((-103.86 31.88, -103.82 31.88, -103.82 31.92, -103.86 31.92, -103.86 31.88))",
 }
 # the footprint of the stand-in raster: an area outside it gets zeros from the stand-in raster function, as the real one does
 RASTER_BOX = (-103.90, 31.8, -103.45, 32.2)

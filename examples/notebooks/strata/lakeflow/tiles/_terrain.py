@@ -11,7 +11,7 @@ one of imagery tiles even when both are PNG. The zooms:
 | zooms | covers | why |
 |---|---|---|
 | 8-11 | the whole basin | a fly-in from the basin to a lease never loses the terrain |
-| 12-14 | each preset lease and 10 km around it | a pitched, rotated camera over the escarpment sees the ground 10 km out |
+| 12-14 | each preset lease and 10 km around it | a pitched, rotated camera over the escarpment lease sees the ground 10 km out |
 
 z14 is the last zoom: a 10 m DEM has a pixel about 10 m wide, and a z14 tile pixel is 8.1 m at this latitude (256 px over 2.07 km),
 so z14 already draws a little finer than the data. A zoom above it would only enlarge pixels.
@@ -308,21 +308,22 @@ def dem_tile_has_height(path, z, x, y):
 
 # --- the viewshed ----------------------------------------------------------------------------------------------------------------
 
-# One proposed pad on the escarpment lease. It stands on the upper bench of the lease (1,522 m), where the mean grade over 130 m is 3.6%
-# (gentle enough for a pad), 0.8 km inside the lease's north edge and 0.9 km inside its west edge. Of the 31 points of the lease that were
-# tried with a mean grade under 4.5%, it is one of the three with the widest view (8.5% of the 10 km window): the ground falls away to
-# the east and many ridges close the view elsewhere. Its viewshed is a pattern, not a blob, and a point behind a ridge exists.
-PAD = {"pad_id": "escarpment_pad_1", "aoi_name": "escarpment", "lon": -104.611, "lat": 31.608}
+# One proposed pad on the escarpment lease. It stands on the upper bench north of the river bend (854 m), where the mean grade over 130 m
+# is 3.4% (gentle enough for a pad), 131 m from a lease road and more than 300 m from any existing well or tank, so it is off every
+# existing pad. Of the 60 points of the lease that meet those rules which were tried, it is one of the three with the widest view (31% of
+# the 10 km window), and the breaks and the river banks close it in places, so the viewshed is a pattern, not a blob, and a point
+# behind a ridge exists.
+PAD = {"pad_id": "escarpment_pad_1", "aoi_name": "escarpment", "lon": -103.8507, "lat": 31.9011}
 # 10 m: the tallest thing that stands on a producing pad, a flare stack or a tank battery (a drilling rig mast is 40 m or more and
 # sees further, so 10 m is the cautious end for "what can see this pad"). The viewer is 1.6 m above the ground: a person or a vehicle.
 OBSERVER_HEIGHT_M = 10.0
 TARGET_HEIGHT_M = 1.6
 OBSERVER_CONTROL_HEIGHT_M = 2.0  # a lower structure: the check that the height changes the viewshed
 RADIUS_KM = 10.0  # the same 10 km as the margin of the terrain tiles: the viewshed lies inside the terrain a camera can see
-# The control points of the check. The ridge point is 2.5 km north-west of the pad, 12 m lower than it, behind a ridge that stands
-# 18 m above the line of sight; the clear point is 1.5 km east on the falling ground, with the line of sight clear by 2 m.
-RIDGE_POINT = (-104.63203, 31.62160)
-CLEAR_POINT = (-104.59519, 31.60795)
+# The control points of the check. The ridge point is 2 km north-north-west of the pad, behind a rise of the breaks that stands 18 m
+# above the line of sight; the clear point is 1.5 km east on the flat of the bench, with the line of sight clear all the way.
+RIDGE_POINT = (-103.85415, 31.9189)
+CLEAR_POINT = (-103.83511, 31.89861)
 VIEWSHED_TILESET = "viewshed"
 VIEWSHED_ZOOMS = (8, 14)
 VIEWSHED_RGB = (94, 129, 255)  # one colour: blue-violet (the slope overlay is coral)

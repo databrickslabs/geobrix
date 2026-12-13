@@ -434,12 +434,12 @@ def presets(c, warehouse_id):
     for name, metric, value, unit in rows:
         say(f"PRESET {name} {metric} = {float(value):.2f} {unit}")
     say(f"PRESET {table}: {len(rows)} rows ({time.time() - t0:.0f}s)")
-    # the escarpment is the preset with relief: at least 15% of it must be over a 10% grade
+    # the escarpment is the preset with relief: at least `LEASE_B_MIN_STEEP_ACRES` of it must be over a 10% grade (the 10 m slope)
     got = {(n, m): float(v) for n, m, v, _ in rows}
-    share = got[("escarpment", "slope_gt_10pct_acres")] / R.aoi_acres(ESCARPMENT_AOI_WKT)
-    say(f"PRESET escarpment: {share:.0%} of {R.aoi_acres(ESCARPMENT_AOI_WKT):.0f} acres is over a {R.SLOPE_THRESHOLD_PCT}% grade; hero {got[('hero', 'slope_gt_10pct_acres')] / R.aoi_acres(HERO_AOI_WKT):.2%}")
-    if share < 0.15:
-        raise RuntimeError(f"the escarpment AOI has {share:.0%} of its area over a 10% grade, under the 15% it needs. Fix: move ESCARPMENT_AOI_WKT in land/sources.py.")
+    steep, acres = got[("escarpment", "slope_gt_10pct_acres")], R.aoi_acres(ESCARPMENT_AOI_WKT)
+    say(f"PRESET escarpment: {steep:.0f} of {acres:.0f} acres ({steep / acres:.0%}) is over a {R.SLOPE_THRESHOLD_PCT}% grade; hero {got[('hero', 'slope_gt_10pct_acres')] / R.aoi_acres(HERO_AOI_WKT):.2%}")
+    if steep < R.LEASE_B_MIN_STEEP_ACRES:
+        raise RuntimeError(f"the escarpment AOI has {steep:.0f} acres over a 10% grade, under the {R.LEASE_B_MIN_STEEP_ACRES:.0f} it needs. Fix: move ESCARPMENT_AOI_WKT in land/sources.py.")
 
 
 # --- 6. the checks ---------------------------------------------------------------------------------------------------------

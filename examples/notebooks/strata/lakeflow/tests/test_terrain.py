@@ -189,9 +189,9 @@ def test_the_call_texts_are_built_from_what_the_code_passes(tt, monkeypatch):
     X, _ = tt
     text = str(X.viewshed_call("/V/dem_10m.cog"))
     assert text.startswith("gbx_rst_viewshed(gbx_rst_fromfile('/V/dem_10m.cog', NULL, 'POLYGON") and "'GTiff'" not in text  # no driver is passed: NULL
-    assert "'POINT(-104.611 31.608)', 10.0, 1.6, 10000.0, 'EPSG:4326')" in text
+    assert "'POINT(-103.8507 31.9011)', 10.0, 1.6, 10000.0, 'EPSG:4326')" in text
     monkeypatch.setattr(X, "OBSERVER_HEIGHT_M", 12.5)
-    assert "'POINT(-104.611 31.608)', 12.5, 1.6, 10000.0" in str(X.viewshed_call("/V/dem_10m.cog"))  # the text follows the constant
+    assert "'POINT(-103.8507 31.9011)', 12.5, 1.6, 10000.0" in str(X.viewshed_call("/V/dem_10m.cog"))  # the text follows the constant
     assert "'terrain-rgb', 'PNG', 256, 'bilinear')" in str(X.terrain_call("/V/dem_10m.cog")) and "gbx_tiles_write" in X.terrain_call("/V/dem_10m.cog")
     tiles = X.viewshed_tiles_call("/V/vs.tif")
     assert "gbx_rst_xyzpyramid(gbx_rst_color_relief(gbx_rst_fromfile('/V/vs.tif'), 'nv 94 129 255 0\\n0" in tiles and "8, 14, 'PNG', 256, 'bilinear', 'auto')" in tiles

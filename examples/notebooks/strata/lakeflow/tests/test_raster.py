@@ -526,7 +526,7 @@ def test_the_escarpment_aoi_is_a_lease_sized_valid_polygon_inside_the_basin():
     esc, hero = shapely.from_wkt(ESCARPMENT_AOI_WKT), shapely.from_wkt(HERO_AOI_WKT)
     assert esc.is_valid and esc.geom_type == "Polygon"
     assert box(*BASIN_BBOX).contains(esc)  # inside the DEM, slope and land-cover windows
-    assert not esc.intersects(hero) and not esc.intersects(box(*LOVING_COUNTY_BBOX))
+    assert not esc.intersects(hero) and box(*LOVING_COUNTY_BBOX).contains(esc)  # Loving County, 10 km south of the hero: the 1 m terrain of the scale tier covers both
     assert R.aoi_acres(ESCARPMENT_AOI_WKT) == pytest.approx(R.aoi_acres(HERO_AOI_WKT), rel=0.15)  # lease-sized, as the hero is
     assert 3000 < R.aoi_acres(HERO_AOI_WKT) < 4500
 

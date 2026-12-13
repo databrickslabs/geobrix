@@ -26,7 +26,7 @@ def test_the_preset_areas_are_the_ones_of_the_land_task():
 def test_the_agent_question_is_asked_for_each_lease_and_for_the_basin():
     assert set(SP.QUESTIONS) == {"hero", "escarpment", "basin"}
     assert SP.QUESTIONS["hero"] == "Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling."
-    assert SP.QUESTIONS["escarpment"] == "Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling."
+    assert SP.QUESTIONS["escarpment"] == "Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling."
     assert SP.QUESTIONS["basin"] == "Which watersheds have wells on slopes over 10% and gauges that are falling?"
 
 
@@ -67,7 +67,7 @@ def test_the_instructions_define_each_lease_by_every_name_the_app_uses_for_it():
     lease_a, lease_b = text[a:b], text[b : text.index("A question that names a lease")]
     for name in ("Lease A", "Lease A: basin floor", "the hero", "'hero'"):
         assert name in lease_a
-    for name in ("Lease B", "Lease B: escarpment", "the escarpment", "'escarpment'"):
+    for name in ("Lease B", "Lease B: Pecos breaks", "the Pecos breaks", "'escarpment'"):
         assert name in lease_b
     assert SP.HERO_AOI_WKT in lease_a and SP.ESCARPMENT_AOI_WKT in lease_b and SP.ESCARPMENT_AOI_WKT not in lease_a
 

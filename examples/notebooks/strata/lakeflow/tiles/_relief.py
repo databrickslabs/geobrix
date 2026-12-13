@@ -5,7 +5,7 @@ is GeoBrix's (`gbx_rst_*`); the numpy in `_relief_oracle.py` only checks them.
 
 | tileset | what | source | zooms | table |
 |---|---|---|---|---|
-| `relief` | multidirectional hillshade times a hypsometric colour, over the escarpment window (Lease B and the 10 km ring around its pad) | 3DEP 1 m | 8-16 | `tiles_webp` |
+| `relief` | multidirectional hillshade times a hypsometric colour, over the escarpment window (Lease B and the ring around its pad) | 3DEP 1 m | 8-16 | `tiles_webp` |
 | `relief_basin` | the same over the whole basin | 3DEP 10 m (`dem_10m.cog`) | 8-12 | `tiles_webp` |
 | `relief_naip` | the hillshade times the NAIP picture (the drape) | NAIP 2024 over Lease B, on the 1 m DEM grid | 10-16 | `tiles_webp` |
 | `cir_2012`, `cir_2024` | false-colour infrared: NAIP bands 4, 1, 2 as red, green, blue | NAIP over Lease A and Lease B, 1 km around each | 10-16 | `tiles_webp` |
@@ -61,20 +61,24 @@ LAYER_TABLE = "raster_layers"  # one row for each tileset of this task, with the
 
 # --- colour tables (gdaldem colour-file text, for gbx_rst_color_relief) -------------------------------------------------------
 
-# Heights in metres: the basin floor (750-1000 m) olive and sand, the foot of the escarpment (1100-1500 m) tan to rust, the
-# Delaware Mountains (1500-2000 m) brown, and the Guadalupe peaks (to 2660 m) pale. The stops are closest where Lease B lies
-# (1400-1600 m), so its relief has colour of its own.
+# Heights in metres: the river and the basin floor (600-800 m) green, the breaks of the Pecos River and the flat of the two leases
+# (800-1000 m) olive through sand to tan, the ground above them (1000-1500 m) rust to brown, the Delaware Mountains (1500-2000 m)
+# brown, and the Guadalupe peaks (to 2660 m) pale. The stops are closest where Lease B lies (830-900 m), so its relief has colour of
+# its own.
 HYPSO_STOPS = (
     (600, (98, 132, 92)),
-    (800, (142, 160, 112)),
-    (1000, (190, 186, 136)),
-    (1150, (214, 200, 152)),
-    (1300, (230, 208, 152)),
-    (1380, (228, 196, 138)),
-    (1440, (220, 180, 122)),
-    (1500, (204, 156, 102)),
-    (1560, (188, 136, 90)),
-    (1640, (168, 118, 80)),
+    (780, (122, 148, 100)),
+    (820, (142, 160, 112)),
+    (840, (164, 172, 118)),
+    (860, (190, 184, 126)),
+    (880, (212, 196, 140)),
+    (900, (226, 204, 150)),
+    (925, (230, 200, 138)),
+    (950, (224, 188, 124)),
+    (990, (212, 172, 112)),
+    (1100, (200, 154, 102)),
+    (1300, (182, 134, 92)),
+    (1500, (164, 118, 84)),
     (1800, (146, 102, 76)),
     (2000, (138, 110, 96)),
     (2300, (178, 166, 158)),

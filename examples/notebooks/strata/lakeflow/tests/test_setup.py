@@ -197,3 +197,16 @@ def test_uc_deps_counts_a_folder_staged_only_with_its_list_and_both_architecture
     for a in ("x86_64", "aarch64"):
         (tmp_path / a / "h3-4.5.0.whl").write_text("")
     assert uc_deps.staged(str(tmp_path))
+
+
+def test_the_reset_and_the_checks_never_create_or_drop_a_catalog():
+    """The Lakebase catalog is made once (it needs CREATE CATALOG on the metastore, a short-lived grant on some workspaces); the reset
+    job and the checks only read it, or delete rows."""
+    import re
+
+    for f in ("setup/reset_task.py", "setup/app_task.py", "verify/probes.py", "verify/verify_task.py"):
+        src = (LAKEFLOW / f).read_text()
+        assert not re.search(r"(CREATE|DROP)\s+CATALOG|create_catalog|delete_catalog|ensure_catalog|ensure_project|ensure_synced", src, re.I), f
+    # the reset attaches to the project it finds and never makes one
+    src = (LAKEFLOW / "setup" / "reset_task.py").read_text()
+    assert "require_project()" in src and all(st.startswith("DELETE FROM") for st in reset_task.PG_RESET)

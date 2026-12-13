@@ -383,3 +383,9 @@ def test_the_enhancement_is_coloured_by_geobrix_with_the_stronger_plume_on_top_w
     assert (rgba[3][z.mask] == 0).all()  # NoData is clear
     weak_only = np.argwhere((z.filled(-9999) == 200.0))[0]
     assert 150 < rgba[3][tuple(weak_only)] < 200  # 200 ppm m: between the pale stop (100, alpha 150) and the orange one (300, alpha 200)
+
+
+def test_no_operator_name_is_in_the_tile_properties_or_the_call_that_makes_them_and_the_default_reach_is_one_km():
+    assert "nearest_operator" not in [p for p, _, _ in E.ATTRS] and "operator" not in E.VECTOR_CALL
+    assert E.NEAR_KM_DEFAULT == 1.0 and BUNDLE["variables"]["emit_near_km"]["default"] == "1"
+    assert "nearest_operator" in E.near_sql("p", "w", None, "a", "b")[1]  # kept in the gold table, for Genie only

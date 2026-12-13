@@ -51,7 +51,7 @@ variables:
   emit_secret_scope: {default: ""}
   emit_secret_key: {default: ""}
   # A well or pad within this many km of a plume outline is near it.
-  emit_near_km: {default: "3"}
+  emit_near_km: {default: "1"}
   # The emit_tiles task's steps (derive, near, tiles, publish, check), as a comma list. Empty runs all.
   emit_steps: {default: ""}
   # "true" makes the emit_tiles COGs again, whatever is on the Volume (after the colour ramp changed).

@@ -311,7 +311,7 @@ Two more jobs, both without the wheel so they start in seconds:
 | `change_steps` | empty | Steps of `change` (`derive`, `polygons`, `tiles`, `publish`, `check`); empty runs all |
 | `emit_secret_scope` | empty | The secret of an Earthdata Login token for the methane layer: `<catalog>.<schema>` of a Unity Catalog secret, or a secret scope. Empty skips the EMIT tasks with a message and a Fix |
 | `emit_secret_key` | empty | The name of that secret. Set both in a git-ignored override, on the workspace that holds the secret |
-| `emit_near_km` | `3` | A well or pad within this many km of a plume outline is near it |
+| `emit_near_km` | `1` | A well or pad within this many km of a plume outline is near it |
 | `emit_steps` | empty | Steps of `emit_tiles` (`derive`, `near`, `tiles`, `publish`, `check`); empty runs all |
 | `emit_force` | `false` | `true` makes the `emit_tiles` COGs again, whatever is on the Volume |
 | `relief_steps` | empty | Steps of `relief_tiles` and `rs_tiles` (`dem1m`, `derive`, `tiles`, `publish`, `check`); empty runs all |

@@ -27,7 +27,7 @@ VECTOR_LAYER = "emit_plumes"
 VECTOR_ZOOMS = (6, 14)
 EXTENT = 4096
 UTM_SRID = 26913
-NEAR_KM_DEFAULT = 3.0
+NEAR_KM_DEFAULT = 1.0  # a plume's fetch is about 1 km, and at 3 km every plume has hundreds of wells: the count stops telling plumes apart
 # a parent tile is rendered only when a plume is within this many degrees of it (a plume's pixels reach a few km past its outline)
 PARENT_BUFFER_DEG = 0.05
 
@@ -45,7 +45,8 @@ RAMP = (
 )
 UNIT = "ppm m"
 ATTRIBUTION = "NASA EMIT L2B CH4 plume complexes (LP DAAC), JPL"
-# the tile properties of a plume: (property, column, TileJSON type)
+# the tile properties of a plume: (property, column, TileJSON type). No operator name: a plume beside a named company reads as a charge,
+# and a plume is a lead, not an attribution. The gold table keeps `nearest_operator` for the Genie space only.
 ATTRS = (
     ("emit_id", "emit_id", "String"),
     ("observed", "observed", "String"),
@@ -53,7 +54,6 @@ ATTRS = (
     ("emission_rate_kg_hr", "emission_rate_kg_hr", "Number"),
     ("wells_near", "wells_near", "Number"),
     ("pads_near", "pads_near", "Number"),
-    ("nearest_operator", "nearest_operator", "String"),
 )
 
 
@@ -159,8 +159,7 @@ RASTER_CALL = (
     "sharded rx.rst_xyzpyramid(.., 9..13, 'PNG', 256, 'bilinear', 'auto') over the parents that meet a plume -> gbx_tiles_write(tile_type='png') -> gbx_tiles_to_pmtiles"
 )
 VECTOR_CALL = (
-    f"vx.st_asmvt_pyramid(emit_plumes.select(emit_id, struct(emit_id, observed, max_conc_ppmm, emission_rate_kg_hr, wells_near, pads_near, "
-    f"nearest_operator), st_asbinary(geometry)), 'geom_wkb', 'attrs', {VECTOR_ZOOMS[0]}, {VECTOR_ZOOMS[1]}, '{VECTOR_LAYER}', {EXTENT}) -> gzip "
+    f"vx.st_asmvt_pyramid(emit_plumes.select(emit_id, struct(emit_id, observed, max_conc_ppmm, emission_rate_kg_hr, wells_near, pads_near), st_asbinary(geometry)), 'geom_wkb', 'attrs', {VECTOR_ZOOMS[0]}, {VECTOR_ZOOMS[1]}, '{VECTOR_LAYER}', {EXTENT}) -> gzip "
     "-> gbx_tiles_write(tile_compression='gzip') -> gbx_tiles_to_pmtiles"
 )
 

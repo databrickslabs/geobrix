@@ -1,0 +1,12 @@
+{
+ "escarpment_dem.tif": {
+  "bytes": 287169,
+  "sha256": "84c397e11d5507062169f8c350e7209a91cc729fdc2436dae88565c480c83b1a",
+  "source": "/Volumes/geospatial_docs/strata/products/escarpment/dem.tif"
+ },
+ "hero_dem.tif": {
+  "bytes": 263826,
+  "sha256": "402bf7c282189039c63336131ffecb4825f94e2f72d31d98f3a07b3b708fbecf",
+  "source": "/Volumes/geospatial_docs/strata/products/hero/dem.tif"
+ }
+}

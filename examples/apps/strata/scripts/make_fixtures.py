@@ -23,9 +23,11 @@ It writes examples/apps/strata/fixtures/ (each file under 2 MB):
   queries/*.json         recorded results of config/queries/*.sql
   engines/*.json         the screening report of each preset AOI (queries/aoi_wells.json holds the wells of both leases)
 
-The raster archives naip, naip_2012, terrain, change, viewshed and contours, and the product files, are cut from the real tiles of a
-workspace by scripts/fixtures_from_tiles.py; this script keeps them (their metadata says strata_fixture) and makes only the others.
-`--synthetic` makes every archive and product again from the stand-ins, for a machine with no workspace.
+The raster archives (naip, naip_2012, terrain, viewshed, hillshade, slope), change and contours, and the product files, are cut
+from the real tiles of a workspace by scripts/fixtures_from_tiles.py; this script keeps them (their metadata says strata_fixture). A
+raster archive with no real cut is left out, never made up: the app hides that layer. `--synthetic` makes every archive and product
+again from the stand-ins, for an offline dev machine only; such files are not committed (a test fails on a raster fixture with no
+record of its real source).
 
 The vector tiles follow the pipeline's level-of-detail bands: a coarser copy of the big polygon at low zoom, the
 original from zoom 14. The archives are written with the PMTiles Python writer. The tile ids are checked against the
@@ -784,23 +786,31 @@ def main():
             return True
         return False
 
+    def raster(name, build):
+        """A raster archive: the real cut is kept; a synthetic stand-in only with --synthetic (an offline dev run), and with no
+        real cut and no --synthetic the archive is left out, so the app hides the layer rather than draw made-up pixels."""
+        if keep(name):
+            return
+        if synthetic:
+            build()
+            return
+        (OUT / f"{name}.pmtiles").unlink(missing_ok=True)
+        print(f"{name}.pmtiles: no real cut (scripts/fixtures_from_tiles.py); left out")
+
     OUT.mkdir(exist_ok=True)
     per_zoom = build_vector()
-    build_raster("hillshade", range(8, 15), TileType.WEBP, hillshade_webp)
-    build_raster("slope", range(8, 15), TileType.PNG, slope_png)
-    if not keep("naip"):
-        build_raster("naip", range(12, 15), TileType.WEBP, naip_webp)
-    if not keep("naip_2012"):
-        build_raster("naip_2012", range(12, 15), TileType.WEBP, lambda t: naip_webp(t, 2012), (RASTER_BBOX,))
+    raster("hillshade", lambda: build_raster("hillshade", range(8, 15), TileType.WEBP, hillshade_webp))
+    raster("slope", lambda: build_raster("slope", range(8, 15), TileType.PNG, slope_png))
+    raster("naip", lambda: build_raster("naip", range(12, 15), TileType.WEBP, naip_webp))
+    raster("naip_2012", lambda: build_raster("naip_2012", range(12, 15), TileType.WEBP, lambda t: naip_webp(t, 2012), (RASTER_BBOX,)))
     if not keep("change"):
         build_change()
-    if not keep("viewshed"):
-        build_viewshed()
+    raster("viewshed", build_viewshed)
     if not keep("contours"):
         build_contours()
-    build_products(keep_existing=not synthetic)
-    if not keep("terrain"):
-        build_terrain()
+    if synthetic:
+        build_products()  # stand-ins; a real run copies the products with fixtures_from_tiles.py
+    raster("terrain", build_terrain)
     write_tile_ids()
     write_queries(per_zoom)
     print("vertices per band of the hero polygon:", [npoints(g) for g in MONSTER_BANDS])

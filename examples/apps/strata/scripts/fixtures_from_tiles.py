@@ -12,7 +12,8 @@ reads, and `strata_fixture`, which tells `make_fixtures.py` it is a real cut), s
 sample-window note, not a fault.
 
 It also copies the product downloads, `fixtures/products/<aoi>_<kind>.tif`, from `<products>/<aoi>/<kind>.tif` for each row of
-`fixtures/queries/aoi_products.json` whose real file is under `--products-max-mb` (default 2), and leaves the stand-in in place otherwise. `scripts/make_fixtures.py`
+`fixtures/queries/aoi_products.json` whose real file is under `--products-max-mb` (default 2), records each in `products/PROVENANCE.json`,
+and leaves a product over it out (no stand-in). `scripts/make_fixtures.py`
 does not overwrite a cut archive (see its `--synthetic`).
 """
 
@@ -42,7 +43,11 @@ TILESETS = {
     "change": ("change",),
     "viewshed": ("viewshed",),
     "contours": ("contours", "isobands"),
+    "hillshade": ("hillshade",),
+    "slope": ("slope",),
 }
+# The products copied whole, with where each came from: the record a test reads to tell a real raster fixture from a stand-in.
+PROVENANCE = ROOT / "fixtures" / "products" / "PROVENANCE.json"
 MARK = "strata_fixture"
 
 
@@ -141,16 +146,23 @@ def cp(profile: str, remote: str, local: Path) -> None:
 
 
 def products(profile: str, root: str, max_mb: float) -> list[str]:
-    said = []
+    """Copy each product under `max_mb` whole and record it in `PROVENANCE`; a product over it is left out (no stand-in: a
+    fixture raster is real or absent), and the app says it is too big to ship."""
+    import hashlib
+
+    said, record = [], {}
     rows = json.loads((ROOT / "fixtures" / "queries" / "aoi_products.json").read_text())
     for r in rows:
         dest = ROOT / "fixtures" / "products" / f"{r['aoi_name']}_{r['kind']}.tif"
         path = f"{root}/{r['aoi_name']}/{r['kind']}.tif"
         if r["bytes"] > max_mb * 1e6:
-            said.append(f"{dest.name}: the real file is {r['bytes'] / 1e6:.0f} MB, over {max_mb:g} MB; stand-in kept")
+            dest.unlink(missing_ok=True)
+            said.append(f"{dest.name}: the real file is {r['bytes'] / 1e6:.0f} MB, over {max_mb:g} MB; left out")
         else:
             cp(profile, path, dest)
+            record[dest.name] = {"source": path, "bytes": dest.stat().st_size, "sha256": hashlib.sha256(dest.read_bytes()).hexdigest()}
             said.append(f"{dest.name}: real, {dest.stat().st_size} bytes")
+    PROVENANCE.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
     return said
 
 
@@ -158,12 +170,14 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--profile", required=True)
     ap.add_argument("--volume", default="/Volumes/geospatial_docs/strata/data")
-    ap.add_argument("--only", default="", help="comma list of tilesets (default all)")
+    ap.add_argument("--only", default="", help="comma list of tilesets and `products` (default all)")
     ap.add_argument("--products", default="/Volumes/geospatial_docs/strata/products", help="the Volume folder of the product files")
     ap.add_argument("--products-max-mb", type=float, default=2.0)
     a = ap.parse_args()
     acts = yaml.safe_load((ROOT / "content" / "acts.yaml").read_text())["acts"]
-    names = [n for n in a.only.split(",") if n] or list(TILESETS)
+    names = [n for n in a.only.split(",") if n] or [*TILESETS, "products"]
+    want_products = "products" in names
+    names = [n for n in names if n != "products"]
     with tempfile.TemporaryDirectory() as tmp:
         for name in names:
             wins = windows(acts, TILESETS[name])
@@ -177,7 +191,7 @@ def main() -> None:
             for z, _, _ in tiles:
                 per[z] = per.get(z, 0) + 1
             print(f"{name}.pmtiles {size} bytes, {len(tiles)} tiles {dict(sorted(per.items()))} of a {src.stat().st_size} byte archive; {len(wins)} view(s)")
-    if not a.only:
+    if want_products:
         for line in products(a.profile, a.products, a.products_max_mb):
             print(line)
 

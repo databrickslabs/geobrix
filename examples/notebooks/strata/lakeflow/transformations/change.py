@@ -442,8 +442,8 @@ def block_frame(spark, new_vrt, old_vrt, box, partitions=64, windows=None, fused
     of its input on the one task that holds it (each piece holds its pixels), which over a county-sized mosaic is the whole of it.
 
     `fused` runs each tile's chain in one Python call (`_fused_blocks`, `rasterx.helpers.tile_chain`): the same blocks, pixel
-    for pixel, with one crossing to Python a batch instead of one a call (2.2 to 3.1 against 7.6 to 16.6 executor core-seconds a
-    tile on Serverless, 16 NAIP tiles)."""
+    for pixel, with one crossing to Python a batch instead of one a call (2.2 to 3.1 against 7.6 to 16.6 executor core-seconds
+    a tile on Serverless over 16 NAIP tiles, in 4 of 5 queries after the first of a job; one was 12.4)."""
     from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import functions as F
 

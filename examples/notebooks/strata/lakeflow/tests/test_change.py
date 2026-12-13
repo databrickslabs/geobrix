@@ -384,6 +384,9 @@ def test_geobrix_finds_the_new_pad_across_a_tile_seam_with_thresholds_from_the_p
     # the whole chain of each tile in one Python call (tile_chain) gives the same blocks, pixel for pixel, for both reads
     for fused, chain in ((C.block_frame(spark, new_p, old_p, None, partitions=2, windows=[(0, 0), (1024, 0), (0, 1024), (1024, 1024)], fused=True), by_window),
                          (C.block_frame(spark, new_p, old_p, box_utm, partitions=2, fused=True), blocks)):  # fmt: skip
+        # one call a batch, not the Column chain: the fused plan is the Arrow map, with none of the chain's Python steps
+        plan = fused._jdf.queryExecution().executedPlan().toString()
+        assert "MapInArrow" in plan and not any(f"gbx_rst_{n}(" in plan for n in ("ndvi", "mapalgebra", "resample_to_res", "align_to")), plan
         f = {(r.r, r.c): r for r in fused.collect()}
         w = {(r.r, r.c): r for r in chain.collect()}
         assert set(f) == set(w) and len(f) == 4 and fused.columns == chain.columns

@@ -259,6 +259,25 @@ def render_then_write(spark, frame, scratch_table, write):
     return Rendered(out, tiles, render_s, write_s, render_s / tiles if tiles else 0.0)
 
 
+def render_batches(spark, jobs, frame_of, scratch_table, batches=8, say=print, label="pyramid"):
+    """Render `jobs` in `batches` batches, `frame_of(batch)` each, into the plain table `scratch_table`, with a line per batch:
+    `<label>: batch k of n, j of m jobs done (s)`. A render that stalls shows where, rather than as one silent write.
+    Returns the number of rows in the table."""
+    import time
+
+    n = max(1, min(batches, len(jobs)))
+    size = -(-len(jobs) // n)
+    groups = [jobs[i : i + size] for i in range(0, len(jobs), size)]
+    say(f"{label}: {len(jobs)} jobs in {len(groups)} batches")
+    t0, done = time.time(), 0
+    for k, group in enumerate(groups, 1):
+        t1 = time.time()
+        frame_of(group).write.mode("overwrite" if k == 1 else "append").saveAsTable(scratch_table)
+        done += len(group)
+        say(f"{label}: batch {k} of {len(groups)}, {done} of {len(jobs)} jobs done ({time.time() - t1:.0f}s, {time.time() - t0:.0f}s in all)")
+    return spark.table(scratch_table).count() if groups else 0
+
+
 def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None):
     """Write `frame` (`z`, `x`, `y`, `bytes`) to the tile table as one tileset; the other tilesets stay as they are.
 

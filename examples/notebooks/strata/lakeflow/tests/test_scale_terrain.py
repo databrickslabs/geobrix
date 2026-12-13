@@ -151,3 +151,22 @@ def test_a_redo_stops_when_the_grid_moved_rather_than_remake_every_tile(tmp_path
     wins = [(0, 0, 512, 512), (3000, 3000, 512, 512)]
     with pytest.raises(SystemExit, match="grid has moved"):
         S.redo_plan(wins, "slope_1m", str(tmp_path), [(0, 0, 100, 100)])  # no COG at all: the far window is not the square's
+
+
+def test_a_render_in_batches_says_how_many_jobs_are_done_after_each(spark):
+    from pyspark.sql import functions as F
+    from tiles import _raster as T
+
+    lines = []
+    spark.sql("DROP TABLE IF EXISTS default.rb_probe")
+    jobs = list(range(10))
+    n = T.render_batches(spark, jobs, lambda b: spark.createDataFrame([(j,) for j in b], "j int").select(F.col("j").alias("z")), "default.rb_probe", batches=4, say=lines.append, label="overlay pyramid")
+    assert n == 10 and lines[0] == "overlay pyramid: 10 jobs in 4 batches"
+    assert [l.split(" (")[0] for l in lines[1:]] == [f"overlay pyramid: batch {k} of 4, {d} of 10 jobs done" for k, d in ((1, 3), (2, 6), (3, 9), (4, 10))]
+    spark.sql("DROP TABLE IF EXISTS default.rb_probe")
+
+
+def test_a_timed_call_prints_its_start_and_its_end_with_seconds(capsys):
+    assert S.timed("PMTILES x export", lambda: 7) == 7
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "PMTILES x export: start" and out[1].startswith("PMTILES x export: done (")

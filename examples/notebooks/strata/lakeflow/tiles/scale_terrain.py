@@ -384,25 +384,53 @@ def tiles(spark, c):
     fq = f"{c['catalog']}.{c['schema']}"
     os.makedirs(p["tiles"], exist_ok=True)
     t0 = time.time()
+    say("DEM COGs: start")
     dem = dem_cogs(spark, c)
     say(f"DEM {dem}: the 1 m tiles as COGs with overviews ({time.time() - t0:.0f}s)")
-    frame = terrain_frame_all(spark, jobs_for(dem, aoi), aoi)
+    terrain_jobs = jobs_for(dem, aoi)
+    say(f"TERRAIN pyramid: start, {len(terrain_jobs)} jobs")
+    frame = terrain_frame_all(spark, terrain_jobs, aoi)
     meta = {"name": TERRAIN_TILESET, "description": "Terrain-RGB of the 3DEP 1 m DEM over Loving and Ward counties", "attribution": X.ATTRIBUTION}
     X.write_terrain(spark, frame, f"{fq}.{TERRAIN_TABLE}", True, tileset=TERRAIN_TILESET, metadata=meta)
     n = spark.table(f"{fq}.{TERRAIN_TABLE}").where(f"tileset = '{TERRAIN_TILESET}'").count()
     say(f"TILES {TERRAIN_TILESET}: {n:,} terrain-RGB tiles z{ZOOMS[0]}-{ZOOMS[1]} ({time.time() - t0:.0f}s)")
-    gbx_tiles_to_pmtiles(spark, f"{fq}.{TERRAIN_TABLE}", f"{p['tiles']}/{TERRAIN_TILESET}.pmtiles", tileset=TERRAIN_TILESET, metadata=meta)
+    timed(f"PMTILES {TERRAIN_TILESET} export", lambda: gbx_tiles_to_pmtiles(spark, f"{fq}.{TERRAIN_TABLE}", f"{p['tiles']}/{TERRAIN_TILESET}.pmtiles",
+                                                                            tileset=TERRAIN_TILESET, metadata=meta))  # fmt: skip
     t1 = time.time()
-    overlay = keep_aoi(spark, T.pyramid_frame(spark, jobs_for(p["overlay"], aoi), fmt="PNG"), aoi)
+    timed(f"overlay VRT open ({vrt_sources(p['overlay']):,} sources)", lambda: _open_close(p["overlay"]))
+    jobs = jobs_for(p["overlay"], aoi)
+    scratch = f"{fq}.{PNG_TABLE}_{SLOPE_TILESET}_render"
+    rows = T.render_batches(spark, jobs, lambda batch: T.pyramid_frame(spark, batch, fmt="PNG"), scratch, say=say, label="overlay pyramid")
+    say(f"overlay pyramid: {rows:,} tiles rendered ({time.time() - t1:.0f}s)")
     meta = {"name": SLOPE_TILESET, "description": "Slope of 10 percent or more, in coral, from the 3DEP 1 m DEM over Loving and Ward counties", "attribution": X.ATTRIBUTION}
-    T.write_raster_tileset(spark, overlay, f"{fq}.{PNG_TABLE}", SLOPE_TILESET, "png", metadata=meta)
+    overlay = keep_aoi(spark, spark.table(scratch), aoi)
+    timed(f"TILES {SLOPE_TILESET} write", lambda: T.write_raster_tileset(spark, overlay, f"{fq}.{PNG_TABLE}", SLOPE_TILESET, "png", metadata=meta))
+    spark.sql(f"DROP TABLE IF EXISTS {scratch}")
     n2 = spark.table(f"{fq}.{PNG_TABLE}").where(f"tileset = '{SLOPE_TILESET}'").count()
     say(f"TILES {SLOPE_TILESET}: {n2:,} PNG tiles z{ZOOMS[0]}-{ZOOMS[1]} ({time.time() - t1:.0f}s)")
-    gbx_tiles_to_pmtiles(spark, f"{fq}.{PNG_TABLE}", f"{p['tiles']}/{SLOPE_TILESET}.pmtiles", tileset=SLOPE_TILESET, metadata=meta)
+    timed(f"PMTILES {SLOPE_TILESET} export", lambda: gbx_tiles_to_pmtiles(spark, f"{fq}.{PNG_TABLE}", f"{p['tiles']}/{SLOPE_TILESET}.pmtiles",
+                                                                          tileset=SLOPE_TILESET, metadata=meta))  # fmt: skip
     for name in (TERRAIN_TILESET, SLOPE_TILESET):
         path = f"{p['tiles']}/{name}.pmtiles"
         say(f"PMTILES {path}: {os.path.getsize(path) / 1e6:.1f} MB")
     return n, n2
+
+
+def timed(what, fn):
+    """`fn()`, between a start line and an end line with its seconds, so a stall shows which call it sits in."""
+    say(f"{what}: start")
+    t0 = time.time()
+    out = fn()
+    say(f"{what}: done ({time.time() - t0:.0f}s)")
+    return out
+
+
+def _open_close(path):
+    """Open the raster at `path` on the driver and close it: the header read every job of a pyramid makes."""
+    from databricks.labs.gbx.pyrx._env import open_raster
+
+    with open_raster(path) as d:
+        return d.width, d.height
 
 
 def wait_for(paths_, tries=12, wait=5.0, exists=os.path.exists, sleep=time.sleep):

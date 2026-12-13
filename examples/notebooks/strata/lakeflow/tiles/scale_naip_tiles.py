@@ -187,6 +187,7 @@ def coarse(spark, c):
 def pyramid(spark, c, part, parts):
     from databricks.labs.gbx.tiles.functions import gbx_tiles_write
     from pyspark.sql import functions as F
+    from tiles import _raster as T
 
     p = paths(c)
     for need in (p["mosaic"], p["coarse"]):
@@ -203,7 +204,12 @@ def pyramid(spark, c, part, parts):
     if part == 1:
         frame = frame.unionByName(keep_aoi(spark, low_frame(spark, p["coarse"]), aoi, *LOW))
     stage = f"{c['catalog']}.{c['schema']}.{TABLE}_p{part}"
-    gbx_tiles_write(frame.withColumn("tileset", F.lit(TILESET)), stage, mode="overwrite", tileset_col="tileset", payload_col="bytes", tile_type="webp")
+
+    def write(df):
+        return gbx_tiles_write(df, stage, mode="overwrite", tileset_col="tileset", payload_col="bytes", tile_type="webp")
+
+    done = T.render_then_write(spark, frame.withColumn("tileset", F.lit(TILESET)), f"{stage}_render", write)
+    say(f"RENDER {done.tiles:,} tiles in {done.render_s:.0f}s ({done.render_s_per_tile:.3f} s/tile); WRITE {done.write_s:.0f}s")
     counts = {r["z"]: r["n"] for r in spark.table(stage).groupBy("z").agg(F.count("*").alias("n")).collect()}
     say(f"PYRAMID part {part}: {sum(counts.values()):,} tiles {dict(sorted(counts.items()))} in {stage} ({(time.time() - t0) / 60:.1f} min)")
     return counts

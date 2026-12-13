@@ -31,6 +31,8 @@ BARRIER = "CPL_VSIL_CURL_ALLOWED_FILENAME"
 @pytest.fixture(autouse=True)
 def _remote_off(monkeypatch):
     monkeypatch.delenv(_gdal_policy.REMOTE_ENV, raising=False)
+    yield
+    _gdal_policy._lift_refusing()  # no refusing plugin outlives a test
 
 
 @pytest.fixture
@@ -681,10 +683,11 @@ def test_the_engines_check_cached_with_the_switch_on_is_judged_again_with_it_off
 def test_a_url_ending_in_an_allowed_object_gets_no_request(
     no_proxy, tmp_path, server, monkeypatch
 ):
-    """The allow list is anchored at the store's handler (vsis3/<bucket>/<key>), so a /vsicurl/ URL (here to a second
-    server) that ends in the object's bucket and key is not on it; one that ends in the handler too gets the closed
-    proxy of the non-cloud file systems (without NO_PROXY). The walk is replaced by one that sees only the cloud
-    object, as for a file GeoBrix does not walk."""
+    """While a read names cloud objects, the non-cloud network file systems refuse every name (the refusing plugin), and
+    the allow list is anchored at the store's handler (vsis3/<bucket>/<key>): no /vsicurl/ URL (here to a second
+    server) reaches the network, even one ending in the listed object's handler, bucket and key, with NO_PROXY or not.
+    The walk is replaced by one that sees only the cloud object, as for a file GeoBrix does not walk.
+    """
     if no_proxy:
         monkeypatch.setenv("NO_PROXY", "*")
         monkeypatch.setenv("no_proxy", "*")
@@ -701,9 +704,10 @@ def test_a_url_ending_in_an_allowed_object_gets_no_request(
         spoofs = [
             f"/vsicurl/{other.url}/{bucket}/a.tif",
             f"/vsicurl?url={enc}%2F{bucket}%2Fa.tif",
+            f"/vsicurl/{other.url}/x/vsis3/{bucket}/a.tif",
+            f"/vsicurl_streaming/{other.url}/x/vsis3/{bucket}/a.tif",
+            f"/vsizip//vsicurl/{other.url}/x/vsis3/{bucket}/a.zip/a.tif",
         ]
-        if not no_proxy:
-            spoofs.append(f"/vsicurl/{other.url}/x/vsis3/{bucket}/a.tif")
         monkeypatch.setattr(
             _gdal_policy,
             "check_vrt_tree",
@@ -737,9 +741,7 @@ def test_a_cloud_object_name_the_allow_list_cannot_hold_in_full_is_refused(tmp_p
         "/vsis3/bucket/",
         "s3://ab/x.tif",
     ):
-        with pytest.raises(
-            RemotePathError, match="Fix: name each object by its full path"
-        ):
+        with pytest.raises(RemotePathError, match="Fix: name"):
             _gdal_policy.read_scope(name, vrt=False)
 
 
@@ -876,31 +878,500 @@ def test_gdals_http_client_is_refused_under_the_barrier_whatever_no_proxy_says(
     assert server.hits() != []
 
 
-def test_a_cloud_credential_fetch_passes_only_in_a_read_that_names_cloud_objects(
+def _aws_container_credentials(monkeypatch, server, bucket):
+    """A local S3 endpoint that needs signed requests, with AWS container credentials served by the same server (GDAL
+    fetches them through its HTTP client)."""
+    for k in [k for k in os.environ if k.startswith(("AWS_", "CPL_AWS"))]:
+        monkeypatch.delenv(k)
+    monkeypatch.setenv("AWS_S3_ENDPOINT", server.host)
+    monkeypatch.setenv("AWS_HTTPS", "NO")
+    monkeypatch.setenv("AWS_VIRTUAL_HOSTING", "FALSE")
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.path.join(server.root, "no-config"))
+    monkeypatch.setenv(
+        "CPL_AWS_CREDENTIALS_FILE", os.path.join(server.root, "no-credentials")
+    )
+    monkeypatch.setenv("CPL_AWS_AUTODETECT_EC2", "NO")
+    # the netCDF driver fetches a crs URL that holds "EPSG:", so the credential URL holds it too: a file can name it
+    name = f"ecs/{uuid.uuid4().hex}/EPSG:4326"
+    url = f"http://{server.host}/{name}"
+    monkeypatch.setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", url)
+    os.makedirs(os.path.dirname(os.path.join(server.root, name)), exist_ok=True)
+    creds = {
+        "AccessKeyId": "AKIAEXAMPLE",
+        "SecretAccessKey": "s",
+        "Token": "t",
+        "Expiration": "2099-01-01T00:00:00Z",
+    }
+    with open(os.path.join(server.root, name), "w") as fh:
+        json.dump(creds, fh)
+    os.makedirs(os.path.join(server.root, bucket), exist_ok=True)
+    return url
+
+
+def test_a_cloud_credential_fetch_passes_only_while_geobrix_signs(
     tmp_path, server, monkeypatch
 ):
-    """GDAL signs a cloud store's requests with credentials its HTTP client fetches: the callback steps aside for a
-    credential endpoint in a read that names cloud objects, and refuses it in a local read (here the local server
-    stands in for the endpoint)."""
-    import re
-
-    monkeypatch.setenv(
-        "NO_PROXY", "*"
-    )  # the closed proxy would stop the local read too: the callback is judged alone
+    """GDAL fetches a cloud store's credentials through its HTTP client. In a read of a signed /vsis3/ mosaic, the fetch
+    passes while GeoBrix signs its own request before the read, so the read works. A netCDF file that names the very
+    same credential URL as its CRS gets no request: no driver read is a signing moment. NO_PROXY exempts every host.
+    """
+    monkeypatch.setenv("NO_PROXY", "*")
     monkeypatch.setenv("no_proxy", "*")
-    monkeypatch.setattr(
-        _gdal_policy,
-        "_CREDENTIAL_URL",
-        re.compile(rf"^http://{re.escape(server.host)}/"),
-    )
-    with open(os.path.join(server.root, "EPSG:4326"), "w") as fh:
-        fh.write('GEOGCS["WGS 84"]')
-    nc = _netcdf_with_crs_url(tmp_path / "a.nc", f"http://{server.host}/EPSG:4326")
-    _open_nc(nc)  # a local read: refused
-    assert server.hits() == []
-    release = _gdal_policy._grant(frozenset({"vsis3/bucket/a.tif"}))
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    cred_url = _aws_container_credentials(monkeypatch, server, bucket)
+    _tif(os.path.join(server.root, bucket, "a.tif"))
+    vrt = _write(tmp_path / "signed.vrt", _vrt(_source(f"/vsis3/{bucket}/a.tif")))
+    with _gdal_policy.open_data(vrt) as ds:
+        assert float(ds.read(1)[0, 1]) == 1.0
+    assert any(cred_url.split("/", 3)[3] in h for h in server.hits())
+    nc = _netcdf_with_crs_url(tmp_path / "a.nc", cred_url)
+    release = _gdal_policy._grant(
+        frozenset({f"vsis3/{bucket}/a.tif"})
+    )  # a read of the cloud object, open
     try:
         _open_nc(nc)
     finally:
         release()
-    assert server.hits() != []
+    assert not any("/ecs/" in h for h in server.hits())
+    with _gdal_policy.carried(True):  # the control: the file does fetch the URL
+        _open_nc(nc)
+    assert any("/ecs/" in h for h in server.hits())
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://{host}/latest/api/token",
+        "http://{host}/latest/meta-data/iam/security-credentials/role",
+        "http://{host}/computeMetadata/v1/instance/service-accounts/default/token",
+        "http://{host}/metadata/identity/oauth2/token?api-version=2018-02-01",
+        "http://{host}/oauth2/v4/token",
+    ],
+)
+def test_a_url_that_looks_like_a_credential_endpoint_is_refused(
+    url, tmp_path, server, monkeypatch
+):
+    """Credential URLs are matched in full, their hosts pinned to the metadata addresses: the same paths on another host
+    are refused, even while GeoBrix signs (www.googleapis.com is no longer an exception either).
+    """
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    target = url.format(host=server.host)
+    assert not _gdal_policy._credential_url(target)
+    assert not _gdal_policy._credential_url(
+        "https://www.googleapis.com/oauth2/v4/token"
+    )
+    nc = _netcdf_with_crs_url(
+        tmp_path / "a.nc", target + ("&" if "?" in target else "?") + "x=EPSG:4326"
+    )
+    release = _gdal_policy._grant(frozenset({"vsis3/bucket/a.tif"}))
+    try:
+        with _gdal_policy._signing():
+            _open_nc(nc)
+    finally:
+        release()
+    assert server.hits() == []
+
+
+_WARM_SCRIPT = """
+import sys
+import rasterio
+from rasterio.session import DummySession
+from databricks.labs.gbx import _gdal_policy as g
+key, warm = sys.argv[1], sys.argv[2] == "warm"
+release = g._grant(frozenset({key}))
+try:
+    if warm:
+        g._warm_credentials({key})
+    with rasterio.Env(session=DummySession()), rasterio.open("/" + key) as ds:
+        print("read", int(ds.read(1)[0, 1]))
+except Exception as exc:
+    print("failed", type(exc).__name__)
+finally:
+    release()
+"""
+
+
+def test_the_signed_request_before_a_read_is_what_gets_gdal_its_credentials(
+    tmp_path, server, monkeypatch
+):
+    """In a fresh process (no credentials held yet), a read of a signed cloud object under the barrier fails without
+    GeoBrix's own signed request first (GDAL's credential fetch inside the read is refused), and works with it.
+    """
+    import subprocess
+    import sys
+
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _aws_container_credentials(monkeypatch, server, bucket)
+    _tif(os.path.join(server.root, bucket, "a.tif"))
+    script = tmp_path / "warm.py"
+    script.write_text(_WARM_SCRIPT)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "NO_PROXY": "*"}
+    out = {}
+    for mode in ("cold", "warm"):
+        proc = subprocess.run(
+            [sys.executable, str(script), f"vsis3/{bucket}/a.tif", mode],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        out[mode] = (
+            proc.stdout.strip().splitlines()[-1]
+            if proc.stdout.strip()
+            else proc.stderr[-300:]
+        )
+    assert out["cold"].startswith("failed"), out
+    assert out["warm"] == "read 1", out
+
+
+# --- fix round 2: bucket names, binary-prefixed VRTs, listings, borrowed barriers, bytes with the policy off ---------
+
+
+class _TcpCounter:
+    """A listening socket that counts the connections made to it (the kernel accepts into the backlog while GDAL holds
+    the GIL; ``count()`` drains it)."""
+
+    def __init__(self):
+        import socket
+
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(64)
+        self.sock.setblocking(False)
+        self.port = self.sock.getsockname()[1]
+
+    def count(self) -> int:
+        import time
+
+        time.sleep(0.3)
+        n = 0
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except BlockingIOError:
+                return n
+            conn.close()
+            n += 1
+
+    def close(self):
+        self.sock.close()
+
+
+_HOST_BUCKETS = [
+    "/vsis3/2130706433:{port}#/evil.tif",
+    "/vsis3/0x7f000001:{port}#/evil.tif",
+    "/vsis3/[::ffff:7f00:1]:{port}#/evil.tif",
+    "/vsis3/localhost:{port}#/evil.tif",
+    "/vsis3/127.0.0.1/evil.tif",
+    "/vsis3_streaming/localhost:{port}#/evil.tif",
+    "s3://localhost:{port}#/evil.tif",
+    "/vsizip//vsis3/localhost:{port}#/a.zip/x.tif",
+    "/vsigs/localhost:{port}#/evil.tif",
+    "/vsiaz/localhost:{port}#/evil.tif",
+    "/vsiadls/UPPER/evil.tif",
+]
+
+
+@pytest.mark.parametrize("form", _HOST_BUCKETS)
+def test_a_bucket_name_that_is_a_host_is_refused_at_every_entry(
+    form, tmp_path, monkeypatch
+):
+    """N1: GDAL puts an S3 bucket in the host name, so a "bucket" that is a host and port would send it there. Every
+    entry refuses it before a connection: the path itself, a VRT source, a manifest row, a tile's later read.
+    """
+    for k in [k for k in os.environ if k.startswith(("AWS_", "CPL_AWS"))]:
+        monkeypatch.delenv(k)
+    monkeypatch.setenv("AWS_HTTPS", "NO")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLEKEYID")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "SESSION-TOKEN-SECRET")
+    tcp = _TcpCounter()
+    try:
+        name = form.format(port=tcp.port)
+        with pytest.raises(RemotePathError, match="no valid name in its store"):
+            _gdal_policy.data_path(name)
+        with pytest.raises(RemotePathError):
+            _gdal_policy.open_data(name)
+        vrt = _write(tmp_path / "v.vrt", _vrt(_source(name)))
+        with pytest.raises(RemotePathError):
+            _gdal_policy.open_data(vrt)
+        manifest = _write(
+            tmp_path / "m.json", json.dumps([{"path": name, "window": [0, 0, 10, 10]}])
+        )
+        r = RasterGbxReader(
+            {"path": str(tmp_path), "manifest": manifest, "virtualTiles": "true"}
+        )
+        try:
+            for p in r.partitions():
+                list(r.read(p))
+        except (
+            Exception
+        ):  # noqa: BLE001 - refused at the plan or the read; the connections are what is judged
+            pass
+        vt = VirtualTile(
+            cellid=0,
+            raster=None,
+            path=name,
+            window=(0, 0, 10, 10),
+            clip_polygon=None,
+            clip_crs=None,
+            crs=None,
+            metadata={},
+            path_mode=None,
+        )
+        with pytest.raises(RemotePathError):
+            with ot.open_tile(vt) as ds:
+                ds.read(1)
+        assert tcp.count() == 0
+    finally:
+        tcp.close()
+
+
+def test_a_read_of_a_stores_own_endpoint_is_pinned_to_https(monkeypatch):
+    """N1: in a read that names cloud objects with no custom endpoint set, GDAL reaches the store over HTTPS only."""
+    for k in ("AWS_S3_ENDPOINT", "CPL_AZURE_ENDPOINT"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("AWS_HTTPS", "NO")
+    release = _gdal_policy._grant(frozenset({"vsis3/bucket/a.tif"}))
+    try:
+        assert get_gdal_config("AWS_HTTPS", normalize=False) == "YES"
+        assert get_gdal_config("CPL_AZURE_USE_HTTPS", normalize=False) == "YES"
+    finally:
+        release()
+    assert get_gdal_config("AWS_HTTPS", normalize=False) == "NO"
+
+
+_MAGICS = [
+    b"GIF89a",
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff\xe0",
+    b"CDF\x01",
+    b"\x89HDF\r\n\x1a\n",
+    b"  junk ",
+]
+
+
+@pytest.mark.parametrize(
+    "magic", _MAGICS, ids=["gif", "png", "jpeg", "netcdf", "hdf5", "text"]
+)
+def test_a_vrt_behind_a_binary_magic_is_found_and_refused(magic, tmp_path, server):
+    """N2: GDAL's VRT driver finds "<VRTDataset" anywhere before the first NUL byte, so a VRT behind a GIF, PNG, JPEG,
+    netCDF or HDF5 signature opens as a VRT. GeoBrix finds it too, and refuses it (bytes before its root element), as a
+    nested member and as the read's own path; its URL gets no request."""
+    body = _vrt(_source(f"/vsicurl/{server.url}/x.tif")).encode()
+    (tmp_path / "inner.gif").write_bytes(magic + body)
+    assert _gdal_policy.head_is_vrt(magic + body)
+    outer = _write(tmp_path / "outer.vrt", _vrt(_source("inner.gif", rel="1")))
+    with pytest.raises((RemotePathError, VrtRefused)):
+        _gdal_policy.check_vrt_tree(outer)
+    with pytest.raises((RemotePathError, VrtRefused)):
+        _gdal_policy.open_data(str(tmp_path / "inner.gif"))
+    _reads(outer)
+    assert server.hits() == []
+
+
+@pytest.mark.parametrize("readdir", ["NO", "YES"])
+def test_no_listing_of_a_url_while_a_read_names_cloud_objects(
+    readdir, tmp_path, server, monkeypatch
+):
+    """N3: GDAL lists a URL's folder on open (readdir on), a request a proxy does not stop. While a read names cloud
+    objects, /vsicurl/ refuses every name, listing included, whatever GDAL_DISABLE_READDIR_ON_OPEN and NO_PROXY say.
+    """
+    monkeypatch.setenv("GDAL_DISABLE_READDIR_ON_OPEN", readdir)
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    _tif(os.path.join(server.root, bucket, "a.tif"))
+    other = CountingServer(tmp_path / "other")
+    try:
+        vrt = _write(tmp_path / "s3.vrt", _vrt(_source(f"/vsis3/{bucket}/a.tif")))
+        with _gdal_policy.network_scope(vrt):
+            with pytest.raises(Exception):
+                rasterio.open(f"/vsicurl/{other.url}/x/vsis3/{bucket}/a.tif")
+        assert other.hits() == []
+    finally:
+        other.close()
+
+
+def test_a_local_read_does_not_borrow_an_open_cloud_reads_allow_list(
+    tmp_path, server, monkeypatch
+):
+    """N4: GDAL's network settings are the thread's. A read of local files opened while a read of cloud objects is open
+    on the thread, and one call that names both, are refused; cloud reads open together, and tile bytes inside a read,
+    run."""
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    _tif(os.path.join(server.root, bucket, "a.tif"))
+    _tif(os.path.join(server.root, bucket, "b.tif"))
+    cloud_a = _write(tmp_path / "a.vrt", _vrt(_source(f"/vsis3/{bucket}/a.tif")))
+    cloud_b = _write(tmp_path / "b.vrt", _vrt(_source(f"/vsis3/{bucket}/b.tif")))
+    local = _write(tmp_path / "local.vrt", _vrt(_source(_tif(tmp_path / "l.tif"))))
+    with _gdal_policy.open_data(cloud_a) as a:
+        with pytest.raises(RemotePathError, match="read of local files"):
+            _gdal_policy.open_data(local)
+        with _gdal_policy.open_data(cloud_b) as b:  # two cloud reads share their lists
+            assert b.read(1).shape == (100, 100)
+        raw = open(_tif(tmp_path / "bytes.tif"), "rb").read()
+        with _gdal_policy.open_bytes(raw) as t:  # tile bytes name no file
+            assert t.read(1).shape == (100, 100)
+        assert a.read(1).shape == (100, 100)
+    with pytest.raises(RemotePathError, match="in one call"):
+        with _gdal_policy.network_scope(cloud_a, local):
+            pass
+    with _gdal_policy.open_data(local) as ds:  # alone, it reads
+        assert ds.read(1).shape == (100, 100)
+
+
+def test_tile_bytes_hold_the_barrier_with_the_driver_policy_off(
+    tmp_path, server, monkeypatch
+):
+    """N8: the network barrier is the remote-path switch's, not the driver policy's: with the policy off, a VRT held as
+    tile bytes whose source is a URL sends no request."""
+    monkeypatch.setattr(
+        _gdal_policy, "_STATE", {"mode": "off", "deregistered": [], "settings": []}
+    )
+    data = _vrt(_source(f"/vsicurl/{server.url}/bytes/x.tif")).encode()
+    try:
+        with _gdal_policy.open_bytes(data) as ds:
+            ds.read(1)
+    except Exception:  # noqa: BLE001 - the requests are what is judged
+        pass
+    assert server.hits() == []
+
+
+def test_a_users_pop_of_the_callback_is_put_right_at_the_next_open(
+    tmp_path, server, monkeypatch
+):
+    """N6: a caller pops GeoBrix's HTTP-client callback (its own pop, LIFO) and pushes its own pass-through: the next
+    GeoBrix open finds its callback not reached and pushes it again, so that read's fetch is refused.
+    """
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    lib = _gdal_policy._gdal_lib()
+    passthrough = _gdal_policy._HTTP_CALLBACK_TYPE(
+        lambda *a: None
+    )  # NULL: the next handler fetches
+    with open(os.path.join(server.root, "EPSG:4326"), "w") as fh:
+        fh.write('GEOGCS["WGS 84"]')
+    nc = _netcdf_with_crs_url(tmp_path / "a.nc", f"http://{server.host}/EPSG:4326")
+    first = _gdal_policy.open_data(
+        _tif(tmp_path / "a.tif")
+    )  # GeoBrix's callback pushed
+    try:
+        lib.CPLHTTPPopFetchCallback()  # the caller pops it
+        lib.CPLHTTPPushFetchCallback(passthrough, None)  # and pushes its own
+        _open_nc(nc)
+        assert server.hits() == []
+    finally:
+        first.close()
+        lib.CPLHTTPPopFetchCallback()
+
+
+def test_no_gdal_c_api_fails_a_remote_off_read_closed(tmp_path, monkeypatch):
+    """N7: where GDAL's C API cannot be reached, a read with remote paths off is refused (the barrier cannot be set)."""
+    tif = _tif(tmp_path / "a.tif")
+    monkeypatch.setattr(_gdal_policy, "_gdal_lib", lambda: None)
+    with pytest.raises(_gdal_policy.DriverPolicyError, match="C API"):
+        _gdal_policy.open_data(tif)
+    with _gdal_policy.carried(
+        True
+    ):  # with remote paths allowed there is no barrier to set
+        with _gdal_policy.open_data(tif) as ds:
+            assert ds.read(1).shape == (100, 100)
+
+
+def test_case_variant_duplicate_attributes_and_a_symlinked_folder(tmp_path, server):
+    """N9: GDAL reads the first of two attribute names that differ only in case, a dict the last: such an element is
+    refused. A relative name through a symlinked folder is resolved as the system resolves it (``link/..`` is the
+    link target's parent), so the walk reads the file GDAL opens."""
+    dup = _write(
+        tmp_path / "dup.vrt",
+        _vrt(
+            _source("inner.dat", rel="0").replace(
+                'relativeToVRT="0"', 'relativeToVRT="0" RELATIVETOVRT="1"'
+            )
+        ),
+    )
+    with pytest.raises(VrtRefused, match="two attributes"):
+        _gdal_policy.check_vrt_tree(dup)
+    (tmp_path / "real" / "deep").mkdir(parents=True)
+    (tmp_path / "top").mkdir()
+    os.symlink(tmp_path / "real" / "deep", tmp_path / "top" / "link")
+    _write(
+        tmp_path / "real" / "x.vrt", _vrt(_source(f"/vsicurl/{server.url}/x.tif"))
+    )  # what GDAL opens
+    _tif(tmp_path / "top" / "x.vrt")  # what a lexical join would read
+    outer = _write(
+        tmp_path / "top" / "outer.vrt", _vrt(_source("link/../x.vrt", rel="1"))
+    )
+    with pytest.raises(RemotePathError):
+        _gdal_policy.check_vrt_tree(outer)
+    assert server.hits() == []
+
+
+def test_a_callers_own_settings_do_not_override_the_barrier(
+    tmp_path, server, monkeypatch
+):
+    """N10: the barrier is set in the thread's own GDAL config, which GDAL reads first: a caller's process-wide value
+    (rasterio.Env on the main thread) cannot lift it, and a caller's own thread value is back after the read.
+    """
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(_gdal_policy, "check_vrt_tree", lambda path: frozenset())
+    lib = _gdal_policy._gdal_lib()
+    vrt = _write(tmp_path / "m.vrt", _vrt(_source(f"/vsicurl/{server.url}/x.tif")))
+    lib.CPLSetThreadLocalConfigOption(b"CPL_VSIL_CURL_ALLOWED_EXTENSIONS", b".tif")
+    try:
+        with rasterio.Env(
+            CPL_VSIL_CURL_ALLOWED_FILENAME=f"/vsicurl/{server.url}/x.tif"
+        ):
+            try:
+                with _gdal_policy.open_data(vrt) as ds:
+                    ds.read(1)
+            except Exception:  # noqa: BLE001 - the requests are what is judged
+                pass
+        assert server.hits() == []
+        assert (
+            lib.CPLGetThreadLocalConfigOption(b"CPL_VSIL_CURL_ALLOWED_EXTENSIONS", None)
+            == b".tif"
+        )
+    finally:
+        lib.CPLSetThreadLocalConfigOption(b"CPL_VSIL_CURL_ALLOWED_EXTENSIONS", None)
+
+
+@pytest.mark.parametrize("child", [False, True])
+def test_the_thread_barrier_reaches_gdals_worker_threads(
+    child, tmp_path, server, monkeypatch
+):
+    """The barrier is the thread's config; GDAL's own worker threads (a VRT read with VRT_NUM_THREADS and
+    GDAL_NUM_THREADS) get it too, on the main thread and on another."""
+    import threading
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(_gdal_policy, "check_vrt_tree", lambda path: frozenset())
+    srcs = "".join(
+        f"<SimpleSource><SourceFilename>/vsicurl/{server.url}/s{i}.tif</SourceFilename><SourceBand>1</SourceBand>"
+        '<SourceProperties RasterXSize="8" RasterYSize="8" DataType="Float32" BlockXSize="8" BlockYSize="8"/>'
+        f'<SrcRect xOff="0" yOff="0" xSize="8" ySize="8"/><DstRect xOff="{8 * i}" yOff="0" xSize="8" ySize="8"/>'
+        "</SimpleSource>"
+        for i in range(8)
+    )
+    vrt = _write(tmp_path / "mt.vrt", _vrt(srcs, w=64, h=8))
+
+    def read():
+        with rasterio.Env(GDAL_NUM_THREADS="ALL_CPUS", VRT_NUM_THREADS="ALL_CPUS"):
+            try:
+                with _gdal_policy.open_data(vrt) as ds:
+                    ds.read(1)
+            except Exception:  # noqa: BLE001 - the requests are what is judged
+                pass
+
+    if child:
+        t = threading.Thread(target=read)
+        t.start()
+        t.join()
+    else:
+        read()
+    assert server.hits() == []

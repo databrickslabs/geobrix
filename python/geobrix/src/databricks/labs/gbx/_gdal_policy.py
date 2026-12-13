@@ -46,6 +46,7 @@ import os
 import re
 import sys
 import threading
+import time
 import types
 import uuid
 import warnings
@@ -562,6 +563,52 @@ def remote_location(path) -> Optional[str]:
     return None
 
 
+# The bucket (container) names each allowed cloud store accepts. GDAL puts an S3 bucket in the host name
+# (``<bucket>.s3.amazonaws.com``), so a "bucket" such as ``2130706433:8080#`` or ``localhost:22#`` would send it to that
+# host and port: a name outside the store's rules is refused, whatever store it names.
+_S3_BUCKET = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+_GS_BUCKET = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
+_AZ_CONTAINER = re.compile(
+    r"^(?:[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){2,62}|\$root|\$web|\$logs)$"
+)
+_IPV4_FORM = re.compile(r"^\d+(?:\.\d+){3}$")
+_BUCKET_RULES = {
+    "vsis3": _S3_BUCKET,
+    "vsis3_streaming": _S3_BUCKET,
+    "s3": _S3_BUCKET,
+    "s3a": _S3_BUCKET,
+    "vsigs": _GS_BUCKET,
+    "vsigs_streaming": _GS_BUCKET,
+    "gs": _GS_BUCKET,
+    "vsiaz": _AZ_CONTAINER,
+    "vsiaz_streaming": _AZ_CONTAINER,
+    "vsiadls": _AZ_CONTAINER,
+    "az": _AZ_CONTAINER,
+    "adls": _AZ_CONTAINER,
+}
+_CLOUD_NAME = re.compile(
+    r"(?<![a-z0-9_])(?:(vsi(?:s3|s3_streaming|gs|gs_streaming|az|az_streaming|adls))/+|(s3a?|gs|az|adls)://)"
+    r"([^/\s\"'{}|,<>]*)",
+    re.IGNORECASE,
+)
+
+
+def bad_bucket(text: str) -> Optional[str]:
+    """The first cloud-store bucket (or container) ``text`` names that breaks its store's naming rules, else None:
+    S3 3-63 characters of ``[a-z0-9.-]``, no IP address; GCS likewise (``_`` allowed, up to 222); Azure 3-63 of
+    ``[a-z0-9-]`` with single hyphens. A host and port (``2130706433:8080#``, ``[::1]``, ``localhost:22``) never is.
+    """
+    for m in _CLOUD_NAME.finditer(text):
+        store = (m.group(1) or m.group(2)).lower()
+        bucket = m.group(3)
+        rule = _BUCKET_RULES.get(store)
+        if rule is None:
+            continue
+        if not rule.match(bucket) or _IPV4_FORM.match(bucket) or ".." in bucket:
+            return f"{store} bucket {bucket!r}"
+    return None
+
+
 def data_path(path, what: str = "a path from data"):
     """``path``, when it is one GeoBrix opens for a path that comes from data; ``RemotePathError`` when it names a
     remote location (``remote_location``) and the switch is off. The one gate for those paths, run by every opener:
@@ -573,7 +620,14 @@ def data_path(path, what: str = "a path from data"):
         return path
     where = remote_location(path)
     if where is None:
-        return path
+        bucket = bad_bucket(path if isinstance(path, str) else os.fspath(path))
+        if bucket is None:
+            return path
+        raise RemotePathError(
+            f"{what}: {os.fspath(path)!r} names a cloud-store bucket that is no valid name in its store ({bucket}): "
+            "GDAL would read it as a host to connect to. Fix: name the object by its real bucket, or, for data you "
+            f"trust, set {REMOTE_ENV}=true in the driver's environment before register()"
+        )
     raise RemotePathError(
         f"{what}: {os.fspath(path)!r} names a remote location ({where}), which GeoBrix does not open for a path that "
         "comes from data (a tile's path, a tile index's row, a VRT's source, a vector table's path). Fix: copy the "
@@ -613,7 +667,7 @@ CLOSED = {
 # kept for callers of the earlier name
 NO_NETWORK = CLOSED
 _ALLOW_KEY = "CPL_VSIL_CURL_ALLOWED_EXTENSIONS"
-_MANAGED = (*CLOSED, _ALLOW_KEY)
+_MANAGED = (*CLOSED, _ALLOW_KEY, "AWS_HTTPS", "CPL_AZURE_USE_HTTPS")
 # The most cloud objects one read may name (each with its sidecars is in one GDAL option value, read at every request).
 ALLOW_LIST_MAX = 4096
 # The network file systems that are no allowed cloud store, given a closed proxy while a read names cloud objects.
@@ -654,14 +708,45 @@ _CLOUD_SCHEME = re.compile(
 _SCHEME_HANDLER = {"s3": "vsis3", "gs": "vsigs", "az": "vsiaz", "adls": "vsiadls"}
 _ARCHIVE_PART = re.compile(r"\.(?:zip|kmz|tar|tgz|tar\.gz|gz|7z)(?=/|$)", re.IGNORECASE)
 _PRODUCED: "collections.OrderedDict[str, None]" = collections.OrderedDict()
-# The cloud credential endpoints GDAL's HTTP client asks to sign a cloud store's requests (AWS instance and container
-# metadata, STS and SSO; Google metadata and OAuth; Azure instance metadata and Entra ID).
-_CREDENTIAL_URL = re.compile(
-    r"^https?://(?:169\.254\.169\.254|169\.254\.170\.2|\[fd00:ec2::254\]|metadata\.google\.internal|"
-    r"oauth2\.googleapis\.com|www\.googleapis\.com|login\.microsoftonline\.com|sts(?:\.[a-z0-9-]+)?\.amazonaws\.com"
-    r"(?:\.cn)?|portal\.sso\.[a-z0-9-]+\.amazonaws\.com)(?::\d+)?/",
-    re.IGNORECASE,
+# The cloud credential requests GDAL's HTTP client makes to sign a cloud store's requests (it does: AWS container and
+# instance metadata, GCE metadata and Azure instance metadata go through CPLHTTPFetch, verified on 3.12.2 and 3.13.3).
+# Each is matched in full, its host pinned to the metadata address; GDAL's own endpoint overrides (CPL_GCE_CREDENTIALS_URL,
+# CPL_AZURE_VM_API_ROOT_URL, AWS_CONTAINER_CREDENTIALS_FULL_URI / _RELATIVE_URI) are matched as they are set. They pass
+# only while GeoBrix itself signs a request (``_signing``), never while a driver reads a file.
+_CREDENTIAL_URLS = (
+    re.compile(r"^http://(?:169\.254\.169\.254|\[fd00:ec2::254\])/latest/api/token$"),
+    re.compile(
+        r"^http://(?:169\.254\.169\.254|\[fd00:ec2::254\])/latest/meta-data/iam/security-credentials/[A-Za-z0-9_+=,.@-]*$"
+    ),
+    re.compile(
+        r"^http://metadata\.google\.internal/computeMetadata/v1/instance/service-accounts/[A-Za-z0-9_.@-]+/token"
+        r"(?:\?[A-Za-z0-9_=&%.,-]*)?$"
+    ),
+    re.compile(
+        r"^http://169\.254\.169\.254/metadata/identity/oauth2/token\?[A-Za-z0-9_=&%.:/-]*$"
+    ),
 )
+
+
+def _credential_url(url: str) -> bool:
+    """Whether ``url`` is one of the cloud credential requests GDAL signs a cloud store's requests with."""
+    if any(rx.match(url) for rx in _CREDENTIAL_URLS):
+        return True
+    env = os.environ
+    exact = [
+        env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI"),
+        env.get("CPL_GCE_CREDENTIALS_URL"),
+    ]
+    if env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"):
+        exact.append(
+            "http://169.254.170.2" + env["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]
+        )
+    if url in [u for u in exact if u]:
+        return True
+    root = env.get("CPL_AZURE_VM_API_ROOT_URL")
+    return bool(root) and url.startswith(
+        root.rstrip("/") + "/metadata/identity/oauth2/token?"
+    )
 
 
 def cloud_keys(text: str) -> set:
@@ -697,7 +782,12 @@ def _allow_scope(keys) -> frozenset:
     """``keys`` as a read's scope: each must name one object in full (``_anchored``), and there may be at most
     ``ALLOW_LIST_MAX``. Otherwise the read is refused: the barrier never widens."""
     keys = frozenset(keys)
-    loose = sorted(k for k in keys if not _anchored(k))
+    loose = sorted(
+        k
+        for k in keys
+        if not _anchored(k)
+        or re.search(r"(?:^|/)vsi[a-z0-9_]+/", k.split("/", 1)[1], re.I)
+    )
     if loose:
         raise RemotePathError(
             f"a raster read names cloud-store objects that GeoBrix cannot list for GDAL in full ({', '.join(loose[:5])}): "
@@ -733,38 +823,25 @@ def _allow_tokens(keys) -> str:
     return value
 
 
-def _ours(key: str, value) -> bool:
-    """Whether ``value`` of ``key`` is one the barrier set (another thread's, seen through the process's config)."""
-    if value is None:
-        return False
-    if key == _ALLOW_KEY:
-        return value in _PRODUCED
-    return value == CLOSED.get(key)
-
-
 def _config_get(key: str):
-    from rasterio.env import get_gdal_config
-
-    value = get_gdal_config(key, normalize=False)
-    # a value from the environment (GDAL reads it there too) or one the barrier set is not restored as a config option
-    if value is None or os.environ.get(key) == value or _ours(key, value):
-        return None
-    return value
+    """This thread's own value of ``key`` (GDAL's thread-local config), or None."""
+    lib = _gdal_lib()
+    value = lib.CPLGetThreadLocalConfigOption(key.encode(), None)
+    return None if value is None else value.decode()
 
 
 def _config_set(key: str, value) -> None:
-    from rasterio._env import del_gdal_config
-    from rasterio.env import set_gdal_config
-
-    if value is None:
-        del_gdal_config(key)
-    else:
-        set_gdal_config(key, value, normalize=False)
+    """Set (or, with None, clear) ``key`` in this thread's own GDAL config. GDAL looks there first, before the
+    process's config and the environment, on any thread (the main thread too), and hands it to its own worker threads,
+    so a process-wide value a caller or rasterio.Env sets cannot override it."""
+    lib = _gdal_lib()
+    lib.CPLSetThreadLocalConfigOption(
+        key.encode(), None if value is None else str(value).encode()
+    )
     gdal = sys.modules.get("osgeo.gdal")
     if gdal is not None and state_now_mode() == "partial":
         # an osgeo on a GDAL of its own (the engine never runs there, but a caller's osgeo might): the same option there
-        main = threading.current_thread() is threading.main_thread()
-        (gdal.SetConfigOption if main else gdal.SetThreadLocalConfigOption)(key, value)
+        gdal.SetThreadLocalConfigOption(key, value)
 
 
 def state_now_mode() -> Optional[str]:
@@ -789,6 +866,14 @@ def _gdal_lib():
         ]
         lib.VSIFCloseL.argtypes = [ctypes.c_void_p]
         lib.VSISetPathSpecificOption.argtypes = [ctypes.c_char_p] * 3
+        lib.CPLGetThreadLocalConfigOption.restype = ctypes.c_char_p
+        lib.CPLGetThreadLocalConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        lib.CPLSetThreadLocalConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        lib.CPLHTTPFetch.restype = ctypes.c_void_p
+        lib.CPLHTTPFetch.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+        lib.CPLHTTPDestroyResult.argtypes = [ctypes.c_void_p]
+        lib.CPLPushErrorHandler.argtypes = [ctypes.c_void_p]
+        lib.VSIStatExL.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int]
         lib.CPLCalloc.restype = ctypes.c_void_p
         lib.CPLCalloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
         lib.CPLStrdup.restype = ctypes.c_void_p
@@ -801,7 +886,13 @@ def _gdal_lib():
         return lib
     except (
         Exception
-    ):  # noqa: BLE001 - no rasterio, or a GDAL without these symbols: the config options alone hold
+    ) as exc:  # noqa: BLE001 - no rasterio, or a GDAL without these symbols: reads fail closed
+        warnings.warn(
+            f"GeoBrix cannot reach GDAL's C API through rasterio ({exc}): with remote paths off, every raster read is "
+            f"refused. Fix: install the GeoBrix env wheel for the runtime, or, for data you trust, set {REMOTE_ENV}=true.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
         return None
 
 
@@ -837,35 +928,43 @@ class _HTTPResult(ctypes.Structure):
 REFUSED_FETCHES: list = []
 
 
+_PROBE_URL = b"gbx-barrier-probe://on-top"
+
+
 def _http_fetch(url, options, progress, progress_arg, write, write_arg, _user):
-    """GDAL's HTTP client while the barrier is in force on this thread: a cloud credential URL, in a read that names
-    cloud objects, is fetched (this callback stepping aside for the call); any other is refused with a failed result
-    that GDAL frees itself."""
+    """GDAL's HTTP client while the barrier is in force on this thread. A cloud credential request (``_credential_url``)
+    made while GeoBrix itself signs a cloud request (``_signing``) is fetched, this callback stepping aside for it; any
+    other request is refused with a failed result, which GDAL frees. The callback never returns NULL: GDAL would then
+    make the request itself."""
     lib = _gdal_lib()
+    text = ""
     try:
+        if url == _PROBE_URL:
+            _BARRIER.probed = True
         text = (url or b"").decode("utf-8", "replace")
-        if _BARRIER.credentials and _CREDENTIAL_URL.match(text):
+        if url != _PROBE_URL and _BARRIER.signing and _credential_url(text):
             lib.CPLHTTPPopFetchCallback()
             try:
-                return lib.CPLHTTPFetchEx(
+                result = lib.CPLHTTPFetchEx(
                     url, options, progress, progress_arg, write, write_arg
                 )
             finally:
                 lib.CPLHTTPPushFetchCallback(_HTTP_CALLBACK, None)
-        if len(REFUSED_FETCHES) < 1000:
-            REFUSED_FETCHES.append(text)
-        size = max(ctypes.sizeof(_HTTPResult), 256)
-        ptr = lib.CPLCalloc(1, size)
-        res = _HTTPResult.from_address(ptr)
-        res.nStatus = 1
-        res.pszErrBuf = lib.CPLStrdup(
-            f"GeoBrix refused this request: remote paths are off ({REMOTE_ENV})".encode()
-        )
-        return ptr
+            if result:
+                return result
     except (
         Exception
-    ):  # noqa: BLE001 - a callback must not raise into GDAL: no result is a failed fetch
-        return None
+    ):  # noqa: BLE001 - a callback must not raise into GDAL: the request is refused below
+        pass
+    if url != _PROBE_URL and len(REFUSED_FETCHES) < 1000:
+        REFUSED_FETCHES.append(text)
+    ptr = lib.CPLCalloc(1, max(ctypes.sizeof(_HTTPResult), 256))
+    res = _HTTPResult.from_address(ptr)
+    res.nStatus = 1
+    res.pszErrBuf = lib.CPLStrdup(
+        f"GeoBrix refused this request: remote paths are off ({REMOTE_ENV})".encode()
+    )
+    return ptr
 
 
 _HTTP_CALLBACK = _HTTP_CALLBACK_TYPE(_http_fetch)
@@ -879,9 +978,11 @@ class _Barrier(threading.local):
         self.scopes: Dict[int, Optional[frozenset]] = {}
         self.saved: Optional[Dict[str, Optional[str]]] = None
         self.next = 0
-        self.pushed = False
-        self.credentials = False
+        self.pushed = 0
+        self.probed = False
+        self.signing = False
         self.allow_list = False
+        self.reads: list = []
 
 
 _BARRIER = _Barrier()
@@ -889,9 +990,77 @@ _NON_CLOUD_LOCK = threading.Lock()
 _NON_CLOUD_HOLDERS = 0
 
 
+# The prefixes of the network file systems that are no allowed cloud store. While a cloud allow list is held, each gets
+# a VSI plugin handler that refuses every name: GDAL picks the first registered prefix a name starts with, in sorted
+# order, and "/vsicurl" sorts before "/vsicurl/" (it catches /vsicurl/, /vsicurl?, /vsicurl_streaming/ and an archive
+# around them; verified on 3.12.2 and 3.13.3, NO_PROXY or not). Its callbacks are C functions (getenv of a name no
+# variable has: NULL, no file; strcmp against a name no file has: non-zero, failed), so no Python runs in a GDAL
+# thread. GDAL removes a plugin without freeing it, so it comes off only after the list has been idle a few seconds.
+_REFUSING_PREFIXES = ("/vsicurl", "/vsioss", "/vsiswift", "/vsiwebhdfs", "/vsihdfs")
+_REFUSE_IDLE_S = 5.0
+_REFUSING = {
+    "installed": False,
+    "timer": None,
+    "name": ctypes.create_string_buffer(b"\x01GBX_REFUSED_NO_SUCH_NAME"),
+}
+
+
+def _install_refusing() -> bool:
+    lib = _gdal_lib()
+    if lib is None or not hasattr(lib, "VSIRemovePluginHandler"):
+        return False
+    libc = ctypes.CDLL(None)
+    lib.VSIAllocFilesystemPluginCallbacksStruct.restype = ctypes.c_void_p
+    lib.VSIInstallPluginHandler.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    lib.VSIFreeFilesystemPluginCallbacksStruct.argtypes = [ctypes.c_void_p]
+    cb = lib.VSIAllocFilesystemPluginCallbacksStruct()
+    slots = (ctypes.c_void_p * 21).from_address(cb)
+    slots[0] = ctypes.addressof(_REFUSING["name"])  # pUserData
+    for k in (
+        1,
+        2,
+        3,
+        4,
+        5,
+    ):  # stat, unlink, rename, mkdir, rmdir: strcmp, non-zero (failed)
+        slots[k] = ctypes.cast(libc.strcmp, ctypes.c_void_p).value
+    for k in (6, 7, 20):  # read_dir, open, sibling_files: getenv, NULL (none)
+        slots[k] = ctypes.cast(libc.getenv, ctypes.c_void_p).value
+    for prefix in _REFUSING_PREFIXES:
+        lib.VSIInstallPluginHandler(prefix.encode(), cb)  # GDAL copies the struct
+    lib.VSIFreeFilesystemPluginCallbacksStruct(cb)
+    return True
+
+
+def _remove_refusing_if_idle() -> None:
+    with _NON_CLOUD_LOCK:
+        _REFUSING["timer"] = None
+        if _NON_CLOUD_HOLDERS > 0 or not _REFUSING["installed"]:
+            return
+        lib = _gdal_lib()
+        lib.VSIRemovePluginHandler.argtypes = [ctypes.c_char_p]
+        for prefix in _REFUSING_PREFIXES:
+            lib.VSIRemovePluginHandler(prefix.encode())
+        _REFUSING["installed"] = False
+
+
+def _lift_refusing() -> None:
+    """A read that may reach any location (remote paths allowed) takes the refusing plugin off at once when no thread
+    holds a cloud allow list: the idle delay is only for reads that would put it back.
+    """
+    if not _REFUSING["installed"]:
+        return
+    with _NON_CLOUD_LOCK:
+        if _REFUSING["timer"] is not None:
+            _REFUSING["timer"].cancel()
+            _REFUSING["timer"] = None
+    _remove_refusing_if_idle()
+
+
 def _non_cloud_proxy(on: bool) -> None:
-    """One more (or one fewer) thread holding a cloud allow list: while any does, the non-cloud network file systems
-    have a closed proxy (path-specific options are the process's)."""
+    """One more (or one fewer) thread holding a cloud allow list. While any does, the non-cloud network file systems
+    refuse every name (the refusing plugin, process-wide), or, on a GDAL without plugin removal (before 3.9), get a
+    closed proxy (path-specific options, which NO_PROXY can exempt)."""
     global _NON_CLOUD_HOLDERS
     lib = _gdal_lib()
     with _NON_CLOUD_LOCK:
@@ -899,33 +1068,74 @@ def _non_cloud_proxy(on: bool) -> None:
         _NON_CLOUD_HOLDERS += 1 if on else -1
         if lib is None or (before > 0) == (_NON_CLOUD_HOLDERS > 0):
             return
-        value = _DEAD_PROXY.encode() if _NON_CLOUD_HOLDERS > 0 else None
-        for prefix in _NON_CLOUD_PREFIXES:
-            for key in (b"GDAL_HTTP_PROXY", b"GDAL_HTTPS_PROXY"):
-                lib.VSISetPathSpecificOption(prefix.encode(), key, value)
+        if _NON_CLOUD_HOLDERS > 0:
+            if _REFUSING["timer"] is not None:
+                _REFUSING["timer"].cancel()
+                _REFUSING["timer"] = None
+            if not _REFUSING["installed"]:
+                _REFUSING["installed"] = _install_refusing()
+        elif _REFUSING["installed"]:
+            timer = threading.Timer(_REFUSE_IDLE_S, _remove_refusing_if_idle)
+            timer.daemon = True
+            _REFUSING["timer"] = timer
+            timer.start()
+        if not _REFUSING["installed"]:
+            value = _DEAD_PROXY.encode() if _NON_CLOUD_HOLDERS > 0 else None
+            for prefix in _NON_CLOUD_PREFIXES:
+                for key in (b"GDAL_HTTP_PROXY", b"GDAL_HTTPS_PROXY"):
+                    lib.VSISetPathSpecificOption(prefix.encode(), key, value)
+
+
+def _callback_on_top(lib) -> bool:
+    """Whether this thread's GDAL HTTP client reaches GeoBrix's callback: a fetch of a name no handler has goes to
+    the top of the stack (a callback that passes it on lets it fall to the next), and curl refuses its scheme at once.
+    """
+    b = _BARRIER
+    b.probed = False
+    lib.CPLPushErrorHandler(ctypes.cast(lib.CPLQuietErrorHandler, ctypes.c_void_p))
+    try:
+        result = lib.CPLHTTPFetch(_PROBE_URL, None)
+        if result:
+            lib.CPLHTTPDestroyResult(result)
+    finally:
+        lib.CPLPopErrorHandler()
+    return b.probed
 
 
 def _apply_barrier() -> None:
     """Set GDAL's options for the reads open on this thread: none (as the caller had them) when one of them may reach
-    any location; ``CLOSED`` when none names a cloud object; else the allow list of the objects they name.
-    """
+    any location; ``CLOSED`` when none names a cloud object; else the allow list of the objects they name. While any
+    is in force, GeoBrix's HTTP-client callback is reached first (pushed again if a caller's push or pop has hidden
+    it). Without GDAL's C API no read with remote paths off is let open."""
     b = _BARRIER
     scopes = list(b.scopes.values())
     active = bool(scopes) and not any(s is None for s in scopes)
+    if any(s is None for s in scopes):
+        _lift_refusing()
     keys = frozenset().union(*scopes) if active else frozenset()
     allow_list = active and bool(keys)
+    lib = _gdal_lib()
+    if lib is None:
+        if active:
+            raise DriverPolicyError(
+                "GeoBrix cannot keep GDAL off the network here: GDAL's C API is not reachable through rasterio, "
+                f"{REFUSED_PHRASE} with remote paths off. Fix: install the GeoBrix env wheel for the runtime, or, for "
+                f"data you trust, set {REMOTE_ENV}=true in the driver's environment before register()"
+            )
+        return
     if allow_list != b.allow_list:
         _non_cloud_proxy(allow_list)
         b.allow_list = allow_list
-    b.credentials = allow_list
-    lib = _gdal_lib()
-    if lib is not None and active != b.pushed:
-        (
+    if active:
+        if not b.pushed or not _callback_on_top(lib):
             lib.CPLHTTPPushFetchCallback(_HTTP_CALLBACK, None)
-            if active
-            else lib.CPLHTTPPopFetchCallback()
-        )
-        b.pushed = active
+            b.pushed += 1
+    else:
+        # GeoBrix's own pushes come off while they are on top; one under a caller's callback stays (it refuses, which
+        # fails closed) until a later release finds it on top
+        while b.pushed and _callback_on_top(lib):
+            lib.CPLHTTPPopFetchCallback()
+            b.pushed -= 1
     if not active:
         if b.saved is not None:
             for key, value in b.saved.items():
@@ -933,21 +1143,120 @@ def _apply_barrier() -> None:
             b.saved = None
         return
     if b.saved is None:
-        b.saved = {key: _config_get(key) for key in _MANAGED}
-    want = dict(CLOSED) if not keys else {_ALLOW_KEY: _allow_tokens(keys)}
-    for key in _MANAGED:
-        _config_set(key, want.get(key, b.saved[key]))
+        b.saved = {}
+    if not keys:
+        want = dict(CLOSED)
+    else:
+        from rasterio.env import get_gdal_config
+
+        # (no readdir override: GeoBrix's per-file choice stands; a listing of a non-cloud file system is refused by
+        # the refusing plugin, and one of a store's folder by the allow list, which names objects, not folders)
+        want = {_ALLOW_KEY: _allow_tokens(keys)}
+        # a store's own endpoint (no custom one set) is reached over HTTPS only: credentials never go in clear
+        if not get_gdal_config("AWS_S3_ENDPOINT", normalize=False):
+            want["AWS_HTTPS"] = "YES"
+        if not get_gdal_config("CPL_AZURE_ENDPOINT", normalize=False):
+            want["CPL_AZURE_USE_HTTPS"] = "YES"
+    # only the keys this state sets are touched: each is saved the first time, and given back when no longer set
+    # (a caller's own value of any other key, GeoBrix's readdir choice among them, is left as it is)
+    for key in list(b.saved):
+        if key not in want:
+            _config_set(key, b.saved.pop(key))
+    for key, value in want.items():
+        if key not in b.saved:
+            b.saved[key] = _config_get(key)
+        _config_set(key, value)
 
 
-def _grant(scope: Optional[frozenset]):
-    """Put the barrier for ``scope`` (None: any location; a set of cloud keys, empty for local files only) in force on
-    this thread until the returned release is called (once; a second call does nothing).
-    """
+@contextlib.contextmanager
+def _signing():
+    """The block is GeoBrix's own request to a cloud store (no driver reads a file in it): GDAL's HTTP client may fetch
+    the store's credentials meanwhile (``_http_fetch``)."""
     b = _BARRIER
+    was = b.signing
+    b.signing = True
+    try:
+        yield
+    finally:
+        b.signing = was
+
+
+# When each cloud store (``<handler>/<bucket>``) last had GeoBrix sign a request: credentials expire, and GDAL fetches
+# new ones at its next request, which must be one of GeoBrix's own (``_signing``), not a driver's.
+_WARMED: Dict[str, float] = {}
+_WARM_EVERY_S = 30.0
+
+
+def _warm_credentials(keys) -> None:
+    """Before a read of cloud objects, GeoBrix signs one request to each store the read names, at most every
+    ``_WARM_EVERY_S`` seconds: a stat of a name no object has, so it reaches the store (a stat GDAL holds in its cache
+    makes no request). GDAL fetches or renews the store's credentials then, and the read's own requests find them.
+    """
+    lib = _gdal_lib()
+    if lib is None or not keys:
+        return
+    now = time.monotonic()
+    for store in sorted({"/".join(k.split("/", 2)[:2]) for k in keys}):
+        if now - _WARMED.get(store, float("-inf")) < _WARM_EVERY_S:
+            continue
+        _WARMED[store] = now
+        probe = f"{store}/gbx-credential-check-{uuid.uuid4().hex}.probe"
+        release = _grant(frozenset(keys) | {probe}, inherit=True)
+        try:
+            with _signing():
+                buf = ctypes.create_string_buffer(1024)  # over any VSIStatBufL
+                lib.VSIStatExL(("/" + probe).encode(), buf, 0)
+        finally:
+            release()
+
+
+def _inherits(scope: Optional[frozenset]) -> Optional[str]:
+    """Why a read with ``scope`` would run under another read's barrier on this thread (the options are the thread's,
+    not a dataset's), else None. A read of local files only while one of cloud objects is open would be let reach those
+    objects; a read with remote paths off while one with them on is open (or the reverse) would run with no barrier,
+    or with one it does not need. Reads of cloud objects open together share their lists (each names only objects of
+    an allowed store, and every other network file system refuses all names meanwhile), and so do the files of one
+    declared read (``network_scope``)."""
+    others = [s for s in _BARRIER.scopes.values()]
+    if not others:
+        return None
+    if scope is None:
+        return (
+            "a read with remote paths allowed, while one with them off is open on this thread"
+            if any(s is not None for s in others)
+            else None
+        )
+    if any(s is None for s in others):
+        return "a read with remote paths off, while one with them allowed is open on this thread"
+    keys = frozenset().union(*others)
+    if keys and not scope:
+        return "a read of local files, while a read of cloud-store objects is open on this thread"
+    return None
+
+
+def _grant(scope: Optional[frozenset], inherit: bool = False):
+    """Put the barrier for ``scope`` (None: any location; a set of cloud keys, empty for local files only) in force on
+    this thread until the returned release is called (once; a second call does nothing). ``inherit``: GeoBrix's own
+    open that names no file of data (tile bytes, its own scratch file, its check of a file), which may run under the
+    barrier of the read it serves. Otherwise a read that would borrow another read's barrier (``_inherits``) is
+    refused."""
+    b = _BARRIER
+    if not inherit:
+        why = _inherits(scope)
+        if why is not None:
+            raise RemotePathError(
+                f"GeoBrix does not open {why}: GDAL's network settings are the thread's, so it would run under the "
+                "other read's. Fix: read the local files and the cloud-store objects in separate calls, or, for data "
+                f"you trust, set {REMOTE_ENV}=true in the driver's environment before register()"
+            )
     b.next += 1
     token = b.next
     b.scopes[token] = scope
-    _apply_barrier()
+    try:
+        _apply_barrier()
+    except BaseException:
+        b.scopes.pop(token, None)
+        raise
     owner = threading.get_ident()
 
     def release() -> None:
@@ -976,8 +1285,17 @@ def no_network():
 def network_scope(*paths):
     """The block runs under the barrier for a read of ``paths`` (each judged by ``read_scope``: a remote one or a VRT
     the walk refuses raises first)."""
-    release = _grant(_union_scope(read_scope(p) for p in paths if p is not None))
+    scopes = [read_scope(p) for p in paths if p is not None]
+    if any(s is not None and not s for s in scopes) and any(s for s in scopes):
+        raise RemotePathError(
+            "GeoBrix does not read local files and cloud-store objects in one call: GDAL's network settings are the "
+            "call's, so the local files would be read under the cloud objects' allow list. Fix: read them in separate "
+            f"calls, or, for data you trust, set {REMOTE_ENV}=true in the driver's environment before register()"
+        )
+    scope = _union_scope(scopes)
+    release = _grant(scope)
     try:
+        _warm_credentials(scope)
         yield
     finally:
         release()
@@ -1025,8 +1343,10 @@ def detach_barrier(ds) -> None:
 def dataset_barrier(ds):
     """The block runs under the barrier ``ds`` was opened with (its scope, judged at the open); a dataset GeoBrix did
     not open runs with every request refused."""
-    release = _grant(_DS_SCOPES.get(id(ds), frozenset()))
+    scope = _DS_SCOPES.get(id(ds), frozenset())
+    release = _grant(scope)
     try:
+        _warm_credentials(scope)
         yield
     finally:
         release()
@@ -1074,15 +1394,10 @@ def _identity(path: str):
 
 
 def head_is_vrt(head: bytes) -> bool:
-    """Whether bytes are a VRT's: GDAL's VRT driver identifies one by ``<VRTDataset`` in its first bytes, whatever the
-    file's name. Read without case, and not in a binary format's bytes (a GeoTIFF can carry the text in a tag).
-    """
-    if not head or head.startswith(_BINARY_MAGICS):
-        return False
-    return (
-        _xml_root_at_start(head).lower().startswith(_VRT_MARK)
-        or _VRT_MARK in head[:4096].lower()
-    )
+    """Whether bytes are a VRT's as GDAL's VRT driver tells: its Identify finds ``<VRTDataset`` with ``strstr`` in the
+    header GDAL read, so anywhere before the first NUL byte, whatever comes first (``GIF89a<VRTDataset...`` is opened as
+    a VRT, verified). Read without case, which finds more, never less."""
+    return bool(head) and _VRT_MARK in head.split(b"\0", 1)[0].lower()
 
 
 def _gdal_spelling(text: str) -> str:
@@ -1112,8 +1427,10 @@ def _vsi_bytes(name: str, limit: int, keys: frozenset) -> Optional[bytes]:
     lib = _gdal_lib()
     if lib is None:
         return None
-    release = _grant(keys)
+    release = _grant(keys, inherit=True)
+    signing = _signing() if cloud_keys(name) else contextlib.nullcontext()
     try:
+        signing.__enter__()
         fh = lib.VSIFOpenL(name.encode("utf-8"), b"rb")
         if not fh:
             return None
@@ -1133,6 +1450,7 @@ def _vsi_bytes(name: str, limit: int, keys: frozenset) -> Optional[bytes]:
         finally:
             lib.VSIFCloseL(fh)
     finally:
+        signing.__exit__(None, None, None)
         release()
 
 
@@ -1141,7 +1459,7 @@ def _head_of(name: str, keys: frozenset, deps: Optional[list] = None) -> bytes:
     ``deps`` records."""
     local = _local_name(name)
     if local is None:
-        return _vsi_bytes(name, 4096, keys) or b""
+        return _vsi_bytes(name, 65536, keys) or b""
     ident = _identity(local)
     if deps is not None:
         deps.append((local, ident))
@@ -1152,11 +1470,29 @@ def _head_of(name: str, keys: frozenset, deps: Optional[list] = None) -> bytes:
         return _HEAD_CACHE[key]
     try:
         with open(local, "rb") as fh:
-            head = fh.read(4096)
+            head = _head_to_nul(fh)
     except OSError:  # a folder, a file gone since the stat
         head = b""
     _cache_put(_HEAD_CACHE, key, head)
     return head
+
+
+# How far a file is read for GDAL's VRT test when it has no NUL byte: GDAL's header is 1024 bytes, more where a driver
+# asked for more; past this the file is refused as a VRT GeoBrix cannot place (``_Walk.file``).
+_HEAD_SCAN_MAX = 1 << 20
+
+
+def _head_to_nul(fh) -> bytes:
+    """The file's bytes up to its first NUL byte (binary formats have one early), up to ``_HEAD_SCAN_MAX``."""
+    out = b""
+    while len(out) < _HEAD_SCAN_MAX:
+        chunk = fh.read(4096 if not out else 65536)
+        if not chunk:
+            break
+        out += chunk
+        if b"\0" in chunk:
+            break
+    return out
 
 
 def is_vrt(path) -> bool:
@@ -1180,7 +1516,8 @@ def _relative(base: str, ref: str) -> str:
     """``ref`` relative to the folder ``base``, as GDAL joins them (a /vsi folder by its text)."""
     if base.lower().startswith("/vsi"):
         return base.rstrip("/") + "/" + ref
-    return os.path.normpath(os.path.join(base, ref))
+    # the operating system follows a symlinked folder before "..": so does realpath, not a lexical normpath
+    return os.path.realpath(os.path.join(base, ref))
 
 
 def _is_absolute(ref: str) -> bool:
@@ -1241,9 +1578,17 @@ class _Walk:
             if cloud_keys(name):
                 raise self._unreadable(name)
             return  # a local file or archive member GDAL cannot read either
+        if not _xml_root_at_start(data[:65536]).lower().startswith(_VRT_MARK):
+            raise _vrt_refusal(
+                name,
+                "has bytes before its <VRTDataset> element (GDAL still opens it as a VRT), so GeoBrix does not check "
+                "it. Fix: write it again with mint_vrt or gdalbuildvrt.",
+            )
         local = _local_name(name)
         base = (
-            os.path.dirname(os.path.abspath(local)) if local else name.rsplit("/", 1)[0]
+            os.path.dirname(os.path.realpath(local))
+            if local
+            else name.rsplit("/", 1)[0]
         )
         self.text(data, name, base, depth)
 
@@ -1301,6 +1646,13 @@ class _Walk:
     def element(self, el, name: str, base: str, depth: int, what: str) -> None:
         tag = str(el.tag).rsplit("}", 1)[-1].lower()
         attrs = {str(k).lower(): v for k, v in el.attrib.items()}
+        if len(attrs) != len(el.attrib):
+            # GDAL reads the first of two names that differ only in case, a dict the last: refused, never guessed
+            raise _vrt_refusal(
+                name,
+                f"has an element <{el.tag}> with two attributes of one name in another case ({sorted(el.attrib)}). "
+                "Fix: write it again with mint_vrt or gdalbuildvrt.",
+            )
         for value in (el.text, *attrs.values()):
             # any text naming a remote location is refused, a reference or not (a CRS given as a URL is fetched); a
             # location needs a ":" (a scheme) or "vsi" (a GDAL file system), so text with neither is skipped fast
@@ -1929,22 +2281,32 @@ def open_data(fp, mode: str = "r", *, remote_ok: bool = False, **kwargs):
     return _with_barrier(_open_scope(path, remote_ok, identified), opened)
 
 
+def _scratch(path: str) -> bool:
+    """Whether ``path`` is GeoBrix's own in-memory scratch (``/vsimem/``): bytes GeoBrix wrote, not a file data names.
+    A local temp file is judged as data: a staged copy of a data file is one."""
+    return path.startswith("/vsimem/")
+
+
 def _open_scope(path: Optional[str], remote_ok: bool, vrt: Optional[bool]):
-    """The barrier scope of a read open (``read_scope``): bytes and file-likes name no file (local only); a path the
-    caller vouched for (``remote_ok``) that names a remote location may reach it."""
-    if path is None:
-        return None if remote_paths_allowed() else frozenset()
-    if remote_ok and remote_location(path) is not None:
-        return None
-    return read_scope(path, vrt)
-
-
-def _with_barrier(scope, open_fn):
-    """``open_fn()`` under the barrier for ``scope``, which the dataset holds until it is closed (``detach_barrier``
-    ends it sooner): GDAL opens what a VRT names, its overviews and masks, when the pixels are read, not at the open.
+    """``(scope, inherit)`` of a read open: its barrier (``read_scope``), and whether it may run under the barrier of a
+    read open on the thread. Bytes, file-likes and GeoBrix's /vsimem/ scratch name no file of data: they inherit. A
+    path the caller vouched for (``remote_ok``) that names a remote location may reach it.
     """
-    release = _grant(scope)
+    if path is None:
+        return (None if remote_paths_allowed() else frozenset()), True
+    if remote_ok and remote_location(path) is not None:
+        return None, False
+    return read_scope(path, vrt), _scratch(path)
+
+
+def _with_barrier(scoped, open_fn):
+    """``open_fn()`` under the barrier for ``scoped`` (``_open_scope``), which the dataset holds until it is closed
+    (``detach_barrier`` ends it sooner): GDAL opens what a VRT names, its overviews and masks, when the pixels are
+    read, not at the open."""
+    scope, inherit = scoped
+    release = _grant(scope, inherit=inherit)
     try:
+        _warm_credentials(scope)
         ds = open_fn()
     except BaseException:
         release()
@@ -2300,8 +2662,11 @@ def open_bytes(data, **kwargs):
                 return ds
         mode = activate()["mode"]
         if mode == "off":
-            # GDAL as GDAL has it, through the MemoryFile's own open (rasterio 1.3's open would take the file-like path)
-            ds = memfile.open(**kwargs)
+            # GDAL as GDAL has it, through the MemoryFile's own open (rasterio 1.3's open would take the file-like path);
+            # the network barrier is the remote-path switch's, not the driver policy's, so it holds here too
+            ds = _with_barrier(
+                _open_scope(None, False, None), lambda: memfile.open(**kwargs)
+            )
         else:
             driver = _bytes_drivers(memfile, kwargs.pop("driver", None), mode)
             try:

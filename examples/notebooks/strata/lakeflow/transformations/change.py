@@ -66,6 +66,8 @@ OLD_MARGIN_M = 3.0  # the older window reaches this far past the tile, so the wa
 NDVI_BARE = 0.03
 BRIGHT_QUANTILE = 0.75  # the older flight's bar: this quantile of the reference lease's stable bare ground
 SENSITIVITY = (0.70, 0.80)  # the quantiles the task also runs, so the effect of BRIGHT_QUANTILE is in the table
+NDVI_BARE_SENSITIVITY = (0.02, 0.04)  # the same for NDVI_BARE (the stable ground and the rule are both made again at each)
+RANK_TOL_SENSITIVITY = (0.05, 0.15)  # the same for SHARED_RANK_TOL (only a lease whose decision changes is run again)
 REFERENCE_WINDOW = "pad_window"  # the lease whose stable bare ground sets the bar on the older flight
 # the histograms of the calibration: (buckets, low, high)
 BRIGHT_HIST = (1024, 0.0, 256.0)
@@ -78,13 +80,17 @@ WELL_M = 100.0  # a pad with no well within this many metres has no well record
 WELL_SEARCH_M = 5000.0  # the nearest well is looked for this far; beyond it nearest_well_m is NULL
 
 # The thresholds of one lease, as `calibrate` derives them.
-Calibration = namedtuple("Calibration", "window_name ndvi_shift bright_old_min bright_new_min quantile stable_blocks valid_blocks old_flight new_flights")
+Calibration = namedtuple(
+    "Calibration",
+    "window_name ndvi_shift bright_old_min bright_new_min quantile stable_blocks valid_blocks old_flight new_flights ndvi_bare",
+    defaults=(NDVI_BARE,),
+)
 
 
 SHARED_RANK_TOL = 0.10  # a shared older bar must sit within this of BRIGHT_QUANTILE in a lease's own stable bare ground
 
 
-def older_bars(hists, flights, reference=None, q=None):
+def older_bars(hists, flights, reference=None, q=None, tol=None):
     """`({window: older bar}, {window: source})`. When every lease's older flight is one day, the reference lease's bar (quantile
     `q` of its stable bare ground) is shared, but only with a lease whose own stable bare ground puts it within
     `SHARED_RANK_TOL` of `q`: one day is one flight, not the same ground, so the rank is checked. Any other lease, or every lease
@@ -92,6 +98,7 @@ def older_bars(hists, flights, reference=None, q=None):
     `{window: [older flight days]}`."""
     n, lo, hi = BRIGHT_HIST
     q = BRIGHT_QUANTILE if q is None else q
+    tol = SHARED_RANK_TOL if tol is None else tol
     reference = reference if reference in hists else REFERENCE_WINDOW if REFERENCE_WINDOW in hists else next(iter(hists))
     days = {tuple(v) for v in flights.values()}
     own = {w: hist_quantile(h[0], lo, hi, q) for w, h in hists.items()}
@@ -104,10 +111,10 @@ def older_bars(hists, flights, reference=None, q=None):
         rank = hist_rank(h[0], lo, hi, shared)
         if w == reference:
             bars[w], sources[w] = shared, f"the lease's own stable bare ground at quantile {_num(q)} (the reference, flight {next(iter(days))[0]})"
-        elif abs(rank - q) <= SHARED_RANK_TOL:
-            bars[w], sources[w] = shared, f"shared from {reference} (one flight, {next(iter(days))[0]}): its rank here {rank:.3f} is within {SHARED_RANK_TOL:g} of {_num(q)}"
+        elif abs(rank - q) <= tol:
+            bars[w], sources[w] = shared, f"shared from {reference} (one flight, {next(iter(days))[0]}): its rank here {rank:.3f} is within {tol:g} of {_num(q)}"
         else:
-            bars[w], sources[w] = own[w], f"the lease's own stable bare ground at quantile {_num(q)}: the {reference} bar would sit at rank {rank:.3f} here, over {SHARED_RANK_TOL:g} from {_num(q)}"
+            bars[w], sources[w] = own[w], f"the lease's own stable bare ground at quantile {_num(q)}: the {reference} bar would sit at rank {rank:.3f} here, over {tol:g} from {_num(q)}"
     return bars, sources
 
 
@@ -216,8 +223,8 @@ def _num(x):
 def changed_expr(cal):
     """1 where the newer block is a pad and the older was not, else 0. Inputs, in order: the newer block brightness, the newer
     block's greenest NDVI, the older block brightness, the older block's greenest NDVI."""
-    now = f"(A >= {_num(cal.bright_new_min)}) * (B < {_num(NDVI_BARE)})"
-    then = f"(C >= {_num(cal.bright_old_min)}) * ((D - ({_num(cal.ndvi_shift)})) < {_num(NDVI_BARE)})"
+    now = f"(A >= {_num(cal.bright_new_min)}) * (B < {_num(cal.ndvi_bare)})"
+    then = f"(C >= {_num(cal.bright_old_min)}) * ((D - ({_num(cal.ndvi_shift)})) < {_num(cal.ndvi_bare)})"
     return _envelope(f"{now} * (1 - {then})", {})
 
 
@@ -229,13 +236,13 @@ def drop_expr(cal):
 DIFF_EXPR = _envelope("A - B", {})  # the older block NDVI minus the newer one
 
 
-def bare_expr(shift):
+def bare_expr(shift, bare=NDVI_BARE):
     """1 where a block is bare in both flights (stable bare ground), else 0. Inputs: the newer and the older greenest NDVI."""
-    return _envelope(f"(A < {_num(NDVI_BARE)}) * ((B - ({_num(shift)})) < {_num(NDVI_BARE)})", {})
+    return _envelope(f"(A < {_num(bare)}) * ((B - ({_num(shift)})) < {_num(bare)})", {})
 
 
-# A where the mask B (1, NoData elsewhere) is valid. The expression names B: gbx_rst_mapalgebra leaves a pixel valid where an input
-# the expression does not name is NoData (checked: '{"calc": "A"}' over [A, B] keeps A where B is NoData), so "A" alone would not mask.
+# A where the mask B (1, NoData elsewhere) is valid: the expression names the mask, so the result does not depend on how a
+# GeoBrix release treats an input the expression leaves out.
 KEEP_A = _envelope("A * B", {})
 
 
@@ -244,8 +251,8 @@ def changed_oracle(bright_new, ndvi_new_max, bright_old, ndvi_old_max, cal):
     import numpy as np
 
     with np.errstate(invalid="ignore"):
-        now = (bright_new >= cal.bright_new_min) & (ndvi_new_max < NDVI_BARE)
-        then = (bright_old >= cal.bright_old_min) & ((ndvi_old_max - cal.ndvi_shift) < NDVI_BARE)
+        now = (bright_new >= cal.bright_new_min) & (ndvi_new_max < cal.ndvi_bare)
+        then = (bright_old >= cal.bright_old_min) & ((ndvi_old_max - cal.ndvi_shift) < cal.ndvi_bare)
     valid = np.isfinite(bright_new) & np.isfinite(ndvi_new_max) & np.isfinite(bright_old) & np.isfinite(ndvi_old_max)
     return now & ~then & valid
 
@@ -273,7 +280,7 @@ def made_by(cal, new_vrt, old_vrt, res, drop_cog, bar_source, lease_wkt, mosaic=
         ),
         "calibrate": (
             f"median of rx.rst_histogram(rx.rst_mapalgebra(array(ndvi_old, ndvi_new), '{DIFF_EXPR}'), {NDVI_HIST[0]}, {_num(NDVI_HIST[1])}, {_num(NDVI_HIST[2])}, False) = {_num(cal.ndvi_shift)}; "
-            f"stable bare = rx.rst_threshold(rx.rst_mapalgebra(array(ndvi_new_max, ndvi_old_max), '{bare_expr(cal.ndvi_shift)}'), '>', 0.0); "
+            f"stable bare = rx.rst_threshold(rx.rst_mapalgebra(array(ndvi_new_max, ndvi_old_max), '{bare_expr(cal.ndvi_shift, cal.ndvi_bare)}'), '>', 0.0); "
             f"rx.rst_histogram(rx.rst_mapalgebra(array(bright_<flight>, stable bare), '{KEEP_A}'), {BRIGHT_HIST[0]}, {_num(BRIGHT_HIST[1])}, {_num(BRIGHT_HIST[2])}, False) "
             f"-> older bar {_num(cal.bright_old_min)} ({bar_source}), newer bar {_num(cal.bright_new_min)} (rank {_num(cal.quantile)} of the lease's newer stable bare ground)"
         ),
@@ -451,20 +458,23 @@ def _summed(rows, key="h"):
     return total
 
 
-def calibrate_lease(blocks, window_name, old_flight, new_flights):
+def calibrate_lease(blocks, window_name, old_flight, new_flights, bare_max=NDVI_BARE, shift=None):
     """The shift and the stable bare ground of one lease's blocks, by GeoBrix: `(shift, hist_old, hist_new, stable, valid)` where
     the histograms are of the stable bare ground's brightness in each flight (`BRIGHT_HIST`) and `stable`/`valid` are block counts."""
     from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import functions as F
 
     nb, nlo, nhi = NDVI_HIST
-    diff = rx.rst_mapalgebra(F.array("ndvi_old", "ndvi_new"), F.lit(DIFF_EXPR))
-    rows = blocks.select(rx.rst_histogram(diff, nb, nlo, nhi, False).alias("h")).collect()
-    h = _summed(rows)
-    if h is None or h.sum() == 0:
-        raise RuntimeError(f"the {window_name} lease has no block valid in both flights. Fix: the two NAIP vintages must overlap.")
-    shift = hist_quantile(h, nlo, nhi, 0.5)
-    bare = rx.rst_threshold(rx.rst_mapalgebra(F.array("ndvi_new_max", "ndvi_old_max"), F.lit(bare_expr(shift))), ">", 0.0)
+    valid = None
+    if shift is None:  # given, it is the lease's (a sensitivity run reuses it); the shift does not depend on the bare test
+        diff = rx.rst_mapalgebra(F.array("ndvi_old", "ndvi_new"), F.lit(DIFF_EXPR))
+        rows = blocks.select(rx.rst_histogram(diff, nb, nlo, nhi, False).alias("h")).collect()
+        h = _summed(rows)
+        if h is None or h.sum() == 0:
+            raise RuntimeError(f"the {window_name} lease has no block valid in both flights. Fix: the two NAIP vintages must overlap.")
+        shift = hist_quantile(h, nlo, nhi, 0.5)
+        valid = int(h.sum())
+    bare = rx.rst_threshold(rx.rst_mapalgebra(F.array("ndvi_new_max", "ndvi_old_max"), F.lit(bare_expr(shift, bare_max))), ">", 0.0)
     bb, blo, bhi = BRIGHT_HIST
     keep = F.lit(KEEP_A)
     rows = blocks.select(
@@ -474,7 +484,7 @@ def calibrate_lease(blocks, window_name, old_flight, new_flights):
     ho, hn = _summed(rows, "o"), _summed(rows, "n")
     if ho is None or hn is None or ho.sum() == 0:
         raise RuntimeError(f"the {window_name} lease has no ground bare in both flights. Fix: read the NDVI of the two vintages.")
-    return shift, ho, hn, int(ho.sum()), int(h.sum())
+    return shift, ho, hn, int(ho.sum()), valid
 
 
 def lease_valid_share(blocks, lease_wkt, res):

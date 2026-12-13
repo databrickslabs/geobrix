@@ -141,7 +141,14 @@ def _grid(bounds_4326, crs, res):
 
 
 WARP_CHUNK = 2048  # pixels of the target grid per chunk of a warp: a float32 chunk and its source window are a few MiB each
-WARP_MARGIN_PX = 16  # source pixels of margin around a chunk
+# The margin read around a chunk, in pixels of the TARGET grid (the code takes WARP_MARGIN_PX * res, `res` the target pixel
+# size); it is about as many source pixels where the two sizes are close (the DEM: 10 m from 8.7 x 10.3 m; the land cover: 30 m
+# from 30 m), and a target much finer than its source needs more. Found by a sweep, not from the kernel: a plane on a
+# 1/3-arcsecond EPSG:4269 grid warped to 10 m in 64-pixel chunks against rasterio's whole-grid warp: a margin of 1, 2 or 4
+# leaves NoData holes at chunk edges (80,967 / 38,658 / 579 pixels) because GDAL's warper reaches further than the bilinear
+# kernel; 8 has none but errors up to 0.9 m; 16, 32 and 64 give the same result (0.24 m from rasterio, GDAL's approximate
+# transformer per chunk) and at one 4096-pixel chunk 16 and 64 differ by 0.00024 m. So 16 is converged.
+WARP_MARGIN_PX = 16
 
 
 def warp_call(crs, res, resampling, as_float):
@@ -159,8 +166,8 @@ def grid_warp(spark, source, bounds_4326, cog_dir, name, scratch, work_dir, res,
     """Warp `source` (a raster or a VRT of rasters in any CRS) onto the north-up grid of `bounds_4326` in `crs` at `res`, with
     GeoBrix, and make the COG `<cog_dir>/<name>.cog` (`warp_call`). Returns its path.
 
-    The grid is cut into chunks; each chunk's window of the source (with a margin of four pixels, so a bilinear warp has its
-    neighbours) is read as a virtual tile and warped by GDAL's `reproject` (`gbx_rst_gdal`) onto exactly that chunk of the grid
+    The grid is cut into chunks; each chunk's window of the source (with a margin of `WARP_MARGIN_PX` target pixels, the reach
+    GDAL's warper needs past the chunk, found by a sweep) is read as a virtual tile and warped by GDAL's `reproject` (`gbx_rst_gdal`) onto exactly that chunk of the grid
     (`--bbox` and `--resolution`), so the chunks meet with no seam and no overlap. `as_float` makes each chunk Float32 with NoData
     -9999 (`gbx_rst_mapalgebra`), the NoData of the terrain rasters. The chunks are joined by `mint_vrt` and made a COG.
     """
@@ -191,7 +198,7 @@ def grid_warp(spark, source, bounds_4326, cog_dir, name, scratch, work_dir, res,
         t = rx.rst_mapalgebra(F.array(t), F.lit('{"calc": "A"}'))
     df.select("source", t.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").option("nameCol", "source").mode("overwrite").save(out_dir)
     written = list_files(out_dir, r".*\.tiff?$", raise_on_empty=False)
-    check_chunks(rows, written)
+    check_chunks(rows, written, what=f"{name} warp")
     return mosaic_to_cog(written, cog_dir, name, scratch, resampling=overview)
 
 
@@ -210,7 +217,7 @@ def picture_call(res, bands=(1, 2, 3)):
     )
 
 
-def check_chunks(rows, written):
+def check_chunks(rows, written, what="picture"):
     """Fail unless every chunk of a picture was written: a chunk that gave no tile would leave NoData inside the picture, which
     the tile count (tiles that meet the picture's outline) cannot see. `rows` are the chunks asked for (`source` first),
     `written` the files the writer left."""
@@ -218,7 +225,7 @@ def check_chunks(rows, written):
     have = {os.path.basename(p).rsplit(".", 1)[0] for p in written}
     missing = sorted(want - have)
     if missing or len(have) != len(want):
-        raise RuntimeError(f"{len(missing)} of {len(want)} picture chunks were not written ({missing[:5]}), {len(have)} files. Fix: read the job log for the chunk's error tile.")
+        raise RuntimeError(f"{len(missing)} of {len(want)} {what} chunks were not written ({missing[:5]}), {len(have)} files. Fix: read the job log for the chunk's error tile.")
 
 
 def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM):
@@ -286,7 +293,7 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
         rgb = rx.rst_initnodata(rx.rst_frombands(F.array(*[rx.rst_band(F.col("w"), b) for b in bands])))
         df.select("source", w.alias("w")).select("source", rgb.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").option("nameCol", "source").mode("append").save(out_dir)
     written = list_files(out_dir, r".*\.tiff?$", raise_on_empty=False)
-    check_chunks(rows, written)
+    check_chunks(rows, written, what=f"{name} picture")
     return mosaic_to_cog(written, cog_dir, name, scratch)
 
 

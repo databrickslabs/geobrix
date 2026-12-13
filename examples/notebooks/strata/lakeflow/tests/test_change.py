@@ -470,3 +470,19 @@ def test_the_change_task_imports_and_names_its_steps():
     spec.loader.exec_module(task)
     assert task.STEPS == ("derive", "polygons", "tiles", "publish", "check")
     assert "gbx_rst_histogram" in task.GBX_FUNCTIONS and "gbx_calls" in task.CALIBRATION_COLUMNS
+
+
+def test_the_bare_test_and_the_tolerance_are_parameters_of_the_rule():
+    cal = CAL._replace(ndvi_bare=0.04)
+    calc = json.loads(C.changed_expr(cal))["calc"]
+    assert "(B < 0.04)" in calc and "< 0.04)" in calc.split("(1 - ")[1]
+    assert json.loads(C.bare_expr(-0.03, 0.02))["calc"] == "(A < 0.02) * ((B - (-0.03)) < 0.02)"
+    assert C.changed_oracle(np.array([215.0]), np.array([0.035]), np.array([150.0]), np.array([0.2]), cal)[0]
+    assert not C.changed_oracle(np.array([215.0]), np.array([0.035]), np.array([150.0]), np.array([0.2]), CAL)[0]
+    rng = np.random.default_rng(8)
+    hists = {"pad_window": (_hist(rng, 180), _hist(rng, 200)), "escarpment": (_hist(rng, 172), _hist(rng, 130))}
+    flights = {"pad_window": ["20120811"], "escarpment": ["20120811"]}
+    _, tight = C.older_bars(hists, flights, tol=0.05)
+    _, loose = C.older_bars(hists, flights, tol=0.30)
+    assert "own" in tight["escarpment"] and loose["escarpment"].startswith("shared")
+    assert set(C.NDVI_BARE_SENSITIVITY) == {0.02, 0.04} and set(C.RANK_TOL_SENSITIVITY) == {0.05, 0.15}

@@ -179,6 +179,10 @@ CALIBRATION_COLUMNS = {
     "otsu_brightness": "Otsu's split of the reference lease's older stable bare ground (brightness)",
     "otsu_rank": "The rank of that split in the same ground",
     "sensitivity": "JSON: for each quantile tried, each lease's acres, new pads and pads without a well within 100 m",
+    "ndvi_bare": "The bare test (NDVI_BARE): a pixel greener than this is a shrub, a block with none is bare",
+    "ndvi_bare_sensitivity": "JSON: for each NDVI_BARE tried (the stable ground and the rule made again at each), each lease's acres, new pads and pads without a well",
+    "shared_rank_tol": "The tolerance (SHARED_RANK_TOL) within which a shared older bar must sit of the quantile in a lease's own stable ground",
+    "shared_rank_tol_sensitivity": "JSON: for each tolerance tried, each lease's older bar source and its acres, new pads and pads without a well",
     "gbx_calls": "The GeoBrix calls of this lease, one element per output: output (a table, a COG or a column) and call (the steps that made it, as run, with this lease's values, joined by ' | ')",
 }
 
@@ -245,9 +249,32 @@ def derive(spark, c, vint):
         cals, sources = calibrations(info, hists, flights, C.BRIGHT_QUANTILE)
         choice = quantile_choice(otsu_value, otsu_q, sensitivity)
         say(f"QUANTILE {C.BRIGHT_QUANTILE:g}: {choice}")
+        # NDVI_BARE: the stable ground and the rule are made again at each value (the shift does not depend on it)
+        bare_sens = {C.NDVI_BARE: sensitivity[C.BRIGHT_QUANTILE]}
+        for nb in C.NDVI_BARE_SENSITIVITY:
+            hists_b, stable_b = {}, {}
+            for name, v in info.items():
+                _, ho, hn, st, _ = C.calibrate_lease(spark.table(v["table"]), name, v["old_flight"], v["new_flights"], bare_max=nb, shift=v["shift"])
+                hists_b[name], stable_b[name] = (ho, hn), st
+            cals_b, _ = calibrations(info, hists_b, flights, C.BRIGHT_QUANTILE, bare=nb, stable=stable_b)
+            bare_sens[nb] = quick_summary(spark, c, info, cals_b, f"b{int(round(nb * 1000))}")
+            say(f"SENSITIVITY NDVI_BARE {nb:g}: " + "; ".join(f"{k}: {a:.2f} acres, {p} pads, {w} without a well" for k, (a, p, w) in bare_sens[nb].items()))
+        # SHARED_RANK_TOL: a lease is run again only where the tolerance changes its older bar
+        tol_sens = {C.SHARED_RANK_TOL: {"sources": sources, "numbers": sensitivity[C.BRIGHT_QUANTILE]}}
+        for t in C.RANK_TOL_SENSITIVITY:
+            cals_t, sources_t = calibrations(info, hists, flights, C.BRIGHT_QUANTILE, tol=t)
+            same = all(abs(cals_t[k].bright_old_min - cals[k].bright_old_min) < 1e-9 for k in cals)
+            nums = sensitivity[C.BRIGHT_QUANTILE] if same else quick_summary(spark, c, info, cals_t, f"t{int(round(t * 100))}")
+            tol_sens[t] = {"sources": sources_t, "numbers": nums}
+            say(f"SENSITIVITY SHARED_RANK_TOL {t:g}: {'same bars' if same else 'bars change'}; " + "; ".join(f"{k}: {a:.2f} acres, {p} pads, {w} without a well" for k, (a, p, w) in nums.items()))
         # 3. the rule, the pieces and the drop COG of each lease
         pieces_table, first, rows = fq(c, "change_pieces"), True, []
-        sens_json = json.dumps({f"{q:g}": {k: {"acres": a, "new_pads": p, "pads_without_well_100m": w} for k, (a, p, w) in v.items()} for q, v in sensitivity.items()})
+        def numbers(v):
+            return {k: {"acres": a, "new_pads": p, "pads_without_well_100m": w} for k, (a, p, w) in v.items()}
+
+        sens_json = json.dumps({f"{q:g}": numbers(v) for q, v in sensitivity.items()})
+        bare_json = json.dumps({f"{b:g}": numbers(v) for b, v in sorted(bare_sens.items())})
+        tol_json = json.dumps({f"{t:g}": {"bar_source": v["sources"], **numbers(v["numbers"])} for t, v in sorted(tol_sens.items())})
         for name, v in info.items():
             t0 = time.time()
             ruled = C.rule_frame(spark.table(v["table"]), cals[name])
@@ -265,12 +292,14 @@ def derive(spark, c, vint):
             calls = [{"output": o, "call": t} for o, t in C.calls_by_output(steps, name)]
             rows.append((name, v["old_year"], v["new_year"], cals[name].old_flight, cals[name].new_flights, float(cals[name].ndvi_shift), float(cals[name].bright_old_min),
                          float(cals[name].bright_new_min), float(cals[name].quantile), int(cals[name].stable_blocks), int(cals[name].valid_blocks), float(v["covered"]),
-                         sources[name], float(C.BRIGHT_QUANTILE), choice, float(otsu_value), float(otsu_q), sens_json, calls))
+                         sources[name], float(C.BRIGHT_QUANTILE), choice, float(otsu_value), float(otsu_q), sens_json,
+                         float(C.NDVI_BARE), bare_json, float(C.SHARED_RANK_TOL), tol_json, calls))
         table = fq(c, "change_calibration")
         schema = (
             "window_name string, old_year int, new_year int, old_flight string, new_flights string, ndvi_shift double, bright_old_min double, "
             "bright_new_min double, rank double, stable_blocks bigint, valid_blocks bigint, lease_covered double, bar_source string, "
-            f"quantile double, quantile_choice string, otsu_brightness double, otsu_rank double, sensitivity string, gbx_calls {C.CALLS_TYPE}"
+            f"quantile double, quantile_choice string, otsu_brightness double, otsu_rank double, sensitivity string, ndvi_bare double, "
+            f"ndvi_bare_sensitivity string, shared_rank_tol double, shared_rank_tol_sensitivity string, gbx_calls {C.CALLS_TYPE}"
         )
         spark.createDataFrame(rows, schema).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
         comment(spark, table, CALIBRATION_COMMENT, CALIBRATION_COLUMNS)
@@ -282,14 +311,17 @@ def derive(spark, c, vint):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def calibrations(info, hists, flights, q):
-    """`({window: Calibration}, {window: bar source})` at the quantile `q` of the older flight's stable bare ground."""
-    old_bars, sources = C.older_bars(hists, flights, q=q)
+def calibrations(info, hists, flights, q, bare=None, tol=None, stable=None):
+    """`({window: Calibration}, {window: bar source})` at the quantile `q` of the older flight's stable bare ground, with the bare
+    test `bare` (NDVI_BARE) and the shared-bar tolerance `tol` (SHARED_RANK_TOL). `stable` overrides the stable block counts."""
+    bare = C.NDVI_BARE if bare is None else bare
+    old_bars, sources = C.older_bars(hists, flights, q=q, tol=tol)
     cals = {}
     for name, v in info.items():
         new_bar, rank = C.newer_bar(old_bars[name], *hists[name])
-        cals[name] = C.Calibration(name, v["shift"], old_bars[name], new_bar, rank, v["stable"], v["valid"], ",".join(v["old_flight"]), ",".join(v["new_flights"]))
-        say(f"BARS q={q:g} {name}: a pad is brightness >= {old_bars[name]:.1f} in {v['old_year']} and >= {new_bar:.1f} in {v['new_year']} (rank {rank:.3f}); older bar: {sources[name]}")
+        n_stable = (stable or {}).get(name, v["stable"])
+        cals[name] = C.Calibration(name, v["shift"], old_bars[name], new_bar, rank, n_stable, v["valid"], ",".join(v["old_flight"]), ",".join(v["new_flights"]), bare)
+        say(f"BARS q={q:g} bare<{bare:g} {name}: a pad is brightness >= {old_bars[name]:.1f} in {v['old_year']} and >= {new_bar:.1f} in {v['new_year']} (rank {rank:.3f}); older bar: {sources[name]}")
     return cals, sources
 
 

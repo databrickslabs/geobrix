@@ -595,3 +595,14 @@ def test_the_read_size_is_a_power_of_two_of_the_native_one_so_that_an_overview_s
     # the three reads share one expression with wells_on_slope (serving/_gold.py), made by `read_res_sql`
     assert sql.count("{{read_res}}") == 3 and "greatest(r.res_m" not in sql
     assert R.read_res_sql() == "r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / 8000000.0) / r.res_m))))"
+
+
+@needs_osgeo
+def test_a_warp_with_a_chunk_that_gives_no_tile_fails_and_names_the_warp(spark, tmp_path):
+    # a source that covers only the west half of the grid: the chunks over the east half read nothing and give no tile
+    d = 1 / 3600 * 3
+    z = np.full((60, 40), 1000.0, dtype="float32")
+    src = write_tif(tmp_path / "west.tif", z, from_origin(-105.0, 32.05, d, d), crs="EPSG:4269", nodata=-999999.0)
+    bounds = (-105.0 + d, 32.05 - 55 * d, -105.0 + 120 * d, 32.05 - d)
+    with pytest.raises(RuntimeError, match=r"dem warp chunks were not written"):
+        R.grid_warp(spark, src, bounds, str(tmp_path / "cogs"), "dem", str(tmp_path / "s"), str(tmp_path / "w"), 10.0, as_float=True, chunk=64)

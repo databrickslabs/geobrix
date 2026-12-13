@@ -198,6 +198,72 @@ def ndvi_op(w):
     return rx.rst_color_relief(rx.rst_ndvi(w, F.lit(RED_BAND), F.lit(NIR_BAND)), F.lit(ndvi_table()))
 
 
+# --- the local relief model (Lease A's lidar micro-relief) ---------------------------------------------------------------------
+
+# The local relief: the 1 m DEM less a smoothed DEM, so the dunes and the slope of the basin go and what is left is the ground's
+# own detail, a few decimetres to a metre: pad rims and cuts, roads, pits, berms and the draws. The smooth is the DEM averaged to
+# LRM_SMOOTH_M and taken back to 1 m (`gbx_rst_resample_to_res`, average then bilinear): a box filter of about that width.
+LRM_SMOOTH_M = 30.0
+LRM_ZOOMS = (14, 17)
+LRM_MARGIN_M = 1000.0  # around Lease A
+LRM_LIFT = 0.45  # the hillshade under the local relief colour keeps the ground's form
+LRM_ALPHA = 0.55  # the share of the local relief colour over the NAIP picture
+# metres above (+) and below (-) the smoothed ground: cool for a cut or a draw, warm for a rim, a berm or a pile; pale near 0, so
+# a flat pad reads as one pale rectangle with a sharp rim
+LRM_STOPS = (
+    (-1.5, (24, 58, 120)),
+    (-0.8, (44, 104, 168)),
+    (-0.35, (110, 160, 200)),
+    (-0.1, (206, 222, 228)),
+    (0.0, (240, 238, 228)),
+    (0.1, (238, 220, 188)),
+    (0.35, (226, 168, 110)),
+    (0.8, (196, 104, 56)),
+    (1.5, (128, 44, 30)),
+)
+LRM_LEGEND = [{"m": v, "rgb": list(c)} for v, c in LRM_STOPS]
+
+
+def lrm_table():
+    return color_table(LRM_STOPS)
+
+
+def smooth_op(dem, res=LRM_SMOOTH_M):
+    """The smoothed DEM a local relief is taken from: the DEM tile column averaged to `res` (`gbx_rst_resample_to_res`)."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    return rx.rst_resample_to_res(dem, F.lit(float(res)), F.lit(float(res)), F.lit("average"))
+
+
+def lrm_col(dem, smooth_path, read_wkt, crs=UTM):
+    """The local relief of a DEM tile column: the DEM less the smoothed DEM (`smooth_path`, read over `read_wkt`, a window wider than
+    the tile so the smooth has its neighbours), taken back to 1 m with bilinear and put on the tile's grid. Float32, NoData -9999."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    smooth = rx.rst_fromfile(F.lit(smooth_path), None, read_wkt, F.lit(crs))
+    fine = rx.rst_align_to(rx.rst_resample_to_res(smooth, F.lit(1.0), F.lit(1.0), F.lit("bilinear")), dem)
+    return rx.rst_mapalgebra(F.array(dem, fine), F.lit('{"calc": "A - B"}'))
+
+
+def lrm_ops(dem, smooth_path, read_wkt, picture_path=None, res=PRODUCT_RES_M, crs=UTM):
+    """`(bare, over_naip)` of a DEM tile column: the local relief colour times the hillshade, and the same colour laid over the
+    NAIP picture (its window on the DEM grid) at `LRM_ALPHA`, times the hillshade. `over_naip` is None without a picture."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    colour = rx.rst_color_relief(lrm_col(dem, smooth_path, read_wkt, crs), F.lit(lrm_table()))
+    shade = hillshade_col(dem)
+    bare = shaded(colour, shade, LRM_LIFT)
+    if picture_path is None:
+        return bare, None
+    pic = rx.rst_align_to(rx.rst_fromfile(F.lit(picture_path), None, rx.rst_boundingbox(dem), F.lit(crs), F.lit(float(res))), dem)
+    a, k = blend_coefficients(LRM_LIFT)
+    chans = [rx.rst_mapalgebra(F.array(pic, colour, shade), F.lit(json.dumps({
+        "calc": f"max(1, min(255, ({1 - LRM_ALPHA:g} * A + {LRM_ALPHA:g} * B) * ({a:.6f} + {k:.8f} * C)))",
+        "A_index": 0, "A_band": b, "B_index": 1, "B_band": b, "C_index": 2, "C_band": 1}))) for b in (1, 2, 3)]
+    over = rx.rst_initnodata(rx.rst_gdal(rx.rst_frombands(F.array(*chans)), F.lit("set-type --output-data-type=Byte")))
+    return bare, over
+
+
 # --- the call text recorded on every output -----------------------------------------------------------------------------------
 
 
@@ -237,7 +303,7 @@ def cir_call(vrt, stretch):
     w = picture_window(vrt)
     chans = [call("gbx_rst_mapalgebra", Raw(f"array({w})"), stretch_expression(*stretch[b], b)) for b in CIR_BANDS]
     stretched = call("gbx_rst_initnodata", call("gbx_rst_gdal", call("gbx_rst_frombands", list(chans)), "set-type --output-data-type=Byte"))
-    return f"{stretched}; stretch (lo, hi) of each band from gbx_rst_histogram(<the picture read at 8 m>, 256, 0.0, 256.0), 2nd and 98th percentiles: {json.dumps({str(k): v for k, v in sorted(stretch.items())})}"
+    return f"{stretched}; stretch (lo, hi) of each band from gbx_rst_histogram(<square>, 256, 0.0, 256.0) of a 5 x 5 grid of 600 m squares of each window at its own pixel, 2nd and 98th percentiles: {json.dumps({str(k): v for k, v in sorted(stretch.items())})}"
 
 
 def ndvi_call(vrt):

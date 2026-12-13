@@ -57,7 +57,6 @@ DEM1M_LAYERS = ("relief", "relief_naip")
 # the two windows of the NAIP views: name -> (box in EPSG:4326, the lease inside it)
 WINDOWS = {"lease_a": (NAIP_BBOX, HERO_AOI_WKT), "lease_b": (ESCARPMENT_NAIP_BBOX, ESCARPMENT_AOI_WKT)}
 LEASE_OF_LAYER = {"relief": ("lease_b",), "relief_naip": ("lease_b",), "relief_basin": ("lease_a", "lease_b")}
-HIST_RES_M = 8.0  # the pixel size the CIR stretch's histogram reads a picture at (an overview)
 
 
 def say(msg):
@@ -249,10 +248,28 @@ def derive(spark, c, names, force=False):
     return made
 
 
+HIST_GRID = 5  # the CIR stretch reads a 5 x 5 grid of squares of each window
+HIST_SQUARE_M = 600.0  # each square at the flight's own pixel: 600 m at 0.3 m is 2000 x 2000 x 4 bands, 16 MB, under a task's read cap
+
+
+def hist_squares(bbox, n=HIST_GRID, side=HIST_SQUARE_M):
+    """`n` x `n` squares (UTM WKT) spread evenly over a window (EPSG:4326 box): the sample the CIR stretch is taken from."""
+    from rasterio.warp import transform_bounds
+
+    x0, y0, x1, y1 = transform_bounds("EPSG:4326", RL.UTM, *bbox, densify_pts=21)
+    h = side / 2
+    out = []
+    for i in range(n):
+        for j in range(n):
+            cx, cy = x0 + (i + 0.5) * (x1 - x0) / n, y0 + (j + 0.5) * (y1 - y0) / n
+            out.append(box_wkt((cx - h, cy - h, cx + h, cy + h)))
+    return out
+
+
 def cir_stretch(spark, vint, year, out_dir):
     """`{band: (lo, hi)}` of the CIR bands of one vintage: the 2nd and 98th percentiles of each band over both windows, from
-    `gbx_rst_histogram` of each window's NAIP read at `HIST_RES_M` (an overview). Kept in `<out>/cir_<year>_stretch.json` so a
-    re-run without `derive` of the COGs tells the same call."""
+    `gbx_rst_histogram` of a grid of squares of each window read at the flight's own pixel (a NAIP VRT has no overviews, and a
+    whole window is over a task's read cap). Kept in `<out>/cir_<year>_stretch.json`."""
     from databricks.labs.gbx.ds._mosaic import mint_vrt
     from databricks.labs.gbx.rasterx import functions as rx
 
@@ -264,20 +281,20 @@ def cir_stretch(spark, vint, year, out_dir):
             groups.setdefault(res_of(f), []).append(f)
         for res, files in sorted(groups.items()):
             vrt = mint_vrt(sorted(files), out=f"{out_dir}/.hist_{year}_{w}_{res:g}m.vrt")
-            rows.append((vrt, box_wkt(bbox)))
-    df = spark.createDataFrame(rows, "vrt string, wkt string").repartition(len(rows), "vrt")
-    t = rx.rst_initnodata(rx.rst_fromfile(F.col("vrt"), None, F.col("wkt"), F.lit("EPSG:4326"), F.lit(HIST_RES_M)))
-    hists = df.select(rx.rst_histogram(t, F.lit(256), F.lit(0.0), F.lit(256.0)).alias("h")).collect()
+            rows += [(vrt, sq) for sq in hist_squares(bbox)]
+    df = spark.createDataFrame(rows, "vrt string, wkt string").repartition(min(len(rows), 64), "wkt")
+    t = rx.rst_initnodata(rx.rst_fromfile(F.col("vrt"), None, F.col("wkt"), F.lit(RL.UTM)))
+    hists = df.select(rx.rst_histogram(t, F.lit(256), F.lit(0.0), F.lit(256.0)).alias("h")).where(F.col("h").isNotNull()).collect()
     stretch = {}
     for b in RL.CIR_BANDS:
         counts = [0] * 256
         for r in hists:
-            for i, n in enumerate(r.h[f"band_{b}"] or []):
+            for i, n in enumerate(r.h.get(f"band_{b}") or []):
                 counts[i] += n
         stretch[b] = RL.percentiles_of(counts)
     with open(keep, "w") as fh:
         json.dump({str(k): v for k, v in stretch.items()}, fh)
-    say(f"CIR {year} stretch (2nd and 98th percentiles of each band over both windows, at {HIST_RES_M:g} m): {stretch}")
+    say(f"CIR {year} stretch (2nd and 98th percentiles of each band, {len(hists)} of {len(rows)} squares read): {stretch}")
     return stretch
 
 

@@ -249,16 +249,20 @@ def _fingerprint(obj) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _deployment_state(w, state_path: Optional[str]) -> str:
-    """``seq`` and ``timestamp`` of the bundle's ``deployment.json`` in the workspace: every deploy by anyone moves them."""
+def _deployment_state(w, state_path: Optional[str]) -> tuple:
+    """(``seq`` and ``timestamp`` of the bundle's ``deployment.json`` in the workspace, None) or (None, why not).
+    Every deploy by anyone moves ``seq`` and ``timestamp`` (read from a dev workspace: version, seq, cli_version,
+    timestamp, files, id)."""
     if not state_path:
-        return "(no state path)"
+        return None, "the bundle summary names no state path"
     try:
         raw = w.workspace.download(state_path.rstrip("/") + "/deployment.json").read()
         data = json.loads(raw)
-        return f"seq={data.get('seq')} timestamp={data.get('timestamp')}"
+        if "seq" not in data and "timestamp" not in data:
+            return None, "deployment.json has neither seq nor timestamp"
+        return f"seq={data.get('seq')} timestamp={data.get('timestamp')}", None
     except Exception as exc:  # noqa: BLE001 - the job and pipeline definitions below still stamp the deployment
-        return f"(unreadable: {type(exc).__name__})"
+        return None, f"deployment.json is unreadable ({type(exc).__name__})"
 
 
 def deploy_stamp(w, summary: dict, jobs_: dict, pipelines: dict) -> dict:
@@ -273,8 +277,10 @@ def deploy_stamp(w, summary: dict, jobs_: dict, pipelines: dict) -> dict:
         except Exception as exc:  # noqa: BLE001
             return f"(unreadable: {type(exc).__name__})"
 
+    state, why = _deployment_state(w, (summary.get("workspace") or {}).get("state_path"))
     return {
-        "state": _deployment_state(w, (summary.get("workspace") or {}).get("state_path")),
+        "state": state,  # None when the state file cannot be read: the check then rests on the definitions
+        "state_note": why,
         "jobs": {k: one(lambda i=i: w.jobs.get(job_id=int(i)).settings) for k, i in sorted(jobs_.items())},
         "pipelines": {k: one(lambda i=i: w.pipelines.get(pipeline_id=i).spec) for k, i in sorted(pipelines.items())},
     }
@@ -605,10 +611,14 @@ def main(argv=None) -> int:
     from databricks.sdk.service import jobs as jobs_api
 
     prepared = deploy_stamp(w, summary, jobs_, pipelines)  # what this invocation deployed
+    if prepared["state_note"]:
+        print(f"    note: {prepared['state_note']}: the bundle check uses the job and pipeline definitions only")
 
     def bundle_changed() -> bool:
         now_stamp = deploy_stamp(w, summary, jobs_, pipelines)
-        if now_stamp == prepared:
+        if prepared["state"] is None:  # no baseline for the state file: it never blocks a run
+            now_stamp["state"] = None
+        if all(now_stamp[k] == prepared[k] for k in ("state", "jobs", "pipelines")):
             return False
         print("!!! the deployed bundle changed since this run was prepared: another deploy landed. Nothing was started; "
               "deploy and run again.")

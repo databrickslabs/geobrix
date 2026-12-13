@@ -438,6 +438,32 @@ def test_a_bundle_redeployed_while_waiting_is_refused(sdp, monkeypatch, capsys):
     assert code == 1 and started == [] and "the deployed bundle changed" in out and "seq=3" in out and "seq=4" in out
 
 
+def test_a_missing_state_file_prints_a_note_and_never_blocks_the_run(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [])
+
+    def gone(path):
+        raise RuntimeError("RESOURCE_DOES_NOT_EXIST")
+    w.workspace = NS(download=gone)
+    code, started, _ = _guarded_main(sdp, monkeypatch, [], w)
+    out = capsys.readouterr().out
+    assert code == 0 and len(started) == 1
+    assert "note: deployment.json is unreadable (RuntimeError): the bundle check uses the job and pipeline definitions only" in out
+
+
+def test_a_missing_state_file_still_catches_a_changed_job_definition(sdp, monkeypatch, capsys):
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [], change_after_gets=1)
+    w.workspace = NS(download=lambda path: (_ for _ in ()).throw(RuntimeError("gone")))
+    code, started, _ = _guarded_main(sdp, monkeypatch, [], w)
+    assert code == 1 and started == [] and "the deployed bundle changed" in capsys.readouterr().out
+
+
+def test_the_state_file_fields_are_the_ones_a_real_deployment_json_holds(sdp):
+    real = {"version": 1, "seq": 118, "cli_version": "1.30.0", "timestamp": "2026-12-13T08:41:06.817408Z", "files": [],
+            "id": "3fd58c80"}
+    w = NS(workspace=NS(download=lambda path: NS(read=lambda: json.dumps(real).encode())))
+    assert sdp._deployment_state(w, "/Workspace/x/state") == ("seq=118 timestamp=2026-12-13T08:41:06.817408Z", None)
+
+
 def test_the_normal_path_prints_one_start_line_with_the_run_id_and_no_host(sdp, monkeypatch, capsys):
     run = _run("TERMINATED", "SUCCESS")
     run.run_page_url = "https://adb-123.45.azuredatabricks.net/jobs/42/runs/5?o=99"

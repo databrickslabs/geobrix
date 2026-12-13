@@ -63,6 +63,7 @@ bash scripts/commands/gbx-test-sdp.sh --bundle vapor_eyes_lf --profile oauth-fe 
 - The stamp is the bundle's `deployment.json` in the workspace (`seq` and `timestamp`) plus a hash of each deployed job and pipeline definition.
 - `seq` and `timestamp` move on every deploy by anyone, even of identical content.
 - The job definition holds the wheel path and every task, so a changed wheel or task moves its hash. It still shows when the state file cannot be read.
+- If `deployment.json` is missing or unreadable, the command prints one `note:` line and checks the definitions only. A missing state file never blocks a run.
 - Another agent's redeploy between your deploy and the start therefore stops the run.
 
 ## Limits

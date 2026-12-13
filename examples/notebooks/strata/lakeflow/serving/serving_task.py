@@ -737,7 +737,7 @@ def volume_grants(S, application_id, gbx_wheel):
     ]
 
 
-SCALE_TABLES = ("scale_stats", "scale_summary", "bigger_runs")
+SCALE_TABLES = ("scale_stats", "scale_summary", "bigger_runs", "scale_cost")
 
 
 def scale_table_grants(sql, S, c, application_id):

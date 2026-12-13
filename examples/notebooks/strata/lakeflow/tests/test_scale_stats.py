@@ -3,11 +3,18 @@
 import os
 import struct
 from datetime import datetime, timezone
+from types import SimpleNamespace as N
 
 import pytest
 from serving import scale_stats as X
 
 NOW = datetime(2026, 12, 12, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _pixels_are_file_bytes(monkeypatch):
+    """The test files are not rasters: a file's pixels are its size, so a sum is easy to say."""
+    monkeypatch.setattr(X, "raster_pixels", lambda p: os.path.getsize(p))
 
 
 def test_a_table_gets_its_acts_and_class_from_its_name():
@@ -22,6 +29,7 @@ def test_a_table_gets_its_acts_and_class_from_its_name():
     assert X.classify_table("gauges_latest")[1] == "telemetry"
     assert X.classify_table("inventory")[1] == "serving"
     assert X.classify_table("something_new") == (("engines",), "serving")
+    assert X.classify_table("scale_cost")[1] == "serving"
 
 
 def test_every_class_and_act_is_one_the_app_knows():
@@ -125,17 +133,17 @@ def test_the_summary_counts_each_act_and_class_and_the_whole_once():
 
 
 def test_the_summary_and_stats_are_plain_columns_that_rt_can_read():
-    for ddl in (X.STATS_DDL, X.SUMMARY_DDL, X.RUNS_DDL):
+    for ddl in (X.STATS_DDL, X.SUMMARY_DDL, X.RUNS_DDL, X.COST_DDL):
         types = {c.split()[1] for c in ddl.split(", ")}
         assert types <= {"STRING", "BIGINT", "DOUBLE", "TIMESTAMP"}, ddl
-    for name in (X.STATS_TABLE, X.SUMMARY_TABLE, X.RUNS_TABLE):
-        cols = {c.split()[0] for c in {"scale_stats": X.STATS_DDL, "scale_summary": X.SUMMARY_DDL, "bigger_runs": X.RUNS_DDL}[name].split(", ")}
+    for name in (X.STATS_TABLE, X.SUMMARY_TABLE, X.RUNS_TABLE, X.COST_TABLE):
+        cols = {c.split()[0] for c in {"scale_stats": X.STATS_DDL, "scale_summary": X.SUMMARY_DDL, "bigger_runs": X.RUNS_DDL, "scale_cost": X.COST_DDL}[name].split(", ")}
         assert set(X.COMMENTS[name][1]) == cols, name  # a comment on every column, and none on a column that is not there
 
 
 def test_the_brief_s_columns_are_in_scale_stats():
     cols = [c.split()[0] for c in X.STATS_DDL.split(", ")]
-    for c in ("act", "asset_class", "object", "kind", "bytes", "rows", "files", "measured_at"):
+    for c in ("act", "asset_class", "object", "kind", "bytes", "rows", "files", "pixels", "tiles", "measured_at"):
         assert c in cols
 
 
@@ -144,7 +152,8 @@ def test_a_comment_with_a_quote_is_escaped():
 
 
 def _cand(step, run, secs, tasks=1, job="strata_lf_job", scale="hero"):
-    return {"step": step, "job": job, "run_id": run, "scale": scale, "started_at": NOW, "seconds": secs, "tasks": tasks}
+    return {"step": step, "job": job, "run_id": run, "scale": scale, "started_at": NOW, "seconds": secs, "tasks": tasks, "task_names": [step],
+            "pipeline_id": None, "task_start": None, "task_end": None}
 
 
 def test_the_biggest_run_of_a_step_is_its_longest():
@@ -152,15 +161,171 @@ def test_the_biggest_run_of_a_step_is_its_longest():
     assert best["tiles"]["run_id"] == 2 and best["land"]["run_id"] == 4
 
 
-def test_a_run_row_has_the_cost_of_a_run_that_ran_one_task_and_a_reason_otherwise():
+OK = {"ok": True, "through": datetime(2026, 12, 13, 3, tzinfo=timezone.utc), "error": None}
+
+
+def test_a_run_row_has_the_cost_of_a_run_that_ran_one_task_a_pipeline_task_has_its_update_and_a_shared_run_has_the_run():
     stats = [_stat(("raster",), "raster", "raw/dem", "volume", size=1000, files=3), _stat(("raster",), "raster", "cogs/dem_10m.cog", "volume", size=500, files=1)]
-    best = X.biggest([_cand("raster_tiles", 11, 600), _cand("land", 12, 60, tasks=3), _cand("tiles", 13, 20)])
-    rows = {r["step"]: r for r in X.run_rows(best, stats, {11: (4.0, 1.8)}, None, NOW)}
-    assert (rows["raster_tiles"]["dbus"], rows["raster_tiles"]["cost_usd"], rows["raster_tiles"]["input_bytes"], rows["raster_tiles"]["input_objects"]) == (4.0, 1.8, 1000, 1)
-    assert rows["land"]["cost_usd"] is None and "3 tasks" in rows["land"]["cost_note"]
-    assert rows["tiles"]["cost_usd"] is None and "no billing record" in rows["tiles"]["cost_note"]
-    off = {r["step"]: r for r in X.run_rows(best, stats, {}, "system.billing.usage is not readable here: AnalysisException", NOW)}
-    assert all(r["cost_usd"] is None and "not readable" in r["cost_note"] for r in off.values())
+    pipe = {**_cand("pipeline", 14, 300), "pipeline_id": "pl-1", "task_start": 1000, "task_end": 2000}
+    best = X.biggest([_cand("raster_tiles", 11, 600), {**_cand("land", 12, 60, tasks=3), "task_names": ["land", "raster_tiles", "tiles"]}, pipe])
+    bills = {"11": (4.0, 1.8, 3, None, None), "12": (9.0, 4.0, 5, None, None)}
+    rows = {r["step"]: r for r in X.run_rows(best, stats, bills, {"u-1": (0.5, 0.2, 2, None, None)}, {"pipeline": "u-1"}, OK, NOW)}
+    rt = rows["raster_tiles"]
+    assert (rt["dbus"], rt["cost_usd"], rt["cost_scope"], rt["run_cost_usd"], rt["input_bytes"], rt["input_objects"], rt["cost_note"]) == (4.0, 1.8, "task", 1.8, 1000, 1, None)
+    assert (rows["pipeline"]["cost_usd"], rows["pipeline"]["cost_scope"], rows["pipeline"]["cost_note"]) == (0.2, "pipeline_update", None)
+    land = rows["land"]
+    assert land["cost_usd"] is None and land["run_cost_usd"] == 4.0 and land["run_dbus"] == 9.0 and land["cost_scope"] == "run" and land["run_tasks"] == 3
+    assert "whole run" in land["cost_note"] and "raster_tiles" in land["cost_note"]
+
+
+def test_a_missing_bill_is_a_note_only_when_billing_has_not_posted_that_far_or_cannot_be_read():
+    best = X.biggest([_cand("tiles", 13, 20)])
+    late = {"ok": True, "through": datetime(2026, 12, 11, tzinfo=timezone.utc), "error": None}
+    r = X.run_rows(best, [], {}, {}, {}, late, NOW)[0]
+    assert r["cost_usd"] is None and "not posted yet" in r["cost_note"] and r["usage_through"] == late["through"]
+    r = X.run_rows(best, [], {}, {}, {}, OK, NOW)[0]
+    assert "holds no record" in r["cost_note"]
+    r = X.run_rows(best, [], {}, {}, {}, {"ok": False, "through": None, "error": "the run-as principal cannot read system.billing: it needs X"}, NOW)[0]
+    assert r["cost_note"].startswith("the run-as principal cannot read")
+
+
+def test_an_unreadable_billing_table_says_which_grants_are_missing():
+    for err in ("[INSUFFICIENT_PERMISSIONS] User does not have USE SCHEMA on Schema 'system.billing'", "PERMISSION_DENIED: nope"):
+        msg = X.explain_billing_error(RuntimeError(err))
+        assert "USE CATALOG on `system`" in msg and "`system.billing.usage`" in msg and "`system.billing.list_prices`" in msg and "metastore" in msg
+    assert "not enabled" in X.explain_billing_error(RuntimeError("[SCHEMA_NOT_FOUND] system.billing"))
+    assert "could not be read" in X.explain_billing_error(ValueError("odd"))
+
+
+class FakeBilling:
+    """`spark.sql` of the billing queries: answers by the key the query sums on."""
+
+    def __init__(self, fail=None, through=None):
+        self.fail, self.through, self.queries = fail, through, []
+
+    def sql(self, q):
+        self.queries.append(q)
+        if self.fail:
+            raise RuntimeError(self.fail)
+        t = datetime(2026, 12, 12, 23, tzinfo=timezone.utc)
+        rows = []
+        if "max(usage_end_time)" in q:
+            rows = [{"t": self.through or t}]
+        elif "list_prices LIMIT 1" in q:
+            rows = [{"1": 1}]
+        elif "custom_tags" in q:
+            rows = [{"dbus": 2.0, "usd": 0.9, "n": 4, "t0": t, "t1": t}]
+        elif "job_run_id" in q:
+            rows = [{"k": "11", "dbus": 4.0, "usd": 1.8, "n": 2, "t0": t, "t1": t}]
+        elif "job_id" in q:
+            rows = [{"k": "7", "dbus": 10.0, "usd": 4.5, "n": 9, "t0": t, "t1": t}, {"k": "8", "dbus": 1.0, "usd": 0.45, "n": 1, "t0": t, "t1": t}]
+        elif "dlt_pipeline_id" in q:
+            rows = [{"k": "pl", "dbus": 3.0, "usd": 1.35, "n": 5, "t0": t, "t1": t}]
+        return N(collect=lambda: rows)
+
+
+def test_billing_state_reads_how_far_billing_is_posted_and_names_a_failure():
+    assert X.billing_state(FakeBilling())["ok"] and X.billing_state(FakeBilling())["through"].day == 12
+    bad = X.billing_state(FakeBilling(fail="PERMISSION_DENIED"))
+    assert not bad["ok"] and "system.billing.usage" in bad["error"]
+
+
+def test_usage_is_summed_by_the_key_it_is_asked_for_and_is_empty_for_no_value():
+    sp = FakeBilling()
+    assert X.usage_by(sp, "u.usage_metadata.job_run_id", ["11", None, "11"])["11"][:3] == (4.0, 1.8, 2)
+    assert X.usage_by(sp, "u.usage_metadata.job_run_id", []) == {} and len(sp.queries) == 1
+    assert "IN ('11')" in sp.queries[0] and "list_prices" in sp.queries[0] and "usage_unit = 'DBU'" in sp.queries[0]
+
+
+class FakeW:
+    def __init__(self, jobs, pipelines):
+        self.jobs = N(list=lambda name=None: [N(job_id=i, settings=None) for i in jobs.get(name, [])])
+        self.pipelines = N(list_pipelines=lambda filter=None: [N(pipeline_id=i, name=n) for n, ids in pipelines.items() if n in filter for i in ids])
+
+
+def test_the_cost_lines_sum_every_run_of_each_job_and_pipeline_the_tag_and_the_total():
+    w = FakeW({"strata_lf_job": [7, 8], "strata_lf_scale": [9]}, {"strata_lf_pipeline": ["pl"]})
+    lines = {(r["kind"], r["name"]): r for r in X.cost_lines(FakeBilling(), w, OK, NOW)}
+    assert lines["job", "strata_lf_job"]["dbus"] == 11.0 and lines["job", "strata_lf_job"]["cost_usd"] == pytest.approx(4.95) and lines["job", "strata_lf_job"]["usage_records"] == 10
+    assert lines["pipeline", "strata_lf_pipeline"]["cost_usd"] == pytest.approx(1.35)
+    assert lines["tag", "strata_scale=a"]["cost_usd"] == 0.9
+    assert lines["total", "jobs and pipelines"]["cost_usd"] == pytest.approx(sum(r["cost_usd"] for k, r in lines.items() if k[0] in ("job", "pipeline")))
+    assert "shared" in lines["total", "jobs and pipelines"]["note"]
+
+
+def test_a_job_that_is_gone_keeps_its_last_cost_line_and_an_unreadable_billing_gives_one_line_with_the_reason():
+    old = [{"line": "job: strata_change_scratch", "kind": "job", "name": "strata_change_scratch", "dbus": 5.0, "cost_usd": 2.2, "usage_records": 3,
+            "usage_from": None, "usage_through": None, "note": None, "measured_at": NOW}]
+    lines = {(r["kind"], r["name"]): r for r in X.cost_lines(FakeBilling(), FakeW({"strata_lf_job": [7]}, {}), OK, NOW, old)}
+    assert lines["job", "strata_change_scratch"]["cost_usd"] == 2.2 and "no longer exists" in lines["job", "strata_change_scratch"]["note"]
+    assert lines["total", "jobs and pipelines"]["cost_usd"] == pytest.approx(2.2 + 4.95)
+    only = X.cost_lines(None, None, {"ok": False, "through": None, "error": "needs grants"}, NOW)
+    assert len(only) == 1 and only[0]["note"] == "needs grants" and only[0]["cost_usd"] is None
+
+
+def test_an_update_of_a_pipeline_task_is_the_one_created_in_the_task_window():
+    ups = [N(update_id="old", creation_time=1_000), N(update_id="mine", creation_time=500_000), N(update_id="later", creation_time=9_000_000)]
+    w = N(pipelines=N(list_updates=lambda pid, max_results: N(updates=ups)))
+    assert X.update_of(w, "pl", 480_000, 900_000) == "mine" and X.update_of(w, "pl", 20_000_000, 20_100_000) is None and X.update_of(w, None, 1, 2) is None
+
+
+def test_pixels_are_summed_per_file_once_and_a_vrt_or_sidecar_is_not_counted(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "x.tif").write_bytes(b"1" * 100)
+    (tmp_path / "a" / "m.vrt").write_bytes(b"1" * 999)
+    (tmp_path / "a" / "m_warped_ab").mkdir()
+    (tmp_path / "a" / "m_warped_ab" / "w.tif").write_bytes(b"1" * 999)
+    (tmp_path / "a" / "bad.tif").write_bytes(b"")
+    cache = {}
+    files = X.raster_files(str(tmp_path / "a"))
+    assert [os.path.basename(f) for f in files] == ["bad.tif", "x.tif"]
+    assert X.pixels_of(files, cache)[0] == 100 and set(cache.values()) == {0, 100}
+    cache[files[1]] = 7
+    assert X.pixels_of(files, cache)[0] == 7  # a cached file is not read again
+
+
+def test_a_real_raster_header_gives_width_height_and_bands(tmp_path, monkeypatch):
+    import numpy as np
+    import rasterio
+
+    monkeypatch.undo()
+    path = str(tmp_path / "r.tif")
+    with rasterio.open(path, "w", driver="GTiff", width=40, height=30, count=3, dtype="uint8") as ds:
+        ds.write(np.zeros((3, 30, 40), "uint8"))
+    assert X.raster_pixels(path) == 40 * 30 * 3
+
+
+def test_the_volume_rows_carry_pixels_for_raster_objects_only(tmp_path):
+    rows = {r["object"]: r for r in X.volume_rows(str(_volume(tmp_path)), {}, NOW)}
+    assert rows["raw/naip"]["pixels"] == 1500 and rows["raw/scale/naip"]["pixels"] == 700 and rows["cogs/dem_10m.cog"]["pixels"] == 200
+    assert rows["raw/wells_tx"]["pixels"] is None and rows["tiles/naip.pmtiles"]["pixels"] is None and rows["replay"]["pixels"] is None
+
+
+def test_the_summary_adds_pixels_of_files_not_of_a_file_table_and_counts_every_tile_copy():
+    stats = [
+        X.row(("raster",), "raster", "raw/naip", "volume", 10, None, 2, None, "x", None, NOW, pixels=1000),
+        X.row(("raster",), "raster", "rasters", "table", 5, 5, 1, None, "x", None, NOW, pixels=1000),
+        X.row(("raster", "engines"), "tiles", "tiles_png", "table", 5, 40, 1, 40, "x", None, NOW),
+        X.row(("raster", "engines"), "tiles", "tiles/naip.pmtiles", "archive", 5, None, 1, 40, "x", None, NOW),
+    ]
+    by = {(r["act"], r["asset_class"]): r for r in X.summarize(stats, NOW)}
+    assert by["raster", "raster"]["pixels"] == 1000 and by["all", "all"]["pixels"] == 1000
+    assert by["raster", "tiles"]["tiles"] == 80 and by["all", "all"]["tiles"] == 80
+
+
+def test_a_tiles_table_has_its_rows_as_tiles_and_a_file_table_the_pixels_of_its_files(spark, tmp_path, monkeypatch):
+    monkeypatch.setattr(X, "table_names", lambda spark_, fq: [("rasters", "MANAGED"), ("tiles_png", "MANAGED")])
+    f = tmp_path / "a.tif"
+    f.write_bytes(b"1" * 64)
+    spark.sql("CREATE DATABASE IF NOT EXISTS ss_px")
+    spark.createDataFrame([("a", str(f)), ("b", str(f))], "name string, path string").write.mode("overwrite").saveAsTable("ss_px.rasters")
+    spark.createDataFrame([(1,), (2,), (3,)], "tile_id long").write.mode("overwrite").saveAsTable("ss_px.tiles_png")
+    try:
+        rows = {r["object"]: r for r in X.table_rows(spark, "ss_px", NOW)}
+        assert rows["tiles_png"]["tiles"] == 3 and rows["tiles_png"]["pixels"] is None
+        assert rows["rasters"]["pixels"] == 64 and "FILE rows" in rows["rasters"]["note"] and rows["rasters"]["source"].endswith("+file_headers")
+    finally:
+        spark.sql("DROP DATABASE ss_px CASCADE")
 
 
 def test_a_scale_part_reads_the_inputs_of_its_task_name():
@@ -183,16 +348,6 @@ def test_the_biggest_run_ever_seen_stays_when_its_run_is_gone():
     new = [{"step": "tiles", "seconds": 400.0, "run_id": 3}, {"step": "land", "seconds": 70.0, "run_id": 4}]
     kept = {r["step"]: r["run_id"] for r in X.keep_biggest(old, new)}
     assert kept == {"change": 1, "tiles": 3, "land": 4}
-
-
-def test_a_billing_failure_is_a_reason_and_not_a_stop():
-    class Spark:
-        def sql(self, _):
-            raise RuntimeError("PERMISSION_DENIED")
-
-    bills, note = X.bill_of(Spark(), [1, 2])
-    assert bills == {} and "not readable" in note
-    assert X.bill_of(Spark(), []) == ({}, "no run")
 
 
 class FakeRuns:

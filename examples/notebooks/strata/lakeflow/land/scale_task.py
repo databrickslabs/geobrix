@@ -512,6 +512,12 @@ def wait_for(paths, tries=10, wait=3.0):
     return missing
 
 
+def lists_overviews(vrt):
+    """Whether a VRT lists the overview factors its members share (`<OverviewList>`, written by mint_vrt since it reads them)."""
+    with open(vrt, encoding="utf-8") as fh:
+        return "<OverviewList" in fh.read()
+
+
 def mosaic_res(rows):
     """The pixel size of a group's mosaic: the size most of its files have (ties: the finer). `mint_vrt` would take the finest, and a
     few 0.3 m New Mexico quarter quads on the state line would put all of Loving and Ward on a 0.3 m grid, four times the pixels."""
@@ -544,7 +550,8 @@ def step_rasters(spark, c, tier, force=False):
         vintage = None if group == "dem1m" else group.split("_")[1]
         mine = [R.raster_row(f, kind, vintage=vintage, note="whole source file; scale tier") for f in files]
         res = mosaic_res(mine)
-        if force or not os.path.exists(vrt):
+        # a VRT minted before mint_vrt listed its members' overviews (<OverviewList>) reads the low zooms at full resolution: mint again
+        if force or not os.path.exists(vrt) or not lists_overviews(vrt):
             # NAIP declares no NoData; black (0) is NoData as the change task reads it, and a file on another grid is warped into the
             # mosaic with 0 outside its footprint (mint_vrt refuses a warp with no NoData to fill with)
             mint_vrt(files, out=vrt, resolution=res, nodata=0 if kind == "naip" else None)

@@ -10,10 +10,10 @@ The same GeoBrix calls as the raster and terrain tasks, run over the 3DEP 1 m mo
    `mosaic` one `mint_vrt` of every part's COGs of one product (`--product`): `cogs/scale/slope_1m.vrt` or `cogs/scale/slope_overlay_1m.vrt`,
             and its row in the FILE table `scale_rasters`. A COG that does not open (cut short when its part ran out of time) is made again
             first. Each product is its own task: the header scan of 11,500 COGs on the Volume takes about 23 min.
-2. `tiles`  web tiles to z14 over AOI-S: terrain-RGB of the 1 m DEM (its 64 tiles made COGs with overviews first, `dem1m_cog.vrt`:
+2. `tiles`  web tiles z12-14 over AOI-S (below z12 the basin tilesets of the 10 m DEM serve): terrain-RGB of the 1 m DEM (its 64 tiles made COGs with overviews first, `dem1m_cog.vrt`:
             the tiles as published have none, and a coarse web tile would read 1 m pixels over the read cap) (`gbx_rst_terrainpyramid`, tileset `terrain_aoi_s` in
-            `scale_tiles_terrain`) and the slope overlay (`gbx_rst_xyzpyramid`, PNG, tileset `slope_aoi_s` in `scale_tiles_png`): z8-10 from
-            the whole mosaic read at 100 m, z11-14 one job per z11 tile, each read at its zoom's pixel size. Each tileset is published as
+            `scale_tiles_terrain`) and the slope overlay (`gbx_rst_xyzpyramid`, PNG, tileset `slope_aoi_s` in `scale_tiles_png`): one job per
+            z11 tile and zoom, read through `gbx_rst_fromfile` at the zoom's pixel size from the mosaic's overviews. Each tileset is published as
             `<volume>/tiles/<tileset>.pmtiles`.
 
     python tiles/scale_terrain.py --step slope --part 1 --parts 8 --scale core --catalog <c> --schema <s> --volume <v>
@@ -49,7 +49,10 @@ import raster as R  # noqa: E402
 
 STEPS = ("slope", "mosaic", "tiles")
 SCALES = ("hero", "core", "core_all")
-ZOOMS = (8, 14)
+# Over AOI-S the 1 m products are tiled z12-14. Their COGs carry overviews to 1/8 (8 m), which serve a z11 window of a z12-14 job under
+# the read cap; a z8-10 tile over 1 m would need 1/64 or more. The basin's z8-11 terrain and slope come from the 10 m DEM already
+# (the terrain and slope tilesets), so the app falls back to those below z12.
+ZOOMS = (12, 14)
 TERRAIN_TILESET, SLOPE_TILESET = "terrain_aoi_s", "slope_aoi_s"
 TERRAIN_TABLE, PNG_TABLE = "scale_tiles_terrain", "scale_tiles_png"
 REGISTER = [
@@ -191,6 +194,14 @@ def window_of(stem, wins):
     return next((w for w in wins if w[0] == cc and w[1] == r), None)
 
 
+def lists_overviews(vrt):
+    """Whether a VRT lists its members' common overview factors (`<OverviewList>`): one minted before mint_vrt did reads low zooms at 1 m."""
+    if not os.path.exists(vrt):
+        return False
+    with open(vrt, encoding="utf-8") as fh:
+        return "<OverviewList" in fh.read()
+
+
 def vrt_sources(vrt):
     """How many sources a VRT names (its `SourceFilename` elements), or -1 when there is no VRT: a mosaic of the same COGs is kept."""
     if not os.path.exists(vrt):
@@ -235,7 +246,7 @@ def mosaic(spark, c, product):
         if still:
             raise RuntimeError(f"{len(still)} COGs still do not open, for example {still[:3]}. Fix: read the part's log.")
     t1 = time.time()
-    if not bad and vrt_sources(vrt) == len(cogs):
+    if not bad and vrt_sources(vrt) == len(cogs) and lists_overviews(vrt):
         say(f"{product}: {vrt} already holds these {len(cogs)} COGs: kept")
     else:
         mint_vrt(cogs, out=vrt)
@@ -377,7 +388,7 @@ def dem_cogs(spark, c):
     bad = unreadable(cogs)
     if bad or late:
         raise RuntimeError(f"{len(cogs)} DEM COGs for {len(files)} tiles, {len(late)} not on the Volume after a minute, {len(bad)} that do not open. Fix: remove those and run the tiles step again.")
-    if vrt_sources(vrt) != len(cogs):
+    if vrt_sources(vrt) != len(cogs) or not lists_overviews(vrt):
         mint_vrt(cogs, out=vrt)
     return vrt
 

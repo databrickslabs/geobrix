@@ -11,17 +11,23 @@ from tiles import scale_terrain as S
 AOI = box(-103.8, 31.4, -103.0, 31.9)  # about Loving and Ward
 
 
-def test_the_low_zooms_read_the_whole_mosaic_at_100_m_and_each_zoom_from_z11_reads_windows_at_its_pixel_size():
+def test_each_zoom_reads_windows_of_z11_tiles_at_its_pixel_size_from_z12():
     jobs = S.jobs_for("dem.vrt", AOI)
-    assert {j.zmin for j in jobs} == set(range(8, 15)) and all(j.zmin == j.zmax for j in jobs)
-    low = [j for j in jobs if j.zmin < X.PARENT_ZOOM]
-    assert len(low) == 3 and all(j.geom is None and j.res == X.LOW_RES_M for j in low)
-    for z in range(X.PARENT_ZOOM, 15):
+    assert {j.zmin for j in jobs} == set(range(12, 15)) and all(j.zmin == j.zmax for j in jobs)
+    for z in range(12, 15):
         mine = [j for j in jobs if j.zmin == z]
         assert mine and all(j.geom and j.owner[0] == X.PARENT_ZOOM for j in mine)
         assert {j.res for j in mine} == {round(X.pixel_m(z), 3)}
-    # the finest zoom reads its windows at about 9 m, not at the DEM's 1 m (a z11 window at 1 m is over the read cap)
-    assert round(X.pixel_m(14), 1) > 8.0
+    # the coarsest window: a z11 tile and a z14 tile of margin each side, read at z12's pixel size (32 m) from the 1/8 (8 m) overview
+    assert round(X.pixel_m(12)) == 32
+
+
+def test_a_vrt_minted_before_the_overview_list_is_minted_again(tmp_path):
+    v = tmp_path / "m.vrt"
+    v.write_text("<VRTDataset><VRTRasterBand/></VRTDataset>")
+    assert not S.lists_overviews(str(v)) and not S.lists_overviews(str(tmp_path / "none.vrt"))
+    v.write_text('<VRTDataset><VRTRasterBand><OverviewList resampling="nearest">2 4 8</OverviewList></VRTRasterBand></VRTDataset>')
+    assert S.lists_overviews(str(v))
 
 
 def test_the_slope_step_makes_the_grade_and_its_overlay_on_overlapping_tiles():

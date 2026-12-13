@@ -21,8 +21,12 @@ export const SESSION_HEADER = "x-strata-session";
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 /** The response headers worth keeping: the rest (cookies, lengths, encodings, dates) belong to the connection. */
 const KEEP_HEADER = /^(content-type|cache-control|x-strata-.+|x-appkit-.+|access-control-expose-headers)$/;
-/** Not recorded: the Volume's bytes (the tiles, and a lease's product files) stay live, the tile counters are the current process's, and the menu is the app's own. */
-const SKIP = /^\/api\/(rehearse(\/|$)|recordings$|pmtiles\/|products\/|tiles\/(volume\/|stats))/;
+/**
+ * Not recorded: the Volume's bytes (the tiles, and a lease's product files) stay live, the tile counters are the current process's,
+ * and the menu is the app's own. The private content is never recorded either: whether it is shown is the switch of the deployment
+ * that plays (STRATA_PRIVATE_CONTENT), so a recording carried to another workspace can neither show it there nor hide it.
+ */
+const SKIP = /^\/api\/(rehearse(\/|$)|recordings$|pmtiles\/|products\/|tiles\/(volume\/|stats)|strata\/private\/)/;
 const ENGINE_TILE = /^\/api\/tiles\/(dbsql|rt)\//i;
 /** Recorders kept in memory, and how long an index is trusted before the folder is read again. */
 const MAX_RECORDERS = 8;

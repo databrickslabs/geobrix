@@ -37,6 +37,10 @@ async function start(rehearsal: Rehearsal, opts: { rtRecording?: string; schema?
   const app = express();
   app.use(express.json());
   app.get("/api/strata/config", (_req, res) => void res.json({ strata_schema: opts.schema ?? "a.strata" }));
+  app.get("/api/strata/private/roadmap", (_req, res) => {
+    live.calls.push("private");
+    res.status(204).end();
+  });
   app.get("/api/data/:k", (req, res) => {
     live.calls.push(req.path);
     res.setHeader("set-cookie", "session=secret");
@@ -796,4 +800,21 @@ test("a recording made on another workspace plays here: the query's schema is sw
   const miss = await post(`${url}/api/analytics/query/monster`, q("a.strata"), { "x-strata-recorded": "other-ws" });
   expect(miss.headers.get("x-strata-recorded")).toBe("miss");
   expect(await miss.json()).toMatchObject({ key: "monster", got: q("b.strata") });
+});
+
+test("the private content is never captured, and recorded mode asks the live route, whose switch decides", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  await rh.start("r");
+  await fetch(`${url}/api/strata/private/roadmap`);
+  await fetch(`${url}/api/data/a`);
+  await rh.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  expect([...root.fs.get("r")!.files.values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/a"]);
+  live.calls.length = 0;
+  const got = await fetch(`${url}/api/strata/private/roadmap`, { headers: { "x-strata-recorded": "r" } });
+  expect(got.status).toBe(204);
+  expect(got.headers.get("x-strata-recorded")).toBeNull();
+  expect(live.calls).toEqual(["private"]);
 });

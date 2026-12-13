@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from _telemetry import gauges_latest, parse_readings, read_raw, reject_readings, trend_by_gauge
+from _telemetry import fixture_trends, gauges_latest, parse_readings, read_fixture, read_raw, reject_readings, trend_by_gauge
 from pyspark.sql import functions as F
 from shapely_geo import SHAPELY
 
@@ -255,6 +255,49 @@ def test_the_trend_ends_at_the_gauge_time_of_the_newest_row(spark):
     second = [("g", sent + timedelta(minutes=10 + i), reading(values[i], hours=i * 6)) for i in range(3)]
     out = gauges_latest(parse_readings(raw_df(spark, first + second), geo=SHAPELY)).collect()[0]
     assert out.value == 4 and out.trend == "falling"
+
+
+def fixture_lines(gauge, values, step_h=6):
+    """Lines of a replay file for one gauge: `gauge_id, ts, value`, gauge time `step_h` hours apart."""
+    return [{"gauge_id": gauge, "ts": iso(T0 + timedelta(hours=i * step_h)), "value": float(v)} for i, v in enumerate(values)]
+
+
+def write_fixture(folder, name, lines):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
+def test_a_partial_replay_keeps_the_trend_of_the_whole_replay_file(spark, tmp_path):
+    # The file falls over its day and ends rising for a few hours: a full replay ends "falling" by the least-squares line.
+    values = [20, 18, 15, 11, 8, 9]
+    write_fixture(tmp_path, "usgs_2026-12-10.jsonl", fixture_lines("g", values) + fixture_lines("other", [5, 5, 5, 5, 5, 5]))
+    fixture = read_fixture(spark, str(tmp_path))
+    assert {r.gauge_id: r.trend for r in fixture_trends(fixture).collect()} == {"g": "falling", "other": "flat"}
+    sent = T0 + timedelta(days=3)
+    full = [("g", sent + timedelta(minutes=i), reading(v, hours=i * 6)) for i, v in enumerate(values)]
+    again = [("g", sent + timedelta(minutes=10 + i), reading(v, hours=i * 6)) for i, v in enumerate(values[:3])]
+    for sent_rows in (full[:2], full[4:], full, full + again):  # the first lines, the last two (rising alone), all, a second run started
+        tele = parse_readings(raw_df(spark, sent_rows), geo=SHAPELY)
+        live = gauges_latest(tele).collect()[0].trend
+        out = gauges_latest(tele, fixture=fixture).collect()[0]
+        assert out.trend == "falling", (len(sent_rows), live)
+        assert out.value == sent_rows[-1][2]["value"]  # the newest reading stays live
+    # the last lines alone rise: the live rule follows the replay, the pinned one does not
+    assert gauges_latest(parse_readings(raw_df(spark, full[4:]), geo=SHAPELY)).collect()[0].trend == "rising"
+
+
+def test_a_gauge_outside_the_replay_file_keeps_its_own_trend(spark, tmp_path):
+    write_fixture(tmp_path, "usgs_2026-12-10.jsonl", fixture_lines("g", [1, 2, 3, 4]))
+    rows = [("live", T0 + timedelta(minutes=i), reading(v, hours=i * 6)) for i, v in enumerate([9, 7, 5, 3])]
+    out = {r.gauge_id: r.trend for r in gauges_latest(parse_readings(raw_df(spark, rows), geo=SHAPELY), fixture=read_fixture(spark, str(tmp_path))).collect()}
+    assert out == {"live": "falling"}
+
+
+def test_the_newest_replay_file_is_the_one_pinned_and_none_without_a_file(spark, tmp_path):
+    write_fixture(tmp_path, "usgs_2026-12-09.jsonl", fixture_lines("g", [1, 2, 3, 4]))
+    write_fixture(tmp_path, "usgs_2026-12-10.jsonl", fixture_lines("g", [4, 3, 2, 1]))
+    assert [r.trend for r in fixture_trends(read_fixture(spark, str(tmp_path))).collect()] == ["falling"]
+    assert read_fixture(spark, str(tmp_path / "empty")) is None
 
 
 def test_gauges_latest_tie_is_the_same_on_every_run(spark):

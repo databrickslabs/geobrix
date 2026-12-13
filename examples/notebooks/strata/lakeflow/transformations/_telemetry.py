@@ -7,7 +7,8 @@ The payload is the reading as JSON: `value`, `unit`, `parameter`, `lon`, `lat`, 
 gauge recorded it). `parse_readings` reads those paths into columns and builds the point. A row whose payload has a field of the
 wrong type (a text `value`, a nested `lon`, a `source_ts` that is no time, a position off the globe) does not stop the stream:
 `reject_readings` gives those rows, with the field names, for the table `telemetry_rejects`. A field that is missing, or
-JSON null, is not wrong: it is null in the silver row. `trend_by_gauge` is the slope of the last 24 hours of each gauge.
+JSON null, is not wrong: it is null in the silver row. `trend_by_gauge` is the slope of the last 24 hours of each gauge; for
+a gauge of the replay file the app sends, `gauges_latest` takes it from the file itself, so it does not move with the replay.
 Each function takes the `geo` stand-in of `_geo.py`, so the logic runs on the host.
 """
 
@@ -120,11 +121,36 @@ def trend_by_gauge(readings, hours=WINDOW_HOURS, band=DEAD_BAND, anchors=None):
     return g.select("gauge_id", trend.alias("trend"))
 
 
-def gauges_latest(telemetry):
+FIXTURE_SCHEMA = "gauge_id string, ts string, value double"
+
+
+def read_fixture(spark, folder):
+    """`gauge_id, ts, value` of the newest replay file `usgs_*.jsonl` in `folder` (the file the app replays), or None when there is none."""
+    try:
+        rows = spark.read.schema(FIXTURE_SCHEMA).json(f"{folder}/usgs_*.jsonl").select("*", F.col("_metadata.file_name").alias("_file"))
+    except Exception as e:  # noqa: BLE001 - no replay file yet: the live trend is kept
+        print(f"no replay file in {folder} ({type(e).__name__}); the trend follows the readings", flush=True)
+        return None
+    newest = rows.agg(F.max("_file").alias("_file"))  # the date in the name sorts as text, as the app picks it
+    return rows.join(newest, "_file").select("gauge_id", "ts", "value")
+
+
+def fixture_trends(fixture):
+    """`gauge_id, trend` over the readings of the replay file itself (`gauge_id, ts, value` rows): the trend a full replay ends with.
+
+    The app sends this file through Zerobus, so the readings in `telemetry` are its lines, sent once, in part or more than once. A
+    trend taken from them follows how much was replayed; a trend taken from the file is the same on every run."""
+    return trend_by_gauge(fixture.select("gauge_id", F.to_timestamp("ts").alias("t"), F.col("value").cast("double").alias("value")))
+
+
+def gauges_latest(telemetry, fixture=None):
     """`gauge_id, ts, value, trend, geom`: the newest reading of each gauge (by send time) and its 24 h trend.
 
-    The trend window ends at the gauge time of that newest row, so a replay that starts again shows the trend of its own
-    first readings, not of the end of the run before.
+    With `fixture` (the replay file's rows, `read_fixture`), a gauge of the file has the trend of the file's 24 hours, pinned:
+    the newest reading and its position are live, and the trend, which the screening and the Genie answers count, does not move with
+    the replay. A gauge that is not in the file, or every gauge with no `fixture`, has the trend of its own readings: the window ends
+    at the gauge time of the newest row, so a replay that starts again shows the trend of its own first readings, not of the end
+    of the run before.
     """
     # ties on both times are the same reading sent twice: the value makes the pick the same on every run
     newest = Window.partitionBy("gauge_id").orderBy(F.col("ts").desc(), F.col("source_ts").desc(), F.col("value").desc())
@@ -137,4 +163,8 @@ def gauges_latest(telemetry):
         telemetry.select("gauge_id", F.col("source_ts").alias("t"), "value"),
         anchors=last.select("gauge_id", F.col("source_ts").alias("t_max")),
     )
-    return last.join(trend, "gauge_id", "left").select("gauge_id", "ts", "value", "trend", "geom")
+    out = last.join(trend, "gauge_id", "left")
+    if fixture is not None:
+        pinned = fixture.select("gauge_id").distinct().join(fixture_trends(fixture), "gauge_id", "left").select("gauge_id", F.col("trend").alias("_pinned"), F.lit(True).alias("_in_fixture"))
+        out = out.join(pinned, "gauge_id", "left").withColumn("trend", F.when(F.col("_in_fixture"), F.col("_pinned")).otherwise(F.col("trend")))
+    return out.select("gauge_id", "ts", "value", "trend", "geom")

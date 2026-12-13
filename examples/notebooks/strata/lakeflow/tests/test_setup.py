@@ -1,0 +1,181 @@
+"""The one-run setup (strata_lf_setup), the pre-show check, the reset job and the run target that brings a workspace up from nothing."""
+
+import types
+from pathlib import Path
+
+import yaml
+from setup import app_task, reset_task, telemetry_seed
+from verify import probes
+
+LAKEFLOW = Path(__file__).resolve().parent.parent
+BUNDLE = yaml.safe_load((LAKEFLOW / "databricks.yml").read_text())
+APP_BUNDLE = yaml.safe_load((LAKEFLOW.parent.parent.parent / "apps" / "strata" / "databricks.yml").read_text())
+
+
+def _tasks(job):
+    return {t["task_key"]: t for t in BUNDLE["resources"]["jobs"][job]["tasks"]}
+
+
+def _deps(t):
+    return {d["task_key"] for d in t.get("depends_on", [])}
+
+
+def _param(t, flag):
+    p = t["spark_python_task"]["parameters"]
+    return p[p.index(flag) + 1]
+
+
+# --- the setup job -------------------------------------------------------------------------------------------------------
+
+
+def test_setup_makes_the_objects_and_gauges_latest_before_the_data_job_and_ends_with_the_preshow_check():
+    t = _tasks("strata_lf_setup")
+    assert "depends_on" not in t["objects"] and t["objects"]["spark_python_task"]["python_file"] == "./verify/verify_task.py"
+    assert _deps(t["telemetry_setup"]) == {"objects"} and _deps(t["telemetry_first"]) == {"telemetry_setup"}
+    # the gold functions of the serving task read gauges_latest, so a first telemetry update comes before strata_lf_job
+    assert _deps(t["data"]) == {"telemetry_first"} and "strata_lf_job" in t["data"]["run_job_task"]["job_id"]
+    for k in ("telemetry_first", "telemetry"):
+        assert "strata_lf_telemetry" in t[k]["pipeline_task"]["pipeline_id"]
+    assert _deps(t["seed"]) == {"data"} and _deps(t["telemetry"]) == {"seed"} and _deps(t["genie_ask"]) == {"telemetry"}
+    assert _param(t["genie_ask"], "--steps") == "ask"
+    assert _deps(t["app"]) == {"data"} and _deps(t["serving_grant"]) == {"app"} and _deps(t["telemetry_grant"]) == {"app", "telemetry"}
+    assert "strata_lf_serving_grant" in t["serving_grant"]["run_job_task"]["job_id"]
+    assert "strata_lf_telemetry_grant" in t["telemetry_grant"]["run_job_task"]["job_id"]
+    assert _deps(t["preshow"]) == {"genie_ask", "serving_grant", "telemetry_grant"} and "strata_lf_preshow" in t["preshow"]["run_job_task"]["job_id"]
+    for k, task in t.items():
+        if "spark_python_task" in task:
+            assert task["max_retries"] == 0 and task["disable_auto_optimization"] is True, k
+
+
+def test_the_preshow_and_reset_jobs_install_no_wheel_so_they_start_fast():
+    jobs = BUNDLE["resources"]["jobs"]
+    pre = _tasks("strata_lf_preshow")["verify"]
+    assert "--preshow" in pre["spark_python_task"]["parameters"] and "--strict" in pre["spark_python_task"]["parameters"]
+    assert "dependencies" not in jobs["strata_lf_preshow"]["environments"][0]["spec"]
+    reset = jobs["strata_lf_reset"]["environments"][0]["spec"]["dependencies"]
+    assert all("gbx_wheel" not in d for d in reset) and any(d.startswith("psycopg") for d in reset)
+    assert _tasks("strata_lf_reset")["reset"]["timeout_seconds"] <= 600
+
+
+def test_the_run_target_makes_its_warehouse_and_ships_the_app_with_the_bundle():
+    run = BUNDLE["targets"]["run"]
+    wh = run["resources"]["sql_warehouses"]["strata_sql"]
+    assert wh["enable_serverless_compute"] is True and wh["warehouse_type"] == "PRO" and wh["auto_stop_mins"] <= 15
+    assert run["variables"]["warehouse_id"] == "${resources.sql_warehouses.strata_sql.id}"
+    assert run["variables"]["app_source_path"] == "${workspace.file_path}/apps/strata"
+    assert run["sync"]["paths"] == [".", "../../../apps/strata"]
+    assert "../../../apps/strata/client/src/generated/sources.json" in run["sync"]["include"]
+    # the switches have empty defaults: nothing workspace-specific is committed
+    for name in ("rt_recording", "show_recordings", "app_source_path"):
+        assert BUNDLE["variables"][name]["default"] == ""
+    assert BUNDLE["variables"]["private_content"]["default"] == "0"
+
+
+# --- the app task ---------------------------------------------------------------------------------------------------------
+
+
+def _ns(**kw):
+    base = dict(catalog="c", schema="strata", volume="data", warehouse_id="wh1", rt_warehouse_id="", private_content="0", rt_recording="")
+    return types.SimpleNamespace(**{**base, **kw})
+
+
+def test_the_app_spec_comes_from_the_app_bundle_with_the_setup_values_filled():
+    spec = app_task.app_spec(APP_BUNDLE, app_task.app_values(_ns(rt_recording="rehearsal-x"), "projects/p/branches/b", "projects/p/branches/b/databases/d", "sp1"))
+    names = {r["name"]: r for r in spec["resources"]}
+    assert names["sql-warehouse-id"]["sql_warehouse"]["id"] == "wh1"
+    assert names["data-volume"]["uc_securable"] == {"securable_type": "VOLUME", "securable_full_name": "c.strata.data", "permission": "READ_VOLUME"}
+    assert names["postgres"]["postgres"]["branch"] == "projects/p/branches/b" and names["genie-space-id"]["genie_space"]["space_id"] == "sp1"
+    env = {e["name"]: e for e in spec["env_vars"]}
+    assert env["STRATA_REHEARSAL"]["value"] == "0" and env["STRATA_RT_RECORDING"]["value"] == "rehearsal-x"
+    assert env["STRATA_PRIVATE_CONTENT"]["value"] == "0"
+    assert spec["command"] == ["node", "dist/server/index.js"] and set(spec["user_api_scopes"]) == {"genie", "sql"}
+    # no RT warehouse: its resource and the variable that reads it are left out, not sent empty
+    assert "rt-warehouse-id" not in names and "STRATA_RT_WAREHOUSE_ID" not in env and spec["dropped"] == ["rt-warehouse-id"]
+    assert "${" not in str(spec)
+
+
+def test_an_rt_warehouse_is_kept_when_there_is_one():
+    spec = app_task.app_spec(APP_BUNDLE, app_task.app_values(_ns(rt_warehouse_id="rt1"), "b", "d", "sp"))
+    assert {r["name"] for r in spec["resources"]} >= {"rt-warehouse-id"} and spec["dropped"] == []
+    assert any(e["name"] == "STRATA_RT_WAREHOUSE_ID" for e in spec["env_vars"])
+
+
+def test_the_app_task_names_what_the_deploy_lacks():
+    spec = app_task.app_spec(APP_BUNDLE, app_task.app_values(_ns(), "b", "d", ""))
+    problems = app_task.missing_inputs(spec, set())
+    assert any("sources.json" in p and "pnpm" in p for p in problems)
+    assert any("genie-space-id" in p for p in problems)
+    ok = app_task.app_spec(APP_BUNDLE, app_task.app_values(_ns(), "b", "d", "sp"))
+    assert app_task.missing_inputs(ok, {"client/src/generated/sources.json"}) == []
+
+
+def test_fill_refuses_a_variable_the_setup_does_not_set():
+    try:
+        app_task.fill("${var.nope}", {})
+    except KeyError as e:
+        assert "nope" in str(e)
+    else:
+        raise AssertionError("expected a KeyError")
+
+
+# --- the seed and the reset ------------------------------------------------------------------------------------------------
+
+
+def test_the_seed_takes_the_newest_replay_file_and_marks_its_rows_as_not_sent():
+    assert telemetry_seed.newest_replay(["usgs_2026-12-11.jsonl", "usgs_2026-12-12.jsonl", "x.json"]) == "usgs_2026-12-12.jsonl"
+    assert telemetry_seed.newest_replay([]) is None
+    sql = telemetry_seed.seed_sql("c.s.telemetry_raw", "/Volumes/c/s/data/replay/usgs_2026-12-12.jsonl")
+    assert "CAST(NULL AS TIMESTAMP) AS ingested_at" in sql and "'source_ts', ts" in sql and "to_timestamp(ts) AS ts" in sql
+    assert telemetry_seed.seeded_sql("t").endswith("WHERE ingested_at IS NULL")
+
+
+def test_the_reset_deletes_only_what_the_app_sent_and_every_saved_area():
+    assert reset_task.telemetry_sql("c", "s") == "DELETE FROM c.s.telemetry_raw WHERE ingested_at IS NOT NULL"
+    # annotations first: they reference the saved areas
+    assert reset_task.PG_RESET == ("DELETE FROM public.annotation", "DELETE FROM public.saved_aoi")
+
+
+# --- the pre-show check ------------------------------------------------------------------------------------------------------
+
+
+def test_a_red_row_has_a_fix_line_and_info_rows_never_count():
+    out = probes.preshow_rows([
+        probes.Check("warehouse", "ok", "strata-sql RUNNING"),
+        probes.Check("tiles", "missing", "2 missing"),
+        probes.Check("gauges", "unknown", "boom", "a fix of its own"),
+        probes.Check("mcp", "info", "missing (the talk does not use it)"),
+    ])
+    lines = out.splitlines()
+    assert lines[0].startswith("GREEN") and lines[1].startswith("RED") and "Fix: " + probes.FIXES["tiles"] in lines[2]
+    assert "Fix: a fix of its own" in lines[4] and lines[5].startswith("INFO")
+    assert out.rstrip().endswith("2 RED: 4 checks")
+    assert probes.preshow_rows([probes.Check("app", "ok", "x")]).rstrip().endswith("ALL GREEN: 1 checks")
+
+
+def test_rt_is_green_live_or_from_a_recording_and_red_with_neither():
+    assert probes.rt_preshow({"id": "r", "name": "strata-rt", "warehouse_type": "REALTIME", "state": "RUNNING"}, "", None).status == "ok"
+    assert probes.rt_preshow({"id": "r", "warehouse_type": "PRO"}, "", None).status == "missing"
+    rec = probes.rt_preshow(None, "rehearsal-x", False)
+    assert rec.status == "ok" and "rehearsal-x" in rec.detail and "offers no REALTIME" in rec.detail
+    assert probes.rt_preshow(None, "", False).status == "missing"
+
+
+def test_the_tiles_check_names_each_missing_archive():
+    assert probes.missing_tiles([f"{t}.pmtiles" for t in probes.HERO_TILESETS]) == []
+    assert probes.missing_tiles(["naip.pmtiles", "naip.pmtiles.tmp"]) == [t for t in probes.HERO_TILESETS if t != "naip"]
+
+
+def test_every_preshow_check_has_a_default_fix_and_one_that_raises_is_red():
+    names = {fn.__name__.removeprefix("check_").removesuffix("_preshow").removesuffix("_warm").removesuffix("_info") for fn in probes.PRESHOW_CHECKS}
+    assert names - {"mcp"} <= set(probes.FIXES)
+
+    class W:
+        api_client = types.SimpleNamespace(do=lambda *a, **k: (_ for _ in ()).throw(TimeoutError()))
+
+        def get_workspace_id(self):
+            raise TimeoutError()
+
+    out = probes.run_preshow(W(), None, {"catalog": "c", "schema": "s", "volume": "v", "warehouse_id": "w"})
+    assert len(out) == len(probes.PRESHOW_CHECKS)
+    by = {c.name: c for c in out}
+    assert by["warehouse"].status == "unknown" and by["app"].status == "missing"

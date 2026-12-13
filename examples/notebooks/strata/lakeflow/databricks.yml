@@ -61,6 +61,17 @@ variables:
   replay_step_minutes: {default: "30"}
   # The Databricks App whose service principal the grant jobs grant.
   app_name: {default: strata}
+  # The workspace folder of the app's source, which strata_lf_setup deploys the app from. The run target syncs the app with the
+  # bundle and sets it; empty (dev) leaves the app to gbx:app:deploy.
+  app_source_path: {default: ""}
+  # The Lakehouse//RT beat: empty runs it live on rt_warehouse_id. A recording's name (one made where RT runs, for example on the
+  # workspace the talk was rehearsed on) makes the app answer the RT calls from it, while every other step stays live.
+  rt_recording: {default: ""}
+  # The recordings the pre-show check looks for on the Volume (<volume>/recordings/<name>), as a comma list: the fallback for the
+  # whole talk and the RT recording.
+  show_recordings: {default: ""}
+  # "1" serves the optional private content file in the app; only a git-ignored override sets it, on the one workspace that may show it.
+  private_content: {default: "0"}
   # The serving task's steps (gold, functions, comments, rt, lakebase, check, measure), as a comma list. Empty runs all but measure.
   serving_steps: {default: ""}
   # The genie task's steps (seed, ask), as a comma list. Empty runs both.
@@ -2339,14 +2350,181 @@ resources:
               - ${var.gbx_wheel}[databricks]
               - "psycopg[binary]>=3.2,<4"
 
+    # One run brings the demo up on a workspace from nothing: `databricks bundle deploy -t run`, then
+    # `databricks bundle run strata_lf_setup -t run`. It makes the schema and the Volume, the Zerobus table and a first telemetry update
+    # (the gold functions read gauges_latest), runs strata_lf_job (data, tiles, rasters, terrain, change, serving with the Lakebase
+    # project and catalog, Genie), gives the gauges their history, asks the agent again, deploys the app and grants it, and ends with
+    # the pre-show check. Each step is idempotent: a second run reuses what is there. The SQL warehouse is a resource of the run target.
+    strata_lf_setup:
+      name: strata_lf_setup
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: objects
+          max_retries: 0
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./verify/verify_task.py
+            parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}",
+                         "--warehouse-id", "${var.warehouse_id}", "--rt-warehouse-id", "${var.rt_warehouse_id}",
+                         "--lakebase-project", "${var.lakebase_project}", "--region", "${var.region}", "--zerobus-endpoint", "${var.zerobus_endpoint}"]
+          environment_key: setup_light_env
+        - task_key: telemetry_setup
+          depends_on: [{task_key: objects}]
+          max_retries: 0
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./ingest/raw_table.py
+            parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}"]
+          environment_key: setup_light_env
+        # gauges_latest must exist before the gold functions are made; an empty one is enough, the seed below fills it
+        - task_key: telemetry_first
+          depends_on: [{task_key: telemetry_setup}]
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.strata_lf_telemetry.id}
+        - task_key: data
+          depends_on: [{task_key: telemetry_first}]
+          run_job_task:
+            job_id: ${resources.jobs.strata_lf_job.id}
+        - task_key: seed
+          depends_on: [{task_key: data}]
+          max_retries: 0
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./setup/telemetry_seed.py
+            parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}"]
+          environment_key: setup_light_env
+        - task_key: telemetry
+          depends_on: [{task_key: seed}]
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.strata_lf_telemetry.id}
+        # the agent's answers count falling gauges: asked again once the gauges have their trend
+        - task_key: genie_ask
+          depends_on: [{task_key: telemetry}]
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./genie/genie_task.py
+            parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}", "--steps", "ask",
+                         "--warehouse-id", "${var.warehouse_id}", "--gbx-uc-schema", "${var.gbx_uc_schema}"]
+          environment_key: setup_env
+        - task_key: app
+          depends_on: [{task_key: data}]
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3600
+          spark_python_task:
+            python_file: ./setup/app_task.py
+            parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}",
+                         "--app-source", "${var.app_source_path}", "--warehouse-id", "${var.warehouse_id}",
+                         "--rt-warehouse-id", "${var.rt_warehouse_id}", "--genie-space-id", "${var.genie_space_id}",
+                         "--lakebase-project", "${var.lakebase_project}", "--lakebase-branch", "${var.lakebase_branch}",
+                         "--lakebase-database", "${var.lakebase_database}", "--lakebase-catalog", "${var.lakebase_catalog}",
+                         "--private-content", "${var.private_content}", "--rt-recording", "${var.rt_recording}"]
+          environment_key: setup_env
+        - task_key: serving_grant
+          depends_on: [{task_key: app}]
+          run_job_task:
+            job_id: ${resources.jobs.strata_lf_serving_grant.id}
+        - task_key: telemetry_grant
+          depends_on: [{task_key: app}, {task_key: telemetry}]
+          run_job_task:
+            job_id: ${resources.jobs.strata_lf_telemetry_grant.id}
+        - task_key: preshow
+          depends_on: [{task_key: genie_ask}, {task_key: serving_grant}, {task_key: telemetry_grant}]
+          run_job_task:
+            job_id: ${resources.jobs.strata_lf_preshow.id}
+      environments:
+        - environment_key: setup_env
+          spec:
+            environment_version: "6"
+            dependencies:
+              - ${var.gbx_wheel}[databricks]
+        # no wheel: the step reads and writes tables and calls the workspace APIs only, so it starts in seconds
+        - environment_key: setup_light_env
+          spec:
+            environment_version: "6"
+
+    # The pre-show check: one line per dependency of the talk (the warehouses, Lakehouse//RT or its recording, Lakebase, Zerobus, the
+    # app, the Genie space, the tiles, the recordings, the gauges and the data's age), green or red, and a Fix line under each red. It
+    # starts the SQL warehouse, so it warms it too. `databricks bundle run strata_lf_preshow -t run`; it fails while anything is red.
+    strata_lf_preshow:
+      name: strata_lf_preshow
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: verify
+          max_retries: 0
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: ./verify/verify_task.py
+            parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}",
+                         "--warehouse-id", "${var.warehouse_id}", "--rt-warehouse-id", "${var.rt_warehouse_id}",
+                         "--lakebase-project", "${var.lakebase_project}", "--lakebase-catalog", "${var.lakebase_catalog}",
+                         "--genie-space-id", "${var.genie_space_id}", "--region", "${var.region}", "--zerobus-endpoint", "${var.zerobus_endpoint}",
+                         "--app-name", "${var.app_name}", "--rt-recording", "${var.rt_recording}", "--recordings", "${var.show_recordings}",
+                         "--preshow", "--strict"]
+          environment_key: preshow_env
+      environments:
+        - environment_key: preshow_env
+          spec:
+            environment_version: "6"
+
+    # Back to the opening state in under 2 minutes: the saved areas and the annotations cleared in Lakebase, the readings the app sent
+    # deleted from telemetry_raw (the gauge history stays), and the replay stopped so the next start sends the file from its first line.
+    # `databricks bundle run strata_lf_reset -t run`.
+    strata_lf_reset:
+      name: strata_lf_reset
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: reset
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 600
+          spark_python_task:
+            python_file: ./setup/reset_task.py
+            parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}",
+                         "--warehouse-id", "${var.warehouse_id}", "--lakebase-project", "${var.lakebase_project}",
+                         "--lakebase-branch", "${var.lakebase_branch}", "--lakebase-database", "${var.lakebase_database}",
+                         "--lakebase-catalog", "${var.lakebase_catalog}", "--app-name", "${var.app_name}"]
+          environment_key: reset_env
+      environments:
+        # no wheel, so the task starts fast: the Postgres driver only
+        - environment_key: reset_env
+          spec:
+            environment_version: "6"
+            dependencies:
+              - "psycopg[binary]>=3.2,<4"
+
 targets:
   # No `mode: development` on purpose: dev mode force-prefixes every resource with
   # "[dev <user>]", which we don't want for a showcase. Omitting mode deploys with clean,
   # unprefixed resource names.
   dev:
     default: true
-  # The workspace the demo runs from. Set its CLI profile, warehouses and wheel path in the override file.
+  # The workspace the demo runs from. Set its CLI profile and wheel path in the override file (see PRESENTER.md).
+  # It brings everything up from nothing: the SQL warehouse is a resource here, the app's source travels with the bundle, and
+  # strata_lf_setup makes the rest. A Lakehouse//RT warehouse is added in the override where the workspace offers the type.
   run:
     variables:
       catalog: geospatial_catalog
       gbx_wheel: /Volumes/geospatial_catalog/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl
+      warehouse_id: ${resources.sql_warehouses.strata_sql.id}
+      app_source_path: ${workspace.file_path}/apps/strata
+    resources:
+      sql_warehouses:
+        strata_sql:
+          name: strata-sql
+          warehouse_type: PRO
+          enable_serverless_compute: true
+          cluster_size: 2X-Small
+          min_num_clusters: 1
+          max_num_clusters: 2
+          auto_stop_mins: 10
+    # The app's source is uploaded with the bundle (the setup job deploys it from there); the drawer sources are built in the repo
+    # before the deploy and are not committed, so they are named here. node_modules and dist are git-ignored and stay out.
+    sync:
+      paths:
+        - .
+        - ../../../apps/strata
+      include:
+        - ../../../apps/strata/client/src/generated/sources.json

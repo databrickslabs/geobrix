@@ -4,11 +4,14 @@ The helpers up to `report_rows` are pure (no workspace calls) and unit-tested. `
 reports `ok`, `missing` or `unknown` and never raises, so one broken probe does not hide the others.
 """
 
+import os
 import socket
+import time
 from collections import namedtuple
 from datetime import datetime, timezone
 
-Check = namedtuple("Check", "name status detail")
+# fix: the line printed under a red check in the pre-show form (empty: the default fix of that check, FIXES)
+Check = namedtuple("Check", "name status detail fix", defaults=("",))
 
 STATUSES = ("ok", "missing", "unknown")
 
@@ -213,6 +216,227 @@ def run_all(w, spark, cfg):
     out = []
     for fn in CHECKS:
         name = fn.__name__.removeprefix("check_")
+        try:
+            out.append(fn(w, spark, cfg))
+        except Exception as exc:  # noqa: BLE001
+            out.append(Check(name, "unknown", _err(exc)))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------- the pre-show check
+#
+# `--preshow` runs these instead of the feature probes above: one row per dependency of the talk, green or red, and a Fix line under
+# each red. `info` rows (a feature the talk does not use) never turn the check red.
+
+# The tile archives the hero tier serves from the Volume (<volume>/tiles/<name>.pmtiles).
+HERO_TILESETS = ("vector_basin", "naip", "naip_2012", "hillshade", "slope", "terrain", "change", "viewshed", "contours")
+
+FIXES = {
+    "warehouse": "deploy the run target (it makes the warehouse strata-sql), or set warehouse_id in the override to one that exists",
+    "rt": "add a REALTIME warehouse in the override (PRESENTER.md, Lakehouse//RT) where the workspace offers the type; else set rt_recording "
+    "to a recording made where RT runs, and copy it to <volume>/recordings",
+    "lakebase": "run strata_lf_setup (the serving task's lakebase step makes the project and the catalog); a catalog a cleanup removed is "
+    "made again by the same run",
+    "zerobus": "set region (or zerobus_endpoint) in the override; Zerobus must be enabled on the workspace",
+    "app": "run strata_lf_setup (its app task deploys the app); a stopped app starts with `databricks apps start <app>`",
+    "genie": "run strata_lf_setup (strata_lf_job's genie task makes the space)",
+    "tiles": "run strata_lf_setup; one archive alone: strata_lf_job with --only tiles, raster_tiles, terrain_tiles or change",
+    "recordings": "copy the recording to <volume>/recordings/<name> (PRESENTER.md, Recordings); a job cannot read another workspace's Volume",
+    "gauges": "run strata_lf_setup (its seed and telemetry tasks fill gauges_latest), or one update: databricks bundle run strata_lf_telemetry",
+    "freshness": "run strata_lf_job (land keeps a copy younger than max_age_days, so a second run is quick)",
+}
+
+STATUS_WORD = {"ok": "green", "missing": "red", "unknown": "red", "info": "info"}
+
+
+def preshow_rows(checks):
+    """The printed pre-show table: `GREEN|RED|INFO  name  detail`, and a `Fix:` line under each red."""
+    width = max([len("check")] + [len(c.name) for c in checks])
+    lines = []
+    for c in checks:
+        word = STATUS_WORD.get(c.status, "red")
+        lines.append(f"{word.upper():<5}  {c.name.ljust(width)}  {c.detail}")
+        if word == "red":
+            lines.append(f"{'':<5}  {''.ljust(width)}  Fix: {c.fix or FIXES.get(c.name, 'see PRESENTER.md')}")
+    reds = sum(STATUS_WORD.get(c.status, "red") == "red" for c in checks)
+    lines.append(f"\n{'ALL GREEN' if not reds else f'{reds} RED'}: {len(checks)} checks")
+    return "\n".join(lines)
+
+
+def missing_tiles(names, wanted=HERO_TILESETS):
+    have = {n[: -len(".pmtiles")] for n in names if n.endswith(".pmtiles")}
+    return [t for t in wanted if t not in have]
+
+
+def rt_preshow(warehouse, rt_recording, offered):
+    """The RT row from the configured warehouse (`None` when none), the RT recording and whether the workspace offers the type."""
+    if warehouse is not None:
+        if str(warehouse.get("warehouse_type", "")).upper() != "REALTIME":
+            return Check("rt", "missing", f"{warehouse.get('id')} is a {warehouse.get('warehouse_type')} warehouse, not REALTIME")
+        return Check("rt", "ok", f"live on {warehouse.get('name')} ({warehouse.get('state')})")
+    if rt_recording:
+        note = "the workspace offers no REALTIME type" if offered is False else "no RT warehouse is set"
+        return Check("rt", "ok", f"plays from the recording {rt_recording} ({note})")
+    return Check("rt", "missing", "no RT warehouse and no rt_recording" + ("; the workspace offers no REALTIME type" if offered is False else ""))
+
+
+def _warehouse(w, wid):
+    return w.api_client.do("GET", f"/api/2.0/sql/warehouses/{wid}")
+
+
+def realtime_offered(w):
+    """True or False from the workspace's warehouse settings (an admin call), None when they cannot be read."""
+    try:
+        types = w.api_client.do("GET", "/api/2.0/sql/config/warehouses").get("enabled_warehouse_types") or []
+    except Exception:  # noqa: BLE001 - not an admin
+        return None
+    return any(t.get("warehouse_type") == "REALTIME" and t.get("enabled") for t in types)
+
+
+def check_warehouse_warm(w, spark, cfg, wait_s=180):
+    """The SQL warehouse exists; it is started, and the check waits until it runs (the warm-up)."""
+    wid = cfg.get("warehouse_id")
+    if not wid:
+        return Check("warehouse", "missing", "no warehouse_id")
+    wh = _warehouse(w, wid)
+    if wh.get("state") not in ("RUNNING", "STARTING"):
+        w.api_client.do("POST", f"/api/2.0/sql/warehouses/{wid}/start")
+    t0 = time.time()
+    while wh.get("state") != "RUNNING" and time.time() - t0 < wait_s:
+        time.sleep(5)
+        wh = _warehouse(w, wid)
+    if wh.get("state") != "RUNNING":
+        return Check("warehouse", "missing", f"{wh.get('name')} is {wh.get('state')} after {wait_s}s")
+    return Check("warehouse", "ok", f"{wh.get('name')} RUNNING ({wh.get('cluster_size')}, warm)")
+
+
+def check_rt_preshow(w, spark, cfg):
+    wid = cfg.get("rt_warehouse_id")
+    wh = None
+    if wid:
+        wh = _warehouse(w, wid)
+        if wh.get("state") not in ("RUNNING", "STARTING"):
+            w.api_client.do("POST", f"/api/2.0/sql/warehouses/{wid}/start")
+            wh["state"] = "STARTING"
+    return rt_preshow(wh, cfg.get("rt_recording"), realtime_offered(w))
+
+
+def check_lakebase_preshow(w, spark, cfg):
+    project = cfg.get("lakebase_project") or "strata"
+    catalog = cfg.get("lakebase_catalog") or f"{cfg['schema']}_lb"
+    try:
+        p = w.api_client.do("GET", f"/api/2.0/postgres/projects/{project}")
+    except Exception as exc:  # noqa: BLE001
+        return Check("lakebase", "missing", f"project {project}: {_err(exc)}")
+    try:
+        w.api_client.do("GET", f"/api/2.0/postgres/catalogs/{catalog}")
+    except Exception as exc:  # noqa: BLE001
+        return Check("lakebase", "missing", f"project {project} ok; catalog {catalog}: {_err(exc)}")
+    return Check("lakebase", "ok", f"project {project} ({(p.get('status') or {}).get('default_branch', 'branch ?')}), catalog {catalog}")
+
+
+def check_app(w, spark, cfg):
+    name = cfg.get("app_name") or "strata"
+    try:
+        app = w.api_client.do("GET", f"/api/2.0/apps/{name}")
+    except Exception as exc:  # noqa: BLE001
+        return Check("app", "missing", f"{name}: {_err(exc)}")
+    status = (app.get("app_status") or {}).get("state")
+    compute = (app.get("compute_status") or {}).get("state")
+    dep = ((app.get("active_deployment") or {}).get("status") or {}).get("state")
+    detail = f"{name}: app {status}, compute {compute}, deployment {dep}"
+    ok = status == "RUNNING" and compute == "ACTIVE" and dep == "SUCCEEDED"
+    return Check("app", "ok" if ok else "missing", detail)
+
+
+def check_genie_preshow(w, spark, cfg):
+    want = cfg.get("genie_space_id")
+    title = f"Strata screening - {cfg['schema']}"
+    page, token, found = None, None, []
+    while True:
+        page = w.api_client.do("GET", "/api/2.0/genie/spaces", query={"page_size": 100, **({"page_token": token} if token else {})}) or {}
+        found += [s for s in page.get("spaces", []) if (want and s.get("space_id") == want) or (not want and s.get("title") == title)]
+        token = page.get("next_page_token")
+        if not token:
+            break
+    if not found:
+        return Check("genie", "missing", f"no space {want or repr(title)}")
+    return Check("genie", "ok", f"{found[0].get('title')}")
+
+
+def _volume(cfg, *parts):
+    return "/".join([f"/Volumes/{cfg['catalog']}/{cfg['schema']}/{cfg['volume']}", *parts])
+
+
+def check_tiles(w, spark, cfg):
+    folder = _volume(cfg, "tiles")
+    names = os.listdir(folder) if os.path.isdir(folder) else []
+    gone = missing_tiles(names)
+    if gone:
+        return Check("tiles", "missing", f"{len(gone)} of {len(HERO_TILESETS)} archives missing in {folder}: {', '.join(gone)}")
+    return Check("tiles", "ok", f"{len(HERO_TILESETS)} archives in {folder}")
+
+
+def check_recordings(w, spark, cfg):
+    names = [n.strip() for n in (cfg.get("recordings") or "").split(",") if n.strip()]
+    if cfg.get("rt_recording") and cfg["rt_recording"] not in names:
+        names.append(cfg["rt_recording"])
+    if not names:
+        return Check("recordings", "missing", "no recording named (show_recordings, rt_recording): the talk has no recorded fallback")
+    folder = _volume(cfg, "recordings")
+    have, gone = [], []
+    for n in names:
+        path = f"{folder}/{n}"
+        files = [f for f in os.listdir(path) if f.endswith(".json")] if os.path.isdir(path) else []
+        (have if files else gone).append(f"{n} ({len(files)} files)" if files else n)
+    if gone:
+        return Check("recordings", "missing", f"not in {folder}: {', '.join(gone)}" + (f"; present: {', '.join(have)}" if have else ""))
+    return Check("recordings", "ok", ", ".join(have))
+
+
+def check_gauges(w, spark, cfg):
+    fq = f"{cfg['catalog']}.{cfg['schema']}"
+    try:
+        rows = run_sql(
+            w, spark, cfg,
+            f"SELECT count(*), count_if(trend = 'falling') FROM {fq}.gauges_latest",
+        )
+    except Exception as exc:  # noqa: BLE001
+        return Check("gauges", "missing", f"{fq}.gauges_latest: {_err(exc)}")
+    n, falling = (int(rows[0][0] or 0), int(rows[0][1] or 0)) if rows else (0, 0)
+    if not n:
+        return Check("gauges", "missing", "gauges_latest is empty: the screening's gauges_falling and the agent's answer would be empty")
+    return Check("gauges", "ok", f"{n} gauges, {falling} falling")
+
+
+def check_freshness_preshow(w, spark, cfg, max_age_days=14):
+    c = check_freshness(w, spark, cfg)
+    if c.status != "ok":
+        return Check("freshness", "missing", c.detail)
+    when = datetime.fromisoformat(str(c.detail).replace(" ", "T").replace("Z", "+00:00"))
+    when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - when).days
+    if age > max_age_days:
+        return Check("freshness", "missing", f"assets refreshed {c.detail} ({age} days ago, over {max_age_days})")
+    return Check("freshness", "ok", f"assets refreshed {c.detail} ({age} days ago)")
+
+
+def check_mcp_info(w, spark, cfg):
+    c = check_mcp(w, spark, cfg)
+    return Check("mcp", "info", f"{c.status}: {c.detail} (the talk does not use it)")
+
+
+PRESHOW_CHECKS = (
+    check_warehouse_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_genie_preshow,
+    check_tiles, check_recordings, check_gauges, check_freshness_preshow, check_mcp_info,
+)
+
+
+def run_preshow(w, spark, cfg):
+    """Every pre-show check, in order. A check that raises is red with the error."""
+    out = []
+    for fn in PRESHOW_CHECKS:
+        name = fn.__name__.removeprefix("check_").removesuffix("_preshow").removesuffix("_warm").removesuffix("_info")
         try:
             out.append(fn(w, spark, cfg))
         except Exception as exc:  # noqa: BLE001

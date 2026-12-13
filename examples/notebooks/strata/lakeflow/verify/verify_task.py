@@ -3,7 +3,12 @@
 It prints a fixed-width table (RT warehouse, FILE type, Lakebase project, Zerobus endpoint, Genie, managed MCP, data
 freshness) and writes `<catalog>.<schema>.verify_report`. It exits 0 unless `--strict` is given and a check is `missing`.
 
+`--preshow` is the check before a talk (the strata_lf_preshow job): one line per dependency (the SQL warehouse, which it starts and
+waits for, Lakehouse//RT or its recording, Lakebase, Zerobus, the app, the Genie space, the tile archives, the recordings, the gauges
+and the data's age), GREEN or RED, and a `Fix:` line under each red. It creates nothing.
+
     python verify/verify_task.py --catalog geospatial_docs --schema strata [--strict]
+    python verify/verify_task.py --catalog geospatial_docs --schema strata --warehouse-id <id> --preshow --strict
 """
 
 import argparse
@@ -42,7 +47,12 @@ def parse_args(argv=None):
     ap.add_argument("--genie-space-id", dest="genie_space_id", default="")
     ap.add_argument("--region", default="", help="cloud region for the Zerobus endpoint; empty uses the metastore's")
     ap.add_argument("--zerobus-endpoint", dest="zerobus_endpoint", default="")
-    ap.add_argument("--strict", action="store_true", help="exit non-zero when a check is missing")
+    ap.add_argument("--lakebase-catalog", dest="lakebase_catalog", default="", help="empty means <schema>_lb")
+    ap.add_argument("--app-name", dest="app_name", default="strata")
+    ap.add_argument("--rt-recording", dest="rt_recording", default="", help="the recording the app answers the RT calls from")
+    ap.add_argument("--recordings", default="", help="comma list of the recordings the talk falls back on")
+    ap.add_argument("--preshow", action="store_true", help="the pre-show check: green or red per dependency, a Fix line under each red")
+    ap.add_argument("--strict", action="store_true", help="exit non-zero when a check is missing (red, in the pre-show form)")
     return ap.parse_args(argv)
 
 
@@ -56,6 +66,11 @@ def main(argv=None):
     spark = SparkSession.builder.getOrCreate()
 
     fq = f"{args.catalog}.{args.schema}"
+    if args.preshow:
+        checks = probes.run_preshow(w, spark, cfg)
+        print(probes.preshow_rows(checks))
+        red = [c.name for c in checks if probes.STATUS_WORD.get(c.status, "red") == "red"]
+        return 1 if (args.strict and red) else 0
     checks = probes.ensure_objects(spark, cfg) + probes.run_all(w, spark, cfg)
     print(probes.format_table(checks))
 

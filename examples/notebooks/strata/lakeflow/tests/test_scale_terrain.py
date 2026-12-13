@@ -46,3 +46,11 @@ def test_slope_parts_are_whole_tile_rows_that_cover_the_mosaic_once():
 
     with pytest.raises(SystemExit, match="Fix"):
         S.part_rows(height, 5, 4)
+
+
+def test_a_part_run_again_makes_only_the_tiles_it_has_no_cog_for(tmp_path):
+    wins = [(0, 0, 1024, 1024), (1013, 0, 1024, 1024), (0, 1013, 1024, 1024)]
+    (tmp_path / f"{S.tile_stem('slope_1m', wins[1])}.tif").write_bytes(b"x")
+    assert S.missing(wins, "slope_1m", str(tmp_path)) == [wins[0], wins[2]]
+    assert S.tile_stem("slope_1m", (1013, 2026, 5, 5)) == "slope_1m_r02026_c01013"
+    assert S.missing(wins, "slope_1m", str(tmp_path / "none")) == wins

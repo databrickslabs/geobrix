@@ -83,14 +83,13 @@ def products():
 
 
 def to_cogs(spark, tile_paths, out_dir):
-    """Each GeoTIFF tile made a COG with overviews in `out_dir` by the `cog_gbx` writer (one task per tile); returns the sorted COG paths."""
-    from databricks.labs.gbx.ds._listing import list_files
-
+    """Each GeoTIFF tile made a COG with overviews in `out_dir` by the `cog_gbx` writer (one task per tile); the COGs already there
+    stay (`cogSkipIfExists`, the writer's default). Returns the sorted COG paths."""
     os.makedirs(out_dir, exist_ok=True)
     rows = [(p, Path(p).stem) for p in tile_paths]
     df = spark.createDataFrame(rows, "path string, name string").repartition(max(1, len(rows) // 8), "name")
-    df.write.format("cog_gbx").option("compress", "deflate").option("cogBigTiff", "IF_SAFER").mode("overwrite").save(out_dir)
-    return list_files(out_dir, r".*\.tiff?$")
+    df.write.format("cog_gbx").option("compress", "deflate").option("cogBigTiff", "IF_SAFER").mode("append").save(out_dir)
+    return _cogs(out_dir)
 
 
 def part_rows(height, part, parts, tile=R.TERRAIN_TILE):
@@ -119,18 +118,39 @@ def slope(spark, c, part=1, parts=1, partitions=256):
     for name, overlap, op in products():
         t0 = time.time()
         work = f"{os.path.dirname(p['dem'])}/.tiles_{name}_p{part}"
-        shutil.rmtree(work, ignore_errors=True)
+        out_dir = f"{p['slope_dir'] if name == 'slope_1m' else p['overlay_dir']}/p{part}"
         # the part's tiles of the grid, by window: the reader plans only these (a tileSize read plans every tile of the mosaic)
         wins = [w for w in R.grid_windows(width, height, overlap=overlap) if r0 <= w[1] < r1]
-        tiles = R.terrain_tiles(spark, p["dem"], work, name, op, overlap=overlap, partitions=partitions, by_reader=True, windows=wins)
-        say(f"{name} part {part}: {len(tiles)} tiles of the 1 m mosaic ({time.time() - t0:.0f}s)")
-        out_dir = f"{p['slope_dir'] if name == 'slope_1m' else p['overlay_dir']}/p{part}"
-        cogs = to_cogs(spark, tiles, out_dir)
-        shutil.rmtree(work, ignore_errors=True)
+        todo = missing(wins, name, out_dir)
+        say(f"{name} part {part}: {len(wins)} tiles, {len(todo)} without a COG yet")
+        if todo:
+            shutil.rmtree(work, ignore_errors=True)
+            tiles = R.terrain_tiles(spark, p["dem"], work, name, op, overlap=overlap, partitions=partitions, by_reader=True, windows=todo)
+            say(f"{name} part {part}: {len(tiles)} tiles of the 1 m mosaic ({time.time() - t0:.0f}s)")
+            to_cogs(spark, tiles, out_dir)
+            shutil.rmtree(work, ignore_errors=True)
+        cogs = _cogs(out_dir)
         size = sum(os.path.getsize(f) for f in cogs)
         say(f"{name} part {part}: {len(cogs)} COGs, {size / 1e9:.2f} GB in {out_dir} ({(time.time() - t0) / 60:.1f} min)")
         made.append((name, len(cogs), size))
     return made
+
+
+def tile_stem(name, w):
+    """The file stem `terrain_tiles` gives the tile of window `w` (`<name>_r<row>_c<col>`), which its COG keeps."""
+    return f"{name}_r{int(w[1]):05d}_c{int(w[0]):05d}"
+
+
+def _cogs(folder):
+    from databricks.labs.gbx.ds._listing import list_files
+
+    return list_files(folder, r".*\.tiff?$", raise_on_empty=False) if os.path.isdir(folder) else []
+
+
+def missing(wins, name, out_dir):
+    """The windows of `wins` whose COG is not in `out_dir` yet: a part that ran out of time is run again for these only."""
+    have = {Path(f).stem for f in _cogs(out_dir)}
+    return [w for w in wins if tile_stem(name, w) not in have]
 
 
 def mosaic(spark, c):

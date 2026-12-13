@@ -217,6 +217,11 @@ def test_a_window_read_looks_up_sidecars_in_the_folder_listing_not_by_name(
     import os
 
     p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
+    from databricks.labs.gbx.pyrx import _env
+
+    _held, _flight = _env._LISTINGS.names_soon(str(tmp_path), "scene.tif")
+    if _flight is not None:
+        assert _flight.done.wait(10)  # the listing is held before the stats are counted
     stats = []
     real = os.stat
 
@@ -237,6 +242,147 @@ def test_a_window_read_looks_up_sidecars_in_the_folder_listing_not_by_name(
     assert by_name == [], by_name
 
 
+def test_a_whole_file_read_looks_up_sidecars_in_the_folder_listing_not_by_name(
+    tmp_path, monkeypatch
+):
+    import os
+
+    p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
+    from databricks.labs.gbx.pyrx import _env
+
+    _held, _flight = _env._LISTINGS.names_soon(str(tmp_path), "scene.tif")
+    if _flight is not None:
+        assert _flight.done.wait(10)  # the listing is held before the stats are counted
+    stats = []
+    real = os.stat
+
+    def counting(path, *a, **k):
+        stats.append(str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "stat", counting)
+    for _ in range(3):
+        assert _fromfile_impl(p, "GTiff", True) is not None
+    by_name = [
+        s
+        for s in stats
+        if s.startswith(str(tmp_path))
+        and any(x in s for x in (".aux.xml", ".msk", ".ovr", ".prj", ".hdr"))
+    ]
+    assert by_name == [], by_name
+
+
+def _listing_held(folder, name):
+    from databricks.labs.gbx.pyrx import _env
+
+    held, flight = _env._LISTINGS.names_soon(str(folder), name)
+    if flight is not None:
+        assert flight.done.wait(10)
+
+
+def test_a_folder_too_large_to_list_is_never_scanned_past_the_bound_and_is_read_by_name(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.pyrx import _env
+
+    p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
+    for i in range(40):
+        (tmp_path / f"other_{i}.tif").write_bytes(b"x")
+    (tmp_path / "scene.tif.aux.xml").write_text("<PAMDataset/>")
+    monkeypatch.setattr(_env._LISTINGS, "max_listed_names", 5)
+    scanned = []
+    real = _env._LISTINGS._list
+
+    def counting(folder):
+        scanned.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(_env._LISTINGS, "_list", counting)
+    for _ in range(3):
+        assert _env.copied_sidecar_files(p, listed=True) == [
+            str(tmp_path / "scene.tif.aux.xml")
+        ]
+        _flight = _env._LISTINGS._inflight.get(_env._LISTINGS._key(str(tmp_path)))
+        if _flight is not None:
+            _flight.done.wait(10)
+    assert (
+        len(scanned) == 1
+    )  # once: the folder is then held as too large and is not listed again
+    assert _env._LISTINGS._key(str(tmp_path)) in _env._LISTINGS._too_large
+
+
+def test_a_call_never_waits_for_a_listing_in_progress_and_states_every_name_a_slow_folder_may_hold(
+    tmp_path, monkeypatch
+):
+    """A huge folder lists slowly: the first call must end as the by-name checks always did, and find the sidecar."""
+    import os
+    import threading
+    import time
+
+    from databricks.labs.gbx.pyrx import _env
+
+    p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
+    aux = tmp_path / "scene.tif.aux.xml"
+    aux.write_text("<PAMDataset/>")
+    release = threading.Event()
+    real = _env._LISTINGS._list
+
+    def slow(folder):
+        release.wait(30)
+        return real(folder)
+
+    monkeypatch.setattr(_env._LISTINGS, "_list", slow)
+    stats = []
+    real_stat = os.stat
+    monkeypatch.setattr(
+        os,
+        "stat",
+        lambda path, *a, **k: (stats.append(str(path)), real_stat(path, *a, **k))[1],
+    )
+    t0 = time.time()
+    assert _env.copied_sidecar_files(p, listed=True) == [str(aux)]
+    assert time.time() - t0 < 5.0  # it did not wait for the listing, which is held up
+    assert (
+        len([x for x in stats if x.startswith(str(tmp_path / "scene"))]) >= 40
+    )  # the by-name look-up, as before
+    release.set()
+    _flight = _env._LISTINGS._inflight.get(_env._LISTINGS._key(str(tmp_path)))
+    if _flight is not None:
+        assert _flight.done.wait(10)
+    stats.clear()
+    assert _env.copied_sidecar_files(p, listed=True) == [
+        str(aux)
+    ]  # now from the held listing
+    assert [x for x in stats if x.endswith((".msk", ".ovr", ".prj", ".hdr"))] == []
+
+
+def test_a_listing_that_finishes_during_the_look_up_narrows_the_rest_of_it(
+    tmp_path, monkeypatch
+):
+    import os
+    import time
+
+    from databricks.labs.gbx.pyrx import _env
+
+    p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
+    aux = tmp_path / "scene.tif.aux.xml"
+    aux.write_text("<PAMDataset/>")
+    stats = []
+    real_stat = os.stat
+
+    def slow_stat(path, *a, **k):
+        stats.append(str(path))
+        if len(stats) == 1:
+            time.sleep(0.5)  # the listing of this small folder is done in the meantime
+        return real_stat(path, *a, **k)
+
+    monkeypatch.setattr(os, "stat", slow_stat)
+    assert _env.copied_sidecar_files(p, listed=True) == [str(aux)]
+    assert (
+        len([x for x in stats if x.startswith(str(tmp_path / "scene"))]) < 15
+    )  # not the forty-odd names
+
+
 def test_a_sidecar_beside_a_listed_file_is_still_read_by_a_window_read(tmp_path):
     p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
     (tmp_path / "scene.tif.aux.xml").write_text(
@@ -246,6 +392,67 @@ def test_a_sidecar_beside_a_listed_file_is_still_read_by_a_window_read(tmp_path)
         got = _fromfile_impl(p, "GTiff", True, geom=BOX.wkb)
         with MemoryFile(got["raster"]) as mf, mf.open() as ds:
             assert ds.nodata == 7.0
+
+
+def test_an_external_ovr_is_found_through_the_listing_at_a_resolution_that_needs_it(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.pyrx import _env
+
+    p = _plain_tif(tmp_path)
+    _external_overviews(p)
+    asked = []
+    real = _env._LISTINGS.names_soon
+    monkeypatch.setattr(
+        _env._LISTINGS,
+        "names_soon",
+        lambda *a, **k: (asked.append(a[0]), real(*a, **k))[1],
+    )
+    _listing_held(tmp_path, "plain.tif")
+    for _ in range(2):  # the held listing is taken
+        got = _fromfile_impl(p, "GTiff", True, resolution=40.0)
+        assert _arr(got)[1:] == (
+            100,
+            75,
+        )  # the overview level: 400 x 300 at 40 m is 100 x 75, the .ovr's own pixels
+    assert asked and all(
+        a == str(tmp_path) for a in asked
+    )  # the sidecars came from the folder's listing
+    assert _arr(_fromfile_impl(p, "GTiff", True))[1:] == (400, 300)
+
+
+def test_a_sidecar_written_after_the_listing_is_listed_once_the_relist_wait_is_over(
+    tmp_path, monkeypatch
+):
+    """The staleness bound of the listed look-up a window read makes: a sidecar written beside a listed file is missed until the
+    folder is listed again, which is the next call after max(relist_interval_s, ten times the last listing's time), and the call after that listing is stored.
+    (A file opened in place is also read by GDAL itself; the list decides which sidecars a staged copy and a Volume read carry.)
+    """
+    import time
+
+    from databricks.labs.gbx.pyrx import _env
+
+    p = _write(tmp_path, _cog_bytes(width=600, height=500, nodata=None))
+    monkeypatch.setattr(_env._LISTINGS, "relist_interval_s", 3600.0)
+    assert _env.copied_sidecar_files(p, listed=True) == []
+    _listing_held(tmp_path, "scene.tif")
+    aux = tmp_path / "scene.tif.aux.xml"
+    aux.write_text(
+        '<PAMDataset><PAMRasterBand band="1"><NoDataValue>7</NoDataValue></PAMRasterBand></PAMDataset>'
+    )
+    assert (
+        _env.copied_sidecar_files(p, listed=True) == []
+    )  # inside the wait: the held listing does not name it
+    assert _env.copied_sidecar_files(p) == [
+        str(aux)
+    ]  # a look-up by name sees it at once
+    monkeypatch.setattr(_env._LISTINGS, "relist_interval_s", 0.0)
+    time.sleep(0.2)  # ten times the listing's time: a few ms
+    assert (
+        _env.copied_sidecar_files(p, listed=True) == []
+    )  # this call starts the relist; the held names serve until it is stored
+    _listing_held(tmp_path, "scene.tif")
+    assert _env.copied_sidecar_files(p, listed=True) == [str(aux)]
 
 
 def test_an_unreadable_geom_is_an_error_tile_with_a_fix(tmp_path):

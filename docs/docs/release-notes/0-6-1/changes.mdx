@@ -182,9 +182,10 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - A missing path, a file that is no raster and a block GDAL cannot read give NULL, at the Python level and on Unity Catalog.
   - Before, any other failure gave NULL too, so a defect looked like a raster with nothing in it.
   - Now such a failure raises, with its own message.
-- **A window read of a file on a Volume no longer stats about fifty sidecar names on each call.**
-  - `gbx_rst_fromfile` with a `geom` or a `resolution` took 2 to 2.6 s on Serverless for a window of a few megabytes, 1.6 s of it in those stats. It now takes the names from the folder's listing, which the worker holds, and takes 0.6 s.
-  - A sidecar written beside a file after its folder was listed is seen when the folder is listed again, within about 10 s.
+- **A read of a file on a Volume no longer stats about fifty sidecar names on each call.**
+  - `gbx_rst_fromfile` took 2 to 2.6 s on Serverless for a window of a few megabytes, 1.6 s of it in stats of names that are not there (about 35 ms each). The window reads and the whole-file read now take the names from the folder's listing, which the worker holds, and a window takes 0.6 s.
+  - A call never waits for a listing. The first call for a folder lists it in a thread while it states the names, and leaves out the names a finished listing does not hold: a folder of a few thousand names ends in a few stats, and a folder of tens of thousands ends as it always did. A folder over 100,000 names is read by name.
+  - A sidecar written beside a file after its folder was listed is not seen from the held listing until the folder is listed again. That is the next call after the longer of 10 s and ten times the last listing's time (a 3 s listing waits 30 s), and then the call after the listing is stored. GDAL reads a file it opens in place with its own look-up; the listing decides which sidecars a staged copy and a read on a Volume carry.
 - **A raster that cannot place a window gives an error tile with a `Fix:`.**
   - That is a raster with no geotransform, or with no CRS when the `geom` has one.
   - On Unity Catalog, which has no error tile, the call raises the same reason.

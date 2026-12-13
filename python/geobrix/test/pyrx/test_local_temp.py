@@ -454,11 +454,22 @@ def test_an_edited_sidecar_beside_an_unchanged_file_is_staged_again(
     monkeypatch.setattr(_env, "_LISTINGS", _env._FolderListings(relist_interval_s=0))
     monkeypatch.setattr(_env, "_RELIST_COST_FACTOR", 0.0)
     sig = lt.raster_source_signature
+
+    def settled():
+        # a listing never holds a call up: the call that finds one due starts it in a thread and the next call sees it
+        flight = _env._LISTINGS._inflight.get(_env._LISTINGS._key(os.path.dirname(a)))
+        if flight is not None:
+            assert flight.done.wait(10)
+        return sig(a)
+
     before = sig(a)
+    settled()
     Path(a + ".aux.xml").write_bytes(b"<PAMDataset/>")
-    assert sig(a) != before
+    sig(a)  # finds the listing due and starts the relist
+    assert settled() != before
     Path(a + ".aux.xml").unlink()
-    assert sig(a) == before
+    sig(a)
+    assert settled() == before
 
 
 def test_the_stage_leaves_an_overview_file_behind(monkeypatch, tmp_path):

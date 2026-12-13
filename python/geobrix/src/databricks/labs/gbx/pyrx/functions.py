@@ -1493,7 +1493,9 @@ def _fromfile_impl(
                 return _fromfile_read_remote(str(path), drv, cap_bytes)
             # an .ovr holds overviews, not values the full-resolution read needs: it neither changes the pixels nor is
             # worth a copy, so a file with only that takes the plain path
-            sides = _env.copied_sidecar_files(local)
+            sides = _env.copied_sidecar_files(
+                local, listed=True
+            )  # the folder's listing, not about fifty stats
             if sides:
                 # sidecars beside the file (an .aux.xml with its NoData, an ESRI .hdr): the bytes of the one file are
                 # not the raster, so it is opened with them and written as a GeoTIFF that holds their values

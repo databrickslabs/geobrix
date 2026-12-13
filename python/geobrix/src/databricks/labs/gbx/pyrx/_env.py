@@ -818,6 +818,62 @@ class _FolderListings:
             return _UNLISTABLE_LISTING_RETRY_S
         return max(self.relist_interval_s, _RELIST_COST_FACTOR * took)
 
+    def _list_soon(self, key: str, folder: str, seen):
+        """Start listing *folder* in a daemon thread and return the ``_Flight`` (``done``, ``result``) to poll, or None when
+        nothing is to be listed (a newer listing is held, or the folder is held as too large). A listing already in progress
+        is returned as it is."""
+        with self._lock:
+            flight = self._inflight.get(key)
+            if flight is not None:
+                return flight
+            held = self._names.get(key)
+            if (held is not None and held is not seen) or key in self._too_large:
+                return None
+            flight = self._inflight[key] = _Flight()
+
+        def run():
+            try:
+                flight.result = self._list_and_hold(key, folder)
+            finally:
+                with self._lock:
+                    self._inflight.pop(key, None)
+                flight.done.set()
+
+        threading.Thread(target=run, daemon=True, name="gbx-folder-listing").start()
+        return flight
+
+    def names_soon(self, folder: str, must_hold: str):
+        """``(names, flight)`` for a caller that must never wait for a listing (``sidecar_files``): the names held for *folder*
+        (a frozenset), ``_TOO_LARGE``, or None; and the listing now in progress for it, if one is, to poll for ``done``.
+
+        A folder not yet held is listed in a daemon thread, so the first call of a folder costs what its by-name checks cost and
+        no more, however many names it holds (stats are not held up by a listing in another thread, measured on a Volume); the
+        call that finds the listing done uses it. A held listing past its wait (``_wait``) is listed again in the background,
+        and the held names serve until the new ones are stored."""
+        key = self._key(folder)
+        with self._lock:
+            if key in self._too_large:
+                self._too_large.move_to_end(key)
+                return _TOO_LARGE, None
+            held = self._names.get(key)
+            dropped = self._dropped.get(key)
+            if held is not None:
+                self._names.move_to_end(key)
+        if held is None:
+            if dropped is not None:
+                at, took, unlistable = dropped
+                if _now() - at < self._wait(took, unlistable):
+                    return None, None
+            return None, self._list_soon(key, folder, None)
+        names, listed_at, took = held
+        if names is _UNLISTABLE:
+            if _now() - listed_at < self._wait(took, True):
+                return None, None
+            return None, self._list_soon(key, folder, held)
+        if _now() - listed_at >= self._wait(took, False):
+            return names, self._list_soon(key, folder, held)
+        return names, None
+
     def names(self, folder: str, must_hold: str, now: bool = False):
         """The names held for *folder* (a frozenset), ``_TOO_LARGE``, or None (not listed
         yet, or cannot be listed). Lists the folder at the ``list_after_opens``-th distinct
@@ -998,13 +1054,21 @@ def sidecar_files(path, listed: bool = False) -> list:
     listed. A file the reader stamped as having none (note_sidecar_free) and a path that is not a local or Volume file
     have none.
 
-    With *listed* the folder's names are taken from its listing (``_FolderListings``, listed at the first call and held
-    for the process, within the listing bound), and only the names in it are looked up: about fifty names are checked
-    one by one otherwise, each a stat that a Volume's FUSE answers in milliseconds, for a caller that asks again at
-    every use of the same file (``raster_source_signature``). A folder held as too large, one that cannot be listed,
-    and a file missing from the names held (written since the listing) are checked by name. The listing is taken again
-    once its wait is over (``relist_interval_s``, 10 s, or ten times what it took), so a sidecar written beside the file
-    is seen within that wait; one changed in place is seen at once (its size and mtime are a stat of a listed name).
+    With *listed* the folder's names are taken from its listing (``_FolderListings``, held for the process, within the
+    listing bound), and only the names in it are looked up: about fifty names are checked one by one otherwise, each a stat
+    that a Volume's FUSE answers in 30 to 40 ms, for a caller that asks again at every use of the same file
+    (``raster_source_signature``, a window read of ``rst_fromfile``).
+
+    The call never waits for a listing, so it is never slower than the by-name checks: a folder not yet held is listed in a
+    thread while this call states its names, and the names a finished listing does not hold are left out of the rest (a
+    folder of a few thousand names is listed in under a second, a Volume stat is not held up by it, so the first call ends
+    in a few stats; a huge folder is listed in the background and this call ends as it always did). A folder held as too
+    large, one that cannot be listed, and a file missing from the names held are checked by name.
+
+    Staleness: a sidecar written beside a listed file is not seen from the held listing until the folder is listed again,
+    which is the next call after ``max(relist_interval_s, ten times the last listing's time)`` (10 s at least; 3 s of
+    listing is 30 s) and then the call after that listing is stored: the relist runs in a thread, and the held names serve
+    until it is. One changed in place is seen at once (its size and mtime are a stat of a listed name).
     """
     try:
         p = os.fspath(path)
@@ -1023,18 +1087,33 @@ def sidecar_files(path, listed: bool = False) -> list:
     for ext in _COMPANION_STEM_EXTS:
         names.update((f"{stem}.{ext}", f"{stem}.{ext.upper()}"))
     names.discard(name)
+    flight = None
     if listed:
-        held = _LISTINGS.names(folder, name, now=True)
+        held, flight = _LISTINGS.names_soon(folder, name)
         if isinstance(held, _IndexedNames) and name in held:
             # the folder's own spellings of the names looked for (case-blind: a case-blind folder answers a stat of
             # either spelling), the rest of them known absent
             # (every sidecar name starts with the file's stem and a dot: the candidates of the file). Only the exact
             # names GDAL looks up count, as the by-name stats below find them on a case-sensitive folder
             names = {n for n in held.candidates(stem.lower(), name) if n in names}
+            flight = None
     found, seen = [], set()
-    for n in sorted(
+    queue = sorted(
         names, key=lambda x: (x != x.lower(), x)
-    ):  # a lower-case spelling first
+    )  # a lower-case spelling first
+    pos = 0
+    while pos < len(queue):
+        if flight is not None and flight.done.is_set():
+            # the listing this call started has finished while the names were being looked up: the names it does not hold are
+            # known absent, so the rest are not stated
+            got, flight = flight.result, None
+            if isinstance(got, _IndexedNames) and name in got:
+                keep = {m for m in got.candidates(stem.lower(), name)}
+                queue = queue[:pos] + [m for m in queue[pos:] if m in keep]
+                if pos >= len(queue):
+                    break
+        n = queue[pos]
+        pos += 1
         full = os.path.join(folder, n)
         try:
             st = os.stat(full)

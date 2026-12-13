@@ -609,8 +609,8 @@ def test_the_steps_and_their_defaults():
 class CheckEngine:
     """Answers the statements of `check` the way the workspace does: text from a classic warehouse, numbers from RT."""
 
-    def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5):
-        self.realtime, self.tile_bytes, self.near, self.fed = realtime, tile_bytes, near, fed
+    def __init__(self, realtime=False, tile_bytes=522, near=("A", "B"), fed=0.1546, steep=12.5, hero_wells=1990, basin_hucs=("H1",), stored=12.5, preset=3.95):
+        self.realtime, self.tile_bytes, self.near, self.fed, self.preset = realtime, tile_bytes, near, fed, preset
         self.steep, self.hero_wells, self.basin_hucs, self.stored = steep, hero_wells, basin_hucs, stored
 
     def val(self, v):
@@ -622,8 +622,10 @@ class CheckEngine:
             if "POLYGON((10 10" in statement:
                 names = ["wells_total", "wells_tx", "wells_nm", "federal_land_pct"]
                 return [{"metric": m, "value": v(0.0), "unit": "x", "detail": ""} for m in names], 1.0
-            rows = {"wells_total": 1990.0, "wells_tx": 835.0, "wells_nm": 1155.0, "federal_land_pct": self.fed, "slope_gt_10pct_acres": 0.62}
+            rows = {"wells_total": 1990.0, "wells_tx": 835.0, "wells_nm": 1155.0, "federal_land_pct": self.fed, "slope_gt_10pct_acres": 3.95}
             return [{"metric": m, "value": v(x), "unit": "x", "detail": "precomputed for hero" if "'hero'" in statement else ""} for m, x in rows.items()], 1.0
+        if "FROM cat.sch.aoi_raster_stats_preset WHERE aoi_name = 'hero'" in statement:
+            return [{"value": v(self.preset)}], 1.0
         if "gbx_rst_sample(" in statement:
             # the per-well oracle over the steep box: 120 wells the window holds, one in an edge pixel it masks
             rows = [{"well_id": f"o{i}", "live": v(12.5), "stored": v(self.stored)} for i in range(120)]
@@ -657,6 +659,14 @@ def test_check_passes_when_the_engines_agree(capsys):
     T.check(CheckEngine(), CheckEngine(realtime=True), None, S, C)
     out = capsys.readouterr().out
     assert out.count("CHECK ok") == 15 and "FAIL" not in out
+
+
+def test_check_compares_the_hero_screening_with_the_stored_preset_row_not_a_fixed_number():
+    # the lease moved once and a written-in 0.62 acres failed the check: the stored row is the oracle
+    T.check(CheckEngine(preset=3.95), CheckEngine(realtime=True), None, S, C)
+    with pytest.raises(SystemExit) as e:
+        T.check(CheckEngine(preset=0.62), CheckEngine(realtime=True), None, S, C)
+    assert "the hero area reads its preset raster rows" in str(e.value)
 
 
 def test_check_compares_the_tile_bytes_of_a_text_answer_with_a_numeric_one():

@@ -554,7 +554,13 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
     want = float(brute[0]["pct"] or 0)
     expect(abs(m["federal_land_pct"] - want) <= max(0.05, 0.01 * want), f"federal_land_pct through the cells ({m['federal_land_pct']:.4f}) equals the area of the dissolved whole-geometry intersection ({want:.4f})")
     hero, hd, ms = screen(sql, s, HERO, "hero")
-    expect(abs(hero["slope_gt_10pct_acres"] - 0.62) < 0.05 and "precomputed" in hd["slope_gt_10pct_acres"], f"the hero area reads its preset raster rows ({ms / 1000:.1f}s)")
+    # the preset row the raster_tiles task stored for the hero, not a number written here: it moves with the lease
+    stored, _ = sql.run(f"SELECT value FROM {s}.aoi_raster_stats_preset WHERE aoi_name = 'hero' AND metric = 'slope_gt_10pct_acres'")
+    want = float(stored[0]["value"]) if stored else None
+    expect(
+        want is not None and abs(hero["slope_gt_10pct_acres"] - want) <= 1e-6 * max(1.0, want) and "precomputed" in hd["slope_gt_10pct_acres"],
+        f"the hero area reads its preset raster rows ({hero['slope_gt_10pct_acres']:.2f} acres, stored {want}; {ms / 1000:.1f}s)",
+    )
     # the nearest wells of a point against the sphere distance of every well
     near, _ = rt.run(f"SELECT asset_id FROM {s}.assets_near(-103.65, 31.98, 1500) ORDER BY distance_m, asset_id") if rt else sql.run(f"SELECT asset_id FROM {s}.assets_near(-103.65, 31.98, 1500) ORDER BY distance_m, asset_id")
     allw, _ = sql.run(

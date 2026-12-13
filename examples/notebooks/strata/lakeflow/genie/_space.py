@@ -22,6 +22,11 @@ INSTRUCTION_LIMIT = 100
 # the tables of the space (all in the Strata schema) and its functions (the gold ones, in the Strata schema)
 TABLES = ["assets", "wells", "silver_federal_land", "silver_pipelines", "silver_roads", "silver_watersheds", "gauges_latest", "rasters", "aoi_raster_stats_preset"]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "aoi_raster_stats"]
+# At a scale tier (the pipeline built the silver_scale_* tables, the scale job screened them), the space also reads the statewide layers and the
+# screening of the seven-county footprint. `genie_task.py` adds them when the tables are there, so a hero workspace keeps the space above.
+SCALE_TABLES = ["silver_scale_wells", "silver_scale_pipelines", "silver_scale_leases", "scale_screening", "scale_screening_aoi"]
+SCALE_FUNCTIONS = ["scale_screened"]
+SCALE_QUESTION = "Which lease-sized cells of Loving and Ward hit the most asset classes?"
 
 
 def title(schema):
@@ -29,8 +34,22 @@ def title(schema):
     return f"Strata screening - {schema}"
 
 
-def instructions(s):
-    """The instruction text of the space. `s` is `catalog.schema` of the Strata tables."""
+def scale_instructions(s):
+    """The text the space adds at a scale tier: the statewide layers and the footprint screening."""
+    return f"""
+
+Scale tier: the statewide layers of the pipeline and the screening of the seven-county footprint (Loving, Ward, Reeves, Culberson and Pecos in Texas, Eddy and Lea in New Mexico).
+- {s}.scale_screened(aoi, n): the top n lease-sized cells (0.04 degrees, about 3.8 by 4.4 km) of an area, best first (most asset classes hit, then most active wells, then most pipeline km). aoi is 'aoi_s' (Loving and Ward, also written AOI-S), 'footprint' (the seven counties) or a county name.
+- {s}.scale_screening (one row per cell: county, wells by status, buildings, storage tanks, pipeline, road and power line km, leases and their acres, classes_hit) and {s}.scale_screening_aoi (the same summed for aoi_s, the footprint and each county).
+- {s}.silver_scale_wells (every well of Texas and New Mexico, about 1.5 million, the columns of wells plus x and y), {s}.silver_scale_pipelines (the Texas RRC and EIA pipelines) and {s}.silver_scale_leases (federal BLM and Texas GLO leases). Questions about the basin's two leases, slopes, watersheds or gauges use the tables and functions above, not these."""
+
+
+def instructions(s, scale=False):
+    """The instruction text of the space. `s` is `catalog.schema` of the Strata tables; `scale` adds the scale tier's text."""
+    return _hero_instructions(s) + (scale_instructions(s) if scale else "")
+
+
+def _hero_instructions(s):
     return f"""You answer questions about energy assets in the Permian and Pecos basin of Texas and New Mexico. Write every table and function with its full name, `{s}.<name>`.
 
 Leases: the two preset areas have names.
@@ -51,8 +70,13 @@ Tables: wells (Texas and New Mexico, one row each, status in a common vocabulary
 Rules: geometry columns are GEOMETRY(4326). Use st_intersects, st_distancesphere or the functions, and never compare geometry with =. A trend is falling only when gauges_latest.trend = 'falling'. Round areas and lengths to two decimals. When a function returns no rows, say that nothing matched; do not invent numbers. Return the rows the query gives and nothing else: never add a row of your own (no UNION ALL of a message row such as 'nothing matched'), so an empty answer is an empty table."""
 
 
-def examples(s):
-    """`[(question, sql)]`: the agent question for each lease and for the whole basin, and three more."""
+def examples(s, scale=False):
+    """`[(question, sql)]`: the agent question for each lease and for the whole basin, three more, and one of the scale tier with `scale`."""
+    extra = [(SCALE_QUESTION, f"SELECT cell_id, county, classes_hit, wells_active, buildings, storage_tanks, round(pipeline_km, 1) AS pipeline_km FROM {s}.scale_screened('aoi_s', 10)")]
+    return _hero_examples(s) + (extra if scale else [])
+
+
+def _hero_examples(s):
     return [
         (
             QUESTIONS["hero"],
@@ -85,15 +109,16 @@ def examples(s):
     ]
 
 
-def names(catalog, schema):
-    """`(tables, functions)` with their full names."""
+def names(catalog, schema, scale=False):
+    """`(tables, functions)` with their full names; `scale` adds the scale tier's."""
     s = f"{catalog}.{schema}"
-    return [f"{s}.{t}" for t in TABLES], [f"{s}.{f}" for f in FUNCTIONS]
+    tables, functions = TABLES + (SCALE_TABLES if scale else []), FUNCTIONS + (SCALE_FUNCTIONS if scale else [])
+    return [f"{s}.{t}" for t in tables], [f"{s}.{f}" for f in functions]
 
 
-def instruction_count(s="c.s"):
+def instruction_count(s="c.s", scale=False):
     """How many of Genie's instructions the space uses: each attached function, each example, and the text block."""
-    return len(FUNCTIONS) + len(examples(s)) + 1
+    return len(names("c", "s", scale)[1]) + len(examples(s, scale)) + 1
 
 
 def full_names_in(sql):

@@ -44,7 +44,38 @@ def test_the_scale_tier_tables_count_in_the_act_that_shows_them():
     assert X.SKIP_TABLE.search("scale_stats") and X.SKIP_TABLE.search("scale_summary")
     assert X.classify_table("scale_wellsx") == (("engines", "agent"), "serving")
     assert all(X.known_step(k) for k in ("scale_change_p7", "scale_change_polygons", "scale_terrain_slope_p3", "scale_terrain_mosaic", "scale_terrain_tiles"))
-    assert X.step_inputs("scale_screening", [{"object": "scale_wells", "bytes": 5, "rows": 2}, {"object": "scale_rasters", "bytes": 9, "rows": 1}]) == (5, 2, 1)
+    assert X.step_inputs("scale_screening", [{"object": "silver_scale_wells", "bytes": 5, "rows": 2}, {"object": "scale_rasters", "bytes": 9, "rows": 1}]) == (5, 2, 1)
+    # the pipeline's tables of the tier: bronze and silver of each source in the vector acts, the NAIP and 3DEP listing in the raster ones
+    for name in ("bronze_scale_wells_tx", "bronze_scale_overture_building", "silver_scale_wells", "silver_scale_leases", "assets_scale"):
+        assert X.classify_table(name) == (X.SCALE_ACTS["vector"], "vector"), name
+    for name in ("bronze_scale_naip", "bronze_scale_dem1m", "silver_scale_rasters"):
+        assert X.classify_table(name) == (X.SCALE_ACTS["raster"], "raster"), name
+    assert X.classify_table("bronze_wells_tx") == (("basin", "registration"), "vector")
+    assert all(X.known_step(k) for k in ("scale_sdp_bronze", "scale_sdp_silver", "scale_telemetry_backfill"))
+
+
+def test_a_materialized_view_is_measured_by_its_backing_table():
+    """DESCRIBE DETAIL refuses a view; the backing table of its pipeline at the same location answers."""
+    import json
+
+    meta = {"location": "s3://b/t1", "table_properties": {"pipelines.pipelineId": "ab-cd"}}
+    tables = {"__materialization_mat_ab_cd_silver_x_1": "s3://b/t1", "__materialization_mat_ab_cd_silver_x_2": "s3://b/old"}
+
+    def run(st):
+        if st.startswith("DESCRIBE DETAIL c.s.`silver_x`"):
+            raise RuntimeError("[EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE] 'DESCRIBE DETAIL' expects a table but `c`.`s`.`silver_x` is a view.")
+        if st.startswith("DESCRIBE TABLE EXTENDED"):
+            return [{"json_metadata": json.dumps(meta)}]
+        if "information_schema" in st:
+            assert "c.information_schema.tables" in st and "'__materialization_mat_ab_cd_silver_x_'" in st
+            return [{"table_name": n} for n in sorted(tables, reverse=True)]
+        name = st.split("`")[1]
+        return [{"location": tables.get(name, "s3://b/plain"), "sizeInBytes": 123, "numFiles": 4}]
+
+    assert X.table_size(run, "c.s", "silver_x") == (123, 4, "backing_table", "a materialized view: the bytes of the Delta table that holds its rows")
+    assert X.table_size(run, "c.s", "plain")[:3] == (123, 4, "describe_detail")
+    meta["table_properties"] = {}
+    assert X.table_size(run, "c.s", "silver_x")[0] is None
 
 
 def test_the_scale_tier_counts_in_the_acts_set_once_in_scale_acts():

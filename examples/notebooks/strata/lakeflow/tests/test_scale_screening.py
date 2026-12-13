@@ -89,23 +89,23 @@ def screened(spark):
 
     view("scale_aoi", [(n, "TX", "county", n == "Loving", *g.bounds, _wkb(g)) for n, g in (("Loving", LOVING), ("Reeves", REEVES))],
          "name string, state string, kind string, in_aoi_s boolean, xmin double, ymin double, xmax double, ymax double, geom binary")  # fmt: skip
-    view("scale_wells", [(w[0], w[1], w[2], w[3], w[4]) for w in WELLS], "well_id string, state string, status string, x double, y double")
-    view("scale_buildings", [("b1", -103.585, 31.625), ("b2", -103.50, 31.65)], "id string, x double, y double")
-    view("scale_places", [("p1", -103.585, 31.625)], "id string, x double, y double")
+    view("silver_scale_wells", [(w[0], w[1], w[2], w[3], w[4]) for w in WELLS], "well_id string, state string, status string, x double, y double")
+    view("silver_scale_buildings", [("b1", -103.585, 31.625), ("b2", -103.50, 31.65)], "id string, x double, y double")
+    view("silver_scale_places", [("p1", -103.585, 31.625)], "id string, x double, y double")
     infra = [
         ("t1", "storage_tank", -103.586, 31.626, None, -103.586, 31.626, -103.586, 31.626),
         ("l1", "power_line", -103.575, 31.66, _wkb(POWER), *POWER.bounds),
     ]
-    view("scale_infrastructure", [(r[0], r[1], r[2], r[3], r[4] or _wkb(shapely.Point(r[2], r[3])), *r[5:]) for r in infra],
+    view("silver_scale_infrastructure", [(r[0], r[1], r[2], r[3], r[4] or _wkb(shapely.Point(r[2], r[3])), *r[5:]) for r in infra],
          "id string, class string, x double, y double, geom binary, xmin double, ymin double, xmax double, ymax double")  # fmt: skip
-    view("scale_pipelines", [("pl1", _wkb(PIPE), *PIPE.bounds)], "feature_id string, geom binary, xmin double, ymin double, xmax double, ymax double")
-    view("scale_roads", [("r1", "road", _wkb(ROAD), *ROAD.bounds), ("r2", "rail", _wkb(ROAD), *ROAD.bounds)],
+    view("silver_scale_pipelines", [("pl1", _wkb(PIPE), *PIPE.bounds)], "feature_id string, geom binary, xmin double, ymin double, xmax double, ymax double")
+    view("silver_scale_roads", [("r1", "road", _wkb(ROAD), *ROAD.bounds), ("r2", "rail", _wkb(ROAD), *ROAD.bounds)],
          "id string, subtype string, geom binary, xmin double, ymin double, xmax double, ymax double")  # fmt: skip
     # BLM-c states 640 acres but its polygon is a whole county: a placeholder shape, left out
     leases = [("BLM-a", "BLM", None, LEASE_A), ("BLM-b", "BLM", 100.0, LEASE_B), ("BLM-c", "BLM", 640.0, REEVES.union(LOVING))]
-    view("scale_leases", [(f, s, a, _wkb(g), *g.bounds) for f, s, a, g in leases],
+    view("silver_scale_leases", [(f, s, a, _wkb(g), *g.bounds) for f, s, a, g in leases],
          "feature_id string, source string, lease_acres double, geom binary, xmin double, ymin double, xmax double, ymax double")  # fmt: skip
-    view("scale_surveys", [("s1", _wkb(LOVING), *LOVING.bounds)], "feature_id string, geom binary, xmin double, ymin double, xmax double, ymax double")
+    view("silver_scale_surveys", [("s1", _wkb(LOVING), *LOVING.bounds)], "feature_id string, geom binary, xmin double, ymin double, xmax double, ymax double")
     return {(r.i, r.j): r for r in spark.sql(SC.render(host=True)).collect()}
 
 
@@ -166,7 +166,7 @@ def test_classes_hit_and_the_ranks(screened):
 def test_the_statement_for_a_warehouse_has_every_name_filled_and_is_one_statement():
     text = SC.ctas("cat.sch")
     assert text.startswith("CREATE OR REPLACE TABLE cat.sch.scale_screening ") and "{{" not in text and ";" not in text
-    assert "cat.sch.scale_wells" in text and " h_st_" not in text
+    assert "cat.sch.silver_scale_wells" in text and " h_st_" not in text
     host = SC.render(host=True)
     assert "h_st_intersects(" in host and "cat.sch" not in host
 

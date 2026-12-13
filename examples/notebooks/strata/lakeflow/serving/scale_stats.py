@@ -14,13 +14,14 @@ Where each number comes from:
 
 - Delta tables: `DESCRIBE DETAIL` for `sizeInBytes` and `numFiles`; the rows are `count(*)`, which Delta answers from its file
   statistics without reading a data file (the cheaper of the two, and the only one that also works on a materialized view).
-  `DESCRIBE DETAIL` refuses a materialized view, so its bytes are NULL and `note` says so; its rows are still counted.
+  `DESCRIBE DETAIL` refuses a materialized view: its bytes are those of the Delta table that holds its rows (the backing table of
+  its pipeline, at the view's location; `source` is `backing_table`). When that is not found the bytes are NULL and `note` says so.
 - Lakebase tables synced from Delta (`<name>_sync` in the Lakebase catalog): `count(*)` only, they have no Delta size.
 - Raw Volume folders: the land inventory's bytes for each source (the sum the land task checked), and a walk for the files.
 - Everything else on the Volume (cogs, tile archives, the replay file, the scale landing folders): a walk. A PMTiles archive
   also gives its addressed tile count, read from the 127-byte header.
 - Pixels (width x height x bands) of a raster object: the header of each raster file under it (rasterio; a `.vrt` mosaic is not
-  counted, it holds the same pixels as its files). A FILE table (`rasters`, `scale_rasters`) shows the pixels of the files its rows
+  counted, it holds the same pixels as its files). A FILE table (`rasters`, `scale_rasters`, `silver_scale_rasters`) shows the pixels of the files its rows
   name; the summary does not add those again. Tiles: the rows of a `tiles_*` table, the header count of an archive.
 - Cost: a task that ran alone in its run is that run's bill (`usage_metadata.job_run_id`); a pipeline task is its update's bill
   (`dlt_update_id`); a run of several tasks is billed as a whole, so its row carries the run's bill and no task share.
@@ -159,6 +160,9 @@ SYNC_SUFFIX = "_sync"
 TABLE_RULES = (
     # the scale tier: its acts are set once, in SCALE_ACTS
     (r"^scale_(wells|pipelines|leases|surveys|buildings|roads|connectors|places|infrastructure|water|assets|aoi)$", SCALE_ACTS["vector"], "vector"),
+    # the scale tier in the pipeline: bronze and silver of the landed files; the NAIP and 3DEP listing and its silver are rasters
+    (r"^(bronze|silver)_scale_(naip|dem1m|rasters)", SCALE_ACTS["raster"], "raster"),
+    (r"^((bronze|silver)_scale_|assets_scale$)", SCALE_ACTS["vector"], "vector"),
     (r"^scale_screening", SCALE_ACTS["vector"], "serving"),
     (r"^scale_(rasters|manifest|change_)", SCALE_ACTS["raster"], "raster"),
     (r"^scale_tiles_", SCALE_ACTS["raster"], "tiles"),
@@ -256,7 +260,7 @@ def pmtiles_tiles(path):
 
 
 RASTER_EXT = (".tif", ".tiff", ".cog")
-FILE_TABLES = ("rasters", "scale_rasters")  # tables whose rows name raster files (a FILE column and a `path`)
+FILE_TABLES = ("rasters", "scale_rasters", "silver_scale_rasters")  # tables whose rows name raster files (a FILE column and a `path`)
 
 
 def raster_pixels(path):
@@ -308,18 +312,67 @@ def table_names(spark, fq):
     return [(r["table_name"], r["table_type"]) for r in rows if r["table_type"] != "VIEW" and not SKIP_TABLE.search(r["table_name"])]
 
 
-def measure_table(spark, fq, name):
-    """`(bytes, rows, files, source, note)` of one table. Bytes come from `DESCRIBE DETAIL`, rows from `count(*)`."""
-    full = f"{fq}.`{name}`"
-    size = nfiles = None
-    source, note = "describe_detail", None
+def _is_view_refusal(text):
+    return "is a view" in text or "EXPECT_TABLE_NOT_VIEW" in text
+
+
+def backing_table(run, fq, name):
+    """The backing table of a pipeline's materialized view (`__materialization_mat_<pipeline>_<name>_<n>`), or None.
+
+    `DESCRIBE DETAIL` refuses a materialized view, and answers for the Delta table that holds its rows. The view's metadata names its
+    pipeline (`pipelines.pipelineId`) and its location; the backing table is the one of that pipeline at the same location.
+    `run(statement)` returns the rows as dicts.
+    """
+    import json
+
+    meta = json.loads(next(iter(run(f"DESCRIBE TABLE EXTENDED {fq}.`{name}` AS JSON")[0].values())))
+    pid = (meta.get("table_properties") or {}).get("pipelines.pipelineId")
+    if not pid:
+        return None
+    catalog, _, schema = fq.rpartition(".")
+    prefix = f"__materialization_mat_{pid.replace('-', '_')}_{name}_"
+    found = run(
+        f"SELECT table_name FROM {catalog + '.' if catalog else ''}information_schema.tables WHERE table_schema = '{schema}' "
+        f"AND startswith(table_name, '{prefix}') ORDER BY table_name DESC"
+    )
+    for r in found:
+        cand = r["table_name"]
+        detail = run(f"DESCRIBE DETAIL {fq}.`{cand}`")[0]
+        if not meta.get("location") or detail.get("location") == meta["location"]:
+            return cand
+    return None
+
+
+def table_size(run, fq, name):
+    """`(bytes, files, source, note)` of the table `name` of the schema `fq` (`catalog.schema`): `DESCRIBE DETAIL`, or for a materialized
+    view that of its backing table."""
     try:
-        d = spark.sql(f"DESCRIBE DETAIL {full}").collect()[0]
-        size, nfiles = d["sizeInBytes"], d["numFiles"]
-    except Exception as exc:  # noqa: BLE001 - a materialized view is refused: the row still counts
+        d = run(f"DESCRIBE DETAIL {fq}.`{name}`")[0]
+        return d["sizeInBytes"], d["numFiles"], "describe_detail", None
+    except Exception as exc:  # noqa: BLE001 - a materialized view is refused: its backing table is measured instead
         text = str(exc)
-        source = "count"
-        note = "bytes not exposed: DESCRIBE DETAIL refuses a materialized view" if "is a view" in text or "EXPECT_TABLE_NOT_VIEW" in text else f"DESCRIBE DETAIL failed: {text[:160]}"
+        if not _is_view_refusal(text):
+            return None, None, "count", f"DESCRIBE DETAIL failed: {text[:160]}"
+    try:
+        back = backing_table(run, fq, name)
+    except Exception as exc:  # noqa: BLE001 - the metadata could not be read: the row still counts
+        return None, None, "count", f"bytes not exposed: the materialized view's backing table was not found ({type(exc).__name__})"
+    if back is None:
+        return None, None, "count", "bytes not exposed: the materialized view's backing table was not found"
+    d = run(f"DESCRIBE DETAIL {fq}.`{back}`")[0]
+    return d["sizeInBytes"], d["numFiles"], "backing_table", "a materialized view: the bytes of the Delta table that holds its rows"
+
+
+def spark_run(spark):
+    """`run(statement) -> [dict]` on a Spark session, as `table_size` takes it."""
+    return lambda statement: [r.asDict() for r in spark.sql(statement).collect()]
+
+
+def measure_table(spark, fq, name):
+    """`(bytes, rows, files, source, note)` of one table. Bytes come from `DESCRIBE DETAIL` (a materialized view's from its backing
+    table), rows from `count(*)`."""
+    full = f"{fq}.`{name}`"
+    size, nfiles, source, note = table_size(spark_run(spark), fq, name)
     n = spark.sql(f"SELECT count(*) AS n FROM {full}").collect()[0]["n"]
     return size, n, nfiles, source, note
 
@@ -596,6 +649,9 @@ STEP_INPUTS = {
     "scale_dem": ("raw/scale/dem1m",),
     "scale_vectors": ("raw/scale/vectors",),
     "scale_load": ("raw/scale/vectors",),
+    "scale_sdp_bronze": ("raw/scale/vectors", "raw/scale/naip", "raw/scale/dem1m"),
+    "scale_sdp_silver": ("bronze_scale_",),
+    "scale_telemetry_backfill": ("raw/scale/usgs_iv",),
     "scale_change": ("raw/scale/naip",),
     "scale_timelapse_land": ("raw/scale/timelapse",),
     "scale_timelapse_pictures": ("raw/scale/timelapse",),
@@ -603,13 +659,11 @@ STEP_INPUTS = {
     "scale_naip_coarse": ("raw/scale/naip",),
     "scale_naip_pyramid": ("raw/scale/naip",),
     "scale_naip_publish": ("scale_tiles_naip",),
-    "scale_change_polygons": ("scale_change_pieces", "scale_wells"),
+    "scale_change_polygons": ("scale_change_pieces", "silver_scale_wells"),
     "scale_terrain_slope": ("raw/scale/dem1m",),
     "scale_terrain_mosaic": ("cogs/scale",),
     "scale_terrain_tiles": ("raw/scale/dem1m", "cogs/scale"),
-    "scale_screening": tuple(
-        f"scale_{t}" for t in ("aoi", "wells", "buildings", "infrastructure", "places", "pipelines", "roads", "leases", "surveys")
-    ),
+    "scale_screening": ("scale_aoi", *(f"silver_scale_{t}" for t in ("wells", "buildings", "infrastructure", "places", "pipelines", "roads", "leases", "surveys"))),
     "scale_rasters": ("raw/scale/naip", "raw/scale/dem1m"),
     "scale_stats": ("tiles/", "cogs/", "raw/"),
 }

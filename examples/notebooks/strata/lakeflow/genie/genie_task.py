@@ -65,18 +65,39 @@ def find_space(client, title, folder):
     return here[0] if here else None
 
 
+def has_scale_tier(client, s, space, say=say):
+    """Whether every table and function of the scale tier is in the schema `s` (the pipeline ran at a scale tier, then the screening)."""
+    try:
+        return all(client.tables.exists(f"{s}.{t}").table_exists for t in space.SCALE_TABLES) and all(
+            _function_exists(client, f"{s}.{f}") for f in space.SCALE_FUNCTIONS
+        )
+    except Exception as exc:  # noqa: BLE001 - the check is read-only: when it cannot run, the space keeps the hero tables
+        say(f"GENIE scale tier check failed ({type(exc).__name__}): the space keeps the hero tables")
+        return False
+
+
+def _function_exists(client, name):
+    try:
+        client.functions.get(name)
+        return True
+    except Exception:  # noqa: BLE001 - NotFound: the screening has not run here
+        return False
+
+
 def seed(client, ns, c, space, say=say):
     from databricks.labs.gbx.genie.space import apply_space, build_serialized_space
 
     s = f"{c['catalog']}.{c['schema']}"
-    tables, functions = space.names(c["catalog"], c["schema"])
-    serialized = build_serialized_space(tables, functions, space.instructions(s), space.examples(s))
+    scale = has_scale_tier(client, s, space, say=say)
+    tables, functions = space.names(c["catalog"], c["schema"], scale)
+    serialized = build_serialized_space(tables, functions, space.instructions(s, scale), space.examples(s, scale))
     folder = parent_path(client)
     t = space.title(c["schema"])
     existing = find_space(client, t, folder)
     client.workspace.mkdirs(folder.removeprefix("/Workspace"))  # the API does not create the folder of a new space
     space_id = apply_space(t, ns.warehouse_id, folder, serialized, space_id=existing, client=client)
-    say(f"GENIE space '{t}' {'updated' if existing else 'created'}: {len(tables)} tables, {len(functions)} functions, {len(space.examples(s))} examples")
+    say(f"GENIE space '{t}' {'updated' if existing else 'created'}: {len(tables)} tables, {len(functions)} functions, {len(space.examples(s, scale))} examples"
+        f"{' (with the scale tier: the silver_scale_* tables and the footprint screening)' if scale else ''}")
     say(f"GENIE space id {space_id}: set the bundle variable genie_space_id to it")
     return space_id
 

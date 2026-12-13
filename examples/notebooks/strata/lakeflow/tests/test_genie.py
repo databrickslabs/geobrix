@@ -132,6 +132,9 @@ class FakeClient:
         self.current_user = types.SimpleNamespace(me=lambda: types.SimpleNamespace(user_name="me@example.com"))
         self.made = []
         self.workspace = types.SimpleNamespace(mkdirs=self.made.append)
+        # a hero workspace: no table of the scale tier
+        self.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=False))
+        self.functions = types.SimpleNamespace(get=lambda name: object())
 
 
 def test_find_space_matches_title_and_folder():
@@ -182,3 +185,28 @@ def test_ask_asks_every_question_and_fails_on_an_answer_that_is_not_completed(mo
 
 def test_the_task_steps():
     assert GT.STEPS == ("seed", "ask")
+
+
+def test_scale_tier_adds_the_statewide_tables_and_the_screening_when_they_are_there(monkeypatch):
+    calls = []
+    mod = types.ModuleType("databricks.labs.gbx.genie.space")
+    mod.build_serialized_space = lambda t, f, x, e: calls.append((t, f, x, e)) or {}
+    mod.apply_space = lambda title, wh, folder, ser, space_id=None, client=None: "sid"
+    monkeypatch.setitem(sys.modules, "databricks.labs.gbx.genie.space", mod)
+    ns, c = types.SimpleNamespace(warehouse_id="wh", gbx_uc_schema=""), {"catalog": "cat", "schema": "sch"}
+    client = FakeClient({})
+    client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=True))
+    client.functions = types.SimpleNamespace(get=lambda name: object())
+    out = []
+    GT.seed(client, ns, c, SP, say=out.append)
+    tables, functions, text, examples = calls[-1]
+    assert {f"cat.sch.{t}" for t in SP.SCALE_TABLES} <= set(tables) and "cat.sch.scale_screened" in functions
+    assert "scale_screened(aoi, n)" in text and SP.SCALE_QUESTION in dict(examples) and "scale tier" in out[-2]
+    for _, sql in examples:  # every name an example reads is a table or a function of the space
+        for name in SP.full_names_in(sql):
+            assert name in tables or name in functions, name
+    assert SP.instruction_count(S, scale=True) == len(functions) + len(examples) + 1 <= SP.INSTRUCTION_LIMIT
+    # a hero workspace: one scale table missing, and the space keeps the hero tables
+    client.tables = types.SimpleNamespace(exists=lambda name: types.SimpleNamespace(table_exists=not name.endswith("silver_scale_leases")))
+    GT.seed(client, ns, c, SP, say=out.append)
+    assert calls[-1][0] == SP.names("cat", "sch")[0] and SP.SCALE_QUESTION not in dict(calls[-1][3])

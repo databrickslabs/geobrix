@@ -40,17 +40,17 @@ def sql_file():
 STEP_DEG = 0.04
 SCALES = ("hero", "core", "core_all")
 CELLS, AOIS, RUN, FUNCTION = "scale_screening", "scale_screening_aoi", "scale_screening_run", "scale_screened"
-# the double-brace table names of the SQL and the table each stands for
+# the double-brace table names of the SQL and the table each stands for: the counties of the scale job, and the pipeline's silver layers
 TABLES = {
     "aoi": "scale_aoi",
-    "wells": "scale_wells",
-    "buildings": "scale_buildings",
-    "infrastructure": "scale_infrastructure",
-    "places": "scale_places",
-    "pipelines": "scale_pipelines",
-    "roads": "scale_roads",
-    "leases": "scale_leases",
-    "surveys": "scale_surveys",
+    "wells": "silver_scale_wells",
+    "buildings": "silver_scale_buildings",
+    "infrastructure": "silver_scale_infrastructure",
+    "places": "silver_scale_places",
+    "pipelines": "silver_scale_pipelines",
+    "roads": "silver_scale_roads",
+    "leases": "silver_scale_leases",
+    "surveys": "silver_scale_surveys",
 }
 SPATIAL = (
     "st_geomfromtext",
@@ -111,7 +111,7 @@ def render(fq=None, host=False, step=STEP_DEG):
 
 def ctas(fq, step=STEP_DEG):
     comment = (
-        f"Every lease-sized cell ({step} degrees a side) of the seven-county basin footprint, screened in one statement against the scale tier: "
+        f"Every lease-sized cell ({step} degrees a side) of the seven-county basin footprint, screened in one statement against the silver layers of the scale tier (the silver_scale_* tables of the pipeline): "
         "wells by status and state, Overture buildings, storage tanks and places, pipeline, road and power line km, federal (BLM) and state (GLO) "
         "leases and their dissolved acres, RRC survey abstracts, the classes hit (of 8) and the rank over the footprint and over AOI-S (Loving and Ward)."
     )
@@ -141,7 +141,7 @@ def function_sql(fq):
         "  aoi STRING DEFAULT 'aoi_s' COMMENT 'aoi_s (Loving and Ward), footprint (the seven counties) or a county name',\n"
         "  n INT DEFAULT 25 COMMENT 'How many cells, best first'\n"
         f") RETURNS TABLE ({cols})\n"
-        "COMMENT 'The top n lease-sized cells of an area from the precomputed scale screening (scale_screening), best first: most asset classes hit, "
+        "COMMENT 'The top n lease-sized cells of an area from the precomputed scale screening (scale_screening, made from the silver_scale_* tables of the pipeline), best first: most asset classes hit, "
         "then most active wells, then most pipeline km. Example: SELECT * FROM scale_screened(''aoi_s'', 10)'\n"
         # a parameter cannot sit in QUALIFY (UNRESOLVED_COLUMN on a warehouse): the rank is made in a subquery and filtered outside it
         "RETURN SELECT * FROM (\n"
@@ -155,13 +155,21 @@ def function_sql(fq):
 
 
 def input_sizes(sql, fq):
-    """`(bytes, rows, [table])` of the input tables, from `DESCRIBE DETAIL` and `count(*)` (on the task's own Spark)."""
+    """`(bytes, rows, [table])` of the input tables, from `DESCRIBE DETAIL` and `count(*)` (on the task's own Spark).
+
+    The silver layers are materialized views of the pipeline: `DESCRIBE DETAIL` refuses a view, so their bytes are those of the Delta
+    table that holds their rows (`scale_stats.table_size`). An input whose size cannot be read stops the task, with a Fix.
+    """
+    from scale_stats import table_size
+
     size = rows = 0
     names = []
     for table in TABLES.values():
-        d, _ = sql.run(f"DESCRIBE DETAIL {fq}.{table}")
+        got, _, _, note = table_size(lambda st: sql.run(st)[0], fq, table)
+        if got is None:
+            raise RuntimeError(f"no size for {fq}.{table}: {note}. Fix: run the pipeline at scale=core (strata_lf_pipeline), then the screening.")
         n, _ = sql.run(f"SELECT count(*) AS n FROM {fq}.{table}")
-        size += int(d[0]["sizeInBytes"])
+        size += int(got)
         rows += int(n[0]["n"])
         names.append(table)
     return size, rows, names
@@ -234,7 +242,7 @@ def screen(w, sql, fq, warehouse_id, rt=None, step=STEP_DEG):
     n, _ = sql.run(f"SELECT count(*) AS n, count_if(in_aoi_s) AS s FROM {fq}.{CELLS}")
     k, k_s = int(n[0]["n"]), int(n[0]["s"])
     if k == 0:
-        raise RuntimeError(f"{fq}.{CELLS} has no cell. Fix: check scale_aoi (run the load step) and the input tables.")
+        raise RuntimeError(f"{fq}.{CELLS} has no cell. Fix: check scale_aoi (the scale_load task) and the silver_scale_* tables (the pipeline at scale=core).")
     say(f"SCREENED {k:,} areas ({k_s:,} in AOI-S) over {size / 1e9:.1f} GB in {seconds:.1f} s (statement {sid})")
     sql.run(aoi_sql(fq))
     sql.run(function_sql(fq))

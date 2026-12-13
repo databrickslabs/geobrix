@@ -15,7 +15,7 @@ Steps (`--step`):
                in `scale_change_pieces` (the rows of part k are replaced) and `scale_change_calibration`.
 2. `polygons`  the product, over every part: the pieces dissolved within each shard, the parts that reach a shard's edge dissolved
                again across shards (the seam), made valid, opened by `OPEN_M`, kept from `MIN_ACRES`, the nearest well of
-               `scale_wells`; `scale_change_polygons`, and `scale_change_summary` (acres and new pads inside AOI-S, the bytes read, the
+               `silver_scale_wells` (the pipeline); `scale_change_polygons`, and `scale_change_summary` (acres and new pads inside AOI-S, the bytes read, the
                minutes the parts took); then the polygons as the MVT tileset `change_aoi_s` (z10-16) and its PMTiles archive.
 
     python tiles/scale_change.py --step derive --part 2 --parts 12 --scale core --catalog <c> --schema <s> --volume <v>
@@ -334,7 +334,7 @@ def part_minutes(spark, c):
 def polygons(spark, c, wall_minutes=None):
     fq = f"{c['catalog']}.{c['schema']}"
     t0 = time.time()
-    spark.sql(polygons_sql(f"{fq}.{PIECES}", f"{fq}.scale_wells", f"{fq}.{POLYGONS}"))
+    spark.sql(polygons_sql(f"{fq}.{PIECES}", f"{fq}.silver_scale_wells", f"{fq}.{POLYGONS}"))
     n = spark.table(f"{fq}.{POLYGONS}").count()
     say(f"POLYGONS {fq}.{POLYGONS}: {n:,} polygons ({time.time() - t0:.0f}s)")
     machine, longest = part_minutes(spark, c)

@@ -7,7 +7,7 @@ const STEPS = [
   { kind: "architecture", hash: "#registration/0", id: "reg-formats" },
   { kind: "map", hash: "#basin/0", id: "basin-map" },
   { kind: "panel", hash: "#registration/1", id: "reg-registry" },
-  { kind: "panel over the map", hash: "#raster/2", id: "ras-stats" },
+  { kind: "panel over the map", hash: "#raster/3", id: "ras-stats" },
   { kind: "wide panel", hash: "#engines/1", id: "eng-compare" },
 ] as const;
 
@@ -43,13 +43,13 @@ for (const theme of THEMES) {
 
 for (const theme of THEMES) {
   test(`axe: with a drawn area, the raster step and the engine step, ${theme} theme`, async ({ page }) => {
-    await openApp(page, { theme, hash: "#raster/2" });
+    await openApp(page, { theme, hash: "#raster/3" });
     await page.locator('.map-layer[data-map-ready="1"]').waitFor({ state: "attached" });
     await page.locator("[data-draw]").click();
     for (const [x, y] of [[560, 200], [940, 200], [940, 440]]) await page.mouse.click(x, y);
     await page.mouse.dblclick(560, 440);
     await expect(page.locator('.aoi-opt[data-aoi="drawn"]')).toHaveAttribute("aria-pressed", "true");
-    for (const hash of ["#raster/2", "#engines/1"]) {
+    for (const hash of ["#raster/3", "#engines/1"]) {
       await page.evaluate((h) => (window.location.hash = h), hash);
       await expect(page.locator(".aoi-note")).toContainText("needs live mode");
       const results = await new AxeBuilder({ page }).analyze();

@@ -233,6 +233,27 @@ acts:
         lease: escarpment
         view: { center: [-104.6, 31.5975], zoom: 13.13 }
         layers: [imagery, hillshade, slope]
+      - id: ras-terrain
+        kind: map
+        title: The escarpment in 3D
+        seconds: 50
+        explainer: ras-terrain
+        lease: escarpment
+        layers: [imagery, terrain]
+        view: { center: [-104.6, 31.5975], zoom: 12.4, pitch: 60, bearing: 25 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
+          - target: terrain
+            tab: Terrain
+            headline: "Terrain-RGB tiles of the DEM"
+            sentence: "gbx_rst_terrainpyramid packs the DEM's heights into tiles, and the map lifts the ground with them."
+            side: geobrix
+            icon: mountain
+            facts: [{ v: "752", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "0.1 m", l: "height step" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def terrain_call(dem_path)"
+            lang: python
       - id: ras-stats
         kind: panel
         title: AOI raster stats

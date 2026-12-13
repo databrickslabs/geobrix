@@ -126,6 +126,10 @@ The Tiles select in the footer switches the map between the Volume archive, DBSQ
 - `?e2e=1` puts the map on `window.__strataMap` (as the dev server does); the tests read it.
 - `STRATA_PMTILES_DIR` serves the vector archive from another folder (a real `vector_basin.pmtiles`) in the dev server, for checks against real tiles. The committed `fixtures/*.pmtiles` are small synthetic copies with the real tiles' field names; never commit the real archive.
 
+### 3D terrain, change, viewshed and contours (the raster act)
+
+- **3D terrain** (`ras-terrain`, Lease B): the `terrain` tileset is terrain-RGB (the archive's metadata says `encoding: mapbox`; the server passes it on in `/api/tiles/info`). A `raster-dem` source and `map.setTerrain` lift the ground, the NAIP photo drapes over it, and a small control tilts and turns the map. deck.gl's overlay cannot run on a lifted map, so it is taken off while the terrain is on and a new one put on after. The committed `fixtures/terrain.pmtiles` is a synthetic z8-12 stand-in (**refresh at integration**).
+
 ### Basemap
 
 Under the data layers the map shows a keyless Esri raster basemap: World Light Gray Base on the light theme, World Dark Gray Base on the dark one. The Basemap select in the footer switches to World Imagery or World Topo; that choice stays when the theme changes, and across a reload (it is kept in the browser's local storage); Gray follows the theme again.

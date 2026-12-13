@@ -13,6 +13,8 @@ export interface TilesetInfo {
   /** [west, south, east, north] in degrees. */
   bounds: [number, number, number, number];
   center: [number, number, number];
+  /** Terrain-RGB tiles: how the heights are packed, from the archive's metadata. */
+  encoding?: "mapbox" | "terrarium";
 }
 
 /** The reference copy of every tileset: PMTiles archives on a Volume, read with range requests. */

@@ -66,13 +66,15 @@ export interface LayerDef {
   id: string;
   /** The tileset that holds it; none for layers that draw from live data. */
   tileset?: string;
-  kind: "vector" | "raster" | "none";
+  kind: "vector" | "raster" | "dem" | "none";
   sourceLayer?: string;
   /** Stacking order, bottom first. */
   order: number;
 }
 
 export const LAYER_DEFS: Record<string, LayerDef> = {
+  // The elevation as terrain-RGB tiles: the map lifts the ground with them (setTerrain), and the layers drape over it.
+  terrain: { id: "terrain", tileset: "terrain", kind: "dem", order: -1 },
   imagery: { id: "imagery", tileset: "naip", kind: "raster", order: 0 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
   hillshade: { id: "hillshade", tileset: "hillshade", kind: "raster", order: 2 },
@@ -95,6 +97,7 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 
 /** What a layer is called in the layer list, where it has a marker. */
 export const LAYER_LABELS: Record<string, string> = {
+  terrain: "3D terrain",
   imagery: "Imagery",
   hillshade: "Hillshade",
   slope: SLOPE_LEGEND,
@@ -108,6 +111,7 @@ export const LAYER_LABELS: Record<string, string> = {
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
+  terrain: "3D terrain\nThe 10 m elevation, lifted: tilt and turn the map",
   imagery: "Imagery\nNAIP aerial photos, the latest flight",
   hillshade: "Hillshade\nShaded relief of the 10 m elevation",
   slope: "Slope over 10%\nCoral where the grade is 10% or more",
@@ -138,6 +142,7 @@ export const tilesetsOf = (defs: LayerDef[]): string[] => [...new Set(defs.flatM
 /** A MapLibre source spec for a tileset, reading from the chosen tile source. */
 export function sourceSpec(source: TileSource, info: TilesetInfo) {
   const common = { tiles: tileUrls(source, info.tileset), minzoom: info.minzoom, maxzoom: info.maxzoom, bounds: info.bounds };
+  if (info.encoding) return { type: "raster-dem" as const, encoding: info.encoding, tileSize: 256, ...common };
   return info.type === "mvt" ? { type: "vector" as const, ...common } : { type: "raster" as const, tileSize: 256, ...common };
 }
 
@@ -149,6 +154,9 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
   const base = { source, ...(def.sourceLayer ? { "source-layer": def.sourceLayer } : {}) };
   const hero = ["==", ["get", "hero"], 1];
   switch (def.id) {
+    case "terrain":
+      // The relief shaded from the heights, over the picture: it gives the lifted ground its form.
+      return [{ id: "strata-terrain-shade", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.35, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "slope":

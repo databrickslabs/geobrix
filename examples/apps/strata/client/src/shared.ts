@@ -8,6 +8,8 @@ export interface TilesetInfo {
   maxzoom: number;
   bounds: [number, number, number, number];
   center: [number, number, number];
+  /** Terrain-RGB tiles say how their heights are packed (the archive's own metadata): `mapbox` or `terrarium`. */
+  encoding?: "mapbox" | "terrarium";
 }
 
 export interface WellPoint {

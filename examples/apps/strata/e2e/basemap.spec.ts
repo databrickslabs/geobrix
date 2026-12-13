@@ -99,7 +99,7 @@ const MAP_STEPS = [
   { hash: "#basin/0", id: "basin-map" },
   { hash: "#registration/3", id: "reg-monster" },
   { hash: "#raster/1", id: "ras-tiles" },
-  { hash: "#raster/2", id: "ras-stats" },
+  { hash: "#raster/3", id: "ras-stats" },
   { hash: "#telemetry/1", id: "tel-replay" },
   { hash: "#engines/2", id: "eng-tiles" },
 ];

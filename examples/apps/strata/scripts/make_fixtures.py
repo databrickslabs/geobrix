@@ -393,6 +393,28 @@ def naip_webp(t):
     return webp_bytes((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB", 40)
 
 
+def terrain_png(t):
+    """Terrain-RGB (mapbox encoding) of the synthetic DEM: height = -10000 + (R*65536 + G*256 + B) * 0.1."""
+    lon, lat = tile_grid(t)
+    h = np.round(dem(lon, lat, fine=False) * 2) / 2  # smooth, to the half metre: the fixture is small
+    v = np.round((h + 10000.0) * 10.0).astype(np.int64)
+    rgb = np.stack([(v >> 16) & 255, (v >> 8) & 255, v & 255], axis=-1).astype(np.uint8)
+    return png_bytes(rgb, "RGB")
+
+
+def build_terrain():
+    """terrain.pmtiles: terrain-RGB tiles z8-12 over the escarpment lease and a margin (the real archive is z8-14, 30 MB)."""
+    pad = 0.05
+    box = (ESCARPMENT_BBOX[0] - pad, ESCARPMENT_BBOX[1] - pad, ESCARPMENT_BBOX[2] + pad, ESCARPMENT_BBOX[3] + pad)
+    tiles = {}
+    for z in range(8, 13):
+        for t in mercantile.tiles(*box, [z]):
+            tiles[zxy_to_tileid(t.z, t.x, t.y)] = terrain_png(t)
+    meta = {"name": "terrain", "format": "png", "encoding": "mapbox"}
+    size = write_archive(OUT / "terrain.pmtiles", tiles, TileType.PNG, Compression.NONE, 8, 12, box, meta)
+    print(f"terrain.pmtiles {size} bytes, {len(tiles)} tiles")
+
+
 def build_raster(name, zooms, tile_type, render):
     tiles = {}
     for z in zooms:
@@ -496,6 +518,7 @@ def main():
     build_raster("hillshade", range(8, 15), TileType.WEBP, hillshade_webp)
     build_raster("slope", range(8, 15), TileType.PNG, slope_png)
     build_raster("naip", range(12, 15), TileType.WEBP, naip_webp)
+    build_terrain()
     write_tile_ids()
     write_queries(per_zoom)
     print("vertices per band of the hero polygon:", [npoints(g) for g in MONSTER_BANDS])

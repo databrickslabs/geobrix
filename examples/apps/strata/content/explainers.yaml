@@ -164,6 +164,17 @@ ras-tiles:
     facts: [{ v: "z12-17", l: "NAIP zooms" }, { v: "z8-14", l: "hillshade zooms" }, { v: "z8-14", l: "slope zooms" }, { v: "3", l: "tilesets" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
+ras-terrain:
+  headline: "The escarpment, *in 3D*"
+  lead: Lease B, where the ground climbs, lifted from the elevation tiles with the aerial photo laid over it. Tilt and turn the map to see the grade.
+  hood:
+    headline: "Terrain tiles, lifted in 3D"
+    sentence: "GeoBrix packs the 10 m elevation into terrain tiles, and the map lifts the ground with them."
+    side: geobrix
+    icon: mountain
+    facts: [{ v: "752", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "0.1 m", l: "height step" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
 ras-stats:
   headline: "Raster stats *for this AOI*"
   lead: Acres on slopes over 10% and disturbed acres, computed from the same governed rasters. It opens on Lease B, the escarpment.

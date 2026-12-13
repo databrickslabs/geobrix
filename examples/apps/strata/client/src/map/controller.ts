@@ -146,7 +146,9 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (import.meta.env.DEV || /[?&]e2e=1\b/.test(window.location.search)) (window as unknown as { __strataMap?: MlMap }).__strataMap = map;
   };
   expose();
-  const overlay = new MapboxOverlay({ interleaved: false, layers: [], pickingRadius: 6 });
+  const makeOverlay = () => new MapboxOverlay({ interleaved: false, layers: [], pickingRadius: 6 });
+  let overlay = makeOverlay();
+  let overlayOn = true;
   map.addControl(overlay);
 
   const ready = new Promise<void>((resolve) => map.once("load", () => resolve()));
@@ -169,7 +171,7 @@ export const createMapController: ControllerFactory = async (container, initial)
 
   function render(): void {
     const dots = gaugesOn && gaugeFrame ? gaugeLayers(gaugeFrame, performance.now(), { theme: drawTheme, reducedMotion: prefersReducedMotion() }) : [];
-    overlay.setProps({ layers: [...baseLayers, ...drawLayers, ...dots] });
+    if (overlayOn) overlay.setProps({ layers: [...baseLayers, ...drawLayers, ...dots] });
   }
 
   /** Keeps drawing while a ring is growing, and stops when none is. With reduced motion the ring is drawn once and cleared. */
@@ -190,6 +192,60 @@ export const createMapController: ControllerFactory = async (container, initial)
       else render();
     };
     raf = requestAnimationFrame(tick);
+  }
+
+  // 3D terrain: the ground is lifted by the terrain-RGB tiles and a small control tilts and turns the map (a mouse drag does too: right
+  // button, or Ctrl, drags to tilt and turn).
+  let terrainOn = false;
+  let terrainCtl: { onAdd(): HTMLElement; onRemove(): void } | null = null;
+  const TERRAIN_EXAGGERATION = 1.6;
+  function terrainControl() {
+    const box = document.createElement("div");
+    box.className = "maplibregl-ctrl maplibregl-ctrl-group terrain-ctl";
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "Tilt and turn the map");
+    const btn = (label: string, glyph: string, tip: string, go: () => void) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("aria-label", label);
+      b.dataset.tip = tip;
+      b.textContent = glyph;
+      b.addEventListener("click", go);
+      box.appendChild(b);
+    };
+    const ease = (pitch: number, bearing: number) => map.easeTo({ pitch: Math.max(0, Math.min(75, pitch)), bearing, duration: prefersReducedMotion() ? 0 : 400 });
+    btn("Tilt up", "\u25B2", "Tilt up\nLook more from the side", () => ease(map.getPitch() + 10, map.getBearing()));
+    btn("Tilt down", "\u25BC", "Tilt down\nLook straight down", () => ease(map.getPitch() - 10, map.getBearing()));
+    btn("Turn left", "\u25C0", "Turn left\nRotate the map", () => ease(map.getPitch(), map.getBearing() - 20));
+    btn("Turn right", "\u25B6", "Turn right\nRotate the map", () => ease(map.getPitch(), map.getBearing() + 20));
+    return { onAdd: () => box, onRemove: () => box.remove() };
+  }
+  // deck.gl's overlay reads the camera in a way a lifted map breaks (it throws on every frame), so the overlay is off while the ground is lifted;
+  // the 3D step has no wells or gauges to draw.
+  function applyTerrain(on: boolean): void {
+    if (on) {
+      // The overlay goes first, then the ground is lifted (the other way round, the overlay reads a lifted camera).
+      if (overlayOn) {
+        map.removeControl(overlay);
+        overlayOn = false;
+      }
+      map.setTerrain({ source: "terrain", exaggeration: TERRAIN_EXAGGERATION });
+      terrainCtl = terrainControl();
+      map.addControl(terrainCtl as never, "top-left");
+    } else {
+      map.setTerrain(null);
+      if (terrainCtl) map.removeControl(terrainCtl as never);
+      terrainCtl = null;
+      if (!overlayOn) {
+        // A new one: an overlay that has been taken off the map cannot be put back.
+        overlay = makeOverlay();
+        map.addControl(overlay);
+        overlayOn = true;
+        // Layers made for the old overlay cannot be handed to the new one: the outlines are made again (the wells are, at the end of draw).
+        drawLayers = [];
+        if (drawing) setDrawing(drawing);
+      }
+    }
   }
 
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
@@ -216,6 +272,11 @@ export const createMapController: ControllerFactory = async (container, initial)
       for (const l of wantLayers) map.addLayer(l as never);
       styleIds = wantIds;
       styleTheme = theme;
+    }
+    const wantTerrain = defs.some((d) => d.kind === "dem") && !!map.getSource("terrain");
+    if (wantTerrain !== terrainOn) {
+      terrainOn = wantTerrain;
+      applyTerrain(wantTerrain);
     }
     // A change of tile source repoints the sources that are already there.
     for (const t of wantSources) {
@@ -267,7 +328,7 @@ export const createMapController: ControllerFactory = async (container, initial)
   let events: FeatureEvents | null = null;
   const vectorLayers = (): string[] => styleIds.filter((id) => map.getLayer(id) && map.getLayer(id)!.type !== "raster");
   function thingAt(point: MapPoint): FeatureCard | null {
-    const hit = overlay.pickObject({ x: point.x, y: point.y, radius: 6 });
+    const hit = overlayOn ? overlay.pickObject({ x: point.x, y: point.y, radius: 6 }) : null;
     if (hit?.object && hit.layer) {
       if (hit.layer.id === "aoi-wells") return wellCard(hit.object as never);
       if (hit.layer.id === "gauge-dots") return gaugeCard(hit.object as never, Date.now());

@@ -22,8 +22,9 @@ const CLEAR_PNG = Uint8Array.from(
 );
 
 /** Whether a tileset is drawn from images, so an empty tile needs a transparent image rather than no bytes. */
+export const VECTOR_TILESETS: readonly string[] = ["vector_basin", "change", "contours"];
 export function isRaster(tileset: string): boolean {
-  return tileset !== "vector_basin";
+  return !VECTOR_TILESETS.includes(tileset);
 }
 
 interface ProtocolParams {

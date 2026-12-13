@@ -85,6 +85,8 @@ variables:
   scale: {default: hero}
   # "true" makes a scale part fetch every file again, whatever is on the Volume; otherwise it fetches what is missing or fails its check.
   scale_force: {default: "false"}
+  # The 3DEP 1 m squares (x60y355,...) whose slope tiles the slope parts make again, after those squares' tiles were landed again.
+  scale_redo_squares: {default: ""}
   # The Serverless performance target of strata_lf_scale: STANDARD (cost-optimized, the default) or PERFORMANCE_OPTIMIZED.
   scale_performance_target: {default: STANDARD}
 
@@ -1590,6 +1592,7 @@ resources:
               - "1"
               - "--parts"
               - "8"
+              - "--redo-squares=${var.scale_redo_squares}"
           environment_key: scale_env
         - task_key: scale_terrain_slope_p2
           depends_on:
@@ -1614,6 +1617,7 @@ resources:
               - "2"
               - "--parts"
               - "8"
+              - "--redo-squares=${var.scale_redo_squares}"
           environment_key: scale_env
         - task_key: scale_terrain_slope_p3
           depends_on:
@@ -1638,6 +1642,7 @@ resources:
               - "3"
               - "--parts"
               - "8"
+              - "--redo-squares=${var.scale_redo_squares}"
           environment_key: scale_env
         - task_key: scale_terrain_slope_p4
           depends_on:
@@ -1662,6 +1667,7 @@ resources:
               - "4"
               - "--parts"
               - "8"
+              - "--redo-squares=${var.scale_redo_squares}"
           environment_key: scale_env
         - task_key: scale_terrain_slope_p5
           depends_on:
@@ -1686,6 +1692,7 @@ resources:
               - "5"
               - "--parts"
               - "8"
+              - "--redo-squares=${var.scale_redo_squares}"
           environment_key: scale_env
         - task_key: scale_terrain_slope_p6
           depends_on:
@@ -1710,6 +1717,7 @@ resources:
               - "6"
               - "--parts"
               - "8"
+              - "--redo-squares=${var.scale_redo_squares}"
           environment_key: scale_env
         - task_key: scale_terrain_slope_p7
           depends_on:
@@ -1734,6 +1742,7 @@ resources:
               - "7"
               - "--parts"
               - "8"
+              - "--redo-squares=${var.scale_redo_squares}"
           environment_key: scale_env
         - task_key: scale_terrain_slope_p8
           depends_on:
@@ -1758,6 +1767,7 @@ resources:
               - "8"
               - "--parts"
               - "8"
+              - "--redo-squares=${var.scale_redo_squares}"
           environment_key: scale_env
         - task_key: scale_terrain_mosaic
           depends_on:

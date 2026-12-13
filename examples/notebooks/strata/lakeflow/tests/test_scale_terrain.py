@@ -3,6 +3,7 @@
 The GeoBrix calls are the raster and terrain tasks' (tested in test_raster.py and test_terrain.py); the dev run checks them at scale.
 """
 
+import pytest
 from shapely.geometry import box
 
 from tiles import _terrain as X
@@ -113,3 +114,40 @@ def test_a_file_that_shows_late_on_the_driver_is_waited_for():
 def test_a_cog_made_on_the_driver_by_the_writer_commit_counts_as_the_tiles_cog():
     assert S.cog_stem("/d/USGS_1M_13_x61y353.tif.cog") == "USGS_1M_13_x61y353" == S.cog_stem("/d/USGS_1M_13_x61y353.tif")
     assert S.cog_stem("/d/slope_1m_r00000_c01013.tif") == "slope_1m_r00000_c01013"
+
+
+def _vrt(tmp_path, sources):
+    body = "".join(
+        f'<ComplexSource><SourceFilename relativeToVRT="0">{n}</SourceFilename>'
+        f'<DstRect xOff="{x}" yOff="{y}" xSize="{dx}" ySize="{dy}"/></ComplexSource>'
+        for n, (x, y, dx, dy) in sources
+    )
+    vrt = tmp_path / "dem1m.vrt"
+    vrt.write_text(f'<VRTDataset rasterXSize="4000" rasterYSize="4000"><VRTRasterBand band="1">{body}</VRTRasterBand></VRTDataset>')
+    return str(vrt)
+
+
+def test_a_square_landed_again_names_both_states_tiles_and_only_their_windows_are_made_again(tmp_path):
+    vrt = _vrt(tmp_path, [
+        ("/v/USGS_1M_13_x60y355_NM_Project_2018.tif", (0, 0, 1000, 1000)),
+        ("/v/USGS_1M_13_x60y355_TX_Project_2019.tif", (0, 0, 1000, 1000)),
+        ("/v/USGS_1M_13_x61y354_TX_Project_2019.tif", (2000, 2000, 1000, 1000)),
+    ])  # fmt: skip
+    rects = S.square_rects(vrt, ["x60y355"])
+    assert rects == [(0, 0, 1000, 1000)] * 2
+    wins = [(0, 0, 512, 512), (900, 900, 512, 512), (1500, 0, 512, 512), (2000, 2000, 512, 512)]
+    out = tmp_path / "p1"
+    out.mkdir()
+    for w in wins:
+        (out / f"{S.tile_stem('slope_1m', w)}.tif").write_bytes(b"x")
+    todo, redo = S.redo_plan(wins, "slope_1m", str(out), rects)
+    assert redo == wins[:2] and todo == wins[:2]  # the window across the square's edge too, not the others
+    S.drop_cogs(str(out), [S.tile_stem("slope_1m", w) for w in redo])
+    assert sorted(p.name for p in out.iterdir()) == sorted(f"{S.tile_stem('slope_1m', w)}.tif" for w in wins[2:])
+    assert S.redo_plan(wins, "slope_1m", str(out), []) == (wins[:2], [])  # without squares: the plain resume
+
+
+def test_a_redo_stops_when_the_grid_moved_rather_than_remake_every_tile(tmp_path):
+    wins = [(0, 0, 512, 512), (3000, 3000, 512, 512)]
+    with pytest.raises(SystemExit, match="grid has moved"):
+        S.redo_plan(wins, "slope_1m", str(tmp_path), [(0, 0, 100, 100)])  # no COG at all: the far window is not the square's

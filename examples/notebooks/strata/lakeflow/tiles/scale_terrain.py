@@ -109,8 +109,56 @@ def part_rows(height, part, parts, tile=R.TERRAIN_TILE):
     return start * tile, (start + n) * tile
 
 
-def slope(spark, c, part=1, parts=1, partitions=256):
-    """Part `part` of `parts` of the slope step: the grade and the overlay of the tile rows of the part, each tile a COG in `<product>/p<part>/`."""
+def square_rects(vrt, squares):
+    """`[(col, row, width, height)]` in the pixels of the mosaic `vrt`: the place (`DstRect`) of each source whose file name holds one
+    of the 3DEP 1 m squares `squares` (`x60y355`, ...). Both states' tiles of a square on the state line are found."""
+    import xml.etree.ElementTree as ET
+
+    want = [f"_{q}_" for q in squares]
+    rects = []
+    for src in ET.parse(vrt).getroot().iter():
+        if not src.tag.endswith("Source"):
+            continue
+        name, dst = src.find("SourceFilename"), src.find("DstRect")
+        if name is None or dst is None or not any(q in Path(name.text or "").name for q in want):
+            continue
+        a = {k: float(v) for k, v in dst.attrib.items()}
+        rects.append((a["xOff"], a["yOff"], a["xSize"], a["ySize"]))
+    return rects
+
+
+def meets(w, rects):
+    """Whether window `w` (`col, row, width, height`) overlaps one of `rects`."""
+    return any(w[0] < x + dx and x < w[0] + w[2] and w[1] < y + dy and y < w[1] + w[3] for x, y, dx, dy in rects)
+
+
+def drop_cogs(out_dir, stems):
+    """Remove the COGs of `stems` from `out_dir` (either name the writer gives), so they are made again."""
+    for stem in stems:
+        for ext in (".tif", ".tif.cog"):
+            f = os.path.join(out_dir, stem + ext)
+            if os.path.exists(f):
+                os.remove(f)
+
+
+def redo_plan(wins, name, out_dir, rects):
+    """`(todo, redo)` of a part: the windows to make, and those of them made again because they meet `rects`. A redo run makes only
+    those: any other window without a COG means the mosaic's grid moved, which would remake the whole product, so it stops."""
+    redo = [w for w in wins if meets(w, rects)] if rects else []
+    gone = missing(wins, name, out_dir)
+    if rects:
+        extra = [w for w in gone if w not in redo]
+        if extra:
+            raise SystemExit(f"{len(extra)} tiles of {name} have no COG outside the squares asked for, for example {tile_stem(name, extra[0])}: "
+                             "the 1 m mosaic's grid has moved. Fix: run the slope parts without --redo-squares to make every tile.")  # fmt: skip
+    todo = gone + [w for w in redo if w not in gone]
+    return todo, redo
+
+
+def slope(spark, c, part=1, parts=1, partitions=256, redo_squares=()):
+    """Part `part` of `parts` of the slope step: the grade and the overlay of the tile rows of the part, each tile a COG in `<product>/p<part>/`.
+    `redo_squares` (3DEP 1 m squares such as `x60y355`) makes the tiles that meet those squares again, and only those: a square whose
+    tiles were landed again."""
     import rasterio
 
     p = paths(c)
@@ -119,6 +167,9 @@ def slope(spark, c, part=1, parts=1, partitions=256):
     with rasterio.open(p["dem"]) as d:
         width, height = d.width, d.height
     r0, r1 = part_rows(height, part, parts)
+    rects = square_rects(p["dem"], redo_squares) if redo_squares else []
+    if redo_squares and not rects:
+        raise SystemExit(f"{p['dem']} has no source of the squares {list(redo_squares)}. Fix: run scale_manifest, the dem parts and scale_rasters first.")
     say(f"SLOPE part {part} of {parts}: rows {r0}-{min(r1, height)} of the {width} x {height} 1 m mosaic ({-(-width // R.TERRAIN_TILE) * ((min(r1, height) - r0) // R.TERRAIN_TILE + 1)} tiles at most)")
     made = []
     for name, overlap, op in products():
@@ -127,8 +178,10 @@ def slope(spark, c, part=1, parts=1, partitions=256):
         out_dir = f"{p['slope_dir'] if name == 'slope_1m' else p['overlay_dir']}/p{part}"
         # the part's tiles of the grid, by window: the reader plans only these (a tileSize read plans every tile of the mosaic)
         wins = [w for w in R.grid_windows(width, height, overlap=overlap) if r0 <= w[1] < r1]
-        todo = missing(wins, name, out_dir)
-        say(f"{name} part {part}: {len(wins)} tiles, {len(todo)} without a COG yet")
+        todo, redo = redo_plan(wins, name, out_dir, rects)
+        say(f"{name} part {part}: {len(wins)} tiles, {len(todo)} to make ({len(redo)} that meet {list(redo_squares)} made again)" if rects else
+            f"{name} part {part}: {len(wins)} tiles, {len(todo)} without a COG yet")  # fmt: skip
+        drop_cogs(out_dir, [tile_stem(name, w) for w in redo])
         if todo:
             shutil.rmtree(work, ignore_errors=True)
             tiles = R.terrain_tiles(spark, p["dem"], work, name, op, overlap=overlap, partitions=partitions, by_reader=True, windows=todo)
@@ -407,6 +460,7 @@ def parse_args(argv=None):
     ap.add_argument("--scale", default="hero", help=f"the tier: {', '.join(SCALES)}; hero does nothing")
     ap.add_argument("--part", type=int, default=1)
     ap.add_argument("--parts", type=int, default=1)
+    ap.add_argument("--redo-squares", default="", help="slope step: 3DEP 1 m squares (x60y355,...) whose tiles are made again")
     ap.add_argument("--product", default="slope_1m", choices=("slope_1m", "slope_overlay_1m"), help="mosaic step: which product")
     return ap.parse_args(argv)
 
@@ -425,7 +479,7 @@ def main(argv=None):
     register(spark)
     c = _config.cfg_from_args(ns)
     if ns.step == "slope":
-        slope(spark, c, ns.part, ns.parts)
+        slope(spark, c, ns.part, ns.parts, redo_squares=tuple(q for q in ns.redo_squares.split(",") if q.strip()))
     elif ns.step == "mosaic":
         mosaic(spark, c, ns.product)
     else:

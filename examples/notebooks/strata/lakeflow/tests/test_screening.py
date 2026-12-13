@@ -77,6 +77,19 @@ def test_the_bowtie_is_counted_as_its_two_triangles(spark, world):
 # --- exact numbers against an oracle --------------------------------------------------------------------------------------
 
 
+TRUST_CLASSES = ("NM State Trust", "TX PSF (GLO)", "University Lands")
+
+
+def trust_pct(world, aoi, a5070):
+    """`{owner class: percent of the area}` of the trust land, each class dissolved on its own."""
+    out = {}
+    for cls in TRUST_CLASSES:
+        parts = [shapely.intersection(t[2], aoi) for t in world.trust if t[1] == cls and aoi.intersects(t[2])]
+        g = shapely.union_all(parts) if parts else shapely.Polygon()
+        out[cls] = 100.0 * G.to_5070(g).area / a5070.area if not g.is_empty else 0.0
+    return out
+
+
 def oracle(world, wkt):
     aoi = G.parse_aoi(wkt)
     a5070 = G.to_5070(aoi)
@@ -92,6 +105,7 @@ def oracle(world, wkt):
     out["roads_km"] = sum(km(G.to_5070(shapely.intersection(r[1], aoi))) for r in world.roads if aoi.intersects(r[1]))
     fed = shapely.union_all([shapely.intersection(f[1], aoi) for f in world.federal if aoi.intersects(f[1])] or [shapely.Polygon()])
     out["federal_land_pct"] = 100.0 * G.to_5070(fed).area / a5070.area if not fed.is_empty else 0.0
+    out["public_land_pct"] = min(100.0, out["federal_land_pct"] + sum(trust_pct(world, aoi, a5070).values()))
     hit = [w for w in world.watersheds if w[1] == 12 and aoi.intersects(w[4])]
     out["watersheds_hu12"] = len(hit)
     gauges = {g[0]: g[1] for g in world.gauges if any(w[4].intersects(shapely.Point(g[2], g[3])) for w in hit)}
@@ -105,15 +119,43 @@ OVERLAP_CUT_AOI = "POLYGON((-103.25 32.0, -103.0 32.0, -103.0 32.16, -103.25 32.
 OVERLAP_WHOLE_AOI = "POLYGON((-103.2 32.30, -102.95 32.30, -102.95 32.5, -103.2 32.5, -103.2 32.30))"
 
 
-@pytest.mark.parametrize("wkt", [G.CROSS_LINE_AOI, G.WHOLE_AOI, G.INSIDE_MONSTER_AOI, OVERLAP_CUT_AOI, OVERLAP_WHOLE_AOI])
+@pytest.mark.parametrize("wkt", [G.CROSS_LINE_AOI, G.WHOLE_AOI, G.INSIDE_MONSTER_AOI, OVERLAP_CUT_AOI, OVERLAP_WHOLE_AOI, G.TRUST_AOI])
 def test_screen_aoi_numbers_equal_the_oracle(spark, world, wkt):
     got, want = metrics(spark, wkt), oracle(world, wkt)
     for k, v in want.items():
-        if k == "federal_land_pct":
+        if k in ("federal_land_pct", "public_land_pct"):
             # the chips are H3 cells cut to the polygon: the same area to a fraction of a percent
             assert got[k] == pytest.approx(v, rel=0.01, abs=0.05), (k, got[k], v)
         else:
             assert got[k] == pytest.approx(v, rel=1e-6, abs=1e-6), (k, got[k], v)
+
+
+def test_public_land_is_the_federal_land_and_the_trust_land_and_names_each_owner_class(spark, world):
+    aoi = G.parse_aoi(G.TRUST_AOI)
+    a5070 = G.to_5070(aoi)
+    by_class = trust_pct(world, aoi, a5070)
+    assert all(v > 1 for v in by_class.values()), by_class  # each class is in the area, and the area is only partly covered
+    m, d = metrics(spark, G.TRUST_AOI), details(spark, G.TRUST_AOI)
+    assert m["public_land_pct"] == pytest.approx(m["federal_land_pct"] + sum(by_class.values()), rel=0.01, abs=0.05) and m["public_land_pct"] < 100
+    assert m["public_land_pct"] > m["federal_land_pct"]  # federal_land_pct is the federal share as it was
+    for cls, v in by_class.items():
+        assert f"{cls} {v:.2f}%" in d["public_land_pct"] or f"{cls} {v + 0.01:.2f}%" in d["public_land_pct"] or f"{cls} {v - 0.01:.2f}%" in d["public_land_pct"], (cls, d["public_land_pct"])
+    assert d["public_land_pct"].startswith("Federal ")
+
+
+def test_the_overlapping_trust_features_of_a_class_count_the_ground_once(spark, world):
+    aoi = G.parse_aoi(G.TRUST_AOI)
+    both = [t[2] for t in world.trust if t[1] == "NM State Trust"]
+    assert both[0].intersects(both[1]) and not both[0].equals(both[1])
+    summed = sum(100.0 * G.to_5070(shapely.intersection(b, aoi)).area / G.to_5070(aoi).area for b in both)
+    once = trust_pct(world, aoi, G.to_5070(aoi))["NM State Trust"]
+    assert summed > once + 1
+
+
+def test_no_trust_land_in_the_area_gives_a_public_land_share_equal_to_the_federal_one(spark, world):
+    m, d = metrics(spark, G.WHOLE_AOI), details(spark, G.WHOLE_AOI)
+    assert m["public_land_pct"] == pytest.approx(m["federal_land_pct"], abs=1e-6)
+    assert "NM State Trust 0.00%" in d["public_land_pct"] and "University Lands 0.00%" in d["public_land_pct"]
 
 
 @pytest.mark.parametrize("wkt", [OVERLAP_CUT_AOI, OVERLAP_WHOLE_AOI])
@@ -305,7 +347,7 @@ def test_a_preset_whose_table_rows_are_missing_gives_explicit_zeros_not_missing_
     try:
         got = rows(spark, "screen_aoi", aoi_wkt=G.CROSS_LINE_AOI, aoi_name="hero")
         by = {r.metric: r for r in got}
-        assert all(k in by for k, _ in G.METRICS) and len(got) == 22
+        assert all(k in by for k, _ in G.METRICS) and len(got) == 23
         assert all(by[k].value == 0 and by[k].detail == "no statistics for this area" and by[k].unit for k, _ in G.METRICS)
     finally:
         world.register_views(spark)

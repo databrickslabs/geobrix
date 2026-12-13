@@ -607,6 +607,16 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
     )
     want = float(brute[0]["pct"] or 0)
     expect(abs(m["federal_land_pct"] - want) <= max(0.05, 0.01 * want), f"federal_land_pct through the cells ({m['federal_land_pct']:.4f}) equals the area of the dissolved whole-geometry intersection ({want:.4f})")
+    brute, _ = sql.run(
+        f"WITH a AS (SELECT st_makevalid(st_setsrid(try_to_geometry('{CROSS_LINE}'), 4326)) g) "
+        f"SELECT 100 * st_area(st_transform(st_union_agg(st_intersection(f.geom, a.g)), 5070)) / (SELECT st_area(st_transform(g, 5070)) FROM a) AS pct "
+        f"FROM {s}.silver_public_land f, a WHERE st_intersects(f.geom, a.g)"
+    )
+    want_public = float(brute[0]["pct"] or 0)
+    expect(
+        abs(m["public_land_pct"] - want_public) <= max(0.05, 0.01 * want_public) and m["public_land_pct"] >= m["federal_land_pct"] - 1e-9,
+        f"public_land_pct ({m['public_land_pct']:.4f}, {d['public_land_pct']}) equals the dissolved area of silver_public_land ({want_public:.4f}) and is at least the federal share",
+    )
     hero, hd, ms = screen(sql, s, HERO, "hero")
     # the preset row the raster_tiles task stored for the hero, not a number written here: it moves with the lease
     stored, _ = sql.run(f"SELECT value FROM {s}.aoi_raster_stats_preset WHERE aoi_name = 'hero' AND metric = 'slope_gt_10pct_acres'")

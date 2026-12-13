@@ -661,7 +661,7 @@ class CheckEngine:
             if "POLYGON((10 10" in statement:
                 names = ["wells_total", "wells_tx", "wells_nm", "federal_land_pct"]
                 return [{"metric": m, "value": v(0.0), "unit": "x", "detail": ""} for m in names], 1.0
-            rows = {"wells_total": 1990.0, "wells_tx": 835.0, "wells_nm": 1155.0, "federal_land_pct": self.fed, "slope_gt_10pct_acres": 3.95}
+            rows = {"wells_total": 1990.0, "wells_tx": 835.0, "wells_nm": 1155.0, "federal_land_pct": self.fed, "public_land_pct": self.fed, "slope_gt_10pct_acres": 3.95}
             return [{"metric": m, "value": v(x), "unit": "x", "detail": "precomputed for hero" if "'hero'" in statement else ""} for m, x in rows.items()], 1.0
         if "FROM cat.sch.aoi_raster_stats_preset WHERE aoi_name = 'hero'" in statement:
             return [{"value": v(self.preset)}], 1.0
@@ -681,7 +681,7 @@ class CheckEngine:
             return [{"huc": "H1", "n": v(1)}], 1.0
         if "FROM cat.sch.wells WHERE st_intersects" in statement:
             return [{"n": v(1990)}], 1.0
-        if "silver_federal_land" in statement:
+        if "silver_public_land" in statement or "silver_federal_land" in statement:
             return [{"pct": v(0.1546)}], 1.0
         if "assets_near" in statement:
             return [{"asset_id": a} for a in self.near], 1.0
@@ -697,7 +697,7 @@ class CheckEngine:
 def test_check_passes_when_the_engines_agree(capsys):
     T.check(CheckEngine(), CheckEngine(realtime=True), None, S, C)
     out = capsys.readouterr().out
-    assert out.count("CHECK ok") == 15 and "FAIL" not in out
+    assert out.count("CHECK ok") == 16 and "FAIL" not in out
 
 
 def test_check_compares_the_hero_screening_with_the_stored_preset_row_not_a_fixed_number():

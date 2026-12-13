@@ -175,7 +175,7 @@ TABLE_RULES = (
     (r"^(bronze_|silver_|wells|assets|federal_land|aoi_watersheds)", ("basin", "registration"), "vector"),
 )
 # the raw sources a land task stages, by asset class
-RAW_VECTOR = ("padus_nm", "wbd_pecos", "wells_tx", "wells_nm", "pipelines", "overture_roads", "rrc_wellbore", "rrc_p5", "rrc_permits")
+RAW_VECTOR = ("padus_nm", "nmslo_trust", "glo_psf", "ul_sections", "wbd_pecos", "wells_tx", "wells_nm", "pipelines", "overture_roads", "rrc_wellbore", "rrc_p5", "rrc_permits")
 RAW_RASTER = ("naip", "naip_aoi", "naip_change", "dem", "nlcd")
 RAW_TELEMETRY = ("usgs_water",)
 # a table that is not worth a row: scratch, a pipeline's own event tables, a view of another table

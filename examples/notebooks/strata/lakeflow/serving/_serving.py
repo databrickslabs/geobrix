@@ -50,8 +50,8 @@ WELLS_H3_RES = 9
 
 # the tables and views the app's service principal reads, and the functions it calls
 READ_TABLES = [
-    "assets", "wells", "wells_h3", "wells_slope", "silver_federal_land", "silver_pipelines", "silver_roads", "silver_watersheds", "monster_chips",
-    "lod_federal_land", "lod_pipelines", "lod_roads", "lod_watersheds", "rasters", "aoi_raster_stats_preset", "tiles", "tiles_mvt", "tiles_png",
+    "assets", "wells", "wells_h3", "wells_slope", "silver_federal_land", "silver_public_land", "silver_pipelines", "silver_roads", "silver_watersheds", "monster_chips",
+    "lod_public_land", "lod_pipelines", "lod_roads", "lod_watersheds", "rasters", "aoi_raster_stats_preset", "tiles", "tiles_mvt", "tiles_png",
     "tiles_webp", "gauges_latest", "telemetry", "telemetry_raw",
     # the raster act's tables (terrain_tiles and change make them, before serving)
     "aoi_products", "change_polygons", "change_summary", "viewshed_summary",
@@ -67,8 +67,8 @@ RT_FUNCTIONS = ["assets_near", "latest_readings", "tile"]
 TAG_KEY = "strata_asset_class"
 TAGS = {
     **{t: "vector" for t in (
-        "assets", "wells", "wells_h3", "wells_slope", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_pipelines",
-        "silver_roads", "silver_watersheds", "monster_chips", "monster_parts", "lod_federal_land", "lod_pipelines", "lod_roads",
+        "assets", "wells", "wells_h3", "wells_slope", "wells_wkb", "federal_land_wkb", "aoi_watersheds_wkb", "silver_federal_land", "silver_public_land", "silver_pipelines",
+        "silver_roads", "silver_watersheds", "monster_chips", "monster_parts", "lod_public_land", "lod_pipelines", "lod_roads",
         "lod_watersheds", "tiles_mvt")},
     **{t: "raster" for t in ("rasters", "aoi_raster_stats_preset", "tiles_png", "tiles_webp")},
     **{t: "telemetry" for t in ("telemetry", "gauges_latest", "telemetry_rejects")},
@@ -103,6 +103,16 @@ COMMENTS = {
         "unit_name": "Name of the unit", "des_type": "Designation type", "gap_status": "GAP status code of protection",
         "gis_acres": "Area in acres from the source", "state": "State", "geom": "Outline, GEOMETRY(4326)",
     }),
+    "silver_public_land": (None, {
+        "asset_id": "Registry id of the source: strata.federal_land, strata.nm_trust, strata.tx_psf or strata.ul_sections",
+        "feature_id": "Id of the feature in the source; the BLM surface of New Mexico is one dissolved feature, blm_surface_nm",
+        "owner_class": "Who holds the surface: BLM, Other federal, NM State Trust, TX PSF (GLO) or University Lands",
+        "owner_name": "The holder by name: the managing agency for federal land (BLM, NPS, USFS and so on), the beneficiary of the trust for New Mexico State Trust land, Permanent School Fund for the Texas General Land Office tracts, the University of Texas System for University Lands",
+        "name": "Name of the unit, tract or section", "state": "TX or NM",
+        "source": "The publisher and layer the row came from",
+        "acres": "Area in acres: from the source for federal land and New Mexico State Trust land, measured on the ground (EPSG:5070) for Texas land",
+        "geom": "Outline, GEOMETRY(4326)",
+    }),
     "silver_pipelines": (None, {
         "asset_id": "Registry id of the source, strata.pipelines", "feature_id": "Id of the feature in the source", "pipeline_type": "Type of pipeline",
         "operator": "Operator name", "status": "Status in the source", "geom": "Line, GEOMETRY(4326)",
@@ -127,7 +137,7 @@ COMMENTS = {
     **{f"lod_{layer}": (None, {
         "asset_id": "Registry id of the source", "feature_id": "Id of the feature in the source",
         "band": "Level of detail, 0 (coarsest, zoom 5 to 7) to 3 (the original, zoom 14 and up)", "geom": "The feature simplified for the band, GEOMETRY(4326)",
-    }) for layer in ("federal_land", "pipelines", "roads", "watersheds")},
+    }) for layer in ("public_land", "pipelines", "roads", "watersheds")},
     "gauges_latest": (None, {
         "value": "The newest value, in the unit of the gauge's parameter", "trend": "rising, falling or flat over the 24 hours before the newest reading; null with fewer than two readings",
         "geom": "Gauge position, GEOMETRY(4326)",

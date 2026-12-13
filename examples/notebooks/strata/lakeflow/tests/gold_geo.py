@@ -318,6 +318,14 @@ WHOLE3_BOX = shapely.box(-103.1, 32.40, -102.9, 32.50)
 WHOLE_FEATURE = "fl-whole"
 WHOLE_BOX = shapely.box(-103.65, 31.9, -103.5, 32.0)
 
+# state and university trust land: the New Mexico State Trust holds two overlapping features (one dissolved), the Permanent School Fund and University Lands one each;
+# none of them touches the federal features above, so the public land share is the federal share plus the trust share
+NM_TRUST_BOX = shapely.box(-103.45, 32.46, -103.30, 32.60)
+NM_TRUST_OVERLAP_BOX = shapely.box(-103.40, 32.50, -103.25, 32.62)
+TX_PSF_BOX = shapely.box(-103.0, 32.55, -102.8, 32.70)
+UL_BOX = shapely.box(-103.2, 32.52, -103.05, 32.62)
+TRUST_AOI = "POLYGON((-103.5 32.45, -102.75 32.45, -102.75 32.70, -103.5 32.70, -103.5 32.45))"
+
 CROSS_LINE_AOI = "POLYGON((-103.20 32.10, -102.95 32.10, -102.95 32.40, -103.20 32.40, -103.20 32.10))"
 INSIDE_MONSTER_AOI = "POLYGON((-103.28 32.07, -103.20 32.07, -103.20 32.15, -103.28 32.15, -103.28 32.07))"
 WHOLE_AOI = "POLYGON((-103.62 31.92, -103.55 31.92, -103.55 31.98, -103.62 31.98, -103.62 31.92))"
@@ -376,6 +384,12 @@ class World:
             (WHOLE2_FEATURE, WHOLE2_BOX),
             (WHOLE3_FEATURE, WHOLE3_BOX),
         ]
+        self.trust = [
+            ("nm-trust-1", "NM State Trust", NM_TRUST_BOX),
+            ("nm-trust-2", "NM State Trust", NM_TRUST_OVERLAP_BOX),
+            ("psf-1", "TX PSF (GLO)", TX_PSF_BOX),
+            ("ul-1", "University Lands", UL_BOX),
+        ]
         self.chips = [(MONSTER_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER_RING), 8)]
         self.chips += [(MONSTER2_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER2_BOX), 8)]
         # a chip row with no feature id, far from everything: it must not hide the whole features from the screening
@@ -407,6 +421,8 @@ class World:
         view("silver_pipelines", [(p[0], p[1], _wkb(p[2])) for p in self.pipelines], "feature_id string, operator string, geom binary")
         view("silver_roads", [(r[0], _wkb(r[1])) for r in self.roads], "feature_id string, geom binary")
         view("silver_federal_land", [(f[0], _wkb(f[1])) for f in self.federal], "feature_id string, geom binary")
+        # silver_public_land: the federal features as BLM rows, and the trust ones
+        view("silver_public_land", [(f[0], "BLM", _wkb(f[1])) for f in self.federal] + [(t[0], t[1], _wkb(t[2])) for t in self.trust], "feature_id string, owner_class string, geom binary")
         view("monster_chips", [(c[0], c[1], c[2], _wkb(c[3]) if not isinstance(c[3], bytes) else c[3]) for c in self.chips], "feature_id string, cell long, core boolean, chip binary")
         view("silver_watersheds", [(w[0], w[1], w[2], w[3], _wkb(w[4])) for w in self.watersheds], "feature_id string, huc_level int, huc string, name string, geom binary")
         view("gauges_latest", [(g[0], None, 1.0, g[1], _wkb(shapely.Point(g[2], g[3]))) for g in self.gauges],

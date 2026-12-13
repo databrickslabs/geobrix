@@ -34,8 +34,7 @@ def test_a_table_gets_its_acts_and_class_from_its_name():
 
 
 def test_the_scale_tier_tables_count_in_the_act_that_shows_them():
-    for name in ("scale_wells", "scale_buildings", "scale_leases", "scale_assets", "scale_aoi"):
-        assert X.classify_table(name) == (X.SCALE_ACTS["vector"], "vector"), name
+    assert X.classify_table("scale_aoi") == (X.SCALE_ACTS["vector"], "vector")
     assert X.classify_table("scale_rasters") == (X.SCALE_ACTS["raster"], "raster")
     assert X.classify_table("scale_screening_aoi") == (X.SCALE_ACTS["vector"], "serving")
     assert X.classify_table("scale_tiles_terrain") == (X.SCALE_ACTS["raster"], "tiles")
@@ -81,9 +80,12 @@ def test_a_materialized_view_is_measured_by_its_backing_table():
 def test_the_scale_tier_counts_in_the_acts_set_once_in_scale_acts():
     vec, ras = X.SCALE_ACTS["vector"], X.SCALE_ACTS["raster"]
     assert vec == ("engines", "basin") and ras == ("raster", "basin")
+    assert X.classify_table("scale_aoi") == (vec, "vector")
+    # the load step's old vector tables are retired (the pipeline's silver_scale_* replace them): no rule counts one as a layer of the tier
     for name in ("scale_wells", "scale_pipelines", "scale_leases", "scale_surveys", "scale_buildings", "scale_roads", "scale_connectors", "scale_places",
-                 "scale_infrastructure", "scale_water", "scale_assets", "scale_aoi"):
-        assert X.classify_table(name) == (vec, "vector"), name
+                 "scale_infrastructure", "scale_water", "scale_assets"):
+        assert X.classify_table(name)[1] != "vector", name
+        assert not any(w.startswith(name) for ws in X.STEP_INPUTS.values() for w in ws), name
     for name in ("scale_screening", "scale_screening_aoi", "scale_screening_run"):
         assert X.classify_table(name) == (vec, "serving"), name
     for name in ("scale_rasters", "scale_change_calibration", "scale_manifest"):

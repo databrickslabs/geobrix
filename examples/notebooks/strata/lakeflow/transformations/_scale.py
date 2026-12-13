@@ -140,7 +140,7 @@ def nm_columns(df):
     return out.withColumn("spud_date", F.col("spud_date").cast("string"))
 
 
-def scale_wells(tx, nm, geo=PRODUCT, operators=None):
+def harmonise_scale_wells(tx, nm, geo=PRODUCT, operators=None):
     """`silver_scale_wells`: every Texas (RRC) and New Mexico (OCD) well, in the schema of `wells` (`_prep.harmonise_wells`), with `x`, `y`.
 
     A Texas well on a band's edge is in two band files: it is kept once, by the RRC's own key `UNIQID`.

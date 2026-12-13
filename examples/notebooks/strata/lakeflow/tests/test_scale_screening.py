@@ -212,3 +212,12 @@ def test_the_task_waits_for_a_sync_update_the_new_tables_started_until_they_are_
     lb = _lb([{"a": "OFFLINE_FAILED", "b": "ONLINE"}])
     with pytest.raises(RuntimeError, match="Fix"):
         SC.wait_online(lb, ["a", "b"], log=lambda m: None, clock=lambda: 0, sleep=lambda s: None)
+
+
+def test_the_app_drawer_renders_the_screening_with_the_tables_the_task_reads():
+    """The app shows the screening SQL rendered with `SQL_TOKENS` (scripts/extract_sources.mjs): each table token names the table of `TABLES`."""
+    import re
+
+    text = (Path(__file__).resolve().parents[4] / "apps" / "strata" / "scripts" / "extract_sources.mjs").read_text()
+    for token, table in SC.TABLES.items():
+        assert re.search(rf'^\s*{token}: "strata\.{table}",', text, re.M), (token, table)

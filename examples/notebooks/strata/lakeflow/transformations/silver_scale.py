@@ -14,6 +14,7 @@ from _prep import prep_wells_nm, prep_wells_tx
 from _scale import (
     OVERTURE,
     RASTERS,
+    harmonise_scale_wells,
     is_scale,
     nm_columns,
     overture_bronze,
@@ -24,7 +25,6 @@ from _scale import (
     prep_pipelines_rrc,
     prep_surveys,
     raster_headers,
-    scale_wells,
     silver_lines,
     silver_overture,
 )
@@ -72,7 +72,7 @@ def declare():
     @_expect({"has an id": "well_id IS NOT NULL", "status in the vocabulary": f"status IN {STATUSES}", "in Texas or New Mexico": IN_BOX})
     def silver_scale_wells():
         spark, c = _spark()
-        return scale_wells(current(spark, c, "bronze_scale_wells_tx"), current(spark, c, "bronze_scale_wells_nm"), operators=_operators(spark))
+        return harmonise_scale_wells(current(spark, c, "bronze_scale_wells_tx"), current(spark, c, "bronze_scale_wells_nm"), operators=_operators(spark))
 
     @dp.materialized_view(
         name="silver_scale_pipelines",

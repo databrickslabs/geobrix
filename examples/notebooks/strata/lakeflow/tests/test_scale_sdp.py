@@ -13,6 +13,7 @@ from _scale import (
     FAMILIES,
     OVERTURE,
     RASTERS,
+    harmonise_scale_wells,
     local_path,
     prep_leases_blm,
     prep_leases_glo,
@@ -20,7 +21,6 @@ from _scale import (
     prep_pipelines_rrc,
     prep_surveys,
     raster_header,
-    scale_wells,
     silver_lines,
     silver_overture,
     with_bounds,
@@ -89,7 +89,7 @@ def test_wells_bands_keep_a_well_once_and_bin_by_position(spark, tmp_path):
     b2 = _geojson(spark, tmp_path, "wells_tx_b2", TX_COLS, [(2, "475", "Permitted Location"), (3, "49532924", "Plugged Oil Well")], [Point(-102.0, 31.5), Point(-101.0, 32.0)])
     nm_cols = ["GlobalID", "id", "ogrid_name", "status", "type", "spud_date"]
     nm = _geojson(spark, tmp_path, "wells_nm_ocd", nm_cols, [("{AAAA-1}", "30-025-00001", "ACME OIL", "Active", "O", -275011200000)], [Point(-103.2, 32.5)], crs="EPSG:4269")
-    w = scale_wells(b1.unionByName(b2), nm, geo=SHAPELY)
+    w = harmonise_scale_wells(b1.unionByName(b2), nm, geo=SHAPELY)
     rows = {r.well_id: r for r in w.collect()}
     assert sorted(rows) == ["NM-AAAA-1", "TX-1", "TX-2", "TX-3"]  # TX-2 is on the band edge, in both files
     assert rows["TX-1"].status == "Active" and rows["TX-3"].status == "Plugged" and rows["TX-2"].status == "Permitted"

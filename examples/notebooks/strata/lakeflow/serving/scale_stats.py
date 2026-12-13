@@ -159,7 +159,8 @@ SYNC_SUFFIX = "_sync"
 # (table name pattern, acts, asset class); the first that matches wins. A table no rule names is a serving table of the engines act.
 TABLE_RULES = (
     # the scale tier: its acts are set once, in SCALE_ACTS
-    (r"^scale_(wells|pipelines|leases|surveys|buildings|roads|connectors|places|infrastructure|water|assets|aoi)$", SCALE_ACTS["vector"], "vector"),
+    # the counties of the scale job (the vector layers are the pipeline's, below)
+    (r"^scale_aoi$", SCALE_ACTS["vector"], "vector"),
     # the scale tier in the pipeline: bronze and silver of the landed files; the NAIP and 3DEP listing and its silver are rasters
     (r"^(bronze|silver)_scale_(naip|dem1m|rasters)", SCALE_ACTS["raster"], "raster"),
     (r"^((bronze|silver)_scale_|assets_scale$)", SCALE_ACTS["vector"], "vector"),
@@ -648,7 +649,7 @@ STEP_INPUTS = {
     "scale_naip": ("raw/scale/naip",),
     "scale_dem": ("raw/scale/dem1m",),
     "scale_vectors": ("raw/scale/vectors",),
-    "scale_load": ("raw/scale/vectors",),
+    "scale_load": (),  # the counties, from Census TIGERweb: no input of the demo
     "scale_sdp_bronze": ("raw/scale/vectors", "raw/scale/naip", "raw/scale/dem1m"),
     "scale_sdp_silver": ("bronze_scale_",),
     "scale_telemetry_backfill": ("raw/scale/usgs_iv",),

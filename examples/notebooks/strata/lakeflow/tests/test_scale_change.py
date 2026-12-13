@@ -54,7 +54,7 @@ def test_a_shard_takes_its_own_bars_the_older_at_the_quantile_and_the_newer_at_t
 
 
 def test_the_product_sql_dissolves_each_shard_then_the_seams_and_cleans_as_the_change_task_does():
-    text = S.polygons_sql("c.s.scale_change_pieces", "c.s.scale_wells", "c.s.out")
+    text = S.polygons_sql("c.s.scale_change_pieces", "c.s.silver_scale_wells", "c.s.out")
     assert text.startswith("CREATE OR REPLACE TABLE c.s.out AS") and "GROUP BY shard" in text
     assert "WHERE NOT (st_xmin(g) <= sx0 + 0.01" in text and "FROM parts WHERE (st_xmin(g) <= sx0" in text
     assert f"st_buffer(st_buffer(g, -{C.OPEN_M:g}), {C.OPEN_M:g})" in text and f"{C.MIN_ACRES * C.ACRE_M2:.1f}" in text

@@ -89,7 +89,7 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
       caps: cfg.burstCaps,
     }),
   );
-  registerLakebaseRoutes(app, makeLakebase({ pg: d.pg ?? null, wellsTable: cfg.lakebaseWellsTable, wkbColumn: cfg.lakebaseWkbColumn }));
+  registerLakebaseRoutes(app, makeLakebase({ pg: d.pg ?? null, wellsTable: cfg.lakebaseWellsTable, wkbColumn: cfg.lakebaseWkbColumn, schema: cfg.lakebaseSchema }));
   // The AOI products: a lease's COG, found in the aoi_products table and streamed from the Volume as the app. GET only, and never recorded.
   const noProducts: ProductTable = async () => {
     throw new HttpError("the products are not available: the app needs a SQL warehouse (STRATA_WAREHOUSE_ID) and a catalog", 503);
@@ -120,7 +120,7 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
       readers: {
         dbsql: dbsql && cfg.catalog ? sqlCellReader(dbsql, cfg.schemaFqn) : undefined,
         rt: rt && cfg.catalog ? sqlCellReader(rt, cfg.schemaFqn) : undefined,
-        lakebase: lakebaseCellReader(d.pg ?? null, cfg.lakebaseScreeningTable),
+        lakebase: lakebaseCellReader(d.pg ?? null, cfg.lakebaseScreeningTable, cfg.lakebaseSchema),
       },
     }),
   );

@@ -81,7 +81,7 @@ describe("the readers", () => {
     const calls: { text: string; values: unknown[] }[] = [];
     const pg: PgLike = { async query(text, values = []) { calls.push({ text, values }); return { rows: [ROW] }; } };
     expect(await lakebaseCellReader(pg)("c-2591_798")).toEqual(ROW);
-    expect(calls[0].text).toMatch(/FROM scale_screening_sync WHERE cell_id = \$1$/);
+    expect(calls[0].text).toMatch(/FROM public\.scale_screening_sync WHERE cell_id = \$1$/);
     expect(calls[0].values).toEqual(["c-2591_798"]);
     await expect(lakebaseCellReader(null)("c1_1")).rejects.toMatchObject({ status: 503 });
   });

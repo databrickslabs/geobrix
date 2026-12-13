@@ -102,6 +102,7 @@ The app's command and environment are in the bundle, `databricks.yml` (`resource
 - Bundle variables in `databricks.override.yml`: `catalog`, `schema`, `volume`, `warehouse_id`, `rt_warehouse_id`, `genie_space_id`, `lakebase_branch` and `lakebase_database`.
 - `STRATA_REPLAY_FILE` names the replay file. By default it is the newest `usgs_*.jsonl` in `<volume>/replay`. `STRATA_ZEROBUS_ENDPOINT` is needed only when the workspace cannot supply it.
 - `STRATA_BURST_MAX_USERS` and `STRATA_BURST_MAX_SECONDS` cap the burst (100 and 30 by default).
+- `STRATA_LAKEBASE_SCHEMA` (bundle variable `lakebase_schema`, default `public`) is the Postgres schema of `saved_aoi`, `annotation` and the synced tables; every query names it. The Lakeflow bundle's run target keeps them in `strata_lb`.
 - `STRATA_LAKEBASE_WELLS_TABLE` and `STRATA_LAKEBASE_WKB_COLUMN` name the synced wells table and its WKB column. `LAKEBASE_ENDPOINT` comes from the `postgres` resource.
 
 The app's service principal needs these grants. The bundle's resources give the first two when it deploys.
@@ -110,7 +111,7 @@ The app's service principal needs these grants. The bundle's resources give the 
 - `USE CATALOG` and `USE SCHEMA` on the Strata schema, and `SELECT` on its tables, including `telemetry_raw`.
 - `MODIFY` on `telemetry_raw`, because the replay signs in as the app's own service principal.
 - `EXECUTE` on `aoi_raster_stats`, `screen_aoi`, `assets_near` and `latest_readings`.
-- In Lakebase, `SELECT` and `INSERT` on `saved_aoi`, `USAGE` on its id sequence, and `SELECT` on the synced wells table.
+- In Lakebase, `USAGE` on the Postgres schema, `SELECT` and `INSERT` on `saved_aoi`, `USAGE` on its id sequence, and `SELECT` on the synced wells table.
 
 ## Map and tiles
 

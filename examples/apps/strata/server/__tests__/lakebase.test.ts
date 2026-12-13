@@ -25,7 +25,7 @@ function fakePg(rules: { match: RegExp; rows?: Record<string, unknown>[]; error?
 
 describe("saving an AOI", () => {
   test("the WKT, the name and the note are bind parameters, and the geometry is built in the database", async () => {
-    const pg = fakePg([{ match: /INSERT INTO saved_aoi/, rows: [{ id: 7 }] }]);
+    const pg = fakePg([{ match: /INSERT INTO public\.saved_aoi/, rows: [{ id: 7 }] }]);
     const out = await makeLakebase({ pg }).saveAoi({ name: "Hero AOI", note: "pad 3", wkt: SQUARE });
     expect(out).toEqual({ id: 7 });
     expect(pg.calls).toHaveLength(1);
@@ -116,19 +116,19 @@ describe("saving an AOI", () => {
 describe("listing and the PostGIS query", () => {
   test("the saved AOIs, newest first, without their geometry", async () => {
     const rows = [{ id: 2, name: "b", note: "", created_at: "2026-12-12T10:00:00Z" }];
-    const pg = fakePg([{ match: /FROM saved_aoi/, rows }]);
+    const pg = fakePg([{ match: /FROM public\.saved_aoi/, rows }]);
     expect(await makeLakebase({ pg }).listAois()).toEqual(rows);
     expect(pg.calls[0].text).toMatch(/ORDER BY created_at DESC/);
     expect(pg.calls[0].text).not.toMatch(/\bgeom\b/);
   });
 
   test("the count of wells in the saved AOI is one ST_Intersects over the geometry rebuilt from WKB", async () => {
-    const pg = fakePg([{ match: /SELECT 1 FROM saved_aoi/, rows: [{ "?column?": 1 }] }, { match: /ST_Intersects/, rows: [{ count: 318 }] }]);
+    const pg = fakePg([{ match: /SELECT 1 FROM public\.saved_aoi/, rows: [{ "?column?": 1 }] }, { match: /ST_Intersects/, rows: [{ count: 318 }] }]);
     const out = await makeLakebase({ pg }).postgis({ aoi_id: 7 });
     expect(out.count).toBe(318);
     expect(out.ms).toBeGreaterThanOrEqual(0);
     const q = pg.calls.find((c) => /ST_Intersects/.test(c.text))!;
-    expect(q.text).toMatch(/FROM wells_sync/);
+    expect(q.text).toMatch(/FROM public\.wells_sync w, public\.saved_aoi a/);
     expect(q.text).toMatch(/ST_SetSRID\(ST_GeomFromWKB\(w\.wkb\), 4326\)/);
     expect(q.values).toEqual([7]);
   });
@@ -148,7 +148,17 @@ describe("listing and the PostGIS query", () => {
   });
 
   test("an AOI that was never saved is a 404", async () => {
-    const pg = fakePg([{ match: /SELECT 1 FROM saved_aoi/, rows: [] }]);
+    const pg = fakePg([{ match: /SELECT 1 FROM public\.saved_aoi/, rows: [] }]);
     await expect(makeLakebase({ pg }).postgis({ aoi_id: 99 })).rejects.toMatchObject({ status: 404 });
   });
+});
+
+test("with a schema, every table is that schema's: the saved areas and the synced wells", async () => {
+  const pg = fakePg([{ match: /INSERT INTO strata_lb\.saved_aoi/, rows: [{ id: 3 }] }, { match: /SELECT 1 FROM strata_lb\.saved_aoi/, rows: [{}] }, { match: /ST_Intersects/, rows: [{ count: 2 }] }]);
+  const lb = makeLakebase({ pg, schema: "strata_lb" });
+  await lb.saveAoi({ name: "a", note: "", wkt: SQUARE });
+  await lb.postgis({ aoi_id: 3 });
+  expect(pg.calls.find((c) => /ST_Intersects/.test(c.text))!.text).toMatch(/FROM strata_lb\.wells_sync w, strata_lb\.saved_aoi a/);
+  expect(pg.calls.every((c) => !/\bpublic\./.test(c.text))).toBe(true);
+  expect(() => makeLakebase({ pg, schema: "a b" })).toThrow(/plain/);
 });

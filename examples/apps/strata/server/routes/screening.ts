@@ -54,12 +54,13 @@ export function sqlCellReader(runner: SqlRunner, schema: string): CellReader {
 }
 
 /** Reads in Lakebase: the synced copy of the table, by its key. */
-export function lakebaseCellReader(pg: PgLike | null, table = "scale_screening_sync"): CellReader {
+export function lakebaseCellReader(pg: PgLike | null, table = "scale_screening_sync", schema = "public"): CellReader {
   if (!IDENT.test(table)) throw new Error(`table "${table}" is not a plain table name`);
+  if (!IDENT.test(schema)) throw new Error(`schema "${schema}" is not a plain name`);
   return async (cellId) => {
     if (!pg) throw new HttpError("Lakebase is not connected: the app needs the postgres resource and LAKEBASE_ENDPOINT", 503);
     // strata:snippet screening-lakebase
-    const { rows } = await pg.query(`SELECT ${CELL_COLUMNS} FROM ${table} WHERE cell_id = $1`, [cellId]);
+    const { rows } = await pg.query(`SELECT ${CELL_COLUMNS} FROM ${schema}.${table} WHERE cell_id = $1`, [cellId]);
     // strata:end
     return rows[0] ?? null;
   };

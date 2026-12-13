@@ -126,17 +126,17 @@ export function fakePg(delays: FakeDelays, fixtures: string): PgLike {
   let next = 1;
   return {
     async query(text, values = []) {
-      if (/^INSERT INTO saved_aoi/.test(text)) {
+      if (/^INSERT INTO (\w+\.)?saved_aoi/.test(text)) {
         const [name, note, wkt] = values as string[];
         const id = next++;
         saved.push({ id, name, note, wkt, created_at: new Date().toISOString() });
         await wait(20);
         return { rows: [{ id }] };
       }
-      if (/^SELECT id, name, note, created_at FROM saved_aoi/.test(text)) {
+      if (/^SELECT id, name, note, created_at FROM (\w+\.)?saved_aoi/.test(text)) {
         return { rows: [...saved].reverse().map(({ id, name, note, created_at }) => ({ id, name, note, created_at })) };
       }
-      if (/^SELECT 1 FROM saved_aoi/.test(text)) return { rows: saved.some((s) => s.id === values[0]) ? [{ one: 1 }] : [] };
+      if (/^SELECT 1 FROM (\w+\.)?saved_aoi/.test(text)) return { rows: saved.some((s) => s.id === values[0]) ? [{ one: 1 }] : [] };
       if (/ST_Intersects/.test(text)) {
         await wait(delays.postgis);
         const a = saved.find((s) => s.id === values[0]);

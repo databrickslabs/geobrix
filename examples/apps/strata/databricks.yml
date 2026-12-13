@@ -78,6 +78,10 @@ resources:
           # lookup burst, the RT tiles) from it and runs every other step live. Empty runs RT live on the rt-warehouse-id resource.
           - name: STRATA_RT_RECORDING
             value: ${var.rt_recording}
+          # The Postgres schema of saved_aoi, annotation and the synced tables: public under a Lakebase catalog, or the schema the
+          # Lakeflow bundle's lakebase_schema names in a standard catalog.
+          - name: STRATA_LAKEBASE_SCHEMA
+            value: ${var.lakebase_schema}
           # The Zerobus producer is the app's own service principal (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET are
           # set by Databricks Apps). The replay reads the newest usgs_*.jsonl of <volume>/replay; STRATA_REPLAY_FILE names
           # one file instead, and STRATA_ZEROBUS_ENDPOINT names the endpoint when it cannot be asked of the workspace.
@@ -119,6 +123,9 @@ variables:
   private_content:
     description: "1 serves the optional private content file; 0 (the default) never does. Set only by a git-ignored override, on the target that may"
     default: "0"
+  lakebase_schema:
+    description: "The Postgres schema of the Lakebase tables: public (a Lakebase catalog) or the bundle's lakebase_schema"
+    default: public
   rt_recording:
     description: "A recording that answers the Lakehouse//RT calls where the workspace has no RT warehouse; empty runs RT live"
     default: ""

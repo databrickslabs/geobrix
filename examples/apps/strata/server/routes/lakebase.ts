@@ -22,6 +22,8 @@ export interface LakebaseDeps {
   wellsTable?: string;
   /** Its WKB column. */
   wkbColumn?: string;
+  /** The Postgres schema of saved_aoi and the synced tables: public under a Lakebase catalog, else the bundle's lakebase_schema. */
+  schema?: string;
   now?: () => number;
 }
 
@@ -48,9 +50,15 @@ function explain(e: unknown): HttpError {
 }
 
 export function makeLakebase(deps: LakebaseDeps): Lakebase {
-  const table = deps.wellsTable ?? "wells_sync";
+  // the Postgres schema (named pgs, not schema: the grant test reads `schema}.<name>` as a Unity Catalog object)
+  const pgs = deps.schema ?? "public";
+  if (!IDENT.test(pgs)) throw new Error(`schema "${pgs}" is not a plain name`);
+  const named = deps.wellsTable ?? "wells_sync";
+  if (!IDENT.test(named)) throw new Error(`wells table "${named}" is not a plain table name`);
+  // a name with its own schema (public.wells_geo) is kept as it is; a bare one is in the schema of the Lakebase objects
+  const table = named.includes(".") ? named : `${pgs}.${named}`;
+  const aoi = `${pgs}.saved_aoi`;
   const wkb = deps.wkbColumn ?? "wkb";
-  if (!IDENT.test(table)) throw new Error(`wells table "${table}" is not a plain table name`);
   if (!IDENT.test(wkb)) throw new Error(`WKB column "${wkb}" is not a plain column name`);
   const now = deps.now ?? (() => performance.now());
 
@@ -71,7 +79,7 @@ export function makeLakebase(deps: LakebaseDeps): Lakebase {
       const pg = need();
       try {
         // strata:snippet save-aoi
-        const { rows } = await pg.query("INSERT INTO saved_aoi (name, note, geom) VALUES ($1, $2, ST_GeomFromText($3, 4326)) RETURNING id", [name, note, check.wkt]);
+        const { rows } = await pg.query(`INSERT INTO ${aoi} (name, note, geom) VALUES ($1, $2, ST_GeomFromText($3, 4326)) RETURNING id`, [name, note, check.wkt]);
         // strata:end
         return { id: Number(rows[0]?.id) };
       } catch (e) {
@@ -82,7 +90,7 @@ export function makeLakebase(deps: LakebaseDeps): Lakebase {
     async listAois() {
       const pg = need();
       try {
-        const { rows } = await pg.query("SELECT id, name, note, created_at FROM saved_aoi ORDER BY created_at DESC LIMIT 50");
+        const { rows } = await pg.query(`SELECT id, name, note, created_at FROM ${aoi} ORDER BY created_at DESC LIMIT 50`);
         return rows;
       } catch (e) {
         throw explain(e);
@@ -94,12 +102,12 @@ export function makeLakebase(deps: LakebaseDeps): Lakebase {
       if (typeof id !== "number" || !Number.isInteger(id) || id < 1) throw new HttpError("aoi_id must be the id of a saved AOI", 400);
       const pg = need();
       try {
-        const found = await pg.query("SELECT 1 FROM saved_aoi WHERE id = $1", [id]);
+        const found = await pg.query(`SELECT 1 FROM ${aoi} WHERE id = $1`, [id]);
         if (found.rows.length === 0) throw new HttpError(`no saved AOI ${id}`, 404);
         const t0 = now();
         // strata:snippet postgis-count
         const { rows } = await pg.query(
-          `SELECT count(*)::int AS count FROM ${table} w, saved_aoi a WHERE a.id = $1 AND ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.${wkb}), 4326), a.geom)`,
+          `SELECT count(*)::int AS count FROM ${table} w, ${aoi} a WHERE a.id = $1 AND ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.${wkb}), 4326), a.geom)`,
           [id],
         );
         // strata:end

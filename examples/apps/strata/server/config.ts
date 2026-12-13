@@ -29,6 +29,8 @@ export interface StrataConfig {
   lakebaseEndpoint?: string;
   /** The synced wells table of Lakebase, and its WKB column. */
   lakebaseWellsTable?: string;
+  /** STRATA_LAKEBASE_SCHEMA: the Postgres schema of saved_aoi, annotation and the synced tables; public when unset. */
+  lakebaseSchema: string;
   lakebaseWkbColumn?: string;
   /** The synced copy of `scale_screening` in Lakebase (default `scale_screening_sync`). */
   lakebaseScreeningTable?: string;
@@ -105,6 +107,7 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     zerobusClientSecret: env.STRATA_ZEROBUS_CLIENT_SECRET || env.DATABRICKS_CLIENT_SECRET || undefined,
     lakebaseEndpoint: env.LAKEBASE_ENDPOINT || undefined,
     lakebaseWellsTable: env.STRATA_LAKEBASE_WELLS_TABLE || undefined,
+    lakebaseSchema: /^[a-z_][a-z0-9_]*$/.test(env.STRATA_LAKEBASE_SCHEMA ?? "") ? (env.STRATA_LAKEBASE_SCHEMA as string) : "public",
     lakebaseWkbColumn: env.STRATA_LAKEBASE_WKB_COLUMN || undefined,
     lakebaseScreeningTable: env.STRATA_LAKEBASE_SCREENING_TABLE || undefined,
     burstCaps: { users: positiveInt(env.STRATA_BURST_MAX_USERS, 100), seconds: positiveInt(env.STRATA_BURST_MAX_SECONDS, 30) },

@@ -85,3 +85,9 @@ def test_a_mosaic_of_the_same_cogs_is_kept(tmp_path):
     assert S.vrt_sources(str(v)) == -1
     v.write_text('<VRTDataset><VRTRasterBand><ComplexSource><SourceFilename>a</SourceFilename></ComplexSource><ComplexSource><SourceFilename>b</SourceFilename></ComplexSource></VRTRasterBand></VRTDataset>')
     assert S.vrt_sources(str(v)) == 2
+
+
+def test_a_re_registered_mosaic_replaces_its_own_row_and_keeps_the_others():
+    old = [{"name": "naip_2012", "x": 1}, {"name": "slope_1m", "x": 2}]
+    got = S.merged_rows(old, [{"name": "slope_1m", "x": 3}])
+    assert got == [{"name": "naip_2012", "x": 1}, {"name": "slope_1m", "x": 3}]

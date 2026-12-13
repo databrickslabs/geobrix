@@ -236,8 +236,20 @@ def mosaic(spark, c, product):
     return made
 
 
+RASTER_DDL = "name string, kind string, vintage string, path string, footprint_wkb binary, crs string, res_m double, source_crs string, note string"
+
+
+def merged_rows(old, new):
+    """The rows of `old` whose name is not in `new`, then `new`: a re-registered mosaic replaces its own row only."""
+    names = {r["name"] for r in new}
+    return [r for r in old if r["name"] not in names] + list(new)
+
+
 def register_rasters(spark, c, made):
-    """The mosaics' rows in the FILE table `scale_rasters` (the rows of the same names are replaced)."""
+    """The mosaics' rows in the FILE table `scale_rasters` (the rows of the same names are replaced, the others kept).
+
+    `gbx_file_write` writes a FILE table whole (it has no append), so the rows already there are read back first, with the
+    footprint as WKB, and written again with these."""
     from databricks.labs.gbx.ds.file_gbx import gbx_file_write
     from pyspark.sql import functions as F
 
@@ -245,14 +257,16 @@ def register_rasters(spark, c, made):
 
     table = f"{c['catalog']}.{c['schema']}.scale_rasters"
     rows = [R.raster_row(vrt, name, note=f"mint_vrt of {n} COG tiles ({size / 1e9:.2f} GB) of gbx_rst_slope on the 1 m DEM mosaic") for name, vrt, n, size in made]
-    df = spark.createDataFrame(rows, "name string, kind string, vintage string, path string, footprint_wkb binary, crs string, res_m double, source_crs string, note string")
-    df = df.select("name", "kind", "vintage", "path", PRODUCT.from_wkb(F.col("footprint_wkb"), F.lit(4326)).alias("footprint"), "crs", "res_m", "source_crs", "note")
+    old = []
     if spark.catalog.tableExists(table):
-        spark.sql(f"DELETE FROM {table} WHERE name IN ({', '.join(repr(r['name']) for r in rows)})")
-        gbx_file_write(df, table, file_mode="external", file_col="file", overwrite=False)
-    else:
-        gbx_file_write(df, table, file_mode="external", file_col="file", overwrite=True)
-    say(f"SCALE_RASTERS {table}: {len(rows)} rows for {[r['name'] for r in rows]}")
+        cols = [F.col(n) for n in ("name", "kind", "vintage", "path")] + [F.call_function("st_asbinary", F.col("footprint")).alias("footprint_wkb")]
+        cols += [F.col(n) for n in ("crs", "res_m", "source_crs", "note")]
+        old = [r.asDict() for r in spark.table(table).select(*cols).collect()]
+    every = merged_rows(old, rows)
+    df = spark.createDataFrame([tuple(r[k.split()[0]] for k in RASTER_DDL.split(", ")) for r in every], RASTER_DDL)
+    df = df.select("name", "kind", "vintage", "path", PRODUCT.from_wkb(F.col("footprint_wkb"), F.lit(4326)).alias("footprint"), "crs", "res_m", "source_crs", "note")
+    gbx_file_write(df, table, file_mode="external", file_col="file", overwrite=True)
+    say(f"SCALE_RASTERS {table}: {len(every)} rows ({len(rows)} for {[r['name'] for r in rows]})")
 
 
 # --- 2. the tiles -----------------------------------------------------------------------------------------------------------------

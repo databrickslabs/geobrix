@@ -321,6 +321,7 @@ def test_the_emit_tiles_task_waits_for_every_task_that_writes_a_tile_table_it_wr
     t = _job_tasks()["emit_tiles"]
     assert {d["task_key"] for d in t["depends_on"]} >= {"land_emit", "pipeline", "change", "tiles", "raster_tiles", "relief_tiles", "lrm_tiles", "terrain_tiles", "rs_tiles"}
     assert _param(t, "--near-km") == "${var.emit_near_km}" and _param(t, "--steps") == "${var.emit_steps}"
+    assert _param(t, "--force") == "${var.emit_force}" and BUNDLE["variables"]["emit_force"]["default"] == "false"
     assert "transformations/bronze_emit.py" in [g["glob"]["include"] for g in BUNDLE["resources"]["pipelines"]["strata_lf_pipeline"]["libraries"]]
     assert (LAKEFLOW / "tiles" / "emit_task.py").is_file() and (LAKEFLOW / "transformations" / "bronze_emit.py").is_file()
 

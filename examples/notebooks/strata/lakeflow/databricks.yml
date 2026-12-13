@@ -54,6 +54,8 @@ variables:
   emit_near_km: {default: "3"}
   # The emit_tiles task's steps (derive, near, tiles, publish, check), as a comma list. Empty runs all.
   emit_steps: {default: ""}
+  # "true" makes the emit_tiles COGs again, whatever is on the Volume (after the colour ramp changed).
+  emit_force: {default: "false"}
   # The tiles task's steps (lod, monster, tiles, publish) and layers, as comma lists. Empty runs every step and layer.
   tiles_steps: {default: ""}
   tiles_layers: {default: ""}
@@ -492,6 +494,8 @@ resources:
               - ${var.emit_steps}
               - "--near-km"
               - ${var.emit_near_km}
+              - "--force"
+              - ${var.emit_force}
           environment_key: strata_env
         # The Zerobus target table telemetry_raw. Run it before the first update of the telemetry pipeline.
         - task_key: telemetry_setup

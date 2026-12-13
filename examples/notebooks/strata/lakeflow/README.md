@@ -313,6 +313,7 @@ Two more jobs, both without the wheel so they start in seconds:
 | `emit_secret_key` | empty | The name of that secret. Set both in a git-ignored override, on the workspace that holds the secret |
 | `emit_near_km` | `3` | A well or pad within this many km of a plume outline is near it |
 | `emit_steps` | empty | Steps of `emit_tiles` (`derive`, `near`, `tiles`, `publish`, `check`); empty runs all |
+| `emit_force` | `false` | `true` makes the `emit_tiles` COGs again, whatever is on the Volume |
 | `relief_steps` | empty | Steps of `relief_tiles` and `rs_tiles` (`dem1m`, `derive`, `tiles`, `publish`, `check`); empty runs all |
 | `relief_force` | `false` | `true` makes the relief and remote-sensing COGs again, whatever is on the Volume |
 | `relief_layers` | `relief,relief_basin,relief_naip` | Tilesets of `relief_tiles` |

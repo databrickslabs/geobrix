@@ -6,8 +6,9 @@ tries is cut in four and asked again, down to ``min_cell_deg``. Each cell has a 
 a cell that never answers is retried once at the end, then reported in ``TnmResult.failed_cells``. The tile list is then
 a lower bound, and ``tiles`` raises unless the caller allows it. The listing prints a progress line for each cell.
 
-Tiles from overlapping projects share a grid square (``USGS_1M_<utm>_x<E>y<N>_<project>.tif``): one tile per square is
-kept, the newest project. The files are public on ``prd-tnm.s3.amazonaws.com``, and so is the bucket's own listing:
+Tiles from overlapping projects share a grid square (``USGS_1M_<utm>_x<E>y<N>_<project>.tif``): one tile per square and
+state is kept, the newest project of that state. A square across a state line has a tile of each state's project, each with
+data on its own side only, so both stay. The files are public on ``prd-tnm.s3.amazonaws.com``, and so is the bucket's own listing:
 ``S3Index`` lists the tiles of chosen states from it, with no key, and ``TnmClient`` uses it for the cells the API
 never answers (``s3_fallback_states``).
 """
@@ -174,14 +175,37 @@ def square_of_name(name: str) -> tuple:
     return (int(m.group(1)) if m.group(1) else None, int(m.group(2)), int(m.group(3)))
 
 
+_STATE = re.compile(r"^([A-Z]{2})_")
+
+
+def state_of(project: Optional[str]) -> Optional[str]:
+    """The state a 3DEP project is of, from its name's two-letter prefix (``TX_Pecos_Dallas_2018_D19`` is TX), or None."""
+    m = _STATE.match(project or "")
+    return m.group(1) if m else None
+
+
+def project_of_name(name: str) -> Optional[str]:
+    """The project a tile file name names, or None for a name that does not parse."""
+    m = _TILE.match(name)
+    return m.group(4) if m else None
+
+
+def same_side(a: Optional[str], b: Optional[str]) -> bool:
+    """Whether two projects' states can replace each other in a square: the same state, or one of them unknown."""
+    return a is None or b is None or a == b
+
+
 def newest_per_square(tiles: Sequence[Tile]) -> List[Tile]:
-    """One tile per grid square: the newest by publication date, then by project name. A tile of the older naming,
-    with no UTM zone, joins the square of a current tile with the same x and y."""
+    """One tile per grid square and state: the newest by publication date, then by project name. Projects of two states
+    in one square each cover their own side of the state line, so a tile of each is kept; a newer project of the same
+    state replaces an older one, and a project with no state prefix competes with every state's. A tile of the older
+    naming, with no UTM zone, joins the square of a current tile with the same x and y.
+    """
     zones_of: Dict[tuple, set] = {}
     for t in tiles:
         if t.utm_zone is not None:
             zones_of.setdefault((t.x, t.y), set()).add(t.utm_zone)
-    best: Dict[tuple, Tile] = {}
+    by_square: Dict[tuple, List[Tile]] = {}
     for t in tiles:
         key = t.square
         zones = zones_of.get((t.x, t.y), ())
@@ -191,10 +215,16 @@ def newest_per_square(tiles: Sequence[Tile]) -> List[Tile]:
                 t.x,
                 t.y,
             )  # a legacy name joins the one zone that has this x and y
-        cur = best.get(key)
-        if cur is None or (t.published, t.project) > (cur.published, cur.project):
-            best[key] = t
-    return sorted(best.values(), key=lambda t: t.name)
+        by_square.setdefault(key, []).append(t)
+    kept: List[Tile] = []
+    for group in by_square.values():
+        states = sorted({state_of(t.project) for t in group} - {None}) or [None]
+        for st in states:
+            side = [t for t in group if same_side(state_of(t.project), st)]
+            best = max(side, key=lambda t: (t.published, t.project))
+            if best not in kept:
+                kept.append(best)
+    return sorted(kept, key=lambda t: t.name)
 
 
 def tile_bounds_lonlat(t: Tile) -> Optional[BBox]:

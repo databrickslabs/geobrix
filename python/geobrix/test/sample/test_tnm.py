@@ -496,6 +496,52 @@ def test_a_legacy_named_tile_joins_the_square_of_a_current_one():
     assert [t.name for t in tnm.newest_per_square([newer_old, cur])] == [newer_old.name]
 
 
+def test_a_square_across_a_state_line_keeps_the_tile_of_each_state():
+    """3DEP publishes a square on a state line once per state's project, each with data on its own side only (Loving
+    County's north edge: TX_Pecos_Dallas_2018 and NM_SouthEast_2018 share x60y355). Keeping only the newest would leave
+    the Texas side of the square with no 1 m height; a newer project of the same state still replaces the older one.
+    """
+    tx = tnm._tile_of(item("TX_Pecos_Dallas_2018_D19", 60, 355, "2021-11-18"))
+    nm = tnm._tile_of(item("NM_SouthEast_2018_D19", 60, 355, "2022-05-28"))
+    tx_new = tnm._tile_of(item("TX_Pecos_2024_D24", 60, 355, "2025-01-01"))
+    assert [t.name for t in tnm.newest_per_square([tx, nm])] == sorted(
+        [tx.name, nm.name]
+    )
+    assert [t.name for t in tnm.newest_per_square([tx, nm, tx_new])] == sorted(
+        [nm.name, tx_new.name]
+    )
+    assert (
+        tnm.state_of("NM_SouthEast_2018_D19") == "NM" and tnm.state_of("legacy") is None
+    )
+    assert tnm.project_of_name(tx.name) == "TX_Pecos_Dallas_2018_D19"
+
+
+def test_a_tile_of_another_state_in_the_square_is_never_marked_superseded(
+    spark, tmp_path
+):
+    src = write_tif(str(tmp_path / "s.tif"))
+    out = str(tmp_path / "dem")
+    size = os.path.getsize(src)
+    tx = tnm._tile_of(item("TX_Pecos_Dallas_2018_D19", 60, 355, "2021-11-18", size))
+    nm = tnm._tile_of(item("NM_SouthEast_2018_D19", 60, 355, "2022-05-28", size))
+    d = DemDownloader()
+    for got in ([tx], [nm]):
+        d.download_1m(
+            (0, 0, 1, 1),
+            out,
+            spark=spark,
+            _tnm=FakeTnm(got),
+            _fetch=FakeFiles(src),
+            remove_superseded=True,
+            part=(0, 1),
+        )
+    ent = V.load_entries(out)
+    assert ent[tx.name]["status"] == "ok" and ent[nm.name]["status"] == "ok"
+    assert os.path.exists(os.path.join(out, tx.name)) and os.path.exists(
+        os.path.join(out, nm.name)
+    )
+
+
 def test_a_polygon_aoi_drops_tiles_outside_it(spark, tmp_path):
     src = write_tif(str(tmp_path / "s.tif"))
     inside = tnm._tile_of(

@@ -406,14 +406,22 @@ class DemDownloader:
 
     @staticmethod
     def _mark_superseded(ledger, tiles, out_dir, remove, square_of_name):
-        """A tile in this run's (or part's) own manifest file that a fetched tile of the same grid square replaces is
-        ``superseded``: a folder of both would give a mosaic two tiles for one square. A square is the UTM zone, x and
-        y, so a tile of another zone with the same x and y is never touched. A name of the older naming has no zone:
+        """A tile in this run's (or part's) own manifest file that a fetched tile of the same grid square and state replaces
+        is ``superseded``: a folder of both would give a mosaic two tiles for one square. A square is the UTM zone, x and
+        y, so a tile of another zone with the same x and y is never touched, and a tile of another state's project in the
+        same square (the other side of a state line) is never touched either. A name of the older naming has no zone:
         it matches only when exactly one zone has a fresh tile at its x and y. Only files this run or part wrote are
         looked at; those of other parts and of runs that wrote no entry of ours stay."""
-        fresh = {square_of_name(t.name): t.name for t in tiles}
+        from databricks.labs.gbx.sample.tnm import project_of_name, same_side, state_of
+
+        def state(name):
+            return state_of(project_of_name(name))
+
+        fresh = {}  # square -> the fresh tile names in it
         zones_at: dict = {}
-        for sq in fresh:
+        for t in tiles:
+            sq = square_of_name(t.name)
+            fresh.setdefault(sq, []).append(t.name)
             if len(sq) == 3 and sq[0] is not None:
                 zones_at.setdefault(sq[1:], set()).add(sq[0])
 
@@ -424,10 +432,14 @@ class DemDownloader:
             zone, x, y = sq
             if zone is None:
                 zs = zones_at.get((x, y), set())
-                if len(zs) == 1:
-                    return fresh.get((next(iter(zs)), x, y))
-                return fresh.get((None, x, y))
-            return fresh.get(sq) or fresh.get((None, x, y))
+                sq = (next(iter(zs)), x, y) if len(zs) == 1 else (None, x, y)
+            cands = fresh.get(sq, []) + (
+                fresh.get((None, x, y), []) if zone is not None else []
+            )
+            same = [n for n in cands if same_side(state(n), state(name))]
+            if name in same:
+                return name
+            return same[0] if same else None
 
         changed = False
         for key, e in ledger.owned().items():

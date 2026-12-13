@@ -3708,6 +3708,7 @@ def test_a_removed_python_only_function_names_its_helpers_module(pkg, name, home
         ("mint_vrt", "databricks.labs.gbx.ds._mosaic"),
         ("tile_to_numpy", "databricks.labs.gbx.pyrx.core.escape"),
         ("rst_apply", "databricks.labs.gbx.pyrx.core.escape"),
+        ("tile_chain", "databricks.labs.gbx.pyrx.tile_chain"),
     ],
 )
 def test_a_documented_function_of_an_internal_module_has_one_public_path_under_rasterx_helpers(

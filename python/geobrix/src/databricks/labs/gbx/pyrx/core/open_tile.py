@@ -1090,8 +1090,10 @@ def _is_vrt_path(path) -> bool:
 
 
 def _holds_vrts() -> bool:
-    """Whether a VRT read here is held (:func:`_held_vrt`): in a Spark task, or in a PySpark worker outside one."""
-    return _task_attempt_id() is not None or _in_spark_worker()
+    """Whether a VRT read here is held (:func:`_held_vrt`): only in a Spark task, whose end bounds the hold. A Python
+    worker with no task context would hold it for its whole life, so it opens the VRT per call instead.
+    """
+    return _task_attempt_id() is not None
 
 
 def _held_vrt(local_path):
@@ -1099,11 +1101,11 @@ def _held_vrt(local_path):
 
     A mosaic VRT names many files. Opened per call, each tile of it parses the XML again and opens again the members
     its window reads (their headers and overviews, over FUSE on a Volume): a cost per tile that is not the tile's. A
-    VRT read in a Spark task is held for the task instead (for the worker process where there is no task context), as
-    the point reads hold their sources, so the next tile of the same mosaic reads from the open dataset: the members
-    GDAL opened stay open in its dataset pool. The held source is used again only while the VRT file has the same
+    VRT read in a Spark task is held for the task instead, as the point reads hold their sources, so the next tile
+    of the same mosaic reads from the open dataset: the members GDAL opened stay open in its dataset pool. The held source is used again only while the VRT file has the same
     inode, size, modification time and change time (``_file_identity``); a new task opens it again, so a member
-    rewritten in place is read anew by the next task. Outside a worker (a driver call) it is None: opened per call.
+    rewritten in place during a task is read anew only by the next task. With no task context (a driver call, a
+    worker outside a task) it is None: opened per call.
     """
     if not _is_vrt_path(local_path) or not _holds_vrts():
         return None

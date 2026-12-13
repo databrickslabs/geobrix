@@ -87,8 +87,8 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 
 ## Chains of raster functions {#tile-chain}
 
-- **[`rasterx.helpers.tile_chain`](../../api/performance.mdx#chaining-functions) runs a chain of raster functions on each row in one Python call.**
-  - Your function calls the functions by name (`gbx.rst_ndvi(tile, 1, 4)`). Each runs the row function that `register` installs, so the pixels are the same as the Column calls give.
+- **[`rasterx.helpers.tile_chain`](../../api/raster-functions.mdx#tile_chain) runs a chain of raster functions on each row in one Python call.**
+  - Your function calls the functions by name (`gbx.rst_ndvi(tile, 1, 4)`). Each runs at the Python level, and gives the pixels of the Column calls.
   - The rows cross to Python once a batch, not once a call. An intermediate tile stays a Python value, and `gbx.materialize` reads a virtual tile's window once.
   - A table function or an aggregate raises a `Fix:`: call it on the DataFrame that `tile_chain` returns.
 

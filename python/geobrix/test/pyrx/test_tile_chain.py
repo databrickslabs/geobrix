@@ -276,3 +276,269 @@ def test_a_schema_value_must_name_a_type():
     assert _out_fields({"x": "double"})[0].dataType.simpleString() == "double"
     with pytest.raises(TypeError, match="'tile', a DDL type or a DataType"):
         _out_fields({"x": 3})
+
+
+# --- the batch bound, the rows a chain must keep apart, and what it reads -----------------------------------------
+
+
+def _bytes_tile(value, size=64, cellid=0):
+    """A materialized single-band float32 tile of ``value``."""
+    data = np.full((1, size, size), value, dtype="float32")
+    prof = dict(driver="GTiff", width=size, height=size, count=1, dtype="float32", crs=UTM,
+                transform=from_origin(X0, Y0, 1.0, 1.0))  # fmt: skip
+    with MemoryFile() as mf:
+        with mf.open(**prof) as ds:
+            ds.write(data)
+        raw = mf.read()
+    return {"cellid": cellid, "raster": raw, "path": None, "path_mode": None, "window": None,
+            "clip_polygon": None, "clip_crs": None, "crs": None, "metadata": {}}  # fmt: skip
+
+
+def _arrow_batch(tiles):
+    import pyarrow as pa
+    from pyspark.sql.pandas.types import to_arrow_schema
+    from pyspark.sql.types import IntegerType, StructField, StructType
+
+    schema = StructType(
+        [StructField("i", IntegerType()), StructField("t", V2_TILE_SCHEMA)]
+    )
+    return pa.RecordBatch.from_pylist(
+        [{"i": i, "t": t} for i, t in enumerate(tiles)], schema=to_arrow_schema(schema)
+    )
+
+
+def _run_batches(fn, batch, out, cap):
+    from pyspark.sql.pandas.types import to_arrow_schema
+    from pyspark.sql.types import IntegerType, StructField, StructType
+
+    from databricks.labs.gbx.pyrx.tile_chain import Calls, _chain_batches, _field_type
+
+    out_types = [(k, _field_type(v)) for k, v in out.items()]
+    schema = StructType(
+        [StructField("i", IntegerType())] + [StructField(k, t) for k, t in out_types]
+    )
+    return list(
+        _chain_batches(
+            [batch],
+            fn,
+            Calls(),
+            ["i", "t"],
+            ["i"],
+            out_types,
+            to_arrow_schema(schema),
+            cap_bytes=cap,
+        )
+    )
+
+
+def test_a_batch_runs_in_slices_of_its_argument_bytes(monkeypatch):
+    """The input batch is turned into Python values a slice of about the transport's argument cap at a time, and an
+    output batch goes out whenever the results held reach it: neither side of a batch of large tiles is held whole.
+    """
+    from databricks.labs.gbx import _transport
+
+    tiles = [_bytes_tile(float(i), size=128, cellid=i) for i in range(8)]
+    one = len(tiles[0]["raster"])
+    monkeypatch.setattr(
+        _transport, "ARROW_SLICE_BYTES", int(one * 2.5)
+    )  # about two tiles of arguments a slice
+    seen = []
+
+    def fn(row, gbx):
+        seen.append(row["i"])
+        return {"out": row["t"]}
+
+    batches = _run_batches(fn, _arrow_batch(tiles), {"out": "tile"}, cap=int(one * 1.5))
+    assert seen == list(range(8))
+    assert max(b.num_rows for b in batches) <= 2  # the output side: flushed at the cap
+    assert sum(b.num_rows for b in batches) == 8
+    got = [r["i"] for b in batches for r in b.to_pylist()]
+    assert got == list(range(8))
+
+
+def test_the_slices_follow_the_transport_cap():
+    """The default cap is the transport's argument cap, which a contract test holds to the Serverless decoded budget."""
+    from databricks.labs.gbx import _transport
+    from databricks.labs.gbx.pyrx.core import budget
+
+    assert _transport.ARROW_SLICE_BYTES == budget.decoded_budget_bytes("serverless")
+
+
+def test_a_key_the_schema_does_not_name_raises_with_a_fix():
+    batch = _arrow_batch([_bytes_tile(1.0)])
+    with pytest.raises(ValueError, match=r"does not name: \['ouy'\].*Fix:"):
+        _run_batches(
+            lambda row, gbx: {"ouy": row["t"]}, batch, {"out": "tile"}, cap=None
+        )
+    with pytest.raises(TypeError, match="not a dict.*Fix:"):
+        _run_batches(lambda row, gbx: row["t"], batch, {"out": "tile"}, cap=None)
+
+
+def test_the_held_sources_close_when_the_chain_ends(tmp_path, monkeypatch, flights):
+    """A VRT the chain read in its task is closed at the end of the call: an idle worker keeps no mosaic open."""
+    from databricks.labs.gbx.pyrx.core import open_tile as ot
+
+    new, _ = flights
+    monkeypatch.setattr(ot, "_task_attempt_id", lambda: 7)
+    ot._TASK_SOURCES.reset()
+    held = {}
+    tile = {"cellid": 0, "raster": None, "path": new, "path_mode": None,
+            "window": {"col_off": 0, "row_off": 0, "width": 64, "height": 64},
+            "clip_polygon": None, "clip_crs": None, "crs": None, "metadata": {}}  # fmt: skip
+
+    def fn(row, gbx):
+        out = gbx.rst_ndvi(row["t"], 1, 4)
+        held["n"] = len(ot._TASK_SOURCES._lru._store)
+        return {"out": out}
+
+    _run_batches(fn, _arrow_batch([tile, tile]), {"out": "tile"}, cap=None)
+    assert held["n"] == 1  # held during the call
+    assert ot._TASK_SOURCES._lru is None  # closed after it
+
+
+def test_null_error_mixed_and_raising_rows(spark, flights):
+    """In one batch: a NULL tile gives NULL, an error tile passes through with its reason, a virtual and a
+    materialized tile of the same window give the same pixels; a row whose function raises fails the task.
+    """
+    register(spark, only=FUNCS)
+    new, _ = flights
+    win = {"col_off": 0, "row_off": 0, "width": 64, "height": 64}
+    virtual = {"cellid": 3, "raster": None, "path": new, "path_mode": None, "window": win,
+               "clip_polygon": None, "clip_crs": None, "crs": None, "metadata": {}}  # fmt: skip
+    from databricks.labs.gbx.pyrx.core import open_tile as ot
+    from databricks.labs.gbx.pyrx.core.virtual_tile import VirtualTile
+
+    materialized = ot.materialize_to_bytes(VirtualTile.from_row(virtual)).to_row()
+    error = {"cellid": 4, "raster": None, "path": None, "path_mode": None, "window": None,
+             "clip_polygon": None, "clip_crs": None, "crs": None, "metadata": {"last_error": "upstream reason"}}  # fmt: skip
+    schema = f"k STRING, t {V2_TILE_SCHEMA.simpleString()}"
+    d = spark.createDataFrame(
+        [
+            ("null", None),
+            ("error", error),
+            ("virtual", virtual),
+            ("bytes", materialized),
+        ],
+        schema,
+    ).coalesce(1)
+
+    def ndvi(row, gbx):
+        return {
+            "n": gbx.rst_resample_to_res(
+                gbx.rst_ndvi(row["t"], 1, 4), 2.4, 2.4, "average"
+            )
+        }
+
+    got = {
+        r["k"]: r["n"] for r in tile_chain(d, ndvi, {"n": "tile"}, keep=["k"]).collect()
+    }
+    assert got["null"] is None
+    assert (
+        got["error"]["raster"] is None
+        and got["error"]["metadata"]["last_error"] == "upstream reason"
+    )
+    assert got["virtual"]["raster"] is not None and _same(got["virtual"], got["bytes"])
+
+    def boom(row, gbx):
+        raise RuntimeError("a step of the chain failed")
+
+    with pytest.raises(Exception, match="a step of the chain failed"):
+        tile_chain(d, boom, {"n": "tile"}).collect()
+
+
+def test_a_kept_binary_tile_column_passes_as_it_is(spark, flights):
+    register(spark, only=FUNCS)
+    t = _bytes_tile(2.0)
+    d = spark.createDataFrame([(1, t)], f"i INT, t {V2_TILE_SCHEMA.simpleString()}")
+    out = tile_chain(
+        d, lambda row, gbx: {"w": gbx.rst_width(row["t"])}, {"w": "int"}
+    ).collect()
+    assert out[0]["w"] == 64 and bytes(out[0]["t"]["raster"]) == t["raster"]
+
+
+def test_materialize_reads_as_an_engine_call_does(tmp_path):
+    """A virtual tile the engine refuses (a file off the virtual-tile allowlist) or cannot read (corrupt) gives the
+    error tile with the engine's reason; a missing file fails, as an engine call does; a tile with bytes is itself.
+    """
+    from databricks.labs.gbx.bench import oracles
+    from databricks.labs.gbx.engine import run
+    from databricks.labs.gbx.pyrx.tile_chain import Calls
+
+    if run.unavailable_reason():
+        pytest.skip(run.unavailable_reason())
+    gbx = Calls()
+    refused = oracles._build("dem_gti", str(tmp_path))
+    out = gbx.materialize(refused)
+    assert (
+        out["raster"] is None
+        and "tile_chain materialize" in out["metadata"]["last_error"]
+    )
+    bad = tmp_path / "corrupt.tif"
+    bad.write_bytes(b"II*\x00" + b"\x00" * 64)
+    out = gbx.materialize({**_bytes_tile(0.0), "raster": None, "path": str(bad)})
+    assert out["raster"] is None and out["metadata"]["last_error"]
+    with pytest.raises(FileNotFoundError):
+        gbx.materialize(
+            {**_bytes_tile(0.0), "raster": None, "path": str(tmp_path / "absent.tif")}
+        )
+    b = _bytes_tile(5.0)
+    assert gbx.materialize(b) is b
+
+
+def test_the_chain_runs_the_python_level_and_matches_the_batch_form(spark, flights):
+    """tile_chain runs the engine's row-wise form (c0), which ``register`` picks for the engine rows the Strata blocks
+    use. The engine's batch form (c1), forced here for the Column calls on tiles with bytes, gives the same pixels.
+    """
+    from databricks.labs.gbx import _api
+    from databricks.labs.gbx.manager import levels
+    from databricks.labs.gbx.manifest import load
+
+    fns = load().functions
+    engine_rows = ("gbx_rst_ndvi", "gbx_rst_mapalgebra", "gbx_rst_resample_to_res")
+    for name in engine_rows:
+        assert (
+            levels.engine_form(fns[name]) == "engine-c0"
+        ), name  # the default everywhere: what tile_chain runs
+    register(spark, only=FUNCS, _levels={n: ("L3", "engine-c1") for n in engine_rows})
+    try:
+        assert all(_api.chosen(spark)[n] == ("L3", "engine-c1") for n in engine_rows)
+        from databricks.labs.gbx.pyrx.core import open_tile as ot
+        from databricks.labs.gbx.pyrx.core.virtual_tile import VirtualTile
+
+        new, _ = flights
+        # the windows as tiles with bytes: the batch form takes them (it sends a virtual tile to c0)
+        rows = [(x["r"], x["c"], ot.materialize_to_bytes(VirtualTile.from_row(x["new"].asDict(recursive=True))).to_row())
+                for x in _windows(spark, new).collect()]  # fmt: skip
+        d = spark.createDataFrame(
+            rows, f"r INT, c INT, new {V2_TILE_SCHEMA.simpleString()}"
+        ).repartition(2, "r", "c")
+        a = {(x["r"], x["c"]): x for x in d.select(
+            "r", "c",
+            rx.rst_resample_to_res(rx.rst_ndvi(rx.rst_initnodata("new"), 1, 4), 2.4, 2.4, "max").alias("n"),
+            rx.rst_resample_to_res(rx.rst_mapalgebra(F.array(rx.rst_initnodata("new")), F.lit(BRIGHT)), 2.4, 2.4, "average").alias("b"),
+        ).collect()}  # fmt: skip
+        assert "pandas" in _python_steps(
+            d.select(rx.rst_ndvi("new", 1, 4))
+        ).lower() or "ArrowEvalPython" in _python_steps(
+            d.select(rx.rst_ndvi("new", 1, 4))
+        )  # the batch form is a vectorized UDF
+
+        def two(row, gbx):
+            t = gbx.rst_initnodata(row["new"])
+            return {"n": gbx.rst_resample_to_res(gbx.rst_ndvi(t, 1, 4), 2.4, 2.4, "max"),
+                    "b": gbx.rst_resample_to_res(gbx.rst_mapalgebra([t], BRIGHT), 2.4, 2.4, "average")}  # fmt: skip
+
+        b = {
+            (x["r"], x["c"]): x
+            for x in tile_chain(
+                d, two, {"n": "tile", "b": "tile"}, keep=["r", "c"]
+            ).collect()
+        }
+        assert set(a) == set(b) and len(a) == 16
+        for k in a:
+            assert a[k]["n"]["raster"] is not None
+            assert _same(a[k]["n"], b[k]["n"]) and _same(a[k]["b"], b[k]["b"]), k
+    finally:
+        register(
+            spark, only=FUNCS, _levels={n: ("L3", "engine-c0") for n in engine_rows}
+        )

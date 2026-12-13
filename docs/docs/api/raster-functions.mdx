@@ -22,6 +22,7 @@ import rasterxTransformsLightCode from '!!raw-loader!../../tests/python/api/rast
 import rasterxGeneratorsLightCode from '!!raw-loader!../../tests/python/api/rasterx_generators_python_light.py';
 import rasterxGridaggLightCode from '!!raw-loader!../../tests/python/api/rasterx_gridagg_python_light.py';
 import ucFunctionExamples from '!!raw-loader!../../tests/python/api/uc_functions_examples.py';
+import tileChainCode from '!!raw-loader!../../tests/python/api/tile_chain_examples.py';
 import FunctionExamples from '@site/src/components/FunctionExamples';
 import VirtualTileOverrides from '../_partials/_virtual-tile-overrides.mdx';
 
@@ -6799,6 +6800,31 @@ finally:
 GDAL also accepts `GDAL_VRT_ENABLE_PYTHON=TRUSTED_MODULES` with a `GDAL_VRT_PYTHON_TRUSTED_MODULES` allowlist. It limits the pixel-function code to the module prefixes you name. Use it if the `<PixelFunctionCode>` may come from a less-trusted source.
 
 ---
+
+## Chains of calls
+
+### tile_chain
+
+<CodeFromTest
+  language="python"
+  title="Block NDVI of each tile in one Python call"
+  source="docs/tests/python/api/tile_chain_examples.py"
+  testFile="docs/tests/python/api/test_tile_chain_examples.py"
+  code={tileChainCode}
+/>
+
+`rasterx.helpers.tile_chain(df, fn, schema, keep=None)` runs `fn(row, gbx)` on each row of `df`, in one Python call per Arrow batch. A Column chain of the same calls sends its tiles to Python and back once per plan step. See [Chaining functions](./performance#chaining-functions) for what that costs.
+
+- **What runs.** `gbx.rst_<name>(...)` runs the Python level of `gbx_rst_<name>`, with the SQL defaults for an argument left out. For a GDAL engine function it is the row-wise form, which `register` picks for these functions. It reads a virtual tile by its path, never through a FILE reference. It never runs the JVM level.
+- **The same pixels.** Another form that `register` can install (the engine's batch form, the JVM level with the JAR) gives the same pixels.
+- **`row` and the result.** `row` is a dict of the row's columns, as a Python UDF receives them. `fn` returns a dict of the columns that `schema` names: `"tile"` (the tile struct), a DDL type or a `DataType`. A key that `schema` does not name raises with a `Fix:`.
+- **`keep`.** These columns of `df` pass to the output as they are, before `fn`'s columns. The default is every column.
+- **`gbx.materialize(tile)`** reads a virtual tile's window once, as an engine call reads it. A tile the engine refuses or cannot read gives its error tile. Use it for a tile that several calls read.
+- **NULL and error tiles.** A NULL tile gives NULL, and an error tile passes through with its reason, as in the Column calls. An exception that `fn` raises fails the task.
+- **Memory.** A batch becomes Python values in slices of about 64 MiB of arguments. An output batch goes out when its results reach about 64 MiB.
+- **Row functions only.** A table function (`rst_polygonize`) or an aggregate raises a `Fix:`. Call it on the DataFrame that `tile_chain` returns.
+
+A VRT mosaic read in a Spark task opens once for the task, and closes when `tile_chain` ends. A VRT file rewritten on disk opens again at the next tile. A member file of the mosaic rewritten during a task is seen from the next task on.
 
 ## Escape hatches
 

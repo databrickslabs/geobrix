@@ -138,6 +138,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - Before, each tile of the mosaic opened the VRT again, and the members its window read.
   - The members GDAL opened stay open for the next tile. The engine checks the VRT file once per file version.
   - A rewritten VRT, and a new task, open it again. The pixels are the same.
+  - A member file rewritten during a task is seen from the next task on. With no task (a call on the driver), each read opens the VRT.
 
 ### Memory of a full scene {#raster-scene-memory}
 

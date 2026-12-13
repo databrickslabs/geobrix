@@ -137,14 +137,54 @@ def test_a_rewritten_vrt_is_opened_again(tmp_path, in_one_task):
     assert int(_read(_tile(vrt, WINDOWS[0])).max()) == 9
 
 
-def test_outside_a_worker_a_vrt_opens_per_call(tmp_path, monkeypatch, vrt_opens):
+@pytest.mark.parametrize(
+    "in_worker", [False, True], ids=["driver", "worker-outside-a-task"]
+)
+def test_with_no_task_a_vrt_opens_per_call(tmp_path, monkeypatch, vrt_opens, in_worker):
+    """A driver call, and a Python worker with no task context, open the VRT per call: nothing bounds a hold there."""
     monkeypatch.setattr(ot, "_task_attempt_id", lambda: None)
-    monkeypatch.setattr(ot, "_in_spark_worker", lambda: False)
+    monkeypatch.setattr(ot, "_in_spark_worker", lambda: in_worker)
+    ot._TASK_SOURCES.reset()
     vrt = _vrt(tmp_path / "m.vrt", _member(tmp_path / "a.tif"))
     vrt_opens.update(n=0)
     for w in WINDOWS[:2]:
         _read(_tile(vrt, w))
     assert vrt_opens["n"] == 2
+    assert ot._TASK_SOURCES._lru is None
+
+
+def test_a_volume_vrt_is_not_probed_per_call(
+    tmp_path, monkeypatch, in_one_task, vrt_opens
+):
+    """On a Volume (FUSE) path the held VRT is checked once by its opener: no probe open a call, and the raw path it
+    returns is read through the held source, not opened again."""
+    from databricks.labs.gbx.ds import file_gbx
+
+    vrt = _vrt(tmp_path / "m.vrt", _member(tmp_path / "a.tif"))
+    probes = []
+    real = file_gbx._probe_direct_open
+    monkeypatch.setattr(file_gbx, "_is_fuse_path", lambda p: str(p).endswith(".vrt"))
+    monkeypatch.setattr(
+        file_gbx, "_probe_direct_open", lambda p: (probes.append(p), real(p))[1]
+    )
+    vrt_opens.update(n=0)
+    for w in WINDOWS:
+        _read(_tile(vrt, w))
+    assert probes == [] and vrt_opens["n"] == 1
+
+
+def test_an_atomic_replace_with_the_same_size_and_mtime_is_read_anew(
+    tmp_path, in_one_task
+):
+    """os.replace of a VRT of the same length and modification time: a new inode, so the next tile opens it again."""
+    vrt = _vrt(tmp_path / "m.vrt", _member(tmp_path / "a.tif", value=7))
+    assert int(_read(_tile(vrt, WINDOWS[0])).max()) == 7
+    st = os.stat(vrt)
+    nxt = _vrt(tmp_path / "next.vrt", _member(tmp_path / "b.tif", value=9))
+    assert os.path.getsize(nxt) == st.st_size
+    os.utime(nxt, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(nxt, vrt)
+    assert int(_read(_tile(vrt, WINDOWS[0])).max()) == 9
 
 
 def test_a_tile_of_a_plain_file_is_not_held(tmp_path, in_one_task):
@@ -157,8 +197,8 @@ def test_a_tile_of_a_plain_file_is_not_held(tmp_path, in_one_task):
 def test_the_engine_reads_the_tiles_of_a_vrt_from_one_open(
     tmp_path, in_one_task, vrt_opens
 ):
-    """gbx_rst_ndvi over the windows of one VRT: the pixels of a fresh open each, from one open of the VRT, and the
-    engine's check of the file made once."""
+    """gbx_rst_ndvi over the windows of one VRT in a task: one open of the VRT, and the pixels of the same calls with
+    the VRT never held (no task: opened per call); the engine checks the file once."""
     from databricks.labs.gbx.engine import l3
 
     vrt = _vrt(tmp_path / "m.vrt", _member(tmp_path / "a.tif"))
@@ -167,7 +207,7 @@ def test_the_engine_reads_the_tiles_of_a_vrt_from_one_open(
     vrt_opens.update(n=0)
     got = [ndvi(_tile(vrt, w), 1, 4) for w in WINDOWS]
     held_opens = vrt_opens["n"]
-    in_one_task(2)
+    in_one_task(None)  # no task: the VRT is opened per call, never held
     ot._TASK_SOURCES.reset()
     monkey = {"judged": 0}
     real = run._judge_virtual_source
@@ -210,3 +250,72 @@ def test_a_rewritten_file_is_judged_again(tmp_path):
     finally:
         run._judge_virtual_source = real
         run._PASSED_SOURCES.clear()
+
+
+class _Stat:
+    def __init__(self, st, **over):
+        for k in (
+            "st_ino",
+            "st_size",
+            "st_mtime_ns",
+            "st_ctime_ns",
+            "st_atime_ns",
+            "st_mode",
+        ):
+            setattr(self, k, over.get(k, getattr(st, k)))
+
+
+@pytest.mark.parametrize("field", ["st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"])
+def test_each_part_of_the_identity_keys_the_engine_check(tmp_path, monkeypatch, field):
+    """The engine's check is reused only for the same inode, size, modification time and change time: a change of any
+    one alone (the others kept) judges the file again."""
+    vrt = _vrt(tmp_path / "m.vrt", _member(tmp_path / "a.tif"))
+    real_stat, shift = os.stat, {"on": False}
+
+    def stat(p, *a, **kw):
+        st = real_stat(p, *a, **kw)
+        if shift["on"] and os.fspath(p) == vrt:
+            return _Stat(st, **{field: getattr(st, field) + 1})
+        return st
+
+    calls, real = [], run._judge_virtual_source
+    monkeypatch.setattr(run.os, "stat", stat)
+    monkeypatch.setattr(
+        run, "_judge_virtual_source", lambda *a: (calls.append(a), real(*a))[1]
+    )
+    run._PASSED_SOURCES.clear()
+    run.virtual_source("gbx_rst_ndvi", vrt)
+    run.virtual_source("gbx_rst_ndvi", vrt)
+    assert len(calls) == 1
+    shift["on"] = True
+    run.virtual_source("gbx_rst_ndvi", vrt)
+    assert len(calls) == 2
+    run._PASSED_SOURCES.clear()
+
+
+@pytest.mark.parametrize("which", ["virtual_drivers", "refused_drivers"])
+def test_another_driver_policy_judges_the_file_again(tmp_path, monkeypatch, which):
+    vrt = _vrt(tmp_path / "m.vrt", _member(tmp_path / "a.tif"))
+    calls, real = [], run._judge_virtual_source
+    monkeypatch.setattr(
+        run, "_judge_virtual_source", lambda *a: (calls.append(a), real(*a))[1]
+    )
+    run._PASSED_SOURCES.clear()
+    run.virtual_source("gbx_rst_ndvi", vrt)
+    policy = getattr(run, which)()
+    monkeypatch.setattr(run, which, lambda: tuple(policy) + ("GBX_TEST_DRIVER",))
+    run.virtual_source("gbx_rst_ndvi", vrt)
+    assert len(calls) == 2
+    run._PASSED_SOURCES.clear()
+
+
+def test_the_passed_files_stay_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "_PASSED_MAX", 2)
+    run._PASSED_SOURCES.clear()
+    for i in range(3):
+        run.virtual_source(
+            "gbx_rst_ndvi",
+            _vrt(tmp_path / f"m{i}.vrt", _member(tmp_path / f"a{i}.tif")),
+        )
+    assert len(run._PASSED_SOURCES) <= 2
+    run._PASSED_SOURCES.clear()

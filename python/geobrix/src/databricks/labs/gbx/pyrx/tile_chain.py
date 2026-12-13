@@ -3,9 +3,9 @@
 A Column-API chain such as ``rst_resample_to_res(rst_ndvi(rst_initnodata(tile), 1, 4), ...)`` is one Python UDF per
 call: Spark evaluates each in its own step, and every step sends its tile from the JVM to Python and back. With a few
 MB a tile and ten steps a row, the crossings cost more than the GDAL work. ``tile_chain`` hands the rows to Python once
-(``mapInArrow``) and runs the user's function on each: the function calls the same functions by name through
-:class:`Calls` (``gbx.rst_ndvi(tile, 1, 4)``), and those run the light level's own row functions in the process, the
-ones the SQL registration runs, with the same arguments and defaults. The intermediate tiles stay Python values; only
+(``mapInArrow``) and runs the user's function on each: the function calls the functions by name through
+:class:`Calls` (``gbx.rst_ndvi(tile, 1, 4)``), and those run the Python level's row functions in the process, with
+the SQL arguments and defaults. The intermediate tiles stay Python values; only
 the columns the function returns, and the columns it keeps, go back.
 
 Connect-safe: no ``.rdd``, ``_jvm``, ``_jsc`` or ``spark.conf.set``. The driver's remote-path switch and read cap are
@@ -18,6 +18,7 @@ from databricks.labs.gbx import _pyspark  # noqa: F401
 # isort: split
 
 import threading
+from types import SimpleNamespace
 from typing import Callable, Mapping, Optional, Sequence, Union
 
 from pyspark.sql import DataFrame
@@ -25,19 +26,16 @@ from pyspark.sql.types import DataType, StructField, StructType
 
 TILE = "tile"
 
-# the rows of an output batch: a slice of the input batch at a time, so a batch's outputs are never all Python values
-_ROWS_PER_SLICE = 16
-
 
 class Calls:
-    """The light raster functions, called by name in the process: ``gbx.rst_ndvi(tile, 1, 4)`` runs the row function
-    of ``gbx_rst_ndvi`` that the light level registers (the GDAL engine's, the Python kernel's or the Rust kernel's,
-    as ``register`` picks it), with its SQL defaults for the arguments left out.
+    """The raster functions at the Python level, called by name in the process: ``gbx.rst_ndvi(tile, 1, 4)`` runs the
+    Python level's row function of ``gbx_rst_ndvi`` (the GDAL engine's row-wise form, or the Python or Rust kernel
+    ``register`` would pick), with its SQL defaults for the arguments left out.
 
     Arguments are Python values: a tile is the dict (or ``Row``) a row function takes and returns, an ``ARRAY`` of tiles
     a list of them. A table function or an aggregate has no row function and is refused, naming the function.
     ``materialize(tile)`` returns the tile with its raster bytes read once, so the steps that read a virtual tile more
-    than once read its window once.
+    than once read its window once. Every call runs the Python level (see :func:`tile_chain`).
     """
 
     def __init__(self, grid_dirs=(), read_cap: Optional[int] = None):
@@ -68,17 +66,40 @@ class Calls:
             return self._built[sql_name]
 
     def materialize(self, tile):
-        """``tile`` with its raster bytes: a virtual tile's window read once (its pending instructions applied); a tile
-        with bytes, NULL, or an error tile as it is."""
+        """``tile`` with its raster bytes: a virtual tile's window read once, as an engine call reads it (the
+        virtual-tile driver allowlist, the remote-path gate, the read cap, its pending instructions applied). A tile
+        that cannot be read gives its error tile, as an engine call does; a file that is not there fails the task,
+        as there. A tile with bytes, NULL, or an error tile comes back as it is."""
         from databricks.labs.gbx.engine import _tile as tile_checks
+        from databricks.labs.gbx.engine import l3, run
+        from databricks.labs.gbx.pyrx import _serde
         from databricks.labs.gbx.pyrx.core import open_tile as ot
+        from databricks.labs.gbx.pyrx.core.virtual_tile import VirtualTile
 
         if tile is None or tile_checks.is_empty(tile):
             return tile
         vt = ot._to_virtual_tile(tile)
         if not vt.is_virtual():
             return tile
-        return ot.materialize_to_bytes(vt).to_row()
+        try:
+            raster = l3._virtual_raster(_MATERIALIZE, tile, self._read_cap)
+        except run.DataError as exc:
+            return _serde.build_error_tile(str(exc), int(vt.cellid))
+        meta = ot._without_pending(vt.metadata)
+        meta["tile_byte_size"] = str(len(raster))
+        return VirtualTile(
+            cellid=vt.cellid,
+            raster=raster,
+            path=vt.path,
+            window=vt.window,
+            metadata=meta,
+        ).to_row()
+
+
+# What the engine's virtual read names in its messages for Calls.materialize (it reads no path-only row).
+_MATERIALIZE = SimpleNamespace(
+    sql_name="tile_chain materialize", gdal=SimpleNamespace(in_read=None)
+)
 
 
 def _sql_defaults(fn):
@@ -190,6 +211,100 @@ def _out_fields(schema) -> list:
     )
 
 
+def _result_bytes(value) -> int:
+    """About what a returned value holds in memory: the raster bytes of a tile, the length of bytes or a string."""
+    if value is None:
+        return 0
+    if isinstance(value, (bytes, bytearray, str)):
+        return len(value)
+    if isinstance(value, Mapping) or hasattr(value, "asDict"):
+        d = value.asDict() if hasattr(value, "asDict") else value
+        raster = d.get("raster")
+        return len(raster) if raster is not None else 0
+    if isinstance(value, (list, tuple)):
+        return sum(_result_bytes(v) for v in value)
+    return 8
+
+
+def _checked(result, names: frozenset):
+    """``fn``'s return value as a dict of the schema's columns; a key the schema does not name raises with a Fix."""
+    if result is None:
+        return {}
+    if not isinstance(result, Mapping):
+        raise TypeError(
+            f"tile_chain: fn returned {type(result).__name__}, not a dict. "
+            "Fix: return a dict of the schema's column names"
+        )
+    unknown = sorted(set(result) - names)
+    if unknown:
+        raise ValueError(
+            f"tile_chain: fn returned columns the schema does not name: {unknown}. "
+            f"Fix: name each in schema, or return only {sorted(names)}"
+        )
+    return result
+
+
+def _chain_batches(
+    batches,
+    fn,
+    gbx,
+    in_cols,
+    kept,
+    out_types,
+    arrow_schema,
+    cap_bytes: Optional[int] = None,
+):
+    """The Arrow batches of ``tile_chain``: each input batch in slices of about ``cap_bytes`` of arguments (the
+    transport's ``ARROW_SLICE_BYTES``, by default), and an output batch flushed whenever the results held reach
+    ``cap_bytes``, so neither the inputs nor the outputs of a batch are Python values all at once. The sources the
+    calls held for the task (``open_tile._TASK_SOURCES``: a VRT mosaic and its members) are closed at the end.
+    """
+    import pyarrow as pa
+
+    from databricks.labs.gbx import _transport
+    from databricks.labs.gbx._transport import _column_values, _output_converter
+    from databricks.labs.gbx.pyrx import _env
+    from databricks.labs.gbx.pyrx.core import open_tile as ot
+
+    cap = _transport.ARROW_SLICE_BYTES if cap_bytes is None else int(cap_bytes)
+    names = frozenset(name for name, _ in out_types)
+    convs = [_output_converter(t) for _, t in out_types]
+    kept_types = [arrow_schema.field(c).type for c in kept]
+
+    def emit(part, results):
+        arrays = [
+            a if a.type == t else a.cast(t)
+            for a, t in zip((part.column(c) for c in kept), kept_types)
+        ]  # a session that sends large binary or string types: the declared ones
+        arrays += [
+            conv([r.get(name) for r in results])
+            for (name, _), conv in zip(out_types, convs)
+        ]
+        return pa.RecordBatch.from_arrays(arrays, schema=arrow_schema)
+
+    _env.configure_gdal_env(extra_proj_dirs=list(gbx._grid_dirs))
+    try:
+        for batch in batches:
+            cols = [batch.column(c) for c in in_cols]
+            for off, k in _transport._slices(cols) if cols else [(0, batch.num_rows)]:
+                part = batch.slice(off, k)
+                values = [_column_values(part.column(c)) for c in in_cols]
+                results, held, start = [], 0, 0
+                for i, row in enumerate(zip(*values)):
+                    r = _checked(fn(dict(zip(in_cols, row)), gbx), names)
+                    results.append(r)
+                    held += sum(_result_bytes(v) for v in r.values())
+                    if held >= cap:
+                        yield emit(part.slice(start, len(results)), results)
+                        results, held, start = [], 0, i + 1
+                del values
+                if results or start == 0:
+                    yield emit(part.slice(start, len(results)), results)
+                del results
+    finally:
+        ot._TASK_SOURCES.reset()  # an idle worker keeps no mosaic open between tasks
+
+
 def tile_chain(
     df: DataFrame,
     fn: Callable,
@@ -200,14 +315,19 @@ def tile_chain(
     """Run ``fn(row, gbx)`` on each row of *df*, in one Python call per Arrow batch, and return its columns.
 
     ``row`` is a dict of the row's columns, as a Python UDF receives them (a tile is a ``Row``). ``gbx`` is
-    :class:`Calls`: ``gbx.rst_ndvi(tile, 1, 4)`` runs ``gbx_rst_ndvi`` in the process, the row function the light level
-    registers, so a chain of calls gives what the same chain of Column calls gives, without a JVM <-> Python crossing
-    per call. ``fn`` returns a dict with the columns of ``schema`` (``None`` for a NULL; a column it leaves out is
-    NULL).
+    :class:`Calls`: ``gbx.rst_ndvi(tile, 1, 4)`` runs ``gbx_rst_ndvi`` in the process at the Python level, without a
+    JVM <-> Python crossing per call. ``fn`` returns a dict of the columns of ``schema`` (``None`` for a NULL; a column
+    it leaves out is NULL; a key the schema does not name raises).
+
+    The calls always run the Python level, reading a virtual tile by its path: the GDAL engine's row-wise form for an
+    engine row, else the Python (or Rust) kernel ``register`` would pick. Where ``register`` installs another form for
+    the Column API (the engine's batch form on classic compute, a FILE-reference wrapper, the JVM level with the JAR),
+    that form gives the same pixels; ``tile_chain`` does not use it.
 
     Args:
         df: The input rows.
-        fn: ``(row: dict, gbx: Calls) -> dict``. It runs on the workers: what it uses must pickle.
+        fn: ``(row: dict, gbx: Calls) -> dict``. It runs on the workers: what it uses must pickle. An exception it
+            raises fails the task, as it would in a UDF.
         schema: The columns ``fn`` returns: a ``StructType``, or a dict of column name to ``"tile"`` (the tile struct),
             a DDL type (``"double"``) or a ``DataType``.
         keep: The columns of *df* carried to the output as they are (no Python conversion), before ``fn``'s; default
@@ -216,11 +336,11 @@ def tile_chain(
     Returns:
         A DataFrame of the kept columns and ``fn``'s columns, one row per input row.
     """
-    import pyarrow as pa
+    # RUST-REVISIT: a per-row Python path (the register's NAIP change-chain row): after batching, the time is the GDAL
+    # calls and the GTiff encodes between them, not this loop.
     from pyspark.sql.pandas.types import to_arrow_schema
 
     from databricks.labs.gbx import _gdal_policy
-    from databricks.labs.gbx._transport import _column_values, _output_converter
     from databricks.labs.gbx.core import proj_grids
     from databricks.labs.gbx.ds.file_gbx import report_detected_cap
     from databricks.labs.gbx.pyrx.core.budget import session_read_cap
@@ -238,28 +358,12 @@ def tile_chain(
     spark = df.sparkSession
     gbx = Calls(tuple(proj_grids.get_registered_dirs()), report_detected_cap(spark))
     out_types = [(f.name, f.dataType) for f in out_fields]
-    _arrow_schema = to_arrow_schema(out_schema)
+    arrow_schema = to_arrow_schema(out_schema)
 
     def run(batches):
-        from databricks.labs.gbx.pyrx import _env
-
-        _env.configure_gdal_env(extra_proj_dirs=list(gbx._grid_dirs))
-        convs = [_output_converter(t) for _, t in out_types]
-        for batch in batches:
-            n = batch.num_rows
-            for off in range(0, n, _ROWS_PER_SLICE):
-                part = batch.slice(off, min(_ROWS_PER_SLICE, n - off))
-                values = [_column_values(part.column(c)) for c in in_cols]
-                results = [
-                    fn(dict(zip(in_cols, row)), gbx) or {} for row in zip(*values)
-                ]
-                del values
-                arrays = [part.column(c) for c in kept] + [
-                    conv([r.get(name) for r in results])
-                    for (name, _), conv in zip(out_types, convs)
-                ]
-                del results
-                yield pa.RecordBatch.from_arrays(arrays, schema=_arrow_schema)
+        yield from _chain_batches(
+            batches, fn, gbx, in_cols, kept, out_types, arrow_schema
+        )
 
     body = _gdal_policy.carrying(
         run,

@@ -194,6 +194,20 @@ def test_no_plume_file_gives_empty_tables_with_the_same_columns(spark, tmp_path)
 
 
 @pytest.mark.spatial_types
+def test_the_plume_read_registers_the_geojson_reader_itself(spark, tmp_path, monkeypatch):
+    """A pipeline session knows only the readers `declare_ingest` registered: the first fevm refresh failed on `geojson_gbx.DefaultSource`."""
+    from databricks.labs.gbx import manager
+    from _emit import bronze_plumes
+
+    seen = []
+    monkeypatch.setattr(manager, "register_sources", lambda sp, only=None: seen.append(only))
+    _write_plume(tmp_path, "a", SQ)
+    inv = spark.createDataFrame([("emit", "abc", 9)], "source string, sha256 string, bytes long").selectExpr("source", "current_timestamp() fetched_at", "sha256", "bytes")
+    assert bronze_plumes(spark, str(tmp_path), inv).count() == 1
+    assert seen == [["geojson_gbx"]]
+
+
+@pytest.mark.spatial_types
 def test_plume_files_become_typed_rows_where_na_is_null_and_the_key_is_scene_and_plume(spark, tmp_path):
     from _emit import bronze_plumes, silver_plumes
 

@@ -36,8 +36,11 @@ def bronze_plumes(spark, folder, inventory):
     (a DataFrame of the `emit` row, or None). No file gives an empty frame of the same columns."""
     if not has_meta_files(folder):
         return spark.createDataFrame([], f"{PLUME_DDL}, {LINEAGE_DDL}")
+    from databricks.labs.gbx import manager
     from databricks.labs.gbx.sample import EmitDownloader
 
+    # a pipeline session has registered only what `declare_ingest` registered: the GeoJSON reader is named here
+    manager.register_sources(spark, only=["geojson_gbx"])
     plumes = EmitDownloader().read_plumes(folder, spark)
     lineage = F.broadcast(
         inventory.select(

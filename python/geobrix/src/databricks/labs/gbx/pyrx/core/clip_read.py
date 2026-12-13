@@ -61,13 +61,15 @@ def read_clip(
     geom_crs: Optional[str] = None,
     all_touched: bool = False,
     cap_bytes: Optional[int] = None,
+    window_check=None,
 ) -> Optional[bytes]:
     """GTiff bytes of the window of the open dataset *ds* that covers *geom* (all of *ds* when ``geom`` is None),
     clipped to *geom* when it is given.
 
     *geom* is a shapely geometry in *geom_crs* (the raster's CRS when None; an SRID the geometry carries wins).
     Returns None when *geom* misses the raster. Raises ``StageTooLargeError`` with a Fix when the window decodes to more than *cap_bytes*; the check runs
-    before any pixel is read.
+    before any pixel is read. *window_check* ``(ds, window, cap_bytes)`` judges the window as well, before any pixel is
+    read: a VRT at an overview level counts what its sources decode (``vrt_decode.level_check``).
     """
     from rasterio.windows import Window
 
@@ -96,6 +98,8 @@ def read_clip(
     if win is None:
         return None
     check_window_cap(ds, win.width, win.height, cap_bytes)
+    if window_check is not None:
+        window_check(ds, win, cap_bytes)
     profile = {
         **ds.profile,
         "width": int(win.width),

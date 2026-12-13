@@ -201,10 +201,10 @@ def test_the_error_is_the_first_in_member_order_whatever_the_timing(
     paths = z13[:30] + [first] + z13[30:100] + [second] + z13[100:] + [third]
     real = mosaic_mod._tile_meta
 
-    def slow_first(path):
+    def slow_first(path, **kw):
         if path == first:
             time.sleep(0.4)  # the earliest failure is the slowest to arrive
-        return real(path)
+        return real(path, **kw)
 
     monkeypatch.setattr(mosaic_mod, "_tile_meta", slow_first)
     serial = _raised(paths, workers=1)
@@ -222,13 +222,13 @@ def test_a_failure_stops_the_scan(tmp_path, members, monkeypatch):
     seen = []
     real = mosaic_mod._tile_meta
 
-    def counting(path):
+    def counting(path, **kw):
         seen.append(path)
         if path != bad:
             time.sleep(
                 0.1
             )  # the bad member fails at once, while the others are still in flight
-        return real(path)
+        return real(path, **kw)
 
     monkeypatch.setattr(mosaic_mod, "_tile_meta", counting)
     _raised(paths, workers=4)
@@ -367,9 +367,9 @@ def test_a_worker_sees_the_remote_path_switch_of_the_call(members, monkeypatch):
     seen = []
     real = mosaic_mod._tile_meta
 
-    def probe(path):
+    def probe(path, **kw):
         seen.append(_gdal_policy.remote_paths_allowed())
-        return real(path)
+        return real(path, **kw)
 
     monkeypatch.setattr(mosaic_mod, "_tile_meta", probe)
     for allowed in (True, False):
@@ -386,9 +386,9 @@ def test_a_worker_runs_in_the_rasterio_env_of_the_call(members, monkeypatch):
     seen = []
     real = mosaic_mod._tile_meta
 
-    def probe(path):
+    def probe(path, **kw):
         seen.append(getenv().get("GBX_PROBE_OPTION") if hasenv() else None)
-        return real(path)
+        return real(path, **kw)
 
     monkeypatch.setattr(mosaic_mod, "_tile_meta", probe)
     with rasterio.Env(GBX_PROBE_OPTION="kept"):
@@ -443,10 +443,10 @@ def test_the_first_unreadable_member_in_order_is_named(tmp_path, members, monkey
     paths = z13[:20] + [first] + z13[20:80] + [second]
     real = mosaic_mod._tile_meta
 
-    def slow_first(path):
+    def slow_first(path, **kw):
         if path == first:
             time.sleep(0.3)
-        return real(path)
+        return real(path, **kw)
 
     monkeypatch.setattr(mosaic_mod, "_tile_meta", slow_first)
     for w in (1, 16):

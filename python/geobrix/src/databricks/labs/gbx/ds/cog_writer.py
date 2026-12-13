@@ -65,7 +65,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from pyspark.sql.datasource import DataSourceWriter, WriterCommitMessage
 from pyspark.sql.types import StructType
@@ -412,14 +412,16 @@ def _vrt_color_interp(colorinterp, index: int):
     return None if label is None else _VRT_COLOR_INTERP.get(label.name)
 
 
-def _tile_meta(path: str) -> dict:
-    """The header facts of one mosaic member that ``_build_mosaic_vrt`` reads (no pixel is read)."""
+def _tile_meta(path: str, overviews: bool = False) -> dict:
+    """The header facts of one mosaic member that ``_build_mosaic_vrt`` reads (no pixel is read). ``overviews``: also
+    the overview factors of band 1 (``"overviews"``), for a mosaic that lists the levels every member has.
+    """
     from databricks.labs.gbx.pyrx.core import _nodata
 
     with open_raster(
         path
     ) as ds:  # the folder's sidecar look-up chosen per file (pyrx._env.readdir_mode)
-        return {
+        meta = {
             "path": path,
             "width": ds.width,
             "height": ds.height,
@@ -432,6 +434,9 @@ def _tile_meta(path: str) -> dict:
             "own_mask": _nodata.has_own_mask(ds),
             "alpha": _nodata.has_alpha(ds),
         }
+        if overviews:
+            meta["overviews"] = tuple(ds.overviews(1))
+        return meta
 
 
 def _build_mosaic_vrt(
@@ -443,6 +448,7 @@ def _build_mosaic_vrt(
     metas: Optional[List[dict]] = None,
     nodata: Optional[float] = None,
     refs: Optional[List[Optional[str]]] = None,
+    overview_factors: Sequence[int] = (),
 ) -> str:
     """Build a GDAL VRT mosaic index at ``<out_dir>/mosaic.vrt``.
 
@@ -508,6 +514,10 @@ def _build_mosaic_vrt(
         One entry per tile: ``None`` for the tile's path as *vrt_paths* writes it, else the text to write
         for it, a path relative to the folder of the VRT (``relativeToVRT="1"``). ``None`` (default): every
         tile as *vrt_paths* says.
+    overview_factors:
+        Overview factors every tile has (``2 4 8``). Non-empty: the VRT lists them in ``<OverviewList>``, so GDAL
+        reports them as the mosaic's overviews and reads a level from each tile's own overview at that factor. GDAL
+        exposes no overview of a VRT of two or more sources otherwise. ``()`` (default): no list, the VRT as before.
 
     Returns
     -------
@@ -734,6 +744,14 @@ def _build_mosaic_vrt(
                     more = copy.deepcopy(src_el)
                     more.find("SourceBand").text = f"mask,{band}"
                     mask_band.append(more)
+
+    # ── Step 4c: the overview levels every tile has ────────────────────────
+    if overview_factors:
+        # nearest: each level is read from the tiles' own overviews at that factor, so it only fills the part of a
+        # pixel by which a tile's overview size and its share of the level differ (1252 vs 1251.5) without blending
+        ET.SubElement(root, "OverviewList", {"resampling": "nearest"}).text = " ".join(
+            str(int(f)) for f in overview_factors
+        )
 
     # ── Step 5: write XML to disk ──────────────────────────────────────────
     tree = ET.ElementTree(root)

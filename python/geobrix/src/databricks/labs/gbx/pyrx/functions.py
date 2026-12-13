@@ -1159,10 +1159,18 @@ def _fromfile_clip_read(target, drv, cutline, clip_crs, resolution, cap, remote)
             out = read_clip(head, cutline, clip_crs, False, cap)
             return None if out is None else _serde.build_tile(out, drv, 0)
         driver = head.driver
+        native = (head.width, head.height)
+    check = None
+    if driver == "VRT":
+        # a level of a VRT can hold no pixel (an <OverviewList> level): its read decodes each source at the source's
+        # own overview, or at full resolution where it has none, so the cap judges what the sources decode
+        from databricks.labs.gbx.pyrx.core.vrt_decode import level_check
+
+        check = level_check(str(target), level, native)
     with open_data(target, driver=driver, overview_level=level) as src:
         if remote:
             _refuse_remote_vrt(src, target)
-        out = read_clip(src, cutline, clip_crs, False, cap)
+        out = read_clip(src, cutline, clip_crs, False, cap, window_check=check)
     return None if out is None else _serde.build_tile(out, drv, 0)
 
 

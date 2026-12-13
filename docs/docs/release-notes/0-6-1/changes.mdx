@@ -205,7 +205,14 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 - **`mint_vrt` resamples sources of one CRS and different pixel sizes to the finest.**
   - Before, the mosaic took the first tile's pixel size and placed the others at the wrong scale, with no error.
-  - A call over sources on one CRS and pixel size writes the same VRT as before.
+  - A call over sources on one CRS and pixel size writes the same VRT as before, plus the overview list below.
+- **[`mint_vrt`](../../api/vrt-mosaic.mdx#overviews) lists the overview factors that every member has, so a read at a coarser resolution reads the members' overviews.**
+  - GDAL shows no overview of a VRT of two or more sources unless the VRT lists them.
+  - Before, a `gbx_rst_fromfile` read of such a mosaic with a `resolution` decoded at full resolution and was refused over the read cap.
+  - A warped member has the overviews GDAL makes from its source. One member with no overviews means the mosaic lists none, and its VRT is the same as before.
+- **`gbx_rst_fromfile` judges a read of a VRT at an overview level by what its sources decode.**
+  - A source with no overview at the level counts at full resolution, as GDAL decodes it.
+  - A VRT that lists a level its sources lack is refused with a `Fix:` that names a source.
 - **`mint_vrt` raises with a `Fix:` where it used to build a mosaic that looked fine.**
   - A source with no CRS among sources that have one, and two CRSs that cover the same area.
   - A warp with no NoData on any source, and a NoData that the dtype cannot hold.

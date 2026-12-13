@@ -147,11 +147,12 @@ def _scan_workers(workers: Optional[int], paths: Sequence[str]) -> int:
 
 
 def _read_header(path: str) -> dict:
-    """``_tile_meta`` of one member; a file GDAL cannot read raises the same kind of error with a ``Fix:``."""
+    """``_tile_meta`` of one member, with its overview factors; a file GDAL cannot read raises the same kind of error
+    with a ``Fix:``."""
     from rasterio.errors import RasterioIOError
 
     try:
-        return _tile_meta(path)
+        return _tile_meta(path, overviews=True)
     except RasterioIOError as exc:
         raise type(exc)(
             f"mint_vrt: cannot read the member {path} ({exc}). Fix: re-write or remove this member; "
@@ -504,6 +505,21 @@ def _grid_of(meta, target, res, anchor):
     )
 
 
+def _common_overviews(metas: List[dict]) -> Tuple[int, ...]:
+    """The overview factors every member has, ascending; ``()`` when one member has none of the others'.
+
+    A VRT of two or more sources shows GDAL no overview unless it lists the levels (``<OverviewList>``). A level read
+    downsamples each member, and a member decodes at its own overview of that factor, or at full resolution where it
+    has none. So only the factors every member has are listed: the finest common ones.
+    """
+    common = set(metas[0].get("overviews") or ())
+    for m in metas[1:]:
+        if not common:
+            break
+        common &= set(m.get("overviews") or ())
+    return tuple(sorted(common))
+
+
 def _under(path: str, root: str) -> Optional[str]:
     """*path* relative to the folder *root*, with ``/``, or ``None`` when it is not under it."""
     rel = os.path.relpath(path, root)
@@ -514,10 +530,12 @@ def _under(path: str, root: str) -> Optional[str]:
 
 def _write_warped(
     path, target, grid, resampling, src_nodata, fill, dest, source_ref=None
-) -> None:
-    """Write the warped VRT of one source onto *grid* to *dest*. This opens the source once and reads no pixel:
-    GDAL reads it only when a window of the mosaic is. *source_ref*: the path of the source relative to the folder
-    the warped VRT will sit in, where it sits under the mosaic's folder (the pair then moves as one).
+) -> Tuple[int, ...]:
+    """Write the warped VRT of one source onto *grid* to *dest*, and return its overview factors. This opens the
+    source once and reads no pixel: GDAL reads it only when a window of the mosaic is. *source_ref*: the path of the
+    source relative to the folder the warped VRT will sit in, where it sits under the mosaic's folder (the pair then
+    moves as one). The factors are the warped VRT's implicit overviews, which GDAL makes from the source's own (a
+    warp of each source overview): a source with none gives none.
     """
     from rasterio.enums import Resampling
     from rasterio.vrt import WarpedVRT
@@ -539,6 +557,7 @@ def _write_warped(
         ) as vrt,
     ):
         xml = vrt.tags(ns="xml:VRT")["xml:VRT"]
+        factors = tuple(vrt.overviews(1))
     if source_ref is not None:
         xml = re.sub(
             r'<SourceDataset relativeToVRT="0">.*?</SourceDataset>',
@@ -549,6 +568,7 @@ def _write_warped(
         )
     with open(dest, "w", encoding="utf-8") as fh:
         fh.write(xml)
+    return factors
 
 
 def _warp_members(
@@ -660,11 +680,13 @@ def _warp_members(
 
     def write(job):
         i, _, path, grid, src_nodata, dest, source_ref = job
-        _write_warped(path, target, grid, name, src_nodata, fill, dest, source_ref)
+        return _write_warped(
+            path, target, grid, name, src_nodata, fill, dest, source_ref
+        )
 
     # each warped source is opened once more here; the opens run on the pool, a failure is the first in member order
-    _parallel_map(write, jobs, workers)
-    for i, fname, *_ in jobs:
+    factors = _parallel_map(write, jobs, workers)
+    for (i, fname, *_), ovr in zip(jobs, factors):
         m = metas[i]
         tr, w_, h_ = grids[i]
         paths[i] = os.path.join(work_dir, fname)
@@ -682,6 +704,7 @@ def _warp_members(
             "colorinterp": m["colorinterp"],
             "own_mask": False,
             "alpha": m["alpha"],
+            "overviews": ovr,
         }
     return paths, new_metas, fill, refs, folder
 
@@ -772,13 +795,22 @@ def mint_vrt(
     the mosaic's temp folder, or in ``<out stem>_warped_<token>/`` beside
     *out*), and the mosaic composites those.  No pixel is read until a
     window of the mosaic is.  A call over one CRS and pixel size gives the
-    VRT it always did.
+    VRT it always did, plus the overview list below where every member
+    has overviews.
+
+    **Overviews.**  GDAL shows no overview of a VRT of two or more sources
+    unless the VRT lists them.  Where every member has overviews, the
+    mosaic lists the factors they all have (``<OverviewList>``, the finest
+    common ones), so ``ds.overviews(1)`` reports them and a read at a
+    level decodes each member's own overview at that factor.  A warped
+    member has the overviews GDAL makes from its source's.  Where one
+    member has none, the mosaic lists none, as before.
 
     With *out*, a mosaic over warped members names the files under *out*'s
     folder by relative paths, so the mosaic and its folders can be copied
     together; a source elsewhere is named by its absolute path.
 
-    Cost: each source header is opened once, a warped source twice. The opens run on a bounded pool of threads
+    Cost: each source header is opened once, a warped source twice (its overview factors come from the same opens). The opens run on a bounded pool of threads
     (see *workers*), because on a UC Volume each is a round trip of about 100 ms. The VRT is the same, byte for
     byte, whatever the number of threads, and a source that cannot be opened raises the error of the first such
     source in *tile_paths* order, with a ``Fix:`` that names it.
@@ -864,6 +896,7 @@ def mint_vrt(
                 metas=member_metas,
                 nodata=fill,
                 refs=refs,
+                overview_factors=_common_overviews(member_metas),
             )
         except Exception:
             shutil.rmtree(work, ignore_errors=True)  # created by this call
@@ -896,6 +929,7 @@ def mint_vrt(
             metas=member_metas,
             nodata=fill,
             refs=refs,
+            overview_factors=_common_overviews(member_metas),
         )
         _publish(built, work, out_abs, dest_dir, folder, refs, paths)
     finally:
@@ -907,11 +941,17 @@ def mint_vrt(
 def _mint_one_grid(abs_paths, metas, out, nodata) -> str:
     """The VRT over sources already on one CRS and pixel size: the mosaic builder over them as they are."""
     tmp_dir = new_local_temp_dir("gbx_mint_")
+    factors = _common_overviews(metas)
     if out is not None:
         # Caller supplied a destination — write into a temp dir first, then move.
         try:
             built = _build_mosaic_vrt(
-                abs_paths, tmp_dir, vrt_paths="absolute", metas=metas, nodata=nodata
+                abs_paths,
+                tmp_dir,
+                vrt_paths="absolute",
+                metas=metas,
+                nodata=nodata,
+                overview_factors=factors,
             )
             dest_dir = os.path.dirname(os.path.abspath(out))
             if dest_dir:
@@ -930,7 +970,12 @@ def _mint_one_grid(abs_paths, metas, out, nodata) -> str:
     # absolute path, so the temp dir location is irrelevant to rasterio.
     try:
         vrt_path = _build_mosaic_vrt(
-            abs_paths, tmp_dir, vrt_paths="absolute", metas=metas, nodata=nodata
+            abs_paths,
+            tmp_dir,
+            vrt_paths="absolute",
+            metas=metas,
+            nodata=nodata,
+            overview_factors=factors,
         )
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)

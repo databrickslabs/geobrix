@@ -102,3 +102,8 @@ def test_a_file_that_shows_late_on_the_driver_is_waited_for():
 
     assert S.wait_for(["a", "b"], exists=exists, sleep=lambda s: None) == []
     assert S.wait_for(["c"], tries=3, exists=lambda p: False, sleep=lambda s: None) == ["c"]
+
+
+def test_a_cog_made_on_the_driver_by_the_writer_commit_counts_as_the_tiles_cog():
+    assert S.cog_stem("/d/USGS_1M_13_x61y353.tif.cog") == "USGS_1M_13_x61y353" == S.cog_stem("/d/USGS_1M_13_x61y353.tif")
+    assert S.cog_stem("/d/slope_1m_r00000_c01013.tif") == "slope_1m_r00000_c01013"

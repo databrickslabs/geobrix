@@ -147,12 +147,21 @@ def tile_stem(name, w):
 def _cogs(folder):
     from databricks.labs.gbx.ds._listing import list_files
 
-    return list_files(folder, r".*\.tiff?$", raise_on_empty=False) if os.path.isdir(folder) else []
+    return list_files(folder, r".*\.(tiff?|cog)$", raise_on_empty=False) if os.path.isdir(folder) else []
+
+
+def cog_stem(path):
+    """The tile name of a COG file: `x` for `x.tif` (made on a worker) and for `x.tif.cog` (made on the driver by the writer's commit)."""
+    name = Path(path).name
+    for ext in (".tif.cog", ".tiff.cog", ".cog", ".tif", ".tiff"):
+        if name.endswith(ext):
+            return name[: -len(ext)]
+    return Path(path).stem
 
 
 def missing(wins, name, out_dir):
     """The windows of `wins` whose COG is not in `out_dir` yet: a part that ran out of time is run again for these only."""
-    have = {Path(f).stem for f in _cogs(out_dir)}
+    have = {cog_stem(f) for f in _cogs(out_dir)}
     return [w for w in wins if tile_stem(name, w) not in have]
 
 
@@ -355,14 +364,16 @@ def dem_cogs(spark, c):
     files = [r["path"] for r in spark.table(f"{c['catalog']}.{c['schema']}.scale_rasters").where("kind = 'dem1m'").select("path").collect()]
     if not files:
         raise SystemExit("scale_rasters has no dem1m row. Fix: run the scale_rasters task first.")
-    have = {Path(f).stem for f in _cogs(out_dir)}
+    have = {cog_stem(f) for f in _cogs(out_dir)}
     todo = [f for f in files if Path(f).stem not in have]
     if todo:
         to_cogs(spark, todo, out_dir)
-    # each COG by its own name, waited for: a listing on the driver lags the workers' writes (51 of 64 seen at once on dev)
+    # each COG by its own name, waited for (a listing on the driver lags the workers' writes). The cog_gbx writer names a COG it made
+    # on a worker <name>.tif and one it deferred to its commit on the driver (a source over the executor's 256 MiB cap) <file>.cog,
+    # so <name>.tif.cog: 13 of the 64 DEM tiles came out that way on dev. Either name is the tile's COG.
     want = [os.path.join(out_dir, f"{Path(f).stem}.tif") for f in files]
-    late = wait_for(want)
-    cogs = [w for w in want if w not in late]
+    late = wait_for(want, exists=lambda p: os.path.exists(p) or os.path.exists(p + ".cog"))
+    cogs = [w if os.path.exists(w) else w + ".cog" for w in want if w not in late]
     bad = unreadable(cogs)
     if bad or late:
         raise RuntimeError(f"{len(cogs)} DEM COGs for {len(files)} tiles, {len(late)} not on the Volume after a minute, {len(bad)} that do not open. Fix: remove those and run the tiles step again.")

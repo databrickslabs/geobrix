@@ -374,6 +374,73 @@ acts:
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def viewshed_area_call(viewshed_path)"
             lang: python
+      - id: ras-pipeline
+        kind: architecture
+        title: From pixels to the map
+        seconds: 70
+        explainer: ras-pipeline
+        diagram: raster-pipeline
+        reveals: 3
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/change.py, start: "def made_by(cal,", end: "# The outputs of a lease and the steps", inclusive: true, lang: python }
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
+          - target: land
+            tab: Land
+            headline: "Rasters read as files"
+            sentence: "mint_vrt joins the flight's files into one source, and the raster readers open windows of it."
+            side: geobrix
+            icon: file
+            facts: [{ v: "2", l: "NAIP flights" }, { v: "0.6 m", l: "NAIP pixel" }, { v: "10 m", l: "DEM pixel" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def naip_product_call(files, lease_wkt"
+            lang: python
+          - target: operate
+            tab: Operate
+            headline: "Change, viewshed and contours"
+            sentence: "GeoBrix functions turn the pixels into change blocks, a viewshed, contour lines and bands, and polygons."
+            side: geobrix
+            icon: function
+            facts: [{ v: "2.4 m", l: "change block" }, { v: "10 km", l: "viewshed radius" }, { v: "10 m", l: "contour step" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/transformations/change.py
+            start: "def made_by(cal,"
+            end: "# The outputs of a lease and the steps"
+            inclusive: true
+            lang: python
+          - target: products
+            tab: Products
+            headline: "Delta tables and COG files"
+            sentence: "The results are plain Delta tables and COG files, so every engine reads the same copy."
+            side: databricks
+            icon: table
+            facts: [{ v: "275", l: "change polygons" }, { v: "334", l: "viewshed regions" }, { v: "15,019", l: "contour rows" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def dem_product_call(dem_path, lease_wkt)"
+            lang: python
+          - target: tiles
+            tab: Tiles
+            headline: "Pyramids cut to PMTiles"
+            sentence: "gbx_rst_xyzpyramid, gbx_rst_terrainpyramid and gbx_st_asmvt_pyramid cut the tiles the map reads."
+            side: geobrix
+            icon: layers
+            facts: [{ v: "739,732", l: "tiles" }, { v: "z8-17", l: "zoom range" }, { v: "PMTiles", l: "archive" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def contours_tiles_call()"
+            lang: python
+          - target: serve
+            tab: Serve
+            headline: "One copy, three engines"
+            sentence: "The warehouse, Lakehouse//RT and Lakebase read the same governed tables, and the app reads the tiles."
+            side: databricks
+            icon: bolt
+            facts: [{ v: "3", l: "engines" }, { v: "1", l: "governed copy" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/serving/serving_task.py
+            start: "def measure(sql, rt, lb, S, c, runs=5)"
+            lang: python
 
   - id: telemetry
     title: Telemetry

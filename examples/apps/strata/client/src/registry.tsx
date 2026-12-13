@@ -18,6 +18,7 @@ import { Lod } from "./diagrams/Lod";
 import { OpenTypes } from "./diagrams/OpenTypes";
 import { ProductAndGeoBrix } from "./diagrams/ProductAndGeoBrix";
 import { RastersAsFiles } from "./diagrams/RastersAsFiles";
+import { RasterPipeline } from "./diagrams/RasterPipeline";
 import { Registry } from "./diagrams/Registry";
 import { ThreeEngines } from "./diagrams/ThreeEngines";
 import type { DiagramProps } from "./diagrams/util";
@@ -35,6 +36,7 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "formats-to-registry": Registry,
   "lod-pyramid": Lod,
   "rasters-as-file": RastersAsFiles,
+  "raster-pipeline": RasterPipeline,
   "zerobus-to-delta": Zerobus,
   "one-copy-three-engines": ThreeEngines,
   "architecture-overview": Architecture,

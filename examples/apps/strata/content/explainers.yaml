@@ -208,6 +208,17 @@ ras-viewshed:
     facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "334", l: "visible regions" }, { v: "z8-14", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
+ras-pipeline:
+  headline: "From pixels *to the map*"
+  lead: Two NAIP flights and a 10 m grid, read by GeoBrix, become change, a viewshed and contours. They are cut into tiles and served from one copy.
+  hood:
+    headline: "GeoBrix, from pixels to tiles"
+    sentence: "GeoBrix reads the rasters, computes change, viewshed and contours, and cuts the tiles the map reads."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "2", l: "NAIP flights" }, { v: "10 m", l: "DEM pixel" }, { v: "739,732", l: "tiles" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
 tel-zerobus:
   headline: "Straight into Delta, *no new system*"
   lead: Gauge readings are pushed into a table with no message bus to run. Streaming silver builds the geometry downstream.

@@ -122,9 +122,9 @@ test("Skim in the presenter menu: the arrows pass the skim steps, a dot click st
   await lods.locator(".dot").click();
   await ready(page);
   await expect(app).toHaveAttribute("data-step", "reg-lods");
-  // The timer paces against the critical path (26:00 to the nearest minute), skim steps left out, whether Skim is on or not.
+  // The timer paces against the critical path (27:10 to the nearest minute), skim steps left out, whether Skim is on or not.
   await page.keyboard.press("t");
-  await expect(page.locator(".timer")).toContainText("of 26 min");
+  await expect(page.locator(".timer")).toContainText("of 27 min");
 });
 
 for (const theme of THEMES) {
@@ -211,14 +211,14 @@ test("the basemap choice and Skim are still there after a reload", async ({ page
 test("the presenter menu shows the critical path and the full run, and paces the talk against the critical path", async ({ page }) => {
   await openApp(page, { hash: "#architecture/0", query: "presenter=1&timer=1" });
   const time = page.getByRole("region", { name: "Time", exact: true });
-  await expect(time).toContainText("Critical path 26:00 · full run 30:30");
-  await expect(time).toContainText("critical path left 26:00");
+  await expect(time).toContainText("Critical path 27:10 · full run 31:40");
+  await expect(time).toContainText("critical path left 27:10");
   // Moving on spends the step: the first step is 1:50.
   await page.keyboard.press("Escape");
   // (The overview builds in four parts; the fifth press is the next step.)
   for (let i = 0; i < 4; i++) await press(page, "ArrowRight");
   await page.keyboard.press("Shift+P");
-  await expect(time).toContainText("critical path left 24:10");
+  await expect(time).toContainText("critical path left 25:20");
   // A skim step in view adds nothing of its own: from reg-types the path left is the same as from the step after it.
   const left = async (hash: string) => {
     await page.evaluate((h) => (window.location.hash = h), hash);

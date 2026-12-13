@@ -134,6 +134,8 @@ The Tiles select in the footer switches the map between the Volume archive, DBSQ
 
 - **Viewshed** (`ras-viewshed`, Lease B): the `viewshed` tileset is one colour over the ground that can see the proposed pad (clear elsewhere), drawn over the hillshade. The pad is a dot with a card of its own (its id, the ground it stands on, the area it is seen from); the shaded ground says the acres that can see it, the height of the structure and the reach. All of it is the one row of `viewshed_summary` (`config/queries/viewshed_summary.sql`; the geometry is read as `pad_lon` and `pad_lat`). The card shows the same numbers and the size they were found in (`SIZE_KEYS.viewshed`: the DEM clip and the regions it was cut into). The committed `fixtures/viewshed.pmtiles` is a stand-in made by line of sight over the synthetic DEM (**refresh at integration**).
 
+- **From pixels to the map** (`ras-pipeline`, the last step of the raster act, three reveals): five columns for the steps the act ran (land, operate, products, tiles, serve), with the names the pipeline really uses. A column is a drawer target: its card points at the code that does it (`naip_product_call`, `made_by`, `dem_product_call`, `contours_tiles_call`, `measure`). The words are 14 units or more and are listed in `e2e/diagramText.spec.ts` (`MUST_SHOW`), which fails if one is cut at 1280 or 1920 wide.
+
 ### Basemap
 
 Under the data layers the map shows a keyless Esri raster basemap: World Light Gray Base on the light theme, World Dark Gray Base on the dark one. The Basemap select in the footer switches to World Imagery or World Topo; that choice stays when the theme changes, and across a reload (it is kept in the browser's local storage); Gray follows the theme again.

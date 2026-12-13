@@ -79,8 +79,9 @@ LOVING_COUNTY_BBOX = (-103.984, 31.650, -103.327, 32.001)
 # watersheds and a gauge in them. `tools/lease_candidates.py` ranks the boxes of a window by those classes.
 HERO_AOI_WKT = "POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))"
 
-# A second lease-sized polygon (the same 0.04 degree box as the hero, 3.8 km by 4.4 km) on the Pecos River breaks in Loving County, TX,
-# 10 km south of the hero: the river bends through the south half and the ground climbs 57 m to a dissected bench in the north half.
+# A second lease-sized polygon (the same 0.04 degree box as the hero, 3.8 km by 4.4 km) on the Pecos River breaks, TX (89% Loving
+# County, the rest across the river in Reeves), 10 km south of the hero: the river bends through the south half and the ground climbs
+# 57 m to a dissected bench in the north half.
 # The 1 m DEM has 934 acres over a 10% grade (a quarter of the lease; 458 acres on the 10 m slope the presets read), where the hero is
 # flat (a 1% mean grade). It is also an active field: 71 active wells (240 in all), 199 storage tanks, an interstate gas pipeline (4.5 km)
 # and 53 km of roads. `tools/lease_rank.sql` picked it: of the boxes inside AOI-S (Loving and Ward counties, where the 1 m terrain

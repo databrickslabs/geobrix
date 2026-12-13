@@ -54,7 +54,7 @@ def _hero_instructions(s):
 
 Leases: the two preset areas have names.
 - Lease A, also written "Lease A: basin floor", "the hero" or "the hero AOI": preset name 'hero', polygon {HERO_AOI_WKT}. It is flat.
-- Lease B, also written "Lease B: Pecos breaks", "the Pecos breaks" or "the escarpment AOI": preset name 'escarpment', polygon {ESCARPMENT_AOI_WKT}. It is on the breaks of the Pecos River in Loving County and has relief.
+- Lease B, also written "Lease B: Pecos breaks", "the Pecos breaks" or "the escarpment AOI": preset name 'escarpment', polygon {ESCARPMENT_AOI_WKT}. It is on the breaks of the Pecos River, mostly in Loving County, and has relief.
 A question that names a lease (Lease A, Lease A: basin floor, Lease B, Lease B: Pecos breaks, hero or escarpment) must use that lease and no other: pass its polygon, and its preset name where a function takes one. "This AOI" or "the AOI" with no lease named means Lease A, the app's default lease. A question that names no lease and no area ("which watersheds ...", "how many wells ...") is about the whole basin: do not restrict it to a lease. For any other area the user gives, use the WKT polygon they give, in EPSG:4326 with longitude first.
 
 Use the functions before the tables. They do the spatial work and return plain columns:

@@ -8,7 +8,7 @@ Run it against a SQL warehouse (the workspace comes from the usual Databricks en
 least `--min-steep-acres` of ground on a 10% grade (50) and 10 active wells to be listed. The query reads the 10 m slope of every 0.02
 degree bin of the window through the GeoBrix functions, so it takes several minutes on a small warehouse.
 
-Lease B was chosen with it: of the boxes inside AOI-S, the Pecos River breaks of Loving County at -103.86 31.88 have the most
+Lease B was chosen with it: of the boxes inside AOI-S, the Pecos River breaks (Loving County, and Reeves across the river) at -103.86 31.88 have the most
 steep ground and active wells together.
 """
 

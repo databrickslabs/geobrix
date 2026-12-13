@@ -32,14 +32,16 @@ NEAR_KM_DEFAULT = 3.0
 PARENT_BUFFER_DEG = 0.05
 
 # The colour ramp of the enhancement, in ppm m: (value, (r, g, b), alpha 0-255). Clear up to 0, pale from 100, then orange, red and dark red.
+# The stops are percentiles of the real pixels over the basin (155 plume COGs, 109,000 pixels above 0; the 2026-12 archive): 100 is the
+# 15th percentile (below it is retrieval noise), 300 the median, 900 the 90th, 2,400 the 99th and 5,000 the 99.9th; the peak is 14,384.
 # The colour of the clear entry is the next entry's, so the resampling of a low zoom does not fringe. A NoData pixel is clear.
 RAMP = (
     (0, (254, 224, 139), 0),
     (100, (254, 224, 139), 150),
-    (500, (253, 141, 60), 200),
-    (1000, (215, 48, 39), 225),
-    (2000, (165, 0, 38), 240),
-    (4000, (103, 0, 13), 255),
+    (300, (253, 141, 60), 200),
+    (900, (215, 48, 39), 225),
+    (2400, (165, 0, 38), 240),
+    (5000, (103, 0, 13), 255),
 )
 UNIT = "ppm m"
 ATTRIBUTION = "NASA EMIT L2B CH4 plume complexes (LP DAAC), JPL"

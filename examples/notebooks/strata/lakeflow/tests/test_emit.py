@@ -365,7 +365,7 @@ def test_the_enhancement_is_coloured_by_geobrix_with_the_stronger_plume_on_top_w
             d.write(a, 1)
         return str(p)
 
-    weak, strong = plume("EMIT_L2B_CH4PLM_002_weak.tif", 300.0, -103.700), plume("EMIT_L2B_CH4PLM_002_strong.tif", 2500.0, -103.695)
+    weak, strong = plume("EMIT_L2B_CH4PLM_002_weak.tif", 200.0, -103.700), plume("EMIT_L2B_CH4PLM_002_strong.tif", 2500.0, -103.695)
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     enh = R.mosaic_to_cog(emit_task.strongest_last([strong, weak]), str(tmp_path / "cogs"), "enh", str(scratch))
@@ -374,11 +374,11 @@ def test_the_enhancement_is_coloured_by_geobrix_with_the_stronger_plume_on_top_w
     overlay = R.mosaic_to_cog(paths, str(tmp_path / "cogs"), "ov", str(scratch))
     with rasterio.open(enh) as d:
         z = d.read(1, masked=True)
-    assert float(z.max()) == 2500.0 and float(z[z.mask == False].min()) == 300.0  # noqa: E712
+    assert float(z.max()) == 2500.0 and float(z[z.mask == False].min()) == 200.0  # noqa: E712
     with rasterio.open(overlay) as d:
         rgba = d.read()
     peak = np.unravel_index(np.argmax(z.filled(-9999)), z.shape)
-    assert rgba[3][peak] > 230 and rgba[0][peak] < 190  # opaque and dark red
+    assert rgba[3][peak] > 230 and rgba[0][peak] < 215  # 2500 ppm m is past the crimson stop (2400): opaque and dark red
     assert (rgba[3][z.mask] == 0).all()  # NoData is clear
-    weak_only = np.argwhere((z.filled(-9999) == 300.0))[0]
-    assert 100 < rgba[3][tuple(weak_only)] < 200  # 300 ppm m: pale to orange, part opaque
+    weak_only = np.argwhere((z.filled(-9999) == 200.0))[0]
+    assert 150 < rgba[3][tuple(weak_only)] < 200  # 200 ppm m: between the pale stop (100, alpha 150) and the orange one (300, alpha 200)

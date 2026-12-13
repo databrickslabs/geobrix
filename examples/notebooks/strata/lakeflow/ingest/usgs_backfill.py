@@ -224,7 +224,9 @@ def plan(api, cut, parameters, counties=COUNTIES):
         b, e = _utc(p["begin"]), min(_utc(p["end"]), cut)
         if b is None or e is None or b >= e:
             continue
-        iv = _interval_s(p.get("data_gap_interval"))
+        # `data_gap_interval` is the gap that counts as missing data, not the reading interval: a window is sized for 15-minute readings
+        # (most of these series), or for the gap when it is shorter; a denser series follows the pages of its window
+        iv = min(DEFAULT_INTERVAL_S, _interval_s(p.get("data_gap_interval")))
         loc = locs.get(site, {})
         for t0, t1 in windows(b, e, iv):
             out.append({

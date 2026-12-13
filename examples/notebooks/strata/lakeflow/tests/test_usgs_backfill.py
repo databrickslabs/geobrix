@@ -65,7 +65,7 @@ def test_plan_takes_the_replay_parameter_of_each_site_and_cuts_windows():
     assert {w["parameter_code"] for w in a} == {"00060"} and {w["parameter_code"] for w in b} == {"72019"}
     assert a[0]["start"] == datetime(2024, 1, 1, tzinfo=UTC) and a[-1]["end"] == cut  # up to the replay's first reading
     assert all(w["expected"] <= B.WINDOW_ROWS for w in ws) and all(x["end"] == y["start"] for x, y in zip(a, a[1:]))
-    assert b[0]["interval_s"] == 3600 and len(b) == 1 and b[0]["name"] == "WELL B" and b[0]["lon"] == -103.2
+    assert b[0]["interval_s"] == 900 and len(b) == 1 and b[0]["name"] == "WELL B" and b[0]["lon"] == -103.2
     p = B.price(ws)
     assert p["sites"] == 2 and p["requests"] == len(ws) and p["rows_max"] == sum(w["expected"] for w in ws) and p["fetch_usd"] > 0
 

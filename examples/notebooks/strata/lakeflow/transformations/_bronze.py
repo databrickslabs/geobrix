@@ -29,6 +29,8 @@ SPECS = [
     Bronze("bronze_nmslo_trust", "nmslo_trust", "shapefile_gbx", {}, "*.zip"),
     Bronze("bronze_glo_psf", "glo_psf", "geojson_gbx", {}, None),
     Bronze("bronze_ul_sections", "ul_sections", "geojson_gbx", {}, None),
+    # the Texas federal land of the PAD-US 4.1 service
+    Bronze("bronze_padus_tx", "padus_tx", "geojson_gbx", {}, None),
 ]
 BY_TABLE = {s.table: s for s in SPECS}
 

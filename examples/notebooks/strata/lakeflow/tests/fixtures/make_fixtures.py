@@ -11,6 +11,7 @@
 | `nmslo_trust` | Shapefile in a zip | EPSG:26913 | State Land Office subdivisions: four touching surface ones, a subsurface-only one, one in another township, one outside the basin |
 | `glo_psf` | GeoJSON | EPSG:3857 | GLO Permanent School Fund tracts: two the State owns the surface of, one with `DeedAcres` 0, two with the surface sold |
 | `ul_sections` | GeoJSON | EPSG:3857 | two University Lands sections |
+| `padus_tx` | GeoJSON | EPSG:4326 | the PAD-US service output for Texas federal land: a BLM tract, a National Park Service unit and a local one |
 
 Each `make_*` returns what `read_fixture` needs: `(format, path, options)`.
 """
@@ -246,6 +247,20 @@ def make_ul_sections(root: Path):
     return "geojson_gbx", str(folder / "ul_sections.geojson"), {}
 
 
+def make_padus_tx(root: Path):
+    cols = ["Mang_Type", "Mang_Name", "Unit_Nm", "State_Nm", "GIS_Acres", "geometry"]
+    rows = [
+        ("FED", "BLM", "Oklahoma Field Office", "TX", 12029, box(-103.9, 31.2, -103.8, 31.3)),
+        ("FED", "NPS", "Guadalupe Mountains National Park", "TX", 86840, box(-104.9, 31.85, -104.7, 32.0)),
+        ("LOC", "CITY", "Town Park", "TX", 3, box(-103.1, 31.5, -103.09, 31.51)),
+    ]
+    gdf = gpd.GeoDataFrame(rows, columns=cols, crs="EPSG:4326")
+    folder = root / "padus_tx"
+    folder.mkdir(parents=True)
+    gdf.to_file(folder / "padus_tx.geojson", driver="GeoJSON")
+    return "geojson_gbx", str(folder / "padus_tx.geojson"), {}
+
+
 MAKERS = {
     "padus_nm": make_padus_nm,
     "padus_nm_invalid_blm": lambda root: make_padus_nm(root, invalid_blm=True, folder_name="padus_nm_invalid_blm"),
@@ -257,6 +272,7 @@ MAKERS = {
     "nmslo_trust": make_nmslo_trust,
     "glo_psf": make_glo_psf,
     "ul_sections": make_ul_sections,
+    "padus_tx": make_padus_tx,
 }
 
 

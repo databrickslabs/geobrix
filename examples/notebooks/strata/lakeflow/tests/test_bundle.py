@@ -17,6 +17,8 @@ def staged_name(source):
     """The file the land task stages for a source, read from its `SourceSpec` in land/sources.py: the first file name of
     an HTTP download (`("X.zip", url)`), or `<source>.geojson` for an ArcGIS service."""
     block = re.search(rf'"{source}": SourceSpec\((.*?)\n    \),', SOURCES_PY, re.S).group(1)
+    if "fetch_padus_nm" in block:  # the download, or the same file rebuilt from the service: one staged name either way
+        return re.search(r'PADUS_NM_ZIP = "([^"]+)"', SOURCES_PY).group(1)
     named = re.search(r'\(\s*"([^"/]+\.(?:zip|geojson|parquet))",', block)
     if named:
         return named.group(1)
@@ -42,7 +44,7 @@ def test_the_staged_names_are_read_from_the_land_task():
     assert staged_name("padus_nm") == "PADUS4_1_State_NM_GDB_KMZ.zip"
     assert staged_name("wells_tx") == "wells_tx.geojson"
     assert staged_name("wells_nm").endswith(".zip") and staged_name("wbd_pecos").endswith(".zip")
-    assert staged_name("nmslo_trust") == "slo_STLStatusCombined.zip"
+    assert staged_name("nmslo_trust") == "slo_STLStatusCombined.zip" and staged_name("padus_tx") == "padus_tx.geojson"
     assert staged_name("glo_psf") == "glo_psf.geojson" and staged_name("ul_sections") == "ul_sections.geojson"
 
 

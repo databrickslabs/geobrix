@@ -18,7 +18,7 @@ CREATE OR REPLACE FUNCTION {{function}}(
   aoi_name STRING DEFAULT NULL COMMENT 'hero or escarpment when aoi_wkt is that preset area: its raster metrics are then read from a table and the call returns at once. NULL for any other area; a NULL name with the exact polygon of a preset is read as that preset.'
 )
 RETURNS TABLE (metric STRING, value DOUBLE, unit STRING, detail STRING)
-COMMENT 'Screens an area of interest across the Strata asset classes, one row for each metric: wells_total, wells_tx, wells_nm and wells by status (Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown, with the Texas and New Mexico split in detail), pipeline_km, federal_land_pct (percent of the area on federal land), roads_km, watersheds_hu12 (HUC-12 watersheds the area touches, named in detail), gauges_in_watersheds and gauges_falling (stream gauges inside those watersheds whose trend is falling, named in detail), public_land_pct (percent of the area on public and trust land: federal land and the state and university trust land, split by owner in detail), and the raster metrics slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m and mean_elevation_m. The area is repaired with st_makevalid. An area outside the data, an empty one or invalid WKT gives 0 for every metric. aoi_wkt is a WKT polygon in EPSG:4326. The two preset areas (hero and escarpment) skip the live raster read (about 15 s warm, 30 to 55 s cold): pass aoi_name, or the exact preset polygon. Example: SELECT * FROM screen_aoi(''POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))'', ''hero'')'
+COMMENT 'Screens an area of interest across the Strata asset classes, one row for each metric: wells_total, wells_tx, wells_nm and wells by status (Active, Permitted, Shut-in, Plugged, Dry Hole, Cancelled, Unknown, with the Texas and New Mexico split in detail), pipeline_km, federal_land_pct (percent of the area on federal land), roads_km, watersheds_hu12 (HUC-12 watersheds the area touches, named in detail), gauges_in_watersheds and gauges_falling (stream gauges inside those watersheds whose trend is falling, named in detail), public_land_pct (percent of the area on public and trust surface: federal land and the state and university trust land, split by owner in detail, with the share on State mineral estate under private surface noted apart), and the raster metrics slope_gt_10pct_acres, disturbed_acres, mean_slope_pct, min_elevation_m, max_elevation_m and mean_elevation_m. The area is repaired with st_makevalid. An area outside the data, an empty one or invalid WKT gives 0 for every metric. aoi_wkt is a WKT polygon in EPSG:4326. The two preset areas (hero and escarpment) skip the live raster read (about 15 s warm, 30 to 55 s cold): pass aoi_name, or the exact preset polygon. Example: SELECT * FROM screen_aoi(''POLYGON((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 32.02, -103.86 31.98))'', ''hero'')'
 RETURN
 WITH aoi AS (
   SELECT g, coalesce({{st_area}}({{st_transform}}(g, 5070)), 0.0) AS area_m2
@@ -95,12 +95,15 @@ fed_cut AS (
   FROM (SELECT cell, {{st_union_agg}}(geom) AS g FROM fed_cell_pieces GROUP BY cell) u
   CROSS JOIN fed_whole_one w
 ),
--- the state and university trust land (New Mexico State Trust, Texas Permanent School Fund and University Lands): small features, no cells.
--- Each owner class is dissolved on its own, so overlapping features of a class count once; the classes do not overlap each other.
+-- the other public land: the state and university trust land (New Mexico State Trust, Texas Permanent School Fund and University Lands) and
+-- the Texas federal land (the New Mexico federal land is in the cells and features above). Small features, no cells.
+-- Each class is dissolved on its own, so overlapping features of a class count once; the classes do not overlap each other.
+-- The mineral estate of the Texas Permanent School Fund (surface sold) is not public surface: it is measured apart and is not in public_land_pct.
 trust AS (
-  SELECT p.owner_class, {{st_intersection}}(p.geom, aoi.g) AS geom
+  SELECT CASE WHEN p.asset_id = 'strata.padus_tx' THEN 'TX federal' ELSE p.owner_class END AS owner_class, {{st_intersection}}(p.geom, aoi.g) AS geom
   FROM {{public_land}} p CROSS JOIN aoi
-  WHERE p.owner_class IN ('NM State Trust', 'TX PSF (GLO)', 'University Lands') AND {{st_intersects}}(p.geom, aoi.g)
+  WHERE (p.owner_class IN ('NM State Trust', 'TX PSF (GLO)', 'University Lands', 'TX PSF minerals (surface sold)') OR p.asset_id = 'strata.padus_tx')
+    AND {{st_intersects}}(p.geom, aoi.g)
 ),
 trust_area AS (
   SELECT c.owner_class, {{st_area}}({{st_transform}}(c.g, 5070)) AS m2
@@ -108,7 +111,7 @@ trust_area AS (
 ),
 trust_class AS (
   SELECT e.owner_class, coalesce(t.m2, 0.0) AS m2
-  FROM (SELECT * FROM VALUES ('NM State Trust'), ('TX PSF (GLO)'), ('University Lands') AS e(owner_class)) e
+  FROM (SELECT * FROM VALUES ('NM State Trust'), ('TX federal'), ('TX PSF (GLO)'), ('University Lands'), ('TX PSF minerals (surface sold)') AS e(owner_class)) e
   LEFT JOIN trust_area t ON t.owner_class = e.owner_class
 ),
 -- watersheds and the gauges in them
@@ -150,10 +153,12 @@ m AS (
   SELECT
     (SELECT area_m2 FROM aoi) AS area_m2,
     coalesce((SELECT {{st_area}}({{st_transform}}(g, 5070)) FROM fed_whole_one), 0.0) + coalesce((SELECT m2 FROM fed_cut), 0.0) AS fed_m2,
-    coalesce((SELECT sum(m2) FROM trust_class), 0.0) AS trust_m2,
-    -- the share of the area on each trust class, as text, in the order of the class names
+    coalesce((SELECT sum(m2) FROM trust_class WHERE owner_class <> 'TX PSF minerals (surface sold)'), 0.0) AS trust_m2,
+    -- the share of the area on each surface class, as text, in the order of the class names
     coalesce((SELECT array_join(sort_array(collect_list(concat(t.owner_class, ' ', format_string('%.2f', least(100.0, 100.0 * coalesce(try_divide(t.m2, aoi.area_m2), 0.0))), '%'))), ', ')
-              FROM trust_class t CROSS JOIN aoi), '') AS trust_detail,
+              FROM trust_class t CROSS JOIN aoi WHERE t.owner_class <> 'TX PSF minerals (surface sold)'), '') AS trust_detail,
+    -- the mineral estate of the State under private surface (Texas): the share of the area, not part of the public land share
+    coalesce((SELECT least(100.0, 100.0 * coalesce(try_divide(t.m2, aoi.area_m2), 0.0)) FROM trust_class t CROSS JOIN aoi WHERE t.owner_class = 'TX PSF minerals (surface sold)'), 0.0) AS minerals_pct,
     coalesce((SELECT sum(len_m) FROM pl), 0.0) AS pipe_m,
     coalesce((SELECT sum(len_m) FROM rd), 0.0) AS road_m
 )
@@ -175,7 +180,8 @@ SELECT metric, value, unit, detail FROM (
   UNION ALL SELECT 25, 'gauges_falling', CAST(count_if(trend = 'falling') AS DOUBLE), 'gauges',
                    coalesce(array_join(slice(sort_array(collect_list(CASE WHEN trend = 'falling' THEN gauge_id END)), 1, 10), ', '), '') FROM gauges
   UNION ALL SELECT 26, 'public_land_pct', CAST(least(100.0, 100.0 * coalesce(try_divide(fed_m2 + trust_m2, area_m2), 0.0)) AS DOUBLE), 'pct',
-                   concat('Federal ', format_string('%.2f', least(100.0, 100.0 * coalesce(try_divide(fed_m2, area_m2), 0.0))), '%, ', trust_detail) FROM m
+                   concat('Federal ', format_string('%.2f', least(100.0, 100.0 * coalesce(try_divide(fed_m2, area_m2), 0.0))), '%, ', trust_detail,
+                          '; minerals only (surface sold, not in this share) TX PSF ', format_string('%.2f', minerals_pct), '%') FROM m
   UNION ALL SELECT 30 + coalesce(array_position(array('slope_gt_10pct_acres', 'disturbed_acres', 'mean_slope_pct', 'min_elevation_m', 'max_elevation_m', 'mean_elevation_m'), metric), 99),
                    metric, CAST(value AS DOUBLE), unit, detail FROM raster
 )

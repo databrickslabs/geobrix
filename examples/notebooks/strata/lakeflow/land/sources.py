@@ -11,7 +11,17 @@ What each endpoint is, as checked on 2026-12-11:
   per-HUC-4 files the first plan named are no longer published; the HU2 package is the nearest. CRS EPSG:4269.
 - `padus_nm`: PAD-US 4.1, the New Mexico state download (`PADUS4_1_State_NM_GDB_KMZ.zip`) from ScienceBase. 4.1 has no
   GeoPackage; its state download is a FileGDB (with KMZ copies). The CRS is USA Contiguous Albers (ESRI:102039). The
-  BLM surface is the `PADUS4_1Fee_State_NM` layer filtered to `Mang_Name = 'BLM'`.
+  BLM surface is the `PADUS4_1Fee_State_NM` layer filtered to `Mang_Name = 'BLM'`. Public domain (USGS). On 2026-12-13 ScienceBase
+  answered 404 to its `catalog/file/get/<item>?name=<file>` link for every state file: the files are held in object storage that
+  only its signed-in manager serves, and its own GraphQL download call needs a login. The fetch therefore tries the download
+  and, when it fails, rebuilds the same FileGDB (same file name, layer `PADUS4_1Fee_State_NM`, ESRI:102039) from the USGS
+  PAD-US 4.1 service (`edits.nationalmap.gov/arcgis/rest/services/PAD-US/PAD_US_4_1/MapServer/0`, the fee layer, 2,000 records a
+  page), federal features only (`Mang_Type = 'FED'`, the only ones silver reads: 65 rows). The BLM surface from the service is the
+  same polygon: dissolved it has 229,791 vertices in 4,338 parts and 13,493,896 acres, as from the download. `NOTES` says which route
+  was used.
+- `padus_tx`: the Texas federal land of the same PAD-US 4.1 fee layer, from the service above with `State_Nm = 'TX' AND
+  Mang_Type = 'FED'` over the basin window: GeoJSON, EPSG:4326 (the service gives GeoJSON in WGS 84 only), 5 features (BLM, and
+  Guadalupe Mountains National Park and Fort Davis National Historic Site of the National Park Service). Public domain (USGS).
 - `wells_tx`: Texas Railroad Commission public viewer, `RRC_Public_Viewer_Srvs/MapServer/1` ("Well Locations"),
   `ArcGisFeatureDownloader(out_sr=None, strict_count=False)`: GeoJSON in the layer's own CRS, EPSG:4326, with the NAD27
   and NAD83 coordinates as attributes (`GIS_LAT27`, `GIS_LONG27`, `GIS_LAT83`, `GIS_LONG83`). About 70k wells in the
@@ -34,7 +44,8 @@ What each endpoint is, as checked on 2026-12-11:
   disclaimer only (no warranty, not for navigation, not a boundary between private and public land, meant for scales of 1:500,000 or
   coarser) and name no licence. Attribution: Texas General Land Office. The layer holds every tract the State has an interest in, by `LandType`
   (the GLO legend): types 04, 12, 13, 14, 17, 18 and 19 are tracts whose surface the State still owns; 07, 08, 15 and 16 are tracts whose
-  surface was sold and only the minerals are the State's, so silver leaves them out (4,529 of the 5,685 tracts in the window are type 07).
+  surface was sold and only the minerals are the State's: silver keeps 07, 15, 16 and 28 as a class of their own (mineral estate, 4,861 tracts in
+  the window, 4,529 of them type 07) apart from the 240 tracts of surface the State owns; 08 (free royalty) is a royalty only and is left out.
 - `ul_sections`: University Lands (The University of Texas System), "UL_Section" (public ArcGIS hosted FeatureServer, layer 46, under
   `services3.arcgis.com/8jYUORGmDUL39WkJ/arcgis/rest/services/UL_Section`; 3,226 sections of the Permanent University Fund statewide,
   410 in the basin window, in EPSG:3857). It is the data the "GIS Data" page of `universitylands.utsystem.edu` offers as `ArcGIS REST`
@@ -483,8 +494,9 @@ def _http_files(items, hosts, check, label):
     return fetch
 
 
-def _arcgis(service_url, layer, name, bbox=BASIN_BBOX, page_size=1000, strict_count=True):
-    """`fetch(out_dir)` for an ArcGIS layer: one GeoJSON in the layer's own CRS.
+def _arcgis(service_url, layer, name, bbox=BASIN_BBOX, page_size=1000, strict_count=True, where=None, out_sr=None):
+    """`fetch(out_dir)` for an ArcGIS layer: one GeoJSON in the layer's own CRS (or in `out_sr`, for a server that gives GeoJSON in
+    WGS 84 only). `where` is the layer's SQL filter.
 
     With `strict_count=False` a server whose count disagrees with its pages still stages; both numbers go to `NOTES`.
     """
@@ -493,7 +505,8 @@ def _arcgis(service_url, layer, name, bbox=BASIN_BBOX, page_size=1000, strict_co
         from databricks.labs.gbx.sample import ArcGisFeatureDownloader
 
         def go():
-            dl = ArcGisFeatureDownloader(service_url, layer, out_sr=None)
+            extra = {"where": where} if where else {}
+            dl = ArcGisFeatureDownloader(service_url, layer, out_sr=out_sr, **extra)
             return dl.download(
                 bbox, os.path.join(out_dir, f"{name}.geojson"), page_size=page_size, strict_count=strict_count
             )
@@ -1091,6 +1104,84 @@ def fetch_usgs_water(out_dir):
     return files
 
 
+PADUS_SERVICE = "https://edits.nationalmap.gov/arcgis/rest/services/PAD-US/PAD_US_4_1/MapServer"
+PADUS_NM_ZIP = "PADUS4_1_State_NM_GDB_KMZ.zip"
+PADUS_NM_LAYER = "PADUS4_1Fee_State_NM"
+PADUS_NM_URL = f"https://www.sciencebase.gov/catalog/file/get/6759abcfd34edfeb8710a004?name={PADUS_NM_ZIP}"
+PADUS_NM_WHERE = "State_Nm='NM' AND Mang_Type='FED'"
+NM_BBOX = (-109.1, 31.3, -102.9, 37.1)  # New Mexico in WGS 84
+
+
+def padus_nm_from_service(out_dir):
+    """The New Mexico federal fee land of the PAD-US 4.1 service as a FileGDB in `PADUS_NM_ZIP`, in the CRS of the state download.
+
+    The features are paged as GeoJSON (the service gives GeoJSON in WGS 84 only), moved to USA Contiguous Albers (ESRI:102039) and written
+    to the layer `PADUS_NM_LAYER` of a `.gdb` folder that is zipped under the download's own file name, so bronze reads it as it reads the
+    download.
+    """
+    import numpy as np
+    import shapely
+    from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+    from databricks.labs.gbx.sample import ArcGisFeatureDownloader
+    from databricks.labs.gbx.sample._volume_io import publish_file
+    from pyogrio import raw
+    from pyproj import CRS, Transformer
+
+    work = new_local_temp_dir("gbx_padus_nm_")
+    try:
+        got = _retry(
+            lambda: ArcGisFeatureDownloader(PADUS_SERVICE, 0, out_sr=4326, where=PADUS_NM_WHERE).download(
+                NM_BBOX, os.path.join(work, "padus_nm.geojson"), page_size=500, strict_count=True
+            ),
+            what="padus_nm service",
+        )
+        meta, _fid, geoms, fields = _read_retry(lambda: raw.read(got["path"]))
+        to_albers = Transformer.from_crs("EPSG:4326", "ESRI:102039", always_xy=True)
+
+        def move(xy):
+            x, y = to_albers.transform(xy[:, 0], xy[:, 1])
+            return np.column_stack([x, y])
+
+        moved = np.array([shapely.to_wkb(shapely.transform(shapely.from_wkb(g), move)) for g in geoms], dtype=object)
+        gdb = os.path.join(work, "PADUS4_1_StateNM.gdb")
+        raw.write(
+            gdb,
+            geometry=moved,
+            field_data=fields,
+            fields=meta["fields"],
+            geometry_type="MultiPolygon",
+            crs=CRS.from_user_input("ESRI:102039").to_wkt(),
+            driver="OpenFileGDB",
+            layer=PADUS_NM_LAYER,
+        )
+        local = os.path.join(work, PADUS_NM_ZIP)
+        with zipfile.ZipFile(local, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, _dirs, names in os.walk(gdb):
+                for n in sorted(names):
+                    full = os.path.join(root, n)
+                    z.write(full, os.path.join(os.path.basename(gdb), os.path.relpath(full, gdb)))
+        os.makedirs(out_dir, exist_ok=True)
+        dest = os.path.join(out_dir, PADUS_NM_ZIP)
+        publish_file(local, dest)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if not vector_valid(dest):
+        raise OSError(f"{PADUS_NM_ZIP} rebuilt from the PAD-US service is not a valid FileGDB")
+    NOTES["padus_nm"] = f"rebuilt from the USGS PAD-US 4.1 service ({got['features']} federal features): the ScienceBase download failed"
+    return [dest]
+
+
+def fetch_padus_nm(out_dir):
+    """The PAD-US 4.1 New Mexico state download from ScienceBase; when that fails, the same FileGDB rebuilt from the USGS service."""
+    try:
+        files = _http_files([(PADUS_NM_ZIP, PADUS_NM_URL)], ["www.sciencebase.gov"], vector_valid, "padus_nm")(out_dir)
+    except Exception as exc:  # noqa: BLE001 - any failure of the download falls back to the service
+        print(f"... padus_nm: the ScienceBase download failed ({type(exc).__name__}: {str(exc)[:200]}); using the PAD-US service", flush=True)
+        return padus_nm_from_service(out_dir)
+    NOTES["padus_nm"] = "ScienceBase state download"
+    return files
+
+
 SOURCES = {
     "wbd_pecos": SourceSpec(
         "wbd_pecos",
@@ -1114,19 +1205,17 @@ SOURCES = {
         "padus_nm",
         "vector",
         "FileGDB",
-        _http_files(
-            [
-                (
-                    "PADUS4_1_State_NM_GDB_KMZ.zip",
-                    "https://www.sciencebase.gov/catalog/file/get/6759abcfd34edfeb8710a004?name=PADUS4_1_State_NM_GDB_KMZ.zip",
-                )
-            ],
-            ["www.sciencebase.gov"],
-            vector_valid,
-            "padus_nm",
-        ),
+        fetch_padus_nm,
         "ESRI:102039",
-        "PAD-US 4.1 publishes states as FileGDB.",
+        "PAD-US 4.1 publishes states as FileGDB; rebuilt from the USGS service when the download is not served.",
+    ),
+    "padus_tx": SourceSpec(
+        "padus_tx",
+        "vector",
+        "GeoJSON",
+        _arcgis(PADUS_SERVICE, 0, "padus_tx", where="State_Nm='TX' AND Mang_Type='FED'", out_sr=4326),
+        "EPSG:4326",
+        "PAD-US 4.1 federal fee land of Texas over the basin, from the USGS service (GeoJSON in WGS 84).",
     ),
     "nmslo_trust": SourceSpec(
         "nmslo_trust",

@@ -19,6 +19,7 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
         "nmslo_trust",
         "glo_psf",
         "ul_sections",
+        "padus_tx",
         "pipelines",
         "overture_roads",
         "naip",
@@ -77,6 +78,87 @@ def test_an_arcgis_trust_source_pages_the_layer_it_names_over_the_basin(tmp_path
     assert files == [str(tmp_path / f"{name}.geojson")]
     assert host in seen["init"][0] and seen["init"][0].endswith("/FeatureServer") and seen["init"][1:] == (layer, None)
     assert seen["download"] == (sources.BASIN_BBOX, True)  # the layer's own CRS, and the server's count must match the pages
+
+
+def test_padus_tx_asks_the_pad_us_service_for_texas_federal_land_over_the_basin(tmp_path, monkeypatch):
+    seen = {}
+
+    class Fake:
+        def __init__(self, url, layer, out_sr=4326, where="1=1"):
+            seen["init"] = (url, layer, out_sr, where)
+
+        def download(self, bbox, out_path, page_size=1000, strict_count=True):
+            seen["download"] = (bbox, strict_count)
+            open(out_path, "w").write("{}")
+            return {"path": out_path, "features": 5, "pages": 1, "server_count": 5}
+
+    import databricks.labs.gbx.sample as sample
+
+    monkeypatch.setattr(sample, "ArcGisFeatureDownloader", Fake)
+    assert sources.SOURCES["padus_tx"].fetch(str(tmp_path)) == [str(tmp_path / "padus_tx.geojson")]
+    assert seen["init"] == (sources.PADUS_SERVICE, 0, 4326, "State_Nm='TX' AND Mang_Type='FED'")  # the service gives GeoJSON in WGS 84 only
+    assert seen["download"] == (sources.BASIN_BBOX, True)
+
+
+def test_padus_nm_is_the_sciencebase_download_when_it_is_served(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources, "_http_files", lambda items, hosts, check, label: lambda out: [str(tmp_path / items[0][0])])
+    monkeypatch.setattr(sources, "padus_nm_from_service", lambda out: pytest.fail("the download worked: the service is not asked"))
+    assert sources.SOURCES["padus_nm"].fetch(str(tmp_path)) == [str(tmp_path / sources.PADUS_NM_ZIP)]
+    assert sources.NOTES["padus_nm"] == "ScienceBase state download"
+
+
+def test_padus_nm_is_rebuilt_from_the_service_when_the_download_is_not_served(tmp_path, monkeypatch):
+    def refuse(items, hosts, check, label):
+        def fetch(out):
+            raise OSError(f"{items[0][0]} did not fetch as a valid file")
+
+        return fetch
+
+    monkeypatch.setattr(sources, "_http_files", refuse)
+    monkeypatch.setattr(sources, "padus_nm_from_service", lambda out: [os.path.join(out, sources.PADUS_NM_ZIP)])
+    assert sources.SOURCES["padus_nm"].fetch(str(tmp_path)) == [str(tmp_path / sources.PADUS_NM_ZIP)]
+
+
+def test_the_rebuilt_padus_nm_file_has_the_layer_the_crs_and_the_name_of_the_state_download(tmp_path, monkeypatch):
+    """Two federal polygons from a fake service (GeoJSON, WGS 84) become a FileGDB in USA Contiguous Albers that the bronze reader opens."""
+    pyogrio = pytest.importorskip("pyogrio")
+    gpd = pytest.importorskip("geopandas")
+    shapely = pytest.importorskip("shapely")
+    served = gpd.GeoDataFrame(
+        {"Mang_Type": ["FED", "FED"], "Mang_Name": ["BLM", "NPS"], "Unit_Nm": ["a", "b"], "State_Nm": ["NM", "NM"], "GIS_Acres": [10.0, 20.0]},
+        geometry=[shapely.box(-106.0, 34.0, -105.9, 34.1), shapely.box(-107.0, 35.0, -106.9, 35.1)],
+        crs="EPSG:4326",
+    )
+    seen = {}
+
+    class Fake:
+        def __init__(self, url, layer, out_sr=4326, where="1=1"):
+            seen["init"] = (url, layer, out_sr, where)
+
+        def download(self, bbox, out_path, page_size=1000, strict_count=True):
+            seen["download"] = (bbox, strict_count)
+            served.to_file(out_path, driver="GeoJSON")
+            return {"path": out_path, "features": 2, "pages": 1, "server_count": 2}
+
+    import databricks.labs.gbx.sample as sample
+
+    monkeypatch.setattr(sample, "ArcGisFeatureDownloader", Fake)
+    sources.NOTES.pop("padus_nm", None)
+    files = sources.padus_nm_from_service(str(tmp_path / "out"))
+    assert files == [str(tmp_path / "out" / sources.PADUS_NM_ZIP)]
+    assert seen["init"] == (sources.PADUS_SERVICE, 0, 4326, sources.PADUS_NM_WHERE) and seen["download"][0] == sources.NM_BBOX
+    gdb = sources._gdb_member(files[0])
+    assert gdb and sources.vector_valid(files[0])
+    info = pyogrio.read_info(gdb, layer=sources.PADUS_NM_LAYER)
+    assert info["features"] == 2 and "102039" in info["crs"] and "Albers" in str(info["crs"])
+    back = pyogrio.read_dataframe(gdb, layer=sources.PADUS_NM_LAYER)
+    assert sorted(back.Mang_Name) == ["BLM", "NPS"]
+    # each polygon is the same one, moved to Albers and back
+    for name in ("BLM", "NPS"):
+        was = served[served.Mang_Name == name].geometry.iloc[0]
+        now = back[back.Mang_Name == name].to_crs(4326).geometry.iloc[0]
+        assert was.symmetric_difference(now).area < 1e-6 * was.area  # the same ground to a millionth
+    assert "rebuilt from the USGS PAD-US 4.1 service" in sources.NOTES["padus_nm"]
 
 
 def test_published_formats_are_kept_mixed():

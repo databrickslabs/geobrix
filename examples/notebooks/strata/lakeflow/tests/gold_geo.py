@@ -324,6 +324,10 @@ NM_TRUST_BOX = shapely.box(-103.45, 32.46, -103.30, 32.60)
 NM_TRUST_OVERLAP_BOX = shapely.box(-103.40, 32.50, -103.25, 32.62)
 TX_PSF_BOX = shapely.box(-103.0, 32.55, -102.8, 32.70)
 UL_BOX = shapely.box(-103.2, 32.52, -103.05, 32.62)
+TX_FEDERAL_BOX = shapely.box(-103.45, 32.62, -103.3, 32.69)
+# mineral estate of the Permanent School Fund (surface sold): it lies over the same ground as the school land surface tract (a tract is one or the other in the data, a box here
+# is just a place), so the minerals share must not enter the public land share
+TX_MINERALS_BOX = shapely.box(-103.0, 32.47, -102.85, 32.54)
 TRUST_AOI = "POLYGON((-103.5 32.45, -102.75 32.45, -102.75 32.70, -103.5 32.70, -103.5 32.45))"
 
 CROSS_LINE_AOI = "POLYGON((-103.20 32.10, -102.95 32.10, -102.95 32.40, -103.20 32.40, -103.20 32.10))"
@@ -389,6 +393,8 @@ class World:
             ("nm-trust-2", "NM State Trust", NM_TRUST_OVERLAP_BOX),
             ("psf-1", "TX PSF (GLO)", TX_PSF_BOX),
             ("ul-1", "University Lands", UL_BOX),
+            ("fl-tx-1", "BLM", TX_FEDERAL_BOX),
+            ("min-1", "TX PSF minerals (surface sold)", TX_MINERALS_BOX),
         ]
         self.chips = [(MONSTER_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER_RING), 8)]
         self.chips += [(MONSTER2_FEATURE, cell, core, chip) for cell, core, chip in tessellate(shapely.to_wkb(MONSTER2_BOX), 8)]
@@ -422,7 +428,14 @@ class World:
         view("silver_roads", [(r[0], _wkb(r[1])) for r in self.roads], "feature_id string, geom binary")
         view("silver_federal_land", [(f[0], _wkb(f[1])) for f in self.federal], "feature_id string, geom binary")
         # silver_public_land: the federal features as BLM rows, and the trust ones
-        view("silver_public_land", [(f[0], "BLM", _wkb(f[1])) for f in self.federal] + [(t[0], t[1], _wkb(t[2])) for t in self.trust], "feature_id string, owner_class string, geom binary")
+        def asset(t):
+            return "strata.padus_tx" if t[0].startswith("fl-tx") else "strata." + t[0].split("-")[0]
+
+        view(
+            "silver_public_land",
+            [("strata.federal_land", f[0], "BLM", _wkb(f[1])) for f in self.federal] + [(asset(t), t[0], t[1], _wkb(t[2])) for t in self.trust],
+            "asset_id string, feature_id string, owner_class string, geom binary",
+        )
         view("monster_chips", [(c[0], c[1], c[2], _wkb(c[3]) if not isinstance(c[3], bytes) else c[3]) for c in self.chips], "feature_id string, cell long, core boolean, chip binary")
         view("silver_watersheds", [(w[0], w[1], w[2], w[3], _wkb(w[4])) for w in self.watersheds], "feature_id string, huc_level int, huc string, name string, geom binary")
         view("gauges_latest", [(g[0], None, 1.0, g[1], _wkb(shapely.Point(g[2], g[3]))) for g in self.gauges],

@@ -27,7 +27,8 @@ A check is `ok`, `missing` or `unknown`. The task exits 0 unless you pass `--str
 | Source | Format | What |
 |---|---|---|
 | `wbd_pecos` | FileGDB | USGS watershed boundaries, region 13 (holds the Pecos HUC 1306 and 1307) |
-| `padus_nm` | FileGDB | PAD-US 4.1 protected and federal land, New Mexico |
+| `padus_nm` | FileGDB | PAD-US 4.1 protected and federal land, New Mexico (the ScienceBase state download; rebuilt as the same FileGDB from the USGS PAD-US service when the download is not served) |
+| `padus_tx` | GeoJSON | PAD-US 4.1 federal land of Texas over the basin window (5 features), from the USGS PAD-US service, in WGS 84 |
 | `nmslo_trust` | Shapefile (zip) | New Mexico State Land Office state trust lands by PLSS subdivision, statewide (327,145 polygons), EPSG:26913 |
 | `glo_psf` | GeoJSON | Texas General Land Office Permanent School Fund tracts (5,685 in the basin window), layer CRS kept |
 | `ul_sections` | GeoJSON | University Lands (UT System) Permanent University Fund sections (410 in the basin window), layer CRS kept |
@@ -47,12 +48,13 @@ The public and trust land sources, as checked on 2026-12-13. None of the three s
 
 | Source | Endpoint | Terms | Attribution |
 |---|---|---|---|
-| `padus_nm` (BLM and other federal land) | USGS ScienceBase, PAD-US 4.1 state download | Public domain (USGS) | USGS Protected Areas Database of the United States |
+| `padus_nm` (BLM and other federal land, New Mexico) | USGS ScienceBase, PAD-US 4.1 state download; the USGS service `edits.nationalmap.gov/arcgis/rest/services/PAD-US/PAD_US_4_1/MapServer/0` when it is not served | Public domain (USGS) | USGS Protected Areas Database of the United States |
+| `padus_tx` (federal land, Texas) | the same USGS service, `State_Nm = 'TX' AND Mang_Type = 'FED'` | Public domain (USGS) | USGS Protected Areas Database of the United States |
 | `nmslo_trust` | `mapservice.nmstatelands.org/GISDataDownloads/ZipFiles/slo_STLStatusCombined.zip` | "Provided as is"; not an official record of title; downloading accepts these terms | New Mexico State Land Office |
 | `glo_psf` | ArcGIS FeatureServer `Permanent_School_Fund_Lands`, layer 0, `services1.arcgis.com/YWG34dhJxrbxQWdF` (22,309 tracts statewide; 2,000 records a page) | Public item; disclaimer only (no warranty, not for navigation, scale 1:500,000 or coarser) | Texas General Land Office |
 | `ul_sections` | ArcGIS FeatureServer `UL_Section`, layer 46, `services3.arcgis.com/8jYUORGmDUL39WkJ` (3,226 sections statewide; 2,000 records a page) | Public item; disclaimer only (no warranty) | University Lands, The University of Texas System |
 
-The Texas GLO layer holds every tract the State has an interest in, by `LandType`. Only the tracts whose surface the State owns are public land (types 01 to 05 submerged land, 04, 12 to 14 and 17 to 20); the tracts sold with the minerals kept (07 Relinquishment Act, 08 free royalty, 15 and 16 surface sold, 28 hard minerals) are mineral estate under private surface and are left out of silver. In the basin window that is 240 of 5,685 tracts.
+The Texas GLO layer holds every tract the State has an interest in, by `LandType`. Only the tracts whose surface the State owns are public land (types 01 to 05 submerged land, 04, 12 to 14 and 17 to 20); the tracts sold with the minerals kept (07 Relinquishment Act, 08 free royalty, 15 and 16 surface sold, 28 hard minerals) are mineral estate under private surface. Silver keeps 07, 15, 16 and 28 as their own class, `TX PSF minerals (surface sold)` (4,861 tracts in the basin window), apart from the 240 tracts of surface the State owns; 08 is a royalty only and is left out. `public_land_pct` counts surface only.
 
 Each source is fetched into a scratch folder under `raw/.tmp`, checked as a whole, and swapped in as one folder. The old folder is set aside first and removed only after the swap has worked. A source that fails to fetch keeps its last good copy and is marked `stale` in the inventory; one with no copy yet is `missing`. The last good copy is what the Volume holds, so a run that finds the inventory empty rebuilds it from the files. A valid copy younger than `max_age_days` is kept, not fetched again (`fresh`, with a note that says `kept`), unless `land_force` is `true`. The task exits 0 unless a source is `missing` or the inventory cannot be written. Set `land_sources` (for example `dem,naip`) to stage only some sources. The USGS Water Data API takes an optional key in the `USGS_API_KEY` environment variable.
 
@@ -66,7 +68,7 @@ Each source is fetched into a scratch folder under `raw/.tmp`, checked as a whol
 | `bronze_wells_nm` | `wells_nm` | `shapefile_gbx` |
 | `bronze_pipelines` | `pipelines` | `geojson_gbx` |
 | `bronze_nmslo_trust` | `nmslo_trust` | `shapefile_gbx` |
-| `bronze_glo_psf`, `bronze_ul_sections` | `glo_psf`, `ul_sections` | `geojson_gbx` |
+| `bronze_glo_psf`, `bronze_ul_sections`, `bronze_padus_tx` | `glo_psf`, `ul_sections`, `padus_tx` | `geojson_gbx` |
 
 Each table has `_file_events`, `_file_versions` and `_current` beside it (the rows of the latest file version, which silver reads). Bronze is a pipeline of its own because `declare_ingest` writes its rows table from a batch sink, which a dataset in the same update cannot wait for.
 
@@ -78,7 +80,7 @@ Each table has `_file_events`, `_file_versions` and `_current` beside it (the ro
 | `bronze_rrc_wellbore`, `bronze_rrc_operators`, `bronze_rrc_permits` | The three Texas operator files read as text (`declare_ingest` has no text reader), with the lineage columns of the inventory row. The well layer has no operator; silver joins the wellbore operator to each well by API number and names it from the P-5 file (`transformations/_operators.py` says which record wins). A well the wellbore file gives no operator (a permitted or cancelled location) takes the operator of its drilling application, found by its API in the permit file or by the application number in the wellbore file. A Texas well with no API number (a location drawn from the Commission's hardcopy maps) keeps a NULL operator, and the registry row of `wells_tx` counts the NULLs. |
 | `assets` | The registry: one row for each vector source with its format, source CRS, rows, vertex p50, p95 and max, parts, invalid rows, fixes, bounding box, version and path, with table and column comments |
 | `silver_watersheds`, `silver_federal_land`, `silver_pipelines`, `silver_roads` | GEOMETRY(4326): `st_transform` from the source CRS, then `st_makevalid` |
-| `silver_public_land` | GEOMETRY(4326): public and trust land in one table, with `owner_class` (`BLM`, `Other federal`, `NM State Trust`, `TX PSF (GLO)`, `University Lands`), `owner_name`, `name`, `state`, `source` and `acres`. The federal rows are those of `silver_federal_land`, so the BLM polygon is the same one. New Mexico State Trust is the trust surface in the basin window, dissolved by township, range and beneficiary; the Texas rows are the GLO tracts the State owns the surface of and the University Lands sections, with acres measured on the ground. `silver_federal_land` stays as it was: `federal_land_pct`, the monster polygon and the Lakebase federal table read it |
+| `silver_public_land` | GEOMETRY(4326): public and trust land in one table, with `owner_class` (`BLM`, `Other federal`, `NM State Trust`, `TX PSF (GLO)`, `TX PSF minerals (surface sold)`, `University Lands`), `owner_name`, `name`, `state`, `source` and `acres`. The New Mexico federal rows are those of `silver_federal_land`, so the BLM polygon is the same one; the Texas federal rows come from `bronze_padus_tx` (`silver_federal_land` stays New Mexico only). New Mexico State Trust is the trust surface in the basin window, dissolved by township, range and beneficiary; the Texas rows are the GLO tracts the State owns the surface of and the University Lands sections, with acres measured on the ground. `silver_federal_land` stays as it was: `federal_land_pct`, the monster polygon and the Lakebase federal table read it |
 | `wells` | Texas and New Mexico wells in one schema (the field mapping is in `transformations/_prep.py`) |
 
 The BLM surface of New Mexico is dissolved with `st_union_agg` into one multipolygon, `blm_surface_nm`, the largest geometry in `silver_federal_land`. The registry counts vertices and parts of each asset as it enters silver, in its source CRS. Invalid rows are counted in the source before any repair or dissolve, so the BLM features the dissolve repaired show. A feature with no geometry is left out of silver and counted in `fixes`.

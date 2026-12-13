@@ -28,12 +28,20 @@ owner: `asset_id`, `feature_id`, `owner_class`, `owner_name`, `name`, `state`, `
 | `Other federal` | PAD-US fee land, as `silver_federal_land` | the PAD-US manager name (`NPS`, `USFS`, ...) | the other federal features |
 | `NM State Trust` | New Mexico State Land Office, trust lands by subdivision | the beneficiary of the surface leases | `OwnCode` 0 (surface) or 2 (surface and subsurface) in the basin window, dissolved by township, range and beneficiary |
 | `TX PSF (GLO)` | Texas General Land Office, Permanent School Fund Lands | `Permanent School Fund` | the tracts whose surface the State still owns (`PSF_SURFACE`) |
+| `TX PSF minerals (surface sold)` | the same layer | `Permanent School Fund (minerals)` | the tracts whose surface was sold and whose minerals the State kept (`PSF_MINERALS`): mineral estate, not surface |
 | `University Lands` | University Lands, sections of the Permanent University Fund | `University of Texas System (Permanent University Fund)` | every section |
+| `BLM`, `Other federal` (Texas) | PAD-US 4.1 fee land of Texas in the basin window, from the USGS service | the PAD-US manager name | the federal features (`strata.padus_tx`) |
 
-The federal rows are read from `silver_federal_land`, so the dissolved BLM polygon is the same one. A tract of the Permanent School Fund whose
-surface was sold (a Relinquishment Act, free royalty or surface-sold tract: only the minerals are the State's) is not public land and is left
-out; it stays in bronze.
+The New Mexico federal rows are read from `silver_federal_land`, so the dissolved BLM polygon is the same one. The Texas federal rows are not in
+`silver_federal_land` (which stays New Mexico only, as `federal_land_pct` is defined). A tract of the Permanent School Fund whose surface was
+sold (a Relinquishment Act or surface-sold tract: only the minerals are the State's) is mineral estate, not public surface: it is its own class
+(`TX PSF minerals (surface sold)`) in the same table, and `screen_aoi` leaves it out of `public_land_pct`.
+
+`PUBLIC_LAND_SOURCES` is the list of the sources beyond the New Mexico federal land: the silver table and the registry are built from it, so a
+source leaves the table by leaving that list (and its source and bronze rows).
 """
+
+from collections import namedtuple
 
 from _geo import GEOM, PRODUCT, SRC_INVALID, SRID, feature_hash, has_geometry, invalid_flag, with_geometry
 from pyspark.sql import functions as F
@@ -138,7 +146,8 @@ CLASS_OTHER_FEDERAL = "Other federal"
 CLASS_NM_TRUST = "NM State Trust"
 CLASS_TX_PSF = "TX PSF (GLO)"
 CLASS_UNIVERSITY = "University Lands"
-OWNER_CLASSES = (CLASS_BLM, CLASS_OTHER_FEDERAL, CLASS_NM_TRUST, CLASS_TX_PSF, CLASS_UNIVERSITY)
+CLASS_TX_MINERALS = "TX PSF minerals (surface sold)"
+OWNER_CLASSES = (CLASS_BLM, CLASS_OTHER_FEDERAL, CLASS_NM_TRUST, CLASS_TX_PSF, CLASS_TX_MINERALS, CLASS_UNIVERSITY)
 
 # The New Mexico State Land Office `Benef_Surf` domain (the metadata of `slo_STLStatusCombined`): the beneficiary of the surface leases.
 NM_BENEFICIARY = {
@@ -209,9 +218,20 @@ PSF_SURFACE = {
     "19": "Surface and all minerals acquisition",
     "20": "Undivided interest acquisition",
 }
+# The `LandType` codes of a tract whose surface was sold and whose minerals the State kept: 07 (Relinquishment Act, the surface owner leases the
+# minerals as the State's agent), 15 and 16 (sold after 1973 with all, or part of, the minerals reserved) and 28 (hard minerals). 08 (free royalty:
+# only a royalty is the State's) and the codes of other agencies are not here.
+PSF_MINERALS = {
+    "07": "Relinquishment Act minerals",
+    "15": "Minerals reserved, surface sold",
+    "16": "Part of the minerals reserved, surface sold",
+    "28": "Hard minerals",
+}
 PSF_OWNER = "Permanent School Fund"
+PSF_MINERALS_OWNER = "Permanent School Fund (minerals)"
 UNIVERSITY_OWNER = "University of Texas System (Permanent University Fund)"
 SRC_PADUS = "PAD-US 4.1 (USGS)"
+TX_FEDERAL_ASSET = "strata.padus_tx"
 SRC_NMSLO = "New Mexico State Land Office, State Trust Lands by Subdivision"
 SRC_GLO = "Texas General Land Office, Permanent School Fund Lands"
 SRC_UL = "University Lands, The University of Texas System, UL_Section"
@@ -259,24 +279,56 @@ def prep_nm_trust(df, geo=PRODUCT, asset_id="strata.nm_trust"):
     )
 
 
-def prep_tx_psf(df, geo=PRODUCT, asset_id="strata.tx_psf"):
-    """The Texas General Land Office Permanent School Fund tracts whose surface the State owns (`PSF_SURFACE`).
-
-    A tract of another `LandType` is one whose surface was sold: the State holds only the minerals, and the tract is not public land.
-    `DeedAcres` is on the largest part of a tract and 0 on the others, so `acres` is measured from the geometry (EPSG:5070).
-    """
+def _psf(df, geo, asset_id, codes, owner_class, owner_name):
     d = with_geometry(df.withColumn("_fid", feature_hash(df, "psf-")), geo)
-    keep = d.where(F.col("LandType").isin(*PSF_SURFACE) & has_geometry(geo))
-    label = _lookup(PSF_SURFACE, F.col("LandType"))
+    keep = d.where(F.col("LandType").isin(*codes) & has_geometry(geo))
+    label = _lookup(codes, F.col("LandType"))
     return keep.select(
         F.lit(asset_id).alias("asset_id"),
         F.col("_fid").alias("feature_id"),
-        F.lit(CLASS_TX_PSF).alias("owner_class"),
-        F.lit(PSF_OWNER).alias("owner_name"),
+        F.lit(owner_class).alias("owner_class"),
+        F.lit(owner_name).alias("owner_name"),
         F.concat_ws(" ", label, F.col("ControlNumber")).alias("name"),
         F.lit("TX").alias("state"),
         F.lit(SRC_GLO).alias("source"),
         geo.area_acres(F.col(GEOM), F.col(SRID)).alias("acres"),
+        *_lineage(d),
+        invalid_flag(geo).alias(SRC_INVALID),
+        F.col(GEOM),
+        F.col(SRID),
+    )
+
+
+def prep_tx_psf(df, geo=PRODUCT, asset_id="strata.tx_psf"):
+    """The Texas General Land Office Permanent School Fund tracts whose surface the State owns (`PSF_SURFACE`).
+
+    A tract of another `LandType` is one whose surface was sold: see `prep_tx_psf_minerals`. `DeedAcres` is on the largest part of a
+    tract and 0 on the others, so `acres` is measured from the geometry (EPSG:5070).
+    """
+    return _psf(df, geo, asset_id, PSF_SURFACE, CLASS_TX_PSF, PSF_OWNER)
+
+
+def prep_tx_psf_minerals(df, geo=PRODUCT, asset_id="strata.tx_psf_minerals"):
+    """The Permanent School Fund tracts whose surface was sold and whose minerals the State kept (`PSF_MINERALS`): mineral estate under private surface."""
+    return _psf(df, geo, asset_id, PSF_MINERALS, CLASS_TX_MINERALS, PSF_MINERALS_OWNER)
+
+
+def prep_padus_tx(df, geo=PRODUCT, asset_id=TX_FEDERAL_ASSET):
+    """The federal fee land of Texas in the PAD-US 4.1 service output (GeoJSON, WGS 84): BLM, or `Other federal`.
+
+    The layer arrives filtered to Texas federal land over the basin window. They are not dissolved: there are five.
+    """
+    d = with_geometry(df.withColumn("_fid", feature_hash(df, "fl-")), geo)
+    keep = d.where((F.col("Mang_Type") == FEDERAL) & has_geometry(geo))
+    return keep.select(
+        F.lit(asset_id).alias("asset_id"),
+        F.col("_fid").alias("feature_id"),
+        F.when(F.col("Mang_Name") == BLM, CLASS_BLM).otherwise(CLASS_OTHER_FEDERAL).alias("owner_class"),
+        F.col("Mang_Name").alias("owner_name"),
+        F.col("Unit_Nm").alias("name"),
+        F.col("State_Nm").alias("state"),
+        F.lit(SRC_PADUS).alias("source"),
+        F.col("GIS_Acres").cast("double").alias("acres"),
         *_lineage(d),
         invalid_flag(geo).alias(SRC_INVALID),
         F.col(GEOM),
@@ -319,12 +371,26 @@ def federal_as_public_land(federal):
     )
 
 
-def public_land(federal, nm_trust, tx_psf, ul_sections, geo=PRODUCT):
-    """`silver_public_land`: the federal rows of silver and the three state and university sources, as prepared frames moved to WGS 84."""
-    parts = [to_silver(f, geo, keep=("asset_id",)) for f in (nm_trust, tx_psf, ul_sections)]
+LandSource = namedtuple("LandSource", "asset_id bronze fmt prep fixes")
+
+NM_TRUST_FIX = "trust surface (OwnCode 0 and 2) in the basin window, dissolved by township, range and beneficiary (st_makevalid, st_union_agg)"
+PSF_FIX = "only the tracts whose surface the State owns (LandType 01-05, 12-14, 17-20), acres measured from the geometry (EPSG:5070)"
+PSF_MINERALS_FIX = "only the tracts whose surface was sold and whose minerals the State kept (LandType 07, 15, 16, 28), acres measured from the geometry (EPSG:5070)"
+# The sources of `silver_public_land` beyond the New Mexico federal land, each with the bronze table it is read from. One row for each source.
+PUBLIC_LAND_SOURCES = (
+    LandSource("strata.nm_trust", "bronze_nmslo_trust", "Shapefile", prep_nm_trust, (NM_TRUST_FIX,)),
+    LandSource("strata.tx_psf", "bronze_glo_psf", "GeoJSON", prep_tx_psf, (PSF_FIX,)),
+    LandSource("strata.tx_psf_minerals", "bronze_glo_psf", "GeoJSON", prep_tx_psf_minerals, (PSF_MINERALS_FIX,)),
+    LandSource("strata.ul_sections", "bronze_ul_sections", "GeoJSON", prep_ul_sections, ("acres measured from the geometry (EPSG:5070)",)),
+    LandSource(TX_FEDERAL_ASSET, "bronze_padus_tx", "GeoJSON", prep_padus_tx, ("Texas federal land in the basin window; acres as published",)),
+)
+
+
+def public_land(federal, prepared, geo=PRODUCT):
+    """`silver_public_land`: the federal rows of silver and `prepared`, the prepared frames of `PUBLIC_LAND_SOURCES`, moved to WGS 84."""
     out = federal_as_public_land(federal)
-    for p in parts:
-        out = out.unionByName(p.select(*out.columns))
+    for frame in prepared:
+        out = out.unionByName(to_silver(frame, geo, keep=("asset_id",)).select(*out.columns))
     return out
 
 

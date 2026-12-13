@@ -104,10 +104,10 @@ COMMENTS = {
         "gis_acres": "Area in acres from the source", "state": "State", "geom": "Outline, GEOMETRY(4326)",
     }),
     "silver_public_land": (None, {
-        "asset_id": "Registry id of the source: strata.federal_land, strata.nm_trust, strata.tx_psf or strata.ul_sections",
+        "asset_id": "Registry id of the source: strata.federal_land, strata.padus_tx, strata.nm_trust, strata.tx_psf, strata.tx_psf_minerals or strata.ul_sections",
         "feature_id": "Id of the feature in the source; the BLM surface of New Mexico is one dissolved feature, blm_surface_nm",
-        "owner_class": "Who holds the surface: BLM, Other federal, NM State Trust, TX PSF (GLO) or University Lands",
-        "owner_name": "The holder by name: the managing agency for federal land (BLM, NPS, USFS and so on), the beneficiary of the trust for New Mexico State Trust land, Permanent School Fund for the Texas General Land Office tracts, the University of Texas System for University Lands",
+        "owner_class": "Who holds the surface: BLM, Other federal, NM State Trust, TX PSF (GLO) or University Lands. TX PSF minerals (surface sold) is not surface: the State holds the minerals under private surface",
+        "owner_name": "The holder by name: the managing agency for federal land (BLM, NPS, USFS and so on), the beneficiary of the trust for New Mexico State Trust land, Permanent School Fund (minerals for the surface-sold tracts) for the Texas General Land Office tracts, the University of Texas System for University Lands",
         "name": "Name of the unit, tract or section", "state": "TX or NM",
         "source": "The publisher and layer the row came from",
         "acres": "Area in acres: from the source for federal land and New Mexico State Trust land, measured on the ground (EPSG:5070) for Texas land",

@@ -10,12 +10,10 @@ from _operators import operator_by_api, p5_rows, permit_rows, wellbore_rows
 from _prep import (
     harmonise_wells,
     prep_federal_land,
-    prep_nm_trust,
     prep_pipelines,
     prep_roads,
-    prep_tx_psf,
-    prep_ul_sections,
     prep_watersheds,
+    PUBLIC_LAND_SOURCES,
     public_land,
     to_silver,
 )
@@ -105,20 +103,16 @@ def silver_federal_land():
     name="silver_public_land",
     comment=(
         "Public and trust land of the basin as GEOMETRY(4326), one table for every owner: the federal land of silver_federal_land (BLM, with its "
-        "surface dissolved into feature blm_surface_nm, and other federal agencies), the New Mexico State Land Office trust surface "
-        "(NM State Trust), the Texas General Land Office Permanent School Fund tracts whose surface the State owns (TX PSF (GLO)) and the "
-        "University Lands sections (University Lands). owner_class says which; acres are the published ones for the federal and New Mexico "
-        "rows and measured on the ground (EPSG:5070) for the Texas ones."
+        "surface dissolved into feature blm_surface_nm, and other federal agencies), the Texas federal land of the basin, the New Mexico State "
+        "Land Office trust surface (NM State Trust), the Texas General Land Office Permanent School Fund tracts whose surface the State owns "
+        "(TX PSF (GLO)) and those whose surface was sold and whose minerals the State kept (TX PSF minerals (surface sold): mineral estate, "
+        "not surface), and the University Lands sections (University Lands). owner_class says which; acres are the published ones for the "
+        "federal and New Mexico rows and measured on the ground (EPSG:5070) for the Texas trust and University Lands ones."
     ),
 )
 def silver_public_land():
     spark, c = _spark()
-    return public_land(
-        spark.read.table("silver_federal_land"),
-        prep_nm_trust(current(spark, c, "bronze_nmslo_trust")),
-        prep_tx_psf(current(spark, c, "bronze_glo_psf")),
-        prep_ul_sections(current(spark, c, "bronze_ul_sections")),
-    )
+    return public_land(spark.read.table("silver_federal_land"), [src.prep(current(spark, c, src.bronze)) for src in PUBLIC_LAND_SOURCES])
 
 
 @dp.materialized_view(

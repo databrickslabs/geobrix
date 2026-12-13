@@ -77,14 +77,18 @@ def test_the_bowtie_is_counted_as_its_two_triangles(spark, world):
 # --- exact numbers against an oracle --------------------------------------------------------------------------------------
 
 
-TRUST_CLASSES = ("NM State Trust", "TX PSF (GLO)", "University Lands")
+# the surface classes of the share, by the name the detail gives them ("TX federal" is the Texas federal land, the minerals are not surface)
+SURFACE_CLASSES = ("NM State Trust", "TX federal", "TX PSF (GLO)", "University Lands")
+MINERALS = "TX PSF minerals (surface sold)"
+TRUST_CLASSES = SURFACE_CLASSES + (MINERALS,)
+LABEL = {"BLM": "TX federal"}
 
 
 def trust_pct(world, aoi, a5070):
     """`{owner class: percent of the area}` of the trust land, each class dissolved on its own."""
     out = {}
     for cls in TRUST_CLASSES:
-        parts = [shapely.intersection(t[2], aoi) for t in world.trust if t[1] == cls and aoi.intersects(t[2])]
+        parts = [shapely.intersection(t[2], aoi) for t in world.trust if LABEL.get(t[1], t[1]) == cls and aoi.intersects(t[2])]
         g = shapely.union_all(parts) if parts else shapely.Polygon()
         out[cls] = 100.0 * G.to_5070(g).area / a5070.area if not g.is_empty else 0.0
     return out
@@ -105,7 +109,8 @@ def oracle(world, wkt):
     out["roads_km"] = sum(km(G.to_5070(shapely.intersection(r[1], aoi))) for r in world.roads if aoi.intersects(r[1]))
     fed = shapely.union_all([shapely.intersection(f[1], aoi) for f in world.federal if aoi.intersects(f[1])] or [shapely.Polygon()])
     out["federal_land_pct"] = 100.0 * G.to_5070(fed).area / a5070.area if not fed.is_empty else 0.0
-    out["public_land_pct"] = min(100.0, out["federal_land_pct"] + sum(trust_pct(world, aoi, a5070).values()))
+    pct = trust_pct(world, aoi, a5070)
+    out["public_land_pct"] = min(100.0, out["federal_land_pct"] + sum(v for k, v in pct.items() if k != MINERALS))
     hit = [w for w in world.watersheds if w[1] == 12 and aoi.intersects(w[4])]
     out["watersheds_hu12"] = len(hit)
     gauges = {g[0]: g[1] for g in world.gauges if any(w[4].intersects(shapely.Point(g[2], g[3])) for w in hit)}
@@ -135,12 +140,17 @@ def test_public_land_is_the_federal_land_and_the_trust_land_and_names_each_owner
     a5070 = G.to_5070(aoi)
     by_class = trust_pct(world, aoi, a5070)
     assert all(v > 1 for v in by_class.values()), by_class  # each class is in the area, and the area is only partly covered
+    surface = {k: v for k, v in by_class.items() if k != MINERALS}
     m, d = metrics(spark, G.TRUST_AOI), details(spark, G.TRUST_AOI)
-    assert m["public_land_pct"] == pytest.approx(m["federal_land_pct"] + sum(by_class.values()), rel=0.01, abs=0.05) and m["public_land_pct"] < 100
+    assert m["public_land_pct"] == pytest.approx(m["federal_land_pct"] + sum(surface.values()), rel=0.01, abs=0.05) and m["public_land_pct"] < 100
     assert m["public_land_pct"] > m["federal_land_pct"]  # federal_land_pct is the federal share as it was
-    for cls, v in by_class.items():
+    for cls, v in surface.items():
         assert f"{cls} {v:.2f}%" in d["public_land_pct"] or f"{cls} {v + 0.01:.2f}%" in d["public_land_pct"] or f"{cls} {v - 0.01:.2f}%" in d["public_land_pct"], (cls, d["public_land_pct"])
     assert d["public_land_pct"].startswith("Federal ")
+    # the mineral estate is told apart in the detail and is not in the number
+    want = by_class[MINERALS]
+    assert any(f"minerals only (surface sold, not in this share) TX PSF {x:.2f}%" in d["public_land_pct"] for x in (want, want + 0.01, want - 0.01)), d["public_land_pct"]
+    assert m["public_land_pct"] < m["federal_land_pct"] + sum(surface.values()) + want - 0.5, "the minerals share is large enough to show if it were counted"
 
 
 def test_the_overlapping_trust_features_of_a_class_count_the_ground_once(spark, world):
@@ -155,7 +165,7 @@ def test_the_overlapping_trust_features_of_a_class_count_the_ground_once(spark, 
 def test_no_trust_land_in_the_area_gives_a_public_land_share_equal_to_the_federal_one(spark, world):
     m, d = metrics(spark, G.WHOLE_AOI), details(spark, G.WHOLE_AOI)
     assert m["public_land_pct"] == pytest.approx(m["federal_land_pct"], abs=1e-6)
-    assert "NM State Trust 0.00%" in d["public_land_pct"] and "University Lands 0.00%" in d["public_land_pct"]
+    assert "NM State Trust 0.00%" in d["public_land_pct"] and "University Lands 0.00%" in d["public_land_pct"] and "TX PSF 0.00%" in d["public_land_pct"]
 
 
 @pytest.mark.parametrize("wkt", [OVERLAP_CUT_AOI, OVERLAP_WHOLE_AOI])

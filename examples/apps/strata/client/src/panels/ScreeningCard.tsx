@@ -28,7 +28,7 @@ export const ENGINES: { id: ScreeningRead["engine"]; label: string }[] = [
   { id: "lakebase", label: "Lakebase" },
 ];
 
-type Reads = Partial<Record<ScreeningRead["engine"], { ms: number } | { error: string }>>;
+type Reads = Partial<Record<ScreeningRead["engine"], { ms: number | null; note?: string } | { error: string }>>;
 
 /** The basin screening over the map: what it did, the ten best cells of the first area (a click flies to one), and the best cell read three ways. */
 export function ScreeningCard({ api = defaultApi }: { api?: Api }) {
@@ -50,7 +50,7 @@ export function ScreeningCard({ api = defaultApi }: { api?: Api }) {
     for (const e of ENGINES) {
       try {
         const r = await api.screening.read(e.id, String(best.cell_id));
-        setReads((p) => ({ ...p, [e.id]: { ms: r.ms } }));
+        setReads((p) => ({ ...p, [e.id]: { ms: r.ms, note: r.note } }));
       } catch (err) {
         setReads((p) => ({ ...p, [e.id]: { error: err instanceof Error ? err.message : String(err) } }));
       }
@@ -59,8 +59,9 @@ export function ScreeningCard({ api = defaultApi }: { api?: Api }) {
   }
 
   function fly(r: Row) {
-    const b = [r.west, r.south, r.east, r.north].map(Number);
-    if (b.every(Number.isFinite)) flyRequests.request(b as [number, number, number, number]);
+    const [w, s, e, n] = [r.west, r.south, r.east, r.north].map(Number);
+    // The cell is framed with its neighbours: two and a half cells of room on every side.
+    if ([w, s, e, n].every(Number.isFinite)) flyRequests.request([w - 2.5 * (e - w), s - 2.5 * (n - s), e + 2.5 * (e - w), n + 2.5 * (n - s)], String(r.cell_id));
     setSelected(String(r.cell_id));
   }
 
@@ -96,7 +97,7 @@ export function ScreeningCard({ api = defaultApi }: { api?: Api }) {
             return (
               <li key={e.id} data-engine={e.id}>
                 <span>{e.label}</span>
-                <b data-ms>{v === undefined ? "–" : "error" in v ? "failed" : formatMs(v.ms)}</b>
+                <b data-ms>{v === undefined ? "–" : "error" in v ? "failed" : v.ms === null ? "live only" : formatMs(v.ms)}</b>
               </li>
             );
           })}
@@ -104,6 +105,11 @@ export function ScreeningCard({ api = defaultApi }: { api?: Api }) {
         <p className="monster-latency">
           one cell of <Size k="screened" />
         </p>
+        {Object.values(reads).flatMap((v) => (v && !("error" in v) && v.note ? [v.note] : []))[0] && (
+          <p className="panel-note" data-note>
+            {Object.values(reads).flatMap((v) => (v && !("error" in v) && v.note ? [v.note] : []))[0]}
+          </p>
+        )}
         {Object.values(reads).some((v) => v && "error" in v) && <p className="panel-note">{Object.values(reads).flatMap((v) => (v && "error" in v ? [v.error] : []))[0]}</p>}
       </div>
       {run.source === "recorded" && <span className="chip chip-recorded">recorded</span>}

@@ -18,8 +18,10 @@ export const CELL_COLUMNS = "cell_id, county, state, classes_hit, wells, wells_a
 export interface ScreeningRead {
   engine: ScreeningEngine;
   cell_id: string;
-  /** Request to answer, in milliseconds, at the app server. */
-  ms: number;
+  /** Request to answer, in milliseconds, at the app server. Null where there is no time to show: a recording that holds none for the engine (live only). */
+  ms: number | null;
+  /** Where a recording's times came from (the dev server's recorded answers only). */
+  note?: string;
   /** The cell's row; null when the table has no such cell. */
   row: Record<string, unknown> | null;
 }
@@ -27,8 +29,16 @@ export interface ScreeningRead {
 /** One way of reading a cell: the engine's own call. */
 export type CellReader = (cellId: string, signal?: AbortSignal) => Promise<Record<string, unknown> | null>;
 
+/** Times that were measured elsewhere and are told instead of timed here: the recording the dev server plays. A null is an engine with no measured time. */
+export interface MeasuredTimes {
+  ms: Partial<Record<ScreeningEngine, number | null>>;
+  note?: string;
+}
+
 export interface ScreeningDeps {
   readers: Partial<Record<ScreeningEngine, CellReader>>;
+  /** Only the dev server and its recording pass this: the app server times each read itself. */
+  measured?: MeasuredTimes;
   now?: () => number;
 }
 
@@ -80,7 +90,9 @@ export function makeScreening(deps: ScreeningDeps): Screening {
         if (code === "42P01") throw new HttpError(`the synced table is missing in Lakebase: ${(e as Error).message}`, 503);
         throw new HttpError(`${engine}: ${e instanceof Error ? e.message : String(e)}`, 502);
       }
-      return { engine, cell_id: cell, ms: Math.round((now() - t0) * 10) / 10, row };
+      const told = deps.measured?.ms[engine];
+      const ms = told !== undefined ? told : Math.round((now() - t0) * 10) / 10;
+      return { engine, cell_id: cell, ms, row, ...(deps.measured?.note ? { note: deps.measured.note } : {}) };
     },
   };
 }

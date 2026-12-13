@@ -15,9 +15,9 @@
   "run_tasks": 1,
   "run_dbus": null,
   "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "change",
@@ -35,7 +35,7 @@
   "run_tasks": 1,
   "run_dbus": 4.517434652140747,
   "run_cost_usd": 2.032845,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
   "measured_at": "2026-12-12T23:08:05.310Z"
  },
@@ -55,9 +55,9 @@
   "run_tasks": 1,
   "run_dbus": 0.015331591666666667,
   "run_cost_usd": 0.006899,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "land",
@@ -75,7 +75,7 @@
   "run_tasks": 1,
   "run_dbus": 2.3210411811505516,
   "run_cost_usd": 1.044469,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
   "measured_at": "2026-12-12T23:08:05.310Z"
  },
@@ -95,9 +95,9 @@
   "run_tasks": 1,
   "run_dbus": null,
   "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "raster_tiles",
@@ -115,9 +115,9 @@
   "run_tasks": 1,
   "run_dbus": 2.4103709404761906,
   "run_cost_usd": 1.084666,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_dem_p1",
@@ -133,11 +133,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 6,
-  "run_dbus": 0.5082610339491516,
-  "run_cost_usd": 0.228717,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "run_dbus": 0.6136214607142858,
+  "run_cost_usd": 0.276129,
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": "billing is for the whole run, not its tasks: the run ran scale_dem_p1, scale_naip_p1, scale_vectors_p1, scale_vectors_p2, scale_vectors_p3, scale_vectors_p4; run_cost_usd is all of them",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_dem_p2",
@@ -153,11 +153,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_load",
@@ -173,11 +173,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_naip_p1",
@@ -193,11 +193,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 6,
-  "run_dbus": 0.5082610339491516,
-  "run_cost_usd": 0.228717,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "run_dbus": 0.6136214607142858,
+  "run_cost_usd": 0.276129,
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": "billing is for the whole run, not its tasks: the run ran scale_dem_p1, scale_naip_p1, scale_vectors_p1, scale_vectors_p2, scale_vectors_p3, scale_vectors_p4; run_cost_usd is all of them",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_naip_p2",
@@ -213,11 +213,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_naip_p3",
@@ -233,11 +233,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_naip_p4",
@@ -253,11 +253,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_rasters",
@@ -275,29 +275,49 @@
   "run_tasks": 5,
   "run_dbus": null,
   "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_rasters, scale_screening, scale_stats, scale_terrain_slope; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_rasters, scale_screening, scale_stats, scale_terrain_slope; run_cost_usd is all of them; billing is posted through 2026-12-13 01:50 UTC; this run ended after it, so its bill is not posted yet",
+  "measured_at": "2026-12-13T03:31:32.928Z"
+ },
+ {
+  "step": "scale_screening",
+  "job": "strata_lf_scale",
+  "run_id": "512762456063276",
+  "scale": "a",
+  "started_at": "2026-12-13T02:39:14.606Z",
+  "seconds": 141,
+  "input_bytes": 4428171987,
+  "input_rows": 36252602,
+  "input_objects": 9,
+  "dbus": null,
+  "cost_usd": null,
+  "cost_scope": "run",
+  "run_tasks": 2,
+  "run_dbus": null,
+  "run_cost_usd": null,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_screening, scale_stats; run_cost_usd is all of them; billing is posted through 2026-12-13 01:50 UTC; this run ended after it, so its bill is not posted yet",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_stats",
-  "job": "strata_lf_job",
-  "run_id": "941401561918833",
-  "scale": "hero",
-  "started_at": "2026-12-12T22:49:37.610Z",
-  "seconds": 141,
-  "input_bytes": 139645581492,
+  "job": "strata_lf_scale",
+  "run_id": "512762456063276",
+  "scale": "a",
+  "started_at": "2026-12-13T02:39:14.606Z",
+  "seconds": 228,
+  "input_bytes": 140272131663,
   "input_rows": 0,
   "input_objects": 36,
-  "dbus": 0.639941155952381,
-  "cost_usd": 0.287973,
-  "cost_scope": "task",
-  "run_tasks": 1,
-  "run_dbus": 0.639941155952381,
-  "run_cost_usd": 0.287973,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "dbus": null,
+  "cost_usd": null,
+  "cost_scope": "run",
+  "run_tasks": 2,
+  "run_dbus": null,
+  "run_cost_usd": null,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_screening, scale_stats; run_cost_usd is all of them; billing is posted through 2026-12-13 01:50 UTC; this run ended after it, so its bill is not posted yet",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p1",
@@ -313,11 +333,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 6,
-  "run_dbus": 0.5082610339491516,
-  "run_cost_usd": 0.228717,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "run_dbus": 0.6136214607142858,
+  "run_cost_usd": 0.276129,
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": "billing is for the whole run, not its tasks: the run ran scale_dem_p1, scale_naip_p1, scale_vectors_p1, scale_vectors_p2, scale_vectors_p3, scale_vectors_p4; run_cost_usd is all of them",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p10",
@@ -333,11 +353,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p11",
@@ -353,11 +373,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p12",
@@ -373,11 +393,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p13",
@@ -393,11 +413,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p2",
@@ -413,11 +433,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p3",
@@ -433,11 +453,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p4",
@@ -453,11 +473,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 6,
-  "run_dbus": 0.5082610339491516,
-  "run_cost_usd": 0.228717,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "run_dbus": 0.6136214607142858,
+  "run_cost_usd": 0.276129,
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": "billing is for the whole run, not its tasks: the run ran scale_dem_p1, scale_naip_p1, scale_vectors_p1, scale_vectors_p2, scale_vectors_p3, scale_vectors_p4; run_cost_usd is all of them",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p5",
@@ -473,11 +493,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p6",
@@ -493,11 +513,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p7",
@@ -513,11 +533,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p8",
@@ -533,11 +553,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "scale_vectors_p9",
@@ -553,11 +573,11 @@
   "cost_usd": null,
   "cost_scope": "run",
   "run_tasks": 21,
-  "run_dbus": null,
-  "run_cost_usd": null,
-  "usage_through": "2026-12-13T01:00:00.000Z",
-  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them; billing is posted through 2026-12-13 01:00 UTC; this run ended after it, so its bill is not posted yet",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "run_dbus": 1.1617598833333334,
+  "run_cost_usd": 0.522791,
+  "usage_through": "2026-12-13T01:50:00.000Z",
+  "cost_note": "billing is for the whole run, not its tasks: the run ran scale_change_p1, scale_dem_p2, scale_load, scale_naip_p2, scale_naip_p3, scale_naip_p4, scale_rasters, scale_screening, scale_stats, scale_terrain_slope, scale_vectors_p10, scale_vectors_p11, scale_vectors_p12, scale_vectors_p13, scale_vectors_p2, scale_vectors_p3, scale_vectors_p5, scale_vectors_p6, scale_vectors_p7, scale_vectors_p8, scale_vectors_p9; run_cost_usd is all of them",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "serving",
@@ -575,9 +595,9 @@
   "run_tasks": 1,
   "run_dbus": 2.920317492796409,
   "run_cost_usd": 1.314143,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "terrain_tiles",
@@ -595,9 +615,9 @@
   "run_tasks": 1,
   "run_dbus": 4.7444945208782245,
   "run_cost_usd": 2.135024,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "tiles",
@@ -615,9 +635,9 @@
   "run_tasks": 1,
   "run_dbus": 3.5759102974475505,
   "run_cost_usd": 1.609159,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "step": "verify",
@@ -635,8 +655,8 @@
   "run_tasks": 1,
   "run_dbus": 0.15858343333333336,
   "run_cost_usd": 0.071363,
-  "usage_through": "2026-12-13T01:00:00.000Z",
+  "usage_through": "2026-12-13T01:50:00.000Z",
   "cost_note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  }
 ]

@@ -3,6 +3,8 @@ import type { ScreeningCell } from "../shared";
 
 /** The id of the GeoJSON source and the prefix of its style layers. */
 export const CELLS_SOURCE = "screening";
+/** The source of the one cell the presenter picked: drawn over the rest with a bright outline. */
+export const PICK_SOURCE = "screening-pick";
 
 /** The cell id of a grid column and row: `c<i>_<j>`, as the screening table writes it. */
 export const cellId = (i: number, j: number): string => `c${i}_${j}`;

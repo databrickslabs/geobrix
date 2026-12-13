@@ -442,7 +442,7 @@ acts:
         seconds: 75
         explainer: eng-screening
         view: { center: [-103.7, 31.75], zoom: 6.7 }
-        layers: [screening]
+        layers: [screening, pipelines, wells]
         drawer:
           - { file: examples/notebooks/strata/lakeflow/serving/scale_screening.sql, start: "-- points: binned by arithmetic", end: "scored AS (", inclusive: true, lang: sql }
           - { file: examples/notebooks/strata/lakeflow/serving/scale_screening.py, start: "def function_sql(fq):", lang: python }

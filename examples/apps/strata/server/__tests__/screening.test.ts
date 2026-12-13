@@ -23,6 +23,14 @@ describe("reading a cell", () => {
     expect(await s.read({ engine: "rt", cell_id: "c-2591_798" })).toEqual({ engine: "rt", cell_id: "c-2591_798", ms: 0.3, row: ROW });
   });
 
+  test("a measured time is told, not timed here, and so is a missing one; the note goes with it", async () => {
+    const s = makeScreening({ readers: { dbsql: reader(), rt: reader(), lakebase: reader() }, measured: { ms: { dbsql: 535.3, rt: null }, note: "Recorded: from a laptop" }, now: clock(1, 900) });
+    expect(await s.read({ engine: "dbsql", cell_id: "c1_1" })).toMatchObject({ ms: 535.3, note: "Recorded: from a laptop" });
+    expect(await s.read({ engine: "rt", cell_id: "c1_1" })).toMatchObject({ ms: null });
+    // An engine the recording says nothing of is timed.
+    expect((await s.read({ engine: "lakebase", cell_id: "c1_1" })).ms).toBe(0);
+  });
+
   test("a cell the table does not have is a row of null, not an error", async () => {
     const s = makeScreening({ readers: { dbsql: reader(null) } });
     expect((await s.read({ engine: "dbsql", cell_id: "c1_1" })).row).toBeNull();

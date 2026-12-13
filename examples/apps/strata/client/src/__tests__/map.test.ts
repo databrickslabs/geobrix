@@ -41,7 +41,7 @@ describe("layers", () => {
       if (def.kind === "none" || def.kind === "compare") continue;
       const ls = styleLayers(def);
       expect(ls.length, def.id).toBeGreaterThan(0);
-      for (const l of ls) expect(l.source).toBe(def.tileset ?? def.id);
+      for (const l of ls) expect([def.tileset ?? def.id, `${def.id}-pick`]).toContain(l.source);
     }
   });
 

@@ -15,7 +15,7 @@ import type { View } from "../shell/types";
 import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
-import { cellsGeoJson, CELLS_SOURCE } from "./cells";
+import { cellsGeoJson, CELLS_SOURCE, PICK_SOURCE } from "./cells";
 import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, rasterCard, tileCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
@@ -61,6 +61,8 @@ export interface MapController {
   moveTo(view: View, jump: boolean, padding?: Padding): void;
   /** The drawn area and the outline being drawn; a fake in a test may leave it out. */
   setDrawing?(view: DrawingView): void;
+  /** The screened cell to outline brightly (null for none); a fake may leave it out. */
+  setPickedCell?(cellId: string | null): void;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
   setCompareSplit?(split: number): void;
   resize(): void;
@@ -313,6 +315,12 @@ export const createMapController: ControllerFactory = async (container, initial)
   }
   let changeById = new Map<string, ChangeRow>();
   let cellsShown: ScreeningCell[] | null = null;
+  let pickedCell: string | null = null;
+  /** The picked cell's outline: the one square in a source of its own, so it draws over the others. */
+  function showPicked(): void {
+    const one = pickedCell ? (cellsShown ?? []).filter((c) => c.cell_id === pickedCell) : [];
+    (map.getSource(PICK_SOURCE) as GeoJSONSource | undefined)?.setData(cellsGeoJson(one) as never);
+  }
 
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
     const colors = PALETTE[theme];
@@ -342,13 +350,15 @@ export const createMapController: ControllerFactory = async (container, initial)
         }
       }
       // The screened cells are a GeoJSON source of their own; its layers were removed above, so it can go.
-      if (!wantCells && map.getSource(CELLS_SOURCE)) {
-        map.removeSource(CELLS_SOURCE);
+      if (!wantCells) {
+        for (const id of [CELLS_SOURCE, PICK_SOURCE]) if (map.getSource(id)) map.removeSource(id);
         cellsShown = null;
       }
       if (wantCells && !map.getSource(CELLS_SOURCE)) {
         map.addSource(CELLS_SOURCE, { type: "geojson", data: cellsGeoJson(state.cells ?? []) } as never);
+        map.addSource(PICK_SOURCE, { type: "geojson", data: cellsGeoJson([]) } as never);
         cellsShown = state.cells ?? null;
+        showPicked();
       }
       for (const l of wantLayers) map.addLayer(l as never);
       styleIds = wantIds;
@@ -357,6 +367,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (wantCells && state.cells && state.cells !== cellsShown) {
       (map.getSource(CELLS_SOURCE) as GeoJSONSource | undefined)?.setData(cellsGeoJson(state.cells) as never);
       cellsShown = state.cells;
+      showPicked();
     }
     const wantTerrain = defs.some((d) => d.kind === "dem") && !!map.getSource("terrain");
     if (wantTerrain !== terrainOn) {
@@ -575,6 +586,10 @@ export const createMapController: ControllerFactory = async (container, initial)
       else map.flyTo(plan.options);
     },
     setDrawing,
+    setPickedCell(cellId) {
+      pickedCell = cellId;
+      showPicked();
+    },
     setCompareSplit(split) {
       cmpSplit = Math.min(1, Math.max(0, split));
       clipCompare();

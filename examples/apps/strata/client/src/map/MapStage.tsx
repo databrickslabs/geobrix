@@ -162,7 +162,8 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     if (!fly || fly.n === flown.current || !controller) return;
     flown.current = fly.n;
     const [w, s, e, n] = fly.bounds;
-    controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 11, fit: { bounds: fly.bounds, maxZoom: 11 } }, reducedMotion() || !visibleRef.current, framePadding(host.current));
+    controller.setPickedCell?.(fly.cell ?? null);
+    controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 10.5, fit: { bounds: fly.bounds, maxZoom: 10.5 } }, reducedMotion() || !visibleRef.current, framePadding(host.current));
   }, [controller, fly, reducedMotion]);
 
   const live = useSyncExternalStore(liveCamera.subscribe, liveCamera.get);

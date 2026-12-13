@@ -87,7 +87,9 @@ registerReplayRoutes(app, {
 });
 registerEngineRoutes(app, makeEngines({ dbsql: engines.screen, rt: engines.rt, caps: { users: 100, seconds: 30 } }));
 registerLakebaseRoutes(app, makeLakebase({ pg: fakePg(fakeDelays, FIXTURES) }));
-registerScreeningRoutes(app, makeScreening({ readers: fakeCellReaders(fakeDelays, FIXTURES) }));
+// The times of the three reads are the ones measured live on the dev workspace (scripts/measure_screening.py), not times of these fakes.
+const reads = JSON.parse(readFileSync(path.join(FIXTURES, "screening_reads.json"), "utf8")) as { ms: Record<string, number | null>; short: string };
+registerScreeningRoutes(app, makeScreening({ readers: fakeCellReaders(FIXTURES), measured: { ms: reads.ms, note: reads.short } }));
 registerLiveRoutes(app, makeLive({ dir: path.resolve(here, "../../config/queries"), schema: "strata", rt: telemetry.runner, dbsql: telemetry.runner }));
 registerFakeGenie(app);
 

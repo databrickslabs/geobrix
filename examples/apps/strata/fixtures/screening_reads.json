@@ -1,0 +1,52 @@
+{
+ "cell_id": "c-2591_798",
+ "measured_at": "2026-12-13T03:30:17Z",
+ "short": "Medians of 5 warm reads, measured on the dev workspace from a laptop (network included).",
+ "how": "Recorded times, measured on the dev workspace: the median of 5 warm reads (after one warm-up) of the best cell of AOI-S by its key, from a laptop, so each time includes the network to the workspace and a call from the app is quicker.",
+ "ms": {
+  "dbsql": 535.3,
+  "rt": 132.7,
+  "lakebase": 101.6
+ },
+ "detail": {
+  "dbsql": {
+   "p50": 535.3,
+   "min": 500.0,
+   "max": 656.4,
+   "rows": 1,
+   "runs": [
+    542.3,
+    535.3,
+    656.4,
+    528.2,
+    500.0
+   ]
+  },
+  "rt": {
+   "p50": 132.7,
+   "min": 130.4,
+   "max": 137.6,
+   "rows": 1,
+   "runs": [
+    137.6,
+    132.7,
+    136.2,
+    131.6,
+    130.4
+   ]
+  },
+  "lakebase": {
+   "p50": 101.6,
+   "min": 99.8,
+   "max": 198.9,
+   "rows": 1,
+   "runs": [
+    100.7,
+    101.6,
+    99.8,
+    102.9,
+    198.9
+   ]
+  }
+ }
+}

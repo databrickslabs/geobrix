@@ -1,15 +1,27 @@
 [
  {
   "act": "basin",
+  "asset_class": "raster",
+  "objects": 6,
+  "bytes": 117348084793,
+  "rows": 701,
+  "files": 651,
+  "pixels": "127888547232",
+  "tiles": 0,
+  "bytes_unknown": 0,
+  "measured_at": "2026-12-13T03:31:32.928Z"
+ },
+ {
+  "act": "basin",
   "asset_class": "serving",
-  "objects": 3,
+  "objects": 5,
   "bytes": 250339,
-  "rows": 3495,
+  "rows": 6989,
   "files": 5,
   "pixels": "0",
   "tiles": 0,
-  "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "bytes_unknown": 2,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin",
@@ -21,67 +33,67 @@
   "pixels": "0",
   "tiles": 314514,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin",
   "asset_class": "vector",
-  "objects": 44,
+  "objects": 47,
   "bytes": 14526071576,
-  "rows": 51421217,
+  "rows": 51635383,
   "files": 107,
   "pixels": "0",
   "tiles": 0,
-  "bytes_unknown": 10,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "bytes_unknown": 13,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin",
   "asset_class": "all",
-  "objects": 48,
-  "bytes": 14612196756,
-  "rows": 51424712,
-  "files": 113,
-  "pixels": "0",
+  "objects": 59,
+  "bytes": 131960281549,
+  "rows": 51643073,
+  "files": 764,
+  "pixels": "127888547232",
   "tiles": 314514,
-  "bytes_unknown": 10,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "bytes_unknown": 15,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "registration",
   "asset_class": "vector",
-  "objects": 50,
-  "bytes": 14604956487,
-  "rows": 51924365,
-  "files": 124,
+  "objects": 37,
+  "bytes": 1108951127,
+  "rows": 5238061,
+  "files": 38,
   "pixels": "0",
   "tiles": 0,
   "bytes_unknown": 10,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "registration",
   "asset_class": "all",
-  "objects": 50,
-  "bytes": 14604956487,
-  "rows": 51924365,
-  "files": 124,
+  "objects": 37,
+  "bytes": 1108951127,
+  "rows": 5238061,
+  "files": 38,
   "pixels": "0",
   "tiles": 0,
   "bytes_unknown": 10,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
   "asset_class": "raster",
   "objects": 30,
-  "bytes": 130190908638,
+  "bytes": 130817458809,
   "rows": 287619,
-  "files": 445,
-  "pixels": "157520522210",
+  "files": 733,
+  "pixels": "157820435426",
   "tiles": 0,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -93,19 +105,19 @@
   "pixels": "0",
   "tiles": 425218,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
   "asset_class": "all",
   "objects": 43,
-  "bytes": 130785235807,
+  "bytes": 131411785978,
   "rows": 657515,
-  "files": 466,
-  "pixels": "157520522210",
+  "files": 754,
+  "pixels": "157820435426",
   "tiles": 425218,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "telemetry",
@@ -117,7 +129,7 @@
   "pixels": "0",
   "tiles": 0,
   "bytes_unknown": 1,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "telemetry",
@@ -129,19 +141,19 @@
   "pixels": "0",
   "tiles": 0,
   "bytes_unknown": 1,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
   "asset_class": "serving",
-  "objects": 13,
+  "objects": 15,
   "bytes": 2342066,
-  "rows": 4890,
+  "rows": 8384,
   "files": 96,
   "pixels": "0",
   "tiles": 0,
-  "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "bytes_unknown": 2,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
@@ -153,19 +165,31 @@
   "pixels": "0",
   "tiles": 739732,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
+ },
+ {
+  "act": "engines",
+  "asset_class": "vector",
+  "objects": 16,
+  "bytes": 13496005360,
+  "rows": 46900470,
+  "files": 86,
+  "pixels": "0",
+  "tiles": 0,
+  "bytes_unknown": 3,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
   "asset_class": "all",
-  "objects": 27,
-  "bytes": 682544076,
-  "rows": 374786,
-  "files": 118,
+  "objects": 45,
+  "bytes": 14178549436,
+  "rows": 47278750,
+  "files": 204,
   "pixels": "0",
   "tiles": 739732,
-  "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "bytes_unknown": 5,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "agent",
@@ -177,7 +201,7 @@
   "pixels": "0",
   "tiles": 0,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "agent",
@@ -189,31 +213,31 @@
   "pixels": "0",
   "tiles": 0,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "all",
   "asset_class": "raster",
   "objects": 30,
-  "bytes": 130190908638,
+  "bytes": 130817458809,
   "rows": 287619,
-  "files": 445,
-  "pixels": "157520522210",
+  "files": 733,
+  "pixels": "157820435426",
   "tiles": 0,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "all",
   "asset_class": "serving",
-  "objects": 13,
+  "objects": 15,
   "bytes": 2342066,
-  "rows": 4890,
+  "rows": 8384,
   "files": 96,
   "pixels": "0",
   "tiles": 0,
-  "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "bytes_unknown": 2,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "all",
@@ -225,7 +249,7 @@
   "pixels": "0",
   "tiles": 0,
   "bytes_unknown": 1,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "all",
@@ -237,30 +261,30 @@
   "pixels": "0",
   "tiles": 739732,
   "bytes_unknown": 0,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "all",
   "asset_class": "vector",
-  "objects": 50,
+  "objects": 53,
   "bytes": 14604956487,
-  "rows": 51924365,
+  "rows": 52138531,
   "files": 124,
   "pixels": "0",
   "tiles": 0,
-  "bytes_unknown": 10,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "bytes_unknown": 13,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "all",
   "asset_class": "all",
-  "objects": 113,
-  "bytes": 145495730576,
-  "rows": 52591585,
-  "files": 803,
-  "pixels": "157520522210",
+  "objects": 118,
+  "bytes": 146122280747,
+  "rows": 52809245,
+  "files": 1091,
+  "pixels": "157820435426",
   "tiles": 739732,
-  "bytes_unknown": 11,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "bytes_unknown": 16,
+  "measured_at": "2026-12-13T03:31:32.928Z"
  }
 ]

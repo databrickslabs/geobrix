@@ -3,6 +3,8 @@
 export interface FlyRequest {
   /** [west, south, east, north] */
   bounds: [number, number, number, number];
+  /** The cell the box is about: the map outlines it. */
+  cell?: string;
   /** A new request has a new number, so asking for the same box twice moves the camera twice. */
   n: number;
 }
@@ -19,8 +21,8 @@ class FlyStore {
 
   get = (): FlyRequest | null => this.value;
 
-  request(bounds: [number, number, number, number]): void {
-    this.value = { bounds, n: ++this.n };
+  request(bounds: [number, number, number, number], cell?: string): void {
+    this.value = { bounds, cell, n: ++this.n };
     this.listeners.forEach((l) => l());
   }
 

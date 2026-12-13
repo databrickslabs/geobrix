@@ -317,7 +317,7 @@ eng-tiles:
 
 eng-screening:
   headline: "The whole basin, *screened*"
-  lead: Every lease-sized square of seven counties, counted against nine tables of what is on the ground. Hover a square, pick one of the best ten to fly to it, and read the best one three ways.
+  lead: Every lease-sized square of seven counties, scored on eight classes of asset counted from nine input tables. Hover a square, pick one of the best ten to fly to it, and read the best one three ways.
   hood:
     headline: "Lease-sized areas, screened in one statement"
     sentence: "One statement counts eight classes of asset in each grid square, so a lease can be picked from the basin."

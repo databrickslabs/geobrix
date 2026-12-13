@@ -1,0 +1,17 @@
+[
+ {
+  "pad_id": "escarpment_pad_1",
+  "aoi_name": "escarpment",
+  "pad_geom": "SRID=4326;POINT(-104.611 31.608)",
+  "elevation_m": 1522.876953125,
+  "observer_height_m": 10,
+  "target_height_m": 1.6,
+  "radius_km": 10,
+  "visible_acres": 8093.416577069195,
+  "visible_km2": 32.7528948540711,
+  "visible_pixels": 327278,
+  "pixel_m2": 100,
+  "gbx_call": "gbx_rst_viewshed(gbx_rst_fromfile('/Volumes/geospatial_docs/strata/data/cogs/dem_10m.cog', NULL, 'POLYGON ((-104.50584530774285 31.517233224991383, -104.50488942497488 31.69803477142424, -104.71635881930857 31.698680403095672, -104.71690644800383 31.517874332518456, -104.50584530774285 31.517233224991383))', 'EPSG:4326', 10.0), 'POINT(-104.611 31.608)', 10.0, 1.6, 10000.0, 'EPSG:4326')",
+  "created_at": "2026-12-12T18:51:05.833Z"
+ }
+]

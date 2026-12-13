@@ -45,7 +45,13 @@ test("a click on a ranked cell flies the map to it", async ({ page }) => {
   await page.waitForFunction((z) => (window as unknown as { __strataMap: Mlmap }).__strataMap.getZoom() > z + 2, before);
   await settled(page);
   const c = await page.evaluate(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.getCenter());
-  // The camera is framing the cell: its box is near the middle of what is left of the map.
+  // The camera frames the cell with its neighbours around it, not the cell alone: about z10 to 11, at most one cell wide in six.
+  const z = await page.evaluate(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.getZoom());
+  expect(z).toBeGreaterThan(9);
+  expect(z).toBeLessThan(11.2);
+  // The cell has a bright outline of its own over the others.
+  await page.waitForFunction(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.queryRenderedFeatures(undefined, { layers: ["strata-screening-pick"] }).length > 0);
+  // The camera is centred on it: its box is near the middle of what is left of the map.
   expect(c.lng).toBeGreaterThan(pick.west - 0.3);
   expect(c.lng).toBeLessThan(pick.east + 0.3);
   expect(c.lat).toBeGreaterThan(pick.south - 0.3);
@@ -80,6 +86,10 @@ test("the best cell is read three ways, each with its own time", async ({ page }
   await expect(page.locator(".screening-row")).toHaveCount(10);
   for (const e of ["dbsql", "rt", "lakebase"]) await expect(page.locator(`[data-engine="${e}"] [data-ms]`)).toHaveText("–");
   await page.getByRole("button", { name: "Read the top cell three ways" }).click();
-  for (const e of ["dbsql", "rt", "lakebase"]) await expect(page.locator(`[data-engine="${e}"] [data-ms]`)).toHaveText(/^\d[\d.]* (ms|s)$/);
+  // The times are the measured ones of the recording (scripts/measure_screening.py), not times of the fakes.
+  const measured = JSON.parse(readFileSync(path.resolve(here, "../fixtures/screening_reads.json"), "utf8")).ms as Record<string, number>;
+  const say = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+  for (const e of ["dbsql", "rt", "lakebase"]) await expect(page.locator(`[data-engine="${e}"] [data-ms]`)).toHaveText(say(measured[e]));
+  await expect(page.locator("[data-note]")).toContainText("measured on the dev workspace");
   await expect(page.locator('[data-size="screened"]')).toContainText("screened cells");
 });

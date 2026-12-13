@@ -58,9 +58,13 @@ describe("the cells", () => {
 
   test("the layer is drawn from its rows, over a source of its own, and the ramp runs from 0 to 8 classes", () => {
     expect(LAYER_DEFS.screening.kind).toBe("cells");
+    // Under the wells and the pipelines, and see-through: the basemap and the layers under it show.
+    expect(LAYER_DEFS.screening.order).toBeLessThan(LAYER_DEFS.pipelines.order);
     const layers = styleLayers(LAYER_DEFS.screening);
-    expect(layers.map((l) => l.id)).toEqual(["strata-screening-fill", "strata-screening-line"]);
-    expect(layers.every((l) => l.source === "screening")).toBe(true);
+    expect(layers.map((l) => l.id)).toEqual(["strata-screening-fill", "strata-screening-line", "strata-screening-pick"]);
+    expect(layers.map((l) => l.source)).toEqual(["screening", "screening", "screening-pick"]);
+    const opacity = (layers[0].paint as Record<string, unknown>)["fill-opacity"] as unknown[];
+    expect(opacity[opacity.length - 1], "the most opaque cell").toBeLessThanOrEqual(0.4);
     expect(JSON.stringify((layers[0].paint as Record<string, unknown>)["fill-color"])).toContain('"classes_hit"');
     expect(resolveLayers(["screening"]).map((d) => d.id)).toEqual(["screening"]);
   });
@@ -132,14 +136,20 @@ describe("the card", () => {
     expect(container.querySelector('[data-size="screened"]')?.textContent).toMatch(/^3,485 screened cells \(.*\)$/);
   });
 
-  test("a click on a cell asks the map to frame its box", async () => {
+  test("a click on a cell asks the map to frame the cell with its neighbours, and to outline it", async () => {
     mount(vi.fn());
     await ready();
-    const seen: unknown[] = [];
-    const off = flyRequests.subscribe(() => seen.push(flyRequests.get()?.bounds));
+    const seen: { bounds: number[]; cell?: string }[] = [];
+    const off = flyRequests.subscribe(() => seen.push({ bounds: flyRequests.get()!.bounds, cell: flyRequests.get()!.cell }));
     act(() => void container.querySelector<HTMLElement>(`[data-cell="${top[1].cell_id}"]`)!.click());
     off();
-    expect(seen).toEqual([[top[1].west, top[1].south, top[1].east, top[1].north]]);
+    expect(seen).toHaveLength(1);
+    const t = top[1] as Record<string, number | string>;
+    const w = Number(t.east) - Number(t.west);
+    expect(seen[0].cell).toBe(String(t.cell_id));
+    expect(seen[0].bounds[0]).toBeCloseTo(Number(t.west) - 2.5 * w, 6);
+    expect(seen[0].bounds[2]).toBeCloseTo(Number(t.east) + 2.5 * w, 6);
+    expect(seen[0].bounds[2] - seen[0].bounds[0]).toBeCloseTo(6 * w, 6);
     expect(container.querySelector(`[data-cell="${top[1].cell_id}"]`)?.className).toContain("is-selected");
   });
 
@@ -159,6 +169,19 @@ describe("the card", () => {
     expect(read.mock.calls.every((c) => c[1] === String(top[0].cell_id))).toBe(true);
     const ms = (e: string) => container.querySelector(`[data-engine="${e}"] [data-ms]`)?.textContent;
     expect([ms("dbsql"), ms("rt"), ms("lakebase")]).toEqual(["1.9 s", "326 ms", "15 ms"]);
+  });
+
+  test("a time the recording holds none of says live only, and a recorded time says where it came from", async () => {
+    const read = vi.fn(async (engine: ScreeningRead["engine"], cell_id: string) => ({ engine, cell_id, ms: engine === "rt" ? null : 100, row: null, note: "Recorded: from a laptop" }));
+    mount(read);
+    await ready();
+    act(() => void [...container.querySelectorAll("button")].find((b) => /three ways/.test(b.textContent ?? ""))!.click());
+    await flush();
+    await flush();
+    await flush();
+    expect(container.querySelector('[data-engine="rt"] [data-ms]')?.textContent).toBe("live only");
+    expect(container.querySelector('[data-engine="dbsql"] [data-ms]')?.textContent).toBe("100 ms");
+    expect(container.querySelector("[data-note]")?.textContent).toBe("Recorded: from a laptop");
   });
 
   test("an engine that fails says so, and the others still answer", async () => {

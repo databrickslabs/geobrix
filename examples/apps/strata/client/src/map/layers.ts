@@ -98,7 +98,7 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   change: { id: "change", tileset: "change", kind: "vector", sourceLayer: "change", order: 6.5 },
   wells: { id: "wells", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 7 },
   // The screened cells of the basin: a square for each, coloured by how many of the eight classes of asset it holds. Drawn from a query, not tiles.
-  screening: { id: "screening", kind: "cells", order: 6.8 },
+  screening: { id: "screening", kind: "cells", order: 5.5 },
   // Gauges are live dots from the telemetry replay, drawn by their own step.
   gauges: { id: "gauges", kind: "none", order: 8 },
 };
@@ -194,9 +194,11 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
     case "screening": {
       const r = screeningRamp(theme);
       const hits = ["get", "classes_hit"];
+      // Semi-transparent, so the basemap and the layers under show through; the outlines keep the squares apart. The picked cell has its own bright outline.
       return [
-        { id: "strata-screening-fill", type: "fill", source: "screening", paint: { "fill-color": ["interpolate", ["linear"], hits, 0, r.low, 4, r.mid, 8, r.high], "fill-opacity": ["interpolate", ["linear"], hits, 0, theme === "light" ? 0.18 : 0.12, 8, theme === "light" ? 0.7 : 0.62] } },
-        { id: "strata-screening-line", type: "line", source: "screening", paint: { "line-color": theme === "light" ? "#3a3a44" : "#ffffff", "line-opacity": theme === "light" ? 0.3 : 0.18, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.2, 10, 0.8] } },
+        { id: "strata-screening-fill", type: "fill", source: "screening", paint: { "fill-color": ["interpolate", ["linear"], hits, 0, r.low, 4, r.mid, 8, r.high], "fill-opacity": ["interpolate", ["linear"], hits, 0, 0.06, 8, 0.35] } },
+        { id: "strata-screening-line", type: "line", source: "screening", paint: { "line-color": theme === "light" ? "#3a3a44" : "#ffffff", "line-opacity": theme === "light" ? 0.4 : 0.3, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.3, 10, 1] } },
+        { id: "strata-screening-pick", type: "line", source: "screening-pick", layout: { "line-join": "round" }, paint: { "line-color": theme === "light" ? "#111418" : "#fff6c9", "line-width": 3.5, "line-opacity": 1 } },
       ];
     }
     case "slope":

@@ -11,7 +11,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -25,7 +25,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -39,7 +39,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -53,7 +53,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -67,7 +67,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -81,7 +81,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -95,7 +95,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -109,7 +109,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -123,7 +123,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -137,7 +137,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -151,7 +151,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -165,7 +165,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -179,7 +179,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -193,7 +193,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -207,7 +207,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -221,7 +221,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -235,7 +235,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -249,7 +249,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -263,7 +263,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -277,7 +277,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines,agent",
@@ -291,7 +291,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
@@ -305,7 +305,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
@@ -319,7 +319,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
@@ -333,7 +333,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
@@ -347,7 +347,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
@@ -361,7 +361,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines",
@@ -375,7 +375,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -389,7 +389,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "telemetry",
@@ -403,7 +403,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines,agent",
@@ -417,7 +417,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines,agent",
@@ -431,7 +431,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -445,7 +445,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "registration",
@@ -459,7 +459,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "registration",
@@ -473,7 +473,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "registration",
@@ -487,7 +487,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "registration",
@@ -501,7 +501,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "registration",
@@ -515,7 +515,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "registration",
@@ -529,7 +529,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -543,10 +543,10 @@
   "tiles": null,
   "source": "describe_detail+file_headers",
   "note": "rows are FILE rows: the pixels are those of the files they name",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_aoi",
   "kind": "table",
@@ -557,10 +557,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_assets",
   "kind": "table",
@@ -571,10 +571,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_buildings",
   "kind": "table",
@@ -585,10 +585,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "raster",
+  "act": "raster,basin",
   "asset_class": "raster",
   "object": "scale_change_calibration",
   "kind": "table",
@@ -599,10 +599,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_connectors",
   "kind": "table",
@@ -613,10 +613,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_infrastructure",
   "kind": "table",
@@ -627,10 +627,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_leases",
   "kind": "table",
@@ -641,10 +641,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "raster",
+  "act": "raster,basin",
   "asset_class": "raster",
   "object": "scale_manifest",
   "kind": "table",
@@ -655,10 +655,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_pipelines",
   "kind": "table",
@@ -669,10 +669,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_places",
   "kind": "table",
@@ -683,10 +683,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "raster",
+  "act": "raster,basin",
   "asset_class": "raster",
   "object": "scale_rasters",
   "kind": "table",
@@ -697,10 +697,10 @@
   "tiles": null,
   "source": "describe_detail+file_headers",
   "note": "rows are FILE rows: the pixels are those of the files they name",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_roads",
   "kind": "table",
@@ -711,10 +711,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,engines",
+  "act": "engines,basin",
   "asset_class": "serving",
   "object": "scale_screening",
   "kind": "table",
@@ -725,10 +725,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,engines",
+  "act": "engines,basin",
   "asset_class": "serving",
   "object": "scale_screening_aoi",
   "kind": "table",
@@ -739,10 +739,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,engines",
+  "act": "engines,basin",
   "asset_class": "serving",
   "object": "scale_screening_run",
   "kind": "table",
@@ -753,10 +753,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_surveys",
   "kind": "table",
@@ -767,10 +767,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_water",
   "kind": "table",
@@ -781,10 +781,10 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "scale_wells",
   "kind": "table",
@@ -795,7 +795,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -809,7 +809,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -823,7 +823,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -837,7 +837,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -851,7 +851,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "telemetry",
@@ -865,7 +865,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "telemetry",
@@ -879,7 +879,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "telemetry",
@@ -893,7 +893,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -907,7 +907,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -921,7 +921,7 @@
   "tiles": 331206,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -935,7 +935,7 @@
   "tiles": 16750,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -949,7 +949,7 @@
   "tiles": 741,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -963,7 +963,7 @@
   "tiles": 21169,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "engines,agent",
@@ -977,7 +977,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -991,7 +991,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1005,7 +1005,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1019,7 +1019,7 @@
   "tiles": null,
   "source": "count",
   "note": "bytes not exposed: DESCRIBE DETAIL refuses a materialized view",
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1033,7 +1033,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1047,7 +1047,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1061,7 +1061,7 @@
   "tiles": null,
   "source": "describe_detail",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1075,7 +1075,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1089,7 +1089,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1103,7 +1103,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1117,7 +1117,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1131,7 +1131,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1145,7 +1145,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1159,7 +1159,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1173,7 +1173,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1187,7 +1187,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1201,7 +1201,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1215,10 +1215,10 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "raster",
+  "act": "raster,basin",
   "asset_class": "raster",
   "object": "raw/scale/dem1m",
   "kind": "volume",
@@ -1229,10 +1229,10 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "raster",
+  "act": "raster,basin",
   "asset_class": "raster",
   "object": "raw/scale/naip",
   "kind": "volume",
@@ -1243,10 +1243,10 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "basin,registration",
+  "act": "engines,basin",
   "asset_class": "vector",
   "object": "raw/scale/vectors",
   "kind": "volume",
@@ -1257,7 +1257,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "telemetry",
@@ -1271,7 +1271,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1285,7 +1285,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1299,7 +1299,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,registration",
@@ -1313,7 +1313,7 @@
   "tiles": null,
   "source": "inventory",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1327,7 +1327,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1341,7 +1341,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1355,7 +1355,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1369,7 +1369,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1383,21 +1383,21 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
-  "act": "raster",
+  "act": "raster,basin",
   "asset_class": "raster",
   "object": "cogs/scale",
   "kind": "volume",
-  "bytes": 418981,
+  "bytes": 626969152,
   "rows": null,
-  "files": 14,
-  "pixels": "0",
+  "files": 302,
+  "pixels": "299913216",
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1411,7 +1411,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1425,7 +1425,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster",
@@ -1439,7 +1439,7 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -1453,7 +1453,7 @@
   "tiles": 370,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -1467,7 +1467,7 @@
   "tiles": 16322,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -1481,7 +1481,7 @@
   "tiles": 16581,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -1495,7 +1495,7 @@
   "tiles": 2294,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -1509,7 +1509,7 @@
   "tiles": 2294,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -1523,7 +1523,7 @@
   "tiles": 16593,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -1537,7 +1537,7 @@
   "tiles": 741,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "basin,engines",
@@ -1551,7 +1551,7 @@
   "tiles": 314514,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "raster,engines",
@@ -1565,7 +1565,7 @@
   "tiles": 157,
   "source": "pmtiles_header",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
  },
  {
   "act": "telemetry",
@@ -1579,6 +1579,76 @@
   "tiles": null,
   "source": "volume_walk",
   "note": null,
-  "measured_at": "2026-12-13T02:41:57.877Z"
+  "measured_at": "2026-12-13T03:31:32.928Z"
+ },
+ {
+  "act": "engines,basin",
+  "asset_class": "vector",
+  "object": "lakebase/aoi_watersheds_sync",
+  "kind": "table",
+  "bytes": null,
+  "rows": 1044,
+  "files": null,
+  "pixels": null,
+  "tiles": null,
+  "source": "count",
+  "note": "a Lakebase (Postgres) table synced from Delta: no Delta size",
+  "measured_at": "2026-12-13T03:31:32.928Z"
+ },
+ {
+  "act": "engines,basin",
+  "asset_class": "vector",
+  "object": "lakebase/federal_land_sync",
+  "kind": "table",
+  "bytes": null,
+  "rows": 65,
+  "files": null,
+  "pixels": null,
+  "tiles": null,
+  "source": "count",
+  "note": "a Lakebase (Postgres) table synced from Delta: no Delta size",
+  "measured_at": "2026-12-13T03:31:32.928Z"
+ },
+ {
+  "act": "engines,basin",
+  "asset_class": "serving",
+  "object": "lakebase/scale_screening_aoi_sync",
+  "kind": "table",
+  "bytes": null,
+  "rows": 9,
+  "files": null,
+  "pixels": null,
+  "tiles": null,
+  "source": "count",
+  "note": "a Lakebase (Postgres) table synced from Delta: no Delta size",
+  "measured_at": "2026-12-13T03:31:32.928Z"
+ },
+ {
+  "act": "engines,basin",
+  "asset_class": "serving",
+  "object": "lakebase/scale_screening_sync",
+  "kind": "table",
+  "bytes": null,
+  "rows": 3485,
+  "files": null,
+  "pixels": null,
+  "tiles": null,
+  "source": "count",
+  "note": "a Lakebase (Postgres) table synced from Delta: no Delta size",
+  "measured_at": "2026-12-13T03:31:32.928Z"
+ },
+ {
+  "act": "engines,basin",
+  "asset_class": "vector",
+  "object": "lakebase/wells_sync",
+  "kind": "table",
+  "bytes": null,
+  "rows": 213057,
+  "files": null,
+  "pixels": null,
+  "tiles": null,
+  "source": "count",
+  "note": "a Lakebase (Postgres) table synced from Delta: no Delta size",
+  "measured_at": "2026-12-13T03:31:32.928Z"
  }
 ]

@@ -37,7 +37,9 @@ export interface BurstResult {
 export interface ScreeningRead {
   engine: "dbsql" | "rt" | "lakebase";
   cell_id: string;
-  ms: number;
+  ms: number | null;
+  /** Where a recorded time came from, when the answer is a recording's. */
+  note?: string;
   row: Record<string, unknown> | null;
 }
 

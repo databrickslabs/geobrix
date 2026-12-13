@@ -7,7 +7,9 @@ Three steps, run side by side, each printed with its time:
                 with it the trends in `gauges_latest`.
 2. `lakebase`   delete every saved area and annotation (`saved_aoi`, `annotation`).
 3. `replay`     stop the app's replay, if one is running, so the next start sends the file from its first line. The replay lives in
-                the app process; this asks the app (`/api/replay/stop`) with the job's token, and says what to do when the app refuses it.
+                the app process; this asks the app (`/api/replay/stop`) with the job's token. Where the app does not accept that token
+                the line is a NOTE, not a failure: a replay that ran to its end is armed again by itself, and one still running is
+                stopped on its panel.
 
 The task needs no GeoBrix wheel, so its environment installs in seconds.
 
@@ -46,13 +48,16 @@ def telemetry_sql(catalog, schema):
     return f"DELETE FROM {catalog}.{schema}.telemetry_raw WHERE ingested_at IS NOT NULL"
 
 
+# a step that did what it could and left the presenter one thing to check: printed NOTE, not RED, and the task does not fail
+NOTE = "NOTE: "
+
 PG_RESET = ("DELETE FROM public.annotation", "DELETE FROM public.saved_aoi")
 
 
 def reset_telemetry(w, ns, serving_task):
     sql = serving_task.Engine(w, ns.warehouse_id)
     rows, _ms = sql.run(telemetry_sql(ns.catalog, ns.schema), limit_s=90)
-    n = rows[0].get("num_deleted_rows") if rows else None
+    n = (rows[0].get("num_affected_rows") or rows[0].get("num_deleted_rows")) if rows else None
     return f"{n if n is not None else '?'} sent readings deleted from telemetry_raw"
 
 
@@ -77,15 +82,17 @@ def stop_replay(w, ns):
     app = w.apps.get(ns.app_name)
     url = (app.url or "").rstrip("/")
     if not url:
-        return f"FIX: the app {ns.app_name} has no URL (not deployed); nothing to stop"
+        return NOTE + f"the app {ns.app_name} has no URL (not deployed); nothing to stop"
     headers = w.config.authenticate()
     try:
         r = requests.post(f"{url}/api/replay/stop", headers=headers, timeout=20)
     except Exception as exc:  # noqa: BLE001
-        return f"FIX: the app did not answer ({type(exc).__name__}); press Stop on the replay panel, or restart the app"
+        return NOTE + f"the app did not answer ({type(exc).__name__}): if a replay is still running, press Stop on its panel"
     if r.status_code in (200, 204):
         return "replay stopped (the next start sends the file from its first line)"
-    return f"FIX: the app answered {r.status_code} to the job's token; press Stop on the replay panel before the telemetry act"
+    # A job's token is not one the app accepts (the Apps proxy signs in users and service principals that hold CAN USE). A
+    # replay that ran to its end is armed again by itself; only one still running needs a Stop.
+    return NOTE + f"the app answered {r.status_code} to the job's token: if a replay is still running, press Stop on its panel"
 
 
 def main(argv=None):
@@ -124,7 +131,8 @@ def main(argv=None):
         results = [f.result() for f in futures]
     failed = []
     for name, ok, line, secs in results:
-        say(f"RESET {name:<9} {'ok ' if ok else 'RED'} {secs:5.1f}s  {line}")
+        word = "RED " if not ok else ("NOTE" if line.startswith(NOTE) else "ok  ")
+        say(f"RESET {name:<9} {word} {secs:5.1f}s  {line.removeprefix(NOTE)}")
         if not ok:
             failed.append(name)
     say(f"RESET done in {time.time() - t0:.1f}s in the task" + (f"; failed: {', '.join(failed)}" if failed else ""))

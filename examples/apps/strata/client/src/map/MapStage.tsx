@@ -204,13 +204,14 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     controller?.setCompareSplit?.(split);
   }, [controller, split, swipe]);
   const flights = applied?.changeYears ?? flightYears(applied?.changes);
-  const showSlope = applied?.ids.includes("slope") ?? false;
+  const showSlope = (applied?.ids.includes("slope") || (applied?.ids.includes("slope_aoi_s") && !!applied.tilesets.slope_aoi_s)) ?? false;
   // The roads start at z9: a chip is shown where they can be seen.
   const showRoads = (applied?.ids.includes("roads") ?? false) && view.zoom >= ROADS_MINZOOM;
   // The layer list: a chip for each layer that needs a legend, and for each that has an under-the-hood entry (it carries the marker).
   const hood = useHood();
   const chips = (applied?.ids ?? [])
-    .filter((id) => LAYER_DEFS[id] && ((id === "slope" && showSlope) || (id === "roads" && showRoads) || id === "change" || id === "screening" || hood.has(id)))
+    // A layer with no tiles yet (the slope of the counties, before it is made) has no chip, and a data layer is not one: its figure has its own marker.
+    .filter((id) => LAYER_DEFS[id] && LAYER_DEFS[id].kind !== "points" && (!LAYER_DEFS[id].optional || !!applied?.tilesets[LAYER_DEFS[id].tileset as string]) && (((id === "slope" || id === "slope_aoi_s") && showSlope) || (id === "roads" && showRoads) || id === "change" || id === "change_aoi_s" || id === "screening" || hood.has(id)))
     // The roads chip stays first, as it was; the others follow in the stacking order of the layers.
     .sort((a, b) => (a === "roads" ? -1 : LAYER_DEFS[a].order) - (b === "roads" ? -1 : LAYER_DEFS[b].order));
 
@@ -238,14 +239,14 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
           {chips.map((id) => (
             <span key={id} className="legend-chip hood-host" data-layer={id} data-tip={LAYER_TIPS[id]}>
               {id === "roads" && <span className="legend-swatch legend-swatch--line" style={{ background: PALETTE[theme].road }} aria-hidden="true" />}
-              {id === "slope" && <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />}
+              {(id === "slope" || id === "slope_aoi_s") && <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />}
               {id === "screening" && <span className="legend-swatch legend-swatch--ramp" style={{ background: `linear-gradient(90deg, ${PALETTE[theme].blue}, ${PALETTE[theme].gold}, ${PALETTE[theme].lava})` }} aria-hidden="true" />}
-              {id === "change" && <span className="legend-swatch" style={{ background: PALETTE[theme].lava }} aria-hidden="true" />}
+              {(id === "change" || id === "change_aoi_s") && <span className="legend-swatch" style={{ background: PALETTE[theme].lava }} aria-hidden="true" />}
               {LAYER_LABELS[id] ?? id}
               <HoodMark id={id} className="is-chip" />
             </span>
           ))}
-          {applied?.ids.includes("change") && (
+          {(applied?.ids.includes("change") || applied?.ids.includes("change_aoi_s")) && (
             <span className="legend-chip" data-layer="change-nowell">
               <span className="legend-swatch" style={{ background: PALETTE[theme].gold }} aria-hidden="true" />
               {NO_WELL_LEGEND}

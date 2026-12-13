@@ -58,6 +58,11 @@ describe("the numbers a card states are the tables'", () => {
     expect(said("eng-screening", "cells listed")).toEqual(new Set([String(fx("scale_screening_top").length)]));
   });
 
+  test("the counties' change: the NAIP files of the scale tier and the polygons of the summary", () => {
+    expect(said("ras-scale-change", "NAIP files")).toEqual(new Set([n(stat("raw/scale/naip").files)]));
+    expect(said("ras-scale-change", "polygons")).toEqual(new Set([n(fx("scale_change_summary")[0].polygons)]));
+  });
+
   test("terrain: the tiles of the terrain archive", () => {
     expect(said("ras-terrain", "terrain tiles")).toEqual(new Set([n(stat("tiles/terrain.pmtiles").tiles)]));
   });

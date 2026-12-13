@@ -342,6 +342,41 @@ acts:
             file: examples/notebooks/strata/lakeflow/tiles/_change.py
             start: "def raster_tiles_call(ts)"
             lang: python
+      - id: ras-scale-change
+        kind: map
+        title: The whole of Loving and Ward, changed
+        seconds: 60
+        explainer: ras-scale-change
+        layers: [relief_aoi_s, slope_aoi_s, scale_change, change_aoi_s]
+        view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/scale_change.py, start: "def derive(spark, c, part, parts):", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/tiles/scale_change.py, start: "def polygons_sql(pieces, wells, out):", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/transformations/change.py, start: "def made_by(cal,", end: "# The outputs of a lease and the steps", inclusive: true, lang: python }
+          - target: scale_change
+            tab: Two counties
+            headline: "The same chain, over two counties"
+            sentence: "The change chain runs in parts over the whole NAIP mosaic, and the product joins the parts into polygons."
+            side: geobrix
+            icon: function
+            facts: [{ v: "282", l: "NAIP files" }, { v: "2.4 m", l: "change block" }, { v: "6,836", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/transformations/change.py
+            start: "def made_by(cal,"
+            end: "# The outputs of a lease and the steps"
+            inclusive: true
+            lang: python
+          - target: change_aoi_s
+            tab: New ground
+            headline: "Polygons tiled to z16"
+            sentence: "The polygons are cut to vector tiles and written as one PMTiles archive the map reads from the Volume."
+            side: geobrix
+            icon: layers
+            facts: [{ v: "z10-16", l: "zoom range" }, { v: "PMTiles", l: "archive" }, { v: "gzip", l: "tile compression" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_change.py
+            start: "CHANGE_TILES_CALL = ("
+            lang: python
       - id: ras-viewshed
         kind: map
         title: What can see the proposed pad

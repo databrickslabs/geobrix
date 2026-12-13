@@ -197,6 +197,17 @@ ras-change:
     facts: [{ v: "2.4 m", l: "block size" }, { v: "267,850", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
+ras-scale-change:
+  headline: "The whole of Loving and Ward, *changed*"
+  lead: The same comparison of two flights, over two whole counties. Zoom in past the first tiles to see each polygon and hover one for its size and nearest well.
+  hood:
+    headline: "The change chain, at county scale"
+    sentence: "GeoBrix runs the same chain over every flight file of two counties, in parts, and tiles the polygons."
+    side: geobrix
+    icon: function
+    facts: [{ v: "282", l: "NAIP files" }, { v: "2.4 m", l: "change block" }, { v: "6,836", l: "polygons" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
 ras-viewshed:
   headline: "What can see *the proposed pad*"
   lead: Lease B, and the ground a structure on the proposed pad can be seen from, out to ten kilometres. Hover the shaded ground for the numbers, or the pad for what stands on it.

@@ -47,6 +47,30 @@ export function toCells(rows: Row[], deg: number): ScreeningCell[] {
   });
 }
 
+/** The outer rings of GeoJSON polygons and multipolygons (text, as `st_asgeojson` gives them): the outlines of the counties. A row that does not parse is left out. */
+export function toRings(rows: Row[]): [number, number][][] {
+  const rings: [number, number][][] = [];
+  for (const r of rows) {
+    try {
+      const g = JSON.parse(String(r.geojson)) as { type: string; coordinates: unknown };
+      const polys = g.type === "Polygon" ? [g.coordinates as number[][][]] : g.type === "MultiPolygon" ? (g.coordinates as number[][][][]) : [];
+      for (const p of polys) if (p[0]) rings.push(p[0].map(([x, y]) => [x, y] as [number, number]));
+    } catch {
+      // not GeoJSON: no outline for this row
+    }
+  }
+  return rings;
+}
+
+/** A dot for each change polygon: its place and its acres. */
+export function toDots(rows: Row[]): { lon: number; lat: number; acres: number }[] {
+  return rows.flatMap((r) => {
+    const lon = Number(r.lon);
+    const lat = Number(r.lat);
+    return Number.isFinite(lon) && Number.isFinite(lat) ? [{ lon, lat, acres: Number.isFinite(Number(r.acres)) ? Number(r.acres) : 0 }] : [];
+  });
+}
+
 /** The pad's viewshed row; null when the row lacks the pad's place or its area. */
 export function toViewshed(row: Row | undefined): ViewshedRow | null {
   if (!row) return null;
@@ -80,6 +104,8 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   let info: Held<Record<string, TilesetInfo>> | null = null;
   const wellsByAoi = new LruMap<string, Held<WellPoint[]>>(LOADER_AREAS);
   let changeRows: Held<ChangeRow[]> | null = null;
+  let aoiSRows: Held<{ rings: [number, number][][]; dots: { lon: number; lat: number; acres: number }[] }> | null = null;
+  let aoiSMeta: Held<ChangeRow[]> | null = null;
   let yearRows: Held<{ older: string; newer: string } | null> | null = null;
   let cellRows: Held<ScreeningCell[]> | null = null;
   const layerSets = new LruMap<string, Held<LayerState>>(LOADER_AREAS);
@@ -130,6 +156,26 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       },
     );
 
+  const scaleChange = () =>
+    hold(
+      aoiSRows,
+      async () => {
+        const [outline, dots] = await Promise.all([queries.run("scale_aoi_s_outline"), queries.run("scale_change_centroids")]);
+        return { rings: toRings(outline.rows), dots: toDots(dots.rows) };
+      },
+      (h) => {
+        aoiSRows = h;
+      },
+    );
+  const scaleChangeMeta = () =>
+    hold(
+      aoiSMeta,
+      () => queries.run("scale_change_polygons_meta").then((r) => toChanges(r.rows)),
+      (h) => {
+        aoiSMeta = h;
+      },
+    );
+
   const cells = () =>
     hold(
       cellRows,
@@ -164,6 +210,22 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       });
       const y = await years().catch(() => null);
       if (y) state.changeYears = y;
+    }
+    // The change over Loving and Ward: the tiles carry each polygon's acres and flags, the table gives the flights and the nearest well, and a data layer
+    // draws the counties and a dot for each polygon below the first zoom of the tiles. A failed query leaves the tiles to draw.
+    if (defs.some((d) => d.id === "change_aoi_s")) {
+      const meta = await scaleChangeMeta().catch(() => {
+        forget();
+        return [];
+      });
+      state.changes = [...(state.changes ?? []), ...meta];
+    }
+    if (defs.some((d) => d.id === "scale_change")) {
+      const over = await scaleChange().catch(() => {
+        forget();
+        return null;
+      });
+      if (over) state.scaleChange = over;
     }
     // The pad's viewshed: its place and its numbers. A failed query leaves the tiles to draw, and is asked again next time.
     if (defs.some((d) => d.id === "viewshed")) {

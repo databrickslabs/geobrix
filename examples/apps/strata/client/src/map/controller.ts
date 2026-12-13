@@ -200,9 +200,41 @@ export const createMapController: ControllerFactory = async (container, initial)
   let raf = 0;
   let timer = 0;
 
+  // The change over AOI-S, below the first zoom of its tiles: the two counties' outlines, and a dot for each polygon until the tiles take over.
+  let scaleChange: LayerState["scaleChange"] | null = null;
+  const TILES_FROM_ZOOM = 10;
+  function overviewLayers(): Layer[] {
+    if (!scaleChange) return [];
+    const c = PALETTE[drawTheme];
+    const z = map.getZoom();
+    const [r, g, b] = rgb(c.lava);
+    return [
+      new PathLayer({ id: `aois-outline-${drawTheme}`, data: scaleChange.rings.map((path) => ({ path })), getPath: (d: { path: [number, number][] }) => d.path, getColor: [...rgb(c.blue), 220], getWidth: 1.6, widthUnits: "pixels", jointRounded: true, pickable: false }),
+      new ScatterplotLayer({
+        id: `aois-dots-${drawTheme}`,
+        data: scaleChange.dots,
+        visible: z < TILES_FROM_ZOOM + 0.4,
+        getPosition: (d: { lon: number; lat: number }) => [d.lon, d.lat],
+        getRadius: (d: { acres: number }) => 40 + Math.sqrt(d.acres) * 14,
+        radiusUnits: "meters",
+        radiusMinPixels: 1.5,
+        radiusMaxPixels: 7,
+        getFillColor: [r, g, b, 130],
+        pickable: false,
+      }),
+    ];
+  }
+  map.on("zoom", () => {
+    if (scaleChange) render();
+  });
+
   function render(): void {
     const dots = gaugesOn && gaugeFrame ? gaugeLayers(gaugeFrame, performance.now(), { theme: drawTheme, reducedMotion: prefersReducedMotion() }) : [];
-    if (overlayOn) overlay.setProps({ layers: [...baseLayers, ...drawLayers, ...dots] });
+    const overview = overviewLayers();
+    // What the overview shows now, for a check in the browser: the outlines always, the dots until the tiles take over.
+    if (scaleChange) container.dataset.overview = overview.some((l) => l.id.startsWith("aois-dots") && l.props.visible) ? "outline,dots" : "outline";
+    else delete container.dataset.overview;
+    if (overlayOn) overlay.setProps({ layers: [...baseLayers, ...overview, ...drawLayers, ...dots] });
   }
 
   /** Keeps drawing while a ring is growing, and stops when none is. With reduced motion the ring is drawn once and cleared. */
@@ -369,12 +401,13 @@ export const createMapController: ControllerFactory = async (container, initial)
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
     const colors = PALETTE[theme];
     // A layer is drawn when what it draws from is there: its tiles' description, or for the screened cells the rows.
-    const known = resolveLayers(state.ids).filter((d) => (d.tileset ? !!state.tilesets[d.tileset] : d.kind === "cells" && !!state.cells));
+    const known = resolveLayers(state.ids).filter((d) => (d.tileset ? !!state.tilesets[d.tileset] : d.kind === "cells" ? !!state.cells : d.kind === "points" && !!state.scaleChange));
     const defs = known.filter((d) => d.kind !== "compare");
     const compareDef = known.find((d) => d.kind === "compare");
     syncCompare(compareDef ? state.tilesets[compareDef.tileset as string] : null, source);
     changeById = new Map((state.changes ?? []).map((r) => [r.id, r]));
     viewshedRow = state.viewshed ?? null;
+    scaleChange = defs.some((d) => d.kind === "points") ? (state.scaleChange ?? null) : null;
     viewshedInfo = state.tilesets.viewshed ?? null;
     const wantLayers = defs.flatMap((d) => styleLayers(d, theme));
     const wantIds = wantLayers.map((l) => l.id as string);

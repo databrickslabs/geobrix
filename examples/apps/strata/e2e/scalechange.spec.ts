@@ -1,0 +1,63 @@
+// The whole of Loving and Ward, changed: the headline from the summary table, an overview of dots and outlines below the first zoom of the tiles, and the
+// polygons with their tooltips once the tiles are there.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+import { hashOf, openApp, watch } from "./helpers";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const fx = <T>(name: string): T => JSON.parse(readFileSync(path.resolve(here, "../fixtures", name), "utf8")) as T;
+const summary = fx<Record<string, number | string>[]>("queries/scale_change_summary.json")[0];
+const window_ = fx<{ bbox: number[] }>("change_aoi_s_window.json").bbox;
+
+interface Mlmap {
+  isMoving(): boolean;
+  jumpTo(o: unknown): void;
+  getZoom(): number;
+  queryRenderedFeatures(p?: unknown, o?: unknown): { properties: Record<string, unknown> }[];
+}
+
+test("the headline is the table's row, and the overview has the outlines and the dots below the tiles' first zoom", async ({ page }) => {
+  const w = watch(page);
+  await openApp(page, { hash: hashOf("ras-scale-change"), query: "e2e=1" });
+  const acres = Math.round(Number(summary.disturbed_acres_new)).toLocaleString("en-US");
+  await expect(page.locator("[data-headline]")).toContainText(`${acres} acres newly disturbed since ${summary.since_year}`);
+  await expect(page.locator("[data-headline]")).toContainText(`${Number(summary.new_pads).toLocaleString("en-US")} new pads`);
+  await expect(page.locator("[data-headline]")).toContainText(`${(Number(summary.input_bytes) / 1e9).toFixed(1)} GB of NAIP (${summary.since_year} + ${summary.to_year})`);
+  await expect(page.locator("[data-took]")).toContainText("of wall-clock time");
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-applied", /scale_change,change_aoi_s/);
+  await page.waitForFunction(() => !(window as unknown as { __strataMap: Mlmap }).__strataMap.isMoving());
+  // The slope and the terrain of the counties have no tiles yet: they are not drawn, and nothing is wrong.
+  await expect(page.locator(".map-surface")).toHaveAttribute("data-style-layers", /strata-changeaois-fill/);
+  await expect(page.locator(".map-surface")).not.toHaveAttribute("data-style-layers", /slopeaois|reliefaois/);
+  expect(await page.evaluate(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.getZoom())).toBeLessThan(10);
+  await expect(page.locator(".map-surface")).toHaveAttribute("data-overview", "outline,dots");
+  // No chip for a layer that is not there yet, and none for the data layer (its figure has its own marker).
+  await expect(page.locator('.legend-chip[data-layer="slope_aoi_s"], .legend-chip[data-layer="scale_change"], .legend-chip:has-text("slope")')).toHaveCount(0);
+  await expect(page.locator('.legend-chip[data-layer="change_aoi_s"]')).toContainText("New ground");
+  expect(w.errors).toEqual([]);
+});
+
+test("past the first zoom the tiles take over from the dots, and a polygon says its acres, its flights and its nearest well", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-scale-change"), query: "e2e=1" });
+  const [west, south, east, north] = window_;
+  await page.evaluate(([lng, lat]) => (window as unknown as { __strataMap: Mlmap }).__strataMap.jumpTo({ center: [lng, lat], zoom: 11.6 }), [(west + east) / 2, (south + north) / 2]);
+  await expect(page.locator(".map-surface")).toHaveAttribute("data-overview", "outline");
+  await page.waitForFunction(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.queryRenderedFeatures(undefined, { layers: ["strata-changeaois-fill"] }).length > 0);
+  const where = await page.evaluate(() => {
+    const m = (window as unknown as { __strataMap: Mlmap }).__strataMap;
+    const el = document.querySelector(".map-surface") as HTMLElement;
+    const r = el.getBoundingClientRect();
+    for (let y = 80; y < r.height - 140; y += 4) for (let x = 60; x < r.width - 420; x += 4) if (m.queryRenderedFeatures([x, y] as never, { layers: ["strata-changeaois-fill"] } as never).length) return { x: r.left + x, y: r.top + y };
+    return null;
+  });
+  expect(where, "a polygon of the counties").not.toBeNull();
+  await page.mouse.move(where!.x + 6, where!.y + 6);
+  await page.mouse.move(where!.x, where!.y);
+  const tip = page.locator(".map-tip[data-layer='change']");
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText("Acres");
+  await expect(tip).toContainText(`${summary.since_year} to ${summary.to_year}`);
+  await expect(tip).toContainText("Nearest well");
+});

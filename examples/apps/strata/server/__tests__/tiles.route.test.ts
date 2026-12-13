@@ -543,8 +543,8 @@ describe("the types of the Strata tilesets", () => {
   const CONTENT_TYPE: Record<string, string> = { mvt: "application/vnd.mapbox-vector-tile", webp: "image/webp", png: "image/png" };
 
   test("the data lane writes the imagery and the hillshade as WebP, the slope overlay as PNG and the vector pyramid as MVT", () => {
-    expect(TILESET_TYPES).toEqual({ vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png", terrain: "png", naip_2012: "webp", change: "mvt", viewshed: "png", contours: "mvt" });
-    expect(TILESETS).toEqual(["vector_basin", "naip", "hillshade", "slope", "terrain", "naip_2012", "change", "viewshed", "contours"]);
+    expect(TILESET_TYPES).toEqual({ vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png", terrain: "png", naip_2012: "webp", change: "mvt", viewshed: "png", contours: "mvt", change_aoi_s: "mvt", slope_aoi_s: "png", terrain_aoi_s: "png" });
+    expect(TILESETS).toEqual(["vector_basin", "naip", "hillshade", "slope", "terrain", "naip_2012", "change", "viewshed", "contours", "change_aoi_s", "slope_aoi_s", "terrain_aoi_s"]);
   });
 
   test.each(Object.entries(TILESET_TYPES))("%s: the Volume path answers with the content type of its archive (%s)", async (tileset, type) => {
@@ -568,6 +568,9 @@ describe("the types of the Strata tilesets", () => {
   test("the fixture archives are the types the data lane writes", async () => {
     const volume = new PmtilesVolume((name) => new FileSource(path.join(FIXTURES, `${name}.pmtiles`)));
     const types = Object.fromEntries(await Promise.all(TILESETS.map(async (t) => [t, (await volume.info(t))?.type])));
-    expect(types).toEqual(TILESET_TYPES);
+    // The slope and the terrain of AOI-S are not made yet: the app draws a layer only when its archive exists, so these two have no fixture.
+    const later = ["slope_aoi_s", "terrain_aoi_s"];
+    expect(Object.fromEntries(Object.entries(types).filter(([t]) => !later.includes(t)))).toEqual(Object.fromEntries(Object.entries(TILESET_TYPES).filter(([t]) => !later.includes(t))));
+    for (const t of later) expect(types[t], `${t} has no archive yet`).toBeUndefined();
   });
 });

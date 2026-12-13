@@ -29,7 +29,7 @@
 .fact .fact-size { flex-basis: 100%; font-size: 13px; color: var(--text-muted); font-style: normal; white-space: normal; overflow: hidden; text-overflow: ellipsis; }
 
 @media (min-width: 1800px) { .sheet-card.no-code .fact .fact-size { flex-basis: auto; font-size: 18px; } }
-.foot { column-gap: var(--space-3); padding-inline: var(--space-4); }
+.foot { column-gap: var(--space-3); padding-inline: var(--space-3); }
 .tile-lat { display: inline-flex; flex-direction: column; justify-content: center; line-height: 1.15; }
 .tile-lat .size { margin-left: 0; font-size: 10.5px; white-space: nowrap; }
 

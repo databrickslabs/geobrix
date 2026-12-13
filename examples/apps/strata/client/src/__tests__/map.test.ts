@@ -38,7 +38,7 @@ describe("layers", () => {
   test("each drawn layer has style layers on its own source", () => {
     for (const def of Object.values(LAYER_DEFS)) {
       // A compare layer is drawn by the second map of the swipe, not by a style layer of this one.
-      if (def.kind === "none" || def.kind === "compare") continue;
+      if (def.kind === "none" || def.kind === "compare" || def.kind === "points") continue;
       const ls = styleLayers(def);
       expect(ls.length, def.id).toBeGreaterThan(0);
       for (const l of ls) expect([def.tileset ?? def.id, `${def.id}-pick`]).toContain(l.source);

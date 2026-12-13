@@ -80,10 +80,12 @@ export interface LayerDef {
   tileset?: string;
   /** `compare`: the picture the second map shows on the left of the swipe, not a layer of the main map. */
   /** `relief`: the shading of terrain-RGB tiles alone, with the ground left flat. */
-  kind: "vector" | "raster" | "dem" | "relief" | "compare" | "cells" | "none";
+  kind: "vector" | "raster" | "dem" | "relief" | "compare" | "cells" | "points" | "none";
   sourceLayer?: string;
   /** Stacking order, bottom first. */
   order: number;
+  /** Not made yet in every deployment: with no tiles for it, it is not drawn and has no legend chip, and nothing is wrong. */
+  optional?: boolean;
 }
 
 export const LAYER_DEFS: Record<string, LayerDef> = {
@@ -95,6 +97,13 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // The older flight, drawn by a second map over this one and cut at the swipe handle.
   naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
+  // The change over the two counties of AOI-S (Loving and Ward): the same polygons as the lease's, z10 to z16. Below z10 there are no tiles, so a data layer
+  // draws the counties' outlines and a dot for each polygon until the tiles take over. The slope and the terrain of the counties come later: a layer whose
+  // tiles are not there yet is not drawn, and is not an error.
+  change_aoi_s: { id: "change_aoi_s", tileset: "change_aoi_s", kind: "vector", sourceLayer: "change", order: 6.55 },
+  scale_change: { id: "scale_change", kind: "points", order: 6.4 },
+  slope_aoi_s: { id: "slope_aoi_s", tileset: "slope_aoi_s", kind: "raster", order: 1.1, optional: true },
+  relief_aoi_s: { id: "relief_aoi_s", tileset: "terrain_aoi_s", kind: "relief", order: 1.25, optional: true },
   // The elevation bands and contour lines of the DEM: every 50 m and 10 m on a lease, every 200 m and 50 m over the basin. One tileset, four tile layers.
   isobands: { id: "isobands", tileset: "contours", kind: "vector", order: 2.2 },
   contours: { id: "contours", tileset: "contours", kind: "vector", order: 5.8 },
@@ -133,6 +142,9 @@ export const LAYER_LABELS: Record<string, string> = {
   contours: "Contours",
   screening: "Classes hit, of 8",
   change: "New ground",
+  change_aoi_s: "New ground",
+  slope_aoi_s: SLOPE_LEGEND,
+  relief_aoi_s: "Shaded relief",
   hillshade: "Hillshade",
   slope: SLOPE_LEGEND,
   watersheds: "Watersheds",
@@ -154,6 +166,9 @@ export const LAYER_TIPS: Record<string, string> = {
   naip2012: "Older flight\nThe NAIP flight before, on the left of the handle",
   screening: "Screened cells\nEach square holds how many of eight classes of asset: active wells, permitted wells, pipelines, tanks, power lines, buildings, roads, leases",
   change: "New ground\nWhere the newer flight shows ground the older one did not",
+  change_aoi_s: "New ground\nWhere the newer flight shows ground the older one did not, over the two counties",
+  slope_aoi_s: "Slope over 10%\nCoral where the grade is 10% or more",
+  relief_aoi_s: "Shaded relief\nThe 10 m elevation, shaded",
   hillshade: "Hillshade\nShaded relief of the 10 m elevation",
   slope: "Slope over 10%\nCoral where the grade is 10% or more",
   watersheds: "Watersheds\nHUC-12 boundaries",
@@ -202,16 +217,22 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [{ id: "strata-relief", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
-    case "change": {
+    case "change":
+    case "change_aoi_s": {
       // A new pad with no well record within 100 m is gold; any other new pad is the lava of the story; larger disturbance is coral.
       const pad = ["==", ["get", "is_pad"], true];
       const well = ["==", ["get", "has_well_100m"], true];
       const color = ["case", ["all", pad, ["!", well]], c.gold, pad, c.lava, c.coral];
+      const id = def.id === "change" ? "strata-change" : "strata-changeaois";
       return [
-        { id: "strata-change-fill", type: "fill", ...base, paint: { "fill-color": color, "fill-opacity": theme === "light" ? 0.55 : 0.5 } },
-        { id: "strata-change-line", type: "line", ...base, paint: { "line-color": color, "line-opacity": 0.95, "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.6 * b, 15, 1.8 * b] } },
+        { id: `${id}-fill`, type: "fill", ...base, paint: { "fill-color": color, "fill-opacity": theme === "light" ? 0.55 : 0.5 } },
+        { id: `${id}-line`, type: "line", ...base, paint: { "line-color": color, "line-opacity": 0.95, "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.6 * b, 15, 1.8 * b] } },
       ];
     }
+    case "slope_aoi_s":
+      return [{ id: "strata-slopeaois", type: "raster", source, paint: { "raster-opacity": 0.85, "raster-fade-duration": 150 } }];
+    case "relief_aoi_s":
+      return [{ id: "strata-reliefaois", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "screening": {
       const r = screeningRamp(theme);
       const hits = ["get", "classes_hit"];

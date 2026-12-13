@@ -81,6 +81,8 @@ export interface LayerState {
   changeYears?: { older: string; newer: string };
   /** The screened cells of the basin, while the screening layer is on. */
   cells?: ScreeningCell[];
+  /** Loving and Ward as they look below the first zoom of the change tiles: the two counties' rings and a dot for each polygon (lon, lat, acres). */
+  scaleChange?: { rings: [number, number][][]; dots: { lon: number; lat: number; acres: number }[] };
   /** The pad's viewshed row, while the viewshed layer is on: the tooltip and the marker of the pad read it. */
   viewshed?: ViewshedRow;
 }

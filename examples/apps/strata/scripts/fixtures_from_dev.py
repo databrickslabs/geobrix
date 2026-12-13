@@ -104,15 +104,36 @@ def screening_fixtures(profile: str, warehouse: str, schema: str) -> None:
         print(f"{name}: {len(rows)} rows")
 
 
+def scale_change_fixtures(profile: str, warehouse: str, schema: str) -> None:
+    """The change over Loving and Ward: the one summary row, the two counties' outlines, the centroid of every polygon (for the overview below the
+    tiles' first zoom), and the table rows of the polygons in the window of the committed tile subset (the live query reads every row). The tile carries each
+    polygon's acres, pad flag and well flag; the table gives what the tile lacks, the two flights and the distance to the nearest well."""
+    w = json.loads((ROOT / "fixtures" / "change_aoi_s_window.json").read_text())["bbox"]
+    box = f"POLYGON(({w[0]} {w[1]}, {w[2]} {w[1]}, {w[2]} {w[3]}, {w[0]} {w[3]}, {w[0]} {w[1]}))"
+    queries = {
+        "scale_change_summary": f"SELECT * FROM {schema}.scale_change_summary WHERE aoi_name = 'aoi_s'",
+        "scale_aoi_s_outline": f"SELECT name, st_asgeojson(st_simplify(geom, 0.003)) AS geojson FROM {schema}.scale_aoi WHERE in_aoi_s AND kind = 'county' ORDER BY name",
+        "scale_change_centroids": f"SELECT round(st_x(st_centroid(geometry)), 3) AS lon, round(st_y(st_centroid(geometry)), 3) AS lat, CAST(round(acres) AS INT) AS acres FROM {schema}.scale_change_polygons ORDER BY id",
+        "scale_change_polygons_meta": f"SELECT id, first_year, last_year, nearest_well_m FROM {schema}.scale_change_polygons WHERE st_intersects(geometry, st_geomfromtext('{box}', 4326)) ORDER BY id",
+    }
+    for name, sql in queries.items():
+        rows = run(profile, warehouse, sql, typed=True)
+        (ROOT / "fixtures" / "queries" / f"{name}.json").write_text(json.dumps(rows, separators=(",", ":")) + "\n")
+        print(f"{name}: {len(rows)} rows")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["all", "scale", "raster", "screening"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
+    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--schema", default="geospatial_docs.strata")
     a = ap.parse_args()
     if a.only == "raster":
         raster_fixtures(a.profile, a.warehouse, a.schema)
+        return
+    if a.only == "scale-change":
+        scale_change_fixtures(a.profile, a.warehouse, a.schema)
         return
     if a.only == "screening":
         screening_fixtures(a.profile, a.warehouse, a.schema)

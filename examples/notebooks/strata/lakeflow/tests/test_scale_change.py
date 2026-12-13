@@ -78,3 +78,9 @@ def test_only_the_tiles_of_a_shard_that_meet_the_aoi_are_read():
     assert len(mine) == 1 and len(keys) == S.SHARD_TILES
     assert all(k % S.KEY == 0 for k in keys) and sorted(k // S.KEY for k in keys) == list(range(0, 16384, C.TILE))
 
+
+
+def test_the_change_tiles_go_to_a_scale_tile_table_under_a_plain_name():
+    import re
+
+    assert re.fullmatch(r"[a-z0-9_]+", S.TILESET) and S.TILE_TABLE.startswith("scale_tiles_")

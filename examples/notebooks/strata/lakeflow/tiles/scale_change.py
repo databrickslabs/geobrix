@@ -16,7 +16,7 @@ Steps (`--step`):
 2. `polygons`  the product, over every part: the pieces dissolved within each shard, the parts that reach a shard's edge dissolved
                again across shards (the seam), made valid, opened by `OPEN_M`, kept from `MIN_ACRES`, the nearest well of
                `scale_wells`; `scale_change_polygons`, and `scale_change_summary` (acres and new pads inside AOI-S, the bytes read, the
-               minutes the parts took).
+               minutes the parts took); then the polygons as the MVT tileset `change_aoi_s` (z10-16) and its PMTiles archive.
 
     python tiles/scale_change.py --step derive --part 2 --parts 12 --scale core --catalog <c> --schema <s> --volume <v>
 """
@@ -59,7 +59,7 @@ CALIBRATION_DDL = (
 )
 GBX_FUNCTIONS = [
     "gbx_rst_fromfile", "gbx_rst_tooverlappingtiles", "gbx_rst_align_to", "gbx_rst_initnodata", "gbx_rst_ndvi", "gbx_rst_mapalgebra",
-    "gbx_rst_resample_to_res", "gbx_rst_histogram", "gbx_rst_threshold", "gbx_rst_polygonize",
+    "gbx_rst_resample_to_res", "gbx_rst_histogram", "gbx_rst_threshold", "gbx_rst_polygonize", "gbx_st_asmvt_pyramid",
 ]  # fmt: skip
 
 
@@ -334,7 +334,33 @@ def polygons(spark, c, wall_minutes=None):
     say(f"SUMMARY {r['disturbed_acres_new']:,.0f} acres newly disturbed across Loving+Ward since {OLD_YEAR}, {r['new_pads']:,} new pads "
         f"({r['pads_without_well_100m']:,} with no well within 100 m), computed from {r['input_bytes'] / 1e9:.1f} GB in {r['wall_minutes']:.0f} min "
         f"({r['machine_minutes']:.0f} task-minutes)")  # fmt: skip
+    tiles(spark, c)
     return r
+
+
+TILESET, TILE_TABLE = "change_aoi_s", "scale_tiles_mvt"
+
+
+def tiles(spark, c, partitions=32):
+    """The change polygons as the MVT tileset `change_aoi_s` (the change task's layer and properties, z10-16, gzip) in `scale_tiles_mvt`,
+    and the archive `<volume>/tiles/change_aoi_s.pmtiles`."""
+    from databricks.labs.gbx.tiles.functions import gbx_tiles_to_pmtiles
+    from tiles import _change as TC
+    from tiles import _vector as V
+
+    fq = f"{c['catalog']}.{c['schema']}"
+    t0 = time.time()
+    rows = V.gzip_tiles(TC.change_tile_rows(spark.table(f"{fq}.{POLYGONS}"), partitions=partitions))
+    meta = {"name": TILESET, "description": f"Ground newly disturbed across Loving and Ward counties, {OLD_YEAR} to {NEW_YEAR}",
+            "attribution": "USDA Farm Production and Conservation Business Center, NAIP", "vector_layers": TC.change_vector_layers(), "made_by": TC.CHANGE_TILES_CALL}  # fmt: skip
+    V.write_tileset(spark, rows, f"{fq}.{TILE_TABLE}", TILESET, metadata=meta, tile_compression=V.TILE_COMPRESSION)
+    n = spark.table(f"{fq}.{TILE_TABLE}").where(f"tileset = '{TILESET}'").count()
+    folder = f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}/tiles"
+    os.makedirs(folder, exist_ok=True)
+    path = f"{folder}/{TILESET}.pmtiles"
+    gbx_tiles_to_pmtiles(spark, f"{fq}.{TILE_TABLE}", path, tileset=TILESET, metadata=meta)
+    say(f"TILES {TILESET}: {n:,} MVT tiles z{TC.CHANGE_ZOOMS[0]}-{TC.CHANGE_ZOOMS[1]}, {path} {os.path.getsize(path) / 1e6:.1f} MB ({time.time() - t0:.0f}s)")
+    return n
 
 
 # --- the task -------------------------------------------------------------------------------------------------------------------

@@ -310,8 +310,10 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - Windows and tiles of a mosaic whose members are named relative to it (mint_vrt's warped members) read again with `virtualTiles=false`. A mosaic of `/vsis3/`, `/vsigs/`, `/vsiaz/` or `/vsiadls/` members reads with `windows` and `tileSize` too.
   - Documented: a directory gives files × windows, duplicate windows are kept, a negative offset is clipped to 0, and `manifest` / `tilesTable` rows keep their own windows.
 - **Raster reads keep GDAL off the network while remote paths are off.** This covers each raster read GeoBrix opens, not only `raster_gbx`: the planning open, each partition read, each later read of a virtual tile by a `gbx_rst_*` function, the engine's reads of a tile's file, a tile index row, and tile bytes, with the driver policy on or off.
-  - A read of local files sends no request, unless a read of cloud-store objects is open on the same thread (a local read is then refused). A read that names cloud-store objects may fetch only those objects and their sidecars. GeoBrix uses GDAL's own settings for this, so they also cover a file GeoBrix does not check, such as a netCDF member. The environment's `NO_PROXY` does not change them.
-  - A cloud-store path whose bucket name breaks the store's naming rules (such as a host and port) is refused at every entry: GDAL would connect to it.
+  - A read of local files sends no request through GDAL's file systems. GDAL threads that do not get the thread's settings may fetch only what the other open reads in the process may fetch. A read that names cloud-store objects may fetch those objects and their sidecars, and an object of one of their buckets whose key ends in a listed object's name. An S3 or GCS bucket that no open read names gets no request. GeoBrix uses GDAL's own settings for this, so they also cover a file GeoBrix does not check, such as an overview sidecar or a netCDF member. The environment's `NO_PROXY` does not change them.
+  - A cloud-store path whose bucket name breaks the store's naming rules (such as a host and port) is refused at every entry: GDAL would connect to it. The bucket is everything up to the first `/`.
+  - A kerchunk JSON reference, which GDAL's Zarr driver opens, is checked like a VRT: a chunk that names a remote location is refused.
+  - Vector reads hold the same barrier for the path they name: a URL inside a local vector file is not fetched.
   - GeoBrix tells a VRT as GDAL's VRT driver does, whatever bytes come first, and refuses one with bytes before its `<VRTDataset>` element.
   - GDAL's own HTTP client is refused too, such as for a netCDF CRS given as a URL. GDAL fetches a cloud store's credentials only during a request GeoBrix makes itself to that store, and only from GDAL's own credential endpoints.
   - While a read names cloud-store objects, `/vsicurl/` and the other file systems that are not a cloud store refuse every name, listings included.
@@ -362,6 +364,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ## Security {#security}
 
+- **The remote-path gate also refuses the indirect remote references that 0.6.0 let through.** See [Security § 7](../../security.mdx#7-raster-data-other-principals-can-write).
 - **The bundled zlib is 1.4.**
   - It fixes CVE-2026-85091.
   - It also fixes some inflate and deflate edge cases.

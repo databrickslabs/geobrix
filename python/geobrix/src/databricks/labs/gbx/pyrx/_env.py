@@ -9,6 +9,7 @@ becomes PROJ_DATA (rasterio reads PROJ_DATA as a single path; see _proj_data_dir
 """
 
 import bisect
+import errno
 import hashlib
 import logging
 import os
@@ -1109,6 +1110,116 @@ def _retry_miss(fn, path=None):
         return _retry_transient(attempt, path=path)
     except _Unreadable as unreadable:
         raise unreadable.exc from None
+
+
+# The errnos a Volume's FUSE gives for a read of a file that is there and reads on the next try. A missing file is judged apart: it is
+# transient only while it still exists on a second look (the mount has not caught up), else it is the answer.
+_TRANSIENT_READ_ERRNOS = frozenset(
+    {errno.EIO, errno.ETIMEDOUT, errno.EAGAIN, errno.ESTALE, errno.ENOTCONN}
+)
+_TRANSIENT_READ_TEXTS = tuple(t for t in _TRANSIENT_TEXTS if "No such file" not in t)
+# a read of a Volume file is tried at most this many times, with a linear wait (`_retry_transient`: 0.5 s x the try): 14 s in all
+FUSE_READ_ATTEMPTS = 8
+FUSE_READ_BACKOFF_S = 0.5
+_fuse_read_retries = (
+    0  # the retries this process has made, for a diagnosis and the tests
+)
+_fuse_read_logged: set = (
+    set()
+)  # the Spark tasks that have logged their retries (a task logs once)
+
+
+def fuse_read_retries() -> int:
+    """The number of retries of a Volume read this process has made."""
+    return _fuse_read_retries
+
+
+def _is_transient_read_error(exc: OSError, path: str) -> bool:
+    """Whether the failure of a read of the Volume file *path* is one the mount gives for a while: an I/O error, a timeout, a try again, a
+    stale handle, or a missing file that exists on a second look. A file that is not there, one that is no raster, and a corrupt block
+    are not (rasterio's ``RasterioIOError`` carries no errno, so GDAL's own text decides).
+    """
+    from databricks.labs.gbx.core._retry import _is_missing
+
+    if exc.errno in _TRANSIENT_READ_ERRNOS:
+        return True
+    text = str(exc)
+    if _is_missing(exc):
+        return os.path.exists(path)
+    return any(t in text for t in _TRANSIENT_READ_TEXTS)
+
+
+def _log_fuse_retries(path: str, tries: int, gave_up: bool) -> None:
+    """Log, once for each Spark task, that a Volume read was retried and how many times (the first read of the task that was)."""
+    try:
+        from pyspark import TaskContext
+
+        tc = TaskContext.get()
+        task = (tc.stageId(), tc.taskAttemptId()) if tc is not None else None
+    except ImportError:
+        task = None
+    key = task if task is not None else "driver"
+    if key in _fuse_read_logged:
+        return
+    if len(_fuse_read_logged) > 4096:
+        _fuse_read_logged.clear()
+    _fuse_read_logged.add(key)
+    _log.warning(
+        "a read of %s was retried %d time(s) for a transient Volume read error, then %s",
+        path,
+        tries,
+        "gave up" if gave_up else "succeeded",
+    )
+
+
+def retry_fuse_read(fn, path):
+    """``fn()`` for a read of the Volume file *path*, retried when the mount fails it for a while.
+
+    A read of a file on ``/Volumes`` can fail with an I/O error, a timeout, or a missing file that is there on the next try (the
+    mount's eventual consistency, worst for large reads on Serverless workers); the same read then succeeds. Only those are retried
+    (:func:`_is_transient_read_error`), at most ``FUSE_READ_ATTEMPTS`` tries and about 14 s in all, by ``core._retry._retry_transient``,
+    the helper every Volume read uses. A file that is not there, one that is no raster, and a persistent failure raise at once or after
+    the bound, as they did: the caller turns them into NULL. The retries are counted (:func:`fuse_read_retries`) and a task logs them once.
+    Not a Volume path: *fn* runs once.
+    """
+    from databricks.labs.gbx.core._retry import _retry_transient
+    from databricks.labs.gbx.ds.file_gbx import _is_fuse_path
+
+    global _fuse_read_retries
+    path = os.fspath(path)
+    if not _is_fuse_path(path):
+        return fn()
+    tries = 0
+
+    def attempt():
+        nonlocal tries
+        try:
+            return fn()
+        except OSError as exc:
+            if not _is_transient_read_error(exc, path):
+                raise _Unreadable(exc) from None
+            tries += 1
+            raise
+
+    try:
+        out = _retry_transient(
+            attempt, attempts=FUSE_READ_ATTEMPTS, backoff=FUSE_READ_BACKOFF_S, path=path
+        )
+    except _Unreadable as unreadable:  # not transient: the tries before it were retries
+        if tries:
+            _fuse_read_retries += tries
+            _log_fuse_retries(path, tries, gave_up=True)
+        raise unreadable.exc from None
+    except OSError:  # transient to the bound: the last failure was not retried
+        retried = max(tries - 1, 0)
+        _fuse_read_retries += retried
+        if retried:
+            _log_fuse_retries(path, retried, gave_up=True)
+        raise
+    if tries:
+        _fuse_read_retries += tries
+        _log_fuse_retries(path, tries, gave_up=False)
+    return out
 
 
 def sidecars_alter_open(path) -> bool:

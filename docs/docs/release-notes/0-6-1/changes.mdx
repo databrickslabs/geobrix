@@ -165,6 +165,11 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - That is a raster with no geotransform, or with no CRS when the `geom` has one.
   - On Unity Catalog, which has no error tile, the call raises the same reason.
   - Before, the Python level gave NULL.
+- **`gbx_rst_fromfile` reads a `/Volumes` file again when the Volume fails the read for a while.**
+  - An I/O error, a timeout, or a miss of a file that is there is tried again, up to 8 times and about 14 seconds in all.
+  - Before, a transient Volume read failure gave NULL, so a tile went missing from the result without a trace.
+  - A path with no file, a file that is no raster and a corrupt block still give NULL at once.
+  - The retries are counted, and a task logs them once.
 
 ### Bounding box of a raster {#raster-boundingbox}
 

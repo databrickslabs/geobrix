@@ -1102,11 +1102,9 @@ def _fromfile_clip_target(target, drv, cutline, clip_crs, resolution, cap_bytes)
 
     A remote target is opened as few times as it can be, and each open is judged: the first (the header, which
     ``pick_overview`` reads) is refused when it is a VRT; the reopen at an overview level is pinned to the driver the
-    first open reported and judged again, so a source that changed between the opens is never read.
+    first open reported and judged again, so a source that changed between the opens is never read. A read in place on a Volume
+    is read again when the mount fails it for a while (:func:`databricks.labs.gbx.pyrx._env.retry_fuse_read`).
     """
-    from databricks.labs.gbx.pyrx.core.clip_read import read_clip
-    from databricks.labs.gbx.pyrx.core.cog_ranges import pick_overview
-
     cap = cap_bytes
     if cap is None:
         from databricks.labs.gbx.ds.file_gbx import (
@@ -1117,6 +1115,42 @@ def _fromfile_clip_target(target, drv, cutline, clip_crs, resolution, cap_bytes)
         # the cap ``materialize_decision`` resolves when it is carried none: the connect-aware stream cap
         cap = _connect_aware_lru_sizing(_resolve_session_for_cap())[0]
     remote = _gdal_policy.remote_location(str(target)) is not None
+    if remote:
+        return _fromfile_clip_read(
+            target, drv, cutline, clip_crs, resolution, cap, remote
+        )
+    from databricks.labs.gbx.pyrx._env import retry_fuse_read
+
+    # a read in place on a Volume that fails for a while (an I/O error, a timeout, a miss of a file that is there) is read again
+    return retry_fuse_read(
+        lambda: _fromfile_clip_read(
+            target, drv, cutline, clip_crs, resolution, cap, remote
+        ),
+        target,
+    )
+
+
+def _decoded_size(path):
+    """The decoded size in bytes of the raster at ``path``, from its header: count x width x height x the type size of band 1."""
+    import numpy as np
+
+    with open_data(path) as src:
+        return (
+            src.count * src.width * src.height * int(np.dtype(src.dtypes[0]).itemsize)
+        )
+
+
+def _file_bytes(path):
+    """The bytes of the file at ``path``, read sequentially."""
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _fromfile_clip_read(target, drv, cutline, clip_crs, resolution, cap, remote):
+    """One read of the window of :func:`_fromfile_clip_target` (the part a Volume read retries)."""
+    from databricks.labs.gbx.pyrx.core.clip_read import read_clip
+    from databricks.labs.gbx.pyrx.core.cog_ranges import pick_overview
+
     with open_data(target) as head:
         if remote:
             _refuse_remote_vrt(head, target)
@@ -1467,15 +1501,10 @@ def _fromfile_impl(
                 # inside a UDF on a session-less worker, so resolving the cap here
                 # would wrongly use the 256 MiB classic cap. The virtual default
                 # (materialize=False) never reaches this branch.
-                import numpy as _np_cap
-
-                with open_data(staged) as _hsrc:
-                    _decoded_bytes = (
-                        _hsrc.count
-                        * _hsrc.width
-                        * _hsrc.height
-                        * int(_np_cap.dtype(_hsrc.dtypes[0]).itemsize)
-                    )
+                # a Volume read that fails for a while (an I/O error, a timeout, a miss of a file that is there) is read again
+                _decoded_bytes = _env.retry_fuse_read(
+                    lambda: _decoded_size(staged), staged
+                )
                 if (
                     materialize_decision(_decoded_bytes, "ingest", cap_bytes=cap_bytes)
                     == "error"
@@ -1487,8 +1516,7 @@ def _fromfile_impl(
                         f"virtual default is Serverless-safe) or split the source "
                         f"(sizeInMB=)."
                     )
-                with open(staged, "rb") as _fh:
-                    _src_bytes = _fh.read()
+                _src_bytes = _env.retry_fuse_read(lambda: _file_bytes(staged), staged)
             finally:
                 if is_temp:
                     from databricks.labs.gbx.pyrx.core.local_temp import remove_staged

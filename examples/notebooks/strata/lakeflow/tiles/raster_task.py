@@ -5,10 +5,12 @@ Steps (`--steps`, default all):
 1. `derive`   COGs on the Volume under `<volume>/cogs/`: the basin DEM (10 m, EPSG:26913) from the nine 3DEP tiles, its slope
               as a percent grade and its hillshade (`gbx_rst_slope` and `gbx_rst_hillshade` on overlapping tiles), the slope
               overlay (`gbx_rst_color_relief`: coral from a 10% grade), the basin window of the NLCD land cover (EPSG:5070)
-              and the NAIP picture of the latest flight. NAIP files that are not tiled are made into COGs.
+              and the NAIP picture of the latest flight, over the pad window and over the escarpment lease (from the newest
+              flight the change act lands there). NAIP files that are not tiled are made into COGs.
 2. `rasters`  `<catalog>.<schema>.rasters`: one row for each NAIP file (every vintage), the DEM, the slope and the NLCD
               window, with a FILE EXTERNAL column (`gbx_file_write`).
-3. `tiles`    the raster tilesets `naip` (lossy WebP, z12-17), `hillshade` (lossy grey WebP, z8-14) and `slope` (RGBA PNG, z8-14):
+3. `tiles`    the raster tilesets `naip` (lossy WebP, z12-17, over the pad window and the escarpment lease), `hillshade` (lossy grey
+              WebP, z8-14) and `slope` (RGBA PNG, z8-14):
               `gbx_rst_xyzpyramid`, then a tile table for each tile type (`tiles_webp`, `tiles_png`) with `gbx_tiles_write`.
 4. `publish`  one PMTiles archive for each tileset under `<volume>/tiles/`, and the view `tiles` over the tile tables.
 5. `serving`  the Unity Catalog functions the statistics need, the function `aoi_raster_stats`, its latency (one first and three warm
@@ -49,7 +51,7 @@ import _config  # noqa: E402
 import raster as R  # noqa: E402
 from _bronze import fq  # noqa: E402
 from _geo import PRODUCT  # noqa: E402
-from land.sources import BASIN_BBOX, ESCARPMENT_AOI_WKT, HERO_AOI_WKT, NAIP_BBOX  # noqa: E402
+from land.sources import BASIN_BBOX, ESCARPMENT_AOI_WKT, ESCARPMENT_NAIP_BBOX, HERO_AOI_WKT, NAIP_BBOX  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 from tiles import _raster as T  # noqa: E402
 
@@ -115,6 +117,19 @@ def naip_files(raw):
     if not out:
         raise RuntimeError(f"no NAIP file under {raw}/naip. Fix: run the land task for the naip source.")
     return out
+
+
+def escarpment_naip(raw):
+    """`(year, files)` of the newest NAIP flight over the escarpment lease: the change act lands it in `raw/naip_change/escarpment/<year>/`."""
+    found = {}
+    for f in tifs(f"{raw}/naip_change/escarpment") if os.path.isdir(f"{raw}/naip_change/escarpment") else []:
+        year = R.vintage_of(f)
+        if year is not None:
+            found.setdefault(year, []).append(f)
+    if not found:
+        raise RuntimeError(f"no NAIP file under {raw}/naip_change/escarpment/<year>/. Fix: run the land task for the naip_change source.")
+    year = max(found)
+    return year, sorted(found[year])
 
 
 def derive(spark, c, force=False):
@@ -204,6 +219,15 @@ def derive(spark, c, force=False):
             shutil.rmtree(f"{d['cogs']}/.work_{pic}", ignore_errors=True)
             say(f"NAIP {latest} picture {out}: {os.path.getsize(out) / 1e6:.0f} MB ({time.time() - t0:.0f}s), {R.picture_call(R.NAIP_RES_M)}")
         made["_naip_picture"] = {"path": f"{d['cogs']}/{pic}.cog", "year": latest}
+        # the same picture over the escarpment lease, so the 3D terrain of Lease B drapes NAIP too (one tileset, two windows)
+        year_e, files_e = escarpment_naip(d["raw"])
+        pic_e = f"naip_{year_e}_rgb_escarpment"
+        if force or not R.picture_is_current(f"{d['cogs']}/{pic_e}.cog", ESCARPMENT_NAIP_BBOX):
+            t0 = time.time()
+            out = R.naip_picture(spark, files_e, ESCARPMENT_NAIP_BBOX, d["cogs"], pic_e, scratch, f"{d['cogs']}/.work_{pic_e}")
+            shutil.rmtree(f"{d['cogs']}/.work_{pic_e}", ignore_errors=True)
+            say(f"NAIP {year_e} escarpment picture {out}: {os.path.getsize(out) / 1e6:.0f} MB ({time.time() - t0:.0f}s), {R.picture_call(R.NAIP_RES_M)}")
+        made["_naip_picture_escarpment"] = {"path": f"{d['cogs']}/{pic_e}.cog", "year": year_e}
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return made
@@ -238,10 +262,11 @@ def write_rasters(spark, c, made):
 # --- 3. the tiles --------------------------------------------------------------------------------------------------------
 
 
-def source_of(tileset, made, cogs):
+def sources_of(tileset, made, cogs):
+    """The raster files a tileset is drawn from: the NAIP pictures of the pad window and of the escarpment lease, or one COG."""
     if tileset == "naip":
-        return made["_naip_picture"]["path"]
-    return f"{cogs}/{'hillshade_10m' if tileset == 'hillshade' else 'slope_overlay_10m'}.cog"
+        return [made[k]["path"] for k in ("_naip_picture", "_naip_picture_escarpment")]
+    return [f"{cogs}/{'hillshade_10m' if tileset == 'hillshade' else 'slope_overlay_10m'}.cog"]
 
 
 def tileset_meta(name, ts):
@@ -252,8 +277,8 @@ def tileset_meta(name, ts):
     return meta
 
 
-def check_counts(spark, table, name, path, bounds, ts):
-    """Compare the tiles written with the tiles that meet the raster, zoom by zoom, naming what differs.
+def check_counts(spark, table, name, paths, ts):
+    """Compare the tiles written with the tiles that meet the rasters of the tileset, zoom by zoom, naming what differs.
 
     A pyramid of the whole raster would render every tile that meets its bounding box, and that box has no-data corners (a
     raster in a projected CRS is a slanted shape in lon/lat); the shards render the tiles that meet the raster itself. So the
@@ -261,13 +286,12 @@ def check_counts(spark, table, name, path, bounds, ts):
     zoom missing fails the task. A tile written that is not in the set is a sliver at an edge, which a window cut a pixel
     too far (counted, never more than the bounding box allows).
     """
-    outline = T.raster_footprint(path)
+    sources = [(T.raster_bounds(p), T.raster_footprint(p)) for p in paths]
     present = {(r.z, r.x, r.y) for r in spark.table(table).where(F.col("tileset") == name).select("z", "x", "y").collect()}
     for z in range(ts.zmin, ts.zmax + 1):
-        want = T.expected_tile_set(bounds, z, outline)
+        want, box = T.coverage(sources, z)
         have = {t for t in present if t[0] == z}
         missing, extra = sorted(want - have), have - want
-        box = T.expected_tiles(bounds, z)
         say(f"TILE-COUNT {name} z{z}: {len(have)} written, {len(want)} meet the raster, {len(extra)} extra at an edge, {len(missing)} missing, {box} in its box")
         if missing:
             say(f"MISSING {name} z{z}: {missing[:20]}")
@@ -289,10 +313,16 @@ def build_tiles(spark, c, made, names):
     report = []
     for name in names:
         ts = T.BY_NAME[name]
-        path = source_of(name, made, d["cogs"])
-        bounds = T.raster_bounds(path)
-        jobs = T.shard_jobs(path, bounds, ts.zmin, ts.zmax, ts.parent, ts.low_res)
-        say(f"TILESET {name}: {len(jobs)} jobs ({sum(1 for j in jobs if j.owner)} parent tiles of z{ts.parent}), raster bounds {bounds}")
+        paths = sources_of(name, made, d["cogs"])
+        jobs = []
+        for path in paths:
+            bounds = T.raster_bounds(path)
+            jobs += T.shard_jobs(path, bounds, ts.zmin, ts.zmax, ts.parent, ts.low_res)
+            say(f"TILESET {name}: {os.path.basename(path)} raster bounds {bounds}")
+        srcs = [(T.raster_bounds(p), T.raster_footprint(p)) for p in paths]
+        for z in range(ts.zmin, ts.zmax + 1):  # refuses two windows that would render one tile, before any render
+            T.coverage(srcs, z)
+        say(f"TILESET {name}: {len(jobs)} jobs ({sum(1 for j in jobs if j.owner)} parent tiles of z{ts.parent}) from {len(paths)} raster(s)")
         t0 = time.time()
         table = fq(c, ts.table)
         frame = T.pyramid_frame(spark, jobs, fmt=ts.fmt)
@@ -305,7 +335,7 @@ def build_tiles(spark, c, made, names):
         for r in rows:
             say(f"ZOOM {name} z{r.z}: {r.tiles} tiles, {r.bytes} bytes, largest {r.largest}")
         say(f"TILESET {name}: {sum(r.tiles for r in rows)} tiles in {table} ({secs:.0f}s)")
-        check_counts(spark, table, name, path, bounds, ts)
+        check_counts(spark, table, name, paths, ts)
         report.append((name, rows, secs))
     return report
 

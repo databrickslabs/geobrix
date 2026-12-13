@@ -19,6 +19,7 @@ from rasterio.warp import transform_bounds
 from shapely.geometry import Polygon, box
 
 import pytest
+from pyspark.sql import functions as F
 
 pytestmark = pytest.mark.filterwarnings("ignore")
 
@@ -572,6 +573,62 @@ def test_the_tiles_that_meet_a_raster_are_listed_by_zoom(tmp_path):
     for z in (10, 12):
         got = T.expected_tile_set(bounds, z, outline)
         assert len(got) == T.expected_tiles(bounds, z, outline) and all(t[0] == z for t in got)
+
+
+def test_one_tileset_from_two_windows_renders_both_and_the_count_check_sees_each(spark, tmp_path):
+    """The naip tileset is drawn from two pictures (the pad window and the escarpment lease): every tile of each is rendered once,
+    the count check passes, and it fails when the tiles of one window are missing."""
+    from tiles import _raster as T
+    from tiles import raster_task as task
+
+    rgb = np.full((3, 256, 256), 120, dtype="uint8")
+    near = write_tif(tmp_path / "near.tif", rgb, from_origin(500000, 3540000, 8, 8))
+    far = write_tif(tmp_path / "far.tif", rgb, from_origin(560000, 3500000, 8, 8))  # about 70 km away: no shared tile
+    ts = T.Tileset("two", "PNG", "unused", 12, 14, "test", 13, 64.0)
+    jobs = [j for p in (near, far) for j in T.shard_jobs(p, T.raster_bounds(p), ts.zmin, ts.zmax, ts.parent, ts.low_res)]
+    frame = T.pyramid_frame(spark, jobs, fmt="PNG").withColumn("tileset", F.lit("two"))
+    rows = frame.collect()
+    assert len({(r.z, r.x, r.y) for r in rows}) == len(rows)
+    for p in (near, far):  # each window has its own tiles
+        assert T.expected_tile_set(T.raster_bounds(p), 14, T.raster_footprint(p)) <= {(r.z, r.x, r.y) for r in rows}
+    frame.createOrReplaceTempView("two_tiles")
+    task.check_counts(spark, "two_tiles", "two", [near, far], ts)
+    xs = sorted({r.x for r in rows if r.z == 14})
+    frame.where((F.col("z") < 14) | (F.col("x") < xs[len(xs) // 2])).createOrReplaceTempView("two_tiles_cut")
+    with pytest.raises(RuntimeError, match="z14: .* tiles missing"):
+        task.check_counts(spark, "two_tiles_cut", "two", [near, far], ts)
+
+
+def test_two_windows_of_a_tileset_that_would_render_one_tile_are_refused(tmp_path):
+    from tiles import _raster as T
+
+    a = write_tif(tmp_path / "a.tif", np.zeros((64, 64), "uint8"), from_origin(500000, 3540000, 8, 8))
+    b = write_tif(tmp_path / "b.tif", np.zeros((64, 64), "uint8"), from_origin(500200, 3540000, 8, 8))  # overlaps a
+    src = [(T.raster_bounds(p), T.raster_footprint(p)) for p in (a, b)]
+    with pytest.raises(ValueError, match="render .* of the same zoom 12 tiles.*Fix:"):
+        T.coverage(src, 12)
+    want, in_box = T.coverage(src[:1], 12)
+    assert want == T.expected_tile_set(src[0][0], 12, src[0][1]) and in_box >= len(want)
+
+
+def test_the_naip_tileset_is_drawn_from_the_pad_window_and_the_escarpment_pictures():
+    from tiles import raster_task as task
+
+    made = {"_naip_picture": {"path": "/v/cogs/naip_2024_rgb.cog"}, "_naip_picture_escarpment": {"path": "/v/cogs/naip_2024_rgb_escarpment.cog"}}
+    assert task.sources_of("naip", made, "/v/cogs") == ["/v/cogs/naip_2024_rgb.cog", "/v/cogs/naip_2024_rgb_escarpment.cog"]
+    assert task.sources_of("slope", made, "/v/cogs") == ["/v/cogs/slope_overlay_10m.cog"]
+
+
+def test_the_escarpment_picture_reads_the_newest_flight_the_change_act_landed(tmp_path):
+    from tiles import raster_task as task
+
+    for year in ("2012", "2024"):
+        (tmp_path / "naip_change" / "escarpment" / year).mkdir(parents=True)
+        (tmp_path / "naip_change" / "escarpment" / year / f"m_{year}.tif").write_bytes(b"x")
+    year, files = task.escarpment_naip(str(tmp_path))
+    assert year == "2024" and [os.path.basename(f) for f in files] == ["m_2024.tif"]
+    with pytest.raises(RuntimeError, match="no NAIP file under .*escarpment.*Fix: run the land task for the naip_change source"):
+        task.escarpment_naip(str(tmp_path / "nothing"))
 
 
 def test_a_transparent_png_for_a_tile_outside_the_raster_is_not_a_webp_tile(spark):

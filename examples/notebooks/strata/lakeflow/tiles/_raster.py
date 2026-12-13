@@ -4,7 +4,7 @@ Pure frame builders over the GeoBrix pyramid function, so a host test runs them;
 
 | tileset | source | zooms | tiles | table |
 |---|---|---|---|---|
-| `naip` | the latest vintage of NAIP, RGB, over the pad-scale window | 12-17 | lossy WebP | `tiles_webp` |
+| `naip` | the latest vintage of NAIP, RGB, over the pad-scale window and over the escarpment lease | 12-17 | lossy WebP | `tiles_webp` |
 | `hillshade` | the hillshade of the 10 m DEM | 8-14 | lossy WebP (grey) | `tiles_webp` |
 | `slope` | the slope overlay: coral from a 10% grade, clear below | 8-14 | RGBA PNG | `tiles_png` |
 
@@ -24,7 +24,7 @@ Tileset = namedtuple("Tileset", "name fmt table zmin zmax description parent low
 # parent: the zoom whose tiles each get a job (the window of a job must stay under the 64 MiB a Serverless task decodes);
 # low_res: the pixel size in metres the zooms above the parent are read at (one job reads the whole raster, from an overview)
 TILESETS = (
-    Tileset("naip", "WEBP", "tiles_webp", 12, 17, "NAIP aerial imagery, the latest flight, over the pad-scale window", 15, 8.0),
+    Tileset("naip", "WEBP", "tiles_webp", 12, 17, "NAIP aerial imagery, the latest flight, over the pad-scale window and the escarpment lease", 15, 8.0),
     Tileset("hillshade", "WEBP", "tiles_webp", 8, 14, "Hillshade of the 10 m elevation of the basin", 11, 100.0),
     Tileset("slope", "PNG", "tiles_png", 8, 14, "Slope of 10 percent or more, in coral, over the basin", 11, 100.0),
 )
@@ -84,6 +84,30 @@ def raster_bounds(path):
 
     with rasterio.open(path) as d:
         return transform_bounds(d.crs, "EPSG:4326", *d.bounds)
+
+
+def coverage(sources, z):
+    """`(want, in_box)` at zoom `z` for the rasters of one tileset, `sources` being `(bounds_4326, footprint)` of each: the set of tiles
+    that meet a raster's outline, and how many tiles meet a raster's box.
+
+    A tileset may be drawn from several rasters (the NAIP of two windows). Their tiles must not meet: two rasters that render the
+    same tile would give it twice, and a tile table holds a key once. Such a pair is refused, naming the shared tiles.
+    """
+    want, boxes = set(), set()
+    for bounds, outline in sources:
+        mine = expected_tile_set(bounds, z, outline)
+        shared = want & mine
+        if shared:
+            raise ValueError(f"two rasters of the tileset render {len(shared)} of the same zoom {z} tiles ({sorted(shared)[:5]}). Fix: keep the windows of a tileset apart, or make them one raster.")
+        want |= mine
+        boxes |= expected_tile_set(bounds, z, box_of(bounds))
+    return want, len(boxes)
+
+
+def box_of(bounds_4326):
+    from shapely.geometry import box
+
+    return box(*bounds_4326)
 
 
 def shard_jobs(path, bounds_4326, zmin, zmax, parent, low_res, buffer_zoom=None):

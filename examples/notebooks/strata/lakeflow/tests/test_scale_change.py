@@ -58,7 +58,8 @@ def test_the_product_sql_dissolves_each_shard_then_the_seams_and_cleans_as_the_c
     assert text.startswith("CREATE OR REPLACE TABLE c.s.out AS") and "GROUP BY shard" in text
     assert "WHERE NOT (st_xmin(g) <= sx0 + 0.01" in text and "FROM parts WHERE (st_xmin(g) <= sx0" in text
     assert f"st_buffer(st_buffer(g, -{C.OPEN_M:g}), {C.OPEN_M:g})" in text and f"{C.MIN_ACRES * C.ACRE_M2:.1f}" in text
-    assert "st_dwithin(n.g, w.g, 5000)" in text
+    # the nearest well is an equi-join on 5 km squares (the polygon's and the eight around it), then the exact distance
+    assert "nk.ki = w.ki AND nk.kj = w.kj" in text and "st_dwithin(nk.g, w.g, 5000)" in text
     summ = S.summary_sql("c.s.p", "c.s.scale_aoi", "c.s.sum", 123, 45.5, 12.0)
     assert "WHERE in_aoi_s" in summ and "CAST(123 AS BIGINT) AS input_bytes" in summ and "45.50" in summ
 

@@ -279,9 +279,17 @@ WITH pc AS (
   SELECT st_xmin(e) - 0.06 AS x0, st_ymin(e) - 0.06 AS y0, st_xmax(e) + 0.06 AS x1, st_ymax(e) + 0.06 AS y1
   FROM (SELECT st_transform(st_envelope_agg(g), 4326) AS e FROM kept)
 ), w AS (
-  SELECT well_id, st_transform(geom, {C.UTM_SRID}) AS g FROM {wells} CROSS JOIN box WHERE x BETWEEN box.x0 AND box.x1 AND y BETWEEN box.y0 AND box.y1
+  -- the wells near the polygons, keyed by the {C.WELL_SEARCH_M:g} m square they fall in
+  SELECT well_id, g, CAST(floor(st_x(g) / {C.WELL_SEARCH_M:g}) AS BIGINT) AS ki, CAST(floor(st_y(g) / {C.WELL_SEARCH_M:g}) AS BIGINT) AS kj
+  FROM (SELECT well_id, st_transform(geom, {C.UTM_SRID}) AS g FROM {wells} CROSS JOIN box WHERE x BETWEEN box.x0 AND box.x1 AND y BETWEEN box.y0 AND box.y1)
+), nk AS (
+  -- each polygon in the square of its centre and the eight around it: a well within the search distance of the centre is in one of them
+  SELECT n.id, n.g, CAST(floor(st_x(st_centroid(n.g)) / {C.WELL_SEARCH_M:g}) AS BIGINT) + di AS ki,
+         CAST(floor(st_y(st_centroid(n.g)) / {C.WELL_SEARCH_M:g}) AS BIGINT) + dj AS kj
+  FROM numbered n LATERAL VIEW explode(array(-1, 0, 1)) a AS di LATERAL VIEW explode(array(-1, 0, 1)) b AS dj
 ), near AS (
-  SELECT n.id, min(st_distance(n.g, w.g)) AS d FROM numbered n JOIN w ON st_dwithin(n.g, w.g, {C.WELL_SEARCH_M:g}) GROUP BY n.id
+  SELECT nk.id, min(st_distance(nk.g, w.g)) AS d FROM nk JOIN w ON nk.ki = w.ki AND nk.kj = w.kj
+  WHERE st_dwithin(nk.g, w.g, {C.WELL_SEARCH_M:g}) GROUP BY nk.id
 )
 SELECT n.id, st_transform(n.g, 4326) AS geometry, round(st_area(n.g) / {C.ACRE_M2}, 3) AS acres, {OLD_YEAR} AS first_year, {NEW_YEAR} AS last_year,
        round(near.d, 1) AS nearest_well_m, coalesce(near.d <= {C.WELL_M:g}, false) AS has_well_100m,

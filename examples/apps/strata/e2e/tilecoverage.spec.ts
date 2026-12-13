@@ -96,3 +96,20 @@ test("the older flight of the swipe, and the change of Lease A, load every tile 
   expect(cmp.states.length).toBe(coveringTiles(cmp.bounds, cmp.zoom, cmp).length);
   expect(new Set(cmp.states)).toEqual(new Set(["loaded"]));
 });
+
+test("Basin tab, live: the view is panned half a viewport to each side, and every tile it intersects loads, the empty ones as empty tiles", async ({ page }) => {
+  // The page opens live (no recording named): a review is never of the recording.
+  await openApp(page, { hash: "#basin/0", query: "e2e=1", recorded: false });
+  await expect(page.locator(".chip-recorded")).toHaveCount(0);
+  await settled(page);
+  const start = await probe(page, ["vector_basin"]);
+  expect(Object.keys(start.sources)).toContain("vector_basin");
+  await check(page, ["vector_basin"]);
+  for (const [dx, dy] of [[-640, 0], [1280, 0], [-640, -360], [0, 720], [0, 0]]) {
+    await page.evaluate(([x, y]) => (window as unknown as { __strataMap: { panBy(o: number[], opts: object): void } }).__strataMap.panBy([x, y], { animate: false }), [dx, dy]);
+    await check(page, ["vector_basin"]);
+  }
+  // The source states no bounds of its own: nothing outside the archive's header box is held back from the request.
+  const bounds = await page.evaluate(() => (window as unknown as { __strataMap: { getSource(id: string): { bounds?: unknown } } }).__strataMap.getSource("vector_basin").bounds);
+  expect(bounds === undefined || (Array.isArray(bounds) && bounds[0] <= -179.9)).toBe(true);
+});

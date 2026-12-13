@@ -176,6 +176,8 @@ export function makeTilesRoute(cfg: TilesRouteConfig) {
       const info: TilesetInfo | null = await cfg.volume.info(tileset);
       if (!info) return reply(404, { "x-strata-source": "none" });
       type = info.type;
+      // A zoom the archive does not hold is empty, and says so at once: no directory read, no engine statement.
+      if (z < info.minzoom || z > info.maxzoom) return reply(204, { "x-strata-source": src, "x-strata-cache": "miss", "x-strata-ms": "0.0", "access-control-expose-headers": "x-strata-source, x-strata-cache, x-strata-ms" });
     } catch (e) {
       type = src === "volume" ? undefined : cfg.typeHints?.[tileset];
       if (!type) throw e;

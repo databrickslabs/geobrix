@@ -32,6 +32,8 @@ describe("layers", () => {
 
   test("a vector source and a raster source are specified from the archive header", () => {
     expect(sourceSpec("volume", INFO.vector_basin)).toMatchObject({ type: "vector", minzoom: 5, maxzoom: 12, tiles: ["pmtiles:///api/pmtiles/vector_basin.pmtiles/{z}/{x}/{y}"] });
+    // No `bounds`: MapLibre never asks for a tile outside a source's bounds, so a header box short of the data would drop the edge tiles as the map pans.
+    for (const t of Object.values(INFO)) for (const src of ["volume", "dbsql", "rt"] as const) expect(sourceSpec(src, t), `${t.tileset} on ${src}`).not.toHaveProperty("bounds");
     expect(sourceSpec("rt", INFO.naip)).toMatchObject({ type: "raster", tileSize: 256, tiles: ["strata://rt/naip/{z}/{x}/{y}"] });
   });
 

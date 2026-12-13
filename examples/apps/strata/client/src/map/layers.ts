@@ -195,9 +195,14 @@ export function resolveLayers(ids: string[]): LayerDef[] {
 
 export const tilesetsOf = (defs: LayerDef[]): string[] => [...new Set(defs.flatMap((d) => (d.tileset ? [d.tileset] : [])))];
 
-/** A MapLibre source spec for a tileset, reading from the chosen tile source. */
+/**
+ * A MapLibre source spec for a tileset, reading from the chosen tile source.
+ * No `bounds`: MapLibre never asks for a tile outside a source's bounds, so a header box that is tighter than the data at some zoom (an archive built by an
+ * older writer, a tile table read for its extent) would drop the edge tiles as the map pans. The header box stays in the tileset's info (the window note and
+ * the camera use it); a tile outside the data is asked for and answered empty, which costs a directory lookup.
+ */
 export function sourceSpec(source: TileSource, info: TilesetInfo) {
-  const common = { tiles: tileUrls(source, info.tileset), minzoom: info.minzoom, maxzoom: info.maxzoom, bounds: info.bounds };
+  const common = { tiles: tileUrls(source, info.tileset), minzoom: info.minzoom, maxzoom: info.maxzoom };
   if (info.encoding) return { type: "raster-dem" as const, encoding: info.encoding, tileSize: 256, ...common };
   return info.type === "mvt" ? { type: "vector" as const, ...common } : { type: "raster" as const, tileSize: 256, ...common };
 }

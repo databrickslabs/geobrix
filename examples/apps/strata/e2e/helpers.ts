@@ -103,7 +103,7 @@ export async function routeProvider(page: Page, o: { blocked?: boolean } = {}): 
 }
 
 /** Opens the app in recorded mode on the committed recording, in a theme, at a step. */
-export async function openApp(page: Page, o: { theme?: Theme; hash?: string; query?: string; blockProvider?: boolean } = {}): Promise<void> {
+export async function openApp(page: Page, o: { theme?: Theme; hash?: string; query?: string; blockProvider?: boolean; recorded?: boolean } = {}): Promise<void> {
   await routeProvider(page, { blocked: o.blockProvider });
   await page.addInitScript((theme) => {
     try {
@@ -113,7 +113,8 @@ export async function openApp(page: Page, o: { theme?: Theme; hash?: string; que
       // storage blocked: the dark default stands
     }
   }, o.theme ?? "dark");
-  await page.goto(`/?recorded=${RECORDING}${o.query ? `&${o.query}` : ""}${o.hash ?? `#${steps()[0].act}/0`}`);
+  const first = o.recorded === false ? "" : `recorded=${RECORDING}`;
+  await page.goto(`/?${first}${first && o.query ? "&" : ""}${o.query ?? ""}${o.hash ?? `#${steps()[0].act}/0`}`);
   await page.locator(".app").waitFor();
   await ready(page);
 }

@@ -42,6 +42,24 @@ function countingEngine(tile: Uint8Array | null = ENGINE_BYTES): TileEngine & { 
 }
 
 describe("the tile route", () => {
+  test("a zoom the archive does not hold, and a tile the archive does not have, answer empty at once and never reach an engine", async () => {
+    const engine = countingEngine(null);
+    const volume = okVolume(null);
+    const route = makeTilesRoute({ engine, volume });
+    for (const z of [0, 4, 13, 20]) {
+      const res = await route.get("rt", "vector_basin", z, 0, 0);
+      expect(res.status, `z${z}`).toBe(204);
+      expect(res.body.length).toBe(0);
+    }
+    expect(engine.calls).toBe(0);
+    expect(volume.calls).toBe(0);
+    // A tile at a held zoom with no data under it (outside the data, inside the world) is empty too, from the volume and from an engine that has no row.
+    const outside = await route.get("volume", "vector_basin", 8, 0, 0);
+    expect(outside.status).toBe(204);
+    const viaEngine = await route.get("dbsql", "vector_basin", 8, 1, 1);
+    expect(viaEngine.status).toBe(204);
+  });
+
   test("engine tile slower than the timeout falls back to the volume", async () => {
     const route = makeTilesRoute({ engine: slowEngine(3000), volume: okVolume(), timeoutMs: 1500 });
     const t0 = performance.now();

@@ -7,8 +7,7 @@ Steps (`--step`):
 1. `land`   every NAIP vintage over the window, cut to it at its native pixel size (`NaipDownloader.download`, the land task's
             call for the hero imagery), to `raw/scale/timelapse/<year>/`. Files already there and valid are kept.
 2. `pictures` part k of 4: one slice per Texas vintage (2012 to 2024, every two years). A slice is that year's Texas files and the
-            New Mexico files of the same year, or of the year before when New Mexico flew then (2011 for 2012), so each slice covers
-            the whole window. The RGB picture COG of each slice of the part by GeoBrix (`raster.naip_picture`, bands 1-3 by
+            New Mexico files of the same year: both states image the quarter quads on the line, so a Texas flight covers the window. The RGB picture COG of each slice of the part by GeoBrix (`raster.naip_picture`, bands 1-3 by
             `gbx_rst_band` and `gbx_rst_frombands`, 0.6 m, the hero picture's calls), `cogs/scale/timelapse/naip_lease_a_<year>.cog`.
 3. `tiles`  for each slice `gbx_rst_xyzpyramid` z12-16 as lossy WebP (sharded by z15 tile, the low zooms from the picture at 8 m), all slices in one tile
             table with a time column: `scale_tiles_timelapse`, tileset `naip_lease_a`, time column `year`; and one PMTiles archive per
@@ -19,6 +18,7 @@ Steps (`--step`):
 
 import argparse
 import os
+import re
 import shutil
 import sys
 import time
@@ -49,7 +49,6 @@ PICTURE_PARTS = 4
 SCALES = ("hero", "core", "core_all")
 TILESET, TABLE, TIME_COL = "naip_lease_a", "scale_tiles_timelapse", "year"
 ZOOMS, PARENT, LOW_RES_M = (12, 16), 15, 8.0
-NM_BACK = 1  # a New Mexico flight this many years before a Texas one fills the slice (2011 for 2012)
 
 
 def say(msg):
@@ -62,13 +61,12 @@ def paths(c):
 
 
 def slices(by_year_state):
-    """`{texas_year: [files]}` from `{(year, state): [files]}`: a Texas vintage and the New Mexico one of its year, or of the year
-    before (`NM_BACK`), so a slice covers both sides of the state line. A New Mexico flight no Texas one pairs with is left out."""
-    tx = sorted(y for y, st in by_year_state if st == "tx")
+    """`{texas_year: [files]}` from `{(year, state): [files]}`: each Texas vintage with the New Mexico files of the same year. At this
+    window both states image the same quarter quads on the line, so a Texas flight covers the window by itself and a New Mexico flight
+    of another year (2011) is left out rather than painted over it. A year with no Texas flight is no slice."""
     out = {}
-    for y in tx:
-        nm = next((by_year_state[(n, "nm")] for n in (y, y - NM_BACK) if (n, "nm") in by_year_state), [])
-        out[y] = sorted(by_year_state[(y, "tx")] + nm)
+    for y in sorted(y for y, st in by_year_state if st == "tx"):
+        out[y] = sorted(by_year_state[(y, "tx")] + by_year_state.get((y, "nm"), []))
     return out
 
 
@@ -92,26 +90,26 @@ def land(c):
     return years
 
 
+STATE_RE = re.compile(r"(?:^|_)(tx|nm)_m_\d")  # the NAIP downloader names a file after its STAC item: image_<state>_m_<quad>...
+
+
+def state_of(path):
+    """`tx` or `nm` from the file's name (the STAC item it was cut from), or None."""
+    m = STATE_RE.search(Path(path).name.lower())
+    return m.group(1) if m else None
+
+
 def files_by_year_state(raw):
-    """`{(year, state): [files]}` of the landed NAIP. At this window the state line is the 32nd parallel and a quarter quad lies on one
-    side of it, so a file whose centre is north of 32 N is New Mexico's."""
+    """`{(year, state): [files]}` of the landed NAIP, the state from each file's name. A file whose name gives none fails with a Fix."""
     from databricks.labs.gbx.ds._listing import list_files
 
     out = {}
     for f in list_files(raw, r".*\.tiff?$", raise_on_empty=False) if os.path.isdir(raw) else []:
-        year = int(Path(f).relative_to(raw).parts[0])
-        out.setdefault((year, "nm" if _north_of_line(f) else "tx"), []).append(f)
+        year, state = int(Path(f).relative_to(raw).parts[0]), state_of(f)
+        if state is None:
+            raise RuntimeError(f"{f}: no state in the name. Fix: land the timelapse again (the downloader names files image_<state>_m_...).")
+        out.setdefault((year, state), []).append(f)
     return out
-
-
-def _north_of_line(path, line_lat=32.0):
-    """Whether a file lies north of 32 N (New Mexico at this window): the centre of its bounds in EPSG:4326."""
-    import rasterio
-    from rasterio.warp import transform_bounds
-
-    with rasterio.open(path) as s:
-        w, so, e, n = transform_bounds(s.crs, "EPSG:4326", *s.bounds)
-    return (so + n) / 2 > line_lat
 
 
 def part_years(years, part, parts):

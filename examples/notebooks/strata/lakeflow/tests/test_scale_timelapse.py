@@ -8,10 +8,15 @@ import pytest
 from tiles import scale_timelapse as S
 
 
-def test_a_slice_is_a_texas_vintage_with_the_new_mexico_flight_of_its_year_or_the_year_before():
-    by = {(2011, "nm"): ["n11"], (2012, "tx"): ["t12"], (2014, "nm"): ["n14"], (2014, "tx"): ["t14"], (2016, "tx"): ["t16"], (2018, "nm"): ["n18"]}
-    got = S.slices(by)
-    assert got == {2012: ["n11", "t12"], 2014: ["n14", "t14"], 2016: ["t16"]}  # 2016 has no New Mexico flight within a year; 2018 NM alone is no slice
+def test_a_slice_is_a_texas_vintage_with_the_new_mexico_flight_of_its_year_only():
+    by = {(2011, "nm"): ["n11"], (2012, "tx"): ["t12"], (2014, "nm"): ["n14"], (2014, "tx"): ["t14"], (2018, "nm"): ["n18"]}
+    assert S.slices(by) == {2012: ["t12"], 2014: ["n14", "t14"]}  # 2011 New Mexico does not paint over 2012; 2018 NM alone is no slice
+
+
+def test_the_state_comes_from_the_file_name_the_downloader_gives():
+    assert S.state_of("/v/2012/image_tx_m_3210357_se_13_1_20120811.tif") == "tx"
+    assert S.state_of("/v/2011/image_nm_m_3210358_sw_13_1_20110515_20110823.tif") == "nm"
+    assert S.state_of("/v/x.tif") is None
 
 
 def test_the_picture_parts_share_the_years_and_cover_each_once():

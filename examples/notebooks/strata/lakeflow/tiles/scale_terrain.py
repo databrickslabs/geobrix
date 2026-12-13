@@ -7,8 +7,9 @@ The same GeoBrix calls as the raster and terrain tasks, run over the 3DEP 1 m mo
             (`gbx_rst_color_relief` of that grade), each tile made a COG with overviews by the `cog_gbx` writer (so a zoomed-out read takes an
             overview, not the 1 m pixels), in `cogs/scale/slope_1m/p<k>/` and `cogs/scale/slope_overlay_1m/p<k>/`. The whole mosaic in one
             task timed out at 50 min on dev.
-   `mosaic` one `mint_vrt` of every part's COGs for each: `cogs/scale/slope_1m.vrt` and `cogs/scale/slope_overlay_1m.vrt`, and their rows
-            in the FILE table `scale_rasters`.
+   `mosaic` one `mint_vrt` of every part's COGs of one product (`--product`): `cogs/scale/slope_1m.vrt` or `cogs/scale/slope_overlay_1m.vrt`,
+            and its row in the FILE table `scale_rasters`. A COG that does not open (cut short when its part ran out of time) is made again
+            first. Each product is its own task: the header scan of 11,500 COGs on the Volume takes about 23 min.
 2. `tiles`  web tiles to z14 over AOI-S: terrain-RGB of the 1 m DEM (`gbx_rst_terrainpyramid`, tileset `terrain_aoi_s` in
             `scale_tiles_terrain`) and the slope overlay (`gbx_rst_xyzpyramid`, PNG, tileset `slope_aoi_s` in `scale_tiles_png`): z8-10 from
             the whole mosaic read at 100 m, z11-14 one job per z11 tile, each read at its zoom's pixel size. Each tileset is published as
@@ -19,6 +20,7 @@ The same GeoBrix calls as the raster and terrain tasks, run over the 3DEP 1 m mo
 
 import argparse
 import os
+import re
 import shutil
 import sys
 import time
@@ -153,20 +155,83 @@ def missing(wins, name, out_dir):
     return [w for w in wins if tile_stem(name, w) not in have]
 
 
-def mosaic(spark, c):
-    """One `mint_vrt` of every part's COGs for each product, and their rows in `scale_rasters`."""
-    from databricks.labs.gbx.ds._listing import list_files
+def unreadable(paths_, workers=16, opener=None):
+    """The COGs of `paths_` that do not open (a file cut short when its part ran out of time), by header opens on threads."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from databricks.labs.gbx.pyrx._env import open_raster
+
+    def bad(path):
+        try:
+            with (opener or open_raster)(path) as d:
+                return None if d.width > 0 and d.height > 0 else path
+        except Exception:  # noqa: BLE001 - any open error means the file is not a raster
+            return path
+
+    with ThreadPoolExecutor(workers) as pool:
+        return [x for x in pool.map(bad, paths_) if x]
+
+
+def window_of(stem, wins):
+    """The window of `wins` whose tile stem is `stem` (`<name>_r<row>_c<col>`), or None."""
+    m = re.search(r"_r(\d+)_c(\d+)$", stem)
+    if not m:
+        return None
+    r, cc = int(m.group(1)), int(m.group(2))
+    return next((w for w in wins if w[0] == cc and w[1] == r), None)
+
+
+def vrt_sources(vrt):
+    """How many sources a VRT names (its `SourceFilename` elements), or -1 when there is no VRT: a mosaic of the same COGs is kept."""
+    if not os.path.exists(vrt):
+        return -1
+    with open(vrt, encoding="utf-8") as fh:
+        return fh.read().count("<SourceFilename")
+
+
+def mosaic(spark, c, product):
+    """One `mint_vrt` of every part's COGs of one product (`slope_1m` or `slope_overlay_1m`). A COG that does not open is made again
+    first. Each product is its own task: the header scan of 11,500 COGs on the Volume takes about 23 min."""
+    import rasterio
     from databricks.labs.gbx.ds._mosaic import mint_vrt
 
     p = paths(c)
-    made = []
-    for name, folder, vrt in (("slope_1m", p["slope_dir"], p["slope"]), ("slope_overlay_1m", p["overlay_dir"], p["overlay"])):
-        t0 = time.time()
-        cogs = list_files(folder, r".*\.tiff?$")
+    folder, vrt = (p["slope_dir"], p["slope"]) if product == "slope_1m" else (p["overlay_dir"], p["overlay"])
+    op = dict((n, (o, f)) for n, o, f in products())[product]
+    t0 = time.time()
+    cogs = [f for k in range(1, 100) for f in _cogs(f"{folder}/p{k}")] or _cogs(folder)
+    bad = unreadable(cogs)
+    say(f"{product}: {len(cogs)} COGs, {len(bad)} that do not open ({time.time() - t0:.0f}s)")
+    if bad:
+        with rasterio.open(p["dem"]) as d:
+            wins = R.grid_windows(d.width, d.height, overlap=op[0])
+        for path in bad:
+            os.remove(path)
+        by_dir = {}
+        for path in bad:
+            w = window_of(Path(path).stem, wins)
+            if w is None:
+                raise RuntimeError(f"{path}: not a tile name of the grid. Fix: remove it and run the mosaic again.")
+            by_dir.setdefault(os.path.dirname(path), []).append(w)
+        for out_dir, todo in by_dir.items():
+            work = f"{out_dir}.again"
+            shutil.rmtree(work, ignore_errors=True)
+            tiles = R.terrain_tiles(spark, p["dem"], work, product, op[1], overlap=op[0], partitions=max(1, len(todo)), by_reader=True, windows=todo)
+            to_cogs(spark, tiles, out_dir)
+            shutil.rmtree(work, ignore_errors=True)
+            say(f"{product}: {len(todo)} tiles made again in {out_dir}")
+        cogs = [f for k in range(1, 100) for f in _cogs(f"{folder}/p{k}")]
+        still = unreadable(cogs)
+        if still:
+            raise RuntimeError(f"{len(still)} COGs still do not open, for example {still[:3]}. Fix: read the part's log.")
+    t1 = time.time()
+    if not bad and vrt_sources(vrt) == len(cogs):
+        say(f"{product}: {vrt} already holds these {len(cogs)} COGs: kept")
+    else:
         mint_vrt(cogs, out=vrt)
-        size = sum(os.path.getsize(f) for f in cogs)
-        say(f"{name}: {len(cogs)} COGs, {size / 1e9:.2f} GB -> {vrt} ({time.time() - t0:.0f}s)")
-        made.append((name, vrt, len(cogs), size))
+    size = sum(os.path.getsize(f) for f in cogs)
+    say(f"{product}: {len(cogs)} COGs, {size / 1e9:.2f} GB -> {vrt} ({time.time() - t1:.0f}s)")
+    made = [(product, vrt, len(cogs), size)]
     register_rasters(spark, c, made)
     return made
 
@@ -264,6 +329,7 @@ def parse_args(argv=None):
     ap.add_argument("--scale", default="hero", help=f"the tier: {', '.join(SCALES)}; hero does nothing")
     ap.add_argument("--part", type=int, default=1)
     ap.add_argument("--parts", type=int, default=1)
+    ap.add_argument("--product", default="slope_1m", choices=("slope_1m", "slope_overlay_1m"), help="mosaic step: which product")
     return ap.parse_args(argv)
 
 
@@ -283,7 +349,7 @@ def main(argv=None):
     if ns.step == "slope":
         slope(spark, c, ns.part, ns.parts)
     elif ns.step == "mosaic":
-        mosaic(spark, c)
+        mosaic(spark, c, ns.product)
     else:
         tiles(spark, c)
     return 0

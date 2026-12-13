@@ -1602,12 +1602,44 @@ resources:
               - ${var.volume}
               - "--step"
               - mosaic
+              - "--product"
+              - slope_1m
+              - "--scale"
+              - ${var.scale}
+          environment_key: scale_env
+        - task_key: scale_terrain_mosaic_overlay
+          depends_on:
+            - task_key: scale_terrain_slope_p1
+            - task_key: scale_terrain_slope_p2
+            - task_key: scale_terrain_slope_p3
+            - task_key: scale_terrain_slope_p4
+            - task_key: scale_terrain_slope_p5
+            - task_key: scale_terrain_slope_p6
+            - task_key: scale_terrain_slope_p7
+            - task_key: scale_terrain_slope_p8
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - mosaic
+              - "--product"
+              - slope_overlay_1m
               - "--scale"
               - ${var.scale}
           environment_key: scale_env
         - task_key: scale_terrain_tiles
           depends_on:
             - task_key: scale_terrain_mosaic
+            - task_key: scale_terrain_mosaic_overlay
             - task_key: scale_load
           max_retries: 0
           disable_auto_optimization: true

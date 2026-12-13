@@ -54,3 +54,34 @@ def test_a_part_run_again_makes_only_the_tiles_it_has_no_cog_for(tmp_path):
     assert S.missing(wins, "slope_1m", str(tmp_path)) == [wins[0], wins[2]]
     assert S.tile_stem("slope_1m", (1013, 2026, 5, 5)) == "slope_1m_r02026_c01013"
     assert S.missing(wins, "slope_1m", str(tmp_path / "none")) == wins
+
+
+def test_a_cog_that_does_not_open_is_found_and_its_window_named(tmp_path):
+    good, cut = tmp_path / "slope_1m_r00000_c01013.tif", tmp_path / "slope_1m_r01013_c00000.tif"
+    good.write_bytes(b"g")
+    cut.write_bytes(b"c")
+
+    class D:
+        width = height = 4
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def opener(path):
+        if path.endswith("c00000.tif"):
+            raise OSError("not recognized as being in a supported file format")
+        return D()
+
+    assert S.unreadable([str(good), str(cut)], opener=opener) == [str(cut)]
+    wins = [(0, 0, 1024, 1024), (1013, 0, 1024, 1024), (0, 1013, 1024, 1024)]
+    assert S.window_of(cut.stem, wins) == (0, 1013, 1024, 1024) and S.window_of("slope_1m", wins) is None
+
+
+def test_a_mosaic_of_the_same_cogs_is_kept(tmp_path):
+    v = tmp_path / "m.vrt"
+    assert S.vrt_sources(str(v)) == -1
+    v.write_text('<VRTDataset><VRTRasterBand><ComplexSource><SourceFilename>a</SourceFilename></ComplexSource><ComplexSource><SourceFilename>b</SourceFilename></ComplexSource></VRTRasterBand></VRTDataset>')
+    assert S.vrt_sources(str(v)) == 2

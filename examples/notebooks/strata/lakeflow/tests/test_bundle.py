@@ -179,7 +179,7 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
 
     tasks = _job_tasks("strata_lf_scale")
     tier = scale_task.TIERS["core"]
-    naip = sorted(k for k in tasks if k.startswith("scale_naip_p"))
+    naip = sorted(k for k in tasks if re.fullmatch(r"scale_naip_p\d+", k))
     dem = sorted(k for k in tasks if k.startswith("scale_dem_p"))
     vec = sorted((k for k in tasks if k.startswith("scale_vectors_p")), key=lambda k: int(k.rsplit("p", 1)[1]))
     assert len(naip) == tier["naip_parts"] and len(dem) == tier["dem_parts"] and len(vec) == scale_task.VECTOR_PARTS
@@ -218,7 +218,13 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_timelapse_pictures_p1"] for k in pics[1:])
     assert [int(_param(tasks[k], "--part")) for k in pics] == [1, 2, 3, 4] and {_param(tasks[k], "--parts") for k in pics} == {"4"}
     assert {d["task_key"] for d in tasks["scale_timelapse_tiles"]["depends_on"]} == set(pics)
-    assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {"scale_change_polygons", "scale_screening", "scale_terrain_tiles", "scale_timelapse_tiles"}
+    naip = [f"scale_naip_pyramid_p{k}" for k in range(1, 9)]
+    assert [d["task_key"] for d in tasks["scale_naip_coarse"]["depends_on"]] == ["scale_rasters"]
+    assert [d["task_key"] for d in tasks[naip[0]]["depends_on"]] == ["scale_naip_coarse"]
+    assert all([d["task_key"] for d in tasks[k]["depends_on"]] == [naip[0]] for k in naip[1:])
+    assert {d["task_key"] for d in tasks["scale_naip_publish"]["depends_on"]} == set(naip) and _param(tasks["scale_naip_publish"], "--parts") == "8"
+    assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {
+        "scale_change_polygons", "scale_screening", "scale_terrain_tiles", "scale_timelapse_tiles", "scale_naip_publish"}
     assert _param(tasks["scale_manifest"], "--step") == "manifest" and _param(tasks["scale_rasters"], "--step") == "rasters"
 
 

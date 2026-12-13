@@ -1882,6 +1882,250 @@ resources:
               - "--scale"
               - ${var.scale}
           environment_key: scale_env
+        # NAIP 2024 over AOI-S to its native 0.6 m (z18) for "zoom anywhere": a coarse 38 m picture for z8-11, then z12-18 from the mosaic's
+        # overviews with GeoBrix band select in 8 parts (part 1 first, as the smoke), each to its own staging table, then one tile table
+        # scale_tiles_naip (tileset naip_aoi_s) and tiles/naip_aoi_s.pmtiles. Not measured yet: 3000 s each.
+        - task_key: scale_naip_coarse
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - coarse
+              - "--scale"
+              - ${var.scale}
+          environment_key: scale_env
+        - task_key: scale_naip_pyramid_p1
+          depends_on:
+            - task_key: scale_naip_coarse
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pyramid
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "1"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_naip_pyramid_p2
+          depends_on:
+            - task_key: scale_naip_pyramid_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pyramid
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "2"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_naip_pyramid_p3
+          depends_on:
+            - task_key: scale_naip_pyramid_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pyramid
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "3"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_naip_pyramid_p4
+          depends_on:
+            - task_key: scale_naip_pyramid_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pyramid
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "4"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_naip_pyramid_p5
+          depends_on:
+            - task_key: scale_naip_pyramid_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pyramid
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "5"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_naip_pyramid_p6
+          depends_on:
+            - task_key: scale_naip_pyramid_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pyramid
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "6"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_naip_pyramid_p7
+          depends_on:
+            - task_key: scale_naip_pyramid_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pyramid
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "7"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_naip_pyramid_p8
+          depends_on:
+            - task_key: scale_naip_pyramid_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pyramid
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "8"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_naip_publish
+          depends_on:
+            - task_key: scale_naip_pyramid_p1
+            - task_key: scale_naip_pyramid_p2
+            - task_key: scale_naip_pyramid_p3
+            - task_key: scale_naip_pyramid_p4
+            - task_key: scale_naip_pyramid_p5
+            - task_key: scale_naip_pyramid_p6
+            - task_key: scale_naip_pyramid_p7
+            - task_key: scale_naip_pyramid_p8
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_naip_tiles.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - publish
+              - "--scale"
+              - ${var.scale}
+              - "--parts"
+              - "8"
+          environment_key: scale_env
         # What the tier made, measured: scale_stats, scale_summary and bigger_runs.
         - task_key: scale_stats
           depends_on:
@@ -1889,6 +2133,7 @@ resources:
             - task_key: scale_screening
             - task_key: scale_terrain_tiles
             - task_key: scale_timelapse_tiles
+            - task_key: scale_naip_publish
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 1200

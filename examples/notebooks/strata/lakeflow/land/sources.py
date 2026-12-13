@@ -520,8 +520,10 @@ def fetch_naip(out_dir):
 
 # --- the NAIP of the change act --------------------------------------------------------------------------------------------
 
-# The escarpment lease and a margin of about 500 m: the pad window does not reach it, so its imagery is staged on its own.
-ESCARPMENT_NAIP_BBOX = (-104.625, 31.575, -104.575, 31.62)
+# The escarpment lease and the ground the 3D terrain step shows around it: the 10 km ring of the viewshed of its pad (-104.611,
+# 31.608) and about 1 km more, so the imagery has no edge inside the ring. The pad window does not reach it, so its imagery is staged
+# on its own; the change act reads the same window.
+ESCARPMENT_NAIP_BBOX = (-104.73, 31.505, -104.49, 31.71)
 # The window of the imagery, the lease whose box the vintage must cover, and whether the newest vintage is staged here too (the
 # newest over the pad window is already in `raw/naip/<year>/`).
 ChangeWindow = namedtuple("ChangeWindow", "name bbox lease_wkt newest")
@@ -529,7 +531,9 @@ NAIP_CHANGE_WINDOWS = (
     ChangeWindow("pad_window", NAIP_BBOX, HERO_AOI_WKT, False),
     ChangeWindow("escarpment", ESCARPMENT_NAIP_BBOX, ESCARPMENT_AOI_WKT, True),
 )
-NAIP_CHANGE_MAX_BYTES = 4_000_000_000  # the most the change act may add to the Volume
+# the most the change act may add to the Volume, against `approx_bytes`: the escarpment window's two flights are about 2.1 GB (2012,
+# 1 m) and 5.7 GB (2024, 0.6 m), the pad window's 2012 flight 0.4 GB
+NAIP_CHANGE_MAX_BYTES = 10_000_000_000
 NAIP_BANDS = 4  # red, green, blue, near-infrared: NDVI needs the near-infrared band
 NAIP_LICENCE = "public domain (USDA FSA: NAIP imagery has been in the public domain since the program began in 2003)"
 
@@ -551,7 +555,7 @@ def covering_years(items, lease_wkt):
 def approx_bytes(bbox, res_m, bands=NAIP_BANDS):
     """About the bytes of a window of `bbox` (EPSG:4326) at `res_m` metres, uncompressed 8-bit. An estimate, not a bound: the files
     of a flight overlap by their buffers (the pad window's 2012 flight is 461 MB against 424 MB estimated), and compression gains
-    some of it back. The cap has a wide margin over it (4 GB against well under 1 GB)."""
+    some of it back. The cap is 10 GB against about 8.2 GB for the three flights."""
     import math
 
     w, s, e, n = bbox

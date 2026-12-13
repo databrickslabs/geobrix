@@ -598,19 +598,85 @@ def _naip_header(href):
             return s.count, abs(s.res[0])
 
 
+def _kept_window(prev_dir, win, tolerance=0.02):
+    """The files of the window `win` that the last copy of `naip_change` already holds for it, or `[]`.
+
+    The window is kept when its year folders hold the flights it needs (two for a window that stages the newest too) and the files
+    together cover the window's box without running more than `tolerance` degrees past it: files cut to this window. The files of an
+    older window of the same name (Lease B moved) lie elsewhere and fail that, so they are fetched again.
+    """
+    import glob
+
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    years = sorted(d for d in glob.glob(os.path.join(prev_dir, win.name, "*")) if os.path.isdir(d))
+    files = [f for d in years for f in sorted(glob.glob(os.path.join(d, "*.tif")))]
+    if len(years) < (2 if win.newest else 1) or not files:
+        return []
+    w, s_, e, n = win.bbox
+    for d in years:
+        boxes = []
+        for f in sorted(glob.glob(os.path.join(d, "*.tif"))):
+            try:
+                with rasterio.open(f) as src:
+                    boxes.append(transform_bounds(src.crs, "EPSG:4326", *src.bounds))
+            except Exception:  # noqa: BLE001 - an unreadable file is not a kept file
+                return []
+        if not boxes:
+            return []
+        west, south, east, north = min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+        if west > w + tolerance or south > s_ + tolerance or east < e - tolerance or north < n - tolerance:
+            return []  # does not cover the window
+        if west < w - tolerance or south < s_ - tolerance or east > e + tolerance or north > n + tolerance:
+            return []  # cut to a bigger window
+    return files
+
+
+def _previous_naip_change(out_dir):
+    """The published `naip_change` folder next to the staging folder the land task gives `fetch_naip_change`, or None.
+
+    The land task stages a source at `<raw>/.tmp/<source>-<run>/new` and swaps the whole `<raw>/<source>` folder for it.
+    """
+    stage = os.path.abspath(out_dir)
+    run_dir = os.path.dirname(stage)
+    tmp_root = os.path.dirname(run_dir)
+    if os.path.basename(stage) != "new" or os.path.basename(tmp_root) != ".tmp":
+        return None
+    prev = os.path.join(os.path.dirname(tmp_root), "naip_change")
+    return prev if os.path.isdir(prev) else None
+
+
 def fetch_naip_change(out_dir, dl=None, header=None):
     """The NAIP of the change act, `<window>/<year>/` under `out_dir`: the oldest 4-band vintage that covers the lease of each
     window, and over the escarpment the newest too (the newest over the pad window is the `naip` source).
 
     Each vintage is staged at its native resolution, cut to the window. The year, pixel size, band count, file count, bytes
     and licence of each go into the inventory note.
+
+    The land task swaps the whole source folder, so a window the last copy already holds (files cut to that window, see
+    `_kept_window`) is copied into the new folder, and only the windows that moved or are missing are fetched: moving one lease
+    leaves the other's imagery as it was.
     """
     from databricks.labs.gbx.sample import NaipDownloader
 
     spark = _spark()
     dl = dl or NaipDownloader()
+    prev = _previous_naip_change(out_dir)
     budget, files, notes = NAIP_CHANGE_MAX_BYTES, [], []
     for win in NAIP_CHANGE_WINDOWS:
+        kept = _kept_window(prev, win) if prev else []
+        if kept:
+            for f in kept:
+                dest = os.path.join(out_dir, os.path.relpath(f, prev))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copy2(f, dest)
+                files.append(dest)
+            size = sum(os.path.getsize(f) for f in kept)
+            budget -= size
+            notes.append(f"{win.name}: kept the {len(kept)} files already staged for this window, {size / 1e6:.0f} MB")
+            print(f"... naip_change {win.name}: kept {len(kept)} files, {size / 1e6:.0f} MB", flush=True)
+            continue
         rows = dl.discover(win.bbox, spark=spark).collect()
         items = [(r["year"], tuple(r["item_bbox"])) for r in rows]
         years = covering_years(items, win.lease_wkt)

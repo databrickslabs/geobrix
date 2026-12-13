@@ -104,6 +104,40 @@ def test_naip_change_stages_the_oldest_per_window_and_the_newest_over_the_escarp
     assert "naip_change" in sources.SOURCES and sources.SOURCES["naip_change"].fetch is sources.fetch_naip_change
 
 
+def _window_tif(path, bbox):
+    """A 4-band tile in UTM whose extent is the UTM box of a lon/lat window: files cut to that window."""
+    from rasterio.warp import transform_bounds
+
+    x0, y0, x1, y1 = transform_bounds("EPSG:4326", UTM, *bbox)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with rasterio.open(path, "w", driver="GTiff", width=4, height=4, count=4, dtype="uint8", crs=UTM, transform=rasterio.transform.from_bounds(x0, y0, x1, y1, 4, 4)) as d:
+        d.write(np.full((4, 4, 4), 100, "uint8"))
+
+
+def test_naip_change_keeps_the_window_that_did_not_move_and_fetches_the_one_that_did(tmp_path, monkeypatch):
+    """The land task swaps the whole `naip_change` folder. Moving Lease B must leave Lease A's imagery as it was, and fetch only Lease B's."""
+    monkeypatch.setattr(sources, "_spark", lambda: None)
+    raw = tmp_path / "raw"
+    old_b = (-104.73, 31.505, -104.49, 31.71)  # where Lease B was
+    a, b = {w.name: w for w in sources.NAIP_CHANGE_WINDOWS}["pad_window"], {w.name: w for w in sources.NAIP_CHANGE_WINDOWS}["escarpment"]
+    _window_tif(str(raw / "naip_change" / "pad_window" / "2012" / "kept.tif"), a.bbox)
+    _window_tif(str(raw / "naip_change" / "escarpment" / "2012" / "old.tif"), old_b)
+    _window_tif(str(raw / "naip_change" / "escarpment" / "2024" / "old.tif"), old_b)
+    stage = raw / ".tmp" / "naip_change-ab12cd34" / "new"
+    stage.mkdir(parents=True)
+    esc = _quads(2012, -104.0, -103.6875, 31.75, 31.9375) + _quads(2024, -104.0, -103.6875, 31.75, 31.9375)
+    dl = _FakeNaip(esc)
+    files = sources.fetch_naip_change(str(stage), dl=dl, header=lambda y: (4, 1.0 if y < 2018 else 0.6))
+    got = sorted(os.path.relpath(f, stage) for f in files)
+    assert got == ["escarpment/2012/m_2012.tif", "escarpment/2024/m_2024.tif", "pad_window/2012/kept.tif"]
+    assert [tuple(c[0]) for c in dl.calls] == [tuple(b.bbox), tuple(b.bbox)]  # only Lease B's window was fetched, both flights
+    assert "pad_window: kept the 1 files" in sources.NOTES["naip_change"] and "escarpment 2024: 0.6 m" in sources.NOTES["naip_change"]
+    # a window of the right files is kept, files of an older place or too few years are not
+    prev = str(raw / "naip_change")
+    assert sources._kept_window(prev, a) and not sources._kept_window(prev, b)
+    assert sources._previous_naip_change(str(stage)) == prev and sources._previous_naip_change(str(tmp_path)) is None
+
+
 # --- the rule ---------------------------------------------------------------------------------------------------------------
 
 CAL = C.Calibration("pad_window", -0.0446, 185.0, 200.0, 0.7, 100, 1000, "20120811", "20240908")

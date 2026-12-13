@@ -381,6 +381,16 @@ def test_geobrix_finds_the_new_pad_across_a_tile_seam_with_thresholds_from_the_p
         assert (a[k].x0, a[k].y1) == (b[k].x0, b[k].y1)
         for col in ("bright_new", "ndvi_old_max"):
             assert _pixels(a[k][col]) == pytest.approx(_pixels(b[k][col]), nan_ok=True), (k, col)
+    # the whole chain of each tile in one Python call (tile_chain) gives the same blocks, pixel for pixel, for both reads
+    for fused, chain in ((C.block_frame(spark, new_p, old_p, None, partitions=2, windows=[(0, 0), (1024, 0), (0, 1024), (1024, 1024)], fused=True), by_window),
+                         (C.block_frame(spark, new_p, old_p, box_utm, partitions=2, fused=True), blocks)):  # fmt: skip
+        f = {(r.r, r.c): r for r in fused.collect()}
+        w = {(r.r, r.c): r for r in chain.collect()}
+        assert set(f) == set(w) and len(f) == 4 and fused.columns == chain.columns
+        for k in w:
+            assert [f[k][e] for e in C.EDGES] == [w[k][e] for e in C.EDGES]
+            for col in C.BLOCK_COLS:
+                assert _pixels(f[k][col]) == pytest.approx(_pixels(w[k][col]), nan_ok=True), (k, col)
     # the share of a lease both flights cover: the whole scene less the gap (200 m square) of the older flight
     from rasterio.warp import transform_geom
     from shapely.geometry import mapping, shape

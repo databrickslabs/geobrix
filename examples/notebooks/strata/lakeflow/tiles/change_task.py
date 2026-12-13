@@ -225,7 +225,7 @@ def derive(spark, c, vint):
             g = C.grid_of(new_vrt)
             say(f"WINDOW {win.name}: {old_year} ({len(old_files)} files, {C.grid_of(old_vrt).res:g} m, flight {C.flight_dates(old_files)}) against {new_year} ({len(new_files)} files at {g.res:g} m, the finest that covers the lease, flights {C.flight_dates(new_files)}); box {[round(v) for v in box]}")
             blocks_table = fq(c, f"change_blocks_{win.name}")
-            C.block_frame(spark, new_vrt, old_vrt, box).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(blocks_table)
+            C.block_frame(spark, new_vrt, old_vrt, box, fused=True).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(blocks_table)
             n = spark.table(blocks_table).count()
             say(f"BLOCKS {win.name}: {n} tiles at {g.res * C.BLOCK:g} m ({time.time() - t0:.0f}s)")
             t1 = time.time()

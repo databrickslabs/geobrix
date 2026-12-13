@@ -184,7 +184,8 @@ def derive(spark, c, part, parts):
     shard_col = F.format_string("s%03d_%03d", (F.col("r") / (C.TILE * SHARD_TILES)).cast("int"), (F.col("c") / (C.TILE * SHARD_TILES)).cast("int"))
     # the tiles by their offsets, read as virtual tiles (one row each): cutting the whole mosaic on one task is what timed out
     wins = [(k % KEY, k // KEY) for k in keys]
-    blocks = C.block_frame(spark, new_vrt, old_vrt, None, partitions=max(64, len(keys) // 4), windows=wins).withColumn("shard", shard_col)
+    # each tile's chain of GeoBrix calls in one Python call (`fused`): the same blocks, one crossing to Python a batch, not one a call
+    blocks = C.block_frame(spark, new_vrt, old_vrt, None, partitions=max(64, len(keys) // 4), windows=wins, fused=True).withColumn("shard", shard_col)
     blocks.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(blocks_table)
     n_tiles = spark.table(blocks_table).count()
     say(f"BLOCKS part {part}: {n_tiles} tiles in {time.time() - t0:.0f}s ({(time.time() - t0) / max(n_tiles, 1):.2f} s per tile)")

@@ -408,14 +408,42 @@ EDGES = ["r", "c", "x0", "x1", "y0", "y1"]
 BLOCK_COLS = ["bright_new", "bright_old", "ndvi_new_max", "ndvi_old_max", "ndvi_new", "ndvi_old"]
 
 
-def block_frame(spark, new_vrt, old_vrt, box, partitions=64, windows=None):
+def _fused_blocks(d, old_vrt, res):
+    """The blocks of `block_frame` with the whole chain of each tile in one Python call (`rasterx.helpers.tile_chain`): the
+    same GeoBrix functions, so the same pixels, but each tile crosses to Python once instead of once a call. The newer
+    window is read once, and each flight's NDVI is made once for its two block rasters."""
+    from databricks.labs.gbx.rasterx.helpers import tile_chain
+
+    # RUST-REVISIT: the per-tile work left is GDAL (window reads, warp, band math, resampling) and the GTiff encodes between the
+    # calls; see the register's NAIP change-chain row before writing a kernel for it.
+    bright, utm = brightness_expr(), UTM  # plain values: the function below runs on the workers
+
+    def blocks(row, gbx):
+        new = gbx.materialize(gbx.rst_initnodata(row["new"]))
+        old = gbx.rst_align_to(gbx.rst_initnodata(gbx.rst_fromfile(old_vrt, None, row["old_wkt"], utm)), new)
+        out = {}
+        for who, t in (("new", new), ("old", old)):
+            out[f"bright_{who}"] = gbx.rst_resample_to_res(gbx.rst_mapalgebra([t], bright), res, res, "average")
+            ndvi = gbx.rst_ndvi(t, 1, 4)
+            out[f"ndvi_{who}_max"] = gbx.rst_resample_to_res(ndvi, res, res, "max")
+            out[f"ndvi_{who}"] = gbx.rst_resample_to_res(ndvi, res, res, "average")
+        return out
+
+    return tile_chain(d, blocks, {c: "tile" for c in BLOCK_COLS}, keep=EDGES)
+
+
+def block_frame(spark, new_vrt, old_vrt, box, partitions=64, windows=None, fused=False):
     """One row per tile of the newer mosaic that meets `box` (EPSG:26913): `r`, `c` (pixel offsets), the tile's edges `x0`, `x1`,
     `y0`, `y1` (metres), and the 2.4 m block rasters of `BLOCK_COLS` (brightness, greenest NDVI and mean NDVI of each flight),
     all by GeoBrix. Black (0) is NoData in both flights.
 
     `windows`, a list of `(c, r)` tile offsets on the same 1024-pixel grid, names the tiles instead of `box`. They are read as virtual
     tiles by the `raster_gbx` reader (`windows`), so no task cuts the whole mosaic: `gbx_rst_tooverlappingtiles` reads every window
-    of its input on the one task that holds it (each piece holds its pixels), which over a county-sized mosaic is the whole of it."""
+    of its input on the one task that holds it (each piece holds its pixels), which over a county-sized mosaic is the whole of it.
+
+    `fused` runs each tile's chain in one Python call (`_fused_blocks`, `rasterx.helpers.tile_chain`): the same blocks, pixel
+    for pixel, with one crossing to Python a batch instead of one a call (2.2 to 3.1 against 7.6 to 16.6 executor core-seconds a
+    tile on Serverless, 16 NAIP tiles)."""
     from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import functions as F
 
@@ -450,6 +478,8 @@ def block_frame(spark, new_vrt, old_vrt, box, partitions=64, windows=None):
     m = OLD_MARGIN_M
     x0, x1, y0, y1 = F.col("x0") - m, F.col("x1") + m, F.col("y0") - m, F.col("y1") + m
     old_wkt = F.format_string("POLYGON((%.3f %.3f, %.3f %.3f, %.3f %.3f, %.3f %.3f, %.3f %.3f))", x0, y0, x1, y0, x1, y1, x0, y1, x0, y0)
+    if fused:
+        return _fused_blocks(d.withColumn("old_wkt", old_wkt), old_vrt, float(g.res * BLOCK))
     d = d.withColumn("new", rx.rst_initnodata(F.col("new")))
     d = d.withColumn("old", rx.rst_align_to(rx.rst_initnodata(rx.rst_fromfile(F.lit(old_vrt), None, old_wkt, UTM)), F.col("new")))
     res = float(g.res * BLOCK)

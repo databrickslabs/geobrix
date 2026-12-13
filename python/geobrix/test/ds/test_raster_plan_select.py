@@ -98,7 +98,9 @@ WINDOWS = {
 
 @pytest.mark.parametrize("virtual", ["false", "true"])
 @pytest.mark.parametrize("size,opts,want", WINDOWS.values(), ids=WINDOWS.keys())
-def test_windows_and_tiles_are_planned_inside_the_raster(tmp_path, size, opts, want, virtual):
+def test_windows_and_tiles_are_planned_inside_the_raster(
+    tmp_path, size, opts, want, virtual
+):
     """The same windows whether the tiles are materialized or virtual (the default): a virtual read with `windows` used to
     plan one whole-file tile and drop the windows."""
     parts = plan(raster(tmp_path, *size), virtualTiles=virtual, **opts)

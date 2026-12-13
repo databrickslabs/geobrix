@@ -407,17 +407,31 @@ def drop_stripe_blocks(profile: dict) -> dict:
 
 
 def source_profile(
-    profile: dict, *, unless_jpeg: bool = False, driver: Optional[str] = None
+    profile: dict,
+    *,
+    unless_jpeg: bool = False,
+    driver: Optional[str] = None,
+    source_driver: Optional[str] = None,
 ) -> dict:
     """The profile of a source dataset, cleaned to be the base of a new GTiff.
 
     The one place a writer starts from a source's ``profile``: :func:`drop_ycbcr` (a YCbCr
     ``photometric`` is valid only with JPEG; ``unless_jpeg`` as there) and
-    :func:`drop_stripe_blocks` (the strip width of an untiled source). Every other key is kept,
+    :func:`drop_stripe_blocks` (the strip width of an untiled source), and a VRT source's block layout (its cache unit, which
+    a GTiff can refuse; ``source_driver`` names the source's driver when the caller has already set the profile's to GTiff).
+    Every other key is kept,
     except that for a ``driver`` that takes no codec options (PNG, JPEG; see
     :func:`creation_opts`) the source's own codec keys go too.
     """
     prof = drop_stripe_blocks(drop_ycbcr(profile, unless_jpeg=unless_jpeg))
+    if str(source_driver or prof.get("driver", "")).upper() == "VRT":
+        # a VRT's blocks are its cache unit, not a file layout: GDAL gives a VRT under 128 pixels a side a block of its own
+        # size (100 rows, say), which a GTiff refuses (a tile side must be a multiple of 16). The new file takes its own layout.
+        prof = {
+            k: v
+            for k, v in prof.items()
+            if k not in ("tiled", "blockxsize", "blockysize")
+        }
     if str(driver).upper() in _NO_CODEC_OPTION_DRIVERS:
         prof = {k: v for k, v in prof.items() if k not in _CODEC_KEYS}
     return prof

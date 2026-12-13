@@ -271,6 +271,10 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **[`raster_gbx`](../../readers/raster.mdx) `windows` now gives one virtual tile per window.**
   - Virtual tiles are the default. Before, a virtual read with `windows` gave one tile of the whole file, and the windows were dropped.
   - A read of a county-sized mosaic by its windows now spreads over the tasks: each row is a window, and its pixels are read where it is used.
+  - With a `.vrt` path, `windows` and `tileSize` are pixels of the mosaic: the VRT is read as one raster. Before, they were applied to each member in the member's own pixels, so a window past the first member was dropped and another came back once per member.
+  - A window of a VRT smaller than 128 pixels a side is written as a GeoTIFF again: the VRT's block size is no longer carried into the tile.
+  - A VRT read as one raster is checked first: every source, overview, mask and warp source it names (nested VRTs too) must be local, unless remote paths are allowed, and a VRT kind other than a plain or warped mosaic is refused with a `Fix:`. Its open and reads run with GDAL kept off the network.
+  - Documented: a directory gives files × windows, duplicate windows are kept, a negative offset is clipped to 0, and `manifest` / `tilesTable` rows keep their own windows.
 
 ## Visualization {#vizx}
 

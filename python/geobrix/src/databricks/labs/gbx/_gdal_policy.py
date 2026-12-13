@@ -558,6 +558,33 @@ def data_path(path, what: str = "a path from data"):
     )
 
 
+# GDAL settings under which no curl-based handler (/vsicurl/, /vsis3/, /vsigs/, the HTTP driver ...) reaches a network:
+# every name is refused by its extension before a request, and a request that got past that goes to a closed local port
+# with no retry. For an open that lets GDAL resolve references the gate does not walk itself (a VRT read as one raster).
+NO_NETWORK = {
+    "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".gbx-no-network",
+    "GDAL_HTTP_PROXY": "127.0.0.1:9",
+    "GDAL_HTTPS_PROXY": "127.0.0.1:9",
+    "GDAL_HTTP_MAX_RETRY": "0",
+    "GDAL_HTTP_TIMEOUT": "2",
+    "GDAL_HTTP_CONNECTTIMEOUT": "2",
+}
+
+
+@contextlib.contextmanager
+def no_network():
+    """The block runs with GDAL kept off the network (``NO_NETWORK``) unless remote paths are allowed here
+    (``remote_paths_allowed``): the guard for an open whose file can name more files than the gate checks.
+    """
+    if remote_paths_allowed():
+        yield
+        return
+    import rasterio
+
+    with rasterio.Env(**NO_NETWORK):
+        yield
+
+
 def enabled() -> bool:
     """False when the one switch is set to off in the environment."""
     return os.environ.get(ENV, "").strip().lower() != "off"

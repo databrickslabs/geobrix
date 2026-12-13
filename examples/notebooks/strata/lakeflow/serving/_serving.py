@@ -53,6 +53,8 @@ READ_TABLES = [
     "assets", "wells", "wells_h3", "wells_slope", "silver_federal_land", "silver_pipelines", "silver_roads", "silver_watersheds", "monster_chips",
     "lod_federal_land", "lod_pipelines", "lod_roads", "lod_watersheds", "rasters", "aoi_raster_stats_preset", "tiles", "tiles_mvt", "tiles_png",
     "tiles_webp", "gauges_latest", "telemetry", "telemetry_raw",
+    # the raster act's tables (terrain_tiles and change make them, before serving)
+    "aoi_products", "change_polygons", "change_summary", "viewshed_summary",
 ]
 FUNCTIONS = ["screen_aoi", "wells_on_slope", "steep_wells_by_watershed", "assets_near", "latest_readings", "tile", "aoi_raster_stats"]
 # `screen_aoi` calls `aoi_raster_stats`, which calls these: the caller needs `EXECUTE` on them too
@@ -306,6 +308,8 @@ def pg_statements():
 PG_READ = ["wells_sync", "federal_land_sync", "aoi_watersheds_sync", "wells_geo", "federal_land_geo", "aoi_watersheds_geo"]
 PG_WRITE = ["saved_aoi", "annotation"]
 PG_SEQUENCES = ["saved_aoi_id_seq", "annotation_id_seq"]
+# synced tables of the scale tier, granted when they are there (the strata_lf_scale job makes them)
+PG_READ_IF_PRESENT = ["scale_screening_sync"]
 
 
 def pg_grants(role):

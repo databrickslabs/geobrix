@@ -199,6 +199,42 @@ def test_the_scale_tables_are_granted_when_they_exist_and_left_alone_when_they_d
     assert any(s.startswith("SHOW GRANTS") and "scale_stats" in s for s in sql.log)
 
 
+def test_the_grants_cover_every_table_and_function_the_app_reads():
+    """Each `<schema>.<name>` the app's queries and routes read is granted, always or when the scale tier made it: an object left out
+    is a step that fails as the app's service principal (INSUFFICIENT_PERMISSIONS), while it works for the deployer."""
+    app = Path(__file__).resolve().parents[4] / "apps" / "strata"
+    names = set()
+    for f in [*(app / "config" / "queries").glob("*.sql"), *(app / "server").rglob("*.ts")]:
+        if "__tests__" in f.parts:
+            continue
+        names |= set(re.findall(r"schema(?: \|\| '|\})\.([a-z][a-z0-9_]+)", f.read_text()))
+    names -= {"tiles"}  # the tile route reads the view through its own query, granted as a table
+    granted = set(S.READ_TABLES) | set(S.FUNCTIONS) | set(T.SCALE_TABLES) | set(T.SCALE_FUNCTIONS)
+    assert names and names - granted == set(), sorted(names - granted)
+
+
+def test_the_scale_function_and_the_products_volume_are_granted_when_they_exist():
+    class Present(FakeSql):
+        def run(self, statement, params=None, limit_s=0):
+            if "information_schema.volumes" in statement:
+                self.log.append(statement)
+                return [{"n": "products"}], 1.0
+            if statement.startswith("SHOW GRANTS") and " ON VOLUME " in statement:
+                self.log.append(statement)
+                return [{"ActionType": "READ VOLUME"}], 1.0
+            return super().run(statement, params, limit_s)
+
+    n = S.securables(C, "cat.sch_gbx")
+    sql = Present(n["table"], [*n["function"], "cat.sch.scale_screened"])
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+    assert f"GRANT EXECUTE ON FUNCTION cat.sch.scale_screened TO `{APP_ID}`" in sql.log
+    assert f"GRANT READ VOLUME ON VOLUME cat.sch.`products` TO `{APP_ID}`" in sql.log
+    assert any(x.startswith("SHOW GRANTS") and "ON FUNCTION cat.sch.scale_screened" in x for x in sql.log)
+    sql = world()  # neither there: neither granted
+    T.grants(sql, None, S, C, APP_ID, "cat.sch_gbx", log=lambda m: None)
+    assert not any("scale_screened" in x or "`products`" in x for x in sql.log if x.startswith("GRANT"))
+
+
 def test_grants_fail_naming_what_is_missing_before_granting_any():
     n = S.securables(C, "cat.sch_gbx")
     sql = FakeSql([t for t in n["table"] if not t.endswith("gauges_latest")], [f for f in n["function"] if not f.endswith("screen_aoi")])
@@ -334,9 +370,12 @@ def test_the_postgres_grant_fails_naming_a_missing_table_before_any_grant():
 
 
 def test_the_postgres_grant_runs_and_is_checked():
-    conn = FakeConn()
+    conn = FakeConn(absent=["scale_screening_sync"])
     lb_with(conn).grant(S, APP_ID)
     assert len([s for s, _ in conn.log if s.startswith("GRANT")]) == len(S.pg_grants(APP_ID))
+    conn = FakeConn()  # the scale tier's synced table is there: SELECT on it too
+    lb_with(conn).grant(S, APP_ID)
+    assert [s for s, _ in conn.log if s.startswith("GRANT")][-1] == f'GRANT SELECT ON public.scale_screening_sync TO "{APP_ID}"'
     with pytest.raises(RuntimeError, match="still cannot"):
         lb_with(FakeConn(has_privilege=False)).grant(S, APP_ID)
 

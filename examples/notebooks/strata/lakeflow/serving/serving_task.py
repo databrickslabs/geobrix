@@ -472,6 +472,11 @@ class Lakebase:
             cur = conn.cursor()
             for st in S.pg_grants(role):
                 cur.execute(st)
+            for t in getattr(S, "PG_READ_IF_PRESENT", []):  # a scale synced table, when the scale tier made it
+                cur.execute("SELECT to_regclass(%s)", (f"{S.PG_SCHEMA}.{t}",))
+                if cur.fetchone()[0] is not None:
+                    cur.execute(f'GRANT SELECT ON {S.PG_SCHEMA}.{t} TO "{role}"')
+                    self.log(f"LAKEBASE postgres: SELECT on {t} granted")
             cur.execute(
                 "SELECT has_table_privilege(%s, 'public.saved_aoi', 'INSERT') AND has_table_privilege(%s, 'public.wells_sync', 'SELECT')", (role, role)
             )
@@ -743,17 +748,33 @@ def volume_grants(S, application_id, gbx_wheel):
     ]
 
 
-SCALE_TABLES = ("scale_stats", "scale_summary", "bigger_runs", "scale_cost")
+SCALE_TABLES = (
+    "scale_stats", "scale_summary", "bigger_runs", "scale_cost",
+    # the scale tier's screening and change, read by the Three engines and Raster steps
+    "scale_aoi", "scale_screening", "scale_screening_run", "scale_change_summary", "scale_change_polygons",
+)
+SCALE_FUNCTIONS = ("scale_screened",)
+# the Volume of the lease products (terrain_tiles makes it); the app streams a product from it through the Files API
+PRODUCTS_VOLUME = "products"
 
 
 def scale_table_grants(sql, S, c, application_id):
-    """`SELECT` on the scale tables that exist (the scale_stats task makes them, and it may not have run yet)."""
+    """`SELECT` on the scale tables that exist and `EXECUTE` on the scale functions that exist (the scale_stats task and the scale tier
+    make them, and they may not have run yet), and `READ VOLUME` on the products Volume when it is there."""
     s = S.schema_fq(c)
     cat, sch = s.split(".")
     rows, _ = sql.run(f"SELECT table_name AS n FROM {cat}.information_schema.tables WHERE table_schema = '{sch}'")
     have = {r["n"] for r in rows}
+    fns, _ = sql.run(f"SELECT routine_name AS n FROM {cat}.information_schema.routines WHERE routine_schema = '{sch}'")
+    have_fn = {r["n"] for r in fns}
+    vols, _ = sql.run(f"SELECT volume_name AS n FROM {cat}.information_schema.volumes WHERE volume_schema = '{sch}'")
+    have_vol = {r["n"] for r in vols}
     to = S.principal(application_id)
-    return [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in SCALE_TABLES if t in have]
+    out = [(f"table {s}.{t}", f"GRANT SELECT ON TABLE {s}.{t} TO {to}") for t in SCALE_TABLES if t in have]
+    out += [(f"function {s}.{f}", f"GRANT EXECUTE ON FUNCTION {s}.{f} TO {to}") for f in SCALE_FUNCTIONS if f in have_fn]
+    if PRODUCTS_VOLUME in have_vol:
+        out.append((f"volume {s}.`{PRODUCTS_VOLUME}`", f"GRANT READ VOLUME ON VOLUME {s}.`{PRODUCTS_VOLUME}` TO {to}"))
+    return out
 
 
 def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
@@ -801,11 +822,12 @@ def grants(sql, lb, S, c, application_id, gbx_schema, log=say, gbx_wheel=""):
         rows, _ = sql.run(f"SHOW GRANTS {p} ON {securable} {name}")
         if not ({want, "ALL PRIVILEGES"} & privileges_of(rows)):
             absent.append(what)
+    want_of = {"volume": "READ VOLUME", "table": "SELECT", "function": "EXECUTE"}
     for what, statement in extra:
         kind, name = what.split(" ", 1)
-        if kind in ("volume", "table"):
+        if kind in want_of:
             rows, _ = sql.run(f"SHOW GRANTS {p} ON {kind.upper()} {name}")
-            if not ({"READ VOLUME" if kind == "volume" else "SELECT", "ALL PRIVILEGES"} & privileges_of(rows)):
+            if not ({want_of[kind], "ALL PRIVILEGES"} & privileges_of(rows)):
                 absent.append(what)
     if absent:
         raise RuntimeError(f"the grants ran but the principal does not hold them on: {absent}")

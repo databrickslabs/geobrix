@@ -242,7 +242,8 @@ def derive(spark, c, vint):
         otsu_value, otsu_q = C.otsu_rank(hists[ref][0], lo_b, hi_b)
         say(f"OTSU {ref}: the stable bare ground of the older flight splits at brightness {otsu_value:.1f}, rank {otsu_q:.3f}")
         sensitivity = {}
-        for q in sorted({*C.SENSITIVITY, C.BRIGHT_QUANTILE}):
+        on = bool(C.SENSITIVITY or C.NDVI_BARE_SENSITIVITY or C.RANK_TOL_SENSITIVITY)
+        for q in sorted({*C.SENSITIVITY, C.BRIGHT_QUANTILE}) if on else ():
             cals_q, _ = calibrations(info, hists, flights, q)
             sensitivity[q] = quick_summary(spark, c, info, cals_q, f"q{int(round(q * 100))}")
             say(f"SENSITIVITY quantile {q:g}: " + "; ".join(f"{k}: {a:.2f} acres, {p} pads, {w} without a well" for k, (a, p, w) in sensitivity[q].items()))
@@ -250,7 +251,7 @@ def derive(spark, c, vint):
         choice = quantile_choice(otsu_value, otsu_q, sensitivity)
         say(f"QUANTILE {C.BRIGHT_QUANTILE:g}: {choice}")
         # NDVI_BARE: the stable ground and the rule are made again at each value (the shift does not depend on it)
-        bare_sens = {C.NDVI_BARE: sensitivity[C.BRIGHT_QUANTILE]}
+        bare_sens = {C.NDVI_BARE: sensitivity[C.BRIGHT_QUANTILE]} if on else {}
         for nb in C.NDVI_BARE_SENSITIVITY:
             hists_b, stable_b = {}, {}
             for name, v in info.items():
@@ -260,7 +261,7 @@ def derive(spark, c, vint):
             bare_sens[nb] = quick_summary(spark, c, info, cals_b, f"b{int(round(nb * 1000))}")
             say(f"SENSITIVITY NDVI_BARE {nb:g}: " + "; ".join(f"{k}: {a:.2f} acres, {p} pads, {w} without a well" for k, (a, p, w) in bare_sens[nb].items()))
         # SHARED_RANK_TOL: a lease is run again only where the tolerance changes its older bar
-        tol_sens = {C.SHARED_RANK_TOL: {"sources": sources, "numbers": sensitivity[C.BRIGHT_QUANTILE]}}
+        tol_sens = {C.SHARED_RANK_TOL: {"sources": sources, "numbers": sensitivity[C.BRIGHT_QUANTILE]}} if on else {}
         for t in C.RANK_TOL_SENSITIVITY:
             cals_t, sources_t = calibrations(info, hists, flights, C.BRIGHT_QUANTILE, tol=t)
             same = all(abs(cals_t[k].bright_old_min - cals[k].bright_old_min) < 1e-9 for k in cals)
@@ -348,7 +349,7 @@ def quantile_choice(otsu_value, otsu_q, sensitivity):
     and how much the hero's numbers move across the quantiles tried."""
     hero = {q: v.get("hero") for q, v in sensitivity.items() if v.get("hero")}
     qs = sorted(hero)
-    spread = ""
+    spread = "; the sensitivity passes were not run (change_sensitivity=true runs them)" if not qs else ""
     if len(qs) > 1:
         lo, hi = hero[qs[0]], hero[qs[-1]]
         spread = f"; across quantiles {qs[0]:g}-{qs[-1]:g} the hero moves from {lo[0]:.1f} to {hi[0]:.1f} acres and {lo[1]} to {hi[1]} pads"
@@ -541,7 +542,14 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     _config.add_cfg_args(ap)
     ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs all")
+    ap.add_argument("--sensitivity", default="false", help="true runs the rule again at the values of change.SENSITIVITY_ON (a calibration run); off by default")
     return ap.parse_args(argv)
+
+
+def set_sensitivity(on):
+    """Turn the sensitivity passes on (the values of `C.SENSITIVITY_ON`) or off (none), for this run."""
+    for name, values in C.SENSITIVITY_ON.items():
+        setattr(C, name, tuple(values) if on else ())
 
 
 def main(argv=None):
@@ -564,6 +572,8 @@ def main(argv=None):
     for w, (oy, of, ny, nf) in vint.items():
         say(f"VINTAGES {w}: {oy} ({len(of)} files) and {ny} ({len(nf)} files)")
     if "derive" in steps:
+        set_sensitivity(str(ns.sensitivity).strip().lower() in ("1", "true", "yes"))
+        say(f"SENSITIVITY passes: {'on' if C.SENSITIVITY else 'off'}")
         derive(spark, c, vint)
     if "polygons" in steps:
         polygons(spark, c, vint)

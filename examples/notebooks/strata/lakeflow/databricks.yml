@@ -70,6 +70,9 @@ variables:
   terrain_steps: {default: ""}
   # The change task's steps (derive, polygons, tiles, publish, check), as a comma list. Empty runs all.
   change_steps: {default: ""}
+  # "true" makes the change task a calibration run: it also runs the rule at the other values of its thresholds and stores their
+  # numbers in change_calibration (about 25 minutes more on the hero). Off by default, and off for a scale run.
+  change_sensitivity: {default: "false"}
   # The scale_stats task's steps (stats, runs), as a comma list. Empty runs both.
   scale_steps: {default: ""}
   # The data tier. hero (the default) is one lease-sized window: about 4 GB of imagery, a few dollars, about 30 minutes. core adds Loving and Ward
@@ -301,6 +304,8 @@ resources:
               - ${var.volume}
               - "--steps"
               - ${var.change_steps}
+              - "--sensitivity"
+              - ${var.change_sensitivity}
           environment_key: strata_env
         # The Zerobus target table telemetry_raw. Run it before the first update of the telemetry pipeline.
         - task_key: telemetry_setup

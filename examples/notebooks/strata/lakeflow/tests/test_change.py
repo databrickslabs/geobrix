@@ -469,6 +469,15 @@ def test_the_change_task_imports_and_names_its_steps():
     task = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(task)
     assert task.STEPS == ("derive", "polygons", "tiles", "publish", "check")
+    # the sensitivity passes are off unless a calibration run asks for them
+    assert C.SENSITIVITY == C.NDVI_BARE_SENSITIVITY == C.RANK_TOL_SENSITIVITY == ()
+    assert task.parse_args([]).sensitivity == "false"
+    task.set_sensitivity(True)
+    try:
+        assert task.C.SENSITIVITY == (0.70, 0.80) and task.C.NDVI_BARE_SENSITIVITY == (0.02, 0.04)
+    finally:
+        task.set_sensitivity(False)
+    assert task.C.SENSITIVITY == () and task.C.RANK_TOL_SENSITIVITY == ()
     assert "gbx_rst_histogram" in task.GBX_FUNCTIONS and "gbx_calls" in task.CALIBRATION_COLUMNS
 
 
@@ -485,4 +494,5 @@ def test_the_bare_test_and_the_tolerance_are_parameters_of_the_rule():
     _, tight = C.older_bars(hists, flights, tol=0.05)
     _, loose = C.older_bars(hists, flights, tol=0.30)
     assert "own" in tight["escarpment"] and loose["escarpment"].startswith("shared")
-    assert set(C.NDVI_BARE_SENSITIVITY) == {0.02, 0.04} and set(C.RANK_TOL_SENSITIVITY) == {0.05, 0.15}
+    on = C.SENSITIVITY_ON
+    assert on["NDVI_BARE_SENSITIVITY"] == (0.02, 0.04) and on["RANK_TOL_SENSITIVITY"] == (0.05, 0.15) and on["SENSITIVITY"] == (0.70, 0.80)

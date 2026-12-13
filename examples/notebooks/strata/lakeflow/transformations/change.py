@@ -33,7 +33,7 @@ change:
   its older flight is the same day and its own stable bare ground puts the bar within `SHARED_RANK_TOL` of that quantile (one day
   is one flight, not the same ground); otherwise that lease takes its own quantile (`bar_source` in `change_calibration` says
   which). `BRIGHT_QUANTILE` is checked against the pixels each run: Otsu's split of the reference lease's stable bare ground
-  (`otsu_rank`) and the numbers at the quantiles of `SENSITIVITY` are kept in `change_calibration`. For each lease, the newer flight's bar is the brightness of the lease's stable bare ground in
+  (`otsu_rank`) is kept in `change_calibration`, and a calibration run (`change_sensitivity=true`) keeps the numbers at the values of `SENSITIVITY_ON` there too. For each lease, the newer flight's bar is the brightness of the lease's stable bare ground in
   the newer flight at the same rank as the older bar (quantile matching): the bar follows each newer flight's own radiometry. All
   of it is GeoBrix histograms (`gbx_rst_histogram`), worked out at run time for whatever lease the presets name.
 
@@ -65,9 +65,16 @@ OLD_MARGIN_M = 3.0  # the older window reaches this far past the tile, so the wa
 # A pixel greener than this is a shrub: a block is bare when none of its 16 pixels is (on the newer flight's NDVI scale).
 NDVI_BARE = 0.03
 BRIGHT_QUANTILE = 0.75  # the older flight's bar: this quantile of the reference lease's stable bare ground
-SENSITIVITY = (0.70, 0.80)  # the quantiles the task also runs, so the effect of BRIGHT_QUANTILE is in the table
-NDVI_BARE_SENSITIVITY = (0.02, 0.04)  # the same for NDVI_BARE (the stable ground and the rule are both made again at each)
-RANK_TOL_SENSITIVITY = (0.05, 0.15)  # the same for SHARED_RANK_TOL (only a lease whose decision changes is run again)
+# The values a calibration run also tries, so the effect of each threshold is in change_calibration. Off by default (a scale run
+# must not pay for them): the change task's `--sensitivity true` (bundle variable `change_sensitivity`) turns them on.
+SENSITIVITY_ON = {
+    "SENSITIVITY": (0.70, 0.80),  # BRIGHT_QUANTILE
+    "NDVI_BARE_SENSITIVITY": (0.02, 0.04),  # NDVI_BARE (the stable ground and the rule are both made again at each)
+    "RANK_TOL_SENSITIVITY": (0.05, 0.15),  # SHARED_RANK_TOL (only a lease whose decision changes is run again)
+}
+SENSITIVITY = ()
+NDVI_BARE_SENSITIVITY = ()
+RANK_TOL_SENSITIVITY = ()
 REFERENCE_WINDOW = "pad_window"  # the lease whose stable bare ground sets the bar on the older flight
 # the histograms of the calibration: (buckets, low, high)
 BRIGHT_HIST = (1024, 0.0, 256.0)

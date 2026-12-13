@@ -5,7 +5,7 @@
 - `dns`   the host name does not resolve (a private DNS, or a host that moved);
 - `tcp`   no TCP connection on 443 in the time allowed (an egress firewall, or a host that drops cloud address ranges);
 - `tls`   the TCP connection opens and the TLS handshake fails (a host or a middlebox that closes it: `UNEXPECTED_EOF`);
-- `http`  TLS works and the server answers 5xx (down);
+- `http`  TLS works and the server answers 5xx (down) or 404/410 (the file moved);
 - `ok`    any other answer: the network path and the server are there (an API root may say 403 or 405 to a bare GET, and the land
           task's own requests carry what it needs).
 
@@ -100,7 +100,7 @@ def probe(url, timeout=20.0):
         tls.close()
     status = head[0] if head else "no status line"
     code = int(status.split()[1]) if len(status.split()) > 1 and status.split()[1].isdigit() else 0
-    stage = "ok" if 0 < code < 500 else "http"
+    stage = "ok" if 0 < code < 500 and code not in (404, 410) else "http"
     return stage, f"{proto} {cipher}; {status} in {time.time() - t0:.1f}s"
 
 

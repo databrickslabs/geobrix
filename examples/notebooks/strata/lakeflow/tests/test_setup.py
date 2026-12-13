@@ -335,7 +335,7 @@ def test_an_answer_below_500_counts_as_reachable(monkeypatch):
 
     monkeypatch.setattr(reach.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("1.2.3.4", 443))])
     monkeypatch.setattr(reach.socket, "create_connection", lambda *a, **k: Sock())
-    for status, stage in (("200 OK", "ok"), ("403 Forbidden", "ok"), ("503 Service Unavailable", "http")):
+    for status, stage in (("200 OK", "ok"), ("403 Forbidden", "ok"), ("404 Not Found", "http"), ("503 Service Unavailable", "http")):
         monkeypatch.setattr(ssl.SSLContext, "wrap_socket", lambda self, sock, server_hostname=None, do_handshake_on_connect=True, s=status: Tls(s))
         assert reach.probe("https://h.example/x")[0] == stage, status
 

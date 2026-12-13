@@ -59,9 +59,11 @@ def test_the_preshow_and_reset_jobs_install_no_wheel_so_they_start_fast():
 
 def test_the_run_target_makes_its_warehouse_and_ships_the_app_with_the_bundle():
     run = BUNDLE["targets"]["run"]
-    wh = run["resources"]["sql_warehouses"]["strata_sql"]
-    assert wh["enable_serverless_compute"] is True and wh["warehouse_type"] == "PRO" and wh["auto_stop_mins"] <= 15
-    assert run["variables"]["warehouse_id"] == "${resources.sql_warehouses.strata_sql.id}"
+    # the demo's own serverless warehouse, in every target, so the DBSQL timings are its own
+    wh = BUNDLE["resources"]["sql_warehouses"]["strata_sql"]
+    assert wh["enable_serverless_compute"] is True and wh["warehouse_type"] == "PRO" and wh["cluster_size"] == "2X-Small" and wh["auto_stop_mins"] == 10
+    for target in ("dev", "run"):
+        assert BUNDLE["targets"][target]["variables"]["warehouse_id"] == "${resources.sql_warehouses.strata_sql.id}", target
     assert run["variables"]["app_source_path"] == "${workspace.file_path}/apps/strata"
     assert run["sync"]["paths"] == [".", "../../../apps/strata"]
     assert "../../../apps/strata/client/src/generated/sources.json" in run["sync"]["include"]

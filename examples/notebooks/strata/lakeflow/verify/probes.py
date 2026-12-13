@@ -307,7 +307,10 @@ def check_warehouse_warm(w, spark, cfg, wait_s=180):
         wh = _warehouse(w, wid)
     if wh.get("state") != "RUNNING":
         return Check("warehouse", "missing", f"{wh.get('name')} is {wh.get('state')} after {wait_s}s")
-    return Check("warehouse", "ok", f"{wh.get('name')} RUNNING ({wh.get('cluster_size')}, warm)")
+    # the warm-up: one statement, so the first query of the talk does not pay the start
+    t1 = time.time()
+    run_sql(w, spark, cfg, "SELECT 1")
+    return Check("warehouse", "ok", f"{wh.get('name')} RUNNING ({wh.get('cluster_size')}): warm in {time.time() - t0:.0f}s, first statement {time.time() - t1:.1f}s")
 
 
 def check_rt_preshow(w, spark, cfg):

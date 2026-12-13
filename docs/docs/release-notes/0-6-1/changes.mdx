@@ -121,7 +121,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 - **[`gbx_rst_mapalgebra`](../../api/raster-functions.mdx#rst_mapalgebra) makes a pixel NoData where any band of any input is NoData.**
   - Before, only the bands the expression named counted: `"A"` over two tiles kept `A` where `B` was NoData, and a 4-band tile read as `A_band` 4 and `B_band` 3 ignored the NoData of bands 1 and 2.
   - NoData is a band's own NoData value. A band whose NoData is NaN is NoData where it holds NaN. A band with no NoData value is never NoData: an infinity or a NaN in it is data, and the pixel keeps the value the expression gives.
-  - The bands the expression does not name are tested after GDAL evaluates it, in one read of each input. The cost is that read, paid only for bands that declare a NoData value. A 224-band 256 x 256 tile read as `"A"` takes 0.19 s, against 0.08 s when only band 1 is tested.
+  - The bands the expression does not name are tested after GDAL evaluates it, in one read of each input. The cost is that read, paid only for bands that declare a NoData value. The bands are read in groups that fit the memory budget. A 224-band 256 x 256 Float32 tile read as `"A"` takes 0.26 s, against 0.08 s when only band 1 is tested.
   - The same on every level, in a session and on Unity Catalog. Only map algebra changes: the spectral indices and `gbx_rst_threshold` test the bands their formula reads.
 
 ### Point sampling {#raster-sampling}

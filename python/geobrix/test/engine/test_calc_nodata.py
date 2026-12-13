@@ -130,3 +130,69 @@ def test_a_many_band_tile_is_masked_where_an_unnamed_band_is_nodata(engine, band
     z[bands - 1, 3, 3] = -9999
     out, _ = _out(run.run(CALC, [_tile(z, -9999.0)], {"expression": "A"}))
     assert out[3, 3] == -9999 and (out == -9999).sum() == 1 and out[0, 0] == z[0, 0, 0]
+
+
+def test_the_unnamed_band_reads_stay_inside_the_budget(engine, tmp_path, monkeypatch):
+    """400 float64 bands, a 1 MiB budget: every read of the unnamed bands holds at most the mask's share of it, and the
+    NoData of the last band still reaches the output."""
+    from types import SimpleNamespace
+
+    import rasterio
+    from rasterio.transform import from_origin
+
+    w = h = 64
+    z = np.random.default_rng(2).random((400, h, w))
+    z[399, 5, 7] = -9999.0
+    src = str(tmp_path / "stack.tif")
+    with rasterio.open(
+        src,
+        "w",
+        driver="GTiff",
+        width=w,
+        height=h,
+        count=400,
+        dtype="float64",
+        nodata=-9999.0,
+        crs="EPSG:32615",
+        transform=from_origin(0, 0, 1, 1),
+    ) as d:
+        d.write(z)
+    out = str(tmp_path / "out.tif")
+    with rasterio.open(
+        out,
+        "w",
+        driver="GTiff",
+        width=w,
+        height=h,
+        count=1,
+        dtype="float32",
+        nodata=-9999.0,
+        crs="EPSG:32615",
+        transform=from_origin(0, 0, 1, 1),
+    ) as d:
+        d.write(z[:1].astype("float32"))
+    sizes = []
+    real = run._read_bands
+
+    def spy(*a, **k):
+        arr = real(*a, **k)
+        sizes.append(arr.nbytes)
+        return arr
+
+    monkeypatch.setattr(run, "_read_bands", spy)
+    budget = 1 << 20
+    run._mask_unnamed(
+        run._gdal(),
+        CALC,
+        ["--input=A=" + src, "--calc=A[1]"],
+        [src],
+        [SimpleNamespace(bands=400)],
+        out,
+        budget,
+    )
+    block = budget // run._MASK_BAND_SHARE
+    assert sizes and max(sizes) <= block, (max(sizes), block)
+    assert sum(sizes) == 399 * w * h * 8  # every unnamed band read once
+    with rasterio.open(out) as d:
+        a = d.read(1)
+    assert a[5, 7] == -9999.0 and (a == -9999.0).sum() == 1

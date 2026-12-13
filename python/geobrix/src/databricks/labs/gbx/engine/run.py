@@ -1878,15 +1878,47 @@ def _output_in(folder: str, tokens, out: str, shown) -> tuple:
     return [f"--output={moved}" if t == f"--output={out}" else t for t in tokens], moved
 
 
+def _read_bands(ds, xoff, yoff, xsize, ysize, w, n, bands):
+    """`bands` of `ds` over the window, read onto `n` rows of `w` pixels (GDAL resamples when the window is another size), as
+    a `(len(bands), n, w)` array of the bands' own type."""
+    import numpy as np
+
+    arr = ds.ReadAsArray(
+        xoff, yoff, xsize, ysize, buf_xsize=w, buf_ysize=n, band_list=list(bands)
+    )
+    return np.asarray(arr).reshape(len(bands), n, w)
+
+
+def _unnamed_groups(gdal, sources, w: int, block: int):
+    """`[(ds, [(band, nodata)])]` with each source's bands split into groups whose one row (`w` pixels of each band, at the
+    band's own size) fits `block` bytes, and the bytes of one row of the largest group. With no budget (0) one group each.
+    """
+    groups, widest = [], 1
+    for ds, keep in sources:
+        size = max(
+            gdal.GetDataTypeSize(ds.GetRasterBand(b).DataType) // 8 or 8
+            for b, _ in keep
+        )
+        per = max(1, (block // max(1, w * size)) if block else len(keep))
+        for k in range(0, len(keep), per):
+            part = keep[k : k + per]
+            groups.append((ds, part))
+            widest = max(widest, w * size * len(part))
+    return groups, widest
+
+
 def _mask_unnamed(gdal, fn, tokens, names, props, out: str, budget: int) -> None:
     """Map algebra: make the output NoData where a band its expression does not name is NoData.
 
-    GDAL's `raster calc --propagate-nodata` propagates the NoData of the bands the expression names only. The others are
-    read here after GDAL has run and compared with their own NoData value, all the bands of an input in one read and one
-    vectorised test per band of rows (``_mask_rows`` of the decoded budget): a pixel is NoData where any band of any input
-    is. A band with no NoData value cannot be NoData, so it is not read (a NaN or an infinity in it is data, as GDAL reads
-    it); a band whose NoData is NaN is NoData where it holds NaN. An input whose size differs from the output's (GDAL reads it
-    onto the output's grid) is read the same way through GDAL's own resampling to the output size.
+    GDAL's `raster calc --propagate-nodata` propagates the NoData of the bands the expression names only. The others are read
+    here after GDAL has run and compared with their own NoData value, a vectorised test per read: a pixel is NoData where any
+    band of any input is. A band with no NoData value cannot be NoData, so it is not read (a NaN or an infinity in it is data,
+    as GDAL reads it); a band whose NoData is NaN is NoData where it holds NaN. An input whose size differs from the output's
+    (GDAL reads it onto the output's grid) is read through GDAL's resampling to the output size.
+
+    Every read stays inside the call's decoded budget: the bands are read in groups whose rows fit a share of it
+    (``_MASK_BAND_SHARE``), at each band's own size, and the rows of a block follow the widest group, so a stack of hundreds of
+    float64 bands reads as many groups, never one block of all of them.
     """
     if fn.gdal.alg != "raster calc" or not any(
         a.type == "calc_envelope" for a in fn.gdal.args
@@ -1920,30 +1952,25 @@ def _mask_unnamed(gdal, fn, tokens, names, props, out: str, budget: int) -> None
         band = dst.GetRasterBand(1)
         fill = band.GetNoDataValue()
         w, h = dst.RasterXSize, dst.RasterYSize
-        for row, n in _bands_of_rows(h, _mask_rows(w, h, budget)):
+        block = (budget // _MASK_BAND_SHARE) if budget else 0
+        groups, widest = _unnamed_groups(gdal, sources, w, block)
+        rows = max(1, min(h, block // widest)) if block else h
+        for row, n in _bands_of_rows(h, rows):
             mask = np.zeros((n, w), dtype=bool)
-            for ds, keep in sources:
-                sx, sy = ds.RasterXSize / w, ds.RasterYSize / h
-                win = (
-                    0,
-                    int(round(row * sy)),
-                    ds.RasterXSize,
-                    max(1, int(round(n * sy))),
+            for ds, keep in groups:
+                sy = ds.RasterYSize / h
+                yoff, ysize = int(round(row * sy)), max(1, int(round(n * sy)))
+                ysize = min(ysize, ds.RasterYSize - yoff)
+                arr = _read_bands(
+                    ds, 0, yoff, ds.RasterXSize, ysize, w, n, [b for b, _ in keep]
                 )
-                arr = (
-                    ds.ReadAsArray(
-                        *win, buf_xsize=w, buf_ysize=n, band_list=[b for b, _ in keep]
-                    )
-                    if (sx, sy) != (1.0, 1.0)
-                    else ds.ReadAsArray(0, row, w, n, band_list=[b for b, _ in keep])
-                )
-                arr = np.asarray(arr).reshape(len(keep), n, w)
                 nds = np.array([nd for _, nd in keep], dtype="float64")
                 nan = np.isnan(nds)
                 if (~nan).any():
                     mask |= (arr[~nan] == nds[~nan][:, None, None]).any(axis=0)
                 if nan.any():
                     mask |= np.isnan(arr[nan]).any(axis=0)
+                arr = None
             if mask.any():
                 data = band.ReadAsArray(0, row, w, n)
                 data[mask] = fill
@@ -1954,7 +1981,7 @@ def _mask_unnamed(gdal, fn, tokens, names, props, out: str, budget: int) -> None
         band.FlushCache()
     finally:
         dst = None
-        sources = None
+        sources = groups = None
 
 
 def _carry_output_mask(

@@ -6,7 +6,9 @@ import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { resolveBasemap, type BasemapChoice } from "./basemap";
+import { recording } from "../recording";
 import { flyRequests } from "./flyRequests";
+import { frameOf, pastWindow, WINDOW_NOTE } from "./windowNote";
 import { liveCamera } from "./liveCamera";
 import type { FeatureCard } from "./featureCards";
 import type { MapPoint } from "./controller";
@@ -204,6 +206,12 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     controller?.setCompareSplit?.(split);
   }, [controller, split, swipe]);
   const flights = applied?.changeYears ?? flightYears(applied?.changes);
+  // In a recorded run the tiles of some tilesets are a sample window: where the frame runs past one, say so.
+  const mode = useSyncExternalStore(recording.subscribe, recording.get).mode;
+  const past =
+    mode === "recorded" && live && applied && host.current
+      ? Object.values(applied.tilesets).some((t) => pastWindow(frameOf(live.center, live.zoom, host.current!.clientWidth, host.current!.clientHeight), live.zoom, t))
+      : false;
   const showSlope = (applied?.ids.includes("slope") || (applied?.ids.includes("slope_aoi_s") && !!applied.tilesets.slope_aoi_s)) ?? false;
   // The roads start at z9: a chip is shown where they can be seen.
   const showRoads = (applied?.ids.includes("roads") ?? false) && view.zoom >= ROADS_MINZOOM;
@@ -252,6 +260,11 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
               {NO_WELL_LEGEND}
             </span>
           )}
+        </p>
+      )}
+      {past && (
+        <p className="map-window-note" role="note" data-window-note>
+          {WINDOW_NOTE}
         </p>
       )}
       {swipe && <SwipeHandle split={split} onSplit={setSplit} older={flights.older} newer={flights.newer} />}

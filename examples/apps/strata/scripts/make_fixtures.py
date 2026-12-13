@@ -77,7 +77,13 @@ BASIN = (-104.9, 30.6, -102.8, 32.9)
 # The pad the Act 1 flight lands on (acts.yaml) and the hero AOI, as one raster window; and the escarpment lease (the
 # second preset AOI, config/escarpment_aoi.json) with some margin, as another.
 RASTER_BBOX = (HERO_BOX[0] - 0.1, HERO_BOX[1] - 0.1, HERO_BOX[2] + 0.1, HERO_BOX[3] + 0.1)
-ESCARPMENT_BBOX = (ESC_BOX[0] - 0.03, ESC_BOX[1] - 0.03, ESC_BOX[2] + 0.03, ESC_BOX[3] + 0.03)
+# The escarpment's window holds every frame the talk shows over Lease B at the biggest stage size (the closest view is about 0.15 degrees wide, the viewshed's
+# ring and the 3D view about 0.5): tests (e2e/tilewindows.spec.ts) fail if a frame runs past a window.
+ESC_WINDOW = 0.2
+ESCARPMENT_BBOX = (ESC_BOX[0] - ESC_WINDOW, ESC_BOX[1] - ESC_WINDOW, ESC_BOX[2] + ESC_WINDOW, ESC_BOX[3] + ESC_WINDOW)
+# The terrain (the 3D view, the shaded relief under the viewshed) and the viewshed are cheap per degree, and their steps frame the 10 km ring: a wider window.
+ESC_WIDE = 0.3
+ESCARPMENT_WIDE = (ESC_BOX[0] - ESC_WIDE, ESC_BOX[1] - ESC_WIDE, ESC_BOX[2] + ESC_WIDE, ESC_BOX[3] + ESC_WIDE)
 RASTER_BBOXES = (RASTER_BBOX, ESCARPMENT_BBOX)
 VECTOR_ZOOMS = range(5, 13)
 EXTENT = 4096
@@ -254,6 +260,8 @@ def mvt_tile(z, x, y, layers_merc):
 
 
 def write_archive(path: Path, tiles: dict, tile_type, compression, minzoom, maxzoom, bbox, metadata):
+    # Every archive here but the basin's own is a window of a bigger one: its header box is where it has tiles, and the metadata says so (`strata_window`).
+    metadata = dict(metadata) if path.name == "vector_basin.pmtiles" else {**metadata, "strata_window": "1"}
     with path.open("wb") as f:
         w = Writer(f)
         for tid in sorted(tiles):
@@ -461,22 +469,22 @@ def terrain_png(t):
 
 
 def build_terrain():
-    """terrain.pmtiles: terrain-RGB tiles z8-12 over the escarpment lease and a margin that holds the viewshed's 10 km ring (the real archive is z8-14, 30 MB)."""
-    pad = 0.075
-    box = (ESCARPMENT_BBOX[0] - pad, ESCARPMENT_BBOX[1] - pad, ESCARPMENT_BBOX[2] + pad, ESCARPMENT_BBOX[3] + pad)
+    """terrain.pmtiles: terrain-RGB tiles z8-11 over the escarpment window (the real archive is z8-14, 30 MB). The map draws z11 tiles closer in, as a coarser ground."""
+    box = ESCARPMENT_WIDE
     tiles = {}
-    for z in range(8, 13):
+    for z in range(8, 12):
         for t in mercantile.tiles(*box, [z]):
             tiles[zxy_to_tileid(t.z, t.x, t.y)] = terrain_png(t)
     meta = {"name": "terrain", "format": "png", "encoding": "mapbox"}
-    size = write_archive(OUT / "terrain.pmtiles", tiles, TileType.PNG, Compression.NONE, 8, 12, box, meta)
+    size = write_archive(OUT / "terrain.pmtiles", tiles, TileType.PNG, Compression.NONE, 8, 11, box, meta)
     print(f"terrain.pmtiles {size} bytes, {len(tiles)} tiles")
 
 
 def build_change():
     """change.pmtiles: the change polygons as one MVT layer, gzip, z10-16 (as the pipeline's tiles_mvt writes them)."""
     merc = {CHANGE_LAYER: [{"geom": to_merc(f["geom"]), "props": f["props"]} for f in CHANGE]}
-    west, south, east, north = (min(f["geom"].bounds[0] for f in CHANGE), min(f["geom"].bounds[1] for f in CHANGE), max(f["geom"].bounds[2] for f in CHANGE), max(f["geom"].bounds[3] for f in CHANGE))
+    # The window is the hero lease and 0.1 degrees round it (the frames of the Lease A step at any stage size); a tile where no polygon is has no tile.
+    west, south, east, north = HERO_BOX[0] - 0.1, HERO_BOX[1] - 0.1, HERO_BOX[2] + 0.1, HERO_BOX[3] + 0.1
     tiles = {}
     for z in CHANGE_ZOOMS:
         for t in mercantile.tiles(west, south, east, north, [z]):
@@ -538,7 +546,7 @@ def build_viewshed():
     for z in VIEWSHED_ZOOMS:
         for t in mercantile.tiles(*bbox, [z]):
             tiles[zxy_to_tileid(t.z, t.x, t.y)] = viewshed_png(t, grid)
-    size = write_archive(OUT / "viewshed.pmtiles", tiles, TileType.PNG, Compression.NONE, min(VIEWSHED_ZOOMS), max(VIEWSHED_ZOOMS), bbox, {"name": "viewshed", "format": "png"})
+    size = write_archive(OUT / "viewshed.pmtiles", tiles, TileType.PNG, Compression.NONE, min(VIEWSHED_ZOOMS), max(VIEWSHED_ZOOMS), ESCARPMENT_WIDE, {"name": "viewshed", "format": "png"})
     print(f"viewshed.pmtiles {size} bytes, {len(tiles)} tiles, {int(grid[1].sum())} of {grid[1].size} cells visible")
 
 

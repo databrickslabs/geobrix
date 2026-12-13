@@ -10,6 +10,8 @@ export interface TilesetInfo {
   center: [number, number, number];
   /** Terrain-RGB tiles say how their heights are packed (the archive's own metadata): `mapbox` or `terrarium`. */
   encoding?: "mapbox" | "terrarium";
+  /** A sample window of a bigger archive (a fixture run): the map can look past its box. */
+  window?: boolean;
 }
 
 export interface WellPoint {

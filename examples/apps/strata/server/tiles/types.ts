@@ -15,6 +15,8 @@ export interface TilesetInfo {
   center: [number, number, number];
   /** Terrain-RGB tiles: how the heights are packed, from the archive's metadata. */
   encoding?: "mapbox" | "terrarium";
+  /** The archive is a sample window of a bigger one (a fixture): its box is where it has tiles, not where the data ends. Said by the archive's own metadata (`strata_window`). */
+  window?: boolean;
 }
 
 /** The reference copy of every tileset: PMTiles archives on a Volume, read with range requests. */

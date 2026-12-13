@@ -67,3 +67,19 @@ test("past the first zoom the tiles take over from the dots, and a polygon says 
   await expect(tip).toContainText(`${summary.since_year} to ${summary.to_year}`);
   await expect(tip).toContainText("Nearest well");
 });
+
+test("the note says the tiles are a sample window where the map runs past it, and not at the planned views", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-scale-change"), query: "e2e=1" });
+  await page.waitForFunction(() => !(window as unknown as { __strataMap: Mlmap }).__strataMap.isMoving());
+  const [west, south, east, north] = window_;
+  const jump = (center: [number, number], zoom: number) => page.evaluate(([c, z]) => (window as unknown as { __strataMap: Mlmap }).__strataMap.jumpTo({ center: c, zoom: z }), [center, zoom] as const);
+  // The overview asks for no tiles of the window; the planned close view is inside it.
+  await expect(page.locator("[data-window-note]")).toHaveCount(0);
+  await jump([-103.5, 31.8], 11.4);
+  await page.waitForTimeout(500);
+  await expect(page.locator("[data-window-note]")).toHaveCount(0);
+  // Pushed to the west edge of the window, the frame runs past it.
+  await jump([west, (south + north) / 2], 11.4);
+  await expect(page.locator("[data-window-note]")).toContainText("Sample window");
+  expect(east).toBeGreaterThan(west);
+});

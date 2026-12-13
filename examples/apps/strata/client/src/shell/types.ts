@@ -44,6 +44,11 @@ export interface Step {
   reveals?: number;
   view?: View;
   layers?: string[];
+  /**
+   * A closer view the talk goes to from `view` (a zoom-in to the part worth reading). The camera starts at `view`; this is where the presenter then looks, so the
+   * tiles of a recorded run must cover it. Tests keep a tile window that covers it, with a margin, at every stage size.
+   */
+  zoom_in?: View;
   panel?: string;
   over_map?: boolean;
   /** `wide`: the panel uses the whole stage, two columns, with a compact heading (the engines and the agent). */

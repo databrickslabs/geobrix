@@ -131,10 +131,11 @@ export class PmtilesVolume implements TileVolume {
     if (!h) return null;
     const type = TYPE_NAMES[h.tileType];
     if (!type) return null;
-    const meta = (await a.getMetadata().catch(() => null)) as { encoding?: unknown } | null;
+    const meta = (await a.getMetadata().catch(() => null)) as { encoding?: unknown; strata_window?: unknown } | null;
     const encoding = meta?.encoding === "mapbox" || meta?.encoding === "terrarium" ? meta.encoding : undefined;
     return {
       ...(encoding ? { encoding } : {}),
+      ...(meta?.strata_window === "1" || meta?.strata_window === 1 ? { window: true } : {}),
       tileset,
       type,
       minzoom: h.minZoom,

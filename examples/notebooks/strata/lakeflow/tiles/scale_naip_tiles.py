@@ -128,7 +128,7 @@ def rgb(col):
 
 
 def high_frame(spark, path, jobs):
-    """`(z, x, y, bytes)` of the jobs: each window read at its zoom's pixel size, RGB, `gbx_rst_xyzpyramid` for its zoom, the tiles of its parent kept."""
+    """`(z, x, y, bytes)` of the jobs: each window read at its zoom's pixel size, RGB, `gbx_rst_xyzpyramid` for its zoom, rooted at its parent (the tiles of its margin are not rendered)."""
     from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import functions as F
     from tiles import _raster as T
@@ -139,8 +139,8 @@ def high_frame(spark, path, jobs):
         rows = [(f"{j.z}_{j.pz}_{j.px}_{j.py}", path, j.geom, j.z, j.z, j.pz, j.px, j.py) for j in jobs if j.res == res]
         df = spark.createDataFrame(rows, "job string, path string, geom string, zmin int, zmax int, pz int, px int, py int")
         df = df.repartition(max(1, len(rows)), "job").withColumn("tile", rgb(rx.rst_fromfile(F.col("path"), None, F.col("geom"), "EPSG:4326", res)))
-        out = rx.rst_xyzpyramid(df, "tile", "zmin", "zmax", "WEBP", TILE_SIZE, "bilinear", "auto")
-        parts.append(out.where(F.expr("z >= pz AND shiftright(x, z - pz) = px AND shiftright(y, z - pz) = py")).select("z", "x", "y", "bytes"))
+        out = rx.rst_xyzpyramid(df, "tile", "zmin", "zmax", "WEBP", TILE_SIZE, "bilinear", "auto", "pz", "px", "py")
+        parts.append(out.select("z", "x", "y", "bytes"))
     frame = parts[0]
     for f in parts[1:]:
         frame = frame.unionByName(f)

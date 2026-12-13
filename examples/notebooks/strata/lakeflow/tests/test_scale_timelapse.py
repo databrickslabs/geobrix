@@ -33,6 +33,22 @@ def test_the_tiles_are_one_table_with_a_year_column_and_hero_does_nothing(capsys
     assert "adds nothing" in capsys.readouterr().out
 
 
+def test_the_parent_windows_are_read_at_the_finest_zoom_with_a_small_margin(tmp_path):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    from tiles import _raster as T
+
+    cog = tmp_path / "p.tif"
+    with rasterio.open(cog, "w", driver="GTiff", width=64, height=64, count=1, dtype="uint8", crs="EPSG:32613", transform=from_origin(500000, 3540000, 8, 8)) as d:
+        d.write(np.zeros((1, 64, 64), "uint8"))
+    assert (S.READ_ZOOM, S.MARGIN_ZOOM) == (16, 18) and S.READ_ZOOM == S.ZOOMS[1]
+    jobs = T.shard_jobs(str(cog), T.raster_bounds(str(cog)), S.ZOOMS[0], S.ZOOMS[1], S.PARENT, S.LOW_RES_M, buffer_zoom=S.MARGIN_ZOOM, read_zoom=S.READ_ZOOM)
+    parents = [j for j in jobs if j.owner]
+    assert parents and all(j.res == pytest.approx(T.pixel_res(str(cog), 16)) and 1.9 < j.res < 2.2 for j in parents)
+    assert [j.res for j in jobs if not j.owner] == [S.LOW_RES_M]
+
+
 def test_a_picture_two_pixels_wider_than_the_grid_is_the_windows_picture(tmp_path):
     import numpy as np
     import rasterio

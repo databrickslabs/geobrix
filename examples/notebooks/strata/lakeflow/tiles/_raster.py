@@ -125,14 +125,38 @@ def low_bytes(bounds_4326, low_res, bands=4):
     return int((e - w) * 111_320 * math.cos(lat) / px * (n - s) * 110_574 / px * bands)
 
 
-def shard_jobs(path, bounds_4326, zmin, zmax, parent, low_res, buffer_zoom=None):
+def pixel_res(path, z, size=256):
+    """The size of a pixel of a web tile of zoom `z` where the raster at `path` lies, in the units of its CRS.
+
+    It is the ground width at the latitude of the raster's centre, so a window read at it takes the coarsest overview that is
+    still at least as fine as the tile's own pixel (`gbx_rst_fromfile` `resolution`).
+    """
+    import math
+
+    import rasterio
+
+    west, south, east, north = raster_bounds(path)
+    metres = 40075016.686 * math.cos(math.radians((south + north) / 2)) / (size * 2 ** int(z))
+    with rasterio.open(path) as d:
+        crs = d.crs
+    if crs is not None and crs.is_projected:
+        return metres / crs.linear_units_factor[1]
+    return metres / 111319.49
+
+
+def shard_jobs(path, bounds_4326, zmin, zmax, parent, low_res, buffer_zoom=None, read_zoom=None):
     """The jobs of a pyramid of a raster too big to decode whole: one per tile of zoom `parent`, and one for the zooms above.
 
     A parent job reads the window of its tile plus a margin of one tile of zoom `buffer_zoom` (default `zmax`) and renders
-    the zooms `parent` to `zmax`; only the tiles inside its parent are kept, so each tile is rendered once and has the
-    pixels around it. The low job reads the whole raster at `low_res` metres (from an overview) and renders the zooms
+    the zooms `parent` to `zmax`; only the tiles inside its parent are rendered (`root`), so each tile is rendered once and has
+    the pixels around it. The low job reads the whole raster at `low_res` metres (from an overview) and renders the zooms
     `zmin` to `parent - 1`; a raster too big for that (`low_bytes` over `LOW_JOB_MAX_BYTES`) gets one low job for each tile of
     zoom `zmin`, with the margin of one tile of zoom `parent - 1`.
+
+    `read_zoom` reads each parent window at the pixel size of that zoom (`pixel_res`): a COG gives the coarsest overview that
+    is still that fine, so a z16 tile reads 1.2 m pixels of a 0.6 m picture and not four times as many. None reads the
+    file's own pixels. A margin of a tile of a zoom a few above `zmax` is plenty for the warp's kernel; the tiles of the
+    margin are not rendered.
     """
     import morecantile
     from shapely.geometry import box
@@ -155,10 +179,11 @@ def shard_jobs(path, bounds_4326, zmin, zmax, parent, low_res, buffer_zoom=None)
         zb = zmax if buffer_zoom is None else buffer_zoom
         t = tms.bounds(morecantile.Tile(0, 0, zb))
         margin = max(t.right - t.left, t.top - t.bottom)
+        res = None if read_zoom is None else float(pixel_res(path, read_zoom))
         for tile in tms.tiles(*bounds_4326, [int(parent)]):
             b = tms.bounds(tile)
             geom = box(b.left - margin, b.bottom - margin, b.right + margin, b.top + margin).wkt
-            jobs.append(Job(path, max(zmin, parent), zmax, geom, None, (tile.z, tile.x, tile.y)))
+            jobs.append(Job(path, max(zmin, parent), zmax, geom, res, (tile.z, tile.x, tile.y)))
     return jobs
 
 
@@ -182,7 +207,8 @@ def pyramid_frame(spark, jobs, fmt="PNG", size=256, resampling="bilinear", resca
     """`(z, x, y, bytes)` for each job (`Job`, or a `(path, zmin, zmax)` tuple that reads the whole file).
 
     Each job is a row and the rows are spread by a column (the only way to get a task for each on Serverless). A window is
-    opened as a virtual tile, so only its blocks are read. A whole raster over the read cap (64 MiB decoded on Serverless) is
+    read by `gbx_rst_fromfile` (the blocks of the window only, from the overview its `res` picks), and a job with an owner renders only
+    the tiles under it. A whole raster over the read cap (64 MiB decoded on Serverless) is
     refused by the renderer with a Fix that names the windows: `shard_jobs` makes them, which is how a source the size of
     the basin is rendered.
     """
@@ -200,8 +226,9 @@ def pyramid_frame(spark, jobs, fmt="PNG", size=256, resampling="bilinear", resca
         # a NULL zoom in a tuple column would make the schema ambiguous: the schema is stated
         df = spark.createDataFrame(rows, schema).repartition(len(rows), "job")
         df = df.withColumn("tile", rx.rst_fromfile(F.col("path"), None, F.col("geom"), "EPSG:4326", res))
-        out = rx.rst_xyzpyramid(df, "tile", "zmin", "zmax", fmt, size, resampling, rescale)
-        parts.append(out.where(F.expr("pz IS NULL OR (z >= pz AND shiftright(x, z - pz) = px AND shiftright(y, z - pz) = py)")).select("z", "x", "y", "bytes"))
+        # a window with an owner renders only the tiles under it (its margin's tiles are the neighbours' own); one with none, every tile
+        out = rx.rst_xyzpyramid(df, "tile", "zmin", "zmax", fmt, size, resampling, rescale, "pz", "px", "py")
+        parts.append(out.select("z", "x", "y", "bytes"))
     frame = parts[0]
     for p in parts[1:]:
         frame = frame.unionByName(p)

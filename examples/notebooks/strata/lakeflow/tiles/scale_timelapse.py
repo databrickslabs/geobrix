@@ -49,6 +49,9 @@ PICTURE_PARTS = 4
 SCALES = ("hero", "core", "core_all")
 TILESET, TABLE, TIME_COL = "naip_lease_a", "scale_tiles_timelapse", "year"
 ZOOMS, PARENT, LOW_RES_M = (12, 16), 15, 8.0
+# A parent window is read at the pixel size of the finest zoom, so a COG with overviews gives the 1.2 m one for z16 and not the 0.6 m pixels,
+# and carries a margin of a z18 tile (130 m: some 60 z16 pixels, far past the warp's kernel); the tiles of the margin are not rendered.
+READ_ZOOM, MARGIN_ZOOM = 16, 18
 
 
 def say(msg):
@@ -189,7 +192,7 @@ def tiles(spark, c):
             cog = f"{p['cogs']}/{name}.cog"
             if not picture_ok(cog, NAIP_BBOX):
                 raise SystemExit(f"{cog} is missing or not of the window. Fix: run the scale_timelapse_pictures parts first.")
-            jobs = T.shard_jobs(cog, T.raster_bounds(cog), ZOOMS[0], ZOOMS[1], PARENT, LOW_RES_M)
+            jobs = T.shard_jobs(cog, T.raster_bounds(cog), ZOOMS[0], ZOOMS[1], PARENT, LOW_RES_M, buffer_zoom=MARGIN_ZOOM, read_zoom=READ_ZOOM)
             frames.append(T.pyramid_frame(spark, jobs, fmt="WEBP").withColumn(TIME_COL, F.lit(int(year))))
             say(f"TIMELAPSE {year}: picture {cog} ({os.path.getsize(cog) / 1e6:.0f} MB, {len(files)} files), {len(jobs)} pyramid jobs ({time.time() - t0:.0f}s)")
         frame = frames[0]

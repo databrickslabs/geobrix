@@ -494,6 +494,44 @@ def test_expected_tile_count_matches_a_rendered_pyramid(spark, tmp_path):
     assert im.mode == "RGBA"
 
 
+def test_a_pixel_of_a_zoom_is_its_ground_width_in_the_units_of_the_raster(tmp_path):
+    from tiles import _raster as T
+
+    utm = write_tif(tmp_path / "utm.tif", np.zeros((16, 16), "uint8"), from_origin(X0, Y0, 8, 8))
+    deg = write_tif(tmp_path / "deg.tif", np.zeros((16, 16), "uint8"), from_origin(-105.0, 32.0, 0.001, 0.001), crs=CRS.from_epsg(4326))
+    # z16 at 32 N: 40075016.686 * cos(32 N) / (256 * 2^16) = 2.026 m
+    assert T.pixel_res(utm, 16) == pytest.approx(2.026, abs=0.01)
+    assert T.pixel_res(deg, 16) == pytest.approx(2.026 / 111319.49, rel=0.01)
+    assert T.pixel_res(utm, 15) == pytest.approx(2 * T.pixel_res(utm, 16), rel=1e-9)
+
+
+def test_a_read_zoom_sets_the_read_resolution_of_the_parent_windows_only(tmp_path):
+    from tiles import _raster as T
+
+    path = write_tif(tmp_path / "p.tif", np.zeros((256, 256), "uint8"), from_origin(X0, Y0, 8, 8))
+    own = T.shard_jobs(path, T.raster_bounds(path), 10, 14, parent=12, low_res=64.0)
+    fine = T.shard_jobs(path, T.raster_bounds(path), 10, 14, parent=12, low_res=64.0, read_zoom=14)
+    assert {j.res for j in own if j.owner} == {None} and [j.res for j in fine if j.owner] == [pytest.approx(T.pixel_res(path, 14))] * len([j for j in fine if j.owner])
+    assert [j.res for j in fine if not j.owner] == [64.0]  # the low job reads at the low resolution it was given
+    assert [(j.geom, j.owner) for j in own] == [(j.geom, j.owner) for j in fine]
+
+
+def test_a_window_with_an_owner_renders_the_tiles_under_it_and_none_of_its_margin(spark, tmp_path):
+    from tiles import _raster as T
+
+    # 6 km of raster is some 3 z14 tiles a side; a window of a z14 parent with a margin of a z15 tile meets 9 z14 tiles of it
+    rgba = np.full((4, 512, 512), 200, dtype="uint8")
+    path = write_tif(tmp_path / "o.tif", rgba, from_origin(500000, 3540000, 12, 12))
+    jobs = [j for j in T.shard_jobs(path, T.raster_bounds(path), 14, 15, parent=14, low_res=64.0, buffer_zoom=15) if j.owner]
+    assert len(jobs) >= 4
+    for job in jobs[:3]:
+        rows = T.pyramid_frame(spark, [job], fmt="PNG").collect()
+        pz, px, py = job.owner
+        assert {r.z for r in rows} <= {14, 15}
+        assert rows and all((r.x >> (r.z - pz), r.y >> (r.z - pz)) == (px, py) for r in rows), job.owner  # nothing of the margin
+        assert len(rows) == len({(r.z, r.x, r.y) for r in rows})
+
+
 def test_slope_tiles_are_coral_from_ten_percent_and_clear_below(spark, tmp_path):
     from tiles import _raster as T
 

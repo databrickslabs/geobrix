@@ -720,9 +720,42 @@ For serving, compute the id in the server and query by it. Use `zxy_to_tileid` f
 
 ### Chaining functions
 
-Compose tile functions in **one expression**, for example `rx.rst_slope(rx.rst_setcrs(col("tile"), "EPSG:32633"))`. Do not split them across separate `.select()` or `.withColumn()` steps.
+Each Python function call in a Column chain is a step of the query plan. Spark runs one step for the calls at the same depth of the expression. Each step sends its tiles from the JVM to Python and back. A chain such as `rx.rst_resample_to_res(rx.rst_ndvi(rx.rst_initnodata(col("tile")), 1, 4), 2.4, 2.4, "average")` crosses the boundary once per call. With tiles of a few MB, the crossings can cost more than the GDAL work.
 
-Spark fuses chained Column calls into a single Python worker. The intermediate tile passes between functions as a live object. The JVM and Python boundary is crossed once for the chain. Separate steps send each intermediate tile back to the JVM and re-serialize it. Chaining also composes with virtual-tile deferral: deferrable operations stay lazy and stay in one worker.
+Run a chain of several calls a row in **one Python call** with `rasterx.helpers.tile_chain`:
+
+```python
+from databricks.labs.gbx.rasterx.helpers import tile_chain
+
+def blocks(row, gbx):
+    tile = gbx.materialize(gbx.rst_initnodata(row["tile"]))  # read the window once
+    ndvi = gbx.rst_ndvi(tile, 1, 4)
+    return {
+        "ndvi_mean": gbx.rst_resample_to_res(ndvi, 2.4, 2.4, "average"),
+        "ndvi_max": gbx.rst_resample_to_res(ndvi, 2.4, 2.4, "max"),
+    }
+
+out = tile_chain(df, blocks, {"ndvi_mean": "tile", "ndvi_max": "tile"}, keep=["id"])
+```
+
+- **The same functions, so the same pixels.** `gbx.rst_ndvi(...)` runs the row function of `gbx_rst_ndvi` that `register` installs, with the SQL defaults for an argument left out.
+- **One crossing a batch.** The rows go to Python once, in Arrow batches (`mapInArrow`). Only the returned columns, and the `keep` columns, come back.
+- **Reuse within the row.** An intermediate tile stays a Python value: compute it once and use it twice. `gbx.materialize(tile)` reads a virtual tile's window once, for a tile that several calls read.
+- **Row functions only.** A table function (`rst_polygonize`) or an aggregate raises a `Fix:`. Call it on the DataFrame that `tile_chain` returns.
+
+A VRT mosaic read in a Spark task opens once for the task. The next tile of the same mosaic reads from the open dataset, and the members GDAL opened stay open. A rewritten VRT, and a new task, open it again.
+
+Measured on Serverless (environment 6): 16 NAIP tiles of 1024 x 1024 x 4 bands in 4 tasks, read from two VRT mosaics on a Volume (136 and 146 files). The chain warps a window of the older flight onto the newer grid, then makes brightness, NDVI and 4 x 4 block rasters of both flights: 15 calls a tile. The times are the queries after the first of each job (the first also starts the Python workers):
+
+{/* refresh: the measured performance matrix */}
+
+| Form | Executor core-seconds per tile |
+|---|---|
+| Column chain, each tile opens the VRTs (0.6.0) | 7.6 to 16.6 |
+| Column chain, the VRTs held per task | 3.0 to 5.7 |
+| `tile_chain`, the newer window read once and each NDVI made once | 2.2 to 3.1 |
+
+The blocks are the same, pixel for pixel, in all three forms.
 
 ### Vectorized cores
 

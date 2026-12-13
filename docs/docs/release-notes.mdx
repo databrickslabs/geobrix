@@ -28,6 +28,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 - **[Crop-data downloaders](./release-notes/0-6-1/new.mdx#downloaders)** for Stage IV, nClimGrid, gridMET, GRACE-DA, HLS and USDA Crop Sequence Boundaries.
 - **[H3 Pixels (Crop Yield)](./release-notes/0-6-1/new.mdx#examples),** an example series that scores field polygons on H3, from a demo area to all of Iowa. It also detects fields from Sentinel-2.
 - **[Progress lines for long cells](./release-notes/0-6-1/new.mdx#progress)** from `databricks.labs.gbx.progress`.
+- **[Chains of raster functions in one Python call](./release-notes/0-6-1/new.mdx#tile-chain)** with `rasterx.helpers.tile_chain`: the same pixels, one crossing a batch.
 
 ### Changes {#v061-changes}
 
@@ -37,6 +38,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 - **[`netcdf_gbx` returns the standard tile](./release-notes/0-6-1/changes.mdx#netcdf),** reads CF grid mappings and projected grids, and refuses more edge cases with a `Fix:`.
 - **[Registered PROJ grids are found on every worker,](./release-notes/0-6-1/changes.mdx#crs)** and `gbx_st_transformcrs` is faster.
 - **[The downloaders retry server errors](./release-notes/0-6-1/changes.mdx#downloaders)** and check disk first.
+- **[A VRT mosaic opens once per Spark task,](./release-notes/0-6-1/changes.mdx#raster-held-vrt)** not once per tile.
 - **[The bundled zlib is 1.4](./release-notes/0-6-1/changes.mdx#security),** which fixes CVE-2026-85091.
 
 ### Breaking {#v061-breaking}

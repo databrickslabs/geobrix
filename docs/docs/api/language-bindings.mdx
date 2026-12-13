@@ -40,7 +40,7 @@ df.select(rx.rst_boundingbox("tile"))
 - **Wrappers take a `Column` or a scalar.** Numbers, booleans and bytes are wrapped for you. A bare string follows PySpark's rule and names a column. Wrap a string literal in `f.lit("...")`.
 - **Table functions take the DataFrame.** A generator returns many rows per input, so its wrapper takes the DataFrame first and returns a DataFrame: `bx.bng_kringexplode(df, "cellid", 1)`. Pass argument columns by name. The wrapper refuses an input column that clashes with an output column, and the message gives the fix.
 - **Some keywords exist only in Python.** The tile functions take `virtualize_dir`, `virtualize_prefix` and `materialize`. A few functions take a trailing `out_crs`. SQL binds arguments by position, so these keywords have no SQL form. Each function section lists them.
-- **Helpers live in `helpers` modules.** Python-only helpers sit in `databricks.labs.gbx.rasterx.helpers` (`merge_by_key`, `combine_by_key`, `mint_vrt`, `prepare_cogs`, `tile_to_numpy`, `rst_apply`, `rst_viewshed_towers`, the `*_grouped` functions and others), `vectorx.helpers` and `gridx.helpers`. The `pyrx`, `pygx` and `pyvx` packages are internal.
+- **Helpers live in `helpers` modules.** Python-only helpers sit in `databricks.labs.gbx.rasterx.helpers` (`merge_by_key`, `combine_by_key`, `mint_vrt`, `prepare_cogs`, `tile_to_numpy`, `rst_apply`, `tile_chain`, `rst_viewshed_towers`, the `*_grouped` functions and others), `vectorx.helpers` and `gridx.helpers`. The `pyrx`, `pygx` and `pyvx` packages are internal.
 
 ## SQL
 

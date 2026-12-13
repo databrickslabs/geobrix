@@ -309,6 +309,10 @@ Two more jobs, both without the wheel so they start in seconds:
 | `gbx_wheel` | the staged env6 wheel | The GeoBrix wheel the tasks install |
 | `terrain_steps` | empty | Steps of `terrain_tiles` (`terrain`, `terrain_publish`, `terrain_check`, `viewshed`, `contours`, `products`, `view`); empty runs `terrain`, `viewshed`, `contours`, `products` and `view` |
 | `change_steps` | empty | Steps of `change` (`derive`, `polygons`, `tiles`, `publish`, `check`); empty runs all |
+| `emit_secret_scope` | empty | The secret of an Earthdata Login token for the methane layer: `<catalog>.<schema>` of a Unity Catalog secret, or a secret scope. Empty skips the EMIT tasks with a message and a Fix |
+| `emit_secret_key` | empty | The name of that secret. Set both in a git-ignored override, on the workspace that holds the secret |
+| `emit_near_km` | `3` | A well or pad within this many km of a plume outline is near it |
+| `emit_steps` | empty | Steps of `emit_tiles` (`derive`, `near`, `tiles`, `publish`, `check`); empty runs all |
 | `relief_steps` | empty | Steps of `relief_tiles` and `rs_tiles` (`dem1m`, `derive`, `tiles`, `publish`, `check`); empty runs all |
 | `relief_force` | `false` | `true` makes the relief and remote-sensing COGs again, whatever is on the Volume |
 | `relief_layers` | `relief,relief_basin,relief_naip` | Tilesets of `relief_tiles` |
@@ -320,6 +324,17 @@ Two more jobs, both without the wheel so they start in seconds:
 | `show_recordings` | empty | Comma list of the recordings the pre-show check looks for in `<volume>/recordings` |
 | `private_content` | `0` | `1` serves the app's optional private content file; only a git-ignored override sets it |
 | `usgs_api_key_secret` | `strata/usgs-api-key` | The secret (scope/key) with the USGS Water Data API key of the land task's `usgs_water` source and the telemetry backfill (1,000 requests an hour). Empty or missing: anonymous, at the shared limit |
+
+## Methane (EMIT)
+
+NASA EMIT L2B plume complexes over the basin (`EMITL2BCH4PLM`: for each complex a 60 m COG of the enhancement in ppm m and a GeoJSON outline with
+JPL's rate estimate; about 155 complexes and 5 MB). The CMR search needs no login; the download needs an Earthdata Login token, which is read at run time
+from the secret the two variables name (never written to a file or a log). Without it the layer is skipped and the rest of the run is unchanged:
+
+- `land_emit` stages `raw/emit/` (the one source `land` leaves to its own task; it also installs `earthaccess`). With no secret it prints why, with a Fix, and succeeds.
+- the pipeline's `bronze_emit_plumes` and `silver_emit_plumes` hold the outlines as GEOMETRY(4326); they are empty tables when nothing was landed.
+- `emit_tiles` makes `emit_plumes` (a row for each plume with the wells and pads within `emit_near_km`) and `emit_plume_assets` (the pairs), the tilesets
+  `emit_ch4` (PNG, ppm m) and `emit_plumes` (MVT), and their PMTiles. The pre-show check has an `emit` row: info without a secret, red when a named secret, the plumes or the archives are missing.
 
 ## Scale tiers
 

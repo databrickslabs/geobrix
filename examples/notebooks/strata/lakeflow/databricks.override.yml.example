@@ -33,3 +33,7 @@ targets:
       lakebase_branch: projects/<project>/branches/<branch>
       lakebase_database: projects/<project>/branches/<branch>/databases/<database>
       region: <cloud region>
+      # The EMIT methane layer: the secret that holds an Earthdata Login token (`<catalog>.<schema>` of a Unity Catalog secret, and its name).
+      # Leave both out on a workspace without the secret: the layer is skipped with a message.
+      emit_secret_scope: <catalog>.<schema>
+      emit_secret_key: <secret name>

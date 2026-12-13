@@ -45,6 +45,15 @@ variables:
   max_age_days: {default: "7"}
   # "true" makes the land task fetch every source it runs, whatever the age of its copy.
   land_force: {default: "false"}
+  # The secret that holds an Earthdata Login token for the EMIT methane layer. emit_secret_scope is the `<catalog>.<schema>` of a Unity Catalog
+  # secret (or the name of a classic secret scope) and emit_secret_key the secret's name; the token is read at run time and never written down.
+  # Empty (the default) skips the EMIT tasks with a message and a Fix: the talk runs without the layer.
+  emit_secret_scope: {default: ""}
+  emit_secret_key: {default: ""}
+  # A well or pad within this many km of a plume outline is near it.
+  emit_near_km: {default: "3"}
+  # The emit_tiles task's steps (derive, near, tiles, publish, check), as a comma list. Empty runs all.
+  emit_steps: {default: ""}
   # The tiles task's steps (lod, monster, tiles, publish) and layers, as comma lists. Empty runs every step and layer.
   tiles_steps: {default: ""}
   tiles_layers: {default: ""}
@@ -152,6 +161,9 @@ resources:
       libraries:
         - glob:
             include: transformations/bronze_roads.py
+        # the EMIT plume outlines (empty without the Earthdata secret)
+        - glob:
+            include: transformations/bronze_emit.py
         - glob:
             include: transformations/silver.py
         - glob:
@@ -423,6 +435,64 @@ resources:
               - "--force"
               - ${var.relief_force}
           environment_key: strata_env
+        # The EMIT methane plume complexes: the one source the land task leaves to a task of its own (it needs the Earthdata token and the
+        # earthaccess package). With emit_secret_scope or emit_secret_key empty it prints why and the Fix, skips, and the run goes on.
+        - task_key: land_emit
+          depends_on:
+            - task_key: land
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./land/land_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--sources"
+              - "emit"
+              - "--max-age-days"
+              - ${var.max_age_days}
+              - "--force"
+              - ${var.land_force}
+              - "--emit-secret-scope"
+              - ${var.emit_secret_scope}
+              - "--emit-secret-key"
+              - ${var.emit_secret_key}
+          environment_key: strata_emit_env
+        # The methane layer of the raster act: the plume enhancement tiles, the outline tiles and the wells and pads near each plume. It waits
+        # for the tasks that write the tile tables it writes to, so no two commit to one table at once.
+        - task_key: emit_tiles
+          depends_on:
+            - task_key: land_emit
+            - task_key: pipeline
+            - task_key: change
+            - task_key: tiles
+            - task_key: raster_tiles
+            - task_key: terrain_tiles
+            - task_key: relief_tiles
+            - task_key: lrm_tiles
+            - task_key: rs_tiles
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3600
+          spark_python_task:
+            python_file: ./tiles/emit_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--steps"
+              - ${var.emit_steps}
+              - "--near-km"
+              - ${var.emit_near_km}
+          environment_key: strata_env
         # The Zerobus target table telemetry_raw. Run it before the first update of the telemetry pipeline.
         - task_key: telemetry_setup
           depends_on:
@@ -571,6 +641,14 @@ resources:
             environment_version: "6"
             dependencies:
               - ${var.gbx_wheel}[databricks,stac]
+        # The EMIT land task also reads the Earthdata archive: the `stac` extra, and earthaccess (with the botocore it needs) as the GeoBrix docs say.
+        - environment_key: strata_emit_env
+          spec:
+            environment_version: "6"
+            dependencies:
+              - ${var.gbx_wheel}[databricks,stac]
+              - "earthaccess>=0.11,<1"
+              - "botocore<1.44.0"
       schedule:
         quartz_cron_expression: "0 0 7 * * ?"
         timezone_id: "America/Chicago"
@@ -2496,6 +2574,7 @@ resources:
                          "--lakebase-project", "${var.lakebase_project}", "--lakebase-catalog", "${var.lakebase_catalog}", "--lakebase-schema", "${var.lakebase_schema}",
                          "--genie-space-id", "${var.genie_space_id}", "--region", "${var.region}", "--zerobus-endpoint", "${var.zerobus_endpoint}",
                          "--app-name", "${var.app_name}", "--rt-recording", "${var.rt_recording}", "--recordings", "${var.show_recordings}",
+                         "--emit-secret-scope", "${var.emit_secret_scope}", "--emit-secret-key", "${var.emit_secret_key}",
                          "--preshow", "--strict"]
           environment_key: preshow_env
       environments:

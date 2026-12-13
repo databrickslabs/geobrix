@@ -52,6 +52,8 @@ def parse_args(argv=None):
     ap.add_argument("--app-name", dest="app_name", default="strata")
     ap.add_argument("--rt-recording", dest="rt_recording", default="", help="the recording the app answers the RT calls from")
     ap.add_argument("--recordings", default="", help="comma list of the recordings the talk falls back on")
+    ap.add_argument("--emit-secret-scope", dest="emit_secret_scope", default="", help="the secret scope of the Earthdata token; empty: no methane layer")
+    ap.add_argument("--emit-secret-key", dest="emit_secret_key", default="")
     ap.add_argument("--preshow", action="store_true", help="the pre-show check: green or red per dependency, a Fix line under each red")
     ap.add_argument("--strict", action="store_true", help="exit non-zero when a check is missing (red, in the pre-show form)")
     return ap.parse_args(argv)

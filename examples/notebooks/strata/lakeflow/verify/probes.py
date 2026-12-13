@@ -245,6 +245,8 @@ FIXES = {
     "tiles": "run strata_lf_setup; one archive alone: strata_lf_job with --only tiles, raster_tiles, terrain_tiles or change",
     "recordings": "copy the recording to <volume>/recordings/<name> (PRESENTER.md, Recordings); a job cannot read another workspace's Volume",
     "gauges": "run strata_lf_setup (its seed and telemetry tasks fill gauges_latest), or one update: databricks bundle run strata_lf_telemetry",
+    "emit": "set emit_secret_scope and emit_secret_key to a secret that holds an Earthdata Login token, then run strata_lf_job with --only land_emit "
+    "and emit_tiles (the methane layer is a raster extra: without it the talk runs, and this row is info)",
     "sources": "fetch the source where it can be reached and copy raw/<source>/ to this Volume (lakeflow/README.md)",
     "freshness": "run strata_lf_job (land keeps a copy younger than max_age_days, so a second run is quick)",
 }
@@ -505,6 +507,44 @@ def check_sources(w, spark, cfg):
     return out
 
 
+EMIT_TILESETS = ("emit_ch4", "emit_plumes")
+
+
+def secret_names(w, scope):
+    """The names of the secrets in `scope` (a `<catalog>.<schema>` of Unity Catalog secrets, or a classic scope). Never the values."""
+    if "." in scope:
+        catalog, schema = scope.split(".", 1)
+        out = w.api_client.do("GET", "/api/2.1/unity-catalog/secrets", query={"catalog_name": catalog, "schema_name": schema}) or {}
+        return [s["name"] for s in out.get("secrets", [])]
+    return [s.key for s in w.secrets.list_secrets(scope)]
+
+
+def check_emit(w, spark, cfg):
+    """The methane layer: info when no Earthdata secret is named (the layer is an extra), else the secret is there and the plumes and
+    their two tile archives are made."""
+    scope, key = (cfg.get("emit_secret_scope") or "").strip(), (cfg.get("emit_secret_key") or "").strip()
+    if not scope or not key:
+        return Check("emit", "info", "not set up: emit_secret_scope and emit_secret_key are empty, so the methane layer is skipped (the talk does not need it)")
+    try:
+        if key not in secret_names(w, scope):
+            return Check("emit", "missing", f"the secret {key} is not in {scope}")
+    except Exception as exc:  # noqa: BLE001
+        return Check("emit", "missing", f"the secrets of {scope} could not be listed: {_err(exc)}")
+    fq = f"{cfg['catalog']}.{cfg['schema']}"
+    try:
+        rows = run_sql(w, spark, cfg, f"SELECT count(*), count_if(wells_near > 0) FROM {fq}.emit_plumes")
+    except Exception as exc:  # noqa: BLE001
+        return Check("emit", "missing", f"{fq}.emit_plumes: {_err(exc)}")
+    n, with_wells = (int(rows[0][0] or 0), int(rows[0][1] or 0)) if rows else (0, 0)
+    if not n:
+        return Check("emit", "missing", "emit_plumes is empty: the secret is named but no plume was landed")
+    folder = _volume(cfg, "tiles")
+    gone = [t for t in EMIT_TILESETS if not os.path.exists(f"{folder}/{t}.pmtiles")]
+    if gone:
+        return Check("emit", "missing", f"{n} plumes, but the archives {', '.join(gone)} are missing in {folder}")
+    return Check("emit", "ok", f"{n} plumes, {with_wells} with a well in reach; {len(EMIT_TILESETS)} archives in {folder}")
+
+
 def check_mcp_info(w, spark, cfg):
     c = check_mcp(w, spark, cfg)
     return Check("mcp", "info", f"{c.status}: {c.detail} (the talk does not use it)")
@@ -512,7 +552,7 @@ def check_mcp_info(w, spark, cfg):
 
 PRESHOW_CHECKS = (
     check_warehouse_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_grants, check_genie_preshow,
-    check_tiles, check_recordings, check_gauges, check_freshness_preshow, check_sources, check_mcp_info,
+    check_tiles, check_recordings, check_gauges, check_freshness_preshow, check_sources, check_emit, check_mcp_info,
 )
 
 

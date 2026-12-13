@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { billedTotal, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
+import { billedTotal, scaleScope, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
 import { useScale, useSize } from "./context";
 
 /** The words that say how big the thing under a number was ("1 of 314,514 tiles"), from the scale tables. */
@@ -18,8 +18,9 @@ export const classLabel = (c: string): string => CLASS_LABELS[c] ?? c;
 /** "Data in play" for the act in view: its total size, rows and files, and a small breakdown per asset class on a click. */
 export function DataChip({ act }: { act: string }) {
   const m = useScale();
-  const t = totalsFor(m, act);
+  const t = totalsFor(m, scaleScope(act));
   const f = fmtTotals(t);
+  const whole = act === "basin";
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -41,7 +42,7 @@ export function DataChip({ act }: { act: string }) {
   return (
     <div className="data-chip-wrap" ref={box}>
       <button type="button" className="data-chip" aria-expanded={open} aria-controls="data-in-play" data-measured={measured ? "1" : "0"} data-tip={"Data in play\nWhat this act reads, from the scale tables"} onClick={() => setOpen((o) => !o)}>
-        <span className="data-chip-label">Data in play</span>
+        <span className="data-chip-label">{whole ? "Data in play · whole demo" : "Data in play"}</span>
         {measured ? (
           <>
             <b data-total="size">{f.size}</b>
@@ -178,7 +179,7 @@ export function ScaleCard() {
   return (
     <aside className="card scale-card" aria-label="The scale of the data">
       <p className="kicker-sm">Scale of the data</p>
-      <ScaleBody act="basin" compact />
+      <ScaleBody act={scaleScope("basin")} compact />
     </aside>
   );
 }

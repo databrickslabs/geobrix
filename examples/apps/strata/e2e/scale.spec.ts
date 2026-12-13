@@ -42,9 +42,22 @@ test("the chip of each act says its total size, rows and files, and a click open
   expect(w.errors).toEqual([]);
 });
 
+test("the basin chip says whole demo and shows everything, raster included", async ({ page }) => {
+  await openApp(page, { hash: "#basin/0" });
+  const row = allRow("all");
+  const want = fmtTotals({ bytes: Number(row.bytes), rows: Number(row.rows), files: Number(row.files) });
+  await expect(page.locator(".data-chip-label")).toHaveText("Data in play · whole demo");
+  await expect(page.locator('.data-chip [data-total="size"]')).toHaveText(want.size);
+  await expect(page.locator('.scale-card tbody tr[data-class="raster"]')).toBeVisible();
+  await expect(page.locator('.scale-card [data-total-row] [data-total="size"]')).toHaveText(want.size);
+  // The other acts say only their own.
+  await openApp(page, { hash: "#registration/0" });
+  await expect(page.locator(".data-chip-label")).toHaveText("Data in play");
+});
+
 test("the chip and the panel read the same all row, and the panel counts each asset class by what it counts", async ({ page }) => {
   const w = watch(page);
-  for (const [hash, act] of [["#basin/0", "basin"], [hashOf("architecture-scale"), "architecture"]] as const) {
+  for (const [hash, act] of [["#basin/0", "all"], [hashOf("architecture-scale"), "architecture"]] as const) {
     await openApp(page, { hash });
     const chip = page.locator(".data-chip");
     const panel = page.locator(".scale-body").first();

@@ -138,6 +138,9 @@ export interface Totals {
   classes: SummaryRow[];
 }
 
+/** The basin is the finished picture, every layer on: its chip and its card show the whole demo, not the basin's own tables. Other acts show their own. */
+export const scaleScope = (act: string): string => (act === "basin" ? "all" : act);
+
 /** One reading for the chip and the panel both: the act's own "all" row of scale_summary, else the "all" act's, else nothing. */
 export function totalsFor(m: ScaleModel, act: string): Totals {
   const mine = m.summary.filter((s) => s.act === act);

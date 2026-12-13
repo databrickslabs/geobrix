@@ -6,6 +6,7 @@ same pixels, compression, predictor, block size and overviews, and every output 
 
 import glob
 import os
+import struct
 
 import numpy as np
 import pytest
@@ -924,3 +925,381 @@ def test_a_folder_that_cannot_be_listed_is_looked_up_name_by_name(
     assert _analysis._plain_tiff(src)
     open(str(tmp_path / "t.tfw"), "wb").close()
     assert not _analysis._plain_tiff(src)
+
+
+# ---------------------------------------------------------------------------
+# round 2: every layout rule is tested on a file that breaks that rule alone
+# ---------------------------------------------------------------------------
+
+
+def _masked_cog(tmp_path, masked):
+    out = str(tmp_path / "masked_cog.tif")
+    cog_write(out, src_path=masked, memory_budget=64 << 20, **_ARGS)
+    with open(out, "rb") as fh:
+        return bytearray(fh.read())
+
+
+def _put(raw, ifd, which, values):
+    pos, fmt, count = ifd.array_at(which)
+    assert count == len(values)
+    struct.pack_into(f"{fmt[0]}{count}{fmt[1]}", raw, pos, *values)
+
+
+def _gdal_refuses(raw):
+    return cog_errors(bytes(raw)) != []
+
+
+def test_a_mask_block_that_does_not_follow_its_image_block_is_refused(tmp_path, masked):
+    raw = _masked_cog(tmp_path, masked)
+    _, _, ifds = _cog._walk_ifds(bytes(raw))
+    main, mask = ifds[0], ifds[1]
+    assert mask.is_mask and not main.is_mask
+    mo, mc, ko, kc = (
+        list(main.offsets),
+        list(main.counts),
+        list(mask.offsets),
+        list(mask.counts),
+    )
+    mo[0], ko[0] = ko[0], mo[0]
+    mc[0], kc[0] = kc[0], mc[0]  # the sizes go with the blocks: the leaders stay right
+    _put(raw, main, "o", mo)
+    _put(raw, main, "c", mc)
+    _put(raw, mask, "o", ko)
+    _put(raw, mask, "c", kc)
+    with pytest.raises(_cog.CogValidationError, match="mask block is not right after"):
+        _cog.validate_cog(bytes(raw), blocksize=512)
+    assert _gdal_refuses(raw)  # GDAL's validator says so too
+
+
+def test_an_overview_larger_than_the_image_is_refused(tmp_path, good_cog):
+    _, orig = good_cog
+    raw = bytearray(orig)
+    _, _, ifds = _cog._walk_ifds(bytes(raw))
+    main, ovr = ifds[0], ifds[1]
+    for tag in (_cog._TAG_IMAGE_WIDTH, _cog._TAG_IMAGE_LENGTH):
+        (t1, _, f1), (t2, _, f2) = main.tags[tag], ovr.tags[tag]
+        assert t1 == t2
+        code = _cog._TYPE_CODES[t1][0]
+        a = struct.unpack_from("<" + code, raw, f1)[0]
+        b = struct.unpack_from("<" + code, raw, f2)[0]
+        struct.pack_into("<" + code, raw, f1, b)
+        struct.pack_into("<" + code, raw, f2, a)
+    with pytest.raises(_cog.CogValidationError, match="overview is larger"):
+        _cog.validate_cog(bytes(raw), blocksize=512)
+    assert _gdal_refuses(raw)
+
+
+def test_blocks_out_of_order_in_an_ifd_are_refused(good_cog):
+    _, orig = good_cog
+    raw = bytearray(orig)
+    _, _, ifds = _cog._walk_ifds(bytes(raw))
+    main = ifds[0]
+    o, c = list(main.offsets), list(main.counts)
+    o[0], o[1] = o[1], o[0]
+    c[0], c[1] = c[1], c[0]  # the leaders stay right: only the order is wrong
+    _put(raw, main, "o", o)
+    _put(raw, main, "c", c)
+    with pytest.raises(_cog.CogValidationError, match="not in increasing order"):
+        _cog.validate_cog(bytes(raw), blocksize=512)
+    assert _gdal_refuses(raw)
+
+
+def test_data_that_is_not_smallest_overview_first_is_refused(good_cog, monkeypatch):
+    """The main image's blocks swapped with the overview's (with their sizes, so each block stays right)."""
+    _, raw = good_cog
+    real = _cog._walk_ifds
+
+    def swapped(buf):
+        e, big, ii = real(buf)
+        a, b = ii[0], ii[1]
+        a.offsets, b.offsets = b.offsets, a.offsets
+        a.counts, b.counts = b.counts, a.counts
+        return e, big, ii
+
+    monkeypatch.setattr(_cog, "_walk_ifds", swapped)
+    with pytest.raises(_cog.CogValidationError, match="ordered from the smallest"):
+        _cog.validate_cog(raw, blocksize=512)
+
+
+def test_a_main_ifd_in_the_wrong_place_is_refused(good_cog):
+    _, orig = good_cog
+    raw = bytearray(orig)
+    start = raw.index(b"GDAL_STRUCTURAL_METADATA_SIZE=") + len(
+        "GDAL_STRUCTURAL_METADATA_SIZE="
+    )
+    size = int(raw[start : start + 6])
+    raw[start : start + 6] = b"%06d" % (
+        size + 2
+    )  # the ghost header now claims to end 2 bytes later
+    with pytest.raises(_cog.CogValidationError, match="main IFD is at"):
+        _cog.validate_cog(bytes(raw), blocksize=512)
+
+
+def test_ifds_that_do_not_increase_are_refused(good_cog):
+    _, orig = good_cog
+    raw = bytearray(orig)
+    _, big, ifds = _cog._walk_ifds(bytes(raw))
+    last = ifds[-1]
+    psize = 8 if big else 4
+    struct.pack_into(
+        "<Q" if big else "<I", raw, last.end - psize, ifds[0].offset
+    )  # back to the first IFD
+    with pytest.raises(_cog.CogValidationError, match="increasing order"):
+        _cog.validate_cog(bytes(raw), blocksize=512)
+
+
+@pytest.mark.parametrize("cut", [1, 2, 3, 4, 5, 8])
+def test_a_cog_cut_by_a_few_bytes_is_refused(good_cog, cut):
+    """The last block's trailer is in the last 4 bytes of the file: a cut inside it is a cut file."""
+    _, raw = good_cog
+    with pytest.raises(_cog.CogValidationError, match="cut short"):
+        _cog.validate_cog(raw[:-cut], blocksize=512)
+
+
+def test_a_big_endian_file_is_refused_with_its_reason():
+    with pytest.raises(_cog.CogValidationError, match="big-endian"):
+        _cog.validate_cog(b"MM\x00*" + b"\x00" * 60, blocksize=512)
+
+
+def test_pixel_corruption_inside_a_block_is_not_detected(good_cog):
+    """What the check reads is the structure and each block's leader and trailer: say so, and keep it so."""
+    _, orig = good_cog
+    raw = bytearray(orig)
+    _, _, ifds = _cog._walk_ifds(bytes(raw))
+    off, cnt = ifds[0].offsets[0], ifds[0].counts[0]
+    raw[off + cnt // 2] ^= 0xFF
+    assert _cog.validate_cog(bytes(raw), blocksize=512).overview_levels >= 1
+
+
+# --- INTERLEAVE: pixel, band and tile are COGs ---
+
+
+@pytest.mark.parametrize("interleave", ["PIXEL", "BAND", "TILE"])
+def test_every_interleave_of_gdals_cog_driver_is_a_valid_cog(tmp_path, interleave):
+    import rasterio.shutil as rs
+
+    src = str(tmp_path / "s.tif")
+    with rasterio.open(
+        src,
+        "w",
+        driver="GTiff",
+        width=1100,
+        height=1100,
+        count=3,
+        dtype="uint8",
+        crs="EPSG:32613",
+        transform=from_origin(0, 0, 1, 1),
+        tiled=True,
+    ) as o:
+        o.write((_slope_like(1100) % 255).astype("uint8")[None].repeat(3, 0))
+    out = str(tmp_path / f"{interleave}.tif")
+    with rasterio.open(src) as s:
+        rs.copy(
+            s,
+            out,
+            driver="COG",
+            interleave=interleave,
+            blocksize=512,
+            compress="deflate",
+        )
+    assert cog_errors(out) == []
+    assert _cog.validate_cog(out, blocksize=512).overview_levels >= 1
+    with open(out, "rb") as fh:
+        assert _cog.validate_cog(fh.read(), blocksize=512).overview_levels >= 1
+
+
+def test_a_tile_interleaved_cog_with_a_swapped_block_is_still_refused(tmp_path):
+    import rasterio.shutil as rs
+
+    src = str(tmp_path / "s.tif")
+    with rasterio.open(
+        src,
+        "w",
+        driver="GTiff",
+        width=1100,
+        height=1100,
+        count=3,
+        dtype="uint8",
+        crs="EPSG:32613",
+        transform=from_origin(0, 0, 1, 1),
+        tiled=True,
+    ) as o:
+        o.write((_slope_like(1100) % 255).astype("uint8")[None].repeat(3, 0))
+    out = str(tmp_path / "t.tif")
+    with rasterio.open(src) as s:
+        rs.copy(
+            s, out, driver="COG", interleave="TILE", blocksize=512, compress="deflate"
+        )
+    raw = bytearray(open(out, "rb").read())
+    _, _, ifds = _cog._walk_ifds(bytes(raw))
+    o, c = list(ifds[0].offsets), list(ifds[0].counts)
+    o[0], o[4] = o[4], o[0]
+    c[0], c[4] = c[4], c[0]
+    _put(raw, ifds[0], "o", o)
+    _put(raw, ifds[0], "c", c)
+    with pytest.raises(_cog.CogValidationError, match="not in increasing order"):
+        _cog.validate_cog(bytes(raw), blocksize=512)
+
+
+def test_gdal_refusing_a_file_the_walk_accepts_is_a_validation_error(
+    good_cog, monkeypatch
+):
+    """A file whose structure walk is clean but that GDAL cannot read (a missing codec, no tiles) is refused with
+    the same error as any other, not a RasterioIOError."""
+    from rasterio.errors import RasterioIOError
+
+    path, raw = good_cog
+    import databricks.labs.gbx._gdal_policy as policy
+
+    def _boom(*a, **k):
+        raise RasterioIOError("missing codec")
+
+    monkeypatch.setattr(policy, "open_bytes", _boom)
+    with pytest.raises(_cog.CogValidationError, match="GDAL cannot read"):
+        _cog.validate_cog(raw, blocksize=512)
+    monkeypatch.setattr(policy, "open_data", _boom)
+    with pytest.raises(_cog.CogValidationError, match="GDAL cannot read"):
+        _cog.validate_cog(path, blocksize=512)
+
+
+# --- a crafted file cannot make the check allocate more than the file holds ---
+
+
+def _crafted_ifds(n_ifds, entries, array_len, share=True, ghost=False):
+    """A classic TIFF of about 1 MB: ``n_ifds`` IFDs, each with a tile-offsets and a tile-sizes tag of ``array_len``
+    values stored in the file (the same array for every IFD when ``share``)."""
+    ifd_size = 2 + 12 * entries + 4
+    arr_at = 8 + n_ifds * ifd_size
+    arr = b"\x00" * (4 * array_len)
+    out = bytearray(b"II*\x00" + struct.pack("<I", 8))
+    for i in range(n_ifds):
+        nxt = 8 + (i + 1) * ifd_size if i + 1 < n_ifds else 0
+        e = struct.pack("<H", entries)
+        e += struct.pack("<HHII", 324, 4, array_len, arr_at)
+        e += struct.pack(
+            "<HHII", 325, 4, array_len, arr_at if share else arr_at + 4 * array_len
+        )
+        e += struct.pack("<I", nxt)
+        out += e
+    out += arr
+    if not share:
+        out += arr
+    return bytes(out)
+
+
+def _peak_bytes(fn):
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(_cog.CogValidationError) as exc:
+            fn()
+        return tracemalloc.get_traced_memory()[1], str(exc.value)
+    finally:
+        tracemalloc.stop()
+
+
+def test_a_crafted_one_megabyte_file_cannot_allocate_hundreds_of_megabytes():
+    raw = _crafted_ifds(
+        n_ifds=100, entries=2, array_len=250_000 // 4 * 4 // 4
+    )  # 100 IFDs, one shared 250 KB array
+    assert len(raw) < 1_100_000
+    peak, msg = _peak_bytes(lambda: _cog.validate_cog(raw, blocksize=512))
+    assert peak < 2_000_000, f"{peak} bytes allocated"
+    assert "declare more block offsets" in msg
+
+
+def test_the_ghost_header_is_checked_before_any_array_is_read():
+    raw = _crafted_ifds(
+        n_ifds=1, entries=2, array_len=120_000, share=False
+    )  # two 480 KB arrays: they fit the file
+    assert len(raw) > 900_000
+    peak, msg = _peak_bytes(lambda: _cog.validate_cog(raw, blocksize=512))
+    assert "ghost header" in msg
+    assert (
+        peak < 200_000
+    ), f"{peak} bytes allocated: the arrays were read before the ghost header was checked"
+
+
+def test_a_chain_of_too_many_ifds_is_refused():
+    raw = _crafted_ifds(n_ifds=_cog._MAX_IFDS + 1, entries=2, array_len=1)
+    with pytest.raises(_cog.CogValidationError, match="more than"):
+        _cog.validate_cog(raw, blocksize=512)
+
+
+# --- the world file of the source's own extension ---
+
+
+@pytest.mark.parametrize(
+    "ext, world",
+    [(".cog", ".cgw"), (".tiff", ".tfw"), (".gtiff", ".gfw"), (".TIF", ".TFW")],
+)
+def test_the_world_file_of_the_sources_own_extension_is_kept(tmp_path, ext, world):
+    src = _bare_tiff(tmp_path / f"w{ext}")
+    with open(str(tmp_path / "w") + world, "w") as fh:
+        fh.write("2\n0\n0\n-2\n500000\n3600000\n")
+    with rasterio.open(src) as ds:
+        assert (
+            tuple(ds.transform)[:6] != tuple(rasterio.Affine.identity())[:6]
+        ), "GDAL reads the world file"
+    new, old = str(tmp_path / "new.tif"), str(tmp_path / "old.tif")
+    info = cog_write(new, src_path=src, memory_budget=64 << 20, **_ARGS)
+    _old(src, old, **_ARGS)
+    assert info["mode"] == "file"
+    assert _structure(new)["transform"] == _structure(old)["transform"]
+
+
+# --- the merge aggregate: its COG is checked and its copy is whole ---
+
+
+def test_the_aggregates_copy_to_a_directory_is_size_checked_and_leaves_no_partial_file(
+    tmp_path, tile, monkeypatch
+):
+    from databricks.labs.gbx.pyrx.core import agg
+
+    out = tmp_path / "dir"
+    path = agg._publish_cog(tile, str(out), "p")
+    assert os.path.getsize(path) == os.path.getsize(tile)
+
+    def _broken(src, dst, **kw):
+        with open(dst, "wb") as fh:
+            fh.write(b"x" * 100)
+        raise OSError("gone")
+
+    monkeypatch.setattr(_analysis.shutil, "copyfile", _broken)
+    before = set(os.listdir(out))
+    with pytest.raises(OSError, match="gone"):
+        agg._publish_cog(tile, str(out), "q")
+    assert set(os.listdir(out)) == before
+
+
+def test_the_aggregates_streamed_cog_is_checked_before_it_is_published(
+    tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.pyrx.core import agg, cog
+
+    seen = []
+    real = cog.validate_cog
+    monkeypatch.setattr(
+        agg, "validate_cog", lambda p, **k: seen.append(p) or real(p, **k)
+    )
+    a = _write_tile(tmp_path / "a.tif", side=64)
+    b = _write_tile(tmp_path / "b.tif", side=64)
+    with rasterio.open(b, "r+") as ds:
+        ds.transform = from_origin(500064, 3600000, 1, 1)
+    from test.pyrx.test_core_agg import _force_streaming, _no_materialize, _ref
+
+    _force_streaming(monkeypatch)
+    _no_materialize(monkeypatch)
+    agg.merge_members([_ref(a), _ref(b)], to_dir=str(tmp_path / "o"))
+    assert len(seen) == 1 and seen[0].endswith("mosaic.tif")
+    monkeypatch.setattr(
+        agg,
+        "validate_cog",
+        lambda p, **k: (_ for _ in ()).throw(
+            _cog.CogValidationError("not a COG: forced")
+        ),
+    )
+    with pytest.raises(_cog.CogValidationError):
+        agg.merge_members([_ref(a), _ref(b)], to_dir=str(tmp_path / "o2"))
+    assert not os.path.exists(tmp_path / "o2") or os.listdir(tmp_path / "o2") == []

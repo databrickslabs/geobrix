@@ -49,7 +49,7 @@ from databricks.labs.gbx.pyrx.core import compression as _comp
 from databricks.labs.gbx.pyrx.core import derivedband as _derivedband
 from databricks.labs.gbx.pyrx.core import warp as _warp
 from databricks.labs.gbx.pyrx.core._util import snap_bounds
-from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file
+from databricks.labs.gbx.pyrx.core.analysis import cog_convert_file, publish_whole_file
 from databricks.labs.gbx.pyrx.core.budget import WindowOverReadCap, block_cache_for
 from databricks.labs.gbx.pyrx.core.budget import decoded_bytes as _decoded_bytes
 from databricks.labs.gbx.pyrx.core.budget import (
@@ -58,6 +58,7 @@ from databricks.labs.gbx.pyrx.core.budget import (
     size_text,
     tile_read_cap,
 )
+from databricks.labs.gbx.pyrx.core.cog import validate_cog
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 
 _log = logging.getLogger(__name__)
@@ -747,6 +748,8 @@ def _stream_entries(
     cog_path = os.path.join(scratch, "mosaic.tif")
     with readdir_option(_sources_readdir_mode(entries)):
         cog_convert_file(vrt_path, cog_path)
+    # checked as a COG (the file stays where it was written: a mosaic may be too large to copy on the local disk)
+    validate_cog(cog_path, blocksize=512)
 
     if to_dir is not None:
         return _publish_cog(cog_path, to_dir, prefix)
@@ -763,15 +766,16 @@ def _publish_cog(cog_path: str, to_dir: str, prefix) -> str:
     """Copy the file at *cog_path* into *to_dir* (a Volume directory) as ``[<prefix>_]0_0_0_<w>_<h>_<id>.tif`` and return
     the path: the bytes of the mosaic are never read into Python. The name is the one ``open_tile.shape_output`` gives
     a produced tile of cell 0, plus a random id: two groups with a mosaic of one size would otherwise be written to
-    the same file, the second over the first. The copy is content-only (``copyfile``: a Volume FUSE mount refuses the
-    stat calls of ``copy2``).
+    the same file, the second over the first. The copy is whole-file and content-only (a Volume FUSE mount refuses the
+    stat calls of ``copy2``); its size is checked, and a copy that fails or ends short is removed. A streamed merge was
+    written and checked as a COG (``validate_cog``); a merge built in RAM is a plain GeoTIFF and is copied as it is.
     """
     with open_data(cog_path) as ds:
         w, h = ds.width, ds.height
     name = f"0_0_0_{w}_{h}_{uuid.uuid4().hex[:12]}.tif"
     out = os.path.join(to_dir, f"{prefix}_{name}" if prefix else name)
     os.makedirs(to_dir, exist_ok=True)
-    shutil.copyfile(cog_path, out)
+    publish_whole_file(cog_path, out)
     return out
 
 

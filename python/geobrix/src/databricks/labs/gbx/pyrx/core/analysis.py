@@ -425,7 +425,8 @@ def _cog_creation(
 _TIFF_MAGICS = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
 # What GDAL's GTiff driver reads from beside a file, by name: the file's own (``<name>.tif`` + the suffix) and the
 # stem's (``<name>`` without its extension + the suffix): an overview, a mask, metadata, a world file (``.tfw``,
-# ``.tifw``, ``.wld``), RPC and IMD files, a tile index. Both cases are looked for.
+# ``.tifw``, ``.wld``, and the first and last letter of the file's extension with ``w``), RPC and IMD files, a tile
+# index. Names are matched without regard to case.
 _SIDECARS = (".msk", ".ovr", ".aux.xml", ".aux")
 _STEM_SIDECARS = (
     ".tfw",
@@ -442,10 +443,13 @@ _STEM_SIDECARS = (
 def _sidecar_names(path: str) -> set:
     """The lower-case names a file beside the TIFF at ``path`` could have, for GDAL to read with it."""
     base = os.path.basename(path)
-    stem = os.path.splitext(base)[0]
-    return {(base + ext).lower() for ext in _SIDECARS} | {
-        (stem + ext).lower() for ext in _STEM_SIDECARS
-    }
+    stem, ext = os.path.splitext(base)
+    names = {(base + e).lower() for e in _SIDECARS}
+    names |= {(stem + e).lower() for e in _STEM_SIDECARS}
+    if len(ext) > 1:
+        # GDAL's world file rule: the first and last letter of the file's own extension and "w" (.tif: .tfw, .cog: .cgw)
+        names.add((stem + "." + ext[1] + ext[-1] + "w").lower())
+    return names
 
 
 # A file's sidecars are found from ONE listing of its folder, kept for a few seconds and shared by the tiles of that
@@ -523,8 +527,8 @@ def cog_write(
       local disk twice) it is converted by name instead. A source that is no plain TIFF file (a NetCDF subdataset, a
       VRT, a TIFF with a sidecar file beside it: overview, mask, metadata, world file, RPC or IMD) is converted by
       ``cog_convert_file`` by name into a temp file, so GDAL reads the sidecar.
-    * The COG is validated (``cog.validate_cog``: GDAL's COG layout rules on every byte of the file, so a file cut short
-      fails, plus the GeoTIFF checks: ``LAYOUT=COG``, tiled at ``blocksize``, overviews) on its in-memory bytes or its
+    * The COG is validated (``cog.validate_cog``: GDAL's COG layout rules on the structure of the whole file and each block's
+      leader and trailer, never its pixels, so a file cut short fails, plus the GeoTIFF checks: ``LAYOUT=COG``, tiled at ``blocksize``, overviews) on its in-memory bytes or its
       local temp file, before anything is published.
     * It is published as the writers do: a local scratch file, then a whole-file copy to ``dst_path`` whose size is
       checked (a partial file is removed and the write fails, so is a copy that raises).
@@ -602,7 +606,7 @@ def cog_write(
                 predictor=predictor,
             )
             info = _cog.validate_cog(scratch[0], blocksize=blocksize)
-        _publish_cog(scratch[0], dst_path)
+        publish_whole_file(scratch[0], dst_path)
         return {
             "mode": mode,
             "bytes": os.path.getsize(scratch[0]),
@@ -614,7 +618,7 @@ def cog_write(
                 os.remove(t)
 
 
-def _publish_cog(tmp_path: str, target: str) -> None:
+def publish_whole_file(tmp_path: str, target: str) -> None:
     """A whole-file copy of the local ``tmp_path`` to ``target`` (content only: a FUSE mount takes no chmod or rename),
     then a check that the target has the size of the temp file. A copy that raises, or ends short, removes the partial
     target (a half-written COG is never left behind) and the call raises."""

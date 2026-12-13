@@ -291,7 +291,7 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 - **[`cog_gbx`](../../writers/cog.mdx#how-each-file-is-written) writes each COG in one pass and checks it before it is published.**
   - The source is read once, in sequence. GDAL's COG driver builds the overviews in memory.
-  - The writer checks the whole COG in memory against the layout rules of GDAL's COG validator, so a file cut short fails. It then copies the file to the Volume whole.
+  - The writer checks the COG in memory against the layout rules of GDAL's COG validator, so a file cut short fails. It reads the structure and each block's size and trailer bytes, not the pixels. It then copies the file to the Volume whole.
   - Before, GDAL read the source by name several times over the Volume mount. On Serverless a 1046 x 1046 float32 tile took about 11 s; now it takes about 1 s.
   - Compression, predictor, block size and overview levels are unchanged. Pixels, masks and georeferencing are equal.
   - A source with a file beside it (a world file, an overview or mask file) is converted by name so GDAL reads that file. A source over the memory budget goes through local disk.

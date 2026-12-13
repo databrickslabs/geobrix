@@ -223,7 +223,18 @@ Every step is idempotent, so a second run reuses what is there; a Lakebase catal
 - **`CREATE CATALOG`, once.** The serving task's first run makes the Lakebase catalog over the project, which needs `CREATE CATALOG` on the metastore. A presenter without it asks a metastore admin (the pre-show check names it). Later setup runs reuse the catalog; the reset and the checks only read it.
 - **The wheel.** A job's environment installs the wheel from a Volume before the job's first task runs, so the wheel is staged first, from the presenter's machine.
 - **The recordings.** A recording made on another workspace is copied to `<volume>/recordings/<name>`. A job runs inside one workspace and cannot read another's Volume.
-- **A publisher the workspace cannot reach.** The land task fails, naming each source it could not fetch (a server that is down, or one that refuses the workspace's network: on 2026-12-13 ScienceBase answered 502 and the Railroad Commission's download host closed the TLS connection from one workspace while it answered another). Copy that source's `raw/<source>/` folder from a workspace that has it (`databricks fs cp`, as for a recording) and run the setup again: the Volume is the record, so the land task adopts a valid copy it finds there. When the copy is older than `max_age_days` the task tries the publisher again, and a fetch that fails then keeps the copy as `stale` and does not fail the run.
+- **The Railroad Commission's bulk files on a fresh workspace (a known limitation).** `rrc_wellbore`, `rrc_p5` and `rrc_permits` are published only on `mft.rrc.texas.gov`; the Commission has no second endpoint for them (its GIS map server carries well locations, not operators or permits). That host refuses some cloud address ranges: from a Serverless task on one workspace the TCP connection opened and the host closed the TLS handshake (`SSLEOFError: UNEXPECTED_EOF_WHILE_READING`), while the same links answered 200 from a laptop and from another workspace. So on a workspace whose `land:rrc_*` pre-show rows read `unreachable at tls`, the three files are a prerequisite, staged once by hand from any machine that reaches the host:
+
+```bash
+# on a machine that reaches mft.rrc.texas.gov: the three files land in raw/<source>/ of a workspace that has them, or download them
+# from the Commission's page (https://www.rrc.texas.gov/resource-center/research/data-sets-available-for-download/)
+for f in rrc_wellbore/OG_WELLBORE_EWA_Report_<date>.csv rrc_p5/orf850.txt.gz rrc_permits/daf802.txt.gz; do
+  databricks fs mkdir dbfs:/Volumes/<catalog>/strata/data/raw/$(dirname $f) -p <run profile>
+  databricks fs cp ./$f dbfs:/Volumes/<catalog>/strata/data/raw/$f -p <run profile>
+done
+```
+
+  Then run the setup again. The Volume is the record, so the land task adopts a valid copy it finds there; when the copy is older than `max_age_days` it tries the publisher again, and a fetch that fails keeps the copy as `stale` without failing the run. The pre-show check has one `land:<source>` row per source: reachable (and by which endpoint), or the stage that failed with one line of evidence (`dns`, `tcp`, `tls` or `http`) and what the Volume holds. A publisher that is down (ScienceBase on 2026-12-13: TLS open, no answer within 20 s) gets the same treatment unless the source has a second endpoint.
 - **Lakehouse//RT.** Where the workspace offers the `REALTIME` warehouse type, add the warehouse to the run target of the override (its id is then known at deploy, as the SQL warehouse's is):
 
 ```yaml

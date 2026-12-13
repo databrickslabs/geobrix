@@ -245,6 +245,7 @@ FIXES = {
     "tiles": "run strata_lf_setup; one archive alone: strata_lf_job with --only tiles, raster_tiles, terrain_tiles or change",
     "recordings": "copy the recording to <volume>/recordings/<name> (PRESENTER.md, Recordings); a job cannot read another workspace's Volume",
     "gauges": "run strata_lf_setup (its seed and telemetry tasks fill gauges_latest), or one update: databricks bundle run strata_lf_telemetry",
+    "sources": "fetch the source where it can be reached and copy raw/<source>/ to this Volume (lakeflow/README.md)",
     "freshness": "run strata_lf_job (land keeps a copy younger than max_age_days, so a second run is quick)",
 }
 
@@ -460,6 +461,39 @@ def check_freshness_preshow(w, spark, cfg, max_age_days=14):
     return Check("freshness", "ok", f"assets refreshed {c.detail} ({age} days ago)")
 
 
+def inventory_notes(rows):
+    """`{source: what the last land run kept}` from inventory rows `(source, status, note)`: a fallback the fetch used, or a copy the
+    task adopted from the Volume (fetched elsewhere); a source fetched from its publisher has no entry."""
+    out = {}
+    for source, status, note in rows:
+        text = str(note or "")
+        if "rebuilt from the files on the Volume" in text:
+            out[source] = f"a {status} copy adopted from the Volume (fetched elsewhere)"
+        elif "fallback" in text.lower():
+            out[source] = f"a {status} copy from the fallback ({text[:120]})"
+    return out
+
+
+def check_sources(w, spark, cfg):
+    """One row per land source: reachable from this workspace (and by which endpoint), or why not and what the Volume holds."""
+    from verify import reach
+
+    fq = f"{cfg['catalog']}.{cfg['schema']}.inventory"
+    try:
+        notes = inventory_notes(run_sql(w, spark, cfg, f"SELECT source, status, note FROM {fq}"))
+    except Exception:  # noqa: BLE001 - no inventory yet: every source is judged on reach alone
+        notes = {}
+    out = []
+    for source in reach.ENDPOINTS:
+        status, detail = reach.row(source, reach.probe_source(source), notes.get(source, ""))
+        fix = (
+            f"the land task cannot fetch {source} from this workspace: fetch it where it can and copy raw/{source}/ to this Volume "
+            "(lakeflow/README.md, A publisher the workspace cannot reach); the land task adopts a valid copy"
+        )
+        out.append(Check(f"land:{source}", status, detail, fix))
+    return out
+
+
 def check_mcp_info(w, spark, cfg):
     c = check_mcp(w, spark, cfg)
     return Check("mcp", "info", f"{c.status}: {c.detail} (the talk does not use it)")
@@ -467,7 +501,7 @@ def check_mcp_info(w, spark, cfg):
 
 PRESHOW_CHECKS = (
     check_warehouse_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_grants, check_genie_preshow,
-    check_tiles, check_recordings, check_gauges, check_freshness_preshow, check_mcp_info,
+    check_tiles, check_recordings, check_gauges, check_freshness_preshow, check_sources, check_mcp_info,
 )
 
 
@@ -477,7 +511,8 @@ def run_preshow(w, spark, cfg):
     for fn in PRESHOW_CHECKS:
         name = fn.__name__.removeprefix("check_").removesuffix("_preshow").removesuffix("_warm").removesuffix("_info")
         try:
-            out.append(fn(w, spark, cfg))
+            got = fn(w, spark, cfg)
+            out.extend(got if isinstance(got, list) else [got])
         except Exception as exc:  # noqa: BLE001
             out.append(Check(name, "unknown", _err(exc)))
     return out

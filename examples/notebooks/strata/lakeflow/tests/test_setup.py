@@ -179,7 +179,10 @@ def test_the_tiles_check_names_each_missing_archive():
     assert probes.missing_tiles(["naip.pmtiles", "naip.pmtiles.tmp"]) == [t for t in probes.HERO_TILESETS if t != "naip"]
 
 
-def test_every_preshow_check_has_a_default_fix_and_one_that_raises_is_red():
+def test_every_preshow_check_has_a_default_fix_and_one_that_raises_is_red(monkeypatch):
+    from verify import reach
+
+    monkeypatch.setattr(reach, "probe_source", lambda source, endpoints=None, timeout=20.0: [("https://h/x", "tcp", "timed out")])
     names = {fn.__name__.removeprefix("check_").removesuffix("_preshow").removesuffix("_warm").removesuffix("_info") for fn in probes.PRESHOW_CHECKS}
     assert names - {"mcp"} <= set(probes.FIXES)
 
@@ -190,8 +193,11 @@ def test_every_preshow_check_has_a_default_fix_and_one_that_raises_is_red():
             raise TimeoutError()
 
     out = probes.run_preshow(W(), None, {"catalog": "c", "schema": "s", "volume": "v", "warehouse_id": "w"})
-    assert len(out) == len(probes.PRESHOW_CHECKS)
+    from verify import reach as _r
+
+    assert len(out) == len(probes.PRESHOW_CHECKS) - 1 + len(_r.ENDPOINTS)  # the sources check gives a row per source
     by = {c.name: c for c in out}
+    assert by["land:rrc_p5"].status == "missing" and "unreachable at tcp" in by["land:rrc_p5"].detail
     assert by["warehouse"].status == "unknown" and by["app"].status == "missing"
 
 
@@ -246,3 +252,89 @@ def test_a_second_seed_adds_no_row(tmp_path):
         spark.sql(sql)
     assert spark.sql(telemetry_seed.seeded_sql("seed_raw")).collect()[0]["n"] == 2
     spark.sql("DROP TABLE IF EXISTS seed_raw")
+
+
+# --- the land sources: reach from this workspace ----------------------------------------------------------------------------
+
+
+def test_each_endpoint_is_one_the_land_task_or_its_downloader_uses():
+    from verify import reach
+
+    src = (LAKEFLOW / "land" / "sources.py").read_text()
+    pkg = "".join(p.read_text() for p in (LAKEFLOW.parents[3] / "python" / "geobrix" / "src" / "databricks" / "labs" / "gbx" / "sample").rglob("*.py"))
+    for source, urls in reach.ENDPOINTS.items():
+        assert f'"{source}": SourceSpec' in src, source
+        for url in urls:
+            # the host the land task or its GeoBrix downloader fetches from
+            host = url.split("/")[2]
+            assert host in src or host in pkg, (source, url)
+
+
+def test_a_source_row_names_the_stage_that_failed_or_the_fallback_that_answered():
+    from verify import reach
+
+    ok = reach.row("x", [("https://a.example/x", "ok", "TLSv1.3; HTTP/1.1 200 OK")])
+    assert ok[0] == "ok" and "a.example" in ok[1] and "fallback" not in ok[1]
+    via = reach.row("x", [("https://a.example/x", "tls", "the peer closed the TLS handshake"), ("https://b.example/y", "ok", "HTTP/1.1 200")])
+    assert via[0] == "ok" and "fallback 1: b.example" in via[1] and "failed at tls" in via[1]
+    gone = reach.row("x", [("https://a.example/x", "tcp", "timed out")])
+    assert gone == ("missing", "unreachable at tcp: a.example: timed out")
+    kept = reach.row("x", [("https://a.example/x", "tcp", "timed out")], "a fresh copy adopted from the Volume (fetched elsewhere)")
+    assert kept[0] == "ok" and "the Volume holds a fresh copy" in kept[1]
+
+
+def test_a_closed_handshake_reads_as_the_peer_closing_it():
+    import ssl
+
+    from verify import reach
+
+    assert reach.classify_tls_error(ssl.SSLEOFError(8, "EOF occurred in violation of protocol")).startswith("the peer closed")
+    assert reach.classify_tls_error(ConnectionResetError("reset")).startswith("the peer closed")
+
+
+def test_the_inventory_says_which_copies_came_from_elsewhere():
+    rows = [("rrc_p5", "fresh", "rebuilt from the files on the Volume; kept"), ("naip", "fresh", "18 files"), ("padus_nm", "fresh", "fallback: USGS service")]
+    notes = probes.inventory_notes(rows)
+    assert set(notes) == {"rrc_p5", "padus_nm"} and "adopted from the Volume" in notes["rrc_p5"]
+
+
+def test_an_answer_below_500_counts_as_reachable(monkeypatch):
+    """A probe that reaches the server: a 403 from an API root is the server answering, a 503 is it being down."""
+    import ssl
+
+    from verify import reach
+
+    class Sock:
+        def close(self):
+            pass
+
+    class Tls:
+        def __init__(self, status):
+            self.status = status
+
+        def do_handshake(self):
+            pass
+
+        def close(self):
+            pass
+
+        def version(self):
+            return "TLSv1.3"
+
+        def cipher(self):
+            return ("X",)
+
+        def settimeout(self, t):
+            pass
+
+        def sendall(self, b):
+            assert b.startswith(b"GET ")
+
+        def recv(self, n):
+            return f"HTTP/1.1 {self.status}\r\n".encode()
+
+    monkeypatch.setattr(reach.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("1.2.3.4", 443))])
+    monkeypatch.setattr(reach.socket, "create_connection", lambda *a, **k: Sock())
+    for status, stage in (("200 OK", "ok"), ("403 Forbidden", "ok"), ("503 Service Unavailable", "http")):
+        monkeypatch.setattr(ssl.SSLContext, "wrap_socket", lambda self, sock, server_hostname=None, do_handshake_on_connect=True, s=status: Tls(s))
+        assert reach.probe("https://h.example/x")[0] == stage, status

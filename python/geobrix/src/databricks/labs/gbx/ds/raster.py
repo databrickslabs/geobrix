@@ -495,10 +495,11 @@ def _plan_partitions_for_file(
     #  - clipPolygons: one bytes-free partition per polygon whose envelope
     #    intersects the raster, carrying the clip as instructions that
     #    open_tile applies at read time (raster stays null).
-    # tileSize takes precedence: if tile_size is set, fall through to the
-    # tileSize grid-planning branch which threads emit_virtual correctly.
+    # tileSize and windows take precedence: either one falls through to its own
+    # planning branch, which threads emit_virtual (a virtual read with windows
+    # used to get one whole-file tile here, the windows dropped).
     # ------------------------------------------------------------------
-    if emit_virtual and not tile_size:
+    if emit_virtual and not tile_size and not windows:
         if clip_polygons:
             return _clip_partitions(
                 file_path, clip_polygons, clip_crs, emit_virtual=True
@@ -601,6 +602,7 @@ def _plan_partitions_for_file(
                         is_passthrough=False,
                         is_whole=True,
                         emit_fmt="gtiff",
+                        emit_virtual=emit_virtual,
                     )
                 )
         return parts

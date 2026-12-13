@@ -75,3 +75,34 @@ def test_tile_size_grid(spark, tmp_path, virtual, overlap, n):
             w["col_off"] : w["col_off"] + w["width"],
         ]
         assert np.array_equal(got, want)
+
+
+@pytest.mark.parametrize("virtual", ["false", "true"])
+def test_windows_read_one_tile_each_virtual_or_not(spark, tmp_path, virtual):
+    """`windows` gives one tile per window holding that window's pixels, with virtualTiles on (the default) as off."""
+    import json
+
+    spark.dataSource.register(RasterGbxDataSource)
+    p = _write(tmp_path, 512, 512)
+    want_windows = [(0, 0, 256, 256), (256, 128, 200, 300)]
+    rows = (
+        spark.read.format("raster_gbx")
+        .option("windows", json.dumps([list(w) for w in want_windows]))
+        .option("virtualTiles", virtual)
+        .load(p)
+        .collect()
+    )
+    got = sorted((r["tile"]["window"]["col_off"], r["tile"]["window"]["row_off"], r["tile"]["window"]["width"], r["tile"]["window"]["height"]) for r in rows)
+    assert got == sorted(want_windows)
+    with rasterio.open(p) as ds:
+        full = ds.read(1)
+    for r in rows:
+        w, tile = r["tile"]["window"], r["tile"]
+        if virtual == "true":
+            assert tile["raster"] is None
+            with ot.open_tile(VirtualTile.from_row(tile)) as t:
+                px = t.read(1)
+        else:
+            with MemoryFile(bytes(tile["raster"])) as mf, mf.open() as t:
+                px = t.read(1)
+        assert np.array_equal(px, full[w["row_off"] : w["row_off"] + w["height"], w["col_off"] : w["col_off"] + w["width"]])

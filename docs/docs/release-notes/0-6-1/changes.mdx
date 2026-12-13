@@ -268,6 +268,9 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - State downloads ship a `.gdb` folder with KMZ copies of each layer in the same zip.
   - Before, GDAL opened such a zip as its first KMZ, and the layer was not found.
   - A zip with two `.gdb` folders is refused, with an error that names them and a `Fix:`.
+- **[`raster_gbx`](../../readers/raster.mdx) `windows` now gives one virtual tile per window.**
+  - Virtual tiles are the default. Before, a virtual read with `windows` gave one tile of the whole file, and the windows were dropped.
+  - A read of a county-sized mosaic by its windows now spreads over the tasks: each row is a window, and its pixels are read where it is used.
 
 ## Visualization {#vizx}
 

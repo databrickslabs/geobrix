@@ -112,6 +112,21 @@ def files_by_year_state(raw):
     return out
 
 
+def picture_ok(cog, bounds):
+    """Whether a slice's picture COG is there and on the window's 0.6 m grid to within 3 pixels. `raster.picture_is_current` allows 1,
+    and a picture of the window comes out 2 pixels wider and 1 taller (the chunks reach one pixel past their edges); it is the same
+    picture, so it is kept rather than made again."""
+    import rasterio
+
+    if not os.path.exists(cog):
+        return False
+    transform, width, height = R._grid(bounds, R.UTM, R.NAIP_RES_M)
+    with rasterio.open(cog) as s:
+        t = s.transform
+        return abs(t.a - R.NAIP_RES_M) < 1e-6 and abs(t.c - transform.c) < 3 * R.NAIP_RES_M and abs(t.f - transform.f) < 3 * R.NAIP_RES_M and \
+            abs(s.width - width) <= 3 and abs(s.height - height) <= 3
+
+
 def part_years(years, part, parts):
     """The slice years of part `part` (from 1) of `parts`: every `parts`-th year, so the parts take about as many pictures each."""
     if not 1 <= part <= parts:
@@ -137,7 +152,7 @@ def pictures(spark, c, part, parts):
             t0 = time.time()
             name, files = f"naip_lease_a_{year}", groups[year]
             cog = f"{p['cogs']}/{name}.cog"
-            if R.picture_is_current(cog, NAIP_BBOX):
+            if picture_ok(cog, NAIP_BBOX):
                 say(f"TIMELAPSE {year}: {cog} is current: kept")
                 continue
             work = f"{p['cogs']}/.work_{name}"
@@ -172,7 +187,7 @@ def tiles(spark, c):
             t0 = time.time()
             name = f"naip_lease_a_{year}"
             cog = f"{p['cogs']}/{name}.cog"
-            if not R.picture_is_current(cog, NAIP_BBOX):
+            if not picture_ok(cog, NAIP_BBOX):
                 raise SystemExit(f"{cog} is missing or not of the window. Fix: run the scale_timelapse_pictures parts first.")
             jobs = T.shard_jobs(cog, T.raster_bounds(cog), ZOOMS[0], ZOOMS[1], PARENT, LOW_RES_M)
             frames.append(T.pyramid_frame(spark, jobs, fmt="WEBP").withColumn(TIME_COL, F.lit(int(year))))

@@ -31,3 +31,18 @@ def test_the_tiles_are_one_table_with_a_year_column_and_hero_does_nothing(capsys
     assert (S.TABLE, S.TILESET, S.TIME_COL) == ("scale_tiles_timelapse", "naip_lease_a", "year") and S.ZOOMS == (12, 16)
     assert S.main(["--step", "land", "--scale", "hero"]) == 0
     assert "adds nothing" in capsys.readouterr().out
+
+
+def test_a_picture_two_pixels_wider_than_the_grid_is_the_windows_picture(tmp_path):
+    import numpy as np
+    import rasterio
+    import raster as R
+    from land.sources import NAIP_BBOX
+
+    transform, width, height = R._grid(NAIP_BBOX, R.UTM, R.NAIP_RES_M)
+    cog = tmp_path / "p.tif"
+    for w, ok in ((width + 2, True), (width + 9, False)):
+        with rasterio.open(cog, "w", driver="GTiff", width=w, height=height + 1, count=1, dtype="uint8", crs=R.UTM, transform=transform) as d:
+            d.write(np.zeros((1, 1, 1), "uint8"), window=rasterio.windows.Window(0, 0, 1, 1))
+        assert S.picture_ok(str(cog), NAIP_BBOX) is ok
+    assert not S.picture_ok(str(tmp_path / "none.cog"), NAIP_BBOX)

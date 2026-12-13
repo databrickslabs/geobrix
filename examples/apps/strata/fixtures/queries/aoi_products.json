@@ -1,0 +1,46 @@
+[
+ {
+  "aoi_name": "escarpment",
+  "kind": "dem",
+  "bytes": 287171,
+  "crs": "EPSG:26913",
+  "pixel_size_m": 10,
+  "width": 382,
+  "height": 390,
+  "vintage": null,
+  "note": null
+ },
+ {
+  "aoi_name": "escarpment",
+  "kind": "naip",
+  "bytes": 137272954,
+  "crs": "EPSG:26913",
+  "pixel_size_m": 0.6,
+  "width": 6349,
+  "height": 6489,
+  "vintage": 2024,
+  "note": "2024 flight, 1 file(s) at 0.6 m"
+ },
+ {
+  "aoi_name": "hero",
+  "kind": "dem",
+  "bytes": 263922,
+  "crs": "EPSG:26913",
+  "pixel_size_m": 10,
+  "width": 384,
+  "height": 449,
+  "vintage": null,
+  "note": null
+ },
+ {
+  "aoi_name": "hero",
+  "kind": "naip",
+  "bytes": 184543071,
+  "crs": "EPSG:26913",
+  "pixel_size_m": 0.6,
+  "width": 6378,
+  "height": 7459,
+  "vintage": 2024,
+  "note": "2024 flight, 2 file(s) at 0.6 m; 1 file(s) at another pixel size left out (fetched for this lease)"
+ }
+]

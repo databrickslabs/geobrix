@@ -7,7 +7,9 @@ import { realZerobus, resolveZerobusEndpoint, type ZerobusLike } from "./replay/
 import { dbsqlScreen, makeEngines, registerEngineRoutes, rtLookup } from "./routes/engines.js";
 import { makeLakebase, registerLakebaseRoutes, type PgLike } from "./routes/lakebase.js";
 import { makeLive, registerLiveRoutes } from "./routes/live.js";
+import { filesApiSource, makeProducts, registerProductRoutes, sqlProductTable, type ProductTable } from "./routes/products.js";
 import { lakebaseCellReader, makeScreening, registerScreeningRoutes, sqlCellReader } from "./routes/screening.js";
+import { HttpError } from "./http.js";
 import { makeReplay, registerReplayRoutes, type Replay } from "./routes/replay.js";
 import { StatementRunner, type SqlRunner } from "./sql/runner.js";
 import { filesApiRoot } from "./recordingFs.js";
@@ -88,6 +90,18 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
     }),
   );
   registerLakebaseRoutes(app, makeLakebase({ pg: d.pg ?? null, wellsTable: cfg.lakebaseWellsTable, wkbColumn: cfg.lakebaseWkbColumn }));
+  // The AOI products: a lease's COG, found in the aoi_products table and streamed from the Volume as the app. GET only, and never recorded.
+  const noProducts: ProductTable = async () => {
+    throw new HttpError("the products are not available: the app needs a SQL warehouse (STRATA_WAREHOUSE_ID) and a catalog", 503);
+  };
+  const authFor = d.auth;
+  registerProductRoutes(
+    app,
+    makeProducts({
+      table: dbsql && cfg.catalog ? sqlProductTable(dbsql, cfg.schemaFqn) : noProducts,
+      source: authFor ? filesApiSource({ get host() { return authFor().host; }, authHeaders: () => authFor().authHeaders() }) : { open: async () => { throw new HttpError("the products are not available: the app has no workspace credentials", 503); } },
+    }),
+  );
   registerScreeningRoutes(
     app,
     makeScreening({

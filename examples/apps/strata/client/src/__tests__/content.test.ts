@@ -341,7 +341,7 @@ describe("the under-the-hood targets of the act script", () => {
   });
 
   // The figures of a card drawn over a map step (its list of best cells, its three reads): each has its own marker.
-  const CARD_FIGURES: Record<string, string[]> = { "eng-screening": ["scale_screened", "reads"], "ras-viewshed": ["visible_acres"] };
+  const CARD_FIGURES: Record<string, string[]> = { "eng-screening": ["scale_screened", "reads"], "ras-viewshed": ["visible_acres"], "ras-download": ["products"] };
 
   test("a map step's target is a layer the step shows, or a figure of the card over the map", () => {
     for (const s of targeted.filter((x) => x.kind === "map")) {
@@ -403,7 +403,7 @@ describe("each raster step points at the lease its subject is on", () => {
 
   test("every raster step names its lease, and the terrain, slope and viewshed beats are on Lease B", () => {
     // Each raster step and the lease its subject is on: the terrain, slope and viewshed are Lease B, the change since 2012 is Lease A.
-    const LEASE: Record<string, string> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "ras-viewshed": "escarpment", "ras-contours": "escarpment" };
+    const LEASE: Record<string, string> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "ras-viewshed": "escarpment", "ras-contours": "escarpment", "ras-download": "escarpment" };
     expect(rasterSteps.map((s) => s.id)).toEqual(Object.keys(LEASE));
     for (const s of rasterSteps) expect(s.lease, s.id).toBe(LEASE[s.id]);
   });

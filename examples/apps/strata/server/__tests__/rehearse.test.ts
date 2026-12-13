@@ -85,6 +85,10 @@ async function start(rehearsal: Rehearsal): Promise<{ url: string; live: Live }>
     live.calls.push("pmtiles");
     res.end("bytes");
   });
+  app.get("/api/products/:aoi/:kind", (req, res) => {
+    live.calls.push(`products ${req.params.aoi}/${req.params.kind}`);
+    res.end("cog bytes");
+  });
   installRehearsal(app, rehearsal);
   server = await new Promise<Server>((r) => {
     const s = app.listen(0, () => r(s));
@@ -145,6 +149,29 @@ test("nothing is captured before the rehearsal starts or after it stops, nor the
   await fetch(`${url}/api/data/after`);
   await new Promise((r) => setTimeout(r, 30));
   expect([...root.fs.get("r")!.files.values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/during"]);
+});
+
+test("a lease's product file is never captured, and in recorded mode a GET of it goes to the live route and nothing else does", async () => {
+  const root = memRoot();
+  const rh = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const { url, live } = await start(rh);
+  await rh.start("r");
+  await fetch(`${url}/api/products/hero/dem`);
+  await fetch(`${url}/api/data/during`);
+  await rh.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  expect([...root.fs.get("r")!.files.values()].map((v) => JSON.parse(v).route)).toEqual(["/api/data/during"]);
+  live.calls.length = 0;
+  // Recorded mode, with the recording named and with none: the bytes come from the live route, unmarked (a file is not a recorded answer).
+  for (const headers of [{ "x-strata-recorded": "r" }, { "x-strata-recorded": "1" }]) {
+    const got = await fetch(`${url}/api/products/hero/dem`, { headers });
+    expect(await got.text()).toBe("cog bytes");
+    expect(got.headers.get("x-strata-recorded")).toBeNull();
+  }
+  expect(live.calls).toEqual(["products hero/dem", "products hero/dem"]);
+  // Anything that changes something under the same path is refused in recorded mode.
+  const del = await fetch(`${url}/api/products/hero/dem`, { method: "DELETE", headers: { "x-strata-recorded": "1" } });
+  expect(del.status).toBe(409);
 });
 
 test("a request that names a recording is answered from it, with the live route left alone", async () => {

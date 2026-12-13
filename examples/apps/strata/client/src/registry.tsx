@@ -10,6 +10,7 @@ import { WhatsNew } from "./diagrams/WhatsNew";
 import { WhatsNext } from "./private/WhatsNext";
 import { ChangeCard } from "./panels/ChangeCard";
 import { ViewshedCard } from "./panels/ViewshedCard";
+import { ProductsCard } from "./panels/ProductsCard";
 import { ScreeningCard } from "./panels/ScreeningCard";
 import { MonsterCard } from "./panels/MonsterCard";
 import { ScaleCard, ScalePanel } from "./scale/ScaleViews";
@@ -64,6 +65,7 @@ export const overlays: Record<string, ComponentType> = {
   "reg-zoom": MonsterCard,
   "ras-change": ChangeCard,
   "ras-viewshed": ViewshedCard,
+  "ras-download": ProductsCard,
   "tel-replay": ReplayCard,
   "eng-tiles": AoiOverlay,
   "eng-screening": () => <ScreeningCard />,

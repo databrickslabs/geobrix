@@ -9,6 +9,8 @@ It writes examples/apps/strata/fixtures/ (each file under 2 MB):
   vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, roads, wells, over the basin
   naip.pmtiles           WebP, z12-14 around the pad and the escarpment lease
   naip_2012.pmtiles      WebP, z12-14 around the pad: the older flight, without the new pads (synthetic: refresh at integration)
+  products/<lease>_<kind>.tif   a 64 x 64 GeoTIFF for each row of queries/aoi_products.json: the stand-in the dev server streams for a product download
+                         (the real files are 0.3 to 185 MB on a Volume: **refresh at integration**)
   contours.pmtiles       MVT, z8-12: contour lines (contour_50m, contour_10m) and elevation bands (isoband_200m, isoband_50m) of the synthetic DEM over the
                          escarpment lease (stand-in for gbx_rst_contour and gbx_rst_isoband on the real DEM: **refresh at integration**)
   viewshed.pmtiles       PNG, z8-12: where a 10 m structure on the proposed pad can be seen, by line of sight over the synthetic DEM (a stand-in for
@@ -607,6 +609,25 @@ def build_contours():
     print(f"contours.pmtiles {size} bytes, {len(tiles)} tiles, " + ", ".join(f"{n}: {len(fs)}" for n, fs in feats.items()))
 
 
+def build_products():
+    """A tiny GeoTIFF for each product row (the stand-in a fixture run streams for the download): the lease's box, a smooth surface of the synthetic DEM."""
+    import rasterio
+    from rasterio.transform import from_bounds
+
+    rows = json.loads((OUT / "queries" / "aoi_products.json").read_text())
+    folder = OUT / "products"
+    folder.mkdir(exist_ok=True)
+    for r in rows:
+        west, south, east, north = HERO_BOX if r["aoi_name"] == "hero" else ESC_BOX
+        lons = np.linspace(west, east, 64)
+        lats = np.linspace(north, south, 64)
+        lon, lat = np.meshgrid(lons, lats)
+        z = dem(lon, lat, fine=False).astype("float32")
+        with rasterio.open(folder / f"{r['aoi_name']}_{r['kind']}.tif", "w", driver="GTiff", width=64, height=64, count=1, dtype="float32", crs="EPSG:4326", transform=from_bounds(west, south, east, north, 64, 64), compress="deflate") as d:
+            d.write(z, 1)
+    print(f"products: {len(rows)} stand-in tifs")
+
+
 def build_raster(name, zooms, tile_type, render, bboxes=RASTER_BBOXES):
     tiles = {}
     for z in zooms:
@@ -714,6 +735,7 @@ def main():
     build_change()
     build_viewshed()
     build_contours()
+    build_products()
     build_terrain()
     write_tile_ids()
     write_queries(per_zoom)

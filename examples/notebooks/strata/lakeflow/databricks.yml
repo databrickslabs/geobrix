@@ -347,6 +347,31 @@ resources:
               - "--force"
               - ${var.relief_force}
           environment_key: strata_land_env
+        # Lidar local relief of Lease A: the 3DEP 1 m DEM less its 30 m average, through a ramp in metres, times a multidirectional
+        # hillshade, bare (lrm) and over NAIP 2024 (lrm_naip), WebP z14-17 in tiles_webp. It lands the 1 m tiles of both states'
+        # projects on the TX/NM line (`strata_land_env` for the downloader) and reads raster_tiles' NAIP picture of the pad window.
+        - task_key: lrm_tiles
+          depends_on:
+            - task_key: raster_tiles
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 5400
+          spark_python_task:
+            python_file: ./tiles/relief_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--layers"
+              - "lrm,lrm_naip"
+              - "--steps"
+              - ${var.relief_steps}
+              - "--force"
+              - ${var.relief_force}
+          environment_key: strata_land_env
         # False-colour infrared (NAIP bands 4, 1, 2) and NDVI of both NAIP vintages over Lease A and Lease B: cir_2012, cir_2024,
         # ndvi_2012, ndvi_2024 (WebP, z10-16, tiles_webp) and their PMTiles. It reads the NAIP that `land` stages.
         - task_key: rs_tiles

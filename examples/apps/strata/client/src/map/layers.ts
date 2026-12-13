@@ -90,7 +90,7 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
   // The ground a structure on the proposed pad can be seen from: one colour, clear elsewhere.
-  viewshed: { id: "viewshed", tileset: "viewshed", kind: "raster", order: 1.5 },
+  viewshed: { id: "viewshed", tileset: "viewshed", kind: "raster", order: 2.5 },
   hillshade: { id: "hillshade", tileset: "hillshade", kind: "raster", order: 2 },
   watersheds: { id: "watersheds", tileset: "vector_basin", kind: "vector", sourceLayer: "watersheds", order: 3 },
   surface: { id: "surface", tileset: "vector_basin", kind: "vector", sourceLayer: "federal_land", order: 4 },

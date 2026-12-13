@@ -242,6 +242,12 @@ export const SIZE_KEYS: Record<string, (m: ScaleModel) => string | null> = {
     const t = find(m, "scale_screening");
     return t?.rows && t.bytes ? `${fmtCount(t.rows)} screened cells (${fmtBytes(t.bytes)})` : null;
   },
+  /** What the viewshed was found in: the DEM clip it was computed over, and the regions it was cut into. */
+  viewshed: (m) => {
+    const clip = find(m, "cogs/viewshed_escarpment_pad_1.tif");
+    const areas = find(m, "viewshed_area");
+    return clip?.pixels && areas?.rows ? `found in ${fmtCount(clip.pixels)} pixels of the 10 m DEM (${fmtBytes(clip.bytes ?? 0)}): ${areas.rows.toLocaleString("en-US")} regions` : null;
+  },
   /** The screening table, in the words of a row of the three reads. */
   screenedRow: (m) => {
     const t = find(m, "scale_screening");

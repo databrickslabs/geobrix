@@ -158,3 +158,11 @@
 .screening-reads li b { white-space: nowrap; }
 .screening-reads li b { font-variant-numeric: tabular-nums; }
 .legend-swatch--ramp { width: 38px; }
+
+/* The viewshed card over the map: the area that can see the pad, and the numbers of the look */
+.viewshed-card { position: absolute; right: var(--space-5); top: var(--space-5); width: min(340px, calc(100% - 48px)); pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.viewshed-card .monster-title { text-transform: none; }
+.viewshed-facts { margin: 0; display: grid; gap: 2px; }
+.viewshed-facts div { display: flex; justify-content: space-between; font-size: var(--fs-2); }
+.viewshed-facts dt { color: var(--text-muted); }
+.viewshed-facts dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }

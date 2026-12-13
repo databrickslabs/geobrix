@@ -12,11 +12,11 @@ import hero from "../../../config/hero_aoi.json";
 import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
-import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo } from "../shared";
+import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo, ViewshedRow } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
 import { cellsGeoJson, CELLS_SOURCE, PICK_SOURCE } from "./cells";
-import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, rasterCard, tileCard, wellCard, type FeatureCard } from "./featureCards";
+import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { PALETTE, resolveLayers, sourceSpec, styleLayers, type MapTheme } from "./layers";
@@ -314,6 +314,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (import.meta.env.DEV || /[?&]e2e=1\b/.test(window.location.search)) (window as unknown as { __strataCompare?: MlMap }).__strataCompare = cmp;
   }
   let changeById = new Map<string, ChangeRow>();
+  let viewshedRow: ViewshedRow | null = null;
   let cellsShown: ScreeningCell[] | null = null;
   let pickedCell: string | null = null;
   /** The picked cell's outline: the one square in a source of its own, so it draws over the others. */
@@ -330,6 +331,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     const compareDef = known.find((d) => d.kind === "compare");
     syncCompare(compareDef ? state.tilesets[compareDef.tileset as string] : null, source);
     changeById = new Map((state.changes ?? []).map((r) => [r.id, r]));
+    viewshedRow = state.viewshed ?? null;
     const wantLayers = defs.flatMap((d) => styleLayers(d, theme));
     const wantIds = wantLayers.map((l) => l.id as string);
     const wantSources = new Set(defs.flatMap((d) => (d.tileset ? [d.tileset] : [])));
@@ -382,7 +384,26 @@ export const createMapController: ControllerFactory = async (container, initial)
       }
     }
 
+    // The proposed pad the viewshed is of: a dot over the picture, with a card of its own.
+    const pad: Layer[] = state.viewshed && defs.some((d) => d.id === "viewshed")
+      ? [
+          new ScatterplotLayer({
+            id: "viewshed-pad",
+            data: [state.viewshed],
+            pickable: true,
+            getPosition: (d: ViewshedRow) => [d.pad_lon, d.pad_lat],
+            getRadius: 6,
+            radiusUnits: "pixels",
+            getFillColor: [...colors.well, 255],
+            getLineColor: [...rgb(colors.blue), 255],
+            lineWidthMinPixels: 2.5,
+            stroked: true,
+            radiusMinPixels: 5,
+          }),
+        ]
+      : [];
     baseLayers = [
+        ...pad,
         new ScatterplotLayer({
           id: "aoi-wells",
           data: state.wells,
@@ -427,6 +448,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     const hit = overlayOn ? overlay.pickObject({ x: point.x, y: point.y, radius: 6 }) : null;
     if (hit?.object && hit.layer) {
       if (hit.layer.id === "aoi-wells") return wellCard(hit.object as never);
+      if (hit.layer.id === "viewshed-pad") return padCard(hit.object as never);
       if (hit.layer.id === "gauge-dots") return gaugeCard(hit.object as never, Date.now());
     }
     const ids = vectorLayers();
@@ -441,6 +463,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     // Over nothing but a picture: the name of the raster on top. The tiles are images, not values, so it says what they show.
     const rasters = styleIds.filter((id) => map.getLayer(id)?.type === "raster" && !id.endsWith("basemap"));
     const top = rasters[rasters.length - 1];
+    if (top && defOfStyleLayer(top) === "viewshed" && viewshedRow) return viewshedCard(viewshedRow);
     return top ? rasterCard(defOfStyleLayer(top)) : null;
   }
   let hoverRaf = 0;

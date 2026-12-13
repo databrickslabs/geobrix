@@ -1,6 +1,6 @@
 import hero from "../../../config/hero_aoi.json";
 import type { QueryClient, Row } from "../queries/client";
-import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo, WellPoint } from "../shared";
+import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo, ViewshedRow, WellPoint } from "../shared";
 import { toCell } from "./cells";
 import { resolveLayers, tilesetsOf } from "./layers";
 import { LruMap } from "./lru";
@@ -45,6 +45,14 @@ export function toCells(rows: Row[], deg: number): ScreeningCell[] {
     const c = toCell(r, deg);
     return c ? [c] : [];
   });
+}
+
+/** The pad's viewshed row; null when the row lacks the pad's place or its area. */
+export function toViewshed(row: Row | undefined): ViewshedRow | null {
+  if (!row) return null;
+  const n = (v: unknown): number => (v === null || v === undefined || v === "" ? NaN : Number(v));
+  const v = { pad_id: String(row.pad_id ?? ""), pad_lon: n(row.pad_lon), pad_lat: n(row.pad_lat), elevation_m: n(row.elevation_m), observer_height_m: n(row.observer_height_m), target_height_m: n(row.target_height_m), radius_km: n(row.radius_km), visible_acres: n(row.visible_acres), visible_km2: n(row.visible_km2) };
+  return Number.isFinite(v.pad_lon) && Number.isFinite(v.pad_lat) && Number.isFinite(v.visible_acres) ? v : null;
 }
 
 export interface LoaderDeps {
@@ -140,6 +148,17 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
         forget();
         return [];
       });
+    }
+    // The pad's viewshed: its place and its numbers. A failed query leaves the tiles to draw, and is asked again next time.
+    if (defs.some((d) => d.id === "viewshed")) {
+      const row = await queries
+        .run("viewshed_summary")
+        .then((r) => toViewshed(r.rows[0]))
+        .catch(() => {
+          forget();
+          return null;
+        });
+      if (row) state.viewshed = row;
     }
     // The screened cells: a failed query leaves the rest to draw, and is asked again next time.
     if (defs.some((d) => d.id === "screening")) {

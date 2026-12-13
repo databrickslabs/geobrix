@@ -197,6 +197,17 @@ ras-change:
     facts: [{ v: "2.4 m", l: "block size" }, { v: "267,850", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
+ras-viewshed:
+  headline: "What can see *the proposed pad*"
+  lead: Lease B, and the ground a structure on the proposed pad can be seen from, out to ten kilometres. Hover the shaded ground for the numbers, or the pad for what stands on it.
+  hood:
+    headline: "Viewshed from a point"
+    sentence: "GeoBrix marks the ground a structure on the pad can be seen from, and the map shows it as tiles."
+    side: geobrix
+    icon: mountain
+    facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "334", l: "visible regions" }, { v: "z8-14", l: "zoom range" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
 tel-zerobus:
   headline: "Straight into Delta, *no new system*"
   lead: Gauge readings are pushed into a table with no message bus to run. Streaming silver builds the geometry downstream.

@@ -1,6 +1,6 @@
 // What a tooltip says about a thing on the map: a title and up to three label/value rows, from the fields the tiles and the
 // queries really carry. A field the data does not hold reads "—", never "null" and never a bare empty.
-import type { ChangeRow, WellPoint } from "../shared";
+import type { ChangeRow, ViewshedRow, WellPoint } from "../shared";
 import { CELLS_SOURCE } from "./cells";
 import { LAYER_TIPS } from "./layers";
 import type { GaugePoint } from "./liveGauges";
@@ -98,6 +98,32 @@ export function tileCard(sourceLayer: string, props: Props, change?: (id: string
     default:
       return null;
   }
+}
+
+/** The viewshed layer under the mouse: what the colour means, and the numbers of the pad's `viewshed_summary` row. */
+export function viewshedCard(v: ViewshedRow): FeatureCard {
+  return {
+    layer: "viewshed",
+    title: "Seen from the pad",
+    rows: [
+      { l: "Can see the pad", v: `${num(v.visible_acres)} acres` },
+      { l: "Structure", v: `${num(v.observer_height_m, 1)} m tall` },
+      { l: "Looked at from", v: `up to ${num(v.radius_km)} km` },
+    ],
+  };
+}
+
+/** The pad the viewshed is of: its id, the ground it stands on, and the height of the structure on it. */
+export function padCard(v: ViewshedRow): FeatureCard {
+  return {
+    layer: "viewshed",
+    title: show(v.pad_id).replace(/_/g, " "),
+    rows: [
+      { l: "Ground", v: `${num(v.elevation_m)} m` },
+      { l: "Structure", v: `${num(v.observer_height_m, 1)} m tall` },
+      { l: "Seen from", v: `${num(v.visible_km2, 1)} km²` },
+    ],
+  };
 }
 
 /** A raster layer under the mouse: its name, and what it shows (the tiles are pictures, so there is no value to read). */

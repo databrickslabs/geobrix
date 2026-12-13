@@ -341,6 +341,39 @@ acts:
             file: examples/notebooks/strata/lakeflow/tiles/_change.py
             start: "def raster_tiles_call(ts)"
             lang: python
+      - id: ras-viewshed
+        kind: map
+        title: What can see the proposed pad
+        seconds: 60
+        explainer: ras-viewshed
+        lease: escarpment
+        layers: [imagery, hillshade, viewshed]
+        view: { center: [-104.6, 31.5975], zoom: 10.6 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_call(dem_path, pad=None)", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_tiles_call(viewshed_path)", lang: python }
+          - target: viewshed
+            tab: Viewshed
+            headline: "Viewshed from a proposed pad"
+            sentence: "gbx_rst_viewshed marks the ground a structure on the pad can be seen from, and the result is tiled."
+            side: geobrix
+            icon: mountain
+            facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "10 m", l: "DEM pixel" }, { v: "z8-14", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def viewshed_call(dem_path, pad=None)"
+            lang: python
+          - target: visible_acres
+            tab: Visible acres
+            headline: "Acres from the visible pixels"
+            sentence: "gbx_rst_polygonize traces the visible pixels into regions, and their area is measured on an equal-area projection."
+            side: geobrix
+            icon: sigma
+            facts: [{ v: "327,278", l: "visible pixels" }, { v: "334", l: "visible regions" }, { v: "EPSG:5070", l: "area projection" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def viewshed_area_call(viewshed_path)"
+            lang: python
 
   - id: telemetry
     title: Telemetry

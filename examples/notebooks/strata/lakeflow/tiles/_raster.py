@@ -110,20 +110,46 @@ def box_of(bounds_4326):
     return box(*bounds_4326)
 
 
+# a low job decodes the raster at an overview no coarser than low_res, which can be twice as fine: a whole raster whose 4-band
+# decode at low_res / 2 passes this is read in one window per tile of zmin instead (the read cap of a Serverless task is 64 MiB)
+LOW_JOB_MAX_BYTES = 48 * 2**20
+
+
+def low_bytes(bounds_4326, low_res, bands=4):
+    """About the bytes a low job decodes for a raster of `bounds_4326`: 4 bands at half `low_res` (the overview it may get)."""
+    import math
+
+    w, s, e, n = bounds_4326
+    lat = math.radians((s + n) / 2)
+    px = (low_res / 2.0) or 1.0
+    return int((e - w) * 111_320 * math.cos(lat) / px * (n - s) * 110_574 / px * bands)
+
+
 def shard_jobs(path, bounds_4326, zmin, zmax, parent, low_res, buffer_zoom=None):
     """The jobs of a pyramid of a raster too big to decode whole: one per tile of zoom `parent`, and one for the zooms above.
 
     A parent job reads the window of its tile plus a margin of one tile of zoom `buffer_zoom` (default `zmax`) and renders
     the zooms `parent` to `zmax`; only the tiles inside its parent are kept, so each tile is rendered once and has the
     pixels around it. The low job reads the whole raster at `low_res` metres (from an overview) and renders the zooms
-    `zmin` to `parent - 1`.
+    `zmin` to `parent - 1`; a raster too big for that (`low_bytes` over `LOW_JOB_MAX_BYTES`) gets one low job for each tile of
+    zoom `zmin`, with the margin of one tile of zoom `parent - 1`.
     """
     import morecantile
     from shapely.geometry import box
 
     tms = morecantile.tms.get("WebMercatorQuad")
     jobs = []
-    if zmin < parent:
+    if zmin < parent and low_bytes(bounds_4326, low_res) > LOW_JOB_MAX_BYTES:
+        # the whole raster at low_res is over a task's read cap (a window of the escarpment's NAIP, 23 km at 4.8 m): one low job
+        # for each tile of zoom zmin, which keeps only the tiles inside its own
+        zl = min(parent - 1, zmax)
+        t = tms.bounds(morecantile.Tile(0, 0, zl))
+        margin = max(t.right - t.left, t.top - t.bottom)
+        for tile in tms.tiles(*bounds_4326, [int(zmin)]):
+            b = tms.bounds(tile)
+            geom = box(b.left - margin, b.bottom - margin, b.right + margin, b.top + margin).wkt
+            jobs.append(Job(path, zmin, zl, geom, float(low_res), (tile.z, tile.x, tile.y)))
+    elif zmin < parent:
         jobs.append(Job(path, zmin, min(parent - 1, zmax), None, float(low_res), None))
     if zmax >= parent:
         zb = zmax if buffer_zoom is None else buffer_zoom

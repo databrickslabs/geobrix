@@ -112,18 +112,29 @@ def decoded(monkeypatch):
 
 
 def _describe(row):
+    if (
+        row["raster"] is None
+    ):  # a virtual piece: a window of the source file, read as the tile reads
+        from databricks.labs.gbx.pyrx.core.virtual_tile import VirtualTile
+
+        with ot.open_tile(VirtualTile.from_row(row)) as ds:
+            return _described(ds, row)
     with MemoryFile(row["raster"]) as mf, mf.open() as ds:
-        return dict(
-            pixels=ds.read(),
-            masks=ds.read_masks(),
-            transform=ds.transform,
-            crs=ds.crs,
-            nodata=ds.nodata,
-            dtypes=ds.dtypes,
-            colorinterp=ds.colorinterp,
-            window=row["window"],
-            cellid=row["cellid"],
-        )
+        return _described(ds, row)
+
+
+def _described(ds, row):
+    return dict(
+        pixels=ds.read(),
+        masks=ds.read_masks(),
+        transform=ds.transform,
+        crs=ds.crs,
+        nodata=ds.nodata,
+        dtypes=ds.dtypes,
+        colorinterp=ds.colorinterp,
+        window=row["window"],
+        cellid=row["cellid"],
+    )
 
 
 # GDAL places a warped pixel with an approximate transformer (0.125 px): the pieces of a warp and its whole differ
@@ -347,7 +358,10 @@ def test_maketiles_of_a_huge_virtual_tile_estimates_from_the_header(
     with _gdal_policy.carried(None, 1 << 20):  # 2.25 MiB window: over the cap
         got = _maketiles(tile, 1)
     assert len(got) == 4
-    assert decoded and max(decoded) <= (MK_SIDE // 2) ** 2  # a quarter at most
+    # the tiles are windows of the file with no pixels (virtual pieces): nothing is decoded to cut them, and never more
+    # than a quarter of the window
+    assert max(decoded, default=0) <= (MK_SIDE // 2) ** 2
+    assert all(g["raster"] is None for g in got)
     want = _legacy(tile, MK_SIDE // 2, MK_SIDE // 2)
     _assert_same(got, want)
 

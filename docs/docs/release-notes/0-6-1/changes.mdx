@@ -103,6 +103,14 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
 
 ## Raster functions {#raster}
 
+### Splitting a large tile {#raster-split}
+
+- **`gbx_rst_retile`, `gbx_rst_tooverlappingtiles` and `gbx_rst_maketiles` cut a tile of a file into virtual pieces.**
+  - Each piece is a window of the same file with no pixels, read when a function uses it.
+  - Before, every piece of one input row carried its pixels, and they came back from the call together. A 23 km NAIP mosaic, 38,000 x 38,000 pixels in four bands (5.8 GB), crashed its Python worker on Serverless.
+  - The pixels a function reads from a piece are the same as before. A piece's `window` is now in the file's pixels, not the input tile's.
+- **A tile cut with its pixels (a materialized, clipped or reprojected tile) over 2 GiB decoded is refused with a `Fix:`.** Before, it crashed the worker with no reason given. `GBX_SPLIT_HOLD_MAX_BYTES` sets the limit.
+
 ### Band math over the memory budget {#raster-band-math}
 
 - **`gbx_rst_mapalgebra` streams a call over the compute's decoded budget.**

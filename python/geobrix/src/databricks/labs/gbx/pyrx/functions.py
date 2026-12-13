@@ -70,6 +70,7 @@ from databricks.labs.gbx.pyrx.core import agg as agg_core
 from databricks.labs.gbx.pyrx.core import analysis as analysis_core
 from databricks.labs.gbx.pyrx.core import arrays as arrays_core
 from databricks.labs.gbx.pyrx.core import binning
+from databricks.labs.gbx.pyrx.core import budget as budget_mod
 from databricks.labs.gbx.pyrx.core import cellraster as cellraster_core
 from databricks.labs.gbx.pyrx.core import chm as chm_core
 from databricks.labs.gbx.pyrx.core import coords
@@ -3573,6 +3574,55 @@ def _cut_tile(raster_bytes, cellid, window, whole_input_of=None, band=None):
     )
 
 
+def _window_source(tile, ds, file_ref):
+    """The virtual tile *tile* is when *ds* (its ``open_tile_windows`` view) is nothing but a window of a file: then a piece of
+    it can be a window of that file too, with no pixels in it. None otherwise (a materialized, clipped, reprojected or Zarr
+    tile, a source with its own mask band, or a FILE stream, whose pieces are cut with their pixels).
+    """
+    from databricks.labs.gbx.pyrx.core import open_tile as _ot
+
+    if file_ref is not None or not isinstance(ds, _ot._WindowPointView):
+        return None
+    vt = _ot._to_virtual_tile(tile)
+    return vt if vt.is_virtual() and vt.path else None
+
+
+def _virtual_piece(vt, ds, win, cellid, band=None):
+    """A piece of the window view *ds* of the virtual tile *vt*: the same file, its window moved by *win* (a window of the
+    view), the same pending instructions, no pixels. It reads as the piece cut with its pixels would.
+    """
+    from databricks.labs.gbx.pyrx.core.virtual_tile import VirtualTile
+
+    c, r, w, h = (int(v) for v in win)
+    row0, col0, _ = ds.source_offset
+    meta = dict(vt.metadata or {})
+    if band is not None:
+        meta[BAND_METADATA_KEY] = band
+    return VirtualTile(
+        cellid=int(cellid),
+        path=vt.path,
+        path_mode=vt.path_mode,
+        window=(col0 + c, row0 + r, w, h),
+        crs=vt.crs,
+        metadata=meta,
+    ).to_row()
+
+
+def _split_rows(fn, tile, ds, file_ref, windows, located, cellid, whole, band):
+    """The rows of a splitting table function: virtual pieces of a window of a file (none holds a pixel, whatever the size
+    of the input), else the pieces with their pixels, for an input whose pieces one call can hold
+    (``budget.refuse_split_over_hold`` refuses the rest with a Fix)."""
+    vt = None if whole else _window_source(tile, ds, file_ref)
+    if vt is not None:
+        for win in windows():
+            yield _virtual_piece(vt, ds, win, cellid, band)
+        return
+    if not whole:
+        budget_mod.refuse_split_over_hold(ds, fn)
+    for win, b in located():
+        yield _cut_tile(b, cellid, win, tile if whole else None, band)
+
+
 @_tile_udtf(returnType=V2_TILE_SCHEMA)
 class _RstRetileUDTF:
     """Streaming UDTF: yield one sub-tile struct per non-overlapping window."""
@@ -3598,10 +3648,20 @@ class _RstRetileUDTF:
                 )  # parent cellid (null -> 0), as heavy stamps
                 band = _serde.band_marker(tile)  # a band of its parent, or None
                 whole = tiling.covers_whole_input(ds, tile_width, tile_height)
-                for win, b in tiling.iter_retile_located(
-                    ds, int(tile_width), int(tile_height)
-                ):
-                    yield _cut_tile(b, cellid, win, tile if whole else None, band)
+                tw, th = int(tile_width), int(tile_height)
+                yield from _split_rows(
+                    "gbx_rst_retile",
+                    tile,
+                    ds,
+                    file_ref,
+                    lambda: tiling.plan_grid_windows(ds.width, ds.height, tw, th),
+                    lambda: tiling.iter_retile_located(ds, tw, th),
+                    cellid,
+                    whole,
+                    band,
+                )
+        except budget_mod.SplitOverHold:
+            raise  # the refusal and its Fix reach the caller, not an error tile in a long list of rows
         except Exception as e:  # noqa: BLE001
             yield _serde.build_error_tile(f"gbx_rst_retile: {e}")
             return
@@ -3633,10 +3693,20 @@ class _RstToOverlappingTilesUDTF:
                 whole = tiling.covers_whole_input(
                     ds, tile_width, tile_height, int(overlap)
                 )
-                for win, b in tiling.iter_to_overlapping_tiles_located(
-                    ds, int(tile_width), int(tile_height), int(overlap)
-                ):
-                    yield _cut_tile(b, cellid, win, tile if whole else None, band)
+                tw, th, ov = int(tile_width), int(tile_height), int(overlap)
+                yield from _split_rows(
+                    "gbx_rst_tooverlappingtiles",
+                    tile,
+                    ds,
+                    file_ref,
+                    lambda: tiling.plan_grid_windows(ds.width, ds.height, tw, th, ov),
+                    lambda: tiling.iter_to_overlapping_tiles_located(ds, tw, th, ov),
+                    cellid,
+                    whole,
+                    band,
+                )
+        except budget_mod.SplitOverHold:
+            raise  # the refusal and its Fix reach the caller, not an error tile in a long list of rows
         except Exception as e:  # noqa: BLE001
             yield _serde.build_error_tile(f"gbx_rst_tooverlappingtiles: {e}")
             return
@@ -3680,8 +3750,21 @@ class _RstMakeTilesUDTF:
                     ds, float(size_in_mb), size_bytes=size_bytes
                 )
                 whole = tiling.covers_whole_input(ds, tile_x, tile_y)
-                for win, b in tiling.iter_retile_located(ds, tile_x, tile_y):
-                    yield _cut_tile(b, cellid, win, tile if whole else None, band)
+                yield from _split_rows(
+                    "gbx_rst_maketiles",
+                    tile,
+                    ds,
+                    file_ref,
+                    lambda: tiling.plan_grid_windows(
+                        ds.width, ds.height, tile_x, tile_y
+                    ),
+                    lambda: tiling.iter_retile_located(ds, tile_x, tile_y),
+                    cellid,
+                    whole,
+                    band,
+                )
+        except budget_mod.SplitOverHold:
+            raise  # the refusal and its Fix reach the caller, not an error tile in a long list of rows
         except Exception as e:  # noqa: BLE001
             yield _serde.build_error_tile(f"gbx_rst_maketiles: {e}")
             return

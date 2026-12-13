@@ -2753,6 +2753,8 @@ Rows: `cellid` `BIGINT`, `raster` `BINARY`, `path` `STRING`, `path_mode` `STRING
 
 :::note Implementation
 Powered by **rasterio**. Streams one tile row per retiled region via streaming UDTF. Every window is emitted, including windows whose pixels are all NoData, at every level. To drop them, filter with `WHERE NOT gbx_rst_isempty(tile)` or write with `pruneEmpty`.
+
+A tile that is a window of a file (`gbx_rst_fromfile` of its path, or a tile of the `raster_gbx` reader with nothing but a window, a band select or a NoData to apply) is cut into **virtual pieces**: each row is the same file with its own `window` (in the file's pixels) and `raster` NULL, read when a function uses it. One call hands back every piece of its input at once, so a 38,000 x 38,000 four-band mosaic gives 1,444 small rows, not 5.8 GB. A materialized, clipped or reprojected tile, or a file with its own mask band, is cut with its pixels; when those pieces together are over what one call can hold (2 GiB decoded, `GBX_SPLIT_HOLD_MAX_BYTES`), the call raises an error with a `Fix:` (read the raster as windows with the `raster_gbx` reader).
 :::
 
 Retile to uniform dimensions.
@@ -2826,6 +2828,8 @@ Rows: `cellid` `BIGINT`, `raster` `BINARY`, `path` `STRING`, `path_mode` `STRING
 
 :::note Implementation
 Powered by **rasterio**. Streams one tile row per overlapping region via streaming UDTF. Every window is emitted, including windows whose pixels are all NoData, at every level. To drop them, filter with `WHERE NOT gbx_rst_isempty(tile)` or write with `pruneEmpty`.
+
+A tile that is a window of a file (`gbx_rst_fromfile` of its path, or a tile of the `raster_gbx` reader with nothing but a window, a band select or a NoData to apply) is cut into **virtual pieces**: each row is the same file with its own `window` (in the file's pixels) and `raster` NULL, read when a function uses it. One call hands back every piece of its input at once, so a 38,000 x 38,000 four-band mosaic gives 1,444 small rows, not 5.8 GB. A materialized, clipped or reprojected tile, or a file with its own mask band, is cut with its pixels; when those pieces together are over what one call can hold (2 GiB decoded, `GBX_SPLIT_HOLD_MAX_BYTES`), the call raises an error with a `Fix:` (read the raster as windows with the `raster_gbx` reader).
 :::
 
 Create overlapping tiles.

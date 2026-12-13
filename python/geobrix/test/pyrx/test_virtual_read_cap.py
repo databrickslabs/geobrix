@@ -160,8 +160,14 @@ def _retile(tile, tw, th, **kw):
 
 
 def _pixels(row):
+    """The pixels, transform and CRS of a piece: its bytes, or (a virtual piece, a window of the source file) its window."""
     from rasterio.io import MemoryFile
 
+    from databricks.labs.gbx.pyrx.core.virtual_tile import VirtualTile
+
+    if row["raster"] is None:
+        with ot.open_tile(VirtualTile.from_row(row)) as ds:
+            return ds.read(), ds.transform, ds.crs
     with MemoryFile(row["raster"]) as mf, mf.open() as ds:
         return ds.read(), ds.transform, ds.crs
 
@@ -184,8 +190,12 @@ def test_retile_of_a_virtual_tile_over_the_cap_cuts_windows_from_the_source(
     ):  # one 16 x 16 piece is 1 KiB, the tile is 16 KiB
         rows = _retile(_tile(path), 16, 16)
     assert len(rows) == 16 and not whole
+    # the pieces are windows of the same file: no pixel is read to cut them
     assert all(
-        r["raster"] is not None and not r["metadata"].get("last_error") for r in rows
+        r["raster"] is None
+        and r["path"] == path
+        and not r["metadata"].get("last_error")
+        for r in rows
     )
 
 
@@ -205,7 +215,14 @@ def test_retile_of_a_virtual_tile_equals_retile_of_its_bytes(tmp_path):
         gp, gt, gc = _pixels(g)
         wp, wt, wc = _pixels(w)
         assert np.array_equal(gp, wp) and gt == wt and gc == wc
-        assert g["window"] == w["window"]
+        # a virtual piece's window is in the file (the input's own window is at 4, 4); a cut piece's in its input
+        gw, ww = g["window"], w["window"]
+        assert (gw["col_off"] - 4, gw["row_off"] - 4, gw["width"], gw["height"]) == (
+            ww["col_off"],
+            ww["row_off"],
+            ww["width"],
+            ww["height"],
+        )
 
 
 def test_retile_of_a_virtual_tile_with_a_file_ref_cuts_windows_too(tmp_path):

@@ -285,6 +285,36 @@ def refuse_window_over_cap(width: int, height: int, dtypes) -> None:
         raise WindowOverReadCap(read_cap_refusal(decoded, cap))
 
 
+# A table function that cuts one tile into pieces (rst_retile, rst_tooverlappingtiles, rst_maketiles) hands every piece of that
+# input back at once: PySpark's Arrow UDTF makes one DataFrame of all the rows one call yields. Pieces with their pixels are about
+# the input's decoded size together; past this the Python worker runs out of memory and dies (a 23 km NAIP window, 5.8 GB, did on
+# Serverless; a 10 km one, 1.2 GB, did not). A virtual input is cut into virtual pieces and holds nothing; this bounds the rest.
+SPLIT_HOLD_MAX_BYTES = 2048 * _MIB
+
+
+def split_hold_ceiling() -> int:
+    """The most decoded bytes one call of a splitting table function may hand back with their pixels (`SPLIT_HOLD_MAX_BYTES`, or
+    the `GBX_SPLIT_HOLD_MAX_BYTES` environment variable)."""
+    v = os.environ.get("GBX_SPLIT_HOLD_MAX_BYTES", "").strip()
+    return int(v) if v.isdigit() and int(v) > 0 else SPLIT_HOLD_MAX_BYTES
+
+
+class SplitOverHold(ValueError):
+    """A tile whose pieces, with their pixels, are over what one call of a splitting table function can hand back."""
+
+
+def refuse_split_over_hold(ds, fn: str) -> None:
+    """Raise :class:`SplitOverHold` when the pieces of ``ds`` (its decoded size) are over :func:`split_hold_ceiling`."""
+    decoded, ceiling = decoded_bytes(ds), split_hold_ceiling()
+    if decoded > ceiling:
+        raise SplitOverHold(
+            f"{fn}: the tile is {size_text(decoded)} decoded, and its pieces come back from one call together, over the "
+            f"{size_text(ceiling)} a call can hold. Fix: read the raster as windows with the raster_gbx reader "
+            "(spark.read.format('raster_gbx').option('tileSize', ...) or option('windows', ...)), one row a window, or give "
+            "this function a tile of a file (gbx_rst_fromfile of its path), whose pieces are cut as windows of the file"
+        )
+
+
 def over_read_cap(ds) -> Optional[str]:
     """The refusal (reason and Fix, the text every level gives) when ``ds`` is decoded over the read cap, else None."""
     decoded, cap = decoded_bytes(ds), tile_read_cap()

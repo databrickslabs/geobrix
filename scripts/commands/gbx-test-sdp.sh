@@ -28,6 +28,7 @@ Options:
   --job <key>            The job to run (default: the bundle's only job)
   --only <tasks>         Comma list of the job's task keys to run (e.g. land,pipeline)
   --pipeline-only        Start one update of the bundle's pipeline instead of the job
+  --pipeline <key>       With --pipeline-only: the pipeline to update, for a bundle with more than one
   --full-refresh         Run the pipeline as a full refresh
   --validate-only        Validate and plan; deploy and run nothing
   --no-run               Validate, plan and deploy; run nothing
@@ -61,7 +62,7 @@ while [[ $# -gt 0 ]]; do case $1 in
         LOG_PATH=$(resolve_log_path "$2"); shift 2 ;;
     --warehouse-id) [[ $# -ge 2 ]] || { echo "Option --warehouse-id needs a value" >&2; exit 2; }
         ARGS+=("$1" "$2"); shift 2 ;;
-    --bundle|--profile|--target|--wheel|--var|--job|--only|--allow-empty|--timeout-min|--poll-secs|--max-wait-min)
+    --bundle|--profile|--target|--wheel|--var|--job|--only|--pipeline|--allow-empty|--timeout-min|--poll-secs|--max-wait-min)
         [[ $# -ge 2 ]] || { echo "Option $1 needs a value" >&2; exit 2; }
         ARGS+=("$1" "$2"); shift 2 ;;
     --validate-only|--no-run|--no-table-check) ARGS+=("$1"); shift ;;
@@ -78,7 +79,8 @@ gbx_export_cluster_config
 # (GBX_UC_GATE_WAREHOUSE_ID__<profile>, then GBX_UC_GATE_WAREHOUSE_ID, then GBX_UC_WAREHOUSE_ID).
 # The runner needs databricks-sdk and Python >= 3.11: see gbx_python_with_sdk in common.sh.
 gbx_python_with_sdk || exit 1
-"${GBX_SDK_PYTHON[@]}" examples/tests/run_sdp_bundle.py "${ARGS[@]}"
+# Unbuffered: through the --log tee, a buffered Python prints its poll lines only when the run ends.
+PYTHONUNBUFFERED=1 "${GBX_SDK_PYTHON[@]}" examples/tests/run_sdp_bundle.py "${ARGS[@]}"
 exit $?
 exit $?
 }

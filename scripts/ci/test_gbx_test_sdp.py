@@ -25,10 +25,14 @@ def sdp(monkeypatch):
 def test_help_names_the_options_and_an_unknown_option_exits_2():
     res = subprocess.run(["bash", str(SH), "--help"], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
-    for opt in ("--bundle", "--profile", "--wheel", "--var", "--only", "--pipeline-only", "--warehouse-id",
+    for opt in ("--bundle", "--profile", "--wheel", "--var", "--only", "--pipeline-only", "--pipeline", "--warehouse-id",
                 "--timeout-min", "--max-wait-min", "--log"):
         assert opt in res.stdout
     assert subprocess.run(["bash", str(SH), "--nope"], capture_output=True, text=True).returncode == 2
+
+
+def test_the_runner_is_unbuffered_so_a_log_shows_each_poll_line_as_it_happens():
+    assert 'PYTHONUNBUFFERED=1 "${GBX_SDK_PYTHON[@]}" examples/tests/run_sdp_bundle.py' in SH.read_text()
 
 
 def test_the_known_bundles_resolve_to_their_databricks_yml(sdp):
@@ -368,6 +372,35 @@ def test_pipeline_only_needs_a_pipeline_even_with_only(sdp, monkeypatch, capsys)
     code, _ = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--pipeline-only",
                                        "--only", "verify", "--no-table-check"], {"summary": _job_only_summary()}, w=w)
     assert code == 1 and "deployed no pipeline" in capsys.readouterr().out
+
+
+def _two_pipelines_summary():
+    return subprocess.CompletedProcess([], 0, json.dumps(
+        {"resources": {"jobs": {"j": {"id": "42"}}, "pipelines": {"a_pipe": {"id": "pa"}, "b_pipe": {"id": "pb"}}}}), "")
+
+
+def test_pipeline_only_of_a_bundle_of_two_pipelines_updates_the_one_named(sdp, monkeypatch, capsys):
+    w = FakeW([], ["COMPLETED"])
+    started = []
+    w.pipelines.start_update = lambda **kw: started.append(kw) or NS(update_id="u1")
+    code, calls = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--pipeline-only",
+                                           "--pipeline", "b_pipe", "--no-table-check", "--poll-secs", "0"],
+                        {"summary": _two_pipelines_summary()}, w=w)
+    assert code == 0 and calls == ["validate", "plan", "deploy", "summary"] and started == [{"pipeline_id": "pb", "full_refresh": False}]
+
+
+def test_pipeline_only_of_two_pipelines_without_a_name_or_with_a_wrong_one_is_refused(sdp, monkeypatch, capsys):
+    w = FakeW([], ["COMPLETED"])
+    w.pipelines.start_update = lambda **kw: pytest.fail("no update may start")
+    code, _ = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--pipeline-only", "--no-table-check"],
+                    {"summary": _two_pipelines_summary()}, w=w)
+    assert code == 1 and "Fix: name one with --pipeline" in capsys.readouterr().out
+    code, _ = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--pipeline-only", "--pipeline", "c_pipe",
+                                       "--no-table-check"], {"summary": _two_pipelines_summary()}, w=w)
+    assert code == 1 and "the bundle's pipelines are ['a_pipe', 'b_pipe']" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exc:  # --pipeline belongs to --pipeline-only
+        _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--pipeline", "a_pipe", "--no-table-check"], {})
+    assert exc.value.code == 2
 
 
 def test_the_profiles_own_warehouse_key_beats_the_shared_one(sdp, tmp_path):

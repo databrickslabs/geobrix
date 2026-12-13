@@ -18,6 +18,7 @@ bash scripts/commands/gbx-test-sdp.sh --bundle <name|dir> --profile <name> [OPTI
 - `--job <key>` – The job to run (default: the bundle's only job).
 - `--only <tasks>` – Comma list of the job's task keys to run, for example `land,pipeline`.
 - `--pipeline-only` – Start one update of the bundle's pipeline instead of the job.
+- `--pipeline <key>` – With `--pipeline-only`: the bundle pipeline to update (and whose tables are checked), for a bundle with more than one, for example `strata_lf_telemetry`.
 - `--full-refresh` – Run the pipeline as a full refresh.
 - `--validate-only` – Validate and plan; deploy and run nothing.
 - `--no-run` – Validate, plan and deploy; run nothing.

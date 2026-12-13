@@ -497,6 +497,8 @@ def main(argv=None) -> int:
     p.add_argument("--job", default=None, help="the job to run (default: the bundle's only job)")
     p.add_argument("--only", default=None, metavar="TASKS", help="comma-separated task keys of the job to run")
     p.add_argument("--pipeline-only", action="store_true", help="start one update of the bundle's pipeline, not the job")
+    p.add_argument("--pipeline", default=None, metavar="KEY",
+                   help="with --pipeline-only: the bundle pipeline to update (needed when the bundle has more than one)")
     p.add_argument("--full-refresh", action="store_true", help="a full refresh of the pipeline (job or update)")
     p.add_argument("--validate-only", action="store_true", help="validate and plan; deploy and run nothing")
     p.add_argument("--no-run", action="store_true", help="validate, plan and deploy; run nothing")
@@ -515,6 +517,8 @@ def main(argv=None) -> int:
         p.error("--timeout-min must be at least 1")
     if args.max_wait_min < 0:
         p.error("--max-wait-min must be 0 or more")
+    if args.pipeline and not args.pipeline_only:
+        p.error("--pipeline names the pipeline of --pipeline-only; give both")
     bundle_dir = resolve_bundle(args.bundle)
     text = bundle_text(bundle_dir)
     variables = {}
@@ -610,12 +614,13 @@ def main(argv=None) -> int:
 
     from databricks.sdk.service import jobs as jobs_api
 
-    prepared = deploy_stamp(w, summary, jobs_, pipelines)  # what this invocation deployed
+    stamped = dict(pipelines)  # every deployed pipeline: --pipeline narrows the update, not the bundle check
+    prepared = deploy_stamp(w, summary, jobs_, stamped)  # what this invocation deployed
     if prepared["state_note"]:
         print(f"    note: {prepared['state_note']}: the bundle check uses the job and pipeline definitions only")
 
     def bundle_changed() -> bool:
-        now_stamp = deploy_stamp(w, summary, jobs_, pipelines)
+        now_stamp = deploy_stamp(w, summary, jobs_, stamped)
         if prepared["state"] is None:  # no baseline for the state file: it never blocks a run
             now_stamp["state"] = None
         if all(now_stamp[k] == prepared[k] for k in ("state", "jobs", "pipelines")):
@@ -630,8 +635,13 @@ def main(argv=None) -> int:
     since_ms = int(time.time() * 1000) - 5_000
     run_id, update = None, None
     if args.pipeline_only:
+        if args.pipeline:
+            if args.pipeline not in pipelines:
+                print(f"!!! --pipeline {args.pipeline}: the bundle's pipelines are {sorted(pipelines)}")
+                return 1
+            pipelines = {args.pipeline: pipelines[args.pipeline]}  # the update, and the table check, are this pipeline's
         if len(pipelines) != 1:
-            print(f"!!! --pipeline-only needs one pipeline; the bundle has {sorted(pipelines)}")
+            print(f"!!! --pipeline-only needs one pipeline; the bundle has {sorted(pipelines)}. Fix: name one with --pipeline <key>")
             return 1
         pid = next(iter(pipelines.values()))
         if bundle_changed():

@@ -423,13 +423,14 @@ def test_pyramid_under_a_root_is_that_subtree_of_the_whole_pyramid(backend, tmp_
 def test_pyramid_root_counts_only_its_tiles_against_the_guard(backend, tmp_path):
     import morecantile
 
+    # the whole pyramid at z18 is over the guard; the pyramid under one z18 tile is that tile and its children
     with rasterio.open(_partial(tmp_path)) as ds:
         args = ("terrain-rgb", "PNG", 16, "bilinear", 0.0, 1.0)
-        with pytest.raises(ValueError, match="tile-count"):
-            next(T.iter_terrain_pyramid(ds, 0, 20, *args))
-        t = morecantile.tms.get("WebMercatorQuad").tile(-0.03, 51.4, 12)
-        got = next(T.iter_terrain_pyramid(ds, 12, 13, *args, root=f"12/{t.x}/{t.y}"))
-        assert got[0] == 12
+        with pytest.raises(ValueError, match="tile-count.*root_z, root_x and root_y"):
+            next(T.iter_terrain_pyramid(ds, 18, 20, *args))
+        t = morecantile.tms.get("WebMercatorQuad").tile(-0.03, 51.4, 18)
+        got = list(T.iter_terrain_pyramid(ds, 18, 19, *args, root=f"18/{t.x}/{t.y}"))
+    assert got and got[0][:3] == (18, t.x, t.y) and len(got) <= 1 + 4
 
 
 @pytest.mark.parametrize(

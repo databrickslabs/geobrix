@@ -595,7 +595,9 @@ def _zoom_tiles(west, south, east, north, z, root=None):
         min(east, b.right),
         min(north, b.top),
     )
-    if w > e or s > n:
+    if (
+        w >= e or s >= n
+    ):  # a root that only shares an edge with the box has no tile of the old pyramid
         return
     shift = z - rz
     for t in _TMS.tiles(w, s, e, n, [z]):
@@ -733,8 +735,8 @@ def _raise_count(lo, hi, fn="rst_xyzpyramid", fix=False):
         f"{fn}: tile-count across zoom range [{lo}, {hi}] exceeds "
         f"{MAX_TILE_COUNT} (raster extent is too large for that pyramid depth). "
         + (
-            "Fix: lower max_z, or upstream-resample the raster before pyramidizing"
+            "Fix: lower max_z, pass root_z, root_x and root_y to render one subtree, or upstream-resample the raster before pyramidizing"
             if fix
-            else "Lower max_z, or upstream-resample the raster before pyramidizing."
+            else "Lower max_z, pass root_z, root_x and root_y to render one subtree, or upstream-resample the raster before pyramidizing."
         )
     )

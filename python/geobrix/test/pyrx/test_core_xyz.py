@@ -477,7 +477,7 @@ def test_zoom_guard_messages_keep_their_default_text_and_take_a_name():
         xyz._raise_count(0, 9)
     assert str(ei.value).endswith(
         "(raster extent is too large for that pyramid depth). "
-        "Lower max_z, or upstream-resample the raster before pyramidizing."
+        "Lower max_z, pass root_z, root_x and root_y to render one subtree, or upstream-resample the raster before pyramidizing."
     )
     with pytest.raises(ValueError) as ei:
         xyz._validate_zoom_range(5, 4, fn="other_fn", fix=True)

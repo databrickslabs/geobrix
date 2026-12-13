@@ -103,6 +103,55 @@ def test_a_root_beside_the_raster_renders_nothing(raster):
     assert _run(raster, 3, 6, "4/0/0") == []
 
 
+def test_a_root_that_only_shares_an_edge_with_the_raster_renders_nothing():
+    """The raster ends exactly on the root's edge (lon 0): the old pyramid has no tile of that root, so nor does the rooted one."""
+    with MemoryFile() as mf:
+        profile = dict(
+            driver="GTiff",
+            width=100,
+            height=100,
+            count=3,
+            dtype="uint8",
+            crs="EPSG:4326",
+            transform=from_origin(0.0, 41.0, 0.01, 0.01),
+        )
+        with mf.open(**profile) as ds:
+            for b in range(1, 4):
+                ds.write(np.full((100, 100), 9, "uint8"), b)
+        raster = mf.read()
+    full = _keys(_run(raster, 2, 3))
+    assert full and all(x >= 2 for _, x, _ in full)  # east of lon 0
+    assert (
+        _run(raster, 2, 3, "2/1/1") == []
+    )  # z2 x=1 is lon -90..0: the raster's west edge is its east edge
+    assert _run(raster, 2, 3, "2/2/1") != []  # the tile that holds it still renders
+    for z, x, y in full:
+        assert _keys(_run(raster, 2, 3, f"{z}/{x}/{y}")) == _under(full, (z, x, y))
+    # a root beside it on the north, sharing lat 41
+    north = [k for k in _keys(_run(raster, 6, 6))]
+    assert north
+    from databricks.labs.gbx.pyrx.core import terrain as T
+
+    with MemoryFile(raster) as mf, mf.open() as ds:
+        assert (
+            list(
+                T.iter_terrain_pyramid(
+                    ds,
+                    2,
+                    3,
+                    "terrain-rgb",
+                    "PNG",
+                    32,
+                    "bilinear",
+                    0.0,
+                    1.0,
+                    root="2/1/1",
+                )
+            )
+            == []
+        )
+
+
 def test_a_root_that_is_not_a_tile_raises_with_a_fix():
     for bad in (
         "4/16/0",

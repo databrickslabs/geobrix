@@ -403,7 +403,7 @@ describe("each raster step points at the lease its subject is on", () => {
 
   test("every raster step names its lease, and the terrain, slope and viewshed beats are on Lease B", () => {
     // Each raster step and the lease its subject is on: the terrain, slope and viewshed are Lease B, the change since 2012 is Lease A.
-    const LEASE: Record<string, string> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "ras-viewshed": "escarpment" };
+    const LEASE: Record<string, string> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "ras-viewshed": "escarpment", "ras-contours": "escarpment" };
     expect(rasterSteps.map((s) => s.id)).toEqual(Object.keys(LEASE));
     for (const s of rasterSteps) expect(s.lease, s.id).toBe(LEASE[s.id]);
   });

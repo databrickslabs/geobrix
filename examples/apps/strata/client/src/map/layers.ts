@@ -89,6 +89,9 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // The older flight, drawn by a second map over this one and cut at the swipe handle.
   naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
+  // The elevation bands and contour lines of the DEM: every 50 m and 10 m on a lease, every 200 m and 50 m over the basin. One tileset, four tile layers.
+  isobands: { id: "isobands", tileset: "contours", kind: "vector", order: 2.2 },
+  contours: { id: "contours", tileset: "contours", kind: "vector", order: 5.8 },
   // The ground a structure on the proposed pad can be seen from: one colour, clear elsewhere.
   viewshed: { id: "viewshed", tileset: "viewshed", kind: "raster", order: 2.5 },
   hillshade: { id: "hillshade", tileset: "hillshade", kind: "raster", order: 2 },
@@ -119,6 +122,8 @@ export const LAYER_LABELS: Record<string, string> = {
   imagery: "Imagery",
   naip2012: "Older flight",
   viewshed: "Viewshed",
+  isobands: "Elevation bands",
+  contours: "Contours",
   screening: "Classes hit, of 8",
   change: "New ground",
   hillshade: "Hillshade",
@@ -136,6 +141,8 @@ export const LAYER_TIPS: Record<string, string> = {
   terrain: "3D terrain\nThe 10 m elevation, lifted: tilt and turn the map",
   imagery: "Imagery\nNAIP aerial photos, the latest flight",
   viewshed: "Viewshed\nThe ground a structure on the pad can be seen from",
+  isobands: "Elevation bands\nThe ground between two heights: 50 m bands on a lease, 200 m over the basin",
+  contours: "Contours\nA line at each height step: 10 m on a lease, 50 m over the basin",
   naip2012: "Older flight\nThe NAIP flight before, on the left of the handle",
   screening: "Screened cells\nEach square holds how many of eight classes of asset: wells, pipelines, tanks, power lines, buildings, roads, leases",
   change: "New ground\nWhere the newer flight shows ground the older one did not",
@@ -204,6 +211,25 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
         { id: "strata-screening-line", type: "line", source: "screening", paint: { "line-color": theme === "light" ? "#3a3a44" : "#ffffff", "line-opacity": ["interpolate", ["linear"], ["zoom"], 7, 0, 8, theme === "light" ? 0.15 : 0.1, 10, theme === "light" ? 0.4 : 0.3], "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.3, 10, 1] } },
         { id: "strata-screening-pick", type: "line", source: "screening-pick", layout: { "line-join": "round" }, paint: { "line-color": theme === "light" ? "#111418" : "#fff6c9", "line-width": 3.5, "line-opacity": 1 } },
       ];
+    }
+    case "isobands": {
+      // Bands alternate between two tints, so each reads as a step; the finer bands take over from the basin's at zoom 12.
+      const tint = ["case", ["==", ["%", ["get", "band"], 2], 0], c.mint, c.gold];
+      const fill = (id: string, layer: string, extra: Record<string, unknown>) => ({ id, type: "fill", source, "source-layer": layer, ...extra, paint: { "fill-color": tint, "fill-opacity": theme === "light" ? 0.32 : 0.26 } });
+      return [fill("strata-isobands-200m", "isoband_200m", { maxzoom: 12 }), fill("strata-isobands-50m", "isoband_50m", { minzoom: 12 })];
+    }
+    case "contours": {
+      // A line at each step; the major lines (every fifth) are heavier. The 10 m lines take over from the basin's 50 m lines at zoom 12.
+      const ink = theme === "light" ? "#3a3a44" : "#e8eef0";
+      const line = (id: string, layer: string, extra: Record<string, unknown>) => ({
+        id,
+        type: "line",
+        source,
+        "source-layer": layer,
+        ...extra,
+        paint: { "line-color": ink, "line-opacity": theme === "light" ? 0.75 : 0.6, "line-width": ["interpolate", ["linear"], ["zoom"], 8, ["case", ["==", ["get", "major"], 1], 0.9, 0.4], 14, ["case", ["==", ["get", "major"], 1], 1.8, 0.8]] },
+      });
+      return [line("strata-contours-50m", "contour_50m", { maxzoom: 12 }), line("strata-contours-10m", "contour_10m", { minzoom: 12 })];
     }
     case "viewshed":
       // The tiles carry the one colour and are clear where the pad cannot be seen.

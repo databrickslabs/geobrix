@@ -374,6 +374,40 @@ acts:
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def viewshed_area_call(viewshed_path)"
             lang: python
+      - id: ras-contours
+        kind: map
+        title: Contours and elevation bands
+        seconds: 45
+        skim: true
+        explainer: ras-contours
+        lease: escarpment
+        layers: [hillshade, isobands, contours]
+        view: { center: [-104.6, 31.5975], zoom: 12.6 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_call(dem_path)", lang: python }
+          - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_tiles_call()", lang: python }
+          - target: contours
+            tab: Contours
+            headline: "Contour lines from the DEM"
+            sentence: "gbx_rst_contour traces a line at each height step: every 10 m on a lease, every 50 m over the basin."
+            side: geobrix
+            icon: mountain
+            facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "15,019", l: "line rows" }, { v: "z8-14", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def contours_call(dem_path)"
+            lang: python
+          - target: isobands
+            tab: Bands
+            headline: "Elevation bands from the DEM"
+            sentence: "gbx_rst_isoband fills the ground between two heights, in 50 m bands for a lease, 200 m for the basin."
+            side: geobrix
+            icon: layers
+            facts: [{ v: "50 m", l: "lease band" }, { v: "200 m", l: "basin band" }, { v: "3,398", l: "band rows" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
+            start: "def isobands_call(dem_path)"
+            lang: python
       - id: ras-pipeline
         kind: architecture
         title: From pixels to the map

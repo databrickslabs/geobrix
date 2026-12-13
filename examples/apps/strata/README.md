@@ -136,6 +136,8 @@ The Tiles select in the footer switches the map between the Volume archive, DBSQ
 
 - **From pixels to the map** (`ras-pipeline`, the last step of the raster act, three reveals): five columns for the steps the act ran (land, operate, products, tiles, serve), with the names the pipeline really uses. A column is a drawer target: its card points at the code that does it (`naip_product_call`, `made_by`, `dem_product_call`, `contours_tiles_call`, `measure`). The words are 14 units or more and are listed in `e2e/diagramText.spec.ts` (`MUST_SHOW`), which fails if one is cut at 1280 or 1920 wide.
 
+- **Contours and elevation bands** (`ras-contours`, Lease B, a skim step): the `contours` tileset has four tile layers (`contour_50m` and `isoband_200m` over the basin, `contour_10m` and `isoband_50m` over the leases), drawn as two layer defs, `isobands` under the hillshade-lit lines and `contours` over them; the basin's step gives way to the lease's at zoom 12. A tooltip says a line's height, step and whether it is a heavy line (`major`), or a band's two heights. The committed `fixtures/contours.pmtiles` is made by `contourpy` over the synthetic DEM (**refresh at integration**); a test pins the tile fields to the terrain task's.
+
 ### Basemap
 
 Under the data layers the map shows a keyless Esri raster basemap: World Light Gray Base on the light theme, World Dark Gray Base on the dark one. The Basemap select in the footer switches to World Imagery or World Topo; that choice stays when the theme changes, and across a reload (it is kept in the browser's local storage); Gray follows the theme again.

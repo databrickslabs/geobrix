@@ -265,14 +265,27 @@ describe("the cards read the fields the real tiles have", () => {
     const fixture = JSON.parse(readFileSync(resolve(app, "fixtures/vector_fields.json"), "utf8")) as Record<string, string[]>;
     expect(fixture).toEqual(real);
     expect(changeFields).toEqual(["id", "acres", "is_pad", "has_well_100m"]);
-    const fields: Record<string, string[]> = { ...real, change: changeFields };
+    // The contour tiles' fields are the terrain task's (`MVT_LAYERS` and `mvt_vector_layers` of `tiles/_terrain.py`): lines carry elev, interval and major; bands lower, upper and band.
+    const terrain = readFileSync(resolve(app, "../../notebooks/strata/lakeflow/tiles/_terrain.py"), "utf8");
+    const named = (re: RegExp) => [...(re.exec(terrain)?.[1] ?? "").matchAll(/"(\w+)": "Number"/g)].map((m) => m[1]);
+    const lineFields = named(/fields = (\{[^}]*\}) if layer\.kind == "line"/);
+    const bandFields = named(/layer\.kind == "line" else (\{[^}]*\})/);
+    expect(lineFields).toEqual(["elev", "interval", "major"]);
+    expect(bandFields).toEqual(["lower", "upper", "band"]);
+    const fields: Record<string, string[]> = { ...real, change: changeFields, contour_50m: lineFields, contour_10m: lineFields, isoband_200m: bandFields, isoband_50m: bandFields };
     const cardSrc = readFileSync(resolve(here, "../map/featureCards.ts"), "utf8");
     const tile = cardSrc.slice(cardSrc.indexOf("export function tileCard"), cardSrc.indexOf("/** A raster layer under the mouse"));
-    for (const block of tile.split(/\n {4}case /).slice(1)) {
+    // Several tile layers may share a card (`case "a": case "b": return ...`): the block of the last label holds what they read.
+    const blocks = tile.split(/\n {4}case /).slice(1);
+    let sharing: string[] = [];
+    for (const block of blocks) {
       const layer = /^"(\w+)"/.exec(block)![1];
+      sharing.push(layer);
       const read = new Set([...block.matchAll(/\bp\.(\w+)/g), ...block.matchAll(/has\("(\w+)"\)/g)].map((m) => m[1]));
-      expect(read.size, layer).toBeGreaterThan(0);
-      for (const f of read) expect(fields[layer], `the ${layer} card reads "${f}", which the ${layer} tile does not carry`).toContain(f);
+      if (read.size === 0 && /^"\w+":\s*$/.test(block.trim())) continue;
+      expect(read.size, sharing.join(", ")).toBeGreaterThan(0);
+      for (const l of sharing) for (const f of read) expect(fields[l], `the ${l} card reads "${f}", which the ${l} tile does not carry`).toContain(f);
+      sharing = [];
     }
   });
 });

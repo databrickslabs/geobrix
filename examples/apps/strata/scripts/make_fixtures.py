@@ -9,6 +9,8 @@ It writes examples/apps/strata/fixtures/ (each file under 2 MB):
   vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, roads, wells, over the basin
   naip.pmtiles           WebP, z12-14 around the pad and the escarpment lease
   naip_2012.pmtiles      WebP, z12-14 around the pad: the older flight, without the new pads (synthetic: refresh at integration)
+  contours.pmtiles       MVT, z8-12: contour lines (contour_50m, contour_10m) and elevation bands (isoband_200m, isoband_50m) of the synthetic DEM over the
+                         escarpment lease (stand-in for gbx_rst_contour and gbx_rst_isoband on the real DEM: **refresh at integration**)
   viewshed.pmtiles       PNG, z8-12: where a 10 m structure on the proposed pad can be seen, by line of sight over the synthetic DEM (a stand-in for
                          gbx_rst_viewshed on the real DEM: **refresh at integration**)
   change.pmtiles         MVT, z10-16, layer change: one polygon for each row of queries/change_polygons.json, placed around the hero lease
@@ -538,6 +540,73 @@ def build_viewshed():
     print(f"viewshed.pmtiles {size} bytes, {len(tiles)} tiles, {int(grid[1].sum())} of {grid[1].size} cells visible")
 
 
+# The contours: lines and bands of the synthetic DEM, with the real tiles' layers and fields (the names are `MVT_LAYERS` of lakeflow/tiles/_terrain.py).
+CONTOUR_ZOOMS = range(8, 13)
+CONTOUR_LAYERS = (
+    # name, kind, step in metres, zooms
+    ("contour_50m", "line", 50, range(8, 13)),
+    ("contour_10m", "line", 10, range(12, 13)),
+    ("isoband_200m", "polygon", 200, range(8, 13)),
+    ("isoband_50m", "polygon", 50, range(12, 13)),
+)
+CONTOUR_FIELDS = {"line": {"elev": "Number", "interval": "Number", "major": "Number"}, "polygon": {"lower": "Number", "upper": "Number", "band": "Number"}}
+
+
+def contour_features():
+    import contourpy
+    from shapely.geometry import MultiLineString
+
+    pad = 0.05
+    west, south, east, north = ESCARPMENT_BBOX[0] - pad, ESCARPMENT_BBOX[1] - pad, ESCARPMENT_BBOX[2] + pad, ESCARPMENT_BBOX[3] + pad
+    step = 0.0004
+    lons, lats = np.arange(west, east, step), np.arange(south, north, step)
+    lon, lat = np.meshgrid(lons, lats)
+    z = dem(lon, lat, fine=False)
+    gen = contourpy.contour_generator(lons, lats, z, line_type=contourpy.LineType.Separate, fill_type=contourpy.FillType.OuterOffset)
+    lo, hi = float(z.min()), float(z.max())
+    out = {}
+    for name, kind, interval, _ in CONTOUR_LAYERS:
+        feats = []
+        if kind == "line":
+            first = math.ceil(lo / interval) * interval
+            for elev in np.arange(first, hi, interval):
+                lines = [ln for ln in gen.lines(float(elev)) if len(ln) > 1]
+                if lines:
+                    major = 1 if (elev % 250 == 0 if interval == 50 else elev % 50 == 0) else 0
+                    feats.append({"geom": MultiLineString(lines), "props": {"elev": int(elev), "interval": interval, "major": major}})
+        else:
+            first = math.floor(lo / interval) * interval
+            for k, lower in enumerate(np.arange(first, hi, interval)):
+                pts, offs = gen.filled(float(lower), float(lower + interval))
+                polys = []
+                for p, o in zip(pts, offs):
+                    rings = [p[o[i] : o[i + 1]] for i in range(len(o) - 1)]
+                    if rings and len(rings[0]) >= 4:
+                        polys.append(Polygon(rings[0], [r for r in rings[1:] if len(r) >= 4]))
+                polys = [p.buffer(0) for p in polys if p.is_valid or p.buffer(0).area > 0]
+                if polys:
+                    from shapely.ops import unary_union
+
+                    feats.append({"geom": unary_union(polys), "props": {"lower": int(lower), "upper": int(lower + interval), "band": k}})
+        out[name] = feats
+    return out, (west, south, east, north)
+
+
+def build_contours():
+    feats, bbox = contour_features()
+    merc = {n: [{"geom": to_merc(f["geom"].simplify(0.0002)), "props": f["props"]} for f in fs] for n, fs in feats.items()}
+    tiles = {}
+    for z in CONTOUR_ZOOMS:
+        layers = {n: merc[n] for n, _, _, zooms in CONTOUR_LAYERS if z in zooms}
+        for t in mercantile.tiles(*bbox, [z]):
+            data = mvt_tile(t.z, t.x, t.y, layers)
+            if data is not None:
+                tiles[zxy_to_tileid(t.z, t.x, t.y)] = gzip.compress(data, 9)
+    meta = {"name": "contours", "format": "pbf", "vector_layers": [{"id": n, "fields": CONTOUR_FIELDS[k], "minzoom": min(zs), "maxzoom": max(zs)} for n, k, _, zs in CONTOUR_LAYERS]}
+    size = write_archive(OUT / "contours.pmtiles", tiles, TileType.MVT, Compression.GZIP, min(CONTOUR_ZOOMS), max(CONTOUR_ZOOMS), bbox, meta)
+    print(f"contours.pmtiles {size} bytes, {len(tiles)} tiles, " + ", ".join(f"{n}: {len(fs)}" for n, fs in feats.items()))
+
+
 def build_raster(name, zooms, tile_type, render, bboxes=RASTER_BBOXES):
     tiles = {}
     for z in zooms:
@@ -644,6 +713,7 @@ def main():
     build_raster("naip_2012", range(12, 15), TileType.WEBP, lambda t: naip_webp(t, 2012), (RASTER_BBOX,))
     build_change()
     build_viewshed()
+    build_contours()
     build_terrain()
     write_tile_ids()
     write_queries(per_zoom)

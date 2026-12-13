@@ -208,6 +208,17 @@ ras-viewshed:
     facts: [{ v: "10 m", l: "structure height" }, { v: "10 km", l: "search radius" }, { v: "334", l: "visible regions" }, { v: "z8-14", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
+ras-contours:
+  headline: "Contours and *elevation bands*"
+  lead: Lease B as lines every ten metres and bands every fifty, cut from the same elevation grid. Hover a line or a band for its height.
+  hood:
+    headline: "Contours and bands from the DEM"
+    sentence: "GeoBrix traces a line at each height step and fills the bands between them, then tiles both."
+    side: geobrix
+    icon: mountain
+    facts: [{ v: "10 m", l: "lease step" }, { v: "50 m", l: "basin step" }, { v: "z8-14", l: "zoom range" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
 ras-pipeline:
   headline: "From pixels *to the map*"
   lead: Two NAIP flights and a 10 m grid, read by GeoBrix, become change, a viewshed and contours. They are cut into tiles and served from one copy.

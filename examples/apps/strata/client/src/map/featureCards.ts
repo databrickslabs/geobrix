@@ -37,7 +37,7 @@ const operatorOf = (v: unknown): string => {
 const words = (s: string): string => s.replace(/_/g, " ");
 
 /** The style layer ids of a layer def are `strata-<id>[-part]`; the tiles' own layer names map to the defs. */
-export const DEF_OF_SOURCE_LAYER: Record<string, string> = { federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", change: "change" };
+export const DEF_OF_SOURCE_LAYER: Record<string, string> = { federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", change: "change", contour_50m: "contours", contour_10m: "contours", isoband_200m: "isobands", isoband_50m: "isobands" };
 
 type Props = Record<string, unknown> | null | undefined;
 
@@ -56,6 +56,20 @@ export function flights(r: Pick<ChangeRow, "first_year" | "last_year"> | undefin
 export function tileCard(sourceLayer: string, props: Props, change?: (id: string) => ChangeRow | undefined): FeatureCard | null {
   const p = props ?? {};
   switch (sourceLayer) {
+    case "contour_50m":
+    case "contour_10m":
+      return {
+        layer: "contours",
+        title: p.elev == null ? "Contour" : `${num(p.elev)} m`,
+        rows: [{ l: "Step", v: p.interval == null ? DASH : `${num(p.interval)} m` }, { l: "Heavy line", v: p.major === 1 || p.major === true ? "yes" : "no" }],
+      };
+    case "isoband_200m":
+    case "isoband_50m":
+      return {
+        layer: "isobands",
+        title: p.lower == null || p.upper == null ? "Elevation band" : `${num(p.lower)} to ${num(p.upper)} m`,
+        rows: [{ l: "Band", v: num(p.band) }, { l: "Height", v: p.lower == null || p.upper == null ? DASH : `${num(Number(p.upper) - Number(p.lower))} m` }],
+      };
     case "change": {
       // The tile carries id, acres, is_pad and has_well_100m; the flights and the distance to the nearest well are in the table row.
       const row = p.id == null ? undefined : change?.(String(p.id));

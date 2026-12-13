@@ -42,6 +42,7 @@ import contextvars
 import copy
 import ctypes
 import functools
+import json
 import os
 import re
 import sys
@@ -586,9 +587,11 @@ _BUCKET_RULES = {
     "az": _AZ_CONTAINER,
     "adls": _AZ_CONTAINER,
 }
+# The bucket runs to the first "/", as GDAL reads it: any other character in it ("," "{" a space ...) breaks the
+# store's rules, so "abc,@host:port#" is judged whole (curl would read "abc,@" as user info and connect to the host).
 _CLOUD_NAME = re.compile(
     r"(?<![a-z0-9_])(?:(vsi(?:s3|s3_streaming|gs|gs_streaming|az|az_streaming|adls))/+|(s3a?|gs|az|adls)://)"
-    r"([^/\s\"'{}|,<>]*)",
+    r"([^/]*)",
     re.IGNORECASE,
 )
 
@@ -597,6 +600,7 @@ def bad_bucket(text: str) -> Optional[str]:
     """The first cloud-store bucket (or container) ``text`` names that breaks its store's naming rules, else None:
     S3 3-63 characters of ``[a-z0-9.-]``, no IP address; GCS likewise (``_`` allowed, up to 222); Azure 3-63 of
     ``[a-z0-9-]`` with single hyphens. A host and port (``2130706433:8080#``, ``[::1]``, ``localhost:22``) never is.
+    The bucket is everything up to the first ``/``, as GDAL takes it.
     """
     for m in _CLOUD_NAME.finditer(text):
         store = (m.group(1) or m.group(2)).lower()
@@ -650,13 +654,13 @@ def data_path(path, what: str = "a path from data"):
 #   - every file the read names is local: every request is refused (``CLOSED``);
 #   - it names objects of an allowed cloud store: CPL_VSIL_CURL_ALLOWED_EXTENSIONS lists those objects and their
 #     sidecars, each as ``<handler>/<bucket>/<key>`` (``vsis3/b/k.tif``: the option matches the end of a name, and GDAL
-#     judges ``/vsis3/b/k.tif``), and the file systems that are no cloud store get a closed proxy (a path-specific
-#     GDAL_HTTP_PROXY, which GDAL honours per prefix, verified; NO_PROXY can exempt a host from it).
+#     judges ``/vsis3/b/k.tif``), the file systems that are no cloud store refuse every name (the refusing plugin), and
+#     an S3 or GCS bucket no open read names gets a closed endpoint (``_pin_buckets``).
 # GDAL's own HTTP client (CPLHTTPFetch: the netCDF driver fetches a crs attribute that is a URL, verified) consults none
 # of these options. A fetch callback (CPLHTTPPushFetchCallback, on this thread) refuses its requests while the barrier is
 # in force, except, in a read that names cloud objects, the cloud credential endpoints GDAL signs its requests with.
-# The config options are set the way rasterio.Env sets them: on the main thread for the process, on another thread for
-# that thread.
+# The options are set in the thread's own config (``_config_set``), and, for the GDAL threads that do not get it, a
+# process-wide floor (``_process_update``).
 _BARRIER_NAME = f"/gbx-no-network-{uuid.uuid4().hex}"
 _DEAD_PROXY = "127.0.0.1:9"
 CLOSED = {
@@ -804,9 +808,27 @@ def _allow_scope(keys) -> frozenset:
     return keys
 
 
-def _allow_tokens(keys) -> str:
-    """CPL_VSIL_CURL_ALLOWED_EXTENSIONS for ``keys``: each and its sidecars (GDAL splits the value at spaces and
-    commas, which no key holds: ``cloud_keys`` stops at them)."""
+# A CPL_VSIL_CURL_ALLOWED_EXTENSIONS value every name GDAL judges ends with (GDAL matches a token against the end of the
+# name; a name ends in a byte other than a space or a comma, the value's separators): for a read that may fetch any
+# object of the buckets it names (a vector read, ``vector_scope``), where the bucket pins and the refusing plugin bound
+# what GDAL reaches.
+_MATCH_ALL = (
+    b" ".join(bytes([c]) for c in range(33, 256) if c != ord(",")) + b" {noext}"
+)
+
+
+def _bucket_wide(keys) -> bool:
+    """Whether a scope holds a whole bucket (``vsis3/<bucket>/*``), not objects only."""
+    return any(k.endswith("/*") for k in keys)
+
+
+@functools.lru_cache(maxsize=64)
+def _allow_tokens(keys) -> bytes:
+    """CPL_VSIL_CURL_ALLOWED_EXTENSIONS for ``keys`` (a frozenset): each and its sidecars (GDAL splits the value at
+    spaces and commas, which no key holds: ``cloud_keys`` stops at them); every name for a bucket-wide scope.
+    """
+    if _bucket_wide(keys):
+        return _MATCH_ALL
     out = []
     for key in sorted(keys):
         ext = os.path.splitext(key)[1]
@@ -820,28 +842,79 @@ def _allow_tokens(keys) -> str:
     _PRODUCED[value] = None
     while len(_PRODUCED) > 64:
         _PRODUCED.popitem(last=False)
-    return value
+    return value.encode()
 
 
-def _config_get(key: str):
+def _c_text(value) -> Optional[bytes]:
+    """``value`` as GDAL's C API takes it (bytes pass as they are)."""
+    if value is None or isinstance(value, bytes):
+        return value
+    return str(value).encode()
+
+
+def _config_get(key: str) -> Optional[bytes]:
     """This thread's own value of ``key`` (GDAL's thread-local config), or None."""
     lib = _gdal_lib()
-    value = lib.CPLGetThreadLocalConfigOption(key.encode(), None)
-    return None if value is None else value.decode()
+    return lib.CPLGetThreadLocalConfigOption(key.encode(), None)
 
 
 def _config_set(key: str, value) -> None:
     """Set (or, with None, clear) ``key`` in this thread's own GDAL config. GDAL looks there first, before the
-    process's config and the environment, on any thread (the main thread too), and hands it to its own worker threads,
-    so a process-wide value a caller or rasterio.Env sets cannot override it."""
-    lib = _gdal_lib()
-    lib.CPLSetThreadLocalConfigOption(
-        key.encode(), None if value is None else str(value).encode()
-    )
+    process's config and the environment, on any thread (the main thread too), and hands it to most of its worker
+    threads (not all: ``_process_update`` covers those), so a process-wide value a caller or rasterio.Env sets cannot
+    override it. Each other GDAL of the process (a PyPI pyogrio bundles its own) gets the same value.
+    """
+    raw = _c_text(value)
+    for lib in (_gdal_lib(), *_other_gdal_libs()):
+        lib.CPLSetThreadLocalConfigOption(key.encode(), raw)
     gdal = sys.modules.get("osgeo.gdal")
     if gdal is not None and state_now_mode() == "partial":
         # an osgeo on a GDAL of its own (the engine never runs there, but a caller's osgeo might): the same option there
-        gdal.SetThreadLocalConfigOption(key, value)
+        gdal.SetThreadLocalConfigOption(
+            key, None if raw is None else raw.decode("utf-8", "replace")
+        )
+
+
+def _bind_config_api(lib) -> None:
+    lib.CPLGetThreadLocalConfigOption.restype = ctypes.c_char_p
+    lib.CPLGetThreadLocalConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.CPLSetThreadLocalConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.CPLSetConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.CPLGetConfigOption.restype = ctypes.c_char_p
+    lib.CPLGetConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.CPLGetGlobalConfigOption.restype = ctypes.c_char_p
+    lib.CPLGetGlobalConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.VSISetPathSpecificOption.argtypes = [ctypes.c_char_p] * 3
+    lib.VSIGetPathSpecificOption.restype = ctypes.c_char_p
+    lib.VSIGetPathSpecificOption.argtypes = [ctypes.c_char_p] * 3
+
+
+# The libgdal of each GDAL binding that is not rasterio's (a PyPI pyogrio bundles its own GDAL; the env wheel's
+# bindings share one), found once the binding is imported: the barrier's GDAL options are set there too.
+_OTHER_LIBS: Dict[str, object] = {}
+
+
+def _other_gdal_libs() -> list:
+    primary = _gdal_lib()
+    if primary is None:
+        return []
+    for module in ("pyogrio._ogr",):
+        if module in _OTHER_LIBS or module.split(".")[0] not in sys.modules:
+            continue
+        try:
+            mod = __import__(module, fromlist=["_"])
+            lib = ctypes.CDLL(mod.__file__)
+            same = ctypes.cast(lib.CPLSetConfigOption, ctypes.c_void_p).value == (
+                ctypes.cast(primary.CPLSetConfigOption, ctypes.c_void_p).value
+            )
+            if not same:
+                _bind_config_api(lib)
+            _OTHER_LIBS[module] = None if same else lib
+        except (
+            Exception
+        ):  # noqa: BLE001 - a binding GeoBrix cannot reach keeps its own GDAL's settings
+            _OTHER_LIBS[module] = None
+    return [lib for lib in _OTHER_LIBS.values() if lib is not None]
 
 
 def state_now_mode() -> Optional[str]:
@@ -865,10 +938,7 @@ def _gdal_lib():
             ctypes.c_void_p,
         ]
         lib.VSIFCloseL.argtypes = [ctypes.c_void_p]
-        lib.VSISetPathSpecificOption.argtypes = [ctypes.c_char_p] * 3
-        lib.CPLGetThreadLocalConfigOption.restype = ctypes.c_char_p
-        lib.CPLGetThreadLocalConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-        lib.CPLSetThreadLocalConfigOption.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        _bind_config_api(lib)
         lib.CPLHTTPFetch.restype = ctypes.c_void_p
         lib.CPLHTTPFetch.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
         lib.CPLHTTPDestroyResult.argtypes = [ctypes.c_void_p]
@@ -1086,6 +1156,179 @@ def _non_cloud_proxy(on: bool) -> None:
                     lib.VSISetPathSpecificOption(prefix.encode(), key, value)
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The process-wide part of the barrier, for the GDAL threads that do not get a thread's config, and the cloud stores'
+# endpoints
+# ---------------------------------------------------------------------------------------------------------------------
+# Every read with remote paths off that is open in the process, by grant: its scope (the cloud keys it names).
+_PROC_LOCK = threading.Lock()
+_PROC_GRANTS: Dict[int, frozenset] = {}
+_PROC_NEXT = [0]
+# The floor: GDAL hands a thread's own config to most of its worker threads, not to all (GDAL 3.13's Zarr driver reads
+# a kerchunk reference's chunks on threads of its own, verified). While any read with remote paths off is open, the
+# process-wide CPL_VSIL_CURL_ALLOWED_EXTENSIONS lists only the objects the open reads name (a token no name ends with
+# when they name none), so such a thread is refused too. A thread's own value (every GeoBrix read sets one) comes
+# first. ``value`` is what GeoBrix set (None: not set); ``saved`` the process value it replaced, per GDAL.
+_FLOOR: Dict = {"value": None, "saved": {}}
+# The stores whose host GDAL builds from the bucket (S3 puts it in the host name) or whose bucket any name can pick: an
+# object of another bucket is reached only through a bucket an open read names. While any open read names a cloud
+# object, an unlisted bucket's endpoint is a port no server can listen on (path style, so the bucket is never part of
+# the host), and each listed bucket gets the endpoint it had (path-specific options: GDAL takes the longest prefix).
+_DEAD_ENDPOINT = {
+    "AWS_S3_ENDPOINT": "127.0.0.1:0",
+    "AWS_VIRTUAL_HOSTING": "OFF",
+    "CPL_GS_ENDPOINT": "http://127.0.0.1:0/",
+}
+_STORE_DEFAULT = {
+    "AWS_S3_ENDPOINT": "s3.amazonaws.com",
+    "AWS_VIRTUAL_HOSTING": "TRUE",
+    "CPL_GS_ENDPOINT": "https://storage.googleapis.com/",
+}
+_STORE_ROOTS = {
+    "vsis3": (
+        ("/vsis3/", "/vsis3_streaming/"),
+        ("AWS_S3_ENDPOINT", "AWS_VIRTUAL_HOSTING"),
+    ),
+    "vsigs": (("/vsigs/", "/vsigs_streaming/"), ("CPL_GS_ENDPOINT",)),
+}
+# What GeoBrix set: each root's own value before (None: it had none), and each listed bucket's pinned keys.
+_PINS: Dict = {"roots": None, "buckets": {}}
+
+
+def _proc_add(scope: frozenset) -> int:
+    with _PROC_LOCK:
+        _PROC_NEXT[0] += 1
+        gid = _PROC_NEXT[0]
+        _PROC_GRANTS[gid] = scope
+        _process_update()
+    return gid
+
+
+def _proc_remove(gid: Optional[int]) -> None:
+    if gid is None:
+        return
+    with _PROC_LOCK:
+        if _PROC_GRANTS.pop(gid, None) is not None:
+            _process_update()
+
+
+def _store_buckets(keys) -> set:
+    """``(store, bucket)`` of each S3 or GCS object (or bucket) ``keys`` names."""
+    out = set()
+    for k in keys:
+        parts = k.split("/", 2)
+        if len(parts) >= 2 and parts[1]:
+            store = parts[0].lower().replace("_streaming", "")
+            if store in _STORE_ROOTS:
+                out.add((store, parts[1]))
+    return out
+
+
+def _process_update() -> None:
+    """Put the floor and the bucket pins in line with the open reads (``_PROC_LOCK`` held), in every GDAL."""
+    lib = _gdal_lib()
+    if lib is None:
+        return
+    libs = [lib, *_other_gdal_libs()]
+    union = frozenset().union(*_PROC_GRANTS.values()) if _PROC_GRANTS else frozenset()
+    if not _PROC_GRANTS:
+        value = None
+    elif union:
+        value = _allow_tokens(union)
+    else:
+        value = _BARRIER_NAME.encode()
+    key = _ALLOW_KEY.encode()
+    for one in libs:
+        saved = _FLOOR["saved"]
+        if value is not None and id(one) not in saved:
+            saved[id(one)] = one.CPLGetGlobalConfigOption(key, None)
+        if value is None:
+            if id(one) in saved:
+                one.CPLSetConfigOption(key, saved.pop(id(one)))
+        elif _FLOOR["value"] != value or id(one) not in _FLOOR.get("libs", ()):
+            one.CPLSetConfigOption(key, value)
+    _FLOOR["value"] = value
+    _FLOOR["libs"] = {id(one) for one in libs} if value is not None else set()
+    _pin_buckets(libs, _store_buckets(union))
+
+
+def _set_option(libs, prefix: str, key: str, value) -> None:
+    for one in libs:
+        one.VSISetPathSpecificOption(prefix.encode(), key.encode(), value)
+
+
+def _pin_new_libs(libs) -> None:
+    """A GDAL found since the pins were set (a pyogrio imported meanwhile) gets them too."""
+    pins = _PINS
+    for one in [o for o in libs[1:] if id(o) not in pins.get("libs", ())]:
+        for root, k in pins["roots"]:
+            _set_option([one], root, k, _DEAD_ENDPOINT[k].encode())
+        for (root, bucket), keys in pins["buckets"].items():
+            prefix = f"{root}{bucket}/"
+            for k in keys:
+                value = libs[0].VSIGetPathSpecificOption(
+                    prefix.encode(), k.encode(), None
+                )
+                _set_option([one], prefix, k, value)
+
+
+def _close_roots(libs) -> dict:
+    """Each store root's closed endpoint, and the caller's own path-specific value before it (None: it had none)."""
+    roots = {}
+    for roots_of, keys in _STORE_ROOTS.values():
+        for root in roots_of:
+            for k in keys:
+                own = libs[0].VSIGetPathSpecificOption(root.encode(), k.encode(), None)
+                conf = libs[0].CPLGetConfigOption(k.encode(), None)
+                roots[(root, k)] = own if own != conf else None
+                _set_option(libs, root, k, _DEAD_ENDPOINT[k].encode())
+    return roots
+
+
+def _pin_one(libs, root: str, bucket: str) -> list:
+    """Give ``bucket`` under ``root`` the endpoint it had (its keys GeoBrix set); a caller's own value stands."""
+    prefix = f"{root}{bucket}/"
+    mine = []
+    store = "vsis3" if root.startswith("/vsis3") else "vsigs"
+    for k in _STORE_ROOTS[store][1]:
+        got = libs[0].VSIGetPathSpecificOption(prefix.encode(), k.encode(), None)
+        if got is not None and got.decode() != _DEAD_ENDPOINT[k]:
+            continue  # the caller's own value for this bucket stands
+        value = (
+            _PINS["roots"][(root, k)]
+            or libs[0].CPLGetConfigOption(k.encode(), None)
+            or _STORE_DEFAULT[k].encode()
+        )
+        _set_option(libs, prefix, k, value)
+        mine.append(k)
+    return mine
+
+
+def _pin_buckets(libs, buckets: set) -> None:
+    """While ``buckets`` (the S3 and GCS buckets the open reads name) is not empty, every other bucket of those stores
+    has a closed endpoint, by path; each of ``buckets`` keeps its own."""
+    pins = _PINS
+    if pins["roots"] is not None:
+        _pin_new_libs(libs)
+    pins["libs"] = {id(one) for one in libs}
+    if buckets and pins["roots"] is None:
+        pins["roots"] = _close_roots(libs)
+    if pins["roots"] is None:
+        return
+    want = {
+        (root, bucket) for store, bucket in buckets for root in _STORE_ROOTS[store][0]
+    }
+    for root, bucket in [p for p in pins["buckets"] if p not in want]:
+        for k in pins["buckets"].pop((root, bucket)):
+            _set_option(libs, f"{root}{bucket}/", k, None)
+    for root, bucket in [p for p in want if p not in pins["buckets"]]:
+        pins["buckets"][(root, bucket)] = _pin_one(libs, root, bucket)
+    if not buckets:
+        for (root, k), had in pins["roots"].items():
+            _set_option(libs, root, k, had)
+        pins["roots"] = None
+
+
 def _callback_on_top(lib) -> bool:
     """Whether this thread's GDAL HTTP client reaches GeoBrix's callback: a fetch of a name no handler has goes to
     the top of the stack (a callback that passes it on lets it fall to the next), and curl refuses its scheme at once.
@@ -1255,10 +1498,14 @@ def _grant(scope: Optional[frozenset], inherit: bool = False):
     b.next += 1
     token = b.next
     b.scopes[token] = scope
+    gid = None
     try:
+        if scope is not None and _gdal_lib() is not None:
+            gid = _proc_add(scope)
         _apply_barrier()
     except BaseException:
         b.scopes.pop(token, None)
+        _proc_remove(gid)
         raise
     owner = threading.get_ident()
 
@@ -1268,7 +1515,9 @@ def _grant(scope: Optional[frozenset], inherit: bool = False):
         if threading.get_ident() == owner:
             _apply_barrier()
         # else: a dataset closed on another thread: only the owner can change its thread's options, so they stay until
-        # the owner's next grant or release (a close on another thread is not a GeoBrix pattern)
+        # the owner's next grant or release (a close on another thread is not a GeoBrix pattern); the process-wide
+        # part follows the release at once
+        _proc_remove(gid)
 
     return release
 
@@ -1403,6 +1652,32 @@ def head_is_vrt(head: bytes) -> bool:
     return bool(head) and _VRT_MARK in head.split(b"\0", 1)[0].lower()
 
 
+# A kerchunk reference (JSON, version 0 or 1) names a file, an offset and a length for each chunk of a Zarr array, and
+# GDAL's Zarr driver opens it (``.json`` named, verified on 3.12.2 and 3.13.3). The walk reads one found by its content,
+# whatever its name: a JSON object whose text holds one of these keys.
+_REFERENCE_MARKS = (b'"refs"', b'.zarray"', b'.zgroup"', b'zarr.json"')
+
+
+def head_is_reference(head: bytes) -> bool:
+    """Whether bytes may be a kerchunk JSON reference: a JSON object holding a Zarr key or ``refs`` (more than GDAL
+    finds, never less)."""
+    text = head.split(b"\0", 1)[0]
+    start = text[3:] if text.startswith(b"\xef\xbb\xbf") else text
+    return start.lstrip()[:1] == b"{" and any(m in text for m in _REFERENCE_MARKS)
+
+
+def _parquet_reference(local: str) -> bool:
+    """Whether the folder ``local`` is a kerchunk Parquet reference (its ``.zmetadata`` gives a ``record_size``)."""
+    try:
+        with open(os.path.join(local, ".zmetadata"), "rb") as fh:
+            return b'"record_size"' in fh.read(1 << 20)
+    except OSError:
+        return False
+
+
+_ZARR_NAME = re.compile(r'^\s*zarr:"([^"]+)"', re.IGNORECASE)
+
+
 def _gdal_spelling(text: str) -> str:
     """``text`` as rasterio hands it to GDAL (``s3://b/k`` is ``/vsis3/b/k``)."""
     try:
@@ -1507,6 +1782,19 @@ def is_vrt(path) -> bool:
     return head_is_vrt(_head_of(text, frozenset(cloud_keys(text))))
 
 
+def _walked(path) -> bool:
+    """Whether the walk reads ``path`` (``check_vrt_tree``): a VRT or a kerchunk reference by its content, or a
+    folder that is a kerchunk Parquet reference."""
+    text = _gdal_spelling(os.fspath(path))
+    if text.lstrip()[:11].lower() == "<vrtdataset":
+        return True
+    head = _head_of(text, frozenset(cloud_keys(text)))
+    if head_is_vrt(head) or head_is_reference(head):
+        return True
+    local = None if head else _local_name(text)
+    return bool(local) and os.path.isdir(local) and _parquet_reference(local)
+
+
 class VrtRefused(ValueError):
     """A VRT the walk refuses (its kind, its size, XML it cannot check, nesting): the message has a ``Fix:``."""
 
@@ -1576,11 +1864,26 @@ class _Walk:
                 self.top,
                 f"nests VRTs over {_VRT_MAX_DEPTH} deep. Fix: flatten the mosaic.",
             )
+        local = _local_name(name)
+        if local and os.path.isdir(local):
+            zmeta = os.path.join(local, ".zmetadata")
+            self.deps += [(local, _identity(local)), (zmeta, _identity(zmeta))]
+            if _parquet_reference(local):
+                raise _vrt_refusal(
+                    name,
+                    "is a kerchunk Parquet reference, whose references GeoBrix does not check. Fix: write a JSON "
+                    f"reference (gbx_zarr_export), or, for data you trust, set {REMOTE_ENV}=true in the driver's "
+                    "environment before register()",
+                )
+            return  # a folder (a Zarr store): GDAL reads its own files in it
         data = self._bytes(name)
         if data is None:
             if cloud_keys(name):
                 raise self._unreadable(name)
             return  # a local file or archive member GDAL cannot read either
+        if head_is_reference(data[:65536]) and not head_is_vrt(data[:65536]):
+            self.reference(data, name)
+            return
         if not _xml_root_at_start(data[:65536]).lower().startswith(_VRT_MARK):
             raise _vrt_refusal(
                 name,
@@ -1594,6 +1897,48 @@ class _Walk:
             else name.rsplit("/", 1)[0]
         )
         self.text(data, name, base, depth)
+
+    def reference(self, data: bytes, name: str) -> None:
+        """A kerchunk JSON reference: every chunk it names (``[path, offset, length]``) is judged as a VRT source is
+        (the gate, the bucket rules), and the cloud objects among them join the read's allow list. Templates and
+        generated references are refused (their names are not written out)."""
+        what = f"raster_gbx: a reference in the kerchunk file {name}"
+        try:
+            doc = json.loads(data.decode("utf-8-sig"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise _vrt_refusal(
+                name,
+                f"is not JSON GeoBrix can check ({type(exc).__name__}), so the chunks it names are unknown. Fix: "
+                "write it again with gbx_zarr_export.",
+            ) from None
+        if not isinstance(doc, dict):
+            return
+        if "templates" in doc or "gen" in doc:
+            raise _vrt_refusal(
+                name,
+                "names its chunks through templates or generated references, which GeoBrix does not check. Fix: "
+                f"write each reference in full (gbx_zarr_export), or, for data you trust, set {REMOTE_ENV}=true in "
+                "the driver's environment before register()",
+            )
+        refs = doc.get("refs") if isinstance(doc.get("refs"), dict) else doc
+        base = (
+            os.path.dirname(os.path.realpath(_local_name(name)))
+            if _local_name(name)
+            else name.rsplit("/", 1)[0]
+        )
+        seen: set = set()
+        for value in refs.values():
+            if not (isinstance(value, list) and value and isinstance(value[0], str)):
+                continue  # inline data
+            target = value[0]
+            if target in seen:
+                continue
+            seen.add(target)
+            data_path(target, what)
+            spelled = _gdal_spelling(target)
+            self.keys |= cloud_keys(spelled)
+            if not _is_absolute(spelled) and "://" not in target:
+                self.keys |= cloud_keys(_relative(base, target))
 
     def _unreadable(self, name: str) -> VrtRefused:
         return _vrt_refusal(
@@ -1684,7 +2029,10 @@ class _Walk:
         relative = bool(
             rel_text and int(rel_text.group(0)) != 0
         )  # GDAL reads it with atoi
-        for ref in dict.fromkeys((raw, raw.strip())):
+        zarr = _ZARR_NAME.match(raw)
+        for ref in dict.fromkeys(
+            (raw, raw.strip(), *([zarr.group(1)] if zarr else []))
+        ):
             if not ref:
                 continue
             if _VRT_MARK in ref.lower().encode("utf-8", "replace"):
@@ -1705,7 +2053,12 @@ class _Walk:
                 if target in self.seen:
                     continue
                 head = self.head(target)
-                if head_is_vrt(head):
+                local = None if head else _local_name(target)
+                if (
+                    head_is_vrt(head)
+                    or head_is_reference(head)
+                    or (local and os.path.isdir(local))
+                ):
                     self.file(target, depth + 1)
                 elif not head and i == 0 and cloud_keys(target):
                     # the cloud object GDAL opens, which GeoBrix could not read: never passed as an unchecked leaf
@@ -1767,7 +2120,7 @@ def read_scope(path, vrt: Optional[bool] = None) -> Optional[frozenset]:
     name = _gdal_spelling(text)
     keys = set(cloud_keys(name))
     if vrt is None:
-        vrt = is_vrt(text)
+        vrt = _walked(text)
     if vrt:
         keys |= check_vrt_tree(text)
     return _allow_scope(keys)
@@ -1927,11 +2280,62 @@ class _GatedPyogrio:
 
         @functools.wraps(attr)
         def gated(path_or_buffer, *args, **kwargs):
+            scope = frozenset()
             if isinstance(path_or_buffer, (str, os.PathLike)):
                 data_path(path_or_buffer, "a vector file")
-            return attr(path_or_buffer, *args, **kwargs)
+                scope = vector_scope(path_or_buffer)
+            elif remote_paths_allowed():
+                scope = None
+            release = _grant(scope)
+            try:
+                result = attr(path_or_buffer, *args, **kwargs)
+            except BaseException:
+                release()
+                raise
+            if hasattr(result, "__enter__") and hasattr(result, "__exit__"):
+                return _HeldVectorRead(
+                    result, release
+                )  # open_arrow: held until the block ends
+            release()
+            return result
 
         return gated
+
+
+class _HeldVectorRead:
+    """A pyogrio context manager (``open_arrow``) whose barrier lasts until its block ends: the batches are read in
+    the block."""
+
+    def __init__(self, inner, release):
+        self._inner, self._release = inner, release
+
+    def __enter__(self):
+        try:
+            return self._inner.__enter__()
+        except BaseException:
+            self._release()
+            raise
+
+    def __exit__(self, *exc):
+        try:
+            return self._inner.__exit__(*exc)
+        finally:
+            self._release()
+
+
+def vector_scope(path) -> Optional[frozenset]:
+    """What a vector read of ``path`` may fetch while remote paths are off: None (any location: the switch allows
+    remote paths here), else each bucket of an allowed cloud store it names, whole (``vsis3/<bucket>/*``: a vector
+    format reads files beside the one named, a shapefile's .shx and .dbf, a FileGDB's folder). Empty for local files
+    only, so GDAL fetches nothing a vector file names in its content (an OGR VRT's URL).
+    """
+    if remote_paths_allowed():
+        return None
+    name = _gdal_spelling(os.fspath(path))
+    stores = {"/".join(k.split("/", 2)[:2]) for k in cloud_keys(name)}
+    return frozenset(
+        f"{s}/*" for s in stores if s.count("/") == 1 and not s.endswith("/")
+    )
 
 
 def pyogrio(remote_ok: bool = False):
@@ -2254,14 +2658,15 @@ def open_data(fp, mode: str = "r", *, remote_ok: bool = False, **kwargs):
         name = _identify(path)
         if name is not None:
             drivers = [name]
-            identified = name == "VRT"
+            # a VRT and a Zarr dataset (a kerchunk reference, a Zarr store) name other files: both are walked
+            identified = name in ("VRT", "Zarr")
         elif _exists(path):
             driver = _refused_format(_head(None, path))
             if driver is not None:
                 raise DriverPolicyError(_not_a_raster(what, driver))
             # no allowed driver identifies it, and it is no refused driver's: the open below gives GDAL's own error
     if explicit is not None and path is not None:
-        identified = None if "VRT" in drivers else False
+        identified = None if {"VRT", "Zarr"} & set(drivers) else False
 
     def opened():
         try:

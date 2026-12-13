@@ -1069,6 +1069,8 @@ _HOST_BUCKETS = [
     "/vsigs/localhost:{port}#/evil.tif",
     "/vsiaz/localhost:{port}#/evil.tif",
     "/vsiadls/UPPER/evil.tif",
+    "/vsis3/abc,@2130706433:{port}#/evil.tif",
+    "/vsis3/abc\t@2130706433:{port}#/evil.tif",
 ]
 
 
@@ -1425,3 +1427,294 @@ def test_a_callers_pop_while_a_dataset_is_open_leaves_its_later_reads_refused(
         assert server.hits() == []
     finally:
         lib.CPLHTTPPopFetchCallback()
+
+
+# --- files the walk does not read, kerchunk references, vector reads ------------------------------------------------
+
+
+def _kerchunk(path, chunk, shape=100, chunks=100):
+    """A kerchunk (version 1) JSON reference to one float32 array whose chunks are all ``chunk(i, j)``'s range."""
+    n = shape // chunks
+    refs = {
+        ".zgroup": json.dumps({"zarr_format": 2}),
+        "x/.zarray": json.dumps(
+            {
+                "chunks": [chunks, chunks],
+                "compressor": None,
+                "dtype": "<f4",
+                "fill_value": 0.0,
+                "filters": None,
+                "order": "C",
+                "shape": [shape, shape],
+                "zarr_format": 2,
+            }
+        ),
+        "x/.zattrs": json.dumps({"_ARRAY_DIMENSIONS": ["y", "x"]}),
+    }
+    for i in range(n):
+        for j in range(n):
+            refs[f"x/{i}.{j}"] = [chunk(i, j), 0, chunks * chunks * 4]
+    return _write(path, json.dumps({"version": 1, "refs": refs}))
+
+
+def _sized(name, x=0, rel="1"):
+    """A source whose size is given, so GDAL opens it only when its pixels are read."""
+    return _source(name, rel=rel, x=x).replace(
+        "<SourceBand>1</SourceBand>",
+        '<SourceBand>1</SourceBand><SourceProperties RasterXSize="100" RasterYSize="100" DataType="Float32" '
+        'BlockXSize="100" BlockYSize="100"/>',
+    )
+
+
+def test_an_unread_sidecar_reaches_no_host_and_no_other_bucket(
+    tmp_path, server, monkeypatch
+):
+    """An overview sidecar (``<file>.ovr``, opened by GDAL by content, never walked) of a listed cloud object can be a
+    VRT that names ``/vsis3/<host:port#>/<the listed tail>`` or another bucket's object ending in the tail. While a read
+    names cloud objects, an unlisted bucket's endpoint is a closed port and path style: neither gets a request.
+    """
+    bucket, other = f"b{uuid.uuid4().hex[:12]}", f"o.{uuid.uuid4().hex[:8]}.bkt"
+    for k in [k for k in os.environ if k.startswith(("AWS_", "CPL_AWS"))]:
+        monkeypatch.delenv(k)
+    monkeypatch.setenv(
+        "AWS_S3_ENDPOINT", server.host
+    )  # virtual hosting on: GDAL's default
+    monkeypatch.setenv("GDAL_HTTP_TIMEOUT", "2")
+    monkeypatch.setenv("GDAL_HTTP_MAX_RETRY", "0")
+    monkeypatch.setenv("AWS_HTTPS", "NO")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLEKEYID")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+    lib = _gdal_policy._gdal_lib()
+    prefix = f"/vsis3/{bucket}/".encode()
+    lib.VSISetPathSpecificOption(
+        prefix, b"AWS_VIRTUAL_HOSTING", b"FALSE"
+    )  # the caller's own, for the local store
+    tcp = _TcpCounter()
+    try:
+        steer = f"2130706433:{tcp.port}#"
+        os.makedirs(os.path.join(server.root, bucket))
+        seen = []
+        for name, via in (
+            ("a", steer),
+            ("b", other),
+        ):  # one object each: GDAL caches what it read
+            tail = f"vsis3/{bucket}/{name}.tif"
+            _tif(os.path.join(server.root, bucket, f"{name}.tif"))
+            os.makedirs(os.path.join(server.root, via, "vsis3", bucket), exist_ok=True)
+            _tif(os.path.join(server.root, via, tail), size=50)
+            _write(
+                os.path.join(server.root, bucket, f"{name}.tif.ovr"),
+                _vrt(
+                    _source(f"/vsis3/{via}/{tail}").replace('Size="100"', 'Size="50"'),
+                    w=50,
+                    h=50,
+                ),
+            )
+            try:
+                with _gdal_policy.open_data(f"/vsis3/{bucket}/{name}.tif") as ds:
+                    ds.read(1, out_shape=(1, 50, 50))
+            except (
+                Exception
+            ):  # noqa: BLE001 - a refused overview fails the read; the requests are what is judged
+                pass
+            seen += server.hits()
+        assert any(
+            h.endswith("/b.tif.ovr") for h in seen
+        ), seen  # the sidecar naming the other bucket was opened
+        assert all(
+            h.split()[-1].startswith(f"/{bucket}/") for h in seen
+        ), seen  # none for the other bucket
+        assert tcp.count() == 0
+        os.remove(os.path.join(server.root, bucket, "a.tif.ovr"))
+        with _gdal_policy.open_data(f"/vsis3/{bucket}/a.tif") as ds:
+            assert ds.read(1).shape == (100, 100)  # the listed object itself reads
+    finally:
+        tcp.close()
+        lib.VSISetPathSpecificOption(prefix, b"AWS_VIRTUAL_HOSTING", None)
+    # nothing GeoBrix set is left once no read is open
+    assert (
+        lib.VSIGetPathSpecificOption(b"/vsis3/x-bkt/", b"AWS_S3_ENDPOINT", None)
+        == server.host.encode()
+    )
+
+
+def test_a_kerchunk_reference_is_walked_and_a_url_it_names_is_refused(
+    tmp_path, server, monkeypatch
+):
+    """A kerchunk JSON reference (the Zarr driver opens it) is walked like a VRT, found by its content: a chunk that
+    names a URL or a host-like bucket is refused as a VRT source and as the read's own path, as are templates; a
+    reference to local chunks reads, and one to a cloud object puts that object in the read's allow list.
+    """
+    for chunk in (
+        f"{server.url}/c.bin",
+        f"/vsicurl/{server.url}/c.bin",
+        "s3://2130706433:9#/vsis3/bkt/a.tif",
+    ):
+        ref = _kerchunk(tmp_path / "refs.json", lambda i, j: chunk)
+        outer = _write(
+            tmp_path / "outer.vrt",
+            _vrt(_sized(_tif(tmp_path / "l.tif"), rel="0") + _sized("refs.json", x=50)),
+        )
+        for path in (ref, outer, str(tmp_path / "refs.json")):
+            with pytest.raises(RemotePathError):
+                _gdal_policy.check_vrt_tree(path)
+        _reads(outer)
+    templated = json.loads(open(ref).read())
+    templated["templates"] = {"u": server.url}
+    _write(tmp_path / "t.json", json.dumps(templated))
+    with pytest.raises(VrtRefused, match="templates"):
+        _gdal_policy.check_vrt_tree(str(tmp_path / "t.json"))
+    np.zeros((100, 100), "<f4").tofile(tmp_path / "c.bin")
+    local = _kerchunk(tmp_path / "local.json", lambda i, j: str(tmp_path / "c.bin"))
+    with _gdal_policy.open_data(local) as ds:
+        assert ds.read(1).shape == (100, 100)
+    cloud = _kerchunk(tmp_path / "cloud.json", lambda i, j: "s3://bkt-one/k/c.bin")
+    assert _gdal_policy.read_scope(cloud) == {"vsis3/bkt-one/k/c.bin"}
+    assert server.hits() == []
+
+
+def test_gdal_threads_without_the_threads_config_get_the_process_floor(
+    tmp_path, server, monkeypatch
+):
+    """GDAL 3.13's Zarr driver reads a kerchunk reference's chunks on threads that do not get the reading thread's
+    config. While a read with remote paths off is open, the process-wide allow list names only the open reads' objects,
+    so those threads are refused too. The walk's kerchunk check is switched off: the barrier alone is judged.
+    """
+    monkeypatch.setattr(_gdal_policy, "head_is_reference", lambda head: False)
+    _kerchunk(tmp_path / "refs.json", lambda i, j: f"/vsicurl/{server.url}/c.bin")
+    outer = _write(
+        tmp_path / "outer.vrt",
+        _vrt(_sized(_tif(tmp_path / "l.tif"), rel="0") + _sized("refs.json", x=50)),
+    )
+    try:
+        with _gdal_policy.open_data(outer) as ds:
+            ds.read(1, window=((0, 100), (50, 100)))
+    except (
+        Exception
+    ):  # noqa: BLE001 - the refused chunk fails the read; the requests are what is judged
+        pass
+    assert server.hits() == []
+    assert _gdal_policy._FLOOR["value"] is None  # given back once no read is open
+
+
+_SPIN_CHECK = """
+import json, os, sys
+os.environ["GDAL_NUM_THREADS"] = "ALL_CPUS"
+sys.path.insert(0, sys.argv[2])
+from databricks.labs.gbx import _gdal_policy
+try:
+    with _gdal_policy.open_data(sys.argv[1]) as ds:
+        print(json.dumps(float(ds.read(1).sum())))
+except Exception as exc:
+    print(json.dumps(type(exc).__name__))
+"""
+
+
+def test_the_floor_with_gdal_num_threads_all_cpus_reads_and_refuses_in_time(
+    tmp_path, server
+):
+    """With GDAL_NUM_THREADS=ALL_CPUS, GDAL 3.13.3's Zarr reader can spin when a chunk read fails (also with no barrier
+    at all, for a missing local chunk). With the floor in force: a reference to local chunks (4 of them) reads, and one
+    whose chunks are URLs is refused before GDAL opens it. Each runs in a process of its own, with a time limit.
+    """
+    import subprocess
+
+    ones = np.ones((50, 50), "<f4")
+    for i in range(2):
+        for j in range(2):
+            ones.tofile(tmp_path / f"c{i}{j}.bin")
+    local = _kerchunk(
+        tmp_path / "local.json", lambda i, j: str(tmp_path / f"c{i}{j}.bin"), chunks=50
+    )
+    remote = _kerchunk(
+        tmp_path / "remote.json",
+        lambda i, j: f"/vsicurl/{server.url}/c{i}{j}.bin",
+        chunks=50,
+    )
+    outer = _write(tmp_path / "outer.vrt", _vrt(_sized("remote.json")))
+    src = _gdal_policy.__file__.rsplit(os.sep + "databricks" + os.sep, 1)[0]
+    for path, want in (
+        (local, 10000.0),
+        (remote, "RemotePathError"),
+        (outer, "RemotePathError"),
+    ):
+        run = subprocess.run(
+            [sys.executable, "-c", _SPIN_CHECK, path, src],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert json.loads(run.stdout.strip().splitlines()[-1]) == want, run.stderr[
+            -2000:
+        ]
+    assert server.hits() == []
+
+
+def test_a_vector_read_holds_the_barrier(tmp_path, server, monkeypatch):
+    """A vector file is data too: an OGR VRT naming a URL gets no request, a bucket name cut at a comma is refused, and
+    a vector file in a cloud store reads (its bucket, whole: a format reads files beside the named one).
+    """
+    ogr = _gdal_policy.pyogrio()
+    layer = _write(
+        tmp_path / "layer.vrt",
+        f'<OGRVRTDataSource><OGRVRTLayer name="l"><SrcDataSource>/vsicurl/{server.url}/s.geojson</SrcDataSource>'
+        "</OGRVRTLayer></OGRVRTDataSource>",
+    )
+    with pytest.raises(Exception):
+        ogr.read_info(layer)
+    assert server.hits() == []
+    with pytest.raises(RemotePathError, match="no valid name"):
+        ogr.read_info("/vsis3/abc,@2130706433:9#/k.geojson")
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    _write(
+        os.path.join(server.root, bucket, "p.geojson"),
+        '{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"a":1},'
+        '"geometry":{"type":"Point","coordinates":[1,2]}}]}',
+    )
+    assert ogr.read_info(f"/vsis3/{bucket}/p.geojson")["features"] == 1
+    with ogr.open_arrow(f"/vsis3/{bucket}/p.geojson", use_pyarrow=True) as (_, reader):
+        assert sum(len(b) for b in reader) == 1
+    assert server.hits()
+    assert _gdal_policy._FLOOR["value"] is None
+
+
+def test_the_refusing_plugin_is_process_wide_while_a_cloud_read_is_open(
+    tmp_path, server, monkeypatch
+):
+    """While any thread holds a read of cloud objects, a /vsicurl/ read on another thread (user code, or a GeoBrix read
+    with remote paths allowed) gets no request; a read with remote paths allowed takes the plugin off once no read
+    holds it, and then reaches the server."""
+    import threading
+
+    bucket = f"b{uuid.uuid4().hex[:12]}"
+    _s3(monkeypatch, server, bucket)
+    _tif(os.path.join(server.root, bucket, "a.tif"))
+    _tif(os.path.join(server.root, "u.tif"))
+    held, done, out = threading.Event(), threading.Event(), {}
+
+    def holder():
+        with _gdal_policy.network_scope(f"/vsis3/{bucket}/a.tif"):
+            held.set()
+            done.wait()
+
+    def allowed_read(tag):
+        with _gdal_policy.carried(True):
+            try:
+                with _gdal_policy.open_data(f"/vsicurl/{server.url}/u.tif") as ds:
+                    out[tag] = ds.read(1).shape
+            except Exception as exc:  # noqa: BLE001 - the outcome is the result
+                out[tag] = type(exc).__name__
+
+    t = threading.Thread(target=holder)
+    t.start()
+    held.wait()
+    server.hits()
+    other = threading.Thread(target=allowed_read, args=("during",))
+    other.start()
+    other.join()
+    assert out["during"] != (100, 100) and server.hits() == []
+    done.set()
+    t.join()
+    allowed_read("after")
+    assert out["after"] == (100, 100)

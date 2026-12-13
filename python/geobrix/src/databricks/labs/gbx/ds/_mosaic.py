@@ -24,6 +24,8 @@ Exported names
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import logging
 import math
@@ -31,9 +33,11 @@ import numbers
 import os
 import re
 import shutil
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from typing import Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Callable, Iterator, List, Optional, Sequence, Tuple, TypeVar, Union
 from xml.sax.saxutils import escape
 
 from databricks.labs.gbx.ds.cog_writer import _build_mosaic_vrt, _tile_meta
@@ -72,6 +76,128 @@ _SAME = 1e-6
 # this many significant figures, and snapped to a source's own size within _SNAP.
 _SIG = 4
 _SNAP = 1e-3
+
+# Header opens of a mint run on a bounded pool of threads. Each open is a GDAL open of one file (rasterio releases the
+# GIL for it), and on a UC Volume it is a FUSE round trip of about 100 ms, so a serial scan of thousands of members
+# is minutes of waiting. The default is a few threads per CPU under a ceiling; ``workers=`` of the call or this
+# environment variable sets it (1 = serial), up to _WORKERS_MAX.
+WORKERS_ENV = "GBX_MINT_VRT_WORKERS"
+_WORKERS_PER_CPU = 4
+_WORKERS_DEFAULT_CAP = 32
+_WORKERS_MAX = 128
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
+
+
+def _cpus() -> int:
+    try:
+        return max(1, len(os.sched_getaffinity(0)))  # the CPUs this process may use
+    except AttributeError:  # no affinity call on this platform
+        return max(1, os.cpu_count() or 1)
+
+
+def _worker_count(workers: Optional[int]) -> int:
+    """How many threads a header scan may use: *workers*, else ``GBX_MINT_VRT_WORKERS``, else a few per CPU under a cap."""
+    source = "workers="
+    value = workers
+    if value is None:
+        raw = os.environ.get(WORKERS_ENV, "").strip()
+        if raw:
+            source, value = WORKERS_ENV, raw
+    if value is None:
+        return min(_WORKERS_DEFAULT_CAP, _WORKERS_PER_CPU * _cpus())
+    try:
+        if isinstance(value, bool) or (
+            isinstance(value, float) and not value.is_integer()
+        ):
+            raise ValueError(value)
+        n = int(value)
+    except (TypeError, ValueError):
+        n = 0
+    if not 1 <= n <= _WORKERS_MAX:
+        raise _fix(
+            f"{source} must be a whole number from 1 to {_WORKERS_MAX}, got {value!r}",
+            f"pass workers=<n> or set {WORKERS_ENV} (1 reads the headers one by one)",
+        )
+    return n
+
+
+@contextlib.contextmanager
+def _caller_env() -> Iterator[Optional[dict]]:
+    """The GDAL options of the rasterio.Env the calling thread is in (None: not in one). rasterio keeps its Env per
+    thread, so a worker enters the same options to open a file as the call would have.
+    """
+    try:
+        from rasterio.env import getenv, hasenv
+
+        yield dict(getenv()) if hasenv() else None
+    except ImportError:
+        yield None
+
+
+# RUST-REVISIT: no candidate; the scan is I/O-bound GDAL header opens (see the rust-revisit register, section 7, "mint_vrt header scan").
+def _parallel_map(
+    fn: Callable[[_T], _R], items: Sequence[_T], workers: Optional[int]
+) -> List[_R]:
+    """``[fn(x) for x in items]``, on up to *workers* threads (see ``_worker_count``), in the order of *items*.
+
+    Each worker runs in a copy of the caller's context (the remote-path switch of ``_gdal_policy`` is a context
+    variable) and inside the caller's rasterio.Env, so an open there is judged and configured as the serial one.
+    Items are handed out in order, one at a time, and a failure stops the hand-out. Every item before the failed one
+    was handed out first and runs to its end, so the error raised is that of the FIRST failing item in order, as a
+    serial loop raises it: the same exception object, whatever the threads' timing.
+    """
+    n = len(items)
+    threads = min(_worker_count(workers), n)
+    if threads <= 1:
+        return [fn(x) for x in items]
+
+    results: List = [None] * n
+    errors: dict = {}
+    lock = threading.Lock()
+    nxt = [0]
+
+    def claim() -> Optional[int]:
+        with lock:
+            if errors or nxt[0] >= n:
+                return None
+            nxt[0] += 1
+            return nxt[0] - 1
+
+    def work(env: Optional[dict]) -> None:
+        scope = contextlib.nullcontext()
+        if env is not None:
+            import rasterio
+
+            scope = rasterio.Env(**env)
+        with scope:
+            while True:
+                i = claim()
+                if i is None:
+                    return
+                try:
+                    results[i] = fn(items[i])
+                except (
+                    BaseException
+                ) as exc:  # noqa: BLE001 - re-raised below, in item order
+                    with lock:
+                        errors[i] = exc
+                    return
+
+    with (
+        _caller_env() as env,
+        ThreadPoolExecutor(max_workers=threads, thread_name_prefix="gbx-mint") as pool,
+    ):
+        futures = [
+            pool.submit(contextvars.copy_context().run, work, env)
+            for _ in range(threads)
+        ]
+        for f in futures:
+            f.result()
+    if errors:
+        raise errors[min(errors)]
+    return results
 
 
 def _fix(msg: str, fix: str) -> ValueError:
@@ -390,7 +516,16 @@ def _write_warped(
 
 
 def _warp_members(
-    abs_paths, metas, plan, resampling, kind, nodata, work_dir, root, folder_stem=None
+    abs_paths,
+    metas,
+    plan,
+    resampling,
+    kind,
+    nodata,
+    work_dir,
+    root,
+    folder_stem=None,
+    workers=None,
 ):
     """Write the warped VRT of each source off the target grid into *work_dir*, and describe the mosaic over them.
 
@@ -465,6 +600,7 @@ def _warp_members(
     folder_dir = os.path.join(root, folder) if folder else root
 
     paths, new_metas, refs = list(abs_paths), list(metas), [None] * len(metas)
+    jobs = []
     for i, m in enumerate(metas):
         if i not in grids:
             refs[i] = _under(
@@ -474,16 +610,26 @@ def _warp_members(
         stem = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.splitext(_name(m))[0])[:40]
         fname = f"warp_{i:05d}_{stem}.vrt"
         under = _under(abs_paths[i], root)
-        _write_warped(
-            abs_paths[i],
-            target,
-            grids[i],
-            name,
-            own[i],
-            fill,
-            os.path.join(work_dir, fname),
-            None if under is None else os.path.relpath(abs_paths[i], folder_dir),
+        jobs.append(
+            (
+                i,
+                fname,
+                abs_paths[i],
+                grids[i],
+                own[i],
+                os.path.join(work_dir, fname),
+                None if under is None else os.path.relpath(abs_paths[i], folder_dir),
+            )
         )
+
+    def write(job):
+        i, _, path, grid, src_nodata, dest, source_ref = job
+        _write_warped(path, target, grid, name, src_nodata, fill, dest, source_ref)
+
+    # each warped source is opened once more here; the opens run on the pool, a failure is the first in member order
+    _parallel_map(write, jobs, workers)
+    for i, fname, *_ in jobs:
+        m = metas[i]
         tr, w_, h_ = grids[i]
         paths[i] = os.path.join(work_dir, fname)
         refs[i] = f"{folder}/{fname}" if folder else fname
@@ -567,6 +713,7 @@ def mint_vrt(
     resampling: Optional[str] = None,
     kind: Optional[str] = None,
     nodata: Optional[float] = None,
+    workers: Optional[int] = None,
 ) -> str:
     """Build a transient GDAL VRT over *tile_paths*.
 
@@ -595,7 +742,10 @@ def mint_vrt(
     folder by relative paths, so the mosaic and its folders can be copied
     together; a source elsewhere is named by its absolute path.
 
-    Cost: each source header is opened once, a warped source twice.
+    Cost: each source header is opened once, a warped source twice. The opens run on a bounded pool of threads
+    (see *workers*), because on a UC Volume each is a round trip of about 100 ms. The VRT is the same, byte for
+    byte, whatever the number of threads, and a source that cannot be opened raises the error of the first such
+    source in *tile_paths* order.
 
     Parameters
     ----------
@@ -623,6 +773,9 @@ def mint_vrt(
         The NoData of the mosaic and the fill of the warped members.  ``None``: the first NoData a source
         declares (of its first band that has one).  A mosaic that needs a warp and has none raises.  A pixel of
         a source equal to it is transparent, so pick a value the data never takes.
+    workers:
+        Threads that open the source headers: ``1`` reads them one by one, up to 128. ``None``: the
+        ``GBX_MINT_VRT_WORKERS`` environment variable, else four per CPU up to 32.
 
     Returns
     -------
@@ -634,15 +787,16 @@ def mint_vrt(
     ValueError
         With a ``Fix:`` line, for a source with no CRS among sources that have one, a tie for the majority
         CRS, a resampling that does not fit the data kind, no NoData for a warped mosaic, a NoData the dtype
-        cannot hold, or a mosaic too large to address.
+        cannot hold, a mosaic too large to address, or a *workers* that is not a whole number from 1 to 128.
     """
     if not tile_paths:
         raise ValueError("mint_vrt: tile_paths must not be empty")
     res, resampling_name = _check_args(resolution, resampling, kind, nodata)
+    _worker_count(workers)  # a bad value is refused before any file is opened
 
     # Normalise to absolute paths so that VRT member references survive a cwd change.
     abs_paths = [os.path.abspath(p) for p in tile_paths]
-    metas = [_tile_meta(p) for p in abs_paths]
+    metas = _parallel_map(_tile_meta, abs_paths, workers)
     plan = _resolve_target(metas, crs, res)
 
     if plan is None:
@@ -654,7 +808,15 @@ def mint_vrt(
         # removing it removes them.
         try:
             paths, member_metas, fill, refs, _ = _warp_members(
-                abs_paths, metas, plan, resampling_name, kind, nodata, work, work
+                abs_paths,
+                metas,
+                plan,
+                resampling_name,
+                kind,
+                nodata,
+                work,
+                work,
+                workers=workers,
             )
             vrt_path = _build_mosaic_vrt(
                 paths,
@@ -686,6 +848,7 @@ def mint_vrt(
             work,
             dest_dir,
             folder_stem=os.path.splitext(os.path.basename(out_abs))[0],
+            workers=workers,
         )
         built = _build_mosaic_vrt(
             paths,
@@ -767,7 +930,7 @@ def minted_vrt(tile_paths: List[str], **grid) -> Iterator[str]:
         :func:`mint_vrt`).
     grid:
         The target-grid arguments of :func:`mint_vrt` (``crs``, ``resolution``, ``resampling``, ``kind``,
-        ``nodata``).
+        ``nodata``) and its ``workers``.
 
     Yields
     ------

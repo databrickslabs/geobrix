@@ -89,12 +89,24 @@ The tileset `vector_basin` has five layers: `watersheds`, `federal_land`, `pipel
 
 | Step | Output |
 |---|---|
-| `derive` | COGs under `<volume>/cogs/` (512-pixel blocks, overviews): `dem_10m` (the nine 3DEP tiles joined and warped to UTM 13N, EPSG:26913), `slope_pct_10m` and `hillshade_10m` (`gbx_rst_slope` with `'percent'` and `gbx_rst_hillshade` on overlapping 1024-pixel tiles of the DEM, written with `gtiff_gbx` and joined by a VRT), `slope_overlay_10m` (`gbx_rst_color_relief` on the tiles of the slope COG with a colour table: coral from a grade of 10, clear below, NoData clear), `nlcd_basin_5070` (the basin window of the CONUS land cover) `naip_<year>_rgb` (the latest NAIP flight over the pad window as RGB, black as NoData) and `naip_<year>_rgb_escarpment` (the same over the escarpment lease, from the newest flight in `raw/naip_change/escarpment/`). A COG that is on the Volume is kept; `raster_force=true` makes them again. A NAIP file outside a year folder (`raw/naip/<year>/`) is refused |
+| `derive` | COGs under `<volume>/cogs/` (512-pixel blocks, overviews): `dem_10m` (the nine 3DEP tiles joined and warped to UTM 13N, EPSG:26913), `slope_pct_10m` and `hillshade_10m` (`gbx_rst_slope` with `'percent'` and `gbx_rst_hillshade` on overlapping 1024-pixel tiles of the DEM, written with `gtiff_gbx` and joined by a VRT), `slope_overlay_10m` (`gbx_rst_color_relief` on the tiles of the slope COG with a colour table: coral from a grade of 10, clear below, NoData clear), `nlcd_basin_5070` (the basin window of the CONUS land cover) `naip_<year>_rgb` (the latest NAIP flight over the pad window as RGB, black as NoData) and `naip_<year>_rgb_escarpment` (the same over the escarpment window, Lease B and the 10 km ring of its pad plus about 1 km, so the 3D terrain step has imagery to the edge of the ring; from the newest flight in `raw/naip_change/escarpment/`). A COG that is on the Volume is kept; `raster_force=true` makes them again. A NAIP file outside a year folder (`raw/naip/<year>/`) is refused |
 | `rasters` | `rasters`: one row for each NAIP file of every vintage, the DEM, the slope and the NLCD window, with `file` as a FILE EXTERNAL column from `gbx_file_write` |
 | `tiles` | The tilesets `naip` (lossy WebP, z12-17, in `tiles_webp`; one tileset over two windows, the pad window and the escarpment lease, so the 3D terrain of Lease B drapes imagery), `hillshade` and `slope` (PNG, z8-14, in `tiles_png`) from `gbx_rst_xyzpyramid` and `gbx_tiles_write` |
 | `publish` | `<volume>/tiles/naip.pmtiles`, `hillshade.pmtiles` and `slope.pmtiles`, and the view `tiles` over `tiles_mvt`, `tiles_png` and `tiles_webp`, with a `tile_type` column |
 | `serving` | The function `aoi_raster_stats(aoi_wkt)`, its latency (the first call and three warm ones, printed) and the table `aoi_raster_stats_preset(aoi_name, metric, value, unit)` for the two preset areas `hero` and `escarpment`, all run on the SQL warehouse (`warehouse_id`): see "A platform restriction" below. The GeoBrix UC functions it calls are installed first in a schema of their own, `<schema>_gbx` (set `gbx_uc_schema` to use another schema that has them): a job session that registers the same names with the Strata schema current cannot replace persistent functions there |
 | `check` | Fails the task unless the slope and hillshade COGs agree with `gbx_rst_slope` and `gbx_rst_hillshade` run whole on one window (means within 1%), and the preset statistics agree with the slope COG read with numpy (within 1%, or one pixel). It runs after `serving` |
+
+**relief_tiles** (after `raster_tiles`) and **rs_tiles** (after `land`) run `tiles/relief_task.py` with `tiles/_relief.py`: shaded relief and remote-sensing views of the leases. GeoBrix does all the pixel work; `tiles/_relief_oracle.py` is the numpy the `check` step compares with. Each tileset is WebP in `tiles_webp`, has `<volume>/tiles/<tileset>.pmtiles`, and one row in `raster_layers` with its GeoBrix call (`gbx_call`, also in the archive's metadata and the table comment).
+
+| Tileset | Task | Zooms | What |
+|---|---|---|---|
+| `relief` | `relief_tiles` | 8-16 | The 3DEP 1 m DEM over the escarpment window (`dem1m` step: `raw/dem1m_escarpment/`): `gbx_rst_hillshade(dem, 315, 35, 1, NULL, NULL, 'multidirectional')` (the scale from the UTM CRS: metres over metres) times `gbx_rst_color_relief(dem, <hypsometric table>)`, band by band with `gbx_rst_mapalgebra` |
+| `relief_basin` | `relief_tiles` | 8-12 | The same on the 10 m basin DEM |
+| `relief_naip` | `relief_tiles` | 10-16 | The escarpment NAIP picture on the 1 m DEM grid (`gbx_rst_align_to`) times the same hillshade |
+| `cir_2012`, `cir_2024` | `rs_tiles` | 10-16 | NAIP bands 4, 1, 2 as red, green and blue (`gbx_rst_mapalgebra` with a linear stretch from the 2nd to the 98th percentile of `gbx_rst_histogram`, `gbx_rst_frombands`), over Lease A's pad window and the escarpment window, at 1 m |
+| `ndvi_2012`, `ndvi_2024` | `rs_tiles` | 10-16 | `gbx_rst_ndvi(tile, 1, 4)` through a colour ramp (`gbx_rst_color_relief`), over the same windows |
+
+`relief_steps` picks the steps (`dem1m`, `derive`, `tiles`, `publish`, `check`), `relief_force=true` makes the COGs under `<volume>/cogs/relief/` again. `check` fails the task unless GeoBrix's hillshade of a 600 m square of Lease B is within one grey level of the oracle's multidirectional hillshade on 99% of its pixels (and the single-sun hillshade is not), the relief COG is the oracle's colour times its shade within 3 levels, each CIR band follows its NAIP band (4, 1, 2) best and with r over 0.9 (an RGB picture fails the same test), the NDVI over each lease lies in [-1, 1] with its mean within 0.01 of the oracle's and the ramp's colours, and every tile of every zoom that meets a lease is there and opaque inside it.
 
 Choices that shape the rasters:
 
@@ -218,6 +230,8 @@ The target `dev` is the default. The target `run` is the workspace the demo runs
 | `gbx_wheel` | the staged env6 wheel | The GeoBrix wheel the tasks install |
 | `terrain_steps` | empty | Steps of `terrain_tiles` (`terrain`, `terrain_publish`, `terrain_check`, `viewshed`, `contours`, `products`, `view`); empty runs `terrain`, `viewshed`, `contours`, `products` and `view` |
 | `change_steps` | empty | Steps of `change` (`derive`, `polygons`, `tiles`, `publish`, `check`); empty runs all |
+| `relief_steps` | empty | Steps of `relief_tiles` and `rs_tiles` (`dem1m`, `derive`, `tiles`, `publish`, `check`); empty runs all |
+| `relief_force` | `false` | `true` makes the relief and remote-sensing COGs again, whatever is on the Volume |
 | `scale_steps` | empty | Steps of `scale_stats` (`stats`, `runs`); empty runs both |
 | `scale` | `hero` | The data tier: `hero`, `core` or `core_all` (held). See Scale tiers |
 | `scale_force` | `false` | `true` makes a scale part fetch every file again, whatever is on the Volume |

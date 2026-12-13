@@ -1,0 +1,310 @@
+"""Shaded relief and remote-sensing views of the two leases, made by GeoBrix: the plan, the colour tables and the GeoBrix chains.
+
+Pure frame builders and text, so a host test runs them; `relief_task.py` runs them on Databricks. Every pixel of every output
+is GeoBrix's (`gbx_rst_*`); the numpy in `_relief_oracle.py` only checks them.
+
+| tileset | what | source | zooms | table |
+|---|---|---|---|---|
+| `relief` | multidirectional hillshade times a hypsometric colour, over the escarpment window (Lease B and the 10 km ring around its pad) | 3DEP 1 m | 8-16 | `tiles_webp` |
+| `relief_basin` | the same over the whole basin | 3DEP 10 m (`dem_10m.cog`) | 8-12 | `tiles_webp` |
+| `relief_naip` | the hillshade times the NAIP picture (the drape) | NAIP 2024 over Lease B, on the 1 m DEM grid | 10-16 | `tiles_webp` |
+| `cir_2012`, `cir_2024` | false-colour infrared: NAIP bands 4, 1, 2 as red, green, blue | NAIP over Lease A and Lease B | 10-16 | `tiles_webp` |
+| `ndvi_2012`, `ndvi_2024` | NDVI of NAIP (bands 1 red, 4 near-infrared) through a colour ramp | NAIP over Lease A and Lease B | 10-16 | `tiles_webp` |
+
+The hillshade is in metres over metres: the DEMs are in UTM zone 13N (EPSG:26913) with heights in metres, and `xscale` and
+`yscale` are NULL, so `gbx_rst_hillshade` takes the scale from the CRS (1). `z_factor` 1 is the true relief.
+
+The blend is a soft multiply: `colour * (lift + (1 - lift) * shade) / (lift + (1 - lift) * flat)`, with `shade` the hillshade
+over 255 and `flat` the hillshade of flat ground (1 + 254 sin(altitude), over 255). Flat ground keeps its colour, a lit slope is
+brighter and a slope in shadow darker, down to `lift` of the colour. `gbx_rst_mapalgebra` does it band by band and
+`gbx_rst_frombands` stacks the bands.
+"""
+
+import json
+import math
+from collections import namedtuple
+
+from pyspark.sql import functions as F
+from tiles._terrain import Raw, call, lit, window_placeholder  # noqa: F401 (lit is part of the call text helpers)
+
+UTM = "EPSG:26913"
+# a lower sun than the usual 45 degrees: Lease B's fans and terraces climb a few percent, and a sun at 35 degrees shades them more
+AZIMUTH, ALTITUDE, Z_FACTOR, VARIANT = 315.0, 35.0, 1.0, "multidirectional"
+# the hillshade of flat ground, as a byte: GDAL writes 1 + 254 * cos(incidence), and flat ground meets every sun at the altitude
+FLAT = 1.0 + 254.0 * math.sin(math.radians(ALTITUDE))
+LIFT_RELIEF = 0.2  # a slope in full shadow keeps a fifth of its colour
+LIFT_NAIP = 0.45  # the photograph keeps more: its own shadows are already in it
+CIR_BANDS = (4, 1, 2)  # NAIP bands: 1 red, 2 green, 3 blue, 4 near-infrared
+RED_BAND, NIR_BAND = 1, 4
+PRODUCT_RES_M = 1.0  # the grid of the lease products: z16 draws 2 m pixels here, so 1 m is finer than any tile asks
+
+Layer = namedtuple("Layer", "name table zmin zmax parent low_res description attribution")
+WEBP = "tiles_webp"
+NAIP_ATTR = "USDA Farm Production and Conservation Business Center, NAIP"
+DEM_ATTR = "USGS 3D Elevation Program"
+LAYERS = (
+    # parent: the zoom whose tiles each get a job; low_res: the pixel size (m) the zooms below it are read at, from an overview
+    Layer("relief", WEBP, 8, 16, 14, 8.0, "Shaded relief of Lease B from the 3DEP 1 m DEM: a multidirectional hillshade times a hypsometric colour", DEM_ATTR),
+    Layer("relief_basin", WEBP, 8, 12, 11, 100.0, "Shaded relief of the basin from the 3DEP 10 m DEM: a multidirectional hillshade times a hypsometric colour", DEM_ATTR),
+    Layer("relief_naip", WEBP, 10, 16, 15, 8.0, "NAIP 2024 over Lease B times the multidirectional hillshade of the 3DEP 1 m DEM", f"{NAIP_ATTR}; {DEM_ATTR}"),
+    Layer("cir_2012", WEBP, 10, 16, 15, 8.0, "False-colour infrared of NAIP 2012 (bands 4, 1, 2 as red, green, blue) over Lease A and Lease B", NAIP_ATTR),
+    Layer("cir_2024", WEBP, 10, 16, 15, 8.0, "False-colour infrared of NAIP 2024 (bands 4, 1, 2 as red, green, blue) over Lease A and Lease B", NAIP_ATTR),
+    Layer("ndvi_2012", WEBP, 10, 16, 15, 8.0, "NDVI of NAIP 2012 (red band 1, near-infrared band 4) through a colour ramp, over Lease A and Lease B", NAIP_ATTR),
+    Layer("ndvi_2024", WEBP, 10, 16, 15, 8.0, "NDVI of NAIP 2024 (red band 1, near-infrared band 4) through a colour ramp, over Lease A and Lease B", NAIP_ATTR),
+)
+BY_NAME = {lay.name: lay for lay in LAYERS}
+LAYER_TABLE = "raster_layers"  # one row for each tileset of this task, with the GeoBrix call that made it
+
+# --- colour tables (gdaldem colour-file text, for gbx_rst_color_relief) -------------------------------------------------------
+
+# Heights in metres: the basin floor (750-1000 m) olive and sand, the foot of the escarpment (1100-1500 m) tan to rust, the
+# Delaware Mountains (1500-2000 m) brown, and the Guadalupe peaks (to 2660 m) pale. The stops are closest where Lease B lies
+# (1400-1600 m), so its relief has colour of its own.
+HYPSO_STOPS = (
+    (600, (98, 132, 92)),
+    (800, (142, 160, 112)),
+    (1000, (190, 186, 136)),
+    (1150, (214, 200, 152)),
+    (1300, (230, 208, 152)),
+    (1380, (228, 196, 138)),
+    (1440, (220, 180, 122)),
+    (1500, (204, 156, 102)),
+    (1560, (188, 136, 90)),
+    (1640, (168, 118, 80)),
+    (1800, (146, 102, 76)),
+    (2000, (138, 110, 96)),
+    (2300, (178, 166, 158)),
+    (2700, (240, 236, 232)),
+)
+
+# NDVI: water and shadow grey, bare ground brown to sand (NAIP over the leases: a median near 0, 95% under 0.06), sparse scrub pale
+# yellow to light green, and the green of draws, riparian trees and irrigated fields from 0.1 up. One ramp for both vintages: NDVI
+# is a ratio of the flight's own bands, so the two are on one scale.
+NDVI_STOPS = (
+    (-1.0, (40, 44, 64)),
+    (-0.15, (96, 84, 80)),
+    (-0.04, (150, 120, 96)),
+    (0.0, (196, 166, 124)),
+    (0.03, (226, 204, 148)),
+    (0.06, (232, 226, 150)),
+    (0.1, (190, 212, 112)),
+    (0.16, (128, 186, 80)),
+    (0.25, (58, 150, 64)),
+    (0.4, (16, 104, 48)),
+    (1.0, (0, 60, 30)),
+)
+
+
+def color_table(stops):
+    """The `gdaldem` colour table text of `stops` ((value, (r, g, b)), ...): opaque, and NoData clear (`nv 0 0 0 0`)."""
+    lines = ["nv 0 0 0 0"] + [f"{v:g} {r} {g} {b} 255" for v, (r, g, b) in stops]
+    return "\n".join(lines)
+
+
+def hypso_table():
+    return color_table(HYPSO_STOPS)
+
+
+def ndvi_table():
+    return color_table(NDVI_STOPS)
+
+
+# --- the GeoBrix chains --------------------------------------------------------------------------------------------------------
+
+
+def blend_coefficients(lift, flat=FLAT):
+    """`(a, k)` of the soft multiply `colour * (a + k * hillshade)`: flat ground (`flat`) gives 1, a hillshade of 0 gives `lift` / (flat share)."""
+    d = lift * 255.0 + (1.0 - lift) * flat
+    return lift * 255.0 / d, (1.0 - lift) / d
+
+
+def blend_expression(lift, band):
+    """The `gbx_rst_mapalgebra` envelope of one colour band: band `band` of tile A (the colour) times the shade of tile B
+    (the hillshade), kept in 1-255 so 0 stays NoData."""
+    a, k = blend_coefficients(lift)
+    return json.dumps({"calc": f"max(1, min(255, A * ({a:.6f} + {k:.8f} * B)))", "A_index": 0, "A_band": int(band), "B_index": 1, "B_band": 1})
+
+
+def hillshade_col(dem):
+    """`gbx_rst_hillshade` of a DEM tile column: multidirectional, the scale from the CRS (metres over metres)."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    return rx.rst_hillshade(dem, F.lit(AZIMUTH), F.lit(ALTITUDE), F.lit(Z_FACTOR), None, None, F.lit(VARIANT))
+
+
+def shaded(colour, shade, lift, bands=(1, 2, 3)):
+    """The colour tile column times the hillshade tile column (same grid), band by band, as a Byte RGB tile with NoData 0."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    chans = [rx.rst_mapalgebra(F.array(colour, shade), F.lit(blend_expression(lift, b))) for b in bands]
+    return rx.rst_initnodata(rx.rst_gdal(rx.rst_frombands(F.array(*chans)), F.lit("set-type --output-data-type=Byte")))
+
+
+def relief_op(dem):
+    """The relief of a DEM tile column: its hypsometric colour (`gbx_rst_color_relief`) times its hillshade."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    return shaded(rx.rst_color_relief(dem, F.lit(hypso_table())), hillshade_col(dem), LIFT_RELIEF)
+
+
+def drape_op(picture_path, res=1.0, crs=UTM):
+    """The drape on a DEM tile column: the NAIP picture's window under the tile, read at `res` and put on the tile's grid
+    (`gbx_rst_align_to`), times the tile's hillshade. NoData where the picture does not reach."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    def op(dem):
+        pic = rx.rst_align_to(rx.rst_fromfile(F.lit(picture_path), None, rx.rst_boundingbox(dem), F.lit(crs), F.lit(float(res))), dem)
+        return shaded(pic, hillshade_col(dem), LIFT_NAIP)
+
+    return op
+
+
+def stretch_expression(lo, hi, band):
+    """The `gbx_rst_mapalgebra` envelope that stretches band `band` of tile A linearly from `lo` to `hi` onto 1-255 (0 stays NoData)."""
+    return json.dumps({"calc": f"max(1, min(255, (A - {float(lo):g}) * {255.0 / (float(hi) - float(lo)):.6f}))", "A_index": 0, "A_band": int(band)})
+
+
+def percentiles_of(counts, lo_pct=2.0, hi_pct=98.0):
+    """`(lo, hi)`: the two percentiles of a Byte band from the counts of its 256 one-value buckets (`gbx_rst_histogram(t, 256, 0, 256)`)."""
+    total = float(sum(counts))
+    if total <= 0:
+        raise ValueError("the band has no valid pixel. Fix: read a window of the picture that holds data.")
+    out, run, want = [], 0.0, [lo_pct / 100.0 * total, hi_pct / 100.0 * total]
+    for value, n in enumerate(counts):
+        run += n
+        while want and run >= want[0]:
+            out.append(float(value))
+            want.pop(0)
+    lo, hi = out[0], out[1]
+    return (lo, hi) if hi > lo else (lo, lo + 1.0)
+
+
+def cir_op(stretch):
+    """The false-colour infrared of a NAIP tile column: bands 4, 1, 2 (near-infrared, red, green) as red, green and blue, each
+    stretched linearly between `stretch[band] = (lo, hi)` (the same stretch for every tile of a tileset, so tiles meet with no seam)."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    def op(w):
+        chans = [rx.rst_mapalgebra(F.array(w), F.lit(stretch_expression(*stretch[b], b))) for b in CIR_BANDS]
+        return rx.rst_initnodata(rx.rst_gdal(rx.rst_frombands(F.array(*chans)), F.lit("set-type --output-data-type=Byte")))
+
+    return op
+
+
+def ndvi_op(w):
+    """The NDVI colour of a NAIP tile column: `gbx_rst_ndvi` (red band 1, near-infrared band 4) through the NDVI ramp, RGBA."""
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    return rx.rst_color_relief(rx.rst_ndvi(w, F.lit(RED_BAND), F.lit(NIR_BAND)), F.lit(ndvi_table()))
+
+
+# --- the call text recorded on every output -----------------------------------------------------------------------------------
+
+
+def _hillshade_call(dem):
+    return call("gbx_rst_hillshade", dem, AZIMUTH, ALTITUDE, Z_FACTOR, None, None, VARIANT)
+
+
+def _shaded_call(colour, shade, lift):
+    chans = [call("gbx_rst_mapalgebra", Raw(f"array({colour}, {shade})"), blend_expression(lift, b)) for b in (1, 2, 3)]
+    return call("gbx_rst_initnodata", call("gbx_rst_gdal", call("gbx_rst_frombands", list(chans)), "set-type --output-data-type=Byte"))
+
+
+def tiles_tail(layer):
+    return (
+        f"-> gtiff_gbx -> mint_vrt -> prepare_cog -> sharded gbx_rst_xyzpyramid(<window of each z{layer.parent} tile>, "
+        f"{layer.zmin}..{layer.zmax}, 'WEBP', 256, 'bilinear', 'auto') -> gbx_tiles_write(tile_type='webp') -> gbx_tiles_to_pmtiles"
+    )
+
+
+def relief_call(dem_source):
+    """The relief of each overlapping 1024-pixel tile of `dem_source` (the cut is `gbx_rst_tooverlappingtiles`' grid, read by `raster_gbx`)."""
+    dem = window_placeholder(f"1024-pixel tile of {dem_source}, 1% overlap")
+    return str(_shaded_call(call("gbx_rst_color_relief", dem, hypso_table()), _hillshade_call(dem), LIFT_RELIEF))
+
+
+def drape_call(dem_source, picture, res=1.0):
+    dem = window_placeholder(f"1024-pixel tile of {dem_source}, 1% overlap")
+    pic = call("gbx_rst_align_to", call("gbx_rst_fromfile", picture, None, call("gbx_rst_boundingbox", dem), UTM, float(res)), dem)
+    return str(_shaded_call(pic, _hillshade_call(dem), LIFT_NAIP))
+
+
+def picture_window(vrt):
+    return call("gbx_rst_initnodata", call("gbx_rst_fromfile", vrt, None, window_placeholder("1024-pixel chunk + 1 pixel"), UTM))
+
+
+def cir_call(vrt, stretch):
+    w = picture_window(vrt)
+    chans = [call("gbx_rst_mapalgebra", Raw(f"array({w})"), stretch_expression(*stretch[b], b)) for b in CIR_BANDS]
+    stretched = call("gbx_rst_initnodata", call("gbx_rst_gdal", call("gbx_rst_frombands", list(chans)), "set-type --output-data-type=Byte"))
+    return f"{stretched}; stretch (lo, hi) of each band from gbx_rst_histogram(<the picture read at 8 m>, 256, 0.0, 256.0), 2nd and 98th percentiles: {json.dumps({str(k): v for k, v in sorted(stretch.items())})}"
+
+
+def ndvi_call(vrt):
+    return str(call("gbx_rst_color_relief", call("gbx_rst_ndvi", picture_window(vrt), RED_BAND, NIR_BAND), ndvi_table()))
+
+
+# --- the areas -----------------------------------------------------------------------------------------------------------------
+
+
+def utm_box(wkt, margin_m=0.0, crs=UTM):
+    """The box of a polygon (EPSG:4326 WKT) in `crs`, grown by `margin_m`: `(minx, miny, maxx, maxy)`."""
+    import pyproj
+    from shapely import wkt as shp_wkt
+    from shapely.ops import transform as shp_transform
+
+    to_utm = pyproj.Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform
+    minx, miny, maxx, maxy = shp_transform(to_utm, shp_wkt.loads(wkt)).bounds
+    return (minx - margin_m, miny - margin_m, maxx + margin_m, maxy + margin_m)
+
+
+def bbox_4326(box_utm, crs=UTM):
+    from rasterio.warp import transform_bounds
+
+    return transform_bounds(crs, "EPSG:4326", *box_utm, densify_pts=21)
+
+
+def lease_tiles(wkt, z):
+    """The `(z, x, y)` of the web tiles of zoom `z` that meet the lease polygon (EPSG:4326 WKT)."""
+    import morecantile
+    from shapely import wkt as shp_wkt
+    from shapely.geometry import box
+
+    tms = morecantile.tms.get("WebMercatorQuad")
+    poly = shp_wkt.loads(wkt)
+    return sorted((t.z, t.x, t.y) for t in tms.tiles(*poly.bounds, [int(z)]) if box(*tms.bounds(t)).intersects(poly))
+
+
+def pixels_inside(tile, wkt, size=256):
+    """The boolean mask (`size` x `size`, row 0 north) of the pixels of web tile `(z, x, y)` whose centres lie in the lease."""
+    import morecantile
+    import numpy as np
+    from shapely import contains_xy
+    from shapely import wkt as shp_wkt
+
+    tms = morecantile.tms.get("WebMercatorQuad")
+    xb = tms.xy_bounds(morecantile.Tile(tile[1], tile[2], tile[0]))
+    xs = xb.left + (np.arange(size) + 0.5) * (xb.right - xb.left) / size
+    ys = xb.top - (np.arange(size) + 0.5) * (xb.top - xb.bottom) / size
+    gx, gy = np.meshgrid(xs, ys)
+    lon = gx / 6378137.0 * 180.0 / math.pi
+    lat = (2 * np.arctan(np.exp(gy / 6378137.0)) - math.pi / 2) * 180.0 / math.pi
+    return contains_xy(shp_wkt.loads(wkt), lon, lat)
+
+
+def empty_in_lease(tile_bytes, tile, wkt, min_opaque=0.995):
+    """Why a tile is empty inside the lease, or None: it is missing, or fewer than `min_opaque` of its pixels inside the lease
+    polygon are opaque (alpha 250 or more after decoding)."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    inside = pixels_inside(tile, wkt)
+    if not inside.any():
+        return None
+    if tile_bytes is None:
+        return "missing"
+    img = np.asarray(Image.open(io.BytesIO(tile_bytes)).convert("RGBA"))
+    share = float((img[..., 3][inside] >= 250).mean())
+    return None if share >= min_opaque else f"{share:.1%} of its {int(inside.sum())} pixels inside the lease are opaque"

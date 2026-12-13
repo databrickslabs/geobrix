@@ -70,6 +70,10 @@ variables:
   terrain_steps: {default: ""}
   # The change task's steps (derive, polygons, tiles, publish, check), as a comma list. Empty runs all.
   change_steps: {default: ""}
+  # The relief_tiles and rs_tiles tasks' steps (dem1m, derive, tiles, publish, check), as a comma list. Empty runs all.
+  relief_steps: {default: ""}
+  # "true" makes the relief and remote-sensing COGs again, whatever is on the Volume.
+  relief_force: {default: "false"}
   # "true" makes the change task a calibration run: it also runs the rule at the other values of its thresholds and stores their
   # numbers in change_calibration (about 25 minutes more on the hero). Off by default, and off for a scale run.
   change_sensitivity: {default: "false"}
@@ -308,6 +312,55 @@ resources:
               - ${var.change_steps}
               - "--sensitivity"
               - ${var.change_sensitivity}
+          environment_key: strata_env
+        # Shaded relief of Lease B (3DEP 1 m) and of the basin (10 m): a multidirectional hillshade times a hypsometric colour, and the
+        # same over the NAIP drape; WebP tiles in tiles_webp and a PMTiles archive each (relief, relief_basin, relief_naip).
+        # It needs `strata_land_env` (the `stac` extra) to fetch the 1 m DEM, and raster_tiles' DEM and escarpment NAIP picture.
+        - task_key: relief_tiles
+          depends_on:
+            - task_key: raster_tiles
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 5400
+          spark_python_task:
+            python_file: ./tiles/relief_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--layers"
+              - "relief,relief_basin,relief_naip"
+              - "--steps"
+              - ${var.relief_steps}
+              - "--force"
+              - ${var.relief_force}
+          environment_key: strata_land_env
+        # False-colour infrared (NAIP bands 4, 1, 2) and NDVI of both NAIP vintages over Lease A and Lease B: cir_2012, cir_2024,
+        # ndvi_2012, ndvi_2024 (WebP, z10-16, tiles_webp) and their PMTiles. It reads the NAIP that `land` stages.
+        - task_key: rs_tiles
+          depends_on:
+            - task_key: land
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 5400
+          spark_python_task:
+            python_file: ./tiles/relief_task.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--layers"
+              - "cir_2012,cir_2024,ndvi_2012,ndvi_2024"
+              - "--steps"
+              - ${var.relief_steps}
+              - "--force"
+              - ${var.relief_force}
           environment_key: strata_env
         # The Zerobus target table telemetry_raw. Run it before the first update of the telemetry pipeline.
         - task_key: telemetry_setup

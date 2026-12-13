@@ -268,9 +268,11 @@ def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM):
         return abs(t.c - transform.c) < res and abs(t.f - transform.f) < res and abs(s.width - width) <= 1 and abs(s.height - height) <= 1 and abs(t.a - res) < 1e-6
 
 
-def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, res=NAIP_RES_M, crs=UTM, chunk=PICTURE_CHUNK, bands=(1, 2, 3)):
+def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, res=NAIP_RES_M, crs=UTM, chunk=PICTURE_CHUNK, bands=(1, 2, 3), make=None):
     """The RGB picture COG of one NAIP flight over `bounds_4326`, `<cog_dir>/<name>.cog`, made by GeoBrix (`picture_call`).
-    `bands=(1, 2, 3, 4)` keeps the near-infrared too: a mosaic of one pixel size of a flight of two, for the change act.
+    `bands=(1, 2, 3, 4)` keeps the near-infrared too: a mosaic of one pixel size of a flight of two, for the change act. `make`, a
+    function of the chunk's 4-band tile column (NoData set, at `res`), makes another picture of it instead of the band stack: the
+    relief task's false-colour infrared and NDVI.
 
     A NAIP file's fourth band is near-infrared, and a GeoBrix web tile maps a fourth band to alpha, so the picture keeps bands
     1-3. Black (0) is NoData (`gbx_rst_initnodata`), so the black corners of a file are transparent and a neighbour's pixels show
@@ -317,7 +319,7 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
         w = rx.rst_initnodata(rx.rst_fromfile(F.col("vrt"), None, F.col("geom"), crs))
         if gres != res:
             w = rx.rst_resample_to_res(w, res, res, "average" if gres < res else "bilinear")
-        rgb = rx.rst_initnodata(rx.rst_frombands(F.array(*[rx.rst_band(F.col("w"), b) for b in bands])))
+        rgb = make(F.col("w")) if make is not None else rx.rst_initnodata(rx.rst_frombands(F.array(*[rx.rst_band(F.col("w"), b) for b in bands])))
         df.select("source", w.alias("w")).select("source", rgb.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").option("nameCol", "source").mode("append").save(out_dir)
     written = list_files(out_dir, r".*\.tiff?$", raise_on_empty=False)
     check_chunks(rows, written, what=f"{name} picture")

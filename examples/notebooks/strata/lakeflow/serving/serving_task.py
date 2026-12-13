@@ -202,9 +202,11 @@ def install_gbx(sql, c, wheel, gbx_schema, S):
         raise SystemExit(f"the GeoBrix functions {need} are not in {gbx_schema}. Fix: pass --gbx-wheel (the Volume path of the env wheel), or run the raster_tiles task first.")
     cat, sch = gbx_schema.split(".")
     sql.run(f"CREATE SCHEMA IF NOT EXISTS `{cat}`.`{sch}`")
-    for statement in uc.install(cat, sch, os.path.dirname(wheel), only=need, dry_run=True):
+    # a wheel folder with staged wheels (setup/uc_deps.py) installs without PyPI: the sandbox may not reach it
+    deps = "volume" if os.path.isfile(os.path.join(os.path.dirname(wheel), "wheels.txt")) else "shared"
+    for statement in uc.install(cat, sch, os.path.dirname(wheel), only=need, dry_run=True, deps=deps):
         sql.run(statement)
-    say(f"GBX functions installed in {gbx_schema}: {need}")
+    say(f"GBX functions installed in {gbx_schema}: {need} (deps {deps})")
 
 
 def functions(sql, G, S, c, gbx_schema, wheel):

@@ -72,6 +72,9 @@ variables:
   show_recordings: {default: ""}
   # "1" serves the optional private content file in the app; only a git-ignored override sets it, on the one workspace that may show it.
   private_content: {default: "0"}
+  # How the GeoBrix Unity Catalog functions get their packages: shared (from PyPI) or volume (from wheels that strata_lf_setup's
+  # uc_deps task stages beside the env wheel, for a SQL warehouse sandbox that cannot reach PyPI). The run target uses volume.
+  gbx_uc_deps: {default: shared}
   # The serving task's steps (gold, functions, comments, rt, lakebase, check, measure), as a comma list. Empty runs all but measure.
   serving_steps: {default: ""}
   # The genie task's steps (seed, ask), as a comma list. Empty runs both.
@@ -2394,8 +2397,18 @@ resources:
           depends_on: [{task_key: telemetry_setup}]
           pipeline_task:
             pipeline_id: ${resources.pipelines.strata_lf_telemetry.id}
+        # the UC functions' packages beside the env wheel, before the raster task creates the functions (gbx_uc_deps: volume)
+        - task_key: uc_deps
+          depends_on: [{task_key: objects}]
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./setup/uc_deps.py
+            parameters: ["--wheel", "${var.gbx_wheel}", "--mode", "${var.gbx_uc_deps}"]
+          environment_key: setup_env
         - task_key: data
-          depends_on: [{task_key: telemetry_first}]
+          depends_on: [{task_key: telemetry_first}, {task_key: uc_deps}]
           run_job_task:
             job_id: ${resources.jobs.strata_lf_job.id}
         - task_key: seed
@@ -2526,6 +2539,8 @@ targets:
       gbx_wheel: /Volumes/geospatial_catalog/geobrix/sample-data/geobrix/0.6.1/env6/geobrix-0.6.1+env6-py3-none-any.whl
       warehouse_id: ${resources.sql_warehouses.strata_sql.id}
       app_source_path: ${workspace.file_path}/apps/strata
+      # a fresh workspace's SQL warehouse sandbox may not reach PyPI: the UC functions install from staged wheels
+      gbx_uc_deps: volume
     # The app's source is uploaded with the bundle (the setup job deploys it from there); the drawer sources are built in the repo
     # before the deploy and are not committed, so they are named here. node_modules and dist are git-ignored and stay out.
     sync:

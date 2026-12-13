@@ -33,7 +33,10 @@ def test_setup_makes_the_objects_and_gauges_latest_before_the_data_job_and_ends_
     assert "depends_on" not in t["objects"] and t["objects"]["spark_python_task"]["python_file"] == "./verify/verify_task.py"
     assert _deps(t["telemetry_setup"]) == {"objects"} and _deps(t["telemetry_first"]) == {"telemetry_setup"}
     # the gold functions of the serving task read gauges_latest, so a first telemetry update comes before strata_lf_job
-    assert _deps(t["data"]) == {"telemetry_first"} and "strata_lf_job" in t["data"]["run_job_task"]["job_id"]
+    assert _deps(t["data"]) == {"telemetry_first", "uc_deps"} and "strata_lf_job" in t["data"]["run_job_task"]["job_id"]
+    # the UC functions' wheels are staged before strata_lf_job's raster task creates the functions
+    assert _deps(t["uc_deps"]) == {"objects"} and _param(t["uc_deps"], "--mode") == "${var.gbx_uc_deps}"
+    assert BUNDLE["variables"]["gbx_uc_deps"]["default"] == "shared" and BUNDLE["targets"]["run"]["variables"]["gbx_uc_deps"] == "volume"
     for k in ("telemetry_first", "telemetry"):
         assert "strata_lf_telemetry" in t[k]["pipeline_task"]["pipeline_id"]
     assert _deps(t["seed"]) == {"data"} and _deps(t["telemetry"]) == {"seed"} and _deps(t["genie_ask"]) == {"telemetry"}
@@ -181,3 +184,16 @@ def test_every_preshow_check_has_a_default_fix_and_one_that_raises_is_red():
     assert len(out) == len(probes.PRESHOW_CHECKS)
     by = {c.name: c for c in out}
     assert by["warehouse"].status == "unknown" and by["app"].status == "missing"
+
+
+def test_uc_deps_counts_a_folder_staged_only_with_its_list_and_both_architectures(tmp_path):
+    from setup import uc_deps
+
+    assert not uc_deps.staged(str(tmp_path))
+    (tmp_path / "wheels.txt").write_text("x")
+    for a in ("x86_64", "aarch64"):
+        (tmp_path / a).mkdir()
+    assert not uc_deps.staged(str(tmp_path))
+    for a in ("x86_64", "aarch64"):
+        (tmp_path / a / "h3-4.5.0.whl").write_text("")
+    assert uc_deps.staged(str(tmp_path))

@@ -404,10 +404,12 @@ def install_uc(c, wheel, warehouse_id, gbx_schema=""):
     else:
         own = f"{c['schema']}_gbx"
         on_warehouse(warehouse_id, f"CREATE SCHEMA IF NOT EXISTS `{c['catalog']}`.`{own}`")
-        stmts = uc.install(c["catalog"], own, os.path.dirname(wheel), only=UC_FUNCTIONS, dry_run=True)
+        # a wheel folder with staged wheels (setup/uc_deps.py) installs without PyPI: the sandbox may not reach it
+        deps = "volume" if os.path.isfile(os.path.join(os.path.dirname(wheel), "wheels.txt")) else "shared"
+        stmts = uc.install(c["catalog"], own, os.path.dirname(wheel), only=UC_FUNCTIONS, dry_run=True, deps=deps)
         for st in stmts:
             on_warehouse(warehouse_id, st)
-        say(f"UC functions {UC_FUNCTIONS}: {len(stmts)} statements run on warehouse {warehouse_id} in {c['catalog']}.{own} ({time.time() - t0:.0f}s)")
+        say(f"UC functions {UC_FUNCTIONS}: {len(stmts)} statements run on warehouse {warehouse_id} in {c['catalog']}.{own}, deps {deps} ({time.time() - t0:.0f}s)")
         gbx_schema = f"{c['catalog']}.{own}"
     on_warehouse(warehouse_id, R.aoi_function_ddl(c["catalog"], c["schema"], gbx_schema))
     say(f"FUNCTION {schema}.aoi_raster_stats created")

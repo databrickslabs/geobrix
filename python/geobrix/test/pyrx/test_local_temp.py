@@ -462,14 +462,20 @@ def test_an_edited_sidecar_beside_an_unchanged_file_is_staged_again(
             assert flight.done.wait(10)
         return sig(a)
 
+    def seen(want_changed):
+        # the wait is nil here, so a relist may already be running from before the change was made and lists without it:
+        # the next call starts another that does
+        for _ in range(5):
+            if (settled() != before) == want_changed:
+                return True
+        return False
+
     before = sig(a)
     settled()
     Path(a + ".aux.xml").write_bytes(b"<PAMDataset/>")
-    sig(a)  # finds the listing due and starts the relist
-    assert settled() != before
+    assert seen(True)
     Path(a + ".aux.xml").unlink()
-    sig(a)
-    assert settled() == before
+    assert seen(False)
 
 
 def test_the_stage_leaves_an_overview_file_behind(monkeypatch, tmp_path):

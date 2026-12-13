@@ -176,7 +176,7 @@ def coarse(spark, c):
     scratch = new_local_temp_dir("strata_naip_coarse_")
     try:
         work = f"{p['cogs']}/.work_naip_coarse"
-        out = R.naip_picture(spark, files, aoi.bounds, p["cogs"], "naip_2024_rgb_38m", scratch, work, res=COARSE_RES_M)
+        out = R.naip_picture(spark, files, aoi.bounds, p["cogs"], "naip_2024_rgb_38m", scratch, work, res=COARSE_RES_M, overviews=True)
         shutil.rmtree(work, ignore_errors=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

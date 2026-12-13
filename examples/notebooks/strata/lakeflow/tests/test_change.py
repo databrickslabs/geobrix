@@ -508,6 +508,35 @@ def test_the_geobrix_picture_is_rgb_with_black_as_nodata_over_two_pixel_sizes(sp
     assert (pic.max(axis=0) > 0).mean() > 0.95  # no seam of NoData between the chunks
 
 
+def test_a_chunk_of_a_coarse_picture_is_sized_to_the_overview_it_reads():
+    import raster as R
+
+    assert R.overview_chunk(1024, 0.6, 38.0, [2, 4, 8, 16, 32]) == 517  # read at 19.2 m: 1024 of those pixels a chunk
+    assert R.overview_chunk(1024, 0.3, 38.0, [2, 4, 8, 16, 32]) == 258  # the 0.3 m files' 1/32 is 9.6 m
+    assert R.overview_chunk(1024, 0.6, 38.0, []) == 16  # no overview: native pixels, the smallest chunk
+
+
+def test_a_coarse_picture_reads_its_chunks_from_the_overviews(spark, tmp_path):
+    import raster as R
+    from rasterio.enums import Resampling
+    from rasterio.warp import transform_bounds
+
+    # each 16-pixel run of a row is 8 pixels of 200 then 8 of 50: a nearest overview at 1/16 is one of them everywhere, an
+    # average of the native pixels is 125, so the picture's value says which pixels the chunk read
+    a = np.full((4, 1024, 1024), 250, "uint8")
+    a[:3] = np.where((np.arange(1024) % 16) < 8, 200, 50).astype("uint8")[None, None, :]
+    f = _write(tmp_path / "m_c_20240908.tif", a, from_origin(X0, Y0, 0.6, 0.6))
+    with rasterio.open(f, "r+") as d:
+        d.build_overviews([2, 4, 8, 16], Resampling.nearest)
+    bbox = transform_bounds(UTM, "EPSG:4326", X0 + 20, Y0 - 590, X0 + 590, Y0 - 20)
+    out = R.naip_picture(spark, [f], bbox, str(tmp_path / "cogs"), "coarse", str(tmp_path / "s"), str(tmp_path / "w"), res=9.6, chunk=64, overviews=True)
+    with rasterio.open(out) as d:
+        assert d.res == pytest.approx((9.6, 9.6)) and d.count == 3
+        pic = d.read(1, masked=True)
+    vals = set(np.unique(pic.compressed()).tolist())
+    assert vals and vals <= {200, 50}, vals  # from the overview, not 125 from the native pixels
+
+
 def test_a_picture_with_a_chunk_missing_fails():
     import raster as R
 

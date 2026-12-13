@@ -246,6 +246,14 @@ def picture_call(res, bands=(1, 2, 3)):
     )
 
 
+def overview_chunk(chunk, gres, res, factors):
+    """Pixels of a `res` picture per chunk, for files of `gres` read at `res` from the overviews `factors` of their VRT: the read
+    takes the coarsest overview no coarser than `res`, so a chunk is sized to be `chunk` pixels of that overview (the native
+    pixels when there is none), which keeps it under the read cap however coarse the picture."""
+    f = max([1, *[k for k in factors if k * gres <= res * (1 + 1e-9)]])
+    return max(16, int(chunk * gres * f / res))
+
+
 def check_chunks(rows, written, what="picture"):
     """Fail unless every chunk of a picture was written: a chunk that gave no tile would leave NoData inside the picture, which
     the tile count (tiles that meet the picture's outline) cannot see. `rows` are the chunks asked for (`source` first),
@@ -270,7 +278,8 @@ def picture_is_current(path, bounds_4326, res=NAIP_RES_M, crs=UTM):
         return abs(t.c - transform.c) < res and abs(t.f - transform.f) < res and abs(s.width - width) <= 1 and abs(s.height - height) <= 1 and abs(t.a - res) < 1e-6
 
 
-def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, res=NAIP_RES_M, crs=UTM, chunk=PICTURE_CHUNK, bands=(1, 2, 3), make=None):
+def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, res=NAIP_RES_M, crs=UTM, chunk=PICTURE_CHUNK, bands=(1, 2, 3), make=None,
+                 overviews=False):  # fmt: skip
     """The RGB picture COG of one NAIP flight over `bounds_4326`, `<cog_dir>/<name>.cog`, made by GeoBrix (`picture_call`).
     `bands=(1, 2, 3, 4)` keeps the near-infrared too: a mosaic of one pixel size of a flight of two, for the change act. `make`, a
     function of the chunk's 4-band tile column (NoData set, at `res`), makes another picture of it instead of the band stack: the
@@ -280,7 +289,9 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
     1-3. Black (0) is NoData (`gbx_rst_initnodata`), so the black corners of a file are transparent and a neighbour's pixels show
     through them in the mosaic. A flight of two pixel sizes (Texas 0.6 m, New Mexico 0.3 m) has a VRT for each; a chunk of the
     other size is resampled to `res`. Each chunk reaches one pixel past its edge, so the chunks overlap and leave no seam.
-    Returns the COG path.
+    `overviews=True`, for a picture far coarser than the files (2x their pixel or more): each chunk is read at `res` from the VRT's
+    overviews (`gbx_rst_fromfile` with a resolution) and sized to the overview read (`overview_chunk`), as a chunk read at the
+    native pixel is over the read cap (a 38 m chunk of 0.6 m files is GBs decoded). Returns the COG path.
     """
     import rasterio
     from databricks.labs.gbx import manager
@@ -298,16 +309,22 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
     os.makedirs(work_dir, exist_ok=True)
     manager.register_sources(spark, only=["gtiff_gbx"])
     rows = []
+    read_at = {}  # pixel size of the files -> the resolution its chunks are read at (None: the native pixel)
     for i, (gres, group) in enumerate(sorted(by_res.items())):
         vrt = mint_vrt(sorted(group), out=os.path.join(work_dir, f"{name}_{gres:g}m.vrt"))
         with rasterio.open(vrt) as s:
             vb = transform_bounds(s.crs, crs, *s.bounds)
-        for r0 in range(0, height, chunk):
-            for c0 in range(0, width, chunk):
+            factors = s.overviews(1)
+        step = chunk
+        read_at[float(gres)] = None
+        if overviews and res >= 2 * gres:
+            step, read_at[float(gres)] = overview_chunk(chunk, gres, res, factors), float(res)
+        for r0 in range(0, height, step):
+            for c0 in range(0, width, step):
                 x0 = transform.c + (c0 - 1) * res
-                x1 = transform.c + (min(c0 + chunk, width) + 1) * res
+                x1 = transform.c + (min(c0 + step, width) + 1) * res
                 y1 = transform.f - (r0 - 1) * res
-                y0 = transform.f - (min(r0 + chunk, height) + 1) * res
+                y0 = transform.f - (min(r0 + step, height) + 1) * res
                 if x0 < vb[2] and x1 > vb[0] and y0 < vb[3] and y1 > vb[1]:
                     wkt = f"POLYGON(({x0} {y0}, {x1} {y0}, {x1} {y1}, {x0} {y1}, {x0} {y0}))"
                     rows.append((f"{name}_g{i}_r{r0:06d}_c{c0:06d}", vrt, wkt, float(gres)))
@@ -318,8 +335,9 @@ def naip_picture(spark, files, bounds_4326, cog_dir, name, scratch, work_dir, re
     for gres in sorted({r[3] for r in rows}):
         part = [r for r in rows if r[3] == gres]
         df = spark.createDataFrame(part, "source string, vrt string, geom string, gres double").repartition(max(1, min(len(part), 128)), "source")
-        w = rx.rst_initnodata(rx.rst_fromfile(F.col("vrt"), None, F.col("geom"), crs))
-        if gres != res:
+        at = read_at[float(gres)]
+        w = rx.rst_initnodata(rx.rst_fromfile(F.col("vrt"), None, F.col("geom"), crs) if at is None else rx.rst_fromfile(F.col("vrt"), None, F.col("geom"), crs, at))
+        if at is None and gres != res:
             w = rx.rst_resample_to_res(w, res, res, "average" if gres < res else "bilinear")
         rgb = make(F.col("w")) if make is not None else rx.rst_initnodata(rx.rst_frombands(F.array(*[rx.rst_band(F.col("w"), b) for b in bands])))
         df.select("source", w.alias("w")).select("source", rgb.alias("tile")).where(F.col("tile").isNotNull()).write.format("gtiff_gbx").option("nameCol", "source").mode("append").save(out_dir)

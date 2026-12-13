@@ -4,7 +4,7 @@
 #   panel         a data view; over_map puts it over a dimmed map
 # The AOI views (the pad flight, the raster steps, the engine tiles) are centred on the hero AOI in config/hero_aoi.json;
 # a test keeps them framing it with 15% padding (MapLibre zoom: 512 px tiles). A step with aoi_switch has the two-lease switch
-# (the hero, and the escarpment of config/escarpment_aoi.json): the camera centres on the lease chosen (the hero by default), at the
+# (the hero, and the Pecos breaks of config/escarpment_aoi.json): the camera centres on the lease chosen (the hero by default), at the
 # step's own zoom, and the wells layer shows that lease's wells.
 # Each step has seconds: the honest time to land it (what is said, plus any wait the app makes). An act's minutes are derived from its
 # steps, so they are not written here; the build fails if a step has no seconds or an act still writes minutes that disagree.
@@ -12,7 +12,7 @@
 # time on screen against these numbers.
 # A step with lease: names the lease it is about (hero or escarpment). Entering the step chooses that lease on the switch, and its
 # view frames it. Lease A (hero) is flat and holds every asset class; the steep ground, and so the slope, the terrain and the
-# viewshed, are Lease B (escarpment); the change detection and the operators are on Lease A.
+# viewshed, are Lease B (the Pecos breaks); the change detection and the operators are on Lease A.
 # A step with skim: true is one the presenter can pass over quickly: its footer dots are lighter, and while Skim is on in the
 # presenter menu the arrow keys (and PageUp, PageDown) skip it. A dot click, E and U still reach it.
 # drawer entries point at repo files: start and end are text on a line (for example a strata:snippet marker).
@@ -245,17 +245,17 @@ acts:
             lang: python
           - { target: slope, file: examples/notebooks/strata/lakeflow/transformations/raster.py, start: "def slope_color_table", lang: python }
         lease: escarpment
-        view: { center: [-104.6, 31.5975], zoom: 13.13 }
+        view: { center: [-103.84, 31.9], zoom: 12.94 }
         layers: [imagery, hillshade, slope]
       - id: ras-terrain
         kind: map
-        title: The escarpment in 3D
+        title: The Pecos breaks in 3D
         seconds: 50
         explainer: ras-terrain
         lease: escarpment
         layers: [imagery, terrain]
-        # Opens tilted to about 60 degrees, turned so the climb of the escarpment is in front of the camera.
-        view: { center: [-104.6, 31.5975], zoom: 12.4, pitch: 60, bearing: 25 }
+        # Opens tilted to about 60 degrees, looking north, so the breaks that rise from the river are in front of the camera.
+        view: { center: [-103.84, 31.9], zoom: 12.4, pitch: 60, bearing: 0 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
           - target: terrain
@@ -319,7 +319,7 @@ acts:
         over_map: true
         aoi_switch: true
         lease: escarpment
-        view: { center: [-104.6, 31.5975], zoom: 13.13 }
+        view: { center: [-103.84, 31.9], zoom: 12.94 }
         layers: [imagery, hillshade, slope]
       - id: ras-change
         kind: map
@@ -400,7 +400,7 @@ acts:
         explainer: ras-viewshed
         lease: escarpment
         layers: [relief, viewshed]
-        view: { center: [-104.6, 31.5975], zoom: 10.6, fit: { bounds: [-104.71, 31.515, -104.51, 31.7], maxZoom: 11.5 } }
+        view: { center: [-103.84, 31.9], zoom: 10.6, fit: { bounds: [-103.95, 31.81, -103.74, 31.99], maxZoom: 11.5 } }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_call(dem_path, pad=None)", lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_tiles_call(viewshed_path)", lang: python }
@@ -434,7 +434,7 @@ acts:
         explainer: ras-contours
         lease: escarpment
         layers: [hillshade, isobands, contours]
-        view: { center: [-104.6, 31.5975], zoom: 12.6 }
+        view: { center: [-103.84, 31.9], zoom: 12.6 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_call(dem_path)", lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def contours_tiles_call()", lang: python }
@@ -468,7 +468,7 @@ acts:
         explainer: ras-download
         lease: escarpment
         layers: [imagery, hillshade]
-        view: { center: [-104.6, 31.5975], zoom: 13.13 }
+        view: { center: [-103.84, 31.9], zoom: 12.94 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def dem_product_call(dem_path, lease_wkt)", lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def naip_product_call(files, lease_wkt", lang: python }

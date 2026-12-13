@@ -40,7 +40,7 @@ export function fitZoom(coordinates: number[][][]): number {
 
 export const AOIS: Record<AoiName, PresetAoi> = {
   hero: { name: "hero", label: "Lease A: basin floor", wkt: hero.wkt, view: { center: centreOf(hero.coordinates), zoom: fitZoom(hero.coordinates) } },
-  escarpment: { name: "escarpment", label: "Lease B: escarpment", wkt: escarpment.wkt, view: { center: centreOf(escarpment.coordinates), zoom: fitZoom(escarpment.coordinates) } },
+  escarpment: { name: "escarpment", label: "Lease B: Pecos breaks", wkt: escarpment.wkt, view: { center: centreOf(escarpment.coordinates), zoom: fitZoom(escarpment.coordinates) } },
 };
 
 export const AOI_NAMES: readonly AoiName[] = ["hero", "escarpment"];

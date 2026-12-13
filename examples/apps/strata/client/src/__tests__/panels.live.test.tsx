@@ -169,11 +169,11 @@ describe("the engine panel", () => {
     await click(byText("button", /Run the report/));
     expect(screen).toHaveBeenLastCalledWith(AOIS.hero.wkt, "hero");
     expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("Lease A: basin floor");
-    await click(byText("button", /Lease B: escarpment/));
+    await click(byText("button", /Lease B: Pecos breaks/));
     expect(pressed()).toEqual(["false", "true"]);
     await click(byText("button", /Run the report/));
     expect(screen).toHaveBeenLastCalledWith(AOIS.escarpment.wkt, "escarpment");
-    expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("Lease B: escarpment");
+    expect(container.querySelector(".engine-dbsql .engine-big")?.textContent).toContain("Lease B: Pecos breaks");
   });
 
   test("the simulated users click inside the chosen lease: the burst goes with its name, and the result says which", async () => {
@@ -182,8 +182,8 @@ describe("the engine panel", () => {
     expect(container.querySelector(".engine-rt")?.textContent).toContain("inside Lease A: basin floor");
     await click(byText("button", /Start the burst/));
     expect(burst).toHaveBeenLastCalledWith(50, 10, "hero");
-    await click(byText("button", /Lease B: escarpment/));
-    expect(container.querySelector(".engine-rt")?.textContent).toContain("inside Lease B: escarpment");
+    await click(byText("button", /Lease B: Pecos breaks/));
+    expect(container.querySelector(".engine-rt")?.textContent).toContain("inside Lease B: Pecos breaks");
     await click(byText("button", /Start the burst/));
     expect(burst).toHaveBeenLastCalledWith(50, 10, "escarpment");
     expect(engineResults.get().rt?.aoi).toBe("escarpment");
@@ -220,10 +220,10 @@ describe("the engine panel", () => {
   test("the AOI that is saved to Lakebase is the chosen lease", async () => {
     const save = vi.fn(async () => ({ id: 8 }));
     mount(<Engines overMap={false} api={fakeApi({ lakebase: { save } })} />);
-    await click(byText("button", /Lease B: escarpment/));
+    await click(byText("button", /Lease B: Pecos breaks/));
     await click(byText("button", /Save the AOI/));
     const [name, , wkt] = save.mock.calls[0] as unknown as string[];
-    expect(name).toBe("Lease B: escarpment");
+    expect(name).toBe("Lease B: Pecos breaks");
     expect(wkt).toBe(AOIS.escarpment.wkt);
   });
 
@@ -362,7 +362,7 @@ describe("the agent panel", () => {
     expect(box.value).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
     act(() => chooseLease("escarpment"));
     await click(byText("button", /Ask it for this lease/));
-    expect(box.value).toBe("Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(box.value).toBe("Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling.");
     act(() => drawnAoi.set({ corners: SQUARE, wkt: DRAWN_WKT, areaKm2: 24 }));
     expect(byText("button", /Ask it for this lease/)).toBeUndefined();
     expect(container.querySelector(".agent-followup")).toBeNull();
@@ -485,7 +485,7 @@ describe("the AOI statistics panel", () => {
     await flush();
     expect(asked).toEqual([{ key: "aoi_stats_preset", params: { aoi_name: "hero" } }]);
     expect(values()).toEqual(["0.6 acres", "783.7 acres", "1.3%"]);
-    await click(byText("button", /Lease B: escarpment/));
+    await click(byText("button", /Lease B: Pecos breaks/));
     expect(asked.at(-1)).toEqual({ key: "aoi_stats_preset", params: { aoi_name: "escarpment" } });
     expect(values()).toEqual(["904.7 acres", "37.4 acres", "7.9%"]);
     expect(container.querySelector(".aoi-stats")?.getAttribute("data-aoi")).toBe("escarpment");
@@ -499,7 +499,7 @@ describe("the AOI statistics panel", () => {
     const group = container.querySelector('[role="group"][aria-label="Area of interest"]');
     expect([...group!.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
       ["Lease A: basin floor", "true"],
-      ["Lease B: escarpment", "false"],
+      ["Lease B: Pecos breaks", "false"],
     ]);
   });
 });

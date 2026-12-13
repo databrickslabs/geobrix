@@ -32,7 +32,7 @@ export function boldParts(text: string): ReactNode[] {
   return text.split(/\*\*(.+?)\*\*/gs).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part.replace(/\*\*/g, "")));
 }
 
-/** The follow-up question for a lease: the template's `{lease}` is the name the switch shows, such as "Lease B: escarpment". */
+/** The follow-up question for a lease: the template's `{lease}` is the name the switch shows, such as "Lease B: Pecos breaks". */
 export function leaseQuestion(template: string, leaseName: string): string {
   return template.replace("{lease}", leaseName);
 }

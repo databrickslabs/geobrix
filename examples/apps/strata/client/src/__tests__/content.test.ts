@@ -111,7 +111,7 @@ describe("the engine lines and the agent question", () => {
     expect(f.prompt).toBe("Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.");
     // {lease} becomes the name of the lease on the switch, so the question reads as the story says it.
     expect(leaseQuestion(f.prompt, AOIS.hero.label)).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
-    expect(leaseQuestion(f.prompt, AOIS.escarpment.label)).toBe("Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.");
+    expect(leaseQuestion(f.prompt, AOIS.escarpment.label)).toBe("Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling.");
     // The trend is pinned to the replay file, so the note says the answer holds from run to run; it does not say which leases have a falling gauge near them.
     expect(f.note).toBe("The falling gauges are pinned to the replay file, so the answer is the same on every run. An empty table is still a valid answer, and the agent says so.");
     expect(f.note).not.toMatch(/either lease/);
@@ -404,7 +404,7 @@ describe("a card on the GeoBrix side shows its GeoBrix call", () => {
 
 describe("each raster step points at the lease its subject is on", () => {
   const rasterSteps = acts.flatMap((a) => a.steps).filter((s) => s.id.startsWith("ras-") && s.kind !== "architecture");
-  // The ground is steep on Lease B (the escarpment); Lease A (the hero) is the flat basin floor, with the wells, the operators and the change.
+  // The ground is steep on Lease B (the Pecos breaks); Lease A (the hero) is the flat basin floor, with the wells, the operators and the change.
   const STEEP = /\b(steep|climbs?|escarpment|slopes?|terrain|viewshed|hillshade|grade)\b/i;
 
   test("every raster step names its lease, and the terrain, slope and viewshed beats are on Lease B", () => {

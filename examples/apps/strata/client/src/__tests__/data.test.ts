@@ -32,8 +32,12 @@ describe.each([
   });
 });
 
-test("the escarpment is the lease at the foot of the Delaware Mountains", () => {
-  expect(norm(escarpment.wkt)).toBe("POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))");
+test("Lease B is the 0.04 degree box on the Pecos River breaks in Loving County, the same size as the hero and 10 km south of it", () => {
+  expect(norm(escarpment.wkt)).toBe("POLYGON((-103.86 31.88, -103.82 31.88, -103.82 31.92, -103.86 31.92, -103.86 31.88))");
+  const ring = (a: { coordinates: number[][][] }) => a.coordinates[0].slice(0, 4);
+  const size = (a: { coordinates: number[][][] }) => [Math.max(...ring(a).map((p) => p[0])) - Math.min(...ring(a).map((p) => p[0])), Math.max(...ring(a).map((p) => p[1])) - Math.min(...ring(a).map((p) => p[1]))].map((v) => Math.round(v * 1e4) / 1e4);
+  expect(size(escarpment)).toEqual(size(hero));
+  expect(Math.min(...ring(hero).map((p) => p[1])) - Math.max(...ring(escarpment).map((p) => p[1]))).toBeGreaterThan(0.05);
 });
 
 describe("the analytics queries", () => {

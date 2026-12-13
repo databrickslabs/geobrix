@@ -155,7 +155,7 @@ ras-file:
 
 ras-tiles:
   headline: "Pad-level imagery *as you zoom*"
-  lead: Imagery, hillshade and slope tiles sit under Lease B, where the ground climbs. Coral marks a grade over 10%, and the tiles sharpen as the camera drops in.
+  lead: Imagery, hillshade and slope tiles sit under Lease B, where the ground climbs from the river. Coral marks a grade over 10%, and the tiles sharpen as the camera drops in.
   hood:
     headline: "Imagery, hillshade, slope tiles"
     sentence: "GeoBrix pyramids render each raster into web tiles, with coral where the grade reaches 10%."
@@ -165,7 +165,7 @@ ras-tiles:
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
 ras-terrain:
-  headline: "The escarpment, *in 3D*"
+  headline: "The Pecos breaks, *in 3D*"
   lead: Lease B, where the ground climbs, lifted from the elevation tiles with the aerial photo laid over it, heights drawn 1.6 times taller. Tilt and turn the map.
   hood:
     headline: "Terrain tiles, lifted in 3D"
@@ -177,7 +177,7 @@ ras-terrain:
 
 ras-stats:
   headline: "Raster stats *for this AOI*"
-  lead: Acres on slopes over 10% and disturbed acres, computed from the same governed rasters. It opens on Lease B, the escarpment.
+  lead: Acres on slopes over 10% and disturbed acres, computed from the same governed rasters. It opens on Lease B, the Pecos breaks.
   hood:
     headline: "Raster stats for any AOI"
     sentence: "One SQL function reads each raster's AOI window and counts slope and land-cover pixels."
@@ -394,7 +394,7 @@ agent-genie:
   # The question the agent panel starts with; the presenter can edit it. It covers the whole basin, where the answer has rows.
   prompt: Which watersheds have wells on slopes over 10% and gauges that are falling?
   # A second question the presenter can click to put in the box. {lease} is the lease on the switch, named as the switch names it
-  # ("Lease A: basin floor" or "Lease B: escarpment"). The answer follows which gauges are falling, so it can be empty; the note says an empty table is a valid answer.
+  # ("Lease A: basin floor" or "Lease B: Pecos breaks"). The answer follows which gauges are falling, so it can be empty; the note says an empty table is a valid answer.
   followup:
     label: Ask it for this lease
     prompt: Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.

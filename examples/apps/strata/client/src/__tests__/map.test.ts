@@ -177,7 +177,7 @@ describe("the layer loader", () => {
     const perAoi: QueryClient = { run: async (_k, p) => (asked.push(p?.aoi_wkt), { source: "live", rows: [{ well_id: String(p?.aoi_wkt), operator: "o", lon: -103.6, lat: 31.9 }] }) };
     const loader = makeLayerLoader({ fetchInfo: async () => INFO, queries: perAoi });
     const hero = await loader.load(["wells"]);
-    const LEASE = "POLYGON((-104.62 31.58, -104.58 31.58, -104.58 31.615, -104.62 31.615, -104.62 31.58))";
+    const LEASE = "POLYGON((-103.86 31.88, -103.82 31.88, -103.82 31.92, -103.86 31.92, -103.86 31.88))";
     const lease = await loader.load(["wells"], LEASE);
     expect(asked).toEqual([HERO_AOI_WKT, LEASE]);
     expect(lease).not.toBe(hero);

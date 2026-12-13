@@ -36,7 +36,7 @@ const fitOf = (box: (typeof BOXES)["hero"], width: number, height: number, pad: 
 };
 
 // Each raster beat is about the lease where its subject is: the ground is flat on Lease A (the hero), which holds every asset class
-// and the operators, and the change detection; the steep ground (the slope, the terrain, the viewshed) is Lease B (the escarpment).
+// and the operators, and the change detection; the steep ground (the slope, the terrain, the viewshed) is Lease B (the Pecos breaks).
 const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "ras-viewshed": "escarpment", "ras-contours": "escarpment", "ras-download": "escarpment", "eng-tiles": "hero" };
 
 describe("the views that show the AOI", () => {
@@ -139,9 +139,9 @@ describe("the escarpment lease", () => {
     expect(steps.get("ras-stats")!.aoi_switch).toBe(true);
   });
 
-  test("the escarpment lease is a different place from the hero, in the basin", () => {
-    expect(AOIS.escarpment.view.center[0]).toBeLessThan(AOIS.hero.view.center[0] - 0.5);
-    expect(AOIS.escarpment.label).toBe("Lease B: escarpment");
+  test("the escarpment lease is a different place from the hero, 10 km south of it", () => {
+    expect(AOIS.escarpment.view.center[1]).toBeLessThan(AOIS.hero.view.center[1] - 0.05);
+    expect(AOIS.escarpment.label).toBe("Lease B: Pecos breaks");
     expect(AOIS.hero.label).toBe("Lease A: basin floor");
   });
 });

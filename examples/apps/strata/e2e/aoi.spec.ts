@@ -40,7 +40,7 @@ test("the engine step has the switch too, and the report says which lease it ran
   await expect(page.locator('.aoi-opt[data-aoi="hero"]')).toHaveAttribute("aria-pressed", "true");
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
   await page.locator("button.btn", { hasText: /Run the report/ }).click();
-  await expect(page.locator(".engine-dbsql .engine-big")).toContainText("Lease B: escarpment");
+  await expect(page.locator(".engine-dbsql .engine-big")).toContainText("Lease B: Pecos breaks");
   // The first metric of the report is the count of wells in the lease.
   await expect(page.locator(".engine-dbsql .metric-list li").first()).toHaveText(new RegExp(`wells total\\s*${LEASE_B.wells.toLocaleString("en-US")}$`));
 });
@@ -52,7 +52,7 @@ test("the simulated users and the wells layer follow the lease", async ({ page }
   });
   await openApp(page, { hash: "#engines/2" });
   await page.locator('.aoi-opt[data-aoi="escarpment"]').click();
-  await expect(page.locator(".engine-rt")).toContainText("inside Lease B: escarpment");
+  await expect(page.locator(".engine-rt")).toContainText("inside Lease B: Pecos breaks");
   await page.locator("button.btn", { hasText: /Start the burst/ }).click();
   await expect.poll(() => bursts.length).toBe(1);
   expect(JSON.parse(bursts[0])).toMatchObject({ aoi_name: "escarpment" });
@@ -161,7 +161,7 @@ test.describe("drawing an area", () => {
     await page.evaluate(() => (window.location.hash = "#agent/0"));
     await expect(page.locator(".app")).toHaveAttribute("data-step", "agent-genie");
     await page.locator("button.btn", { hasText: /Ask it for this lease/ }).click();
-    await expect(page.locator(".agent textarea")).toHaveValue("Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.");
+    await expect(page.locator(".agent textarea")).toHaveValue("Wells in Lease B: Pecos breaks on slopes over 10% inside watersheds whose gauges are falling.");
     await page.request.get("/dev/engine?screen=900");
     expect(w.errors, "console errors").toEqual([]);
   });

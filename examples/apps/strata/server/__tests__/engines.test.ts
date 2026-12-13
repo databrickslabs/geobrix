@@ -73,7 +73,7 @@ describe("the burst", () => {
     const rt = fakeRt([1]);
     const e = makeEngines({ rt, aoi: AOI, sleep: instant, rng: seeded(3) });
     await e.burst({ users: 5, seconds: 1, aoi_name: "escarpment" });
-    expect(rt.calls.every((c) => c.lon < -104)).toBe(true);
+    expect(rt.calls.every((c) => c.lat >= 31.88 && c.lat <= 31.92)).toBe(true); // Lease B is 10 km south of the hero (31.98 to 32.02)
     for (const bad of ["mesa", "constructor", 7 as never]) await expect(e.burst({ users: 2, seconds: 1, aoi_name: bad })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/hero or escarpment/) });
     expect(rt.calls).toHaveLength(5);
     await expect(e.burst({ users: 2, seconds: 1 })).resolves.toBeTruthy();

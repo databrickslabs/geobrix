@@ -199,8 +199,10 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     assert [int(_param(tasks[k], "--part")) for k in slope] == list(range(1, len(slope) + 1)) and {_param(tasks[k], "--step") for k in slope} == {"slope"}
     assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_rasters"] for k in slope)
     for key, product in (("scale_terrain_mosaic", "slope_1m"), ("scale_terrain_mosaic_overlay", "slope_overlay_1m")):
-        assert {d["task_key"] for d in tasks[key]["depends_on"]} == set(slope) and _param(tasks[key], "--step") == "mosaic"
-        assert _param(tasks[key], "--product") == product
+        assert _param(tasks[key], "--step") == "mosaic" and _param(tasks[key], "--product") == product
+    assert {d["task_key"] for d in tasks["scale_terrain_mosaic"]["depends_on"]} == set(slope)
+    # each rewrites scale_rasters whole: the second waits for the first
+    assert [d["task_key"] for d in tasks["scale_terrain_mosaic_overlay"]["depends_on"]] == ["scale_terrain_mosaic"]
     assert {d["task_key"] for d in tasks["scale_terrain_tiles"]["depends_on"]} == {"scale_terrain_mosaic", "scale_terrain_mosaic_overlay", "scale_load"}
     assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {"scale_change_polygons", "scale_screening", "scale_terrain_tiles"}
     assert _param(tasks["scale_manifest"], "--step") == "manifest" and _param(tasks["scale_rasters"], "--step") == "rasters"

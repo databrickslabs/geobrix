@@ -1609,14 +1609,8 @@ resources:
           environment_key: scale_env
         - task_key: scale_terrain_mosaic_overlay
           depends_on:
-            - task_key: scale_terrain_slope_p1
-            - task_key: scale_terrain_slope_p2
-            - task_key: scale_terrain_slope_p3
-            - task_key: scale_terrain_slope_p4
-            - task_key: scale_terrain_slope_p5
-            - task_key: scale_terrain_slope_p6
-            - task_key: scale_terrain_slope_p7
-            - task_key: scale_terrain_slope_p8
+            # after the grade's mosaic: each rewrites the FILE table scale_rasters whole, so the two never write it at once
+            - task_key: scale_terrain_mosaic
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 1800

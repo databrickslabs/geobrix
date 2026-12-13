@@ -454,6 +454,37 @@ def test_gbx_contours_and_bands_of_a_cone_agree_with_the_dem(tt, spark, tmp_path
     assert abs(x_area - want) <= 0.01 * want, (x_area, want)
 
 
+@needs_osgeo
+def test_a_cell_that_gave_no_result_is_a_marker_the_writer_fails_on_never_a_gap(tt, spark, tmp_path):
+    """A cell whose window cannot be read is NULL for the call, and the explode after it drops a NULL: the rows carry it as a `lost` marker with
+    its reason, `settle_cells` fails on it, and a cell with no line (flat) is no marker. The same for the bands."""
+    X, K = tt
+    from databricks.labs.gbx import register
+
+    register(spark, only=["gbx_rst_fromfile", "gbx_rst_contour", "gbx_rst_isoband"])
+    dem = write_dem(tmp_path / "cone.tif", cone_dem())
+    zone = lonlat_box(X0, Y0 - 3000, X0 + 3000, Y0)
+    flat = write_dem(tmp_path / "flat.tif", np.full((300, 300), 1203.0, dtype="float32"))
+    good = X.Cell("good", "lease", dem, zone.wkt, "EPSG:4326", 10.0)
+    gone = X.Cell("gone", "lease", str(tmp_path / "missing.tif"), zone.wkt, "EPSG:4326", 10.0)
+    level = X.Cell("level", "lease", flat, zone.wkt, "EPSG:4326", 10.0)
+    for make in (X.contour_rows, X.isoband_rows):
+        rows = make(spark, [good, gone, level])
+        lost = X.lost_cells(rows)
+        assert [a for a, _ in lost] == ["gone"], lost
+        assert "no tile" in lost[0][1] and "GDAL" in lost[0][1], lost
+        assert rows.where("area = 'good' and geom_wkb is not null").count() > 0
+    table = "terrain_settle_probe"
+    try:
+        with pytest.raises(RuntimeError, match="gone: the window read gave no tile.*Fix:"):
+            X.settle_cells(spark, X.contour_rows(spark, [good, gone]), table)
+        whole = X.settle_cells(spark, X.contour_rows(spark, [good, level]), table)
+        assert whole.columns == ["area", "scope", "interval_m", "elev_m", "geom_wkb"] and whole.count() > 0
+        assert {r.area for r in whole.select("area").distinct().collect()} == {"good"}  # the flat cell has no line, and is no gap
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {table}")
+
+
 # --- the area products -----------------------------------------------------------------------------------------------------------
 
 

@@ -486,7 +486,16 @@ def write_contours(spark, c, cells, dem):
     """`contours`: one row for each contour line, GEOMETRY(4326), with its height, the interval of its set and whether it is a major line."""
     table = fq(c, "contours")
     t0 = time.time()
-    rows = X.contour_rows(spark, cells)
+    scratch = fq(c, "contours_cells_scratch")
+    try:
+        rows = X.settle_cells(spark, X.contour_rows(spark, cells), scratch)  # fails on a cell that gave no result
+        _save_contours(spark, rows, table)
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    return _describe_contours(spark, table, dem, t0)
+
+
+def _save_contours(spark, rows, table):
     df = geometry_columns(rows)
     major = F.when(F.abs(F.col("elev_m") / (F.col("interval_m") * X.INDEX_EVERY) - F.round(F.col("elev_m") / (F.col("interval_m") * X.INDEX_EVERY))) < 1e-9, True).otherwise(False)
     out = df.select(
@@ -494,6 +503,9 @@ def write_contours(spark, c, cells, dem):
         major.alias("major"), F.call_function("st_length", F.col("g_utm")).alias("length_m"), F.call_function("st_transform", F.col("g_utm"), F.lit(4326)).alias("geom"),
     )
     out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+
+
+def _describe_contours(spark, table, dem, t0):
     comment(spark, table, f"Elevation contour lines of the 3DEP 10 m DEM, from GeoBrix gbx_rst_contour: the set lease has a line every 10 m over each preset lease and 10 km around it, the set basin a line every 50 m over the whole DEM (traced in 40 km cells from the 40 m overview, so a line is cut at a cell edge: each cell is traced with one pixel of overlap and its lines are cut to its own box, so no stretch is in two cells). GEOMETRY(4326) lines; a plain table, Lakehouse//RT reads it. Made by {X.contours_call(dem)}")
     cols = {
         "contour_id": "Row id", "area": "hero or escarpment for the lease set; basin_<column>_<row> for the 40 km cell of the basin set", "scope": "lease or basin",
@@ -511,12 +523,25 @@ def write_isobands(spark, c, cells, dem):
     """`isobands`: one row for each contiguous patch of an elevation band, GEOMETRY(4326)."""
     table = fq(c, "isobands")
     t0 = time.time()
-    df = geometry_columns(X.isoband_rows(spark, cells))
+    scratch = fq(c, "isobands_cells_scratch")
+    try:
+        rows = X.settle_cells(spark, X.isoband_rows(spark, cells), scratch)  # fails on a cell that gave no result
+        _save_isobands(spark, rows, table)
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    return _describe_isobands(spark, table, dem, t0)
+
+
+def _save_isobands(spark, rows, table):
+    df = geometry_columns(rows)
     out = df.select(
         F.monotonically_increasing_id().alias("band_id"), "area", "scope", F.col("band").cast("int").alias("band"), F.col("lower_m").cast("int").alias("lower_m"), F.col("upper_m").cast("int").alias("upper_m"),
         (F.call_function("st_area", F.call_function("st_transform", F.col("g_utm"), F.lit(AREA_CRS))) / R_ACRE_M2).alias("area_acres"), F.call_function("st_transform", F.col("g_utm"), F.lit(4326)).alias("geom"),
     )
     out.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+
+
+def _describe_isobands(spark, table, dem, t0):
     comment(spark, table, f"Elevation bands of the 3DEP 10 m DEM, from GeoBrix gbx_rst_isoband, one polygon for each contiguous patch of a band, for a hypsometric tint: the set lease has 50 m bands (800 to 2000 m) over each preset lease and 10 km around it, the set basin 200 m bands (600 to 2800 m) over the whole DEM (in 40 km cells from the 80 m overview, so a patch is cut at a cell edge). GEOMETRY(4326) polygons, acres on the equal-area EPSG:5070; a plain table, Lakehouse//RT reads it. Made by {X.isobands_call(dem)}")
     cols = {
         "band_id": "Row id", "area": "hero or escarpment for the lease set; basin_<column>_<row> for the 40 km cell of the basin set", "scope": "lease or basin",

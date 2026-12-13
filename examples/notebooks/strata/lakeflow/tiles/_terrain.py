@@ -540,6 +540,8 @@ def clip_line(wkb, box):
     """`[WKB]` of the stretches of the line `wkb` inside `box` (`"x0,y0,x1,y1"`; None keeps the line whole). Pure shapely."""
     import shapely
 
+    if wkb is None:
+        return []  # a cell that gave no line (its marker row): nothing to cut
     if box is None:
         return [bytes(wkb)]
     x0, y0, x1, y1 = (float(v) for v in box.split(","))
@@ -593,26 +595,55 @@ def stretch_overlap_m(pieces):
     return total
 
 
+def lost_reason(tile, result):
+    """A column: why a cell gave no result, or NULL when it gave one (an empty array is a result: no line crosses). A NULL tile is a
+    window GDAL could not read (a missing path, an unreadable block), an error tile carries its own reason, and a NULL result from a
+    tile that is there is a trace that failed (the engine logs the reason once per worker, which a Serverless job does not show)."""
+    return F.when(result.isNull(), F.when(tile.isNull(), F.lit("the window read gave no tile (a path or a block GDAL could not read)")).when(tile["raster"].isNull(), F.concat(F.lit("the window read gave an error tile: "), F.coalesce(tile["metadata"].getItem("last_error"), F.lit("no reason")))).otherwise(F.lit("the trace gave NULL for a tile that was read")))
+
+
+def lost_cells(rows):
+    """`[(area, reason)]` of the cells of `rows` (from `contour_rows` or `isoband_rows`) that gave no result: a cell whose read or trace failed
+    is NULL, and the explode that follows would drop it, so the rows carry it as a marker (`lost`) and the writer fails on it."""
+    return sorted((r.area, r.lost) for r in rows.where(F.col("lost").isNotNull()).select("area", "lost").distinct().collect())
+
+
+def settle_cells(spark, rows, scratch):
+    """The rows of `contour_rows` or `isoband_rows` made whole: written once to the table `scratch`, then read back without the marker. Raises
+    (a Fix) when any cell gave no result, so a cell that failed is never a gap in the output. The caller drops `scratch` when it is done."""
+    spark.sql(f"DROP TABLE IF EXISTS {scratch}")
+    rows.write.mode("overwrite").saveAsTable(scratch)
+    table = spark.table(scratch)
+    lost = lost_cells(table)
+    if lost:
+        shown = "; ".join(f"{a}: {why}" for a, why in lost[:5])
+        raise RuntimeError(f"{len(lost)} cell(s) gave no result and would be a gap in the output ({shown}). Fix: read the worker log of the run for the reason, check the DEM file is readable, and rerun")
+    return table.where(F.col("lost").isNull() & F.col("geom_wkb").isNotNull()).drop("lost")
+
+
 def contour_rows(spark, cells):
-    """`(area, scope, interval_m, elev_m, geom_wkb)`: the contour lines of every cell, by `gbx_rst_contour` (WKB in the DEM's CRS).
+    """`(area, scope, interval_m, elev_m, geom_wkb, lost)`: the contour lines of every cell, by `gbx_rst_contour` (WKB in the DEM's CRS).
 
     A cell with a `clip` box has its lines cut to it, each stretch a row, so a line that crosses a join of two cells is in each
-    cell for its own part only.
+    cell for its own part only. A cell that gave no result at all (its read or its trace failed) is one row with `lost` set to the reason
+    and no geometry: `settle_cells` fails on it. A cell with no line is no row.
     """
     from databricks.labs.gbx.rasterx import functions as rx
 
     def make(df):
         interval = F.when(F.col("scope") == "lease", F.lit(LEASE_CONTOUR_INTERVAL_M)).otherwise(F.lit(BASIN_CONTOUR_INTERVAL_M))
         lines = rx.rst_contour(F.col("tile"), F.array().cast("array<double>"), interval, F.lit(0.0))
-        raw = df.select("area", "scope", "clip", interval.alias("interval_m"), F.explode(lines).alias("l"))
-        cut = raw.select("area", "scope", "interval_m", F.col("l.value").alias("elev_m"), F.explode(clip_lines_udf()(F.col("l.geom_wkb"), F.col("clip"))).alias("geom_wkb"))
-        return cut
+        traced = df.select("area", "scope", "clip", interval.alias("interval_m"), "tile", lines.alias("ls"))  # one call: the reason reads its column
+        one = traced.select("area", "scope", "clip", "interval_m", lost_reason(F.col("tile"), F.col("ls")).alias("lost"), F.explode_outer("ls").alias("l"))
+        cut = one.select("area", "scope", "interval_m", "lost", F.col("l.value").alias("elev_m"), F.explode_outer(clip_lines_udf()(F.col("l.geom_wkb"), F.col("clip"))).alias("geom_wkb"))
+        return cut.where(F.col("geom_wkb").isNotNull() | F.col("lost").isNotNull())
 
     return _cells_frame(spark, cells, make)
 
 
 def isoband_rows(spark, cells):
-    """`(area, scope, band, lower_m, upper_m, geom_wkb)`: the polygons of each elevation band of every cell, by `gbx_rst_isoband`."""
+    """`(area, scope, band, lower_m, upper_m, geom_wkb, lost)`: the polygons of each elevation band of every cell, by `gbx_rst_isoband`. A cell that
+    gave no result is one row with `lost` set (see `contour_rows`)."""
     from databricks.labs.gbx.rasterx import functions as rx
 
     def make(df):
@@ -620,7 +651,11 @@ def isoband_rows(spark, cells):
         for name, breaks in (("lease", LEASE_BREAKS), ("basin", BASIN_BREAKS)):
             sub = df.where(F.col("scope") == name)
             bands = rx.rst_isoband(F.col("tile"), F.array(*[F.lit(b) for b in breaks]))
-            part = sub.select("area", "scope", F.explode(bands).alias("b")).select("area", "scope", F.col("b.band").alias("band"), F.col("b.lower").alias("lower_m"), F.col("b.upper").alias("upper_m"), F.col("b.geom_wkb").alias("geom_wkb"))
+            traced = sub.select("area", "scope", "tile", bands.alias("bs"))
+            part = traced.select("area", "scope", lost_reason(F.col("tile"), F.col("bs")).alias("lost"), F.explode_outer("bs").alias("b")).select(
+                "area", "scope", F.col("b.band").alias("band"), F.col("b.lower").alias("lower_m"), F.col("b.upper").alias("upper_m"), F.col("b.geom_wkb").alias("geom_wkb"), "lost"
+            )
+            part = part.where(F.col("geom_wkb").isNotNull() | F.col("lost").isNotNull())
             out = part if out is None else out.unionByName(part)
         return out
 

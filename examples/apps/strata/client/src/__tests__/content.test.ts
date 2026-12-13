@@ -61,7 +61,7 @@ describe("explainer claims", () => {
 
   test("Lakehouse//RT copy says it is in Public Preview", () => {
     const rt = Object.entries(explainers).filter(([, e]) => `${e.lead} ${(e.claims ?? []).map((c) => c.text).join(" ")}`.includes("Lakehouse//RT") || /real-time engine/i.test(e.lead));
-    expect(rt.map(([k]) => k).sort()).toEqual(["eng-compare", "eng-one-copy", "eng-tiles"]);
+    expect(rt.map(([k]) => k).sort()).toEqual(["architecture-new", "eng-compare", "eng-one-copy", "eng-tiles"]);
     // The engine panel's line for RT says it too.
     expect(explainers["eng-compare"].why?.rt).toMatch(/Lakehouse\/\/RT, in Public Preview/);
     for (const [key, e] of rt) {
@@ -182,6 +182,8 @@ describe("diagrams", () => {
       for (let reveal = 0; reveal < reveals; reveal++) {
         const html = render(name, reveal, reveals);
         for (const a of html.matchAll(/<a [^>]*>(.*?)<\/a>/g)) {
+          // A logo link has no words of its own, so it is named; a link with words in it is named by them.
+          if (!/<image /.test(a[1])) continue;
           expect(a[0], `${name} link`).toMatch(/aria-label="[^"]+"/);
           for (const img of a[1].matchAll(/<image [^>]*>/g)) expect(img[0], `${name} image in a link`).toMatch(/aria-hidden="true"/);
         }
@@ -244,7 +246,8 @@ describe("the diagrams match Strata's own sources and claims", () => {
 
   test("every diagram is used by a step, and OpenTypes opens the registration act after the registry", () => {
     const used = new Set(acts.flatMap((a) => a.steps).map((s) => s.diagram).filter(Boolean));
-    expect([...Object.keys(diagrams)].filter((d) => !used.has(d))).toEqual([]);
+    // (The roadmap drawing is for the private step, which is not in the committed script.)
+    expect([...Object.keys(diagrams)].filter((d) => !used.has(d))).toEqual(["whats-next"]);
     const reg = acts.find((a) => a.id === "registration")!.steps.map((s) => s.id);
     expect(reg.indexOf("reg-types")).toBe(reg.indexOf("reg-registry") + 1);
     const step = acts.flatMap((a) => a.steps).find((s) => s.id === "reg-types")!;

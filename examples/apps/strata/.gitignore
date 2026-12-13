@@ -4,6 +4,7 @@ dist/
 .env.local
 databricks.env
 databricks.override.yml
+content/private/
 client/src/generated/
 *.log
 .DS_Store

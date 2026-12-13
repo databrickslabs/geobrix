@@ -6,6 +6,8 @@ import { AoiOverlay } from "./panels/AoiSwitch";
 import { Engines } from "./panels/Engines";
 import { Payload } from "./panels/Payload";
 import { ReplayCard } from "./panels/Replay";
+import { WhatsNew } from "./diagrams/WhatsNew";
+import { WhatsNext } from "./private/WhatsNext";
 import { MonsterCard } from "./panels/MonsterCard";
 import { ScaleCard, ScalePanel } from "./scale/ScaleViews";
 import { Registry as RegistryTable } from "./panels/Registry";
@@ -33,6 +35,10 @@ export const diagrams: Record<string, ComponentType<DiagramProps>> = {
   "zerobus-to-delta": Zerobus,
   "one-copy-three-engines": ThreeEngines,
   "architecture-overview": Architecture,
+  // The overview again, whole, to close the talk.
+  "architecture-overview-final": (p) => <Architecture {...p} reveal={3} />,
+  "whats-new": WhatsNew,
+  "whats-next": WhatsNext,
   "where-geobrix-helps": ProductAndGeoBrix,
   "what-would-it-take": WhatWouldItTake,
   "open-spatial-types": OpenTypes,

@@ -17,27 +17,27 @@ describe("content/acts.yaml", () => {
     expect(validateActs(acts, { explainers, fileExists })).toEqual([]);
   });
 
-  test("has the running order: basin, five acts, architecture", () => {
+  test("has the running order: architecture opens the talk, then basin and five acts", () => {
     expect(acts.acts.map((a: { id: string }) => a.id)).toEqual(
-      ["basin", "registration", "raster", "telemetry", "engines", "agent", "architecture"]);
+      ["architecture", "basin", "registration", "raster", "telemetry", "engines", "agent"]);
   });
 
   test("each act's minutes are derived from its steps' seconds: nothing is written by hand", () => {
     for (const a of acts.acts) expect(a.minutes, a.id).toBeUndefined();
     const derived = acts.acts.map((a: TimedAct) => [a.id, actSeconds(a).critical, actSeconds(a).full, derivedMinutes(a)]);
     expect(derived).toEqual([
+      ["architecture", 280, 325, 5],
       ["basin", 75, 75, 1],
       ["registration", 220, 415, 7],
       ["raster", 170, 170, 3],
       ["telemetry", 210, 210, 4],
       ["engines", 255, 255, 4],
-      ["agent", 105, 105, 2],
-      ["architecture", 280, 280, 5],
+      ["agent", 105, 135, 2],
     ]);
   });
 
   test("the tabs are plain subject names, with no Hook and no Close", () => {
-    expect(acts.acts.map((a: { title: string }) => a.title)).toEqual(["Basin", "Registration", "Raster", "Telemetry", "Three engines", "Agent", "Architecture"]);
+    expect(acts.acts.map((a: { title: string }) => a.title)).toEqual(["Architecture", "Basin", "Registration", "Raster", "Telemetry", "Three engines", "Agent"]);
     for (const a of acts.acts) {
       expect(a.id).not.toMatch(/hook|close/);
       for (const s of a.steps) expect(`${s.id} ${s.explainer ?? ""}`).not.toMatch(/hook|close/);
@@ -46,8 +46,10 @@ describe("content/acts.yaml", () => {
 
   test("each step id starts with its act's own prefix", () => {
     const first = (a: { steps: { id: string }[] }) => a.steps[0].id;
-    expect(first(acts.acts[0])).toBe("basin-map");
-    expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-scale", "architecture-line", "architecture-next"]);
+    expect(first(acts.acts[0])).toBe("architecture-overview");
+    expect(first(acts.acts[1])).toBe("basin-map");
+    expect(acts.acts[0].steps.map((s: { id: string }) => s.id)).toEqual(["architecture-overview", "architecture-scale", "architecture-line", "architecture-new", "architecture-next"]);
+    expect(acts.acts[6].steps.map((s: { id: string }) => s.id)).toEqual(["agent-genie", "agent-return"]);
   });
 
   test("the two-lease switch is on the raster stats step, the engine step and the engine map, and nowhere else", () => {
@@ -128,7 +130,7 @@ describe("skim steps in the act script", () => {
   const list = acts.acts as { id: string; minutes: number; steps: { id: string; kind: string; skim?: boolean; seconds?: number }[] }[];
   const all = list.flatMap((a) => a.steps);
   test("the deep-dive architecture builds are marked, and no step the story needs is", () => {
-    expect(all.filter((s) => s.skim).map((s) => s.id)).toEqual(["reg-types", "reg-lods"]);
+    expect(all.filter((s) => s.skim).map((s) => s.id)).toEqual(["architecture-new", "reg-types", "reg-lods", "agent-return"]);
     expect(all.filter((s) => s.skim).every((s) => s.kind === "architecture")).toBe(true);
   });
   test("every act keeps a step that is not skim, so the arrows always have somewhere to stop", () => {
@@ -140,7 +142,7 @@ describe("skim steps in the act script", () => {
     expect(t.full - t.critical).toBe(skim);
     expect(skim).toBeGreaterThan(0);
     expect(t.critical).toBe(1315);
-    expect(t.full).toBe(1510);
+    expect(t.full).toBe(1585);
   });
 });
 
@@ -194,7 +196,7 @@ describe("the critical path from a step", () => {
     expect(left).toEqual([...left].sort((x, y) => y - x));
   });
   test("the real script starts with the whole critical path left", () => {
-    expect(criticalLeft(list2(), "basin", 0)).toBe(totalSeconds(list2()).critical);
+    expect(criticalLeft(list2(), "architecture", 0)).toBe(totalSeconds(list2()).critical);
   });
   function list2(): TimedAct[] {
     return acts.acts as TimedAct[];

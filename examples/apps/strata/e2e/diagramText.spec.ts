@@ -2,14 +2,18 @@
 // every architecture step. Where larger words do not fit, the drawing cuts the least important ones (see diagrams/fitText.ts); this
 // checks the result: no word under the floor, no two words on top of each other, none hanging out of the card it sits in.
 import { expect, test, type Page } from "@playwright/test";
+import { AVAILABLE, PREVIEW } from "../client/src/diagrams/whatsNewItems";
 import { openApp, positions, press, VIEWPORTS, watch } from "./helpers";
 
 /** The words that name a product, a function, a concept or a badge in the last part of each redesigned drawing: every one is drawn, whole. */
 const MUST_SHOW: Record<string, string[]> = {
   "architecture-overview": ["GIS & Maps", "Genie · agents", "Partner tools", "OPTIONAL", "UNITY CATALOG · one governed copy", "Lakeflow", "Spatial ETL · streaming", "Declarative pipelines (SDP)", "Connectors · Zerobus", "Lakehouse", "+ //RT · Public Preview", "GEOMETRY · GEOGRAPHY", "ST_ and H3 functions", "Lakebase", "Managed Postgres + PostGIS", "Synced tables", "DELTA LAKE  ·  ICEBERG", "GeoBrix readers & writers", "Shapefile", "GeoJSON", "GeoPackage", "GeoTIFF · COG", "GeoParquet", "LiDAR · LAZ", "PMTiles", "FileGDB"],
+  "architecture-new": ["AVAILABLE NOW", "IN PREVIEW", ...[...AVAILABLE, ...PREVIEW].flatMap((i) => [i.name, i.status, i.what])],
   "architecture-line": ["RasterX", "GridX", "VectorX", "UC-friendly expressions", "Readers & writers", "Virtual tiles", "≈100 B / row", "Recipes + examples", "GDAL", "rasterio", "xarray", "GeoPandas", "Shapely", "H3", "Lakeflow", "Spatial SQL", "AI & agents", "GEOMETRY · GEOGRAPHY", "GEOGRAPHY: Public Preview", "GEOMETRY", "H3 · grid cells", "FILE", "BETA", "Bronze", "Silver", "Gold", "Classic", "Serverless", "Databricks SQL"],
   "ras-file": ["Source", "Distributed load", "readers", "Operate", "raster functions", "Write", "Delta table", "strata.rasters", "FILE", "BETA", "uri", "offset", "size", "content_type", "checksum", "VIRTUAL", "MATERIALIZED", "materialize ↓", "↑ virtualize_dir", "FILE MANAGED", "FILE EXTERNAL", "COG", "GeoTIFF", "range / stream · selective bytes", "FUSE · path-based, lazy access"],
 };
+MUST_SHOW["agent-return"] = MUST_SHOW["architecture-overview"];
+
 const FLOOR = { 1280: 13, 1920: 16 } as const;
 
 interface Report {

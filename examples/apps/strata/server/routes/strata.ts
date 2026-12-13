@@ -3,6 +3,7 @@ import type { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import type { EngineSource, TileEngine, TileType } from "../tiles/types.js";
 import { makeTilesRoute, registerTilesRoutes, type TilesRoute } from "./tiles.js";
 import { registerPmtilesRange } from "./pmtilesRange.js";
+import { registerPrivateRoutes } from "./private.js";
 
 /**
  * The tilesets the app serves, with the tile type the data lane writes each as: the vector pyramid is gzip MVT, the imagery and
@@ -25,6 +26,7 @@ export function registerStrataRoutes(app: express.Application, deps: StrataDeps)
   const route = makeTilesRoute({ volume: deps.volume, engines: deps.engines, timeoutMs: deps.timeoutMs, typeHints: TILESET_TYPES });
   registerTilesRoutes(app, route, TILESETS);
   registerPmtilesRange(app, deps.volume);
+  registerPrivateRoutes(app);
   app.get("/api/strata/config", (_req, res) => {
     res.json(deps.defaults);
   });

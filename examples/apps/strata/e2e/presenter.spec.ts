@@ -61,7 +61,7 @@ for (const theme of THEMES) {
         await expectKind(page, p);
         await expectNoScroll(page, p);
       }
-      expect(new URL(page.url()).hash).toBe("#basin/0");
+      expect(new URL(page.url()).hash).toBe(`#${all[0].act}/0`);
       expect(w.errors, "console errors").toEqual([]);
     });
   }

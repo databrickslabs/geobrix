@@ -113,7 +113,7 @@ export async function openApp(page: Page, o: { theme?: Theme; hash?: string; que
       // storage blocked: the dark default stands
     }
   }, o.theme ?? "dark");
-  await page.goto(`/?recorded=${RECORDING}${o.query ? `&${o.query}` : ""}${o.hash ?? "#basin/0"}`);
+  await page.goto(`/?recorded=${RECORDING}${o.query ? `&${o.query}` : ""}${o.hash ?? `#${steps()[0].act}/0`}`);
   await page.locator(".app").waitFor();
   await ready(page);
 }

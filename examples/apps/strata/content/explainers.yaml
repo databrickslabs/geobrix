@@ -334,6 +334,53 @@ architecture-overview:
       source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
       reviewed: 2026-12-12
 
+architecture-new:
+  headline: "What is *new in the platform*"
+  lead: What is available now for spatial data on Databricks, and what is in preview. GEOGRAPHY and Lakehouse//RT are in Public Preview. Each item links to its documentation.
+  hood:
+    headline: "Available now, and in preview"
+    sentence: "Native geospatial types, built-in functions and serving are available; GEOGRAPHY, Lakehouse//RT and FILE are in preview."
+    side: databricks
+    icon: layers
+    facts: [{ v: "6", l: "available now" }, { v: "3", l: "in preview" }, { v: "GA", l: "GEOMETRY type" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+  claims:
+    - text: GEOMETRY is generally available, and GEOGRAPHY is in Public Preview.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+      reviewed: 2026-12-12
+    - text: H3 functions are built in for joins and aggregation.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-h3-geospatial-functions
+      reviewed: 2026-12-12
+    - text: In Databricks Runtime 18, Apache Spark's native geometry and geography types support Parquet read and write.
+      source: https://docs.databricks.com/aws/en/release-notes/runtime/18
+      reviewed: 2026-12-12
+    - text: Delta Lake tables and managed Iceberg v3 tables can hold GEOMETRY and GEOGRAPHY columns.
+      source: https://docs.databricks.com/aws/en/iceberg/iceberg-v3
+      reviewed: 2026-12-12
+    - text: Zerobus Ingest is a push-based streaming API that writes data straight into Unity Catalog Delta tables.
+      source: https://docs.databricks.com/aws/en/ingestion/zerobus-overview
+      reviewed: 2026-12-12
+    - text: Lakebase is a fully managed Postgres database integrated into Databricks, and it supports the PostGIS extension.
+      source: https://docs.databricks.com/aws/en/oltp/projects/extensions
+      reviewed: 2026-12-12
+    - text: Lakehouse//RT is in Public Preview. It is a serverless SQL warehouse type built for low-latency, high-concurrency queries.
+      source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+      reviewed: 2026-12-12
+    - text: FILE is in Beta. A FILE value is a reference to an unstructured file and its metadata.
+      source: https://docs.databricks.com/aws/en/sql/language-manual/data-types/file-type
+      reviewed: 2026-12-12
+
+agent-return:
+  headline: "One copy, *asked and served*"
+  lead: Back to the whole picture. The files, the pipelines, the three engines and the agent all sit on the same governed tables.
+  hood:
+    headline: "The whole picture again"
+    sentence: "Every act was one part of this drawing: land, prepare, serve three ways, and ask."
+    side: databricks
+    icon: layers
+    facts: [{ v: "4", l: "file formats" }, { v: "3", l: "engines" }]
+    docs: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
+
 architecture-scale:
   headline: "How much data *is in play*"
   lead: Size, rows and files for each asset class, what the pipeline took to build it, and the biggest single run of each step. The numbers are read from the scale tables, not typed.

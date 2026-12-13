@@ -25,3 +25,13 @@ targets:
       rt_warehouse_id: "<rt-warehouse-id>"
       lakebase_branch: "projects/<project>/branches/<branch>"
       lakebase_database: "projects/<project>/branches/<branch>/databases/<database>"
+
+# An optional private content file (content/private/, which git ignores) is uploaded only where a target lists it here and turns it on, and only
+# on the workspace that may show it. Leave both lines out of every other target, the dev target included:
+#
+#   run:
+#     sync:
+#       include:
+#         - content/private/roadmap.yaml
+#     variables:
+#       private_content: "1"

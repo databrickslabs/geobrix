@@ -22,6 +22,50 @@
 # Entries with the same target are one component's. No entry for a component, no marker on it.
 
 acts:
+  - id: architecture
+    title: Architecture
+    steps:
+      - id: architecture-overview
+        kind: architecture
+        title: The whole architecture
+        seconds: 110
+        explainer: architecture-overview
+        diagram: architecture-overview
+        reveals: 4
+      - id: architecture-scale
+        kind: panel
+        title: How much data it is
+        seconds: 40
+        explainer: architecture-scale
+        panel: scale-panel
+        layout: wide
+      - id: architecture-line
+        kind: architecture
+        title: Where the product stops and GeoBrix helps
+        seconds: 85
+        explainer: architecture-line
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_vector.py, start: "def tile_rows", lang: python }
+        diagram: where-geobrix-helps
+        reveals: 3
+      - id: architecture-new
+        kind: architecture
+        title: What is new
+        seconds: 45
+        skim: true
+        explainer: architecture-new
+        diagram: whats-new
+        reveals: 2
+      - id: architecture-next
+        kind: architecture
+        title: What would it take for your data?
+        seconds: 45
+        explainer: architecture-next
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
+        diagram: what-would-it-take
+        reveals: 1
+
   - id: basin
     title: Basin
     steps:
@@ -347,39 +391,10 @@ acts:
         explainer: agent-genie
         panel: agent-panel
         layout: wide
-
-  - id: architecture
-    title: Architecture
-    steps:
-      - id: architecture-overview
+      - id: agent-return
         kind: architecture
-        title: The whole architecture
-        seconds: 110
-        explainer: architecture-overview
-        diagram: architecture-overview
-        reveals: 4
-      - id: architecture-scale
-        kind: panel
-        title: How much data it is
-        seconds: 40
-        explainer: architecture-scale
-        panel: scale-panel
-        layout: wide
-      - id: architecture-line
-        kind: architecture
-        title: Where the product stops and GeoBrix helps
-        seconds: 85
-        explainer: architecture-line
-        drawer:
-          - { file: examples/notebooks/strata/lakeflow/tiles/_vector.py, start: "def tile_rows", lang: python }
-        diagram: where-geobrix-helps
-        reveals: 3
-      - id: architecture-next
-        kind: architecture
-        title: What would it take for your data?
-        seconds: 45
-        explainer: architecture-next
-        drawer:
-          - { file: examples/notebooks/strata/lakeflow/transformations/_bronze.py, start: "SPECS = [", lang: python }
-        diagram: what-would-it-take
-        reveals: 1
+        title: Back to the whole picture
+        seconds: 30
+        skim: true
+        explainer: agent-return
+        diagram: architecture-overview-final

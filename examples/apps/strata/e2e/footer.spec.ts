@@ -209,15 +209,16 @@ test("the basemap choice and Skim are still there after a reload", async ({ page
 });
 
 test("the presenter menu shows the critical path and the full run, and paces the talk against the critical path", async ({ page }) => {
-  await openApp(page, { hash: "#basin/0", query: "presenter=1&timer=1" });
+  await openApp(page, { hash: "#architecture/0", query: "presenter=1&timer=1" });
   const time = page.getByRole("region", { name: "Time", exact: true });
-  await expect(time).toContainText("Critical path 21:55 · full run 25:10");
+  await expect(time).toContainText("Critical path 21:55 · full run 26:25");
   await expect(time).toContainText("critical path left 21:55");
-  // Moving on spends the step: the first step is 1:15.
+  // Moving on spends the step: the first step is 1:50.
   await page.keyboard.press("Escape");
-  await press(page, "ArrowRight");
+  // (The overview builds in four parts; the fifth press is the next step.)
+  for (let i = 0; i < 4; i++) await press(page, "ArrowRight");
   await page.keyboard.press("Shift+P");
-  await expect(time).toContainText("critical path left 20:40");
+  await expect(time).toContainText("critical path left 20:05");
   // A skim step in view adds nothing of its own: from reg-types the path left is the same as from the step after it.
   const left = async (hash: string) => {
     await page.evaluate((h) => (window.location.hash = h), hash);

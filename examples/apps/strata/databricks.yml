@@ -70,6 +70,10 @@ resources:
           # target sets rehearsal to "1". Playing a recording back (?recorded=<name>, the R key) needs no switch.
           - name: STRATA_REHEARSAL
             value: ${var.rehearsal}
+          # An optional private content file adds a step. It is served only where private_content is "1", which a git-ignored
+          # override sets on the one target that may show it; it is off here, in every target of this file.
+          - name: STRATA_PRIVATE_CONTENT
+            value: ${var.private_content}
           # The Zerobus producer is the app's own service principal (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET are
           # set by Databricks Apps). The replay reads the newest usgs_*.jsonl of <volume>/replay; STRATA_REPLAY_FILE names
           # one file instead, and STRATA_ZEROBUS_ENDPOINT names the endpoint when it cannot be asked of the workspace.
@@ -108,6 +112,9 @@ resources:
             permission: CAN_RUN
 
 variables:
+  private_content:
+    description: "1 serves the optional private content file; 0 (the default) never does. Set only by a git-ignored override, on the target that may"
+    default: "0"
   rehearsal:
     description: "1 turns the rehearsal on (the dev target); 0 leaves it off (the run target)"
     default: "0"

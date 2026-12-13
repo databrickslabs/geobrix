@@ -137,6 +137,17 @@ def test_walk_counts_bytes_and_files_and_skips_manifests_and_scratch(tmp_path):
     assert X.walk_stats(str(tmp_path / "a" / "x.tif")) == (100, 1)
 
 
+def test_a_folder_of_many_files_is_sized_in_parallel_with_the_same_totals(tmp_path):
+    # a scale mosaic folder holds tens of thousands of files: their sizes are read by threads, and the totals are the serial ones
+    d = tmp_path / "many"
+    (d / "sub").mkdir(parents=True)
+    for i in range(150):
+        (d / ("sub" if i % 2 else "") / f"t{i}.tif").write_bytes(b"x" * i)
+    (d / "_gbx_manifest.json").write_text("{}")
+    assert X.walk_stats(str(d)) == (sum(range(150)), 150)
+    assert X.walk_stats(str(d), workers=1) == (sum(range(150)), 150)
+
+
 def _pmtiles(path, tiles):
     head = bytearray(127)
     head[:7] = b"PMTiles"

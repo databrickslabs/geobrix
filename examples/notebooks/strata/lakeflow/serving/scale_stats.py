@@ -230,19 +230,20 @@ def _retry(fn, tries=10, wait=3.0):
             time.sleep(wait)
 
 
-def walk_stats(path):
-    """`(bytes, files)` under a folder, or `(size, 1)` for a file. A manifest or scratch folder (`_gbx_manifest`, `.gbx_scratch`, `.tmp`) is not data."""
+def walk_stats(path, workers=32):
+    """`(bytes, files)` under a folder, or `(size, 1)` for a file. A manifest or scratch folder (`_gbx_manifest`, `.gbx_scratch`, `.tmp`) is not data.
+
+    The sizes are read by `workers` threads: on a Volume each is a FUSE round trip, and the scale tier's mosaics hold tens of thousands of files."""
     if os.path.isfile(path):
         return os.path.getsize(path), 1
-    total = files = 0
+    found = []
     for root, dirs, names in os.walk(path):
         dirs[:] = [d for d in dirs if not d.startswith((".", "_gbx_manifest"))]
-        for n in names:
-            if n.startswith("_gbx_manifest"):
-                continue
-            total += os.path.getsize(os.path.join(root, n))
-            files += 1
-    return total, files
+        found += [os.path.join(root, n) for n in names if not n.startswith("_gbx_manifest")]
+    if len(found) < 64:
+        return sum(os.path.getsize(f) for f in found), len(found)
+    with ThreadPoolExecutor(workers) as pool:
+        return sum(pool.map(os.path.getsize, found)), len(found)
 
 
 def pmtiles_tiles(path):
@@ -422,6 +423,7 @@ def volume_rows(root, inv, now, cache=None):
 
     def add(rel, size_override=None, source="volume_walk"):
         path = os.path.join(root, rel)
+        t0 = time.time()
         size, files = _retry(lambda: walk_stats(path))
         note = None
         if size_override is not None:
@@ -438,6 +440,7 @@ def volume_rows(root, inv, now, cache=None):
             if bad:
                 note = "; ".join(x for x in (note, f"pixels: {bad} file(s) did not open") if x)
         out.append(row(acts, cls, rel, kind, size, None, files, tiles, source, note, now, pixels=pixels))
+        print(f"VOLUME {rel}: {files} files, {size} bytes{'' if pixels is None else f', {pixels} pixels'} ({time.time() - t0:.1f}s)", flush=True)
 
     raw = os.path.join(root, "raw")
     if os.path.isdir(raw):

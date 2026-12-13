@@ -370,16 +370,39 @@ def raw_rows(spark, files, now):
     )
 
 
+def _vget(path, kind="string"):
+    from pyspark.sql import functions as F
+
+    return F.expr(f"try_variant_get(payload, '$.{path}', '{kind}')")
+
+
 def loaded_files(spark, raw):
     """The backfill files already in `telemetry_raw` (by the `file` of their payload)."""
-    rows = spark.sql(
-        f"SELECT DISTINCT payload:file::string AS file FROM {raw} WHERE payload:origin::string = '{ORIGIN}'"
-    ).collect()
+    rows = spark.table(raw).where(_vget("origin") == ORIGIN).select(_vget("file").alias("file")).distinct().collect()
     return {r["file"] for r in rows if r["file"]}
 
 
+def reading_time():
+    """The gauge time of a `telemetry_raw` row: the payload's `source_ts`, else `ts` (as the telemetry silver reads it)."""
+    from pyspark.sql import functions as F
+
+    return F.coalesce(F.try_to_timestamp(_vget("source_ts")), F.col("ts"))
+
+
+def new_readings(spark, raw, rows):
+    """`rows` without the readings `telemetry_raw` already holds, by gauge and gauge time (another writer, such as a seed of gauge
+    history, may have sent the same reading), and each reading once."""
+    from pyspark.sql import functions as F
+
+    rows = rows.dropDuplicates(["gauge_id", "ts"])
+    gauges = rows.select("gauge_id").distinct()
+    have = spark.table(raw).join(gauges, "gauge_id").select("gauge_id", reading_time().alias("_t")).distinct()
+    return rows.join(have, (rows["gauge_id"] == have["gauge_id"]) & (rows["ts"] == F.col("_t")), "left_anti")
+
+
 def load(spark, raw, windows_, base, batch=200):
-    """Append the landed files that are not in `telemetry_raw` yet, a batch of files at a time. Returns the backfilled readings in the table."""
+    """Append the readings of the landed files that `telemetry_raw` does not hold yet, a batch of files at a time. Returns the backfilled
+    readings in the table. A file already loaded is skipped; a reading already there (by gauge and gauge time) is not appended again."""
     if not spark.catalog.tableExists(raw):
         raise SystemExit(f"{raw} does not exist. Fix: run the telemetry_setup task of strata_lf_job (ingest/raw_table.py) first.")
     have = loaded_files(spark, raw)
@@ -388,9 +411,9 @@ def load(spark, raw, windows_, base, batch=200):
     for i in range(0, len(files), batch):
         part = files[i:i + batch]
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        raw_rows(spark, part, now).write.mode("append").saveAsTable(raw)
+        new_readings(spark, raw, raw_rows(spark, part, now)).write.mode("append").saveAsTable(raw)
         say(f"... appended files {i + 1}-{i + len(part)} of {len(files)}")
-    after = spark.sql(f"SELECT count(*) AS n FROM {raw} WHERE payload:origin::string = '{ORIGIN}'").collect()[0]["n"]
+    after = spark.table(raw).where(_vget("origin") == ORIGIN).count()
     say(f"LOAD {raw}: {after:,} backfilled readings in all")
     return after
 

@@ -187,3 +187,33 @@ def test_a_run_that_lands_nothing_fails_with_the_cause(monkeypatch, tmp_path):
 def test_a_complete_backfill_is_green_with_nothing_to_fetch(monkeypatch, tmp_path, capsys):
     argv = _main(monkeypatch, tmp_path, fetched=0, landed_files=3)
     assert B.main(argv, root=str(tmp_path)) == 0 and "BACKFILL 3 of 3 windows landed; 0 remain; complete" in capsys.readouterr().out
+
+
+def test_load_appends_only_readings_the_table_does_not_hold(spark, tmp_path):
+    """A seed of gauge history and a re-run add no duplicate: the append is deduped on gauge and gauge time."""
+    from pyspark.sql import functions as F
+
+    fake = FakeApi()
+    api = B.Api(get=fake, sleep=lambda s: None)
+    ws = [w for w in B.plan(api, datetime(2025, 6, 3, tzinfo=UTC), PARAMETERS) if w["site"] == "USGS-B"]
+    B.fetch(api, ws, str(tmp_path))
+    raw = "default.tr_backfill"
+    spark.sql(f"DROP TABLE IF EXISTS {raw}")
+    spark.sql(f"CREATE TABLE {raw} (gauge_id STRING, ts TIMESTAMP, payload VARIANT, ingested_at TIMESTAMP) USING parquet")
+    try:
+        # a seed row: the same gauge and gauge time as the window's first reading, sent at another time, with its gauge time in the payload
+        first = json.loads(gzip.open(B.window_file(str(tmp_path), ws[0]), "rt").readline())["time"]
+        seed = spark.range(1).select(
+            F.lit("USGS-B").alias("gauge_id"), F.lit("2026-12-12 00:00:00").cast("timestamp").alias("ts"),
+            F.parse_json(F.lit(json.dumps({"value": 10.0, "source_ts": first, "origin": "seed"}))).alias("payload"),
+            F.lit(None).cast("timestamp").alias("ingested_at"),
+        )  # fmt: skip
+        seed.write.mode("append").saveAsTable(raw)
+        assert B.load(spark, raw, ws, str(tmp_path)) == 2  # 3 readings, 1 the seed already sent
+        assert B.load(spark, raw, ws, str(tmp_path)) == 2  # a re-run: the file is loaded
+        rows = spark.table(raw).select("gauge_id", B.reading_time().alias("t")).collect()
+        assert len(rows) == 3 and len({(r.gauge_id, r.t) for r in rows}) == 3
+        # the same file under another name (landed again): every reading is already there
+        assert B.new_readings(spark, raw, B.raw_rows(spark, B.manifest_rows(ws, str(tmp_path)), datetime(2026, 12, 13))).count() == 0
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {raw}")

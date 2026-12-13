@@ -84,3 +84,23 @@ def within(diff, tol, share):
     d = np.abs(np.asarray(diff, dtype="float64")).ravel()
     got = float((d <= tol).mean()) if d.size else 0.0
     return got >= share, got
+
+
+def lrm_of(z, z_transform, smooth_transform, res):
+    """The local relief of `z` (a 1 m DEM window, its rasterio transform): `z` less the block means of `res` metres on the grid of
+    `smooth_transform` (the GeoBrix smooth's), taken back to the 1 m pixel centres with bilinear. NaN where a block is not
+    wholly inside `z` or the interpolation needs a block outside it."""
+    from scipy import ndimage
+
+    k = int(round(res / abs(z_transform.a)))
+    # the offset of z's origin on the block grid, in 1 m pixels
+    ox = int(round((smooth_transform.c - z_transform.c) / abs(z_transform.a))) % k
+    oy = int(round((z_transform.f - smooth_transform.f) / abs(z_transform.e))) % k
+    h, w = (z.shape[0] - oy) // k, (z.shape[1] - ox) // k
+    blocks = z[oy:oy + h * k, ox:ox + w * k].reshape(h, k, w, k).mean(axis=(1, 3))
+    yy, xx = np.mgrid[0:z.shape[0], 0:z.shape[1]].astype("float64")
+    by, bx = (yy + 0.5 - oy) / k - 0.5, (xx + 0.5 - ox) / k - 0.5
+    smooth = ndimage.map_coordinates(blocks, [by, bx], order=1, mode="nearest")
+    out = z - smooth
+    out[(by < 0) | (bx < 0) | (by > h - 1) | (bx > w - 1)] = np.nan
+    return out

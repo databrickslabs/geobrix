@@ -10,6 +10,8 @@ is GeoBrix's (`gbx_rst_*`); the numpy in `_relief_oracle.py` only checks them.
 | `relief_naip` | the hillshade times the NAIP picture (the drape) | NAIP 2024 over Lease B, on the 1 m DEM grid | 10-16 | `tiles_webp` |
 | `cir_2012`, `cir_2024` | false-colour infrared: NAIP bands 4, 1, 2 as red, green, blue | NAIP over Lease A and Lease B | 10-16 | `tiles_webp` |
 | `ndvi_2012`, `ndvi_2024` | NDVI of NAIP (bands 1 red, 4 near-infrared) through a colour ramp | NAIP over Lease A and Lease B | 10-16 | `tiles_webp` |
+| `lrm` | Lease A's local relief (the 1 m DEM less its 30 m average) through a colour ramp, times the hillshade | 3DEP 1 m | 14-17 | `tiles_webp` |
+| `lrm_naip` | the local relief colour over NAIP 2024, times the hillshade | 3DEP 1 m, NAIP 2024 | 14-17 | `tiles_webp` |
 
 The hillshade is in metres over metres: the DEMs are in UTM zone 13N (EPSG:26913) with heights in metres, and `xscale` and
 `yscale` are NULL, so `gbx_rst_hillshade` takes the scale from the CRS (1). `z_factor` 1 is the true relief.
@@ -51,6 +53,8 @@ LAYERS = (
     Layer("cir_2024", WEBP, 10, 16, 15, 8.0, "False-colour infrared of NAIP 2024 (bands 4, 1, 2 as red, green, blue) over Lease A and Lease B", NAIP_ATTR),
     Layer("ndvi_2012", WEBP, 10, 16, 15, 8.0, "NDVI of NAIP 2012 (red band 1, near-infrared band 4) through a colour ramp, over Lease A and Lease B", NAIP_ATTR),
     Layer("ndvi_2024", WEBP, 10, 16, 15, 8.0, "NDVI of NAIP 2024 (red band 1, near-infrared band 4) through a colour ramp, over Lease A and Lease B", NAIP_ATTR),
+    Layer("lrm", WEBP, 14, 17, 15, 4.0, "Local relief of Lease A from the 3DEP 1 m DEM (the DEM less its 30 m average) through a colour ramp, times a multidirectional hillshade", DEM_ATTR),
+    Layer("lrm_naip", WEBP, 14, 17, 15, 4.0, "The local relief colour of Lease A over NAIP 2024, times a multidirectional hillshade of the 3DEP 1 m DEM", f"{NAIP_ATTR}; {DEM_ATTR}"),
 )
 BY_NAME = {lay.name: lay for lay in LAYERS}
 LAYER_TABLE = "raster_layers"  # one row for each tileset of this task, with the GeoBrix call that made it
@@ -287,6 +291,25 @@ def relief_call(dem_source):
     """The relief of each overlapping 1024-pixel tile of `dem_source` (the cut is `gbx_rst_tooverlappingtiles`' grid, read by `raster_gbx`)."""
     dem = window_placeholder(f"1024-pixel tile of {dem_source}, 1% overlap")
     return str(_shaded_call(call("gbx_rst_color_relief", dem, hypso_table()), _hillshade_call(dem), LIFT_RELIEF))
+
+
+def lrm_call(dem_source, smooth_path, picture=None, res=1.0):
+    """The call of the local relief tiles: each overlapping tile of the DEM less the smoothed DEM, coloured, times its hillshade
+    (and laid over the picture), then clipped to the tile's own part of the grid (`gbx_rst_clip`), so the tiles join with no seam."""
+    dem = window_placeholder(f"1024-pixel tile of {dem_source}, 1% overlap")
+    fine = call("gbx_rst_align_to", call("gbx_rst_resample_to_res", call("gbx_rst_fromfile", smooth_path, None, window_placeholder("the tile's part + 90 m"), UTM), 1.0, 1.0, "bilinear"), dem)
+    colour = call("gbx_rst_color_relief", call("gbx_rst_mapalgebra", Raw(f"array({dem}, {fine})"), '{"calc": "A - B"}'), lrm_table())
+    shade = _hillshade_call(dem)
+    if picture is None:
+        out = _shaded_call(colour, shade, LRM_LIFT)
+    else:
+        pic = call("gbx_rst_align_to", call("gbx_rst_fromfile", picture, None, call("gbx_rst_boundingbox", dem), UTM, float(res)), dem)
+        a, k = blend_coefficients(LRM_LIFT)
+        chans = [call("gbx_rst_mapalgebra", Raw(f"array({pic}, {colour}, {shade})"), json.dumps({
+            "calc": f"max(1, min(255, ({1 - LRM_ALPHA:g} * A + {LRM_ALPHA:g} * B) * ({a:.6f} + {k:.8f} * C)))", "A_band": b, "B_band": b})) for b in (1, 2, 3)]
+        out = call("gbx_rst_initnodata", call("gbx_rst_gdal", call("gbx_rst_frombands", list(chans)), "set-type --output-data-type=Byte"))
+    smooth = f"smooth: grid_warp of {dem_source} onto a {LRM_SMOOTH_M:g} m grid (gbx_rst_gdal 'reproject --resampling=average --resolution={LRM_SMOOTH_M:g},{LRM_SMOOTH_M:g}')"
+    return f"{smooth}; tiles: {call('gbx_rst_clip', out, window_placeholder('the tile part'), False, UTM)}"
 
 
 def drape_call(dem_source, picture, res=1.0):

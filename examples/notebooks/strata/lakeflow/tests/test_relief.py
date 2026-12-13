@@ -50,11 +50,12 @@ def hills(h=300, w=330, res=1.0):
 
 def test_the_layers_and_their_zooms():
     names = [lay.name for lay in RL.LAYERS]
-    assert names == ["relief", "relief_basin", "relief_naip", "cir_2012", "cir_2024", "ndvi_2012", "ndvi_2024"]
+    assert names == ["relief", "relief_basin", "relief_naip", "cir_2012", "cir_2024", "ndvi_2012", "ndvi_2024", "lrm", "lrm_naip"]
     assert (RL.BY_NAME["relief"].zmin, RL.BY_NAME["relief"].zmax) == (8, 16)
     assert RL.BY_NAME["relief_basin"].zmax <= 12  # the basin version is the coarse one
-    for n in names[2:]:
+    for n in names[2:7]:
         assert (RL.BY_NAME[n].zmin, RL.BY_NAME[n].zmax) == (10, 16)
+    assert (RL.BY_NAME["lrm"].zmin, RL.BY_NAME["lrm"].zmax) == (RL.BY_NAME["lrm_naip"].zmin, RL.BY_NAME["lrm_naip"].zmax) == (14, 17)
     assert {lay.table for lay in RL.LAYERS} == {"tiles_webp"}
 
 
@@ -335,3 +336,76 @@ def test_the_relief_check_passes_on_the_task_outputs_and_fails_on_a_relief_with_
     R.mosaic_to_cog(paths, str(out), RT.cog_name("relief"), str(tmp_path))
     with pytest.raises(RuntimeError, match="the relief COG matches the oracle"):
         RT.check_relief(spark, {})
+
+
+@needs_osgeo
+def test_gbx_local_relief_joins_with_no_seam_and_matches_the_oracle(spark, tmp_path, monkeypatch):
+    """The task's local relief on a synthetic 1 m DEM under Lease A: a gentle dune field (the long waves the smooth takes away)
+    with a raised pad and a cut road. The tiles of `core_tiles` join exactly as one tile would make it, and the result matches the
+    oracle; `check_lrm` passes on it."""
+    from databricks.labs.gbx import register
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+    from land.sources import HERO_AOI_WKT
+    from tiles import relief_task as RT
+
+    register(spark)
+    x0, y0, x1, y1 = RL.utm_box(HERO_AOI_WKT)
+    cx, cy = round((x0 + x1) / 2), round((y0 + y1) / 2)
+    n = 1400
+    left, top = cx - n / 2, cy + n / 2
+    y, x = np.mgrid[0:n, 0:n].astype("float64")
+    z = 910.0 + 3.0 * np.sin(x / 70.0) * np.cos(y / 55.0) + 0.002 * x  # dunes and a slope: no micro-relief
+    z[600:700, 500:620] += 0.6  # a pad, 0.6 m up
+    z[:, 900:906] -= 0.4  # a road cut
+    out = tmp_path / "relief"
+    out.mkdir()
+    dem = write_tif(tmp_path / "dem1m.tif", z.astype("float32"), from_origin(left, top, 1.0, 1.0), nodata=-9999.0)
+    vrt = mint_vrt([dem], out=str(out / "dem1m_lease_a.vrt"))
+    monkeypatch.setattr(RT, "dirs", lambda c: {"raw": str(tmp_path), "cogs": str(tmp_path), "out": str(out), "tiles": str(tmp_path)})
+    smooth = R.grid_warp(spark, vrt, RL.bbox_4326((left + 50, top - n + 50, left + n - 50, top - 50)), str(out), "lrm_smooth_30m", str(tmp_path), str(tmp_path / "w"),
+                         RL.LRM_SMOOTH_M, resampling="average", as_float=True, chunk=16)
+    from databricks.labs.gbx.pyrx.core.tiling import plan_grid_windows
+
+    monkeypatch.setattr(R, "grid_windows", lambda w, h, tile=256, overlap=R.TERRAIN_OVERLAP_PCT: list(plan_grid_windows(w, h, 256, 256, overlap)))
+    wins = R.grid_windows(n, n)
+    paths = RT.core_tiles(spark, vrt, str(tmp_path / "t"), "lrm", lambda p, r: RL.lrm_ops(p, smooth, r)[0], wins, 90.0, partitions=4)
+    cog = R.mosaic_to_cog(paths, str(out), RT.cog_name("lrm"), str(tmp_path))
+    with rasterio.open(cog) as d:
+        got = d.read([1, 2, 3]).astype("float64").transpose(1, 2, 0)
+    with rasterio.open(smooth) as s:
+        st = s.transform
+    lrm = O.lrm_of(z, from_origin(left, top, 1.0, 1.0), st, RL.LRM_SMOOTH_M)
+    inside, outside, middle = lrm[610:690, 500:505], lrm[610:690, 494:499], lrm[630:670, 540:580]
+    road, dune = lrm[300:1100, 901:905], lrm[200:1200, 200:400]
+    # the waves go; the pad is a flat plate (near 0 in its middle, as a 30 m smooth sees a 100 m pad) with a sharp rim, the road a line
+    assert np.nanmean(inside) > 0.2 and np.nanmean(outside) < -0.1 and abs(np.nanmean(middle)) < 0.2
+    assert np.nanmean(road) < -0.2 and np.nanmax(np.abs(dune)) < 0.3  # a 3 m dune leaves under a tenth of itself
+    shade = O.hillshade_multi(z, 1.0, 1.0, RL.ALTITUDE, RL.Z_FACTOR)
+    a, k = RL.blend_coefficients(RL.LRM_LIFT)
+    want = O.relief_of(O.colour_of(lrm[1:-1, 1:-1], RL.LRM_STOPS), shade, a, k)
+    g = got[1:-1, 1:-1]
+    m = np.isfinite(lrm[1:-1, 1:-1]) & (g.min(axis=-1) > 0)
+    assert m.mean() > 0.8
+    assert O.within(g[m] - want[m], 4.0, 0.98)[0]
+    # the seams: the columns either side of every tile join hold no jump the oracle does not have
+    cols = sorted({w[0] for w in wins})[1:]
+    for c0 in cols:
+        jump = np.abs(g[:, c0 - 2] - g[:, c0 - 1]).mean()
+        assert jump < 6.0, (c0, jump)
+    RT.check_lrm(spark, {})
+
+
+def test_a_raster_too_big_for_one_low_job_gets_one_per_tile_of_the_first_zoom():
+    """The escarpment's NAIP picture (23 km at 0.6 m) read whole at the 8 m of the low zooms decodes the 4.8 m overview, over the
+    read cap: `shard_jobs` cuts the low zooms into one job per z12 tile, each owning its tiles. The pad window stays one job."""
+    from tiles import _raster as T
+
+    big = (-104.73, 31.505, -104.49, 31.71)
+    small = (-103.895, 31.955, -103.785, 32.045)
+    assert T.low_bytes(big, 8.0) > T.LOW_JOB_MAX_BYTES > T.low_bytes(small, 8.0)
+    jobs = T.shard_jobs("p", big, 12, 17, 15, 8.0)
+    low = [j for j in jobs if j.zmax == 14]
+    assert len(low) > 1 and all(j.owner and j.owner[0] == 12 and j.res == 8.0 and j.geom for j in low)
+    assert len({j.owner for j in low}) == len(low)
+    one = [j for j in T.shard_jobs("p", small, 12, 17, 15, 8.0) if j.zmax == 14]
+    assert len(one) == 1 and one[0].owner is None and one[0].geom is None

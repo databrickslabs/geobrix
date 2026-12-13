@@ -56,7 +56,8 @@ STEPS = ("dem1m", "derive", "tiles", "publish", "check")
 DEM1M_LAYERS = ("relief", "relief_naip")
 # the two windows of the NAIP views: name -> (box in EPSG:4326, the lease inside it)
 WINDOWS = {"lease_a": (NAIP_BBOX, HERO_AOI_WKT), "lease_b": (ESCARPMENT_NAIP_BBOX, ESCARPMENT_AOI_WKT)}
-LEASE_OF_LAYER = {"relief": ("lease_b",), "relief_naip": ("lease_b",), "relief_basin": ("lease_a", "lease_b")}
+LEASE_OF_LAYER = {"relief": ("lease_b",), "relief_naip": ("lease_b",), "relief_basin": ("lease_a", "lease_b"), "lrm": ("lease_a",), "lrm_naip": ("lease_a",)}
+LRM_LAYERS = ("lrm", "lrm_naip")
 
 
 def say(msg):
@@ -122,13 +123,19 @@ def naip_vintages(raw):
 # --- 1. the 1 m DEM ---------------------------------------------------------------------------------------------------------
 
 
-def land_dem1m(c, force=False):
-    """The 3DEP 1 m tiles over the escarpment window, whole, on the Volume (GeoBrix's downloader; a re-run fetches what is missing)."""
+def lrm_bbox():
+    """Lease A and `LRM_MARGIN_M` around it, as an EPSG:4326 box: the area of the local relief layers."""
+    return RL.bbox_4326(RL.utm_box(HERO_AOI_WKT, RL.LRM_MARGIN_M))
+
+
+def land_dem1m(c, folder="dem1m_escarpment", bbox=ESCARPMENT_NAIP_BBOX, states=("TX",), force=False):
+    """The 3DEP 1 m tiles over a box, whole, on the Volume (GeoBrix's downloader; a re-run fetches what is missing). Lease A
+    straddles the Texas-New Mexico line, so its box takes a tile of each state's project in the squares on the line."""
     from databricks.labs.gbx.sample import DemDownloader
 
-    out = f"{dirs(c)['raw']}/dem1m_escarpment"
+    out = f"{dirs(c)['raw']}/{folder}"
     t0 = time.time()
-    rows = DemDownloader().download_1m(list(ESCARPMENT_NAIP_BBOX), out, workers=4, force=force, remove_superseded=True, s3_fallback_states=("TX",)).collect()
+    rows = DemDownloader().download_1m(list(bbox), out, workers=4, force=force, remove_superseded=True, s3_fallback_states=tuple(states)).collect()
     files = tifs(out)
     say(f"DEM1M {out}: {len(rows)} tiles in the manifest, {len(files)} files, {sum(os.path.getsize(f) for f in files) / 1e9:.2f} GB ({time.time() - t0:.0f}s)")
     if not files:
@@ -172,7 +179,108 @@ def escarpment_picture(cogs):
 
 
 def cog_name(layer, window=None):
-    return {"relief": "relief_1m_escarpment", "relief_naip": "relief_naip_1m_escarpment", "relief_basin": "relief_10m_basin"}.get(layer) or f"{layer}_{window}"
+    fixed = {"relief": "relief_1m_escarpment", "relief_naip": "relief_naip_1m_escarpment", "relief_basin": "relief_10m_basin", "lrm": "lrm_1m_lease_a", "lrm_naip": "lrm_naip_1m_lease_a"}
+    return fixed.get(layer) or f"{layer}_{window}"
+
+
+def lease_a_picture(cogs):
+    """The newest NAIP picture over Lease A's pad window that `raster_tiles` made (`naip_<year>_rgb.cog`)."""
+    found = sorted(p for p in (os.listdir(cogs) if os.path.isdir(cogs) else []) if p.startswith("naip_") and p.endswith("_rgb.cog"))
+    if not found:
+        raise RuntimeError("no NAIP picture of the pad window under cogs/. Fix: run raster_tiles (derive) first.")
+    return f"{cogs}/{found[-1]}"
+
+
+def cores(path, windows, margin_m):
+    """`[(row_off, col_off, core_wkt, read_wkt)]` of `windows` on the raster at `path`: each window's own part of the grid (the
+    overlap with a neighbour is split at its middle) and that part grown by `margin_m`, both UTM polygons. Clipping each tile to
+    its own part makes tiles that meet with no overlap, so a result that is not the same in two tiles' margins leaves no seam."""
+    import rasterio
+
+    with rasterio.open(path) as s:
+        t, width, height = s.transform, s.width, s.height
+    grid = R.grid_windows(width, height)
+    cols = sorted({(w[0], w[0] + w[2]) for w in grid})
+    rows = sorted({(w[1], w[1] + w[3]) for w in grid})
+
+    def parts(spans, size):
+        out = {}
+        for i, (a, b) in enumerate(spans):
+            lo = a if i == 0 else (a + spans[i - 1][1]) // 2
+            hi = b if i == len(spans) - 1 else (spans[i + 1][0] + b) // 2
+            out[a] = (lo, min(hi, size))
+        return out
+
+    pc, pr = parts(cols, width), parts(rows, height)
+    out = []
+    for col, row, _w, _h in windows:
+        (c0, c1), (r0, r1) = pc[col], pr[row]
+        x0, x1 = t.c + c0 * t.a, t.c + c1 * t.a
+        y1, y0 = t.f + r0 * t.e, t.f + r1 * t.e
+        m = margin_m
+        out.append((row, col, box_wkt((x0, y0, x1, y1)), box_wkt((x0 - m, y0 - m, x1 + m, y1 + m))))
+    return out
+
+
+def core_tiles(spark, src, out_dir, name, op, windows, margin_m, partitions=128):
+    """`op(piece, read_wkt)` on the windows of `src` (read by `raster_gbx` as virtual tiles), each clipped to its own part of the
+    grid (`cores`) by `gbx_rst_clip` and written by `gtiff_gbx` as `<name>_r<row>_c<col>.tif`. Returns the paths."""
+    from databricks.labs.gbx import manager
+    from databricks.labs.gbx.ds._listing import list_files
+    from databricks.labs.gbx.rasterx import functions as rx
+
+    manager.register_sources(spark, only=["gtiff_gbx", "raster_gbx"])
+    os.makedirs(out_dir, exist_ok=True)
+    src_df = spark.read.format("raster_gbx").option("virtualTiles", "true").option("windows", json.dumps([[int(v) for v in w] for w in windows])).load(src)
+    pieces = src_df.select(F.col("tile").alias("piece"), F.col("tile.window.row_off").alias("r"), F.col("tile.window.col_off").alias("c"))
+    parts = spark.createDataFrame(cores(src, windows, margin_m), "r long, c long, core string, readw string")
+    out = pieces.join(parts, ["r", "c"]).repartition(min(partitions, max(1, len(windows))), "r", "c").select(
+        F.format_string(f"{name}_r%05d_c%05d", F.col("r"), F.col("c")).alias("source"),
+        rx.rst_clip(op(F.col("piece"), F.col("readw")), F.col("core"), F.lit(False), F.lit(RL.UTM)).alias("tile"))
+    out.where(F.col("tile").isNotNull()).write.format("gtiff_gbx").option("nameCol", "source").mode("overwrite").save(out_dir)
+    paths = list_files(out_dir, r".*\.tiff?$", raise_on_empty=False)
+    if len(paths) != len(windows):
+        raise RuntimeError(f"{name}: {len(paths)} of {len(windows)} tiles written. Fix: read the job log for the tile's error.")
+    return paths
+
+
+def derive_lrm(spark, c, names, have, scratch):
+    """The local relief COGs of Lease A: the 1 m DEM's smooth on a `LRM_SMOOTH_M` grid (`R.grid_warp`, average), then each tile
+    of the DEM less it, coloured, times its hillshade, bare and over the NAIP picture, each clipped to its own part (`core_tiles`)."""
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    d = dirs(c)
+    files = tifs(f"{d['raw']}/dem1m_lease_a")
+    if not files:
+        raise RuntimeError("no 1 m DEM under raw/dem1m_lease_a. Fix: run the dem1m step with an lrm layer.")
+    vrt = mint_vrt(files, out=f"{d['out']}/dem1m_lease_a.vrt")
+    box = RL.utm_box(HERO_AOI_WKT, RL.LRM_MARGIN_M)
+    smooth_name = f"lrm_smooth_{int(RL.LRM_SMOOTH_M)}m"
+    smooth = have(smooth_name)
+    if not smooth:
+        t0 = time.time()
+        work = f"{d['out']}/.work_{smooth_name}"
+        smooth = R.grid_warp(spark, vrt, lrm_bbox(), d["out"], smooth_name, scratch, work, RL.LRM_SMOOTH_M, resampling="average", as_float=True, chunk=64)
+        shutil.rmtree(work, ignore_errors=True)
+        say(f"COG {smooth}: the {RL.LRM_SMOOTH_M:g} m smooth of {len(files)} 1 m tiles ({time.time() - t0:.0f}s)")
+    wins = windows_in(vrt, box)
+    margin = 3 * RL.LRM_SMOOTH_M
+    say(f"LRM VRT {vrt}: {len(files)} tiles, {len(wins)} windows meet Lease A and {RL.LRM_MARGIN_M:g} m around it")
+    made = {}
+    pic = lease_a_picture(d["cogs"]) if "lrm_naip" in names else None
+    for name in [n for n in LRM_LAYERS if n in names]:
+        cog = cog_name(name)
+        if not have(cog):
+            t0 = time.time()
+            tiles_dir = f"{d['out']}/.tiles_{cog}"
+            shutil.rmtree(tiles_dir, ignore_errors=True)
+            k = 0 if name == "lrm" else 1
+            paths = core_tiles(spark, vrt, tiles_dir, cog, lambda p, r, k=k: RL.lrm_ops(p, smooth, r, pic if k else None)[k], wins, margin)
+            R.mosaic_to_cog(paths, d["out"], cog, scratch)
+            shutil.rmtree(tiles_dir, ignore_errors=True)
+            say(f"COG {cog}: {os.path.getsize(f'{d['out']}/{cog}.cog') / 1e6:.0f} MB from {len(paths)} tiles ({time.time() - t0:.0f}s)")
+        made[name] = {"paths": [f"{d['out']}/{cog}.cog"], "call": RL.lrm_call(vrt, smooth, pic if name == "lrm_naip" else None), "legend": RL.LRM_LEGEND}
+    return made
 
 
 def derive(spark, c, names, force=False):
@@ -220,6 +328,8 @@ def derive(spark, c, names, force=False):
         if "relief_basin" in names:
             dem = f"{d['cogs']}/dem_10m.cog"
             made["relief_basin"] = {"paths": [terrain(cog_name("relief_basin"), dem, RL.relief_op)], "call": RL.relief_call(dem)}
+        if set(names) & set(LRM_LAYERS):
+            made.update(derive_lrm(spark, c, names, have, scratch))
         rs = [n for n in names if n.startswith(("cir_", "ndvi_"))]
         if rs:
             vint = naip_vintages(d["raw"])
@@ -301,9 +411,21 @@ def cir_stretch(spark, vint, year, out_dir):
 # --- 3. the tiles -------------------------------------------------------------------------------------------------------------
 
 
+def legend_of(name):
+    """The colour ramp of a layer for a map legend: `[{"value", "rgb"}]` with the value in its unit (metres, NDVI), or None."""
+    stops = RL.LRM_STOPS if name.startswith("lrm") else RL.NDVI_STOPS if name.startswith("ndvi") else RL.HYPSO_STOPS if name in ("relief", "relief_basin") else None
+    if stops is None:
+        return None
+    unit = "m above or below the 30 m average" if name.startswith("lrm") else "NDVI" if name.startswith("ndvi") else "m"
+    return {"unit": unit, "stops": [{"value": v, "rgb": list(rgb)} for v, rgb in stops]}
+
+
 def layer_meta(name, call):
     lay = RL.BY_NAME[name]
-    return {"name": name, "description": lay.description, "attribution": lay.attribution, "gbx_call": f"{call} {RL.tiles_tail(lay)}"}
+    meta = {"name": name, "description": lay.description, "attribution": lay.attribution, "gbx_call": f"{call} {RL.tiles_tail(lay)}"}
+    if legend_of(name):
+        meta["legend"] = json.dumps(legend_of(name))
+    return meta
 
 
 def build_tiles(spark, c, made, names):
@@ -450,6 +572,44 @@ def check_relief(spark, c):
     say(f"CHECK relief: {int(m.sum())} pixels, {share:.2%} of the bands within 3 levels of the oracle (colour of the DEM times the blend), max {np.abs(r_[m] - e_[m]).max():.1f}")
     if not ok:
         fail(f"the relief COG matches the oracle on {share:.2%} of the bands (99% wanted)")
+
+
+def check_lrm(spark, c):
+    """The bare local relief COG of Lease A against the oracle on a 600 m square at the lease's centre: the oracle's local
+    relief (the DEM less its block means on the smooth's grid, bilinear) through the ramp, times the oracle's hillshade, within 4
+    levels on 98% of the bands. A colour of the DEM alone, with no local relief taken, must fail the same test."""
+    import numpy as np
+    import rasterio
+    from rasterio.windows import from_bounds
+    from tiles import _relief_oracle as O
+
+    d = dirs(c)
+    x0, y0, x1, y1 = RL.utm_box(HERO_AOI_WKT)
+    cx, cy, h = round((x0 + x1) / 2), round((y0 + y1) / 2), SAMPLE_M / 2 + 3 * RL.LRM_SMOOTH_M
+    with rasterio.open(f"{d['out']}/dem1m_lease_a.vrt") as s:
+        win = from_bounds(cx - h, cy - h, cx + h, cy + h, s.transform).round_offsets().round_lengths()
+        z = s.read(1, window=win).astype("float64")
+        zt = s.window_transform(win)
+    with rasterio.open(f"{d['out']}/lrm_smooth_{int(RL.LRM_SMOOTH_M)}m.cog") as s:
+        st = s.transform
+    lrm = O.lrm_of(z, zt, st, RL.LRM_SMOOTH_M)[1:-1, 1:-1]
+    shade = O.hillshade_multi(z, 1.0, 1.0, RL.ALTITUDE, RL.Z_FACTOR)
+    a, k = RL.blend_coefficients(RL.LRM_LIFT)
+    want = O.relief_of(O.colour_of(lrm, RL.LRM_STOPS), shade, a, k)
+    with rasterio.open(f"{d['out']}/{cog_name('lrm')}.cog") as s:
+        left, top = zt.c + zt.a, zt.f + zt.e  # the interior of z: one pixel in from its corner
+        rwin = from_bounds(left, top + zt.e * (z.shape[0] - 2), left + zt.a * (z.shape[1] - 2), top, s.transform).round_offsets().round_lengths()
+        got = s.read([1, 2, 3], window=rwin, boundless=True).astype("float64").transpose(1, 2, 0)
+    hh, ww = min(got.shape[0], want.shape[0]), min(got.shape[1], want.shape[1])
+    g, w_ = got[:hh, :ww], want[:hh, :ww]
+    m = np.isfinite(lrm[:hh, :ww]) & (g.min(axis=-1) > 0)
+    ok, share = O.within(g[m] - w_[m], 4.0, 0.98)
+    say(f"CHECK lrm: {int(m.sum())} pixels of a {SAMPLE_M:g} m square of Lease A, {share:.2%} of the bands within 4 levels of the oracle (the DEM less its {RL.LRM_SMOOTH_M:g} m block means, the ramp, the hillshade)")
+    if not ok:
+        fail(f"the local relief matches the oracle on {share:.2%} of the bands (98% wanted)")
+    flat = O.relief_of(O.colour_of(np.zeros_like(lrm), RL.LRM_STOPS), shade, a, k)[:hh, :ww]
+    if O.within(g[m] - flat[m], 4.0, 0.98)[0]:
+        fail("a local relief of zero everywhere passes the same test, so the check cannot see the relief")
 
 
 def sample_points(wkt, crs, n=2000, seed=7):
@@ -603,6 +763,8 @@ def main(argv=None):
     t_all = time.time()
     if "dem1m" in steps and set(names) & set(DEM1M_LAYERS):
         land_dem1m(c, force=force)
+    if "dem1m" in steps and set(names) & set(LRM_LAYERS):
+        land_dem1m(c, "dem1m_lease_a", lrm_bbox(), ("TX", "NM"), force=force)
     made = derive(spark, c, names, force=force) if {"derive", "tiles", "publish"} & set(steps) else {}
     if "tiles" in steps:
         build_tiles(spark, c, made, names)
@@ -611,6 +773,8 @@ def main(argv=None):
     if "check" in steps:
         if "relief" in names:
             check_relief(spark, c)
+        if "lrm" in names:
+            check_lrm(spark, c)
         check_cir_ndvi(spark, c, names)
         check_empty(spark, c, names)
     say(f"DONE in {time.time() - t_all:.0f}s")

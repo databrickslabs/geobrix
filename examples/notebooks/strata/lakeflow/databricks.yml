@@ -426,6 +426,8 @@ resources:
               - ${var.scale_steps}
               - "--rt-warehouse-id"
               - ${var.rt_warehouse_id}
+              - "--lakebase-catalog"
+              - ${var.lakebase_catalog}
           environment_key: strata_env
       environments:
         - environment_key: strata_env
@@ -1646,6 +1648,8 @@ resources:
               - "stats,runs"
               - "--rt-warehouse-id"
               - ${var.rt_warehouse_id}
+              - "--lakebase-catalog"
+              - ${var.lakebase_catalog}
           environment_key: scale_env
       environments:
         - environment_key: scale_env

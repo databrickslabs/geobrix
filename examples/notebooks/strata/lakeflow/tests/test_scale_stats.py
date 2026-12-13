@@ -34,15 +34,67 @@ def test_a_table_gets_its_acts_and_class_from_its_name():
 
 def test_the_scale_tier_tables_count_in_the_act_that_shows_them():
     for name in ("scale_wells", "scale_buildings", "scale_leases", "scale_assets", "scale_aoi"):
-        assert X.classify_table(name) == (("basin", "registration"), "vector"), name
-    assert X.classify_table("scale_rasters") == (("raster",), "raster")
-    assert X.classify_table("scale_screening_aoi") == (("basin", "engines"), "serving")
-    assert X.classify_table("scale_tiles_terrain") == (("raster", "engines"), "tiles")
-    assert X.classify_table("scale_change_polygons") == (("raster",), "raster")
+        assert X.classify_table(name) == (X.SCALE_ACTS["vector"], "vector"), name
+    assert X.classify_table("scale_rasters") == (X.SCALE_ACTS["raster"], "raster")
+    assert X.classify_table("scale_screening_aoi") == (X.SCALE_ACTS["vector"], "serving")
+    assert X.classify_table("scale_tiles_terrain") == (X.SCALE_ACTS["raster"], "tiles")
+    assert X.classify_table("scale_change_polygons") == (X.SCALE_ACTS["raster"], "raster")
     # the scale_stats task's own tables are still skipped, and no other table matches a scale rule by accident
     assert X.SKIP_TABLE.search("scale_stats") and X.SKIP_TABLE.search("scale_summary")
     assert X.classify_table("scale_wellsx") == (("engines", "agent"), "serving")
     assert X.step_inputs("scale_screening", [{"object": "scale_wells", "bytes": 5, "rows": 2}, {"object": "scale_rasters", "bytes": 9, "rows": 1}]) == (5, 2, 1)
+
+
+def test_the_scale_tier_counts_in_the_acts_set_once_in_scale_acts():
+    vec, ras = X.SCALE_ACTS["vector"], X.SCALE_ACTS["raster"]
+    assert vec == ("engines", "basin") and ras == ("raster", "basin")
+    for name in ("scale_wells", "scale_pipelines", "scale_leases", "scale_surveys", "scale_buildings", "scale_roads", "scale_connectors", "scale_places",
+                 "scale_infrastructure", "scale_water", "scale_assets", "scale_aoi"):
+        assert X.classify_table(name) == (vec, "vector"), name
+    for name in ("scale_screening", "scale_screening_aoi", "scale_screening_run"):
+        assert X.classify_table(name) == (vec, "serving"), name
+    for name in ("scale_rasters", "scale_change_calibration", "scale_manifest"):
+        assert X.classify_table(name) == (ras, "raster"), name
+    assert X.classify_table("scale_tiles_png") == (ras, "tiles")
+    # a Lakebase sync table counts in the vector acts, in the class of the table it copies
+    assert X.classify_table("scale_screening_sync") == (vec, "serving") and X.classify_table("wells_sync") == (vec, "vector")
+    assert X.classify_table("scale_screening_aoi_sync")[0] == vec and X.classify_table("federal_land_sync")[0] == vec
+    # the other tables keep their acts
+    assert X.classify_table("wells") == (("basin", "registration"), "vector") and X.classify_table("rasters") == (("raster",), "raster")
+    # the scale tier's own bookkeeping tables are not a data object of the tier
+    assert X.classify_table("scale_cost")[0] == ("engines", "agent")
+    assert X.classify_path("raw/scale/naip") == (ras, "raster", "volume") and X.classify_path("raw/scale/dem1m")[0] == ras
+    assert X.classify_path("raw/scale/vectors") == (vec, "vector", "volume")
+    assert X.classify_path("cogs/scale") == (ras, "raster", "volume") and X.classify_path("cogs/dem_10m.cog")[0] == ("raster",)
+    assert X.classify_path("tiles/scale_change.pmtiles") == (ras, "tiles", "archive") and X.classify_path("tiles/naip.pmtiles")[0] == ("raster", "engines")
+
+
+def test_the_scale_acts_are_written_only_in_the_one_mapping():
+    import re
+
+    src = open(X.__file__).read()
+    body = src.split("# --- which act and asset class")[1].split("# --- measuring")[0]
+    # no rule or path branch spells the scale acts out: they read SCALE_ACTS
+    assert not re.search(r'"scale_[^"]*"[^\n]*\("(basin|engines|raster)"', body.replace("scale_stats", "")), body
+
+
+def test_the_lakebase_sync_tables_are_counted_and_a_missing_catalog_gives_none():
+    class Sp:
+        def sql(self, q):
+            if q.startswith("SHOW TABLES"):
+                return N(collect=lambda: [{"tableName": "wells_sync"}, {"tableName": "scale_screening_sync"}, {"tableName": "probe_geo_wkb"}])
+            return N(collect=lambda: [{"n": 7}])
+
+    got = {r["object"]: r for r in X.sync_rows(Sp(), "strata_lb", NOW)}
+    assert set(got) == {"lakebase/wells_sync", "lakebase/scale_screening_sync"}
+    r = got["lakebase/scale_screening_sync"]
+    assert (r["act"], r["asset_class"], r["rows"], r["bytes"], r["kind"]) == ("engines,basin", "serving", 7, None, "table") and "no Delta size" in r["note"]
+
+    class Gone:
+        def sql(self, q):
+            raise RuntimeError("CATALOG_NOT_FOUND")
+
+    assert X.sync_rows(Gone(), "nope", NOW) == []
 
 
 def test_every_class_and_act_is_one_the_app_knows():

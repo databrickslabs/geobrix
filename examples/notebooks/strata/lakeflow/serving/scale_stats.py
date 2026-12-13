@@ -15,6 +15,7 @@ Where each number comes from:
 - Delta tables: `DESCRIBE DETAIL` for `sizeInBytes` and `numFiles`; the rows are `count(*)`, which Delta answers from its file
   statistics without reading a data file (the cheaper of the two, and the only one that also works on a materialized view).
   `DESCRIBE DETAIL` refuses a materialized view, so its bytes are NULL and `note` says so; its rows are still counted.
+- Lakebase tables synced from Delta (`<name>_sync` in the Lakebase catalog): `count(*)` only, they have no Delta size.
 - Raw Volume folders: the land inventory's bytes for each source (the sum the land task checked), and a walk for the files.
 - Everything else on the Volume (cogs, tile archives, the replay file, the scale landing folders): a walk. A PMTiles archive
   also gives its addressed tile count, read from the 127-byte header.
@@ -148,14 +149,19 @@ def say(msg):
 
 # --- which act and asset class each object belongs to -----------------------------------------------------------------------
 
+# The scale tier counts in these acts, and nowhere else. Its vector layers, the screening of the footprint and the Lakebase tables that serve them
+# belong to the engines act (the screening step lives there) and show on the basin; its rasters, mosaics and tiles are the raster act's, also on the basin.
+SCALE_ACTS = {"vector": ("engines", "basin"), "raster": ("raster", "basin")}
+# the Lakebase tables synced from a Delta table end in this: they count in the vector acts of the scale tier, in the class of the table they copy
+SYNC_SUFFIX = "_sync"
+
 # (table name pattern, acts, asset class); the first that matches wins. A table no rule names is a serving table of the engines act.
 TABLE_RULES = (
-    # the scale tier: its vector layers and registry, its rasters, and the screening of the footprint (a basin result the app serves)
-    (r"^scale_(wells|pipelines|leases|surveys|buildings|roads|connectors|places|infrastructure|water|assets|aoi)$", ("basin", "registration"), "vector"),
-    (r"^scale_(rasters|manifest)$", ("raster",), "raster"),
-    (r"^scale_screening", ("basin", "engines"), "serving"),
-    (r"^scale_tiles_", ("raster", "engines"), "tiles"),
-    (r"^scale_change_", ("raster",), "raster"),
+    # the scale tier: its acts are set once, in SCALE_ACTS
+    (r"^scale_(wells|pipelines|leases|surveys|buildings|roads|connectors|places|infrastructure|water|assets|aoi)$", SCALE_ACTS["vector"], "vector"),
+    (r"^scale_screening", SCALE_ACTS["vector"], "serving"),
+    (r"^scale_(rasters|manifest|change_)", SCALE_ACTS["raster"], "raster"),
+    (r"^scale_tiles_", SCALE_ACTS["raster"], "tiles"),
     (r"^(telemetry|gauges_latest)", ("telemetry",), "telemetry"),
     (r"^(tiles|tile_stats)", ("raster", "engines"), "tiles"),
     (r"^(rasters|aoi_raster|aoi_products|viewshed|isobands|contours|change_)", ("raster",), "raster"),
@@ -172,7 +178,9 @@ SKIP_TABLE = re.compile(r"^(_|__materialization|scale_stats$|scale_summary$|bigg
 
 
 def classify_table(name):
-    """`(acts, asset_class)` of a table by its name."""
+    """`(acts, asset_class)` of a table by its name. A Lakebase sync table counts in the scale tier's vector acts, in the class of the table it copies."""
+    if name.endswith(SYNC_SUFFIX):
+        return SCALE_ACTS["vector"], classify_table(name.removesuffix(SYNC_SUFFIX))[1]
     for pattern, acts, cls in TABLE_RULES:
         if re.match(pattern, name):
             return acts, cls
@@ -185,18 +193,20 @@ def classify_path(rel):
     top = parts[0]
     if top == "tiles":
         name = parts[-1].removesuffix(".pmtiles")
+        if name.startswith("scale"):
+            return SCALE_ACTS["raster"], "tiles", "archive"
         acts = ("basin", "engines") if name.startswith("vector") else ("raster", "engines")
         return acts, "tiles", "archive"
     if top == "cogs":
-        return ("raster",), "raster", "volume"
+        return (SCALE_ACTS["raster"] if parts[1:2] == ["scale"] else ("raster",)), "raster", "volume"
     if top == "replay":
         return ("telemetry",), "telemetry", "volume"
     if top == "raw":
         if len(parts) > 2 and parts[1] == "scale":
             what = parts[2]
             if what in ("naip", "dem1m"):
-                return ("raster",), "raster", "volume"
-            return ("basin", "registration"), "vector", "volume"
+                return SCALE_ACTS["raster"], "raster", "volume"
+            return SCALE_ACTS["vector"], "vector", "volume"
         src = parts[1] if len(parts) > 1 else ""
         if src in RAW_RASTER:
             return ("raster",), "raster", "volume"
@@ -350,6 +360,28 @@ def table_rows(spark, fq, now, workers=8, cache=None):
                 source = f"{source}+file_headers"
                 note = "; ".join(x for x in (note, f"{bad} file(s) did not open" if bad else None, "rows are FILE rows: the pixels are those of the files they name") if x)
         out.append(row(acts, cls, name, "table", size, n, nfiles, tiles, source, note, now, pixels=pixels))
+    return out
+
+
+def sync_rows(spark, catalog, now, schema="public"):
+    """The `scale_stats` rows of the Lakebase tables synced into a Unity Catalog catalog (`<name>_sync`): their rows, no Delta size.
+
+    A catalog that is not there (no Lakebase yet) gives no row.
+    """
+    try:
+        names = sorted(r["tableName"] for r in spark.sql(f"SHOW TABLES IN {catalog}.{schema}").collect() if r["tableName"].endswith(SYNC_SUFFIX))
+    except Exception as exc:  # noqa: BLE001 - no Lakebase catalog: the demo runs without it
+        say(f"LAKEBASE {catalog}.{schema}: not read ({type(exc).__name__}); no sync table rows")
+        return []
+    out = []
+    for name in names:
+        acts, cls = classify_table(name)
+        try:
+            n = spark.sql(f"SELECT count(*) AS n FROM {catalog}.{schema}.`{name}`").collect()[0]["n"]
+            note = "a Lakebase (Postgres) table synced from Delta: no Delta size"
+        except Exception as exc:  # noqa: BLE001 - a row with a note, not a stop
+            n, note = None, f"not counted: {type(exc).__name__}: {str(exc)[:120]}"
+        out.append(row(acts, cls, f"lakebase/{name}", "table", None, n, None, None, "count", note, now))
     return out
 
 
@@ -819,6 +851,7 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     _config.add_cfg_args(ap)
     ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs both")
+    ap.add_argument("--lakebase-catalog", default="", help="the catalog of the Lakebase synced tables; empty is <schema>_lb")
     ap.add_argument("--rt-warehouse-id", default="", help="a Lakehouse//RT warehouse: read the tables back through it, as a check")
     return ap.parse_args(argv)
 
@@ -855,7 +888,7 @@ def main(argv=None):
     if "stats" in steps:
         cache = {}
         vol = volume_rows(root, inventory_bytes(spark, fq), now, cache)
-        stats = table_rows(spark, fq, now, cache=cache) + vol
+        stats = table_rows(spark, fq, now, cache=cache) + vol + sync_rows(spark, ns.lakebase_catalog or f"{c['schema']}_lb", now)
         say(f"MEASURED {len(stats)} objects in {time.time() - t0:.0f}s")
         write_table(spark, fq, STATS_TABLE, stats, STATS_DDL)
         write_table(spark, fq, SUMMARY_TABLE, summarize(stats, now), SUMMARY_DDL)

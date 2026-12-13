@@ -32,6 +32,8 @@ Options:
   --full-refresh         Run the pipeline as a full refresh
   --validate-only        Validate and plan; deploy and run nothing
   --no-run               Validate, plan and deploy; run nothing
+  --no-deploy            Run the job as it is deployed now: no validate, plan or deploy, so a deploy from
+                         another tree that shares the bundle stays live (the bundle check still guards the start)
   --warehouse-id ID      SQL warehouse for the row counts (default: GBX_UC_GATE_WAREHOUSE_ID__<profile>,
                          then GBX_UC_GATE_WAREHOUSE_ID, then GBX_UC_WAREHOUSE_ID in
                          examples/tests/databricks_cluster_config.env)
@@ -65,7 +67,7 @@ while [[ $# -gt 0 ]]; do case $1 in
     --bundle|--profile|--target|--wheel|--var|--job|--only|--pipeline|--allow-empty|--timeout-min|--poll-secs|--max-wait-min)
         [[ $# -ge 2 ]] || { echo "Option $1 needs a value" >&2; exit 2; }
         ARGS+=("$1" "$2"); shift 2 ;;
-    --validate-only|--no-run|--no-table-check) ARGS+=("$1"); shift ;;
+    --validate-only|--no-run|--no-deploy|--no-table-check) ARGS+=("$1"); shift ;;
     --pipeline-only|--full-refresh) ARGS+=("$1"); shift ;;
     *) echo "Unknown option: $1" >&2; echo "Use --help for usage" >&2; exit 2 ;;
 esac; done

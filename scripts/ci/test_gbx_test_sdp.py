@@ -564,3 +564,22 @@ def test_a_script_edited_while_it_runs_still_does_what_it_was_read_as(tmp_path):
     flag.write_text("")
     assert proc.wait(timeout=20) == 0
     assert log.read_text() == "launched\n" and not marker.exists()
+
+
+def test_no_deploy_runs_the_job_as_deployed_without_validate_plan_or_deploy(sdp, monkeypatch, capsys):
+    """Another tree's deploy is live (a lane sharing the bundle): the run must start from it, not roll it back."""
+    w = FakeW([_run("TERMINATED", "SUCCESS")], [])
+    started = []
+    w.jobs.run_now = lambda **kw: started.append(kw) or NS(run_id=5)
+    code, calls = _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--only", "verify",
+                                           "--no-deploy", "--no-table-check", "--poll-secs", "0"], {"summary": _job_only_summary()}, w=w)
+    out = capsys.readouterr().out
+    assert code == 0 and calls == ["summary"] and started[0]["only"] == ["verify"]
+    assert "as deployed" in out
+
+
+def test_no_deploy_does_not_combine_with_a_mode_that_deploys_or_runs_nothing(sdp, monkeypatch):
+    for other in ("--no-run", "--validate-only"):
+        with pytest.raises(SystemExit) as exc:
+            _main(sdp, monkeypatch, ["--bundle", "wireless_coverage_lf", "--profile", "p", "--no-deploy", other], {})
+        assert exc.value.code == 2

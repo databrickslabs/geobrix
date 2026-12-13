@@ -22,6 +22,7 @@ bash scripts/commands/gbx-test-sdp.sh --bundle <name|dir> --profile <name> [OPTI
 - `--full-refresh` – Run the pipeline as a full refresh.
 - `--validate-only` – Validate and plan; deploy and run nothing.
 - `--no-run` – Validate, plan and deploy; run nothing.
+- `--no-deploy` – Run the job as it is deployed now, with no validate, plan or deploy. A deploy from another tree that shares the bundle stays live; the check that the deployed bundle did not change before the start still applies.
 - `--warehouse-id ID` – SQL warehouse for the row counts. Default: the profile's key in `examples/tests/databricks_cluster_config.env` (`GBX_UC_GATE_WAREHOUSE_ID__<profile>`, then `GBX_UC_GATE_WAREHOUSE_ID`, then `GBX_UC_WAREHOUSE_ID`).
 - `--no-table-check` – Skip the table check.
 - `--allow-empty TABLE` – A table that may be empty (repeatable).

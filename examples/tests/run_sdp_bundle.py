@@ -502,6 +502,8 @@ def main(argv=None) -> int:
     p.add_argument("--full-refresh", action="store_true", help="a full refresh of the pipeline (job or update)")
     p.add_argument("--validate-only", action="store_true", help="validate and plan; deploy and run nothing")
     p.add_argument("--no-run", action="store_true", help="validate, plan and deploy; run nothing")
+    p.add_argument("--no-deploy", action="store_true",
+                   help="run the job as it is deployed now (no validate, plan or deploy): another tree's deploy stays live")
     p.add_argument("--warehouse-id", default=None, help="SQL warehouse for the row counts")
     p.add_argument("--no-table-check", action="store_true", help="skip the table check")
     p.add_argument("--allow-empty", action="append", default=[], metavar="TABLE", help="a table that may be empty")
@@ -534,6 +536,8 @@ def main(argv=None) -> int:
     if problem:
         p.error(problem)
     variables = {"gbx_wheel": wheel, **variables}
+    if args.no_deploy and (args.no_run or args.validate_only):
+        p.error("--no-deploy runs what is deployed: it does not combine with --no-run or --validate-only")
     needs_warehouse = not args.validate_only and not args.no_run and not args.no_table_check
     warehouse_from = "--warehouse-id"
     if needs_warehouse and not args.warehouse_id:
@@ -545,7 +549,7 @@ def main(argv=None) -> int:
     name = bundle_name(text) or bundle_dir.name
     mode = "validate + plan" if args.validate_only else "deploy" if args.no_run else (
         "pipeline update" if args.pipeline_only else f"job {args.job or '(the only one)'}"
-        + (f" tasks {args.only}" if args.only else ""))
+        + (f" tasks {args.only}" if args.only else "")) + (" as deployed (no deploy)" if args.no_deploy else "")
     print(f"=== gbx:test:sdp {name} ===")
     print(f"    bundle   : {bundle_dir}")
     print(f"    profile  : {args.profile}   target: {args.target or '(default)'}")
@@ -558,7 +562,7 @@ def main(argv=None) -> int:
     print("    expects  : every table the pipeline owns exists and holds rows"
           + ("" if not args.no_table_check else " (table check skipped)"))
 
-    steps = [("validate", ["validate"], True), ("plan", ["plan"], True)]
+    steps = [] if args.no_deploy else [("validate", ["validate"], True), ("plan", ["plan"], True)]
     for step, sub, as_json in steps:
         res = run_cli(cli(sub, args.profile, args.target, variables, output_json=as_json), bundle_dir)
         if res.returncode != 0:
@@ -589,7 +593,10 @@ def main(argv=None) -> int:
                 print(f"!!! {problem}")
                 return 2
 
-    res = run_cli(cli(["deploy"], args.profile, args.target, variables), bundle_dir)
+    if args.no_deploy:  # another tree's deploy is live: a deploy from here would roll its code back
+        res = subprocess.CompletedProcess([], 0, "", "")
+    else:
+        res = run_cli(cli(["deploy"], args.profile, args.target, variables), bundle_dir)
     if res.returncode != 0:
         out = (res.stderr or "") + (res.stdout or "")
         hint = drop_hint(out)

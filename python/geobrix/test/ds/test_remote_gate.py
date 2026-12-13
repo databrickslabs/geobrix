@@ -1375,3 +1375,53 @@ def test_the_thread_barrier_reaches_gdals_worker_threads(
     else:
         read()
     assert server.hits() == []
+
+
+def test_a_callers_pop_while_a_dataset_is_open_leaves_its_later_reads_refused(
+    tmp_path, server, monkeypatch
+):
+    """N6: a caller pushes a pass-through fetch callback, a GeoBrix dataset opens on top of it, and the caller's block
+    ends with its own pop (LIFO: it takes GeoBrix's). The dataset's later reads (lazy netCDF sources whose crs is a URL)
+    still reach GeoBrix's refusal: it is pushed twice."""
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(_gdal_policy, "check_vrt_tree", lambda path: frozenset())
+    lib = _gdal_policy._gdal_lib()
+    with open(os.path.join(server.root, "EPSG:4326"), "w") as fh:
+        fh.write('GEOGCS["WGS 84"]')
+    srcs = ""
+    for i in range(2):
+        nc = _netcdf_with_crs_url(
+            tmp_path / f"s{i}.nc", f"http://{server.host}/EPSG:4326"
+        )
+        srcs += (
+            _source(f'NETCDF:"{nc}":v', x=0)
+            .replace('xSize="100" ySize="100"', 'xSize="4" ySize="4"')
+            .replace(  # its size given, GDAL opens the source only when its pixels are read: after the caller's pop
+                "<SourceBand>1</SourceBand>",
+                '<SourceBand>1</SourceBand><SourceProperties RasterXSize="4" RasterYSize="4" DataType="Float32" '
+                'BlockXSize="4" BlockYSize="4"/>',
+            )
+        )
+    vrt = _write(tmp_path / "nc.vrt", _vrt(srcs, w=4, h=4))
+
+    @_gdal_policy._HTTP_CALLBACK_TYPE
+    def user_cb(u, o, pf, pa, w, wa, ud):  # a caller's pass-through: really fetches
+        lib.CPLHTTPPopFetchCallback()
+        try:
+            return lib.CPLHTTPFetchEx(u, o, pf, pa, w, wa)
+        finally:
+            lib.CPLHTTPPushFetchCallback(user_cb, None)
+
+    lib.CPLHTTPPushFetchCallback(user_cb, None)
+    try:
+        ds = _gdal_policy.open_data(vrt)
+        lib.CPLHTTPPopFetchCallback()  # the caller's block ends
+        try:
+            ds.read(1)
+        except Exception:  # noqa: BLE001 - the requests are what is judged
+            pass
+        ds.close()
+        assert server.hits() == []
+    finally:
+        lib.CPLHTTPPopFetchCallback()

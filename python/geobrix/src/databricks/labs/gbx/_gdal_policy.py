@@ -1128,8 +1128,11 @@ def _apply_barrier() -> None:
         b.allow_list = allow_list
     if active:
         if not b.pushed or not _callback_on_top(lib):
-            lib.CPLHTTPPushFetchCallback(_HTTP_CALLBACK, None)
-            b.pushed += 1
+            # two copies: a caller's block that ends with its own pop (LIFO) while a GeoBrix dataset is open takes one
+            # of them, and the dataset's later reads still reach the other
+            for _ in range(2):
+                lib.CPLHTTPPushFetchCallback(_HTTP_CALLBACK, None)
+                b.pushed += 1
     else:
         # GeoBrix's own pushes come off while they are on top; one under a caller's callback stays (it refuses, which
         # fails closed) until a later release finds it on top

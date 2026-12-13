@@ -365,8 +365,8 @@ engine's reads of a tile's file, and the rows of a manifest or a tile index.
   - A read that names over 4096 cloud-store objects is refused. Split the mosaic.
 - **GDAL's HTTP client.** Some files make GDAL fetch with its own HTTP client, not through a file system. An example
   is the netCDF CRS URL below. While the dataset is open, GeoBrix refuses each such request on that thread, whatever
-  `NO_PROXY` says. Each GeoBrix open checks that its refusal is the first one GDAL reaches, and puts it back on top if
-  a caller's own fetch callback hid it. GDAL also fetches a cloud store's credentials with this client. GeoBrix lets
+  `NO_PROXY` says. Each GeoBrix open checks that its refusal is the one GDAL reaches, and puts it back on top if a
+  caller's own fetch callback hid it. GDAL also fetches a cloud store's credentials with this client. GeoBrix lets
   that fetch through only during a request GeoBrix makes itself to the store, before the read and while it checks the
   read's files. The URL must be one of GDAL's credential requests in full: the AWS, GCE or Azure instance metadata path
   at its metadata address, or the container or metadata URL set in GDAL's own options. A file cannot make GDAL fetch it.
@@ -382,9 +382,10 @@ The limits of these checks:
 - Credential flows that GDAL runs against other endpoints are refused while remote paths are off. These are web
   identity and SSO tokens from AWS STS, and Google OAuth refresh tokens or service-account keys. Use the instance
   credentials or keys in the environment, or allow remote paths for data you trust.
-- The HTTP-client refusal is set on the thread that opens the dataset. If a caller pops it, or pushes a fetch callback
-  of its own, between a GeoBrix open and that dataset's later reads, those reads are not covered: GeoBrix puts its
-  refusal back only at its next open.
+- The HTTP-client refusal is set on the thread that opens the dataset, twice, so one pop by a caller (the end of its
+  own callback's block) leaves it in force. If a caller pops it twice, or pushes a fetch callback of its own that
+  fetches, between a GeoBrix open and that dataset's later reads, those reads are not covered: GeoBrix puts its
+  refusal back on top only at its next open.
 - A setting a caller makes in the same thread's own GDAL configuration while a GeoBrix dataset is open takes the place
   of the barrier's until GeoBrix's next open or close. A process-wide one does not.
 - The refusal of the non-cloud file systems applies to the whole process while any thread reads cloud-store objects,

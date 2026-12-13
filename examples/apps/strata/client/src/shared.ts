@@ -25,10 +25,24 @@ export interface WellPoint {
   lat: number;
 }
 
+/** One change polygon as the `change_polygons` table holds it: what the tile does not carry (the flights it lies between, the nearest well). */
+export interface ChangeRow {
+  id: string;
+  acres: number | null;
+  first_year: number | null;
+  last_year: number | null;
+  /** Metres to the nearest well; null where none is within 5 km. */
+  nearest_well_m: number | null;
+  has_well_100m: boolean;
+  is_pad: boolean;
+}
+
 /** What the loader resolves for a set of layers: the tilesets they need and the live points to draw. */
 export interface LayerState {
   /** The layer ids in force, in stacking order. */
   ids: string[];
   tilesets: Record<string, TilesetInfo>;
   wells: WellPoint[];
+  /** The change polygons' table rows, while the change layer is on: the tooltip reads what the tiles do not carry. */
+  changes?: ChangeRow[];
 }

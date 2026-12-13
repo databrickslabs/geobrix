@@ -12,7 +12,7 @@ import type { MapPoint } from "./controller";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController, Padding } from "./controller";
 import { HoodMark, useHood } from "../shell/hood";
-import { LAYER_DEFS, LAYER_LABELS, LAYER_TIPS, PALETTE, ROADS_MINZOOM, SLOPE_COLOR, type MapTheme } from "./layers";
+import { LAYER_DEFS, LAYER_LABELS, LAYER_TIPS, NO_WELL_LEGEND, PALETTE, ROADS_MINZOOM, SLOPE_COLOR, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
 
@@ -181,13 +181,23 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [pinned]);
+  // The swipe: the older flight on the left of the handle, the newer on the right. The handle starts in the middle for each step that has one.
+  const swipe = applied?.ids.includes("naip2012") ?? false;
+  const [split, setSplit] = useState(0.5);
+  useEffect(() => {
+    if (swipe) setSplit(0.5);
+  }, [swipe, requestId]);
+  useEffect(() => {
+    controller?.setCompareSplit?.(split);
+  }, [controller, split, swipe]);
+  const flights = flightYears(applied?.changes);
   const showSlope = applied?.ids.includes("slope") ?? false;
   // The roads start at z9: a chip is shown where they can be seen.
   const showRoads = (applied?.ids.includes("roads") ?? false) && view.zoom >= ROADS_MINZOOM;
   // The layer list: a chip for each layer that needs a legend, and for each that has an under-the-hood entry (it carries the marker).
   const hood = useHood();
   const chips = (applied?.ids ?? [])
-    .filter((id) => LAYER_DEFS[id] && ((id === "slope" && showSlope) || (id === "roads" && showRoads) || hood.has(id)))
+    .filter((id) => LAYER_DEFS[id] && ((id === "slope" && showSlope) || (id === "roads" && showRoads) || id === "change" || hood.has(id)))
     // The roads chip stays first, as it was; the others follow in the stacking order of the layers.
     .sort((a, b) => (a === "roads" ? -1 : LAYER_DEFS[a].order) - (b === "roads" ? -1 : LAYER_DEFS[b].order));
 
@@ -216,13 +226,80 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
             <span key={id} className="legend-chip hood-host" data-layer={id} data-tip={LAYER_TIPS[id]}>
               {id === "roads" && <span className="legend-swatch legend-swatch--line" style={{ background: PALETTE[theme].road }} aria-hidden="true" />}
               {id === "slope" && <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />}
+              {id === "change" && <span className="legend-swatch" style={{ background: PALETTE[theme].lava }} aria-hidden="true" />}
               {LAYER_LABELS[id] ?? id}
               <HoodMark id={id} className="is-chip" />
             </span>
           ))}
+          {applied?.ids.includes("change") && (
+            <span className="legend-chip" data-layer="change-nowell">
+              <span className="legend-swatch" style={{ background: PALETTE[theme].gold }} aria-hidden="true" />
+              {NO_WELL_LEGEND}
+            </span>
+          )}
         </p>
       )}
+      {swipe && <SwipeHandle split={split} onSplit={setSplit} older={flights.older} newer={flights.newer} />}
       {loadError && import.meta.env.DEV && <p className="map-error" role="alert">{loadError}</p>}
+    </div>
+  );
+}
+
+/** The two flights a set of change polygons lies between: the oldest first year and the newest last year; words where the table has none. */
+export function flightYears(rows: { first_year: number | null; last_year: number | null }[] | undefined): { older: string; newer: string } {
+  const a = (rows ?? []).flatMap((r) => (r.first_year == null ? [] : [r.first_year]));
+  const b = (rows ?? []).flatMap((r) => (r.last_year == null ? [] : [r.last_year]));
+  return { older: a.length ? String(Math.min(...a)) : "Before", newer: b.length ? String(Math.max(...b)) : "Now" };
+}
+
+const SWIPE_STEP = 0.05;
+
+/** The handle of the swipe: a line the presenter drags (or moves with the arrow keys) to uncover the older flight on its left. */
+export function SwipeHandle({ split, onSplit, older, newer }: { split: number; onSplit: (s: number) => void; older: string; newer: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const at = (clientX: number) => {
+    const r = box.current?.getBoundingClientRect();
+    if (r && r.width > 0) onSplit(Math.min(1, Math.max(0, (clientX - r.left) / r.width)));
+  };
+  return (
+    <div className="swipe" ref={box} data-split={split.toFixed(3)}>
+      <span className="swipe-year is-old" style={{ left: `${split * 100}%` }}>
+        {older}
+      </span>
+      <span className="swipe-year is-new" style={{ left: `${split * 100}%` }}>
+        {newer}
+      </span>
+      <div
+        className="swipe-handle"
+        role="slider"
+        tabIndex={0}
+        aria-label={`Swipe between the ${older} and ${newer} flights`}
+        aria-orientation="horizontal"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(split * 100)}
+        aria-valuetext={`${older} on the left of ${Math.round(split * 100)} percent, ${newer} on the right`}
+        style={{ left: `${split * 100}%` }}
+        // A drag does not take the focus: the presenter's arrow keys stay the steps' until the handle is reached with Tab.
+        onMouseDown={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          at(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) at(e.clientX);
+        }}
+        onKeyDown={(e) => {
+          const to = e.key === "ArrowLeft" ? split - SWIPE_STEP : e.key === "ArrowRight" ? split + SWIPE_STEP : e.key === "Home" ? 0 : e.key === "End" ? 1 : null;
+          if (to === null) return;
+          e.preventDefault();
+          onSplit(Math.min(1, Math.max(0, to)));
+        }}
+      >
+        <span className="swipe-grip" aria-hidden="true">
+          &#9664;&#9654;
+        </span>
+      </div>
     </div>
   );
 }

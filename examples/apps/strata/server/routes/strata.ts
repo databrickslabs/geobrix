@@ -10,7 +10,7 @@ import { registerPrivateRoutes } from "./private.js";
  * the hillshade are lossy WebP, and the slope overlay is PNG (its alpha must be exact). The Volume archive's header is the
  * authority; these are what an engine tile is typed with when the header cannot be read.
  */
-export const TILESET_TYPES: Record<string, TileType> = { vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png", terrain: "png" };
+export const TILESET_TYPES: Record<string, TileType> = { vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png", terrain: "png", naip_2012: "webp", change: "mvt" };
 export const TILESETS = Object.keys(TILESET_TYPES);
 
 export interface StrataDeps {

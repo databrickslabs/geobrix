@@ -306,6 +306,41 @@ acts:
         lease: escarpment
         view: { center: [-104.6, 31.5975], zoom: 13.13 }
         layers: [imagery, hillshade, slope]
+      - id: ras-change
+        kind: map
+        title: New ground on Lease A
+        seconds: 60
+        explainer: ras-change
+        lease: hero
+        layers: [imagery, naip2012, change]
+        view: { center: [-103.84, 32], zoom: 13.1 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/transformations/change.py, start: "def made_by(cal,", end: "# The outputs of a lease and the steps", inclusive: true, lang: python }
+          - { file: examples/notebooks/strata/lakeflow/tiles/_change.py, start: "CHANGE_TILES_CALL = (", lang: python }
+          - target: change
+            tab: New ground
+            headline: "Changed ground, found in pixels"
+            sentence: "GeoBrix compares the two flights in 2.4 m blocks, and the product dissolves what changed into polygons."
+            side: geobrix
+            icon: function
+            facts: [{ v: "2.4 m", l: "block size" }, { v: "267,850", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/transformations/change.py
+            start: "def made_by(cal,"
+            end: "# The outputs of a lease and the steps"
+            inclusive: true
+            lang: python
+          - target: naip2012
+            tab: Older flight
+            headline: "The older flight, tiled the same"
+            sentence: "gbx_rst_xyzpyramid renders the older NAIP flight to WebP exactly as the newer one, so the tiles line up."
+            side: geobrix
+            icon: image
+            facts: [{ v: "2,294", l: "older-flight tiles" }, { v: "z12-17", l: "zoom range" }, { v: "WebP", l: "tile format" }, { v: "8 m", l: "low-zoom pixel" }]
+            docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+            file: examples/notebooks/strata/lakeflow/tiles/_change.py
+            start: "def raster_tiles_call(ts)"
+            lang: python
 
   - id: telemetry
     title: Telemetry

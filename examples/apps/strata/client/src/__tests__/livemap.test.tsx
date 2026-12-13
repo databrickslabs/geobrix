@@ -253,6 +253,9 @@ describe("the cards read the fields the real tiles have", () => {
     real[m[1]] = [...m[2].matchAll(/\("(\w+)",\s*"\w+"\)/g)].map((x) => x[1]);
   }
   real.federal_land.push("hero");
+  // The change tiles are the change task's own (`tiles/_change.py`): CHANGE_ATTRS, the property of each attribute first.
+  const changeSrc = readFileSync(resolve(app, "../../notebooks/strata/lakeflow/tiles/_change.py"), "utf8");
+  const changeFields = [...changeSrc.slice(changeSrc.indexOf("CHANGE_ATTRS = ("), changeSrc.indexOf("\n\n", changeSrc.indexOf("CHANGE_ATTRS = ("))).matchAll(/\("(\w+)",\s*"\w+",\s*"\w+"\)/g)].map((x) => x[1]);
 
   test("the tile builder has the five layers the app draws", () => {
     expect(Object.keys(real).sort()).toEqual(["federal_land", "pipelines", "roads", "watersheds", "wells"]);
@@ -261,13 +264,15 @@ describe("the cards read the fields the real tiles have", () => {
   test("the fixture tiles have exactly the fields of the real tiles, and the card of a layer reads no other", () => {
     const fixture = JSON.parse(readFileSync(resolve(app, "fixtures/vector_fields.json"), "utf8")) as Record<string, string[]>;
     expect(fixture).toEqual(real);
+    expect(changeFields).toEqual(["id", "acres", "is_pad", "has_well_100m"]);
+    const fields: Record<string, string[]> = { ...real, change: changeFields };
     const cardSrc = readFileSync(resolve(here, "../map/featureCards.ts"), "utf8");
     const tile = cardSrc.slice(cardSrc.indexOf("export function tileCard"), cardSrc.indexOf("/** A raster layer under the mouse"));
     for (const block of tile.split(/\n {4}case /).slice(1)) {
       const layer = /^"(\w+)"/.exec(block)![1];
       const read = new Set([...block.matchAll(/\bp\.(\w+)/g), ...block.matchAll(/has\("(\w+)"\)/g)].map((m) => m[1]));
       expect(read.size, layer).toBeGreaterThan(0);
-      for (const f of read) expect(real[layer], `the ${layer} card reads "${f}", which the ${layer} tile does not carry`).toContain(f);
+      for (const f of read) expect(fields[layer], `the ${layer} card reads "${f}", which the ${layer} tile does not carry`).toContain(f);
     }
   });
 });

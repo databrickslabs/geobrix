@@ -26,10 +26,11 @@ const MAP: Record<string, KeyAction> = {
 };
 
 function isTyping(target: unknown): boolean {
-  const t = target as { tagName?: string; isContentEditable?: boolean } | null | undefined;
+  const t = target as { tagName?: string; isContentEditable?: boolean; getAttribute?: (n: string) => string | null } | null | undefined;
   if (!t) return false;
   const tag = (t.tagName ?? "").toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable === true;
+  // A slider (the swipe handle) takes the arrow keys while it has the focus.
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable === true || t.getAttribute?.("role") === "slider";
 }
 
 export function keyAction(e: KeyLike): KeyAction | null {

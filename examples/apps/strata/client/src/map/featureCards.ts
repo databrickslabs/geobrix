@@ -1,6 +1,6 @@
 // What a tooltip says about a thing on the map: a title and up to three label/value rows, from the fields the tiles and the
 // queries really carry. A field the data does not hold reads "—", never "null" and never a bare empty.
-import type { WellPoint } from "../shared";
+import type { ChangeRow, WellPoint } from "../shared";
 import { LAYER_TIPS } from "./layers";
 import type { GaugePoint } from "./liveGauges";
 
@@ -36,14 +36,40 @@ const operatorOf = (v: unknown): string => {
 const words = (s: string): string => s.replace(/_/g, " ");
 
 /** The style layer ids of a layer def are `strata-<id>[-part]`; the tiles' own layer names map to the defs. */
-export const DEF_OF_SOURCE_LAYER: Record<string, string> = { federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells" };
+export const DEF_OF_SOURCE_LAYER: Record<string, string> = { federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", change: "change" };
 
 type Props = Record<string, unknown> | null | undefined;
 
-/** The card of a vector-tile feature, by the tile layer it came from. Null for a layer the card does not know. */
-export function tileCard(sourceLayer: string, props: Props): FeatureCard | null {
+/** How far a pad is from the nearest well, in words: a distance to the metre, or that no well is within the search. */
+export function wellDistance(m: number | null | undefined): string {
+  if (m === null || m === undefined || !Number.isFinite(m)) return "none within 5 km";
+  return m < 1 ? "on the pad" : `${num(m)} m`;
+}
+
+/** The years a change polygon lies between, as the two flights of its row. */
+export function flights(r: Pick<ChangeRow, "first_year" | "last_year"> | undefined): string {
+  return r && r.first_year != null && r.last_year != null ? `${r.first_year} to ${r.last_year}` : DASH;
+}
+
+/** The card of a vector-tile feature, by the tile layer it came from. Null for a layer the card does not know. `change` finds the table row of a change polygon by its id. */
+export function tileCard(sourceLayer: string, props: Props, change?: (id: string) => ChangeRow | undefined): FeatureCard | null {
   const p = props ?? {};
   switch (sourceLayer) {
+    case "change": {
+      // The tile carries id, acres, is_pad and has_well_100m; the flights and the distance to the nearest well are in the table row.
+      const row = p.id == null ? undefined : change?.(String(p.id));
+      const pad = p.is_pad === true || p.is_pad === 1 || p.is_pad === "true";
+      const well = p.has_well_100m === true || p.has_well_100m === 1 || p.has_well_100m === "true";
+      return {
+        layer: "change",
+        title: pad ? (well ? "New pad" : "New pad, no well on record") : "New ground",
+        rows: [
+          { l: "Acres", v: num(p.acres ?? row?.acres, 1) },
+          { l: "Between", v: flights(row) },
+          { l: "Nearest well", v: row ? wellDistance(row.nearest_well_m) : DASH },
+        ],
+      };
+    }
     case "federal_land":
       return {
         layer: "surface",

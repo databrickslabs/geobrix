@@ -42,6 +42,13 @@ describe("keyAction", () => {
     expect(keyAction(key("ArrowRight", { target: { tagName: "SELECT" } }))).toBeNull();
     expect(keyAction(key("e", { target: { tagName: "DIV", isContentEditable: true } }))).toBeNull();
   });
+
+  test("the swipe handle takes the arrow keys while it has the focus, and the steps keep them otherwise", () => {
+    const slider = { tagName: "DIV", getAttribute: (n: string) => (n === "role" ? "slider" : null) };
+    expect(keyAction(key("ArrowRight", { target: slider }))).toBeNull();
+    expect(keyAction(key("ArrowLeft", { target: slider }))).toBeNull();
+    expect(keyAction(key("ArrowRight", { target: { tagName: "DIV", getAttribute: () => null } }))).toBe("next");
+  });
 });
 
 describe("attachKeys", () => {

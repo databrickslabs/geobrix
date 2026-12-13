@@ -8,6 +8,7 @@ import { Payload } from "./panels/Payload";
 import { ReplayCard } from "./panels/Replay";
 import { WhatsNew } from "./diagrams/WhatsNew";
 import { WhatsNext } from "./private/WhatsNext";
+import { ChangeCard } from "./panels/ChangeCard";
 import { MonsterCard } from "./panels/MonsterCard";
 import { ScaleCard, ScalePanel } from "./scale/ScaleViews";
 import { Registry as RegistryTable } from "./panels/Registry";
@@ -57,6 +58,7 @@ export const overlays: Record<string, ComponentType> = {
   "basin-map": ScaleCard,
   "reg-monster": MonsterCard,
   "reg-zoom": MonsterCard,
+  "ras-change": ChangeCard,
   "tel-replay": ReplayCard,
   "eng-tiles": AoiOverlay,
 };

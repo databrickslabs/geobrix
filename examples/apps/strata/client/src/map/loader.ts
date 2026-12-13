@@ -1,6 +1,6 @@
 import hero from "../../../config/hero_aoi.json";
 import type { QueryClient, Row } from "../queries/client";
-import type { LayerState, TilesetInfo, WellPoint } from "../shared";
+import type { ChangeRow, LayerState, TilesetInfo, WellPoint } from "../shared";
 import { resolveLayers, tilesetsOf } from "./layers";
 import { LruMap } from "./lru";
 
@@ -29,6 +29,15 @@ export function toWells(rows: Row[]): WellPoint[] {
     });
 }
 
+/** The change polygons' rows; a polygon with no id is left out. */
+export function toChanges(rows: Row[]): ChangeRow[] {
+  const n = (v: unknown): number | null => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+  const b = (v: unknown): boolean => v === true || v === "true" || v === 1;
+  return rows
+    .filter((r) => r.id != null && String(r.id) !== "")
+    .map((r) => ({ id: String(r.id), acres: n(r.acres), first_year: n(r.first_year), last_year: n(r.last_year), nearest_well_m: n(r.nearest_well_m), has_well_100m: b(r.has_well_100m), is_pad: b(r.is_pad) }));
+}
+
 export interface LoaderDeps {
   /** GET /api/tiles/info: the tilesets the Volume holds. */
   fetchInfo: () => Promise<Record<string, TilesetInfo>>;
@@ -53,6 +62,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   type Held<T> = { at: number; value: Promise<T> };
   let info: Held<Record<string, TilesetInfo>> | null = null;
   const wellsByAoi = new LruMap<string, Held<WellPoint[]>>(LOADER_AREAS);
+  let changeRows: Held<ChangeRow[]> | null = null;
   const layerSets = new LruMap<string, Held<LayerState>>(LOADER_AREAS);
 
   /** A held promise while it is pending or fresh; a failure is dropped so the next call asks again. */
@@ -79,6 +89,15 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       (h) => (h ? wellsByAoi.set(aoi, h) : wellsByAoi.delete(aoi)),
     );
 
+  const changes = () =>
+    hold(
+      changeRows,
+      () => queries.run("change_polygons").then((r) => toChanges(r.rows)),
+      (h) => {
+        changeRows = h;
+      },
+    );
+
   async function resolve(ids: string[], aoiWkt: string, forget: () => void): Promise<LayerState> {
     const defs = resolveLayers(ids);
     const all = await infos();
@@ -92,7 +111,15 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
         return [];
       });
     }
-    return { ids: defs.map((d) => d.id), tilesets, wells: points };
+    const state: LayerState = { ids: defs.map((d) => d.id), tilesets, wells: points };
+    // The tooltip of a change polygon reads the table: a failed query leaves the tiles to draw, and is asked again next time.
+    if (defs.some((d) => d.id === "change")) {
+      state.changes = await changes().catch(() => {
+        forget();
+        return [];
+      });
+    }
+    return state;
   }
 
   return {

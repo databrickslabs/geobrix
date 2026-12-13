@@ -6,6 +6,9 @@ import type { TilesetInfo } from "../shared";
 export const SLOPE_COLOR = "#ff8a73";
 export const SLOPE_LEGEND = "slope > 10%";
 
+/** The colour of a change polygon that is a pad with no well record within 100 m, and its legend chip. */
+export const NO_WELL_LEGEND = "pad, no well on record";
+
 /** The roads layer of the vector tileset starts at z9, so a legend chip for it has nothing to name below that. */
 export const ROADS_MINZOOM = 9;
 export const ROADS_LEGEND = "roads";
@@ -66,7 +69,8 @@ export interface LayerDef {
   id: string;
   /** The tileset that holds it; none for layers that draw from live data. */
   tileset?: string;
-  kind: "vector" | "raster" | "dem" | "none";
+  /** `compare`: the picture the second map shows on the left of the swipe, not a layer of the main map. */
+  kind: "vector" | "raster" | "dem" | "compare" | "none";
   sourceLayer?: string;
   /** Stacking order, bottom first. */
   order: number;
@@ -76,12 +80,16 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // The elevation as terrain-RGB tiles: the map lifts the ground with them (setTerrain), and the layers drape over it.
   terrain: { id: "terrain", tileset: "terrain", kind: "dem", order: -1 },
   imagery: { id: "imagery", tileset: "naip", kind: "raster", order: 0 },
+  // The older flight, drawn by a second map over this one and cut at the swipe handle.
+  naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
   hillshade: { id: "hillshade", tileset: "hillshade", kind: "raster", order: 2 },
   watersheds: { id: "watersheds", tileset: "vector_basin", kind: "vector", sourceLayer: "watersheds", order: 3 },
   surface: { id: "surface", tileset: "vector_basin", kind: "vector", sourceLayer: "federal_land", order: 4 },
   roads: { id: "roads", tileset: "vector_basin", kind: "vector", sourceLayer: "roads", order: 5 },
   pipelines: { id: "pipelines", tileset: "vector_basin", kind: "vector", sourceLayer: "pipelines", order: 6 },
+  // The ground newly disturbed between the two flights: polygons from the change task, id, acres, is_pad and has_well_100m on each.
+  change: { id: "change", tileset: "change", kind: "vector", sourceLayer: "change", order: 6.5 },
   wells: { id: "wells", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 7 },
   // Gauges are live dots from the telemetry replay, drawn by their own step.
   gauges: { id: "gauges", kind: "none", order: 8 },
@@ -99,6 +107,8 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 export const LAYER_LABELS: Record<string, string> = {
   terrain: "3D terrain",
   imagery: "Imagery",
+  naip2012: "Older flight",
+  change: "New ground",
   hillshade: "Hillshade",
   slope: SLOPE_LEGEND,
   watersheds: "Watersheds",
@@ -113,6 +123,8 @@ export const LAYER_LABELS: Record<string, string> = {
 export const LAYER_TIPS: Record<string, string> = {
   terrain: "3D terrain\nThe 10 m elevation, lifted: tilt and turn the map",
   imagery: "Imagery\nNAIP aerial photos, the latest flight",
+  naip2012: "Older flight\nThe NAIP flight before, on the left of the handle",
+  change: "New ground\nWhere the newer flight shows ground the older one did not",
   hillshade: "Hillshade\nShaded relief of the 10 m elevation",
   slope: "Slope over 10%\nCoral where the grade is 10% or more",
   watersheds: "Watersheds\nHUC-12 boundaries",
@@ -159,6 +171,16 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [{ id: "strata-terrain-shade", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.35, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
+    case "change": {
+      // A new pad with no well record within 100 m is gold; any other new pad is the lava of the story; larger disturbance is coral.
+      const pad = ["==", ["get", "is_pad"], true];
+      const well = ["==", ["get", "has_well_100m"], true];
+      const color = ["case", ["all", pad, ["!", well]], c.gold, pad, c.lava, c.coral];
+      return [
+        { id: "strata-change-fill", type: "fill", ...base, paint: { "fill-color": color, "fill-opacity": theme === "light" ? 0.55 : 0.5 } },
+        { id: "strata-change-line", type: "line", ...base, paint: { "line-color": color, "line-opacity": 0.95, "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.6 * b, 15, 1.8 * b] } },
+      ];
+    }
     case "slope":
       // The slope tiles are drawn in coral where the grade is over 10% and are clear below it.
       return [{ id: "strata-slope", type: "raster", source, paint: { "raster-opacity": 0.85, "raster-fade-duration": 150 } }];

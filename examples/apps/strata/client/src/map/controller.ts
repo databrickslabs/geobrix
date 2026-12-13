@@ -12,7 +12,7 @@ import hero from "../../../config/hero_aoi.json";
 import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
-import type { LayerState } from "../shared";
+import type { ChangeRow, LayerState, TilesetInfo } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
 import { DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, rasterCard, tileCard, wellCard, type FeatureCard } from "./featureCards";
@@ -60,6 +60,8 @@ export interface MapController {
   moveTo(view: View, jump: boolean, padding?: Padding): void;
   /** The drawn area and the outline being drawn; a fake in a test may leave it out. */
   setDrawing?(view: DrawingView): void;
+  /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
+  setCompareSplit?(split: number): void;
   resize(): void;
   destroy(): void;
 }
@@ -248,9 +250,75 @@ export const createMapController: ControllerFactory = async (container, initial)
     }
   }
 
+  // The swipe: a second map, with the older flight, sits over this one (above its picture, below the deck.gl dots) and is cut at the handle.
+  // It follows this map's camera on every move and takes no mouse.
+  let cmp: MlMap | null = null;
+  let cmpEl: HTMLElement | null = null;
+  let cmpTileset: string | null = null;
+  let cmpMode: TileSource | null = null;
+  let cmpSplit = 0.5;
+  const COMPARE_LAYER = "strata-compare";
+  const clipCompare = () => {
+    if (cmpEl) cmpEl.style.clipPath = `inset(0 ${((1 - cmpSplit) * 100).toFixed(2)}% 0 0)`;
+  };
+  const followMain = () => cmp?.jumpTo({ center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() });
+  function dropCompare(): void {
+    if (!cmp) return;
+    map.off("move", followMain);
+    map.off("resize", resizeCompare);
+    cmp.remove();
+    cmpEl?.remove();
+    cmp = null;
+    cmpEl = null;
+    cmpTileset = null;
+    cmpMode = null;
+    delete container.dataset.compare;
+  }
+  const resizeCompare = () => cmp?.resize();
+  function syncCompare(info: TilesetInfo | null, source: TileSource): void {
+    if (!info) return dropCompare();
+    if (cmp && cmpTileset === info.tileset) {
+      if (cmpMode !== source) {
+        (cmp.getSource(info.tileset) as RasterTileSource | undefined)?.setTiles(tileUrls(source, info.tileset));
+        cmpMode = source;
+      }
+      return;
+    }
+    dropCompare();
+    const el = document.createElement("div");
+    el.className = "map-compare";
+    el.setAttribute("aria-hidden", "true");
+    map.getCanvas().after(el);
+    cmpEl = el;
+    cmpTileset = info.tileset;
+    cmpMode = source;
+    cmp = new maplibregl.Map({
+      container: el,
+      style: { version: 8, sources: { [info.tileset]: sourceSpec(source, info) as never }, layers: [{ id: COMPARE_LAYER, type: "raster", source: info.tileset, paint: { "raster-fade-duration": 150 } }] },
+      center: map.getCenter(),
+      zoom: map.getZoom(),
+      pitch: map.getPitch(),
+      bearing: map.getBearing(),
+      interactive: false,
+      attributionControl: false,
+      fadeDuration: 150,
+    });
+    cmp.on("error", (e) => console.error(e.error));
+    map.on("move", followMain);
+    map.on("resize", resizeCompare);
+    clipCompare();
+    container.dataset.compare = info.tileset;
+    if (import.meta.env.DEV || /[?&]e2e=1\b/.test(window.location.search)) (window as unknown as { __strataCompare?: MlMap }).__strataCompare = cmp;
+  }
+  let changeById = new Map<string, ChangeRow>();
+
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
     const colors = PALETTE[theme];
-    const defs = resolveLayers(state.ids).filter((d) => d.tileset && state.tilesets[d.tileset]);
+    const known = resolveLayers(state.ids).filter((d) => d.tileset && state.tilesets[d.tileset]);
+    const defs = known.filter((d) => d.kind !== "compare");
+    const compareDef = known.find((d) => d.kind === "compare");
+    syncCompare(compareDef ? state.tilesets[compareDef.tileset as string] : null, source);
+    changeById = new Map((state.changes ?? []).map((r) => [r.id, r]));
     const wantLayers = defs.flatMap((d) => styleLayers(d, theme));
     const wantIds = wantLayers.map((l) => l.id as string);
     const wantSources = new Set(defs.map((d) => d.tileset as string));
@@ -337,7 +405,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     // The topmost feature of the layers that draw something to point at: the filled and stroked ones.
     if (ids.length > 0) {
       for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: ids })) {
-        const card = tileCard(f.sourceLayer ?? "", f.properties);
+        const card = tileCard(f.sourceLayer ?? "", f.properties, (id) => changeById.get(id));
         if (card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""]) return card;
       }
     }
@@ -489,6 +557,10 @@ export const createMapController: ControllerFactory = async (container, initial)
       else map.flyTo(plan.options);
     },
     setDrawing,
+    setCompareSplit(split) {
+      cmpSplit = Math.min(1, Math.max(0, split));
+      clipCompare();
+    },
     setFeatureEvents(next) {
       events = next;
     },
@@ -499,6 +571,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       cancelAnimationFrame(publishRaf);
       cancelAnimationFrame(hoverRaf);
       liveCamera.release(cameraOwner);
+      dropCompare();
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
       map.remove();

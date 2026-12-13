@@ -8,6 +8,9 @@ It writes examples/apps/strata/fixtures/ (each file under 2 MB):
 
   vector_basin.pmtiles   MVT, z5-12, layers watersheds, federal_land, pipelines, roads, wells, over the basin
   naip.pmtiles           WebP, z12-14 around the pad and the escarpment lease
+  naip_2012.pmtiles      WebP, z12-14 around the pad: the older flight, without the new pads (synthetic: refresh at integration)
+  change.pmtiles         MVT, z10-16, layer change: one polygon for each row of queries/change_polygons.json, placed around the hero lease
+                         (synthetic geometry, the real ids and acres: refresh at integration)
   hillshade.pmtiles      WebP, z8-14 around the pad and the escarpment lease
   slope.pmtiles          PNG, z8-14 around the pad and the escarpment lease
   tile_ids.json          (z, x, y, tile id) pairs from the GeoBrix Hilbert kernel, for the TypeScript port
@@ -374,7 +377,46 @@ def slope_png(t):
     return png_bytes(rgba, "RGBA")
 
 
-def naip_webp(t):
+# The change polygons: a box for each row of the real change_polygons table (its id, acres, pad flag and well flag), placed around the
+# hero lease. The geometry is synthetic (the real polygons come from the pipeline's pixels); the tile fields are the real tile's.
+CHANGE_LAYER = "change"
+CHANGE_ZOOMS = range(10, 17)
+CHANGE_FIELDS = {"id": "String", "acres": "Number", "is_pad": "Boolean", "has_well_100m": "Boolean"}
+
+
+def change_features():
+    rows = json.loads((OUT / "queries" / "change_polygons.json").read_text())
+    rng = np.random.default_rng(20261212)
+    margin = 0.05
+    feats = []
+    for r in sorted(rows, key=lambda r: r["id"]):
+        side = math.sqrt(float(r["acres"]) * 4046.86)
+        cx = rng.uniform(HERO_BOX[0] - margin, HERO_BOX[2] + margin)
+        cy = rng.uniform(HERO_BOX[1] - margin, HERO_BOX[3] + margin)
+        dlat = side / 110574 / 2
+        dlon = side / (111320 * math.cos(math.radians(cy))) / 2
+        feats.append({"geom": box(cx - dlon, cy - dlat, cx + dlon, cy + dlat), "props": {"id": r["id"], "acres": round(float(r["acres"]), 3), "is_pad": bool(r["is_pad"]), "has_well_100m": bool(r["has_well_100m"])}})
+    return feats
+
+
+CHANGE = change_features()
+
+
+def _check_change_fields():
+    """The change tile's properties are the change task's (`lakeflow/tiles/_change.py` CHANGE_ATTRS): the fixture carries those and no others."""
+    import re
+
+    src = (Path(__file__).resolve().parents[4] / "examples/notebooks/strata/lakeflow/tiles/_change.py").read_text()
+    block = src[src.index("CHANGE_ATTRS = ("):]
+    block = block[: block.index("\n\n")]
+    real = dict(re.findall(r'\("(\w+)",\s*"\w+",\s*"(\w+)"\)', block))
+    assert real == CHANGE_FIELDS, (real, CHANGE_FIELDS)
+
+
+_check_change_fields()
+
+
+def naip_webp(t, flight=2024):
     lon, lat = tile_grid(t)
     h = dem(lon, lat)
     shade, _ = hillshade_array(t)
@@ -390,6 +432,16 @@ def naip_webp(t):
         rgb[mask] = [0.78, 0.74, 0.68]
     road = abs(lat - (hy + 0.4 * (lon - hx))) < 0.00012
     rgb[road] = [0.82, 0.8, 0.76]
+    if flight >= 2024:
+        # The new pads are bare pale ground in the newer flight, and not there in the older one.
+        west, south, east, north = lon.min(), lat.min(), lon.max(), lat.max()
+        for f in CHANGE:
+            if not f["props"]["is_pad"]:
+                continue
+            x0, y0, x1, y1 = f["geom"].bounds
+            if x1 < west or x0 > east or y1 < south or y0 > north:
+                continue
+            rgb[(lon >= x0) & (lon <= x1) & (lat >= y0) & (lat <= y1)] = [0.80, 0.76, 0.69]
     return webp_bytes((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB", 40)
 
 
@@ -415,14 +467,29 @@ def build_terrain():
     print(f"terrain.pmtiles {size} bytes, {len(tiles)} tiles")
 
 
-def build_raster(name, zooms, tile_type, render):
+def build_change():
+    """change.pmtiles: the change polygons as one MVT layer, gzip, z10-16 (as the pipeline's tiles_mvt writes them)."""
+    merc = {CHANGE_LAYER: [{"geom": to_merc(f["geom"]), "props": f["props"]} for f in CHANGE]}
+    west, south, east, north = (min(f["geom"].bounds[0] for f in CHANGE), min(f["geom"].bounds[1] for f in CHANGE), max(f["geom"].bounds[2] for f in CHANGE), max(f["geom"].bounds[3] for f in CHANGE))
+    tiles = {}
+    for z in CHANGE_ZOOMS:
+        for t in mercantile.tiles(west, south, east, north, [z]):
+            data = mvt_tile(t.z, t.x, t.y, merc)
+            if data is not None:
+                tiles[zxy_to_tileid(t.z, t.x, t.y)] = gzip.compress(data, 9)
+    meta = {"name": "change", "format": "pbf", "vector_layers": [{"id": CHANGE_LAYER, "fields": CHANGE_FIELDS}]}
+    size = write_archive(OUT / "change.pmtiles", tiles, TileType.MVT, Compression.GZIP, min(CHANGE_ZOOMS), max(CHANGE_ZOOMS), (west, south, east, north), meta)
+    print(f"change.pmtiles {size} bytes, {len(tiles)} tiles")
+
+
+def build_raster(name, zooms, tile_type, render, bboxes=RASTER_BBOXES):
     tiles = {}
     for z in zooms:
-        for bbox in RASTER_BBOXES:
+        for bbox in bboxes:
             for t in mercantile.tiles(*bbox, [z]):
                 tiles[zxy_to_tileid(t.z, t.x, t.y)] = render(t)
     meta = {"name": name, "format": "webp" if tile_type == TileType.WEBP else "png"}
-    union = (min(b[0] for b in RASTER_BBOXES), min(b[1] for b in RASTER_BBOXES), max(b[2] for b in RASTER_BBOXES), max(b[3] for b in RASTER_BBOXES))
+    union = (min(b[0] for b in bboxes), min(b[1] for b in bboxes), max(b[2] for b in bboxes), max(b[3] for b in bboxes))
     size = write_archive(OUT / f"{name}.pmtiles", tiles, tile_type, Compression.NONE, min(zooms), max(zooms), union, meta)
     print(f"{name}.pmtiles {size} bytes, {len(tiles)} tiles")
 
@@ -518,6 +585,8 @@ def main():
     build_raster("hillshade", range(8, 15), TileType.WEBP, hillshade_webp)
     build_raster("slope", range(8, 15), TileType.PNG, slope_png)
     build_raster("naip", range(12, 15), TileType.WEBP, naip_webp)
+    build_raster("naip_2012", range(12, 15), TileType.WEBP, lambda t: naip_webp(t, 2012), (RASTER_BBOX,))
+    build_change()
     build_terrain()
     write_tile_ids()
     write_queries(per_zoom)

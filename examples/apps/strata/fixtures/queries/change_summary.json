@@ -1,0 +1,20 @@
+[
+ {
+  "aoi_name": "escarpment",
+  "since_year": 2012,
+  "to_year": 2024,
+  "disturbed_acres_new": 0,
+  "new_pads": 0,
+  "pads_without_well_100m": 0,
+  "note": null
+ },
+ {
+  "aoi_name": "hero",
+  "since_year": 2012,
+  "to_year": 2024,
+  "disturbed_acres_new": 85.82,
+  "new_pads": 25,
+  "pads_without_well_100m": 9,
+  "note": null
+ }
+]

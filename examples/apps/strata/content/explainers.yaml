@@ -186,6 +186,17 @@ ras-stats:
     facts: [{ v: "10 m", l: "DEM pixel" }, { v: "30 m", l: "land-cover pixel" }, { v: "2.0 s", l: "preset-lease report", size: "screening" }, { v: "15 s", l: "drawn-area report", size: "screening" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
+ras-change:
+  headline: "New ground, *before and after*"
+  lead: The same ground in two NAIP flights. Drag the handle to uncover the older one; the lit polygons are ground the newer flight shows and the older one does not. Hover one for its size and nearest well.
+  hood:
+    headline: "Change found by comparing flights"
+    sentence: "GeoBrix compares two NAIP flights in 2.4 m blocks, and the product turns what changed into polygons."
+    side: geobrix
+    icon: function
+    facts: [{ v: "2.4 m", l: "block size" }, { v: "267,850", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
 tel-zerobus:
   headline: "Straight into Delta, *no new system*"
   lead: Gauge readings are pushed into a table with no message bus to run. Streaming silver builds the geometry downstream.

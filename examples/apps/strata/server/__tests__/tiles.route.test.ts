@@ -543,8 +543,8 @@ describe("the types of the Strata tilesets", () => {
   const CONTENT_TYPE: Record<string, string> = { mvt: "application/vnd.mapbox-vector-tile", webp: "image/webp", png: "image/png" };
 
   test("the data lane writes the imagery and the hillshade as WebP, the slope overlay as PNG and the vector pyramid as MVT", () => {
-    expect(TILESET_TYPES).toEqual({ vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png", terrain: "png" });
-    expect(TILESETS).toEqual(["vector_basin", "naip", "hillshade", "slope", "terrain"]);
+    expect(TILESET_TYPES).toEqual({ vector_basin: "mvt", naip: "webp", hillshade: "webp", slope: "png", terrain: "png", naip_2012: "webp", change: "mvt" });
+    expect(TILESETS).toEqual(["vector_basin", "naip", "hillshade", "slope", "terrain", "naip_2012", "change"]);
   });
 
   test.each(Object.entries(TILESET_TYPES))("%s: the Volume path answers with the content type of its archive (%s)", async (tileset, type) => {

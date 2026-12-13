@@ -398,7 +398,7 @@ describe("each raster step points at the lease its subject is on", () => {
 
   test("every raster step names its lease, and the terrain, slope and viewshed beats are on Lease B", () => {
     // Each raster step and the lease its subject is on: the terrain, slope and viewshed are Lease B, the change since 2012 is Lease A.
-    const LEASE: Record<string, string> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment" };
+    const LEASE: Record<string, string> = { "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero" };
     expect(rasterSteps.map((s) => s.id)).toEqual(Object.keys(LEASE));
     for (const s of rasterSteps) expect(s.lease, s.id).toBe(LEASE[s.id]);
   });
@@ -407,7 +407,9 @@ describe("each raster step points at the lease its subject is on", () => {
     for (const s of rasterSteps) {
       const e = explainers[s.explainer!];
       const text = [e.headline, e.lead, e.hood!.headline, e.hood!.sentence, ...(s.drawer ?? []).flatMap((d) => [d.headline ?? "", d.sentence ?? ""])].join(" . ");
-      expect(text, s.id).toMatch(/Lease B/);
+      // A step on the steep lease says so; the change step is on Lease A, and its copy speaks of neither the grade nor the lease.
+      if (s.lease === "escarpment") expect(text, s.id).toMatch(/Lease B/);
+      else expect(text, s.id).not.toMatch(STEEP);
       // A sentence that names Lease A and steep ground together would put the slope on the flat lease.
       for (const sentence of text.split(/(?<=[.!?;])\s+/)) {
         if (/Lease A/.test(sentence) && STEEP.test(sentence)) expect(sentence, `${s.id}: Lease A is the flat lease`).toMatch(/\b(flat|floor)\b/i);

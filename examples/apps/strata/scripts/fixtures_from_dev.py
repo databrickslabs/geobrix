@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RASTER = {"slope_gt_10pct_acres", "disturbed_acres", "mean_slope_pct", "min_elevation_m", "max_elevation_m", "mean_elevation_m"}
 
 
-def run(profile: str, warehouse: str, statement: str) -> list[dict]:
+def run(profile: str, warehouse: str, statement: str, typed: bool = False) -> list[dict]:
     body = json.dumps({"warehouse_id": warehouse, "statement": statement, "wait_timeout": "50s", "on_wait_timeout": "CONTINUE", "format": "JSON_ARRAY", "disposition": "INLINE"})
 
     def call(*args):
@@ -42,7 +42,19 @@ def run(profile: str, warehouse: str, statement: str) -> list[dict]:
     if r["status"]["state"] != "SUCCEEDED":
         raise SystemExit(f"statement did not succeed: {r['status']}")
     cols = [c["name"] for c in r["manifest"]["schema"]["columns"]]
-    return [dict(zip(cols, row)) for row in r.get("result", {}).get("data_array", [])]
+    kinds = [c.get("type_name", "") for c in r["manifest"]["schema"]["columns"]]
+
+    def cell(v, kind):
+        # The statement API gives text; with `typed` the numbers and booleans are what their column says they are, and a NULL stays null.
+        if not typed or v is None:
+            return v
+        if kind in ("INT", "LONG", "SHORT", "BYTE", "DOUBLE", "FLOAT", "DECIMAL"):
+            return number(v)
+        if kind == "BOOLEAN":
+            return v == "true"
+        return v
+
+    return [dict(zip(cols, (cell(v, k) for v, k in zip(row, kinds)))) for row in r.get("result", {}).get("data_array", [])]
 
 
 def number(v: str) -> float | int:
@@ -63,16 +75,35 @@ def scale_fixtures(profile: str, warehouse: str, schema: str) -> None:
         print(f"{table}: {len(out)} rows")
 
 
+def raster_fixtures(profile: str, warehouse: str, schema: str) -> None:
+    """fixtures/queries/change_summary.json, change_polygons.json (every column but the geometry), viewshed_summary.json and aoi_products.json:
+    the raster act's tables as they are today."""
+    queries = {
+        "change_summary": f"SELECT * FROM {schema}.change_summary ORDER BY aoi_name",
+        "change_polygons": f"SELECT id, acres, ndvi_drop, first_year, last_year, nearest_well_m, has_well_100m, is_pad, window_name FROM {schema}.change_polygons ORDER BY id",
+        "viewshed_summary": f"SELECT * FROM {schema}.viewshed_summary",
+        "aoi_products": f"SELECT * FROM {schema}.aoi_products ORDER BY aoi_name, kind",
+    }
+    for name, sql in queries.items():
+        rows = run(profile, warehouse, sql, typed=True)
+        (ROOT / "fixtures" / "queries" / f"{name}.json").write_text(json.dumps(rows, indent=1) + "\n")
+        print(f"{name}: {len(rows)} rows")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["all", "scale"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json)")
+    ap.add_argument("--only", choices=["all", "scale", "raster"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--schema", default="geospatial_docs.strata")
     a = ap.parse_args()
+    if a.only == "raster":
+        raster_fixtures(a.profile, a.warehouse, a.schema)
+        return
     scale_fixtures(a.profile, a.warehouse, a.schema)
     if a.only == "scale":
         return
+    raster_fixtures(a.profile, a.warehouse, a.schema)
 
     wells_out, reports = [], {}
     for name, report_file in (("hero", "screen_aoi.json"), ("escarpment", "screen_aoi_escarpment.json")):

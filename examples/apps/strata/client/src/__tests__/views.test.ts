@@ -37,7 +37,7 @@ const fitOf = (box: (typeof BOXES)["hero"], width: number, height: number, pad: 
 
 // Each raster beat is about the lease where its subject is: the ground is flat on Lease A (the hero), which holds every asset class
 // and the operators, and the change detection; the steep ground (the slope, the terrain, the viewshed) is Lease B (the escarpment).
-const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "eng-tiles": "hero" };
+const STEP_LEASE: Record<string, "hero" | "escarpment"> = { "reg-zoom": "hero", "ras-tiles": "escarpment", "ras-terrain": "escarpment", "ras-stats": "escarpment", "ras-change": "hero", "eng-tiles": "hero" };
 
 describe("the views that show the AOI", () => {
   const AOI_STEPS = Object.keys(STEP_LEASE);
@@ -53,11 +53,13 @@ describe("the views that show the AOI", () => {
   test("a step that names a lease in the script is a step the test maps to that lease, and the raster steps all name theirs", () => {
     for (const [id, step] of steps) if (step.lease) expect(STEP_LEASE[id], id).toBe(step.lease);
     for (const id of ["ras-tiles", "ras-terrain", "ras-stats"]) expect(steps.get(id)!.lease, id).toBe("escarpment");
+    expect(steps.get("ras-change")!.lease).toBe("hero");
   });
 
   test("no raster step is about Lease A's slope: the slope, terrain and viewshed beats are on the steep lease", () => {
     for (const s of steps.values()) {
-      if (!s.id.startsWith("ras-") || s.kind === "architecture") continue;
+      // The change since the older flight is Lease A's: the flat lease, with the wells.
+      if (!s.id.startsWith("ras-") || s.kind === "architecture" || s.id === "ras-change") continue;
       expect(s.lease, s.id).toBe("escarpment");
       expect(JSON.stringify(s.view?.center), s.id).toBe(JSON.stringify([BOXES.escarpment.centre[0], BOXES.escarpment.centre[1]].map((n) => Math.round(n * 1e4) / 1e4)));
     }

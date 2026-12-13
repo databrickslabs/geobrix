@@ -216,6 +216,15 @@ export const SIZE_KEYS: Record<string, (m: ScaleModel) => string | null> = {
     const t = find(m, "telemetry_raw");
     return t?.rows ? `over ${t.rows.toLocaleString("en-US")} readings` : null;
   },
+  /** What the change is found in: the older flight's pixels, and what the comparison made of them. */
+  change: (m) => {
+    const old = find(m, "raw/naip_change");
+    const pieces = find(m, "change_pieces");
+    const polys = find(m, "change_polygons");
+    return old?.pixels && old.bytes && pieces?.rows && polys?.rows
+      ? `found in ${fmtCount(old.pixels)} pixels of the older flight (${fmtBytes(old.bytes)}): ${fmtCount(pieces.rows)} pieces, ${fmtCount(polys.rows)} polygons`
+      : null;
+  },
   /** Building the tiles of the basin. */
   build: (m) => {
     const t = find(m, "tiles/vector_basin.pmtiles");

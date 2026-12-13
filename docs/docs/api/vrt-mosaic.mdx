@@ -279,6 +279,8 @@ them, and a read at a level reads each member's own overview at that factor. Thi
 - **A warped member has the overviews GDAL makes from its source**, a warp of each source overview. A source with no
   overviews gives its warped member none.
 - **One member with no overviews means the mosaic lists none.** Its VRT is the same, byte for byte, as before.
+- **A merge lists none.** `merge_by_key` and the merge aggregates stream through a VRT of their own, which only the
+  COG conversion reads. The merged COG builds its own full pyramid, whatever overviews the members hold.
 - **The header scan reads the factors, so no file is opened again.** Over 625 local COGs (1006 px, overviews
   `2 4 8`), a mint took 0.7 to 2 s on two machines. A mint that does not read the factors took the same time.
 

@@ -738,6 +738,9 @@ def _stream_entries(
     # values), matching method="last" nodata handling in the in-RAM path.
     # The mosaic carries a mask band only where the group had one; a tile with an alpha band was
     # rewritten with its validity as its mask so that it is composited by it, not by that band.
+    # No overview list (``overview_factors``), unlike mint_vrt and the writer's index: this VRT is read once, by the
+    # COG conversion, and GDAL's COG driver reuses a source's overviews, so members sharing only 2 would leave the
+    # merged COG with level 2 alone instead of the pyramid it builds (tested in test_core_agg).
     extra = {"windows": windows} if any(w is not None for w in windows) else {}
     vrt_path = _build_mosaic_vrt(
         tile_paths, scratch, vrt_paths="absolute", carry_mask=group_masked, **extra

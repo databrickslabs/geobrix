@@ -11,18 +11,22 @@ const ROWS: ProductRow[] = [
   { aoi: "escarpment", kind: "naip", path: "/Volumes/cat/sch/products/escarpment/naip.tif", bytes: 137_000_000 },
 ];
 
-function source(seen: string[] = []): ProductSource {
+function source(seen: string[] = [], heads: string[] = []): ProductSource {
   return {
     async open(path) {
       seen.push(path);
       return { body: Readable.from([TIF]), length: TIF.length };
     },
+    async head(path) {
+      heads.push(path);
+      return { length: TIF.length };
+    },
   };
 }
 
-async function serve(rows: ProductRow[], src: ProductSource) {
+async function serve(rows: ProductRow[], src: ProductSource, root?: string) {
   const app = express();
-  registerProductRoutes(app, makeProducts({ table: async () => rows, source: src }));
+  registerProductRoutes(app, makeProducts({ table: async () => rows, source: src, root }));
   const server = await new Promise<import("node:http").Server>((r) => {
     const x = app.listen(0, () => r(x));
   });
@@ -88,8 +92,8 @@ describe("a client cannot name a path", () => {
   });
 
   test("the words that name a product are plain lower-case words", () => {
-    for (const ok of ["hero", "escarpment", "dem", "naip_2024"]) expect(PRODUCT_NAME.test(ok), ok).toBe(true);
-    for (const bad of ["", "..", "a/b", "A", "1a", "a.b", "a b", "a\n", "a".repeat(40)]) expect(PRODUCT_NAME.test(bad), JSON.stringify(bad)).toBe(false);
+    for (const ok of ["hero", "escarpment", "dem", "naip_2024", "a".repeat(32)]) expect(PRODUCT_NAME.test(ok), ok).toBe(true);
+    for (const bad of ["", "..", "a/b", "A", "1a", "a.b", "a b", "a\n", "a".repeat(33), "a".repeat(40)]) expect(PRODUCT_NAME.test(bad), JSON.stringify(bad)).toBe(false);
   });
 });
 
@@ -121,6 +125,72 @@ describe("what the table may name", () => {
     } finally {
       close();
     }
+  });
+});
+
+describe("a row opens only its own file, in the app's own folder", () => {
+  test("a row whose path is the file of another lease or kind is not opened", async () => {
+    const seen: string[] = [];
+    const rows: ProductRow[] = [
+      { aoi: "hero", kind: "dem", path: "/Volumes/cat/sch/products/escarpment/dem.tif", bytes: 1 },
+      { aoi: "hero", kind: "naip", path: "/Volumes/cat/sch/products/hero/dem.tif", bytes: 1 },
+    ];
+    const { base, close } = await serve(rows, source(seen));
+    try {
+      expect((await fetch(`${base}/api/products/hero/dem`)).status).toBe(403);
+      expect((await fetch(`${base}/api/products/hero/naip`)).status).toBe(403);
+      expect((await fetch(`${base}/api/products/hero/dem`, { method: "HEAD" })).status).toBe(403);
+      expect(seen).toEqual([]);
+    } finally {
+      close();
+    }
+  });
+
+  test("with the app's folder set, another schema's products Volume is not opened", async () => {
+    const seen: string[] = [];
+    const rows: ProductRow[] = [
+      { aoi: "hero", kind: "dem", path: "/Volumes/cat/other/products/hero/dem.tif", bytes: 1 },
+      { aoi: "hero", kind: "naip", path: "/Volumes/cat/sch/products/hero/naip.tif", bytes: 1 },
+    ];
+    const { base, close } = await serve(rows, source(seen), "/Volumes/cat/sch/products/");
+    try {
+      expect((await fetch(`${base}/api/products/hero/dem`)).status).toBe(403);
+      expect((await fetch(`${base}/api/products/hero/naip`)).status).toBe(200);
+      expect(seen).toEqual(["/Volumes/cat/sch/products/hero/naip.tif"]);
+    } finally {
+      close();
+    }
+  });
+});
+
+describe("a HEAD says whether the download would work, and reads no bytes", () => {
+  test("answers the headers and the size of the file, and opens nothing", async () => {
+    const seen: string[] = [];
+    const heads: string[] = [];
+    const { base, close } = await serve(ROWS, source(seen, heads));
+    try {
+      const res = await fetch(`${base}/api/products/hero/dem`, { method: "HEAD" });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("image/tiff");
+      expect(res.headers.get("content-length")).toBe(String(TIF.length));
+      expect((await res.arrayBuffer()).byteLength).toBe(0);
+      expect(seen).toEqual([]);
+      expect(heads).toEqual(["/Volumes/cat/sch/products/hero/dem.tif"]);
+      expect((await fetch(`${base}/api/products/escarpment/naip`, { method: "HEAD" })).status).toBe(200);
+      expect((await fetch(`${base}/api/products/nobody/dem`, { method: "HEAD" })).status).toBe(404);
+      expect((await fetch(`${base}/api/products/..%2Fx/dem`, { method: "HEAD" })).status).toBe(400);
+    } finally {
+      close();
+    }
+  });
+
+  test("the Files API is asked with a HEAD, and a missing file is a 404", async () => {
+    const methods: string[] = [];
+    const mk = (status: number) => filesApiSource({ host: "https://h", authHeaders: async () => new Headers(), fetch: (async (_u: string, init: RequestInit) => (methods.push(String(init.method)), new Response(null, { status, headers: { "content-length": "99" } }))) as unknown as typeof fetch });
+    expect(await mk(200).head("/Volumes/c/s/products/hero/dem.tif")).toEqual({ length: 99 });
+    expect(methods).toEqual(["HEAD"]);
+    await expect(mk(404).head("/Volumes/c/s/products/hero/dem.tif")).rejects.toMatchObject({ status: 404 });
+    await expect(mk(500).head("/Volumes/c/s/products/hero/dem.tif")).rejects.toMatchObject({ status: 502 });
   });
 });
 

@@ -7,7 +7,7 @@
   "runs": 5,
   "cell_id": "c-2591_798",
   "measured_at": "2026-12-13T03:30:17Z",
-  "note": "Medians of 5 warm reads, measured on the dev workspace from a laptop (network included)."
+  "note": "Medians of 5 warm reads, measured from a laptop (network included)."
  },
  {
   "engine": "rt",
@@ -17,7 +17,7 @@
   "runs": 5,
   "cell_id": "c-2591_798",
   "measured_at": "2026-12-13T03:30:17Z",
-  "note": "Medians of 5 warm reads, measured on the dev workspace from a laptop (network included)."
+  "note": "Medians of 5 warm reads, measured from a laptop (network included)."
  },
  {
   "engine": "lakebase",
@@ -27,6 +27,6 @@
   "runs": 5,
   "cell_id": "c-2591_798",
   "measured_at": "2026-12-13T03:30:17Z",
-  "note": "Medians of 5 warm reads, measured on the dev workspace from a laptop (network included)."
+  "note": "Medians of 5 warm reads, measured from a laptop (network included)."
  }
 ]

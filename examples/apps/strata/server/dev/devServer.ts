@@ -98,6 +98,10 @@ const standIn: ProductSource = {
     const data = readFileSync(file);
     return { body: Readable.from([data]), length: data.length };
   },
+  async head(volumePath) {
+    const m = /\/products\/([a-z0-9_]+)\/([a-z0-9_]+)\.tif$/.exec(volumePath);
+    return { length: m ? readFileSync(path.join(FIXTURES, "products", `${m[1]}_${m[2]}.tif`)).length : null };
+  },
 };
 registerProductRoutes(app, makeProducts({ table: async () => productRows.map((r) => ({ aoi: r.aoi_name, kind: r.kind, path: `/Volumes/strata/strata/products/${r.aoi_name}/${r.kind}.tif`, bytes: r.bytes })), source: standIn }));
 // The times of the three reads are the ones measured live on the dev workspace (scripts/measure_screening.py), not times of these fakes.

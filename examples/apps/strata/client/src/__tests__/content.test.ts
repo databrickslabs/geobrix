@@ -437,3 +437,21 @@ describe("a fact tile reads on its own, without the sentence next to it", () => 
     for (const c of cards) for (const f of c.facts) expect(f.l, `${c.where}: ${f.v} ${f.l}`).not.toMatch(NEEDS_THE_SENTENCE);
   });
 });
+
+describe("the terrain step says what it does to the ground", () => {
+  const terrain = acts.flatMap((a) => a.steps).find((s) => s.id === "ras-terrain")!;
+
+  test("the height exaggeration it states is the one the map applies", async () => {
+    const { TERRAIN_EXAGGERATION } = await import("../map/layers");
+    const said = `${TERRAIN_EXAGGERATION} times taller`;
+    const e = explainers["ras-terrain"];
+    expect([e.lead, e.hood!.sentence], "the explainer").toEqual([expect.stringContaining(said), expect.stringContaining(said)]);
+    expect((terrain.drawer ?? []).find((d) => d.target === "terrain")!.sentence).toContain(said);
+    for (const facts of [e.hood!.facts, (terrain.drawer ?? []).find((d) => d.target === "terrain")!.facts!]) expect(facts.map((f) => f.v)).toContain(`${TERRAIN_EXAGGERATION}x`);
+  });
+
+  test("it opens tilted to about 60 degrees", () => {
+    expect(terrain.view!.pitch).toBeGreaterThanOrEqual(55);
+    expect(terrain.view!.pitch).toBeLessThanOrEqual(65);
+  });
+});

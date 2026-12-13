@@ -2,6 +2,9 @@ import type { TileSource } from "../shell/Footer";
 import { tileUrls } from "./pmtilesSource";
 import type { TilesetInfo } from "../shared";
 
+/** How much taller the lifted ground is drawn than it is: the 10 m DEM is a gentle grade, so the form needs it. The terrain step says the number (a test keeps them equal). */
+export const TERRAIN_EXAGGERATION = 1.6;
+
 /** The colour of the slope tiles (coral) and its legend chip. */
 export const SLOPE_COLOR = "#ff8a73";
 export const SLOPE_LEGEND = "slope > 10%";
@@ -76,7 +79,8 @@ export interface LayerDef {
   /** The tileset that holds it; none for layers that draw from live data. */
   tileset?: string;
   /** `compare`: the picture the second map shows on the left of the swipe, not a layer of the main map. */
-  kind: "vector" | "raster" | "dem" | "compare" | "cells" | "none";
+  /** `relief`: the shading of terrain-RGB tiles alone, with the ground left flat. */
+  kind: "vector" | "raster" | "dem" | "relief" | "compare" | "cells" | "none";
   sourceLayer?: string;
   /** Stacking order, bottom first. */
   order: number;
@@ -85,6 +89,8 @@ export interface LayerDef {
 export const LAYER_DEFS: Record<string, LayerDef> = {
   // The elevation as terrain-RGB tiles: the map lifts the ground with them (setTerrain), and the layers drape over it.
   terrain: { id: "terrain", tileset: "terrain", kind: "dem", order: -1 },
+  // The relief shaded from the elevation tiles (which cover the whole basin), where the hillshade tiles stop at the edge of their own window.
+  relief: { id: "relief", tileset: "terrain", kind: "relief", order: 1.2 },
   imagery: { id: "imagery", tileset: "naip", kind: "raster", order: 0 },
   // The older flight, drawn by a second map over this one and cut at the swipe handle.
   naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
@@ -119,6 +125,7 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 /** What a layer is called in the layer list, where it has a marker. */
 export const LAYER_LABELS: Record<string, string> = {
   terrain: "3D terrain",
+  relief: "Shaded relief",
   imagery: "Imagery",
   naip2012: "Older flight",
   viewshed: "Viewshed",
@@ -139,12 +146,13 @@ export const LAYER_LABELS: Record<string, string> = {
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
   terrain: "3D terrain\nThe 10 m elevation, lifted: tilt and turn the map",
+  relief: "Shaded relief\nThe 10 m elevation, shaded",
   imagery: "Imagery\nNAIP aerial photos, the latest flight",
   viewshed: "Viewshed\nThe ground a structure on the pad can be seen from",
   isobands: "Elevation bands\nThe ground between two heights: 50 m bands on a lease, 200 m over the basin",
   contours: "Contours\nA line at each height step: 10 m on a lease, 50 m over the basin",
   naip2012: "Older flight\nThe NAIP flight before, on the left of the handle",
-  screening: "Screened cells\nEach square holds how many of eight classes of asset: wells, pipelines, tanks, power lines, buildings, roads, leases",
+  screening: "Screened cells\nEach square holds how many of eight classes of asset: active wells, permitted wells, pipelines, tanks, power lines, buildings, roads, leases",
   change: "New ground\nWhere the newer flight shows ground the older one did not",
   hillshade: "Hillshade\nShaded relief of the 10 m elevation",
   slope: "Slope over 10%\nCoral where the grade is 10% or more",
@@ -190,6 +198,8 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
     case "terrain":
       // The relief shaded from the heights, over the picture: it gives the lifted ground its form.
       return [{ id: "strata-terrain-shade", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.35, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
+    case "relief":
+      return [{ id: "strata-relief", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "change": {

@@ -81,7 +81,7 @@ try:
 except Exception as e:
     result["lakebase"] = {"error": f"{type(e).__name__}: {str(e)[:300]}"}
 when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-short = "Medians of 5 warm reads, measured on the dev workspace from a laptop (network included)."
+short = "Medians of 5 warm reads, measured from a laptop (network included)."
 rows = []
 for k in ("dbsql", "rt", "lakebase"):
     r = result[k] if isinstance(result.get(k), dict) else {}

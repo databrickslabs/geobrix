@@ -74,10 +74,9 @@ export function tileCard(sourceLayer: string, props: Props, change?: (id: string
       // The tile carries id, acres, is_pad and has_well_100m; the flights and the distance to the nearest well are in the table row.
       const row = p.id == null ? undefined : change?.(String(p.id));
       const pad = p.is_pad === true || p.is_pad === 1 || p.is_pad === "true";
-      const well = p.has_well_100m === true || p.has_well_100m === 1 || p.has_well_100m === "true";
       return {
         layer: "change",
-        title: pad ? (well ? "New pad" : "New pad, no well on record") : "New ground",
+        title: pad ? "New pad" : "New ground",
         rows: [
           { l: "Acres", v: num(p.acres ?? row?.acres, 1) },
           { l: "Between", v: flights(row) },
@@ -114,7 +113,7 @@ export function tileCard(sourceLayer: string, props: Props, change?: (id: string
   }
 }
 
-/** The viewshed layer under the mouse: what the colour means, and the numbers of the pad's `viewshed_summary` row. */
+/** The viewshed layer under a visible pixel: what the colour means, and the numbers of the pad's `viewshed_summary` row. */
 export function viewshedCard(v: ViewshedRow): FeatureCard {
   return {
     layer: "viewshed",
@@ -122,7 +121,19 @@ export function viewshedCard(v: ViewshedRow): FeatureCard {
     rows: [
       { l: "Can see the pad", v: `${num(v.visible_acres)} acres` },
       { l: "Structure", v: `${num(v.observer_height_m, 1)} m tall` },
-      { l: "Looked at from", v: `up to ${num(v.radius_km)} km` },
+      { l: "Reach", v: `${num(v.radius_km)} km` },
+    ],
+  };
+}
+
+/** Ground inside the ring that the pad cannot be seen from. */
+export function notVisibleCard(v: ViewshedRow): FeatureCard {
+  return {
+    layer: "viewshed",
+    title: "Not visible from the pad",
+    rows: [
+      { l: "Structure", v: `${num(v.observer_height_m, 1)} m tall` },
+      { l: "Reach", v: `${num(v.radius_km)} km` },
     ],
   };
 }

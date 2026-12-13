@@ -12,6 +12,10 @@ const summary = fx<{ aoi_name: string; since_year: number; to_year: number; dist
 const polygons = fx<{ id: string; acres: number; first_year: number; last_year: number; nearest_well_m: number | null; is_pad: boolean; has_well_100m: boolean }[]>("change_polygons.json");
 
 interface Mlmap {
+  getPitch(): number;
+  getBearing(): number;
+  _listeners?: Record<string, unknown[]>;
+  getContainer(): HTMLElement;
   getZoom(): number;
   getCenter(): { lng: number; lat: number };
   project(p: [number, number]): { x: number; y: number };
@@ -83,7 +87,9 @@ test("hovering a change polygon says its acres, the flights it lies between and 
   await page.waitForTimeout(1500);
   const hit = await page.evaluate(() => {
     const m = (window as unknown as { __strataMap: Mlmap }).__strataMap;
-    const f = m.queryRenderedFeatures(undefined, { layers: ["strata-change-fill"] });
+    // Only the newer flight's side (the right of the handle, clear of the card) shows the polygons.
+    const el = document.querySelector(".map-surface") as HTMLElement;
+    const f = m.queryRenderedFeatures([[el.clientWidth * 0.55, 40], [el.clientWidth - 400, el.clientHeight - 40]] as never, { layers: ["strata-change-fill"] } as never);
     const best = [...f].sort((a, b) => Number(b.properties.acres) - Number(a.properties.acres))[0];
     return best ? { id: String(best.properties.id), acres: Number(best.properties.acres) } : null;
   });
@@ -94,7 +100,7 @@ test("hovering a change polygon says its acres, the flights it lies between and 
     const m = (window as unknown as { __strataMap: Mlmap }).__strataMap;
     const el = document.querySelector(".map-surface") as HTMLElement;
     const w = el.clientWidth, h = el.clientHeight;
-    for (let y = 40; y < h - 40; y += 6) for (let x = 40; x < w - 40; x += 6) {
+    for (let y = 40; y < h - 40; y += 6) for (let x = w * 0.55; x < w - 400; x += 6) {
       const f = m.queryRenderedFeatures([x, y] as never, { layers: ["strata-change-fill"] } as never);
       if (f.some((q) => String(q.properties.id) === id)) {
         const r = el.getBoundingClientRect();
@@ -112,4 +118,75 @@ test("hovering a change polygon says its acres, the flights it lies between and 
   await expect(tip).toContainText(`${row.first_year} to ${row.last_year}`);
   await expect(tip).toContainText(row.nearest_well_m === null ? "none within 5 km" : row.nearest_well_m < 1 ? "on the pad" : "m");
   await expect(tip).toContainText(row.is_pad ? "New pad" : "New ground");
+});
+
+const camera = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { __strataMap: Mlmap; __strataCompare: Mlmap };
+    const f = (m: Mlmap) => ({ pitch: m.getPitch(), bearing: m.getBearing(), zoom: m.getZoom(), lng: m.getCenter().lng, lat: m.getCenter().lat });
+    return { main: f(w.__strataMap), cmp: f(w.__strataCompare) };
+  });
+
+test("the second map takes the first one's pitch and bearing as well as its centre and zoom, whatever moves the first", async ({ page }) => {
+  await open(page);
+  for (const [pitch, bearing] of [[40, 33], [10, -70], [0, 0]]) {
+    await page.evaluate(([p, b]) => (window as unknown as { __strataMap: Mlmap & { jumpTo(o: unknown): void } }).__strataMap.jumpTo({ pitch: p, bearing: b, zoom: 13.2 }), [pitch, bearing]);
+    await page.waitForFunction(([p, b]) => Math.abs((window as unknown as { __strataCompare: Mlmap }).__strataCompare.getPitch() - p) < 1e-6 && Math.abs((window as unknown as { __strataCompare: Mlmap }).__strataCompare.getBearing() - b) < 1e-6, [pitch, bearing]);
+    const c = await camera(page);
+    expect(c.cmp.pitch).toBeCloseTo(c.main.pitch, 6);
+    expect(c.cmp.bearing).toBeCloseTo(c.main.bearing, 6);
+    expect(c.cmp.zoom).toBeCloseTo(c.main.zoom, 6);
+    expect(c.cmp.lng).toBeCloseTo(c.main.lng, 6);
+    expect(c.cmp.lat).toBeCloseTo(c.main.lat, 6);
+  }
+});
+
+test("leaving the step takes the second map away: its element, its map, and the first map's two listeners", async ({ page }) => {
+  await open(page);
+  const listeners = () =>
+    page.evaluate(() => {
+      const m = (window as unknown as { __strataMap: Mlmap }).__strataMap;
+      return { move: m._listeners?.move?.length ?? 0, resize: m._listeners?.resize?.length ?? 0, compare: document.querySelectorAll(".map-compare").length, attr: document.querySelector(".map-surface")?.getAttribute("data-compare") ?? null };
+    });
+  const withSwipe = await listeners();
+  expect(withSwipe).toMatchObject({ compare: 1, attr: "naip_2012" });
+  const second = await page.evaluateHandle(() => (window as unknown as { __strataCompare: Mlmap }).__strataCompare.getContainer());
+  await page.evaluate(() => (window.location.hash = "#raster/3"));
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-stats");
+  await page.waitForFunction(() => document.querySelectorAll(".map-compare").length === 0);
+  const without = await listeners();
+  expect(without).toMatchObject({ compare: 0, attr: null });
+  expect(without.move).toBe(withSwipe.move - 1);
+  expect(without.resize).toBe(withSwipe.resize - 1);
+  expect(await second.evaluate((el) => (el as HTMLElement).isConnected)).toBe(false);
+  // And back again: one second map, one pair of listeners.
+  await page.evaluate(() => (window.location.hash = "#raster/4"));
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "ras-change");
+  await page.waitForFunction(() => document.querySelectorAll(".map-compare").length === 1);
+  expect(await listeners()).toMatchObject({ move: withSwipe.move, resize: withSwipe.resize, compare: 1 });
+});
+
+test("a change polygon under the older flight is not there to hover", async ({ page }) => {
+  await open(page);
+  await page.waitForTimeout(1500);
+  const where = await page.evaluate(() => {
+    const m = (window as unknown as { __strataMap: Mlmap }).__strataMap;
+    const el = document.querySelector(".map-surface") as HTMLElement;
+    const r = el.getBoundingClientRect();
+    for (let y = 60; y < r.height - 160; y += 4) for (let x = r.width * 0.55; x < r.width - 380; x += 4) if (m.queryRenderedFeatures([x, y] as never, { layers: ["strata-change-fill"] } as never).length) return { x: r.left + x, y: r.top + y };
+    return null;
+  });
+  expect(where, "a polygon on the newer side").not.toBeNull();
+  await page.mouse.move(where!.x + 8, where!.y + 8);
+  await page.mouse.move(where!.x, where!.y);
+  await expect(page.locator(".map-tip[data-layer='change']")).toBeVisible();
+  // The handle at the far right puts the older flight over everything: the polygons are hidden, so there is nothing to say of them.
+  const handle = page.getByRole("slider");
+  await handle.focus();
+  await page.keyboard.press("End");
+  await expect(handle).toHaveAttribute("aria-valuenow", "100");
+  await page.mouse.move(where!.x + 40, where!.y + 40);
+  await page.mouse.move(where!.x, where!.y);
+  await page.waitForTimeout(500);
+  await expect(page.locator(".map-tip[data-layer='change']")).toHaveCount(0);
 });

@@ -80,6 +80,7 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
   let info: Held<Record<string, TilesetInfo>> | null = null;
   const wellsByAoi = new LruMap<string, Held<WellPoint[]>>(LOADER_AREAS);
   let changeRows: Held<ChangeRow[]> | null = null;
+  let yearRows: Held<{ older: string; newer: string } | null> | null = null;
   let cellRows: Held<ScreeningCell[]> | null = null;
   const layerSets = new LruMap<string, Held<LayerState>>(LOADER_AREAS);
 
@@ -116,6 +117,19 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
       },
     );
 
+  const years = () =>
+    hold(
+      yearRows,
+      () =>
+        queries.run("change_summary").then((r) => {
+          const row = r.rows.find((x) => String(x.aoi_name) === "hero") ?? r.rows[0];
+          return row && row.since_year != null && row.to_year != null ? { older: String(row.since_year), newer: String(row.to_year) } : null;
+        }),
+      (h) => {
+        yearRows = h;
+      },
+    );
+
   const cells = () =>
     hold(
       cellRows,
@@ -148,6 +162,8 @@ export function makeLayerLoader({ fetchInfo, queries, ttlMs = LOADER_TTL_MS, now
         forget();
         return [];
       });
+      const y = await years().catch(() => null);
+      if (y) state.changeYears = y;
     }
     // The pad's viewshed: its place and its numbers. A failed query leaves the tiles to draw, and is asked again next time.
     if (defs.some((d) => d.id === "viewshed")) {

@@ -83,9 +83,12 @@ describe("the tooltip of a change polygon", () => {
     expect(card.rows[2].v).toBe(`${Math.round(r.nearest_well_m!).toLocaleString("en-US")} m`);
   });
 
-  test("a pad with no well on record says so in its title", () => {
+  test("a pad with no well on record is a new pad whose nearest well is over 100 m away, or there is none", () => {
     const r = rows.find((x) => x.is_pad && !x.has_well_100m)!;
-    expect(tileCard("change", tile(r), (id) => byId.get(id))!.title).toBe("New pad, no well on record");
+    const card = tileCard("change", tile(r), (id) => byId.get(id))!;
+    expect(card.title).toBe("New pad");
+    expect(r.nearest_well_m === null || r.nearest_well_m > 100).toBe(true);
+    expect(card.rows[2].v).toBe(wellDistance(r.nearest_well_m));
   });
 
   test("ground that is not a pad is new ground", () => {

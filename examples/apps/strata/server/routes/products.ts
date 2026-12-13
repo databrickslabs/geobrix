@@ -27,11 +27,15 @@ export type ProductTable = (signal?: AbortSignal) => Promise<ProductRow[]>;
 /** Where the bytes come from: the Volume's Files API, or a stand-in in a fixture run. */
 export interface ProductSource {
   open(path: string, signal?: AbortSignal): Promise<{ body: Readable; length: number | null }>;
+  /** The size of the file and nothing more: a HEAD never pulls the bytes. */
+  head(path: string, signal?: AbortSignal): Promise<{ length: number | null }>;
 }
 
 export interface ProductsDeps {
   table: ProductTable;
   source: ProductSource;
+  /** The folder the files must be in, `/Volumes/<catalog>/<schema>/products/`: the schema is the app's own, so a row cannot reach into another. */
+  root?: string;
 }
 
 /** The table of products on a SQL runner (`schema` is `catalog.schema`), read once a minute: it is a handful of rows. */
@@ -59,6 +63,11 @@ export interface FilesApiAuth {
   fetch?: typeof fetch;
 }
 
+function lengthOf(res: Response): number | null {
+  const len = Number(res.headers.get("content-length"));
+  return Number.isFinite(len) && len > 0 ? len : null;
+}
+
 /** Streams a Volume file with the Files API as the app's own identity: the bytes are passed on as they arrive, never held whole. */
 export function filesApiSource(cfg: FilesApiAuth): ProductSource {
   return {
@@ -67,8 +76,14 @@ export function filesApiSource(cfg: FilesApiAuth): ProductSource {
       const res = await doFetch(`${cfg.host.replace(/\/$/, "")}/api/2.0/fs/files${encodeURI(path)}`, { headers: await cfg.authHeaders(), signal });
       if (res.status === 404) throw new HttpError("the file the table names is not on the Volume", 404);
       if (!res.ok || !res.body) throw new HttpError(`the Volume answered ${res.status}`, 502);
-      const len = Number(res.headers.get("content-length"));
-      return { body: Readable.fromWeb(res.body as never), length: Number.isFinite(len) && len > 0 ? len : null };
+      return { body: Readable.fromWeb(res.body as never), length: lengthOf(res) };
+    },
+    async head(path, signal) {
+      const doFetch = cfg.fetch ?? fetch;
+      const res = await doFetch(`${cfg.host.replace(/\/$/, "")}/api/2.0/fs/files${encodeURI(path)}`, { method: "HEAD", headers: await cfg.authHeaders(), signal });
+      if (res.status === 404) throw new HttpError("the file the table names is not on the Volume", 404);
+      if (!res.ok) throw new HttpError(`the Volume answered ${res.status}`, 502);
+      return { length: lengthOf(res) };
     },
   };
 }
@@ -77,6 +92,13 @@ export interface Products {
   /** The row of the table for a lease and a kind: null when there is none. Throws 400 for a name that is not a plain word. */
   find(aoi: string, kind: string, signal?: AbortSignal): Promise<ProductRow | null>;
   open(row: ProductRow, signal?: AbortSignal): Promise<{ body: Readable; length: number | null }>;
+  /** What a HEAD says: the file is there and how big it is, without reading it. */
+  head(row: ProductRow, signal?: AbortSignal): Promise<{ length: number | null }>;
+}
+
+/** Whether a row may be opened: its path is a file of the products Volume, in the app's own folder, and it is the very file of its lease and kind. */
+export function openable(row: ProductRow, root?: string): boolean {
+  return PRODUCT_PATH.test(row.path) && row.path.endsWith(`/products/${row.aoi}/${row.kind}.tif`) && (root === undefined || row.path.startsWith(root));
 }
 
 export function makeProducts(deps: ProductsDeps): Products {
@@ -87,14 +109,35 @@ export function makeProducts(deps: ProductsDeps): Products {
       return rows.find((r) => r.aoi === aoi && r.kind === kind) ?? null;
     },
     async open(row, signal) {
-      // Whatever the table holds, only a file of the products Volume is opened.
-      if (!PRODUCT_PATH.test(row.path)) throw new HttpError("the table names a file outside the products Volume: it is not opened", 403);
+      // Whatever the table holds, only the file of that lease and kind, in the products Volume, is opened.
+      if (!openable(row, deps.root)) throw new HttpError("the table names a file outside the products Volume: it is not opened", 403);
       return deps.source.open(row.path, signal);
+    },
+    async head(row, signal) {
+      if (!openable(row, deps.root)) throw new HttpError("the table names a file outside the products Volume: it is not opened", 403);
+      return deps.source.head(row.path, signal);
     },
   };
 }
 
 export function registerProductRoutes(app: express.Application, products: Products): void {
+  // A HEAD answers whether the download would work, and how big it is: the card asks before it offers a link. It reads no bytes.
+  app.head("/api/products/:aoi/:kind", async (req, res) => {
+    const ac = new AbortController();
+    res.on("close", () => ac.abort());
+    try {
+      const row = await products.find(req.params.aoi, req.params.kind, ac.signal);
+      if (!row) throw new HttpError("no such product", 404);
+      const { length } = await products.head(row, ac.signal);
+      res.status(200);
+      res.setHeader("Content-Type", "image/tiff");
+      res.setHeader("Cache-Control", "private, no-store");
+      if (length !== null) res.setHeader("Content-Length", String(length));
+      res.end();
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
   app.get("/api/products/:aoi/:kind", async (req, res) => {
     const ac = new AbortController();
     res.on("close", () => {

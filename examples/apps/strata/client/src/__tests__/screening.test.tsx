@@ -141,7 +141,7 @@ describe("the card", () => {
       expect(container.querySelector(`[data-engine="${m.engine}"] [data-ms]`)?.textContent, String(m.engine)).toBe(say(Number(m.ms)));
       expect(container.querySelector(`[data-engine="${m.engine}"] [data-size="screenedRow"]`)?.textContent).toMatch(/^3,485 cells, .*B$/);
     }
-    expect(container.querySelector("[data-note]")?.textContent).toMatch(/measured on the dev workspace/);
+    expect(container.querySelector("[data-note]")?.textContent).toMatch(/measured from a laptop/);
     expect([...container.querySelectorAll("button")].some((b) => /three ways/.test(b.textContent ?? ""))).toBe(false);
     expect(read).not.toHaveBeenCalled();
   });

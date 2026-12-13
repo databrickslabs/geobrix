@@ -7,10 +7,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { StrataCtx } from "../context";
-import { padCard, viewshedCard } from "../map/featureCards";
+import { notVisibleCard, padCard, viewshedCard } from "../map/featureCards";
+import { insideRing, pixelOf, tileZoom, visibleAt, VISIBLE_ALPHA } from "../map/viewshedSample";
 import { EMPTY_FRAME } from "../map/liveGauges";
 import { toViewshed } from "../map/loader";
-import { LAYER_DEFS, LAYER_LABELS, styleLayers } from "../map/layers";
+import { ringOf } from "../map/controller";
+import { LAYER_DEFS, LAYER_LABELS, resolveLayers, styleLayers } from "../map/layers";
 import { ViewshedCard } from "../panels/ViewshedCard";
 import type { QueryClient, Row } from "../queries/client";
 import { ScaleProvider } from "../scale/context";
@@ -47,6 +49,71 @@ describe("the layer", () => {
   });
 });
 
+describe("the edge of the analysis", () => {
+  test("the ring is as far from the pad as the radius says, in every direction", () => {
+    const [lon, lat] = [Number(row.pad_lon), Number(row.pad_lat)];
+    const ring = ringOf([lon, lat], Number(row.radius_km));
+    expect(ring[0]).toEqual(ring[ring.length - 1]);
+    for (const [x, y] of ring) {
+      const km = Math.hypot((x - lon) * 111.32 * Math.cos((lat * Math.PI) / 180), (y - lat) * 110.574);
+      expect(km).toBeCloseTo(Number(row.radius_km), 1);
+    }
+  });
+
+  test("the relief is shaded from the elevation tiles, which have no window of their own, and does not lift the ground", () => {
+    expect(LAYER_DEFS.relief).toMatchObject({ tileset: "terrain", kind: "relief" });
+    expect(resolveLayers(["relief"]).some((d) => d.kind === "dem")).toBe(false);
+    expect(styleLayers(LAYER_DEFS.relief).map((l) => [l.id, l.type])).toEqual([["strata-relief", "hillshade"]]);
+  });
+});
+
+describe("which ground the pad can be seen from", () => {
+  const v = toViewshed(row)!;
+  const info = { minzoom: 8, maxzoom: 14 };
+
+  test("a point is on a pixel of a tile of its zoom, and the pad's own tile holds it", () => {
+    const p = pixelOf(v.pad_lon, v.pad_lat, 12);
+    expect(p.z).toBe(12);
+    expect(p.px).toBeGreaterThanOrEqual(0);
+    expect(p.px).toBeLessThan(256);
+    expect(p.py).toBeLessThan(256);
+    // The north-west corner of a tile is its pixel 0, 0; a point a pixel in is pixel 1, 1.
+    expect(pixelOf(-180, 85.0511287798, 0)).toMatchObject({ x: 0, y: 0, px: 0, py: 0 });
+    expect(pixelOf(0.0001, 0, 1)).toMatchObject({ x: 1, y: 1, px: 0 });
+  });
+
+  test("the tile zoom is the map's, rounded and held to the tileset's", () => {
+    expect([tileZoom(10.6, info), tileZoom(3, info), tileZoom(19, info)]).toEqual([11, 8, 14]);
+  });
+
+  test("a pixel with colour is visible and a clear one is not, and a tile that is not there has no visible pixel", async () => {
+    const alpha = new Uint8Array(256 * 256);
+    const p = pixelOf(v.pad_lon + 0.01, v.pad_lat, 11);
+    alpha[p.py * 256 + p.px] = 150;
+    alpha[p.py * 256 + p.px + 1] = VISIBLE_ALPHA - 1;
+    const tile = async (z: number, x: number, y: number) => (z === p.z && x === p.x && y === p.y ? alpha : null);
+    expect(await visibleAt(v.pad_lon + 0.01, v.pad_lat, 11, info, tile)).toBe(true);
+    // The next pixel east is clear (alpha under the half of the drawn one).
+    const next = (256 * 360) / 2 ** 11;
+    expect(await visibleAt(v.pad_lon + 0.01 + 360 / 2 ** 11 / 256, v.pad_lat, 11, info, tile), String(next)).toBe(false);
+    expect(await visibleAt(v.pad_lon - 0.5, v.pad_lat, 11, info, tile)).toBe(false);
+  });
+
+  test("the ground inside the ring is the only ground the card speaks of", () => {
+    expect(insideRing(v.pad_lon, v.pad_lat, v)).toBe(true);
+    expect(insideRing(v.pad_lon + (v.radius_km - 0.5) / (111.32 * Math.cos((v.pad_lat * Math.PI) / 180)), v.pad_lat, v)).toBe(true);
+    expect(insideRing(v.pad_lon + (v.radius_km + 0.5) / (111.32 * Math.cos((v.pad_lat * Math.PI) / 180)), v.pad_lat, v)).toBe(false);
+    expect(insideRing(v.pad_lon, v.pad_lat + (v.radius_km + 0.5) / 110.574, v)).toBe(false);
+  });
+
+  test("the card of ground that cannot see the pad says so", () => {
+    const c = notVisibleCard(v);
+    expect(c.title).toBe("Not visible from the pad");
+    expect(c.layer).toBe("viewshed");
+    expect(c.rows.map((r) => r.l)).toEqual(["Structure", "Reach"]);
+  });
+});
+
 describe("the tooltips", () => {
   const v = toViewshed(row)!;
 
@@ -57,7 +124,7 @@ describe("the tooltips", () => {
     expect(c.rows).toEqual([
       { l: "Can see the pad", v: `${Math.round(v.visible_acres).toLocaleString("en-US")} acres` },
       { l: "Structure", v: `${v.observer_height_m} m tall` },
-      { l: "Looked at from", v: `up to ${v.radius_km} km` },
+      { l: "Reach", v: `${v.radius_km} km` },
     ]);
   });
 

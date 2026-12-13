@@ -77,6 +77,8 @@ export interface LayerState {
   wells: WellPoint[];
   /** The change polygons' table rows, while the change layer is on: the tooltip reads what the tiles do not carry. */
   changes?: ChangeRow[];
+  /** The two flights the change is between (`change_summary`: the older year and the newer), for the swipe handle. */
+  changeYears?: { older: string; newer: string };
   /** The screened cells of the basin, while the screening layer is on. */
   cells?: ScreeningCell[];
   /** The pad's viewshed row, while the viewshed layer is on: the tooltip and the marker of the pad read it. */

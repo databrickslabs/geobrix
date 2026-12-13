@@ -240,16 +240,17 @@ acts:
         explainer: ras-terrain
         lease: escarpment
         layers: [imagery, terrain]
+        # Opens tilted to about 60 degrees, turned so the climb of the escarpment is in front of the camera.
         view: { center: [-104.6, 31.5975], zoom: 12.4, pitch: 60, bearing: 25 }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def terrain_call(dem_path)", lang: python }
           - target: terrain
             tab: Terrain
             headline: "Terrain-RGB tiles of the DEM"
-            sentence: "gbx_rst_terrainpyramid packs the DEM's heights into tiles, and the map lifts the ground with them."
+            sentence: "gbx_rst_terrainpyramid packs the DEM's heights into tiles, and the map lifts the ground 1.6 times taller."
             side: geobrix
             icon: mountain
-            facts: [{ v: "752", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "0.1 m", l: "height step" }]
+            facts: [{ v: "741", l: "terrain tiles" }, { v: "z8-14", l: "zoom range" }, { v: "10 m", l: "DEM pixel" }, { v: "1.6x", l: "height exaggeration" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def terrain_call(dem_path)"
@@ -347,8 +348,8 @@ acts:
         seconds: 60
         explainer: ras-viewshed
         lease: escarpment
-        layers: [imagery, hillshade, viewshed]
-        view: { center: [-104.6, 31.5975], zoom: 10.6 }
+        layers: [relief, viewshed]
+        view: { center: [-104.6, 31.5975], zoom: 10.6, fit: { bounds: [-104.71, 31.515, -104.51, 31.7], maxZoom: 11.5 } }
         drawer:
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_call(dem_path, pad=None)", lang: python }
           - { file: examples/notebooks/strata/lakeflow/tiles/_terrain.py, start: "def viewshed_tiles_call(viewshed_path)", lang: python }

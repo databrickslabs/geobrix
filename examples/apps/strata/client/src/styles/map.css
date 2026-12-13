@@ -175,3 +175,5 @@
 .product-name { font-size: var(--fs-2); font-weight: 600; }
 .product-name small { display: block; font-weight: 400; color: var(--text-muted); font-size: var(--fs-1); }
 .products-list .btn { text-decoration: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.products-list .btn.is-off { opacity: .6; cursor: default; }
+.products-list .product-path { font-family: var(--mono); }

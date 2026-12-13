@@ -40,3 +40,24 @@ test("in recorded mode the download is still a GET that goes through, and a clie
     expect([404, 409], method).toContain(res.status());
   }
 });
+
+test("in a room with no connection to the workspace there is no link that fails, and the sentence says why", async ({ page }) => {
+  // The probe of each product fails, as it does where the app cannot reach the workspace.
+  await page.route("**/api/products/**", (route) => route.abort("failed"));
+  await openApp(page, { hash: hashOf("ras-download"), query: "e2e=1" });
+  await expect(page.locator("[data-offline]")).toHaveText("Downloads need a live connection");
+  await expect(page.locator("[data-product] a")).toHaveCount(0);
+  for (const r of rows) {
+    const li = page.locator(`[data-product="${r.aoi_name}/${r.kind}"]`);
+    await expect(li).toContainText(`products/${r.aoi_name}/${r.kind}.tif`);
+    await expect(li).toContainText(/\d+ (KB|MB)/);
+  }
+});
+
+test("a HEAD of a product answers its size and reads no file", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-download"), query: "e2e=1" });
+  const res = await page.request.head("/api/products/hero/dem");
+  expect(res.status()).toBe(200);
+  expect(Number(res.headers()["content-length"])).toBeGreaterThan(0);
+  expect((await res.body()).length).toBe(0);
+});

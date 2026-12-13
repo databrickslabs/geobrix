@@ -194,7 +194,8 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     return () => window.removeEventListener("keydown", onKey);
   }, [pinned]);
   // The swipe: the older flight on the left of the handle, the newer on the right. The handle starts in the middle for each step that has one.
-  const swipe = applied?.ids.includes("naip2012") ?? false;
+  // The handle is there only where the older flight's tiles are: with none, it would move nothing.
+  const swipe = (applied?.ids.includes("naip2012") ?? false) && !!applied?.tilesets.naip_2012;
   const [split, setSplit] = useState(0.5);
   useEffect(() => {
     if (swipe) setSplit(0.5);
@@ -202,7 +203,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
   useEffect(() => {
     controller?.setCompareSplit?.(split);
   }, [controller, split, swipe]);
-  const flights = flightYears(applied?.changes);
+  const flights = applied?.changeYears ?? flightYears(applied?.changes);
   const showSlope = applied?.ids.includes("slope") ?? false;
   // The roads start at z9: a chip is shown where they can be seen.
   const showRoads = (applied?.ids.includes("roads") ?? false) && view.zoom >= ROADS_MINZOOM;

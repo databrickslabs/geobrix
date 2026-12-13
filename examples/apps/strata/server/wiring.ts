@@ -95,11 +95,23 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
     throw new HttpError("the products are not available: the app needs a SQL warehouse (STRATA_WAREHOUSE_ID) and a catalog", 503);
   };
   const authFor = d.auth;
+  const noCredentials = async () => {
+    throw new HttpError("the products are not available: the app has no workspace credentials", 503);
+  };
+  const noSource = { open: noCredentials, head: noCredentials };
   registerProductRoutes(
     app,
     makeProducts({
       table: dbsql && cfg.catalog ? sqlProductTable(dbsql, cfg.schemaFqn) : noProducts,
-      source: authFor ? filesApiSource({ get host() { return authFor().host; }, authHeaders: () => authFor().authHeaders() }) : { open: async () => { throw new HttpError("the products are not available: the app has no workspace credentials", 503); } },
+      root: cfg.catalog ? `/Volumes/${cfg.schemaFqn.split(".").join("/")}/products/` : undefined,
+      source: authFor
+        ? filesApiSource({
+            get host() {
+              return authFor().host;
+            },
+            authHeaders: () => authFor().authHeaders(),
+          })
+        : noSource,
     }),
   );
   registerScreeningRoutes(

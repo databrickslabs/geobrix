@@ -93,7 +93,7 @@ test("in recorded mode the best cell's three times are there, measured, each wit
     await expect(li.locator("[data-ms]")).toHaveText(say(m.ms));
     await expect(li.locator('[data-size="screenedRow"]')).toContainText("3,485 cells");
   }
-  await expect(page.locator("[data-note]")).toContainText("measured on the dev workspace");
+  await expect(page.locator("[data-note]")).toContainText("measured from a laptop");
   await expect(page.getByRole("button", { name: "Read the top cell three ways" })).toHaveCount(0);
 });
 

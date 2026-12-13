@@ -65,7 +65,7 @@ export const overlays: Record<string, ComponentType> = {
   "reg-zoom": MonsterCard,
   "ras-change": ChangeCard,
   "ras-viewshed": ViewshedCard,
-  "ras-download": ProductsCard,
+  "ras-download": () => <ProductsCard />,
   "tel-replay": ReplayCard,
   "eng-tiles": AoiOverlay,
   "eng-screening": () => <ScreeningCard />,

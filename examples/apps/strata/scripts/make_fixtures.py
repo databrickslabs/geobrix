@@ -461,8 +461,8 @@ def terrain_png(t):
 
 
 def build_terrain():
-    """terrain.pmtiles: terrain-RGB tiles z8-12 over the escarpment lease and a margin (the real archive is z8-14, 30 MB)."""
-    pad = 0.05
+    """terrain.pmtiles: terrain-RGB tiles z8-12 over the escarpment lease and a margin that holds the viewshed's 10 km ring (the real archive is z8-14, 30 MB)."""
+    pad = 0.075
     box = (ESCARPMENT_BBOX[0] - pad, ESCARPMENT_BBOX[1] - pad, ESCARPMENT_BBOX[2] + pad, ESCARPMENT_BBOX[3] + pad)
     tiles = {}
     for z in range(8, 13):

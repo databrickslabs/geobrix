@@ -10,6 +10,7 @@ const row = (JSON.parse(readFileSync(path.resolve(here, "../fixtures/queries/vie
 
 interface Mlmap {
   isMoving(): boolean;
+  getBounds(): { getWest(): number; getEast(): number; getSouth(): number; getNorth(): number };
   project(p: [number, number]): { x: number; y: number };
   queryRenderedFeatures(p?: unknown, o?: unknown): unknown[];
 }
@@ -33,20 +34,76 @@ test("the card says the acres that can see the pad, the height and reach, and th
   expect(w.errors).toEqual([]);
 });
 
-test("hovering the shaded ground says what the colour is, and hovering the pad says what stands on it", async ({ page }) => {
+test("the whole analysis ring is in view, over relief that reaches past it: no edge of the data shows inside", async ({ page }) => {
   await open(page);
-  // A point on the map with no deck dot under it, away from the card on the right: the top raster is the viewshed.
-  const where = await page.evaluate(() => {
-    const el = document.querySelector(".map-surface") as HTMLElement;
-    const r = el.getBoundingClientRect();
-    return { x: r.left + r.width * 0.35, y: r.top + r.height * 0.7 };
+  await expect(page.locator(".map-layer")).toHaveAttribute("data-applied", /relief,viewshed/);
+  const lon = Number(row.pad_lon), lat = Number(row.pad_lat), km = Number(row.radius_km);
+  const b = await page.evaluate(() => {
+    const v = (window as unknown as { __strataMap: Mlmap }).__strataMap.getBounds();
+    return { w: v.getWest(), e: v.getEast(), s: v.getSouth(), n: v.getNorth() };
   });
-  await page.mouse.move(where.x - 4, where.y - 4);
-  await page.mouse.move(where.x, where.y);
-  const tip = page.locator(".map-tip[data-layer='viewshed']");
-  await expect(tip).toBeVisible();
-  await expect(tip).toContainText("Seen from the pad");
-  await expect(tip).toContainText("acres");
+  const dlat = km / 110.574, dlon = km / (111.32 * Math.cos((lat * Math.PI) / 180));
+  expect(b.w).toBeLessThan(lon - dlon);
+  expect(b.e).toBeGreaterThan(lon + dlon);
+  expect(b.s).toBeLessThan(lat - dlat);
+  expect(b.n).toBeGreaterThan(lat + dlat);
+  // The elevation tiles hold the whole ring: their window is wider than it.
+  const info = await (await page.request.get("/api/tiles/info")).json();
+  const [w, s2, e, n] = info.terrain.bounds as number[];
+  expect(w).toBeLessThan(lon - dlon);
+  expect(e).toBeGreaterThan(lon + dlon);
+  expect(s2).toBeLessThan(lat - dlat);
+  expect(n).toBeGreaterThan(lat + dlat);
+});
+
+test("the tooltip follows the pixel: seen from the pad on the shaded ground, not visible on clear ground inside the ring, nothing outside it", async ({ page }) => {
+  await open(page);
+  const lon = Number(row.pad_lon), lat = Number(row.pad_lat), km = Number(row.radius_km);
+  // Scan the map for a point of each kind, with the page's own reading of the tile under it.
+  const found = await page.evaluate(
+    async ([plon, plat, radius]) => {
+      const w = window as unknown as { __strataMap: Mlmap & { unproject(p: [number, number]): { lng: number; lat: number } }; __strataViewshed: (lng: number, lat: number) => Promise<boolean | null> };
+      const el = document.querySelector(".map-surface") as HTMLElement;
+      const r = el.getBoundingClientRect();
+      const out: Record<string, { x: number; y: number } | null> = { visible: null, clear: null, outside: null };
+      for (let y = 90; y < r.height - 140; y += 9) {
+        for (let x = 40; x < r.width * 0.62; x += 9) {
+          const ll = w.__strataMap.unproject([x, y]);
+          const km = Math.hypot((ll.lng - plon) * 111.32 * Math.cos((plat * Math.PI) / 180), (ll.lat - plat) * 110.574);
+          if (km > radius + 1) {
+            out.outside ??= { x: r.left + x, y: r.top + y };
+            continue;
+          }
+          if (km > radius - 0.5) continue;
+          const seen = await w.__strataViewshed(ll.lng, ll.lat);
+          if (seen && !out.visible) out.visible = { x: r.left + x, y: r.top + y };
+          if (seen === false && !out.clear) out.clear = { x: r.left + x, y: r.top + y };
+        }
+      }
+      return out;
+    },
+    [lon, lat, km] as [number, number, number],
+  );
+  expect(found.visible, "ground the pad can be seen from").not.toBeNull();
+  expect(found.clear, "ground inside the ring it cannot").not.toBeNull();
+  const hover = async (p: { x: number; y: number }) => {
+    await page.mouse.move(p.x + 6, p.y + 6);
+    await page.mouse.move(p.x, p.y);
+  };
+  await hover(found.visible!);
+  await expect(page.locator(".map-tip[data-layer='viewshed']")).toContainText("Seen from the pad");
+  await hover(found.clear!);
+  await expect(page.locator(".map-tip[data-layer='viewshed']")).toContainText("Not visible from the pad");
+  await expect(page.locator(".map-tip[data-layer='viewshed']")).not.toContainText("Seen from the pad");
+  if (found.outside) {
+    await hover(found.outside);
+    await page.waitForTimeout(500);
+    await expect(page.locator(".map-tip[data-layer='viewshed']")).toHaveCount(0);
+  }
+});
+
+test("hovering the pad says what stands on it", async ({ page }) => {
+  await open(page);
   // The pad: its dot is drawn at the pad's place.
   const pad = await page.evaluate(([lon, lat]) => {
     const m = (window as unknown as { __strataMap: Mlmap }).__strataMap;

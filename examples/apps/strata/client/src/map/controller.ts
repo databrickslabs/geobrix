@@ -16,10 +16,12 @@ import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo, ViewshedRow } f
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
 import { cellsGeoJson, CELLS_SOURCE, PICK_SOURCE } from "./cells";
-import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
+import { archiveAlpha, insideRing, visibleAt, type AlphaTile } from "./viewshedSample";
+import { archiveUrl } from "./pmtilesSource";
+import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, notVisibleCard, padCard, rasterCard, tileCard, viewshedCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
-import { PALETTE, resolveLayers, sourceSpec, styleLayers, type MapTheme } from "./layers";
+import { PALETTE, resolveLayers, sourceSpec, styleLayers, TERRAIN_EXAGGERATION, type MapTheme } from "./layers";
 import { makeEngineProtocol, timedVolumeProtocol, tileUrls } from "./pmtilesSource";
 import { telemetry } from "./telemetry";
 
@@ -99,6 +101,28 @@ const RINGS = [
 /** The outline of an area that is not current: a quiet grey-blue, thin, and not the colour of the current AOI or of the drawing in progress. */
 const DIM: Record<MapTheme, [number, number, number]> = { dark: [150, 165, 182], light: [88, 100, 116] };
 
+/** The ring a viewshed was computed in, as lon/lat points. */
+export function ringOf(centre: [number, number], radiusKm: number, n = 120): [number, number][] {
+  const [lon, lat] = centre;
+  const dlat = radiusKm / 110.574;
+  const dlon = radiusKm / (111.32 * Math.cos((lat * Math.PI) / 180));
+  return Array.from({ length: n + 1 }, (_v, i) => {
+    const a = (2 * Math.PI * i) / n;
+    return [lon + dlon * Math.sin(a), lat + dlat * Math.cos(a)] as [number, number];
+  });
+}
+
+/** The ring, and a dimming of what lies beyond it, so an edge of the data outside the ring reads as outside the analysis. */
+function analysisRing(v: ViewshedRow, theme: MapTheme): Layer[] {
+  const ring = ringOf([v.pad_lon, v.pad_lat], v.radius_km);
+  const outer: [number, number][] = [[v.pad_lon - 3, v.pad_lat - 3], [v.pad_lon + 3, v.pad_lat - 3], [v.pad_lon + 3, v.pad_lat + 3], [v.pad_lon - 3, v.pad_lat + 3], [v.pad_lon - 3, v.pad_lat - 3]];
+  const c = PALETTE[theme];
+  return [
+    new PolygonLayer({ id: `viewshed-outside-${theme}`, data: [{ polygon: [outer, [...ring].reverse()] }], getPolygon: (d: { polygon: [number, number][][] }) => d.polygon, getFillColor: theme === "light" ? [244, 241, 236, 150] : [15, 30, 36, 150], stroked: false, pickable: false }),
+    new PathLayer({ id: `viewshed-ring-${theme}`, data: [{ path: ring }], getPath: (d: { path: [number, number][] }) => d.path, getColor: [...rgb(c.blue), 235], getWidth: 2, widthUnits: "pixels", jointRounded: true, pickable: false }),
+  ];
+}
+
 const rgb = (hex: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
 
 export const createMapController: ControllerFactory = async (container, initial) => {
@@ -112,6 +136,8 @@ export const createMapController: ControllerFactory = async (container, initial)
     zoom: initial.zoom,
     pitch: initial.pitch ?? 0,
     bearing: initial.bearing ?? 0,
+    // The terrain step opens at 60 degrees and its Tilt up button goes further: the default ceiling is 60.
+    maxPitch: 75,
     attributionControl: false,
     fadeDuration: 150,
   });
@@ -203,7 +229,6 @@ export const createMapController: ControllerFactory = async (container, initial)
   // button, or Ctrl, drags to tilt and turn).
   let terrainOn = false;
   let terrainCtl: { onAdd(): HTMLElement; onRemove(): void } | null = null;
-  const TERRAIN_EXAGGERATION = 1.6;
   function terrainControl() {
     const box = document.createElement("div");
     box.className = "maplibregl-ctrl maplibregl-ctrl-group terrain-ctl";
@@ -313,8 +338,26 @@ export const createMapController: ControllerFactory = async (container, initial)
     container.dataset.compare = info.tileset;
     if (import.meta.env.DEV || /[?&]e2e=1\b/.test(window.location.search)) (window as unknown as { __strataCompare?: MlMap }).__strataCompare = cmp;
   }
+  /** A point left of the swipe handle is over the older flight, which hides the change polygons: they are not there to be hovered. */
+  const hiddenByCompare = (point: MapPoint): boolean => !!cmp && point.x < cmpSplit * container.clientWidth;
   let changeById = new Map<string, ChangeRow>();
   let viewshedRow: ViewshedRow | null = null;
+  let viewshedInfo: TilesetInfo | null = null;
+  let viewshedTiles: AlphaTile | null = null;
+  /** The card of the ground under a point of the viewshed: visible, or not, by the pixel of the tile; nothing outside the ring (it was never looked at). */
+  async function viewshedHover(point: MapPoint): Promise<FeatureCard | null> {
+    const v = viewshedRow;
+    if (!v || !viewshedInfo) return null;
+    const at = map.unproject([point.x, point.y]);
+    if (!insideRing(at.lng, at.lat, v)) return null;
+    viewshedTiles ??= archiveAlpha(archiveUrl("viewshed"));
+    const seen = await visibleAt(at.lng, at.lat, map.getZoom(), viewshedInfo, viewshedTiles);
+    return seen ? viewshedCard(v) : notVisibleCard(v);
+  }
+  if (import.meta.env.DEV || /[?&]e2e=1\b/.test(window.location.search)) {
+    (window as unknown as { __strataViewshed?: (lng: number, lat: number) => Promise<boolean | null> }).__strataViewshed = async (lng, lat) =>
+      viewshedInfo ? visibleAt(lng, lat, map.getZoom(), viewshedInfo, (viewshedTiles ??= archiveAlpha(archiveUrl("viewshed")))) : null;
+  }
   let cellsShown: ScreeningCell[] | null = null;
   let pickedCell: string | null = null;
   /** The picked cell's outline: the one square in a source of its own, so it draws over the others. */
@@ -332,6 +375,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     syncCompare(compareDef ? state.tilesets[compareDef.tileset as string] : null, source);
     changeById = new Map((state.changes ?? []).map((r) => [r.id, r]));
     viewshedRow = state.viewshed ?? null;
+    viewshedInfo = state.tilesets.viewshed ?? null;
     const wantLayers = defs.flatMap((d) => styleLayers(d, theme));
     const wantIds = wantLayers.map((l) => l.id as string);
     const wantSources = new Set(defs.flatMap((d) => (d.tileset ? [d.tileset] : [])));
@@ -387,6 +431,8 @@ export const createMapController: ControllerFactory = async (container, initial)
     // The proposed pad the viewshed is of: a dot over the picture, with a card of its own.
     const pad: Layer[] = state.viewshed && defs.some((d) => d.id === "viewshed")
       ? [
+          // The analysis ring: what lies outside the radius was never looked at, so it is dimmed, and the ring is drawn.
+          ...analysisRing(state.viewshed, theme),
           new ScatterplotLayer({
             id: "viewshed-pad",
             data: [state.viewshed],
@@ -444,14 +490,14 @@ export const createMapController: ControllerFactory = async (container, initial)
   // What is under the mouse: a deck.gl dot (a well, a gauge) first, else the top vector-tile feature. Once a frame at most.
   let events: FeatureEvents | null = null;
   const vectorLayers = (): string[] => styleIds.filter((id) => map.getLayer(id) && map.getLayer(id)!.type !== "raster");
-  function thingAt(point: MapPoint): FeatureCard | null {
+  function thingAt(point: MapPoint): FeatureCard | null | Promise<FeatureCard | null> {
     const hit = overlayOn ? overlay.pickObject({ x: point.x, y: point.y, radius: 6 }) : null;
     if (hit?.object && hit.layer) {
       if (hit.layer.id === "aoi-wells") return wellCard(hit.object as never);
       if (hit.layer.id === "viewshed-pad") return padCard(hit.object as never);
       if (hit.layer.id === "gauge-dots") return gaugeCard(hit.object as never, Date.now());
     }
-    const ids = vectorLayers();
+    const ids = vectorLayers().filter((id) => !(id.startsWith("strata-change") && hiddenByCompare(point)));
     // The topmost feature of the layers that draw something to point at: the filled and stroked ones.
     if (ids.length > 0) {
       for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: ids })) {
@@ -463,7 +509,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     // Over nothing but a picture: the name of the raster on top. The tiles are images, not values, so it says what they show.
     const rasters = styleIds.filter((id) => map.getLayer(id)?.type === "raster" && !id.endsWith("basemap"));
     const top = rasters[rasters.length - 1];
-    if (top && defOfStyleLayer(top) === "viewshed" && viewshedRow) return viewshedCard(viewshedRow);
+    if (top && defOfStyleLayer(top) === "viewshed" && viewshedRow) return viewshedHover(point);
     return top ? rasterCard(defOfStyleLayer(top)) : null;
   }
   let hoverRaf = 0;
@@ -475,16 +521,25 @@ export const createMapController: ControllerFactory = async (container, initial)
     hoverRaf = requestAnimationFrame(() => {
       hoverRaf = 0;
       if (!events || !lastMove || drawing?.active) return;
-      const card = thingAt(lastMove);
-      map.getCanvas().style.cursor = card ? "pointer" : "";
-      events.hover(card, lastMove);
+      const at = lastMove;
+      const found = thingAt(at);
+      const show = (card: FeatureCard | null) => {
+        map.getCanvas().style.cursor = card ? "pointer" : "";
+        events?.hover(card, at);
+      };
+      // A card that needs the pixel under the cursor arrives after it is read; it is shown only if the mouse is still where it was asked.
+      if (found instanceof Promise) void found.then((card) => lastMove === at && show(card));
+      else show(found);
     });
   });
   map.on("mouseout", () => events?.hover(null, { x: 0, y: 0 }));
   map.on("movestart", () => events?.hover(null, { x: 0, y: 0 }));
   map.on("click", (e) => {
     if (!events || drawing?.active) return;
-    events.pick(thingAt({ x: e.point.x, y: e.point.y }), { x: e.point.x, y: e.point.y });
+    const at = { x: e.point.x, y: e.point.y };
+    const found = thingAt(at);
+    if (found instanceof Promise) void found.then((card) => events?.pick(card, at));
+    else events.pick(found, at);
   });
 
   function setDrawing(view: DrawingView): void {

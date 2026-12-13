@@ -211,3 +211,9 @@ def test_the_reset_and_the_checks_never_create_or_drop_a_catalog():
     # the reset attaches to the project it finds and never makes one
     src = (LAKEFLOW / "setup" / "reset_task.py").read_text()
     assert "require_project()" in src and all(st.startswith("DELETE FROM") for st in reset_task.PG_RESET)
+
+
+def test_the_grants_check_reads_the_privileges_of_show_grants():
+    rows = [["app-sp", "EXECUTE", "FUNCTION", "c.s.screen_aoi"], ["app-sp", "select", "TABLE", "c.s.assets"]]
+    assert probes.held(rows) == {"EXECUTE", "SELECT"}
+    assert {k for k, _, _ in probes.APP_GRANTS} == {"FUNCTION", "TABLE"}

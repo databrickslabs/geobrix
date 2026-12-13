@@ -240,6 +240,8 @@ FIXES = {
     "zerobus": "set region (or zerobus_endpoint) in the override; Zerobus must be enabled on the workspace",
     "app": "run strata_lf_setup (its app task deploys the app); a stopped app starts with `databricks apps start <app>`",
     "genie": "run strata_lf_setup (strata_lf_job's genie task makes the space)",
+    "grants": "run the grant jobs after the app deploy: databricks bundle run strata_lf_serving_grant, then strata_lf_telemetry_grant "
+    "(strata_lf_setup runs both); the serving grant needs the Lakebase tables first",
     "tiles": "run strata_lf_setup; one archive alone: strata_lf_job with --only tiles, raster_tiles, terrain_tiles or change",
     "recordings": "copy the recording to <volume>/recordings/<name> (PRESENTER.md, Recordings); a job cannot read another workspace's Volume",
     "gauges": "run strata_lf_setup (its seed and telemetry tasks fill gauges_latest), or one update: databricks bundle run strata_lf_telemetry",
@@ -356,6 +358,36 @@ def check_app(w, spark, cfg):
     return Check("app", "ok" if ok else "missing", detail)
 
 
+# What the app's service principal must hold for the live talk: one securable of each grant job, so a grant job that did not run shows.
+APP_GRANTS = (("FUNCTION", "screen_aoi", "EXECUTE"), ("TABLE", "assets", "SELECT"), ("TABLE", "telemetry_raw", "MODIFY"))
+
+
+def held(rows):
+    """The privileges in SHOW GRANTS rows (`[principal, privilege, object type, object]`)."""
+    return {str(r[1]).upper() for r in rows if len(r) > 1}
+
+
+def check_grants(w, spark, cfg):
+    name = cfg.get("app_name") or "strata"
+    app = w.api_client.do("GET", f"/api/2.0/apps/{name}")
+    sp = app.get("service_principal_client_id")
+    if not sp:
+        return Check("grants", "missing", f"the app {name} has no service principal yet")
+    fq = f"{cfg['catalog']}.{cfg['schema']}"
+    gone = []
+    for kind, obj, want in APP_GRANTS:
+        try:
+            rows = run_sql(w, spark, cfg, f"SHOW GRANTS `{sp}` ON {kind} {fq}.{obj}")
+        except Exception as exc:  # noqa: BLE001
+            gone.append(f"{want} on {obj} ({_err(exc)[:80]})")
+            continue
+        if not ({want, "ALL PRIVILEGES"} & held(rows)):
+            gone.append(f"{want} on {obj}")
+    if gone:
+        return Check("grants", "missing", f"the app's service principal lacks {', '.join(gone)}")
+    return Check("grants", "ok", f"the app's service principal holds {', '.join(f'{w_} on {o}' for _, o, w_ in APP_GRANTS)}")
+
+
 def check_genie_preshow(w, spark, cfg):
     want = cfg.get("genie_space_id")
     title = f"Strata screening - {cfg['schema']}"
@@ -434,7 +466,7 @@ def check_mcp_info(w, spark, cfg):
 
 
 PRESHOW_CHECKS = (
-    check_warehouse_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_genie_preshow,
+    check_warehouse_warm, check_rt_preshow, check_lakebase_preshow, check_zerobus, check_app, check_grants, check_genie_preshow,
     check_tiles, check_recordings, check_gauges, check_freshness_preshow, check_mcp_info,
 )
 

@@ -1473,7 +1473,7 @@ def test_an_unread_sidecar_reaches_no_host_and_no_other_bucket(
     VRT that names ``/vsis3/<host:port#>/<the listed tail>`` or another bucket's object ending in the tail. While a read
     names cloud objects, an unlisted bucket's endpoint is a closed port and path style: neither gets a request.
     """
-    bucket, other = f"b{uuid.uuid4().hex[:12]}", f"o.{uuid.uuid4().hex[:8]}.bkt"
+    bucket, other = f"b{uuid.uuid4().hex[:12]}", f"o{uuid.uuid4().hex[:12]}"
     for k in [k for k in os.environ if k.startswith(("AWS_", "CPL_AWS"))]:
         monkeypatch.delenv(k)
     monkeypatch.setenv(
@@ -1494,10 +1494,10 @@ def test_an_unread_sidecar_reaches_no_host_and_no_other_bucket(
         steer = f"2130706433:{tcp.port}#"
         os.makedirs(os.path.join(server.root, bucket))
         seen = []
-        for name, via in (
-            ("a", steer),
-            ("b", other),
-        ):  # one object each: GDAL caches what it read
+        # one object each (GDAL caches what it read); the host form needs GDAL's virtual hosting (on by default), the
+        # other bucket is reached by path
+        for name, via, hosting in (("a", steer, "TRUE"), ("b", other, "FALSE")):
+            monkeypatch.setenv("AWS_VIRTUAL_HOSTING", hosting)
             tail = f"vsis3/{bucket}/{name}.tif"
             _tif(os.path.join(server.root, bucket, f"{name}.tif"))
             os.makedirs(os.path.join(server.root, via, "vsis3", bucket), exist_ok=True)

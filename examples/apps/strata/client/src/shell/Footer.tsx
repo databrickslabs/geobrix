@@ -51,7 +51,7 @@ export function Footer({ acts, act, step, reveal = 0, live, recordingName = null
         <span className="foot-label" data-tip={`${act.steps[step].title}\nStep ${step + 1} of ${act.steps.length} in ${act.title}`}>
           Step {step + 1} of {act.steps.length}
         </span>
-        <span className="dots">
+        <span className={`dots${act.steps.length > 11 ? " is-dense" : ""}`}>
           {act.steps.map((s, i) => (
             <span key={s.id} className={`dot-step${dots[i].skim ? " is-skim" : ""}`}>
               <button

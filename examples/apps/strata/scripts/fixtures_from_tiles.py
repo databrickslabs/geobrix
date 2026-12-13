@@ -79,12 +79,24 @@ def view_bounds(view: dict) -> tuple[float, float, float, float]:
     return w, s, e, n
 
 
+def step_layers(step: dict) -> list[str]:
+    """The layers a step can draw: its own, those its switch can show (a `{year}` over each of its years), and the frames of a timelapse."""
+    out = list(step.get("layers") or [])
+    sw = step.get("switch")
+    if sw:
+        for o in sw["options"]:
+            out += [o["layer"].replace("{year}", str(y)) for y in (sw.get("years") or [""])]
+    if step.get("timelapse"):
+        out += [f"tl_{y}" for y in (2012, 2014, 2016, 2018, 2020, 2022, 2024)]
+    return out
+
+
 def windows(acts: list, layer_ids: tuple) -> list[tuple[tuple[float, float, float, float], float]]:
     """`(bounds, zoom)` of every step view that draws one of `layer_ids`."""
     out = []
     for a in acts:
         for s in a["steps"]:
-            if s.get("view") and set(s.get("layers") or []) & set(layer_ids):
+            if s.get("view") and set(step_layers(s)) & set(layer_ids):
                 for v in (s["view"], s.get("zoom_in")):
                     if v:
                         out.append((view_bounds(v), float(v.get("fit", {}).get("maxZoom", v["zoom"]))))
@@ -107,11 +119,15 @@ def cut(src: Path, wins: list, name: str) -> tuple[dict, dict, dict, int]:
                             x, y = t.x + dx, t.y + dy
                             if 0 <= x < 2**z and 0 <= y < 2**z:
                                 want.add((z, x, y))
-        tiles = {k: v for k, v in all_tiles(MmapSource(f)) if k in want}
+        everything = dict(all_tiles(MmapSource(f)))
+        tiles = {k: v for k, v in everything.items() if k in want}
+        whole = len(tiles) == len(everything)
     top = max((k[0] for k in tiles), default=zmin)
     while sum(len(v) for v in tiles.values()) > BUDGET * 0.97 and top > zmin:
         tiles = {k: v for k, v in tiles.items() if k[0] < top}
         top -= 1
+    # A cut that kept every tile of the archive is the archive, not a sample window: the app does not say it ends mid-frame, because it does not.
+    meta = {**meta, "_whole": whole and top == zmax}
     return tiles, header, meta, top
 
 
@@ -138,11 +154,11 @@ def write(path: Path, tiles: dict, header: dict, meta: dict, top: int, wins: lis
                 "center_lat_e7": int((south + north) / 2 * 1e7),
             },
             {
-                **{k: v for k, v in meta.items() if k not in ("minzoom", "maxzoom", "bounds")},
+                **{k: v for k, v in meta.items() if k not in ("minzoom", "maxzoom", "bounds", "_whole")},
                 "minzoom": str(zmin),
                 "maxzoom": str(top),
-                "strata_window": "1",
-                MARK: f"a sample window of the real archive around the {len(wins)} planned view(s) that draw it, z{zmin}-{top}; the live app serves the whole archive",
+                **({} if meta.get("_whole") else {"strata_window": "1"}),
+                MARK: (f"the whole real archive, z{zmin}-{top}" if meta.get("_whole") else f"a sample window of the real archive around the {len(wins)} planned view(s) that draw it, z{zmin}-{top}; the live app serves the whole archive"),
             },
         )
     size = path.stat().st_size

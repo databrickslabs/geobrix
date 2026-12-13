@@ -126,20 +126,27 @@ test("the probe is a HEAD of the link, and a refusal or no answer is a no", asyn
 
 test("a lease product the table has no row for is listed as building, with no link and no request", async () => {
   const asked: string[] = [];
-  mount(async (href) => (asked.push(href), true));
+  // The table without the photo of Lease B: that file is still being made.
+  const without = rows.filter((r) => !(r.aoi_name === "escarpment" && r.kind === "naip"));
+  const partial: QueryClient = { run: async () => ({ rows: without, source: "recorded" }) };
+  await act(() =>
+    root.render(
+      <StrataCtx.Provider value={{ queries: partial, guard: { requestId: 1 }, tileSource: "volume", gauges: { frame: EMPTY_FRAME, error: null, source: null } }}>
+        <ProductsCard probe={async (href) => (asked.push(href), true)} />
+      </StrataCtx.Provider>,
+    ),
+  );
   await flush();
   await flush();
-  const have = new Set(rows.map((r) => `${r.aoi_name}/${r.kind}`));
   for (const [a, k] of EXPECTED) {
     const key = `${a}/${k}`;
     const building = container.querySelector(`[data-building="${key}"]`);
-    expect(!!building, key).toBe(!have.has(key));
+    expect(!!building, key).toBe(key === "escarpment/naip");
     if (building) {
       expect(building.querySelector("a")).toBeNull();
       expect(building.textContent).toContain("building");
       expect(asked).not.toContain(`/api/products/${a}/${k}`);
     }
   }
-  // The lease that moved has no photo yet in the fixtures: its row is the one that is being made.
-  expect(have.has("escarpment/naip")).toBe(false);
+  expect(container.querySelectorAll("[data-product]")).toHaveLength(without.length);
 });

@@ -51,6 +51,9 @@ describe("the tiles a view needs are the ones it intersects, not only the ones i
     expect(coveringTiles(view, 13.13, raster)[0].startsWith("14/")).toBe(true);
     expect(coveringTiles(view, 13.13, vector)[0].startsWith("13/")).toBe(true);
     expect(coveringTiles(view, 15.5, raster).every((t) => t.startsWith("14/"))).toBe(true);
+    // A raster source rounds to the nearest level: 12.94 draws the z14 tiles, 12.4 the z13 ones.
+    expect(coveringTiles(view, 12.94, { ...raster, maxzoom: 16 })[0].startsWith("14/")).toBe(true);
+    expect(coveringTiles(view, 12.4, { ...raster, maxzoom: 16 })[0].startsWith("13/")).toBe(true);
     expect(coveringTiles(view, 11, raster)).toEqual([]);
     expect(coveringTiles(view, 13.13, raster, 1).length).toBeGreaterThan(coveringTiles(view, 13.13, raster).length);
   });

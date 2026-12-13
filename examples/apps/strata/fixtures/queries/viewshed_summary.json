@@ -2,15 +2,15 @@
  {
   "pad_id": "escarpment_pad_1",
   "aoi_name": "escarpment",
-  "pad_lon": -104.611,
-  "pad_lat": 31.608,
-  "elevation_m": 1522.876953125,
+  "pad_lon": -103.8507,
+  "pad_lat": 31.9011,
+  "elevation_m": 854.2533569335938,
   "observer_height_m": 10,
   "target_height_m": 1.6,
   "radius_km": 10,
-  "visible_acres": 8093.416577069195,
-  "visible_km2": 32.7528948540711,
-  "visible_pixels": 327278,
+  "visible_acres": 23859.614327820203,
+  "visible_km2": 96.55643347852624,
+  "visible_pixels": 965079,
   "pixel_m2": 100
  }
 ]

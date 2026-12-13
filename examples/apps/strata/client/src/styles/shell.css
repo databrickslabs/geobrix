@@ -71,6 +71,11 @@ html, body, #root { height: 100%; }
 .foot select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; padding: 2px 6px; }
 .dots { display: flex; align-items: center; }
 .dot { position: relative; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+/* An act of many steps (the raster act): tighter dots, so the footer stays one row at 1280. */
+.dots.is-dense .dot { width: 19px; }
+.dots.is-dense .dot::before { inset: 6px 3.5px; }
+.dots.is-dense .minor { width: 14px; }
+.dots.is-dense .minor::before { left: 4px; }
 .dot::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; border: 2px solid var(--dot, var(--border-strong)); }
 .dot-architecture { --dot: var(--tint-geobrix); }
 .dot-panel { --dot: var(--tint-examples); }

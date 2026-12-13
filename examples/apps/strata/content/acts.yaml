@@ -356,12 +356,54 @@ acts:
             file: examples/notebooks/strata/lakeflow/tiles/_change.py
             start: "def raster_tiles_call(ts)"
             lang: python
+      - id: ras-micro
+        kind: map
+        title: Lease A, the small shapes
+        seconds: 50
+        explainer: ras-micro
+        lease: hero
+        layers: [imagery]
+        view: { center: [-103.84, 32], zoom: 15.6 }
+        # The local relief of the 1 m lidar, over the photo or alone: the choice is the switch. Until its tiles are made the legend says it is building and nothing is drawn.
+        switch:
+          label: Relief
+          options: [{ id: blend, label: "Over the photo", layer: lrm_naip }, { id: bare, label: "Bare ground", layer: lrm }]
+          start: { option: blend }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_relief.py, start: "def lrm_call", lang: python }
+      - id: ras-timelapse
+        kind: map
+        title: Every flight over Lease A
+        seconds: 55
+        explainer: ras-timelapse
+        lease: hero
+        layers: [imagery, change]
+        view: { center: [-103.84, 32], zoom: 14 }
+        timelapse: true
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/scale_timelapse.py, start: "def tiles(spark, c):", lang: python }
+      - id: ras-bands
+        kind: map
+        title: Same ground, other bands
+        seconds: 40
+        skim: true
+        explainer: ras-bands
+        lease: hero
+        layers: [imagery]
+        view: { center: [-103.84, 32], zoom: 14.2 }
+        switch:
+          label: Bands
+          options: [{ id: rgb, label: "True colour", layer: imagery }, { id: cir, label: "False-colour infrared", layer: "cir_{year}" }, { id: ndvi, label: NDVI, layer: "ndvi_{year}" }]
+          years: [2012, 2024]
+          start: { option: ndvi, year: 2024 }
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/tiles/_relief.py, start: "def ndvi_call", lang: python }
       - id: ras-scale-change
         kind: map
         title: The whole of Loving and Ward, changed
         seconds: 60
         explainer: ras-scale-change
-        layers: [relief_aoi_s, slope_aoi_s, scale_change, change_aoi_s]
+        layers: [relief_basin, relief_aoi_s, slope_aoi_s, scale_change, change_aoi_s]
         view: { center: [-103.4, 31.65], zoom: 9, fit: { bounds: [-104.05, 31.25, -102.75, 32.05], maxZoom: 9.6 } }
         # The close view the talk goes to: the densest of the change. A recorded run's tile window covers it, at any stage size, with a margin.
         zoom_in: { center: [-103.5, 31.8], zoom: 11.4 }
@@ -421,7 +463,7 @@ acts:
             sentence: "gbx_rst_polygonize traces the visible pixels into regions, and their area is measured on an equal-area projection."
             side: geobrix
             icon: sigma
-            facts: [{ v: "327,278", l: "visible pixels" }, { v: "334", l: "visible regions" }, { v: "EPSG:5070", l: "area projection" }]
+            facts: [{ v: "965,079", l: "visible pixels" }, { v: "334", l: "visible regions" }, { v: "EPSG:5070", l: "area projection" }]
             docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
             file: examples/notebooks/strata/lakeflow/tiles/_terrain.py
             start: "def viewshed_area_call(viewshed_path)"

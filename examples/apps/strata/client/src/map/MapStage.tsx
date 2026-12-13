@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { aoiChoice, drawnAoi } from "../aoi";
 import { drawSession } from "../draw/session";
 import type { TileSource } from "../shell/Footer";
-import type { View } from "../shell/types";
+import type { LayerSwitch, View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { resolveBasemap, type BasemapChoice } from "./basemap";
 import { recording } from "../recording";
@@ -17,7 +17,8 @@ import type { ControllerFactory, MapController, Padding } from "./controller";
 import { HoodMark } from "../shell/hood";
 import { legendEntries } from "./legend";
 import { MapLegend } from "./MapLegend";
-import { LAYER_DEFS, type MapTheme } from "./layers";
+import { BandSwitch, changePairFor, layerOf, switchLayers, Timelapse, type SwitchChoice } from "./MapControls";
+import { frameLayer, LAYER_DEFS, styleLayers, TIMELAPSE_YEARS, timelapseTileset, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
 
@@ -40,6 +41,10 @@ export interface MapStageProps {
   dimmed: boolean;
   /** A note on the map for the step: shown with the step, outlined once. */
   callout?: { text: string; box: [number, number, number, number] };
+  /** A switch between layers of one kind, over the map. */
+  layerSwitch?: LayerSwitch;
+  /** The step is the timelapse of Lease A. */
+  timelapse?: boolean;
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -66,12 +71,14 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, layerSwitch, timelapse = false, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const layersKey = layers.join(",");
+  // The layers the step shows, and those its switch and timelapse can show: all are on the map, and the controls choose which are seen.
+  const allLayers = useMemo(() => [...new Set([...layers, ...(layerSwitch ? switchLayers(layerSwitch) : []), ...(timelapse ? TIMELAPSE_YEARS.map(frameLayer) : [])])], [layers.join(","), layerSwitch, timelapse]); // eslint-disable-line react-hooks/exhaustive-deps
+  const layersKey = allLayers.join(",");
   const viewRef = useRef(view);
   viewRef.current = view;
   const visibleRef = useRef(visible);
@@ -246,10 +253,33 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
       // storage blocked: the choice lasts for this page only
     }
   };
+  // The switch (true colour, false-colour infrared, NDVI): one of its layers is seen, the others are on the map and hidden, and a choice for this step starts again with the step.
+  const startChoice = (): SwitchChoice => (layerSwitch ? { option: layerSwitch.start.option, year: layerSwitch.start.year } : { option: "" });
+  const [choice, setChoice] = useState<SwitchChoice>(startChoice);
+  const switchKey = layerSwitch ? JSON.stringify(layerSwitch) : "";
+  useEffect(() => setChoice(startChoice()), [requestId, switchKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const selected = layerSwitch ? layerOf(layerSwitch, choice.option, choice.year) : null;
+  const switchOff = layerSwitch ? switchLayers(layerSwitch).filter((l) => l !== selected) : [];
+  // The timelapse: the vintages that have tiles; the newest is the frame it starts on.
+  const tlYears = useMemo(() => (timelapse && applied ? TIMELAPSE_YEARS.filter((y) => applied.tilesets[timelapseTileset(y)]) : []), [timelapse, applied]);
+  const [frameYear, setFrameYear] = useState<number | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [changeOn, setChangeOn] = useState(false);
+  useEffect(() => {
+    setFrameYear(null);
+    setPlaying(false);
+    setChangeOn(false);
+  }, [requestId, timelapse]);
+  const shown = timelapse ? (frameYear !== null && tlYears.includes(frameYear) ? frameYear : (tlYears[tlYears.length - 1] ?? null)) : null;
+  const pair = timelapse ? changePairFor(tlYears) : null;
+  const changeShown = !!timelapse && changeOn && !!pair && shown === pair.pair[1];
+  const frames = timelapse ? TIMELAPSE_YEARS.map(frameLayer) : [];
+  // What the legend lists: the layers of the step, less the switch's other choices, less the frames not in view, and the change overlay only while it is shown.
+  const listed = allLayers.filter((id) => !switchOff.includes(id) && !(frames.includes(id) && id !== (shown === null ? "" : frameLayer(shown))) && !(timelapse && id === "change" && !changeShown));
   const entries = useMemo(
     () =>
       applied
-        ? legendEntries((layersKey ? layersKey.split(",") : []).filter((id) => applied.ids.includes(id) || (LAYER_DEFS[id]?.tileset && LAYER_DEFS[id].optional)), {
+        ? legendEntries(listed.filter((id) => applied.ids.includes(id) || (LAYER_DEFS[id]?.tileset && LAYER_DEFS[id].optional)), {
             theme,
             zoom: zoomNow,
             tilesets: applied.tilesets,
@@ -257,11 +287,17 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
             hasData: (d) => (d.kind === "cells" ? !!applied.cells : d.kind === "points" ? !!applied.scaleChange : true),
           })
         : [],
-    [applied, layersKey, theme, zoomNow, hidden],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [applied, listed.join(","), theme, zoomNow, hidden],
   );
+  const styleIdsOf = (ids: string[]) => ids.flatMap((id) => (LAYER_DEFS[id] ? (styleLayers(LAYER_DEFS[id], theme) as unknown as { id: string }[]).map((l) => l.id) : []));
+  const offKey = [...entries.filter((e) => e.hidden).flatMap((e) => e.styleIds), ...styleIdsOf(switchOff), ...(timelapse && !changeShown ? styleIdsOf(["change"]) : [])].join(",");
   useEffect(() => {
-    controller?.setHiddenLayers?.(entries.filter((e) => e.hidden).flatMap((e) => e.styleIds));
-  }, [controller, entries, applied]);
+    controller?.setHiddenLayers?.(offKey ? offKey.split(",") : []);
+  }, [controller, offKey, applied]);
+  useEffect(() => {
+    controller?.setFrame?.(shown);
+  }, [controller, shown, applied]);
 
   return (
     <div
@@ -282,6 +318,12 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
         {hover && !pinned && <MapTip card={hover.card} at={hover.at} host={host.current} />}
         {pinned && <MapPopup card={pinned.card} at={pinned.at} host={host.current} onClose={() => setPinned(null)} />}
       </AboveCards>
+      {(layerSwitch || timelapse) && applied && (
+        <div className="map-controls">
+          {layerSwitch && <BandSwitch sw={layerSwitch} choice={choice} present={(l) => !!(LAYER_DEFS[l]?.tileset && applied.tilesets[LAYER_DEFS[l].tileset as string])} onChoice={setChoice} />}
+          {timelapse && <Timelapse years={tlYears} year={shown} playing={playing} onYear={setFrameYear} onPlaying={setPlaying} changeOn={changeOn} onChange={setChangeOn} changeYears={pair} />}
+        </div>
+      )}
       <MapLegend entries={entries} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
       {past && (
         <p className="map-window-note" role="note" data-window-note>

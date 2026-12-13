@@ -44,7 +44,8 @@ export function tilesOf(r: TileRange): string[] {
  */
 export function coveringTiles(bounds: Bounds, mapZoom: number, source: { minzoom: number; maxzoom: number; tileSize: number }, buffer = 0): string[] {
   if (mapZoom < source.minzoom) return [];
-  const z = Math.min(source.maxzoom, Math.floor(mapZoom + (source.tileSize === 256 ? 1 : 0)));
+  // A raster source rounds the zoom to the nearest level (MapLibre's `roundZoom`); a vector source takes the whole level below.
+  const z = Math.min(source.maxzoom, source.tileSize === 256 ? Math.round(mapZoom + 1) : Math.floor(mapZoom));
   return tilesOf(tileRange(bounds, z, buffer));
 }
 

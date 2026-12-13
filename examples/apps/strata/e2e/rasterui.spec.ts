@@ -1,0 +1,104 @@
+// The raster lane's views: the timelapse over every flight of Lease A, the local relief and the bands switch. A layer whose tiles are not made yet is
+// listed as building and nothing is drawn for it; the timelapse draws the flights that have tiles.
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { hashOf, openApp, watch } from "./helpers";
+
+const opacity = (page: Page, year: number) => page.evaluate((y) => (window as unknown as { __strataMap: { getPaintProperty(l: string, p: string): number } }).__strataMap.getPaintProperty(`strata-tl_${y}`, "raster-opacity"), year);
+
+test("the timelapse: a slider over every flight, play and pause, the year, and each frame's tiles loaded before it shows", async ({ page }) => {
+  const w = watch(page);
+  await openApp(page, { hash: hashOf("ras-timelapse"), query: "e2e=1" });
+  const bar = page.getByRole("group", { name: "Timelapse" });
+  await expect(bar).toBeVisible();
+  const slider = bar.getByRole("slider", { name: "Flight year" });
+  await expect(slider).toHaveAttribute("max", "6");
+  // The newest flight is the frame it opens on, and only that frame is drawn.
+  await expect(bar.locator("output")).toHaveText("2024");
+  await expect.poll(() => opacity(page, 2024)).toBe(1);
+  expect(await opacity(page, 2012)).toBe(0);
+  // Every frame is on the map at once, and the tiles of the view are loaded for each: a frame is there when the slider reaches it.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const m = (window as unknown as { __strataMap: any }).__strataMap; // eslint-disable-line @typescript-eslint/no-explicit-any
+          const caches = m.style.sourceCaches ?? m.style.tileManagers;
+          return [2012, 2014, 2016, 2018, 2020, 2022, 2024].every((y) => {
+            const tiles = Object.values(caches[`naip_lease_a_${y}`]._inViewTiles._tiles) as { state: string }[];
+            return tiles.length > 0 && tiles.every((t) => t.state === "loaded");
+          });
+        }),
+      { timeout: 60000 },
+    )
+    .toBe(true);
+  // The slider moves the frame.
+  await slider.fill("0");
+  await expect(bar.locator("output")).toHaveText("2012");
+  await expect.poll(() => opacity(page, 2012)).toBe(1);
+  expect(await opacity(page, 2024)).toBe(0);
+  // Play steps on by itself, and pause holds the frame.
+  await bar.getByRole("button", { name: "Play the timelapse" }).click();
+  await expect(bar.locator("output")).not.toHaveText("2012", { timeout: 8000 });
+  await bar.getByRole("button", { name: "Pause the timelapse" }).click();
+  const held = await bar.locator("output").textContent();
+  await page.waitForTimeout(2600);
+  await expect(bar.locator("output")).toHaveText(held!);
+  expect(w.errors).toEqual([]);
+});
+
+test("the change polygons are offered on the pair that has them: 2024, against 2012", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-timelapse"), query: "e2e=1" });
+  const bar = page.getByRole("group", { name: "Timelapse" });
+  const box = bar.getByRole("checkbox", { name: /New ground, 2012 to 2024/ });
+  await expect(box).toBeEnabled();
+  const strataLayer = (id: string) => page.evaluate((i) => (window as unknown as { __strataMap: { getLayoutProperty(l: string, p: string): string | undefined } }).__strataMap.getLayoutProperty(i, "visibility"), id);
+  await expect.poll(() => strataLayer("strata-change-fill")).toBe("none");
+  await box.check();
+  await expect.poll(() => strataLayer("strata-change-fill")).toBe("visible");
+  await bar.getByRole("slider").fill("3");
+  await expect(box).toBeDisabled();
+  await expect.poll(() => strataLayer("strata-change-fill")).toBe("none");
+});
+
+test("the local relief: its tiles are not made yet, so the legend and the switch say building and nothing is drawn for it", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-micro"), query: "e2e=1" });
+  const sw = page.getByRole("group", { name: "Relief" });
+  await expect(sw.locator('[data-option="blend"]')).toHaveAttribute("data-building", "1");
+  await expect(sw.locator('[data-option="bare"]')).toHaveAttribute("data-building", "1");
+  await expect(sw.locator('[data-option="blend"]')).toHaveAttribute("aria-pressed", "true");
+  const entry = page.locator('.legend-chip[data-layer="lrm_naip"]');
+  await expect(entry).toHaveAttribute("data-building", "1");
+  await expect(entry.locator(".lg-swatch-row")).toHaveCount(0);
+  // The other choice is not listed while it is not the one shown; choosing it swaps them.
+  await expect(page.locator('.legend-chip[data-layer="lrm"]')).toHaveCount(0);
+  await sw.locator('[data-option="bare"]').click();
+  await expect(page.locator('.legend-chip[data-layer="lrm"]')).toHaveAttribute("data-building", "1");
+  await expect(page.locator('.legend-chip[data-layer="lrm_naip"]')).toHaveCount(0);
+  const styled = await page.locator(".map-surface").getAttribute("data-style-layers");
+  expect(styled).not.toMatch(/strata-lrm/);
+});
+
+test("the bands switch: true colour is there; false-colour infrared and NDVI say building until their tiles are, for each flight", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-bands"), query: "e2e=1" });
+  const sw = page.getByRole("group", { name: "Bands" });
+  await expect(sw.locator('[data-option="rgb"]')).not.toHaveAttribute("data-building", "1");
+  await expect(sw.locator('[data-option="cir"]')).toHaveAttribute("data-building", "1");
+  await expect(sw.locator('[data-option="ndvi"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(sw.locator('button[data-year="2024"]')).toHaveAttribute("aria-pressed", "true");
+  await sw.locator('button[data-year="2012"]').click();
+  await expect(sw.locator('button[data-year="2012"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('.legend-chip[data-layer="ndvi_2012"]')).toHaveAttribute("data-building", "1");
+  await sw.locator('[data-option="rgb"]').click();
+  await expect(page.locator('.legend-chip[data-layer="imagery"]')).toBeVisible();
+});
+
+test("the new steps are axe clean", async ({ page }) => {
+  for (const id of ["ras-timelapse", "ras-micro", "ras-bands"]) {
+    await openApp(page, { hash: hashOf(id), query: "e2e=1" });
+    await expect(page.locator(".app")).toHaveAttribute("data-step", id);
+    await page.locator(".map-controls").waitFor();
+    const bad = (await new AxeBuilder({ page }).analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(bad.map((v) => `${id} ${v.id}: ${v.nodes.slice(0, 2).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+  }
+});

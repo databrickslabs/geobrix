@@ -197,6 +197,39 @@ ras-change:
     facts: [{ v: "2.4 m", l: "block size" }, { v: "267,850", l: "change pieces" }, { v: "275", l: "polygons" }, { v: "z10-16", l: "zoom range" }]
     docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
 
+ras-micro:
+  headline: "The ground's *small shapes*"
+  lead: Pads, roads and berms stand a metre or two high. The 1 m elevation less its 30 m average shows them, shaded, over the photo or on bare ground.
+  hood:
+    headline: "Local relief from lidar"
+    sentence: "GeoBrix takes a 30 m average from the 1 m elevation, colours the difference, and shades it into tiles."
+    side: geobrix
+    icon: mountain
+    facts: [{ v: "1 m", l: "elevation" }, { v: "30 m", l: "smoothing" }, { v: "z14-17", l: "zoom range" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-timelapse:
+  headline: "Every flight, *one slider*"
+  lead: Seven NAIP flights, 2012 to 2024, over the flat ground of the hero lease. Play them, or drag to a year; the new ground shows on the newest frame.
+  hood:
+    headline: "Seven flights, tiled alike"
+    sentence: "Each flight is cut to web tiles the same way, so the slider only changes which tiles show."
+    side: geobrix
+    icon: image
+    facts: [{ v: "7", l: "flights" }, { v: "2 years", l: "apart" }, { v: "z12-16", l: "zoom range" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
+ras-bands:
+  headline: "Same ground, *other bands*"
+  lead: NAIP also records near-infrared. Switch the photo to false-colour infrared, where plants are red, or to NDVI, for 2012 and 2024.
+  hood:
+    headline: "Bands the eye cannot see"
+    sentence: "GeoBrix reads the near-infrared band of NAIP and writes false-colour and NDVI tiles for two flights."
+    side: geobrix
+    icon: layers
+    facts: [{ v: "4", l: "NAIP bands" }, { v: "2", l: "flights" }, { v: "NDVI", l: "ramp" }]
+    docs: https://databrickslabs.github.io/geobrix/docs/api/raster-functions
+
 ras-scale-change:
   headline: "The whole of Loving and Ward, *changed*"
   lead: The same comparison of two flights, over two whole counties. Zoom in past the first tiles to see each polygon and hover one for its size and nearest well.

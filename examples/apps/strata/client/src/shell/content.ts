@@ -64,6 +64,25 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
         if (!Array.isArray(v.center) || v.center.length !== 2 || !v.center.every(isNum) || Math.abs(v.center[0]) > 180 || Math.abs(v.center[1]) > 90) problems.push(`${where}: zoom_in.center must be [lon, lat]`);
         if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: zoom_in.zoom must be between 0 and 22`);
       }
+      if (s.switch) {
+        const w = s.switch;
+        if (typeof w.label !== "string" || !w.label.trim()) problems.push(`${where}: switch.label must say something`);
+        if (!Array.isArray(w.options) || w.options.length < 2) problems.push(`${where}: switch.options needs at least two choices`);
+        else {
+          const ids = new Set<string>();
+          for (const o of w.options) {
+            if (!o || typeof o.id !== "string" || typeof o.label !== "string" || typeof o.layer !== "string") problems.push(`${where}: each switch option needs an id, a label and a layer`);
+            else {
+              if (ids.has(o.id)) problems.push(`${where}: switch option ${o.id} is there twice`);
+              ids.add(o.id);
+              if (o.layer.includes("{year}") && !(Array.isArray(w.years) && w.years.length)) problems.push(`${where}: switch option ${o.id} names a {year} and the switch has no years`);
+            }
+          }
+          if (!w.start || !ids.has(w.start.option)) problems.push(`${where}: switch.start.option must be one of the options`);
+          if (w.years && w.start && w.start.year !== undefined && !w.years.includes(w.start.year)) problems.push(`${where}: switch.start.year must be one of the years`);
+        }
+      }
+      if (s.timelapse !== undefined && typeof s.timelapse !== "boolean") problems.push(`${where}: timelapse must be true or false`);
       if (s.callout) {
         const c = s.callout;
         if (typeof c.text !== "string" || !c.text.trim()) problems.push(`${where}: callout.text must say something`);

@@ -100,6 +100,27 @@ export const OWNER_CLASSES = ["BLM", "Other federal", "NM State Trust", "TX PSF 
 export const MINERALS_CLASS = "TX PSF minerals (surface sold)";
 export const TEXAS_NOTE = "Texas has little federal land; state and university trust land is shown instead";
 
+/** The NAIP vintages of the timelapse over Lease A: one tile archive for each (`naip_lease_a_<year>`), every two years. */
+export const TIMELAPSE_YEARS: readonly number[] = [2012, 2014, 2016, 2018, 2020, 2022, 2024];
+export const timelapseTileset = (year: number): string => `naip_lease_a_${year}`;
+/** The layer id of a frame of the timelapse. */
+export const frameLayer = (year: number): string => `tl_${year}`;
+/** The pairs of flights the change polygons exist for (older, newer): the change overlay shows on these frames only. */
+export const CHANGE_PAIRS: [number, number][] = [[2012, 2024]];
+
+/** The colour tables of the raster lane's tiles (`lakeflow/tiles/_relief.py`: HYPSO_STOPS, NDVI_STOPS, LRM_STOPS), as [value, rgb]; a test keeps them equal. */
+export const HYPSO_STOPS: [number, [number, number, number]][] = [[600, [98, 132, 92]], [780, [122, 148, 100]], [820, [142, 160, 112]], [840, [164, 172, 118]], [860, [190, 184, 126]], [880, [212, 196, 140]], [900, [226, 204, 150]], [925, [230, 200, 138]], [950, [224, 188, 124]], [990, [212, 172, 112]], [1100, [200, 154, 102]], [1300, [182, 134, 92]], [1500, [164, 118, 84]], [1800, [146, 102, 76]], [2000, [138, 110, 96]], [2300, [178, 166, 158]], [2700, [240, 236, 232]]];
+export const NDVI_STOPS: [number, [number, number, number]][] = [[-1.0, [40, 44, 64]], [-0.15, [96, 84, 80]], [-0.04, [150, 120, 96]], [0.0, [196, 166, 124]], [0.03, [226, 204, 148]], [0.06, [232, 226, 150]], [0.1, [190, 212, 112]], [0.16, [128, 186, 80]], [0.25, [58, 150, 64]], [0.4, [16, 104, 48]], [1.0, [0, 60, 30]]];
+export const LRM_STOPS: [number, [number, number, number]][] = [[-1.5, [24, 58, 120]], [-0.8, [44, 104, 168]], [-0.35, [110, 160, 200]], [-0.1, [206, 222, 228]], [0.0, [240, 238, 228]], [0.1, [238, 220, 188]], [0.35, [226, 168, 110]], [0.8, [196, 104, 56]], [1.5, [128, 44, 30]]];
+const rgb = (c: [number, number, number]): string => `rgb(${c[0]},${c[1]},${c[2]})`;
+/** A legend ramp from a colour table: the stops named, in order, each with its colour. */
+const rampOf = (table: [number, [number, number, number]][], at: number[], unit: string, label?: string): RasterLegend => ({
+  kind: "ramp",
+  stops: at.map((v) => ({ at: String(v), color: rgb(table.find((t) => t[0] === v)![1]) })),
+  unit,
+  label,
+});
+
 export const LAYER_DEFS: Record<string, LayerDef> = {
   // The elevation as terrain-RGB tiles: the map lifts the ground with them (setTerrain), and the layers drape over it.
   terrain: { id: "terrain", tileset: "terrain", kind: "dem", order: -1 },
@@ -107,6 +128,17 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   relief: { id: "relief", tileset: "terrain", kind: "relief", order: 1.2 },
   imagery: { id: "imagery", tileset: "naip", kind: "raster", order: 0 },
   // The older flight, drawn by a second map over this one and cut at the swipe handle.
+  // The raster lane's layers: tiles that may not be made yet. Until a tileset is there the layer is not drawn and the legend says it is building.
+  cir_2012: { id: "cir_2012", tileset: "cir_2012", kind: "raster", order: 0.2, optional: true },
+  cir_2024: { id: "cir_2024", tileset: "cir_2024", kind: "raster", order: 0.2, optional: true },
+  ndvi_2012: { id: "ndvi_2012", tileset: "ndvi_2012", kind: "raster", order: 0.2, optional: true },
+  ndvi_2024: { id: "ndvi_2024", tileset: "ndvi_2024", kind: "raster", order: 0.2, optional: true },
+  // Lease A's local relief: the 1 m DEM less its 30 m average through a colour ramp times the hillshade, alone and over the NAIP picture; z14 to z17.
+  lrm: { id: "lrm", tileset: "lrm", kind: "raster", order: 0.3, optional: true },
+  lrm_naip: { id: "lrm_naip", tileset: "lrm_naip", kind: "raster", order: 0.3, optional: true },
+  relief_basin: { id: "relief_basin", tileset: "relief_basin", kind: "raster", order: 1.15, optional: true },
+  // The timelapse: a frame for each NAIP vintage over Lease A, all on the map at once (opacity 0 but the one in view), so the next frame's tiles are there before it shows.
+  ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [frameLayer(y), { id: frameLayer(y), tileset: timelapseTileset(y), kind: "raster" as const, order: 0.1, optional: true }])),
   naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
   // The change over the two counties of AOI-S (Loving and Ward): the same polygons as the lease's, z10 to z16. Below z10 there are no tiles, so a data layer
@@ -147,6 +179,14 @@ export function roadWidth(scale: number, zoomFactor: number): unknown[] {
 
 /** What a layer is called in the layer list, where it has a marker. */
 export const LAYER_LABELS: Record<string, string> = {
+  cir_2012: "False-colour infrared, 2012",
+  cir_2024: "False-colour infrared, 2024",
+  ndvi_2012: "NDVI, 2012",
+  ndvi_2024: "NDVI, 2024",
+  lrm: "Local relief",
+  lrm_naip: "Local relief over imagery",
+  relief_basin: "Shaded relief of the basin",
+  ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [frameLayer(y), `Aerial photo, ${y}`])),
   terrain: "3D terrain",
   relief: "Shaded relief",
   imagery: "Imagery",
@@ -199,6 +239,14 @@ export type RasterLegend =
   | { kind: "ramp"; stops: { at: string; color: string }[]; unit?: string; label?: string }
   | { kind: "image"; label: string };
 export const RASTER_LEGEND: Record<string, RasterLegend> = {
+  cir_2012: { kind: "image", label: "Near-infrared as red: vegetation is red" },
+  cir_2024: { kind: "image", label: "Near-infrared as red: vegetation is red" },
+  ndvi_2012: rampOf(NDVI_STOPS, [-1, 0, 0.1, 0.25, 1], "NDVI"),
+  ndvi_2024: rampOf(NDVI_STOPS, [-1, 0, 0.1, 0.25, 1], "NDVI"),
+  lrm: rampOf(LRM_STOPS, [-1.5, -0.35, 0, 0.35, 1.5], "m above or below the 30 m average"),
+  lrm_naip: rampOf(LRM_STOPS, [-1.5, -0.35, 0, 0.35, 1.5], "m above or below the 30 m average"),
+  relief_basin: rampOf(HYPSO_STOPS, [600, 900, 1500, 2000, 2700], "m above sea level"),
+  ...Object.fromEntries(TIMELAPSE_YEARS.map((y) => [frameLayer(y), { kind: "image" as const, label: `NAIP ${y}` }])),
   slope: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },
   slope_aoi_s: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },
   viewshed: { kind: "class", classes: [{ color: VIEWSHED_COLOR, label: "Visible from the pad" }, { color: CLEAR, label: "Not visible" }] },
@@ -214,6 +262,13 @@ export const LEGEND_NOTES: Record<string, string> = { surface: TEXAS_NOTE };
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
+  cir_2012: "False-colour infrared, 2012\nNAIP near-infrared as red: healthy vegetation is red",
+  cir_2024: "False-colour infrared, 2024\nNAIP near-infrared as red: healthy vegetation is red",
+  ndvi_2012: "NDVI, 2012\nThe greenness of the ground from the red and near-infrared bands of NAIP",
+  ndvi_2024: "NDVI, 2024\nThe greenness of the ground from the red and near-infrared bands of NAIP",
+  lrm: "Local relief\nThe 1 m elevation less its 30 m average: pads, roads and berms, shaded",
+  lrm_naip: "Local relief over imagery\nThe local relief colour over the 2024 NAIP picture, shaded",
+  relief_basin: "Shaded relief of the basin\nThe 10 m elevation, shaded and coloured by height",
   terrain: "3D terrain\nThe 10 m elevation, lifted: tilt and turn the map",
   relief: "Shaded relief\nThe 10 m elevation, shaded",
   imagery: "Imagery\nNAIP aerial photos, the latest flight",
@@ -277,6 +332,15 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [{ id: "strata-terrain-shade", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.35, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
     case "relief":
       return [{ id: "strata-relief", type: "hillshade", source, paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": theme === "light" ? "#3a3a44" : "#05080a", "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#222831" } }];
+    case "cir_2012":
+    case "cir_2024":
+    case "ndvi_2012":
+    case "ndvi_2024":
+    case "relief_basin":
+      return [{ id: `strata-${def.id}`, type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
+    case "lrm":
+    case "lrm_naip":
+      return [{ id: `strata-${def.id}`, type: "raster", source, minzoom: 14, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "imagery":
       return [{ id: "strata-imagery", type: "raster", source, paint: { "raster-opacity": 1, "raster-fade-duration": 150 } }];
     case "change":
@@ -385,6 +449,8 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
         },
       ];
     default:
+      // A frame of the timelapse: on the map, clear until the slider shows it; no fade, so a frame is there at once.
+      if (def.id.startsWith("tl_")) return [{ id: `strata-${def.id}`, type: "raster", source, paint: { "raster-opacity": 0, "raster-fade-duration": 0 } }];
       return [];
   }
 }

@@ -41,6 +41,23 @@ export interface Callout {
   box: [number, number, number, number];
 }
 
+/** One choice of a layer switch: a button that shows one layer (its `layer` may name the flight with `{year}`). */
+export interface SwitchOption {
+  id: string;
+  label: string;
+  layer: string;
+}
+
+/** A switch on the map between layers of one kind (true colour, false-colour infrared, NDVI): one is shown, the others are hidden, and a choice whose tiles are not made yet says it is building. */
+export interface LayerSwitch {
+  label: string;
+  options: SwitchOption[];
+  /** The flights a `{year}` stands for, oldest first; the switch then has a second row of buttons for them. */
+  years?: number[];
+  /** The option and the flight it starts on. */
+  start: { option: string; year?: number };
+}
+
 export interface Step {
   id: string;
   kind: StepKind;
@@ -57,6 +74,10 @@ export interface Step {
   zoom_in?: View;
   /** A note on the map: the text beside a box that is outlined once as the step opens (the notches of the survey grid, say). */
   callout?: Callout;
+  /** A switch between layers of one kind, over the map (true colour, false-colour infrared and NDVI; Lease A's local relief alone or over the photo). */
+  switch?: LayerSwitch;
+  /** The step is the timelapse: a slider over every NAIP vintage of Lease A, with play and pause. */
+  timelapse?: boolean;
   panel?: string;
   over_map?: boolean;
   /** `wide`: the panel uses the whole stage, two columns, with a compact heading (the engines and the agent). */

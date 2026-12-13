@@ -532,6 +532,30 @@ def test_a_window_with_an_owner_renders_the_tiles_under_it_and_none_of_its_margi
         assert len(rows) == len({(r.z, r.x, r.y) for r in rows})
 
 
+def test_a_low_job_per_tile_renders_the_tiles_under_its_owner_and_together_the_one_low_jobs_tiles(spark, tmp_path, monkeypatch):
+    from tiles import _raster as T
+
+    rgba = np.full((4, 700, 700), 200, dtype="uint8")
+    path = write_tif(tmp_path / "low.tif", rgba, from_origin(500000, 3540000, 40, 40))  # 28 km: a few z12 tiles
+    bounds = T.raster_bounds(path)
+    one = [j for j in T.shard_jobs(path, bounds, 11, 15, parent=14, low_res=320.0) if j.zmax == 13]
+    assert len(one) == 1 and one[0].owner is None
+    want = {(r.z, r.x, r.y) for r in T.pyramid_frame(spark, one, fmt="PNG").collect()}
+    monkeypatch.setattr(T, "LOW_JOB_MAX_BYTES", 1)
+    per_tile = [j for j in T.shard_jobs(path, bounds, 11, 15, parent=14, low_res=320.0) if j.zmax == 13]
+    assert len(per_tile) > 1 and all(j.owner and j.owner[0] == 11 for j in per_tile)
+    got = set()
+    for job in per_tile:
+        rows = T.pyramid_frame(spark, [job], fmt="PNG").collect()
+        pz, px, py = job.owner
+        assert rows and {r.z for r in rows} <= {11, 12, 13}
+        assert all((r.x >> (r.z - pz), r.y >> (r.z - pz)) == (px, py) for r in rows), job.owner  # nothing of the margin
+        keys = {(r.z, r.x, r.y) for r in rows}
+        assert not got & keys  # a tile once
+        got |= keys
+    assert got == want
+
+
 def test_slope_tiles_are_coral_from_ten_percent_and_clear_below(spark, tmp_path):
     from tiles import _raster as T
 

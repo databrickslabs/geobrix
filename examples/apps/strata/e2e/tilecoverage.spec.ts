@@ -1,0 +1,98 @@
+// A view needs every tile it intersects, not only the tiles wholly inside it. The map is panned so that tiles run over the edges of the view (the arithmetic is
+// client/src/map/coverage.ts), and every tile that intersects the view, the ones over the edge included, must have loaded.
+import { expect, test, type Page } from "@playwright/test";
+import { coveringTiles, straddles, type Bounds } from "../client/src/map/coverage";
+import { hashOf, openApp } from "./helpers";
+
+interface Probe {
+  bounds: Bounds;
+  zoom: number;
+  sources: Record<string, { minzoom: number; maxzoom: number; tileSize: number; states: Record<string, string> }>;
+}
+
+const probe = (page: Page, ids: string[]): Promise<Probe> =>
+  page.evaluate((want) => {
+    const m = (window as unknown as { __strataMap: any }).__strataMap; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const b = m.getBounds();
+    const caches = m.style.sourceCaches ?? m.style.tileManagers;
+    const sources: Probe["sources"] = {};
+    for (const id of want) {
+      const sc = caches[id];
+      if (!sc) continue;
+      const states: Record<string, string> = {};
+      for (const t of Object.values(sc._inViewTiles._tiles) as { tileID: { canonical: { z: number; x: number; y: number } }; state: string }[]) states[`${t.tileID.canonical.z}/${t.tileID.canonical.x}/${t.tileID.canonical.y}`] = t.state;
+      sources[id] = { minzoom: sc._source.minzoom, maxzoom: sc._source.maxzoom, tileSize: sc._source.tileSize, states };
+    }
+    return { bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()] as Bounds, zoom: m.getZoom(), sources };
+  }, ids);
+
+async function settled(page: Page) {
+  await page.waitForFunction(() => !(window as unknown as { __strataMap: { isMoving(): boolean } }).__strataMap.isMoving());
+  await page.waitForTimeout(2200);
+}
+
+/** After each pan: every tile the view intersects is loaded, and at least one of them runs over an edge. Returns how many over the edge were seen. */
+async function check(page: Page, ids: string[]): Promise<number> {
+  await settled(page);
+  const p = await probe(page, ids);
+  let over = 0;
+  for (const [id, s] of Object.entries(p.sources)) {
+    for (const tile of coveringTiles(p.bounds, p.zoom, s)) {
+      expect(s.states[tile], `${id} ${tile} of the view ${p.bounds.map((v) => +v.toFixed(4))} at z${p.zoom.toFixed(2)}`).toBe("loaded");
+      if (straddles(tile, p.bounds)) over++;
+    }
+  }
+  return over;
+}
+
+test("Lease B imagery, hillshade and slope: every tile the view intersects loads, as the view is dragged over the edges of the tiles", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-tiles"), query: "e2e=1" });
+  await settled(page);
+  let over = await check(page, ["naip", "hillshade", "slope"]);
+  for (const [dx, dy] of [[-300, 0], [0, -170], [260, 120], [-90, 90]]) {
+    await page.mouse.move(640, 360);
+    await page.mouse.down();
+    await page.mouse.move(640 + dx, 360 + dy, { steps: 8 });
+    await page.mouse.up();
+    over += await check(page, ["naip", "hillshade", "slope"]);
+  }
+  expect(over, "tiles that run over an edge were among those checked").toBeGreaterThan(5);
+});
+
+test("the change tiles over Loving and Ward: every vector tile the view intersects loads, dragged over the edges", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-scale-change"), query: "e2e=1" });
+  await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: unknown): void } }).__strataMap.jumpTo({ center: [-103.5, 31.8], zoom: 11.4 }));
+  let over = await check(page, ["change_aoi_s"]);
+  for (const [dx, dy] of [[-260, 40], [130, -110], [220, 90]]) {
+    await page.mouse.move(560, 360);
+    await page.mouse.down();
+    await page.mouse.move(560 + dx, 360 + dy, { steps: 8 });
+    await page.mouse.up();
+    over += await check(page, ["change_aoi_s"]);
+  }
+  expect(over).toBeGreaterThan(3);
+});
+
+test("the older flight of the swipe, and the change of Lease A, load every tile the view intersects", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-change"), query: "e2e=1" });
+  await settled(page);
+  let over = await check(page, ["naip", "change"]);
+  for (const [dx, dy] of [[-200, 60], [180, -80]]) {
+    await page.mouse.move(300, 420);
+    await page.mouse.down();
+    await page.mouse.move(300 + dx, 420 + dy, { steps: 8 });
+    await page.mouse.up();
+    over += await check(page, ["naip", "change"]);
+  }
+  expect(over).toBeGreaterThan(3);
+  // The second map draws the older flight from the same tiles: its own tiles of the view are loaded too.
+  const cmp = await page.evaluate(() => {
+    const c = (window as unknown as { __strataCompare: any }).__strataCompare; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const sc = (c.style.sourceCaches ?? c.style.tileManagers).naip_2012;
+    const b = c.getBounds();
+    const states = Object.values(sc._inViewTiles._tiles).map((t) => (t as { state: string }).state);
+    return { bounds: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()] as Bounds, zoom: c.getZoom(), minzoom: sc._source.minzoom, maxzoom: sc._source.maxzoom, tileSize: sc._source.tileSize, states };
+  });
+  expect(cmp.states.length).toBe(coveringTiles(cmp.bounds, cmp.zoom, cmp).length);
+  expect(new Set(cmp.states)).toEqual(new Set(["loaded"]));
+});

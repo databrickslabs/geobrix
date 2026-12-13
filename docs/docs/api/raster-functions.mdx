@@ -5756,18 +5756,19 @@ Apply a `gdaldem` color table, given as text, to produce an RGB(A) visualization
 
 | Surface | Call | Returns |
 |---|---|---|
-| SQL (session) | `gbx_rst_hillshade(tile, [azimuth], [altitude], [z_factor], [xscale], [yscale])` | `TILE` |
-| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_hillshade(tile, [azimuth], [altitude], [z_factor], [xscale], [yscale])` | `TILE` |
-| Python | `rasterx.functions.rst_hillshade(tile, azimuth=None, altitude=None, z_factor=None, xscale=None, yscale=None, virtualize_dir=None, virtualize_prefix=None, materialize=None)` | Column |
+| SQL (session) | `gbx_rst_hillshade(tile, [azimuth], [altitude], [z_factor], [xscale], [yscale], [variant])` | `TILE` |
+| SQL (Unity Catalog) | `<catalog>.<schema>.gbx_rst_hillshade(tile, [azimuth], [altitude], [z_factor], [xscale], [yscale], [variant])` | `TILE` |
+| Python | `rasterx.functions.rst_hillshade(tile, azimuth=None, altitude=None, z_factor=None, xscale=None, yscale=None, variant=None, virtualize_dir=None, virtualize_prefix=None, materialize=None)` | Column |
 
 | Parameter | SQL type | UC type | Default | Description |
 |---|---|---|---|---|
 | `tile` | `TILE` | `TILE` |  | The single-band DEM tile. |
-| `azimuth` | `DOUBLE` | `DOUBLE` | `315.0` | Sun azimuth in degrees clockwise from north. |
+| `azimuth` | `DOUBLE` | `DOUBLE` | `315.0` | Sun azimuth in degrees clockwise from north. The multidirectional variant lights from four azimuths of its own and does not use it. |
 | `altitude` | `DOUBLE` | `DOUBLE` | `45.0` | Sun elevation above the horizon in degrees. |
 | `z_factor` | `DOUBLE` | `DOUBLE` | `1.0` | Vertical exaggeration applied to the gradients. |
 | `xscale` | `DOUBLE` | `DOUBLE` | `NULL` | Vertical units per horizontal unit along x; set it with `yscale`. When both are NULL, the scale comes from the raster CRS. |
 | `yscale` | `DOUBLE` | `DOUBLE` | `NULL` | Vertical units per horizontal unit along y; set it with `xscale`. |
+| `variant` | `STRING` | `STRING` | `'regular'` | `regular` (one sun, at `azimuth`) or `multidirectional` (the oblique-weighted blend of suns at 225, 270, 315 and 360 degrees, which shows ridges of every orientation). |
 {/* END GENERATED gbx_rst_hillshade */}
 
 :::note Edges and NoData
@@ -5779,6 +5780,9 @@ The Python function accepts three optional keyword arguments that SQL does not: 
 :::
 
 Shaded relief as an 8-bit image with values from 1 to 255; 0 is NoData. Common values are a north-west sun at azimuth `315.0`, altitude `45.0` and `z_factor` 1.0. Pass both `xscale` and `yscale`, or neither.
+
+- **Scale.** The gradients need the heights and the ground distances in one unit. With `xscale` and `yscale` NULL, the scale comes from the raster's CRS, with the heights taken as metres: 1 for a projected CRS in metres, 0.3048 for one in feet, and the metres in a degree at the raster's latitude for a geographic CRS. Pass both for heights in another unit (heights in feet over a CRS in metres: 3.2808). `z_factor` then exaggerates the relief on purpose; 1.0 is the true relief.
+- **Variant.** `regular` lights the ground from one sun at `azimuth`. A slope that faces at right angles to the sun is lit as flat ground is, so a ridge that runs along the sun's line (north-west to south-east under a north-west sun) fades. `multidirectional` blends four suns, at 225, 270, 315 and 360 degrees, and weights each by how squarely it crosses the slope's fall line (Mark, USGS Open-File Report 92-422). Every ridge shows, and a flat pixel takes the same value as under one sun, 1 + 254 × sin(`altitude`). `azimuth` is not used. It suits shaded relief under a colour layer: `gbx_rst_hillshade(tile, 315.0, 45.0, 1.0, NULL, NULL, 'multidirectional')`.
 
 <FunctionExamples
   name="rst_hillshade"

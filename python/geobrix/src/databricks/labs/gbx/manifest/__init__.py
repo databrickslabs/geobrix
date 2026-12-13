@@ -152,6 +152,7 @@ GDAL_ARG_KEYS = frozenset(
         "formulas",
         "and",
         "when_empty",
+        "skip_when",
     }
 )
 GDAL_IN_KINDS = frozenset({"raster", "rasters", "text"})
@@ -378,6 +379,9 @@ class GdalArg:
     # `when_empty`: the name of a list parameter; the argument is bound only when that list is NULL or empty (an interval
     # that the fixed levels replace).
     when_empty: Optional[str] = None
+    # `skip_when`: {param: (words, ...)}; the argument is not bound when that param's value (lower case) is one of the words
+    # (an option GDAL refuses beside another one: hillshade's azimuth with the multidirectional variant).
+    skip_when: Mapping[str, Tuple[str, ...]] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -688,7 +692,23 @@ def _parse_gdal_arg(raw: Mapping) -> GdalArg:
         ),
         and_=raw.get("and"),
         when_empty=raw.get("when_empty"),
+        skip_when=_skip_when(name, raw.get("skip_when", {})),
     )
+
+
+def _skip_when(name: str, raw) -> Mapping[str, Tuple[str, ...]]:
+    """An argument's `skip_when` -> {param: (lower-case words, ...)}; refuses any other shape."""
+    if not isinstance(raw, Mapping) or not all(
+        isinstance(k, str)
+        and isinstance(v, list)
+        and v
+        and all(isinstance(w, str) for w in v)
+        for k, v in raw.items()
+    ):
+        raise ValueError(
+            f"gdal spec: argument {name!r}: skip_when maps a parameter to a list of words"
+        )
+    return MappingProxyType({k: tuple(w.lower() for w in v) for k, v in raw.items()})
 
 
 def parse_gdal_spec(raw: Mapping) -> GdalSpec:

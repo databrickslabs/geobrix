@@ -99,18 +99,46 @@ def hillshade(
     z_factor=1.0,
     xscale=1.0,
     yscale=1.0,
+    variant="regular",
 ):
     """The cosine of the sun's incidence angle on the surface (the standard shaded-relief formula), as GDAL's
-    byte scale: 1 + 254 * max(cos, 0)."""
+    byte scale: 1 + 254 * max(cos, 0).
+
+    ``variant="multidirectional"`` is the oblique-weighted blend of Mark (USGS Open-File Report 92-422, 1992): four suns at
+    225, 270, 315 and 360 degrees (``azimuth`` is not used), each incidence clamped at 0 and weighted by the square of the
+    sine of the angle between the sun and the direction the slope faces, so a sun that grazes a slope across its fall line
+    shades it most. A flat cell takes the value of a flat surface under any sun, 1 + 254 * sin(altitude).
+    """
+    word = str(variant).strip().lower()
+    if word not in ("regular", "multidirectional"):
+        raise ValueError(
+            f"the hillshade reference takes regular or multidirectional, not {variant!r}"
+        )
     dzdx, dzdy, mask = horn(z, nodata, xres, yres, xscale, yscale)
     slope = np.arctan(z_factor * np.hypot(dzdx, dzdy))
     asp = np.arctan2(dzdy, -dzdx)
     zenith = np.radians(90.0 - altitude)
-    sun = np.radians((360.0 - azimuth + 90.0) % 360.0)
-    cang = np.cos(zenith) * np.cos(slope) + np.sin(zenith) * np.sin(slope) * np.cos(
-        sun - asp
-    )
-    return 1.0 + 254.0 * np.maximum(cang, 0.0), mask
+
+    def incidence(az):
+        sun = np.radians((360.0 - az + 90.0) % 360.0)
+        return sun, np.cos(zenith) * np.cos(slope) + np.sin(zenith) * np.sin(
+            slope
+        ) * np.cos(sun - asp)
+
+    if word == "regular":
+        return 1.0 + 254.0 * np.maximum(incidence(azimuth)[1], 0.0), mask
+    acc = np.zeros(z.shape, "float64")
+    weights = np.zeros(z.shape, "float64")
+    for az in (225.0, 270.0, 315.0, 360.0):
+        sun, cang = incidence(az)
+        # `asp` is the uphill direction of the gradient as a math angle, so cos^2(sun - asp) is the sine squared of the
+        # angle between the sun and the way the slope faces (both as compass bearings)
+        w = np.cos(sun - asp) ** 2
+        acc += w * np.maximum(cang, 0.0)
+        weights += w
+    flat = (dzdx == 0) & (dzdy == 0)
+    blend = np.where(flat, np.cos(zenith), acc / np.where(weights == 0, 1.0, weights))
+    return 1.0 + 254.0 * blend, mask
 
 
 def block_mean(z, k):

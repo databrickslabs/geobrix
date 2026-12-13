@@ -920,7 +920,7 @@
     },
     "gbx_rst_hillshade": {
       "examples": "Examples:\n      > SELECT gbx_rst_hillshade(tile, 315.0, 45.0, 1.0) AS hillshade FROM dem_rasters;",
-      "usage_args": "tile, [azimuth], [altitude], [z_factor], [xscale], [yscale]",
+      "usage_args": "tile, [azimuth], [altitude], [z_factor], [xscale], [yscale], [variant]",
       "description": "Compute shaded relief from a single-band DEM tile (Horn's 3x3 method).",
       "surfaces": [
         "session",

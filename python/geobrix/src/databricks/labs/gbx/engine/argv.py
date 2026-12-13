@@ -1460,6 +1460,16 @@ def _is_null_value(a, v, values: Mapping[str, Any]) -> bool:
     return _is_null(v) or (a.and_ is not None and _is_null(values.get(a.and_)))
 
 
+def _skipped(a, values: Mapping[str, Any]) -> bool:
+    """True when `skip_when` leaves the argument `a` out for these values: a word of another parameter names a variant
+    that GDAL refuses the argument beside (hillshade's azimuth with the multidirectional variant).
+    """
+    return any(
+        not _is_null(values.get(p)) and str(values.get(p)).strip().lower() in words
+        for p, words in a.skip_when.items()
+    )
+
+
 def _null_argument(block, values: Mapping[str, Any]) -> bool:
     """True when an argument whose null rule is ``null_result`` has a NULL value: the result is NULL before any other
     argument is judged (a wrong word beside a NULL is NULL). NaN counts as NULL: an Arrow UDF hands a NULL DOUBLE over
@@ -1474,6 +1484,7 @@ def _null_argument(block, values: Mapping[str, Any]) -> bool:
         and a.type not in _SPECIAL
         and a.type != "observer_xy"
         and not a.type.startswith("calc_")
+        and not _skipped(a, values)
         and _is_null_value(a, values.get(a.source), values)
         for a in block.args
     )
@@ -1542,6 +1553,8 @@ def _template(fn, values, inputs, section) -> Optional[List[str]]:
             continue
         if a.when_empty is not None and _has_items(values.get(a.when_empty)):
             continue  # the fixed values replace this argument (levels over an interval)
+        if _skipped(a, values):
+            continue  # a variant GDAL refuses this argument beside
         if a.type == "observer_xy":
             if observer_of(fn, values) is None:
                 return None

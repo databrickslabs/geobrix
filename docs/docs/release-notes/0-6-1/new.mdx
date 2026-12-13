@@ -125,6 +125,9 @@ GeoBrix 0.6.1 adds an opt-in native spatial types mode, GeoParquet read, evaluat
 - **[Terrain tiles](../../writers/terrain-tiles.mdx) shows the pipeline and the client setup.**
   - It covers MapLibre, deck.gl, OpenLayers and QGIS. Cesium reads quantized-mesh terrain, not these tiles.
 - **The three functions run in SQL, in Python and as Unity Catalog functions.** They have no JVM form.
+- **[`gbx_rst_hillshade`](../../api/raster-functions.mdx#rst_hillshade) takes a `variant`: `regular` or `multidirectional`.**
+  - `multidirectional` blends four suns, at 225, 270, 315 and 360 degrees, so ridges of every orientation show. It does not use `azimuth`.
+  - The new argument comes last, so existing calls are unchanged.
 
 ## Subdividing geometries {#subdivide}
 

@@ -3579,6 +3579,7 @@ def rst_hillshade(
     z_factor: ColLike = None,
     xscale: ColLike = None,
     yscale: ColLike = None,
+    variant: ColLike = None,
     virtualize_dir: Optional[str] = None,
     virtualize_prefix: Optional[str] = None,
     materialize: Optional[bool] = None,
@@ -3587,13 +3588,18 @@ def rst_hillshade(
 
     Args:
         tile: The single-band DEM tile.
-        azimuth: Sun azimuth in degrees clockwise from north. SQL default: ``315.0``.
+        azimuth: Sun azimuth in degrees clockwise from north. The multidirectional
+            variant lights from four azimuths of its own and does not use it. SQL default:
+            ``315.0``.
         altitude: Sun elevation above the horizon in degrees. SQL default: ``45.0``.
         z_factor: Vertical exaggeration applied to the gradients. SQL default: ``1.0``.
         xscale: Vertical units per horizontal unit along x; set it with `yscale`. When
             both are NULL, the scale comes from the raster CRS. SQL default: ``NULL``.
         yscale: Vertical units per horizontal unit along y; set it with `xscale`. SQL
             default: ``NULL``.
+        variant: `regular` (one sun, at `azimuth`) or `multidirectional` (the
+            oblique-weighted blend of suns at 225, 270, 315 and 360 degrees, which shows
+            ridges of every orientation). SQL default: ``'regular'``.
         virtualize_dir: Python only: write the result under this directory and return a virtual tile.
         virtualize_prefix: Python only: the file-name prefix used with ``virtualize_dir``.
         materialize: Python only: ``True`` returns the raster bytes in the tile.
@@ -3601,7 +3607,7 @@ def rst_hillshade(
     Returns:
         A single-band Byte tile with values from 1 to 255; 0 is NoData.
 
-    SQL: ``gbx_rst_hillshade(tile, [azimuth], [altitude], [z_factor], [xscale], [yscale])``
+    SQL: ``gbx_rst_hillshade(tile, [azimuth], [altitude], [z_factor], [xscale], [yscale], [variant])``
     """
     if _api.forced(virtualize_dir, virtualize_prefix, materialize):
         return _api.force_output(
@@ -3615,6 +3621,7 @@ def rst_hillshade(
             z_factor,
             xscale,
             yscale,
+            variant,
         )
     return _api.call(
         "gbx_rst_hillshade",
@@ -3624,6 +3631,7 @@ def rst_hillshade(
         z_factor,
         xscale,
         yscale,
+        variant,
     )
 
 

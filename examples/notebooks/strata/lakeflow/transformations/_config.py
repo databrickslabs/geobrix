@@ -25,6 +25,25 @@ def cfg(spark):
     return out
 
 
+SCALES = ("hero", "core", "core_all")
+
+
+def scale_of(spark):
+    """The data tier the pipeline builds (`strata.scale`, the bundle variable `scale`): `hero` (the default) or a scale tier.
+
+    It is not one of `DEFAULTS`: a job task that takes the tier declares its own `--scale` flag. A word that is not a tier stops the
+    pipeline with a Fix, rather than build the hero tier by mistake.
+    """
+    try:
+        value = spark.conf.get("strata.scale")
+    except Exception:  # noqa: BLE001 - an unset key raises on Spark Connect and classic alike
+        value = None
+    value = (value or "hero").strip()
+    if value not in SCALES:
+        raise ValueError(f"strata.scale is {value!r}. Fix: set the bundle variable scale to one of {', '.join(SCALES)}.")
+    return value
+
+
 def add_cfg_args(ap):
     """Declare the flags `cfg_from_args` reads on an argparse parser."""
     for key, default in DEFAULTS.items():

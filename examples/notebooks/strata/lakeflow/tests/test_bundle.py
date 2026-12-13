@@ -165,6 +165,8 @@ def test_the_scale_variable_defaults_to_hero_and_every_scale_task_passes_it_on()
     # cost-optimized Serverless unless a target says otherwise
     assert job["performance_target"] == "${var.scale_performance_target}" and v["scale_performance_target"]["default"] == "STANDARD"
     for key, t in _job_tasks("strata_lf_scale").items():
+        if "pipeline_task" in t:  # the pipeline's own update at the tier: strata.scale is in its configuration
+            continue
         if key != "scale_stats":
             assert _param(t, "--scale") == "${var.scale}", key
         assert t["max_retries"] == 0 and t["disable_auto_optimization"] is True and 600 <= t["timeout_seconds"] <= 3600, key
@@ -194,13 +196,20 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     assert "depends_on" not in tasks["scale_manifest"]
     assert {d["task_key"] for d in tasks["scale_rasters"]["depends_on"]} == set(naip + dem)
     assert {d["task_key"] for d in tasks["scale_load"]["depends_on"]} == set(vec) and _param(tasks["scale_load"], "--step") == "load"
-    assert [d["task_key"] for d in tasks["scale_screening"]["depends_on"]] == ["scale_load"]
+    # the load step makes the counties only: the vectors go through the pipeline, bronze after every landing part, silver after bronze
+    assert _param(tasks["scale_load"], "--layers") == "aoi"
+    assert {d["task_key"] for d in tasks["scale_sdp_bronze"]["depends_on"]} == set(vec + naip + dem)
+    assert tasks["scale_sdp_bronze"]["pipeline_task"]["pipeline_id"] == "${resources.pipelines.strata_lf_bronze.id}"
+    assert [d["task_key"] for d in tasks["scale_sdp_silver"]["depends_on"]] == ["scale_sdp_bronze"]
+    assert tasks["scale_sdp_silver"]["pipeline_task"]["pipeline_id"] == "${resources.pipelines.strata_lf_pipeline.id}"
+    assert {d["task_key"] for d in tasks["scale_screening"]["depends_on"]} == {"scale_load", "scale_sdp_silver"}
+    assert "depends_on" not in tasks["scale_telemetry_backfill"] and tasks["scale_telemetry_backfill"]["spark_python_task"]["python_file"] == "./ingest/usgs_backfill.py"
     change = sorted((k for k in tasks if re.fullmatch(r"scale_change_p\d+", k)), key=lambda k: int(k.rsplit("p", 1)[1]))
     assert [int(_param(tasks[k], "--part")) for k in change] == list(range(1, len(change) + 1))
     assert {_param(tasks[k], "--parts") for k in change} == {str(len(change))} and {_param(tasks[k], "--step") for k in change} == {"derive"}
     assert [d["task_key"] for d in tasks["scale_change_p1"]["depends_on"]] == ["scale_rasters"]
     assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_change_p1"] for k in change[1:])
-    assert {d["task_key"] for d in tasks["scale_change_polygons"]["depends_on"]} == set(change)
+    assert {d["task_key"] for d in tasks["scale_change_polygons"]["depends_on"]} == set(change) | {"scale_sdp_silver"}
     slope = sorted((k for k in tasks if re.fullmatch(r"scale_terrain_slope_p\d+", k)), key=lambda k: int(k.rsplit("p", 1)[1]))
     assert [int(_param(tasks[k], "--part")) for k in slope] == list(range(1, len(slope) + 1)) and {_param(tasks[k], "--step") for k in slope} == {"slope"}
     # the slope wave starts after the change wave (side by side they slowed each other past their timeouts), part 1 first
@@ -224,7 +233,7 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     assert all([d["task_key"] for d in tasks[k]["depends_on"]] == [naip[0]] for k in naip[1:])
     assert {d["task_key"] for d in tasks["scale_naip_publish"]["depends_on"]} == set(naip) and _param(tasks["scale_naip_publish"], "--parts") == "8"
     assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {
-        "scale_change_polygons", "scale_screening", "scale_terrain_tiles", "scale_timelapse_tiles", "scale_naip_publish"}
+        "scale_change_polygons", "scale_screening", "scale_terrain_tiles", "scale_timelapse_tiles", "scale_naip_publish", "scale_telemetry_backfill"}
     assert _param(tasks["scale_manifest"], "--step") == "manifest" and _param(tasks["scale_rasters"], "--step") == "rasters"
 
 
@@ -243,3 +252,13 @@ def test_the_scale_stats_task_is_in_the_main_job_after_genie_and_in_the_scale_jo
     part = _job_tasks("strata_lf_scale")["scale_stats"]
     assert _param(part, "--steps") == "stats,runs" and part["spark_python_task"]["python_file"] == "./serving/scale_stats.py"
     assert BUNDLE["variables"]["scale_steps"]["default"] == ""
+
+
+def test_both_pipelines_build_the_tier_of_the_bundle_variable_and_the_silver_one_reads_the_scale_sources():
+    pipes = BUNDLE["resources"]["pipelines"]
+    for name in ("strata_lf_bronze", "strata_lf_pipeline"):
+        assert pipes[name]["configuration"]["strata.scale"] == "${var.scale}", name
+    libs = [lib["glob"]["include"] for lib in pipes["strata_lf_pipeline"]["libraries"]]
+    assert "transformations/bronze_scale.py" in libs and "transformations/silver_scale.py" in libs
+    assert [lib["glob"]["include"] for lib in pipes["strata_lf_bronze"]["libraries"]] == ["transformations/bronze.py"]
+    assert "strata.scale" not in pipes["strata_lf_telemetry"]["configuration"]

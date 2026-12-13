@@ -111,6 +111,9 @@ resources:
         strata.catalog: ${var.catalog}
         strata.schema: ${var.schema}
         strata.volume: ${var.volume}
+        # The data tier: at core, bronze also reads the files strata_lf_scale landed in raw/scale/ (transformations/_scale.py). A deploy at
+        # another tier than the tables were built at drops or adds the scale datasets on the next update.
+        strata.scale: ${var.scale}
         # Fail fast: a failed flow or update is not retried.
         pipelines.numUpdateRetryAttempts: "1"
         pipelines.maxFlowRetryAttempts: "0"
@@ -128,6 +131,11 @@ resources:
             include: transformations/silver.py
         - glob:
             include: transformations/registry.py
+        # the scale tier (declared at strata.scale = core only): the Overture bronze and the silver of every scale source
+        - glob:
+            include: transformations/bronze_scale.py
+        - glob:
+            include: transformations/silver_scale.py
       environment:
         dependencies:
           - ${var.gbx_wheel}
@@ -135,6 +143,7 @@ resources:
         strata.catalog: ${var.catalog}
         strata.schema: ${var.schema}
         strata.volume: ${var.volume}
+        strata.scale: ${var.scale}
         pipelines.numUpdateRetryAttempts: "1"
         pipelines.maxFlowRetryAttempts: "0"
 
@@ -524,7 +533,7 @@ resources:
       # slowest part seen), with margin:
       #   manifest 163 s -> 900; naip 458-537 s -> 1200; dem 164-212 s -> 900; vectors p1 913 s -> 1800, wells bands 549-1511 s
       #   -> 2400, pipeline bands 116-386 s -> 1200, leases 1372 s -> 2400, p13 (NM wells, a slow server) 2949 s -> 3600;
-      #   load 473 s -> 1200; screening 144 s -> 900; rasters 221 s -> 900; change p1 661 s -> 1200, p2-p12 2389-2537 s at 18
+      #   load (the counties only now) 473 s -> 1200; telemetry backfill not yet measured -> 3600; screening 144 s -> 900; rasters 221 s -> 900; change p1 661 s -> 1200, p2-p12 2389-2537 s at 18
       #   parts at once -> 3000; polygons 1721 s -> 2700; slope p1 1405 s -> 2400, p2-p8 (alone, overlay only) 1684-2044 s -> 3600;
       #   mosaic 1408 s (first scan) -> 2400, overlay 678-977 s -> 1800; terrain tiles not yet measured -> 3000; stats 230 s -> 1200.
       tags:
@@ -1086,8 +1095,8 @@ resources:
               - "--force"
               - ${var.scale_force}
           environment_key: scale_env
-        # The landed vector files as Delta tables (scale_wells, scale_pipelines, scale_leases, scale_buildings, ...), their registry rows
-        # (scale_assets) and the seven footprint counties (scale_aoi).
+        # The seven footprint counties (scale_aoi, from Census TIGERweb). The landed vector files are read by the pipeline (scale_sdp_bronze,
+        # scale_sdp_silver), not here.
         - task_key: scale_load
           depends_on:
             - task_key: scale_vectors_p1
@@ -1117,14 +1126,69 @@ resources:
               - ${var.volume}
               - "--step"
               - load
+              - "--layers"
+              - aoi
               - "--scale"
               - ${var.scale}
+          environment_key: scale_env
+        # The pipeline at the tier (strata.scale = core): bronze reads every landed scale file (the wells, pipelines, leases and survey
+        # abstracts through declare_ingest, the Overture types, the NAIP and 3DEP listing), silver cleans and types each one. One update of
+        # each pipeline: strata_lf_job runs the same two, so the two jobs do not run them at once (an update already running fails the task).
+        - task_key: scale_sdp_bronze
+          depends_on:
+            - task_key: scale_vectors_p1
+            - task_key: scale_vectors_p2
+            - task_key: scale_vectors_p3
+            - task_key: scale_vectors_p4
+            - task_key: scale_vectors_p5
+            - task_key: scale_vectors_p6
+            - task_key: scale_vectors_p7
+            - task_key: scale_vectors_p8
+            - task_key: scale_vectors_p9
+            - task_key: scale_vectors_p10
+            - task_key: scale_vectors_p11
+            - task_key: scale_vectors_p12
+            - task_key: scale_vectors_p13
+            - task_key: scale_naip_p1
+            - task_key: scale_naip_p2
+            - task_key: scale_naip_p3
+            - task_key: scale_naip_p4
+            - task_key: scale_dem_p1
+            - task_key: scale_dem_p2
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.strata_lf_bronze.id}
+        - task_key: scale_sdp_silver
+          depends_on:
+            - task_key: scale_sdp_bronze
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.strata_lf_pipeline.id}
+        # The instantaneous-value history of every USGS gauge in the seven counties (as far back as the Water Data API serves it) into
+        # telemetry_raw, up to the replay file's first reading: ingest/usgs_backfill.py. The fetch resumes (a window on the Volume is kept); a
+        # wait past the API's hourly limit stops the part with a Fix. Then run the telemetry pipeline once (strata_lf_telemetry).
+        - task_key: scale_telemetry_backfill
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3600
+          spark_python_task:
+            python_file: ./ingest/usgs_backfill.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--scale"
+              - ${var.scale}
+              - "--force"
+              - ${var.scale_force}
           environment_key: scale_env
         # Every lease-sized cell of the footprint screened in one statement on the SQL warehouse: scale_screening, scale_screening_aoi,
         # scale_screening_run and the function scale_screened; read back on RT and synced to Lakebase.
         - task_key: scale_screening
           depends_on:
             - task_key: scale_load
+            - task_key: scale_sdp_silver
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 900
@@ -1456,6 +1520,8 @@ resources:
             - task_key: scale_change_p10
             - task_key: scale_change_p11
             - task_key: scale_change_p12
+            # the nearest well of each polygon: silver_scale_wells
+            - task_key: scale_sdp_silver
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 2700
@@ -2134,6 +2200,7 @@ resources:
             - task_key: scale_terrain_tiles
             - task_key: scale_timelapse_tiles
             - task_key: scale_naip_publish
+            - task_key: scale_telemetry_backfill
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 1200

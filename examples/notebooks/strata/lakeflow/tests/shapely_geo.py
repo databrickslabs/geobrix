@@ -96,6 +96,11 @@ def _y(b):
 
 
 @F.udf(BinaryType())
+def _centroid(b):
+    return None if b is None else shapely.to_wkb(shapely.from_wkb(b).centroid)
+
+
+@F.udf(BinaryType())
 def _union_list(items):
     geoms = [shapely.from_wkb(b) for b in items or [] if b is not None]
     return shapely.to_wkb(shapely.union_all(geoms)) if geoms else None
@@ -150,6 +155,21 @@ class ShapelyGeo:
 
     def y(self, g):
         return _y(g)
+
+    def centroid(self, g):
+        return _centroid(g)
+
+    def xmin(self, g):
+        return _bound(g, F.lit(0))
+
+    def ymin(self, g):
+        return _bound(g, F.lit(1))
+
+    def xmax(self, g):
+        return _bound(g, F.lit(2))
+
+    def ymax(self, g):
+        return _bound(g, F.lit(3))
 
 
 SHAPELY = ShapelyGeo()

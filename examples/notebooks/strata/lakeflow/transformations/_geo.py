@@ -65,6 +65,21 @@ class ProductGeo:
     def y(self, g: Column) -> Column:
         return F.call_function("st_y", g)
 
+    def centroid(self, g: Column) -> Column:
+        return F.call_function("st_centroid", g)
+
+    def xmin(self, g: Column) -> Column:
+        return F.call_function("st_xmin", g)
+
+    def ymin(self, g: Column) -> Column:
+        return F.call_function("st_ymin", g)
+
+    def xmax(self, g: Column) -> Column:
+        return F.call_function("st_xmax", g)
+
+    def ymax(self, g: Column) -> Column:
+        return F.call_function("st_ymax", g)
+
 
 PRODUCT = ProductGeo()
 

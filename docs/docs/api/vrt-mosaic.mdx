@@ -270,7 +270,8 @@ vrt = mint_vrt(tile_paths, out="/Volumes/catalog/schema/vol/mosaic/all.vrt", wor
 ### Overviews of a mosaic {#overviews}
 
 GDAL shows no overview of a VRT that has two or more sources, unless the VRT lists them. Where every member has
-overviews, `mint_vrt` lists the factors that all members have in an `<OverviewList>`. `ds.overviews(1)` then reports
+overviews, `mint_vrt` lists the factors that all members have in an `<OverviewList>`. The writer's `mosaic.vrt`
+(`writeVrt`) lists them the same way. `ds.overviews(1)` then reports
 them, and a read at a level reads each member's own overview at that factor. This works in any GDAL reader, and in
 [`gbx_rst_fromfile`](./raster-functions#rst_fromfile) with a `resolution`.
 
@@ -285,6 +286,9 @@ The read cap judges a read of a mosaic at a coarser resolution by what its membe
 overview at the level counts at the size of that overview. A member with none counts at full resolution, because
 GDAL decodes it at full resolution. So `gbx_rst_fromfile` refuses a VRT from another tool that lists a level its
 members lack. The `Fix:` names a member: build the same overview levels on every member, then mint the VRT again.
+
+A Spark task opens the header of each member a read covers once, while the VRT is unchanged. A member rewritten in
+place under an unchanged VRT stays trusted in that task, until the next task or process opens its header again.
 
 **Parameters:**
 

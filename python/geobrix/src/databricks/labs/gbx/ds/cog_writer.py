@@ -439,6 +439,21 @@ def _tile_meta(path: str, overviews: bool = False) -> dict:
         return meta
 
 
+def _common_overviews(metas: List[dict]) -> Tuple[int, ...]:
+    """The overview factors every member has, ascending; ``()`` when one member has none of the others'.
+
+    A VRT of two or more sources shows GDAL no overview unless it lists the levels (``<OverviewList>``). A level read
+    downsamples each member, and a member decodes at its own overview of that factor, or at full resolution where it
+    has none. So only the factors every member has are listed: the finest common ones.
+    """
+    common = set(metas[0].get("overviews") or ())
+    for m in metas[1:]:
+        if not common:
+            break
+        common &= set(m.get("overviews") or ())
+    return tuple(sorted(common))
+
+
 def _build_mosaic_vrt(
     tile_paths: List[str],
     out_dir: str,
@@ -2347,10 +2362,15 @@ class CogGbxWriter(DataSourceWriter):
                 if isinstance(m, CogCommitMessage):
                     all_tile_paths.extend(m.paths)
             if all_tile_paths:
+                # one header open per tile, as the builder made before; the overview factors come from it, and the
+                # index lists the ones every tile has, as mint_vrt does
+                metas = [_tile_meta(p, overviews=True) for p in all_tile_paths]
                 _build_mosaic_vrt(
                     all_tile_paths,
                     self.out_dir,
                     vrt_paths=self.mosaic_opts.vrt_paths,
+                    metas=metas,
+                    overview_factors=_common_overviews(metas),
                 )
 
         return None

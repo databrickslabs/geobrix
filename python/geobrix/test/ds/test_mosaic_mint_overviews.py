@@ -233,3 +233,22 @@ def test_a_warped_member_without_overviews_lists_none(tmp_path):
     assert _overviews(vrt) == []
     with pytest.raises(StageTooLargeError, match="Fix:"):
         _read(vrt)
+
+
+def test_a_member_rewritten_in_place_is_judged_again_in_the_next_task(
+    tmp_path, monkeypatch
+):
+    """The headers are opened once in a task: a member rewritten without overviews under the same VRT stays trusted
+    in that task, and the next task judges it again."""
+    from databricks.labs.gbx.pyrx.core import vrt_decode
+
+    task = [(1, 1)]
+    monkeypatch.setattr(vrt_decode, "_task", lambda: task[0])
+    paths = _grid(tmp_path)
+    vrt = mint_vrt(paths, out=str(tmp_path / "m.vrt"))
+    assert _read(vrt).shape == (128, 128)
+    _cog(paths[3], 1, 1, levels=(), seed=3)  # the VRT is unchanged
+    assert _read(vrt).shape == (128, 128)  # the same task
+    task[0] = (1, 2)
+    with pytest.raises(StageTooLargeError, match="1 of the 4 sources.*t3.tif"):
+        _read(vrt)

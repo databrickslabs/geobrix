@@ -232,7 +232,7 @@ These options apply when `vrtMosaic="true"`. All the COG encoding options above
 | `overlapPercent` | `"0"` | Tile-edge halo as a percent of `tileSize` (e.g. `5` adds `ceil(tileSize·5/100)` px on each side, clamped to source bounds). Valid only with `gridSystem="none"`. |
 | `mergeStrategy` | `"none"` | How spatially overlapping tiles from different sources blend: `none` (last-write wins), `min`, `max`, `avg`, `first`, `last`. |
 | `pruneEmpty` | `"true"` | Skip tiles whose pixels are entirely NoData — saves storage and reader work on sparse sources. |
-| `writeVrt` | `"true"` | Emit `mosaic.vrt` alongside the tiles. `"false"` writes tiles only — build the index later with `mint_vrt` or enumerate tiles directly. |
+| `writeVrt` | `"true"` | Emit `mosaic.vrt` alongside the tiles. It lists the overview factors every tile has (see [Overviews of a mosaic](../api/vrt-mosaic#overviews)). `"false"` writes tiles only — build the index later with `mint_vrt` or enumerate tiles directly. |
 | `vrtPaths` | `"relative"` | Tile paths inside the VRT: `"relative"` (bare filenames — directory is portable) or `"absolute"` (works from any location). |
 
 :::note Disallowed combinations raise a clear error

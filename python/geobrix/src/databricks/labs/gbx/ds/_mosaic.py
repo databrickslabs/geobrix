@@ -40,7 +40,11 @@ from contextlib import contextmanager
 from typing import Callable, Iterator, List, Optional, Sequence, Tuple, TypeVar, Union
 from xml.sax.saxutils import escape
 
-from databricks.labs.gbx.ds.cog_writer import _build_mosaic_vrt, _tile_meta
+from databricks.labs.gbx.ds.cog_writer import (
+    _build_mosaic_vrt,
+    _common_overviews,
+    _tile_meta,
+)
 from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
 
 __all__ = ["mint_vrt", "minted_vrt"]
@@ -503,21 +507,6 @@ def _grid_of(meta, target, res, anchor):
         width,
         height,
     )
-
-
-def _common_overviews(metas: List[dict]) -> Tuple[int, ...]:
-    """The overview factors every member has, ascending; ``()`` when one member has none of the others'.
-
-    A VRT of two or more sources shows GDAL no overview unless it lists the levels (``<OverviewList>``). A level read
-    downsamples each member, and a member decodes at its own overview of that factor, or at full resolution where it
-    has none. So only the factors every member has are listed: the finest common ones.
-    """
-    common = set(metas[0].get("overviews") or ())
-    for m in metas[1:]:
-        if not common:
-            break
-        common &= set(m.get("overviews") or ())
-    return tuple(sorted(common))
 
 
 def _under(path: str, root: str) -> Optional[str]:

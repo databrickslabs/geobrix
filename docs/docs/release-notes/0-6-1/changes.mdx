@@ -210,9 +210,11 @@ This page lists the behavior that differs from 0.6.0, grouped by area. Most item
   - GDAL shows no overview of a VRT of two or more sources unless the VRT lists them.
   - Before, a `gbx_rst_fromfile` read of such a mosaic with a `resolution` decoded at full resolution and was refused over the read cap.
   - A warped member has the overviews GDAL makes from its source. One member with no overviews means the mosaic lists none, and its VRT is the same as before.
+  - The `mosaic.vrt` of the [`cog_gbx`](../../writers/cog.mdx) writer (`writeVrt`) lists them the same way.
 - **`gbx_rst_fromfile` judges a read of a VRT at an overview level by what its sources decode.**
   - A source with no overview at the level counts at full resolution, as GDAL decodes it.
   - A VRT that lists a level its sources lack is refused with a `Fix:` that names a source.
+  - A task opens each covered source's header once. A source rewritten in place under an unchanged VRT is judged again from the next task on.
 - **`mint_vrt` raises with a `Fix:` where it used to build a mosaic that looked fine.**
   - A source with no CRS among sources that have one, and two CRSs that cover the same area.
   - A warp with no NoData on any source, and a NoData that the dtype cannot hold.

@@ -177,11 +177,26 @@ def _is_vrt_file(path: str) -> bool:
         return path.lower().endswith(".vrt")
 
 
-# The headers of sources, by (path, the version of the VRT that names them, depth): a source is opened once while its
-# VRT is unchanged, so a read stats no source. Minting the VRT again (after building overviews) opens them again.
+# The headers of sources, by (path, the version of the VRT that names them, depth), for one Spark task: a source is
+# opened once in a task while its VRT is unchanged, so a read stats no source. The next task (or process) opens them
+# again, and so does a new version of the VRT (minted again after building overviews).
 _HEADERS: dict = {}
 _HEADERS_MAX = 8192
 _HEADERS_LOCK = threading.Lock()
+_HEADERS_TASK: list = [
+    None
+]  # the task the headers were opened in (None: no task, the driver)
+
+
+def _task() -> Optional[Tuple[int, int]]:
+    """``(stage, task attempt)`` of the Spark task this runs in, or None outside one."""
+    try:
+        from pyspark import TaskContext
+
+        tc = TaskContext.get()
+    except ImportError:
+        return None
+    return None if tc is None else (tc.stageId(), tc.taskAttemptId())
 
 
 def _open_header(path: str, version, depth: int):
@@ -215,7 +230,13 @@ def _headers(paths, version, depth: int = 0) -> dict:
     from databricks.labs.gbx.ds._mosaic import _parallel_map, _scan_workers
 
     keys = {p: (p, version, depth) for p in dict.fromkeys(paths)}
+    task = _task()
     with _HEADERS_LOCK:
+        if (
+            task != _HEADERS_TASK[0]
+        ):  # a new task: a source rewritten since is opened again
+            _HEADERS.clear()
+            _HEADERS_TASK[0] = task
         missing = [p for p, k in keys.items() if k not in _HEADERS]
     if missing:
         found = _parallel_map(

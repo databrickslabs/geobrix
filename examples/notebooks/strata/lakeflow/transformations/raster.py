@@ -88,13 +88,18 @@ TERRAIN_TILE = 1024  # pixels: a float32 tile of this size with its margin is ab
 TERRAIN_OVERLAP_PCT = 1  # each edge overlaps by ceil(1024 * 1 / 100) = 11 pixels; a 3x3 kernel needs 1
 
 
-def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap=TERRAIN_OVERLAP_PCT, partitions=64):
+def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap=TERRAIN_OVERLAP_PCT, partitions=64, keep=None, by_reader=False):
     """Run a GeoBrix terrain function on every overlapping tile of a DEM and write the results as GeoTIFFs under `out_dir`.
 
     The DEM (a file, as a virtual tile: nothing is decoded whole) is cut by `gbx_rst_tooverlappingtiles` into `tile` pixel
     tiles that overlap by `overlap` percent, so the 3x3 kernel of slope or hillshade has the pixels around the edge of each
     tile. `op(column)` is the GeoBrix function of the tile column (`rst_slope(c, 'percent', 1.0, 1.0)`). Each result is
-    written by the `gtiff_gbx` writer as `<name>_r<row>_c<col>.tif`. Returns the sorted paths.
+    written by the `gtiff_gbx` writer as `<name>_r<row>_c<col>.tif`. Returns the sorted paths. `keep(r, c)`, a Column of the tile's pixel
+    offsets, keeps only some tiles (a part of a large DEM); the tiles it drops are never read.
+
+    `by_reader=True` cuts the same grid with the `raster_gbx` reader (`tileSize`, `overlapPercent`) as virtual tiles, one row each, so
+    the cutting is spread over the tasks. `gbx_rst_tooverlappingtiles` reads every piece of its input on the one task that holds it,
+    which for a DEM of billions of pixels (the scale tier's 1 m mosaic) is the whole of it on one task.
     """
     from databricks.labs.gbx import manager
     from databricks.labs.gbx.ds._listing import list_files
@@ -103,12 +108,21 @@ def terrain_tiles(spark, dem_path, out_dir, name, op, tile=TERRAIN_TILE, overlap
 
     os.makedirs(out_dir, exist_ok=True)
     manager.register_sources(spark, only=["gtiff_gbx"])
-    df = spark.createDataFrame([(dem_path,)], "src string").withColumn("dem", rx.rst_fromfile(F.col("src")))
-    pieces = rx.rst_tooverlappingtiles(df, "dem", tile, tile, overlap)
-    piece = F.struct(*[F.col(c) for c in TILE_FIELDS])
+    if by_reader:
+        manager.register_sources(spark, only=["raster_gbx"])
+        src = (
+            spark.read.format("raster_gbx").option("tileSize", str(tile)).option("overlapPercent", str(overlap)).option("virtualTiles", "true").load(dem_path)
+        )
+        out = src.select(F.col("tile").alias("piece"), F.col("tile.window.row_off").alias("r"), F.col("tile.window.col_off").alias("c"))
+    else:
+        df = spark.createDataFrame([(dem_path,)], "src string").withColumn("dem", rx.rst_fromfile(F.col("src")))
+        pieces = rx.rst_tooverlappingtiles(df, "dem", tile, tile, overlap)
+        piece = F.struct(*[F.col(c) for c in TILE_FIELDS])
+        out = pieces.select(piece.alias("piece"), F.col("window.row_off").alias("r"), F.col("window.col_off").alias("c"))
+    if keep is not None:
+        out = out.where(keep(F.col("r"), F.col("c")))
     out = (
-        pieces.select(piece.alias("piece"), F.col("window.row_off").alias("r"), F.col("window.col_off").alias("c"))
-        .repartition(partitions, "r", "c")
+        out.repartition(partitions, "r", "c")
         .select(F.format_string(f"{name}_r%05d_c%05d", F.col("r"), F.col("c")).alias("source"), op(F.col("piece")).alias("tile"))
     )
     out.write.format("gtiff_gbx").option("nameCol", "source").mode("overwrite").save(out_dir)

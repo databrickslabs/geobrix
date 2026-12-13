@@ -78,12 +78,3 @@ def test_only_the_tiles_of_a_shard_that_meet_the_aoi_are_read():
     assert len(mine) == 1 and len(keys) == S.SHARD_TILES
     assert all(k % S.KEY == 0 for k in keys) and sorted(k // S.KEY for k in keys) == list(range(0, 16384, C.TILE))
 
-
-def test_the_tile_key_column_matches_the_python_key_past_the_int_range(spark):
-    from pyspark.sql import functions as F
-
-    rows = [(0, 0), (1024, 2048), (133120, 194560)]  # a row offset over 214 overflows r * KEY in INT
-    df = spark.createDataFrame(rows, "r int, c int")
-    keys = [r * S.KEY + c for r, c in rows]
-    got = df.where(S.tile_key(F.col("r"), F.col("c")).isin(keys)).count()
-    assert got == len(rows)

@@ -77,7 +77,10 @@ lines AS (
   SELECT 'pipeline' AS layer, feature_id, geom, xmin, ymin, xmax, ymax FROM {{pipelines}}
   UNION ALL SELECT 'road', id, geom, xmin, ymin, xmax, ymax FROM {{roads}} WHERE subtype = 'road'
   UNION ALL SELECT 'power', id, geom, xmin, ymin, xmax, ymax FROM {{infrastructure}} WHERE class IN ('power_line', 'minor_line')
+  -- a lease whose polygon is over ten times the acres it states is a placeholder shape (two federal leases of 640 acres carry the whole of
+  -- Pecos County, 3 million acres): it is left out, so it does not paint every cell of a county as leased
   UNION ALL SELECT 'lease_' || lower(source), feature_id, geom, xmin, ymin, xmax, ymax FROM {{leases}}
+    WHERE NOT coalesce(lease_acres > 0 AND {{st_area}}({{st_transform}}(geom, 5070)) / 4046.8564224 > 10 * lease_acres, false)
   UNION ALL SELECT 'survey', feature_id, geom, xmin, ymin, xmax, ymax FROM {{surveys}}
 ),
 binned AS (

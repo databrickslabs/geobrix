@@ -4,6 +4,7 @@ Slope is a percent grade (rise over run times 100). Every raster here is synthet
 100 x 100 slope tile with half its pixels at 15% and half at 5%, a land-cover tile of known classes.
 """
 
+import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -169,6 +170,23 @@ def test_overlapping_tiles_written_and_joined_give_back_the_dem(spark, tmp_path)
     with rasterio.open(cog) as d:
         assert d.crs.to_epsg() == 32613 and d.profile["tiled"] and d.profile["blockxsize"] == 512
         assert np.array_equal(d.read(1), z)
+
+
+def test_the_reader_cuts_the_same_overlapping_tiles_and_a_part_keeps_only_its_rows(spark, tmp_path):
+    """`by_reader=True` (the raster_gbx reader's tileSize grid, virtual tiles) writes the tiles `gbx_rst_tooverlappingtiles` writes, pixel for
+    pixel; `keep` leaves out the tiles of other rows."""
+    z, dem = _dem(tmp_path)
+    cut = R.terrain_tiles(spark, dem, str(tmp_path / "cut"), "t", lambda c: c, tile=128, overlap=10, partitions=4)
+    read = R.terrain_tiles(spark, dem, str(tmp_path / "read"), "t", lambda c: c, tile=128, overlap=10, partitions=4, by_reader=True)
+    assert [os.path.basename(p) for p in cut] == [os.path.basename(p) for p in read] and len(cut) > 6
+    for a, b in zip(cut, read):
+        with rasterio.open(a) as x, rasterio.open(b) as y:
+            assert x.transform == y.transform and np.array_equal(x.read(1), y.read(1))
+    from pyspark.sql import functions as F
+
+    part = R.terrain_tiles(spark, dem, str(tmp_path / "part"), "t", lambda c: c, tile=128, overlap=10, partitions=4, by_reader=True,
+                           keep=lambda r, c: r < F.lit(100))  # fmt: skip
+    assert [os.path.basename(p) for p in part] == [os.path.basename(p) for p in cut if "_r00000_" in os.path.basename(p)]
 
 
 @needs_osgeo

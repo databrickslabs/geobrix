@@ -155,7 +155,7 @@ def function_sql(fq):
 
 
 def input_sizes(sql, fq):
-    """`(bytes, rows, [table])` of the input tables, from `DESCRIBE DETAIL` and `count(*)` on the warehouse."""
+    """`(bytes, rows, [table])` of the input tables, from `DESCRIBE DETAIL` and `count(*)` (on the task's own Spark)."""
     size = rows = 0
     names = []
     for table in TABLES.values():
@@ -172,13 +172,26 @@ def read_bytes_of(w, statement_id):
     try:
         from databricks.sdk.service.sql import QueryFilter
 
-        got = w.query_history.list(filter_by=QueryFilter(statement_ids=[statement_id]), include_metrics=True)
-        for q in got.res or []:
+        got = w.query_history.list(filter_by=QueryFilter(statement_ids=[statement_id]), include_metrics=True, max_results=1)
+        for q in (got.res if hasattr(got, "res") else list(got)) or []:
             if q.metrics and q.metrics.read_bytes is not None:
                 return int(q.metrics.read_bytes)
     except Exception as exc:  # noqa: BLE001 - the history is a nicety: the run row keeps a NULL
         say(f"SCREEN query history not read: {type(exc).__name__}")
     return None
+
+
+class SparkSql:
+    """The task's own Spark session with the `run(statement) -> (rows as dicts, ms)` of the serving task's Engine: the metadata, the area rows,
+    the function and the run row go through it, so the warehouse runs the one screening statement and nothing else."""
+
+    def __init__(self, spark):
+        self.spark = spark
+
+    def run(self, statement):
+        t0 = time.perf_counter()
+        rows = [r.asDict() for r in self.spark.sql(statement).collect()]
+        return rows, (time.perf_counter() - t0) * 1000
 
 
 class Timed:
@@ -193,7 +206,11 @@ class Timed:
         t0 = time.perf_counter()
         r = self.w.api_client.do("POST", "/api/2.0/sql/statements", body=body)
         sid = r.get("statement_id")
+        said = 0.0
         while r["status"]["state"] in ("PENDING", "RUNNING"):
+            if time.perf_counter() - said > 30:
+                say(f"... screening statement {sid}: {r['status']['state']} after {time.perf_counter() - t0:.0f}s")
+                said = time.perf_counter()
             if time.perf_counter() - t0 > limit_s:
                 self.w.api_client.do("POST", f"/api/2.0/sql/statements/{sid}/cancel")
                 raise RuntimeError(f"the screening still runs after {limit_s}s on {self.warehouse_id}. Fix: size the warehouse up.")
@@ -210,6 +227,7 @@ def screen(w, sql, fq, warehouse_id, rt=None, step=STEP_DEG):
     """Run the screening and write the four objects. Returns the run row (a dict)."""
     from datetime import datetime, timezone
 
+    say(f"SCREEN measuring the input tables of {fq}")
     size, rows, names = input_sizes(sql, fq)
     say(f"SCREEN inputs: {len(names)} tables, {size / 1e9:.2f} GB, {rows:,} rows: {', '.join(names)}")
     sid, seconds = Timed(w, warehouse_id).run(ctas(fq, step))
@@ -220,6 +238,7 @@ def screen(w, sql, fq, warehouse_id, rt=None, step=STEP_DEG):
     say(f"SCREENED {k:,} areas ({k_s:,} in AOI-S) over {size / 1e9:.1f} GB in {seconds:.1f} s (statement {sid})")
     sql.run(aoi_sql(fq))
     sql.run(function_sql(fq))
+    say("SCREEN area rows and the function written; reading the statement's metrics")
     read = read_bytes_of(w, sid)
     row = {
         "areas": k, "areas_aoi_s": k_s, "cell_deg": float(step), "input_tables": ",".join(names), "input_bytes": size, "input_rows": rows,
@@ -235,6 +254,7 @@ def screen(w, sql, fq, warehouse_id, rt=None, step=STEP_DEG):
     top, ms = sql.run(f"SELECT * FROM {fq}.{FUNCTION}('aoi_s', 5)")
     say(f"FUNCTION {FUNCTION}('aoi_s', 5): {len(top)} rows in {ms:.0f} ms; best {top[0]['cell_id'] if top else None}")
     if rt is not None:
+        say("SCREEN reading the tables back on Lakehouse//RT")
         for table in (CELLS, AOIS, RUN):
             got, ms = rt.run(f"SELECT * FROM {fq}.{table} LIMIT 5")
             if not got:
@@ -273,8 +293,30 @@ def lakebase_sync(w, ns, c, log=say):
     lb.require_project()
     lb.resolve()
     lb.ensure_catalog()
-    lb.ensure_synced(S, c)
+    try:
+        lb.ensure_synced(S, c)
+    except Exception as exc:  # noqa: BLE001 - a new synced table starts its pipeline's first update itself: wait for that one
+        if "already exists" not in str(exc) and type(exc).__name__ != "ResourceConflict":
+            raise
+        log(f"LAKEBASE an update of the sync pipeline is already running ({type(exc).__name__}): waiting for the tables to be online")
+        wait_online(lb, S.LAKEBASE_SOURCES, log=log)
     return lb
+
+
+def wait_online(lb, names, timeout_s=1200, poll_s=15, log=say, clock=time.monotonic, sleep=time.sleep):
+    """Wait until every synced table of `names` is ONLINE; a FAILED one, or the time limit, raises with a Fix."""
+    t0 = clock()
+    while True:
+        states = {n: str(lb.synced_table(n).status.detailed_state) for n in names}
+        if all("ONLINE" in v for v in states.values()):
+            log(f"LAKEBASE online in {clock() - t0:.0f}s: {', '.join(names)}")
+            return states
+        bad = {n: v for n, v in states.items() if "FAILED" in v}
+        if bad:
+            raise RuntimeError(f"synced tables failed: {bad}. Fix: read the message of the table in Catalog Explorer.")
+        if clock() - t0 > timeout_s:
+            raise RuntimeError(f"synced tables not online after {timeout_s}s: {states}. Fix: open the sync pipeline's update.")
+        sleep(poll_s)
 
 
 def _add_bundle_dirs():
@@ -321,11 +363,15 @@ def main(argv=None):
 
     c = _config.cfg_from_args(ns)
     fq = f"{c['catalog']}.{c['schema']}"
+    from pyspark.sql import SparkSession
+
     w = WorkspaceClient()
     rt = Engine(w, ns.rt_warehouse_id, realtime=True) if ns.rt_warehouse_id else None
-    screen(w, Engine(w, ns.warehouse_id), fq, ns.warehouse_id, rt=rt)
+    screen(w, SparkSql(SparkSession.builder.getOrCreate()), fq, ns.warehouse_id, rt=rt)
     if ns.lakebase_project:
+        say(f"SCREEN syncing {CELLS} and {AOIS} to Lakebase project {ns.lakebase_project}")
         lakebase_sync(w, ns, c)
+        say("SCREEN Lakebase sync done")
     return 0
 
 

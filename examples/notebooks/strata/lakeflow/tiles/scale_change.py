@@ -129,11 +129,6 @@ def tiles_meeting(grid, mine, aoi_utm, tile=C.TILE, margin_m=100.0):
 KEY = 10_000_000  # r * KEY + c is a tile's key: a mosaic is under 10 million pixels wide
 
 
-def tile_key(r, c):
-    """The key of `tiles_meeting` as a column: in BIGINT, since an INT offset times KEY overflows past row 214."""
-    return r.cast("long") * KEY + c.cast("long")
-
-
 def own_bars(ho, hn, q=None):
     """`(older bar, newer bar, rank)` of a shard from its stable bare ground: quantile `q` of the older flight, and the newer flight at the same rank."""
     n, lo, hi = C.BRIGHT_HIST
@@ -187,8 +182,9 @@ def derive(spark, c, part, parts):
     keys = tiles_meeting(g, mine, aoi)
     say(f"DERIVE part {part}: {len(keys)} tiles meet AOI-S")
     shard_col = F.format_string("s%03d_%03d", (F.col("r") / (C.TILE * SHARD_TILES)).cast("int"), (F.col("c") / (C.TILE * SHARD_TILES)).cast("int"))
-    blocks = C.block_frame(spark, new_vrt, old_vrt, part_box(mine), partitions=max(64, len(keys) // 8))
-    blocks = blocks.where(tile_key(F.col("r"), F.col("c")).isin(keys)).withColumn("shard", shard_col)
+    # the tiles by their offsets, read as virtual tiles (one row each): cutting the whole mosaic on one task is what timed out
+    wins = [(k % KEY, k // KEY) for k in keys]
+    blocks = C.block_frame(spark, new_vrt, old_vrt, None, partitions=max(64, len(keys) // 4), windows=wins).withColumn("shard", shard_col)
     blocks.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(blocks_table)
     n_tiles = spark.table(blocks_table).count()
     say(f"BLOCKS part {part}: {n_tiles} tiles in {time.time() - t0:.0f}s ({(time.time() - t0) / max(n_tiles, 1):.2f} s per tile)")

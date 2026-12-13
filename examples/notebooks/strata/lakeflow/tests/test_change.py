@@ -371,6 +371,16 @@ def test_geobrix_finds_the_new_pad_across_a_tile_seam_with_thresholds_from_the_p
     blocks = spark.read.parquet(str(tmp_path / "blocks"))
     edges = blocks.select("c", "x0", "x1").distinct().collect()
     assert sorted((e.c, round(e.x0, 1), round(e.x1, 1)) for e in edges) == [(0, X0, X0 + 614.4), (1024, X0 + 614.4, X0 + SIDE_M)]
+    # the tiles named by their offsets (the scale tier's read: virtual tiles from the raster_gbx reader, no task cuts the whole
+    # mosaic) give the same blocks as the tiles cut by gbx_rst_tooverlappingtiles
+    by_window = C.block_frame(spark, new_p, old_p, None, partitions=2, windows=[(0, 0), (1024, 0), (0, 1024), (1024, 1024)])
+    a = {(r.r, r.c): r for r in blocks.select("r", "c", "x0", "y1", "bright_new", "ndvi_old_max").collect()}
+    b = {(r.r, r.c): r for r in by_window.select("r", "c", "x0", "y1", "bright_new", "ndvi_old_max").collect()}
+    assert set(a) == set(b) and len(a) == 4
+    for k in a:
+        assert (a[k].x0, a[k].y1) == (b[k].x0, b[k].y1)
+        for col in ("bright_new", "ndvi_old_max"):
+            assert _pixels(a[k][col]) == pytest.approx(_pixels(b[k][col]), nan_ok=True), (k, col)
     # the share of a lease both flights cover: the whole scene less the gap (200 m square) of the older flight
     from rasterio.warp import transform_geom
     from shapely.geometry import mapping, shape
@@ -496,3 +506,11 @@ def test_the_bare_test_and_the_tolerance_are_parameters_of_the_rule():
     assert "own" in tight["escarpment"] and loose["escarpment"].startswith("shared")
     on = C.SENSITIVITY_ON
     assert on["NDVI_BARE_SENSITIVITY"] == (0.02, 0.04) and on["RANK_TOL_SENSITIVITY"] == (0.05, 0.15) and on["SENSITIVITY"] == (0.70, 0.80)
+
+
+def _pixels(tile):
+    """The pixels of a block tile (its GTiff bytes) as a flat list."""
+    from rasterio.io import MemoryFile
+
+    with MemoryFile(bytes(tile["raster"])) as mf, mf.open() as d:
+        return d.read(1, masked=True).filled(np.nan).ravel().tolist()

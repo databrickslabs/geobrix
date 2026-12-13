@@ -35,3 +35,14 @@ def test_the_slope_step_makes_the_grade_and_its_overlay_on_overlapping_tiles():
 def test_hero_does_nothing(capsys):
     assert S.main(["--step", "slope", "--scale", "hero"]) == 0
     assert "adds nothing" in capsys.readouterr().out
+
+
+def test_slope_parts_are_whole_tile_rows_that_cover_the_mosaic_once():
+    height = 10 * 1024 + 300  # 11 tile rows, the last one short
+    got = [S.part_rows(height, k, 4) for k in range(1, 5)]
+    assert got[0] == (0, 3 * 1024) and got[-1][1] >= height
+    assert all(a[1] == b[0] for a, b in zip(got, got[1:])) and all(r0 % 1024 == 0 for r0, _ in got)
+    import pytest
+
+    with pytest.raises(SystemExit, match="Fix"):
+        S.part_rows(height, 5, 4)

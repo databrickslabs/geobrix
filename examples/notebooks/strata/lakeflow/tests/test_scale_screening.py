@@ -101,8 +101,10 @@ def screened(spark):
     view("scale_pipelines", [("pl1", _wkb(PIPE), *PIPE.bounds)], "feature_id string, geom binary, xmin double, ymin double, xmax double, ymax double")
     view("scale_roads", [("r1", "road", _wkb(ROAD), *ROAD.bounds), ("r2", "rail", _wkb(ROAD), *ROAD.bounds)],
          "id string, subtype string, geom binary, xmin double, ymin double, xmax double, ymax double")  # fmt: skip
-    view("scale_leases", [("BLM-a", "BLM", _wkb(LEASE_A), *LEASE_A.bounds), ("BLM-b", "BLM", _wkb(LEASE_B), *LEASE_B.bounds)],
-         "feature_id string, source string, geom binary, xmin double, ymin double, xmax double, ymax double")  # fmt: skip
+    # BLM-c states 640 acres but its polygon is a whole county: a placeholder shape, left out
+    leases = [("BLM-a", "BLM", None, LEASE_A), ("BLM-b", "BLM", 100.0, LEASE_B), ("BLM-c", "BLM", 640.0, REEVES.union(LOVING))]
+    view("scale_leases", [(f, s, a, _wkb(g), *g.bounds) for f, s, a, g in leases],
+         "feature_id string, source string, lease_acres double, geom binary, xmin double, ymin double, xmax double, ymax double")  # fmt: skip
     view("scale_surveys", [("s1", _wkb(LOVING), *LOVING.bounds)], "feature_id string, geom binary, xmin double, ymin double, xmax double, ymax double")
     return {(r.i, r.j): r for r in spark.sql(SC.render(host=True)).collect()}
 
@@ -181,3 +183,32 @@ def test_hero_does_nothing_and_core_needs_a_warehouse(capsys):
     assert "adds nothing" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="warehouse"):
         SC.main(["--scale", "core"])
+
+
+def test_the_task_reads_its_metadata_through_its_own_spark_with_the_engines_shape(spark):
+    rows, ms = SC.SparkSql(spark).run("SELECT 1 AS n, 'a' AS s")
+    assert rows == [{"n": 1, "s": "a"}] and ms >= 0
+
+
+def _lb(states):
+    from types import SimpleNamespace as N
+
+    seq = iter(states)
+    cur = {}
+
+    def synced_table(name):
+        if name == "a":
+            cur.update(next(seq))
+        return N(status=N(detailed_state=cur[name]))
+
+    return N(synced_table=synced_table)
+
+
+def test_the_task_waits_for_a_sync_update_the_new_tables_started_until_they_are_online():
+    lb = _lb([{"a": "PROVISIONING", "b": "PROVISIONING"}, {"a": "ONLINE_NO_PENDING_UPDATE", "b": "ONLINE_CONTINUOUS"}])
+    t = iter(range(0, 100, 10))
+    got = SC.wait_online(lb, ["a", "b"], log=lambda m: None, clock=lambda: next(t), sleep=lambda s: None)
+    assert all("ONLINE" in v for v in got.values())
+    lb = _lb([{"a": "OFFLINE_FAILED", "b": "ONLINE"}])
+    with pytest.raises(RuntimeError, match="Fix"):
+        SC.wait_online(lb, ["a", "b"], log=lambda m: None, clock=lambda: 0, sleep=lambda s: None)

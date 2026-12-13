@@ -408,24 +408,42 @@ EDGES = ["r", "c", "x0", "x1", "y0", "y1"]
 BLOCK_COLS = ["bright_new", "bright_old", "ndvi_new_max", "ndvi_old_max", "ndvi_new", "ndvi_old"]
 
 
-def block_frame(spark, new_vrt, old_vrt, box, partitions=64):
+def block_frame(spark, new_vrt, old_vrt, box, partitions=64, windows=None):
     """One row per tile of the newer mosaic that meets `box` (EPSG:26913): `r`, `c` (pixel offsets), the tile's edges `x0`, `x1`,
     `y0`, `y1` (metres), and the 2.4 m block rasters of `BLOCK_COLS` (brightness, greenest NDVI and mean NDVI of each flight),
-    all by GeoBrix. Black (0) is NoData in both flights."""
+    all by GeoBrix. Black (0) is NoData in both flights.
+
+    `windows`, a list of `(c, r)` tile offsets on the same 1024-pixel grid, names the tiles instead of `box`. They are read as virtual
+    tiles by the `raster_gbx` reader (`windows`), so no task cuts the whole mosaic: `gbx_rst_tooverlappingtiles` reads every window
+    of its input on the one task that holds it (each piece holds its pixels), which over a county-sized mosaic is the whole of it."""
     from databricks.labs.gbx.rasterx import functions as rx
     from pyspark.sql import functions as F
 
     g = grid_of(new_vrt)
-    c0, c1, r0, r1 = tile_range(g, box)
-    df = spark.createDataFrame([(new_vrt,)], "src string").withColumn("new", rx.rst_fromfile(F.col("src")))
-    pieces = rx.rst_tooverlappingtiles(df, "new", TILE, TILE, 0)
-    d = pieces.select(
-        F.struct(*[F.col(f) for f in TILE_FIELDS]).alias("new"),
-        F.col("window.col_off").alias("c"),
-        F.col("window.row_off").alias("r"),
-        F.col("window.width").alias("w"),
-        F.col("window.height").alias("h"),
-    ).where((F.col("c") >= c0) & (F.col("c") < c1) & (F.col("r") >= r0) & (F.col("r") < r1))
+    if windows is not None:
+        from databricks.labs.gbx import manager
+
+        manager.register_sources(spark, only=["raster_gbx"])
+        wins = [[int(c), int(r), int(min(TILE, g.width - c)), int(min(TILE, g.height - r))] for c, r in windows]
+        src = spark.read.format("raster_gbx").option("windows", json.dumps(wins)).option("virtualTiles", "true").load(new_vrt)
+        d = src.select(
+            F.col("tile").alias("new"),
+            F.col("tile.window.col_off").alias("c"),
+            F.col("tile.window.row_off").alias("r"),
+            F.col("tile.window.width").alias("w"),
+            F.col("tile.window.height").alias("h"),
+        )
+    else:
+        c0, c1, r0, r1 = tile_range(g, box)
+        df = spark.createDataFrame([(new_vrt,)], "src string").withColumn("new", rx.rst_fromfile(F.col("src")))
+        pieces = rx.rst_tooverlappingtiles(df, "new", TILE, TILE, 0)
+        d = pieces.select(
+            F.struct(*[F.col(f) for f in TILE_FIELDS]).alias("new"),
+            F.col("window.col_off").alias("c"),
+            F.col("window.row_off").alias("r"),
+            F.col("window.width").alias("w"),
+            F.col("window.height").alias("h"),
+        ).where((F.col("c") >= c0) & (F.col("c") < c1) & (F.col("r") >= r0) & (F.col("r") < r1))
     d = d.repartition(partitions, "r", "c")
     d = d.withColumn("x0", F.lit(g.x0) + F.col("c") * g.res).withColumn("x1", F.lit(g.x0) + (F.col("c") + F.col("w")) * g.res)
     d = d.withColumn("y1", F.lit(g.y0) - F.col("r") * g.res).withColumn("y0", F.lit(g.y0) - (F.col("r") + F.col("h")) * g.res)

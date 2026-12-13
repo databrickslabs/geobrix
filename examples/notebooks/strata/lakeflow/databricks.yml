@@ -1383,8 +1383,8 @@ resources:
               - ${var.scale}
           environment_key: scale_env
         # The 1 m terrain of AOI-S: the percent grade and its coral overlay on overlapping tiles of the DEM mosaic, each tile a COG, one VRT
-        # of each (scale_terrain_slope); then terrain-RGB and the slope overlay as web tiles to z14 over AOI-S, and their archives.
-        - task_key: scale_terrain_slope
+        # of each (scale_terrain_slope_p1..p8 in tile rows, then scale_terrain_mosaic); then terrain-RGB and the slope overlay as web tiles to z14 over AOI-S, and their archives.
+        - task_key: scale_terrain_slope_p1
           depends_on:
             - task_key: scale_rasters
           max_retries: 0
@@ -1403,10 +1403,209 @@ resources:
               - slope
               - "--scale"
               - ${var.scale}
+              - "--part"
+              - "1"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_terrain_slope_p2
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - slope
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "2"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_terrain_slope_p3
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - slope
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "3"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_terrain_slope_p4
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - slope
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "4"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_terrain_slope_p5
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - slope
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "5"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_terrain_slope_p6
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - slope
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "6"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_terrain_slope_p7
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - slope
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "7"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_terrain_slope_p8
+          depends_on:
+            - task_key: scale_rasters
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 3000
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - slope
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "8"
+              - "--parts"
+              - "8"
+          environment_key: scale_env
+        - task_key: scale_terrain_mosaic
+          depends_on:
+            - task_key: scale_terrain_slope_p1
+            - task_key: scale_terrain_slope_p2
+            - task_key: scale_terrain_slope_p3
+            - task_key: scale_terrain_slope_p4
+            - task_key: scale_terrain_slope_p5
+            - task_key: scale_terrain_slope_p6
+            - task_key: scale_terrain_slope_p7
+            - task_key: scale_terrain_slope_p8
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1800
+          spark_python_task:
+            python_file: ./tiles/scale_terrain.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - mosaic
+              - "--scale"
+              - ${var.scale}
           environment_key: scale_env
         - task_key: scale_terrain_tiles
           depends_on:
-            - task_key: scale_terrain_slope
+            - task_key: scale_terrain_mosaic
             - task_key: scale_load
           max_retries: 0
           disable_auto_optimization: true

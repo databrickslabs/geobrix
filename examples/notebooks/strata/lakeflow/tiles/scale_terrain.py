@@ -2,16 +2,19 @@
 
 The same GeoBrix calls as the raster and terrain tasks, run over the 3DEP 1 m mosaic of the scale tier (`cogs/scale/dem1m.vrt`):
 
-1. `slope`  the 1 m mosaic cut into overlapping 1024-pixel tiles (`raster.terrain_tiles`: `gbx_rst_tooverlappingtiles`, 1%), the percent
-            grade of each (`gbx_rst_slope`) and its coral overlay from a 10% grade (`gbx_rst_color_relief` of that grade), each tile made a
-            COG with overviews by the `cog_gbx` writer (so a zoomed-out read takes an overview, not the 1 m pixels), and one `mint_vrt` of
-            each: `cogs/scale/slope_1m.vrt` and `cogs/scale/slope_overlay_1m.vrt`. The FILE table `scale_rasters` gets their rows.
+1. `slope`  part k of n (whole tile rows): the 1 m mosaic cut into overlapping 1024-pixel tiles (`raster.terrain_tiles`:
+            `gbx_rst_tooverlappingtiles`, 1%), the percent grade of each (`gbx_rst_slope`) and its coral overlay from a 10% grade
+            (`gbx_rst_color_relief` of that grade), each tile made a COG with overviews by the `cog_gbx` writer (so a zoomed-out read takes an
+            overview, not the 1 m pixels), in `cogs/scale/slope_1m/p<k>/` and `cogs/scale/slope_overlay_1m/p<k>/`. The whole mosaic in one
+            task timed out at 50 min on dev.
+   `mosaic` one `mint_vrt` of every part's COGs for each: `cogs/scale/slope_1m.vrt` and `cogs/scale/slope_overlay_1m.vrt`, and their rows
+            in the FILE table `scale_rasters`.
 2. `tiles`  web tiles to z14 over AOI-S: terrain-RGB of the 1 m DEM (`gbx_rst_terrainpyramid`, tileset `terrain_aoi_s` in
             `scale_tiles_terrain`) and the slope overlay (`gbx_rst_xyzpyramid`, PNG, tileset `slope_aoi_s` in `scale_tiles_png`): z8-10 from
             the whole mosaic read at 100 m, z11-14 one job per z11 tile, each read at its zoom's pixel size. Each tileset is published as
             `<volume>/tiles/<tileset>.pmtiles`.
 
-    python tiles/scale_terrain.py --step slope --scale core --catalog <c> --schema <s> --volume <v>
+    python tiles/scale_terrain.py --step slope --part 1 --parts 8 --scale core --catalog <c> --schema <s> --volume <v>
 """
 
 import argparse
@@ -41,7 +44,7 @@ _add_bundle_dirs()
 import _config  # noqa: E402
 import raster as R  # noqa: E402
 
-STEPS = ("slope", "tiles")
+STEPS = ("slope", "mosaic", "tiles")
 SCALES = ("hero", "core", "core_all")
 ZOOMS = (8, 14)
 TERRAIN_TILESET, SLOPE_TILESET = "terrain_aoi_s", "slope_aoi_s"
@@ -90,25 +93,58 @@ def to_cogs(spark, tile_paths, out_dir):
     return list_files(out_dir, r".*\.tiff?$")
 
 
-def slope(spark, c, partitions=256):
-    from databricks.labs.gbx.ds._mosaic import mint_vrt
+def part_rows(height, part, parts, tile=R.TERRAIN_TILE):
+    """`(r0, r1)`: the pixel rows of part `part` (from 1) of `parts`, whole tile rows of the mosaic, as equal in count as can be."""
+    if not 1 <= part <= parts:
+        raise SystemExit(f"part {part} of {parts} does not exist. Fix: use --part 1 to {parts}.")
+    rows = -(-height // tile)
+    k, rem = divmod(rows, parts)
+    start = (part - 1) * k + min(part - 1, rem)
+    n = k + (1 if part <= rem else 0)
+    return start * tile, (start + n) * tile
+
+
+def slope(spark, c, part=1, parts=1, partitions=256):
+    """Part `part` of `parts` of the slope step: the grade and the overlay of the tile rows of the part, each tile a COG in `<product>/p<part>/`."""
+    import rasterio
+    from pyspark.sql import functions as F
 
     p = paths(c)
     if not os.path.exists(p["dem"]):
         raise SystemExit(f"{p['dem']} is not there. Fix: run the scale_rasters task first.")
+    with rasterio.open(p["dem"]) as d:
+        width, height = d.width, d.height
+    r0, r1 = part_rows(height, part, parts)
+    say(f"SLOPE part {part} of {parts}: rows {r0}-{min(r1, height)} of the {width} x {height} 1 m mosaic ({-(-width // R.TERRAIN_TILE) * ((min(r1, height) - r0) // R.TERRAIN_TILE + 1)} tiles at most)")
     made = []
     for name, overlap, op in products():
         t0 = time.time()
-        work = f"{os.path.dirname(p['dem'])}/.tiles_{name}"
+        work = f"{os.path.dirname(p['dem'])}/.tiles_{name}_p{part}"
         shutil.rmtree(work, ignore_errors=True)
-        tiles = R.terrain_tiles(spark, p["dem"], work, name, op, overlap=overlap, partitions=partitions)
-        say(f"{name}: {len(tiles)} tiles of the 1 m mosaic ({time.time() - t0:.0f}s)")
-        out_dir = p["slope_dir"] if name == "slope_1m" else p["overlay_dir"]
+        tiles = R.terrain_tiles(spark, p["dem"], work, name, op, overlap=overlap, partitions=partitions, keep=lambda r, _c: (r >= F.lit(r0)) & (r < F.lit(r1)), by_reader=True)
+        say(f"{name} part {part}: {len(tiles)} tiles of the 1 m mosaic ({time.time() - t0:.0f}s)")
+        out_dir = f"{p['slope_dir'] if name == 'slope_1m' else p['overlay_dir']}/p{part}"
         cogs = to_cogs(spark, tiles, out_dir)
         shutil.rmtree(work, ignore_errors=True)
-        vrt = mint_vrt(cogs, out=p["slope"] if name == "slope_1m" else p["overlay"])
         size = sum(os.path.getsize(f) for f in cogs)
-        say(f"{name}: {len(cogs)} COGs, {size / 1e9:.2f} GB -> {vrt} ({(time.time() - t0) / 60:.1f} min)")
+        say(f"{name} part {part}: {len(cogs)} COGs, {size / 1e9:.2f} GB in {out_dir} ({(time.time() - t0) / 60:.1f} min)")
+        made.append((name, len(cogs), size))
+    return made
+
+
+def mosaic(spark, c):
+    """One `mint_vrt` of every part's COGs for each product, and their rows in `scale_rasters`."""
+    from databricks.labs.gbx.ds._listing import list_files
+    from databricks.labs.gbx.ds._mosaic import mint_vrt
+
+    p = paths(c)
+    made = []
+    for name, folder, vrt in (("slope_1m", p["slope_dir"], p["slope"]), ("slope_overlay_1m", p["overlay_dir"], p["overlay"])):
+        t0 = time.time()
+        cogs = list_files(folder, r".*\.tiff?$")
+        mint_vrt(cogs, out=vrt)
+        size = sum(os.path.getsize(f) for f in cogs)
+        say(f"{name}: {len(cogs)} COGs, {size / 1e9:.2f} GB -> {vrt} ({time.time() - t0:.0f}s)")
         made.append((name, vrt, len(cogs), size))
     register_rasters(spark, c, made)
     return made
@@ -205,6 +241,8 @@ def parse_args(argv=None):
     _config.add_cfg_args(ap)
     ap.add_argument("--step", required=True, choices=STEPS)
     ap.add_argument("--scale", default="hero", help=f"the tier: {', '.join(SCALES)}; hero does nothing")
+    ap.add_argument("--part", type=int, default=1)
+    ap.add_argument("--parts", type=int, default=1)
     return ap.parse_args(argv)
 
 
@@ -222,7 +260,9 @@ def main(argv=None):
     register(spark)
     c = _config.cfg_from_args(ns)
     if ns.step == "slope":
-        slope(spark, c)
+        slope(spark, c, ns.part, ns.parts)
+    elif ns.step == "mosaic":
+        mosaic(spark, c)
     else:
         tiles(spark, c)
     return 0

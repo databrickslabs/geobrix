@@ -4,7 +4,7 @@ import express from "express";
 import { afterEach, expect, test } from "vitest";
 import { memFs, type RecFs } from "../recorder";
 import type { RecRoot } from "../recordingFs";
-import { installRehearsal, makeRehearsal, mountFirst, mustNotSend, normalisePath, READ_POSTS, recordingMiddleware, registerRehearseRoutes, type Rehearsal } from "../routes/rehearse";
+import { installRehearsal, isRtCall, makeRehearsal, withSchema, mountFirst, mustNotSend, normalisePath, READ_POSTS, recordingMiddleware, registerRehearseRoutes, type Rehearsal } from "../routes/rehearse";
 
 function memRoot(): RecRoot & { fs: Map<string, ReturnType<typeof memFs>> } {
   const fs = new Map<string, ReturnType<typeof memFs>>();
@@ -32,10 +32,11 @@ interface Live {
 }
 
 /** An app like AppKit's: its own routes are mounted first, the recording is mounted after them with mountFirst. */
-async function start(rehearsal: Rehearsal): Promise<{ url: string; live: Live }> {
+async function start(rehearsal: Rehearsal, opts: { rtRecording?: string; schema?: string } = {}): Promise<{ url: string; live: Live }> {
   const live: Live = { calls: [] };
   const app = express();
   app.use(express.json());
+  app.get("/api/strata/config", (_req, res) => void res.json({ strata_schema: opts.schema ?? "a.strata" }));
   app.get("/api/data/:k", (req, res) => {
     live.calls.push(req.path);
     res.setHeader("set-cookie", "session=secret");
@@ -89,7 +90,7 @@ async function start(rehearsal: Rehearsal): Promise<{ url: string; live: Live }>
     live.calls.push(`products ${req.params.aoi}/${req.params.kind}`);
     res.end("cog bytes");
   });
-  installRehearsal(app, rehearsal);
+  installRehearsal(app, rehearsal, opts);
   server = await new Promise<Server>((r) => {
     const s = app.listen(0, () => r(s));
   });
@@ -722,4 +723,77 @@ test("with the rehearsal off the client's step report is answered and kept nowhe
   expect(res.status).toBe(204);
   expect((await post(`${url}/api/rehearse/start`, { name: "x" })).status).toBe(404);
   expect(root.fs.size).toBe(0);
+});
+
+test("the RT calls are the burst, an RT tile and an RT screening read", () => {
+  expect(isRtCall("/api/engines/burst", { users: 10 })).toBe(true);
+  expect(isRtCall("/api/tiles/rt/naip/14/1/2", {})).toBe(true);
+  expect(isRtCall("/api/screening/read", { engine: "rt", cell_id: 1 })).toBe(true);
+  expect(isRtCall("/api/screening/read", { engine: "dbsql", cell_id: 1 })).toBe(false);
+  expect(isRtCall("/api/tiles/dbsql/naip/14/1/2", {})).toBe(false);
+  expect(isRtCall("/api/engines/screen", {})).toBe(false);
+});
+
+test("with an RT recording, live mode answers the RT calls from it and sends the rest live; an RT tile it lacks comes from the Volume", async () => {
+  const root = memRoot();
+  // recorded where RT runs (the rehearsal workspace)
+  const rec = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const first = await start(rec);
+  await rec.start("rt-rec");
+  await post(`${first.url}/api/engines/burst`, { users: 10, seconds: 5 });
+  await fetch(`${first.url}/api/tiles/rt/naip/14/1/2`);
+  await rec.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+  // the run workspace: no rehearsal, no RT warehouse, the switch set
+  const run = makeRehearsal({ rehearsal: false, root, log: () => undefined });
+  const { url, live } = await start(run, { rtRecording: "rt-rec" });
+  const burst = await post(`${url}/api/engines/burst`, { users: 10, seconds: 5 });
+  expect(burst.headers.get("x-strata-recorded")).toBe("hit");
+  expect(await burst.json()).toMatchObject({ live: true, route: "/api/engines/burst" });
+  const tile = await fetch(`${url}/api/tiles/rt/naip/14/1/2`);
+  expect(tile.headers.get("x-strata-recorded")).toBe("hit");
+  expect(live.calls).toEqual([]);
+  // not RT: live, unmarked
+  const q = await post(`${url}/api/analytics/query/registry`, { parameters: {} });
+  expect(q.headers.get("x-strata-recorded")).toBeNull();
+  expect(live.calls).toEqual(["/api/analytics/query/registry"]);
+  // an RT tile the recording lacks: the Volume's, marked as a fallback
+  const other = await fetch(`${url}/api/tiles/rt/naip/14/9/9`);
+  expect(other.headers.get("x-strata-recorded")).toBe("miss");
+  expect(other.headers.get("x-strata-source")).toBe("volume;fallback=not-recorded");
+  expect(live.calls.at(-1)).toBe("/api/tiles/volume/naip/14/9/9");
+});
+
+test("withSchema swaps the strata_schema parameter only, in either form", () => {
+  const p = { parameters: { strata_schema: { __sql_type: "STRING", value: "a.strata" }, aoi_wkt: { __sql_type: "STRING", value: "a.strata" } }, format: "ARROW_STREAM" };
+  expect(withSchema(p, "a.strata", "b.strata")).toEqual({ ...p, parameters: { ...p.parameters, strata_schema: { __sql_type: "STRING", value: "b.strata" } } });
+  expect(withSchema({ strata_schema: "a.strata" }, "a.strata", "b.strata")).toEqual({ strata_schema: "b.strata" });
+  expect(withSchema(p, undefined, "b.strata")).toBe(p);
+  expect(withSchema(p, "a.strata", "a.strata")).toBe(p);
+});
+
+test("a recording made on another workspace plays here: the query's schema is swapped for the recording's, and a miss goes live with this one's", async () => {
+  const root = memRoot();
+  const q = (schema: string) => ({ parameters: { strata_schema: { __sql_type: "STRING", value: schema } }, format: "ARROW_STREAM" });
+  // recorded on the workspace whose schema is a.strata
+  const rec = makeRehearsal({ rehearsal: true, root, log: () => undefined });
+  const first = await start(rec, { schema: "a.strata" });
+  await rec.start("other-ws");
+  await fetch(`${first.url}/api/strata/config`);
+  await post(`${first.url}/api/analytics/query/registry`, q("a.strata"));
+  await rec.stop();
+  await new Promise((r) => setTimeout(r, 30));
+  await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+  // played on the workspace whose schema is b.strata, after the presenter pressed R (the client has this workspace's schema)
+  const run = makeRehearsal({ rehearsal: false, root, log: () => undefined });
+  const { url, live } = await start(run, { schema: "b.strata" });
+  const hit = await post(`${url}/api/analytics/query/registry`, q("b.strata"), { "x-strata-recorded": "other-ws" });
+  expect(hit.headers.get("x-strata-recorded")).toBe("hit");
+  expect(await hit.json()).toMatchObject({ key: "registry", got: q("a.strata") });
+  expect(live.calls).toEqual([]);
+  // not recorded, from a client that took the recording's schema: live, asking this workspace's schema
+  const miss = await post(`${url}/api/analytics/query/monster`, q("a.strata"), { "x-strata-recorded": "other-ws" });
+  expect(miss.headers.get("x-strata-recorded")).toBe("miss");
+  expect(await miss.json()).toMatchObject({ key: "monster", got: q("b.strata") });
 });

@@ -74,6 +74,10 @@ resources:
           # override sets on the one target that may show it; it is off here, in every target of this file.
           - name: STRATA_PRIVATE_CONTENT
             value: ${var.private_content}
+          # On a workspace without Lakehouse//RT: the name of a recording made where RT runs. The app then answers the RT calls (the
+          # lookup burst, the RT tiles) from it and runs every other step live. Empty runs RT live on the rt-warehouse-id resource.
+          - name: STRATA_RT_RECORDING
+            value: ${var.rt_recording}
           # The Zerobus producer is the app's own service principal (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET are
           # set by Databricks Apps). The replay reads the newest usgs_*.jsonl of <volume>/replay; STRATA_REPLAY_FILE names
           # one file instead, and STRATA_ZEROBUS_ENDPOINT names the endpoint when it cannot be asked of the workspace.
@@ -115,6 +119,9 @@ variables:
   private_content:
     description: "1 serves the optional private content file; 0 (the default) never does. Set only by a git-ignored override, on the target that may"
     default: "0"
+  rt_recording:
+    description: "A recording that answers the Lakehouse//RT calls where the workspace has no RT warehouse; empty runs RT live"
+    default: ""
   rehearsal:
     description: "1 turns the rehearsal on (the dev target); 0 leaves it off (the run target)"
     default: "0"

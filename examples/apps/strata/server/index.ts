@@ -76,7 +76,8 @@ createApp({
     appkit.server.extend((app) => {
       // Rehearsal recording and recorded playback sit in front of every /api route, AppKit's own included.
       const rehearsal = buildRehearsal(CONFIG, workspaceAuth);
-      console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal)}; recordings in ${rehearsal.status().root ?? '(not set)'}`);
+      console.log(`[rehearse] mounted ${installRehearsal(app, rehearsal, { rtRecording: CONFIG.rtRecording, schema: CONFIG.schemaFqn })}; recordings in ${rehearsal.status().root ?? '(not set)'}`);
+      if (CONFIG.rtRecording) console.log(`[rehearse] the Lakehouse//RT calls play from the recording ${CONFIG.rtRecording}`);
       // An analytics query that takes an AOI gets the same bounds as every other path that takes one, ahead of AppKit's analytics route and the recording.
       // It must sit after the JSON parser: before it, req.body is empty and every AOI query is refused.
       console.log(`[aoi-guard] mounted ${mountFirst(app, aoiQueryGuard(CONFIG.queriesDir))}`);

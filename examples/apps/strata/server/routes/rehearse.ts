@@ -13,7 +13,7 @@ import type express from "express";
 import { HttpError, sendError } from "../http.js";
 import type { RecRoot } from "../recordingFs.js";
 import { DWELL_ROUTE } from "../timing.js";
-import { COUNT_ROUTE, makeRecorder, playChunks, RecordingFull, MAX_RECORDING_BYTES, type RecEntry, type Recorder } from "../recorder.js";
+import { COUNT_ROUTE, makeRecorder, playChunks, RecordingFull, MAX_RECORDING_BYTES, type RecEntry, type RecordedResponse, type Recorder } from "../recorder.js";
 
 export const RECORDED_HEADER = "x-strata-recorded";
 export const RECORDING_HEADER = "x-strata-recording";
@@ -343,7 +343,74 @@ function namedRecording(req: express.Request): string | undefined {
   return req.get(RECORDING_HEADER) ?? (v && v !== "1" ? v : undefined);
 }
 
-export function recordingMiddleware(rehearsal: Rehearsal): express.RequestHandler {
+/**
+ * The calls the Lakehouse//RT beat makes: the lookup burst, a tile read from RT, and a screening cell read on RT. With an RT
+ * recording configured (STRATA_RT_RECORDING, on a workspace without RT), these are answered from that recording in live mode
+ * too, so the rest of the talk stays live.
+ */
+export function isRtCall(route: string, params: unknown): boolean {
+  if (route === "/api/engines/burst" || /^\/api\/tiles\/rt\//.test(route)) return true;
+  return route === "/api/screening/read" && (params as { engine?: unknown } | null)?.engine === "rt";
+}
+
+/**
+ * A query names its schema (`strata_schema`, catalog.schema). A recording keeps the schema of the workspace it was made on, and a
+ * query sent here names this workspace's. Swapping one for the other before the lookup lets a recording made on one workspace play
+ * on another; a request the recording lacks gets this workspace's schema back before it goes live.
+ */
+export function withSchema<T>(params: T, from: string | undefined, to: string | undefined): T {
+  if (!from || !to || from === to) return params;
+  const swap = (v: unknown, key?: string): unknown => {
+    if (Array.isArray(v)) return v.map((x) => swap(x));
+    if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      if (key === "strata_schema" && o.value === from) return { ...o, value: to };
+      return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, swap(x, k)]));
+    }
+    return key === "strata_schema" && v === from ? to : v;
+  };
+  return swap(params) as T;
+}
+
+/** The schema a recording's queries name: its own recorded answer to /api/strata/config. Asked once per recording, in a session of its own. */
+const recordedSchemas = new WeakMap<object, Promise<string | undefined>>();
+function recordedSchema(playback: Recorder): Promise<string | undefined> {
+  let p = recordedSchemas.get(playback);
+  if (!p) {
+    p = playback
+      .serve("/api/strata/config", {}, { session: "strata-schema" })
+      .then((hit) => (hit ? (JSON.parse(hit.body.toString("utf8")) as { strata_schema?: string }).strata_schema : undefined))
+      .catch(() => undefined);
+    recordedSchemas.set(playback, p);
+  }
+  return p;
+}
+
+/** Sends a recorded answer: its status and headers, marked `hit`, and a stream at its recorded times. */
+async function sendHit(res: express.Response, hit: RecordedResponse, signal: AbortSignal): Promise<void> {
+  res.status(hit.status);
+  for (const [k, v] of Object.entries(hit.headers)) res.setHeader(k, v);
+  res.setHeader(RECORDED_HEADER, "hit");
+  res.setHeader("access-control-expose-headers", [res.getHeader("access-control-expose-headers"), RECORDED_HEADER].filter(Boolean).join(", "));
+  if (hit.chunks) {
+    // A stream plays as it was: each piece at its recorded time.
+    res.flushHeaders();
+    await playChunks(hit.chunks, (d) => void res.write(d), { signal });
+    if (!signal.aborted) res.end();
+    return;
+  }
+  res.end(hit.status === 204 || hit.status === 304 ? undefined : hit.body);
+}
+
+/** An engine tile that is not in the recording is read from the Volume, and its source header says so. */
+function tileFromVolume(req: express.Request, res: express.Response): void {
+  req.url = req.url.replace(ENGINE_TILE, "/api/tiles/volume/");
+  const set = res.setHeader.bind(res);
+  res.setHeader = ((k: string, v: unknown) => set(k, k.toLowerCase() === "x-strata-source" ? "volume;fallback=not-recorded" : (v as string))) as typeof res.setHeader;
+}
+
+export function recordingMiddleware(rehearsal: Rehearsal, opts: { rtRecording?: string; schema?: string } = {}): express.RequestHandler {
+  const liveSchema = opts.schema;
   return async (req, res, next) => {
     try {
       // Everything below is decided on the path as the routes read it, not as it was typed.
@@ -351,16 +418,31 @@ export function recordingMiddleware(rehearsal: Rehearsal): express.RequestHandle
       // The header says recorded mode, with a recording named or not.
       const recordedMode = req.get(RECORDED_HEADER) !== undefined;
 
+      // Live mode on a workspace whose RT beat plays from a recording: the RT calls are answered from it, the rest stays live.
+      if (!recordedMode && opts.rtRecording && isRtCall(route, paramsOf(req))) {
+        const playback = await rehearsal.playback(opts.rtRecording);
+        const ac = new AbortController();
+        res.on("close", () => ac.abort());
+        const from = playback ? await recordedSchema(playback) : undefined;
+        const hit = playback ? await playback.serve(route, withSchema(paramsOf(req), liveSchema, from), { session: req.get(SESSION_HEADER) ?? undefined, signal: ac.signal }) : null;
+        if (res.destroyed || ac.signal.aborted) return;
+        if (hit) return void (await sendHit(res, hit, ac.signal));
+        res.setHeader(RECORDED_HEADER, "miss");
+        if (ENGINE_TILE.test(route)) tileFromVolume(req, res);
+        return next();
+      }
+
       if (recordedMode) {
         const refused = mustNotSend(req.method, route);
         const playable = route.startsWith("/api/") && !SKIP.test(route);
         if (playable || refused) {
           const playback = playable ? await rehearsal.playback(namedRecording(req)) : null;
+          const recorded = playback ? await recordedSchema(playback) : undefined;
           if (playback) {
             const ac = new AbortController();
             res.on("close", () => ac.abort());
             const opts = { session: req.get(SESSION_HEADER) ?? undefined, signal: ac.signal };
-            const params = paramsOf(req);
+            const params = withSchema(paramsOf(req), liveSchema, recorded);
             let hit = await playback.serve(route, params, opts);
             // A PostGIS count of an AOI the recording saved, asked as the live database would never have it: the save and
             // its count play from the recording as the pair they were.
@@ -369,32 +451,16 @@ export function recordingMiddleware(rehearsal: Rehearsal): express.RequestHandle
               hit = await playback.serveFollowing((saved) => (saved as { id?: unknown } | null)?.id === aoi, opts);
             }
             if (res.destroyed || ac.signal.aborted) return;
-            if (hit) {
-              res.status(hit.status);
-              for (const [k, v] of Object.entries(hit.headers)) res.setHeader(k, v);
-              res.setHeader(RECORDED_HEADER, "hit");
-              res.setHeader("access-control-expose-headers", [res.getHeader("access-control-expose-headers"), RECORDED_HEADER].filter(Boolean).join(", "));
-              if (hit.chunks) {
-                // A stream plays as it was: each piece at its recorded time.
-                res.flushHeaders();
-                await playChunks(hit.chunks, (d) => void res.write(d), { signal: ac.signal });
-                if (!ac.signal.aborted) res.end();
-                return;
-              }
-              res.end(hit.status === 204 || hit.status === 304 ? undefined : hit.body);
-              return;
-            }
+            if (hit) return void (await sendHit(res, hit, ac.signal));
           }
           // Not in the recording. What could change something is not sent; the rest goes live, marked.
           if (refused) return refuse(res);
           if (!playable) return next();
           res.setHeader(RECORDED_HEADER, "miss");
           // An engine tile then comes from the Volume.
-          if (ENGINE_TILE.test(route)) {
-            req.url = req.url.replace(ENGINE_TILE, "/api/tiles/volume/");
-            const set = res.setHeader.bind(res);
-            res.setHeader = ((k: string, v: unknown) => set(k, k.toLowerCase() === "x-strata-source" ? "volume;fallback=not-recorded" : (v as string))) as typeof res.setHeader;
-          }
+          if (ENGINE_TILE.test(route)) tileFromVolume(req, res);
+          // A query that names the recording's workspace (a client that took its schema from the recording) asks this one's.
+          if (req.body && typeof req.body === "object") req.body = withSchema(req.body, recorded, liveSchema);
           return next();
         }
         return next();
@@ -469,7 +535,7 @@ export function registerRehearseRoutes(app: express.Application, rehearsal: Rehe
  * whether this app can also record) is always there. The /api/rehearse routes exist only when the rehearsal is switched
  * on; otherwise they answer 404.
  */
-export function installRehearsal(app: express.Application, rehearsal: Rehearsal): string {
+export function installRehearsal(app: express.Application, rehearsal: Rehearsal, opts: { rtRecording?: string; schema?: string } = {}): string {
   app.get("/api/recordings", async (_req, res) => {
     const rehearsalOn = rehearsal.allowed();
     try {
@@ -486,5 +552,5 @@ export function installRehearsal(app: express.Application, rehearsal: Rehearsal)
     app.post("/api/rehearse/step", (_req, res) => void res.status(204).end());
     app.use("/api/rehearse", (_req, res) => void res.status(404).json({ error: "the rehearsal is not switched on" }));
   }
-  return mountFirst(app, recordingMiddleware(rehearsal));
+  return mountFirst(app, recordingMiddleware(rehearsal, opts));
 }

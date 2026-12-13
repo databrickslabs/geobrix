@@ -14,6 +14,8 @@ export interface StrataConfig {
   /** The DBSQL warehouse the tile route and the analytics queries use. */
   warehouseId?: string;
   rtWarehouseId?: string;
+  /** STRATA_RT_RECORDING: a recording whose answers stand in for the Lakehouse//RT calls (a workspace without RT); the rest stays live. */
+  rtRecording?: string;
   /** The data volume's path, `/Volumes/<catalog>/<schema>/<volume>`: the replay readings are in `<volume>/replay`. */
   volumeDir?: string;
   /** One replay file, named. Without it the newest `usgs_*.jsonl` of `<volume>/replay` is used. */
@@ -95,6 +97,7 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     tilesDir,
     warehouseId: env.STRATA_WAREHOUSE_ID || env.DATABRICKS_WAREHOUSE_ID,
     rtWarehouseId: env.STRATA_RT_WAREHOUSE_ID,
+    rtRecording: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(env.STRATA_RT_RECORDING ?? "") ? env.STRATA_RT_RECORDING : undefined,
     volumeDir: vol?.path,
     replayFile: env.STRATA_REPLAY_FILE || undefined,
     zerobusEndpoint: env.STRATA_ZEROBUS_ENDPOINT || undefined,

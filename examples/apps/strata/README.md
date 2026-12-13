@@ -90,12 +90,15 @@ gbx:app:deploy --app strata --profile <profile> --target dev   # rehearses, and 
 gbx:app:deploy --app strata --profile <profile> --target run   # the talk: no rehearsal, the volume read only
 ```
 
+On the workspace the talk runs from, the Lakeflow bundle's `run` target deploys the app instead: its setup job reads this bundle file, fills the ids it made (the warehouse, Lakebase, the Genie space) and deploys the copy of this folder the bundle uploads. See `examples/notebooks/strata/PRESENTER.md`. Deploy one or the other to a workspace, not both: they manage the same app.
+
 ## Configuration
 
 The app's command and environment are in the bundle, `databricks.yml` (`resources.apps.strata.config`), next to the resources they read. There is no `app.yaml`: a bundle config replaces the whole of its env.
 
 - `STRATA_DATA_VOLUME` is the data-volume resource. The catalog, the schema and `<volume>/tiles` follow from its path. `STRATA_CATALOG`, `STRATA_SCHEMA` and `STRATA_TILES_DIR` override them.
 - `STRATA_WAREHOUSE_ID` and `STRATA_RT_WAREHOUSE_ID` are the SQL warehouse and the Lakehouse RT warehouse.
+- `STRATA_RT_RECORDING` (bundle variable `rt_recording`) is for a workspace without Lakehouse//RT: the name of a recording made where RT runs. The app answers the RT calls (the lookup burst, the RT tiles, an RT screening read) from it in live mode, and every other call stays live. An RT tile the recording lacks comes from the Volume, marked as a fallback. Empty runs RT live.
 - Bundle variables in `databricks.override.yml`: `catalog`, `schema`, `volume`, `warehouse_id`, `rt_warehouse_id`, `genie_space_id`, `lakebase_branch` and `lakebase_database`.
 - `STRATA_REPLAY_FILE` names the replay file. By default it is the newest `usgs_*.jsonl` in `<volume>/replay`. `STRATA_ZEROBUS_ENDPOINT` is needed only when the workspace cannot supply it.
 - `STRATA_BURST_MAX_USERS` and `STRATA_BURST_MAX_SECONDS` cap the burst (100 and 30 by default).

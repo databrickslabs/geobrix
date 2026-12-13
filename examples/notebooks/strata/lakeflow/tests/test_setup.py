@@ -223,6 +223,9 @@ def test_the_reset_and_the_checks_never_create_or_drop_a_catalog():
         src = (LAKEFLOW / f).read_text()
         # a statement (CREATE CATALOG IF ..., DROP CATALOG `x`, an f-string name) or an SDK call; prose that names the privilege is fine
         assert not re.search(r"(CREATE|DROP)\s+CATALOG\s+(IF\b|`|\{|[a-z_]+\b(?<!on)\s*(CASCADE|;|\"|')|$)|DROP\s+CATALOG|create_catalog|delete_catalog|ensure_catalog|ensure_project|ensure_synced", src), f
+    # nor drop a schema: the Lakebase schema holds the synced tables and the saved areas, and only rows are deleted
+    for f in ("setup/reset_task.py", "setup/app_task.py", "verify/probes.py", "verify/verify_task.py"):
+        assert not re.search(r"DROP\s+SCHEMA|schemas\.delete|delete_schema|ensure_schema|schemas\.create", (LAKEFLOW / f).read_text()), f
     # the reset attaches to the project it finds and never makes one
     src = (LAKEFLOW / "setup" / "reset_task.py").read_text()
     assert "require_project()" in src and all(st.startswith("DELETE FROM") for st in reset_task.PG_RESET)
@@ -335,3 +338,39 @@ def test_an_answer_below_500_counts_as_reachable(monkeypatch):
     for status, stage in (("200 OK", "ok"), ("403 Forbidden", "ok"), ("503 Service Unavailable", "http")):
         monkeypatch.setattr(ssl.SSLContext, "wrap_socket", lambda self, sock, server_hostname=None, do_handshake_on_connect=True, s=status: Tls(s))
         assert reach.probe("https://h.example/x")[0] == stage, status
+
+
+def test_the_reset_deletes_rows_in_the_lakebase_schema_it_is_given():
+    assert reset_task.pg_reset("strata_lb") == ("DELETE FROM strata_lb.annotation", "DELETE FROM strata_lb.saved_aoi")
+    assert reset_task.pg_reset() == reset_task.PG_RESET == ("DELETE FROM public.annotation", "DELETE FROM public.saved_aoi")
+
+
+def test_the_app_gets_the_postgres_schema_of_the_lakebase_objects():
+    spec = app_task.app_spec(APP_BUNDLE, app_task.app_values(_ns(), "b", "d", "sp", "strata_lb"))
+    assert {e["name"]: e.get("value") for e in spec["env_vars"]}["STRATA_LAKEBASE_SCHEMA"] == "strata_lb"
+    dev = app_task.app_spec(APP_BUNDLE, app_task.app_values(_ns(), "b", "d", "sp"))
+    assert {e["name"]: e.get("value") for e in dev["env_vars"]}["STRATA_LAKEBASE_SCHEMA"] == "public"
+
+
+def test_the_run_target_keeps_lakebase_in_a_schema_of_its_catalog_and_dev_keeps_a_lakebase_catalog():
+    run = BUNDLE["targets"]["run"]["variables"]
+    assert run["lakebase_catalog"] == "geospatial_catalog" and run["lakebase_schema"] == "strata_lb"
+    assert BUNDLE["variables"]["lakebase_schema"]["default"] == ""
+    assert "lakebase_schema" not in ((BUNDLE["targets"]["dev"] or {}).get("variables") or {})
+    # every task that reaches Lakebase gets the schema with the catalog
+    for job in BUNDLE["resources"]["jobs"].values():
+        for t in job["tasks"]:
+            p = (t.get("spark_python_task") or {}).get("parameters") or []
+            if "--lakebase-catalog" in p:
+                assert p[p.index("--lakebase-schema") + 1] == "${var.lakebase_schema}", t["task_key"]
+
+
+def test_the_preshow_lakebase_row_looks_for_the_schema_in_schema_mode():
+    calls = []
+
+    class W:
+        api_client = types.SimpleNamespace(do=lambda method, path, **k: calls.append(path) or {"status": {"default_branch": "projects/strata/branches/production"}})
+
+    c = probes.check_lakebase_preshow(W(), None, {"schema": "strata", "lakebase_catalog": "geospatial_catalog", "lakebase_schema": "strata_lb"})
+    assert c.status == "ok" and "geospatial_catalog.strata_lb" in c.detail
+    assert "/api/2.1/unity-catalog/schemas/geospatial_catalog.strata_lb" in calls and not any("/postgres/catalogs/" in x for x in calls)

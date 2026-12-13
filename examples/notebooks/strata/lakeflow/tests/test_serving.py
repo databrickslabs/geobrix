@@ -297,7 +297,7 @@ def test_the_index_expression_is_the_one_the_app_queries():
     if APP_TS.exists():
         app = APP_TS.read_text()
         assert expr.replace("wkb", "w.${wkb}") in app, "the app's PostGIS count uses a different expression from the index"
-        assert re.search(r"INSERT INTO saved_aoi \(name, note, geom\)", app) and "FROM ${table} w, saved_aoi a" in app
+        assert re.search(r"INSERT INTO \$\{aoi\} \(name, note, geom\)", app) and "FROM ${table} w, ${aoi} a" in app
     assert "wells_sync" in idx
 
 
@@ -888,7 +888,7 @@ class IndexCursor(FakeCursor):
     def fetchone(self):
         sql, args = self.last
         if "pg_indexes" in sql:
-            return (1,) if args[0] in self.conn.indexes else None
+            return (1,) if args[-1] in self.conn.indexes else None  # (schema, index name)
         if "to_regclass" in sql:
             return ("x",) if args[0].split(".")[-1] in self.conn.views else (None,)
         return super().fetchone()
@@ -1106,3 +1106,56 @@ def test_the_wells_slope_step_is_a_default_step_that_follows_the_gold_tables_and
     steps = list(T.DEFAULT_STEPS)
     assert steps.index("gold") < steps.index("wells_slope") < steps.index("functions")
     assert "wells_slope" in S.READ_TABLES and S.TAGS["wells_slope"] == "vector" and "wells_slope" in S.COMMENTS
+
+
+# --- the Lakebase objects in a schema of a standard catalog (bundle variable lakebase_schema) ------------------------------
+
+
+def test_with_no_schema_the_postgres_objects_stay_in_public():
+    assert S.pg_schema_of("") == "public"
+    st = S.pg_statements()
+    assert not any(s.startswith("CREATE SCHEMA") for s in st) and any("public.saved_aoi" in s for s in st)
+    assert S.pg_grants(APP_ID)[0] == f'GRANT USAGE ON SCHEMA public TO "{APP_ID}"'
+
+
+def test_with_a_schema_every_postgres_object_and_grant_is_in_it():
+    st = S.pg_statements("strata_lb")
+    assert "CREATE SCHEMA IF NOT EXISTS strata_lb" in st and st.index("CREATE SCHEMA IF NOT EXISTS strata_lb") < next(i for i, s in enumerate(st) if "saved_aoi (" in s)
+    assert not any("public." in s for s in st)
+    for obj in ("strata_lb.saved_aoi", "strata_lb.annotation", "strata_lb.wells_geo", "strata_lb.wells_sync USING gist"):
+        assert any(obj in s for s in st), obj
+    g = S.pg_grants(APP_ID, "strata_lb")
+    assert g[0] == f'GRANT USAGE ON SCHEMA strata_lb TO "{APP_ID}"' and not any("public." in x for x in g)
+    assert f'GRANT SELECT, INSERT, UPDATE, DELETE ON strata_lb.saved_aoi TO "{APP_ID}"' in g
+    assert f'GRANT SELECT, INSERT, UPDATE, DELETE ON strata_lb.annotation TO "{APP_ID}"' in g
+    with pytest.raises(ValueError):
+        S.pg_schema_of("Bad Name;")
+
+
+def test_with_a_schema_no_catalog_is_made_the_uc_schema_is_and_the_synced_tables_go_in_it(sdk_models):
+    logs, made_schemas = [], []
+    w = FakeWorkspace(projects=["strata"], other_catalogs=["geospatial_catalog"])
+
+    class Schemas:
+        def get(self, full):
+            if full not in made_schemas:
+                raise NotFound(full)
+            return Obj(full_name=full)
+
+        def create(self, name, catalog_name, comment=None):
+            made_schemas.append(f"{catalog_name}.{name}")
+
+    w.schemas = Schemas()
+    seen = []
+    create = w.postgres.create_synced_table
+    w.postgres.create_synced_table = lambda table, synced_table_id: (seen.append(synced_table_id), create(table, synced_table_id))[1]
+    lb = T.Lakebase(w, "strata", catalog="geospatial_catalog", log=logs.append, schema="strata_lb")
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_catalog()
+    lb.ensure_catalog()  # a second run reuses the schema
+    assert made_schemas == ["geospatial_catalog.strata_lb"] and "reused" in logs[-1]
+    assert not any(x.startswith("create_catalog") for x in w.postgres.log), "a standard catalog: no Lakebase catalog is made"
+    lb.ensure_synced(S, C, timeout_s=5)
+    assert seen and all(x.startswith("geospatial_catalog.strata_lb.") for x in seen)
+    assert lb.pg_schema == "strata_lb"

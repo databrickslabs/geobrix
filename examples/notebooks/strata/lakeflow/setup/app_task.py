@@ -101,7 +101,7 @@ def app_spec(bundle, values, app_key="strata"):
     }
 
 
-def app_values(ns, branch, database, space_id):
+def app_values(ns, branch, database, space_id, pg_schema="public"):
     """The variables of the app bundle, from the setup run."""
     return {
         "catalog": ns.catalog,
@@ -116,6 +116,7 @@ def app_values(ns, branch, database, space_id):
         "volume_permission": "READ_VOLUME",
         "private_content": ns.private_content or "0",
         "rt_recording": ns.rt_recording,
+        "lakebase_schema": pg_schema,
     }
 
 
@@ -241,6 +242,7 @@ def parse_args(argv=None):
     ap.add_argument("--lakebase-branch", default="")
     ap.add_argument("--lakebase-database", default="")
     ap.add_argument("--lakebase-catalog", default="")
+    ap.add_argument("--lakebase-schema", default="", help="the Postgres schema of the Lakebase objects; empty is public")
     ap.add_argument("--private-content", default="0")
     ap.add_argument("--rt-recording", default="", help="the recording the app answers the Lakehouse//RT calls from; empty runs them live")
     return ap.parse_args(argv)
@@ -262,13 +264,13 @@ def main(argv=None):
     bundle = yaml.safe_load(bundle_file.read_text())
 
     c = {"catalog": ns.catalog, "schema": ns.schema, "volume": ns.volume}
-    lb = serving_task.Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog))
+    lb = serving_task.Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog), schema=ns.lakebase_schema)
     lb.require_project()
     lb.resolve()
     space_id = ns.genie_space_id or genie_task.find_space(w, _space.title(ns.schema), genie_task.parent_path(w)) or ""
     say(f"APP inputs: warehouse {ns.warehouse_id or '-'}, RT {ns.rt_warehouse_id or 'none'}, Lakebase {lb.branch} {lb.database}, Genie {space_id or 'none'}")
 
-    spec = app_spec(bundle, app_values(ns, lb.branch, lb.database, space_id))
+    spec = app_spec(bundle, app_values(ns, lb.branch, lb.database, space_id, lb.pg_schema))
     if spec["dropped"]:
         say(f"APP resources left out (no id): {', '.join(spec['dropped'])}")
     problems = missing_inputs(spec, source_files(w, source))

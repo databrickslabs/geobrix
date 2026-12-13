@@ -48,6 +48,7 @@ def parse_args(argv=None):
     ap.add_argument("--region", default="", help="cloud region for the Zerobus endpoint; empty uses the metastore's")
     ap.add_argument("--zerobus-endpoint", dest="zerobus_endpoint", default="")
     ap.add_argument("--lakebase-catalog", dest="lakebase_catalog", default="", help="empty means <schema>_lb")
+    ap.add_argument("--lakebase-schema", dest="lakebase_schema", default="", help="a schema of the standard catalog lakebase_catalog; empty: a Lakebase catalog")
     ap.add_argument("--app-name", dest="app_name", default="strata")
     ap.add_argument("--rt-recording", dest="rt_recording", default="", help="the recording the app answers the RT calls from")
     ap.add_argument("--recordings", default="", help="comma list of the recordings the talk falls back on")

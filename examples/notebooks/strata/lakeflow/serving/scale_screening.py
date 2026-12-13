@@ -297,7 +297,7 @@ def lakebase_sync(w, ns, c, log=say):
         LAKEBASE_SOURCES={f"{CELLS}_sync": {"source": CELLS, "key": "cell_id"}, f"{AOIS}_sync": {"source": AOIS, "key": "aoi"}},
         schema_fq=_serving.schema_fq,
     )
-    lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, _serving.lakebase_catalog_name(c, ns.lakebase_catalog), log=log)
+    lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, _serving.lakebase_catalog_name(c, ns.lakebase_catalog), log=log, schema=getattr(ns, "lakebase_schema", ""))
     lb.require_project()
     lb.resolve()
     lb.ensure_catalog()
@@ -351,7 +351,7 @@ def parse_args(argv=None):
     ap.add_argument("--scale", default="hero", help=f"the tier: {', '.join(SCALES)}; hero does nothing")
     ap.add_argument("--warehouse-id", default="", help="the SQL warehouse that runs the screening")
     ap.add_argument("--rt-warehouse-id", default="", help="a Lakehouse//RT warehouse: read the tables back through it, as a check")
-    for name in ("lakebase-project", "lakebase-branch", "lakebase-database", "lakebase-catalog"):
+    for name in ("lakebase-project", "lakebase-branch", "lakebase-database", "lakebase-catalog", "lakebase-schema"):
         ap.add_argument(f"--{name}", default="")
     return ap.parse_args(argv)
 

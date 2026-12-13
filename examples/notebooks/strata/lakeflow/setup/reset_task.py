@@ -5,7 +5,7 @@ Three steps, run side by side, each printed with its time:
 1. `telemetry`  delete the readings the app sent from `telemetry_raw` (`ingested_at IS NOT NULL`; the producer always sends it), so
                 the live dots are dark until the replay starts. The gauge history the setup seeded (`ingested_at` NULL) stays, and
                 with it the trends in `gauges_latest`.
-2. `lakebase`   delete every saved area and annotation (`saved_aoi`, `annotation`).
+2. `lakebase`   delete every saved area and annotation (`saved_aoi`, `annotation`, in `public` or in lakebase_schema).
 3. `replay`     stop the app's replay, if one is running, so the next start sends the file from its first line. The replay lives in
                 the app process; this asks the app (`/api/replay/stop`) with the job's token. Where the app does not accept that token
                 the line is a NOTE, not a failure: a replay that ran to its end is armed again by itself, and one still running is
@@ -51,7 +51,12 @@ def telemetry_sql(catalog, schema):
 # a step that did what it could and left the presenter one thing to check: printed NOTE, not RED, and the task does not fail
 NOTE = "NOTE: "
 
-PG_RESET = ("DELETE FROM public.annotation", "DELETE FROM public.saved_aoi")
+def pg_reset(schema="public"):
+    """Rows only: annotations first (they reference the saved areas). The schema and the tables stay."""
+    return (f"DELETE FROM {schema}.annotation", f"DELETE FROM {schema}.saved_aoi")
+
+
+PG_RESET = pg_reset()
 
 
 def reset_telemetry(w, ns, serving_task):
@@ -63,13 +68,13 @@ def reset_telemetry(w, ns, serving_task):
 
 def reset_lakebase(w, ns, serving_task, S):
     c = {"catalog": ns.catalog, "schema": ns.schema, "volume": ns.volume}
-    lb = serving_task.Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog), log=lambda m: None)
+    lb = serving_task.Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog), log=lambda m: None, schema=ns.lakebase_schema)
     lb.require_project()
     lb.resolve()
     counts = []
     with lb.connect() as conn:
         cur = conn.cursor()
-        for st in PG_RESET:
+        for st in pg_reset(lb.pg_schema):
             cur.execute(st)
             counts.append(f"{cur.rowcount} {st.rsplit('.', 1)[1]}")
     return "deleted " + ", ".join(counts)
@@ -106,6 +111,7 @@ def main(argv=None):
     ap.add_argument("--lakebase-branch", default="")
     ap.add_argument("--lakebase-database", default="")
     ap.add_argument("--lakebase-catalog", default="")
+    ap.add_argument("--lakebase-schema", default="")
     ap.add_argument("--app-name", default="strata")
     ns = ap.parse_args(argv)
     _add_bundle_dirs()

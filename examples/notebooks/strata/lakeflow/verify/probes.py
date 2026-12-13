@@ -334,6 +334,17 @@ def check_lakebase_preshow(w, spark, cfg):
         p = w.api_client.do("GET", f"/api/2.0/postgres/projects/{project}")
     except Exception as exc:  # noqa: BLE001
         return Check("lakebase", "missing", f"project {project}: {_err(exc)}")
+    schema = cfg.get("lakebase_schema") or ""
+    if schema:
+        # the synced tables live in a schema of a standard catalog: no Lakebase catalog to look for
+        try:
+            w.api_client.do("GET", f"/api/2.1/unity-catalog/schemas/{catalog}.{schema}")
+        except Exception as exc:  # noqa: BLE001
+            return Check(
+                "lakebase", "missing", f"project {project} ok; schema {catalog}.{schema}: {_err(exc)}",
+                "run strata_lf_setup: its serving task makes the schema (CREATE SCHEMA on the catalog) and the synced tables in it",
+            )
+        return Check("lakebase", "ok", f"project {project} ({(p.get('status') or {}).get('default_branch', 'branch ?')}), synced tables in {catalog}.{schema}")
     try:
         w.api_client.do("GET", f"/api/2.0/postgres/catalogs/{catalog}")
     except Exception as exc:  # noqa: BLE001

@@ -989,6 +989,7 @@ def parse_args(argv=None):
     _config.add_cfg_args(ap)
     ap.add_argument("--steps", default="", help=f"comma list of {', '.join(STEPS)}; empty runs both")
     ap.add_argument("--lakebase-catalog", default="", help="the catalog of the Lakebase synced tables; empty is <schema>_lb")
+    ap.add_argument("--lakebase-schema", default="", help="their schema in that catalog; empty is public (a Lakebase catalog)")
     ap.add_argument("--rt-warehouse-id", default="", help="a Lakehouse//RT warehouse: read the tables back through it, as a check")
     return ap.parse_args(argv)
 
@@ -1027,7 +1028,7 @@ def main(argv=None):
         from databricks.sdk import WorkspaceClient
 
         vol = volume_rows(root, inventory_bytes(spark, fq), now, cache, lister=files_api_lister(WorkspaceClient()))
-        stats = table_rows(spark, fq, now, cache=cache) + vol + sync_rows(spark, ns.lakebase_catalog or f"{c['schema']}_lb", now)
+        stats = table_rows(spark, fq, now, cache=cache) + vol + sync_rows(spark, ns.lakebase_catalog or f"{c['schema']}_lb", now, ns.lakebase_schema or "public")
         say(f"MEASURED {len(stats)} objects in {time.time() - t0:.0f}s")
         write_table(spark, fq, STATS_TABLE, stats, STATS_DDL)
         write_table(spark, fq, SUMMARY_TABLE, summarize(stats, now), SUMMARY_DDL)

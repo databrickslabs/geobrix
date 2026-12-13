@@ -220,7 +220,7 @@ databricks bundle run strata_lf_setup -t run
 
 Every step is idempotent, so a second run reuses what is there; a Lakebase catalog that a workspace cleanup removed is made again by the same run. A step the run cannot do is named, with its Fix, by the pre-show check:
 
-- **`CREATE CATALOG`, once.** The serving task's first run makes the Lakebase catalog over the project, which needs `CREATE CATALOG` on the metastore. A presenter without it asks a metastore admin (the pre-show check names it). Later setup runs reuse the catalog; the reset and the checks only read it.
+- **No new catalog.** The run target keeps the Lakebase synced tables in the schema `strata_lb` of the run catalog (`lakebase_catalog: geospatial_catalog`, `lakebase_schema: strata_lb`), and every Postgres object (`saved_aoi`, `annotation`, the geometry views and indexes, the app's grants) in the Postgres schema of the same name. So the presenter needs `CREATE SCHEMA` on that catalog, not `CREATE CATALOG` on the metastore. The dev target keeps a Lakebase catalog (`<schema>_lb`) and `public`; that form needs `CREATE CATALOG` once.
 - **The wheel.** A job's environment installs the wheel from a Volume before the job's first task runs, so the wheel is staged first, from the presenter's machine.
 - **The recordings.** A recording made on another workspace is copied to `<volume>/recordings/<name>`. A job runs inside one workspace and cannot read another's Volume.
 - **The Railroad Commission's bulk files on a fresh workspace (a known limitation).** `rrc_wellbore`, `rrc_p5` and `rrc_permits` are published only on `mft.rrc.texas.gov`; the Commission has no second endpoint for them (its GIS map server carries well locations, not operators or permits). That host refuses some cloud address ranges: from a Serverless task on one workspace the TCP connection opened and the host closed the TLS handshake (`SSLEOFError: UNEXPECTED_EOF_WHILE_READING`), while the same links answered 200 from a laptop and from another workspace. So on a workspace whose `land:rrc_*` pre-show rows read `unreachable at tls`, the three files are a prerequisite, staged once by hand from any machine that reaches the host:
@@ -255,7 +255,7 @@ Two more jobs, both without the wheel so they start in seconds:
 - `strata_lf_preshow`: one line per dependency (the SQL warehouse, which it starts and waits for, RT or its recording, Lakebase, Zerobus, the app, the grants of its service principal, the Genie space, the tile archives, the recordings, the gauges, the age of the data), `GREEN` or `RED`, a `Fix:` line under each red. It fails while anything is red. Managed MCP is listed as `INFO`: the talk does not use it.
 - `strata_lf_reset`: back to the opening state. It deletes the readings the app sent (`telemetry_raw` rows with `ingested_at`; the seeded history stays), every saved area and annotation in Lakebase, and stops the app's replay so the next start sends the file from its first line.
 
-**What a cleanup can remove, and how it comes back.** Everything lives under the run catalog's `strata` schema (tables, the `data` Volume, the `strata_gbx` functions) and the Lakebase project `strata` with its catalog `strata_lb`. A cleanup that drops the Lakebase catalog, the app or the warehouse is undone by `databricks bundle deploy -t run` and a run of `strata_lf_setup`. The land task keeps a valid copy of each source, so a second setup run skips the downloads.
+**What a cleanup can remove, and how it comes back.** Everything lives under the run catalog's `strata` schema (tables, the `data` Volume, the `strata_gbx` functions) and the Lakebase project `strata`, whose synced tables are in the schema `strata_lb` of the same catalog (a Lakebase catalog `strata_lb` in the dev form). A cleanup that drops the Lakebase schema or catalog, the app or the warehouse is undone by `databricks bundle deploy -t run` and a run of `strata_lf_setup`. The land task keeps a valid copy of each source, so a second setup run skips the downloads.
 
 ## Variables
 
@@ -269,7 +269,8 @@ Two more jobs, both without the wheel so they start in seconds:
 | `lakebase_project` | `strata` | Lakebase project; the serving task makes it when it is missing |
 | `lakebase_branch` | empty | Lakebase branch (`projects/<project>/branches/<branch>`); empty is the project's default branch |
 | `lakebase_database` | empty | Lakebase database (`.../databases/<database>`); empty is the branch's first |
-| `lakebase_catalog` | empty | Unity Catalog catalog over the Lakebase database; empty is `<schema>_lb` |
+| `lakebase_catalog` | empty | Unity Catalog catalog over the Lakebase database; empty is `<schema>_lb`. With `lakebase_schema`, a standard catalog that holds the synced tables |
+| `lakebase_schema` | empty | A schema of `lakebase_catalog` for the synced tables and every Postgres object; empty is a Lakebase catalog and `public`. The run target sets `strata_lb` |
 | `serving_steps` | empty | Steps of `serving` (`gold`, `functions`, `comments`, `rt`, `lakebase`, `check`, `measure`); empty runs all but `measure` |
 | `genie_steps` | empty | Steps of `genie` (`seed`, `ask`); empty runs both |
 | `genie_space_id` | empty | Genie space over the Strata tables |

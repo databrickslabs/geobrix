@@ -24,7 +24,7 @@ From `examples/apps/strata/content/acts.yaml` (each step's `seconds`; the critic
 **The day before** (or after any change to the code or the data):
 
 1. `databricks bundle deploy -t run`, then `databricks bundle run strata_lf_setup -t run`. From nothing it takes about 2.5 hours on Serverless: the downloads (about 30 minutes) and the first build of the COGs (about 75 minutes) come once. A second run reuses the downloads and the COGs and takes about 1.5 to 2 hours; its longest chain is the rasters, the terrain and the serving task. The tasks are listed in `lakeflow/README.md`.
-   On a new workspace the first run also makes the Lakebase catalog over the project, which needs `CREATE CATALOG` on the metastore: ask a metastore admin for it first. Later runs, the reset and the checks only read the catalog.
+   The Lakebase synced tables and the saved areas go in the schema `strata_lb` of the run catalog, so the presenter needs `CREATE SCHEMA` on that catalog (no new catalog). The reset and the checks only read it or delete rows.
 2. Rehearse once on the workspace the talk was developed on (its dev target records), and copy that recording to this workspace (below). Name it in `show_recordings` in the override, and in `rt_recording` where the workspace has no Lakehouse//RT.
 
 **An hour before:**

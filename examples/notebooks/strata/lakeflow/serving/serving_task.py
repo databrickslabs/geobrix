@@ -287,8 +287,14 @@ def rt_check(rt, S, c, aoi):
 class Lakebase:
     """The project, its catalog, the synced tables and the Postgres objects. `w` is a WorkspaceClient (or a fake)."""
 
-    def __init__(self, w, project, branch="", database="", catalog="", log=say):
+    def __init__(self, w, project, branch="", database="", catalog="", log=say, schema=""):
+        """`schema` empty: the synced tables are in the Lakebase catalog `catalog`, schema `public`. `schema` set: they are in that
+        schema of the standard catalog `catalog` (no Lakebase catalog, so no CREATE CATALOG), and so is every Postgres object."""
+        import _serving
+
         self.w, self.project, self.catalog, self.log = w, project, catalog, log
+        self.schema = schema
+        self.pg_schema = _serving.pg_schema_of(schema)
         self.branch, self.database = branch, database
         self.endpoint = ""
         self.host = ""
@@ -346,11 +352,15 @@ class Lakebase:
         self.log(f"LAKEBASE branch {self.branch}, database {self.pg_database}, endpoint {self.endpoint}")
 
     def ensure_catalog(self):
-        """The Unity Catalog catalog over the branch's database: made when there is none, reused when it is this branch's.
+        """The Unity Catalog home of the synced tables. With a schema: that schema of the standard catalog, made when missing (the
+        catalog is not touched). Without: the Lakebase catalog over the branch's database, made when there is none, reused when it is
+        this branch's.
 
         A catalog of that name that points at another project, branch or database (or that is not a Lakebase catalog) is an error:
         the synced tables would be made in the wrong database.
         """
+        if self.schema:
+            return self.ensure_schema()
         try:
             have = self.w.postgres.get_catalog(f"catalogs/{self.catalog}")
         except Exception as exc:  # noqa: BLE001 - only a 404 means "there is no Lakebase catalog of this name"
@@ -381,9 +391,22 @@ class Lakebase:
             )
         self.log(f"LAKEBASE catalog {self.catalog}: reused (over {self.branch})")
 
+    def ensure_schema(self):
+        """The Unity Catalog schema `catalog.schema` of the synced tables, in a standard catalog: made when missing, never dropped."""
+        full = f"{self.catalog}.{self.schema}"
+        try:
+            self.w.schemas.get(full)
+            self.log(f"LAKEBASE schema {full}: reused (a standard catalog; no Lakebase catalog)")
+            return
+        except Exception as exc:  # noqa: BLE001 - only a 404 means "make it"
+            if not not_found(exc):
+                raise
+        self.w.schemas.create(name=self.schema, catalog_name=self.catalog, comment="Strata: the Lakebase synced tables (Postgres schema of the same name)")
+        self.log(f"LAKEBASE schema {full}: created (a standard catalog; no Lakebase catalog)")
+
     def synced_table(self, name):
         try:
-            return self.w.postgres.get_synced_table(f"synced_tables/{self.catalog}.public.{name}")
+            return self.w.postgres.get_synced_table(f"synced_tables/{self.catalog}.{self.pg_schema}.{name}")
         except Exception as exc:  # noqa: BLE001
             if not not_found(exc):
                 raise
@@ -410,7 +433,7 @@ class Lakebase:
                 spec.existing_pipeline_id = pipeline
             else:
                 spec.new_pipeline_spec = NewPipelineSpec(storage_catalog=c["catalog"], storage_schema=c["schema"])
-            self.w.postgres.create_synced_table(SyncedTable(spec=spec), synced_table_id=f"{self.catalog}.public.{name}")
+            self.w.postgres.create_synced_table(SyncedTable(spec=spec), synced_table_id=f"{self.catalog}.{self.pg_schema}.{name}")
             pipeline = pipeline or self.synced_table(name).status.pipeline_id
             created.append(name)
             self.log(f"LAKEBASE synced table {name}: created from {S.schema_fq(c)}.{meta['source']}")
@@ -443,12 +466,12 @@ class Lakebase:
     def setup_postgres(self, S):
         with self.connect() as conn:
             cur = conn.cursor()
-            for st in S.pg_statements():
+            for st in S.pg_statements(self.pg_schema):
                 cur.execute(st)
             for table in ("wells_sync", "federal_land_sync", "aoi_watersheds_sync"):
-                cur.execute(f"SELECT count(*) FROM public.{table}")
-                self.log(f"LAKEBASE postgres public.{table}: {cur.fetchone()[0]} rows")
-            self.log(f"LAKEBASE postgres: {len(S.pg_statements())} statements (PostGIS, views, expression indexes, saved_aoi, annotation)")
+                cur.execute(f"SELECT count(*) FROM {self.pg_schema}.{table}")
+                self.log(f"LAKEBASE postgres {self.pg_schema}.{table}: {cur.fetchone()[0]} rows")
+            self.log(f"LAKEBASE postgres: {len(S.pg_statements(self.pg_schema))} statements in {self.pg_schema} (PostGIS, views, expression indexes, saved_aoi, annotation)")
 
     def verify_grant_targets(self, S, role):
         """The Postgres role and every table and view the grants name must exist. Raises, naming what is missing; changes nothing."""
@@ -461,7 +484,7 @@ class Lakebase:
                 )
             missing = []
             for obj in S.pg_objects():
-                cur.execute("SELECT to_regclass(%s)", (f"public.{obj}",))
+                cur.execute("SELECT to_regclass(%s)", (f"{self.pg_schema}.{obj}",))
                 if cur.fetchone()[0] is None:
                     missing.append(obj)
             if missing:
@@ -472,19 +495,20 @@ class Lakebase:
         self.verify_grant_targets(S, role)
         with self.connect() as conn:
             cur = conn.cursor()
-            for st in S.pg_grants(role):
+            for st in S.pg_grants(role, self.pg_schema):
                 cur.execute(st)
             for t in getattr(S, "PG_READ_IF_PRESENT", []):  # a scale synced table, when the scale tier made it
-                cur.execute("SELECT to_regclass(%s)", (f"{S.PG_SCHEMA}.{t}",))
+                cur.execute("SELECT to_regclass(%s)", (f"{self.pg_schema}.{t}",))
                 if cur.fetchone()[0] is not None:
-                    cur.execute(f'GRANT SELECT ON {S.PG_SCHEMA}.{t} TO "{role}"')
+                    cur.execute(f'GRANT SELECT ON {self.pg_schema}.{t} TO "{role}"')
                     self.log(f"LAKEBASE postgres: SELECT on {t} granted")
             cur.execute(
-                "SELECT has_table_privilege(%s, 'public.saved_aoi', 'INSERT') AND has_table_privilege(%s, 'public.wells_sync', 'SELECT')", (role, role)
+                "SELECT has_table_privilege(%s, %s, 'INSERT') AND has_table_privilege(%s, %s, 'SELECT')",
+                (role, f"{self.pg_schema}.saved_aoi", role, f"{self.pg_schema}.wells_sync"),
             )
             if not cur.fetchone()[0]:
                 raise RuntimeError(f"the grants ran but the role {role} still cannot insert into saved_aoi or read wells_sync")
-            self.log(f"LAKEBASE postgres grants for {role}: {len(S.pg_grants(role))} statements, checked")
+            self.log(f"LAKEBASE postgres grants for {role} in {self.pg_schema}: {len(S.pg_grants(role, self.pg_schema))} statements, checked")
 
     def missing_geometry_objects(self):
         """The geometry views and expression indexes of the synced tables that are not in Postgres (a re-sync can drop an index)."""
@@ -494,18 +518,18 @@ class Lakebase:
         with self.connect() as conn:
             cur = conn.cursor()
             for name in want_indexes:
-                cur.execute("SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = %s", (name,))
+                cur.execute("SELECT 1 FROM pg_indexes WHERE schemaname = %s AND indexname = %s", (self.pg_schema, name))
                 if cur.fetchone() is None:
                     out.append(f"index {name}")
             for name in want_views:
-                cur.execute("SELECT to_regclass(%s)", (f"public.{name}",))
+                cur.execute("SELECT to_regclass(%s)", (f"{self.pg_schema}.{name}",))
                 if cur.fetchone()[0] is None:
                     out.append(f"view {name}")
         return out
 
 
 def lakebase(w, ns, S, c, log=say):
-    lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog), log=log)
+    lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog), log=log, schema=getattr(ns, "lakebase_schema", ""))
     lb.ensure_project()
     lb.resolve()
     lb.ensure_catalog()
@@ -586,18 +610,18 @@ def check(sql, rt, lb, S, c, gbx_schema=None):
         expect(not gone, "the Postgres geometry views and expression indexes are in place" + ("" if not gone else f", missing {gone}: run the lakebase step, which makes them again"))
         with lb.connect() as conn:
             cur = conn.cursor()
-            cur.execute("INSERT INTO saved_aoi (name, note, geom) VALUES ('check', '', ST_GeomFromText(%s, 4326)) RETURNING id", (HERO,))
+            cur.execute(f"INSERT INTO {lb.pg_schema}.saved_aoi (name, note, geom) VALUES ('check', '', ST_GeomFromText(%s, 4326)) RETURNING id", (HERO,))
             aid = cur.fetchone()[0]
             cur.execute(
-                "INSERT INTO saved_aoi (name, note, geom) VALUES ('check multi', '', ST_GeomFromText(%s, 4326)) RETURNING id",
+                f"INSERT INTO {lb.pg_schema}.saved_aoi (name, note, geom) VALUES ('check multi', '', ST_GeomFromText(%s, 4326)) RETURNING id",
                 ("MULTIPOLYGON(((-103.86 31.98, -103.82 31.98, -103.82 32.02, -103.86 31.98)),((-103.5 31.9, -103.4 31.9, -103.4 32.0, -103.5 31.9)))",),
             )
             mid = cur.fetchone()[0]
             cur.execute(
-                "SELECT count(*)::int FROM wells_sync w, saved_aoi a WHERE a.id = %s AND ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.wkb), 4326), a.geom)", (aid,)
+                f"SELECT count(*)::int FROM {lb.pg_schema}.wells_sync w, {lb.pg_schema}.saved_aoi a WHERE a.id = %s AND ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.wkb), 4326), a.geom)", (aid,)
             )
             pg = cur.fetchone()[0]
-            cur.execute("DELETE FROM saved_aoi WHERE id IN (%s, %s)", (aid, mid))
+            cur.execute(f"DELETE FROM {lb.pg_schema}.saved_aoi WHERE id IN (%s, %s)", (aid, mid))
         sql_n, _ = sql.run(f"SELECT count(*) AS n FROM {s}.wells WHERE st_intersects(geom, st_geomfromwkt('{HERO}', 4326))")
         expect(pg == int(sql_n[0]["n"]), f"PostGIS counts the same wells in the hero area as SQL ({pg}), and saved_aoi takes a polygon and a multipolygon")
     if problems:
@@ -686,17 +710,17 @@ def measure(sql, rt, lb, S, c, runs=5):
     if lb is not None:
         with lb.connect() as conn:
             cur = conn.cursor()
-            cur.execute("INSERT INTO saved_aoi (name, note, geom) VALUES ('measure', '', ST_GeomFromText(%s, 4326)) RETURNING id", (HERO,))
+            cur.execute(f"INSERT INTO {lb.pg_schema}.saved_aoi (name, note, geom) VALUES ('measure', '', ST_GeomFromText(%s, 4326)) RETURNING id", (HERO,))
             aid = cur.fetchone()[0]
 
             def count():
                 cur.execute(
-                    "SELECT count(*)::int FROM wells_sync w, saved_aoi a WHERE a.id = %s AND ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.wkb), 4326), a.geom)", (aid,)
+                    f"SELECT count(*)::int FROM {lb.pg_schema}.wells_sync w, {lb.pg_schema}.saved_aoi a WHERE a.id = %s AND ST_Intersects(ST_SetSRID(ST_GeomFromWKB(w.wkb), 4326), a.geom)", (aid,)
                 )
                 return cur.fetchone()[0]
 
             add("Lakebase", "PostGIS ST_Intersects count (hero)", [(ms, n) for ms, n in timed(count, runs)])
-            cur.execute("DELETE FROM saved_aoi WHERE id = %s", (aid,))
+            cur.execute(f"DELETE FROM {lb.pg_schema}.saved_aoi WHERE id = %s", (aid,))
     return out
 
 
@@ -856,6 +880,7 @@ def parse_args(argv=None):
     ap.add_argument("--lakebase-branch", default="")
     ap.add_argument("--lakebase-database", default="")
     ap.add_argument("--lakebase-catalog", default="")
+    ap.add_argument("--lakebase-schema", default="", help="a schema of the standard catalog lakebase_catalog for the synced tables; empty uses a Lakebase catalog and public")
     ap.add_argument("--grant-app", default="")
     ap.add_argument("--grant-to", default="")
     ap.add_argument("--runs", type=int, default=5)
@@ -919,7 +944,7 @@ def main(argv=None):
 def _attach(w, ns, S, c):
     """A Lakebase handle for the steps that only read (check, measure, grants). The project must already be there: a name that does not
     exist (a typo in `lakebase_project`) is an error with a Fix, and nothing is made."""
-    lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog))
+    lb = Lakebase(w, ns.lakebase_project, ns.lakebase_branch, ns.lakebase_database, S.lakebase_catalog_name(c, ns.lakebase_catalog), schema=getattr(ns, "lakebase_schema", ""))
     lb.require_project()
     lb.resolve()
     return lb

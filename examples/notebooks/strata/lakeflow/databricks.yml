@@ -25,6 +25,10 @@ variables:
   # The Unity Catalog catalog that registers the Lakebase database; the synced tables are made in it. Empty means `<schema>_lb`.
   # The serving task makes the project and the catalog when they are missing and reuses them when they are there.
   lakebase_catalog: {default: ""}
+  # A schema of a standard catalog for the synced tables and every Postgres object (saved_aoi, annotation, the views, the grants).
+  # Empty (the default): a Lakebase catalog (lakebase_catalog, default <schema>_lb) and Postgres `public`, which needs CREATE CATALOG
+  # on the metastore once. Set, with lakebase_catalog naming a catalog you may create schemas in: no new catalog at all.
+  lakebase_schema: {default: ""}
   # The Genie space over the Strata tables. Empty until the genie task has seeded one.
   genie_space_id: {default: ""}
   # The cloud region of the Zerobus endpoint. Empty uses the metastore's region.
@@ -494,6 +498,8 @@ resources:
               - ${var.lakebase_database}
               - "--lakebase-catalog"
               - ${var.lakebase_catalog}
+              - "--lakebase-schema"
+              - ${var.lakebase_schema}
           environment_key: serving_env
         # The Genie space over the Strata tables and functions, and the agent question asked of it for both preset areas.
         - task_key: genie
@@ -540,6 +546,8 @@ resources:
               - ${var.rt_warehouse_id}
               - "--lakebase-catalog"
               - ${var.lakebase_catalog}
+              - "--lakebase-schema"
+              - ${var.lakebase_schema}
           environment_key: strata_env
       environments:
         - environment_key: strata_env
@@ -1265,6 +1273,8 @@ resources:
               - ${var.lakebase_database}
               - "--lakebase-catalog"
               - ${var.lakebase_catalog}
+              - "--lakebase-schema"
+              - ${var.lakebase_schema}
           environment_key: scale_env
         # New ground disturbance over AOI-S, 2012 to 2024: the change task's GeoBrix chain in 12 parts of about 5 shards (9.8 km squares
         # of the 2024 mosaic) each, every shard with its own thresholds, then the product over all of them (seams dissolved across shards).
@@ -2277,6 +2287,8 @@ resources:
               - ${var.rt_warehouse_id}
               - "--lakebase-catalog"
               - ${var.lakebase_catalog}
+              - "--lakebase-schema"
+              - ${var.lakebase_schema}
           environment_key: scale_env
       environments:
         - environment_key: scale_env
@@ -2351,6 +2363,8 @@ resources:
               - ${var.lakebase_database}
               - "--lakebase-catalog"
               - ${var.lakebase_catalog}
+              - "--lakebase-schema"
+              - ${var.lakebase_schema}
           environment_key: serving_env
       environments:
         - environment_key: serving_env
@@ -2439,7 +2453,7 @@ resources:
                          "--app-source", "${var.app_source_path}", "--warehouse-id", "${var.warehouse_id}",
                          "--rt-warehouse-id", "${var.rt_warehouse_id}", "--genie-space-id", "${var.genie_space_id}",
                          "--lakebase-project", "${var.lakebase_project}", "--lakebase-branch", "${var.lakebase_branch}",
-                         "--lakebase-database", "${var.lakebase_database}", "--lakebase-catalog", "${var.lakebase_catalog}",
+                         "--lakebase-database", "${var.lakebase_database}", "--lakebase-catalog", "${var.lakebase_catalog}", "--lakebase-schema", "${var.lakebase_schema}",
                          "--private-content", "${var.private_content}", "--rt-recording", "${var.rt_recording}"]
           environment_key: setup_env
         - task_key: serving_grant
@@ -2479,7 +2493,7 @@ resources:
             python_file: ./verify/verify_task.py
             parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}",
                          "--warehouse-id", "${var.warehouse_id}", "--rt-warehouse-id", "${var.rt_warehouse_id}",
-                         "--lakebase-project", "${var.lakebase_project}", "--lakebase-catalog", "${var.lakebase_catalog}",
+                         "--lakebase-project", "${var.lakebase_project}", "--lakebase-catalog", "${var.lakebase_catalog}", "--lakebase-schema", "${var.lakebase_schema}",
                          "--genie-space-id", "${var.genie_space_id}", "--region", "${var.region}", "--zerobus-endpoint", "${var.zerobus_endpoint}",
                          "--app-name", "${var.app_name}", "--rt-recording", "${var.rt_recording}", "--recordings", "${var.show_recordings}",
                          "--preshow", "--strict"]
@@ -2505,7 +2519,7 @@ resources:
             parameters: ["--catalog", "${var.catalog}", "--schema", "${var.schema}", "--volume", "${var.volume}",
                          "--warehouse-id", "${var.warehouse_id}", "--lakebase-project", "${var.lakebase_project}",
                          "--lakebase-branch", "${var.lakebase_branch}", "--lakebase-database", "${var.lakebase_database}",
-                         "--lakebase-catalog", "${var.lakebase_catalog}", "--app-name", "${var.app_name}"]
+                         "--lakebase-catalog", "${var.lakebase_catalog}", "--lakebase-schema", "${var.lakebase_schema}", "--app-name", "${var.app_name}"]
           environment_key: reset_env
       environments:
         # no wheel, so the task starts fast: the Postgres driver only
@@ -2547,6 +2561,9 @@ targets:
       app_source_path: ${workspace.file_path}/apps/strata
       # a fresh workspace's SQL warehouse sandbox may not reach PyPI: the UC functions install from staged wheels
       gbx_uc_deps: volume
+      # the Lakebase objects in a schema of the run catalog: no CREATE CATALOG on the metastore
+      lakebase_catalog: geospatial_catalog
+      lakebase_schema: strata_lb
     # The app's source is uploaded with the bundle (the setup job deploys it from there); the drawer sources are built in the repo
     # before the deploy and are not committed, so they are named here. node_modules and dist are git-ignored and stay out.
     sync:

@@ -266,10 +266,20 @@ def securables(c, gbx_schema):
 
 # --- Lakebase (Postgres) -------------------------------------------------------------------------------------------------
 
+# The Postgres schema of the synced tables and the native tables. A Lakebase catalog keeps them in `public`; with the bundle variable
+# lakebase_schema the synced tables are made in that schema of a standard catalog, and every Postgres object goes there too.
 PG_SCHEMA = "public"
+_PLAIN = re.compile(r"[a-z_][a-z0-9_]*")
 
 
-def pg_geometry_sql(table, columns):
+def pg_schema_of(lakebase_schema=""):
+    """The Postgres (and Unity Catalog) schema of the Lakebase objects: `lakebase_schema`, else `public` (a Lakebase catalog)."""
+    if lakebase_schema and not _PLAIN.fullmatch(lakebase_schema):
+        raise ValueError(f"lakebase_schema {lakebase_schema!r} is not a plain name")
+    return lakebase_schema or PG_SCHEMA
+
+
+def pg_geometry_sql(table, columns, schema=PG_SCHEMA):
     """The view that rebuilds the PostGIS geometry over a synced WKB table, and the expression index the view's filters use.
 
     A synced table is swapped on every sync, which drops a generated column, so the geometry is a view and not a column. An index
@@ -279,28 +289,31 @@ def pg_geometry_sql(table, columns):
     expr = "ST_SetSRID(ST_GeomFromWKB(wkb), 4326)"
     cols = ", ".join(columns)
     return [
-        f"CREATE INDEX IF NOT EXISTS {table}_geom_gix ON {PG_SCHEMA}.{table} USING gist (({expr}))",
-        f"CREATE OR REPLACE VIEW {PG_SCHEMA}.{table.removesuffix('_sync')}_geo AS SELECT {cols}, {expr} AS geom FROM {PG_SCHEMA}.{table}",
+        f"CREATE INDEX IF NOT EXISTS {table}_geom_gix ON {schema}.{table} USING gist (({expr}))",
+        f"CREATE OR REPLACE VIEW {schema}.{table.removesuffix('_sync')}_geo AS SELECT {cols}, {expr} AS geom FROM {schema}.{table}",
     ]
 
 
-def pg_statements():
+def pg_statements(schema=PG_SCHEMA):
     """The Postgres DDL, in order: PostGIS, the geometry views and indexes of the synced tables, `saved_aoi` and `annotation`."""
     out = ["CREATE EXTENSION IF NOT EXISTS postgis"]
-    out += pg_geometry_sql("wells_sync", ["well_id", "api", "state", "operator", "status", "well_type", "wkb"])
-    out += pg_geometry_sql("federal_land_sync", ["feature_id", "own_type", "own_name", "mang_type", "mang_name", "unit_name", "des_type", "gap_status", "gis_acres", "state", "wkb"])
-    out += pg_geometry_sql("aoi_watersheds_sync", ["feature_id", "huc_level", "huc", "name", "states", "area_sqkm", "wkb"])
+    if schema != PG_SCHEMA:
+        # the sync pipeline makes the schema with its first table; made here too, so the native tables never wait on it
+        out.append(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+    out += pg_geometry_sql("wells_sync", ["well_id", "api", "state", "operator", "status", "well_type", "wkb"], schema)
+    out += pg_geometry_sql("federal_land_sync", ["feature_id", "own_type", "own_name", "mang_type", "mang_name", "unit_name", "des_type", "gap_status", "gis_acres", "state", "wkb"], schema)
+    out += pg_geometry_sql("aoi_watersheds_sync", ["feature_id", "huc_level", "huc", "name", "states", "area_sqkm", "wkb"], schema)
     out += [
         # a polygon or a multipolygon (a drawn area is either): the column type is Geometry, which holds both
-        f"CREATE TABLE IF NOT EXISTS {PG_SCHEMA}.saved_aoi ("
+        f"CREATE TABLE IF NOT EXISTS {schema}.saved_aoi ("
         "id serial PRIMARY KEY, name text NOT NULL, note text, "
         "geom geometry(Geometry, 4326) NOT NULL, "
         "created_at timestamptz NOT NULL DEFAULT now())",
-        f"CREATE INDEX IF NOT EXISTS saved_aoi_geom_gix ON {PG_SCHEMA}.saved_aoi USING gist (geom)",
-        f"CREATE TABLE IF NOT EXISTS {PG_SCHEMA}.annotation ("
-        f"id serial PRIMARY KEY, aoi_id int REFERENCES {PG_SCHEMA}.saved_aoi (id) ON DELETE CASCADE, text text NOT NULL, "
+        f"CREATE INDEX IF NOT EXISTS saved_aoi_geom_gix ON {schema}.saved_aoi USING gist (geom)",
+        f"CREATE TABLE IF NOT EXISTS {schema}.annotation ("
+        f"id serial PRIMARY KEY, aoi_id int REFERENCES {schema}.saved_aoi (id) ON DELETE CASCADE, text text NOT NULL, "
         "geom geometry(Geometry, 4326), created_at timestamptz NOT NULL DEFAULT now())",
-        f"CREATE INDEX IF NOT EXISTS annotation_aoi_idx ON {PG_SCHEMA}.annotation (aoi_id)",
+        f"CREATE INDEX IF NOT EXISTS annotation_aoi_idx ON {schema}.annotation (aoi_id)",
     ]
     return out
 
@@ -312,15 +325,15 @@ PG_SEQUENCES = ["saved_aoi_id_seq", "annotation_id_seq"]
 PG_READ_IF_PRESENT = ["scale_screening_sync"]
 
 
-def pg_grants(role):
+def pg_grants(role, schema=PG_SCHEMA):
     """`[statement]` for the app's Postgres role: read the synced tables and the views, read and write the two native tables."""
     if not APPLICATION_ID.match(role or ""):
         raise ValueError(f"not an application id (a UUID): {role!r}")
     r = f'"{role}"'
-    out = [f"GRANT USAGE ON SCHEMA {PG_SCHEMA} TO {r}"]
-    out += [f"GRANT SELECT ON {PG_SCHEMA}.{t} TO {r}" for t in PG_READ]
-    out += [f"GRANT SELECT, INSERT, UPDATE, DELETE ON {PG_SCHEMA}.{t} TO {r}" for t in PG_WRITE]
-    out += [f"GRANT USAGE, SELECT ON SEQUENCE {PG_SCHEMA}.{t} TO {r}" for t in PG_SEQUENCES]
+    out = [f"GRANT USAGE ON SCHEMA {schema} TO {r}"]
+    out += [f"GRANT SELECT ON {schema}.{t} TO {r}" for t in PG_READ]
+    out += [f"GRANT SELECT, INSERT, UPDATE, DELETE ON {schema}.{t} TO {r}" for t in PG_WRITE]
+    out += [f"GRANT USAGE, SELECT ON SEQUENCE {schema}.{t} TO {r}" for t in PG_SEQUENCES]
     return out
 
 

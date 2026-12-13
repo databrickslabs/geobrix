@@ -219,8 +219,8 @@ class FakeBilling:
             rows = [{"dbus": 2.0, "usd": 0.9, "n": 4, "t0": t, "t1": t}]
         elif "job_run_id" in q:
             rows = [{"k": "11", "dbus": 4.0, "usd": 1.8, "n": 2, "t0": t, "t1": t}]
-        elif "job_id" in q:
-            rows = [{"k": "7", "dbus": 10.0, "usd": 4.5, "n": 9, "t0": t, "t1": t}, {"k": "8", "dbus": 1.0, "usd": 0.45, "n": 1, "t0": t, "t1": t}]
+        elif "job_name" in q:
+            rows = [{"k": "strata_lf_job", "dbus": 11.0, "usd": 4.95, "n": 10, "t0": t, "t1": t}, {"k": "strata_change_scratch", "dbus": 5.0, "usd": 2.2, "n": 3, "t0": t, "t1": t}]
         elif "dlt_pipeline_id" in q:
             rows = [{"k": "pl", "dbus": 3.0, "usd": 1.35, "n": 5, "t0": t, "t1": t}]
         return N(collect=lambda: rows)
@@ -245,22 +245,23 @@ class FakeW:
         self.pipelines = N(list_pipelines=lambda filter=None: [N(pipeline_id=i, name=n) for n, ids in pipelines.items() if n in filter for i in ids])
 
 
-def test_the_cost_lines_sum_every_run_of_each_job_and_pipeline_the_tag_and_the_total():
-    w = FakeW({"strata_lf_job": [7, 8], "strata_lf_scale": [9]}, {"strata_lf_pipeline": ["pl"]})
+def test_the_cost_lines_sum_every_job_by_its_billed_name_each_pipeline_the_tag_and_the_total():
+    w = FakeW({}, {"strata_lf_pipeline": ["pl"]})
     lines = {(r["kind"], r["name"]): r for r in X.cost_lines(FakeBilling(), w, OK, NOW)}
     assert lines["job", "strata_lf_job"]["dbus"] == 11.0 and lines["job", "strata_lf_job"]["cost_usd"] == pytest.approx(4.95) and lines["job", "strata_lf_job"]["usage_records"] == 10
+    assert lines["job", "strata_change_scratch"]["cost_usd"] == 2.2, "a job that was removed still has its billed line"
     assert lines["pipeline", "strata_lf_pipeline"]["cost_usd"] == pytest.approx(1.35)
     assert lines["tag", "strata_scale=a"]["cost_usd"] == 0.9
-    assert lines["total", "jobs and pipelines"]["cost_usd"] == pytest.approx(sum(r["cost_usd"] for k, r in lines.items() if k[0] in ("job", "pipeline")))
+    assert lines["total", "jobs and pipelines"]["cost_usd"] == pytest.approx(4.95 + 2.2 + 1.35)
     assert "shared" in lines["total", "jobs and pipelines"]["note"]
 
 
-def test_a_job_that_is_gone_keeps_its_last_cost_line_and_an_unreadable_billing_gives_one_line_with_the_reason():
-    old = [{"line": "job: strata_change_scratch", "kind": "job", "name": "strata_change_scratch", "dbus": 5.0, "cost_usd": 2.2, "usage_records": 3,
+def test_a_pipeline_that_is_gone_keeps_its_last_cost_line_and_an_unreadable_billing_gives_one_line_with_the_reason():
+    old = [{"line": "pipeline: strata_lf_telemetry", "kind": "pipeline", "name": "strata_lf_telemetry", "dbus": 5.0, "cost_usd": 2.2, "usage_records": 3,
             "usage_from": None, "usage_through": None, "note": None, "measured_at": NOW}]
-    lines = {(r["kind"], r["name"]): r for r in X.cost_lines(FakeBilling(), FakeW({"strata_lf_job": [7]}, {}), OK, NOW, old)}
-    assert lines["job", "strata_change_scratch"]["cost_usd"] == 2.2 and "no longer exists" in lines["job", "strata_change_scratch"]["note"]
-    assert lines["total", "jobs and pipelines"]["cost_usd"] == pytest.approx(2.2 + 4.95)
+    lines = {(r["kind"], r["name"]): r for r in X.cost_lines(FakeBilling(), FakeW({}, {"strata_lf_pipeline": ["pl"]}), OK, NOW, old)}
+    assert lines["pipeline", "strata_lf_telemetry"]["cost_usd"] == 2.2 and "no longer exists" in lines["pipeline", "strata_lf_telemetry"]["note"]
+    assert lines["total", "jobs and pipelines"]["cost_usd"] == pytest.approx(2.2 + 4.95 + 2.2 + 1.35)
     only = X.cost_lines(None, None, {"ok": False, "through": None, "error": "needs grants"}, NOW)
     assert len(only) == 1 and only[0]["note"] == "needs grants" and only[0]["cost_usd"] is None
 

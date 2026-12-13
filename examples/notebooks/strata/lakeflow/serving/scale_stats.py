@@ -40,8 +40,8 @@ from pathlib import Path
 
 STEPS = ("stats", "runs")
 JOBS = ("strata_lf_job", "strata_lf_scale", "strata_change_scratch")
-# the jobs and pipelines whose whole bill is summed in scale_cost
-COST_JOBS = (*JOBS, "strata_lf_serving_grant", "strata_lf_telemetry_grant")
+# the jobs (by the name on their billing records) and pipelines whose whole bill is summed in scale_cost
+JOB_PREFIX = "strata_"
 COST_PIPELINES = ("strata_lf_bronze", "strata_lf_pipeline", "strata_lf_telemetry")
 SCALE_TAG = ("strata_scale", "a")
 ACTS = ("basin", "registration", "raster", "telemetry", "engines", "agent")
@@ -615,6 +615,16 @@ def usage_by(spark, key, values):
     return {r["k"]: (r["dbus"], r["usd"], r["n"], r["t0"], r["t1"]) for r in spark.sql(sql).collect()}
 
 
+def usage_like(spark, key, prefix):
+    """`{value: (dbus, usd, records, first, last)}` for every value of a billing expression that starts with `prefix`."""
+    sql = (
+        f"SELECT {key} AS k, SUM(u.usage_quantity) AS dbus, SUM(u.usage_quantity * p.pricing.default) AS usd, COUNT(*) AS n, "
+        f"MIN(u.usage_start_time) AS t0, MAX(u.usage_end_time) AS t1 FROM system.billing.usage u {PRICE_JOIN} "
+        f"WHERE {key} LIKE '{prefix}%' AND u.usage_unit = 'DBU' GROUP BY 1"
+    )
+    return {r["k"]: (r["dbus"], r["usd"], r["n"], r["t0"], r["t1"]) for r in spark.sql(sql).collect()}
+
+
 def tag_usage(spark, key, value):
     sql = (
         "SELECT SUM(u.usage_quantity) AS dbus, SUM(u.usage_quantity * p.pricing.default) AS usd, COUNT(*) AS n, MIN(u.usage_start_time) AS t0, "
@@ -744,19 +754,16 @@ def cost_line(kind, name, bill, now, note=None):
 
 
 def cost_lines(spark, w, state, now, old=()):
-    """The `scale_cost` rows: each job and pipeline (all runs, all tasks), the tag `strata_scale=a`, and the total of the jobs and pipelines.
+    """The `scale_cost` rows: each job whose name starts with `strata_` and each pipeline (all runs, all tasks), the tag `strata_scale=a`, and the total.
 
-    A job or pipeline that no longer exists keeps its last measured line (the scratch jobs are removed once merged).
+    A job's records carry its name, so a removed scratch job keeps its line. A pipeline that no longer exists keeps its last measured line.
     """
     if not state["ok"]:
         return [cost_line("total", "total", None, now, state["error"])]
     out = []
-    for name in COST_JOBS:
-        ids = [str(j.job_id) for j in w.jobs.list(name=name)]
-        bill = usage_by(spark, "u.usage_metadata.job_id", ids) if ids else {}
-        if bill:
-            tot = [sum(float(b[i] or 0) for b in bill.values()) for i in (0, 1, 2)]
-            out.append(cost_line("job", name, (tot[0], tot[1], tot[2], min(b[3] for b in bill.values()), max(b[4] for b in bill.values())), now))
+    # a job's billing records carry its name, so a job that was removed (a scratch job) still has its line
+    for name, bill in sorted(usage_like(spark, "u.usage_metadata.job_name", JOB_PREFIX).items()):
+        out.append(cost_line("job", name, bill, now))
     for name in COST_PIPELINES:
         ids = [p.pipeline_id for p in w.pipelines.list_pipelines(filter=f"name LIKE '{name}'") if p.name == name]
         bill = usage_by(spark, "u.usage_metadata.dlt_pipeline_id", ids) if ids else {}

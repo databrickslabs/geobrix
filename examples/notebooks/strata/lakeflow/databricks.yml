@@ -1689,12 +1689,153 @@ resources:
               - "--scale"
               - ${var.scale}
           environment_key: scale_env
+        # Every NAIP vintage over Lease A's window (about 10 km, 2012-2024) for the app's timelapse: landed cut to the window, one RGB
+        # picture a Texas vintage in 4 parts (part 1 first, as the smoke), then WebP tiles z12-16 in one table with a year column.
+        # Not measured yet: 2400 s each.
+        - task_key: scale_timelapse_land
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./tiles/scale_timelapse.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - land
+              - "--scale"
+              - ${var.scale}
+          environment_key: scale_env
+        - task_key: scale_timelapse_pictures_p1
+          depends_on:
+            - task_key: scale_timelapse_land
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./tiles/scale_timelapse.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pictures
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "1"
+              - "--parts"
+              - "4"
+          environment_key: scale_env
+        - task_key: scale_timelapse_pictures_p2
+          depends_on:
+            - task_key: scale_timelapse_pictures_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./tiles/scale_timelapse.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pictures
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "2"
+              - "--parts"
+              - "4"
+          environment_key: scale_env
+        - task_key: scale_timelapse_pictures_p3
+          depends_on:
+            - task_key: scale_timelapse_pictures_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./tiles/scale_timelapse.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pictures
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "3"
+              - "--parts"
+              - "4"
+          environment_key: scale_env
+        - task_key: scale_timelapse_pictures_p4
+          depends_on:
+            - task_key: scale_timelapse_pictures_p1
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./tiles/scale_timelapse.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - pictures
+              - "--scale"
+              - ${var.scale}
+              - "--part"
+              - "4"
+              - "--parts"
+              - "4"
+          environment_key: scale_env
+        - task_key: scale_timelapse_tiles
+          depends_on:
+            - task_key: scale_timelapse_pictures_p1
+            - task_key: scale_timelapse_pictures_p2
+            - task_key: scale_timelapse_pictures_p3
+            - task_key: scale_timelapse_pictures_p4
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 2400
+          spark_python_task:
+            python_file: ./tiles/scale_timelapse.py
+            parameters:
+              - "--catalog"
+              - ${var.catalog}
+              - "--schema"
+              - ${var.schema}
+              - "--volume"
+              - ${var.volume}
+              - "--step"
+              - tiles
+              - "--scale"
+              - ${var.scale}
+          environment_key: scale_env
         # What the tier made, measured: scale_stats, scale_summary and bigger_runs.
         - task_key: scale_stats
           depends_on:
             - task_key: scale_change_polygons
             - task_key: scale_screening
             - task_key: scale_terrain_tiles
+            - task_key: scale_timelapse_tiles
           max_retries: 0
           disable_auto_optimization: true
           timeout_seconds: 1200

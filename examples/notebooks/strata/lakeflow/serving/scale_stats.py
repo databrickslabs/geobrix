@@ -204,7 +204,7 @@ def classify_path(rel):
     if top == "raw":
         if len(parts) > 2 and parts[1] == "scale":
             what = parts[2]
-            if what in ("naip", "dem1m"):
+            if what in ("naip", "dem1m", "timelapse"):
                 return SCALE_ACTS["raster"], "raster", "volume"
             return SCALE_ACTS["vector"], "vector", "volume"
         src = parts[1] if len(parts) > 1 else ""
@@ -597,6 +597,9 @@ STEP_INPUTS = {
     "scale_vectors": ("raw/scale/vectors",),
     "scale_load": ("raw/scale/vectors",),
     "scale_change": ("raw/scale/naip",),
+    "scale_timelapse_land": ("raw/scale/timelapse",),
+    "scale_timelapse_pictures": ("raw/scale/timelapse",),
+    "scale_timelapse_tiles": ("cogs/scale",),
     "scale_change_polygons": ("scale_change_pieces", "scale_wells"),
     "scale_terrain_slope": ("raw/scale/dem1m",),
     "scale_terrain_mosaic": ("cogs/scale",),

@@ -212,7 +212,13 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     # each rewrites scale_rasters whole: the second waits for the first
     assert [d["task_key"] for d in tasks["scale_terrain_mosaic_overlay"]["depends_on"]] == ["scale_terrain_mosaic"]
     assert {d["task_key"] for d in tasks["scale_terrain_tiles"]["depends_on"]} == {"scale_terrain_mosaic", "scale_terrain_mosaic_overlay", "scale_load"}
-    assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {"scale_change_polygons", "scale_screening", "scale_terrain_tiles"}
+    assert "depends_on" not in tasks["scale_timelapse_land"]
+    assert [d["task_key"] for d in tasks["scale_timelapse_pictures_p1"]["depends_on"]] == ["scale_timelapse_land"]
+    pics = [f"scale_timelapse_pictures_p{k}" for k in range(1, 5)]
+    assert all([d["task_key"] for d in tasks[k]["depends_on"]] == ["scale_timelapse_pictures_p1"] for k in pics[1:])
+    assert [int(_param(tasks[k], "--part")) for k in pics] == [1, 2, 3, 4] and {_param(tasks[k], "--parts") for k in pics} == {"4"}
+    assert {d["task_key"] for d in tasks["scale_timelapse_tiles"]["depends_on"]} == set(pics)
+    assert set(d["task_key"] for d in tasks["scale_stats"]["depends_on"]) == {"scale_change_polygons", "scale_screening", "scale_terrain_tiles", "scale_timelapse_tiles"}
     assert _param(tasks["scale_manifest"], "--step") == "manifest" and _param(tasks["scale_rasters"], "--step") == "rasters"
 
 

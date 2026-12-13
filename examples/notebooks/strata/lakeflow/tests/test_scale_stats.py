@@ -538,3 +538,8 @@ def test_the_volume_rows_take_cogs_scale_from_the_listing_when_there_is_one(tmp_
     # without a lister (a host run) the folder is walked as before
     rows = {r["object"]: r for r in X.volume_rows(str(tmp_path), {}, NOW)}
     assert rows["cogs/scale"]["source"] == "volume_walk"
+
+
+def test_the_timelapse_imagery_counts_as_raster_and_its_tasks_are_known():
+    assert X.classify_path("raw/scale/timelapse")[1] == "raster" and X.classify_table("scale_tiles_timelapse")[1] == "tiles"
+    assert all(X.known_step(k) for k in ("scale_timelapse_land", "scale_timelapse_pictures_p3", "scale_timelapse_tiles"))

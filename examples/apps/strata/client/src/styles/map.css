@@ -90,14 +90,32 @@
 .badge-monster { color: var(--tint-geobrix); border-color: var(--tint-geobrix); }
 .monster-meta .chip, .chip-recorded { cursor: default; }
 
-/* The legend for the layers that need one: a chip in the layer's own colour */
-.map-legend { position: absolute; z-index: 2; right: var(--space-5); bottom: calc(var(--space-5) + 20px); margin: 0; display: flex; gap: var(--space-2); pointer-events: none; }
-.legend-chip { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--space-2); padding: 4px var(--space-3); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 600; }
-.legend-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); }
-.legend-swatch--line { width: 18px; height: 3px; border: 0; border-radius: 2px; }
+/* The legend: every layer on the step with the symbols the map draws. Bottom left, above the caption card (--caption-h is its height, set by the step). */
+.map-legend { position: absolute; z-index: 2; left: var(--space-5); bottom: calc(var(--space-5) + var(--caption-h, 0px) + var(--space-3)); width: min(300px, calc(100% - 48px)); margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); pointer-events: none; }
+.lg-head { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--space-2); padding: 4px var(--space-3); border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); font: 600 var(--fs-2) var(--font); cursor: pointer; }
+.lg-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.lg-list { pointer-events: auto; list-style: none; margin: 0; padding: var(--space-2); width: 100%; max-height: min(340px, calc(100vh - var(--caption-h, 0px) - 330px)); min-height: 72px; overflow: auto; border-radius: 12px; border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); display: flex; flex-direction: column; gap: var(--space-2); }
+.legend-chip { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-2); padding: 2px 4px; color: var(--text); font-size: var(--fs-2); }
+.legend-chip.is-off .lg-swatches, .legend-chip.is-off .legend-label { opacity: 0.4; }
+.legend-chip.is-dim .legend-label, .legend-chip.is-dim .lg-swatches { opacity: 0.6; }
+.lg-toggle { display: inline-flex; align-items: center; gap: var(--space-2); padding: 0; border: 0; background: none; color: inherit; font: 600 var(--fs-2) var(--font); cursor: pointer; text-align: left; }
+.lg-toggle:disabled { cursor: default; }
+.lg-eye { width: 14px; text-align: center; color: var(--text-muted); }
+.lg-note { padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-muted); font-size: var(--fs-1); }
+.lg-building { border-style: dashed; color: var(--text); }
+.lg-swatches { list-style: none; margin: 0; padding: 0 0 0 22px; flex: 1 0 100%; display: flex; flex-direction: column; gap: 3px; }
+.lg-text { flex: 1 0 100%; margin: 2px 0 0; padding-left: 22px; color: var(--text-muted); font-size: var(--fs-1); }
+.lg-swatch-row { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); font-size: var(--fs-1); }
+.lg-fill { width: 22px; height: 12px; border-radius: 3px; border-style: solid; box-sizing: border-box; flex: none; }
+.lg-line { width: 22px; height: 0; border-top-style: solid; flex: none; }
+.lg-point { border-radius: 50%; border-style: solid; border-width: 1px; box-sizing: border-box; flex: none; }
+.lg-class { width: 22px; height: 12px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); box-sizing: border-box; flex: none; }
+.lg-class[data-clear] { border-style: dashed; }
+.lg-ramp { width: 70px; height: 10px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); box-sizing: border-box; flex: none; }
+.lg-image { width: 22px; height: 12px; border-radius: 3px; flex: none; background: linear-gradient(135deg, #5b7a4a, #8a7a55 55%, #55645e); border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); box-sizing: border-box; }
 
 /* While an area is being drawn the map takes the mouse, chips and markers of the layer list included. */
-.app[data-drawing] .map-legend .legend-chip, .app[data-drawing] .map-legend .legend-chip * { pointer-events: none; }
+.app[data-drawing] .map-legend .lg-head, .app[data-drawing] .map-legend .lg-list, .app[data-drawing] .map-legend .lg-list * { pointer-events: none; }
 
 /* The zoom of the map now, under the zoom buttons. */
 .map-layer .maplibregl-ctrl-group.zoom-readout { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 42px; padding: 3px 0 4px; font: 600 12px/1.15 var(--mono); color: var(--text-muted); font-variant-numeric: tabular-nums; }

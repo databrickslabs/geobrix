@@ -1,0 +1,81 @@
+// The legend: every layer of the step with the symbols the map draws, bottom left above the caption; a click turns a layer off and on; it folds away.
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { hashOf, openApp, watch } from "./helpers";
+
+const labels = (page: Page) => page.locator(".map-legend .legend-chip .legend-label").allTextContents();
+
+const STEPS: [string, string[]][] = [
+  ["basin-map", ["Wells", "Pipelines", "roads", "Public and trust land", "Watersheds"]],
+  ["reg-zoom", ["Wells", "roads", "Public and trust land"]],
+  ["ras-change", ["New ground", "Imagery"]],
+  ["ras-viewshed", ["Viewshed", "Shaded relief"]],
+  ["eng-tiles", ["Wells", "Public and trust land"]],
+];
+
+for (const [id, want] of STEPS) {
+  test(`${id}: the legend lists ${want.join(", ")}, with a symbol for each, and is axe clean`, async ({ page }) => {
+    const w = watch(page);
+    await openApp(page, { hash: hashOf(id), query: "e2e=1" });
+    await expect.poll(() => labels(page), { timeout: 30000 }).toEqual(want);
+    for (const e of await page.locator(".map-legend .legend-chip").all()) expect(await e.locator(".lg-swatch-row").count(), (await e.textContent()) ?? undefined).toBeGreaterThan(0);
+    const bad = (await new AxeBuilder({ page }).analyze()).violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(bad.map((v) => `${v.id}: ${v.nodes.slice(0, 2).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    expect(w.errors).toEqual([]);
+  });
+}
+
+test("the legend does not cover the caption card, the map's controls or a card over the map, at 1280x720", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  for (const id of ["basin-map", "reg-zoom", "ras-change", "eng-tiles"]) {
+    await openApp(page, { hash: hashOf(id), query: "e2e=1" });
+    await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
+    const boxes = await page.evaluate(() => {
+      const r = (s: string) => [...document.querySelectorAll(s)].filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => e.getBoundingClientRect()).map((b) => ({ l: b.left, t: b.top, r: b.right, b: b.bottom }));
+      return { legend: r(".map-legend .lg-head, .map-legend .lg-list"), others: r(".caption, .maplibregl-ctrl-top-left .maplibregl-ctrl, .map-card, .stage-map .card:not(.caption), .footer, footer.foot") };
+    });
+    for (const a of boxes.legend) for (const b of boxes.others) {
+      const apart = a.r <= b.l + 0.5 || b.r <= a.l + 0.5 || a.b <= b.t + 0.5 || b.b <= a.t + 0.5;
+      expect(apart, `${id}: the legend (${JSON.stringify(a)}) overlaps a card (${JSON.stringify(b)})`).toBe(true);
+    }
+  }
+});
+
+test("a click on an entry turns its layer off and on, on the map and in the legend", async ({ page }) => {
+  await openApp(page, { hash: hashOf("basin-map"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Wells");
+  const vis = () => page.evaluate(() => (window as unknown as { __strataMap: { getLayoutProperty(id: string, p: string): string | undefined } }).__strataMap.getLayoutProperty("strata-wells", "visibility"));
+  const entry = page.locator('.legend-chip[data-layer="wells"]');
+  await expect.poll(vis).not.toBe("none");
+  await entry.getByRole("button", { name: /Wells: on, turn off/ }).click();
+  await expect.poll(vis).toBe("none");
+  await expect(entry).toHaveAttribute("data-hidden", "1");
+  await entry.getByRole("button", { name: /Wells: off, turn on/ }).click();
+  await expect.poll(vis).toBe("visible");
+  await expect(entry).not.toHaveAttribute("data-hidden", "1");
+});
+
+test("the legend folds away to a pill and stays folded on the next step", async ({ page }) => {
+  await openApp(page, { hash: hashOf("basin-map"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).not.toEqual([]);
+  await page.getByRole("button", { name: /^Legend/ }).click();
+  await expect(page.locator(".map-legend .lg-list")).toHaveCount(0);
+  await page.evaluate((h) => (window.location.hash = h), hashOf("reg-zoom"));
+  await expect(page.locator(".app")).toHaveAttribute("data-step", "reg-zoom");
+  await expect(page.getByRole("button", { name: /^Legend/ })).toBeVisible();
+  await expect(page.locator(".map-legend .lg-list")).toHaveCount(0);
+  await page.getByRole("button", { name: /^Legend/ }).click();
+  await expect(page.locator(".map-legend .lg-list")).toBeVisible();
+});
+
+test("the contours legend names the piece the map draws at the zoom it is at", async ({ page }) => {
+  await openApp(page, { hash: hashOf("ras-contours"), query: "e2e=1" });
+  await expect.poll(() => labels(page), { timeout: 30000 }).toContain("Contours");
+  const rows = () => page.locator('.legend-chip[data-layer="contours"] .lg-words').allTextContents();
+  await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ zoom: 10 }));
+  await expect(page.locator(".zoom-readout [data-live-zoom]")).toHaveText("10.0");
+  await expect.poll(rows).toEqual(["50 m lines"]);
+  await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: object): void } }).__strataMap.jumpTo({ zoom: 13.5 }));
+  await expect(page.locator(".zoom-readout [data-live-zoom]")).toHaveText("13.5");
+  await expect.poll(rows).toEqual(["10 m lines"]);
+});

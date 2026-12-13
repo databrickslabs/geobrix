@@ -2,7 +2,7 @@
 // queries really carry. A field the data does not hold reads "—", never "null" and never a bare empty.
 import type { ChangeRow, ViewshedRow, WellPoint } from "../shared";
 import { CELLS_SOURCE } from "./cells";
-import { LAYER_TIPS } from "./layers";
+import { LAYER_TIPS, TEXAS_NOTE } from "./layers";
 import type { GaugePoint } from "./liveGauges";
 
 export const DASH = "—";
@@ -37,7 +37,7 @@ const operatorOf = (v: unknown): string => {
 const words = (s: string): string => s.replace(/_/g, " ");
 
 /** The style layer ids of a layer def are `strata-<id>[-part]`; the tiles' own layer names map to the defs. */
-export const DEF_OF_SOURCE_LAYER: Record<string, string> = { federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", change: "change", contour_50m: "contours", contour_10m: "contours", isoband_200m: "isobands", isoband_50m: "isobands" };
+export const DEF_OF_SOURCE_LAYER: Record<string, string> = { public_land: "surface", federal_land: "surface", watersheds: "watersheds", pipelines: "pipelines", roads: "roads", wells: "wells", change: "change", contour_50m: "contours", contour_10m: "contours", isoband_200m: "isobands", isoband_50m: "isobands" };
 
 type Props = Record<string, unknown> | null | undefined;
 
@@ -81,6 +81,19 @@ export function tileCard(sourceLayer: string, props: Props, change?: (id: string
           { l: "Acres", v: num(p.acres ?? row?.acres, 1) },
           { l: "Between", v: flights(row) },
           { l: "Nearest well", v: row ? wellDistance(row.nearest_well_m) : DASH },
+        ],
+      };
+    }
+    case "public_land": {
+      // Federal land and the state and university trust land, by owner class. A Texas parcel says why there is so little federal land beside it.
+      const texas = /^(TX|University)/.test(show(p.owner_class));
+      return {
+        layer: "surface",
+        title: p.name ? show(p.name) : "Public and trust land",
+        rows: [
+          { l: "Class", v: show(p.owner_class) },
+          { l: "Acres", v: num(p.acres) },
+          texas ? { l: "Note", v: TEXAS_NOTE } : { l: "Managed by", v: show(p.owner_name) },
         ],
       };
     }

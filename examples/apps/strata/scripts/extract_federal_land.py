@@ -23,11 +23,13 @@ from pmtiles.writer import Writer
 ROOT = Path(__file__).resolve().parents[1]
 BASIN = (-104.9, 30.6, -102.8, 32.9)
 ZOOMS = range(5, 13)
-LAYER = "federal_land"
+# The surface layer of the basin tiles: `public_land` once the pipeline builds the trust land in, `federal_land` before; the first of them the tiles hold is cut.
+LAYERS = ("public_land", "federal_land")
 
 
 def main(src: str) -> None:
     kept = {}
+    found: set[str] = set()
     with open(src, "rb") as f:
         meta = Reader(MmapSource(f)).metadata()
         for (z, x, y), data in all_tiles(MmapSource(f)):
@@ -36,9 +38,12 @@ def main(src: str) -> None:
             b = mercantile.bounds(x, y, z)
             if b.east < BASIN[0] or b.west > BASIN[2] or b.north < BASIN[1] or b.south > BASIN[3]:
                 continue
-            layer = mapbox_vector_tile.decode(gzip.decompress(data)).get(LAYER)
+            decoded = mapbox_vector_tile.decode(gzip.decompress(data))
+            name = next((n for n in LAYERS if n in decoded), None)
+            layer = decoded.get(name) if name else None
             if layer and layer["features"]:
-                kept[(z, x, y)] = gzip.compress(mapbox_vector_tile.encode([{"name": LAYER, "features": layer["features"]}], default_options={"extents": 4096}), 9)
+                found.add(name)
+                kept[(z, x, y)] = gzip.compress(mapbox_vector_tile.encode([{"name": name, "features": layer["features"]}], default_options={"extents": 4096}), 9)
     out = ROOT / "fixtures" / "federal_land.pmtiles"
     with out.open("wb") as f:
         w = Writer(f)
@@ -56,7 +61,7 @@ def main(src: str) -> None:
             "center_lon_e7": int((BASIN[0] + BASIN[2]) / 2 * 1e7),
             "center_lat_e7": int((BASIN[1] + BASIN[3]) / 2 * 1e7),
         }
-        w.finalize(header, {"name": "federal_land", "description": "The federal_land layer of the real basin tiles, z5-12 over the basin window", "source_vector_layers": str(meta.get("vector_layers", ""))[:200]})
+        w.finalize(header, {"name": "federal_land", "description": f"The {'/'.join(sorted(found))} layer of the real basin tiles, z5-12 over the basin window", "layer": ",".join(sorted(found)), "source_vector_layers": str(meta.get("vector_layers", ""))[:200]})
     print(f"{out.name}: {out.stat().st_size} bytes, {len(kept)} tiles")
 
 

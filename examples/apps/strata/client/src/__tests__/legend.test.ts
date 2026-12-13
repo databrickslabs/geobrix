@@ -1,0 +1,139 @@
+// The legend is made from the layer definitions: every style layer is named by an entry, every colour of a swatch is a colour of its paint (and every colour
+// of a paint is in a swatch), and the symbols follow the zoom the way the style does.
+import { describe, expect, test } from "vitest";
+import { colorsOf, legendEntries, numberAt, type LegendEntry, type Swatch } from "../map/legend";
+import { LAYER_DEFS, LAYER_LABELS, LEGEND_SKIP, PALETTE, RASTER_LEGEND, screeningRamp, styleLayers, type MapTheme } from "../map/layers";
+
+const ALL = Object.keys(LAYER_DEFS);
+const tilesets = Object.fromEntries(Object.values(LAYER_DEFS).flatMap((d) => (d.tileset ? [[d.tileset, {}]] : [])));
+const entries = (theme: MapTheme, zoom: number, ids = ALL, more: Partial<Parameters<typeof legendEntries>[1]> = {}) => legendEntries(ids, { theme, zoom, tilesets, ...more });
+type Paint = Record<string, unknown>;
+const styleOf = (id: string, theme: MapTheme) => styleLayers(LAYER_DEFS[id], theme) as unknown as { id: string; type: string; paint: Paint }[];
+
+function swatchColors(e: LegendEntry): string[] {
+  return e.swatches.flatMap((s: Swatch) => (s.kind === "fill" ? [s.color, ...(s.outline ? [s.outline] : [])] : s.kind === "line" ? [s.color] : s.kind === "point" ? [s.color, s.stroke] : s.kind === "class" ? [s.color] : s.kind === "ramp" ? s.stops.map((x) => x.color) : []));
+}
+
+describe("the legend", () => {
+  test.each(["dark", "light"] as const)("every style layer of every layer is named by an entry, in the %s theme", (theme) => {
+    const es = entries(theme, 10);
+    for (const id of ALL) {
+      const styled = styleOf(id, theme).map((l) => l.id);
+      if (!styled.length) continue;
+      const e = es.find((x) => x.id === id);
+      expect(e, `${id} has an entry`).toBeTruthy();
+      expect(e!.styleIds, id).toEqual(styled);
+      expect(e!.label, id).toBe(LAYER_LABELS[id] ?? id);
+    }
+  });
+
+  test.each(["dark", "light"] as const)("every swatch colour is a colour of its layer's paint, and every colour of the paint is in a swatch (%s)", (theme) => {
+    // Both zooms of the pieces that change at z12.
+    for (const zoom of [10, 13]) {
+      for (const e of entries(theme, zoom)) {
+        const here = styleOf(e.id, theme).filter((l) => !LEGEND_SKIP.includes(l.id));
+        const paint = here.flatMap((l) => ["fill-color", "line-color", "circle-color", "circle-stroke-color", "hillshade-shadow-color", "hillshade-highlight-color"].flatMap((k) => colorsOf(l.paint[k])));
+        const swatch = swatchColors(e);
+        const raster = RASTER_LEGEND[e.id];
+        const allowed = new Set([...paint, ...(raster && raster.kind === "class" ? raster.classes.map((c) => c.color) : raster && raster.kind === "ramp" ? raster.stops.map((s) => s.color) : [])]);
+        if (e.id === "screening") for (const c of Object.values(screeningRamp(theme))) allowed.add(c);
+        for (const c of swatch) expect(allowed.has(c), `${e.id} at z${zoom}: the swatch colour ${c} is in the paint`).toBe(true);
+        if (e.id === "screening") continue;
+        // Contours and bands draw one piece at a time: the colours of the pieces in range.
+        for (const l of here.filter((x) => (x as { minzoom?: number }).minzoom === undefined || zoom >= (x as { minzoom?: number }).minzoom!)) {
+          for (const k of ["fill-color", "line-color", "circle-color"]) for (const c of colorsOf(l.paint[k])) expect(swatch, `${e.id}/${l.id}: ${c} is in a swatch`).toContain(c);
+        }
+      }
+    }
+  });
+
+  test("a point is drawn at its radius, a line at its width, as the style gives them at the zoom", () => {
+    const wells = (z: number) => entries("dark", z, ["wells"])[0].swatches[0] as Extract<Swatch, { kind: "point" }>;
+    const paint = styleOf("wells", "dark")[0].paint;
+    expect(wells(5).radius).toBeCloseTo(numberAt(paint["circle-radius"], 5));
+    expect(wells(15).radius).toBeCloseTo(numberAt(paint["circle-radius"], 15));
+    expect(wells(15).radius).toBeGreaterThan(wells(5).radius);
+    expect(wells(10).color).toBe(PALETTE.dark.lava);
+    const pipes = (z: number) => (entries("dark", z, ["pipelines"])[0].swatches[0] as Extract<Swatch, { kind: "line" }>).width;
+    expect(pipes(12)).toBeGreaterThan(pipes(5));
+    expect((entries("dark", 8, ["watersheds"])[0].swatches[0] as Extract<Swatch, { kind: "fill" }>).dash).toEqual([3, 2]);
+  });
+
+  test("the classes of a layer are named in the order the style names their colours", () => {
+    const surface = entries("dark", 9, ["surface"])[0];
+    const L = PALETTE.dark.land;
+    expect(surface.label).toBe("Public and trust land");
+    expect(surface.swatches.map((s) => [(s as { color: string }).color, (s as { label?: string }).label])).toEqual([
+      [PALETTE.dark.gold, "BLM New Mexico, the largest polygon"],
+      [L.blm, "BLM"],
+      [L.federal, "Other federal"],
+      [L.nmTrust, "NM State Trust"],
+      [L.psf, "TX PSF (GLO)"],
+      [L.university, "University Lands"],
+      [PALETTE.dark.mint, "Other"],
+      [L.psf, "TX PSF minerals (surface sold)"],
+    ]);
+    // The minerals are an outline only, dashed; the Texas note is under the symbols.
+    expect(surface.swatches[surface.swatches.length - 1]).toMatchObject({ kind: "line", dash: [4, 3] });
+    expect(surface.note).toBe("Texas has little federal land; state and university trust land is shown instead");
+    const change = entries("dark", 13, ["change"])[0];
+    expect(change.swatches.map((s) => (s as { label?: string }).label)).toEqual(["pad, no well on record", "New pad", "Other new ground"]);
+    expect(change.swatches.map((s) => (s as { color: string }).color)).toEqual([PALETTE.dark.gold, PALETTE.dark.lava, PALETTE.dark.coral]);
+    expect(entries("dark", 13, ["viewshed"])[0].swatches.map((s) => (s as { label: string }).label)).toEqual(["Visible from the pad", "Not visible"]);
+    expect(entries("dark", 13, ["slope"])[0].swatches[0]).toMatchObject({ kind: "class", label: "Grade of 10% or more" });
+  });
+
+  test("a layer that has a zoom range says it, and is dimmed where the map is outside it", () => {
+    const roads = (z: number) => entries("dark", z, ["roads"])[0];
+    expect(roads(7).zooms).toBe("from z9");
+    expect(roads(7).outOfRange).toBe(true);
+    expect(roads(10).outOfRange).toBe(false);
+    // The contours: the 50 m lines to z12, the 10 m lines from it; the legend shows the piece the map draws.
+    const c = (z: number) => entries("dark", z, ["contours"])[0].swatches.map((s) => (s as { label?: string }).label);
+    expect(c(10)).toEqual(["50 m lines"]);
+    expect(c(13)).toEqual(["10 m lines"]);
+    expect(entries("dark", 10, ["isobands"])[0].swatches.every((s) => (s as { label?: string }).label?.startsWith("200 m") ?? false)).toBe(true);
+  });
+
+  test("the level-of-detail band being drawn is named for the layers cut in bands, and for no other", () => {
+    const lod = (z: number, id: string) => entries("dark", z, [id])[0].lod;
+    expect(lod(6.5, "surface")).toBe("z 5–7");
+    expect(lod(9, "surface")).toBe("z 8–10");
+    expect(lod(12.4, "watersheds")).toBe("z 11–13");
+    expect(lod(14, "pipelines")).toBe("z 14+");
+    expect(lod(12, "wells")).toBeUndefined();
+    expect(lod(12, "slope")).toBeUndefined();
+  });
+
+  test("a layer whose tiles are not there yet is listed as building, with no symbols, and nothing is drawn for it", () => {
+    const es = legendEntries(["slope_aoi_s", "slope"], { theme: "dark", zoom: 10, tilesets: { slope: {} } });
+    const aoi = es.find((e) => e.id === "slope_aoi_s")!;
+    expect(aoi).toMatchObject({ building: true, swatches: [], toggle: false });
+    expect(es.find((e) => e.id === "slope")!.building).toBe(false);
+    // Any layer from tiles is building while its archive is missing, optional or not: the app never draws a layer it has no real archive for.
+    expect(legendEntries(["hillshade"], { theme: "dark", zoom: 10, tilesets: {} })[0]).toMatchObject({ building: true, swatches: [], toggle: false });
+  });
+
+  test("a click is a toggle: a hidden layer keeps its entry, marked off", () => {
+    const e = legendEntries(["wells", "roads"], { theme: "dark", zoom: 10, tilesets, hidden: ["wells"] });
+    expect(e.find((x) => x.id === "wells")).toMatchObject({ hidden: true, toggle: true });
+    expect(e.find((x) => x.id === "roads")!.hidden).toBe(false);
+  });
+
+  test("the surface is drawn from public_land, and from federal_land too while a tileset still has that name", () => {
+    const layers = styleLayers(LAYER_DEFS.surface, "dark") as unknown as { id: string; "source-layer"?: string }[];
+    const bySource = (name: string) => layers.filter((l) => l["source-layer"] === name).map((l) => l.id);
+    expect(bySource("public_land")).toEqual(["strata-surface-fill", "strata-surface-line", "strata-surface-minerals"]);
+    expect(bySource("federal_land")).toEqual(["strata-surface-fill-legacy", "strata-surface-line-legacy"]);
+    // The class colours are distinct from each other and from the hero gold, in both themes.
+    for (const theme of ["dark", "light"] as const) {
+      const c = Object.values(PALETTE[theme].land);
+      expect(new Set([...c, PALETTE[theme].gold]).size).toBe(6);
+    }
+  });
+
+  test("the top of the stack is listed first", () => {
+    const orders = entries("dark", 10).map((e) => LAYER_DEFS[e.id].order);
+    expect(orders).toEqual([...orders].sort((a, b) => b - a));
+  });
+});

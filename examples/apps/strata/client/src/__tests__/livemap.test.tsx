@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { StrataCtx } from "../context";
 import { addDescribed, removeDescribed } from "../shell/TipLayer";
-import { ago, DASH, NO_OPERATOR, defOfStyleLayer, gaugeCard, show, tileCard, wellCard } from "../map/featureCards";
+import { ago, DASH, DEF_OF_SOURCE_LAYER, NO_OPERATOR, defOfStyleLayer, gaugeCard, show, tileCard, wellCard } from "../map/featureCards";
 import { liveCamera } from "../map/liveCamera";
 import type { FeatureEvents, MapController } from "../map/controller";
 import type { LayerLoader } from "../map/loader";
@@ -49,6 +49,20 @@ describe("the card of a thing on the map", () => {
     expect(bare.rows.map((r) => r.v)).toEqual([DASH, DASH, "follow the survey grid"]);
   });
 
+  test("public and trust land: its name, its class, its acres, who manages it; a Texas parcel says why there is little federal land", () => {
+    const c = tileCard("public_land", { name: "BLM surface", owner_class: "BLM", owner_name: "Bureau of Land Management", acres: 13421.4, hero: 1 })!;
+    expect(c.layer).toBe("surface");
+    expect(c.title).toBe("BLM surface");
+    expect(c.rows).toEqual([{ l: "Class", v: "BLM" }, { l: "Acres", v: "13,421" }, { l: "Managed by", v: "Bureau of Land Management" }]);
+    const tx = tileCard("public_land", { name: "Block 14", owner_class: "TX PSF (GLO)", owner_name: "Texas General Land Office", acres: 640 })!;
+    expect(tx.rows[2]).toEqual({ l: "Note", v: "Texas has little federal land; state and university trust land is shown instead" });
+    expect(tileCard("public_land", { owner_class: "University Lands" })!.rows[2].l).toBe("Note");
+    expect(tileCard("public_land", { owner_class: "NM State Trust", owner_name: "NM State Land Office" })!.rows[2]).toEqual({ l: "Managed by", v: "NM State Land Office" });
+    expect(tileCard("public_land", {})!.title).toBe("Public and trust land");
+    expect(DEF_OF_SOURCE_LAYER.public_land).toBe("surface");
+    expect(DEF_OF_SOURCE_LAYER.federal_land).toBe("surface");
+  });
+
   test("pipelines say their operator or a dash; the other layers say what their tiles carry", () => {
     expect(tileCard("pipelines", { pipeline_type: "gas_transmission", operator: null })!.rows).toEqual([{ l: "Operator", v: DASH }]);
     expect(tileCard("pipelines", { pipeline_type: "gas_transmission", operator: "El Paso Natural Gas Co" })!.rows[0].v).toBe("El Paso Natural Gas Co");
@@ -62,6 +76,7 @@ describe("the card of a thing on the map", () => {
   test("no card has more than three rows, and none says null", () => {
     const cards = [
       tileCard("federal_land", { name: "x", mang_name: "y", acres: 1 })!,
+      tileCard("public_land", { name: "x", owner_class: "TX PSF (GLO)", acres: 1 })!,
       tileCard("watersheds", {})!,
       tileCard("wells", { status: null, operator: null })!,
       wellCard({ well_id: "TX-1", operator: "", state: "TX", status: "", spud_year: null, lon: 0, lat: 0 }),
@@ -252,18 +267,22 @@ describe("the cards read the fields the real tiles have", () => {
   for (const m of builder.slice(builder.indexOf("LAYERS = ("), builder.indexOf("BY_NAME")).matchAll(/Layer\("(\w+)",[^\n]*?\((\(.*?\),?)\)\)/g)) {
     real[m[1]] = [...m[2].matchAll(/\("(\w+)",\s*"\w+"\)/g)].map((x) => x[1]);
   }
-  real.federal_land.push("hero");
+  real.federal_land?.push("hero");
+  real.public_land?.push("hero");
+  // The surface tiles are `public_land` (name, owner_class, owner_name, acres, hero) once the builder names it, and `federal_land` before: the cards read the one the builder has.
+  const PUBLIC_LAND = ["name", "owner_class", "owner_name", "acres", "hero"];
   // The change tiles are the change task's own (`tiles/_change.py`): CHANGE_ATTRS, the property of each attribute first.
   const changeSrc = readFileSync(resolve(app, "../../notebooks/strata/lakeflow/tiles/_change.py"), "utf8");
   const changeFields = [...changeSrc.slice(changeSrc.indexOf("CHANGE_ATTRS = ("), changeSrc.indexOf("\n\n", changeSrc.indexOf("CHANGE_ATTRS = ("))).matchAll(/\("(\w+)",\s*"\w+",\s*"\w+"\)/g)].map((x) => x[1]);
 
-  test("the tile builder has the five layers the app draws", () => {
-    expect(Object.keys(real).sort()).toEqual(["federal_land", "pipelines", "roads", "watersheds", "wells"]);
+  test("the tile builder has the five layers the app draws (the surface under either name)", () => {
+    expect(Object.keys(real).map((k) => (k === "federal_land" ? "public_land" : k)).sort()).toEqual(["pipelines", "public_land", "roads", "watersheds", "wells"]);
   });
 
   test("the fixture tiles have exactly the fields of the real tiles, and the card of a layer reads no other", () => {
     const fixture = JSON.parse(readFileSync(resolve(app, "fixtures/vector_fields.json"), "utf8")) as Record<string, string[]>;
     expect(fixture).toEqual(real);
+    // The public land card reads fields of the new tile layer even before the builder has it.
     expect(changeFields).toEqual(["id", "acres", "is_pad", "has_well_100m"]);
     // The contour tiles' fields are the terrain task's (`MVT_LAYERS` and `mvt_vector_layers` of `tiles/_terrain.py`): lines carry elev, interval and major; bands lower, upper and band.
     const terrain = readFileSync(resolve(app, "../../notebooks/strata/lakeflow/tiles/_terrain.py"), "utf8");
@@ -272,7 +291,7 @@ describe("the cards read the fields the real tiles have", () => {
     const bandFields = named(/layer\.kind == "line" else (\{[^}]*\})/);
     expect(lineFields).toEqual(["elev", "interval", "major"]);
     expect(bandFields).toEqual(["lower", "upper", "band"]);
-    const fields: Record<string, string[]> = { ...real, change: changeFields, contour_50m: lineFields, contour_10m: lineFields, isoband_200m: bandFields, isoband_50m: bandFields };
+    const fields: Record<string, string[]> = { ...(real.public_land ? {} : { public_land: PUBLIC_LAND }), ...real, change: changeFields, contour_50m: lineFields, contour_10m: lineFields, isoband_200m: bandFields, isoband_50m: bandFields };
     const cardSrc = readFileSync(resolve(here, "../map/featureCards.ts"), "utf8");
     const tile = cardSrc.slice(cardSrc.indexOf("export function tileCard"), cardSrc.indexOf("/** A raster layer under the mouse"));
     // Several tile layers may share a card (`case "a": case "b": return ...`): the block of the last label holds what they read.

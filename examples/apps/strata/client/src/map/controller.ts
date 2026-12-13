@@ -65,6 +65,8 @@ export interface MapController {
   setDrawing?(view: DrawingView): void;
   /** A note beside a box that is outlined once; null takes it away. A fake may leave it out. */
   setCallout?(callout: { text: string; box: [number, number, number, number] } | null): void;
+  /** The style layers the legend has turned off: hidden, not removed, so a turn back on is at once. A fake may leave it out. */
+  setHiddenLayers?(styleIds: string[]): void;
   /** The screened cell to outline brightly (null for none); a fake may leave it out. */
   setPickedCell?(cellId: string | null): void;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
@@ -434,6 +436,12 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (loaded) apply();
     else void ready.then(apply);
   }
+  /** The style layers the legend has turned off; applied again whenever the layers are made again. */
+  let hiddenStyle: string[] = [];
+  function applyHidden(): void {
+    if (!loaded) return;
+    for (const id of styleIds) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", hiddenStyle.includes(id) ? "none" : "visible");
+  }
   let changeById = new Map<string, ChangeRow>();
   let viewshedRow: ViewshedRow | null = null;
   let viewshedInfo: TilesetInfo | null = null;
@@ -504,6 +512,7 @@ export const createMapController: ControllerFactory = async (container, initial)
       for (const l of wantLayers) map.addLayer(l as never);
       styleIds = wantIds;
       styleTheme = theme;
+      applyHidden();
     }
     if (wantCells && state.cells && state.cells !== cellsShown) {
       (map.getSource(CELLS_SOURCE) as GeoJSONSource | undefined)?.setData(cellsGeoJson(state.cells) as never);
@@ -761,6 +770,10 @@ export const createMapController: ControllerFactory = async (container, initial)
     setDrawing,
     setCallout(next) {
       showCallout(next);
+    },
+    setHiddenLayers(styleIds) {
+      hiddenStyle = styleIds;
+      applyHidden();
     },
     setPickedCell(cellId) {
       pickedCell = cellId;

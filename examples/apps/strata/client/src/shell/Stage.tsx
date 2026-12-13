@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Coming, diagrams, overlays, panels } from "../registry";
 import { DiagramMarks } from "./DiagramMarks";
 import { Headline } from "./Headline";
@@ -47,10 +47,25 @@ export function ArchitectureStep(p: StepProps) {
 export function MapStep(p: StepProps & { view?: View }) {
   const { step, explainer } = p;
   const Overlay = overlays[step.id];
+  // The caption card is at the bottom left of the map; the legend sits above it, so the map's stage is told how tall the card is.
+  const caption = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const card = caption.current;
+    const host = card?.closest<HTMLElement>(".stage-host");
+    if (!card || !host) return;
+    const set = () => host.style.setProperty("--caption-h", `${Math.round(card.getBoundingClientRect().height)}px`);
+    set();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(set);
+    ro?.observe(card);
+    return () => {
+      ro?.disconnect();
+      host.style.setProperty("--caption-h", "0px");
+    };
+  }, [step.id]);
   return (
     <section className="stage stage-map" aria-label={step.title}>
       <h1 className="visually-hidden">{step.title}</h1>
-      <div className="card caption">
+      <div className="card caption" ref={caption}>
         <HoodButton step={step} explainer={explainer} />
         <p className="kicker-sm">{kickerFor(p)}</p>
         <p className="caption-title">

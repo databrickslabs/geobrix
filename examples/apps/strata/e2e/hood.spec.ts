@@ -82,8 +82,7 @@ test("a map layer in the layer list has a marker on hover or focus, which opens 
   expect(drawn).toEqual({ w: 20, h: 20 });
   const overlap = await chip.evaluate((el) => {
     const range = document.createRange();
-    const label = [...el.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim() !== "")!;
-    range.selectNodeContents(label);
+    range.selectNodeContents(el.querySelector(".legend-label")!);
     const t = range.getBoundingClientRect();
     const m = el.querySelector(".hood-mark")!.getBoundingClientRect();
     return { text: t.width, hit: t.left < m.right && t.right > m.left && t.top < m.bottom && t.bottom > m.top };

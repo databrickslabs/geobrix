@@ -23,6 +23,8 @@ afterEach(() => {
   container.remove();
 });
 
+import { LAYER_DEFS as LD_ALL } from "../map/layers";
+const ALL_TILESETS = Object.fromEntries(Object.values(LD_ALL).flatMap((d) => (d.tileset ? [[d.tileset, { tileset: d.tileset }]] : []))) as never;
 const controller: MapController = { apply: () => undefined, moveTo: () => undefined, setGauges: () => undefined, resize: () => undefined, destroy: () => undefined };
 const factory = async () => controller;
 const step = (targets: string[]): Step => ({
@@ -33,7 +35,7 @@ const step = (targets: string[]): Step => ({
 });
 
 async function show(ids: string[], targets: string[], open = vi.fn()) {
-  const state: LayerState = { ids, tilesets: {}, wells: [] };
+  const state: LayerState = { ids, tilesets: ALL_TILESETS, wells: [] };
   const loader: LayerLoader = { load: async () => state };
   await act(async () =>
     root.render(
@@ -47,33 +49,33 @@ async function show(ids: string[], targets: string[], open = vi.fn()) {
   });
   return open;
 }
-const chips = () => [...container.querySelectorAll<HTMLElement>(".legend-chip")].map((c) => [c.dataset.layer, c.querySelector("button")?.getAttribute("aria-label") ?? null]);
+const chips = () => [...container.querySelectorAll<HTMLElement>(".legend-chip")].map((c) => [c.dataset.layer, c.querySelector('button[aria-label^="Under the hood"]')?.getAttribute("aria-label") ?? null]);
 
-test("a layer with an entry has a chip with a marker; the slope legend chip stays; a layer with neither has no chip", async () => {
+test("a layer with a drawer entry has a marker in its legend entry; the others have none", async () => {
   await show(["imagery", "hillshade", "slope"], ["imagery"]);
   expect(chips()).toEqual([
-    ["imagery", "Under the hood: The imagery layer"],
+    ["hillshade", null],
     ["slope", null],
+    ["imagery", "Under the hood: The imagery layer"],
   ]);
 });
 
 test("the slope chip carries the marker when the step has an entry for it", async () => {
   await show(["imagery", "hillshade", "slope"], ["slope", "hillshade"]);
   expect(chips()).toEqual([
-    ["slope", "Under the hood: The slope layer"],
     ["hillshade", "Under the hood: The hillshade layer"],
+    ["slope", "Under the hood: The slope layer"],
+    ["imagery", null],
   ]);
 });
 
-test("with no entries, the legend is what it was: only the layers that need one", async () => {
+test("with no entries, the legend lists every layer of the step and none has a marker", async () => {
   await show(["imagery", "hillshade", "slope"], []);
-  expect(chips()).toEqual([["slope", null]]);
-  await show(["imagery"], []);
-  expect(container.querySelector(".map-legend")).toBeNull();
+  expect(chips()).toEqual([["hillshade", null], ["slope", null], ["imagery", null]]);
 });
 
 test("a click on a layer's marker opens the drawer at that layer", async () => {
   const open = await show(["imagery", "hillshade", "slope"], ["hillshade"]);
-  act(() => container.querySelector<HTMLButtonElement>(".legend-chip[data-layer=hillshade] button")!.click());
+  act(() => container.querySelector<HTMLButtonElement>('.legend-chip[data-layer=hillshade] button[aria-label^="Under the hood"]')!.click());
   expect(open).toHaveBeenCalledWith("hillshade");
 });

@@ -241,7 +241,7 @@ const CHROME: { name: string; hash?: string; query?: string; locator: Loc; label
   { name: "the basemap select", locator: (p) => p.locator(".foot select").nth(1), label: /Gray follows the theme/ },
   { name: "the theme toggle", locator: (p) => p.locator(".theme-toggle"), label: /^Light or dark/ },
   { name: "an act tab", locator: (p) => p.locator(".acts a, nav a").nth(1), label: /./ },
-  { name: "a layer in the layer list", hash: hashOf("ras-tiles"), locator: (p) => p.locator(".map-legend .legend-chip:has(.hood-mark)").first(), label: /./, focus: (p) => p.locator(".map-legend .legend-chip .hood-mark").first(), same: false },
+  { name: "a layer in the layer list", hash: hashOf("ras-tiles"), locator: (p) => p.locator(".map-legend .legend-chip:has(.hood-mark)").first(), label: /./, focus: (p) => p.locator(".map-legend .legend-chip .lg-toggle").first(), same: false },
   { name: "the zoom readout", hash: hashOf("reg-zoom"), locator: (p) => p.locator(".zoom-readout"), label: /^Zoom level of the map now/, focus: false },
   { name: "the Live or recorded switch in the presenter menu", query: "presenter=1", locator: (p) => p.locator(".presenter-menu button[role=switch], [role=dialog] button[role=switch]").first(), label: /Live or recorded/ },
 ];

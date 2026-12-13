@@ -194,8 +194,9 @@ def _real_tile_fields():
     out = {}
     for m in re.finditer(r'Layer\("(\w+)",[^\n]*?\((\(.*?\),?)\)\)', block):
         out[m.group(1)] = re.findall(r'\("(\w+)",\s*"\w+"\)', m.group(2))
-    out["federal_land"].append("hero")
-    assert set(out) == {"watersheds", "federal_land", "pipelines", "roads", "wells"}, out
+    surface = "public_land" if "public_land" in out else "federal_land"
+    out[surface].append("hero")
+    assert set(out) == {"watersheds", surface, "pipelines", "roads", "wells"}, out
     return out
 
 
@@ -302,7 +303,9 @@ def real_federal_land():
     out = {}
     with path.open("rb") as f:
         for (z, x, y), data in all_tiles(MmapSource(f)):
-            out[(z, x, y)] = mapbox_vector_tile.decode(gzip.decompress(data))["federal_land"]["features"]
+            decoded = mapbox_vector_tile.decode(gzip.decompress(data))
+            name = next(n for n in ("public_land", "federal_land") if n in decoded)
+            out[(z, x, y)] = (name, decoded[name]["features"])
     return out
 
 
@@ -312,7 +315,8 @@ def with_real_land(z, x, y, data, real):
     layers.pop("federal_land", None)
     out = [{"name": n, "features": v["features"]} for n, v in layers.items()]
     if (z, x, y) in real:
-        out.append({"name": "federal_land", "features": real[(z, x, y)]})
+        name, features = real[(z, x, y)]
+        out.append({"name": name, "features": features})
     return mapbox_vector_tile.encode(out, default_options={"extents": EXTENT}) if out else None
 
 
@@ -320,6 +324,7 @@ def build_vector():
     tiles = {}
     per_zoom = {}
     real = real_federal_land()
+    land_layer = next(iter(real.values()))[0] if real else "federal_land"
     for z in VECTOR_ZOOMS:
         layers = layers_for_zoom(z)
         merc = {n: [{"geom": to_merc(f["geom"]), "props": f["props"]} for f in fs] for n, fs in layers.items()}
@@ -339,7 +344,8 @@ def build_vector():
     meta = {
         "name": "vector_basin",
         "format": "pbf",
-        "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", "federal_land", "pipelines", "roads", "wells")],
+        # The surface layer is named as the real cut names it (`public_land` once the pipeline has built the trust land in, `federal_land` before).
+        "vector_layers": [{"id": n, "fields": {}} for n in ("watersheds", land_layer, "pipelines", "roads", "wells")],
     }
     (OUT / "vector_fields.json").write_text(json.dumps(TILE_FIELDS, indent=1) + "\n")
     size = write_archive(OUT / "vector_basin.pmtiles", tiles, TileType.MVT, Compression.GZIP, min(VECTOR_ZOOMS), max(VECTOR_ZOOMS), BASIN, meta)

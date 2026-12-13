@@ -37,8 +37,10 @@ test("the headline is the table's row, and the overview has the outlines and the
   await expect(page.locator(".map-surface")).not.toHaveAttribute("data-style-layers", /slopeaois|reliefaois/);
   expect(await page.evaluate(() => (window as unknown as { __strataMap: Mlmap }).__strataMap.getZoom())).toBeLessThan(10);
   await expect(page.locator(".map-surface")).toHaveAttribute("data-overview", "outline,dots");
-  // No chip for a layer that is not there yet, and none for the data layer (its figure has its own marker).
-  await expect(page.locator('.legend-chip[data-layer="slope_aoi_s"], .legend-chip[data-layer="scale_change"], .legend-chip:has-text("slope")')).toHaveCount(0);
+  // A layer that is not there yet is listed as building (no symbols, nothing drawn for it), and the data layer has no entry (its figure has its own marker).
+  await expect(page.locator('.legend-chip[data-layer="slope_aoi_s"]')).toHaveAttribute("data-building", "1");
+  await expect(page.locator('.legend-chip[data-layer="slope_aoi_s"] .lg-swatch-row')).toHaveCount(0);
+  await expect(page.locator('.legend-chip[data-layer="scale_change"]')).toHaveCount(0);
   await expect(page.locator('.legend-chip[data-layer="change_aoi_s"]')).toContainText("New ground");
   expect(w.errors).toEqual([]);
 });

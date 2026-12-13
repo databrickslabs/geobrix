@@ -37,6 +37,8 @@ export interface Palette {
   coral: string;
   /** A muted grey-blue, for the roads: they are context, so they stay quieter than the layers the story is about. */
   road: string;
+  /** The owner classes of the public and trust land: BLM, other federal land, New Mexico State Trust, Texas PSF (GLO) and University Lands. The hero polygon keeps the gold. */
+  land: { blm: string; federal: string; nmTrust: string; psf: string; university: string };
   /** The widths grow on the light stage, where a thin line of a mid colour fades. */
   lineBoost: number;
   aoi: [number, number, number];
@@ -53,6 +55,7 @@ export const PALETTE: Record<MapTheme, Palette> = {
     blue: "#4aaeea",
     coral: "#ff8a73",
     road: "#8fa4a9",
+    land: { blm: "#c8a96a", federal: "#8c6bb1", nmTrust: "#4c9f70", psf: "#d1495b", university: "#2e86c1" },
     lineBoost: 1,
     aoi: [0xe8, 0xc4, 0x6a],
     well: [0xff, 0xf1, 0xc2],
@@ -66,6 +69,7 @@ export const PALETTE: Record<MapTheme, Palette> = {
     blue: "#1f6488",
     coral: "#8f2210",
     road: "#5f6f73",
+    land: { blm: "#8f7230", federal: "#6f4a96", nmTrust: "#2f7d4f", psf: "#b02a3d", university: "#1f6ca3" },
     lineBoost: 1.6,
     aoi: [0x7a, 0x5a, 0x0e],
     well: [0xff, 0xff, 0xff],
@@ -87,6 +91,14 @@ export interface LayerDef {
   /** Not made yet in every deployment: with no tiles for it, it is not drawn and has no legend chip, and nothing is wrong. */
   optional?: boolean;
 }
+
+/** The tile layer name the surface had before it held the trust land. */
+export const LEGACY_SURFACE = "federal_land";
+
+/** The owner classes of the surface tiles, in the order the legend lists them, with the class that is only outlined (the surface is sold, the minerals are not). */
+export const OWNER_CLASSES = ["BLM", "Other federal", "NM State Trust", "TX PSF (GLO)", "University Lands"] as const;
+export const MINERALS_CLASS = "TX PSF minerals (surface sold)";
+export const TEXAS_NOTE = "Texas has little federal land; state and university trust land is shown instead";
 
 export const LAYER_DEFS: Record<string, LayerDef> = {
   // The elevation as terrain-RGB tiles: the map lifts the ground with them (setTerrain), and the layers drape over it.
@@ -111,7 +123,9 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   viewshed: { id: "viewshed", tileset: "viewshed", kind: "raster", order: 2.5 },
   hillshade: { id: "hillshade", tileset: "hillshade", kind: "raster", order: 2 },
   watersheds: { id: "watersheds", tileset: "vector_basin", kind: "vector", sourceLayer: "watersheds", order: 3 },
-  surface: { id: "surface", tileset: "vector_basin", kind: "vector", sourceLayer: "federal_land", order: 4 },
+  // Public and trust land: federal land (BLM and others) and the state and university trust land, by owner class. The tile layer was `federal_land` before the
+  // trust classes were added; a tileset still carrying that name is drawn too (`LEGACY_SURFACE`), so the layer never goes missing between two deploys.
+  surface: { id: "surface", tileset: "vector_basin", kind: "vector", sourceLayer: "public_land", order: 4 },
   roads: { id: "roads", tileset: "vector_basin", kind: "vector", sourceLayer: "roads", order: 5 },
   pipelines: { id: "pipelines", tileset: "vector_basin", kind: "vector", sourceLayer: "pipelines", order: 6 },
   // The ground newly disturbed between the two flights: polygons from the change task, id, acres, is_pad and has_well_100m on each.
@@ -148,12 +162,55 @@ export const LAYER_LABELS: Record<string, string> = {
   hillshade: "Hillshade",
   slope: SLOPE_LEGEND,
   watersheds: "Watersheds",
-  surface: "Federal land",
+  surface: "Public and trust land",
   roads: ROADS_LEGEND,
   pipelines: "Pipelines",
   wells: "Wells",
   gauges: "Gauges",
 };
+
+/** What each colour of a layer means, in the order its style names them (a `case` over a property gives a colour for each class). */
+export const LEGEND_CLASSES: Record<string, string[]> = {
+  surface: ["BLM New Mexico, the largest polygon", "BLM", "Other federal", "NM State Trust", "TX PSF (GLO)", "University Lands", "Other"],
+  change: [NO_WELL_LEGEND, "New pad", "Other new ground"],
+  change_aoi_s: [NO_WELL_LEGEND, "New pad", "Other new ground"],
+  isobands: ["Even bands", "Odd bands"],
+};
+
+/** What a piece of a layer is called where a layer has more than one (by style layer id): the 50 m and 10 m lines of the contours, and so on. */
+export const LEGEND_PARTS: Record<string, string> = {
+  "strata-surface-minerals": "TX PSF minerals (surface sold)",
+  "strata-contours-50m": "50 m lines",
+  "strata-contours-10m": "10 m lines",
+  "strata-isobands-200m": "200 m bands",
+  "strata-isobands-50m": "50 m bands",
+};
+
+/** The layers that are cut in level-of-detail bands: the legend says the band being drawn. */
+export const LOD_LAYERS = ["surface", "roads", "pipelines", "watersheds"];
+
+/** The colour of the viewshed tiles (the pipeline's VIEWSHED_RGB): one colour where the pad can be seen, clear elsewhere. */
+export const VIEWSHED_COLOR = "#5e81ff";
+export const CLEAR = "rgba(255,255,255,0)";
+
+/** What the pixels of a raster layer mean: the pipeline colours them, so the style cannot say. */
+export type RasterLegend =
+  | { kind: "class"; classes: { color: string; label: string }[]; label?: string }
+  | { kind: "ramp"; stops: { at: string; color: string }[]; unit?: string; label?: string }
+  | { kind: "image"; label: string };
+export const RASTER_LEGEND: Record<string, RasterLegend> = {
+  slope: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },
+  slope_aoi_s: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },
+  viewshed: { kind: "class", classes: [{ color: VIEWSHED_COLOR, label: "Visible from the pad" }, { color: CLEAR, label: "Not visible" }] },
+  hillshade: { kind: "ramp", stops: [{ at: "shadow", color: "#000000" }, { at: "light", color: "#ffffff" }], unit: "shaded 10 m elevation" },
+  imagery: { kind: "image", label: "Aerial photo, NAIP" },
+};
+
+/** The style layers the legend leaves out of its symbols (the outlines that only separate or mark squares). They are still listed in their entry. */
+export const LEGEND_SKIP = ["strata-screening-line", "strata-screening-pick", "strata-surface-fill-legacy", "strata-surface-line-legacy"];
+
+/** A line under a layer's symbols, where the layer needs one. */
+export const LEGEND_NOTES: Record<string, string> = { surface: TEXAS_NOTE };
 
 /** What a layer is, for its chip's tooltip: a label and a line. */
 export const LAYER_TIPS: Record<string, string> = {
@@ -172,7 +229,7 @@ export const LAYER_TIPS: Record<string, string> = {
   hillshade: "Hillshade\nShaded relief of the 10 m elevation",
   slope: "Slope over 10%\nCoral where the grade is 10% or more",
   watersheds: "Watersheds\nHUC-12 boundaries",
-  surface: "Federal land\nEdges follow the survey grid",
+  surface: "Public and trust land\nFederal land and state and university trust land, by owner. Edges follow the survey grid",
   roads: "Roads\nShown from zoom 9",
   pipelines: "Pipelines\nLines in the pipeline layer",
   wells: "Wells\nOne dot for each well",
@@ -280,23 +337,32 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
         { id: "strata-watersheds-fill", type: "fill", ...base, paint: { "fill-color": c.lilac, "fill-opacity": theme === "light" ? 0.1 : 0.07 } },
         { id: "strata-watersheds-line", type: "line", ...base, paint: { "line-color": c.lilac, "line-opacity": theme === "light" ? 0.95 : 0.6, "line-width": 1 * b, "line-dasharray": [3, 2] } },
       ];
-    case "surface":
+    case "surface": {
+      const L = c.land;
+      // The colour of a parcel: the hero polygon keeps the gold, the others take the colour of their owner class.
+      const owner = ["match", ["get", "owner_class"], "BLM", L.blm, "Other federal", L.federal, "NM State Trust", L.nmTrust, "TX PSF (GLO)", L.psf, "University Lands", L.university, c.mint];
+      const color = ["case", hero, c.gold, owner];
+      const sold = ["==", ["get", "owner_class"], MINERALS_CLASS];
+      const lineWidth = ["interpolate", ["linear"], ["zoom"], 5, 0.3 * b, 8, 0.5 * b, 12, 1.6 * b];
+      // A hairline while the notches of the survey grid are under a pixel (the whole basin), and the full line from the zoom where they can be read.
+      const line = { "line-opacity": theme === "light" ? 1 : 0.85, "line-width": lineWidth };
       return [
-        { id: "strata-surface-fill", type: "fill", ...base, paint: { "fill-color": ["case", hero, c.gold, c.mint], "fill-opacity": ["case", hero, 0.2, 0.14] } },
-        {
-          id: "strata-surface-line",
-          type: "line",
-          ...base,
-          // A hairline while the notches of the survey grid are under a pixel (the whole basin), and the full line from the zoom where they can be read.
-          paint: { "line-color": ["case", hero, c.gold, c.mint], "line-opacity": theme === "light" ? 1 : 0.85, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.3 * b, 8, 0.5 * b, 12, 1.6 * b] },
-        },
+        { id: "strata-surface-fill", type: "fill", ...base, filter: ["!", sold], paint: { "fill-color": color, "fill-opacity": ["case", hero, 0.2, 0.16] } },
+        { id: "strata-surface-line", type: "line", ...base, filter: ["!", sold], paint: { "line-color": color, ...line } },
+        // The Texas minerals under sold surface: the outline only, dashed, in the colour of the state's land.
+        { id: "strata-surface-minerals", type: "line", ...base, filter: sold, paint: { "line-color": L.psf, "line-opacity": theme === "light" ? 1 : 0.85, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.3 * b, 12, 1.2 * b], "line-dasharray": [4, 3] } },
+        // The same land under the tile layer's old name, drawn as it was: a tileset that has not been rebuilt shows it.
+        { id: "strata-surface-fill-legacy", type: "fill", source, "source-layer": LEGACY_SURFACE, paint: { "fill-color": ["case", hero, c.gold, c.mint], "fill-opacity": ["case", hero, 0.2, 0.14] } },
+        { id: "strata-surface-line-legacy", type: "line", source, "source-layer": LEGACY_SURFACE, paint: { "line-color": ["case", hero, c.gold, c.mint], ...line } },
       ];
+    }
     case "roads":
       return [
         {
           id: "strata-roads",
           type: "line",
           ...base,
+          minzoom: ROADS_MINZOOM,
           layout: { "line-cap": "round", "line-join": "round" },
           paint: { "line-color": c.road, "line-opacity": theme === "light" ? 0.9 : 0.8, "line-width": ["interpolate", ["linear"], ["zoom"], ROADS_MINZOOM, roadWidth(b, 0.6), 14, roadWidth(b, 1.6)] },
         },

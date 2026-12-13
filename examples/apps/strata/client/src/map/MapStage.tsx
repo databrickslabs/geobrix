@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { aoiChoice, drawnAoi } from "../aoi";
 import { drawSession } from "../draw/session";
@@ -14,8 +14,10 @@ import type { FeatureCard } from "./featureCards";
 import type { MapPoint } from "./controller";
 import { prefersReducedMotion } from "./camera";
 import type { ControllerFactory, MapController, Padding } from "./controller";
-import { HoodMark, useHood } from "../shell/hood";
-import { LAYER_DEFS, LAYER_LABELS, LAYER_TIPS, NO_WELL_LEGEND, PALETTE, ROADS_MINZOOM, SLOPE_COLOR, type MapTheme } from "./layers";
+import { HoodMark } from "../shell/hood";
+import { legendEntries } from "./legend";
+import { MapLegend } from "./MapLegend";
+import { LAYER_DEFS, type MapTheme } from "./layers";
 import type { GaugeFrame } from "./liveGauges";
 import type { LayerLoader } from "./loader";
 
@@ -223,16 +225,43 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     mode === "recorded" && live && applied && host.current
       ? Object.values(applied.tilesets).some((t) => pastWindow(frameOf(live.center, live.zoom, host.current!.clientWidth, host.current!.clientHeight), live.zoom, t))
       : false;
-  const showSlope = (applied?.ids.includes("slope") || (applied?.ids.includes("slope_aoi_s") && !!applied.tilesets.slope_aoi_s)) ?? false;
-  // The roads start at z9: a chip is shown where they can be seen.
-  const showRoads = (applied?.ids.includes("roads") ?? false) && view.zoom >= ROADS_MINZOOM;
-  // The layer list: a chip for each layer that needs a legend, and for each that has an under-the-hood entry (it carries the marker).
-  const hood = useHood();
-  const chips = (applied?.ids ?? [])
-    // A layer with no tiles yet (the slope of the counties, before it is made) has no chip, and a data layer is not one: its figure has its own marker.
-    .filter((id) => LAYER_DEFS[id] && LAYER_DEFS[id].kind !== "points" && (!LAYER_DEFS[id].optional || !!applied?.tilesets[LAYER_DEFS[id].tileset as string]) && (((id === "slope" || id === "slope_aoi_s") && showSlope) || (id === "roads" && showRoads) || id === "change" || id === "change_aoi_s" || id === "screening" || hood.has(id)))
-    // The roads chip stays first, as it was; the others follow in the stacking order of the layers.
-    .sort((a, b) => (a === "roads" ? -1 : LAYER_DEFS[a].order) - (b === "roads" ? -1 : LAYER_DEFS[b].order));
+  // The legend: every layer of the step with the symbols the map draws, at the zoom the map is at. A click on an entry turns its layer off and on, for this step.
+  const zoomExact = visible && live ? live.zoom : view.zoom;
+  // To the quarter zoom, rounded down: the symbols change slowly with the zoom, and the legend is not redrawn for every frame of a flight.
+  const zoomNow = Math.floor(zoomExact * 4) / 4;
+  const [hidden, setHidden] = useState<string[]>([]);
+  useEffect(() => setHidden([]), [layersKey, requestId]);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem("strata-legend") === "collapsed";
+    } catch {
+      return false;
+    }
+  });
+  const collapse = (c: boolean) => {
+    setCollapsed(c);
+    try {
+      window.localStorage.setItem("strata-legend", c ? "collapsed" : "open");
+    } catch {
+      // storage blocked: the choice lasts for this page only
+    }
+  };
+  const entries = useMemo(
+    () =>
+      applied
+        ? legendEntries((layersKey ? layersKey.split(",") : []).filter((id) => applied.ids.includes(id) || (LAYER_DEFS[id]?.tileset && LAYER_DEFS[id].optional)), {
+            theme,
+            zoom: zoomNow,
+            tilesets: applied.tilesets,
+            hidden,
+            hasData: (d) => (d.kind === "cells" ? !!applied.cells : d.kind === "points" ? !!applied.scaleChange : true),
+          })
+        : [],
+    [applied, layersKey, theme, zoomNow, hidden],
+  );
+  useEffect(() => {
+    controller?.setHiddenLayers?.(entries.filter((e) => e.hidden).flatMap((e) => e.styleIds));
+  }, [controller, entries, applied]);
 
   return (
     <div
@@ -253,26 +282,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
         {hover && !pinned && <MapTip card={hover.card} at={hover.at} host={host.current} />}
         {pinned && <MapPopup card={pinned.card} at={pinned.at} host={host.current} onClose={() => setPinned(null)} />}
       </AboveCards>
-      {chips.length > 0 && (
-        <p className="map-legend" aria-label="Legend">
-          {chips.map((id) => (
-            <span key={id} className="legend-chip hood-host" data-layer={id} data-tip={LAYER_TIPS[id]}>
-              {id === "roads" && <span className="legend-swatch legend-swatch--line" style={{ background: PALETTE[theme].road }} aria-hidden="true" />}
-              {(id === "slope" || id === "slope_aoi_s") && <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />}
-              {id === "screening" && <span className="legend-swatch legend-swatch--ramp" style={{ background: `linear-gradient(90deg, ${PALETTE[theme].blue}, ${PALETTE[theme].gold}, ${PALETTE[theme].lava})` }} aria-hidden="true" />}
-              {(id === "change" || id === "change_aoi_s") && <span className="legend-swatch" style={{ background: PALETTE[theme].lava }} aria-hidden="true" />}
-              {LAYER_LABELS[id] ?? id}
-              <HoodMark id={id} className="is-chip" />
-            </span>
-          ))}
-          {(applied?.ids.includes("change") || applied?.ids.includes("change_aoi_s")) && (
-            <span className="legend-chip" data-layer="change-nowell">
-              <span className="legend-swatch" style={{ background: PALETTE[theme].gold }} aria-hidden="true" />
-              {NO_WELL_LEGEND}
-            </span>
-          )}
-        </p>
-      )}
+      <MapLegend entries={entries} collapsed={collapsed} onCollapse={collapse} onToggle={(id) => setHidden((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))} />
       {past && (
         <p className="map-window-note" role="note" data-window-note>
           {WINDOW_NOTE}

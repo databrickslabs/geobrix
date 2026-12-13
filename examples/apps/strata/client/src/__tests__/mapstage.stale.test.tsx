@@ -11,6 +11,8 @@ import type { Act } from "../shell/types";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+import { LAYER_DEFS as LD_ALL } from "../map/layers";
+const ALL_TILESETS = Object.fromEntries(Object.values(LD_ALL).flatMap((d) => (d.tileset ? [[d.tileset, { tileset: d.tileset }]] : []))) as never;
 const acts: Act[] = [
   {
     id: "a1",
@@ -24,7 +26,7 @@ const acts: Act[] = [
   },
 ];
 
-const state = (ids: string[]): LayerState => ({ ids, tilesets: {}, wells: [] });
+const state = (ids: string[]): LayerState => ({ ids, tilesets: ALL_TILESETS, wells: [] });
 
 /** A loader whose every call waits for the test to settle it. */
 function deferredLoader() {
@@ -168,31 +170,36 @@ describe("MapStage and a stale request", () => {
 
 describe("the roads legend", () => {
   const stepAt = (zoom: number): Act[] => [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom }, layers: ["surface", "roads"] }] }];
-  const loader: LayerLoader = { load: async (ids) => ({ ids, tilesets: {}, wells: [] }) };
+  const loader: LayerLoader = { load: async (ids) => ({ ids, tilesets: ALL_TILESETS, wells: [] }) };
 
-  test("a roads chip is shown where the roads can be seen (z9 and up), in the road colour", async () => {
+  const labels = () => [...container.querySelectorAll(".legend-chip")].map((c) => c.querySelector(".legend-label")?.textContent);
+
+  test("the roads entry is drawn where the roads can be seen (z9 and up), in the road colour, with the layer under it", async () => {
     const { controller } = fakeController();
     await act(async () => root.render(<Host runner={new StepRunner(stepAt(13.1))} loader={loader} controller={controller} />));
     await flush();
-    const chips = [...container.querySelectorAll(".legend-chip")];
-    expect(chips.map((c) => c.textContent)).toEqual(["roads"]);
-    expect((chips[0].querySelector(".legend-swatch") as HTMLElement).style.background).not.toBe("");
+    expect(labels()).toEqual(["roads", "Public and trust land"]);
+    const roads = container.querySelector(".legend-chip[data-layer=roads]")!;
+    expect(roads.classList.contains("is-dim")).toBe(false);
+    expect((roads.querySelector(".lg-line") as HTMLElement).style.borderTopColor).not.toBe("");
+    expect(roads.querySelector(".lg-zoom")?.textContent).toBe("from z9");
   });
 
-  test("and not at the basin zoom, where none are drawn", async () => {
+  test("and dimmed at the basin zoom, where none are drawn, saying where they start", async () => {
     const { controller } = fakeController();
     await act(async () => root.render(<Host runner={new StepRunner(stepAt(7))} loader={loader} controller={controller} />));
     await flush();
-    expect(container.querySelector(".legend-chip")).toBeNull();
-    expect(container.querySelector(".map-legend")).toBeNull();
+    const roads = container.querySelector(".legend-chip[data-layer=roads]")!;
+    expect(roads.classList.contains("is-dim")).toBe(true);
+    expect(roads.querySelector(".lg-zoom")?.textContent).toBe("from z9");
   });
 
-  test("with the slope chip, both are shown", async () => {
+  test("with the slope entry, both are shown", async () => {
     const both: Act[] = [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom: 13 }, layers: ["roads", "slope"] }] }];
     const { controller } = fakeController();
     await act(async () => root.render(<Host runner={new StepRunner(both)} loader={loader} controller={controller} />));
     await flush();
-    expect([...container.querySelectorAll(".legend-chip")].map((c) => c.textContent)).toEqual(["roads", "slope > 10%"]);
+    expect(labels()).toEqual(["roads", "slope > 10%"]);
   });
 });
 
@@ -200,16 +207,16 @@ describe("the slope legend", () => {
   test("the chip says slope > 10% when the slope layer is on, and not otherwise", async () => {
     const withSlope: Act[] = [{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom: 7 }, layers: ["imagery", "slope"] }] }];
     const runner = new StepRunner(withSlope);
-    const loader: LayerLoader = { load: async (ids) => ({ ids: ids.filter((i) => ["imagery", "slope"].includes(i)), tilesets: {}, wells: [] }) };
+    const loader: LayerLoader = { load: async (ids) => ({ ids: ids.filter((i) => ["imagery", "slope"].includes(i)), tilesets: ALL_TILESETS, wells: [] }) };
     const { controller } = fakeController();
     await act(async () => root.render(<Host runner={runner} loader={loader} controller={controller} />));
     await flush();
-    expect(container.querySelector(".legend-chip")?.textContent).toBe("slope > 10%");
+    expect([...container.querySelectorAll(".legend-chip .legend-label")].map((c) => c.textContent)).toEqual(["slope > 10%", "Imagery"]);
 
     const without = new StepRunner([{ id: "a", title: "A", minutes: 1, steps: [{ id: "s", kind: "map", title: "s", view: { center: [-103.6, 31.9], zoom: 7 }, layers: ["imagery"] }] }]);
     act(() => root.render(<div />));
     await act(async () => root.render(<Host runner={without} loader={loader} controller={controller} />));
     await flush();
-    expect(container.querySelector(".legend-chip")).toBeNull();
+    expect([...container.querySelectorAll(".legend-chip .legend-label")].map((c) => c.textContent)).toEqual(["Imagery"]);
   });
 });

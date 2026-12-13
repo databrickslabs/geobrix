@@ -1,0 +1,182 @@
+// The map's legend, made from the layer definitions: the style layers of layers.ts (`styleLayers`) say the colours, widths and zooms, so the legend cannot
+// say a thing the map does not draw. What a style cannot say, the layer table names: what each colour of a layer means, and the ramps of the tiles whose pixels
+// are coloured by the pipeline (slope, the viewshed, the hillshade).
+import { BAND_LABELS, bandOf } from "../panels/format";
+import { LAYER_DEFS, LAYER_LABELS, LEGEND_CLASSES, LEGEND_NOTES, LEGEND_PARTS, LEGEND_SKIP, LOD_LAYERS, RASTER_LEGEND, ROADS_MINZOOM, screeningRamp, styleLayers, type LayerDef, type MapTheme } from "./layers";
+
+export type Swatch =
+  | { kind: "fill"; color: string; opacity: number; outline?: string; outlineWidth?: number; dash?: number[]; label?: string }
+  | { kind: "line"; color: string; width: number; dash?: number[]; label?: string }
+  | { kind: "point"; color: string; stroke: string; radius: number; label?: string }
+  | { kind: "class"; color: string; label: string }
+  | { kind: "ramp"; stops: { at: string; color: string }[]; unit?: string; label?: string }
+  | { kind: "image"; label: string };
+
+export interface LegendEntry {
+  /** The layer's id in LAYER_DEFS. */
+  id: string;
+  label: string;
+  /** The ids of the style layers this entry describes (all of them, whatever zoom the map is at). */
+  styleIds: string[];
+  swatches: Swatch[];
+  /** Where the layer draws, in words, when it does not draw at every zoom: "from z9". */
+  zooms?: string;
+  /** The level-of-detail band of the tiles being drawn now, for the layers that are cut in bands. */
+  lod?: string;
+  /** A line of words under the symbols, where the layer needs one. */
+  note?: string;
+  /** The layer is not made yet (its archive is not there): it is not drawn, and says so. */
+  building: boolean;
+  /** The map is at a zoom where none of the layer's pieces draws. */
+  outOfRange: boolean;
+  /** A click turns the layer off and on (a layer that is drawn by tiles or by a style; not the live dots). */
+  toggle: boolean;
+  hidden: boolean;
+}
+
+const COLOR = /^(#[0-9a-f]{3,8}|rgba?\([^)]*\))$/i;
+
+/** The colours a paint value names, in the order it names them (a `case` or `match` over a property names one for each class). */
+export function colorsOf(v: unknown): string[] {
+  if (typeof v === "string") return COLOR.test(v) ? [v] : [];
+  if (Array.isArray(v)) return v.flatMap((x) => colorsOf(x));
+  return [];
+}
+
+/** A number paint value at a zoom: a number, an `interpolate` over the zoom, a product, or the fallback of a `case` or `match` (the last value). */
+export function numberAt(v: unknown, zoom: number): number {
+  if (typeof v === "number") return v;
+  if (!Array.isArray(v)) return 0;
+  const [op, ...rest] = v as [string, ...unknown[]];
+  if (op === "*") return rest.reduce<number>((a, x) => a * numberAt(x, zoom), 1);
+  if (op === "case" || op === "match") return numberAt(rest[rest.length - 1], zoom);
+  if (op === "interpolate") {
+    const stops = rest.slice(2) as unknown[];
+    const pts: [number, number][] = [];
+    for (let i = 0; i + 1 < stops.length; i += 2) pts.push([Number(stops[i]), numberAt(stops[i + 1], zoom)]);
+    if (!pts.length) return 0;
+    if (zoom <= pts[0][0]) return pts[0][1];
+    for (let i = 1; i < pts.length; i++) {
+      if (zoom <= pts[i][0]) {
+        const [z0, a] = pts[i - 1];
+        const [z1, b] = pts[i];
+        return a + ((b - a) * (zoom - z0)) / (z1 - z0);
+      }
+    }
+    return pts[pts.length - 1][1];
+  }
+  return 0;
+}
+
+interface StyleLayer {
+  id: string;
+  type: string;
+  paint?: Record<string, unknown>;
+  minzoom?: number;
+  maxzoom?: number;
+}
+
+const inRange = (l: StyleLayer, zoom: number): boolean => (l.minzoom === undefined || zoom >= l.minzoom) && (l.maxzoom === undefined || zoom < l.maxzoom);
+
+/** The zoom range of a set of style layers in words ("from z9", "to z12", "z12 and closer"); undefined when they draw at every zoom. */
+function zoomWords(ls: StyleLayer[]): string | undefined {
+  const lo = Math.min(...ls.map((l) => l.minzoom ?? 0));
+  const hi = Math.max(...ls.map((l) => l.maxzoom ?? Infinity));
+  if (lo > 0 && hi === Infinity) return `from z${lo}`;
+  if (lo === 0 && hi !== Infinity) return `to z${hi}`;
+  if (lo > 0 && hi !== Infinity) return `z${lo} to z${hi}`;
+  return undefined;
+}
+
+/** A swatch's words: the piece of the layer, then the class of the colour. */
+const nameOf = (part?: string, cls?: string): string | undefined => [part, cls].filter(Boolean).join(": ") || undefined;
+
+function swatchesOf(def: LayerDef, all: StyleLayer[], theme: MapTheme, zoom: number): Swatch[] {
+  const labels = LEGEND_CLASSES[def.id] ?? [];
+  const out: Swatch[] = [];
+  let rasterDone = false;
+  const raster = RASTER_LEGEND[def.id];
+  const ls = all.filter((l) => !LEGEND_SKIP.includes(l.id));
+  const fill = ls.filter((l) => l.type === "fill");
+  const line = ls.filter((l) => l.type === "line");
+  // A line of the same colours as a fill is its outline: one symbol for the two.
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const edgeOf = (f: StyleLayer) => line.find((x) => same(x.paint?.["line-color"], f.paint?.["fill-color"]));
+  const outlines = new Set(fill.flatMap((f) => (edgeOf(f) ? [edgeOf(f)!] : [])));
+  for (const l of ls) {
+    const part = LEGEND_PARTS[l.id];
+    if (l.type === "fill") {
+      // The screened cells are a ramp, drawn below.
+      if (def.id === "screening") continue;
+      const colors = colorsOf(l.paint?.["fill-color"]);
+      const edge = edgeOf(l);
+      const dash = edge?.paint?.["line-dasharray"] as number[] | undefined;
+      colors.forEach((c, i) => out.push({ kind: "fill", color: c, opacity: Math.max(0.35, numberAt(l.paint?.["fill-opacity"], zoom)), outline: c, outlineWidth: edge ? numberAt(edge.paint?.["line-width"], zoom) : undefined, dash, label: nameOf(part, colors.length > 1 ? labels[i] : undefined) }));
+    } else if (l.type === "line") {
+      if (outlines.has(l)) continue;
+      const colors = colorsOf(l.paint?.["line-color"]);
+      colors.forEach((c, i) => out.push({ kind: "line", color: c, width: numberAt(l.paint?.["line-width"], zoom), dash: l.paint?.["line-dasharray"] as number[] | undefined, label: nameOf(part, colors.length > 1 ? labels[i] : undefined) }));
+    } else if (l.type === "circle") {
+      out.push({ kind: "point", color: colorsOf(l.paint?.["circle-color"])[0], stroke: colorsOf(l.paint?.["circle-stroke-color"])[0] ?? colorsOf(l.paint?.["circle-color"])[0], radius: numberAt(l.paint?.["circle-radius"], zoom) });
+    } else if (l.type === "hillshade") {
+      out.push({ kind: "ramp", stops: [{ at: "shadow", color: colorsOf(l.paint?.["hillshade-shadow-color"])[0] }, { at: "light", color: colorsOf(l.paint?.["hillshade-highlight-color"])[0] }], unit: "relief of the 10 m elevation", label: part });
+    } else if (l.type === "raster" && raster && !rasterDone) {
+      rasterDone = true;
+      if (raster.kind === "class") for (const c of raster.classes) out.push({ kind: "class", color: c.color, label: c.label });
+      else if (raster.kind === "ramp") out.push({ kind: "ramp", stops: raster.stops, unit: raster.unit, label: raster.label });
+      else out.push({ kind: "image", label: raster.label });
+    }
+  }
+  if (def.id === "screening") {
+    const r = screeningRamp(theme);
+    out.push({ kind: "ramp", stops: [{ at: "0", color: r.low }, { at: "4", color: r.mid }, { at: "8", color: r.high }], unit: "of 8 classes of asset" });
+  }
+  return out;
+}
+
+export interface LegendOptions {
+  theme: MapTheme;
+  zoom: number;
+  /** The tilesets that are there (an optional layer with a tileset that is not is "building"). */
+  tilesets: Record<string, unknown>;
+  hidden?: string[];
+  /** Whether a data layer that is not a tileset (the cells, the scale points) has its data. */
+  hasData?: (def: LayerDef) => boolean;
+}
+
+/** The legend of the layers a step names: one entry for each, top of the stack first, with the symbology the style draws at this zoom. */
+export function legendEntries(ids: string[], o: LegendOptions): LegendEntry[] {
+  const seen = new Set<string>();
+  const entries: LegendEntry[] = [];
+  for (const id of ids) {
+    const def = LAYER_DEFS[id];
+    if (!def || seen.has(id) || def.kind === "compare" || def.kind === "none") continue;
+    seen.add(id);
+    // A layer whose tiles are not there (its archive is not made yet, or not on this deployment) is listed as building: not drawn, and never given placeholder
+    // pixels. A layer that is not from tiles (the cells, the scale points) is there when its data is.
+    const present = def.tileset ? !!o.tilesets[def.tileset] : (o.hasData?.(def) ?? true);
+    const all = styleLayers(def, o.theme) as unknown as StyleLayer[];
+    const here = all.filter((l) => inRange(l, o.zoom));
+    const piece = (def.id === "contours" || def.id === "isobands") && here.length > 0;
+    const shown = piece ? here : all;
+    const zoomed = zoomWords(all);
+    const outOfRange = all.length > 0 && here.length === 0;
+    // A layer that has no style of its own (a data layer drawn by its own step) has no symbol to show: it is not listed, unless it is building.
+    if (present && all.length === 0) continue;
+    const sw = present ? swatchesOf(def, shown, o.theme, o.zoom) : [];
+    entries.push({
+      id,
+      label: LAYER_LABELS[id] ?? id,
+      styleIds: all.map((l) => l.id),
+      swatches: sw,
+      zooms: id === "roads" && !zoomed ? `from z${ROADS_MINZOOM}` : zoomed,
+      lod: present && LOD_LAYERS.includes(id) && !outOfRange ? BAND_LABELS[bandOf(o.zoom)] : undefined,
+      note: LEGEND_NOTES[id],
+      building: !present,
+      outOfRange,
+      toggle: present && all.length > 0,
+      hidden: (o.hidden ?? []).includes(id),
+    });
+  }
+  return entries.sort((a, b) => LAYER_DEFS[b.id].order - LAYER_DEFS[a.id].order);
+}

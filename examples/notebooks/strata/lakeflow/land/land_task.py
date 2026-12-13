@@ -35,12 +35,14 @@ def _add_bundle_dirs():
 
 
 _add_bundle_dirs()
-from land import inventory, sources  # noqa: E402
+from land import emit_secret, inventory, sources  # noqa: E402
 from transformations import _config  # noqa: E402
 
 TMP_DIR = ".tmp"
 TMP_MAX_AGE_S = 6 * 3600  # a scratch folder older than this is left over from a run that died
 OLD_SUFFIX = ".old"
+# A source that may fail without failing the task: the methane layer is a raster extra, and the talk runs without it.
+OPTIONAL = ("emit",)
 
 
 def _truthy(value):
@@ -54,6 +56,8 @@ def parse_args(argv=None):
     ap.add_argument("--force", nargs="?", const="true", default="false", help="fetch even a young, valid copy")
     ap.add_argument("--max-age-days", type=float, default=7.0, help="a valid copy younger than this is kept")
     ap.add_argument("--usgs-api-key-secret", default="strata/usgs-api-key", help="the secret scope/key of the USGS Water Data API key; empty: anonymous")
+    ap.add_argument("--emit-secret-scope", default="", help="the secret scope (or <catalog>.<schema>) of the Earthdata token; empty skips EMIT")
+    ap.add_argument("--emit-secret-key", default="", help="the key of the Earthdata token in that scope; empty skips EMIT")
     return ap.parse_args(argv)
 
 
@@ -328,7 +332,7 @@ def finalize(prev, results, formats, order, annotate=None, now=None):
     merged = {**kept, **planned}
     rank = {name: i for i, name in enumerate(order)}
     rows = sorted(merged.values(), key=lambda r: (rank.get(r["source"], len(rank)), r["source"]))
-    return rows, (1 if any(r["status"] == "missing" for r in rows) else 0)
+    return rows, (1 if any(r["status"] == "missing" and r["source"] not in OPTIONAL for r in rows) else 0)
 
 
 def _annotate(planned, specs):
@@ -405,6 +409,22 @@ def run_land(spark, fq, raw_dir, wanted, specs, force=False, max_age_days=7.0, n
     return rc
 
 
+def _with_emit_token(spark, wanted, scope, key):
+    """`wanted` without `emit` when there is no token to fetch it with: the reason and the Fix are printed, and the task goes on.
+
+    With a token it is exported as `EARTHDATA_TOKEN` for the downloader; the value is never printed.
+    """
+    if "emit" not in wanted:
+        return wanted
+    token, reason = emit_secret.read_token(spark, scope, key)
+    if token is None:
+        print(f"=== emit SKIPPED: {reason}", flush=True)
+        return [n for n in wanted if n != "emit"]
+    emit_secret.export_token(token)
+    print(f"... emit: the Earthdata token is read from the secret {scope}/{key}", flush=True)
+    return wanted
+
+
 def main(argv=None):
     from pyspark.sql import SparkSession
 
@@ -423,10 +443,13 @@ def main(argv=None):
         except Exception as exc:  # noqa: BLE001 - it may exist and the grant be narrower
             print(f"could not run `{ddl}`: {exc}")
 
-    wanted = [s.strip() for s in args.sources.split(",") if s.strip()] or list(sources.SOURCES)
+    wanted = [s.strip() for s in args.sources.split(",") if s.strip()] or [s for s in sources.SOURCES if s not in sources.SEPARATE]
     unknown = [s for s in wanted if s not in sources.SOURCES]
     if unknown:
         raise SystemExit(f"unknown source(s): {', '.join(unknown)}. Fix: use one of {', '.join(sources.SOURCES)}.")
+    wanted = _with_emit_token(spark, wanted, args.emit_secret_scope, args.emit_secret_key)
+    if not wanted:
+        return 0
     return run_land(
         spark,
         fq,

@@ -78,6 +78,10 @@ What each endpoint is, as checked on 2026-12-11:
   510 characters a record, record id in the first two). Record 01 is a W-1 application: its status number, amendment sequence, operator
   number and name; an application that was cancelled has only this record. Record 02 is the permit: the same status number, and the
   8-digit API. Layout: the Commission's OGA049 guide. The wellbore file names the application of a wellbore in its field 23.
+- `emit`: NASA EMIT L2B methane plume complexes (`EMITL2BCH4PLM`, version 002) over the basin, from the LP DAAC through CMR: for each
+  plume complex a COG of the enhancement (ppm m, 60 m, EPSG:4326) and a `CH4PLMMETA` GeoJSON with the outline and JPL's rate estimate.
+  About 155 complexes and 5 MB on 2026-12-13. The download needs an Earthdata Login token (a secret, `land/emit_secret.py`); the
+  search does not. It is the one source the `land` task leaves to the `land_emit` task, which has the token and the `earthaccess` package.
 - `usgs_water`: USGS Water Data OGC API (`api.waterdata.usgs.gov/ogcapi/v0`), `continuous` collection: the last 14 days
   of instantaneous values for the basin's active gauges and groundwater sites, one JSON file per site. The API takes an
   optional key, the secret the bundle variable `usgs_api_key_secret` names (`transformations/_usgs.py`; `USGS_API_KEY` as the
@@ -314,8 +318,25 @@ def json_valid(path):
         return False
 
 
+def emit_valid(path):
+    """An EMIT plume file: the `CH4PLMMETA` GeoJSON parses and holds a feature, or the plume COG opens."""
+    if path.lower().endswith(".json"):
+
+        def read():
+            with open(path) as fh:
+                return json.load(fh)
+
+        try:
+            return bool(_read_retry(read).get("features"))
+        except Exception:  # noqa: BLE001 - not JSON, or a file that never shows up
+            return False
+    return raster_valid(path)
+
+
 def validator_for(spec):
     """The validator for the files a source stages."""
+    if spec.name == "emit":
+        return emit_valid
     if spec.name == "nlcd":
         return zip_tif_valid
     if spec.kind == "raster":
@@ -354,6 +375,11 @@ def describe(path, spec):
         return out
 
     try:
+        if spec.name == "emit" and path.lower().endswith(".json"):
+            import pyogrio
+
+            info = pyogrio.read_info(path)
+            return {"crs": canon(info["crs"]), "features": info["features"]}
         if spec.name == "nlcd":
             import rasterio
 
@@ -1182,6 +1208,32 @@ def fetch_padus_nm(out_dir):
     return files
 
 
+# --- NASA EMIT methane plumes ------------------------------------------------------------------------------------------------
+
+EMIT_SHORT = "EMITL2BCH4PLM"  # the plume complexes; the scene-wide enhancement (EMITL2BCH4ENH) is 12 GB for the basin and is not staged
+# The sources the `land` task leaves to a task of their own: EMIT needs a token and the `earthaccess` package.
+SEPARATE = ("emit",)
+
+
+def fetch_emit(out_dir, downloader=None, bbox=BASIN_BBOX):
+    """The EMIT plume complexes over `bbox` (the basin): each one's COG and `CH4PLMMETA` GeoJSON, by the GeoBrix `EmitDownloader`.
+
+    The token must be in `EARTHDATA_TOKEN` (the land task reads it from the secret first). Only the plume product is searched. A file
+    that does not download as a valid file fails the source, naming the count.
+    """
+    from databricks.labs.gbx.sample import EmitDownloader
+
+    dl = downloader or EmitDownloader()
+    dl.short_names = [EMIT_SHORT]
+    rows = dl.download(bbox, out_dir, spark=_spark()).collect()
+    bad = [r for r in rows if not r.is_out_file_valid]
+    if bad or not rows:
+        raise OSError(f"{len(bad)} of {len(rows)} EMIT files did not download as valid files")
+    metas = [r for r in rows if r.asset_name == "plm_geojson"]
+    NOTES["emit"] = f"{len(metas)} plume complexes over the basin"
+    return [r.out_file_path for r in rows]
+
+
 SOURCES = {
     "wbd_pecos": SourceSpec(
         "wbd_pecos",
@@ -1364,5 +1416,13 @@ SOURCES = {
     ),
     "usgs_water": SourceSpec(
         "usgs_water", "telemetry", "JSON", fetch_usgs_water, "EPSG:4326", "Last 14 days of instantaneous values."
+    ),
+    "emit": SourceSpec(
+        "emit",
+        "raster",
+        "COG",
+        fetch_emit,
+        "EPSG:4326",
+        "NASA EMIT L2B methane plume complexes over the basin: the enhancement COG and the outline GeoJSON of each.",
     ),
 }

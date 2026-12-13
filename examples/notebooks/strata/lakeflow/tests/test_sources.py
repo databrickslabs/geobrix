@@ -30,6 +30,7 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
         "rrc_wellbore",
         "rrc_p5",
         "rrc_permits",
+        "emit",
     }
     for name, spec in sources.SOURCES.items():
         assert spec.name == name

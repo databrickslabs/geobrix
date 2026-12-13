@@ -234,13 +234,10 @@ def test_the_grants_check_reads_the_privileges_of_show_grants():
     assert {k for k, _, _ in probes.APP_GRANTS} == {"FUNCTION", "TABLE"}
 
 
-def test_a_second_seed_adds_no_row(tmp_path):
-    """The seed statement run twice on a local Spark session: the second adds nothing."""
+def test_a_second_seed_adds_no_row(tmp_path, spark):
+    """The seed statement run twice on the tests' Spark session: the second adds nothing."""
     import json
 
-    from pyspark.sql import SparkSession
-
-    spark = SparkSession.builder.master("local[1]").getOrCreate()
     f = tmp_path / "usgs_2026-12-13.jsonl"
     rows = [{"gauge_id": "g1", "ts": "2026-12-13T00:00:00Z", "lon": -103.0, "lat": 32.0, "parameter": "discharge", "unit": "ft3/s", "value": 1.5, "site_name": "a"},
             {"gauge_id": "g1", "ts": "2026-12-13T00:30:00Z", "lon": -103.0, "lat": 32.0, "parameter": "discharge", "unit": "ft3/s", "value": 1.6, "site_name": "a"}]

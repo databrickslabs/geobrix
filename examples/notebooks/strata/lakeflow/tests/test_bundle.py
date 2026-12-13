@@ -42,6 +42,8 @@ def test_the_staged_names_are_read_from_the_land_task():
     assert staged_name("padus_nm") == "PADUS4_1_State_NM_GDB_KMZ.zip"
     assert staged_name("wells_tx") == "wells_tx.geojson"
     assert staged_name("wells_nm").endswith(".zip") and staged_name("wbd_pecos").endswith(".zip")
+    assert staged_name("nmslo_trust") == "slo_STLStatusCombined.zip"
+    assert staged_name("glo_psf") == "glo_psf.geojson" and staged_name("ul_sections") == "ul_sections.geojson"
 
 
 def test_bronze_tables_are_unique_and_a_layer_names_its_feature_class():

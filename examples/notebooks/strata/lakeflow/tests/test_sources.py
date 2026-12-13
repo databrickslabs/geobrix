@@ -16,6 +16,9 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
         "padus_nm",
         "wells_tx",
         "wells_nm",
+        "nmslo_trust",
+        "glo_psf",
+        "ul_sections",
         "pipelines",
         "overture_roads",
         "naip",
@@ -33,6 +36,47 @@ def test_every_spec_has_a_fetch_a_known_format_and_a_crs():
         assert spec.fmt in sources.ALLOWED_FORMATS
         assert spec.kind in {"vector", "raster", "telemetry", "table"}
         assert spec.expected_crs and (":" in spec.expected_crs or spec.kind == "table")  # a table has no CRS
+
+
+def test_the_trust_land_sources_record_their_terms_and_the_attribution():
+    """Each source of public and trust land has its endpoint, its terms and its attribution in the registry docstring."""
+    doc = sources.__doc__
+    for name, host, who in [
+        ("nmslo_trust", "mapservice.nmstatelands.org", "New Mexico State Land Office"),
+        ("glo_psf", "services1.arcgis.com/YWG34dhJxrbxQWdF", "Texas General Land Office"),
+        ("ul_sections", "services3.arcgis.com/8jYUORGmDUL39WkJ", "University Lands"),
+    ]:
+        block = doc[doc.index(f"- `{name}`:") :].split("\n- `")[0]
+        assert host in block and f"Attribution: {who}" in block and "licence" in block, name
+    assert "surface was sold" in doc  # the GLO layer's mineral-only tracts are named as left out
+
+
+def test_the_trust_land_sources_are_fetched_from_their_own_hosts():
+    assert sources.SOURCES["nmslo_trust"].fmt == "Shapefile" and sources.SOURCES["nmslo_trust"].expected_crs == "EPSG:26913"
+    assert [sources.SOURCES[n].fmt for n in ("glo_psf", "ul_sections")] == ["GeoJSON", "GeoJSON"]
+    assert {sources.SOURCES[n].expected_crs for n in ("glo_psf", "ul_sections")} == {"EPSG:3857"}
+
+
+@pytest.mark.parametrize("name,layer,host", [("glo_psf", 0, "YWG34dhJxrbxQWdF"), ("ul_sections", 46, "8jYUORGmDUL39WkJ")])
+def test_an_arcgis_trust_source_pages_the_layer_it_names_over_the_basin(tmp_path, monkeypatch, name, layer, host):
+    seen = {}
+
+    class Fake:
+        def __init__(self, url, layer, out_sr=4326):
+            seen["init"] = (url, layer, out_sr)
+
+        def download(self, bbox, out_path, page_size=1000, strict_count=True):
+            seen["download"] = (bbox, strict_count)
+            open(out_path, "w").write("{}")
+            return {"path": out_path, "features": 3, "pages": 1, "server_count": 3}
+
+    import databricks.labs.gbx.sample as sample
+
+    monkeypatch.setattr(sample, "ArcGisFeatureDownloader", Fake)
+    files = sources.SOURCES[name].fetch(str(tmp_path))
+    assert files == [str(tmp_path / f"{name}.geojson")]
+    assert host in seen["init"][0] and seen["init"][0].endswith("/FeatureServer") and seen["init"][1:] == (layer, None)
+    assert seen["download"] == (sources.BASIN_BBOX, True)  # the layer's own CRS, and the server's count must match the pages
 
 
 def test_published_formats_are_kept_mixed():

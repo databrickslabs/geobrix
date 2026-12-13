@@ -23,6 +23,24 @@ What each endpoint is, as checked on 2026-12-11:
   statewide). CRS EPSG:4269.
 - `pipelines`: natural gas interstate and intrastate pipelines (EIA data) from the Esri federal-data FeatureServer, kept
   in the layer's own CRS, EPSG:3857, as GeoJSON.
+- `nmslo_trust`: New Mexico State Land Office, "New Mexico State Trust Lands By Subdivision" (`slo_STLStatusCombined.zip`, a shapefile
+  of 327,145 PLSS subdivisions, statewide, 17.6 MB, from `mapservice.nmstatelands.org/GISDataDownloads`). Each polygon says whether the
+  trust owns the surface (`OwnCode` 0), the subsurface (1) or both (2), and the beneficiary of the surface leases (`Benef_Surf`).
+  CRS EPSG:26913. Terms of use on the download page: provided as is, not an official record of title, and downloading the file
+  accepts those terms; the page states no licence and no restriction on reuse. Attribution: New Mexico State Land Office.
+- `glo_psf`: Texas General Land Office, "Permanent School Fund Lands" (public ArcGIS hosted FeatureServer, layer 0, `Permanent_School_Fund_Lands`
+  under `services1.arcgis.com/YWG34dhJxrbxQWdF`; 22,309 tracts statewide, 5,685 in the basin window; max 2,000 records a page).
+  The layer keeps the GLO's own CRS, EPSG:3857. The item is public and the GLO's GIS page offers it for download; its terms are a
+  disclaimer only (no warranty, not for navigation, not a boundary between private and public land, meant for scales of 1:500,000 or
+  coarser) and name no licence. Attribution: Texas General Land Office. The layer holds every tract the State has an interest in, by `LandType`
+  (the GLO legend): types 04, 12, 13, 14, 17, 18 and 19 are tracts whose surface the State still owns; 07, 08, 15 and 16 are tracts whose
+  surface was sold and only the minerals are the State's, so silver leaves them out (4,529 of the 5,685 tracts in the window are type 07).
+- `ul_sections`: University Lands (The University of Texas System), "UL_Section" (public ArcGIS hosted FeatureServer, layer 46, under
+  `services3.arcgis.com/8jYUORGmDUL39WkJ/arcgis/rest/services/UL_Section`; 3,226 sections of the Permanent University Fund statewide,
+  410 in the basin window, in EPSG:3857). It is the data the "GIS Data" page of `universitylands.utsystem.edu` offers as `ArcGIS REST`
+  and as a shapefile download. The page has a disclaimer only (collected for the convenience of the reader, no warranty) and names no
+  licence. Attribution: University Lands, The University of Texas System. The section layer is used rather than `UL_Block`: a section is
+  the unit of University ownership, a block a survey grouping (its sections cover 97% of the area of the blocks).
 - `naip`: NAIP 4-band imagery from Planetary Computer for the pad-scale AOI (`NAIP_BBOX`), the two latest vintages, at
   native resolution (0.6 m and 0.3 m), cut to the AOI window, in UTM zone 13N (EPSG:26913). 3.8 GB for the two vintages.
 - `naip_change`: NAIP from Planetary Computer (`NaipDownloader`, as `naip`): what the before/after change act needs beyond `naip`, one folder per window and year
@@ -1109,6 +1127,48 @@ SOURCES = {
         ),
         "ESRI:102039",
         "PAD-US 4.1 publishes states as FileGDB.",
+    ),
+    "nmslo_trust": SourceSpec(
+        "nmslo_trust",
+        "vector",
+        "Shapefile",
+        _http_files(
+            [
+                (
+                    "slo_STLStatusCombined.zip",
+                    "https://mapservice.nmstatelands.org/GISDataDownloads/ZipFiles/slo_STLStatusCombined.zip",
+                )
+            ],
+            ["mapservice.nmstatelands.org"],
+            vector_valid,
+            "nmslo_trust",
+        ),
+        "EPSG:26913",
+        "New Mexico State Land Office trust lands by PLSS subdivision, statewide; OwnCode says surface, subsurface or both.",
+    ),
+    "glo_psf": SourceSpec(
+        "glo_psf",
+        "vector",
+        "GeoJSON",
+        _arcgis(
+            "https://services1.arcgis.com/YWG34dhJxrbxQWdF/arcgis/rest/services/Permanent_School_Fund_Lands/FeatureServer",
+            0,
+            "glo_psf",
+        ),
+        "EPSG:3857",
+        "Texas GLO Permanent School Fund tracts; LandType tells a tract whose surface is the State's from one whose surface was sold.",
+    ),
+    "ul_sections": SourceSpec(
+        "ul_sections",
+        "vector",
+        "GeoJSON",
+        _arcgis(
+            "https://services3.arcgis.com/8jYUORGmDUL39WkJ/arcgis/rest/services/UL_Section/FeatureServer",
+            46,
+            "ul_sections",
+        ),
+        "EPSG:3857",
+        "University Lands (UT System) sections of the Permanent University Fund.",
     ),
     "wells_tx": SourceSpec(
         "wells_tx",

@@ -25,6 +25,10 @@ SPECS = [
     Bronze("bronze_wells_tx", "wells_tx", "geojson_gbx", {}, None),
     Bronze("bronze_wells_nm", "wells_nm", "shapefile_gbx", {}, "*.zip"),
     Bronze("bronze_pipelines", "pipelines", "geojson_gbx", {}, None),
+    # state and university trust land: the State Land Office shapefile (statewide), and the GLO and University Lands ArcGIS layers over the basin
+    Bronze("bronze_nmslo_trust", "nmslo_trust", "shapefile_gbx", {}, "*.zip"),
+    Bronze("bronze_glo_psf", "glo_psf", "geojson_gbx", {}, None),
+    Bronze("bronze_ul_sections", "ul_sections", "geojson_gbx", {}, None),
 ]
 BY_TABLE = {s.table: s for s in SPECS}
 

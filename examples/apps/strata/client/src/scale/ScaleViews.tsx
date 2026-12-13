@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { actTotals, fmtBytes, fmtCost, fmtCount, fmtDuration, overall, pipelineCompute } from "./model";
+import { billedTotal, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
 import { useScale, useSize } from "./context";
 
 /** The words that say how big the thing under a number was ("1 of 314,514 tiles"), from the scale tables. */
@@ -18,7 +18,8 @@ export const classLabel = (c: string): string => CLASS_LABELS[c] ?? c;
 /** "Data in play" for the act in view: its total size, rows and files, and a small breakdown per asset class on a click. */
 export function DataChip({ act }: { act: string }) {
   const m = useScale();
-  const t = actTotals(m, act);
+  const t = totalsFor(m, act);
+  const f = fmtTotals(t);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -43,9 +44,9 @@ export function DataChip({ act }: { act: string }) {
         <span className="data-chip-label">Data in play</span>
         {measured ? (
           <>
-            <b>{fmtBytes(t.bytes)}</b>
-            <span>{fmtCount(t.rows)} rows</span>
-            <span>{fmtCount(t.files)} files</span>
+            <b data-total="size">{f.size}</b>
+            <span data-total="rows">{f.rows}</span>
+            <span data-total="files">{f.files}</span>
           </>
         ) : (
           <span>size not measured</span>
@@ -53,26 +54,8 @@ export function DataChip({ act }: { act: string }) {
       </button>
       {open && (
         <div className="data-pop" id="data-in-play" role="region" aria-label="Data in play, by asset class">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Asset class</th>
-                <th scope="col" className="num">Size</th>
-                <th scope="col" className="num">Rows</th>
-                <th scope="col" className="num">Files</th>
-              </tr>
-            </thead>
-            <tbody>
-              {t.classes.map((c) => (
-                <tr key={c.assetClass}>
-                  <th scope="row">{classLabel(c.assetClass)}</th>
-                  <td className="num">{fmtBytes(c.bytes)}</td>
-                  <td className="num">{c.rows ? fmtCount(c.rows) : "–"}</td>
-                  <td className="num">{c.files ? fmtCount(c.files) : "–"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ClassTable classes={t.classes} />
+          {t.bytesUnknown > 0 && <p className="panel-note">{t.bytesUnknown} objects are views whose size is not exposed: their rows are counted, their bytes are not.</p>}
           {!measured && <p className="panel-note">The scale tables have no rows for this act yet.</p>}
         </div>
       )}
@@ -80,12 +63,38 @@ export function DataChip({ act }: { act: string }) {
   );
 }
 
-/** The scale of the whole demo: size and rows per asset class, the pipeline's compute, and the biggest run of each step. */
-export function ScaleBody({ compact = false, wide = false }: { compact?: boolean; wide?: boolean }) {
+function ClassTable({ classes }: { classes: ReturnType<typeof totalsFor>["classes"] }) {
+  return (
+    <table className="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Asset class</th>
+          <th scope="col" className="num">Size</th>
+          <th scope="col" className="num">Count</th>
+          <th scope="col" className="num">Files</th>
+        </tr>
+      </thead>
+      <tbody>
+        {classes.map((c) => (
+          <tr key={c.assetClass} data-class={c.assetClass}>
+            <th scope="row">{classLabel(c.assetClass)}</th>
+            <td className="num">{fmtBytes(c.bytes)}</td>
+            <td className="num">{countOf(c.assetClass, c)}</td>
+            <td className="num">{c.files ? fmtTotals({ bytes: 0, rows: 0, files: c.files }).files : "–"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** The scale of an act's data: size and counts per asset class (the act's total is the chip's), the pipeline's compute, and the biggest run of each step. */
+export function ScaleBody({ act = "all", compact = false, wide = false }: { act?: string; compact?: boolean; wide?: boolean }) {
   const m = useScale();
-  const classes = overall(m);
+  const t = totalsFor(m, act);
+  const f = fmtTotals(t);
   const pc = pipelineCompute(m);
-  const total = classes.reduce((a, c) => a + c.bytes, 0);
+  const billed = billedTotal(m);
   return (
     <div className={`scale-body${compact ? " is-compact" : ""}${wide ? " is-wide" : ""}`} data-state={m.ready ? "ready" : "loading"}>
       <table className="data-table scale-classes">
@@ -94,30 +103,36 @@ export function ScaleBody({ compact = false, wide = false }: { compact?: boolean
           <tr>
             <th scope="col">Asset class</th>
             <th scope="col" className="num">Size</th>
-            <th scope="col" className="num">Rows</th>
+            <th scope="col" className="num">Count</th>
             <th scope="col" className="num">Files</th>
           </tr>
         </thead>
         <tbody>
-          {classes.map((c) => (
-            <tr key={c.assetClass}>
+          {t.classes.map((c) => (
+            <tr key={c.assetClass} data-class={c.assetClass}>
               <th scope="row">{classLabel(c.assetClass)}</th>
               <td className="num">{fmtBytes(c.bytes)}</td>
-              <td className="num">{c.rows ? fmtCount(c.rows) : "–"}</td>
-              <td className="num">{c.files ? fmtCount(c.files) : "–"}</td>
+              <td className="num">{countOf(c.assetClass, c)}</td>
+              <td className="num">{c.files ? fmtTotals({ bytes: 0, rows: 0, files: c.files }).files : "–"}</td>
             </tr>
           ))}
-          <tr className="scale-total">
+          <tr className="scale-total" data-total-row="1">
             <th scope="row">All</th>
-            <td className="num">{fmtBytes(total)}</td>
-            <td className="num">{fmtCount(classes.reduce((a, c) => a + c.rows, 0))}</td>
-            <td className="num">{fmtCount(classes.reduce((a, c) => a + c.files, 0))}</td>
+            <td className="num" data-total="size">{f.size}</td>
+            <td className="num" data-total="rows">{f.rows}</td>
+            <td className="num" data-total="files">{f.files}</td>
           </tr>
         </tbody>
       </table>
+      {t.bytesUnknown > 0 && <p className="panel-note scale-unknown">{t.bytesUnknown} objects are views whose size is not exposed: their rows are counted, their bytes are not.</p>}
       <p className="scale-compute">
-        Pipeline compute <b>{fmtDuration(pc.seconds)}</b>, cost <b data-cost={pc.costUsd === null ? "not-measured" : "measured"}>{fmtCost(pc.costUsd)}</b>
-        {pc.costUsd === null && pc.reason ? <span className="scale-why"> ({pc.reason})</span> : null}
+        Pipeline compute <b>{fmtDuration(pc.seconds)}</b>
+        {billed !== null && (
+          <>
+            {" "}
+            · billed so far <b data-billed="1">{fmtCost(billed)}</b>
+          </>
+        )}
       </p>
       {!compact && (
         <table className="data-table scale-runs">
@@ -136,9 +151,18 @@ export function ScaleBody({ compact = false, wide = false }: { compact?: boolean
               <tr key={r.step}>
                 <th scope="row">{r.step.replace(/_/g, " ")}</th>
                 <td className="num">{fmtBytes(r.inputBytes)}</td>
-                <td className="num">{r.rows ? fmtCount(r.rows) : "–"}</td>
+                <td className="num">{r.rows ? fmtTotals({ bytes: 0, rows: r.rows, files: 0 }).rows : "–"}</td>
                 <td className="num">{fmtDuration(r.seconds)}</td>
-                <td className="num" data-cost={r.costUsd === null ? "not-measured" : "measured"}>{fmtCost(r.costUsd)}</td>
+                <td className="num" data-cost={runCost(r) ? "measured" : "none"}>
+                  {runCost(r) ? (
+                    <>
+                      {runCost(r)!.text}
+                      {runCost(r)!.whole && <span className="scale-whole"> run</span>}
+                    </>
+                  ) : (
+                    "–"
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -149,21 +173,21 @@ export function ScaleBody({ compact = false, wide = false }: { compact?: boolean
   );
 }
 
-/** On the basin map: the scale of everything it shows. */
+/** On the basin map: the scale of what the basin shows. */
 export function ScaleCard() {
   return (
     <aside className="card scale-card" aria-label="The scale of the data">
       <p className="kicker-sm">Scale of the data</p>
-      <ScaleBody compact />
+      <ScaleBody act="basin" compact />
     </aside>
   );
 }
 
-/** The architecture act's step on scale: the same, with the biggest run of each step. */
+/** The architecture act's step on scale: the same, for everything, with the biggest run of each step. */
 export function ScalePanel() {
   return (
     <div className="card scale-panel">
-      <ScaleBody wide />
+      <ScaleBody act="all" wide />
     </div>
   );
 }

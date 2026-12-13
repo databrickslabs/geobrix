@@ -1,5 +1,5 @@
 // How much data the demo holds, and how big the thing under a number was. Read from `strata.scale_stats`, `scale_summary` and
-// `bigger_runs` (see config/queries): a size in the app is never typed in, it is looked up here.
+// `bigger_runs` (see config/queries): a size in the app is never typed in, it is looked up here, and the app shows whatever the tables say.
 import type { Row } from "../queries/client";
 
 export interface StatRow {
@@ -8,9 +8,13 @@ export interface StatRow {
   assetClass: string;
   object: string;
   kind: string;
-  bytes: number;
+  /** Null where the table cannot say (a materialized view). */
+  bytes: number | null;
   rows: number | null;
   files: number | null;
+  /** The pixels of a raster object, and the tiles of a tile archive: counted by what they are. Null where the table has no such column or value. */
+  pixels: number | null;
+  tiles: number | null;
 }
 
 export interface SummaryRow {
@@ -19,7 +23,10 @@ export interface SummaryRow {
   bytes: number;
   rows: number;
   files: number;
+  pixels: number | null;
+  tiles: number | null;
   objects: number;
+  bytesUnknown: number;
 }
 
 export interface RunRow {
@@ -27,23 +34,35 @@ export interface RunRow {
   inputBytes: number;
   rows: number | null;
   seconds: number;
-  dbu: number | null;
+  dbus: number | null;
+  /** The step's own bill; null where billing has none for it (a run of several tasks has only a bill for the whole run: `runCostUsd`). */
   costUsd: number | null;
-  costReason: string | null;
+  runCostUsd: number | null;
+  costScope: string | null;
+  costNote: string | null;
+}
+
+/** One line of what the jobs and pipelines were billed (`scale_cost`): `kind` is job, pipeline, tag or total. */
+export interface CostRow {
+  kind: string;
+  name: string;
+  costUsd: number | null;
+  note: string | null;
 }
 
 export interface ScaleModel {
   stats: StatRow[];
   summary: SummaryRow[];
   runs: RunRow[];
+  costs: CostRow[];
   ready: boolean;
 }
 
-export const EMPTY_SCALE: ScaleModel = { stats: [], summary: [], runs: [], ready: false };
+export const EMPTY_SCALE: ScaleModel = { stats: [], summary: [], runs: [], costs: [], ready: false };
 
 const num = (v: unknown): number | null => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 
-export function buildScale(stats: Row[], summary: Row[], runs: Row[]): ScaleModel {
+export function buildScale(stats: Row[], summary: Row[], runs: Row[], costs: Row[] = []): ScaleModel {
   return {
     ready: stats.length > 0,
     stats: stats.map((r) => ({
@@ -54,20 +73,35 @@ export function buildScale(stats: Row[], summary: Row[], runs: Row[]): ScaleMode
       assetClass: String(r.asset_class),
       object: String(r.object),
       kind: String(r.kind),
-      bytes: num(r.bytes) ?? 0,
+      bytes: num(r.bytes),
       rows: num(r.rows),
       files: num(r.files),
+      pixels: num(r.pixels),
+      tiles: num(r.tiles),
     })),
-    summary: summary.map((r) => ({ act: String(r.act), assetClass: String(r.asset_class), bytes: num(r.bytes) ?? 0, rows: num(r.rows) ?? 0, files: num(r.files) ?? 0, objects: num(r.objects) ?? 0 })),
+    summary: summary.map((r) => ({
+      act: String(r.act),
+      assetClass: String(r.asset_class),
+      bytes: num(r.bytes) ?? 0,
+      rows: num(r.rows) ?? 0,
+      files: num(r.files) ?? 0,
+      pixels: num(r.pixels),
+      tiles: num(r.tiles),
+      objects: num(r.objects) ?? 0,
+      bytesUnknown: num(r.bytes_unknown) ?? 0,
+    })),
     runs: runs.map((r) => ({
       step: String(r.step),
       inputBytes: num(r.input_bytes) ?? 0,
-      rows: num(r.rows),
+      rows: num(r.input_rows),
       seconds: num(r.seconds) ?? 0,
-      dbu: num(r.dbu),
+      dbus: num(r.dbus),
       costUsd: num(r.cost_usd),
-      costReason: r.cost_reason == null ? null : String(r.cost_reason),
+      runCostUsd: num(r.run_cost_usd),
+      costScope: r.cost_scope == null ? null : String(r.cost_scope),
+      costNote: r.cost_note == null ? null : String(r.cost_note),
     })),
+    costs: costs.map((r) => ({ kind: String(r.kind), name: String(r.name), costUsd: num(r.cost_usd), note: r.note == null ? null : String(r.note) })),
   };
 }
 
@@ -95,39 +129,63 @@ export function fmtDuration(s: number): string {
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
 
-/** What a cost reads as: a measured one with its dollars, otherwise "not measured" (never 0). */
-export function fmtCost(usd: number | null): string {
-  return usd === null ? "not measured" : `$${usd.toFixed(2)}`;
+/** The totals of an act (or of everything: act "all"), as the summary says them: its own "all" row, and its asset classes. */
+export interface Totals {
+  bytes: number;
+  rows: number;
+  files: number;
+  bytesUnknown: number;
+  classes: SummaryRow[];
 }
 
-/** The totals of an act over its asset classes. */
-export function actTotals(m: ScaleModel, act: string): { bytes: number; rows: number; files: number; classes: SummaryRow[] } {
-  const classes = m.summary.filter((s) => s.act === act);
-  return { bytes: classes.reduce((a, s) => a + s.bytes, 0), rows: classes.reduce((a, s) => a + s.rows, 0), files: classes.reduce((a, s) => a + s.files, 0), classes };
+/** One reading for the chip and the panel both: the act's own "all" row of scale_summary, else the "all" act's, else nothing. */
+export function totalsFor(m: ScaleModel, act: string): Totals {
+  const mine = m.summary.filter((s) => s.act === act);
+  const rows = mine.length ? mine : m.summary.filter((s) => s.act === "all");
+  const all = rows.find((s) => s.assetClass === "all");
+  return {
+    bytes: all?.bytes ?? 0,
+    rows: all?.rows ?? 0,
+    files: all?.files ?? 0,
+    bytesUnknown: all?.bytesUnknown ?? 0,
+    classes: rows.filter((s) => s.assetClass !== "all").sort((a, b) => b.bytes - a.bytes),
+  };
 }
 
-/** Per asset class over every act (an object counted once). */
-export function overall(m: ScaleModel): { assetClass: string; bytes: number; rows: number; files: number; objects: number }[] {
-  const by = new Map<string, { assetClass: string; bytes: number; rows: number; files: number; objects: number }>();
-  for (const o of m.stats) {
-    const c = by.get(o.assetClass) ?? { assetClass: o.assetClass, bytes: 0, rows: 0, files: 0, objects: 0 };
-    c.bytes += o.bytes;
-    c.rows += o.rows ?? 0;
-    c.files += o.files ?? 0;
-    c.objects += 1;
-    by.set(o.assetClass, c);
-  }
-  return [...by.values()].sort((a, b) => b.bytes - a.bytes);
+/** The three numbers of a total, written one way wherever they are shown. */
+export function fmtTotals(t: Pick<Totals, "bytes" | "rows" | "files">): { size: string; rows: string; files: string } {
+  return { size: fmtBytes(t.bytes), rows: `${fmtCount(t.rows)} rows`, files: `${fmtCount(t.files)} files` };
 }
 
-/** The pipeline's compute: the time of its biggest runs added up, and a cost only when every run has one. */
-export function pipelineCompute(m: ScaleModel): { seconds: number; costUsd: number | null; reason: string | null } {
-  const seconds = m.runs.reduce((a, r) => a + r.seconds, 0);
-  const measured = m.runs.length > 0 && m.runs.every((r) => r.costUsd !== null);
-  return { seconds, costUsd: measured ? m.runs.reduce((a, r) => a + (r.costUsd ?? 0), 0) : null, reason: m.runs.find((r) => r.costReason)?.costReason ?? null };
+/** Each count says what it counts: the pixels of a raster, the tiles of a tile set, the rows of a table. */
+export function countOf(assetClass: string, r: { rows: number | null; pixels?: number | null; tiles?: number | null }): string {
+  if (assetClass === "raster" && r.pixels) return `${fmtCount(r.pixels)} pixels`;
+  if (assetClass === "tiles" && r.tiles) return `${fmtCount(r.tiles)} tiles`;
+  return r.rows ? `${fmtCount(r.rows)} rows` : "–";
 }
+
+/** The pipeline's compute: the time of its biggest runs added up. A step with no bill adds time and nothing else. */
+export function pipelineCompute(m: ScaleModel): { seconds: number } {
+  return { seconds: m.runs.reduce((a, r) => a + r.seconds, 0) };
+}
+
+/** What the jobs and pipelines have been billed so far, from the total line of `scale_cost`; null where there is none. */
+export function billedTotal(m: ScaleModel): number | null {
+  return m.costs.find((c) => c.kind === "total")?.costUsd ?? null;
+}
+
+/** The cost cell of a run: its own bill, else the bill of the whole run it was part of, else nothing (no text for a run with no bill). */
+export function runCost(r: RunRow): { text: string; whole: boolean } | null {
+  if (r.costUsd !== null) return { text: fmtCost(r.costUsd), whole: false };
+  if (r.runCostUsd !== null && r.costScope === "run") return { text: fmtCost(r.runCostUsd), whole: true };
+  return null;
+}
+
+/** A measured cost as dollars. A run with none has no cost text at all: the caller leaves it out. */
+export const fmtCost = (usd: number): string => `$${usd.toFixed(2)}`;
 
 const find = (m: ScaleModel, object: string): StatRow | undefined => m.stats.find((s) => s.object === object);
+const sum = (xs: (number | null)[]): number => xs.reduce<number>((a, b) => a + (b ?? 0), 0);
 
 /**
  * The size words beside a number, by what the number measured. Each looks the objects up in the model and says nothing it did not find:
@@ -136,30 +194,30 @@ const find = (m: ScaleModel, object: string): StatRow | undefined => m.stats.fin
 export const SIZE_KEYS: Record<string, (m: ScaleModel) => string | null> = {
   /** One tile of the map's tileset. */
   tile: (m) => {
-    const t = find(m, "strata.tiles_mvt");
-    return t?.rows ? `1 of ${t.rows.toLocaleString("en-US")} tiles` : null;
+    const t = find(m, "tiles/vector_basin.pmtiles");
+    return t?.tiles ? `1 of ${t.tiles.toLocaleString("en-US")} tiles` : null;
   },
   /** A lookup by key in the wells table. */
   wells: (m) => {
-    const w = find(m, "strata.wells");
+    const w = find(m, "wells");
     return w?.rows ? `over ${fmtCount(w.rows)} wells` : null;
   },
   /** The screening report: the wells and the rasters it reads. */
   screening: (m) => {
-    const w = find(m, "strata.wells");
-    const r = find(m, "raster files");
-    return w?.rows && r ? `over ${fmtCount(w.rows)} wells and ${fmtBytes(r.bytes)} of rasters` : null;
+    const w = find(m, "wells");
+    const cogs = m.stats.filter((s) => s.assetClass === "raster" && s.kind === "volume" && s.object.startsWith("cogs/"));
+    return w?.rows && cogs.length ? `over ${fmtCount(w.rows)} wells and ${fmtBytes(sum(cogs.map((c) => c.bytes)))} of rasters` : null;
   },
   /** The replay of gauge readings. */
   readings: (m) => {
-    const t = find(m, "strata.telemetry_raw");
+    const t = find(m, "telemetry_raw");
     return t?.rows ? `over ${t.rows.toLocaleString("en-US")} readings` : null;
   },
   /** Building the tiles of the basin. */
   build: (m) => {
-    const t = find(m, "strata.tiles_mvt");
-    const v = find(m, "strata.silver_roads");
-    return t?.rows && v ? `${t.rows.toLocaleString("en-US")} tiles from ${fmtBytes(v.bytes)} of vectors` : null;
+    const t = find(m, "tiles/vector_basin.pmtiles");
+    const v = sum(m.stats.filter((s) => s.assetClass === "vector" && s.kind === "table").map((s) => s.bytes));
+    return t?.tiles && v ? `${t.tiles.toLocaleString("en-US")} tiles from ${fmtBytes(v)} of vectors` : null;
   },
 };
 

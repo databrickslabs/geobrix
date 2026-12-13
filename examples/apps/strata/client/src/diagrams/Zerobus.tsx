@@ -105,7 +105,7 @@ export function Zerobus({ reveal }: DiagramProps) {
           <g className="node">
             <rect className="box" x="654" y="72" width="270" height="250" rx="16" fill="url(#tileZb)" stroke="#9fc3d6" strokeOpacity=".6" strokeWidth="1.4" filter="url(#shdZb)" />
             <text data-keep="1" x="674" y="102" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Delta table</text>
-            <text x="760" y="102" fontSize="13.5" fill="#a7b6ba">· Unity Catalog governed</text>
+            <text data-keep="1" x="790" y="102" fontSize="14" fill="#a7b6ba">· Unity Catalog</text>
             <rect x="654" y="118" width="270" height="26" fill="#0f1e24" />
             <g className="mono" fontSize="13.5" fill="#a7b6ba">
               <text data-keep="1" x="674" y="136">ts</text>
@@ -124,10 +124,10 @@ export function Zerobus({ reveal }: DiagramProps) {
               <text data-keep="1" x="762" y="236" fill="#a7b6ba">{"{…}"}</text>
             </g>
             <path d="M664,178 H914 M664,210 H914" stroke="#2b4650" strokeWidth="1" />
-            <rect x="674" y="262" width="230" height="40" rx="8" fill="#0f1e24" stroke="#2b4650" />
-            <g className="mono" fontSize="13.5" fill="#f3d98f">
-              <text x="686" y="279">SELECT payload:value::double</text>
-              <text x="686" y="294">FROM telemetry_raw</text>
+            <rect x="662" y="250" width="254" height="58" rx="8" fill="#0f1e24" stroke="#2b4650" />
+            <g className="mono" fontSize="14" fill="#f3d98f">
+              <text data-keep="1" x="670" y="272">SELECT payload:value::double</text>
+              <text data-keep="1" x="670" y="296">FROM telemetry_raw</text>
             </g>
           </g>
           <text data-keep="1" x="789" y="346" fontSize="14" fill="#a7b6ba" textAnchor="middle">semi-structured, queried in place</text>

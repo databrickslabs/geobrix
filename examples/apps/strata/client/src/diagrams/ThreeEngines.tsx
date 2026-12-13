@@ -27,7 +27,7 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <linearGradient id="mapG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#173039"/><stop offset="1" stopColor="#12252c"/></linearGradient>
       <filter id="glow2" x="-400%" y="-400%" width="900%" height="900%"><feGaussianBlur stdDeviation="7" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
       <filter id="shd2" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="6" stdDeviation="8" floodColor="#000" floodOpacity=".35"/></filter>
-      <clipPath id="cSQL"><rect x="420" y="296" width="150" height="130" rx="16"/></clipPath>
+      <clipPath id="cSQL"><rect x="404" y="296" width="192" height="130" rx="16"/></clipPath>
       <clipPath id="cWH"><rect x="636" y="276" width="220" height="74" rx="14"/></clipPath>
       <clipPath id="cRT"><rect x="636" y="378" width="220" height="80" rx="14"/></clipPath>
       <pattern id="grat2" width="62" height="62" patternUnits="userSpaceOnUse"><path d="M62 0H0V62" fill="none" stroke="#2b4650" strokeWidth=".6" opacity=".55"/></pattern>
@@ -79,26 +79,26 @@ export function ThreeEngines({ reveal }: DiagramProps) {
 
     
     <g fill="none" strokeLinecap="round">
-      <path className={at(reveal, 1, "draw")} id="lnSQL" pathLength="1" d="M361,362 C 385,357 400,367 418,362" stroke="url(#sqlG)" strokeWidth="4"/>
+      <path className={at(reveal, 1, "draw")} id="lnSQL" pathLength="1" d="M361,362 C 378,357 388,367 402,362" stroke="url(#sqlG)" strokeWidth="4"/>
     </g>
-    <text data-keep="1" className={at(reveal, 1)} x="495" y="282" fontSize="17.5" fontWeight="700" fill="#e8c46a" textAnchor="middle">Query in place <tspan fontSize="13" fontWeight="400" fill="#a7b6ba">· no copy</tspan></text>
+    <text data-keep="1" className={at(reveal, 1)} x="500" y="282" fontSize="17.5" fontWeight="700" fill="#e8c46a" textAnchor="middle">Query in place <tspan fontSize="13" fontWeight="400" fill="#a7b6ba">· no copy</tspan></text>
     
 
     
     <g className={at(reveal, 1, "reveal r2 node")}>
-      <rect className="box" x="420" y="296" width="150" height="130" rx="16" fill="url(#dbsqlFill)" stroke="#e8c46a" strokeWidth="1.7" filter="url(#shd2)"/>
-      <rect x="420" y="296" width="150" height="5" fill="#e8c46a" clipPath="url(#cSQL)"/>
-      <text data-keep="1" x="495" y="330" fontSize="21" fontWeight="800" fill="#f9f7f4" textAnchor="middle" letterSpacing=".5">DBSQL</text>
-      <text x="495" y="348" fontSize="13.5" fill="#e8c46a" textAnchor="middle">same SQL syntax</text>
-      <rect x="436" y="360" width="118" height="50" rx="8" fill="#0f1e24" stroke="#2b4650"/>
-      <text x="446" y="378" fontFamily="ui-monospace,Menlo,monospace" fontSize="13" fill="#f3d98f">SELECT … WHERE</text>
-      <text x="446" y="394" fontFamily="ui-monospace,Menlo,monospace" fontSize="13" fill="#f3d98f">ST_Within(pt, zone)</text>
+      <rect className="box" x="404" y="296" width="192" height="130" rx="16" fill="url(#dbsqlFill)" stroke="#e8c46a" strokeWidth="1.7" filter="url(#shd2)"/>
+      <rect x="404" y="296" width="192" height="5" fill="#e8c46a" clipPath="url(#cSQL)"/>
+      <text data-keep="1" x="500" y="330" fontSize="21" fontWeight="800" fill="#f9f7f4" textAnchor="middle" letterSpacing=".5">DBSQL</text>
+      <text x="500" y="350" fontSize="14" fill="#e8c46a" textAnchor="middle">same SQL syntax</text>
+      <rect x="414" y="362" width="172" height="56" rx="8" fill="#0f1e24" stroke="#2b4650"/>
+      <text data-keep="1" x="422" y="381" fontFamily="ui-monospace,Menlo,monospace" fontSize="13.5" fill="#f3d98f">SELECT … WHERE</text>
+      <text data-keep="1" x="422" y="404" fontFamily="ui-monospace,Menlo,monospace" fontSize="13.5" fill="#f3d98f">ST_Within(pt, zone)</text>
     </g>
 
     
     <g fill="none" strokeLinecap="round">
-      <path className={at(reveal, 1)} id="lnWH" d="M572,340 C 600,340 606,313 634,313" stroke="#e8c46a" strokeWidth="2.6" strokeOpacity=".75"/>
-      <path className={at(reveal, 1)} id="lnRT" d="M572,382 C 600,382 606,418 634,418" stroke="#ff8a73" strokeWidth="3.2" strokeOpacity=".9"/>
+      <path className={at(reveal, 1)} id="lnWH" d="M596,340 C 614,340 618,313 634,313" stroke="#e8c46a" strokeWidth="2.6" strokeOpacity=".75"/>
+      <path className={at(reveal, 1)} id="lnRT" d="M596,382 C 614,382 618,418 634,418" stroke="#ff8a73" strokeWidth="3.2" strokeOpacity=".9"/>
     </g>
 
     
@@ -106,9 +106,9 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <rect className="box" x="636" y="276" width="220" height="74" rx="14" fill="url(#whFill)" stroke="#e8c46a" strokeOpacity=".8" strokeWidth="1.5" filter="url(#shd2)"/>
       <rect x="636" y="276" width="220" height="4" fill="#e8c46a" clipPath="url(#cWH)"/>
       <path d="M654,312 L668,298 L682,312 M658,309v9h20v-9" fill="none" stroke="#e8c46a" strokeWidth="2" strokeLinejoin="round"/>
-      <text data-keep="1" x="694" y="307" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Lakehouse</text>
-      <text x="694" y="324" fontSize="13.5" fill="#e8c46a">SQL warehouse</text>
-      <text x="654" y="342" fontSize="13" fill="#a7b6ba">Warehouse queries · analytics at scale</text>
+      <text data-keep="1" x="694" y="304" fontSize="16.5" fontWeight="700" fill="#f9f7f4">Lakehouse</text>
+      <text data-keep="1" x="694" y="326" fontSize="14" fill="#e8c46a">SQL warehouse</text>
+      <text x="654" y="346" fontSize="14" fill="#a7b6ba">analytics at scale</text>
     </g>
 
     
@@ -136,8 +136,8 @@ export function ThreeEngines({ reveal }: DiagramProps) {
       <path className={at(reveal, 2)} id="lnApp2" d="M858,313 C 890,313 890,268 918,268" stroke="#e8c46a" strokeWidth="2.4" strokeOpacity=".6" strokeDasharray="5 7"/>
       <path className={at(reveal, 2)} id="lnApp3" d="M858,418 C 896,418 890,346 918,346" stroke="#ff8a73" strokeWidth="3" strokeOpacity=".8" strokeDasharray="5 6"/>
     </g>
-    <text data-keep="1" className={at(reveal, 2)} x="730" y="238" fontSize="13.5" fill="#98c9b8" textAnchor="middle">high-concurrency · low-latency</text>
-    <text className={at(reveal, 2)} x="730" y="252" fontSize="13.5" fill="#98c9b8" textAnchor="middle">transactions + PostGIS</text>
+    <text data-keep="1" className={at(reveal, 2)} x="730" y="232" fontSize="13.5" fill="#98c9b8" textAnchor="middle">high-concurrency · low-latency</text>
+    <text data-keep="1" className={at(reveal, 2)} x="730" y="256" fontSize="13.5" fill="#98c9b8" textAnchor="middle">transactions + PostGIS</text>
 
     
     <g className={at(reveal, 2, "reveal r4 node")}>

@@ -1,35 +1,39 @@
 // The scale of the data: the "Data in play" chip of each act and its breakdown, the scale card on the basin and the scale step of the
-// architecture act, and the size beside every performance number. The numbers come from the scale fixtures (the tables' stand-ins), so
-// nothing here is a typed number.
+// architecture act, and the size beside every performance number. The numbers come from the scale fixtures (today's three tables, read
+// from dev), so nothing here is a typed number.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { fmtBytes } from "../client/src/scale/model";
+import { countOf, fmtBytes, fmtTotals } from "../client/src/scale/model";
 import { hashOf, openApp, THEMES, watch } from "./helpers";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fx = <T>(f: string): T => JSON.parse(readFileSync(path.resolve(here, "../fixtures/queries", f), "utf8")) as T;
-const summary = fx<{ act: string; asset_class: string; bytes: number; rows: number; files: number }[]>("scale_summary.json");
-const stats = fx<{ object: string; rows: number | null }[]>("scale_stats.json");
-const runs = fx<{ step: string; cost_usd: number | null }[]>("bigger_runs.json");
-const gb = fmtBytes;
+type Sum = { act: string; asset_class: string; bytes: number; rows: number; files: number; pixels?: number | null; tiles?: number | null };
+const summary = fx<Sum[]>("scale_summary.json");
+const stats = fx<{ object: string; tiles?: number | null }[]>("scale_stats.json");
+const runs = fx<{ step: string; cost_usd: number | null; cost_scope: string | null; run_cost_usd: number | null }[]>("bigger_runs.json");
+const costs = fx<{ kind: string; cost_usd: number | null }[]>("scale_cost.json");
+const allRow = (act: string) => summary.find((s) => s.act === (summary.some((x) => x.act === act) ? act : "all") && s.asset_class === "all")!;
 
 test("the chip of each act says its total size, rows and files, and a click opens the breakdown by asset class", async ({ page }) => {
   const w = watch(page);
   for (const [act, hash] of [["registration", "#registration/0"], ["raster", "#raster/0"], ["telemetry", "#telemetry/0"]] as const) {
     await openApp(page, { hash });
-    const mine = summary.filter((s) => s.act === act);
-    const total = mine.reduce((a, s) => a + s.bytes, 0);
+    const row = allRow(act);
+    const want = fmtTotals({ bytes: Number(row.bytes), rows: Number(row.rows), files: Number(row.files) });
     const chip = page.locator(".data-chip");
-    await expect(chip).toContainText("Data in play");
-    await expect(chip).toContainText(gb(total));
+    await expect(chip.locator('[data-total="size"]')).toHaveText(want.size);
+    await expect(chip.locator('[data-total="rows"]')).toHaveText(want.rows);
+    await expect(chip.locator('[data-total="files"]')).toHaveText(want.files);
     await chip.click();
     const pop = page.locator("#data-in-play");
     await expect(pop).toBeVisible();
+    const mine = summary.filter((s) => s.act === act && s.asset_class !== "all");
     await expect(pop.locator("tbody tr")).toHaveCount(mine.length);
-    for (const c of mine) await expect(pop.locator("tbody tr", { hasText: new RegExp(c.asset_class, "i") })).toContainText(gb(c.bytes));
+    for (const c of mine) await expect(pop.locator(`tbody tr[data-class="${c.asset_class}"]`)).toContainText(fmtBytes(Number(c.bytes)));
     await page.keyboard.press("Escape");
     await expect(pop).toBeHidden();
   }
@@ -38,27 +42,45 @@ test("the chip of each act says its total size, rows and files, and a click open
   expect(w.errors).toEqual([]);
 });
 
-test("the basin and the architecture act show the scale: size per asset class, the compute, and a cost that was not measured says so", async ({ page }) => {
+test("the chip and the panel read the same all row, and the panel counts each asset class by what it counts", async ({ page }) => {
   const w = watch(page);
-  for (const hash of ["#basin/0", hashOf("architecture-scale")]) {
+  for (const [hash, act] of [["#basin/0", "basin"], [hashOf("architecture-scale"), "architecture"]] as const) {
     await openApp(page, { hash });
-    const body = page.locator(".scale-body").first();
-    await expect(body.locator("tbody tr")).not.toHaveCount(0);
-    await expect(body).toContainText("Pipeline compute");
-    // Some of the runs have no cost: the total is "not measured", and no cost reads $0.
-    await expect(body.locator('[data-cost="not-measured"]').first()).toHaveText("not measured");
-    expect(await body.innerText()).not.toMatch(/\$0(\.00)?\b/);
+    const chip = page.locator(".data-chip");
+    const panel = page.locator(".scale-body").first();
+    for (const k of ["size", "rows", "files"]) await expect(panel.locator(`[data-total-row] [data-total="${k}"]`)).toHaveText((await chip.locator(`[data-total="${k}"]`).textContent())!);
+    const row = allRow(act);
+    await expect(panel.locator("[data-total-row]")).toContainText(fmtBytes(Number(row.bytes)));
+    for (const c of summary.filter((s) => s.act === (summary.some((x) => x.act === act) ? act : "all") && s.asset_class !== "all"))
+      await expect(panel.locator(`tbody tr[data-class="${c.asset_class}"]`)).toContainText(countOf(c.asset_class, { rows: Number(c.rows), pixels: c.pixels ?? null, tiles: c.tiles ?? null }));
   }
-  // The architecture step has the biggest run of each step, and a measured cost reads as dollars.
+  expect(w.errors).toEqual([]);
+});
+
+test("the pipeline's compute shows its time and what was billed so far; a run with no bill has no cost text", async ({ page }) => {
+  const w = watch(page);
+  await openApp(page, { hash: hashOf("architecture-scale") });
+  const text = await page.locator(".scale-panel").innerText();
+  expect(text).not.toMatch(/not measured|not readable|billing/i);
+  const total = Number(costs.find((c) => c.kind === "total")!.cost_usd);
+  await expect(page.locator(".scale-compute")).toContainText("Pipeline compute");
+  await expect(page.locator(".scale-compute [data-billed]")).toHaveText(`$${total.toFixed(2)}`);
+  expect(runs.some((r) => r.cost_usd === null)).toBe(true);
+  expect(text).not.toMatch(/\$0\.00\b|\$0(?![.\d])/);
   const rows = page.locator(".scale-runs tbody tr");
   await expect(rows).toHaveCount(runs.length);
-  for (const r of runs) await expect(page.locator(".scale-runs tbody tr", { hasText: r.step.replace(/_/g, " ") })).toContainText(r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`);
+  for (const r of runs) {
+    const cell = page.locator(".scale-runs tbody tr", { hasText: r.step.replace(/_/g, " ") }).locator("td").last();
+    if (r.cost_usd !== null) await expect(cell).toContainText(`$${r.cost_usd.toFixed(2)}`);
+    else if (r.cost_scope === "run" && r.run_cost_usd !== null) await expect(cell).toContainText(`$${r.run_cost_usd.toFixed(2)} run`);
+    else await expect(cell).toHaveText("–");
+  }
   expect(w.errors).toEqual([]);
 });
 
 test("a performance number states the size of the data: the footer tile time, the tile card and the engines", async ({ page }) => {
   const w = watch(page);
-  const tiles = Number(stats.find((s) => s.object === "strata.tiles_mvt")!.rows).toLocaleString("en-US");
+  const tiles = Number(stats.find((s) => s.object === "tiles/vector_basin.pmtiles")!.tiles).toLocaleString("en-US");
   await openApp(page, { hash: hashOf("reg-zoom"), query: "e2e=1" });
   await expect(page.locator(".tile-lat")).toContainText(`1 of ${tiles} tiles`);
   await expect(page.locator(".monster-latency")).toContainText(`1 of ${tiles} tiles`);

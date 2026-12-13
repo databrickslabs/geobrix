@@ -11,7 +11,8 @@ export function ScaleProvider({ queries, children }: { queries: QueryClient; chi
   const stats = useQuery(queries, "scale_stats", undefined, ONCE);
   const summary = useQuery(queries, "scale_summary", undefined, ONCE);
   const runs = useQuery(queries, "bigger_runs", undefined, ONCE);
-  const model = useMemo(() => buildScale(stats.rows, summary.rows, runs.rows), [stats.rows, summary.rows, runs.rows]);
+  const costs = useQuery(queries, "scale_cost", undefined, ONCE);
+  const model = useMemo(() => buildScale(stats.rows, summary.rows, runs.rows, costs.rows), [stats.rows, summary.rows, runs.rows, costs.rows]);
   return <ScaleCtx.Provider value={model}>{children}</ScaleCtx.Provider>;
 }
 

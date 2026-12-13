@@ -50,12 +50,29 @@ def number(v: str) -> float | int:
     return int(f) if f.is_integer() else f
 
 
+NUMERIC = {"bytes", "rows", "files", "tiles", "objects", "bytes_unknown", "seconds", "input_bytes", "input_rows", "input_objects", "dbus", "cost_usd", "run_tasks", "run_dbus", "run_cost_usd", "usage_records"}
+
+
+def scale_fixtures(profile: str, warehouse: str, schema: str) -> None:
+    """fixtures/queries/scale_stats.json, scale_summary.json and bigger_runs.json: the three scale tables as they are today, every column
+    (the statement API gives text; the numeric columns are numbers again, and a NULL stays null)."""
+    for table in ("scale_stats", "scale_summary", "bigger_runs", "scale_cost"):
+        rows = run(profile, warehouse, f"SELECT * FROM {schema}.{table}")
+        out = [{k: (number(v) if k in NUMERIC and v is not None else v) for k, v in r.items()} for r in rows]
+        (ROOT / "fixtures" / "queries" / f"{table}.json").write_text(json.dumps(out, indent=1) + "\n")
+        print(f"{table}: {len(out)} rows")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--only", choices=["all", "scale"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json)")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--schema", default="geospatial_docs.strata")
     a = ap.parse_args()
+    scale_fixtures(a.profile, a.warehouse, a.schema)
+    if a.only == "scale":
+        return
 
     wells_out, reports = [], {}
     for name, report_file in (("hero", "screen_aoi.json"), ("escarpment", "screen_aoi_escarpment.json")):

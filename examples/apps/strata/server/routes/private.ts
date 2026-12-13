@@ -20,7 +20,8 @@ export interface PrivateOptions {
  * (STRATA_PRIVATE_CONTENT=1) and the file is there. With either missing the answer is an empty 204, so the app has no such step.
  */
 export function registerPrivateRoutes(app: express.Application, opts: PrivateOptions = {}): void {
-  const dir = opts.dir ?? PRIVATE_DIR;
+  // STRATA_PRIVATE_DIR points a test server at a folder of its own; a deployment has the one folder.
+  const dir = opts.dir ?? process.env.STRATA_PRIVATE_DIR ?? PRIVATE_DIR;
   const enabled = () => opts.enabled ?? process.env.STRATA_PRIVATE_CONTENT === "1";
   app.get("/api/strata/private/roadmap", (_req, res) => {
     const file = path.join(dir, "roadmap.yaml");

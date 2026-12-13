@@ -114,7 +114,7 @@ export function Lod({ reveal }: DiagramProps) {
               <text data-keep="1" x="446" y="376" fontSize="15.5" fontWeight="700" fill="#f9f7f4">gbx_st_subdivide</text>
             </g>
             <text x="446" y="395" fontSize="13.5" fill="#a7b6ba">pieces with a bounded vertex count</text>
-            <text x="446" y="408" fontSize="13" fill="#86999f">where the product stops</text>
+            <text data-keep="1" x="446" y="408" fontSize="13" fill="#86999f">where the product stops</text>
           </g>
         </g>
 

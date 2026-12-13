@@ -19,7 +19,8 @@
 .scale-panel { max-width: none; }
 .scale-body.is-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--space-4) var(--space-6); align-items: start; }
 .scale-body.is-wide .scale-compute { grid-column: 1; }
-.scale-body.is-wide .scale-runs { grid-column: 2; grid-row: 1 / span 2; }
+.scale-body.is-wide .scale-runs { grid-column: 2; grid-row: 1 / span 4; }
+.scale-body.is-wide .scale-unknown { grid-column: 1; }
 .scale-body.is-wide .panel-note { grid-column: 1 / -1; }
 
 /* The words that say how big the thing under a number was. */
@@ -31,3 +32,7 @@
 .foot { column-gap: var(--space-3); padding-inline: var(--space-4); }
 .tile-lat { display: inline-flex; flex-direction: column; justify-content: center; line-height: 1.15; }
 .tile-lat .size { margin-left: 0; font-size: 10.5px; white-space: nowrap; }
+
+/* Eleven runs and five classes in a wide panel: tighter rows, so the step fits the stage at 1280 x 720. */
+.scale-body.is-wide .data-table th, .scale-body.is-wide .data-table td { padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
+.scale-body.is-wide { gap: var(--space-2) var(--space-6); }

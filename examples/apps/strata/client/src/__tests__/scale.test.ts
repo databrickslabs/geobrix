@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { cardProblems, isTime } from "../shell/hoodCard";
 import type { ActsFile, Explainers } from "../shell/types";
-import { actTotals, buildScale, fmtBytes, fmtCost, fmtCount, fmtDuration, isSizeKey, overall, pipelineCompute, sizeText, SIZE_KEYS } from "../scale/model";
+import { billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, fmtTotals, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, "../../..");
@@ -13,27 +13,32 @@ const json = <T>(f: string): T => JSON.parse(readFileSync(resolve(app, "fixtures
 const stats = json<Record<string, unknown>[]>("scale_stats.json");
 const summary = json<Record<string, unknown>[]>("scale_summary.json");
 const runs = json<Record<string, unknown>[]>("bigger_runs.json");
-const model = buildScale(stats, summary, runs);
+const costs = json<Record<string, unknown>[]>("scale_cost.json");
+const model = buildScale(stats, summary, runs, costs);
 
-/** The columns a query selects, between SELECT and FROM (comments out). */
-function columns(file: string): string[] {
-  const sql = readFileSync(resolve(app, "config/queries", file), "utf8").replace(/--.*$/gm, "");
-  const body = /SELECT([\s\S]*?)FROM/i.exec(sql)![1];
-  return body.split(",").map((c) => c.replace(/[`\s]/g, "")).filter(Boolean);
-}
+// The columns the app reads, as the tables have them. A column the job adds is selected without a change (the queries are SELECT *).
+const REQUIRED = {
+  scale_stats: ["act", "asset_class", "object", "kind", "bytes", "rows", "files", "measured_at"],
+  scale_summary: ["act", "asset_class", "objects", "bytes", "rows", "files", "bytes_unknown", "measured_at"],
+  bigger_runs: ["step", "seconds", "input_bytes", "input_rows", "dbus", "cost_usd", "cost_note", "measured_at"],
+  scale_cost: ["line", "kind", "name", "cost_usd", "note", "measured_at"],
+} as const;
 
 describe("the scale queries and their fixtures", () => {
-  test.each([["scale_stats"], ["scale_summary"], ["bigger_runs"]])("%s: the fixture has exactly the columns the query selects", (name) => {
-    const cols = columns(`${name}.sql`);
-    for (const row of json<Record<string, unknown>[]>(`${name}.json`)) expect(Object.keys(row).sort()).toEqual([...cols].sort());
+  test.each(Object.entries(REQUIRED))("%s: the query selects every column, and the fixture has the columns the app reads", (name, cols) => {
+    const sql = readFileSync(resolve(app, "config/queries", `${name}.sql`), "utf8").replace(/--.*$/gm, "");
+    expect(sql).toMatch(/SELECT \*\s+FROM IDENTIFIER\(:strata_schema \|\| '\.[a-z_]+'\)/);
+    expect(sql).toContain(`.${name}'`);
+    for (const row of json<Record<string, unknown>[]>(`${name}.json`)) for (const c of cols) expect(Object.keys(row), `${name}.${c}`).toContain(c);
   });
 
-  test("the summary is the stats added up per act and asset class", () => {
-    for (const s of summary) {
-      const mine = stats.filter((o) => String(o.act).split(",").includes(String(s.act)) && o.asset_class === s.asset_class);
-      expect(s.bytes, `${s.act}/${s.asset_class}`).toBe(mine.reduce((a, o) => a + Number(o.bytes), 0));
-      expect(s.rows).toBe(mine.reduce((a, o) => a + Number(o.rows ?? 0), 0));
-      expect(s.objects).toBe(mine.length);
+  test("the summary has an all row for each act and for everything, and it is the sum of its asset classes where bytes are known", () => {
+    for (const act of new Set(summary.map((s) => s.act))) {
+      const mine = summary.filter((s) => s.act === act);
+      const all = mine.find((s) => s.asset_class === "all")!;
+      expect(all, String(act)).toBeTruthy();
+      expect(all.rows).toBe(mine.filter((s) => s.asset_class !== "all").reduce((a, s) => a + Number(s.rows), 0));
+      expect(all.bytes).toBe(mine.filter((s) => s.asset_class !== "all").reduce((a, s) => a + Number(s.bytes), 0));
     }
   });
 });
@@ -51,31 +56,48 @@ describe("what the screen says", () => {
     expect(fmtDuration(4320)).toBe("72 min");
   });
 
-  test("a cost that was not measured says so, and is never 0", () => {
-    expect(fmtCost(null)).toBe("not measured");
-    expect(fmtCost(0)).toBe("$0.00");
-    const pc = pipelineCompute(model);
-    expect(pc.costUsd, "some runs have no cost: the total is not measured").toBeNull();
-    expect(pc.reason).toMatch(/billing/);
-    expect(pc.seconds).toBe(runs.reduce((a, r) => a + Number(r.seconds), 0));
-    // With every run measured the cost is the sum.
-    const all = buildScale(stats, summary, runs.map((r) => ({ ...r, cost_usd: 1.5 })));
-    expect(pipelineCompute(all).costUsd).toBeCloseTo(7.5);
+  test("a cost is dollars where there is one; a run with none has no cost text; the total billed is the total line of scale_cost", () => {
+    expect(fmtCost(2.032845)).toBe("$2.03");
+    expect(pipelineCompute(model).seconds).toBe(runs.reduce((a, r) => a + Number(r.seconds), 0));
+    const total = costs.find((c) => c.kind === "total")!;
+    expect(billedTotal(model)).toBe(Number(total.cost_usd));
+    expect(fmtCost(billedTotal(model)!)).toMatch(/^\$\d+\.\d\d$/);
+    expect(billedTotal(buildScale(stats, summary, runs, []))).toBeNull();
+    // A step with its own bill shows it; a step of a run of several tasks shows the bill of the whole run, said so; a step with none, nothing.
+    const mine = model.runs.find((r) => r.costUsd !== null)!;
+    expect(runCost(mine)).toEqual({ text: fmtCost(mine.costUsd!), whole: false });
+    expect(runCost({ ...mine, costUsd: null, runCostUsd: 12.5, costScope: "run" })).toEqual({ text: "$12.50", whole: true });
+    expect(runCost({ ...mine, costUsd: null, runCostUsd: null })).toBeNull();
   });
 
-  test("the totals of an act are its asset classes added up", () => {
-    const t = actTotals(model, "registration");
-    expect(t.classes.length).toBeGreaterThan(1);
-    expect(t.bytes).toBe(summary.filter((s) => s.act === "registration").reduce((a, s) => a + Number(s.bytes), 0));
-    expect(actTotals(model, "nowhere").classes).toEqual([]);
-    expect(overall(model).reduce((a, c) => a + c.bytes, 0)).toBe(stats.reduce((a, o) => a + Number(o.bytes), 0));
+  test("each count says what it counts: pixels of a raster, tiles of a tile set, rows of a table", () => {
+    expect(countOf("raster", { rows: 255353, pixels: 4.1e9 })).toBe("4.1 B pixels");
+    expect(countOf("raster", { rows: 255353 })).toBe("255.4 K rows");
+    expect(countOf("tiles", { rows: 353310, tiles: 314514 })).toBe("314.5 K tiles");
+    expect(countOf("vector", { rows: 5238061 })).toBe("5.2 M rows");
+    expect(countOf("vector", { rows: 0 })).toBe("–");
+  });
+
+  test("the chip and the panel read the same all row, written one way", () => {
+    for (const act of ["all", "basin", "raster", "architecture"]) {
+      const t = totalsFor(model, act);
+      const row = summary.find((s) => s.act === (summary.some((x) => x.act === act) ? act : "all") && s.asset_class === "all")!;
+      expect(t.bytes, act).toBe(Number(row.bytes));
+      expect(t.rows).toBe(Number(row.rows));
+      expect(t.files).toBe(Number(row.files));
+      expect(fmtTotals(t)).toEqual({ size: fmtBytes(Number(row.bytes)), rows: `${fmtCount(Number(row.rows))} rows`, files: `${fmtCount(Number(row.files))} files` });
+    }
+    // The architecture act has no row of its own: it shows everything.
+    expect(totalsFor(model, "architecture").bytes).toBe(totalsFor(model, "all").bytes);
+    expect(totalsFor(model, "all").classes.map((c) => c.assetClass)).not.toContain("all");
   });
 });
 
 describe("a size beside a number comes from the tables", () => {
   test("each size key reads objects of the scale tables", () => {
     for (const k of Object.keys(SIZE_KEYS)) expect(sizeText(model, k), k).not.toBe("size not measured");
-    expect(sizeText(model, "tile")).toBe(`1 of ${Number(stats.find((o) => o.object === "strata.tiles_mvt")!.rows).toLocaleString("en-US")} tiles`);
+    const archive = stats.find((o) => o.object === "tiles/vector_basin.pmtiles")!;
+    expect(sizeText(model, "tile")).toBe(`1 of ${Number(archive.tiles).toLocaleString("en-US")} tiles`);
   });
 
   test("with no tables a size says it was not measured; it never says a number", () => {

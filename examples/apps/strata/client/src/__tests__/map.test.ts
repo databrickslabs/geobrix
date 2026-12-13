@@ -336,6 +336,21 @@ describe("the roads layer", () => {
   });
 });
 
+describe("the BLM outline", () => {
+  test("is a hairline over the whole basin and the full line only from the zoom where the survey notches can be read", () => {
+    for (const theme of ["dark", "light"] as const) {
+      const line = styleLayers(LAYER_DEFS.surface, theme).find((l) => l.id === "strata-surface-line") as { paint: { "line-width": [string, unknown, string, ...number[]] } };
+      const [, , , ...stops] = line.paint["line-width"];
+      const at = (z: number) => stops[stops.indexOf(z) + 1];
+      expect(at(5)).toBeLessThan(0.5);
+      expect(at(8)).toBeLessThan(1);
+      expect(at(12)).toBeGreaterThan(1.2);
+      expect(at(5)).toBeLessThan(at(8));
+      expect(at(8)).toBeLessThan(at(12));
+    }
+  });
+});
+
 describe("the style by theme", () => {
   test("the light theme draws with its darker colours and wider lines", async () => {
     const { PALETTE } = await import("../map/layers");

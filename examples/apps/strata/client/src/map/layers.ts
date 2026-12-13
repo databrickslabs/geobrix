@@ -282,7 +282,8 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
           id: "strata-surface-line",
           type: "line",
           ...base,
-          paint: { "line-color": ["case", hero, c.gold, c.mint], "line-opacity": theme === "light" ? 1 : 0.85, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6 * b, 12, 1.6 * b] },
+          // A hairline while the notches of the survey grid are under a pixel (the whole basin), and the full line from the zoom where they can be read.
+          paint: { "line-color": ["case", hero, c.gold, c.mint], "line-opacity": theme === "light" ? 1 : 0.85, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.3 * b, 8, 0.5 * b, 12, 1.6 * b] },
         },
       ];
     case "roads":

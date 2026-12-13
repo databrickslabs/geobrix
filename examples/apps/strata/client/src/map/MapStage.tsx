@@ -36,6 +36,8 @@ export interface MapStageProps {
   gauges?: GaugeFrame | null;
   visible: boolean;
   dimmed: boolean;
+  /** A note on the map for the step: shown with the step, outlined once. */
+  callout?: { text: string; box: [number, number, number, number] };
   /** A seam for tests; the real map is loaded on demand. */
   createController?: ControllerFactory;
   reducedMotion?: () => boolean;
@@ -62,7 +64,7 @@ const realController: ControllerFactory = (container, initial) => import("./cont
  * The map under every step. It loads the layers a step names, and applies them only if that step is still the
  * current one when the load finishes: the presenter can step past a slow load, and its layers never land.
  */
-export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
+export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "gray", requestId, loader, wellsAoi, gauges = null, visible, dimmed, callout, createController = realController, reducedMotion = prefersReducedMotion }: MapStageProps) {
   const host = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<MapController | null>(null);
   const [applied, setApplied] = useState<LayerState | null>(null);
@@ -131,6 +133,15 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
   useEffect(() => {
     controller?.setBasemap?.(basemapId);
   }, [controller, basemapId]);
+
+  // The note belongs to the step in view: a new request shows it again, from the start, and a step with none takes it away.
+  useEffect(() => {
+    if (!controller) return;
+    controller.setCallout?.(visible ? (callout ?? null) : null);
+    return () => controller.setCallout?.(null);
+    // The note is named by its text and its box.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controller, visible, requestId, callout?.text, callout?.box.join(",")]);
 
   useEffect(() => {
     controller?.setGauges(gauges);

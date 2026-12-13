@@ -375,7 +375,7 @@ describe("the agent panel", () => {
     const ask = vi.fn(async (_q: string) => ({ sql: "SELECT 1", text: "No wells matched.", columns: ["well_id", "slope_pct"], rows: [] as (string | null)[][] }));
     mount(<Agent overMap ask={ask} />);
     const box = container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(container.querySelector(".agent-followup")?.textContent).toContain("An empty table is a valid answer, and the agent says so.");
+    expect(container.querySelector(".agent-followup")?.textContent).toContain("An empty table is still a valid answer, and the agent says so.");
     await click(byText("button", /Ask it for this lease/));
     expect(box.value).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
     expect(ask).not.toHaveBeenCalled();

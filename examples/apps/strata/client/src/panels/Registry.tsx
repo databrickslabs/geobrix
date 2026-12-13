@@ -10,7 +10,7 @@ export function Registry() {
   const q = useQuery(queries, "registry", undefined, guard);
   return (
     <div className="card registry" data-state={q.status}>
-      <div className="table-wrap">
+      <div className="table-wrap" role="region" aria-label="The asset registry" tabIndex={0}>
         <table className="data-table">
           <caption className="visually-hidden">The asset registry</caption>
           <thead>
@@ -43,7 +43,7 @@ export function Registry() {
                   </td>
                   <td className="num">{fmtInt(r.parts_max)}</td>
                   <td className="num">{fmtInt(r.invalid_rows)}</td>
-                  <td>{r.fixes ? <code>{String(r.fixes)}</code> : "–"}</td>
+                  <td className="fixes">{r.fixes ? <code title={String(r.fixes)}>{String(r.fixes)}</code> : "–"}</td>
                 </tr>
               );
             })}

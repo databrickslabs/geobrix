@@ -35,6 +35,12 @@ export interface DrawerSource {
   lang: string;
 }
 
+export interface Callout {
+  text: string;
+  /** [west, south, east, north] of what the note is about. */
+  box: [number, number, number, number];
+}
+
 export interface Step {
   id: string;
   kind: StepKind;
@@ -49,6 +55,8 @@ export interface Step {
    * tiles of a recorded run must cover it. Tests keep a tile window that covers it, with a margin, at every stage size.
    */
   zoom_in?: View;
+  /** A note on the map: the text beside a box that is outlined once as the step opens (the notches of the survey grid, say). */
+  callout?: Callout;
   panel?: string;
   over_map?: boolean;
   /** `wide`: the panel uses the whole stage, two columns, with a compact heading (the engines and the agent). */

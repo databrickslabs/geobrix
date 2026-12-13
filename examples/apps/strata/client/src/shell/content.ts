@@ -64,6 +64,11 @@ export function validateActs(data: unknown, { explainers, fileExists }: Opts): s
         if (!Array.isArray(v.center) || v.center.length !== 2 || !v.center.every(isNum) || Math.abs(v.center[0]) > 180 || Math.abs(v.center[1]) > 90) problems.push(`${where}: zoom_in.center must be [lon, lat]`);
         if (!isNum(v.zoom) || v.zoom < 0 || v.zoom > 22) problems.push(`${where}: zoom_in.zoom must be between 0 and 22`);
       }
+      if (s.callout) {
+        const c = s.callout;
+        if (typeof c.text !== "string" || !c.text.trim()) problems.push(`${where}: callout.text must say something`);
+        if (!Array.isArray(c.box) || c.box.length !== 4 || !c.box.every(isNum) || c.box[0] >= c.box[2] || c.box[1] >= c.box[3]) problems.push(`${where}: callout.box must be [west, south, east, north]`);
+      }
       if (s.aoi_switch !== undefined && typeof s.aoi_switch !== "boolean") problems.push(`${where}: aoi_switch must be true or false`);
       if (s.lease !== undefined && s.lease !== "hero" && s.lease !== "escarpment") problems.push(`${where}: lease must be hero or escarpment`);
       if (s.skim !== undefined && typeof s.skim !== "boolean") problems.push(`${where}: skim must be true or false`);

@@ -23,6 +23,8 @@
 .data-table thead th { color: var(--text-faint); font-size: var(--fs-1); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
 .data-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .data-table tbody th { font-weight: 600; color: var(--text); }
+.data-table td.fixes { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
+.data-table td.fixes code { display: block; overflow: hidden; text-overflow: ellipsis; }
 .data-table .faint { color: var(--text-faint); }
 .data-table code { font-family: var(--mono); font-size: var(--fs-1); color: var(--text-muted); }
 .registry { padding: var(--space-3) var(--space-4); }
@@ -184,3 +186,6 @@
 
 /* A recorded run's tiles are a sample window of the archive: said in the corner where the map runs past it */
 .map-window-note { position: absolute; z-index: 2; top: var(--space-3); left: 50%; transform: translateX(-50%); margin: 0; padding: 2px var(--space-3); border-radius: 999px; border: 1px dashed var(--border-strong); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text-muted); font-size: var(--fs-1); pointer-events: none; white-space: nowrap; }
+
+/* A note on the map (a survey-grid notch, say): a small card above the box it is about */
+.map-callout { max-width: 260px; padding: var(--space-2) var(--space-3); border-radius: 10px; border: 1px solid var(--tint-examples, #e8c46a); background: color-mix(in srgb, var(--panel) 96%, transparent); color: var(--text); font-size: var(--fs-2); font-weight: 600; line-height: 1.3; text-align: left; pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,.28); }

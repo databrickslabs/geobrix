@@ -126,15 +126,32 @@ FROM {schema}.scale_change_polygons p CROSS JOIN a""",
         print(f"{name}: {len(rows)} rows")
 
 
+def registry_fixtures(profile: str, warehouse: str, schema: str) -> None:
+    """fixtures/queries/registry.json and monster.json: the app's own two queries (config/queries/registry.sql and monster.sql), run on the workspace as they are, with the
+    schema named in place of the parameter. The registry and the hero polygon's vertices at each level of detail are the pipeline's, not numbers made up here."""
+    import re
+
+    for name in ("registry", "monster"):
+        text = (ROOT / "config" / "queries" / f"{name}.sql").read_text()
+        text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+        text = re.sub(r"IDENTIFIER\(:strata_schema \|\| '\.(\w+)'\)", lambda m: f"{schema}.{m.group(1)}", text)
+        rows = run(profile, warehouse, text, typed=True)
+        (ROOT / "fixtures" / "queries" / f"{name}.json").write_text(json.dumps(rows, indent=1) + "\n")
+        print(f"{name}: {len(rows)} rows")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
+    ap.add_argument("--only", choices=["all", "scale", "raster", "screening", "scale-change", "registry"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--schema", default="geospatial_docs.strata")
     a = ap.parse_args()
     if a.only == "raster":
         raster_fixtures(a.profile, a.warehouse, a.schema)
+        return
+    if a.only == "registry":
+        registry_fixtures(a.profile, a.warehouse, a.schema)
         return
     if a.only == "scale-change":
         scale_change_fixtures(a.profile, a.warehouse, a.schema)

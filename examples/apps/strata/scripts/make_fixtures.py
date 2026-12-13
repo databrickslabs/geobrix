@@ -285,18 +285,48 @@ def write_archive(path: Path, tiles: dict, tile_type, compression, minzoom, maxz
     return size
 
 
+def real_federal_land():
+    """`{(z, x, y): features}` of the real `federal_land` layer (fixtures/federal_land.pmtiles, cut from the basin tiles the pipeline built by
+    scripts/extract_federal_land.py), in tile units; empty when the file is absent, and the synthetic parcels stay."""
+    path = OUT / "federal_land.pmtiles"
+    if not path.exists():
+        return {}
+    from pmtiles.reader import MmapSource, all_tiles
+
+    out = {}
+    with path.open("rb") as f:
+        for (z, x, y), data in all_tiles(MmapSource(f)):
+            out[(z, x, y)] = mapbox_vector_tile.decode(gzip.decompress(data))["federal_land"]["features"]
+    return out
+
+
+def with_real_land(z, x, y, data, real):
+    """The tile's bytes with its federal land the pipeline's own: the synthetic parcels are taken out and the real features put in, the other layers kept."""
+    layers = mapbox_vector_tile.decode(data) if data else {}
+    layers.pop("federal_land", None)
+    out = [{"name": n, "features": v["features"]} for n, v in layers.items()]
+    if (z, x, y) in real:
+        out.append({"name": "federal_land", "features": real[(z, x, y)]})
+    return mapbox_vector_tile.encode(out, default_options={"extents": EXTENT}) if out else None
+
+
 def build_vector():
     tiles = {}
     per_zoom = {}
+    real = real_federal_land()
     for z in VECTOR_ZOOMS:
         layers = layers_for_zoom(z)
         merc = {n: [{"geom": to_merc(f["geom"]), "props": f["props"]} for f in fs] for n, fs in layers.items()}
         count = 0
-        for t in mercantile.tiles(BASIN[0], BASIN[1], BASIN[2], BASIN[3], [z]):
-            data = mvt_tile(t.z, t.x, t.y, merc)
+        coords = {(t.z, t.x, t.y) for t in mercantile.tiles(BASIN[0], BASIN[1], BASIN[2], BASIN[3], [z])}
+        coords |= {k for k in real if k[0] == z}
+        for (tz, tx, ty) in sorted(coords):
+            data = mvt_tile(tz, tx, ty, merc)
+            if real:
+                data = with_real_land(tz, tx, ty, data, real)
             if data is None:
                 continue
-            tiles[zxy_to_tileid(t.z, t.x, t.y)] = gzip.compress(data, 9)
+            tiles[zxy_to_tileid(tz, tx, ty)] = gzip.compress(data, 9)
             count += 1
         per_zoom[z] = count
         print(f"  vector z{z}: {count} tiles")
@@ -712,17 +742,8 @@ def write_queries(per_zoom):
             "bbox_wkt": "POLYGON((-104.9 30.6,-102.8 30.6,-102.8 32.9,-104.9 32.9,-104.9 30.6))",
             "version": 1, "source_path": f"/Volumes/<catalog>/strata/raw/{layer}", "refreshed_at": "2026-12-11T09:00:00Z",
         })
-    dump("registry", registry)
+    # registry.json and monster.json are the pipeline's own rows, read from the workspace (fixtures_from_dev.py --only registry): they are not written here.
 
-    monster = []
-    for band in range(4):
-        monster.append({
-            "asset_id": "strata.federal_land", "feature_id": "blm-surface-hero", "layer": "federal_land",
-            "format": "FileGDB", "source_crs": "ESRI:102039", "vertices_max": hero_vertices, "band": band,
-            # The finest band is the source itself; the coarser ones are the bands built above.
-            "vertices": hero_vertices if band == 3 else npoints(MONSTER_BANDS[band]),
-        })
-    dump("monster", monster)
 
     dump("aoi_stats_preset", aoi_stats_preset())
 

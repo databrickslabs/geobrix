@@ -121,6 +121,8 @@ acts:
         explainer: reg-zoom
         view: { center: [-103.84, 32], zoom: 12.93 }
         layers: [surface, roads, wells]
+        # The notch of the BLM land at the state line is the survey grid of the source, not a rendering fault: outlined once as the step opens.
+        callout: { text: "BLM land follows the survey grid: each notch is a real half-mile section", box: [-103.8433, 32.0, -103.826, 32.006] }
       - id: reg-lods
         kind: architecture
         title: How the levels of detail were made

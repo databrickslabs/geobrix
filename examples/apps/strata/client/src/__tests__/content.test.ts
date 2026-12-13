@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { AOIS } from "../aoi";
-import { leaseQuestion } from "../panels/Agent";
+import { boldParts, leaseQuestion } from "../panels/Agent";
 import { diagrams } from "../registry";
 import { validateActs, validateExplainers } from "../shell/content";
 import { extractSnippet } from "../../../scripts/extract_sources.mjs";
@@ -112,10 +112,16 @@ describe("the engine lines and the agent question", () => {
     // {lease} becomes the name of the lease on the switch, so the question reads as the story says it.
     expect(leaseQuestion(f.prompt, AOIS.hero.label)).toBe("Wells in Lease A: basin floor on slopes over 10% inside watersheds whose gauges are falling.");
     expect(leaseQuestion(f.prompt, AOIS.escarpment.label)).toBe("Wells in Lease B: escarpment on slopes over 10% inside watersheds whose gauges are falling.");
-    // The note does not say which leases have a falling gauge near them: that follows the telemetry, not the copy.
-    expect(f.note).toBe("Which gauges are falling changes with the telemetry. An empty table is a valid answer, and the agent says so.");
+    // The trend is pinned to the replay file, so the note says the answer holds from run to run; it does not say which leases have a falling gauge near them.
+    expect(f.note).toBe("The falling gauges are pinned to the replay file, so the answer is the same on every run. An empty table is still a valid answer, and the agent says so.");
     expect(f.note).not.toMatch(/either lease/);
     expect(f.prompt).not.toBe(explainers["agent-genie"].prompt);
+  });
+
+  test("Genie's markdown bold is drawn bold, and no raw asterisks are left on screen", () => {
+    const html = renderToStaticMarkup(createElement("p", null, ...boldParts("Wells on **steep** slopes: **3** of them, **unclosed")));
+    expect(html).toBe("<p>Wells on <strong>steep</strong> slopes: <strong>3</strong> of them, unclosed</p>");
+    expect(html).not.toContain("*");
   });
 
   test("an empty line or prompt is a problem", () => {

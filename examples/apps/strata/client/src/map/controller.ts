@@ -63,6 +63,8 @@ export interface MapController {
   moveTo(view: View, jump: boolean, padding?: Padding): void;
   /** The drawn area and the outline being drawn; a fake in a test may leave it out. */
   setDrawing?(view: DrawingView): void;
+  /** A note beside a box that is outlined once; null takes it away. A fake may leave it out. */
+  setCallout?(callout: { text: string; box: [number, number, number, number] } | null): void;
   /** The screened cell to outline brightly (null for none); a fake may leave it out. */
   setPickedCell?(cellId: string | null): void;
   /** Where the swipe handle is, as a share of the map's width from the left: the older flight shows to its left. A fake may leave it out. */
@@ -402,6 +404,36 @@ export const createMapController: ControllerFactory = async (container, initial)
   }
   /** A point left of the swipe handle is over the older flight, which hides the change polygons: they are not there to be hovered. */
   const hiddenByCompare = (point: MapPoint): boolean => !!cmp && point.x < cmpSplit * container.clientWidth;
+  // A note on the map: the box it is about is outlined (the line shows, and settles back, twice as the step opens) and the text sits above it.
+  const CALLOUT_SOURCE = "strata-callout";
+  let calloutMarker: maplibregl.Marker | null = null;
+  let calloutTimers: number[] = [];
+  function showCallout(next: { text: string; box: [number, number, number, number] } | null): void {
+    for (const t of calloutTimers) window.clearTimeout(t);
+    calloutTimers = [];
+    calloutMarker?.remove();
+    calloutMarker = null;
+    if (map.getLayer(`${CALLOUT_SOURCE}-line`)) map.removeLayer(`${CALLOUT_SOURCE}-line`);
+    if (map.getSource(CALLOUT_SOURCE)) map.removeSource(CALLOUT_SOURCE);
+    delete container.dataset.callout;
+    if (!next) return;
+    const apply = () => {
+      const [w, s, e, n] = next.box;
+      map.addSource(CALLOUT_SOURCE, { type: "geojson", data: { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] } } } as never);
+      map.addLayer({ id: `${CALLOUT_SOURCE}-line`, type: "line", source: CALLOUT_SOURCE, paint: { "line-color": PALETTE[drawTheme].gold, "line-width": 2.5, "line-opacity": 0, "line-opacity-transition": { duration: prefersReducedMotion() ? 0 : 500, delay: 0 } } } as never);
+      const el = document.createElement("div");
+      el.className = "map-callout";
+      el.setAttribute("role", "note");
+      el.textContent = next.text;
+      calloutMarker = new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -8] }).setLngLat([(w + e) / 2, n]).addTo(map);
+      container.dataset.callout = next.text;
+      // The box lights up, settles, lights up again and goes: once, as the step opens.
+      const set = (v: number) => map.getLayer(`${CALLOUT_SOURCE}-line`) && map.setPaintProperty(`${CALLOUT_SOURCE}-line`, "line-opacity", v);
+      for (const [at, v] of [[250, 1], [1500, 0.25], [2300, 1], [3600, 0]] as const) calloutTimers.push(window.setTimeout(() => set(v), at));
+    };
+    if (loaded) apply();
+    else void ready.then(apply);
+  }
   let changeById = new Map<string, ChangeRow>();
   let viewshedRow: ViewshedRow | null = null;
   let viewshedInfo: TilesetInfo | null = null;
@@ -675,13 +707,13 @@ export const createMapController: ControllerFactory = async (container, initial)
     container.dataset.styleLayers = (map.getStyle()?.layers ?? []).map((l) => l.id).join(",");
   }
 
-  /** The basemap goes under the first data layer, so a layer added later is above it and one added before is too. */
+  /** The basemap goes under the first layer of the map, whichever it is (a data layer, or the callout outline), so a layer added later is above it and one added before is too. */
   function placeBasemap(): void {
     if (!loaded || !basemap) return;
     if (map.getLayer(BASEMAP_LAYER)) map.removeLayer(BASEMAP_LAYER);
     if (map.getSource(BASEMAP_SOURCE)) map.removeSource(BASEMAP_SOURCE);
     map.addSource(BASEMAP_SOURCE, basemapSource(basemap) as never);
-    const below = styleIds.find((id) => map.getLayer(id));
+    const below = (map.getStyle()?.layers ?? []).find((l) => l.id !== BASEMAP_LAYER)?.id;
     map.addLayer({ id: BASEMAP_LAYER, type: "raster", source: BASEMAP_SOURCE }, below);
     mark();
   }
@@ -727,6 +759,9 @@ export const createMapController: ControllerFactory = async (container, initial)
       else map.flyTo(plan.options);
     },
     setDrawing,
+    setCallout(next) {
+      showCallout(next);
+    },
     setPickedCell(cellId) {
       pickedCell = cellId;
       showPicked();

@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { AOIS, aoiChoice, currentDrawn, drawnAoi } from "../aoi";
 import { explainers } from "../data";
 import type { PanelProps } from "../registry";
@@ -25,6 +25,11 @@ const held: { question: string | null; answer: GenieAnswer | null; error: string
 export function resetAgent(): void {
   held.question = held.answer = held.error = null;
   setLiveNote(STEP, "genie-sql", null);
+}
+
+/** Genie writes markdown: `**word**` is drawn bold, and no raw asterisks reach the screen. */
+export function boldParts(text: string): ReactNode[] {
+  return text.split(/\*\*(.+?)\*\*/gs).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part.replace(/\*\*/g, "")));
 }
 
 /** The follow-up question for a lease: the template's `{lease}` is the name the switch shows, such as "Lease B: escarpment". */
@@ -104,12 +109,12 @@ export function Agent({ ask = askGenie }: PanelProps & { ask?: typeof askGenie }
             {error}
           </p>
         )}
-        {answer && !answer.error && answer.text && <p className="agent-text">{answer.text}</p>}
+        {answer && !answer.error && answer.text && <p className="agent-text">{boldParts(answer.text)}</p>}
       </div>
       <div className="card agent-result" aria-live="polite">
         {answer && !answer.error && answer.columns.length > 0 ? (
           <>
-            <div className="table-wrap">
+            <div className="table-wrap" role="region" aria-label="Genie&apos;s answer" tabIndex={0}>
               <table className="data-table agent-table">
                 <caption className="visually-hidden">Genie's answer</caption>
                 <thead>

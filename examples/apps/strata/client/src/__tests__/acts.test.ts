@@ -84,12 +84,24 @@ describe("validateActs", () => {
     ["an AOI switch that is not a flag", { aoi_switch: "yes" }, /aoi_switch/],
     ["a skim that is not a flag", { skim: "yes" }, /skim must be true or false/],
     ["a skim that is a number", { skim: 1 }, /skim/],
+    ["a callout with no words", { callout: { text: " ", box: [-104, 32, -103, 33] } }, /callout\.text/],
+    ["a callout box that is not west, south, east, north", { callout: { text: "x", box: [-103, 32, -104, 33] } }, /callout\.box/],
   ];
 
   test.each(patches)("rejects %s", (_name, patch, re) => {
     const bad = { acts: [{ ...ok.acts[0], steps: [{ ...ok.acts[0].steps[0], ...patch }] }] };
     const problems = validateActs(bad, { explainers: {}, fileExists: (f: string) => f !== "gone.py" });
     expect(problems.join("\n")).toMatch(re);
+  });
+
+  test("the survey-grid callout is on the Registration zoom step, once, and its box sits inside the step's view of the Lease A land", () => {
+    const withCallout = acts.acts.flatMap((x: { steps: { id: string; callout?: { text: string; box: number[] } }[] }) => x.steps).filter((x: { callout?: unknown }) => x.callout);
+    expect(withCallout.map((x: { id: string }) => x.id)).toEqual(["reg-zoom"]);
+    const c = withCallout[0].callout;
+    expect(c.text).toBe("BLM land follows the survey grid: each notch is a real half-mile section");
+    // Half a mile is about 0.0072 degrees of latitude: the box is some sections wide, not a county.
+    expect(c.box[3] - c.box[1]).toBeLessThan(0.02);
+    expect(c.box[2] - c.box[0]).toBeLessThan(0.03);
   });
 
   test("accepts a skim flag, true or false", () => {

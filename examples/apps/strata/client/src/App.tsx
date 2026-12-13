@@ -191,6 +191,7 @@ export function App() {
           gauges={gauges.frame}
           visible={mapVisible}
           dimmed={step.kind === "panel"}
+          callout={step.callout}
         />
         <StrataCtx.Provider value={strata}>
           {step.kind === "architecture" && <ArchitectureStep {...common} />}

@@ -398,7 +398,7 @@ agent-genie:
   followup:
     label: Ask it for this lease
     prompt: Wells in {lease} on slopes over 10% inside watersheds whose gauges are falling.
-    note: Which gauges are falling changes with the telemetry. An empty table is a valid answer, and the agent says so.
+    note: The falling gauges are pinned to the replay file, so the answer is the same on every run. An empty table is still a valid answer, and the agent says so.
   claims:
     - text: Genie lets users ask data questions in natural language, with answers grounded in the organization's data and governed through Unity Catalog.
       source: https://docs.databricks.com/aws/en/genie/

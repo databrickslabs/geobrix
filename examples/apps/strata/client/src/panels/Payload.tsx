@@ -13,7 +13,7 @@ export function Payload() {
   const now = useNow();
   return (
     <div className="card payload" data-state={q.status}>
-      <div className="table-wrap">
+      <div className="table-wrap" role="region" aria-label="The newest readings in telemetry_raw" tabIndex={0}>
         <table className="data-table payload-table">
           <caption className="visually-hidden">The newest readings in telemetry_raw</caption>
           <thead>

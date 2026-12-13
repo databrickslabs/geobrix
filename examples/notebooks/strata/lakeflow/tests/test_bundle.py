@@ -204,6 +204,8 @@ def test_the_scale_parts_match_the_tier_and_run_after_the_manifest():
     assert tasks["scale_sdp_silver"]["pipeline_task"]["pipeline_id"] == "${resources.pipelines.strata_lf_pipeline.id}"
     assert {d["task_key"] for d in tasks["scale_screening"]["depends_on"]} == {"scale_load", "scale_sdp_silver"}
     assert "depends_on" not in tasks["scale_telemetry_backfill"] and tasks["scale_telemetry_backfill"]["spark_python_task"]["python_file"] == "./ingest/usgs_backfill.py"
+    assert _param(tasks["scale_telemetry_backfill"], "--usgs-api-key-secret") == "${var.usgs_api_key_secret}"
+    assert BUNDLE["variables"]["usgs_api_key_secret"]["default"] == "strata/usgs-api-key"
     change = sorted((k for k in tasks if re.fullmatch(r"scale_change_p\d+", k)), key=lambda k: int(k.rsplit("p", 1)[1]))
     assert [int(_param(tasks[k], "--part")) for k in change] == list(range(1, len(change) + 1))
     assert {_param(tasks[k], "--parts") for k in change} == {str(len(change))} and {_param(tasks[k], "--step") for k in change} == {"derive"}

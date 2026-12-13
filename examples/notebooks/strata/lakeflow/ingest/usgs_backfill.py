@@ -10,7 +10,8 @@ The `scale_telemetry_backfill` task of the `strata_lf_scale` job (`--scale core`
             the requests and the rows and bytes it expects, and writes nothing: the price of the backfill before it runs.
 2. `fetch`  each window as one gzipped JSON-lines file in `raw/scale/usgs_iv/<site>/` (`continuous` items, `properties=time,value`), written
             whole to the Volume. A window already on the Volume is kept, so a part that stops is run again and fetches only what is missing.
-            The API answers 429 with a `Retry-After` past its hourly limit: the fetch waits that long. `USGS_API_KEY` raises the limit.
+            The requests are paced to the API's hourly limit; a 429 `Retry-After` is waited out. The API key (the secret the bundle
+            variable `usgs_api_key_secret` names, read with dbutils.secrets) raises the limit to 1,000 requests an hour.
 A run that lands windows ends green and prints `BACKFILL k of N windows landed; n remain; rerun scale_telemetry_backfill` (also in
 `raw/scale/usgs_iv/_backfill_state.json`); it fails only when it lands nothing (the API refuses every request) or on an error.
 
@@ -85,22 +86,68 @@ class RateLimited(RuntimeError):
     """The API asks for a wait longer than the part waits: the fetch stops, what landed is loaded, and the part fails with a Fix."""
 
 
-class Api:
-    """GET of the Water Data API with the waits it asks for. `get(url, params)` is a test seam (returns `(status, headers, json)`)."""
+# The API's keys are api.data.gov keys (https://api.waterdata.usgs.gov/docs/ogcapi/keys/): sent as the `X-Api-Key` header (or the `api_key`
+# query parameter, which this module never uses, so a key is never part of a URL). api.data.gov's default limit for a key is 1,000 requests
+# an hour (https://api.data.gov/docs/developer-manual/, "Web Service Rate Limits"); each response states the limit in `X-RateLimit-Limit`.
+# Without a key the limit is counted by IP address, and a Serverless egress address is shared: on dev it gave about 150 requests an hour.
+KEYED_LIMIT_PER_HOUR = 1000
+KEY_HEADER = "X-Api-Key"
+DEFAULT_SECRET = "strata/usgs-api-key"
 
-    def __init__(self, get=None, sleep=time.sleep, max_wait_s=900, tries=6):
+
+def redact(text, key):
+    """`text` with the key, and any `api_key=` value, replaced: for every line printed and every error raised."""
+    import re
+
+    out = str(text)
+    if key:
+        out = out.replace(key, "<redacted>")
+    return re.sub(r"(api_key=)[^&\s'\"]+", r"\1<redacted>", out)
+
+
+def read_key(secret, dbutils=None, env=os.environ):
+    """`(key, line)`: the API key of the secret `scope/key` (read at run time with dbutils.secrets), else `USGS_API_KEY`, else None. `line`
+    says where the key came from, or that there is none and the Fix; it never holds the key."""
+    secret = (secret or "").strip()
+    if secret:
+        scope, _, name = secret.partition("/")
+        try:
+            if dbutils is None:
+                from databricks.sdk.runtime import dbutils  # noqa: F811 - the task's own dbutils on Databricks
+            key = dbutils.secrets.get(scope=scope, key=name)
+            if key:
+                return key, f"KEY the Water Data API key is the secret {secret}: {KEYED_LIMIT_PER_HOUR:,} requests an hour"
+        except Exception as exc:  # noqa: BLE001 - a missing scope or key: the backfill runs anonymously
+            why = type(exc).__name__
+        else:
+            why = "empty"
+    else:
+        why = "no secret named"
+    if env.get("USGS_API_KEY"):
+        return env["USGS_API_KEY"], "KEY the Water Data API key is USGS_API_KEY"
+    return None, (f"KEY no Water Data API key ({why}): the backfill runs anonymously, at the shared hourly limit. Fix: store the key as the "
+                  f"secret {secret or DEFAULT_SECRET} (databricks secrets put-secret) or set the bundle variable usgs_api_key_secret.")  # fmt: skip
+
+
+class Api:
+    """GET of the Water Data API with the waits it asks for, paced to its hourly limit. `get(url, params, headers)` is a test seam
+    (returns `(status, headers, json)`). The key goes in the `X-Api-Key` header only; every error and line is redacted."""
+
+    def __init__(self, get=None, sleep=time.sleep, max_wait_s=900, tries=6, key=None, clock=time.monotonic):
         self._get = get or self._requests_get
-        self.sleep, self.max_wait_s, self.tries = sleep, max_wait_s, tries
+        self.sleep, self.max_wait_s, self.tries, self.key, self.clock = sleep, max_wait_s, tries, key, clock
         self.requests = 0
+        # pacing: one request every 3600 / limit seconds, the limit the last response stated (the keyed default until one has)
+        self.limit = KEYED_LIMIT_PER_HOUR
+        self._next = 0.0
+        import threading
+
+        self._lock = threading.Lock()
 
     @staticmethod
-    def _requests_get(url, params):
+    def _requests_get(url, params, headers):
         import requests
 
-        headers = dict(UA)
-        key = os.environ.get("USGS_API_KEY")
-        if key:
-            headers["X-Api-Key"] = key
         r = requests.get(url, params=params, headers=headers, timeout=180)
         try:
             body = r.json()
@@ -108,28 +155,54 @@ class Api:
             body = None
         return r.status_code, r.headers, body
 
+    def _headers(self):
+        h = dict(UA)
+        if self.key:
+            h[KEY_HEADER] = self.key
+        return h
+
+    def _pace(self):
+        with self._lock:
+            now = self.clock()
+            start = max(now, self._next)
+            self._next = start + 3600.0 / max(1, self.limit)
+        if start > now:
+            self.sleep(start - now)
+
+    def _note_limit(self, headers):
+        try:
+            self.limit = int((headers or {}).get("x-ratelimit-limit") or (headers or {}).get("X-RateLimit-Limit") or self.limit)
+        except (TypeError, ValueError):
+            pass
+
     def get(self, url, params=None):
         from urllib.parse import urlparse
 
         if urlparse(url).hostname != API_HOST or not url.startswith("https://"):
-            raise RuntimeError(f"{url} is not an https link on {API_HOST}")
+            raise RuntimeError(redact(f"{url} is not an https link on {API_HOST}", self.key))
         for attempt in range(self.tries):
+            self._pace()
             self.requests += 1
-            status, headers, body = self._get(url, params)
+            try:
+                status, headers, body = self._get(url, params, self._headers())
+            except Exception as exc:  # noqa: BLE001 - a transport error: its text can echo the request, so it is redacted
+                raise RuntimeError(redact(f"GET {url}: {type(exc).__name__}: {exc}", self.key)) from None
+            self._note_limit(headers)
             if status == 200:
                 return body
             if status == 429:
                 wait = float((headers or {}).get("retry-after") or (headers or {}).get("Retry-After") or 60)
                 if wait > self.max_wait_s:
-                    raise RateLimited(f"the Water Data API asks to wait {wait:.0f} s (its hourly limit). Fix: run the part again later, or set USGS_API_KEY.")
+                    fix = "run the part again later" + ("" if self.key else ", or store the API key (bundle variable usgs_api_key_secret)")
+                    raise RateLimited(f"the Water Data API asks to wait {wait:.0f} s (its hourly limit). Fix: {fix}.")
                 say(f"... the Water Data API's hourly limit: waiting {wait:.0f} s (attempt {attempt + 1})")
                 self.sleep(wait + 1)
                 continue
             if status in (500, 502, 503, 504):
                 self.sleep(10 * (attempt + 1))
                 continue
-            raise RuntimeError(f"GET {url} {params}: HTTP {status}: {str(body)[:300]}")
-        raise RuntimeError(f"GET {url} {params}: no answer after {self.tries} tries")
+            raise RuntimeError(redact(f"GET {url} {params}: HTTP {status}: {str(body)[:300]}", self.key))
+        raise RuntimeError(redact(f"GET {url} {params}: no answer after {self.tries} tries", self.key))
 
     def pages(self, url, params):
         """Every feature of an items request, following the `next` links."""
@@ -442,6 +515,7 @@ def parse_args(argv=None):
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--force", nargs="?", const="true", default="false", help="fetch every window again")
     ap.add_argument("--dry-run", nargs="?", const="true", default="false", help="plan and price the backfill, write nothing")
+    ap.add_argument("--usgs-api-key-secret", default=DEFAULT_SECRET, help="the secret scope/key of the Water Data API key; empty runs anonymously")
     return ap.parse_args(argv)
 
 
@@ -467,10 +541,12 @@ def main(argv=None, root=None):
     c = _config.cfg_from_args(ns)
     root = root or f"/Volumes/{c['catalog']}/{c['schema']}/{c['volume']}"
     cut = replay_start(f"{root}/replay") or (datetime.now(timezone.utc) - timedelta(days=1))
-    api = Api()
+    key, line = read_key(ns.usgs_api_key_secret)
+    say(line)
+    api = Api(key=key)
     t0 = time.time()
     ws = plan(api, cut, PARAMETERS)
-    p = price(ws, workers=ns.workers)
+    p = price(ws, workers=ns.workers, limit_per_hour=api.limit if key else 150)
     say(f"PLAN {p['sites']} gauges, {p['requests']} windows (requests), at most {p['rows_max']:,} readings up to {cut:%Y-%m-%d %H:%M}Z; "
         f"about {p['landed_gb']:.2f} GB landed and {p['delta_gb']:.2f} GB in Delta (bronze and silver); fetch about {p['fetch_minutes']:.0f} min, "
         f"${p['fetch_usd']:.2f} ({api.requests} requests to plan, {time.time() - t0:.0f}s)")  # fmt: skip

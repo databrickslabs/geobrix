@@ -31,7 +31,8 @@ class FakeApi:
     def __init__(self, limited=False):
         self.limited, self.calls = limited, []
 
-    def __call__(self, url, params):
+    def __call__(self, url, params, headers=None):
+        self.headers = headers
         self.calls.append((url, dict(params or {})))
         if self.limited:
             self.limited = False
@@ -81,8 +82,8 @@ def test_429_waits_the_retry_after_and_a_long_wait_is_a_fix():
     waited = []
     api = B.Api(get=FakeApi(limited=True), sleep=waited.append)
     assert api.get(f"{B.API}/collections/monitoring-locations/items", {"county_code": "301"})["features"]
-    assert waited == [8.0] and api.requests == 2
-    api = B.Api(get=lambda u, p: (429, {"retry-after": "99999"}, None), sleep=lambda s: None)
+    assert waited[0] == 8.0 and api.requests == 2  # the Retry-After (then the pacing of the next request)
+    api = B.Api(get=lambda u, p, h=None: (429, {"retry-after": "99999"}, None), sleep=lambda s: None)
     with pytest.raises(B.RateLimited, match="Fix"):
         api.get(f"{B.API}/collections/continuous/items", {})
     with pytest.raises(RuntimeError, match="not an https link"):
@@ -134,7 +135,7 @@ def test_a_long_wait_stops_the_fetch_and_keeps_what_landed(tmp_path):
     ws = [w for w in B.plan(api, datetime(2026, 12, 11, tzinfo=UTC), PARAMETERS) if w["site"] == "USGS-A"][:6]
     calls = {"n": 0}
 
-    def get(url, params):
+    def get(url, params, headers=None):
         calls["n"] += 1
         return fake(url, params) if calls["n"] <= 2 else (429, {"retry-after": "99999"}, None)
 
@@ -217,3 +218,61 @@ def test_load_appends_only_readings_the_table_does_not_hold(spark, tmp_path):
         assert B.new_readings(spark, raw, B.raw_rows(spark, B.manifest_rows(ws, str(tmp_path)), datetime(2026, 12, 13))).count() == 0
     finally:
         spark.sql(f"DROP TABLE IF EXISTS {raw}")
+
+
+SECRET = "k3y-Value-0123456789"
+
+
+class FakeSecrets:
+    def __init__(self, value=None):
+        self.value = value
+
+    def get(self, scope, key):
+        if (scope, key) != ("strata", "usgs-api-key") or self.value is None:
+            raise RuntimeError("Secret does not exist with scope: strata and key: usgs-api-key")
+        return self.value
+
+
+def test_the_key_comes_from_the_secret_and_its_absence_is_one_line_with_a_fix():
+    import types
+
+    key, line = B.read_key("strata/usgs-api-key", dbutils=types.SimpleNamespace(secrets=FakeSecrets(SECRET)), env={})
+    assert key == SECRET and "strata/usgs-api-key" in line and SECRET not in line
+    key, line = B.read_key("strata/usgs-api-key", dbutils=types.SimpleNamespace(secrets=FakeSecrets(None)), env={})
+    assert key is None and "anonymously" in line and "Fix" in line
+    assert B.read_key("", dbutils=None, env={})[0] is None
+
+
+def test_the_key_goes_in_the_header_and_never_in_a_url_or_an_error():
+    fake = FakeApi()
+    api = B.Api(get=fake, sleep=lambda s: None, key=SECRET)
+    api.get(f"{B.API}/collections/monitoring-locations/items", {"county_code": "301"})
+    url, params = fake.calls[-1]
+    assert fake.headers[B.KEY_HEADER] == SECRET and SECRET not in url and SECRET not in str(params)
+    # an error whose text echoes the request (a transport error, a body that quotes the URL) is redacted
+
+    def boom(url, params, headers):
+        raise ConnectionError(f"failed {url}?api_key={SECRET}&x=1 with {headers}")
+
+    with pytest.raises(RuntimeError) as e:
+        B.Api(get=boom, sleep=lambda s: None, key=SECRET).get(f"{B.API}/collections/continuous/items", {})
+    assert SECRET not in str(e.value) and "<redacted>" in str(e.value)
+    bad = B.Api(get=lambda u, p, h: (400, {}, {"error": f"bad key {SECRET}"}), sleep=lambda s: None, key=SECRET)
+    with pytest.raises(RuntimeError) as e:
+        bad.get(f"{B.API}/collections/continuous/items", {})
+    assert SECRET not in str(e.value)
+    assert B.redact(f"https://x/y?api_key={SECRET}&f=json", None) == "https://x/y?api_key=<redacted>&f=json"
+
+
+def test_requests_are_paced_to_the_limit_the_api_states():
+    t = {"now": 0.0}
+    slept = []
+
+    def sleep(s):
+        slept.append(s)
+        t["now"] += s
+
+    api = B.Api(get=lambda u, p, h: (200, {"X-RateLimit-Limit": "1000"}, {"features": [], "links": []}), sleep=sleep, clock=lambda: t["now"])
+    for _ in range(3):
+        api.get(f"{B.API}/collections/continuous/items", {})
+    assert api.limit == 1000 and [round(s, 2) for s in slept] == [3.6, 3.6]  # 3,600 s / 1,000 requests

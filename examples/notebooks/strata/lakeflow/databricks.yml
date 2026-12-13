@@ -101,6 +101,9 @@ variables:
   scale: {default: hero}
   # "true" makes a scale part fetch every file again, whatever is on the Volume; otherwise it fetches what is missing or fails its check.
   scale_force: {default: "false"}
+  # The secret (scope/key) that holds the USGS Water Data API key of the telemetry backfill: 1,000 requests an hour with it. Empty, or a
+  # secret that is not there, runs the backfill anonymously at the shared hourly limit (the task prints a Fix).
+  usgs_api_key_secret: {default: "strata/usgs-api-key"}
   # The 3DEP 1 m squares (x60y355,...) whose slope tiles the slope parts make again, after those squares' tiles were landed again.
   scale_redo_squares: {default: ""}
   # The Serverless performance target of strata_lf_scale: STANDARD (cost-optimized, the default) or PERFORMANCE_OPTIMIZED.
@@ -1225,6 +1228,8 @@ resources:
               - ${var.scale}
               - "--force"
               - ${var.scale_force}
+              - "--usgs-api-key-secret"
+              - ${var.usgs_api_key_secret}
           environment_key: scale_env
         # Every lease-sized cell of the footprint screened in one statement on the SQL warehouse: scale_screening, scale_screening_aoi,
         # scale_screening_run and the function scale_screened; read back on RT and synced to Lakebase.

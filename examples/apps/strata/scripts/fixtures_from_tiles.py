@@ -1,0 +1,186 @@
+"""Cut the raster fixture archives out of the real tile archives of a workspace, read-only: a sample window around every view that shows them.
+
+    .venv-spatial/bin/python examples/apps/strata/scripts/fixtures_from_tiles.py --profile <cli profile> [--volume /Volumes/<catalog>/<schema>/data]
+
+For each tileset below it reads the real archive (`<volume>/tiles/<name>.pmtiles`, copied with the Databricks CLI) and writes
+`fixtures/<name>.pmtiles` with the tiles that meet the window of every step of `content/acts.yaml` that draws the tileset: the step's
+planned view and its `zoom_in` at 1920 x 1080 (the `fit` bounds when it has them), three times as wide for a pitched view, and a margin
+of one tile.
+The window keeps the archive's own zooms from its lowest up to two past the view's; while the cut is over the 2 MB budget its
+highest zoom is dropped. The tiles are the archive's own bytes. The metadata says it is a sample window (`strata_window`, which the app
+reads, and `strata_fixture`, which tells `make_fixtures.py` it is a real cut), so a fixture run that pans past it shows the app's
+sample-window note, not a fault.
+
+It also copies the product downloads, `fixtures/products/<aoi>_<kind>.tif`, from `<products>/<aoi>/<kind>.tif` for each row of
+`fixtures/queries/aoi_products.json` whose real file is under `--products-max-mb` (default 2), and leaves the stand-in in place otherwise. `scripts/make_fixtures.py`
+does not overwrite a cut archive (see its `--synthetic`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import tempfile
+from pathlib import Path
+
+import mercantile
+import yaml
+from pmtiles.reader import MmapSource, Reader, all_tiles
+from pmtiles.tile import zxy_to_tileid
+from pmtiles.writer import Writer
+
+ROOT = Path(__file__).resolve().parents[1]
+BUDGET = 2_000_000
+VIEWPORT = (1920, 1080)
+# The tilesets cut from the real archives, and the layer ids of content/acts.yaml that draw each (client/src/map/layers.ts).
+TILESETS = {
+    "terrain": ("terrain", "relief"),
+    "naip": ("imagery",),
+    "naip_2012": ("naip2012",),
+    "change": ("change",),
+    "viewshed": ("viewshed",),
+    "contours": ("contours", "isobands"),
+}
+MARK = "strata_fixture"
+
+
+def view_bounds(view: dict) -> tuple[float, float, float, float]:
+    """The ground a step's view shows at 1920 x 1080 (MapLibre zoom: 512-pixel tiles), its `fit` bounds when it has them."""
+    if "fit" in view:
+        w, s, e, n = view["fit"]["bounds"]
+    else:
+        lon, lat = view["center"]
+        z = float(view["zoom"])
+        world = 512 * 2**z
+        half_w = VIEWPORT[0] / 2 / world * 360
+        y = math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+        dy = VIEWPORT[1] / 2 / world * 2 * math.pi
+        w, e = lon - half_w, lon + half_w
+        s, n = math.degrees(2 * math.atan(math.exp(y - dy)) - math.pi / 2), math.degrees(2 * math.atan(math.exp(y + dy)) - math.pi / 2)
+    if view.get("pitch"):
+        cx, cy, hw, hh = (w + e) / 2, (s + n) / 2, (e - w) / 2, (n - s) / 2
+        w, e, s, n = cx - 3 * hw, cx + 3 * hw, cy - 3 * hh, cy + 3 * hh
+    return w, s, e, n
+
+
+def windows(acts: list, layer_ids: tuple) -> list[tuple[tuple[float, float, float, float], float]]:
+    """`(bounds, zoom)` of every step view that draws one of `layer_ids`."""
+    out = []
+    for a in acts:
+        for s in a["steps"]:
+            if s.get("view") and set(s.get("layers") or []) & set(layer_ids):
+                for v in (s["view"], s.get("zoom_in")):
+                    if v:
+                        out.append((view_bounds(v), float(v.get("fit", {}).get("maxZoom", v["zoom"]))))
+    return out
+
+
+def cut(src: Path, wins: list, name: str) -> tuple[dict, dict, dict, int]:
+    """The tiles of `src` inside the windows, the header and metadata, and the highest zoom kept."""
+    with src.open("rb") as f:
+        r = Reader(MmapSource(f))
+        header, meta = r.header(), r.metadata()
+        zmin, zmax = header["min_zoom"], header["max_zoom"]
+        want = set()
+        for (w, s, e, n), vz in wins:
+            top = min(zmax, int(math.ceil(vz)) + 2)
+            for z in range(zmin, top + 1):
+                for t in mercantile.tiles(w, s, e, n, [z]):
+                    for dx in (-1, 0, 1):  # a margin of one tile
+                        for dy in (-1, 0, 1):
+                            x, y = t.x + dx, t.y + dy
+                            if 0 <= x < 2**z and 0 <= y < 2**z:
+                                want.add((z, x, y))
+        tiles = {k: v for k, v in all_tiles(MmapSource(f)) if k in want}
+    top = max((k[0] for k in tiles), default=zmin)
+    while sum(len(v) for v in tiles.values()) > BUDGET * 0.97 and top > zmin:
+        tiles = {k: v for k, v in tiles.items() if k[0] < top}
+        top -= 1
+    return tiles, header, meta, top
+
+
+def write(path: Path, tiles: dict, header: dict, meta: dict, top: int, wins: list) -> int:
+    boxes = [mercantile.bounds(x, y, z) for z, x, y in tiles]
+    west, south = min(b.west for b in boxes), min(b.south for b in boxes)
+    east, north = max(b.east for b in boxes), max(b.north for b in boxes)
+    zmin = min(k[0] for k in tiles)
+    with path.open("wb") as f:
+        w = Writer(f)
+        for (z, x, y), data in sorted(tiles.items(), key=lambda kv: zxy_to_tileid(*kv[0])):
+            w.write_tile(zxy_to_tileid(z, x, y), data)
+        w.finalize(
+            {
+                "version": 3,
+                "tile_type": header["tile_type"],
+                "tile_compression": header["tile_compression"],
+                "min_lon_e7": int(west * 1e7),
+                "min_lat_e7": int(south * 1e7),
+                "max_lon_e7": int(east * 1e7),
+                "max_lat_e7": int(north * 1e7),
+                "center_zoom": zmin,
+                "center_lon_e7": int((west + east) / 2 * 1e7),
+                "center_lat_e7": int((south + north) / 2 * 1e7),
+            },
+            {
+                **{k: v for k, v in meta.items() if k not in ("minzoom", "maxzoom", "bounds")},
+                "minzoom": str(zmin),
+                "maxzoom": str(top),
+                "strata_window": "1",
+                MARK: f"a sample window of the real archive around the {len(wins)} planned view(s) that draw it, z{zmin}-{top}; the live app serves the whole archive",
+            },
+        )
+    size = path.stat().st_size
+    assert size < BUDGET, f"{path.name} is {size} bytes, over the 2 MB budget"
+    return size
+
+
+def cp(profile: str, remote: str, local: Path) -> None:
+    subprocess.run(["databricks", "fs", "cp", f"dbfs:{remote}", str(local), "--overwrite", "--profile", profile], check=True, capture_output=True)
+
+
+def products(profile: str, root: str, max_mb: float) -> list[str]:
+    said = []
+    rows = json.loads((ROOT / "fixtures" / "queries" / "aoi_products.json").read_text())
+    for r in rows:
+        dest = ROOT / "fixtures" / "products" / f"{r['aoi_name']}_{r['kind']}.tif"
+        path = f"{root}/{r['aoi_name']}/{r['kind']}.tif"
+        if r["bytes"] > max_mb * 1e6:
+            said.append(f"{dest.name}: the real file is {r['bytes'] / 1e6:.0f} MB, over {max_mb:g} MB; stand-in kept")
+        else:
+            cp(profile, path, dest)
+            said.append(f"{dest.name}: real, {dest.stat().st_size} bytes")
+    return said
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--profile", required=True)
+    ap.add_argument("--volume", default="/Volumes/geospatial_docs/strata/data")
+    ap.add_argument("--only", default="", help="comma list of tilesets (default all)")
+    ap.add_argument("--products", default="/Volumes/geospatial_docs/strata/products", help="the Volume folder of the product files")
+    ap.add_argument("--products-max-mb", type=float, default=2.0)
+    a = ap.parse_args()
+    acts = yaml.safe_load((ROOT / "content" / "acts.yaml").read_text())["acts"]
+    names = [n for n in a.only.split(",") if n] or list(TILESETS)
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in names:
+            wins = windows(acts, TILESETS[name])
+            src = Path(tmp) / f"{name}.pmtiles"
+            cp(a.profile, f"{a.volume}/tiles/{name}.pmtiles", src)
+            tiles, header, meta, top = cut(src, wins, name)
+            if not tiles:
+                raise SystemExit(f"{name}: no tile of the real archive meets its {len(wins)} view(s). Fix: check the archive's bounds against content/acts.yaml.")
+            size = write(ROOT / "fixtures" / f"{name}.pmtiles", tiles, header, meta, top, wins)
+            per = {}
+            for z, _, _ in tiles:
+                per[z] = per.get(z, 0) + 1
+            print(f"{name}.pmtiles {size} bytes, {len(tiles)} tiles {dict(sorted(per.items()))} of a {src.stat().st_size} byte archive; {len(wins)} view(s)")
+    if not a.only:
+        for line in products(a.profile, a.products, a.products_max_mb):
+            print(line)
+
+
+if __name__ == "__main__":
+    main()

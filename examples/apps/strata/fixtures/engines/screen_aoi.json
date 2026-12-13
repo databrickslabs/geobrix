@@ -15,10 +15,10 @@
   { "metric": "watersheds_hu12", "value": 2, "unit": "watersheds", "detail": "Arroyo Bonito-Pecos River (130700010401), Park Tank (130700010105)" },
   { "metric": "gauges_in_watersheds", "value": 1, "unit": "gauges", "detail": "" },
   { "metric": "gauges_falling", "value": 0, "unit": "gauges", "detail": "" },
-  { "metric": "slope_gt_10pct_acres", "value": 0.6177634536679133, "unit": "acre", "detail": "precomputed for hero" },
-  { "metric": "disturbed_acres", "value": 783.7194278612616, "unit": "acre", "detail": "precomputed for hero" },
-  { "metric": "mean_slope_pct", "value": 1.316644159790134, "unit": "pct", "detail": "precomputed for hero" },
-  { "metric": "min_elevation_m", "value": 929.6511840820312, "unit": "m", "detail": "precomputed for hero" },
-  { "metric": "max_elevation_m", "value": 955.8240966796875, "unit": "m", "detail": "precomputed for hero" },
-  { "metric": "mean_elevation_m", "value": 938.6308617301412, "unit": "m", "detail": "precomputed for hero" }
+  { "metric": "slope_gt_10pct_acres", "value": 3.953686103474645, "unit": "acre", "detail": "precomputed for hero" },
+  { "metric": "disturbed_acres", "value": 283.77582007689267, "unit": "acre", "detail": "precomputed for hero" },
+  { "metric": "mean_slope_pct", "value": 1.41818676990796, "unit": "pct", "detail": "precomputed for hero" },
+  { "metric": "min_elevation_m", "value": 896.947509765625, "unit": "m", "detail": "precomputed for hero" },
+  { "metric": "max_elevation_m", "value": 967.2611694335938, "unit": "m", "detail": "precomputed for hero" },
+  { "metric": "mean_elevation_m", "value": 921.2740786439655, "unit": "m", "detail": "precomputed for hero" }
 ]

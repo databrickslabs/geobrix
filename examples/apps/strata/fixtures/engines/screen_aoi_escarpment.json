@@ -16,9 +16,9 @@
   { "metric": "gauges_in_watersheds", "value": 0, "unit": "gauges", "detail": "" },
   { "metric": "gauges_falling", "value": 0, "unit": "gauges", "detail": "" },
   { "metric": "slope_gt_10pct_acres", "value": 904.677512089439, "unit": "acre", "detail": "precomputed for escarpment" },
-  { "metric": "disturbed_acres", "value": 37.3623336778354, "unit": "acre", "detail": "precomputed for escarpment" },
-  { "metric": "mean_slope_pct", "value": 7.9059727143278105, "unit": "pct", "detail": "precomputed for escarpment" },
+  { "metric": "disturbed_acres", "value": 37.584728521155846, "unit": "acre", "detail": "precomputed for escarpment" },
+  { "metric": "mean_slope_pct", "value": 7.905972722209791, "unit": "pct", "detail": "precomputed for escarpment" },
   { "metric": "min_elevation_m", "value": 1429.7073974609375, "unit": "m", "detail": "precomputed for escarpment" },
   { "metric": "max_elevation_m", "value": 1550.50048828125, "unit": "m", "detail": "precomputed for escarpment" },
-  { "metric": "mean_elevation_m", "value": 1489.599122956514, "unit": "m", "detail": "precomputed for escarpment" }
+  { "metric": "mean_elevation_m", "value": 1489.599122950711, "unit": "m", "detail": "precomputed for escarpment" }
 ]

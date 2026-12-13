@@ -23,6 +23,10 @@ It writes examples/apps/strata/fixtures/ (each file under 2 MB):
   queries/*.json         recorded results of config/queries/*.sql
   engines/*.json         the screening report of each preset AOI (queries/aoi_wells.json holds the wells of both leases)
 
+The raster archives naip, naip_2012, terrain, change, viewshed and contours, and the product files, are cut from the real tiles of a
+workspace by scripts/fixtures_from_tiles.py; this script keeps them (their metadata says strata_fixture) and makes only the others.
+`--synthetic` makes every archive and product again from the stand-ins, for a machine with no workspace.
+
 The vector tiles follow the pipeline's level-of-detail bands: a coarser copy of the big polygon at low zoom, the
 original from zoom 14. The archives are written with the PMTiles Python writer. The tile ids are checked against the
 GeoBrix kernel (databricks.labs.gbx.tiles._hilbert) while writing.
@@ -647,15 +651,20 @@ def build_contours():
     print(f"contours.pmtiles {size} bytes, {len(tiles)} tiles, " + ", ".join(f"{n}: {len(fs)}" for n, fs in feats.items()))
 
 
-def build_products():
-    """A tiny GeoTIFF for each product row (the stand-in a fixture run streams for the download): the lease's box, a smooth surface of the synthetic DEM."""
+def build_products(keep_existing=False):
+    """A tiny GeoTIFF for each product row (the stand-in a fixture run streams for the download): the lease's box, a smooth surface of the synthetic DEM.
+    With `keep_existing` a file that is there (a real product copied by fixtures_from_tiles.py, or an earlier stand-in) is kept."""
     import rasterio
     from rasterio.transform import from_bounds
 
     rows = json.loads((OUT / "queries" / "aoi_products.json").read_text())
     folder = OUT / "products"
     folder.mkdir(exist_ok=True)
+    kept = 0
     for r in rows:
+        if keep_existing and (folder / f"{r['aoi_name']}_{r['kind']}.tif").exists():
+            kept += 1
+            continue
         west, south, east, north = HERO_BOX if r["aoi_name"] == "hero" else ESC_BOX
         lons = np.linspace(west, east, 64)
         lats = np.linspace(north, south, 64)
@@ -663,7 +672,7 @@ def build_products():
         z = dem(lon, lat, fine=False).astype("float32")
         with rasterio.open(folder / f"{r['aoi_name']}_{r['kind']}.tif", "w", driver="GTiff", width=64, height=64, count=1, dtype="float32", crs="EPSG:4326", transform=from_bounds(west, south, east, north, 64, 64), compress="deflate") as d:
             d.write(z, 1)
-    print(f"products: {len(rows)} stand-in tifs")
+    print(f"products: {len(rows) - kept} stand-in tifs written, {kept} kept")
 
 
 def build_raster(name, zooms, tile_type, render, bboxes=RASTER_BBOXES):
@@ -754,18 +763,44 @@ def write_queries(per_zoom):
     dump("aoi_wells", wells)
 
 
+def real_cut(name):
+    """Whether fixtures/<name>.pmtiles is a window cut from a real archive by fixtures_from_tiles.py (its metadata says so)."""
+    from pmtiles.reader import MmapSource, Reader
+
+    path = OUT / f"{name}.pmtiles"
+    if not path.exists():
+        return False
+    with path.open("rb") as f:
+        return "strata_fixture" in Reader(MmapSource(f)).metadata()
+
+
 def main():
+    # A raster archive cut from the real tiles (scripts/fixtures_from_tiles.py) is kept; --synthetic makes every one again from the stand-in.
+    synthetic = "--synthetic" in sys.argv[1:]
+
+    def keep(name):
+        if not synthetic and real_cut(name):
+            print(f"{name}.pmtiles: a real window (fixtures_from_tiles.py), kept")
+            return True
+        return False
+
     OUT.mkdir(exist_ok=True)
     per_zoom = build_vector()
     build_raster("hillshade", range(8, 15), TileType.WEBP, hillshade_webp)
     build_raster("slope", range(8, 15), TileType.PNG, slope_png)
-    build_raster("naip", range(12, 15), TileType.WEBP, naip_webp)
-    build_raster("naip_2012", range(12, 15), TileType.WEBP, lambda t: naip_webp(t, 2012), (RASTER_BBOX,))
-    build_change()
-    build_viewshed()
-    build_contours()
-    build_products()
-    build_terrain()
+    if not keep("naip"):
+        build_raster("naip", range(12, 15), TileType.WEBP, naip_webp)
+    if not keep("naip_2012"):
+        build_raster("naip_2012", range(12, 15), TileType.WEBP, lambda t: naip_webp(t, 2012), (RASTER_BBOX,))
+    if not keep("change"):
+        build_change()
+    if not keep("viewshed"):
+        build_viewshed()
+    if not keep("contours"):
+        build_contours()
+    build_products(keep_existing=not synthetic)
+    if not keep("terrain"):
+        build_terrain()
     write_tile_ids()
     write_queries(per_zoom)
     print("vertices per band of the hero polygon:", [npoints(g) for g in MONSTER_BANDS])

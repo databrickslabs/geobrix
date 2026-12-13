@@ -4,7 +4,9 @@ What the app develops and tests against with no workspace. Every file here is ge
 
 | File | Made by | What it is | Status |
 |---|---|---|---|
-| `vector_basin.pmtiles`, `naip.pmtiles`, `hillshade.pmtiles`, `slope.pmtiles` | `scripts/make_fixtures.py` | Synthetic tiles laid out around the two lease polygons in `config/*_aoi.json` | Follows the config; rerun after a lease moves |
+| `vector_basin.pmtiles`, `hillshade.pmtiles`, `slope.pmtiles` | `scripts/make_fixtures.py` | Synthetic tiles laid out around the two lease polygons in `config/*_aoi.json` | Follows the config; rerun after a lease moves |
+| `naip.pmtiles` (both leases), `naip_2012.pmtiles`, `terrain.pmtiles`, `change.pmtiles`, `viewshed.pmtiles`, `contours.pmtiles` | `scripts/fixtures_from_tiles.py` (read-only, a CLI profile) | Real tiles: a window of each real archive around every planned `view` and `zoom_in` of `content/acts.yaml` that draws it, at 1920 x 1080 plus a tile, under 2 MB (a zoom past the budget is dropped; the metadata `strata_fixture` says which) | Real; rerun after a tileset is rebuilt or a view moves. `make_fixtures.py` keeps them; `make_fixtures.py --synthetic` makes stand-ins again |
+| `products/<lease>_dem.tif` | `scripts/fixtures_from_tiles.py` | The real lease DEM COGs (0.3 MB); the NAIP products (137 to 185 MB) stay 64 x 64 stand-ins from `make_fixtures.py` | Real where under 2 MB |
 | `tile_ids.json` | `scripts/make_fixtures.py` | Tile ids from the GeoBrix Hilbert kernel, for the TypeScript port | Stable |
 | `queries/aoi_wells.json` | `scripts/make_fixtures.py` from `scripts/fixture_wells.json` | The real wells inside each lease, with the operator the data holds (or none) | A snapshot of the dev workspace; some wells have no operator (the regulator's permit data does not name one), and the wells table is refreshed at integration |
 | `scripts/fixture_wells.json` | `scripts/fixtures_from_dev.py` | The wells query for both leases, run read-only | A snapshot; **refresh at integration** |

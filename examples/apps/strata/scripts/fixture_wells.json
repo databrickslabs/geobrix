@@ -1126,7 +1126,7 @@
  },
  {
   "well_id": "TX-1334869",
-  "operator": null,
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
   "state": "TX",
   "status": "Cancelled",
   "spud_year": null,
@@ -1180,7 +1180,7 @@
  },
  {
   "well_id": "TX-1459243",
-  "operator": null,
+  "operator": "WPX ENERGY PERMIAN, LLC",
   "state": "TX",
   "status": "Cancelled",
   "spud_year": null,
@@ -1198,7 +1198,7 @@
  },
  {
   "well_id": "TX-1460242",
-  "operator": null,
+  "operator": "WPX ENERGY PERMIAN, LLC",
   "state": "TX",
   "status": "Cancelled",
   "spud_year": null,
@@ -1369,7 +1369,7 @@
  },
  {
   "well_id": "TX-1656013",
-  "operator": null,
+  "operator": "WPX ENERGY PERMIAN, LLC",
   "state": "TX",
   "status": "Permitted",
   "spud_year": null,
@@ -1612,7 +1612,7 @@
  },
  {
   "well_id": "TX-692662",
-  "operator": null,
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
   "state": "TX",
   "status": "Permitted",
   "spud_year": null,
@@ -1630,7 +1630,7 @@
  },
  {
   "well_id": "TX-692664",
-  "operator": null,
+  "operator": "CHAPARRAL ENERGY, L.L.C.",
   "state": "TX",
   "status": "Cancelled",
   "spud_year": null,
@@ -1666,7 +1666,7 @@
  },
  {
   "well_id": "TX-692674",
-  "operator": null,
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
   "state": "TX",
   "status": "Cancelled",
   "spud_year": null,
@@ -1765,7 +1765,7 @@
  },
  {
   "well_id": "TX-794585",
-  "operator": null,
+  "operator": "EOG RESOURCES, INC.",
   "state": "TX",
   "status": "Permitted",
   "spud_year": null,

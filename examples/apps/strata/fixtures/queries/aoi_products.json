@@ -2,7 +2,7 @@
  {
   "aoi_name": "escarpment",
   "kind": "dem",
-  "bytes": 287171,
+  "bytes": 287169,
   "crs": "EPSG:26913",
   "pixel_size_m": 10,
   "width": 382,
@@ -24,7 +24,7 @@
  {
   "aoi_name": "hero",
   "kind": "dem",
-  "bytes": 263922,
+  "bytes": 263826,
   "crs": "EPSG:26913",
   "pixel_size_m": 10,
   "width": 384,
@@ -41,6 +41,6 @@
   "width": 6378,
   "height": 7459,
   "vintage": 2024,
-  "note": "2024 flight, 2 file(s) at 0.6 m; 1 file(s) at another pixel size left out (fetched for this lease)"
+  "note": "2024 flight, 4 file(s) at 0.6 m; 2 file(s) at another pixel size left out"
  }
 ]

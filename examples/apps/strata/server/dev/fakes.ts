@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type express from "express";
 import { containsPoint } from "../aoi.js";
+import type { CellReader } from "../routes/screening.js";
 import type { PgLike } from "../routes/lakebase.js";
 import type { RtLookup, ScreenEngine } from "../routes/engines.js";
 import type { ZerobusLike, ZerobusRecord } from "../replay/zerobus.js";
@@ -102,6 +103,21 @@ export function fakeEngines(delays: FakeDelays, fixtures: string): { screen: Scr
       },
     },
   };
+}
+
+/** The three ways of reading one screened cell, from the recorded cells: a warehouse (slowest), Lakehouse//RT and Lakebase (fastest), after a delay of their own. */
+export function fakeCellReaders(delays: FakeDelays, fixtures: string): Record<"dbsql" | "rt" | "lakebase", CellReader> {
+  const cells = readJson<{ i: number; j: number; [k: string]: unknown }[]>(path.join(fixtures, "queries/scale_screening_cells.json"));
+  const byId = new Map(cells.map((c) => [`c${c.i}_${c.j}`, { cell_id: `c${c.i}_${c.j}`, ...c }]));
+  const reader = (ms: () => number): CellReader => async (cellId) => {
+    await wait(ms());
+    const c = byId.get(cellId);
+    if (!c) return null;
+    const { i: _i, j: _j, ...row } = c;
+    return row;
+  };
+  const spread = (ms: number) => () => ms * (0.85 + Math.random() * 0.3);
+  return { dbsql: reader(spread(delays.screen * 2)), rt: reader(spread(300)), lakebase: reader(spread(delays.postgis + 3)) };
 }
 
 /** A Postgres in memory that understands the three statements of the Lakebase routes. */

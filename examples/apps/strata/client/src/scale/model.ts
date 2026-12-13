@@ -167,6 +167,27 @@ export function countOf(assetClass: string, r: { rows: number | null; pixels?: n
   return r.rows ? `${fmtCount(r.rows)} rows` : "–";
 }
 
+/** A step that was run in parts (`scale_naip_p1` to `scale_naip_p4`) is one step of the pipeline: its family name, else its own. */
+export const familyOf = (step: string): string => step.replace(/_p\d+$/, "");
+
+/**
+ * The biggest single run of each step: a step run in parts shows its longest part once, and says how many parts there were, so a pipeline of
+ * fifty parts is not fifty rows. A tie goes to the earlier part. Sorted by the name of the step.
+ */
+export function biggestRuns(m: ScaleModel): (RunRow & { family: string; parts: number })[] {
+  const by = new Map<string, { best: RunRow; parts: number }>();
+  for (const r of m.runs) {
+    const f = familyOf(r.step);
+    const held = by.get(f);
+    if (!held) by.set(f, { best: r, parts: 1 });
+    else {
+      held.parts++;
+      if (r.seconds > held.best.seconds) held.best = r;
+    }
+  }
+  return [...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([family, { best, parts }]) => ({ ...best, family, parts }));
+}
+
 /** The pipeline's compute: the time of its biggest runs added up. A step with no bill adds time and nothing else. */
 export function pipelineCompute(m: ScaleModel): { seconds: number } {
   return { seconds: m.runs.reduce((a, r) => a + r.seconds, 0) };
@@ -215,6 +236,11 @@ export const SIZE_KEYS: Record<string, (m: ScaleModel) => string | null> = {
   readings: (m) => {
     const t = find(m, "telemetry_raw");
     return t?.rows ? `over ${t.rows.toLocaleString("en-US")} readings` : null;
+  },
+  /** The screening table one cell was read from. */
+  screened: (m) => {
+    const t = find(m, "scale_screening");
+    return t?.rows && t.bytes ? `${fmtCount(t.rows)} screened cells (${fmtBytes(t.bytes)})` : null;
   },
   /** What the change is found in: the older flight's pixels, and what the comparison made of them. */
   change: (m) => {

@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+// The basin screening beat: the cells as a map source, the tooltip of a cell, the headline (read from the run row), the ranked list that flies the
+// map to a cell, and the best cell read three ways.
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { Api, ScreeningRead } from "../api";
+import { StrataCtx } from "../context";
+import { cellId, cellsGeoJson, toCell } from "../map/cells";
+import { cellCard, DASH } from "../map/featureCards";
+import { flyRequests } from "../map/flyRequests";
+import { EMPTY_FRAME } from "../map/liveGauges";
+import { toCells } from "../map/loader";
+import { LAYER_DEFS, resolveLayers, styleLayers } from "../map/layers";
+import { ScreeningCard, screeningHeadline } from "../panels/ScreeningCard";
+import type { QueryClient, Row } from "../queries/client";
+import { ScaleProvider } from "../scale/context";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fx = (name: string): Row[] => JSON.parse(readFileSync(resolve(here, "../../../fixtures/queries", `${name}.json`), "utf8"));
+const run = fx("scale_screening_run")[0];
+const cells = fx("scale_screening_cells");
+const top = fx("scale_screening_top");
+
+describe("the cells", () => {
+  const deg = Number(run.cell_deg);
+
+  test("a cell id is c<i>_<j> and its box is i and j times the size of a cell, which is how the screening table writes them", () => {
+    expect(cellId(-2591, 798)).toBe("c-2591_798");
+    const best = top[0];
+    const row = cells.find((c) => cellId(Number(c.i), Number(c.j)) === best.cell_id)!;
+    expect(row, "the best cell is among the cells").toBeDefined();
+    const c = toCell(row, deg)!;
+    expect(c.cell_id).toBe(best.cell_id);
+    for (const k of ["west", "south", "east", "north"] as const) expect(c[k], k).toBeCloseTo(Number(best[k]), 6);
+  });
+
+  test("every row of the table is a cell, and one with no whole column and row is left out", () => {
+    expect(toCells(cells, deg)).toHaveLength(Number(run.areas));
+    expect(toCell({ i: 1.5, j: 2 }, deg)).toBeNull();
+    expect(toCell({ i: 1, j: 2 }, 0)).toBeNull();
+  });
+
+  test("the polygons close, and carry the counts the tooltip says", () => {
+    const g = cellsGeoJson(toCells(cells.slice(0, 3), deg));
+    expect(g.features).toHaveLength(3);
+    for (const f of g.features) {
+      const ring = f.geometry.coordinates[0];
+      expect(ring[0]).toEqual(ring[4]);
+      expect(Object.keys(f.properties)).toEqual(expect.arrayContaining(["cell_id", "county", "classes_hit", "wells", "wells_active", "storage_tanks", "buildings"]));
+    }
+  });
+
+  test("the layer is drawn from its rows, over a source of its own, and the ramp runs from 0 to 8 classes", () => {
+    expect(LAYER_DEFS.screening.kind).toBe("cells");
+    const layers = styleLayers(LAYER_DEFS.screening);
+    expect(layers.map((l) => l.id)).toEqual(["strata-screening-fill", "strata-screening-line"]);
+    expect(layers.every((l) => l.source === "screening")).toBe(true);
+    expect(JSON.stringify((layers[0].paint as Record<string, unknown>)["fill-color"])).toContain('"classes_hit"');
+    expect(resolveLayers(["screening"]).map((d) => d.id)).toEqual(["screening"]);
+  });
+});
+
+describe("the tooltip of a cell", () => {
+  test("names the county, how many of the eight classes it holds, the wells and the tanks and buildings", () => {
+    const card = cellCard({ county: "Ward", state: "TX", classes_hit: 8, wells: 148, wells_active: 117, storage_tanks: 67, buildings: 344 });
+    expect(card.layer).toBe("screening");
+    expect(card.title).toBe("Ward, TX");
+    expect(card.rows).toEqual([{ l: "Classes hit", v: "8 of 8" }, { l: "Wells", v: "148 (117 active)" }, { l: "Tanks, buildings", v: "67, 344" }]);
+  });
+
+  test("a cell with no county is a screened cell, and a count the data does not hold is a dash", () => {
+    expect(cellCard({}).title).toBe("Screened cell");
+    expect(cellCard({ classes_hit: 3 }).rows[1].v).toBe(`${DASH} (${DASH} active)`);
+  });
+});
+
+describe("the headline", () => {
+  test("is the run's own numbers: areas, input size and rows, and seconds", () => {
+    expect(screeningHeadline(run)).toBe("Screened 3,485 lease-sized areas over 4.4 GB (36.3 M rows) in 16.2 s on DBSQL");
+  });
+
+  test("says nothing it was not told", () => {
+    expect(screeningHeadline(undefined)).toBeNull();
+    expect(screeningHeadline({ ...run, seconds: null })).toBeNull();
+  });
+});
+
+describe("the card", () => {
+  let root: Root;
+  let container: HTMLElement;
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  const queries: QueryClient = { run: async (key) => ({ rows: fx(key), source: "recorded" }) };
+  const ctx = { queries, guard: { requestId: 1 }, tileSource: "volume" as const, gauges: { frame: EMPTY_FRAME, error: null, source: null } };
+  function mount(read: Api["screening"]["read"]) {
+    const api = { screening: { read } } as unknown as Api;
+    act(() =>
+      root.render(
+        <StrataCtx.Provider value={ctx}>
+          <ScaleProvider queries={queries}>
+            <ScreeningCard api={api} />
+          </ScaleProvider>
+        </StrataCtx.Provider>,
+      ),
+    );
+  }
+  const ready = async () => {
+    await flush();
+    await flush();
+  };
+
+  test("shows the headline, the ten best cells in rank order, and the size one cell was read from", async () => {
+    mount(vi.fn());
+    await ready();
+    expect(container.querySelector("[data-headline]")?.textContent).toBe("Screened 3,485 lease-sized areas over 4.4 GB (36.3 M rows) in 16.2 s on DBSQL");
+    const rows = [...container.querySelectorAll<HTMLElement>(".screening-row")];
+    expect(rows.map((r) => r.dataset.cell)).toEqual(top.map((t) => String(t.cell_id)));
+    expect(container.querySelector('[data-size="screened"]')?.textContent).toMatch(/^3,485 screened cells \(.*\)$/);
+  });
+
+  test("a click on a cell asks the map to frame its box", async () => {
+    mount(vi.fn());
+    await ready();
+    const seen: unknown[] = [];
+    const off = flyRequests.subscribe(() => seen.push(flyRequests.get()?.bounds));
+    act(() => void container.querySelector<HTMLElement>(`[data-cell="${top[1].cell_id}"]`)!.click());
+    off();
+    expect(seen).toEqual([[top[1].west, top[1].south, top[1].east, top[1].north]]);
+    expect(container.querySelector(`[data-cell="${top[1].cell_id}"]`)?.className).toContain("is-selected");
+  });
+
+  test("reads the best cell from the three engines, one after another, each with its own time", async () => {
+    const order: string[] = [];
+    const read = vi.fn(async (engine: ScreeningRead["engine"], cell_id: string) => {
+      order.push(engine);
+      return { engine, cell_id, ms: { dbsql: 1900, rt: 326, lakebase: 15 }[engine], row: null };
+    });
+    mount(read);
+    await ready();
+    act(() => void [...container.querySelectorAll("button")].find((b) => /three ways/.test(b.textContent ?? ""))!.click());
+    await flush();
+    await flush();
+    await flush();
+    expect(order).toEqual(["dbsql", "rt", "lakebase"]);
+    expect(read.mock.calls.every((c) => c[1] === String(top[0].cell_id))).toBe(true);
+    const ms = (e: string) => container.querySelector(`[data-engine="${e}"] [data-ms]`)?.textContent;
+    expect([ms("dbsql"), ms("rt"), ms("lakebase")]).toEqual(["1.9 s", "326 ms", "15 ms"]);
+  });
+
+  test("an engine that fails says so, and the others still answer", async () => {
+    const read = vi.fn(async (engine: ScreeningRead["engine"], cell_id: string) => {
+      if (engine === "rt") throw new Error("rt: warehouse stopped");
+      return { engine, cell_id, ms: 20, row: null };
+    });
+    mount(read);
+    await ready();
+    act(() => void [...container.querySelectorAll("button")].find((b) => /three ways/.test(b.textContent ?? ""))!.click());
+    await flush();
+    await flush();
+    await flush();
+    expect(container.querySelector('[data-engine="rt"] [data-ms]')?.textContent).toBe("failed");
+    expect(container.querySelector('[data-engine="lakebase"] [data-ms]')?.textContent).toBe("20 ms");
+    expect(container.textContent).toContain("rt: warehouse stopped");
+  });
+});

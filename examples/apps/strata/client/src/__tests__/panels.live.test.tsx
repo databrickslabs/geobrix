@@ -69,6 +69,7 @@ function fakeApi(over: Partial<{ [K in keyof Api]: Partial<Api[K]> }> = {}): Api
       screen: async () => ({ rows: [{ metric: "wells_total", value: 318, unit: "count", detail: "" }], ms: 850 }),
       burst: async () => ({ p50: 31, p95: 74, qps: 49.6, errors: 0, requests: 500, users: 50, seconds: 10, capped: false, elapsedMs: 10050 }),
     },
+    screening: { read: async (engine, cell_id) => ({ engine, cell_id, ms: 1, row: null }) },
     lakebase: { save: async () => ({ id: 7 }), list: async () => [], postgis: async () => ({ count: 318, ms: 6.4 }) },
   };
   return { replay: { ...base.replay, ...over.replay }, engines: { ...base.engines, ...over.engines }, lakebase: { ...base.lakebase, ...over.lakebase } } as Api;

@@ -37,6 +37,25 @@ export interface ChangeRow {
   is_pad: boolean;
 }
 
+/** One screened cell of the basin (a `scale_screening` row): a square of the grid with the counts of what is in it. */
+export interface ScreeningCell {
+  cell_id: string;
+  county: string;
+  state: string;
+  /** How many of the eight classes of asset the cell holds (0 to 8). */
+  classes_hit: number;
+  wells: number;
+  wells_active: number;
+  buildings: number;
+  storage_tanks: number;
+  pipeline_km: number;
+  roads_km: number;
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+}
+
 /** What the loader resolves for a set of layers: the tilesets they need and the live points to draw. */
 export interface LayerState {
   /** The layer ids in force, in stacking order. */
@@ -45,4 +64,6 @@ export interface LayerState {
   wells: WellPoint[];
   /** The change polygons' table rows, while the change layer is on: the tooltip reads what the tiles do not carry. */
   changes?: ChangeRow[];
+  /** The screened cells of the basin, while the screening layer is on. */
+  cells?: ScreeningCell[];
 }

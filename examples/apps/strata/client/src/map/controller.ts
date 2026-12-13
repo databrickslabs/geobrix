@@ -2,7 +2,7 @@ import type { Layer } from "@deck.gl/core";
 import { PathLayer, PolygonLayer, ScatterplotLayer } from "@deck.gl/layers";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import * as maplibregl from "maplibre-gl";
-import type { Map as MlMap, RasterTileSource, VectorTileSource } from "maplibre-gl";
+import type { GeoJSONSource, Map as MlMap, RasterTileSource, VectorTileSource } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 // The worker as an asset of the build: left to find it next to its own module, the built app asks for a file the build never wrote.
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
@@ -12,10 +12,11 @@ import hero from "../../../config/hero_aoi.json";
 import { isNearFirst, type Corner, type DrawEvent } from "../draw/machine";
 import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
-import type { ChangeRow, LayerState, TilesetInfo } from "../shared";
+import type { ChangeRow, LayerState, ScreeningCell, TilesetInfo } from "../shared";
 import { BASEMAP_LAYER, BASEMAP_SOURCE, basemapSource, downWarning, Health, makeBasemapProtocol, type BasemapId } from "./basemap";
 import { planCamera, prefersReducedMotion } from "./camera";
-import { DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, rasterCard, tileCard, wellCard, type FeatureCard } from "./featureCards";
+import { cellsGeoJson, CELLS_SOURCE } from "./cells";
+import { cellCard, DEF_OF_SOURCE_LAYER, defOfStyleLayer, gaugeCard, isCellSource, rasterCard, tileCard, wellCard, type FeatureCard } from "./featureCards";
 import { liveCamera, zoomText } from "./liveCamera";
 import { anyPulsing, gaugeLayers, PULSE_MS, type GaugeFrame } from "./liveGauges";
 import { PALETTE, resolveLayers, sourceSpec, styleLayers, type MapTheme } from "./layers";
@@ -311,17 +312,20 @@ export const createMapController: ControllerFactory = async (container, initial)
     if (import.meta.env.DEV || /[?&]e2e=1\b/.test(window.location.search)) (window as unknown as { __strataCompare?: MlMap }).__strataCompare = cmp;
   }
   let changeById = new Map<string, ChangeRow>();
+  let cellsShown: ScreeningCell[] | null = null;
 
   function draw(state: LayerState, source: TileSource, theme: MapTheme): void {
     const colors = PALETTE[theme];
-    const known = resolveLayers(state.ids).filter((d) => d.tileset && state.tilesets[d.tileset]);
+    // A layer is drawn when what it draws from is there: its tiles' description, or for the screened cells the rows.
+    const known = resolveLayers(state.ids).filter((d) => (d.tileset ? !!state.tilesets[d.tileset] : d.kind === "cells" && !!state.cells));
     const defs = known.filter((d) => d.kind !== "compare");
     const compareDef = known.find((d) => d.kind === "compare");
     syncCompare(compareDef ? state.tilesets[compareDef.tileset as string] : null, source);
     changeById = new Map((state.changes ?? []).map((r) => [r.id, r]));
     const wantLayers = defs.flatMap((d) => styleLayers(d, theme));
     const wantIds = wantLayers.map((l) => l.id as string);
-    const wantSources = new Set(defs.map((d) => d.tileset as string));
+    const wantSources = new Set(defs.flatMap((d) => (d.tileset ? [d.tileset] : [])));
+    const wantCells = defs.some((d) => d.kind === "cells");
 
     if (wantIds.join("|") !== styleIds.join("|") || styleTheme !== theme) {
       for (const id of styleIds) if (map.getLayer(id)) map.removeLayer(id);
@@ -337,9 +341,22 @@ export const createMapController: ControllerFactory = async (container, initial)
           sourceMode.set(t, source);
         }
       }
+      // The screened cells are a GeoJSON source of their own; its layers were removed above, so it can go.
+      if (!wantCells && map.getSource(CELLS_SOURCE)) {
+        map.removeSource(CELLS_SOURCE);
+        cellsShown = null;
+      }
+      if (wantCells && !map.getSource(CELLS_SOURCE)) {
+        map.addSource(CELLS_SOURCE, { type: "geojson", data: cellsGeoJson(state.cells ?? []) } as never);
+        cellsShown = state.cells ?? null;
+      }
       for (const l of wantLayers) map.addLayer(l as never);
       styleIds = wantIds;
       styleTheme = theme;
+    }
+    if (wantCells && state.cells && state.cells !== cellsShown) {
+      (map.getSource(CELLS_SOURCE) as GeoJSONSource | undefined)?.setData(cellsGeoJson(state.cells) as never);
+      cellsShown = state.cells;
     }
     const wantTerrain = defs.some((d) => d.kind === "dem") && !!map.getSource("terrain");
     if (wantTerrain !== terrainOn) {
@@ -405,6 +422,7 @@ export const createMapController: ControllerFactory = async (container, initial)
     // The topmost feature of the layers that draw something to point at: the filled and stroked ones.
     if (ids.length > 0) {
       for (const f of map.queryRenderedFeatures([point.x, point.y], { layers: ids })) {
+        if (isCellSource(f.source)) return cellCard(f.properties);
         const card = tileCard(f.sourceLayer ?? "", f.properties, (id) => changeById.get(id));
         if (card && DEF_OF_SOURCE_LAYER[f.sourceLayer ?? ""]) return card;
       }

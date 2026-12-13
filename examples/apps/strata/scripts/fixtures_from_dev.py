@@ -90,9 +90,23 @@ def raster_fixtures(profile: str, warehouse: str, schema: str) -> None:
         print(f"{name}: {len(rows)} rows")
 
 
+def screening_fixtures(profile: str, warehouse: str, schema: str) -> None:
+    """The basin screening beat: the run (what was read, how long), one row for each 0.04 degree cell (the columns the map and its tooltip read; a cell's
+    id is c<i>_<j> and its box is i and j times the cell size), and the best ten cells of the first area, as `scale_screened('aoi_s', 10)` returns them."""
+    queries = {
+        "scale_screening_run": f"SELECT * FROM {schema}.scale_screening_run",
+        "scale_screening_cells": f"SELECT i, j, county, state, classes_hit, wells, wells_active, buildings, storage_tanks, round(pipeline_km) AS pipeline_km, round(roads_km) AS roads_km FROM {schema}.scale_screening ORDER BY i, j",
+        "scale_screening_top": f"SELECT cell_id, county, state, west, south, east, north, classes_hit, wells, wells_active, buildings, storage_tanks, pipeline_km, rank FROM {schema}.scale_screened('aoi_s', 10)",
+    }
+    for name, sql in queries.items():
+        rows = run(profile, warehouse, sql, typed=True)
+        (ROOT / "fixtures" / "queries" / f"{name}.json").write_text(json.dumps(rows, separators=(",", ":")) + "\n")
+        print(f"{name}: {len(rows)} rows")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["all", "scale", "raster"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
+    ap.add_argument("--only", choices=["all", "scale", "raster", "screening"], default="all", help="scale: only the scale tables (fixtures/queries/scale_*.json, bigger_runs.json); raster: only the raster act's tables (change_summary, change_polygons, viewshed_summary, aoi_products)")
     ap.add_argument("--profile", required=True)
     ap.add_argument("--warehouse", required=True)
     ap.add_argument("--schema", default="geospatial_docs.strata")
@@ -100,10 +114,14 @@ def main() -> None:
     if a.only == "raster":
         raster_fixtures(a.profile, a.warehouse, a.schema)
         return
+    if a.only == "screening":
+        screening_fixtures(a.profile, a.warehouse, a.schema)
+        return
     scale_fixtures(a.profile, a.warehouse, a.schema)
     if a.only == "scale":
         return
     raster_fixtures(a.profile, a.warehouse, a.schema)
+    screening_fixtures(a.profile, a.warehouse, a.schema)
 
     wells_out, reports = [], {}
     for name, report_file in (("hero", "screen_aoi.json"), ("escarpment", "screen_aoi_escarpment.json")):

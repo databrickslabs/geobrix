@@ -36,3 +36,5 @@
 /* Eleven runs and five classes in a wide panel: tighter rows, so the step fits the stage at 1280 x 720. */
 .scale-body.is-wide .data-table th, .scale-body.is-wide .data-table td { padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
 .scale-body.is-wide { gap: var(--space-2) var(--space-6); }
+/* The biggest run of each step is sixteen rows or so on the dev data: the rows are close, so the panel fits a 720 px stage. */
+.scale-body.is-wide .scale-runs th, .scale-body.is-wide .scale-runs td { padding-top: 0; padding-bottom: 0; line-height: 1.55; }

@@ -7,6 +7,7 @@ import { realZerobus, resolveZerobusEndpoint, type ZerobusLike } from "./replay/
 import { dbsqlScreen, makeEngines, registerEngineRoutes, rtLookup } from "./routes/engines.js";
 import { makeLakebase, registerLakebaseRoutes, type PgLike } from "./routes/lakebase.js";
 import { makeLive, registerLiveRoutes } from "./routes/live.js";
+import { lakebaseCellReader, makeScreening, registerScreeningRoutes, sqlCellReader } from "./routes/screening.js";
 import { makeReplay, registerReplayRoutes, type Replay } from "./routes/replay.js";
 import { StatementRunner, type SqlRunner } from "./sql/runner.js";
 import { filesApiRoot } from "./recordingFs.js";
@@ -87,6 +88,16 @@ export function registerLiveRoutesFor(app: express.Application, d: LiveWiringDep
     }),
   );
   registerLakebaseRoutes(app, makeLakebase({ pg: d.pg ?? null, wellsTable: cfg.lakebaseWellsTable, wkbColumn: cfg.lakebaseWkbColumn }));
+  registerScreeningRoutes(
+    app,
+    makeScreening({
+      readers: {
+        dbsql: dbsql && cfg.catalog ? sqlCellReader(dbsql, cfg.schemaFqn) : undefined,
+        rt: rt && cfg.catalog ? sqlCellReader(rt, cfg.schemaFqn) : undefined,
+        lakebase: lakebaseCellReader(d.pg ?? null, cfg.lakebaseScreeningTable),
+      },
+    }),
+  );
   registerLiveRoutes(app, makeLive({ dir: cfg.queriesDir, schema: cfg.schemaFqn, rt, dbsql }));
   return replay;
 }

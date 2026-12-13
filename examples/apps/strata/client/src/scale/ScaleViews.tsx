@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { billedTotal, scaleScope, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
+import { biggestRuns, billedTotal, scaleScope, fmtBytes, fmtCost, fmtDuration, fmtTotals, countOf, pipelineCompute, runCost, totalsFor } from "./model";
 import { useScale, useSize } from "./context";
 
 /** The words that say how big the thing under a number was ("1 of 314,514 tiles"), from the scale tables. */
@@ -148,9 +148,12 @@ export function ScaleBody({ act = "all", compact = false, wide = false }: { act?
             </tr>
           </thead>
           <tbody>
-            {m.runs.map((r) => (
-              <tr key={r.step}>
-                <th scope="row">{r.step.replace(/_/g, " ")}</th>
+            {biggestRuns(m).map((r) => (
+              <tr key={r.family} data-step={r.family}>
+                <th scope="row">
+                  {r.family.replace(/_/g, " ")}
+                  {r.parts > 1 && <span className="scale-whole">{` · ${r.parts} parts`}</span>}
+                </th>
                 <td className="num">{fmtBytes(r.inputBytes)}</td>
                 <td className="num">{r.rows ? fmtTotals({ bytes: 0, rows: r.rows, files: 0 }).rows : "–"}</td>
                 <td className="num">{fmtDuration(r.seconds)}</td>

@@ -6,6 +6,12 @@ import type { TilesetInfo } from "../shared";
 export const SLOPE_COLOR = "#ff8a73";
 export const SLOPE_LEGEND = "slope > 10%";
 
+/** The ramp of the screened cells: from few classes to all eight. */
+export function screeningRamp(theme: MapTheme): { low: string; mid: string; high: string } {
+  const c = PALETTE[theme];
+  return { low: c.blue, mid: c.gold, high: c.lava };
+}
+
 /** The colour of a change polygon that is a pad with no well record within 100 m, and its legend chip. */
 export const NO_WELL_LEGEND = "pad, no well on record";
 
@@ -70,7 +76,7 @@ export interface LayerDef {
   /** The tileset that holds it; none for layers that draw from live data. */
   tileset?: string;
   /** `compare`: the picture the second map shows on the left of the swipe, not a layer of the main map. */
-  kind: "vector" | "raster" | "dem" | "compare" | "none";
+  kind: "vector" | "raster" | "dem" | "compare" | "cells" | "none";
   sourceLayer?: string;
   /** Stacking order, bottom first. */
   order: number;
@@ -91,6 +97,8 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   // The ground newly disturbed between the two flights: polygons from the change task, id, acres, is_pad and has_well_100m on each.
   change: { id: "change", tileset: "change", kind: "vector", sourceLayer: "change", order: 6.5 },
   wells: { id: "wells", tileset: "vector_basin", kind: "vector", sourceLayer: "wells", order: 7 },
+  // The screened cells of the basin: a square for each, coloured by how many of the eight classes of asset it holds. Drawn from a query, not tiles.
+  screening: { id: "screening", kind: "cells", order: 6.8 },
   // Gauges are live dots from the telemetry replay, drawn by their own step.
   gauges: { id: "gauges", kind: "none", order: 8 },
 };
@@ -108,6 +116,7 @@ export const LAYER_LABELS: Record<string, string> = {
   terrain: "3D terrain",
   imagery: "Imagery",
   naip2012: "Older flight",
+  screening: "Classes hit, of 8",
   change: "New ground",
   hillshade: "Hillshade",
   slope: SLOPE_LEGEND,
@@ -124,6 +133,7 @@ export const LAYER_TIPS: Record<string, string> = {
   terrain: "3D terrain\nThe 10 m elevation, lifted: tilt and turn the map",
   imagery: "Imagery\nNAIP aerial photos, the latest flight",
   naip2012: "Older flight\nThe NAIP flight before, on the left of the handle",
+  screening: "Screened cells\nEach square holds how many of eight classes of asset: wells, pipelines, tanks, power lines, buildings, roads, leases",
   change: "New ground\nWhere the newer flight shows ground the older one did not",
   hillshade: "Hillshade\nShaded relief of the 10 m elevation",
   slope: "Slope over 10%\nCoral where the grade is 10% or more",
@@ -179,6 +189,14 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
       return [
         { id: "strata-change-fill", type: "fill", ...base, paint: { "fill-color": color, "fill-opacity": theme === "light" ? 0.55 : 0.5 } },
         { id: "strata-change-line", type: "line", ...base, paint: { "line-color": color, "line-opacity": 0.95, "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.6 * b, 15, 1.8 * b] } },
+      ];
+    }
+    case "screening": {
+      const r = screeningRamp(theme);
+      const hits = ["get", "classes_hit"];
+      return [
+        { id: "strata-screening-fill", type: "fill", source: "screening", paint: { "fill-color": ["interpolate", ["linear"], hits, 0, r.low, 4, r.mid, 8, r.high], "fill-opacity": ["interpolate", ["linear"], hits, 0, theme === "light" ? 0.18 : 0.12, 8, theme === "light" ? 0.7 : 0.62] } },
+        { id: "strata-screening-line", type: "line", source: "screening", paint: { "line-color": theme === "light" ? "#3a3a44" : "#ffffff", "line-opacity": theme === "light" ? 0.3 : 0.18, "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.2, 10, 0.8] } },
       ];
     }
     case "slope":

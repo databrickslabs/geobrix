@@ -1,6 +1,7 @@
 // What a tooltip says about a thing on the map: a title and up to three label/value rows, from the fields the tiles and the
 // queries really carry. A field the data does not hold reads "—", never "null" and never a bare empty.
 import type { ChangeRow, WellPoint } from "../shared";
+import { CELLS_SOURCE } from "./cells";
 import { LAYER_TIPS } from "./layers";
 import type { GaugePoint } from "./liveGauges";
 
@@ -106,6 +107,24 @@ export function rasterCard(def: string): FeatureCard | null {
   const [title, about] = tip.split("\n");
   return { layer: def, title, rows: about ? [{ l: "Shows", v: about }] : [] };
 }
+
+/** A screened cell of the basin: where it is, how many of the eight classes it holds, and the counts of the main ones. */
+export function cellCard(props: Props): FeatureCard {
+  const p = props ?? {};
+  const where = p.county ? `${show(p.county)}${p.state ? `, ${show(p.state)}` : ""}` : "Screened cell";
+  return {
+    layer: "screening",
+    title: where,
+    rows: [
+      { l: "Classes hit", v: `${num(p.classes_hit)} of 8` },
+      { l: "Wells", v: `${num(p.wells)} (${num(p.wells_active)} active)` },
+      { l: "Tanks, buildings", v: `${num(p.storage_tanks)}, ${num(p.buildings)}` },
+    ],
+  };
+}
+
+/** The source id the cell polygons come from: a feature of it gets a `cellCard`, not a tile layer's card. */
+export const isCellSource = (source: string | undefined): boolean => source === CELLS_SOURCE;
 
 /** A well drawn by deck.gl from the AOI query: its id, operator, status and the year it was spudded. */
 export function wellCard(w: WellPoint): FeatureCard {

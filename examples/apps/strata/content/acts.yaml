@@ -436,6 +436,53 @@ acts:
         aoi_switch: true
         view: { center: [-103.84, 32], zoom: 12 }
         layers: [surface, wells]
+      - id: eng-screening
+        kind: map
+        title: The whole basin, screened
+        seconds: 75
+        explainer: eng-screening
+        view: { center: [-103.7, 31.75], zoom: 6.7 }
+        layers: [screening]
+        drawer:
+          - { file: examples/notebooks/strata/lakeflow/serving/scale_screening.sql, start: "-- points: binned by arithmetic", end: "scored AS (", inclusive: true, lang: sql }
+          - { file: examples/notebooks/strata/lakeflow/serving/scale_screening.py, start: "def function_sql(fq):", lang: python }
+          - target: screening
+            tab: Screening
+            headline: "Every cell, one statement"
+            sentence: "One statement joins nine tables to the grid by arithmetic and ST functions, and counts what each cell holds."
+            side: databricks
+            icon: layers
+            facts: [{ v: "3,485", l: "cells screened" }, { v: "9", l: "input tables" }, { v: "0.04 deg", l: "cell size" }, { v: "8", l: "classes of asset" }]
+            docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+            file: examples/notebooks/strata/lakeflow/serving/scale_screening.sql
+            start: "-- points: binned by arithmetic"
+            end: "scored AS ("
+            inclusive: true
+            lang: sql
+          - target: scale_screened
+            tab: Best cells
+            headline: "A table function ranks the cells"
+            sentence: "scale_screened(aoi, n) returns the best n cells of an area, most classes first, then the most active wells."
+            side: databricks
+            icon: table
+            facts: [{ v: "10", l: "cells listed" }, { v: "246", l: "cells in AOI-S" }, { v: "3", l: "ranking keys" }]
+            docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-create-sql-function
+            file: examples/notebooks/strata/lakeflow/serving/scale_screening.py
+            start: "def function_sql(fq):"
+            lang: python
+          - target: reads
+            tab: Three reads
+            headline: "One cell, three engines"
+            sentence: "The warehouse and RT read the Delta table; Lakebase reads its synced copy by key."
+            side: databricks
+            icon: bolt
+            facts: [{ v: "3", l: "engines" }, { v: "1", l: "cell read" }, { v: "cell_id", l: "key" }]
+            docs: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time
+            file: examples/apps/strata/server/routes/screening.ts
+            start: "strata:snippet screening-sql"
+            end: "strata:end"
+            lang: typescript
+          - { target: reads, file: examples/apps/strata/server/routes/screening.ts, start: "strata:snippet screening-lakebase", end: "strata:end", lang: typescript }
 
   - id: agent
     title: Agent

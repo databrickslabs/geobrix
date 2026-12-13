@@ -14,7 +14,7 @@ const fx = <T>(f: string): T => JSON.parse(readFileSync(path.resolve(here, "../f
 type Sum = { act: string; asset_class: string; bytes: number; rows: number; files: number; pixels?: number | null; tiles?: number | null };
 const summary = fx<Sum[]>("scale_summary.json");
 const stats = fx<{ object: string; tiles?: number | null }[]>("scale_stats.json");
-const runs = fx<{ step: string; cost_usd: number | null; cost_scope: string | null; run_cost_usd: number | null }[]>("bigger_runs.json");
+const runs = fx<{ step: string; seconds: number; cost_usd: number | null; cost_scope: string | null; run_cost_usd: number | null }[]>("bigger_runs.json");
 const costs = fx<{ kind: string; cost_usd: number | null }[]>("scale_cost.json");
 const allRow = (act: string) => summary.find((s) => s.act === (summary.some((x) => x.act === act) ? act : "all") && s.asset_class === "all")!;
 
@@ -80,10 +80,16 @@ test("the pipeline's compute shows its time and what was billed so far; a run wi
   await expect(page.locator(".scale-compute [data-billed]")).toHaveText(`$${total.toFixed(2)}`);
   expect(runs.some((r) => r.cost_usd === null)).toBe(true);
   expect(text).not.toMatch(/\$0\.00\b|\$0(?![.\d])/);
+  // A step run in parts (scale_naip_p1 to p4) is one row: its longest part.
+  const longest = new Map<string, (typeof runs)[number] & { seconds: number }>();
+  for (const r of runs as ((typeof runs)[number] & { seconds: number })[]) {
+    const f = r.step.replace(/_p\d+$/, "");
+    if (!longest.has(f) || r.seconds > longest.get(f)!.seconds) longest.set(f, r);
+  }
   const rows = page.locator(".scale-runs tbody tr");
-  await expect(rows).toHaveCount(runs.length);
-  for (const r of runs) {
-    const cell = page.locator(".scale-runs tbody tr", { hasText: r.step.replace(/_/g, " ") }).locator("td").last();
+  await expect(rows).toHaveCount(longest.size);
+  for (const [family, r] of longest) {
+    const cell = page.locator(`.scale-runs tbody tr[data-step="${family}"]`).locator("td").last();
     if (r.cost_usd !== null) await expect(cell).toContainText(`$${r.cost_usd.toFixed(2)}`);
     else if (r.cost_scope === "run" && r.run_cost_usd !== null) await expect(cell).toContainText(`$${r.run_cost_usd.toFixed(2)} run`);
     else await expect(cell).toHaveText("–");

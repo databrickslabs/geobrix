@@ -57,6 +57,7 @@ const SQUARE: Corner[] = [[-103.7, 31.9], [-103.66, 31.9], [-103.66, 31.94], [-1
 function fakeApi(over: Partial<Api["engines"]> = {}): Api {
   return {
     replay: {} as Api["replay"],
+    screening: {} as Api["screening"],
     engines: {
       screen: vi.fn(async () => ({ rows: [{ metric: "wells_total", value: 7, unit: "count", detail: "" }], ms: 900 })),
       burst: vi.fn(async () => ({ p50: 31, p95: 74, qps: 49.6, errors: 0, requests: 500, users: 50, seconds: 10, elapsedMs: 10050 })),

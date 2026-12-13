@@ -19,6 +19,7 @@ import { containsPoint, validateAoiWkt } from "../aoi.js";
 import { parseReplayJsonl } from "../replay/source.js";
 import { makeEngines, registerEngineRoutes } from "../routes/engines.js";
 import { makeLakebase, registerLakebaseRoutes } from "../routes/lakebase.js";
+import { makeScreening, registerScreeningRoutes } from "../routes/screening.js";
 import { makeLive, registerLiveRoutes } from "../routes/live.js";
 import { makeReplay, registerReplayRoutes } from "../routes/replay.js";
 import { aoiQueryGuard } from "../routes/aoiQueryGuard.js";
@@ -30,7 +31,7 @@ import { delayedEngine } from "../tiles/engines.js";
 import { PmtilesVolume } from "../tiles/pmtilesVolume.js";
 import { tileZxy } from "../tiles/tileId.js";
 import type { EngineSource, TileEngine } from "../tiles/types.js";
-import { defaultDelays, fakeEngines, fakePg, fakeTelemetry, registerFakeGenie } from "./fakes.js";
+import { defaultDelays, fakeCellReaders, fakeEngines, fakePg, fakeTelemetry, registerFakeGenie } from "./fakes.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.resolve(here, "../../fixtures");
@@ -86,6 +87,7 @@ registerReplayRoutes(app, {
 });
 registerEngineRoutes(app, makeEngines({ dbsql: engines.screen, rt: engines.rt, caps: { users: 100, seconds: 30 } }));
 registerLakebaseRoutes(app, makeLakebase({ pg: fakePg(fakeDelays, FIXTURES) }));
+registerScreeningRoutes(app, makeScreening({ readers: fakeCellReaders(fakeDelays, FIXTURES) }));
 registerLiveRoutes(app, makeLive({ dir: path.resolve(here, "../../config/queries"), schema: "strata", rt: telemetry.runner, dbsql: telemetry.runner }));
 registerFakeGenie(app);
 

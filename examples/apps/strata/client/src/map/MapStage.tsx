@@ -6,6 +6,7 @@ import type { TileSource } from "../shell/Footer";
 import type { View } from "../shell/types";
 import type { LayerState } from "../shared";
 import { resolveBasemap, type BasemapChoice } from "./basemap";
+import { flyRequests } from "./flyRequests";
 import { liveCamera } from "./liveCamera";
 import type { FeatureCard } from "./featureCards";
 import type { MapPoint } from "./controller";
@@ -154,6 +155,16 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
     controller?.setDrawing?.({ active: draft.status === "drawing", corners: draft.corners, hover: draft.hover, drawn: drawnCorners, current, send: (e) => drawSession.dispatch(e) });
   }, [controller, draft, drawnCorners, current, theme]);
 
+  // A panel over the map asks for a box (a ranked cell): the camera frames it in the room the panels leave. A request left from an earlier step is not replayed.
+  const fly = useSyncExternalStore(flyRequests.subscribe, flyRequests.get);
+  const flown = useRef(fly?.n ?? 0);
+  useEffect(() => {
+    if (!fly || fly.n === flown.current || !controller) return;
+    flown.current = fly.n;
+    const [w, s, e, n] = fly.bounds;
+    controller.moveTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 11, fit: { bounds: fly.bounds, maxZoom: 11 } }, reducedMotion() || !visibleRef.current, framePadding(host.current));
+  }, [controller, fly, reducedMotion]);
+
   const live = useSyncExternalStore(liveCamera.subscribe, liveCamera.get);
   // The tooltip on hover and the pinned popup on a click: what the map says about the thing under the mouse.
   const [hover, setHover] = useState<{ card: FeatureCard; at: MapPoint } | null>(null);
@@ -197,7 +208,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
   // The layer list: a chip for each layer that needs a legend, and for each that has an under-the-hood entry (it carries the marker).
   const hood = useHood();
   const chips = (applied?.ids ?? [])
-    .filter((id) => LAYER_DEFS[id] && ((id === "slope" && showSlope) || (id === "roads" && showRoads) || id === "change" || hood.has(id)))
+    .filter((id) => LAYER_DEFS[id] && ((id === "slope" && showSlope) || (id === "roads" && showRoads) || id === "change" || id === "screening" || hood.has(id)))
     // The roads chip stays first, as it was; the others follow in the stacking order of the layers.
     .sort((a, b) => (a === "roads" ? -1 : LAYER_DEFS[a].order) - (b === "roads" ? -1 : LAYER_DEFS[b].order));
 
@@ -226,6 +237,7 @@ export function MapStage({ view, layers, tileSource, theme = "dark", basemap = "
             <span key={id} className="legend-chip hood-host" data-layer={id} data-tip={LAYER_TIPS[id]}>
               {id === "roads" && <span className="legend-swatch legend-swatch--line" style={{ background: PALETTE[theme].road }} aria-hidden="true" />}
               {id === "slope" && <span className="legend-swatch" style={{ background: SLOPE_COLOR }} aria-hidden="true" />}
+              {id === "screening" && <span className="legend-swatch legend-swatch--ramp" style={{ background: `linear-gradient(90deg, ${PALETTE[theme].blue}, ${PALETTE[theme].gold}, ${PALETTE[theme].lava})` }} aria-hidden="true" />}
               {id === "change" && <span className="legend-swatch" style={{ background: PALETTE[theme].lava }} aria-hidden="true" />}
               {LAYER_LABELS[id] ?? id}
               <HoodMark id={id} className="is-chip" />

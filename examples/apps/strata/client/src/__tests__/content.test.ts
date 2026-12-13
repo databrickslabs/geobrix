@@ -340,8 +340,13 @@ describe("the under-the-hood targets of the act script", () => {
     }
   });
 
-  test("a map step's target is a layer the step shows", () => {
-    for (const s of targeted.filter((x) => x.kind === "map")) for (const d of s.drawer ?? []) if (d.target) expect(s.layers, `${s.id}: ${d.target}`).toContain(d.target);
+  // The figures of a card drawn over a map step (its list of best cells, its three reads): each has its own marker.
+  const CARD_FIGURES: Record<string, string[]> = { "eng-screening": ["scale_screened", "reads"] };
+
+  test("a map step's target is a layer the step shows, or a figure of the card over the map", () => {
+    for (const s of targeted.filter((x) => x.kind === "map")) {
+      for (const d of s.drawer ?? []) if (d.target && !(CARD_FIGURES[s.id] ?? []).includes(d.target)) expect(s.layers, `${s.id}: ${d.target}`).toContain(d.target);
+    }
   });
 
   test("every entry of a raster target names the code that makes it: the lakeflow bundle's, in the repo", () => {

@@ -9,6 +9,7 @@ import { ReplayCard } from "./panels/Replay";
 import { WhatsNew } from "./diagrams/WhatsNew";
 import { WhatsNext } from "./private/WhatsNext";
 import { ChangeCard } from "./panels/ChangeCard";
+import { ScreeningCard } from "./panels/ScreeningCard";
 import { MonsterCard } from "./panels/MonsterCard";
 import { ScaleCard, ScalePanel } from "./scale/ScaleViews";
 import { Registry as RegistryTable } from "./panels/Registry";
@@ -61,6 +62,7 @@ export const overlays: Record<string, ComponentType> = {
   "ras-change": ChangeCard,
   "tel-replay": ReplayCard,
   "eng-tiles": AoiOverlay,
+  "eng-screening": () => <ScreeningCard />,
 };
 
 export function Coming({ what, name }: { what: "diagram" | "panel" | "map"; name: string }) {

@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { cardProblems, isTime } from "../shell/hoodCard";
 import type { ActsFile, Explainers } from "../shell/types";
-import { billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, fmtTotals, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
+import { biggestRuns, billedTotal, buildScale, countOf, fmtBytes, fmtCost, fmtCount, fmtDuration, familyOf, fmtTotals, isSizeKey, pipelineCompute, runCost, sizeText, SIZE_KEYS, totalsFor } from "../scale/model";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, "../../..");
@@ -132,12 +132,25 @@ describe("no latency stands without a size", () => {
     expect(cardProblems({ ...card, facts: [card.facts[0], { v: "85 ms", l: "lookup", size: "nope" }] } as never, "x").join()).toMatch(/not one of the scale tables/);
   });
 
+  test("a step run in parts is one row: its longest part, and how many parts there were", () => {
+    const rows = biggestRuns(model);
+    const families = new Set(runs.map((r) => String(r.step).replace(/_p\d+$/, "")));
+    expect(rows.map((r) => r.family)).toEqual([...families].sort((a, b) => a.localeCompare(b)));
+    const vectors = rows.find((r) => r.family === "scale_vectors")!;
+    const parts = runs.filter((r) => /^scale_vectors_p\d+$/.test(String(r.step)));
+    expect(vectors.parts).toBe(parts.length);
+    expect(vectors.seconds).toBe(Math.max(...parts.map((r) => Number(r.seconds))));
+    expect(rows.find((r) => r.family === "land")!.parts).toBe(1);
+    expect(familyOf("scale_naip_p12")).toBe("scale_naip");
+    expect(familyOf("serving")).toBe("serving");
+  });
+
   test("a screen that draws a latency draws its size too", () => {
     // Every panel or shell file that formats a time in ms or s uses the Size words (or reads them with useSize) in the same file.
     const files = ["panels", "shell"].flatMap((d) => readdirSync(resolve(here, "..", d)).filter((f) => f.endsWith(".tsx")).map((f) => join(d, f)));
     const code = (f: string) => readFileSync(resolve(here, "..", f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     const timed = files.filter((f) => /\b(formatMs|fmtMs)\(|\}\s*ms\b/.test(code(f)));
-    expect(timed.map((f) => f.split("/").pop()).sort()).toEqual(["Engines.tsx", "Footer.tsx", "MonsterCard.tsx"]);
+    expect(timed.map((f) => f.split("/").pop()).sort()).toEqual(["Engines.tsx", "Footer.tsx", "MonsterCard.tsx", "ScreeningCard.tsx"]);
     for (const f of timed) expect(readFileSync(resolve(here, "..", f), "utf8"), f).toMatch(/\bSize\b|useSize/);
   });
 });

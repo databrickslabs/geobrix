@@ -33,6 +33,14 @@ export interface BurstResult {
   elapsedMs: number;
 }
 
+/** One screened cell read from one engine: the engine's own time (request to answer, at the app server) and the cell's row, or null when the table has none. */
+export interface ScreeningRead {
+  engine: "dbsql" | "rt" | "lakebase";
+  cell_id: string;
+  ms: number;
+  row: Record<string, unknown> | null;
+}
+
 export interface SavedAoi {
   id: number;
   name: string;
@@ -101,6 +109,9 @@ export function makeApi(fetchFn: Fetch = (...a) => fetch(...a)) {
       // The clicks fall in the preset area named (the lease chosen on the switch), or in the area drawn (`{ wkt }`); with neither they fall in the hero area.
       burst: (users: number, seconds: number, aoi?: string | { wkt: string }) =>
         call<BurstResult>(fetchFn, "POST", "/api/engines/burst", aoi === undefined ? { users, seconds } : typeof aoi === "string" ? { users, seconds, aoi_name: aoi } : { users, seconds, aoi_wkt: aoi.wkt }),
+    },
+    screening: {
+      read: (engine: ScreeningRead["engine"], cell_id: string, signal?: AbortSignal) => call<ScreeningRead>(fetchFn, "POST", "/api/screening/read", { engine, cell_id }, signal),
     },
     lakebase: {
       save: (name: string, note: string, wkt: string) => call<{ id: number }>(fetchFn, "POST", "/api/lakebase/aoi", { name, note, wkt }),

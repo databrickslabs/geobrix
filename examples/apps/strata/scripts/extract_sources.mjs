@@ -73,6 +73,18 @@ export const SQL_TOKENS = {
   aoi_area_m2: "st_area(st_transform(st_envelope(st_makevalid(st_geomfromwkt(aoi_wkt, 4326))), 5070))",
   footprint_hit: "st_intersects(r.footprint, aoi.g)",
   read_res: "r.res_m * power(2.0, ceil(log2(greatest(1.0, sqrt(aoi.area_m2 / 8000000.0) / r.res_m))))",
+  // The basin screening (serving/scale_screening.sql): the size of a cell, the tables it joins and the product ST functions, as the task renders them.
+  step: "0.04D",
+  aoi: "strata.scale_aoi",
+  wells: "strata.scale_wells",
+  buildings: "strata.scale_buildings",
+  infrastructure: "strata.scale_infrastructure",
+  places: "strata.scale_places",
+  pipelines: "strata.scale_pipelines",
+  roads: "strata.scale_roads",
+  leases: "strata.scale_leases",
+  surveys: "strata.scale_surveys",
+  ...Object.fromEntries(["st_geomfromtext", "st_contains", "st_point", "st_intersects", "st_intersection", "st_length", "st_transform", "st_area", "st_union_agg", "st_astext"].map((f) => [f, f])),
 };
 
 export function renderSql(code, file = "the file") {

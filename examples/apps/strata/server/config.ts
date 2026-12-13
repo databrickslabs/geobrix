@@ -28,6 +28,8 @@ export interface StrataConfig {
   /** The synced wells table of Lakebase, and its WKB column. */
   lakebaseWellsTable?: string;
   lakebaseWkbColumn?: string;
+  /** The synced copy of `scale_screening` in Lakebase (default `scale_screening_sync`). */
+  lakebaseScreeningTable?: string;
   /** The most one burst may ask for. */
   burstCaps: { users: number; seconds: number };
   /** The folder of the SQL files the live route runs. */
@@ -101,6 +103,7 @@ export function readConfig(env: Record<string, string | undefined>): StrataConfi
     lakebaseEndpoint: env.LAKEBASE_ENDPOINT || undefined,
     lakebaseWellsTable: env.STRATA_LAKEBASE_WELLS_TABLE || undefined,
     lakebaseWkbColumn: env.STRATA_LAKEBASE_WKB_COLUMN || undefined,
+    lakebaseScreeningTable: env.STRATA_LAKEBASE_SCREENING_TABLE || undefined,
     burstCaps: { users: positiveInt(env.STRATA_BURST_MAX_USERS, 100), seconds: positiveInt(env.STRATA_BURST_MAX_SECONDS, 30) },
     queriesDir: env.STRATA_QUERIES_DIR || "config/queries",
     recordingsDir: recordingsDir.dir,

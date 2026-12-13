@@ -315,6 +315,17 @@ eng-tiles:
       source: https://docs.databricks.com/aws/en/compute/sql-warehouse/real-time-applications
       reviewed: 2026-12-12
 
+eng-screening:
+  headline: "The whole basin, *screened*"
+  lead: Every lease-sized square of seven counties, counted against nine tables of what is on the ground. Hover a square, pick one of the best ten to fly to it, and read the best one three ways.
+  hood:
+    headline: "Lease-sized areas, screened in one statement"
+    sentence: "One statement counts eight classes of asset in each grid square, so a lease can be picked from the basin."
+    side: databricks
+    icon: layers
+    facts: [{ v: "3,485", l: "cells screened" }, { v: "9", l: "input tables" }, { v: "8", l: "classes of asset" }, { v: "0.04 deg", l: "cell size" }]
+    docs: https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-st-geospatial-functions
+
 agent-genie:
   headline: "Ask across *every asset class*"
   lead: One question in plain language. It works because the columns are typed and the catalog carries the meaning.

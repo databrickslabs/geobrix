@@ -51,7 +51,8 @@ What each endpoint is, as checked on 2026-12-11:
   8-digit API. Layout: the Commission's OGA049 guide. The wellbore file names the application of a wellbore in its field 23.
 - `usgs_water`: USGS Water Data OGC API (`api.waterdata.usgs.gov/ogcapi/v0`), `continuous` collection: the last 14 days
   of instantaneous values for the basin's active gauges and groundwater sites, one JSON file per site. The API takes an
-  optional key in the `USGS_API_KEY` environment variable (a key raises the rate limit); none is needed for this volume.
+  optional key, the secret the bundle variable `usgs_api_key_secret` names (`transformations/_usgs.py`; `USGS_API_KEY` as the
+  fallback); a key raises the rate limit, and none is needed for this volume.
 """
 
 import json
@@ -848,21 +849,42 @@ WATER_PARAMS = {"00060", "00065", "72019", "62610", "62611", "62614", "62615", "
 WATER_DAYS = 14
 
 
-def _water_get(url, params=None):
-    import requests
+# the secret (scope/key) of the Water Data API key: the land task sets it from the bundle variable usgs_api_key_secret
+USGS_KEY_SECRET = None
+_WATER_KEY = []  # [(key, line)] once read: the secret is read once per run
 
-    headers = dict(_UA)
-    key = os.environ.get("USGS_API_KEY")
-    if key:
-        headers["X-Api-Key"] = key
+
+def _water_key():
+    """The Water Data API key (`transformations/_usgs.read_key`, shared with the telemetry backfill), read once; None runs anonymously."""
+    from transformations import _usgs
+
+    if not _WATER_KEY:
+        secret = _usgs.DEFAULT_SECRET if USGS_KEY_SECRET is None else USGS_KEY_SECRET
+        _WATER_KEY.append(_usgs.read_key(secret))
+        print(_WATER_KEY[0][1], flush=True)
+    return _WATER_KEY[0][0]
+
+
+def _water_get(url, params=None, get=None):
+    """GET of the Water Data API, the key in the `X-Api-Key` header (never the URL); an error's text is redacted. `get` is a test seam."""
+    import requests
+    from transformations import _usgs
+
+    key = _water_key()
+    get = get or requests.get
     for attempt in range(5):
-        resp = requests.get(url, params=params, headers=headers, timeout=90)
+        try:
+            resp = get(url, params=params, headers=_usgs.headers(key), timeout=90)
+        except Exception as exc:  # noqa: BLE001 - a transport error's text can echo the request
+            raise RuntimeError(_usgs.redact(f"GET {url}: {type(exc).__name__}: {exc}", key)) from None
         if resp.status_code in (429, 502, 503, 504):
             time.sleep(10 * (attempt + 1))
             continue
+        break
+    try:
         resp.raise_for_status()
-        return resp.json()
-    resp.raise_for_status()
+    except Exception as exc:  # noqa: BLE001 - an HTTPError names the URL it was for
+        raise RuntimeError(_usgs.redact(f"{type(exc).__name__}: {exc}", key)) from None
     return resp.json()
 
 

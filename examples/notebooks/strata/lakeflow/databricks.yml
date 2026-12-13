@@ -101,8 +101,8 @@ variables:
   scale: {default: hero}
   # "true" makes a scale part fetch every file again, whatever is on the Volume; otherwise it fetches what is missing or fails its check.
   scale_force: {default: "false"}
-  # The secret (scope/key) that holds the USGS Water Data API key of the telemetry backfill: 1,000 requests an hour with it. Empty, or a
-  # secret that is not there, runs the backfill anonymously at the shared hourly limit (the task prints a Fix).
+  # The secret (scope/key) that holds the USGS Water Data API key of the USGS fetches (the land task's usgs_water source and the telemetry
+  # backfill): 1,000 requests an hour with it. Empty, or a secret that is not there, fetches anonymously at the shared hourly limit (with a Fix).
   usgs_api_key_secret: {default: "strata/usgs-api-key"}
   # The 3DEP 1 m squares (x60y355,...) whose slope tiles the slope parts make again, after those squares' tiles were landed again.
   scale_redo_squares: {default: ""}
@@ -239,6 +239,8 @@ resources:
               - ${var.max_age_days}
               - "--force"
               - ${var.land_force}
+              - "--usgs-api-key-secret"
+              - ${var.usgs_api_key_secret}
           environment_key: strata_land_env
         - task_key: bronze
           depends_on:

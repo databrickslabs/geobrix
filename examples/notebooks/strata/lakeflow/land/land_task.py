@@ -53,6 +53,7 @@ def parse_args(argv=None):
     ap.add_argument("--sources", default="", help="comma list of sources to fetch; empty fetches all")
     ap.add_argument("--force", nargs="?", const="true", default="false", help="fetch even a young, valid copy")
     ap.add_argument("--max-age-days", type=float, default=7.0, help="a valid copy younger than this is kept")
+    ap.add_argument("--usgs-api-key-secret", default="strata/usgs-api-key", help="the secret scope/key of the USGS Water Data API key; empty: anonymous")
     return ap.parse_args(argv)
 
 
@@ -408,6 +409,7 @@ def main(argv=None):
     from pyspark.sql import SparkSession
 
     args = parse_args(argv)
+    sources.USGS_KEY_SECRET = args.usgs_api_key_secret
     cfg = _config.cfg_from_args(args)
     p = _config.paths_from(cfg)
     spark = SparkSession.builder.getOrCreate()

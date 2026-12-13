@@ -633,3 +633,60 @@ def test_an_rrc_stream_error_leaves_no_local_copy_on_any_try(tmp_path, monkeypat
     with pytest.raises(requests.exceptions.ChunkedEncodingError):
         sources.SOURCES["rrc_p5"].fetch(str(tmp_path))
     assert len(made) == 3 and not any(os.path.exists(d) for d in made)  # 3 tries, none leaked
+
+
+def test_the_water_api_key_comes_from_the_shared_secret_and_stays_out_of_urls_and_errors(monkeypatch, capsys):
+    """The land task's USGS source reads the key with `transformations/_usgs.read_key` (once), sends it in the header and redacts errors."""
+    import types
+
+    from transformations import _usgs
+
+    key = "k3y-Value-0123456789"
+    monkeypatch.setattr(sources, "_WATER_KEY", [])
+    monkeypatch.setattr(sources, "USGS_KEY_SECRET", "strata/usgs-api-key")
+    seen = []
+    monkeypatch.setattr(_usgs, "read_key", lambda secret, **kw: (seen.append(secret) or key, "KEY the Water Data API key is the secret strata/usgs-api-key"))
+    calls = []
+
+    def ok(url, params=None, headers=None, timeout=None):
+        calls.append((url, params, headers))
+        return types.SimpleNamespace(status_code=200, json=lambda: {"features": []}, raise_for_status=lambda: None)
+
+    assert sources._water_get(f"{sources.WATER_API}/collections/x/items", {"f": "json"}, get=ok) == {"features": []}
+    sources._water_get(f"{sources.WATER_API}/collections/x/items", {"f": "json"}, get=ok)
+    url, params, headers = calls[-1]
+    assert headers[_usgs.KEY_HEADER] == key and key not in url and key not in str(params) and seen == ["strata/usgs-api-key"]
+    out = capsys.readouterr().out
+    assert out.count("KEY ") == 1 and key not in out
+
+    def boom(url, params=None, headers=None, timeout=None):
+        raise ConnectionError(f"failed {url}?api_key={key} {headers}")
+
+    with pytest.raises(RuntimeError) as e:
+        sources._water_get(f"{sources.WATER_API}/collections/x/items", get=boom)
+    assert key not in str(e.value) and "<redacted>" in str(e.value)
+
+    def bad(url, params=None, headers=None, timeout=None):
+        def fail():
+            raise RuntimeError(f"403 Client Error for url: {url}?api_key={key}")
+
+        return types.SimpleNamespace(status_code=403, json=lambda: {}, raise_for_status=fail)
+
+    with pytest.raises(RuntimeError) as e:
+        sources._water_get(f"{sources.WATER_API}/collections/x/items", get=bad)
+    assert key not in str(e.value)
+
+
+def test_no_key_runs_anonymously_with_one_line_and_a_fix():
+    from transformations import _usgs
+
+    class NoSecret:
+        def get(self, scope, key):
+            raise RuntimeError("Secret does not exist")
+
+    import types
+
+    key, line = _usgs.read_key("strata/usgs-api-key", dbutils=types.SimpleNamespace(secrets=NoSecret()), env={})
+    assert key is None and "anonymously" in line and "Fix" in line
+    assert _usgs.read_key("", env={"USGS_API_KEY": "abc"})[0] == "abc"
+    assert _usgs.headers(None) == _usgs.UA and _usgs.headers("abc")[_usgs.KEY_HEADER] == "abc"

@@ -36,7 +36,6 @@ from pathlib import Path
 
 API = "https://api.waterdata.usgs.gov/ogcapi/v0"
 API_HOST = "api.waterdata.usgs.gov"
-UA = {"User-Agent": "geobrix-strata/0.6 (+https://databrickslabs.github.io/geobrix/)"}
 # the seven counties of the basin footprint (land/scale_vectors.FOOTPRINT): (state FIPS, county FIPS, name)
 COUNTIES = (
     ("48", "301", "Loving"),
@@ -79,54 +78,16 @@ def _add_bundle_dirs():
     raise ImportError("replay/build_replay.py not found. Fix: deploy the bundle with its sync paths.")
 
 
+_add_bundle_dirs()
+# The key, its header and its redaction: transformations/_usgs.py, shared with the land task's USGS source.
+from transformations._usgs import DEFAULT_SECRET, KEY_HEADER, KEYED_LIMIT_PER_HOUR, read_key, redact  # noqa: E402,F401
+
+
 # --- the API ----------------------------------------------------------------------------------------------------------------
 
 
 class RateLimited(RuntimeError):
     """The API asks for a wait longer than the part waits: the fetch stops, what landed is loaded, and the part fails with a Fix."""
-
-
-# The API's keys are api.data.gov keys (https://api.waterdata.usgs.gov/docs/ogcapi/keys/): sent as the `X-Api-Key` header (or the `api_key`
-# query parameter, which this module never uses, so a key is never part of a URL). api.data.gov's default limit for a key is 1,000 requests
-# an hour (https://api.data.gov/docs/developer-manual/, "Web Service Rate Limits"); each response states the limit in `X-RateLimit-Limit`.
-# Without a key the limit is counted by IP address, and a Serverless egress address is shared: on dev it gave about 150 requests an hour.
-KEYED_LIMIT_PER_HOUR = 1000
-KEY_HEADER = "X-Api-Key"
-DEFAULT_SECRET = "strata/usgs-api-key"
-
-
-def redact(text, key):
-    """`text` with the key, and any `api_key=` value, replaced: for every line printed and every error raised."""
-    import re
-
-    out = str(text)
-    if key:
-        out = out.replace(key, "<redacted>")
-    return re.sub(r"(api_key=)[^&\s'\"]+", r"\1<redacted>", out)
-
-
-def read_key(secret, dbutils=None, env=os.environ):
-    """`(key, line)`: the API key of the secret `scope/key` (read at run time with dbutils.secrets), else `USGS_API_KEY`, else None. `line`
-    says where the key came from, or that there is none and the Fix; it never holds the key."""
-    secret = (secret or "").strip()
-    if secret:
-        scope, _, name = secret.partition("/")
-        try:
-            if dbutils is None:
-                from databricks.sdk.runtime import dbutils  # noqa: F811 - the task's own dbutils on Databricks
-            key = dbutils.secrets.get(scope=scope, key=name)
-            if key:
-                return key, f"KEY the Water Data API key is the secret {secret}: {KEYED_LIMIT_PER_HOUR:,} requests an hour"
-        except Exception as exc:  # noqa: BLE001 - a missing scope or key: the backfill runs anonymously
-            why = type(exc).__name__
-        else:
-            why = "empty"
-    else:
-        why = "no secret named"
-    if env.get("USGS_API_KEY"):
-        return env["USGS_API_KEY"], "KEY the Water Data API key is USGS_API_KEY"
-    return None, (f"KEY no Water Data API key ({why}): the backfill runs anonymously, at the shared hourly limit. Fix: store the key as the "
-                  f"secret {secret or DEFAULT_SECRET} (databricks secrets put-secret) or set the bundle variable usgs_api_key_secret.")  # fmt: skip
 
 
 class Api:
@@ -156,10 +117,9 @@ class Api:
         return r.status_code, r.headers, body
 
     def _headers(self):
-        h = dict(UA)
-        if self.key:
-            h[KEY_HEADER] = self.key
-        return h
+        from transformations._usgs import headers
+
+        return headers(self.key)
 
     def _pace(self):
         with self._lock:

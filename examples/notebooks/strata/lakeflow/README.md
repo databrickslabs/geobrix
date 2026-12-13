@@ -299,7 +299,7 @@ Two more jobs, both without the wheel so they start in seconds:
 | `rt_recording` | empty | A recording that answers the app's Lakehouse//RT calls on a workspace without RT; empty runs RT live |
 | `show_recordings` | empty | Comma list of the recordings the pre-show check looks for in `<volume>/recordings` |
 | `private_content` | `0` | `1` serves the app's optional private content file; only a git-ignored override sets it |
-| `usgs_api_key_secret` | `strata/usgs-api-key` | The secret (scope/key) with the USGS Water Data API key of the telemetry backfill (1,000 requests an hour). Empty or missing: anonymous, at the shared limit |
+| `usgs_api_key_secret` | `strata/usgs-api-key` | The secret (scope/key) with the USGS Water Data API key of the land task's `usgs_water` source and the telemetry backfill (1,000 requests an hour). Empty or missing: anonymous, at the shared limit |
 
 ## Scale tiers
 

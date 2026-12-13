@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { StrataCtx } from "../context";
 import { EMPTY_FRAME } from "../map/liveGauges";
-import { headProbe, ProductsCard, productHref, productLine, type Probe } from "../panels/ProductsCard";
+import { EXPECTED, headProbe, ProductsCard, productHref, productLine, type Probe } from "../panels/ProductsCard";
 import type { QueryClient, Row } from "../queries/client";
 import { fmtBytes } from "../scale/model";
 
@@ -122,4 +122,24 @@ test("the probe is a HEAD of the link, and a refusal or no answer is a no", asyn
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test("a lease product the table has no row for is listed as building, with no link and no request", async () => {
+  const asked: string[] = [];
+  mount(async (href) => (asked.push(href), true));
+  await flush();
+  await flush();
+  const have = new Set(rows.map((r) => `${r.aoi_name}/${r.kind}`));
+  for (const [a, k] of EXPECTED) {
+    const key = `${a}/${k}`;
+    const building = container.querySelector(`[data-building="${key}"]`);
+    expect(!!building, key).toBe(!have.has(key));
+    if (building) {
+      expect(building.querySelector("a")).toBeNull();
+      expect(building.textContent).toContain("building");
+      expect(asked).not.toContain(`/api/products/${a}/${k}`);
+    }
+  }
+  // The lease that moved has no photo yet in the fixtures: its row is the one that is being made.
+  expect(have.has("escarpment/naip")).toBe(false);
 });

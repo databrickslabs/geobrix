@@ -10,7 +10,7 @@
 //   STRATA_REHEARSAL=1                             switch the rehearsal on (capture, /api/rehearse); STRATA_RECORD=1 starts one
 //                                                  at boot (STRATA_RECORD_NAME, default rehearsal-dev, plus the date and time
 //                                                  unless STRATA_RECORD_OVERWRITE=1)
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ import { containsPoint, validateAoiWkt } from "../aoi.js";
 import { parseReplayJsonl } from "../replay/source.js";
 import { makeEngines, registerEngineRoutes } from "../routes/engines.js";
 import { makeLakebase, registerLakebaseRoutes } from "../routes/lakebase.js";
+import { HttpError } from "../http.js";
 import { makeProducts, registerProductRoutes, type ProductSource } from "../routes/products.js";
 import { makeScreening, registerScreeningRoutes } from "../routes/screening.js";
 import { makeLive, registerLiveRoutes } from "../routes/live.js";
@@ -95,12 +96,15 @@ const standIn: ProductSource = {
   async open(volumePath) {
     const m = /\/products\/([a-z0-9_]+)\/([a-z0-9_]+)\.tif$/.exec(volumePath);
     const file = m ? path.join(FIXTURES, "products", `${m[1]}_${m[2]}.tif`) : "";
+    if (!file || !existsSync(file)) throw new HttpError("the file is not made yet", 404);
     const data = readFileSync(file);
     return { body: Readable.from([data]), length: data.length };
   },
   async head(volumePath) {
     const m = /\/products\/([a-z0-9_]+)\/([a-z0-9_]+)\.tif$/.exec(volumePath);
-    return { length: m ? readFileSync(path.join(FIXTURES, "products", `${m[1]}_${m[2]}.tif`)).length : null };
+    const file = m ? path.join(FIXTURES, "products", `${m[1]}_${m[2]}.tif`) : "";
+    if (!file || !existsSync(file)) throw new HttpError("the file is not made yet", 404);
+    return { length: readFileSync(file).length };
   },
 };
 registerProductRoutes(app, makeProducts({ table: async () => productRows.map((r) => ({ aoi: r.aoi_name, kind: r.kind, path: `/Volumes/strata/strata/products/${r.aoi_name}/${r.kind}.tif`, bytes: r.bytes })), source: standIn }));

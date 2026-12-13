@@ -8,5 +8,23 @@
   "bytes": 263826,
   "sha256": "402bf7c282189039c63336131ffecb4825f94e2f72d31d98f3a07b3b708fbecf",
   "source": "/Volumes/geospatial_docs/strata/products/hero/dem.tif"
+ },
+ "hero_naip.tif": {
+  "bytes": 917721,
+  "full_bytes": 184543071,
+  "sha256": "4a2c0cd93b98f591fa95854c1f93af01d9ec2e154233d9cc541d14e0c297fb1d",
+  "source": "/Volumes/geospatial_docs/strata/products/hero/naip.tif",
+  "window": {
+   "bounds": [
+    609018.0,
+    3540396.6,
+    609378.0,
+    3540756.6
+   ],
+   "col": 2266,
+   "crs": "EPSG:26913",
+   "pixels": "600x600",
+   "row": 4175
+  }
  }
 }

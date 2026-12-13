@@ -10,6 +10,9 @@ const LEASES: Record<string, string> = { hero: "Lease A", escarpment: "Lease B" 
 const KINDS: Record<string, string> = { dem: "Elevation", naip: "Aerial photo" };
 const label = (map: Record<string, string>, k: unknown): string => map[String(k)] ?? String(k).replace(/_/g, " ");
 
+/** The products each lease has when it is made: a pair the table has no row for yet (the file is still being made) is listed as building, never as a link. */
+export const EXPECTED: [string, string][] = [["hero", "dem"], ["hero", "naip"], ["escarpment", "dem"], ["escarpment", "naip"]];
+
 /** The link a product is downloaded from: the lease and the kind only, never a path. */
 export const productHref = (r: Row): string => `/api/products/${encodeURIComponent(String(r.aoi_name))}/${encodeURIComponent(String(r.kind))}`;
 
@@ -87,6 +90,18 @@ export function ProductsCard({ probe = headProbe }: { probe?: Probe }) {
             </li>
           );
         })}
+        {q.status === "ready" &&
+          EXPECTED.filter(([a, k]) => !q.rows.some((r) => r.aoi_name === a && r.kind === k)).map(([a, k]) => (
+            <li key={`${a}/${k}`} data-building={`${a}/${k}`}>
+              <span className="product-name">
+                {label(LEASES, a)} · {label(KINDS, k)}
+                <small>being made</small>
+              </span>
+              <span className="btn is-off" aria-disabled="true">
+                building
+              </span>
+            </li>
+          ))}
       </ul>
       {offline && (
         <p className="panel-note" role="status" data-offline>

@@ -63,10 +63,11 @@ test("the change tiles over Loving and Ward: every vector tile the view intersec
   await openApp(page, { hash: hashOf("ras-scale-change"), query: "e2e=1" });
   await page.evaluate(() => (window as unknown as { __strataMap: { jumpTo(o: unknown): void } }).__strataMap.jumpTo({ center: [-103.5, 31.8], zoom: 11.4 }));
   let over = await check(page, ["change_aoi_s"]);
-  for (const [dx, dy] of [[-260, 40], [130, -110], [220, 90]]) {
-    await page.mouse.move(560, 360);
+  // The drags start and end clear of the legend and the cards (a button released over a card is the card's, and the map would wait for it).
+  for (const [dx, dy] of [[-250, 40], [130, -110], [200, 90]]) {
+    await page.mouse.move(600, 300);
     await page.mouse.down();
-    await page.mouse.move(560 + dx, 360 + dy, { steps: 8 });
+    await page.mouse.move(600 + dx, 300 + dy, { steps: 8 });
     await page.mouse.up();
     over += await check(page, ["change_aoi_s"]);
   }

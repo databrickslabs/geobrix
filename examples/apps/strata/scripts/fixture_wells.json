@@ -1755,21 +1755,2163 @@
   "lat": 31.98199442999874
  },
  {
-  "well_id": "TX-794584",
-  "operator": "EOG RESOURCES, INC.",
+  "well_id": "TX-1316814",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85468804344697,
+  "lat": 31.89887785608383
+ },
+ {
+  "well_id": "TX-1317526",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Cancelled",
+  "spud_year": null,
+  "lon": -103.83871896239864,
+  "lat": 31.882810431892068
+ },
+ {
+  "well_id": "TX-1330628",
+  "operator": "ANADARKO E&P ONSHORE LLC",
+  "state": "TX",
+  "status": "Cancelled",
+  "spud_year": null,
+  "lon": -103.84388350053491,
+  "lat": 31.91255099928881
+ },
+ {
+  "well_id": "TX-1333658",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83783314896525,
+  "lat": 31.884908145602243
+ },
+ {
+  "well_id": "TX-1333666",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Shut-in",
+  "spud_year": null,
+  "lon": -103.85733578145363,
+  "lat": 31.883732442203662
+ },
+ {
+  "well_id": "TX-1341195",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8262189331452,
+  "lat": 31.884108392615772
+ },
+ {
+  "well_id": "TX-1348529",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82334428443315,
+  "lat": 31.88412614572332
+ },
+ {
+  "well_id": "TX-1370908",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85467737985768,
+  "lat": 31.89856547061048
+ },
+ {
+  "well_id": "TX-1372813",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8534110397943,
+  "lat": 31.89855980692418
+ },
+ {
+  "well_id": "TX-1374725",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85494058161402,
+  "lat": 31.88393130004996
+ },
+ {
+  "well_id": "TX-1376371",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.852345126655,
+  "lat": 31.88387981958327
+ },
+ {
+  "well_id": "TX-1376372",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85231206735719,
+  "lat": 31.884221863941015
+ },
+ {
+  "well_id": "TX-1376373",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85100697617283,
+  "lat": 31.88395104883045
+ },
+ {
+  "well_id": "TX-1392446",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Shut-in",
+  "spud_year": null,
+  "lon": -103.85269317503547,
+  "lat": 31.905416662584965
+ },
+ {
+  "well_id": "TX-1447440",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84808101546713,
+  "lat": 31.883712104424387
+ },
+ {
+  "well_id": "TX-1448002",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84669117812604,
+  "lat": 31.883788964135647
+ },
+ {
+  "well_id": "TX-1448003",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84598730713304,
+  "lat": 31.883787768590377
+ },
+ {
+  "well_id": "TX-1449298",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8492765986724,
+  "lat": 31.898408648316337
+ },
+ {
+  "well_id": "TX-1449299",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84929502467581,
+  "lat": 31.898478384949925
+ },
+ {
+  "well_id": "TX-1484888",
+  "operator": "ANADARKO E&P ONSHORE LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.820957091522,
+  "lat": 31.88293360737505
+ },
+ {
+  "well_id": "TX-1492021",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82288153438198,
+  "lat": 31.89836985740463
+ },
+ {
+  "well_id": "TX-1492022",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8258676096229,
+  "lat": 31.898310001059752
+ },
+ {
+  "well_id": "TX-1492023",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8243174885547,
+  "lat": 31.898336855808218
+ },
+ {
+  "well_id": "TX-1492024",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82762772671221,
+  "lat": 31.898218877121877
+ },
+ {
+  "well_id": "TX-1492025",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82287541456972,
+  "lat": 31.898424494532822
+ },
+ {
+  "well_id": "TX-1492026",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82586649059235,
+  "lat": 31.898136121618784
+ },
+ {
+  "well_id": "TX-1506265",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8568810902331,
+  "lat": 31.89834400859306
+ },
+ {
+  "well_id": "TX-1523859",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84331291992666,
+  "lat": 31.898259336911384
+ },
+ {
+  "well_id": "TX-1523874",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8400792157779,
+  "lat": 31.88379321754385
+ },
+ {
+  "well_id": "TX-1523875",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84149286248808,
+  "lat": 31.883756714713186
+ },
+ {
+  "well_id": "TX-1523876",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84014266467645,
+  "lat": 31.883761029600475
+ },
+ {
+  "well_id": "TX-1523877",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84268172370793,
+  "lat": 31.88372648878127
+ },
+ {
+  "well_id": "TX-1540000",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82273548399793,
+  "lat": 31.898553020663762
+ },
+ {
+  "well_id": "TX-1540193",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82577949683605,
+  "lat": 31.898548951616608
+ },
+ {
+  "well_id": "TX-1540194",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82885538832141,
+  "lat": 31.898542265104073
+ },
+ {
+  "well_id": "TX-1541220",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83080198627172,
+  "lat": 31.898384020781943
+ },
+ {
+  "well_id": "TX-1542434",
+  "operator": "WPX ENERGY PERMIAN, LLC",
   "state": "TX",
   "status": "Plugged",
   "spud_year": null,
-  "lon": -104.61428749704568,
-  "lat": 31.61449430003184
+  "lon": -103.83519772826736,
+  "lat": 31.898509486550015
  },
  {
-  "well_id": "TX-794585",
-  "operator": "EOG RESOURCES, INC.",
+  "well_id": "TX-1542465",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83302431245593,
+  "lat": 31.898221256300612
+ },
+ {
+  "well_id": "TX-1542466",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83771631528485,
+  "lat": 31.89828792991126
+ },
+ {
+  "well_id": "TX-1542467",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83086694068362,
+  "lat": 31.898543324499872
+ },
+ {
+  "well_id": "TX-1542468",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83530407589879,
+  "lat": 31.898296299343087
+ },
+ {
+  "well_id": "TX-1552647",
+  "operator": "STATELINE WATER, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83965639061076,
+  "lat": 31.90075508734
+ },
+ {
+  "well_id": "TX-1576052",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83167511937877,
+  "lat": 31.89832751830232
+ },
+ {
+  "well_id": "TX-1576661",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83461143738977,
+  "lat": 31.898588296480217
+ },
+ {
+  "well_id": "TX-1576662",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83763154378339,
+  "lat": 31.898593384194736
+ },
+ {
+  "well_id": "TX-1586241",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82436452221994,
+  "lat": 31.88216909717032
+ },
+ {
+  "well_id": "TX-1586242",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82867971946725,
+  "lat": 31.8833422235094
+ },
+ {
+  "well_id": "TX-1634977",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85784032134934,
+  "lat": 31.883869715119012
+ },
+ {
+  "well_id": "TX-1680407",
+  "operator": "STATELINE WATER, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85496915123859,
+  "lat": 31.900867134387727
+ },
+ {
+  "well_id": "TX-1683268",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8585645222153,
+  "lat": 31.88380887215408
+ },
+ {
+  "well_id": "TX-1693234",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82854075501288,
+  "lat": 31.91998954719771
+ },
+ {
+  "well_id": "TX-1700868",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82075402667121,
+  "lat": 31.883752165541843
+ },
+ {
+  "well_id": "TX-1789283",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83541471340594,
+  "lat": 31.88381360197306
+ },
+ {
+  "well_id": "TX-1789284",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82991211887408,
+  "lat": 31.88386351943544
+ },
+ {
+  "well_id": "TX-1789285",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.8246902954117,
+  "lat": 31.883855231551184
+ },
+ {
+  "well_id": "TX-1789286",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83255013298526,
+  "lat": 31.88384800674834
+ },
+ {
+  "well_id": "TX-1789287",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82740040443478,
+  "lat": 31.88386174381688
+ },
+ {
+  "well_id": "TX-1803906",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84155495073276,
+  "lat": 31.88383906887597
+ },
+ {
+  "well_id": "TX-1804081",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84500212582496,
+  "lat": 31.883841850975024
+ },
+ {
+  "well_id": "TX-1804082",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84947151935526,
+  "lat": 31.883841857601396
+ },
+ {
+  "well_id": "TX-1804113",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85372424798295,
+  "lat": 31.88384186570785
+ },
+ {
+  "well_id": "TX-1807137",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84115709474044,
+  "lat": 31.883788902995132
+ },
+ {
+  "well_id": "TX-1809429",
+  "operator": "ADMIRAL PERMIAN OPERATING LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82644154788049,
+  "lat": 31.883318908057575
+ },
+ {
+  "well_id": "TX-1837266",
+  "operator": "WPX ENERGY PERMIAN, LLC",
   "state": "TX",
   "status": "Permitted",
   "spud_year": null,
-  "lon": -104.60989477665659,
-  "lat": 31.614585598414937
+  "lon": -103.85336564695481,
+  "lat": 31.912839988378046
+ },
+ {
+  "well_id": "TX-1837267",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.85159307802135,
+  "lat": 31.912841637131052
+ },
+ {
+  "well_id": "TX-1837268",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.84274857615821,
+  "lat": 31.912849006158705
+ },
+ {
+  "well_id": "TX-1837269",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.84097536215276,
+  "lat": 31.912850522703167
+ },
+ {
+  "well_id": "TX-1837331",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.85503713311792,
+  "lat": 31.88341742389399
+ },
+ {
+  "well_id": "TX-1837332",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.84227144146233,
+  "lat": 31.883424874808394
+ },
+ {
+  "well_id": "TX-1837333",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.84014494524203,
+  "lat": 31.883425991907465
+ },
+ {
+  "well_id": "TX-1837396",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.84120819308026,
+  "lat": 31.88342543082297
+ },
+ {
+  "well_id": "TX-1837397",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.8529130806596,
+  "lat": 31.88341875954956
+ },
+ {
+  "well_id": "TX-1837398",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.85397631194701,
+  "lat": 31.883418087923424
+ },
+ {
+  "well_id": "TX-1844741",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.82388149562557,
+  "lat": 31.898109839110052
+ },
+ {
+  "well_id": "TX-1844742",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.82388149562557,
+  "lat": 31.898109839110052
+ },
+ {
+  "well_id": "TX-1844743",
+  "operator": "GREENLAKE ENERGY OPERATING, LLC",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.83772832215371,
+  "lat": 31.898109948483903
+ },
+ {
+  "well_id": "TX-692949",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.85312386208984,
+  "lat": 31.918012955783926
+ },
+ {
+  "well_id": "TX-692950",
+  "operator": null,
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.82691071145038,
+  "lat": 31.91897137688521
+ },
+ {
+  "well_id": "TX-692951",
+  "operator": "BC OPERATING, INC.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84950080477994,
+  "lat": 31.918239616171988
+ },
+ {
+  "well_id": "TX-692952",
+  "operator": "PYRAMID GAS CO",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84320819075818,
+  "lat": 31.91804821750268
+ },
+ {
+  "well_id": "TX-692954",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82400363972899,
+  "lat": 31.918731551951137
+ },
+ {
+  "well_id": "TX-692955",
+  "operator": "HOPPER, THORNTON",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82049603305704,
+  "lat": 31.918814028333408
+ },
+ {
+  "well_id": "TX-692956",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83498902156636,
+  "lat": 31.918679390873052
+ },
+ {
+  "well_id": "TX-692957",
+  "operator": "PYRAMID GAS CO",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84050889555296,
+  "lat": 31.917858405203432
+ },
+ {
+  "well_id": "TX-692959",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82474635915179,
+  "lat": 31.917110380733313
+ },
+ {
+  "well_id": "TX-692960",
+  "operator": "TEXACO INC.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.85157968979067,
+  "lat": 31.916315775774184
+ },
+ {
+  "well_id": "TX-692961",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8268405040574,
+  "lat": 31.91701104525171
+ },
+ {
+  "well_id": "TX-692962",
+  "operator": "HOPPER, THORNTON",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82042781917701,
+  "lat": 31.91710188080873
+ },
+ {
+  "well_id": "TX-692963",
+  "operator": "HOPPER, THORNTON",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82272016624674,
+  "lat": 31.917025915807184
+ },
+ {
+  "well_id": "TX-692965",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82892841125427,
+  "lat": 31.91575334165561
+ },
+ {
+  "well_id": "TX-692966",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82692652488834,
+  "lat": 31.915183795665907
+ },
+ {
+  "well_id": "TX-692967",
+  "operator": "HOPPER, THORNTON",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82253488823852,
+  "lat": 31.91529184266106
+ },
+ {
+  "well_id": "TX-692968",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82482232509038,
+  "lat": 31.915206008196556
+ },
+ {
+  "well_id": "TX-692970",
+  "operator": "HOPPER, THORNTON",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82061378389884,
+  "lat": 31.915242486082477
+ },
+ {
+  "well_id": "TX-692972",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83268648562063,
+  "lat": 31.914498717495196
+ },
+ {
+  "well_id": "TX-692974",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82550012917324,
+  "lat": 31.91425647732055
+ },
+ {
+  "well_id": "TX-692976",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82893973021937,
+  "lat": 31.913616267634502
+ },
+ {
+  "well_id": "TX-692977",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84183906760448,
+  "lat": 31.91333432451575
+ },
+ {
+  "well_id": "TX-692978",
+  "operator": "BPX OPERATING COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.854593396182,
+  "lat": 31.91325609967287
+ },
+ {
+  "well_id": "TX-692980",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82473361227643,
+  "lat": 31.91348020544793
+ },
+ {
+  "well_id": "TX-692981",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82691668141442,
+  "lat": 31.91338737892315
+ },
+ {
+  "well_id": "TX-692985",
+  "operator": "HOPPER, THORNTON",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82274585048742,
+  "lat": 31.913393425212412
+ },
+ {
+  "well_id": "TX-692987",
+  "operator": "HOPPER, THORNTON",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82055652985093,
+  "lat": 31.913351934952882
+ },
+ {
+  "well_id": "TX-692993",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.85651112495327,
+  "lat": 31.911091304650665
+ },
+ {
+  "well_id": "TX-692994",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82012321063605,
+  "lat": 31.91216587488187
+ },
+ {
+  "well_id": "TX-692995",
+  "operator": "KIRBY PETROLEUM COMPANY",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83120867077936,
+  "lat": 31.91146657884967
+ },
+ {
+  "well_id": "TX-692996",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82672459991925,
+  "lat": 31.91157477192797
+ },
+ {
+  "well_id": "TX-692997",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82476244824701,
+  "lat": 31.911532558667776
+ },
+ {
+  "well_id": "TX-692999",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82271158513213,
+  "lat": 31.91152979131947
+ },
+ {
+  "well_id": "TX-693000",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8205455737721,
+  "lat": 31.911562136035222
+ },
+ {
+  "well_id": "TX-693005",
+  "operator": "CHAPARRAL ENERGY, L.L.C.",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.82430380153514,
+  "lat": 31.91067991385941
+ },
+ {
+  "well_id": "TX-693008",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82893825268435,
+  "lat": 31.909697676039
+ },
+ {
+  "well_id": "TX-693009",
+  "operator": "CHAPARRAL ENERGY, L.L.C.",
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.83329880749633,
+  "lat": 31.909529567245308
+ },
+ {
+  "well_id": "TX-693010",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82252654393182,
+  "lat": 31.90979731718215
+ },
+ {
+  "well_id": "TX-693011",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82466850577384,
+  "lat": 31.909729761074818
+ },
+ {
+  "well_id": "TX-693012",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8200741805945,
+  "lat": 31.909700155540225
+ },
+ {
+  "well_id": "TX-693014",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82252198495385,
+  "lat": 31.908304001341453
+ },
+ {
+  "well_id": "TX-693015",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83120473236421,
+  "lat": 31.907895443554484
+ },
+ {
+  "well_id": "TX-693016",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82693092575475,
+  "lat": 31.907901713370485
+ },
+ {
+  "well_id": "TX-693017",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.85648612079089,
+  "lat": 31.906949589022542
+ },
+ {
+  "well_id": "TX-693018",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8205472090184,
+  "lat": 31.90795683719867
+ },
+ {
+  "well_id": "TX-693019",
+  "operator": "CHAPARRAL ENERGY, L.L.C.",
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.83409401936493,
+  "lat": 31.90749270580108
+ },
+ {
+  "well_id": "TX-693021",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84011254170939,
+  "lat": 31.906621924348492
+ },
+ {
+  "well_id": "TX-693022",
+  "operator": null,
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.83754809588865,
+  "lat": 31.906487841143626
+ },
+ {
+  "well_id": "TX-693023",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82924573563109,
+  "lat": 31.90595339930804
+ },
+ {
+  "well_id": "TX-693024",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.83317112892611,
+  "lat": 31.90583754142639
+ },
+ {
+  "well_id": "TX-693025",
+  "operator": "SUN EXPLORATION & PRODUCTION CO.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82035493242212,
+  "lat": 31.906213357330827
+ },
+ {
+  "well_id": "TX-693026",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82265638369898,
+  "lat": 31.906132296048654
+ },
+ {
+  "well_id": "TX-693027",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82464238230448,
+  "lat": 31.90607374250151
+ },
+ {
+  "well_id": "TX-693031",
+  "operator": null,
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.83534955711897,
+  "lat": 31.90470686507596
+ },
+ {
+  "well_id": "TX-693032",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83105556532706,
+  "lat": 31.904225180824845
+ },
+ {
+  "well_id": "TX-693033",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82273074304067,
+  "lat": 31.904380308473364
+ },
+ {
+  "well_id": "TX-693034",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82681490967052,
+  "lat": 31.90428046313287
+ },
+ {
+  "well_id": "TX-693035",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82063372988878,
+  "lat": 31.90439856235324
+ },
+ {
+  "well_id": "TX-693037",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83499429124768,
+  "lat": 31.903939625797012
+ },
+ {
+  "well_id": "TX-693044",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82898032454624,
+  "lat": 31.902475403150873
+ },
+ {
+  "well_id": "TX-693046",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83307286017187,
+  "lat": 31.902398661556585
+ },
+ {
+  "well_id": "TX-693047",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83107013753188,
+  "lat": 31.902401439987187
+ },
+ {
+  "well_id": "TX-693048",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8204949804887,
+  "lat": 31.902683278225894
+ },
+ {
+  "well_id": "TX-693049",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82240713852924,
+  "lat": 31.902455939997612
+ },
+ {
+  "well_id": "TX-693050",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82463678520465,
+  "lat": 31.902382340337915
+ },
+ {
+  "well_id": "TX-693051",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84127695073576,
+  "lat": 31.901767106606417
+ },
+ {
+  "well_id": "TX-693054",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8353355540356,
+  "lat": 31.900578582683472
+ },
+ {
+  "well_id": "TX-693055",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83114196857946,
+  "lat": 31.90059935643552
+ },
+ {
+  "well_id": "TX-693056",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82677600717103,
+  "lat": 31.900706660792586
+ },
+ {
+  "well_id": "TX-693057",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82259660094302,
+  "lat": 31.900806640778452
+ },
+ {
+  "well_id": "TX-693058",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82886401547773,
+  "lat": 31.9005653800664
+ },
+ {
+  "well_id": "TX-693059",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84513466189989,
+  "lat": 31.8999638013549
+ },
+ {
+  "well_id": "TX-693060",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.824627514214,
+  "lat": 31.90059080303482
+ },
+ {
+  "well_id": "TX-693064",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83713701372626,
+  "lat": 31.899688551365898
+ },
+ {
+  "well_id": "TX-693068",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.85429613200992,
+  "lat": 31.898686013871966
+ },
+ {
+  "well_id": "TX-693069",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8330532475738,
+  "lat": 31.89877721469711
+ },
+ {
+  "well_id": "TX-693070",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83108114834037,
+  "lat": 31.898814544654204
+ },
+ {
+  "well_id": "TX-693071",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83539899801924,
+  "lat": 31.898823588907927
+ },
+ {
+  "well_id": "TX-693072",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82455094206185,
+  "lat": 31.899024257056833
+ },
+ {
+  "well_id": "TX-693073",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8204501695944,
+  "lat": 31.899060966041837
+ },
+ {
+  "well_id": "TX-693074",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82890021198463,
+  "lat": 31.898797255732944
+ },
+ {
+  "well_id": "TX-693075",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82673274806726,
+  "lat": 31.898818623741107
+ },
+ {
+  "well_id": "TX-693076",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82251412684585,
+  "lat": 31.898796090405074
+ },
+ {
+  "well_id": "TX-693086",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83537090478917,
+  "lat": 31.89731462818358
+ },
+ {
+  "well_id": "TX-693087",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.837545633188,
+  "lat": 31.897009377967443
+ },
+ {
+  "well_id": "TX-693088",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.85806754189846,
+  "lat": 31.89628739280254
+ },
+ {
+  "well_id": "TX-693089",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.8268492201471,
+  "lat": 31.897191035538775
+ },
+ {
+  "well_id": "TX-693090",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83741574677767,
+  "lat": 31.896784508474056
+ },
+ {
+  "well_id": "TX-693091",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83319297689455,
+  "lat": 31.896964371369815
+ },
+ {
+  "well_id": "TX-693092",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82895433293412,
+  "lat": 31.897034120685667
+ },
+ {
+  "well_id": "TX-693094",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83086726031843,
+  "lat": 31.896871153708403
+ },
+ {
+  "well_id": "TX-693096",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82255926563359,
+  "lat": 31.897028636372095
+ },
+ {
+  "well_id": "TX-693097",
+  "operator": "CHAPARRAL ENERGY, L.L.C.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84616415096919,
+  "lat": 31.896532617831852
+ },
+ {
+  "well_id": "TX-693098",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82467075667732,
+  "lat": 31.89695368920582
+ },
+ {
+  "well_id": "TX-693102",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82269103692327,
+  "lat": 31.896475021385648
+ },
+ {
+  "well_id": "TX-693103",
+  "operator": "CHAPARRAL ENERGY, L.L.C.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84957400583006,
+  "lat": 31.89545437957949
+ },
+ {
+  "well_id": "TX-693107",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84021977915523,
+  "lat": 31.895441705983583
+ },
+ {
+  "well_id": "TX-693110",
+  "operator": null,
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.83330552878373,
+  "lat": 31.89539820477604
+ },
+ {
+  "well_id": "TX-693111",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82246094116879,
+  "lat": 31.895472260819894
+ },
+ {
+  "well_id": "TX-693113",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82471910355163,
+  "lat": 31.895367596876238
+ },
+ {
+  "well_id": "TX-693114",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82902605031995,
+  "lat": 31.895161008150076
+ },
+ {
+  "well_id": "TX-693117",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82250379570472,
+  "lat": 31.89407272909582
+ },
+ {
+  "well_id": "TX-693118",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.85360503813939,
+  "lat": 31.892520025553527
+ },
+ {
+  "well_id": "TX-693119",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8265936704759,
+  "lat": 31.893401419062336
+ },
+ {
+  "well_id": "TX-693120",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8496424765171,
+  "lat": 31.892707455103462
+ },
+ {
+  "well_id": "TX-693121",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82924501252037,
+  "lat": 31.893307858702066
+ },
+ {
+  "well_id": "TX-693122",
+  "operator": "CHAPARRAL ENERGY, L.L.C.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8452716615218,
+  "lat": 31.89267046590831
+ },
+ {
+  "well_id": "TX-693123",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8373764433068,
+  "lat": 31.892687974280566
+ },
+ {
+  "well_id": "TX-693124",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82312640117986,
+  "lat": 31.89283678842282
+ },
+ {
+  "well_id": "TX-693128",
+  "operator": null,
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.83524875094152,
+  "lat": 31.892022212693213
+ },
+ {
+  "well_id": "TX-693129",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82035256907506,
+  "lat": 31.891588938616884
+ },
+ {
+  "well_id": "TX-693131",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8292778738293,
+  "lat": 31.891372868647483
+ },
+ {
+  "well_id": "TX-693132",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82474103353202,
+  "lat": 31.891232862277203
+ },
+ {
+  "well_id": "TX-693134",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82260448378076,
+  "lat": 31.88962338511068
+ },
+ {
+  "well_id": "TX-693135",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8581878388454,
+  "lat": 31.888982231091738
+ },
+ {
+  "well_id": "TX-693136",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84968774579951,
+  "lat": 31.888998740529935
+ },
+ {
+  "well_id": "TX-693138",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8268379108624,
+  "lat": 31.88913761948244
+ },
+ {
+  "well_id": "TX-693142",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82403833022241,
+  "lat": 31.889009755713623
+ },
+ {
+  "well_id": "TX-693143",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82872634911071,
+  "lat": 31.88908138318187
+ },
+ {
+  "well_id": "TX-693144",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83551805563476,
+  "lat": 31.888404730144963
+ },
+ {
+  "well_id": "TX-693148",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82053908109891,
+  "lat": 31.887781215947932
+ },
+ {
+  "well_id": "TX-693149",
+  "operator": null,
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83314625989884,
+  "lat": 31.887985602976894
+ },
+ {
+  "well_id": "TX-693150",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83110335313721,
+  "lat": 31.887997676976088
+ },
+ {
+  "well_id": "TX-693151",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82910582045288,
+  "lat": 31.88796406801282
+ },
+ {
+  "well_id": "TX-693152",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82654638081898,
+  "lat": 31.88800494513197
+ },
+ {
+  "well_id": "TX-693153",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82470873275066,
+  "lat": 31.887864097020604
+ },
+ {
+  "well_id": "TX-693154",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.822365539283,
+  "lat": 31.88662571954113
+ },
+ {
+  "well_id": "TX-693155",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8309120844827,
+  "lat": 31.88600843518343
+ },
+ {
+  "well_id": "TX-693156",
+  "operator": null,
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83328576468033,
+  "lat": 31.88593458233393
+ },
+ {
+  "well_id": "TX-693157",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82692444955295,
+  "lat": 31.886092870806742
+ },
+ {
+  "well_id": "TX-693158",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.85398576195797,
+  "lat": 31.885341748189045
+ },
+ {
+  "well_id": "TX-693159",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.85287108561712,
+  "lat": 31.884976401116827
+ },
+ {
+  "well_id": "TX-693160",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83544129371631,
+  "lat": 31.88542821614547
+ },
+ {
+  "well_id": "TX-693162",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82029037918655,
+  "lat": 31.88617040968736
+ },
+ {
+  "well_id": "TX-693164",
+  "operator": "DORR, JOHN R.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84591678741558,
+  "lat": 31.88458219946242
+ },
+ {
+  "well_id": "TX-693165",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84982989800727,
+  "lat": 31.884453083062017
+ },
+ {
+  "well_id": "TX-693166",
+  "operator": null,
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.84359289056083,
+  "lat": 31.884385254924535
+ },
+ {
+  "well_id": "TX-693167",
+  "operator": "GULF OIL CORP.",
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.84635180759508,
+  "lat": 31.88429561561081
+ },
+ {
+  "well_id": "TX-693168",
+  "operator": null,
+  "state": "TX",
+  "status": "Permitted",
+  "spud_year": null,
+  "lon": -103.84172309825554,
+  "lat": 31.88439768830539
+ },
+ {
+  "well_id": "TX-693169",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82410778540066,
+  "lat": 31.884852386015506
+ },
+ {
+  "well_id": "TX-693170",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82248597943247,
+  "lat": 31.884802979035168
+ },
+ {
+  "well_id": "TX-693171",
+  "operator": null,
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83738042121641,
+  "lat": 31.884345086643055
+ },
+ {
+  "well_id": "TX-693172",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84428028764228,
+  "lat": 31.884105982992853
+ },
+ {
+  "well_id": "TX-693173",
+  "operator": null,
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83310823854153,
+  "lat": 31.884430340167835
+ },
+ {
+  "well_id": "TX-693174",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85491921962543,
+  "lat": 31.88392882937086
+ },
+ {
+  "well_id": "TX-693175",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.85484591262905,
+  "lat": 31.883869501876585
+ },
+ {
+  "well_id": "TX-693176",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83085992113742,
+  "lat": 31.884235390293718
+ },
+ {
+  "well_id": "TX-693177",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.824465148058,
+  "lat": 31.88423830588677
+ },
+ {
+  "well_id": "TX-693178",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82687488998435,
+  "lat": 31.88424981325576
+ },
+ {
+  "well_id": "TX-693179",
+  "operator": "MEWBOURNE OIL COMPANY",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.82035521680926,
+  "lat": 31.884150850033922
+ },
+ {
+  "well_id": "TX-693182",
+  "operator": "BOYD & MCWILLIAMS ENERGY GROUP",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.84167131257927,
+  "lat": 31.882529038523145
+ },
+ {
+  "well_id": "TX-693183",
+  "operator": "GRAHAM, BILL J. OIL & GAS",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82938811906291,
+  "lat": 31.88262410068289
+ },
+ {
+  "well_id": "TX-693184",
+  "operator": "PEARCE, ROY F.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83133038333835,
+  "lat": 31.882532744443296
+ },
+ {
+  "well_id": "TX-693185",
+  "operator": "PEARCE, ROY F.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83726229849965,
+  "lat": 31.882349998902054
+ },
+ {
+  "well_id": "TX-693187",
+  "operator": "GRAHAM, BILL J. OIL & GAS",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82882218970377,
+  "lat": 31.882407007790732
+ },
+ {
+  "well_id": "TX-693188",
+  "operator": "RKI EXPLORATION & PRODUCTION LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8320794119718,
+  "lat": 31.882082152196496
+ },
+ {
+  "well_id": "TX-693189",
+  "operator": null,
+  "state": "TX",
+  "status": "Dry Hole",
+  "spud_year": null,
+  "lon": -103.82100393862655,
+  "lat": 31.882332377571686
+ },
+ {
+  "well_id": "TX-693190",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82427563876286,
+  "lat": 31.882186854575163
+ },
+ {
+  "well_id": "TX-693191",
+  "operator": "WPX ENERGY PERMIAN, LLC",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82803659887013,
+  "lat": 31.882059863218725
+ },
+ {
+  "well_id": "TX-693194",
+  "operator": "BOYD & MCWILLIAMS ENERGY GROUP",
+  "state": "TX",
+  "status": "Active",
+  "spud_year": null,
+  "lon": -103.84178994568902,
+  "lat": 31.880783225470385
+ },
+ {
+  "well_id": "TX-693195",
+  "operator": "YATES OIL & GAS COMPANY",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.83142146625556,
+  "lat": 31.880860865032727
+ },
+ {
+  "well_id": "TX-693196",
+  "operator": "PEARCE, ROY F.",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.8373734072933,
+  "lat": 31.88066352941197
+ },
+ {
+  "well_id": "TX-693197",
+  "operator": null,
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82955420511765,
+  "lat": 31.880848863119688
+ },
+ {
+  "well_id": "TX-693198",
+  "operator": "GRAHAM, BILL J. OIL & GAS",
+  "state": "TX",
+  "status": "Plugged",
+  "spud_year": null,
+  "lon": -103.82883132548311,
+  "lat": 31.880653925995514
  }
 ]

@@ -100,7 +100,7 @@ for (const theme of THEMES) {
             for (let y = 80; y < ch - 80; y += 3) {
               const inside = (x: number) =>
                 map.queryRenderedFeatures([x, y], {
-                  layers: ["strata-surface-fill"],
+                  layers: ["strata-surface-fill", "strata-surface-fill-legacy"],
                 }).length > 0;
               // Inside the land on both sides, for 24 px each way, so any outline there is the cut's and not a boundary's.
               if (![-24, -12, -4, 4, 12, 24].every((d) => inside(ex + d)))
